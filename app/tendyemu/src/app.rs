@@ -301,6 +301,40 @@ impl App {
             .map(PathBuf::from)
     }
 
+    /// The `[gb] console` word, as the drawer writes it. The system section, not a per-game
+    /// override: the console is chosen before a cartridge is open, so no game can own it.
+    pub fn gb_console(&self) -> String {
+        self.gb_section(settings::key(settings::Row::Console))
+    }
+
+    /// The `[gb]` boot ROM settings: the `boot_choice` word and the file `boot_rom` names.
+    pub fn gb_boot_rom(&self) -> (String, Option<PathBuf>) {
+        let config = config::load(self.paths()).config;
+        let file = config
+            .value(SystemKind::Gb, settings::key(settings::Row::BootRomFile))
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from);
+        let stored = config.get("gb", settings::key(settings::Row::BootRom));
+        let choice = match (stored, &file) {
+            (Some(word), _) => word.to_string(),
+            // A file picked through the old one-row picker, before `boot_choice` existed, is the
+            // File choice: run it, as the source app did, rather than leaving it inert.
+            (None, Some(_)) => "file".to_string(),
+            (None, None) => "off".to_string(),
+        };
+        (choice, file)
+    }
+
+    /// One `[gb]` key from the settings file, or the empty string when unset.
+    fn gb_section(&self, key: &str) -> String {
+        config::load(self.paths())
+            .config
+            .value(SystemKind::Gb, key)
+            .unwrap_or_default()
+            .to_string()
+    }
+
     /// The running game's name for the drawer and the bar: the file's name, else the console's.
     pub fn cart_title(&self) -> String {
         if let Some(name) = self.rom.as_deref().and_then(Path::file_name) {
@@ -414,14 +448,22 @@ impl App {
         let (entry, detected) =
             tendy_detect::open(name, bytes).map_err(|refusal| refusal.to_string())?;
         let bios = self.fds_bios();
-        let mut machine = loader::build_with(
+        let console = loader::Console::from_word(&self.gb_console());
+        let (choice, boot_file) = self.gb_boot_rom();
+        let built = loader::build_with(
             &entry,
             &detected,
             loader::Sources {
                 rom: path,
                 fds_bios: bios.as_deref(),
+                gb_console: console,
+                gb_boot: loader::BootRom::from_setting(&choice, boot_file.as_deref()),
             },
         )?;
+        let loader::Built {
+            mut machine,
+            notice: built_notice,
+        } = built;
         let rate = machine.frame_rate();
         machine.set_sample_rate(self.sample_rate);
 
@@ -445,8 +487,8 @@ impl App {
             self.recents = list;
         }
         self.show_notice(
-            detected
-                .notice
+            built_notice
+                .or(detected.notice)
                 .unwrap_or_else(|| format!("{} opened", detected.system.display_name())),
             false,
         );

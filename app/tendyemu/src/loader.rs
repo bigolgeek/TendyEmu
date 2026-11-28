@@ -7,9 +7,64 @@ use std::path::{Path, PathBuf};
 
 use tendy_core::{Machine, SystemKind};
 use tendy_detect::{Detected, Entry, Format};
+use tendy_gb::machine::{BOOT_ROM_SIZE, CGB_BOOT_ROM_SIZE};
 
-/// Where the bytes came from: the file the user opened, and the FDS BIOS the settings name.
-/// A test, or an entry no file stands behind, passes neither.
+/// The `[gb] console` setting: which Game Boy the cartridge runs as.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Console {
+    /// The cartridge's own header decides. Never picks SGB.
+    #[default]
+    Auto,
+    /// A monochrome Game Boy, whatever the header says.
+    Dmg,
+    /// A Game Boy Color, whatever the header says.
+    Cgb,
+    /// A Super Game Boy: a monochrome machine with the SGB attached.
+    Sgb,
+}
+
+impl Console {
+    /// The setting's word, as `settings.rs` writes it. Anything else is `Auto`, as the file's
+    /// parser already decided the word is one of the four.
+    pub fn from_word(word: &str) -> Console {
+        match word {
+            "dmg" => Console::Dmg,
+            "cgb" => Console::Cgb,
+            "sgb" => Console::Sgb,
+            _ => Console::Auto,
+        }
+    }
+}
+
+/// The `[gb]` boot ROM settings: the `boot_choice` word, plus the file `boot_rom` names.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BootRom<'a> {
+    /// No boot page: the cartridge starts at its entry point.
+    #[default]
+    Off,
+    /// The page we ship, for the console being built.
+    Builtin,
+    /// The file the setting names.
+    File(&'a Path),
+}
+
+impl<'a> BootRom<'a> {
+    /// Reads the two keys together. `file` without a file is `Off`, as in the source app: a pair
+    /// half-set is not an error, it just has no page to run.
+    pub fn from_setting(choice: &str, file: Option<&'a Path>) -> BootRom<'a> {
+        match choice {
+            "builtin" => BootRom::Builtin,
+            "file" => file
+                .filter(|path| !path.as_os_str().is_empty())
+                .map_or(BootRom::Off, BootRom::File),
+            _ => BootRom::Off,
+        }
+    }
+}
+
+/// Where the bytes came from: the file the user opened, the FDS BIOS the settings name, and the
+/// Game Boy console and boot page the drawer names. A test, or an entry no file stands behind,
+/// passes none of them.
 ///
 /// `rom` is the file the entry was read from (an archive included), so the soft patch beside it
 /// (SPEC §3, #30) and the FDS BIOS search both have a folder to look in. `fds_bios` is the path
@@ -18,14 +73,29 @@ use tendy_detect::{Detected, Entry, Format};
 pub struct Sources<'a> {
     pub rom: Option<&'a Path>,
     pub fds_bios: Option<&'a Path>,
+    /// The `[gb] console` setting; `Auto` when the caller does not name one.
+    pub gb_console: Console,
+    /// The `[gb] boot_choice` and `boot_rom` settings; `Off` when the caller does not name one.
+    pub gb_boot: BootRom<'a>,
+}
+
+/// A built machine, and the one line the player should see about how it was built.
+pub struct Built {
+    pub machine: Box<dyn Machine>,
+    /// Set when a console choice the cartridge cannot honour was replaced, so the open reports
+    /// the replacement instead of the plain "opened" line.
+    pub notice: Option<String>,
 }
 
 /// The one line every FDS BIOS refusal ends with: the setting to fix and where it lives.
 const FDS_BIOS_SETTING: &str = "set \"FDS BIOS\" in Main menu > Emulation";
 
+/// The one line every boot ROM refusal ends with.
+const BOOT_ROM_SETTING: &str = "set \"Boot ROM\" in Main menu > Emulation";
+
 /// Builds the core `detected` names from the bytes `entry` carries.
 pub fn build(entry: &Entry, detected: &Detected) -> Result<Box<dyn Machine>, String> {
-    build_with(entry, detected, Sources::default())
+    build_with(entry, detected, Sources::default()).map(|built| built.machine)
 }
 
 /// `build`, after applying the soft patch that sits next to `sources.rom` (SPEC §3, #30): the
@@ -35,24 +105,34 @@ pub fn build(entry: &Entry, detected: &Detected) -> Result<Box<dyn Machine>, Str
 ///
 /// A patch that exists but cannot be applied refuses the open with its own reason: running the
 /// unpatched ROM would silently hide a wrong revision or a corrupted download.
+///
+/// The Game Boy console and boot page come from `sources`: a console choice the cartridge cannot
+/// honour (a DMG or SGB console holding a Colour-only cartridge) falls back to Colour, and the
+/// returned [`Built::notice`] says so in one line.
 pub fn build_with(
     entry: &Entry,
     detected: &Detected,
     sources: Sources<'_>,
-) -> Result<Box<dyn Machine>, String> {
+) -> Result<Built, String> {
     let rom = patched_bytes(entry, sources.rom)?;
+    let mut notice = None;
     let machine: Box<dyn Machine> = match detected.system {
-        SystemKind::Gb => Box::new(
-            tendy_gb::GbMachine::new(
-                rom,
-                tendy_gb::GbOptions {
-                    model: tendy_gb::GbModel::Auto,
-                    boot_rom: None,
-                    sgb_sound_rom: None,
-                },
+        SystemKind::Gb => {
+            let (model, fallback) = gb_model(&rom, sources.gb_console);
+            notice = fallback;
+            let boot_rom = gb_boot_rom(model, &rom, sources.gb_boot)?;
+            Box::new(
+                tendy_gb::GbMachine::new(
+                    rom,
+                    tendy_gb::GbOptions {
+                        model,
+                        boot_rom,
+                        sgb_sound_rom: None,
+                    },
+                )
+                .map_err(refused)?,
             )
-            .map_err(refused)?,
-        ),
+        }
         SystemKind::Gba => Box::new(tendy_gba::GbaMachine::new(rom, None).map_err(refused)?),
         SystemKind::Nes => {
             let image = match detected.format {
@@ -82,7 +162,71 @@ pub fn build_with(
         }
         SystemKind::Snes => Box::new(tendy_snes::SnesMachine::new(rom).map_err(refused)?),
     };
-    Ok(machine)
+    Ok(Built { machine, notice })
+}
+
+/// The console to build, and whether the drawer's choice had to be replaced.
+///
+/// A cartridge whose `$0143` has both bit 7 (Colour support) and bit 6 (Colour only) runs on no
+/// monochrome machine. Asking for DMG or SGB on one is a choice the cartridge cannot honour, so
+/// the machine falls back to Colour — the console the cartridge itself names — and the caller
+/// gets the one line to show instead of a silent lie.
+fn gb_model(rom: &[u8], console: Console) -> (tendy_gb::GbModel, Option<String>) {
+    let colour_only = rom.get(0x143).is_some_and(|flag| flag & 0xC0 == 0xC0);
+    match (console, colour_only) {
+        (Console::Dmg, true) => (tendy_gb::GbModel::Cgb, Some(fallback("DMG"))),
+        (Console::Sgb, true) => (tendy_gb::GbModel::Cgb, Some(fallback("SGB"))),
+        (Console::Dmg, false) => (tendy_gb::GbModel::Dmg, None),
+        (Console::Sgb, false) => (tendy_gb::GbModel::Sgb, None),
+        (Console::Cgb, _) => (tendy_gb::GbModel::Cgb, None),
+        (Console::Auto, _) => (tendy_gb::GbModel::Auto, None),
+    }
+}
+
+/// The one line a replaced console choice reports.
+fn fallback(choice: &str) -> String {
+    format!("this cartridge only runs on a Colour Game Boy — running as Colour, not {choice}")
+}
+
+/// The boot page to run: the file the drawer names (read and checked here, so a bad file refuses
+/// with its name in the line), the page we ship for this console, or none at all.
+fn gb_boot_rom(
+    model: tendy_gb::GbModel,
+    rom: &[u8],
+    choice: BootRom<'_>,
+) -> Result<Option<Vec<u8>>, String> {
+    match choice {
+        BootRom::Off => Ok(None),
+        BootRom::Builtin => {
+            let colour = match model {
+                tendy_gb::GbModel::Auto => rom.get(0x143).is_some_and(|flag| flag & 0x80 != 0),
+                tendy_gb::GbModel::Cgb => true,
+                tendy_gb::GbModel::Dmg | tendy_gb::GbModel::Sgb => false,
+            };
+            Ok(Some(if colour {
+                tendy_gb::boot::image_cgb()
+            } else {
+                tendy_gb::boot::image()
+            }))
+        }
+        BootRom::File(path) => {
+            let bytes = std::fs::read(path).map_err(|why| {
+                refused(format!(
+                    "cannot read the boot ROM {}: {why} — {BOOT_ROM_SETTING}",
+                    path.display()
+                ))
+            })?;
+            if bytes.len() != BOOT_ROM_SIZE && bytes.len() != CGB_BOOT_ROM_SIZE {
+                return Err(refused(format!(
+                    "the boot ROM {} is {} bytes; a DMG boot ROM is {BOOT_ROM_SIZE} and a CGB \
+                     one is {CGB_BOOT_ROM_SIZE} — {BOOT_ROM_SETTING}",
+                    path.display(),
+                    bytes.len()
+                )));
+            }
+            Ok(Some(bytes))
+        }
+    }
 }
 
 /// The bytes to build from: `entry`'s own, with the patch beside `rom` applied when `rom` is
@@ -240,7 +384,7 @@ mod tests {
     fn build_disk(sources: Sources<'_>) -> Result<Box<dyn Machine>, String> {
         let (entry, detected) =
             tendy_detect::open("game.fds", fds_image()).expect("a .fds image detects");
-        build_with(&entry, &detected, sources)
+        build_with(&entry, &detected, sources).map(|built| built.machine)
     }
 
     #[test]
@@ -303,6 +447,7 @@ mod tests {
             build_disk(Sources {
                 rom: Some(&disk),
                 fds_bios: Some(empty),
+                ..Sources::default()
             })
             .is_err(),
             "an empty setting falls back to the search, and finds nothing yet"
@@ -311,6 +456,7 @@ mod tests {
         let machine = build_disk(Sources {
             rom: Some(&disk),
             fds_bios: Some(empty),
+            ..Sources::default()
         })
         .expect("the BIOS beside the image is found");
         assert_eq!(machine.disk_side(), Some((0, 1)));

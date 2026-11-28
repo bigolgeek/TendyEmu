@@ -82,7 +82,7 @@ Sizes: S is a few hours in one module, M a day across two, L more than that.
 | Mute each of the four channels | gap | S: `Capability::ChannelMask` is reported by the core, no row uses it. |
 | Sample rate auto / 44.1 / 48 / 96 kHz | gap | S: `audio::negotiate_rate` exists, no row chooses a rate. |
 | SGB sound from an SGB cartridge image | gap | M: `Emulation > SGB sound ROM` exists but `loader.rs` passes `sgb_sound_rom: None`. |
-| SGB border around the picture | gap | M: `Machine::set_sgb_border` and the 256x224 size exist, but no SGB machine can be built today (`loader.rs` passes no SGB ROM and the Console row is ignored), so the border never shows. |
+| SGB border around the picture | gap | M: `Machine::set_sgb_border` and the 256x224 size exist, and `Emulation > Console` can build an SGB machine now, but no row turns the border on, so it never shows. |
 
 ## Input
 
@@ -97,8 +97,8 @@ Sizes: S is a few hours in one module, M a day across two, L more than that.
 
 | Feature | TendyEmu | Where, or what a gap needs |
 | --- | --- | --- |
-| Choose the console (auto, DMG, colour, SGB) | gap | S: `Emulation > Console` is written to `config.toml` and `loader.rs` ignores it (`GbOptions` is always auto). |
-| Boot ROM: off, built-in, or a file | gap | M: `Emulation > Boot ROM` is written and ignored; `loader.rs` passes `boot_rom: None`. |
+| Choose the console (auto, DMG, colour, SGB) | yes | Emulation > Console |
+| Boot ROM: off, built-in, or a file | yes | Emulation > Boot ROM |
 | Keep 30, 60 or 120 seconds of play to rewind | gap | S: `Emulation > Rewind` offers 0/5/10/30/60 s; 120 s is gone. |
 | Hold `F8` to walk the picture back | yes | Game > Rewind (hold F8) |
 | Step back one snapshot | yes | Game > Step back |
@@ -129,7 +129,7 @@ Sizes: S is a few hours in one module, M a day across two, L more than that.
 | An unknown flag is refused by name | gap | S: nothing reads flags, so nothing is refused. |
 | Start options: `--scale`, `--fullscreen`, `--no-audio` | gap | S: same; the rows do all three. |
 | A headless run: `--frames`, `--screenshot`, `--write-config` | gap | M: the M5 headless lane builds it; until it lands there is no `--frames`. |
-| Boot and console overrides: `--boot-rom`, `--cgb`, `--sgb` | gap | S: same; they wait on the Boot ROM and Console rows working. |
+| Boot and console overrides: `--boot-rom`, `--cgb`, `--sgb` | gap | S: the Console and Boot ROM rows work now; the flags themselves are not parsed yet. |
 | `--link`, `--link-port` | gap | M: they wait on the link UI. |
 | `--trace-pc`, `--trace-swi` | gap | M: they wait on the trace panel (#48). |
 
