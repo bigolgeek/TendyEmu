@@ -59,7 +59,7 @@ full, including the settings that only appeared in its config file.
 
 | Feature | TendyEmu | Note |
 |---|---|---|
-| Mute | gap | no mute row and no key; `M` opens the drawer |
+| Mute | gap | the `Audio > Mute` row is in; `M` still opens the drawer in `main.rs` |
 | Per-channel gains, six channels | gap | no mixer rows |
 | Per-channel pans, six channels | gap | no stereo placement |
 | Three-band equaliser | gap | no EQ |

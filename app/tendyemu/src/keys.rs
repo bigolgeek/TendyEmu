@@ -112,7 +112,7 @@ pub const KEY_NAMES: &[Key] = &[
 /// layouts, and rewind holds it only where no button does (#78).
 pub const RESERVED: &[(Key, &str)] = &[
     ("P", "pauses the game"),
-    ("M", "opens the drawer"),
+    ("M", "mutes the sound"),
     ("Tab", "fast-forwards while held"),
     ("F1", "opens the drawer"),
     ("F2", "speeds the game up"),

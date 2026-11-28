@@ -1,7 +1,7 @@
 //! The status bar: one line under the picture (DESIGN §6.1, §7.7).
 //!
 //! The words are the GB front end's, over whatever core is running. A narrow bar drops the title
-//! first, then counts the stat fields it had to leave out (`+N`); `MUTED`/`PAUSED` and the notice
+//! first, then counts the stat fields it had to leave out (`+N`); `MUTE`/`PAUSED` and the notice
 //! stay to the end.
 
 use tendy_core::SystemKind;
@@ -100,7 +100,7 @@ impl BarState {
 pub enum WordKind {
     /// The ROM title: the first thing dropped.
     Title,
-    /// `MUTED`, `PAUSED`: never dropped before a stat field.
+    /// `MUTE`, `PAUSED`: never dropped before a stat field.
     Word,
     /// The right-hand notice slot.
     Notice,
@@ -115,7 +115,7 @@ pub struct Word {
     pub kind: WordKind,
 }
 
-/// The words of the left-hand group, in the order the bar draws them: title, `MUTED`, `PAUSED`,
+/// The words of the left-hand group, in the order the bar draws them: title, `MUTE`, `PAUSED`,
 /// then the stat fields. The notice is not here: it owns the right-hand slot.
 pub fn status_words(state: &BarState) -> Vec<Word> {
     let mut words = Vec::new();
@@ -127,7 +127,7 @@ pub fn status_words(state: &BarState) -> Vec<Word> {
     }
     if state.muted {
         words.push(Word {
-            text: "MUTED".to_string(),
+            text: "MUTE".to_string(),
             kind: WordKind::Word,
         });
     }
@@ -282,7 +282,7 @@ mod tests {
         let words = status_words(&state);
         let (kept, _) = fitted(&words, 0.0, 7.0);
         let texts: Vec<&str> = kept.iter().map(|word| word.text.as_str()).collect();
-        assert!(texts.contains(&"MUTED"));
+        assert!(texts.contains(&"MUTE"));
         assert!(texts.contains(&"PAUSED"));
     }
 }

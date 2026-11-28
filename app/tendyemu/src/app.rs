@@ -70,6 +70,8 @@ impl App {
     /// An app with no game open, reading and writing under `paths`.
     pub fn new(paths: Paths) -> App {
         let recents = recents::load(&paths);
+        // #81: mute is a setting, so a restart comes back as the last run left it.
+        let muted = config::load(&paths).config.get(config::APP, "mute") == Some("true");
         App {
             paths,
             machine: None,
@@ -82,7 +84,7 @@ impl App {
             fast_forward: false,
             rewinding: false,
             paused: false,
-            muted: false,
+            muted,
             quit: false,
             held: Vec::new(),
             fps: 0.0,
@@ -221,6 +223,8 @@ impl App {
             }
             "F5" => states::save_selected(self),
             "F7" => states::load_selected(self),
+            // #81: M silences the mix and remembers it; the drawer shows the same switch.
+            "M" => audio::toggle_mute(self),
             _ => false,
         }
     }

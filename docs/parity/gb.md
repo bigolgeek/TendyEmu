@@ -51,7 +51,7 @@ Sizes: S is a few hours in one module, M a day across two, L more than that.
 | Hover a row, walk with the wheel, click outside or right click to go back | gap | S: `main.rs` reads a left click on an open drawer only; hovering, the wheel and outside or right clicks are not read. |
 | `F1` toggles the status bar | gap | S: `F1` opens the drawer here; the bar has its own row on the Emulation page. |
 | `F11` opens and closes the drawer | gap | S: bind `F11` in `main.rs`; `Esc`, `M` and `F1` open it today. |
-| `M` mutes and unmutes | gap | S: no audio rows exist, and `M` opens the drawer instead. |
+| `M` mutes and unmutes | gap | S: `App::hotkey("M")` toggles the mix mute; `main.rs` still opens the drawer on `M`. |
 | The status bar says `REW` while rewinding | gap | S: `BarState` has no rewinding field; the fps slot only dashes. |
 | `R` resets without the drawer | gap | S: `main.rs` has no `R` binding; Game > Reset works. |
 
@@ -77,8 +77,8 @@ Sizes: S is a few hours in one module, M a day across two, L more than that.
 
 | Feature | TendyEmu | Where, or what a gap needs |
 | --- | --- | --- |
-| Volume | gap | S: the Audio page has no rows; `app.muted` is set by nothing. |
-| Mute, as a row and as `M` | gap | S: same gap as Volume, plus the key. |
+| Volume | yes | Audio > Volume |
+| Mute, as a row and as `M` | gap | S: `Audio > Mute` is in `audio.rs`, and `App::hotkey("M")` toggles it; `main.rs` still opens the drawer on `M`. |
 | Mute each of the four channels | gap | S: `Capability::ChannelMask` is reported by the core, no row uses it. |
 | Sample rate auto / 44.1 / 48 / 96 kHz | gap | S: `audio::negotiate_rate` exists, no row chooses a rate. |
 | SGB sound from an SGB cartridge image | gap | M: `Emulation > SGB sound ROM` exists but `loader.rs` passes `sgb_sound_rom: None`. |

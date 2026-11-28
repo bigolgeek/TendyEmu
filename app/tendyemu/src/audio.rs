@@ -22,7 +22,9 @@ use std::sync::{Arc, Mutex};
 use tendy_core::{Machine, SystemKind};
 
 use crate::app::App;
-use crate::menu::{Row, RowAct};
+use crate::config;
+use crate::menu::{Row, RowAct, RowKind, Systems};
+use crate::settings::Direction;
 
 /// The rate a machine is told to produce at until a device answers with its own.
 pub const SAMPLE_RATE: u32 = 48_000;
@@ -45,14 +47,131 @@ pub const TRIM_MAX: f32 = 0.005;
 /// How hard the fill controller leans: 4 % of the fill error saturates the trim.
 pub const FILL_GAIN: f64 = 0.04;
 
-/// No rows yet: the volume and rate rows need `App::setting`, which is #21's.
-pub fn rows(_app: &App) -> Vec<Row> {
-    Vec::new()
+/// The Audio page's rows, in drawer order (issue #81).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AudioRow {
+    Volume,
+    Mute,
 }
 
-/// No audio row does anything yet.
-pub fn on_row(_app: &mut App, _index: usize, _act: RowAct) -> bool {
-    false
+/// The rows, in the order [`on_row`] numbers them.
+pub const ROWS: [AudioRow; 2] = [AudioRow::Volume, AudioRow::Mute];
+
+/// One volume step: the issue's 5, 0 to 100.
+pub const VOLUME_STEP: u8 = 5;
+
+/// The volume in force for the running system, 0-100: `[app] volume` unless the system's own
+/// section overrides it. With no game open the shared key reads: there is no system to override
+/// it, and the row must write where it reads. A hand-edited value outside the range reads at the
+/// nearest end.
+pub fn volume(app: &App) -> u8 {
+    let value = match app.system() {
+        Some(system) => app.setting(system, "volume"),
+        None => config::load(app.paths())
+            .config
+            .get(config::APP, "volume")
+            .map(str::to_string),
+    };
+    value
+        .and_then(|value| value.trim().parse::<i64>().ok())
+        .unwrap_or(100)
+        .clamp(0, 100) as u8
+}
+
+/// The next volume one Left or Right step reaches. The ends hold: 0 and 100 do not wrap.
+pub fn stepped_volume(volume: u8, direction: Direction) -> u8 {
+    match direction {
+        Direction::Left => volume.saturating_sub(VOLUME_STEP),
+        Direction::Right => volume.saturating_add(VOLUME_STEP).min(100),
+    }
+}
+
+/// The Audio page: the volume slider, then mute. Both are shared rows: the mix is one sound for
+/// every console (issue #81).
+pub fn rows(app: &App) -> Vec<Row> {
+    let on_off = if app.muted() { "On" } else { "Off" };
+    vec![
+        Row {
+            label: "Volume".to_string(),
+            value: volume(app).to_string(),
+            kind: RowKind::Choice,
+            desc: "How loud the mix plays, 0 to 100 in steps of five.",
+            hotkey: "",
+            systems: Systems::ALL,
+            requires: None,
+            act: None,
+        },
+        Row {
+            label: "Mute".to_string(),
+            value: on_off.to_string(),
+            kind: RowKind::Toggle,
+            desc: "Silence the mix; the game keeps running.",
+            hotkey: "M",
+            systems: Systems::ALL,
+            requires: None,
+            act: None,
+        },
+    ]
+}
+
+/// Writes the mute switch and remembers it in `[app] mute`.
+pub fn toggle_mute(app: &mut App) -> bool {
+    let muted = !app.muted();
+    app.set_muted(muted);
+    match config::write_value(
+        app.paths(),
+        config::APP,
+        "mute",
+        if muted { "true" } else { "false" },
+    ) {
+        Ok(()) => true,
+        Err(why) => {
+            app.show_notice(format!("mute setting not written: {why}"), true);
+            true
+        }
+    }
+}
+
+/// A step on the Volume row: one setting, written where the value in force already lives, so the
+/// row and the file can never disagree. A system section that stores `volume` keeps it; otherwise
+/// the shared `[app]` key is written.
+fn step_volume(app: &mut App, direction: Direction) -> bool {
+    let current = volume(app);
+    let next = stepped_volume(current, direction);
+    if next == current {
+        return false;
+    }
+    let system = app.system().unwrap_or(SystemKind::Gb);
+    let section = if app.system().is_some()
+        && config::load(app.paths())
+            .config
+            .get(system.key(), "volume")
+            .is_some()
+    {
+        system.key()
+    } else {
+        config::APP
+    };
+    match config::write_value(app.paths(), section, "volume", &next.to_string()) {
+        Ok(()) => true,
+        Err(why) => {
+            app.show_notice(format!("volume setting not written: {why}"), true);
+            false
+        }
+    }
+}
+
+/// A row action: index 0 steps the volume, index 1 flips mute.
+pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
+    let Some(row) = ROWS.get(index).copied() else {
+        return false;
+    };
+    match (row, act) {
+        (AudioRow::Volume, RowAct::Step(direction)) => step_volume(app, direction),
+        (AudioRow::Volume, RowAct::Activate) => step_volume(app, Direction::Right),
+        (AudioRow::Mute, RowAct::Activate | RowAct::Step(_)) => toggle_mute(app),
+        _ => false,
+    }
 }
 
 // ------------------------------------------------------------------------------------- the ring
@@ -430,11 +549,7 @@ impl Mixer {
                 break;
             }
             let source = &mut self.buffer[..frames * 2];
-            if gain != 1.0 {
-                for sample in source.iter_mut() {
-                    *sample *= gain;
-                }
-            }
+            apply_gain(source, gain);
             self.converter.convert(source, &mut self.resampled);
             self.ring.push_stereo(&self.resampled);
             pushed += self.resampled.len() / 2;
@@ -459,6 +574,15 @@ impl Mixer {
     /// The fill controller's current stretch of the source rate.
     pub fn trim(&self) -> f32 {
         self.converter.trim()
+    }
+}
+
+/// Scales every sample in place. A gain of exactly one is left alone.
+pub fn apply_gain(samples: &mut [f32], gain: f32) {
+    if gain != 1.0 {
+        for sample in samples.iter_mut() {
+            *sample *= gain;
+        }
     }
 }
 
@@ -531,7 +655,7 @@ pub fn on_frame(app: &mut App) {
         discard(app);
         return;
     }
-    let gain = gain(app);
+    let gain = mix_gain(app);
     LIVE.with(|cell| {
         let mut live = cell.borrow_mut();
         if live.is_none() && !ATTEMPTED.get() {
@@ -575,17 +699,13 @@ pub fn on_frame(app: &mut App) {
     });
 }
 
-/// The volume the `[app]` section names, or full volume until #21 reads the file.
-fn gain(app: &App) -> f32 {
+/// The gain the mix plays at: the volume the settings name, or silence while muted. Mute is a
+/// gain of zero, not a stopped core: the machine runs on and unmute restores the old level.
+pub fn mix_gain(app: &App) -> f32 {
     if app.muted() {
         return 0.0;
     }
-    let system = app.system().unwrap_or(SystemKind::Gb);
-    let volume = app
-        .setting(system, "volume")
-        .and_then(|value| value.trim().parse::<u8>().ok())
-        .unwrap_or(100);
-    volume_gain(volume)
+    volume_gain(volume(app))
 }
 
 /// The rate the `[app]` section's `audio_rate` asks the card for; `0` and none mean the card's own

@@ -76,8 +76,8 @@ status word only.
 
 | feature | status | where / why not |
 |---|---|---|
-| Mute toggle | gap | S: `App::set_muted` has no caller and no row; M opens the drawer. Add the row in `audio.rs` and the M branch in `main.rs` |
-| Volume row | gap | S: `audio.rs` returns no rows; the mixer already honours the value |
+| Mute toggle | gap | S: `Audio > Mute` and `App::hotkey("M")` are in; `main.rs` still opens the drawer on `M` |
+| Volume row | yes | `drawer: Audio > Volume` |
 | Eight DSP voice toggles | gap | S: `audio.rs` returns no rows; the wrapper already answers `channel_names` and `set_channel_mask` with eight voices |
 | Sound output, resampled to the card | yes | `tests: tests/audio.rs::a_tone_survives_every_core_rate` |
 
