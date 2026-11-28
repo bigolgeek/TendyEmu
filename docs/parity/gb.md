@@ -81,8 +81,8 @@ Sizes: S is a few hours in one module, M a day across two, L more than that.
 | Mute, as a row and as `M` | gap | S: `Audio > Mute` is in `audio.rs`, and `App::hotkey("M")` toggles it; `main.rs` still opens the drawer on `M`. |
 | Mute each of the four channels | gap | S: `Capability::ChannelMask` is reported by the core, no row uses it. |
 | Sample rate auto / 44.1 / 48 / 96 kHz | gap | S: `audio::negotiate_rate` exists, no row chooses a rate. |
-| SGB sound from an SGB cartridge image | gap | M: `Emulation > SGB sound ROM` exists but `loader.rs` passes `sgb_sound_rom: None`. |
-| SGB border around the picture | gap | M: `Machine::set_sgb_border` and the 256x224 size exist, and `Emulation > Console` can build an SGB machine now, but no row turns the border on, so it never shows. |
+| SGB sound from an SGB cartridge image | yes | Emulation > SGB sound ROM |
+| SGB border around the picture | yes | frame 256x224 |
 
 ## Input
 
