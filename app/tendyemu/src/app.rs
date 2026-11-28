@@ -14,7 +14,7 @@ use crate::menu::{self, ItemAct, Level, Menu, Module, Request, RowAct};
 use crate::paths::Paths;
 use crate::recents::{self, Recent};
 use crate::status_bar::{self, BarState};
-use crate::timing::{FramePacer, SPEEDS};
+use crate::timing::{self, FramePacer};
 use crate::{
     audio, avi, caps, config, display, first_run, gamepad, games, keys, loader, record, rewind,
     screenshot, settings, states, switch, thumb,
@@ -45,7 +45,6 @@ pub struct App {
     menu: Menu,
     pacer: FramePacer,
     recents: Vec<Recent>,
-    speed: f64,
     fast_forward: bool,
     /// The rewind key is down: `tick` restores snapshots instead of running frames.
     rewinding: bool,
@@ -80,7 +79,6 @@ impl App {
             menu: Menu::new(),
             pacer: FramePacer::new(60.0),
             recents,
-            speed: 1.0,
             fast_forward: false,
             rewinding: false,
             paused: false,
@@ -169,35 +167,30 @@ impl App {
         self.muted = muted;
     }
 
-    /// The session speed setting: 1x, 2x, 3x or 4x.
+    /// The chosen speed: 0.25x, 0.5x, 1x, 2x, 3x or 4x, read from the settings file so the row,
+    /// the keys and the pacer all see one value (#83).
     pub fn speed(&self) -> f64 {
-        self.speed
+        timing::speed(self)
     }
 
     /// The speed the pacer runs at right now: the held fast-forward wins over the setting.
     pub fn effective_speed(&self) -> f64 {
-        if self.fast_forward { 4.0 } else { self.speed }
+        if self.fast_forward { 4.0 } else { self.speed() }
     }
 
+    /// Remembers `speed`, snapped to the nearest stop on the ladder.
     pub fn set_speed(&mut self, speed: f64) {
-        self.speed = SPEEDS
-            .into_iter()
-            .find(|allowed| (*allowed - speed).abs() < f64::EPSILON)
-            .unwrap_or(1.0);
+        timing::remember(self, speed);
     }
 
-    /// Steps to the next speed, wrapping 4x back to 1x.
+    /// Steps to the next faster speed; at 4x the ladder holds, as it does at 0.25x.
     pub fn cycle_speed(&mut self) {
-        let at = SPEEDS
-            .iter()
-            .position(|speed| (*speed - self.speed).abs() < f64::EPSILON)
-            .unwrap_or(0);
-        self.speed = SPEEDS[(at + 1) % SPEEDS.len()];
+        timing::step(self, settings::Direction::Right);
     }
 
-    /// The session keys by name, one action each: `P` pause, `F2` next speed, `F3` previous
-    /// speed, `F5` save the selected state slot, `F7` load it. `false` for a key this window does
-    /// not use, or for `F5`/`F7` with no game.
+    /// The session keys by name, one action each: `P` pause, `F2`/`]` the next speed,
+    /// `F3`/`[` the previous speed, `M` mute, `F5` save the selected state slot, `F7` load it.
+    /// `false` for a key this window does not use, or for `F5`/`F7` with no game.
     pub fn hotkey(&mut self, key: &str) -> bool {
         // #74: a game button keeps its key; the window's own key does nothing while one is bound
         // to it, so the player never gets two actions from one press.
@@ -209,18 +202,12 @@ impl App {
                 self.toggle_pause();
                 true
             }
-            "F2" => {
-                self.cycle_speed();
-                true
-            }
-            "F3" => {
-                let at = SPEEDS
-                    .iter()
-                    .position(|speed| (*speed - self.speed).abs() < f64::EPSILON)
-                    .unwrap_or(0);
-                self.set_speed(SPEEDS[(at + SPEEDS.len() - 1) % SPEEDS.len()]);
-                true
-            }
+            "F2" => timing::step(self, settings::Direction::Right),
+            "F3" => timing::step(self, settings::Direction::Left),
+            // #83: the side keys step the same ladder the Speed row shows; a held key stops at
+            // the ends, so it can never wrap from slowest to fastest.
+            "LeftBracket" => timing::step(self, settings::Direction::Left),
+            "RightBracket" => timing::step(self, settings::Direction::Right),
             "F5" => states::save_selected(self),
             "F7" => states::load_selected(self),
             // #81: M silences the mix and remembers it; the drawer shows the same switch.
@@ -692,6 +679,7 @@ impl App {
             Module::Switch => switch::on_row(self, at.index, act),
             Module::Config => config::on_row(self, at.index, act),
             Module::Settings => settings::on_row(self, at.index, act),
+            Module::Timing => timing::on_row(self, at.index, act),
             Module::Paths => crate::paths::on_row(self, at.index, act),
             Module::Games => games::on_row(self, at.index, act),
             Module::States => states::on_row(self, at.index, act),

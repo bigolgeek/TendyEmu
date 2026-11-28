@@ -27,7 +27,7 @@ pub struct BarState {
     pub fps: f64,
     /// The rate the pacer aims at: the running core's own.
     pub target_fps: f64,
-    /// The session speed: 1.0 at 1x, 2.0-4.0 while fast-forwarding.
+    /// The session speed: 0.25 or 0.5 while slowed, 1.0 at 1x, 2.0-4.0 while fast-forwarding.
     pub speed: f64,
     /// The running system, drawn as one word. `None` before a game opens.
     pub system: Option<SystemKind>,
@@ -66,9 +66,9 @@ impl Default for BarState {
 }
 
 impl BarState {
-    /// The speed slot's text: `1x`, `2x`, `3x`, `4x`.
+    /// The speed slot's text: `0.25x`, `0.5x`, `1x`, ... `4x`.
     pub fn speed_label(&self) -> String {
-        format!("{}x", self.speed.round() as i64)
+        format!("{}x", self.speed)
     }
 
     /// The rate slot's text: empty with no game, dashes while a game's loop is held, else the

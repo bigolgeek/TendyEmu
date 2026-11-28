@@ -1,10 +1,152 @@
-//! Frame pacing and the run mode (DESIGN §6.1).
+//! Frame pacing and the speed ladder (DESIGN §6.1; issue #83).
 //!
 //! The rate comes from `Machine::frame_rate`, not from a per-system constant, so one pacer runs
-//! every core. Fast-forward is 2x, 3x or 4x only; there is no 1.5x.
+//! every core. The chosen speed is a ladder of six stops, slowest first, and the ends hold: a held
+//! key can slow a game to 0.25x but can never wrap round to 4x.
 
-/// The fast-forward choices: 1x, then 2x, 3x and 4x with nothing between.
-pub const SPEEDS: [f64; 4] = [1.0, 2.0, 3.0, 4.0];
+use crate::app::App;
+use crate::config;
+use crate::menu::{Row, RowAct, RowKind, Systems};
+use crate::settings::Direction;
+
+/// The speed stops, slowest first: 0.25x, 0.5x, 1x, 2x, 3x, 4x. There is no 1.5x.
+pub const SPEEDS: [f64; 6] = [0.25, 0.5, 1.0, 2.0, 3.0, 4.0];
+
+/// The index of 1x: the speed a fresh settings file runs at.
+pub const NORMAL: usize = 2;
+
+/// The `config.toml` key the chosen speed is remembered under. `[app]` holds it for every system;
+/// a system section may repeat it, and then that value wins for that system (§6.2).
+pub const KEY: &str = "speed";
+
+/// The nearest stop to `speed`, so a hand-edited value runs at the closest speed the drawer
+/// offers. Anything not a positive number is 1x.
+pub fn snapped(speed: f64) -> f64 {
+    if !speed.is_finite() || speed <= 0.0 {
+        return 1.0;
+    }
+    SPEEDS.into_iter().fold(1.0, |best, stop| {
+        if (stop - speed).abs() < (best - speed).abs() {
+            stop
+        } else {
+            best
+        }
+    })
+}
+
+/// The speed a settings value means, snapped to the ladder.
+pub fn from_text(text: &str) -> f64 {
+    text.trim().parse::<f64>().map_or(1.0, snapped)
+}
+
+/// The speed in force: the game's system section value first, then `[app]`, then 1x. With no game
+/// open the shared key reads, because there is no system to override it.
+pub fn speed(app: &App) -> f64 {
+    let word = match app.system() {
+        Some(system) => app.setting(system, KEY),
+        None => config::load(app.paths())
+            .config
+            .get(config::APP, KEY)
+            .map(str::to_string),
+    };
+    word.as_deref().map_or(1.0, from_text)
+}
+
+/// The value column's text: `0.25x`, `0.5x`, `1x`, ...
+pub fn label(speed: f64) -> String {
+    format!("{}x", snapped(speed))
+}
+
+/// The settings-file spelling of a speed: `0.25`, `0.5`, `1`, ...
+pub fn word(speed: f64) -> String {
+    format!("{}", snapped(speed))
+}
+
+/// One step along the ladder, held at its ends (the source apps' bracket keys behaved this way: a
+/// held key must never speed a game up).
+pub fn stepped(speed: f64, direction: Direction) -> f64 {
+    let at = SPEEDS
+        .iter()
+        .position(|stop| *stop == snapped(speed))
+        .unwrap_or(NORMAL);
+    let next = match direction {
+        Direction::Left => at.saturating_sub(1),
+        Direction::Right => (at + 1).min(SPEEDS.len() - 1),
+    };
+    SPEEDS[next]
+}
+
+/// The section the next change writes: a system section that already names the key keeps its own
+/// value, otherwise `[app]` — so the row always writes where it reads (#81's volume row does the
+/// same).
+fn write_section(app: &App) -> &'static str {
+    match app.system() {
+        Some(system)
+            if config::load(app.paths())
+                .config
+                .get(system.key(), KEY)
+                .is_some() =>
+        {
+            system.key()
+        }
+        _ => config::APP,
+    }
+}
+
+/// Steps the speed one stop and remembers it, writing the running system's section when that
+/// section already holds the key and `[app]` otherwise. Returns whether the key was consumed; a
+/// settings-file problem is one notice and the old speed stays.
+pub fn step(app: &mut App, direction: Direction) -> bool {
+    let current = speed(app);
+    let next = stepped(current, direction);
+    if next != current {
+        remember(app, next);
+    }
+    true
+}
+
+/// Writes `speed`, snapped to the ladder, to the settings file. A failed write is one notice and
+/// the old value stays in force, because the file is the only copy.
+pub fn remember(app: &mut App, speed: f64) -> bool {
+    match config::write_value(app.paths(), write_section(app), KEY, &word(speed)) {
+        Ok(()) => true,
+        Err(why) => {
+            app.show_notice(format!("speed setting not written: {why}"), true);
+            false
+        }
+    }
+}
+
+/// A module row: the drawer sends its activation back to [`on_row`].
+fn row(label_text: impl Into<String>, value: impl Into<String>) -> Row {
+    Row {
+        label: label_text.into(),
+        value: value.into(),
+        kind: RowKind::Choice,
+        desc: "How fast the emulated game runs",
+        hotkey: "",
+        systems: Systems::ALL,
+        requires: None,
+        act: None,
+    }
+}
+
+/// The Emulation page's `SPEED` row, shared by every system.
+pub fn rows(app: &App) -> Vec<Row> {
+    vec![row("Speed", label(speed(app)))]
+}
+
+/// Steps the Speed row: Enter or Right one stop faster, Left one stop slower.
+pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
+    if index != 0 {
+        return false;
+    }
+    match act {
+        RowAct::Step(Direction::Left) => step(app, Direction::Left),
+        RowAct::Step(_) | RowAct::Activate => step(app, Direction::Right),
+        RowAct::Key(_) => false,
+    }
+}
 
 /// Frames the pacer may run in one tick before it gives up catching up.
 pub const CATCH_UP_LIMIT: u32 = 4;
@@ -194,5 +336,38 @@ mod tests {
             assert_eq!(skip.step().step(), skip);
         }
         assert_eq!(Frameskip::from_name("sometimes"), None);
+    }
+
+    #[test]
+    fn the_speed_ladder_is_six_stops_slowest_first() {
+        assert_eq!(SPEEDS, [0.25, 0.5, 1.0, 2.0, 3.0, 4.0]);
+        assert_eq!(SPEEDS[NORMAL], 1.0);
+        for speed in SPEEDS {
+            assert_eq!(from_text(&word(speed)), speed);
+            assert_eq!(label(speed), format!("{}x", speed));
+        }
+        assert_eq!(label(0.25), "0.25x");
+        assert_eq!(label(0.5), "0.5x");
+    }
+
+    #[test]
+    fn a_hand_edited_speed_runs_at_the_nearest_stop() {
+        assert_eq!(snapped(1.5), 1.0);
+        assert_eq!(snapped(2.5), 2.0);
+        assert_eq!(snapped(3.9), 4.0);
+        assert_eq!(from_text("0.3"), 0.25);
+        assert_eq!(from_text("nonsense"), 1.0);
+        assert_eq!(from_text("-2"), 1.0);
+        assert_eq!(from_text(""), 1.0);
+    }
+
+    #[test]
+    fn the_ends_of_the_ladder_hold() {
+        assert_eq!(stepped(0.25, Direction::Left), 0.25);
+        assert_eq!(stepped(0.25, Direction::Right), 0.5);
+        assert_eq!(stepped(1.0, Direction::Left), 0.5);
+        assert_eq!(stepped(1.0, Direction::Right), 2.0);
+        assert_eq!(stepped(4.0, Direction::Right), 4.0);
+        assert_eq!(stepped(4.0, Direction::Left), 3.0);
     }
 }
