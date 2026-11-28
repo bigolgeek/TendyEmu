@@ -196,8 +196,9 @@ impl App {
     }
 
     /// The session keys by name, one action each: `P` pause, `F2` next speed, `F3` previous
-    /// speed, `F5` save the selected state slot, `F7` load it. `false` for a key this window does
-    /// not use, or for `F5`/`F7` with no game.
+    /// speed, `F5` save the selected state slot, `F7` load it, `R` reset, `F6` screenshot, `F1`
+    /// the status bar, `F11` the drawer. `false` for a key this window does not use, or for a
+    /// slot key with no game (#82).
     pub fn hotkey(&mut self, key: &str) -> bool {
         // #74: a game button keeps its key; the window's own key does nothing while one is bound
         // to it, so the player never gets two actions from one press.
@@ -225,6 +226,11 @@ impl App {
             "F7" => states::load_selected(self),
             // #81: M silences the mix and remembers it; the drawer shows the same switch.
             "M" => audio::toggle_mute(self),
+            // #82: the four keys the old apps had. R asks nothing, as a reset is not a save.
+            "R" => self.reset(),
+            "F6" => screenshot::take(self),
+            "F1" => settings::toggle_status_bar(self),
+            "F11" => self.toggle_drawer(),
             _ => false,
         }
     }
@@ -246,6 +252,37 @@ impl App {
             self.pacer.reset();
         }
         self.rewinding = on;
+    }
+
+    /// Whether a rewind key is held (#82). The bar reads this to put `REW` in the speed slot.
+    pub fn rewinding(&self) -> bool {
+        self.rewinding
+    }
+
+    /// Presses the console's reset button: the machine goes back to power-on, the rewind ring is
+    /// dropped (it held the timeline before the reset, and walking back into it would be a
+    /// different game than the one on screen — the old app's `R` key), and the bar says `reset`.
+    /// A reset asks nothing: it is not a save (#82). `false` with no game.
+    pub fn reset(&mut self) -> bool {
+        let Some(machine) = self.machine.as_mut() else {
+            return false;
+        };
+        machine.reset();
+        rewind::forget(self);
+        self.pacer.reset();
+        self.show_notice("reset", false);
+        true
+    }
+
+    /// `F11`: closes an open drawer, opens a closed one, and re-asks the modules for their rows.
+    fn toggle_drawer(&mut self) -> bool {
+        if self.menu.is_open() {
+            self.menu.close();
+        } else {
+            self.menu.open();
+        }
+        self.refresh();
+        true
     }
 
     /// Forgets the rate bucket: no frames ran this tick, so there is no rate to report.
@@ -364,6 +401,7 @@ impl App {
             frame: self.machine.as_ref().map_or(0, |machine| machine.frames()),
             muted: self.muted,
             paused: self.paused,
+            rewinding: self.rewinding,
             held: self.held() || self.rewinding,
             notice: self.notice.as_ref().map(|notice| notice.text.clone()),
             notice_error: self.notice.as_ref().is_some_and(|notice| notice.error),
@@ -663,12 +701,7 @@ impl App {
                 self.set_paused(true);
                 true
             }
-            Request::Reset => {
-                if let Some(machine) = self.machine.as_mut() {
-                    machine.reset();
-                }
-                true
-            }
+            Request::Reset => self.reset(),
             Request::Quit => {
                 self.quit_app();
                 true

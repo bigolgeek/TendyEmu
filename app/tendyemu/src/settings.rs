@@ -151,6 +151,20 @@ const REWIND_CHOICES: [&str; 5] = ["0", "5", "10", "30", "60"];
 const CONSOLE_CHOICES: [&str; 4] = ["auto", "dmg", "cgb", "sgb"];
 const BOOT_CHOICES: [&str; 3] = ["off", "builtin", "file"];
 
+/// The section a shared row writes: the running system's own section while it stores the key
+/// (§6.2 lets a system section repeat any `[app]` key and win), else `[app]`.
+///
+/// The row's value and the `F1` key both go through here, so a section value is flipped where it
+/// lives instead of being shadowed by a fresh `[app]` line (#82).
+fn shared_section(config: &Config, running: Option<SystemKind>, row: Row) -> &'static str {
+    let system = system(row).or(running).unwrap_or(SystemKind::Gb);
+    if config.get(system.key(), key(row)).is_some() {
+        system.key()
+    } else {
+        config::APP
+    }
+}
+
 /// The value the row currently shows: the game's system, then `[app]`, then the default.
 fn current(config: &Config, running: Option<SystemKind>, row: Row) -> String {
     let system = system(row).or(running).unwrap_or(SystemKind::Gb);
@@ -243,8 +257,40 @@ pub fn apply(config: &mut Config, running: Option<SystemKind>, row: Row, act: Ro
         }
         _ => return false,
     };
-    config.set(section(row), key(row), value);
+    let section = match row {
+        Row::StatusBar | Row::Rewind => shared_section(config, running, row),
+        _ => section(row),
+    };
+    config.set(section, key(row), value);
     true
+}
+
+/// The `F1` key: flips the status bar, writes it where the row reads it, and says which way it
+/// went. The key and the row can never disagree (#82).
+pub fn toggle_status_bar(app: &mut App) -> bool {
+    let running = app.system();
+    let mut config = config::load(app.paths()).config;
+    let on = text(&config, running, Row::StatusBar) != "Off";
+    let value = if on { "false" } else { "true" };
+    let section = shared_section(&config, running, Row::StatusBar);
+    config.set(section, key(Row::StatusBar), value);
+    match config::save(app.paths(), &config) {
+        Ok(()) => {
+            app.show_notice(
+                if value == "true" {
+                    "status bar on"
+                } else {
+                    "status bar off"
+                },
+                false,
+            );
+            true
+        }
+        Err(why) => {
+            app.show_notice(format!("status bar setting not written: {why}"), true);
+            false
+        }
+    }
 }
 
 /// The drawer's `SETTINGS` rows for the running system.
@@ -315,6 +361,28 @@ pub fn on_frame(_app: &mut App) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_status_bar_in_a_system_section_is_flipped_where_it_lives() {
+        let mut config = Config::new();
+        config.set("gb", "status_bar", "false");
+        let running = Some(SystemKind::Gb);
+        assert_eq!(text(&config, running, Row::StatusBar), "Off");
+
+        assert!(apply(
+            &mut config,
+            running,
+            Row::StatusBar,
+            RowAct::Activate
+        ));
+        assert_eq!(config.get("gb", "status_bar"), Some("true"));
+        assert_eq!(
+            config.get(config::APP, "status_bar"),
+            None,
+            "no [app] line is written to shadow the section"
+        );
+        assert_eq!(text(&config, running, Row::StatusBar), "On");
+    }
 
     #[test]
     fn a_toggle_flips_both_ways() {

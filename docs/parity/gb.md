@@ -45,15 +45,15 @@ Sizes: S is a few hours in one module, M a day across two, L more than that.
 | Fast-forward while `Tab` is held | yes | key Tab |
 | Fast-forward speed, 1x to 4x | yes | key F2, key F3 |
 | The status bar under the picture | yes | Emulation > Status bar |
-| Open the drawer (also `M` and `F1`) | yes | key M |
+| Open the drawer (also `F11`) | yes | key F11, key F1 |
 | `Escape` goes back one level, then closes the drawer | yes | key Escape |
 | Click a row in the drawer | yes | mouse click |
 | Hover a row, walk with the wheel, click outside or right click to go back | gap | S: `main.rs` reads a left click on an open drawer only; hovering, the wheel and outside or right clicks are not read. |
-| `F1` toggles the status bar | gap | S: `F1` opens the drawer here; the bar has its own row on the Emulation page. |
-| `F11` opens and closes the drawer | gap | S: bind `F11` in `main.rs`; `Esc`, `M` and `F1` open it today. |
-| `M` mutes and unmutes | gap | S: `App::hotkey("M")` toggles the mix mute; `main.rs` still opens the drawer on `M`. |
-| The status bar says `REW` while rewinding | gap | S: `BarState` has no rewinding field; the fps slot only dashes. |
-| `R` resets without the drawer | gap | S: `main.rs` has no `R` binding; Game > Reset works. |
+| `F1` toggles the status bar | yes | key F1, Emulation > Status bar |
+| `F11` opens and closes the drawer | yes | key F11 |
+| `M` mutes and unmutes | yes | key M, Audio > Mute |
+| The status bar says `REW` while rewinding | yes | slot REW |
+| `R` resets without the drawer | yes | key R |
 
 ## Picture
 
@@ -70,7 +70,7 @@ Sizes: S is a few hours in one module, M a day across two, L more than that.
 | The three DMG shade sets (green, grey, pocket) | gap | S: the core has the tables (`palette::table`) and `GbMachine` holds a palette, but `GbOptions` carries none and no row chooses one. Add a palette field, a `Video > Palette` row, and pass it in `loader.rs`. |
 | The LCD filter (none, grid, grid + ghost, doubler) | gap | M: `display.rs` has the buffer and the scaling hook only. Needs `app/tendyemu/src/gb/filter.rs`, a `Video > Filter` row and the draw call. |
 | Frameskip off or auto | gap | M: `timing.rs` paces frames but nothing skips them and there is no row. |
-| `F6` takes a screenshot | gap | S: no `F6` binding in `main.rs`. |
+| `F6` takes a screenshot | gap | S: the row and `App::hotkey("F6")` write the PNG and name it; `main.rs` does not send `F6` yet. |
 | `F9` starts and stops a recording | gap | S: no `F9` binding in `main.rs`. |
 
 ## Sound
@@ -78,7 +78,7 @@ Sizes: S is a few hours in one module, M a day across two, L more than that.
 | Feature | TendyEmu | Where, or what a gap needs |
 | --- | --- | --- |
 | Volume | yes | Audio > Volume |
-| Mute, as a row and as `M` | gap | S: `Audio > Mute` is in `audio.rs`, and `App::hotkey("M")` toggles it; `main.rs` still opens the drawer on `M`. |
+| Mute, as a row and as `M` | yes | key M, Audio > Mute |
 | Mute each of the four channels | gap | S: `Capability::ChannelMask` is reported by the core, no row uses it. |
 | Sample rate auto / 44.1 / 48 / 96 kHz | gap | S: `audio::negotiate_rate` exists, no row chooses a rate. |
 | SGB sound from an SGB cartridge image | gap | M: `Emulation > SGB sound ROM` exists but `loader.rs` passes `sgb_sound_rom: None`. |
