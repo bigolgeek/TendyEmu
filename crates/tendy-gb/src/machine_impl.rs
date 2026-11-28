@@ -141,6 +141,18 @@ impl GbMachine {
         self.palette = name;
     }
 
+    /// Gives a Super Game Boy its sound program from the user's own cartridge image: the second
+    /// half of [`GbOptions::sgb_sound_rom`], for a front end that decides after the machine is
+    /// built. The file is the caller's to read and check (`sgb::sound::load_rom`); this hands the
+    /// bytes to the core's own [`Machine::set_sgb_sound`].
+    ///
+    /// `None` when the driver booted or the machine is not an SGB; `Some` is the one line saying
+    /// why the image's boot table was not the measured one (the chip exists but stays silent, so
+    /// the game's own sound is never lost to a bad file).
+    pub fn set_sgb_sound(&mut self, rom: Vec<u8>) -> Option<String> {
+        self.core.set_sgb_sound(rom)
+    }
+
     /// True when the machine is a Super Game Boy console.
     fn is_sgb(&self) -> bool {
         self.core.bus.ppu.sgb.enabled()

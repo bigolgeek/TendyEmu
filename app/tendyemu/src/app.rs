@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-use tendy_core::{Capabilities, Frame, Machine, SystemKind};
+use tendy_core::{Capabilities, Capability, Frame, Machine, SystemKind};
 
 use crate::battery;
 use crate::menu::{self, ItemAct, Level, Menu, Module, Request, RowAct};
@@ -25,6 +25,9 @@ use crate::{
 /// One bucket alone cannot report 59.7 on a 144 Hz display: whole frames in half a second come to
 /// 29 or 30, which reads 58 or 60. The bar averages the last complete bucket with the one filling.
 const FPS_BUCKET_SECS: f64 = 0.5;
+
+/// The one line a Super Game Boy with no sound image shows: the row that fixes it, and where.
+const SGB_SOUND_SETTING: &str = "no SGB sound — set \"SGB sound ROM\" in Main menu > Emulation";
 
 /// A line in the status bar's right-hand slot.
 #[derive(Clone, Debug, PartialEq)]
@@ -51,6 +54,8 @@ pub struct App {
     rewinding: bool,
     paused: bool,
     muted: bool,
+    /// The SGB's sound line has been said this run: the same nag on every open would be noise.
+    sgb_noticed: bool,
     quit: bool,
     held: Vec<String>,
     fps: f64,
@@ -85,6 +90,7 @@ impl App {
             rewinding: false,
             paused: false,
             muted,
+            sgb_noticed: false,
             quit: false,
             held: Vec::new(),
             fps: 0.0,
@@ -339,6 +345,52 @@ impl App {
             .to_string()
     }
 
+    /// The `[gb] sgb_rom` file the Emulation page's SGB sound row names, or `None` when the key
+    /// is empty (the setting's default).
+    pub fn sgb_sound_rom(&self) -> Option<PathBuf> {
+        let key = settings::key(settings::Row::SgbSoundRom);
+        config::load(self.paths())
+            .config
+            .value(SystemKind::Gb, key)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+    }
+
+    /// #85: a running Super Game Boy gets its border, and its sound program when the
+    /// `[gb] sgb_rom` row names a file.
+    ///
+    /// A missing or unusable image never costs the game a frame: the border stays, the sound is
+    /// not there, and the bar says so once per app run. The file is read again on the next open,
+    /// so fixing the row takes effect then. Returns the line to show in place of the plain
+    /// "opened" one, or `None` when there is nothing to say.
+    fn attach_sgb(&mut self, machine: &mut dyn Machine) -> Option<String> {
+        if !machine.capabilities().has(Capability::SgbBorder) {
+            return None;
+        }
+        machine.set_sgb_border(true);
+        let Some(path) = self.sgb_sound_rom() else {
+            return self.sgb_notice_once(SGB_SOUND_SETTING.to_string());
+        };
+        let gb = machine.as_any_mut().downcast_mut::<tendy_gb::GbMachine>()?;
+        match tendy_gb::sgb::sound::load_rom(&path) {
+            Ok(rom) => match gb.set_sgb_sound(rom) {
+                None => None,
+                Some(why) => self.sgb_notice_once(format!("SGB sound not loaded: {why}")),
+            },
+            Err(why) => self.sgb_notice_once(format!("SGB sound not loaded: {why}")),
+        }
+    }
+
+    /// The SGB's one line, said once per app run.
+    fn sgb_notice_once(&mut self, line: String) -> Option<String> {
+        if self.sgb_noticed {
+            return None;
+        }
+        self.sgb_noticed = true;
+        Some(line)
+    }
+
     /// The running game's name for the drawer and the bar: the file's name, else the console's.
     pub fn cart_title(&self) -> String {
         if let Some(name) = self.rom.as_deref().and_then(Path::file_name) {
@@ -452,7 +504,18 @@ impl App {
         let (entry, detected) =
             tendy_detect::open(name, bytes).map_err(|refusal| refusal.to_string())?;
         let bios = self.fds_bios();
-        let console = loader::Console::from_word(&self.gb_console());
+        // #85: `auto` follows the cartridge's own SGB flag (DESIGN §3.2 row 7: `$0146 = $03` and
+        // the old-licensee byte `$014B = $33`), read from the image itself so a cartridge without
+        // the built-in logo still counts. A cartridge that also asks for Colour keeps the Colour
+        // machine — the SGB is a monochrome console — and the drawer's Console row still offers
+        // SGB by name.
+        let sgb_enabled = entry.bytes.get(0x146) == Some(&0x03)
+            && entry.bytes.get(0x14B) == Some(&0x33)
+            && entry.bytes.get(0x143).is_none_or(|flag| flag & 0x80 == 0);
+        let console = match loader::Console::from_word(&self.gb_console()) {
+            loader::Console::Auto if sgb_enabled => loader::Console::Sgb,
+            console => console,
+        };
         let (choice, boot_file) = self.gb_boot_rom();
         let built = loader::build_with(
             &entry,
@@ -470,6 +533,7 @@ impl App {
         } = built;
         let rate = machine.frame_rate();
         machine.set_sample_rate(self.sample_rate);
+        let sgb_notice = self.attach_sgb(machine.as_mut());
 
         // §6.4: the old game's battery is written before its core goes away.
         self.write_battery();
@@ -491,7 +555,8 @@ impl App {
             self.recents = list;
         }
         self.show_notice(
-            built_notice
+            sgb_notice
+                .or(built_notice)
                 .or(detected.notice)
                 .unwrap_or_else(|| format!("{} opened", detected.system.display_name())),
             false,
