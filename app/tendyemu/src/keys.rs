@@ -8,7 +8,8 @@
 //!
 //! `main.rs` asks [`held_names`] which host keys are down; [`on_frame`] turns the names the app
 //! holds into the logical pad. A rebind row takes the next key pressed while the drawer is open
-//! ([`rows`], [`on_row`]), and writes the system's file at once.
+//! ([`rows`], [`on_row`]), and writes the system's file at once. The Reset keys row asks once,
+//! then writes the built-in table back over the system's file (#87).
 //!
 //! The window's own keys are reserved ([`RESERVED`], issue #79): a game button may not hold one,
 //! so the menu, pause, speed, states, rewind and fast-forward can never be locked out. A rebind
@@ -24,7 +25,7 @@ use macroquad::prelude::{KeyCode, is_key_down, is_key_pressed};
 use tendy_core::{Buttons, SystemKind};
 
 use crate::app::App;
-use crate::menu::{self, Module, Ref, Row, RowAct, RowKind};
+use crate::menu::{self, Item, ItemAct, Module, Ref, Row, RowAct, RowKind};
 use crate::paths::Paths;
 
 /// A host key, by the name the keys file and the window table write: `"Z"`, `"Up"`, `"Enter"`.
@@ -135,6 +136,12 @@ pub fn reserved(key: &str) -> Option<&'static str> {
 const ROW_LABELS: [&str; 12] = [
     "Up", "Down", "Left", "Right", "A", "B", "X", "Y", "L", "R", "Start", "Select",
 ];
+
+/// The index of the "Load keys file..." row: after the twelve rebind rows.
+const LOAD_ROW: usize = Buttons::ALL.len();
+
+/// The index of the "Reset keys" row.
+const RESET_ROW: usize = LOAD_ROW + 1;
 
 /// A Game Boy layout: the gb app's own, with the Advance's shoulders on its fixed keys.
 const GB_KEYS: [Key; 12] = [
@@ -418,12 +425,12 @@ pub fn current_pad(app: &App) -> Option<Buttons> {
     live_map(app).map(|(_, map)| pad(app.held_buttons(), &map))
 }
 
-/// The Input page: one rebind row a button, then the keys-file dialog.
+/// The Input page: one rebind row a button, the keys-file dialog, and the reset row.
 pub fn rows(app: &App) -> Vec<Row> {
     let Some((_, map)) = live_map(app) else {
         return vec![Row::info("No game", "", "Open a ROM to change its keys")];
     };
-    let mut rows = Vec::with_capacity(ROW_LABELS.len() + 1);
+    let mut rows = Vec::with_capacity(ROW_LABELS.len() + 2);
     for (index, (button, _)) in Buttons::ALL.iter().enumerate() {
         rows.push(Row {
             label: ROW_LABELS[index].to_string(),
@@ -446,11 +453,32 @@ pub fn rows(app: &App) -> Vec<Row> {
         requires: None,
         act: None,
     });
+    // #87: the row asks once; while the question stands it says so, so the second Enter is not a
+    // surprise wipe.
+    let asking = with_live(app, |entry| entry.reset_asked).unwrap_or(false);
+    rows.push(Row {
+        label: "Reset keys".to_string(),
+        value: if asking {
+            "Enter again".to_string()
+        } else {
+            String::new()
+        },
+        kind: RowKind::Action,
+        desc: if asking {
+            "Press Enter once more to put every button back"
+        } else {
+            "Put every button back to the built-in table"
+        },
+        hotkey: "Enter",
+        systems: crate::menu::Systems::ALL,
+        requires: None,
+        act: None,
+    });
     rows
 }
 
-/// A captured key rebinds the row's button and is written to the system's file at once. The last
-/// row opens the keys-file dialog.
+/// A captured key rebinds the row's button and is written to the system's file at once. The
+/// "Load keys file..." row opens the dialog; the "Reset keys" row asks, then writes the defaults.
 pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
     let Some(system) = app.system() else {
         return false;
@@ -489,9 +517,42 @@ pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
             }
             true
         }
-        RowAct::Activate if index == Buttons::ALL.len() => load_dialog(app),
+        RowAct::Activate if index == LOAD_ROW => load_dialog(app),
+        RowAct::Activate if index == RESET_ROW => reset_keys(app),
         _ => false,
     }
+}
+
+/// The "Reset keys" row (#87): the first Enter asks, the second writes the built-in table for the
+/// running system over its keys file. Walking off the row drops the question ([`on_frame`]), so a
+/// later Enter asks again rather than wiping the user's table unasked.
+fn reset_keys(app: &mut App) -> bool {
+    let Some(system) = app.system() else {
+        return false;
+    };
+    // The flag flips: the first press arms the question, the second answers it and clears it.
+    let asked = with_live(app, |entry| {
+        let asked = entry.reset_asked;
+        entry.reset_asked = !asked;
+        asked
+    });
+    if asked != Some(true) {
+        app.show_notice(
+            "Reset keys? Press Enter again to put every button back",
+            false,
+        );
+        return true;
+    }
+    let map = Keymap::builtin(system);
+    match save(app.paths(), system, &map) {
+        Ok(()) => {
+            update_live(app, map);
+            app.show_notice("keys reset to the built-in table", false);
+        }
+        // The file is untouched, so the live bindings stay as they were; the user can retry.
+        Err(why) => app.show_notice(why, true),
+    }
+    true
 }
 
 /// Runs every frame: reports a keys-file problem once, takes the key a rebind row is waiting
@@ -499,6 +560,19 @@ pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
 pub fn on_frame(app: &mut App) {
     if let Some(why) = with_live(app, |entry| entry.notice.take()).flatten() {
         app.show_notice(why, true);
+    }
+
+    // A pending "Reset keys" question belongs to the row (#87): moving off it, closing the drawer
+    // or leaving the page drops the question, so a later Enter can never wipe the table unasked.
+    let on_reset_row = matches!(
+        app.menu().item(),
+        Some(Item {
+            act: ItemAct::Module(at),
+            ..
+        }) if at.module == Module::Keys && at.index == RESET_ROW
+    );
+    if !on_reset_row {
+        with_live(app, |entry| entry.reset_asked = false);
     }
 
     // The key that armed the capture is still "pressed" on the frame the drawer armed it, so the
@@ -659,6 +733,8 @@ struct Live {
     notice: Option<String>,
     /// The rebind row the last frame saw armed, so the arming key is not taken as the new key.
     armed: Option<Ref>,
+    /// The "Reset keys" row asked, and waits for the second Enter (#87).
+    reset_asked: bool,
 }
 
 /// Every folder's live bindings. A test's scratch folder is its own entry, so tests running in
@@ -686,6 +762,7 @@ fn ensure_live(app: &App) -> Option<SystemKind> {
         map,
         notice,
         armed: None,
+        reset_asked: false,
     });
     Some(system)
 }

@@ -85,10 +85,10 @@ status word only.
 
 | feature | status | where / why not |
 |---|---|---|
-| Rebind any of the twelve pad buttons | yes | `drawer: Input > * Up, Down, Left, Right, A, B, X, Y, L, R, Start, Select, Load keys file...` |
+| Rebind any of the twelve pad buttons | yes | `drawer: Input > * Up, Down, Left, Right, A, B, X, Y, L, R, Start, Select, Load keys file..., Reset keys` |
 | The SNES default layout, physical face diamond kept | yes | `keys: Up=Up, Down=Down, Left=Left, Right=Right, A=X, B=Z, X=S, Y=A, L=Q, R=W, Start=Enter, Select=Backspace` |
 | Load a `button = key` keys file | yes | `drawer: Input > Load keys file...` |
-| Reset the keys to the built-in table | gap | S: `keys.rs` has the twelve rebind rows and the file row, no reset action |
+| Reset the keys to the built-in table | yes | `drawer: Input > Reset keys` |
 | An XInput pad is merged with the keyboard | yes | `tests: tests/input.rs::gamepad_merges_with_keys` |
 | Gamepad on/off row | gap | S: `gamepad.rs` returns no rows; the `gamepad` key is already known |
 
