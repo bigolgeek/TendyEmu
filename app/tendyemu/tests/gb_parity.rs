@@ -256,6 +256,14 @@ fn gb_parity_rows_reachable() {
                 })
             } else if let Some(rest) = token.strip_prefix("bar ") {
                 drawer.iter().any(|app| app.bar().system_label() == rest)
+            } else if let Some(rest) = token.strip_prefix("slot ") {
+                // A bar slot's text while its condition holds: `slot REW` is a held rewind (#82).
+                let bar = tendyemu::status_bar::BarState {
+                    speed: 1.0,
+                    rewinding: true,
+                    ..Default::default()
+                };
+                bar.speed_label() == rest
             } else if token == "cart" {
                 drawer.iter().any(|app| !app.bar().cart.is_empty())
             } else if token == "ignored-key" {

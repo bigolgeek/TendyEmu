@@ -169,6 +169,26 @@ pub fn save(app: &mut App) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+/// Write the running game's current picture as its next screenshot and put one notice in the bar
+/// naming the file. The drawer's row and the `F6` key both come here, so they can never disagree
+/// (#82). `false` when nothing was written.
+pub fn take(app: &mut App) -> bool {
+    match save(app) {
+        Ok(path) => {
+            let name = path.file_name().map_or_else(
+                || path.display().to_string(),
+                |name| name.to_string_lossy().into_owned(),
+            );
+            app.show_notice(format!("screenshot saved {name}"), false);
+            true
+        }
+        Err(why) => {
+            app.show_notice(format!("screenshot not saved: {why}"), true);
+            false
+        }
+    }
+}
+
 /// The screenshot row.
 pub fn rows(app: &App) -> Vec<Row> {
     if app.machine().is_none() {
@@ -179,7 +199,7 @@ pub fn rows(app: &App) -> Vec<Row> {
         value: String::new(),
         kind: RowKind::Action,
         desc: "Write the picture as a PNG",
-        hotkey: "",
+        hotkey: "F6",
         systems: crate::menu::Systems::ALL,
         requires: None,
         act: None,
@@ -191,16 +211,7 @@ pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
     if index != 0 || act != RowAct::Activate {
         return false;
     }
-    match save(app) {
-        Ok(path) => {
-            let name = path.file_name().map_or_else(
-                || path.display().to_string(),
-                |name| name.to_string_lossy().into_owned(),
-            );
-            app.show_notice(format!("screenshot saved {name}"), false);
-        }
-        Err(why) => app.show_notice(format!("screenshot not saved: {why}"), true),
-    }
+    take(app);
     true
 }
 
@@ -227,6 +238,34 @@ mod tests {
         assert_eq!(&png[png.len() - 8..png.len() - 4], b"IEND");
         assert_eq!(&png[12..16], b"IHDR");
         assert_eq!(u32::from_be_bytes([png[16], png[17], png[18], png[19]]), 4);
+    }
+
+    #[test]
+    fn the_file_is_chunks_a_decoder_can_walk() {
+        // A decoder walks chunk by chunk and checks each CRC: this does exactly that.
+        let png = png_rgba(3, 2, &[0x77; 3 * 2 * 4]);
+        let mut at = PNG_SIGNATURE.len();
+        let mut kinds: Vec<String> = Vec::new();
+        while at < png.len() {
+            let len = u32::from_be_bytes(png[at..at + 4].try_into().expect("four bytes")) as usize;
+            let kind = &png[at + 4..at + 8];
+            let data = &png[at + 8..at + 8 + len];
+            let crc = u32::from_be_bytes(
+                png[at + 8 + len..at + 12 + len]
+                    .try_into()
+                    .expect("four bytes"),
+            );
+            assert_eq!(
+                crc,
+                crc32_continue(crc32(kind), data),
+                "the {} chunk's CRC",
+                String::from_utf8_lossy(kind)
+            );
+            kinds.push(String::from_utf8_lossy(kind).into_owned());
+            at += 12 + len;
+        }
+        assert_eq!(at, png.len(), "the chunks cover the file exactly");
+        assert_eq!(kinds, ["IHDR", "IDAT", "IEND"]);
     }
 
     #[test]

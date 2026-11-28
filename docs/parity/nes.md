@@ -19,7 +19,7 @@ full, including the settings that only appeared in its config file.
 |---|---|---|
 | Open a ROM from the file dialog | yes | `Main menu > Open ROM...` |
 | Recent ROMs, newest first | yes | `Main menu > Recent ROMs`; the old digit keys are not bound |
-| Drawer menu, mouse and keyboard | yes | `Esc`, `F1`; the old F11 is not bound |
+| Drawer menu, mouse and keyboard | yes | `Esc`, `F1`, `F11`; the old F11 binding is back |
 | Quit | yes | `Main menu > Quit`; the old Esc quit key opens the drawer now |
 | Archives: a .zip or .7z runs its first ROM | yes | `Main menu > Open ROM...`; the detector extracts the entry and the archive stays in recents |
 | UNIF board images | gap | the detector names a .unf but the cart reader only takes iNES, so the image is refused at open |
@@ -35,7 +35,7 @@ full, including the settings that only appeared in its config file.
 | Step one frame while paused | gap | the old backtick step key is not bound |
 | Save state | yes | `F5`, `Game > Save state` |
 | Load state | yes | `F7`, `Game > Load state` |
-| Screenshot to a PNG | yes | `Video > Take screenshot`; the old F6 key is not bound |
+| Screenshot to a PNG | yes | `Video > Take screenshot` and `F6` write the PNG and name it |
 | Rewind, hold to step back | yes | `F8`, `Game > Rewind (hold F8 or Backspace)` |
 | Record the audio to a WAV | yes | `Video > Record`, `Video > Start recording`; pick WAV in the mode row, the old F12 key is not bound |
 
@@ -51,7 +51,7 @@ full, including the settings that only appeared in its config file.
 | Palette: built-in, generated NTSC, or a .pal file | gap | no palette row |
 | NTSC composite filter | gap | no filter row |
 | Sprite limit switch, display only | gap | the core draws eight sprites a line with no override |
-| Status bar on or off | yes | `Emulation > Status bar`; the old F1 key opens the drawer now |
+| Status bar on or off | yes | `Emulation > Status bar`, and the key `F1` flips the same setting |
 | CRT filter and its five detail rows | gap | no filter, scanline, mask, curvature or glow row |
 | Pipeline shaders | gap | no shader support |
 
