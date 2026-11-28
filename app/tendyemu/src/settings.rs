@@ -24,17 +24,19 @@ pub enum Row {
     Rewind,
     Console,
     BootRom,
+    BootRomFile,
     SgbSoundRom,
     GbaBios,
     NesFdsBios,
 }
 
 /// The rows in drawer order.
-pub const ALL: [Row; 7] = [
+pub const ALL: [Row; 8] = [
     Row::StatusBar,
     Row::Rewind,
     Row::Console,
     Row::BootRom,
+    Row::BootRomFile,
     Row::SgbSoundRom,
     Row::GbaBios,
     Row::NesFdsBios,
@@ -46,7 +48,8 @@ pub fn key(row: Row) -> &'static str {
         Row::StatusBar => "status_bar",
         Row::Rewind => "rewind_seconds",
         Row::Console => "console",
-        Row::BootRom => "boot_rom",
+        Row::BootRom => "boot_choice",
+        Row::BootRomFile => "boot_rom",
         Row::SgbSoundRom => "sgb_sound_rom",
         Row::GbaBios => "bios",
         Row::NesFdsBios => "fds_bios",
@@ -60,6 +63,7 @@ pub fn label(row: Row) -> &'static str {
         Row::Rewind => "Rewind",
         Row::Console => "Console",
         Row::BootRom => "Boot ROM",
+        Row::BootRomFile => "Boot ROM file",
         Row::SgbSoundRom => "SGB sound ROM",
         Row::GbaBios => "GBA BIOS",
         Row::NesFdsBios => "FDS BIOS",
@@ -71,7 +75,8 @@ fn desc(row: Row) -> &'static str {
         Row::StatusBar => "The line under the picture",
         Row::Rewind => "How much play can be stepped back",
         Row::Console => "Which Game Boy the cartridge runs as",
-        Row::BootRom => "A 256-byte boot ROM file you supply",
+        Row::BootRom => "Off, the boot page we ship, or a file you supply",
+        Row::BootRomFile => "The boot ROM file the row above runs",
         Row::SgbSoundRom => "The SGB cartridge image that carries the sound",
         Row::GbaBios => "A GBA BIOS file you supply",
         Row::NesFdsBios => "An 8192-byte FDS BIOS file you supply",
@@ -81,7 +86,7 @@ fn desc(row: Row) -> &'static str {
 fn kind(row: Row) -> RowKind {
     match row {
         Row::StatusBar => RowKind::Toggle,
-        Row::Rewind | Row::Console => RowKind::Choice,
+        Row::Rewind | Row::Console | Row::BootRom => RowKind::Choice,
         _ => RowKind::Pick,
     }
 }
@@ -90,7 +95,7 @@ fn kind(row: Row) -> RowKind {
 fn section(row: Row) -> &'static str {
     match row {
         Row::StatusBar | Row::Rewind => config::APP,
-        Row::Console | Row::BootRom | Row::SgbSoundRom => "gb",
+        Row::Console | Row::BootRom | Row::BootRomFile | Row::SgbSoundRom => "gb",
         Row::GbaBios => "gba",
         Row::NesFdsBios => "nes",
     }
@@ -100,7 +105,7 @@ fn section(row: Row) -> &'static str {
 fn system(row: Row) -> Option<SystemKind> {
     match row {
         Row::StatusBar | Row::Rewind => None,
-        Row::Console | Row::BootRom | Row::SgbSoundRom => Some(SystemKind::Gb),
+        Row::Console | Row::BootRom | Row::BootRomFile | Row::SgbSoundRom => Some(SystemKind::Gb),
         Row::GbaBios => Some(SystemKind::Gba),
         Row::NesFdsBios => Some(SystemKind::Nes),
     }
@@ -114,12 +119,37 @@ fn systems(row: Row) -> crate::menu::Systems {
     }
 }
 
-fn visible(row: Row, running: Option<SystemKind>) -> bool {
-    system(row).is_none_or(|system| running == Some(system))
+/// The boot choice the file means: the stored word, or `file` when a file was picked through the
+/// old one-row picker (the shape `boot_rom` had before `boot_choice` existed).
+fn boot_choice(config: &Config) -> &str {
+    match config.get("gb", key(Row::BootRom)) {
+        Some(word) => word,
+        None if !config
+            .get("gb", key(Row::BootRomFile))
+            .unwrap_or_default()
+            .is_empty() =>
+        {
+            "file"
+        }
+        None => "off",
+    }
+}
+
+/// Whether the drawer shows the row: its system is running, and the file row only when the boot
+/// choice is `File` (as in the source app, where the row grew its file picker only then).
+fn visible(row: Row, running: Option<SystemKind>, config: &Config) -> bool {
+    if !system(row).is_none_or(|system| running == Some(system)) {
+        return false;
+    }
+    match row {
+        Row::BootRomFile => boot_choice(config) == "file",
+        _ => true,
+    }
 }
 
 const REWIND_CHOICES: [&str; 5] = ["0", "5", "10", "30", "60"];
 const CONSOLE_CHOICES: [&str; 4] = ["auto", "dmg", "cgb", "sgb"];
+const BOOT_CHOICES: [&str; 3] = ["off", "builtin", "file"];
 
 /// The value the row currently shows: the game's system, then `[app]`, then the default.
 fn current(config: &Config, running: Option<SystemKind>, row: Row) -> String {
@@ -147,6 +177,21 @@ pub fn text(config: &Config, running: Option<SystemKind>, row: Row) -> String {
             "cgb" => "Colour".to_string(),
             "sgb" => "SGB".to_string(),
             _ => "Auto".to_string(),
+        },
+        Row::BootRom => match boot_choice(config) {
+            "builtin" => "Built-in".to_string(),
+            "file" => {
+                let file = config.get("gb", key(Row::BootRomFile)).unwrap_or_default();
+                if file.is_empty() {
+                    "File...".to_string()
+                } else {
+                    Path::new(file).file_name().map_or_else(
+                        || file.to_string(),
+                        |name| name.to_string_lossy().into_owned(),
+                    )
+                }
+            }
+            _ => "Off".to_string(),
         },
         _ if value.is_empty() => "(none)".to_string(),
         _ => Path::new(&value)
@@ -192,6 +237,10 @@ pub fn apply(config: &mut Config, running: Option<SystemKind>, row: Row, act: Ro
         Row::StatusBar => flipped(&current).to_string(),
         Row::Rewind => next(&REWIND_CHOICES, &current, "10", direction),
         Row::Console => next(&CONSOLE_CHOICES, &current, "auto", direction),
+        Row::BootRom => {
+            let from = boot_choice(config).to_string();
+            next(&BOOT_CHOICES, &from, "off", direction)
+        }
         _ => return false,
     };
     config.set(section(row), key(row), value);
@@ -203,7 +252,7 @@ pub fn rows(app: &App) -> Vec<DrawerRow> {
     let config = config::load(app.paths()).config;
     let running = app.system();
     ALL.iter()
-        .filter(|row| visible(**row, running))
+        .filter(|row| visible(**row, running, &config))
         .map(|row| DrawerRow {
             label: label(*row).to_string(),
             value: text(&config, running, *row),
@@ -217,20 +266,22 @@ pub fn rows(app: &App) -> Vec<DrawerRow> {
         .collect()
 }
 
-/// Writes one changed value. A path row opens the boot-ROM dialog and stores the file it returns.
+/// Writes one changed value. A path row opens the boot-ROM dialog and stores the file it returns;
+/// picking a boot ROM also turns the choice row above it to `file`, so the pick takes effect on
+/// the next open instead of being stored behind `Off`.
 pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
     let running = app.system();
+    let mut config = config::load(app.paths()).config;
     let visible_rows: Vec<Row> = ALL
         .iter()
         .copied()
-        .filter(|row| visible(*row, running))
+        .filter(|row| visible(*row, running, &config))
         .collect();
     let Some(row) = visible_rows.get(index).copied() else {
         return false;
     };
-    let mut config = config::load(app.paths()).config;
     let changed = match row {
-        Row::BootRom | Row::SgbSoundRom | Row::GbaBios | Row::NesFdsBios => {
+        Row::BootRomFile | Row::SgbSoundRom | Row::GbaBios | Row::NesFdsBios => {
             if !matches!(act, RowAct::Activate) {
                 return false;
             }
@@ -239,6 +290,9 @@ pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
                 return false;
             };
             config.set(section(row), key(row), path.to_string_lossy());
+            if row == Row::BootRomFile {
+                config.set("gb", key(Row::BootRom), "file");
+            }
             true
         }
         _ => apply(&mut config, running, row, act),
@@ -308,6 +362,32 @@ mod tests {
     }
 
     #[test]
+    fn the_boot_rom_row_cycles_off_builtin_file() {
+        let mut config = Config::new();
+        let gb = Some(SystemKind::Gb);
+        assert_eq!(text(&config, gb, Row::BootRom), "Off");
+        for (word, shown) in [("builtin", "Built-in"), ("file", "File...")] {
+            apply(
+                &mut config,
+                gb,
+                Row::BootRom,
+                RowAct::Step(Direction::Right),
+            );
+            assert_eq!(config.get("gb", "boot_choice"), Some(word));
+            assert_eq!(text(&config, gb, Row::BootRom), shown);
+        }
+        apply(
+            &mut config,
+            gb,
+            Row::BootRom,
+            RowAct::Step(Direction::Right),
+        );
+        assert_eq!(config.get("gb", "boot_choice"), Some("off"));
+        apply(&mut config, gb, Row::BootRom, RowAct::Step(Direction::Left));
+        assert_eq!(config.get("gb", "boot_choice"), Some("file"));
+    }
+
+    #[test]
     fn every_row_has_a_label_and_a_key() {
         for row in ALL {
             assert!(!label(row).is_empty());
@@ -318,11 +398,34 @@ mod tests {
     #[test]
     fn a_path_row_shows_the_file_name_or_none() {
         let mut config = Config::new();
-        assert_eq!(text(&config, Some(SystemKind::Gb), Row::BootRom), "(none)");
+        assert_eq!(
+            text(&config, Some(SystemKind::Gb), Row::BootRomFile),
+            "(none)"
+        );
+        config.set("gb", "boot_rom", "bios/dmg_boot.bin");
+        assert_eq!(
+            text(&config, Some(SystemKind::Gb), Row::BootRomFile),
+            "dmg_boot.bin"
+        );
+    }
+
+    #[test]
+    fn a_boot_rom_picked_before_the_choice_existed_is_the_file_choice() {
+        let mut config = Config::new();
         config.set("gb", "boot_rom", "bios/dmg_boot.bin");
         assert_eq!(
             text(&config, Some(SystemKind::Gb), Row::BootRom),
             "dmg_boot.bin"
         );
+        assert!(visible(Row::BootRomFile, Some(SystemKind::Gb), &config));
+    }
+
+    #[test]
+    fn the_file_row_shows_nothing_until_the_choice_names_a_file() {
+        let mut config = Config::new();
+        assert!(!visible(Row::BootRomFile, Some(SystemKind::Gb), &config));
+        config.set("gb", "boot_choice", "file");
+        assert!(visible(Row::BootRomFile, Some(SystemKind::Gb), &config));
+        assert!(!visible(Row::BootRomFile, Some(SystemKind::Gba), &config));
     }
 }
