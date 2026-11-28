@@ -19,7 +19,7 @@ full, including the settings that only appeared in its config file.
 |---|---|---|
 | Open a ROM from the file dialog | yes | `Main menu > Open ROM...` |
 | Recent ROMs, newest first | yes | `Main menu > Recent ROMs`; the old digit keys are not bound |
-| Drawer menu, mouse and keyboard | yes | `Esc`, `M`, `F1`; the old F11 is not bound |
+| Drawer menu, mouse and keyboard | yes | `Esc`, `F1`; the old F11 is not bound |
 | Quit | yes | `Main menu > Quit`; the old Esc quit key opens the drawer now |
 | Archives: a .zip or .7z runs its first ROM | yes | `Main menu > Open ROM...`; the detector extracts the entry and the archive stays in recents |
 | UNIF board images | gap | the detector names a .unf but the cart reader only takes iNES, so the image is refused at open |
@@ -59,7 +59,7 @@ full, including the settings that only appeared in its config file.
 
 | Feature | TendyEmu | Note |
 |---|---|---|
-| Mute | gap | the `Audio > Mute` row is in; `M` still opens the drawer in `main.rs` |
+| Mute | yes | the Audio > Mute row and the key `M`, remembered; the status bar shows MUTE |
 | Per-channel gains, six channels | gap | no mixer rows |
 | Per-channel pans, six channels | gap | no stereo placement |
 | Three-band equaliser | gap | no EQ |

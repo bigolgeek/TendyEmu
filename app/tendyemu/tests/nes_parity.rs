@@ -214,10 +214,13 @@ fn assert_key(app: &mut App, key: &str) {
             ),
             "the window still opens the drawer on Escape"
         ),
-        "M" => assert!(
-            MAIN.contains("is_key_pressed(KeyCode::M) && !tendyemu::keys::claimed(app, \"M\")"),
-            "the window still opens the drawer on M"
-        ),
+        "M" => {
+            let before = app.muted();
+            assert!(app.hotkey("M"), "the window takes M for mute");
+            assert_eq!(app.muted(), !before, "M toggles the mute");
+            assert!(app.hotkey("M"), "the window takes M for mute again");
+            assert_eq!(app.muted(), before, "M toggles it back");
+        }
         "F1" => assert!(
             MAIN.contains("is_key_pressed(KeyCode::F1) && !tendyemu::keys::claimed(app, \"F1\")"),
             "the window still opens the drawer on F1"

@@ -198,12 +198,8 @@ fn handle_keys(app: &mut App) {
     }
 
     // A game button keeps its key (#74), so a bound Escape neither opens the drawer nor is taken
-    // away from the player; the same guard covers M, F1 and Tab below.
+    // away from the player; the same guard covers F1 below. M moved to the hotkey list in #81.
     if is_key_pressed(KeyCode::Escape) && !tendyemu::keys::claimed(app, "Escape") {
-        app.menu_mut().open();
-        app.refresh();
-    }
-    if is_key_pressed(KeyCode::M) && !tendyemu::keys::claimed(app, "M") {
         app.menu_mut().open();
         app.refresh();
     }
@@ -213,6 +209,7 @@ fn handle_keys(app: &mut App) {
     }
     for (code, name) in [
         (KeyCode::P, "P"),
+        (KeyCode::M, "M"),
         (KeyCode::F2, "F2"),
         (KeyCode::F3, "F3"),
         (KeyCode::F5, "F5"),
