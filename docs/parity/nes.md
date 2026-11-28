@@ -74,6 +74,7 @@ full, including the settings that only appeared in its config file.
 | Keyboard layout on the console pad | yes | `Input > A`; arrows, X A, Z B, Enter Start, Right Shift Select |
 | Rebind a button from the drawer | yes | `Input > A`, `Input > Load keys file...` |
 | A keys file per system | yes | `Input > Load keys file...` |
+| Go back to the built-in key table | yes | `Input > Reset keys` (asks once) |
 | Gamepad on player 1 | yes | `gamepad`; XInput pad 1 merges onto the keyboard's pad |
 | Gamepad on player 2 | gap | a second XInput pad is not read; ports 2 to 4 are not built |
 | Rebind a pad button from a keys file | gap | the pad layout is fixed; only keys are rebindable |

@@ -11,7 +11,7 @@ use tendy_core::{Buttons, SystemKind};
 use tendyemu::app::App;
 use tendyemu::gamepad;
 use tendyemu::keys::{self, Keymap};
-use tendyemu::menu::RowAct;
+use tendyemu::menu::{self, Entry, Level, RowAct};
 use tendyemu::paths::Paths;
 use tendyemu::rewind;
 
@@ -215,6 +215,136 @@ fn bindings_restored_per_system() {
             .expect("the Super NES file parses")
             .map,
         snes
+    );
+}
+
+#[test]
+fn reset_row_restores_the_default_table() {
+    let scratch = Scratch::new("reset");
+    let paths = scratch.paths();
+
+    // A keys file for another system, to prove the reset writes only the running one.
+    let mut nes = Keymap::builtin(SystemKind::Nes);
+    nes.rebind(Buttons::A, "K");
+    keys::save(&paths, SystemKind::Nes, &nes).expect("the NES file is writable");
+
+    // A rebind on a Game Boy: the file now differs from the built-in table.
+    let mut app = App::new(paths.clone());
+    app.open_bytes("one.gb", gb_rom(), None)
+        .expect("the Game Boy cart opens");
+    let a = row_index(&app, "A");
+    assert!(keys::on_row(&mut app, a, RowAct::Key("K".into())));
+    let rebound = keys::load(&paths, SystemKind::Gb)
+        .expect("the Game Boy file parses")
+        .map;
+    assert_ne!(rebound, Keymap::builtin(SystemKind::Gb));
+
+    // The first Enter asks, and the file still holds the rebind.
+    let reset = row_index(&app, "Reset keys");
+    assert!(keys::on_row(&mut app, reset, RowAct::Activate));
+    assert_eq!(value(&app, "Reset keys"), "Enter again");
+    let ask = app.notice().expect("the bar asks first").text.clone();
+    assert!(ask.contains("Enter again"), "{ask}");
+    assert_eq!(
+        keys::load(&paths, SystemKind::Gb)
+            .expect("the file still parses")
+            .map,
+        rebound,
+        "one Enter never wipes the table"
+    );
+
+    // Walking away drops the question: the next Enter asks again rather than resetting.
+    keys::on_frame(&mut app);
+    assert_eq!(value(&app, "Reset keys"), "", "the question was dropped");
+    assert!(keys::on_row(&mut app, reset, RowAct::Activate));
+    assert_eq!(value(&app, "Reset keys"), "Enter again");
+    assert_eq!(
+        keys::load(&paths, SystemKind::Gb)
+            .expect("the file still parses")
+            .map,
+        rebound
+    );
+
+    // The second Enter writes the built-in table exactly, and says so once.
+    assert!(keys::on_row(&mut app, reset, RowAct::Activate));
+    assert_eq!(
+        value(&app, "A"),
+        Keymap::builtin(SystemKind::Gb).get(Buttons::A)
+    );
+    assert_eq!(value(&app, "Reset keys"), "");
+    let notice = app
+        .notice()
+        .expect("one notice after the reset")
+        .text
+        .clone();
+    assert!(notice.contains("reset"), "{notice}");
+    let gb = Keymap::builtin(SystemKind::Gb);
+    assert_eq!(
+        keys::load(&paths, SystemKind::Gb)
+            .expect("the file parses")
+            .map,
+        gb,
+        "the file is the built-in table"
+    );
+    assert_eq!(
+        fs::read_to_string(paths.keys_file(SystemKind::Gb)).expect("the file was written"),
+        gb.to_text(),
+        "the file's text is the shipped format"
+    );
+
+    // The other system's file is untouched.
+    assert_eq!(
+        keys::load(&paths, SystemKind::Nes)
+            .expect("the NES file parses")
+            .map,
+        nes
+    );
+}
+
+#[test]
+fn the_drawer_reset_row_stays_armed_while_the_cursor_rests_on_it() {
+    let scratch = Scratch::new("reset-drawer");
+    let paths = scratch.paths();
+    let mut app = App::new(paths.clone());
+    app.open_bytes("one.gb", gb_rom(), None)
+        .expect("the Game Boy cart opens");
+    let a = row_index(&app, "A");
+    assert!(keys::on_row(&mut app, a, RowAct::Key("K".into())));
+
+    // The drawer open on the Input page, with the cursor on the Reset keys row.
+    app.menu_mut().open();
+    app.refresh();
+    app.menu_mut().set_level(Level::Input);
+    app.refresh();
+    let at = app
+        .menu()
+        .entries()
+        .iter()
+        .position(|entry| matches!(entry, Entry::Item(item) if item.row.label == "Reset keys"))
+        .expect("the row is on the Input page");
+    assert!(app.menu_mut().select(at));
+    assert_eq!(app.menu().cursor(), at);
+
+    // One Enter, then the frame's hooks: the question survives while the cursor stays on it.
+    assert!(menu::key(app.menu_mut(), "Enter"));
+    let request = app.take_request().expect("the drawer asked for the row");
+    assert!(app.request(request));
+    keys::on_frame(&mut app);
+    assert_eq!(
+        value(&app, "Reset keys"),
+        "Enter again",
+        "the question survives its own frame"
+    );
+
+    // The second Enter answers it and the built-in table is written.
+    assert!(menu::key(app.menu_mut(), "Enter"));
+    let request = app.take_request().expect("the drawer asked again");
+    assert!(app.request(request));
+    assert_eq!(
+        keys::load(&paths, SystemKind::Gb)
+            .expect("the file parses")
+            .map,
+        Keymap::builtin(SystemKind::Gb)
     );
 }
 
