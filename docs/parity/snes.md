@@ -97,7 +97,7 @@ status word only.
 | feature | status | where / why not |
 |---|---|---|
 | Hold Tab to fast-forward | yes | `key: Tab` |
-| Fast-forward speed 2x/3x/4x, remembered across runs | gap | S: `ff_speed` is a known key but no row reads it and Tab is fixed at 4x; F2/F3 cycle a speed for the session only |
+| Fast-forward speed 2x/3x/4x, remembered across runs | yes | hotkey: F2 |
 
 ## Persistence
 

@@ -91,7 +91,7 @@ full, including the settings that only appeared in its config file.
 | Feature | TendyEmu | Note |
 |---|---|---|
 | Speed: 1x, 2x, 3x, 4x | yes | `F2`, `F3` |
-| Speeds 0.25x and 0.5x, and the bracket keys | gap | the ladder starts at 1x and wraps |
+| Speeds 0.25x and 0.5x, and the bracket keys | yes | `Emulation > Speed`, `[`, `]` |
 | Fast-forward while held | yes | `Tab` |
 | Rewind window in seconds | yes | `Emulation > Rewind`; choices 0, 5, 10, 30 and 60 seconds against the old 0 to 3600 |
 | Run-ahead, 0 to 4 frames | gap | no speculative frames |
