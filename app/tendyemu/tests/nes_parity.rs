@@ -221,10 +221,12 @@ fn assert_key(app: &mut App, key: &str) {
             assert!(app.hotkey("M"), "the window takes M for mute again");
             assert_eq!(app.muted(), before, "M toggles it back");
         }
-        "F1" => assert!(
-            MAIN.contains("is_key_pressed(KeyCode::F1) && !tendyemu::keys::claimed(app, \"F1\")"),
-            "the window still opens the drawer on F1"
-        ),
+        "F1" => assert!(app.hotkey("F1"), "the window takes F1 for the status bar"),
+        "F11" => assert!(app.hotkey("F11"), "the window takes F11 for the drawer"),
+        "F6" => assert!(app.hotkey("F6"), "the window takes F6 for a screenshot"),
+        "R" => assert!(app.hotkey("R"), "the window takes R for a reset"),
+        "[" => assert!(app.hotkey("LeftBracket"), "the window takes [ for a slower speed"),
+        "]" => assert!(app.hotkey("RightBracket"), "the window takes ] for a faster speed"),
         other => panic!("the checklist names a key the test does not know: `{other}`"),
     }
 }

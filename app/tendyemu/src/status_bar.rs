@@ -2,7 +2,7 @@
 //!
 //! The words are the GB front end's, over whatever core is running. A narrow bar drops the title
 //! first, then counts the stat fields it had to leave out (`+N`); `MUTE`/`PAUSED` and the notice
-//! stay to the end.
+//! stay to the end. A held rewind puts `REW` in the speed slot, as the GB front end did (#82).
 
 use tendy_core::SystemKind;
 
@@ -37,6 +37,8 @@ pub struct BarState {
     pub muted: bool,
     /// A real pause: the only thing that puts the `PAUSED` word on the bar.
     pub paused: bool,
+    /// A rewind key is held: the speed slot says `REW` instead of `1x` (#82).
+    pub rewinding: bool,
     /// Held for any reason (a pause, the drawer, no game). The fps slot dashes for every held
     /// state; `PAUSED` does not.
     pub held: bool,
@@ -58,6 +60,7 @@ impl Default for BarState {
             frame: 0,
             muted: false,
             paused: false,
+            rewinding: false,
             held: true,
             notice: None,
             notice_error: false,
@@ -66,9 +69,13 @@ impl Default for BarState {
 }
 
 impl BarState {
-    /// The speed slot's text: `0.25x`, `0.5x`, `1x`, ... `4x`.
+    /// The speed slot's text: `0.25x`, `0.5x`, `1x`, ... `4x`, or `REW` while a rewind key is held.
     pub fn speed_label(&self) -> String {
-        format!("{}x", self.speed)
+        if self.rewinding {
+            "REW".to_string()
+        } else {
+            format!("{}x", self.speed)
+        }
     }
 
     /// The rate slot's text: empty with no game, dashes while a game's loop is held, else the
@@ -213,6 +220,7 @@ mod tests {
             frame: 10,
             muted: false,
             paused: false,
+            rewinding: false,
             held: false,
             notice: None,
             notice_error: false,
@@ -251,6 +259,30 @@ mod tests {
         let texts: Vec<&str> = words.iter().map(|word| word.text.as_str()).collect();
         assert!(!texts.contains(&"-000.0 fps"), "{texts:?}");
         assert!(!texts.contains(&"000.0 fps"), "{texts:?}");
+    }
+
+    #[test]
+    fn a_held_rewind_puts_rew_in_the_speed_slot() {
+        let mut state = state();
+        assert_eq!(state.speed_label(), "1x");
+        state.rewinding = true;
+        state.held = true;
+        assert_eq!(state.speed_label(), "REW");
+        assert_eq!(state.fps_label(), "-000.0 fps");
+        let words = status_words(&state);
+        let texts: Vec<&str> = words.iter().map(|word| word.text.as_str()).collect();
+        assert!(texts.contains(&"REW"), "{texts:?}");
+        assert!(
+            !texts.contains(&"PAUSED"),
+            "a rewind is not a pause: {texts:?}"
+        );
+        // The GB front end's rule: REW is a stat field, so it may be dropped on a narrow bar.
+        assert!(
+            words
+                .iter()
+                .any(|word| word.text == "REW" && word.kind == WordKind::Stat),
+            "REW is a stat field"
+        );
     }
 
     #[test]

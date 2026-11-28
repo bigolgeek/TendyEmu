@@ -39,7 +39,7 @@ status word only.
 
 | feature | status | where / why not |
 |---|---|---|
-| F11 opens the drawer | gap | S: `main.rs` opens it on Escape, M and F1; add `KeyCode::F11` to that list |
+| F11 opens the drawer | gap | S: `App::hotkey("F11")` toggles it; `main.rs` still opens on Escape and F1 only, so add `KeyCode::F11` to that list |
 | Esc opens and closes the drawer | yes | `key: Escape` |
 | Main menu order: Open ROM, Recent ROMs, Game, Video, Audio, Input, Emulation, Quit | yes | `drawer: Main menu > * Open ROM..., Recent ROMs, Game, Video, Audio, Input, Emulation, Quit` |
 | Every row explains itself in the footer | yes | `all-rows: desc` |
@@ -57,7 +57,7 @@ status word only.
 | Choose one of five state slots | yes | `drawer: Game > State slot` |
 | Each saved slot shows its picture beside the row | yes | `tests: tests/states.rs::a_save_writes_the_state_and_its_thumbnail` |
 | Screenshot to a PNG from the drawer | yes | `drawer: Video > Take screenshot` |
-| F6 takes a screenshot | gap | S: `main.rs` has no F6 branch; the drawer row performs it |
+| F6 takes a screenshot | gap | S: the drawer row and `App::hotkey("F6")` write the PNG; `main.rs` has no F6 branch yet |
 
 ## Video
 
@@ -69,14 +69,14 @@ status word only.
 | The picture is 256x224 at native size | yes | `tests: tests/display.rs::native_size_snes` |
 | The window follows the scale and the bar | yes | `tests: src/display.rs::the_window_is_the_picture_at_the_scale_plus_the_bar` |
 | Status bar on/off row | yes | `drawer: Emulation > Status bar` |
-| F1 toggles the status bar | gap | S: F1 opens the drawer instead; `main.rs` would flip `status_bar` then resize |
+| F1 toggles the status bar | yes | hotkey: F1 |
 | The bar's title, speed and rate words | yes | `tests: src/status_bar.rs::the_words_run_title_then_words_then_stats` |
 
 ## Audio
 
 | feature | status | where / why not |
 |---|---|---|
-| Mute toggle | gap | S: `Audio > Mute` and `App::hotkey("M")` are in; `main.rs` still opens the drawer on `M` |
+| Mute toggle | yes | hotkey: M |
 | Volume row | yes | `drawer: Audio > Volume` |
 | Eight DSP voice toggles | gap | S: `audio.rs` returns no rows; the wrapper already answers `channel_names` and `set_channel_mask` with eight voices |
 | Sound output, resampled to the card | yes | `tests: tests/audio.rs::a_tone_survives_every_core_rate` |

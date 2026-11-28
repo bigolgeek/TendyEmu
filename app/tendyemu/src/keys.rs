@@ -12,10 +12,11 @@
 //! then writes the built-in table back over the system's file (#87).
 //!
 //! The window's own keys are reserved ([`RESERVED`], issue #79): a game button may not hold one,
-//! so the menu, pause, speed, states, rewind and fast-forward can never be locked out. A rebind
-//! refuses one with a one-line notice, and a keys file that names one has that line ignored so the
-//! button keeps its built-in key. `Backspace` is not reserved: it is Select on three systems'
-//! layouts, and rewind holds it only where no button does (#78).
+//! so the menu, pause, speed, states, reset, screenshots, the status bar, rewind and
+//! fast-forward can never be locked out. A rebind refuses one with a one-line notice, and a keys
+//! file that names one has that line ignored so the button keeps its built-in key. `Backspace`
+//! is not reserved: it is Select on three systems' layouts, and rewind holds it only where no
+//! button does (#78).
 
 use std::fs;
 use std::path::PathBuf;
@@ -107,23 +108,27 @@ pub const KEY_NAMES: &[Key] = &[
 ];
 
 /// The keys the window uses for itself (#79). A game button may not hold one: the app keeps the
-/// key, so the drawer, pause, speed, states, rewind and fast-forward can never be locked out. The
-/// second field is what the key does, in the words the refusal notice uses.
+/// key, so the drawer, pause, speed, states, reset, screenshots, the status bar, rewind and
+/// fast-forward can never be locked out. The second field is what the key does, in the words the
+/// refusal notice uses.
 ///
 /// `Backspace` is deliberately absent: it is Select on the Game Boy, Advance and Super NES
 /// layouts, and rewind holds it only where no button does (#78).
 pub const RESERVED: &[(Key, &str)] = &[
     ("P", "pauses the game"),
     ("M", "mutes the sound"),
+    ("R", "resets the game"),
     ("Tab", "fast-forwards while held"),
-    ("F1", "opens the drawer"),
+    ("F1", "toggles the status bar"),
     ("F2", "speeds the game up"),
     ("F3", "slows the game down"),
     ("LeftBracket", "steps the speed down"),
     ("RightBracket", "steps the speed up"),
     ("F5", "saves the selected state"),
+    ("F6", "takes a screenshot"),
     ("F7", "loads the selected state"),
     ("F8", "rewinds while held"),
+    ("F11", "opens and closes the drawer"),
     ("Escape", "opens and closes the drawer"),
 ];
 

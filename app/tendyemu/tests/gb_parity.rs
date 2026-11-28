@@ -66,6 +66,20 @@ fn gb_rom(colour: bool) -> Vec<u8> {
     rom
 }
 
+/// A 32 KiB monochrome cartridge with the Super Game Boy flag in its header (`$0146 = $03`,
+/// `$014B = $33`), the bytes the detection table calls an SGB-enabled game.
+fn sgb_rom() -> Vec<u8> {
+    let mut rom = gb_rom(false);
+    rom[0x146] = 0x03;
+    rom[0x14B] = 0x33;
+    let mut sum = 0u8;
+    for byte in &rom[0x134..=0x14C] {
+        sum = sum.wrapping_sub(*byte).wrapping_sub(1);
+    }
+    rom[0x14D] = sum;
+    rom
+}
+
 /// A 32 KiB Advance cartridge: a branch at the entry point and a sound driver's ID strings.
 fn gba_rom() -> Vec<u8> {
     let mut rom = vec![0u8; 0x8000];
@@ -147,6 +161,7 @@ fn gb_parity_rows_reachable() {
     let scratch = Scratch::new("rows");
     let gb_path = scratch.rom("parity.gb", &gb_rom(false));
     let colour_path = scratch.rom("misleading.gb", &gb_rom(true));
+    let sgb_path = scratch.rom("parity-sgb.gb", &sgb_rom());
     let gba_path = scratch.rom("parity.gba", &gba_rom());
 
     let mut gb = App::new(scratch.paths());
@@ -156,6 +171,11 @@ fn gb_parity_rows_reachable() {
         app.open(&colour_path).expect("the colour cartridge opens");
         app
     };
+    let mut sgb = {
+        let mut app = App::new(scratch.paths());
+        app.open(&sgb_path).expect("the SGB cartridge opens");
+        app
+    };
     let mut gba = {
         let mut app = App::new(scratch.paths());
         app.open(&gba_path).expect("the Advance cartridge opens");
@@ -163,7 +183,7 @@ fn gb_parity_rows_reachable() {
     };
 
     // The picture each run draws, taken once: `frame()` needs the machine mutably.
-    let pictures: Vec<(u32, u32)> = [&mut gb, &mut cgb, &mut gba]
+    let pictures: Vec<(u32, u32)> = [&mut gb, &mut cgb, &mut sgb, &mut gba]
         .into_iter()
         .filter_map(|app| {
             app.machine_mut().map(|machine| {
@@ -173,9 +193,9 @@ fn gb_parity_rows_reachable() {
         })
         .collect();
 
-    // A drawer row is reachable if one of the three runs holds it: a Game Boy-only row and an
+    // A drawer row is reachable if one of the four runs holds it: a Game Boy-only row and an
     // Advance-only row both count.
-    let drawer = [&gb, &cgb, &gba];
+    let drawer = [&gb, &cgb, &sgb, &gba];
     let has_row = |title: &str, label: &str| {
         let Some(level) = page(title) else {
             return false;
@@ -236,6 +256,14 @@ fn gb_parity_rows_reachable() {
                 })
             } else if let Some(rest) = token.strip_prefix("bar ") {
                 drawer.iter().any(|app| app.bar().system_label() == rest)
+            } else if let Some(rest) = token.strip_prefix("slot ") {
+                // A bar slot's text while its condition holds: `slot REW` is a held rewind (#82).
+                let bar = tendyemu::status_bar::BarState {
+                    speed: 1.0,
+                    rewinding: true,
+                    ..Default::default()
+                };
+                bar.speed_label() == rest
             } else if token == "cart" {
                 drawer.iter().any(|app| !app.bar().cart.is_empty())
             } else if token == "ignored-key" {

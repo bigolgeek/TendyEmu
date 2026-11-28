@@ -13,7 +13,7 @@ use tendyemu::gamepad;
 use tendyemu::keys::{self, Keymap};
 use tendyemu::menu::{self, Entry, Level, RowAct};
 use tendyemu::paths::Paths;
-use tendyemu::rewind;
+use tendyemu::{display, rewind, settings};
 
 /// A scratch config folder, removed when the test ends.
 struct Scratch {
@@ -547,4 +547,131 @@ fn f8_rewinds_on_every_default_layout() {
         };
         assert_eq!(label, expected, "{} labels its rewind keys", system.key());
     }
+}
+
+/// The four keys the old apps had (#82): R resets, F6 screenshots, F1 toggles the status bar and
+/// F11 opens the drawer. The window loop sends them by name; these tests press the same names.
+#[test]
+fn the_old_apps_keys_are_reserved() {
+    for (key, what) in [
+        ("R", "resets the game"),
+        ("F6", "takes a screenshot"),
+        ("F1", "toggles the status bar"),
+        ("F11", "opens and closes the drawer"),
+    ] {
+        let text = keys::reserved(key).unwrap_or_else(|| panic!("{key} is the window's key"));
+        assert_eq!(text, what, "{key}");
+    }
+}
+
+#[test]
+fn f11_opens_and_closes_the_drawer() {
+    let scratch = Scratch::new("drawer-key");
+    let mut app = App::new(scratch.paths());
+    assert!(!app.menu().is_open());
+    assert!(app.hotkey("F11"), "F11 is the app's key");
+    assert!(app.menu().is_open(), "F11 opened the drawer");
+    assert!(app.hotkey("F11"));
+    assert!(!app.menu().is_open(), "the same key closed it");
+}
+
+#[test]
+fn f1_toggles_the_status_bar_and_the_row_agrees() {
+    let scratch = Scratch::new("status-bar-key");
+    let mut app = App::new(scratch.paths());
+    assert!(display::options(&app).bar, "the bar starts on");
+
+    assert!(app.hotkey("F1"));
+    assert!(!display::options(&app).bar, "F1 hid the bar");
+    let notice = app.notice().expect("the bar says which way").text.clone();
+    assert_eq!(notice, "status bar off");
+    let row = settings::rows(&app)
+        .into_iter()
+        .find(|row| row.label == "Status bar")
+        .expect("the drawer has the row");
+    assert_eq!(row.value, "Off", "the row and the key agree");
+
+    // It is remembered: a fresh app on the same folder reads it back.
+    let fresh = App::new(scratch.paths());
+    assert!(!display::options(&fresh).bar, "the setting was written");
+    let mut app = fresh;
+    assert!(app.hotkey("F1"));
+    assert!(display::options(&app).bar);
+    assert_eq!(app.notice().expect("a notice").text, "status bar on");
+}
+
+#[test]
+fn f6_writes_the_next_png_and_names_it_in_one_notice() {
+    let scratch = Scratch::new("screenshot-key");
+    let rom = scratch.rom("Kwirk.gb", &gb_rom());
+    let mut app = App::new(scratch.paths());
+    app.open(&rom).expect("the Game Boy cart opens");
+    for _ in 0..3 {
+        app.tick(1.0 / 60.0);
+    }
+
+    assert!(app.hotkey("F6"));
+    let notice = app
+        .notice()
+        .expect("one notice names the file")
+        .text
+        .clone();
+    assert_eq!(notice, "screenshot saved Kwirk-1.png");
+
+    let folder = app.paths().screenshots_dir(SystemKind::Gb);
+    let first = folder.join("Kwirk-1.png");
+    let bytes = fs::read(&first).expect("the PNG is on disk");
+    assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n", "a PNG signature");
+    assert_eq!(
+        png_size(&bytes),
+        (160, 144),
+        "the Game Boy's own picture size"
+    );
+
+    // The next press takes the next number: a screenshot never overwrites one.
+    assert!(app.hotkey("F6"));
+    assert_eq!(
+        app.notice().expect("a notice").text,
+        "screenshot saved Kwirk-2.png"
+    );
+    assert!(folder.join("Kwirk-2.png").is_file());
+}
+
+/// The width and height in a PNG's `IHDR` chunk, which must be the first chunk.
+fn png_size(bytes: &[u8]) -> (u32, u32) {
+    assert_eq!(&bytes[12..16], b"IHDR", "IHDR is the first chunk");
+    let read = |at: usize| u32::from_be_bytes(bytes[at..at + 4].try_into().expect("four bytes"));
+    (read(16), read(20))
+}
+
+#[test]
+fn r_resets_and_drops_the_timeline_before_it() {
+    let scratch = Scratch::new("reset-key");
+    let rom = scratch.rom("Kwirk.gb", &gb_rom());
+    let mut app = App::new(scratch.paths());
+    app.open(&rom).expect("the Game Boy cart opens");
+    for _ in 0..30 {
+        app.tick(1.0 / 60.0);
+    }
+    assert!(
+        rewind::step_back(&mut app),
+        "the ring holds the frames before the reset"
+    );
+
+    let before = app.machine_mut().expect("a game").save_state();
+    assert!(app.hotkey("R"), "R is the app's key");
+    assert_eq!(
+        app.notice().expect("a notice").text,
+        "reset",
+        "a reset asks nothing: it is not a save"
+    );
+    assert_ne!(
+        app.machine_mut().expect("a game").save_state(),
+        before,
+        "the machine went back to power-on"
+    );
+    assert!(
+        !rewind::step_back(&mut app),
+        "a rewind into the reset's old timeline is a different game"
+    );
 }

@@ -6,7 +6,12 @@ the document and the code behind it can be checked against this list.
 | Date | Decision | Landed in |
 |---|---|---|
 | 2026-11-26 | **Per-ROM files live in per-system folders** under the config folder (`<system>/saves/`, `states/`, `screenshots/`, `recordings/`, `cheats/`, `movies/`), not beside the ROMs. Saves the old apps wrote beside a ROM are adopted on first write. | SPEC §7; DESIGN §6.3, §6.5 row 4, Q7 |
-| 2026-11-26 | **Super Game Boy is manual only.** The Game Boy core never reads the cartridge's SGB flag, so detection never selects SGB; it stays a setting. | DESIGN §3.6 C1, Q14 |
+| 2026-11-28 | **Super Game Boy follows the cartridge, not a setting.** #85 supersedes the 2026-11-26 row: with
+Console = Auto, a cartridge whose `$0146` is `$03` (and that is not a colour cart) opens as SGB, so its border
+and SGB sound work without anyone finding a setting. Console = SGB by hand still works, and DMG or Colour
+still override Auto. Reverting is one line in `app/tendyemu/src/app.rs` (the Auto arm of the console match). |
+DESIGN §3.2 row 7, §3.6 C1; `app/tendyemu/src/app.rs` |
+| 2026-11-26 | ~~**Super Game Boy is manual only.**~~ superseded 2026-11-28 | The Game Boy core never reads the cartridge's SGB flag, so detection never selects SGB; it stays a setting. | DESIGN §3.6 C1, Q14 |
 | 2026-11-26 | **SNES high-resolution (512-wide) and 239-line output go to the backlog.** The SNES core draws 256x224; the rest is new work, not part of the merge. | DESIGN §3.6 C7; backlog issue |
 
 Standing answers taken from the design's recommendations (no owner objection raised, recorded so the choice is

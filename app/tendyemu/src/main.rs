@@ -203,13 +203,13 @@ fn handle_keys(app: &mut App) {
         app.menu_mut().open();
         app.refresh();
     }
-    if is_key_pressed(KeyCode::F1) && !tendyemu::keys::claimed(app, "F1") {
-        app.menu_mut().open();
-        app.refresh();
-    }
     for (code, name) in [
         (KeyCode::P, "P"),
         (KeyCode::M, "M"),
+        (KeyCode::R, "R"),
+        (KeyCode::F1, "F1"),
+        (KeyCode::F6, "F6"),
+        (KeyCode::F11, "F11"),
         (KeyCode::F2, "F2"),
         (KeyCode::LeftBracket, "LeftBracket"),
         (KeyCode::RightBracket, "RightBracket"),

@@ -1145,7 +1145,7 @@ archive refusals (§2.9) and of the "not a ROM" refusals, which become SPEC's.
 
 | # | SPEC says | Evidence | Correction |
 |---|---|---|---|
-| C1 | §4 GB row: `$0146 = 03` → SGB | gb never reads `$0146`; SGB only via setting or `--sgb` (gb `src/main.rs:575`) | The flag is reported; the model is chosen as today (§3.4) |
+| C1 | §4 GB row: `$0146 = 03` → SGB | the app reads `$0146` for `Console = Auto` (#85); a colour cart (`$0143` bit 7) never counts | Auto opens an SGB cart as SGB (DECISIONS 2026-11-28); the setting and `--sgb` still override |
 | C2 | §4 GBA row: logo + `$B2 = 96h` | gb `src/gba/cart.rs` requires branch + `$B2` + complement; logo recorded only | Signature = branch + `$B2` + complement (§3.2 row 6) |
 | C3 | §4 GB row implies every GB ROM has the logo | unlicensed boards with decoy headers carry no logo | Logo match is a signature; no logo falls through to the extension (§3.3) |
 | C4 | §4 NES 2.0 "byte 7 bits 2–3 = 10" | NESdev: bit 2 clear, bit 3 set; nes `src/cart.rs:206` | `(b[7] & 0x0C) == 0x08` |

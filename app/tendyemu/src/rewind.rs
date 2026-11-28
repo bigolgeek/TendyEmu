@@ -436,6 +436,18 @@ pub fn enabled() -> bool {
     SESSION.with(|cell| cell.borrow().enabled)
 }
 
+/// Forgets the timeline: the ring is dropped and counting starts at the machine's own frame
+/// count now.
+///
+/// A reset is a new timeline — the ring held the frames before it, and stepping back into them
+/// would be a different game than the one on screen (the old app cleared it on reset, and so do
+/// both a held `R` and `Game > Reset`, #82).
+pub fn forget(app: &App) {
+    let rom = app.rom().map(PathBuf::from);
+    let frames = app.machine().map_or(0, |machine| machine.frames());
+    SESSION.with(|cell| cell.borrow_mut().restart(rom, frames));
+}
+
 /// Restores the newest snapshot (the drawer's Step back row, and a held rewind key). `false`
 /// when there is none, or when the core refuses it.
 pub fn step_back(app: &mut App) -> bool {
