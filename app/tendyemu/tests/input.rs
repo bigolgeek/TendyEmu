@@ -337,7 +337,7 @@ fn a_keys_file_naming_an_app_key_gets_the_default_and_one_notice() {
     );
     let notice = loaded.notice.expect("one notice names the ignored line");
     assert!(notice.contains("a = M"), "{notice}");
-    assert!(notice.contains("opens the drawer"), "{notice}");
+    assert!(notice.contains("mutes the sound"), "{notice}");
 
     // The app's own path: opening the game reads the file and puts that one line up once.
     let mut app = App::new(paths.clone());

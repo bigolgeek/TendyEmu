@@ -1274,8 +1274,10 @@ mod tests {
 
     #[test]
     fn an_empty_section_says_so_instead_of_showing_nothing() {
-        let app = app();
-        let mut menu = refreshed(&app);
+        // A menu whose rows were never collected: every page is empty, Audio included now that
+        // #81 fills it.
+        let mut menu = Menu::new();
+        menu.set_rows(Rows::default());
         menu.set_level(Level::Audio);
         let entries = menu.entries();
         assert_eq!(entries.len(), 1);
