@@ -1491,10 +1491,11 @@ mute = false
 audio_rate = 0             # Hz asked of the device; 0 = device default (gb negotiate_rate)
 rewind_seconds = 10
 status_bar = true
+speed = 1                  # 0.25 | 0.5 | 1 | 2 | 3 | 4, remembered
 last_folder = ""           # written by the app: where the file picker opens
 
 [gb]                       # every key of gb's config.toml today, same names and values
-console = "auto"           # auto | dmg | cgb | sgb  (gb's existing key; Auto never picks SGB)
+console = "auto"           # auto | dmg | cgb | sgb  (Auto picks SGB when $0146 = 03, #85)
 boot_rom = ""              # file of a user boot ROM; empty = none
 sgb_sound_rom = ""         # the user's SGB cartridge file; empty = no SGB sound
 

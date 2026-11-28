@@ -37,6 +37,8 @@ pub const SECTIONS: [&str; 5] = [APP, "gb", "gba", "nes", "snes"];
 enum Kind {
     Bool,
     Int,
+    /// A whole or fractional number, written bare: the speed ladder's `0.25`.
+    Number,
     /// A quoted word or path.
     Text,
     /// One of a fixed set of words; anything else takes the default, as the sources do for
@@ -64,6 +66,7 @@ const APP_KEYS: &[Spec] = &[
     spec("audio_rate", Kind::Int, "0"),
     spec("rewind_seconds", Kind::Int, "10"),
     spec("status_bar", Kind::Bool, "true"),
+    spec("speed", Kind::Number, "1"),
     spec("last_folder", Kind::Text, ""),
 ];
 
@@ -398,6 +401,15 @@ pub fn parse_named(text: &str, default_section: &str, file: &str) -> Result<Load
                     ));
                 }
             },
+            Kind::Number => match value.parse::<f64>() {
+                Ok(number) if number.is_finite() => number.to_string(),
+                _ => {
+                    return Err(format!(
+                        "{file}: line {line_number}: {} must be a number, got {value:?}",
+                        canonical(&section, key)
+                    ));
+                }
+            },
             Kind::Text => unquote(value).to_string(),
             Kind::Choice(words) => {
                 let word = unquote(value);
@@ -435,8 +447,8 @@ fn strip_comment(line: &str) -> &str {
 
 /// One key's line, quoted where the kind is not a bare boolean or number.
 fn line(section: &str, key: &str, value: &str) -> String {
-    let bare =
-        spec_for(section, key).is_some_and(|spec| matches!(spec.kind, Kind::Bool | Kind::Int));
+    let bare = spec_for(section, key)
+        .is_some_and(|spec| matches!(spec.kind, Kind::Bool | Kind::Int | Kind::Number));
     if bare {
         format!("{key} = {value}\n")
     } else {

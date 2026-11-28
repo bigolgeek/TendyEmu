@@ -272,6 +272,7 @@ pub enum Module {
     Switch,
     Config,
     Settings,
+    Timing,
     Paths,
     Games,
     States,
@@ -286,7 +287,7 @@ pub enum Module {
 impl Module {
     /// The order the drawer collects rows in. A module's rows land on the page its
     /// [`Module::level`] names, and inside a page in this order.
-    pub const ROW_ORDER: [Module; 17] = [
+    pub const ROW_ORDER: [Module; 18] = [
         Module::Caps,
         Module::States,
         Module::Rewind,
@@ -301,6 +302,7 @@ impl Module {
         Module::Switch,
         Module::Config,
         Module::Settings,
+        Module::Timing,
         Module::Paths,
         Module::Games,
         Module::FirstRun,
@@ -318,6 +320,7 @@ impl Module {
             Module::Switch
             | Module::Config
             | Module::Settings
+            | Module::Timing
             | Module::Paths
             | Module::Games
             | Module::FirstRun => Level::Emulation,
@@ -336,6 +339,7 @@ impl Module {
             Module::Switch => "SESSION",
             Module::Config => "CONFIG FILE",
             Module::Settings => "SETTINGS",
+            Module::Timing => "SPEED",
             Module::Paths => "FOLDERS",
             Module::Games => "THIS GAME",
             Module::States => "STATE",
@@ -531,6 +535,7 @@ fn module_rows(app: &App, module: Module) -> Vec<Row> {
         Module::Switch => crate::switch::rows(app),
         Module::Config => crate::config::rows(app),
         Module::Settings => crate::settings::rows(app),
+        Module::Timing => crate::timing::rows(app),
         Module::Paths => crate::paths::rows(app),
         Module::Games => crate::games::rows(app),
         Module::States => crate::states::rows(app),

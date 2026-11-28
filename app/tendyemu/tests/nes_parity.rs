@@ -225,6 +225,14 @@ fn assert_key(app: &mut App, key: &str) {
         "F11" => assert!(app.hotkey("F11"), "the window takes F11 for the drawer"),
         "F6" => assert!(app.hotkey("F6"), "the window takes F6 for a screenshot"),
         "R" => assert!(app.hotkey("R"), "the window takes R for a reset"),
+        "[" => assert!(
+            app.hotkey("LeftBracket"),
+            "the window takes [ for a slower speed"
+        ),
+        "]" => assert!(
+            app.hotkey("RightBracket"),
+            "the window takes ] for a faster speed"
+        ),
         other => panic!("the checklist names a key the test does not know: `{other}`"),
     }
 }
