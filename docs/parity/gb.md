@@ -45,10 +45,10 @@ Sizes: S is a few hours in one module, M a day across two, L more than that.
 | Fast-forward while `Tab` is held | yes | key Tab |
 | Fast-forward speed, 1x to 4x | yes | key F2, key F3 |
 | The status bar under the picture | yes | Emulation > Status bar |
-| Open the drawer (also `F11`) | yes | key F11, key F1 |
+| Open the drawer (also `F11`) | yes | key F11, key Escape |
 | `Escape` goes back one level, then closes the drawer | yes | key Escape |
 | Click a row in the drawer | yes | mouse click |
-| Hover a row, walk with the wheel, click outside or right click to go back | gap | S: `main.rs` reads a left click on an open drawer only; hovering, the wheel and outside or right clicks are not read. |
+| Hover a row, walk with the wheel, click outside or right click to go back | gap | S: `main.rs` reads a left click on an open drawer only; hovering, the wheel and outside or right clicks are not read. #90 |
 | `F1` toggles the status bar | yes | key F1, Emulation > Status bar |
 | `F11` opens and closes the drawer | yes | key F11 |
 | `M` mutes and unmutes | yes | key M, Audio > Mute |
@@ -67,11 +67,11 @@ Sizes: S is a few hours in one module, M a day across two, L more than that.
 | Record GIF, WAV, GIF + WAV or MP4 | yes | Video > Record |
 | Start and stop a recording (ten-minute cap) | yes | Video > Start recording |
 | AVI recording, which the old app did not have | yes | Video > Start AVI recording |
-| The three DMG shade sets (green, grey, pocket) | gap | S: the core has the tables (`palette::table`) and `GbMachine` holds a palette, but `GbOptions` carries none and no row chooses one. Add a palette field, a `Video > Palette` row, and pass it in `loader.rs`. |
-| The LCD filter (none, grid, grid + ghost, doubler) | gap | M: `display.rs` has the buffer and the scaling hook only. Needs `app/tendyemu/src/gb/filter.rs`, a `Video > Filter` row and the draw call. |
-| Frameskip off or auto | gap | M: `timing.rs` paces frames but nothing skips them and there is no row. |
-| `F6` takes a screenshot | gap | S: the row and `App::hotkey("F6")` write the PNG and name it; `main.rs` does not send `F6` yet. |
-| `F9` starts and stops a recording | gap | S: no `F9` binding in `main.rs`. |
+| The three DMG shade sets (green, grey, pocket) | gap | S: the core has the tables (`palette::table`) and `GbMachine::set_palette`, but `GbOptions` carries no palette and no row chooses one. #91 |
+| The LCD filter (none, grid, grid + ghost, doubler) | gap | M: `display.rs` has the buffer and the scaling hook only; there is no filter pass and no row. #91 |
+| Frameskip off or auto | gap | M: `timing.rs` names Off and Auto, but nothing skips a redraw and no row chooses one. #92 |
+| `F6` takes a screenshot | yes | key F6 |
+| `F9` starts and stops a recording | gap | S: no `F9` binding in `main.rs`; the drawer's Start recording row is the only way. #93 |
 
 ## Sound
 
@@ -79,8 +79,8 @@ Sizes: S is a few hours in one module, M a day across two, L more than that.
 | --- | --- | --- |
 | Volume | yes | Audio > Volume |
 | Mute, as a row and as `M` | yes | key M, Audio > Mute |
-| Mute each of the four channels | gap | S: `Capability::ChannelMask` is reported by the core, no row uses it. |
-| Sample rate auto / 44.1 / 48 / 96 kHz | gap | S: `audio::negotiate_rate` exists, no row chooses a rate. |
+| Mute each of the four channels | gap | S: `Capability::ChannelMask` is reported by the core, no row uses it. #94 |
+| Sample rate auto / 44.1 / 48 / 96 kHz | gap | S: `audio::negotiate_rate` exists, no row chooses a rate. #95 |
 | SGB sound from an SGB cartridge image | yes | Emulation > SGB sound ROM |
 | SGB border around the picture | yes | frame 256x224 |
 
@@ -91,7 +91,7 @@ Sizes: S is a few hours in one module, M a day across two, L more than that.
 | Rebind a button | yes | Input > A |
 | Load a `button = key` file | yes | Input > Load keys file... |
 | Reset the keys to their defaults | yes | Input > Reset keys |
-| Play with an XInput pad | gap | S: `gamepad.rs` has the backend and no row; #55 covers checking it. |
+| Play with an XInput pad | gap | S: `gamepad.rs` has the backend and no row; #96 adds the row and #55 tests it. |
 
 ## Emulation
 
@@ -99,11 +99,11 @@ Sizes: S is a few hours in one module, M a day across two, L more than that.
 | --- | --- | --- |
 | Choose the console (auto, DMG, colour, SGB) | yes | Emulation > Console |
 | Boot ROM: off, built-in, or a file | yes | Emulation > Boot ROM |
-| Keep 30, 60 or 120 seconds of play to rewind | gap | S: `Emulation > Rewind` offers 0/5/10/30/60 s; 120 s is gone. |
+| Keep 30, 60 or 120 seconds of play to rewind | gap | S: `Emulation > Rewind` offers 0/5/10/30/60 s; 120 s is gone. #97 |
 | Hold `F8` to walk the picture back | yes | Game > Rewind (hold F8) |
 | Step back one snapshot | yes | Game > Step back |
-| Link cable role and port | gap | M: the core has `link.rs`; `Level::Link` does not exist and `loader.rs` builds a lone machine. |
-| Cheats: Game Genie and GameShark codes from the file, listed, toggled | gap | L: the core has `cheats.rs` and `Capability::Cheats`; there is no row, no list page and no file section. |
+| Link cable role and port | gap | M: the core has `link.rs`; `Level::Link` does not exist and `loader.rs` builds a lone machine. #98 |
+| Cheats: Game Genie and GameShark codes from the file, listed, toggled | gap | L: the core has `cheats.rs` and `Capability::Cheats`; there is no row, no list page and no file section. #99 |
 | The debugger panel | gap | L: `Capability::Debugger` and `Trace` are reported, and `F3` is speed-down here; #48 covers the panel. |
 | Save a state into one of nine slots | yes | Game > Save state, key F5 |
 | Load a state | yes | Game > Load state, key F7 |
@@ -116,7 +116,7 @@ Sizes: S is a few hours in one module, M a day across two, L more than that.
 | --- | --- | --- |
 | One settings file, written as it changes | yes | Emulation > File |
 | Per-game overrides | yes | Emulation > Scale (this game) |
-| The per-game switch that turns every per-game value off at once | gap | S: `settings.rs` writes the game's section whenever a per-game row changes; there is no `per_game` key. |
+| The per-game switch that turns every per-game value off at once | gap | S: `settings.rs` writes the game's section whenever a per-game row changes; there is no `per_game` key. #100 |
 | A typo in the file is reported, not fatal | yes | ignored-key |
 | The battery save is written on quit | yes | Main menu > Quit |
 | The cartridge's save chip is named | yes | cart |
@@ -125,13 +125,15 @@ Sizes: S is a few hours in one module, M a day across two, L more than that.
 
 | Feature | TendyEmu | Where, or what a gap needs |
 | --- | --- | --- |
-| `--help` lists the flags | gap | S: `main.rs` reads one argument and nothing else. |
-| An unknown flag is refused by name | gap | S: nothing reads flags, so nothing is refused. |
-| Start options: `--scale`, `--fullscreen`, `--no-audio` | gap | S: same; the rows do all three. |
-| A headless run: `--frames`, `--screenshot`, `--write-config` | gap | M: the M5 headless lane builds it; until it lands there is no `--frames`. |
-| Boot and console overrides: `--boot-rom`, `--cgb`, `--sgb` | gap | S: the Console and Boot ROM rows work now; the flags themselves are not parsed yet. |
-| `--link`, `--link-port` | gap | M: they wait on the link UI. |
-| `--trace-pc`, `--trace-swi` | gap | M: they wait on the trace panel (#48). |
+| `--help` lists the flags | yes | cli --help |
+| An unknown flag is refused by name | yes | cli --bogus |
+| Start options: `--scale`, `--fullscreen`, `--no-audio` | yes | cli --scale, cli --fullscreen, cli --no-audio |
+| A headless run: `--frames` | yes | cli --frames |
+| A headless screenshot of the last frame: `--screenshot` | gap | S: a headless run prints its report; no PNG is written. #101 |
+| Write the settings file at the end of a headless run: `--write-config` | gap | S: not read. #101 |
+| Boot and console overrides: `--boot-rom`, `--cgb`, `--sgb` | gap | S: the Console and Boot ROM rows work now; the flags themselves are not parsed yet. #101 |
+| `--link`, `--link-port` | gap | M: they wait on the link UI (#98); the flags are #101. |
+| `--trace-pc`, `--trace-swi` | gap | M: they wait on the trace panel (#48); the flags are #101. |
 
 ## Advance only
 

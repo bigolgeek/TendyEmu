@@ -19,10 +19,10 @@ full, including the settings that only appeared in its config file.
 |---|---|---|
 | Open a ROM from the file dialog | yes | `Main menu > Open ROM...` |
 | Recent ROMs, newest first | yes | `Main menu > Recent ROMs`; the old digit keys are not bound |
-| Drawer menu, mouse and keyboard | yes | `Esc`, `F1`, `F11`; the old F11 binding is back |
+| Drawer menu, mouse and keyboard | yes | `Esc`, `F11`; the old F11 binding is back |
 | Quit | yes | `Main menu > Quit`; the old Esc quit key opens the drawer now |
 | Archives: a .zip or .7z runs its first ROM | yes | `Main menu > Open ROM...`; the detector extracts the entry and the archive stays in recents |
-| UNIF board images | gap | the detector names a .unf but the cart reader only takes iNES, so the image is refused at open |
+| UNIF board images | gap | the detector names a .unf and the core parses UNIF, but the cart reader only takes iNES and the loader never asks the UNIF reader, so the image is refused at open — #102 |
 | A ROM path on the command line | yes | `Main menu > Open ROM...`; the first argument takes the same open path |
 | A refused ROM keeps the running game and shows the core's reason | yes | `Esc` dismisses the refusal screen |
 
@@ -31,8 +31,8 @@ full, including the settings that only appeared in its config file.
 | Feature | TendyEmu | Note |
 |---|---|---|
 | Pause and resume | yes | `P`, `Game > Pause` |
-| Reset | yes | `Game > Reset`; the old R key is not bound |
-| Step one frame while paused | gap | the old backtick step key is not bound |
+| Reset | yes | `Game > Reset`, `R` |
+| Step one frame while paused | gap | the old backtick step key is not bound — #103 |
 | Save state | yes | `F5`, `Game > Save state` |
 | Load state | yes | `F7`, `Game > Load state` |
 | Screenshot to a PNG | yes | `Video > Take screenshot` and `F6` write the PNG and name it |
@@ -47,25 +47,25 @@ full, including the settings that only appeared in its config file.
 | Fullscreen | yes | `Video > Fullscreen` |
 | Aspect: square pixels or 4:3 | yes | `Video > Aspect` |
 | Integer scale | yes | `Video > Integer scale` |
-| Crop top, bottom and side | gap | overscan rows cannot be hidden |
-| Palette: built-in, generated NTSC, or a .pal file | gap | no palette row |
-| NTSC composite filter | gap | no filter row |
-| Sprite limit switch, display only | gap | the core draws eight sprites a line with no override |
+| Crop top, bottom and side | gap | overscan rows cannot be hidden — #104 |
+| Palette: built-in, generated NTSC, or a .pal file | gap | no palette row; the core takes a table but nothing sets it — #105 |
+| NTSC composite filter | gap | no filter row — #50 |
+| Sprite limit switch, display only | gap | the core draws eight sprites a line with no override — #105 |
 | Status bar on or off | yes | `Emulation > Status bar`, and the key `F1` flips the same setting |
-| CRT filter and its five detail rows | gap | no filter, scanline, mask, curvature or glow row |
-| Pipeline shaders | gap | no shader support |
+| CRT filter and its five detail rows | gap | no filter, scanline, mask, curvature or glow row — #50 |
+| Pipeline shaders | gap | no shader support — #50 |
 
 ## Audio
 
 | Feature | TendyEmu | Note |
 |---|---|---|
 | Mute | yes | the Audio > Mute row and the key `M`, remembered; the status bar shows MUTE |
-| Per-channel gains, six channels | gap | no mixer rows |
-| Per-channel pans, six channels | gap | no stereo placement |
-| Three-band equaliser | gap | no EQ |
-| Silence the ultrasonic triangle | gap | no fix row |
-| Reduce the DMC pop | gap | no fix row |
-| Sync: audio clock or video refresh | gap | the app paces on the wall clock only |
+| Per-channel gains, six channels | gap | no mixer rows — #106 |
+| Per-channel pans, six channels | gap | no stereo placement — #106 |
+| Three-band equaliser | gap | no EQ — #106 |
+| Silence the ultrasonic triangle | gap | no fix row — #107 |
+| Reduce the DMC pop | gap | no fix row — #107 |
+| Sync: audio clock or video refresh | gap | the app paces on the wall clock only — #107 |
 
 ## Input
 
@@ -76,15 +76,15 @@ full, including the settings that only appeared in its config file.
 | A keys file per system | yes | `Input > Load keys file...` |
 | Go back to the built-in key table | yes | `Input > Reset keys` (asks once) |
 | Gamepad on player 1 | yes | `gamepad`; XInput pad 1 merges onto the keyboard's pad |
-| Gamepad on player 2 | gap | a second XInput pad is not read; ports 2 to 4 are not built |
-| Rebind a pad button from a keys file | gap | the pad layout is fixed; only keys are rebindable |
-| Player 2 on the keyboard | gap | one keyboard layout only |
-| Four Score, players 3 and 4 | gap | no adapter and no ports 2 to 4 |
-| Auto-fire A and B on two keys | gap | no turbo |
-| Zapper light gun | gap | no device selection |
-| Paddle | gap | no device selection |
-| Power Pad | gap | no device selection |
-| Family BASIC keyboard | gap | no expansion-port device |
+| Gamepad on player 2 | gap | a second XInput pad is not read; ports 2 to 4 are not built — #108 |
+| Rebind a pad button from a keys file | gap | the pad layout is fixed; only keys are rebindable — #108 |
+| Player 2 on the keyboard | gap | one keyboard layout only — #108 |
+| Four Score, players 3 and 4 | gap | no adapter and no ports 2 to 4 — #108 |
+| Auto-fire A and B on two keys | gap | no turbo — #108 |
+| Zapper light gun | gap | no device selection — #109 |
+| Paddle | gap | no device selection — #109 |
+| Power Pad | gap | no device selection — #109 |
+| Family BASIC keyboard | gap | no expansion-port device — #109 |
 
 ## Emulation
 
@@ -94,42 +94,42 @@ full, including the settings that only appeared in its config file.
 | Speeds 0.25x and 0.5x, and the bracket keys | yes | `Emulation > Speed`, `[`, `]` |
 | Fast-forward while held | yes | `Tab` |
 | Rewind window in seconds | yes | `Emulation > Rewind`; choices 0, 5, 10, 30 and 60 seconds against the old 0 to 3600 |
-| Run-ahead, 0 to 4 frames | gap | no speculative frames |
-| Session history and the scrub bar | gap | no input log, keyframes or `H` bar |
-| RAM init at power-on | gap | no power-on options |
-| Power-on alignment | gap | no power-on options |
-| Reset alignment | gap | reset is fixed |
-| Random mapper and seed | gap | no power-on options |
-| Overclock lines | gap | no overclock |
-| Hardware quirks and console presets | gap | no quirk rows or preset picker |
-| Vs. System arcade boards | gap | the core boots a Vs. cartridge but the coin and service keys and the DIP switch setting are missing |
+| Run-ahead, 0 to 4 frames | gap | no speculative frames — #49 |
+| Session history and the scrub bar | gap | no input log, keyframes or `H` bar — #110 |
+| RAM init at power-on | gap | no power-on options — #111 |
+| Power-on alignment | gap | no power-on options — #111 |
+| Reset alignment | gap | reset is fixed — #111 |
+| Random mapper and seed | gap | no power-on options — #111 |
+| Overclock lines | gap | no overclock — #111 |
+| Hardware quirks and console presets | gap | no quirk rows or preset picker — #111 |
+| Vs. System arcade boards | gap | the core boots a Vs. cartridge but the coin and service keys and the DIP switch setting are missing — #112 |
 
 ## Tools and overlays
 
 | Feature | TendyEmu | Note |
 |---|---|---|
-| Input overlay | gap | no overlay |
-| APU viewer | gap | no channel panel |
-| PPU viewer | gap | no pattern, palette or OAM viewer |
-| Memory viewer | gap | no viewer |
-| Hide the background or the sprites | gap | no layer keys |
-| Trace log with symbols | gap | no instruction log |
-| Code/data log | gap | no CDL output |
-| RAM watch | gap | no watch list |
-| Lag log | gap | no per-frame lag CSV |
-| Cycle profiler | gap | no profiler |
+| Input overlay | gap | no overlay — #113 |
+| APU viewer | gap | no channel panel — #113 |
+| PPU viewer | gap | no pattern, palette or OAM viewer — #113 |
+| Memory viewer | gap | no viewer — #48 |
+| Hide the background or the sprites | gap | no layer keys — #113 |
+| Trace log with symbols | gap | no instruction log — #48 |
+| Code/data log | gap | no CDL output — #114 |
+| RAM watch | gap | no watch list — #48 |
+| Lag log | gap | no per-frame lag CSV — #114 |
+| Cycle profiler | gap | no profiler — #114 |
 
 ## Movies, TAS and cheats
 
 | Feature | TendyEmu | Note |
 |---|---|---|
-| Record and play FM2 movies | gap | no recorder or player |
-| Import a BizHawk .bk2 | gap | no movie import |
-| TAS editor model | gap | the old app kept the model unwired, so nothing was reachable there either |
-| Game Genie codes at launch | gap | no code entry |
-| Cheats folder of RetroArch lists | gap | no cheat database read |
-| RetroAchievements | gap | the old app had the offline engine only and never wired it to a frame, so nothing was reachable there either |
-| HD packs | gap | no replacement tiles |
+| Record and play FM2 movies | gap | no recorder or player — #51 |
+| Import a BizHawk .bk2 | gap | no movie import — #51 |
+| TAS editor model | gap | the old app kept the model unwired, so nothing was reachable there either — #60 |
+| Game Genie codes at launch | gap | no code entry — #99 |
+| Cheats folder of RetroArch lists | gap | no cheat database read — #99 |
+| RetroAchievements | gap | the old app had the offline engine only and never wired it to a frame, so nothing was reachable there either — #52 |
+| HD packs | gap | no replacement tiles — #115 |
 
 ## Files, disks and recording
 
@@ -138,11 +138,11 @@ full, including the settings that only appeared in its config file.
 | Battery save in the game's folder | yes | `Main menu > Open ROM...`; written while playing and on quit, adopted from beside the ROM |
 | AVI recording with sound | yes | `Video > Start AVI recording` |
 | FDS games: BIOS choice and loading | yes | `Emulation > FDS BIOS`; a .fds, a .qd, or a zip holding one opens on side A, and a disk with no BIOS refuses in one line that names the row. A disksys.rom beside the image is used when the row is empty |
-| FDS side swap | gap | the disk mounts on side A and stays there; the old F8 side key is rewind now |
-| IPS and BPS soft patches | gap | a later lane of this milestone adds them |
+| FDS side swap | gap | the disk mounts on side A and stays there; the old F8 side key is rewind now — #116 |
+| IPS and BPS soft patches | yes | `patch:ips`, `test:crates/tendy-detect/tests/patch.rs::bps_applies` |
 | NSF playback | yes | `file:nsf`; bare or inside an archive |
-| NSF title screen, song list and starting song flag | gap | the tune plays with no title, no Up and Down song keys and no --song |
-| Display, audio and power-on command-line flags | gap | most settings have a drawer row or a config key, but the startup flags are not read |
+| NSF title screen, song list and starting song flag | gap | the tune plays with no title, no Up and Down song keys and no --song — #117 |
+| Display, audio and power-on command-line flags | gap | `--scale`, `--fullscreen` and `--no-audio` are read; the crop, aspect, palette, NTSC, CRT, sprite-limit and power-on flags are not — #101 |
 
 A note on what is not a gap: archive support, battery saves and the AVI writer are shared
 shell work from earlier issues, not NES-specific code. Per-game display settings are an

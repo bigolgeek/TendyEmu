@@ -6,7 +6,7 @@
 //! A checklist row that drifts from the code fails here.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use tendy_core::{Buttons, SystemKind};
 use tendyemu::app::App;
@@ -256,6 +256,50 @@ fn assert_file(kind: &str) {
     );
 }
 
+/// Reads a file named by a `test:` name: a test file under the app, or one under `crates/`.
+fn assert_test(spec: &str) {
+    let (file, name) = spec
+        .split_once("::")
+        .unwrap_or_else(|| panic!("a test: name is `<file>::<name>`, got {spec:?}"));
+    let package = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let path = if file.starts_with("crates/") {
+        package.join("../..").join(file)
+    } else {
+        package.join(file)
+    };
+    let text = fs::read_to_string(&path)
+        .unwrap_or_else(|why| panic!("{} cannot be read: {why}", path.display()));
+    assert!(
+        text.contains(&format!("fn {name}(")),
+        "{} carries `{name}`",
+        path.display()
+    );
+}
+
+/// A patch file beside the ROM reaches the open: an IPS byte change moves the cartridge's CRC.
+fn assert_patch(kind: &str) {
+    let scratch = Scratch::new(&format!("patch-{kind}"));
+    let path = scratch.write("patched.nes", &nes_rom());
+    let mut app = App::new(scratch.paths());
+    app.open(&path).expect("the plain image opens");
+    let before = app.machine().expect("a machine").cart_identity().crc32;
+    let patch = match kind {
+        "ips" => {
+            let mut ips = b"PATCH".to_vec();
+            ips.extend_from_slice(&[0x00, 0x00, 0x10]); // the first PRG byte
+            ips.extend_from_slice(&[0x00, 0x01]); // one byte
+            ips.push(0x00); // $EA -> $00
+            ips.extend_from_slice(b"EOF");
+            ips
+        }
+        other => panic!("the checklist names a patch kind the test does not know: `{other}`"),
+    };
+    fs::write(path.with_extension(kind), patch).expect("the patch is written");
+    app.open(&path).expect("the patched image opens");
+    let after = app.machine().expect("a machine").cart_identity().crc32;
+    assert_ne!(before, after, "a .{kind} beside the ROM reaches the open");
+}
+
 /// The pad path reaches the machine, and its buttons merge onto the keyboard's.
 fn assert_gamepad(app: &App) {
     assert!(
@@ -294,6 +338,13 @@ fn nes_parity_rows_reachable() {
             row.feature,
             row.status
         );
+        if row.status == "gap" {
+            assert!(
+                row.note.contains('#'),
+                "`{}` is a gap with no issue that covers it",
+                row.feature
+            );
+        }
     }
 
     let scratch = Scratch::new("rows");
@@ -324,6 +375,8 @@ fn nes_parity_rows_reachable() {
             match name.as_str() {
                 "gamepad" => assert_gamepad(&app),
                 file if file.starts_with("file:") => assert_file(&file[5..]),
+                test if test.starts_with("test:") => assert_test(&test[5..]),
+                patch if patch.starts_with("patch:") => assert_patch(&patch[6..]),
                 key => assert_key(&mut app, key),
             }
         }
