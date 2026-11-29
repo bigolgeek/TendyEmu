@@ -5,11 +5,13 @@
 //! picture size, the real bar. A row that stops being reachable fails here, so the document cannot
 //! drift away from the app.
 
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use tendy_core::SystemKind;
 use tendyemu::app::App;
+use tendyemu::headless;
 use tendyemu::menu::{Level, Module, Rows};
 use tendyemu::paths::Paths;
 
@@ -156,6 +158,36 @@ fn checks() -> Vec<Check> {
     out
 }
 
+/// A command-line word the window reads, through the same parser `main.rs` calls.
+///
+/// `--help` and `--bogus` prove the two early exits; the rest prove that a start option lands
+/// in the `Command` the window applies.
+fn cli_flag(word: &str) -> bool {
+    let argv = |words: &[&str]| -> Vec<OsString> {
+        words.iter().map(|word| OsString::from(*word)).collect()
+    };
+    match word {
+        "--help" => {
+            headless::parse(&argv(&["--help"])).is_ok_and(|command| command.help)
+                && MAIN.contains("if command.help")
+        }
+        "--bogus" => headless::parse(&argv(&["--bogus"]))
+            .is_err_and(|why| why.contains("unknown flag `--bogus`")),
+        "--scale" => {
+            headless::parse(&argv(&["--scale", "4"])).is_ok_and(|command| command.scale == Some(4))
+        }
+        "--fullscreen" => {
+            headless::parse(&argv(&["--fullscreen"])).is_ok_and(|command| command.fullscreen)
+        }
+        "--no-audio" => {
+            headless::parse(&argv(&["--no-audio"])).is_ok_and(|command| command.no_audio)
+        }
+        "--frames" => headless::parse(&argv(&["--headless", "--frames", "7"]))
+            .is_ok_and(|command| command.headless && command.options.frames == 7),
+        other => panic!("gb.md names a command-line word this test does not know: `{other}`"),
+    }
+}
+
 #[test]
 fn gb_parity_rows_reachable() {
     let scratch = Scratch::new("rows");
@@ -219,6 +251,15 @@ fn gb_parity_rows_reachable() {
     let mut keys: Vec<(usize, String, String)> = Vec::new();
 
     for check in checks() {
+        if check.status == "gap" {
+            assert!(
+                check.at.contains('#'),
+                "gb.md:{}: a gap row names the issue that covers it (`{}`)",
+                check.line,
+                check.feature
+            );
+            continue;
+        }
         if check.status != "yes" {
             continue;
         }
@@ -268,6 +309,8 @@ fn gb_parity_rows_reachable() {
                 drawer.iter().any(|app| !app.bar().cart.is_empty())
             } else if token == "ignored-key" {
                 ignored
+            } else if let Some(word) = token.strip_prefix("cli ") {
+                cli_flag(word)
             } else if token.starts_with("argument ") {
                 // The one argument is a path: the run was opened from a real file on disk.
                 gb.rom().is_some_and(Path::is_file) && gb.system() == Some(SystemKind::Gb)

@@ -27,23 +27,23 @@ status word only.
 | Quit from the drawer | yes | `drawer: Main menu > Quit` |
 | A refused coprocessor game shows the ERROR screen, naming the chip | yes | `screen: coprocessor` |
 | An unreadable file is refused on the same screen | yes | `screen: unreadable` |
-| Esc quits from the ERROR screen | gap | S: in `main.rs`, quit when Esc is pressed on the refusal screen; today it clears the refusal to the idle window |
-| `--help` prints usage | gap | S: `main.rs` reads only the ROM argument |
-| `--scale N` starts at a given scale | gap | S: same place; the drawer's Scale row covers the setting |
-| `--fullscreen` starts fullscreen | gap | S: same place; the drawer's Fullscreen row covers the setting |
-| `--no-audio` starts with no sound device | gap | S: same place; there is no device-opening flag today |
-| `--frames N` runs headless and prints one checksum line | gap | M: the headless runner and its sweep are #28's (`src/headless.rs`, `scripts/sweep.sh`) |
-| `--audio-stats` prints per-second DSP peaks with `--frames` | gap | S: the old measurement printer was not ported; #28's checksum line is its successor |
+| Esc quits from the ERROR screen | gap | S: in `main.rs`, quit when Esc is pressed on the refusal screen; today it clears the refusal to the idle window — #118 |
+| `--help` prints usage | yes | `cli: --help` |
+| `--scale N` starts at a given scale | yes | `cli: --scale` |
+| `--fullscreen` starts fullscreen | yes | `cli: --fullscreen` |
+| `--no-audio` starts with no sound device | yes | `cli: --no-audio` |
+| `--frames N` runs headless and prints one checksum line | yes | `cli: --frames` |
+| `--audio-stats` prints per-second DSP peaks with `--frames` | gap | S: the old measurement printer was not ported; the sweep report is its successor — #101 |
 
 ## The drawer
 
 | feature | status | where / why not |
 |---|---|---|
-| F11 opens the drawer | gap | S: `App::hotkey("F11")` toggles it; `main.rs` still opens on Escape and F1 only, so add `KeyCode::F11` to that list |
+| F11 opens the drawer | yes | `key: F11` |
 | Esc opens and closes the drawer | yes | `key: Escape` |
 | Main menu order: Open ROM, Recent ROMs, Game, Video, Audio, Input, Emulation, Quit | yes | `drawer: Main menu > * Open ROM..., Recent ROMs, Game, Video, Audio, Input, Emulation, Quit` |
 | Every row explains itself in the footer | yes | `all-rows: desc` |
-| The footer's counter (`n of N`, selectable rows only) | gap | S: `menu.rs`/`draw.rs` draw no counter; old rule counted rows the cursor can land on |
+| The footer's counter (`n of N`, selectable rows only) | gap | S: `menu.rs`/`draw.rs` draw no counter; old rule counted rows the cursor can land on — #90 |
 
 ## Game
 
@@ -51,13 +51,13 @@ status word only.
 |---|---|---|
 | Pause and resume | yes | `hotkey: P` |
 | Reset the console from the drawer | yes | `drawer: Game > Reset` |
-| R resets the console | gap | S: `main.rs` does not read R; the drawer row performs the reset |
+| R resets the console | yes | `key: R` |
 | Save a state to the selected slot | yes | `hotkey: F5` |
 | Load the state from the selected slot | yes | `hotkey: F7` |
 | Choose one of five state slots | yes | `drawer: Game > State slot` |
 | Each saved slot shows its picture beside the row | yes | `tests: tests/states.rs::a_save_writes_the_state_and_its_thumbnail` |
 | Screenshot to a PNG from the drawer | yes | `drawer: Video > Take screenshot` |
-| F6 takes a screenshot | gap | S: the drawer row and `App::hotkey("F6")` write the PNG; `main.rs` has no F6 branch yet |
+| F6 takes a screenshot | yes | `key: F6` |
 
 ## Video
 
@@ -78,7 +78,7 @@ status word only.
 |---|---|---|
 | Mute toggle | yes | hotkey: M |
 | Volume row | yes | `drawer: Audio > Volume` |
-| Eight DSP voice toggles | gap | S: `audio.rs` returns no rows; the wrapper already answers `channel_names` and `set_channel_mask` with eight voices |
+| Eight DSP voice toggles | gap | S: `audio.rs` returns no rows; the wrapper already answers `channel_names` and `set_channel_mask` with eight voices — #94 |
 | Sound output, resampled to the card | yes | `tests: tests/audio.rs::a_tone_survives_every_core_rate` |
 
 ## Input
@@ -90,7 +90,7 @@ status word only.
 | Load a `button = key` keys file | yes | `drawer: Input > Load keys file...` |
 | Reset the keys to the built-in table | yes | `drawer: Input > Reset keys` |
 | An XInput pad is merged with the keyboard | yes | `tests: tests/input.rs::gamepad_merges_with_keys` |
-| Gamepad on/off row | gap | S: `gamepad.rs` returns no rows; the `gamepad` key is already known |
+| Gamepad on/off row | gap | S: `gamepad.rs` returns no rows; the `gamepad` key is already known — #96 |
 
 ## Emulation
 
@@ -117,5 +117,7 @@ status word only.
 
 - The source's own drawer counter and per-channel audio rows were the app's, not the core's;
   they are gaps because the shared `audio.rs` and `menu.rs` own those rows now.
-- `--scale`, `--fullscreen`, `--no-audio`, `--help` and the missing F-keys are all one-line
-  additions to `main.rs`; none needs a module.
+- `--scale`, `--fullscreen`, `--no-audio`, `--help` and the missing F-keys were all one-line
+  additions to `main.rs`; they are read now (issue #84), and `--frames` keeps its old job with
+  a new shape: `--headless --frames N` prints the sweep report, not the one checksum line.
+  `--audio-stats` is still missing (#101).

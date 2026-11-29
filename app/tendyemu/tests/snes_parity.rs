@@ -7,11 +7,13 @@
 //! carries the claim. A row whose place disappears fails here, so the checklist cannot drift
 //! from the code.
 
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use tendy_core::{Buttons, SystemKind};
 use tendyemu::app::App;
+use tendyemu::headless;
 use tendyemu::keys::Keymap;
 use tendyemu::menu::{Level, Rows};
 use tendyemu::paths::Paths;
@@ -155,6 +157,37 @@ fn test_source(spec: &str) -> (PathBuf, String, String) {
     (path, text, name.to_string())
 }
 
+/// A command-line word the window reads, through the same parser `main.rs` calls.
+///
+/// `file` is the ROM argument; `--help` and the start options prove the reader `main.rs` uses.
+fn cli_word(word: &str) -> bool {
+    let argv = |words: &[&str]| -> Vec<OsString> {
+        words.iter().map(|word| OsString::from(*word)).collect()
+    };
+    match word {
+        "file" => headless::parse(&argv(&["game.sfc"]))
+            .is_ok_and(|command| command.path == Some(PathBuf::from("game.sfc"))),
+        "--help" => {
+            headless::parse(&argv(&["--help"])).is_ok_and(|command| command.help)
+                && MAIN.contains("if command.help")
+        }
+        "--scale" => {
+            headless::parse(&argv(&["--scale", "4"])).is_ok_and(|command| command.scale == Some(4))
+        }
+        "--fullscreen" => {
+            headless::parse(&argv(&["--fullscreen"])).is_ok_and(|command| command.fullscreen)
+        }
+        "--no-audio" => {
+            headless::parse(&argv(&["--no-audio"])).is_ok_and(|command| command.no_audio)
+        }
+        "--frames" => headless::parse(&argv(&["--headless", "--frames", "7"]))
+            .is_ok_and(|command| command.headless && command.options.frames == 7),
+        other => {
+            panic!("the checklist names a command-line word the test does not know: `{other}`")
+        }
+    }
+}
+
 #[test]
 fn snes_parity_rows_reachable() {
     let scratch = Scratch::new("rows");
@@ -171,6 +204,11 @@ fn snes_parity_rows_reachable() {
             assert!(
                 row.place.split_once(':').is_some(),
                 "{}: a gap names its change and size",
+                row.feature
+            );
+            assert!(
+                row.place.contains('#'),
+                "{}: a gap names the issue that covers it",
                 row.feature
             );
             continue;
@@ -223,10 +261,10 @@ fn snes_parity_rows_reachable() {
                     row.feature
                 );
             }
-        } else if place == "cli: file" {
+        } else if let Some(word) = place.strip_prefix("cli: ") {
             assert!(
-                MAIN.contains("args_os().nth(1)"),
-                "{}: main.rs opens the first argument",
+                cli_word(word),
+                "{}: the command line reads {word}",
                 row.feature
             );
         } else if let Some(kind) = place.strip_prefix("screen: ") {
