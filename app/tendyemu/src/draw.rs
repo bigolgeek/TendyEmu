@@ -142,6 +142,40 @@ fn word_color(state: &BarState, kind: &status_bar::WordKind) -> Color {
     }
 }
 
+/// One line of the drawer's header: its text, the baseline it sits on, and its size.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HeaderLine {
+    pub text: String,
+    pub baseline: f32,
+    pub size: f32,
+}
+
+impl HeaderLine {
+    /// The band the line's glyphs occupy, as `(top, bottom)`: no glyph rises above its size.
+    pub fn extent(&self) -> (f32, f32) {
+        (self.baseline - self.size, self.baseline)
+    }
+}
+
+/// The drawer's header: the parent line, then the page's own title (#125).
+///
+/// The two once shared one band, so on the top page the game's file name was drawn over
+/// `Main menu`. Each now has a baseline of its own inside `menu::HEADER_H`.
+pub fn header_lines(level: menu::Level, title: &str) -> [HeaderLine; 2] {
+    [
+        HeaderLine {
+            text: menu::parent_line(level, title).to_string(),
+            baseline: 17.0,
+            size: 12.0,
+        },
+        HeaderLine {
+            text: level.title().to_string(),
+            baseline: menu::HEADER_H - 6.0,
+            size: 16.0,
+        },
+    ]
+}
+
 /// The drawer: the dimmed window, the panel, the header, the rows, the footer.
 pub fn paint_drawer(title: &str, menu: &Menu, entries: &[Entry], layout: &Layout, win_h: f32) {
     let win_w = screen_width();
@@ -149,22 +183,17 @@ pub fn paint_drawer(title: &str, menu: &Menu, entries: &[Entry], layout: &Layout
     draw_rectangle(0.0, 0.0, layout.dw, win_h, PANEL);
     draw_line(layout.dw, 0.0, layout.dw, win_h, 1.0, FILL);
 
-    // Header: where the page is, then its name.
-    let parent = menu::parent_line(menu.level(), title);
-    draw_text(
-        fit_with_ellipsis(&parent, layout.dw - 2.0 * menu::ROW_X, 12.0),
-        menu::ROW_X,
-        18.0,
-        12.0,
-        DIM,
-    );
-    draw_text(
-        menu.level().title(),
-        menu::ROW_X,
-        menu::HEADER_H - 6.0,
-        16.0,
-        TEXT,
-    );
+    // Header: where the page is, then its name, one line each (#125).
+    for (index, line) in header_lines(menu.level(), title).iter().enumerate() {
+        let text = fit_with_ellipsis(&line.text, layout.dw - 2.0 * menu::ROW_X, line.size);
+        draw_text(
+            &text,
+            menu::ROW_X,
+            line.baseline,
+            line.size,
+            if index == 0 { DIM } else { TEXT },
+        );
+    }
     draw_line(0.0, menu::HEADER_H, layout.dw, menu::HEADER_H, 1.0, FILL);
 
     for slot in &layout.slots {
@@ -383,6 +412,41 @@ mod tests {
             }],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn the_header_gives_the_page_and_the_file_a_line_each() {
+        // #125: the parent line and the page title shared a band, so the game's file name was
+        // drawn over `Main menu`. Every page, every name: the two bands must not touch.
+        for level in menu::Level::ALL {
+            for name in ["", "Zelda.gb", "a game with a rather long name.sfc"] {
+                let lines = header_lines(level, name);
+                assert_eq!(lines[1].text, level.title(), "{level:?} keeps its title");
+                let (first_top, first_bottom) = lines[0].extent();
+                let (second_top, second_bottom) = lines[1].extent();
+                assert!(
+                    first_bottom <= second_top,
+                    "{level:?} with {name:?}: {:?} ends at {first_bottom} but {:?} starts at \
+                     {second_top}",
+                    lines[0].text,
+                    lines[1].text
+                );
+                assert!(
+                    first_top >= 0.0,
+                    "{level:?} with {name:?}: header starts above 0"
+                );
+                assert!(
+                    second_bottom <= menu::HEADER_H,
+                    "{level:?} with {name:?}: header runs past its rule"
+                );
+            }
+        }
+        // On the top page the first line names the running file; the second is the page.
+        assert_eq!(
+            header_lines(menu::Level::Top, "Zelda.gb")[0].text,
+            "Zelda.gb"
+        );
+        assert_eq!(header_lines(menu::Level::Top, "")[0].text, "No game loaded");
     }
 
     #[test]
