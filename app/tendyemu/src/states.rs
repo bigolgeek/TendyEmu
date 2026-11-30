@@ -25,6 +25,7 @@ use crate::battery;
 use crate::config;
 use crate::menu::{Row, RowAct, RowKind};
 use crate::paths::Paths;
+use crate::rewind;
 use crate::settings::Direction;
 use crate::thumb;
 
@@ -142,7 +143,12 @@ pub fn load_slot(app: &mut App, slot: u8) -> Result<(), String> {
     let Some(machine) = app.machine_mut() else {
         return Err("refused: no game is running".to_string());
     };
-    machine.load_state(blob).map_err(|why| why.to_string())
+    machine.load_state(blob).map_err(|why| why.to_string())?;
+    // Loading is a new timeline: the ring held the run this state replaced, and walking back
+    // into it would mix two runs (#128). The screen goes back to the machine's own frame too.
+    rewind::forget(app);
+    app.show_picture(None);
+    Ok(())
 }
 
 /// Saves the selected slot with the drawer row's notice. `false` when no game runs.

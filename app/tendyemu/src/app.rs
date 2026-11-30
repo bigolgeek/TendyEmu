@@ -51,6 +51,9 @@ pub struct App {
     fast_forward: bool,
     /// The rewind key is down: `tick` restores snapshots instead of running frames.
     rewinding: bool,
+    /// The picture a rewind step restored (#128): drawn instead of the machine's until a frame
+    /// runs. The cores' save states do not carry their frame buffers.
+    picture: Option<rewind::Picture>,
     paused: bool,
     muted: bool,
     /// The SGB's sound line has been said this run: the same nag on every open would be noise.
@@ -86,6 +89,7 @@ impl App {
             recents,
             fast_forward: false,
             rewinding: false,
+            picture: None,
             paused: false,
             muted,
             sgb_noticed: false,
@@ -243,6 +247,10 @@ impl App {
     pub fn set_rewinding(&mut self, on: bool) {
         if self.rewinding != on {
             self.pacer.reset();
+            if !on {
+                // The key went up: a new hold may say `Rewind is off` again (#128).
+                rewind::released();
+            }
         }
         self.rewinding = on;
     }
@@ -427,6 +435,8 @@ impl App {
 
     /// The bar's state for this frame.
     pub fn bar(&self) -> BarState {
+        // With rewind off the key does nothing, so the bar must not say `REW` either (#128).
+        let rewinding = self.rewinding && rewind::enabled();
         BarState {
             title: self.cart_title(),
             fps: self.fps,
@@ -440,8 +450,8 @@ impl App {
             frame: self.machine.as_ref().map_or(0, |machine| machine.frames()),
             muted: self.muted,
             paused: self.paused,
-            rewinding: self.rewinding,
-            held: self.held() || self.rewinding,
+            rewinding,
+            held: self.held() || rewinding,
             notice: self.notice.as_ref().map(|notice| notice.text.clone()),
             notice_error: self.notice.as_ref().is_some_and(|notice| notice.error),
         }
@@ -497,8 +507,19 @@ impl App {
     }
 
     /// The next frame of the running game, converted to RGBA8888.
+    ///
+    /// While a rewind step is on show, its stored picture stands in for the machine's frame
+    /// (#128); the next frame the machine runs replaces it.
     pub fn frame(&mut self) -> Option<Frame<'_>> {
+        if let Some(picture) = &self.picture {
+            return Some(Frame::new(picture.width, picture.height, &picture.rgba));
+        }
         self.machine.as_mut().map(|machine| machine.frame())
+    }
+
+    /// Shows a picture a rewind step restored, or `None` to go back to the machine's frame.
+    pub(crate) fn show_picture(&mut self, picture: Option<rewind::Picture>) {
+        self.picture = picture;
     }
 
     /// Whether the user asked to quit.
@@ -585,9 +606,12 @@ impl App {
         self.machine = Some(machine);
         self.system = Some(detected.system);
         self.rom = path.map(Path::to_path_buf);
+        // A new game starts a new rewind timeline at once, not on the first tick (#128).
+        rewind::forget(self);
         self.pacer.set_fps(rate);
         self.paused = false;
         self.fast_forward = false;
+        self.picture = None;
         self.menu.close();
 
         let body = path.and_then(|path| battery::read(&self.paths, detected.system, path));
@@ -617,7 +641,9 @@ impl App {
         self.rom = None;
         self.system = None;
         self.paused = false;
+        self.picture = None;
         self.fps = 0.0;
+        rewind::forget(self);
         self.refresh();
     }
 
@@ -661,13 +687,17 @@ impl App {
         }
         // A rewind key held — F8, or Backspace where no game button has it (#78): restore the
         // newest snapshot instead of running a frame (#77). The pacer waits, so releasing the
-        // key does not repay the frames spent held.
-        if self.rewinding && !self.menu.is_open() && rewind::enabled() {
-            self.pacer.reset();
-            self.clear_fps();
-            rewind::step_back(self);
-            self.run_hooks();
-            return 0;
+        // key does not repay the frames spent held. With rewind off the key says so once a hold
+        // and the game keeps running (#128).
+        if self.rewinding && !self.menu.is_open() {
+            if rewind::enabled() {
+                self.pacer.reset();
+                self.clear_fps();
+                rewind::step_back(self);
+                self.run_hooks();
+                return 0;
+            }
+            rewind::say_off(self);
         }
         if self.held() {
             self.pacer.reset();
@@ -680,6 +710,8 @@ impl App {
         let mut ran = 0;
         for _ in 0..due {
             if let Some(machine) = self.machine.as_mut() {
+                // A real frame takes the screen back from a rewind step's picture (#128).
+                self.picture = None;
                 machine.run_frame();
                 ran += 1;
             }
