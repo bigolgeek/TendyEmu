@@ -105,6 +105,12 @@ or newer.
 | `windows-latest` | `x86_64-pc-windows-msvc` | `.zip` |
 | `ubuntu-22.04` | `x86_64-unknown-linux-gnu` | `.tar.gz` |
 
+The Windows archive needs nothing extra: the C runtime is linked into the
+executable, so it starts on a clean Windows install without the Visual C++
+Redistributable. The Linux archive does need the ALSA and Wayland client
+libraries (`libasound2`, `libwayland-client0` on Debian/Ubuntu), which every
+desktop install already has.
+
 The Linux archive is built on the oldest Ubuntu runner still offered by GitHub
 (22.04), so it needs **glibc 2.35 or newer**: Ubuntu 22.04+, Debian 12+, Fedora
 36+, or any distribution from 2022 onwards. A build on a newer Ubuntu would

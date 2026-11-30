@@ -1,0 +1,7 @@
+# The Windows release must start on a clean machine, where the Visual C++
+# Redistributable is not installed. Linking the C runtime statically removes the
+# VCRUNTIME140.dll requirement, so this flag lives here rather than in one
+# workflow: local builds and CI get the same binary. (An env RUSTFLAGS would
+# override this file, so none may be set.)
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

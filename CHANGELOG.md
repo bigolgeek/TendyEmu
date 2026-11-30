@@ -146,3 +146,5 @@ each release from `changelog.d/`.
   names the file and the row to fix (#88).
 - A battery save held open by another program is retried for about a second instead of failing
   at once, and the previous save is never truncated (#89).
+- Windows: the app starts on a clean PC, because the C runtime is linked into the executable and
+  the Visual C++ Redistributable is no longer needed (#33).

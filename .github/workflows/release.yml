@@ -74,6 +74,20 @@ jobs:
           echo "releasing TendyEmu $version for ${{ matrix.target }}"
       - name: Build
         run: cargo build --release -p tendyemu --target ${{ matrix.target }}
+      # A clean Windows install has no Visual C++ Redistributable, so the exe may
+      # not import the dynamic C runtime. Imported DLL names are plain bytes in
+      # the file, which makes a raw search the check.
+      - name: No VCRUNTIME140.dll import (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          exe="target/${{ matrix.target }}/release/tendyemu.exe"
+          if grep -aq 'VCRUNTIME140' "$exe"; then
+            echo "::error::$exe imports VCRUNTIME140.dll; link the C runtime statically"
+            exit 1
+          fi
+          echo "$exe carries no VCRUNTIME140 reference"
       # Generated from Cargo.lock on every build; a copyleft or missing licence
       # exits non-zero and stops the release.
       - name: Third-party licence notices
