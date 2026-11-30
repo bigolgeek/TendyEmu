@@ -29,17 +29,17 @@ after a release.
 complete one; the Rust GC projects are GPL or unlicensed toys. GameCube in an MIT/Apache binary is
 therefore a licence change or a from-documentation build.
 
-Sizes, from GitHub tree metadata (bytes ÷ 35 for lines, estimates):
+Sizes, from GitHub tree metadata (bytes ÷ 35 for lines, estimates); the basis is stated per row:
 
 | codebase | measure |
 |---|---|
-| TendyEmu today | **182,381 lines** of Rust |
-| ares `ares/n64/` | 314 files, 9,644,205 bytes, but 9,045,396 of that is a vendored parallel-rdp and Vulkan headers; ares' own N64 code ≈ 599 KB ≈ **17,000 lines** |
-| Dolphin `Source/Core` | 2,060 files, 15,125,183 bytes ≈ **430,000 lines** |
-| gopher64 | 905,142 bytes ≈ **26,000 lines**, a playable HLE N64 core |
+| TendyEmu today | **182,381 lines** of Rust, counted directly |
+| ares `ares/n64/` | all files today: 345 files, 10,009,469 bytes, of which 190 files / 9,045,396 bytes are a vendored parallel-rdp and Vulkan headers; ares' own N64 code ≈ 964 KB ≈ **27,000 lines** |
+| Dolphin `Source/Core` | C++ sources and headers only: 2,060 files, 15,125,183 bytes ≈ **430,000 lines** (all files: 2,157 / 15,491,078) |
+| gopher64 | Rust sources only: 63 files, 905,142 bytes ≈ **26,000 lines**, a playable HLE N64 core (all files: 164 / 8,341,796) |
 
-An N64 core is one GBA-sized piece of work, not an order of magnitude more. A GC core is larger
-than the whole of TendyEmu today, twice over.
+At ≈27,000 lines an N64 core is still one GBA-sized piece of work — tendy-gba is 25,881 lines — not
+an order of magnitude more. A GC core is larger than the whole of TendyEmu today, twice over.
 
 ## 2. Three verbs, three obligations
 
@@ -51,7 +51,7 @@ than the whole of TendyEmu today, twice over.
 
 The third obligation already has a gate: `app/tendyemu/tests/scrub.rs` fails when a comment claims
 behaviour follows another emulator's code, with a path-keyed allow-list (`PROVENANCE_ALLOWED`,
-seven entries for three files). A ported file needs one entry keyed to its path, not a wording
+seven entries for four files). A ported file needs one entry keyed to its path, not a wording
 change and not a name on a global safe list; the gate stays strict everywhere else.
 
 ## 3. Case by case

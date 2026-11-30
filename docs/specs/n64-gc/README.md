@@ -8,8 +8,8 @@ Status: **spec, v1 · owner gate pending · no code**.
   N64 core; parallel-rdp (MIT) the only permissive RDP. The port is roughly one GBA-sized core.
 - **GameCube is not buildable without a licence change.** No permissive GC core exists; Dolphin
   (GPL-2.0-or-later) is the only complete one, at about 430,000 lines.
-- **N64 is about 17,000 lines** (ares' own N64 code); **GC is about 430,000**, more than twice the
-  whole of TendyEmu today (182,381 lines).
+- **N64 is about 27,000 lines** (ares' own N64 code, all files); **GC is about 430,000**, more than
+  twice the whole of TendyEmu today (182,381 lines).
 - **The foundation lands once**: one `SystemKind` bump, one input contract, one state-container
   version, one size policy.
 - **The owner decides D1–D5.** D1 decides whether GameCube is on the roadmap at all.
@@ -43,9 +43,9 @@ One to two weeks each, each with a named test. Issues are filed after the gate.
 
 | id | title | depends on | size | issue |
 |---|---|---|---|---|
-| F1 | Contract: `SystemKind`, `Buttons`, analog input, container v2 | — | M | TBD |
-| F2 | Detection: N64 and GC signatures, refusals | F1 | S | TBD |
-| F3 | Rewind policy and state-size guard | F1 | S | TBD |
+| F1 | Contract: `SystemKind`, `Buttons`, analog input, container v2 — `system_tags_round_trip` | — | M | TBD |
+| F2 | Detection: N64 and GC signatures, refusals — `detects_three_n64_byte_orders` | F1 | S | TBD |
+| F3 | Rewind policy and state-size guard — `state_over_64_mib_is_refused` | F1 | S | TBD |
 | S1 | N64 detection and byte-order normalisation | F2 | S | TBD |
 | S2 | R4300i interpreter and IPL3 boot | S1 | L | TBD |
 | S3 | Memory map, PI, cartridge reads | S2 | M | TBD |

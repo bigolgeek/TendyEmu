@@ -19,7 +19,7 @@ RAM. The front end is hostile only in input, states and size; `01` settles those
 | AI | 16-bit stereo DMA to the DAC; rate = VI clock ÷ (`DACRATE` + 1) | audio out |
 | VI | framebuffer fetch, scaling, 60/50 Hz, interlace | one RGBA frame per video frame |
 | MI / RI | interrupts; RDRAM refresh and timing | lines and timing only |
-| PIF | 2 KiB boot ROM plus RAM; runs the CIC handshake | HLE; no PIF image |
+| PIF | 1,984-byte boot ROM plus 64 B PIF-RAM; runs the CIC handshake | HLE; no PIF image |
 | CIC | 6101, 6102, 6103, 6105, 6106; boot checksum and region | 6101/6102 first, then 6103/6106, 6105 last |
 
 Sources: n64brew, *Reality Coprocessor*, *RDRAM*, *Audio Interface*, *Video Interface*, *CIC*,
@@ -29,8 +29,11 @@ Sources: n64brew, *Reality Coprocessor*, *RDRAM*, *Audio Interface*, *Video Inte
 
 ### 2.1 Byte orders
 
-The first word of the cartridge is also the initial PI BSD DOM1 register value, so its low byte is
-a latency setting, not magic. Match three bytes; keep the fourth for the status line.
+Byte `$00` of the cartridge is a reserved constant — `0x80` in all known commercial ROMs — and is
+not part of the PI BSD DOM1 configuration; bytes `$01`–`$03` carry that configuration: RLS/PGS in
+`$01`, PWD in `$02`, LAT, the latency setting, in `$03`. Match the first three bytes; keep the fourth
+for the status line, because replica cartridges may retune the latency and n64brew asks emulator
+authors to load ROMs with arbitrary values in all four bytes.
 
 | order | offset | full word | extension | conversion |
 |---|---|---|---|---|
@@ -45,7 +48,7 @@ a latency setting, not magic. Match three bytes; keep the fourth for the status 
   identity. The status line says `Nintendo 64 (byteswapped)` once.
 - A 64DD disk (`.ndd`) is refused by extension and by failing the first-word check.
 
-Sources: YAGCD, *N64 cartridge header*; n64dev's header reference at
+Sources: n64brew, *ROM Header* and *CIC*; YAGCD, *N64 cartridge header*; n64dev's header reference at
 `http://n64.icequake.net/mirror/www.white-tower.demon.co.uk/n64/`.
 
 ### 2.2 Refusal wording

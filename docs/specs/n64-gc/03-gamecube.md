@@ -12,7 +12,7 @@ progress, not a core.
 
 | project | language | licence | usable in MIT/Apache? | measured size |
 |---|---|---|---|---|
-| Dolphin | C++ | GPL-2.0-or-later (aggregate GPL-3) | **no** | 2,060 files, 15,125,183 bytes ≈ 430,000 lines in `Source/Core` |
+| Dolphin | C++ | GPL-2.0-or-later (aggregate GPL-3) | **no** | 2,060 files, 15,125,183 bytes ≈ 430,000 lines in `Source/Core` (sources and headers only) |
 | gecko | Rust | GPL-3.0 | no | not measured here |
 | lazuli | Rust | none detected | **no** (all rights reserved) | not measured here |
 | rustcube | Rust | Apache-2.0 | yes on paper, but a WIP toy | not measured here |
@@ -46,8 +46,9 @@ Sources: YAGCD (`https://hitmen.c02.at/files/yagcd/`), Nintendo's *GameCube Arch
 ## 2. IPL
 
 The IPL (Initial Program Loader, or boot ROM) is a **2 MiB mask ROM** at `0xFFF00000`, whose first
-bytes are a copyright message naming Nintendo and ArtX. It is copyrighted firmware, not a
-distributed file.
+bytes are a copyright message naming Nintendo and ArtX. Dolphin's IPL device maps 2 MiB, fonts
+included; YAGCD's memory map shows only the 1 MiB boot window at `0xFFF00000`, so 2 MiB is the
+device's number, not the map's. It is copyrighted firmware, not a distributed file.
 
 - **User-supplied only.** Never shipped, bundled or downloaded; one path in Settings ▸ GameCube.
 - **No IPL, no core.** `refused: GameCube needs an IPL file that Nintendo owns; add your own in Settings ▸ GameCube`.

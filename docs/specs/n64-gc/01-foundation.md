@@ -37,12 +37,15 @@ Every statement about today's shape was read from the worktree on `spec/n64-gc`.
 | `crates/tendy-detect/src/extension.rs` | `format_of` | `.z64 .v64 .n64 .rom`, `.iso .gcm` |
 | `app/tendyemu/src/loader.rs` | `build` at line 120 | N64/GC arms; GC IPL check |
 | `app/tendyemu/src/menu.rs` | `Systems` mask at line 185 | one bit per kind |
-| `app/tendyemu/src/audio.rs` | sample rate at line 654 | 44.1 kHz class (N64), 48 kHz (GC) |
-| `app/tendyemu/src/first_run.rs` | saves at 340, folders at 419 | N64 `.eep`/`.srm`/`.fla`, GC `.gci` |
+| `app/tendyemu/src/audio.rs` | sample rate at line 653 | 44.1 kHz class (N64), 48 kHz (GC) |
+| `app/tendyemu/src/first_run.rs` | saves at 338, folders at 417 | N64 `.eep`/`.srm`/`.fla`, GC `.gci` |
 | `app/tendyemu/src/states.rs` | slots at 35, names at 84 | N64/GC slots |
 | `app/tendyemu/src/display.rs` | picture sizes at 83 | N64 up to 640×480; GC 640×480 |
 | `app/tendyemu/src/gamepad.rs` | `poll` | four pads, stick, triggers, rumble |
 | `app/tendyemu/src/rewind.rs` | depth probe | measure one state at load |
+
+Every row was read at this commit; three were re-pinned. Line numbers elsewhere drift by ±4 as the
+files move.
 
 `paths.rs` and `headless.rs` loop over `ALL`, so they gain folders and status words automatically.
 
@@ -248,17 +251,18 @@ row, so an N64 cartridge never reaches a heuristic.
 | GC disc | `$001C` | `C2 33 9F 3D` | GameCube disc |
 | Wii disc | `$0018` | `5D 1C 9E A3` | **refused**, named as Wii |
 
-The N64 matcher compares the first three bytes: the first word doubles as the PI BSD DOM1 register
-value and its low byte is a latency setting that varies between dumps. The fourth byte goes in the
-status line, not the decision. Full rules in `02` §2 and `03` §3.
+The N64 matcher compares the first three bytes. Byte `$00` is a reserved constant and is not part
+of the PI BSD DOM1 configuration; bytes `$01`–`$03` carry it, and the fourth byte is LAT, the
+latency setting that varies between dumps, so it goes in the status line, not the decision. Full
+rules in `02` §2 and `03` §3.
 
 | case | refusal |
 |---|---|
 | nothing matched | `refused: not a recognised ROM (<file>)` (unchanged) |
 | Wii disc | `refused: <file> is a Wii disc; TendyEmu does not play Wii` |
 | GC without IPL | `refused: GameCube needs an IPL file that Nintendo owns; add your own in Settings ▸ GameCube` |
-| compressed disc | `refused: <file> is a compressed disc image; only .iso and .gcm are read` |
-| oversized file | `refused: <file> is <n> GB, over the 1.5 GB single-file limit` |
+| compressed disc, when GC is scheduled | `refused: <file> is a compressed disc image; only .iso and .gcm are read` |
+| oversized file, when GC is scheduled | `refused: <file> is <n> GB, over the 1.5 GB single-file limit` |
 | oversized state | `refused: the save state is <n> MB, over the 64 MB limit` |
 
 ## 8. Failure modes
@@ -266,7 +270,7 @@ status line, not the decision. Full rules in `02` §2 and `03` §3.
 | situation | user sees | app does |
 |---|---|---|
 | GC disc, no IPL | refusal with the Settings path | keeps the library open; no core built |
-| RVZ/WIA/CISO | compressed-disc refusal | no extraction attempt |
+| RVZ/WIA/CISO, when GC is scheduled | compressed-disc refusal | no extraction attempt |
 | Wii disc | Wii refusal | no core built |
 | state over 64 MiB | state refusal | nothing allocated; game still running |
 | rewind depth under 3 s | row hidden, one Settings line | no ring allocated |
@@ -306,8 +310,8 @@ fallible reserve for the one allocation whose size the container states.
 
 - **Keep `Buttons` a public field, so widening it is source-breaking?** Recommended: yes; there are
   no external users.
-- **Is a 64 MiB state cap enough?** Recommended: yes; it is four times the largest state either
-  system can produce.
+- **Is a 64 MiB state cap enough?** Recommended: yes; it is more than the largest state either
+  system can produce — ≈1.5× the 45.1 MB GC estimate, ≈7.9× the 8.53 MB N64 blob.
 - **Probe rewind at load or first use?** Recommended: at load, so the menu is right on first open.
 - **Does N64 v1 need a PIF ROM?** Recommended: no; IPL3 runs from the cartridge and CIC timing is
   injected. Revisit only if a title depends on the PIF's own code.
