@@ -291,7 +291,7 @@ impl Bus {
             _ if bank < 0x40 || (0x80..0xC0).contains(&bank) => {
                 self.write_system_or_rom(addr, value);
             }
-            _ => self.cart.write(addr, value),
+            _ => self.cart_write(addr, value),
         }
         self.finish_access(addr);
     }
@@ -302,7 +302,7 @@ impl Bus {
         match bank {
             0x7E | 0x7F => self.wram[addr.linear() & (WRAM_SIZE - 1)],
             _ if bank < 0x40 || (0x80..0xC0).contains(&bank) => self.read_system_or_rom(addr),
-            _ => self.cart.read(addr),
+            _ => self.cart_read(addr),
         }
     }
 
@@ -317,8 +317,34 @@ impl Bus {
             _ if bank < 0x40 || (0x80..0xC0).contains(&bank) => {
                 self.write_system_or_rom(addr, value);
             }
-            _ => self.cart.write(addr, value),
+            _ => self.cart_write(addr, value),
         }
+    }
+
+    /// The cartridge read the S-CPU makes: the chip first, then the board decode.
+    fn cart_read(&mut self, addr: Addr) -> u8 {
+        let (now, open_bus) = (self.master, self.mdr);
+        self.cart
+            .chip_read(addr, now, open_bus)
+            .unwrap_or_else(|| self.cart.read(addr))
+    }
+
+    /// The cartridge write the S-CPU makes: the chip if it takes the store, else the board.
+    fn cart_write(&mut self, addr: Addr, value: u8) {
+        let now = self.master;
+        if !self.cart.chip_write(addr, value, now) {
+            self.cart.write(addr, value);
+        }
+    }
+
+    /// The side-effect-free cartridge read for a debugger: the chip's peek, then the board.
+    ///
+    /// [`Bus::peek`] is the DMA path and must stay side-effecting (a DMA read of a chip's data
+    /// port advances it exactly as an S-CPU read does); this entry never calls `chip_read`.
+    pub fn cart_peek(&mut self, addr: Addr) -> u8 {
+        self.cart
+            .chip_peek(addr)
+            .unwrap_or_else(|| self.cart.read(addr))
     }
 
     /// The start of one general-purpose DMA channel's transfer.
@@ -653,6 +679,10 @@ impl Bus {
         self.joypad.tick(ticks);
         self.io.auto_joy = self.joypad.auto;
         self.io.tick(ticks);
+        // The chip's own processor runs last, after every S-CPU device: a chip port read or write
+        // catches the chip up to its access's time itself (see `Cartridge::chip_read`), so this
+        // slice only carries the time between accesses.
+        self.cart.chip_tick(ticks);
     }
 
     /// Acts on the PPU's line events.
@@ -800,11 +830,16 @@ impl Bus {
         self.io.nmitimen & 0x80 != 0 && (self.io.nmi_flag || self.ppu.nmi)
     }
 
-    /// `NMITIMEN` bits 5-4 non-zero and the H/V flag raised: the IRQ is level-driven until `$4211`
-    /// is read or the mode is disabled, which is what makes a handler that never
-    /// acknowledges re-enter immediately after `RTI`.
+    /// `NMITIMEN` bits 5-4 non-zero and the H/V flag raised, **or the cartridge's own `/IRQ`**.
+    ///
+    /// fullsnes "SNES Pinouts CPU Chip": "46 In /IRQ (wired to Cartridge and Expansion Port)";
+    /// fullsnes "SNES Cartridge Slot Pinouts": "/IRQ - Interrupt Request (used by SA-1 and GSU)".
+    /// The S-CPU takes it on the level: fullsnes "CPU Jump and Control Instructions": "IRQs are
+    /// executed whenever" `/IRQ=LOW AND I=0`. The H/V timer enable gates only the S-CPU's own
+    /// compare flag, so the cartridge line is ORed outside it — a cartridge IRQ must not be hidden
+    /// by `NMITIMEN = $00`.
     pub fn irq_pending(&self) -> bool {
-        self.io.nmitimen & 0x30 != 0 && (self.io.irq_flag || self.ppu.irq || self.cart.irq())
+        (self.io.nmitimen & 0x30 != 0 && (self.io.irq_flag || self.ppu.irq)) || self.cart.irq()
     }
 
     /// H=278 of lines 0-224: the controller is the bus master for one line's units.
@@ -839,7 +874,7 @@ impl Bus {
             0x0000..=0x1FFF => self.wram[offset as usize],
             0x2000..=0x20FF => self.mdr,
             0x2100..=0x21FF => self.read_b_bus((offset & 0xFF) as u8),
-            0x2200..=0x3FFF => self.mdr,
+            0x2200..=0x3FFF => self.chip_read_or_mdr(addr),
             0x4000..=0x41FF => self.joypad.read_manual(addr, self.mdr),
             0x4200..=0x4211 => self.io.read(addr, self.mdr),
             0x4212 => self.hvbjoy(),
@@ -852,10 +887,20 @@ impl Bus {
             // `Cartridge::read` maps *every* offset of a LoROM/HiROM bank into the image, so letting
             // this range fall through handed the cartridge ROM bytes at an address the console does
             // not assert /CART for. Combatribes, The reads a block count at `$00:5000` and got code.
-            0x4400..=0x5FFF => self.mdr,
-            0x6000..=0x7FFF => self.cart.read(addr),
-            _ => self.cart.read(addr),
+            0x4400..=0x5FFF => self.chip_read_or_mdr(addr),
+            0x6000..=0x7FFF => self.cart_read(addr),
+            _ => self.cart_read(addr),
         }
+    }
+
+    /// `$2200-$3FFF` and `$4400-$5FFF`: open bus unless a chip claims the address.
+    ///
+    /// The v1 arms answer `mdr` deliberately (the `$4400-$5FFF` row above records why the board
+    /// must not see it), so the chip is asked first and the S-CPU's latch is the fallback — never
+    /// the board decode.
+    fn chip_read_or_mdr(&mut self, addr: Addr) -> u8 {
+        let (now, open_bus) = (self.master, self.mdr);
+        self.cart.chip_read(addr, now, open_bus).unwrap_or(open_bus)
     }
 
     fn write_system_or_rom(&mut self, addr: Addr, value: u8) {
@@ -873,7 +918,7 @@ impl Bus {
             0x420C => self.dma.hdmaen = value,
             0x420D..=0x4217 => self.io.write(addr, value),
             0x4300..=0x437F => self.write_dma_reg(offset, value),
-            _ => self.cart.write(addr, value),
+            _ => self.cart_write(addr, value),
         }
     }
 

@@ -136,4 +136,13 @@ impl Chipset {
             Chipset::Rom | Chipset::RomRam | Chipset::RomRamBattery
         )
     }
+
+    /// The SRAM the board carries, in bytes, for the header's `$FFD8` size code.
+    ///
+    /// A chip that owns the RAM answers its own size and the header's byte is not consulted for
+    /// it (the ST010's 4 KiB and the OBC-1's 8 KiB arrive with their lanes); every chipset in the
+    /// tree today is a plain board, so all of them are the header's size.
+    pub fn ram_len(self, code: u8) -> usize {
+        super::ram_len_of(code)
+    }
 }

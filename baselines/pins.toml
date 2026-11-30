@@ -72,8 +72,9 @@ frame@3000 = 5e0b61503f5f0bf1
 audio = 0631e5d53fa6a325
 audio_peak = 0.000031
 # moved on purpose: real device state (#71)
-state@3000 = 02794da605c4bc4c
-state_len@3000 = 264713
+# moved on purpose: the chip-kind tag (#37)
+state@3000 = ca5df949113bbb36
+state_len@3000 = 264714
 roundtrip@3000 = ok
 
 [snes/refusals]
