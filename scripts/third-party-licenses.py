@@ -18,6 +18,7 @@ import argparse
 import contextlib
 import io
 import json
+import os
 import re
 import subprocess
 import sys
@@ -165,6 +166,10 @@ def join(tree_text, metadata):
 
 
 def from_cargo():
+    # cargo tree is parsed, so color escapes must never appear; CI exports
+    # CARGO_TERM_COLOR=always for readable logs.
+    env = {**os.environ, "CARGO_TERM_COLOR": "never"}
+
     def cargo(*args):
         return subprocess.run(
             ["cargo", *args],
@@ -173,6 +178,7 @@ def from_cargo():
             capture_output=True,
             text=True,
             encoding="utf-8",
+            env=env,
         ).stdout
 
     tree = cargo("tree", "-e", "normal", "--target", "all", "--prefix", "none", "-p", "tendyemu")

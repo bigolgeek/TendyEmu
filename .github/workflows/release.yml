@@ -1,0 +1,175 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  # Prove the workflow before merge: same build and packaging, artifacts only.
+  pull_request:
+    paths:
+      - ".github/workflows/release.yml"
+      - "scripts/**"
+      - "Cargo.*"
+  workflow_dispatch:
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  version:
+    name: version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.x"
+      # The tag is the release: it must name the Cargo.toml version and have its
+      # CHANGELOG section, or there is nothing to publish.
+      - name: Tag matches Cargo.toml and CHANGELOG.md
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: python scripts/changelog.py --notes "$GITHUB_REF_NAME" > /dev/null
+
+  build:
+    name: build (${{ matrix.target }})
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            archive: zip
+          # The oldest Ubuntu runner GitHub still offers: the binary needs the
+          # glibc it links against here (2.35), not the newest one.
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            archive: tar.gz
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      # The same packages ci.yml installs: cpal's and rfd's linkers probe ALSA
+      # and the Wayland client at build time.
+      - name: System packages (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2-dev libwayland-dev pkg-config p7zip-full
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.x"
+      - name: Read the workspace version
+        shell: bash
+        run: |
+          version=$(python -c "import tomllib; print(tomllib.load(open('Cargo.toml', 'rb'))['workspace']['package']['version'])")
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "releasing TendyEmu $version for ${{ matrix.target }}"
+      - name: Build
+        run: cargo build --release -p tendyemu --target ${{ matrix.target }}
+      # Generated from Cargo.lock on every build; a copyleft or missing licence
+      # exits non-zero and stops the release.
+      - name: Third-party licence notices
+        run: python scripts/third-party-licenses.py
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          name="tendyemu-$VERSION-${{ matrix.target }}"
+          binary=tendyemu
+          # The Windows image's 7-Zip is not reliably first on Git Bash's PATH.
+          seven_zip=7z
+          if [ "$RUNNER_OS" = Windows ]; then
+            binary=tendyemu.exe
+            seven_zip="/c/Program Files/7-Zip/7z.exe"
+          fi
+          rm -rf package dist
+          mkdir -p "package/$name" dist
+          cp "target/${{ matrix.target }}/release/$binary" "package/$name/"
+          cp README.md LICENSE-MIT LICENSE-APACHE THIRD-PARTY-LICENSES.txt CHANGELOG.md "package/$name/"
+          cd package
+          case "${{ matrix.archive }}" in
+            zip) "$seven_zip" a -tzip "../dist/$name.zip" "$name" > /dev/null ;;
+            tar.gz) tar -czf "../dist/$name.tar.gz" "$name" ;;
+          esac
+          ls -l ../dist
+      - name: Check the archive contents
+        shell: bash
+        run: |
+          set -euo pipefail
+          name="tendyemu-$VERSION-${{ matrix.target }}"
+          binary=tendyemu
+          seven_zip=7z
+          if [ "$RUNNER_OS" = Windows ]; then
+            binary=tendyemu.exe
+            seven_zip="/c/Program Files/7-Zip/7z.exe"
+          fi
+          rm -rf check && mkdir check
+          case "${{ matrix.archive }}" in
+            zip) "$seven_zip" x -o"check" "dist/$name.zip" > /dev/null ;;
+            tar.gz) tar -xzf "dist/$name.tar.gz" -C check ;;
+          esac
+          missing=0
+          for file in "$binary" README.md LICENSE-MIT LICENSE-APACHE THIRD-PARTY-LICENSES.txt CHANGELOG.md; do
+            if [ ! -f "check/$name/$file" ]; then
+              echo "::error::$file is missing from $name"
+              missing=1
+            fi
+          done
+          [ "$missing" -eq 0 ]
+          count=$(find "check/$name" -mindepth 1 -maxdepth 1 | wc -l)
+          if [ "$count" -ne 6 ]; then
+            echo "::error::$name holds unexpected entries:"
+            find "check/$name" -mindepth 1 -maxdepth 1
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tendyemu-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    name: draft release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.x"
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: SHA256SUMS
+        working-directory: dist
+        run: |
+          sha256sum tendyemu-*.zip tendyemu-*.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+      - name: Release notes from CHANGELOG.md
+        run: python scripts/changelog.py --notes "$GITHUB_REF_NAME" > notes.md
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          if gh release view "$tag" > /dev/null 2>&1; then
+            if [ "$(gh release view "$tag" --json isDraft --jq .isDraft)" != "true" ]; then
+              echo "::error::release $tag is already published; refusing to replace it"
+              exit 1
+            fi
+            gh release delete "$tag" --yes
+          fi
+          gh release create "$tag" dist/* --draft --title "TendyEmu $tag" --notes-file notes.md
