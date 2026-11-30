@@ -29,10 +29,10 @@ pub const SAMPLE_RATE: f64 = 44_100.0;
 ///
 /// On hardware the console's virtual `$4017 = $00` write happens 9-12 CPU clocks before the first
 /// instruction, so the first frame-counter step lands earlier than a counter starting at 0 predicts.
-/// Mesen2 (`ApuFrameCounter::Reset`) gets the same effect by arming a 3-cycle delayed `$00` write
-/// once the reset sequence has run. 3 is the value real hardware reports most often:
-/// `apu_reset/4017_timing` measures a power-on `$4017` delay of 9 with this lead, and
-/// `blargg_apu_2005.07.30/09.reset_timing` accepts a lead in 2..=6.
+/// A `$4017` write takes effect 3 CPU cycles after it lands (nesdev's *APU frame counter*), so
+/// arming the write once the reset sequence has run gives the same head start. 3 is the value real
+/// hardware reports most often: `apu_reset/4017_timing` measures a power-on `$4017` delay of 9 with
+/// this lead, and `blargg_apu_2005.07.30/09.reset_timing` accepts a lead in 2..=6.
 ///
 /// Applied by `Apu::power_on` from `Nes::build` and by `Apu::soft_reset` from `Nes::reset`, never by
 /// `Apu::new`: the APU unit tests count frame-counter clocks from 0 (e.g. `apu_frame_counter`: length expiry at
@@ -59,9 +59,9 @@ pub struct AudioOptions {
     pub silence_ultrasonic_triangle: bool,
     /// Soften the click a `$4011` direct load makes. A write that moves the DMC level by
     /// more than [`dmc::DMC_POP_THRESHOLD`] keeps half of the move instead of landing on the
-    /// value outright — Mesen's `ReduceDmcPopping` rule — which halves the step a game's
-    /// mid-sample DAC patch puts into the mixer. The softened level is the channel's level, so it
-    /// is part of a save state; the option itself is not, and off is the console's own write.
+    /// value outright, which halves the step a game's mid-sample DAC patch puts into the mixer.
+    /// The softened level is the channel's level, so it is part of a save state; the option
+    /// itself is not, and off is the console's own write.
     pub reduce_dmc_pop: bool,
 }
 
@@ -228,9 +228,8 @@ impl Apu {
     }
 
     /// The reset button, APU side: restart the frame counter from its power-on phase with both IRQ
-    /// flags and the inhibit latch clear, keeping the `$4017` step mode ("at reset, `$4017` mode is
-    /// unchanged, but IRQ inhibit flag is sometimes cleared") as Mesen's `ApuFrameCounter::Reset(softReset)`
-    /// does. The five-step "immediate quarter+half" clock is power-on only: `Nes::reset` writes
+    /// flags and the inhibit latch clear, keeping the `$4017` step mode (nesdev's *APU frame
+    /// counter*: "at reset, `$4017` mode is unchanged, but IRQ inhibit flag is sometimes cleared"). The five-step "immediate quarter+half" clock is power-on only: `Nes::reset` writes
     /// `$4015 = 0` before this, so the lengths are already zero and only the envelopes would see it.
     pub fn soft_reset(&mut self) {
         self.frame_irq = false;

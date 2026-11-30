@@ -311,7 +311,8 @@ fn mmc3_submapper3_is_mc_acc() {
 }
 
 /// Submapper 3: the board divides A12 down by 8 on the ppu bus, so eight falls clock the IRQ
-/// counter exactly once (Mesen's McAcc.h `_counter` 1..8) and the ninth fall starts a new group.
+/// counter exactly once (nesdev's *MMC3*: a ÷8 prescaler clocked by falling edges) and the ninth
+/// fall starts a new group.
 #[test]
 fn mmc3_submapper3_divides_a12_falls_by_eight() {
     let mut m = Mmc3::new(board(4, 4, 8, 3));

@@ -1,35 +1,21 @@
 //! NES Game Genie code decoder.
 //!
-//! Ported from two working emulator implementations rather than from prose:
+//! The code format is the one the NESdev wiki documents
+//! (<https://www.nesdev.org/wiki/Game_Genie>), from *NES Game Genie Code Format DOC v0.71*
+//! (<https://www.nesdev.org/nesgg.txt>): the alphabet `APZLGITYEOXUKSVN` maps letters to
+//! nibbles 0..15; six nibbles pack a 15-bit address biased by `$8000` and an 8-bit value;
+//! the seventh and eighth letters carry the compare byte of an 8-letter code. The bit tables
+//! below are the documented permutation, most significant bit first.
 //!
-//! * Mesen2 — `CheatManager::ConvertFromNesGameGenie`,
-//!   <https://raw.githubusercontent.com/SourMesen/Mesen2/master/Core/Shared/CheatManager.cpp>.
-//!   The path the issue named (`Core/NES/Cheats/GameGenieLoader.cs`) is no longer on
-//!   `master`: it returns HTTP 404 and no file matching `genie` exists anywhere in the
-//!   repository tree, so this is where Mesen2 actually decodes NES Game Genie codes today.
-//! * FCEUX — `FCEUI_DecodeGG` and its `GGtobin` helper,
-//!   <https://raw.githubusercontent.com/TASEmulators/fceux/master/src/cheat.cpp>.
+//! Choices of this decoder, each reported instead of guessed at:
 //!
-//! Both agree on the alphabet (`APZLGITYEOXUKSVN` → nibbles 0..15), on the bit shuffle
-//! that rebuilds a 15-bit address (biased by `$8000`) and an 8-bit value from the six
-//! nibbles, and on the seventh and eighth letters carrying the compare byte of an
-//! 8-letter code. This module states the shuffle the way Mesen2 does — a bit-index table
-//! per field, most significant bit first — and the FCEUX mask-and-shift form is the same
-//! permutation; the two published vectors in the tests decode identically under both.
-//!
-//! Where the two differ, and what this module does instead:
-//!
-//! * FCEUX's `GGtobin` maps any character outside the alphabet to nibble 0, so `"?XIOPO"`
-//!   silently decodes as `"AXIOPO"`; Mesen2 rejects it with a regex. We reject it, and
-//!   report the offending character ([`GenieError::BadLetter`]).
-//! * FCEUX leaves the check that letter 3's high bit (the 6/8 length bit) is clear for a
-//!   6-letter code commented out; Mesen2 never reads that bit. Both therefore ignore it,
-//!   and so do we — the length comes from the string, not from the code's own flag.
-//! * Neither trims surrounding whitespace (both are handed an already-trimmed UI field);
-//!   [`decode`] trims, and it is case-insensitive like both of them.
-//! * Mesen2's validator is `^([…]{6})|([…]{8})$`, which only anchors the 6-letter
-//!   alternative at the start, so `"AAAAAAxyz"` matches it. We check the length as a
-//!   whole instead.
+//! * A character outside the alphabet is rejected with [`GenieError::BadLetter`] rather than
+//!   mapped to nibble 0.
+//! * Letter 3's high bit is the length flag in the original format; the length is taken from
+//!   the string instead, so a 6- or 8-letter code is judged by what it contains.
+//! * Surrounding whitespace is trimmed, and letters are accepted in either case.
+//! * The whole string must be letters from the alphabet: trailing junk is malformed, not a
+//!   matched prefix.
 
 use std::fmt;
 

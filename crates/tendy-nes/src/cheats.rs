@@ -1,8 +1,7 @@
-//! Raw-RAM cheats: freeze and poke the 2KB work RAM ($0000-$07FF) at the core level - the
-//! way FCEUX's Cheat Search (https://fceux.com/web/help/CheatSearch.html) and Mesen's cheat tools
-//! (https://www.mesen.ca/docs/tools.html) expose them. The value search over a RAM snapshot that
-//! drives those tools lives with the RAM watch, [`crate::watch::search_between`] and
-//! [`crate::watch::narrow_between`], so both tools share one `Condition`.
+//! Raw-RAM cheats: freeze and poke the 2KB work RAM ($0000-$07FF) at the core level. The value
+//! search over a RAM snapshot that drives the cheat search lives with the RAM watch,
+//! [`crate::watch::search_between`] and [`crate::watch::narrow_between`], so both tools share one
+//! `Condition`.
 //!
 //! The engine is core-level and the frontend stays thin: everything is driven through the
 //! `cheat_*` methods on [`SysBus`](crate::bus::SysBus). A *poke* writes a byte once. A *freeze*
@@ -13,7 +12,7 @@
 //!
 //! * The game reads freshly written RAM immediately (read-modify-write opcodes, mid-frame tables,
 //!   $2007 tile-table construction), so per-write enforcement keeps the frozen value visible from
-//!   the very next cycle, which is how FCEUX freezes behave.
+//!   the very next cycle.
 //! * It needs no frame-boundary hook in `Nes::run_frame` and covers every writer there is: the
 //!   guest's own stores are the only writes that reach work RAM, and they all flow through one
 //!   code path.

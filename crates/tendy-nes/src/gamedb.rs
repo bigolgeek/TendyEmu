@@ -4,15 +4,15 @@
 //! well-known ROM images it is wrong: the battery flag is missing (the game boots and then silently
 //! never saves), an NROM/UNROM board declares its mirroring the wrong way round (status bars and
 //! walls land in the wrong nametable), or the mapper nibble names a board the cartridge does not
-//! have. Mesen and Nestopia answer that the way this module does: key a table on the ROM's own data
-//! — never its file name or its header — and treat the table's board description as authoritative.
+//! have. This module answers that by keying a table on the ROM's own data — never its file name
+//! or its header — and treating the table's board description as authoritative.
 //!
 //! The key is the CRC-32 of the PRG ROM followed by the CHR ROM, `crc32(prg ++ chr)`, with the
 //! 16-byte header and any trainer excluded. Every database in this space uses that number, so a
-//! hash can be looked up across all of them: Mesen's `MesenNesDB.txt`, the NewRisingSun NES 2.0
-//! header database it is generated from, NesCartDB, and FCEUmm's `ines-correct.h`. Every row in
-//! [`TABLE`] below appears in both the Mesen/NES 2.0 database and FCEUmm's table, and the two agree
-//! on every field it carries; a dump that only one of them lists is left out.
+//! hash can be looked up across all of them: the NewRisingSun NES 2.0 header database, NesCartDB,
+//! and FCEUmm's table of header fixups. Every row in [`TABLE`] below appears in both the
+//! NewRisingSun database and FCEUmm's table, and the two agree on every field it carries; a dump
+//! that only one of them lists is left out.
 //!
 //! What a fixup may change is the three iNES 1.0 fields whose wrong value is invisible until the
 //! game misbehaves: mapper, mirroring and the battery flag. Sizes are not touched, because a wrong
