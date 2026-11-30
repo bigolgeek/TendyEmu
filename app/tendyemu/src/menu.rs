@@ -18,8 +18,8 @@ pub const ROW_H: f32 = 22.0;
 pub const ROW_H_COMPACT: f32 = 20.0;
 /// Gap between two module groups.
 pub const GAP_H: f32 = 8.0;
-/// The header's height: the parent line.
-pub const HEADER_H: f32 = 34.0;
+/// The header's height: the parent line and the page title, one line each (#125).
+pub const HEADER_H: f32 = 44.0;
 /// The footer's height: the two hint lines.
 pub const FOOTER_H: f32 = 34.0;
 /// Left inset of a row's label.
