@@ -134,6 +134,10 @@ async fn run(command: Command) {
 
         if options.bar {
             draw::paint_bar(&app.bar(), win_w, win_h);
+        } else {
+            // A notice is the only sign of a failed save, load or recording, so it paints even
+            // with the bar off (#130).
+            draw::paint_notice(&app.bar(), win_w, win_h);
         }
 
         if app.menu().is_open() {
