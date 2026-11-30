@@ -189,6 +189,41 @@ fn a_click_on_a_choice_row_steps_it_forward_and_the_chevron_steps_it_back() {
 }
 
 #[test]
+fn an_advance_run_offers_no_gba_bios_row_and_an_old_key_still_loads() {
+    let scratch = Scratch::new("gba-bios");
+    fs::write(
+        scratch.paths().config_file(),
+        "[gba]\nbios = \"bios/gba.bin\"\n",
+    )
+    .expect("the config file");
+
+    // The core runs its built-in BIOS and ignores a file, so the row is gone (#70).
+    let app = app_with(&scratch, &gba_rom());
+    let labels: Vec<String> = drawer(&app, Level::Emulation)
+        .entries()
+        .into_iter()
+        .filter_map(|entry| match entry {
+            Entry::Item(item) => Some(item.row.label),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !labels.iter().any(|label| label == "GBA BIOS"),
+        "no GBA BIOS row, got {labels:?}"
+    );
+    assert!(
+        labels.iter().any(|label| label == "Status bar"),
+        "the page still has its rows: {labels:?}"
+    );
+
+    // A file written while the row existed still loads, with no notice, and keeps its value.
+    let loaded = tendyemu::config::load(&scratch.paths());
+    assert!(loaded.notices.is_empty(), "{:?}", loaded.notices);
+    assert_eq!(loaded.config.get("gba", "bios"), Some("bios/gba.bin"));
+    assert!(tendyemu::config::to_text(&loaded.config).contains("bios = \"bios/gba.bin\""));
+}
+
+#[test]
 fn a_heading_or_a_gap_takes_no_click() {
     let scratch = Scratch::new("hit");
     let app = app_with(&scratch, &gb_rom());

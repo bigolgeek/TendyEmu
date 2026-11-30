@@ -18,6 +18,10 @@ pub enum Direction {
 }
 
 /// The settings rows of the Emulation page.
+///
+/// There is no GBA BIOS row: the imported core runs its built-in BIOS and ignores a file, so a
+/// row here would store a setting that does nothing (#70). `[gba] bios` in an old file still
+/// loads (`config::GBA_KEYS` keeps it known) and is never offered or written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Row {
     StatusBar,
@@ -26,19 +30,17 @@ pub enum Row {
     BootRom,
     BootRomFile,
     SgbSoundRom,
-    GbaBios,
     NesFdsBios,
 }
 
 /// The rows in drawer order.
-pub const ALL: [Row; 8] = [
+pub const ALL: [Row; 7] = [
     Row::StatusBar,
     Row::Rewind,
     Row::Console,
     Row::BootRom,
     Row::BootRomFile,
     Row::SgbSoundRom,
-    Row::GbaBios,
     Row::NesFdsBios,
 ];
 
@@ -51,7 +53,6 @@ pub fn key(row: Row) -> &'static str {
         Row::BootRom => "boot_choice",
         Row::BootRomFile => "boot_rom",
         Row::SgbSoundRom => "sgb_sound_rom",
-        Row::GbaBios => "bios",
         Row::NesFdsBios => "fds_bios",
     }
 }
@@ -65,7 +66,6 @@ pub fn label(row: Row) -> &'static str {
         Row::BootRom => "Boot ROM",
         Row::BootRomFile => "Boot ROM file",
         Row::SgbSoundRom => "SGB sound ROM",
-        Row::GbaBios => "GBA BIOS",
         Row::NesFdsBios => "FDS BIOS",
     }
 }
@@ -78,7 +78,6 @@ fn desc(row: Row) -> &'static str {
         Row::BootRom => "Off, the boot page we ship, or a file you supply",
         Row::BootRomFile => "The boot ROM file the row above runs",
         Row::SgbSoundRom => "The SGB cartridge image that carries the sound",
-        Row::GbaBios => "A GBA BIOS file you supply",
         Row::NesFdsBios => "An 8192-byte FDS BIOS file you supply",
     }
 }
@@ -96,7 +95,6 @@ fn section(row: Row) -> &'static str {
     match row {
         Row::StatusBar | Row::Rewind => config::APP,
         Row::Console | Row::BootRom | Row::BootRomFile | Row::SgbSoundRom => "gb",
-        Row::GbaBios => "gba",
         Row::NesFdsBios => "nes",
     }
 }
@@ -106,7 +104,6 @@ fn system(row: Row) -> Option<SystemKind> {
     match row {
         Row::StatusBar | Row::Rewind => None,
         Row::Console | Row::BootRom | Row::BootRomFile | Row::SgbSoundRom => Some(SystemKind::Gb),
-        Row::GbaBios => Some(SystemKind::Gba),
         Row::NesFdsBios => Some(SystemKind::Nes),
     }
 }
@@ -327,7 +324,7 @@ pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
         return false;
     };
     let changed = match row {
-        Row::BootRomFile | Row::SgbSoundRom | Row::GbaBios | Row::NesFdsBios => {
+        Row::BootRomFile | Row::SgbSoundRom | Row::NesFdsBios => {
             if !matches!(act, RowAct::Activate) {
                 return false;
             }
