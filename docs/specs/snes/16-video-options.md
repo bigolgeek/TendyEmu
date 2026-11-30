@@ -6,7 +6,7 @@
 > (`crates/tendy-snes/src/apu/` re-exports them on the old paths), and the front end
 > (`src/main.rs`, `src/menu.rs`, `src/config.rs`, …) is `app/tendyemu/src/…`. Citations of
 > `SPEC.md`, `docs/DESIGN.md`, `docs/COMPAT-snes.md`, `docs/spec-menu-status-bar.md`,
-> `docs/reuse-map.md`, `docs/SGB-SOUND.md` and `jobs/…` name snes-rust's documents, not this
+> `docs/reuse-map.md` and `docs/SGB-SOUND.md` name snes-rust's documents, not this
 > repository's; their section numbers are snes-rust's.
 
 **Status:** spec, v2 · **Depends on:** none for 16a (CRT) and 16c (recording); the v1 save-state defect for 16b (run-ahead, §3.2) · **Size:** L (three slices: 16a S/M, 16b M, 16c M)

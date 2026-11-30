@@ -6,7 +6,7 @@
 > (`crates/tendy-snes/src/apu/` re-exports them on the old paths), and the front end
 > (`src/main.rs`, `src/menu.rs`, `src/config.rs`, …) is `app/tendyemu/src/…`. Citations of
 > `SPEC.md`, `docs/DESIGN.md`, `docs/COMPAT-snes.md`, `docs/spec-menu-status-bar.md`,
-> `docs/reuse-map.md`, `docs/SGB-SOUND.md` and `jobs/…` name snes-rust's documents, not this
+> `docs/reuse-map.md` and `docs/SGB-SOUND.md` name snes-rust's documents, not this
 > repository's; their section numbers are snes-rust's.
 
 **Status:** spec, v2 · **Depends on:** none to build; its state round-trip test waits for the v1 save-state defect (§7) · **Size:** L
@@ -132,8 +132,7 @@ every NTSC title. It is owner question Q2.
 
 - The PPU's frame buffer is allocated once at the largest size, `MAX_WIDTH × MAX_HEIGHT` = 512 × 478
   (239 lines × 2 fields), and `Ppu::frame()` returns the slice for the current frame's size, with
-  `Ppu::frame_size() -> (usize, usize)`. Nothing is allocated per frame (`jobs/COMMON-LANE-RULES.md`,
-  "No allocation on the frame path").
+  `Ppu::frame_size() -> (usize, usize)`. Nothing is allocated per frame ("No allocation on the frame path").
 - **Width.** A line is 512 wide when BGMODE is 5 or 6 or SETINI bit 3 is set; main and sub screen are
   interleaved, sub on even columns, main on odd (snes.nesdev.org, SETINI). In modes 5/6 each BG layer is
   fetched at double horizontal resolution (16-pixel-wide characters, BGMODE table). The frame is 512 wide
@@ -233,7 +232,7 @@ pinned by `load_into_interlace_starts_from_black`.
 7. **Population.** The headless run (`--frames 600`) gains a probe line naming whether the run ever drew a
    512-wide, 239-line or interlaced frame. The sweep is re-run; every row whose probe says "never" keeps
    its checksum byte for byte. Every row whose probe says "yes" is listed in the implementer's report with
-   old and new checksum and colour count, and no verdict gets worse (`ok` stays `ok`). The coordinator
+   old and new checksum and colour count, and no verdict gets worse (`ok` stays `ok`). The maintainer
    writes the new values into `docs/COMPAT-snes.md`. Expected among them (`UNVERIFIED:` until measured):
    `Jurassic Park`, named by snes.nesdev.org as a pseudo-hires user.
 8. The field toggle is the one change that can move a never-hires row (a cartridge that reads `$213F`
@@ -266,16 +265,16 @@ pinned by `load_into_interlace_starts_from_black`.
 - **Q3. 239 lines on an NTSC window.** Default: scale-to-fit, or centre-crop under `integer_scale`.
 - **Q4. Field toggle when interlace is off.** The source puts no condition on it, so it is built; it can
   move a row (acceptance 8). Accept, or gate it on SETINI bit 0?
-- **Risk:** this touches the frozen surface (§3.7). The coordinator lands the `lib.rs`/`system.rs` lines
-  once on `main` before the issue's branch starts (`jobs/COMMON-LANE-RULES.md`, "The frozen surface").
+- **Risk:** this touches the frozen surface (§3.7). The maintainer lands the `lib.rs`/`system.rs` lines
+  once on `main` before the issue's branch starts (the rule "The frozen surface").
 - **Risk:** the PPU's line pipeline (`src/ppu/colour.rs:273-288`) writes 256 words per line into a
   256-wide frame; every writer of `ppu.frame` changes. A missed one shows as acceptance 2 failing.
 - **Prerequisite for one test: the v1 save state.** `Machine::encode_state` (`src/machine.rs:142`)
   writes only `frames`, `checksum` and `last_frame_checksum`; measured on `29e62c9`, `cargo test --release
   --test state -- --ignored` fails `every_device_round_trips` (`tests/state.rs:284`, a WRAM byte `$5A`
   reads back `$00`). §3.6's new fields are written by the device `save_state`s, but
-  `state_round_trip_keeps_region_and_field` cannot pass until `encode_state` calls them — a frozen-file
-  fix the coordinator owns, not part of this issue.
+  `state_round_trip_keeps_region_and_field` cannot pass until `encode_state` calls them — a frozen-file fix
+  the maintainer owns, not part of this issue.
 
 Size: L
 Depends on: none to build; `state_round_trip_keeps_region_and_field` waits for the v1 save-state defect
