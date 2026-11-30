@@ -1,5 +1,7 @@
 # build output
 target/
+# generated licence notices (scripts/third-party-licenses.py)
+THIRD-PARTY-LICENSES.txt
 # ROM images, saves and archives - never commit
 roms/
 *.gb

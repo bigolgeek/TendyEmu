@@ -1,0 +1,332 @@
+#!/usr/bin/env python3
+"""Write THIRD-PARTY-LICENSES.txt for the TendyEmu binary.
+
+The census is the linked set: `cargo tree -e normal --target all -p tendyemu`,
+joined to `cargo metadata` on (name, version). Workspace crates are first-party
+and excluded; LICENSE-MIT and LICENSE-APACHE in the repository root cover them.
+
+The gate fails on a copyleft licence, a missing licence, a crate whose package
+ships no licence file, or a cargo tree entry that cargo metadata does not know.
+Every excuse is an explicit entry in ALLOW with the reason it was reviewed.
+
+Python 3 standard library only: this runs on GitHub's Windows and Linux runners.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import io
+import json
+import re
+import subprocess
+import sys
+import tempfile
+from collections import Counter
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+OUTPUT = ROOT / "THIRD-PARTY-LICENSES.txt"
+
+COPYLEFT = re.compile(r"\b(?:A?GPL|LGPL|MPL|EPL|CDDL|SSPL)\b", re.IGNORECASE)
+LICENSE_FILE = re.compile(r"^(?:licen[cs]e|copying|notice)", re.IGNORECASE)
+TREE_LINE = re.compile(r"^(\S+) v(\S+)(?: \(.*\))?$")
+
+# Reviewed exceptions: crates whose published package ships no licence file even
+# though Cargo.toml declares a permissive licence. Checked by opening each
+# package directory in the cargo registry (see docs/licences.md).
+_NO_FILE = "package ships no licence file; Cargo.toml declares "
+ALLOW = {
+    # objc2 family, Apple platform bindings.
+    ("block2", "0.6.2"): _NO_FILE + "MIT",
+    ("dispatch2", "0.3.1"): _NO_FILE + "Zlib OR Apache-2.0 OR MIT",
+    ("objc2", "0.6.5"): _NO_FILE + "MIT",
+    ("objc2-app-kit", "0.3.2"): _NO_FILE + "Zlib OR Apache-2.0 OR MIT",
+    ("objc2-audio-toolbox", "0.3.2"): _NO_FILE + "Zlib OR Apache-2.0 OR MIT",
+    ("objc2-avf-audio", "0.3.2"): _NO_FILE + "Zlib OR Apache-2.0 OR MIT",
+    ("objc2-core-audio", "0.3.2"): _NO_FILE + "Zlib OR Apache-2.0 OR MIT",
+    ("objc2-core-audio-types", "0.3.2"): _NO_FILE + "Zlib OR Apache-2.0 OR MIT",
+    ("objc2-core-foundation", "0.3.2"): _NO_FILE + "Zlib OR Apache-2.0 OR MIT",
+    ("objc2-encode", "4.1.0"): _NO_FILE + "MIT",
+    ("objc2-foundation", "0.3.2"): _NO_FILE + "MIT",
+    # Android NDK bindings.
+    ("ndk", "0.9.0"): _NO_FILE + "MIT OR Apache-2.0",
+    ("ndk-context", "0.1.1"): _NO_FILE + "MIT OR Apache-2.0",
+    ("ndk-sys", "0.2.2"): _NO_FILE + "MIT OR Apache-2.0",
+    ("ndk-sys", "0.6.0+11769913"): _NO_FILE + "MIT OR Apache-2.0",
+    # JNI bindings.
+    ("jni", "0.22.4"): _NO_FILE + "MIT OR Apache-2.0",
+    ("jni-macros", "0.22.4"): _NO_FILE + "MIT OR Apache-2.0",
+    ("jni-sys-macros", "0.4.1"): _NO_FILE + "MIT OR Apache-2.0",
+    # cpal's samples type and macroquad's RNG.
+    ("dasp_sample", "0.11.0"): _NO_FILE + "MIT OR Apache-2.0",
+    ("quad-rand", "0.2.3"): _NO_FILE + "MIT",
+    # Misc.
+    ("malloc_buf", "0.0.6"): _NO_FILE + "MIT",
+    ("winapi-i686-pc-windows-gnu", "0.4.0"): _NO_FILE + "MIT/Apache-2.0",
+    ("winapi-x86_64-pc-windows-gnu", "0.4.0"): _NO_FILE + "MIT/Apache-2.0",
+}
+
+# macroquad links this font into every binary (src/text.rs, src/ui.rs); the crate
+# package ships only macroquad's own LICENSE-MIT/LICENSE-APACHE, so the font's
+# notice is reproduced here. Proggy fonts: https://github.com/bluescan/proggyfonts
+PROGGY_CLEAN_MIT = """Copyright (c) 2004, 2005 Tristan Grimmer
+
+MIT License
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE."""
+
+EMBEDDED = [
+    ("ProggyClean.ttf, embedded by macroquad (src/text.rs, src/ui.rs)", PROGGY_CLEAN_MIT),
+]
+
+HEADER = """THIRD-PARTY LICENCES
+====================
+
+TendyEmu is dual-licensed under MIT or Apache-2.0. This file lists every
+third-party crate linked into the binary for any supported target (normal
+dependencies only; dev and build dependencies are not linked) and reproduces
+the licence files shipped in each crate's package.
+
+First-party workspace crates are covered by LICENSE-MIT and LICENSE-APACHE in
+the repository root and are not repeated here.
+
+Generated by scripts/third-party-licenses.py. Do not edit.
+
+Licence summary (third-party crates per declared licence):
+"""
+
+
+def licence_files(package):
+    """The LICENSE*/COPYING*/NOTICE* files in the package directory."""
+    directory = Path(package["manifest_path"]).parent
+    files = sorted(
+        (path for path in directory.iterdir() if path.is_file() and LICENSE_FILE.match(path.name)),
+        key=lambda path: path.name.lower(),
+    )
+    declared = package.get("license_file")
+    if declared:
+        path = directory / declared
+        if path.is_file() and path not in files:
+            files.append(path)
+    return files
+
+
+def read_text(path):
+    return path.read_text(encoding="utf-8", errors="replace").strip()
+
+
+def join(tree_text, metadata):
+    """Join cargo tree entries to cargo metadata packages on (name, version)."""
+    by_key = {}
+    for package in metadata.get("packages", []):
+        by_key.setdefault((package["name"], package["version"]), package)
+    packages, problems, seen = [], [], set()
+    lines = [line.strip() for line in tree_text.splitlines() if line.strip()]
+    for line in lines:
+        match = TREE_LINE.match(line)
+        if not match:
+            problems.append(f"unparsed cargo tree line: {line}")
+            continue
+        key = (match.group(1), match.group(2))
+        if key in seen:
+            continue
+        seen.add(key)
+        package = by_key.get(key)
+        if package is None:
+            problems.append(f"{key[0]} {key[1]}: in cargo tree but not in cargo metadata")
+            continue
+        if package.get("source") is None:
+            continue  # first-party workspace crate
+        packages.append(package)
+    if not packages:
+        problems.append("cargo tree produced no third-party packages")
+    print(
+        f"census: {len(lines)} cargo tree entries, {len(seen)} unique packages, "
+        f"{len(packages)} third-party"
+    )
+    return packages, problems
+
+
+def from_cargo():
+    def cargo(*args):
+        return subprocess.run(
+            ["cargo", *args],
+            cwd=ROOT,
+            check=True,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        ).stdout
+
+    tree = cargo("tree", "-e", "normal", "--target", "all", "--prefix", "none", "-p", "tendyemu")
+    metadata = json.loads(cargo("metadata", "--format-version", "1"))
+    return join(tree, metadata)
+
+
+def gate(packages):
+    """Every reason the tree may not ship as a free public binary."""
+    problems = []
+    for package in packages:
+        key = (package["name"], package["version"])
+        if key in ALLOW:
+            continue
+        licence = package.get("license")
+        label = f"{key[0]} {key[1]}"
+        if not licence:
+            problems.append(f"{label}: no licence declared in Cargo.toml")
+        elif COPYLEFT.search(licence):
+            problems.append(f"{label}: copyleft licence ({licence})")
+        if not licence_files(package):
+            problems.append(f"{label}: package ships no LICENSE*/COPYING*/NOTICE* file")
+    return problems
+
+
+def render(packages):
+    lines = [HEADER.rstrip()]
+    counts = Counter(package["license"] for package in packages)
+    for licence, count in sorted(counts.items(), key=lambda item: (-item[1], item[0])):
+        lines.append(f"{count:>4}  {licence}")
+    for package in sorted(packages, key=lambda p: (p["name"].lower(), p["version"])):
+        key = (package["name"], package["version"])
+        lines += ["", "=" * 78, f"{key[0]} {key[1]}", f"licence: {package['license']}", "=" * 78]
+        if key in ALLOW:
+            lines.append(f"note: reviewed exception - {ALLOW[key]}")
+        for path in licence_files(package):
+            lines += ["", f"--- {path.name} ---", "", read_text(path)]
+    if EMBEDDED:
+        lines += ["", "=" * 78, "Embedded assets", "=" * 78]
+        for title, text in EMBEDDED:
+            lines += ["", title, "", text]
+    return "\n".join(lines) + "\n"
+
+
+def run(packages, problems, output):
+    for problem in problems:
+        print(f"error: {problem}", file=sys.stderr)
+    if problems:
+        print(f"licence gate failed: {len(problems)} problem(s); nothing written", file=sys.stderr)
+        return 1
+    output.write_text(render(packages), encoding="utf-8", newline="\n")
+    files = sum(len(licence_files(package)) for package in packages)
+    print(f"wrote {output.name}: {len(packages)} third-party crates, {files} licence files")
+    return 0
+
+
+def fake_package(directory, name, version, licence, licence_name=None):
+    crate = directory / f"{name}-{version}"
+    crate.mkdir()
+    (crate / "Cargo.toml").write_text(
+        f'[package]\nname = "{name}"\nversion = "{version}"\n', encoding="utf-8"
+    )
+    if licence_name:
+        (crate / licence_name).write_text("Permission is hereby granted.\n", encoding="utf-8")
+    return {
+        "name": name,
+        "version": version,
+        "license": licence,
+        "license_file": None,
+        "source": "registry+https://example.invalid/index",
+        "manifest_path": str(crate / "Cargo.toml"),
+    }
+
+
+def self_test():
+    """The gate must catch a copyleft crate, and pass a permissive one."""
+    cases = 0
+
+    def attempt(directory, tag, packages, tree_lines):
+        metadata = directory / f"{tag}.json"
+        tree = directory / f"{tag}.tree"
+        output = directory / f"{tag}.txt"
+        metadata.write_text(json.dumps({"packages": packages}), encoding="utf-8")
+        tree.write_text("\n".join(tree_lines) + "\n", encoding="utf-8")
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            code = main(["--metadata", str(metadata), "--tree", str(tree), "--output", str(output)])
+        return code, stderr.getvalue(), output
+
+    def expect(condition, message):
+        if not condition:
+            raise SystemExit(f"self-test failed: {message}")
+
+    with tempfile.TemporaryDirectory() as temporary:
+        directory = Path(temporary)
+
+        gpl = fake_package(directory, "gpl-dep", "1.0.0", "GPL-3.0", "LICENSE")
+        code, stderr, output = attempt(directory, "gpl", [gpl], ["gpl-dep v1.0.0"])
+        expect(code == 1, "a GPL crate must exit 1")
+        expect("copyleft" in stderr and "GPL-3.0" in stderr, "the failure must name the copyleft licence")
+        expect(not output.exists(), "a failed gate must not write the file")
+        cases += 1
+
+        mit = fake_package(directory, "mit-dep", "1.0.0", "MIT", "LICENSE-MIT")
+        code, stderr, output = attempt(directory, "mit", [mit], ["mit-dep v1.0.0"])
+        expect(code == 0, f"a permissive crate must exit 0: {stderr}")
+        text = output.read_text(encoding="utf-8")
+        expect("mit-dep 1.0.0" in text and "Permission is hereby granted." in text, "the text must be reproduced")
+        cases += 1
+
+        no_file = fake_package(directory, "nofile-dep", "1.0.0", "MIT")
+        code, stderr, _ = attempt(directory, "nofile", [no_file], ["nofile-dep v1.0.0"])
+        expect(code == 1, "a crate with no licence file must exit 1")
+        expect("no LICENSE" in stderr, "the failure must say the licence file is missing")
+        cases += 1
+
+        missing = fake_package(directory, "missing-dep", "1.0.0", None, "LICENSE")
+        code, stderr, _ = attempt(directory, "missing", [missing], ["missing-dep v1.0.0"])
+        expect(code == 1 and "no licence declared" in stderr, "a missing licence field must exit 1")
+        cases += 1
+
+        code, stderr, _ = attempt(directory, "ghost", [mit], ["mit-dep v1.0.0", "ghost-dep v9.9.9"])
+        expect(code == 1 and "not in cargo metadata" in stderr, "an unjoined tree line must exit 1")
+        cases += 1
+
+    print(f"self-test: ok ({cases} gate cases)")
+    return 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Write TendyEmu's third-party licence notices.")
+    parser.add_argument("--output", type=Path, default=OUTPUT, help=f"file to write (default: {OUTPUT.name})")
+    parser.add_argument("--metadata", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--tree", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--self-test", action="store_true", help="test the licence gate and exit")
+    args = parser.parse_args(argv)
+
+    if args.self_test:
+        return self_test()
+    if bool(args.metadata) != bool(args.tree):
+        parser.error("--metadata and --tree must be given together")
+
+    if args.metadata:
+        metadata = json.loads(args.metadata.read_text(encoding="utf-8"))
+        packages, problems = join(args.tree.read_text(encoding="utf-8"), metadata)
+    else:
+        try:
+            packages, problems = from_cargo()
+        except (OSError, subprocess.CalledProcessError) as error:
+            print(f"error: cargo failed: {error}", file=sys.stderr)
+            return 1
+
+    return run(packages, problems + gate(packages), args.output)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
