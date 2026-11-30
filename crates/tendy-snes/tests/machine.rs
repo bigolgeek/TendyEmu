@@ -7,7 +7,7 @@ use tendy_core::{Buttons, Machine as _};
 use tendy_snes::SnesMachine;
 use tendy_snes::picture::bgr555_to_rgba;
 
-/// Every logical button reaches exactly the source bit DESIGN §2.5 names, and no other.
+/// Every logical button reaches exactly the source bit DESIGN the names, and no other.
 #[test]
 fn snes_buttons_map() {
     let mut wrapper = SnesMachine::new(common::synth_lorom(0x8000, &[0x80, 0xFE]))

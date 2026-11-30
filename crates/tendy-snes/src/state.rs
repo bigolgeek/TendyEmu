@@ -1,7 +1,7 @@
 //! Save-state wire types: the magic and version every state file starts with, the
 //! FNV-1a folds `Machine` uses for its frame checksum, and a byte writer/reader pair.
 //!
-//! The field-by-field encode/decode of §9.2 belongs to each device; this file owns the wire
+//! The field-by-field encode/decode of the design belongs to each device; this file owns the wire
 //! primitives and nothing else.
 
 /// Why a state file was refused.
@@ -217,7 +217,7 @@ impl<'a> StateReader<'a> {
     }
 }
 
-/// §4.2's shared state functions reach the SNES writer through this: the same bytes the APU wrote
+/// the shared state functions reach the SNES writer through this: the same bytes the APU wrote
 /// before it moved to `tendy-spc` — RAM raw (this `bytes` adds no length), `brr` four bytes wide.
 impl tendy_spc::StateWrite for StateWriter {
     fn u8(&mut self, v: u8) {

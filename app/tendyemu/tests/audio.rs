@@ -10,7 +10,7 @@
 use std::f64::consts::PI;
 
 use tendy_core::{Machine, SystemKind};
-use tendyemu::audio::{Converter, Mixer, SampleRing, volume_gain};
+use tendyemu::audio::{Converter, Mixer, PREFILL_FRAMES, SampleRing, volume_gain};
 
 /// The rate every test card runs at.
 const DEVICE: u32 = 48_000;
@@ -333,5 +333,70 @@ fn the_images_are_the_four_systems() {
             SystemKind::Nes,
             SystemKind::Snes
         ]
+    );
+}
+
+/// #129: the ring is fed once per emulated frame, so at 4x it would take four frames of sound
+/// for every one the card drains. The mixer drops sound above 1x, the queue stays bounded, and
+/// returning to 1x puts it back at the prefill instead of leaving it 0.7 s behind the picture.
+#[test]
+fn fast_forward_drops_sound_and_returns_to_the_prefill() {
+    let (_, mut machine) = machines().remove(0);
+    machine.set_sample_rate(DEVICE);
+    let mut mixer = Mixer::new(DEVICE);
+    let mut block = vec![0.0f32; BLOCK * 2];
+
+    // The window's startup: the card does not play until the queue holds the prefill.
+    while mixer.ring().len() < PREFILL_FRAMES {
+        machine.run_frame();
+        mixer.push(machine.as_mut(), 1.0);
+    }
+    let prefill = mixer.ring().len();
+
+    // Five seconds at 4x: four emulated frames a display frame, the card draining at real time.
+    mixer.set_speed(4.0);
+    let mut due = 0.0f64;
+    let mut peak = 0usize;
+    let mut queued = 0usize;
+    for _ in 0..(5 * 60) {
+        for _ in 0..4 {
+            machine.run_frame();
+            queued += mixer.push(machine.as_mut(), 1.0);
+        }
+        due += f64::from(DEVICE) / 60.0;
+        while due >= BLOCK as f64 {
+            due -= BLOCK as f64;
+            mixer.ring().pop_or_zero(&mut block);
+        }
+        peak = peak.max(mixer.ring().len());
+    }
+    assert_eq!(queued, 0, "no sample is queued above 1x");
+    assert!(
+        peak <= prefill,
+        "the queue peaked at {peak} frames, above the {prefill}-frame prefill"
+    );
+
+    // Back at 1x: the queue is at the prefill again, not 0.7 s behind the picture.
+    mixer.set_speed(1.0);
+    let filled = mixer.ring().len();
+    assert!(
+        filled.abs_diff(prefill) <= BLOCK,
+        "the queue is at {filled} frames after the return to 1x, the prefill is {prefill}"
+    );
+
+    // And a second of real-time play leaves it there, so the picture and the sound stay together.
+    for _ in 0..60 {
+        machine.run_frame();
+        mixer.push(machine.as_mut(), 1.0);
+        due += f64::from(DEVICE) / 60.0;
+        while due >= BLOCK as f64 {
+            due -= BLOCK as f64;
+            mixer.ring().pop_or_zero(&mut block);
+        }
+    }
+    let fill = mixer.ring().len();
+    assert!(
+        (PREFILL_FRAMES / 2..=PREFILL_FRAMES + 2 * BLOCK).contains(&fill),
+        "the queue settled at {fill} frames a second after returning to 1x"
     );
 }

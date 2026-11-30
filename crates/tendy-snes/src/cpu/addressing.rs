@@ -4,7 +4,7 @@
 //! The cycle model here is fullsnes's `CP…Dd` legend, one letter at a time:
 //!
 //! - `C` the opcode fetch, `P` the operand bytes and `D` the data byte are all real bus accesses, so
-//!   the CPU never charges for them here — `Bus::read`/`Bus::write` do, at the region's cost (§3.2).
+//!   the CPU never charges for them here — `Bus::read`/`Bus::write` do, at the region's cost.
 //! - `N` internal cycles, and the `n`/`x`/`y` modifiers, are charged by [`Cpu::resolve`] through
 //!   `Bus::tick(FAST_ACCESS)`. `n` is the direct-page penalty ("+n if (D AND 00FFh)>0"), `x` the
 //!   emulation-mode branch penalty and `y` the indexed-read penalty ("+y if X=0 or indexing across
@@ -20,7 +20,7 @@ use crate::cpu::Cpu;
 /// `base + index` as a 24-bit address in `bank`: the carry out of the offset goes into the bank.
 ///
 /// The indexed address is the full 24-bit address plus the index — 6502.org, *65C816 Opcodes*, §2:
-/// "in native mode, there is no wrapping at page boundaries", and §5.17 works the case through:
+/// "in native mode, there is no wrapping at page boundaries", and 6502.org works the case through:
 /// "If the X register is $000A and the m flag is 0, then LDA $12FFFE,X loads the low byte of the
 /// data from address $130008, and the high byte from address $130009." A carry out of bank `$FF`
 /// is the bus's own 24-bit wrap.

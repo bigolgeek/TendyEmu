@@ -7,13 +7,13 @@
 //!
 //! Three things live here and nowhere else:
 //!
-//! - **The decode.** One `match` on the bank, one on the system-area offset (§4.1, §4.2).
-//! - **The cost.** [`Bus::access_ticks`] is §3.2's table, `MEMSEL` included.
-//! - **The clock.** [`Bus::tick`] is the only place a device advances (§3.3), and
+//! - **The decode.** One `match` on the bank, one on the system-area offset.
+//! - **The cost.** [`Bus::access_ticks`] is the table, `MEMSEL` included.
+//! - **The clock.** [`Bus::tick`] is the only place a device advances, and
 //!   [`Bus::on_line_events`] is what it does with the PPU's line events.
 //!
 //! The H/V-IRQ comparison is also here, because it is the one interrupt whose inputs are split
-//! between devices: the counters are the PPU's and `HTIME`/`VTIME` are the S-CPU's (§3.7, §3.8).
+//! between devices: the counters are the PPU's and `HTIME`/`VTIME` are the S-CPU's.
 
 use crate::addr::Addr;
 use crate::apu::Apu;
@@ -214,13 +214,13 @@ pub struct Bus {
     pub stall: u32,
     /// True while a general-purpose DMA transfer has the CPU paused.
     pub dma_active: bool,
-    /// The diagnosis write ring (§ design: off by default). `None` until a harness calls
+    /// The diagnosis write ring (the design: off by default). `None` until a harness calls
     /// [`Bus::enable_write_log`]; `Bus::write` checks it once per access, so a machine nobody
     /// enabled is unchanged.
     pub write_log: Option<Box<[WriteRecord]>>,
     /// Writes recorded since `enable_write_log`, including any the ring has overwritten.
     pub write_log_len: u64,
-    /// The diagnosis read ring (§ design: off by default). `None` until a harness calls
+    /// The diagnosis read ring (the design: off by default). `None` until a harness calls
     /// [`Bus::enable_read_log`]; `Bus::read` checks it once per access, so a machine nobody enabled
     /// is unchanged.
     pub read_log: Option<Box<[ReadRecord]>>,
@@ -363,7 +363,7 @@ impl Bus {
     /// fullsnes "Open Bus for DMA": "2100h-21FFh Open Bus (when used as A-Bus) (of course they work
     /// as B-Bus)", "4000h-41FFh Open Bus (name 4016h/4017h cannot be read)", "4210h-421Fh These do
     /// work (the only I/O ports that are not open bus)" and "4300h-437Fh Special Open Bus (DMA
-    /// registers, may return [PC] instead of FFh)". The rest is §4.2's unused map. `$6000-$7FFF` is
+    /// registers, may return [PC] instead of FFh)". The rest is the unused map. `$6000-$7FFF` is
     /// left to the cartridge (the unpopulated-socket row), and `$8000-$FFFF` is ROM.
     fn dma_a_bus_unused(&self, addr: Addr) -> bool {
         let bank = addr.bank();
@@ -589,7 +589,7 @@ impl Bus {
         }
     }
 
-    /// 6, 8 or 12 master clocks for this address, from the region and `MEMSEL` (§3.2).
+    /// 6, 8 or 12 master clocks for this address, from the region and `MEMSEL`.
     ///
     /// The two switchable rows are `$80-$BF:8000-FFFF` and `$C0-$FF:0000-FFFF`, both 6 or 8 by
     /// `MEMSEL` bit 0 (fullsnes "SNES Memory Control": "Access Cycle for Memory-2 Area
@@ -634,7 +634,7 @@ impl Bus {
         self.tick(cost + stalled);
     }
 
-    /// One slice of the master clock. Fans out per §3.3; the only place a device advances.
+    /// One slice of the master clock. Fans out per the design; the only place a device advances.
     ///
     /// The order is fixed: the PPU first (it defines the line), then the events it raised, then the
     /// APU, the controller and the S-CPU's own timers.
@@ -655,7 +655,7 @@ impl Bus {
         self.io.tick(ticks);
     }
 
-    /// Acts on the PPU's line events (§3.3).
+    /// Acts on the PPU's line events.
     ///
     /// This is public because it is the seam a lane without a renderer can exercise: `Ppu::tick` is
     /// the caller in production, and a test that needs "the PPU has reached dot 134 of this line"
@@ -667,10 +667,10 @@ impl Bus {
             self.start_line(line);
         }
         if events.0 & LineEvents::REFRESH != 0 {
-            self.stall = REFRESH_TICKS; // the CPU waits 40 clocks (§3.2)
+            self.stall = REFRESH_TICKS; // the CPU waits 40 clocks
         }
         if events.0 & LineEvents::HDMA != 0 && self.ppu.line <= 224 {
-            self.hdma_line(); // §6.3: lines 0-224 only, one unit a channel
+            self.hdma_line(); // Lines 0-224 only, one unit a channel
         }
         if events.0 & LineEvents::VBLANK != 0 {
             self.vblank();
@@ -689,7 +689,7 @@ impl Bus {
     /// fullsnes "SNES PPU Interrupts": the NMI flag "gets set at begin of Vblank (this happens even
     /// if NMIs are disabled)" and the CPU's latch "gets set when [4200h].7 AND [4210h].7 changes
     /// from 0-to-1"; `$4200` bit 0 gates the auto-read; "only if not in Forced Blank mode" gates the
-    /// OAM address reload (§3.3). The latch is taken on the flag's own rising edge — see the body.
+    /// OAM address reload. The latch is taken on the flag's own rising edge — see the body.
     ///
     /// The latch belongs to the **CPU**, and the CPU is not running while a general-purpose DMA
     /// holds it: fullsnes "$420Bh - MDMAEN": "The CPU is paused during the transfer." So a v-blank
@@ -725,7 +725,7 @@ impl Bus {
     /// The start of a scanline: H-blank ends, and V=0 does the frame's bookkeeping.
     ///
     /// `$4212` bit 6 "gets toggled in ALL scanlines" (fullsnes), so the clear belongs to the line
-    /// start; the NMI flag is "reset automatically at end of Vblank", which is `V=0` (§3.8).
+    /// start; the NMI flag is "reset automatically at end of Vblank", which is `V=0`.
     fn start_line(&mut self, line: u16) {
         self.io.hblank = false;
         if line == 0 {
@@ -739,7 +739,7 @@ impl Bus {
     /// The H/V-IRQ comparison, off the PPU's counters.
     ///
     /// fullsnes `$4207`: the flag "gets set when the H-Counter gets equal to the H-Count register
-    /// value", and `$4209` the same for the V counter. §3.8 places the H compare at `HTIME + 3.5`
+    /// value", and `$4209` the same for the V counter. the design places the H compare at `HTIME + 3.5`
     /// and the V compare at `H = 2.5, V = VTIME`, so in whole dots the H match is at `HTIME + 3` and
     /// the V match at dot 2, on every line for the H-only mode and on `VTIME`'s line otherwise.
     /// Detecting the crossing between the previous and the current counter position is what makes
@@ -801,7 +801,7 @@ impl Bus {
     }
 
     /// `NMITIMEN` bits 5-4 non-zero and the H/V flag raised: the IRQ is level-driven until `$4211`
-    /// is read or the mode is disabled (§3.8), which is what makes a handler that never
+    /// is read or the mode is disabled, which is what makes a handler that never
     /// acknowledges re-enter immediately after `RTI`.
     pub fn irq_pending(&self) -> bool {
         self.io.nmitimen & 0x30 != 0 && (self.io.irq_flag || self.ppu.irq || self.cart.irq())
@@ -877,9 +877,9 @@ impl Bus {
         }
     }
 
-    /// `$420B`: every enabled channel runs to completion inside this write (§3.7, §6.2).
+    /// `$420B`: every enabled channel runs to completion inside this write.
     ///
-    /// The controller is moved out for the duration, the trick §6.4 names: `Dma` is `Default`, so
+    /// The controller is moved out for the duration, the trick the names: `Dma` is `Default`, so
     /// this is two copies of eight channels rather than an allocation.
     fn start_gpdma(&mut self, mask: u8) {
         let mut dma = std::mem::take(&mut self.dma);

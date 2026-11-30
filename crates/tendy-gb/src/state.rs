@@ -221,7 +221,7 @@ impl<'a> StateReader<'a> {
     }
 }
 
-/// §4.2's shared state functions reach the SGB writer through this: the same bytes the sound path
+/// the shared state functions reach the SGB writer through this: the same bytes the sound path
 /// wrote before the chip moved to `tendy-spc` — RAM length-prefixed, `brr` two bytes wide.
 impl tendy_spc::StateWrite for StateWriter {
     fn u8(&mut self, v: u8) {

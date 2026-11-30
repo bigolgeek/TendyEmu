@@ -3,6 +3,23 @@
 TendyEmu's user-visible changes, newest first. `scripts/changelog.py` assembles
 each release from `changelog.d/`.
 
+## 0.2.0
+
+### Changed
+
+- Rewind brings the picture back with the game: every snapshot keeps the frame that was on screen, so a step back moves the screen on every system, not only the ones whose save state carries its pixels.
+- With rewind off, holding the rewind key says `Rewind is off` in the status bar, once per hold.
+- `[gb] rewind` is gone: the one span key is `rewind_seconds` (in `[app]`, or a system section). A config file that still has the old key loads without a complaint.
+
+### Fixed
+
+- GBA: a BIOS clear, `CpuSet`/`CpuFastSet` and the 256K WRAM's wait states now cost what the hardware costs, so an interrupt or an H-Blank DMA that falls due inside one happens there, and a cartridge that writes `4000800h` gets the speed it asked for (#56).
+- Escape on the ERROR screen quits the app; Enter still opens a ROM.
+- The drawer gives the loaded game's file name and the page title a line each, so the two no longer overlap.
+- Fast-forward no longer queues sound: above 1x the mixer drops it, and releasing the key has the sound back in sync with the picture instead of up to twenty seconds behind it (#129).
+- With the status bar off, a save, load, screenshot, recording or settings failure now shows as an error line above the picture's bottom-right corner instead of nothing (#130).
+- Loading a save state no longer changes which controllers are plugged in: the session's devices stay, and only the attached device's own state comes back (#131).
+
 ## 0.1.0
 
 ### Added

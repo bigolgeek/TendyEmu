@@ -5,6 +5,7 @@ the document and the code behind it can be checked against this list.
 
 | Date | Decision | Landed in |
 |---|---|---|
+| 2026-11-30 | **Nintendo 64 is added; GameCube is not.** N64 is a port of ares (ISC) and parallel-rdp (MIT), so the app keeps `MIT OR Apache-2.0`. GameCube stays out of scope because no permissively licensed core exists — every complete one is GPL — and the GPL-3.0 route (D1 = B) was declined. Revisit only if a permissive core appears. | `docs/specs/n64-gc/` README D1; `04` §5 |
 | 2026-11-26 | **Per-ROM files live in per-system folders** under the config folder (`<system>/saves/`, `states/`, `screenshots/`, `recordings/`, `cheats/`, `movies/`), not beside the ROMs. Saves the old apps wrote beside a ROM are adopted on first write. | SPEC §7; DESIGN §6.3, §6.5 row 4, Q7 |
 | 2026-11-28 | **Super Game Boy follows the cartridge, not a setting.** #85 supersedes the 2026-11-26 row: with
 Console = Auto, a cartridge whose `$0146` is `$03` (and that is not a colour cart) opens as SGB, so its border

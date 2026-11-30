@@ -2,8 +2,8 @@
 //!
 //! The 2A03's DAC output never reaches a speaker directly — it leaves the console through an
 //! analog network: a DC-blocking output capacitor, the mixer stage's AC coupling and the
-//! amplifier's high-frequency roll-off. Emulators that model it (RustyNES' analog filter chain,
-//! Nestopia UE's "analog filter" option) use the same three corners:
+//! amplifier's high-frequency roll-off. This chain approximates that network with three corners
+//! (no public datasheet gives them; the values are TendyEmu's calibration):
 //!
 //! * high-pass at [`HIGH_PASS_1_HZ`] (90 Hz) — the output coupling capacitor,
 //! * high-pass at [`HIGH_PASS_2_HZ`] (440 Hz) — the mixer stage's coupling,

@@ -18,9 +18,9 @@ use zip as _;
 /// How the system was decided.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Basis {
-    /// A header signature matched (§3.2).
+    /// A header signature matched (DESIGN §3.2).
     Signature,
-    /// No signature matched; the extension decided (§3.3).
+    /// No signature matched; the extension decided (DESIGN §3.3).
     Extension,
 }
 
@@ -49,7 +49,7 @@ pub enum Format {
     Snes,
 }
 
-/// Game Boy header flags. Information only in v0.1: the model is chosen as today (§3.4).
+/// Game Boy header flags. Information only in v0.1: the model is chosen as today (DESIGN §3.4).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GbFlags {
     /// `$0143` bit 7: the cartridge uses Color features.
@@ -67,7 +67,7 @@ pub struct Detected {
     pub format: Format,
     /// Signature or extension.
     pub basis: Basis,
-    /// The one-time conflict notice, when the extension named another system (§3.3).
+    /// The one-time conflict notice, when the extension named another system (DESIGN §3.3).
     pub notice: Option<String>,
     /// Game Boy flags; `None` for other systems.
     pub gb: Option<GbFlags>,
@@ -107,7 +107,7 @@ impl fmt::Display for Refusal {
 impl std::error::Error for Refusal {}
 
 /// Decides which core runs `bytes`. `name` is a file or archive-entry name; only its extension is
-/// read. Signatures first (§3.2), then extension fallback, conflict notice and refusal (§3.3).
+/// read. Signatures first (DESIGN §3.2), then extension fallback, conflict notice and refusal (DESIGN §3.3).
 pub fn detect(name: &str, bytes: &[u8]) -> Result<Detected, Refusal> {
     let by_signature = signature::identify(bytes);
     extension::resolve(name, by_signature)

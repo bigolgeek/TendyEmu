@@ -6,7 +6,7 @@
 //! `$F4`, the SPC never sees the S-CPU's byte and the cartridge polls forever — the mode-E stall,
 //! in miniature.
 //!
-//! The program is uploaded through the IPL the way an uploader does it (§7.3), so the test also
+//! The program is uploaded through the IPL the way an uploader does it, so the test also
 //! exercises the handshake the cartridge depends on.
 
 use tendy_snes::addr::Addr;

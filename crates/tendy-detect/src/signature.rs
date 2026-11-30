@@ -18,7 +18,7 @@ pub struct Match {
     pub copier_header: bool,
 }
 
-/// The lowest SNES header score (of 13) that counts as a signature (§3.2 row 8, §9 Q2).
+/// The lowest SNES header score (of 13) that counts as a signature (DESIGN §3.2 row 8, DESIGN §9 Q2).
 pub const SNES_SIGNATURE_MIN_SCORE: i32 = 8;
 
 /// The 48-byte Nintendo logo at GB `$0104-$0133` (gb `src/cart/mbc1.rs:95` `NINTENDO_LOGO`).
@@ -28,11 +28,11 @@ const GB_LOGO: [u8; 48] = [
     0xBB, 0xBB, 0x67, 0x63, 0x6E, 0x0E, 0xEC, 0xCC, 0xDD, 0xDC, 0x99, 0x9F, 0xBB, 0xB9, 0x33, 0x3E,
 ];
 
-/// Runs the §3.2 table in order and returns the first row that matches.
+/// Runs the DESIGN §3.2 table in order and returns the first row that matches.
 pub fn identify(bytes: &[u8]) -> Option<Match> {
     let len = bytes.len();
 
-    // Row 1: iNES / NES 2.0. Bit 3 set and bit 2 clear is NES 2.0 (§3.6 C4).
+    // Row 1: iNES / NES 2.0. Bit 3 set and bit 2 clear is NES 2.0 (DESIGN §3.6 C4).
     if len >= 16 && bytes.starts_with(b"NES\x1A") {
         let format = if bytes[7] & 0x0C == 0x08 {
             Format::Nes20
@@ -87,7 +87,7 @@ fn matched(system: SystemKind, format: Format) -> Match {
     }
 }
 
-/// §3.2 row 6: an ARM branch at 0, `$96` at `$B2`, the complement at `$BD`.
+/// DESIGN §3.2 row 6: an ARM branch at 0, `$96` at `$B2`, the complement at `$BD`.
 ///
 /// The logo is not part of the check: gb's loader records it and refuses on the other three, and
 /// detection matches what the loader accepts.
@@ -106,9 +106,9 @@ fn is_gba(bytes: &[u8]) -> bool {
     bytes[0xBD] == check.wrapping_sub(0x19)
 }
 
-/// §3.2 row 8: the best candidate score, with a copier header stripped first.
+/// DESIGN §3.2 row 8: the best candidate score, with a copier header stripped first.
 fn snes_match(bytes: &[u8]) -> Option<Match> {
-    // `len % 1024 == 512` means a 512-byte copier header is present (§3.2, snes `src/cart/mod.rs:45`).
+    // `len % 1024 == 512` means a 512-byte copier header is present (DESIGN §3.2, snes `src/cart/mod.rs:45`).
     let copier_header = bytes.len() % 1024 == 512;
     let rom = if copier_header { &bytes[512..] } else { bytes };
     let mut best = i32::MIN;

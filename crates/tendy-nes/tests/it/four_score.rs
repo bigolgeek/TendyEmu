@@ -143,10 +143,11 @@ fn state_round_trips_mid_read() {
     let tail: Vec<u8> = (0..16).map(|_| nes.bus.read(0x4016) & 1).collect();
 
     let mut fresh = Nes::new(&rom()).expect("build console");
+    fresh.bus.attach_four_score();
     fresh.load_state(&saved).expect("load");
     assert!(
         fresh.bus.four_score.is_some(),
-        "attachment comes back with the state"
+        "the configured adapter takes the saved state"
     );
     let again: Vec<u8> = (0..16).map(|_| fresh.bus.read(0x4016) & 1).collect();
     assert_eq!(again, tail);

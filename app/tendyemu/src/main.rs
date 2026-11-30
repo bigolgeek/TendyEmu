@@ -134,6 +134,10 @@ async fn run(command: Command) {
 
         if options.bar {
             draw::paint_bar(&app.bar(), win_w, win_h);
+        } else {
+            // A notice is the only sign of a failed save, load or recording, so it paints even
+            // with the bar off (#130).
+            draw::paint_notice(&app.bar(), win_w, win_h);
         }
 
         if app.menu().is_open() {
@@ -185,13 +189,13 @@ fn handle_keys(app: &mut App) {
         return;
     }
 
-    // The refusal screen: Enter opens a ROM, Esc clears the refusal and shows the idle window.
+    // The refusal screen: Enter opens a ROM, Esc quits the app (#118). Both answers live on
+    // `App::refusal_key`, so they hold without a window.
     if app.refusal().is_some() && app.machine().is_none() {
-        if is_key_pressed(KeyCode::Enter) {
-            let _ = app.request(menu::Request::OpenRom);
-        }
-        if is_key_pressed(KeyCode::Escape) {
-            app.dismiss_refusal();
+        for (code, name) in [(KeyCode::Enter, "Enter"), (KeyCode::Escape, "Escape")] {
+            if is_key_pressed(code) {
+                app.refusal_key(name);
+            }
         }
         app.set_held_buttons(Vec::new());
         return;

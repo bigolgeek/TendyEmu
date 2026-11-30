@@ -15,19 +15,19 @@ pub fn trace_line(nes: &Nes) -> String {
 }
 
 /// The full-run log line: `trace_line_disasm`'s grid with the `frame:scanline:dot` position
-/// prefix prepended, exactly as pinned by §1.1 of `docs/spec-trace.md`:
+/// prefix prepended, exactly as pinned by `docs/spec-trace.md`:
 ///
 /// ```text
 /// <frame>:<scanline:3>:<dot:3> <PC>  <bytes:9><marker><text:32>A:<aa> X:<xx> Y:<yy> P:<pp> SP:<ss> CYC:<n>
 /// ```
 ///
-/// The grid is reproduced verbatim: §1.1 row 7 "chars 0..16 and 16..48 of it are the two column
+/// The grid is reproduced verbatim: row 7 "chars 0..16 and 16..48 of it are the two column
 /// groups `tests/trace.rs` already pins against `nestest.log`", row 4 "a single space after the
 /// dot field, before the PC", row 6 "exactly two spaces after the PC", row 10 "no space is emitted
 /// between [the register block and the text] ... with the 10-character `0:261:340 ` prefix the
-/// first register character is line index 58". The position is §1.2's: the PPU's cached
+/// first register character is line index 58". The position is the design's: the PPU's cached
 /// frame/scanline/dot as they stood at the start of the instruction, read before any part of it
-/// runs. `trace_line`'s old `PPU:{:3},{:3}` field is *replaced by* this prefix (§1.2); the legacy
+/// runs. `trace_line`'s old `PPU:{:3},{:3}` field is *replaced by* this prefix; the legacy
 /// one-liner keeps its exact output.
 pub fn trace_log_line(nes: &mut Nes) -> String {
     let mut out = Vec::new();
@@ -35,16 +35,16 @@ pub fn trace_log_line(nes: &mut Nes) -> String {
     String::from_utf8(out).expect("ASCII trace line")
 }
 
-/// The §1.1 line written straight to `out` (no trailing newline), assembled from the position
+/// The design line written straight to `out` (no trailing newline), assembled from the position
 /// prefix, the grid's 48-character PC/bytes/text group and a register block that never had the
 /// `PPU:{:3},{:3}` pair in the first place — `trace_log_line`'s old build-then-cut. One `write!`
 /// per field and no line-sized `String`, so a logged line costs no allocations.
 fn write_log_line<W: Write>(out: &mut W, nes: &mut Nes) -> io::Result<()> {
-    // §4.1: the logger only reads cached fields, so this is three plain field reads.
+    // The logger only reads cached fields, so this is three plain field reads.
     let (frame, scanline, dot) = (nes.bus.ppu.frame, nes.bus.ppu.scanline, nes.bus.ppu.dot);
     write!(out, "{frame}:{scanline:>3}:{dot:>3} ")?;
     write_pc_group(out, nes)?;
-    // §1.1 row 12 keeps "one space after the register block, as in `trace_line`" before `CYC:`.
+    // the row 12 keeps "one space after the register block, as in `trace_line`" before `CYC:`.
     let c = &nes.cpu;
     write!(
         out,
@@ -53,7 +53,7 @@ fn write_log_line<W: Write>(out: &mut W, nes: &mut Nes) -> io::Result<()> {
     )
 }
 
-/// Why a traced frame stopped (§6 PR-A: a `--trace-limit` stop must not step an extra
+/// Why a traced frame stopped (the design: a `--trace-limit` stop must not step an extra
 /// instruction, so the frame driver reports it instead of pretending the frame finished).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FrameEnd {
@@ -68,15 +68,15 @@ pub struct Tracer<W: Write> {
     pub out: W,
     pub lines: u64,
     pub symbols: Vec<(u16, String)>,
-    /// `--trace-limit`: stop after this many logged lines (§2, §6 PR-A). `None` logs the whole
+    /// `--trace-limit`: stop after this many logged lines (the design). `None` logs the whole
     /// run. Enforced by the frame drivers (`run_frame` / `log_frame`), which check it *before*
     /// stepping, so the stop never runs an extra instruction; `step`/`log_file_line` stay raw
     /// single-instruction operations and leave the budget to their caller.
     pub max_lines: Option<u64>,
-    /// `--trace-from <N>` (§2): only log instructions whose start-of-instruction frame field is
+    /// `--trace-from <N>`: only log instructions whose start-of-instruction frame field is
     /// `>= N`; earlier frames are warmup. `None` logs the whole run. Enforced in
-    /// `log_file_line`, the one place the §1.1 file-format line is produced, so the frame driver
-    /// `log_frame` gets the window for free. §2 pins warmup: frames before N still emulate in
+    /// `log_file_line`, the one place the design file-format line is produced, so the frame driver
+    /// `log_frame` gets the window for free. the pins warmup: frames before N still emulate in
     /// full (the un-windowed reads and the step run identically), they just write nothing and do
     /// not consume the budget ("warmup lines do not consume the budget").
     pub from_frame: Option<u64>,
@@ -103,13 +103,13 @@ impl<W: Write> Tracer<W> {
         }
     }
     /// Stop after `max_lines` logged lines: the frame drivers return `FrameEnd::Limit` as soon as
-    /// `lines` reaches it, before running another instruction (§6 PR-A: "the stop must not step an
+    /// `lines` reaches it, before running another instruction (the design: "the stop must not step an
     /// extra instruction").
     pub fn stop_after(mut self, max_lines: u64) -> Self {
         self.max_lines = Some(max_lines);
         self
     }
-    /// Only log from frame `from` on (§2 `--trace-from`): earlier frames still emulate in full
+    /// Only log from frame `from` on (`--trace-from`): earlier frames still emulate in full
     /// (warmup — "the run reaches the same CPU/PPU state as an un-windowed run of the same
     /// length"), they just write nothing, and warmup lines do not consume the `--trace-limit`
     /// budget. "`--trace-from` never advances emulation state to reach it."
@@ -136,22 +136,22 @@ impl<W: Write> Tracer<W> {
         self.lines += 1;
         Ok(nes.step())
     }
-    /// The §1.1 full-run line for the next instruction, written *before* it runs, then the
+    /// The design full-run line for the next instruction, written *before* it runs, then the
     /// instruction: `Tracer::step`'s order (write BEFORE execute, so the columns describe the
     /// machine at entry). Returns the instruction's CPU cycles.
     ///
-    /// Symbol annotation (§2): labels are exact-PC, and the annotation is the trailing
+    /// Symbol annotation: labels are exact-PC, and the annotation is the trailing
     /// comment `; <name>` appended after `CYC:` on the line whose PC exactly equals a label
     /// address; no suffix on other lines ("the label table is applied to the *file-format* line
-    /// in §1, not to the legacy one-liner"). Reuses `with_symbols`' binary search on sorted
-    /// labels — a memory-side lookup, so it cannot perturb emulation (§4.1).
+    /// in the design, not to the legacy one-liner"). Reuses `with_symbols`' binary search on sorted
+    /// labels — a memory-side lookup, so it cannot perturb emulation.
     ///
-    /// Frame window (§2 `--trace-from`): the start-of-instruction frame field below N means
+    /// Frame window (`--trace-from`): the start-of-instruction frame field below N means
     /// warmup — the instruction is emulated in full through the exact same path (the cached
-    /// reads and `Nes::step` run identically to an un-windowed run, §4), but nothing is written
+    /// reads and `Nes::step` run identically to an un-windowed run, the design), but nothing is written
     /// and no logged line is counted, so warmup cannot consume `--trace-limit` either.
     pub fn log_file_line(&mut self, nes: &mut Nes) -> io::Result<u32> {
-        // §1.2: prefix and window test read the PPU's cached frame at the start of the
+        // Prefix and window test read the PPU's cached frame at the start of the
         // instruction, before any part of it runs. The window is tested *before* the line
         // is built, so a warmup instruction pays no disassembly and reads no cartridge bytes.
         let start_frame = nes.bus.ppu.frame;
@@ -164,7 +164,7 @@ impl<W: Write> Tracer<W> {
         Ok(nes.step())
     }
     /// One frame driven through `one` per instruction, stopped before any further instruction
-    /// once the `--trace-limit` budget is spent (§6 PR-A: "the stop must not step an extra
+    /// once the `--trace-limit` budget is spent (the design: "the stop must not step an extra
     /// instruction"). `log_frame` and `run_frame` differ only in the per-instruction function
     /// and in what they return, so the loop exists once.
     fn drive_frame(
@@ -184,9 +184,9 @@ impl<W: Write> Tracer<W> {
         }
         Ok(FrameEnd::Frame)
     }
-    /// Trace and run one frame with the §1.1 file format, stopping early at `max_lines`.
+    /// Trace and run one frame with the design file format, stopping early at `max_lines`.
     ///
-    /// Flushing is the caller's job: §2 wants the `BufWriter` flushed at every frame boundary, so
+    /// Flushing is the caller's job: the design wants the `BufWriter` flushed at every frame boundary, so
     /// the run loop flushes after each `FrameEnd::Frame` and at a `FrameEnd::Limit` stop.
     pub fn log_frame(&mut self, nes: &mut Nes) -> io::Result<FrameEnd> {
         self.drive_frame(nes, Self::log_file_line)

@@ -1266,7 +1266,7 @@ fn mbc5_powers_on_with_bank_1_at_4000() {
 /// `UNVERIFIED:` the ROM's report format is taken to be `NN:ok` per part with no failure marker;
 /// that is this ROM's own convention, not something Pan Docs states. The shipped build reports 36
 /// parts, so the test requires every `NN:` status it finds to be `ok` and at least eleven of them
-/// (the eleven groups §9.1 names).
+/// (the eleven groups the design names).
 #[test]
 #[ignore = "needs roms/test/cpu_instrs.gb (scripts/fetch-test-roms.sh)"]
 fn blargg_cpu_instrs_passes_all_11() {
@@ -1359,7 +1359,8 @@ fn mooneye_root() -> std::path::PathBuf {
     }
 }
 
-/// True for the file names the suite says pass on one console model only (§"Test naming"): `-C`
+/// True for the file names the suite says pass on one console model only (the mooneye README's
+/// "Test naming" section): `-C`
 /// (CGB/AGB/AGS), `-S` (SGB/SGB2), `-A` (AGB/AGS), `-mgb` (Pocket), `-cgb`, `-sgb2`, `-agb`, `-ags`.
 /// `-GS` is both groups the DMG belongs to, and `-dmg0`/`-dmgABC` are DMG revisions, so all of those
 /// run.

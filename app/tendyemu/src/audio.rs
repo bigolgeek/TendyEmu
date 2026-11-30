@@ -479,6 +479,13 @@ fn window_start(x: f64, half: usize, total: usize) -> Option<usize> {
 /// One mixer lives for the whole run: a system switch changes the machine and the machine's rate,
 /// and [`push`](Self::push) rebuilds the converter when it sees a new rate, so the queue itself
 /// survives the switch (§6.4).
+///
+/// The queue is a real-time buffer, so it is fed at real time only (#129): above 1x the machine
+/// makes more frames than the card can play, and pushing them would either overflow the ring or
+/// leave minutes of sound queued behind the picture. [`set_speed`](Self::set_speed) puts the
+/// mixer in its dropping mode, where [`push`](Self::push) drains the machine and throws the
+/// samples away, and clears the queue on every speed change so no sample of one speed plays at
+/// another.
 pub struct Mixer {
     ring: SampleRing,
     device_hz: u32,
@@ -489,6 +496,8 @@ pub struct Mixer {
     resampled: Vec<f32>,
     /// How many times the converter was rebuilt for a new source rate.
     retunes: u32,
+    /// The session speed is above 1x: the machine's sound is drained and dropped, not queued.
+    fast: bool,
 }
 
 impl Mixer {
@@ -507,6 +516,7 @@ impl Mixer {
             buffer: vec![0.0; 8_192],
             resampled: Vec::new(),
             retunes: 0,
+            fast: false,
         }
     }
 
@@ -530,12 +540,59 @@ impl Mixer {
         &self.ring
     }
 
+    /// Sets the session speed the queue is fed at (#129). A speed above 1x runs the machine
+    /// faster than the card drains, so [`push`](Self::push) stops filling the ring and drops what
+    /// the machine queued instead. Every change clears the queue: the samples of the old speed
+    /// belong to a moment the picture has left, and the queue is brought straight back to the
+    /// prefill so a return to 1x does not starve the card while the fill controller catches up.
+    pub fn set_speed(&mut self, speed: f64) {
+        let fast = speed > 1.0;
+        if fast != self.fast {
+            self.clear();
+            self.fast = fast;
+            if !fast {
+                self.top_up();
+            }
+        }
+    }
+
+    /// Whether the mixer is dropping the machine's sound (the session runs above 1x).
+    pub fn is_fast(&self) -> bool {
+        self.fast
+    }
+
+    /// Forgets every queued frame: after a jump the machine did not play (a state load or a
+    /// reset, #149) or a speed change (#129), the sound of the moment before belongs nowhere.
+    pub fn clear(&self) {
+        self.ring.clear();
+    }
+
+    /// Brings the queue up to [`PREFILL_FRAMES`] with silence when it is short.
+    ///
+    /// A cleared queue would otherwise sit starved: at 1x the machine makes about what the card
+    /// drains, and the fill controller adds only its 0.5 % lean, so the prefill would take about
+    /// thirteen seconds to rebuild. Silence for the prefill's 64 ms is what the stream starts
+    /// with, and it puts the queue straight back where the picture is.
+    fn top_up(&self) {
+        let queued = self.ring.len();
+        if queued < PREFILL_FRAMES {
+            let silence = vec![0.0f32; (PREFILL_FRAMES - queued) * 2];
+            self.ring.push_stereo(&silence);
+        }
+    }
+
     /// Drains everything the machine has queued, scales it by `gain`, converts it to the device's
     /// rate and pushes it. Returns the frames queued.
     ///
     /// The source rate is the rate the machine really queues at ([`source_hz`]), and a change in
     /// it rebuilds the converter rather than the stream: that is what a system switch costs.
+    /// While [`set_speed`](Self::set_speed) has said the session is above 1x, the machine is still
+    /// drained — its own queue must stay bounded — but nothing is converted or queued.
     pub fn push(&mut self, machine: &mut dyn Machine, gain: f32) -> usize {
+        if self.fast {
+            while machine.drain_audio(&mut self.buffer) > 0 {}
+            return 0;
+        }
         let source = source_hz(machine);
         if source != self.converter.from_hz() {
             self.converter = Converter::new(source, self.device_hz);
@@ -641,6 +698,17 @@ thread_local! {
     static ATTEMPTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// Forgets the queued sound after the machine jumps: a state load or a reset starts a new
+/// moment, and the frames queued from the one before would play in front of it (#149). Does
+/// nothing when no window is running.
+pub fn clear() {
+    LIVE.with(|cell| {
+        if let Some(live) = cell.borrow().as_ref() {
+            live.mixer.clear();
+        }
+    });
+}
+
 /// A frame's sound: drain the running core into the one live stream, or discard it when no window
 /// is running.
 ///
@@ -673,6 +741,10 @@ pub fn on_frame(app: &mut App) {
         }
         match live.as_mut() {
             Some(running) => {
+                // The one rule for fast-forward (#129): above 1x the mixer drains the machine
+                // and drops the samples, clears on the speed change, and tops the queue back up
+                // on the way down, so the queue never runs ahead of the picture.
+                running.mixer.set_speed(app.effective_speed());
                 if let Some(machine) = app.machine_mut() {
                     running.mixer.push(machine, gain);
                 }

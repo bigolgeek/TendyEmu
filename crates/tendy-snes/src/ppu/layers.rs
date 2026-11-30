@@ -11,7 +11,7 @@ use super::{Layer, Pixel, Ppu, WIDTH};
 
 /// The layers a mode draws and their colour depth in bits: 2 (4 colours), 4 (16) or 8 (256).
 /// fullsnes "2105h - BGMODE", the mode table. Modes 2, 4 and 6 have no BG3 of their own — BG3 is
-/// the offset-per-tile provider in those modes (§5.10) and is not drawn.
+/// the offset-per-tile provider in those modes and is not drawn.
 static MODE0: [(Layer, u8); 4] = [
     (Layer::Bg1, 2),
     (Layer::Bg2, 2),
@@ -80,8 +80,8 @@ fn draw_layer(
     sub: bool,
 ) {
     let big = regs.bgmode & (0x10 << index) != 0;
-    // §5.9: modes 5 and 6 are 512-wide on hardware; v1 renders the main screen's even dot of each
-    // pair, so output pixel `x` is source pixel `2x` (the UNVERIFIED row of §5.11).
+    // Modes 5 and 6 are 512-wide on hardware; v1 renders the main screen's even dot of each
+    // pair, so output pixel `x` is source pixel `2x` (the UNVERIFIED row of the design).
     let hires = mode == 5 || mode == 6;
     let mosaic_size = mosaic_size(regs, index);
     let row = usize::from(ppu.line) - 1;
@@ -97,7 +97,7 @@ fn draw_layer(
         } else {
             source_x
         };
-        // §5.10: modes 2, 4 and 6 take a per-column offset from BG3's map entry.
+        // Modes 2, 4 and 6 take a per-column offset from BG3's map entry.
         let (add_x, add_y) = offset_per_tile(ppu, regs, mode, layer, source_x, source_y);
         let hofs = i32::from(regs.bghofs[usize::from(index)]) + add_x;
         let vofs = i32::from(regs.bgvofs[usize::from(index)]) + add_y;
@@ -117,7 +117,7 @@ fn draw_layer(
     }
 }
 
-/// §5.10: `N+1` pixels per block, `N` from `$2106` bits 7-4; 0 means 1x1, i.e. no mosaic.
+/// `N+1` pixels per block, `N` from `$2106` bits 7-4; 0 means 1x1, i.e. no mosaic.
 fn mosaic_size(regs: &PpuRegs, index: u8) -> usize {
     if regs.mosaic & (1 << index) == 0 {
         return 1;
@@ -125,7 +125,7 @@ fn mosaic_size(regs: &PpuRegs, index: u8) -> usize {
     usize::from(regs.mosaic >> 4) + 1
 }
 
-/// §5.10, modes 2, 4 and 6: BG3's map entry for the column at `x` carries a 10-bit offset for BG1
+///, modes 2, 4 and 6: BG3's map entry for the column at `x` carries a 10-bit offset for BG1
 /// or BG2. Returns the `(horizontal, vertical)` additions for this layer.
 ///
 /// fullsnes "SNES PPU Video Memory", the "Offset-per-Tile" entry: bit 15 chooses H or V (**mode 4
@@ -258,7 +258,7 @@ fn fetch(
         colour |= ((byte >> (7 - pixel_x)) & 1) << plane;
     }
     let palette = ((entry >> 10) & 0x07) as u8;
-    // §5.3: `Pixel.palette` is the CGRAM page in 16-colour units for a 16-colour or OBJ layer, and
+    // `Pixel.palette` is the CGRAM page in 16-colour units for a 16-colour or OBJ layer, and
     // the absolute 4-colour palette number otherwise — mode 0 is the one mode where a 4-colour
     // BG's block moves with the layer (fullsnes "CGRAM Palette Indices": BG2-4 in mode 0 use
     // 21h-3Fh/41h-5Fh/61h-7Fh rather than 01h-1Fh).

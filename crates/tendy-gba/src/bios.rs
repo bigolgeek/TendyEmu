@@ -171,9 +171,18 @@ pub struct Bios {
     /// A reset's clears run with the caller's interrupts open, so a V-Blank can be taken between
     /// two of them; the rest then runs after the handler returns. See [`poll_reset`].
     pub reset_pending: u32,
+    /// Where that reset's clear had got to when the interrupt was taken: how many bytes of the
+    /// first still-flagged region are already zero. Part of a save state.
+    pub reset_done: u32,
     /// Where that reset is parked — the caller's `PC` past the `SWI`, the address whose own return
     /// means the handler is done with the machine. 0 while no reset is parked.
     pub reset_pc: u32,
+    /// A `CpuSet` or `CpuFastSet` an interrupt cut short, while one is in flight: the transfer's
+    /// next source, destination, remaining count and the `R2` that describes it. See
+    /// [`crate::bios::cpu_set`] and [`poll_copy`].
+    pub copy: Option<ParkedCopy>,
+    /// Where that copy is parked — the caller's `PC` past the `SWI`. 0 while no copy is parked.
+    pub copy_pc: u32,
     /// How many calls [`Bios::trace`] may record: `--trace-swi N`'s `N`, 0 when the run is not
     /// tracing. A diagnostic field, so a save state does not carry it.
     pub trace_limit: usize,
@@ -193,7 +202,10 @@ impl Bios {
             wait: None,
             wait_pc: 0,
             reset_pending: 0,
+            reset_done: 0,
             reset_pc: 0,
+            copy: None,
+            copy_pc: 0,
             trace_limit: 0,
             trace: Vec::new(),
         }
@@ -210,9 +222,9 @@ impl Bios {
     }
 
     /// The bytes this slice's state needs. Written at the end of [`crate::Gba`]'s payload, so a
-    /// save state reproduces the BIOS's record — including which call it refused, and the two calls
-    /// that can be parked mid-flight (`IntrWait`'s and a `RegisterRamReset`'s).
-    pub const STATE_LEN: usize = 4 + 4 * CALL_COUNT + 24 + 4;
+    /// save state reproduces the BIOS's record — including which call it refused, and the calls
+    /// that can be parked mid-flight (`IntrWait`'s, a `RegisterRamReset`'s and a block copy's).
+    pub const STATE_LEN: usize = 4 + 4 * CALL_COUNT + 24 + 4 + 28;
 
     /// [`Bios::decode`]'s other half.
     pub fn encode(&self) -> Vec<u8> {
@@ -228,6 +240,18 @@ impl Bios {
         bytes.extend_from_slice(&self.sound_work.unwrap_or(u32::MAX).to_le_bytes());
         bytes.extend_from_slice(&self.reset_pending.to_le_bytes());
         bytes.extend_from_slice(&self.reset_pc.to_le_bytes());
+        bytes.extend_from_slice(&self.reset_done.to_le_bytes());
+        let copy = self.copy.unwrap_or(ParkedCopy {
+            number: 0,
+            src: 0,
+            dest: 0,
+            count: 0,
+            control: 0,
+        });
+        for word in [copy.number, copy.src, copy.dest, copy.count, copy.control] {
+            bytes.extend_from_slice(&word.to_le_bytes());
+        }
+        bytes.extend_from_slice(&self.copy_pc.to_le_bytes());
         bytes
     }
 
@@ -248,6 +272,16 @@ impl Bios {
         self.sound_work = Some(word(base + 16)).filter(|&value| value != u32::MAX);
         self.reset_pending = word(base + 20);
         self.reset_pc = word(base + 24);
+        self.reset_done = word(base + 28);
+        self.copy = Some(ParkedCopy {
+            number: word(base + 32),
+            src: word(base + 36),
+            dest: word(base + 40),
+            count: word(base + 44),
+            control: word(base + 48),
+        })
+        .filter(|copy| copy.number != 0);
+        self.copy_pc = word(base + 52);
     }
 
     /// How many times a call has been made.
@@ -448,6 +482,12 @@ pub fn call(cpu: &mut Cpu, bus: &mut Bus, number: u32) -> u32 {
         0x0E => bg_affine_set(cpu, bus),
         0x0F => obj_affine_set(cpu, bus),
         0x10 => bit_unpack(cpu, bus),
+        // The decompressors (`$10`-`$18`) still answer in one call: each expands a whole stream from
+        // its header, and cutting one short would need a resumable cursor per format (LZ77's window,
+        // Huffman's bit reader, the RLE run, the diff filter's previous word) kept in the save state.
+        // `CpuSet`/`CpuFastSet` are stepped because they are a flat word count; these are not, and
+        // the cost of the wrong shape is the same as before — an interrupt due inside one waits for
+        // it to return.
         0x11 => lz77(cpu, bus, false),
         0x12 => lz77(cpu, bus, true),
         0x13 => huffman(cpu, bus),
@@ -644,6 +684,27 @@ fn obj_affine_set(cpu: &mut Cpu, bus: &mut Bus) -> u32 {
 // "Note: On GBA, NDS7 and DSi7, these two functions will silently reject to do anything if the
 // source start or end addresses are reaching into the BIOS area." — GBATEK, *BIOS Memory Copy*.
 
+/// A `CpuSet`/`CpuFastSet` an interrupt cut short: where the transfer had got to.
+///
+/// The call's registers belong to the caller and a handler may clobber them, so the continuation
+/// cannot live in `R0-R2`; it lives here, and [`run_copy`] picks it up when the caller's `PC`
+/// comes back. `number` is the `SWI` number (`$0B` or `$0C`) — enough to tell the two apart, since
+/// `CpuFastSet` is the one that always moves words — and `control` is the caller's `R2`, which is
+/// where the fill bit, the width bit and the count's shape are read from.
+#[derive(Clone, Copy, Debug)]
+pub struct ParkedCopy {
+    pub number: u32,
+    /// The next unit's source address (already rounded for the instruction the call is built
+    /// from).
+    pub src: u32,
+    /// The next unit's destination address.
+    pub dest: u32,
+    /// Units still to move.
+    pub count: u32,
+    /// The caller's `R2`.
+    pub control: u32,
+}
+
 /// `CpuSet` (`$0B`, halfwords or words) and `CpuFastSet` (`$0C`, blocks of eight words).
 fn cpu_set(cpu: &mut Cpu, bus: &mut Bus, fast: bool) -> u32 {
     let (src, dest) = (cpu.r[0], cpu.r[1]);
@@ -677,31 +738,88 @@ fn cpu_set(cpu: &mut Cpu, bus: &mut Bus, fast: bool) -> u32 {
     // whose single `LDR` reads `r0` as given — `CpuSet`'s word fill is a single `LDMIA` and rounds
     // down like the copies. The halfword read is answered below, and `STRH`/`STMIA` force-align the
     // destination on their own, so the writes need nothing.
-    let mut from = if wide && !(fast && fill) {
+    let from = if wide && !(fast && fill) {
         src & !3
     } else {
         src
     };
-    for index in 0..count {
-        let to = dest.wrapping_add(index * width);
-        if wide {
-            let value = read32(bus, from);
-            write32(bus, to, value);
-        } else if from & 1 == 0 {
-            let value = read16(bus, from);
-            write16(bus, to, value);
-        } else {
-            // `LDRH` from an odd address: bits 0-7 hold the byte at `r0` and bits 24-31 the byte
-            // below it, so the halfword the following `STRH` writes is that one odd byte with a zero
-            // high byte. The instruction core models the same read at `thumb.rs`/`arm.rs`.
-            let value = read16(bus, from & !1) >> 8;
-            write16(bus, to, value);
+    bus.bios.copy = Some(ParkedCopy {
+        number: if fast { 0x0C } else { 0x0B },
+        src: from,
+        dest,
+        count,
+        control,
+    });
+    bus.bios.copy_pc = cpu.r[15];
+    // The call's entry and exit, eight cycles: the figure the call used to *return* is spent here,
+    // before the transfer, so the steps below are the transfer's own memory accesses and nothing
+    // else.
+    bus.tick(8);
+    run_copy(cpu, bus);
+    0
+}
+
+/// Advance the block copy [`cpu_set`] started, in steps that end where the hardware does something
+/// ([`Bus::cycles_to_next_event`]), and park it — with its source, destination and count in
+/// [`Bios::copy`] — at the first step after which an interrupt is due. Returns whether the whole
+/// transfer is done.
+///
+/// Spending the transfer's time as it goes is what makes the copy interruptible in fact and not
+/// only in theory: the cycles used to be returned to the caller and spent after every access had
+/// happened, so a timer or a V-Blank due in the middle of a 256 KiB `CpuFastSet` saw the finished
+/// copy. Now the clock reaches the event with the copy half done, the interrupt is taken at the
+/// caller's `PC` like a `RegisterRamReset`'s, and the rest runs from `poll_copy`.
+fn run_copy(cpu: &mut Cpu, bus: &mut Bus) -> bool {
+    let Some(mut job) = bus.bios.copy else {
+        return true;
+    };
+    let fill = job.control & (1 << 24) != 0;
+    let wide = job.number == 0x0C || job.control & (1 << 26) != 0;
+    let width = if wide { 4 } else { 2 };
+    while job.count > 0 {
+        let units = (bus.cycles_to_next_event() / width).max(1).min(job.count);
+        for _ in 0..units {
+            let to = job.dest;
+            if wide {
+                let value = read32(bus, job.src);
+                write32(bus, to, value);
+            } else if job.src & 1 == 0 {
+                let value = read16(bus, job.src);
+                write16(bus, to, value);
+            } else {
+                // `LDRH` from an odd address: bits 0-7 hold the byte at `r0` and bits 24-31 the byte
+                // below it, so the halfword the following `STRH` writes is that one odd byte with a zero
+                // high byte. The instruction core models the same read at `thumb.rs`/`arm.rs`.
+                let value = read16(bus, job.src & !1) >> 8;
+                write16(bus, to, value);
+            }
+            if !fill {
+                job.src = job.src.wrapping_add(width);
+            }
+            job.dest = job.dest.wrapping_add(width);
+            job.count -= 1;
         }
-        if !fill {
-            from = from.wrapping_add(width);
+        bus.tick(units * width);
+        if job.count > 0 && cpu.pending_interrupt(bus) {
+            bus.bios.copy = Some(job);
+            return false;
         }
     }
-    8 + count * if wide { 4 } else { 2 }
+    bus.bios.copy = None;
+    bus.bios.copy_pc = 0;
+    true
+}
+
+/// Finish a block copy an interrupt took: called between instructions, when the caller's `PC` is
+/// back at the address the `SWI` left it at, so the rest of the copy runs before the instruction
+/// after the call. The parked copy holds *that* address and no other, for the reason
+/// [`poll_reset`] does: a handler runs BIOS calls of its own, and none of those is the caller
+/// coming back.
+pub fn poll_copy(cpu: &mut Cpu, bus: &mut Bus) {
+    if bus.bios.copy_pc == 0 || cpu.pc() != bus.bios.copy_pc {
+        return;
+    }
+    run_copy(cpu, bus);
 }
 
 /// `BitUnPack` (`$10`): expand source units of 1, 2, 4 or 8 bits into destination units of up to 32.
@@ -1082,6 +1200,16 @@ fn midi_key_2_freq(cpu: &mut Cpu, bus: &mut Bus) -> u32 {
 /// `SoftReset` (`$00`): clear the 512 bytes of work RAM that hold the stacks and the BIOS's own
 /// vectors, reset the three stack pointers, zero the registers and enter System mode at the address
 /// `[$03007FFA]` names — "00h=8000000h (ROM), or 01h-FFh=2000000h (RAM), entered in ARM state".
+///
+/// **The 120 cycles are a placeholder, and stay one.** GBATEK's *SWI 00h - SoftReset* prints the
+/// call's whole effect — "Clears 200h bytes of RAM (containing stacks, and BIOS IRQ vector/flags),
+/// initializes system, supervisor, and irq stack pointers, sets R0-R12, LR_svc, SPSR_svc, LR_irq,
+/// and SPSR_irq to zero, and enters system mode" — and gives no duration. It also says the call
+/// never comes back: "Return: Does not return to calling procedure, instead, loads the above
+/// return address into R14, and then jumps to that address by a `BX R14` opcode". So a cartridge
+/// can only see the cost as the frame clock's position at the entry point the reset jumps to, and
+/// no source prices it; there is no figure to test this one against, and the earlier slice's 120 is
+/// kept and named as unproven rather than replaced by a second guess.
 fn soft_reset(cpu: &mut Cpu, bus: &mut Bus) -> u32 {
     let flag = read8(bus, 0x0300_7FFA);
     let entry = if flag == 0 { 0x0800_0000 } else { 0x0200_0000 };
@@ -1112,12 +1240,11 @@ struct Region {
 /// The five memories a `RegisterRamReset` clears, in the order this slice clears them: the 256K
 /// on-board WRAM first and the 32K on-chip WRAM **last**.
 ///
-/// GBATEK prints the flags and no order (`G:95585-95606`), and mGBA's `_RegisterRamReset`
-/// (`src/gba/bios.c`) clears the 256K before the 32K; that pair is the one a cartridge can observe,
-/// because a cartridge keeps its interrupt handler in the 32K. 1896 Robot Wars erases its own
-/// handler with this call and is cut by the next V-Blank 280 540 cycles into the 256K clear, so a
-/// call that erased the 32K first would take that interrupt on erased code — not something a
-/// shipped game does.
+/// GBATEK prints the flags and no order (`G:95585-95606`), so the order is this slice's choice,
+/// not a documented one. The 256K/32K pair is the one a cartridge can observe, because a cartridge
+/// keeps its interrupt handler in the 32K. 1896 Robot Wars erases its own handler with this call
+/// and is cut by the next V-Blank 280 540 cycles into the 256K clear, so a call that erased the 32K
+/// first would take that interrupt on erased code — not something a shipped game does.
 const REGIONS: [Region; 5] = [
     Region {
         flag: 0x01,
@@ -1147,47 +1274,65 @@ const REGIONS: [Region; 5] = [
     },
 ];
 
-/// Zero `bytes` of the region starting at `base`.
-fn clear(bus: &mut Bus, base: u32, bytes: usize) {
+/// Zero `words` 32-bit units of the region starting at `base`, from `at` bytes in.
+fn clear_words(bus: &mut Bus, base: u32, at: usize, words: usize) {
+    let range = at..at + words * 4;
     match base {
-        bus::EWRAM_BASE => bus.ewram.fill(0),
-        bus::IWRAM_BASE => bus.iwram[..bytes].fill(0),
-        bus::VRAM_BASE => bus.vram.fill(0),
-        bus::OAM_BASE => bus.oam.fill(0),
-        _ => bus.palette.fill(0),
+        bus::EWRAM_BASE => bus.ewram[range].fill(0),
+        bus::IWRAM_BASE => bus.iwram[range].fill(0),
+        bus::VRAM_BASE => bus.vram[range].fill(0),
+        bus::OAM_BASE => bus.oam[range].fill(0),
+        _ => bus.palette[range].fill(0),
     }
 }
 
-/// What clearing `bytes` of the region at `base` costs: one 32-bit CPU store per word, at the
-/// region's own row of GBATEK's table ([`Bus::store_cycles`], which is also what a store
-/// instruction is charged from).
-fn clear_cost(bus: &mut Bus, base: u32, bytes: usize) -> u32 {
-    (bytes as u32 / 4) * bus.store_cycles(base, 4)
-}
-
 /// Clear the regions `flags` names, in [`REGIONS`]' order, spending each clear's time on the
-/// machine clock — and stop, parking the rest, at the first clear after which an interrupt is due.
+/// machine clock *as the clear goes* — and stop, parking the rest, at the first point an interrupt
+/// is due.
 ///
 /// The stop is the documented half of an `SWI`'s behaviour: its body runs in System mode with the
 /// caller's `I` bit, so "in some cases the BIOS may allow interrupts to be executed from inside of
 /// the SWI procedure" (GBATEK, *How BIOS Processes SWIs*), and one that arrives during a clear is
-/// taken before the next clear runs.
+/// taken before the rest of the clear runs.
+///
+/// The clear is stepped, not spent in one piece. Each step ends where the hardware does something —
+/// the start of the line's H-Blank, the start of the next line, a timer overflow
+/// ([`Bus::cycles_to_next_event`]) — and the words that fit in that time are zeroed before it is
+/// spent. So an H-Blank DMA, a timer or a serial edge due inside the clear happens at its own
+/// cycle, with the memory cleared up to that point: hardware's order, not "the whole clear, then
+/// the events". A word costs what [`Bus::store_cycles`] says at the line the store is made on, so
+/// the video memories' `*` footnote (one more cycle while the controller draws) is priced where it
+/// applies. The screen has been forced blank before this runs, so that surcharge is not paid here.
+///
+/// A resumed clear starts `reset_done` bytes into the first region still flagged; the regions
+/// before it finished before the interrupt was taken.
 fn clear_regions(cpu: &mut Cpu, bus: &mut Bus, flags: u32) {
     let mut rest = flags;
+    let mut from = std::mem::take(&mut bus.bios.reset_done) as usize;
     for region in REGIONS {
         if rest & region.flag == 0 {
             continue;
         }
-        let cost = clear_cost(bus, region.base, region.bytes);
-        bus.tick(cost);
-        clear(bus, region.base, region.bytes);
-        rest &= !region.flag;
-        if rest != 0 && cpu.pending_interrupt(bus) {
-            bus.bios.reset_pending = rest;
-            bus.bios.reset_pc = cpu.r[15];
-            return;
+        let mut at = (from.min(region.bytes)) & !3;
+        from = 0;
+        while at < region.bytes {
+            let per_word = bus.store_cycles(region.base, 4).max(1);
+            let words = (bus.cycles_to_next_event() / per_word).max(1) as usize;
+            let words = words.min((region.bytes - at) / 4);
+            clear_words(bus, region.base, at, words);
+            bus.tick(words as u32 * per_word);
+            at += words * 4;
+            if cpu.pending_interrupt(bus) && (rest & !region.flag != 0 || at < region.bytes) {
+                bus.bios.reset_pending = rest;
+                bus.bios.reset_done = at as u32;
+                bus.bios.reset_pc = cpu.r[15];
+                return;
+            }
         }
+        rest &= !region.flag;
     }
+    bus.bios.reset_pending = 0;
+    bus.bios.reset_done = 0;
 }
 
 /// Finish a `RegisterRamReset` an interrupt took: the regions the call had not reached are cleared
@@ -1234,8 +1379,10 @@ pub fn poll_reset(cpu: &mut Cpu, bus: &mut Bus) {
 ///
 /// `R0` bits 0-1 therefore cost 65 536 EWRAM words at 6 plus 8 064 IWRAM words at 1 = **401 280**
 /// cycles, and bits 0-4 add the video memories at their rows: 451 200 with the screen force-blanked
-/// and 476 288 while a visible line draws, the difference being the table's `*`, "Plus 1 cycle if
-/// GBA accesses video memory at the same time" (`G:605`).
+/// (see below), and one cycle more per video word wherever a store happens while a visible line
+/// draws — the table's `*`, "Plus 1 cycle if GBA accesses video memory at the same time" (`G:605`).
+/// The clear prices each store where it is made, so that surcharge lands on the words that pay it
+/// rather than on the whole region.
 ///
 /// **Why the DMA row is not cheaper.** A fill driven by the DMA unit is priced by *Transfer
 /// Rate/Timing*: "For n data units, the DMA transfer time is: `2N+2(n-1)S+xI`. Of which,
@@ -1245,14 +1392,15 @@ pub fn poll_reset(cpu: &mut Cpu, bus: &mut Bus) {
 /// has nothing to read that the CPU's own fill does not read, so the store row is the cheapest
 /// documented way to clear a word and it is the price used here.
 ///
-/// **The time is spent, not returned.** Each clear advances the machine clock ([`Bus::tick`]),
-/// because the call is interruptible and its interrupts have to land where they land on hardware:
-/// the SWI handler "switches into System mode" carrying the caller's `I` bit (GBATEK, *How BIOS
-/// Processes SWIs*, `G:94887-94890`), and "In some cases the BIOS may allow interrupts to be
-/// executed from inside of the SWI procedure" (`G:94892-94894`). A V-Blank that arrives during the
-/// 256K clear is therefore taken inside this call, before the last of [`REGIONS`]' clears — which
-/// is the clear that erases a cartridge's IRQ handler. The remaining clears are parked in
-/// [`Bios::reset_pending`] and finished by [`poll_reset`] after the handler returns.
+/// **The time is spent, not returned.** Each clear advances the machine clock as it goes
+/// ([`Bus::tick`]), because the call is interruptible and its interrupts have to land where they
+/// land on hardware: the SWI handler "switches into System mode" carrying the caller's `I` bit
+/// (GBATEK, *How BIOS Processes SWIs*, `G:94887-94890`), and "In some cases the BIOS may allow
+/// interrupts to be executed from inside of the SWI procedure" (`G:94892-94894`). A V-Blank that
+/// arrives during the 256K clear is therefore taken inside this call, with the rest of that clear
+/// and every later one still to come — which matters because the last clear erases a cartridge's
+/// IRQ handler, and the handler must run before that. The rest is parked in [`Bios::reset_pending`]
+/// and [`Bios::reset_done`], and finished by [`poll_reset`] after the handler returns.
 fn register_ram_reset(cpu: &mut Cpu, bus: &mut Bus) -> u32 {
     let flags = cpu.r[0];
     // "The function always switches the screen into forced blank by setting DISPCNT=0080h
@@ -1261,10 +1409,10 @@ fn register_ram_reset(cpu: &mut Cpu, bus: &mut Bus) -> u32 {
     bus.io[bus::DISPCNT] = 0x80;
     bus.io[bus::DISPCNT + 1] = 0;
     clear_regions(cpu, bus, flags & 0x1F);
-    // Bits 5-7 reset groups of I/O registers. GBATEK prints the groups and no order, and the clears
-    // run first here as they do in mGBA's `_RegisterRamReset` (`src/gba/bios.c`). The I/O page this
-    // slice owns is small enough that the honest thing is to say which of them it clears rather
-    // than pretend to a full register file.
+    // Bits 5-7 reset groups of I/O registers. GBATEK prints the groups and no order; the clears
+    // run first here (the order is this slice's choice, not documented). The I/O page this slice
+    // owns is small enough that the honest thing is to say which of them it clears rather than
+    // pretend to a full register file.
     if flags & 0x80 != 0 {
         for offset in [DISPSTAT, WAITCNT, WAITCNT + 1, IE, IE + 1] {
             bus.io[offset] = 0;

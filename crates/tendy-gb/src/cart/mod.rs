@@ -70,7 +70,7 @@ pub trait Mbc: Send {
     fn take_latch_request(&mut self) -> bool;
     /// Where the cartridge's own code starts once the post-boot state is in place. Every licensed
     /// cartridge starts at `$0100`, the address the boot ROM jumps to; the unlicensed boards whose
-    /// images have no logo at all put their reset vector at `$0000` instead (§5.5).
+    /// images have no logo at all put their reset vector at `$0000` instead.
     fn entry_point(&self) -> u16 {
         0x0100
     }
@@ -116,7 +116,7 @@ pub struct Cartridge {
 }
 
 impl Cartridge {
-    /// Parses the header, allocates RAM, picks the mapper. `Err` is the refusal message of §5.3.
+    /// Parses the header, allocates RAM, picks the mapper. `Err` is the refusal message of the design.
     pub fn new(rom: Vec<u8>) -> Result<Cartridge, String> {
         if rom.len() < 0x8000 {
             return Err(format!("ROM is {} bytes, need at least 32768", rom.len()));
@@ -126,7 +126,7 @@ impl Cartridge {
         // Rocket Games' decoy header RAM size is replaced by what the image actually does; this is
         // computed once so the mapper's internal RAM size and `Cartridge::ram` agree.
         let rocket_ram = unl::rocket_ram_bytes(&rom);
-        // §5.5: an unlicensed board is identified from its boot code before the header-type table
+        // An unlicensed board is identified from its boot code before the header-type table
         // gets a say, because these images carry decoy headers (a Sachen menu has no logo at all, a
         // Pro Action Replay claims MBC1+RAM+battery with a RAM size of "none").
         let mbc: Box<dyn Mbc> = match unl::detect(&rom) {
@@ -200,7 +200,7 @@ impl Cartridge {
             header.ram_bytes.min(0x2000)
         } else if mbc.name() == "actionreplay" {
             // The header says "no RAM", but the cartridge's own work RAM at `$A000-$BFFF` is what
-            // its boot code fills in and branches on (§5.5).
+            // its boot code fills in and branches on.
             0x2000
         } else if mbc.name() == "mbc6" {
             // The SRAM is in the board: eight 4 KiB banks (`MBC6.html`), so the header's size byte
@@ -411,7 +411,7 @@ impl Cartridge {
                 return Err(StateError::BadValue);
             }
         }
-        // §6: `ram_dirty` is written as `false` on load, so a restored state never writes a `.sav`.
+        // `ram_dirty` is written as `false` on load, so a restored state never writes a `.sav`.
         let _stored_dirty = r.bool()?;
         self.ram_dirty = false;
         if let Some(rtc) = &mut self.rtc {
@@ -421,7 +421,7 @@ impl Cartridge {
     }
 }
 
-/// `mbc_name` on the wire: the id §6's Cartridge row lists.
+/// `mbc_name` on the wire: the id the Cartridge row lists.
 fn mbc_id(name: &str) -> u32 {
     match name {
         "romonly" => 0,

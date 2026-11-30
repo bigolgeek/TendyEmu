@@ -313,10 +313,10 @@ fn alter_ego_sweep_row() {
 //   `RegionOverride: 0` (auto, NTSC for this ROM). Nothing to match beyond the default console. RAM
 //   pattern does not matter for this game: all-zero and all-$FF work RAM give identical frames
 //   (`ram_pattern_does_not_change_the_run`).
-// - Header.txt SHA1 is 70EF3427..., the SHA-1 of the ROM BizHawk loaded ("Banana_Nana_LD32.nes"). The
-//   Internet Archive copy the fetch tool pins (No-Intro name, iNES PRG 32K / CHR 8K) has a different
-//   SHA-1 (255d074d... over PRG+CHR), so it is another build of the same game, not the exact file. The
-//   movie still plays to the same place, which a 1615-frame glitch run would not do on a divergent ROM.
+// - Header.txt SHA1 is 70EF3427..., the SHA-1 of "Banana_Nana_LD32.nes". The manifest pins that exact
+//   file from the developers' own free download (Morphcat Games), so the replay runs on the build
+//   BizHawk recorded. (The earlier fetch used a No-Intro copy whose header differs but whose PRG/CHR
+//   match; that ROM-set mirror is no longer used.)
 // - Result: at the last input frame the screen is the final room (the boss), and 120 idle frames later
 //   it is the ending text ("NANA! YOU DID IT! NOW, YOU ARE THE QUEEN."). Both framebuffer hashes are pinned.
 //   That is the movie's known end state; the hashes are our own output at that state (a regression pin),

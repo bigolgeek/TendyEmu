@@ -1,4 +1,4 @@
-//! The save-state container (§2.7): magic, version, system tag, blob length, blob.
+//! The save-state container (DESIGN §2.7): magic, version, system tag, blob length, blob.
 
 use super::{StateRefusal, SystemKind};
 

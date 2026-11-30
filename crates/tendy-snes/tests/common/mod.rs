@@ -126,7 +126,7 @@ fn size_code(size: usize) -> u8 {
     ((size / 1024).trailing_zeros()) as u8
 }
 
-/// §8.2's sum, with the four checksum bytes counted as `FF FF 00 00`.
+/// the sum, with the four checksum bytes counted as `FF FF 00 00`.
 fn rom_checksum(rom: &[u8], at: usize) -> u16 {
     let mut sum: u32 = 0;
     for (i, b) in rom.iter().enumerate() {

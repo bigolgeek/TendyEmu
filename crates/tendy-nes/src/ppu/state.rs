@@ -179,7 +179,7 @@ impl Ppu {
         // byte. `STATE_VERSION` 2.
         w.bool(self.warmup);
         // The OAM-decay row stamps, appended after everything else and
-        // saved whatever the quirks, so the layout never depends on config (spec §4).
+        // saved whatever the quirks, so the layout never depends on config (the design).
         // `STATE_VERSION` 3.
         for &stamp in &self.oam_stamp {
             w.u64(stamp);

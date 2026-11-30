@@ -299,7 +299,7 @@ fn cpu_only_ns_per_instr(image: &[u8], instructions: u64) -> f64 {
     runs[CPU_ONLY_RUNS / 2]
 }
 
-/// The cost split §8's kill criterion needs: how much of a frame is `Cpu::step`'s own work.
+/// The cost split the kill criterion needs: how much of a frame is `Cpu::step`'s own work.
 #[test]
 #[ignore = "perf harness: prints tables and takes minutes; run by hand under --nocapture"]
 fn cpu_only_cost() {
@@ -378,7 +378,7 @@ fn print_mix(title: &str, nes: &mut Nes) -> (u64, f64) {
 }
 
 /// Where AccuracyCoin's instructions go, measured twice: the menu loop the ROM boots into, and the
-/// suite's first page once Start is pressed. The page is the workload §8 is about; the menu is what
+/// suite's first page once Start is pressed. The page is the workload the design is about; the menu is what
 /// an un-driven `Nes::run_frame` would report.
 #[test]
 #[ignore = "perf harness: prints tables and takes minutes; run by hand under --nocapture"]

@@ -6,6 +6,12 @@
 //! Stepping back pops the newest snapshot and loads it, which is exact to the byte: the ring stores
 //! what the core wrote and hands the same bytes back.
 //!
+//! A snapshot carries the picture the machine was showing on its frame (#128). The save states do
+//! not hold the frame buffer — the Super NES core's is 114 688 bytes of its own — so the ring keeps
+//! the RGBA picture beside the state and [`step_back`] hands it to [`App::show_picture`]. Stepping
+//! back moves the screen with the game on every core, not just the ones whose state happens to
+//! include the pixels.
+//!
 //! Snapshots are stored as the difference from the one after them when that is smaller, which is
 //! usually true for a console that redraws most of its memory once a frame. The newest snapshot is
 //! always whole, because a step back hands it out first and the chain has to start somewhere.
@@ -19,7 +25,7 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 
-use tendy_core::SystemKind;
+use tendy_core::{Frame, SystemKind};
 
 use crate::app::App;
 use crate::menu::{Row, RowAct, RowKind};
@@ -44,6 +50,63 @@ pub const REWIND_KEYS: [&str; 2] = ["F8", "Backspace"];
 
 /// Bytes of header a [`Entry::Patch`] spends on each run: a `u32` offset and a `u16` length.
 const RUN_HEADER: usize = 6;
+
+/// Bytes a snapshot spends in front of its picture: `u32` width and `u32` height, little-endian.
+/// A zero width means the snapshot has no picture (none is written that way; it is the read
+/// fallback for a snapshot from a build that did not keep one).
+const PICTURE_HEADER: usize = 8;
+
+/// The picture the machine was showing on a snapshot's frame (#128).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Picture {
+    pub width: u32,
+    pub height: u32,
+    /// RGBA8888, `width * height * 4` bytes, as `Machine::frame` hands it out.
+    pub rgba: Vec<u8>,
+}
+
+/// One snapshot as the ring stores it: the picture's header and pixels, then the save state.
+fn snapshot_bytes(state: &[u8], frame: Frame<'_>) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(PICTURE_HEADER + frame.rgba.len() + state.len());
+    bytes.extend_from_slice(&frame.width.to_le_bytes());
+    bytes.extend_from_slice(&frame.height.to_le_bytes());
+    bytes.extend_from_slice(frame.rgba);
+    bytes.extend_from_slice(state);
+    bytes
+}
+
+/// Splits a snapshot into the picture it carries and the state behind it.
+///
+/// A shape that cannot be trusted — a header too short, a size that overflows, pixels that run
+/// past the end — is read as a snapshot from before pictures were kept: no picture, all state.
+/// That keeps a malformed buffer from panicking a rewind.
+fn split_snapshot(bytes: &[u8]) -> (Option<Picture>, &[u8]) {
+    let Some((head, rest)) = bytes.split_at_checked(PICTURE_HEADER) else {
+        return (None, bytes);
+    };
+    let width = u32::from_le_bytes([head[0], head[1], head[2], head[3]]);
+    let height = u32::from_le_bytes([head[4], head[5], head[6], head[7]]);
+    if width == 0 || height == 0 {
+        return (None, bytes);
+    }
+    let Some(len) = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|pixels| pixels.checked_mul(4))
+    else {
+        return (None, bytes);
+    };
+    let Some((rgba, state)) = rest.split_at_checked(len) else {
+        return (None, bytes);
+    };
+    (
+        Some(Picture {
+            width,
+            height,
+            rgba: rgba.to_vec(),
+        }),
+        state,
+    )
+}
 
 /// One held snapshot, in the form that costs fewer bytes.
 ///
@@ -281,6 +344,8 @@ struct Session {
     last_frame: u64,
     /// Whether the player asked for snapshots.
     enabled: bool,
+    /// Whether this hold of a rewind key has already said `Rewind is off` (#128).
+    off_said: bool,
 }
 
 impl Session {
@@ -292,6 +357,7 @@ impl Session {
             since: 0,
             last_frame: 0,
             enabled: true,
+            off_said: false,
         }
     }
 
@@ -301,6 +367,7 @@ impl Session {
         self.ring.clear();
         self.since = 0;
         self.last_frame = frames;
+        self.off_said = false;
     }
 
     /// Point the ring at a new span, dropping the history that was sized for the old one.
@@ -450,22 +517,59 @@ pub fn forget(app: &App) {
 
 /// Restores the newest snapshot (the drawer's Step back row, and a held rewind key). `false`
 /// when there is none, or when the core refuses it.
+///
+/// The snapshot's own picture goes up with it (#128): the cores do not save their frame buffers,
+/// so restoring the state alone would leave the screen showing the frame the player rewound from.
 pub fn step_back(app: &mut App) -> bool {
+    if app.machine().is_none() {
+        return false;
+    }
+    let Some(snapshot) = SESSION.with(|cell| cell.borrow_mut().ring.pop()) else {
+        return false;
+    };
+    let (picture, state) = split_snapshot(&snapshot);
     let Some(machine) = app.machine_mut() else {
         return false;
     };
+    if machine.load_state(state).is_err() {
+        return false;
+    }
+    let frames = machine.frames();
+    app.show_picture(picture);
     SESSION.with(|cell| {
         let mut session = cell.borrow_mut();
-        let Some(snapshot) = session.ring.pop() else {
-            return false;
-        };
-        if machine.load_state(&snapshot).is_err() {
-            return false;
-        }
-        session.last_frame = machine.frames();
+        session.last_frame = frames;
         session.since = 0;
-        true
-    })
+    });
+    true
+}
+
+/// How many snapshots the ring holds: the tests' handle on the ring's length.
+pub fn snapshots() -> usize {
+    SESSION.with(|cell| cell.borrow().ring.len())
+}
+
+/// Says `Rewind is off` in the bar's notice slot (#128), once per hold of the key: saying it every
+/// frame would keep the notice up forever. Nothing is said with no game, where the key means
+/// nothing anyway.
+pub fn say_off(app: &mut App) {
+    if app.machine().is_none() {
+        return;
+    }
+    let first = SESSION.with(|cell| {
+        let mut session = cell.borrow_mut();
+        let first = !session.off_said;
+        session.off_said = true;
+        first
+    });
+    if first {
+        app.show_notice("Rewind is off", false);
+    }
+}
+
+/// The rewind key went up: the next hold may say `Rewind is off` again.
+pub fn released() {
+    SESSION.with(|cell| cell.borrow_mut().off_said = false);
 }
 
 /// One per-frame hook: take a snapshot every [`SNAPSHOT_SPACING`] frames the machine ran.
@@ -493,7 +597,10 @@ pub fn on_frame(app: &mut App) {
         session.since += delta;
         if session.since >= SNAPSHOT_SPACING {
             session.since = 0;
-            session.ring.push(machine.save_state());
+            // State first, then the picture of the frame it belongs to (#128).
+            let state = machine.save_state();
+            let frame = machine.frame();
+            session.ring.push(snapshot_bytes(&state, frame));
         }
     });
 }
@@ -512,6 +619,35 @@ mod tests {
             out.push((*seed >> 33) as u8);
         }
         out
+    }
+
+    #[test]
+    fn a_snapshot_carries_its_picture_and_hands_the_state_back() {
+        let rgba = [1u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+        let frame = Frame::new(2, 2, &rgba);
+        let bytes = snapshot_bytes(b"STATE", frame);
+        let (picture, state) = split_snapshot(&bytes);
+        let picture = picture.expect("the snapshot carries its picture");
+        assert_eq!((picture.width, picture.height), (2, 2));
+        assert_eq!(picture.rgba, rgba);
+        assert_eq!(state, b"STATE");
+    }
+
+    #[test]
+    fn a_snapshot_whose_picture_does_not_fit_is_read_as_state() {
+        // Short header, zero size, and pixels past the end all fall back to "all state" rather
+        // than panicking a rewind.
+        for bytes in [&b""[..], &b"short"[..], &[0u8; 9][..]] {
+            let (picture, state) = split_snapshot(bytes);
+            assert!(picture.is_none(), "{bytes:?}");
+            assert_eq!(state, bytes);
+        }
+        let mut bytes = snapshot_bytes(b"state", Frame::new(2, 2, &[0u8; 16]));
+        // Cut inside the pixels, not the state: a picture that cannot be complete is not used.
+        bytes.truncate(PICTURE_HEADER + 10);
+        let (picture, state) = split_snapshot(&bytes);
+        assert!(picture.is_none());
+        assert_eq!(state, &bytes[..]);
     }
 
     #[test]

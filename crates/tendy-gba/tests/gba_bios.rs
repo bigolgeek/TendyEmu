@@ -1231,8 +1231,8 @@ fn a_v_blank_that_arrives_during_the_256k_clear_is_taken_before_the_32k_one() {
     // handler switches into System mode", and "In some cases the BIOS may allow interrupts to be
     // executed from inside of the SWI procedure." This slice clears the 256K first and the 32K —
     // where a cartridge keeps the interrupt handler it is about to erase — last (GBATEK prints no
-    // order; mGBA's `_RegisterRamReset` in `src/gba/bios.c` clears the 256K before the 32K too),
-    // so a V-Blank that arrives during the 256K clear is serviced by a handler that is still there.
+    // order; the order is this slice's choice, picked so a V-Blank that arrives during the 256K
+    // clear is serviced by a handler that is still there).
     let mut gba = machine(&[]);
     // The handler, in the 32K the call erases last: `mov r4,#1` / `bx lr` — two words, not three.
     // It does not acknowledge `IF` itself; the test writes `IF` from the test side after the handler
@@ -1244,6 +1244,9 @@ fn a_v_blank_that_arrives_during_the_256k_clear_is_taken_before_the_32k_one() {
         gba.bus.iwram[at..at + 4].copy_from_slice(&word.to_le_bytes());
     }
     gba.bus.write32(0x0300_7FFC, 0x0300_0100);
+    // Every byte of the 256K says it has not been cleared yet, so "the clear stopped here" is
+    // visible in the memory itself as well as in the parked state.
+    gba.bus.ewram.fill(0xFF);
     // The interrupt the reset will run into: V-Blank IRQ enable, its `IE` bit, and `IME`.
     gba.bus.write16(IO_BASE + DISPSTAT as u32, 0x0008);
     gba.bus.write16(IO_BASE + IE as u32, 0x0001);
@@ -1259,15 +1262,34 @@ fn a_v_blank_that_arrives_during_the_256k_clear_is_taken_before_the_32k_one() {
         0,
         "the clears' cycles are on the clock, not returned for the `SWI` to spend"
     );
-    assert_eq!(
-        gba.bus.cycles - before,
-        u64::from(393_216u32),
-        "the call spent the 256K clear's cycles on the clock and stopped there"
+    // The clear is stepped, so the call stops at the line the flag rose on — within one store of
+    // 1 232 cycles — and not at the end of the 256K clear as it used to.
+    let spent = gba.bus.cycles - before;
+    assert!(
+        (1_232..=1_240).contains(&spent),
+        "the call stopped on the V-Blank's own line, not after the clear: spent {spent}"
     );
     assert_eq!(
         gba.bus.irq_flags() & 1,
         1,
         "a V-Blank arrived inside the 256K clear"
+    );
+    assert_eq!(
+        gba.bus.bios.reset_pending, 0x03,
+        "the 256K clear is parked where it stopped, and the 32K is still to come"
+    );
+    let done = gba.bus.bios.reset_done as usize;
+    assert!(
+        done > 0 && done < 256 * 1024,
+        "with the byte it had reached: {done}"
+    );
+    assert!(
+        gba.bus.ewram[..done].iter().all(|&byte| byte == 0),
+        "the words before that byte are cleared"
+    );
+    assert!(
+        gba.bus.ewram[done..].iter().all(|&byte| byte == 0xFF),
+        "and the ones after it are not"
     );
     assert_eq!(
         gba.bus.iwram[0x100..0x104],
@@ -1285,7 +1307,10 @@ fn a_v_blank_that_arrives_during_the_256k_clear_is_taken_before_the_32k_one() {
     }
     assert_eq!(gba.cpu.r[4], 1, "the V-Blank handler ran");
     gba.bus.write16(IO_BASE + 0x202, 0x3FFF); // acknowledge every flag, as a handler does
-    for _ in 0..8 {
+    // Only one V-Blank is wanted: with the source still enabled the 256K clear (a frame and a bit
+    // long) would be interrupted again at the next one, which is the same behaviour, not this test.
+    gba.bus.write16(IO_BASE + DISPSTAT as u32, 0);
+    for _ in 0..16 {
         gba.step_instruction();
     }
     assert!(
@@ -1297,6 +1322,142 @@ fn a_v_blank_that_arrives_during_the_256k_clear_is_taken_before_the_32k_one() {
         0x0300_0100,
         "$03007FFC is inside the last 200h, so the pointer survives the clear"
     );
+}
+
+/// An H-Blank DMA armed before a 256K clear fires on the H-Blank that falls *inside* the clear, and
+/// the clear's own stores then overwrite what it wrote if the destination is still ahead of them.
+/// That is hardware's order: the transfer happens between two of the clear's stores, not after all
+/// of them — the clear used to spend its whole cost in one `Bus::tick`, which ran every event due
+/// in those 393 216 cycles only after every store had been made.
+#[test]
+fn an_h_blank_dma_inside_the_256k_clear_lands_between_its_stores() {
+    let mut gba = machine(&[]);
+    // One word for each channel: one lands just behind the clear's first H-Blank point (around byte
+    // 1 400) and survives, one lands 128 KiB ahead and the clear reaches it later and erases it.
+    let near = EWRAM_BASE + 0x100;
+    let far = EWRAM_BASE + 0x2_0000;
+    for (channel, source, value, dest) in [
+        (0x0BC, IWRAM_BASE + 0x700, 0x11u32, near),
+        (0x0C8, IWRAM_BASE + 0x710, 0x22u32, far),
+    ] {
+        gba.bus.write32(source, value);
+        gba.bus.write32(0x0400_0000 + channel, source);
+        gba.bus.write32(0x0400_0000 + channel + 4, dest);
+        gba.bus.write16(0x0400_0000 + channel + 8, 1);
+        // Enable, H-Blank start timing, 32-bit units: one transfer, then the channel disables.
+        gba.bus
+            .write16(0x0400_0000 + channel + 10, 0x8000 | 0x2000 | 0x0400);
+    }
+    // From the line's first cycle, so the clear has passed `near` (byte 256) by the time the H-Blank
+    // at cycle 1 006 arrives, and has not reached `far` (byte 131 072).
+    gba.bus.lcd.line = VBLANK_FIRST_LINE - 1;
+    gba.bus.lcd.line_cycle = 0;
+    gba.cpu.r[0] = 0x01; // the 256K on-board only
+
+    let before = gba.bus.cycles;
+    assert_eq!(bios::call(&mut gba.cpu, &mut gba.bus, 0x01), 0);
+    assert!(
+        gba.bus.cycles - before > 393_216 - 1_232,
+        "the clear went on after the H-Blank that interrupted it"
+    );
+    assert_eq!(
+        gba.bus.read32(near),
+        0x11,
+        "the transfer ran after the clear had already passed its destination"
+    );
+    assert_eq!(
+        gba.bus.read32(far),
+        0,
+        "and the clear erased the transfer it had run before reaching it"
+    );
+    assert!(
+        !gba.bus.dma.channel(1).enabled() && !gba.bus.dma.channel(2).enabled(),
+        "both one-shot transfers ran"
+    );
+}
+
+/// A `CpuFastSet` of 16 000 words is 64 008 cycles — twenty-odd lines — so a timer due 1 000 cycles
+/// in falls well inside it. The call used to return those cycles to the `SWI` and make every store
+/// before returning, so the interrupt saw the finished copy; now the transfer is stepped, the
+/// interrupt is taken with it half done, and the rest runs when the handler returns.
+#[test]
+fn a_cpu_fast_set_is_cut_short_by_an_interrupt_inside_it() {
+    let mut gba = machine(&[]);
+    let from = EWRAM_BASE + 0x10;
+    let to = EWRAM_BASE + 0x2_0000;
+    for index in 0..16_000u32 {
+        gba.bus.write32(from + index * 4, 0xA000_0000 | index);
+    }
+    // A timer that overflows 1 000 cycles in: counter at -1 000, prescaler 1, IRQ enable, run.
+    gba.bus.write16(IO_BASE + 0x100, 0xFC18);
+    gba.bus.write16(IO_BASE + 0x102, 0x00C0);
+    gba.bus.write16(IO_BASE + IE as u32, 1 << 3);
+    gba.bus.write16(IO_BASE + IME as u32, 1);
+    // The user handler the BIOS jumps to: `mov r4, #1` then `bx lr`.
+    gba.bus.write32(IWRAM_BASE + 0x400, 0xE3A0_4001);
+    gba.bus.write32(IWRAM_BASE + 0x404, 0xE12F_FF1E);
+    gba.bus.write32(IWRAM_BASE + 0x7FFC, IWRAM_BASE + 0x400);
+    gba.cpu.r[0] = from;
+    gba.cpu.r[1] = to;
+    gba.cpu.r[2] = 16_000;
+
+    let before = gba.bus.cycles;
+    assert_eq!(bios::call(&mut gba.cpu, &mut gba.bus, 0x0C), 0);
+    let spent = gba.bus.cycles - before;
+    let parked = gba.bus.bios.copy.expect("the timer cut the copy short");
+    assert!(
+        spent < 1_500,
+        "the call stopped on the timer's line, not after 64 008 cycles: spent {spent}"
+    );
+    assert_eq!(parked.number, 0x0C, "the parked call is the one being run");
+    assert!(
+        parked.count > 0 && parked.count < 16_000,
+        "with words still to move: {}",
+        parked.count
+    );
+    let moved = 16_000 - parked.count;
+    assert_eq!(
+        gba.bus.read32(to + (moved - 1) * 4),
+        0xA000_0000 | (moved - 1),
+        "the words before the park are moved"
+    );
+    assert_eq!(
+        gba.bus.read32(to + moved * 4),
+        0,
+        "and the ones after it are not"
+    );
+    assert_eq!(
+        gba.bus.irq_flags() & (1 << 3),
+        1 << 3,
+        "the timer overflowed"
+    );
+
+    // The interrupt is taken and reaches the handler with the copy half done.
+    for _ in 0..4 {
+        gba.step_instruction();
+    }
+    assert_eq!(gba.cpu.r[4], 1, "the user handler ran inside the copy");
+    assert!(
+        gba.bus.bios.copy.is_some(),
+        "and the copy was still half done while it ran"
+    );
+    // Acknowledge the timer's flag, and stop the timer so it cannot do that again.
+    gba.bus.write16(IO_BASE + 0x102, 0);
+    gba.bus.write16(IO_BASE + 0x202, 1 << 3);
+    for _ in 0..4 {
+        gba.step_instruction();
+    }
+    assert!(
+        gba.bus.bios.copy.is_none(),
+        "the rest of the copy ran once the handler returned"
+    );
+    for index in 0..16_000u32 {
+        assert_eq!(
+            gba.bus.read32(to + index * 4),
+            0xA000_0000 | index,
+            "word {index} of the copy"
+        );
+    }
 }
 
 /// A state taken with a `RegisterRamReset` parked must come back with the regions it has not cleared
@@ -1314,21 +1475,31 @@ fn the_parked_reset_is_in_the_save_state() {
     gba.bus.lcd.line_cycle = 0;
     gba.cpu.r[0] = 0x03; // 256K on-board and 32K on-chip
     assert_eq!(bios::call(&mut gba.cpu, &mut gba.bus, 0x01), 0);
-    assert_eq!(gba.bus.bios.reset_pending, 0x02, "the 32K clear is parked");
+    assert_eq!(
+        gba.bus.bios.reset_pending, 0x03,
+        "the 256K clear is parked where it stopped, and the 32K is still to come"
+    );
+    assert_ne!(gba.bus.bios.reset_done, 0, "with the byte it had reached");
     assert_ne!(gba.bus.bios.reset_pc, 0, "with the address it resumes at");
     assert!(
         gba.bus.iwram[..IWRAM_KEPT].iter().all(|&byte| byte == 0xFF),
         "and the 32K is still there to clear"
     );
     let parked_resume = gba.bus.bios.reset_pc;
+    let parked_done = gba.bus.bios.reset_done;
 
     let saved = gba.save_state();
     gba.bus.bios.reset_pending = 0;
+    gba.bus.bios.reset_done = 0;
     gba.bus.bios.reset_pc = 0;
     gba.load_state(&saved).expect("our own state");
     assert_eq!(
-        gba.bus.bios.reset_pending, 0x02,
+        gba.bus.bios.reset_pending, 0x03,
         "the regions still to clear came back with the state"
+    );
+    assert_eq!(
+        gba.bus.bios.reset_done, parked_done,
+        "and the byte the clear had reached"
     );
     assert_eq!(
         gba.bus.bios.reset_pc, parked_resume,

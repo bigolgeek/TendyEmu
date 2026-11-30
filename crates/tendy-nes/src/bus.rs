@@ -347,7 +347,7 @@ impl SysBus {
         self.nmi_before = self.nmi_latch;
         self.irq_before = self.irq_level;
         // OAM decay is measured on the emulated CPU cycle counter, which is itself serialised
-        // The PPU does not own the clock (spec §3.1), so it is handed this cycle's
+        // The PPU does not own the clock (the design), so it is handed this cycle's
         // value before it ticks. Gated, so the default path does not even store the field.
         if self.ppu.quirks.oam_decay {
             self.ppu.cpu_cycle = self.cycles;
@@ -788,7 +788,7 @@ impl SysBus {
                 }
             }
             0x2000..=0x3FFF => {
-                // First-write-glitch bus plumbing (spec §3.3): the glitch copies the
+                // First-write-glitch bus plumbing (the design): the glitch copies the
                 // open bus on the same dot as the write, so the PPU needs the value the CPU drove
                 // *before* it — `prev_open_bus`, already in a register, so the default path pays no
                 // load and no extra branch. Cheapest test first: the dot compare is against the
@@ -1286,7 +1286,8 @@ impl SysBus {
         // Device state appended last, as the layout convention asks
         // (`docs/spec-console-quirks.md` §4): one presence byte plus the device's own fields per port,
         // paddles and then Zappers. A detached port records a default device, so the layout does not
-        // depend on what is plugged in - the same rule the PPU quirks follow.
+        // depend on what is plugged in - the same rule the PPU quirks follow. On load the presence
+        // bytes are read past, not applied: what is plugged in is the user's setting (#131).
         for slot in &self.paddles {
             w.u8(u8::from(slot.is_some()));
             slot.clone().unwrap_or_default().save_state(w);
@@ -1314,6 +1315,11 @@ impl SysBus {
     /// `events`): the restored RAM is the guest's, so a frontend that applies pokes per frame
     /// should call `cheat_apply()` after `load_state()` to re-impose its cheat set, while frozen
     /// addresses re-assert themselves on the write path as soon as the guest stores to them.
+    ///
+    /// What is plugged into a port is the frontend's configuration, not machine state (#131): the
+    /// saved presence bytes are read and checked as bools, but never applied. A device that is
+    /// still attached in this machine gets its internal state back; a state cannot plug one in,
+    /// unplug one, or replace one with another kind.
     pub fn load_state(
         &mut self,
         r: &mut crate::state::StateReader,
@@ -1342,29 +1348,46 @@ impl SysBus {
             None
         };
         self.last_2007 = r.u64()?;
+        // Presence is configuration (#131): `bool` refuses a byte other than 0/1, then the byte
+        // is ignored. Each device's own fields are still read in order, so the stream stays
+        // aligned; a detached (or differently configured) port drops them.
         for slot in &mut self.paddles {
-            let attached = r.u8()? == 1;
+            let attached = r.bool()?;
             let mut paddle = Paddle::default();
             paddle.load_state(r)?;
-            *slot = attached.then_some(paddle);
+            if attached && let Some(current) = slot {
+                *current = paddle;
+            }
         }
         for slot in &mut self.zappers {
-            let attached = r.u8()? == 1;
+            let attached = r.bool()?;
             let mut zapper = Zapper::default();
             zapper.load_state(r)?;
-            *slot = attached.then_some(zapper);
+            if attached && let Some(current) = slot {
+                *current = zapper;
+            }
         }
-        let attached = r.u8()? == 1;
+        let attached = r.bool()?;
         let mut fs = FourScore::default();
         fs.load_state(r)?;
-        self.four_score = attached.then_some(fs);
+        if attached && let Some(current) = self.four_score.as_mut() {
+            *current = fs;
+        }
         for slot in &mut self.power_pads {
-            let attached = r.u8()? == 1;
+            let attached = r.bool()?;
             let mut pad = PowerPad::default();
             pad.load_state(r)?;
-            *slot = attached.then_some(pad);
+            if attached && let Some(current) = slot {
+                *current = pad;
+            }
         }
-        self.expansion.load_state(r)?;
+        // The expansion port's kind byte is configuration too: read the block into a stand-in, so
+        // its payload is consumed either way, and keep it only when the same kind is attached.
+        let mut saved = ExpansionDevice::None;
+        saved.load_state(r)?;
+        if std::mem::discriminant(&saved) == std::mem::discriminant(&self.expansion) {
+            self.expansion = saved;
+        }
         Ok(())
     }
 }
@@ -1705,10 +1728,11 @@ mod tests {
         );
     }
 
-    /// The gun's aim and trigger are emulated state and survive a round trip; a port left
-    /// empty stays empty, so a state cannot invent a device.
+    /// The gun's aim and trigger are emulated state and survive a round trip into a machine with
+    /// the same device plugged in. A machine configured without one stays without one: what is
+    /// plugged in is the user's setting, not machine state (#131).
     #[test]
-    fn zapper_state_round_trips() {
+    fn zapper_state_restores_only_into_an_attached_gun() {
         let mut bus = SysBus::new(load(&tiny_rom()).unwrap());
         bus.attach_zapper(0);
         bus.set_zapper(0, 33, 44, true);
@@ -1716,21 +1740,62 @@ mod tests {
         bus.save_state(&mut w);
         let data = w.finish();
 
+        let mut bare = SysBus::new(load(&tiny_rom()).unwrap());
+        bare.load_state(&mut crate::state::StateReader::new(&data))
+            .expect("load");
+        assert_eq!(
+            bare.zapper(0),
+            None,
+            "a state cannot plug a gun into a machine configured without one"
+        );
+        assert_eq!(bare.zapper(1), None);
+
         let mut fresh = SysBus::new(load(&tiny_rom()).unwrap());
-        let mut r = crate::state::StateReader::new(&data);
-        fresh.load_state(&mut r).expect("load");
+        fresh.attach_zapper(0);
+        fresh
+            .load_state(&mut crate::state::StateReader::new(&data))
+            .expect("load");
         assert_eq!(
             fresh.zapper(0),
             Some(&Zapper {
                 x: 33,
                 y: 44,
                 trigger: true
-            })
+            }),
+            "the attached gun gets the saved aim back"
         );
+        assert_eq!(fresh.zapper(1), None, "an empty port stays empty");
+    }
+
+    /// A presence byte is a bool: only 0 and 1 are values. Anything else refuses the state rather
+    /// than silently counting as absent (#131).
+    #[test]
+    fn a_device_presence_byte_must_be_a_bool() {
+        let mut bus = SysBus::new(load(&tiny_rom()).unwrap());
+        let mut w = crate::state::StateWriter::new();
+        bus.save_state(&mut w);
+        let plain = w.finish();
+
+        bus.attach_paddle(0);
+        let mut w = crate::state::StateWriter::new();
+        bus.save_state(&mut w);
+        let attached = w.finish();
+
+        // The first byte that differs is the port 0 paddle's presence byte (the layout does not
+        // move with the device, and the paddle body follows it).
+        let at = plain
+            .iter()
+            .zip(&attached)
+            .position(|(a, b)| a != b)
+            .expect("the presence byte differs");
+        assert_eq!((plain[at], attached[at]), (0, 1));
+
+        let mut bad = plain;
+        bad[at] = 2;
+        let mut fresh = SysBus::new(load(&tiny_rom()).unwrap());
         assert_eq!(
-            fresh.zapper(1),
-            None,
-            "a port with no gun in the state has none after loading"
+            fresh.load_state(&mut crate::state::StateReader::new(&bad)),
+            Err(crate::state::StateError::BadValue)
         );
     }
 }

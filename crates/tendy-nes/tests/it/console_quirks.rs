@@ -67,11 +67,11 @@ const WARMUP_STATE_OFFSET: usize = 137_774;
 /// The Vaus paddle's device block at the very end, written before the Zapper's: one presence byte
 /// plus a default paddle's position, fire and shift per port, 4 bytes each.
 const PADDLE_STATE_BYTES: usize = 8;
-/// The 32 `u64` OAM-decay stamps after the warm-up byte (spec §4): 256 bytes, all
+/// The 32 `u64` OAM-decay stamps after the warm-up byte (the design): 256 bytes, all
 /// zero on the default path because the quirk is what writes a stamp and it is off.
 const OAM_STAMP_STATE_OFFSET: usize = WARMUP_STATE_OFFSET + 1;
 const OAM_STAMP_STATE_BYTES: usize = 32 * 8;
-/// The `glitch_2006` tag byte after the stamps (spec §4): `0` (no pending update) on
+/// The `glitch_2006` tag byte after the stamps (the design): `0` (no pending update) on
 /// the default path, because only the quirk arms it.
 const GLITCH_2006_STATE_OFFSET: usize = OAM_STAMP_STATE_OFFSET + OAM_STAMP_STATE_BYTES;
 const GLITCH_2006_STATE_BYTES: usize = 1;
@@ -460,7 +460,7 @@ fn fds_console_honours_quirks() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// §2.2 `ppu_2004_readable = false`: OAMDATA is write-only
+// `ppu_2004_readable = false`: OAMDATA is write-only
 // ---------------------------------------------------------------------------------------------
 
 /// With the quirk on, a `$2004` read returns PPU open bus instead of OAM — outside rendering. The
@@ -567,7 +567,7 @@ fn arm_reset_line_state(nes: &mut Nes) {
 }
 
 /// The registers on the PPU's reset line go back to their power-on values and the PPU restarts at
-/// the top of an even frame (nesdev "PPU power up state"; spec §2.1 table).
+/// the top of an even frame (nesdev "PPU power up state"; the table).
 #[test]
 fn ppu_reset_clears_the_reset_line_registers() {
     let mut nes = ppu_reset_console();
@@ -612,7 +612,7 @@ fn ppu_reset_clears_the_reset_line_registers() {
 }
 
 /// Everything the reset line does not touch survives: `v` (the address itself, not the latch),
-/// `$2002`, OAMADDR, OAM, VRAM, palette RAM and the PPU I/O latch (spec §2.1 "kept" row).
+/// `$2002`, OAMADDR, OAM, VRAM, palette RAM and the PPU I/O latch (the design "kept" row).
 #[test]
 fn ppu_reset_keeps_v_oamaddr_status_and_memories() {
     let mut nes = ppu_reset_console();
@@ -734,8 +734,8 @@ fn warmup_console(timing: u8) -> Nes {
 }
 
 /// While the reset signal is up, `$2000`, `$2001`, `$2005` and `$2006` are ignored — the scroll
-/// latch does not even toggle — but the write still lands in the PPU's I/O latch (spec §2.3; Mesen2
-/// runs `SetOpenBus` before its early return).
+/// latch does not even toggle — but the write still lands in the PPU's I/O latch (the design; the
+/// latch takes the write before the register gates are checked).
 #[test]
 fn warmup_ignores_2000_2001_2005_2006() {
     let mut cart = load(&loop_rom(0x08, 0)).expect("mapper");
@@ -757,7 +757,8 @@ fn warmup_ignores_2000_2001_2005_2006() {
 
 /// The registers the reset signal does *not* gate keep working during the warm-up. `$2007` differs
 /// from a plain read in one way only: the read buffer is held clear, so a buffered read returns 0
-/// while `v` still steps and palette reads still return palette data (spec §2.3, nesdev over Mesen).
+/// while `v` still steps and palette reads still return palette data (the design; nesdev's *PPU
+/// registers* has the I/O latch and the held read buffer).
 #[test]
 fn warmup_keeps_2002_2003_2004_2007_working() {
     let mut cart = load(&loop_rom(0x08, 0)).expect("mapper");
@@ -798,7 +799,7 @@ fn warmup_keeps_2002_2003_2004_2007_working() {
 }
 
 /// The warm-up ends on the pre-render line's dot 1 — the same signal that clears the vblank, sprite
-/// 0 and overflow flags — not at a cycle constant (spec §2.3, §0.3).
+/// 0 and overflow flags — not at a cycle constant (the design).
 #[test]
 fn warmup_clears_on_prerender_dot_1() {
     let mut cart = load(&loop_rom(0x08, 0)).expect("mapper");
@@ -822,7 +823,7 @@ fn warmup_clears_on_prerender_dot_1() {
 }
 
 /// The NTSC boundary from power-on, counted in `SysBus::cycles` at the access: the last ignored
-/// access is cycle 29667, the first accepted one 29668 (spec §2.3 table; 261 * 341 + 1 dots).
+/// access is cycle 29667, the first accepted one 29668 (the table; 261 * 341 + 1 dots).
 #[test]
 fn warmup_boundary_ntsc_power_on() {
     let mut nes = warmup_console(0);
@@ -898,7 +899,7 @@ fn warmup_boundary_dendy_power_on() {
 }
 
 /// A warm-up is re-armed only by `Ppu::reset`, i.e. only when the reset button also resets the PPU.
-/// With `ppu_warmup` alone the reset leaves the PPU alone and writes land at once (spec §2.3 table).
+/// With `ppu_warmup` alone the reset leaves the PPU alone and writes land at once (the table).
 ///
 /// The cycle figures are the NTSC ones offset by what the reset itself costs: `Nes::reset` reads the
 /// reset vector twice (two CPU cycles, six PPU dots) and the PPU restarts at dot 0, so the clear
@@ -1007,7 +1008,7 @@ fn warmup_cpu_program() {
 }
 
 /// The warm-up is emulated state, so a state saved mid-warm-up must carry it: both machines cross
-/// the boundary on the same dot and agree afterwards (spec §4, `STATE_VERSION` 2).
+/// the boundary on the same dot and agree afterwards (the design, `STATE_VERSION` 2).
 #[test]
 fn warmup_state_roundtrip() {
     let quirks = Quirks {

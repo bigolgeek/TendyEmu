@@ -1,6 +1,4 @@
-//! RAM search and RAM watch: find a variable by watching what its byte does, the way
-//! FCEUX's RAM Search (https://fceux.com/web/help/RAMSearch.html) and the memory tools in
-//! Mesen/RustyNES expose the 2KB work RAM.
+//! RAM search and RAM watch: find a variable by watching what its byte does.
 //!
 //! Both tools sit on the same read-only path: [`SysBus::peek`](crate::cpu::Bus::peek), the bus's
 //! documented side-effect-free byte read ("for debugger snapshots and disassembly"). It observes
@@ -12,7 +10,7 @@
 //! * [`search_between`] / [`narrow_between`] filter addresses by what their byte does: equal to,
 //!   below, or above a target value, changed, or unchanged. Start broad (first snapshot, "equal to
 //!   the number of lives you can see"), then narrow each later snapshot until one address is left,
-//!   the interactive loop FCEUX's RAM Search drives. This is the one RAM search in the crate:
+//!   the interactive loop a RAM search tool drives. This is the one RAM search in the crate:
 //!   the raw-RAM cheat tools in [`crate::cheats`] drive the same [`Condition`] and the same
 //!   narrowing step over a snapshot they kept, instead of a second vocabulary of their own.
 //! * [`RamWatch`] holds a list of addresses, re-reads them on every [`RamWatch::poll`] (one poll

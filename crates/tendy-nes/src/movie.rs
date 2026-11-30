@@ -412,8 +412,7 @@ enum Bk2Input {
     /// The console's reset button: the frame's command bit 0, a soft reset.
     Reset,
     /// The console's power button: the frame's command bit 1, which the frontend answers by
-    /// rebuilding the machine, exactly as BizHawk power-cycles for every frame the button is
-    /// held.
+    /// rebuilding the machine for every frame the button is held.
     Power,
 }
 
@@ -899,7 +898,7 @@ impl Recorder {
         })
     }
 
-    /// Rewind to the frame `anchor` names — FCEUX-style rerecording — but only
+    /// Rewind to the frame `anchor` names — the FM2 rerecord convention — but only
     /// when the anchor belongs to this recording. Returns the frames dropped.
     pub fn truncate_to_anchor(&mut self, anchor: &StateAnchor) -> usize {
         if self.guid() != Some(anchor.guid.as_str()) {

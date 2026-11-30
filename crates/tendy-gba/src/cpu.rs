@@ -487,6 +487,9 @@ impl Cpu {
         // here, before the caller's instruction after the `SWI` runs — the V-Blank that arrived
         // inside the call has already been serviced, and the clears after it are the call's own.
         crate::bios::poll_reset(self, bus);
+        // A block copy the interrupt took: its source, destination and count are in the BIOS's own
+        // state, and the rest of the transfer runs here, before the caller's next instruction.
+        crate::bios::poll_copy(self, bus);
         // A watched flag that has not arrived keeps the call's caller asleep through every
         // interrupt it did not ask for: that handler ran above, and the CPU halts again instead of
         // running the instruction after the `SWI` — see [`crate::bios`]'s `poll_wait`.

@@ -90,7 +90,7 @@ pub struct Joypad {
 
 impl Joypad {
     pub fn new() -> Joypad {
-        // §4.5: every field zero, which reads as "no pad" until the first auto-read.
+        // Every field zero, which reads as "no pad" until the first auto-read.
         Joypad::default()
     }
 
@@ -189,7 +189,7 @@ impl Joypad {
         self.pressed = buttons;
     }
 
-    /// §9.2's `Joypad` rows, in the design's order.
+    /// the `Joypad` rows, in the design's order.
     pub fn save_state(&self, w: &mut StateWriter) {
         w.u16(self.pressed.0);
         w.bool(self.auto);

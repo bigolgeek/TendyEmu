@@ -330,7 +330,7 @@ impl Cpu {
                 self.p = Flags::pulled(byte, self.e);
                 // fullsnes "CPU Registers and Flags", Index Register Flag (X): "Switches X and Y to
                 // 8bit mode (the upper 8bit are forcefully set to 00h)"; 6502.org, *65C816 Opcodes*,
-                // §6.10.4: "when the e flag is 1, the m and x flags are forced to 1 (and
+                // "when the e flag is 1, the m and x flags are forced to 1 (and
                 // consequently the XH and YH registers are forced to $00)". The pulled x bit is a
                 // width change like `REP`/`SEP`/`XCE`'s, so it owes the same `apply_width`.
                 self.apply_width();

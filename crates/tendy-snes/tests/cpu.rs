@@ -5,7 +5,7 @@
 //!
 //! Every clock figure here is master clocks measured off `Bus::master`, and each test says which
 //! access count and internal-cycle count it is made of: an access in WRAM (`$7E` or the `$00:0000`
-//! mirror) costs 8 master clocks and an internal cycle 6 (§3.1, §3.2). The CPU-cycle counts in the
+//! mirror) costs 8 master clocks and an internal cycle 6. The CPU-cycle counts in the
 //! source are therefore `cost = 8 * accesses + 6 * internals`, and a test that asserts a source
 //! figure prints the arithmetic in its failure message.
 
@@ -751,7 +751,7 @@ fn rti_clears_the_index_high_byte_when_x_is_set() {
 #[test]
 fn sixteen_bit_data_read_carries_into_the_next_bank() {
     // 6502.org, *65C816 Opcodes*, §5.16 (LONG): "If the m flag is 0, then LDA $12FFFF loads the low
-    // byte of the data from address $12FFFF, and the high byte from address $130000." §2: "in
+    // byte of the data from address $12FFFF, and the high byte from address $130000." the design: "in
     // native mode, there is no wrapping at page boundaries".
     //
     // $7E/$7F stand in for that pair because both bytes have to be writable: a LoROM image maps
@@ -773,7 +773,7 @@ fn sixteen_bit_data_read_carries_into_the_next_bank() {
 
 #[test]
 fn sixteen_bit_data_write_carries_into_the_next_bank() {
-    // The store side of §5.16's split: `STA $7EFFFF` with a 16-bit A puts the high byte at
+    // The store side of the split: `STA $7EFFFF` with a 16-bit A puts the high byte at
     // $7F:0000, one 24-bit address on from $7E:FFFF (6502.org §2: no wrapping at page boundaries).
     let mut machine = machine_with(&[0xEA, 0xEA, 0xEA, 0xEA, 0x8F, 0xFF, 0xFF, 0x7E]);
     sixteen_bit(&mut machine);
@@ -800,7 +800,7 @@ fn sixteen_bit_data_write_carries_into_the_next_bank() {
 
 #[test]
 fn abs_indexed_carry_into_the_next_bank() {
-    // 6502.org §2: "in native mode, there is no wrapping at page boundaries". §5.17 (LONG,X) states
+    // 6502.org §2: "in native mode, there is no wrapping at page boundaries". the design (LONG,X) states
     // the same rule case by case for an indexed address: "If the X register is $000A and the m flag
     // is 0, then LDA $12FFFE,X loads the low byte of the data from address $130008, and the high
     // byte from address $130009."
@@ -881,7 +881,7 @@ fn long_x_carries_into_the_next_bank() {
 fn indirect_indexed_carry_into_the_next_bank() {
     // The three indirect modes that add Y to a pointer: fullsnes's 65XX table gives them as
     // "MOV A,[FAR[D+nn]+Y]" and "A=[FAR[nnnnnn+X]+Y]" — a 24-bit address plus the index — and
-    // 6502.org §2 rules out page-boundary wrapping in native mode. Each case below points at
+    // 6502.org the rules out page-boundary wrapping in native mode. Each case below points at
     // $FFFF and adds Y = $0001, so the data byte is at offset $0000 of the next bank: DB = $7E
     // reads $7F:0000, and $7E:0000 holds what a wrap inside the bank would fetch.
     let cases: &[(&str, &[u8], bool)] = &[

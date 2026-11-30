@@ -2,7 +2,7 @@
 //!
 //! The constants, the machine, the bus, the 65816, the PPU, the APU and the cartridge boards are
 //! the source's, byte for byte. The front end and the loader stay in the source until #27 ports
-//! them; [`machine_impl::SnesMachine`] is the `tendy-core` wrapper this crate adds (§2.10).
+//! them; [`machine_impl::SnesMachine`] is the `tendy-core` wrapper this crate adds.
 
 /// Picture width in pixels.
 pub const WIDTH: usize = 256;

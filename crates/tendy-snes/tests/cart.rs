@@ -7,7 +7,7 @@ use tendy_snes::Machine;
 use tendy_snes::addr::Addr;
 use tendy_snes::cart::{Board, Cartridge};
 
-/// §8.2's sum over a whole image, with the four checksum bytes read as `FF FF 00 00`: "all bytes
+/// the sum over a whole image, with the four checksum bytes read as `FF FF 00 00`: "all bytes
 /// in ROM added together; assume [FFDC-F]=FF,FF,0,0" (fullsnes `$FFDE`).
 fn image_sum(rom: &[u8], at: usize) -> u16 {
     let mut sum: u32 = 0;
@@ -30,7 +30,7 @@ fn refusal(rom: Vec<u8>) -> String {
     }
 }
 
-/// Writes `$FFDC`/`$FFDE` back so an edited image still carries its own checksum (§8.2).
+/// Writes `$FFDC`/`$FFDE` back so an edited image still carries its own checksum.
 fn reseal(rom: &mut [u8], at: usize) {
     let sum = image_sum(rom, at);
     rom[at + 0x1E..at + 0x20].copy_from_slice(&sum.to_le_bytes());
@@ -70,7 +70,7 @@ fn copier_header_is_detected_by_size() {
 
 #[test]
 fn header_found_for_each_board() {
-    // §8.1: the header sits at CPU `$00:FFC0`, which is image offset `$7FC0` for LoROM, `$FFC0`
+    // The header sits at CPU `$00:FFC0`, which is image offset `$7FC0` for LoROM, `$FFC0`
     // for HiROM and `$40FFC0` for ExHiROM (fullsnes "SNES Cartridge ROM Header").
     let lorom = Cartridge::new(common::synth_lorom(0x8000, &[0xEA])).unwrap();
     assert_eq!(lorom.board, Board::LoRom);
@@ -91,7 +91,7 @@ fn header_found_for_each_board() {
 
 #[test]
 fn image_with_no_findable_header_is_refused() {
-    // §8.1's score must refuse an image whose best candidate is under 4 (§8.4's "the header could
+    // the score must refuse an image whose best candidate is under 4 (the "the header could
     // not be found"), not accept the best of two bad ones. An erased image (all `$FF`) scores 0
     // at every candidate: no map nibble, no checksum, an impossible size code and an unnamed
     // chipset byte.
@@ -105,7 +105,7 @@ fn image_with_no_findable_header_is_refused() {
 
 #[test]
 fn refuses_a_zero_filled_image() {
-    // §8.1: a zero-filled image satisfies `$FFD5`'s map nibble (4), the printable-title point
+    // A zero-filled image satisfies `$FFD5`'s map nibble (4), the printable-title point
     // (`$FFD5`-adjacent NULs count as padding) and the named-chipset point (`$00` is ROM), so it
     // scores 6 — well above the threshold of 4 — and used to run as LoROM, a blank screen with a
     // board name invented for it. An image that is one repeated byte carries no cartridge,
@@ -127,7 +127,7 @@ fn refuses_a_zero_filled_image() {
 #[test]
 fn a_well_formed_cartridge_is_not_refused() {
     // The other half of every refusal test: the loader's own image loads, keeps its board, and
-    // asks for no notice and no refusal (§8.4).
+    // asks for no notice and no refusal.
     let cart = Cartridge::new(common::synth_lorom(0x8000, &[0xEA]))
         .expect("a well-formed LoROM image is not refused");
     assert_eq!(cart.board, Board::LoRom);
@@ -160,7 +160,7 @@ fn checksum_over_a_known_image() {
 
 #[test]
 fn bad_checksum_still_loads() {
-    // §8.2: "A bad checksum is not a refusal" — homebrew images usually have several header errors
+    // "A bad checksum is not a refusal" — homebrew images usually have several header errors
     // and the cartridge still runs.
     let mut rom = common::synth_lorom(0x8000, &[0xEA]);
     rom[0x100] ^= 0x5A; // a byte of program area, far from the header on purpose
@@ -178,7 +178,7 @@ fn bad_checksum_still_loads() {
 #[test]
 fn refuses_a_coprocessor_with_its_name() {
     // fullsnes "Chipset (FFD6h)": the high nibble names the family and `x3h`..`x6h` are
-    // co-processor boards; only `$00`, `$01` and `$02` are shapes this build runs (§8.4).
+    // co-processor boards; only `$00`, `$01` and `$02` are shapes this build runs.
     let cases: &[(usize, u8, u8, &str)] = &[
         (0x8000, 0x03, 0x00, "DSP-1"),
         (0x8000, 0x13, 0x00, "SuperFX/GSU-1"),
@@ -207,7 +207,7 @@ fn refuses_a_coprocessor_with_its_name() {
 
 #[test]
 fn every_refusal_class_starts_with_the_sweep_tag() {
-    // §12.4's sweep classifies a failed row as `refused:` on this one tag and calls everything
+    // the sweep classifies a failed row as `refused:` on this one tag and calls everything
     // else a crash — the tag is that agreement, not a second list of names. `refusal.rs` is the
     // only place a sentence is built, so a class added there cannot miss it.
     use tendy_snes::cart::refusal::REFUSED_TAG;
@@ -245,14 +245,14 @@ fn every_refusal_class_starts_with_the_sweep_tag() {
 
 #[test]
 fn refuses_a_short_image() {
-    // §8.4: "the smallest licensed board is 32 KiB, and a smaller image cannot hold vectors at
+    // "the smallest licensed board is 32 KiB, and a smaller image cannot hold vectors at
     // $FFE0-$FFFF in any map".
     let small = vec![0u8; 4096];
     let err = refusal(small.clone());
     assert_eq!(err, "refused: ROM is 4096 bytes, need at least 32768");
 
     // The same image behind a 512-byte copier header: the header is stripped first, so the
-    // refusal still reports the image's own size (§8.1).
+    // refusal still reports the image's own size.
     let mut wrapped = vec![0xAAu8; 512];
     wrapped.extend_from_slice(&small);
     assert_eq!(wrapped.len() % 1024, 512);
@@ -262,8 +262,8 @@ fn refuses_a_short_image() {
 
 #[test]
 fn pal_cartridge_loads_with_a_notice() {
-    // fullsnes "Country (FFD9h)": $02-$0C and $11 are PAL. §8.4 makes that a notice, not a
-    // refusal: v1 runs it at NTSC timing and the bar says "PAL cartridge, NTSC timing" (§10.3).
+    // fullsnes "Country (FFD9h)": $02-$0C and $11 are PAL. the design makes that a notice, not a
+    // refusal: v1 runs it at NTSC timing and the bar says "PAL cartridge, NTSC timing".
     let mut rom = common::synth_lorom(0x8000, &[0xEA]);
     rom[0x7FC0 + 0x19] = 0x02; // Europe
     let cart = Cartridge::new(rom).expect("a PAL image is playable, not refused");
@@ -280,7 +280,7 @@ fn pal_cartridge_loads_with_a_notice() {
 
 #[test]
 fn five_mib_image_is_padded_and_runs() {
-    // §8.2: a non-power-of-two image is completed by repeating its last power-of-two-sized chunk.
+    // A non-power-of-two image is completed by repeating its last power-of-two-sized chunk.
     // For 5 MiB (40 Mbit) that is 32 Mbit plus three more copies of the last 8 Mbit, which is how
     // fullsnes says the hardware rounds a 10 Mbit cart up to 16 Mbit ("8Mbit + 4x2Mbit").
     const FIVE_MIB: usize = 5 * 1024 * 1024;
@@ -302,7 +302,7 @@ fn five_mib_image_is_padded_and_runs() {
         );
     }
     // The pad is what makes `rom_mask` a mask: banks $C0-$FF address the second half of the padded
-    // image and $80-$BF the first (§8.3).
+    // image and $80-$BF the first.
     let mut cart = cart;
     assert_eq!(cart.read(Addr::new(0x80, 0x8000)), cart.rom[0]);
     assert_eq!(cart.read(Addr::new(0xC0, 0x8000)), cart.rom[0x20_0000]);
@@ -315,7 +315,7 @@ fn five_mib_image_is_padded_and_runs() {
 
 #[test]
 fn title_is_trimmed() {
-    // §8.2: `$FFC0-$FFD4`, 21 bytes, "trailing spaces and NULs trimmed".
+    // `$FFC0-$FFD4`, 21 bytes, "trailing spaces and NULs trimmed".
     let mut rom = common::synth_lorom(0x8000, &[0xEA]);
     let at = 0x7FC0;
     rom[at..at + 0x15].fill(b' ');
@@ -328,7 +328,7 @@ fn title_is_trimmed() {
 
 #[test]
 fn header_score_on_awkward_images() {
-    // §8.1's score is v1's own invention and §8.6 leaves its thresholds to the sweep, so the
+    // the score is v1's own invention and the design leaves its thresholds to the sweep, so the
     // numbers it gives on the awkward images are pinned here: 13 is the maximum
     // (4 + 1 + 4 + 2 + 1 + 1).
     use tendy_snes::cart::header::score;

@@ -1,4 +1,4 @@
-//! DESIGN §4.2's state contract, host by host (issue #6).
+//! DESIGN the state contract, host by host (issue #6).
 //!
 //! `baselines/pins.toml` settles the exact bytes each host writes (`spc/snes-synthetic`,
 //! `spc/sgb-synthetic`); these tests settle the two properties that make the shared writer produce

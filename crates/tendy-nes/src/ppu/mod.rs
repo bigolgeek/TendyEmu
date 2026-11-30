@@ -27,22 +27,23 @@ pub const PPU_IO_DECAY_DOTS: u32 = 20 * 262 * 341;
 
 /// OAM decay interval (spec `docs/spec-console-quirks.md` §3.1): a row of sprite DRAM
 /// that has gone longer than this many CPU cycles without being refreshed has lost its contents.
-/// Mesen2's `OamDecayCycleCount` (`NesPpu.h:36`); about 1.7 ms on NTSC, a little over one vblank.
-/// The comparison is Mesen's: a read within `<= OAM_DECAY_CYCLES` refreshes the row, `> ` decays it.
+/// NESdev's *PPU OAM* documents the decay and says a row survives at least one NTSC vblank
+/// (~1.3 ms); 3000 CPU cycles (~1.7 ms) is TendyEmu's calibration. A read within
+/// `<= OAM_DECAY_CYCLES` refreshes the row, `> ` decays it.
 pub const OAM_DECAY_CYCLES: u64 = 3000;
 
 /// The one dot the first-write glitch can fire on (spec `docs/spec-console-quirks.md` §3.3):
-/// Mesen's `_cycle == 257`, which is `self.dot == 258` here because `self.dot` is the next dot
-/// to process (spec §0.2). A CPU write to `$2000`/`$2005`/`$2006` that lands on this dot collides with the
-/// horizontal copy of `t` into `v`, so the copied bits come from the CPU data bus instead.
+/// nesdev's *PPU registers* documents the glitch as a write that starts on dot 257 and continues
+/// through dot 258, colliding with the horizontal copy of `t` into `v` so that open bus lands in
+/// the register. `self.dot` is the next dot to process, so the collision is `self.dot == 258`
+/// here (the design).
 pub const FIRST_WRITE_GLITCH_DOT: u16 = 258;
 
 /// Palette RAM at power-on: the 32 bytes the 2C02 leaves in `$3F00-$3F1F` before any code runs.
 ///
 /// Real hardware does not come up with a zeroed palette; these are the power-up colours. The
 /// values are the table `blargg_ppu_tests_2005.09.15b/power_up_palette` tests against and that
-/// TASVideos treats as the canonical emulation target, and the same array Mesen2 uses
-/// (`NesPpu.cpp`, `paletteRamBootValues`) when palette RAM is not randomised.
+/// TASVideos treats as the canonical emulation target.
 pub const POWER_UP_PALETTE: [u8; 32] = [
     0x09, 0x01, 0x00, 0x01, 0x00, 0x02, 0x02, 0x0D, 0x08, 0x10, 0x08, 0x24, 0x00, 0x00, 0x04,
     0x2C, //
@@ -694,7 +695,7 @@ impl Ppu {
     /// OAM decay stamps are *not* touched: a reset does not refresh DRAM (spec `docs/spec-console-quirks.md` §3.1).
     pub fn reset(&mut self) {
         let fresh = Ppu::new_aligned(0);
-        // Registers on the PPU's reset line (nesdev "PPU power up state"; Mesen2 `NesPpu::Reset`).
+        // Registers on the PPU's reset line (nesdev *PPU power up state*).
         self.ctrl = fresh.ctrl;
         self.mask = fresh.mask;
         self.t = fresh.t;
@@ -702,7 +703,7 @@ impl Ppu {
         self.w = fresh.w;
         self.read_buffer = fresh.read_buffer;
         // The reset signal that gates the registers comes back with the reset: the warm-up is
-        // re-armed only here, so only when `ppu_reset_on_reset` reached this function (spec §2.3).
+        // re-armed only here, so only when `ppu_reset_on_reset` reached this function (the design).
         self.warmup = self.quirks.ppu_warmup;
         // "The PPU comes out of power and reset at the top of the picture", on an even frame:
         // `frame & 1 == 1` is what makes the pre-render line skip its last dot.
@@ -847,12 +848,12 @@ impl Ppu {
         if a & 3 == 2 { v & 0xE3 } else { v }
     }
 
-    /// An OAM read by the machine, with the decay bookkeeping (spec §3.1).
+    /// An OAM read by the machine, with the decay bookkeeping (the design).
     ///
     /// With the quirk off this is [`Ppu::oam_read`] and nothing else — the default path and the
     /// first test here. With it on, a row read within [`OAM_DECAY_CYCLES`] of its stamp is refreshed;
     /// a staler row has lost its contents, so all eight bytes take the decay pattern and the stamp
-    /// is deliberately *not* refreshed (Mesen2 `ReadSpriteRam`), which is what makes a decayed row
+    /// is deliberately *not* refreshed (the design), which is what makes a decayed row
     /// keep reading as decayed until something writes it. Bits 2-4 of an attribute byte do not
     /// physically exist, so the pattern masks them.
     ///
@@ -873,7 +874,7 @@ impl Ppu {
         self.oam_read(a)
     }
 
-    /// An OAM write by the machine, with the decay bookkeeping (spec §3.1): store the
+    /// An OAM write by the machine, with the decay bookkeeping (the design): store the
     /// byte, then stamp its row. With the quirk off this is the store and nothing else.
     pub fn oam_write_live(&mut self, a: u8, v: u8) {
         self.oam[usize::from(a)] = v;
@@ -1008,7 +1009,7 @@ impl Ppu {
                 if !defer {
                     self.v = self.v.wrapping_add(self.vram_increment()) & 0x7FFF;
                     cart.ppu_bus(self.v);
-                    // The internal reset signal holds the read buffer clear (spec §2.3): a
+                    // The internal reset signal holds the read buffer clear (the design): a
                     // buffered `$2007` read during the warm-up returns 0, though `v` still steps and
                     // palette reads (unbuffered) still return palette data.
                     if self.warmup {
@@ -1030,7 +1031,7 @@ impl Ppu {
         // Boards that decode the PPU's state from the bus (MMC5) see the write with its CPU address;
         // a board that does not care ignores it. Register mirrors are filtered by the board.
         cart.ppu_register_write(reg, val);
-        // The write warm-up (spec §2.3): the internal reset signal ignores `$2000`,
+        // The write warm-up (the design): the internal reset signal ignores `$2000`,
         // `$2001`, `$2005` and `$2006` until the pre-render line's dot 1, so the latch does not
         // toggle and no NMI edge or first-write glitch is seen. The latch update and the cart hook
         // above still happen, as on hardware. `$2002`/`$2003`/`$2004`/`$2007` are not gated.
@@ -1046,7 +1047,7 @@ impl Ppu {
                     self.nmi_out = false;
                 }
                 self.t = (self.t & 0xF3FF) | (u16::from(val & 0x03) << 10);
-                // $2000 first-write glitch (spec §3.3): a write that lands on the
+                // $2000 first-write glitch (the design): a write that lands on the
                 // dot-257 horizontal copy leaves `v`'s nametable-X bit taken from the CPU data bus
                 // (the open bus before this write) instead of from `t`. `t` keeps its normal value;
                 // only `v` is garbled. Cheapest test first: the dot compare is on a value this
@@ -1086,7 +1087,7 @@ impl Ppu {
                 } else {
                     self.t = (self.t & 0x7FE0) | u16::from(val >> 3);
                     self.fine_x = val & 0x07;
-                    // $2005 first-write glitch (spec §3.3): the dot-257 copy takes
+                    // $2005 first-write glitch (the design): the dot-257 copy takes
                     // coarse X from the CPU data bus (bits 7-3) instead of `t`. Dot test first, as
                     // on the `$2000` path: a default console never touches the quirk byte.
                     if self.dot == FIRST_WRITE_GLITCH_DOT
@@ -1115,7 +1116,7 @@ impl Ppu {
                     {
                         self.hyb = Some((e, old_v_w));
                     }
-                    // $2006 scroll glitch (spec §3.2): when the `v <- t` copy lands
+                    // $2006 scroll glitch (the design): when the `v <- t` copy lands
                     // on a coarse-X increment or on the dot-257 horizontal copy, the address is
                     // ANDed with its pre-write value instead of taking `t` whole. The hybrid read
                     // above is untouched — this only schedules a second, later write to `v`/`t`.
@@ -1129,7 +1130,7 @@ impl Ppu {
                     }
                 } else {
                     self.t = (self.t & 0x00FF) | (u16::from(val & 0x3F) << 8);
-                    // $2006 first-write glitch (spec §3.3): both nametable bits of
+                    // $2006 first-write glitch (the design): both nametable bits of
                     // `v` come from the CPU data bus (bits 3-2) instead of `t`. Dot test first, as
                     // on the `$2000` path.
                     if self.dot == FIRST_WRITE_GLITCH_DOT
@@ -1234,7 +1235,7 @@ impl Ppu {
             // Rendering was enabled inside the BG enable pipeline: the preload coarse-X increment still happens.
             self.inc_coarse_x();
         }
-        // The $2006 scroll glitch's landing dot (spec §3.2). The background fetches
+        // The $2006 scroll glitch's landing dot (the design). The background fetches
         // above — including the hybrid read the `hyb` path performs at this same dot — have already
         // run and are not touched: only `v` and `t` are overwritten here. `new = t` is stable because
         // no CPU write fits in the two dots since the second `$2006` write.
@@ -1329,14 +1330,14 @@ impl Ppu {
             } else if self.scanline == pre_render {
                 self.status &= 0x1F;
                 // The same signal that clears the flags clears the reset signal the write warm-up
-                // gates the registers on (spec §2.3): no per-region cycle constant, and
+                // gates the registers on (the design): no per-region cycle constant, and
                 // region-correct by construction.
                 self.warmup = false;
             }
         }
         // The 2C07 refreshes OAM during lines 265-310 whether rendering is on or not:
         // one read per row per line, so a row already stale when the window opens decays here
-        // exactly as Mesen's evaluation reads would, and fresh rows stay fresh. `oam_pal_refresh` is
+        // and fresh rows stay fresh. `oam_pal_refresh` is
         // derived (`oam_decay && PAL`), so this is a single false test on the default path and on
         // NTSC even with the quirk on.
         if self.quirks.oam_pal_refresh && self.dot == 1 && (265..=310).contains(&self.scanline) {
@@ -1368,8 +1369,7 @@ impl Ppu {
         // odd-frame test then cost nothing on the other 340 dots.
         // the skip samples the rendering-enabled state one dot late (the state
         // during dot 338, `rend_pipe[3]`), not `$2001` as of dot 339 (blargg ppu_vbl_nmi
-        // 10-even_odd_timing subtests 2-5; Mesen2 NesPpu: `_renderingEnabled` lags `$2001` by one
-        // dot and that delayed flag is what the cycle-339 skip tests).
+        // 10-even_odd_timing subtests 2-5).
         if self.dot == 340
             && odd_frame_skip
             && self.scanline == pre_render

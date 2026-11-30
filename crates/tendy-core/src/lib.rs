@@ -29,7 +29,7 @@ impl SystemKind {
         SystemKind::Snes,
     ];
 
-    /// The four bytes a save-state container stores for this system (§2.7).
+    /// The four bytes a save-state container stores for this system (DESIGN §2.7).
     pub const fn tag(self) -> [u8; 4] {
         match self {
             SystemKind::Gb => *b"GB  ",
@@ -65,7 +65,7 @@ impl SystemKind {
     }
 
     /// The magic each source wrote at the start of its own state files, so states copied from the
-    /// earlier apps still load (§2.7). Sources: gb `src/state.rs:17`, gb `src/gba/mod.rs:163`,
+    /// earlier apps still load (DESIGN §2.7). Sources: gb `src/state.rs:17`, gb `src/gba/mod.rs:163`,
     /// nes `src/state.rs:13`, snes `src/state.rs:23`.
     pub const fn legacy_state_magic(self) -> [u8; 4] {
         match self {
@@ -79,7 +79,7 @@ impl SystemKind {
 
 /// One finished picture as the front end draws it: RGBA8888 (alpha always 0xFF), row-major,
 /// top-left first, `width * 4` bytes per row, no padding. This is the only pixel format that
-/// crosses the boundary (SPEC §5). Each core converts from its own buffer (§2.4).
+/// crosses the boundary (SPEC §5). Each core converts from its own buffer (DESIGN §2.4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Frame<'a> {
     /// Pixels per row.
@@ -110,7 +110,7 @@ impl<'a> Frame<'a> {
 }
 
 /// The logical pad (SPEC §5): D-pad, A B X Y, L R, Start, Select, one bit each. Each core maps
-/// it to its own pad (§2.5).
+/// it to its own pad (DESIGN §2.5).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Buttons(pub u16);
 
@@ -170,7 +170,7 @@ impl Buttons {
 }
 
 /// A feature only some cores have. The menu shows a row only when the running core reports the
-/// row's capability (§2.3).
+/// row's capability (DESIGN §2.3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum Capability {
@@ -245,7 +245,7 @@ pub struct CartIdentity {
     /// The header title (GB `$0134-$0143` up to NUL, GBA `$0A0-$0AB`, SNES `$FFC0-$FFD4`). For
     /// formats with no title (NES cartridges, FDS), the file stem.
     pub title: String,
-    /// CRC-32 (IEEE), computed as each source computes it today (§2.6).
+    /// CRC-32 (IEEE), computed as each source computes it today (DESIGN §2.6).
     pub crc32: u32,
 }
 
@@ -294,7 +294,7 @@ impl fmt::Display for StateRefusal {
 impl std::error::Error for StateRefusal {}
 
 /// One running game. The front end holds a `Box<dyn Machine>`; it knows nothing else about a core
-/// except through `as_any` (§2.3). Method sources are in §2.2.
+/// except through `as_any` (DESIGN §2.3). Method sources are in DESIGN §2.2.
 pub trait Machine: Any {
     /// The system this core emulates.
     fn kind(&self) -> SystemKind;
@@ -318,7 +318,7 @@ pub trait Machine: Any {
     fn reset(&mut self);
     /// The last finished picture, converted to the boundary format.
     fn frame(&mut self) -> Frame<'_>;
-    /// A 64-bit hash of the core's native picture buffer: the inertness pin (§5.6). It is never
+    /// A 64-bit hash of the core's native picture buffer: the inertness pin (DESIGN §5.6). It is never
     /// computed from the RGBA buffer.
     fn frame_checksum(&self) -> u64;
 
@@ -334,7 +334,7 @@ pub trait Machine: Any {
     /// Mutes channels: bit n set means channel n plays.
     fn set_channel_mask(&mut self, mask: u8);
 
-    /// The logical pad for player 1 (§2.5). NES ports 2-4 and NES extra devices go through the NES module (§6.1).
+    /// The logical pad for player 1 (DESIGN §2.5). NES ports 2-4 and NES extra devices go through the NES module (DESIGN §6.1).
     fn set_buttons(&mut self, buttons: Buttons);
 
     /// Battery-backed memory (plus RTC where the cartridge has one), or `None` when there is no battery.
@@ -347,7 +347,7 @@ pub trait Machine: Any {
     /// Loads a blob that `state::unwrap` returned.
     fn load_state(&mut self, blob: &[u8]) -> Result<(), StateRefusal>;
 
-    /// The concrete core, so a system's own UI module can reach features outside this trait (§2.3).
+    /// The concrete core, so a system's own UI module can reach features outside this trait (DESIGN §2.3).
     fn as_any(&self) -> &dyn Any;
     /// The concrete core, mutably.
     fn as_any_mut(&mut self) -> &mut dyn Any;

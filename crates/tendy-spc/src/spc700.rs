@@ -224,7 +224,7 @@ pub struct Spc700 {
     pub t2out: u8,
     /// Which of the DSP's 32 clock slots the timers are at.
     pub stage: u8,
-    /// The down-counters behind `t0div`-`t2div`: §7.1 declares the dividers but a timer needs both
+    /// The down-counters behind `t0div`-`t2div`: the design declares the dividers but a timer needs both
     /// the reload value and the countdown (DESIGN amendment).
     pub t0pre: u8,
     pub t1pre: u8,
@@ -266,7 +266,7 @@ const ALU_FORMS: [u8; 12] = [
     0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19,
 ];
 
-// `new()` is the constructor §7.1 fixes; a `Default` impl is not part of the design's surface.
+// `new` is the constructor the design fixes; a `Default` impl is not part of the design's surface.
 #[allow(clippy::new_without_default)]
 impl Spc700 {
     /// Power-on: `PC` from the boot ROM's reset vector, `SP = $EF`, `PSW = $02`, `$F1` = `$B0`
@@ -307,7 +307,7 @@ impl Spc700 {
     /// One instruction, charging its `Clk` value. Returns the cycles.
     ///
     /// While `PC` is inside the boot ROM with `$F1` bit 7 set, the ROM is the IPL handshake — a state
-    /// machine in `Apu` (§7.3) — so the SPC waits there and the ROM's own 2-cycle instruction is what
+    /// machine in `Apu` — so the SPC waits there and the ROM's own 2-cycle instruction is what
     /// is charged.
     pub fn step(&mut self, bus: &mut SpcBus<'_>) -> u32 {
         if self.pc >= 0xFFC0 && self.control & 0x80 != 0 {
@@ -1831,7 +1831,7 @@ impl Spc700 {
         w.u8(self.t1out);
         w.u8(self.t2out);
         w.u8(self.stage);
-        // The dividers' countdowns, which §7.1's field list implies and §9.2's row lacked.
+        // The dividers' countdowns, which the field list implies and the row lacked.
         w.u8(self.t0pre);
         w.u8(self.t1pre);
         w.u8(self.t2pre);

@@ -1,6 +1,6 @@
 //! HD pack: the Mesen `hires.txt` subset (`docs/hdpack-format.md`).
 //!
-//! Presentation only (§6.3): nothing in the emulation core reads a pack, so a pack cannot change a
+//! Presentation only: nothing in the emulation core reads a pack, so a pack cannot change a
 //! frame's machine state. [`Pack::load`] turns a pack directory into images and rules; once per
 //! presented frame [`Pack::compose`] walks that frame's own tile trace and copies each matched
 //! replacement over the magnified 1x picture. The caller magnifies (the 1x RGBA buffer lives in
@@ -21,19 +21,19 @@ use crate::ppu::trace::{Layer, PixelTrace};
 use crate::{SCREEN_HEIGHT, SCREEN_WIDTH};
 
 /// A load-time message for stderr, already formatted: a rejection, an ignored-line warning, or the
-/// one-line summary of a loaded pack (§1.3, §1.4).
+/// one-line summary of a loaded pack.
 pub type Notice = String;
 
 /// The `OAM index` a background group is keyed by, since a background pixel has none.
 const BG_OAM: u8 = 0xFF;
-/// The three conditions the format predefines as names (§3.4.3).
+/// The three conditions the format predefines as names.
 const BUILTINS: [&str; 3] = ["hmirror", "vmirror", "bgpriority"];
 const HIRES: &str = "hires.txt";
 
-/// What a rule keys on: the tile's identity and its palette bytes (§3.1).
+/// What a rule keys on: the tile's identity and its palette bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TileId {
-    /// A CHR-ROM pack: the tile's first byte offset in CHR ROM divided by 16 (§2.2 field 2).
+    /// A CHR-ROM pack: the tile's first byte offset in CHR ROM divided by 16 (field 2).
     RomIndex(u32),
     /// A CHR RAM pack: the tile's 16 bytes in memory order.
     Ram([u8; 16]),
@@ -63,7 +63,7 @@ pub enum Right {
     Const(u8),
 }
 
-/// One evaluated condition type (§3.4.1).
+/// One evaluated condition type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Hmirror,
@@ -115,19 +115,19 @@ pub struct Rule {
     pub image: u16,
     pub x: u16,
     pub y: u16,
-    /// Per-channel multiplier (§9.4); 1.0 copies the art bytes.
+    /// Per-channel multiplier; 1.0 copies the art bytes.
     pub brightness: f32,
-    /// `default` = Y: also the fallback for this tile data at every palette (§9.2.2).
+    /// `default` = Y: also the fallback for this tile data at every palette.
     pub fallback: bool,
     pub conds: Vec<Condition>,
 }
 
-/// One `<background>` rule (§9.1): an image with no key, behind its conditions (empty = always true).
+/// One `<background>` rule: an image with no key, behind its conditions (empty = always true).
 #[derive(Clone, Debug)]
 pub struct Background {
     pub image: u16,
     pub brightness: f32,
-    /// Signed PNG-pixel offsets: art pixel (`x + left`, `y + top`) draws at screen (`x`, `y`) (§9.1.1).
+    /// Signed PNG-pixel offsets: art pixel (`x + left`, `y + top`) draws at screen (`x`, `y`).
     pub left: i16,
     pub top: i16,
     /// `showBehindBackgroundPrioritySprites` = Y: the image covers a background-priority sprite.
@@ -147,11 +147,11 @@ pub struct Image {
 pub struct Pack {
     pub scale: u8,
     pub images: Vec<Image>,
-    /// Rules per key, in file order; the first whose conditions hold wins (§3.7).
+    /// Rules per key, in file order; the first whose conditions hold wins.
     rules: HashMap<Key, Vec<Rule>>,
-    /// The `default=Y` rule per tile data, drew only where a key has no rule at all (§9.2.2).
+    /// The `default=Y` rule per tile data, drew only where a key has no rule at all.
     fallbacks: HashMap<TileId, Rule>,
-    /// `<background>` rules in file order, drawn back to front (§9.1.3).
+    /// `<background>` rules in file order, drawn back to front.
     backgrounds: Vec<Background>,
     /// Accepted `<tile>` rules, for the startup line.
     pub rules_total: usize,
@@ -163,7 +163,7 @@ pub struct Pack {
 
 impl Pack {
     /// Read `dir/hires.txt` and the PNGs it names. `Err` is never returned: a pack that cannot be
-    /// drawn at all comes back as `(None, [<reason>])` (§1.4), the rest as warnings beside the pack.
+    /// drawn at all comes back as `(None, [<reason>])`, the rest as warnings beside the pack.
     pub fn load(dir: &Path) -> (Option<Pack>, Vec<Notice>) {
         match load_pack(dir) {
             Ok(loaded) => (Some(loaded.0), loaded.1),
@@ -194,7 +194,7 @@ impl Pack {
         self.draw_backgrounds(bus, out, wide, scale);
     }
 
-    /// Copy each group's art into its own pixels (§5.4). Pixels the other layer won, the backdrop,
+    /// Copy each group's art into its own pixels. Pixels the other layer won, the backdrop,
     /// and anything unmatched keep the magnified 1x art they came in with.
     fn draw_groups(
         &self,
@@ -247,7 +247,7 @@ impl Pack {
         }
     }
 
-    /// One replaced pixel: the art cell the screen pixel falls in, mirrored by the flip bits (§3.5).
+    /// One replaced pixel: the art cell the screen pixel falls in, mirrored by the flip bits.
     #[allow(clippy::too_many_arguments)]
     fn draw_pixel(
         &self,
@@ -277,7 +277,7 @@ impl Pack {
         for sy in 0..scale {
             for sx in 0..scale {
                 let src = ((py0 + sy) * row + px0 + sx) * 4;
-                // Alpha is a mask, not a blend (§2.2): opaque at 128 and above, transparent below.
+                // Alpha is a mask, not a blend: opaque at 128 and above, transparent below.
                 if img.rgba.get(src + 3).is_none_or(|a| *a < 128) {
                     continue;
                 }
@@ -296,13 +296,13 @@ impl Pack {
         }
     }
 
-    /// Each matching `<background>` image over the backdrop holes, in file order (§9.1.3, §9.3).
-    /// Returns before touching the trace when the pack has no `<background>` line (§9.6 pin 1).
+    /// Each matching `<background>` image over the backdrop holes, in file order.
+    /// Returns before touching the trace when the pack has no `<background>` line (pin 1).
     fn draw_backgrounds(&self, bus: &mut SysBus, out: &mut [u8], wide: usize, scale: usize) {
         if self.backgrounds.is_empty() {
             return;
         }
-        // Conditions are answered once per rule per frame, at (0, 0) with attr 0 (§9.1.3, D2).
+        // Conditions are answered once per rule per frame, at (0, 0) with attr 0 (the design, D2).
         let shown: Vec<&Background> = self
             .backgrounds
             .iter()
@@ -319,7 +319,7 @@ impl Pack {
             let Some(img) = self.images.get(usize::from(bg.image)) else {
                 continue;
             };
-            // Image pixels are frame pixels (§9.1.1): art (sx, sy) draws at (sx - left, sy - top).
+            // Image pixels are frame pixels: art (sx, sy) draws at (sx - left, sy - top).
             let (left, top) = (i32::from(bg.left), i32::from(bg.top));
             let (w, h) = (i32::from(img.width), i32::from(img.height));
             let x_to = w.min(SCREEN_WIDTH as i32 + left);
@@ -351,12 +351,12 @@ impl Pack {
         }
     }
 
-    /// The key a group's pixels carry: the tile's identity and the palette bytes of §3.3.
+    /// The key a group's pixels carry: the tile's identity and the palette bytes of the design.
     fn group_key(&self, bus: &SysBus, id: &GroupId) -> Key {
         let tile = match id.rom {
             Some(index) => TileId::RomIndex(index),
             None => {
-                // §4 gap 3: CHR RAM bytes come from the live, side-effect-free peek at composite
+                // the gap 3: CHR RAM bytes come from the live, side-effect-free peek at composite
                 // time, which is exact for a game that rewrites CHR in VBlank.
                 let mut bytes = [0u8; 16];
                 for (i, b) in bytes.iter_mut().enumerate() {
@@ -371,14 +371,14 @@ impl Pack {
             *b = bus.ppu.palette[palette_index(0x3F00 + 4 * p + i as u16)] & 0x3F;
         }
         if p >= 4 {
-            // A sprite key never needs entry 0: it mirrors the backdrop (§3.3).
+            // A sprite key never needs entry 0: it mirrors the backdrop.
             palette[0] = 0xFF;
         }
         Key { tile, palette }
     }
 
-    /// The first rule for `key` whose conditions all hold, in file order (§3.7); on a key with no
-    /// rule at all, its tile data's `default=Y` rule (§9.2.2, decision D5).
+    /// The first rule for `key` whose conditions all hold, in file order; on a key with no
+    /// rule at all, its tile data's `default=Y` rule (the design, decision D5).
     fn first_rule(
         &self,
         bus: &mut SysBus,
@@ -400,7 +400,7 @@ impl Pack {
 
     fn holds(&self, bus: &mut SysBus, c: &Condition, anchor: (u16, u16), attr: u8) -> bool {
         let value = match c.kind {
-            // §3.4.3: properties of the sprite, read from the attribute byte the fetch recorded.
+            // Properties of the sprite, read from the attribute byte the fetch recorded.
             // All three are false on a background rule, whose `attr` is 0.
             Kind::Hmirror => attr & 0x40 != 0,
             Kind::Vmirror => attr & 0x80 != 0,
@@ -461,7 +461,7 @@ impl Pack {
     }
 
     /// The background tile's key at a screen pixel, whatever layer won it, or `None` where the
-    /// background layer drew nothing (§4 gap 4).
+    /// background layer drew nothing (gap 4).
     fn bg_key(&self, bus: &SysBus, x: u16, y: u16) -> Option<Key> {
         let e = *bus
             .ppu
@@ -473,7 +473,7 @@ impl Pack {
         Some(self.group_key(bus, &bg_id(&e)))
     }
 
-    /// The sprite tile's key at a screen pixel, and only where a sprite won it (§3.4.2).
+    /// The sprite tile's key at a screen pixel, and only where a sprite won it.
     fn sprite_key(&self, bus: &SysBus, x: u16, y: u16) -> Option<Key> {
         let e = *bus
             .ppu
@@ -500,14 +500,14 @@ struct Group {
 struct GroupId {
     /// The OAM index of the sprite, or [`BG_OAM`] for a background tile.
     oam: u8,
-    /// The tile's first pattern-table address, low four bits cleared (§3.2).
+    /// The tile's first pattern-table address, low four bits cleared.
     base: u16,
     palette: u8,
     /// The tile's CHR-ROM index at the fetch (`offset / 16`), when the board has CHR ROM.
     rom: Option<u32>,
 }
 
-/// The group a pixel's background layer belongs to (§4 gap 4). The trace records the *row* address
+/// The group a pixel's background layer belongs to (gap 4). The trace records the *row* address
 /// and offset, so both are reduced to the tile's.
 fn bg_id(e: &PixelTrace) -> GroupId {
     GroupId {
@@ -529,8 +529,8 @@ fn winner_id(e: &PixelTrace, oam: u8) -> GroupId {
 }
 
 /// The distinct tile identities of the frame, each with the anchor its conditions are answered at:
-/// the first of its own pixels in raster order (§3.4.2). A background tile names itself on every
-/// entry the layer drew (§4 gap 4), so a tile under a sprite, or one transparent at its anchor,
+/// the first of its own pixels in raster order. A background tile names itself on every
+/// entry the layer drew (gap 4), so a tile under a sprite, or one transparent at its anchor,
 /// still gets its own group.
 fn groups_of(bus: &SysBus) -> Vec<Group> {
     let mut groups: Vec<Group> = Vec::new();
@@ -564,7 +564,7 @@ fn groups_of(bus: &SysBus) -> Vec<Group> {
     groups
 }
 
-/// The anchor a sprite group is answered and drawn from (§3.4.2): the box's top-left — OAM x, one
+/// The anchor a sprite group is answered and drawn from: the box's top-left — OAM x, one
 /// line below OAM y — never the first pixel the sprite won, so a transparent corner cannot shift
 /// its art. An 8x16 sprite's second tile is the box's lower half: `first_row`, the group's first
 /// visible line, says which half it is. Clamped where the screen clips it.
@@ -578,7 +578,7 @@ fn sprite_anchor(oam: &[u8; 256], index: u8, first_row: u16) -> (u16, u16) {
     )
 }
 
-/// `anchor + (dx, dy)`, or `None` off the 256x240 plane (§3.4.2: false, not an error).
+/// `anchor + (dx, dy)`, or `None` off the 256x240 plane (the design: false, not an error).
 fn offset(anchor: (u16, u16), dx: i8, dy: i8) -> Option<(u16, u16)> {
     let x = i32::from(anchor.0) + i32::from(dx);
     let y = i32::from(anchor.1) + i32::from(dy);
@@ -588,7 +588,7 @@ fn offset(anchor: (u16, u16), dx: i8, dy: i8) -> Option<(u16, u16)> {
     Some((x as u16, y as u16))
 }
 
-/// The PPU byte at `addr` through the `&self` peeks (§3.4.4): CHR, nametables (the board's own
+/// The PPU byte at `addr` through the `&self` peeks: CHR, nametables (the board's own
 /// view first, then the plain CIRAM mapping), and palette RAM.
 fn ppu_peek(bus: &SysBus, addr: u16) -> u8 {
     let a = addr & 0x3FFF;
@@ -602,7 +602,7 @@ fn ppu_peek(bus: &SysBus, addr: u16) -> u8 {
     }
 }
 
-/// §9.4: per channel, multiply, round half away from zero, clamp to `0..=255`; alpha untouched —
+/// Per channel, multiply, round half away from zero, clamp to `0..=255`; alpha untouched —
 /// scaling it would fade a replacement out and show the 1x art behind it.
 fn shade(px: [u8; 4], b: f32) -> [u8; 4] {
     if b == 1.0 {
@@ -612,7 +612,7 @@ fn shade(px: [u8; 4], b: f32) -> [u8; 4] {
     [scaled(px[0]), scaled(px[1]), scaled(px[2]), px[3]]
 }
 
-/// Whether a background image's pixel shows through the trace entry (§9.3): only into a backdrop
+/// Whether a background image's pixel shows through the trace entry: only into a backdrop
 /// hole, and over a background-priority sprite unless the rule put itself behind it.
 fn shows_through(e: PixelTrace, show_behind: bool) -> bool {
     match e.layer {
@@ -641,7 +641,7 @@ fn compare(a: u8, op: Op, b: u8) -> bool {
 // ---------------------------------------------------------------------------------------------
 
 /// The lines a pack is read into before any rule is resolved: `<img>` indexes and condition names
-/// may both come after the rules that use them (§2.1, §3.4).
+/// may both come after the rules that use them.
 struct Loader {
     path: std::path::PathBuf,
     dir: std::path::PathBuf,
@@ -661,10 +661,10 @@ struct Loader {
 }
 
 /// What the `<tile>` lines resolved to: rules per key, the `default=Y` rule per tile data, and the
-/// count of accepted rules (§9.5 item 7).
+/// count of accepted rules (the design item 7).
 type TileRules = (HashMap<Key, Vec<Rule>>, HashMap<TileId, Rule>, usize);
 
-/// The summary line plus the per-class warnings of a loaded pack (§1.3).
+/// The summary line plus the per-class warnings of a loaded pack.
 fn load_pack(dir: &Path) -> Result<(Pack, Vec<Notice>), String> {
     let mut l = Loader {
         path: dir.join(HIRES),
@@ -870,7 +870,7 @@ impl Loader {
     }
 
     /// A file only a `<background>` line names joins the image list after the last `<img>`, so a
-    /// `<tile>` img index never moves and a file both tags name is decoded once (§9.1.1).
+    /// `<tile>` img index never moves and a file both tags name is decoded once.
     fn append_background_images(&mut self) {
         for (line, _, payload) in &self.backgrounds {
             let name = payload.split(',').next().unwrap_or("").trim();
@@ -903,7 +903,7 @@ impl Loader {
             .and_then(|i| u16::try_from(i).ok())
     }
 
-    /// One `<condition>` declaration (§3.4.1). A line that does not parse is ignored, and so is
+    /// One `<condition>` declaration. A line that does not parse is ignored, and so is
     /// every rule that names it.
     fn condition(&mut self, line: usize, payload: &str) {
         let f: Vec<&str> = payload.split(',').map(str::trim).collect();
@@ -934,7 +934,7 @@ impl Loader {
         }
     }
 
-    /// Resolve every `<tile>` line into a rule (§2.2), with its condition terms (§3.4).
+    /// Resolve every `<tile>` line into a rule, with its condition terms.
     fn build_rules(&mut self, ver: u16, images: &[Image]) -> Result<TileRules, String> {
         let mut rules: HashMap<Key, Vec<Rule>> = HashMap::new();
         let mut fallbacks: HashMap<TileId, Rule> = HashMap::new();
@@ -944,12 +944,12 @@ impl Loader {
                 continue;
             };
             if matches!(rules.get(&key), Some(list) if list.iter().any(|r| r.conds.is_empty())) {
-                // §3.7: an unconditional rule is the fallback, so a later rule for that key is dead.
+                // An unconditional rule is the fallback, so a later rule for that key is dead.
                 self.ignore(line, "a rule for a key an unconditional rule already took");
                 continue;
             }
             if rule.fallback {
-                // §9.2.2: the first `Y` for a tile data wins; a second one is dead, like §3.7.
+                // The first `Y` for a tile data wins; a second one is dead, like the design.
                 if fallbacks.contains_key(&key.tile) {
                     self.ignore(
                         line,
@@ -965,7 +965,7 @@ impl Loader {
         Ok((rules, fallbacks, total))
     }
 
-    /// Resolve every `<background>` line into a rule (§9.1), with its condition terms (§3.4).
+    /// Resolve every `<background>` line into a rule, with its condition terms.
     fn build_backgrounds(
         &mut self,
         ver: u16,
@@ -1065,7 +1065,7 @@ impl Loader {
         )))
     }
 
-    /// One `<background>` line (§9.1.1): a file name and six optional fields, behind conditions.
+    /// One `<background>` line: a file name and six optional fields, behind conditions.
     fn background_rule(
         &mut self,
         line: usize,
@@ -1097,7 +1097,7 @@ impl Loader {
                 return Ok(None);
             }
         };
-        // §9.1.2: a scroll ratio is relative to the NES scroll, which nothing records; only 0 is taken.
+        // A scroll ratio is relative to the NES scroll, which nothing records; only 0 is taken.
         for field in f.iter().skip(2).take(2) {
             if !field.is_empty() && !field.parse::<f64>().is_ok_and(|v| v == 0.0) {
                 self.ignore(line, "<background> scroll ratio is not 0");
@@ -1120,7 +1120,7 @@ impl Loader {
             self.ignore(line, "<background> left or top is not a number");
             return Ok(None);
         };
-        // §9.6 pin 2: past a whole frame at <scale>8 the image is ignored, not decoded into memory.
+        // the pin 2: past a whole frame at <scale>8 the image is ignored, not decoded into memory.
         let img = &images[usize::from(image)];
         if img.width > 8 * SCREEN_WIDTH as u16 || img.height > 8 * SCREEN_HEIGHT as u16 {
             self.ignore(line, "<background> image is past the 2048x1920 cap");
@@ -1136,7 +1136,7 @@ impl Loader {
         }))
     }
 
-    /// The `[a&!b]` terms of a rule (§3.4), resolved against the declared conditions.
+    /// The `[a&!b]` terms of a rule, resolved against the declared conditions.
     fn terms(&mut self, line: usize, prefix: &str) -> Option<Vec<Condition>> {
         if prefix.is_empty() {
             return Some(Vec::new());
@@ -1167,7 +1167,7 @@ impl Loader {
                     }
                 },
             };
-            // §3.4.6: an I/O address has no side-effect-free read, so the rule is ignored.
+            // An I/O address has no side-effect-free read, so the rule is ignored.
             if let Kind::Mem {
                 left,
                 right,
@@ -1184,7 +1184,7 @@ impl Loader {
         Some(conds)
     }
 
-    /// Count one ignored line or rule, and warn once per class (§1.3).
+    /// Count one ignored line or rule, and warn once per class.
     fn ignore(&mut self, line: usize, reason: &str) {
         self.ignored += 1;
         self.warn(line, reason);
@@ -1219,7 +1219,7 @@ fn hex(s: &str) -> Option<u32> {
 }
 
 /// One byte of hex text, `[0-9A-Fa-f]{2}`: `u8::from_str_radix` would take a leading `+`,
-/// and §1.2's form has no prefix and no sign.
+/// and the form has no prefix and no sign.
 fn hex_byte(s: &str) -> Option<u8> {
     if s.len() != 2 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
@@ -1227,7 +1227,7 @@ fn hex_byte(s: &str) -> Option<u8> {
     u8::from_str_radix(s, 16).ok()
 }
 
-/// A signed decimal offset, `-128..=127` (§3.4.2).
+/// A signed decimal offset, `-128..=127`.
 fn signed(s: &str) -> Option<i8> {
     let (negative, digits) = match s.strip_prefix('-') {
         Some(rest) => (true, rest),
@@ -1242,7 +1242,7 @@ fn signed(s: &str) -> Option<i8> {
     i8::try_from(v).ok()
 }
 
-/// A brightness field (§9.2.1, §9.4): absent or empty is 1.0; accepted when finite and `>= 0`;
+/// A brightness field: absent or empty is 1.0; accepted when finite and `>= 0`;
 /// above 1.0 only under `<ver>105`, the changelog's "now allowed".
 fn brightness(ver: u16, field: Option<&str>) -> Result<f32, &'static str> {
     let Some(field) = field else {
@@ -1263,7 +1263,7 @@ fn brightness(ver: u16, field: Option<&str>) -> Result<f32, &'static str> {
     Ok(b)
 }
 
-/// A signed decimal PNG-pixel offset (§9.1.1): absent or empty is 0.
+/// A signed decimal PNG-pixel offset: absent or empty is 0.
 fn offset_px(field: Option<&str>) -> Option<i16> {
     let Some(field) = field.filter(|s| !s.is_empty()) else {
         return Some(0);
@@ -1276,7 +1276,7 @@ fn offset_px(field: Option<&str>) -> Option<i16> {
     i16::try_from(if negative { -v } else { v }).ok()
 }
 
-/// A condition's `tile data` and `palette data` as a key (§2.2 fields 2 and 3, §3.4.1).
+/// A condition's `tile data` and `palette data` as a key (fields 2 and 3, the design).
 fn key_of(tile: &str, palette: &str, ver: u16) -> Option<Key> {
     Some(Key {
         tile: tile_id(tile, ver, true)?,
@@ -1286,7 +1286,7 @@ fn key_of(tile: &str, palette: &str, ver: u16) -> Option<Key> {
 
 /// The tile identity a disk form names: 32 hex chars of CHR RAM bytes, or a CHR ROM tile index.
 /// `condition` picks the index's base: `<tile>`'s own index has been hex since 103, a condition's
-/// index is decimal under `<ver>103` and hex from 104 (§3.4.1).
+/// index is decimal under `<ver>103` and hex from 104.
 fn tile_id(s: &str, ver: u16, condition: bool) -> Option<TileId> {
     if s.len() >= 32 {
         let mut bytes = [0u8; 16];
@@ -1317,7 +1317,7 @@ fn palette_bytes(s: &str) -> Option<[u8; 4]> {
     Some(bytes)
 }
 
-/// One condition type and its fields (§3.4.1), or `None` when the line is malformed.
+/// One condition type and its fields, or `None` when the line is malformed.
 fn kind_of(ty: &str, f: &[&str], ver: u16) -> Option<Kind> {
     match ty {
         "hmirror" if f.is_empty() => Some(Kind::Hmirror),
@@ -1423,7 +1423,7 @@ fn decode_png(path: &Path) -> Result<Image, String> {
     };
     // A tile is a piece of one plane, and no plane at <scale>8 is larger than 2048x1920: refuse a
     // bigger declared size here, from the header, instead of letting `vec!` trust it. Same cap and
-    // wording as the `<background>` path (§9.6 pin 2), which until now only saw decoded images.
+    // wording as the `<background>` path (pin 2), which until now only saw decoded images.
     let cap = 8 * SCREEN_WIDTH as u64 * 8 * SCREEN_HEIGHT as u64;
     if u64::from(width) * u64::from(height) > cap {
         return Err(format!("{width}x{height} is past the 2048x1920 cap"));

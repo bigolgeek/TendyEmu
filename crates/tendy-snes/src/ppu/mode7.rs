@@ -3,9 +3,9 @@
 //! "SNES PPU Video Memory").
 //!
 //! v1 computes the origin once per line at `START` and then evaluates fullsnes's closed form for each
-//! pixel (§5.8). The inputs are constant across a line unless HDMA changes them, and HDMA runs at
-//! H=278, between lines, so the line snapshot sees every change where hardware applies it (§5.1).
-//! Drawing never touches `Ppu::m7_product`: §5.11's `layers::mode7_leaves_the_multiply_registers_alone`
+//! pixel. The inputs are constant across a line unless HDMA changes them, and HDMA runs at
+//! H=278, between lines, so the line snapshot sees every change where hardware applies it.
+//! Drawing never touches `Ppu::m7_product`: the `layers::mode7_leaves_the_multiply_registers_alone`
 //! pins that, because fullsnes documents the drawing-time multiply but not what a mid-line read of
 //! `$2134`-`$2136` would return.
 
@@ -30,7 +30,7 @@ pub fn draw(ppu: &mut Ppu) {
     let yflip = regs.m7sel & 0x02 != 0;
     let screen_over = regs.m7sel >> 6 & 0x03;
 
-    // §5.10's mosaic, anchored at the screen's top edge; modes 5 and 6 do not exist here.
+    // the mosaic, anchored at the screen's top edge; modes 5 and 6 do not exist here.
     let size = if regs.mosaic & 0x01 != 0 {
         usize::from(regs.mosaic >> 4) + 1
     } else {

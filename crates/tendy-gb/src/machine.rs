@@ -81,7 +81,7 @@ impl Machine {
     /// exactly what it mixed before; a machine that is not an SGB ignores it, because the SGB's sound
     /// only exists inside the Super Game Boy.
     ///
-    /// The driver is loaded straight into APU RAM and started at `$0400` — `docs/SGB-SOUND.md` §1's
+    /// The driver is loaded straight into APU RAM and started at `$0400` — `docs/SGB-SOUND.md` the
     /// equivalent of the 97-frame handshake — with the idle word `$A9A9` on the ports. A file whose
     /// table is not the one the document measured boots nothing and stays silent: the game's own
     /// sound is never worth a refusal.
@@ -100,7 +100,7 @@ impl Machine {
     /// ROM's handover), and load the cartridge's driver into it again.
     ///
     /// The chip is not device state: it runs the cartridge's own program, so the way back is the way
-    /// in — `docs/SGB-SOUND.md` §1's direct load. No file, no chip, and still none.
+    /// in — `docs/SGB-SOUND.md` the direct load. No file, no chip, and still none.
     fn reinstall_sgb_sound(&mut self) {
         if !self.bus.ppu.sgb.enabled() {
             return;
@@ -345,7 +345,7 @@ impl Machine {
     /// debugger's `step_instruction` can never disagree about what a counted frame is.
     ///
     /// The SGB's sound requests are handed to its chip here, at the frame's end: the SGB
-    /// program writes its ports once per pass (`docs/SGB-SOUND.md` §2's sender), so a frame is the
+    /// program writes its ports once per pass (`docs/SGB-SOUND.md` the sender), so a frame is the
     /// granularity the cartridge itself uses.
     fn count_frame(&mut self) {
         self.bus.ppu.take_frame();
@@ -770,7 +770,7 @@ impl Machine {
         out
     }
 
-    /// Reads §6's rows into a clone and swaps only on success, so a corrupt state leaves the running
+    /// Reads the rows into a clone and swaps only on success, so a corrupt state leaves the running
     /// machine untouched. `last_frame_checksum` is derived and is reset to 0.
     pub fn decode_state(&mut self, bytes: &[u8]) -> Result<(), StateError> {
         if bytes.len() < 4 + 2 + 8 {

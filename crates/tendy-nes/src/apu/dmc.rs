@@ -110,13 +110,13 @@ impl Dmc {
                 let previous = self.output;
                 self.output = val & 0x7F;
                 if reduce_pop {
-                    // Mesen's rule (`ReduceDmcPopping`): a direct load that moves the level by
+                    // TendyEmu's `reduce_dmc_pop` option: a direct load that moves the level by
                     // more than `DMC_POP_THRESHOLD` keeps half of the move, so the click a
                     // mid-sample patch makes is halved instead of removed. The write still
                     // applies at once, like the console's, so the softened level *is* the
                     // channel's level — a save state taken while the option is on stores it.
-                    // Integer division truncates toward zero, as Mesen's does: 0 -> 127 lands on
-                    // 64 and 127 -> 0 on 63.
+                    // Integer division truncates toward zero: 0 -> 127 lands on 64 and
+                    // 127 -> 0 on 63.
                     let delta = i16::from(self.output) - i16::from(previous);
                     if delta.abs() > DMC_POP_THRESHOLD {
                         self.output = (i16::from(self.output) - delta / 2) as u8;
@@ -354,7 +354,7 @@ mod tests {
         assert_eq!(d.output, 0x7F, "the top bit is not part of the level");
     }
 
-    /// Mesen's `ReduceDmcPopping`: a move of more than 50 counts keeps half of it; a
+    /// TendyEmu's `reduce_dmc_pop` option: a move of more than 50 counts keeps half of it; a
     /// smaller one, or exactly the threshold, is left alone.
     #[test]
     fn the_pop_option_softens_a_large_direct_load() {
@@ -376,8 +376,8 @@ mod tests {
         d.write(1, 51, true);
         assert_eq!(d.output, 26, "51 - 51/2");
 
-        // Falling keeps half of the move too, truncating toward zero as Mesen's C++ does: the
-        // 127 -> 0 jump lands on 63, not 64.
+        // Falling keeps half of the move too, truncating toward zero: the 127 -> 0 jump lands
+        // on 63, not 64.
         let mut d = Dmc::default();
         d.write(1, 0x7F, false);
         d.write(1, 0x00, true);

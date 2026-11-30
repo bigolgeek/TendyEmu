@@ -42,7 +42,7 @@ fn sevenz_of(entries: &[(&str, &[u8])]) -> Vec<u8> {
     writer.finish().unwrap().into_inner()
 }
 
-/// One extension-led file per system (§3.3's table), with bytes no signature claims.
+/// One extension-led file per system (DESIGN §3.3's table), with bytes no signature claims.
 fn system_images() -> Vec<(&'static str, Vec<u8>, SystemKind, Format)> {
     vec![
         ("game.gb", vec![0x00; 0x150], SystemKind::Gb, Format::Gb),

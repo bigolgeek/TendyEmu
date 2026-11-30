@@ -36,16 +36,16 @@ const SGB_TITLE: &[u8] = b"Super GAMEBOY";
 /// Where the SGB program's own boot table sits in the cartridge image (`docs/SGB-SOUND.md` §1).
 const DRIVER_TABLE_AT: usize = 0x3_0000;
 
-/// Where that table's terminator has to land: `$3CAD9`, the end of the fifth payload (§1). The
+/// Where that table's terminator has to land: `$3CAD9`, the end of the fifth payload. The
 /// table is walked, not assumed, so this is the *check* — a file whose records do not add up to it
 /// is not the cartridge the document was measured on.
 const DRIVER_TABLE_END: usize = 0x3_CAD9;
 
-/// The SPC700 entry the terminator names, `$0400`: block 3 is the driver's code (§1).
+/// The SPC700 entry the terminator names, `$0400`: block 3 is the driver's code.
 const DRIVER_ENTRY: u16 = 0x0400;
 
 /// The port byte of the idle word `$A9A9`/`$A9A9` the SGB program leaves its driver at frame 120
-/// (§4): a port sends it too, right after starting the driver.
+///: a port sends it too, right after starting the driver.
 const IDLE_WORD: u8 = 0xA9;
 
 /// The SGB's sound chip, its four ports and the clock that drives it.
@@ -113,9 +113,9 @@ impl SgbSound {
     /// copy the five records at the image's table into APU RAM, start the SPC700 at the entry the
     /// table's terminator names, and leave the idle word `$A9A9`/`$A9A9` on the ports.
     ///
-    /// This is §1's "for a port, the upload can be skipped": the payloads are the file's own bytes in
+    /// This is the "for a port, the upload can be skipped": the payloads are the file's own bytes in
     /// file order, so loading them straight into APU RAM is what the 97-frame handshake leaves
-    /// behind, and the driver cannot tell the difference. The `$A9A9` message is §4's frame-120
+    /// behind, and the driver cannot tell the difference. The `$A9A9` message is the frame-120
     /// write, the first thing the program says to a driver that is running.
     ///
     /// `Err` is one line and leaves the chip exactly as it was (`Apu::new`): a file whose table is not
@@ -132,11 +132,11 @@ impl SgbSound {
         Ok(())
     }
 
-    /// Play one `SOUND` (`$08`) request: §2's two words on the ports, the `$2140` pair first.
+    /// Play one `SOUND` (`$08`) request: the two words on the ports, the `$2140` pair first.
     ///
     /// All four bytes go out raw — the driver decodes pitches, volumes and the mute bit itself — and
     /// the high byte of each pair goes out before its word is complete, the order the program's
-    /// 16-bit store produces: `$2141` before `$2140`, then `$2143` before `$2142` (§2).
+    /// 16-bit store produces: `$2141` before `$2140`, then `$2143` before `$2142`.
     pub fn play(&mut self, request: SoundRequest) {
         self.write_port(1, request.effect_a);
         self.write_port(0, request.music);
@@ -144,8 +144,8 @@ impl SgbSound {
         self.write_port(2, request.effect_b);
     }
 
-    /// Take one `SOU_TRN` (`$09`) block: §3's three steps — `$FF` on `$2140` to stop the driver, the
-    /// record list's payloads into APU RAM (the direct copy §1 says is equivalent to the uploader's
+    /// Take one `SOU_TRN` (`$09`) block: the three steps — `$FF` on `$2140` to stop the driver, the
+    /// record list's payloads into APU RAM (the direct copy the design says is equivalent to the uploader's
     /// handshake), then the SPC700 started at the address the terminator names.
     ///
     /// A refused transfer writes nothing at all: half a record list is worse than none, and the block
@@ -290,7 +290,7 @@ type DriverRecords<'a> = Vec<(u16, &'a [u8])>;
 /// refuses any table whose terminator is not the documented `$3CAD9`/`$0400`: another SGB cartridge
 /// would put its driver elsewhere, and copying its bytes to our addresses would run nothing.
 ///
-/// shortcut: no SHA-1 of the image is taken (§5 step 1's strong check), because that needs a new
+/// shortcut: no SHA-1 of the image is taken (the first step's strong check), because that needs a new
 /// dependency; the table's exact ending is what is checked instead. Add SHA-1 if a second SGB
 /// cartridge ever has to be told apart.
 fn driver_records(rom: &[u8]) -> Result<(DriverRecords<'_>, u16), String> {

@@ -120,11 +120,22 @@ fn state_round_trips_and_detached_block_is_three_zero_bytes() {
     assert_eq!(saved[saved.len() - 6..], [1, 3, 0, 0x02, 0x14, 0x05]);
 
     let mut fresh = console();
+    fresh.bus.expansion = ExpansionDevice::Fixed {
+        d1_4016: 0x02,
+        d4_4017: 0x14,
+        out: 0,
+    };
     fresh.load_state(&saved).expect("load");
-    assert_eq!(fresh.bus.expansion, nes.bus.expansion);
-    // Loading a plain state detaches the device again.
+    assert_eq!(
+        fresh.bus.expansion, nes.bus.expansion,
+        "the configured device gets its internal state back"
+    );
+    // A plain state has no device to restore into: what the frontend plugged in stays plugged in.
     fresh.load_state(&plain).expect("load");
-    assert_eq!(fresh.bus.expansion, ExpansionDevice::None);
+    assert!(
+        matches!(fresh.bus.expansion, ExpansionDevice::Fixed { .. }),
+        "a state cannot unplug the configured device (#131)"
+    );
 }
 
 #[test]
@@ -162,9 +173,15 @@ fn famicom_paddle_state_round_trips() {
     nes.bus.read(0x4017);
     let state = nes.save_state();
     let before = nes.bus.expansion.clone();
+    // The device is the frontend's setting; the state goes into the same device on load (#131).
+    let mut fresh = console();
+    fresh.bus.expansion = ExpansionDevice::Paddle(tendy_nes::controller::Paddle::default());
+    fresh.load_state(&state).expect("load");
+    assert_eq!(fresh.bus.expansion, before);
+    // A console configured without one stays without one.
     nes.bus.expansion = ExpansionDevice::None;
     nes.load_state(&state).expect("load");
-    assert_eq!(nes.bus.expansion, before);
+    assert_eq!(nes.bus.expansion, ExpansionDevice::None);
 }
 
 #[test]
@@ -181,7 +198,9 @@ fn power_pad_state_round_trips_with_its_read_position() {
     let before = nes.bus.power_pads.clone();
     let rest: Vec<u8> = (0..8).map(|_| nes.bus.read(0x4017) & 0x18).collect();
 
+    // The mat is configuration: the machine is set up with one before the state is loaded (#131).
     let mut fresh = console();
+    fresh.bus.attach_power_pad(1);
     fresh.load_state(&state).expect("load");
     assert_eq!(
         fresh.bus.power_pads, before,
@@ -197,10 +216,13 @@ fn power_pad_state_round_trips_with_its_read_position() {
         "the empty port stays empty"
     );
 
-    // A state saved with no mat detaches one again, like the other port devices.
+    // A state saved with no mat cannot unplug the configured one.
     let plain = console().save_state();
     fresh.load_state(&plain).expect("load");
-    assert!(fresh.bus.power_pads.iter().all(Option::is_none));
+    assert!(
+        fresh.bus.power_pads[1].is_some(),
+        "a state cannot detach the configured mat (#131)"
+    );
 }
 
 // --- The Family BASIC keyboard (NESdev "Family BASIC Keyboard") ---
@@ -358,6 +380,7 @@ fn keyboard_state_round_trips_mid_scan_and_a_stateless_save_still_loads() {
     let rest = scan_from_here(&mut nes);
 
     let mut fresh = console();
+    fresh.bus.expansion = ExpansionDevice::Keyboard(FamilyKeyboard::default());
     fresh.load_state(&state).expect("load");
     assert_eq!(
         fresh.bus.expansion, before,
@@ -369,10 +392,13 @@ fn keyboard_state_round_trips_mid_scan_and_a_stateless_save_still_loads() {
         "the scan continues where the state was taken"
     );
 
-    // A state saved with no device still loads, and detaches the keyboard.
+    // A state saved with no device still loads, and leaves the configured keyboard plugged in.
     let plain = console().save_state();
     fresh.load_state(&plain).expect("load");
-    assert_eq!(fresh.bus.expansion, ExpansionDevice::None);
+    assert!(
+        matches!(fresh.bus.expansion, ExpansionDevice::Keyboard(_)),
+        "a state cannot unplug the configured keyboard (#131)"
+    );
 }
 
 #[test]
