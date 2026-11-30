@@ -27,22 +27,23 @@ pub const PPU_IO_DECAY_DOTS: u32 = 20 * 262 * 341;
 
 /// OAM decay interval (spec `docs/spec-console-quirks.md` §3.1): a row of sprite DRAM
 /// that has gone longer than this many CPU cycles without being refreshed has lost its contents.
-/// Mesen2's `OamDecayCycleCount` (`NesPpu.h:36`); about 1.7 ms on NTSC, a little over one vblank.
-/// The comparison is Mesen's: a read within `<= OAM_DECAY_CYCLES` refreshes the row, `> ` decays it.
+/// NESdev's *PPU OAM* documents the decay and says a row survives at least one NTSC vblank
+/// (~1.3 ms); 3000 CPU cycles (~1.7 ms) is TendyEmu's calibration. A read within
+/// `<= OAM_DECAY_CYCLES` refreshes the row, `> ` decays it.
 pub const OAM_DECAY_CYCLES: u64 = 3000;
 
 /// The one dot the first-write glitch can fire on (spec `docs/spec-console-quirks.md` §3.3):
-/// Mesen's `_cycle == 257`, which is `self.dot == 258` here because `self.dot` is the next dot
-/// to process (the design). A CPU write to `$2000`/`$2005`/`$2006` that lands on this dot collides with the
-/// horizontal copy of `t` into `v`, so the copied bits come from the CPU data bus instead.
+/// nesdev's *PPU registers* documents the glitch as a write that starts on dot 257 and continues
+/// through dot 258, colliding with the horizontal copy of `t` into `v` so that open bus lands in
+/// the register. `self.dot` is the next dot to process, so the collision is `self.dot == 258`
+/// here (the design).
 pub const FIRST_WRITE_GLITCH_DOT: u16 = 258;
 
 /// Palette RAM at power-on: the 32 bytes the 2C02 leaves in `$3F00-$3F1F` before any code runs.
 ///
 /// Real hardware does not come up with a zeroed palette; these are the power-up colours. The
 /// values are the table `blargg_ppu_tests_2005.09.15b/power_up_palette` tests against and that
-/// TASVideos treats as the canonical emulation target, and the same array Mesen2 uses
-/// (`NesPpu.cpp`, `paletteRamBootValues`) when palette RAM is not randomised.
+/// TASVideos treats as the canonical emulation target.
 pub const POWER_UP_PALETTE: [u8; 32] = [
     0x09, 0x01, 0x00, 0x01, 0x00, 0x02, 0x02, 0x0D, 0x08, 0x10, 0x08, 0x24, 0x00, 0x00, 0x04,
     0x2C, //
@@ -694,7 +695,7 @@ impl Ppu {
     /// OAM decay stamps are *not* touched: a reset does not refresh DRAM (spec `docs/spec-console-quirks.md` §3.1).
     pub fn reset(&mut self) {
         let fresh = Ppu::new_aligned(0);
-        // Registers on the PPU's reset line (nesdev "PPU power up state"; Mesen2 `NesPpu::Reset`).
+        // Registers on the PPU's reset line (nesdev *PPU power up state*).
         self.ctrl = fresh.ctrl;
         self.mask = fresh.mask;
         self.t = fresh.t;
@@ -852,7 +853,7 @@ impl Ppu {
     /// With the quirk off this is [`Ppu::oam_read`] and nothing else — the default path and the
     /// first test here. With it on, a row read within [`OAM_DECAY_CYCLES`] of its stamp is refreshed;
     /// a staler row has lost its contents, so all eight bytes take the decay pattern and the stamp
-    /// is deliberately *not* refreshed (Mesen2 `ReadSpriteRam`), which is what makes a decayed row
+    /// is deliberately *not* refreshed (the design), which is what makes a decayed row
     /// keep reading as decayed until something writes it. Bits 2-4 of an attribute byte do not
     /// physically exist, so the pattern masks them.
     ///
@@ -1336,7 +1337,7 @@ impl Ppu {
         }
         // The 2C07 refreshes OAM during lines 265-310 whether rendering is on or not:
         // one read per row per line, so a row already stale when the window opens decays here
-        // exactly as Mesen's evaluation reads would, and fresh rows stay fresh. `oam_pal_refresh` is
+        // and fresh rows stay fresh. `oam_pal_refresh` is
         // derived (`oam_decay && PAL`), so this is a single false test on the default path and on
         // NTSC even with the quirk on.
         if self.quirks.oam_pal_refresh && self.dot == 1 && (265..=310).contains(&self.scanline) {
@@ -1368,8 +1369,7 @@ impl Ppu {
         // odd-frame test then cost nothing on the other 340 dots.
         // the skip samples the rendering-enabled state one dot late (the state
         // during dot 338, `rend_pipe[3]`), not `$2001` as of dot 339 (blargg ppu_vbl_nmi
-        // 10-even_odd_timing subtests 2-5; Mesen2 NesPpu: `_renderingEnabled` lags `$2001` by one
-        // dot and that delayed flag is what the cycle-339 skip tests).
+        // 10-even_odd_timing subtests 2-5).
         if self.dot == 340
             && odd_frame_skip
             && self.scanline == pre_render

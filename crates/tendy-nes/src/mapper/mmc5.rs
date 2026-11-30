@@ -8,8 +8,8 @@
 //! PPU memory access through `ppu_read`/`ppu_read_sprite`; this module keeps the chip's own
 //! fetch counter from those accesses, the way the real MMC5 watches the PPU address bus.
 //!
-//! References: NESdev wiki *MMC5* and *MMC5 audio*, Mesen2 `Core/NES/Mappers/Nintendo/MMC5.h`
-//! and `Audio/Mmc5Audio.h` for the fetch-sequenced split/extended-attribute substitutions.
+//! References: NESdev wiki *MMC5* and *MMC5 audio*, which document the fetch-sequenced
+//! split/extended-attribute substitutions this module follows.
 
 use crate::cart::{
     CartHooks, Mapper, Mirroring, RomData, chr_ram_slice, chr_read, chr_write, copy_prefix,

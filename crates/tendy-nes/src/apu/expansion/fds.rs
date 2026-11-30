@@ -1,10 +1,10 @@
 //! The 2C33 wavetable sound channel: the Famicom Disk System's expansion audio.
 //!
 //! The unit is a 64-step wavetable driven by a 20-bit accumulator, with a 32-entry modulation table
-//! stepping a 7-bit signed counter that bends the wave pitch. Register layout, unit tick rates and
-//! the envelope clock all follow the NESdev wiki's *FDS audio* reference; the mixed output is
-//! modelled the way FCEUX and puNES do it: the 6-bit DAC value scaled by the volume gain and master
-//! volume, through the channel's own one-pole ~2 kHz low-pass.
+//! stepping a 7-bit signed counter that bends the wave pitch. Register layout, unit tick rates, the
+//! envelope clock and the output chain all follow the NESdev wiki's *FDS audio* reference: the 6-bit
+//! DAC value scaled by the volume gain and master volume, through the channel's own one-pole ~2 kHz
+//! low-pass.
 //!
 //! Registers live at `$4040-$4097`; the board (`crate::mapper::fds`) owns one of these and forwards
 //! writes once `$4023` bit 1 has enabled the sound registers. The board then turns the channel's
@@ -180,7 +180,7 @@ impl FdsSound {
         }
     }
 
-    /// Power-on / reset-button state, as `FDSInit` leaves it in FCEUX: every register clear.
+    /// Power-on / reset-button state: every register clear.
     pub fn reset(&mut self) {
         let coeff = self.lowpass_coeff;
         *self = FdsSound {

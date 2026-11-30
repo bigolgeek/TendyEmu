@@ -33,7 +33,7 @@ impl Mmc3Irq {
             0xC001 => {
                 self.counter = 0;
                 self.reload = true;
-                // Mesen's McAcc.h: "Writing to $C001 resets pulse counter." The next fall is the
+                // $C001 clears the IRQ counter immediately (nesdev's *MMC3*). The next fall is the
                 // first of a new group and therefore delivers an impulse.
                 self.pulse = 0;
             }
@@ -73,8 +73,9 @@ impl Mmc3Irq {
         let fell = !a12 && self.a12;
         if self.acc {
             if fell {
-                // Mesen's McAcc.h NotifyVramAddressChange: `_counter++`, clock when it reads 1, wrap
-                // back to 0 when it reads 8 — so the impulses land on falls 1, 9, 17, ... of a group.
+                // MC-ACC uses a ÷8 prescaler clocked by falling edges instead of filtering A12
+                // (nesdev's *MMC3*): the prescaler counts 1..8 and clocks at 1, so the impulses
+                // land on falls 1, 9, 17, ... of a group.
                 self.pulse = self.pulse % 8 + 1;
                 if self.pulse == 1 {
                     self.clock();
@@ -745,7 +746,7 @@ mod tests {
     }
 
     /// Submapper 3 (MC-ACC): eight consecutive A12 falls deliver exactly one clock impulse
-    /// (Mesen's McAcc.h: `_counter++`, clock at 1, wrap to 0 at 8). Every fall is still *seen*, but
+    /// (nesdev's *MMC3*: a ÷8 prescaler clocked by falling edges). Every fall is still *seen*, but
     /// only the group's first one clocks, because the cartridge divides A12 down by 8.
     #[test]
     fn submapper3_clocks_once_per_eight_a12_falls() {

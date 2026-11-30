@@ -5,27 +5,24 @@
 //! The decoders are pure `&[u8] -> Vec<u8>` functions, so they are tested on handcrafted
 //! patches. [`beside`] and [`apply_path`] are the only functions that touch the filesystem.
 //!
-//! The behaviour is ported from reference implementations rather than invented:
+//! Each decoder implements its published format:
 //!
-//! - **IPS** follows SourMesen/Mesen2 `Utilities/Patches/IpsPatcher.cpp`
-//!   (`IpsPatcher::PatchBuffer`): `PATCH` magic, 3-byte big-endian offsets, 5-byte record
-//!   headers (offset + 16-bit length), a zero length meaning an RLE record (16-bit repeat
-//!   count + one value byte), records applied in file order and growing the image (new bytes
-//!   zero-filled), the `EOF` terminator, and the optional 3-byte truncation length some rips
-//!   append after `EOF`.
-//! - **BPS** follows byuu's BPS v1 specification (public domain, <https://byuu.org/>), with the
-//!   action loop and relative copy-offset arithmetic matching SourMesen/Mesen2
-//!   `Utilities/Patches/BpsPatcher.cpp` (`BpsPatcher::PatchBuffer`): `BPS1` magic, variable-length
-//!   numbers, SourceRead / TargetRead / SourceCopy / TargetCopy actions, then three big-endian
-//!   CRC32 values (source, target, patch). The footer CRCs are verified - checking them is the
-//!   point of the format - and a copy that leaves the image is an error instead of a silently
-//!   clamped read.
-//! - **UPS** follows byuu's UPS v1 specification as implemented by RomPatcher.js
-//!   (`UPS.prototype.apply`) and Mesen2 `Utilities/Patches/UpsPatcher.cpp`: `UPS1` magic, input
-//!   and output sizes as variable-length numbers, blocks of "skip" + XOR bytes terminated by a
-//!   `0x00`, then three little-endian CRC32 values (input, output, patch). The `0x00` terminator
-//!   counts against the target pointer but is not written. UPS is bi-linear: applying the same
-//!   patch again restores the original file.
+//! - **IPS** follows ZeroSoft's IPS specification (<https://zerosoft.zophar.net/ips.php>):
+//!   `PATCH` magic, 3-byte big-endian offsets, 5-byte record headers (offset + 16-bit length),
+//!   a zero length meaning an RLE record (16-bit repeat count + one value byte), records
+//!   applied in file order and growing the image (new bytes zero-filled), and the `EOF`
+//!   terminator. Some rips append a 3-byte truncation length after `EOF`; it is honoured
+//!   because those rips rely on it.
+//! - **BPS** follows Near's BPS v1 specification (<https://www.romhacking.net/documents/746/>):
+//!   `BPS1` magic, variable-length numbers, SourceRead / TargetRead / SourceCopy / TargetCopy
+//!   actions, then three big-endian CRC32 values (source, target, patch). The footer CRCs are
+//!   verified - checking them is the point of the format - and a copy that leaves the image is
+//!   an error instead of a silently clamped read.
+//! - **UPS** follows Near's UPS v1 specification (<https://www.romhacking.net/documents/392/>):
+//!   `UPS1` magic, input and output sizes as variable-length numbers, blocks of "skip" + XOR
+//!   bytes terminated by a `0x00`, then three little-endian CRC32 values (input, output,
+//!   patch). The `0x00` terminator counts against the target pointer but is not written. UPS
+//!   is bi-linear: applying the same patch again restores the original file.
 //!
 //! Deliberately out of scope: IPS32 (`EEOF` with 32-bit offsets). It is reported as
 //! [`PatchError::Unsupported`] instead of being half-applied.
@@ -158,8 +155,8 @@ pub fn ips_patch(rom: &[u8], patch: &[u8]) -> Result<Vec<u8>, PatchError> {
 
     let mut out = rom.to_vec();
     let mut pos = IPS_MAGIC.len();
-    // The optional 3-byte truncation length that may follow `EOF` (Mesen2 reads it, so rips that
-    // rely on it must work here too).
+    // The optional 3-byte truncation length that some rips append after `EOF`; the rips rely on
+    // it, so it has to work here.
     let mut truncate: Option<usize> = None;
 
     loop {
@@ -224,7 +221,7 @@ pub fn ips_patch(rom: &[u8], patch: &[u8]) -> Result<Vec<u8>, PatchError> {
     if pos != patch.len() {
         return Err(PatchError::TrailingData(patch.len() - pos));
     }
-    // Mesen2 only truncates when the extension actually shortens the image.
+    // The extension only truncates when it actually shortens the image.
     if let Some(length) = truncate
         && length < out.len()
     {

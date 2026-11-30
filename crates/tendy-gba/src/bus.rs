@@ -557,8 +557,8 @@ impl Bus {
         // repeating channel does not consume table rows during the hidden lines: hardware report on
         // gbadev.org ("hblank DMA does not trigger during vblank ... you need to stop the dma
         // transfer and reset the registers on the vblank period"), which is why the Classic NES
-        // ports re-arm their 160-row per-scanline tables in V-Blank. mGBA gates the same way
-        // (`video.c`, `vcount < 160`). GBATEK's DISPSTAT flag range is about the flag, not this.
+        // ports re-arm their 160-row per-scanline tables in V-Blank. GBATEK's DISPSTAT flag range
+        // is about the flag, not this.
         if self.lcd.line >= VBLANK_FIRST_LINE {
             return 0;
         }

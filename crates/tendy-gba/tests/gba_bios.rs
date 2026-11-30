@@ -1231,8 +1231,8 @@ fn a_v_blank_that_arrives_during_the_256k_clear_is_taken_before_the_32k_one() {
     // handler switches into System mode", and "In some cases the BIOS may allow interrupts to be
     // executed from inside of the SWI procedure." This slice clears the 256K first and the 32K —
     // where a cartridge keeps the interrupt handler it is about to erase — last (GBATEK prints no
-    // order; mGBA's `_RegisterRamReset` in `src/gba/bios.c` clears the 256K before the 32K too),
-    // so a V-Blank that arrives during the 256K clear is serviced by a handler that is still there.
+    // order; the order is this slice's choice, picked so a V-Blank that arrives during the 256K
+    // clear is serviced by a handler that is still there).
     let mut gba = machine(&[]);
     // The handler, in the 32K the call erases last: `mov r4,#1` / `bx lr` — two words, not three.
     // It does not acknowledge `IF` itself; the test writes `IF` from the test side after the handler

@@ -11,12 +11,13 @@
 //!   `$4032` drive status,
 //! * `$4040-$40A0` for the wavetable sound channel, which lives in [`crate::apu::expansion::fds`].
 //!
-//! The disk side model follows FCEUX's `src/fds.cpp`: the drive hands over one byte per transfer,
-//! walking the block structure of the side (`$38`-byte disk info, 2-byte file count, 16-byte file
+//! The disk side model is TendyEmu's, laid over the block structure the NESdev wiki's *FDS disk
+//! format* page and the FDS technical reference document: the drive hands over one byte per
+//! transfer, walking the side's blocks (`$38`-byte disk info, 2-byte file count, 16-byte file
 //! header, `1 + size` file data). Each transfer takes [`BYTE_TRANSFER_CYCLES`] CPU cycles — 150
-//! cycles per byte is 95.4 kbit/s at 1.789 MHz, the Quick Disk's documented data rate and the
-//! constant FCEUX uses — and raises the byte-transfer flag (`$4030` bit 7) plus the disk IRQ when
-//! `$4025` bit 7 enables it.
+//! cycles per byte is 95.4 kbit/s at 1.789 MHz, matching the "very sluggish 12KB/sec" the FDS
+//! technical reference quotes for the RAM adaptor — and raises the byte-transfer flag (`$4030`
+//! bit 7) plus the disk IRQ when `$4025` bit 7 enables it.
 
 use crate::apu::expansion::fds::FdsSound;
 use crate::cart::{
@@ -436,7 +437,7 @@ impl Fds {
                 self.schedule_transfer();
             }
             if val & 0x02 != 0 {
-                // Motor stop resets the seek position on the model FCEUX uses.
+                // Motor stop resets the seek position (not documented; TendyEmu's drive model).
                 self.reset_seek();
             }
         }
@@ -451,7 +452,8 @@ impl Fds {
             return; // read mode (or no disk): nothing to store
         }
         if !self.disk_access {
-            // FCEUX's model consumes the first staged byte at the start of a block.
+            // The first staged byte after a block change is consumed at the start of the block
+            // (not documented; TendyEmu's drive model).
             self.disk_access = true;
             return;
         }
@@ -1067,7 +1069,7 @@ mod tests {
         assert_eq!(b.block, BLOCK_FILE_DATA);
         // Write mode: $4025 bit 2 clear (IRQ, CRC and scan stay set).
         b.ext_write(0x4025, SCAN_READ & !0x04);
-        // The first staged byte after a block change is dropped, as in FCEUX's model.
+        // The first staged byte after a block change is dropped (the drive model).
         b.ext_write(0x4024, 0x11);
         b.ext_write(0x4024, 0x22);
         assert_eq!(b.sides[0][FILE_DATA_AT], 0x22);

@@ -1240,12 +1240,11 @@ struct Region {
 /// The five memories a `RegisterRamReset` clears, in the order this slice clears them: the 256K
 /// on-board WRAM first and the 32K on-chip WRAM **last**.
 ///
-/// GBATEK prints the flags and no order (`G:95585-95606`), and mGBA's `_RegisterRamReset`
-/// (`src/gba/bios.c`) clears the 256K before the 32K; that pair is the one a cartridge can observe,
-/// because a cartridge keeps its interrupt handler in the 32K. 1896 Robot Wars erases its own
-/// handler with this call and is cut by the next V-Blank 280 540 cycles into the 256K clear, so a
-/// call that erased the 32K first would take that interrupt on erased code — not something a
-/// shipped game does.
+/// GBATEK prints the flags and no order (`G:95585-95606`), so the order is this slice's choice,
+/// not a documented one. The 256K/32K pair is the one a cartridge can observe, because a cartridge
+/// keeps its interrupt handler in the 32K. 1896 Robot Wars erases its own handler with this call
+/// and is cut by the next V-Blank 280 540 cycles into the 256K clear, so a call that erased the 32K
+/// first would take that interrupt on erased code — not something a shipped game does.
 const REGIONS: [Region; 5] = [
     Region {
         flag: 0x01,
@@ -1410,10 +1409,10 @@ fn register_ram_reset(cpu: &mut Cpu, bus: &mut Bus) -> u32 {
     bus.io[bus::DISPCNT] = 0x80;
     bus.io[bus::DISPCNT + 1] = 0;
     clear_regions(cpu, bus, flags & 0x1F);
-    // Bits 5-7 reset groups of I/O registers. GBATEK prints the groups and no order, and the clears
-    // run first here as they do in mGBA's `_RegisterRamReset` (`src/gba/bios.c`). The I/O page this
-    // slice owns is small enough that the honest thing is to say which of them it clears rather
-    // than pretend to a full register file.
+    // Bits 5-7 reset groups of I/O registers. GBATEK prints the groups and no order; the clears
+    // run first here (the order is this slice's choice, not documented). The I/O page this slice
+    // owns is small enough that the honest thing is to say which of them it clears rather than
+    // pretend to a full register file.
     if flags & 0x80 != 0 {
         for offset in [DISPSTAT, WAITCNT, WAITCNT + 1, IE, IE + 1] {
             bus.io[offset] = 0;

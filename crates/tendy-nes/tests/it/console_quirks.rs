@@ -734,8 +734,8 @@ fn warmup_console(timing: u8) -> Nes {
 }
 
 /// While the reset signal is up, `$2000`, `$2001`, `$2005` and `$2006` are ignored — the scroll
-/// latch does not even toggle — but the write still lands in the PPU's I/O latch (the design; Mesen2
-/// runs `SetOpenBus` before its early return).
+/// latch does not even toggle — but the write still lands in the PPU's I/O latch (the design; the
+/// latch takes the write before the register gates are checked).
 #[test]
 fn warmup_ignores_2000_2001_2005_2006() {
     let mut cart = load(&loop_rom(0x08, 0)).expect("mapper");
@@ -757,7 +757,8 @@ fn warmup_ignores_2000_2001_2005_2006() {
 
 /// The registers the reset signal does *not* gate keep working during the warm-up. `$2007` differs
 /// from a plain read in one way only: the read buffer is held clear, so a buffered read returns 0
-/// while `v` still steps and palette reads still return palette data (the design, nesdev over Mesen).
+/// while `v` still steps and palette reads still return palette data (the design; nesdev's *PPU
+/// registers* has the I/O latch and the held read buffer).
 #[test]
 fn warmup_keeps_2002_2003_2004_2007_working() {
     let mut cart = load(&loop_rom(0x08, 0)).expect("mapper");

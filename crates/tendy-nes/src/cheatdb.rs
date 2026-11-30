@@ -9,8 +9,8 @@
 //! `cht/Nintendo - Nintendo Entertainment System`
 //! (<https://github.com/libretro/libretro-database>).
 //!
-//! FCEUX does not read or write this format: `FCEU_LoadGameCheats` (`fceux/src/cheat.cpp`)
-//! parses `[S][C][:]AAAA:VV[:CC]:name` lines, a notation with no `key = value` at all. Reading
+//! FCEUX does not read or write this format: its own cheat files are
+//! `[S][C][:]AAAA:VV[:CC]:name` lines, a notation with no `key = value` at all. Reading
 //! an FCEUX cheat file is its own format, and nothing here guesses at one.
 //!
 //! ```text

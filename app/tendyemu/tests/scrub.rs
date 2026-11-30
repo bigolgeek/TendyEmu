@@ -1,8 +1,9 @@
 //! DESIGN §8 (#11): the public tree carries no private bookkeeping.
 //!
-//! Three gates over `git ls-files`: drive-letter and home-folder paths, internal job and card
-//! ids, and a local extra list named by `TENDY_SCRUB_EXTRA`. Every test fails with the full list
-//! of `file:line` hits. Binary files, `LICENSE*` and this file are skipped.
+//! Four gates over `git ls-files`: drive-letter and home-folder paths, internal job and card
+//! ids, a local extra list named by `TENDY_SCRUB_EXTRA`, and comments that claim behaviour
+//! follows another emulator's code. Every test fails with the full list of `file:line` hits.
+//! Binary files, `LICENSE*` and this file are skipped.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -338,4 +339,187 @@ fn no_extra_patterns_tracked() {
         }
     }
     assert_no_hits("patterns from TENDY_SCRUB_EXTRA are tracked", &hits);
+}
+
+// ---------------------------------------------------------------------------------------------
+// #156: provenance. Naming another emulator is fine for a file format it defines or in a
+// comparison; claiming our behaviour follows its code is what this gate stops.
+// ---------------------------------------------------------------------------------------------
+
+/// Programs whose code a comment must not cite as the source of our behaviour.
+const EMULATORS: &[&str] = &[
+    "mGBA",
+    "NanoBoyAdvance",
+    "higan",
+    "Mesen2",
+    "Mesen",
+    "FCEUX",
+    "bsnes",
+    "Snes9x",
+    "SameBoy",
+    "Gambatte",
+    "VisualBoyAdvance",
+    "puNES",
+    "Nestopia",
+    "BizHawk",
+    "RetroArch",
+    "RustyNES",
+    "ares",
+];
+
+/// A format whose reader is another program's source, or a plain-language "as" that names a
+/// program only to say how a file looks: the kept format lines. The gate scans for the brief's
+/// whole pattern, so these are the lines it would otherwise flag.
+const PROVENANCE_ALLOWED: &[(&str, &str)] = &[
+    ("crates/tendy-nes/src/cheatdb.rs", "cheat_manager.c"),
+    ("crates/tendy-nes/src/cheatdb.rs", "not written as a number"),
+    (
+        "crates/tendy-nes/src/cheatdb.rs",
+        "not the same as RetroArch's default",
+    ),
+    ("crates/tendy-nes/src/cheatdb.rs", "as a bool"),
+    ("crates/tendy-nes/src/movie.rs", "as text; BizHawk"),
+    ("crates/tendy-nes/tests/it/movie.rs", "as a `.bk2`"),
+    (
+        "crates/tendy-nes/tests/it/symbols.rs",
+        "asm6f's `-n` option",
+    ),
+];
+
+/// At most `max` bytes of `s` starting at byte `start`, stopping on a char boundary.
+fn window(s: &str, start: usize, max: usize) -> &str {
+    let mut end = start;
+    for (i, c) in s[start..].char_indices() {
+        if i >= max {
+            break;
+        }
+        end = start + i + c.len_utf8();
+    }
+    &s[start..end]
+}
+
+/// `needle` in `haystack`, bounded by non-alphanumerics on both sides.
+fn contains_word(haystack: &str, needle: &str) -> bool {
+    let mut from = 0;
+    while let Some(at) = haystack[from..].find(needle) {
+        let start = from + at;
+        let end = start + needle.len();
+        let before = haystack[..start].chars().next_back();
+        let after = haystack[end..].chars().next();
+        let bounded = |c: Option<char>| !matches!(c, Some(c) if c.is_ascii_alphanumeric());
+        if bounded(before) && bounded(after) {
+            return true;
+        }
+        from = end;
+    }
+    false
+}
+
+/// Does `window` contain a C source extension (`.c`, `.cpp`, `.h`) as a whole token?
+fn has_source_extension(window: &str) -> bool {
+    for ext in [".cpp", ".c", ".h"] {
+        let mut from = 0;
+        while let Some(at) = window[from..].find(ext) {
+            let end = from + at + ext.len();
+            let after = window[end..].chars().next();
+            if !matches!(after, Some(c) if c.is_ascii_alphanumeric() || c == '_') {
+                return true;
+            }
+            from = end;
+        }
+    }
+    false
+}
+
+/// `as Mesen does`, `follows FCEUX`, `modelled on mGBA`: a verb of derivation, then a program name
+/// within the rest of the clause.
+fn claims_borrowed_behaviour(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    [
+        "as",
+        "like",
+        "follows",
+        "matching",
+        "modelled",
+        "ported from",
+    ]
+    .iter()
+    .any(|verb| {
+        let mut from = 0;
+        while let Some(at) = lower[from..].find(verb) {
+            let start = from + at;
+            let end = start + verb.len();
+            let before = lower[..start].chars().next_back();
+            let clause = window(&lower, end, 40);
+            from = end;
+            if matches!(before, Some(c) if c.is_ascii_alphanumeric()) {
+                continue;
+            }
+            if EMULATORS
+                .iter()
+                .any(|name| contains_word(clause, &name.to_ascii_lowercase()))
+            {
+                return true;
+            }
+        }
+        false
+    })
+}
+
+/// `... Mesen2 `NesPpu.cpp``, `... mGBA's `src/gba/bios.c``: a program name and one of its C files.
+fn cites_emulator_source(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    EMULATORS.iter().any(|name| {
+        let name = name.to_ascii_lowercase();
+        let mut from = 0;
+        while let Some(at) = lower[from..].find(&name) {
+            let end = from + at + name.len();
+            let tail = window(&lower, end, 60);
+            from = end;
+            if has_source_extension(tail) {
+                return true;
+            }
+        }
+        false
+    })
+}
+
+#[test]
+fn no_emulator_provenance_claims() {
+    // The gate bites: a planted line of each shape is caught, and a format line is not.
+    assert!(cites_emulator_source(
+        "// follows Mesen2 `Utilities/Patches/IpsPatcher.cpp`"
+    ));
+    assert!(cites_emulator_source(
+        "// the order mGBA's `src/gba/bios.c` uses"
+    ));
+    assert!(claims_borrowed_behaviour("// the same loop as Mesen2 does"));
+    assert!(claims_borrowed_behaviour("// modelled on FCEUX"));
+    assert!(claims_borrowed_behaviour("// follows puNES here"));
+    assert!(!claims_borrowed_behaviour(
+        "// BizHawk writes its entries in UTF-8"
+    ));
+    assert!(!cites_emulator_source("// Mesen `hires.txt` tile rules"));
+    assert!(!cites_emulator_source(
+        "// asm6f writes FCEUX-format `.nl` files"
+    ));
+
+    let mut hits = Vec::new();
+    for file in tracked_files() {
+        for (number, line) in file.text.lines().enumerate() {
+            let allowed = PROVENANCE_ALLOWED
+                .iter()
+                .any(|(path, fragment)| file.path.ends_with(path) && line.contains(fragment));
+            if allowed {
+                continue;
+            }
+            if claims_borrowed_behaviour(line) || cites_emulator_source(line) {
+                hits.push(hit(&file, number + 1, line));
+            }
+        }
+    }
+    assert_no_hits(
+        "comments claim behaviour follows another emulator's code",
+        &hits,
+    );
 }

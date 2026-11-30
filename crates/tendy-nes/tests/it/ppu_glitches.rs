@@ -79,7 +79,7 @@ fn fill_oam(nes: &mut Nes) {
 // ---------------------------------------------------------------------------------------------
 
 /// A row read exactly `OAM_DECAY_CYCLES` after it was refreshed is still there, and the read
-/// refreshes it (Mesen's comparison is `<=`).
+/// refreshes it (the rule is `<=`).
 #[test]
 fn oam_row_survives_exactly_3000_cycles() {
     let (mut ppu, mut cart) = decay_ppu();
@@ -102,7 +102,7 @@ fn oam_row_survives_exactly_3000_cycles() {
 }
 
 /// One cycle later the row has decayed: all eight bytes take the decay pattern and the stamp is not
-/// refreshed (Mesen), so the row keeps reading as decayed. Other rows are untouched.
+/// refreshed (the design), so the row keeps reading as decayed. Other rows are untouched.
 #[test]
 fn oam_row_decays_after_3001_cycles() {
     let (mut ppu, mut cart) = decay_ppu();
@@ -449,7 +449,7 @@ fn scroll_glitch_2006_on_coarse_x_increment() {
     );
     assert_eq!(
         on.t, on.v,
-        "the glitch corrupts t as well (Mesen: \"both V and T\")"
+        "the glitch corrupts t as well: open bus lands in it before the copy"
     );
     assert_eq!(
         off.v,
@@ -540,7 +540,7 @@ fn scroll_glitch_2006_one_dot_away_is_clean() {
     }
 }
 
-/// Rendering off: Mesen only applies the glitch while rendering, so the quirk cannot arm.
+/// Rendering off: the glitch only applies while rendering, so the quirk cannot arm.
 #[test]
 fn scroll_glitch_2006_needs_rendering() {
     let (mut on, mut cart) = at_dot(6, 0x00);
