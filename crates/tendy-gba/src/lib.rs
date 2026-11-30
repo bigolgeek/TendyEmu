@@ -99,7 +99,11 @@ const STATE_MAGIC: [u8; 4] = *b"GBAG";
 /// buffer would otherwise resume with an empty one. Version 12 appends the `RegisterRamReset`
 /// clears a V-Blank cut short and the address that call is parked at, which a state taken inside
 /// one needs to know which regions are still to be cleared and where the handler returns to.
-const STATE_VERSION: u16 = 12;
+/// Version 13 appends the byte a cut-short clear had reached, the whole of a `CpuSet`/`CpuFastSet`
+/// an interrupt took (its next source, destination and count, and the `R2` that describes it), the
+/// address that copy is parked at, and the `4000800h` wait control the 256K WRAM is priced from —
+/// which a state taken after a cartridge overclocked the WRAM would otherwise lose.
+const STATE_VERSION: u16 = 13;
 
 /// One section of a state payload: the label a byte breakdown reports and the bytes it wrote.
 ///
@@ -437,7 +441,7 @@ impl Gba {
         let mut iwram = Box::new([0u8; bus::IWRAM_SIZE]);
         let mut vram = Box::new([0u8; bus::VRAM_SIZE]);
         let mut bios_state = [0u8; bios::Bios::STATE_LEN];
-        let mut timing = [0u8; 20];
+        let mut timing = [0u8; 24];
         r.bytes_into(&mut io)?;
         r.bytes_into(&mut palette)?;
         r.bytes_into(&mut oam)?;

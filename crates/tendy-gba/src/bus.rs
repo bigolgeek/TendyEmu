@@ -184,6 +184,28 @@ pub const IME: usize = 0x208;
 pub const POSTFLG: usize = 0x300;
 /// `HALTCNT` (`$04000301`): a store here stops the CPU (GBATEK, *4000301h - HALTCNT*).
 pub const HALTCNT: usize = 0x301;
+/// `4000800h` — Undocumented - Internal Memory Control. It sits outside the 1 KiB I/O page
+/// ([`IO_SIZE`]) and is the one I/O register the hardware mirrors across the whole I/O area.
+pub const INTERNAL_MEM_CTRL: u32 = 0x0400_0800;
+/// The register's post-boot value. GBATEK, *4000800h - Internal Memory Control*: "Initialized to
+/// 0D000020h (by hardware)" — bits 24-27 `0Dh` (2 waitstates for the 256K WRAM), bit 5 set (the
+/// 256K is enabled). Those waitstates are exactly the `3/3/6` this bus charged before the register
+/// was modelled, so a cartridge that never writes it sees no change.
+pub const MEMCTRL_POST_BOOT: u32 = 0x0D00_0020;
+/// The bits of [`INTERNAL_MEM_CTRL`] a store can change: 0-3, 5 (the documented flags), 24-27 (the
+/// WRAM wait control) and 28-31 (GBATEK: "Unknown (Read/Write-able)"). Bits 4 and 6-23 are "Unused
+/// (0)" and read back as zero.
+const MEMCTRL_MASK: u32 = 0xFF00_002F;
+
+/// The byte lane of [`INTERNAL_MEM_CTRL`] an address names, or `None` for the rest of the I/O area.
+///
+/// GBATEK, *4000800h - Internal Memory Control (R/W)*: "Unlike all other I/O registers, this
+/// register is mirrored across the whole I/O area (in increments of 64K, ie. at 4000800h,
+/// 4010800h, 4020800h, ..., 4FF0800h)".
+fn memctrl_lane(addr: u32) -> Option<usize> {
+    let offset = addr & 0xFF_FFFF;
+    (offset >= IO_SIZE as u32 && (offset & !3) & 0xFFFF == 0x0800).then_some((offset & 3) as usize)
+}
 
 /// The high bytes of the three registers whose two halves are answered separately. Named because a
 /// `match` arm is a pattern and `DISPSTAT + 1` is an expression.
@@ -324,6 +346,11 @@ pub struct Bus {
     pub rtc: Option<Rtc>,
     /// The frame clock.
     pub lcd: Lcd,
+    /// `4000800h`, the Internal Memory Control register: the only thing that decides what the 256K
+    /// WRAM's accesses cost. It is not in `io` because it is not in the I/O page — GBATEK's map
+    /// calls `04000400h-04FFFFFFh` "Not used", and this one register is the exception, mirrored
+    /// across that whole area in 64K steps.
+    pub memctrl: u32,
     /// The four timers: their counters and prescaler remainders, clocked by [`Bus::tick`]. Their
     /// registers are answered by [`Timers`] rather than kept in `io`, because a read of `TMxCNT_L`
     /// returns a counter that no store ever wrote.
@@ -413,6 +440,7 @@ impl Bus {
             save,
             rtc,
             lcd: Lcd::new(),
+            memctrl: MEMCTRL_POST_BOOT,
             timers: Timers::new(),
             dma: Dma::new(),
             sound: Sound::new(),
@@ -985,16 +1013,18 @@ impl Bus {
             .sum()
     }
 
-    /// The timing state a save state has to carry: the prefetch buffer's position and depth, and the
-    /// two addresses that decide whether the next access is sequential. `u32::MAX` is `None`.
-    pub fn encode_timing(&self) -> [u8; 20] {
-        let mut bytes = [0u8; 20];
+    /// The timing state a save state has to carry: the prefetch buffer's position and depth, the
+    /// two addresses that decide whether the next access is sequential, and the wait control the
+    /// 256K WRAM is priced from. `u32::MAX` is `None`.
+    pub fn encode_timing(&self) -> [u8; 24] {
+        let mut bytes = [0u8; 24];
         for (index, value) in [
             self.prefetch_next.unwrap_or(u32::MAX),
             self.last_fetch_end.unwrap_or(u32::MAX),
             self.last_data_end.unwrap_or(u32::MAX),
             self.waits,
             u32::from(self.prefetch_count),
+            self.memctrl,
         ]
         .into_iter()
         .enumerate()
@@ -1005,7 +1035,7 @@ impl Bus {
     }
 
     /// Restore [`Bus::encode_timing`]'s body.
-    pub fn decode_timing(&mut self, bytes: &[u8; 20]) {
+    pub fn decode_timing(&mut self, bytes: &[u8; 24]) {
         let word = |at: usize| {
             u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
         };
@@ -1015,6 +1045,7 @@ impl Bus {
         self.last_data_end = none(word(8));
         self.waits = word(12);
         self.prefetch_count = word(16).min(u32::from(PREFETCH_HALFWORDS)) as u8;
+        self.memctrl = word(20);
     }
 
     /// The four timers as this state's payload holds them: reload, counter, control and prescaler
@@ -1058,13 +1089,16 @@ impl Bus {
             // BIOS ROM 32-bit 1/1/1, Work RAM 32K 1/1/1, I/O 1/1/1, OAM 1/1/1 *.
             0x00 | 0x01 | 0x03 | 0x04 => 1,
             0x07 => 1 + u32::from(contended),
-            // Work RAM 256K 16-bit: "3/3/6 **".
+            // Work RAM 256K 16-bit: "3/3/6 **", where the figures are the *post-boot default* of
+            // the wait control in `4000800h`. GBATEK, *4000800h - Internal Memory Control*:
+            // "The default value 0Dh in Bits 24-27 selects 2 waitstates for 256K WRAM (ie. 3/3/6
+            // cycles 8/16/32bit accesses). The fastest possible setting would be 0Eh (1 waitstate,
+            // 2/2/4 cycles for 8/16/32bit), that works on GBA and GBA SP only, the GBA Micro locks
+            // up with that setting". One waitstate is one cycle on the 8- and 16-bit access, and a
+            // 32-bit access is two 16-bit ones.
             0x02 => {
-                if width >= 4 {
-                    6
-                } else {
-                    3
-                }
+                let waits = self.ewram_waits();
+                if width >= 4 { 2 * waits + 2 } else { waits + 1 }
             }
             // Palette RAM and VRAM: "1/1/2 *".
             0x05 | 0x06 => {
@@ -1079,6 +1113,18 @@ impl Bus {
             // A read of nothing still takes a cycle.
             _ => 1,
         }
+    }
+
+    /// The wait states the 256K WRAM's accesses pay, from [`Bus::memctrl`]'s bits 24-27.
+    ///
+    /// GBATEK, *4000800h - Internal Memory Control*: "24-27 Wait Control WRAM 256K (0-14 = 15..1
+    /// Waitstates, 15=Lockup)". A `15` is a documented bus lockup, and a machine that stops is not
+    /// something this emulator models — there would be nothing left for a cartridge to do — so it
+    /// costs as the fastest legal setting, `14`.
+    fn ewram_waits(&self) -> u32 {
+        // `24-27 Wait Control WRAM 256K (0-14 = 15..1 Waitstates, 15=Lockup)`: a stopped machine is
+        // not modelled, so the lockup setting is held at the fastest legal 14 waits.
+        (15 - ((self.memctrl >> 24) & 0xF)).min(14)
     }
 
     /// `DISPSTAT` as the CPU reads it: the stored bits 3-15 with the three status bits derived from
@@ -1381,6 +1427,9 @@ impl Bus {
             // On-chip work RAM, mirrored every 32 KiB.
             0x03 => self.iwram[(addr as usize) & (IWRAM_SIZE - 1)],
             0x04 => {
+                if let Some(lane) = memctrl_lane(addr) {
+                    return Some(self.memctrl.to_le_bytes()[lane]);
+                }
                 let offset = (addr & 0xFF_FFFF) as usize;
                 if offset >= IO_SIZE {
                     return None;
@@ -1474,6 +1523,12 @@ impl Bus {
             0x02 => self.ewram[(addr as usize) & (EWRAM_SIZE - 1)] = value,
             0x03 => self.iwram[(addr as usize) & (IWRAM_SIZE - 1)] = value,
             0x04 => {
+                if let Some(lane) = memctrl_lane(addr) {
+                    let shift = 8 * lane;
+                    self.memctrl = (self.memctrl & !(0xFF << shift)) | (u32::from(value) << shift);
+                    self.memctrl &= MEMCTRL_MASK;
+                    return;
+                }
                 let offset = (addr & 0xFF_FFFF) as usize;
                 if offset < IO_SIZE {
                     self.io_write8(offset, value);
