@@ -5,7 +5,7 @@
 > is `crates/tendy-spc/src/…`, because the SPC700 and the DSP are a crate of their own
 > (`crates/tendy-snes/src/apu/` re-exports them on the old paths), and the front end
 > (`src/main.rs`, `src/menu.rs`, `src/config.rs`, …) is `app/tendyemu/src/…`. Citations of
-> `SPEC.md`, `docs/DESIGN.md`, `docs/COMPAT-snes.md`, `docs/spec-menu-status-bar.md`,
+> `SPEC.md`, `docs/DESIGN.md`, `docs/spec-menu-status-bar.md`,
 > `docs/reuse-map.md` and `docs/SGB-SOUND.md` name snes-rust's documents, not this
 > repository's; their section numbers are snes-rust's.
 
