@@ -45,6 +45,7 @@ fn hash(nes: &Nes) -> u64 {
 
 #[test]
 fn record_then_play_reproduces_frame_hashes() {
+    crate::skip_without_roms!();
     let rom = rom_file("AccuracyCoin.nes");
     let mut a = Nes::new(&rom).unwrap();
     let mut recorder = Recorder::new(vec![("version".to_string(), "3".to_string())]);
@@ -70,6 +71,7 @@ fn record_then_play_reproduces_frame_hashes() {
 
 #[test]
 fn play_from_a_state_matches_the_recording() {
+    crate::skip_without_roms!();
     let rom = rom_file("AccuracyCoin.nes");
     let mut a = Nes::new(&rom).unwrap();
     // Warm 100 frames with the scripted input, then save the state.
@@ -103,6 +105,7 @@ fn play_from_a_state_matches_the_recording() {
 
 #[test]
 fn apply_sets_pads_as_recorded() {
+    crate::skip_without_roms!();
     let rom = rom_file("AccuracyCoin.nes");
     let mut nes = Nes::new(&rom).unwrap();
     let mut player = Player::new(Movie {
@@ -121,6 +124,7 @@ fn apply_sets_pads_as_recorded() {
 
 #[test]
 fn apply_soft_resets_on_command_bit_0() {
+    crate::skip_without_roms!();
     let rom = rom_file("AccuracyCoin.nes");
     let mut nes = Nes::new(&rom).unwrap();
     nes.bus.pads[0].buttons = BUTTON_A;
@@ -142,6 +146,7 @@ fn apply_soft_resets_on_command_bit_0() {
 
 #[test]
 fn power_cycle_command_is_reported_and_the_frame_is_kept() {
+    crate::skip_without_roms!();
     let rom = rom_file("AccuracyCoin.nes");
     let mut nes = Nes::new(&rom).unwrap();
     let mut player = Player::new(Movie {
@@ -165,6 +170,7 @@ fn power_cycle_command_is_reported_and_the_frame_is_kept() {
 /// asked for both a power cycle and a soft reset still resets.
 #[test]
 fn apply_power_cycle_clears_only_the_power_cycle_bit() {
+    crate::skip_without_roms!();
     let rom = rom_file("AccuracyCoin.nes");
     let mut nes = Nes::new(&rom).unwrap();
     let mut player = Player::new(Movie {
@@ -191,6 +197,7 @@ fn apply_power_cycle_clears_only_the_power_cycle_bit() {
 /// movie resets on that same frame — the frame hashes stay identical from the reset onward.
 #[test]
 fn record_carries_the_reset_command_and_playback_resets_on_the_same_frame() {
+    crate::skip_without_roms!();
     let rom = rom_file("AccuracyCoin.nes");
     let mut a = Nes::new(&rom).unwrap();
     let mut recorder = Recorder::new(vec![("version".to_string(), "3".to_string())]);
@@ -314,6 +321,7 @@ fn assert_replays(rom: &[u8], text: &str, hashes: &[u64], console: &ConsoleConfi
 /// while recording, so the replay does not drift — every one of 240 frames matches.
 #[test]
 fn a_reset_recorded_at_alignment_1_replays_every_frame() {
+    crate::skip_without_roms!();
     let rom = rom_file("AccuracyCoin.nes");
     let console = reset_console(PhaseChoice::Exact(1), 0);
     let (text, hashes) = record_resets(&rom, &console, &[60, 140], 240);
@@ -323,6 +331,7 @@ fn a_reset_recorded_at_alignment_1_replays_every_frame() {
 /// The same with `--reset-align 2`, same 240-frame replay.
 #[test]
 fn a_reset_recorded_at_alignment_2_replays_every_frame() {
+    crate::skip_without_roms!();
     let rom = rom_file("AccuracyCoin.nes");
     let console = reset_console(PhaseChoice::Exact(2), 0);
     let (text, hashes) = record_resets(&rom, &console, &[60, 140], 240);
@@ -332,6 +341,7 @@ fn a_reset_recorded_at_alignment_2_replays_every_frame() {
 /// The same with `--reset-align 3`, same 240-frame replay.
 #[test]
 fn a_reset_recorded_at_alignment_3_replays_every_frame() {
+    crate::skip_without_roms!();
     let rom = rom_file("AccuracyCoin.nes");
     let console = reset_console(PhaseChoice::Exact(3), 0);
     let (text, hashes) = record_resets(&rom, &console, &[60, 140], 240);
@@ -342,6 +352,7 @@ fn a_reset_recorded_at_alignment_3_replays_every_frame() {
 /// header's seed and that press's index, so the second Reset uses the second phase, not the first.
 #[test]
 fn a_reset_recorded_at_random_alignment_replays_every_frame() {
+    crate::skip_without_roms!();
     let rom = rom_file("AccuracyCoin.nes");
     let console = reset_console(PhaseChoice::Random, 42);
     // This seed's two presses realign by different phases, so a player that reused the first phase
@@ -362,6 +373,7 @@ fn a_reset_recorded_at_random_alignment_replays_every_frame() {
 /// is the one that catches a phase-only difference, because the ROM's screen is static here.
 #[test]
 fn a_recording_started_after_two_resets_replays_every_frame() {
+    crate::skip_without_roms!();
     let rom = rom_file("AccuracyCoin.nes");
     let console = reset_console(PhaseChoice::Random, 42);
     let mut a = boot(&rom, &console);
@@ -438,6 +450,7 @@ fn a_recording_started_after_two_resets_replays_every_frame() {
 /// is the machine's first press.
 #[test]
 fn a_movie_written_before_the_reset_count_still_plays() {
+    crate::skip_without_roms!();
     let rom = rom_file("AccuracyCoin.nes");
     let console = reset_console(PhaseChoice::Random, 42);
     let (text, hashes) = record_resets(&rom, &console, &[60, 140], 240);
@@ -458,6 +471,7 @@ fn a_movie_written_before_the_reset_count_still_plays() {
 /// frame, and replays identically.
 #[test]
 fn a_recording_without_a_reset_writes_zero_commands_and_replays_identically() {
+    crate::skip_without_roms!();
     let rom = rom_file("AccuracyCoin.nes");
     let mut nes = Nes::new(&rom).unwrap();
     let mut recorder = Recorder::new(vec![]);
@@ -491,6 +505,7 @@ fn a_recording_without_a_reset_writes_zero_commands_and_replays_identically() {
 /// is what the player reads back to perform the same reset.
 #[test]
 fn a_realigned_reset_records_command_bit_0() {
+    crate::skip_without_roms!();
     let rom = rom_file("AccuracyCoin.nes");
     let console = reset_console(PhaseChoice::Exact(3), 0);
     let mut nes = Nes::new(&rom).unwrap();
@@ -517,6 +532,7 @@ fn a_realigned_reset_records_command_bit_0() {
 
 #[test]
 fn rerecording_from_a_state_rewinds_the_movie() {
+    crate::skip_without_roms!();
     let rom = rom_file("AccuracyCoin.nes");
     let mut a = Nes::new(&rom).unwrap();
     let data = tendy_nes::cart::split(&rom).unwrap();
@@ -582,6 +598,7 @@ fn rerecording_from_a_state_rewinds_the_movie() {
 
 #[test]
 fn recording_writes_the_required_fm2_header_keys() {
+    crate::skip_without_roms!();
     let rom = rom_file("AccuracyCoin.nes");
     let mut nes = Nes::new(&rom).unwrap();
     // The checksum covers the ROM's PRG+CHR data, as load_nes computes it.
@@ -644,6 +661,7 @@ fn recording_writes_the_required_fm2_header_keys() {
 /// computed outside this crate (md5 of the ROM's data, then base64) for two ROMs in `roms/`.
 #[test]
 fn rom_checksum_matches_fceux_for_chr_rom_and_chr_ram() {
+    crate::skip_without_roms!();
     // AccuracyCoin has 1 CHR bank: PRG bytes then CHR ROM bytes.
     let chr_rom = tendy_nes::cart::split(&rom_file("AccuracyCoin.nes")).unwrap();
     assert!(!chr_rom.chr_is_ram);
@@ -739,6 +757,7 @@ fn bk2_pad_field(mask: u8) -> String {
 /// directly. Synthetic input, real ROM.
 #[test]
 fn a_synthetic_bk2_plays_through_the_player() {
+    crate::skip_without_roms!();
     let rom = rom_file("AccuracyCoin.nes");
     let mut a = Nes::new(&rom).unwrap();
     let mut log = String::from(

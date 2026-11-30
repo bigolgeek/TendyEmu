@@ -41,6 +41,7 @@ fn pad2_is_on_4017() {
 
 #[test]
 fn nestest_start_runs_all_tests() {
+    crate::skip_without_roms!();
     let mut nes = Nes::new(&rom_file("nestest.nes")).unwrap();
     for _ in 0..30 {
         nes.run_frame();

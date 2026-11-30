@@ -34,6 +34,7 @@ fn outputs_44100_samples_per_second() {
 /// produce this many output samples, the count main produced before the resynthesizer existed.
 #[test]
 fn a_frame_produces_the_golden_number_of_samples() {
+    crate::skip_without_roms!();
     let mut nes = Nes::new(&rom_file("01.basics.nes")).unwrap();
     let mut total = 0;
     for _ in 0..120 {
@@ -163,12 +164,14 @@ fn per_channel_gain_zero_silences_and_unity_is_byte_identical() {
 
 #[test]
 fn blargg_dmc_basics() {
+    crate::skip_without_roms!();
     let (status, text) = run_blargg("7-dmc_basics.nes", 600);
     assert_eq!(status, 0, "{text}");
 }
 
 #[test]
 fn blargg_dmc_rates() {
+    crate::skip_without_roms!();
     let (status, text) = run_blargg("8-dmc_rates.nes", 600);
     assert_eq!(status, 0, "{text}");
 }

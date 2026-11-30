@@ -100,26 +100,31 @@ fn irq(name: &str) {
 
 #[test]
 fn old_1_clocking() {
+    crate::skip_without_roms!();
     old("mmc3_old_1-clocking.nes");
 }
 
 #[test]
 fn old_2_details() {
+    crate::skip_without_roms!();
     old("mmc3_old_2-details.nes");
 }
 
 #[test]
 fn old_3_a12_clocking() {
+    crate::skip_without_roms!();
     old("mmc3_old_3-A12_clocking.nes");
 }
 
 #[test]
 fn old_4_scanline_timing() {
+    crate::skip_without_roms!();
     old("mmc3_old_4-scanline_timing.nes");
 }
 
 #[test]
 fn old_5_mmc3() {
+    crate::skip_without_roms!();
     old("mmc3_old_5-MMC3.nes");
 }
 
@@ -134,6 +139,7 @@ fn patch_submapper1(v: &mut [u8]) {
 /// The ROM reports its verdict on screen instead (`6-MMC6 / Passed`).
 #[test]
 fn old_6_mmc6_with_submapper_1() {
+    crate::skip_without_roms!();
     let mut v = rom_file("mmc3_old_6-MMC6.nes");
     patch_submapper1(&mut v);
     let screen = run_screen(&v);
@@ -144,32 +150,38 @@ fn old_6_mmc6_with_submapper_1() {
 
 #[test]
 fn old_6_mmc6_unpatched_fails_as_mmc3() {
+    crate::skip_without_roms!();
     let (s, _) = run_6000(&rom_file("mmc3_old_6-MMC6.nes"));
     assert_ne!(s, 0, "plain MMC3 must fail the MMC6 test");
 }
 
 #[test]
 fn irq_1_clocking() {
+    crate::skip_without_roms!();
     irq("mmc3_irq_1.Clocking.nes");
 }
 
 #[test]
 fn irq_2_details() {
+    crate::skip_without_roms!();
     irq("mmc3_irq_2.Details.nes");
 }
 
 #[test]
 fn irq_3_a12_clocking() {
+    crate::skip_without_roms!();
     irq("mmc3_irq_3.A12_clocking.nes");
 }
 
 #[test]
 fn irq_4_scanline_timing() {
+    crate::skip_without_roms!();
     irq("mmc3_irq_4.Scanline_timing.nes");
 }
 
 #[test]
 fn irq_5_rev_a_with_submapper_4() {
+    crate::skip_without_roms!();
     let mut v = rom_file("mmc3_irq_5.MMC3_rev_A.nes");
     patch_submapper4(&mut v);
     assert_eq!(run_f8(&v), 1);
@@ -177,6 +189,7 @@ fn irq_5_rev_a_with_submapper_4() {
 
 #[test]
 fn irq_5_rev_a_unpatched_fails_as_rev_b() {
+    crate::skip_without_roms!();
     assert_ne!(
         run_f8(&rom_file("mmc3_irq_5.MMC3_rev_A.nes")),
         1,
@@ -186,5 +199,6 @@ fn irq_5_rev_a_unpatched_fails_as_rev_b() {
 
 #[test]
 fn irq_6_rev_b() {
+    crate::skip_without_roms!();
     irq("mmc3_irq_6.MMC3_rev_B.nes");
 }

@@ -22,6 +22,7 @@ fn warm_nestest(frames: usize) -> Nes {
 
 #[test]
 fn cpu_state_round_trips_from_a_running_machine() {
+    crate::skip_without_roms!();
     let nes = warm_nestest(30);
     let cpu = nes.cpu.clone();
 
@@ -39,6 +40,7 @@ fn cpu_state_round_trips_from_a_running_machine() {
 
 #[test]
 fn joypad_state_round_trips_from_a_running_machine() {
+    crate::skip_without_roms!();
     let nes = warm_nestest(30);
     let pad = nes.bus.pads[0].clone();
 
@@ -126,11 +128,13 @@ fn assert_apu_round_trips(apu: &Apu) {
 
 #[test]
 fn apu_state_round_trips_after_dmc_playback() {
+    crate::skip_without_roms!();
     assert_apu_round_trips(&warm_apu("7-dmc_basics.nes", 120));
 }
 
 #[test]
 fn apu_state_round_trips_with_a_frame_irq_pending() {
+    crate::skip_without_roms!();
     assert_apu_round_trips(&warm_apu("4-irq_and_dma.nes", 120));
 }
 
@@ -159,16 +163,19 @@ fn roundtrip_ppu(rom: &str, frames: usize, steps: usize) {
 
 #[test]
 fn ppu_roundtrip_accuracycoin_mid_frame() {
+    crate::skip_without_roms!();
     roundtrip_ppu("AccuracyCoin.nes", 200, 1234);
 }
 
 #[test]
 fn ppu_roundtrip_oam_stress() {
+    crate::skip_without_roms!();
     roundtrip_ppu("oam_stress.nes", 300, 0);
 }
 
 #[test]
 fn ppu_load_truncated() {
+    crate::skip_without_roms!();
     let data = rom_file("oam_stress.nes");
     let mut nes = Nes::new(&data).unwrap();
     nes.run_frame();

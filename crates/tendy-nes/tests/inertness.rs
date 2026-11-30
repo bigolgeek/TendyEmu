@@ -153,22 +153,29 @@ fn pinned(run: &str) -> Vec<pin::Pin> {
         .collect()
 }
 
-/// `TENDY_TEST_ROMS`: the shared public test-ROM folder the pins were taken from.
-fn rom_root() -> std::path::PathBuf {
-    let value = std::env::var_os("TENDY_TEST_ROMS").unwrap_or_else(|| {
-        panic!("TENDY_TEST_ROMS must name the public test-ROM folder (DESIGN §5.6)")
-    });
-    std::path::PathBuf::from(value)
+/// `TENDY_TEST_ROMS`: the shared public test-ROM folder the pins were taken from, or the
+/// §5.6 skip sentence when a machine has no ROM library.
+fn rom_root() -> Option<std::path::PathBuf> {
+    match std::env::var_os("TENDY_TEST_ROMS") {
+        Some(value) => Some(std::path::PathBuf::from(value)),
+        None => {
+            println!("# skipped: TENDY_TEST_ROMS is not set (no pins measured)");
+            None
+        }
+    }
 }
 
-fn read_rom(name: &str) -> Vec<u8> {
-    let path = rom_root().join(name);
-    std::fs::read(&path)
-        .unwrap_or_else(|e| panic!("{}: {e} (listed in scripts/test-roms.txt)", path.display()))
+fn read_rom(name: &str) -> Option<Vec<u8>> {
+    let path = rom_root()?.join(name);
+    Some(
+        std::fs::read(&path).unwrap_or_else(|e| {
+            panic!("{}: {e} (listed in scripts/test-roms.txt)", path.display())
+        }),
+    )
 }
 
 fn rom_opt(name: &str) -> Option<Vec<u8>> {
-    std::fs::read(rom_root().join(name)).ok()
+    std::fs::read(rom_root()?.join(name)).ok()
 }
 
 /// Compares every pinned key of `run` and insists the re-measurement produced no key the pin file
@@ -200,9 +207,9 @@ fn assert_run(run: &str, measured: &BTreeMap<String, String>) {
 // The runs
 // ---------------------------------------------------------------------------------------------
 
-fn cart_measurements() -> BTreeMap<String, String> {
+fn cart_measurements() -> Option<BTreeMap<String, String>> {
     let mut out = BTreeMap::new();
-    let bytes = read_rom(CART_ROM);
+    let bytes = read_rom(CART_ROM)?;
     let mut nes = Nes::new(&bytes).expect("the APU test is an iNES cartridge");
     nes.bus.apu.set_sample_rate(SAMPLE_RATE);
     let mut audio = AudioHash::new();
@@ -216,7 +223,7 @@ fn cart_measurements() -> BTreeMap<String, String> {
     out.insert("audio_peak".to_string(), format!("{:.6}", audio.peak()));
     state_pins(&mut out, &nes, 3000);
     roundtrip(&mut out, &mut nes, 3000);
-    out
+    Some(out)
 }
 
 fn nsf_measurements() -> BTreeMap<String, String> {
@@ -235,7 +242,9 @@ fn nsf_measurements() -> BTreeMap<String, String> {
 
 #[test]
 fn nes_pins_cart() {
-    assert_run("nes/cart", &cart_measurements());
+    if let Some(measured) = cart_measurements() {
+        assert_run("nes/cart", &measured);
+    }
 }
 
 #[test]

@@ -228,16 +228,19 @@ fn run_frame_stops_at_vblank() {
 
 #[test]
 fn blargg_palette_ram() {
+    crate::skip_without_roms!();
     assert_eq!(blargg_ppu_result("palette_ram.nes"), 1);
 }
 
 #[test]
 fn blargg_sprite_ram() {
+    crate::skip_without_roms!();
     assert_eq!(blargg_ppu_result("sprite_ram.nes"), 1);
 }
 
 #[test]
 fn blargg_vram_access() {
+    crate::skip_without_roms!();
     assert_eq!(blargg_ppu_result("vram_access.nes"), 1);
 }
 

@@ -223,17 +223,32 @@ fn measure(rig: &Rig, mask: u8) -> Pass {
     passes[PASSES / 2]
 }
 
-/// A test ROM from `roms/`, with the fetch hint every suite uses.
-fn rom(name: &str) -> Vec<u8> {
-    let root = std::env::var_os("TENDY_NES_TEST_ROMS")
+/// The folder the ROMs live in: `TENDY_NES_TEST_ROMS`, then `TENDY_TEST_ROMS`, then `<crate>/roms`.
+fn rom_root() -> std::path::PathBuf {
+    std::env::var_os("TENDY_NES_TEST_ROMS")
         .or_else(|| std::env::var_os("TENDY_TEST_ROMS"))
         .map_or_else(
             || std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("roms"),
             std::path::PathBuf::from,
-        );
-    let path = root.join(name);
+        )
+}
+
+/// A test ROM from `roms/`, with the fetch hint every suite uses.
+fn rom(name: &str) -> Vec<u8> {
+    let path = rom_root().join(name);
     std::fs::read(&path)
         .unwrap_or_else(|e| panic!("{}: {e} (set TENDY_NES_TEST_ROMS)", path.display()))
+}
+
+/// `rom` for a test that skips instead when no ROM folder exists at all (DESIGN §5.6).
+fn rom_opt(name: &str) -> Option<Vec<u8>> {
+    if !rom_root().is_dir() {
+        println!(
+            "# skipped: no NES test-ROM folder (set TENDY_NES_TEST_ROMS; see scripts/test-roms.txt)"
+        );
+        return None;
+    }
+    Some(rom(name))
 }
 
 /// One frame driven exactly as `Nes::run_frame` drives it.
@@ -1008,7 +1023,9 @@ const NESTEST_300_STATE: (u64, usize) = (0x0490_7675_064c_0adb, 138_372);
 /// same serialised machine, byte for byte.
 #[test]
 fn default_build_state_is_unchanged() {
-    let image = rom("nestest.nes");
+    let Some(image) = rom_opt("nestest.nes") else {
+        return;
+    };
     let mut nes = Nes::new(&image).expect("nestest loads");
     for _ in 0..MEASURED_FRAMES {
         run_frame(&mut nes);

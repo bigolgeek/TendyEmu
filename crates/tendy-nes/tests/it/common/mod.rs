@@ -50,6 +50,27 @@ pub fn rom_file_opt(name: &str) -> Option<Vec<u8>> {
     std::fs::read(rom_path(name)).ok()
 }
 
+/// True when a ROM folder exists at all: false on a machine without the private collection.
+pub fn roms_present() -> bool {
+    rom_root().is_dir()
+}
+
+/// Prints the §5.6 skip sentence and returns from the calling test when no ROM folder is
+/// configured. A test that reads a real ROM opens with `crate::skip_without_roms!();`, so a
+/// contributor or runner without the collection still sees green, and a machine that has it
+/// checks the test exactly.
+#[macro_export]
+macro_rules! skip_without_roms {
+    () => {
+        if !$crate::common::roms_present() {
+            println!(
+                "# skipped: no NES test-ROM folder (set TENDY_NES_TEST_ROMS; see scripts/test-roms.txt)"
+            );
+            return;
+        }
+    };
+}
+
 /// AccuracyCoin's page-completion rule: every result byte of the page has been written.
 ///
 /// `0` means "not run" in a result byte (`0xFF` skipped, bit 0 set pass, otherwise the error code
