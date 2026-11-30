@@ -1,0 +1,148 @@
+# Changelog
+
+TendyEmu's user-visible changes, newest first. `scripts/changelog.py` assembles
+each release from `changelog.d/`.
+
+## 0.1.0
+
+### Added
+
+- Workspace scaffold: eight crates, the real tendy-core contract with the save-state container,
+  zero-value detection stubs, and a binary that opens no window yet (#4).
+- Inertness harness: one pin probe per source core, `baselines/pins.toml`, per-file test counts, and the pin-file parser (#5).
+- SPC: one SPC700 and one S-DSP in `tendy-spc`, shared by the Super NES APU and the SGB sound
+  path — the two copies are gone, each host passes its own clock unit and state layout, and a
+  ROM-free synthetic sound pin (peak 0.44) proves both hosts byte-identical across the move (#6).
+- Game Boy: the DMG, CGB and SGB machine imported behind `tendy_core::Machine` — CPU, PPU, APU,
+  cartridge mappers, CGB, SGB commands, borders and sound, boot ROM, cheats, debugger, palettes,
+  saves, checksum, link — with the source's tests and every pin in `baselines/pins.toml`
+  reproduced exactly (#7).
+- GBA: the Game Boy Advance core moves into `tendy-gba` unchanged — ARM7TDMI, Thumb, the bus,
+  cartridge header, PPU, sound and the BIOS sound driver, DMA, timers, IRQs, serial and link,
+  saves and RTC, and the HLE BIOS — behind the `Machine` wrapper, with the source's tests and the
+  `gba/minimal` pin reproduced exactly (#8).
+- NES: the machine moves into `tendy-nes` unchanged — the core, every mapper, APU/PPU, FDS and
+  NSF, movies, run-ahead, HD packs, cheats, the debugger and the trace — behind the `Machine`
+  wrapper, with the inertness harness reproducing every `nes/*` pin (#9).
+- Super NES: the machine imported from `snes-rust` at `bf3c60b` — 65816, PPU, DMA/HDMA,
+  cartridge boards, header scoring and coprocessor refusals — behind the `tendy-core` wrapper,
+  with the source's inertness pins reproduced exactly (#10).
+- Scrub: the imported Game Boy Advance, Super NES and SPC700 sources read as project code — no
+  internal job or ticket numbers, private-repo paths, tooling names or process vocabulary left in
+  comments, doc-comments or assertion messages, and the SNES halt-probe baseline key renamed (#11).
+- Detection: header signatures for iNES, NES 2.0, UNIF, both FDS forms, NSF, Game Boy Advance,
+  Game Boy with its CGB/SGB flags, and Super NES by header score, including copier headers (#12).
+- Detection: the extension table and its fallbacks — every SPEC §3 extension maps to a system
+  and format, a signature still beats the extension with a one-line notice, and unknown files
+  are refused (#13).
+- Detection: zip and 7z archives open the first entry with a known ROM extension, else the first
+  entry whose header matches, and are refused when no ROM is inside (#14).
+- App: one `tendyemu` window for every system, with the drawer menu, status bar, file picker and
+  recents list shared across cores — a ROM opens from the command line or the menu, and recents
+  mix systems and reopen the right core (#15).
+- App: the drawer asks the running core what it supports and hides any row whose feature that
+  core does not report, so one window never offers another system's tools — a Game Boy game shows
+  no NES disk swap, and the Super Game Boy's border and sound rows appear only when the core has
+  them (#16).
+- App: keyboard bindings are stored per system and rebind from the Input page, and an XInput pad
+  merges with the keys, so every core's buttons are reachable without setup (#17).
+- App: every system's picture is drawn at its own native shape and scale — 160x144, 256x224 (a
+  Super Game Boy border, or a Super NES), 240x160 and 256x240 — and switching games resizes the
+  window, with whole-multiple scaling and the NES's 4:3 aspect option (#18).
+- Sound: one output stream shared by every system — the app asks the card for the `audio_rate`
+  setting's rate and keeps playing through a refusal with a one-line notice, each core's own rate
+  is converted with a windowed-sinc filter, and a fill controller holds the queue steady, so a
+  game plays without gaps at normal speed and switching systems never restarts the sound (#19).
+- App: opening a ROM for another system in the same window writes the running game's battery, drops
+  its rewind history and any recording in progress, and starts the new core on the same audio stream
+  — one session from Game Boy to SNES to NES to GBA with no restart (#20).
+- Settings: one `config.toml` with a section for each system, per-game overrides, and a folder per
+  system for saves, states, screenshots and recordings that a fresh install creates (#21).
+- Save states: every slot is a `TNDY` container tagged with its system, so a state from another
+  core is refused with one plain line instead of a crash; each core's own states round-trip byte
+  for byte, with a PNG thumbnail beside every file (#22).
+- First run: if an earlier app's folder is found, offer once to copy its settings, recents, keys
+  file, battery saves and states into this app's folders. The old files are only read, never
+  moved, and either answer (copy or skip) stops the offer for good (#23).
+- Capture: rewind, screenshots and short WAV, GIF, MP4 or AVI recordings work for a game of every
+  system, written through the shared machine interface under the system's recordings folder (#24).
+- `docs/parity/gb.md` lists every Game Boy feature as reachable or a sized gap, and `tests/gb_parity.rs` checks the reachable ones against the app (#25).
+- Parity: every feature of the old NES app is listed in docs/parity/nes.md as reachable or as
+  a gap, and tests/nes_parity.rs reads the list back to check the drawer page, key or loader path
+  each reachable row names (#26).
+- Tests: the old NES front-end tests that did not come across are recorded in
+  baselines/dropped-tests-nes.txt with the test that covers each one now (#26).
+- Parity: the Super NES app's feature list now lives in `docs/parity/snes.md`, with every row
+  marked reachable or as a sized gap, and a test keeps the list true (#27).
+- Sweep: `tendyemu --headless --frames N <file-or-folder>` runs a ROM, or a whole folder, through
+  detection and its core with no window, and reports draws / blank / refused per system, so the
+  library sweep can be compared with what each earlier app last measured (#28).
+- Soft patches: an IPS, BPS or UPS patch file beside a ROM is applied when the game opens, on every system.
+- Release archives can carry every linked dependency's licence notice: `scripts/third-party-licenses.py` writes `THIRD-PARTY-LICENSES.txt` from the 139 third-party crates linked into the binary, exits non-zero on a copyleft or missing licence, and appends the notice for the ProggyClean font macroquad embeds (#32).
+- Downloads: every version tag is built for Windows and Linux on GitHub Actions, and the Releases page
+  carries the archives with a SHA256SUMS file and these notes (#33).
+- CI runs fmt, clippy and the test suite on Ubuntu and Windows for every push and pull request (#34).
+- Drawer: a row can now belong to one console, so a console-only option stays off the other
+  consoles' menus (#80).
+- A Speed row on the Emulation page picks 0.25x, 0.5x, 1x, 2x, 3x or 4x; the choice is remembered across runs, and the bar shows the slowed speeds as 0.25x and 0.5x instead of 0x (#83).
+- Command line: `--help` lists every flag, an unknown flag is refused by name with exit code 2, and
+  `--scale N`, `--fullscreen` and `--no-audio` start the window the way they say (#84).
+- App: a "Reset keys" row on the Input page asks once, then puts every button back to the
+  built-in table for the running system, so a custom layout can always be undone (#87).
+
+### Changed
+
+- Build: the audio module now imports its device library itself, so the crate-wide placeholder
+  import is gone; nothing the player sees changes (#77).
+- Settings: the app reads the settings file itself, so a saved volume or rewind length is the one
+  in force, without a restart (#77).
+- Display: scale, fullscreen, integer scaling, the NES aspect and the status bar are saved in the
+  settings file and survive a restart; turning the bar off gives its height back to the picture,
+  and an empty window no longer shows a made-up frame rate (#77).
+- Settings: scale, fullscreen and integer scaling have one owner under Video > Display; the
+  Emulation page's THIS GAME rows are labelled `(this game)` and show `(inherit)` until the game
+  overrides them (#77).
+- Save states: F5 and F7 save and load the slot the State page names, the chosen slot is remembered
+  across restarts, and the slot's saved picture is drawn beside the drawer (#77).
+- Keys: when a game button is bound to one of the window's keys (P, M, Tab, F1, F2, F3, F5, F7,
+  Escape), the button wins and the window's own action is skipped, so one press does one thing
+  (#77).
+- Rewind: holding Backspace steps the picture back through the saved snapshots while the key is
+  down; releasing it resumes play, and the buffer's length follows the `rewind_seconds` setting
+  (#77).
+- Rewind: hold F8 to step the picture back on every system; Backspace still rewinds where no game
+  button holds it, and the Rewind row names the keys that work (#78).
+- Keys: the app's own keys (P, M, Tab, F1, F2, F3, F5, F7, F8 and Escape) can no longer be bound to a game button — a rebind refuses one with a one-line notice and the button keeps its key, and a keys file that names one gives that button its default back with one notice, so pause, the drawer, speed, states, rewind and fast-forward always work (#79).
+- Sound has a Volume row (0-100, steps of five) and a Mute row; both are remembered across runs, and the bar says MUTE while the mix is silenced.
+- M mutes the sound instead of opening the drawer; Escape and F1 still open it.
+- R resets the running game without a question and without the drawer: the console goes back to
+  power-on, the rewind ring is dropped (walking back into the timeline before a reset would be a
+  different game), and the bar says reset.
+- F6 takes a screenshot and writes the next numbered PNG under the system's screenshots folder
+  (DESIGN §6.3, owner decision Q7: per-system folders, nothing beside a ROM), naming the file in
+  one notice; the Video > Take screenshot row is the same path and now shows its key.
+- F1 toggles the status bar instead of opening the drawer. F11 and Escape open and close the
+  drawer; F1 writes the same status_bar setting the Emulation row does, so the key and the row
+  can never disagree.
+- The status bar says REW in the speed slot while a rewind key is held, as the GB front end did.
+- P, M, R, F1, F2, F3, F5, F6, F7, F8, F11 and Escape are reserved: a custom key layout can no
+  longer take the window's keys away.
+
+### Fixed
+
+- The Emulation page no longer offers a GBA BIOS row: the Advance core runs its built-in BIOS,
+  so the row only stored a setting that did nothing. A `[gba] bios` line in an old config file
+  still loads without complaint (#70).
+- Super NES: save states are real — every device is serialised in one fixed order, older,
+  foreign and truncated states are refused without a half-load, and the frame, audio and state
+  round trip is proven, including a save taken mid-frame (#71).
+- Super Game Boy games show their 256x224 border, and play SGB sound when the SGB sound ROM setting names a cartridge image.
+- FDS games open: the FDS BIOS row in the Emulation page is used when a disk is opened, `.fds`,
+  `.qd` or a zip holding one starts on side A, and a disk with no BIOS refuses in one line that
+  names the row to set (#86).
+- Game Boy: the console (auto, DMG, colour, SGB) and boot ROM (off, built-in, a file) rows in
+  the Emulation page are applied when a game opens. A cartridge that cannot run on the chosen
+  console falls back to Colour with one notice, and a bad boot ROM file refuses in one line that
+  names the file and the row to fix (#88).
+- A battery save held open by another program is retried for about a second instead of failing
+  at once, and the previous save is never truncated (#89).
