@@ -43,25 +43,28 @@ One to two weeks each, each with a named test. Issues are filed after the gate.
 
 | id | title | depends on | size | issue |
 |---|---|---|---|---|
-| F1 | Contract: `SystemKind`, `Buttons`, analog input, container v2 — `system_tags_round_trip` | — | M | TBD |
-| F2 | Detection: N64 and GC signatures, refusals — `detects_three_n64_byte_orders` | F1 | S | TBD |
-| F3 | Rewind policy and state-size guard — `state_over_64_mib_is_refused` | F1 | S | TBD |
-| S1 | N64 detection and byte-order normalisation | F2 | S | TBD |
-| S2 | R4300i interpreter and IPL3 boot | S1 | L | TBD |
-| S3 | Memory map, PI, cartridge reads | S2 | M | TBD |
-| S4 | VI and software framebuffer | S3 | M | TBD |
-| S5 | AI and RSP HLE audio | S4 | M | TBD |
-| S6 | RSP HLE graphics and software RDP | S5 | L | TBD |
-| S7 | Controllers, Controller Pak, Rumble Pak | S4 | M | TBD |
-| S8 | Cartridge saves | S3 | M | TBD |
-| S9 | Save states and rewind measurement | S6, S8 | M | TBD |
-| S10 | Front-end wiring and refusal screens | S9 | S | TBD |
-| G1 | GC feasibility spike (a gate) | F1 | M | TBD |
-| G2 | PowerPC recompiler | G1 passes | L | TBD |
-| G3 | Flipper/TEV software renderer | G2 | L | TBD |
-| G4 | DVD, disc header, FST | G2 | M | TBD |
-| G5 | IPL boot, memory cards, pads | G4 | M | TBD |
-| G6 | VI output and manual user test | G5 | M | TBD |
+| F1 | Contract: `SystemKind`, `Buttons`, analog input, container v2 — `system_tags_round_trip` | — | M | #158 |
+| F2 | Detection: N64 and GC signatures, refusals — `detects_three_n64_byte_orders` | F1 | S | #159 |
+| F3 | Rewind policy and state-size guard — `state_over_64_mib_is_refused` | F1 | S | #160 |
+| S1 | N64 detection and byte-order normalisation | F2 | S | #161 |
+| S2 | R4300i interpreter and IPL3 boot | S1 | L | #162 |
+| S3 | Memory map, PI, cartridge reads | S2 | M | #163 |
+| S4 | VI and software framebuffer | S3 | M | #164 |
+| S5 | AI and RSP HLE audio | S4 | M | #165 |
+| S6 | RSP HLE graphics and software RDP | S5 | L | #166 |
+| S7 | Controllers, Controller Pak, Rumble Pak | S4 | M | #167 |
+| S8 | Cartridge saves | S3 | M | #168 |
+| S9 | Save states and rewind measurement | S6, S8 | M | #169 |
+| S10 | Front-end wiring and refusal screens | S9 | S | #170 |
+| G1 | GC feasibility spike (a gate) | F1 | M | not filed (D1 = A) |
+| G2 | PowerPC recompiler | G1 passes | L | not filed (D1 = A) |
+| G3 | Flipper/TEV software renderer | G2 | L | not filed (D1 = A) |
+| G4 | DVD, disc header, FST | G2 | M | not filed (D1 = A) |
+| G5 | IPL boot, memory cards, pads | G4 | M | not filed (D1 = A) |
+| G6 | VI output and manual user test | G5 | M | not filed (D1 = A) |
+
+Slices F1–F3 and S1–S10 are filed as #158–#170; #171 applies the `SPEC.md` amendment. The G slices
+are not filed: D1 = A on 2026-11-30 put GameCube out of scope.
 
 ## Reading order
 
