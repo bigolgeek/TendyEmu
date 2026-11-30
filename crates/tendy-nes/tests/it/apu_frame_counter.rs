@@ -108,18 +108,21 @@ fn five_step_write_clocks_half_frame() {
 
 #[test]
 fn blargg_len_ctr() {
+    crate::skip_without_roms!();
     let (status, text) = run_blargg("1-len_ctr.nes", 600);
     assert_eq!(status, 0, "{text}");
 }
 
 #[test]
 fn blargg_len_table() {
+    crate::skip_without_roms!();
     let (status, text) = run_blargg("2-len_table.nes", 600);
     assert_eq!(status, 0, "{text}");
 }
 
 #[test]
 fn blargg_irq_flag() {
+    crate::skip_without_roms!();
     let (status, text) = run_blargg("3-irq_flag.nes", 600);
     assert_eq!(status, 0, "{text}");
 }
@@ -177,6 +180,7 @@ fn dmc_disable_cancels_visible_request() {
 /// fresh `Nes` is 2 cycles further in — 2 more APU clocks from `Cpu::reset`'s two vector reads.
 #[test]
 fn power_on_leads_the_frame_counter_by_three() {
+    crate::skip_without_roms!();
     assert_eq!(POWER_ON_FRAME_LEAD, 3);
     assert_eq!(Apu::new().frame_cycle, 0);
 

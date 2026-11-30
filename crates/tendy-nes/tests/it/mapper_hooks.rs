@@ -166,6 +166,7 @@ const ALL_HOOKS: CartHooks = CartHooks {
 /// The no-op default must be called exactly once per CPU cycle, so the count is the bus's cycle delta.
 #[test]
 fn cpu_clock_is_called_once_per_cpu_cycle() {
+    crate::skip_without_roms!();
     let (mut nes, cpu_clocks, _) = hooked_nestest(ALL_HOOKS);
     let before = nes.bus.cycles;
     nes.run_frame();
@@ -182,6 +183,7 @@ fn cpu_clock_is_called_once_per_cpu_cycle() {
 /// and `cpu_clock` are the empty defaults, so the wrapper is the only thing counting.
 #[test]
 fn a_board_with_no_hooks_is_never_called() {
+    crate::skip_without_roms!();
     let (mut nes, cpu_clocks, _) = hooked_nestest(CartHooks::default());
     let before = nes.bus.cycles;
     nes.run_frame();
@@ -202,6 +204,7 @@ fn a_board_with_no_hooks_is_never_called() {
 /// and the wrapped board here is NROM, which names no chip, so *both* runs skip that fetch.
 #[test]
 fn skipped_hooks_produce_identical_output() {
+    crate::skip_without_roms!();
     fn run(hooks: CartHooks) -> (u64, Vec<u32>, Vec<u8>) {
         let (mut nes, _, _) = hooked_nestest(hooks);
         let mut digest: u64 = 0x243f_6a88_85a3_08d3;
@@ -227,6 +230,7 @@ fn skipped_hooks_produce_identical_output() {
 /// `ppu_bus` reports the PPU address bus after a $2006 completion and after the $2007 increment.
 #[test]
 fn ppu_bus_reports_2006_and_2007_addresses() {
+    crate::skip_without_roms!();
     let (mut nes, _, ppu_bus) = hooked_nestest(ALL_HOOKS);
     assert!(
         !nes.bus.ppu.rendering_enabled(),

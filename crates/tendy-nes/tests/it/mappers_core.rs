@@ -184,18 +184,21 @@ fn load_supports_mappers_0_to_5() {
 
 #[test]
 fn blargg_all_instrs_on_mmc1() {
+    crate::skip_without_roms!();
     let (status, text) = run_blargg("all_instrs.nes", 4000);
     assert_eq!(status, 0, "{text}");
 }
 
 #[test]
 fn blargg_official_only_on_mmc1() {
+    crate::skip_without_roms!();
     let (status, text) = run_blargg("official_only.nes", 4000);
     assert_eq!(status, 0, "{text}");
 }
 
 #[test]
 fn mmc1_a12_title_screen() {
+    crate::skip_without_roms!();
     let mut nes = Nes::new(&rom_file("mmc1_a12.nes")).unwrap();
     for _ in 0..300 {
         nes.run_frame();

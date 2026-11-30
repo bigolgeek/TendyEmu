@@ -60,12 +60,14 @@ fn oam_dma_takes_513_or_514_cycles() {
 
 #[test]
 fn blargg_cli_latency() {
+    crate::skip_without_roms!();
     let (status, text) = run_blargg("1-cli_latency.nes", 600);
     assert_eq!(status, 0, "{text}");
 }
 
 #[test]
 fn blargg_nmi_control() {
+    crate::skip_without_roms!();
     let (status, text) = run_blargg("04-nmi_control.nes", 600);
     assert_eq!(status, 0, "{text}");
 }

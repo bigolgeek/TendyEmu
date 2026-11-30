@@ -37,12 +37,14 @@ fn run_with_reset(name: &str) -> (u8, String) {
 
 #[test]
 fn ram_after_reset() {
+    crate::skip_without_roms!();
     let (status, text) = run_with_reset("ram_after_reset.nes");
     assert_eq!(status, 0, "{text}");
 }
 
 #[test]
 fn registers() {
+    crate::skip_without_roms!();
     let (status, text) = run_with_reset("registers.nes");
     assert_eq!(status, 0, "{text}");
 }

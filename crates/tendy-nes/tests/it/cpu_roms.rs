@@ -41,6 +41,7 @@ fn assert_passes(name: &str) {
 
 #[test]
 fn nestest_full_log_matches() {
+    crate::skip_without_roms!();
     let rom = rom_file("nestest.nes");
     let log = String::from_utf8(rom_file("nestest.log")).unwrap();
     let mut bus = SysBus::new(load(&rom).unwrap());
@@ -63,80 +64,96 @@ fn nestest_full_log_matches() {
 
 #[test]
 fn instr_01_basics() {
+    crate::skip_without_roms!();
     assert_passes("01-basics.nes");
 }
 
 #[test]
 fn instr_02_implied() {
+    crate::skip_without_roms!();
     assert_passes("02-implied.nes");
 }
 
 #[test]
 fn instr_03_immediate() {
+    crate::skip_without_roms!();
     assert_passes("03-immediate.nes");
 }
 
 #[test]
 fn instr_04_zero_page() {
+    crate::skip_without_roms!();
     assert_passes("04-zero_page.nes");
 }
 
 #[test]
 fn instr_05_zp_xy() {
+    crate::skip_without_roms!();
     assert_passes("05-zp_xy.nes");
 }
 
 #[test]
 fn instr_06_absolute() {
+    crate::skip_without_roms!();
     assert_passes("06-absolute.nes");
 }
 
 #[test]
 fn instr_07_abs_xy() {
+    crate::skip_without_roms!();
     assert_passes("07-abs_xy.nes");
 }
 
 #[test]
 fn instr_08_ind_x() {
+    crate::skip_without_roms!();
     assert_passes("08-ind_x.nes");
 }
 
 #[test]
 fn instr_09_ind_y() {
+    crate::skip_without_roms!();
     assert_passes("09-ind_y.nes");
 }
 
 #[test]
 fn instr_10_branches() {
+    crate::skip_without_roms!();
     assert_passes("10-branches.nes");
 }
 
 #[test]
 fn instr_11_stack() {
+    crate::skip_without_roms!();
     assert_passes("11-stack.nes");
 }
 
 #[test]
 fn instr_12_jmp_jsr() {
+    crate::skip_without_roms!();
     assert_passes("12-jmp_jsr.nes");
 }
 
 #[test]
 fn instr_13_rts() {
+    crate::skip_without_roms!();
     assert_passes("13-rts.nes");
 }
 
 #[test]
 fn instr_14_rti() {
+    crate::skip_without_roms!();
     assert_passes("14-rti.nes");
 }
 
 #[test]
 fn instr_15_brk() {
+    crate::skip_without_roms!();
     assert_passes("15-brk.nes");
 }
 
 #[test]
 fn instr_16_special() {
+    crate::skip_without_roms!();
     assert_passes("16-special.nes");
 }

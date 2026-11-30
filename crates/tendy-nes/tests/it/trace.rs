@@ -45,6 +45,7 @@ fn traced_disasm(nes: &mut Nes) -> String {
 
 #[test]
 fn trace_first_line_format() {
+    crate::skip_without_roms!();
     let mut nes = Nes::new(&rom_file("nestest.nes")).unwrap();
     nes.cpu.pc = 0xC000;
     let text = traced(&mut nes);
@@ -60,6 +61,7 @@ fn trace_first_line_format() {
 
 #[test]
 fn trace_ppu_position_matches_nestest_log() {
+    crate::skip_without_roms!();
     // Our PPU column lags nestest by exactly 15 dots, measured constant on all 8991 lines.
     let mut nes = Nes::new(&rom_file("nestest.nes")).unwrap();
     nes.cpu.pc = 0xC000;
@@ -79,6 +81,7 @@ fn trace_ppu_position_matches_nestest_log() {
 
 #[test]
 fn trace_registers_and_cyc_match_nestest_log() {
+    crate::skip_without_roms!();
     // A:..SP block and CYC: same comparison as `crate::common::expected()`.
     let mut nes = Nes::new(&rom_file("nestest.nes")).unwrap();
     nes.cpu.pc = 0xC000;
@@ -96,6 +99,7 @@ fn bytes_col(line: &str) -> &str {
 
 #[test]
 fn disasm_nestest_first_line() {
+    crate::skip_without_roms!();
     let mut nes = Nes::new(&rom_file("nestest.nes")).unwrap();
     nes.cpu.pc = 0xC000;
     assert_eq!(disasm(&mut nes, 0xC000), "4C F5 C5  JMP $C5F5");
@@ -122,6 +126,7 @@ fn nestest_disasm(line: &str) -> &str {
 
 #[test]
 fn disasm_column_matches_nestest_log() {
+    crate::skip_without_roms!();
     // Our disassembly column vs nestest.log's, all 8991 lines, nestest's own padding.
     let mut nes = Nes::new(&rom_file("nestest.nes")).unwrap();
     nes.cpu.pc = 0xC000;
@@ -147,6 +152,7 @@ fn disasm_column_matches_nestest_log() {
 
 #[test]
 fn disasm_bytes_column_matches_nestest_log() {
+    crate::skip_without_roms!();
     let mut nes = Nes::new(&rom_file("nestest.nes")).unwrap();
     nes.cpu.pc = 0xC000;
     let log = String::from_utf8(rom_file("nestest.log")).unwrap();

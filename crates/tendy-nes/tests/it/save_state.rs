@@ -47,31 +47,37 @@ fn check(name: &str, warm: usize, extra_steps: usize, run: usize, hold_a: bool) 
 
 #[test]
 fn accuracycoin_with_input() {
+    crate::skip_without_roms!();
     check("AccuracyCoin.nes", 200, 777, 300, true);
 }
 
 #[test]
 fn mmc1_a12() {
+    crate::skip_without_roms!();
     check("mmc1_a12.nes", 60, 100, 120, false);
 }
 
 #[test]
 fn dmc_basics() {
+    crate::skip_without_roms!();
     check("7-dmc_basics.nes", 30, 5, 200, false);
 }
 
 #[test]
 fn sprdma_and_dmc_dma() {
+    crate::skip_without_roms!();
     check("sprdma_and_dmc_dma.nes", 20, 3, 100, false);
 }
 
 #[test]
 fn irq_and_dma() {
+    crate::skip_without_roms!();
     check("4-irq_and_dma.nes", 10, 50, 60, false);
 }
 
 #[test]
 fn bad_states_are_rejected() {
+    crate::skip_without_roms!();
     let mut a = Nes::new(&rom_file("AccuracyCoin.nes")).unwrap();
     a.run_frame();
     let s = a.save_state();
@@ -148,6 +154,7 @@ fn a_damaged_state_body_leaves_the_running_machine_untouched() {
 /// header names an unknown version must be rejected **and** must leave the console byte-identical.
 #[test]
 fn old_version_is_rejected_before_touching_the_machine() {
+    crate::skip_without_roms!();
     let rom = rom_file("AccuracyCoin.nes");
     let mut a = Nes::new(&rom).unwrap();
     a.run_frame();
@@ -173,6 +180,7 @@ fn old_version_is_rejected_before_touching_the_machine() {
 /// read — rather than loaded field by field into the new layout.
 #[test]
 fn a_state_from_the_previous_layout_version_is_rejected() {
+    crate::skip_without_roms!();
     let rom = rom_file("AccuracyCoin.nes");
     let mut a = Nes::new(&rom).unwrap();
     a.run_frame();

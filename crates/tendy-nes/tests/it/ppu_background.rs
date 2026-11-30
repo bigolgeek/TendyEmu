@@ -128,6 +128,7 @@ fn to_rgba_emph_converts() {
 
 #[test]
 fn nestest_menu_frame() {
+    crate::skip_without_roms!();
     let mut nes = Nes::new(&rom_file("nestest.nes")).unwrap();
     for _ in 0..60 {
         nes.run_frame();

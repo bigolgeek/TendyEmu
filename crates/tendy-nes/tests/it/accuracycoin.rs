@@ -120,6 +120,7 @@ fn status(byte: u8) -> String {
 
 #[test]
 fn accuracycoin_scoreboard() {
+    crate::skip_without_roms!();
     let rom = rom_file("AccuracyCoin.nes");
     let tests = tests();
     // Every page boots its own `Nes` and the pages share nothing, so run them on a

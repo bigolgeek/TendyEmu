@@ -204,6 +204,7 @@ fn alter_ego_movie(lead_in: usize) -> Movie {
 
 #[test]
 fn alter_ego_rom_matches_the_movie_header() {
+    crate::skip_without_roms!();
     let movie = alter_ego_movie(0);
     assert_eq!(movie.frames.len(), 23776);
     assert!(
@@ -233,6 +234,7 @@ fn alter_ego_rom_matches_the_movie_header() {
 
 #[test]
 fn alter_ego_movie_starts_the_game() {
+    crate::skip_without_roms!();
     let mut nes = Nes::new(&read(AE_ROM)).expect("ROM loads");
     let mut player = Player::new(alter_ego_movie(AE_LEAD_IN));
     let mut frames = 0usize;
@@ -356,6 +358,7 @@ fn play_bk2(ram: RamPowerOn) -> (u64, u64) {
 
 #[test]
 fn banana_nana_bk2_reaches_the_ending() {
+    crate::skip_without_roms!();
     let movie = bk2_movie();
     assert_eq!(movie.frames.len(), BK2_FRAMES);
     assert!(
@@ -372,5 +375,6 @@ fn banana_nana_bk2_reaches_the_ending() {
 
 #[test]
 fn ram_pattern_does_not_change_the_run() {
+    crate::skip_without_roms!();
     assert_eq!(play_bk2(RamPowerOn::Zero), play_bk2(RamPowerOn::Ones));
 }

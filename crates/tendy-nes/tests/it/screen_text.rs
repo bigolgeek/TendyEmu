@@ -32,24 +32,28 @@ fn run_screen(name: &str, frames: usize) -> String {
 
 #[test]
 fn cpu_dummy_reads() {
+    crate::skip_without_roms!();
     let screen = run_screen("cpu_dummy_reads.nes", 300);
     assert!(screen.contains("Passed"), "screen text: {screen}");
 }
 
 #[test]
 fn dma_2007_write() {
+    crate::skip_without_roms!();
     let screen = run_screen("dma_2007_write.nes", 300);
     assert!(screen.contains("Passed"), "screen text: {screen}");
 }
 
 #[test]
 fn read_write_2007() {
+    crate::skip_without_roms!();
     let screen = run_screen("read_write_2007.nes", 300);
     assert!(screen.contains("Passed"), "screen text: {screen}");
 }
 
 #[test]
 fn dma_2007_read() {
+    crate::skip_without_roms!();
     let screen = run_screen("dma_2007_read.nes", 300);
     assert!(
         ["159A7A8F", "5E3DF9C4"]
@@ -61,6 +65,7 @@ fn dma_2007_read() {
 
 #[test]
 fn double_2007_read() {
+    crate::skip_without_roms!();
     let screen = run_screen("double_2007_read.nes", 300);
     assert!(
         ["85CFD627", "F018C287", "440EF923", "E52F41A5"]
@@ -72,6 +77,7 @@ fn double_2007_read() {
 
 #[test]
 fn dma_4016_read() {
+    crate::skip_without_roms!();
     let screen = run_screen("dma_4016_read.nes", 300);
     assert!(screen.contains("Passed"), "screen text: {screen}");
 }

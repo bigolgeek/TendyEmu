@@ -48,36 +48,42 @@ fn patch_submapper4(v: &mut [u8]) {
 
 #[test]
 fn mmc3_1_clocking() {
+    crate::skip_without_roms!();
     let (s, t) = run_blargg("1-clocking.nes");
     assert_eq!(s, 0, "{t}");
 }
 
 #[test]
 fn mmc3_2_details() {
+    crate::skip_without_roms!();
     let (s, t) = run_blargg("2-details.nes");
     assert_eq!(s, 0, "{t}");
 }
 
 #[test]
 fn mmc3_3_a12_clocking() {
+    crate::skip_without_roms!();
     let (s, t) = run_blargg("3-A12_clocking.nes");
     assert_eq!(s, 0, "{t}");
 }
 
 #[test]
 fn mmc3_4_scanline_timing() {
+    crate::skip_without_roms!();
     let (s, t) = run_blargg("4-scanline_timing.nes");
     assert_eq!(s, 0, "{t}");
 }
 
 #[test]
 fn mmc3_5_mmc3_rev_b() {
+    crate::skip_without_roms!();
     let (s, t) = run_blargg("5-MMC3.nes");
     assert_eq!(s, 0, "{t}");
 }
 
 #[test]
 fn mmc3_6_alt_with_submapper_4() {
+    crate::skip_without_roms!();
     let mut v = rom_file("6-MMC3_alt.nes");
     patch_submapper4(&mut v);
     let (s, t) = run_blargg_bytes(&v);
@@ -86,6 +92,7 @@ fn mmc3_6_alt_with_submapper_4() {
 
 #[test]
 fn mmc3_6_alt_unpatched_fails_as_rev_b() {
+    crate::skip_without_roms!();
     let (s, _) = run_blargg("6-MMC3_alt.nes");
     assert_ne!(s, 0, "rev B must fail the rev A test");
 }
@@ -95,6 +102,7 @@ fn mmc3_6_alt_unpatched_fails_as_rev_b() {
 /// machine state must equal the limit-on run.
 #[test]
 fn mmc3_irq_timing_is_unchanged_with_the_sprite_limit_removed() {
+    crate::skip_without_roms!();
     for name in [
         "1-clocking.nes",
         "3-A12_clocking.nes",

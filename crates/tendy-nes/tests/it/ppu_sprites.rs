@@ -175,56 +175,67 @@ fn double_height_uses_tile_pair() {
 
 #[test]
 fn sprite_hit_01_basics() {
+    crate::skip_without_roms!();
     assert_eq!(sprite_hit_result("01.basics.nes"), 1);
 }
 
 #[test]
 fn sprite_hit_02_alignment() {
+    crate::skip_without_roms!();
     assert_eq!(sprite_hit_result("02.alignment.nes"), 1);
 }
 
 #[test]
 fn sprite_hit_03_corners() {
+    crate::skip_without_roms!();
     assert_eq!(sprite_hit_result("03.corners.nes"), 1);
 }
 
 #[test]
 fn sprite_hit_04_flip() {
+    crate::skip_without_roms!();
     assert_eq!(sprite_hit_result("04.flip.nes"), 1);
 }
 
 #[test]
 fn sprite_hit_05_left_clip() {
+    crate::skip_without_roms!();
     assert_eq!(sprite_hit_result("05.left_clip.nes"), 1);
 }
 
 #[test]
 fn sprite_hit_06_right_edge() {
+    crate::skip_without_roms!();
     assert_eq!(sprite_hit_result("06.right_edge.nes"), 1);
 }
 
 #[test]
 fn sprite_hit_07_screen_bottom() {
+    crate::skip_without_roms!();
     assert_eq!(sprite_hit_result("07.screen_bottom.nes"), 1);
 }
 
 #[test]
 fn sprite_hit_08_double_height() {
+    crate::skip_without_roms!();
     assert_eq!(sprite_hit_result("08.double_height.nes"), 1);
 }
 
 #[test]
 fn sprite_hit_09_timing_basics() {
+    crate::skip_without_roms!();
     assert_eq!(sprite_hit_result("09.timing_basics.nes"), 1);
 }
 
 #[test]
 fn sprite_hit_10_timing_order() {
+    crate::skip_without_roms!();
     assert_eq!(sprite_hit_result("10.timing_order.nes"), 1);
 }
 
 #[test]
 fn sprite_hit_11_edge_timing() {
+    crate::skip_without_roms!();
     assert_eq!(sprite_hit_result("11.edge_timing.nes"), 1);
 }
 
