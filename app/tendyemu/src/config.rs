@@ -101,7 +101,6 @@ const GB_KEYS: &[Spec] = &[
     spec("keys_file", Kind::Text, ""),
     spec("gamepad", Kind::Bool, "true"),
     spec("state_slot", Kind::Int, "1"),
-    spec("rewind", Kind::Choice(&["off", "30", "60", "120"]), "60"),
     spec("per_game", Kind::Bool, "false"),
     spec("key_right", Kind::Text, ""),
     spec("key_left", Kind::Text, ""),
@@ -199,6 +198,10 @@ const NES_CRT_KEYS: [&str; 6] = [
 ];
 
 const RAW: Spec = spec("", Kind::Text, "");
+
+/// A key an older build wrote and this one has dropped. An old file still loads without a notice:
+/// the value never did anything here, and the next save leaves it out (#128).
+const DROPPED_KEYS: [(&str, &str); 1] = [("gb", "rewind")];
 
 /// The system's own key table.
 fn system_keys(section: &str) -> &'static [Spec] {
@@ -379,7 +382,9 @@ pub fn parse_named(text: &str, default_section: &str, file: &str) -> Result<Load
             continue;
         }
         let Some(spec) = spec_for(&section, key) else {
-            notices.push(format!("{file}: line {line_number}: unknown key `{key}`"));
+            if !DROPPED_KEYS.contains(&(section.as_str(), key)) {
+                notices.push(format!("{file}: line {line_number}: unknown key `{key}`"));
+            }
             continue;
         };
         let value = match spec.kind {
@@ -668,6 +673,21 @@ mod tests {
         assert_eq!(loaded.config.value(SystemKind::Gb, "scale"), Some("3"));
         assert_eq!(loaded.notices.len(), 1);
         assert!(loaded.notices[0].contains("unknown key `nonsense`"));
+    }
+
+    #[test]
+    fn an_old_gb_rewind_key_loads_without_a_notice() {
+        // #128: `[gb] rewind` was a dead key, dropped in favour of `[app] rewind_seconds`. A file
+        // an older build wrote still loads, silently, and the next save leaves the key out.
+        let loaded = parse("[gb]\nrewind = \"60\"\nscale = 5\n").unwrap();
+        assert!(loaded.notices.is_empty(), "{:?}", loaded.notices);
+        assert_eq!(loaded.config.get("gb", "rewind"), None);
+        assert_eq!(loaded.config.value(SystemKind::Gb, "scale"), Some("5"));
+        // The one span key is `rewind_seconds`, in `[app]` or a system section.
+        assert_eq!(
+            loaded.config.value(SystemKind::Gb, "rewind_seconds"),
+            Some("10")
+        );
     }
 
     #[test]
