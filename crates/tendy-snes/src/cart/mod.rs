@@ -3,11 +3,13 @@
 //! The three maps are pure address arithmetic in [`map`]; this file owns only the three-way
 //! `match` on the bank and the refusal messages, so no mapper holds state in v1.
 
+pub mod chip;
 pub mod chipset;
 pub mod header;
 pub mod map;
 pub mod refusal;
 
+pub use chip::{CartMem, Chip};
 pub use chipset::Chipset;
 pub use header::Header;
 pub use refusal::{CHECKSUM_NOTICE, PAL_NOTICE, Refusal};
@@ -25,11 +27,16 @@ pub struct Cartridge {
     pub header: Header,
     pub board: Board,
     pub chipset: Chipset,
+    /// The coprocessor on the board; `Chip::None` for every v1 cartridge.
+    pub chip: Chip,
     /// Keys the `.srm` and the state.
     pub rom_crc32: u32,
     pub ram_dirty: bool,
     /// The image's size rounded up to a power of two, for mirroring a small cartridge.
     pub rom_mask: usize,
+    /// Test-only: the level [`Cartridge::set_test_irq`] drives. Never set in the emulator and
+    /// never serialised.
+    test_irq: bool,
 }
 
 impl Cartridge {
@@ -40,6 +47,16 @@ impl Cartridge {
     /// refusal — a bad checksum, a PAL country code and an implausible size code are all reported
     /// by [`Cartridge::notice`], not enforced.
     pub fn new(rom: Vec<u8>) -> Result<Cartridge, Refusal> {
+        Cartridge::with_firmware(rom, None)
+    }
+
+    /// The one constructor: [`Cartridge::new`] delegates here with no firmware.
+    ///
+    /// `firmware` is the coprocessor's program image when the cartridge carries one that needs
+    /// user-supplied firmware. No such chip is built yet (the DSP-1 and ST010 lanes add them), so
+    /// the parameter is accepted and unused and every refusal line is [`Cartridge::new`]'s byte
+    /// for byte.
+    pub fn with_firmware(rom: Vec<u8>, _firmware: Option<&[u8]>) -> Result<Cartridge, Refusal> {
         // A 512-byte SWC/UFO header is present iff `(filesize AND 3FFh) = 200h`
         // (fullsnes "SNES Cartridge ROM-Image Headers and File Extensions").
         let has_copier_header = rom.len() % 1024 == 512;
@@ -63,7 +80,7 @@ impl Cartridge {
                 byte: header.chipset_byte,
             });
         }
-        let ram_len = ram_len_of(header.ram_size_code);
+        let ram_len = chipset.ram_len(header.ram_size_code);
         let rom_mask = rom.len() - 1;
         let rom_crc32 = crate::checksum::crc32(&rom);
         Ok(Cartridge {
@@ -72,9 +89,11 @@ impl Cartridge {
             header,
             board,
             chipset,
+            chip: Chip::None,
             rom_crc32,
             ram_dirty: false,
             rom_mask,
+            test_irq: false,
         })
     }
 
@@ -101,10 +120,122 @@ impl Cartridge {
         self.ram_dirty = true;
     }
 
-    /// True when this board asserts the CPU's `/IRQ`. Always false in v1, kept so the decode has
-    /// one place to say so.
+    /// The chip's read, if it has one; `None` leaves the address to the board decode.
+    ///
+    /// `now` is the access's master time and `open_bus` the S-CPU's `mdr`, because a chip can be
+    /// current only at its own time and can answer the latch for an address it claims but decodes
+    /// to nothing.
+    pub fn chip_read(&mut self, addr: Addr, now: u64, open_bus: u8) -> Option<u8> {
+        if matches!(self.chip, Chip::None) {
+            return None;
+        }
+        let Cartridge {
+            rom,
+            ram,
+            ram_dirty,
+            chip,
+            ..
+        } = self;
+        let mut mem = CartMem {
+            rom,
+            ram,
+            ram_dirty,
+        };
+        chip.read(&mut mem, addr, now, open_bus)
+    }
+
+    /// The chip's write; `true` means the chip took the store and the board must not see it.
+    pub fn chip_write(&mut self, addr: Addr, value: u8, now: u64) -> bool {
+        if matches!(self.chip, Chip::None) {
+            return false;
+        }
+        let Cartridge {
+            rom,
+            ram,
+            ram_dirty,
+            chip,
+            ..
+        } = self;
+        let mut mem = CartMem {
+            rom,
+            ram,
+            ram_dirty,
+        };
+        chip.write(&mut mem, addr, value, now)
+    }
+
+    /// The side-effect-free chip decode, for [`crate::bus::Bus::cart_peek`].
+    pub fn chip_peek(&mut self, addr: Addr) -> Option<u8> {
+        if matches!(self.chip, Chip::None) {
+            return None;
+        }
+        let Cartridge {
+            rom,
+            ram,
+            ram_dirty,
+            chip,
+            ..
+        } = self;
+        let mem = CartMem {
+            rom,
+            ram,
+            ram_dirty,
+        };
+        chip.peek(&mem, addr)
+    }
+
+    /// One `Bus::tick` slice to the chip's own processor.
+    pub fn chip_tick(&mut self, master_ticks: u32) {
+        if matches!(self.chip, Chip::None) {
+            return;
+        }
+        let Cartridge {
+            rom,
+            ram,
+            ram_dirty,
+            chip,
+            ..
+        } = self;
+        let mut mem = CartMem {
+            rom,
+            ram,
+            ram_dirty,
+        };
+        chip.tick(&mut mem, master_ticks);
+    }
+
+    /// The console's reset reaches the chip.
+    pub fn chip_reset(&mut self) {
+        if matches!(self.chip, Chip::None) {
+            return;
+        }
+        let Cartridge {
+            rom,
+            ram,
+            ram_dirty,
+            chip,
+            ..
+        } = self;
+        let mut mem = CartMem {
+            rom,
+            ram,
+            ram_dirty,
+        };
+        chip.reset(&mut mem);
+    }
+
+    /// True when this board pulls the CPU's `/IRQ`. False on every v1 board; a chip that asserts
+    /// it does so through [`Chip::irq`].
     pub fn irq(&self) -> bool {
-        false
+        self.test_irq || self.chip.irq()
+    }
+
+    /// Test-only: drives the cartridge's `/IRQ` line, so the bus's ungated cartridge path can be
+    /// tested before a chip that raises it exists. The emulator never calls this and it is not
+    /// part of the state.
+    #[doc(hidden)]
+    pub fn set_test_irq(&mut self, level: bool) {
+        self.test_irq = level;
     }
 
     pub fn ram(&self) -> &[u8] {
@@ -139,6 +270,8 @@ impl Cartridge {
         w.bytes(&self.ram);
         // `ram_dirty` is host bookkeeping, written as `false`.
         w.bool(false);
+        // The chip-kind tag, then the chip's own rows.
+        self.chip.save_state(w);
     }
 
     /// Reads the cartridge rows back.
@@ -167,6 +300,7 @@ impl Cartridge {
         }
         r.bytes_into(&mut self.ram)?;
         let _dirty = r.bool()?;
+        self.chip.load_state(r)?;
         Ok(())
     }
 }
@@ -203,7 +337,7 @@ impl Board {
 ///
 /// The cap is v1's: a corrupt byte must not allocate gigabytes, and one power of two above the
 /// largest licensed chip leaves room for the 64 KiB boards the SRAM window's bank term serves.
-fn ram_len_of(code: u8) -> usize {
+pub(crate) fn ram_len_of(code: u8) -> usize {
     if code == 0 {
         0
     } else {

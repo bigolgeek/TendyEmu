@@ -54,6 +54,7 @@ impl Machine {
         self.bus.mdr = 0;
         self.bus.nmi_latch = false;
         self.bus.stall = 0;
+        self.bus.cart.chip_reset();
         self.cpu.reset(&mut self.bus);
         self.frames = 0;
         self.checksum = 0;
