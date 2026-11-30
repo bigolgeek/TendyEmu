@@ -5,7 +5,7 @@
 > is `crates/tendy-spc/src/…`, because the SPC700 and the DSP are a crate of their own
 > (`crates/tendy-snes/src/apu/` re-exports them on the old paths), and the front end
 > (`src/main.rs`, `src/menu.rs`, `src/config.rs`, …) is `app/tendyemu/src/…`. Citations of
-> `SPEC.md`, `docs/DESIGN.md`, `docs/COMPAT-snes.md`, `docs/spec-menu-status-bar.md`,
+> `SPEC.md`, `docs/DESIGN.md`, `docs/spec-menu-status-bar.md`,
 > `docs/reuse-map.md` and `docs/SGB-SOUND.md` name snes-rust's documents, not this
 > repository's; their section numbers are snes-rust's.
 
@@ -38,7 +38,7 @@ emulator's:
 - **Power-on is deterministic.** `Machine::new` zeroes WRAM (`src/bus.rs:243`, `Box::new([0;
   WRAM_SIZE])`) and every device starts at its §4.5 value (`docs/DESIGN.md` §4.5); no random seed exists.
   `--frames 600` twice gives the same checksum (`SPEC.md` §5 item 5; the sweep's determinism claim,
-  `docs/COMPAT-snes.md` "checksum" column).
+  the `frame@…` checksum pins in `baselines/pins.toml`).
 - **A reset is an input.** `System::reset` (`src/system.rs`) is Game > Reset; a movie must carry it, at
   the frame it happened.
 - **The save state is incomplete today.** `Machine::encode_state` (`src/machine.rs:142`) writes only

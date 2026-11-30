@@ -5,12 +5,12 @@
 > is `crates/tendy-spc/src/…`, because the SPC700 and the DSP are a crate of their own
 > (`crates/tendy-snes/src/apu/` re-exports them on the old paths), and the front end
 > (`src/main.rs`, `src/menu.rs`, `src/config.rs`, …) is `app/tendyemu/src/…`. Citations of
-> `SPEC.md`, `docs/DESIGN.md`, `docs/COMPAT-snes.md`, `docs/spec-menu-status-bar.md`,
+> `SPEC.md`, `docs/DESIGN.md`, `docs/spec-menu-status-bar.md`,
 > `docs/reuse-map.md` and `docs/SGB-SOUND.md` name snes-rust's documents, not this
 > repository's; their section numbers are snes-rust's.
 
 **Status:** spec, v2 · **Depends on:** none to build; its state round-trip test waits for the v1 save-state defect (§7) · **Size:** L
-**Library rows:** 0 refused / 0 `pal:` rows — no row is refused for this, and the measured library (`docs/COMPAT-snes.md`, 763 images on `331da81`) holds no PAL image. Rows that *may* move are the titles that turn on high resolution, interlace or overscan; the only one a permitted source names is `Jurassic Park` (snes.nesdev.org, below). The full list is measured by the probe in §5.
+**Library rows:** 0 refused / 0 `pal:` rows — no row is refused for this, and the measured library (763 images on `331da81`; the pinned values live in `baselines/pins.toml`) holds no PAL image. Rows that *may* move are the titles that turn on high resolution, interlace or overscan; the only one a permitted source names is `Jurassic Park` (snes.nesdev.org, below). The full list is measured by the probe in §5.
 
 ## 1. Why
 
@@ -232,8 +232,8 @@ pinned by `load_into_interlace_starts_from_black`.
 7. **Population.** The headless run (`--frames 600`) gains a probe line naming whether the run ever drew a
    512-wide, 239-line or interlaced frame. The sweep is re-run; every row whose probe says "never" keeps
    its checksum byte for byte. Every row whose probe says "yes" is listed in the implementer's report with
-   old and new checksum and colour count, and no verdict gets worse (`ok` stays `ok`). The maintainer
-   writes the new values into `docs/COMPAT-snes.md`. Expected among them (`UNVERIFIED:` until measured):
+   old and new checksum and colour count, and no verdict gets worse (a row that draws today still
+   draws). The maintainer writes the new values into `baselines/pins.toml`. Expected among them (`UNVERIFIED:` until measured):
    `Jurassic Park`, named by snes.nesdev.org as a pseudo-hires user.
 8. The field toggle is the one change that can move a never-hires row (a cartridge that reads `$213F`
    bit 7). Any such row is listed separately with the frame at which its checksum first differs.

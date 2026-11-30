@@ -5,7 +5,7 @@
 > is `crates/tendy-spc/src/…`, because the SPC700 and the DSP are a crate of their own
 > (`crates/tendy-snes/src/apu/` re-exports them on the old paths), and the front end
 > (`src/main.rs`, `src/menu.rs`, `src/config.rs`, …) is `app/tendyemu/src/…`. Citations of
-> `SPEC.md`, `docs/DESIGN.md`, `docs/COMPAT-snes.md`, `docs/spec-menu-status-bar.md`,
+> `SPEC.md`, `docs/DESIGN.md`, `docs/spec-menu-status-bar.md`,
 > `docs/reuse-map.md` and `docs/SGB-SOUND.md` name snes-rust's documents, not this
 > repository's; their section numbers are snes-rust's.
 
@@ -333,7 +333,7 @@ The calls of #01 §3.1a, dispatched by `match`, each given the cartridge's memor
 borrow `CartMem { rom, ram, ram_dirty }`: `read(mem, addr, now, open_bus) -> Option<u8>` (`Some` when
 the chip decodes the address, `None` falls through to the v1 board decode); `write(mem, addr, value,
 now) -> bool` (`true` when the chip took it); `peek(mem, addr) -> Option<u8>` (side-effect-free, for
-the debugger); `tick(master_ticks: u32)` (once per `Bus::tick` slice, appended **last** to the fixed fan-out,
+the debugger); `tick(mem, master_ticks: u32)` (once per `Bus::tick` slice, appended **last** to the fixed fan-out,
 after `io.tick`, so v1's device order does not move); `irq() -> bool` (ORed into `Cartridge::irq()`;
 this chip never raises it: fullsnes's ICD2 chapter lists no interrupt line; UNVERIFIED that none exists,
 test: the access trace of §2.2 shows the BIOS never relies on an IRQ from the cartridge); and `save_state`/`load_state`
@@ -349,9 +349,9 @@ byte-identical to v1. Of those, this chip answers only $6000-$7FFF (§2.2). Writ
 Clocking. The master clock is the only clock. A chip with its own processor keeps an integer accumulator
 of master ticks and, in `tick`, runs whole instructions while it has budget; before an S-CPU access to
 one of its ports the chip is caught up to the current master time, so the S-CPU never reads a stale
-port. No threads, no floats, no wall clock (DESIGN §3.9). Bus cost: the chip may answer `access_ticks`
-for its own regions (`Option<u32>`); this chip answers `None` — v1's table — because no source gives
-the ICD2 a speed (UNVERIFIED, test: none without hardware).
+port. No threads, no floats, no wall clock (DESIGN §3.9). Bus cost: there is no `access_ticks` call in
+the interface (#37 §3.1 item 5), so v1's table stands for every region; no source gives the ICD2 a speed
+(UNVERIFIED, test: none without hardware).
 
 The refusal, inverted. `Chipset::is_supported()` gains `Chipset::Sgb` in the same commit that makes the
 row run; `Cartridge::new` builds `Chip::Sgb` for it; every chip not yet implemented keeps today's line
@@ -619,11 +619,12 @@ unused). `STATE_VERSION` bumps by one.
 1. `Chipset::Sgb.is_supported()` is true; `Cartridge::new` of an image with `$FFD6` = $E3 builds
    `Chip::Sgb`; the refusal lines of all other unimplemented chips are byte-identical to today (test
    `refusal_lines_unchanged_for_other_chips`).
-2. **Library row.** Super Game Boy — $FFD6 = $E3 — is `ok` at 600 frames in the sweep with
-   the slot empty and without a boot ROM (or with the owner's, if Q2 chooses so for the sweep). Its
-   checksum and colour count are measured by the implementer and **reported to the owner before anyone
-   writes them into `docs/COMPAT-snes.md`** (the maintainer owns that file). If the measurement is
-   `blank` or `phase`, the implementer reports it and the owner decides; it is not worked around in code.
+2. **Library row.** Super Game Boy — $FFD6 = $E3 — is `draws` (the 600-frame run drew more than one
+   colour) in the sweep with the slot empty and without a boot ROM (or with the owner's, if Q2 chooses so
+   for the sweep). Its checksum and colour count are measured by the implementer and **reported to the
+   owner before anyone pins them in `baselines/pins.toml`** (the maintainer owns that file). If the
+   measurement is `blank`, or the run only draws after frame 600, the implementer reports it and the
+   owner decides; it is not worked around in code.
 3. Every ICD2 port of §2.3 has a unit test (§6 items 1-4), including each fullsnes mirror rule for version
    $21, the flag clear on $7000 only, $7800's FFh tail and 512 wrap, and $6003's three fields.
 4. The packet path works end to end (§6 item 5): a Game Boy program built in code sends a packet through
@@ -644,9 +645,9 @@ unused). `STATE_VERSION` bumps by one.
     working tree is untouched (reviewer: `git status` in gb-rust is clean).
 11. Gate: `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --release`, all
     green.
-12. Sweep re-run (`scripts/sweep.sh <rom-dir>`): this row `ok` at 600 frames with its checksum and colour
-    count measured and reported to the owner; **no row that is `ok` today changes checksum** (the 614 ok
-    rows are the regression guard; `Chip::None` is byte-identical).
+12. Sweep re-run (`scripts/sweep.sh <rom-dir>`): this row `draws` with its checksum and colour
+    count measured and reported to the owner; **no row that draws today changes checksum** (the 614
+    rows that draw are the regression guard; `Chip::None` is byte-identical).
 
 ## 6. Tests to write
 

@@ -5,13 +5,13 @@
 > is `crates/tendy-spc/src/…`, because the SPC700 and the DSP are a crate of their own
 > (`crates/tendy-snes/src/apu/` re-exports them on the old paths), and the front end
 > (`src/main.rs`, `src/menu.rs`, `src/config.rs`, …) is `app/tendyemu/src/…`. Citations of
-> `SPEC.md`, `docs/DESIGN.md`, `docs/COMPAT-snes.md`, `docs/spec-menu-status-bar.md`,
+> `SPEC.md`, `docs/DESIGN.md`, `docs/spec-menu-status-bar.md`,
 > `docs/reuse-map.md` and `docs/SGB-SOUND.md` name snes-rust's documents, not this
 > repository's; their section numbers are snes-rust's.
 
 **Status:** spec, v2 · **Depends on:** none · **Size:** L
-**Library rows:** 0 — a debugger only reads the machine and steps it the way `run_frame` does; no row of
-`docs/COMPAT-snes.md` may change (§5).
+**Library rows:** 0 — a debugger only reads the machine and steps it the way `run_frame` does; no pinned row in
+`baselines/pins.toml` may change (§5).
 
 ## 1. Why
 
@@ -20,7 +20,7 @@ audio, …"*. `docs/DESIGN.md` §2.8 left the seam for it: *"SPEC §3 keeps link
 debugger out, so the trait carries no method for them and a v2 lands them as additions with a default body
 where possible."*
 
-The player (or the owner, chasing one of the `phase`/`blank` rows of `docs/COMPAT-snes.md`) opens a panel
+The player (or the owner, chasing a `blank` row of the sweep) opens a panel
 over the picture, reads any memory the console has, sees the CPU's registers and the next instructions,
 steps one instruction or one frame, and stops the game when the CPU reaches an address.
 

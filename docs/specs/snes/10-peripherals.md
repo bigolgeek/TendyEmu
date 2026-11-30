@@ -5,13 +5,13 @@
 > is `crates/tendy-spc/src/…`, because the SPC700 and the DSP are a crate of their own
 > (`crates/tendy-snes/src/apu/` re-exports them on the old paths), and the front end
 > (`src/main.rs`, `src/menu.rs`, `src/config.rs`, …) is `app/tendyemu/src/…`. Citations of
-> `SPEC.md`, `docs/DESIGN.md`, `docs/COMPAT-snes.md`, `docs/spec-menu-status-bar.md`,
+> `SPEC.md`, `docs/DESIGN.md`, `docs/spec-menu-status-bar.md`,
 > `docs/reuse-map.md` and `docs/SGB-SOUND.md` name snes-rust's documents, not this
 > repository's; their section numbers are snes-rust's.
 
 **Status:** spec, v2 · **Depends on:** none to build; its state round-trip tests wait for the v1 save-state defect (§7) · **Size:** L
 **Library rows:** 0 refused — no row is refused for this. The library holds titles that *use* these
-devices (fullsnes lists them; the rows are in `docs/COMPAT-snes.md`): mouse — Mario Paint,
+devices (fullsnes lists them; the sweep measures the rows and `baselines/pins.toml` holds the pins): mouse — Mario Paint,
 ACME Animation Factory, For playing/SimAnt, Civilization,
 Wolfenstein 3D, Lemmings 2 - The Tribes; Super Scope — Super NES Super Scope 6,
 Battle Clash, Yoshi's Safari, T2 - The Arcade Game,
@@ -197,7 +197,7 @@ multitap included, run twice, same checksum) and `state_round_trip_keeps_mouse_m
 ## 5. Acceptance
 
 1. `cargo test --release` green, including §6.
-2. **Population:** the full sweep with default ports gives every row of `docs/COMPAT-snes.md` the same
+2. **Population:** the full sweep with default ports gives every pinned row in `baselines/pins.toml` the same
    checksum and colour count, **except** rows that read `$4016`/`$4017` bit 1 or `$4017` bits 4-2 (the
    empty-pin change, §2). Every row that moves is listed in the implementer's report with old and new
    values and the first differing frame; no verdict gets worse.
