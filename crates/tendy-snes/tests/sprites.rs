@@ -80,7 +80,7 @@ fn obj_colour(ppu: &mut Ppu, index: usize, colour: u16) {
 mod sprites {
     use super::*;
 
-    /// §5.5's per-line limit: at most 32 OBJs, and the 33rd raises `$213E` bit 6 without stopping
+    /// the per-line limit: at most 32 OBJs, and the 33rd raises `$213E` bit 6 without stopping
     /// the line.
     #[test]
     fn oam_evaluation_limits_32_per_line() {
@@ -146,7 +146,7 @@ mod sprites {
         assert_eq!(after & 0x80, 0, "the time flag, cleared at V=0");
     }
 
-    /// §5.11's `UNVERIFIED:` row: at equal priority the lower OAM index is in front.
+    /// the `UNVERIFIED:` row: at equal priority the lower OAM index is in front.
     #[test]
     fn equal_priority_lower_index_is_in_front() {
         let mut ppu = sprite_ppu(0x00);
@@ -208,7 +208,7 @@ mod sprites {
         );
     }
 
-    /// §5.5's attribute bits: the two flips and the palette field.
+    /// the attribute bits: the two flips and the palette field.
     #[test]
     fn flips_and_palette_bits() {
         // Column 0 is colour 1, the rest colour 2; row 0 is colour 3 on the second tile.
@@ -269,7 +269,7 @@ mod sprites {
         );
     }
 
-    /// §5.3: big tiles are `N+1` right and `N+0x10` down, with no carry-out for OBJs.
+    /// Big tiles are `N+1` right and `N+0x10` down, with no carry-out for OBJs.
     #[test]
     fn tall_objects_fetch_n_plus_0x10() {
         let mut ppu = sprite_ppu(0x00); // small 8x8, large 16x16
@@ -325,7 +325,7 @@ mod sprites {
         assert_eq!(row[8], 0, "the OBJ's right edge is at screen pixel 8");
     }
 
-    /// §5.11's two `UNVERIFIED:` rows: the OBJ's first row is `Y+1` on the V counter, and an OBJ
+    /// the two `UNVERIFIED:` rows: the OBJ's first row is `Y+1` on the V counter, and an OBJ
     /// whose Y is `$FF` does not wrap into line 0 in 224-line mode.
     #[test]
     fn obj_y_wrap_at_the_borders() {

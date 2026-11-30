@@ -86,7 +86,7 @@ fn assert_sixteen_bit(apu: &Apu) {
     }
 }
 
-/// The pin ROM's bytes, or the §5.6 skip line.
+/// The pin ROM's bytes, or the skip line.
 fn test_rom() -> Option<Vec<u8>> {
     let root = PathBuf::from(std::env::var_os("TENDY_TEST_ROMS")?);
     if !root.is_dir() {

@@ -7,7 +7,7 @@ use tendy_snes::cart::{Board, Cartridge};
 
 #[test]
 fn lorom_decodes_8000_to_ffff() {
-    // §8.3: LoROM wires A0-A14 and leaves A15 unconnected, so the image offset is
+    // LoROM wires A0-A14 and leaves A15 unconnected, so the image offset is
     // `((bank & 0x7F) << 15) | (offset & 0x7FFF)` (fullsnes "SNES Cart LoROM Mapping").
     let mask = 0x3F_FFFF;
     let cases: &[(u8, u16, usize)] = &[
@@ -37,7 +37,7 @@ fn lorom_decodes_8000_to_ffff() {
 
 #[test]
 fn lorom_mirrors_banks_40_to_7d() {
-    // §8.3: A15 is not connected, so banks $40-$7D see the same 32 KiB window as $00-$3F; on a
+    // A15 is not connected, so banks $40-$7D see the same 32 KiB window as $00-$3F; on a
     // small image the mask is what folds the extra bank bits away.
     let mut cart = Cartridge::new(common::synth_lorom(0x8000, &[0xEA])).unwrap();
     assert_eq!(cart.rom_mask, 0x7FFF);
@@ -54,7 +54,7 @@ fn lorom_mirrors_banks_40_to_7d() {
 
 #[test]
 fn hirom_is_linear() {
-    // §8.3: HiROM wires A0-A21 straight through and leaves A22/A23 unconnected, so the offset is
+    // HiROM wires A0-A21 straight through and leaves A22/A23 unconnected, so the offset is
     // `addr & $3FFFFF`: banks $40-$7D continue the image and $80-$BF mirror $C0-$FF.
     let mask = 0x3F_FFFF;
     let cases: &[(u8, u16, usize)] = &[
@@ -82,8 +82,8 @@ fn hirom_is_linear() {
 
 #[test]
 fn exhirom_header_is_at_40ffc0() {
-    // §8.1: an ExHiROM header sits at CPU $40:FFC0, image offset $40FFC0 (fullsnes "SNES Cartridge
-    // ROM Header"; SNESdev `ROM header`). §8.6 records this offset as inferred from the pin table.
+    // An ExHiROM header sits at CPU $40:FFC0, image offset $40FFC0 (fullsnes "SNES Cartridge
+    // ROM Header"; SNESdev `ROM header`). the design records this offset as inferred from the pin table.
     let cart =
         Cartridge::new(common::synth_cart(Board::ExHiRom, 0x80_0000, 0, 0, &[0xEA])).unwrap();
     assert_eq!(cart.board, Board::ExHiRom);
@@ -94,7 +94,7 @@ fn exhirom_header_is_at_40ffc0() {
 
 #[test]
 fn exhirom_second_half_starts_at_4mib() {
-    // §8.3 (and §8.6's UNVERIFIED row): A23 drives the ROM's A22 inverted, so banks $80-$FF see
+    // (and the UNVERIFIED row): A23 drives the ROM's A22 inverted, so banks $80-$FF see
     // the first 4 MiB of an 8 MiB image and banks $00-$7F the second.
     let mask = 0x7F_FFFF;
     let cases: &[(u8, u16, usize)] = &[
@@ -122,7 +122,7 @@ fn exhirom_second_half_starts_at_4mib() {
 
 #[test]
 fn lorom_sram_window() {
-    // §8.3's LoROM SRAM table: banks $70-$7D and $F0-$FF at $0000-$7FFF, index
+    // the LoROM SRAM table: banks $70-$7D and $F0-$FF at $0000-$7FFF, index
     // `((bank & 0x0F) << 15 | (offset & $7FFF)) & (ram_len - 1)`. A 64 KiB chip is the size where
     // the bank term does real work: bank $71's 32 KiB chunk lands at index $8000.
     let rom = common::synth_cart(Board::LoRom, 0x8000, 0x02, 6, &[0xEA]);
@@ -156,7 +156,7 @@ fn lorom_sram_window() {
 
 #[test]
 fn hirom_sram_window() {
-    // §8.3's HiROM SRAM table: banks $20-$3F and $A0-$BF at $6000-$7FFF, index
+    // the HiROM SRAM table: banks $20-$3F and $A0-$BF at $6000-$7FFF, index
     // `((bank & 0x1F) << 13 | (offset & $1FFF)) & (ram_len - 1)`.
     let rom = common::synth_cart(Board::HiRom, 0x1_0000, 0x02, 5, &[0xEA]);
     let mut cart = Cartridge::new(rom).expect("ROM+RAM+battery loads");
@@ -183,7 +183,7 @@ fn hirom_sram_window() {
 
 #[test]
 fn small_sram_mirrors_inside_the_window() {
-    // §8.3: "a 2 KiB cartridge repeats its 2 KiB through the 8 KiB window" — the mask is the
+    // "a 2 KiB cartridge repeats its 2 KiB through the 8 KiB window" — the mask is the
     // mirroring, not a length check.
     let rom = common::synth_cart(Board::LoRom, 0x8000, 0x02, 1, &[0xEA]);
     let mut cart = Cartridge::new(rom).unwrap();
@@ -262,7 +262,7 @@ fn a_chip_less_lorom_cartridge_does_not_decode_the_eight_kilobyte_window() {
 
 #[test]
 fn no_sram_reads_ff() {
-    // §8.3: "A cartridge with no SRAM but with a board that has an SRAM window reads `$FF` and
+    // "A cartridge with no SRAM but with a board that has an SRAM window reads `$FF` and
     // drops writes, which is what an unpopulated socket does."
     let rom = common::synth_lorom(0x8000, &[0xEA]);
     let mut cart = Cartridge::new(rom).expect("a ROM-only cartridge loads");

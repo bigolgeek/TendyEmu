@@ -55,7 +55,7 @@ pub fn roms_present() -> bool {
     rom_root().is_dir()
 }
 
-/// Prints the §5.6 skip sentence and returns from the calling test when no ROM folder is
+/// Prints the skip sentence and returns from the calling test when no ROM folder is
 /// configured. A test that reads a real ROM opens with `crate::skip_without_roms!();`, so a
 /// contributor or runner without the collection still sees green, and a machine that has it
 /// checks the test exactly.

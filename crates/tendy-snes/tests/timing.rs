@@ -20,7 +20,7 @@ fn fresh() -> Machine {
 
 #[test]
 fn fps_is_derived_from_the_frame_length() {
-    // §2.1: FPS is `MASTER_CLOCK_HZ / MASTER_TICKS_PER_FRAME`, not a quoted constant.
+    // FPS is `MASTER_CLOCK_HZ / MASTER_TICKS_PER_FRAME`, not a quoted constant.
     assert_eq!(MASTER_TICKS_PER_FRAME, 357_368);
     assert_eq!(MASTER_TICKS_PER_FRAME, LINES_PER_FRAME * 1364);
     assert_eq!(DOTS_PER_FRAME, 89_342);
@@ -29,7 +29,7 @@ fn fps_is_derived_from_the_frame_length() {
         (FPS - derived).abs() < 1e-8,
         "FPS {FPS} is {derived} = {MASTER_CLOCK_HZ} / {MASTER_TICKS_PER_FRAME}"
     );
-    // The design's claim that the two forms agree to the crystal's precision (§2.1).
+    // The design's claim that the two forms agree to the crystal's precision.
     assert!((FPS * f64::from(MASTER_TICKS_PER_FRAME) - f64::from(MASTER_CLOCK_HZ)).abs() < 0.001);
 }
 
@@ -132,7 +132,7 @@ fn refresh_stalls_the_cpu_forty_clocks() {
     );
     assert_eq!(machine.bus.stall, 0);
 
-    // A line start gives the CPU a fresh clock (§3.3).
+    // A line start gives the CPU a fresh clock.
     machine.bus.on_line_events(LineEvents(LineEvents::REFRESH));
     machine.bus.on_line_events(LineEvents(LineEvents::START));
     assert_eq!(machine.bus.stall, 0, "START cleared the stall");
@@ -166,7 +166,7 @@ fn run_frame_is_357368_master_clocks() {
     );
 
     // The frame loop hands the clock to the CPU instead, so its total is the frame plus at most one
-    // instruction's overshoot (§3.6). One access is 6-12 clocks, so the overshoot is bounded by the
+    // instruction's overshoot. One access is 6-12 clocks, so the overshoot is bounded by the
     // longest single access; the PPU stub's `ticks / 4` truncation is what keeps the sum above the
     // frame rather than at it (see the report: the dot counter needs to keep the master-tick
     // remainder, which is the PPU lane's file).

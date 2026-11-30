@@ -43,7 +43,7 @@ fn set_backdrop(ppu: &mut Ppu, colour: u16) {
 mod ppu {
     use super::*;
 
-    /// §3.5, §3.6: 262 lines of 341 four-clock dots is 357 368 master clocks per frame.
+    ///, the design: 262 lines of 341 four-clock dots is 357 368 master clocks per frame.
     #[test]
     fn frame_is_262_lines_of_1364_clocks() {
         assert_eq!(
@@ -77,7 +77,7 @@ mod ppu {
         assert_eq!((whole.line, whole.dot), (0, 0));
     }
 
-    /// §3.5: the visible dots are 22-277, and screen line `n` lands in frame row `n-1` while line
+    /// The visible dots are 22-277, and screen line `n` lands in frame row `n-1` while line
     /// 225 never touches the frame.
     #[test]
     fn visible_area_is_dots_22_to_277() {
@@ -116,7 +116,7 @@ mod ppu {
         assert_eq!(ppu.frame.len(), WIDTH * HEIGHT);
     }
 
-    /// §4.3, `$2100` bit 7: forced blank is black regardless of CGRAM and brightness.
+    ///, `$2100` bit 7: forced blank is black regardless of CGRAM and brightness.
     #[test]
     fn forced_blank_shows_black() {
         let mut ppu = Ppu::new();
@@ -136,7 +136,7 @@ mod ppu {
         );
     }
 
-    /// §4.3, `$2100` bits 3-0: `N = 0` is black, otherwise the channel is `N+1` sixteenths.
+    ///, `$2100` bits 3-0: `N = 0` is black, otherwise the channel is `N+1` sixteenths.
     #[test]
     fn brightness_scales_the_picture() {
         let mut ppu = Ppu::new();
@@ -397,7 +397,7 @@ mod ppu {
         assert_eq!(ppu.read(0x36), Some(0xFF), "MPYH of -1279");
     }
 
-    /// §3.5: the NMI event is dot 0 of line 225, and the frame ends on line 261's last dot.
+    /// The NMI event is dot 0 of line 225, and the frame ends on line 261's last dot.
     #[test]
     fn nmi_event_lands_on_line_225() {
         let mut ppu = Ppu::new();

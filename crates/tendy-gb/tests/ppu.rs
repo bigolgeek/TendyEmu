@@ -119,7 +119,7 @@ fn mode_sequence_per_line() {
     p.tick(1);
     assert_eq!((p.ly, p.dot, p.mode), (1, 0, Mode::OamScan));
 
-    // SCX % 8 lengthens mode 3 and shortens mode 0 by the same amount (§4.4).
+    // SCX % 8 lengthens mode 3 and shortens mode 0 by the same amount.
     let mut q = ppu();
     q.scx = 5;
     q.tick(256);
@@ -205,7 +205,7 @@ fn stat_lyc_interrupt_edges() {
 #[test]
 fn stat_write_can_request_interrupt() {
     // UNVERIFIED: the exact cycle of DMG's spurious STAT interrupt; the model here is Pan Docs'
-    // "as if $FF were written for one M-cycle, then the written value" (STAT, §4.5), settled by
+    // "as if $FF were written for one M-cycle, then the written value" (STAT, the design), settled by
     // mooneye acceptance/lcdon_timing-GS plus a manual check on Ocean's Road Rash.
     // The quirk only exists while the PPU runs: with the LCD off the mode field *reports* 0 rather
     // than the PPU being in HBlank, nothing is scanned, so the $FF cycle selects nothing and the
@@ -649,7 +649,7 @@ fn lcd_off_still_completes_frames() {
     );
     assert_eq!((m.frames, m.bus.ppu.frames), (10, 10));
 
-    // Turning it back on draws again, starting with one blank frame (§4.4).
+    // Turning it back on draws again, starting with one blank frame.
     m.bus.ppu.write(0xFF40, 0x91);
     assert!(m.bus.ppu.first_frame_blank);
     m.run_frame();
@@ -661,11 +661,11 @@ fn lcd_off_still_completes_frames() {
     assert_eq!(m.frames, 11);
 }
 
-// ---------------------------------------------------------------- save state (§6)
+// ---------------------------------------------------------------- save state
 
 #[test]
 fn ppu_state_round_trips() {
-    // Not a §9.2 name: this guards the §6 row the cartridge encodes, so a state saved mid-frame
+    // Not a name: this guards the row the cartridge encodes, so a state saved mid-frame
     // reloads into a PPU that keeps drawing exactly like the original.
     use tendy_gb::state::{StateReader, StateWriter};
 

@@ -313,7 +313,7 @@ pub trait System {
 
     // ---------------------------------------------------------------- host wiring
 
-    /// The rate the interface's `drain_audio` produces at (§12 #12).
+    /// The rate at which the interface's `drain_audio` produces samples.
     fn set_sample_rate(&mut self, hz: u32);
 
     /// The four CHANNELS rows, as one mask.

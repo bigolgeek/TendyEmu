@@ -195,7 +195,7 @@ fn tima_write_during_overflow_cancels_reload() {
     );
     assert_eq!(t.tima, 0x80, "one increment from $7F: no reload to $42");
 
-    // The other half of §4.4: let a reload complete, then write TIMA in the reload cycle, which is
+    // The other half of the design: let a reload complete, then write TIMA in the reload cycle, which is
     // ignored, and one cycle later it is an ordinary write again.
     //
     // `UNVERIFIED:` the emulator places that window in the M-cycle the reload becomes visible in

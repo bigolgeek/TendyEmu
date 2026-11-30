@@ -200,7 +200,7 @@ impl Cpu {
     }
 
     /// Executes the opcode already fetched. Ticks once per M-cycle it spends, through `Bus::read`,
-    /// `Bus::write` and `Bus::tick` (§2 rules 1-2).
+    /// `Bus::write` and `Bus::tick` (rules 1-2).
     pub(crate) fn execute(&mut self, bus: &mut Bus, op: u8) {
         match op {
             0x00 => {} // NOP

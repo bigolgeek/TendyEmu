@@ -89,7 +89,7 @@ impl Ppu {
         }
 
         // Window geometry: the per-line counter starts at 7, so WX = 7 is the left edge and
-        // WX = 0 moves the whole window left by SCX % 8 (`Window`, §4.4).
+        // WX = 0 moves the whole window left by SCX % 8 (`Window`, the design).
         let window_active = bg_enabled && lcdc & 0x20 != 0 && self.window_y && self.wx <= 166;
         let win_start = self.wx as i32 - 7;
         let win_shift = if self.wx == 0 {

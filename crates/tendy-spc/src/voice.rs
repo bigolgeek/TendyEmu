@@ -13,7 +13,7 @@ pub enum EnvState {
 }
 
 impl EnvState {
-    /// The state as §9.2's table encodes it: one `u8`.
+    /// The state as the table encodes it: one `u8`.
     pub fn to_u8(self) -> u8 {
         match self {
             EnvState::Off => 0,
@@ -36,7 +36,7 @@ impl EnvState {
     }
 }
 
-/// One of the DSP's eight voices, 36 bytes as §9.2's table counts them.
+/// One of the DSP's eight voices, 36 bytes as the table counts them.
 #[derive(Clone, Default)]
 pub struct Voice {
     pub pitch: u16,

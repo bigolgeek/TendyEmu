@@ -3,7 +3,7 @@
 //!
 //! Evaluation walks OAM in priority-rotation order, collects at most 32 OBJs that cover this line,
 //! and draws them front to back. Two OBJs that end up at the same chart rank keep the first one
-//! drawn, which is the lower OAM index — the `UNVERIFIED:` tie-break of §5.11, pinned by
+//! drawn, which is the lower OAM index — the `UNVERIFIED:` tie-break of the design, pinned by
 //! `sprites::equal_priority_lower_index_is_in_front`.
 
 use super::colour::{self, Screen};
@@ -49,7 +49,7 @@ fn high_bits(ppu: &Ppu, index: usize) -> u8 {
     (byte >> ((index % 4) * 2)) & 0x03
 }
 
-/// Draws this line's OBJs into the two screens (§5.2 step 4).
+/// Draws this line's OBJs into the two screens (step 4).
 pub fn draw(ppu: &mut Ppu) {
     let regs = ppu.latched.clone();
     let main = regs.tm & 0x10 != 0;
@@ -64,7 +64,7 @@ pub fn draw(ppu: &mut Ppu) {
     let mut tiles = 0usize;
     let mut range_overflow = false;
     let mut time_overflow = false;
-    // §5.5: OAM index 0 first, unless `$2103` bit 7 makes OBJ N the highest-priority one.
+    // OAM index 0 first, unless `$2103` bit 7 makes OBJ N the highest-priority one.
     let first = if regs.oam_rotating() {
         usize::from(regs.oam_rotation_index())
     } else {
@@ -75,7 +75,7 @@ pub fn draw(ppu: &mut Ppu) {
         let high = high_bits(ppu, index);
         let (width, height) = if high & 0x02 != 0 { large } else { small };
         let top = usize::from(ppu.oam[index * 4 + 1]);
-        // §5.5's coverage, `UNVERIFIED:` in §5.11: the OBJ's first row is screen line Y+1, i.e.
+        // the coverage, `UNVERIFIED:` in the design: the OBJ's first row is screen line Y+1, i.e.
         // 0-based row Y, and it covers Y ..= Y+height-1 with no wrap in 224-line mode.
         if row < top || row >= top + height {
             continue;

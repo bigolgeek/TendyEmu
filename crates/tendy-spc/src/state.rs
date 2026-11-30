@@ -1,6 +1,6 @@
 //! The write/read pair the shared state functions are generic over (DESIGN §4.2).
 //!
-//! §9.2's state layout is identical on both hosts except for two things the host owns: how RAM is
+//! the state layout is identical on both hosts except for two things the host owns: how RAM is
 //! framed (the SNES writes it raw, the SGB prefixes its length) and how wide `brr` is (u32 against
 //! u16). So the shared code never names a concrete writer or reader; it asks for these traits, and
 //! each host's own `StateWriter`/`StateReader` implements them against its existing byte layout.

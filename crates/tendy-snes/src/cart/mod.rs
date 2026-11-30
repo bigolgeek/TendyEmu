@@ -25,7 +25,7 @@ pub struct Cartridge {
     pub header: Header,
     pub board: Board,
     pub chipset: Chipset,
-    /// Keys the `.srm` and the state (§8.4, §9).
+    /// Keys the `.srm` and the state.
     pub rom_crc32: u32,
     pub ram_dirty: bool,
     /// The image's size rounded up to a power of two, for mirroring a small cartridge.
@@ -35,12 +35,12 @@ pub struct Cartridge {
 impl Cartridge {
     /// Parses the header, picks the board, allocates SRAM.
     ///
-    /// `Err` is a [`Refusal`], the one place §8.4's reasons are worded: a named coprocessor board,
+    /// `Err` is a [`Refusal`], the one place the reasons are worded: a named coprocessor board,
     /// an image that is too small, or an image whose header cannot be found. Nothing else is a
     /// refusal — a bad checksum, a PAL country code and an implausible size code are all reported
     /// by [`Cartridge::notice`], not enforced.
     pub fn new(rom: Vec<u8>) -> Result<Cartridge, Refusal> {
-        // §8.1: a 512-byte SWC/UFO header is present iff `(filesize AND 3FFh) = 200h`
+        // A 512-byte SWC/UFO header is present iff `(filesize AND 3FFh) = 200h`
         // (fullsnes "SNES Cartridge ROM-Image Headers and File Extensions").
         let has_copier_header = rom.len() % 1024 == 512;
         let mut rom = if has_copier_header {
@@ -51,7 +51,7 @@ impl Cartridge {
         if rom.len() < 0x8000 {
             return Err(Refusal::TooSmall { bytes: rom.len() });
         }
-        // §8.2 pads before the header is scored, so the score sees the size the hardware maps.
+        // Pads before the header is scored, so the score sees the size the hardware maps.
         pad_to_power_of_two(&mut rom);
         let (mut header, board) = Header::parse(&rom)?;
         header.has_copier_header = has_copier_header;
@@ -111,11 +111,11 @@ impl Cartridge {
         &self.ram
     }
 
-    /// The one notice this cartridge puts on the status bar, if any (§8.4, §10.3).
+    /// The one notice this cartridge puts on the status bar, if any.
     ///
     /// A PAL image is playable at NTSC timing, so it loads and says so; refusing it would hide a
     /// game behind a message, and running it silently would be a lie. A header whose checksum does
-    /// not agree is equally playable (§8.2) and says so whenever the region is NTSC — the bar has
+    /// not agree is equally playable and says so whenever the region is NTSC — the bar has
     /// one notice slot, and the region is the fact that changes what the user hears.
     pub fn notice(&self) -> Option<&'static str> {
         if self.header.is_pal() {
@@ -127,7 +127,7 @@ impl Cartridge {
         }
     }
 
-    /// §9.2's cartridge rows, in the table's order.
+    /// the cartridge rows, in the table's order.
     pub fn save_state(&self, w: &mut StateWriter) {
         w.u8(self.header.map_mode);
         w.u8(self.header.chipset_byte);
@@ -137,14 +137,14 @@ impl Cartridge {
         w.u32(self.rom_crc32);
         w.u32(self.ram.len() as u32);
         w.bytes(&self.ram);
-        // `ram_dirty` is host bookkeeping, written as `false` (§9.2).
+        // `ram_dirty` is host bookkeeping, written as `false`.
         w.bool(false);
     }
 
-    /// Reads §9.2's cartridge rows back.
+    /// Reads the cartridge rows back.
     ///
     /// The state belongs to one cartridge: the recorded identity is compared before the RAM body
-    /// is accepted, and a difference is `BadValue` (§9.1 — "the ROM [...] identified by
+    /// is accepted, and a difference is `BadValue` (the design — "the ROM [...] identified by
     /// `rom_crc32`, compared on load; a different cartridge is `BadValue`"). The length is
     /// compared before it is used, so a corrupt state cannot resize the chip.
     pub fn load_state(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
@@ -211,7 +211,7 @@ fn ram_len_of(code: u8) -> usize {
     }
 }
 
-/// §8.2: a non-power-of-two image repeats its last power-of-two-sized chunk until it is one, which
+/// A non-power-of-two image repeats its last power-of-two-sized chunk until it is one, which
 /// is what the hardware's mapping does for a 10 Mbit cartridge ("mapped (and checksummed) as
 /// 8Mbit + 4x2Mbit", fullsnes "ROM Size / Checksum Notes").
 fn pad_to_power_of_two(rom: &mut Vec<u8>) {

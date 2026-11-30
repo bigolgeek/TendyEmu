@@ -188,7 +188,7 @@ fn paint(out: &mut [u8], scale: usize, art: &[u8], x: usize, y: usize) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Packs written for the test (§6.2: no vendored art).
+// Packs written for the test (the design: no vendored art).
 // ---------------------------------------------------------------------------------------------
 
 fn pack_dir(name: &str) -> PathBuf {
@@ -283,7 +283,7 @@ fn ab_sprite(name: &str, terms: &str) -> (PathBuf, Pack) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// 1. The repository's own test pack loads as §7 says.
+// 1. The repository's own test pack loads as the design says.
 // ---------------------------------------------------------------------------------------------
 
 #[test]
@@ -422,7 +422,7 @@ fn to_rgba(bus: &SysBus) -> Vec<u8> {
 }
 
 // ---------------------------------------------------------------------------------------------
-// 4. Every §1.4 outcome, from packs written in the test.
+// 4. Every the design outcome, from packs written in the test.
 // ---------------------------------------------------------------------------------------------
 
 #[test]
@@ -453,7 +453,7 @@ fn a_pack_that_cannot_be_drawn_is_rejected() {
 
 #[test]
 fn a_bad_rule_or_an_unevaluable_condition_costs_one_rule() {
-    // Ignored rules (§1.4): a negative brightness (2.0 is legal from <ver>105, §9.2.1), and x/y
+    // Ignored rules: a negative brightness (2.0 is legal from <ver>105, the design), and x/y
     // past the image edge.
     let (_dir, pack, notices) = load_pack(
         "ignoredrules",
@@ -475,7 +475,7 @@ fn a_bad_rule_or_an_unevaluable_condition_costs_one_rule() {
         "{notices:?}"
     );
 
-    // §3.4.6: an undefined name, an empty term, and a memory condition in the I/O window.
+    // An undefined name, an empty term, and a memory condition in the I/O window.
     let (_dir, pack, notices) = load_pack(
         "badconds",
         105,
@@ -503,7 +503,7 @@ fn a_bad_rule_or_an_unevaluable_condition_costs_one_rule() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// 5. One test per evaluated type (§3.4.1), true and false, as an A/B rule pair.
+// 5. One test per evaluated type, true and false, as an A/B rule pair.
 // ---------------------------------------------------------------------------------------------
 
 /// Art A is asymmetric (left half green, right half yellow) so a mirror reads in the buffer.
@@ -985,7 +985,7 @@ fn a_ver_103_condition_index_is_decimal() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// 9. §3.4.2: a sprite group's art and conditions anchor at its box, not its first won pixel.
+// 9. the design: a sprite group's art and conditions anchor at its box, not its first won pixel.
 // ---------------------------------------------------------------------------------------------
 
 #[test]
@@ -1031,7 +1031,7 @@ fn a_sprite_anchors_its_art_at_its_box_not_its_first_won_pixel() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// 10. §1.2: hex fields take no sign, even though `u8::from_str_radix` would read `+1` as `01`.
+// 10. the design: hex fields take no sign, even though `u8::from_str_radix` would read `+1` as `01`.
 // ---------------------------------------------------------------------------------------------
 
 #[test]
@@ -1084,7 +1084,7 @@ fn an_image_past_65535_a_side_is_rejected() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// 12. An <img> past the §9.6 pin 2 cap is refused from its header, before any allocation.
+// 12. An <img> past the pin 2 cap is refused from its header, before any allocation.
 // ---------------------------------------------------------------------------------------------
 
 #[test]
@@ -1134,7 +1134,7 @@ fn huge_png_header(width: u32, height: u32) -> Vec<u8> {
 }
 
 // ---------------------------------------------------------------------------------------------
-// §9.7 test 17. A bad <background> field costs one rule, never the pack (§9.1.1, §9.6).
+// the test 17. A bad <background> field costs one rule, never the pack.
 // ---------------------------------------------------------------------------------------------
 
 #[test]
@@ -1142,7 +1142,7 @@ fn a_bad_background_field_costs_one_rule_never_the_pack() {
     let dir = pack_dir("bg_bad_fields");
     write_png(&dir.join("a.png"), &solid(RED));
     write_png(&dir.join("b.png"), &solid(BLUE));
-    // 2049 pixels wide: one past §9.6 pin 2's cap.
+    // 2049 pixels wide: one past the pin 2's cap.
     let file = std::fs::File::create(dir.join("wide.png")).unwrap();
     let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), 2049, 1);
     encoder.set_color(png::ColorType::Rgba);
@@ -1189,7 +1189,7 @@ fn a_bad_background_field_costs_one_rule_never_the_pack() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// §9.1.1 fields 6-7: an absent or empty `left`/`top` is 0, not a bad number.
+// the fields 6-7: an absent or empty `left`/`top` is 0, not a bad number.
 // ---------------------------------------------------------------------------------------------
 
 #[test]
@@ -1210,7 +1210,7 @@ fn an_empty_background_offset_is_zero() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// §9.7 test 18. A <background> name with `/` rejects the pack (§1.1, §1.4, §9.1.1 field 1).
+// the test 18. A <background> name with `/` rejects the pack (the design, field 1).
 // ---------------------------------------------------------------------------------------------
 
 #[test]
@@ -1227,7 +1227,7 @@ fn a_background_name_with_a_slash_rejects_the_pack() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// §9: backgrounds, brightness, `default tile` (§9.7 tests 9-16).
+// Backgrounds, brightness, `default tile` (tests 9-16).
 // ---------------------------------------------------------------------------------------------
 
 /// A pack with `a.png` (red), `b.png` (blue) and `lines`, loaded; panics with the notices.
@@ -1245,7 +1245,7 @@ fn kept_the_1x_art(m: &mut Machine, pack: &Pack, x: usize, y: usize) -> bool {
     pixel(&compose(&mut m.bus, pack), 2, x, y) == pixel(&base, 1, x, y)
 }
 
-/// §9.7 test 9. The §7 `bg/` fixture loads and draws.
+/// the test 9. The `bg/` fixture loads and draws.
 #[test]
 fn a_background_line_loads_and_draws() {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/hdpack/bg");
@@ -1270,7 +1270,7 @@ fn a_background_line_loads_and_draws() {
     let mut m = Machine::new(0x00, 0x01);
     m.run(2);
     let out = compose(&mut m.bus, &pack);
-    // `FF 00 FF` at brightness 0.5 (§9.4): 255 → 128.
+    // `FF 00 FF` at brightness 0.5: 255 → 128.
     assert_eq!(
         pixel(&out, 1, 0, 0),
         [128, 0, 128, 255],
@@ -1286,7 +1286,7 @@ fn a_background_line_loads_and_draws() {
     );
 }
 
-/// §9.7 test 10. The §9.3 mask: only a backdrop hole takes the image.
+/// the test 10. The mask: only a backdrop hole takes the image.
 #[test]
 fn the_image_shows_only_through_backdrop_holes() {
     // Cell (0,0) holds tile $12 (an opaque background tile), cell (1,0) is empty.
@@ -1320,7 +1320,7 @@ fn the_image_shows_only_through_backdrop_holes() {
     assert_eq!(pixel(&out, 2, 40, 30), RED, "and the image draws beside it");
 }
 
-/// §9.7 test 11. `showBehindBackgroundPrioritySprites` (absent, `N`, `Y`).
+/// the test 11. `showBehindBackgroundPrioritySprites` (absent, `N`, `Y`).
 #[test]
 fn show_behind_decides_whether_the_image_covers_a_background_priority_sprite() {
     // Sprite 0 on tile $2E, attribute bit 5 set, moved to cover (4..12, 4..12) — inside the image.
@@ -1356,7 +1356,7 @@ fn show_behind_decides_whether_the_image_covers_a_background_priority_sprite() {
     );
 }
 
-/// §9.7 test 12. Conditions on a background rule, from one work-RAM byte.
+/// the test 12. Conditions on a background rule, from one work-RAM byte.
 #[test]
 fn a_condition_on_a_background_rule_chooses_the_image() {
     let lines = [
@@ -1384,7 +1384,7 @@ fn a_condition_on_a_background_rule_chooses_the_image() {
     );
 }
 
-/// §9.7 test 13. Two matching rules stack in file order (D1).
+/// the test 13. Two matching rules stack in file order (D1).
 #[test]
 fn two_matching_backgrounds_stack_in_file_order() {
     let (_dir, pack) = bg_pack("bg_stack", &["<background>a.png", "<background>b.png"]);
@@ -1405,7 +1405,7 @@ fn two_matching_backgrounds_stack_in_file_order() {
     assert_eq!(pixel(&compose(&mut m.bus, &pack), 2, 0, 0), RED);
 }
 
-/// §9.7 test 14. `<tile>` brightness (§9.2.1, §9.4).
+/// the test 14. `<tile>` brightness.
 #[test]
 fn tile_brightness_scales_the_channels_and_needs_ver_105_above_one() {
     let dir = pack_dir("tile_brightness_half");
@@ -1468,7 +1468,7 @@ fn tile_brightness_scales_the_channels_and_needs_ver_105_above_one() {
     );
 }
 
-/// §9.7 test 15. `<background>` brightness.
+/// the test 15. `<background>` brightness.
 #[test]
 fn background_brightness_halves_the_channels_and_needs_ver_105_above_one() {
     let dir = pack_dir("bg_brightness_half");
@@ -1516,7 +1516,7 @@ fn background_brightness_halves_the_channels_and_needs_ver_105_above_one() {
     );
 }
 
-/// §9.7 test 16. `default tile` (§9.2.2, D5).
+/// the test 16. `default tile` (the design, D5).
 #[test]
 fn a_default_rule_draws_only_where_a_tile_data_has_no_rule_of_its_own() {
     // The scene's key is tile $12 in palette 1 (`0F 16 27 30`); the fallback names palette 2.

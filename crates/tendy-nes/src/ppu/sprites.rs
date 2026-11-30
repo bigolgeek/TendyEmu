@@ -245,7 +245,7 @@ impl Ppu {
                 lo = lo.reverse_bits();
                 hi = hi.reverse_bits();
             }
-            // §4 gap 1: the CHR-ROM offset is only needed while the tile trace records.
+            // the gap 1: the CHR-ROM offset is only needed while the tile trace records.
             let chr_rom = if self.trace.is_some() {
                 cart.chr_rom_offset(addr & 0x1FFF)
                     .and_then(|off| u32::try_from(off).ok())

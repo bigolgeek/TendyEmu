@@ -1,8 +1,8 @@
-//! The trace logger: the `docs/spec-trace.md` §5 cases that pin the file format and the
+//! The trace logger: the `docs/spec-trace.md` the cases that pin the file format and the
 //! `--trace-limit` stop (cases 1, 2, 5, 6).
 //!
 //! `tests/trace.rs` keeps guarding the legacy `trace_line` / `trace_line_disasm` one-liners
-//! against `nestest.log`; this file covers only the §1.1 full-run format and `Tracer`'s limit.
+//! against `nestest.log`; this file covers only the design full-run format and `Tracer`'s limit.
 
 use std::io::{BufWriter, Write};
 use tendy_nes::bus::RamPowerOn;
@@ -21,7 +21,7 @@ fn rom_with(code: &[u8]) -> Vec<u8> {
     v
 }
 
-/// §5 case 1's program: six instructions covering immediate, zero-page +X, absolute, a taken
+/// the case 1's program: six instructions covering immediate, zero-page +X, absolute, a taken
 /// relative branch, a JSR (the 3-byte byte column) and one illegal opcode (`$1A`, the `*` marker).
 ///
 /// ```text
@@ -64,9 +64,9 @@ fn determinism_rom() -> Vec<u8> {
     rom_with(&code)
 }
 
-/// §5 case 1: every column of the §1.1 line, byte for byte.
+/// the case 1: every column of the design line, byte for byte.
 ///
-/// The literals below are pinned by hand against the §1.1 field table. Taking line 1:
+/// The literals below are pinned by hand against the field table. Taking line 1:
 /// frame `0` (row 1, unpadded) `:` scanline `  0` (row 2, right-aligned in 3) `:` dot `  6`
 /// (row 3) ` ` (row 4, one space) `C000` (row 5, `%04X`) two spaces (row 6) `A9 42    `
 /// (row 7, `{:<9}`) ` ` (row 8, one marker column, official) `LDA #$42` + 24 spaces (row 9,
@@ -117,7 +117,7 @@ fn format_matches_pinned_column_layout() {
     assert_eq!(lines[5].len(), 90);
 }
 
-/// §5 case 2: `--trace-limit` writes exactly N lines and stops without stepping an extra
+/// the case 2: `--trace-limit` writes exactly N lines and stops without stepping an extra
 /// instruction, so the machine sits at the same cycle as N hand-run steps of the same program.
 #[test]
 fn limit_stops_emulation_after_n_lines() {
@@ -155,8 +155,8 @@ fn limit_stops_emulation_after_n_lines() {
     assert_eq!(logged.save_state(), hand.save_state());
 }
 
-/// §5 case 5: logging changes nothing — same seeded power-on, same frame count, same state bytes
-/// and same framebuffer whether or not a tracer drove the run (§4.3).
+/// the case 5: logging changes nothing — same seeded power-on, same frame count, same state bytes
+/// and same framebuffer whether or not a tracer drove the run.
 #[test]
 fn trace_log_does_not_perturb_emulation() {
     const SEED: u64 = 0x5EED_0BAD_C0FF_EE00;
@@ -190,8 +190,8 @@ fn trace_log_does_not_perturb_emulation() {
     );
 }
 
-/// §5 case 6: the `BufWriter` is flushed at every frame boundary, so a run stopped mid-frame has
-/// every completed frame's lines on disk and never a partial line (§2's killed-run rule).
+/// the case 6: the `BufWriter` is flushed at every frame boundary, so a run stopped mid-frame has
+/// every completed frame's lines on disk and never a partial line (the killed-run rule).
 #[test]
 fn buffer_flushes_per_frame() {
     let path = std::env::temp_dir().join(format!("nes-trace-log-flush-{}.log", std::process::id()));
@@ -239,8 +239,8 @@ fn buffer_flushes_per_frame() {
 }
 
 // --------------------------------------------------------------------------------------------
-// §5 later cases: the frame window (`--trace-from`), symbol
-// annotation (`--symbols`) and the §2 combination table. The six earlier cases above are untouched.
+// Later cases: the frame window (`--trace-from`), symbol
+// annotation (`--symbols`) and the design combination table. The six earlier cases above are untouched.
 // --------------------------------------------------------------------------------------------
 
 use std::path::PathBuf;
@@ -251,7 +251,7 @@ fn symbol_fixture(name: &str) -> PathBuf {
         .join(name)
 }
 
-/// The `frame` field of a §1.1 line: the decimal number before the first `:` (§1.1 row 1).
+/// The `frame` field of a line: the decimal number before the first `:` (row 1).
 fn frame_of(line: &str) -> u64 {
     line.split(':')
         .next()
@@ -260,7 +260,7 @@ fn frame_of(line: &str) -> u64 {
         .expect("numeric frame field")
 }
 
-/// §5 case 3: five frames with a window at frame 2. Every logged line has frame >= 2 and the
+/// the case 3: five frames with a window at frame 2. Every logged line has frame >= 2 and the
 /// first logged line starts exactly on it; the emulation is unchanged, so the windowed run ends
 /// in the same state as its un-windowed twin (the determinism invariant is a *state* claim), and
 /// an un-windowed run of the same length still logs the earlier frames the filter really
@@ -323,8 +323,8 @@ fn frame_window_starts_logging_at_frame_n() {
     );
 }
 
-/// §5 case 4: a fixture naming the synthetic program's entry gives exactly its lines the
-/// `; <name>` comment (appended after `CYC:`, spec §2), its neighbours none — and the
+/// the case 4: a fixture naming the synthetic program's entry gives exactly its lines the
+/// `; <name>` comment (appended after `CYC:`, the design), its neighbours none — and the
 /// same-address collision case keeps `with_symbols`' first-record-wins behaviour through
 /// `Symbols::load`'s sorted dedupe.
 #[test]
@@ -383,7 +383,7 @@ fn symbols_annotate_trace_lines() {
     );
 }
 
-/// §2 combination: `--symbols` with two files (the `[;more]` of the flag) — both label tables
+/// Combination: `--symbols` with two files (the `[;more]` of the flag) — both label tables
 /// merge into one lookup, so the entry line and the JSR-target line each gain their own comment
 /// while every other line stays clean.
 #[test]
@@ -416,7 +416,7 @@ fn symbols_from_two_files_annotate_both() {
     );
 }
 
-/// §2 combination: window + limit interplay — "`--trace-log` + `--trace-from` +
+/// Combination: window + limit interplay — "`--trace-log` + `--trace-from` +
 /// `--trace-limit`: warmup until frame N, then count lines toward the limit". Exactly the N
 /// budgeted lines land in the log, none from a warmup frame, and the warmup still emulated in
 /// full (the machine ran far past what N instructions cover).

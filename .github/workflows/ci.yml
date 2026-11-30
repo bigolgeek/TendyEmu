@@ -43,7 +43,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libasound2-dev libwayland-dev pkg-config p7zip-full
+          sudo apt-get install -y --no-install-recommends libasound2-dev libwayland-dev pkg-config
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
@@ -51,13 +51,14 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.x"
-      # The NES integration suite names `tools/fetch_test_roms.py` as the public-ROM source;
-      # fetch it so those tests run here instead of skipping. The folder is never committed.
+      # scripts/test-roms.txt is the one list of public test ROMs; tools/fetch_test_roms.py
+      # downloads and verifies it. Fetch here so the NES integration tests run instead of
+      # skipping. The folder is never committed.
       - uses: actions/cache@v6
         with:
           path: roms
-          key: nes-roms-${{ runner.os }}-${{ hashFiles('tools/fetch_test_roms.py') }}
-      - name: Fetch public NES test ROMs
+          key: test-roms-${{ runner.os }}-${{ hashFiles('scripts/test-roms.txt', 'tools/fetch_test_roms.py') }}
+      - name: Fetch public test ROMs
         run: python tools/fetch_test_roms.py
       - run: cargo clippy --workspace --all-targets -- -D warnings
       # ROM-backed suites run here: NES reads the public set above, the GB and SNES public
@@ -80,13 +81,13 @@ jobs:
       - uses: actions/cache@v6
         with:
           path: roms/test
-          key: test-roms-${{ hashFiles('scripts/test-roms.txt') }}
+          key: test-roms-${{ hashFiles('scripts/test-roms.txt', 'tools/fetch_test_roms.py') }}
       - name: Fetch public test ROMs
         env:
           TENDY_TEST_ROMS: ${{ github.workspace }}/roms/test
         run: bash scripts/fetch-test-roms.sh
-      # The GB, SNES and detect suites read the smaller public set that the shell script pins;
-      # the NES suite's public ROMs are fetched in the `test` job.
+      # The GB, SNES and detect suites and the NES inertness pins read the same list, fetched
+      # here into roms/test. The NES integration suite fetches its own copy in the `test` job.
       - name: ROM-backed tests
         env:
           TENDY_TEST_ROMS: ${{ github.workspace }}/roms/test

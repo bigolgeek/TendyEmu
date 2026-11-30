@@ -13,7 +13,7 @@ pub const BYTES_PER_PIXEL: usize = 4;
 /// ramp between is even. A CGRAM word is `0bbbbbgg gggrrrrr` (fullsnes, "CGRAM: 15 bit RGB"), so
 /// red is the low five bits. An `out` shorter than the picture is filled as far as it goes and an
 /// `out` longer than the picture is left alone past its last word — the caller sizes the buffer,
-/// as §10.6's window loop does.
+/// as the window loop does.
 pub fn bgr555_to_rgba(words: &[u16], out: &mut [u8]) {
     let count = (out.len() / BYTES_PER_PIXEL).min(words.len());
     for (i, &word) in words.iter().enumerate().take(count) {
@@ -28,7 +28,7 @@ pub fn bgr555_to_rgba(words: &[u16], out: &mut [u8]) {
     }
 }
 
-/// Bytes one 256x224 frame takes as RGBA: 229 376 (§10.2's table).
+/// Bytes one 256x224 frame takes as RGBA: 229 376 (the table).
 pub fn rgba_len() -> usize {
     crate::FRAME_PIXELS * BYTES_PER_PIXEL
 }

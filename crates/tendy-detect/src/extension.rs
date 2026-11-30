@@ -5,7 +5,7 @@ use tendy_core::SystemKind;
 use crate::signature::Match;
 use crate::{Basis, Detected, Format, Refusal};
 
-/// The system an extension names (§3.3 table). Case-insensitive, without the dot.
+/// The system an extension names (DESIGN §3.3 table). Case-insensitive, without the dot.
 pub fn system_of(ext: &str) -> Option<SystemKind> {
     format_of(ext).map(|(system, _)| system)
 }
@@ -22,7 +22,7 @@ pub fn resolve(name: &str, by_signature: Option<Match>) -> Result<Detected, Refu
                 format,
                 basis: Basis::Extension,
                 notice: None,
-                // `resolve` reads no bytes, so the header flags stay unread on this path (§3.4).
+                // `resolve` reads no bytes, so the header flags stay unread on this path (DESIGN §3.4).
                 gb: None,
                 copier_header: false,
             }),
@@ -30,12 +30,12 @@ pub fn resolve(name: &str, by_signature: Option<Match>) -> Result<Detected, Refu
         };
     };
 
-    // §3.3: a raw FDS side named `.qd` is a QD image; both names agree on the system.
+    // DESIGN §3.3: a raw FDS side named `.qd` is a QD image; both names agree on the system.
     let format = match named {
         Some((_, Format::Qd)) if sig.format == Format::FdsRaw => Format::Qd,
         _ => sig.format,
     };
-    // §3.3: the signature wins, and the notice names the extension and the system it opened as.
+    // DESIGN §3.3: the signature wins, and the notice names the extension and the system it opened as.
     let notice = match named {
         Some((system, _)) if system != sig.system => {
             Some(conflict_notice(ext.unwrap_or_default(), system, sig.system))
@@ -53,7 +53,7 @@ pub fn resolve(name: &str, by_signature: Option<Match>) -> Result<Detected, Refu
     })
 }
 
-/// The extension's system and the format assumed when no signature matched (§3.3 table).
+/// The extension's system and the format assumed when no signature matched (DESIGN §3.3 table).
 fn format_of(ext: &str) -> Option<(SystemKind, Format)> {
     let named = match ext.to_ascii_lowercase().as_str() {
         "gb" | "gbc" | "sgb" => (SystemKind::Gb, Format::Gb),
@@ -69,12 +69,12 @@ fn format_of(ext: &str) -> Option<(SystemKind, Format)> {
     Some(named)
 }
 
-/// Whether a file name's last extension names a system (§3.3).
+/// Whether a file name's last extension names a system (DESIGN §3.3).
 pub(crate) fn names_a_system(name: &str) -> bool {
     extension_of(name).and_then(system_of).is_some()
 }
 
-/// The suffix after the last dot, or `None` (§3.3: matched on the last dot only).
+/// The suffix after the last dot, or `None` (DESIGN §3.3: matched on the last dot only).
 pub(crate) fn extension_of(name: &str) -> Option<&str> {
     let (_, ext) = name.rsplit_once('.')?;
     (!ext.is_empty()).then_some(ext)

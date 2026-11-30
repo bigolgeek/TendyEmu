@@ -312,7 +312,7 @@ pub struct Cpu {
     pub nmi_line: bool,
     pub irq_line: bool,
     pub instructions: u64,
-    /// The diagnosis ring (§ design: off by default). `None` until a harness calls
+    /// The diagnosis ring (the design: off by default). `None` until a harness calls
     /// [`Cpu::enable_trace`]; every transfer site checks it once, so a machine that is not being
     /// traced is unchanged.
     pub trace: Option<Box<[Transfer]>>,
@@ -583,7 +583,7 @@ impl Cpu {
         }
     }
 
-    /// The CPU's half of Game > Reset (§2.2): E set, I set, S back to page 1, PC from the vector.
+    /// The CPU's half of Game > Reset: E set, I set, S back to page 1, PC from the vector.
     pub fn reset(&mut self, bus: &mut Bus) {
         self.a = 0;
         self.x = 0;
@@ -685,8 +685,8 @@ impl Cpu {
 
     /// Reads an operand of width `mask` at `addr`. The second byte is the next 24-bit address, so a
     /// 16-bit read at `$xx:FFFF` takes its high byte from `$xx+1:0000`: 6502.org, *65C816 Opcodes*,
-    /// §5.16 — "LDA $12FFFF loads the low byte of the data from address $12FFFF, and the high byte
-    /// from address $130000" — and §2, "in native mode, there is no wrapping at page boundaries".
+    /// "LDA $12FFFF loads the low byte of the data from address $12FFFF, and the high byte
+    /// from address $130000" — and the design, "in native mode, there is no wrapping at page boundaries".
     ///
     /// Each byte is a bus access, and the read log is told the operand's width so a 16-bit `LDA`
     /// reads as one two-byte read rather than two unrelated ones (`Bus::read` resets the width
@@ -766,7 +766,7 @@ impl Cpu {
         }
     }
 
-    /// §9.2's CPU rows, in the design's order.
+    /// the CPU rows, in the design's order.
     pub fn save_state(&self, w: &mut StateWriter) {
         w.u16(self.a);
         w.u16(self.x);

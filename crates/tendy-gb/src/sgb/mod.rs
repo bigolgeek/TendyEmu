@@ -249,7 +249,7 @@ impl Sgb {
     /// and SOU_TRN. `MLT_REQ` and `ICON_EN` never reach here: they are the
     /// receiver's own, and [`Responder::deliver`] keeps them. `SOUND`'s four bytes and `SOU_TRN`'s
     /// parsed block are kept here for the machine to hand to the sound chip at the frame's end
-    ///. Everything else — DATA_SND, DATA_TRN, JUMP, OBJ_TRN, TEST_EN, ATRC_EN — is
+    /// Everything else — DATA_SND, DATA_TRN, JUMP, OBJ_TRN, TEST_EN, ATRC_EN — is
     /// decoded and dropped.
     pub fn apply(&mut self, packet: &Packet, vram: &[u8]) {
         // A continuation packet of a multi-packet area command carries data, not a header, so it

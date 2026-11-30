@@ -1,4 +1,4 @@
-//! §5.1's falsifier, built before the renderer: one hand-built cartridge image that writes `$2100`
+//! the falsifier, built before the renderer: one hand-built cartridge image that writes `$2100`
 //! **inside** a visible line, so the user can look at one picture on a real console and see whether
 //! a mid-line register write becomes visible mid-line (dot-exact hardware) or from the next line
 //! boundary (v1's line-snapshot model).
@@ -16,7 +16,7 @@
 //! What the user should see on a console: black above, white below, and on the one line where the
 //! write lands **either** a split (black for the first ~128 pixels, white for the rest) — which
 //! falsifies the line-snapshot model — **or** a whole-line change, which confirms it. Either answer
-//! settles the `UNVERIFIED:` rows of §4.6 and §5.11; §12.2 says which.
+//! settles the `UNVERIFIED:` rows; the design says which.
 //!
 //! The test only assembles and pins the image: it needs no CPU lane (the scaffold's stub CPU is
 //! never asked to run it) and no PPU lane.
@@ -56,7 +56,7 @@ const PROGRAM: [u8; 57] = [
     0x80, 0xFE, // bra *
 ];
 
-/// `target/brightness-probe.sfc`, beside the build, as §12.2 names it.
+/// `target/brightness-probe.sfc`, beside the build, as the names it.
 fn probe_path() -> PathBuf {
     let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     path.push("target");
@@ -73,7 +73,7 @@ fn count(hay: &[u8], needle: &[u8]) -> usize {
 mod probe_brightness {
     use super::*;
 
-    /// §11.2, §12.2. Not a renderer test: it pins the image, its header and the three properties the
+    /// Not a renderer test: it pins the image, its header and the three properties the
     /// console run depends on, and leaves the file for hand-over.
     #[test]
     fn mid_line_brightness_image_is_built_for_the_console() {
@@ -82,7 +82,7 @@ mod probe_brightness {
         let rom = common::synth_lorom(0x8000, &PROGRAM);
         let cart = Cartridge::new(rom.clone()).expect("the probe image loads as a LoROM cartridge");
 
-        // §8.2: a valid header — the checksum and its complement, both present and XORing to $FFFF.
+        // A valid header — the checksum and its complement, both present and XORing to $FFFF.
         let header = 0x7FC0;
         let sum = u16::from_le_bytes([rom[header + 0x1E], rom[header + 0x1F]]);
         let not = u16::from_le_bytes([rom[header + 0x1C], rom[header + 0x1D]]);
@@ -101,19 +101,19 @@ mod probe_brightness {
         let code = &rom[3..3 + PROGRAM.len()];
         assert_eq!(code, &PROGRAM[..], "the program is in the image at $8003");
 
-        // §12.2 (1): the line counter compares against 120, not 119 or 121.
+        // (1): the line counter compares against 120, not 119 or 121.
         assert_eq!(
             count(code, &[0xE0, 0x78, 0x00]),
             1,
             "the probe counts 120 lines: `cpx #$0078`"
         );
-        // §12.2 (2): the delay loop is twenty turns — roughly 600 master clocks, about dot 150.
+        // (2): the delay loop is twenty turns — roughly 600 master clocks, about dot 150.
         assert_eq!(
             count(code, &[0xA0, 0x14, 0x00]),
             1,
             "the delay is 20 turns of DEY/BNE = about 600 master clocks"
         );
-        // §12.2 (3): brightness 0 on entry and brightness 15 exactly once, mid-line. Two stores to
+        // (3): brightness 0 on entry and brightness 15 exactly once, mid-line. Two stores to
         // `$2100` in the whole program, and the second is the `$0F` one.
         assert_eq!(
             count(code, &[0x8D, 0x00, 0x21]),

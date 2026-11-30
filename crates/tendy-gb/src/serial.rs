@@ -278,7 +278,7 @@ impl Serial {
                     self.wait = None;
                     // Log the byte as the transfer starts: `SB` ends as the peer's byte (or `$FF`
                     // off a dead line), so the byte the game sent is only here, before the eight
-                    // shifts. §3's field list has no room to keep it, and a transfer aborted
+                    // shifts. the field list has no room to keep it, and a transfer aborted
                     // mid-way has already been logged.
                     if self.out.len() < OUT_CAP {
                         self.out.push(self.sb);

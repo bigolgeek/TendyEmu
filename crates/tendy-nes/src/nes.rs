@@ -351,7 +351,7 @@ impl Nes {
         bus.ppu = Ppu::new_aligned(power_on.phase.resolve(power_on.seed));
         bus.ppu.quirks = config.quirks.ppu(region);
         // The write warm-up is armed before the reset sequence, so the reset-vector reads and the
-        // first instructions run against the gated registers (spec §2.3).
+        // first instructions run against the gated registers (the design).
         bus.ppu.warmup = config.quirks.ppu_warmup;
         bus.port1_open_mask = config.quirks.port1_open_bus_mask();
         bus.set_region(region);
@@ -563,7 +563,7 @@ impl Nes {
     /// is dropped, because the reset sequence drops pending interrupts anyway.
     pub fn reset_aligned(&mut self, extra_dots: u8) {
         // The front-loader PPU half of the reset button, first, so the realignment below counts
-        // from the top of the picture (spec §2.1 call site).
+        // from the top of the picture (the design call site).
         if self.quirks.ppu_reset_on_reset {
             self.bus.ppu.reset();
         }

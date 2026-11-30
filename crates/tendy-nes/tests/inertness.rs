@@ -154,7 +154,7 @@ fn pinned(run: &str) -> Vec<pin::Pin> {
 }
 
 /// `TENDY_TEST_ROMS`: the shared public test-ROM folder the pins were taken from, or the
-/// §5.6 skip sentence when a machine has no ROM library.
+/// the skip sentence when a machine has no ROM library.
 fn rom_root() -> Option<std::path::PathBuf> {
     match std::env::var_os("TENDY_TEST_ROMS") {
         Some(value) => Some(std::path::PathBuf::from(value)),

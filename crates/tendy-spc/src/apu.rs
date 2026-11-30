@@ -1,8 +1,8 @@
 //! The APU: the SPC700, the DSP and the four communication latches.
 //!
 //! The clock is 1 024 000 SPC cycles per 21 477 272 master clocks, carried as an integer remainder
-//! (§3.4); the DSP takes one sample every 32 of those cycles, which is where 532.5 samples a frame
-//! comes from. The IPL boot ROM is implemented as its state machine (§7.3), not as 64 shipped bytes,
+//!; the DSP takes one sample every 32 of those cycles, which is where 532.5 samples a frame
+//! comes from. The IPL boot ROM is implemented as its state machine, not as 64 shipped bytes,
 //! and the state machine advances one pass per SPC cycle budget — the ports are read from software,
 //! as the ROM reads them, never at the instant the S-CPU writes.
 
@@ -81,7 +81,7 @@ const IPL_ENTRY_CYCLES: u32 = 31;
 /// The audio processing unit.
 #[derive(Clone)]
 pub struct Apu {
-    /// Which host drives the chip: what `tick`'s argument counts, and how §9.2's state is laid out.
+    /// Which host drives the chip: what `tick`'s argument counts, and how the state is laid out.
     pub host: Host,
     pub ram: Box<[u8; APU_RAM_SIZE]>,
     pub cpu: Spc700,
@@ -107,11 +107,11 @@ pub struct Apu {
     pub cycles: u64,
 }
 
-// `new()` is the constructor §2.6 fixes; a `Default` impl is not part of the design's surface.
+// `new` is the constructor the design fixes; a `Default` impl is not part of the design's surface.
 #[allow(clippy::new_without_default)]
 impl Apu {
     /// Power-on: zeroed RAM, the IPL handshake armed with its `AA BB` greeting, the DSP's `FLG` at
-    /// `$E0` (§4.5).
+    /// `$E0`.
     pub fn new(host: Host) -> Apu {
         let mut apu = Apu {
             host,
@@ -138,7 +138,7 @@ impl Apu {
     }
 
     /// Advances the SPC700 by however many of its cycles fall inside these ticks, and the DSP by
-    /// however many samples fall out of that (§3.4).
+    /// however many samples fall out of that.
     ///
     /// The unit of `ticks` is the host's: master clocks on the SNES, SPC cycles on the SGB. The
     /// ratio is exact either way: `spc_acc` carries the remainder of the division by the host's
@@ -147,7 +147,7 @@ impl Apu {
     ///
     /// An instruction has to be charged its own `Clk` value, so the accumulator is a signed ledger
     /// in units of `1/spend` of a cycle: `ticks * earn` is credited, and each instruction spends
-    /// `cycles * spend`. The ledger is stored biased, because §9.2's `spc_acc` is a `u32` and one
+    /// `cycles * spend`. The ledger is stored biased, because the `spc_acc` is a `u32` and one
     /// instruction may overrun the change owed by up to twelve cycles.
     /// (the pseudocode steps one instruction per accumulated `MASTER_CLOCK_HZ`, which
     /// charges the instruction's clocks *and* keeps the one-instruction-per-clock rate, running the
@@ -211,8 +211,8 @@ impl Apu {
     /// instruction's `Clk` value.
     ///
     /// While `PC` sits in `$FFC0-$FFFF` with `$F1` bit 7 set the boot ROM is in the window, and there
-    /// the "instruction" is one pass of the boot ROM's own loop, run by [`Apu::ipl_step`] (§7.3). That
-    /// is the whole point of §7.3's design defect fix: the handshake has to advance on **SPC** clocks,
+    /// the "instruction" is one pass of the boot ROM's own loop, run by [`Apu::ipl_step`]. That
+    /// is the whole point of the design defect fix: the handshake has to advance on **SPC** clocks,
     /// so that a byte the S-CPU wrote after its index is the byte that gets stored.
     fn step_cpu(&mut self) -> u32 {
         let in_rom = self.cpu.pc >= 0xFFC0 && self.cpu.control & 0x80 != 0;
@@ -360,7 +360,7 @@ impl Apu {
     }
 
     /// `$2140`+index: into `to_apu`. The latches are all the S-CPU does; the boot ROM picks the
-    /// value up when the SPC runs (§7.3). While a harness is tracing, the write is also a ring row:
+    /// value up when the SPC runs. While a harness is tracing, the write is also a ring row:
     /// *when* it arrives relative to the SPC's own `$F4` reads is what the port handshake turns on.
     pub fn write_port(&mut self, index: usize, value: u8) {
         self.to_apu[index & 3] = value;
@@ -408,11 +408,11 @@ impl Apu {
         }
     }
 
-    /// One DSP sample as interleaved f32, the machine's one float conversion (§7.5).
+    /// One DSP sample as interleaved f32, the machine's one float conversion.
     fn push_sample(&mut self, l: i16, r: i16) {
         if self.out.len() + 2 > AUDIO_STAGING {
             // The front end is not draining: drop the backlog instead of allocating on the frame
-            // path (§7.5 caps the staging buffer at `AUDIO_STAGING`).
+            // path (the design caps the staging buffer at `AUDIO_STAGING`).
             self.out.clear();
             self.read_pos = 0;
         }
@@ -454,11 +454,11 @@ impl Apu {
         self.dsp.set_mask(mask);
     }
 
-    /// §9.2's `Apu` and `Spc700` and `Dsp` rows, in the table's order.
+    /// the `Apu` and `Spc700` and `Dsp` rows, in the table's order.
     ///
     /// The layout is the host's, so the two cores keep the bytes they wrote before the move: the
     /// SNES writes RAM raw and `brr` as a `u32`, the SGB length-prefixes RAM and writes `brr` as a
-    /// `u16` (§4.2's D2 and D3). Everything else is identical, signed words included: both hosts
+    /// `u16` (the D2 and D3). Everything else is identical, signed words included: both hosts
     /// write a DSP `i16` as its two's-complement `u16`.
     pub fn save_state<W: StateWrite>(&self, w: &mut W) {
         w.bytes(&*self.ram);
@@ -495,7 +495,7 @@ impl Apu {
 }
 
 /// The IPL boot ROM's behaviour, as a state machine. The 64 bytes are a data sheet, not a
-/// cartridge; each variant is a slice of the ROM's own control flow (§7.3).
+/// cartridge; each variant is a slice of the ROM's own control flow.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Ipl {
     /// `$FFCF`: `CMP $F4,#$CC` / `BNE -`, waiting for the uploader's kick.
@@ -528,7 +528,7 @@ impl Ipl {
         }
     }
 
-    /// The state as §9.2's one byte.
+    /// The state as the one byte.
     pub fn to_u8(self) -> u8 {
         self as u8
     }

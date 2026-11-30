@@ -49,7 +49,7 @@ impl Chipset {
     /// [`Chipset::for_rom_size`].
     ///
     /// Every value this table does not name is `Unknown(byte)` and is refused with the byte
-    /// printed, which is what `$55` (S-RTC, which §2.7's enum has no variant for) and `$F5.02`
+    /// printed, which is what `$55` (S-RTC, which the enum has no variant for) and `$F5.02`
     /// (ST018) get.
     pub fn from_byte(byte: u8, subtype: u8) -> Chipset {
         match byte {

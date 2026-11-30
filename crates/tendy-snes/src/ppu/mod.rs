@@ -1,11 +1,11 @@
 //! The PPU: the register file, the line clock and the picture buffer.
 //!
 //! v1 renders one line at a time from a snapshot of the registers taken at that line's first dot
-//! (§5.1). [`Ppu::tick`] counts dots at four master clocks each, raises §3.5's `LineEvents`, and at
+//! [`Ppu::tick`] counts dots at four master clocks each, raises the `LineEvents`, and at
 //! the first dot of a visible line latches `PpuRegs`, evaluates the 128 OBJs, fills `main`/`sub` and
 //! composes the line into `frame`.
 //!
-//! Two transient bitfields live in `hv_read`, because §2.5's field list has one `u8` for the read
+//! Two transient bitfields live in `hv_read`, because the field list has one `u8` for the read
 //! flip-flops and no spare bytes anywhere:
 //!
 //! | bits | meaning |
@@ -16,7 +16,7 @@
 //! | 3-4 | the clock phase: master clocks carried over from `Ppu::tick`'s last call, so 6-clock accesses are not rounded down to one dot |
 //!
 //! `hv_read == 0` still means "both read flip-flops are in their first-read state", which is what
-//! §2.5 documents.
+//! the design documents.
 
 mod colour;
 mod layers;
@@ -56,7 +56,7 @@ pub enum Layer {
     Obj,
 }
 
-/// Events the PPU raises while the clock advances; `Bus::tick` acts on them (§3.3).
+/// Events the PPU raises while the clock advances; `Bus::tick` acts on them.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct LineEvents(pub u8);
 
@@ -71,7 +71,7 @@ impl LineEvents {
     pub const HBLANK: u8 = 0x08;
     /// The last dot of V=261: `frame_ready`.
     pub const END: u8 = 0x10;
-    /// H=134: the DRAM-refresh pause of §3.2.
+    /// H=134: the DRAM-refresh pause of the design.
     pub const REFRESH: u8 = 0x20;
 }
 
@@ -143,10 +143,10 @@ pub struct Ppu {
     pub trace_on: bool,
 }
 
-// `new()` is the constructor §2.5 fixes; a `Default` impl is not part of the design's surface.
+// `new` is the constructor the design fixes; a `Default` impl is not part of the design's surface.
 #[allow(clippy::new_without_default)]
 impl Ppu {
-    /// Power-on values of §4.5: every register and memory zero, counters at H=0 V=0.
+    /// Power-on values of the design: every register and memory zero, counters at H=0 V=0.
     pub fn new() -> Ppu {
         Ppu {
             vram: Box::new([0; VRAM_SIZE]),
@@ -182,7 +182,7 @@ impl Ppu {
 
     /// Advances `ticks` master clocks, raising `LineEvents`.
     ///
-    /// A dot is four master clocks, but an access costs 6, 8 or 12 (§3.2), so the two clocks a
+    /// A dot is four master clocks, but an access costs 6, 8 or 12, so the two clocks a
     /// 6-clock access would otherwise drop are carried in `hv_read` bits 3-4: 341 dots per line and
     /// 262 lines per frame stay exact, which is what `io`'s H/V compares and `run_frame` assume.
     pub fn tick(&mut self, ticks: u32) -> LineEvents {
@@ -201,12 +201,12 @@ impl Ppu {
         let mut events = 0u8;
         if self.dot == 0 {
             events |= LineEvents::START;
-            // §5.2 steps 1-8. Lines 0 and 225-261 are the OBJ-prefetch and V-blank lines; nothing is
-            // visible there, and §5.2's step 8 only writes `frame` for 1..=224.
+            // steps 1-8. Lines 0 and 225-261 are the OBJ-prefetch and V-blank lines; nothing is
+            // visible there, and step 8 only writes `frame` for 1..=224.
             if (1..=224).contains(&self.line) {
                 self.render_line();
             }
-            // §5.11: the overflow flags are set during evaluation and cleared at V=0.
+            // The overflow flags are set during evaluation and cleared at V=0.
             if self.line == 0 {
                 self.obj_time_overflow = false;
                 self.obj_range_overflow = false;
@@ -240,7 +240,7 @@ impl Ppu {
                 self.frames += 1;
                 // The v-blank window has ended: fullsnes "4210h - RDNMI" (cached page lines
                 // 1762-1764) "The NMI flag gets set at begin of Vblank ... The flag gets reset
-                // automatically at end of Vblank", so the line this chip drives (§2.5: "The two
+                // automatically at end of Vblank", so the line this chip drives (the design: "The two
                 // interrupt lines this chip drives, cleared when `CpuIo` acknowledges") is high on
                 // V=225..261 only. It used to be raised at V=225 and never lowered, which made
                 // `Ppu::nmi` a constant `true` after the first v-blank — no behavioural effect,
@@ -252,7 +252,7 @@ impl Ppu {
         events
     }
 
-    /// §5.2: latch, evaluate, render, compose, write the frame row.
+    /// Latch, evaluate, render, compose, write the frame row.
     fn render_line(&mut self) {
         self.latched = self.regs.clone();
         self.main = [Pixel::default(); WIDTH];
@@ -312,7 +312,7 @@ impl Ppu {
             0x36 => Some((self.m7_product >> 16) as u8),
             0x37 => {
                 // `$2137` is a strobe: the value is the CPU's open bus and only the side effect is
-                // the PPU's (§4.3). The `WRIO` bit-7 gate that fullsnes describes lives in `Bus`,
+                // the PPU's. The `WRIO` bit-7 gate that fullsnes describes lives in `Bus`,
                 // which this lane does not own; the lane reports it rather than editing that file.
                 self.latch_hv();
                 None
@@ -554,7 +554,7 @@ impl Ppu {
         self.fixed_colour = fixed & 0x7FFF;
     }
 
-    /// §9.2's rows: VRAM, OAM, CGRAM, both register files, the PPU's own latches and the counters.
+    /// the rows: VRAM, OAM, CGRAM, both register files, the PPU's own latches and the counters.
     pub fn save_state(&self, w: &mut StateWriter) {
         w.bytes(&self.vram[..]);
         w.bytes(&self.oam[..]);
@@ -622,7 +622,7 @@ fn oam_physical(live: u16) -> usize {
     }
 }
 
-/// §2.5's field order, which is also the wrap order of §9.2's `PpuRegs` row.
+/// the field order, which is also the wrap order of the `PpuRegs` row.
 fn write_regs(w: &mut StateWriter, regs: &PpuRegs) {
     w.u8(regs.inidisp);
     w.u8(regs.obsel);

@@ -27,7 +27,7 @@
 //!
 //! Program and erase are instantaneous here. Table 7-2's 20 µs byte program, 25 ms sector erase and
 //! 100 ms chip erase are busy time, and the two ways to watch for the end of it — Data# Polling
-//! (DQ7) and Toggle Bit (DQ6), §3.5-§3.7 — only describe a write that is still in flight. Nothing
+//! (DQ7) and Toggle Bit (DQ6), the design — only describe a write that is still in flight. Nothing
 //! in this module is ever busy, so neither the timings nor the status bits are modelled, and
 //! neither is erase suspend/resume (`B0`/`30`), which has no meaning without an erase in progress.
 //! Those belong with a timing model, not with the command decoder.
@@ -39,13 +39,13 @@
 
 use crate::state::StateError;
 
-/// Erase granularity. Every part in the family has uniform 4 KB sectors (DS20005022F §3.3).
+/// Erase granularity. Every part in the family has uniform 4 KB sectors (DS20005022F).
 pub const SECTOR_SIZE: usize = 4 * 1024;
 
 /// Manufacturer ID, read at chip address `$0000` in software-ID mode (DS20005022F Table 3-1).
 pub const MANUFACTURER_ID: u8 = 0xBF;
 
-/// An erased cell reads `$FF`; sector and chip erase both set the whole array to this (§3.3, §3.4).
+/// An erased cell reads `$FF`; sector and chip erase both set the whole array to this.
 pub const ERASED: u8 = 0xFF;
 
 /// Table 4-2's `5555H`, decoded on A14-A0.
@@ -210,7 +210,7 @@ impl Flash {
 
     /// A bus write to a chip address: either a command cycle or, inside the program sequence, the
     /// byte address and data. A write that is not part of a sequence changes nothing, which is what
-    /// the part's write protection amounts to in software (§3.10).
+    /// the part's write protection amounts to in software.
     pub fn write(&mut self, addr: u32, val: u8) {
         let cmd = addr & CMD_ADDR_MASK;
         match self.phase {
@@ -347,7 +347,7 @@ impl Flash {
         (addr as usize) & (self.mem.len() - 1)
     }
 
-    /// §3.2: the sector must be erased before it is programmed. On a byte that is not erased a
+    /// The sector must be erased before it is programmed. On a byte that is not erased a
     /// program pulse can only clear bits, so the result is `old & data` and writing `$FF` over
     /// programmed data changes nothing. A byte that does not change leaves the sector clean.
     fn program(&mut self, addr: u32, data: u8) {
@@ -359,7 +359,7 @@ impl Flash {
         }
     }
 
-    /// §3.3: a sector erase sets all 4 KB of the addressed sector to `$FF`.
+    /// A sector erase sets all 4 KB of the addressed sector to `$FF`.
     fn erase_sector(&mut self, sector: usize) {
         let start = sector * SECTOR_SIZE;
         let end = start + SECTOR_SIZE;
@@ -369,7 +369,7 @@ impl Flash {
         }
     }
 
-    /// §3.4: a chip erase sets the whole array to `$FF`.
+    /// A chip erase sets the whole array to `$FF`.
     fn chip_erase(&mut self) {
         for sector in 0..self.sector_count() {
             self.erase_sector(sector);
@@ -475,7 +475,7 @@ mod tests {
         program(&mut f, 0x100, 0x0F);
         assert_eq!(f.read(0x100), 0x0F);
 
-        // The datasheet wants the sector erased first (§3.2); a second program pulse over a
+        // The datasheet wants the sector erased first; a second program pulse over a
         // programmed byte can still only clear bits, so $F0 leaves $00 rather than $F0.
         program(&mut f, 0x100, 0xF0);
         assert_eq!(f.read(0x100), 0x00);

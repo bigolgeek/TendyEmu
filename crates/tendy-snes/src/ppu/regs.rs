@@ -1,6 +1,6 @@
 //! `PpuRegs`: the `$2100`-`$213F` register file and its write decode.
 //!
-//! The field list is frozen (§2.5); the bodies are the PPU lane's. Two encodings inside the frozen
+//! The field list is frozen; the bodies are the PPU lane's. Two encodings inside the frozen
 //! fields are worth reading before the code:
 //!
 //! - `oamadd` keeps the OAM **byte** address in bits 0-9 and the priority-rotation enable in bit 15.
@@ -16,7 +16,7 @@
 //!   `value` (SNESdev `PPU registers`, "BGnHOFS"). Both latches always hold the same byte, so the
 //!   one `bg_old` field the design gives is enough.
 
-/// The PPU register file, exactly as §2.5 declares it.
+/// The PPU register file, exactly as the design declares it.
 #[derive(Clone, Default)]
 pub struct PpuRegs {
     pub inidisp: u8,

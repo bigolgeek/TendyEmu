@@ -1,6 +1,6 @@
 //! Composition: the priority chart, windows, colour math, brightness and the frame row
 //!
-//! The chart is data. §5.4 transcribes fullsnes's "Background Priority Chart" into one array per
+//! The chart is data. The design transcribes fullsnes's "Background Priority Chart" into one array per
 //! mode, front to back; [`rank`] is the index of the first row a pixel matches, and a pixel that
 //! matches no row (a layer the mode does not draw, or a priority that layer cannot carry) is
 //! invisible. Windows are applied as the pixel is offered rather than as a pass afterwards, because
@@ -87,7 +87,7 @@ static MODE6: [Row; 6] = [
 ];
 
 /// Mode 7: the single BG1 layer, with BG2's per-pixel priority rows ready for EXTBG (not drawn in
-/// v1, §5.8).
+/// v1, the design).
 static MODE7: [Row; 7] = [
     (Layer::Obj, 3),
     (Layer::Obj, 2),
@@ -137,13 +137,13 @@ pub fn offer(dst: &mut Pixel, regs: &PpuRegs, screen: Screen, x: usize, pixel: P
         return;
     }
     if masked(regs, pixel.layer, screen, x as u8) {
-        // §5.6: `TMW`/`TSW` force the layer off inside its final window; what is behind shows.
+        // `TMW`/`TSW` force the layer off inside its final window; what is behind shows.
         return;
     }
     *dst = pixel;
 }
 
-/// §5.6: inside → combine → mask, for one layer at `x`.
+/// Inside → combine → mask, for one layer at `x`.
 fn masked(regs: &PpuRegs, layer: Layer, screen: Screen, x: u8) -> bool {
     let bit = match layer {
         Layer::Bg1 => 0x01,
@@ -263,7 +263,7 @@ fn inside_math_window(regs: &PpuRegs, x: u8) -> bool {
     )
 }
 
-/// §5.2 steps 5-8: resolve both screens, apply colour math and brightness, write the frame row.
+/// Steps 5-8: resolve both screens, apply colour math and brightness, write the frame row.
 pub fn compose(ppu: &mut Ppu) {
     let regs = ppu.latched.clone();
     let mode = regs.bgmode & 7;
@@ -289,7 +289,7 @@ pub fn compose(ppu: &mut Ppu) {
 }
 
 /// The 15-bit colour a pixel stands for: CGRAM, or the direct-colour word for a 256-colour BG when
-/// `CGWSEL` bit 0 is set (§5.3, fullsnes "Direct Color Mode").
+/// `CGWSEL` bit 0 is set (the design, fullsnes "Direct Color Mode").
 pub fn resolve(ppu: &Ppu, regs: &PpuRegs, mode: u8, pixel: Pixel) -> u16 {
     if pixel.layer == Layer::Backdrop {
         return ppu.cgram[0];
@@ -299,7 +299,7 @@ pub fn resolve(ppu: &Ppu, regs: &PpuRegs, mode: u8, pixel: Pixel) -> u16 {
         return direct_colour(pixel.index, pixel.palette);
     }
     let index = match depth {
-        // §5.3's one piece of shared arithmetic: a page of 16 for a 16-colour layer, a page of 4
+        // the one piece of shared arithmetic: a page of 16 for a 16-colour layer, a page of 4
         // for a 4-colour one, and the raw index for a 256-colour layer.
         8 => u16::from(pixel.index),
         4 => u16::from(pixel.palette) * 16 + u16::from(pixel.index),
@@ -323,7 +323,7 @@ fn direct_colour(index: u8, palette: u8) -> u16 {
     (blue << 10) | (green << 5) | red
 }
 
-/// §5.7: the fixed colour when the sub screen has no pixel there, else the sub pixel's colour.
+/// The fixed colour when the sub screen has no pixel there, else the sub pixel's colour.
 fn sub_colour(ppu: &Ppu, regs: &PpuRegs, mode: u8, sub: Pixel) -> (u16, bool) {
     let uses_layers = regs.cgwsel & 0x02 != 0;
     if uses_layers && sub.layer != Layer::Backdrop {
@@ -333,7 +333,7 @@ fn sub_colour(ppu: &Ppu, regs: &PpuRegs, mode: u8, sub: Pixel) -> (u16, bool) {
     }
 }
 
-/// §5.7: the math layer bit for the frontmost main pixel, if the operation can apply to it at all.
+/// The math layer bit for the frontmost main pixel, if the operation can apply to it at all.
 fn math_bit(main: Pixel) -> Option<u8> {
     match main.layer {
         Layer::Backdrop => Some(5),
@@ -373,7 +373,7 @@ fn force_black(regs: &PpuRegs, x: u8) -> bool {
     }
 }
 
-/// §5.7's arithmetic on one line, one pixel: force black, the layer condition, the operation, the
+/// the arithmetic on one line, one pixel: force black, the layer condition, the operation, the
 /// half divide and the clamp.
 #[allow(clippy::too_many_arguments)]
 fn math(

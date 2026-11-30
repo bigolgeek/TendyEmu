@@ -2,7 +2,7 @@
 //! `$2000`/`$2005`/`$2006` first-write (dot-257 copy) glitch.
 //!
 //! Spec: `docs/spec-console-quirks.md` §3.1 (the hardware rule and the constants), §3.2 (the scroll
-//! glitch's landing dots and result), §4 (the save-state layout; `STATE_VERSION` 5, after the
+//! glitch's landing dots and result), the design (the save-state layout; `STATE_VERSION` 5, after the
 //! Zapper device block) and the quirks spec (the fields are always serialised, whatever the quirks,
 //! and every
 //! layout change bumps the version).
@@ -75,7 +75,7 @@ fn fill_oam(nes: &mut Nes) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// §3.1 tests 1-3: the row stamp rule, on a standalone PPU
+// the tests 1-3: the row stamp rule, on a standalone PPU
 // ---------------------------------------------------------------------------------------------
 
 /// A row read exactly `OAM_DECAY_CYCLES` after it was refreshed is still there, and the read
@@ -154,7 +154,7 @@ fn oam_write_refreshes_row() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// §3.1 tests 4-7: the console-level refresh paths
+// the tests 4-7: the console-level refresh paths
 // ---------------------------------------------------------------------------------------------
 
 /// `$4014` writes through `$2004`, so a DMA refresh every row it touches; all 32 stamps are inside
@@ -281,7 +281,7 @@ fn oam_decay_off_never_touches_stamps() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The save-state layout (spec §4)
+// The save-state layout (the design)
 // ---------------------------------------------------------------------------------------------
 
 /// The stamps are always serialised, so the layout does not depend on the config: a default console
@@ -366,7 +366,7 @@ fn decay_on_state_round_trip_is_deterministic() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// §3.2 `scroll_glitch_2006`: the second `$2006` write lands on an increment or the copy
+// `scroll_glitch_2006`: the second `$2006` write lands on an increment or the copy
 // ---------------------------------------------------------------------------------------------
 
 /// Nesdev's coarse-X increment, copied so the expectations are independent of the emulator's code.
@@ -378,7 +378,7 @@ fn inc_x(v: u16) -> u16 {
     }
 }
 
-/// Nesdev's coarse-Y increment (§3.2's `inc_y`, used by the dot-257 case).
+/// Nesdev's coarse-Y increment (the `inc_y`, used by the dot-257 case).
 fn inc_y(mut v: u16) -> u16 {
     if v & 0x7000 != 0x7000 {
         v + 0x1000
@@ -604,10 +604,10 @@ fn scroll_glitch_2006_state_round_trip() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// §3.3 tests 1-7: the first-write glitch ($2000 / $2005 / $2006 on the dot-257 horizontal copy)
+// the tests 1-7: the first-write glitch ($2000 / $2005 / $2006 on the dot-257 horizontal copy)
 // ---------------------------------------------------------------------------------------------
 
-/// The §3.3 setup: a PPU at `scanline == 10, dot == dot` with `mask`, a chosen CPU data bus value,
+/// The setup: a PPU at `scanline == 10, dot == dot` with `mask`, a chosen CPU data bus value,
 /// `w` as the caller needs it, and the quirk `on` or `off`. Returns the PPU and the pre-write `v`.
 fn first_write(
     dot: u16,

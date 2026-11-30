@@ -35,7 +35,7 @@ pub struct CpuIo {
     pub nmi_flag: bool,
     /// Set by a `$4200` write that takes the NMI input (`NMITIMEN.7 AND RDNMI.7`) from 0 to 1,
     /// i.e. an edge raised inside an instruction's own final cycle. `Cpu::step` consumes it at the
-    /// next boundary and holds the dispatch one instruction. Not a §9.2 field: it cannot outlive
+    /// next boundary and holds the dispatch one instruction. Not a the field: it cannot outlive
     /// the instruction after the store (`Cpu::step` clears it), so a save never needs it.
     pub nmi_write_edge: bool,
     /// `$4211` bit 7.
@@ -112,7 +112,7 @@ impl CpuIo {
     /// Division Remainder / Multiply Product"), which is one register pair with two names.
     pub fn read(&mut self, addr: Addr, mdr: u8) -> u8 {
         match addr.offset() {
-            // RDNMI: the flag, the CPU version nibble (v1 pins 2; §4.6's UNVERIFIED row), and bits
+            // RDNMI: the flag, the CPU version nibble (v1 pins 2; the UNVERIFIED row), and bits
             // 6-4 open bus — fullsnes "SNES Unpredictable Things": "4210h 70h RDNMI Bit6-4 are open
             // bus".
             0x4210 => {
@@ -121,7 +121,7 @@ impl CpuIo {
                 value
             }
             // TIMEUP: bit 7 is the flag and bits 6-0 are open bus. v1 always clears on read, which
-            // is the documented exception it does not model (§4.6's last row).
+            // is the documented exception it does not model (the last row).
             0x4211 => {
                 let value = (u8::from(self.irq_flag) << 7) | (mdr & 0x7F);
                 self.irq_flag = false;
@@ -258,7 +258,7 @@ impl CpuIo {
         self.wmadd = (self.wmadd + 1) & 0x1_FFFF;
     }
 
-    /// §9.2's `CpuIo` rows, in the design's order.
+    /// the `CpuIo` rows, in the design's order.
     pub fn save_state(&self, w: &mut StateWriter) {
         w.u8(self.nmitimen);
         w.u8(self.memsel);
@@ -304,7 +304,7 @@ impl CpuIo {
         self.div_remainder = r.u16()?;
         self.div_wait = r.u8()?;
         self.wmadd = r.u32()?;
-        // Not a §9.2 field (see [`CpuIo::nmi_write_edge`]): a restored machine starts at an
+        // Not a the field (see [`CpuIo::nmi_write_edge`]): a restored machine starts at an
         // instruction boundary, where no store's edge is outstanding.
         self.nmi_write_edge = false;
         Ok(())

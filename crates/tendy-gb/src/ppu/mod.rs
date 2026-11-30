@@ -182,7 +182,7 @@ impl Ppu {
     }
 
     /// One dot: advance the counter, take any line transition, then settle the mode and the `STAT`
-    /// line, which Pan Docs computes every dot (§4.4).
+    /// line, which Pan Docs computes every dot.
     fn tick_dot(&mut self) -> u8 {
         let mut bits = 0;
         self.dot += 1;
@@ -627,7 +627,7 @@ impl Ppu {
         self.tick_sgb_transfers();
     }
 
-    /// A frame that ended while the LCD was off: `frame` is shade 0 everywhere (§4.4).
+    /// A frame that ended while the LCD was off: `frame` is shade 0 everywhere.
     fn complete_blank_frame(&mut self) {
         self.blank_picture();
         self.complete_frame();
@@ -644,7 +644,7 @@ impl Ppu {
         });
     }
 
-    /// The OR of the four `STAT` conditions this line enables (§4.4). Bit 2 of `STAT` is the
+    /// The OR of the four `STAT` conditions this line enables. Bit 2 of `STAT` is the
     /// `LY == LYC` flag, bit 6 the interrupt that uses it.
     fn stat_condition(&self) -> bool {
         self.stat_condition_with(0)
@@ -663,7 +663,7 @@ impl Ppu {
     }
 
     /// LCDC.7 1 -> 0: blank the picture, free VRAM/OAM, hold mode 0 and `LY = 0`, start the
-    /// off-period counter (§4.4). The `LY == LYC` latch and the STAT line are kept: the comparison
+    /// off-period counter. The `LY == LYC` latch and the STAT line are kept: the comparison
     /// clock stops, so the bit holds its value and changing `LYC` cannot move it
     /// (`stat_lyc_onoff`).
     fn lcd_off(&mut self) {
@@ -678,7 +678,7 @@ impl Ppu {
         self.blank_picture();
     }
 
-    /// LCDC.7 0 -> 1: a blank first frame, then line 0 at dot 0 (§4.4). Restarting the comparison
+    /// LCDC.7 0 -> 1: a blank first frame, then line 0 at dot 0. Restarting the comparison
     /// clock can move the `LY == LYC` latch, so it is settled here and the resulting rising edge
     /// requests the interrupt (`stat_lyc_onoff` round 4).
     fn lcd_on(&mut self) -> u8 {

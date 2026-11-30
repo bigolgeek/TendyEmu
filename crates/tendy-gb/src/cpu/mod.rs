@@ -1,7 +1,7 @@
 //! The SM83: registers, flags and the step entry point.
 //!
 //! `step` is the only entry point: it ticks once per machine cycle it spends — through
-//! `Bus::read`, `Bus::write` and `Bus::tick`, never by advancing a clock of its own (§2) — and
+//! `Bus::read`, `Bus::write` and `Bus::tick`, never by advancing a clock of its own — and
 //! returns that count. The ALU lives in [`alu`], the opcode dispatch and the cycle tables in
 //! [`opcodes`].
 
@@ -125,7 +125,7 @@ impl Cpu {
     }
 
     /// [`Cpu::post_boot`] with the entry address chosen by the cartridge: every licensed cartridge
-    /// starts at `$0100`, the unlicensed boards whose images carry no logo at `$0000` (§5.5).
+    /// starts at `$0100`, the unlicensed boards whose images carry no logo at `$0000`.
     pub fn post_boot_at(header_checksum: u8, pc: u16) -> Cpu {
         Cpu {
             a: 0x01,
@@ -190,7 +190,7 @@ impl Cpu {
     }
 
     /// Executes one instruction (or one halt cycle, or one interrupt dispatch), ticking once per
-    /// M-cycle it spends. The return value is that count (§2 rule 3), measured from `Bus::cycles`
+    /// M-cycle it spends. The return value is that count (rule 3), measured from `Bus::cycles`
     /// so it can never disagree with the ticks that actually happened.
     pub fn step(&mut self, bus: &mut Bus) -> u32 {
         let start = bus.cycles;
@@ -198,7 +198,7 @@ impl Cpu {
         bus.cycles.wrapping_sub(start) as u32
     }
 
-    /// §3.4's five cases, in order.
+    /// the five cases, in order.
     fn step_once(&mut self, bus: &mut Bus) {
         // Published for the VRAM DMA unit, which holds its HBlank blocks while the CPU is halted
         // (Pan Docs, *CGB Registers*, "Upon halting the CPU ... the transfer will also be halted").
@@ -223,7 +223,7 @@ impl Cpu {
         }
         if self.stopped {
             bus.tick();
-            // STOP ends when a P10-P13 line goes low (§2). `Joypad::read` is the matrix the ROM
+            // STOP ends when a P10-P13 line goes low. `Joypad::read` is the matrix the ROM
             // sees, so a button the currently selected row does not cover cannot wake it.
             if bus.joypad.read() & 0x0F != 0x0F {
                 self.stopped = false;
@@ -257,7 +257,7 @@ impl Cpu {
         }
         self.execute(bus, op);
         if arm_ime && self.ime_pending {
-            // EI's IME is armed only after the instruction that follows it has run (§3.4).
+            // EI's IME is armed only after the instruction that follows it has run.
             self.ime = true;
             self.ime_pending = false;
         }
