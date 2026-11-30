@@ -476,6 +476,26 @@ impl App {
         }
     }
 
+    /// The refusal screen's keys, when that is the screen on show: `Enter` opens a ROM and
+    /// `Escape` quits the app (#118, as the old Super NES app did). `false` on every other
+    /// screen, where both keys keep their ordinary meanings.
+    pub fn refusal_key(&mut self, key: &str) -> bool {
+        if self.refusal.is_none() || self.machine.is_some() {
+            return false;
+        }
+        match key {
+            "Enter" => {
+                let _ = self.request(Request::OpenRom);
+                true
+            }
+            "Escape" => {
+                self.quit_app();
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// The next frame of the running game, converted to RGBA8888.
     pub fn frame(&mut self) -> Option<Frame<'_>> {
         self.machine.as_mut().map(|machine| machine.frame())

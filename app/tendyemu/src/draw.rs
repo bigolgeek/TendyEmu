@@ -291,7 +291,7 @@ pub fn paint_error(message: &str, win_w: f32, win_h: f32) {
             ERROR,
         );
     }
-    let hint = "Esc closes  Enter opens a ROM";
+    let hint = "Esc quits  Enter opens a ROM";
     let width = text_width(hint, 13.0);
     draw_text(
         hint,

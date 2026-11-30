@@ -304,6 +304,41 @@ fn refusal_shows_detect_text() {
 }
 
 #[test]
+fn escape_quits_the_refusal_screen() {
+    // #118: on the ERROR screen Escape exits the app, as the old Super NES app did; on any
+    // other screen it keeps its ordinary meaning.
+    let scratch = Scratch::new("refusal-escape");
+    let mut app = App::new(scratch.paths());
+
+    // With no refusal yet, Escape is not the screen's key.
+    assert!(!app.refusal_key("Escape"));
+    assert!(!app.quit_requested());
+
+    let junk = scratch.rom("junk.xyz", &[0u8; 64]);
+    app.open(&junk).expect_err("64 bytes of nothing is refused");
+    assert!(app.machine().is_none(), "no game is running behind it");
+
+    // Enter is the screen's other key and never quits.
+    assert!(app.refusal_key("Enter"));
+    assert!(!app.quit_requested());
+
+    // Escape on the ERROR screen quits.
+    assert!(app.refusal_key("Escape"));
+    assert!(app.quit_requested());
+
+    // A refusal over a running game is the bar's business, not the error screen: Escape stays
+    // the drawer key there, and only a good file clears it.
+    let mut app = App::new(scratch.paths());
+    let good = scratch.rom("good.gb", &gb_rom(false));
+    app.open(&good).expect("the good ROM opens");
+    let junk = scratch.rom("junk2.xyz", &[0u8; 64]);
+    app.open(&junk).expect_err("64 bytes of nothing is refused");
+    assert!(app.refusal().is_some());
+    assert!(!app.refusal_key("Escape"));
+    assert!(!app.quit_requested());
+}
+
+#[test]
 fn battery_written_on_exit() {
     let scratch = Scratch::new("battery");
     let paths = scratch.paths();
