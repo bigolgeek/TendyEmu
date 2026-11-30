@@ -262,8 +262,12 @@ def extract_member(data, member):
         with open(archive, "wb") as f:
             f.write(data)
         tool = next((t for t in ("7z", "7za", "7zz", "7zr") if shutil.which(t)), None)
-        if tool is None and os.path.exists(r"C:\Program Files\7-Zip\7z.exe"):
-            tool = r"C:\Program Files\7-Zip\7z.exe"
+        if tool is None:
+            # The standard Windows install, named from the environment so no drive path is
+            # hard-coded (the scrub test forbids tracked drive-letter paths).
+            seven_zip = os.path.join(os.environ.get("ProgramFiles", ""), "7-Zip", "7z.exe")
+            if os.path.exists(seven_zip):
+                tool = seven_zip
         if tool is not None:
             subprocess.run([tool, "x", "-y", "-o" + tmp, archive], check=True, stdout=subprocess.DEVNULL)
         else:
