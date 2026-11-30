@@ -160,7 +160,7 @@ fn bounded(reader: &mut dyn Read, cap: u64) -> std::io::Result<Option<Vec<u8>>> 
     Ok((data.len() as u64 <= cap).then_some(data))
 }
 
-/// `refused: cannot read <archive>: <error>`, the wording gb and snes use today (§2.9).
+/// `refused: cannot read <archive>: <error>`, the wording gb and snes use today (DESIGN §2.9).
 fn cannot_read(archive_name: &str, error: impl fmt::Display) -> Refusal {
     Refusal {
         reason: format!("cannot read {archive_name}: {error}"),

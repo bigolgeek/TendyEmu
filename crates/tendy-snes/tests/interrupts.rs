@@ -134,7 +134,7 @@ fn a_v_blank_that_ends_inside_a_short_dma_is_taken_after_it() {
 fn nmi_flag_sets_at_vblank_and_clears_at_v_zero() {
     let mut machine = bare();
     let bus = &mut machine.bus;
-    // V=225: the PPU's V-blank event sets RDNMI bit 7 (§3.8).
+    // V=225: the PPU's V-blank event sets RDNMI bit 7.
     bus.ppu.line = 225;
     bus.io.nmi_flag = false;
     bus.on_line_events(LineEvents(LineEvents::VBLANK));
@@ -279,7 +279,7 @@ fn the_interrupt_frame_pushes_the_program_bank_first() {
 #[test]
 fn h_irq_fires_at_htime() {
     // fullsnes `$4207`: the flag "gets set when the H-Counter gets equal to the H-Count register
-    // value"; §3.8 places the match at dot `HTIME + 3`.
+    // value"; the design places the match at dot `HTIME + 3`.
     let mut machine = bare();
     let bus = &mut machine.bus;
     bus.io.nmitimen = 0x10;
@@ -307,7 +307,7 @@ fn h_irq_fires_at_htime() {
 
 #[test]
 fn v_irq_fires_at_vtime() {
-    // §3.8: the V compare is at `H = 2.5, V = VTIME`, i.e. dot 2 in whole dots.
+    // The V compare is at `H = 2.5, V = VTIME`, i.e. dot 2 in whole dots.
     let mut machine = bare();
     let bus = &mut machine.bus;
     bus.io.nmitimen = 0x20;
@@ -393,7 +393,7 @@ fn irq_is_level_triggered_until_acked() {
 #[test]
 fn timeup_read_in_the_window() {
     // The design pins v1's rule for the documented exception: a read always clears the flag, even
-    // when it lands inside the 4-8 clock window where the hardware keeps it set (§4.6's last row).
+    // when it lands inside the 4-8 clock window where the hardware keeps it set (the last row).
     let mut machine = bare();
     let bus = &mut machine.bus;
     bus.io.nmitimen = 0x10;
@@ -453,7 +453,7 @@ fn rti_restores_the_status_byte() {
 
 #[test]
 fn nmi_wins_over_irq() {
-    // Both inputs pending at the same instruction boundary: the 65816 takes the NMI (§2.4's order).
+    // Both inputs pending at the same instruction boundary: the 65816 takes the NMI (the order).
     let patches: [(usize, &[u8]); 3] = [
         (0x1000, &[0xEA, 0x40]), // the NMI handler: nop ; rti
         (0x7FEA, &[0x00, 0x90]), // NMI -> $9000

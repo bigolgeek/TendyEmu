@@ -34,7 +34,7 @@ const RTC_VERSION: u8 = 1;
 const BOARD_MAGIC: [u8; 4] = *b"NVOL";
 /// Format version of that footer.
 const BOARD_VERSION: u8 = 1;
-/// Message §5.5 uses for a file it cannot read.
+/// Message the design uses for a file it cannot read.
 const CORRUPT: &str = "save file is corrupt";
 
 /// The body: cartridge RAM exactly as the chip holds it, then, for a board that owns
@@ -69,7 +69,7 @@ pub fn encode_save(m: &Machine) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// Reads §5.5's body back. Returns whether anything was loaded; `Err` is the message for the error
+/// Reads the body back. Returns whether anything was loaded; `Err` is the message for the error
 /// screen.
 ///
 /// A file of exactly `ram_len` bytes is RAM only; a longer one carries footers, each introduced by
@@ -154,7 +154,7 @@ pub fn decode_save(m: &mut Machine, bytes: &[u8]) -> Result<bool, String> {
     Ok(true)
 }
 
-/// `Session::open`'s half of §5.5: read the file, then take the clock forward over the time the
+/// `Session::open`'s half of the design: read the file, then take the clock forward over the time the
 /// program was closed. `Err` is the message for the error screen.
 pub fn load_save(m: &mut Machine, bytes: &[u8], now_ms: u64) -> Result<bool, String> {
     let loaded = decode_save(m, bytes)?;

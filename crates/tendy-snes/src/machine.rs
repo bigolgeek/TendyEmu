@@ -28,7 +28,7 @@ pub struct Machine {
 }
 
 impl Machine {
-    /// Reset state (§4.5): the CPU at `E = 1`, the reset vector read from the cartridge's `$FFFC`,
+    /// Reset state: the CPU at `E = 1`, the reset vector read from the cartridge's `$FFFC`,
     /// PPU, APU, DMA and I/O at their power-on values, the APU's IPL handshake armed.
     pub fn new(cart: Cartridge) -> Machine {
         let mut bus = Bus::new(cart);
@@ -71,7 +71,7 @@ impl Machine {
         self.frames += 1;
         let frame = self.bus.ppu.frame();
         self.last_frame_checksum = fnv1a64_slice(frame);
-        // §2.2 folds the frame with `fnv1a64_continue`, which §2.9 declares over `&[u8]`; a frame
+        // Folds the frame with `fnv1a64_continue`, which the design declares over `&[u8]`; a frame
         // is `&[u16]`, so the fold walks each word's little-endian bytes without allocating.
         for word in frame {
             self.checksum = fnv1a64_continue(self.checksum, &word.to_le_bytes());
@@ -109,7 +109,7 @@ impl Machine {
         self.bus.apu.set_sample_rate(hz);
     }
 
-    /// §10.3's eight CHANNELS rows. Forwards to `Apu::set_channel_mask`, whose mask is in the state.
+    /// the eight CHANNELS rows. Forwards to `Apu::set_channel_mask`, whose mask is in the state.
     pub fn set_channel_mask(&mut self, mask: u8) {
         self.bus.apu.set_channel_mask(mask);
     }
@@ -125,7 +125,7 @@ impl Machine {
 
     /// Loads a `.srm` body into the cartridge's SRAM.
     ///
-    /// A body longer than the chip is truncated and a shorter one fills the front, which is §8.5's
+    /// A body longer than the chip is truncated and a shorter one fills the front, which is the
     /// rule; a cartridge with no SRAM refuses one.
     pub fn load_battery(&mut self, ram: &[u8]) -> Result<(), String> {
         if self.bus.cart.ram.is_empty() {

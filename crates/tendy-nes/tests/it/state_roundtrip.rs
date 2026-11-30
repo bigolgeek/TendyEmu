@@ -192,7 +192,7 @@ fn ppu_load_truncated() {
 }
 
 /// The OAM-decay row stamps are emulated state: they are the last field the PPU
-/// writes, they are saved whatever the quirks (spec §4), and they round-trip exactly.
+/// writes, they are saved whatever the quirks (the design), and they round-trip exactly.
 #[test]
 fn oam_decay_stamps_round_trip() {
     let mut ppu = Ppu::new();

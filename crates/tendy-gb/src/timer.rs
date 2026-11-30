@@ -52,7 +52,7 @@ impl Timer {
         self.counter = new;
 
         // The reload happens one M-cycle after the overflow. A TIMA write before it cancels it
-        // (§4.4); a write during the cycle it happens in is ignored, hence the one-cycle state 3.
+        //; a write during the cycle it happens in is ignored, hence the one-cycle state 3.
         if self.overflow == 3 {
             self.overflow = 0;
         }

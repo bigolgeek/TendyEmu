@@ -91,7 +91,7 @@ fn bad_checksum_still_loads() {
     assert!(!cart.header.header_ok);
     assert_eq!(cart.header.header_checksum, rom[0x014D]);
 
-    // And post-boot F follows the byte, not the verdict (§4.3).
+    // And post-boot F follows the byte, not the verdict.
     let machine = tendy_gb::Machine::new(cart);
     assert_eq!(machine.cpu.pc, 0x0100);
     let expected = if rom[0x014D] == 0 { 0x80 } else { 0xB0 };
@@ -172,7 +172,7 @@ fn rom_size_codes() {
 
 #[test]
 fn ram_size_codes() {
-    // §5.1: $00 none, $01 as 8 KiB (PD ROMs used it), $02 8 KiB, $03 32 KiB, $04 128 KiB, $05 64 KiB.
+    // $00 none, $01 as 8 KiB (PD ROMs used it), $02 8 KiB, $03 32 KiB, $04 128 KiB, $05 64 KiB.
     for (code, bytes) in [
         (0x00u8, 0usize),
         (0x01, 0x2000),
@@ -186,7 +186,7 @@ fn ram_size_codes() {
         assert_eq!(cart.ram().len(), bytes, "allocated RAM for ${code:02X}");
     }
 
-    // MBC2's cells are in the chip, so the header byte is 0 and 512 bytes exist anyway (§5.4).
+    // MBC2's cells are in the chip, so the header byte is 0 and 512 bytes exist anyway.
     let mbc2 = Cartridge::new(rom_bytes(2, 0x06, 0x00)).expect("cartridge");
     assert_eq!(mbc2.header.ram_bytes, 0);
     assert_eq!(mbc2.ram().len(), 512);

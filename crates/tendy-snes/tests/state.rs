@@ -1,8 +1,8 @@
 //! The save-state format's own tests: the wire primitives, the FNV trailer and the refusals
 //!
 //! `resume_equals_uninterrupted`, `second_resume_still_agrees` and `every_device_round_trips` are
-//! `#[ignore]`d: they need `Machine::encode_state`/`decode_state` to carry every device's §9.2
-//! section, which happens when the CPU, PPU, APU and front-end lanes have all merged (§11's
+//! `#[ignore]`d: they need `Machine::encode_state`/`decode_state` to carry every device's the design
+//! section, which happens when the CPU, PPU, APU and front-end lanes have all merged (the
 //! gate-order rule). They are written now so the behaviour they demand is pinned, and they run at
 //! the merge.
 
@@ -34,7 +34,7 @@ fn fnv1a64_known_vectors() {
         fnv1a64(b"foobar")
     );
     assert_eq!(fnv1a64_continue(fnv1a64(b""), b""), fnv1a64(b""));
-    // A frame is `u16` words, so the slice fold is the same hash over little-endian bytes (§2.9).
+    // A frame is `u16` words, so the slice fold is the same hash over little-endian bytes.
     assert_eq!(
         fnv1a64_slice(&[0x0102, 0x0304]),
         fnv1a64(&[0x02, 0x01, 0x04, 0x03])
@@ -43,7 +43,7 @@ fn fnv1a64_known_vectors() {
 
 #[test]
 fn corrupt_state_leaves_machine_untouched() {
-    // §9: "decode_state reads into a Machine clone and swaps only on success, so a corrupt state
+    // "decode_state reads into a Machine clone and swaps only on success, so a corrupt state
     // leaves the running machine untouched."
     let mut machine = machine();
     machine.run_frame();
@@ -99,7 +99,7 @@ fn corrupt_state_leaves_machine_untouched() {
 
 #[test]
 fn version_mismatch_is_refused() {
-    // §9: "A version this build does not know is refused as BadVersion(v) rather than misread;
+    // "A version this build does not know is refused as BadVersion(v) rather than misread;
     // that is why the version is the first thing after the magic."
     let mut machine = machine();
     let mut state = machine.encode_state();
@@ -121,7 +121,7 @@ fn version_mismatch_is_refused() {
 
 #[test]
 fn rom_mismatch_is_refused() {
-    // §9.1: "the ROM | identified by rom_crc32, compared on load; a different cartridge is
+    // "the ROM | identified by rom_crc32, compared on load; a different cartridge is
     // BadValue".
     let a = Cartridge::new(common::synth_lorom(0x8000, &[0xEA])).unwrap();
     let mut section = StateWriter::new();
@@ -157,7 +157,7 @@ fn rom_mismatch_is_refused() {
 #[test]
 #[ignore = "needs the merged machine: every device saves and loads (§9.2); runs after all five lanes land"]
 fn resume_equals_uninterrupted() {
-    // §9.3's proof: 300 frames, encode, 300 more; a fresh machine resumed from the state must
+    // the proof: 300 frames, encode, 300 more; a fresh machine resumed from the state must
     // reach the same frame. `Apu::out` is drained on both sides because it is not in the state.
     let mut audio = vec![0.0f32; tendy_snes::AUDIO_STAGING];
 
@@ -194,7 +194,7 @@ fn resume_equals_uninterrupted() {
 #[test]
 #[ignore = "needs the merged machine: every device saves and loads (§9.2); runs after all five lanes land"]
 fn second_resume_still_agrees() {
-    // §9.3's second half: after a resume the machines must still agree, and a state taken from
+    // the second half: after a resume the machines must still agree, and a state taken from
     // the resumed machine must resume to the same place again.
     let mut uninterrupted = machine();
     for _ in 0..600 {
@@ -238,7 +238,7 @@ fn second_resume_still_agrees() {
 #[test]
 #[ignore = "needs the merged machine: every device saves and loads (§9.2); runs after all five lanes land"]
 fn every_device_round_trips() {
-    // Every row of §9.2 must be reachable from `encode_state`: give each device a value that is
+    // Every row of the design must be reachable from `encode_state`: give each device a value that is
     // not its power-on value, round-trip the state, and require the re-encoding to be identical.
     // A field the table forgets shows up as a differing body.
     let mut a = machine();

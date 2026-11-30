@@ -567,7 +567,7 @@ impl Dsp {
         }
     }
 
-    /// §9.2's `Dsp` row, in the table's order, in the host's `brr` width (§4.2's D2).
+    /// the `Dsp` row, in the table's order, in the host's `brr` width (the D2).
     ///
     /// Signed words are written `u16(v as u16)` on both hosts: that is the two's-complement pair of
     /// bytes the SNES's `i16` method wrote, so its state does not move, and it is the method the SGB

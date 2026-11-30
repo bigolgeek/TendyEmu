@@ -1,9 +1,9 @@
-//! `tests/image_mode1.rs` — hand-built image 2 (§12.2): mode 1 with a scrolling 16-colour BG1, a
+//! `tests/image_mode1.rs` — hand-built image 2: mode 1 with a scrolling 16-colour BG1, a
 //! 4-colour BG2 behind it, eight sprites with flips, two priorities and a rotated `OBSEL` base, and
 //! colour math adding BG2 to BG1 over a window.
 //!
 //! The picture is driven straight into `Ppu` — no 65816, no cartridge — so this file is green on the
-//! scaffold's decode (§11.2). The checksum is pinned from a build whose other tests were green, and
+//! scaffold's decode. The checksum is pinned from a build whose other tests were green, and
 //! it fails if the layer composition, the priority chart, the sprite evaluation, the window or the
 //! colour-math arithmetic moves.
 
@@ -11,7 +11,7 @@ use tendy_snes::ppu::Ppu;
 use tendy_snes::state::fnv1a64_slice;
 use tendy_snes::{FRAME_PIXELS, WIDTH};
 
-/// The pinned frame checksum, recorded from the run that made this test pass (§12.2's procedure):
+/// The pinned frame checksum, recorded from the run that made this test pass (the procedure):
 /// `cargo test --test image_mode1` on a tree whose other tests were green.
 const PINNED: u64 = 14437007599883084859;
 
@@ -147,7 +147,7 @@ fn build() -> Ppu {
 mod image_mode1 {
     use super::*;
 
-    /// §12.2's image 2, pinned: one frame of the scene above, checksummed.
+    /// the image 2, pinned: one frame of the scene above, checksummed.
     #[test]
     fn mode1_background_and_sprite_matches_the_pinned_checksum() {
         let mut ppu = build();

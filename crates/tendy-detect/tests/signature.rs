@@ -2,7 +2,7 @@
 //!
 //! Every row builds its minimal image in code, so the suite needs no ROM files. The one exception
 //! is `snes_threshold_survey`, which is `#[ignore]`d and reads the two ROM folders named by
-//! `TENDY_TEST_ROMS` and `TENDY_NES_TEST_ROMS` to settle §3.2's UNVERIFIED score threshold.
+//! `TENDY_TEST_ROMS` and `TENDY_NES_TEST_ROMS` to settle DESIGN §3.2's UNVERIFIED score threshold.
 
 use std::io::Read;
 use std::path::Path;
@@ -335,7 +335,7 @@ fn short_files_are_refused() {
 
 #[test]
 fn an_all_same_byte_image_is_refused() {
-    // A zero-filled 32 KiB file satisfies the LoROM map nibble and little else (§3.2 row 8).
+    // A zero-filled 32 KiB file satisfies the LoROM map nibble and little else (DESIGN §3.2 row 8).
     for byte in [0x00, 0xFF] {
         let rom = vec![byte; 0x8000];
         assert!(

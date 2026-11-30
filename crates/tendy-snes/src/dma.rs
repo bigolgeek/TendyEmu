@@ -4,7 +4,7 @@
 //!
 //! The controller is the bus master while it runs: it reaches the machine only through [`BusPort`],
 //! reads with no CPU cost and charges eight master clocks for every byte it writes (`Bus::write_bbus`
-//! implementation, §6.2), which is what keeps one ticking rule true with a second master (§3).
+//! implementation, the design), which is what keeps one ticking rule true with a second master.
 
 use crate::addr::Addr;
 use crate::state::{StateError, StateReader, StateWriter};
@@ -132,7 +132,7 @@ impl Dma {
                     let hi = bus.read(Addr::new(c.a1t.bank(), c.a2a.wrapping_add(1)));
                     c.a2a = c.a2a.wrapping_add(2);
                     // A table in `$7E`/`$7F` takes the data bank from the table itself and ignores
-                    // `DASB` — the workaround games use for a WRAM table (§6.5's first row).
+                    // `DASB` — the workaround games use for a WRAM table (the first row).
                     let bank = match c.a1t.bank() {
                         0x7E | 0x7F => c.a1t.bank(),
                         _ => c.dasb,
@@ -175,7 +175,7 @@ impl Dma {
         }
     }
 
-    /// One slice of the master clock. Not in §6.4's list: the fan-out of §3.3 calls it. HDMA runs
+    /// One slice of the master clock. Not in the list: the fan-out of the design calls it. HDMA runs
     /// from [`Dma::hdma_line`] and the refresh stall is consumed by the CPU's own access, so there
     /// is nothing left for the controller to count.
     pub fn tick(&mut self, _ticks: u32) {}
@@ -200,7 +200,7 @@ impl Dma {
         Dma::unit_addresses(mode).len()
     }
 
-    /// §9.2's `Dma` rows, in the design's order: the two masks, then eight channels.
+    /// the `Dma` rows, in the design's order: the two masks, then eight channels.
     pub fn save_state(&self, w: &mut StateWriter) {
         w.u8(self.mdmaen);
         w.u8(self.hdmaen);

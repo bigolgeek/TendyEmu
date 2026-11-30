@@ -257,9 +257,9 @@ fn a_port_with_no_pad_reads_a_zero_word() {
 
 #[test]
 fn buttons_register_sets_the_pressed_bits() {
-    // §2.8: "1 = pressed" in `Buttons`, and the register image is that same word: bit 15 is B down to
+    // "1 = pressed" in `Buttons`, and the register image is that same word: bit 15 is B down to
     // bit 4 R, with bits 3-0 the controller's ID nibble — 0000 for a standard pad (fullsnes `$4218`
-    // "(1=Low=Pressed)" and "Controller ID Bits"). DESIGN.md §2.8's "pressed buttons read 0" is the
+    // "(1=Low=Pressed)" and "Controller ID Bits"). DESIGN.md the "pressed buttons read 0" is the
     // inverted reading this card corrects.
     assert_eq!(Buttons::NONE.register(), 0x0000);
     assert_eq!(Buttons::B.register(), 0x8000);

@@ -114,7 +114,7 @@ fn put_sprite(ppu: &mut Ppu, index: usize, x: u16, y: u8, tile: u8, attr: u8) {
 mod layers {
     use super::*;
 
-    /// §5.4's mode-0 row: four 4-colour layers, and each layer's CGRAM block moves by 32 entries
+    /// the mode-0 row: four 4-colour layers, and each layer's CGRAM block moves by 32 entries
     /// (fullsnes "CGRAM Palette Indices": BG2-4 in mode 0 use 21h/41h/61h, not 01h).
     #[test]
     fn mode0_four_layers_at_two_bpp() {
@@ -152,7 +152,7 @@ mod layers {
         }
     }
 
-    /// §5.4's mode-1 column: `$2105` bit 3 moves BG3's high-priority tiles in front of everything
+    /// the mode-1 column: `$2105` bit 3 moves BG3's high-priority tiles in front of everything
     /// (".1a") or behind OBJ 1 (".1b").
     #[test]
     fn mode1_three_layers_with_bg3_priority() {
@@ -184,7 +184,7 @@ mod layers {
         );
     }
 
-    /// §5.3: a 16x16 BG tile's map entry covers a 16x16-pixel region, so the lookup steps the map
+    /// A 16x16 BG tile's map entry covers a 16x16-pixel region, so the lookup steps the map
     /// every 16 pixels. Wiki `Tilemaps`: "selecting a 2x2 group of adjacent 8x8 pixel tiles for a
     /// 16x16 pixel region in the background ... This doubles the tilemap's size in each dimension
     /// without increasing memory usage", and "the tile index specifies the top left 8x8 tile from
@@ -264,7 +264,7 @@ mod layers {
         );
     }
 
-    /// §5.3's direct colour: `CGWSEL` bit 0 turns a 256-colour BG's index into `BBb00 RRRr0 GGGg0`.
+    /// the direct colour: `CGWSEL` bit 0 turns a 256-colour BG's index into `BBb00 RRRr0 GGGg0`.
     #[test]
     fn mode3_256_colour_and_direct_colour() {
         let mut ppu = new_ppu();
@@ -294,7 +294,7 @@ mod layers {
         );
     }
 
-    /// §5.8's matrix: `M7A` scales the map horizontally in 1/256-pixel units.
+    /// the matrix: `M7A` scales the map horizontally in 1/256-pixel units.
     #[test]
     fn mode7_matrix_rotates_the_map() {
         let mut ppu = new_ppu();
@@ -333,7 +333,7 @@ mod layers {
         );
     }
 
-    /// §5.8's screen-over: `M7SEL` bits 7-6 wrap, go transparent, or fill with tile 0.
+    /// the screen-over: `M7SEL` bits 7-6 wrap, go transparent, or fill with tile 0.
     #[test]
     fn mode7_screen_over_wraps_or_fills() {
         let mut ppu = new_ppu();
@@ -380,7 +380,7 @@ mod layers {
         );
     }
 
-    /// §5.4's chart, one discriminating pair per mode. The pair is the one that differs between the
+    /// the chart, one discriminating pair per mode. The pair is the one that differs between the
     /// columns of fullsnes's "Background Priority Chart": BG2.1 against OBJ.2 in modes 0-5, BG1.0
     /// against OBJ.2 in modes 6-7, and BG3.1a against OBJ.3 in mode 1.
     #[test]
@@ -436,7 +436,7 @@ mod layers {
         }
     }
 
-    /// §5.7: there is no main/sub priority condition on colour math. v1 carried one (skip the
+    /// There is no main/sub priority condition on colour math. v1 carried one (skip the
     /// blend when the sub pixel sat in front of the main one) on fullsnes's sentence, which marks
     /// its own wording "XXX or is it same or lower -- or is it ANY priority?"; wiki `Color_math`
     /// lists the rejections as a closed set and says the masking choice "is made based on the main
@@ -470,7 +470,7 @@ mod layers {
         // Now the main is BG1.1 in palette 1 (blue) and the sub BG2.0 in palette 0 (red): the sub
         // sits ahead of the main, and the blend applies just the same. There is no main/sub
         // priority condition — `Color_math` lists the rejections as a closed set, and that
-        // measurement is what removed v1's version of one (§5.7). Blue alone is 0x7C00, so the
+        // measurement is what removed v1's version of one. Blue alone is 0x7C00, so the
         // two readings differ: 15375 only if the blend happens.
         put_map(&mut ppu, 0x400, 0, 0x2000 | (1 << 10) | 1);
         put_map(&mut ppu, 0x800, 0, 1);
@@ -482,7 +482,7 @@ mod layers {
         );
     }
 
-    /// §5.7's operators: add, subtract, the half divide, force-black and the clamp.
+    /// the operators: add, subtract, the half divide, force-black and the clamp.
     #[test]
     fn colour_math_half_and_force_black() {
         let mut ppu = new_ppu();
@@ -531,7 +531,7 @@ mod layers {
         ppu.write(0x30, 0x02);
     }
 
-    /// §5.6: the window's inside/outside selectors, the OR/AND/XOR/XNOR combine and `TMW`.
+    /// The window's inside/outside selectors, the OR/AND/XOR/XNOR combine and `TMW`.
     #[test]
     fn window_mask_logic_and_masking() {
         let mut ppu = new_ppu();
@@ -815,7 +815,7 @@ mod layers {
         assert_colour_window_field("WOBJSEL colour window 2", 6, 35, 25);
     }
 
-    /// §5.10's `UNVERIFIED:` row: the first mosaic block is anchored at the screen edge, so a scroll
+    /// the `UNVERIFIED:` row: the first mosaic block is anchored at the screen edge, so a scroll
     /// does not move it.
     #[test]
     fn mosaic_anchor_is_the_screen_edge() {
@@ -852,7 +852,7 @@ mod layers {
         );
     }
 
-    /// §5.10's offset-per-tile, modes 2, 4 and 6: BG1/BG2 shift by the BG3 entry's 10-bit offset,
+    /// the offset-per-tile, modes 2, 4 and 6: BG1/BG2 shift by the BG3 entry's 10-bit offset,
     /// horizontal by default and vertical with mode 4's bit 15; the low 3 bits of an H offset are
     /// ignored.
     #[test]
@@ -976,7 +976,7 @@ mod layers {
         put_entry(&mut ppu, 0x1000, 0, 1, 0x60);
         ppu.write(0x2C, 0x01); // BG1 on the main screen
 
-        // Output pixel x is source pixel 2x (the hi-res half-resolution rule of §5.9), so output
+        // Output pixel x is source pixel 2x (the hi-res half-resolution rule of the design), so output
         // 0, 4, 8 and 12 sample source columns 0, 8, 16 and 24: the two halves of map entry 0 and
         // then the two halves of map entry 1.
         at_line(&mut ppu, 1);
@@ -997,7 +997,7 @@ mod layers {
         );
     }
 
-    /// §5.9's `UNVERIFIED:` row: modes 5 and 6 render the main screen's even dot, so a one-pixel
+    /// the `UNVERIFIED:` row: modes 5 and 6 render the main screen's even dot, so a one-pixel
     /// checkerboard collapses to the even columns.
     #[test]
     fn mode5_renders_at_half_horizontal_resolution() {
@@ -1021,7 +1021,7 @@ mod layers {
         );
     }
 
-    /// §5.1 and §5.11: a register written during the visible dots applies from the next line.
+    /// And the design: a register written during the visible dots applies from the next line.
     #[test]
     fn tm_change_mid_line_takes_effect_next_line() {
         let mut ppu = new_ppu();
@@ -1046,7 +1046,7 @@ mod layers {
         let _ = DOTS;
     }
 
-    /// §5.11's `UNVERIFIED:` row: drawing mode 7 never touches `$2134`-`$2136`'s product.
+    /// the `UNVERIFIED:` row: drawing mode 7 never touches `$2134`-`$2136`'s product.
     #[test]
     fn mode7_leaves_the_multiply_registers_alone() {
         let mut ppu = new_ppu();

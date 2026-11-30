@@ -6,7 +6,7 @@ use crate::cart::Board;
 use crate::cart::chipset::Chipset;
 use crate::cart::refusal::Refusal;
 
-/// The header, as the design's §2.7 declares it.
+/// The header, as the design declares it.
 #[derive(Clone)]
 pub struct Header {
     /// `$FFC0`-`$FFD4`, 21 bytes, trailing spaces/NULs trimmed.
@@ -31,11 +31,11 @@ pub struct Header {
     pub checksum: u16,
     /// `$FFDC`.
     pub checksum_complement: u16,
-    /// `$FFDC` XOR `$FFDE` == `$FFFF` and the sum matches (§8.2).
+    /// `$FFDC` XOR `$FFDE` == `$FFFF` and the sum matches.
     pub checksum_ok: bool,
     /// Where in the image the header was found.
     pub header_offset: usize,
-    /// A 512-byte SWC/UFO header was stripped (§8.1).
+    /// A 512-byte SWC/UFO header was stripped.
     pub has_copier_header: bool,
 }
 
@@ -56,7 +56,7 @@ fn map_mode_of(board: Board) -> u8 {
 }
 
 impl Header {
-    /// fullsnes "Country (FFD9h)": `$02-$0C` and `$11` are the PAL systems. §8.4 makes this a
+    /// fullsnes "Country (FFD9h)": `$02-$0C` and `$11` are the PAL systems. the design makes this a
     /// notice, not a refusal: v1 runs the cartridge at NTSC timing and the status bar says so.
     pub fn is_pal(&self) -> bool {
         matches!(self.country, 0x02..=0x0C | 0x11)
@@ -64,13 +64,13 @@ impl Header {
 
     /// Finds the header in `rom` (copier header already stripped) and the board it describes.
     ///
-    /// `Err` carries §8.4's `Refusal::NoHeader` for "the header could not be found". Everything
+    /// `Err` carries the `Refusal::NoHeader` for "the header could not be found". Everything
     /// else about a header — a bad checksum, a PAL country code, an oversized size code — is
     /// reported, not refused.
     ///
     /// An image whose every byte is the same value is refused however it scores: a zero-filled
     /// 32 KiB file satisfies `$FFD5`'s map nibble and nothing else, and running it as LoROM is a
-    /// blank screen with a board name invented for it (§8.1).
+    /// blank screen with a board name invented for it.
     pub fn parse(rom: &[u8]) -> Result<(Header, Board), Refusal> {
         let mut best: Option<(i32, usize, Board)> = None;
         for (at, board) in CANDIDATES {
@@ -144,7 +144,7 @@ fn rom_checksum(rom: &[u8], at: usize) -> u16 {
 
 /// `(1 << code)` KiB is the declared size. The image is padded to a power of two at load and
 /// fullsnes says the field is "rounded-up for carts with 10,12,20,24 Mbits", so v1 accepts a
-/// declaration within one power of two either way; §8.6 leaves the exact window to the sweep.
+/// declaration within one power of two either way; the design leaves the exact window to the sweep.
 fn rom_size_fits(code: u8, len: usize) -> bool {
     if code == 0 || code > 24 {
         return false;
@@ -158,7 +158,7 @@ fn chipset_byte_is_named(byte: u8) -> bool {
     !matches!(Chipset::from_byte(byte, 0), Chipset::Unknown(_))
 }
 
-/// §8.1's score for one candidate: `$FFD5`'s map nibble (4), its speed bits (1), the checksum (4),
+/// the score for one candidate: `$FFD5`'s map nibble (4), its speed bits (1), the checksum (4),
 /// a plausible `$FFD7` (2), a printable title (1) and a named `$FFD6` (1). 13 is the maximum,
 /// which is why a refusal prints `of 13`. A tie goes to the earlier candidate because
 /// [`Header::parse`] only replaces the best on a strictly greater score.

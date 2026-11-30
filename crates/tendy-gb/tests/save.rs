@@ -207,7 +207,7 @@ fn corrupt_file_is_refused_and_kept() {
 
 #[test]
 fn board_owned_bytes_round_trip_after_the_ram() {
-    // MBC7 has no battery RAM at all: its 256-byte EEPROM is the board's, and §5.5's body carries
+    // MBC7 has no battery RAM at all: its 256-byte EEPROM is the board's, and the body carries
     // it in a footer after the (empty) RAM body.
     let rom = rom_bytes(8, 0x22, 0x00);
     let mut m = Machine::new(Cartridge::new(rom.clone()).expect("cartridge"));

@@ -33,7 +33,7 @@ pub const OAM_DECAY_CYCLES: u64 = 3000;
 
 /// The one dot the first-write glitch can fire on (spec `docs/spec-console-quirks.md` §3.3):
 /// Mesen's `_cycle == 257`, which is `self.dot == 258` here because `self.dot` is the next dot
-/// to process (spec §0.2). A CPU write to `$2000`/`$2005`/`$2006` that lands on this dot collides with the
+/// to process (the design). A CPU write to `$2000`/`$2005`/`$2006` that lands on this dot collides with the
 /// horizontal copy of `t` into `v`, so the copied bits come from the CPU data bus instead.
 pub const FIRST_WRITE_GLITCH_DOT: u16 = 258;
 
@@ -702,7 +702,7 @@ impl Ppu {
         self.w = fresh.w;
         self.read_buffer = fresh.read_buffer;
         // The reset signal that gates the registers comes back with the reset: the warm-up is
-        // re-armed only here, so only when `ppu_reset_on_reset` reached this function (spec §2.3).
+        // re-armed only here, so only when `ppu_reset_on_reset` reached this function (the design).
         self.warmup = self.quirks.ppu_warmup;
         // "The PPU comes out of power and reset at the top of the picture", on an even frame:
         // `frame & 1 == 1` is what makes the pre-render line skip its last dot.
@@ -847,7 +847,7 @@ impl Ppu {
         if a & 3 == 2 { v & 0xE3 } else { v }
     }
 
-    /// An OAM read by the machine, with the decay bookkeeping (spec §3.1).
+    /// An OAM read by the machine, with the decay bookkeeping (the design).
     ///
     /// With the quirk off this is [`Ppu::oam_read`] and nothing else — the default path and the
     /// first test here. With it on, a row read within [`OAM_DECAY_CYCLES`] of its stamp is refreshed;
@@ -873,7 +873,7 @@ impl Ppu {
         self.oam_read(a)
     }
 
-    /// An OAM write by the machine, with the decay bookkeeping (spec §3.1): store the
+    /// An OAM write by the machine, with the decay bookkeeping (the design): store the
     /// byte, then stamp its row. With the quirk off this is the store and nothing else.
     pub fn oam_write_live(&mut self, a: u8, v: u8) {
         self.oam[usize::from(a)] = v;
@@ -1008,7 +1008,7 @@ impl Ppu {
                 if !defer {
                     self.v = self.v.wrapping_add(self.vram_increment()) & 0x7FFF;
                     cart.ppu_bus(self.v);
-                    // The internal reset signal holds the read buffer clear (spec §2.3): a
+                    // The internal reset signal holds the read buffer clear (the design): a
                     // buffered `$2007` read during the warm-up returns 0, though `v` still steps and
                     // palette reads (unbuffered) still return palette data.
                     if self.warmup {
@@ -1030,7 +1030,7 @@ impl Ppu {
         // Boards that decode the PPU's state from the bus (MMC5) see the write with its CPU address;
         // a board that does not care ignores it. Register mirrors are filtered by the board.
         cart.ppu_register_write(reg, val);
-        // The write warm-up (spec §2.3): the internal reset signal ignores `$2000`,
+        // The write warm-up (the design): the internal reset signal ignores `$2000`,
         // `$2001`, `$2005` and `$2006` until the pre-render line's dot 1, so the latch does not
         // toggle and no NMI edge or first-write glitch is seen. The latch update and the cart hook
         // above still happen, as on hardware. `$2002`/`$2003`/`$2004`/`$2007` are not gated.
@@ -1046,7 +1046,7 @@ impl Ppu {
                     self.nmi_out = false;
                 }
                 self.t = (self.t & 0xF3FF) | (u16::from(val & 0x03) << 10);
-                // $2000 first-write glitch (spec §3.3): a write that lands on the
+                // $2000 first-write glitch (the design): a write that lands on the
                 // dot-257 horizontal copy leaves `v`'s nametable-X bit taken from the CPU data bus
                 // (the open bus before this write) instead of from `t`. `t` keeps its normal value;
                 // only `v` is garbled. Cheapest test first: the dot compare is on a value this
@@ -1086,7 +1086,7 @@ impl Ppu {
                 } else {
                     self.t = (self.t & 0x7FE0) | u16::from(val >> 3);
                     self.fine_x = val & 0x07;
-                    // $2005 first-write glitch (spec §3.3): the dot-257 copy takes
+                    // $2005 first-write glitch (the design): the dot-257 copy takes
                     // coarse X from the CPU data bus (bits 7-3) instead of `t`. Dot test first, as
                     // on the `$2000` path: a default console never touches the quirk byte.
                     if self.dot == FIRST_WRITE_GLITCH_DOT
@@ -1115,7 +1115,7 @@ impl Ppu {
                     {
                         self.hyb = Some((e, old_v_w));
                     }
-                    // $2006 scroll glitch (spec §3.2): when the `v <- t` copy lands
+                    // $2006 scroll glitch (the design): when the `v <- t` copy lands
                     // on a coarse-X increment or on the dot-257 horizontal copy, the address is
                     // ANDed with its pre-write value instead of taking `t` whole. The hybrid read
                     // above is untouched — this only schedules a second, later write to `v`/`t`.
@@ -1129,7 +1129,7 @@ impl Ppu {
                     }
                 } else {
                     self.t = (self.t & 0x00FF) | (u16::from(val & 0x3F) << 8);
-                    // $2006 first-write glitch (spec §3.3): both nametable bits of
+                    // $2006 first-write glitch (the design): both nametable bits of
                     // `v` come from the CPU data bus (bits 3-2) instead of `t`. Dot test first, as
                     // on the `$2000` path.
                     if self.dot == FIRST_WRITE_GLITCH_DOT
@@ -1234,7 +1234,7 @@ impl Ppu {
             // Rendering was enabled inside the BG enable pipeline: the preload coarse-X increment still happens.
             self.inc_coarse_x();
         }
-        // The $2006 scroll glitch's landing dot (spec §3.2). The background fetches
+        // The $2006 scroll glitch's landing dot (the design). The background fetches
         // above — including the hybrid read the `hyb` path performs at this same dot — have already
         // run and are not touched: only `v` and `t` are overwritten here. `new = t` is stable because
         // no CPU write fits in the two dots since the second `$2006` write.
@@ -1329,7 +1329,7 @@ impl Ppu {
             } else if self.scanline == pre_render {
                 self.status &= 0x1F;
                 // The same signal that clears the flags clears the reset signal the write warm-up
-                // gates the registers on (spec §2.3): no per-region cycle constant, and
+                // gates the registers on (the design): no per-region cycle constant, and
                 // region-correct by construction.
                 self.warmup = false;
             }

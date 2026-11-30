@@ -347,7 +347,7 @@ impl SysBus {
         self.nmi_before = self.nmi_latch;
         self.irq_before = self.irq_level;
         // OAM decay is measured on the emulated CPU cycle counter, which is itself serialised
-        // The PPU does not own the clock (spec §3.1), so it is handed this cycle's
+        // The PPU does not own the clock (the design), so it is handed this cycle's
         // value before it ticks. Gated, so the default path does not even store the field.
         if self.ppu.quirks.oam_decay {
             self.ppu.cpu_cycle = self.cycles;
@@ -788,7 +788,7 @@ impl SysBus {
                 }
             }
             0x2000..=0x3FFF => {
-                // First-write-glitch bus plumbing (spec §3.3): the glitch copies the
+                // First-write-glitch bus plumbing (the design): the glitch copies the
                 // open bus on the same dot as the write, so the PPU needs the value the CPU drove
                 // *before* it — `prev_open_bus`, already in a register, so the default path pays no
                 // load and no extra branch. Cheapest test first: the dot compare is against the

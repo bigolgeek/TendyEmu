@@ -223,7 +223,7 @@ fn no_signature_unknown_extension_refused() {
 #[test]
 fn truncated_signature_falls_back_to_extension() {
     // Four bytes of an iNES magic are too short for row 1 (DESIGN §3.2), so the extension decides
-    // and the NES core refuses the missing header with its own text (§3.3).
+    // and the NES core refuses the missing header with its own text (DESIGN §3.3).
     let detected = detect("game.nes", b"NES\x1a").expect("a .nes file opens by extension");
     assert_eq!(detected.system, SystemKind::Nes);
     assert_eq!(detected.format, Format::Ines);

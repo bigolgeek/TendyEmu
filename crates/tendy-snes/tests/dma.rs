@@ -339,7 +339,7 @@ fn hdma_repeat_mode_moves_several_units() {
 #[test]
 fn hdma_table_ends_and_reloads_next_frame() {
     // V=0 reloads the table pointer (fullsnes: "H=6, V=0 reload HDMA registers"), which is the one
-    // thing a cartridge can observe about what the counters do in v-blank (§6.5's fourth row).
+    // thing a cartridge can observe about what the counters do in v-blank (the fourth row).
     let mut dma = Dma::new();
     hdma_channel(&mut dma);
     let mut mock = Mock::new(&[]);
@@ -427,7 +427,7 @@ fn hdma_indirect_in_wram_uses_the_table_bank() {
 
 #[test]
 fn hdma_started_mid_frame_moves_one_unit_per_line() {
-    // §6.5's second row: v1 pins nocash's "Case 1" — an HDMA channel enabled mid-frame behaves like
+    // the second row: v1 pins nocash's "Case 1" — an HDMA channel enabled mid-frame behaves like
     // one enabled at V=0 from the next line on.
     let mut dma = Dma::new();
     let c = &mut dma.channels[0];
@@ -473,7 +473,7 @@ fn hdma_runs_during_forced_blank() {
         "the HDMA unit still moved during forced blank"
     );
 
-    // The window is lines 0-224: line 225's event moves nothing (§3.3's gate).
+    // The window is lines 0-224: line 225's event moves nothing (the gate).
     bus.io.wmadd = 0;
     bus.wram[0] = 0;
     let mut dma = std::mem::take(&mut bus.dma);

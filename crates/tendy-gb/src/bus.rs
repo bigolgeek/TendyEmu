@@ -516,7 +516,7 @@ impl Bus {
             }
             0xFF50 => {
                 // The boot ROM unmaps itself; the bytes stay in `boot` so a reset can map them
-                // again (§3.2). `boot_mapped` is the only switch.
+                // again. `boot_mapped` is the only switch.
                 self.boot_mapped = false;
             }
             // VRAM DMA: the four address registers, then `$FF55` starting, stopping or completing

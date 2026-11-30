@@ -5,7 +5,7 @@
 //! lane (`src/ppu/*`) is a separate job and its renderer is not merged yet, so every frame this
 //! machine produces is blank and its checksum says nothing about the CPU. The body runs the moment
 //! the PPU lane lands, and the pin below is filled from that first green run
-//! (`cargo test --test image_cpu -- --ignored`), which is §11.1's "recorded from the run that first
+//! (`cargo test --test image_cpu -- --ignored`), which is the "recorded from the run that first
 //! made them green".
 
 mod common;

@@ -22,7 +22,7 @@ fn kick(apu: &mut Apu, destination: u16, kick_byte: u8) {
 }
 
 /// Polls `$2140` the way an uploader does, handing the SPC clocks while it waits. The boot ROM reads
-/// the ports from software (§7.3), so a write is only seen once the SPC runs — never at the instant
+/// the ports from software, so a write is only seen once the SPC runs — never at the instant
 /// the S-CPU makes it, which is exactly the bug that was fixed.
 fn await_echo(apu: &mut Apu, want: u8) {
     for _ in 0..200_000 {
@@ -135,7 +135,7 @@ fn ipl_greets_with_aa_bb() {
         "the other two latches start at zero"
     );
     assert_eq!(apu.read_port(3), 0x00);
-    // The ROM's writes are I/O writes, so they land in RAM too (§7.1).
+    // The ROM's writes are I/O writes, so they land in RAM too.
     assert_eq!(
         apu.ram[0x00F4], 0xAA,
         "the greeting lands in APU RAM at $F4"
@@ -185,7 +185,7 @@ fn upload_transfers_a_block_and_jumps() {
 
 #[test]
 fn upload_with_interrupts_disabled_completes() {
-    // §7.6's row: "the acknowledge for the last data byte lasts only for a few clock cycles… as a
+    // the row: "the acknowledge for the last data byte lasts only for a few clock cycles… as a
     // workaround, disable IRQs and NMIs during upload". The workaround is that the uploader never
     // waits between the last data byte and the next command, which is what this drives.
     let mut apu = Apu::new(Host::Snes);
@@ -260,7 +260,7 @@ fn ports_are_two_independent_latches() {
 
 #[test]
 fn sample_count_per_frame() {
-    // §3.4: 357 368 master clocks give 532.5 samples, so a frame is 532 or 533 stereo frames.
+    // 357 368 master clocks give 532.5 samples, so a frame is 532 or 533 stereo frames.
     let mut apu = Apu::new(Host::Snes);
     for _ in 0..MASTER_TICKS_PER_FRAME {
         apu.tick(1);
@@ -294,7 +294,7 @@ fn sample_count_per_frame() {
 
 #[test]
 fn spc_clock_ratio_is_exact() {
-    // "1 024 000 SPC700 cycles per 21 477 272 master clocks, remainder carried" (§3.4): one frame of
+    // "1 024 000 SPC700 cycles per 21 477 272 master clocks, remainder carried": one frame of
     // 357 368 master clocks is 17 038 SPC cycles. The SPC runs whole instructions, so it may be up
     // to one instruction (12 clocks) ahead of or behind the exact figure at any instant; what must
     // not happen is drift.
@@ -419,10 +419,10 @@ fn channel_mask_silences_one_voice() {
 
 #[test]
 fn state_round_trips() {
-    // §9.2's APU, Spc700 and Dsp rows in table order: RAM, the two latch pairs, the IPL byte, the
+    // the APU, Spc700 and Dsp rows in table order: RAM, the two latch pairs, the IPL byte, the
     // two phase counters, the rate and the mask, the cycle count, then each device. The Dsp row is
     // 479 bytes: the echo unit carries one 8-sample FIR history per channel (16 more
-    // bytes than §9.2's 33-byte echo entry), which is the §13 amendment the report asks for.
+    // bytes than the 33-byte echo entry), which is the design amendment the report asks for.
     let mut apu = Apu::new(Host::Snes);
     arm_the_tone(&mut apu);
     let next = transfer(&mut apu, 0xCC, 0x0200, &[0x5A; 32]);

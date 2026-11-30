@@ -15,7 +15,7 @@
 //!   files (`dma`, `layers`, `sprites`, `map`, …) are that coverage; the pins guard the whole
 //!   machine's output, not each unit.
 //!
-//! A run whose ROM is not in `TENDY_TEST_ROMS` prints the skip sentence and passes, as §5.6 says;
+//! A run whose ROM is not in `TENDY_TEST_ROMS` prints the skip sentence and passes, as the design says;
 //! a run with the ROM present is checked exactly.
 
 use std::path::PathBuf;
@@ -46,7 +46,7 @@ fn pinned(pins: &[Pin], run: &str, key: &str) -> String {
         .clone()
 }
 
-/// The test ROM's bytes, or the §5.6 skip line.
+/// The test ROM's bytes, or the skip line.
 fn test_rom() -> Option<Vec<u8>> {
     let Some(root) = std::env::var_os("TENDY_TEST_ROMS") else {
         println!("skipped: TENDY_TEST_ROMS is not set");

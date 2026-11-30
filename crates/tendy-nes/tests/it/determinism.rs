@@ -22,7 +22,7 @@
 //!   `-- --nocapture`, so with `CI` set the test *asserts* that the ROMs
 //!   the `scripts/test-roms.txt` manifest fetches actually ran instead of trusting a pass.
 //!
-//! Option sets (§7.4): default; `ram=Random, align=Random, random_mapper, seed=1`; the same with
+//! Option sets: default; `ram=Random, align=Random, random_mapper, seed=1`; the same with
 //! seed 42. Each combination runs **twice in fresh `Nes` instances** for [`FRAMES`] frames with
 //! the same xorshift-generated pad script.
 //!
