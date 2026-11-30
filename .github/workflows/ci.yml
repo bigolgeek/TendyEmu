@@ -43,15 +43,28 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libasound2-dev libwayland-dev pkg-config
+          sudo apt-get install -y --no-install-recommends libasound2-dev libwayland-dev pkg-config p7zip-full
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.x"
+      # The NES integration suite names `tools/fetch_test_roms.py` as the public-ROM source;
+      # fetch it so those tests run here instead of skipping. The folder is never committed.
+      - uses: actions/cache@v6
+        with:
+          path: roms
+          key: nes-roms-${{ runner.os }}-${{ hashFiles('tools/fetch_test_roms.py') }}
+      - name: Fetch public NES test ROMs
+        run: python tools/fetch_test_roms.py
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      # The local-only test ROMs are absent here, so the ROM-backed tests print their skip
-      # sentence and pass. The public set runs in the `roms` job below.
+      # ROM-backed suites run here: NES reads the public set above, the GB and SNES public
+      # ROMs are fetched in the `roms` job. Anything still absent prints its skip sentence.
       - run: cargo test --release --workspace
+        env:
+          TENDY_NES_TEST_ROMS: ${{ github.workspace }}/roms
 
   roms:
     name: ROM tests (public set)
@@ -71,9 +84,9 @@ jobs:
       - name: Fetch public test ROMs
         env:
           TENDY_TEST_ROMS: ${{ github.workspace }}/roms/test
-        run: scripts/fetch-test-roms.sh
-      # Only the targets that the public set covers: the full `tendy-nes` integration suite
-      # needs the source repo's private 195-ROM collection and is skipped without it.
+        run: bash scripts/fetch-test-roms.sh
+      # The GB, SNES and detect suites read the smaller public set that the shell script pins;
+      # the NES suite's public ROMs are fetched in the `test` job.
       - name: ROM-backed tests
         env:
           TENDY_TEST_ROMS: ${{ github.workspace }}/roms/test
