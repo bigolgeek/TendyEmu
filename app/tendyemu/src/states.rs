@@ -148,6 +148,9 @@ pub fn load_slot(app: &mut App, slot: u8) -> Result<(), String> {
     // into it would mix two runs (#128). The screen goes back to the machine's own frame too.
     rewind::forget(app);
     app.show_picture(None);
+    // The sound queued before the load belongs to the old moment; the loaded state's sound
+    // starts the queue afresh (#149).
+    crate::audio::clear();
     Ok(())
 }
 

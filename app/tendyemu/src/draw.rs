@@ -142,6 +142,61 @@ fn word_color(state: &BarState, kind: &status_bar::WordKind) -> Color {
     }
 }
 
+/// The notice overlay's text size, the same as the bar's.
+pub const NOTICE_SIZE: f32 = 13.0;
+/// The inset between a bar-less notice's text and its chip.
+pub const NOTICE_PAD: f32 = 6.0;
+
+/// The baseline a bar-less notice's text sits on: its chip's text line, `status_bar::PAD` clear
+/// of the window's bottom edge (#130).
+pub fn notice_baseline(win_h: f32) -> f32 {
+    win_h - 2.0 * NOTICE_PAD - 2.0
+}
+
+/// The chip a bar-less notice paints behind its text: `text_w` wide plus [`NOTICE_PAD`], held
+/// `status_bar::PAD` clear of the window's right and bottom edges. A window too narrow for the
+/// text clamps the chip to its left edge and lets the words run off the right, the same rule the
+/// bar's notice slot follows: an error is never hidden to fit.
+pub fn notice_chip(text_w: f32, win_w: f32, win_h: f32) -> (f32, f32, f32, f32) {
+    let w = text_w + 2.0 * NOTICE_PAD;
+    let h = NOTICE_SIZE + 2.0 * NOTICE_PAD;
+    (
+        (win_w - w - status_bar::PAD).max(0.0),
+        (win_h - h - status_bar::PAD).max(0.0),
+        w,
+        h,
+    )
+}
+
+/// The notice a bar-less window paints, with its error flag: `None` when there is nothing to
+/// show. The bar-off path's state, separate from the drawing calls so a test can read it.
+pub fn notice_overlay(state: &BarState) -> Option<(&str, bool)> {
+    state
+        .notice
+        .as_deref()
+        .map(|text| (text, state.notice_error))
+}
+
+/// A notice when the status bar is off: the chip in the bar's right-hand corner, so a failed
+/// save, load, screenshot, recording or settings write is still on screen (issue #130). With the
+/// bar on the notice is part of it; [`paint_bar`] draws it there.
+pub fn paint_notice(state: &BarState, win_w: f32, win_h: f32) {
+    let Some((notice, error)) = notice_overlay(state) else {
+        return;
+    };
+    let text_w = text_width(notice, NOTICE_SIZE);
+    let (x, y, w, h) = notice_chip(text_w, win_w, win_h);
+    draw_rectangle(x, y, w, h, PANEL);
+    draw_rectangle_lines(x, y, w, h, 1.0, FILL);
+    draw_text(
+        notice,
+        x + NOTICE_PAD,
+        notice_baseline(win_h),
+        NOTICE_SIZE,
+        if error { ERROR } else { TEXT },
+    );
+}
+
 /// One line of the drawer's header: its text, the baseline it sits on, and its size.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HeaderLine {
@@ -447,6 +502,48 @@ mod tests {
             "Zelda.gb"
         );
         assert_eq!(header_lines(menu::Level::Top, "")[0].text, "No game loaded");
+    }
+
+    #[test]
+    fn a_notice_has_a_chip_on_screen_when_the_bar_is_off() {
+        // #130: with the status bar off, a notice is painted on its own chip. The geometry is
+        // the draw state a unit test can see: the chip is inside the window, above the bottom
+        // edge, and its text baseline is inside it.
+        for (win_w, win_h, text_w) in [
+            (960.0, 720.0, 180.0),
+            (320.0, 240.0, 180.0),
+            (200.0, 120.0, 500.0),
+        ] {
+            let (x, y, w, h) = notice_chip(text_w, win_w, win_h);
+            assert!(x >= 0.0 && y >= 0.0, "{win_w}x{win_h}: chip at ({x}, {y})");
+            assert!(
+                y + h <= win_h,
+                "{win_w}x{win_h}: chip runs off the bottom ({y} + {h})"
+            );
+            if w + status_bar::PAD <= win_w {
+                assert!(
+                    x + w <= win_w,
+                    "{win_w}x{win_h}: chip runs off the right ({x} + {w})"
+                );
+            }
+            let baseline = notice_baseline(win_h);
+            assert!(
+                baseline > y && baseline <= y + h,
+                "{win_w}x{win_h}: baseline {baseline} outside the chip {y}..{}",
+                y + h
+            );
+        }
+
+        // The bar-off path takes its text from the notice the app holds: a failed save's error
+        // is there to paint, and a clean state paints nothing.
+        let mut state = BarState::default();
+        assert_eq!(notice_overlay(&state), None);
+        state.notice = Some("cannot write state: disk full".to_string());
+        state.notice_error = true;
+        assert_eq!(
+            notice_overlay(&state),
+            Some(("cannot write state: disk full", true))
+        );
     }
 
     #[test]
