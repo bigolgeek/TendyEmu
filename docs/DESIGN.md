@@ -1500,7 +1500,7 @@ boot_rom = ""              # file of a user boot ROM; empty = none
 sgb_sound_rom = ""         # the user's SGB cartridge file; empty = no SGB sound
 
 [gba]
-bios = ""                  # optional user BIOS file
+bios = ""                  # legacy: read for old files; no drawer row since #70
 
 [nes]                      # every key of nes's config.toml today, same names and values
 fds_bios = ""              # the user's 8192-byte FDS BIOS; empty = search as today
