@@ -271,6 +271,8 @@ impl App {
         machine.reset();
         rewind::forget(self);
         self.pacer.reset();
+        // A reset is a jump: the sound queued before it belongs to the old moment (#149).
+        audio::clear();
         self.show_notice("reset", false);
         true
     }
