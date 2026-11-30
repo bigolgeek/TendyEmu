@@ -6,7 +6,7 @@
 > (`crates/tendy-snes/src/apu/` re-exports them on the old paths), and the front end
 > (`src/main.rs`, `src/menu.rs`, `src/config.rs`, …) is `app/tendyemu/src/…`. Citations of
 > `SPEC.md`, `docs/DESIGN.md`, `docs/COMPAT-snes.md`, `docs/spec-menu-status-bar.md`,
-> `docs/reuse-map.md`, `docs/SGB-SOUND.md` and `jobs/…` name snes-rust's documents, not this
+> `docs/reuse-map.md` and `docs/SGB-SOUND.md` name snes-rust's documents, not this
 > repository's; their section numbers are snes-rust's.
 
 **Status:** spec, v2 · **Depends on:** none to build; its state round-trip tests wait for the v1 save-state defect (§7) · **Size:** L
@@ -240,13 +240,13 @@ multitap included, run twice, same checksum) and `state_round_trip_keeps_mouse_m
 - **Risk:** `display::picture_pixel` must use the picture area that `09` makes frame-size dependent; if 09
   lands first, aim at the frame's own pixel grid divided back to 256-wide coordinates (OBJ and gun
   coordinates are full pixels — fullsnes "Hires Notes").
-- **Risk:** frozen-surface lines (§3.3) land once on `main`, by the coordinator, before the branch.
+- **Risk:** frozen-surface lines (§3.3) land once on `main`, by the maintainer, before the branch.
 - **Prerequisite for two tests: the v1 save state.** `Machine::encode_state` (`src/machine.rs:142`)
   writes only `frames`, `checksum` and `last_frame_checksum`; measured on `29e62c9`, `cargo test --release
   --test state -- --ignored` fails `every_device_round_trips` (`tests/state.rs:284`). The port devices'
   state goes into `Joypad::save_state`, but `state_round_trip_keeps_mouse_motion` and
   `state_round_trip_keeps_multitap_select` cannot pass until `encode_state` calls it — a frozen-file fix
-  the coordinator owns, not part of this issue.
+  the maintainer owns, not part of this issue.
 
 Size: L
 Depends on: none to build; the two state round-trip tests wait for the v1 save-state defect

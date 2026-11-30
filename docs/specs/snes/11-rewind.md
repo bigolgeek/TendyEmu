@@ -6,7 +6,7 @@
 > (`crates/tendy-snes/src/apu/` re-exports them on the old paths), and the front end
 > (`src/main.rs`, `src/menu.rs`, `src/config.rs`, …) is `app/tendyemu/src/…`. Citations of
 > `SPEC.md`, `docs/DESIGN.md`, `docs/COMPAT-snes.md`, `docs/spec-menu-status-bar.md`,
-> `docs/reuse-map.md`, `docs/SGB-SOUND.md` and `jobs/…` name snes-rust's documents, not this
+> `docs/reuse-map.md` and `docs/SGB-SOUND.md` name snes-rust's documents, not this
 > repository's; their section numbers are snes-rust's.
 
 **Status:** spec, v2 · **Depends on:** the v1 save-state defect (below, §7 — not one of the sixteen) · **Size:** M
@@ -113,7 +113,7 @@ Interaction with the other features, stated here so this file stands alone:
   `src/config.rs`, `src/settings.rs`, `src/menu.rs` for the row; `src/status_bar.rs` for `REW`.
 - **Frozen surface:** one additive line in `src/lib.rs`, `pub mod rewind;` (the module list is frozen —
   `src/lib.rs`: *"A lane that needs a new module asks for a §13 amendment rather than editing this
-  file"*), made by the coordinator. `src/machine.rs`, `src/system.rs`, `src/addr.rs`, `src/ppu/regs.rs`:
+  file"*), made by the maintainer. `src/machine.rs`, `src/system.rs`, `src/addr.rs`, `src/ppu/regs.rs`:
   **no change** — rewind uses the two state methods the trait already has.
 
 ## 4. What we do not build
@@ -134,7 +134,7 @@ Interaction with the other features, stated here so this file stands alone:
 4. **Measured size:** on a synthesized LoROM cartridge with 8 KiB SRAM that writes 256 WRAM bytes and one
    VRAM row per frame, the `60` setting holds ≥ 600 snapshots inside `BYTE_BUDGET`; the implementer reports
    the measured bytes per snapshot (whole and as a patch) and the process memory at a full ring, as
-   gb-rust's JOB-079 did.
+   an earlier investigation in gb-rust did.
 5. **Population: no row changes.** The headless `--frames` path never builds a `Rewind`; the full sweep is
    not re-run for this issue, and `rewind_is_absent_from_headless` proves the path.
 6. Live check: play 20 s, hold `F8` — the picture walks back, the bar shows `REW`, the sound is silent;
@@ -155,7 +155,7 @@ always kept, patch round trip exact to the byte). `tests/rewind.rs`:
 - **Blocking prerequisite: the v1 save state.** §2's measurement means `F5`/`F7` in v1 restore only the
   frame counters, and `SPEC.md` §5 item 5 (*"a state saved, reloaded in a fresh process, produces the same
   next-frame checksum"*) passes only on a `NOP` cartridge. `Machine::encode_state`/`decode_state` live in
-  the frozen `src/machine.rs`; composing the device sections there is a v1 bug fix the coordinator owns.
+  the frozen `src/machine.rs`; composing the device sections there is a v1 bug fix the maintainer owns.
   This spec does not do it; it depends on it.
 - **Q1. Default on?** gb-rust defaults to 60 s. Default here: `"60"`; cost is ten ~235 KiB encodes a
   second plus up to 128 MiB.
