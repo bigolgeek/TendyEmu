@@ -82,6 +82,10 @@ each release from `changelog.d/`.
 - Downloads: every version tag is built for Windows and Linux on GitHub Actions, and the Releases page
   carries the archives with a SHA256SUMS file and these notes (#33).
 - CI runs fmt, clippy and the test suite on Ubuntu and Windows for every push and pull request (#34).
+- The README is written for players: what TendyEmu runs, a screenshot of every system from free
+  test and homebrew ROMs (credited in `docs/images/CREDITS.md`), install and first run, file types,
+  keys, where settings, saves, states and screenshots live, known limits, and where new versions
+  are announced (#31).
 - Drawer: a row can now belong to one console, so a console-only option stays off the other
   consoles' menus (#80).
 - A Speed row on the Emulation page picks 0.25x, 0.5x, 1x, 2x, 3x or 4x; the choice is remembered across runs, and the bar shows the slowed speeds as 0.25x and 0.5x instead of 0x (#83).

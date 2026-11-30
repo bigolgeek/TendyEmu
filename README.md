@@ -29,7 +29,9 @@ Builds for Windows and Linux are published on the
 (`tendyemu.exe` on Windows). Nothing is installed system-wide and no administrator rights
 are needed.
 
-The Linux build needs ALSA for sound and a desktop with OpenGL (X11 or Wayland).
+The Linux build needs ALSA for sound and a desktop with OpenGL (X11 or Wayland); on Debian or
+Ubuntu that is the `libasound2` and `libwayland-client0` packages, which desktop installs already
+have. It runs on glibc 2.35 or newer (Ubuntu 22.04 and later).
 
 ## First run
 
