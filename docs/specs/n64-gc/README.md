@@ -1,6 +1,6 @@
 # Nintendo 64 and GameCube — spec set
 
-Status: **spec, v1 · owner gate pending · no code**.
+Status: **spec, v1 · approved 2026-11-30: D1 = A (N64 only, MIT/Apache), D2–D5 as recommended · no code**.
 
 ## Verdict
 
@@ -22,14 +22,14 @@ Status: **spec, v1 · owner gate pending · no code**.
 | Game Boy Advance | yes | yes | `.gba` `.agb` |
 | NES / Famicom | yes | yes | `.nes` `.unf` `.unif` `.fds` `.qd` `.nsf` |
 | Super NES | yes | yes | `.sfc` `.smc` `.swc` `.fig` |
-| Nintendo 64 | no | **yes if D1 = A** | `.z64` `.v64` `.n64` `.rom` |
-| GameCube | no | **only if D1 = B, or a permissive core appears** | `.iso` `.gcm` |
+| Nintendo 64 | no | **yes** | `.z64` `.v64` `.n64` `.rom` |
+| GameCube | no | **no** — only if a permissive core appears | `.iso` `.gcm` |
 
 ## Decision table (owner gate)
 
 | id | decision | cost, one line | recommendation |
 |---|---|---|---|
-| **D1** | Licence route | **A:** keep MIT/Apache, port ares (ISC) and parallel-rdp (MIT); N64 only. **B:** GPL-3.0, vendor gopher64 (N64) and Dolphin (GC); both systems, public promise broken. **C:** MIT/Apache, drop GC. | **A**; `04` finds no permissive GC route. |
+| **D1** | Licence route | **A:** keep MIT/Apache, port ares (ISC) and parallel-rdp (MIT); N64 only. **B:** GPL-3.0, vendor gopher64 (N64) and Dolphin (GC); both systems, public promise broken. **C:** MIT/Apache, drop GC. | **A** — chosen 2026-11-30; `04` finds no permissive GC route. |
 | **D2** | N64 level | **HLE-first:** RSP behaviour and RDP in Rust; two audio paths. **LLE:** run RSP microcode; accurate, slower to first light. | **HLE-first**, with a narrow RSP boundary for a later LLE lane. |
 | **D3** | N64 renderer | **Software:** headless-testable, no GPU dependency, slower. **parallel-rdp on Vulkan:** fast, MIT, needs a Vulkan surface and C++ bridge. **OpenGL RDP:** new work, no supplied code. | **Software first**; parallel-rdp as the speed lane once the RDP boundary is pinned. |
 | **D4** | GC timing | **Defer:** no permissive core. **After N64:** only if D1 = B or a permissive core appears. **Now:** forces D1 = B. | **Defer**; revisit after S10. |
@@ -81,10 +81,11 @@ game image; Android, iOS or the mobile build.
 
 ## Open questions
 
-- **N64 rewind starts off while the four current systems keep 10 s — accepted?** Recommended: yes;
-  rewind is measured per system, not promised per system.
-- **Is GC wanted if it costs a GPL-3 switch?** Recommended: no; let G1 prove a
-  from-documentation core is viable before promising GC.
-- **Keep the 64 MiB archive cap?** Recommended: yes; it protects memory and an N64 ROM still fits.
-- **Is a ported ares file vendored source or first-party with a notice?** Recommended: vendored,
-  one census section.
+All four were answered on 2026-11-30 with the gate (D1 = A); the recommendations were taken.
+
+- **N64 rewind starts off while the four current systems keep 10 s.** Taken: yes; rewind is measured
+  per system, not promised per system.
+- **Is GC wanted if it costs a GPL-3 switch?** Taken: no; GC waits for a permissive core.
+- **Keep the 64 MiB archive cap?** Taken: yes.
+- **Is a ported ares file vendored source or first-party with a notice?** Taken: vendored, one census
+  section.

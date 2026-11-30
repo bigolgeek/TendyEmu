@@ -279,32 +279,27 @@ rules in `02` §2 and `03` §3.
 Rust aborts on a failed allocation by default, so the state path checks the size first and uses a
 fallible reserve for the one allocation whose size the container states.
 
-## 9. SPEC amendment (owner gate)
+## 9. SPEC amendment (approved 2026-11-30)
 
-> **SPEC AMENDMENT (owner gate)** — approving this spec changes `SPEC.md` only as follows.
+> **SPEC AMENDMENT (approved 2026-11-30, D1 = A)** — this changes `SPEC.md` only as follows.
 >
 > **§1.** Before: *"One desktop application that plays Game Boy, Game Boy Color, Super Game Boy,
-> Game Boy Advance, NES and Super NES games."* After: *"… NES, Super NES and Nintendo 64 games, and
-> GameCube games when the owner enables them."*
+> Game Boy Advance, NES and Super NES games."* After: *"… NES, Super NES and Nintendo 64 games."*
 >
 > **§3.** Add:
 >
 > | system | file types | notes |
 > |---|---|---|
 > | Nintendo 64 | `.z64` `.v64` `.n64` `.rom` | byte order normalised on load; 4 or 8 MiB RDRAM |
-> | GameCube | `.iso` `.gcm` | user-supplied IPL; Wii discs refused |
 >
-> **§4.** Add the N64 and GameCube rows from §7, after the magic-number rows and before SNES
-> scoring.
+> **§4.** Add the N64 rows from §7, after the magic-number rows and before SNES scoring.
 >
-> **§6, only if D1 = B.** Before: *"6. **Licence:** `MIT OR Apache-2.0`, the same as all three
-> sources."* After: *"6. **Licence:** GPL-3.0-or-later, because the GC and N64 cores are GPL; the
-> four original cores remain available under their original terms at their last MIT/Apache
-> commit."*
+> **§6.** Unchanged: `MIT OR Apache-2.0`, because both borrowed parts are permissive (ares ISC,
+> parallel-rdp MIT). The GPL-3.0 variant (D1 = B) was declined on 2026-11-30.
 >
 > **Principles.** 1 is unchanged (one binary). 3 does not apply: there is no earlier core to
-> import, so the new slices are builds. 4 is unchanged: no ROM or BIOS enters the repo. 6 changes
-> only under D1 = B.
+> import, so the new slices are builds. 4 is unchanged: no ROM or BIOS enters the repo. 6 is
+> unchanged (see above).
 
 ## Open questions
 
