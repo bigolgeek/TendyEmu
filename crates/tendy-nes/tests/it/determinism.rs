@@ -20,7 +20,7 @@
 //!   copyrighted and not in the repository, so a missing file is a **skip**, not a failure (the
 //!   same convention as `tests/game_snapshots.rs`). The skipped count only reaches the log with
 //!   `-- --nocapture`, so with `CI` set the test *asserts* that the ROMs
-//!   `tools/fetch_test_roms.py` downloads actually ran instead of trusting a pass.
+//!   the `scripts/test-roms.txt` manifest fetches actually ran instead of trusting a pass.
 //!
 //! Option sets (§7.4): default; `ram=Random, align=Random, random_mapper, seed=1`; the same with
 //! seed 42. Each combination runs **twice in fresh `Nes` instances** for [`FRAMES`] frames with
@@ -52,7 +52,8 @@ const STATE_EVERY: usize = 10;
 const RESET_FRAME: usize = 30;
 
 /// Local ROMs exercised when present: name, what mapper/feature it brings, and whether
-/// `tools/fetch_test_roms.py` downloads it. The fetched ones are the CI floor (below).
+/// `scripts/test-roms.txt` (fetched by `tools/fetch_test_roms.py`) lists it. The fetched ones are
+/// the CI floor (below).
 ///
 /// Kept short on purpose: the emulator runs ~7 M cycles/s, so each case (two 120-frame runs) is
 /// about a second. These six cover NROM, MMC1, MMC3, MMC5's expansion audio, a commercial MMC1
@@ -70,7 +71,7 @@ const LOCAL_ROMS: &[(&str, &str, bool)] = &[
     ("roms/games/Air Fortress (U).nes", "MMC3 commercial", false),
 ];
 
-/// The skipped ROMs the CI floor reports: only the ones `tools/fetch_test_roms.py` fetches.
+/// The skipped ROMs the CI floor reports: only the ones the `scripts/test-roms.txt` manifest lists.
 /// The commercial entries in [`LOCAL_ROMS`] are expected to be absent on a runner, so naming them
 /// suggested work that does not exist.
 fn missing_fetchable<'a>(skipped: &[&'a str]) -> Vec<&'a str> {
@@ -385,12 +386,12 @@ fn local_roms_replay_identically() {
         println!("determinism: skipped (no rom): {}", skipped.join(", "));
     }
     // A passing test's stdout is captured, so on CI a suite that skipped every ROM looked
-    // exactly like one that ran them. A CI runner fetches everything in `tools/fetch_test_roms.py`
-    // (four of these six), so those cases must actually run there; a renamed ROM in that script
+    // exactly like one that ran them. A CI runner fetches everything in `scripts/test-roms.txt`
+    // (four of these six), so those cases must actually run there; a renamed ROM in that manifest
     // now fails here instead of silently shrinking coverage. Locally, a skip stays a skip.
     //
-    // The `fetchable` flag in [`LOCAL_ROMS`] is hand-kept, and `tools/fetch_test_roms.py` is the
-    // source of truth for what a runner downloads: a ROM added there needs `true` here too. The
+    // The `fetchable` flag in [`LOCAL_ROMS`] is hand-kept, and the manifest is the source of truth
+    // for what a runner downloads: a ROM added there needs `true` here too. The
     // message names only the fetchable misses — the two commercial ROMs are *expected* to be
     // absent on a runner, and listing them read like work that does not exist.
     //
