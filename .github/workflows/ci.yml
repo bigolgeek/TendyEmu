@@ -1,0 +1,84 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  fmt:
+    name: fmt
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: cargo fmt --all --check
+
+  test:
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+      # macroquad/miniquad and cpal link at build time only through pkg-config: ALSA
+      # (alsa-sys probes "alsa") and the wayland client that rfd's default backend uses
+      # (wayland-sys probes "wayland-client"). miniquad loads X11 and GL at run time.
+      - name: System packages (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2-dev libwayland-dev pkg-config
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      # The local-only test ROMs are absent here, so the ROM-backed tests print their skip
+      # sentence and pass. The public set runs in the `roms` job below.
+      - run: cargo test --release --workspace
+
+  roms:
+    name: ROM tests (public set)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: System packages (Linux)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2-dev libwayland-dev pkg-config
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/cache@v6
+        with:
+          path: roms/test
+          key: test-roms-${{ hashFiles('scripts/test-roms.txt') }}
+      - name: Fetch public test ROMs
+        env:
+          TENDY_TEST_ROMS: ${{ github.workspace }}/roms/test
+        run: scripts/fetch-test-roms.sh
+      # Only the targets that the public set covers: the full `tendy-nes` integration suite
+      # needs the source repo's private 195-ROM collection and is skipped without it.
+      - name: ROM-backed tests
+        env:
+          TENDY_TEST_ROMS: ${{ github.workspace }}/roms/test
+        run: |
+          cargo test --release -p tendy-gb
+          cargo test --release -p tendy-snes
+          cargo test --release -p tendy-nes --test inertness
+          cargo test --release -p tendyemu --test display
