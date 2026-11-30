@@ -6,14 +6,14 @@
 //! addressing modes then add to.
 //!
 //! An instruction's clocks are never counted here in one place — the accesses are charged by
-//! `Bus::read`/`Bus::write` as they happen and the internal cycles by `Cpu::internal`, which is
+//! `CpuBus::read`/`CpuBus::write` as they happen and the internal cycles by `Cpu::internal`, which is
 //! One ticking rule. `base_cycles` exists so a test can hold the table against the
 //! source, not so the emulator can add it up.
 
 use crate::addr::Addr;
-use crate::bus::Bus;
 use crate::cpu::addressing::{Access, Mode};
 use crate::cpu::alu::{self, Shift};
+use crate::cpu::bus::CpuBus;
 use crate::cpu::{Cpu, Flags, Transfer, TransferKind, Vector, indirect_code};
 
 /// What an opcode does.
@@ -278,7 +278,7 @@ pub fn base_cycles(desc: Desc) -> u32 {
 
 impl Cpu {
     /// Runs one opcode. Every access charges itself; `Cpu::internal` charges the internal cycles.
-    pub fn execute(&mut self, bus: &mut Bus, opcode: u8) {
+    pub fn execute<B: CpuBus>(&mut self, bus: &mut B, opcode: u8) {
         let desc = TABLE[usize::from(opcode)];
         // Where the instruction is, for the transfer record: `fetch8` has already stepped `pc` past
         // the opcode byte, and the program bank cannot change until a long jump does it.
@@ -732,7 +732,7 @@ impl Cpu {
     }
 
     /// `ORA`/`AND`/`EOR`/`ADC`/`SBC`/`CMP`: one operand, then the accumulator.
-    fn alu_op(&mut self, bus: &mut Bus, desc: Desc) {
+    fn alu_op<B: CpuBus>(&mut self, bus: &mut B, desc: Desc) {
         let mask = self.m_mask();
         let operand = self.operand(bus, desc.mode, mask);
         match desc.op {
@@ -774,7 +774,7 @@ impl Cpu {
     /// `BIT`: `Z` from `A AND M`, `N` and `V` from the operand itself (fullsnes "Bit Test"):
     /// "Flags are set as Z=((A AND op)=0), and N=op.Bit(MSB), and V=op.Bit(MSB-1)". `BIT #nn` sets
     /// only `Z` (its `Flags` column is `-z----`).
-    fn bit(&mut self, bus: &mut Bus, mode: Mode) {
+    fn bit<B: CpuBus>(&mut self, bus: &mut B, mode: Mode) {
         let mask = self.m_mask();
         let operand = self.operand(bus, mode, mask);
         self.p.set_z(self.a & operand & mask == 0);
@@ -786,7 +786,7 @@ impl Cpu {
     }
 
     /// `LDA`/`LDX`/`LDY`.
-    fn load(&mut self, bus: &mut Bus, mode: Mode, which: Op) {
+    fn load<B: CpuBus>(&mut self, bus: &mut B, mode: Mode, which: Op) {
         let mask = if which == Lda {
             self.m_mask()
         } else {
@@ -802,13 +802,13 @@ impl Cpu {
     }
 
     /// `STA`/`STX`/`STY`/`STZ`.
-    fn store(&mut self, bus: &mut Bus, mode: Mode, value: u16, mask: u16) {
+    fn store<B: CpuBus>(&mut self, bus: &mut B, mode: Mode, value: u16, mask: u16) {
         let addr = self.resolve(bus, mode, Access::Write);
         self.write_n(bus, addr, value, mask);
     }
 
     /// `INX`/`INY`/`DEX`/`DEY`: two cycles, the fetch plus one internal.
-    fn index_step(&mut self, bus: &mut Bus, op: Op) {
+    fn index_step<B: CpuBus>(&mut self, bus: &mut B, op: Op) {
         let mask = self.x_mask();
         match op {
             Inx => {
@@ -836,7 +836,7 @@ impl Cpu {
     }
 
     /// `CPX`/`CPY`.
-    fn compare_index(&mut self, bus: &mut Bus, desc: Desc) {
+    fn compare_index<B: CpuBus>(&mut self, bus: &mut B, desc: Desc) {
         let mask = self.x_mask();
         let operand = self.operand(bus, desc.mode, mask);
         let register = if desc.op == Cpx { self.x } else { self.y };
@@ -847,7 +847,7 @@ impl Cpu {
     }
 
     /// The read-modify-write group, on A or on memory.
-    fn rmw(&mut self, bus: &mut Bus, desc: Desc) {
+    fn rmw<B: CpuBus>(&mut self, bus: &mut B, desc: Desc) {
         let mask = self.m_mask();
         let accumulator = desc.mode == Acc;
         let addr = if accumulator {
@@ -898,7 +898,7 @@ impl Cpu {
     /// ring when tracing is on. A branch is not a control transfer in the ring's original sense, but
     /// it is the other half of the same question — where the CPU's time goes — and it shares the
     /// ring rather than growing a second mechanism.
-    fn branch(&mut self, bus: &mut Bus, opcode: u8, taken: bool, pc0: u16, pb0: u8) {
+    fn branch<B: CpuBus>(&mut self, bus: &mut B, opcode: u8, taken: bool, pc0: u16, pb0: u8) {
         let p_before = self.p.0;
         let s_before = self.s;
         let disp = i16::from(self.fetch8(bus) as i8);
@@ -934,7 +934,7 @@ impl Cpu {
     /// `MVN`/`MVP`: one byte per execution (fullsnes "Memory Block Transfer Commands"), charging the
     /// byte's read and write separately (rule 2) plus the five internal cycles that make
     /// up the source's seven (`Clks` column: "7x").
-    fn block_move(&mut self, bus: &mut Bus, increment: bool) {
+    fn block_move<B: CpuBus>(&mut self, bus: &mut B, increment: bool) {
         let dest = self.fetch8(bus);
         let src = self.fetch8(bus);
         self.db = dest;
@@ -957,7 +957,7 @@ impl Cpu {
     // ---- small helpers ------------------------------------------------------------------------
 
     /// The operand of `mode` at the width `mask`, immediate included.
-    fn operand(&mut self, bus: &mut Bus, mode: Mode, mask: u16) -> u16 {
+    fn operand<B: CpuBus>(&mut self, bus: &mut B, mode: Mode, mask: u16) -> u16 {
         if mode == Imm {
             let lo = self.fetch8(bus);
             if mask == 0x00FF {

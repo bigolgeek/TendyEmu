@@ -4,9 +4,9 @@
 //! The cycle model here is fullsnes's `CP…Dd` legend, one letter at a time:
 //!
 //! - `C` the opcode fetch, `P` the operand bytes and `D` the data byte are all real bus accesses, so
-//!   the CPU never charges for them here — `Bus::read`/`Bus::write` do, at the region's cost.
+//!   the CPU never charges for them here — `CpuBus::read`/`CpuBus::write` do, at the region's cost.
 //! - `N` internal cycles, and the `n`/`x`/`y` modifiers, are charged by [`Cpu::resolve`] through
-//!   `Bus::tick(FAST_ACCESS)`. `n` is the direct-page penalty ("+n if (D AND 00FFh)>0"), `x` the
+//!   `CpuBus::idle`. `n` is the direct-page penalty ("+n if (D AND 00FFh)>0"), `x` the
 //!   emulation-mode branch penalty and `y` the indexed-read penalty ("+y if X=0 or indexing across
 //!   page boundaries").
 //!
@@ -14,8 +14,8 @@
 //! `Cpu::write_data` perform the second access themselves, which is what the extra cycle *is*.
 
 use crate::addr::Addr;
-use crate::bus::Bus;
 use crate::cpu::Cpu;
+use crate::cpu::bus::CpuBus;
 
 /// `base + index` as a 24-bit address in `bank`: the carry out of the offset goes into the bank.
 ///
@@ -122,7 +122,7 @@ pub fn internals(mode: Mode, access: Access) -> u32 {
 impl Cpu {
     /// Resolves the effective address of `mode`, charging the internal cycles the mode owes for
     /// `access` and the direct-page and page-crossing penalties.
-    pub fn resolve(&mut self, bus: &mut Bus, mode: Mode, access: Access) -> Addr {
+    pub fn resolve<B: CpuBus>(&mut self, bus: &mut B, mode: Mode, access: Access) -> Addr {
         let mut cycles = internals(mode, access);
         // fullsnes: "+n if (D AND 00FFh)>0" on every direct-page mode.
         let dp_penalty = u32::from(
@@ -274,7 +274,7 @@ impl Cpu {
     }
 
     /// Reads a pointer byte from bank `$00`, where every direct-page and `JMP` pointer lives.
-    fn peek_bank0(&mut self, bus: &mut Bus, offset: u16) -> u8 {
+    fn peek_bank0<B: CpuBus>(&mut self, bus: &mut B, offset: u16) -> u8 {
         bus.read(Addr::new(0, offset))
     }
 
@@ -288,7 +288,7 @@ impl Cpu {
     }
 
     /// The direct-page operand byte, added to `D`.
-    fn fetch_dp(&mut self, bus: &mut Bus) -> u16 {
+    fn fetch_dp<B: CpuBus>(&mut self, bus: &mut B) -> u16 {
         let n = self.fetch8(bus);
         self.direct_page(n)
     }
