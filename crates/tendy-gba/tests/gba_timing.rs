@@ -8,8 +8,8 @@
 
 use tendy_gb::system::System;
 use tendy_gba::bus::{
-    CYCLES_PER_FRAME, CYCLES_PER_LINE, EWRAM_BASE, HBLANK_DRAW_CYCLES, IO_BASE, IWRAM_BASE,
-    OAM_BASE, PALETTE_BASE, ROM_BASE, VBLANK_FIRST_LINE, VRAM_BASE, WAITCNT,
+    CYCLES_PER_FRAME, CYCLES_PER_LINE, EWRAM_BASE, HBLANK_DRAW_CYCLES, INTERNAL_MEM_CTRL, IO_BASE,
+    IWRAM_BASE, OAM_BASE, PALETTE_BASE, ROM_BASE, VBLANK_FIRST_LINE, VRAM_BASE, WAITCNT,
 };
 use tendy_gba::cart::Cartridge;
 use tendy_gba::cpu::{MODE_IRQ, MODE_SYS};
@@ -317,6 +317,61 @@ fn a_vblank_dma_steals_its_cycles_inside_the_frame_without_stretching_it() {
          256K (3 + 15*3 = 48), 1N+(n-1)S writing Work RAM 32K (1 + 15*1 = 16), and 2I"
     );
     assert!(gba.bus.dma.channel(1).enabled(), "the repeat kept it armed");
+}
+
+// ----------------------------------------------------------------------------------------------------
+// `4000800h` — the undocumented Internal Memory Control register: what the 256K WRAM's accesses
+// cost, and nothing else in the machine. GBATEK, *4000800h - Internal Memory Control (R/W)*.
+// ----------------------------------------------------------------------------------------------------
+
+/// The 256K WRAM's waits are that register's bits 24-27, not a constant: the post-boot `0Dh` is the
+/// `3/3/6` the bus charged before the register was modelled, and `0Eh` is the setting this issue
+/// named — "The fastest possible setting would be 0Eh (1 waitstate, 2/2/4 cycles for 8/16/32bit),
+/// that works on GBA and GBA SP only, the GBA Micro locks up with that setting".
+#[test]
+fn the_256k_wrams_waits_are_the_memory_control_register() {
+    let mut gba = machine(&[SPIN]);
+    // Post-boot: 3 cycles for a byte or halfword, 6 for a word.
+    assert_eq!(gba.bus.store_cycles(EWRAM_BASE, 1), 3);
+    assert_eq!(gba.bus.store_cycles(EWRAM_BASE, 2), 3);
+    assert_eq!(gba.bus.store_cycles(EWRAM_BASE, 4), 6);
+    // A cartridge writes `0Eh` into bits 24-27 and the same stores cost 2/2/4.
+    gba.bus.write32(INTERNAL_MEM_CTRL, 0x0E00_0020);
+    assert_eq!(gba.bus.store_cycles(EWRAM_BASE, 1), 2);
+    assert_eq!(gba.bus.store_cycles(EWRAM_BASE, 2), 2);
+    assert_eq!(gba.bus.store_cycles(EWRAM_BASE, 4), 4);
+    // "Unlike all other I/O registers, this register is mirrored across the whole I/O area (in
+    // increments of 64K, ie. at 4000800h, 4010800h, 4020800h, ..., 4FF0800h)": the 64K steps read
+    // the same register, and the byte lanes inside it do too.
+    assert_eq!(gba.bus.read32(INTERNAL_MEM_CTRL), 0x0E00_0020);
+    assert_eq!(gba.bus.read32(0x0410_0800), 0x0E00_0020);
+    assert_eq!(gba.bus.read16(0x0420_0800), 0x0020);
+    assert_eq!(gba.bus.read8(0x0430_0801), 0x00);
+    // Bits 0-3, 5 and 28-31 are "Read/Write-able"; bit 4 and bits 6-23 are "Unused (0)" and read
+    // back as zero.
+    gba.bus.write32(INTERNAL_MEM_CTRL, 0xFFFF_FFFF);
+    assert_eq!(gba.bus.read32(INTERNAL_MEM_CTRL), 0xFF00_002F);
+}
+
+/// The register is part of a save state: a state taken after a cartridge overclocked the WRAM has to
+/// come back with the overclock, or every access after the load is priced at the old waits.
+#[test]
+fn the_memory_control_register_survives_a_save_state() {
+    let mut gba = machine(&[SPIN]);
+    gba.bus.write32(INTERNAL_MEM_CTRL, 0x0E00_0020);
+    let saved = gba.save_state();
+    gba.bus.write32(INTERNAL_MEM_CTRL, 0x0000_0020);
+    assert_eq!(
+        gba.bus.store_cycles(EWRAM_BASE, 4),
+        30,
+        "15 waitstates is the documented lockup, held at the fastest legal 14"
+    );
+    gba.load_state(&saved).expect("our own state");
+    assert_eq!(
+        gba.bus.store_cycles(EWRAM_BASE, 4),
+        4,
+        "the overclock came back with the state"
+    );
 }
 
 // ----------------------------------------------------------------------------------------------------
