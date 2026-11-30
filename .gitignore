@@ -20,7 +20,7 @@ roms/
 *.zip
 *.7z
 # local settings and scratch
-config.toml
+/config.toml
 recents.txt
 scratch/
 tools/pin/.work/
