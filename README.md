@@ -29,7 +29,7 @@ Builds for Windows and Linux are published on the
 (`tendyemu.exe` on Windows). Nothing is installed system-wide and no administrator rights
 are needed.
 
-The Linux build needs ALSA for sound and an X11 desktop with OpenGL for the window.
+The Linux build needs ALSA for sound and a desktop with OpenGL (X11 or Wayland).
 
 ## First run
 
