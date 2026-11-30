@@ -185,13 +185,13 @@ fn handle_keys(app: &mut App) {
         return;
     }
 
-    // The refusal screen: Enter opens a ROM, Esc clears the refusal and shows the idle window.
+    // The refusal screen: Enter opens a ROM, Esc quits the app (#118). Both answers live on
+    // `App::refusal_key`, so they hold without a window.
     if app.refusal().is_some() && app.machine().is_none() {
-        if is_key_pressed(KeyCode::Enter) {
-            let _ = app.request(menu::Request::OpenRom);
-        }
-        if is_key_pressed(KeyCode::Escape) {
-            app.dismiss_refusal();
+        for (code, name) in [(KeyCode::Enter, "Enter"), (KeyCode::Escape, "Escape")] {
+            if is_key_pressed(code) {
+                app.refusal_key(name);
+            }
         }
         app.set_held_buttons(Vec::new());
         return;

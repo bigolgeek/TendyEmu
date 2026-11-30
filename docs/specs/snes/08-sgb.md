@@ -6,7 +6,7 @@
 > (`crates/tendy-snes/src/apu/` re-exports them on the old paths), and the front end
 > (`src/main.rs`, `src/menu.rs`, `src/config.rs`, …) is `app/tendyemu/src/…`. Citations of
 > `SPEC.md`, `docs/DESIGN.md`, `docs/COMPAT-snes.md`, `docs/spec-menu-status-bar.md`,
-> `docs/reuse-map.md`, `docs/SGB-SOUND.md` and `jobs/…` name snes-rust's documents, not this
+> `docs/reuse-map.md` and `docs/SGB-SOUND.md` name snes-rust's documents, not this
 > repository's; their section numbers are snes-rust's.
 
 **Status:** spec, v2 · **Depends on:** #01 · **Size:** XL
@@ -25,11 +25,11 @@ Words used below, because the sources use one of them for two things:
 - **the GB cartridge** — the Game Boy game the user inserts in the top of the Super Game Boy.
 
 **Sources, and the permission for them.** fullsnes and snes.nesdev.org are the default hardware
-sources (`jobs/V2/README.md`). The Game Boy side of this bridge is not described there, so the
+sources. The Game Boy side of this bridge is not described there, so the
 Game-Boy-side facts below — the command-packet transfer and its 4-VBlank wait, the tile format, joypad
 polarity, the boot ROM's power-up sequence and header transfer, and the master-clock chain — rest on
 **Pan Docs** (<https://gbdev.io/pandocs/>). Pan Docs documents the peripheral's own protocol, which the
-README's documentation rule permits on the same footing as fullsnes for this issue (coordinator's
+project's documentation rule permits on the same footing as fullsnes for this issue (the maintainer's
 ruling, 2026-11-29); every Pan Docs quote below is verbatim and page-named, and if the ruling is
 reversed only the citations change, not the code.
 
@@ -79,8 +79,7 @@ $7800-$7FFF), A4-A10 are ignored (so $6010 is $6000), and A22 takes part in the 
 UNVERIFIED: whether the ICD2 answers when A22 = 1 (banks $40-$7F and $C0-$FF). fullsnes says A22 is
 decoded, not to which level. The design answers only in banks $00-$3F and $80-$BF, which is where the
 S-CPU's system area is (`Bus::read_system_or_rom` is what reaches `cart.read` for $6000-$7FFF today).
-Test: record every S-CPU access to $6000-$7FFF made by the BIOS image in 600 frames (the method of the
-sibling's JOB-128 trace); if all are in banks $00-$3F/$80-$BF the question never arises.
+Test: record every S-CPU access to $6000-$7FFF made by the BIOS image in 600 frames (the method of an earlier gb-rust trace); if all are in banks $00-$3F/$80-$BF the question never arises.
 
 ### 2.3 The register file, every port as fullsnes gives it
 
@@ -547,7 +546,7 @@ cannot be in the repo. Options, an OWNER decision (§7 Q2):
   and `--sgb-boot <path>`. The GB core is then started the way `gb-rust`'s `with_boot_rom_sgb` starts it
   (PC = $0000, boot ROM mapped until $FF50 is written), and the six header packets come out of the boot
   ROM itself — nothing is guessed. A file that is not 256 bytes is refused by name.
-  The owner's two files are pinned (`jobs/V2/FIRMWARE.md`): SGB1 `sgb_boot.bin`, 256 bytes,
+  The owner's two files are pinned: SGB1 `sgb_boot.bin`, 256 bytes,
   `SHA-256 0e4ddff3…`; SGB2 `sgb2_boot.bin`, 256 bytes, `SHA-256 fd243c4f…`; they differ in one byte, at
   offset 254 (`01` vs `FF`). **Two byte-different SGB1 boot dumps circulate under the same name**, so the
   hash decides and not the filename: a 256-byte file that matches neither digest is refused with both
@@ -623,7 +622,7 @@ unused). `STATE_VERSION` bumps by one.
 2. **Library row.** Super Game Boy — $FFD6 = $E3 — is `ok` at 600 frames in the sweep with
    the slot empty and without a boot ROM (or with the owner's, if Q2 chooses so for the sweep). Its
    checksum and colour count are measured by the implementer and **reported to the owner before anyone
-   writes them into `docs/COMPAT-snes.md`** (the coordinator owns that file). If the measurement is
+   writes them into `docs/COMPAT-snes.md`** (the maintainer owns that file). If the measurement is
    `blank` or `phase`, the implementer reports it and the owner decides; it is not worked around in code.
 3. Every ICD2 port of §2.3 has a unit test (§6 items 1-4), including each fullsnes mirror rule for version
    $21, the flag clear on $7000 only, $7800's FFh tail and 512 wrap, and $6003's three fields.
@@ -684,7 +683,7 @@ assembles itself.
 
 ## 7. Risks and open questions for the owner
 
-**Plumbing decisions already taken (coordinator; #01 builds them).** The shared chip interface gained six
+**Plumbing decisions already taken (by the maintainer; #01 builds them).** The shared chip interface gained six
 refinements after this spec was drafted; where a question below overlaps one, this is the answer. (1) `read` and
 `write` receive `now`, the access's master time, and the chip catches up to it before serving its port, so the S-CPU
 never sees a stale port. (2) `read` receives the bus's open-bus value and may answer `Some(open_bus)` for an address its
@@ -698,8 +697,8 @@ becomes `(nmitimen & 0x30 != 0 && (irq_flag || ppu.irq)) || cart.irq()`, inert w
 
 Risks: (1) the BIOS image is the only real client of the ICD2 and several timing details are UNVERIFIED
 (§2.4 the row-advance dot and buffer numbering; §2.5 packet overwrite; §3.4 what a reset clears). The
-mitigation is the access trace (§2.2): run the BIOS image headless with the ICD2 stubbed, as the sibling's
-JOB-128 did, before writing the model. (2) A Game Boy core run from the master clock exposes timing the
+mitigation is the access trace (§2.2): run the BIOS image headless with the ICD2 stubbed, as an earlier investigation in
+gb-rust did, before writing the model. (2) A Game Boy core run from the master clock exposes timing the
 handheld never had: the picture is produced at 61.17 Hz. (3) The size: ~8 600 lines of host code plus a
 register model, plus the integer audio rewrite; it could be split into two issues (the ICD2 and a Game Boy
 that runs, then audio and boot-ROM) if the owner prefers.
