@@ -87,14 +87,22 @@ impl Dma {
             count = 0x1_0000;
         }
         let mut src = c.a1t;
+        // fullsnes `DMAPn` bit 7: "Transfer Direction (0=A:CPU to B:I/O, 1=B:I/O to A:CPU)".
+        let to_a = c.dmap & 0x80 != 0;
         bus.begin_dma();
         while count > 0 {
             for &dest in unit {
                 if count == 0 {
                     break;
                 }
-                let value = bus.read_dma(src);
-                bus.write_bbus(c.bbad.wrapping_add(dest), value);
+                let port = c.bbad.wrapping_add(dest);
+                if to_a {
+                    let value = bus.read_bbus(port);
+                    bus.write_abus(src, value);
+                } else {
+                    let value = bus.read_dma(src);
+                    bus.write_bbus(port, value);
+                }
                 src = Addr::new(src.bank(), src.offset().wrapping_add(step as u16));
                 count -= 1;
             }
@@ -258,4 +266,8 @@ pub trait BusPort {
     fn begin_dma(&mut self) {}
     /// Write to a B-bus port (`$2100 + dest`) and charge the byte's 8 master clocks.
     fn write_bbus(&mut self, dest: u8, value: u8);
+    /// Read a B-bus port (`$2100 + dest`): the source of a B-to-A transfer (`DMAPn` bit 7).
+    fn read_bbus(&mut self, dest: u8) -> u8;
+    /// Write one A-bus byte of a B-to-A transfer and charge its 8 master clocks.
+    fn write_abus(&mut self, addr: Addr, value: u8);
 }

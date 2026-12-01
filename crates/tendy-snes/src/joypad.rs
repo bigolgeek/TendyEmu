@@ -169,6 +169,15 @@ impl Joypad {
         self.shift[3] = 0;
         self.auto = true;
         self.auto_timer = AUTO_READ_TICKS;
+        // The auto-read clocks the controller's register sixteen times, so a standard pad is spent
+        // when it ends: fullsnes "Standard Controllers Joypad", the serial table, "17th and up:
+        // Padding (always 1=Low) (or 0=High when no pad connected)" — the next manual read is the
+        // 17th clock and answers 1, not a button. With Out0 held high nothing shifts at all, fullsnes
+        // "Automatic Reading": "Be sure that Out0 in Port 4016h is zero (otherwise the shift register
+        // gets stuck on the first bit)".
+        if self.strobe == 0 {
+            self.index = 16;
+        }
     }
 
     /// Counts `auto_timer` down, clears `auto`.

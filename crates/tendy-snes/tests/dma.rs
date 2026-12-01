@@ -11,7 +11,7 @@ mod common;
 
 use tendy_snes::Machine;
 use tendy_snes::addr::Addr;
-use tendy_snes::cart::Cartridge;
+use tendy_snes::cart::{Board, Cartridge};
 use tendy_snes::dma::{BusPort, Dma};
 use tendy_snes::ppu::LineEvents;
 
@@ -20,6 +20,9 @@ struct Mock {
     data: Vec<u8>,
     reads: Vec<Addr>,
     writes: Vec<(u8, u8)>,
+    /// B-to-A transfers: the B-bus ports read, in order, and the A-bus stores made.
+    b_reads: Vec<u8>,
+    a_writes: Vec<(Addr, u8)>,
 }
 
 impl Mock {
@@ -31,6 +34,8 @@ impl Mock {
             data: image,
             reads: Vec::new(),
             writes: Vec::new(),
+            b_reads: Vec::new(),
+            a_writes: Vec::new(),
         }
     }
 
@@ -47,6 +52,15 @@ impl BusPort for Mock {
 
     fn write_bbus(&mut self, dest: u8, value: u8) {
         self.writes.push((dest, value));
+    }
+
+    fn read_bbus(&mut self, dest: u8) -> u8 {
+        self.b_reads.push(dest);
+        dest.wrapping_add(0x80)
+    }
+
+    fn write_abus(&mut self, addr: Addr, value: u8) {
+        self.a_writes.push((addr, value));
     }
 }
 
@@ -628,5 +642,79 @@ fn a_dma_reads_the_register_blocks_as_open_bus_except_4210_to_421f() {
         m.bus.wram[0], 0x00,
         "fullsnes: $4210-$421F are the only I/O ports a DMA can read; $4212 at reset is HVBJOY = \
          $00, not the open bus's $FF"
+    );
+}
+
+/// fullsnes "SNES DMA and HDMA Channel 0..7 Registers", `DMAPn` bit 7: "Transfer Direction
+/// (0=A:CPU to B:I/O, 1=B:I/O to A:CPU)". A B-to-A transfer reads each unit's B-bus ports in the
+/// unit's order and stores each byte at the A-bus address, which steps as it does for a read.
+#[test]
+fn a_b_to_a_transfer_reads_the_b_bus_and_stores_on_the_a_bus() {
+    let mut mock = Mock::new(&[]);
+    let mut dma = Dma::new();
+    // Mode 1 is the two-register unit (`$2118`, `$2119`), so four bytes are two units.
+    channel(&mut dma, 0x81, 0x18, Addr::new(0x00, 0x1000), 4);
+    dma.run_gpdma(0x01, &mut mock);
+    assert_eq!(
+        mock.b_reads,
+        [0x18, 0x19, 0x18, 0x19],
+        "B-bus ports, in unit order"
+    );
+    assert_eq!(
+        mock.a_writes,
+        [
+            (Addr::new(0x00, 0x1000), 0x98),
+            (Addr::new(0x00, 0x1001), 0x99),
+            (Addr::new(0x00, 0x1002), 0x98),
+            (Addr::new(0x00, 0x1003), 0x99),
+        ],
+        "each B-bus byte lands at the next A-bus address"
+    );
+    assert!(mock.reads.is_empty(), "the A-bus is only written");
+    assert!(mock.writes.is_empty(), "the B-bus is only read");
+}
+
+/// The same transfer on the real bus: a cartridge pushing its mailbox from WRAM into Game Pak RAM
+/// through the WRAM port (`$2180`, "B:I/O") with `DMAPn = $80`. Before the direction bit was
+/// honoured this ran A-to-B — it read the cartridge RAM and overwrote WRAM with it.
+#[test]
+fn a_b_to_a_transfer_through_the_wram_port_fills_cartridge_ram() {
+    let rom = common::synth_cart(Board::LoRom, 0x8000, 0x02, 0x03, &[0xEA]);
+    let mut machine = Machine::new(Cartridge::new(rom).expect("a battery-RAM LoROM image loads"));
+    let bus = &mut machine.bus;
+    let pattern: Vec<u8> = (0..14).map(|i| 0xA0 + i).collect();
+    bus.wram[0x200..0x200 + 14].copy_from_slice(&pattern);
+    for i in 0..14 {
+        bus.write(Addr::new(0x70, 0x016C + i), 0x5A);
+    }
+    bus.io.wmadd = 0x200;
+    let c = &mut bus.dma.channels[2];
+    c.dmap = 0x80;
+    c.bbad = 0x80;
+    c.a1t = Addr::new(0x70, 0x016C);
+    c.das = 14;
+    let before = bus.master;
+    bus.write(Addr::new(0, 0x420B), 0x04);
+    assert_eq!(
+        bus.master - before,
+        6 + 14 * 8,
+        "the write's own 6 clocks plus 8 master clocks for each of 14 bytes"
+    );
+    for (i, want) in pattern.iter().enumerate() {
+        assert_eq!(
+            bus.read(Addr::new(0x70, 0x016C + i as u16)),
+            *want,
+            "byte {i} reached cartridge RAM"
+        );
+    }
+    assert_eq!(
+        &bus.wram[0x200..0x200 + 14],
+        &pattern[..],
+        "the source is only read"
+    );
+    assert_eq!(
+        bus.io.wmadd,
+        0x200 + 14,
+        "the WRAM port's counter advanced with the read"
     );
 }

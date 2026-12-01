@@ -190,6 +190,42 @@ fn manual_strobe_shifts_sixteen_bits() {
     assert_eq!(machine.bus.read(Addr::new(0, 0x4016)) & 0x01, 1);
 }
 
+/// The auto-read spends the manual shift register it shares with `$4016`.
+///
+/// fullsnes "Standard Controllers Joypad", the serial table: "17th and up: Padding (always 1=Low)".
+/// The auto-read is sixteen clocks of the controller's register, so with `$4016` bit 0 low the next
+/// manual read is the seventeenth and answers 1. With Out0 high the register never shifts (fullsnes
+/// "Automatic Reading"), so the same read still lands on the first bit.
+#[test]
+fn an_auto_read_spends_the_manual_shift_register() {
+    let mut machine = fresh();
+    machine.set_buttons(Buttons::NONE);
+    machine.bus.write(Addr::new(0, 0x4016), 0x00);
+    machine.bus.io.nmitimen = 0x01;
+    machine.bus.ppu.line = 225;
+    machine.bus.on_line_events(LineEvents(LineEvents::VBLANK));
+    assert_eq!(
+        machine.bus.read(Addr::new(0, 0x4016)) & 0x01,
+        1,
+        "with nothing held the first bit is 0, so a 1 here is the spent register's padding, \
+         not a button"
+    );
+
+    // Strobe held high across the auto-read: the register is stuck on its first bit, so the same
+    // read answers B released (0) even though the auto-read ran.
+    let mut machine = fresh();
+    machine.set_buttons(Buttons::NONE);
+    machine.bus.write(Addr::new(0, 0x4016), 0x01);
+    machine.bus.io.nmitimen = 0x01;
+    machine.bus.ppu.line = 225;
+    machine.bus.on_line_events(LineEvents(LineEvents::VBLANK));
+    assert_eq!(
+        machine.bus.read(Addr::new(0, 0x4016)) & 0x01,
+        0,
+        "a high Out0 keeps the register on its first bit, so nothing was spent"
+    );
+}
+
 #[test]
 fn a_second_manual_poll_reads_the_pad_again() {
     // The latch is the `$4016` **write**'s: snes.nesdev.org "Controller reading", §Manual controller
