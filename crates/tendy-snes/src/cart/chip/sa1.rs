@@ -968,6 +968,19 @@ impl Regs {
     pub(super) fn bitmap_depth(&self) -> u32 {
         if self.bbf & 0x80 != 0 { 2 } else { 4 }
     }
+
+    /// Whether a store from the SA-1 to BW-RAM offset `offset` lands. fullsnes "SNES Cart SA-1
+    /// Memory Control": "7 Write Enable BW-RAM (0=Protect, 1=Write Enable)" for `$2226` (S-CPU)
+    /// and `$2227` (SA-1), and "one can probably completely disable the protection via ports
+    /// 2226h/2227h". A shipped program sets `BWPA` = 2, `SBWE` = 80h and `CBWE` = 00h, then has
+    /// its SA-1 decrement a counter at BW-RAM `$0322`, a store inside the protected 1 KiB, and
+    /// waits on the result forever if the store is dropped (issue #172). So `SBWE.7` lifts the
+    /// protection for the SA-1 too. `UNVERIFIED:` that the S-CPU side is lifted by `CBWE.7`
+    /// the same way; that side keeps its own enable only (test: S-CPU stores under `SBWE` = 0,
+    /// `CBWE` = 80h).
+    pub(super) fn sa1_bwram_writable(&self, offset: usize) -> bool {
+        (self.cbwe | self.sbwe) & 0x80 != 0 || offset >= 256usize << (self.bwpa & 0x0F)
+    }
 }
 
 /// `depth` bits at bit offset `bit` in BW-RAM, least significant bit first. This is the model

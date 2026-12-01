@@ -439,8 +439,7 @@ impl CpuBus for Sa1Bus<'_, '_> {
             }
             Map::BwRam(index) => {
                 charge_region(self, Region::BwRam);
-                let boundary = 256usize << (self.regs.bwpa & 0x0F);
-                if self.regs.cbwe & 0x80 != 0 || index >= boundary {
+                if self.regs.sa1_bwram_writable(index) {
                     self.mem.ram[index] = value;
                     *self.mem.ram_dirty = true;
                 }
@@ -450,9 +449,8 @@ impl CpuBus for Sa1Bus<'_, '_> {
                 let depth = self.regs.bitmap_depth();
                 let bit = pixel.wrapping_mul(depth);
                 // The view writes BW-RAM, so it sits under the same write-protect gate as the
-                // byte view (`CBWE`, and the `BWPA` boundary inside it).
-                let boundary = 256usize << (self.regs.bwpa & 0x0F);
-                if self.regs.cbwe & 0x80 != 0 || (bit >> 3) as usize >= boundary {
+                // byte view.
+                if self.regs.sa1_bwram_writable((bit >> 3) as usize) {
                     write_bits(self.mem.ram, bit, depth, value);
                     *self.mem.ram_dirty = true;
                 }
