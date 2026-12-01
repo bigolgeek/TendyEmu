@@ -716,6 +716,67 @@ fn the_screen_base_moves_the_tile() {
 }
 
 #[test]
+fn por_obj_mode_overrides_the_height_bits() {
+    // fullsnes "Bitmap I/O Ports": POR bit 4 forces OBJ mode, "if so, HT0/HT1 bits are ignored".
+    // With SCMR = 0 the tile for (8,0) is (8/8)*10h + 0 = 10h, a row at 100h; OBJ mode finds it in
+    // the first 16x16 block instead, tile 1, a row at 10h.
+    let mut machine = gsu_machine(0x14);
+    port_write(&mut machine, 0x38, 0x01); // SCBR: the screen at 400h
+    port_write(&mut machine, 0x3A, 0x00); // SCMR: 128-pixel rows, 2 colour
+    load_program_at(
+        &mut machine,
+        0x1000,
+        &[
+            0xF0, 0x10, 0x00, // IWT R0,#0010
+            0x3D, 0x4E, // CMODE: POR forces OBJ mode
+            0xF0, 0x03, 0x00, // IWT R0,#0003
+            0x4E, // COLOR
+            0xF1, 0x08, 0x00, // IWT R1,#8
+            0xF2, 0x00, 0x00, // IWT R2,#0
+            0x4C, // PLOT
+            0x00, // STOP
+        ],
+    );
+    start(&mut machine, 0x1000);
+    run(&mut machine, 128);
+    assert_eq!(ram_byte(&mut machine, 0x410), 0x80, "OBJ tile 1, plane 0");
+    assert_eq!(ram_byte(&mut machine, 0x411), 0x80, "OBJ tile 1, plane 1");
+    assert_eq!(
+        ram_byte(&mut machine, 0x500),
+        0x00,
+        "the height-based tile is untouched"
+    );
+}
+
+#[test]
+fn logic_and_multiply_leave_ov_and_carry_standing() {
+    // fullsnes' flag column for `71 AND Rn` and `8n MULT Rn` is "000-s-z": S and Z come from
+    // the result, OV and CY are not touched. MERGE first sets all four so a clear is visible.
+    for opcode in [0x71u8, 0x81] {
+        let mut machine = gsu_machine(0x14);
+        load_program(
+            &mut machine,
+            &[
+                0xF1, 0xFF, 0x00, // IWT R1,#00FF
+                0xF7, 0x00, 0x80, // IWT R7,#8000
+                0xF8, 0x00, 0x00,   // IWT R8,#0000
+                0x70,   // MERGE: R0 = 8000h, all four flags set
+                opcode, // AND R1 or MULT R1: R0 = 8000h AND FFh = 0
+                0x00,   // STOP
+            ],
+        );
+        start(&mut machine, 0);
+        run(&mut machine, 64);
+        let flags = sfr(&mut machine);
+        assert_eq!(get_reg(&mut machine, 0), 0, "opcode {opcode:02X}");
+        assert_ne!(flags & 0x0002, 0, "Z is set by an all-zero result");
+        assert_eq!(flags & 0x0008, 0, "S is cleared by an all-zero result");
+        assert_ne!(flags & 0x0010, 0, "OV is not touched (opcode {opcode:02X})");
+        assert_ne!(flags & 0x0004, 0, "CY is not touched (opcode {opcode:02X})");
+    }
+}
+
+#[test]
 fn the_irq_is_masked_by_cfgr() {
     let mut machine = gsu_machine(0x14);
     load_program(&mut machine, &[0x00]); // STOP

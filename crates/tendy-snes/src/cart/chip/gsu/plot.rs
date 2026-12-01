@@ -70,11 +70,16 @@ impl Gsu {
         }
     }
 
-    /// `BitMapTileNumber(X,Y)` from fullsnes, whose `HT` is `SCMR` bit 2 (HT0) and bit 5 (HT1).
+    /// `BitMapTileNumber(X,Y)` from fullsnes, whose `HT` is `SCMR` bit 2 (HT0) and bit 5 (HT1) —
+    /// except that `POR` bit 4 forces OBJ mode and the height bits are then ignored.
     fn tile_number(&self, x: u16, y: u16) -> u32 {
         let x = u32::from(x & 0x00FF);
         let y = u32::from(y & 0x00FF);
-        let height = u32::from((self.scmr >> 2) & 0x01) | (u32::from((self.scmr >> 5) & 0x01) << 1);
+        let height = if self.por & POR_OBJ != 0 {
+            3
+        } else {
+            u32::from((self.scmr >> 2) & 0x01) | (u32::from((self.scmr >> 5) & 0x01) << 1)
+        };
         match height {
             0 => (x / 8) * 0x10 + (y / 8),
             1 => (x / 8) * 0x14 + (y / 8),
@@ -140,11 +145,7 @@ impl Gsu {
         let py = (y & 0x00FF) as u8;
 
         let mut colour = self.colr & self.pixel_mask();
-        if self.por & POR_DITHER != 0
-            && self.depth() != 8
-            && self.por & POR_OBJ == 0
-            && (x ^ y) & 1 != 0
-        {
+        if self.por & POR_DITHER != 0 && self.depth() != 8 && (x ^ y) & 1 != 0 {
             colour = (self.colr >> 4) & self.pixel_mask();
         }
         if colour & self.zero_mask() == 0 && self.por & POR_TRANSPARENT == 0 {

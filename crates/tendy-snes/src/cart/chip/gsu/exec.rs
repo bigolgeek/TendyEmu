@@ -379,14 +379,13 @@ impl Gsu {
                     Op::OrR | Op::OrI => a | b,
                     _ => a ^ b,
                 };
-                self.set_flag(OV, false);
+                // Flags "000-s-z": S and Z take the result, OV and CY are not touched.
                 self.set_sz(value);
                 self.write_dreg(value);
             }
             Op::Not => {
-                // fullsnes "GSU-n CPU ALU Opcodes": `4F not Rd,Rs`, one source.
+                // fullsnes "GSU-n CPU ALU Opcodes": `4F not Rd,Rs`, one source, flags "000-s-z".
                 let value = !self.sreg_value();
-                self.set_flag(OV, false);
                 self.set_sz(value);
                 self.write_dreg(value);
             }
@@ -486,7 +485,6 @@ impl Gsu {
                 let product = i32::from(self.sreg_value() as i16) * i32::from(self.r[6] as i16);
                 let high = (product >> 16) as u16;
                 self.set_flag(CY, (product >> 15) & 1 != 0);
-                self.set_flag(OV, false);
                 self.set_sz(high);
                 if self.dreg & 0x0F != 4 {
                     self.write_dreg(high);
@@ -497,7 +495,6 @@ impl Gsu {
                 let low = product as u16;
                 let high = (product >> 16) as u16;
                 self.set_flag(CY, (product >> 15) & 1 != 0);
-                self.set_flag(OV, false);
                 self.set_sz(high);
                 if self.dreg & 0x0F == 4 {
                     // `LMULT` into R4 loses the low half (fullsnes, book2).
@@ -520,7 +517,7 @@ impl Gsu {
                 } else {
                     (i16::from(a as i8) * i16::from(b as i8)) as u16
                 };
-                self.set_flag(OV, false);
+                // Flags "000-s-z": the multiply sets S and Z only; OV and CY stand.
                 self.set_sz(value);
                 self.write_dreg(value);
             }
