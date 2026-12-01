@@ -92,6 +92,9 @@ impl Cartridge {
             // `VCR`: 1 on the GSU-1 boards, 4 on the GSU-2 (fullsnes "Known versions").
             Chipset::Gsu1 => Chip::Gsu(Box::new(chip::gsu::Gsu::new(1))),
             Chipset::Gsu2 => Chip::Gsu(Box::new(chip::gsu::Gsu::new(4))),
+            // The SA-1 is the first chip on the board; its second CPU starts held in reset
+            // (spec 02 §2.3).
+            Chipset::Sa1 => Chip::Sa1(Box::default()),
             _ => Chip::None,
         };
         let rom_mask = rom.len() - 1;
@@ -258,6 +261,11 @@ impl Cartridge {
     /// it does so through [`Chip::irq`].
     pub fn irq(&self) -> bool {
         self.test_irq || self.chip.irq()
+    }
+
+    /// True when this board pulls the S-CPU's `/NMI`. The S-CPU's `$4200.7` still gates it.
+    pub fn nmi(&self) -> bool {
+        self.chip.nmi()
     }
 
     /// Test-only: drives the cartridge's `/IRQ` line, so the bus's ungated cartridge path can be

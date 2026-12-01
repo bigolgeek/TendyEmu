@@ -585,16 +585,15 @@ impl Bus {
                 0x0000..=0x1FFF => return ReadSpace::Mirror,
                 0x2000..=0x20FF => return ReadSpace::Open,
                 0x2100..=0x21FF => return ReadSpace::Reg,
-                0x2200..=0x3FFF => {
-                    // #39: a cartridge chip's ports are `$3000-$34FF`; with no chip behind them
-                    // the range is open bus, as it was in v1.
-                    if (0x3000..=0x34FF).contains(&offset)
-                        && !matches!(self.cart.chip, crate::cart::Chip::None)
-                    {
-                        return ReadSpace::Reg;
-                    }
-                    return ReadSpace::Open;
+                0x2200..=0x23FF => return ReadSpace::Reg,
+                0x2400..=0x2FFF => return ReadSpace::Open,
+                // #39: a GSU's I/O and cache window `$3000-$34FF` is the chip's registers, not
+                // the SA-1 I-RAM below it; with no chip behind them the range is the board's.
+                0x3000..=0x34FF if matches!(self.cart.chip, crate::cart::Chip::Gsu(_)) => {
+                    return ReadSpace::Reg;
                 }
+                0x3000..=0x37FF => return ReadSpace::Sram,
+                0x3800..=0x3FFF => return ReadSpace::Open,
                 0x4000..=0x421F => return ReadSpace::Reg,
                 0x4220..=0x42FF => return ReadSpace::Open,
                 0x4300..=0x437F => return ReadSpace::Reg,
@@ -834,9 +833,10 @@ impl Bus {
         }
     }
 
-    /// `io.nmi_enable && RDNMI.7`, with the enable bit read from `NMITIMEN` bit 7.
+    /// `io.nmi_enable && RDNMI.7`, with the enable bit read from `NMITIMEN` bit 7 — or the
+    /// cartridge's own `/NMI`, which `$4200.7` gates at the CPU like any other source.
     pub fn nmi_pending(&self) -> bool {
-        self.io.nmitimen & 0x80 != 0 && (self.io.nmi_flag || self.ppu.nmi)
+        self.io.nmitimen & 0x80 != 0 && (self.io.nmi_flag || self.ppu.nmi || self.cart.nmi())
     }
 
     /// `NMITIMEN` bits 5-4 non-zero and the H/V flag raised, **or the cartridge's own `/IRQ`**.

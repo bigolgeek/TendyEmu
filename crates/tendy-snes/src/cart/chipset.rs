@@ -129,11 +129,17 @@ impl Chipset {
         }
     }
 
-    /// True for the boards the core runs: the three plain ROM boards and the two Super FX ones.
+    /// True for the boards the core runs: the three plain ROM boards, the two Super FX ones and
+    /// the SA-1.
     pub fn is_supported(self) -> bool {
         matches!(
             self,
-            Chipset::Rom | Chipset::RomRam | Chipset::RomRamBattery | Chipset::Gsu1 | Chipset::Gsu2
+            Chipset::Rom
+                | Chipset::RomRam
+                | Chipset::RomRamBattery
+                | Chipset::Gsu1
+                | Chipset::Gsu2
+                | Chipset::Sa1
         )
     }
 
@@ -143,6 +149,11 @@ impl Chipset {
     /// it (the ST010's 4 KiB and the OBC-1's 8 KiB arrive with their lanes); every chipset in the
     /// tree today is a plain board, so all of them are the header's size.
     pub fn ram_len(self, code: u8) -> usize {
-        super::ram_len_of(code)
+        match self {
+            // SA-1 boards may carry up to 2 MiB: `$FFD8` is `1<<N` KiB, capped at 11 (spec 02
+            // §3.4). `$FFD6` is always `$00` on these images; the RAM size lives in `$FFD8`.
+            Chipset::Sa1 if code != 0 => 1024usize << code.min(11),
+            _ => super::ram_len_of(code),
+        }
     }
 }

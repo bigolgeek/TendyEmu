@@ -12,12 +12,11 @@
 //!
 //! No chip is built in this issue: every call is a no-op, `None` or `false` for `Chip::None`.
 
+pub mod gsu;
+pub mod sa1;
+
 use crate::addr::Addr;
 use crate::state::{StateError, StateReader, StateWriter};
-
-pub mod gsu;
-
-use gsu::Gsu;
 
 /// The cartridge memory a chip may read or write, split from [`crate::cart::Cartridge`] so the
 /// chip borrow and the memory borrow are disjoint.
@@ -39,7 +38,10 @@ pub enum Chip {
     None,
     /// The Super FX / GSU-1 / GSU-2 coprocessor. Boxed: its registers and pixel caches dwarf the
     /// empty variant, and every `None` cartridge would otherwise carry the space.
-    Gsu(Box<Gsu>),
+    Gsu(Box<gsu::Gsu>),
+    /// The SA-1, a second 65C816 in the cartridge. Boxed: it owns I-RAM and a CPU, and every
+    /// variant that owns memory is boxed (spec 01 §3.1 item 1).
+    Sa1(Box<sa1::Sa1>),
 }
 
 impl Chip {
@@ -48,6 +50,7 @@ impl Chip {
         match self {
             Chip::None => 0,
             Chip::Gsu(_) => 5,
+            Chip::Sa1(_) => 4,
         }
     }
 
@@ -57,6 +60,7 @@ impl Chip {
         match self {
             Chip::None => None,
             Chip::Gsu(chip) => chip.read(mem, addr, now, open_bus),
+            Chip::Sa1(sa1) => Some(sa1.read(mem, addr, now, open_bus)),
         }
     }
 
@@ -65,6 +69,7 @@ impl Chip {
         match self {
             Chip::None => false,
             Chip::Gsu(chip) => chip.write(mem, addr, value, now),
+            Chip::Sa1(sa1) => sa1.write(mem, addr, value, now),
         }
     }
 
@@ -74,6 +79,7 @@ impl Chip {
         match self {
             Chip::None => None,
             Chip::Gsu(chip) => chip.peek(mem, addr),
+            Chip::Sa1(sa1) => Some(sa1.peek(mem, addr)),
         }
     }
 
@@ -82,6 +88,7 @@ impl Chip {
         match self {
             Chip::None => {}
             Chip::Gsu(chip) => chip.tick(mem, master_ticks),
+            Chip::Sa1(sa1) => sa1.tick(mem, master_ticks),
         }
     }
 
@@ -90,6 +97,16 @@ impl Chip {
         match self {
             Chip::None => false,
             Chip::Gsu(chip) => chip.irq(),
+            Chip::Sa1(sa1) => sa1.irq(),
+        }
+    }
+
+    /// Whether the chip pulls the S-CPU's `/NMI` low. The S-CPU's `$4200.7` gates it at the CPU.
+    pub fn nmi(&self) -> bool {
+        match self {
+            Chip::None => false,
+            Chip::Gsu(_) => false,
+            Chip::Sa1(sa1) => sa1.nmi(),
         }
     }
 
@@ -98,6 +115,7 @@ impl Chip {
         match self {
             Chip::None => {}
             Chip::Gsu(chip) => chip.reset(mem),
+            Chip::Sa1(sa1) => sa1.reset(mem),
         }
     }
 
@@ -107,6 +125,7 @@ impl Chip {
         match self {
             Chip::None => {}
             Chip::Gsu(chip) => chip.save_state(w),
+            Chip::Sa1(sa1) => sa1.save_state(w),
         }
     }
 
@@ -118,6 +137,7 @@ impl Chip {
         match self {
             Chip::None => Ok(()),
             Chip::Gsu(chip) => chip.load_state(r),
+            Chip::Sa1(sa1) => sa1.load_state(r),
         }
     }
 }
