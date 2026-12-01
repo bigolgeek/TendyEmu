@@ -2,10 +2,13 @@
 //!
 //! The one entry point is [`Cpu::step`]: it samples the two interrupt inputs at an instruction
 //! boundary, dispatches or idles, and otherwise fetches one opcode and lets `opcodes.rs` run it.
-//! Every master clock the CPU spends is charged by the access that spends it (`Bus::read`/
-//! `Bus::write`) or by `Bus::tick(FAST_ACCESS)` for an internal cycle — one ticking
-//! rule. `step` returns the master clocks it charged, measured off `Bus::master`, which is a check
+//! Every master clock the CPU spends is charged by the access that spends it ([`CpuBus::read`]/
+//! [`CpuBus::write`]) or by [`CpuBus::idle`] for an internal cycle — one ticking
+//! rule. `step` returns the master clocks it charged, measured off [`CpuBus::now`], which is a check
 //! on the loop rather than the clock itself.
+//!
+//! The machine is the [`bus::CpuBus`] trait, so the same core serves the S-CPU (over `Bus`) and a
+//! second 65C816 over a different decoder; `step` is monomorphised, never a trait object.
 //!
 //! Sources: fullsnes "CPU Registers and Flags", "CPU Clock Cycles", "CPU Exception Vectors" and the
 //! per-opcode list in "CPU Opcode Overview"; every cycle figure this file and `opcodes.rs` quote was
@@ -13,11 +16,11 @@
 
 pub mod addressing;
 pub mod alu;
+pub mod bus;
 pub mod opcodes;
 
-use crate::FAST_ACCESS;
 use crate::addr::Addr;
-use crate::bus::Bus;
+use crate::cpu::bus::CpuBus;
 use crate::state::{StateError, StateReader, StateWriter};
 
 /// The status register, P.
@@ -328,7 +331,7 @@ impl Cpu {
     /// at `$00:FFFC`.
     ///
     /// The vector is read through `peek`, so building a machine charges no clocks.
-    pub fn new(bus: &mut Bus) -> Cpu {
+    pub fn new<B: CpuBus>(bus: &mut B) -> Cpu {
         let mut cpu = Cpu {
             a: 0,
             x: 0,
@@ -360,54 +363,36 @@ impl Cpu {
     /// The order is the only one that keeps interrupts honest: STP idles, the
     /// NMI latch dispatches, the IRQ line dispatches when `I = 0`, `WAI` idles, and only then does
     /// an opcode run.
-    pub fn step(&mut self, bus: &mut Bus) -> u32 {
-        let start = bus.master;
+    pub fn step<B: CpuBus>(&mut self, bus: &mut B) -> u32 {
+        let start = bus.now();
         // The diagnosis rings' `pb:pc`: the instruction whose reads and stores are about to happen,
         // captured before the opcode is fetched so the record names the instruction and not its
         // next byte.
-        if bus.write_log.is_some() || bus.read_log.is_some() {
-            bus.writer = (self.pb, self.pc);
+        if bus.logging() {
+            bus.set_writer((self.pb, self.pc));
         }
 
         if self.stopped {
-            bus.tick(FAST_ACCESS);
-            return (bus.master - start) as u32;
+            bus.idle(1);
+            return (bus.now() - start) as u32;
         }
 
-        // The NMI input is `NMITIMEN.7 AND RDNMI.7`; the CPU's internal latch is set on its 0-to-1
-        // and cleared when the NMI is taken (fullsnes "SNES PPU Interrupts": "The CPU includes
-        // another internal NMI flag, which gets set when [4200h].7 AND [4210h].7 changes from 0-to-1,
-        // and gets cleared when the NMI gets executed"). Deriving the edge here, from the level,
-        // is what lets a cartridge clear and re-enable NMI during v-blank and see it run again.
-        //
-        // A `$4200` store raises its edge on the store's own final cycle, and the interrupt check
-        // runs just before that cycle (Anomie, S-CPU §Interrupts), so the store's instruction
-        // cannot see it: the NMI lands after the *next* instruction — fullsnes' latch is "cleared
-        // when the NMI gets executed (which should happen around after the next opcode)".
-        // `CpuIo::write` marks that store; latch it now and take it at the following boundary.
-        // Every other edge keeps this boundary: the v-blank one (`Bus::vblank`), and a pending
-        // latch that a DMA's clock stop deferred to the first instruction after the transfer.
-        let nmi_src = bus.io.nmi_flag && bus.io.nmitimen & 0x80 != 0;
-        let store_edge = bus.io.nmi_write_edge;
-        bus.io.nmi_write_edge = false;
-        if (nmi_src && !self.nmi_line) || store_edge {
-            bus.nmi_latch = true;
-        }
-        self.nmi_line = nmi_src;
-        if bus.nmi_latch && !store_edge {
-            bus.nmi_latch = false;
+        // The NMI input, its latch and its edge are the bus's (`CpuBus::poll_nmi`: for the S-CPU,
+        // fullsnes "SNES PPU Interrupts" — the latch is set on the 0-to-1 of `NMITIMEN.7 AND
+        // RDNMI.7` and cleared when the NMI is executed). The core only learns "take it now".
+        if bus.poll_nmi(&mut self.nmi_line) {
             self.waiting = false;
             self.service_interrupt(bus, Vector::Nmi);
             self.instructions += 1;
-            return (bus.master - start) as u32;
+            return (bus.now() - start) as u32;
         }
 
-        self.irq_line = bus.irq_pending();
+        self.irq_line = bus.irq_line();
         if self.irq_line && !self.p.i() {
             self.waiting = false;
             self.service_interrupt(bus, Vector::Irq);
             self.instructions += 1;
-            return (bus.master - start) as u32;
+            return (bus.now() - start) as u32;
         }
 
         if self.waiting {
@@ -416,9 +401,9 @@ impl Cpu {
             if self.irq_line {
                 self.waiting = false;
             }
-            bus.tick(FAST_ACCESS);
+            bus.idle(1);
             self.instructions += 1;
-            return (bus.master - start) as u32;
+            return (bus.now() - start) as u32;
         }
 
         let opcode = self.fetch8(bus);
@@ -428,7 +413,7 @@ impl Cpu {
         }
         self.execute(bus, opcode);
         self.instructions += 1;
-        (bus.master - start) as u32
+        (bus.now() - start) as u32
     }
 
     /// Pushes the return state and takes `vector`. Returns the master clocks it cost.
@@ -436,7 +421,7 @@ impl Cpu {
     /// Seven cycles with `E = 1` (three pushes and two vector fetches, plus two internal) and eight
     /// in native mode, which also pushes `PB` (fullsnes "CPU Clock Cycles": "NNsSSSDD 7,8 Exception
     /// (/ABORT, /IRQ, /NMI, /RES) ;+s if E=0").
-    pub fn service_interrupt(&mut self, bus: &mut Bus, vector: Vector) -> u32 {
+    pub fn service_interrupt<B: CpuBus>(&mut self, bus: &mut B, vector: Vector) -> u32 {
         self.interrupt(bus, vector, false)
     }
 
@@ -450,9 +435,9 @@ impl Cpu {
     /// Figure 13.2, §"How Interrupts Are Handled"), so the frame reads upwards as `P`, `PCL`,
     /// `PCH`, `PB` — which is exactly the order [`Cpu::execute`]'s `Rti` pulls. Pushing `PB` after
     /// the program counter instead left an `RTI` reading `PCL`, `PCH` and `PB` one byte
-    /// off, and Super Mario World's NMI returned to `$80:6B00` instead of `$00:806B`.
-    fn interrupt(&mut self, bus: &mut Bus, vector: Vector, brk: bool) -> u32 {
-        let start = bus.master;
+    /// off, and one cartridge's NMI returned to `$80:6B00` instead of `$00:806B`.
+    fn interrupt<B: CpuBus>(&mut self, bus: &mut B, vector: Vector, brk: bool) -> u32 {
+        let start = bus.now();
         let pc = self.pc;
         let (pb_before, s_before) = (self.pb, self.s);
         let p_before = self.p.0;
@@ -465,14 +450,11 @@ impl Cpu {
         self.p.set_d(false);
         self.p.set_i(true);
         self.pb = 0;
-        let vector_addr = vector.address(self.e);
-        let lo = bus.read(Addr::new(0, vector_addr));
-        let hi = bus.read(Addr::new(0, vector_addr.wrapping_add(1)));
-        self.pc = u16::from_le_bytes([lo, hi]);
+        self.pc = bus.vector(vector, self.e);
         if !brk {
             // fullsnes's exception rows: "NNsSSSDD 7,8" for an IRQ/NMI has two internal cycles;
             // "CPsSSSDD 7,8" for BRK/COP has none, because the opcode's parameter byte replaces them.
-            bus.tick(FAST_ACCESS * 2);
+            bus.idle(2);
         }
         let kind = match vector {
             Vector::Nmi => TransferKind::Nmi,
@@ -505,7 +487,7 @@ impl Cpu {
             ..Transfer::default()
         };
         self.record(bus, event);
-        (bus.master - start) as u32
+        (bus.now() - start) as u32
     }
 
     /// The S-CPU's half of the diagnosis instrument: turns the control-transfer ring on.
@@ -566,7 +548,7 @@ impl Cpu {
 
     /// Records one control transfer, with the stack as it stood before it ran. No-op when tracing
     /// is off, which is every run that is not a diagnosis harness.
-    fn record(&mut self, bus: &mut Bus, event: Transfer) {
+    fn record<B: CpuBus>(&mut self, bus: &mut B, event: Transfer) {
         if self.trace.is_none() {
             return;
         }
@@ -584,7 +566,7 @@ impl Cpu {
     }
 
     /// The CPU's half of Game > Reset: E set, I set, S back to page 1, PC from the vector.
-    pub fn reset(&mut self, bus: &mut Bus) {
+    pub fn reset<B: CpuBus>(&mut self, bus: &mut B) {
         self.a = 0;
         self.x = 0;
         self.y = 0;
@@ -601,7 +583,7 @@ impl Cpu {
         self.resume_at_reset_vector(bus);
     }
 
-    fn resume_at_reset_vector(&mut self, bus: &mut Bus) {
+    fn resume_at_reset_vector<B: CpuBus>(&mut self, bus: &mut B) {
         let lo = bus.peek(Addr::new(0, 0xFFFC));
         let hi = bus.peek(Addr::new(0, 0xFFFD));
         self.pc = u16::from_le_bytes([lo, hi]);
@@ -670,14 +652,14 @@ impl Cpu {
     // ---- bus helpers --------------------------------------------------------------------------
 
     /// Fetches the byte at `PB:PC` and advances the program counter, wrapping inside the bank.
-    fn fetch8(&mut self, bus: &mut Bus) -> u8 {
+    fn fetch8<B: CpuBus>(&mut self, bus: &mut B) -> u8 {
         let addr = Addr::new(self.pb, self.pc);
         self.pc = self.pc.wrapping_add(1);
         bus.read(addr)
     }
 
     /// Fetches a little-endian word at `PB:PC`.
-    fn fetch16(&mut self, bus: &mut Bus) -> u16 {
+    fn fetch16<B: CpuBus>(&mut self, bus: &mut B) -> u16 {
         let lo = self.fetch8(bus);
         let hi = self.fetch8(bus);
         u16::from_le_bytes([lo, hi])
@@ -689,16 +671,16 @@ impl Cpu {
     /// from address $130000" — and the design, "in native mode, there is no wrapping at page boundaries".
     ///
     /// Each byte is a bus access, and the read log is told the operand's width so a 16-bit `LDA`
-    /// reads as one two-byte read rather than two unrelated ones (`Bus::read` resets the width
+    /// reads as one two-byte read rather than two unrelated ones (the bus resets the width
     /// after each access, so it is set before each of the pair).
-    fn read_n(&mut self, bus: &mut Bus, addr: Addr, mask: u16) -> u16 {
+    fn read_n<B: CpuBus>(&mut self, bus: &mut B, addr: Addr, mask: u16) -> u16 {
         if mask == 0x00FF {
-            bus.read_width = 1;
+            bus.set_read_width(1);
             u16::from(bus.read(addr))
         } else {
-            bus.read_width = 2;
+            bus.set_read_width(2);
             let lo = bus.read(addr);
-            bus.read_width = 2;
+            bus.set_read_width(2);
             let hi = bus.read(addressing::carried(addr.bank(), addr.offset(), 1));
             u16::from_le_bytes([lo, hi])
         }
@@ -707,14 +689,14 @@ impl Cpu {
     /// Writes an operand of width `mask` at `addr`; the second byte carries into the next bank, the
     /// same rule [`Cpu::read_n`] cites. Each byte is a bus access, and the write log is told the
     /// store's width so a 16-bit `STA` reads as one two-byte store rather than two unrelated ones.
-    fn write_n(&mut self, bus: &mut Bus, addr: Addr, value: u16, mask: u16) {
+    fn write_n<B: CpuBus>(&mut self, bus: &mut B, addr: Addr, value: u16, mask: u16) {
         if mask == 0x00FF {
             bus.write(addr, value as u8);
         } else {
-            // `Bus::write` resets the width after each byte, so it is set before each of the pair.
-            bus.write_width = 2;
+            // The bus resets the width after each byte, so it is set before each of the pair.
+            bus.set_write_width(2);
             bus.write(addr, value as u8);
-            bus.write_width = 2;
+            bus.set_write_width(2);
             bus.write(
                 addressing::carried(addr.bank(), addr.offset(), 1),
                 (value >> 8) as u8,
@@ -722,25 +704,23 @@ impl Cpu {
         }
     }
 
-    /// Charges `cycles` internal cycles at the fast rate.
-    fn internal(bus: &mut Bus, cycles: u32) {
-        for _ in 0..cycles {
-            bus.tick(FAST_ACCESS);
-        }
+    /// Charges `cycles` internal cycles at the machine's own rate.
+    fn internal<B: CpuBus>(bus: &mut B, cycles: u32) {
+        bus.idle(cycles);
     }
 
     // ---- stack --------------------------------------------------------------------------------
 
     /// Pushes one byte. In emulation mode the stack is page one and only `S`'s low byte moves
     /// (fullsnes "Emulation Flag (E)": "S is 8bit (range 0100h..01FFh)").
-    fn push8(&mut self, bus: &mut Bus, value: u8) {
+    fn push8<B: CpuBus>(&mut self, bus: &mut B, value: u8) {
         bus.write(Addr::new(0, self.s), value);
         let s = self.s.wrapping_sub(1);
         self.s = if self.e { 0x0100 | (s & 0x00FF) } else { s };
     }
 
     /// Pops one byte.
-    fn pull8(&mut self, bus: &mut Bus) -> u8 {
+    fn pull8<B: CpuBus>(&mut self, bus: &mut B) -> u8 {
         let s = self.s.wrapping_add(1);
         self.s = if self.e { 0x0100 | (s & 0x00FF) } else { s };
         let addr = Addr::new(0, self.s);
@@ -748,7 +728,7 @@ impl Cpu {
     }
 
     /// Pushes `value` at width `mask`, high byte first.
-    fn push_n(&mut self, bus: &mut Bus, value: u16, mask: u16) {
+    fn push_n<B: CpuBus>(&mut self, bus: &mut B, value: u16, mask: u16) {
         if mask != 0x00FF {
             self.push8(bus, (value >> 8) as u8);
         }
@@ -756,7 +736,7 @@ impl Cpu {
     }
 
     /// Pops at width `mask`.
-    fn pull_n(&mut self, bus: &mut Bus, mask: u16) -> u16 {
+    fn pull_n<B: CpuBus>(&mut self, bus: &mut B, mask: u16) -> u16 {
         let lo = self.pull8(bus);
         if mask == 0x00FF {
             u16::from(lo)
