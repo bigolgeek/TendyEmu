@@ -954,6 +954,29 @@ impl Bus {
         self.tick(SLOW_ACCESS);
     }
 
+    /// One A-bus byte stored by a B-to-A transfer (fullsnes `DMAPn` bit 7), charged at eight master
+    /// clocks like every other DMA byte.
+    ///
+    /// The store goes where a CPU store would — WRAM, or the cartridge (its RAM, or a chip's
+    /// registers) — but not through [`Bus::write`]: the DMA is the bus master, so the CPU's
+    /// [`Bus::mdr`] does not change. The I/O rows a DMA cannot reach as A-bus (the same set
+    /// [`Bus::dma_a_bus_unused`] gives open bus on a read) hear nothing, unless a chip claims them.
+    fn dma_write_a(&mut self, addr: Addr, value: u8) {
+        let bank = addr.bank();
+        if bank == 0x7E || bank == 0x7F {
+            self.wram[addr.linear() & (WRAM_SIZE - 1)] = value;
+        } else if bank < 0x40 || (0x80..0xC0).contains(&bank) {
+            match addr.offset() {
+                0x0000..=0x1FFF => self.wram[usize::from(addr.offset())] = value,
+                0x2000..=0x5FFF if !self.cart.chip.drives(addr) => {}
+                _ => self.cart_write(addr, value),
+            }
+        } else {
+            self.cart_write(addr, value);
+        }
+        self.tick(SLOW_ACCESS);
+    }
+
     /// `$4300-$437F`: the eight channels' registers.
     fn read_dma_reg(&mut self, offset: u16) -> u8 {
         let index = usize::from(offset - 0x4300);
@@ -1067,5 +1090,13 @@ impl BusPort for Bus {
 
     fn write_bbus(&mut self, dest: u8, value: u8) {
         self.dma_write(dest, value);
+    }
+
+    fn read_bbus(&mut self, dest: u8) -> u8 {
+        self.read_b_bus(dest)
+    }
+
+    fn write_abus(&mut self, addr: Addr, value: u8) {
+        self.dma_write_a(addr, value);
     }
 }
