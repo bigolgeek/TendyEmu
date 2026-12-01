@@ -218,6 +218,11 @@ impl Regs {
                 if value & 0x80 == 0 {
                     self.dma_running = false;
                 }
+                // A conversion start clears its position: type 2 counts the rows of a character
+                // from the top, type 1 keeps none.
+                if value & 0xA0 == 0xA0 {
+                    self.conv_pos = 0;
+                }
             }
             0x2231 => self.cdma = value,
             0x2232 => self.sda = (self.sda & 0xFFFF00) | u32::from(value),
@@ -377,6 +382,15 @@ impl Sa1 {
         self.catch_up(mem, now);
         self.write_scpu(mem, addr, value);
         true
+    }
+
+    /// Whether the S-CPU's A-bus decode is driven by the cartridge: the SA-1's register block and
+    /// its I-RAM, both of which sit inside the `$2000-$3FFF` area that is open bus on a plain
+    /// board (fullsnes "SNES Cart SA-1 I/O Map": `2200-23FFh` SA-1 registers, `3000-37FFh`
+    /// "I-RAM (2Kbytes, on-chip, 10MHz fast RAM)").
+    pub fn drives(addr: Addr) -> bool {
+        matches!(addr.bank(), 0x00..=0x3F | 0x80..=0xBF)
+            && matches!(addr.offset(), 0x2200..=0x23FF | 0x3000..=0x37FF)
     }
 
     /// The side-effect-free S-CPU decode, for [`crate::cart::Cartridge::chip_peek`].
@@ -581,6 +595,12 @@ impl Sa1 {
             }
             Map::IRam(index) => self.iram[index],
             Map::BwRam(index) => mem.ram[index],
+            // The type 1 stream at `$40:0000-$43:FFFF` while the conversion runs.
+            Map::Converted(out) => cc1_byte(&self.regs, mem.ram, out),
+            Map::Bitmap(pixel) => {
+                let depth = self.regs.bitmap_depth();
+                read_bits(mem.ram, pixel.wrapping_mul(depth), depth)
+            }
             Map::Open => open_bus,
         }
     }
@@ -601,8 +621,10 @@ impl Sa1 {
                     *mem.ram_dirty = true;
                 }
             }
-            // ROM stores are dropped; the two open ranges take and drop them too.
-            Map::Rom(_) | Map::Open => {}
+            // ROM stores are dropped; the two open ranges take and drop them too. The converted
+            // window is BW-RAM's stand-in and is not writable (fullsnes "Terminate Character
+            // Conversion 1": BW-RAM "cannot be used during character conversion DMA").
+            Map::Rom(_) | Map::Open | Map::Converted(_) | Map::Bitmap(_) => {}
         }
     }
 
@@ -635,7 +657,10 @@ impl Sa1 {
             0x2300 => {
                 (self.regs.scnt & 0x0F)
                     | (self.regs.scnt & 0x10)
-                    | (u8::from(self.regs.sfr5) << 5)
+                    // `SFR.5` is "ready-to-do-DMA"; while a type 1 conversion runs the stream at
+                    // `$40:0000` always has the next character, so it reads set (spec 02 §2.12's
+                    // `UNVERIFIED:` model of when the bit goes up).
+                    | (u8::from(self.regs.sfr5 || self.regs.cc1_running()) << 5)
                     | (self.regs.scnt & 0x40)
                     | (u8::from(self.regs.sfr7) << 7)
             }
@@ -733,6 +758,13 @@ impl Sa1 {
     fn bwram_40(&self, mem: &CartMem, addr: Addr) -> Map {
         if mem.ram.is_empty() {
             return Map::Open;
+        }
+        if self.regs.cc1_running() && matches!(addr.bank(), 0x40..=0x43) {
+            // fullsnes "Terminate Character Conversion 1" names this window: stopping type 1
+            // "stops tile-data to be mapped to 400000h-43FFFFh on SNES-side", so while it runs
+            // the S-CPU reads the converted stream there instead of BW-RAM.
+            let out = (usize::from(addr.bank() - 0x40) << 16) | usize::from(addr.offset());
+            return Map::Converted(out);
         }
         let index = ((usize::from(addr.bank() & 0x03)) << 16) | usize::from(addr.offset());
         Map::BwRam(index & (mem.ram.len() - 1))
@@ -899,5 +931,135 @@ impl Sa1 {
             return Err(StateError::BadValue);
         }
         Ok(())
+    }
+}
+
+/// The character-conversion model (spec 02 §2.12). `DCNT.7` enables the DMA unit, `DCNT.5`
+/// selects character conversion and `DCNT.4` picks type 1 (automatic: the S-CPU reads the
+/// converted tiles from its `$40:0000-$43:FFFF`) over type 2 (semi-automatic: the SA-1 writes
+/// pixels to `BRF` and I-RAM gets the tiles). `CDMA.7` terminates type 1, which is what takes
+/// the forwarded window away (fullsnes "Terminate Character Conversion 1": "1=Terminate DMA").
+impl Regs {
+    /// Type 1 is running: the S-CPU's `$40:0000-$43:FFFF` answers with the converted stream.
+    pub(super) fn cc1_running(&self) -> bool {
+        self.dcnt & 0xB0 == 0xB0 && self.cdma & 0x80 == 0
+    }
+
+    /// Type 2 is running: `BRF` writes are converted into the I-RAM buffer.
+    pub(super) fn cc2_running(&self) -> bool {
+        self.dcnt & 0xB0 == 0xA0
+    }
+
+    /// Bits per pixel: `CDMA.0-1` (0 = 8, 1 = 4, 2 = 2). The reserved value is modelled as 8.
+    pub(super) fn cc_depth(&self) -> u32 {
+        match self.cdma & 0x03 {
+            1 => 4,
+            2 => 2,
+            _ => 8,
+        }
+    }
+
+    /// Characters per line: `CDMA.2-4`, one to 32 (`UNVERIFIED:` the model's ceiling).
+    pub(super) fn cc_chars_per_line(&self) -> u32 {
+        1 << ((self.cdma >> 2) & 0x07).min(5)
+    }
+
+    /// The bit-map view's depth: `BBF.7` (0 = 4-bit, 1 = 2-bit).
+    pub(super) fn bitmap_depth(&self) -> u32 {
+        if self.bbf & 0x80 != 0 { 2 } else { 4 }
+    }
+}
+
+/// `depth` bits at bit offset `bit` in BW-RAM, least significant bit first. This is the model
+/// the bit-map view and type 1 share (spec 02 §2.6; fullsnes "BBF": "600001h.Bit0-1 or
+/// Bit0-3 mirrors to 400000h.Bit2-3 or 400000h.Bit4-7").
+pub(super) fn read_bits(ram: &[u8], bit: u32, depth: u32) -> u8 {
+    if ram.is_empty() {
+        return 0;
+    }
+    let mask = ram.len() as u32 - 1;
+    let byte = bit >> 3;
+    let window = u32::from(ram[(byte & mask) as usize])
+        | (u32::from(ram[((byte + 1) & mask) as usize]) << 8);
+    ((window >> (bit & 7)) & ((1 << depth) - 1)) as u8
+}
+
+/// Stores `value`'s low `depth` bits at bit offset `bit`, the inverse of [`read_bits`].
+pub(super) fn write_bits(ram: &mut [u8], bit: u32, depth: u32, value: u8) {
+    if ram.is_empty() {
+        return;
+    }
+    let mask = ram.len() as u32 - 1;
+    let byte = bit >> 3;
+    let field = ((1u32 << depth) - 1) << (bit & 7);
+    let low = (byte & mask) as usize;
+    let window = u32::from(ram[low]) | (u32::from(ram[((byte + 1) & mask) as usize]) << 8);
+    let next = (window & !field) | ((u32::from(value) << (bit & 7)) & field);
+    ram[low] = next as u8;
+    if field >> 8 != 0 {
+        let high = ((byte + 1) & mask) as usize;
+        ram[high] = (next >> 8) as u8;
+    }
+}
+
+/// One byte of the type 1 stream at `$40:0000` (spec 02 §2.12's `UNVERIFIED:` model).
+///
+/// The stream is the bitmap at `SDA` encoded as SNES tile bytes, left to right and top to
+/// bottom, `CDMA.2-4` characters per line of eight rows each. Within a tile, plane 0 sits in
+/// bytes `00h,02h,04h,..` and plane 1 in `01h,03h,..`, plane 2 in `10h,12h,..` — the quote in
+/// §2.12 — so byte `(plane / 2) * 16 + (plane % 2) + 2 * row` carries the row's plane bits,
+/// the leftmost pixel in bit 7.
+pub(super) fn cc1_byte(regs: &Regs, ram: &[u8], out: usize) -> u8 {
+    let depth = regs.cc_depth();
+    let per_char = (depth * 8) as usize;
+    let chars = regs.cc_chars_per_line();
+    let tile = (out / per_char) as u32;
+    let within = out % per_char;
+    let plane = (within / 16) as u32 * 2 + (within & 1) as u32;
+    let row = ((within % 16) >> 1) as u32;
+    let tile_row = tile / chars;
+    let tile_col = tile % chars;
+    let stride = chars * 8 * depth;
+    let mut byte = 0u8;
+    for column in 0..8u32 {
+        let bit = regs.sda.wrapping_mul(8)
+            + (tile_row * 8 + row) * stride
+            + (tile_col * 8 + column) * depth;
+        if read_bits(ram, bit, depth) >> plane & 1 != 0 {
+            byte |= 1 << (7 - column);
+        }
+    }
+    byte
+}
+
+/// Converts the eight pixels just written to one `BRF` row into the I-RAM buffer (spec 02
+/// §2.12's `UNVERIFIED:` model). `half` is which of `$2240+x+(y and 1)`'s two eight-byte rows
+/// was written; the rows arrive in order and every eighth row completes one character, so the
+/// buffer alternates between its two halves at `DDA`. `SFR.5` (and `CFR.5`, the SA-1's own
+/// copy) says a character is ready.
+pub(super) fn convert_row(regs: &mut Regs, iram: &mut [u8; IRAM_SIZE], half: usize) {
+    let depth = regs.cc_depth();
+    let per_char = (depth * 8) as usize;
+    let row = (regs.conv_pos & 7) as usize;
+    let base = (regs.dda as usize & 0x7FF) + (((regs.conv_pos as usize) >> 3) & 1) * per_char;
+    let mask = if depth >= 8 { 0xFF } else { (1u8 << depth) - 1 };
+    for column in 0..8usize {
+        let pixel = regs.brf[half * 8 + column] & mask;
+        for plane in 0..depth as usize {
+            let at = (base + (plane / 2) * 16 + (plane % 2) + 2 * row) & (IRAM_SIZE - 1);
+            let bit = 1u8 << (7 - column);
+            if pixel >> plane & 1 != 0 {
+                iram[at] |= bit;
+            } else {
+                iram[at] &= !bit;
+            }
+        }
+    }
+    if row == 7 {
+        regs.sfr5 = true;
+        regs.cfr5 = true;
+        regs.conv_pos = (((regs.conv_pos >> 3) ^ 1) & 1) << 3;
+    } else {
+        regs.conv_pos = (regs.conv_pos & !7) | (row as u16 + 1);
     }
 }

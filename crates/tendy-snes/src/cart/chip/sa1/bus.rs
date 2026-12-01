@@ -9,7 +9,7 @@
 //! gives the SA-1 10.74 MHz and nothing per region, so first light charges every access one SA-1
 //! cycle (2 master ticks); [`Sa1Timing`] is the one place a measurement changes (spec 02 §3.5).
 
-use super::{IRAM_SIZE, Mmc, Regs};
+use super::{IRAM_SIZE, Mmc, Regs, convert_row, read_bits, write_bits};
 use crate::addr::Addr;
 use crate::cart::chip::CartMem;
 use crate::cpu::Vector;
@@ -52,6 +52,11 @@ pub(super) enum Map {
     IRam(usize),
     /// An offset inside BW-RAM.
     BwRam(usize),
+    /// One byte of the type 1 character-conversion stream, by its position in the window the
+    /// S-CPU reads (`$40:0000-$43:FFFF` while the conversion runs).
+    Converted(usize),
+    /// The bit-map view: the pixel index the byte addresses (spec 02 §2.6).
+    Bitmap(u32),
     /// A register at `$2200-$23FF`.
     Reg(u16),
     /// The chip claims the address and nothing drives the bus.
@@ -97,9 +102,10 @@ impl Sa1Bus<'_, '_> {
                 _ => Map::Open,
             },
             0x40..=0x4F => self.bwram_40(addr),
-            // The bit-map view is its own decode and lands with the character-conversion work
-            // (spec 02 §3.0 PR E); until then the window is unmapped.
-            0x60..=0x6F => Map::Open,
+            // The bit-map view is its own decode (spec 02 §2.6): one byte per pixel, scattered
+            // into the packed 2/4-bit array at `$40:0000` by pixel index. fullsnes "BBF":
+            // "600001h.Bit0-1 or Bit0-3 mirrors to 400000h.Bit2-3 or 400000h.Bit4-7".
+            0x60..=0x6F => self.bitmap_view((usize::from(bank - 0x60) << 16) | usize::from(offset)),
             0xC0..=0xFF => Map::Rom(self.mmc.hirom(bank, offset, self.rom_mask())),
             _ => Map::Open,
         }
@@ -107,6 +113,13 @@ impl Sa1Bus<'_, '_> {
 
     fn rom_mask(&self) -> usize {
         self.mem.rom.len().saturating_sub(1)
+    }
+
+    fn bitmap_view(&self, pixel: usize) -> Map {
+        if self.mem.ram.is_empty() {
+            return Map::Open;
+        }
+        Map::Bitmap(pixel as u32)
     }
 
     fn bwram_40(&self, addr: Addr) -> Map {
@@ -118,11 +131,15 @@ impl Sa1Bus<'_, '_> {
     }
 
     fn bwram_bmap(&self, offset: u16) -> Map {
-        if self.mem.ram.is_empty() || self.regs.bmap & 0x80 != 0 {
+        if self.mem.ram.is_empty() {
             return Map::Open;
         }
         let block = usize::from(self.regs.bmap & 0x7F);
         let index = (block << 13) | usize::from(offset & 0x1FFF);
+        // `BMAP.7` makes the window the bit-map view's block instead of the byte view's.
+        if self.regs.bmap & 0x80 != 0 {
+            return Map::Bitmap(index as u32);
+        }
         Map::BwRam(index & (self.mem.ram.len() - 1))
     }
 
@@ -214,7 +231,15 @@ impl Sa1Bus<'_, '_> {
             0x2227 => self.regs.cbwe = value,
             0x222A => self.regs.ciwp = value,
             0x223F => self.regs.bbf = value,
-            0x2240..=0x224F => self.regs.brf[usize::from(offset - 0x2240)] = value,
+            0x2240..=0x224F => {
+                let index = usize::from(offset - 0x2240);
+                self.regs.brf[index] = value;
+                // A row's last register completes it, and every eighth row completes one
+                // character (spec 02 §2.12's `UNVERIFIED:` model).
+                if index % 8 == 7 && self.regs.cc2_running() {
+                    convert_row(self.regs, self.iram, index / 8);
+                }
+            }
             0x2250 => {
                 self.regs.mcnt = value;
                 // "Writing Bit1=1 does reset the Sum" (fullsnes "SNES Cart SA-1 Arithmetic").
@@ -384,7 +409,13 @@ impl CpuBus for Sa1Bus<'_, '_> {
                 charge_region(self, Region::BwRam);
                 self.mem.ram[index]
             }
-            Map::Open => {
+            Map::Bitmap(pixel) => {
+                charge_region(self, Region::BwRam);
+                let depth = self.regs.bitmap_depth();
+                read_bits(self.mem.ram, pixel.wrapping_mul(depth), depth)
+            }
+            // The stream is the S-CPU's window; nothing on this side decodes to it.
+            Map::Converted(_) | Map::Open => {
                 self.charge(1);
                 self.mdr
             }
@@ -414,8 +445,21 @@ impl CpuBus for Sa1Bus<'_, '_> {
                     *self.mem.ram_dirty = true;
                 }
             }
-            // ROM stores are dropped; the unmapped ranges take and drop them too.
-            Map::Rom(_) | Map::Open => {}
+            Map::Bitmap(pixel) => {
+                charge_region(self, Region::BwRam);
+                let depth = self.regs.bitmap_depth();
+                let bit = pixel.wrapping_mul(depth);
+                // The view writes BW-RAM, so it sits under the same write-protect gate as the
+                // byte view (`CBWE`, and the `BWPA` boundary inside it).
+                let boundary = 256usize << (self.regs.bwpa & 0x0F);
+                if self.regs.cbwe & 0x80 != 0 || (bit >> 3) as usize >= boundary {
+                    write_bits(self.mem.ram, bit, depth, value);
+                    *self.mem.ram_dirty = true;
+                }
+            }
+            // ROM stores are dropped; the unmapped ranges take and drop them too. The converted
+            // window is the S-CPU's and is not writable from this side.
+            Map::Rom(_) | Map::Converted(_) | Map::Open => {}
         }
         self.mdr = value;
     }
@@ -427,7 +471,11 @@ impl CpuBus for Sa1Bus<'_, '_> {
             Map::Rom(index) => self.mem.rom.get(index).copied().unwrap_or(0xFF),
             Map::IRam(index) => self.iram[index],
             Map::BwRam(index) => self.mem.ram[index],
-            Map::Open => self.mdr,
+            Map::Bitmap(pixel) => {
+                let depth = self.regs.bitmap_depth();
+                read_bits(self.mem.ram, pixel.wrapping_mul(depth), depth)
+            }
+            Map::Converted(_) | Map::Open => self.mdr,
         }
     }
 

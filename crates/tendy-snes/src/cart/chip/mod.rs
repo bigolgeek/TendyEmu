@@ -45,6 +45,18 @@ pub enum Chip {
 }
 
 impl Chip {
+    /// Whether the cartridge drives this address on the S-CPU's A-bus.
+    ///
+    /// A DMA read of an address nothing drives returns open bus (fullsnes "Open Bus for DMA");
+    /// a coprocessor that claims the address is a driver like any other.
+    pub fn drives(&self, addr: Addr) -> bool {
+        match self {
+            // The GSU keeps the board's open-bus rule unchanged for now.
+            Chip::None | Chip::Gsu(_) => false,
+            Chip::Sa1(_) => sa1::Sa1::drives(addr),
+        }
+    }
+
     /// The save state's chip-kind tag. A new variant takes the next unused number.
     pub fn tag(&self) -> u8 {
         match self {

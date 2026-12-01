@@ -399,6 +399,9 @@ impl Bus {
         if !(bank < 0x40 || (0x80..0xC0).contains(&bank)) {
             return false;
         }
+        if self.cart.chip.drives(addr) {
+            return false;
+        }
         matches!(
             addr.offset(),
             0x2000..=0x20FF
