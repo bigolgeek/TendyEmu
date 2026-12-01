@@ -10,7 +10,6 @@ use tendy_snes::addr::Addr;
 use tendy_snes::cart::chip::CartMem;
 use tendy_snes::cart::chip::sa1::Sa1;
 use tendy_snes::cart::{Board, Cartridge, Chip, Chipset};
-use tendy_snes::checksum::crc32;
 use tendy_snes::machine::Machine;
 use tendy_snes::state::StateError;
 
@@ -50,22 +49,7 @@ fn cart_with(scpu: &[u8], sa1: &[u8], ram_code: u8, rom_bytes: usize) -> Cartrid
     let mut rom = common::synth_cart(Board::LoRom, rom_bytes, 0x35, ram_code, scpu);
     rom[SA1_AT..SA1_AT + sa1.len()].copy_from_slice(sa1);
     fix_checksum(&mut rom);
-
-    // Until the flip, the loader refuses the family; load a chipset-$00 twin and put the real
-    // image, header byte and chip back.
-    let mut twin = rom.clone();
-    twin[HEADER + 0x16] = 0x00;
-    fix_checksum(&mut twin);
-    let mut cart = Cartridge::new(twin).expect("the plain twin loads");
-    cart.rom = rom;
-    cart.rom_crc32 = crc32(&cart.rom);
-    cart.rom_mask = cart.rom.len() - 1;
-    cart.header.chipset_byte = 0x35;
-    cart.header.checksum_ok = true;
-    cart.chipset = Chipset::Sa1;
-    cart.ram = vec![0; Chipset::Sa1.ram_len(ram_code)];
-    cart.chip = Chip::Sa1(Box::new(Sa1::new()));
-    cart
+    Cartridge::new(rom).expect("the SA-1 cartridge loads")
 }
 
 fn machine(scpu: &[u8], sa1: &[u8], ram_code: u8, rom_bytes: usize) -> Machine {
@@ -323,17 +307,17 @@ fn sa1_nmi_reaches_the_scpu() {
 }
 
 #[test]
-fn the_loader_still_refuses_the_family_this_leg() {
-    // PR B ships the chip, not the flip; `is_supported` stays false until the loader commit.
-    assert!(!Chipset::Sa1.is_supported());
-    let rom = common::synth_cart(Board::LoRom, 0x8000, 0x35, 0, &[0xEA]);
-    let Err(refusal) = Cartridge::new(rom) else {
-        panic!("refused until the flip");
-    };
-    assert_eq!(
-        refusal.to_string(),
-        "refused: SA-1, not in v1 ($FFD6 = $35)"
+fn sa1_loader_accepts_the_family() {
+    // The flip: `$FFD6 = $35` builds the cartridge with the chip in reset instead of refusing it.
+    assert!(Chipset::Sa1.is_supported());
+    let rom = common::synth_cart(Board::LoRom, 0x8000, 0x35, 2, &[0xEA]);
+    let cart = Cartridge::new(rom).expect("the SA-1 family loads");
+    assert_eq!(cart.chipset, Chipset::Sa1);
+    assert!(
+        matches!(cart.chip, Chip::Sa1(_)),
+        "the chip is on the board"
     );
+    assert_eq!(cart.ram.len(), 4096, "the $FFD8 code picks the BW-RAM");
 }
 
 // ---- PR C: the SA-1's own bus, interrupts, the timer and stepping -------------------------

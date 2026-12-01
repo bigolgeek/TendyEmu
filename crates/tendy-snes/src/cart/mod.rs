@@ -83,13 +83,19 @@ impl Cartridge {
         let ram_len = chipset.ram_len(header.ram_size_code);
         let rom_mask = rom.len() - 1;
         let rom_crc32 = crate::checksum::crc32(&rom);
+        // The SA-1 is the first chip on the board; its second CPU starts held in reset
+        // (spec 02 §2.3).
+        let chip = match chipset {
+            Chipset::Sa1 => Chip::Sa1(Box::default()),
+            _ => Chip::None,
+        };
         Ok(Cartridge {
             rom,
             ram: vec![0; ram_len],
             header,
             board,
             chipset,
-            chip: Chip::None,
+            chip,
             rom_crc32,
             ram_dirty: false,
             rom_mask,

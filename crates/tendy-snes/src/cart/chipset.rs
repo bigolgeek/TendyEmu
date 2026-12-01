@@ -133,7 +133,7 @@ impl Chipset {
     pub fn is_supported(self) -> bool {
         matches!(
             self,
-            Chipset::Rom | Chipset::RomRam | Chipset::RomRamBattery
+            Chipset::Rom | Chipset::RomRam | Chipset::RomRamBattery | Chipset::Sa1
         )
     }
 

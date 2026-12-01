@@ -129,10 +129,10 @@ ffd6_2e = refused: unknown, not in v1 ($FFD6 = $2E)
 ffd6_2f = refused: unknown, not in v1 ($FFD6 = $2F)
 ffd6_30 = refused: unknown, not in v1 ($FFD6 = $30)
 ffd6_31 = refused: unknown, not in v1 ($FFD6 = $31)
-ffd6_32 = refused: SA-1, not in v1 ($FFD6 = $32)
-ffd6_33 = refused: SA-1, not in v1 ($FFD6 = $33)
-ffd6_34 = refused: SA-1, not in v1 ($FFD6 = $34)
-ffd6_35 = refused: SA-1, not in v1 ($FFD6 = $35)
+ffd6_32 = ok
+ffd6_33 = ok
+ffd6_34 = ok
+ffd6_35 = ok
 ffd6_36 = refused: unknown, not in v1 ($FFD6 = $36)
 ffd6_37 = refused: unknown, not in v1 ($FFD6 = $37)
 ffd6_38 = refused: unknown, not in v1 ($FFD6 = $38)
