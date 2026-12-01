@@ -91,6 +91,14 @@ impl Chip {
         }
     }
 
+    /// Whether the chip pulls the S-CPU's `/NMI` low. The S-CPU's `$4200.7` gates it at the CPU.
+    pub fn nmi(&self) -> bool {
+        match self {
+            Chip::None => false,
+            Chip::Sa1(sa1) => sa1.nmi(),
+        }
+    }
+
     /// The console's reset reaches the chip.
     pub fn reset(&mut self, mem: &mut CartMem) {
         match self {

@@ -14,6 +14,7 @@
 mod bus;
 mod mmc;
 
+pub use bus::Sa1Timing;
 pub use mmc::Mmc;
 
 use crate::addr::Addr;
@@ -195,6 +196,24 @@ impl Default for Regs {
     }
 }
 
+impl Regs {
+    /// The `$2231-$2239` rows both CPUs write: the normal DMA's parameters (spec §2.11).
+    pub(super) fn write_shared(&mut self, offset: u16, value: u8) -> bool {
+        match offset {
+            0x2231 => self.cdma = value,
+            0x2232 => self.sda = (self.sda & 0xFFFF00) | u32::from(value),
+            0x2233 => self.sda = (self.sda & 0xFF00FF) | (u32::from(value) << 8),
+            0x2234 => self.sda = (self.sda & 0x00FFFF) | (u32::from(value) << 16),
+            0x2235 => self.dda = (self.dda & 0xFF00) | u16::from(value),
+            0x2236 => self.dda = (self.dda & 0x00FF) | (u16::from(value) << 8),
+            0x2238 => self.dtc = (self.dtc & 0xFF00) | u16::from(value),
+            0x2239 => self.dtc = (self.dtc & 0x00FF) | (u16::from(value) << 8),
+            _ => return false,
+        }
+        true
+    }
+}
+
 /// The SA-1 chip.
 #[derive(Clone)]
 pub struct Sa1 {
@@ -218,6 +237,8 @@ pub struct Sa1 {
     pub held_in_reset: bool,
     /// `CCNT.6`: the SA-1 is stopped at an instruction boundary.
     pub wait: bool,
+    /// What one SA-1 access costs, per region. Not part of the state: it is build data.
+    pub timing: Sa1Timing,
 }
 
 /// The bus the SA-1's `Cpu::new` reads its power-on vector from. The registers are zero at
@@ -276,6 +297,7 @@ impl Sa1 {
             synced: 0,
             held_in_reset: true,
             wait: false,
+            timing: Sa1Timing::default(),
         }
     }
 
@@ -304,9 +326,95 @@ impl Sa1 {
         self.read_scpu(mem, addr, 0xFF)
     }
 
-    /// Advances the SA-1 by `master_ticks` of master clock.
-    pub fn tick(&mut self, _mem: &mut CartMem, master_ticks: u32) {
+    /// Advances the whole chip by `master_ticks` of master clock: the timer always, then the CPU
+    /// while it has budget (spec 02 §3.5). A held or waiting CPU is not stepped, but the timer
+    /// keeps counting — the model §2.8 makes for both hold bits.
+    pub fn tick(&mut self, mem: &mut CartMem, master_ticks: u32) {
         self.synced = self.synced.saturating_add(u64::from(master_ticks));
+        self.elapsed = self.elapsed.saturating_add(u64::from(master_ticks));
+        self.advance_timer(master_ticks);
+        // DMA and the maths unit advance here in PR D.
+        if self.held_in_reset || self.wait {
+            self.credit = self.credit.min(0);
+            return;
+        }
+        self.credit = self.credit.saturating_add(master_ticks as i32);
+        while self.credit > 0 {
+            let spent = self.step_cpu(mem);
+            self.credit -= spent;
+        }
+    }
+
+    /// Brings the chip to the master time `now`. `Bus::tick` delivers every tick in order, so
+    /// this normally does nothing; it is the guard when one has not been delivered yet (§3.5).
+    fn catch_up(&mut self, mem: &mut CartMem, now: u64) {
+        if now > self.synced {
+            let delta = (now - self.synced).min(u64::from(u32::MAX)) as u32;
+            self.tick(mem, delta);
+        }
+    }
+
+    /// Runs one SA-1 instruction and returns the master ticks it spent.
+    fn step_cpu(&mut self, mem: &mut CartMem) -> i32 {
+        let Sa1 {
+            cpu,
+            regs,
+            iram,
+            mmc,
+            timing,
+            ..
+        } = self;
+        let mut bus = bus::Sa1Bus {
+            regs,
+            iram,
+            mmc,
+            mem,
+            timing,
+            clock: 0,
+            sub: 0,
+            mdr: 0,
+        };
+        cpu.step(&mut bus) as i32
+    }
+
+    /// One step of the free-running H/V counter, one dot per four master ticks, 341 dots by 262
+    /// lines (fullsnes "SNES Cart SA-1 Timer"; `DOTS_PER_LINE`/`LINES_PER_FRAME` in `lib.rs`).
+    fn advance_timer(&mut self, master_ticks: u32) {
+        self.regs.phase += master_ticks;
+        let dots = self.regs.phase / 4;
+        self.regs.phase %= 4;
+        for _ in 0..dots {
+            let before = self.timer_match();
+            self.regs.dot += 1;
+            if self.regs.dot == 341 {
+                self.regs.dot = 0;
+                self.regs.line += 1;
+                if self.regs.line == 262 {
+                    self.regs.line = 0;
+                }
+            }
+            // A match raises `CFR.6` on the edge only; the flag stays up until the SA-1
+            // acknowledges it (§2.9's "flag whatever the enable says" model).
+            if !before && self.timer_match() {
+                self.regs.cfr6 = true;
+            }
+        }
+    }
+
+    /// Whether the enabled compare values match the counter right now. Linear mode is not built
+    /// (spec 02 §2.10: it never fires until the register log shows a cartridge using it).
+    fn timer_match(&self) -> bool {
+        let tmc = self.regs.tmc;
+        if tmc & 0x80 != 0 {
+            return false;
+        }
+        let h = tmc & 0x01 != 0;
+        let v = tmc & 0x02 != 0;
+        if !h && !v {
+            return false;
+        }
+        (!h || self.regs.dot == self.regs.hcnt & 0x1FF)
+            && (!v || self.regs.line == self.regs.vcnt & 0x1FF)
     }
 
     /// The S-CPU's IRQ line: `SFR.7 AND SIE.7`, or `SFR.5 AND SIE.5`.
@@ -315,7 +423,10 @@ impl Sa1 {
             || (self.regs.sfr5 && self.regs.sie & 0x20 != 0)
     }
 
-    fn catch_up(&mut self, _mem: &mut CartMem, _now: u64) {}
+    /// The `$2200.4` NMI request: a level on the S-CPU's `/NMI` until `$2202.4` clears it.
+    pub fn nmi(&self) -> bool {
+        self.regs.cfr4
+    }
 
     fn read_scpu(&self, mem: &CartMem, addr: Addr, open_bus: u8) -> u8 {
         match self.decode_scpu(mem, addr) {
@@ -417,6 +528,9 @@ impl Sa1 {
                 if value & 0x20 != 0 {
                     self.regs.sfr5 = false;
                 }
+                if value & 0x10 != 0 {
+                    self.regs.cfr4 = false;
+                }
             }
             0x2203 => self.regs.crv = (self.regs.crv & 0xFF00) | u16::from(value),
             0x2204 => self.regs.crv = (self.regs.crv & 0x00FF) | (u16::from(value) << 8),
@@ -432,16 +546,10 @@ impl Sa1 {
             0x2226 => self.regs.sbwe = value,
             0x2228 => self.regs.bwpa = value,
             0x2229 => self.regs.siwp = value,
-            // `Both` registers: the S-CPU drives the normal DMA's registers (§2.11).
-            0x2231 => self.regs.cdma = value,
-            0x2232 => self.regs.sda = (self.regs.sda & 0xFFFF00) | u32::from(value),
-            0x2233 => self.regs.sda = (self.regs.sda & 0xFF00FF) | (u32::from(value) << 8),
-            0x2234 => self.regs.sda = (self.regs.sda & 0x00FFFF) | (u32::from(value) << 16),
-            0x2235 => self.regs.dda = (self.regs.dda & 0xFF00) | u16::from(value),
-            0x2236 => self.regs.dda = (self.regs.dda & 0x00FF) | (u16::from(value) << 8),
-            0x2238 => self.regs.dtc = (self.regs.dtc & 0xFF00) | u16::from(value),
-            0x2239 => self.regs.dtc = (self.regs.dtc & 0x00FF) | (u16::from(value) << 8),
-            _ => {}
+            // `Both` registers: either CPU drives the normal DMA's parameters (§2.11).
+            _ => {
+                self.regs.write_shared(offset, value);
+            }
         }
     }
 

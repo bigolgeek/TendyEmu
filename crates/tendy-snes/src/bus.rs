@@ -828,9 +828,10 @@ impl Bus {
         }
     }
 
-    /// `io.nmi_enable && RDNMI.7`, with the enable bit read from `NMITIMEN` bit 7.
+    /// `io.nmi_enable && RDNMI.7`, with the enable bit read from `NMITIMEN` bit 7 — or the
+    /// cartridge's own `/NMI`, which `$4200.7` gates at the CPU like any other source.
     pub fn nmi_pending(&self) -> bool {
-        self.io.nmitimen & 0x80 != 0 && (self.io.nmi_flag || self.ppu.nmi)
+        self.io.nmitimen & 0x80 != 0 && (self.io.nmi_flag || self.ppu.nmi || self.cart.nmi())
     }
 
     /// `NMITIMEN` bits 5-4 non-zero and the H/V flag raised, **or the cartridge's own `/IRQ`**.
