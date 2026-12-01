@@ -384,13 +384,14 @@ impl Gsu {
                 self.write_dreg(value);
             }
             Op::Not => {
-                let value = !self.dreg_value();
+                // fullsnes "GSU-n CPU ALU Opcodes": `4F not Rd,Rs`, one source.
+                let value = !self.sreg_value();
                 self.set_flag(OV, false);
                 self.set_sz(value);
                 self.write_dreg(value);
             }
             Op::Lsr => {
-                let a = self.dreg_value();
+                let a = self.sreg_value();
                 self.set_flag(CY, a & 1 != 0);
                 let value = a >> 1;
                 self.set_flag(S, false);
@@ -398,14 +399,14 @@ impl Gsu {
                 self.write_dreg(value);
             }
             Op::Asr => {
-                let a = self.dreg_value();
+                let a = self.sreg_value();
                 self.set_flag(CY, a & 1 != 0);
                 let value = (a >> 1) | (a & 0x8000);
                 self.set_sz(value);
                 self.write_dreg(value);
             }
             Op::Rol => {
-                let a = self.dreg_value();
+                let a = self.sreg_value();
                 let carry = u16::from(self.flag(CY));
                 self.set_flag(CY, a & 0x8000 != 0);
                 let value = (a << 1) | carry;
@@ -413,7 +414,7 @@ impl Gsu {
                 self.write_dreg(value);
             }
             Op::Ror => {
-                let a = self.dreg_value();
+                let a = self.sreg_value();
                 let carry = u16::from(self.flag(CY)) << 15;
                 self.set_flag(CY, a & 1 != 0);
                 let value = (a >> 1) | carry;
@@ -421,7 +422,7 @@ impl Gsu {
                 self.write_dreg(value);
             }
             Op::Div2 => {
-                let a = self.dreg_value();
+                let a = self.sreg_value();
                 self.set_flag(CY, a & 1 != 0);
                 let value = if a == 0xFFFF {
                     0
@@ -442,34 +443,39 @@ impl Gsu {
                 self.set_sz(value);
             }
             Op::Swap => {
-                let a = self.dreg_value();
+                // fullsnes "GSU-n CPU ALU Opcodes": `4D swap Rd,Rs` — Rd = Rs, bytes exchanged.
+                let a = self.sreg_value();
                 let value = a.rotate_right(8);
                 self.set_sz(value);
                 self.write_dreg(value);
             }
             Op::Sex => {
-                let value = self.dreg_value() as u8 as i8 as i16 as u16;
+                let value = self.sreg_value() as u8 as i8 as i16 as u16;
                 self.set_sz(value);
                 self.write_dreg(value);
             }
             Op::Lob => {
-                let value = self.dreg_value() & 0x00FF;
-                self.set_sz(value);
+                // `9E lob Rd,Rs ;Rd=Rs AND FFh ;SF=Bit7`: S is the low byte's top bit, not bit 15.
+                let value = self.sreg_value() & 0x00FF;
+                self.set_flag(S, value & 0x0080 != 0);
+                self.set_flag(Z, value == 0);
                 self.write_dreg(value);
             }
             Op::Hib => {
-                let value = self.dreg_value() >> 8;
-                self.set_sz(value);
+                // `C0 hib Rd,Rs ;Rd=Rs SHR 8 ;SF=Bit7`.
+                let value = self.sreg_value() >> 8;
+                self.set_flag(S, value & 0x0080 != 0);
+                self.set_flag(Z, value == 0);
                 self.write_dreg(value);
             }
             Op::Merge => {
-                // MERGE: the high byte of R7 and the high byte of R8; the flags are pattern tests.
-                let r7 = self.r[7];
-                self.set_flag(CY, r7 & 0xE0E0 == 0xE0E0);
-                self.set_flag(OV, r7 & 0xC0C0 == 0xC0C0);
-                self.set_flag(S, r7 & 0x8080 == 0x8080);
-                self.set_flag(Z, r7 & 0xF0F0 == 0);
-                let value = (r7 & 0xFF00) | (self.r[8] >> 8);
+                // `70 merge Rd`: the high byte of R7 over the high byte of R8, then the documented
+                // pattern tests on that result — each one is "nonzero", not "all bits set".
+                let value = (self.r[7] & 0xFF00) | (self.r[8] >> 8);
+                self.set_flag(S, value & 0x8080 != 0);
+                self.set_flag(OV, value & 0xC0C0 != 0);
+                self.set_flag(CY, value & 0xE0E0 != 0);
+                self.set_flag(Z, value & 0xF0F0 != 0);
                 self.write_dreg(value);
             }
             // ---- multiplies ----------------------------------------------------------------

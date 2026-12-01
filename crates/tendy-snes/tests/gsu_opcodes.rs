@@ -363,6 +363,151 @@ fn an_alu_op_reads_its_source_register_through_from() {
 }
 
 #[test]
+fn every_one_source_alu_op_reads_rs_and_writes_rd() {
+    // fullsnes "GSU-n CPU ALU Opcodes" and "GSU Rotate/Shift/Inc/Dec Opcodes": the ten one-source
+    // ops are `Rd = f(Rs)`. `TO R0` names the destination and `FROM R2` the source, so a body that
+    // read `Dreg` would answer `f(1111h)` and leave R2 alone.
+    let cases: &[(&str, &[u8], u16, u16, u16)] = &[
+        // (mnemonic, opcode, Rs, Rd after, CY after)
+        ("LSR", &[0x03], 0x0006, 0x0003, 0x0000),
+        ("ASR", &[0x96], 0x8002, 0xC001, 0x0000),
+        ("ROL", &[0x04], 0x8001, 0x0002, 0x0004),
+        ("ROR", &[0x97], 0x0001, 0x0000, 0x0004),
+        ("DIV2", &[0x3D, 0x96], 0xFFFF, 0x0000, 0x0004),
+        ("NOT", &[0x4F], 0x0F0F, 0xF0F0, 0x0000),
+        ("SWAP", &[0x4D], 0x1234, 0x3412, 0x0000),
+        ("SEX", &[0x95], 0x0080, 0xFF80, 0x0000),
+        ("LOB", &[0x9E], 0x1234, 0x0034, 0x0000),
+        ("HIB", &[0xC0], 0x1234, 0x0012, 0x0000),
+    ];
+    for (mnemonic, opcode, source, expected, carry) in cases {
+        let mut machine = gsu_machine(0x14);
+        let mut code = vec![
+            0xF0,
+            0x11,
+            0x11, // IWT R0,#1111h: the destination's old value
+            0xF2,
+            *source as u8,
+            (*source >> 8) as u8, // IWT R2,#Rs
+            0x10,                 // TO R0: Dreg = R0
+            0xB2,                 // FROM R2: Sreg = R2
+        ];
+        code.extend_from_slice(opcode);
+        code.push(0x00); // STOP
+        load_program(&mut machine, &code);
+        start(&mut machine, 0);
+        run(&mut machine, 64);
+        assert_eq!(
+            get_reg(&mut machine, 0),
+            *expected,
+            "{mnemonic} writes Rd from Rs"
+        );
+        assert_eq!(get_reg(&mut machine, 2), *source, "{mnemonic} leaves Rs");
+        assert_eq!(sfr(&mut machine) & 0x0004, *carry, "{mnemonic} carries out");
+    }
+}
+
+#[test]
+fn lob_and_hib_take_the_sign_from_bit_seven() {
+    // `9E lob Rd,Rs` and `C0 hib Rd,Rs` both say "SF=Bit7" (fullsnes), so S is the top bit of the
+    // eight-bit result, not of the sixteen-bit register.
+    let cases: &[(u8, u16, u16)] = &[
+        // (opcode, Rs, S after)
+        (0x9E, 0x0080, 0x0008),
+        (0x9E, 0x0010, 0x0000),
+        (0xC0, 0x8000, 0x0008),
+        (0xC0, 0x7F00, 0x0000),
+    ];
+    for (opcode, source, sign) in cases {
+        let mut machine = gsu_machine(0x14);
+        load_program(
+            &mut machine,
+            &[
+                0xF2,
+                *source as u8,
+                (*source >> 8) as u8, // IWT R2,#Rs
+                0x10,                 // TO R0
+                0xB2,                 // FROM R2
+                *opcode,
+                0x00, // STOP
+            ],
+        );
+        start(&mut machine, 0);
+        run(&mut machine, 64);
+        assert_eq!(
+            sfr(&mut machine) & 0x0008,
+            *sign,
+            "S after {opcode:02X}h of {source:04X}h"
+        );
+    }
+}
+
+#[test]
+fn merge_tests_its_flags_on_the_merged_result() {
+    // fullsnes "GSU Byte Operations": `merge Rd,r7,r8` is `R7 AND FF00h + R8/100h`, and each flag
+    // is "set if (result AND mask) is nonzero" — any bit, not all of them.
+    let cases: &[(u16, u16, u16, u16, u16)] = &[
+        // (R7, R8, Rd, flags to expect (Z 2, CY 4, S 8, OV 10), flags to refuse)
+        (0x8000, 0x0000, 0x8000, 0x001E, 0x0000),
+        (0x0000, 0x4000, 0x0040, 0x0016, 0x0008),
+        (0x0000, 0x0000, 0x0000, 0x0000, 0x001E),
+    ];
+    for (r7, r8, expected, set, clear) in cases {
+        let mut machine = gsu_machine(0x14);
+        load_program(
+            &mut machine,
+            &[
+                0xF7,
+                *r7 as u8,
+                (*r7 >> 8) as u8, // IWT R7,#r7
+                0xF8,
+                *r8 as u8,
+                (*r8 >> 8) as u8, // IWT R8,#r8
+                0x70,             // MERGE R0
+                0x00,             // STOP
+            ],
+        );
+        start(&mut machine, 0);
+        run(&mut machine, 64);
+        assert_eq!(
+            get_reg(&mut machine, 0),
+            *expected,
+            "Rd of {r7:04X}/{r8:04X}"
+        );
+        assert_eq!(
+            sfr(&mut machine) & 0x001E,
+            *set,
+            "flags of {r7:04X}/{r8:04X}"
+        );
+        assert_eq!(sfr(&mut machine) & 0x001E & *clear, 0, "not {clear:04X}");
+    }
+}
+
+#[test]
+fn an_ordinary_opcode_clears_the_prefix_registers() {
+    // fullsnes "GSU Prefix Opcodes": every opcode but a prefix or a branch resets Sreg and Dreg to
+    // R0, so a second `ADD R4` without its own prefix must use R0, not the R2 the first one set.
+    let mut machine = gsu_machine(0x14);
+    load_program(
+        &mut machine,
+        &[
+            0xF0, 0x00, 0x00, // IWT R0,#0000h
+            0xF2, 0x01, 0x00, // IWT R2,#0001h
+            0xF4, 0x02, 0x00, // IWT R4,#0002h
+            0x10, // TO R0
+            0xB2, // FROM R2
+            0x54, // ADD R4 -> R0 = R2 + R4 = 3
+            0x54, // ADD R4 -> R0 = R0 + R4 = 5: the prefixes are gone
+            0x00, // STOP
+        ],
+    );
+    start(&mut machine, 0);
+    run(&mut machine, 64);
+    assert_eq!(get_reg(&mut machine, 0), 5, "R0 after the second ADD");
+    assert_eq!(get_reg(&mut machine, 2), 1, "R2 is not the destination");
+}
+
+#[test]
 fn a_move_to_r15_jumps_and_takes_its_delay_slot_after_the_opcode() {
     let mut machine = gsu_machine(0x14);
     load_program(
