@@ -37,6 +37,10 @@ pub struct Header {
     pub header_offset: usize,
     /// A 512-byte SWC/UFO header was stripped.
     pub has_copier_header: bool,
+    /// `$FFBD`: the expansion RAM size code, present only when `$FFDA` is `33h`. A Super FX
+    /// board takes its RAM size from here (fullsnes "GSU Cartridge Header": 05h = 32 KiB,
+    /// 06h = 64 KiB), not from `$FFD8`.
+    pub expansion_ram_code: Option<u8>,
 }
 
 /// The three candidate header positions, in the order a tie goes to.
@@ -107,6 +111,11 @@ impl Header {
                 checksum_ok: (complement ^ checksum) == 0xFFFF && rom_checksum(rom, at) == checksum,
                 header_offset: at,
                 has_copier_header: false,
+                // fullsnes "Cartridge Extended Header": present when `$FFDA` = 33h, and then
+                // `$FFBD` (three bytes before the header) is the expansion RAM size code.
+                expansion_ram_code: (byte(h, 0x1A) == 0x33)
+                    .then(|| at.checked_sub(3).map(|i| rom[i]))
+                    .flatten(),
             },
             board,
         ))
