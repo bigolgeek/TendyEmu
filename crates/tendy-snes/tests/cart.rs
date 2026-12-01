@@ -229,7 +229,7 @@ fn every_refusal_class_starts_with_the_sweep_tag() {
     let sentences = [
         refusal(vec![0u8; 0x8000]),
         refusal(vec![0u8; 0x1000]),
-        refusal(common::synth_cart(Board::LoRom, 0x8000, 0x03, 0, &[0xEA])),
+        refusal(common::synth_cart(Board::LoRom, 0x8000, 0xE5, 0, &[0xEA])),
     ];
     for sentence in &sentences {
         assert!(

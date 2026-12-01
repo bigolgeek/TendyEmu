@@ -254,7 +254,9 @@ impl Gsu {
             return Region::None;
         }
         if matches!(low, 0x70 | 0x71) {
-            return Region::Ram(((usize::from(low) & 1) << 16) | usize::from(off));
+            // fullsnes "GSU Memory Map": `70-71` is 64 KiB, 32 KiB per bank (`RAMBR` picks the
+            // bank the GSU's own operand addressing sees).
+            return Region::Ram(((usize::from(low) & 1) << 15) | usize::from(off & 0x7FFF));
         }
         if matches!(low, 0x40..=0x5F) {
             return Region::Rom;
