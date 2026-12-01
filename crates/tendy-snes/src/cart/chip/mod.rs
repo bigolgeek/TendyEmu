@@ -15,6 +15,10 @@
 use crate::addr::Addr;
 use crate::state::{StateError, StateReader, StateWriter};
 
+pub mod gsu;
+
+use gsu::Gsu;
+
 /// The cartridge memory a chip may read or write, split from [`crate::cart::Cartridge`] so the
 /// chip borrow and the memory borrow are disjoint.
 pub struct CartMem<'a> {
@@ -33,6 +37,9 @@ pub struct CartMem<'a> {
 pub enum Chip {
     /// No coprocessor: every v1 cartridge.
     None,
+    /// The Super FX / GSU-1 / GSU-2 coprocessor. Boxed: its registers and pixel caches dwarf the
+    /// empty variant, and every `None` cartridge would otherwise carry the space.
+    Gsu(Box<Gsu>),
 }
 
 impl Chip {
@@ -40,42 +47,41 @@ impl Chip {
     pub fn tag(&self) -> u8 {
         match self {
             Chip::None => 0,
+            Chip::Gsu(_) => 5,
         }
     }
 
     /// The chip's answer to a read: `Some` when it decodes the address, `None` to fall through to
     /// the board.
-    pub fn read(
-        &mut self,
-        _mem: &mut CartMem,
-        _addr: Addr,
-        _now: u64,
-        _open_bus: u8,
-    ) -> Option<u8> {
+    pub fn read(&mut self, mem: &mut CartMem, addr: Addr, now: u64, open_bus: u8) -> Option<u8> {
         match self {
             Chip::None => None,
+            Chip::Gsu(chip) => chip.read(mem, addr, now, open_bus),
         }
     }
 
     /// The chip's answer to a write: `true` when it took the store, `false` to fall through.
-    pub fn write(&mut self, _mem: &mut CartMem, _addr: Addr, _value: u8, _now: u64) -> bool {
+    pub fn write(&mut self, mem: &mut CartMem, addr: Addr, value: u8, now: u64) -> bool {
         match self {
             Chip::None => false,
+            Chip::Gsu(chip) => chip.write(mem, addr, value, now),
         }
     }
 
     /// [`Chip::read`] with no side effects, for the debugger's entry and
     /// [`crate::bus::Bus::cart_peek`].
-    pub fn peek(&self, _mem: &CartMem, _addr: Addr) -> Option<u8> {
+    pub fn peek(&self, mem: &CartMem, addr: Addr) -> Option<u8> {
         match self {
             Chip::None => None,
+            Chip::Gsu(chip) => chip.peek(mem, addr),
         }
     }
 
     /// Runs the chip's own processor for `master_ticks` master clocks.
-    pub fn tick(&mut self, _mem: &mut CartMem, _master_ticks: u32) {
+    pub fn tick(&mut self, mem: &mut CartMem, master_ticks: u32) {
         match self {
             Chip::None => {}
+            Chip::Gsu(chip) => chip.tick(mem, master_ticks),
         }
     }
 
@@ -83,13 +89,15 @@ impl Chip {
     pub fn irq(&self) -> bool {
         match self {
             Chip::None => false,
+            Chip::Gsu(chip) => chip.irq(),
         }
     }
 
     /// The console's reset reaches the chip.
-    pub fn reset(&mut self, _mem: &mut CartMem) {
+    pub fn reset(&mut self, mem: &mut CartMem) {
         match self {
             Chip::None => {}
+            Chip::Gsu(chip) => chip.reset(mem),
         }
     }
 
@@ -98,6 +106,7 @@ impl Chip {
         w.u8(self.tag());
         match self {
             Chip::None => {}
+            Chip::Gsu(chip) => chip.save_state(w),
         }
     }
 
@@ -108,6 +117,7 @@ impl Chip {
         }
         match self {
             Chip::None => Ok(()),
+            Chip::Gsu(chip) => chip.load_state(r),
         }
     }
 }

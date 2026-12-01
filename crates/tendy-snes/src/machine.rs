@@ -117,7 +117,7 @@ impl Machine {
 
     /// Cartridge SRAM as the chip holds it, `None` when the cartridge has none.
     pub fn battery(&self) -> Option<&[u8]> {
-        if self.bus.cart.ram.is_empty() {
+        if !self.bus.cart.has_battery() {
             None
         } else {
             Some(self.bus.cart.ram())
@@ -129,7 +129,7 @@ impl Machine {
     /// A body longer than the chip is truncated and a shorter one fills the front, which is the
     /// rule; a cartridge with no SRAM refuses one.
     pub fn load_battery(&mut self, ram: &[u8]) -> Result<(), String> {
-        if self.bus.cart.ram.is_empty() {
+        if !self.bus.cart.has_battery() {
             return Err("the cartridge has no battery SRAM".to_string());
         }
         let len = self.bus.cart.ram.len().min(ram.len());

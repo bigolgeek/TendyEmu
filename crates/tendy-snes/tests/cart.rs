@@ -178,11 +178,10 @@ fn bad_checksum_still_loads() {
 #[test]
 fn refuses_a_coprocessor_with_its_name() {
     // fullsnes "Chipset (FFD6h)": the high nibble names the family and `x3h`..`x6h` are
-    // co-processor boards; only `$00`, `$01` and `$02` are shapes this build runs.
+    // co-processor boards; `$00`/`$01`/`$02` and the Super FX boards are the shapes this build
+    // runs, so the two GSU rows are checked by `a_superfx_board_is_a_chip_not_a_refusal`.
     let cases: &[(usize, u8, u8, &str)] = &[
         (0x8000, 0x03, 0x00, "DSP-1"),
-        (0x8000, 0x13, 0x00, "SuperFX/GSU-1"),
-        (0x20_0000, 0x15, 0x00, "SuperFX/GSU-2"),
         (0x8000, 0x25, 0x00, "OBC1"),
         (0x8000, 0x35, 0x00, "SA-1"),
         (0x8000, 0x45, 0x00, "S-DD1"),
@@ -206,6 +205,22 @@ fn refuses_a_coprocessor_with_its_name() {
 }
 
 #[test]
+fn a_superfx_board_is_a_chip_not_a_refusal() {
+    // #39: the six Super FX titles were refused by name; the board now carries a GSU and the
+    // RAM the extended header asks for.
+    use tendy_snes::cart::Chip;
+    for (size, byte) in [(0x8000usize, 0x13u8), (0x20_0000, 0x15)] {
+        let rom = common::synth_cart(Board::LoRom, size, byte, 0, &[0xEA]);
+        let cart = Cartridge::new(rom).expect("a Super FX image loads");
+        assert!(
+            matches!(cart.chip, Chip::Gsu(_)),
+            "$FFD6 = ${byte:02X} carries the chip"
+        );
+        assert_eq!(cart.ram().len(), 32 * 1024, "32 KiB with no $FFBD");
+    }
+}
+
+#[test]
 fn every_refusal_class_starts_with_the_sweep_tag() {
     // the sweep classifies a failed row as `refused:` on this one tag and calls everything
     // else a crash — the tag is that agreement, not a second list of names. `refusal.rs` is the
@@ -214,7 +229,7 @@ fn every_refusal_class_starts_with_the_sweep_tag() {
     let sentences = [
         refusal(vec![0u8; 0x8000]),
         refusal(vec![0u8; 0x1000]),
-        refusal(common::synth_cart(Board::LoRom, 0x8000, 0x13, 0, &[0xEA])),
+        refusal(common::synth_cart(Board::LoRom, 0x8000, 0x03, 0, &[0xEA])),
     ];
     for sentence in &sentences {
         assert!(

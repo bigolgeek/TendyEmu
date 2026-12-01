@@ -129,11 +129,11 @@ impl Chipset {
         }
     }
 
-    /// True for the three the v1 core runs: ROM only, ROM+RAM, ROM+RAM+battery.
+    /// True for the boards the core runs: the three plain ROM boards and the two Super FX ones.
     pub fn is_supported(self) -> bool {
         matches!(
             self,
-            Chipset::Rom | Chipset::RomRam | Chipset::RomRamBattery
+            Chipset::Rom | Chipset::RomRam | Chipset::RomRamBattery | Chipset::Gsu1 | Chipset::Gsu2
         )
     }
 

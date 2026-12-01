@@ -80,7 +80,20 @@ impl Cartridge {
                 byte: header.chipset_byte,
             });
         }
-        let ram_len = chipset.ram_len(header.ram_size_code);
+        let ram_len = match chipset {
+            // A Super FX board takes its RAM size from the extended header's expansion code, not
+            // from `$FFD8` (fullsnes "GSU Cartridge Header": `$FFBD` = 05h/06h for 32/64 KiB).
+            Chipset::Gsu1 | Chipset::Gsu2 => header
+                .expansion_ram_code
+                .map_or(32 * 1024, |code| 1024usize << code.min(7)),
+            _ => chipset.ram_len(header.ram_size_code),
+        };
+        let chip = match chipset {
+            // `VCR`: 1 on the GSU-1 boards, 4 on the GSU-2 (fullsnes "Known versions").
+            Chipset::Gsu1 => Chip::Gsu(Box::new(chip::gsu::Gsu::new(1))),
+            Chipset::Gsu2 => Chip::Gsu(Box::new(chip::gsu::Gsu::new(4))),
+            _ => Chip::None,
+        };
         let rom_mask = rom.len() - 1;
         let rom_crc32 = crate::checksum::crc32(&rom);
         Ok(Cartridge {
@@ -89,7 +102,7 @@ impl Cartridge {
             header,
             board,
             chipset,
-            chip: Chip::None,
+            chip,
             rom_crc32,
             ram_dirty: false,
             rom_mask,
@@ -118,6 +131,23 @@ impl Cartridge {
         }
         self.ram[i] = value;
         self.ram_dirty = true;
+    }
+
+    /// Whether the board's RAM is backed by a battery.
+    ///
+    /// A Super FX board's RAM is the size its extended header names, so `$FFD6`'s low nibble
+    /// decides (`x5`, `x6`, `x9` and `xA` are the battery codes). The v1 boards only ever allocate
+    /// RAM when the header asked for it, and every one of them is battery-backed.
+    pub fn has_battery(&self) -> bool {
+        if self.ram.is_empty() {
+            return false;
+        }
+        match self.chipset {
+            Chipset::Gsu1 | Chipset::Gsu2 => {
+                matches!(self.header.chipset_byte & 0x0F, 0x5 | 0x6 | 0x9 | 0xA)
+            }
+            _ => true,
+        }
     }
 
     /// The chip's read, if it has one; `None` leaves the address to the board decode.

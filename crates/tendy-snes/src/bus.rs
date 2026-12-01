@@ -585,7 +585,16 @@ impl Bus {
                 0x0000..=0x1FFF => return ReadSpace::Mirror,
                 0x2000..=0x20FF => return ReadSpace::Open,
                 0x2100..=0x21FF => return ReadSpace::Reg,
-                0x2200..=0x3FFF => return ReadSpace::Open,
+                0x2200..=0x3FFF => {
+                    // #39: a cartridge chip's ports are `$3000-$34FF`; with no chip behind them
+                    // the range is open bus, as it was in v1.
+                    if (0x3000..=0x34FF).contains(&offset)
+                        && !matches!(self.cart.chip, crate::cart::Chip::None)
+                    {
+                        return ReadSpace::Reg;
+                    }
+                    return ReadSpace::Open;
+                }
                 0x4000..=0x421F => return ReadSpace::Reg,
                 0x4220..=0x42FF => return ReadSpace::Open,
                 0x4300..=0x437F => return ReadSpace::Reg,
