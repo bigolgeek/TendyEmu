@@ -51,7 +51,8 @@ impl Chip {
     /// a coprocessor that claims the address is a driver like any other.
     pub fn drives(&self, addr: Addr) -> bool {
         match self {
-            Chip::None => false,
+            // The GSU keeps the board's open-bus rule unchanged for now.
+            Chip::None | Chip::Gsu(_) => false,
             Chip::Sa1(_) => sa1::Sa1::drives(addr),
         }
     }
