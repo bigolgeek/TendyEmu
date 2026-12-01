@@ -311,30 +311,93 @@ fn move_moves_and_the_with_prefix() {
     load_program(
         &mut machine,
         &[
-            0xF0, 0x34, 0x12, // IWT R0,#1234h
+            0xF1, 0x34, 0x12, // IWT R1,#1234h
             0x21, // WITH R1: Dreg = Sreg = R1 and B = 1
-            0x10, // MOVE R1,R0 (1n with B set): R1 := R0
+            0x10, // MOVE R0,R1 (`2s 1d`): R0 := R1
             0x00, // STOP
         ],
     );
     start(&mut machine, 0);
     run(&mut machine, 64);
-    assert_eq!(get_reg(&mut machine, 1), 0x1234, "MOVE Rd,Rs with Rd = R1");
+    assert_eq!(get_reg(&mut machine, 0), 0x1234, "the 1d byte names Rd");
+    assert_eq!(get_reg(&mut machine, 1), 0x1234, "the 2s byte names Rs");
 
-    // `1n` without `WITH` is `TO`, which selects the destination for the next opcode only.
+    // `1n` without `WITH` is `TO`, which selects only the destination (fullsnes "GSU Prefix
+    // Opcodes": `TO Rn` fills the Rd column, `FROM Rn` fills Rs, and anything else resets both to
+    // R0). So the source here is R0, not R1.
     let mut machine = gsu_machine(0x14);
     load_program(
         &mut machine,
         &[
             0xF1, 0x34, 0x12, // IWT R1,#1234h
             0x11, // TO R1
-            0x50, // ADD R0 -> R1 = R1 + R0
+            0x50, // ADD R0 -> R1 = R0 + R0
             0x00, // STOP
         ],
     );
     start(&mut machine, 0);
     run(&mut machine, 64);
-    assert_eq!(get_reg(&mut machine, 1), 0x1234, "R1 + R0 with R0 = 0");
+    assert_eq!(get_reg(&mut machine, 1), 0, "R0 + R0, with R0 = 0");
+}
+
+#[test]
+fn an_alu_op_reads_its_source_register_through_from() {
+    // `Rd = Rs <op> Rn` (fullsnes "GSU ALU Opcodes"). `FROM R2` picks the source, `TO R0` the
+    // destination, so the `OR` must use R2's value and leave R0's own value out of it.
+    let mut machine = gsu_machine(0x14);
+    load_program(
+        &mut machine,
+        &[
+            0xF0, 0xFF, 0xFF, // IWT R0,#FFFFh
+            0xF2, 0x00, 0x0F, // IWT R2,#0F00h
+            0xF3, 0xF0, 0x00, // IWT R3,#00F0h
+            0xB2, // FROM R2: Sreg = R2
+            0x10, // TO R0: Dreg = R0
+            0xC3, // OR R3 -> R0 = R2 OR R3
+            0x00, // STOP
+        ],
+    );
+    start(&mut machine, 0);
+    run(&mut machine, 64);
+    assert_eq!(get_reg(&mut machine, 0), 0x0FF0, "R2 OR R3, not R0 OR R3");
+}
+
+#[test]
+fn a_move_to_r15_jumps_and_takes_its_delay_slot_after_the_opcode() {
+    let mut machine = gsu_machine(0x14);
+    load_program(
+        &mut machine,
+        &[
+            0xF5, 0x07, 0x00, // IWT R5,#0007h
+            0x25, // WITH R5
+            0x1F, // MOVE R15,R5 -> 0007h; the pipe byte is the one at 0005h
+            0x02, // CACHE, the byte after the move: the delay slot
+            0xEA, // never fetched: the target is 0007h
+            0xA7, 0x33, // IBT R7,#33h, at the target
+            0x00, // STOP
+        ],
+    );
+    start(&mut machine, 0);
+    run(&mut machine, 128);
+    assert_eq!(
+        get_reg(&mut machine, 7),
+        0x0033,
+        "the delay slot ran, then execution continued at the target"
+    );
+    assert_eq!(get_reg(&mut machine, 15), 11, "STOP at 9: R15 = 9 + 2");
+}
+
+#[test]
+fn cache_aligns_its_window_on_the_address_after_the_opcode() {
+    let mut machine = gsu_machine(0x14);
+    let mut program = vec![0x01; 15]; // NOPs, so CACHE sits at 000Fh
+    program.push(0x02); // CACHE: R15 is 0010h after it, so CBR = 0010h
+    program.push(0x00); // STOP
+    load_program(&mut machine, &program);
+    start(&mut machine, 0);
+    run(&mut machine, 128);
+    let cbr = u16::from(port(&mut machine, 0x3E)) | (u16::from(port(&mut machine, 0x3F)) << 8);
+    assert_eq!(cbr, 0x0010, "CACHE at 000Fh: CBR = (000Fh + 1) AND FFF0h");
 }
 
 #[test]

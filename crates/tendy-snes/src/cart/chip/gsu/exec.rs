@@ -44,11 +44,16 @@ impl Gsu {
     }
 
     /// Writes `Rn`; `n = 15` is a jump, with the delay slot taken from the old `R15`.
+    ///
+    /// The jump is taken through [`Gsu::set_pc`] *before* the register is overwritten: fullsnes
+    /// "GSU Prefix Opcodes" says a jump still fetches the byte after the opcode as the pipe byte,
+    /// so the slot must be the old `R15`, not the target the write is about to load.
     fn write_reg(&mut self, n: u8, value: u16) {
         let register = usize::from(n & 0x0F);
-        self.r[register] = value;
         if register == 15 {
             self.set_pc(value);
+        } else {
+            self.r[register] = value;
         }
     }
 
@@ -138,7 +143,9 @@ impl Gsu {
             }
             Op::Nop | Op::Invalid => {}
             Op::Cache => {
-                self.cbr = op_addr & 0xFFF0;
+                // fullsnes "Code-Cache Loading Notes": CACHE sets CBR to `R15 AND FFF0h`, where R15
+                // is the address *after* the opcode.
+                self.cbr = self.r[15] & 0xFFF0;
                 self.cache_clear();
             }
             // ---- branches ------------------------------------------------------------------
@@ -213,10 +220,11 @@ impl Gsu {
             Op::Moves if !self.b_flag() => self.sreg = n,
             // ---- moves ---------------------------------------------------------------------
             Op::Move => {
-                // `1n` with B set: `MOVE Rd,Rn` — the byte names the source, `WITH`/`TO` the
-                // destination.
-                let value = self.r[usize::from(n & 0x0F)];
-                self.write_dreg(value);
+                // `2s 1d MOVE Rd,Rs` (fullsnes "GSU Prefix Opcodes"): the `2s` byte selected the
+                // source when it ran as WITH, and this `1d` byte selects the destination — `1n` is
+                // TO, which sets Rd. So the byte here names the register to write.
+                let value = self.sreg_value();
+                self.write_reg(n, value);
             }
             Op::Moves => {
                 // `Bn` with B set: `MOVES Rd,Rn`, OV = bit 7, S/Z as usual, CY untouched.
@@ -330,8 +338,12 @@ impl Gsu {
                 self.rpix(mem);
             }
             // ---- ALU -----------------------------------------------------------------------
+            // Every two-operand opcode is `Rd = Rs <op> Rn` (fullsnes "GSU ALU Opcodes"): the
+            // first operand is the *source* register (`Sreg`, set by `FROM`/`WITH`), the result
+            // goes to `Dreg` (set by `TO`/`WITH`). Reading `Dreg` for both is only the same
+            // answer when a `WITH` prefix made them equal.
             Op::AddR | Op::AddI | Op::AdcR | Op::AdcI => {
-                let a = self.dreg_value();
+                let a = self.sreg_value();
                 let b = if matches!(op, Op::AddR | Op::AdcR) {
                     self.r[usize::from(n & 0x0F)]
                 } else {
@@ -342,7 +354,7 @@ impl Gsu {
                 self.write_dreg(value);
             }
             Op::SubR | Op::SubI | Op::SbcR | Op::CmpR => {
-                let a = self.dreg_value();
+                let a = self.sreg_value();
                 let b = if matches!(op, Op::SubR | Op::SbcR | Op::CmpR) {
                     self.r[usize::from(n & 0x0F)]
                 } else {
@@ -355,7 +367,7 @@ impl Gsu {
                 }
             }
             Op::AndR | Op::AndI | Op::BicR | Op::BicI | Op::OrR | Op::OrI | Op::XorR | Op::XorI => {
-                let a = self.dreg_value();
+                let a = self.sreg_value();
                 let b = if matches!(op, Op::AndR | Op::BicR | Op::OrR | Op::XorR) {
                     self.r[usize::from(n & 0x0F)]
                 } else {
