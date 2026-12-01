@@ -98,10 +98,17 @@ pub struct Regs {
     pub cdma: u8,
     /// `$2232` SDA: the 24-bit DMA source.
     pub sda: u32,
-    /// `$2235` DDA: the 16-bit DMA destination.
-    pub dda: u16,
+    /// `$2235` DDA: the 18-bit DMA destination (16 bits in the register, two more at `$2237`).
+    pub dda: u32,
     /// `$2238` DTC: the transfer count.
     pub dtc: u16,
+    /// Internal DMA source offset. The registers read back as written, so the running transfer
+    /// counts on its own copy (spec 02 §2.11's `UNVERIFIED:` model, `sa1_dma_every_legal_pair`).
+    pub dma_src: u32,
+    /// Internal DMA destination offset, likewise.
+    pub dma_dst: u32,
+    /// Internal bytes left in the running transfer.
+    pub dma_left: u16,
     /// A DMA is in flight.
     pub dma_running: bool,
     /// Master ticks accumulated into the running DMA's next byte.
@@ -172,6 +179,9 @@ impl Regs {
             sda: 0,
             dda: 0,
             dtc: 0,
+            dma_src: 0,
+            dma_dst: 0,
+            dma_left: 0,
             dma_running: false,
             dma_acc: 0,
             conv_pos: 0,
@@ -197,20 +207,68 @@ impl Default for Regs {
 }
 
 impl Regs {
-    /// The `$2231-$2239` rows both CPUs write: the normal DMA's parameters (spec §2.11).
+    /// The `$2230-$2239` rows both CPUs write: the normal DMA's parameters and its start
+    /// (spec §2.11). Returns true when the offset was one of them.
     pub(super) fn write_shared(&mut self, offset: u16, value: u8) -> bool {
         match offset {
+            0x2230 => {
+                self.dcnt = value;
+                // Bit 7 = 0 disables: it stops a running transfer (fullsnes "SNES Cart SA-1 DMA
+                // Transfers": "DMA Enable (0=Disable, 1=Enable... and Clear Parameters?)").
+                if value & 0x80 == 0 {
+                    self.dma_running = false;
+                }
+            }
             0x2231 => self.cdma = value,
             0x2232 => self.sda = (self.sda & 0xFFFF00) | u32::from(value),
             0x2233 => self.sda = (self.sda & 0xFF00FF) | (u32::from(value) << 8),
             0x2234 => self.sda = (self.sda & 0x00FFFF) | (u32::from(value) << 16),
-            0x2235 => self.dda = (self.dda & 0xFF00) | u16::from(value),
-            0x2236 => self.dda = (self.dda & 0x00FF) | (u16::from(value) << 8),
+            0x2235 => self.dda = (self.dda & 0xFF00) | u32::from(value),
+            0x2236 => {
+                self.dda = (self.dda & 0x00FF) | (u32::from(value) << 8);
+                // The I-RAM destination is 11 bits and starts on this byte (spec 02 §2.11:
+                // "0-10 11bit I-RAM Offset (transfer starts after writing 2236h)").
+                if self.dcnt & 0x04 == 0 {
+                    self.begin_dma();
+                }
+            }
+            0x2237 => {
+                self.dda = (self.dda & 0xFFFF) | (u32::from(value & 0x03) << 16);
+                // The BW-RAM destination is 18 bits; its top two bits start the transfer.
+                if self.dcnt & 0x04 != 0 {
+                    self.begin_dma();
+                }
+            }
             0x2238 => self.dtc = (self.dtc & 0xFF00) | u16::from(value),
             0x2239 => self.dtc = (self.dtc & 0x00FF) | (u16::from(value) << 8),
             _ => return false,
         }
         true
+    }
+
+    /// Starts a normal DMA if the parameters select a legal source/destination pair, the DMA is
+    /// enabled and a length is set (spec 02 §2.11; fullsnes "Source and Destination may not be the
+    /// same devices"). The registers keep the written values; the transfer counts on its own.
+    fn begin_dma(&mut self) {
+        if self.dma_running || self.dcnt & 0x80 == 0 || self.dcnt & 0x20 != 0 || self.dtc == 0 {
+            return;
+        }
+        let source = self.dcnt & 0x03;
+        let destination = (self.dcnt >> 2) & 0x01;
+        let legal = matches!((source, destination), (0, 0) | (0, 1) | (1, 0) | (2, 1));
+        if !legal {
+            return;
+        }
+        self.dma_src = self.sda
+            & match source {
+                0 => 0x00FF_FFFF,
+                1 => 0x0003_FFFF,
+                _ => 0x0000_07FF,
+            };
+        self.dma_dst = self.dda & if destination == 0 { 0x07FF } else { 0x3_FFFF };
+        self.dma_left = self.dtc;
+        self.dma_acc = 0;
+        self.dma_running = true;
     }
 }
 
@@ -332,8 +390,10 @@ impl Sa1 {
     pub fn tick(&mut self, mem: &mut CartMem, master_ticks: u32) {
         self.synced = self.synced.saturating_add(u64::from(master_ticks));
         self.elapsed = self.elapsed.saturating_add(u64::from(master_ticks));
+        // Fixed order (spec 02 §3.5): timer, DMA, maths (committed at the $2254 write), then the
+        // CPU.
         self.advance_timer(master_ticks);
-        // DMA and the maths unit advance here in PR D.
+        self.advance_dma(mem, master_ticks);
         if self.held_in_reset || self.wait {
             self.credit = self.credit.min(0);
             return;
@@ -342,6 +402,88 @@ impl Sa1 {
         while self.credit > 0 {
             let spent = self.step_cpu(mem);
             self.credit -= spent;
+        }
+    }
+
+    /// The normal DMA engine over master ticks (spec 02 §2.11). One byte per SA-1 cycle from ROM
+    /// to I-RAM, one byte per two cycles for the other legal pairs (2 and 4 master ticks).
+    fn advance_dma(&mut self, mem: &mut CartMem, master_ticks: u32) {
+        if !self.regs.dma_running {
+            return;
+        }
+        // ROM (0) to I-RAM (destination bit clear): 2 master ticks a byte; otherwise 4.
+        let period = if self.regs.dcnt & 0x07 == 0 { 2 } else { 4 };
+        self.regs.dma_acc += master_ticks;
+        while self.regs.dma_running && self.regs.dma_acc >= period {
+            self.regs.dma_acc -= period;
+            self.dma_byte(mem);
+        }
+    }
+
+    /// One byte of a running normal DMA: read the source, store the destination, advance the
+    /// internal counters, and raise `CFR.5` on the last byte (fullsnes "SNES Cart SA-1 DMA
+    /// Transfers": a finished DMA sets `CFR.Bit5`).
+    fn dma_byte(&mut self, mem: &mut CartMem) {
+        let source = self.regs.dcnt & 0x03;
+        let value = match source {
+            0 => {
+                let index = self.dma_rom_offset(self.regs.dma_src, mem.rom.len());
+                mem.rom.get(index).copied().unwrap_or(0xFF)
+            }
+            1 => {
+                if mem.ram.is_empty() {
+                    0xFF
+                } else {
+                    mem.ram[self.regs.dma_src as usize & (mem.ram.len() - 1)]
+                }
+            }
+            _ => self.iram[self.regs.dma_src as usize & (IRAM_SIZE - 1)],
+        };
+        if self.regs.dcnt & 0x04 != 0 {
+            // BW-RAM stores by DMA are not gated by the write-protect registers (spec 02 §2.11's
+            // `UNVERIFIED:` model).
+            if !mem.ram.is_empty() {
+                let index = self.regs.dma_dst as usize & (mem.ram.len() - 1);
+                if mem.ram[index] != value {
+                    mem.ram[index] = value;
+                    *mem.ram_dirty = true;
+                }
+            }
+        } else {
+            self.iram[self.regs.dma_dst as usize & (IRAM_SIZE - 1)] = value;
+        }
+        self.regs.dma_src = self.regs.dma_src.wrapping_add(1)
+            & match source {
+                0 => 0x00FF_FFFF,
+                1 => 0x0003_FFFF,
+                _ => 0x0000_07FF,
+            };
+        self.regs.dma_dst = self.regs.dma_dst.wrapping_add(1)
+            & if self.regs.dcnt & 0x04 == 0 {
+                0x07FF
+            } else {
+                0x3_FFFF
+            };
+        self.regs.dma_left -= 1;
+        if self.regs.dma_left == 0 {
+            self.regs.dma_running = false;
+            self.regs.dma_acc = 0;
+            self.regs.cfr5 = true;
+        }
+    }
+
+    /// A DMA source byte address through the Super MMC's windows, the same translation the CPU's
+    /// reads use (fullsnes "SNES Cart SA-1 DMA Transfers": "24bit Memory Address (translated to
+    /// 23bit ROM Offset via 2220h..2223h)"). An address outside the ROM windows reads linearly
+    /// (`UNVERIFIED:`; no document says what the hardware does there).
+    fn dma_rom_offset(&self, addr: u32, rom_len: usize) -> usize {
+        let rom_mask = rom_len.saturating_sub(1);
+        let bank = (addr >> 16) as u8;
+        let offset = (addr & 0xFFFF) as u16;
+        match bank {
+            0x00..=0x3F | 0x80..=0xBF if offset >= 0x8000 => self.mmc.lorom(bank, offset, rom_mask),
+            0xC0..=0xFF => self.mmc.hirom(bank, offset, rom_mask),
+            _ => addr as usize & rom_mask,
         }
     }
 
@@ -654,8 +796,11 @@ impl Sa1 {
         w.u8(r.dcnt);
         w.u8(r.cdma);
         w.u32(r.sda);
-        w.u16(r.dda);
+        w.u32(r.dda);
         w.u16(r.dtc);
+        w.u32(r.dma_src);
+        w.u32(r.dma_dst);
+        w.u16(r.dma_left);
         w.bool(r.dma_running);
         w.u32(r.dma_acc);
         w.u16(r.conv_pos);
@@ -724,8 +869,11 @@ impl Sa1 {
         g.dcnt = r.u8()?;
         g.cdma = r.u8()?;
         g.sda = r.u32()?;
-        g.dda = r.u16()?;
+        g.dda = r.u32()?;
         g.dtc = r.u16()?;
+        g.dma_src = r.u32()?;
+        g.dma_dst = r.u32()?;
+        g.dma_left = r.u16()?;
         g.dma_running = r.bool()?;
         g.dma_acc = r.u32()?;
         g.conv_pos = r.u16()?;

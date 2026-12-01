@@ -103,7 +103,7 @@ fn a_state_with_a_different_chip_kind_is_refused() {
 fn a_version_3_state_is_refused() {
     // The chip-kind tag changed the layout, so the pre-tag version is refused as a wrong version
     // rather than misread.
-    assert_eq!(STATE_VERSION, 5);
+    assert_eq!(STATE_VERSION, 6);
     let mut machine = fresh_machine();
     let mut old = machine.encode_state();
     old[STATE_MAGIC.len()..STATE_MAGIC.len() + 2].copy_from_slice(&3u16.to_le_bytes());

@@ -73,8 +73,8 @@ audio = 0631e5d53fa6a325
 audio_peak = 0.000031
 # moved on purpose: real device state (#71)
 # moved on purpose: the chip-kind tag (#37)
-# moved on purpose: STATE_VERSION 5 (#38)
-state@3000 = c9ff7e7ea5a0ca68
+# moved on purpose: STATE_VERSION 6, the SA-1 DMA counters and the 18-bit DDA (#38)
+state@3000 = ac584921254f9e93
 state_len@3000 = 264714
 roundtrip@3000 = ok
 

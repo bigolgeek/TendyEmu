@@ -136,6 +136,16 @@ impl Sa1Bus<'_, '_> {
                 self.regs.vcr = self.regs.line & 0x1FF;
                 self.regs.hcr as u8
             }
+            // The high byte of VDP advances the bit stream when auto-increment is on (spec 02
+            // §2.14's model: "the read of $230D").
+            0x230C => self.regs.vdp as u8,
+            0x230D => {
+                let high = (self.regs.vdp >> 8) as u8;
+                if self.regs.vbd & 0x80 != 0 {
+                    advance_bits(self.regs, self.mem.rom);
+                }
+                high
+            }
             _ => self.peek_reg(offset),
         }
     }
@@ -154,7 +164,10 @@ impl Sa1Bus<'_, '_> {
                 (self.regs.result >> shift) as u8
             }
             0x230B => u8::from(self.regs.overflow) << 7,
-            // `$230C/$230D` VDP: the bit-stream port is PR D's; until then it is open bus.
+            // `$230C/$230D` VDP: the bit-stream port. This side-effect-free view does not advance
+            // the stream; the side-effecting read is `read_reg` (spec 02 §3.7).
+            0x230C => self.regs.vdp as u8,
+            0x230D => (self.regs.vdp >> 8) as u8,
             _ => self.mdr,
         }
     }
@@ -213,12 +226,30 @@ impl Sa1Bus<'_, '_> {
             0x2251 => self.regs.ma = (self.regs.ma & 0xFF00) | u16::from(value),
             0x2252 => self.regs.ma = (self.regs.ma & 0x00FF) | (u16::from(value) << 8),
             0x2253 => self.regs.mb = (self.regs.mb & 0xFF00) | u16::from(value),
-            // The `$2254` store starts the operation; the arithmetic itself is PR D's.
-            0x2254 => self.regs.mb = (self.regs.mb & 0x00FF) | (u16::from(value) << 8),
-            0x2258 => self.regs.vbd = value,
+            // The `$2254` store starts the operation (fullsnes "SNES Cart SA-1 Arithmetic Maths":
+            // "Writing to 2254h starts the operation"). The result commits here; the 5/6-cycle
+            // latency is not modelled (spec 02 §2.13's `UNVERIFIED:` model).
+            0x2254 => {
+                self.regs.mb = (self.regs.mb & 0x00FF) | (u16::from(value) << 8);
+                arithmetic(self.regs);
+            }
+            0x2258 => {
+                self.regs.vbd = value;
+                // The pseudo-code's "increment ... after writing VDB"; the model applies it to a
+                // VBD write and only in fixed mode (spec 02 §2.14).
+                if value & 0x80 == 0 {
+                    advance_bits(self.regs, self.mem.rom);
+                }
+            }
             0x2259 => self.regs.vda = (self.regs.vda & 0xFFFF00) | u32::from(value),
             0x225A => self.regs.vda = (self.regs.vda & 0xFF00FF) | (u32::from(value) << 8),
-            0x225B => self.regs.vda = (self.regs.vda & 0x00FFFF) | (u32::from(value) << 16),
+            0x225B => {
+                self.regs.vda = (self.regs.vda & 0x00FFFF) | (u32::from(value) << 16);
+                // "Preload occurs after writing VDA": bitpos = VDA * 8 and the 16-bit window at
+                // that byte (fullsnes "SNES Cart SA-1 Variable-Length Bit Processing").
+                self.regs.bitpos = (self.regs.vda & 0x00FF_FFFF) << 3;
+                preload_vdp(self.regs, self.mem.rom);
+            }
             _ => {
                 self.regs.write_shared(offset, value);
             }
@@ -235,6 +266,103 @@ fn cfr(regs: &Regs) -> u8 {
         | (u8::from(regs.cfr5) << 5)
         | (u8::from(regs.cfr6) << 6)
         | (u8::from(regs.cfr7) << 7)
+}
+
+/// The 40-bit signed range of the multiply/sum accumulator.
+const SUM_MASK: u64 = (1u64 << 40) - 1;
+
+/// Sign-extends a 40-bit accumulator value to 64 bits.
+fn sign_extend_sum(value: u64) -> i64 {
+    ((value << 24) as i64) >> 24
+}
+
+/// The arithmetic unit, committed by the `$2254` write (fullsnes "SNES Cart SA-1 Arithmetic
+/// Maths"; spec 02 §2.13's model).
+fn arithmetic(r: &mut Regs) {
+    match r.mcnt & 0x03 {
+        // Multiply: signed 16 x 16 -> signed 32, kept in the low four bytes of MR. MA is kept,
+        // MB is destroyed.
+        0 => {
+            let product = i64::from(r.ma as i16) * i64::from(r.mb as i16);
+            r.result = (product as u64) & SUM_MASK;
+            r.mb = 0;
+        }
+        // Divide: signed dividend, unsigned divisor. MR is the signed quotient in bits 0-15 and
+        // the unsigned remainder in bits 16-31; divide by zero gives both zero (fullsnes "SNES
+        // Cart SA-1 Arithmetic Maths"). MA and MB are destroyed.
+        1 => {
+            let dividend = i64::from(r.ma as i16);
+            let divisor = i64::from(r.mb);
+            let (quotient, remainder) = if divisor == 0 {
+                (0i64, 0i64)
+            } else {
+                // Floor division, so a negative dividend leaves an unsigned remainder
+                // (spec 02 §2.13's model).
+                let quotient = dividend.div_euclid(divisor);
+                (quotient, dividend - quotient * divisor)
+            };
+            r.result = u64::from(quotient as i16 as u16) | ((remainder as u64 & 0xFFFF) << 16);
+            r.ma = 0;
+            r.mb = 0;
+        }
+        // Multiply/sum: a signed 40-bit accumulator, MR carries the sum; the overflow flag is
+        // the 40-bit one fullsnes names.
+        2 => {
+            let product = i64::from(r.ma as i16) * i64::from(r.mb as i16);
+            let next = sign_extend_sum(r.sum) as i128 + i128::from(product);
+            const SUM_MIN: i128 = -(1i128 << 39);
+            const SUM_MAX: i128 = (1i128 << 39) - 1;
+            if !(SUM_MIN..=SUM_MAX).contains(&next) {
+                r.overflow = true;
+            }
+            r.sum = (next as i64 as u64) & SUM_MASK;
+            r.result = r.sum;
+            r.mb = 0;
+        }
+        // Reserved.
+        _ => {}
+    }
+}
+
+/// The bit-stream length in bits: VBD 0 means 16 (fullsnes "SNES Cart SA-1 Variable-Length Bit
+/// Processing": "Data Length (1..15=1..15 bits, or 0=16 bits)").
+fn bit_length(vbd: u8) -> u32 {
+    match vbd & 0x0F {
+        0 => 16,
+        length => u32::from(length),
+    }
+}
+
+/// "Preload occurs after writing VDA": the 16-bit word at byte `bitpos / 8`
+/// (fullsnes "SNES Cart SA-1 Variable-Length Bit Processing").
+fn preload_vdp(regs: &mut Regs, rom: &[u8]) {
+    let mask = rom.len().saturating_sub(1);
+    let byte = (regs.bitpos >> 3) as usize;
+    let low = rom.get(byte & mask).copied().unwrap_or(0xFF);
+    let high = rom
+        .get(byte.wrapping_add(1) & mask)
+        .copied()
+        .unwrap_or(0xFF);
+    regs.vdp = u16::from_le_bytes([low, high]);
+}
+
+/// The pseudo-code's reload: `dword[bitpos/16*2] shr (bitpos and 15) and FFFFh` (fullsnes "SNES
+/// Cart SA-1 Variable-Length Bit Processing").
+fn reload_vdp(regs: &mut Regs, rom: &[u8]) {
+    let mask = rom.len().saturating_sub(1);
+    let byte = ((regs.bitpos >> 4) << 1) as usize;
+    let mut word = [0u8; 4];
+    for (index, slot) in word.iter_mut().enumerate() {
+        *slot = rom.get((byte + index) & mask).copied().unwrap_or(0xFF);
+    }
+    regs.vdp = ((u32::from_le_bytes(word) >> (regs.bitpos & 15)) & 0xFFFF) as u16;
+}
+
+/// Advances the bit position by the length and reloads the window (fullsnes "SNES Cart SA-1
+/// Variable-Length Bit Processing": `bitpos = bitpos + (([2258h]-1) AND 0Fh) + 1`).
+fn advance_bits(regs: &mut Regs, rom: &[u8]) {
+    regs.bitpos = regs.bitpos.wrapping_add(bit_length(regs.vbd));
+    reload_vdp(regs, rom);
 }
 
 impl CpuBus for Sa1Bus<'_, '_> {
