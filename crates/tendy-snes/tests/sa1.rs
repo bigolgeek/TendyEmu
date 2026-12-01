@@ -184,6 +184,45 @@ fn sa1_bwram_windows_and_write_protection() {
     assert_eq!(empty.bus.read(Addr::new(0x40, 0x0000)), 0x55);
 }
 
+#[test]
+fn sa1_bwram_stores_are_unprotected_when_either_enable_is_set() {
+    // Spec 02 §2.6. fullsnes "SNES Cart SA-1 Memory Control": `$2226` and `$2227` bit 7 are
+    // "Write Enable BW-RAM (0=Protect, 1=Write Enable)", and "one can probably completely disable
+    // the protection via ports 2226h/2227h". BWPA = 2 protects 1 KiB. A program that sets SBWE =
+    // 80h and leaves CBWE = 00h still has its SA-1 store into that 1 KiB (issue #172), so an
+    // SA-1 store inside the area lands when either enable is set and is dropped only when both
+    // are clear; a store above the area always lands.
+    let program = Asm::new()
+        .lda_imm(0x5A)
+        .sta_long(0x40, 0x0322) // inside the protected 1 KiB
+        .lda_imm(0xA5)
+        .sta_long(0x40, 0x0500) // above it
+        .spin()
+        .bytes();
+    for (sbwe, cbwe, lands) in [
+        (0x00, 0x00, false),
+        (0x80, 0x00, true),
+        (0x00, 0x80, true),
+        (0x80, 0x80, true),
+    ] {
+        let (mut sa1, rom, mut ram, mut dirty) = started(&program);
+        ram.resize(0x4000, 0);
+        sa1.regs.bwpa = 0x02;
+        sa1.regs.sbwe = sbwe;
+        sa1.regs.cbwe = cbwe;
+        tick(&mut sa1, &rom, &mut ram, &mut dirty, 400);
+        assert_eq!(
+            ram[0x500], 0xA5,
+            "above the area (SBWE {sbwe:02X}, CBWE {cbwe:02X})"
+        );
+        assert_eq!(
+            ram[0x322],
+            if lands { 0x5A } else { 0 },
+            "inside the area (SBWE {sbwe:02X}, CBWE {cbwe:02X})"
+        );
+    }
+}
+
 fn machine_with_no_bwram() -> Machine {
     // `$FFD8 = 0`; the twin's own `$FFD8` is also 0, so the rebuilt cartridge has no RAM.
     let mut machine = machine(&release_program(), &[0x80, 0xFE], 0, 0x40000);
