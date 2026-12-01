@@ -946,6 +946,20 @@ impl Asm {
         self
     }
 
+    fn sta_long(mut self, bank: u8, addr: u16) -> Self {
+        self.0.push(0x8F);
+        self.0.extend(addr.to_le_bytes());
+        self.0.push(bank);
+        self
+    }
+
+    fn lda_long(mut self, bank: u8, addr: u16) -> Self {
+        self.0.push(0xAF);
+        self.0.extend(addr.to_le_bytes());
+        self.0.push(bank);
+        self
+    }
+
     fn bytes(self) -> Vec<u8> {
         self.0
     }
@@ -1246,4 +1260,227 @@ fn sa1_dma_copies_rom_into_bwram() {
         "the eight ROM bytes arrived"
     );
     assert!(chip(&m).regs.cfr5, "the transfer finished and flagged");
+}
+
+/// Packs pixels into the bit array the models share: pixel `n` is the `depth`-bit field at bit
+/// `n * depth`, least significant bit first (spec 02 §2.6).
+fn pack_pixels(pixels: &[u8], depth: usize) -> Vec<u8> {
+    let mut out = vec![0u8; (pixels.len() * depth).div_ceil(8) + 1];
+    let mask = if depth >= 8 { 0xFF } else { (1u8 << depth) - 1 };
+    for (index, pixel) in pixels.iter().enumerate() {
+        let bit = index * depth;
+        let field = u32::from(pixel & mask) << (bit % 8);
+        out[bit / 8] |= field as u8;
+        out[bit / 8 + 1] |= (field >> 8) as u8;
+    }
+    out
+}
+
+/// The reference encoder the character-conversion tests compare against: SNES tile bytes, plane
+/// 0 in `00h,02h,..`, plane 1 in `01h,03h,..`, plane 2 in `10h,12h,..` (spec 02 §2.12's quote),
+/// leftmost pixel in bit 7.
+fn reference_tiles(pixels: &[u8], width: usize, height: usize, depth: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    for tile_row in 0..height / 8 {
+        for tile_col in 0..width / 8 {
+            for byte in 0..depth * 8 {
+                let plane = (byte / 16) * 2 + (byte % 2);
+                let row = (byte % 16) / 2;
+                let mut value = 0u8;
+                for column in 0..8 {
+                    let at = (tile_row * 8 + row) * width + tile_col * 8 + column;
+                    if pixels[at] >> plane & 1 != 0 {
+                        value |= 1 << (7 - column);
+                    }
+                }
+                out.push(value);
+            }
+        }
+    }
+    out
+}
+
+/// An SA-1 program that writes `pixels` through the bit-map view (`$60:0000`, or the BMAP window
+/// at `$6000` when `block` is set), then reads the view back into I-RAM so both sides are checked.
+fn bitmap_program(bbf: u8, block: Option<u8>, pixels: &[u8]) -> Vec<u8> {
+    let mut asm = Asm::new()
+        .lda_imm(0xFF)
+        .sta(0x222A) // CIWP: the whole I-RAM is writable
+        .lda_imm(0x80)
+        .sta(0x2227) // CBWE: SA-1 BW-RAM stores
+        .lda_imm(bbf)
+        .sta(0x223F);
+    if let Some(value) = block {
+        asm = asm.lda_imm(0x80 | value).sta(0x2225); // BMAP.7: the window is the bit-map view
+    }
+    for (index, pixel) in pixels.iter().enumerate() {
+        asm = match block {
+            Some(_) => asm.lda_imm(*pixel).sta(0x6000 + index as u16),
+            None => asm.lda_imm(*pixel).sta_long(0x60, index as u16),
+        };
+    }
+    if block.is_none() {
+        for index in 0..pixels.len() as u16 {
+            asm = asm.lda_long(0x60, index).sta(0x3000 + index);
+        }
+    }
+    asm.spin().bytes()
+}
+
+#[test]
+fn sa1_bwram_bitmap_views() {
+    // Spec 02 §6: the 2-bit and 4-bit views against the quoted mirror lines. fullsnes "BBF":
+    // "600001h.Bit0-1 or Bit0-3 mirrors to 400000h.Bit2-3 or 400000h.Bit4-7" — the SA-1's
+    // `$60:0000` is one byte per pixel, scattered into the packed array at `$40:0000` by pixel
+    // index, least significant bit first.
+    let (mut sa1, rom, mut ram, mut dirty) =
+        started(&bitmap_program(0x00, None, &[0x1, 0x2, 0x3, 0x4]));
+    ram.resize(0x4000, 0);
+    tick(&mut sa1, &rom, &mut ram, &mut dirty, 400);
+    assert_eq!(
+        &ram[0..2],
+        &[0x21, 0x43],
+        "4-bit: pixel 0 is the low nibble of byte 0, pixel 1 the high one"
+    );
+    assert_eq!(
+        &sa1.iram[0..4],
+        &[0x1, 0x2, 0x3, 0x4],
+        "the view reads back one pixel per byte"
+    );
+
+    // 2-bit: four pixels to a byte.
+    let (mut sa1, rom, mut ram, mut dirty) =
+        started(&bitmap_program(0x80, None, &[0x1, 0x2, 0x3, 0x0]));
+    ram.resize(0x4000, 0);
+    tick(&mut sa1, &rom, &mut ram, &mut dirty, 400);
+    assert_eq!(&ram[0..1], &[0x39], "2-bit: pixels 0-3 are bits 0-1 to 6-7");
+    assert_eq!(&sa1.iram[0..4], &[0x1, 0x2, 0x3, 0x0], "and read back");
+
+    // BMAP.7 makes the `$6000` window the same view rather than a byte block.
+    let (mut sa1, rom, mut ram, mut dirty) = started(&bitmap_program(0x00, Some(0), &[0x5, 0x6]));
+    ram.resize(0x4000, 0);
+    tick(&mut sa1, &rom, &mut ram, &mut dirty, 400);
+    assert_eq!(
+        &ram[0..1],
+        &[0x65],
+        "the BMAP window writes the packed nibbles"
+    );
+}
+
+#[test]
+fn sa1_charconv_type1() {
+    // Spec 02 §2.12: type 1 converts the packed bitmap at `SDA` into the tile stream the S-CPU
+    // reads from `$40:0000-$43:FFFF` — the window fullsnes' "Terminate Character Conversion 1"
+    // takes away ("stops tile-data to be mapped to 400000h-43FFFFh on SNES-side"). `CDMA.0-1`
+    // is the depth and `CDMA.2-4` the characters per line; the tests cover every depth and the
+    // ends of the width range.
+    for (depth, code) in [(2usize, 2u8), (4, 1), (8, 0)] {
+        for chars in [1usize, 4, 32] {
+            let width = chars * 8;
+            let height = 16;
+            let mask = if depth >= 8 { 0xFF } else { (1u8 << depth) - 1 };
+            let pixels: Vec<u8> = (0..width * height)
+                .map(|i| ((i * 7 + (i / width) * 3) as u8) & mask)
+                .collect();
+            let source = pack_pixels(&pixels, depth);
+            let expected = reference_tiles(&pixels, width, height, depth);
+
+            let (mut sa1, rom, mut ram, mut dirty) = started(&[0x80, 0xFE]);
+            ram.resize(0x4000, 0);
+            ram[..source.len()].copy_from_slice(&source);
+            let cdma = code | ((chars.trailing_zeros() as u8) << 2);
+            // Either CPU may write the `Both` registers; the S-CPU's side is the shorter path.
+            write_port(&mut sa1, &rom, &mut ram, &mut dirty, 0x2231, cdma);
+            for (addr, value) in [(0x2232u16, 0u8), (0x2233, 0), (0x2234, 0)] {
+                write_port(&mut sa1, &rom, &mut ram, &mut dirty, addr, value);
+            }
+            write_port(&mut sa1, &rom, &mut ram, &mut dirty, 0x2230, 0xB0);
+            let mut mem = chip_mem(&rom, &mut ram, &mut dirty);
+            for (index, want) in expected.iter().enumerate() {
+                let got = sa1.read(
+                    &mut mem,
+                    Addr::new(0x40 + (index >> 16) as u8, (index & 0xFFFF) as u16),
+                    0,
+                    0xFF,
+                );
+                assert_eq!(got, *want, "depth {depth} chars {chars} byte {index}");
+            }
+
+            // `CDMA.7` terminates: the window is the packed array again.
+            write_port(&mut sa1, &rom, &mut ram, &mut dirty, 0x2231, cdma | 0x80);
+            let mut mem = chip_mem(&rom, &mut ram, &mut dirty);
+            assert_eq!(
+                sa1.read(&mut mem, Addr::new(0x40, 0), 0, 0xFF),
+                source[0],
+                "depth {depth} chars {chars}: termination hands BW-RAM back"
+            );
+        }
+    }
+}
+
+#[test]
+fn sa1_charconv_type2() {
+    // Spec 02 §2.12: type 2 is the SA-1's half — it writes one row of eight pixels to
+    // `$2240+x+(y and 1)`, the chip converts each completed row into the I-RAM buffer at `DDA`,
+    // and `SFR.5` says a character is ready. Two characters exercise both halves of the buffer.
+    for (depth, code) in [(2usize, 2u8), (4, 1), (8, 0)] {
+        let mask = if depth >= 8 { 0xFF } else { (1u8 << depth) - 1 };
+        let pixels: Vec<u8> = (0..16 * 8).map(|i| ((i * 5 + 1) as u8) & mask).collect();
+        // The program writes character 0's eight rows and then character 1's, so the reference
+        // is two eight-wide tiles side by side in the buffer, not one sixteen-wide line.
+        let mut expected = reference_tiles(&pixels[0..64], 8, 8, depth);
+        expected.extend(reference_tiles(&pixels[64..], 8, 8, depth));
+
+        let mut asm = Asm::new()
+            .lda_imm(0xFF)
+            .sta(0x222A) // CIWP
+            .lda_imm(code)
+            .sta(0x2231) // CDMA: depth, one character per line
+            .lda_imm(0xA0)
+            .sta(0x2230); // DCNT: enable + conversion, type 2
+        for (index, pixel) in pixels.iter().enumerate() {
+            let row = (index / 8) % 8;
+            let column = index % 8;
+            asm = asm
+                .lda_imm(*pixel)
+                .sta(0x2240 + (column + 8 * (row & 1)) as u16);
+        }
+        asm = asm.spin();
+        let (mut sa1, rom, mut ram, mut dirty) = started(&asm.bytes());
+        tick(&mut sa1, &rom, &mut ram, &mut dirty, 2_000);
+        assert_eq!(
+            &sa1.iram[0..expected.len()],
+            &expected[..],
+            "depth {depth}: the two characters landed in the buffer's two halves"
+        );
+        assert!(
+            sa1.regs.sfr5,
+            "depth {depth}: SFR.5 says a character is ready"
+        );
+        assert!(sa1.regs.cfr5, "depth {depth}: the SA-1's own copy too");
+    }
+}
+
+#[test]
+fn sa1_dma_reads_iram_not_open_bus() {
+    // fullsnes "SNES Cart SA-1 I/O Map": `3000-37FFh` is "I-RAM (2Kbytes, on-chip, 10MHz fast
+    // RAM)" and the S-CPU reaches it on its own bus, so a DMA that reads I-RAM gets RAM. Kirby's
+    // Dream Land 3 uploads OAM that way — channel 1, `$2104`, source `$00:3020` — and while the
+    // area counted as open bus every sprite came out `$FF`.
+    let mut machine = machine(&[0x80, 0xFE], &[0x80, 0xFE], 2, 0x40000);
+    machine.bus.write(Addr::new(0, 0x2229), 0xFF); // SIWP: the S-CPU may write I-RAM
+    for (index, byte) in [0x12u8, 0x34, 0x56, 0x78].into_iter().enumerate() {
+        machine.bus.write(Addr::new(0, 0x3020 + index as u16), byte);
+    }
+    let channel = &mut machine.bus.dma.channels[1];
+    channel.dmap = 0;
+    channel.bbad = 0x04; // $2104, the OAM data port
+    channel.a1t = Addr::new(0x00, 0x3020);
+    channel.das = 4;
+    machine.bus.write(Addr::new(0, 0x420B), 0x02);
+    assert_eq!(
+        &machine.bus.ppu.oam[0..4],
+        &[0x12, 0x34, 0x56, 0x78],
+        "the DMA read I-RAM, not open bus"
+    );
 }
