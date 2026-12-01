@@ -12,6 +12,8 @@
 //!
 //! No chip is built in this issue: every call is a no-op, `None` or `false` for `Chip::None`.
 
+pub mod sa1;
+
 use crate::addr::Addr;
 use crate::state::{StateError, StateReader, StateWriter};
 
@@ -33,6 +35,9 @@ pub struct CartMem<'a> {
 pub enum Chip {
     /// No coprocessor: every v1 cartridge.
     None,
+    /// The SA-1, a second 65C816 in the cartridge. Boxed: it owns I-RAM and a CPU, and every
+    /// variant that owns memory is boxed (spec 01 §3.1 item 1).
+    Sa1(Box<sa1::Sa1>),
 }
 
 impl Chip {
@@ -40,42 +45,41 @@ impl Chip {
     pub fn tag(&self) -> u8 {
         match self {
             Chip::None => 0,
+            Chip::Sa1(_) => 4,
         }
     }
 
     /// The chip's answer to a read: `Some` when it decodes the address, `None` to fall through to
     /// the board.
-    pub fn read(
-        &mut self,
-        _mem: &mut CartMem,
-        _addr: Addr,
-        _now: u64,
-        _open_bus: u8,
-    ) -> Option<u8> {
+    pub fn read(&mut self, mem: &mut CartMem, addr: Addr, now: u64, open_bus: u8) -> Option<u8> {
         match self {
             Chip::None => None,
+            Chip::Sa1(sa1) => Some(sa1.read(mem, addr, now, open_bus)),
         }
     }
 
     /// The chip's answer to a write: `true` when it took the store, `false` to fall through.
-    pub fn write(&mut self, _mem: &mut CartMem, _addr: Addr, _value: u8, _now: u64) -> bool {
+    pub fn write(&mut self, mem: &mut CartMem, addr: Addr, value: u8, now: u64) -> bool {
         match self {
             Chip::None => false,
+            Chip::Sa1(sa1) => sa1.write(mem, addr, value, now),
         }
     }
 
     /// [`Chip::read`] with no side effects, for the debugger's entry and
     /// [`crate::bus::Bus::cart_peek`].
-    pub fn peek(&self, _mem: &CartMem, _addr: Addr) -> Option<u8> {
+    pub fn peek(&self, mem: &CartMem, addr: Addr) -> Option<u8> {
         match self {
             Chip::None => None,
+            Chip::Sa1(sa1) => Some(sa1.peek(mem, addr)),
         }
     }
 
     /// Runs the chip's own processor for `master_ticks` master clocks.
-    pub fn tick(&mut self, _mem: &mut CartMem, _master_ticks: u32) {
+    pub fn tick(&mut self, mem: &mut CartMem, master_ticks: u32) {
         match self {
             Chip::None => {}
+            Chip::Sa1(sa1) => sa1.tick(mem, master_ticks),
         }
     }
 
@@ -83,13 +87,23 @@ impl Chip {
     pub fn irq(&self) -> bool {
         match self {
             Chip::None => false,
+            Chip::Sa1(sa1) => sa1.irq(),
+        }
+    }
+
+    /// Whether the chip pulls the S-CPU's `/NMI` low. The S-CPU's `$4200.7` gates it at the CPU.
+    pub fn nmi(&self) -> bool {
+        match self {
+            Chip::None => false,
+            Chip::Sa1(sa1) => sa1.nmi(),
         }
     }
 
     /// The console's reset reaches the chip.
-    pub fn reset(&mut self, _mem: &mut CartMem) {
+    pub fn reset(&mut self, mem: &mut CartMem) {
         match self {
             Chip::None => {}
+            Chip::Sa1(sa1) => sa1.reset(mem),
         }
     }
 
@@ -98,6 +112,7 @@ impl Chip {
         w.u8(self.tag());
         match self {
             Chip::None => {}
+            Chip::Sa1(sa1) => sa1.save_state(w),
         }
     }
 
@@ -108,6 +123,7 @@ impl Chip {
         }
         match self {
             Chip::None => Ok(()),
+            Chip::Sa1(sa1) => sa1.load_state(r),
         }
     }
 }

@@ -98,7 +98,7 @@ impl CpuBus for Bus {
     /// Every other edge keeps this boundary: the v-blank one (`Bus::vblank`), and a pending
     /// latch that a DMA's clock stop deferred to the first instruction after the transfer.
     fn poll_nmi(&mut self, line: &mut bool) -> bool {
-        let nmi_src = self.io.nmi_flag && self.io.nmitimen & 0x80 != 0;
+        let nmi_src = self.io.nmitimen & 0x80 != 0 && (self.io.nmi_flag || self.cart.nmi());
         let store_edge = self.io.nmi_write_edge;
         self.io.nmi_write_edge = false;
         if (nmi_src && !*line) || store_edge {

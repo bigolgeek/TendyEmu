@@ -230,6 +230,11 @@ impl Cartridge {
         self.test_irq || self.chip.irq()
     }
 
+    /// True when this board pulls the S-CPU's `/NMI`. The S-CPU's `$4200.7` still gates it.
+    pub fn nmi(&self) -> bool {
+        self.chip.nmi()
+    }
+
     /// Test-only: drives the cartridge's `/IRQ` line, so the bus's ungated cartridge path can be
     /// tested before a chip that raises it exists. The emulator never calls this and it is not
     /// part of the state.

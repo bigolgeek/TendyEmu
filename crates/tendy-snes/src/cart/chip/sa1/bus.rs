@@ -1,0 +1,374 @@
+//! The SA-1's own bus: what its 65C816 sees, and what one of its bus cycles costs.
+//!
+//! fullsnes "SNES Cart SA-1 I/O Map" gives the SA-1 side of the map: `$0000-$07FF` and
+//! `$3000-$37FF` are I-RAM, `$2200-$23FF` the SA-1 registers, `$400000-$43FFFF` BW-RAM (with
+//! `$60:0000-$6F:FFFF` the bit-map view) and the same LoROM/HiROM ROM windows the S-CPU has.
+//! "Same as on SNES Side (of course without access to SNES internal WRAM and I/O ports)".
+//!
+//! Cost. fullsnes "SNES Cart SA-1 (programmable 65C816 CPU) (aka Super Accelerator) (35 games)"
+//! gives the SA-1 10.74 MHz and nothing per region, so first light charges every access one SA-1
+//! cycle (2 master ticks); [`Sa1Timing`] is the one place a measurement changes (spec 02 §3.5).
+
+use super::{IRAM_SIZE, Mmc, Regs};
+use crate::addr::Addr;
+use crate::cart::chip::CartMem;
+use crate::cpu::Vector;
+use crate::cpu::bus::CpuBus;
+
+/// Master ticks per SA-1 bus cycle, as the numerator/denominator the brief fixes: 10.74 MHz
+/// against 21.48 MHz is two master ticks per cycle (`UNVERIFIED:` §2.2).
+pub(super) const MASTER_PER_CYCLE: (u32, u32) = (2, 1);
+
+/// SA-1 cycles one access costs, by what it touches. The defaults are the flat first-light model;
+/// a measurement on a cartridge changes this data, not the code (spec 02 §3.5).
+#[derive(Clone)]
+pub struct Sa1Timing {
+    /// A ROM byte.
+    pub rom: u32,
+    /// A BW-RAM byte.
+    pub bwram: u32,
+    /// An I-RAM byte.
+    pub iram: u32,
+    /// Added to every access (bus contention, §2.15).
+    pub contention_extra: u32,
+}
+
+impl Default for Sa1Timing {
+    fn default() -> Sa1Timing {
+        Sa1Timing {
+            rom: 1,
+            bwram: 1,
+            iram: 1,
+            contention_extra: 0,
+        }
+    }
+}
+
+/// One address's decode.
+pub(super) enum Map {
+    /// An offset inside the padded image.
+    Rom(usize),
+    /// An offset inside I-RAM.
+    IRam(usize),
+    /// An offset inside BW-RAM.
+    BwRam(usize),
+    /// A register at `$2200-$23FF`.
+    Reg(u16),
+    /// The chip claims the address and nothing drives the bus.
+    Open,
+}
+
+/// The bus handed to the SA-1's `Cpu::step`.
+pub(super) struct Sa1Bus<'a, 'm> {
+    pub regs: &'a mut Regs,
+    pub iram: &'a mut Box<[u8; IRAM_SIZE]>,
+    pub mmc: &'a Mmc,
+    pub mem: &'a mut CartMem<'m>,
+    pub timing: &'a Sa1Timing,
+    /// Master ticks this instruction has spent so far.
+    pub clock: u64,
+    /// Remainder of a fractional master-tick ratio.
+    pub sub: u32,
+    /// The SA-1's open-bus latch.
+    pub mdr: u8,
+}
+
+impl Sa1Bus<'_, '_> {
+    fn charge(&mut self, cycles: u32) {
+        let (num, den) = MASTER_PER_CYCLE;
+        self.sub += cycles * num;
+        self.clock += u64::from(self.sub / den);
+        self.sub %= den;
+    }
+
+    /// The SA-1's decode (spec 02 §3.4). The caller has not charged anything yet.
+    fn decode(&self, addr: Addr) -> Map {
+        let bank = addr.bank();
+        let offset = addr.offset();
+        match bank {
+            0x00..=0x3F | 0x80..=0xBF => match offset {
+                // I-RAM appears at both its window and the low RAM alias (fullsnes "SNES Cart
+                // SA-1 I/O Map": `0000-07FFh` is "2Kbyte Internal RAM (mirrored to 3000-37FF)").
+                0x0000..=0x07FF => Map::IRam(usize::from(offset)),
+                0x2200..=0x23FF => Map::Reg(offset),
+                0x3000..=0x37FF => Map::IRam(usize::from(offset - 0x3000)),
+                0x6000..=0x7FFF => self.bwram_bmap(offset),
+                0x8000..=0xFFFF => Map::Rom(self.mmc.lorom(bank, offset, self.rom_mask())),
+                _ => Map::Open,
+            },
+            0x40..=0x4F => self.bwram_40(addr),
+            // The bit-map view is its own decode and lands with the character-conversion work
+            // (spec 02 §3.0 PR E); until then the window is unmapped.
+            0x60..=0x6F => Map::Open,
+            0xC0..=0xFF => Map::Rom(self.mmc.hirom(bank, offset, self.rom_mask())),
+            _ => Map::Open,
+        }
+    }
+
+    fn rom_mask(&self) -> usize {
+        self.mem.rom.len().saturating_sub(1)
+    }
+
+    fn bwram_40(&self, addr: Addr) -> Map {
+        if self.mem.ram.is_empty() {
+            return Map::Open;
+        }
+        let index = ((usize::from(addr.bank() & 0x03)) << 16) | usize::from(addr.offset());
+        Map::BwRam(index & (self.mem.ram.len() - 1))
+    }
+
+    fn bwram_bmap(&self, offset: u16) -> Map {
+        if self.mem.ram.is_empty() || self.regs.bmap & 0x80 != 0 {
+            return Map::Open;
+        }
+        let block = usize::from(self.regs.bmap & 0x7F);
+        let index = (block << 13) | usize::from(offset & 0x1FFF);
+        Map::BwRam(index & (self.mem.ram.len() - 1))
+    }
+
+    /// The side-effecting read of a register.
+    fn read_reg(&mut self, offset: u16) -> u8 {
+        match offset {
+            // `$2302` "does latching": the other H/V bytes are latched with it (fullsnes "SNES
+            // Cart SA-1 Timer").
+            0x2302 => {
+                self.regs.hcr = self.regs.dot & 0x1FF;
+                self.regs.vcr = self.regs.line & 0x1FF;
+                self.regs.hcr as u8
+            }
+            _ => self.peek_reg(offset),
+        }
+    }
+
+    /// The side-effect-free read of a register, for [`CpuBus::peek`].
+    fn peek_reg(&self, offset: u16) -> u8 {
+        match offset {
+            0x2301 => cfr(self.regs),
+            0x2302 => self.regs.dot as u8,
+            0x2303 => (self.regs.dot >> 8) as u8,
+            0x2304 => self.regs.line as u8,
+            0x2305 => (self.regs.line >> 8) as u8,
+            // `$2306-$230A` MR: the 40-bit result, low byte first. `$230B` bit 7 is overflow.
+            0x2306..=0x230A => {
+                let shift = u32::from(offset - 0x2306) * 8;
+                (self.regs.result >> shift) as u8
+            }
+            0x230B => u8::from(self.regs.overflow) << 7,
+            // `$230C/$230D` VDP: the bit-stream port is PR D's; until then it is open bus.
+            _ => self.mdr,
+        }
+    }
+
+    fn write_reg(&mut self, offset: u16, value: u8) {
+        match offset {
+            0x2209 => {
+                self.regs.scnt = value;
+                if value & 0x80 != 0 {
+                    self.regs.sfr7 = true;
+                }
+            }
+            0x220A => self.regs.cie = value,
+            0x220B => {
+                if value & 0x80 != 0 {
+                    self.regs.cfr7 = false;
+                }
+                if value & 0x40 != 0 {
+                    self.regs.cfr6 = false;
+                }
+                if value & 0x20 != 0 {
+                    self.regs.cfr5 = false;
+                }
+                if value & 0x10 != 0 {
+                    self.regs.cfr4 = false;
+                }
+            }
+            0x220C => self.regs.snv = (self.regs.snv & 0xFF00) | u16::from(value),
+            0x220D => self.regs.snv = (self.regs.snv & 0x00FF) | (u16::from(value) << 8),
+            0x220E => self.regs.siv = (self.regs.siv & 0xFF00) | u16::from(value),
+            0x220F => self.regs.siv = (self.regs.siv & 0x00FF) | (u16::from(value) << 8),
+            0x2210 => self.regs.tmc = value,
+            // "writing any value restarts the timer at 0" (fullsnes "SNES Cart SA-1 Timer").
+            0x2211 => {
+                self.regs.dot = 0;
+                self.regs.line = 0;
+                self.regs.phase = 0;
+            }
+            0x2212 => self.regs.hcnt = (self.regs.hcnt & 0x100) | u16::from(value),
+            0x2213 => self.regs.hcnt = (self.regs.hcnt & 0xFF) | (u16::from(value & 1) << 8),
+            0x2214 => self.regs.vcnt = (self.regs.vcnt & 0x100) | u16::from(value),
+            0x2215 => self.regs.vcnt = (self.regs.vcnt & 0xFF) | (u16::from(value & 1) << 8),
+            0x2225 => self.regs.bmap = value,
+            0x2227 => self.regs.cbwe = value,
+            0x222A => self.regs.ciwp = value,
+            0x223F => self.regs.bbf = value,
+            0x2240..=0x224F => self.regs.brf[usize::from(offset - 0x2240)] = value,
+            0x2250 => {
+                self.regs.mcnt = value;
+                // "Writing Bit1=1 does reset the Sum" (fullsnes "SNES Cart SA-1 Arithmetic").
+                if value & 0x02 != 0 {
+                    self.regs.sum = 0;
+                    self.regs.overflow = false;
+                }
+            }
+            0x2251 => self.regs.ma = (self.regs.ma & 0xFF00) | u16::from(value),
+            0x2252 => self.regs.ma = (self.regs.ma & 0x00FF) | (u16::from(value) << 8),
+            0x2253 => self.regs.mb = (self.regs.mb & 0xFF00) | u16::from(value),
+            // The `$2254` store starts the operation; the arithmetic itself is PR D's.
+            0x2254 => self.regs.mb = (self.regs.mb & 0x00FF) | (u16::from(value) << 8),
+            0x2258 => self.regs.vbd = value,
+            0x2259 => self.regs.vda = (self.regs.vda & 0xFFFF00) | u32::from(value),
+            0x225A => self.regs.vda = (self.regs.vda & 0xFF00FF) | (u32::from(value) << 8),
+            0x225B => self.regs.vda = (self.regs.vda & 0x00FFFF) | (u32::from(value) << 16),
+            _ => {
+                self.regs.write_shared(offset, value);
+            }
+        }
+    }
+}
+
+/// `$2301` CFR: the message from the S-CPU and the four flags.
+fn cfr(regs: &Regs) -> u8 {
+    // `$2301` carries the S-CPU's message (`CCNT.0-3`) back to the SA-1, plus the flags the SA-1
+    // raises. `SCNT.0-3` is the message in the other direction, read at `$2300`.
+    (regs.ccnt & 0x0F)
+        | (u8::from(regs.cfr4) << 4)
+        | (u8::from(regs.cfr5) << 5)
+        | (u8::from(regs.cfr6) << 6)
+        | (u8::from(regs.cfr7) << 7)
+}
+
+impl CpuBus for Sa1Bus<'_, '_> {
+    fn read(&mut self, addr: Addr) -> u8 {
+        let value = match self.decode(addr) {
+            Map::Reg(offset) => {
+                self.charge(1);
+                return self.read_reg(offset);
+            }
+            Map::Rom(index) => {
+                charge_region(self, Region::Rom);
+                self.mem.rom.get(index).copied().unwrap_or(0xFF)
+            }
+            Map::IRam(index) => {
+                charge_region(self, Region::IRam);
+                self.iram[index]
+            }
+            Map::BwRam(index) => {
+                charge_region(self, Region::BwRam);
+                self.mem.ram[index]
+            }
+            Map::Open => {
+                self.charge(1);
+                self.mdr
+            }
+        };
+        self.mdr = value;
+        value
+    }
+
+    fn write(&mut self, addr: Addr, value: u8) {
+        match self.decode(addr) {
+            Map::Reg(offset) => {
+                self.charge(1);
+                self.write_reg(offset, value);
+            }
+            Map::IRam(index) => {
+                charge_region(self, Region::IRam);
+                let chunk = index >> 8;
+                if self.regs.ciwp & (1 << chunk) != 0 {
+                    self.iram[index] = value;
+                }
+            }
+            Map::BwRam(index) => {
+                charge_region(self, Region::BwRam);
+                let boundary = 256usize << (self.regs.bwpa & 0x0F);
+                if self.regs.cbwe & 0x80 != 0 || index >= boundary {
+                    self.mem.ram[index] = value;
+                    *self.mem.ram_dirty = true;
+                }
+            }
+            // ROM stores are dropped; the unmapped ranges take and drop them too.
+            Map::Rom(_) | Map::Open => {}
+        }
+        self.mdr = value;
+    }
+
+    fn peek(&mut self, addr: Addr) -> u8 {
+        // No cost and no side effect (spec 02 §3.1): this is the trace's stack snapshot.
+        match self.decode(addr) {
+            Map::Reg(offset) => self.peek_reg(offset),
+            Map::Rom(index) => self.mem.rom.get(index).copied().unwrap_or(0xFF),
+            Map::IRam(index) => self.iram[index],
+            Map::BwRam(index) => self.mem.ram[index],
+            Map::Open => self.mdr,
+        }
+    }
+
+    fn idle(&mut self, cycles: u32) {
+        self.charge(cycles);
+    }
+
+    fn now(&self) -> u64 {
+        self.clock
+    }
+
+    fn poll_nmi(&mut self, line: &mut bool) -> bool {
+        // The NMI input is `CFR.4 and CIE.4` (spec 02 §2.9); it is edge-sensitive, and a second
+        // `CCNT.4` store with no acknowledge between is the same level, not a second edge
+        // (`UNVERIFIED:` the hardware's answer, §2.9).
+        let high = self.regs.cfr4 && self.regs.cie & 0x10 != 0;
+        let edge = high && !*line;
+        *line = high;
+        edge
+    }
+
+    fn irq_line(&mut self) -> bool {
+        (self.regs.cfr7 && self.regs.cie & 0x80 != 0)
+            || (self.regs.cfr6 && self.regs.cie & 0x40 != 0)
+            || (self.regs.cfr5 && self.regs.cie & 0x20 != 0)
+    }
+
+    fn vector(&mut self, vector: Vector, e: bool) -> u16 {
+        match vector {
+            // fullsnes "SNES Cart SA-1 Interrupt/Control on SNES Side": the exception vectors
+            // on the SA-1 side "are ALWAYS replacing the normal vectors in ROM" — reset, NMI and
+            // IRQ come from the registers in both CPU modes. The register fetch is two SA-1
+            // cycles; the ROM fetch below reads and charges its own two bytes.
+            Vector::Reset => {
+                self.charge(2);
+                self.regs.crv
+            }
+            Vector::Nmi => {
+                self.charge(2);
+                self.regs.cnv
+            }
+            Vector::Irq => {
+                self.charge(2);
+                self.regs.civ
+            }
+            // BRK, COP and ABORT "are always taken from ROM (for BOTH CPUs)" (§2.8).
+            _ => {
+                let at = vector.address(e);
+                let lo = self.read(Addr::new(0, at));
+                let hi = self.read(Addr::new(0, at.wrapping_add(1)));
+                u16::from_le_bytes([lo, hi])
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Region {
+    Rom,
+    BwRam,
+    IRam,
+}
+
+fn charge_region(bus: &mut Sa1Bus<'_, '_>, region: Region) {
+    let timing = bus.timing.clone();
+    let cycles = match region {
+        Region::Rom => timing.rom,
+        Region::BwRam => timing.bwram,
+        Region::IRam => timing.iram,
+    } + timing.contention_extra;
+    bus.charge(cycles);
+}
