@@ -73,7 +73,8 @@ audio = 0631e5d53fa6a325
 audio_peak = 0.000031
 # moved on purpose: real device state (#71)
 # moved on purpose: the chip-kind tag (#37)
-state@3000 = ca5df949113bbb36
+# moved on purpose: the GSU runs and its registers are in the blob (#39)
+state@3000 = c9ff7e7ea5a0ca68
 state_len@3000 = 264714
 roundtrip@3000 = ok
 
