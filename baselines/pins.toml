@@ -74,7 +74,8 @@ audio_peak = 0.000031
 # moved on purpose: real device state (#71)
 # moved on purpose: the chip-kind tag (#37)
 # moved on purpose: STATE_VERSION 6, the SA-1 DMA counters and the 18-bit DDA (#38)
-state@3000 = ac584921254f9e93
+# moved on purpose: STATE_VERSION 7, the GSU runs (registers, pipe, caches, plotter) (#39)
+state@3000 = f0676b34953d8d75
 state_len@3000 = 264714
 roundtrip@3000 = ok
 
@@ -98,14 +99,14 @@ ffd6_0f = refused: unknown, not in v1 ($FFD6 = $0F)
 ffd6_10 = refused: unknown, not in v1 ($FFD6 = $10)
 ffd6_11 = refused: unknown, not in v1 ($FFD6 = $11)
 ffd6_12 = refused: unknown, not in v1 ($FFD6 = $12)
-ffd6_13 = refused: SuperFX/GSU-1, not in v1 ($FFD6 = $13)
-ffd6_14 = refused: SuperFX/GSU-1, not in v1 ($FFD6 = $14)
-ffd6_15 = refused: SuperFX/GSU-1, not in v1 ($FFD6 = $15)
-ffd6_16 = refused: SuperFX/GSU-1, not in v1 ($FFD6 = $16)
-ffd6_17 = refused: SuperFX/GSU-1, not in v1 ($FFD6 = $17)
-ffd6_18 = refused: SuperFX/GSU-1, not in v1 ($FFD6 = $18)
-ffd6_19 = refused: SuperFX/GSU-1, not in v1 ($FFD6 = $19)
-ffd6_1a = refused: SuperFX/GSU-1, not in v1 ($FFD6 = $1A)
+ffd6_13 = ok
+ffd6_14 = ok
+ffd6_15 = ok
+ffd6_16 = ok
+ffd6_17 = ok
+ffd6_18 = ok
+ffd6_19 = ok
+ffd6_1a = ok
 ffd6_1b = refused: unknown, not in v1 ($FFD6 = $1B)
 ffd6_1c = refused: unknown, not in v1 ($FFD6 = $1C)
 ffd6_1d = refused: unknown, not in v1 ($FFD6 = $1D)

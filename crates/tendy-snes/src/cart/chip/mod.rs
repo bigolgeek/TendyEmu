@@ -12,6 +12,7 @@
 //!
 //! No chip is built in this issue: every call is a no-op, `None` or `false` for `Chip::None`.
 
+pub mod gsu;
 pub mod sa1;
 
 use crate::addr::Addr;
@@ -35,6 +36,9 @@ pub struct CartMem<'a> {
 pub enum Chip {
     /// No coprocessor: every v1 cartridge.
     None,
+    /// The Super FX / GSU-1 / GSU-2 coprocessor. Boxed: its registers and pixel caches dwarf the
+    /// empty variant, and every `None` cartridge would otherwise carry the space.
+    Gsu(Box<gsu::Gsu>),
     /// The SA-1, a second 65C816 in the cartridge. Boxed: it owns I-RAM and a CPU, and every
     /// variant that owns memory is boxed (spec 01 §3.1 item 1).
     Sa1(Box<sa1::Sa1>),
@@ -56,6 +60,7 @@ impl Chip {
     pub fn tag(&self) -> u8 {
         match self {
             Chip::None => 0,
+            Chip::Gsu(_) => 5,
             Chip::Sa1(_) => 4,
         }
     }
@@ -65,6 +70,7 @@ impl Chip {
     pub fn read(&mut self, mem: &mut CartMem, addr: Addr, now: u64, open_bus: u8) -> Option<u8> {
         match self {
             Chip::None => None,
+            Chip::Gsu(chip) => chip.read(mem, addr, now, open_bus),
             Chip::Sa1(sa1) => Some(sa1.read(mem, addr, now, open_bus)),
         }
     }
@@ -73,6 +79,7 @@ impl Chip {
     pub fn write(&mut self, mem: &mut CartMem, addr: Addr, value: u8, now: u64) -> bool {
         match self {
             Chip::None => false,
+            Chip::Gsu(chip) => chip.write(mem, addr, value, now),
             Chip::Sa1(sa1) => sa1.write(mem, addr, value, now),
         }
     }
@@ -82,6 +89,7 @@ impl Chip {
     pub fn peek(&self, mem: &CartMem, addr: Addr) -> Option<u8> {
         match self {
             Chip::None => None,
+            Chip::Gsu(chip) => chip.peek(mem, addr),
             Chip::Sa1(sa1) => Some(sa1.peek(mem, addr)),
         }
     }
@@ -90,6 +98,7 @@ impl Chip {
     pub fn tick(&mut self, mem: &mut CartMem, master_ticks: u32) {
         match self {
             Chip::None => {}
+            Chip::Gsu(chip) => chip.tick(mem, master_ticks),
             Chip::Sa1(sa1) => sa1.tick(mem, master_ticks),
         }
     }
@@ -98,6 +107,7 @@ impl Chip {
     pub fn irq(&self) -> bool {
         match self {
             Chip::None => false,
+            Chip::Gsu(chip) => chip.irq(),
             Chip::Sa1(sa1) => sa1.irq(),
         }
     }
@@ -106,6 +116,7 @@ impl Chip {
     pub fn nmi(&self) -> bool {
         match self {
             Chip::None => false,
+            Chip::Gsu(_) => false,
             Chip::Sa1(sa1) => sa1.nmi(),
         }
     }
@@ -114,6 +125,7 @@ impl Chip {
     pub fn reset(&mut self, mem: &mut CartMem) {
         match self {
             Chip::None => {}
+            Chip::Gsu(chip) => chip.reset(mem),
             Chip::Sa1(sa1) => sa1.reset(mem),
         }
     }
@@ -123,6 +135,7 @@ impl Chip {
         w.u8(self.tag());
         match self {
             Chip::None => {}
+            Chip::Gsu(chip) => chip.save_state(w),
             Chip::Sa1(sa1) => sa1.save_state(w),
         }
     }
@@ -134,6 +147,7 @@ impl Chip {
         }
         match self {
             Chip::None => Ok(()),
+            Chip::Gsu(chip) => chip.load_state(r),
             Chip::Sa1(sa1) => sa1.load_state(r),
         }
     }
