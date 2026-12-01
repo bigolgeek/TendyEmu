@@ -10,7 +10,6 @@ use tendy_snes::addr::Addr;
 use tendy_snes::cart::chip::CartMem;
 use tendy_snes::cart::chip::sa1::Sa1;
 use tendy_snes::cart::{Board, Cartridge, Chip, Chipset};
-use tendy_snes::checksum::crc32;
 use tendy_snes::machine::Machine;
 use tendy_snes::state::StateError;
 
@@ -50,22 +49,7 @@ fn cart_with(scpu: &[u8], sa1: &[u8], ram_code: u8, rom_bytes: usize) -> Cartrid
     let mut rom = common::synth_cart(Board::LoRom, rom_bytes, 0x35, ram_code, scpu);
     rom[SA1_AT..SA1_AT + sa1.len()].copy_from_slice(sa1);
     fix_checksum(&mut rom);
-
-    // Until the flip, the loader refuses the family; load a chipset-$00 twin and put the real
-    // image, header byte and chip back.
-    let mut twin = rom.clone();
-    twin[HEADER + 0x16] = 0x00;
-    fix_checksum(&mut twin);
-    let mut cart = Cartridge::new(twin).expect("the plain twin loads");
-    cart.rom = rom;
-    cart.rom_crc32 = crc32(&cart.rom);
-    cart.rom_mask = cart.rom.len() - 1;
-    cart.header.chipset_byte = 0x35;
-    cart.header.checksum_ok = true;
-    cart.chipset = Chipset::Sa1;
-    cart.ram = vec![0; Chipset::Sa1.ram_len(ram_code)];
-    cart.chip = Chip::Sa1(Box::new(Sa1::new()));
-    cart
+    Cartridge::new(rom).expect("the SA-1 cartridge loads")
 }
 
 fn machine(scpu: &[u8], sa1: &[u8], ram_code: u8, rom_bytes: usize) -> Machine {
@@ -323,17 +307,17 @@ fn sa1_nmi_reaches_the_scpu() {
 }
 
 #[test]
-fn the_loader_still_refuses_the_family_this_leg() {
-    // PR B ships the chip, not the flip; `is_supported` stays false until the loader commit.
-    assert!(!Chipset::Sa1.is_supported());
-    let rom = common::synth_cart(Board::LoRom, 0x8000, 0x35, 0, &[0xEA]);
-    let Err(refusal) = Cartridge::new(rom) else {
-        panic!("refused until the flip");
-    };
-    assert_eq!(
-        refusal.to_string(),
-        "refused: SA-1, not in v1 ($FFD6 = $35)"
+fn sa1_loader_accepts_the_family() {
+    // The flip: `$FFD6 = $35` builds the cartridge with the chip in reset instead of refusing it.
+    assert!(Chipset::Sa1.is_supported());
+    let rom = common::synth_cart(Board::LoRom, 0x8000, 0x35, 2, &[0xEA]);
+    let cart = Cartridge::new(rom).expect("the SA-1 family loads");
+    assert_eq!(cart.chipset, Chipset::Sa1);
+    assert!(
+        matches!(cart.chip, Chip::Sa1(_)),
+        "the chip is on the board"
     );
+    assert_eq!(cart.ram.len(), 4096, "the $FFD8 code picks the BW-RAM");
 }
 
 // ---- PR C: the SA-1's own bus, interrupts, the timer and stepping -------------------------
@@ -810,4 +794,456 @@ fn sa1_pingpong_between_the_processors() {
         0x99,
         "the SA-1 ran the marker"
     );
+}
+
+// --- leg 2: the DMA engine, the arithmetic unit and the bit-stream port ---------------------
+
+/// Starts a normal transfer through the `Both` DMA registers, the way either CPU does: the
+/// destination's last byte write starts it (`$2236` for I-RAM, `$2237` for BW-RAM).
+#[allow(clippy::too_many_arguments)]
+fn start_normal_dma(
+    chip: &mut Sa1,
+    rom: &[u8],
+    ram: &mut [u8],
+    dirty: &mut bool,
+    dcnt: u8,
+    sda: u32,
+    dda: u32,
+    dtc: u16,
+) {
+    write_port(chip, rom, ram, dirty, 0x2230, dcnt);
+    write_port(chip, rom, ram, dirty, 0x2232, sda as u8);
+    write_port(chip, rom, ram, dirty, 0x2233, (sda >> 8) as u8);
+    write_port(chip, rom, ram, dirty, 0x2234, (sda >> 16) as u8);
+    write_port(chip, rom, ram, dirty, 0x2238, dtc as u8);
+    write_port(chip, rom, ram, dirty, 0x2239, (dtc >> 8) as u8);
+    write_port(chip, rom, ram, dirty, 0x2235, dda as u8);
+    write_port(chip, rom, ram, dirty, 0x2236, (dda >> 8) as u8);
+    if dcnt & 0x04 != 0 {
+        write_port(chip, rom, ram, dirty, 0x2237, (dda >> 16) as u8);
+    }
+}
+
+#[test]
+fn sa1_dma_every_legal_pair() {
+    // Spec 02 §6: the four legal source/destination pairs, each byte at a known offset. The
+    // registers read back as written; the transfer runs on internal counters (§2.11).
+    let pattern = [0x12u8, 0x34, 0x56, 0x78];
+    let cases = [
+        (0x80u8, 0x00_8000u32, 0x0040u32), // ROM -> I-RAM
+        (0x84, 0x00_8000, 0x0100),         // ROM -> BW-RAM
+        (0x81, 0x0100, 0x0050),            // BW-RAM -> I-RAM
+        (0x86, 0x0060, 0x0120),            // I-RAM -> BW-RAM
+    ];
+    for (dcnt, sda, dda) in cases {
+        let (mut sa1, mut rom, mut ram, mut dirty) = started(&[0x80, 0xFE]);
+        ram.resize(0x400, 0);
+        match dcnt & 0x03 {
+            0 => rom[0..pattern.len()].copy_from_slice(&pattern),
+            1 => ram[sda as usize..sda as usize + pattern.len()].copy_from_slice(&pattern),
+            _ => sa1.iram[sda as usize..sda as usize + pattern.len()].copy_from_slice(&pattern),
+        }
+        start_normal_dma(&mut sa1, &rom, &mut ram, &mut dirty, dcnt, sda, dda, 4);
+        assert!(sa1.regs.dma_running, "DCONT {dcnt:02X} starts the transfer");
+        tick(&mut sa1, &rom, &mut ram, &mut dirty, 32);
+        if dcnt & 0x04 == 0 {
+            assert_eq!(
+                &sa1.iram[dda as usize..dda as usize + pattern.len()],
+                &pattern,
+                "DCONT {dcnt:02X} lands in I-RAM"
+            );
+        } else {
+            assert_eq!(
+                &ram[dda as usize..dda as usize + pattern.len()],
+                &pattern,
+                "DCONT {dcnt:02X} lands in BW-RAM"
+            );
+        }
+        assert!(!sa1.regs.dma_running, "DCONT {dcnt:02X} finishes");
+        assert!(sa1.regs.cfr5, "DCONT {dcnt:02X} raises CFR.5");
+        assert_eq!(sa1.regs.sda, sda, "SDA reads back as written");
+        assert_eq!(sa1.regs.dda, dda, "DDA reads back as written");
+        assert_eq!(sa1.regs.dtc, 4, "DTC reads back as written");
+    }
+}
+
+#[test]
+fn sa1_dma_rate() {
+    // Spec 02 §2.11: one byte per SA-1 cycle (2 master ticks) from ROM to I-RAM, one byte per two
+    // cycles (4 master ticks) for the other pairs.
+    let (mut sa1, mut rom, mut ram, mut dirty) = started(&[0x80, 0xFE]);
+    rom[0] = 0xAA;
+    start_normal_dma(
+        &mut sa1, &rom, &mut ram, &mut dirty, 0x80, 0x00_8000, 0x0000, 1,
+    );
+    tick(&mut sa1, &rom, &mut ram, &mut dirty, 1);
+    assert_eq!(sa1.iram[0], 0x00, "one tick is half a ROM->I-RAM byte");
+    tick(&mut sa1, &rom, &mut ram, &mut dirty, 1);
+    assert_eq!(sa1.iram[0], 0xAA, "two ticks carry the byte");
+
+    let (mut sa1, rom, _, mut dirty) = started(&[0x80, 0xFE]);
+    let mut ram = vec![0x55u8; 0x400];
+    start_normal_dma(
+        &mut sa1, &rom, &mut ram, &mut dirty, 0x81, 0x0100, 0x0040, 1,
+    );
+    tick(&mut sa1, &rom, &mut ram, &mut dirty, 3);
+    assert_eq!(sa1.iram[0x40], 0x00, "three ticks are not a BW-RAM byte");
+    tick(&mut sa1, &rom, &mut ram, &mut dirty, 1);
+    assert_eq!(sa1.iram[0x40], 0x55, "four ticks carry the BW-RAM byte");
+}
+
+#[test]
+fn sa1_dma_completion_flag() {
+    // The SA-1 program polls CFR.5, acknowledges it through CIC.5 and leaves a marker. The DMA is
+    // started from the S-CPU side, so both CPUs see the same completion flag.
+    let program = [
+        0xA9, 0xFF, 0x8D, 0x2A, 0x22, // CIWP = $FF
+        // loop: lda $2301 / and #$20 / beq loop
+        0xAD, 0x01, 0x23, 0x29, 0x20, 0xF0, 0xF9, //
+        0xA9, 0x20, 0x8D, 0x0B, 0x22, // lda #$20 / sta $220B: acknowledge DMA IRQ
+        0xA9, 0x01, 0x8D, 0x10, 0x30, // marker at I-RAM $0010
+        0x80, 0xFE,
+    ];
+    let (mut sa1, mut rom, mut ram, mut dirty) = started(&program);
+    rom[0] = 0xC3;
+    start_normal_dma(
+        &mut sa1, &rom, &mut ram, &mut dirty, 0x80, 0x00_8000, 0x0000, 1,
+    );
+    tick(&mut sa1, &rom, &mut ram, &mut dirty, 100);
+    assert_eq!(sa1.iram[0], 0xC3, "the DMA byte landed");
+    assert_eq!(sa1.iram[0x10], 1, "the SA-1 saw CFR.5 and acknowledged it");
+    assert!(!sa1.regs.cfr5, "CIC.5 clears the completion flag");
+}
+
+/// Enough of the 65C816 for the arithmetic and bit-stream probes: immediate loads, absolute
+/// loads and stores, and a spin loop. The tests build programs in code, not from images.
+struct Asm(Vec<u8>);
+
+impl Asm {
+    fn new() -> Self {
+        Self(Vec::new())
+    }
+
+    fn lda_imm(mut self, value: u8) -> Self {
+        self.0.extend([0xA9, value]);
+        self
+    }
+
+    fn lda(mut self, addr: u16) -> Self {
+        self.0.push(0xAD);
+        self.0.extend(addr.to_le_bytes());
+        self
+    }
+
+    fn sta(mut self, addr: u16) -> Self {
+        self.0.push(0x8D);
+        self.0.extend(addr.to_le_bytes());
+        self
+    }
+
+    fn spin(mut self) -> Self {
+        self.0.extend([0x80, 0xFE]);
+        self
+    }
+
+    fn bytes(self) -> Vec<u8> {
+        self.0
+    }
+}
+
+fn run_sa1(asm: Asm, ticks: u32) -> (Sa1, Vec<u8>, Vec<u8>, bool) {
+    let (mut sa1, rom, mut ram, mut dirty) = started(&asm.bytes());
+    tick(&mut sa1, &rom, &mut ram, &mut dirty, ticks);
+    (sa1, rom, ram, dirty)
+}
+
+#[test]
+fn sa1_math_multiply() {
+    // Spec 02 §6: signed 16 x 16 -> signed 32; MR bytes read back through the SA-1's bus. -1 * 2
+    // = -2 = $FFFFFFFE, with the 40-bit field sign-extended and MB destroyed.
+    let code = Asm::new()
+        .lda_imm(0xFF)
+        .sta(0x222A)
+        .lda_imm(0xFF)
+        .sta(0x2251)
+        .lda_imm(0xFF)
+        .sta(0x2252) // MA = $FFFF
+        .lda_imm(0x02)
+        .sta(0x2253)
+        .lda_imm(0x00)
+        .sta(0x2254) // MB = 2: multiply
+        .lda(0x2306)
+        .sta(0x3000)
+        .lda(0x2307)
+        .sta(0x3001)
+        .lda(0x2308)
+        .sta(0x3002)
+        .lda(0x2309)
+        .sta(0x3003)
+        .lda(0x230A)
+        .sta(0x3004)
+        .lda(0x230B)
+        .sta(0x3005)
+        .spin();
+    let (sa1, _, _, _) = run_sa1(code, 4_000);
+    assert_eq!(
+        &sa1.iram[0..6],
+        &[0xFE, 0xFF, 0xFF, 0xFF, 0xFF, 0x00],
+        "MR is the sign-extended product and the overflow byte"
+    );
+    assert_eq!(sa1.regs.ma, 0xFFFF, "MA survives a multiply");
+    assert_eq!(sa1.regs.mb, 0, "MB is destroyed");
+}
+
+#[test]
+fn sa1_math_divide() {
+    // Spec 02 §6: signed dividend, unsigned divisor, unsigned remainder; a negative dividend
+    // floors. The low word is the quotient, the next the remainder.
+    for (dividend, divisor, expected) in [
+        (7u16, 2u16, [0x03u8, 0x00, 0x01, 0x00]),
+        (0xFFF9, 2, [0xFC, 0xFF, 0x01, 0x00]), // -7 / 2 = -4 rem 1
+        (0x8000, 1, [0x00, 0x80, 0x00, 0x00]), // -32768 / 1
+        (0x8000, 0xFFFF, [0xFF, 0xFF, 0xFF, 0x7F]), // -32768 / 65535 = -1 rem 32767
+    ] {
+        let code = Asm::new()
+            .lda_imm(0xFF)
+            .sta(0x222A)
+            .lda_imm(0x01)
+            .sta(0x2250) // divide
+            .lda_imm(dividend as u8)
+            .sta(0x2251)
+            .lda_imm((dividend >> 8) as u8)
+            .sta(0x2252)
+            .lda_imm(divisor as u8)
+            .sta(0x2253)
+            .lda_imm((divisor >> 8) as u8)
+            .sta(0x2254)
+            .lda(0x2306)
+            .sta(0x3000)
+            .lda(0x2307)
+            .sta(0x3001)
+            .lda(0x2308)
+            .sta(0x3002)
+            .lda(0x2309)
+            .sta(0x3003)
+            .spin();
+        let (sa1, _, _, _) = run_sa1(code, 4_000);
+        assert_eq!(&sa1.iram[0..4], &expected, "{dividend} / {divisor}");
+        assert_eq!(sa1.regs.ma, 0, "MA is destroyed by a divide");
+        assert_eq!(sa1.regs.mb, 0, "MB is destroyed by a divide");
+    }
+}
+
+#[test]
+fn sa1_math_sum() {
+    // Multiply/sum: 300 * 200 twice is 120000, in the 40-bit accumulator and MR.
+    let mut asm = Asm::new()
+        .lda_imm(0xFF)
+        .sta(0x222A)
+        .lda_imm(0x02)
+        .sta(0x2250); // mode 2 resets the sum
+    for _ in 0..2 {
+        asm = asm
+            .lda_imm(0x2C)
+            .sta(0x2251)
+            .lda_imm(0x01)
+            .sta(0x2252) // MA = 300
+            .lda_imm(0xC8)
+            .sta(0x2253)
+            .lda_imm(0x00)
+            .sta(0x2254); // MB = 200
+    }
+    let code = asm
+        .lda(0x2306)
+        .sta(0x3000)
+        .lda(0x2307)
+        .sta(0x3001)
+        .lda(0x2308)
+        .sta(0x3002)
+        .lda(0x230A)
+        .sta(0x3004)
+        .spin();
+    let (sa1, _, _, _) = run_sa1(code, 4_000);
+    assert_eq!(&sa1.iram[0..3], &[0xC0, 0xD4, 0x01], "120000 little-endian");
+    assert_eq!(sa1.iram[4], 0, "the sum fits 40 bits");
+    assert!(!sa1.regs.overflow);
+}
+
+#[test]
+fn sa1_math_sum_reset_by_mcnt() {
+    // "Writing Bit1=1 does reset the Sum": after a 12 the restart clears it, then 30 remains.
+    let code = Asm::new()
+        .lda_imm(0xFF)
+        .sta(0x222A)
+        .lda_imm(0x02)
+        .sta(0x2250)
+        .lda_imm(0x03)
+        .sta(0x2251)
+        .lda_imm(0x00)
+        .sta(0x2252)
+        .lda_imm(0x04)
+        .sta(0x2253)
+        .lda_imm(0x00)
+        .sta(0x2254) // 3 * 4 = 12
+        .lda_imm(0x02)
+        .sta(0x2250) // reset the sum
+        .lda_imm(0x05)
+        .sta(0x2251)
+        .lda_imm(0x00)
+        .sta(0x2252)
+        .lda_imm(0x06)
+        .sta(0x2253)
+        .lda_imm(0x00)
+        .sta(0x2254) // 5 * 6 = 30
+        .lda(0x2306)
+        .sta(0x3000)
+        .lda(0x2307)
+        .sta(0x3001)
+        .spin();
+    let (sa1, _, _, _) = run_sa1(code, 4_000);
+    assert_eq!(&sa1.iram[0..2], &[30, 0], "the reset dropped the 12");
+}
+
+#[test]
+fn sa1_math_overflow_40bit() {
+    // 768 products of $7FFF * $7FFF pass the signed 40-bit range; the flag is MR.Bit39's
+    // overflow (fullsnes: "reportedly set on 40bit multiply/addition overflows").
+    let program = [
+        0xA9, 0xFF, 0x8D, 0x2A, 0x22, // CIWP
+        0xA9, 0x02, 0x8D, 0x50, 0x22, // mode 2, reset sum
+        0xA9, 0x00, 0x85, 0x10, // counter low = 0
+        0xA9, 0x03, 0x85, 0x11, // counter high = 3 -> 768
+        // loop
+        0xA9, 0xFF, 0x8D, 0x51, 0x22, // MA low
+        0xA9, 0x7F, 0x8D, 0x52, 0x22, // MA high
+        0xA9, 0xFF, 0x8D, 0x53, 0x22, // MB low
+        0xA9, 0x7F, 0x8D, 0x54, 0x22, // MB high: multiply-sum
+        0x38, 0xA5, 0x10, 0xE9, 0x01, 0x85, 0x10, // sec / lda / sbc / sta
+        0xA5, 0x11, 0xE9, 0x00, 0x85, 0x11, // 16-bit down counter
+        0xA5, 0x10, 0x05, 0x11, 0xD0, 0xD9, // bne loop
+        0x80, 0xFE,
+    ];
+    let (mut sa1, rom, mut ram, mut dirty) = started(&program);
+    tick(&mut sa1, &rom, &mut ram, &mut dirty, 200_000);
+    assert!(sa1.regs.overflow, "the sum left the signed 40-bit range");
+    assert_eq!(
+        sa1.regs.result, 824_583_389_952,
+        "the accumulator keeps the 40-bit sum"
+    );
+}
+
+#[test]
+fn sa1_math_divide_by_zero_unverified() {
+    // Spec 02 §2.13's `UNVERIFIED:` model: dividing by zero leaves quotient and remainder zero.
+    let code = Asm::new()
+        .lda_imm(0xFF)
+        .sta(0x222A)
+        .lda_imm(0x01)
+        .sta(0x2250)
+        .lda_imm(0x07)
+        .sta(0x2251)
+        .lda_imm(0x00)
+        .sta(0x2252)
+        .lda_imm(0x00)
+        .sta(0x2253)
+        .lda_imm(0x00)
+        .sta(0x2254)
+        .lda(0x2306)
+        .sta(0x3000)
+        .lda(0x2307)
+        .sta(0x3001)
+        .lda(0x2308)
+        .sta(0x3002)
+        .lda(0x2309)
+        .sta(0x3003)
+        .spin();
+    let (sa1, _, _, _) = run_sa1(code, 4_000);
+    assert_eq!(&sa1.iram[0..4], &[0, 0, 0, 0]);
+    assert_eq!(sa1.regs.result, 0);
+}
+
+/// The reference bit reader: the pseudo-code's preload and reload, straight from the file.
+fn bit_word(rom: &[u8], bitpos: u32) -> u16 {
+    let byte = ((bitpos >> 4) << 1) as usize;
+    let mut word = [0u8; 4];
+    for (index, slot) in word.iter_mut().enumerate() {
+        *slot = rom[(byte + index) & (rom.len() - 1)];
+    }
+    ((u32::from_le_bytes(word) >> (bitpos & 15)) & 0xFFFF) as u16
+}
+
+#[test]
+fn sa1_bitstream_lengths_and_modes() {
+    // Spec 02 §6: every length in both modes against a reference bit reader. The VDA is a linear
+    // ROM offset; the pattern sits at $2000 so the stream does not touch the program.
+    let pattern: Vec<u8> = (0..64u16).map(|i| (i * 37 + 11) as u8).collect();
+    for length in [1u8, 3, 5, 8, 11, 16] {
+        for auto in [false, true] {
+            let mut asm = Asm::new()
+                .lda_imm(0xFF)
+                .sta(0x222A)
+                .lda_imm(if auto { 0x80 | length } else { length })
+                .sta(0x2258)
+                .lda_imm(0x00)
+                .sta(0x2259)
+                .lda_imm(0x20)
+                .sta(0x225A)
+                .lda_imm(0x00)
+                .sta(0x225B)
+                .lda(0x230C)
+                .sta(0x3000)
+                .lda(0x230D)
+                .sta(0x3001);
+            for read in 1..5u16 {
+                if !auto {
+                    asm = asm.lda_imm(length).sta(0x2258);
+                }
+                let at = 0x3000 + read * 2;
+                asm = asm.lda(0x230C).sta(at).lda(0x230D).sta(at + 1);
+            }
+            let (mut sa1, mut rom, mut ram, mut dirty) = started(&asm.spin().bytes());
+            rom[0x2000..0x2000 + pattern.len()].copy_from_slice(&pattern);
+            tick(&mut sa1, &rom, &mut ram, &mut dirty, 20_000);
+
+            let base = 0x2000 * 8;
+            for read in 0..5u32 {
+                let expected = if read == 0 {
+                    u16::from_le_bytes([rom[0x2000], rom[0x2001]])
+                } else {
+                    bit_word(&rom, base + read * u32::from(length))
+                };
+                let offset = read as usize * 2;
+                assert_eq!(
+                    &sa1.iram[offset..offset + 2],
+                    &expected.to_le_bytes(),
+                    "length {length} auto {auto} word {read}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn sa1_dma_copies_rom_into_bwram() {
+    // Machine-level: the S-CPU programs the `Both` registers and the DMA runs on the master
+    // clock between S-CPU and SA-1 execution. BW-RAM goes somewhere the S-CPU cannot store
+    // (SBWE is clear), so this also shows DMA stores bypass the write-protect model.
+    let scpu = [
+        0xA9, 0x84, 0x8D, 0x30, 0x22, // DCONT: enable, ROM -> BW-RAM
+        0xA9, 0x00, 0x8D, 0x32, 0x22, 0x8D, 0x33, 0x22, 0x8D, 0x34, 0x22, // SDA = $008000
+        0xA9, 0x08, 0x8D, 0x38, 0x22, 0xA9, 0x00, 0x8D, 0x39, 0x22, // DTC = 8
+        0xA9, 0x00, 0x8D, 0x35, 0x22, 0x8D, 0x36, 0x22, 0x8D, 0x37, 0x22, // DDA = 0
+        0x80, 0xFE,
+    ];
+    let mut m = machine(&scpu, &[0x80, 0xFE], 3, 0x40000);
+    let rom = m.bus.cart.rom[0..8].to_vec();
+    for _ in 0..2 {
+        m.run_frame();
+    }
+    assert_eq!(
+        &m.bus.cart.ram[0..8],
+        &rom[..],
+        "the eight ROM bytes arrived"
+    );
+    assert!(chip(&m).regs.cfr5, "the transfer finished and flagged");
 }
