@@ -3,7 +3,7 @@
 //! The standard `$00`-`$3F` N64 header does not carry a dedicated save-chip field. Save chips are
 //! resolved in documented order:
 //! 1. Optional Advanced Homebrew ROM Header (`$3C..$3D == "ED"`, upper nibble of `$3F`).
-//! 2. Lookup table keyed by the 4-character `$3B..$3E` cartridge game code (data only).
+//! 2. Lookup table keyed by the 3-character `$3B..$3D` cartridge game code (ignoring `$3E` region).
 //! 3. Per-game override setting, when supplied.
 //! 4. Documented fallback: 4 Kbit EEPROM (`SaveType::Eeprom4k`).
 
@@ -59,16 +59,18 @@ impl SaveType {
     }
 }
 
-/// Seed table mapping 4-byte `$3B..$3E` cartridge codes to save chip types (data only).
-const CART_ID_TABLE: &[([u8; 4], SaveType)] = &[
-    (*b"NSME", SaveType::Eeprom4k),
-    (*b"NFXE", SaveType::Eeprom4k),
-    (*b"NBKE", SaveType::Eeprom16k),
-    (*b"NDOE", SaveType::Eeprom16k),
-    (*b"NALE", SaveType::Sram),
-    (*b"CZLE", SaveType::Sram),
-    (*b"NZSE", SaveType::FlashRam),
-    (*b"NPME", SaveType::FlashRam),
+/// Seed table mapping 3-byte `$3B..$3D` cartridge codes (ignoring the `$3E` region letter) to
+/// save chip types (codes only; verified against `https://n64brew.dev/wiki/NUS_Codes_List`,
+/// `http://micro-64.com/database/gamesave.shtml`, `http://micro-64.com/database/masterlist.shtml`,
+/// and `http://n64.icequake.net/mirror/www.elitendo.com/n64/usa_boot_save_list.html`).
+const CART_ID_TABLE: &[([u8; 3], SaveType)] = &[
+    (*b"NSM", SaveType::Eeprom4k),
+    (*b"NFX", SaveType::Eeprom4k),
+    (*b"NBK", SaveType::Eeprom4k),
+    (*b"NDO", SaveType::Eeprom16k),
+    (*b"NAL", SaveType::Sram),
+    (*b"CZL", SaveType::Sram),
+    (*b"NZS", SaveType::FlashRam),
 ];
 
 /// Decodes the optional Advanced Homebrew ROM Header save-type nibble when `$3C..$3D == "ED"`
@@ -87,16 +89,18 @@ pub const fn detect_homebrew_header(header: &Header) -> Option<SaveType> {
     }
 }
 
-/// Looks up a 4-byte `$3B..$3E` game code in the built-in save-type table.
+/// Looks up the 3-byte `$3B..$3D` game code (ignoring the `$3E` region letter) in the built-in
+/// save-type table.
 pub fn lookup_cart_id(game_code: [u8; 4]) -> Option<SaveType> {
+    let prefix = [game_code[0], game_code[1], game_code[2]];
     CART_ID_TABLE
         .iter()
-        .find_map(|&(code, save_type)| (code == game_code).then_some(save_type))
+        .find_map(|&(code, save_type)| (code == prefix).then_some(save_type))
 }
 
 /// Detects the cartridge save chip using the documented order (`02-nintendo-64.md` §4):
 /// 1. Optional Advanced Homebrew ROM Header (`"ED"` at `$3C..$3D`, save nibble in `$3F >> 4`).
-/// 2. Built-in 4-character cartridge game-code table.
+/// 2. Built-in 3-character (`$3B..$3D`) cartridge game-code table.
 /// 3. Per-game override setting.
 /// 4. Documented fallback (`SaveType::Eeprom4k`).
 pub fn detect_save_type(header: &Header, override_setting: Option<SaveType>) -> SaveType {

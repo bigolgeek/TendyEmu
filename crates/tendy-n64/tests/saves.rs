@@ -3,7 +3,7 @@
 //! Every test constructs synthetic cartridges and MIPS III / bus sequences in code; no external
 //! ROM files or commercial titles are referenced.
 
-use tendy_n64::cart::{MIN_CART_BYTES, SaveType, detect_save_type};
+use tendy_n64::cart::{MIN_CART_BYTES, SaveType, detect_save_type, lookup_cart_id};
 use tendy_n64::pif::{PIF_CMD_JOYBUS, PIF_CMD_OFFSET, PIF_RAM_START};
 use tendy_n64::save::flashram::{
     FLASH_BYTES, FLASH_PAGE_BYTES, FLASH_SECTOR_BYTES, FlashMode, SILICON_ID, STATUS_ERASE_OK,
@@ -391,17 +391,24 @@ fn save_type_detection_advanced_header_table_and_fallback() {
         );
     }
 
-    // 2. Cart-ID lookup table hits (4-character $3B..$3E game codes, data only).
-    for (code, expected_type) in [
-        (*b"NSME", SaveType::Eeprom4k),
-        (*b"NBKE", SaveType::Eeprom16k),
-        (*b"NALE", SaveType::Sram),
-        (*b"CZLE", SaveType::Sram),
-        (*b"NZSE", SaveType::FlashRam),
+    // 2. Cart-ID lookup table hits (3-character $3B..$3D game codes, ignoring $3E region).
+    for (prefix, expected_type) in [
+        (*b"NSM", SaveType::Eeprom4k),
+        (*b"NFX", SaveType::Eeprom4k),
+        (*b"NBK", SaveType::Eeprom4k),
+        (*b"NDO", SaveType::Eeprom16k),
+        (*b"NAL", SaveType::Sram),
+        (*b"CZL", SaveType::Sram),
+        (*b"NZS", SaveType::FlashRam),
     ] {
-        let cart = synthetic_cart_with_code(code, 0x00);
-        assert_eq!(cart.save_type, expected_type);
+        for region in *b"EJP" {
+            let code = [prefix[0], prefix[1], prefix[2], region];
+            assert_eq!(lookup_cart_id(code), Some(expected_type));
+            let cart = synthetic_cart_with_code(code, 0x00);
+            assert_eq!(cart.save_type, expected_type);
+        }
     }
+    assert_eq!(lookup_cart_id(*b"NPME"), None);
 
     // 3. Per-game override resolves unknown cart codes before fallback.
     let unknown = synthetic_cart_with_code(*b"NZZZ", 0x00);
