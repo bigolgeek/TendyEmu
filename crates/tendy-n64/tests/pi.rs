@@ -426,13 +426,12 @@ fn unmapped_reads_and_writes_never_panic() {
     let mut bus = N64Bus::new(BASE_RDRAM_BYTES);
     bus.load_rom(&[0x80, 0x37, 0x12, 0x40]);
 
-    // Stubbed peripherals (VI, AI, SI, SP regs, DP regs, PIF ROM, Cart Domain 2) return 0 and
-    // ignore writes cleanly.
+    // Stubbed peripherals (AI, SI, SP regs, DP regs, PIF ROM, Cart Domain 2) return 0 and
+    // ignore writes cleanly (VI is implemented in `#164`).
     for addr in [
         0x0404_0000u32, // SP regs
         0x0410_0000,    // DP command
         0x0420_0000,    // DP span
-        0x0440_0000,    // VI
         0x0450_0000,    // AI
         0x0480_0000,    // SI
         0x0490_0000,    // unused RCP IO
