@@ -130,7 +130,7 @@ impl Chipset {
     }
 
     /// True for the boards the core runs: the three plain ROM boards, the two Super FX ones,
-    /// the SA-1 and the OBC1.
+    /// the SA-1, the OBC1 and the S-DD1.
     pub fn is_supported(self) -> bool {
         matches!(
             self,
@@ -141,6 +141,7 @@ impl Chipset {
                 | Chipset::Gsu2
                 | Chipset::Sa1
                 | Chipset::Obc1
+                | Chipset::SdD1
         )
     }
 
@@ -158,6 +159,10 @@ impl Chipset {
             // CIC, 8K SRAM." The ports window reads and writes that 8 KiB, so the chip's size
             // decides, not `$FFD8`.
             Chipset::Obc1 => 8192,
+            // The one S-DD1 board with RAM is SHVC-LN3B-01, 8 KiB of battery SRAM (fullsnes
+            // "SNES Cart S-DD1 (Data Decompressor) PCBs"; spec 04 §2.7). The header's size code is
+            // not trusted for it: the whole point of the row is the image that says otherwise.
+            Chipset::SdD1 => 8 * 1024,
             _ => super::ram_len_of(code),
         }
     }

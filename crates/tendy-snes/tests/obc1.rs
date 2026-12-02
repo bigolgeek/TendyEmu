@@ -65,7 +65,6 @@ fn other_chips_still_refused() {
     // Acceptance 2: one refusal per chip the core does not run, word for byte the v1 line.
     let cases: &[(u8, u8, &str)] = &[
         (0x03, 0x00, "DSP-1"),
-        (0x45, 0x00, "S-DD1"),
         (0xE3, 0x00, "SGB"),
         (0xE5, 0x00, "Satellaview"),
         (0xF5, 0x00, "SPC7110"),
