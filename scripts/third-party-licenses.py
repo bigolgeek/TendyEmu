@@ -97,6 +97,12 @@ EMBEDDED = [
     ("ProggyClean.ttf, embedded by macroquad (src/text.rs, src/ui.rs)", PROGGY_CLEAN_MIT),
 ]
 
+# Vendored or ported third-party C/C++/Rust sources included directly in the tree.
+# Each entry is a mapping with keys: "name", "license", "license_file", and
+# optional "commit" and "path". Entries are checked by gate() with no allow-list:
+# every vendored component must declare a non-copyleft licence and ship a file.
+VENDORED: list[dict[str, str]] = []
+
 HEADER = """THIRD-PARTY LICENCES
 ====================
 
@@ -186,7 +192,29 @@ def from_cargo():
     return join(tree, metadata)
 
 
-def gate(packages):
+def gate_vendored(vendored):
+    """Check vendored/ported source entries: no copyleft, and a licence file must exist."""
+    problems = []
+    for entry in vendored:
+        name = entry.get("name") or "<unnamed vendored source>"
+        licence = entry.get("license")
+        licence_file = entry.get("license_file")
+        if not licence:
+            problems.append(f"vendored {name}: no licence declared")
+        elif COPYLEFT.search(licence):
+            problems.append(f"vendored {name}: copyleft licence ({licence})")
+        if not licence_file:
+            problems.append(f"vendored {name}: no licence file path declared")
+        else:
+            path = Path(licence_file)
+            if not path.is_absolute():
+                path = ROOT / path
+            if not path.is_file():
+                problems.append(f"vendored {name}: missing licence file {licence_file}")
+    return problems
+
+
+def gate(packages, vendored=None):
     """Every reason the tree may not ship as a free public binary."""
     problems = []
     for package in packages:
@@ -201,10 +229,12 @@ def gate(packages):
             problems.append(f"{label}: copyleft licence ({licence})")
         if not licence_files(package):
             problems.append(f"{label}: package ships no LICENSE*/COPYING*/NOTICE* file")
+    problems.extend(gate_vendored(VENDORED if vendored is None else vendored))
     return problems
 
 
-def render(packages):
+def render(packages, vendored=None):
+    vendored = VENDORED if vendored is None else vendored
     lines = [HEADER.rstrip()]
     counts = Counter(package["license"] for package in packages)
     for licence, count in sorted(counts.items(), key=lambda item: (-item[1], item[0])):
@@ -216,6 +246,18 @@ def render(packages):
             lines.append(f"note: reviewed exception - {ALLOW[key]}")
         for path in licence_files(package):
             lines += ["", f"--- {path.name} ---", "", read_text(path)]
+    if vendored:
+        lines += ["", "=" * 78, "Vendored sources", "=" * 78]
+        for entry in sorted(vendored, key=lambda e: e["name"].lower()):
+            lines += ["", f"{entry['name']} ({entry['license']})"]
+            if entry.get("commit"):
+                lines.append(f"commit: {entry['commit']}")
+            if entry.get("path"):
+                lines.append(f"path: {entry['path']}")
+            path = Path(entry["license_file"])
+            if not path.is_absolute():
+                path = ROOT / path
+            lines += ["", f"--- {path.name} ---", "", read_text(path)]
     if EMBEDDED:
         lines += ["", "=" * 78, "Embedded assets", "=" * 78]
         for title, text in EMBEDDED:
@@ -223,13 +265,13 @@ def render(packages):
     return "\n".join(lines) + "\n"
 
 
-def run(packages, problems, output):
+def run(packages, problems, output, vendored=None):
     for problem in problems:
         print(f"error: {problem}", file=sys.stderr)
     if problems:
         print(f"licence gate failed: {len(problems)} problem(s); nothing written", file=sys.stderr)
         return 1
-    output.write_text(render(packages), encoding="utf-8", newline="\n")
+    output.write_text(render(packages, vendored), encoding="utf-8", newline="\n")
     files = sum(len(licence_files(package)) for package in packages)
     print(f"wrote {output.name}: {len(packages)} third-party crates, {files} licence files")
     return 0
@@ -254,18 +296,23 @@ def fake_package(directory, name, version, licence, licence_name=None):
 
 
 def self_test():
-    """The gate must catch a copyleft crate, and pass a permissive one."""
+    """The gate must catch a copyleft crate or vendored source, and pass permissive ones."""
     cases = 0
 
-    def attempt(directory, tag, packages, tree_lines):
+    def attempt(directory, tag, packages, tree_lines, vendored=None):
         metadata = directory / f"{tag}.json"
         tree = directory / f"{tag}.tree"
         output = directory / f"{tag}.txt"
         metadata.write_text(json.dumps({"packages": packages}), encoding="utf-8")
         tree.write_text("\n".join(tree_lines) + "\n", encoding="utf-8")
+        cmd = ["--metadata", str(metadata), "--tree", str(tree), "--output", str(output)]
+        if vendored is not None:
+            vendored_path = directory / f"{tag}.vendored.json"
+            vendored_path.write_text(json.dumps(vendored), encoding="utf-8")
+            cmd.extend(["--vendored", str(vendored_path)])
         stderr = io.StringIO()
         with contextlib.redirect_stderr(stderr):
-            code = main(["--metadata", str(metadata), "--tree", str(tree), "--output", str(output)])
+            code = main(cmd)
         return code, stderr.getvalue(), output
 
     def expect(condition, message):
@@ -304,6 +351,62 @@ def self_test():
         expect(code == 1 and "not in cargo metadata" in stderr, "an unjoined tree line must exit 1")
         cases += 1
 
+        vendored_gpl_license = directory / "COPYING.vendored"
+        vendored_gpl_license.write_text("GNU GENERAL PUBLIC LICENSE\n", encoding="utf-8")
+        code, stderr, output = attempt(
+            directory,
+            "vendored-gpl",
+            [mit],
+            ["mit-dep v1.0.0"],
+            vendored=[
+                {
+                    "name": "gpl-core",
+                    "license": "GPL-2.0-or-later",
+                    "license_file": str(vendored_gpl_license),
+                }
+            ],
+        )
+        expect(code == 1, "a copyleft vendored source must exit 1")
+        expect("copyleft" in stderr and "GPL-2.0-or-later" in stderr, "the failure must name the vendored copyleft licence")
+        expect(not output.exists(), "a failed vendored gate must not write the file")
+        cases += 1
+
+        code, stderr, _ = attempt(
+            directory,
+            "vendored-nofile",
+            [mit],
+            ["mit-dep v1.0.0"],
+            vendored=[
+                {
+                    "name": "isc-missing",
+                    "license": "ISC",
+                    "license_file": str(directory / "MISSING-LICENSE"),
+                }
+            ],
+        )
+        expect(code == 1 and "missing licence file" in stderr, "a vendored source without a licence file must exit 1")
+        cases += 1
+
+        vendored_isc_license = directory / "ISC.vendored"
+        vendored_isc_license.write_text("ISC Permission to use, copy, modify.\n", encoding="utf-8")
+        code, stderr, output = attempt(
+            directory,
+            "vendored-isc",
+            [mit],
+            ["mit-dep v1.0.0"],
+            vendored=[
+                {
+                    "name": "isc-port",
+                    "license": "ISC",
+                    "license_file": str(vendored_isc_license),
+                }
+            ],
+        )
+        expect(code == 0, f"a permissive vendored source must exit 0: {stderr}")
+        text = output.read_text(encoding="utf-8")
+        expect("isc-port (ISC)" in text and "ISC Permission to use, copy, modify." in text, "the vendored notice must be reproduced")
+        cases += 1
+
     print(f"self-test: ok ({cases} gate cases)")
     return 0
 
@@ -313,6 +416,7 @@ def main(argv=None):
     parser.add_argument("--output", type=Path, default=OUTPUT, help=f"file to write (default: {OUTPUT.name})")
     parser.add_argument("--metadata", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--tree", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--vendored", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--self-test", action="store_true", help="test the licence gate and exit")
     args = parser.parse_args(argv)
 
@@ -320,6 +424,10 @@ def main(argv=None):
         return self_test()
     if bool(args.metadata) != bool(args.tree):
         parser.error("--metadata and --tree must be given together")
+
+    vendored = VENDORED
+    if args.vendored:
+        vendored = json.loads(args.vendored.read_text(encoding="utf-8"))
 
     if args.metadata:
         metadata = json.loads(args.metadata.read_text(encoding="utf-8"))
@@ -331,7 +439,7 @@ def main(argv=None):
             print(f"error: cargo failed: {error}", file=sys.stderr)
             return 1
 
-    return run(packages, problems + gate(packages), args.output)
+    return run(packages, problems + gate(packages, vendored), args.output, vendored)
 
 
 if __name__ == "__main__":

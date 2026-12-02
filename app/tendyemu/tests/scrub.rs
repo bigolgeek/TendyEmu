@@ -365,6 +365,12 @@ const EMULATORS: &[&str] = &[
     "RetroArch",
     "RustyNES",
     "ares",
+    "Dolphin",
+    "gopher64",
+    "mupen64plus",
+    "gecko",
+    "lazuli",
+    "rustcube",
 ];
 
 /// A format whose reader is another program's source, or a plain-language "as" that names a
@@ -384,6 +390,11 @@ const PROVENANCE_ALLOWED: &[(&str, &str)] = &[
         "crates/tendy-nes/tests/it/symbols.rs",
         "asm6f's `-n` option",
     ),
+    (
+        "docs/specs/n64-gc/REVIEW.md",
+        "same queries as B2, on Dolphin",
+    ),
+    ("docs/specs/n64-gc/REVIEW.md", "EXI_DeviceIPL.h"),
 ];
 
 /// At most `max` bytes of `s` starting at byte `start`, stopping on a char boundary.
@@ -496,6 +507,7 @@ fn no_emulator_provenance_claims() {
     assert!(claims_borrowed_behaviour("// the same loop as Mesen2 does"));
     assert!(claims_borrowed_behaviour("// modelled on FCEUX"));
     assert!(claims_borrowed_behaviour("// follows puNES here"));
+    assert!(claims_borrowed_behaviour("// follows gopher64"));
     assert!(!claims_borrowed_behaviour(
         "// BizHawk writes its entries in UTF-8"
     ));

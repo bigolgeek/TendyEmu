@@ -87,6 +87,13 @@ the generated notices name the declared licence and the exception for each.
   hand-assembled first-party code (`crates/tendy-gb/src/boot.rs`), and the app ships no font or
   icon files.
 
+## Vendored and ported source
+
+No third-party source is vendored or ported yet.
+
+| Name | Upstream commit | Licence | Path | What changed |
+|---|---|---|---|---|
+
 ## Regenerating
 
     python scripts/third-party-licenses.py
