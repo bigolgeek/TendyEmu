@@ -593,6 +593,7 @@ impl App {
                 fds_bios: bios.as_deref(),
                 gb_console: console,
                 gb_boot: loader::BootRom::from_setting(&choice, boot_file.as_deref()),
+                paths: Some(self.paths()),
             },
         )?;
         let loader::Built {

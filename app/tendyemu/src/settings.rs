@@ -31,10 +31,11 @@ pub enum Row {
     BootRomFile,
     SgbSoundRom,
     NesFdsBios,
+    Firmware,
 }
 
 /// The rows in drawer order.
-pub const ALL: [Row; 7] = [
+pub const ALL: [Row; 8] = [
     Row::StatusBar,
     Row::Rewind,
     Row::Console,
@@ -42,6 +43,7 @@ pub const ALL: [Row; 7] = [
     Row::BootRomFile,
     Row::SgbSoundRom,
     Row::NesFdsBios,
+    Row::Firmware,
 ];
 
 /// The `config.toml` key each row writes.
@@ -54,6 +56,7 @@ pub fn key(row: Row) -> &'static str {
         Row::BootRomFile => "boot_rom",
         Row::SgbSoundRom => "sgb_sound_rom",
         Row::NesFdsBios => "fds_bios",
+        Row::Firmware => "firmware",
     }
 }
 
@@ -67,6 +70,7 @@ pub fn label(row: Row) -> &'static str {
         Row::BootRomFile => "Boot ROM file",
         Row::SgbSoundRom => "SGB sound ROM",
         Row::NesFdsBios => "FDS BIOS",
+        Row::Firmware => "Firmware",
     }
 }
 
@@ -79,13 +83,14 @@ fn desc(row: Row) -> &'static str {
         Row::BootRomFile => "The boot ROM file the row above runs",
         Row::SgbSoundRom => "The SGB cartridge image that carries the sound",
         Row::NesFdsBios => "An 8192-byte FDS BIOS file you supply",
+        Row::Firmware => "The coprocessor dump a chip cartridge runs",
     }
 }
 
 fn kind(row: Row) -> RowKind {
     match row {
         Row::StatusBar => RowKind::Toggle,
-        Row::Rewind | Row::Console | Row::BootRom => RowKind::Choice,
+        Row::Rewind | Row::Console | Row::BootRom | Row::Firmware => RowKind::Choice,
         _ => RowKind::Pick,
     }
 }
@@ -96,6 +101,7 @@ fn section(row: Row) -> &'static str {
         Row::StatusBar | Row::Rewind => config::APP,
         Row::Console | Row::BootRom | Row::BootRomFile | Row::SgbSoundRom => "gb",
         Row::NesFdsBios => "nes",
+        Row::Firmware => "snes",
     }
 }
 
@@ -105,6 +111,7 @@ fn system(row: Row) -> Option<SystemKind> {
         Row::StatusBar | Row::Rewind => None,
         Row::Console | Row::BootRom | Row::BootRomFile | Row::SgbSoundRom => Some(SystemKind::Gb),
         Row::NesFdsBios => Some(SystemKind::Nes),
+        Row::Firmware => Some(SystemKind::Snes),
     }
 }
 
@@ -204,6 +211,13 @@ pub fn text(config: &Config, running: Option<SystemKind>, row: Row) -> String {
             }
             _ => "Off".to_string(),
         },
+        Row::Firmware => {
+            if value.is_empty() {
+                "none".to_string()
+            } else {
+                value
+            }
+        }
         _ if value.is_empty() => "(none)".to_string(),
         _ => Path::new(&value)
             .file_name()
@@ -252,6 +266,12 @@ pub fn apply(config: &mut Config, running: Option<SystemKind>, row: Row, act: Ro
             let from = boot_choice(config).to_string();
             next(&BOOT_CHOICES, &from, "off", direction)
         }
+        Row::Firmware => next(
+            &crate::firmware::WORDS,
+            &current,
+            crate::firmware::NONE,
+            direction,
+        ),
         _ => return false,
     };
     let section = match row {

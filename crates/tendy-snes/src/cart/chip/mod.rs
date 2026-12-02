@@ -1,6 +1,8 @@
 //! The shared cartridge chip socket: one enum, one split borrow, one dispatch point (#37).
 //!
-//! Every cartridge that carries a coprocessor puts it here; `Chip::None` is every v1 cartridge.
+//! Every cartridge that carries a coprocessor puts it here; `Chip::None` is every cartridge with
+//! no chip or a plain board.
+//!
 //! The S-CPU reaches a chip only through [`crate::cart::Cartridge`]'s `chip_read`/`chip_write`
 //! combinators, so the board decode below them stays exactly what v1 had. The enum keeps the
 //! dispatch static and the machine `Clone`able (rewind and run-ahead clone it).
@@ -12,10 +14,13 @@
 //!
 //! No chip is built in this issue: every call is a no-op, `None` or `false` for `Chip::None`.
 
+pub mod dsp;
+pub mod firmware;
 pub mod gsu;
 pub mod obc1;
 pub mod sa1;
 pub mod sdd1;
+pub mod upd77c25;
 
 use crate::addr::Addr;
 use crate::state::{StateError, StateReader, StateWriter};
@@ -36,8 +41,11 @@ pub struct CartMem<'a> {
 /// rows in [`Chip::save_state`] and its check in [`Chip::load_state`]; a tag number never moves.
 #[derive(Clone)]
 pub enum Chip {
-    /// No coprocessor: every v1 cartridge.
+    /// No coprocessor: every plain board.
     None,
+    /// A DSP-n, the NEC uPD77C25 running the cartridge's own firmware. Boxed: its two ROMs and
+    /// data RAM dwarf the empty variant.
+    Dsp(Box<dsp::Dsp>),
     /// The Super FX / GSU-1 / GSU-2 coprocessor. Boxed: its registers and pixel caches dwarf the
     /// empty variant, and every `None` cartridge would otherwise carry the space.
     Gsu(Box<gsu::Gsu>),
@@ -61,6 +69,7 @@ impl Chip {
         match self {
             // The GSU keeps the board's open-bus rule unchanged for now.
             Chip::None | Chip::Gsu(_) => false,
+            Chip::Dsp(chip) => chip.drives(addr),
             Chip::Sa1(_) => sa1::Sa1::drives(addr),
             Chip::Obc1(_) => obc1::Obc1::drives(addr),
             // The S-DD1 claims `$C0-$FF` (which is ROM anyway) and nothing that is open bus.
@@ -72,6 +81,7 @@ impl Chip {
     pub fn tag(&self) -> u8 {
         match self {
             Chip::None => 0,
+            Chip::Dsp(_) => 1,
             Chip::Gsu(_) => 5,
             Chip::Sa1(_) => 4,
             Chip::Obc1(_) => 3,
@@ -84,6 +94,7 @@ impl Chip {
     pub fn read(&mut self, mem: &mut CartMem, addr: Addr, now: u64, open_bus: u8) -> Option<u8> {
         match self {
             Chip::None => None,
+            Chip::Dsp(chip) => chip.read(mem, addr, now, open_bus),
             Chip::Gsu(chip) => chip.read(mem, addr, now, open_bus),
             Chip::Sa1(sa1) => Some(sa1.read(mem, addr, now, open_bus)),
             Chip::Obc1(chip) => chip.read(mem, addr, now, open_bus),
@@ -95,6 +106,7 @@ impl Chip {
     pub fn write(&mut self, mem: &mut CartMem, addr: Addr, value: u8, now: u64) -> bool {
         match self {
             Chip::None => false,
+            Chip::Dsp(chip) => chip.write(mem, addr, value, now),
             Chip::Gsu(chip) => chip.write(mem, addr, value, now),
             Chip::Sa1(sa1) => sa1.write(mem, addr, value, now),
             Chip::Obc1(chip) => chip.write(mem, addr, value, now),
@@ -107,6 +119,7 @@ impl Chip {
     pub fn peek(&self, mem: &CartMem, addr: Addr) -> Option<u8> {
         match self {
             Chip::None => None,
+            Chip::Dsp(chip) => chip.peek(mem, addr),
             Chip::Gsu(chip) => chip.peek(mem, addr),
             Chip::Sa1(sa1) => Some(sa1.peek(mem, addr)),
             Chip::Obc1(chip) => chip.peek(mem, addr),
@@ -118,6 +131,7 @@ impl Chip {
     pub fn tick(&mut self, mem: &mut CartMem, master_ticks: u32) {
         match self {
             Chip::None => {}
+            Chip::Dsp(chip) => chip.tick(mem, master_ticks),
             Chip::Gsu(chip) => chip.tick(mem, master_ticks),
             Chip::Sa1(sa1) => sa1.tick(mem, master_ticks),
             // No processor and no oscillator: nothing to step (spec 07 §2).
@@ -130,6 +144,7 @@ impl Chip {
     pub fn irq(&self) -> bool {
         match self {
             Chip::None => false,
+            Chip::Dsp(_) => false,
             Chip::Gsu(chip) => chip.irq(),
             Chip::Sa1(sa1) => sa1.irq(),
             Chip::Obc1(_) => false,
@@ -141,6 +156,7 @@ impl Chip {
     pub fn nmi(&self) -> bool {
         match self {
             Chip::None => false,
+            Chip::Dsp(_) => false,
             Chip::Gsu(_) | Chip::Obc1(_) => false,
             Chip::Sa1(sa1) => sa1.nmi(),
             Chip::Sdd1(_) => false,
@@ -151,6 +167,7 @@ impl Chip {
     pub fn reset(&mut self, mem: &mut CartMem) {
         match self {
             Chip::None => {}
+            Chip::Dsp(chip) => chip.reset(mem),
             Chip::Gsu(chip) => chip.reset(mem),
             Chip::Sa1(sa1) => sa1.reset(mem),
             Chip::Obc1(chip) => chip.reset(mem),
@@ -187,6 +204,7 @@ impl Chip {
         w.u8(self.tag());
         match self {
             Chip::None => {}
+            Chip::Dsp(chip) => chip.save_state(w),
             Chip::Gsu(chip) => chip.save_state(w),
             Chip::Sa1(sa1) => sa1.save_state(w),
             Chip::Obc1(chip) => chip.save_state(w),
@@ -201,6 +219,7 @@ impl Chip {
         }
         match self {
             Chip::None => Ok(()),
+            Chip::Dsp(chip) => chip.load_state(r),
             Chip::Gsu(chip) => chip.load_state(r),
             Chip::Sa1(sa1) => sa1.load_state(r),
             Chip::Obc1(chip) => chip.load_state(r),

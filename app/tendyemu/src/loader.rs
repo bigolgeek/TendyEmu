@@ -78,6 +78,10 @@ pub struct Sources<'a> {
     pub gb_console: Console,
     /// The `[gb] boot_choice` and `boot_rom` settings; `Off` when the caller does not name one.
     pub gb_boot: BootRom<'a>,
+    /// The config root, when the caller has one: it is where the `[snes] firmware` word and the
+    /// per-game file are read from (spec 01 §3.3). Without it a chip cartridge is refused for its
+    /// missing firmware, as the core says.
+    pub paths: Option<&'a crate::paths::Paths>,
 }
 
 /// A built machine, and the one line the player should see about how it was built.
@@ -162,7 +166,9 @@ pub fn build_with(
             )
         }
         SystemKind::Snes => {
-            let mut machine = tendy_snes::SnesMachine::new(rom).map_err(refused)?;
+            let firmware = snes_firmware(&rom, sources.paths)?;
+            let mut machine = tendy_snes::SnesMachine::with_firmware(rom, firmware.as_deref())
+                .map_err(refused)?;
             // A `.msu` beside the image is the whole switch ([Abridged]: "The datafile must be
             // present to enable MSU1"); with none the machine's bus is v1's, byte for byte.
             if let Some(path) = sources.rom
@@ -175,6 +181,36 @@ pub fn build_with(
         }
     };
     Ok(Built { machine, notice })
+}
+
+/// The coprocessor image the SNES cartridge's settings name, if any (spec 01 §3.3).
+///
+/// The per-game file wins over `[snes] firmware`, the game is looked up by the same CRC32 the
+/// settings screen shows, and `none` means "call the core without one" — a chip cartridge then
+/// refuses in its own line naming this setting. Every failure here is a refusal with the file
+/// named: a wrong dump must never be run as if it were the right one.
+fn snes_firmware(
+    rom: &[u8],
+    paths: Option<&crate::paths::Paths>,
+) -> Result<Option<Vec<u8>>, String> {
+    let Some(paths) = paths else {
+        return Ok(None);
+    };
+    let Some(key) = tendy_snes::cart::rom_key(rom) else {
+        return Ok(None);
+    };
+    let config = crate::config::load(paths).config;
+    let word = crate::games::value(paths, SystemKind::Snes, key, "firmware")
+        .or_else(|| {
+            config
+                .value(SystemKind::Snes, "firmware")
+                .map(str::to_string)
+        })
+        .unwrap_or_default();
+    if word.is_empty() || word == crate::firmware::NONE {
+        return Ok(None);
+    }
+    crate::firmware::load(paths, &word).map(Some)
 }
 
 /// The console to build, and whether the drawer's choice had to be replaced.

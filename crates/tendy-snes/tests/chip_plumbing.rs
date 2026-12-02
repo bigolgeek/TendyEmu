@@ -83,10 +83,10 @@ fn a_state_with_a_different_chip_kind_is_refused() {
     let blob = machine.encode_state();
     let split = blob.len() - 8;
 
-    // 1 is the next kind tag in the plan (the DSP, #38). Rewrite the trailer so the blob is a
+    // 2 is the ST010's kind tag (#42, not built here). Rewrite the trailer so the blob is a
     // valid state of the wrong chip rather than a corrupt one.
     let mut wrong = blob.clone();
-    wrong[split - 1] = 1;
+    wrong[split - 1] = 2;
     let hash = fnv1a64(&wrong[STATE_MAGIC.len()..split]);
     wrong[split..].copy_from_slice(&hash.to_le_bytes());
 

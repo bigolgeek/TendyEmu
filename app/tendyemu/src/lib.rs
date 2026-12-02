@@ -10,6 +10,7 @@ pub mod config;
 pub mod display;
 pub mod draw;
 pub mod file_pick;
+pub mod firmware;
 pub mod first_run;
 pub mod gamepad;
 pub mod games;
