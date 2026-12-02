@@ -100,19 +100,19 @@ fn a_state_with_a_different_chip_kind_is_refused() {
 }
 
 #[test]
-fn a_version_7_state_is_refused() {
-    // The MSU-1's presence byte and rows moved the layout on past the GSU's, so the previous
+fn a_version_8_state_is_refused() {
+    // The MSU-1's presence byte and rows moved the layout on past the OBC1's, so the previous
     // version is refused as a wrong version rather than misread.
-    assert_eq!(STATE_VERSION, 8);
+    assert_eq!(STATE_VERSION, 9);
     let mut machine = fresh_machine();
     let mut old = machine.encode_state();
-    old[STATE_MAGIC.len()..STATE_MAGIC.len() + 2].copy_from_slice(&7u16.to_le_bytes());
+    old[STATE_MAGIC.len()..STATE_MAGIC.len() + 2].copy_from_slice(&8u16.to_le_bytes());
     let hash = fnv1a64(&old[STATE_MAGIC.len()..old.len() - 8]);
     let trailer = old.len() - 8;
     old[trailer..].copy_from_slice(&hash.to_le_bytes());
 
     let before = machine.encode_state();
-    assert_eq!(machine.decode_state(&old), Err(StateError::BadVersion(7)));
+    assert_eq!(machine.decode_state(&old), Err(StateError::BadVersion(8)));
     assert_eq!(machine.encode_state(), before);
 }
 

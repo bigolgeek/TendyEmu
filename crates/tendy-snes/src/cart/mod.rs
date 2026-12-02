@@ -95,6 +95,9 @@ impl Cartridge {
             // The SA-1 is the first chip on the board; its second CPU starts held in reset
             // (spec 02 §2.3).
             Chipset::Sa1 => Chip::Sa1(Box::default()),
+            // The OBC1 adds no RAM of its own: it is a port window over the 8 KiB the board
+            // already has (spec 07 §3.2).
+            Chipset::Obc1 => Chip::Obc1(chip::obc1::Obc1::new()),
             _ => Chip::None,
         };
         let rom_mask = rom.len() - 1;

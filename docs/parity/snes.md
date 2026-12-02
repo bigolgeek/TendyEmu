@@ -26,6 +26,7 @@ status word only.
 | Recent ROMs page: the last ten, a gone file is marked, clear the list | yes | `drawer: Main menu > Recent ROMs` |
 | Quit from the drawer | yes | `drawer: Main menu > Quit` |
 | A refused coprocessor game shows the ERROR screen, naming the chip | yes | `screen: coprocessor` |
+| An OBC1 cartridge carries its chip and its 8 KiB of battery RAM | yes | `tests: crates/tendy-snes/tests/obc1.rs::obc1_loads_with_8k_ram` |
 | An unreadable file is refused on the same screen | yes | `screen: unreadable` |
 | Esc quits from the ERROR screen | gap | S: in `main.rs`, quit when Esc is pressed on the refusal screen; today it clears the refusal to the idle window — #118 |
 | `--help` prints usage | yes | `cli: --help` |
