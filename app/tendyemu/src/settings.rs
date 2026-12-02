@@ -146,6 +146,7 @@ fn visible(row: Row, running: Option<SystemKind>, config: &Config) -> bool {
         return false;
     }
     match row {
+        Row::Rewind => running.is_none_or(|system| crate::rewind::policy(system).offered),
         Row::BootRomFile => boot_choice(config) == "file",
         _ => true,
     }
@@ -186,10 +187,16 @@ pub fn text(config: &Config, running: Option<SystemKind>, row: Row) -> String {
             "false" => "Off".to_string(),
             _ => "On".to_string(),
         },
-        Row::Rewind => match value.as_str() {
-            "0" | "" => "off".to_string(),
-            seconds => format!("{seconds} s"),
-        },
+        Row::Rewind => {
+            if running.is_some_and(|system| !crate::rewind::policy(system).offered) {
+                "off".to_string()
+            } else {
+                match value.as_str() {
+                    "0" | "" => "off".to_string(),
+                    seconds => format!("{seconds} s"),
+                }
+            }
+        }
         Row::Console => match value.as_str() {
             "dmg" => "DMG".to_string(),
             "cgb" => "Colour".to_string(),
@@ -254,6 +261,9 @@ fn direction(act: &RowAct) -> Option<Direction> {
 
 /// Applies a choice or toggle to `config`. Path rows are the caller's: they need a file dialog.
 pub fn apply(config: &mut Config, running: Option<SystemKind>, row: Row, act: RowAct) -> bool {
+    if row == Row::Rewind && running.is_some_and(|system| !crate::rewind::policy(system).offered) {
+        return false;
+    }
     let Some(direction) = direction(&act) else {
         return false;
     };

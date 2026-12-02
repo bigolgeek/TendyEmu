@@ -310,6 +310,8 @@ pub enum StateRefusal {
     Truncated,
     /// The container's checksum does not match the blob.
     Corrupt,
+    /// The save state exceeds `state::MAX_STATE_BYTES`.
+    TooLarge(u64),
     /// The core refused the blob; the text is the core's own message, unchanged.
     Core(String),
 }
@@ -333,6 +335,14 @@ impl fmt::Display for StateRefusal {
             StateRefusal::Truncated => write!(f, "refused: the save state is cut short"),
             StateRefusal::Corrupt => {
                 write!(f, "refused: the save state is damaged (checksum mismatch)")
+            }
+            StateRefusal::TooLarge(bytes) => {
+                let mb = bytes.div_ceil(1024 * 1024);
+                let limit_mb = state::MAX_STATE_BYTES / (1024 * 1024);
+                write!(
+                    f,
+                    "refused: the save state is {mb} MB, over the {limit_mb} MB limit"
+                )
             }
             StateRefusal::Core(why) => write!(f, "refused: {why}"),
         }

@@ -5,15 +5,17 @@
 //! picture tests use the free Game Boy test ROM in `TENDY_TEST_ROMS` where the screen has to
 //! change; the small carts built in code cover the other systems and need no cartridge library.
 
+use std::any::Any;
 use std::fs;
 use std::path::PathBuf;
 
-use tendy_core::SystemKind;
+use tendy_core::{Buttons, Capabilities, CartIdentity, Frame, Machine, StateRefusal, SystemKind};
 use tendyemu::app::App;
+use tendyemu::config;
 use tendyemu::headless::{self, Options, Verdict};
-use tendyemu::menu::RowAct;
+use tendyemu::menu::{self, Module, RowAct};
 use tendyemu::paths::Paths;
-use tendyemu::{rewind, states};
+use tendyemu::{rewind, settings, states};
 
 /// A scratch config folder, removed when the test ends.
 struct Scratch {
@@ -423,4 +425,170 @@ fn rewind_off_says_so_once_a_hold() {
         Some("Rewind is off")
     );
     app.set_rewinding(false);
+}
+
+/// Minimal stub Machine for testing per-system rewind policy without an N64 core.
+struct StubN64 {
+    frames: u64,
+    sample_rate: u32,
+    rgba: Vec<u8>,
+}
+
+impl StubN64 {
+    fn new() -> StubN64 {
+        StubN64 {
+            frames: 0,
+            sample_rate: 48_000,
+            rgba: vec![0u8; 4],
+        }
+    }
+}
+
+impl Machine for StubN64 {
+    fn kind(&self) -> SystemKind {
+        SystemKind::N64
+    }
+    fn console_name(&self) -> &'static str {
+        "Nintendo 64"
+    }
+    fn cart_identity(&self) -> CartIdentity {
+        CartIdentity {
+            title: "STUB N64".to_string(),
+            crc32: 0x1234_5678,
+        }
+    }
+    fn cart_storage(&self) -> String {
+        "Cartridge".to_string()
+    }
+    fn capabilities(&self) -> Capabilities {
+        Capabilities::NONE
+    }
+    fn run_frame(&mut self) -> u32 {
+        self.frames += 1;
+        1_562_500
+    }
+    fn frames(&self) -> u64 {
+        self.frames
+    }
+    fn frame_rate(&self) -> f64 {
+        60.0
+    }
+    fn reset(&mut self) {
+        self.frames = 0;
+    }
+    fn frame(&mut self) -> Frame<'_> {
+        Frame::new(1, 1, &self.rgba)
+    }
+    fn frame_checksum(&self) -> u64 {
+        0
+    }
+    fn set_sample_rate(&mut self, hz: u32) {
+        self.sample_rate = hz;
+    }
+    fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+    fn drain_audio(&mut self, _out: &mut [f32]) -> usize {
+        0
+    }
+    fn channel_names(&self) -> &'static [&'static str] {
+        &[]
+    }
+    fn set_channel_mask(&mut self, _mask: u8) {}
+    fn set_buttons(&mut self, _buttons: Buttons) {}
+    fn battery_body(&self) -> Option<Vec<u8>> {
+        None
+    }
+    fn load_battery_body(&mut self, _bytes: &[u8], _now_ms: u64) -> Result<bool, String> {
+        Ok(false)
+    }
+    fn save_state(&mut self) -> Vec<u8> {
+        self.frames.to_le_bytes().to_vec()
+    }
+    fn load_state(&mut self, _blob: &[u8]) -> Result<(), StateRefusal> {
+        Ok(())
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+}
+
+#[test]
+fn rewind_policy_per_system_keeps_classic_on_and_starts_n64_off() {
+    for system in [
+        SystemKind::Gb,
+        SystemKind::Gba,
+        SystemKind::Nes,
+        SystemKind::Snes,
+    ] {
+        let policy = rewind::policy(system);
+        assert!(policy.offered, "{} offers rewind", system.key());
+        assert_eq!(policy.default_seconds, 10, "{}", system.key());
+    }
+    let n64 = rewind::policy(SystemKind::N64);
+    assert!(!n64.offered, "N64 does not offer rewind");
+    assert_eq!(n64.default_seconds, 0);
+
+    let scratch = Scratch::new("policy");
+    let paths = scratch.paths();
+    // Even when [app] asks for 30 s, N64 starts off and keeps the settings drawer clear of rewind.
+    config::write_value(&paths, config::APP, "rewind_seconds", "30").unwrap();
+    let mut app = App::new(paths.clone());
+    assert!(
+        settings::rows(&app)
+            .iter()
+            .any(|row| row.label == settings::label(settings::Row::Rewind)),
+        "main menu without a game keeps the shared Rewind setting"
+    );
+
+    app.open_machine(Box::new(StubN64::new()), None);
+    assert_eq!(app.system(), Some(SystemKind::N64));
+    assert!(!rewind::enabled(), "N64 starts with rewind off");
+    assert!(
+        rewind::rows(&app).is_empty(),
+        "N64 hides the rewind rows in the Game drawer"
+    );
+    assert!(
+        !rewind::on_row(&mut app, 0, RowAct::Activate),
+        "N64 refuses toggling rewind on"
+    );
+    assert!(!rewind::enabled());
+    assert!(
+        !settings::rows(&app)
+            .iter()
+            .any(|row| row.label == settings::label(settings::Row::Rewind)),
+        "settings drawer must not offer rewind for N64"
+    );
+    let collected = menu::Rows::collect(&app);
+    assert!(collected.of(Module::Rewind).is_empty());
+    assert!(
+        !collected
+            .of(Module::Settings)
+            .iter()
+            .any(|row| row.label == settings::label(settings::Row::Rewind))
+    );
+
+    for _ in 0..30 {
+        one_frame(&mut app);
+    }
+    assert_eq!(rewind::snapshots(), 0, "N64 allocates no rewind snapshots");
+
+    // Switching to a classic system restores the 10 s / configured policy.
+    let gb_path = scratch.rom("classic.gb", &gb_rom());
+    app.open(&gb_path).expect("GB cart opens after N64");
+    assert!(rewind::enabled(), "GB starts with rewind on");
+    assert_eq!(rewind::rows(&app)[0].value, "On — 30 s");
+    assert!(
+        settings::rows(&app)
+            .iter()
+            .any(|row| row.label == settings::label(settings::Row::Rewind)),
+        "GB offers rewind in Settings"
+    );
+    for _ in 0..12 {
+        one_frame(&mut app);
+    }
+    assert!(rewind::snapshots() > 0, "GB records snapshots again");
 }

@@ -4,7 +4,10 @@
 //! of the core's own bytes. These tests pin the layout, the refusal order and the refusal text, so
 //! a state of another system can never reach a core it does not belong to.
 
-use tendy_core::state::{CoreStateError, HEADER_LEN, HEADER_LEN_V1, MAGIC, VERSION, unwrap, wrap};
+use tendy_core::state::{
+    CoreStateError, HEADER_LEN, HEADER_LEN_V1, Header, MAGIC, MAX_STATE_BYTES, VERSION,
+    check_header, check_size, try_wrap, unwrap, wrap,
+};
 use tendy_core::{StateRefusal, SystemKind, crc32};
 
 /// A blob of `len` bytes with a pattern and a per-system byte, so a mix-up shows up.
@@ -253,4 +256,65 @@ fn core_state_error_variants_map_to_plain_sentences() {
             );
         }
     }
+}
+
+#[test]
+fn state_over_64_mib_is_refused() {
+    assert_eq!(MAX_STATE_BYTES, 64 * 1024 * 1024);
+    assert_eq!(check_size(MAX_STATE_BYTES as u64), Ok(()));
+
+    let over = MAX_STATE_BYTES as u64 + 1;
+    let err = check_size(over).expect_err("over-cap state size must be refused");
+    assert_eq!(err, StateRefusal::TooLarge(over));
+    let text = err.to_string();
+    assert!(text.starts_with("refused: "), "{text}");
+    assert_eq!(
+        text,
+        "refused: the save state is 65 MB, over the 64 MB limit"
+    );
+
+    // An 18-byte v2 header declaring a blob over 64 MiB is refused before touching any body.
+    let mut v2_header = [0u8; HEADER_LEN];
+    v2_header[..4].copy_from_slice(&MAGIC);
+    v2_header[4..6].copy_from_slice(&VERSION.to_le_bytes());
+    v2_header[6..10].copy_from_slice(&SystemKind::N64.tag());
+    v2_header[10..14].copy_from_slice(&(over as u32).to_le_bytes());
+    assert_eq!(
+        check_header(&v2_header, SystemKind::N64),
+        Err(StateRefusal::TooLarge(over))
+    );
+    assert_eq!(
+        unwrap(&v2_header, SystemKind::N64),
+        Err(StateRefusal::TooLarge(over))
+    );
+
+    // Even a 4 GiB-1 declared length is refused without casting/allocating.
+    v2_header[10..14].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert_eq!(
+        unwrap(&v2_header, SystemKind::N64),
+        Err(StateRefusal::TooLarge(u64::from(u32::MAX)))
+    );
+
+    // A v1 header declaring an oversized blob is refused identically.
+    let mut v1_header = [0u8; HEADER_LEN_V1];
+    v1_header[..4].copy_from_slice(&MAGIC);
+    v1_header[4..6].copy_from_slice(&1u16.to_le_bytes());
+    v1_header[6..10].copy_from_slice(&SystemKind::Snes.tag());
+    v1_header[10..14].copy_from_slice(&(over as u32).to_le_bytes());
+    assert_eq!(
+        check_header(&v1_header, SystemKind::Snes),
+        Err(StateRefusal::TooLarge(over))
+    );
+
+    // Small headers within the cap parse as Container with the declared length.
+    let small = wrap(SystemKind::N64, b"ok");
+    assert!(matches!(
+        check_header(&small[..HEADER_LEN], SystemKind::N64),
+        Ok(Header::Container {
+            header_len: HEADER_LEN,
+            blob_len: 2,
+            ..
+        })
+    ));
+    assert_eq!(try_wrap(SystemKind::N64, b"ok"), Ok(small));
 }

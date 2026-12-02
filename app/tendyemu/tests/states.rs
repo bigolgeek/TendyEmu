@@ -8,7 +8,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use tendy_core::state::{MAGIC, VERSION, unwrap, wrap};
+use tendy_core::state::{HEADER_LEN, MAGIC, MAX_STATE_BYTES, VERSION, unwrap, wrap};
 use tendy_core::{SystemKind, fnv1a64};
 use tendyemu::app::App;
 use tendyemu::paths::Paths;
@@ -460,4 +460,62 @@ fn f7_failed_state_load_shows_plain_sentence_notice_not_debug_text() {
             notice.text
         );
     }
+}
+
+#[test]
+fn state_over_64_mib_is_refused() {
+    let scratch = Scratch::new("over-64-mib");
+    let paths = scratch.paths();
+    let rom = scratch.rom("Guard.gb", &gb_rom());
+    let mut app = App::new(paths.clone());
+    app.open(&rom).expect("the built cartridge opens");
+    app.tick(1.0 / 60.0);
+    let before = app
+        .machine_mut()
+        .expect("an open game has a machine")
+        .save_state();
+
+    // Header path: 18-byte container declaring a 4 GiB-1 blob, proving no allocation happens first.
+    let slot1 = states::state_path(&paths, SystemKind::Gb, &rom, 1);
+    fs::create_dir_all(slot1.parent().expect("states folder")).unwrap();
+    let mut header = [0u8; HEADER_LEN];
+    header[..4].copy_from_slice(&MAGIC);
+    header[4..6].copy_from_slice(&VERSION.to_le_bytes());
+    header[6..10].copy_from_slice(&SystemKind::Gb.tag());
+    header[10..14].copy_from_slice(&u32::MAX.to_le_bytes());
+    fs::write(&slot1, header).expect("write 18-byte header");
+
+    let err = states::load_slot(&mut app, 1).expect_err("oversized blob_len must be refused");
+    assert!(err.starts_with("refused: "), "{err}");
+    assert!(err.contains("over the 64 MB limit"), "{err}");
+
+    assert!(app.hotkey("F7"));
+    let notice = app.notice().expect("F7 refusal leaves a notice");
+    assert!(notice.error, "{notice:?}");
+    assert!(notice.text.starts_with("refused: "), "{:?}", notice.text);
+    assert!(
+        notice.text.contains("over the 64 MB limit"),
+        "{:?}",
+        notice.text
+    );
+
+    // File-length path: sparse/extended file 1 byte past MAX_STATE_BYTES (0 RAM allocated).
+    let slot2 = states::state_path(&paths, SystemKind::Gb, &rom, 2);
+    let file = fs::File::create(&slot2).expect("create slot 2");
+    file.set_len(MAX_STATE_BYTES as u64 + 1)
+        .expect("set file length past 64 MiB");
+    drop(file);
+
+    let err = states::load_slot(&mut app, 2).expect_err("oversized file length must be refused");
+    assert_eq!(
+        err,
+        "refused: the save state is 65 MB, over the 64 MB limit"
+    );
+
+    // The running game is left untouched.
+    let after = app
+        .machine_mut()
+        .expect("the running game stays open")
+        .save_state();
+    assert_eq!(after, before);
 }
