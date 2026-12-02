@@ -10,6 +10,24 @@ pub enum StateError {
     BadValue,
 }
 
+impl From<StateError> for tendy_core::state::CoreStateError {
+    fn from(err: StateError) -> Self {
+        match err {
+            StateError::Truncated => Self::Truncated,
+            StateError::BadMagic => Self::BadMagic,
+            StateError::BadVersion(found) => Self::BadVersion {
+                found,
+                expected: STATE_VERSION,
+            },
+            StateError::RomMismatch => Self::RomMismatch,
+            StateError::LengthMismatch { expected, found } => {
+                Self::LengthMismatch { expected, found }
+            }
+            StateError::BadValue => Self::BadValue,
+        }
+    }
+}
+
 pub const STATE_MAGIC: [u8; 4] = *b"NESS";
 /// Layout version. Every layout change bumps this, so an old state fails with `BadVersion` before
 /// anything is overwritten (spec `docs/spec-console-quirks.md` §4).

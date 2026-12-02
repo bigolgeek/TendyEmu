@@ -285,9 +285,10 @@ impl tendy_core::Machine for GbMachine {
     }
 
     fn load_state(&mut self, blob: &[u8]) -> Result<(), StateRefusal> {
-        self.core
-            .decode_state(blob)
-            .map_err(|why| StateRefusal::Core(format!("{why:?}")))
+        self.core.decode_state(blob).map_err(|why| {
+            why.into_core_error(crate::state::STATE_VERSION)
+                .into_refusal()
+        })
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
@@ -302,7 +303,10 @@ impl tendy_core::Machine for GbMachine {
         // The refusal text is whatever `load_state` would say, so probe a copy: a refusal leaves the
         // running machine untouched, so the copy is exactly what the caller would get.
         let mut probe = self.core.clone();
-        probe.decode_state(blob).err().map(|why| format!("{why:?}"))
+        probe.decode_state(blob).err().map(|why| {
+            why.into_core_error(crate::state::STATE_VERSION)
+                .refusal_message()
+        })
     }
 
     fn tick_rtc(&mut self, now_ms: u64) {
@@ -315,5 +319,101 @@ impl tendy_core::Machine for GbMachine {
 
     fn set_tilt(&mut self, x: i8, y: i8) {
         self.core.set_tilt(x, y);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tendy_core::Machine as _;
+
+    fn gb_rom() -> Vec<u8> {
+        let mut rom = vec![0u8; 0x8000];
+        rom[0x100..0x104].copy_from_slice(&[0x00, 0xC3, 0x50, 0x01]);
+        rom[0x134..0x13C].copy_from_slice(b"STATE GB");
+        let mut sum = 0u8;
+        for byte in &rom[0x134..=0x14C] {
+            sum = sum.wrapping_sub(*byte).wrapping_sub(1);
+        }
+        rom[0x14D] = sum;
+        rom
+    }
+
+    fn with_recomputed_checksum(bytes: &mut [u8]) {
+        let body_end = bytes.len() - 8;
+        let sum = crate::state::fnv1a64(&bytes[4..body_end]);
+        bytes[body_end..].copy_from_slice(&sum.to_le_bytes());
+    }
+
+    fn assert_plain_refusal(refusal: StateRefusal, expected_phrase: &str) {
+        let StateRefusal::Core(msg) = &refusal else {
+            panic!("expected Core refusal, got {refusal:?}");
+        };
+        assert!(
+            msg.contains(expected_phrase),
+            "expected {expected_phrase:?} in {msg:?}"
+        );
+        for debug in [
+            "Truncated",
+            "BadMagic",
+            "BadVersion",
+            "BadChecksum",
+            "BadValue",
+        ] {
+            assert!(!msg.contains(debug), "leaked {debug} in {msg:?}");
+        }
+        assert!(refusal.to_string().starts_with("refused: "));
+    }
+
+    #[test]
+    fn failed_state_load_variants_return_plain_sentences() {
+        let mut machine = GbMachine::new(gb_rom(), GbOptions::default()).expect("GB loads");
+        let saved = machine.save_state();
+
+        // Truncated
+        assert_plain_refusal(machine.load_state(&saved[..10]).unwrap_err(), "cut short");
+        assert!(
+            machine
+                .state_refusal(&saved[..10])
+                .expect("refusal")
+                .contains("cut short")
+        );
+
+        // BadMagic
+        let mut bad_magic = saved.clone();
+        bad_magic[..4].copy_from_slice(b"XXXX");
+        assert_plain_refusal(
+            machine.load_state(&bad_magic).unwrap_err(),
+            "valid save state",
+        );
+
+        // BadChecksum
+        let mut bad_sum = saved.clone();
+        bad_sum[6] ^= 0xFF;
+        assert_plain_refusal(
+            machine.load_state(&bad_sum).unwrap_err(),
+            "checksum mismatch",
+        );
+
+        // BadVersion (older and newer)
+        let mut older = saved.clone();
+        older[4..6].copy_from_slice(&(crate::state::STATE_VERSION - 1).to_le_bytes());
+        with_recomputed_checksum(&mut older);
+        assert_plain_refusal(machine.load_state(&older).unwrap_err(), "older version");
+
+        let mut newer = saved.clone();
+        newer[4..6].copy_from_slice(&(crate::state::STATE_VERSION + 1).to_le_bytes());
+        with_recomputed_checksum(&mut newer);
+        assert_plain_refusal(machine.load_state(&newer).unwrap_err(), "newer version");
+
+        // BadValue (trailing byte inside body, checksum updated)
+        let mut bad_value = saved[..saved.len() - 8].to_vec();
+        bad_value.push(0);
+        bad_value.extend_from_slice(&[0u8; 8]);
+        with_recomputed_checksum(&mut bad_value);
+        assert_plain_refusal(
+            machine.load_state(&bad_value).unwrap_err(),
+            "damaged or for a different game",
+        );
     }
 }

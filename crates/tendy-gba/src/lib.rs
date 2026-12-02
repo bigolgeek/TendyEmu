@@ -103,7 +103,7 @@ const STATE_MAGIC: [u8; 4] = *b"GBAG";
 /// an interrupt took (its next source, destination and count, and the `R2` that describes it), the
 /// address that copy is parked at, and the `4000800h` wait control the 256K WRAM is priced from —
 /// which a state taken after a cartridge overclocked the WRAM would otherwise lose.
-const STATE_VERSION: u16 = 13;
+pub(crate) const STATE_VERSION: u16 = 13;
 
 /// One section of a state payload: the label a byte breakdown reports and the bytes it wrote.
 ///

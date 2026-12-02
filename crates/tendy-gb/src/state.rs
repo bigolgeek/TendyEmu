@@ -13,6 +13,23 @@ pub enum StateError {
     BadValue,
 }
 
+impl StateError {
+    /// Maps this error into [`tendy_core::state::CoreStateError`] using the caller's expected
+    /// `STATE_VERSION` (shared between GB and GBA with different version numbers).
+    pub fn into_core_error(self, expected_version: u16) -> tendy_core::state::CoreStateError {
+        match self {
+            StateError::Truncated => tendy_core::state::CoreStateError::Truncated,
+            StateError::BadMagic => tendy_core::state::CoreStateError::BadMagic,
+            StateError::BadVersion(found) => tendy_core::state::CoreStateError::BadVersion {
+                found,
+                expected: expected_version,
+            },
+            StateError::BadChecksum => tendy_core::state::CoreStateError::BadChecksum,
+            StateError::BadValue => tendy_core::state::CoreStateError::BadValue,
+        }
+    }
+}
+
 /// First four bytes of every state.
 pub const STATE_MAGIC: [u8; 4] = *b"GBST";
 /// Wire version of the payload. Version 2 added the CGB's mode and speed registers;

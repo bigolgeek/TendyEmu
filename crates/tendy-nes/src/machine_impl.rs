@@ -4,6 +4,7 @@
 //! [`tendy_core::Machine`]. Everything the source's front end reaches through `as_any_mut` keeps
 //! working unchanged.
 
+use tendy_core::state::CoreStateError;
 use tendy_core::{
     Buttons, Capabilities, Capability, CartIdentity, Frame, Machine, StateRefusal, SystemKind,
     fnv1a64,
@@ -327,7 +328,7 @@ impl Machine for NesMachine {
     fn load_state(&mut self, blob: &[u8]) -> Result<(), StateRefusal> {
         self.nes
             .load_state(blob)
-            .map_err(|why| StateRefusal::Core(format!("{why:?}")))
+            .map_err(|why| CoreStateError::from(why).into_refusal())
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
@@ -433,5 +434,90 @@ mod tests {
         for channel in Channel::ALL {
             assert_eq!(machine.nes.bus.apu.gain.get(channel), 1.0);
         }
+    }
+
+    fn assert_plain_refusal(refusal: StateRefusal, expected_phrase: &str) {
+        let StateRefusal::Core(msg) = &refusal else {
+            panic!("expected Core refusal, got {refusal:?}");
+        };
+        assert!(
+            msg.contains(expected_phrase),
+            "expected {expected_phrase:?} in {msg:?}"
+        );
+        for debug in [
+            "Truncated",
+            "BadMagic",
+            "BadVersion",
+            "RomMismatch",
+            "LengthMismatch",
+            "BadValue",
+        ] {
+            assert!(!msg.contains(debug), "leaked {debug} in {msg:?}");
+        }
+        assert!(refusal.to_string().starts_with("refused: "));
+    }
+
+    #[test]
+    fn failed_state_load_variants_return_plain_sentences() {
+        let mut machine = NesMachine::new(
+            nrom_image(),
+            NesImage::Cartridge,
+            None,
+            ConsoleConfig::default(),
+        )
+        .expect("NROM loads");
+        let saved = machine.save_state();
+
+        // Truncated
+        assert_plain_refusal(machine.load_state(&saved[..10]).unwrap_err(), "cut short");
+
+        // BadMagic
+        let mut bad_magic = saved.clone();
+        bad_magic[..4].copy_from_slice(b"XXXX");
+        assert_plain_refusal(
+            machine.load_state(&bad_magic).unwrap_err(),
+            "valid save state",
+        );
+
+        // BadVersion (older and newer)
+        let mut older = saved.clone();
+        older[4..6].copy_from_slice(&(crate::state::STATE_VERSION - 1).to_le_bytes());
+        assert_plain_refusal(machine.load_state(&older).unwrap_err(), "older version");
+
+        let mut newer = saved.clone();
+        newer[4..6].copy_from_slice(&(crate::state::STATE_VERSION + 1).to_le_bytes());
+        assert_plain_refusal(machine.load_state(&newer).unwrap_err(), "newer version");
+
+        // RomMismatch
+        let mut other_rom = nrom_image();
+        other_rom[16] ^= 0xFF;
+        let mut other = NesMachine::new(
+            other_rom,
+            NesImage::Cartridge,
+            None,
+            ConsoleConfig::default(),
+        )
+        .expect("other NROM loads");
+        let other_state = other.save_state();
+        assert_plain_refusal(
+            machine.load_state(&other_state).unwrap_err(),
+            "different game",
+        );
+
+        // LengthMismatch
+        let mut trailing = saved.clone();
+        trailing.push(0);
+        assert_plain_refusal(
+            machine.load_state(&trailing).unwrap_err(),
+            "size doesn't match",
+        );
+
+        // BadValue (CPU `nmi_pending` bool at header 14 + regs 15 = offset 29)
+        let mut bad_value = saved;
+        bad_value[29] = 2;
+        assert_plain_refusal(
+            machine.load_state(&bad_value).unwrap_err(),
+            "damaged or for a different game",
+        );
     }
 }
