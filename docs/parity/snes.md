@@ -81,6 +81,7 @@ status word only.
 | Volume row | yes | `drawer: Audio > Volume` |
 | Eight DSP voice toggles | gap | S: `audio.rs` returns no rows; the wrapper already answers `channel_names` and `set_channel_mask` with eight voices — #94 |
 | Sound output, resampled to the card | yes | `tests: tests/audio.rs::a_tone_survives_every_core_rate` |
+| CD-quality music and streamed data from a `.msu` file beside the cartridge (MSU-1) | yes | `tests: tests/msu1.rs::detects_the_msu_file_beside_the_rom` |
 
 ## Input
 

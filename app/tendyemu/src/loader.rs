@@ -4,6 +4,7 @@
 //! Every refusal keeps the core's own words, prefixed so the whole app has one refusal line.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use tendy_core::{Machine, SystemKind};
 use tendy_detect::{Detected, Entry, Format};
@@ -160,7 +161,18 @@ pub fn build_with(
                 .map_err(refused)?,
             )
         }
-        SystemKind::Snes => Box::new(tendy_snes::SnesMachine::new(rom).map_err(refused)?),
+        SystemKind::Snes => {
+            let mut machine = tendy_snes::SnesMachine::new(rom).map_err(refused)?;
+            // A `.msu` beside the image is the whole switch ([Abridged]: "The datafile must be
+            // present to enable MSU1"); with none the machine's bus is v1's, byte for byte.
+            if let Some(path) = sources.rom
+                && let Some(files) = crate::msu1::open(path)
+            {
+                let device = tendy_snes::msu1::Msu1::new(Arc::new(files));
+                machine.core.attach_msu1(device);
+            }
+            Box::new(machine)
+        }
     };
     Ok(Built { machine, notice })
 }

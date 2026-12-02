@@ -193,6 +193,9 @@ pub struct Bus {
     pub joypad: Joypad,
     /// `$4200-$421F`.
     pub io: CpuIo,
+    /// The MSU-1 at `$2000-$2007`, when the front end found a `.msu` file beside the image.
+    /// `None` is every v1 machine and every image without one, and the window then reads open bus.
+    pub msu1: Option<crate::msu1::Msu1>,
     /// Master clocks since reset, never wrapped.
     pub master: u64,
     /// The last value driven on the data bus.
@@ -246,6 +249,7 @@ impl Bus {
             dma: Dma::new(),
             joypad: Joypad::new(),
             io: CpuIo::default(),
+            msu1: None,
             master: 0,
             mdr: 0,
             dma_open: 0xFF,
@@ -685,6 +689,9 @@ impl Bus {
         self.on_line_events(events);
         self.sample_counters(line_before, dot_before, events.0 & LineEvents::START != 0);
 
+        // Where the APU's staging buffer stood before it ran: the MSU-1 mixes into the samples
+        // this tick produced, so every consumer of `drain_audio` hears it (spec 15 §3.3).
+        let audio_from = self.apu.out.len();
         self.apu.tick(ticks);
         self.dma.tick(ticks);
         self.joypad.tick(ticks);
@@ -694,6 +701,10 @@ impl Bus {
         // catches the chip up to its access's time itself (see `Cartridge::chip_read`), so this
         // slice only carries the time between accesses.
         self.cart.chip_tick(ticks);
+        // One `Option` check per tick for a machine without the device; it never reaches `mix`.
+        if let Some(msu) = self.msu1.as_mut() {
+            msu.mix(&mut self.apu.out, audio_from);
+        }
     }
 
     /// Acts on the PPU's line events.
@@ -884,7 +895,14 @@ impl Bus {
         let offset = addr.offset();
         match offset {
             0x0000..=0x1FFF => self.wram[offset as usize],
-            0x2000..=0x20FF => self.mdr,
+            // An MSU-1 that the front end attached answers its eight registers; without one the
+            // window is v1's open bus ([Kawa], "XML Map file": the device is at $2000-$2007 in
+            // banks $00-$3F and $80-$BF only).
+            0x2000..=0x2007 => match self.msu1.as_mut() {
+                Some(msu) => msu.read(offset as u8),
+                None => self.mdr,
+            },
+            0x2008..=0x20FF => self.mdr,
             0x2100..=0x21FF => self.read_b_bus((offset & 0xFF) as u8),
             0x2200..=0x3FFF => self.chip_read_or_mdr(addr),
             0x4000..=0x41FF => self.joypad.read_manual(addr, self.mdr),
@@ -930,6 +948,12 @@ impl Bus {
             0x420C => self.dma.hdmaen = value,
             0x420D..=0x4217 => self.io.write(addr, value),
             0x4300..=0x437F => self.write_dma_reg(offset, value),
+            // The MSU-1's register window. Without one the store takes v1's path to the cartridge,
+            // which for a LoROM image drops a write to ROM.
+            0x2000..=0x2007 => match self.msu1.as_mut() {
+                Some(msu) => msu.write(offset as u8, value),
+                None => self.cart_write(addr, value),
+            },
             _ => self.cart_write(addr, value),
         }
     }

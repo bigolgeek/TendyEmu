@@ -76,8 +76,9 @@ audio_peak = 0.000031
 # moved on purpose: STATE_VERSION 6, the SA-1 DMA counters and the 18-bit DDA (#38)
 # moved on purpose: STATE_VERSION 7, the GSU runs (registers, pipe, caches, plotter) (#39)
 # moved on purpose: STATE_VERSION 8, the OBC1's three latches (#43)
-state@3000 = df16f83e71dc84b9
-state_len@3000 = 264714
+# moved on purpose: STATE_VERSION 9, the MSU-1 presence byte (#45)
+state@3000 = e16f7832caa2099d
+state_len@3000 = 264715
 roundtrip@3000 = ok
 
 [snes/refusals]
