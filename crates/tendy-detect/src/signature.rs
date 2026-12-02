@@ -1,6 +1,7 @@
 //! Header signatures (SPEC §4 step 2, DESIGN §3.2).
 
 use tendy_core::SystemKind;
+use tendy_n64::cart::{ByteOrder, MIN_CART_BYTES};
 use tendy_snes::cart::header::{CANDIDATES, score};
 
 use crate::{Format, GbFlags, Refusal};
@@ -28,12 +29,7 @@ impl SigRefusal {
 }
 
 /// Minimum N64 cartridge image size: 64-byte header plus 4,032-byte IPL3 (n64brew, "ROM Header").
-pub const N64_MIN_BYTES: usize = 0x1000;
-
-/// First three N64 header bytes in big-endian order: `$00` reserved constant `0x80` plus `$01-$02`
-/// PI BSD DOM1 RLS/PGS and PWD; `$03` (LAT) varies between dumps and is not matched (n64brew,
-/// "ROM Header").
-const N64_HEADER_PREFIX: [u8; 3] = [0x80, 0x37, 0x12];
+pub const N64_MIN_BYTES: usize = MIN_CART_BYTES;
 
 /// Wii disc header magic at `$0018` (WiiBrew, "Wii Disc").
 const WII_MAGIC: [u8; 4] = [0x5D, 0x1C, 0x9E, 0xA3];
@@ -135,22 +131,12 @@ pub fn probe(bytes: &[u8]) -> Result<Option<Match>, SigRefusal> {
 }
 
 /// Identifies the N64 byte order from the first 4 bytes (n64brew, "ROM Header").
-///
-/// Big-endian `.z64` puts `[B0, B1, B2]` at `[0, 1, 2]`; 16-bit byte-swapped `.v64` puts them at
-/// `[1, 0, 3]`; 32-bit word-reversed `.n64` puts them at `[3, 2, 1]`. `B3` (LAT) is ignored.
 fn n64_format(bytes: &[u8]) -> Option<Format> {
-    if bytes.len() < 4 {
-        return None;
-    }
-    if bytes[0..3] == N64_HEADER_PREFIX {
-        Some(Format::N64Z64)
-    } else if [bytes[1], bytes[0], bytes[3]] == N64_HEADER_PREFIX {
-        Some(Format::N64V64)
-    } else if [bytes[3], bytes[2], bytes[1]] == N64_HEADER_PREFIX {
-        Some(Format::N64N64)
-    } else {
-        None
-    }
+    ByteOrder::detect(bytes).map(|order| match order {
+        ByteOrder::Z64 => Format::N64Z64,
+        ByteOrder::V64 => Format::N64V64,
+        ByteOrder::N64 => Format::N64N64,
+    })
 }
 
 /// A match with no Game Boy flags and no copier header.

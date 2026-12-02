@@ -94,6 +94,17 @@ fn snes_rom() -> Vec<u8> {
     rom
 }
 
+/// A 4 KiB synthetic big-endian (`.z64`) N64 cartridge.
+fn n64_rom() -> Vec<u8> {
+    let mut rom = vec![0u8; 0x1000];
+    rom[0x00..0x04].copy_from_slice(&[0x80, 0x37, 0x12, 0x40]);
+    rom[0x04..0x08].copy_from_slice(&0x0000_000Fu32.to_be_bytes());
+    rom[0x08..0x0C].copy_from_slice(&0x8000_0400u32.to_be_bytes());
+    rom[0x20..0x34].copy_from_slice(b"HEAD N64 TEST GAME  ");
+    rom[0x3B..0x3F].copy_from_slice(b"NHDE");
+    rom
+}
+
 #[test]
 fn headless_runs_frames_each_system() {
     let scratch = Scratch::new("frames");
@@ -102,6 +113,7 @@ fn headless_runs_frames_each_system() {
         ("headless.gba", gba_rom(), SystemKind::Gba, (240, 160)),
         ("headless.nes", nes_rom(), SystemKind::Nes, (256, 240)),
         ("headless.sfc", snes_rom(), SystemKind::Snes, (256, 224)),
+        ("headless.z64", n64_rom(), SystemKind::N64, (320, 240)),
     ];
     let options = Options {
         frames: 3,
@@ -139,9 +151,9 @@ fn headless_runs_frames_each_system() {
         );
     }
 
-    // The same four files as a folder: the walk finds each one and each system gets its row.
+    // The same five files as a folder: the walk finds each one and each system gets its row.
     let report = headless::sweep(&scratch.root, &options).expect("the scratch folder is readable");
-    assert_eq!(report.outcomes.len(), 4, "{}", report);
+    assert_eq!(report.outcomes.len(), 5, "{}", report);
     assert_eq!(
         report.tally(None).total(),
         0,
@@ -152,6 +164,7 @@ fn headless_runs_frames_each_system() {
         SystemKind::Gba,
         SystemKind::Nes,
         SystemKind::Snes,
+        SystemKind::N64,
     ] {
         assert_eq!(
             report.tally(Some(system)).total(),
@@ -393,5 +406,35 @@ fn sweep_counts_match_sources() {
     assert!(
         compared > 0,
         "TENDY_ROM_LIBRARY names a folder with none of the library's subfolders"
+    );
+}
+
+#[test]
+fn headless_sweep_n64_test_roms() {
+    let Some(root) = std::env::var_os("TENDY_TEST_ROMS") else {
+        println!("# skipped: TENDY_TEST_ROMS is not set (no N64 test ROMs swept)");
+        return;
+    };
+    let root = PathBuf::from(root);
+    let Some(dir) = subfolder(&root, "n64") else {
+        println!("# skipped: no n64 folder under TENDY_TEST_ROMS");
+        return;
+    };
+    let options = Options {
+        frames: 600,
+        long: 600,
+        any_frame: true,
+    };
+    let report =
+        headless::sweep(&dir, &options).unwrap_or_else(|why| panic!("{}: {why}", dir.display()));
+    let tally = report.tally(Some(SystemKind::N64));
+    assert_eq!(
+        tally.crashed,
+        0,
+        "N64 test ROM sweep crashed: {}",
+        names(
+            &report.files(Some(SystemKind::N64), headless::VerdictKind::Crashed),
+            20
+        )
     );
 }

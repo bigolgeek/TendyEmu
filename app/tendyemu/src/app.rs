@@ -635,11 +635,13 @@ impl App {
         {
             self.recents = list;
         }
+        let open_notice = if detected.system == SystemKind::N64 {
+            sgb_notice.or(detected.notice).or(built_notice)
+        } else {
+            sgb_notice.or(built_notice).or(detected.notice)
+        };
         self.show_notice(
-            sgb_notice
-                .or(built_notice)
-                .or(detected.notice)
-                .unwrap_or_else(|| format!("{} opened", detected.system.display_name())),
+            open_notice.unwrap_or_else(|| format!("{} opened", detected.system.display_name())),
             false,
         );
         self.refresh();

@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use tendy_core::{Capabilities, Capability, Machine};
 use tendy_gb::{GbMachine, GbModel, GbOptions};
 use tendy_gba::GbaMachine;
+use tendy_n64::N64Machine;
 use tendy_nes::console::ConsoleConfig;
 use tendy_nes::{NesImage, NesMachine};
 use tendy_snes::SnesMachine;
@@ -224,6 +225,17 @@ fn snes_rom() -> Vec<u8> {
     rom
 }
 
+/// A 4 KiB synthetic big-endian (`.z64`) N64 cartridge.
+fn n64_rom() -> Vec<u8> {
+    let mut rom = vec![0u8; 0x1000];
+    rom[0x00..0x04].copy_from_slice(&[0x80, 0x37, 0x12, 0x40]);
+    rom[0x04..0x08].copy_from_slice(&0x0000_000Fu32.to_be_bytes());
+    rom[0x08..0x0C].copy_from_slice(&0x8000_0400u32.to_be_bytes());
+    rom[0x20..0x34].copy_from_slice(b"CAPS N64 TEST CART  ");
+    rom[0x3B..0x3F].copy_from_slice(b"NCPE");
+    rom
+}
+
 #[test]
 fn capabilities_gb() {
     // Every model runs the cartridges it always did: the same eight, no border or sound chip
@@ -356,6 +368,21 @@ fn capabilities_snes() {
     assert_caps(machine.capabilities(), &[Capability::ChannelMask], "SNES");
 }
 
+#[test]
+fn capabilities_n64() {
+    let machine = N64Machine::new(n64_rom()).expect("an N64 cartridge boots");
+    assert_caps(
+        machine.capabilities(),
+        &[
+            Capability::AnalogStick,
+            Capability::FourPlayers,
+            Capability::Rumble,
+            Capability::ControllerPak,
+        ],
+        "N64",
+    );
+}
+
 /// A scratch config folder, removed when the test ends.
 struct Scratch {
     root: PathBuf,
@@ -393,11 +420,12 @@ fn menu_hides_rows_without_capability() {
     // (menu::Rows::collect filters with caps::visible). So: every row a core's drawer holds has
     // its gate met.
     let scratch = Scratch::new("menu");
-    let images: [(&str, Vec<u8>); 4] = [
+    let images: [(&str, Vec<u8>); 5] = [
         ("caps.gb", gb_rom(0x00)),
         ("caps.gba", gba_rom()),
         ("caps.nes", nes_rom()),
         ("caps.sfc", snes_rom()),
+        ("caps.z64", n64_rom()),
     ];
     let mut app = App::new(scratch.paths());
     for (name, bytes) in images {

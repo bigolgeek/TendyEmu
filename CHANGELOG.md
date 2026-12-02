@@ -3,6 +3,12 @@
 TendyEmu's user-visible changes, newest first. `scripts/changelog.py` assembles
 each release from `changelog.d/`.
 
+## Unreleased
+
+### Added
+
+- Nintendo 64: cartridges (`.z64`, `.v64`, `.n64`, and `.rom`) now open in the app with Fast3D graphics, ABI1/ABI2 audio, EEPROM/SRAM/FlashRAM cartridge saves, Controller Pak and Rumble Pak support, and save states. Rewind is not offered yet for N64, and later graphics microcodes used by most retail games are not yet supported (#170).
+
 ## 0.3.0
 
 ### Added

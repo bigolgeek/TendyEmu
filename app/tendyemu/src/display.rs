@@ -358,11 +358,11 @@ pub enum DisplayRow {
 /// The rows this picture gets, in drawer order.
 ///
 /// The NES keeps its 4:3 aspect row; the handhelds' pixels are square, so the row would offer a
-/// shape their screens never had. The GBA's section has no `integer_scale` key (#21), so it gets
-/// no row to write; its picture is always drawn in whole multiples.
+/// shape their screens never had. The GBA and N64 sections have no `integer_scale` key (#21), so
+/// they get no row to write.
 pub fn row_list(system: Option<SystemKind>) -> Vec<DisplayRow> {
     let mut rows = vec![DisplayRow::Scale, DisplayRow::Fullscreen];
-    if system != Some(SystemKind::Gba) {
+    if !matches!(system, Some(SystemKind::Gba | SystemKind::N64)) {
         rows.push(DisplayRow::IntegerScale);
     }
     if system == Some(SystemKind::Nes) {
@@ -630,6 +630,7 @@ mod tests {
             Some(SystemKind::Gb),
             Some(SystemKind::Gba),
             Some(SystemKind::Snes),
+            Some(SystemKind::N64),
         ] {
             assert!(
                 !row_list(system).contains(&DisplayRow::Aspect),
@@ -657,6 +658,11 @@ mod tests {
             row_list(Some(SystemKind::Gba)),
             vec![DisplayRow::Scale, DisplayRow::Fullscreen],
             "the GBA section has no integer-scale key to write"
+        );
+        assert_eq!(
+            row_list(Some(SystemKind::N64)),
+            vec![DisplayRow::Scale, DisplayRow::Fullscreen],
+            "the N64 section has no integer-scale key to write"
         );
     }
 

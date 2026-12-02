@@ -1010,6 +1010,7 @@ version = "0.3.0"
 dependencies = [
  "sevenz-rust2",
  "tendy-core",
+ "tendy-n64",
  "tendy-snes",
  "zip",
 ]
@@ -1075,6 +1076,7 @@ dependencies = [
  "tendy-detect",
  "tendy-gb",
  "tendy-gba",
+ "tendy-n64",
  "tendy-nes",
  "tendy-snes",
  "tendy-spc",

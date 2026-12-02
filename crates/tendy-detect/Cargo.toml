@@ -7,5 +7,6 @@ license.workspace = true
 [dependencies]
 tendy-core.workspace = true
 tendy-snes.workspace = true
+tendy-n64.workspace = true
 sevenz-rust2.workspace = true
 zip.workspace = true
