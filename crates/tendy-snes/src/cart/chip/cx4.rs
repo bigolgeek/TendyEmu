@@ -2,7 +2,7 @@
 //! at the program level — the cartridge's own 16-bit program does the work.
 //!
 //! Public record (spec `docs/specs/snes/05-cx4.md`): fullsnes "SNES Cart Capcom CX4 (programmable
-//! RISC CPU) (Mega Man X 2-3) (2 games)" for the memory map, the board and the function table;
+//! RISC CPU)" for the memory map, the board and the function table;
 //! fullsnes "SNES Cart Capcom CX4 - I/O Ports" for the register map; fullsnes "SNES Cart Capcom
 //! CX4 - Opcodes" for the 64-slot table; fullsnes "CX4 CPU Misc" for little-endian order and the
 //! carry polarity; fullsnes "CX4 Timings (Unknown)" for everything fullsnes says it does not know.
