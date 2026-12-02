@@ -356,7 +356,10 @@ pub trait Machine: Any {
     fn state_refusal(&self, _blob: &[u8]) -> Option<String> {
         None
     }
-    /// Advances a cartridge real-time clock to `now_ms` (GB MBC3/HuC3 only).
+    /// Advances a cartridge real-time clock to `now_ms` (GB MBC3/HuC3, SNES SPC7110 RTC-4513).
+    ///
+    /// `now_ms` is the host's wall clock in milliseconds; the core never reads one itself. A core
+    /// without a cartridge clock ignores it.
     fn tick_rtc(&mut self, _now_ms: u64) {}
     /// Shows or hides the Super Game Boy border. When shown, `frame()` is 256x224.
     fn set_sgb_border(&mut self, _on: bool) {}
