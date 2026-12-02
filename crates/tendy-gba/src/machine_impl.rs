@@ -194,7 +194,7 @@ impl tendy_core::Machine for GbaMachine {
     fn load_state(&mut self, blob: &[u8]) -> Result<(), StateRefusal> {
         self.core
             .load_state(blob)
-            .map_err(|why| StateRefusal::Core(format!("{why:?}")))
+            .map_err(|why| why.into_core_error(crate::STATE_VERSION).into_refusal())
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
@@ -203,5 +203,86 @@ impl tendy_core::Machine for GbaMachine {
 
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tendy_core::Machine as _;
+
+    fn gba_rom() -> Vec<u8> {
+        let mut rom = vec![0u8; 0x8000];
+        rom[0..4].copy_from_slice(&0xEA00_002Eu32.to_le_bytes());
+        rom[0xA0..0xA8].copy_from_slice(b"STATEGBA");
+        rom[0xB2] = 0x96;
+        let mut x: u8 = 0;
+        for byte in &rom[0xA0..=0xBC] {
+            x = x.wrapping_sub(*byte);
+        }
+        rom[0xBD] = x.wrapping_sub(0x19);
+        rom
+    }
+
+    fn assert_plain_refusal(refusal: StateRefusal, expected_phrase: &str) {
+        let StateRefusal::Core(msg) = &refusal else {
+            panic!("expected Core refusal, got {refusal:?}");
+        };
+        assert!(
+            msg.contains(expected_phrase),
+            "expected {expected_phrase:?} in {msg:?}"
+        );
+        for debug in [
+            "Truncated",
+            "BadMagic",
+            "BadVersion",
+            "BadChecksum",
+            "BadValue",
+        ] {
+            assert!(!msg.contains(debug), "leaked {debug} in {msg:?}");
+        }
+        assert!(refusal.to_string().starts_with("refused: "));
+    }
+
+    #[test]
+    fn failed_state_load_variants_return_plain_sentences() {
+        let mut machine = GbaMachine::new(gba_rom(), None).expect("GBA loads");
+        let saved = machine.save_state();
+
+        // Truncated
+        assert_plain_refusal(machine.load_state(&saved[..5]).unwrap_err(), "cut short");
+
+        // BadMagic
+        let mut bad_magic = saved.clone();
+        bad_magic[..4].copy_from_slice(b"XXXX");
+        assert_plain_refusal(
+            machine.load_state(&bad_magic).unwrap_err(),
+            "valid save state",
+        );
+
+        // BadVersion (older and newer)
+        let mut older = saved.clone();
+        older[4..6].copy_from_slice(&(crate::STATE_VERSION - 1).to_le_bytes());
+        assert_plain_refusal(machine.load_state(&older).unwrap_err(), "older version");
+
+        let mut newer = saved.clone();
+        newer[4..6].copy_from_slice(&(crate::STATE_VERSION + 1).to_le_bytes());
+        assert_plain_refusal(machine.load_state(&newer).unwrap_err(), "newer version");
+
+        // BadValue (trailing byte after body)
+        let mut bad_value = saved;
+        bad_value.push(0);
+        assert_plain_refusal(
+            machine.load_state(&bad_value).unwrap_err(),
+            "damaged or for a different game",
+        );
+
+        // BadChecksum (variant on the shared StateError enum)
+        assert_plain_refusal(
+            tendy_gb::state::StateError::BadChecksum
+                .into_core_error(crate::STATE_VERSION)
+                .into_refusal(),
+            "checksum mismatch",
+        );
     }
 }

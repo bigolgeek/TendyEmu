@@ -6,6 +6,7 @@
 
 use std::any::Any;
 
+use tendy_core::state::CoreStateError;
 use tendy_core::{
     Buttons, Capabilities, Capability, CartIdentity, Frame, Machine, StateRefusal, SystemKind,
 };
@@ -168,7 +169,7 @@ impl Machine for SnesMachine {
     fn load_state(&mut self, blob: &[u8]) -> Result<(), StateRefusal> {
         self.core
             .decode_state(blob)
-            .map_err(|why| StateRefusal::Core(format!("{why:?}")))
+            .map_err(|why| CoreStateError::from(why).into_refusal())
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -177,5 +178,90 @@ impl Machine for SnesMachine {
 
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn snes_rom() -> Vec<u8> {
+        let mut rom = vec![0u8; 0x8000];
+        let at = 0x7FC0;
+        rom[at..at + 21].copy_from_slice(b"STATE SNES TEST GAME!");
+        rom[at + 0x15] = 0x20;
+        rom[at + 0x16] = 0x00;
+        rom[at + 0x17] = 0x05;
+        rom
+    }
+
+    fn with_recomputed_checksum(bytes: &mut [u8]) {
+        let split = bytes.len() - 8;
+        let sum = crate::state::fnv1a64(&bytes[crate::state::STATE_MAGIC.len()..split]);
+        bytes[split..].copy_from_slice(&sum.to_le_bytes());
+    }
+
+    fn assert_plain_refusal(refusal: StateRefusal, expected_phrase: &str) {
+        let StateRefusal::Core(msg) = &refusal else {
+            panic!("expected Core refusal, got {refusal:?}");
+        };
+        assert!(
+            msg.contains(expected_phrase),
+            "expected {expected_phrase:?} in {msg:?}"
+        );
+        for debug in [
+            "Truncated",
+            "BadMagic",
+            "BadVersion",
+            "BadChecksum",
+            "BadValue",
+        ] {
+            assert!(!msg.contains(debug), "leaked {debug} in {msg:?}");
+        }
+        assert!(refusal.to_string().starts_with("refused: "));
+    }
+
+    #[test]
+    fn failed_state_load_variants_return_plain_sentences() {
+        let mut machine = SnesMachine::new(snes_rom()).expect("SNES loads");
+        let saved = machine.save_state();
+
+        // Truncated
+        assert_plain_refusal(machine.load_state(&saved[..3]).unwrap_err(), "cut short");
+
+        // BadMagic
+        let mut bad_magic = saved.clone();
+        bad_magic[..4].copy_from_slice(b"XXXX");
+        assert_plain_refusal(
+            machine.load_state(&bad_magic).unwrap_err(),
+            "valid save state",
+        );
+
+        // BadVersion (older and newer)
+        let mut older = saved.clone();
+        older[4..6].copy_from_slice(&(crate::state::STATE_VERSION - 1).to_le_bytes());
+        assert_plain_refusal(machine.load_state(&older).unwrap_err(), "older version");
+
+        let mut newer = saved.clone();
+        newer[4..6].copy_from_slice(&(crate::state::STATE_VERSION + 1).to_le_bytes());
+        assert_plain_refusal(machine.load_state(&newer).unwrap_err(), "newer version");
+
+        // BadChecksum
+        let mut bad_sum = saved.clone();
+        bad_sum[8] ^= 0xFF;
+        assert_plain_refusal(
+            machine.load_state(&bad_sum).unwrap_err(),
+            "checksum mismatch",
+        );
+
+        // BadValue (trailing byte inside body, checksum updated)
+        let mut bad_value = saved[..saved.len() - 8].to_vec();
+        bad_value.push(0);
+        bad_value.extend_from_slice(&[0u8; 8]);
+        with_recomputed_checksum(&mut bad_value);
+        assert_plain_refusal(
+            machine.load_state(&bad_value).unwrap_err(),
+            "damaged or for a different game",
+        );
     }
 }

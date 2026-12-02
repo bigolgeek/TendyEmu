@@ -19,6 +19,21 @@ pub enum StateError {
     BadValue,
 }
 
+impl From<StateError> for tendy_core::state::CoreStateError {
+    fn from(err: StateError) -> Self {
+        match err {
+            StateError::Truncated => Self::Truncated,
+            StateError::BadMagic => Self::BadMagic,
+            StateError::BadVersion(found) => Self::BadVersion {
+                found,
+                expected: STATE_VERSION,
+            },
+            StateError::BadChecksum => Self::BadChecksum,
+            StateError::BadValue => Self::BadValue,
+        }
+    }
+}
+
 /// The four bytes every state file starts with.
 pub const STATE_MAGIC: [u8; 4] = *b"SNST";
 /// The state layout version. Any field change bumps it.

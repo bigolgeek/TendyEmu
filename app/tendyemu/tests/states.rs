@@ -8,8 +8,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use tendy_core::SystemKind;
-use tendy_core::state::{MAGIC, VERSION, unwrap};
+use tendy_core::state::{MAGIC, VERSION, unwrap, wrap};
+use tendy_core::{SystemKind, fnv1a64};
 use tendyemu::app::App;
 use tendyemu::paths::Paths;
 use tendyemu::settings::Direction;
@@ -413,4 +413,51 @@ fn f5_and_f7_use_the_selected_slot_after_a_restart() {
     let notice = restarted.notice().expect("the load leaves a notice");
     assert_eq!(notice.text, "slot 2 loaded");
     assert!(!notice.error);
+}
+
+#[test]
+fn f7_failed_state_load_shows_plain_sentence_notice_not_debug_text() {
+    let scratch = Scratch::new("f7-refusal-notice");
+    let paths = scratch.paths();
+    for (system, name, bytes) in all_roms() {
+        let rom = scratch.rom(name, &bytes);
+        let mut app = App::new(paths.clone());
+        app.open(&rom)
+            .unwrap_or_else(|why| panic!("{name} opens: {why}"));
+        assert!(app.hotkey("F5"));
+
+        let file = states::state_path(&paths, system, &rom, 1);
+        let wrapped = fs::read(&file).expect("saved state exists");
+        let mut blob = unwrap(&wrapped, system)
+            .expect("saved container unwraps")
+            .to_vec();
+        // Set core layout version to 0 (older than any core's STATE_VERSION).
+        blob[4..6].copy_from_slice(&0u16.to_le_bytes());
+        if system == SystemKind::Gb {
+            // GB checks the trailing FNV-1a checksum before reading the version.
+            let body_end = blob.len() - 8;
+            let sum = fnv1a64(&blob[4..body_end]);
+            blob[body_end..].copy_from_slice(&sum.to_le_bytes());
+        }
+        fs::write(&file, wrap(system, &blob)).expect("write older-version state");
+
+        assert!(app.hotkey("F7"));
+        let notice = app.notice().expect("F7 refusal leaves a notice");
+        assert!(notice.error, "{name}: {notice:?}");
+        assert!(
+            notice.text.starts_with("refused: "),
+            "{name}: {:?}",
+            notice.text
+        );
+        assert!(
+            notice.text.contains("older version"),
+            "{name}: {:?}",
+            notice.text
+        );
+        assert!(
+            !notice.text.contains("BadVersion"),
+            "{name}: leaked debug text in {:?}",
+            notice.text
+        );
+    }
 }

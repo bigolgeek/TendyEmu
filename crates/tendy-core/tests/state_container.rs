@@ -4,7 +4,7 @@
 //! of the core's own bytes. These tests pin the layout, the refusal order and the refusal text, so
 //! a state of another system can never reach a core it does not belong to.
 
-use tendy_core::state::{HEADER_LEN, MAGIC, VERSION, unwrap, wrap};
+use tendy_core::state::{CoreStateError, HEADER_LEN, MAGIC, VERSION, unwrap, wrap};
 use tendy_core::{StateRefusal, SystemKind};
 
 /// A blob of `len` bytes with a pattern and a per-system byte, so a mix-up shows up.
@@ -138,4 +138,67 @@ fn unknown_tag_refused() {
         unwrap(&wrapped, SystemKind::Gb),
         Err(StateRefusal::NotAState)
     );
+}
+
+#[test]
+fn core_state_error_variants_map_to_plain_sentences() {
+    let cases = [
+        (CoreStateError::Truncated, "cut short"),
+        (CoreStateError::BadMagic, "valid save state"),
+        (
+            CoreStateError::BadVersion {
+                found: 11,
+                expected: 12,
+            },
+            "older version",
+        ),
+        (
+            CoreStateError::BadVersion {
+                found: 13,
+                expected: 12,
+            },
+            "newer version",
+        ),
+        (
+            CoreStateError::BadVersion {
+                found: 12,
+                expected: 12,
+            },
+            "version",
+        ),
+        (CoreStateError::BadChecksum, "checksum mismatch"),
+        (CoreStateError::RomMismatch, "different game"),
+        (
+            CoreStateError::LengthMismatch {
+                expected: 64,
+                found: 32,
+            },
+            "size doesn't match",
+        ),
+        (CoreStateError::BadValue, "damaged or for a different game"),
+    ];
+    let debug_names = [
+        "Truncated",
+        "BadMagic",
+        "BadVersion",
+        "BadChecksum",
+        "RomMismatch",
+        "LengthMismatch",
+        "BadValue",
+    ];
+    for (err, expected_phrase) in cases {
+        let refusal = err.into_refusal();
+        let text = refusal.to_string();
+        assert!(text.starts_with("refused: "), "{err:?} -> {text:?}");
+        assert!(
+            text.contains(expected_phrase),
+            "{err:?} -> {text:?} missing {expected_phrase:?}"
+        );
+        for name in debug_names {
+            assert!(
+                !text.contains(name),
+                "{err:?} leaked debug name {name}: {text:?}"
+            );
+        }
+    }
 }
