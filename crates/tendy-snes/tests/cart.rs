@@ -184,7 +184,6 @@ fn refuses_a_coprocessor_with_its_name() {
     let cases: &[(usize, u8, u8, &str)] = &[
         (0x8000, 0xE3, 0x00, "SGB"),
         (0x8000, 0xE5, 0x00, "Satellaview"),
-        (0x8000, 0xF3, 0x10, "CX4"),
     ];
     for &(size, byte, subtype, name) in cases {
         let mut rom = common::synth_cart(Board::LoRom, size, byte, 0, &[0xEA]);

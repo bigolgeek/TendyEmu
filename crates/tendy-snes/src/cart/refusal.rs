@@ -81,6 +81,16 @@ impl std::fmt::Display for Refusal {
                     FIRMWARE_HINT
                 )
             }
+            // Spec 05 §3.8: the CX4's data ROM is not a uPD77C25 image, and the line says so.
+            Refusal::FirmwareImage {
+                chipset: Chipset::Cx4,
+                byte,
+            } => {
+                write!(
+                    f,
+                    "CX4, firmware file is not a CX4 data ROM ($FFD6 = ${byte:02X})"
+                )
+            }
             Refusal::FirmwareImage { chipset, byte } => write!(
                 f,
                 "{}, firmware file is not a uPD77C25 image ($FFD6 = ${byte:02X})",

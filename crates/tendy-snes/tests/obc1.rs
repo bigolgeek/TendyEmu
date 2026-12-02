@@ -67,7 +67,6 @@ fn other_chips_still_refused() {
     let cases: &[(u8, u8, &str)] = &[
         (0xE3, 0x00, "SGB"),
         (0xE5, 0x00, "Satellaview"),
-        (0xF3, 0x10, "CX4"),
         (0x20, 0x00, "unknown"),
     ];
     for &(byte, subtype, name) in cases {

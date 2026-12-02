@@ -158,6 +158,7 @@ impl Chipset {
                 | Chipset::SdD1
                 | Chipset::Spc7110
                 | Chipset::Spc7110Rtc
+                | Chipset::Cx4
         )
     }
 

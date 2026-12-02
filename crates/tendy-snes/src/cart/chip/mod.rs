@@ -14,6 +14,8 @@
 //!
 //! The DSP-n (#37) and the ST010 (#42) are built here; the rest are still no-ops.
 
+pub mod cx4;
+pub mod cx4_data;
 pub mod dsp;
 pub mod firmware;
 pub mod gsu;
@@ -68,6 +70,9 @@ pub enum Chip {
     /// The SPC7110's decompressor, direct reader and multiply/divide unit, and on the `$F9` board
     /// the RTC-4513. Boxed: it owns a 64 KiB buffer.
     Spc7110(Box<spc7110::Spc7110>),
+    /// The CX4, Capcom's Hitachi HG51B169. Boxed: it holds the parsed data ROM and the 3 KiB the
+    /// S-CPU sees at `$6000` (spec 05 §3.1).
+    Cx4(Box<cx4::Cx4>),
 }
 
 impl Chip {
@@ -86,6 +91,9 @@ impl Chip {
             // The S-DD1 claims `$C0-$FF` (which is ROM anyway) and nothing that is open bus.
             Chip::Sdd1(_) => false,
             Chip::Spc7110(_) => spc7110::Spc7110::drives(addr),
+            // The CX4 owns `$6000-$7FFF` and the port block, which the board would otherwise leave
+            // to open bus (spec 05 §3.3).
+            Chip::Cx4(_) => cx4::Cx4::drives(addr),
         }
     }
 
@@ -100,6 +108,7 @@ impl Chip {
             Chip::Obc1(_) => 3,
             Chip::Sdd1(_) => 6,
             Chip::Spc7110(_) => 9,
+            Chip::Cx4(_) => 7,
         }
     }
 
@@ -115,6 +124,7 @@ impl Chip {
             Chip::Obc1(chip) => chip.read(mem, addr, now, open_bus),
             Chip::Sdd1(chip) => chip.read(mem, addr, now, open_bus),
             Chip::Spc7110(chip) => chip.read(mem, addr, now, open_bus),
+            Chip::Cx4(chip) => chip.read(mem, addr, now, open_bus),
         }
     }
 
@@ -129,6 +139,7 @@ impl Chip {
             Chip::Obc1(chip) => chip.write(mem, addr, value, now),
             Chip::Sdd1(chip) => chip.write(mem, addr, value, now),
             Chip::Spc7110(chip) => chip.write(mem, addr, value, now),
+            Chip::Cx4(chip) => chip.write(mem, addr, value, now),
         }
     }
 
@@ -144,6 +155,7 @@ impl Chip {
             Chip::Obc1(chip) => chip.peek(mem, addr),
             Chip::Sdd1(chip) => chip.peek(mem, addr),
             Chip::Spc7110(chip) => chip.peek(mem, addr),
+            Chip::Cx4(chip) => chip.peek(mem, addr),
         }
     }
 
@@ -160,6 +172,7 @@ impl Chip {
             Chip::Sdd1(chip) => chip.tick(mem, master_ticks),
             // The SPC7110 has no processor of its own: its ports do the work as they are written.
             Chip::Spc7110(_) => {}
+            Chip::Cx4(chip) => chip.tick(mem, master_ticks),
         }
     }
 
@@ -173,6 +186,10 @@ impl Chip {
             Chip::Obc1(_) => false,
             Chip::Sdd1(chip) => chip.irq(),
             Chip::Spc7110(_) => false,
+            // `/IRQ` is a pin (fullsnes "SNES Cart Capcom CX4") and fullsnes does not say what
+            // raises it; nothing in the two library titles needs it (`UNVERIFIED:` spec 05 §2.10
+            // L8), so the line stays high.
+            Chip::Cx4(_) => false,
         }
     }
 
@@ -185,6 +202,7 @@ impl Chip {
             Chip::Sa1(sa1) => sa1.nmi(),
             Chip::Sdd1(_) => false,
             Chip::Spc7110(_) => false,
+            Chip::Cx4(_) => false,
         }
     }
 
@@ -199,6 +217,7 @@ impl Chip {
             Chip::Obc1(chip) => chip.reset(mem),
             Chip::Sdd1(chip) => chip.reset(mem),
             Chip::Spc7110(chip) => chip.reset(mem),
+            Chip::Cx4(chip) => chip.reset(mem),
         }
     }
 
@@ -246,6 +265,7 @@ impl Chip {
             Chip::Obc1(chip) => chip.save_state(w),
             Chip::Sdd1(chip) => chip.save_state(w),
             Chip::Spc7110(chip) => chip.save_state(w),
+            Chip::Cx4(chip) => chip.save_state(w),
         }
     }
 
@@ -263,6 +283,7 @@ impl Chip {
             Chip::Obc1(chip) => chip.load_state(r),
             Chip::Sdd1(chip) => chip.load_state(r),
             Chip::Spc7110(chip) => chip.load_state(r),
+            Chip::Cx4(chip) => chip.load_state(r),
         }
     }
 }
