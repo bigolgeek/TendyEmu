@@ -1,9 +1,18 @@
-//! The NEC uPD77C25, the processor inside every DSP-n cartridge (fullsnes "DSP-n Chips").
+//! The NEC uPD77C25, the processor inside every DSP-n cartridge (fullsnes "DSP-n Chips"), and its
+//! wider sibling, the uPD96050 inside the ST010/ST011 (fullsnes "Seta ST010/ST011 Chips": "a
+//! slightly extended NEC uPD77C25 with more ROM and RAM, faster CPU clock").
 //!
 //! A table decode of fullsnes "uPD77C25 Opocode Encoding": every opcode is 24 bits and executes
 //! in one clock. Bit 23 = 0 is ALU (RT, P, ALU opcode, A, DPL, DPH, RP, SRC, DST); bits 23-22 =
-//! `10` is JP (BRCH, 11-bit NA); `11` is LD (16-bit ID, DST). Registers and flags are fullsnes
+//! `10` is JP (BRCH, NA); `11` is LD (16-bit ID, DST). Registers and flags are fullsnes
 //! "Registers" and "FlagA/FlagB".
+//!
+//! One interpreter serves both parts: fullsnes "Registers" gives the widths ("DP ... (ST010/11:
+//! 11-bit)", "RP ... (ST010/11: 11-bit)", "PC ... (ST010/11: 14-bit)", "STACK ... 11-bit x
+//! 4-levels (ST010/11: 14-bit x 8-level)"), and [`Widths`] carries them. The chip picks its
+//! variant; a title never does. The data RAM is not a field: `DP` addresses the caller's
+//! [`DataRam`], which is the uPD77C25's own 256-word array on a DSP board and the cartridge's
+//! 4096-byte RAM (2048 words) on an ST010 board — one block with two views (spec 06 §3.2).
 //!
 //! `UNVERIFIED:` the order of effects inside one ALU word (read SRC, form P, ALU, write DST, then
 //! adjust DP/RP), the exact carry/overflow sense of each opcode's flag columns, P = K*L*2 truncated
@@ -14,6 +23,12 @@
 //! so their sources read zero and their destinations are accepted and dropped. fullsnes
 //! "Interrupts (Vector 100h)" describes the chip's INT pin; no source names a cartridge net that
 //! raises it, so no interrupt is modelled.
+//!
+//! The three ST010-only JP entries (fullsnes "JP Instructions (Jump/Call)": "(*) Opcodes 000h,
+//! 101h, 141h supported on ST010/ST011 only. On that CPU, PC.bit13 can be manipulated by
+//! unconditional jump/call/ret (whilst conditional jumps affect only PC.bit12-0)") are decoded
+//! only by the wide variant. `JMPSO` jumps to the address held in the serial output register,
+//! which is not modelled, so it moves no program counter here (`UNVERIFIED:`, spec 06 §2.3).
 
 use super::firmware::Firmware;
 
@@ -30,17 +45,104 @@ const F_S1: u8 = 0x10;
 /// `OV1`, toggled by every overflow.
 const F_OV1: u8 = 0x20;
 
-/// The uPD77C25 processor.
+/// The 16-bit words a program addresses with `DP`.
 ///
-/// Field widths are the chip's: PC 11 bits, stack 4 deep, DP 8, RP 10, K/L/AccA/AccB/TR/TRB/SR/DR
-/// 16 bits. The uPD96050 (ST010, #42) has the same structure with wider PC/stack/DP/RP, which is
-/// why the widths are fields and not types.
+/// On a DSP-n board this is the chip's own 256-word data RAM; on an ST010 board it is the
+/// cartridge's battery-backed RAM, which is also the `.srm` (spec 06 §2.7), so the two views are
+/// one block. `DP` is always masked to its width before an index reaches this trait.
+pub trait DataRam {
+    fn read(&self, index: usize) -> u16;
+    fn write(&mut self, index: usize, value: u16);
+}
+
+/// The uPD77C25's own data RAM: an array, as #37's chip stores it.
+impl<const N: usize> DataRam for [u16; N] {
+    fn read(&self, index: usize) -> u16 {
+        self[index]
+    }
+
+    fn write(&mut self, index: usize, value: u16) {
+        self[index] = value;
+    }
+}
+
+/// The register widths that differ between the two parts (fullsnes "Registers").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Widths {
+    /// `PC`, in bits: 11 on the uPD77C25, 14 on the uPD96050.
+    pub pc: u8,
+    /// Stack entries: 4 on the uPD77C25, 8 on the uPD96050. Each entry is `pc` bits wide.
+    pub stack: u8,
+    /// `DP`, in bits: 8 or 11.
+    pub dp: u8,
+    /// `RP`, in bits: 10 or 11.
+    pub rp: u8,
+    /// `NA`, in bits: 11 or 13.
+    pub na: u8,
+}
+
+impl Widths {
+    /// fullsnes "Registers" for the part #37's DSP-n cartridges hold.
+    pub const UPD77C25: Widths = Widths {
+        pc: 11,
+        stack: 4,
+        dp: 8,
+        rp: 10,
+        na: 11,
+    };
+
+    /// The same table's "(ST010/11: ...)" columns, plus the two extra NA bits that the JP word's
+    /// bits 1-0 carry on that part ("1-0 - Reserved (should be zero) (ST010/ST011: Bit12-11 of
+    /// NA)") and the three ST010-only JP entries.
+    pub const UPD96050: Widths = Widths {
+        pc: 14,
+        stack: 8,
+        dp: 11,
+        rp: 11,
+        na: 13,
+    };
+
+    /// The mask of the low `bits` bits.
+    const fn mask(bits: u8) -> u16 {
+        (1u16 << bits) - 1
+    }
+
+    fn pc_mask(self) -> u16 {
+        Self::mask(self.pc)
+    }
+
+    fn dp_mask(self) -> u16 {
+        Self::mask(self.dp)
+    }
+
+    fn rp_mask(self) -> u16 {
+        Self::mask(self.rp)
+    }
+
+    fn na_mask(self) -> u16 {
+        Self::mask(self.na)
+    }
+
+    fn stack_mask(self) -> u8 {
+        self.stack - 1
+    }
+
+    /// True for the wider part: only it decodes JP entries 000h, 101h and 141h.
+    fn wide(self) -> bool {
+        self.na > 11
+    }
+}
+
+/// The uPD77C25 / uPD96050 processor.
+///
+/// K/L/AccA/AccB/TR/TRB/SR/DR are 16 bits on both parts; `PC`, the stack, `DP`, `RP` and `NA`
+/// take [`Widths`]. The data RAM is the caller's (see [`DataRam`]).
 #[derive(Clone, Debug)]
 pub struct Upd77c25 {
     pub pc: u16,
-    pub stack: [u16; 4],
+    pub stack: [u16; 8],
     pub sp: u8,
-    pub dp: u8,
+    pub dp: u16,
     pub rp: u16,
     pub k: u16,
     pub l: u16,
@@ -60,8 +162,8 @@ pub struct Upd77c25 {
     pub drs: bool,
     pub si_ack: bool,
     pub so_ack: bool,
-    /// The chip's own 256 x 16-bit data RAM, not the cartridge's SRAM.
-    pub ram: [u16; 256],
+    /// The part this instance is: `UPD77C25` or `UPD96050`.
+    pub widths: Widths,
     /// The program ROM, as loaded.
     pub prog: Vec<u32>,
     /// The data ROM (`RP`-addressed), as loaded.
@@ -73,11 +175,16 @@ pub struct Upd77c25 {
 }
 
 impl Upd77c25 {
-    /// A chip holding `firmware`, in its power-on register state.
+    /// A uPD77C25 (the DSP-n part) holding `firmware`, in its power-on register state.
     pub fn new(firmware: &Firmware) -> Upd77c25 {
+        Upd77c25::with_widths(firmware, Widths::UPD77C25)
+    }
+
+    /// The same chip with `widths`: the ST010's uPD96050 is this call with [`Widths::UPD96050`].
+    pub fn with_widths(firmware: &Firmware, widths: Widths) -> Upd77c25 {
         let mut cpu = Upd77c25 {
             pc: 0,
-            stack: [0; 4],
+            stack: [0; 8],
             sp: 0,
             dp: 0,
             rp: 0,
@@ -96,7 +203,7 @@ impl Upd77c25 {
             drs: false,
             si_ack: false,
             so_ack: false,
-            ram: [0; 256],
+            widths,
             prog: firmware.prog.clone(),
             data: firmware.data.clone(),
             product: 0,
@@ -108,6 +215,9 @@ impl Upd77c25 {
 
     /// fullsnes "Reset": "PC=000h, FlagA=00h, FlagB=00h, SR=0000h, DRQ=0, SORQ=0, SI.ACK=0,
     /// SO.ACK=0, and RP=3FFh. Other registers and Data RAM are left unchanged."
+    ///
+    /// `UNVERIFIED:` the reset value of `RP` on the wider 11-bit register: fullsnes gives `3FFh`,
+    /// a 10-bit value, and no source gives a wider one, so both parts take `3FFh` (spec 06 §2.3).
     pub fn reset(&mut self) {
         self.pc = 0;
         self.flag_a = 0;
@@ -120,20 +230,20 @@ impl Upd77c25 {
         self.rp = 0x03FF;
     }
 
-    /// Executes one instruction.
+    /// Executes one instruction against `ram`.
     ///
     /// `UNVERIFIED:` an opcode whose bit 23 is set and bit 22 clear (the JP form) with a BRCH value
     /// fullsnes's table does not list (odd values outside the conditional rows) does nothing to PC
     /// and falls through; the firmware is not expected to contain one.
-    pub fn step(&mut self) {
-        let word = self.prog[(self.pc & 0x07FF) as usize] & 0x00FF_FFFF;
-        self.pc = (self.pc + 1) & 0x07FF;
+    pub fn step(&mut self, ram: &mut impl DataRam) {
+        let word = self.prog[(self.pc & self.widths.pc_mask()) as usize] & 0x00FF_FFFF;
+        self.pc = (self.pc + 1) & self.widths.pc_mask();
         if word & 0x0080_0000 == 0 {
-            self.alu(word);
+            self.alu(word, ram);
         } else if word & 0x0040_0000 == 0 {
             self.jump(word);
         } else {
-            self.load(word);
+            self.load(word, ram);
         }
     }
 
@@ -158,21 +268,21 @@ impl Upd77c25 {
 
     /// One ALU word, in the order the spec records as unverified: SRC, P, the operation, DST,
     /// then the pointer adjustments.
-    fn alu(&mut self, word: u32) {
+    fn alu(&mut self, word: u32, ram: &mut impl DataRam) {
         let rt = word & 0x0040_0000 != 0;
         let p_select = (word >> 20) & 3;
         let op = ((word >> 16) & 0xF) as u8;
         let a_select = word & 0x0000_8000 != 0;
         let dpl = ((word >> 13) & 3) as u8;
-        let dph = ((word >> 9) & 0xF) as u8;
+        let dph = ((word >> 9) & 0xF) as u16;
         let rp_dec = word & 0x0000_0100 != 0;
         let src = ((word >> 4) & 0xF) as u8;
         let dst = (word & 0xF) as u8;
 
         let (acc, flags) = self.acc(a_select);
-        let source = self.read_src(src);
+        let source = self.read_src(src, ram);
         let p = match p_select {
-            0 => self.ram[self.dp as usize],
+            0 => ram.read(self.dp as usize),
             1 => source,
             2 => (self.product >> 16) as u16,
             _ => self.product as u16,
@@ -186,20 +296,23 @@ impl Upd77c25 {
         let (result, new_flags) = alu_op(op, acc, p, other_carry, flags);
         self.set_acc(a_select, result, new_flags);
 
-        self.write_dst(dst, source);
+        self.write_dst(dst, source, ram);
 
-        // DP.3-0: 0=DPNOP, 1=DPINC, 2=DPDEC, 3=DPCLR; DP.7-4 is XORed with the DPH field.
-        // (`UNVERIFIED:` both apply after the instruction, so `DST=@MEM` wrote the old DP.)
+        // DP.3-0: 0=DPNOP, 1=DPINC, 2=DPDEC, 3=DPCLR; the DPH field is XORed into DP's high
+        // nibble. (`UNVERIFIED:` both apply after the instruction, so `DST=@MEM` wrote the old DP;
+        // how a 4-bit DPH adjusts an 11-bit DP is spec 06 §2.3's other open question, so the field
+        // sits at the top of the register on both widths.)
+        let mask = self.widths.dp_mask();
         let low = self.dp & 0x0F;
         self.dp = match dpl {
-            1 => (self.dp & 0xF0) | ((low + 1) & 0x0F),
-            2 => (self.dp & 0xF0) | ((low.wrapping_sub(1)) & 0x0F),
-            3 => self.dp & 0xF0,
+            1 => (self.dp & !0x0F) | ((low + 1) & 0x0F),
+            2 => (self.dp & !0x0F) | ((low.wrapping_sub(1)) & 0x0F),
+            3 => self.dp & !0x0F,
             _ => self.dp,
         };
-        self.dp ^= dph << 4;
+        self.dp = (self.dp ^ (dph << (self.widths.dp - 4))) & mask;
         if rp_dec {
-            self.rp = (self.rp.wrapping_sub(1)) & 0x03FF;
+            self.rp = self.rp.wrapping_sub(1) & self.widths.rp_mask();
         }
 
         if rt {
@@ -209,15 +322,15 @@ impl Upd77c25 {
 
     /// The SRC field (bits 7-4). `DR`/`DRNF` are the parallel port; a read of `DR` asks the S-CPU
     /// for a word (RQM), `DRNF` ("DR without RQM/DRQ") does not.
-    fn read_src(&mut self, src: u8) -> u16 {
+    fn read_src(&mut self, src: u8, ram: &mut impl DataRam) -> u16 {
         match src {
             0x00 => self.trb,
             0x01 => self.acc_a,
             0x02 => self.acc_b,
             0x03 => self.tr,
-            0x04 => u16::from(self.dp),
+            0x04 => self.dp,
             0x05 => self.rp,
-            0x06 => self.data[(self.rp & 0x03FF) as usize],
+            0x06 => self.data[(self.rp & self.widths.rp_mask()) as usize],
             0x07 => 0x8000u16.wrapping_sub(u16::from(self.flag_a & F_S1 != 0)),
             0x08 => {
                 self.rqm = true;
@@ -230,20 +343,21 @@ impl Upd77c25 {
             0x0B | 0x0C => 0,
             0x0D => self.k,
             0x0E => self.l,
-            _ => self.ram[self.dp as usize],
+            _ => ram.read(self.dp as usize),
         }
     }
 
     /// The DST field (bits 3-0). `@KLR` and `@KLM` are the two multiply-input combinations; both
     /// change K or L and so recompute the product.
-    fn write_dst(&mut self, dst: u8, value: u16) {
+    fn write_dst(&mut self, dst: u8, value: u16, ram: &mut impl DataRam) {
+        let mask = self.widths.dp_mask();
         match dst {
             0x00 => {}
             0x01 => self.acc_a = value,
             0x02 => self.acc_b = value,
             0x03 => self.tr = value,
-            0x04 => self.dp = value as u8,
-            0x05 => self.rp = value & 0x03FF,
+            0x04 => self.dp = value & mask,
+            0x05 => self.rp = value & self.widths.rp_mask(),
             0x06 => {
                 self.dr = value;
                 self.rqm = true;
@@ -258,12 +372,12 @@ impl Upd77c25 {
             }
             0x0B => {
                 self.k = value;
-                self.l = self.data[(self.rp & 0x03FF) as usize];
+                self.l = self.data[(self.rp & self.widths.rp_mask()) as usize];
                 self.recompute_product();
             }
             0x0C => {
                 self.l = value;
-                self.k = self.ram[(self.dp | 0x40) as usize];
+                self.k = ram.read(((self.dp | 0x40) & mask) as usize);
                 self.recompute_product();
             }
             0x0D => {
@@ -271,7 +385,7 @@ impl Upd77c25 {
                 self.recompute_product();
             }
             0x0E => self.trb = value,
-            _ => self.ram[self.dp as usize] = value,
+            _ => ram.write(self.dp as usize, value),
         }
     }
 
@@ -282,27 +396,53 @@ impl Upd77c25 {
     }
 
     /// One LD word: a 16-bit immediate into the DST field, no ALU and no pointer step.
-    fn load(&mut self, word: u32) {
+    fn load(&mut self, word: u32, ram: &mut impl DataRam) {
         let id = ((word >> 6) & 0xFFFF) as u16;
         let dst = (word & 0xF) as u8;
-        self.write_dst(dst, id);
+        self.write_dst(dst, id, ram);
+    }
+
+    /// The JP word's NA field: bits 12-2, plus bits 1-0 as NA12-11 on the wider part (fullsnes
+    /// "JP Instructions (Jump/Call)": "1-0 - Reserved (should be zero) (ST010/ST011: Bit12-11 of
+    /// NA)"). Which of the two carries NA12 and which NA11 is `UNVERIFIED:` (spec 06 §2.3); the
+    /// firmware's own targets are all inside 11 bits.
+    fn next_address(&self, word: u32) -> u16 {
+        let low = ((word >> 2) & 0x07FF) as u16;
+        if self.widths.wide() {
+            low | (((word & 3) as u16) << 11)
+        } else {
+            low
+        }
     }
 
     /// One JP word. BRCH (bits 21-13) selects the operation, NA (bits 12-2) the destination.
     fn jump(&mut self, word: u32) {
         let brch = ((word >> 13) & 0x01FF) as u16;
-        let na = ((word >> 2) & 0x07FF) as u16;
+        let na = self.next_address(word) & self.widths.na_mask();
+        // A conditional jump leaves every PC bit above NA alone: on the wider part that is
+        // PC.bit13 (fullsnes "JP Instructions (Jump/Call)").
+        let low_target = (self.pc & !self.widths.na_mask()) | na;
         let taken = match brch {
-            // JMPSO jumps to the serial output register; the port is not wired, so it lands at 0.
+            // JMPSO jumps to the address in the serial output register; the port is not wired,
+            // so it lands where it was.
             0x000 => false,
             0x100 => {
-                self.pc = na;
+                self.pc = low_target;
                 false
             }
-            // The four unconditional entries in fullsnes's table: JMP x2 and CALL x2. Only the
-            // second of each is defined for this chip (000h/101h/141h are ST010-only).
+            // The three entries fullsnes marks "(*) supported on ST010/ST011 only"; 101h and 141h
+            // target 2000h..3FFFh, i.e. PC.bit13 set.
+            0x101 if self.widths.wide() => {
+                self.pc = 0x2000 | na;
+                false
+            }
+            // The four unconditional entries in fullsnes's table: JMP x2 and CALL x2.
             0x140 => {
-                self.call(na);
+                self.call(low_target);
+                false
+            }
+            0x141 if self.widths.wide() => {
+                self.call(0x2000 | na);
                 false
             }
             0x101 | 0x141 => false,
@@ -343,7 +483,7 @@ impl Upd77c25 {
             _ => false,
         };
         if taken {
-            self.pc = na;
+            self.pc = low_target;
         }
     }
 
@@ -378,14 +518,14 @@ impl Upd77c25 {
     }
 
     fn call(&mut self, target: u16) {
-        self.stack[(self.sp & 3) as usize] = self.pc;
-        self.sp = (self.sp + 1) & 3;
+        self.stack[(self.sp & self.widths.stack_mask()) as usize] = self.pc;
+        self.sp = (self.sp + 1) & self.widths.stack_mask();
         self.pc = target;
     }
 
     fn ret(&mut self) {
-        self.sp = self.sp.wrapping_sub(1) & 3;
-        self.pc = self.stack[self.sp as usize] & 0x07FF;
+        self.sp = self.sp.wrapping_sub(1) & self.widths.stack_mask();
+        self.pc = self.stack[self.sp as usize] & self.widths.pc_mask();
     }
 
     /// SR as the chip and the S-CPU see it: the writable bits plus the two read-only outputs,
@@ -466,14 +606,15 @@ impl Upd77c25 {
         }
     }
 
-    /// Writes the register rows. The firmware CRC and the clock belong to the S-CPU side.
-    pub fn save_state(&self, w: &mut crate::state::StateWriter) {
+    /// Writes the register rows. The data RAM, the firmware CRC and the clock belong to the chip
+    /// that owns them.
+    pub fn save_registers(&self, w: &mut crate::state::StateWriter) {
         w.u16(self.pc);
         w.u8(self.sp);
         for word in self.stack {
             w.u16(word);
         }
-        w.u8(self.dp);
+        w.u16(self.dp);
         w.u16(self.rp);
         w.u16(self.k);
         w.u16(self.l);
@@ -490,23 +631,20 @@ impl Upd77c25 {
         w.bool(self.drs);
         w.bool(self.si_ack);
         w.bool(self.so_ack);
-        for word in self.ram {
-            w.u16(word);
-        }
     }
 
     /// Reads the register rows back, with the same widths.
-    pub fn load_state(
+    pub fn load_registers(
         &mut self,
         r: &mut crate::state::StateReader<'_>,
     ) -> Result<(), crate::state::StateError> {
-        self.pc = r.u16()? & 0x07FF;
-        self.sp = r.u8()? & 3;
+        self.pc = r.u16()? & self.widths.pc_mask();
+        self.sp = r.u8()? & self.widths.stack_mask();
         for word in &mut self.stack {
-            *word = r.u16()? & 0x07FF;
+            *word = r.u16()? & self.widths.pc_mask();
         }
-        self.dp = r.u8()?;
-        self.rp = r.u16()? & 0x03FF;
+        self.dp = r.u16()? & self.widths.dp_mask();
+        self.rp = r.u16()? & self.widths.rp_mask();
         self.k = r.u16()?;
         self.l = r.u16()?;
         self.acc_a = r.u16()?;
@@ -522,9 +660,6 @@ impl Upd77c25 {
         self.drs = r.bool()?;
         self.si_ack = r.bool()?;
         self.so_ack = r.bool()?;
-        for word in &mut self.ram {
-            *word = r.u16()?;
-        }
         self.recompute_product();
         Ok(())
     }
