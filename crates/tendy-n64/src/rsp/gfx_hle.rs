@@ -1,12 +1,13 @@
-//! RSP Graphics HLE for Fast3D (`gspFast3D`) display lists (libultra `gbi.h`,
-//! `ultra64.ca` Programming Manual, n64brew "Reality Signal Processor" and
+//! RSP Graphics HLE for Fast3D (`gspFast3D`) and F3DEX2 (`gspF3DEX2`) display
+//! lists (libultra `gbi.h`, `ultra64.ca` Programming Manual, Hack64 Wiki
+//! "Fast3DEX2 Display List Commands", n64brew "Reality Signal Processor" and
 //! "Reality Display Processor/Commands"; `02-nintendo-64.md` §§5, 10).
 //!
 //! All arithmetic is strictly integer / fixed-point (`i16`/`i32`/`i64`/`i128`),
 //! matching the RSP/RDP hardware with zero floating-point operations.
 //!
-//! Supported ucode family: Fast3D (`GfxUcode::Fast3D`). Later families such as
-//! F3DEX and F3DEX2 are out of scope for v1 (`02-nintendo-64.md` §5) and are
+//! Supported ucode families: Fast3D (`GfxUcode::Fast3D`) and F3DEX2
+//! (`GfxUcode::F3dex2`). Other families (such as F3DEX, L3DEX2, S2DEX) are
 //! recognized from `ucode_data` and skipped without panicking.
 
 use crate::rdp::Rdp;
@@ -15,12 +16,18 @@ use crate::rdram::Rdram;
 use super::{OsTask, SP_DMEM_SIZE};
 
 /// Maximum display list call stack depth in Fast3D (`libultra gbi.h`).
-const MAX_DL_DEPTH: usize = 10;
+const MAX_FAST3D_DL_DEPTH: usize = 10;
+/// Maximum display list call stack depth in F3DEX2 (`ultra64.ca` `gSPDisplayList`).
+const MAX_F3DEX2_DL_DEPTH: usize = 18;
 /// Maximum modelview matrix stack depth in Fast3D (`libultra gbi.h`).
-const MAX_MTX_DEPTH: usize = 10;
+const MAX_FAST3D_MTX_DEPTH: usize = 10;
+/// Maximum modelview matrix stack depth in F3DEX2 (`ultra64.ca` `gSPMatrix`).
+const MAX_F3DEX2_MTX_DEPTH: usize = 18;
 /// Maximum vertices in the Fast3D RSP vertex buffer (`libultra gbi.h`).
-const MAX_VTX_CACHE: usize = 16;
-/// Maximum directional lights supported by Fast3D (`G_MV_L0..G_MV_L7` = 8 slots,
+const MAX_FAST3D_VTX_CACHE: usize = 16;
+/// Maximum vertices in the F3DEX2 RSP vertex buffer (`ultra64.ca` `gbi.h`, Hack64 Wiki).
+const MAX_F3DEX2_VTX_CACHE: usize = 32;
+/// Maximum directional lights supported (`G_MV_L0..G_MV_L7` = 8 slots,
 /// up to 7 directional + 1 ambient).
 const MAX_LIGHTS: usize = 8;
 /// Guard against runaway or cyclic display lists in corrupt/synthetic tasks.
@@ -76,7 +83,69 @@ const G_MV_MATRIX_3: u8 = 0x9A;
 const G_MV_MATRIX_4: u8 = 0x9C;
 const G_MV_MATRIX_1: u8 = 0x9E;
 
-// `G_MOVEWORD` indices and offsets (`libultra gbi.h` F3D_GBI).
+// -----------------------------------------------------------------------------
+// F3DEX2 GBI opcodes and constants (`ultra64.ca` `gbi.h` `#ifdef F3DEX_GBI_2`,
+// Hack64 Wiki "Fast3DEX2 Display List Commands")
+// -----------------------------------------------------------------------------
+mod f3dex2 {
+    pub const G_NOOP: u8 = 0x00;
+    pub const G_VTX: u8 = 0x01;
+    pub const G_MODIFYVTX: u8 = 0x02;
+    pub const G_CULLDL: u8 = 0x03;
+    pub const G_BRANCH_Z: u8 = 0x04;
+    pub const G_TRI1: u8 = 0x05;
+    pub const G_TRI2: u8 = 0x06;
+    pub const G_QUAD: u8 = 0x07;
+    pub const G_LINE3D: u8 = 0x08;
+
+    pub const G_SPECIAL_3: u8 = 0xD3;
+    pub const G_SPECIAL_2: u8 = 0xD4;
+    pub const G_SPECIAL_1: u8 = 0xD5;
+    pub const G_DMA_IO: u8 = 0xD6;
+    pub const G_TEXTURE: u8 = 0xD7;
+    pub const G_POPMTX: u8 = 0xD8;
+    pub const G_GEOMETRYMODE: u8 = 0xD9;
+    pub const G_MTX: u8 = 0xDA;
+    pub const G_MOVEWORD: u8 = 0xDB;
+    pub const G_MOVEMEM: u8 = 0xDC;
+    pub const G_LOAD_UCODE: u8 = 0xDD;
+    pub const G_DL: u8 = 0xDE;
+    pub const G_ENDDL: u8 = 0xDF;
+    pub const G_SPNOOP: u8 = 0xE0;
+    pub const G_RDPHALF_1: u8 = 0xE1;
+    pub const G_SETOTHERMODE_L: u8 = 0xE2;
+    pub const G_SETOTHERMODE_H: u8 = 0xE3;
+    pub const G_RDPHALF_2: u8 = 0xF1;
+
+    // `G_MTX` flags in `w0[7:0]` (`gSPMatrix` passes `(p) ^ G_MTX_PUSH`).
+    pub const G_MTX_NOPUSH_BIT: u8 = 0x01;
+    pub const G_MTX_LOAD: u8 = 0x02;
+    pub const G_MTX_PROJECTION: u8 = 0x04;
+
+    // `G_MOVEMEM` indices (`gbi.h` `#ifdef F3DEX_GBI_2`).
+    pub const G_MV_MMTX: u8 = 2;
+    pub const G_MV_PMTX: u8 = 6;
+    pub const G_MV_VIEWPORT: u8 = 8;
+    pub const G_MV_LIGHT: u8 = 10;
+    pub const G_MV_POINT: u8 = 12;
+    pub const G_MV_MATRIX: u8 = 14;
+
+    // `G_MV_LIGHT` byte offsets (`G_MVO_*`).
+    pub const G_MVO_LOOKATX: usize = 0;
+    pub const G_MVO_LOOKATY: usize = 24;
+    pub const G_MVO_L0: usize = 48;
+
+    // `G_MOVEWORD` F3DEX2-specific index (`G_MW_FORCEMTX`).
+    pub const G_MW_FORCEMTX: u8 = 0x0C;
+
+    // `G_GEOMETRYMODE` bits (`gbi.h` `#ifdef F3DEX_GBI_2`).
+    pub const G_SHADING_SMOOTH: u32 = 0x0020_0000;
+    pub const G_CULL_FRONT: u32 = 0x0000_0200;
+    pub const G_CULL_BACK: u32 = 0x0000_0400;
+    pub const G_CLIPPING: u32 = 0x0080_0000;
+}
+
+// `G_MOVEWORD` shared indices and offsets (`libultra gbi.h`).
 const G_MW_MATRIX: u8 = 0x00;
 const G_MW_NUMLIGHT: u8 = 0x02;
 const G_MW_CLIP: u8 = 0x04;
@@ -96,15 +165,49 @@ const G_MWO_POINT_ST: usize = 0x14;
 const G_MWO_POINT_XYSCREEN: usize = 0x18;
 const G_MWO_POINT_ZSCREEN: usize = 0x1C;
 
-// `G_SETGEOMETRYMODE` bits (`libultra gbi.h` F3D_GBI).
+// `G_SETGEOMETRYMODE` shared bits and Fast3D-specific bits (`libultra gbi.h`).
 const G_ZBUFFER: u32 = 0x0000_0001;
 const G_SHADE: u32 = 0x0000_0004;
-const G_SHADING_SMOOTH: u32 = 0x0000_0200;
-const G_CULL_FRONT: u32 = 0x0000_1000;
-const G_CULL_BACK: u32 = 0x0000_2000;
+const G_F3D_SHADING_SMOOTH: u32 = 0x0000_0200;
+const G_F3D_CULL_FRONT: u32 = 0x0000_1000;
+const G_F3D_CULL_BACK: u32 = 0x0000_2000;
 const G_LIGHTING: u32 = 0x0002_0000;
 const G_TEXTURE_GEN: u32 = 0x0004_0000;
-const G_TEXTURE_GEN_LINEAR: u32 = 0x0008_0000;
+const G_TEXTURE_GEN_LINEAR: u8 = 19; // bit 19 = 0x0008_0000
+
+#[derive(Clone, Copy)]
+struct GeoModeLayout {
+    zbuffer: u32,
+    shade: u32,
+    shading_smooth: u32,
+    cull_front: u32,
+    cull_back: u32,
+    lighting: u32,
+    texture_gen: u32,
+    texture_gen_linear: u32,
+}
+
+const FAST3D_GEO: GeoModeLayout = GeoModeLayout {
+    zbuffer: G_ZBUFFER,
+    shade: G_SHADE,
+    shading_smooth: G_F3D_SHADING_SMOOTH,
+    cull_front: G_F3D_CULL_FRONT,
+    cull_back: G_F3D_CULL_BACK,
+    lighting: G_LIGHTING,
+    texture_gen: G_TEXTURE_GEN,
+    texture_gen_linear: 1 << G_TEXTURE_GEN_LINEAR,
+};
+
+const F3DEX2_GEO: GeoModeLayout = GeoModeLayout {
+    zbuffer: G_ZBUFFER,
+    shade: G_SHADE,
+    shading_smooth: f3dex2::G_SHADING_SMOOTH,
+    cull_front: f3dex2::G_CULL_FRONT,
+    cull_back: f3dex2::G_CULL_BACK,
+    lighting: G_LIGHTING,
+    texture_gen: G_TEXTURE_GEN,
+    texture_gen_linear: 1 << G_TEXTURE_GEN_LINEAR,
+};
 
 // `G_SETOTHERMODE_H` shift for `persp_tex_en` (`G_MDSFT_TEXTPERSP` = 19).
 const G_MDSFT_TEXTPERSP: u32 = 19;
@@ -117,7 +220,9 @@ const RDP_TRI_BASE: u64 = 0xC8;
 pub enum GfxUcode {
     /// Original SGI/Nintendo Fast3D (`gspFast3D`) microcode.
     Fast3D,
-    /// Recognized newer/other microcode family (e.g. F3DEX, F3DEX2) outside v1 scope.
+    /// F3DEX2 (`gspF3DEX2` / `F3DZEX` / `F3DLX2`) microcode family.
+    F3dex2,
+    /// Recognized newer/other microcode family (e.g. F3DEX, L3DEX2, S2DEX) not yet implemented.
     Unsupported,
     /// Unrecognized or empty `ucode_data`.
     Unknown,
@@ -136,9 +241,17 @@ pub fn identify_ucode(task: &OsTask, rdram: &Rdram) -> GfxUcode {
         *byte = rdram.read_u8(base.wrapping_add(i as u32));
     }
 
-    // Check more specific newer families before Fast3D markers.
+    // Check F3DEX2-family markers before F3DEX / Fast3D markers.
+    const F3DEX2_MARKERS: &[&[u8]] = &[b"F3DEX2", b"F3DZEX", b"F3DLX2"];
+    for marker in F3DEX2_MARKERS {
+        if find_subslice(&buf, marker).is_some() {
+            return GfxUcode::F3dex2;
+        }
+    }
+
+    // Check remaining unsupported newer families before Fast3D markers.
     const UNSUPPORTED_MARKERS: &[&[u8]] = &[
-        b"F3DEX2", b"F3DZEX", b"F3DEX", b"F3DLX", b"F3DLP", b"F3DAM", b"S2DEX", b"L3DEX2", b"L3DEX",
+        b"F3DEX", b"F3DLX", b"F3DLP", b"F3DAM", b"S2DEX", b"L3DEX2", b"L3DEX",
     ];
     for marker in UNSUPPORTED_MARKERS {
         if find_subslice(&buf, marker).is_some() {
@@ -178,18 +291,19 @@ fn dispatch_rdp_commands(words: &[u64], rdram: &mut Rdram, rdp: &mut Rdp) {
     rdp.run_commands(words, rdram);
 }
 
-/// Executes an `OSTask` (`M_GFXTASK`) Fast3D display list from `rdram` and returns the
-/// resulting sequence of 64-bit RDP command words in FIFO order.
+/// Executes an `OSTask` (`M_GFXTASK`) Fast3D or F3DEX2 display list from `rdram`
+/// and returns the resulting sequence of 64-bit RDP command words in FIFO order.
 ///
-/// Unknown or out-of-scope microcode tasks return an empty `Vec` without panicking.
+/// Unknown or unsupported microcode tasks return an empty `Vec` without panicking.
 pub fn run_gfx_task(task: &OsTask, _dmem: &[u8; SP_DMEM_SIZE], rdram: &Rdram) -> Vec<u64> {
-    if identify_ucode(task, rdram) != GfxUcode::Fast3D {
+    let ucode = identify_ucode(task, rdram);
+    if !matches!(ucode, GfxUcode::Fast3D | GfxUcode::F3dex2) {
         return Vec::new();
     }
 
-    let mut state = Fast3dState::new();
+    let mut state = GfxHleState::new(ucode);
     let mut out = Vec::new();
-    state.execute_display_list(task.data_ptr, rdram, &mut out);
+    state.execute_display_list(ucode, task.data_ptr, rdram, &mut out);
     out
 }
 
@@ -392,10 +506,10 @@ struct ScreenVertex {
     rgba_16: [i32; 4],
 }
 
-struct Fast3dState {
+struct GfxHleState {
     segments: [u32; 16],
     projection: Matrix,
-    modelview_stack: [Matrix; MAX_MTX_DEPTH],
+    modelview_stack: [Matrix; MAX_F3DEX2_MTX_DEPTH],
     mv_depth: usize,
     mvp: Matrix,
     mvp_raw_words: [u32; 16],
@@ -404,6 +518,7 @@ struct Fast3dState {
     lookat: [Light; 2],
     num_lights: usize,
     geometry_mode: u32,
+    geo: GeoModeLayout,
     other_mode_h: u32,
     other_mode_l: u32,
     texture_on: bool,
@@ -420,15 +535,20 @@ struct Fast3dState {
     persp_norm: u32,
     rdp_half_1: u32,
     rdp_half_2: u32,
-    vtx_cache: [CachedVertex; MAX_VTX_CACHE],
+    vtx_cache: [CachedVertex; MAX_F3DEX2_VTX_CACHE],
+    max_dl_depth: usize,
+    max_mtx_depth: usize,
+    max_vtx_cache: usize,
+    skipped_commands: usize,
 }
 
-impl Fast3dState {
-    fn new() -> Self {
+impl GfxHleState {
+    fn new(ucode: GfxUcode) -> Self {
+        let is_f3dex2 = ucode == GfxUcode::F3dex2;
         Self {
             segments: [0; 16],
             projection: Matrix::identity(),
-            modelview_stack: [Matrix::identity(); MAX_MTX_DEPTH],
+            modelview_stack: [Matrix::identity(); MAX_F3DEX2_MTX_DEPTH],
             mv_depth: 0,
             mvp: Matrix::identity(),
             mvp_raw_words: [0; 16],
@@ -436,7 +556,8 @@ impl Fast3dState {
             lights: [Light::default(); MAX_LIGHTS],
             lookat: [Light::default(); 2],
             num_lights: 0,
-            geometry_mode: 0,
+            geometry_mode: if is_f3dex2 { f3dex2::G_CLIPPING } else { 0 },
+            geo: if is_f3dex2 { F3DEX2_GEO } else { FAST3D_GEO },
             other_mode_h: 0,
             other_mode_l: 0,
             texture_on: false,
@@ -444,7 +565,7 @@ impl Fast3dState {
             texture_level: 0,
             texture_scale_s: 0xFFFF,
             texture_scale_t: 0xFFFF,
-            // `gspFast3D` defaults frustum guard-band ratios to FRUSTRATIO_2 (`2`).
+            // Default frustum guard-band ratios are FRUSTRATIO_2 (`2`).
             clip_ratio_nx: 2,
             clip_ratio_ny: 2,
             clip_ratio_px: 2,
@@ -454,7 +575,23 @@ impl Fast3dState {
             persp_norm: 0xFFFF,
             rdp_half_1: 0,
             rdp_half_2: 0,
-            vtx_cache: [CachedVertex::default(); MAX_VTX_CACHE],
+            vtx_cache: [CachedVertex::default(); MAX_F3DEX2_VTX_CACHE],
+            max_dl_depth: if is_f3dex2 {
+                MAX_F3DEX2_DL_DEPTH
+            } else {
+                MAX_FAST3D_DL_DEPTH
+            },
+            max_mtx_depth: if is_f3dex2 {
+                MAX_F3DEX2_MTX_DEPTH
+            } else {
+                MAX_FAST3D_MTX_DEPTH
+            },
+            max_vtx_cache: if is_f3dex2 {
+                MAX_F3DEX2_VTX_CACHE
+            } else {
+                MAX_FAST3D_VTX_CACHE
+            },
+            skipped_commands: 0,
         }
     }
 
@@ -475,8 +612,14 @@ impl Fast3dState {
         self.mvp = self.modelview_stack[self.mv_depth].mul(&self.projection);
     }
 
-    fn execute_display_list(&mut self, entry_addr: u32, rdram: &Rdram, out: &mut Vec<u64>) {
-        let mut dl_stack = [0u32; MAX_DL_DEPTH];
+    fn execute_display_list(
+        &mut self,
+        ucode: GfxUcode,
+        entry_addr: u32,
+        rdram: &Rdram,
+        out: &mut Vec<u64>,
+    ) {
+        let mut dl_stack = [0u32; MAX_F3DEX2_DL_DEPTH];
         let mut dl_sp = 0usize;
         let mut pc = self.resolve_addr(entry_addr);
 
@@ -485,96 +628,321 @@ impl Fast3dState {
             let w1 = rdram.read_u32(pc.wrapping_add(4));
             pc = pc.wrapping_add(8);
 
-            let op = (w0 >> 24) as u8;
-            match op {
-                G_SPNOOP | G_LINE3D => {}
-                G_MTX => self.cmd_mtx(w0, w1, rdram),
-                G_MOVEMEM => self.cmd_movemem(w0, w1, rdram),
-                G_VTX => self.cmd_vtx(w0, w1, rdram),
-                G_DL => {
-                    let nopush = ((w0 >> 16) & 0xFF) != 0;
-                    let target = self.resolve_addr(w1);
-                    if !nopush {
-                        if dl_sp < MAX_DL_DEPTH {
-                            dl_stack[dl_sp] = pc;
-                            dl_sp += 1;
-                            pc = target;
-                        }
-                    } else {
-                        pc = target;
-                    }
+            let done = match ucode {
+                GfxUcode::Fast3D => {
+                    self.dispatch_fast3d(w0, w1, &mut dl_stack, &mut dl_sp, &mut pc, rdram, out)
                 }
-                G_ENDDL => {
-                    if dl_sp == 0 {
-                        break;
-                    }
-                    dl_sp -= 1;
-                    pc = dl_stack[dl_sp];
+                GfxUcode::F3dex2 => {
+                    self.dispatch_f3dex2(w0, w1, &mut dl_stack, &mut dl_sp, &mut pc, rdram, out)
                 }
-                G_SETGEOMETRYMODE => self.geometry_mode |= w1,
-                G_CLEARGEOMETRYMODE => self.geometry_mode &= !w1,
-                G_SETOTHERMODE_L => {
-                    self.other_mode_l = apply_othermode_bits(self.other_mode_l, w0, w1);
-                    out.push(self.encode_set_other_modes());
-                }
-                G_SETOTHERMODE_H => {
-                    self.other_mode_h = apply_othermode_bits(self.other_mode_h, w0, w1);
-                    out.push(self.encode_set_other_modes());
-                }
-                G_TEXTURE => self.cmd_texture(w0, w1),
-                G_MOVEWORD => self.cmd_moveword(w0, w1),
-                G_POPMTX => {
-                    let count = w1.max(1) as usize;
-                    self.mv_depth = self.mv_depth.saturating_sub(count);
-                    self.update_mvp();
-                }
-                G_CULLDL => {
-                    if self.cmd_culldl(w0, w1) {
-                        if dl_sp == 0 {
-                            break;
-                        }
-                        dl_sp -= 1;
-                        pc = dl_stack[dl_sp];
-                    }
-                }
-                G_TRI1 => self.cmd_tri1(w1, out),
-                G_RDPHALF_1 => self.rdp_half_1 = w1,
-                G_RDPHALF_2 => self.rdp_half_2 = w1,
-                G_RDPHALF_CONT => {}
-                G_TEXRECT | G_TEXRECTFLIP => {
-                    out.push((u64::from(w0) << 32) | u64::from(w1));
-                    // Fast3D follows G_TEXRECT/G_TEXRECTFLIP with G_RDPHALF_1 (s, t)
-                    // and G_RDPHALF_2 (dsdx, dtdy) carrying the second 64-bit RDP word.
-                    let mut word1_hi = self.rdp_half_1;
-                    let mut word1_lo = self.rdp_half_2;
-                    let next_w0 = rdram.read_u32(pc);
-                    if (next_w0 >> 24) as u8 == G_RDPHALF_1 {
-                        word1_hi = rdram.read_u32(pc.wrapping_add(4));
-                        pc = pc.wrapping_add(8);
-                        let after_w0 = rdram.read_u32(pc);
-                        let after_op = (after_w0 >> 24) as u8;
-                        if after_op == G_RDPHALF_2 || after_op == G_RDPHALF_CONT {
-                            word1_lo = rdram.read_u32(pc.wrapping_add(4));
-                            pc = pc.wrapping_add(8);
-                        }
-                    }
-                    out.push((u64::from(word1_hi) << 32) | u64::from(word1_lo));
-                }
-                G_RDPSETOTHERMODE => {
-                    self.other_mode_h = w0 & 0x00FF_FFFF;
-                    self.other_mode_l = w1;
-                    out.push((u64::from(w0) << 32) | u64::from(w1));
-                }
-                G_SETTIMG | G_SETZIMG | G_SETCIMG => {
-                    let phys = self.resolve_addr(w1);
-                    out.push((u64::from(w0) << 32) | u64::from(phys));
-                }
-                G_NOOP | 0xE6..=0xFF => {
-                    out.push((u64::from(w0) << 32) | u64::from(w1));
-                }
-                _ => {}
+                GfxUcode::Unsupported | GfxUcode::Unknown => true,
+            };
+            if done {
+                break;
             }
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch_fast3d(
+        &mut self,
+        w0: u32,
+        w1: u32,
+        dl_stack: &mut [u32; MAX_F3DEX2_DL_DEPTH],
+        dl_sp: &mut usize,
+        pc: &mut u32,
+        rdram: &Rdram,
+        out: &mut Vec<u64>,
+    ) -> bool {
+        let op = (w0 >> 24) as u8;
+        match op {
+            G_SPNOOP => {}
+            G_LINE3D => self.skipped_commands += 1,
+            G_MTX => {
+                let params = ((w0 >> 16) & 0xFF) as u8;
+                self.apply_mtx(
+                    (params & G_MTX_PROJECTION) != 0,
+                    (params & G_MTX_LOAD) != 0,
+                    (params & G_MTX_PUSH) != 0,
+                    w1,
+                    rdram,
+                );
+            }
+            G_MOVEMEM => self.cmd_fast3d_movemem(w0, w1, rdram),
+            G_VTX => {
+                let n = (((w0 >> 20) & 0x0F) + 1) as usize;
+                let v0 = ((w0 >> 16) & 0x0F) as usize;
+                self.load_vertices(v0, n, w1, rdram);
+            }
+            G_DL => {
+                let nopush = ((w0 >> 16) & 0xFF) != 0;
+                self.dl_step(dl_stack, dl_sp, pc, w1, nopush);
+            }
+            G_ENDDL => return Self::dl_return(dl_stack, dl_sp, pc),
+            G_SETGEOMETRYMODE => self.geometry_mode |= w1,
+            G_CLEARGEOMETRYMODE => self.geometry_mode &= !w1,
+            G_SETOTHERMODE_L => {
+                let sft = (w0 >> 8) & 0xFF;
+                let len = w0 & 0xFF;
+                self.other_mode_l = apply_othermode_bits(self.other_mode_l, sft, len, w1);
+                out.push(self.encode_set_other_modes());
+            }
+            G_SETOTHERMODE_H => {
+                let sft = (w0 >> 8) & 0xFF;
+                let len = w0 & 0xFF;
+                self.other_mode_h = apply_othermode_bits(self.other_mode_h, sft, len, w1);
+                out.push(self.encode_set_other_modes());
+            }
+            G_TEXTURE => self.set_texture(
+                ((w0 >> 11) & 0x07) as u8,
+                ((w0 >> 8) & 0x07) as u8,
+                (w0 & 0xFF) != 0,
+                ((w1 >> 16) & 0xFFFF) as u16,
+                (w1 & 0xFFFF) as u16,
+            ),
+            G_MOVEWORD => self.cmd_fast3d_moveword(w0, w1),
+            G_POPMTX => self.pop_mtx(w1.max(1) as usize),
+            G_CULLDL => {
+                let v0 = ((w0 & 0xFFFF) as usize) / 40;
+                let vn = ((w1 & 0xFFFF) as usize) / 40;
+                if self.culldl(v0, vn) {
+                    return Self::dl_return(dl_stack, dl_sp, pc);
+                }
+            }
+            G_TRI1 => {
+                let flag = ((w1 >> 24) & 0xFF) as u8;
+                let i0 = (((w1 >> 16) & 0xFF) as usize) / 10;
+                let i1 = (((w1 >> 8) & 0xFF) as usize) / 10;
+                let i2 = ((w1 & 0xFF) as usize) / 10;
+                self.draw_triangle(i0, i1, i2, flag, out);
+            }
+            G_RDPHALF_1 => self.rdp_half_1 = w1,
+            G_RDPHALF_2 => self.rdp_half_2 = w1,
+            G_RDPHALF_CONT => {}
+            G_TEXRECT | G_TEXRECTFLIP => {
+                self.emit_texrect(
+                    w0,
+                    w1,
+                    pc,
+                    rdram,
+                    G_RDPHALF_1,
+                    G_RDPHALF_2,
+                    Some(G_RDPHALF_CONT),
+                    out,
+                );
+            }
+            G_RDPSETOTHERMODE => self.emit_rdp_setothermode(w0, w1, out),
+            G_SETTIMG | G_SETZIMG | G_SETCIMG => self.emit_rdp_img(w0, w1, out),
+            G_NOOP | 0xE6..=0xFF => {
+                out.push((u64::from(w0) << 32) | u64::from(w1));
+            }
+            _ => self.skipped_commands += 1,
+        }
+        false
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch_f3dex2(
+        &mut self,
+        w0: u32,
+        w1: u32,
+        dl_stack: &mut [u32; MAX_F3DEX2_DL_DEPTH],
+        dl_sp: &mut usize,
+        pc: &mut u32,
+        rdram: &Rdram,
+        out: &mut Vec<u64>,
+    ) -> bool {
+        let op = (w0 >> 24) as u8;
+        match op {
+            f3dex2::G_NOOP => out.push((u64::from(w0) << 32) | u64::from(w1)),
+            f3dex2::G_VTX => {
+                let n = ((w0 >> 12) & 0xFF) as usize;
+                let v_end = ((w0 >> 1) & 0x7F) as usize;
+                if let Some(v0) = v_end.checked_sub(n) {
+                    self.load_vertices(v0, n, w1, rdram);
+                }
+            }
+            f3dex2::G_MODIFYVTX => {
+                let field = ((w0 >> 16) & 0xFF) as usize;
+                let slot = ((w0 & 0xFFFF) as usize) / 2;
+                self.modify_vertex(slot, field, w1);
+            }
+            f3dex2::G_CULLDL => {
+                let v0 = ((w0 & 0xFFFF) as usize) / 2;
+                let vn = ((w1 & 0xFFFF) as usize) / 2;
+                if self.culldl(v0, vn) {
+                    return Self::dl_return(dl_stack, dl_sp, pc);
+                }
+            }
+            f3dex2::G_BRANCH_Z => {
+                if self.branch_z_passes(w0, w1) {
+                    *pc = self.resolve_addr(self.rdp_half_1);
+                }
+            }
+            f3dex2::G_TRI1 => {
+                let (i0, i1, i2) = unpack_f3dex2_tri(w0);
+                self.draw_triangle(i0, i1, i2, 0, out);
+            }
+            f3dex2::G_TRI2 | f3dex2::G_QUAD => {
+                let (a0, a1, a2) = unpack_f3dex2_tri(w0);
+                let (b0, b1, b2) = unpack_f3dex2_tri(w1);
+                self.draw_triangle(a0, a1, a2, 0, out);
+                self.draw_triangle(b0, b1, b2, 0, out);
+            }
+            f3dex2::G_LINE3D
+            | f3dex2::G_SPECIAL_3
+            | f3dex2::G_SPECIAL_2
+            | f3dex2::G_SPECIAL_1
+            | f3dex2::G_DMA_IO
+            | f3dex2::G_LOAD_UCODE => {
+                self.skipped_commands += 1;
+            }
+            f3dex2::G_TEXTURE => self.set_texture(
+                ((w0 >> 11) & 0x07) as u8,
+                ((w0 >> 8) & 0x07) as u8,
+                (w0 & 0xFE) != 0,
+                ((w1 >> 16) & 0xFFFF) as u16,
+                (w1 & 0xFFFF) as u16,
+            ),
+            f3dex2::G_POPMTX => {
+                let count = (w1 / 64).max(1) as usize;
+                self.pop_mtx(count);
+            }
+            f3dex2::G_GEOMETRYMODE => {
+                self.geometry_mode = (self.geometry_mode & (w0 & 0x00FF_FFFF)) | w1;
+            }
+            f3dex2::G_MTX => {
+                let params = (w0 & 0xFF) as u8;
+                self.apply_mtx(
+                    (params & f3dex2::G_MTX_PROJECTION) != 0,
+                    (params & f3dex2::G_MTX_LOAD) != 0,
+                    // `gSPMatrix` encodes `p ^ G_MTX_PUSH`: bit 0 == 0 means push.
+                    (params & f3dex2::G_MTX_NOPUSH_BIT) == 0,
+                    w1,
+                    rdram,
+                );
+            }
+            f3dex2::G_MOVEWORD => self.cmd_f3dex2_moveword(w0, w1),
+            f3dex2::G_MOVEMEM => self.cmd_f3dex2_movemem(w0, w1, rdram),
+            f3dex2::G_DL => {
+                let nopush = ((w0 >> 16) & 0xFF) != 0;
+                self.dl_step(dl_stack, dl_sp, pc, w1, nopush);
+            }
+            f3dex2::G_ENDDL => return Self::dl_return(dl_stack, dl_sp, pc),
+            f3dex2::G_SPNOOP => {}
+            f3dex2::G_RDPHALF_1 => self.rdp_half_1 = w1,
+            f3dex2::G_SETOTHERMODE_L => {
+                let len = (w0 & 0xFF) + 1;
+                let inv_sft = (w0 >> 8) & 0xFF;
+                if let Some(sft) = 32u32.checked_sub(inv_sft + len) {
+                    self.other_mode_l = apply_othermode_bits(self.other_mode_l, sft, len, w1);
+                }
+                out.push(self.encode_set_other_modes());
+            }
+            f3dex2::G_SETOTHERMODE_H => {
+                let len = (w0 & 0xFF) + 1;
+                let inv_sft = (w0 >> 8) & 0xFF;
+                if let Some(sft) = 32u32.checked_sub(inv_sft + len) {
+                    self.other_mode_h = apply_othermode_bits(self.other_mode_h, sft, len, w1);
+                }
+                out.push(self.encode_set_other_modes());
+            }
+            f3dex2::G_RDPHALF_2 => self.rdp_half_2 = w1,
+            G_TEXRECT | G_TEXRECTFLIP => {
+                self.emit_texrect(
+                    w0,
+                    w1,
+                    pc,
+                    rdram,
+                    f3dex2::G_RDPHALF_1,
+                    f3dex2::G_RDPHALF_2,
+                    None,
+                    out,
+                );
+            }
+            G_RDPSETOTHERMODE => self.emit_rdp_setothermode(w0, w1, out),
+            G_SETTIMG | G_SETZIMG | G_SETCIMG => self.emit_rdp_img(w0, w1, out),
+            0xE6..=0xFF => {
+                out.push((u64::from(w0) << 32) | u64::from(w1));
+            }
+            _ => self.skipped_commands += 1,
+        }
+        false
+    }
+
+    #[inline]
+    fn dl_step(
+        &self,
+        dl_stack: &mut [u32; MAX_F3DEX2_DL_DEPTH],
+        dl_sp: &mut usize,
+        pc: &mut u32,
+        seg_target: u32,
+        nopush: bool,
+    ) {
+        let target = self.resolve_addr(seg_target);
+        if !nopush {
+            if *dl_sp < self.max_dl_depth {
+                dl_stack[*dl_sp] = *pc;
+                *dl_sp += 1;
+                *pc = target;
+            }
+        } else {
+            *pc = target;
+        }
+    }
+
+    #[inline]
+    fn dl_return(dl_stack: &[u32; MAX_F3DEX2_DL_DEPTH], dl_sp: &mut usize, pc: &mut u32) -> bool {
+        if *dl_sp == 0 {
+            return true;
+        }
+        *dl_sp -= 1;
+        *pc = dl_stack[*dl_sp];
+        false
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_texrect(
+        &self,
+        w0: u32,
+        w1: u32,
+        pc: &mut u32,
+        rdram: &Rdram,
+        half1_op: u8,
+        half2_op: u8,
+        half_cont_op: Option<u8>,
+        out: &mut Vec<u64>,
+    ) {
+        out.push((u64::from(w0) << 32) | u64::from(w1));
+        // Both Fast3D and F3DEX2 follow G_TEXRECT/G_TEXRECTFLIP with G_RDPHALF_1 (s, t)
+        // and G_RDPHALF_2 (dsdx, dtdy) carrying the second 64-bit RDP word.
+        let mut word1_hi = self.rdp_half_1;
+        let mut word1_lo = self.rdp_half_2;
+        let next_w0 = rdram.read_u32(*pc);
+        if (next_w0 >> 24) as u8 == half1_op {
+            word1_hi = rdram.read_u32(pc.wrapping_add(4));
+            *pc = pc.wrapping_add(8);
+            let after_w0 = rdram.read_u32(*pc);
+            let after_op = (after_w0 >> 24) as u8;
+            if after_op == half2_op || half_cont_op == Some(after_op) {
+                word1_lo = rdram.read_u32(pc.wrapping_add(4));
+                *pc = pc.wrapping_add(8);
+            }
+        }
+        out.push((u64::from(word1_hi) << 32) | u64::from(word1_lo));
+    }
+
+    #[inline]
+    fn emit_rdp_setothermode(&mut self, w0: u32, w1: u32, out: &mut Vec<u64>) {
+        self.other_mode_h = w0 & 0x00FF_FFFF;
+        self.other_mode_l = w1;
+        out.push((u64::from(w0) << 32) | u64::from(w1));
+    }
+
+    #[inline]
+    fn emit_rdp_img(&self, w0: u32, w1: u32, out: &mut Vec<u64>) {
+        let phys = self.resolve_addr(w1);
+        out.push((u64::from(w0) << 32) | u64::from(phys));
     }
 
     #[inline]
@@ -584,19 +952,21 @@ impl Fast3dState {
             | u64::from(self.other_mode_l)
     }
 
-    fn cmd_mtx(&mut self, w0: u32, w1: u32, rdram: &Rdram) {
-        let params = ((w0 >> 16) & 0xFF) as u8;
-        let is_proj = (params & G_MTX_PROJECTION) != 0;
-        let is_load = (params & G_MTX_LOAD) != 0;
-        let is_push = (params & G_MTX_PUSH) != 0;
-        let m = Matrix::from_rdram(rdram, self.resolve_addr(w1));
-
+    fn apply_mtx(
+        &mut self,
+        is_proj: bool,
+        is_load: bool,
+        is_push: bool,
+        seg_addr: u32,
+        rdram: &Rdram,
+    ) {
+        let m = Matrix::from_rdram(rdram, self.resolve_addr(seg_addr));
         if is_proj {
-            // Fast3D projection stack is 1-deep; G_MTX_MUL computes incoming * current (row vectors).
+            // Projection stack is 1-deep; G_MTX_MUL computes incoming * current (row vectors).
             self.projection = if is_load { m } else { m.mul(&self.projection) };
         } else {
             let base = self.modelview_stack[self.mv_depth];
-            if is_push && self.mv_depth + 1 < MAX_MTX_DEPTH {
+            if is_push && self.mv_depth + 1 < self.max_mtx_depth {
                 self.mv_depth += 1;
             }
             self.modelview_stack[self.mv_depth] = if is_load { m } else { m.mul(&base) };
@@ -604,7 +974,13 @@ impl Fast3dState {
         self.update_mvp();
     }
 
-    fn cmd_movemem(&mut self, w0: u32, w1: u32, rdram: &Rdram) {
+    #[inline]
+    fn pop_mtx(&mut self, count: usize) {
+        self.mv_depth = self.mv_depth.saturating_sub(count);
+        self.update_mvp();
+    }
+
+    fn cmd_fast3d_movemem(&mut self, w0: u32, w1: u32, rdram: &Rdram) {
         let index = ((w0 >> 16) & 0xFF) as u8;
         let addr = self.resolve_addr(w1);
         match index {
@@ -621,7 +997,38 @@ impl Fast3dState {
             G_MV_MATRIX_2 => self.load_force_matrix_slice(rdram, addr, 4),
             G_MV_MATRIX_3 => self.load_force_matrix_slice(rdram, addr, 8),
             G_MV_MATRIX_4 => self.load_force_matrix_slice(rdram, addr, 12),
-            _ => {}
+            _ => self.skipped_commands += 1,
+        }
+    }
+
+    fn cmd_f3dex2_movemem(&mut self, w0: u32, w1: u32, rdram: &Rdram) {
+        let idx = (w0 & 0xFF) as u8;
+        let ofs = (((w0 >> 8) & 0xFF) as usize) * 8;
+        let addr = self.resolve_addr(w1);
+        match idx {
+            f3dex2::G_MV_MMTX => {
+                self.modelview_stack[self.mv_depth] = Matrix::from_rdram(rdram, addr);
+                self.update_mvp();
+            }
+            f3dex2::G_MV_PMTX => {
+                self.projection = Matrix::from_rdram(rdram, addr);
+                self.update_mvp();
+            }
+            f3dex2::G_MV_VIEWPORT => self.viewport = Viewport::from_rdram(rdram, addr),
+            f3dex2::G_MV_LIGHT => match ofs {
+                f3dex2::G_MVO_LOOKATX => self.lookat[0] = Light::from_rdram(rdram, addr),
+                f3dex2::G_MVO_LOOKATY => self.lookat[1] = Light::from_rdram(rdram, addr),
+                _ if ofs >= f3dex2::G_MVO_L0 && (ofs - f3dex2::G_MVO_L0).is_multiple_of(24) => {
+                    let slot = (ofs - f3dex2::G_MVO_L0) / 24;
+                    if slot < MAX_LIGHTS {
+                        self.lights[slot] = Light::from_rdram(rdram, addr);
+                    }
+                }
+                _ => self.skipped_commands += 1,
+            },
+            f3dex2::G_MV_MATRIX => self.mvp = Matrix::from_rdram(rdram, addr),
+            f3dex2::G_MV_POINT => self.skipped_commands += 1,
+            _ => self.skipped_commands += 1,
         }
     }
 
@@ -642,126 +1049,169 @@ impl Fast3dState {
         }
     }
 
-    fn cmd_texture(&mut self, w0: u32, w1: u32) {
-        self.texture_level = ((w0 >> 11) & 0x07) as u8;
-        self.texture_tile = ((w0 >> 8) & 0x07) as u8;
-        self.texture_on = (w0 & 0xFF) != 0;
-        self.texture_scale_s = ((w1 >> 16) & 0xFFFF) as u16;
-        self.texture_scale_t = (w1 & 0xFFFF) as u16;
+    #[inline]
+    fn set_texture(&mut self, level: u8, tile: u8, on: bool, scale_s: u16, scale_t: u16) {
+        self.texture_level = level;
+        self.texture_tile = tile;
+        self.texture_on = on;
+        self.texture_scale_s = scale_s;
+        self.texture_scale_t = scale_t;
     }
 
-    fn cmd_moveword(&mut self, w0: u32, w1: u32) {
+    fn cmd_fast3d_moveword(&mut self, w0: u32, w1: u32) {
         let offset = ((w0 >> 8) & 0xFFFF) as u16;
         let index = (w0 & 0xFF) as u8;
         match index {
-            G_MW_MATRIX => {
-                let idx = (offset as usize) / 4;
-                if idx < 16 {
-                    self.mvp_raw_words[idx] = w1;
-                    let elem_pair = idx & 7;
-                    let base_elem = elem_pair * 2;
-                    for sub in 0..2 {
-                        let elem = base_elem + sub;
-                        let r = elem / 4;
-                        let c = elem % 4;
-                        let int_word = self.mvp_raw_words[elem_pair];
-                        let frac_word = self.mvp_raw_words[8 + elem_pair];
-                        let shift = if sub == 0 { 16 } else { 0 };
-                        let int_part = ((int_word >> shift) & 0xFFFF) as u16 as i16;
-                        let frac_part = ((frac_word >> shift) & 0xFFFF) as u16;
-                        self.mvp.m[r][c] = (i32::from(int_part) << 16) | i32::from(frac_part);
-                    }
-                }
-            }
+            G_MW_MATRIX => self.moveword_matrix(offset, w1),
             G_MW_NUMLIGHT => {
                 // Fast3D `NUML(n)` encodes `((n + 1) * 32) + 0x8000_0000`.
                 let raw = (w1 & 0xFFFF) as usize;
                 self.num_lights = (raw / 32).saturating_sub(1).min(MAX_LIGHTS - 1);
             }
-            G_MW_CLIP => {
-                let ratio = i64::from((w1 as i16).unsigned_abs()).clamp(1, 6);
-                match offset {
-                    G_MWO_CLIP_RNX => self.clip_ratio_nx = ratio,
-                    G_MWO_CLIP_RNY => self.clip_ratio_ny = ratio,
-                    G_MWO_CLIP_RPX => self.clip_ratio_px = ratio,
-                    G_MWO_CLIP_RPY => self.clip_ratio_py = ratio,
-                    _ => {}
-                }
-            }
-            G_MW_SEGMENT => {
-                let seg = ((offset as usize) / 4) & 0x0F;
-                self.segments[seg] = w1 & 0x00FF_FFFF;
-            }
-            G_MW_FOG => {
-                self.fog_mul = (w1 >> 16) as i16;
-                self.fog_off = (w1 & 0xFFFF) as i16;
-            }
+            G_MW_CLIP => self.moveword_clip(offset, w1),
+            G_MW_SEGMENT => self.moveword_segment(offset, w1),
+            G_MW_FOG => self.moveword_fog(w1),
             G_MW_LIGHTCOL => {
                 let slot = (offset as usize) / 32;
-                if slot < MAX_LIGHTS {
-                    self.lights[slot].col = [
-                        ((w1 >> 24) & 0xFF) as u8,
-                        ((w1 >> 16) & 0xFF) as u8,
-                        ((w1 >> 8) & 0xFF) as u8,
-                    ];
-                }
+                self.set_light_col(slot, w1);
             }
             G_MW_POINTS => {
                 let slot = (offset as usize) / 40;
                 let field = (offset as usize) % 40;
-                if slot < MAX_VTX_CACHE {
-                    let v = &mut self.vtx_cache[slot];
-                    match field {
-                        G_MWO_POINT_RGBA => {
-                            v.rgba = [
-                                ((w1 >> 24) & 0xFF) as u8,
-                                ((w1 >> 16) & 0xFF) as u8,
-                                ((w1 >> 8) & 0xFF) as u8,
-                                (w1 & 0xFF) as u8,
-                            ];
-                        }
-                        G_MWO_POINT_ST => {
-                            let s = (w1 >> 16) as i16;
-                            let t = (w1 & 0xFFFF) as i16;
-                            v.s_16 = scale_tex_coord(s, self.texture_scale_s);
-                            v.t_16 = scale_tex_coord(t, self.texture_scale_t);
-                        }
-                        G_MWO_POINT_XYSCREEN => {
-                            let x_qtr = (w1 >> 16) as i16;
-                            let y_qtr = (w1 & 0xFFFF) as i16;
-                            let ov = v.screen_override.get_or_insert(ScreenVertexOverride {
-                                x_qtr: None,
-                                y_qtr: None,
-                                z_16: None,
-                            });
-                            ov.x_qtr = Some(x_qtr);
-                            ov.y_qtr = Some(y_qtr);
-                        }
-                        G_MWO_POINT_ZSCREEN => {
-                            let ov = v.screen_override.get_or_insert(ScreenVertexOverride {
-                                x_qtr: None,
-                                y_qtr: None,
-                                z_16: None,
-                            });
-                            ov.z_16 = Some((w1 as i32) & 0x7FFF_FFFF);
-                        }
-                        _ => {}
-                    }
-                }
+                self.modify_vertex(slot, field, w1);
             }
             G_MW_PERSPNORM => self.persp_norm = w1,
+            _ => self.skipped_commands += 1,
+        }
+    }
+
+    fn cmd_f3dex2_moveword(&mut self, w0: u32, w1: u32) {
+        let offset = ((w0 >> 8) & 0xFFFF) as u16;
+        let index = (w0 & 0xFF) as u8;
+        match index {
+            G_MW_MATRIX => self.moveword_matrix(offset, w1),
+            G_MW_NUMLIGHT => {
+                // F3DEX2 `NUML(n)` encodes `n * 24` (`gbi.h` `#ifdef F3DEX_GBI_2`).
+                self.num_lights = ((w1 as usize) / 24).min(MAX_LIGHTS - 1);
+            }
+            G_MW_CLIP => self.moveword_clip(offset, w1),
+            G_MW_SEGMENT => self.moveword_segment(offset, w1),
+            G_MW_FOG => self.moveword_fog(w1),
+            G_MW_LIGHTCOL => {
+                let slot = (offset as usize) / 24;
+                if (offset as usize) % 24 <= 4 {
+                    self.set_light_col(slot, w1);
+                }
+            }
+            // Paired with `G_MV_MATRIX` in `gSPForceMatrix`; `self.mvp` is already loaded.
+            f3dex2::G_MW_FORCEMTX => {}
+            G_MW_PERSPNORM => self.persp_norm = w1,
+            _ => self.skipped_commands += 1,
+        }
+    }
+
+    fn moveword_matrix(&mut self, offset: u16, w1: u32) {
+        let idx = (offset as usize) / 4;
+        if idx < 16 {
+            self.mvp_raw_words[idx] = w1;
+            let elem_pair = idx & 7;
+            let base_elem = elem_pair * 2;
+            for sub in 0..2 {
+                let elem = base_elem + sub;
+                let r = elem / 4;
+                let c = elem % 4;
+                let int_word = self.mvp_raw_words[elem_pair];
+                let frac_word = self.mvp_raw_words[8 + elem_pair];
+                let shift = if sub == 0 { 16 } else { 0 };
+                let int_part = ((int_word >> shift) & 0xFFFF) as u16 as i16;
+                let frac_part = ((frac_word >> shift) & 0xFFFF) as u16;
+                self.mvp.m[r][c] = (i32::from(int_part) << 16) | i32::from(frac_part);
+            }
+        }
+    }
+
+    fn moveword_clip(&mut self, offset: u16, w1: u32) {
+        let ratio = i64::from((w1 as i16).unsigned_abs()).clamp(1, 6);
+        match offset {
+            G_MWO_CLIP_RNX => self.clip_ratio_nx = ratio,
+            G_MWO_CLIP_RNY => self.clip_ratio_ny = ratio,
+            G_MWO_CLIP_RPX => self.clip_ratio_px = ratio,
+            G_MWO_CLIP_RPY => self.clip_ratio_py = ratio,
             _ => {}
         }
     }
 
-    fn cmd_vtx(&mut self, w0: u32, w1: u32, rdram: &Rdram) {
-        let n = (((w0 >> 20) & 0x0F) + 1) as usize;
-        let v0 = ((w0 >> 16) & 0x0F) as usize;
-        let addr = self.resolve_addr(w1);
+    #[inline]
+    fn moveword_segment(&mut self, offset: u16, w1: u32) {
+        let seg = ((offset as usize) / 4) & 0x0F;
+        self.segments[seg] = w1 & 0x00FF_FFFF;
+    }
 
+    #[inline]
+    fn moveword_fog(&mut self, w1: u32) {
+        self.fog_mul = (w1 >> 16) as i16;
+        self.fog_off = (w1 & 0xFFFF) as i16;
+    }
+
+    #[inline]
+    fn set_light_col(&mut self, slot: usize, w1: u32) {
+        if slot < MAX_LIGHTS {
+            self.lights[slot].col = [
+                ((w1 >> 24) & 0xFF) as u8,
+                ((w1 >> 16) & 0xFF) as u8,
+                ((w1 >> 8) & 0xFF) as u8,
+            ];
+        }
+    }
+
+    fn modify_vertex(&mut self, slot: usize, field: usize, w1: u32) {
+        if slot >= self.max_vtx_cache {
+            return;
+        }
+        let v = &mut self.vtx_cache[slot];
+        match field {
+            G_MWO_POINT_RGBA => {
+                v.rgba = [
+                    ((w1 >> 24) & 0xFF) as u8,
+                    ((w1 >> 16) & 0xFF) as u8,
+                    ((w1 >> 8) & 0xFF) as u8,
+                    (w1 & 0xFF) as u8,
+                ];
+            }
+            G_MWO_POINT_ST => {
+                let s = (w1 >> 16) as i16;
+                let t = (w1 & 0xFFFF) as i16;
+                v.s_16 = scale_tex_coord(s, self.texture_scale_s);
+                v.t_16 = scale_tex_coord(t, self.texture_scale_t);
+            }
+            G_MWO_POINT_XYSCREEN => {
+                let x_qtr = (w1 >> 16) as i16;
+                let y_qtr = (w1 & 0xFFFF) as i16;
+                let ov = v.screen_override.get_or_insert(ScreenVertexOverride {
+                    x_qtr: None,
+                    y_qtr: None,
+                    z_16: None,
+                });
+                ov.x_qtr = Some(x_qtr);
+                ov.y_qtr = Some(y_qtr);
+            }
+            G_MWO_POINT_ZSCREEN => {
+                let ov = v.screen_override.get_or_insert(ScreenVertexOverride {
+                    x_qtr: None,
+                    y_qtr: None,
+                    z_16: None,
+                });
+                ov.z_16 = Some((w1 as i32) & 0x7FFF_FFFF);
+            }
+            _ => {}
+        }
+    }
+
+    fn load_vertices(&mut self, v0: usize, n: usize, seg_addr: u32, rdram: &Rdram) {
+        let addr = self.resolve_addr(seg_addr);
         for i in 0..n {
             let slot = v0 + i;
-            if slot >= MAX_VTX_CACHE {
+            if slot >= self.max_vtx_cache {
                 break;
             }
             let base = addr.wrapping_add((i as u32) * 16);
@@ -794,11 +1244,11 @@ impl Fast3dState {
                 + z * i64::from(m[2][3])
                 + i64::from(m[3][3]);
 
-            let (rgba, texgen_st) = if (self.geometry_mode & G_LIGHTING) != 0 {
+            let (rgba, texgen_st) = if (self.geometry_mode & self.geo.lighting) != 0 {
                 let n = [c0 as i8, c1 as i8, c2 as i8];
                 let nn = self.transform_normal_q14(n);
                 let lit = self.evaluate_lights(nn, c3);
-                let gen_st = if (self.geometry_mode & G_TEXTURE_GEN) != 0 {
+                let gen_st = if (self.geometry_mode & self.geo.texture_gen) != 0 {
                     Some(self.evaluate_texgen(nn))
                 } else {
                     None
@@ -897,7 +1347,7 @@ impl Fast3dState {
 
         let mut u_q14 = dot_axis(&self.lookat[0]);
         let mut v_q14 = dot_axis(&self.lookat[1]);
-        if (self.geometry_mode & G_TEXTURE_GEN_LINEAR) != 0 {
+        if (self.geometry_mode & self.geo.texture_gen_linear) != 0 {
             u_q14 = linearize_texgen_q14(u_q14);
             v_q14 = linearize_texgen_q14(v_q14);
         }
@@ -909,10 +1359,8 @@ impl Fast3dState {
         (to_s0_15(u_q14), to_s0_15(v_q14))
     }
 
-    fn cmd_culldl(&self, w0: u32, w1: u32) -> bool {
-        let v0 = ((w0 & 0xFFFF) as usize) / 40;
-        let vn = ((w1 & 0xFFFF) as usize) / 40;
-        if v0 > vn || vn >= MAX_VTX_CACHE {
+    fn culldl(&self, v0: usize, vn: usize) -> bool {
+        if v0 > vn || vn >= self.max_vtx_cache {
             return false;
         }
         let mut all_outside_mask = 0x3Fu8;
@@ -923,6 +1371,25 @@ impl Fast3dState {
             }
         }
         true
+    }
+
+    /// Evaluates `G_BRANCH_Z`: branches if vertex screen Z (`S15.16` in `0..=G_MAXZ`,
+    /// matching `G_DEPTOZSrg` from `gbi.h`) is `<= w1`.
+    fn branch_z_passes(&self, w0: u32, w1: u32) -> bool {
+        let vtx = ((w0 & 0x0FFF) as usize) / 2;
+        if vtx >= self.max_vtx_cache {
+            return false;
+        }
+        let v = &self.vtx_cache[vtx];
+        let sz_16 = if let Some(z_16) = v.screen_override.and_then(|ov| ov.z_16) {
+            i64::from(z_16 >> 5)
+        } else {
+            let cw = i128::from(v.cw.max(1));
+            let sz = ((i128::from(v.cz) * i128::from(self.viewport.vscale[2])) << 16) / cw
+                + (i128::from(self.viewport.vtrans[2]) << 16);
+            sz.clamp(i128::from(i32::MIN), i128::from(i32::MAX)) as i64
+        };
+        sz_16 <= i64::from(w1 as i32)
     }
 
     #[inline]
@@ -949,12 +1416,8 @@ impl Fast3dState {
         code
     }
 
-    fn cmd_tri1(&self, w1: u32, out: &mut Vec<u64>) {
-        let flag = ((w1 >> 24) & 0xFF) as u8;
-        let i0 = (((w1 >> 16) & 0xFF) as usize) / 10;
-        let i1 = (((w1 >> 8) & 0xFF) as usize) / 10;
-        let i2 = ((w1 & 0xFF) as usize) / 10;
-        if i0 >= MAX_VTX_CACHE || i1 >= MAX_VTX_CACHE || i2 >= MAX_VTX_CACHE {
+    fn draw_triangle(&self, i0: usize, i1: usize, i2: usize, flag: u8, out: &mut Vec<u64>) {
+        if i0 >= self.max_vtx_cache || i1 >= self.max_vtx_cache || i2 >= self.max_vtx_cache {
             return;
         }
 
@@ -963,7 +1426,9 @@ impl Fast3dState {
         let mut cv2 = ClipVertex::from_cached(&self.vtx_cache[i2]);
 
         // Flat shading uses the provoking vertex selected by `flag` (`0..=2`).
-        if (self.geometry_mode & G_SHADE) != 0 && (self.geometry_mode & G_SHADING_SMOOTH) == 0 {
+        if (self.geometry_mode & self.geo.shade) != 0
+            && (self.geometry_mode & self.geo.shading_smooth) == 0
+        {
             let flat_rgba = match flag {
                 1 => cv1.rgba_16,
                 2 => cv2.rgba_16,
@@ -1138,10 +1603,10 @@ impl Fast3dState {
         if area == 0 {
             return;
         }
-        if (self.geometry_mode & G_CULL_BACK) != 0 && area > 0 {
+        if (self.geometry_mode & self.geo.cull_back) != 0 && area > 0 {
             return;
         }
-        if (self.geometry_mode & G_CULL_FRONT) != 0 && area < 0 {
+        if (self.geometry_mode & self.geo.cull_front) != 0 && area < 0 {
             return;
         }
 
@@ -1205,9 +1670,9 @@ impl Fast3dState {
             .wrapping_add(((i128::from(dxmdy) * dy_sub) >> 16) as i32);
         let xl = vm.x_16;
 
-        let shade = (self.geometry_mode & G_SHADE) != 0;
+        let shade = (self.geometry_mode & self.geo.shade) != 0;
         let texture = self.texture_on;
-        let zbuffer = (self.geometry_mode & G_ZBUFFER) != 0;
+        let zbuffer = (self.geometry_mode & self.geo.zbuffer) != 0;
 
         let cmd =
             RDP_TRI_BASE | (u64::from(shade) << 2) | (u64::from(texture) << 1) | u64::from(zbuffer);
@@ -1284,9 +1749,16 @@ impl Fast3dState {
 }
 
 #[inline]
-fn apply_othermode_bits(cur: u32, w0: u32, w1: u32) -> u32 {
-    let sft = (w0 >> 8) & 0xFF;
-    let len = w0 & 0xFF;
+fn unpack_f3dex2_tri(word: u32) -> (usize, usize, usize) {
+    (
+        (((word >> 16) & 0xFF) as usize) / 2,
+        (((word >> 8) & 0xFF) as usize) / 2,
+        ((word & 0xFF) as usize) / 2,
+    )
+}
+
+#[inline]
+fn apply_othermode_bits(cur: u32, sft: u32, len: u32, w1: u32) -> u32 {
     if sft >= 32 || len == 0 {
         return cur;
     }
@@ -1372,4 +1844,56 @@ fn linearize_texgen_q14(x_q14: i32) -> i32 {
         }
     }
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn f3dex2_skipped_commands_are_safe_noops_and_counted() {
+        let mut rdram = Rdram::new_4mb();
+        let ucode_data = 0x0001_0000u32;
+        let dl = 0x0002_0000u32;
+
+        for (i, &b) in b"RSP Gfx ucode F3DEX2 2.08\0".iter().enumerate() {
+            rdram.write_u8(ucode_data + i as u32, b);
+        }
+
+        let cmds: [(u32, u32); 9] = [
+            (u32::from(f3dex2::G_LINE3D) << 24, 0),
+            (u32::from(f3dex2::G_SPECIAL_3) << 24, 0),
+            (u32::from(f3dex2::G_SPECIAL_2) << 24, 0),
+            (u32::from(f3dex2::G_SPECIAL_1) << 24, 0),
+            (u32::from(f3dex2::G_DMA_IO) << 24, 0),
+            (u32::from(f3dex2::G_LOAD_UCODE) << 24, 0),
+            // `G_MOVEMEM` with `G_MV_POINT` (`12`)
+            (
+                (u32::from(f3dex2::G_MOVEMEM) << 24) | u32::from(f3dex2::G_MV_POINT),
+                0,
+            ),
+            // Unknown opcode `0x7F`
+            (0x7F00_0000, 0x1234_5678),
+            (u32::from(f3dex2::G_ENDDL) << 24, 0),
+        ];
+        for (i, &(w0, w1)) in cmds.iter().enumerate() {
+            rdram.write_u32(dl + (i as u32) * 8, w0);
+            rdram.write_u32(dl + (i as u32) * 8 + 4, w1);
+        }
+
+        let task = OsTask {
+            ucode_data,
+            ucode_data_size: 64,
+            data_ptr: dl,
+            ..Default::default()
+        };
+        let ucode = identify_ucode(&task, &rdram);
+        assert_eq!(ucode, GfxUcode::F3dex2);
+
+        let mut state = GfxHleState::new(ucode);
+        let mut out = Vec::new();
+        state.execute_display_list(ucode, task.data_ptr, &rdram, &mut out);
+        assert!(out.is_empty());
+        assert_eq!(state.skipped_commands, 8);
+    }
 }

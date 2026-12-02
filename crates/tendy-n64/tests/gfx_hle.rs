@@ -929,17 +929,25 @@ fn unknown_and_unsupported_ucode_handled_without_panic() {
     assert_eq!(identify_ucode(&garbage_task, &rdram), GfxUcode::Unknown);
     assert!(run_gfx_task(&garbage_task, &dmem, &rdram).is_empty());
 
-    // 3. Out-of-scope F3DEX / F3DEX2 ucode strings -> Unsupported, empty output, no panic.
-    write_bytes(&mut rdram, 0x0001_1000, b"RSP Gfx ucode F3DEX 1.21\0");
-    let f3dex_task = OsTask {
-        task_type: OS_TASK_GFX,
-        ucode_data: 0x0001_1000,
-        ucode_data_size: 64,
-        ..Default::default()
-    };
-    assert_eq!(identify_ucode(&f3dex_task, &rdram), GfxUcode::Unsupported);
-    assert!(run_gfx_task(&f3dex_task, &dmem, &rdram).is_empty());
+    // 3. Out-of-scope F3DEX / S2DEX / L3DEX2 ucode strings -> Unsupported, empty output, no panic.
+    for banner in [
+        b"RSP Gfx ucode F3DEX 1.21\0".as_slice(),
+        b"RSP Gfx ucode F3DLX 1.21\0".as_slice(),
+        b"RSP Gfx ucode S2DEX 1.06\0".as_slice(),
+        b"RSP Gfx ucode L3DEX2 2.08\0".as_slice(),
+    ] {
+        write_bytes(&mut rdram, 0x0001_1000, banner);
+        let task = OsTask {
+            task_type: OS_TASK_GFX,
+            ucode_data: 0x0001_1000,
+            ucode_data_size: 64,
+            ..Default::default()
+        };
+        assert_eq!(identify_ucode(&task, &rdram), GfxUcode::Unsupported);
+        assert!(run_gfx_task(&task, &dmem, &rdram).is_empty());
+    }
 
+    // F3DEX2 variants are now supported (`GfxUcode::F3dex2`).
     write_bytes(&mut rdram, 0x0001_2000, b"RSP Gfx ucode F3DEX2 2.08\0");
     let f3dex2_task = OsTask {
         task_type: OS_TASK_GFX,
@@ -947,8 +955,7 @@ fn unknown_and_unsupported_ucode_handled_without_panic() {
         ucode_data_size: 64,
         ..Default::default()
     };
-    assert_eq!(identify_ucode(&f3dex2_task, &rdram), GfxUcode::Unsupported);
-    assert!(run_gfx_task(&f3dex2_task, &dmem, &rdram).is_empty());
+    assert_eq!(identify_ucode(&f3dex2_task, &rdram), GfxUcode::F3dex2);
 
     // 4. End-to-end execution through `Machine` SP_STATUS completes and raises MI_INTERRUPT.SP.
     let mut machine = Machine::blank(DEFAULT_RDRAM_BYTES);
@@ -1326,5 +1333,759 @@ fn fast3d_triangle_end_to_end() {
     assert_eq!(
         actual_hex, expected_hex,
         "fast3d_triangle_end_to_end pin mismatch"
+    );
+}
+
+// -----------------------------------------------------------------------------
+// F3DEX2 GBI test helpers (`ultra64.ca` `gbi.h` `#ifdef F3DEX_GBI_2`)
+// -----------------------------------------------------------------------------
+mod f3dex2_gbi {
+    pub const G_NOOP: u8 = 0x00;
+    pub const G_VTX: u8 = 0x01;
+    pub const G_MODIFYVTX: u8 = 0x02;
+    pub const G_CULLDL: u8 = 0x03;
+    pub const G_BRANCH_Z: u8 = 0x04;
+    pub const G_TRI1: u8 = 0x05;
+    pub const G_TRI2: u8 = 0x06;
+    pub const G_QUAD: u8 = 0x07;
+    pub const G_TEXTURE: u8 = 0xD7;
+    pub const G_POPMTX: u8 = 0xD8;
+    pub const G_GEOMETRYMODE: u8 = 0xD9;
+    pub const G_MTX: u8 = 0xDA;
+    pub const G_MOVEWORD: u8 = 0xDB;
+    pub const G_MOVEMEM: u8 = 0xDC;
+    pub const G_DL: u8 = 0xDE;
+    pub const G_ENDDL: u8 = 0xDF;
+    pub const G_SPNOOP: u8 = 0xE0;
+    pub const G_RDPHALF_1: u8 = 0xE1;
+    pub const G_SETOTHERMODE_L: u8 = 0xE2;
+    pub const G_SETOTHERMODE_H: u8 = 0xE3;
+    pub const G_RDPHALF_2: u8 = 0xF1;
+
+    pub const G_MTX_MODELVIEW: u8 = 0x00;
+    pub const G_MTX_PROJECTION: u8 = 0x04;
+    pub const G_MTX_MUL: u8 = 0x00;
+    pub const G_MTX_LOAD: u8 = 0x02;
+    pub const G_MTX_NOPUSH: u8 = 0x00;
+    pub const G_MTX_PUSH: u8 = 0x01;
+
+    pub const G_MV_VIEWPORT: u8 = 8;
+    pub const G_MV_LIGHT: u8 = 10;
+    pub const G_MV_MATRIX: u8 = 14;
+
+    pub const G_MVO_LOOKATX: u8 = 0;
+    pub const G_MVO_LOOKATY: u8 = 24;
+    pub const G_MVO_L0: u8 = 48;
+    pub const G_MVO_L1: u8 = 72;
+
+    pub const G_MW_NUMLIGHT: u8 = 0x02;
+    pub const G_MW_CLIP: u8 = 0x04;
+    pub const G_MW_SEGMENT: u8 = 0x06;
+    pub const G_MW_LIGHTCOL: u8 = 0x0A;
+    pub const G_MW_FORCEMTX: u8 = 0x0C;
+
+    pub const G_MWO_POINT_RGBA: u8 = 0x10;
+    pub const G_MWO_POINT_ST: u8 = 0x14;
+
+    pub const G_ZBUFFER: u32 = 0x0000_0001;
+    pub const G_SHADE: u32 = 0x0000_0004;
+    pub const G_CULL_FRONT: u32 = 0x0000_0200;
+    pub const G_CULL_BACK: u32 = 0x0000_0400;
+    pub const G_LIGHTING: u32 = 0x0002_0000;
+    pub const G_SHADING_SMOOTH: u32 = 0x0020_0000;
+    pub const G_CLIPPING: u32 = 0x0080_0000;
+
+    pub const fn cmd_mtx(addr: u32, params: u8) -> (u32, u32) {
+        // `gDma2p(G_MTX, m, 64, p ^ G_MTX_PUSH, 0)`
+        (
+            ((G_MTX as u32) << 24) | (7 << 19) | ((params ^ G_MTX_PUSH) as u32),
+            addr,
+        )
+    }
+
+    pub const fn cmd_popmtx(num: u32) -> (u32, u32) {
+        (((G_POPMTX as u32) << 24) | (7 << 19) | 2, num * 64)
+    }
+
+    pub const fn cmd_movemem(idx: u8, len: u16, ofs: u8, addr: u32) -> (u32, u32) {
+        (
+            ((G_MOVEMEM as u32) << 24)
+                | ((((len - 1) / 8) as u32) << 19)
+                | (((ofs / 8) as u32) << 8)
+                | (idx as u32),
+            addr,
+        )
+    }
+
+    pub const fn cmd_moveword(idx: u8, ofs: u16, data: u32) -> (u32, u32) {
+        (
+            ((G_MOVEWORD as u32) << 24) | ((ofs as u32) << 8) | (idx as u32),
+            data,
+        )
+    }
+
+    pub const fn cmd_geometrymode(clear: u32, set: u32) -> (u32, u32) {
+        (
+            ((G_GEOMETRYMODE as u32) << 24) | ((!clear) & 0x00FF_FFFF),
+            set,
+        )
+    }
+
+    pub const fn cmd_vtx(addr: u32, n: u8, v0: u8) -> (u32, u32) {
+        (
+            ((G_VTX as u32) << 24) | ((n as u32) << 12) | ((((v0 + n) & 0x7F) as u32) << 1),
+            addr,
+        )
+    }
+
+    pub const fn cmd_modifyvtx(vtx: u16, field: u8, val: u32) -> (u32, u32) {
+        (
+            ((G_MODIFYVTX as u32) << 24) | ((field as u32) << 16) | ((vtx * 2) as u32),
+            val,
+        )
+    }
+
+    pub const fn cmd_tri1(v0: u8, v1: u8, v2: u8) -> (u32, u32) {
+        (
+            ((G_TRI1 as u32) << 24)
+                | (((v0 * 2) as u32) << 16)
+                | (((v1 * 2) as u32) << 8)
+                | ((v2 * 2) as u32),
+            0,
+        )
+    }
+
+    pub const fn cmd_tri2(a0: u8, a1: u8, a2: u8, b0: u8, b1: u8, b2: u8) -> (u32, u32) {
+        (
+            ((G_TRI2 as u32) << 24)
+                | (((a0 * 2) as u32) << 16)
+                | (((a1 * 2) as u32) << 8)
+                | ((a2 * 2) as u32),
+            (((b0 * 2) as u32) << 16) | (((b1 * 2) as u32) << 8) | ((b2 * 2) as u32),
+        )
+    }
+
+    pub const fn cmd_quad(v0: u8, v1: u8, v2: u8, v3: u8) -> (u32, u32) {
+        (
+            ((G_QUAD as u32) << 24)
+                | (((v0 * 2) as u32) << 16)
+                | (((v1 * 2) as u32) << 8)
+                | ((v2 * 2) as u32),
+            (((v0 * 2) as u32) << 16) | (((v2 * 2) as u32) << 8) | ((v3 * 2) as u32),
+        )
+    }
+
+    pub const fn cmd_culldl(v0: u16, vn: u16) -> (u32, u32) {
+        (
+            ((G_CULLDL as u32) << 24) | ((v0 * 2) as u32),
+            (vn * 2) as u32,
+        )
+    }
+
+    pub const fn cmd_branch_z(vtx: u16, zval: u32) -> (u32, u32) {
+        (
+            ((G_BRANCH_Z as u32) << 24) | (((vtx * 5) as u32) << 12) | ((vtx * 2) as u32),
+            zval,
+        )
+    }
+
+    pub const fn cmd_texture(s: u16, t: u16, level: u8, tile: u8, on: bool) -> (u32, u32) {
+        (
+            ((G_TEXTURE as u32) << 24)
+                | (((level & 0x07) as u32) << 11)
+                | (((tile & 0x07) as u32) << 8)
+                | (if on { 1u32 } else { 0u32 } << 1),
+            ((s as u32) << 16) | (t as u32),
+        )
+    }
+
+    pub const fn cmd_dl(addr: u32, nopush: bool) -> (u32, u32) {
+        (((G_DL as u32) << 24) | ((nopush as u32) << 16), addr)
+    }
+
+    pub const fn cmd_othermode(cmd: u8, sft: u8, len: u8, data: u32) -> (u32, u32) {
+        (
+            ((cmd as u32) << 24) | (((32 - sft - len) as u32) << 8) | ((len - 1) as u32),
+            data,
+        )
+    }
+}
+
+fn make_f3dex2_task(rdram: &mut Rdram, ucode_data_addr: u32, dl_addr: u32) -> OsTask {
+    let banner = b"RSP Gfx ucode F3DEX2 fifo 2.08  Yoshitaka Yasumoto 1999 Nintendo\0";
+    write_bytes(rdram, ucode_data_addr, banner);
+    OsTask {
+        task_type: OS_TASK_GFX,
+        ucode_data: ucode_data_addr,
+        ucode_data_size: 0x800,
+        data_ptr: dl_addr,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn f3dex2_ucode_identification() {
+    let mut rdram = Rdram::new_4mb();
+    for (i, banner) in [
+        b"RSP Gfx ucode F3DEX2 fifo 2.08\0".as_slice(),
+        b"RSP Gfx ucode F3DZEX.NoN fifo 2.08J\0".as_slice(),
+        b"RSP Gfx ucode F3DLX2.Rej fifo 2.08\0".as_slice(),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let addr = 0x0001_0000 + (i as u32) * 0x100;
+        write_bytes(&mut rdram, addr, banner);
+        let task = OsTask {
+            task_type: OS_TASK_GFX,
+            ucode_data: addr,
+            ucode_data_size: 0x100,
+            ..Default::default()
+        };
+        assert_eq!(identify_ucode(&task, &rdram), GfxUcode::F3dex2);
+    }
+
+    // Verify F3DEX v1 and S2DEX remain Unsupported, and Fast3D remains Fast3D.
+    write_bytes(&mut rdram, 0x0001_1000, b"RSP Gfx ucode F3DEX 1.23\0");
+    write_bytes(&mut rdram, 0x0001_1100, b"RSP Gfx ucode S2DEX2 2.04\0");
+    write_bytes(&mut rdram, 0x0001_1200, b"RSP SW Version: 2.0G, 09-30-96\0");
+    assert_eq!(
+        identify_ucode(
+            &OsTask {
+                ucode_data: 0x0001_1000,
+                ucode_data_size: 64,
+                ..Default::default()
+            },
+            &rdram
+        ),
+        GfxUcode::Unsupported
+    );
+    assert_eq!(
+        identify_ucode(
+            &OsTask {
+                ucode_data: 0x0001_1100,
+                ucode_data_size: 64,
+                ..Default::default()
+            },
+            &rdram
+        ),
+        GfxUcode::Unsupported
+    );
+    assert_eq!(
+        identify_ucode(
+            &OsTask {
+                ucode_data: 0x0001_1200,
+                ucode_data_size: 64,
+                ..Default::default()
+            },
+            &rdram
+        ),
+        GfxUcode::Fast3D
+    );
+}
+
+#[test]
+fn f3dex2_decode_mtx_moveword_geometrymode() {
+    use f3dex2_gbi::*;
+    let mut rdram = Rdram::new_4mb();
+    let dmem = [0u8; SP_DMEM_SIZE];
+    let ucode_data_addr = 0x0001_0000;
+    let vp_addr = 0x0002_0000;
+    let proj_addr = 0x0002_0100;
+    let trans_addr = 0x0002_0140;
+    let light_dir_addr = 0x0002_0200;
+    let light_amb_addr = 0x0002_0210;
+    let vtx_addr = 0x0002_0300;
+    let dl_addr = 0x0003_0000;
+
+    write_viewport(&mut rdram, vp_addr, [512, -512, 511, 0], [640, 480, 511, 0]);
+    write_mtx(
+        &mut rdram,
+        proj_addr,
+        &[
+            [0x0000_0200, 0, 0, 0],
+            [0, 0x0000_0200, 0, 0],
+            [0, 0, 0x0000_0200, 0],
+            [0, 0, 0, 0x0001_0000],
+        ],
+    );
+    write_mtx(
+        &mut rdram,
+        trans_addr,
+        &[
+            [0x0001_0000, 0, 0, 0],
+            [0, 0x0001_0000, 0, 0],
+            [0, 0, 0x0001_0000, 0],
+            [30 << 16, 0, 0, 0x0001_0000],
+        ],
+    );
+    write_light(&mut rdram, light_dir_addr, [100, 50, 25], [0, 0, 127]);
+    write_light(&mut rdram, light_amb_addr, [10, 20, 30], [0, 0, 0]);
+
+    // CCW triangle with +Z normal `(0, 0, 127)`:
+    // Lit color with L0=(100,50,25) + Amb=(10,20,30) -> (110, 70, 55, 255).
+    write_vtx(&mut rdram, vtx_addr, [0, 40, 0], [0, 0], [0, 0, 127, 255]);
+    write_vtx(
+        &mut rdram,
+        vtx_addr + 16,
+        [-40, -40, 0],
+        [0, 0],
+        [0, 0, 127, 255],
+    );
+    write_vtx(
+        &mut rdram,
+        vtx_addr + 32,
+        [40, -40, 0],
+        [0, 0],
+        [0, 0, 127, 255],
+    );
+
+    // Exact bit patterns from `gbi.h` `#ifdef F3DEX_GBI_2`:
+    // - G_MTX: `0xDA38_0007` = PROJECTION | LOAD | NOPUSH (`(0x04|0x02|0x00) ^ 0x01 = 0x07`)
+    // - G_MTX: `0xDA38_0000` = MODELVIEW | MUL | PUSH (`(0x00|0x00|0x01) ^ 0x01 = 0x00`)
+    // - G_POPMTX: `0xD838_0002`, `w1 = 64` (pop 1 matrix)
+    // - G_MOVEWORD: `0xDB00_0406` (`G_MW_SEGMENT` seg 1), `0xDB00_0002` (`G_MW_NUMLIGHT` `NUML(1) = 24`),
+    //   `0xDB00_000A` (`G_MW_LIGHTCOL` `G_MWO_aLIGHT_1 = 0x00`)
+    // - G_GEOMETRYMODE: `0xD9FF_FFFF` / `G_SHADE | G_SHADING_SMOOTH | G_LIGHTING | G_CULL_BACK` (`0x0022_0404`),
+    //   then clear `G_CULL_BACK` (`~0x400 & 0x00FF_FFFF = 0x00FF_FBFF` -> `0xD9FF_FBFF`) and set `0`
+    assert_eq!(
+        cmd_mtx(proj_addr, G_MTX_PROJECTION | G_MTX_LOAD | G_MTX_NOPUSH).0,
+        0xDA38_0007
+    );
+    assert_eq!(
+        cmd_mtx(trans_addr, G_MTX_MODELVIEW | G_MTX_MUL | G_MTX_PUSH).0,
+        0xDA38_0000
+    );
+    assert_eq!(cmd_popmtx(1), (0xD838_0002, 64));
+    assert_eq!(cmd_moveword(G_MW_SEGMENT, 4, 0x0002_0000).0, 0xDB00_0406);
+    assert_eq!(cmd_moveword(G_MW_NUMLIGHT, 0, 24).0, 0xDB00_0002);
+    assert_eq!(cmd_moveword(G_MW_LIGHTCOL, 0, 0xC832_19FF).0, 0xDB00_000A);
+    assert_eq!(cmd_moveword(G_MW_CLIP, 0x04, 2).0, 0xDB00_0404);
+    assert_eq!(
+        cmd_moveword(G_MW_FORCEMTX, 0, 0x0001_0000),
+        (0xDB00_000C, 0x0001_0000)
+    );
+    assert_eq!(cmd_movemem(G_MV_MATRIX, 64, 0, proj_addr).0, 0xDC38_000E);
+    assert_eq!(
+        cmd_movemem(G_MV_LIGHT, 16, G_MVO_LOOKATX, light_dir_addr).0,
+        0xDC08_000A
+    );
+    assert_eq!(
+        cmd_movemem(G_MV_LIGHT, 16, G_MVO_LOOKATY, light_dir_addr).0,
+        0xDC08_030A
+    );
+    assert_eq!(
+        cmd_geometrymode(0, G_SHADE | G_SHADING_SMOOTH | G_LIGHTING | G_CULL_BACK),
+        (0xD9FF_FFFF, 0x0022_0404)
+    );
+    assert_eq!(cmd_geometrymode(G_CULL_BACK, 0), (0xD9FF_FBFF, 0));
+    assert_eq!(
+        cmd_geometrymode(G_CLIPPING | G_ZBUFFER, G_CULL_FRONT),
+        (0xD97F_FFFE, 0x0000_0200)
+    );
+
+    write_dl(
+        &mut rdram,
+        dl_addr,
+        &[
+            // Segment 1 -> 0x0002_0000
+            (0xDB00_0406, 0x0002_0000),
+            cmd_movemem(G_MV_VIEWPORT, 16, 0, 0x0100_0000),
+            // Projection via segment 1 + 0x0100
+            (0xDA38_0007, 0x0100_0100),
+            // Setup 1 directional light + ambient, then override L0 color via `G_MW_LIGHTCOL`
+            (0xDB00_0002, 24),
+            cmd_movemem(G_MV_LIGHT, 16, G_MVO_L0, light_dir_addr),
+            cmd_movemem(G_MV_LIGHT, 16, G_MVO_L1, light_amb_addr),
+            (0xDB00_000A, 0xC832_19FF), // L0 color -> (200, 50, 25)
+            // Enable shade + smooth + lighting + backface cull
+            (0xD9FF_FFFF, 0x0022_0404),
+            // Push + translate (+30, 0, 0)
+            (0xDA38_0000, trans_addr),
+            cmd_vtx(0x0100_0300, 3, 0),
+            // Front-facing -> emitted at xh = 190 (`160 + 30`), lit RGB = (210, 70, 55)
+            cmd_tri1(0, 1, 2),
+            // Back-facing -> culled by G_CULL_BACK
+            cmd_tri1(0, 2, 1),
+            // Pop modelview back to identity and switch to G_CULL_FRONT
+            (0xD838_0002, 64),
+            (0xD9FF_FBFF, 0x0000_0200),
+            cmd_vtx(0x0100_0300, 3, 0),
+            // Front-facing is culled by G_CULL_FRONT; back-facing is drawn at xh = 160!
+            cmd_tri1(0, 1, 2),
+            cmd_tri1(0, 2, 1),
+            ((G_ENDDL as u32) << 24, 0),
+        ],
+    );
+
+    let task = make_f3dex2_task(&mut rdram, ucode_data_addr, dl_addr);
+    let words = run_gfx_task(&task, &dmem, &rdram);
+
+    // 2 shaded triangles (12 words each) = 24 words.
+    assert_eq!(words.len(), 24);
+    let xh0 = (((words[2] >> 32) & 0x0FFF_FFFF) as i32) >> 16;
+    let xh1 = (((words[14] >> 32) & 0x0FFF_FFFF) as i32) >> 16;
+    assert_eq!(xh0, 190, "pushed/translated xh");
+    assert_eq!(xh1, 160, "popped xh");
+    // Lit vertex color with overridden L0=(200,50,25) + Amb=(10,20,30) = (210, 70, 55, 255).
+    assert_eq!(
+        words[4],
+        (210u64 << 48) | (70u64 << 32) | (55u64 << 16) | 255u64
+    );
+}
+
+#[test]
+fn f3dex2_vtx32_quad_modifyvtx_branch_z_texrect() {
+    use f3dex2_gbi::*;
+    let mut rdram = Rdram::new_4mb();
+    let dmem = [0u8; SP_DMEM_SIZE];
+    let ucode_data_addr = 0x0001_0000;
+    let vp_addr = 0x0002_0000;
+    let proj_addr = 0x0002_0100;
+    let vtx_addr = 0x0002_0200;
+    let dl_addr = 0x0003_0000;
+    let branch_taken_dl = 0x0003_1000;
+
+    write_viewport(&mut rdram, vp_addr, [512, -512, 511, 0], [640, 480, 511, 0]);
+    write_mtx(
+        &mut rdram,
+        proj_addr,
+        &[
+            [0x0000_0200, 0, 0, 0],
+            [0, 0x0000_0200, 0, 0],
+            [0, 0, 0x0000_0200, 0],
+            [0, 0, 0, 0x0001_0000],
+        ],
+    );
+
+    // Populate 32 vertices: slots 0..28 unused filler, slots 28..32 form a quad.
+    for i in 0..28u32 {
+        write_vtx(&mut rdram, vtx_addr + i * 16, [0, 0, 0], [0, 0], [0; 4]);
+    }
+    // Slot 28 (top-left), 29 (bottom-left), 30 (bottom-right), 31 (top-right); Z = 0 -> screen_z = 511 << 16 = 0x01FF_0000.
+    write_vtx(
+        &mut rdram,
+        vtx_addr + 28 * 16,
+        [-40, 40, 0],
+        [0, 0],
+        [10, 20, 30, 255],
+    );
+    write_vtx(
+        &mut rdram,
+        vtx_addr + 29 * 16,
+        [-40, -40, 0],
+        [0, 32 << 5],
+        [10, 20, 30, 255],
+    );
+    write_vtx(
+        &mut rdram,
+        vtx_addr + 30 * 16,
+        [40, -40, 0],
+        [32 << 5, 32 << 5],
+        [10, 20, 30, 255],
+    );
+    write_vtx(
+        &mut rdram,
+        vtx_addr + 31 * 16,
+        [40, 40, 0],
+        [32 << 5, 0],
+        [10, 20, 30, 255],
+    );
+
+    write_dl(
+        &mut rdram,
+        branch_taken_dl,
+        &[
+            // Emit RDP marker `G_RDPFULLSYNC` then end.
+            ((G_RDPFULLSYNC as u32) << 24, 0),
+            ((G_ENDDL as u32) << 24, 0),
+        ],
+    );
+
+    let texrect_w0 = (u32::from(G_TEXRECT) << 24) | (100 << 12) | 80;
+    let texrect_w1 = (2 << 24) | (10 << 12) | 20;
+    let half1_w1 = 0x0100_0200;
+    let half2_w1 = 0x0400_0400;
+
+    write_dl(
+        &mut rdram,
+        dl_addr,
+        &[
+            ((G_SPNOOP as u32) << 24, 0),
+            ((G_NOOP as u32) << 24, 0),
+            cmd_movemem(G_MV_VIEWPORT, 16, 0, vp_addr),
+            cmd_mtx(proj_addr, G_MTX_PROJECTION | G_MTX_LOAD | G_MTX_NOPUSH),
+            cmd_othermode(G_SETOTHERMODE_H, 20, 2, 0),
+            cmd_othermode(G_SETOTHERMODE_L, 0, 2, 1),
+            cmd_geometrymode(0, G_SHADE),
+            cmd_texture(0x8000, 0x8000, 1, 2, true),
+            // Load all 32 vertices in a single F3DEX2 `G_VTX` (`0x0102_0040`).
+            cmd_vtx(vtx_addr, 32, 0),
+            // Modify vertex 28's RGBA and ST via `G_MODIFYVTX`.
+            cmd_modifyvtx(28, G_MWO_POINT_RGBA, 0xAA55_11FF),
+            cmd_modifyvtx(28, G_MWO_POINT_ST, 0x0040_0040),
+            // Draw quad using vertices 28..=31 (emits 2 textured+shaded tris = 20 words each).
+            cmd_quad(28, 29, 30, 31),
+            // 128-bit TexRect using F3DEX2 `G_RDPHALF_1` (0xE1) + `G_RDPHALF_2` (0xF1).
+            (texrect_w0, texrect_w1),
+            ((G_RDPHALF_1 as u32) << 24, half1_w1),
+            ((G_RDPHALF_2 as u32) << 24, half2_w1),
+            // `G_BRANCH_Z` with zval = 0x0100_0000 < 0x01FF_0000 -> NOT taken.
+            ((G_RDPHALF_1 as u32) << 24, branch_taken_dl),
+            cmd_branch_z(28, 0x0100_0000),
+            // `G_BRANCH_Z` with zval = 0x0200_0000 >= 0x01FF_0000 -> TAKEN (branches to `branch_taken_dl`).
+            ((G_RDPHALF_1 as u32) << 24, branch_taken_dl),
+            cmd_branch_z(28, 0x0200_0000),
+            // Unreachable after taken branch:
+            ((G_RDPPIPESYNC as u32) << 24, 0),
+            ((G_ENDDL as u32) << 24, 0),
+        ],
+    );
+
+    let task = make_f3dex2_task(&mut rdram, ucode_data_addr, dl_addr);
+    let words = run_gfx_task(&task, &dmem, &rdram);
+
+    // [0]: G_NOOP
+    // [1..3]: 2x G_RDPSETOTHERMODE (H + L)
+    // [3..43]: 2 shaded+textured tris from G_QUAD (20 words each)
+    // [43..45]: 2 words from G_TEXRECT
+    // [45]: G_RDPFULLSYNC from `branch_taken_dl` (no G_RDPPIPESYNC!)
+    assert_eq!(words.len(), 46);
+    assert_eq!(words[0], 0);
+    assert_eq!(words[1], 0xEF00_0000_0000_0000);
+    assert_eq!(words[2], 0xEF00_0000_0000_0001);
+    assert_eq!((words[3] >> 56) & 0xFF, 0xCE);
+    // Modified color at vertex 28: (0xAA, 0x55, 0x11, 0xFF).
+    assert_eq!(
+        words[7],
+        (0xAAu64 << 48) | (0x55u64 << 32) | (0x11u64 << 16) | 0xFFu64
+    );
+    assert_eq!(
+        words[43],
+        (u64::from(texrect_w0) << 32) | u64::from(texrect_w1)
+    );
+    assert_eq!(words[44], (u64::from(half1_w1) << 32) | u64::from(half2_w1));
+    assert_eq!(words[45], u64::from(G_RDPFULLSYNC) << 56);
+}
+
+#[test]
+fn f3dex2_tri2_end_to_end() {
+    use f3dex2_gbi::*;
+    const ENTRY_POINT: u32 = 0x8000_0400;
+    const FB_ADDR: u32 = 0x0010_0000;
+    const TASK_DRAM_ADDR: u32 = 0x0000_8000;
+    const UCODE_DATA_ADDR: u32 = 0x0001_0000;
+    const VP_ADDR: u32 = 0x0002_0000;
+    const PROJ_ADDR: u32 = 0x0002_0100;
+    const VTX_ADDR: u32 = 0x0002_0200;
+    const CULL_VTX_ADDR: u32 = 0x0002_0300;
+    const DL_ADDR: u32 = 0x0003_0000;
+    const CULLED_SUB_DL: u32 = 0x0003_1000;
+
+    let (target_frames, expected_hex) = load_pin("f3dex2_tri2_end_to_end");
+
+    let run_once = || -> (u64, Vec<u8>) {
+        let mut rom = vec![0u8; 0x1000];
+        rom[0x00] = 0x80;
+        rom[0x01] = 0x37;
+        rom[0x02] = 0x12;
+        rom[0x03] = 0x40;
+        rom[0x04..0x08].copy_from_slice(&0x0000_000Fu32.to_be_bytes());
+        rom[0x08..0x0C].copy_from_slice(&ENTRY_POINT.to_be_bytes());
+        rom[0x0C..0x10].copy_from_slice(&0x0000_1444u32.to_be_bytes());
+        rom[0x20..0x34].copy_from_slice(b"F3DEX2 E2E TEST CART");
+        rom[0x3B] = b'N';
+        rom[0x3C..0x3E].copy_from_slice(b"F2");
+        rom[0x3E] = b'E';
+        let cart = Cartridge::new(rom).expect("synthetic cart loads");
+
+        let mut machine = Machine::with_rdram_size(cart, DEFAULT_RDRAM_BYTES);
+        machine
+            .bus
+            .write_words(ENTRY_POINT & 0x1FFF_FFFF, &[0x1000_FFFF, 0x0000_0000]);
+        machine.cpu.set_pc(ENTRY_POINT as i32 as i64 as u64);
+        configure_vi_16bpp(&mut machine, FB_ADDR, 320);
+
+        write_bytes(
+            &mut machine.bus.rdram,
+            UCODE_DATA_ADDR,
+            b"RSP Gfx ucode F3DEX2 fifo 2.08  Yoshitaka Yasumoto 1999 Nintendo\0",
+        );
+        write_viewport(
+            &mut machine.bus.rdram,
+            VP_ADDR,
+            [512, -512, 511, 0],
+            [640, 480, 511, 0],
+        );
+        let scale_1_128 = 0x0000_0200;
+        write_mtx(
+            &mut machine.bus.rdram,
+            PROJ_ADDR,
+            &[
+                [scale_1_128, 0, 0, 0],
+                [0, scale_1_128, 0, 0],
+                [0, 0, scale_1_128, 0],
+                [0, 0, 0, 0x0001_0000],
+            ],
+        );
+
+        // Off-screen bounding vertices (`x = +300 > FRUSTRATIO_2 * 128 = 256`) for `G_CULLDL`.
+        write_vtx(
+            &mut machine.bus.rdram,
+            CULL_VTX_ADDR,
+            [300, 40, 0],
+            [0, 0],
+            [255, 255, 0, 255],
+        );
+        write_vtx(
+            &mut machine.bus.rdram,
+            CULL_VTX_ADDR + 16,
+            [320, -40, 0],
+            [0, 0],
+            [255, 255, 0, 255],
+        );
+
+        // Two triangles drawn with a single `G_TRI2` using slots 16..=21 (proving 32-entry buffer).
+        // Tri 0 (left): (-80, 60), (-120, -60), (-40, -60) -> screen (80, 60), (40, 180), (120, 180).
+        // Tri 1 (right): (80, 60), (40, -60), (120, -60) -> screen (240, 60), (200, 180), (280, 180).
+        write_vtx(
+            &mut machine.bus.rdram,
+            VTX_ADDR,
+            [-80, 60, 0],
+            [0, 0],
+            [255, 0, 0, 255],
+        );
+        write_vtx(
+            &mut machine.bus.rdram,
+            VTX_ADDR + 16,
+            [-120, -60, 0],
+            [0, 0],
+            [0, 255, 0, 255],
+        );
+        write_vtx(
+            &mut machine.bus.rdram,
+            VTX_ADDR + 32,
+            [-40, -60, 0],
+            [0, 0],
+            [0, 0, 255, 255],
+        );
+        write_vtx(
+            &mut machine.bus.rdram,
+            VTX_ADDR + 48,
+            [80, 60, 0],
+            [0, 0],
+            [255, 255, 0, 255],
+        );
+        write_vtx(
+            &mut machine.bus.rdram,
+            VTX_ADDR + 64,
+            [40, -60, 0],
+            [0, 0],
+            [0, 255, 255, 255],
+        );
+        write_vtx(
+            &mut machine.bus.rdram,
+            VTX_ADDR + 80,
+            [120, -60, 0],
+            [0, 0],
+            [255, 0, 255, 255],
+        );
+
+        // Sub-DL that must be culled by `G_CULLDL` before drawing a bright yellow fill.
+        let yellow16 = ((31u16) << 11) | ((31u16) << 6) | 1;
+        let yellow_pair = (u32::from(yellow16) << 16) | u32::from(yellow16);
+        write_dl(
+            &mut machine.bus.rdram,
+            CULLED_SUB_DL,
+            &[
+                cmd_vtx(CULL_VTX_ADDR, 2, 0),
+                cmd_culldl(0, 1),
+                cmd_othermode(G_SETOTHERMODE_H, 20, 2, 3 << 20),
+                ((G_SETFILLCOLOR as u32) << 24, yellow_pair),
+                (
+                    ((G_F3D_FILLRECT as u32) << 24) | (319 << 14) | (239 << 2),
+                    0,
+                ),
+                ((G_ENDDL as u32) << 24, 0),
+            ],
+        );
+
+        let bg16 = ((2u16 & 0x1F) << 11) | ((4u16 & 0x1F) << 6) | ((12u16 & 0x1F) << 1) | 1;
+        let bg_pair = (u32::from(bg16) << 16) | u32::from(bg16);
+
+        let dl = [
+            cmd_moveword(G_MW_SEGMENT, 4, FB_ADDR),
+            (((G_SETCIMG as u32) << 24) | (2 << 19) | 319, 0x0100_0000),
+            ((G_SETSCISSOR as u32) << 24, ((320 << 2) << 12) | (240 << 2)),
+            cmd_othermode(G_SETOTHERMODE_H, 20, 2, 3 << 20),
+            ((G_SETFILLCOLOR as u32) << 24, bg_pair),
+            (
+                ((G_F3D_FILLRECT as u32) << 24) | (319 << 14) | (239 << 2),
+                0,
+            ),
+            ((G_RDPPIPESYNC as u32) << 24, 0),
+            cmd_movemem(G_MV_VIEWPORT, 16, 0, VP_ADDR),
+            cmd_mtx(PROJ_ADDR, G_MTX_PROJECTION | G_MTX_LOAD | G_MTX_NOPUSH),
+            // Call culled sub-DL; `G_CULLDL` must abort it before overwriting background.
+            cmd_dl(CULLED_SUB_DL, false),
+            cmd_othermode(G_SETOTHERMODE_H, 20, 2, 0),
+            cmd_othermode(G_SETOTHERMODE_L, 0, 32, 0x0F0A_0200),
+            cmd_set_combine((31, 31, 31, 4), (7, 7, 7, 4), (31, 31, 31, 4), (7, 7, 7, 4)),
+            cmd_geometrymode(0, G_SHADE | G_SHADING_SMOOTH),
+            cmd_vtx(VTX_ADDR, 6, 16),
+            cmd_tri2(16, 17, 18, 19, 20, 21),
+            ((G_RDPFULLSYNC as u32) << 24, 0),
+            ((G_ENDDL as u32) << 24, 0),
+        ];
+        write_dl(&mut machine.bus.rdram, DL_ADDR, &dl);
+
+        let mut task_words = [0u32; 16];
+        task_words[0] = OS_TASK_GFX;
+        task_words[6] = UCODE_DATA_ADDR;
+        task_words[7] = 0x800;
+        task_words[12] = DL_ADDR;
+        task_words[13] = (dl.len() * 8) as u32;
+        machine.bus.write_words(TASK_DRAM_ADDR, &task_words);
+        machine
+            .bus
+            .write_u32(0x0404_0000, OS_TASK_DMEM_OFFSET as u32);
+        machine.bus.write_u32(0x0404_0004, TASK_DRAM_ADDR);
+        machine.bus.write_u32(0x0404_0008, 63);
+        machine.bus.write_u32(0x0404_0010, 1 << 0);
+
+        for _ in 0..target_frames {
+            machine.run_frame();
+        }
+        (machine.frame_checksum(), machine.frame().rgba.to_vec())
+    };
+
+    let (first, rgba) = run_once();
+    let (second, _) = run_once();
+    assert_eq!(
+        first, second,
+        "f3dex2_tri2_end_to_end checksum must be deterministic"
+    );
+
+    let px = |x: usize, y: usize| -> [u8; 4] {
+        let off = (y * 320 + x) * 4;
+        rgba[off..off + 4].try_into().unwrap()
+    };
+    assert_eq!(px(10, 10), [16, 33, 99, 255]);
+    // Left triangle apex `(80, 65)` is red; right triangle apex `(240, 65)` is yellow.
+    let left_top = px(80, 65);
+    assert!(
+        left_top[0] > 200 && left_top[1] < 50 && left_top[2] < 50,
+        "left_top={left_top:?}"
+    );
+    let right_top = px(240, 65);
+    assert!(
+        right_top[0] > 200 && right_top[1] > 200 && right_top[2] < 50,
+        "right_top={right_top:?}"
+    );
+
+    let actual_hex = format!("{first:016x}");
+    assert_eq!(
+        actual_hex, expected_hex,
+        "f3dex2_tri2_end_to_end pin mismatch"
     );
 }
