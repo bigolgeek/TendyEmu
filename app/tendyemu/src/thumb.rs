@@ -31,7 +31,7 @@ pub struct Image {
 pub fn thumb_path(state: &Path, system: SystemKind) -> PathBuf {
     match system {
         SystemKind::Gb | SystemKind::Gba => state.with_extension("thumb.png"),
-        SystemKind::Nes | SystemKind::Snes => state.with_extension("png"),
+        SystemKind::Nes | SystemKind::Snes | SystemKind::N64 => state.with_extension("png"),
     }
 }
 

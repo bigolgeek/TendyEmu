@@ -416,8 +416,8 @@ mod tests {
         }
     }
 
-    fn all_logical() -> Buttons {
-        Buttons::ALL
+    fn classic_pad_buttons() -> Buttons {
+        Buttons::ALL[..12]
             .iter()
             .fold(Buttons::NONE, |pad, (button, _)| pad.with(*button))
     }
@@ -428,7 +428,7 @@ mod tests {
         for (_, bit) in DEFAULT_BINDINGS {
             seen = seen.with(bit);
         }
-        assert_eq!(seen, all_logical());
+        assert_eq!(seen, classic_pad_buttons());
     }
 
     #[test]

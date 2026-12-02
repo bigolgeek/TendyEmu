@@ -4,14 +4,25 @@
 //! of the core's own bytes. These tests pin the layout, the refusal order and the refusal text, so
 //! a state of another system can never reach a core it does not belong to.
 
-use tendy_core::state::{CoreStateError, HEADER_LEN, MAGIC, VERSION, unwrap, wrap};
-use tendy_core::{StateRefusal, SystemKind};
+use tendy_core::state::{CoreStateError, HEADER_LEN, HEADER_LEN_V1, MAGIC, VERSION, unwrap, wrap};
+use tendy_core::{StateRefusal, SystemKind, crc32};
 
 /// A blob of `len` bytes with a pattern and a per-system byte, so a mix-up shows up.
 fn blob(tag: u8, len: usize) -> Vec<u8> {
     (0..len)
         .map(|i| (i as u8).wrapping_mul(31).wrapping_add(tag))
         .collect()
+}
+
+/// Builds a v1 (or v0) container using the 14-byte pre-CRC header.
+fn wrap_v1(version: u16, system: SystemKind, body: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(HEADER_LEN_V1 + body.len());
+    out.extend_from_slice(&MAGIC);
+    out.extend_from_slice(&version.to_le_bytes());
+    out.extend_from_slice(&system.tag());
+    out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    out.extend_from_slice(body);
+    out
 }
 
 #[test]
@@ -24,6 +35,7 @@ fn wrap_unwrap_round_trip_each_system() {
         assert_eq!(u16::from_le_bytes([wrapped[4], wrapped[5]]), VERSION);
         assert_eq!(&wrapped[6..10], &system.tag());
         assert_eq!(&wrapped[10..14], &(body.len() as u32).to_le_bytes());
+        assert_eq!(&wrapped[14..18], &crc32(&body).to_le_bytes());
         assert_eq!(
             unwrap(&wrapped, system),
             Ok(&body[..]),
@@ -59,7 +71,10 @@ fn legacy_state_of_running_system_accepted() {
     // A state copied from the earlier app starts with the core's own magic and no container: it is
     // handed to the core whole.
     for system in SystemKind::ALL {
-        let mut bytes = system.legacy_state_magic().to_vec();
+        let Some(magic) = system.legacy_state_magic() else {
+            continue;
+        };
+        let mut bytes = magic.to_vec();
         bytes.extend_from_slice(&blob(0x5A, 64));
         assert_eq!(
             unwrap(&bytes, system),
@@ -73,11 +88,14 @@ fn legacy_state_of_running_system_accepted() {
 #[test]
 fn legacy_state_of_other_system_refused() {
     for state in SystemKind::ALL {
+        let Some(magic) = state.legacy_state_magic() else {
+            continue;
+        };
         for running in SystemKind::ALL {
             if state == running {
                 continue;
             }
-            let mut bytes = state.legacy_state_magic().to_vec();
+            let mut bytes = magic.to_vec();
             bytes.extend_from_slice(b"legacy body");
             assert_eq!(
                 unwrap(&bytes, running),
@@ -98,17 +116,51 @@ fn newer_container_refused() {
         unwrap(&wrapped, SystemKind::Gb),
         Err(StateRefusal::NewerContainer(VERSION + 1))
     );
-    // Only a newer layout is refused: an older container version still reads.
-    let mut older = wrap(SystemKind::Gb, b"body");
-    older[4..6].copy_from_slice(&0u16.to_le_bytes());
-    assert_eq!(unwrap(&older, SystemKind::Gb), Ok(&b"body"[..]));
+    // Only a newer layout is refused: older v0 and v1 container versions still read.
+    let v0 = wrap_v1(0, SystemKind::Gb, b"body");
+    assert_eq!(unwrap(&v0, SystemKind::Gb), Ok(&b"body"[..]));
+    let v1 = wrap_v1(1, SystemKind::Gb, b"body");
+    assert_eq!(unwrap(&v1, SystemKind::Gb), Ok(&b"body"[..]));
+}
+
+#[test]
+fn v1_container_loads_on_v2_reader() {
+    let body = blob(0x42, 128);
+    let v1 = wrap_v1(1, SystemKind::Snes, &body);
+    assert_eq!(v1.len(), HEADER_LEN_V1 + body.len());
+    assert_eq!(unwrap(&v1, SystemKind::Snes), Ok(&body[..]));
+}
+
+#[test]
+fn corrupted_crc_refused() {
+    let body = blob(0x11, 64);
+    let mut bad_crc = wrap(SystemKind::N64, &body);
+    bad_crc[14] ^= 0x01;
+    let err = unwrap(&bad_crc, SystemKind::N64).expect_err("flipped CRC must be refused");
+    assert_eq!(err, StateRefusal::Corrupt);
+    assert!(err.to_string().starts_with("refused: "));
+
+    let mut bad_blob = wrap(SystemKind::N64, &body);
+    bad_blob[HEADER_LEN + 10] ^= 0x80;
+    assert_eq!(
+        unwrap(&bad_blob, SystemKind::N64),
+        Err(StateRefusal::Corrupt)
+    );
 }
 
 #[test]
 fn truncated_container_refused() {
     let wrapped = wrap(SystemKind::Snes, b"a whole SNES body");
     // Everything from the magic to one byte short of the blob is cut short.
-    for cut in [4, 6, 10, HEADER_LEN - 1, HEADER_LEN, wrapped.len() - 1] {
+    for cut in [
+        4,
+        6,
+        10,
+        HEADER_LEN_V1,
+        HEADER_LEN - 1,
+        HEADER_LEN,
+        wrapped.len() - 1,
+    ] {
         assert_eq!(
             unwrap(&wrapped[..cut], SystemKind::Snes),
             Err(StateRefusal::Truncated),

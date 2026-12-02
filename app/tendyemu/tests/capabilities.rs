@@ -21,7 +21,7 @@ use tendyemu::menu::{Request, Row, Rows};
 use tendyemu::paths::Paths;
 
 /// Every capability in the contract, so a reported set can be read back whole.
-const ALL: [Capability; 22] = [
+const ALL: [Capability; 27] = [
     Capability::ChannelMask,
     Capability::Cheats,
     Capability::SgbBorder,
@@ -44,6 +44,11 @@ const ALL: [Capability; 22] = [
     Capability::RetroAchievements,
     Capability::NsfPlayer,
     Capability::VsSystem,
+    Capability::AnalogStick,
+    Capability::FourPlayers,
+    Capability::Rumble,
+    Capability::ControllerPak,
+    Capability::MemoryCard,
 ];
 
 /// The capabilities a machine reports, in [`ALL`] order.

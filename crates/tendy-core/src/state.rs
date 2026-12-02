@@ -1,24 +1,28 @@
-//! The save-state container (DESIGN §2.7): magic, version, system tag, blob length, blob.
+//! The save-state container (DESIGN §2.7): magic, version, system tag, blob length, CRC-32, blob.
 
-use super::{StateRefusal, SystemKind};
+use super::{StateRefusal, SystemKind, crc32};
 
 /// First four bytes of every container.
 pub const MAGIC: [u8; 4] = *b"TNDY";
 /// The container layout version this build writes.
-pub const VERSION: u16 = 1;
-/// Bytes before the blob: magic 4 + version 2 + tag 4 + blob length 4.
-pub const HEADER_LEN: usize = 14;
+pub const VERSION: u16 = 2;
+/// Bytes before the blob in v1 containers: magic 4 + version 2 + tag 4 + blob length 4.
+pub const HEADER_LEN_V1: usize = 14;
+/// Bytes before the blob in v2 containers: v1 header 14 + IEEE CRC-32 4.
+pub const HEADER_LEN: usize = 18;
 
 /// Wraps a core's blob for `system`.
 ///
 /// Panics if `blob` is longer than `u32::MAX` bytes, which no save state can be.
 pub fn wrap(system: SystemKind, blob: &[u8]) -> Vec<u8> {
     let len = u32::try_from(blob.len()).expect("a save state blob is far smaller than 4 GiB");
+    let checksum = crc32(blob);
     let mut out = Vec::with_capacity(HEADER_LEN + blob.len());
     out.extend_from_slice(&MAGIC);
     out.extend_from_slice(&VERSION.to_le_bytes());
     out.extend_from_slice(&system.tag());
     out.extend_from_slice(&len.to_le_bytes());
+    out.extend_from_slice(&checksum.to_le_bytes());
     out.extend_from_slice(blob);
     out
 }
@@ -26,11 +30,16 @@ pub fn wrap(system: SystemKind, blob: &[u8]) -> Vec<u8> {
 /// Returns the blob inside `bytes` if it belongs to `running`. A raw state from an earlier
 /// app (it starts with `running.legacy_state_magic()`) is returned whole.
 pub fn unwrap(bytes: &[u8], running: SystemKind) -> Result<&[u8], StateRefusal> {
-    if bytes.starts_with(&running.legacy_state_magic()) {
+    if let Some(magic) = running.legacy_state_magic()
+        && bytes.starts_with(&magic)
+    {
         return Ok(bytes);
     }
     for system in SystemKind::ALL {
-        if system != running && bytes.starts_with(&system.legacy_state_magic()) {
+        if system != running
+            && let Some(magic) = system.legacy_state_magic()
+            && bytes.starts_with(&magic)
+        {
             return Err(StateRefusal::WrongSystem {
                 state: system,
                 running,
@@ -56,8 +65,19 @@ pub fn unwrap(bytes: &[u8], running: SystemKind) -> Result<&[u8], StateRefusal> 
         return Err(StateRefusal::WrongSystem { state, running });
     }
     let len = read_u32(bytes, 10).ok_or(StateRefusal::Truncated)? as usize;
+    if version <= 1 {
+        let end = HEADER_LEN_V1
+            .checked_add(len)
+            .ok_or(StateRefusal::Truncated)?;
+        return bytes.get(HEADER_LEN_V1..end).ok_or(StateRefusal::Truncated);
+    }
+    let expected_crc = read_u32(bytes, 14).ok_or(StateRefusal::Truncated)?;
     let end = HEADER_LEN.checked_add(len).ok_or(StateRefusal::Truncated)?;
-    bytes.get(HEADER_LEN..end).ok_or(StateRefusal::Truncated)
+    let blob = bytes.get(HEADER_LEN..end).ok_or(StateRefusal::Truncated)?;
+    if crc32(blob) != expected_crc {
+        return Err(StateRefusal::Corrupt);
+    }
+    Ok(blob)
 }
 
 /// The little-endian `u16` at `at`, if `bytes` holds one.

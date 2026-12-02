@@ -26,10 +26,10 @@ const KEYS_INTEGER: [&str; 3] = ["scale", "fullscreen", "integer_scale"];
 const KEYS_SNES: [&str; 4] = ["scale", "fullscreen", "integer_scale", "firmware"];
 
 /// The keys a game of `system` may override: the picture every core shares (the pace and palettes
-/// join with the system parity rows, #25–#27). The GBA's section has no integer-scale key.
+/// join with the system parity rows, #25–#27). The GBA and N64 sections have no integer-scale key.
 pub fn keys(system: SystemKind) -> &'static [&'static str] {
     match system {
-        SystemKind::Gba => &KEYS,
+        SystemKind::Gba | SystemKind::N64 => &KEYS,
         SystemKind::Snes => &KEYS_SNES,
         _ => &KEYS_INTEGER,
     }

@@ -27,10 +27,10 @@ use crate::paths::Paths;
 pub const APP: &str = "app";
 
 /// The system sections, in write order.
-pub const SYSTEMS: [&str; 4] = ["gb", "gba", "nes", "snes"];
+pub const SYSTEMS: [&str; 5] = ["gb", "gba", "nes", "snes", "n64"];
 
 /// Every section name the file may hold.
-pub const SECTIONS: [&str; 5] = [APP, "gb", "gba", "nes", "snes"];
+pub const SECTIONS: [&str; 6] = [APP, "gb", "gba", "nes", "snes", "n64"];
 
 /// How a value is read and written back.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -186,6 +186,13 @@ const SNES_KEYS: &[Spec] = &[
     spec("key_start", Kind::Text, ""),
 ];
 
+/// `[n64]`: stub keys until the N64 core lands.
+const N64_KEYS: &[Spec] = &[
+    spec("keys_file", Kind::Text, ""),
+    spec("gamepad", Kind::Bool, "true"),
+    spec("state_slot", Kind::Int, "1"),
+];
+
 /// The pass-through families of the nes mixer and CRT settings: numbers, names or pairs this layer
 /// does not interpret, kept as written for the nes rows (#26).
 const NES_RAW_PREFIXES: [&str; 3] = ["gain_", "pan_", "eq_"];
@@ -211,6 +218,7 @@ fn system_keys(section: &str) -> &'static [Spec] {
         "gba" => GBA_KEYS,
         "nes" => NES_KEYS,
         "snes" => SNES_KEYS,
+        "n64" => N64_KEYS,
         _ => &[],
     }
 }

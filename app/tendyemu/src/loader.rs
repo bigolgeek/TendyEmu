@@ -179,6 +179,9 @@ pub fn build_with(
             }
             Box::new(machine)
         }
+        SystemKind::N64 => {
+            return Err("refused: Nintendo 64 core is not yet implemented".to_owned());
+        }
     };
     Ok(Built { machine, notice })
 }

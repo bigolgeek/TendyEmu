@@ -186,6 +186,7 @@ const fn bit(system: SystemKind) -> u8 {
         SystemKind::Gba => 1 << 1,
         SystemKind::Nes => 1 << 2,
         SystemKind::Snes => 1 << 3,
+        SystemKind::N64 => 1 << 4,
     }
 }
 
