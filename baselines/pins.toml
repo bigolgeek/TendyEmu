@@ -75,7 +75,8 @@ audio_peak = 0.000031
 # moved on purpose: the chip-kind tag (#37)
 # moved on purpose: STATE_VERSION 6, the SA-1 DMA counters and the 18-bit DDA (#38)
 # moved on purpose: STATE_VERSION 7, the GSU runs (registers, pipe, caches, plotter) (#39)
-state@3000 = f0676b34953d8d75
+# moved on purpose: STATE_VERSION 8, the OBC1's three latches (#43)
+state@3000 = df16f83e71dc84b9
 state_len@3000 = 264714
 roundtrip@3000 = ok
 
@@ -115,9 +116,9 @@ ffd6_1f = refused: unknown, not in v1 ($FFD6 = $1F)
 ffd6_20 = refused: unknown, not in v1 ($FFD6 = $20)
 ffd6_21 = refused: unknown, not in v1 ($FFD6 = $21)
 ffd6_22 = refused: unknown, not in v1 ($FFD6 = $22)
-ffd6_23 = refused: OBC1, not in v1 ($FFD6 = $23)
+ffd6_23 = ok
 ffd6_24 = refused: unknown, not in v1 ($FFD6 = $24)
-ffd6_25 = refused: OBC1, not in v1 ($FFD6 = $25)
+ffd6_25 = ok
 ffd6_26 = refused: unknown, not in v1 ($FFD6 = $26)
 ffd6_27 = refused: unknown, not in v1 ($FFD6 = $27)
 ffd6_28 = refused: unknown, not in v1 ($FFD6 = $28)
