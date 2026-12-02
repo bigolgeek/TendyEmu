@@ -95,6 +95,8 @@ impl Cartridge {
             // The SA-1 is the first chip on the board; its second CPU starts held in reset
             // (spec 02 §2.3).
             Chipset::Sa1 => Chip::Sa1(Box::default()),
+            // The S-DD1 needs no firmware and owns no RAM (spec 04 §3.1 item 7).
+            Chipset::SdD1 => Chip::Sdd1(Box::default()),
             _ => Chip::None,
         };
         let rom_mask = rom.len() - 1;
@@ -235,6 +237,54 @@ impl Cartridge {
             ram_dirty,
         };
         chip.tick(&mut mem, master_ticks);
+    }
+
+    /// One general-purpose DMA channel starting: the chip may begin a decompression stream.
+    pub fn chip_dma_channel_start(&mut self, channel: u8, a1t: Addr) {
+        if matches!(self.chip, Chip::None) {
+            return;
+        }
+        let Cartridge {
+            rom,
+            ram,
+            ram_dirty,
+            chip,
+            ..
+        } = self;
+        let mut mem = CartMem {
+            rom,
+            ram,
+            ram_dirty,
+        };
+        chip.dma_channel_start(&mut mem, channel, a1t);
+    }
+
+    /// One A-bus byte of a general-purpose DMA's read: the chip's answer, `None` when it has none.
+    pub fn chip_dma_read(&mut self, addr: Addr) -> Option<u8> {
+        if matches!(self.chip, Chip::None) {
+            return None;
+        }
+        let Cartridge {
+            rom,
+            ram,
+            ram_dirty,
+            chip,
+            ..
+        } = self;
+        let mut mem = CartMem {
+            rom,
+            ram,
+            ram_dirty,
+        };
+        chip.dma_read(&mut mem, addr)
+    }
+
+    /// The end of one general-purpose DMA channel's transfer.
+    pub fn chip_dma_channel_end(&mut self, channel: u8) {
+        if matches!(self.chip, Chip::None) {
+            return;
+        }
+        self.chip.dma_channel_end(channel);
     }
 
     /// The console's reset reaches the chip.

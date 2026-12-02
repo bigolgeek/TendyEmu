@@ -369,6 +369,14 @@ impl Bus {
     /// 2000h/unused) then the first 'unused' byte will be same as the last 'used' byte, thereafter,
     /// it forgets that value (and returns FFh on further unused addresses)."
     pub fn dma_read(&mut self, addr: Addr) -> u8 {
+        // The S-DD1 sits in this path: while an armed channel reads ROM, the byte is the
+        // decompressor's, not the image's (spec 04 §2.4). It is a read like any other, so it
+        // latches as the last value read.
+        if let Some(value) = self.cart.chip_dma_read(addr) {
+            self.dma_open = value;
+            self.dma_open_latch = true;
+            return value;
+        }
         if self.dma_a_bus_unused(addr) {
             if self.dma_open_latch {
                 self.dma_open_latch = false;
@@ -1086,6 +1094,14 @@ impl BusPort for Bus {
 
     fn begin_dma(&mut self) {
         self.begin_dma_transfer();
+    }
+
+    fn dma_channel_start(&mut self, channel: u8, a1t: Addr) {
+        self.cart.chip_dma_channel_start(channel, a1t);
+    }
+
+    fn dma_channel_end(&mut self, channel: u8) {
+        self.cart.chip_dma_channel_end(channel);
     }
 
     fn write_bbus(&mut self, dest: u8, value: u8) {

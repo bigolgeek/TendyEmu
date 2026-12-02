@@ -129,8 +129,8 @@ impl Chipset {
         }
     }
 
-    /// True for the boards the core runs: the three plain ROM boards, the two Super FX ones and
-    /// the SA-1.
+    /// True for the boards the core runs: the three plain ROM boards, the two Super FX ones, the
+    /// SA-1 and the S-DD1.
     pub fn is_supported(self) -> bool {
         matches!(
             self,
@@ -140,6 +140,7 @@ impl Chipset {
                 | Chipset::Gsu1
                 | Chipset::Gsu2
                 | Chipset::Sa1
+                | Chipset::SdD1
         )
     }
 
@@ -153,6 +154,10 @@ impl Chipset {
             // SA-1 boards may carry up to 2 MiB: `$FFD8` is `1<<N` KiB, capped at 11 (spec 02
             // §3.4). `$FFD6` is always `$00` on these images; the RAM size lives in `$FFD8`.
             Chipset::Sa1 if code != 0 => 1024usize << code.min(11),
+            // The one S-DD1 board with RAM is SHVC-LN3B-01, 8 KiB of battery SRAM (fullsnes
+            // "SNES Cart S-DD1 (Data Decompressor) PCBs"; spec 04 §2.7). The header's size code is
+            // not trusted for it: the whole point of the row is the image that says otherwise.
+            Chipset::SdD1 => 8 * 1024,
             _ => super::ram_len_of(code),
         }
     }
