@@ -55,6 +55,10 @@ impl Machine {
         self.bus.nmi_latch = false;
         self.bus.stall = 0;
         self.bus.cart.chip_reset();
+        // The MSU-1 loses its registers; the `.msu` file stays attached (spec 15 §3.4).
+        if let Some(msu) = self.bus.msu1.as_mut() {
+            msu.reset();
+        }
         self.cpu.reset(&mut self.bus);
         self.frames = 0;
         self.checksum = 0;
@@ -115,6 +119,12 @@ impl Machine {
         self.bus.apu.set_channel_mask(mask);
     }
 
+    /// Attaches an MSU-1, its files already open. There is no `Chip` variant: the device answers
+    /// `$2000-$2007` from the bus, and a cartridge with no `.msu` keeps v1's bus byte for byte.
+    pub fn attach_msu1(&mut self, msu1: crate::msu1::Msu1) {
+        self.bus.msu1 = Some(msu1);
+    }
+
     /// Cartridge SRAM as the chip holds it, `None` when the cartridge has none.
     pub fn battery(&self) -> Option<&[u8]> {
         if !self.bus.cart.has_battery() {
@@ -169,6 +179,15 @@ impl Machine {
         self.bus.io.save_state(&mut body);
         self.bus.joypad.save_state(&mut body);
         self.bus.cart.save_state(&mut body);
+        // One presence byte, then the device's rows: a state whose byte disagrees with the machine
+        // says the machine was built with a different device set, and is refused (spec 15 §3.6).
+        match self.bus.msu1.as_ref() {
+            Some(msu) => {
+                body.u8(1);
+                msu.save_state(&mut body);
+            }
+            None => body.u8(0),
+        }
         let body = body.finish();
         let mut out = StateWriter::new();
         out.bytes(&STATE_MAGIC);
@@ -246,6 +265,20 @@ impl Machine {
         self.bus.io.load_state(&mut r)?;
         self.bus.joypad.load_state(&mut r)?;
         self.bus.cart.load_state(&mut r)?;
+        // The presence byte must agree with this machine's device set (spec 15 §3.6).
+        match self.bus.msu1.as_mut() {
+            Some(msu) => {
+                if r.u8()? != 1 {
+                    return Err(StateError::BadValue);
+                }
+                msu.load_state(&mut r)?;
+            }
+            None => {
+                if r.u8()? != 0 {
+                    return Err(StateError::BadValue);
+                }
+            }
+        }
         // The trailer is the only thing left; anything else is a body this layout did not write.
         if r.remaining() != 8 {
             return Err(StateError::BadValue);

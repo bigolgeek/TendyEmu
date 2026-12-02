@@ -70,6 +70,7 @@ pub mod cart;
 pub mod joypad;
 pub mod state;
 pub mod machine;
+pub mod msu1;
 pub mod system;
 pub mod picture;
 pub mod checksum;
