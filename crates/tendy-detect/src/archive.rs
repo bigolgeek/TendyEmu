@@ -44,6 +44,8 @@ pub struct Entry {
 /// Picks the ROM inside an archive (SPEC §4 step 1).
 /// - Pass 1: the first file entry, in stored order, whose extension `extension::system_of` knows.
 /// - Pass 2: the first file entry whose bytes match a signature.
+/// - Otherwise, if an entry triggered a media-specific refusal (`.iso`, `.gcm`, `.ndd`, Wii disc,
+///   or a truncated N64 header), return that entry so `detect` surfaces the specific refusal.
 /// - Otherwise `Refusal::no_rom_inside`.
 ///
 /// Folders are skipped, nested paths count, and entries over `MAX_ENTRY_BYTES` are skipped.
@@ -95,6 +97,7 @@ fn pick_zip(archive_name: &str, bytes: &[u8], cap: u64) -> Result<Option<Entry>,
         zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| cannot_read(archive_name, e))?;
     let mut by_name = None;
     let mut by_signature = None;
+    let mut by_refusal = None;
     for index in 0..archive.len() {
         let mut member = archive
             .by_index(index)
@@ -113,11 +116,9 @@ fn pick_zip(archive_name: &str, bytes: &[u8], cap: u64) -> Result<Option<Entry>,
             by_name = Some(entry);
             break;
         }
-        if by_signature.is_none() && signature::identify(&entry.bytes).is_some() {
-            by_signature = Some(entry);
-        }
+        classify_fallback(entry, &mut by_signature, &mut by_refusal);
     }
-    Ok(by_name.or(by_signature))
+    Ok(by_name.or(by_signature).or(by_refusal))
 }
 
 /// `pick_zip` over a 7-Zip archive. `EntryDecision::Stop` returns the hit; a miss drains the entry,
@@ -130,6 +131,7 @@ fn pick_sevenz(archive_name: &str, bytes: &[u8], cap: u64) -> Result<Option<Entr
             .map_err(|e| cannot_read(archive_name, e))?;
     let mut by_name = None;
     let mut by_signature = None;
+    let mut by_refusal = None;
     archive
         .for_each_entries_with_decision(|entry, data| {
             if entry.is_directory() {
@@ -144,13 +146,27 @@ fn pick_sevenz(archive_name: &str, bytes: &[u8], cap: u64) -> Result<Option<Entr
                 by_name = Some(entry);
                 return Ok(EntryDecision::Stop);
             }
-            if by_signature.is_none() && signature::identify(&entry.bytes).is_some() {
-                by_signature = Some(entry);
-            }
+            classify_fallback(entry, &mut by_signature, &mut by_refusal);
             Ok(EntryDecision::Continue)
         })
         .map_err(|e| cannot_read(archive_name, e))?;
-    Ok(by_name.or(by_signature))
+    Ok(by_name.or(by_signature).or(by_refusal))
+}
+
+/// Records the first signature-matched ROM or, failing that, the first refused media entry.
+fn classify_fallback(
+    entry: Entry,
+    by_signature: &mut Option<Entry>,
+    by_refusal: &mut Option<Entry>,
+) {
+    match signature::probe(&entry.bytes) {
+        Ok(Some(_)) if by_signature.is_none() => *by_signature = Some(entry),
+        Err(_) if by_refusal.is_none() => *by_refusal = Some(entry),
+        Ok(None) if by_refusal.is_none() && extension::is_refused_extension(&entry.name) => {
+            *by_refusal = Some(entry);
+        }
+        _ => {}
+    }
 }
 
 /// Reads an entry through `Read::take`, `None` when it is over `cap` bytes.
