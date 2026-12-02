@@ -9,6 +9,7 @@
 //! F3DEX and F3DEX2 are out of scope for v1 (`02-nintendo-64.md` §5) and are
 //! recognized from `ucode_data` and skipped without panicking.
 
+use crate::rdp::Rdp;
 use crate::rdram::Rdram;
 
 use super::{OsTask, SP_DMEM_SIZE};
@@ -165,16 +166,16 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 /// Narrow RSP graphics-task entry point called from `rsp::run_hle_task`.
 ///
 /// Builds the 64-bit RDP command stream via [`run_gfx_task`] and forwards it to
-/// [`dispatch_rdp_commands`] (which hands off to `Rdp::run_commands` once #166 part A lands).
-pub fn submit_gfx_task(task: &OsTask, dmem: &[u8; SP_DMEM_SIZE], rdram: &mut Rdram) {
+/// [`dispatch_rdp_commands`] (`Rdp::run_commands`).
+pub fn submit_gfx_task(task: &OsTask, dmem: &[u8; SP_DMEM_SIZE], rdram: &mut Rdram, rdp: &mut Rdp) {
     let words = run_gfx_task(task, dmem, rdram);
-    dispatch_rdp_commands(&words, rdram);
+    dispatch_rdp_commands(&words, rdram, rdp);
 }
 
 /// Single narrow RDP hand-off site (`Rdp::run_commands(&mut self, words: &[u64], rdram: &mut Rdram)`).
 #[inline]
-fn dispatch_rdp_commands(_words: &[u64], _rdram: &mut Rdram) {
-    // Wired to `rdp.run_commands(words, rdram)` when the sibling RDP lane lands.
+fn dispatch_rdp_commands(words: &[u64], rdram: &mut Rdram, rdp: &mut Rdp) {
+    rdp.run_commands(words, rdram);
 }
 
 /// Executes an `OSTask` (`M_GFXTASK`) Fast3D display list from `rdram` and returns the

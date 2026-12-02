@@ -6,12 +6,16 @@
 //!
 //! All display lists, matrices, vertices, and lights are synthesized in code.
 
+use std::fs;
+use std::path::PathBuf;
+
 use tendy_n64::rsp::gfx_hle::{GfxUcode, identify_ucode, run_gfx_task};
 use tendy_n64::rsp::{
     OS_TASK_DMEM_OFFSET, OS_TASK_GFX, OsTask, SP_DMEM_SIZE, SP_STATUS_BROKE, SP_STATUS_HALT,
     SP_STATUS_SIGNAL_0,
 };
-use tendy_n64::{Bus, DEFAULT_RDRAM_BYTES, Machine, MiInterrupt, Rdram};
+use tendy_n64::vi::NTSC_DEFAULT_V_SYNC;
+use tendy_n64::{Bus, Cartridge, DEFAULT_RDRAM_BYTES, Machine, MiInterrupt, Rdram};
 
 // Fast3D GBI constants (`libultra gbi.h` F3D_GBI).
 const G_MTX: u8 = 0x01;
@@ -34,7 +38,10 @@ const G_TRI1: u8 = 0xBF;
 const G_TEXRECT: u8 = 0xE4;
 const G_RDPPIPESYNC: u8 = 0xE7;
 const G_RDPFULLSYNC: u8 = 0xE9;
+const G_SETSCISSOR: u8 = 0xED;
 const G_F3D_FILLRECT: u8 = 0xF6;
+const G_SETFILLCOLOR: u8 = 0xF7;
+const G_SETCOMBINE: u8 = 0xFC;
 const G_SETTIMG: u8 = 0xFD;
 const G_SETCIMG: u8 = 0xFF;
 
@@ -1080,4 +1087,244 @@ fn fast3d_subpixel_lmajor_flat_shade_and_near_clip() {
         (77u64 << 48) | (88u64 << 32) | (99u64 << 16) | 200u64
     );
     assert_eq!(words[5], 0);
+}
+
+fn load_pin(name: &str) -> (u64, String) {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("pins.txt");
+    let text = fs::read_to_string(&path).expect("read pins.txt");
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        if parts.next() == Some(name) {
+            let frame = parts.next().unwrap().parse().unwrap();
+            let sum = parts.next().unwrap().to_string();
+            return (frame, sum);
+        }
+    }
+    panic!("missing {name} in pins.txt");
+}
+
+fn configure_vi_16bpp(machine: &mut Machine, origin: u32, width: u32) {
+    machine.bus.write_u32(0x0440_0004, origin);
+    machine.bus.write_u32(0x0440_0008, width);
+    machine.bus.write_u32(0x0440_000C, 0x0200);
+    machine.bus.write_u32(0x0440_0014, 0x03E5_2239);
+    machine.bus.write_u32(0x0440_0018, NTSC_DEFAULT_V_SYNC);
+    machine.bus.write_u32(0x0440_001C, 0x0000_0C15);
+    machine.bus.write_u32(0x0440_0020, 0x0C15_0C15);
+    machine.bus.write_u32(0x0440_0024, (108 << 16) | 748);
+    machine.bus.write_u32(0x0440_0028, (37 << 16) | 517);
+    machine.bus.write_u32(0x0440_002C, (14 << 16) | 516);
+    machine.bus.write_u32(0x0440_0030, 0x0000_0200);
+    machine.bus.write_u32(0x0440_0034, 0x0000_0400);
+    machine.bus.write_u32(0x0440_0000, 0x0000_0002);
+}
+
+#[allow(clippy::too_many_arguments)]
+const fn cmd_set_combine(
+    c0_rgb: (u8, u8, u8, u8),
+    c0_a: (u8, u8, u8, u8),
+    c1_rgb: (u8, u8, u8, u8),
+    c1_a: (u8, u8, u8, u8),
+) -> (u32, u32) {
+    let w0 = ((G_SETCOMBINE as u32) << 24)
+        | (((c0_rgb.0 & 0x0F) as u32) << 20)
+        | (((c0_rgb.2 & 0x1F) as u32) << 15)
+        | (((c0_a.0 & 0x07) as u32) << 12)
+        | (((c0_a.2 & 0x07) as u32) << 9)
+        | (((c1_rgb.0 & 0x0F) as u32) << 5)
+        | ((c1_rgb.2 & 0x1F) as u32);
+    let w1 = (((c0_rgb.1 & 0x0F) as u32) << 28)
+        | (((c1_rgb.1 & 0x0F) as u32) << 24)
+        | (((c1_a.0 & 0x07) as u32) << 21)
+        | (((c1_a.2 & 0x07) as u32) << 18)
+        | (((c0_rgb.3 & 0x07) as u32) << 15)
+        | (((c0_a.1 & 0x07) as u32) << 12)
+        | (((c0_a.3 & 0x07) as u32) << 9)
+        | (((c1_rgb.3 & 0x07) as u32) << 6)
+        | (((c1_a.1 & 0x07) as u32) << 3)
+        | ((c1_a.3 & 0x07) as u32);
+    (w0, w1)
+}
+
+#[test]
+fn fast3d_triangle_end_to_end() {
+    const ENTRY_POINT: u32 = 0x8000_0400;
+    const FB_ADDR: u32 = 0x0010_0000;
+    const TASK_DRAM_ADDR: u32 = 0x0000_8000;
+    const UCODE_DATA_ADDR: u32 = 0x0001_0000;
+    const VP_ADDR: u32 = 0x0002_0000;
+    const PROJ_ADDR: u32 = 0x0002_0100;
+    const VTX_ADDR: u32 = 0x0002_0200;
+    const DL_ADDR: u32 = 0x0003_0000;
+
+    let (target_frames, expected_hex) = load_pin("fast3d_triangle_end_to_end");
+
+    let run_once = || -> (u64, Vec<u8>) {
+        let mut rom = vec![0u8; 0x1000];
+        rom[0x00] = 0x80;
+        rom[0x01] = 0x37;
+        rom[0x02] = 0x12;
+        rom[0x03] = 0x40;
+        rom[0x04..0x08].copy_from_slice(&0x0000_000Fu32.to_be_bytes());
+        rom[0x08..0x0C].copy_from_slice(&ENTRY_POINT.to_be_bytes());
+        rom[0x0C..0x10].copy_from_slice(&0x0000_1444u32.to_be_bytes());
+        rom[0x20..0x34].copy_from_slice(b"FAST3D E2E TEST CART");
+        rom[0x3B] = b'N';
+        rom[0x3C..0x3E].copy_from_slice(b"F3");
+        rom[0x3E] = b'E';
+        let cart = Cartridge::new(rom).expect("synthetic cart loads");
+
+        let mut machine = Machine::with_rdram_size(cart, DEFAULT_RDRAM_BYTES);
+        // Idle CPU loop (`BEQ r0, r0, -1; NOP`) so `run_frame` advances VI cleanly.
+        machine
+            .bus
+            .write_words(ENTRY_POINT & 0x1FFF_FFFF, &[0x1000_FFFF, 0x0000_0000]);
+        machine.cpu.set_pc(ENTRY_POINT as i32 as i64 as u64);
+        configure_vi_16bpp(&mut machine, FB_ADDR, 320);
+
+        // Fast3D ucode banner, viewport (1 px per 1/128th NDC), scale=1/128 projection, and triangle.
+        write_bytes(
+            &mut machine.bus.rdram,
+            UCODE_DATA_ADDR,
+            b"RSP SW Version: 2.0D, 04-01-96\0",
+        );
+        write_viewport(
+            &mut machine.bus.rdram,
+            VP_ADDR,
+            [512, -512, 511, 0],
+            [640, 480, 511, 0],
+        );
+        let scale_1_128 = 0x0000_0200;
+        write_mtx(
+            &mut machine.bus.rdram,
+            PROJ_ADDR,
+            &[
+                [scale_1_128, 0, 0, 0],
+                [0, scale_1_128, 0, 0],
+                [0, 0, scale_1_128, 0],
+                [0, 0, 0, 0x0001_0000],
+            ],
+        );
+        write_vtx(
+            &mut machine.bus.rdram,
+            VTX_ADDR,
+            [0, 90, 0],
+            [0, 0],
+            [255, 0, 0, 255],
+        );
+        write_vtx(
+            &mut machine.bus.rdram,
+            VTX_ADDR + 16,
+            [-100, -80, 0],
+            [0, 0],
+            [0, 255, 0, 255],
+        );
+        write_vtx(
+            &mut machine.bus.rdram,
+            VTX_ADDR + 32,
+            [100, -80, 0],
+            [0, 0],
+            [0, 0, 255, 255],
+        );
+
+        let bg16 = ((2u16 & 0x1F) << 11) | ((4u16 & 0x1F) << 6) | ((12u16 & 0x1F) << 1) | 1;
+        let bg_pair = (u32::from(bg16) << 16) | u32::from(bg16);
+
+        let dl = [
+            // Segment 1 -> 0x0010_0000 (framebuffer)
+            cmd_moveword(G_MW_SEGMENT, 4, FB_ADDR),
+            // Set Color Image: RGBA (fmt=0), 16-bit (siz=2), width=320, seg1 + 0
+            (((G_SETCIMG as u32) << 24) | (2 << 19) | 319, 0x0100_0000),
+            // Set Scissor: (0, 0) .. (320, 240) in s10.2
+            ((G_SETSCISSOR as u32) << 24, ((320 << 2) << 12) | (240 << 2)),
+            // Fill mode (`CYCLE_FILL = 3` at bit 20 of OtherMode H) + FillRectangle clear
+            cmd_othermode(G_SETOTHERMODE_H, 20, 2, 3 << 20),
+            ((G_SETFILLCOLOR as u32) << 24, bg_pair),
+            (
+                ((G_F3D_FILLRECT as u32) << 24) | (319 << 14) | (239 << 2),
+                0,
+            ),
+            ((G_RDPPIPESYNC as u32) << 24, 0),
+            // Switch to 1-cycle opaque shaded mode (`G_RM_OPA_SURF` + `CVG_DST_FULL`, `G_CC_SHADE`)
+            cmd_othermode(G_SETOTHERMODE_H, 20, 2, 0),
+            cmd_othermode(G_SETOTHERMODE_L, 0, 32, 0x0F0A_0200),
+            cmd_set_combine((31, 31, 31, 4), (7, 7, 7, 4), (31, 31, 31, 4), (7, 7, 7, 4)),
+            // Load viewport, projection matrix, shade mode, vertices, and draw triangle
+            cmd_movemem(G_MV_VIEWPORT, 16, VP_ADDR),
+            cmd_mtx(PROJ_ADDR, G_MTX_PROJECTION | G_MTX_LOAD | G_MTX_NOPUSH),
+            ((G_SETGEOMETRYMODE as u32) << 24, G_SHADE | G_SHADING_SMOOTH),
+            cmd_vtx(VTX_ADDR, 3, 0),
+            cmd_tri1(0, 1, 2, 0),
+            ((G_RDPFULLSYNC as u32) << 24, 0),
+            ((G_ENDDL as u32) << 24, 0),
+        ];
+        write_dl(&mut machine.bus.rdram, DL_ADDR, &dl);
+
+        // Stage the 64-byte OSTask in RDRAM and DMA it into SP DMEM[0x0FC0..0x1000].
+        let mut task_words = [0u32; 16];
+        task_words[0] = OS_TASK_GFX;
+        task_words[6] = UCODE_DATA_ADDR;
+        task_words[7] = 0x800;
+        task_words[12] = DL_ADDR;
+        task_words[13] = (dl.len() * 8) as u32;
+        machine.bus.write_words(TASK_DRAM_ADDR, &task_words);
+        machine
+            .bus
+            .write_u32(0x0404_0000, OS_TASK_DMEM_OFFSET as u32);
+        machine.bus.write_u32(0x0404_0004, TASK_DRAM_ADDR);
+        machine.bus.write_u32(0x0404_0008, 63);
+
+        // Start RSP via SP_STATUS (clear HALT) and verify completion + SP and DP interrupts.
+        machine.bus.write_u32(0x0404_0010, 1 << 0);
+        let status = machine.bus.read_u32(0x0404_0010);
+        assert_ne!(status & SP_STATUS_HALT, 0);
+        assert_ne!(status & SP_STATUS_BROKE, 0);
+        assert_ne!(status & SP_STATUS_SIGNAL_0, 0);
+        assert_ne!(
+            machine.bus.mi.interrupt & (MiInterrupt::Sp as u8),
+            0,
+            "SP interrupt must be raised"
+        );
+        assert_ne!(
+            machine.bus.mi.interrupt & (MiInterrupt::Dp as u8),
+            0,
+            "DP interrupt from Full Sync must reach MI"
+        );
+
+        for _ in 0..target_frames {
+            machine.run_frame();
+        }
+        (machine.frame_checksum(), machine.frame().rgba.to_vec())
+    };
+
+    let (first, rgba) = run_once();
+    let (second, _) = run_once();
+    assert_eq!(
+        first, second,
+        "fast3d_triangle_end_to_end checksum must be deterministic"
+    );
+
+    let px = |x: usize, y: usize| -> [u8; 4] {
+        let off = (y * 320 + x) * 4;
+        rgba[off..off + 4].try_into().unwrap()
+    };
+    assert_eq!(px(10, 10), [16, 33, 99, 255]);
+    let top = px(160, 45);
+    assert!(top[0] > 200 && top[1] < 50 && top[2] < 50, "top={top:?}");
+    let bl = px(80, 190);
+    assert!(bl[1] > 170 && bl[0] < 60, "bl={bl:?}");
+    let br = px(240, 190);
+    assert!(br[2] > 170 && br[0] < 60, "br={br:?}");
+
+    let actual_hex = format!("{first:016x}");
+    assert_eq!(
+        actual_hex, expected_hex,
+        "fast3d_triangle_end_to_end pin mismatch"
+    );
 }

@@ -175,7 +175,7 @@ impl N64Bus {
             0x03F0_0000..=0x03FF_FFFF => self.rdram.write_reg(addr, val),
             0x0404_0000..=0x040F_FFFF => {
                 self.rsp
-                    .write_reg_u32(addr, val, &mut self.rdram, &mut self.mi);
+                    .write_reg_u32(addr, val, &mut self.rdram, &mut self.rdp, &mut self.mi);
             }
             0x0410_0000..=0x042F_FFFF => {
                 self.rdp
