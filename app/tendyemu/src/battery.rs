@@ -178,6 +178,7 @@ mod tests {
         assert_eq!(extension(SystemKind::Gba), "sav");
         assert_eq!(extension(SystemKind::Nes), "sav");
         assert_eq!(extension(SystemKind::Snes), "srm");
+        assert_eq!(extension(SystemKind::N64), "eep");
     }
 
     #[test]

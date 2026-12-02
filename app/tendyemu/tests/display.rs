@@ -108,12 +108,24 @@ fn snes_rom() -> Vec<u8> {
     rom
 }
 
+/// A 4 KiB synthetic big-endian (`.z64`) N64 cartridge.
+fn n64_rom() -> Vec<u8> {
+    let mut rom = vec![0u8; 0x1000];
+    rom[0x00..0x04].copy_from_slice(&[0x80, 0x37, 0x12, 0x40]);
+    rom[0x04..0x08].copy_from_slice(&0x0000_000Fu32.to_be_bytes());
+    rom[0x08..0x0C].copy_from_slice(&0x8000_0400u32.to_be_bytes());
+    rom[0x20..0x34].copy_from_slice(b"DISPLAY N64 TEST    ");
+    rom[0x3B..0x3F].copy_from_slice(b"NDPE");
+    rom
+}
+
 fn all_roms() -> Vec<(String, Vec<u8>)> {
     vec![
         ("display.gb".to_string(), gb_rom()),
         ("display.gba".to_string(), gba_rom()),
         ("display.nes".to_string(), nes_rom()),
         ("display.sfc".to_string(), snes_rom()),
+        ("display.z64".to_string(), n64_rom()),
     ]
 }
 
@@ -297,6 +309,24 @@ fn native_size_snes() {
 }
 
 #[test]
+fn native_size_n64() {
+    let scratch = Scratch::new("n64");
+    let mut app = App::new(scratch.paths());
+    let picture = open_built(&mut app, &scratch, "display.z64", &n64_rom());
+    assert_eq!(picture, Picture::N64, "320x240");
+    assert_eq!(
+        display::native_size(tendy_core::SystemKind::N64, false),
+        picture
+    );
+    let options = DisplayOptions::DEFAULT;
+    assert_eq!(display::window_size(picture, &options), (960, 744));
+    assert_eq!(
+        display::display_rect(picture, &options, 960.0, 744.0, 1.0),
+        (0.0, 0.0, 960.0, 720.0)
+    );
+}
+
+#[test]
 fn switch_resizes_window() {
     let scratch = Scratch::new("switch");
     let mut app = App::new(scratch.paths());
@@ -320,11 +350,11 @@ fn switch_resizes_window() {
     }
     assert_eq!(
         seen.iter().map(|(_, _, size)| *size).collect::<Vec<_>>(),
-        vec![(480, 456), (720, 504), (768, 744), (768, 696)],
-        "GB, GBA, NES and SNES each size the one window at 3x"
+        vec![(480, 456), (720, 504), (768, 744), (768, 696), (960, 744)],
+        "GB, GBA, NES, SNES and N64 each size the one window at 3x"
     );
     // A scale step resizes the same picture without any system change.
-    let (_, picture, _) = *seen.last().expect("four systems ran");
+    let (_, picture, _) = *seen.last().expect("five systems ran");
     let bigger = DisplayOptions {
         scale: MAX_SCALE,
         ..options
@@ -339,7 +369,7 @@ fn switch_resizes_window() {
         ..options
     };
     let (w, h) = display::window_size(picture, &smallest);
-    assert_eq!((w, h), (256, 248));
+    assert_eq!((w, h), (320, 264));
 }
 
 #[test]
@@ -350,6 +380,7 @@ fn integer_scale_fits() {
         Picture::ADVANCE,
         Picture::NES,
         Picture::SUPER_NES,
+        Picture::N64,
     ];
     for picture in pictures {
         for scale in MIN_SCALE..=MAX_SCALE {

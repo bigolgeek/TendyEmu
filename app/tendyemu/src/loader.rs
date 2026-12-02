@@ -180,7 +180,11 @@ pub fn build_with(
             Box::new(machine)
         }
         SystemKind::N64 => {
-            return Err("refused: Nintendo 64 core is not yet implemented".to_owned());
+            let machine = tendy_n64::N64Machine::new(rom).map_err(refused)?;
+            if machine.is_byteswapped() {
+                notice = Some("Nintendo 64 (byteswapped)".to_string());
+            }
+            Box::new(machine)
         }
     };
     Ok(Built { machine, notice })

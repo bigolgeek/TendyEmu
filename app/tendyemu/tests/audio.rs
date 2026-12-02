@@ -93,7 +93,18 @@ fn snes_rom() -> Vec<u8> {
     rom
 }
 
-/// The four cores, built from the images above. A refusal is a test failure: these are the
+/// A 4 KiB synthetic big-endian (`.z64`) N64 cartridge.
+fn n64_rom() -> Vec<u8> {
+    let mut rom = vec![0u8; 0x1000];
+    rom[0x00..0x04].copy_from_slice(&[0x80, 0x37, 0x12, 0x40]);
+    rom[0x04..0x08].copy_from_slice(&0x0000_000Fu32.to_be_bytes());
+    rom[0x08..0x0C].copy_from_slice(&0x8000_0400u32.to_be_bytes());
+    rom[0x20..0x34].copy_from_slice(b"N64-AUD             ");
+    rom[0x3B..0x3F].copy_from_slice(b"NADE");
+    rom
+}
+
+/// The five cores, built from the images above. A refusal is a test failure: these are the
 /// smallest images each constructor accepts, and they are ours.
 fn machines() -> Vec<(&'static str, Box<dyn Machine>)> {
     let gb = tendy_gb::GbMachine::new(gb_rom(), tendy_gb::GbOptions::default())
@@ -107,11 +118,13 @@ fn machines() -> Vec<(&'static str, Box<dyn Machine>)> {
     )
     .expect("the NES accepts an NROM image");
     let snes = tendy_snes::SnesMachine::new(snes_rom()).expect("the SNES accepts a LoROM image");
+    let n64 = tendy_n64::N64Machine::new(n64_rom()).expect("the N64 accepts a 4 KiB image");
     vec![
         ("gb", Box::new(gb)),
         ("gba", Box::new(gba)),
         ("nes", Box::new(nes)),
         ("snes", Box::new(snes)),
+        ("n64", Box::new(n64)),
     ]
 }
 
@@ -318,9 +331,9 @@ fn the_volume_is_a_gain_the_mixer_applies() {
 }
 
 /// A system's own name still comes from the core the mixer was fed (a smoke check that these
-/// images really are the four systems, not that any of them made a sound).
+/// images really are the five systems, not that any of them made a sound).
 #[test]
-fn the_images_are_the_four_systems() {
+fn the_images_are_the_five_systems() {
     let kinds: Vec<SystemKind> = machines()
         .iter()
         .map(|(_, machine)| machine.kind())
@@ -331,7 +344,8 @@ fn the_images_are_the_four_systems() {
             SystemKind::Gb,
             SystemKind::Gba,
             SystemKind::Nes,
-            SystemKind::Snes
+            SystemKind::Snes,
+            SystemKind::N64,
         ]
     );
 }

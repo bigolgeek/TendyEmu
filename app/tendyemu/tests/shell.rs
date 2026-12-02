@@ -102,12 +102,24 @@ fn snes_rom() -> Vec<u8> {
     rom
 }
 
+/// A 4 KiB synthetic big-endian (`.z64`) N64 cartridge.
+fn n64_rom() -> Vec<u8> {
+    let mut rom = vec![0u8; 0x1000];
+    rom[0x00..0x04].copy_from_slice(&[0x80, 0x37, 0x12, 0x40]);
+    rom[0x04..0x08].copy_from_slice(&0x0000_000Fu32.to_be_bytes());
+    rom[0x08..0x0C].copy_from_slice(&0x8000_0400u32.to_be_bytes());
+    rom[0x20..0x34].copy_from_slice(b"SHELL N64 TEST CART ");
+    rom[0x3B..0x3F].copy_from_slice(b"NSHE");
+    rom
+}
+
 fn all_roms() -> Vec<(SystemKind, &'static str, Vec<u8>)> {
     vec![
         (SystemKind::Gb, "shell.gb", gb_rom(false)),
         (SystemKind::Gba, "shell.gba", gba_rom()),
         (SystemKind::Nes, "shell.nes", nes_rom()),
         (SystemKind::Snes, "shell.sfc", snes_rom()),
+        (SystemKind::N64, "shell.z64", n64_rom()),
     ]
 }
 
@@ -219,7 +231,7 @@ fn recents_mix_systems_and_reopen_right_core() {
     // Newest first, one line per ROM: `<system key> TAB <file>`.
     let text = fs::read_to_string(paths.recents_file()).expect("recents.txt exists");
     let lines: Vec<&str> = text.lines().filter(|line| !line.is_empty()).collect();
-    assert_eq!(lines.len(), 4, "{text}");
+    assert_eq!(lines.len(), 5, "{text}");
     for (line, (system, path)) in lines.iter().zip(opened.iter().rev()) {
         let (key, file) = line.split_once('\t').expect("a tab between key and file");
         assert_eq!(key, system.key(), "{line}");
@@ -228,7 +240,7 @@ fn recents_mix_systems_and_reopen_right_core() {
     }
 
     let loaded = recents::load(&paths);
-    assert_eq!(loaded.len(), 4);
+    assert_eq!(loaded.len(), 5);
     assert!(loaded.iter().all(|recent| !recent.gone));
 
     // Every core reopens from its own line, and re-opening moves it to the front.

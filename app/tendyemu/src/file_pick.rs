@@ -13,7 +13,7 @@ pub const ROM_FILTERS: [(&str, &[&str]); 3] = [
         "ROM image",
         &[
             "gb", "gbc", "sgb", "gba", "agb", "nes", "unf", "unif", "fds", "qd", "nsf", "sfc",
-            "smc", "swc", "fig",
+            "smc", "swc", "fig", "z64", "v64", "n64", "rom",
         ],
     ),
     ("Zip archive", &["zip"]),
@@ -94,7 +94,7 @@ mod tests {
         let roms = ROM_FILTERS[0].1;
         for ext in [
             "gb", "gbc", "sgb", "gba", "agb", "nes", "unf", "unif", "fds", "qd", "nsf", "sfc",
-            "smc", "swc", "fig",
+            "smc", "swc", "fig", "z64", "v64", "n64", "rom",
         ] {
             assert!(roms.contains(&ext), "the ROM filter is missing {ext}");
         }

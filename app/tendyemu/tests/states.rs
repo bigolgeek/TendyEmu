@@ -102,12 +102,24 @@ fn snes_rom() -> Vec<u8> {
     rom
 }
 
+/// A 4 KiB synthetic big-endian (`.z64`) N64 cartridge.
+fn n64_rom() -> Vec<u8> {
+    let mut rom = vec![0u8; 0x1000];
+    rom[0x00..0x04].copy_from_slice(&[0x80, 0x37, 0x12, 0x40]);
+    rom[0x04..0x08].copy_from_slice(&0x0000_000Fu32.to_be_bytes());
+    rom[0x08..0x0C].copy_from_slice(&0x8000_0400u32.to_be_bytes());
+    rom[0x20..0x34].copy_from_slice(b"STATE N64 TEST CART ");
+    rom[0x3B..0x3F].copy_from_slice(b"NSTE");
+    rom
+}
+
 fn all_roms() -> Vec<(SystemKind, &'static str, Vec<u8>)> {
     vec![
         (SystemKind::Gb, "state.gb", gb_rom()),
         (SystemKind::Gba, "state.gba", gba_rom()),
         (SystemKind::Nes, "state.nes", nes_rom()),
         (SystemKind::Snes, "state.sfc", snes_rom()),
+        (SystemKind::N64, "state.z64", n64_rom()),
     ]
 }
 
@@ -187,6 +199,13 @@ fn slot_files_named_as_source_apps() {
             "Zelda.slot5.state",
             "Zelda.slot5.png",
         ),
+        (
+            SystemKind::N64,
+            "roms/Kart.z64",
+            5,
+            "Kart.slot5.state",
+            "Kart.slot5.png",
+        ),
     ];
     for (system, rom, slot, state_name, thumb_name) in cases {
         let state = states::state_path(&paths, system, Path::new(rom), slot);
@@ -208,6 +227,7 @@ fn slot_files_named_as_source_apps() {
     assert_eq!(states::slot_count(SystemKind::Gba), 9);
     assert_eq!(states::slot_count(SystemKind::Nes), 1);
     assert_eq!(states::slot_count(SystemKind::Snes), 5);
+    assert_eq!(states::slot_count(SystemKind::N64), 5);
     // The stem survives a cartridge file with a longer extension.
     assert_eq!(
         states::state_path(&paths, SystemKind::Gb, Path::new("roms/Metal Gear.gbc"), 9)
