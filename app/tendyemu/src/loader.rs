@@ -165,11 +165,11 @@ pub fn build_with(
             let mut machine = tendy_snes::SnesMachine::new(rom).map_err(refused)?;
             // A `.msu` beside the image is the whole switch ([Abridged]: "The datafile must be
             // present to enable MSU1"); with none the machine's bus is v1's, byte for byte.
-            if let Some(path) = sources.rom {
-                if let Some(files) = crate::msu1::open(path) {
-                    let device = tendy_snes::msu1::Msu1::new(Arc::new(files));
-                    machine.core.attach_msu1(device);
-                }
+            if let Some(path) = sources.rom
+                && let Some(files) = crate::msu1::open(path)
+            {
+                let device = tendy_snes::msu1::Msu1::new(Arc::new(files));
+                machine.core.attach_msu1(device);
             }
             Box::new(machine)
         }

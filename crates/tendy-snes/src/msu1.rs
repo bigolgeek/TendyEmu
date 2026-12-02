@@ -237,7 +237,7 @@ impl Msu1 {
     /// front end stops draining, so a `from` past the end starts the mix at zero and only the
     /// fresh samples are mixed (spec §3.3). The resampler is integer: 441 source frames per 320
     /// output frames, no drift.
-    pub fn mix(&mut self, out: &mut Vec<f32>, from: usize) {
+    pub fn mix(&mut self, out: &mut [f32], from: usize) {
         if !self.playing() || self.volume == 0 {
             return;
         }
