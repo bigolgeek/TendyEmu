@@ -75,7 +75,8 @@ audio_peak = 0.000031
 # moved on purpose: the chip-kind tag (#37)
 # moved on purpose: STATE_VERSION 6, the SA-1 DMA counters and the 18-bit DDA (#38)
 # moved on purpose: STATE_VERSION 7, the GSU runs (registers, pipe, caches, plotter) (#39)
-state@3000 = f0676b34953d8d75
+# moved on purpose: STATE_VERSION 8, the DSP's register rows (#37)
+state@3000 = df16f83e71dc84b9
 state_len@3000 = 264714
 roundtrip@3000 = ok
 
@@ -83,13 +84,13 @@ roundtrip@3000 = ok
 ffd6_00 = ok
 ffd6_01 = ok
 ffd6_02 = ok
-ffd6_03 = refused: DSP-1, not in v1 ($FFD6 = $03)
-ffd6_04 = refused: DSP-1, not in v1 ($FFD6 = $04)
-ffd6_05 = refused: DSP-1, not in v1 ($FFD6 = $05)
-ffd6_06 = refused: DSP-1, not in v1 ($FFD6 = $06)
-ffd6_07 = refused: DSP-1, not in v1 ($FFD6 = $07)
-ffd6_08 = refused: DSP-1, not in v1 ($FFD6 = $08)
-ffd6_09 = refused: DSP-1, not in v1 ($FFD6 = $09)
+ffd6_03 = refused: DSP-n, firmware file not set ($FFD6 = $03) — set "Firmware" for this game in Main menu > Emulation
+ffd6_04 = refused: DSP-n, firmware file not set ($FFD6 = $04) — set "Firmware" for this game in Main menu > Emulation
+ffd6_05 = refused: DSP-n, firmware file not set ($FFD6 = $05) — set "Firmware" for this game in Main menu > Emulation
+ffd6_06 = refused: DSP-n, firmware file not set ($FFD6 = $06) — set "Firmware" for this game in Main menu > Emulation
+ffd6_07 = refused: DSP-n, firmware file not set ($FFD6 = $07) — set "Firmware" for this game in Main menu > Emulation
+ffd6_08 = refused: DSP-n, firmware file not set ($FFD6 = $08) — set "Firmware" for this game in Main menu > Emulation
+ffd6_09 = refused: DSP-n, firmware file not set ($FFD6 = $09) — set "Firmware" for this game in Main menu > Emulation
 ffd6_0a = refused: unknown, not in v1 ($FFD6 = $0A)
 ffd6_0b = refused: unknown, not in v1 ($FFD6 = $0B)
 ffd6_0c = refused: unknown, not in v1 ($FFD6 = $0C)

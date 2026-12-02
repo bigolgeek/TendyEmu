@@ -129,14 +129,27 @@ impl Chipset {
         }
     }
 
-    /// True for the boards the core runs: the three plain ROM boards, the two Super FX ones and
-    /// the SA-1.
+    /// The board's family name, for a line whose value the header cannot narrow: every DSP board
+    /// is `DSP-n` because "the header [...] includes no info whether a DSPn game uses a DSP1,
+    /// DSP2, DSP3, or DSP4" (fullsnes "DSPn/ST010/ST011 Cartridge Header").
+    pub fn family_name(self) -> &'static str {
+        match self {
+            Chipset::Dsp1 | Chipset::Dsp1B | Chipset::Dsp2 | Chipset::Dsp3 | Chipset::Dsp4 => {
+                "DSP-n"
+            }
+            other => other.name(),
+        }
+    }
+
+    /// True for the boards the core runs: the three plain ROM boards, the two Super FX ones, the
+    /// SA-1, and the DSP-n family, which runs on firmware the user supplies.
     pub fn is_supported(self) -> bool {
         matches!(
             self,
             Chipset::Rom
                 | Chipset::RomRam
                 | Chipset::RomRamBattery
+                | Chipset::Dsp1
                 | Chipset::Gsu1
                 | Chipset::Gsu2
                 | Chipset::Sa1

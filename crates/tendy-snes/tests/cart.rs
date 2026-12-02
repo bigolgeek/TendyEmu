@@ -178,10 +178,10 @@ fn bad_checksum_still_loads() {
 #[test]
 fn refuses_a_coprocessor_with_its_name() {
     // fullsnes "Chipset (FFD6h)": the high nibble names the family and `x3h`..`x6h` are
-    // co-processor boards; `$00`/`$01`/`$02` and the Super FX boards are the shapes this build
-    // runs, so the two GSU rows are checked by `a_superfx_board_is_a_chip_not_a_refusal`.
+    // co-processor boards; `$00`/`$01`/`$02`, the Super FX boards and the DSP-n family are the
+    // shapes this build runs, so those rows are checked by
+    // `a_superfx_board_is_a_chip_not_a_refusal` and `dsp_chip.rs`.
     let cases: &[(usize, u8, u8, &str)] = &[
-        (0x8000, 0x03, 0x00, "DSP-1"),
         (0x8000, 0x25, 0x00, "OBC1"),
         (0x8000, 0x45, 0x00, "S-DD1"),
         (0x8000, 0xE3, 0x00, "SGB"),

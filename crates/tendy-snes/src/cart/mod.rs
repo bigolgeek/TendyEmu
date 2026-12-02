@@ -27,7 +27,7 @@ pub struct Cartridge {
     pub header: Header,
     pub board: Board,
     pub chipset: Chipset,
-    /// The coprocessor on the board; `Chip::None` for every v1 cartridge.
+    /// The coprocessor on the board; `Chip::None` for every plain board.
     pub chip: Chip,
     /// Keys the `.srm` and the state.
     pub rom_crc32: u32,
@@ -52,11 +52,13 @@ impl Cartridge {
 
     /// The one constructor: [`Cartridge::new`] delegates here with no firmware.
     ///
-    /// `firmware` is the coprocessor's program image when the cartridge carries one that needs
-    /// user-supplied firmware. No such chip is built yet (the DSP-1 and ST010 lanes add them), so
-    /// the parameter is accepted and unused and every refusal line is [`Cartridge::new`]'s byte
-    /// for byte.
-    pub fn with_firmware(rom: Vec<u8>, _firmware: Option<&[u8]>) -> Result<Cartridge, Refusal> {
+    /// `firmware` is the coprocessor's program image when the cartridge carries a chip that runs
+    /// user-supplied firmware. The header cannot say which DSP revision a DSP cartridge holds
+    /// (fullsnes "DSPn/ST010/ST011 Cartridge Header"), so the front end picks it from the user's
+    /// setting and hands the joined program+data image here; the core never reads a file. A DSP
+    /// board with no firmware, or with bytes that are not a uPD77C25 image, is refused with the
+    /// line of spec 01 §3.7 rather than run wrong.
+    pub fn with_firmware(rom: Vec<u8>, firmware: Option<&[u8]>) -> Result<Cartridge, Refusal> {
         // A 512-byte SWC/UFO header is present iff `(filesize AND 3FFh) = 200h`
         // (fullsnes "SNES Cartridge ROM-Image Headers and File Extensions").
         let has_copier_header = rom.len() % 1024 == 512;
@@ -89,6 +91,27 @@ impl Cartridge {
             _ => chipset.ram_len(header.ram_size_code),
         };
         let chip = match chipset {
+            // The DSP-n family: one uPD77C25 running the firmware the user supplied (#37).
+            Chipset::Dsp1 => {
+                let Some(bytes) = firmware else {
+                    return Err(Refusal::Firmware {
+                        chipset,
+                        byte: header.chipset_byte,
+                    });
+                };
+                let Some(image) = chip::firmware::parse(bytes) else {
+                    return Err(Refusal::FirmwareImage {
+                        chipset,
+                        byte: header.chipset_byte,
+                    });
+                };
+                Chip::Dsp(Box::new(chip::dsp::Dsp::new(
+                    &image,
+                    board,
+                    rom.len(),
+                    ram_len != 0,
+                )))
+            }
             // `VCR`: 1 on the GSU-1 boards, 4 on the GSU-2 (fullsnes "Known versions").
             Chipset::Gsu1 => Chip::Gsu(Box::new(chip::gsu::Gsu::new(1))),
             Chipset::Gsu2 => Chip::Gsu(Box::new(chip::gsu::Gsu::new(4))),
@@ -343,7 +366,8 @@ impl Cartridge {
     }
 }
 
-/// The three memory maps v1 decodes. A coprocessor board is refused at load, so it never gets here.
+/// The three memory maps v1 decodes, plus the coprocessor boards, which decode ROM/RAM through the
+/// same three and put the chip's own ports on top.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Board {
     LoRom,
@@ -381,6 +405,27 @@ pub(crate) fn ram_len_of(code: u8) -> usize {
     } else {
         1024usize << code.min(7)
     }
+}
+
+/// The CRC32 an image's per-game file and its identity are keyed by, without building a cartridge.
+///
+/// Runs the same three steps [`Cartridge::with_firmware`] runs before it hashes: strip a 512-byte
+/// copier header iff `len % 1024 == 512`, pad to a power of two, `checksum::crc32`. The front end
+/// needs it before the cartridge exists, because the per-game firmware choice decides what image
+/// the core is built with (spec 01 §3.3). `None` for an image under 32 KiB, which the core refuses
+/// as too small, so no per-game lookup happens for one.
+pub fn rom_key(rom: &[u8]) -> Option<u32> {
+    let body = if rom.len() % 1024 == 512 {
+        rom.get(512..)?
+    } else {
+        rom
+    };
+    if body.len() < 0x8000 {
+        return None;
+    }
+    let mut padded = body.to_vec();
+    pad_to_power_of_two(&mut padded);
+    Some(crate::checksum::crc32(&padded))
 }
 
 /// A non-power-of-two image repeats its last power-of-two-sized chunk until it is one, which
