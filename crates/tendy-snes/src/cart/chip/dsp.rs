@@ -102,6 +102,10 @@ enum Port {
 #[derive(Clone, Debug)]
 pub struct Dsp {
     pub cpu: Upd77c25,
+    /// The uPD77C25's own 256 x 16-bit data RAM, separate from the board's SRAM (fullsnes
+    /// "Memory": "256 x 16bit Data RAM"). It sits beside the register file so the one interpreter
+    /// that serves both parts can be handed the RAM it addresses (spec 06 §3.2).
+    pub ram: [u16; 256],
     row: Row,
     /// The instruction budget, in units of 1/DEN of an instruction.
     pub acc: u64,
@@ -114,6 +118,7 @@ impl Dsp {
     pub fn new(firmware: &Firmware, board: Board, rom_len: usize, has_ram: bool) -> Dsp {
         Dsp {
             cpu: Upd77c25::new(firmware),
+            ram: [0; 256],
             row: Row::select(board, rom_len, has_ram),
             acc: 0,
             synced: 0,
@@ -129,7 +134,7 @@ impl Dsp {
         self.synced = target;
         while self.acc >= DEN {
             self.acc -= DEN;
-            self.cpu.step();
+            self.cpu.step(&mut self.ram);
         }
     }
 
@@ -179,7 +184,7 @@ impl Dsp {
         self.synced += u64::from(master_ticks);
         while self.acc >= DEN {
             self.acc -= DEN;
-            self.cpu.step();
+            self.cpu.step(&mut self.ram);
         }
     }
 
@@ -191,14 +196,20 @@ impl Dsp {
     }
 
     pub fn save_state(&self, w: &mut StateWriter) {
-        self.cpu.save_state(w);
+        self.cpu.save_registers(w);
+        for word in self.ram {
+            w.u16(word);
+        }
         w.u32(self.cpu.firmware_crc);
         w.u64(self.acc);
         w.u64(self.synced);
     }
 
     pub fn load_state(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
-        self.cpu.load_state(r)?;
+        self.cpu.load_registers(r)?;
+        for word in &mut self.ram {
+            *word = r.u16()?;
+        }
         if r.u32()? != self.cpu.firmware_crc {
             return Err(StateError::BadValue);
         }

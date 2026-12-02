@@ -112,6 +112,23 @@ impl Cartridge {
                     ram_len != 0,
                 )))
             }
+            // The ST010: the wide uPD96050, whose firmware word the front end picks because "the
+            // header [...] includes no info if a ST010/ST011 game uses ST010 or ST011" (#42).
+            Chipset::St010 => {
+                let Some(bytes) = firmware else {
+                    return Err(Refusal::Firmware {
+                        chipset,
+                        byte: header.chipset_byte,
+                    });
+                };
+                let Some(image) = chip::firmware::parse_st010(bytes) else {
+                    return Err(Refusal::FirmwareImage {
+                        chipset,
+                        byte: header.chipset_byte,
+                    });
+                };
+                Chip::St010(Box::new(chip::st010::St010::new(&image)))
+            }
             // `VCR`: 1 on the GSU-1 boards, 4 on the GSU-2 (fullsnes "Known versions").
             Chipset::Gsu1 => Chip::Gsu(Box::new(chip::gsu::Gsu::new(1))),
             Chipset::Gsu2 => Chip::Gsu(Box::new(chip::gsu::Gsu::new(4))),

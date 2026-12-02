@@ -150,6 +150,7 @@ impl Chipset {
                 | Chipset::RomRam
                 | Chipset::RomRamBattery
                 | Chipset::Dsp1
+                | Chipset::St010
                 | Chipset::Gsu1
                 | Chipset::Gsu2
                 | Chipset::Sa1
@@ -176,6 +177,10 @@ impl Chipset {
             // "SNES Cart S-DD1 (Data Decompressor) PCBs"; spec 04 §2.7). The header's size code is
             // not trusted for it: the whole point of the row is the image that says otherwise.
             Chipset::SdD1 => 8 * 1024,
+            // The ST010's RAM "is contained in the ST01n chip" (fullsnes "SNES I/O Ports"), 2Kx16
+            // read as 4Kx8, so it arrives whether or not `$FFD6`'s flag or `$FFD8`'s code say so
+            // — the title's header carries `$FFD8 = 00` (spec 06 §2.1, §3.2).
+            Chipset::St010 => super::chip::st010::RAM_LEN,
             _ => super::ram_len_of(code),
         }
     }

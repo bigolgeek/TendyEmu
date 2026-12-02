@@ -79,7 +79,7 @@ audio_peak = 0.000031
 # moved on purpose: STATE_VERSION 9, the MSU-1 presence byte (#45)
 # moved on purpose: STATE_VERSION 10, the S-DD1 port file (#40)
 # moved on purpose: STATE_VERSION 11, the DSP's register rows (#37)
-state@3000 = b0d7f42d16c8d6ea
+state@3000 = 8a6fd86de8070813
 state_len@3000 = 264715
 roundtrip@3000 = ok
 
