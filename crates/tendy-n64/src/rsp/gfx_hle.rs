@@ -1,0 +1,1374 @@
+//! RSP Graphics HLE for Fast3D (`gspFast3D`) display lists (libultra `gbi.h`,
+//! `ultra64.ca` Programming Manual, n64brew "Reality Signal Processor" and
+//! "Reality Display Processor/Commands"; `02-nintendo-64.md` §§5, 10).
+//!
+//! All arithmetic is strictly integer / fixed-point (`i16`/`i32`/`i64`/`i128`),
+//! matching the RSP/RDP hardware with zero floating-point operations.
+//!
+//! Supported ucode family: Fast3D (`GfxUcode::Fast3D`). Later families such as
+//! F3DEX and F3DEX2 are out of scope for v1 (`02-nintendo-64.md` §5) and are
+//! recognized from `ucode_data` and skipped without panicking.
+
+use crate::rdram::Rdram;
+
+use super::{OsTask, SP_DMEM_SIZE};
+
+/// Maximum display list call stack depth in Fast3D (`libultra gbi.h`).
+const MAX_DL_DEPTH: usize = 10;
+/// Maximum modelview matrix stack depth in Fast3D (`libultra gbi.h`).
+const MAX_MTX_DEPTH: usize = 10;
+/// Maximum vertices in the Fast3D RSP vertex buffer (`libultra gbi.h`).
+const MAX_VTX_CACHE: usize = 16;
+/// Maximum directional lights supported by Fast3D (`G_MV_L0..G_MV_L7` = 8 slots,
+/// up to 7 directional + 1 ambient).
+const MAX_LIGHTS: usize = 8;
+/// Guard against runaway or cyclic display lists in corrupt/synthetic tasks.
+const MAX_COMMANDS: usize = 65_536;
+/// Maximum bytes scanned in `OSTask.ucode_data` for ucode identification.
+const MAX_UCODE_DATA_SCAN: usize = 0x1000;
+
+// -----------------------------------------------------------------------------
+// Fast3D GBI opcodes (`libultra gbi.h` F3D_GBI)
+// -----------------------------------------------------------------------------
+const G_SPNOOP: u8 = 0x00;
+const G_MTX: u8 = 0x01;
+const G_MOVEMEM: u8 = 0x03;
+const G_VTX: u8 = 0x04;
+const G_DL: u8 = 0x06;
+
+const G_RDPHALF_CONT: u8 = 0xB2;
+const G_RDPHALF_2: u8 = 0xB3;
+const G_RDPHALF_1: u8 = 0xB4;
+const G_LINE3D: u8 = 0xB5;
+const G_CLEARGEOMETRYMODE: u8 = 0xB6;
+const G_SETGEOMETRYMODE: u8 = 0xB7;
+const G_ENDDL: u8 = 0xB8;
+const G_SETOTHERMODE_L: u8 = 0xB9;
+const G_SETOTHERMODE_H: u8 = 0xBA;
+const G_TEXTURE: u8 = 0xBB;
+const G_MOVEWORD: u8 = 0xBC;
+const G_POPMTX: u8 = 0xBD;
+const G_CULLDL: u8 = 0xBE;
+const G_TRI1: u8 = 0xBF;
+
+const G_NOOP: u8 = 0xC0;
+const G_TEXRECT: u8 = 0xE4;
+const G_TEXRECTFLIP: u8 = 0xE5;
+const G_RDPSETOTHERMODE: u8 = 0xEF;
+const G_SETTIMG: u8 = 0xFD;
+const G_SETZIMG: u8 = 0xFE;
+const G_SETCIMG: u8 = 0xFF;
+
+// `G_MTX` flags (`libultra gbi.h` F3D_GBI).
+const G_MTX_PROJECTION: u8 = 0x01;
+const G_MTX_LOAD: u8 = 0x02;
+const G_MTX_PUSH: u8 = 0x04;
+
+// `G_MOVEMEM` indices (`libultra gbi.h` F3D_GBI).
+const G_MV_VIEWPORT: u8 = 0x80;
+const G_MV_LOOKATY: u8 = 0x82;
+const G_MV_LOOKATX: u8 = 0x84;
+const G_MV_L0: u8 = 0x86;
+const G_MV_L7: u8 = 0x94;
+const G_MV_MATRIX_2: u8 = 0x98;
+const G_MV_MATRIX_3: u8 = 0x9A;
+const G_MV_MATRIX_4: u8 = 0x9C;
+const G_MV_MATRIX_1: u8 = 0x9E;
+
+// `G_MOVEWORD` indices and offsets (`libultra gbi.h` F3D_GBI).
+const G_MW_MATRIX: u8 = 0x00;
+const G_MW_NUMLIGHT: u8 = 0x02;
+const G_MW_CLIP: u8 = 0x04;
+const G_MW_SEGMENT: u8 = 0x06;
+const G_MW_FOG: u8 = 0x08;
+const G_MW_LIGHTCOL: u8 = 0x0A;
+const G_MW_POINTS: u8 = 0x0C;
+const G_MW_PERSPNORM: u8 = 0x0E;
+
+const G_MWO_CLIP_RNX: u16 = 0x04;
+const G_MWO_CLIP_RNY: u16 = 0x0C;
+const G_MWO_CLIP_RPX: u16 = 0x14;
+const G_MWO_CLIP_RPY: u16 = 0x1C;
+
+const G_MWO_POINT_RGBA: usize = 0x10;
+const G_MWO_POINT_ST: usize = 0x14;
+const G_MWO_POINT_XYSCREEN: usize = 0x18;
+const G_MWO_POINT_ZSCREEN: usize = 0x1C;
+
+// `G_SETGEOMETRYMODE` bits (`libultra gbi.h` F3D_GBI).
+const G_ZBUFFER: u32 = 0x0000_0001;
+const G_SHADE: u32 = 0x0000_0004;
+const G_SHADING_SMOOTH: u32 = 0x0000_0200;
+const G_CULL_FRONT: u32 = 0x0000_1000;
+const G_CULL_BACK: u32 = 0x0000_2000;
+const G_LIGHTING: u32 = 0x0002_0000;
+const G_TEXTURE_GEN: u32 = 0x0004_0000;
+const G_TEXTURE_GEN_LINEAR: u32 = 0x0008_0000;
+
+// `G_SETOTHERMODE_H` shift for `persp_tex_en` (`G_MDSFT_TEXTPERSP` = 19).
+const G_MDSFT_TEXTPERSP: u32 = 19;
+
+// RDP triangle command base (`0xC8..=0xCF`, `[61:56]` = `0x08..=0x0F`).
+const RDP_TRI_BASE: u64 = 0xC8;
+
+/// Graphics microcode family identified from `OSTask.ucode_data`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GfxUcode {
+    /// Original SGI/Nintendo Fast3D (`gspFast3D`) microcode.
+    Fast3D,
+    /// Recognized newer/other microcode family (e.g. F3DEX, F3DEX2) outside v1 scope.
+    Unsupported,
+    /// Unrecognized or empty `ucode_data`.
+    Unknown,
+}
+
+/// Identifies the graphics microcode from `OSTask.ucode_data` ASCII version strings
+/// without checking cartridge title or CRC (hack64 / n64brew ucode identification).
+pub fn identify_ucode(task: &OsTask, rdram: &Rdram) -> GfxUcode {
+    if task.ucode_data == 0 || task.ucode_data_size == 0 {
+        return GfxUcode::Unknown;
+    }
+    let base = task.ucode_data & 0x00FF_FFFF;
+    let len = (task.ucode_data_size as usize).min(MAX_UCODE_DATA_SCAN);
+    let mut buf = vec![0u8; len];
+    for (i, byte) in buf.iter_mut().enumerate() {
+        *byte = rdram.read_u8(base.wrapping_add(i as u32));
+    }
+
+    // Check more specific newer families before Fast3D markers.
+    const UNSUPPORTED_MARKERS: &[&[u8]] = &[
+        b"F3DEX2", b"F3DZEX", b"F3DEX", b"F3DLX", b"F3DLP", b"F3DAM", b"S2DEX", b"L3DEX2", b"L3DEX",
+    ];
+    for marker in UNSUPPORTED_MARKERS {
+        if find_subslice(&buf, marker).is_some() {
+            return GfxUcode::Unsupported;
+        }
+    }
+
+    const FAST3D_MARKERS: &[&[u8]] = &[b"RSP SW Version", b"Fast3D", b"F3D"];
+    for marker in FAST3D_MARKERS {
+        if find_subslice(&buf, marker).is_some() {
+            return GfxUcode::Fast3D;
+        }
+    }
+
+    GfxUcode::Unknown
+}
+
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+/// Narrow RSP graphics-task entry point called from `rsp::run_hle_task`.
+///
+/// Builds the 64-bit RDP command stream via [`run_gfx_task`] and forwards it to
+/// [`dispatch_rdp_commands`] (which hands off to `Rdp::run_commands` once #166 part A lands).
+pub fn submit_gfx_task(task: &OsTask, dmem: &[u8; SP_DMEM_SIZE], rdram: &mut Rdram) {
+    let words = run_gfx_task(task, dmem, rdram);
+    dispatch_rdp_commands(&words, rdram);
+}
+
+/// Single narrow RDP hand-off site (`Rdp::run_commands(&mut self, words: &[u64], rdram: &mut Rdram)`).
+#[inline]
+fn dispatch_rdp_commands(_words: &[u64], _rdram: &mut Rdram) {
+    // Wired to `rdp.run_commands(words, rdram)` when the sibling RDP lane lands.
+}
+
+/// Executes an `OSTask` (`M_GFXTASK`) Fast3D display list from `rdram` and returns the
+/// resulting sequence of 64-bit RDP command words in FIFO order.
+///
+/// Unknown or out-of-scope microcode tasks return an empty `Vec` without panicking.
+pub fn run_gfx_task(task: &OsTask, _dmem: &[u8; SP_DMEM_SIZE], rdram: &Rdram) -> Vec<u64> {
+    if identify_ucode(task, rdram) != GfxUcode::Fast3D {
+        return Vec::new();
+    }
+
+    let mut state = Fast3dState::new();
+    let mut out = Vec::new();
+    state.execute_display_list(task.data_ptr, rdram, &mut out);
+    out
+}
+
+/// 4x4 fixed-point matrix in `S15.16` format (`1.0 == 0x0001_0000`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Matrix {
+    m: [[i32; 4]; 4],
+}
+
+impl Matrix {
+    const fn identity() -> Self {
+        Self {
+            m: [
+                [0x0001_0000, 0, 0, 0],
+                [0, 0x0001_0000, 0, 0],
+                [0, 0, 0x0001_0000, 0],
+                [0, 0, 0, 0x0001_0000],
+            ],
+        }
+    }
+
+    /// Reads a 64-byte split integer/fractional `Mtx` from RDRAM (`libultra gbi.h`).
+    fn from_rdram(rdram: &Rdram, paddr: u32) -> Self {
+        let mut m = [[0i32; 4]; 4];
+        for (r, row) in m.iter_mut().enumerate() {
+            for (c, cell) in row.iter_mut().enumerate() {
+                let idx = (r * 4 + c) as u32;
+                let int_part = rdram.read_u16(paddr.wrapping_add(idx * 2)) as i16;
+                let frac_part = rdram.read_u16(paddr.wrapping_add(32 + idx * 2));
+                *cell = (i32::from(int_part) << 16) | i32::from(frac_part);
+            }
+        }
+        Self { m }
+    }
+
+    /// Multiplies `self * rhs` in `S15.16` fixed-point using `i128` accumulation.
+    fn mul(&self, rhs: &Self) -> Self {
+        let mut res = [[0i32; 4]; 4];
+        for (r, res_row) in res.iter_mut().enumerate() {
+            for (c, res_cell) in res_row.iter_mut().enumerate() {
+                let mut acc = 0i128;
+                for k in 0..4 {
+                    acc += i128::from(self.m[r][k]) * i128::from(rhs.m[k][c]);
+                }
+                *res_cell = (acc >> 16).clamp(i128::from(i32::MIN), i128::from(i32::MAX)) as i32;
+            }
+        }
+        Self { m: res }
+    }
+}
+
+/// Viewport (`Vp_t`) in `S13.2` fixed-point (`libultra gbi.h`).
+#[derive(Clone, Copy, Debug)]
+struct Viewport {
+    vscale: [i16; 4],
+    vtrans: [i16; 4],
+}
+
+impl Default for Viewport {
+    fn default() -> Self {
+        // Default 320x240 centered viewport with Z in 0..=G_MAXZ.
+        Self {
+            vscale: [640, -480, 511, 0],
+            vtrans: [640, 480, 511, 0],
+        }
+    }
+}
+
+impl Viewport {
+    fn from_rdram(rdram: &Rdram, paddr: u32) -> Self {
+        let mut vscale = [0i16; 4];
+        let mut vtrans = [0i16; 4];
+        for (i, s) in vscale.iter_mut().enumerate() {
+            *s = rdram.read_u16(paddr.wrapping_add((i as u32) * 2)) as i16;
+        }
+        for (i, t) in vtrans.iter_mut().enumerate() {
+            *t = rdram.read_u16(paddr.wrapping_add(8 + (i as u32) * 2)) as i16;
+        }
+        Self { vscale, vtrans }
+    }
+}
+
+/// Directional or ambient light (`Light_t`, `libultra gbi.h`).
+#[derive(Clone, Copy, Debug, Default)]
+struct Light {
+    col: [u8; 3],
+    dir: [i8; 3],
+}
+
+impl Light {
+    fn from_rdram(rdram: &Rdram, paddr: u32) -> Self {
+        let col = [
+            rdram.read_u8(paddr),
+            rdram.read_u8(paddr.wrapping_add(1)),
+            rdram.read_u8(paddr.wrapping_add(2)),
+        ];
+        let dir = [
+            rdram.read_u8(paddr.wrapping_add(8)) as i8,
+            rdram.read_u8(paddr.wrapping_add(9)) as i8,
+            rdram.read_u8(paddr.wrapping_add(10)) as i8,
+        ];
+        Self { col, dir }
+    }
+}
+
+/// Cached transformed vertex (`Vtx`) stored in RSP DMEM vertex buffer.
+#[derive(Clone, Copy, Debug, Default)]
+struct CachedVertex {
+    /// Homogeneous clip coordinates in `S15.16` scale (`i64` avoids intermediate overflow).
+    cx: i64,
+    cy: i64,
+    cz: i64,
+    cw: i64,
+    /// Texture coordinates in `S10.5` after `G_TEXTURE` scaling (`S15.16` internal units).
+    s_16: i32,
+    t_16: i32,
+    /// Lit or raw vertex color `[R, G, B, A]` in `0..=255`.
+    rgba: [u8; 4],
+    /// Pre-projected screen override flags/values for `G_MW_POINTS` (`gSPModifyVertex`).
+    screen_override: Option<ScreenVertexOverride>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ScreenVertexOverride {
+    x_qtr: Option<i16>,
+    y_qtr: Option<i16>,
+    z_16: Option<i32>,
+}
+
+/// Vertex carried through homogeneous clipping (`rgba` scaled by `1 << 16` for linear interp).
+#[derive(Clone, Copy, Debug)]
+struct ClipVertex {
+    cx: i64,
+    cy: i64,
+    cz: i64,
+    cw: i64,
+    s_16: i64,
+    t_16: i64,
+    rgba_16: [i64; 4],
+    screen_override: Option<ScreenVertexOverride>,
+}
+
+impl ClipVertex {
+    fn from_cached(v: &CachedVertex) -> Self {
+        Self {
+            cx: v.cx,
+            cy: v.cy,
+            cz: v.cz,
+            cw: v.cw,
+            s_16: i64::from(v.s_16),
+            t_16: i64::from(v.t_16),
+            rgba_16: [
+                i64::from(v.rgba[0]) << 16,
+                i64::from(v.rgba[1]) << 16,
+                i64::from(v.rgba[2]) << 16,
+                i64::from(v.rgba[3]) << 16,
+            ],
+            screen_override: v.screen_override,
+        }
+    }
+
+    fn lerp(&self, other: &Self, t_q30: i128) -> Self {
+        let interp = |a: i64, b: i64| -> i64 { a + (((i128::from(b - a) * t_q30) >> 30) as i64) };
+        Self {
+            cx: interp(self.cx, other.cx),
+            cy: interp(self.cy, other.cy),
+            cz: interp(self.cz, other.cz),
+            cw: interp(self.cw, other.cw),
+            s_16: interp(self.s_16, other.s_16),
+            t_16: interp(self.t_16, other.t_16),
+            rgba_16: [
+                interp(self.rgba_16[0], other.rgba_16[0]),
+                interp(self.rgba_16[1], other.rgba_16[1]),
+                interp(self.rgba_16[2], other.rgba_16[2]),
+                interp(self.rgba_16[3], other.rgba_16[3]),
+            ],
+            screen_override: None,
+        }
+    }
+}
+
+/// Screen-space vertex prepared for RDP triangle setup.
+#[derive(Clone, Copy, Debug)]
+struct ScreenVertex {
+    /// Screen X in `S15.16` fixed-point pixels.
+    x_16: i32,
+    /// Screen Y in `S15.16` fixed-point pixels.
+    y_16: i32,
+    /// Screen Y quantized to `s11.2` quarter-pixels.
+    y_qtr: i32,
+    /// Screen Z in `S15.16` (`0x0000..=0x7FC0`).
+    z_16: i32,
+    /// Perspective `S` in `S15.16` (scaled by `min_cw / cw` when `persp_tex_en`).
+    s_16: i32,
+    /// Perspective `T` in `S15.16`.
+    t_16: i32,
+    /// Perspective `W` (`1/W`) in `S15.16` (`0x7FFF << 16` at `min_cw`).
+    w_16: i32,
+    /// RGBA `[R, G, B, A]` in `S15.16` (`0..=255 << 16`).
+    rgba_16: [i32; 4],
+}
+
+struct Fast3dState {
+    segments: [u32; 16],
+    projection: Matrix,
+    modelview_stack: [Matrix; MAX_MTX_DEPTH],
+    mv_depth: usize,
+    mvp: Matrix,
+    mvp_raw_words: [u32; 16],
+    viewport: Viewport,
+    lights: [Light; MAX_LIGHTS],
+    lookat: [Light; 2],
+    num_lights: usize,
+    geometry_mode: u32,
+    other_mode_h: u32,
+    other_mode_l: u32,
+    texture_on: bool,
+    texture_tile: u8,
+    texture_level: u8,
+    texture_scale_s: u16,
+    texture_scale_t: u16,
+    clip_ratio_nx: i64,
+    clip_ratio_ny: i64,
+    clip_ratio_px: i64,
+    clip_ratio_py: i64,
+    fog_mul: i16,
+    fog_off: i16,
+    persp_norm: u32,
+    rdp_half_1: u32,
+    rdp_half_2: u32,
+    vtx_cache: [CachedVertex; MAX_VTX_CACHE],
+}
+
+impl Fast3dState {
+    fn new() -> Self {
+        Self {
+            segments: [0; 16],
+            projection: Matrix::identity(),
+            modelview_stack: [Matrix::identity(); MAX_MTX_DEPTH],
+            mv_depth: 0,
+            mvp: Matrix::identity(),
+            mvp_raw_words: [0; 16],
+            viewport: Viewport::default(),
+            lights: [Light::default(); MAX_LIGHTS],
+            lookat: [Light::default(); 2],
+            num_lights: 0,
+            geometry_mode: 0,
+            other_mode_h: 0,
+            other_mode_l: 0,
+            texture_on: false,
+            texture_tile: 0,
+            texture_level: 0,
+            texture_scale_s: 0xFFFF,
+            texture_scale_t: 0xFFFF,
+            // `gspFast3D` defaults frustum guard-band ratios to FRUSTRATIO_2 (`2`).
+            clip_ratio_nx: 2,
+            clip_ratio_ny: 2,
+            clip_ratio_px: 2,
+            clip_ratio_py: 2,
+            fog_mul: 0,
+            fog_off: 0,
+            persp_norm: 0xFFFF,
+            rdp_half_1: 0,
+            rdp_half_2: 0,
+            vtx_cache: [CachedVertex::default(); MAX_VTX_CACHE],
+        }
+    }
+
+    #[inline]
+    fn resolve_addr(&self, seg_addr: u32) -> u32 {
+        let seg = ((seg_addr >> 24) & 0x0F) as usize;
+        let off = seg_addr & 0x00FF_FFFF;
+        self.segments[seg].wrapping_add(off) & 0x00FF_FFFF
+    }
+
+    #[inline]
+    fn modelview(&self) -> &Matrix {
+        &self.modelview_stack[self.mv_depth]
+    }
+
+    #[inline]
+    fn update_mvp(&mut self) {
+        self.mvp = self.modelview_stack[self.mv_depth].mul(&self.projection);
+    }
+
+    fn execute_display_list(&mut self, entry_addr: u32, rdram: &Rdram, out: &mut Vec<u64>) {
+        let mut dl_stack = [0u32; MAX_DL_DEPTH];
+        let mut dl_sp = 0usize;
+        let mut pc = self.resolve_addr(entry_addr);
+
+        for _ in 0..MAX_COMMANDS {
+            let w0 = rdram.read_u32(pc);
+            let w1 = rdram.read_u32(pc.wrapping_add(4));
+            pc = pc.wrapping_add(8);
+
+            let op = (w0 >> 24) as u8;
+            match op {
+                G_SPNOOP | G_LINE3D => {}
+                G_MTX => self.cmd_mtx(w0, w1, rdram),
+                G_MOVEMEM => self.cmd_movemem(w0, w1, rdram),
+                G_VTX => self.cmd_vtx(w0, w1, rdram),
+                G_DL => {
+                    let nopush = ((w0 >> 16) & 0xFF) != 0;
+                    let target = self.resolve_addr(w1);
+                    if !nopush {
+                        if dl_sp < MAX_DL_DEPTH {
+                            dl_stack[dl_sp] = pc;
+                            dl_sp += 1;
+                            pc = target;
+                        }
+                    } else {
+                        pc = target;
+                    }
+                }
+                G_ENDDL => {
+                    if dl_sp == 0 {
+                        break;
+                    }
+                    dl_sp -= 1;
+                    pc = dl_stack[dl_sp];
+                }
+                G_SETGEOMETRYMODE => self.geometry_mode |= w1,
+                G_CLEARGEOMETRYMODE => self.geometry_mode &= !w1,
+                G_SETOTHERMODE_L => {
+                    self.other_mode_l = apply_othermode_bits(self.other_mode_l, w0, w1);
+                    out.push(self.encode_set_other_modes());
+                }
+                G_SETOTHERMODE_H => {
+                    self.other_mode_h = apply_othermode_bits(self.other_mode_h, w0, w1);
+                    out.push(self.encode_set_other_modes());
+                }
+                G_TEXTURE => self.cmd_texture(w0, w1),
+                G_MOVEWORD => self.cmd_moveword(w0, w1),
+                G_POPMTX => {
+                    let count = w1.max(1) as usize;
+                    self.mv_depth = self.mv_depth.saturating_sub(count);
+                    self.update_mvp();
+                }
+                G_CULLDL => {
+                    if self.cmd_culldl(w0, w1) {
+                        if dl_sp == 0 {
+                            break;
+                        }
+                        dl_sp -= 1;
+                        pc = dl_stack[dl_sp];
+                    }
+                }
+                G_TRI1 => self.cmd_tri1(w1, out),
+                G_RDPHALF_1 => self.rdp_half_1 = w1,
+                G_RDPHALF_2 => self.rdp_half_2 = w1,
+                G_RDPHALF_CONT => {}
+                G_TEXRECT | G_TEXRECTFLIP => {
+                    out.push((u64::from(w0) << 32) | u64::from(w1));
+                    // Fast3D follows G_TEXRECT/G_TEXRECTFLIP with G_RDPHALF_1 (s, t)
+                    // and G_RDPHALF_2 (dsdx, dtdy) carrying the second 64-bit RDP word.
+                    let mut word1_hi = self.rdp_half_1;
+                    let mut word1_lo = self.rdp_half_2;
+                    let next_w0 = rdram.read_u32(pc);
+                    if (next_w0 >> 24) as u8 == G_RDPHALF_1 {
+                        word1_hi = rdram.read_u32(pc.wrapping_add(4));
+                        pc = pc.wrapping_add(8);
+                        let after_w0 = rdram.read_u32(pc);
+                        let after_op = (after_w0 >> 24) as u8;
+                        if after_op == G_RDPHALF_2 || after_op == G_RDPHALF_CONT {
+                            word1_lo = rdram.read_u32(pc.wrapping_add(4));
+                            pc = pc.wrapping_add(8);
+                        }
+                    }
+                    out.push((u64::from(word1_hi) << 32) | u64::from(word1_lo));
+                }
+                G_RDPSETOTHERMODE => {
+                    self.other_mode_h = w0 & 0x00FF_FFFF;
+                    self.other_mode_l = w1;
+                    out.push((u64::from(w0) << 32) | u64::from(w1));
+                }
+                G_SETTIMG | G_SETZIMG | G_SETCIMG => {
+                    let phys = self.resolve_addr(w1);
+                    out.push((u64::from(w0) << 32) | u64::from(phys));
+                }
+                G_NOOP | 0xE6..=0xFF => {
+                    out.push((u64::from(w0) << 32) | u64::from(w1));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    #[inline]
+    fn encode_set_other_modes(&self) -> u64 {
+        (u64::from(G_RDPSETOTHERMODE) << 56)
+            | (u64::from(self.other_mode_h & 0x00FF_FFFF) << 32)
+            | u64::from(self.other_mode_l)
+    }
+
+    fn cmd_mtx(&mut self, w0: u32, w1: u32, rdram: &Rdram) {
+        let params = ((w0 >> 16) & 0xFF) as u8;
+        let is_proj = (params & G_MTX_PROJECTION) != 0;
+        let is_load = (params & G_MTX_LOAD) != 0;
+        let is_push = (params & G_MTX_PUSH) != 0;
+        let m = Matrix::from_rdram(rdram, self.resolve_addr(w1));
+
+        if is_proj {
+            // Fast3D projection stack is 1-deep; G_MTX_MUL computes incoming * current (row vectors).
+            self.projection = if is_load { m } else { m.mul(&self.projection) };
+        } else {
+            let base = self.modelview_stack[self.mv_depth];
+            if is_push && self.mv_depth + 1 < MAX_MTX_DEPTH {
+                self.mv_depth += 1;
+            }
+            self.modelview_stack[self.mv_depth] = if is_load { m } else { m.mul(&base) };
+        }
+        self.update_mvp();
+    }
+
+    fn cmd_movemem(&mut self, w0: u32, w1: u32, rdram: &Rdram) {
+        let index = ((w0 >> 16) & 0xFF) as u8;
+        let addr = self.resolve_addr(w1);
+        match index {
+            G_MV_VIEWPORT => self.viewport = Viewport::from_rdram(rdram, addr),
+            G_MV_LOOKATY => self.lookat[1] = Light::from_rdram(rdram, addr),
+            G_MV_LOOKATX => self.lookat[0] = Light::from_rdram(rdram, addr),
+            G_MV_L0..=G_MV_L7 => {
+                let slot = ((index - G_MV_L0) / 2) as usize;
+                if slot < MAX_LIGHTS {
+                    self.lights[slot] = Light::from_rdram(rdram, addr);
+                }
+            }
+            G_MV_MATRIX_1 => self.load_force_matrix_slice(rdram, addr, 0),
+            G_MV_MATRIX_2 => self.load_force_matrix_slice(rdram, addr, 4),
+            G_MV_MATRIX_3 => self.load_force_matrix_slice(rdram, addr, 8),
+            G_MV_MATRIX_4 => self.load_force_matrix_slice(rdram, addr, 12),
+            _ => {}
+        }
+    }
+
+    fn load_force_matrix_slice(&mut self, rdram: &Rdram, addr: u32, word_base: usize) {
+        for i in 0..4 {
+            self.mvp_raw_words[word_base + i] = rdram.read_u32(addr.wrapping_add((i as u32) * 4));
+        }
+        for r in 0..4 {
+            for c in 0..4 {
+                let elem = r * 4 + c;
+                let int_word = self.mvp_raw_words[elem / 2];
+                let frac_word = self.mvp_raw_words[8 + elem / 2];
+                let shift = if (elem & 1) == 0 { 16 } else { 0 };
+                let int_part = ((int_word >> shift) & 0xFFFF) as u16 as i16;
+                let frac_part = ((frac_word >> shift) & 0xFFFF) as u16;
+                self.mvp.m[r][c] = (i32::from(int_part) << 16) | i32::from(frac_part);
+            }
+        }
+    }
+
+    fn cmd_texture(&mut self, w0: u32, w1: u32) {
+        self.texture_level = ((w0 >> 11) & 0x07) as u8;
+        self.texture_tile = ((w0 >> 8) & 0x07) as u8;
+        self.texture_on = (w0 & 0xFF) != 0;
+        self.texture_scale_s = ((w1 >> 16) & 0xFFFF) as u16;
+        self.texture_scale_t = (w1 & 0xFFFF) as u16;
+    }
+
+    fn cmd_moveword(&mut self, w0: u32, w1: u32) {
+        let offset = ((w0 >> 8) & 0xFFFF) as u16;
+        let index = (w0 & 0xFF) as u8;
+        match index {
+            G_MW_MATRIX => {
+                let idx = (offset as usize) / 4;
+                if idx < 16 {
+                    self.mvp_raw_words[idx] = w1;
+                    let elem_pair = idx & 7;
+                    let base_elem = elem_pair * 2;
+                    for sub in 0..2 {
+                        let elem = base_elem + sub;
+                        let r = elem / 4;
+                        let c = elem % 4;
+                        let int_word = self.mvp_raw_words[elem_pair];
+                        let frac_word = self.mvp_raw_words[8 + elem_pair];
+                        let shift = if sub == 0 { 16 } else { 0 };
+                        let int_part = ((int_word >> shift) & 0xFFFF) as u16 as i16;
+                        let frac_part = ((frac_word >> shift) & 0xFFFF) as u16;
+                        self.mvp.m[r][c] = (i32::from(int_part) << 16) | i32::from(frac_part);
+                    }
+                }
+            }
+            G_MW_NUMLIGHT => {
+                // Fast3D `NUML(n)` encodes `((n + 1) * 32) + 0x8000_0000`.
+                let raw = (w1 & 0xFFFF) as usize;
+                self.num_lights = (raw / 32).saturating_sub(1).min(MAX_LIGHTS - 1);
+            }
+            G_MW_CLIP => {
+                let ratio = i64::from((w1 as i16).unsigned_abs()).clamp(1, 6);
+                match offset {
+                    G_MWO_CLIP_RNX => self.clip_ratio_nx = ratio,
+                    G_MWO_CLIP_RNY => self.clip_ratio_ny = ratio,
+                    G_MWO_CLIP_RPX => self.clip_ratio_px = ratio,
+                    G_MWO_CLIP_RPY => self.clip_ratio_py = ratio,
+                    _ => {}
+                }
+            }
+            G_MW_SEGMENT => {
+                let seg = ((offset as usize) / 4) & 0x0F;
+                self.segments[seg] = w1 & 0x00FF_FFFF;
+            }
+            G_MW_FOG => {
+                self.fog_mul = (w1 >> 16) as i16;
+                self.fog_off = (w1 & 0xFFFF) as i16;
+            }
+            G_MW_LIGHTCOL => {
+                let slot = (offset as usize) / 32;
+                if slot < MAX_LIGHTS {
+                    self.lights[slot].col = [
+                        ((w1 >> 24) & 0xFF) as u8,
+                        ((w1 >> 16) & 0xFF) as u8,
+                        ((w1 >> 8) & 0xFF) as u8,
+                    ];
+                }
+            }
+            G_MW_POINTS => {
+                let slot = (offset as usize) / 40;
+                let field = (offset as usize) % 40;
+                if slot < MAX_VTX_CACHE {
+                    let v = &mut self.vtx_cache[slot];
+                    match field {
+                        G_MWO_POINT_RGBA => {
+                            v.rgba = [
+                                ((w1 >> 24) & 0xFF) as u8,
+                                ((w1 >> 16) & 0xFF) as u8,
+                                ((w1 >> 8) & 0xFF) as u8,
+                                (w1 & 0xFF) as u8,
+                            ];
+                        }
+                        G_MWO_POINT_ST => {
+                            let s = (w1 >> 16) as i16;
+                            let t = (w1 & 0xFFFF) as i16;
+                            v.s_16 = scale_tex_coord(s, self.texture_scale_s);
+                            v.t_16 = scale_tex_coord(t, self.texture_scale_t);
+                        }
+                        G_MWO_POINT_XYSCREEN => {
+                            let x_qtr = (w1 >> 16) as i16;
+                            let y_qtr = (w1 & 0xFFFF) as i16;
+                            let ov = v.screen_override.get_or_insert(ScreenVertexOverride {
+                                x_qtr: None,
+                                y_qtr: None,
+                                z_16: None,
+                            });
+                            ov.x_qtr = Some(x_qtr);
+                            ov.y_qtr = Some(y_qtr);
+                        }
+                        G_MWO_POINT_ZSCREEN => {
+                            let ov = v.screen_override.get_or_insert(ScreenVertexOverride {
+                                x_qtr: None,
+                                y_qtr: None,
+                                z_16: None,
+                            });
+                            ov.z_16 = Some((w1 as i32) & 0x7FFF_FFFF);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            G_MW_PERSPNORM => self.persp_norm = w1,
+            _ => {}
+        }
+    }
+
+    fn cmd_vtx(&mut self, w0: u32, w1: u32, rdram: &Rdram) {
+        let n = (((w0 >> 20) & 0x0F) + 1) as usize;
+        let v0 = ((w0 >> 16) & 0x0F) as usize;
+        let addr = self.resolve_addr(w1);
+
+        for i in 0..n {
+            let slot = v0 + i;
+            if slot >= MAX_VTX_CACHE {
+                break;
+            }
+            let base = addr.wrapping_add((i as u32) * 16);
+            let x = i64::from(rdram.read_u16(base) as i16);
+            let y = i64::from(rdram.read_u16(base.wrapping_add(2)) as i16);
+            let z = i64::from(rdram.read_u16(base.wrapping_add(4)) as i16);
+            let raw_s = rdram.read_u16(base.wrapping_add(8)) as i16;
+            let raw_t = rdram.read_u16(base.wrapping_add(10)) as i16;
+            let c0 = rdram.read_u8(base.wrapping_add(12));
+            let c1 = rdram.read_u8(base.wrapping_add(13));
+            let c2 = rdram.read_u8(base.wrapping_add(14));
+            let c3 = rdram.read_u8(base.wrapping_add(15));
+
+            // Row-vector transform by MVP (`S15.16` elements * integer ob -> `S15.16` clip space).
+            let m = &self.mvp.m;
+            let cx = x * i64::from(m[0][0])
+                + y * i64::from(m[1][0])
+                + z * i64::from(m[2][0])
+                + i64::from(m[3][0]);
+            let cy = x * i64::from(m[0][1])
+                + y * i64::from(m[1][1])
+                + z * i64::from(m[2][1])
+                + i64::from(m[3][1]);
+            let cz = x * i64::from(m[0][2])
+                + y * i64::from(m[1][2])
+                + z * i64::from(m[2][2])
+                + i64::from(m[3][2]);
+            let cw = x * i64::from(m[0][3])
+                + y * i64::from(m[1][3])
+                + z * i64::from(m[2][3])
+                + i64::from(m[3][3]);
+
+            let (rgba, texgen_st) = if (self.geometry_mode & G_LIGHTING) != 0 {
+                let n = [c0 as i8, c1 as i8, c2 as i8];
+                let nn = self.transform_normal_q14(n);
+                let lit = self.evaluate_lights(nn, c3);
+                let gen_st = if (self.geometry_mode & G_TEXTURE_GEN) != 0 {
+                    Some(self.evaluate_texgen(nn))
+                } else {
+                    None
+                };
+                (lit, gen_st)
+            } else {
+                ([c0, c1, c2, c3], None)
+            };
+
+            let (s_16, t_16) = if let Some((gs, gt)) = texgen_st {
+                (
+                    scale_tex_coord(gs, self.texture_scale_s),
+                    scale_tex_coord(gt, self.texture_scale_t),
+                )
+            } else {
+                (
+                    scale_tex_coord(raw_s, self.texture_scale_s),
+                    scale_tex_coord(raw_t, self.texture_scale_t),
+                )
+            };
+
+            self.vtx_cache[slot] = CachedVertex {
+                cx,
+                cy,
+                cz,
+                cw,
+                s_16,
+                t_16,
+                rgba,
+                screen_override: None,
+            };
+        }
+    }
+
+    /// Transforms object-space normal `n` by upper-left 3x3 of `modelview` and normalizes
+    /// to unit length in `Q14` (`1.0 == 16384`).
+    fn transform_normal_q14(&self, n: [i8; 3]) -> [i32; 3] {
+        let mv = &self.modelview().m;
+        let nx = i128::from(n[0]);
+        let ny = i128::from(n[1]);
+        let nz = i128::from(n[2]);
+
+        let tx = nx * i128::from(mv[0][0]) + ny * i128::from(mv[1][0]) + nz * i128::from(mv[2][0]);
+        let ty = nx * i128::from(mv[0][1]) + ny * i128::from(mv[1][1]) + nz * i128::from(mv[2][1]);
+        let tz = nx * i128::from(mv[0][2]) + ny * i128::from(mv[1][2]) + nz * i128::from(mv[2][2]);
+
+        let len_sq = (tx * tx + ty * ty + tz * tz) as u128;
+        if len_sq == 0 {
+            return [0, 0, 0];
+        }
+        let len = isqrt_u128(len_sq) as i128;
+        if len == 0 {
+            return [0, 0, 0];
+        }
+        [
+            ((tx << 14) / len) as i32,
+            ((ty << 14) / len) as i32,
+            ((tz << 14) / len) as i32,
+        ]
+    }
+
+    /// Evaluates ambient (`lights[num_lights]`) + directional lights (`lights[0..num_lights]`)
+    /// against unit eye-space normal `nn` (`Q14`), returning clamped `[R, G, B, A]`.
+    fn evaluate_lights(&self, nn: [i32; 3], alpha: u8) -> [u8; 4] {
+        let ambient = &self.lights[self.num_lights];
+        let mut r = i64::from(ambient.col[0]) * 16_384 * 127;
+        let mut g = i64::from(ambient.col[1]) * 16_384 * 127;
+        let mut b = i64::from(ambient.col[2]) * 16_384 * 127;
+
+        for light in &self.lights[..self.num_lights] {
+            let dot = i64::from(nn[0]) * i64::from(light.dir[0])
+                + i64::from(nn[1]) * i64::from(light.dir[1])
+                + i64::from(nn[2]) * i64::from(light.dir[2]);
+            if dot > 0 {
+                r += i64::from(light.col[0]) * dot;
+                g += i64::from(light.col[1]) * dot;
+                b += i64::from(light.col[2]) * dot;
+            }
+        }
+
+        const UNIT_SCALE: i64 = 16_384 * 127;
+        let clamp_u8 =
+            |val: i64| -> u8 { ((val + UNIT_SCALE / 2) / UNIT_SCALE).clamp(0, 255) as u8 };
+        [clamp_u8(r), clamp_u8(g), clamp_u8(b), alpha]
+    }
+
+    /// Spherical / linear environment texgen from unit eye-space normal `nn` (`Q14`) and `LookAt`.
+    fn evaluate_texgen(&self, nn: [i32; 3]) -> (i16, i16) {
+        let dot_axis = |axis: &Light| -> i32 {
+            let d = i64::from(nn[0]) * i64::from(axis.dir[0])
+                + i64::from(nn[1]) * i64::from(axis.dir[1])
+                + i64::from(nn[2]) * i64::from(axis.dir[2]);
+            // Convert `Q14 * 127` back to `Q14` (`[-16384, +16384]`).
+            (d / 127).clamp(-16_384, 16_384) as i32
+        };
+
+        let mut u_q14 = dot_axis(&self.lookat[0]);
+        let mut v_q14 = dot_axis(&self.lookat[1]);
+        if (self.geometry_mode & G_TEXTURE_GEN_LINEAR) != 0 {
+            u_q14 = linearize_texgen_q14(u_q14);
+            v_q14 = linearize_texgen_q14(v_q14);
+        }
+
+        // Map `[-1, +1]` (`[-16384, +16384]`) to `[0, 32767]` (`[0, 1.0)` in `S0.15`), so
+        // `gSPTexture(width << 6, height << 6, ...)` scales directly into `S10.5` texels
+        // (`ultra64.ca` Programming Manual Ch. 11).
+        let to_s0_15 = |q14: i32| -> i16 { (q14 + 16_384).clamp(0, 32_767) as i16 };
+        (to_s0_15(u_q14), to_s0_15(v_q14))
+    }
+
+    fn cmd_culldl(&self, w0: u32, w1: u32) -> bool {
+        let v0 = ((w0 & 0xFFFF) as usize) / 40;
+        let vn = ((w1 & 0xFFFF) as usize) / 40;
+        if v0 > vn || vn >= MAX_VTX_CACHE {
+            return false;
+        }
+        let mut all_outside_mask = 0x3Fu8;
+        for v in &self.vtx_cache[v0..=vn] {
+            all_outside_mask &= self.clip_outcode(v.cx, v.cy, v.cz, v.cw);
+            if all_outside_mask == 0 {
+                return false;
+            }
+        }
+        true
+    }
+
+    #[inline]
+    fn clip_outcode(&self, cx: i64, cy: i64, cz: i64, cw: i64) -> u8 {
+        let mut code = 0u8;
+        if cx < -cw * self.clip_ratio_nx {
+            code |= 1 << 0;
+        }
+        if cx > cw * self.clip_ratio_px {
+            code |= 1 << 1;
+        }
+        if cy < -cw * self.clip_ratio_ny {
+            code |= 1 << 2;
+        }
+        if cy > cw * self.clip_ratio_py {
+            code |= 1 << 3;
+        }
+        if cz < -cw || cw <= 0 {
+            code |= 1 << 4;
+        }
+        if cz > cw {
+            code |= 1 << 5;
+        }
+        code
+    }
+
+    fn cmd_tri1(&self, w1: u32, out: &mut Vec<u64>) {
+        let flag = ((w1 >> 24) & 0xFF) as u8;
+        let i0 = (((w1 >> 16) & 0xFF) as usize) / 10;
+        let i1 = (((w1 >> 8) & 0xFF) as usize) / 10;
+        let i2 = ((w1 & 0xFF) as usize) / 10;
+        if i0 >= MAX_VTX_CACHE || i1 >= MAX_VTX_CACHE || i2 >= MAX_VTX_CACHE {
+            return;
+        }
+
+        let mut cv0 = ClipVertex::from_cached(&self.vtx_cache[i0]);
+        let mut cv1 = ClipVertex::from_cached(&self.vtx_cache[i1]);
+        let mut cv2 = ClipVertex::from_cached(&self.vtx_cache[i2]);
+
+        // Flat shading uses the provoking vertex selected by `flag` (`0..=2`).
+        if (self.geometry_mode & G_SHADE) != 0 && (self.geometry_mode & G_SHADING_SMOOTH) == 0 {
+            let flat_rgba = match flag {
+                1 => cv1.rgba_16,
+                2 => cv2.rgba_16,
+                _ => cv0.rgba_16,
+            };
+            cv0.rgba_16 = flat_rgba;
+            cv1.rgba_16 = flat_rgba;
+            cv2.rgba_16 = flat_rgba;
+        }
+
+        let c0 = self.clip_outcode(cv0.cx, cv0.cy, cv0.cz, cv0.cw);
+        let c1 = self.clip_outcode(cv1.cx, cv1.cy, cv1.cz, cv1.cw);
+        let c2 = self.clip_outcode(cv2.cx, cv2.cy, cv2.cz, cv2.cw);
+
+        if (c0 & c1 & c2) != 0 {
+            return;
+        }
+
+        // Fast path when all 3 vertices lie strictly inside the frustum with cw > 0.
+        if (c0 | c1 | c2) == 0 && cv0.cw > 0 && cv1.cw > 0 && cv2.cw > 0 {
+            self.emit_triangle(&cv0, &cv1, &cv2, out);
+            return;
+        }
+
+        let clipped = self.clip_polygon([cv0, cv1, cv2]);
+        if clipped.len() < 3 {
+            return;
+        }
+        for i in 1..clipped.len() - 1 {
+            self.emit_triangle(&clipped[0], &clipped[i], &clipped[i + 1], out);
+        }
+    }
+
+    fn clip_polygon(&self, tri: [ClipVertex; 3]) -> Vec<ClipVertex> {
+        let mut poly = vec![tri[0], tri[1], tri[2]];
+        let planes: [(i64, usize, i64); 6] = [
+            (1, 0, self.clip_ratio_nx),  // cx + ratio_nx * cw >= 0
+            (-1, 0, self.clip_ratio_px), // -cx + ratio_px * cw >= 0
+            (1, 1, self.clip_ratio_ny),  // cy + ratio_ny * cw >= 0
+            (-1, 1, self.clip_ratio_py), // -cy + ratio_py * cw >= 0
+            (1, 2, 1),                   // cz + cw >= 0
+            (-1, 2, 1),                  // -cz + cw >= 0
+        ];
+
+        for (sign, axis, ratio) in planes {
+            if poly.is_empty() {
+                break;
+            }
+            let dist = |v: &ClipVertex| -> i128 {
+                let coord = match axis {
+                    0 => v.cx,
+                    1 => v.cy,
+                    _ => v.cz,
+                };
+                i128::from(coord) * i128::from(sign) + i128::from(v.cw) * i128::from(ratio)
+            };
+
+            let mut next = Vec::with_capacity(poly.len() + 2);
+            let len = poly.len();
+            for i in 0..len {
+                let a = &poly[i];
+                let b = &poly[(i + 1) % len];
+                let da = dist(a);
+                let db = dist(b);
+                let a_in = da >= 0;
+                let b_in = db >= 0;
+
+                if a_in && b_in {
+                    next.push(*b);
+                } else if a_in && !b_in {
+                    let denom = da - db;
+                    if denom != 0 {
+                        let t_q30 = (da << 30) / denom;
+                        next.push(a.lerp(b, t_q30));
+                    }
+                } else if !a_in && b_in {
+                    let denom = da - db;
+                    if denom != 0 {
+                        let t_q30 = (da << 30) / denom;
+                        next.push(a.lerp(b, t_q30));
+                    }
+                    next.push(*b);
+                }
+            }
+            poly = next;
+        }
+
+        poly.retain(|v| v.cw > 0);
+        poly
+    }
+
+    fn project_vertex(&self, v: &ClipVertex, min_cw: i64, persp_tex: bool) -> ScreenVertex {
+        let cw = i128::from(v.cw.max(1));
+
+        // Viewport `vscale`/`vtrans` are in `S13.2` (quarter pixels); `<< 14` converts to `S15.16`.
+        let (x_16, y_16, y_qtr) = if let Some(ov) = v.screen_override {
+            let x = ov.x_qtr.map(|q| i32::from(q) << 14).unwrap_or_else(|| {
+                (((i128::from(v.cx) * (i128::from(self.viewport.vscale[0]) << 14)) / cw)
+                    + (i128::from(self.viewport.vtrans[0]) << 14)) as i32
+            });
+            let (y, yq) = match ov.y_qtr {
+                Some(q) => (i32::from(q) << 14, i32::from(q)),
+                None => {
+                    let y16 = (((i128::from(v.cy) * (i128::from(self.viewport.vscale[1]) << 14))
+                        / cw)
+                        + (i128::from(self.viewport.vtrans[1]) << 14))
+                        as i32;
+                    (y16, (y16 + 0x2000) >> 14)
+                }
+            };
+            (x, y, yq)
+        } else {
+            let x16 = (((i128::from(v.cx) * (i128::from(self.viewport.vscale[0]) << 14)) / cw)
+                + (i128::from(self.viewport.vtrans[0]) << 14)) as i32;
+            let y16 = (((i128::from(v.cy) * (i128::from(self.viewport.vscale[1]) << 14)) / cw)
+                + (i128::from(self.viewport.vtrans[1]) << 14)) as i32;
+            let yq = (y16 + 0x2000) >> 14;
+            (x16, y16, yq)
+        };
+
+        // Screen Z = 32 * ((cz / cw) * vscale[2] + vtrans[2]) in `S15.16` (`ultra64.ca`).
+        let z_16 = v.screen_override.and_then(|ov| ov.z_16).unwrap_or_else(|| {
+            ((((i128::from(v.cz) * i128::from(self.viewport.vscale[2])) << 21) / cw)
+                + (i128::from(self.viewport.vtrans[2]) << 21))
+                .clamp(0, 0x7FFF_FFFF) as i32
+        });
+
+        let (s_16, t_16, w_16) = if persp_tex {
+            let min_w = i128::from(min_cw.max(1));
+            let s = ((i128::from(v.s_16) * min_w) / cw) as i32;
+            let t = ((i128::from(v.t_16) * min_w) / cw) as i32;
+            let w = (((0x7FFFi128 << 16) * min_w) / cw).clamp(0, 0x7FFF_FFFF) as i32;
+            (s, t, w)
+        } else {
+            (v.s_16 as i32, v.t_16 as i32, 0x7FFF_0000u32 as i32)
+        };
+
+        ScreenVertex {
+            x_16,
+            y_16,
+            y_qtr,
+            z_16,
+            s_16,
+            t_16,
+            w_16,
+            rgba_16: [
+                v.rgba_16[0] as i32,
+                v.rgba_16[1] as i32,
+                v.rgba_16[2] as i32,
+                v.rgba_16[3] as i32,
+            ],
+        }
+    }
+
+    fn emit_triangle(
+        &self,
+        cv0: &ClipVertex,
+        cv1: &ClipVertex,
+        cv2: &ClipVertex,
+        out: &mut Vec<u64>,
+    ) {
+        let persp_tex = (self.other_mode_h & (1 << G_MDSFT_TEXTPERSP)) != 0;
+        let min_cw = cv0.cw.min(cv1.cw).min(cv2.cw).max(1);
+
+        let sv0 = self.project_vertex(cv0, min_cw, persp_tex);
+        let sv1 = self.project_vertex(cv1, min_cw, persp_tex);
+        let sv2 = self.project_vertex(cv2, min_cw, persp_tex);
+
+        // Screen-space signed area for backface/frontface culling (`ultra64.ca`).
+        let area = i128::from(sv1.x_16 - sv0.x_16) * i128::from(sv2.y_16 - sv0.y_16)
+            - i128::from(sv1.y_16 - sv0.y_16) * i128::from(sv2.x_16 - sv0.x_16);
+        if area == 0 {
+            return;
+        }
+        if (self.geometry_mode & G_CULL_BACK) != 0 && area > 0 {
+            return;
+        }
+        if (self.geometry_mode & G_CULL_FRONT) != 0 && area < 0 {
+            return;
+        }
+
+        // Sort vertices top-to-bottom by Y (`yh <= ym <= yl`, n64brew "Reality Display Processor/Commands").
+        let mut verts = [sv0, sv1, sv2];
+        if verts[0].y_qtr > verts[1].y_qtr {
+            verts.swap(0, 1);
+        }
+        if verts[1].y_qtr > verts[2].y_qtr {
+            verts.swap(1, 2);
+        }
+        if verts[0].y_qtr > verts[1].y_qtr {
+            verts.swap(0, 1);
+        }
+        let [vh, vm, vl] = verts;
+
+        let yh = vh.y_qtr.clamp(-8192, 8191);
+        let ym = vm.y_qtr.clamp(-8192, 8191);
+        let yl = vl.y_qtr.clamp(-8192, 8191);
+        if yh == yl {
+            return;
+        }
+
+        // Exact pixel deltas in `S15.16` (1 pixel = `1 << 16`).
+        let dx_hm = i128::from(vm.x_16 - vh.x_16);
+        let dy_hm = i128::from(vm.y_16 - vh.y_16);
+        let dx_hl = i128::from(vl.x_16 - vh.x_16);
+        let dy_hl = i128::from(vl.y_16 - vh.y_16);
+        let dx_ml = i128::from(vl.x_16 - vm.x_16);
+        let dy_ml = i128::from(vl.y_16 - vm.y_16);
+
+        let det = dx_hm * dy_hl - dx_hl * dy_hm;
+        if det == 0 || dy_hl == 0 {
+            return;
+        }
+
+        // `lmajor = 1` when the major edge (vh -> vl) lies to the left of the middle vertex.
+        let lmajor = u64::from(det > 0);
+
+        let dxhdy =
+            ((dx_hl << 16) / dy_hl).clamp(i128::from(i32::MIN), i128::from(i32::MAX)) as i32;
+        let dxmdy = if dy_hm != 0 {
+            ((dx_hm << 16) / dy_hm).clamp(i128::from(i32::MIN), i128::from(i32::MAX)) as i32
+        } else {
+            0
+        };
+        let dxldy = if dy_ml != 0 {
+            ((dx_ml << 16) / dy_ml).clamp(i128::from(i32::MIN), i128::from(i32::MAX)) as i32
+        } else {
+            0
+        };
+
+        // Pre-step major and middle edges from `vh.y` back to `floor(yh)` (`yh & !3` in `s11.2`).
+        let floor_yh_16 = (yh & !3) << 14;
+        let dy_sub = i128::from(floor_yh_16 - vh.y_16);
+        let xh = vh
+            .x_16
+            .wrapping_add(((i128::from(dxhdy) * dy_sub) >> 16) as i32);
+        let xm = vh
+            .x_16
+            .wrapping_add(((i128::from(dxmdy) * dy_sub) >> 16) as i32);
+        let xl = vm.x_16;
+
+        let shade = (self.geometry_mode & G_SHADE) != 0;
+        let texture = self.texture_on;
+        let zbuffer = (self.geometry_mode & G_ZBUFFER) != 0;
+
+        let cmd =
+            RDP_TRI_BASE | (u64::from(shade) << 2) | (u64::from(texture) << 1) | u64::from(zbuffer);
+
+        let word0 = (cmd << 56)
+            | (lmajor << 55)
+            | (u64::from(self.texture_level & 0x07) << 51)
+            | (u64::from(self.texture_tile & 0x07) << 48)
+            | ((u64::from(yl as u16) & 0x3FFF) << 32)
+            | ((u64::from(ym as u16) & 0x3FFF) << 16)
+            | (u64::from(yh as u16) & 0x3FFF);
+
+        let word1 = (((xl as u64) & 0x0FFF_FFFF) << 32) | ((dxldy as u64) & 0x3FFF_FFFF);
+        let word2 = (((xh as u64) & 0x0FFF_FFFF) << 32) | ((dxhdy as u64) & 0x3FFF_FFFF);
+        let word3 = (((xm as u64) & 0x0FFF_FFFF) << 32) | ((dxmdy as u64) & 0x3FFF_FFFF);
+
+        out.push(word0);
+        out.push(word1);
+        out.push(word2);
+        out.push(word3);
+
+        let grads = |a_h: i32, a_m: i32, a_l: i32| -> (i32, i32, i32, i32) {
+            let da_hm = i128::from(a_m - a_h);
+            let da_hl = i128::from(a_l - a_h);
+            let dadx = (((da_hm * dy_hl - da_hl * dy_hm) << 16) / det)
+                .clamp(i128::from(i32::MIN), i128::from(i32::MAX)) as i32;
+            let dady = (((dx_hm * da_hl - dx_hl * da_hm) << 16) / det)
+                .clamp(i128::from(i32::MIN), i128::from(i32::MAX)) as i32;
+            let dade =
+                ((da_hl << 16) / dy_hl).clamp(i128::from(i32::MIN), i128::from(i32::MAX)) as i32;
+            let a_start = a_h.wrapping_add(((i128::from(dade) * dy_sub) >> 16) as i32);
+            (a_start, dadx, dade, dady)
+        };
+
+        if shade {
+            let (r, drdx, drde, drdy) = grads(vh.rgba_16[0], vm.rgba_16[0], vl.rgba_16[0]);
+            let (g, dgdx, dgde, dgdy) = grads(vh.rgba_16[1], vm.rgba_16[1], vl.rgba_16[1]);
+            let (b, dbdx, dbde, dbdy) = grads(vh.rgba_16[2], vm.rgba_16[2], vl.rgba_16[2]);
+            let (a, dadx, dade, dady) = grads(vh.rgba_16[3], vm.rgba_16[3], vl.rgba_16[3]);
+            out.extend_from_slice(&[
+                pack_4x_int(r, g, b, a),
+                pack_4x_int(drdx, dgdx, dbdx, dadx),
+                pack_4x_frac(r, g, b, a),
+                pack_4x_frac(drdx, dgdx, dbdx, dadx),
+                pack_4x_int(drde, dgde, dbde, dade),
+                pack_4x_int(drdy, dgdy, dbdy, dady),
+                pack_4x_frac(drde, dgde, dbde, dade),
+                pack_4x_frac(drdy, dgdy, dbdy, dady),
+            ]);
+        }
+
+        if texture {
+            let (s, dsdx, dsde, dsdy) = grads(vh.s_16, vm.s_16, vl.s_16);
+            let (t, dtdx, dtde, dtdy) = grads(vh.t_16, vm.t_16, vl.t_16);
+            let (w, dwdx, dwde, dwdy) = grads(vh.w_16, vm.w_16, vl.w_16);
+            out.extend_from_slice(&[
+                pack_3x_int(s, t, w),
+                pack_3x_int(dsdx, dtdx, dwdx),
+                pack_3x_frac(s, t, w),
+                pack_3x_frac(dsdx, dtdx, dwdx),
+                pack_3x_int(dsde, dtde, dwde),
+                pack_3x_int(dsdy, dtdy, dwdy),
+                pack_3x_frac(dsde, dtde, dwde),
+                pack_3x_frac(dsdy, dtdy, dwdy),
+            ]);
+        }
+
+        if zbuffer {
+            let (z, dzdx, dzde, dzdy) = grads(vh.z_16, vm.z_16, vl.z_16);
+            out.push(((z as u32 as u64) << 32) | (dzdx as u32 as u64));
+            out.push(((dzde as u32 as u64) << 32) | (dzdy as u32 as u64));
+        }
+    }
+}
+
+#[inline]
+fn apply_othermode_bits(cur: u32, w0: u32, w1: u32) -> u32 {
+    let sft = (w0 >> 8) & 0xFF;
+    let len = w0 & 0xFF;
+    if sft >= 32 || len == 0 {
+        return cur;
+    }
+    let mask = if len >= 32 || sft + len >= 32 {
+        u32::MAX << sft
+    } else {
+        ((1u32 << len) - 1) << sft
+    };
+    (cur & !mask) | (w1 & mask)
+}
+
+#[inline]
+fn scale_tex_coord(tc: i16, scale: u16) -> i32 {
+    // `tc` is `S10.5` (`i16`) and `scale` is `0.16` unsigned (`u16`); their product is directly
+    // in `S10.21`, i.e., `S15.16` where the integer half `.i` holds `S10.5` texel units.
+    (i64::from(tc) * i64::from(scale)) as i32
+}
+
+#[inline]
+fn pack_4x_int(a: i32, b: i32, c: i32, d: i32) -> u64 {
+    (u64::from(((a >> 16) & 0xFFFF) as u16) << 48)
+        | (u64::from(((b >> 16) & 0xFFFF) as u16) << 32)
+        | (u64::from(((c >> 16) & 0xFFFF) as u16) << 16)
+        | u64::from(((d >> 16) & 0xFFFF) as u16)
+}
+
+#[inline]
+fn pack_4x_frac(a: i32, b: i32, c: i32, d: i32) -> u64 {
+    (u64::from((a & 0xFFFF) as u16) << 48)
+        | (u64::from((b & 0xFFFF) as u16) << 32)
+        | (u64::from((c & 0xFFFF) as u16) << 16)
+        | u64::from((d & 0xFFFF) as u16)
+}
+
+#[inline]
+fn pack_3x_int(a: i32, b: i32, c: i32) -> u64 {
+    (u64::from(((a >> 16) & 0xFFFF) as u16) << 48)
+        | (u64::from(((b >> 16) & 0xFFFF) as u16) << 32)
+        | (u64::from(((c >> 16) & 0xFFFF) as u16) << 16)
+}
+
+#[inline]
+fn pack_3x_frac(a: i32, b: i32, c: i32) -> u64 {
+    (u64::from((a & 0xFFFF) as u16) << 48)
+        | (u64::from((b & 0xFFFF) as u16) << 32)
+        | (u64::from((c & 0xFFFF) as u16) << 16)
+}
+
+/// Integer square root (`floor(sqrt(n))`) for `u128` without floating point.
+fn isqrt_u128(n: u128) -> u128 {
+    if n == 0 {
+        return 0;
+    }
+    let mut x = 1u128 << (128 - n.leading_zeros()).div_ceil(2);
+    loop {
+        let next = (x + n / x) >> 1;
+        if next >= x {
+            return x;
+        }
+        x = next;
+    }
+}
+
+/// Piecewise-linear integer `1 - 2*acos(x)/pi` approximation in `Q14` (`[-16384, +16384]`)
+/// for `G_TEXTURE_GEN_LINEAR` without floating point (`ultra64.ca` Programming Manual Ch. 11).
+fn linearize_texgen_q14(x_q14: i32) -> i32 {
+    // Table of `round(16384 * cos(k * pi / 32))` for `k = 0..=16` (`[1.0 .. 0.0]`).
+    const COS_Q14: [i32; 17] = [
+        16384, 16305, 16069, 15679, 15137, 14449, 13623, 12665, 11585, 10394, 9102, 7723, 6270,
+        4756, 3196, 1606, 0,
+    ];
+    let sign = if x_q14 < 0 { -1 } else { 1 };
+    let ax = x_q14.abs().min(16_384);
+    for k in 0..16 {
+        let hi = COS_Q14[k];
+        let lo = COS_Q14[k + 1];
+        if ax >= lo {
+            let span = (hi - lo).max(1);
+            // `k_frac` in `[0, 1024]` representing angle `theta / (pi / 2)` in `[0, 16384]`.
+            let theta_q14 = (k as i32) * 1024 + ((hi - ax) * 1024) / span;
+            let linear = 16_384 - theta_q14;
+            return sign * linear.clamp(0, 16_384);
+        }
+    }
+    0
+}

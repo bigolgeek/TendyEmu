@@ -3,6 +3,7 @@
 //! and HLE task dispatch (n64brew, "Reality Signal Processor").
 
 pub mod audio_hle;
+pub mod gfx_hle;
 
 use crate::mi::{Mi, MiInterrupt};
 use crate::rdram::Rdram;
@@ -94,12 +95,14 @@ impl OsTask {
 /// touching AI or bus wiring.
 pub fn run_hle_task(task: &OsTask, dmem: &mut [u8; SP_DMEM_SIZE], rdram: &mut Rdram) -> bool {
     match task.task_type {
+        OS_TASK_GFX => {
+            gfx_hle::submit_gfx_task(task, dmem, rdram);
+            true
+        }
         OS_TASK_AUDIO => {
             audio_hle::run_audio_task(task, dmem, rdram);
             true
         }
-        // Graphics (`OS_TASK_GFX` = 1) and other task types are left for #166; mark done and
-        // raise the SP interrupt so games do not hang waiting for task completion.
         t if t != 0 => true,
         _ => false,
     }
