@@ -1,8 +1,10 @@
 //! N64 cartridge loading, byte-order normalisation, header parsing, and load refusals.
 
 pub mod header;
+pub mod save_type;
 
 pub use header::{HEADER_PREFIX, HEADER_SIZE, Header, Media};
+pub use save_type::{SaveType, detect_homebrew_header, detect_save_type, lookup_cart_id};
 
 use std::fmt;
 use tendy_core::{CartIdentity, crc32};
@@ -124,6 +126,8 @@ pub struct Cartridge {
     pub byte_order: ByteOrder,
     /// IEEE CRC-32 of the original input bytes before normalisation (spec `02-nintendo-64.md` §2.1).
     pub crc32: u32,
+    /// Detected save chip type (`02-nintendo-64.md` §4).
+    pub save_type: SaveType,
 }
 
 impl Cartridge {
@@ -138,12 +142,20 @@ impl Cartridge {
         let raw_crc32 = crc32(&bytes);
         byte_order.normalise(&mut bytes);
         let header = Header::parse(&bytes)?;
+        let save_type = detect_save_type(&header, None);
         Ok(Cartridge {
             rom: bytes,
             header,
             byte_order,
             crc32: raw_crc32,
+            save_type,
         })
+    }
+
+    /// Resolves the save chip type for this cartridge, applying an optional per-game override
+    /// after the homebrew header and cart-ID table (`02-nintendo-64.md` §4).
+    pub fn detect_save_type(&self, override_setting: Option<SaveType>) -> SaveType {
+        detect_save_type(&self.header, override_setting)
     }
 
     /// Whether the input image was `.v64` or `.n64` and required in-memory byte swapping.
