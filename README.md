@@ -106,16 +106,19 @@ Inside it:
 - `config.toml` — the settings, written by the app.
 - `recents.txt` — the Recent ROMs list.
 - `gb/`, `gba/`, `nes/`, `snes/` — one folder per machine, each with `saves/`, `states/`,
-  `screenshots/` and `recordings/` (`keys.txt` appears once you change a key).
-  Saves, states and screenshots are named after the ROM.
+  `screenshots/` and `recordings/` (`keys.txt` appears once you change a key, and `snes/`
+  also holds `firmware/`). Saves, states and screenshots are named after the ROM.
 
 The drawer's **Emulation > FOLDERS** page shows these paths for the running game.
 
-## Known limits in 0.1.0
+## Known limits in 0.3.0
 
-- Super NES add-on chips are refused with the chip named: Super FX, SA-1, DSP-1/2/3/4, CX4,
-  S-DD1, SPC7110, ST010/ST011 and OBC1 are not emulated yet ([#37](../../issues/37) to
-  [#44](../../issues/44)).
+- Super NES add-on chips: SA-1, Super FX, DSP-1/DSP-1B, CX4, S-DD1, SPC7110, ST010, OBC1 and
+  MSU-1 run. DSP-n, CX4 and ST010 need your own firmware files in the `snes/firmware` folder
+  of the settings folder, chosen with the **Firmware** setting; without them the cartridge is
+  refused in one line that says so. DSP-2, DSP-3 and DSP-4 run only with their own firmware,
+  which has not been tested; ST011 is not built yet ([#174](../../issues/174)); one Super FX
+  cartridge still shows a black screen.
 - The Game Boy Advance runs its built-in BIOS; a real BIOS image is not used yet
   ([#120](../../issues/120)).
 - Super Game Boy sound is not confirmed by ear ([#29](../../issues/29)).
