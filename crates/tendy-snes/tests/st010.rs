@@ -21,12 +21,28 @@ fn image() -> Vec<u8> {
 
 /// The same image with `prog` as its first opcodes.
 fn program(prog: &[u32]) -> Vec<u8> {
+    let mut pairs = Vec::new();
+    for (index, word) in prog.iter().enumerate() {
+        pairs.push((index, *word));
+    }
+    program_with(&pairs, &[])
+}
+
+/// An image with `prog` at those program-word indices and `data` at those data-word indices.
+fn program_with(prog: &[(usize, u32)], data: &[(usize, u16)]) -> Vec<u8> {
     let mut bytes = image();
-    for (i, word) in prog.iter().enumerate() {
-        let at = i * 3;
+    for (index, word) in prog {
+        let at = index * 3;
         bytes[at] = *word as u8;
         bytes[at + 1] = (*word >> 8) as u8;
         bytes[at + 2] = (*word >> 16) as u8;
+    }
+    // The data ROM follows the 16 384 program words: "Program ROM followed by the Data ROM".
+    for (index, word) in data {
+        let at = 16_384 * 3 + index * 2;
+        let [low, high] = word.to_le_bytes();
+        bytes[at] = low;
+        bytes[at + 1] = high;
     }
     bytes
 }
@@ -85,6 +101,15 @@ fn st010_window_is_dr_sr_and_the_ram() {
     );
     // Banks 68-6F: the chip's 4 KiB at 0000-0FFF.
     assert!(cart.chip_read(addr(0x68, 0x0000), 0, 0).is_some(), "RAM");
+    // A byte anywhere in the middle of the window is the chip RAM, not a port: it stores and
+    // returns unchanged.
+    cart.chip_write(addr(0x6C, 0x0200), 0x5A, 0);
+    assert_eq!(cart.chip_read(addr(0x6C, 0x0200), 0, 0), Some(0x5A));
+    assert_eq!(
+        cart.chip_read(addr(0x68, 0x0200), 0, 0),
+        Some(0x5A),
+        "the bank mirrors"
+    );
     assert!(
         cart.chip_read(addr(0x6F, 0x0FFF), 0, 0).is_some(),
         "last RAM"
@@ -144,6 +169,8 @@ fn st010_ram_is_not_the_headers_size() {
     let cart = st010_cart(&image());
     assert_eq!(cart.ram.len(), 4096);
     assert!(cart.header.ram_size_code == 0);
+    // The save is the chip's RAM, so the board says it is battery backed with no header help.
+    assert!(cart.has_battery(), "the chip RAM is the battery save");
 }
 
 #[test]
@@ -254,4 +281,144 @@ fn st010_refusals() {
         "refused: ST010, firmware file is not a uPD77C25 image ($FFD6 = $F6)"
     );
     assert_eq!(why.class(), "firmware");
+}
+
+/// `CALL` through the ST010-only 141h entry, returning through the RT bit to a 14-bit PC.
+#[test]
+fn st010_call_returns_to_a_14_bit_pc() {
+    // 141h with NA = 555h: a call to 2000h | 555h = 2555h. The RT word there returns to 0001h.
+    let call = 0x80_0000 | (0x141 << 13) | (0x555 << 2);
+    let bytes = program_with(&[(0, call), (0x2555, 0x40_0000)], &[]);
+    let mut chip = St010::new(&firmware::parse_st010(&bytes).expect("the image parses"));
+    let mut ram = vec![0u8; 4096];
+    run(&mut chip, &mut ram, 2);
+    assert_eq!(chip.cpu.pc, 1, "the return address after the call");
+    assert_eq!(chip.cpu.sp, 0, "the call popped its one entry");
+}
+
+/// A conditional jump leaves PC.bit13 alone: only bit 12-0 move (fullsnes "JP Instructions").
+#[test]
+fn st010_conditional_jump_keeps_pc_13() {
+    let far = 0x80_0000 | (0x101 << 13);
+    // 080h = `JNC A`, taken because FlagA's carry is clear after reset; NA = 123h.
+    let jump = 0x80_0000 | (0x080 << 13) | (0x123 << 2);
+    let bytes = program_with(&[(0, far), (0x2000, jump)], &[]);
+    let mut chip = St010::new(&firmware::parse_st010(&bytes).expect("parses"));
+    let mut ram = vec![0u8; 4096];
+    run(&mut chip, &mut ram, 2);
+    assert_eq!(chip.cpu.pc, 0x2123, "2000h kept, 123h written into 12-0");
+}
+
+/// The wider part's stack is eight entries, not four.
+#[test]
+fn st010_stack_is_eight_deep() {
+    let call = 0x80_0000 | (0x141 << 13);
+    let mut chip = St010::new(&firmware::parse_st010(&program(&[call])).expect("parses"));
+    let mut ram = vec![0u8; 4096];
+    chip.cpu.sp = 7;
+    run(&mut chip, &mut ram, 1);
+    assert_eq!(chip.cpu.stack[7], 1, "the eighth entry takes the push");
+    assert_eq!(chip.cpu.sp, 0, "the four-bit pointer wraps at eight");
+}
+
+/// `@RP` reaches the last of the 2 048 data words.
+#[test]
+fn st010_rp_reaches_the_last_data_word() {
+    // LD RP = 7FFh, then `@RP -> AccA` (P = SRC, SRC = @RP, DST = AccA).
+    let set_rp = 0xC0_0000 | (0x07FF << 6) | 0x05;
+    let read_rp = (1 << 20) | (0x06 << 4) | 0x01;
+    let bytes = program_with(&[(0, set_rp), (1, read_rp)], &[(0x7FF, 0x1234)]);
+    let mut chip = St010::new(&firmware::parse_st010(&bytes).expect("the image parses"));
+    let mut ram = vec![0u8; 4096];
+    run(&mut chip, &mut ram, 2);
+    assert_eq!(chip.cpu.acc_a, 0x1234);
+}
+
+/// `DP` reaches the last of the 2 048 words: `@MEM` at DP = 7FFh is the top of the save.
+#[test]
+fn st010_dp_reaches_the_last_word() {
+    let set_dp = 0xC0_0000 | (0x07FF << 6) | 0x04;
+    let read = (1 << 20) | (0x0F << 4) | 0x01;
+    let mut cart = st010_cart(&program(&[set_dp, read]));
+    cart.chip_write(addr(0x68, 0x0FFE), 0x34, 0);
+    cart.chip_write(addr(0x68, 0x0FFF), 0x12, 0);
+    cart.chip_tick(6);
+    let chip = match &cart.chip {
+        Chip::St010(chip) => chip,
+        _ => panic!("an ST010 cartridge holds an ST010"),
+    };
+    assert_eq!(chip.cpu.dp, 0x07FF);
+    assert_eq!(chip.cpu.acc_a, 0x1234);
+}
+
+/// A store to SR is ignored and a read gives its high byte (spec 06 §6.2, fullsnes "DSP I/O").
+#[test]
+fn st010_sr_reads_its_high_byte() {
+    // LD SR = 0A00h (the writable bits are 0x6F83), and a store to 60:0001 must not change it.
+    let set_sr = 0xC0_0000 | (0x0A00 << 6) | 0x07;
+    let mut cart = st010_cart(&program(&[set_sr]));
+    cart.chip_tick(6);
+    assert!(cart.chip_write(addr(0x60, 0x0001), 0x55, 0));
+    assert_eq!(cart.chip_read(addr(0x60, 0x0001), 0, 0), Some(0x0A));
+}
+
+/// An S-CPU store to the byte view is the word the program reads with `@MEM`.
+#[test]
+fn st010_scpu_write_is_seen_by_the_program() {
+    // LD DP = 10h, then `@MEM -> AccA`.
+    let set_dp = 0xC0_0000 | (0x10 << 6) | 0x04;
+    let read = (1 << 20) | (0x0F << 4) | 0x01;
+    let mut cart = st010_cart(&program(&[set_dp, read]));
+    // Bytes 20h/21h of the S-CPU's view are word 10h, high byte at the odd address.
+    cart.chip_write(addr(0x68, 0x0020), 0x00, 0);
+    cart.chip_write(addr(0x68, 0x0021), 0x77, 0);
+    cart.chip_tick(6);
+    let chip = match &cart.chip {
+        Chip::St010(chip) => chip,
+        _ => panic!("an ST010 cartridge holds an ST010"),
+    };
+    assert_eq!(chip.cpu.acc_a, 0x7700);
+}
+
+/// The save is the chip's RAM: four thousand and ninety-six bytes, reloaded unchanged.
+#[test]
+fn st010_battery_is_the_ram() {
+    let mut machine = tendy_snes::Machine::new(st010_cart(&image()));
+    let mut save = vec![0u8; 4096];
+    save[0x0FFE] = 0xBD;
+    save[0x0FFF] = 0xAC;
+    machine.load_battery(&save).expect("4096 bytes");
+    let battery = machine.battery().expect("the chip RAM is the save");
+    assert_eq!(battery.len(), 4096);
+    assert_eq!(&battery[0x0FFE..], &[0xBD, 0xAC]);
+}
+
+/// The ledger gives the same instruction count whatever the slice the bus hands it.
+#[test]
+fn st010_clock_ratio_is_slice_independent() {
+    let mut whole = st010_cart(&image());
+    whole.chip_tick(2_684_659);
+    let mut sliced = st010_cart(&image());
+    for _ in 0..(2_684_659 / 7) {
+        sliced.chip_tick(7);
+    }
+    sliced.chip_tick(2_684_659 % 7);
+    let (a, b) = match (&whole.chip, &sliced.chip) {
+        (Chip::St010(a), Chip::St010(b)) => (a, b),
+        _ => panic!("two ST010 cartridges"),
+    };
+    assert_eq!(a.cpu.pc, b.cpu.pc);
+    assert_eq!(a.acc, b.acc);
+
+    // One frame from a zero ledger is exactly 183 032 instructions (spec 06 §2.4): the wrapped PC
+    // and the left-over ledger together say so.
+    let ticks = u64::from(tendy_snes::MASTER_TICKS_PER_FRAME);
+    let mut frame = st010_cart(&image());
+    frame.chip_tick(ticks as u32);
+    let chip = match &frame.chip {
+        Chip::St010(chip) => chip,
+        _ => panic!("an ST010 cartridge holds an ST010"),
+    };
+    assert_eq!(u32::from(chip.cpu.pc), 183_032 % 16_384);
+    assert_eq!(chip.acc, ticks * 1_375_000 - 183_032 * 2_684_659);
 }

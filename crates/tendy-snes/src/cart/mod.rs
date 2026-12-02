@@ -184,8 +184,9 @@ impl Cartridge {
     /// Whether the board's RAM is backed by a battery.
     ///
     /// A Super FX board's RAM is the size its extended header names, so `$FFD6`'s low nibble
-    /// decides (`x5`, `x6`, `x9` and `xA` are the battery codes). The v1 boards only ever allocate
-    /// RAM when the header asked for it, and every one of them is battery-backed.
+    /// decides (`x5`, `x6`, `x9` and `xA` are the battery codes). A v1 board allocates RAM only
+    /// when the header asked for it, and every one of them is battery-backed; the ST010 is the
+    /// exception, its chip's own 4 KiB arriving with the chip (spec 06 §3.2).
     pub fn has_battery(&self) -> bool {
         if self.ram.is_empty() {
             return false;

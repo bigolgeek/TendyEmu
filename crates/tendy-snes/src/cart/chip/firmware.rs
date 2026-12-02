@@ -208,4 +208,44 @@ mod tests {
         assert_eq!(RAW_LEN, 0x2000);
         assert_eq!(PADDED_LEN, 0x2800);
     }
+
+    /// The ST010's joined image in both byte orders gives the same 16 384 + 2 048 words.
+    #[test]
+    fn st010_two_formats_agree() {
+        let mut little = vec![0u8; ST010_LEN];
+        let mut big = vec![0u8; ST010_LEN];
+        for i in 0..ST010_PROG_WORDS {
+            // `JRQM $` first, which is how an image is told apart from its byte-swapped twin, then
+            // a pattern that is not the same read the other way round.
+            let word = if i == 0 {
+                0x97_C004u32
+            } else {
+                (0x12_3456 + i as u32) & 0xFF_FFFF
+            };
+            little[i * 3..i * 3 + 3].copy_from_slice(&[
+                word as u8,
+                (word >> 8) as u8,
+                (word >> 16) as u8,
+            ]);
+            big[i * 3..i * 3 + 3].copy_from_slice(&[
+                (word >> 16) as u8,
+                (word >> 8) as u8,
+                word as u8,
+            ]);
+        }
+        let base = ST010_PROG_WORDS * 3;
+        for i in 0..ST010_DATA_WORDS {
+            let word = (0x8000u16).wrapping_add(i as u16);
+            little[base + i * 2..base + i * 2 + 2].copy_from_slice(&word.to_le_bytes());
+            big[base + i * 2..base + i * 2 + 2].copy_from_slice(&word.to_be_bytes());
+        }
+        let little = parse_st010(&little).expect("the newer form parses");
+        let big = parse_st010(&big).expect("the old form parses");
+        assert_eq!(little.prog, big.prog);
+        assert_eq!(little.data, big.data);
+        assert_eq!(little.prog.len(), 16_384);
+        assert_eq!(little.data.len(), 2_048);
+        assert_eq!(little.prog[1], 0x12_3457);
+        assert_eq!(little.data[0x7FF], 0x87FF);
+    }
 }
