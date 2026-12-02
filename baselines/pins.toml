@@ -75,8 +75,9 @@ audio_peak = 0.000031
 # moved on purpose: the chip-kind tag (#37)
 # moved on purpose: STATE_VERSION 6, the SA-1 DMA counters and the 18-bit DDA (#38)
 # moved on purpose: STATE_VERSION 7, the GSU runs (registers, pipe, caches, plotter) (#39)
-state@3000 = f0676b34953d8d75
-state_len@3000 = 264714
+# moved on purpose: STATE_VERSION 8, the MSU-1 presence byte (#45)
+state@3000 = c9d7c92348879d51
+state_len@3000 = 264715
 roundtrip@3000 = ok
 
 [snes/refusals]
