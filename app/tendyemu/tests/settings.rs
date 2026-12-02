@@ -10,8 +10,9 @@ use tendy_core::SystemKind;
 use tendyemu::app::App;
 use tendyemu::config;
 use tendyemu::games;
-use tendyemu::menu;
+use tendyemu::menu::{self, RowAct};
 use tendyemu::paths::{self, Paths};
+use tendyemu::settings;
 
 /// A scratch config folder, removed when the test ends.
 struct Scratch {
@@ -249,4 +250,48 @@ fn every_page_has_one_owner_for_each_picture_row() {
             "{label} is labelled as the game's own"
         );
     }
+}
+
+#[test]
+fn drawer_save_keeps_comments_and_unknown_keys() {
+    let scratch = Scratch::new("drawer-keep");
+    let paths = scratch.paths();
+    let original = "\
+# User header
+[app]
+status_bar = true # keep my note
+custom_key = 99
+
+# GB comment
+[gb]
+console = \"dmg\"
+";
+    fs::write(paths.config_file(), original).unwrap();
+
+    let mut app = App::new(paths.clone());
+    assert!(settings::on_row(&mut app, 0, RowAct::Activate));
+
+    let after = fs::read_to_string(paths.config_file()).unwrap();
+    let expected = original.replace(
+        "status_bar = true # keep my note",
+        "status_bar = false # keep my note",
+    );
+    assert_eq!(after, expected);
+
+    // Changing a GB setting appends to [gb] or updates in place without touching [app].
+    let rom = scratch.rom("game.gb", &gb_rom());
+    app.open(&rom).expect("the built cartridge opens");
+    let console_idx = settings::rows(&app)
+        .iter()
+        .position(|row| row.label == settings::label(settings::Row::Console))
+        .expect("Console row is visible for GB");
+    assert!(settings::on_row(
+        &mut app,
+        console_idx,
+        RowAct::Step(settings::Direction::Right)
+    ));
+
+    let after_gb = fs::read_to_string(paths.config_file()).unwrap();
+    let expected_gb = expected.replace("console = \"dmg\"", "console = \"cgb\"");
+    assert_eq!(after_gb, expected_gb);
 }
