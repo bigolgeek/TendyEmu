@@ -231,4 +231,13 @@ impl Machine {
         }
         written
     }
+
+    /// Executes 64-bit RDP command words directly against RDRAM and raises `MI_INTERRUPT.DP`
+    /// if a `SyncFull` command executes.
+    pub fn run_rdp_commands(&mut self, words: &[u64]) {
+        self.bus.rdp.run_commands(words, &mut self.bus.rdram);
+        if self.bus.rdp.take_dp_irq() {
+            self.bus.mi.raise(crate::mi::MiInterrupt::Dp);
+        }
+    }
 }
