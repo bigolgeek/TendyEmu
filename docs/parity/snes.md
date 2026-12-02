@@ -26,6 +26,7 @@ status word only.
 | Recent ROMs page: the last ten, a gone file is marked, clear the list | yes | `drawer: Main menu > Recent ROMs` |
 | Quit from the drawer | yes | `drawer: Main menu > Quit` |
 | A refused coprocessor game shows the ERROR screen, naming the chip | yes | `screen: coprocessor` |
+| An OBC1 cartridge carries its chip and its 8 KiB of battery RAM | yes | `tests: crates/tendy-snes/tests/obc1.rs::obc1_loads_with_8k_ram` |
 | An unreadable file is refused on the same screen | yes | `screen: unreadable` |
 | Esc quits from the ERROR screen | gap | S: in `main.rs`, quit when Esc is pressed on the refusal screen; today it clears the refusal to the idle window — #118 |
 | `--help` prints usage | yes | `cli: --help` |
@@ -80,6 +81,7 @@ status word only.
 | Volume row | yes | `drawer: Audio > Volume` |
 | Eight DSP voice toggles | gap | S: `audio.rs` returns no rows; the wrapper already answers `channel_names` and `set_channel_mask` with eight voices — #94 |
 | Sound output, resampled to the card | yes | `tests: tests/audio.rs::a_tone_survives_every_core_rate` |
+| CD-quality music and streamed data from a `.msu` file beside the cartridge (MSU-1) | yes | `tests: tests/msu1.rs::detects_the_msu_file_beside_the_rom` |
 
 ## Input
 

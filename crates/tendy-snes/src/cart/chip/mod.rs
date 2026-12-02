@@ -17,7 +17,9 @@
 pub mod dsp;
 pub mod firmware;
 pub mod gsu;
+pub mod obc1;
 pub mod sa1;
+pub mod sdd1;
 pub mod upd77c25;
 
 use crate::addr::Addr;
@@ -50,6 +52,12 @@ pub enum Chip {
     /// The SA-1, a second 65C816 in the cartridge. Boxed: it owns I-RAM and a CPU, and every
     /// variant that owns memory is boxed (spec 01 §3.1 item 1).
     Sa1(Box<sa1::Sa1>),
+    /// The OBC1: a sprite-attribute port window over the board's 8 KiB RAM. Three latches, so it
+    /// is not boxed.
+    Obc1(obc1::Obc1),
+    /// The S-DD1 data decompressor. Boxed for the same reason as the others: it holds the coder's
+    /// arrays, and every `None` cartridge would otherwise carry them.
+    Sdd1(Box<sdd1::Sdd1>),
 }
 
 impl Chip {
@@ -63,6 +71,9 @@ impl Chip {
             Chip::None | Chip::Gsu(_) => false,
             Chip::Dsp(chip) => chip.drives(addr),
             Chip::Sa1(_) => sa1::Sa1::drives(addr),
+            Chip::Obc1(_) => obc1::Obc1::drives(addr),
+            // The S-DD1 claims `$C0-$FF` (which is ROM anyway) and nothing that is open bus.
+            Chip::Sdd1(_) => false,
         }
     }
 
@@ -73,6 +84,8 @@ impl Chip {
             Chip::Dsp(_) => 1,
             Chip::Gsu(_) => 5,
             Chip::Sa1(_) => 4,
+            Chip::Obc1(_) => 3,
+            Chip::Sdd1(_) => 6,
         }
     }
 
@@ -84,6 +97,8 @@ impl Chip {
             Chip::Dsp(chip) => chip.read(mem, addr, now, open_bus),
             Chip::Gsu(chip) => chip.read(mem, addr, now, open_bus),
             Chip::Sa1(sa1) => Some(sa1.read(mem, addr, now, open_bus)),
+            Chip::Obc1(chip) => chip.read(mem, addr, now, open_bus),
+            Chip::Sdd1(chip) => chip.read(mem, addr, now, open_bus),
         }
     }
 
@@ -94,6 +109,8 @@ impl Chip {
             Chip::Dsp(chip) => chip.write(mem, addr, value, now),
             Chip::Gsu(chip) => chip.write(mem, addr, value, now),
             Chip::Sa1(sa1) => sa1.write(mem, addr, value, now),
+            Chip::Obc1(chip) => chip.write(mem, addr, value, now),
+            Chip::Sdd1(chip) => chip.write(mem, addr, value, now),
         }
     }
 
@@ -105,6 +122,8 @@ impl Chip {
             Chip::Dsp(chip) => chip.peek(mem, addr),
             Chip::Gsu(chip) => chip.peek(mem, addr),
             Chip::Sa1(sa1) => Some(sa1.peek(mem, addr)),
+            Chip::Obc1(chip) => chip.peek(mem, addr),
+            Chip::Sdd1(chip) => chip.peek(mem, addr),
         }
     }
 
@@ -115,6 +134,9 @@ impl Chip {
             Chip::Dsp(chip) => chip.tick(mem, master_ticks),
             Chip::Gsu(chip) => chip.tick(mem, master_ticks),
             Chip::Sa1(sa1) => sa1.tick(mem, master_ticks),
+            // No processor and no oscillator: nothing to step (spec 07 §2).
+            Chip::Obc1(_) => {}
+            Chip::Sdd1(chip) => chip.tick(mem, master_ticks),
         }
     }
 
@@ -125,6 +147,8 @@ impl Chip {
             Chip::Dsp(_) => false,
             Chip::Gsu(chip) => chip.irq(),
             Chip::Sa1(sa1) => sa1.irq(),
+            Chip::Obc1(_) => false,
+            Chip::Sdd1(chip) => chip.irq(),
         }
     }
 
@@ -133,8 +157,9 @@ impl Chip {
         match self {
             Chip::None => false,
             Chip::Dsp(_) => false,
-            Chip::Gsu(_) => false,
+            Chip::Gsu(_) | Chip::Obc1(_) => false,
             Chip::Sa1(sa1) => sa1.nmi(),
+            Chip::Sdd1(_) => false,
         }
     }
 
@@ -145,6 +170,32 @@ impl Chip {
             Chip::Dsp(chip) => chip.reset(mem),
             Chip::Gsu(chip) => chip.reset(mem),
             Chip::Sa1(sa1) => sa1.reset(mem),
+            Chip::Obc1(chip) => chip.reset(mem),
+            Chip::Sdd1(chip) => chip.reset(mem),
+        }
+    }
+
+    /// One general-purpose DMA channel starting: the S-DD1 begins a stream, every other chip
+    /// ignores it (spec 04 §3.2).
+    pub fn dma_channel_start(&mut self, mem: &mut CartMem, channel: u8, a1t: Addr) {
+        if let Chip::Sdd1(chip) = self {
+            chip.dma_channel_start(mem, channel, a1t);
+        }
+    }
+
+    /// One A-bus byte of an armed DMA's read from ROM: the next decompressed byte, if a chip
+    /// decodes DMA reads at all.
+    pub fn dma_read(&mut self, mem: &mut CartMem, addr: Addr) -> Option<u8> {
+        match self {
+            Chip::Sdd1(chip) => chip.dma_read(mem, addr),
+            _ => None,
+        }
+    }
+
+    /// The channel's transfer ended.
+    pub fn dma_channel_end(&mut self, channel: u8) {
+        if let Chip::Sdd1(chip) = self {
+            chip.dma_channel_end(channel);
         }
     }
 
@@ -156,6 +207,8 @@ impl Chip {
             Chip::Dsp(chip) => chip.save_state(w),
             Chip::Gsu(chip) => chip.save_state(w),
             Chip::Sa1(sa1) => sa1.save_state(w),
+            Chip::Obc1(chip) => chip.save_state(w),
+            Chip::Sdd1(chip) => chip.save_state(w),
         }
     }
 
@@ -169,6 +222,8 @@ impl Chip {
             Chip::Dsp(chip) => chip.load_state(r),
             Chip::Gsu(chip) => chip.load_state(r),
             Chip::Sa1(sa1) => sa1.load_state(r),
+            Chip::Obc1(chip) => chip.load_state(r),
+            Chip::Sdd1(chip) => chip.load_state(r),
         }
     }
 }

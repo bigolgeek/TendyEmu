@@ -142,7 +142,7 @@ impl Chipset {
     }
 
     /// True for the boards the core runs: the three plain ROM boards, the two Super FX ones, the
-    /// SA-1, and the DSP-n family, which runs on firmware the user supplies.
+    /// SA-1, the OBC1, the S-DD1, and the DSP-n family, which runs on firmware the user supplies.
     pub fn is_supported(self) -> bool {
         matches!(
             self,
@@ -153,19 +153,29 @@ impl Chipset {
                 | Chipset::Gsu1
                 | Chipset::Gsu2
                 | Chipset::Sa1
+                | Chipset::Obc1
+                | Chipset::SdD1
         )
     }
 
     /// The SRAM the board carries, in bytes, for the header's `$FFD8` size code.
     ///
     /// A chip that owns the RAM answers its own size and the header's byte is not consulted for
-    /// it (the ST010's 4 KiB and the OBC-1's 8 KiB arrive with their lanes); every chipset in the
-    /// tree today is a plain board, so all of them are the header's size.
+    /// it (the ST010's 4 KiB arrives with its lane); every other chipset in the tree today is a
+    /// plain board, so all of them are the header's size.
     pub fn ram_len(self, code: u8) -> usize {
         match self {
             // SA-1 boards may carry up to 2 MiB: `$FFD8` is `1<<N` KiB, capped at 11 (spec 02
             // §3.4). `$FFD6` is always `$00` on these images; the RAM size lives in `$FFD8`.
             Chipset::Sa1 if code != 0 => 1024usize << code.min(11),
+            // fullsnes "SNES Cart OBC1 (OBJ Controller) (1 game)": "Two 1MB ROMs, MAD-1, OBC1,
+            // CIC, 8K SRAM." The ports window reads and writes that 8 KiB, so the chip's size
+            // decides, not `$FFD8`.
+            Chipset::Obc1 => 8192,
+            // The one S-DD1 board with RAM is SHVC-LN3B-01, 8 KiB of battery SRAM (fullsnes
+            // "SNES Cart S-DD1 (Data Decompressor) PCBs"; spec 04 §2.7). The header's size code is
+            // not trusted for it: the whole point of the row is the image that says otherwise.
+            Chipset::SdD1 => 8 * 1024,
             _ => super::ram_len_of(code),
         }
     }

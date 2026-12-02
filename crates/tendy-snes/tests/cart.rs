@@ -178,12 +178,9 @@ fn bad_checksum_still_loads() {
 #[test]
 fn refuses_a_coprocessor_with_its_name() {
     // fullsnes "Chipset (FFD6h)": the high nibble names the family and `x3h`..`x6h` are
-    // co-processor boards; `$00`/`$01`/`$02`, the Super FX boards and the DSP-n family are the
-    // shapes this build runs, so those rows are checked by
-    // `a_superfx_board_is_a_chip_not_a_refusal` and `dsp_chip.rs`.
+    // co-processor boards; `$00`/`$01`/`$02` and the shapes this build runs (the Super FX
+    // boards, the SA-1, the OBC1, the S-DD1, the DSP-n family) are checked by their own tests.
     let cases: &[(usize, u8, u8, &str)] = &[
-        (0x8000, 0x25, 0x00, "OBC1"),
-        (0x8000, 0x45, 0x00, "S-DD1"),
         (0x8000, 0xE3, 0x00, "SGB"),
         (0x8000, 0xE5, 0x00, "Satellaview"),
         (0x8000, 0xF5, 0x00, "SPC7110"),
@@ -200,6 +197,20 @@ fn refuses_a_coprocessor_with_its_name() {
             format!("refused: {name}, not in v1 ($FFD6 = ${byte:02X})"),
             "§8.4's refusal is one line, with the chipset's name and its byte, worded in `cart::refusal`"
         );
+    }
+}
+
+#[test]
+fn an_sdd1_board_is_a_chip_not_a_refusal() {
+    // #40: the three `$FFD6` values that name the S-DD1 (`43h`, `44h`, `45h`) board the chip
+    // instead of a refusal, and the header's "LoROM/32K banks + S-DD1" nibble still loads it.
+    use tendy_snes::cart::Chip;
+    for byte in [0x43u8, 0x44, 0x45] {
+        let mut rom = common::synth_cart(Board::LoRom, 0x8000, byte, 0, &[0xEA]);
+        rom[0x7FC0 + 0x15] = 0x32; // the map nibble an S-DD1 image carries
+        let cart = Cartridge::new(rom).expect("an S-DD1 image loads");
+        assert!(matches!(cart.chip, Chip::Sdd1(_)), "$FFD6 = ${byte:02X}");
+        assert_eq!(cart.board, Board::LoRom, "the board stays LoRom");
     }
 }
 

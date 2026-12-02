@@ -177,7 +177,13 @@ pub fn score(rom: &[u8], at: usize, board: Board) -> i32 {
     }
     let h = &rom[at..at + 0x30];
     let mut s = 0;
-    if h[0x15] & 0x0F == map_mode_of(board) {
+    // An S-DD1 image says `$FFD5` nibble `2` where its board is LoRom (spec 04 §2.1): it earns the
+    // same four points as the plain nibble, and only when the chipset byte names an S-DD1, so no
+    // other image's score moves.
+    let map_nibble = h[0x15] & 0x0F;
+    if map_nibble == map_mode_of(board)
+        || (board == Board::LoRom && map_nibble == 2 && matches!(h[0x16], 0x43..=0x45))
+    {
         s += 4;
     }
     if h[0x15] & 0xE0 == 0x20 {
