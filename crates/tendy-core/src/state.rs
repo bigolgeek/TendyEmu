@@ -69,3 +69,88 @@ fn read_u16(bytes: &[u8], at: usize) -> Option<u16> {
 fn read_u32(bytes: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
 }
+
+/// Why a core refused its own state blob, normalized across cores so one message table turns
+/// every core's state error into a plain sentence a player can act on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CoreStateError {
+    /// The state blob ended before all fields were read.
+    Truncated,
+    /// The blob does not start with the core's state magic.
+    BadMagic,
+    /// The blob's layout version (`found`) does not match this build's (`expected`).
+    BadVersion {
+        /// Layout version found in the state blob.
+        found: u16,
+        /// Layout version this core expects.
+        expected: u16,
+    },
+    /// The trailing checksum does not match the body.
+    BadChecksum,
+    /// The state was saved for a different ROM.
+    RomMismatch,
+    /// A block or blob length did not match what the core expected.
+    LengthMismatch {
+        /// Expected byte count.
+        expected: usize,
+        /// Byte count found in the state.
+        found: usize,
+    },
+    /// A field holds a value this build cannot accept.
+    BadValue,
+}
+
+impl CoreStateError {
+    /// Plain sentence describing why the state could not be loaded and what a player can do.
+    pub fn refusal_message(self) -> String {
+        match self {
+            CoreStateError::Truncated => {
+                "the save state is cut short and can't be loaded — save a new state".to_owned()
+            }
+            CoreStateError::BadMagic => {
+                "this isn't a valid save state for this system — check the file or save a new state"
+                    .to_owned()
+            }
+            CoreStateError::BadVersion { found, expected } => match found.cmp(&expected) {
+                std::cmp::Ordering::Less => {
+                    "this save state is from an older version and can't be loaded — save a new state"
+                        .to_owned()
+                }
+                std::cmp::Ordering::Greater => {
+                    "this save state is from a newer version and can't be loaded — update TendyEmu"
+                        .to_owned()
+                }
+                std::cmp::Ordering::Equal => {
+                    "this save state version can't be loaded — save a new state".to_owned()
+                }
+            },
+            CoreStateError::BadChecksum => {
+                "the save state is damaged (checksum mismatch) — try another slot or save a new state"
+                    .to_owned()
+            }
+            CoreStateError::RomMismatch => {
+                "this save state is for a different game — open the matching ROM to load it"
+                    .to_owned()
+            }
+            CoreStateError::LengthMismatch { .. } => {
+                "the save state size doesn't match this game — check that the ROM matches or save a new state"
+                    .to_owned()
+            }
+            CoreStateError::BadValue => {
+                "the save state is damaged or for a different game — check the ROM or save a new state"
+                    .to_owned()
+            }
+        }
+    }
+
+    /// Converts this error into [`StateRefusal::Core`].
+    pub fn into_refusal(self) -> StateRefusal {
+        StateRefusal::Core(self.refusal_message())
+    }
+}
+
+impl From<CoreStateError> for StateRefusal {
+    fn from(err: CoreStateError) -> Self {
+        err.into_refusal()
+    }
+}
