@@ -47,7 +47,15 @@ pub struct SnesMachine {
 impl SnesMachine {
     /// Builds the machine; the error is snes `src/cart/refusal.rs` text, starting `refused: `.
     pub fn new(rom: Vec<u8>) -> Result<SnesMachine, String> {
-        let cart = Cartridge::new(rom).map_err(|why| why.to_string())?;
+        SnesMachine::with_firmware(rom, None)
+    }
+
+    /// Builds the machine with the coprocessor's firmware image, when the cartridge needs one.
+    ///
+    /// The only difference from [`SnesMachine::new`] is the image: a DSP board refuses without it
+    /// (spec 01 §3.7), and every other cartridge ignores it.
+    pub fn with_firmware(rom: Vec<u8>, firmware: Option<&[u8]>) -> Result<SnesMachine, String> {
+        let cart = Cartridge::with_firmware(rom, firmware).map_err(|why| why.to_string())?;
         Ok(SnesMachine {
             core: Core::new(cart),
             rgba: vec![0; FRAME_PIXELS * BYTES_PER_PIXEL],

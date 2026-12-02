@@ -75,21 +75,26 @@ audio_peak = 0.000031
 # moved on purpose: the chip-kind tag (#37)
 # moved on purpose: STATE_VERSION 6, the SA-1 DMA counters and the 18-bit DDA (#38)
 # moved on purpose: STATE_VERSION 7, the GSU runs (registers, pipe, caches, plotter) (#39)
-state@3000 = df16f83e71dc84b9
-state_len@3000 = 264714
+# moved on purpose: STATE_VERSION 8, the OBC1's three latches (#43)
+# moved on purpose: STATE_VERSION 9, the MSU-1 presence byte (#45)
+# moved on purpose: STATE_VERSION 10, the S-DD1 port file (#40)
+# moved on purpose: STATE_VERSION 11, the DSP's register rows (#37)
+# moved on purpose: STATE_VERSION 12, the SPC7110's rows (#44)
+state@3000 = 8a6fd86de8070813
+state_len@3000 = 264715
 roundtrip@3000 = ok
 
 [snes/refusals]
 ffd6_00 = ok
 ffd6_01 = ok
 ffd6_02 = ok
-ffd6_03 = refused: DSP-1, not in v1 ($FFD6 = $03)
-ffd6_04 = refused: DSP-1, not in v1 ($FFD6 = $04)
-ffd6_05 = refused: DSP-1, not in v1 ($FFD6 = $05)
-ffd6_06 = refused: DSP-1, not in v1 ($FFD6 = $06)
-ffd6_07 = refused: DSP-1, not in v1 ($FFD6 = $07)
-ffd6_08 = refused: DSP-1, not in v1 ($FFD6 = $08)
-ffd6_09 = refused: DSP-1, not in v1 ($FFD6 = $09)
+ffd6_03 = refused: DSP-n, firmware file not set ($FFD6 = $03) — set "Firmware" for this game in Main menu > Emulation
+ffd6_04 = refused: DSP-n, firmware file not set ($FFD6 = $04) — set "Firmware" for this game in Main menu > Emulation
+ffd6_05 = refused: DSP-n, firmware file not set ($FFD6 = $05) — set "Firmware" for this game in Main menu > Emulation
+ffd6_06 = refused: DSP-n, firmware file not set ($FFD6 = $06) — set "Firmware" for this game in Main menu > Emulation
+ffd6_07 = refused: DSP-n, firmware file not set ($FFD6 = $07) — set "Firmware" for this game in Main menu > Emulation
+ffd6_08 = refused: DSP-n, firmware file not set ($FFD6 = $08) — set "Firmware" for this game in Main menu > Emulation
+ffd6_09 = refused: DSP-n, firmware file not set ($FFD6 = $09) — set "Firmware" for this game in Main menu > Emulation
 ffd6_0a = refused: unknown, not in v1 ($FFD6 = $0A)
 ffd6_0b = refused: unknown, not in v1 ($FFD6 = $0B)
 ffd6_0c = refused: unknown, not in v1 ($FFD6 = $0C)
@@ -115,9 +120,9 @@ ffd6_1f = refused: unknown, not in v1 ($FFD6 = $1F)
 ffd6_20 = refused: unknown, not in v1 ($FFD6 = $20)
 ffd6_21 = refused: unknown, not in v1 ($FFD6 = $21)
 ffd6_22 = refused: unknown, not in v1 ($FFD6 = $22)
-ffd6_23 = refused: OBC1, not in v1 ($FFD6 = $23)
+ffd6_23 = ok
 ffd6_24 = refused: unknown, not in v1 ($FFD6 = $24)
-ffd6_25 = refused: OBC1, not in v1 ($FFD6 = $25)
+ffd6_25 = ok
 ffd6_26 = refused: unknown, not in v1 ($FFD6 = $26)
 ffd6_27 = refused: unknown, not in v1 ($FFD6 = $27)
 ffd6_28 = refused: unknown, not in v1 ($FFD6 = $28)
@@ -147,9 +152,9 @@ ffd6_3f = refused: unknown, not in v1 ($FFD6 = $3F)
 ffd6_40 = refused: unknown, not in v1 ($FFD6 = $40)
 ffd6_41 = refused: unknown, not in v1 ($FFD6 = $41)
 ffd6_42 = refused: unknown, not in v1 ($FFD6 = $42)
-ffd6_43 = refused: S-DD1, not in v1 ($FFD6 = $43)
-ffd6_44 = refused: S-DD1, not in v1 ($FFD6 = $44)
-ffd6_45 = refused: S-DD1, not in v1 ($FFD6 = $45)
+ffd6_43 = ok
+ffd6_44 = ok
+ffd6_45 = ok
 ffd6_46 = refused: unknown, not in v1 ($FFD6 = $46)
 ffd6_47 = refused: unknown, not in v1 ($FFD6 = $47)
 ffd6_48 = refused: unknown, not in v1 ($FFD6 = $48)

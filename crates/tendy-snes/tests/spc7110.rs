@@ -168,7 +168,7 @@ fn other_chips_still_refused() {
                 "$FFD6 = ${byte:02X} loaded but its chipset is not supported"
             ),
             Err(refusal) => assert!(
-                !supported,
+                !supported || refusal.to_string().contains("firmware file not set"),
                 "$FFD6 = ${byte:02X} is supported but was refused: {refusal:?}"
             ),
         }

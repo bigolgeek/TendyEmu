@@ -177,15 +177,20 @@ pub fn score(rom: &[u8], at: usize, board: Board) -> i32 {
     }
     let h = &rom[at..at + 0x30];
     let mut s = 0;
-    // `$A` is the HiRom position only on an SPC7110 image: `$FFD5` reads "HiROM/64K Banks +
-    // SPC7110 Mode 25" and `$FFD6` is $F5/$F9 with subtype $00 (§2.1). No other image's score moves.
-    let map = h[0x15] & 0x0F;
+    // An S-DD1 image says `$FFD5` nibble `2` where its board is LoRom (spec 04 §2.1), and `$A` is the
+    // HiRom position only on an SPC7110 image: `$FFD5` reads "HiROM/64K Banks + SPC7110 Mode 25" and
+    // `$FFD6` is $F5/$F9 with subtype $00 (§2.1). Each earns the plain nibble's four points only when
+    // the chipset byte names that chip, so no other image's score moves.
+    let map_nibble = h[0x15] & 0x0F;
     let spc7110_hirom = at > 0
-        && map == 0xA
+        && map_nibble == 0xA
         && board == Board::HiRom
         && matches!(h[0x16], 0xF5 | 0xF9)
         && rom[at - 1] == 0x00;
-    if map == map_mode_of(board) || spc7110_hirom {
+    if map_nibble == map_mode_of(board)
+        || (board == Board::LoRom && map_nibble == 2 && matches!(h[0x16], 0x43..=0x45))
+        || spc7110_hirom
+    {
         s += 4;
     }
     if h[0x15] & 0xE0 == 0x20 {

@@ -129,17 +129,32 @@ impl Chipset {
         }
     }
 
+    /// The board's family name, for a line whose value the header cannot narrow: every DSP board
+    /// is `DSP-n` because "the header [...] includes no info whether a DSPn game uses a DSP1,
+    /// DSP2, DSP3, or DSP4" (fullsnes "DSPn/ST010/ST011 Cartridge Header").
+    pub fn family_name(self) -> &'static str {
+        match self {
+            Chipset::Dsp1 | Chipset::Dsp1B | Chipset::Dsp2 | Chipset::Dsp3 | Chipset::Dsp4 => {
+                "DSP-n"
+            }
+            other => other.name(),
+        }
+    }
+
     /// True for the boards the core runs: the three plain ROM boards, the two Super FX ones, the
-    /// SA-1 and both SPC7110 boards.
+    /// SA-1, the OBC1, the S-DD1, both SPC7110 boards and the DSP-n family, which runs on firmware the user supplies.
     pub fn is_supported(self) -> bool {
         matches!(
             self,
             Chipset::Rom
                 | Chipset::RomRam
                 | Chipset::RomRamBattery
+                | Chipset::Dsp1
                 | Chipset::Gsu1
                 | Chipset::Gsu2
                 | Chipset::Sa1
+                | Chipset::Obc1
+                | Chipset::SdD1
                 | Chipset::Spc7110
                 | Chipset::Spc7110Rtc
         )
@@ -148,13 +163,21 @@ impl Chipset {
     /// The SRAM the board carries, in bytes, for the header's `$FFD8` size code.
     ///
     /// A chip that owns the RAM answers its own size and the header's byte is not consulted for
-    /// it. The SPC7110 boards are the first: "ROM+Custom+RAM+Battery", 8 KiB, with `$FFD8 = 0` on
-    /// the images that exist (fullsnes "SNES Cart SPC7110 (Data Decompressor)").
+    /// it. The OBC1, S-DD1 and SPC7110 boards fix their own size (fullsnes "SNES Cart SPC7110 (Data
+    /// Decompressor)": "ROM+Custom+RAM+Battery", 8 KiB); every other chipset is the header's size.
     pub fn ram_len(self, code: u8) -> usize {
         match self {
             // SA-1 boards may carry up to 2 MiB: `$FFD8` is `1<<N` KiB, capped at 11 (spec 02
             // §3.4). `$FFD6` is always `$00` on these images; the RAM size lives in `$FFD8`.
             Chipset::Sa1 if code != 0 => 1024usize << code.min(11),
+            // fullsnes "SNES Cart OBC1 (OBJ Controller) (1 game)": "Two 1MB ROMs, MAD-1, OBC1,
+            // CIC, 8K SRAM." The ports window reads and writes that 8 KiB, so the chip's size
+            // decides, not `$FFD8`.
+            Chipset::Obc1 => 8192,
+            // The one S-DD1 board with RAM is SHVC-LN3B-01, 8 KiB of battery SRAM (fullsnes
+            // "SNES Cart S-DD1 (Data Decompressor) PCBs"; spec 04 §2.7). The header's size code is
+            // not trusted for it: the whole point of the row is the image that says otherwise.
+            Chipset::SdD1 => 8 * 1024,
             Chipset::Spc7110 | Chipset::Spc7110Rtc => 8 * 1024,
             _ => super::ram_len_of(code),
         }

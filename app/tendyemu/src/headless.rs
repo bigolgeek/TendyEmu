@@ -291,7 +291,18 @@ pub fn run_file(path: &Path, options: &Options) -> Outcome {
     };
     outcome.system = Some(detected.system);
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let mut machine = crate::loader::build(&entry, &detected)?;
+        // The sweep reads the same config root the window does, so the firmware setting and the
+        // per-game files apply to it unchanged (`scripts/sweep.sh` needs no new flag).
+        let paths = crate::paths::Paths::default();
+        let mut machine = crate::loader::build_with(
+            &entry,
+            &detected,
+            crate::loader::Sources {
+                paths: Some(&paths),
+                ..Default::default()
+            },
+        )?
+        .machine;
         Ok::<RunData, String>(run(&mut *machine, options))
     })) {
         Ok(Ok(data)) => {

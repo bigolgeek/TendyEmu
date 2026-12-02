@@ -21,12 +21,24 @@ pub const PAL_NOTICE: &str = "PAL cartridge, NTSC timing";
 /// the notice for a header whose complement and sum do not agree: reported, not refused.
 pub const CHECKSUM_NOTICE: &str = "header checksum bad";
 
+/// The half of the firmware refusals the player can act on: the setting that supplies the image.
+/// Worded like [`crate::cart::refusal`]'s sibling line for the FDS BIOS (`loader.rs`,
+/// `FDS_BIOS_SETTING`), because both are a file the emulator cannot ship.
+pub const FIRMWARE_HINT: &str = " — set \"Firmware\" for this game in Main menu > Emulation";
+
 /// Why the loader said no.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refusal {
     /// A named coprocessor board: `$FFD6` (subclassed by `$FFBF`) maps to a chip, and only the
     /// three ROM boards are run. The byte travels with the name so a report can quote both.
     Coprocessor { chipset: Chipset, byte: u8 },
+    /// A DSP board with no firmware selected. fullsnes "DSPn/ST010/ST011 Cartridge Header": the
+    /// header "includes no info whether a DSPn game uses a DSP1, DSP2, DSP3, or DSP4", so the
+    /// revision is the player's choice and this line names the setting that makes it one.
+    Firmware { chipset: Chipset, byte: u8 },
+    /// A DSP board whose selected image is not one of the three uPD77C25 container formats of
+    /// spec 01 §2.7 — wrong length or the wrong program/data split. Never guessed at.
+    FirmwareImage { chipset: Chipset, byte: u8 },
     /// No candidate header scored high enough, or the image is one repeated byte — erased or
     /// zero-filled — which carries no header whatever the score says.
     NoHeader { best_score: i32 },
@@ -44,6 +56,7 @@ impl Refusal {
     pub fn class(&self) -> &'static str {
         match self {
             Refusal::Coprocessor { .. } => "coprocessor",
+            Refusal::Firmware { .. } | Refusal::FirmwareImage { .. } => "firmware",
             Refusal::NoHeader { .. } => "no header",
             Refusal::TooSmall { .. } => "too small",
             Refusal::Unreadable { .. } => "unreadable file",
@@ -60,6 +73,19 @@ impl std::fmt::Display for Refusal {
             Refusal::Coprocessor { chipset, byte } => {
                 write!(f, "{}, not in v1 ($FFD6 = ${byte:02X})", chipset.name())
             }
+            Refusal::Firmware { chipset, byte } => {
+                write!(
+                    f,
+                    "{}, firmware file not set ($FFD6 = ${byte:02X}){}",
+                    chipset.family_name(),
+                    FIRMWARE_HINT
+                )
+            }
+            Refusal::FirmwareImage { chipset, byte } => write!(
+                f,
+                "{}, firmware file is not a uPD77C25 image ($FFD6 = ${byte:02X})",
+                chipset.family_name()
+            ),
             Refusal::NoHeader { best_score } => {
                 write!(
                     f,
