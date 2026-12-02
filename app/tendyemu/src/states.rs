@@ -15,10 +15,11 @@
 //! [`selected_slot`], [`save_selected`] and [`load_selected`].
 
 use std::fs;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
-use tendy_core::SystemKind;
-use tendy_core::state::{unwrap, wrap};
+use tendy_core::state::{HEADER_LEN, Header, check_header, check_size, try_wrap, unwrap};
+use tendy_core::{StateRefusal, SystemKind};
 
 use crate::app::App;
 use crate::battery;
@@ -106,13 +107,14 @@ pub fn save_slot(app: &mut App, slot: u8) -> Result<String, String> {
         return Err("refused: no game is running".to_string());
     };
     let blob = machine.save_state();
+    let wrapped = try_wrap(system, &blob).map_err(|why| why.to_string())?;
     let file = state_path(app.paths(), system, &rom, slot);
     if let Some(dir) = file.parent()
         && let Err(why) = fs::create_dir_all(dir)
     {
         return Err(format!("cannot write {}: {why}", file.display()));
     }
-    if let Err(why) = battery::write_atomic(&file, &wrap(system, &blob)) {
+    if let Err(why) = battery::write_atomic(&file, &wrapped) {
         return Err(format!("cannot write {}: {why}", file.display()));
     }
     let picture = app
@@ -127,6 +129,69 @@ pub fn save_slot(app: &mut App, slot: u8) -> Result<String, String> {
     })
 }
 
+/// Reserves an exact buffer for reading a state file, turning an OOM into a plain refusal.
+fn reserve_state_buf(len: usize) -> Result<Vec<u8>, String> {
+    let mut buf = Vec::new();
+    if buf.try_reserve_exact(len).is_err() {
+        return Err("refused: not enough memory to load the save state".to_string());
+    }
+    Ok(buf)
+}
+
+/// Reads into `out` until it is full or EOF is reached, retrying on `Interrupted`.
+fn read_up_to(file: &mut fs::File, out: &mut [u8]) -> io::Result<usize> {
+    let mut filled = 0;
+    while filled < out.len() {
+        match file.read(&mut out[filled..]) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(filled)
+}
+
+/// Reads a state file after checking its length and container header against [`MAX_STATE_BYTES`].
+fn read_state_file(file: &Path, running: SystemKind) -> Result<Vec<u8>, String> {
+    let mut handle =
+        fs::File::open(file).map_err(|why| format!("cannot read {}: {why}", file.display()))?;
+    let file_len = handle
+        .metadata()
+        .map_err(|why| format!("cannot read {}: {why}", file.display()))?
+        .len();
+    check_size(file_len).map_err(|why| why.to_string())?;
+
+    let mut head = [0u8; HEADER_LEN];
+    let head_len = read_up_to(&mut handle, &mut head)
+        .map_err(|why| format!("cannot read {}: {why}", file.display()))?;
+    let header = check_header(&head[..head_len], running).map_err(|why| why.to_string())?;
+    if let Header::Container {
+        header_len,
+        blob_len,
+        ..
+    } = header
+        && file_len < (header_len + blob_len) as u64
+    {
+        return Err(StateRefusal::Truncated.to_string());
+    }
+
+    let total =
+        usize::try_from(file_len).map_err(|_| StateRefusal::TooLarge(file_len).to_string())?;
+    let mut bytes = reserve_state_buf(total)?;
+    bytes.resize(total, 0);
+    let copy = head_len.min(total);
+    bytes[..copy].copy_from_slice(&head[..copy]);
+    let rest = if copy < total {
+        read_up_to(&mut handle, &mut bytes[copy..])
+            .map_err(|why| format!("cannot read {}: {why}", file.display()))?
+    } else {
+        0
+    };
+    bytes.truncate(copy + rest);
+    Ok(bytes)
+}
+
 /// Loads slot `slot` of the running game. `Err` is the whole notice, the container's or the core's
 /// own words unchanged.
 pub fn load_slot(app: &mut App, slot: u8) -> Result<(), String> {
@@ -138,7 +203,7 @@ pub fn load_slot(app: &mut App, slot: u8) -> Result<(), String> {
     };
     let slot = slot.clamp(1, slot_count(system));
     let file = state_path(app.paths(), system, &rom, slot);
-    let bytes = fs::read(&file).map_err(|why| format!("cannot read {}: {why}", file.display()))?;
+    let bytes = read_state_file(&file, system)?;
     let blob = unwrap(&bytes, system).map_err(|why| why.to_string())?;
     let Some(machine) = app.machine_mut() else {
         return Err("refused: no game is running".to_string());
@@ -261,3 +326,14 @@ pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
 
 /// Nothing to do per frame: a state is only written when the user asks.
 pub fn on_frame(_app: &mut App) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_reserve_returns_plain_refusal() {
+        let why = reserve_state_buf(usize::MAX).expect_err("usize::MAX cannot be reserved");
+        assert!(why.starts_with("refused: "), "{why}");
+    }
+}

@@ -10,6 +10,24 @@ pub const VERSION: u16 = 2;
 pub const HEADER_LEN_V1: usize = 14;
 /// Bytes before the blob in v2 containers: v1 header 14 + IEEE CRC-32 4.
 pub const HEADER_LEN: usize = 18;
+/// Maximum save state size in bytes (64 MiB). Nothing over this cap is allocated or loaded.
+pub const MAX_STATE_BYTES: usize = 64 * 1024 * 1024;
+
+/// What the first [`HEADER_LEN`] bytes of a save state establish before reading the body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Header {
+    /// A raw state from one of the earlier apps, starting with its own magic.
+    Legacy,
+    /// A TendyEmu v1 or v2 container whose declared blob length is within [`MAX_STATE_BYTES`].
+    Container {
+        /// Bytes before the blob (`HEADER_LEN_V1` or `HEADER_LEN`).
+        header_len: usize,
+        /// Declared blob length in bytes (`<= MAX_STATE_BYTES`).
+        blob_len: usize,
+        /// Expected IEEE CRC-32 of the blob for v2 containers.
+        expected_crc: Option<u32>,
+    },
+}
 
 /// Wraps a core's blob for `system`.
 ///
@@ -27,18 +45,46 @@ pub fn wrap(system: SystemKind, blob: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Returns the blob inside `bytes` if it belongs to `running`. A raw state from an earlier
-/// app (it starts with `running.legacy_state_magic()`) is returned whole.
-pub fn unwrap(bytes: &[u8], running: SystemKind) -> Result<&[u8], StateRefusal> {
+/// Refuses any state size above [`MAX_STATE_BYTES`].
+pub fn check_size(bytes: u64) -> Result<(), StateRefusal> {
+    if bytes > MAX_STATE_BYTES as u64 {
+        return Err(StateRefusal::TooLarge(bytes));
+    }
+    Ok(())
+}
+
+/// Wraps `blob` for `system`, refusing states over [`MAX_STATE_BYTES`] or failed allocations.
+pub fn try_wrap(system: SystemKind, blob: &[u8]) -> Result<Vec<u8>, StateRefusal> {
+    check_size(blob.len() as u64)?;
+    let len = u32::try_from(blob.len()).expect("MAX_STATE_BYTES fits in u32");
+    let total = HEADER_LEN + blob.len();
+    let mut out = Vec::new();
+    if out.try_reserve_exact(total).is_err() {
+        return Err(StateRefusal::Core(
+            "not enough memory to save the state".to_owned(),
+        ));
+    }
+    let checksum = crc32(blob);
+    out.extend_from_slice(&MAGIC);
+    out.extend_from_slice(&VERSION.to_le_bytes());
+    out.extend_from_slice(&system.tag());
+    out.extend_from_slice(&len.to_le_bytes());
+    out.extend_from_slice(&checksum.to_le_bytes());
+    out.extend_from_slice(blob);
+    Ok(out)
+}
+
+/// Validates the leading header bytes of a state file for `running` before allocating the body.
+pub fn check_header(head: &[u8], running: SystemKind) -> Result<Header, StateRefusal> {
     if let Some(magic) = running.legacy_state_magic()
-        && bytes.starts_with(&magic)
+        && head.starts_with(&magic)
     {
-        return Ok(bytes);
+        return Ok(Header::Legacy);
     }
     for system in SystemKind::ALL {
         if system != running
             && let Some(magic) = system.legacy_state_magic()
-            && bytes.starts_with(&magic)
+            && head.starts_with(&magic)
         {
             return Err(StateRefusal::WrongSystem {
                 state: system,
@@ -46,14 +92,14 @@ pub fn unwrap(bytes: &[u8], running: SystemKind) -> Result<&[u8], StateRefusal> 
             });
         }
     }
-    if !bytes.starts_with(&MAGIC) {
+    if !head.starts_with(&MAGIC) {
         return Err(StateRefusal::NotAState);
     }
-    let version = read_u16(bytes, 4).ok_or(StateRefusal::Truncated)?;
+    let version = read_u16(head, 4).ok_or(StateRefusal::Truncated)?;
     if version > VERSION {
         return Err(StateRefusal::NewerContainer(version));
     }
-    let tag: [u8; 4] = bytes
+    let tag: [u8; 4] = head
         .get(6..10)
         .ok_or(StateRefusal::Truncated)?
         .try_into()
@@ -64,20 +110,49 @@ pub fn unwrap(bytes: &[u8], running: SystemKind) -> Result<&[u8], StateRefusal> 
     if state != running {
         return Err(StateRefusal::WrongSystem { state, running });
     }
-    let len = read_u32(bytes, 10).ok_or(StateRefusal::Truncated)? as usize;
+    let raw_len = read_u32(head, 10).ok_or(StateRefusal::Truncated)?;
+    check_size(u64::from(raw_len))?;
+    let blob_len = raw_len as usize;
     if version <= 1 {
-        let end = HEADER_LEN_V1
-            .checked_add(len)
-            .ok_or(StateRefusal::Truncated)?;
-        return bytes.get(HEADER_LEN_V1..end).ok_or(StateRefusal::Truncated);
+        return Ok(Header::Container {
+            header_len: HEADER_LEN_V1,
+            blob_len,
+            expected_crc: None,
+        });
     }
-    let expected_crc = read_u32(bytes, 14).ok_or(StateRefusal::Truncated)?;
-    let end = HEADER_LEN.checked_add(len).ok_or(StateRefusal::Truncated)?;
-    let blob = bytes.get(HEADER_LEN..end).ok_or(StateRefusal::Truncated)?;
-    if crc32(blob) != expected_crc {
-        return Err(StateRefusal::Corrupt);
+    let expected_crc = read_u32(head, 14).ok_or(StateRefusal::Truncated)?;
+    Ok(Header::Container {
+        header_len: HEADER_LEN,
+        blob_len,
+        expected_crc: Some(expected_crc),
+    })
+}
+
+/// Returns the blob inside `bytes` if it belongs to `running`. A raw state from an earlier
+/// app (it starts with `running.legacy_state_magic()`) is returned whole.
+pub fn unwrap(bytes: &[u8], running: SystemKind) -> Result<&[u8], StateRefusal> {
+    match check_header(bytes, running)? {
+        Header::Legacy => {
+            check_size(bytes.len() as u64)?;
+            Ok(bytes)
+        }
+        Header::Container {
+            header_len,
+            blob_len,
+            expected_crc,
+        } => {
+            let end = header_len
+                .checked_add(blob_len)
+                .ok_or(StateRefusal::Truncated)?;
+            let blob = bytes.get(header_len..end).ok_or(StateRefusal::Truncated)?;
+            if let Some(expected) = expected_crc
+                && crc32(blob) != expected
+            {
+                return Err(StateRefusal::Corrupt);
+            }
+            Ok(blob)
+        }
     }
-    Ok(blob)
 }
 
 /// The little-endian `u16` at `at`, if `bytes` holds one.

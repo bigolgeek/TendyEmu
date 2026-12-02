@@ -43,6 +43,32 @@ pub const BYTE_BUDGET: usize = 128 * 1024 * 1024;
 /// The span §6.2 asks for when the settings file says nothing (`rewind_seconds`).
 pub const DEFAULT_SECONDS: u64 = 10;
 
+/// Per-system rewind policy (spec 01 §4.4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Policy {
+    /// Default span in seconds on open (`0` starts rewind off).
+    pub default_seconds: u64,
+    /// Whether the drawer and settings offer rewind for this system.
+    pub offered: bool,
+}
+
+/// Rewind policy for `system`.
+///
+/// The four existing systems keep 10 s on by default. N64 starts with rewind off and is not
+/// offered until its state size is measured (S9).
+pub const fn policy(system: SystemKind) -> Policy {
+    match system {
+        SystemKind::Gb | SystemKind::Gba | SystemKind::Nes | SystemKind::Snes => Policy {
+            default_seconds: DEFAULT_SECONDS,
+            offered: true,
+        },
+        SystemKind::N64 => Policy {
+            default_seconds: 0,
+            offered: false,
+        },
+    }
+}
+
 /// The keys that hold to rewind, named as the Input page names them (#78): F8 is the gb app's
 /// own rewind key and no default layout binds it; Backspace rewinds wherever no game button has
 /// taken it (#74).
@@ -333,6 +359,8 @@ impl Ring {
 /// The session's ring, the cadence, and the game it belongs to.
 #[derive(Clone, Debug)]
 struct Session {
+    /// The system the ring belongs to; switching systems re-applies [`policy`].
+    system: Option<SystemKind>,
     /// The file the ring belongs to; a new file starts a new timeline.
     rom: Option<PathBuf>,
     ring: Ring,
@@ -351,6 +379,7 @@ struct Session {
 impl Session {
     fn new() -> Session {
         Session {
+            system: None,
             rom: None,
             ring: Ring::new(DEFAULT_SECONDS as usize * SNAPSHOTS_PER_SEC, BYTE_BUDGET),
             seconds: DEFAULT_SECONDS,
@@ -370,6 +399,20 @@ impl Session {
         self.off_said = false;
     }
 
+    /// Applies the per-system policy for a newly opened game.
+    fn apply_open(
+        &mut self,
+        system: Option<SystemKind>,
+        rom: Option<PathBuf>,
+        frames: u64,
+        seconds: u64,
+    ) {
+        self.system = system;
+        self.enabled = system.is_some_and(|s| policy(s).offered) && seconds > 0;
+        self.set_seconds(seconds);
+        self.restart(rom, frames);
+    }
+
     /// Point the ring at a new span, dropping the history that was sized for the old one.
     fn set_seconds(&mut self, seconds: u64) {
         if seconds != self.seconds {
@@ -384,13 +427,19 @@ thread_local! {
     static SESSION: RefCell<Session> = RefCell::new(Session::new());
 }
 
-/// The span the settings ask for: `rewind_seconds`, or [`DEFAULT_SECONDS`] when the key is not
-/// set.
+/// The span the settings ask for: `rewind_seconds`, or the system's policy default when unset or
+/// unoffered.
 fn wanted_seconds(app: &App) -> u64 {
-    let system = app.system().unwrap_or(SystemKind::Gb);
+    let Some(system) = app.system() else {
+        return DEFAULT_SECONDS;
+    };
+    let system_policy = policy(system);
+    if !system_policy.offered {
+        return system_policy.default_seconds;
+    }
     app.setting(system, "rewind_seconds")
         .and_then(|word| word.parse::<u64>().ok())
-        .unwrap_or(DEFAULT_SECONDS)
+        .unwrap_or(system_policy.default_seconds)
 }
 
 /// A module row: the drawer sends its activation back to [`on_row`].
@@ -437,9 +486,13 @@ fn rewind_label(keys: &[&str]) -> String {
     }
 }
 
-/// The rewind rows: the on/off switch and one step back.
+/// The rewind rows: the on/off switch and one step back. Empty when no game runs or rewind is
+/// not offered for the running system.
 pub fn rows(app: &App) -> Vec<Row> {
-    if app.machine().is_none() {
+    let Some(system) = app.system() else {
+        return Vec::new();
+    };
+    if app.machine().is_none() || !policy(system).offered {
         return Vec::new();
     }
     let (enabled, seconds, held) = SESSION.with(|cell| {
@@ -470,6 +523,12 @@ pub fn rows(app: &App) -> Vec<Row> {
 
 /// Handles the rewind rows: index 0 toggles, index 1 steps back one snapshot.
 pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
+    let Some(system) = app.system() else {
+        return false;
+    };
+    if !policy(system).offered {
+        return false;
+    }
     match index {
         0 => {
             if !matches!(act, RowAct::Activate | RowAct::Step(_)) {
@@ -501,6 +560,15 @@ pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
 /// Whether the player asked for snapshots (the drawer's Rewind row).
 pub fn enabled() -> bool {
     SESSION.with(|cell| cell.borrow().enabled)
+}
+
+/// Starts a new timeline for a freshly opened game, applying the running system's [`policy`].
+pub fn open(app: &App) {
+    let system = app.system();
+    let rom = app.rom().map(PathBuf::from);
+    let frames = app.machine().map_or(0, |machine| machine.frames());
+    let seconds = wanted_seconds(app);
+    SESSION.with(|cell| cell.borrow_mut().apply_open(system, rom, frames, seconds));
 }
 
 /// Forgets the timeline: the ring is dropped and counting starts at the machine's own frame
@@ -577,17 +645,25 @@ pub fn on_frame(app: &mut App) {
     let seconds = wanted_seconds(app);
     let rom = app.rom().map(PathBuf::from);
     let Some(machine) = app.machine_mut() else {
-        SESSION.with(|cell| cell.borrow_mut().restart(None, 0));
+        SESSION.with(|cell| {
+            let mut session = cell.borrow_mut();
+            session.system = None;
+            session.restart(None, 0);
+        });
         return;
     };
+    let system = machine.kind();
+    let system_policy = policy(system);
     let frames = machine.frames();
     SESSION.with(|cell| {
         let mut session = cell.borrow_mut();
-        if session.rom != rom || frames < session.last_frame {
+        if session.system != Some(system) {
+            session.apply_open(Some(system), rom.clone(), frames, seconds);
+        } else if session.rom != rom || frames < session.last_frame {
             // A new game, or a reset that started a new timeline.
             session.restart(rom.clone(), frames);
         }
-        if !session.enabled {
+        if !system_policy.offered || !session.enabled {
             session.last_frame = frames;
             return;
         }

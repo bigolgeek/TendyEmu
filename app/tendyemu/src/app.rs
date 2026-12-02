@@ -606,18 +606,7 @@ impl App {
         machine.set_sample_rate(self.sample_rate);
         let sgb_notice = self.attach_sgb(machine.as_mut());
 
-        // §6.4: the old game's battery is written before its core goes away.
-        self.write_battery();
-        self.machine = Some(machine);
-        self.system = Some(detected.system);
-        self.rom = path.map(Path::to_path_buf);
-        // A new game starts a new rewind timeline at once, not on the first tick (#128).
-        rewind::forget(self);
-        self.pacer.set_fps(rate);
-        self.paused = false;
-        self.fast_forward = false;
-        self.picture = None;
-        self.menu.close();
+        self.install_machine(machine, detected.system, path, rate);
 
         let body = path.and_then(|path| battery::read(&self.paths, detected.system, path));
         if let (Some(body), Some(machine)) = (body, self.machine.as_mut()) {
@@ -637,6 +626,36 @@ impl App {
         );
         self.refresh();
         Ok(detected.system)
+    }
+
+    /// Attaches an already-built `machine` (for tests driving system policies directly).
+    pub fn open_machine(&mut self, mut machine: Box<dyn Machine>, path: Option<&Path>) {
+        let system = machine.kind();
+        let rate = machine.frame_rate();
+        machine.set_sample_rate(self.sample_rate);
+        self.install_machine(machine, system, path, rate);
+        self.refresh();
+    }
+
+    fn install_machine(
+        &mut self,
+        machine: Box<dyn Machine>,
+        system: SystemKind,
+        path: Option<&Path>,
+        rate: f64,
+    ) {
+        // §6.4: the old game's battery is written before its core goes away.
+        self.write_battery();
+        self.machine = Some(machine);
+        self.system = Some(system);
+        self.rom = path.map(Path::to_path_buf);
+        // A new game starts a new rewind timeline at once, not on the first tick (#128).
+        rewind::open(self);
+        self.pacer.set_fps(rate);
+        self.paused = false;
+        self.fast_forward = false;
+        self.picture = None;
+        self.menu.close();
     }
 
     /// Writes the battery and forgets the game. A file that was never opened has nothing to write.
