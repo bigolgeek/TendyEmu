@@ -3,6 +3,24 @@
 TendyEmu's user-visible changes, newest first. `scripts/changelog.py` assembles
 each release from `changelog.d/`.
 
+## 0.3.0
+
+### Added
+
+- Super NES: the DSP-n cartridges run when their firmware is in the `snes/firmware` folder and the new "Firmware" setting (or the game's own settings) names it; until then they refuse in one line that says so.
+- Super NES: all seven SA-1 cartridges draw a picture.
+- Super NES: five of the six Super FX cartridges draw their own intro or title picture intact; one still shows a black screen.
+- Super NES: the two S-DD1 cartridges load and draw, with the cartridge decompressing the graphics the game DMAs out of ROM.
+- Super NES: the two CX4 boards now run, with the cartridge's own program doing the work off the 3 KiB data ROM loaded through the Firmware setting.
+- Super NES: ST010 cartridges now run behind the existing Firmware setting, and the chip's 4 KiB of on-chip RAM is the cartridge's battery save.
+- Super NES: OBC1 cartridges load and run; the chip's sprite-attribute ports now reach the cartridge's 8 KiB of battery RAM.
+- Super NES: the SPC7110 coprocessor's decompressor, direct data-ROM reader, multiply/divide unit and the real-time clock on the $F9 board now run, so cartridges that use them load instead of being refused.
+- Super NES: MSU-1 images now play their CD-quality music and read their data files from the `.msu` and `.pcm` files beside the cartridge.
+
+### Fixed
+
+- Super NES: a DMA channel set to copy from the I/O ports into memory now works; before, that transfer did nothing.
+
 ## 0.2.0
 
 ### Changed
