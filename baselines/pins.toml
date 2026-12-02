@@ -79,7 +79,8 @@ audio_peak = 0.000031
 # moved on purpose: STATE_VERSION 9, the MSU-1 presence byte (#45)
 # moved on purpose: STATE_VERSION 10, the S-DD1 port file (#40)
 # moved on purpose: STATE_VERSION 11, the DSP's register rows (#37)
-state@3000 = 8a6fd86de8070813
+# moved on purpose: STATE_VERSION 13, the ST010's rows (#42)
+state@3000 = 1e383d6d8580ecfb
 state_len@3000 = 264715
 roundtrip@3000 = ok
 
@@ -329,11 +330,11 @@ ffd6_f1 = refused: unknown, not in v1 ($FFD6 = $F1)
 ffd6_f2 = refused: unknown, not in v1 ($FFD6 = $F2)
 ffd6_f3 = refused: unknown, not in v1 ($FFD6 = $F3)
 ffd6_f4 = refused: unknown, not in v1 ($FFD6 = $F4)
-ffd6_f5 = refused: SPC7110, not in v1 ($FFD6 = $F5)
+ffd6_f5 = ok
 ffd6_f6 = refused: unknown, not in v1 ($FFD6 = $F6)
 ffd6_f7 = refused: unknown, not in v1 ($FFD6 = $F7)
 ffd6_f8 = refused: unknown, not in v1 ($FFD6 = $F8)
-ffd6_f9 = refused: SPC7110+RTC, not in v1 ($FFD6 = $F9)
+ffd6_f9 = ok
 ffd6_fa = refused: unknown, not in v1 ($FFD6 = $FA)
 ffd6_fb = refused: unknown, not in v1 ($FFD6 = $FB)
 ffd6_fc = refused: unknown, not in v1 ($FFD6 = $FC)

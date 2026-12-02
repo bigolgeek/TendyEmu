@@ -140,6 +140,9 @@ impl Cartridge {
             Chipset::Obc1 => Chip::Obc1(chip::obc1::Obc1::new()),
             // The S-DD1 needs no firmware and owns no RAM (spec 04 §3.1 item 7).
             Chipset::SdD1 => Chip::Sdd1(Box::default()),
+            // The SPC7110 answers its own ports; the `$F9` board adds the RTC-4513.
+            Chipset::Spc7110 => Chip::Spc7110(Box::new(chip::spc7110::Spc7110::new(false))),
+            Chipset::Spc7110Rtc => Chip::Spc7110(Box::new(chip::spc7110::Spc7110::new(true))),
             _ => Chip::None,
         };
         let rom_mask = rom.len() - 1;
@@ -349,6 +352,15 @@ impl Cartridge {
             ram_dirty,
         };
         chip.reset(&mut mem);
+    }
+
+    /// The host's wall clock, in milliseconds since the UNIX epoch, handed to a chip that has one.
+    ///
+    /// Only the SPC7110's RTC-4513 board answers it (spec 17 §2.7); every other variant ignores it.
+    /// The core itself never reads a clock: the caller owns the wall clock and the chip only keeps
+    /// calendar state.
+    pub fn chip_set_time(&mut self, now_ms: u64) {
+        self.chip.set_time(now_ms);
     }
 
     /// True when this board pulls the CPU's `/IRQ`. False on every v1 board; a chip that asserts

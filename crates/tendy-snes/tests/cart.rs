@@ -184,8 +184,6 @@ fn refuses_a_coprocessor_with_its_name() {
     let cases: &[(usize, u8, u8, &str)] = &[
         (0x8000, 0xE3, 0x00, "SGB"),
         (0x8000, 0xE5, 0x00, "Satellaview"),
-        (0x8000, 0xF5, 0x00, "SPC7110"),
-        (0x8000, 0xF9, 0x00, "SPC7110+RTC"),
         (0x8000, 0xF3, 0x10, "CX4"),
     ];
     for &(size, byte, subtype, name) in cases {
