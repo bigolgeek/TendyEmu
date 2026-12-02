@@ -138,6 +138,14 @@ impl Machine {
         Ok(())
     }
 
+    /// The host's wall clock, in milliseconds since the UNIX epoch, for a cartridge that keeps one.
+    ///
+    /// The core never reads a clock: [`tendy_core::Machine::tick_rtc`] and
+    /// [`tendy_core::Machine::load_battery_body`] pass the caller's and the chip only stores it.
+    pub fn set_rtc_time(&mut self, now_ms: u64) {
+        self.bus.cart.chip_set_time(now_ms);
+    }
+
     /// `SNST | u16 version | payload | u64 fnv1a64(version .. payload end)`.
     ///
     /// The payload is every device in one fixed order: the machine's own frame counters, the bus's

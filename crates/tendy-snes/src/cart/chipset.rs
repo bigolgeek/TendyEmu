@@ -129,8 +129,8 @@ impl Chipset {
         }
     }
 
-    /// True for the boards the core runs: the three plain ROM boards, the two Super FX ones and
-    /// the SA-1.
+    /// True for the boards the core runs: the three plain ROM boards, the two Super FX ones, the
+    /// SA-1 and both SPC7110 boards.
     pub fn is_supported(self) -> bool {
         matches!(
             self,
@@ -140,19 +140,22 @@ impl Chipset {
                 | Chipset::Gsu1
                 | Chipset::Gsu2
                 | Chipset::Sa1
+                | Chipset::Spc7110
+                | Chipset::Spc7110Rtc
         )
     }
 
     /// The SRAM the board carries, in bytes, for the header's `$FFD8` size code.
     ///
     /// A chip that owns the RAM answers its own size and the header's byte is not consulted for
-    /// it (the ST010's 4 KiB and the OBC-1's 8 KiB arrive with their lanes); every chipset in the
-    /// tree today is a plain board, so all of them are the header's size.
+    /// it. The SPC7110 boards are the first: "ROM+Custom+RAM+Battery", 8 KiB, with `$FFD8 = 0` on
+    /// the images that exist (fullsnes "SNES Cart SPC7110 (Data Decompressor)").
     pub fn ram_len(self, code: u8) -> usize {
         match self {
             // SA-1 boards may carry up to 2 MiB: `$FFD8` is `1<<N` KiB, capped at 11 (spec 02
             // §3.4). `$FFD6` is always `$00` on these images; the RAM size lives in `$FFD8`.
             Chipset::Sa1 if code != 0 => 1024usize << code.min(11),
+            Chipset::Spc7110 | Chipset::Spc7110Rtc => 8 * 1024,
             _ => super::ram_len_of(code),
         }
     }

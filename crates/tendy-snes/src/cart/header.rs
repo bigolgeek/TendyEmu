@@ -177,7 +177,15 @@ pub fn score(rom: &[u8], at: usize, board: Board) -> i32 {
     }
     let h = &rom[at..at + 0x30];
     let mut s = 0;
-    if h[0x15] & 0x0F == map_mode_of(board) {
+    // `$A` is the HiRom position only on an SPC7110 image: `$FFD5` reads "HiROM/64K Banks +
+    // SPC7110 Mode 25" and `$FFD6` is $F5/$F9 with subtype $00 (§2.1). No other image's score moves.
+    let map = h[0x15] & 0x0F;
+    let spc7110_hirom = at > 0
+        && map == 0xA
+        && board == Board::HiRom
+        && matches!(h[0x16], 0xF5 | 0xF9)
+        && rom[at - 1] == 0x00;
+    if map == map_mode_of(board) || spc7110_hirom {
         s += 4;
     }
     if h[0x15] & 0xE0 == 0x20 {

@@ -14,6 +14,7 @@
 
 pub mod gsu;
 pub mod sa1;
+pub mod spc7110;
 
 use crate::addr::Addr;
 use crate::state::{StateError, StateReader, StateWriter};
@@ -30,8 +31,9 @@ pub struct CartMem<'a> {
 ///
 /// The save state prefixes the chip's rows with one kind tag, so a state can never be read as a
 /// different chip: `None = 0`, then `Dsp = 1`, `St010 = 2`, `Obc1 = 3`, `Sa1 = 4`, `Gsu = 5`,
-/// `Sdd1 = 6`, `Cx4 = 7`, `Sgb = 8`. A lane that adds a variant adds its tag in [`Chip::tag`], its
-/// rows in [`Chip::save_state`] and its check in [`Chip::load_state`]; a tag number never moves.
+/// `Sdd1 = 6`, `Cx4 = 7`, `Sgb = 8`, `Spc7110 = 9`. A lane that adds a variant adds its tag in
+/// [`Chip::tag`], its rows in [`Chip::save_state`] and its check in [`Chip::load_state`]; a tag
+/// number never moves.
 #[derive(Clone)]
 pub enum Chip {
     /// No coprocessor: every v1 cartridge.
@@ -42,6 +44,9 @@ pub enum Chip {
     /// The SA-1, a second 65C816 in the cartridge. Boxed: it owns I-RAM and a CPU, and every
     /// variant that owns memory is boxed (spec 01 §3.1 item 1).
     Sa1(Box<sa1::Sa1>),
+    /// The SPC7110's decompressor, direct reader and multiply/divide unit, and on the `$F9` board
+    /// the RTC-4513. Boxed: it owns a 64 KiB buffer.
+    Spc7110(Box<spc7110::Spc7110>),
 }
 
 impl Chip {
@@ -54,6 +59,7 @@ impl Chip {
             // The GSU keeps the board's open-bus rule unchanged for now.
             Chip::None | Chip::Gsu(_) => false,
             Chip::Sa1(_) => sa1::Sa1::drives(addr),
+            Chip::Spc7110(_) => spc7110::Spc7110::drives(addr),
         }
     }
 
@@ -63,6 +69,7 @@ impl Chip {
             Chip::None => 0,
             Chip::Gsu(_) => 5,
             Chip::Sa1(_) => 4,
+            Chip::Spc7110(_) => 9,
         }
     }
 
@@ -73,6 +80,7 @@ impl Chip {
             Chip::None => None,
             Chip::Gsu(chip) => chip.read(mem, addr, now, open_bus),
             Chip::Sa1(sa1) => Some(sa1.read(mem, addr, now, open_bus)),
+            Chip::Spc7110(chip) => chip.read(mem, addr, now, open_bus),
         }
     }
 
@@ -82,6 +90,7 @@ impl Chip {
             Chip::None => false,
             Chip::Gsu(chip) => chip.write(mem, addr, value, now),
             Chip::Sa1(sa1) => sa1.write(mem, addr, value, now),
+            Chip::Spc7110(chip) => chip.write(mem, addr, value, now),
         }
     }
 
@@ -92,6 +101,7 @@ impl Chip {
             Chip::None => None,
             Chip::Gsu(chip) => chip.peek(mem, addr),
             Chip::Sa1(sa1) => Some(sa1.peek(mem, addr)),
+            Chip::Spc7110(chip) => chip.peek(mem, addr),
         }
     }
 
@@ -101,6 +111,8 @@ impl Chip {
             Chip::None => {}
             Chip::Gsu(chip) => chip.tick(mem, master_ticks),
             Chip::Sa1(sa1) => sa1.tick(mem, master_ticks),
+            // The SPC7110 has no processor of its own: its ports do the work as they are written.
+            Chip::Spc7110(_) => {}
         }
     }
 
@@ -110,6 +122,7 @@ impl Chip {
             Chip::None => false,
             Chip::Gsu(chip) => chip.irq(),
             Chip::Sa1(sa1) => sa1.irq(),
+            Chip::Spc7110(_) => false,
         }
     }
 
@@ -119,6 +132,7 @@ impl Chip {
             Chip::None => false,
             Chip::Gsu(_) => false,
             Chip::Sa1(sa1) => sa1.nmi(),
+            Chip::Spc7110(_) => false,
         }
     }
 
@@ -128,6 +142,15 @@ impl Chip {
             Chip::None => {}
             Chip::Gsu(chip) => chip.reset(mem),
             Chip::Sa1(sa1) => sa1.reset(mem),
+            Chip::Spc7110(chip) => chip.reset(mem),
+        }
+    }
+
+    /// The host's wall clock reaches a chip that keeps one. Every variant but the SPC7110's RTC
+    /// board ignores it.
+    pub fn set_time(&mut self, now_ms: u64) {
+        if let Chip::Spc7110(chip) = self {
+            chip.set_time(now_ms);
         }
     }
 
@@ -138,6 +161,7 @@ impl Chip {
             Chip::None => {}
             Chip::Gsu(chip) => chip.save_state(w),
             Chip::Sa1(sa1) => sa1.save_state(w),
+            Chip::Spc7110(chip) => chip.save_state(w),
         }
     }
 
@@ -150,6 +174,7 @@ impl Chip {
             Chip::None => Ok(()),
             Chip::Gsu(chip) => chip.load_state(r),
             Chip::Sa1(sa1) => sa1.load_state(r),
+            Chip::Spc7110(chip) => chip.load_state(r),
         }
     }
 }
