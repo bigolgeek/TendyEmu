@@ -123,6 +123,24 @@ impl Cartridge {
             Chipset::Obc1 => Chip::Obc1(chip::obc1::Obc1::new()),
             // The S-DD1 needs no firmware and owns no RAM (spec 04 §3.1 item 7).
             Chipset::SdD1 => Chip::Sdd1(Box::default()),
+            // The CX4 runs the program already inside the cartridge; the file the user supplies is
+            // the chip's 3 KiB data ROM, parsed here and never shipped or synthesised (spec 05
+            // §2.5, §3.6).
+            Chipset::Cx4 => {
+                let Some(bytes) = firmware else {
+                    return Err(Refusal::Firmware {
+                        chipset,
+                        byte: header.chipset_byte,
+                    });
+                };
+                let Some(chip) = chip::cx4::Cx4::new(bytes) else {
+                    return Err(Refusal::FirmwareImage {
+                        chipset,
+                        byte: header.chipset_byte,
+                    });
+                };
+                Chip::Cx4(Box::new(chip))
+            }
             _ => Chip::None,
         };
         let rom_mask = rom.len() - 1;

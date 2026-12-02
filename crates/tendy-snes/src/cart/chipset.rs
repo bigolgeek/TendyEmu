@@ -155,6 +155,7 @@ impl Chipset {
                 | Chipset::Sa1
                 | Chipset::Obc1
                 | Chipset::SdD1
+                | Chipset::Cx4
         )
     }
 

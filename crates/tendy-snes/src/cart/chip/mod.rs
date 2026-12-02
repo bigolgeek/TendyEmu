@@ -14,6 +14,8 @@
 //!
 //! No chip is built in this issue: every call is a no-op, `None` or `false` for `Chip::None`.
 
+pub mod cx4;
+pub mod cx4_data;
 pub mod dsp;
 pub mod firmware;
 pub mod gsu;
@@ -58,6 +60,9 @@ pub enum Chip {
     /// The S-DD1 data decompressor. Boxed for the same reason as the others: it holds the coder's
     /// arrays, and every `None` cartridge would otherwise carry them.
     Sdd1(Box<sdd1::Sdd1>),
+    /// The CX4, Capcom's Hitachi HG51B169. Boxed: it holds the parsed data ROM and the 3 KiB the
+    /// S-CPU sees at `$6000` (spec 05 §3.1).
+    Cx4(Box<cx4::Cx4>),
 }
 
 impl Chip {
@@ -74,6 +79,9 @@ impl Chip {
             Chip::Obc1(_) => obc1::Obc1::drives(addr),
             // The S-DD1 claims `$C0-$FF` (which is ROM anyway) and nothing that is open bus.
             Chip::Sdd1(_) => false,
+            // The CX4 owns `$6000-$7FFF` and the port block, which the board would otherwise leave
+            // to open bus (spec 05 §3.3).
+            Chip::Cx4(_) => cx4::Cx4::drives(addr),
         }
     }
 
@@ -86,6 +94,7 @@ impl Chip {
             Chip::Sa1(_) => 4,
             Chip::Obc1(_) => 3,
             Chip::Sdd1(_) => 6,
+            Chip::Cx4(_) => 7,
         }
     }
 
@@ -99,6 +108,7 @@ impl Chip {
             Chip::Sa1(sa1) => Some(sa1.read(mem, addr, now, open_bus)),
             Chip::Obc1(chip) => chip.read(mem, addr, now, open_bus),
             Chip::Sdd1(chip) => chip.read(mem, addr, now, open_bus),
+            Chip::Cx4(chip) => chip.read(mem, addr, now, open_bus),
         }
     }
 
@@ -111,6 +121,7 @@ impl Chip {
             Chip::Sa1(sa1) => sa1.write(mem, addr, value, now),
             Chip::Obc1(chip) => chip.write(mem, addr, value, now),
             Chip::Sdd1(chip) => chip.write(mem, addr, value, now),
+            Chip::Cx4(chip) => chip.write(mem, addr, value, now),
         }
     }
 
@@ -124,6 +135,7 @@ impl Chip {
             Chip::Sa1(sa1) => Some(sa1.peek(mem, addr)),
             Chip::Obc1(chip) => chip.peek(mem, addr),
             Chip::Sdd1(chip) => chip.peek(mem, addr),
+            Chip::Cx4(chip) => chip.peek(mem, addr),
         }
     }
 
@@ -137,6 +149,7 @@ impl Chip {
             // No processor and no oscillator: nothing to step (spec 07 §2).
             Chip::Obc1(_) => {}
             Chip::Sdd1(chip) => chip.tick(mem, master_ticks),
+            Chip::Cx4(chip) => chip.tick(mem, master_ticks),
         }
     }
 
@@ -149,6 +162,10 @@ impl Chip {
             Chip::Sa1(sa1) => sa1.irq(),
             Chip::Obc1(_) => false,
             Chip::Sdd1(chip) => chip.irq(),
+            // `/IRQ` is a pin (fullsnes "SNES Cart Capcom CX4") and fullsnes does not say what
+            // raises it; nothing in the two library titles needs it (`UNVERIFIED:` spec 05 §2.10
+            // L8), so the line stays high.
+            Chip::Cx4(_) => false,
         }
     }
 
@@ -160,6 +177,7 @@ impl Chip {
             Chip::Gsu(_) | Chip::Obc1(_) => false,
             Chip::Sa1(sa1) => sa1.nmi(),
             Chip::Sdd1(_) => false,
+            Chip::Cx4(_) => false,
         }
     }
 
@@ -172,6 +190,7 @@ impl Chip {
             Chip::Sa1(sa1) => sa1.reset(mem),
             Chip::Obc1(chip) => chip.reset(mem),
             Chip::Sdd1(chip) => chip.reset(mem),
+            Chip::Cx4(chip) => chip.reset(mem),
         }
     }
 
@@ -209,6 +228,7 @@ impl Chip {
             Chip::Sa1(sa1) => sa1.save_state(w),
             Chip::Obc1(chip) => chip.save_state(w),
             Chip::Sdd1(chip) => chip.save_state(w),
+            Chip::Cx4(chip) => chip.save_state(w),
         }
     }
 
@@ -224,6 +244,7 @@ impl Chip {
             Chip::Sa1(sa1) => sa1.load_state(r),
             Chip::Obc1(chip) => chip.load_state(r),
             Chip::Sdd1(chip) => chip.load_state(r),
+            Chip::Cx4(chip) => chip.load_state(r),
         }
     }
 }
