@@ -90,13 +90,14 @@ impl BarState {
         }
     }
 
-    /// The system slot's word: `GB`, `GBA`, `NES`, `SNES`.
+    /// The system slot's word: `GB`, `GBA`, `NES`, `SNES`, `N64`.
     pub fn system_label(&self) -> &'static str {
         match self.system {
             Some(SystemKind::Gb) => "GB",
             Some(SystemKind::Gba) => "GBA",
             Some(SystemKind::Nes) => "NES",
             Some(SystemKind::Snes) => "SNES",
+            Some(SystemKind::N64) => "N64",
             None => "",
         }
     }

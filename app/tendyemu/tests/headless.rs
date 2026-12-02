@@ -147,7 +147,12 @@ fn headless_runs_frames_each_system() {
         0,
         "every file detected: {report}"
     );
-    for system in SystemKind::ALL {
+    for system in [
+        SystemKind::Gb,
+        SystemKind::Gba,
+        SystemKind::Nes,
+        SystemKind::Snes,
+    ] {
         assert_eq!(
             report.tally(Some(system)).total(),
             1,

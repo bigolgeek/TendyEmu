@@ -34,7 +34,7 @@ pub fn slot_count(system: SystemKind) -> u8 {
     match system {
         SystemKind::Gb | SystemKind::Gba => 9,
         SystemKind::Nes => 1,
-        SystemKind::Snes => 5,
+        SystemKind::Snes | SystemKind::N64 => 5,
     }
 }
 
@@ -83,7 +83,7 @@ pub fn state_path(paths: &Paths, system: SystemKind, rom: &Path, slot: u8) -> Pa
     let name = match system {
         SystemKind::Gb | SystemKind::Gba => format!("{stem}-{slot}.state"),
         SystemKind::Nes => format!("{stem}.state"),
-        SystemKind::Snes => format!("{stem}.slot{slot}.state"),
+        SystemKind::Snes | SystemKind::N64 => format!("{stem}.slot{slot}.state"),
     };
     paths.states_dir(system).join(name)
 }

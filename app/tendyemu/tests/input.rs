@@ -136,6 +136,15 @@ fn core_buttons(system: SystemKind) -> Vec<Buttons> {
         SystemKind::Gb | SystemKind::Nes => {}
         SystemKind::Gba => buttons.extend([Buttons::L, Buttons::R]),
         SystemKind::Snes => buttons.extend([Buttons::X, Buttons::Y, Buttons::L, Buttons::R]),
+        SystemKind::N64 => buttons.extend([
+            Buttons::L,
+            Buttons::R,
+            Buttons::C_UP,
+            Buttons::C_DOWN,
+            Buttons::C_LEFT,
+            Buttons::C_RIGHT,
+            Buttons::Z,
+        ]),
     }
     buttons
 }

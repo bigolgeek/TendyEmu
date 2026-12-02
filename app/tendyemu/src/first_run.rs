@@ -340,6 +340,7 @@ fn old_battery(app: SystemKind, dir: &Path, rom: &Path) -> Option<PathBuf> {
         SystemKind::Gb | SystemKind::Gba => bracketed(&dir.join("saves"), rom),
         SystemKind::Snes => existing(&rom.with_extension("srm")),
         SystemKind::Nes => existing(&rom.with_extension("sav")),
+        SystemKind::N64 => None,
     }
 }
 
@@ -420,6 +421,7 @@ fn folder(system: SystemKind) -> &'static str {
         SystemKind::Snes => SNES_FOLDER,
         SystemKind::Gba => "gba",
         SystemKind::Nes => "nes",
+        SystemKind::N64 => "n64",
     }
 }
 

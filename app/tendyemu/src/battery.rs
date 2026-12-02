@@ -18,6 +18,7 @@ pub fn extension(system: SystemKind) -> &'static str {
     match system {
         SystemKind::Gb | SystemKind::Gba | SystemKind::Nes => "sav",
         SystemKind::Snes => "srm",
+        SystemKind::N64 => "eep",
     }
 }
 

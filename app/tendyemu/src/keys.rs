@@ -142,18 +142,24 @@ pub fn reserved(key: &str) -> Option<&'static str> {
 }
 
 /// The row label of each button, in [`Buttons::ALL`] order.
-const ROW_LABELS: [&str; 12] = [
-    "Up", "Down", "Left", "Right", "A", "B", "X", "Y", "L", "R", "Start", "Select",
+const ROW_LABELS: [&str; 17] = [
+    "Up", "Down", "Left", "Right", "A", "B", "X", "Y", "L", "R", "Start", "Select", "C-Up",
+    "C-Down", "C-Left", "C-Right", "Z",
 ];
 
-/// The index of the "Load keys file..." row: after the twelve rebind rows.
-const LOAD_ROW: usize = Buttons::ALL.len();
-
-/// The index of the "Reset keys" row.
-const RESET_ROW: usize = LOAD_ROW + 1;
+/// How many button rows `system` displays on the Input page.
+///
+/// Only N64 has C-buttons and Z; earlier systems show the 12 classic pad buttons so their Input
+/// page stays free of unused N64 rows.
+const fn visible_button_count(system: SystemKind) -> usize {
+    match system {
+        SystemKind::N64 => Buttons::ALL.len(),
+        SystemKind::Gb | SystemKind::Gba | SystemKind::Nes | SystemKind::Snes => 12,
+    }
+}
 
 /// A Game Boy layout: the gb app's own, with the Advance's shoulders on its fixed keys.
-const GB_KEYS: [Key; 12] = [
+const GB_KEYS: [Key; 17] = [
     "Up",
     "Down",
     "Left",
@@ -166,10 +172,15 @@ const GB_KEYS: [Key; 12] = [
     "S",
     "Enter",
     "Backspace",
+    "I",
+    "U",
+    "J",
+    "L",
+    "C",
 ];
 
 /// An NES layout: the nes app's player-1 table (`X` is A, `Z` is B, `RightShift` Select).
-const NES_KEYS: [Key; 12] = [
+const NES_KEYS: [Key; 17] = [
     "Up",
     "Down",
     "Left",
@@ -182,10 +193,15 @@ const NES_KEYS: [Key; 12] = [
     "S",
     "Enter",
     "RightShift",
+    "I",
+    "U",
+    "J",
+    "L",
+    "C",
 ];
 
 /// A Super NES layout: the snes app's, which keeps the physical face diamond.
-const SNES_KEYS: [Key; 12] = [
+const SNES_KEYS: [Key; 17] = [
     "Up",
     "Down",
     "Left",
@@ -198,12 +214,38 @@ const SNES_KEYS: [Key; 12] = [
     "W",
     "Enter",
     "Backspace",
+    "I",
+    "U",
+    "J",
+    "L",
+    "C",
 ];
 
-/// The twelve logical buttons, in [`Buttons::ALL`] order, and the host key each is bound to.
+/// An N64 layout: D-pad, A/B, L/R, Start, C-buttons, and Z.
+const N64_KEYS: [Key; 17] = [
+    "Up",
+    "Down",
+    "Left",
+    "Right",
+    "Z",
+    "X",
+    "Q",
+    "W",
+    "A",
+    "S",
+    "Enter",
+    "Backspace",
+    "I",
+    "U",
+    "J",
+    "L",
+    "C",
+];
+
+/// The seventeen logical buttons, in [`Buttons::ALL`] order, and the host key each is bound to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Keymap {
-    pub keys: [Key; 12],
+    pub keys: [Key; 17],
 }
 
 impl Default for Keymap {
@@ -228,6 +270,7 @@ impl Keymap {
             SystemKind::Gb | SystemKind::Gba => GB_KEYS,
             SystemKind::Nes => NES_KEYS,
             SystemKind::Snes => SNES_KEYS,
+            SystemKind::N64 => N64_KEYS,
         };
         Keymap { keys }
     }
@@ -436,11 +479,12 @@ pub fn current_pad(app: &App) -> Option<Buttons> {
 
 /// The Input page: one rebind row a button, the keys-file dialog, and the reset row.
 pub fn rows(app: &App) -> Vec<Row> {
-    let Some((_, map)) = live_map(app) else {
+    let Some((system, map)) = live_map(app) else {
         return vec![Row::info("No game", "", "Open a ROM to change its keys")];
     };
-    let mut rows = Vec::with_capacity(ROW_LABELS.len() + 2);
-    for (index, (button, _)) in Buttons::ALL.iter().enumerate() {
+    let count = visible_button_count(system);
+    let mut rows = Vec::with_capacity(count + 2);
+    for (index, (button, _)) in Buttons::ALL.iter().take(count).enumerate() {
         rows.push(Row {
             label: ROW_LABELS[index].to_string(),
             value: map.get(*button).to_string(),
@@ -492,8 +536,12 @@ pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
     let Some(system) = app.system() else {
         return false;
     };
+    let count = visible_button_count(system);
     match act {
         RowAct::Key(name) => {
+            if index >= count {
+                return false;
+            }
             let Some(button) = Buttons::ALL.get(index).map(|(bits, _)| *bits) else {
                 return false;
             };
@@ -526,8 +574,8 @@ pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
             }
             true
         }
-        RowAct::Activate if index == LOAD_ROW => load_dialog(app),
-        RowAct::Activate if index == RESET_ROW => reset_keys(app),
+        RowAct::Activate if index == count => load_dialog(app),
+        RowAct::Activate if index == count + 1 => reset_keys(app),
         _ => false,
     }
 }
@@ -573,12 +621,15 @@ pub fn on_frame(app: &mut App) {
 
     // A pending "Reset keys" question belongs to the row (#87): moving off it, closing the drawer
     // or leaving the page drops the question, so a later Enter can never wipe the table unasked.
+    let reset_row = app
+        .system()
+        .map_or(Buttons::ALL.len() + 1, |s| visible_button_count(s) + 1);
     let on_reset_row = matches!(
         app.menu().item(),
         Some(Item {
             act: ItemAct::Module(at),
             ..
-        }) if at.module == Module::Keys && at.index == RESET_ROW
+        }) if at.module == Module::Keys && at.index == reset_row
     );
     if !on_reset_row {
         with_live(app, |entry| entry.reset_asked = false);

@@ -3,13 +3,16 @@
 use std::collections::HashSet;
 
 use tendy_core::state::{HEADER_LEN, MAGIC, VERSION, unwrap, wrap};
-use tendy_core::{Buttons, Capabilities, Capability, Frame, StateRefusal, SystemKind, fnv1a64};
+use tendy_core::{
+    Buttons, Capabilities, Capability, Frame, StateRefusal, Stick, SystemKind, crc32, fnv1a64,
+};
 
 #[test]
 fn system_tags_round_trip() {
     for system in SystemKind::ALL {
         assert_eq!(SystemKind::from_tag(system.tag()), Some(system));
     }
+    assert_eq!(SystemKind::from_tag(*b"GC  "), None);
 }
 
 #[test]
@@ -25,20 +28,25 @@ fn system_keys_unique() {
 fn legacy_magics_unique() {
     let mut seen = HashSet::new();
     for system in SystemKind::ALL {
-        assert!(seen.insert(system.legacy_state_magic()));
+        if let Some(magic) = system.legacy_state_magic() {
+            assert!(seen.insert(magic));
+        }
     }
-    assert_eq!(seen.len(), SystemKind::ALL.len());
+    assert_eq!(seen.len(), 4);
+    assert_eq!(SystemKind::N64.legacy_state_magic(), None);
 }
 
 #[test]
 fn buttons_bits_distinct() {
-    let mut seen = 0u16;
+    let mut seen = 0u32;
     for (button, name) in Buttons::ALL {
         assert_eq!(button.0.count_ones(), 1, "{name} must be exactly one bit");
         assert_eq!(seen & button.0, 0, "{name} repeats a bit");
         seen |= button.0;
     }
     assert_eq!(seen.count_ones(), Buttons::ALL.len() as u32);
+    assert_eq!(Buttons::ALL.len(), 17);
+    assert_eq!(Stick::default(), Stick { x: 0, y: 0 });
 }
 
 #[test]
@@ -66,7 +74,13 @@ fn capabilities_with_has() {
         Capability::RetroAchievements,
         Capability::NsfPlayer,
         Capability::VsSystem,
+        Capability::AnalogStick,
+        Capability::FourPlayers,
+        Capability::Rumble,
+        Capability::ControllerPak,
+        Capability::MemoryCard,
     ];
+    assert_eq!(all.len(), 27);
     assert_eq!(Capabilities::default(), Capabilities::NONE);
     for (i, cap) in all.iter().enumerate() {
         let caps = Capabilities::NONE.with(*cap);
@@ -83,6 +97,12 @@ fn capabilities_with_has() {
 fn fnv1a64_known_vectors() {
     assert_eq!(fnv1a64(b""), 0xcbf2_9ce4_8422_2325);
     assert_eq!(fnv1a64(b"a"), 0xaf63_dc4c_8601_ec8c);
+}
+
+#[test]
+fn crc32_known_vectors() {
+    assert_eq!(crc32(b""), 0);
+    assert_eq!(crc32(b"123456789"), 0xcbf4_3926);
 }
 
 #[test]
@@ -103,6 +123,7 @@ fn state_refusal_texts_start_refused() {
             running: SystemKind::Gb,
         },
         StateRefusal::Truncated,
+        StateRefusal::Corrupt,
         StateRefusal::Core("checksum mismatch".to_owned()),
     ];
     for refusal in &refusals {
@@ -124,6 +145,7 @@ fn state_container_round_trip_each_system() {
         assert_eq!(u16::from_le_bytes([wrapped[4], wrapped[5]]), VERSION);
         assert_eq!(&wrapped[6..10], &system.tag());
         assert_eq!(&wrapped[10..14], &(blob.len() as u32).to_le_bytes());
+        assert_eq!(&wrapped[14..18], &crc32(&blob).to_le_bytes());
         assert_eq!(unwrap(&wrapped, system), Ok(&blob[..]));
     }
 }

@@ -8,6 +8,8 @@ pub mod state;
 
 /// Which core runs a file. Game Boy, Color and Super Game Boy share `Gb`: one core runs all three,
 /// and the model is a core setting chosen as today (SPEC §4).
+///
+/// Tag `"GC  "` is reserved for a future GameCube variant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SystemKind {
     /// `tendy-gb`: DMG, CGB, SGB.
@@ -18,15 +20,18 @@ pub enum SystemKind {
     Nes,
     /// `tendy-snes`.
     Snes,
+    /// `tendy-n64`.
+    N64,
 }
 
 impl SystemKind {
     /// Every system, in menu order.
-    pub const ALL: [SystemKind; 4] = [
+    pub const ALL: [SystemKind; 5] = [
         SystemKind::Gb,
         SystemKind::Gba,
         SystemKind::Nes,
         SystemKind::Snes,
+        SystemKind::N64,
     ];
 
     /// The four bytes a save-state container stores for this system (DESIGN §2.7).
@@ -36,6 +41,7 @@ impl SystemKind {
             SystemKind::Gba => *b"GBA ",
             SystemKind::Nes => *b"NES ",
             SystemKind::Snes => *b"SNES",
+            SystemKind::N64 => *b"N64 ",
         }
     }
 
@@ -44,13 +50,14 @@ impl SystemKind {
         SystemKind::ALL.into_iter().find(|s| s.tag() == tag)
     }
 
-    /// Settings section, folder and keys-file name: `gb`, `gba`, `nes`, `snes`.
+    /// Settings section, folder and keys-file name: `gb`, `gba`, `nes`, `snes`, `n64`.
     pub const fn key(self) -> &'static str {
         match self {
             SystemKind::Gb => "gb",
             SystemKind::Gba => "gba",
             SystemKind::Nes => "nes",
             SystemKind::Snes => "snes",
+            SystemKind::N64 => "n64",
         }
     }
 
@@ -61,18 +68,20 @@ impl SystemKind {
             SystemKind::Gba => "Game Boy Advance",
             SystemKind::Nes => "NES",
             SystemKind::Snes => "Super NES",
+            SystemKind::N64 => "Nintendo 64",
         }
     }
 
     /// The magic each source wrote at the start of its own state files, so states copied from the
     /// earlier apps still load (DESIGN §2.7). Sources: gb `src/state.rs:17`, gb `src/gba/mod.rs:163`,
-    /// nes `src/state.rs:13`, snes `src/state.rs:23`.
-    pub const fn legacy_state_magic(self) -> [u8; 4] {
+    /// nes `src/state.rs:13`, snes `src/state.rs:23`. Systems introduced in TendyEmu return `None`.
+    pub const fn legacy_state_magic(self) -> Option<[u8; 4]> {
         match self {
-            SystemKind::Gb => *b"GBST",
-            SystemKind::Gba => *b"GBAG",
-            SystemKind::Nes => *b"NESS",
-            SystemKind::Snes => *b"SNST",
+            SystemKind::Gb => Some(*b"GBST"),
+            SystemKind::Gba => Some(*b"GBAG"),
+            SystemKind::Nes => Some(*b"NESS"),
+            SystemKind::Snes => Some(*b"SNST"),
+            SystemKind::N64 => None,
         }
     }
 }
@@ -109,10 +118,10 @@ impl<'a> Frame<'a> {
     }
 }
 
-/// The logical pad (SPEC §5): D-pad, A B X Y, L R, Start, Select, one bit each. Each core maps
-/// it to its own pad (DESIGN §2.5).
+/// The logical pad (SPEC §5): D-pad, A B X Y, L R, Start, Select, C-buttons, Z, one bit each.
+/// Each core maps it to its own pad (DESIGN §2.5).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct Buttons(pub u16);
+pub struct Buttons(pub u32);
 
 impl Buttons {
     /// Nothing pressed.
@@ -133,17 +142,27 @@ impl Buttons {
     pub const X: Buttons = Buttons(1 << 6);
     /// Y (left face button; SNES only).
     pub const Y: Buttons = Buttons(1 << 7);
-    /// Left shoulder (GBA, SNES).
+    /// Left shoulder (GBA, SNES, N64).
     pub const L: Buttons = Buttons(1 << 8);
-    /// Right shoulder (GBA, SNES).
+    /// Right shoulder (GBA, SNES, N64).
     pub const R: Buttons = Buttons(1 << 9);
     /// Start.
     pub const START: Buttons = Buttons(1 << 10);
     /// Select.
     pub const SELECT: Buttons = Buttons(1 << 11);
+    /// C-Up (N64).
+    pub const C_UP: Buttons = Buttons(1 << 12);
+    /// C-Down (N64).
+    pub const C_DOWN: Buttons = Buttons(1 << 13);
+    /// C-Left (N64).
+    pub const C_LEFT: Buttons = Buttons(1 << 14);
+    /// C-Right (N64).
+    pub const C_RIGHT: Buttons = Buttons(1 << 15);
+    /// Z trigger (N64).
+    pub const Z: Buttons = Buttons(1 << 16);
 
     /// Every button with the name the keys file uses, in settings order.
-    pub const ALL: [(Buttons, &'static str); 12] = [
+    pub const ALL: [(Buttons, &'static str); 17] = [
         (Buttons::UP, "up"),
         (Buttons::DOWN, "down"),
         (Buttons::LEFT, "left"),
@@ -156,6 +175,11 @@ impl Buttons {
         (Buttons::R, "r"),
         (Buttons::START, "start"),
         (Buttons::SELECT, "select"),
+        (Buttons::C_UP, "c_up"),
+        (Buttons::C_DOWN, "c_down"),
+        (Buttons::C_LEFT, "c_left"),
+        (Buttons::C_RIGHT, "c_right"),
+        (Buttons::Z, "z"),
     ];
 
     /// Whether every bit of `other` is pressed.
@@ -167,6 +191,15 @@ impl Buttons {
     pub const fn with(self, other: Buttons) -> Buttons {
         Buttons(self.0 | other.0)
     }
+}
+
+/// Analog control stick deflection, `-32768..=32767` per axis (`+x` right, `+y` up).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Stick {
+    /// Horizontal axis (`+x` right).
+    pub x: i16,
+    /// Vertical axis (`+y` up).
+    pub y: i16,
 }
 
 /// A feature only some cores have. The menu shows a row only when the running core reports the
@@ -218,6 +251,16 @@ pub enum Capability {
     NsfPlayer = 20,
     /// Vs. System coins and DIP switches.
     VsSystem = 21,
+    /// Analog control stick.
+    AnalogStick = 22,
+    /// Four controller ports.
+    FourPlayers = 23,
+    /// Rumble motor feedback.
+    Rumble = 24,
+    /// N64 Controller Pak storage.
+    ControllerPak = 25,
+    /// Memory card storage.
+    MemoryCard = 26,
 }
 
 /// A set of capabilities, one bit per `Capability` discriminant.
@@ -265,6 +308,8 @@ pub enum StateRefusal {
     },
     /// The container ends before its blob does.
     Truncated,
+    /// The container's checksum does not match the blob.
+    Corrupt,
     /// The core refused the blob; the text is the core's own message, unchanged.
     Core(String),
 }
@@ -286,6 +331,9 @@ impl fmt::Display for StateRefusal {
                 running.display_name()
             ),
             StateRefusal::Truncated => write!(f, "refused: the save state is cut short"),
+            StateRefusal::Corrupt => {
+                write!(f, "refused: the save state is damaged (checksum mismatch)")
+            }
             StateRefusal::Core(why) => write!(f, "refused: {why}"),
         }
     }
@@ -373,6 +421,68 @@ pub trait Machine: Any {
     fn next_disk_side(&mut self) -> Option<(usize, usize)> {
         None
     }
+    /// Analog stick position for `player` (`0..=3`), `-32768..=32767` per axis (`+x` right, `+y` up).
+    fn set_stick(&mut self, _player: u8, _stick: Stick) {}
+    /// Digital pad for `player` (`0..=3`). Player 0 forwards to `set_buttons` by default.
+    fn set_buttons_for(&mut self, player: u8, buttons: Buttons) {
+        if player == 0 {
+            self.set_buttons(buttons);
+        }
+    }
+    /// Rumble motor state for `player` (`0..=3`).
+    fn set_rumble(&mut self, _player: u8, _on: bool) {}
+    /// Analog shoulder triggers for `player` (`0..=3`).
+    fn set_triggers(&mut self, _player: u8, _left: u8, _right: u8) {}
+    /// Controller Pak bytes for `player` (`0..=3`), or `None` when none is present.
+    fn controller_pak(&self, _player: u8) -> Option<Vec<u8>> {
+        None
+    }
+    /// Loads Controller Pak bytes for `player` (`0..=3`).
+    fn load_controller_pak(&mut self, _player: u8, _bytes: &[u8]) -> Result<bool, String> {
+        Ok(false)
+    }
+    /// Memory card bytes for `slot`, or `None` when none is present.
+    fn memory_card(&self, _slot: u8) -> Option<Vec<u8>> {
+        None
+    }
+    /// Loads memory card bytes for `slot`.
+    fn load_memory_card(&mut self, _slot: u8, _bytes: &[u8]) -> Result<bool, String> {
+        Ok(false)
+    }
+    /// Battery save extension override for this loaded game, if different from the system default.
+    fn battery_extension(&self) -> Option<&'static str> {
+        None
+    }
+}
+
+const CRC32_TABLE: [u32; 256] = {
+    let mut table = [0u32; 256];
+    let mut i = 0;
+    while i < 256 {
+        let mut c = i as u32;
+        let mut k = 0;
+        while k < 8 {
+            c = if c & 1 != 0 {
+                0xedb8_8320 ^ (c >> 1)
+            } else {
+                c >> 1
+            };
+            k += 1;
+        }
+        table[i] = c;
+        i += 1;
+    }
+    table
+};
+
+/// IEEE CRC-32 (`0xEDB8_8320`) over `bytes`.
+pub fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc = 0xffff_ffffu32;
+    for &b in bytes {
+        let idx = ((crc ^ u32::from(b)) & 0xff) as usize;
+        crc = CRC32_TABLE[idx] ^ (crc >> 8);
+    }
+    !crc
 }
 
 /// FNV-1a 64 over `bytes`: the hash the inertness pins use. It is the same function as gb

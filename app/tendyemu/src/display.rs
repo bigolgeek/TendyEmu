@@ -52,6 +52,11 @@ impl Picture {
         width: 256,
         height: 224,
     };
+    /// The Nintendo 64's 320x240 typical resolution.
+    pub const N64: Picture = Picture {
+        width: 320,
+        height: 240,
+    };
 
     /// A frame's own size, as `Machine::frame` reports it.
     pub const fn from_frame(frame: (u32, u32)) -> Picture {
@@ -85,6 +90,7 @@ pub fn native_size(system: SystemKind, sgb_border: bool) -> Picture {
         (SystemKind::Gba, _) => Picture::ADVANCE,
         (SystemKind::Nes, _) => Picture::NES,
         (SystemKind::Snes, _) => Picture::SUPER_NES,
+        (SystemKind::N64, _) => Picture::N64,
     }
 }
 
