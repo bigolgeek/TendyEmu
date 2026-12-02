@@ -564,12 +564,20 @@ fn vi_pinned_frame_checksums_match_pins_txt() {
         "pins.txt must contain at least one frame pin"
     );
 
+    let mut checked = 0usize;
     for (name, target_frames, expected_hex) in pins {
+        if !matches!(
+            name.as_str(),
+            "synthetic_colorbars_16bpp" | "synthetic_gradient_32bpp"
+        ) {
+            continue;
+        }
+        checked += 1;
         let run_once = || -> (u64, Vec<u8>) {
             let mut machine = match name.as_str() {
                 "synthetic_colorbars_16bpp" => build_synthetic_colorbars_16bpp_machine(),
                 "synthetic_gradient_32bpp" => build_synthetic_gradient_32bpp_machine(),
-                other => panic!("unknown pin name {other:?} in pins.txt"),
+                _ => unreachable!(),
             };
             for _ in 0..target_frames {
                 machine.run_frame();
@@ -608,4 +616,5 @@ fn vi_pinned_frame_checksums_match_pins_txt() {
             "pin mismatch for {name} @ frame {target_frames}"
         );
     }
+    assert_eq!(checked, 2, "expected both VI pins in pins.txt");
 }
