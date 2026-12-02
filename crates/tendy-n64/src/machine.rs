@@ -3,9 +3,11 @@
 
 use crate::boot::{boot_hle_ipl3, boot_to_ipl3};
 use crate::bus::{DEFAULT_RDRAM_BYTES, N64Bus};
-use crate::cart::Cartridge;
+use crate::cart::{Cartridge, SaveType};
 use crate::cic::Cic;
 use crate::cpu::Cpu;
+use crate::pif::JoybusDevice;
+use crate::save::CartSave;
 
 /// Nintendo 64 machine state owning CPU and physical bus.
 pub struct Machine {
@@ -27,6 +29,7 @@ impl Machine {
     pub fn with_rdram_size(cart: Cartridge, rdram_bytes: usize) -> Self {
         let cic = Cic::detect(&cart.rom);
         let mut bus = N64Bus::from_rom(cart.rom.clone(), rdram_bytes);
+        bus.save = CartSave::for_type(cart.save_type);
         let mut cpu = Cpu::new(0);
         boot_to_ipl3(&mut cpu, &mut bus, &cart, cic);
         Self {
@@ -102,6 +105,55 @@ impl Machine {
     #[inline]
     pub const fn cycles(&self) -> u64 {
         self.cpu.cycles
+    }
+
+    /// Creates an N64 machine with an optional per-game save-type override applied per
+    /// `02-nintendo-64.md` §4 (advanced header -> cart-ID table -> override -> EEPROM 4 Kbit).
+    pub fn with_save_override(
+        cart: Cartridge,
+        rdram_bytes: usize,
+        save_override: Option<SaveType>,
+    ) -> Self {
+        let save_type = cart.detect_save_type(save_override);
+        let mut machine = Self::with_rdram_size(cart, rdram_bytes);
+        machine.set_save_type(save_type);
+        machine
+    }
+
+    /// Active cartridge save chip type.
+    pub const fn save_type(&self) -> SaveType {
+        self.bus.save.save_type()
+    }
+
+    /// Configures the cartridge save chip to `save_type` with erased initial contents.
+    pub fn set_save_type(&mut self, save_type: SaveType) {
+        self.bus.save = CartSave::for_type(save_type);
+    }
+
+    /// Battery save extension (`"eep"`, `"srm"`, or `"fla"`) for this cartridge, or `None`.
+    pub const fn battery_extension(&self) -> Option<&'static str> {
+        self.bus.save.extension()
+    }
+
+    /// Full battery save body bytes (never truncated), or `None` when no save chip is present.
+    pub fn battery_body(&self) -> Option<Vec<u8>> {
+        self.bus.save.battery_body()
+    }
+
+    /// Loads `bytes` into the cartridge save chip; empty or short slices leave unwritten tail
+    /// bytes erased (`0xFF`).
+    pub fn load_battery_body(&mut self, bytes: &[u8], _now_ms: u64) -> Result<bool, String> {
+        self.bus.save.load_battery_body(bytes)
+    }
+
+    /// Processes the Joybus frame currently in PIF RAM against channel 4 (cartridge EEPROM).
+    pub fn process_pif_joybus(&mut self) {
+        let eeprom = self
+            .bus
+            .save
+            .eeprom_mut()
+            .map(|dev| dev as &mut dyn JoybusDevice);
+        self.bus.pif.process_joybus(eeprom);
     }
 
     /// Runs one VI field (`1,562,500` CPU cycles at 60 Hz, `1,875,000` at 50 Hz) and scans the
