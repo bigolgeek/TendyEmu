@@ -47,6 +47,12 @@ pub enum Format {
     Gb,
     /// Super NES cartridge.
     Snes,
+    /// Nintendo 64 cartridge, big-endian (native, `.z64`).
+    N64Z64,
+    /// Nintendo 64 cartridge, 16-bit byte-swapped (`.v64`).
+    N64V64,
+    /// Nintendo 64 cartridge, 32-bit word-reversed (`.n64`).
+    N64N64,
 }
 
 /// Game Boy header flags. Information only in v0.1: the model is chosen as today (DESIGN §3.4).
@@ -96,6 +102,34 @@ impl Refusal {
             reason: format!("no ROM inside {archive}"),
         }
     }
+
+    /// `refused: <file> is cut short (N64 cartridge under 4 KiB)` (spec `02-nintendo-64.md` §2.2).
+    pub fn n64_too_short(file: &str) -> Refusal {
+        Refusal {
+            reason: format!("{file} is cut short (N64 cartridge under 4 KiB)"),
+        }
+    }
+
+    /// `refused: <file> is a 64DD disk; TendyEmu does not read 64DD` (spec `02-nintendo-64.md` §2.2).
+    pub fn dd64(file: &str) -> Refusal {
+        Refusal {
+            reason: format!("{file} is a 64DD disk; TendyEmu does not read 64DD"),
+        }
+    }
+
+    /// `refused: <file> is a GameCube disc; GameCube is not supported`.
+    pub fn gamecube_disc(file: &str) -> Refusal {
+        Refusal {
+            reason: format!("{file} is a GameCube disc; GameCube is not supported"),
+        }
+    }
+
+    /// `refused: <file> is a Wii disc; TendyEmu does not play Wii` (spec `01-foundation.md` §7).
+    pub fn wii_disc(file: &str) -> Refusal {
+        Refusal {
+            reason: format!("{file} is a Wii disc; TendyEmu does not play Wii"),
+        }
+    }
 }
 
 impl fmt::Display for Refusal {
@@ -109,6 +143,6 @@ impl std::error::Error for Refusal {}
 /// Decides which core runs `bytes`. `name` is a file or archive-entry name; only its extension is
 /// read. Signatures first (DESIGN §3.2), then extension fallback, conflict notice and refusal (DESIGN §3.3).
 pub fn detect(name: &str, bytes: &[u8]) -> Result<Detected, Refusal> {
-    let by_signature = signature::identify(bytes);
+    let by_signature = signature::probe(bytes).map_err(|refusal| refusal.into_refusal(name))?;
     extension::resolve(name, by_signature)
 }

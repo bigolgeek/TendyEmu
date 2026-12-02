@@ -538,3 +538,124 @@ fn snes_threshold_survey() {
         "the threshold does not separate the sets"
     );
 }
+
+/// Builds a synthetic N64 cartridge buffer of `len` bytes in `format`, with the given `lat` byte.
+fn n64_image(format: Format, len: usize, lat: u8) -> Vec<u8> {
+    let mut rom = vec![0x00; len];
+    let word = match format {
+        Format::N64Z64 => [0x80, 0x37, 0x12, lat],
+        Format::N64V64 => [0x37, 0x80, lat, 0x12],
+        Format::N64N64 => [lat, 0x12, 0x37, 0x80],
+        other => panic!("unexpected format: {other:?}"),
+    };
+    rom[0..4].copy_from_slice(&word);
+    rom
+}
+
+#[test]
+fn detects_three_n64_byte_orders() {
+    use tendy_detect::signature::{N64_MIN_BYTES, probe};
+
+    for (ext, format) in [
+        ("z64", Format::N64Z64),
+        ("v64", Format::N64V64),
+        ("n64", Format::N64N64),
+    ] {
+        // Test standard LAT (0x40) plus arbitrary values (including 0x80 and 0x00) to verify only
+        // the first three big-endian header bytes ($00-$02) are matched.
+        for lat in [0x40, 0x00, 0x44, 0x80] {
+            let rom = n64_image(format, N64_MIN_BYTES, lat);
+            let matched = probe(&rom).unwrap().expect("N64 signature matches");
+            assert_eq!(matched.system, SystemKind::N64);
+            assert_eq!(matched.format, format);
+
+            for name in [format!("cart.{ext}"), "cart.rom".to_owned()] {
+                let detected = detect(&name, &rom).unwrap();
+                assert_eq!(detected.system, SystemKind::N64, "{name} lat={lat:#04X}");
+                assert_eq!(detected.format, format, "{name} lat={lat:#04X}");
+                assert_eq!(detected.basis, Basis::Signature, "{name} lat={lat:#04X}");
+                assert_eq!(detected.notice, None, "{name} lat={lat:#04X}");
+            }
+        }
+    }
+}
+
+#[test]
+fn refuses_a_short_cartridge() {
+    use tendy_detect::signature::{N64_MIN_BYTES, SigRefusal, probe};
+
+    for (name, format) in [
+        ("short.z64", Format::N64Z64),
+        ("short.v64", Format::N64V64),
+        ("short.n64", Format::N64N64),
+        ("short.rom", Format::N64Z64),
+    ] {
+        for len in [4, 64, N64_MIN_BYTES - 1] {
+            let rom = n64_image(format, len, 0x40);
+            assert_eq!(probe(&rom), Err(SigRefusal::N64TooShort));
+            assert_eq!(identify(&rom), None);
+            let refusal = detect(name, &rom).unwrap_err();
+            assert_eq!(
+                refusal.to_string(),
+                format!("refused: {name} is cut short (N64 cartridge under 4 KiB)")
+            );
+        }
+    }
+}
+
+#[test]
+fn refuses_gamecube_disc_by_magic() {
+    use tendy_detect::signature::{SigRefusal, probe};
+
+    let mut disc = vec![0x00; 0x20];
+    disc[0x1C..0x20].copy_from_slice(&[0xC2, 0x33, 0x9F, 0x3D]);
+
+    assert_eq!(probe(&disc), Err(SigRefusal::GameCubeDisc));
+    assert_eq!(identify(&disc), None);
+
+    for name in ["disc.iso", "disc.gcm", "disc.bin"] {
+        let refusal = detect(name, &disc).unwrap_err();
+        let text = refusal.to_string();
+        assert_eq!(
+            text,
+            format!("refused: {name} is a GameCube disc; GameCube is not supported")
+        );
+    }
+}
+
+#[test]
+fn refuses_wii_disc_by_magic() {
+    use tendy_detect::signature::{SigRefusal, probe};
+
+    let mut disc = vec![0x00; 0x20];
+    disc[0x18..0x1C].copy_from_slice(&[0x5D, 0x1C, 0x9E, 0xA3]);
+
+    assert_eq!(probe(&disc), Err(SigRefusal::WiiDisc));
+    assert_eq!(identify(&disc), None);
+
+    for name in ["disc.iso", "disc.bin"] {
+        let refusal = detect(name, &disc).unwrap_err();
+        assert_eq!(
+            refusal.to_string(),
+            format!("refused: {name} is a Wii disc; TendyEmu does not play Wii")
+        );
+    }
+}
+
+#[test]
+fn n64_and_disc_checks_precede_snes_scoring() {
+    // Give an N64 image a valid LoROM header at $7FC0; N64 must win before SNES scoring runs.
+    let mut rom = snes_rom(0x8000, 0x7FC0, 0);
+    rom[0..4].copy_from_slice(&[0x80, 0x37, 0x12, 0x40]);
+    let detected = detect("cart.bin", &rom).unwrap();
+    assert_eq!(detected.system, SystemKind::N64);
+    assert_eq!(detected.format, Format::N64Z64);
+
+    // Give a GC disc a valid LoROM header at $7FC0; GC refusal must win before SNES scoring runs.
+    let mut disc = snes_rom(0x8000, 0x7FC0, 0);
+    disc[0x1C..0x20].copy_from_slice(&[0xC2, 0x33, 0x9F, 0x3D]);
+    assert_eq!(
+        detect("disc.bin", &disc).unwrap_err(),
+        Refusal::gamecube_disc("disc.bin")
+    );
+}
