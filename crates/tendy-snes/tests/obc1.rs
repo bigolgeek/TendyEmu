@@ -335,8 +335,10 @@ fn obc1_state_wrong_chip_is_bad_value() {
     machine.run_frame();
     let blob = machine.encode_state();
     let split = blob.len() - 8;
-    // The tag is the byte before the three latches, which are the last three before the trailer.
-    let tag = split - 4;
+    // The tag is the byte before the three latches; after them comes only the MSU-1's presence
+    // byte (zero, no device), then the trailer.
+    assert_eq!(blob[split - 1], 0, "no MSU-1 attached");
+    let tag = split - 5;
     assert_eq!(blob[tag], 3, "the OBC1's kind tag");
 
     let mut wrong = blob.clone();
