@@ -3,8 +3,10 @@
 //! and HLE task dispatch (n64brew, "Reality Signal Processor").
 
 pub mod audio_hle;
+pub mod gfx_hle;
 
 use crate::mi::{Mi, MiInterrupt};
+use crate::rdp::Rdp;
 use crate::rdram::Rdram;
 
 /// Size of RSP Data Memory (`SP_DMEM`).
@@ -92,14 +94,21 @@ impl OsTask {
 
 /// Narrow RSP task execution boundary so a future low-level RSP lane can replace HLE without
 /// touching AI or bus wiring.
-pub fn run_hle_task(task: &OsTask, dmem: &mut [u8; SP_DMEM_SIZE], rdram: &mut Rdram) -> bool {
+pub fn run_hle_task(
+    task: &OsTask,
+    dmem: &mut [u8; SP_DMEM_SIZE],
+    rdram: &mut Rdram,
+    rdp: &mut Rdp,
+) -> bool {
     match task.task_type {
+        OS_TASK_GFX => {
+            gfx_hle::submit_gfx_task(task, dmem, rdram, rdp);
+            true
+        }
         OS_TASK_AUDIO => {
             audio_hle::run_audio_task(task, dmem, rdram);
             true
         }
-        // Graphics (`OS_TASK_GFX` = 1) and other task types are left for #166; mark done and
-        // raise the SP interrupt so games do not hang waiting for task completion.
         t if t != 0 => true,
         _ => false,
     }
@@ -235,7 +244,14 @@ impl Rsp {
     }
 
     /// Writes an SP register (`0x0404_0000..=0x040F_FFFF`).
-    pub fn write_reg_u32(&mut self, paddr: u32, val: u32, rdram: &mut Rdram, mi: &mut Mi) {
+    pub fn write_reg_u32(
+        &mut self,
+        paddr: u32,
+        val: u32,
+        rdram: &mut Rdram,
+        rdp: &mut Rdp,
+        mi: &mut Mi,
+    ) {
         if (paddr & 0x000F_FFFF) >= 0x0008_0000 {
             match paddr & 0x04 {
                 0x00 => self.pc = val & 0x0FFC,
@@ -248,7 +264,7 @@ impl Rsp {
             0x04 => self.dma_ram_addr = val & 0x00FF_FFF8,
             0x08 => self.execute_dma(val, false, rdram),
             0x0C => self.execute_dma(val, true, rdram),
-            0x10 => self.write_status(val, rdram, mi),
+            0x10 => self.write_status(val, rdram, rdp, mi),
             0x14 | 0x18 => {} // SP_DMA_FULL and SP_DMA_BUSY are read-only
             0x1C => self.semaphore = 0,
             _ => {}
@@ -290,7 +306,7 @@ impl Rsp {
         self.dma_len = 0x0FF8;
     }
 
-    fn write_status(&mut self, val: u32, rdram: &mut Rdram, mi: &mut Mi) {
+    fn write_status(&mut self, val: u32, rdram: &mut Rdram, rdp: &mut Rdp, mi: &mut Mi) {
         let was_halted = (self.status & SP_STATUS_HALT) != 0;
 
         // Clear/set HALT (bits 0 / 1).
@@ -324,9 +340,12 @@ impl Rsp {
         let is_halted = (self.status & SP_STATUS_HALT) != 0;
         if was_halted && !is_halted {
             let task = OsTask::from_dmem(&self.dmem);
-            if run_hle_task(&task, &mut self.dmem, rdram) {
+            if run_hle_task(&task, &mut self.dmem, rdram, rdp) {
                 self.status |= SP_STATUS_HALT | SP_STATUS_BROKE | SP_STATUS_SIGNAL_0;
                 mi.raise(MiInterrupt::Sp);
+                if rdp.take_dp_irq() {
+                    mi.raise(MiInterrupt::Dp);
+                }
             }
         }
     }
