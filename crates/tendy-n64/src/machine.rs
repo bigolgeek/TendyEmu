@@ -192,4 +192,43 @@ impl Machine {
     pub fn frame_checksum(&self) -> u64 {
         self.bus.vi.frame_checksum()
     }
+
+    /// Sets the target audio output rate in Hz (`tendy_core::Machine::set_sample_rate`).
+    #[inline]
+    pub fn set_sample_rate(&mut self, hz: u32) {
+        self.bus.ai.set_sample_rate(hz);
+    }
+
+    /// Returns the configured audio output rate in Hz (`tendy_core::Machine::sample_rate`).
+    #[inline]
+    pub const fn sample_rate(&self) -> u32 {
+        self.bus.ai.sample_rate()
+    }
+
+    /// Drains queued resampled stereo audio into `out` as interleaved `(L, R)` signed 16-bit
+    /// samples, returning the number of stereo frames written.
+    #[inline]
+    pub fn drain_audio_i16(&mut self, out: &mut [i16]) -> usize {
+        self.bus.ai.drain_audio_i16(out)
+    }
+
+    /// Drains queued resampled stereo audio into `out` as interleaved `(L, R)` `f32` samples at
+    /// `sample_rate()`, returning the number of stereo frames written.
+    pub fn drain_audio(&mut self, out: &mut [f32]) -> usize {
+        let mut tmp = [0i16; 1024];
+        let want_frames = out.len() / 2;
+        let mut written = 0usize;
+        while written < want_frames {
+            let chunk = (want_frames - written).min(tmp.len() / 2);
+            let got = self.bus.ai.drain_audio_i16(&mut tmp[..chunk * 2]);
+            if got == 0 {
+                break;
+            }
+            for i in 0..got * 2 {
+                out[written * 2 + i] = f32::from(tmp[i]) / 32768.0;
+            }
+            written += got;
+        }
+        written
+    }
 }
