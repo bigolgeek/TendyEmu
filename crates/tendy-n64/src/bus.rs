@@ -12,7 +12,7 @@ use crate::ri::Ri;
 use crate::rsp::{Rsp, SP_DMEM_SIZE, SP_IMEM_SIZE};
 use crate::save::CartSave;
 use crate::si::Si;
-use crate::vi::Vi;
+use crate::vi::{TvStandard, Vi};
 
 const SP_DMEM_START: u32 = 0x0400_0000;
 const SP_IMEM_START: u32 = 0x0400_1000;
@@ -74,12 +74,16 @@ impl N64Bus {
 
     /// Creates an N64 bus with `rom` loaded at `0x1000_0000` and `rdram_bytes` (`4 MiB` or `8 MiB`).
     pub fn from_rom(rom: Vec<u8>, rdram_bytes: usize) -> Self {
+        let mut vi = Vi::new();
+        if let Some(&country) = rom.get(0x3E) {
+            vi.set_tv_standard(TvStandard::from_country(country));
+        }
         Self {
             rdram: Rdram::new(rdram_bytes),
             rsp: Rsp::new(),
             rdp: Rdp::new(),
             mi: Mi::new(),
-            vi: Vi::new(),
+            vi,
             ai: Ai::new(),
             pi: Pi::new(),
             ri: Ri::new(),
@@ -95,6 +99,9 @@ impl N64Bus {
     pub fn load_rom(&mut self, rom: &[u8]) {
         self.rom.clear();
         self.rom.extend_from_slice(rom);
+        if let Some(&country) = rom.get(0x3E) {
+            self.vi.set_tv_standard(TvStandard::from_country(country));
+        }
     }
 
     /// Writes big-endian 32-bit words directly through the bus starting at `paddr`.
@@ -104,7 +111,7 @@ impl N64Bus {
         }
     }
 
-    /// Advances active bus timers (such as PI DMA) by `cycles` CPU cycles.
+    /// Advances active bus timers (such as PI DMA and VI scanline timing) by `cycles` CPU cycles.
     #[inline]
     pub fn tick(&mut self, cycles: u64) {
         self.pi.tick(
@@ -114,6 +121,7 @@ impl N64Bus {
             &mut self.save,
             &mut self.mi,
         );
+        self.vi.tick(cycles, &mut self.mi);
     }
 
     /// Returns and clears any CPU stall cycles accrued by direct PI cartridge accesses.
@@ -165,7 +173,7 @@ impl N64Bus {
             0x0404_0000..=0x040F_FFFF => self.rsp.write_reg_u32(addr, val),
             0x0410_0000..=0x042F_FFFF => self.rdp.write_u32(addr, val),
             0x0430_0000..=0x043F_FFFF => self.mi.write_u32(addr, val),
-            0x0440_0000..=0x044F_FFFF => self.vi.write_u32(addr, val),
+            0x0440_0000..=0x044F_FFFF => self.vi.write_u32(addr, val, &mut self.mi),
             0x0450_0000..=0x045F_FFFF => self.ai.write_u32(addr, val),
             0x0460_0000..=0x046F_FFFF => self.pi.write_u32(addr, val, &mut self.mi),
             0x0470_0000..=0x047F_FFFF => self.ri.write_u32(addr, val),

@@ -155,4 +155,41 @@ impl Machine {
             .map(|dev| dev as &mut dyn JoybusDevice);
         self.bus.pif.process_joybus(eeprom);
     }
+
+    /// Runs one VI field (`1,562,500` CPU cycles at 60 Hz, `1,875,000` at 50 Hz) and scans the
+    /// resulting 320x240 RGBA8888 frame from RDRAM (`02-nintendo-64.md` §§7, 10).
+    pub fn run_frame(&mut self) -> u32 {
+        let start_cycles = self.cpu.cycles;
+        self.bus.vi.clear_frame_ready();
+        while !self.bus.vi.take_frame_ready() {
+            self.step();
+        }
+        self.bus.vi.render_frame(&self.bus.rdram);
+        self.bus.vi.frames = self.bus.vi.frames.wrapping_add(1);
+        self.cpu.cycles.wrapping_sub(start_cycles) as u32
+    }
+
+    /// Number of VI frames completed via `run_frame`.
+    #[inline]
+    pub const fn frames(&self) -> u64 {
+        self.bus.vi.frames
+    }
+
+    /// Nominal field rate in Hz (`60.0` for NTSC/MPAL, `50.0` for PAL; `02-nintendo-64.md` §7).
+    #[inline]
+    pub const fn frame_rate(&self) -> f64 {
+        self.bus.vi.tv_standard().frame_rate()
+    }
+
+    /// Returns the last scanned 320x240 RGBA8888 software framebuffer.
+    #[inline]
+    pub fn frame(&mut self) -> tendy_core::Frame<'_> {
+        self.bus.vi.frame()
+    }
+
+    /// FNV-1a 64 hash of the current native 320x240 picture buffer (`02-nintendo-64.md` §8.3).
+    #[inline]
+    pub fn frame_checksum(&self) -> u64 {
+        self.bus.vi.frame_checksum()
+    }
 }
