@@ -149,9 +149,16 @@ impl Machine for SnesMachine {
         Source::battery_body(&self.core)
     }
 
-    fn load_battery_body(&mut self, bytes: &[u8], _now_ms: u64) -> Result<bool, String> {
+    fn load_battery_body(&mut self, bytes: &[u8], now_ms: u64) -> Result<bool, String> {
         self.core.load_battery(bytes)?;
+        // The SPC7110 RTC board has no clock of its own: the `.srm` body is the 8 KiB SRAM chip,
+        // so the calendar is re-seeded from the host every load (spec 17 §3.7).
+        self.core.set_rtc_time(now_ms);
         Ok(true)
+    }
+
+    fn tick_rtc(&mut self, now_ms: u64) {
+        self.core.set_rtc_time(now_ms);
     }
 
     fn save_state(&mut self) -> Vec<u8> {

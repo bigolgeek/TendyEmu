@@ -1,5 +1,6 @@
 //! The uPD77C25's firmware image: program ROM, data ROM, and the three formats §2.7 of the DSP-1
-//! spec names.
+//! spec names — plus the ST010's wider image, which is the same container rule at four times the
+//! program words (spec 06 §2.4).
 //!
 //! fullsnes "ROM-Images": "DSPn/ST010/ST011 ROM-images consist of the Program ROM followed by the
 //! Data ROM." Three container formats exist, with the sizes and endianness fullsnes lists under
@@ -8,7 +9,12 @@
 //! detector is fullsnes's: every known image begins with a `JRQM $` (97C00xh) within its first
 //! four opcodes, and an image without one is read as the newer form.
 //!
-//! Only the sizes a uPD77C25 image can have are accepted. Anything else is not guessed at.
+//! The ST01n forms are "52K (ST01n) --> Big-Endian, raw 24bit opcodes" and "52K (ST01n) -->
+//! Little-Endian, raw 24bit opcodes": 53 248 bytes, which is 16 384 program words plus 2 048 data
+//! words — the split the ST010 spec measures from the owner's two files rather than deriving from
+//! the total (spec 06 §2.4).
+//!
+//! Only the sizes an image of the part can have are accepted. Anything else is not guessed at.
 
 /// 2048 x 24-bit program words (fullsnes "Memory").
 const PROG_WORDS: usize = 2048;
@@ -24,6 +30,12 @@ const PADDED_PROG_BYTES: usize = PROG_WORDS * 4;
 const PADDED_LEN: usize = PADDED_PROG_BYTES + DATA_BYTES;
 /// The whole raw-format image.
 const RAW_LEN: usize = PROG_BYTES + DATA_BYTES;
+/// 16 384 x 24-bit program words: "more ROM" on the uPD96050 (fullsnes "Seta ST010/ST011 Chips").
+const ST010_PROG_WORDS: usize = 16_384;
+/// 2 048 x 16-bit data words, the other half of the 52 KiB image.
+const ST010_DATA_WORDS: usize = 2_048;
+/// The whole ST010 image, joined program then data.
+pub const ST010_LEN: usize = ST010_PROG_WORDS * 3 + ST010_DATA_WORDS * 2;
 
 /// A parsed firmware image.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -38,17 +50,47 @@ pub struct Firmware {
 
 /// Parses one of the uPD77C25 image formats of §2.7, or `None` if the bytes are neither.
 pub fn parse(bytes: &[u8]) -> Option<Firmware> {
-    let (little, padded) = match bytes.len() {
+    match bytes.len() {
         // 2048 * 4 + 1024 * 2: the oldest form pads each opcode to a 32-bit word.
-        PADDED_LEN => (false, true),
+        PADDED_LEN => Some(decode(bytes, PROG_WORDS, DATA_WORDS, false, 4)),
         // 2048 * 3 + 1024 * 2: the two raw forms.
-        RAW_LEN => (detect_little_endian(bytes), false),
-        _ => return None,
-    };
+        RAW_LEN => Some(decode(
+            bytes,
+            PROG_WORDS,
+            DATA_WORDS,
+            detect_little_endian(bytes),
+            3,
+        )),
+        _ => None,
+    }
+}
 
-    let mut prog = Vec::with_capacity(PROG_WORDS);
-    let stride = if padded { 4 } else { 3 };
-    for i in 0..PROG_WORDS {
+/// Parses the ST010's 53 248-byte joined image (16 384 program words then 2 048 data words), in
+/// either of fullsnes's two 52K forms, or `None` if the bytes are not that size.
+pub fn parse_st010(bytes: &[u8]) -> Option<Firmware> {
+    if bytes.len() != ST010_LEN {
+        return None;
+    }
+    Some(decode(
+        bytes,
+        ST010_PROG_WORDS,
+        ST010_DATA_WORDS,
+        detect_little_endian(bytes),
+        3,
+    ))
+}
+
+/// The opcode and data slices of one image: `stride` bytes per program word, `little` selects the
+/// byte order of both halves.
+fn decode(
+    bytes: &[u8],
+    prog_words: usize,
+    data_words: usize,
+    little: bool,
+    stride: usize,
+) -> Firmware {
+    let mut prog = Vec::with_capacity(prog_words);
+    for i in 0..prog_words {
         let at = i * stride;
         let word = if little {
             u32::from(bytes[at]) | u32::from(bytes[at + 1]) << 8 | u32::from(bytes[at + 2]) << 16
@@ -58,9 +100,9 @@ pub fn parse(bytes: &[u8]) -> Option<Firmware> {
         prog.push(word);
     }
 
-    let mut data = Vec::with_capacity(DATA_WORDS);
-    let base = PROG_WORDS * stride;
-    for i in 0..DATA_WORDS {
+    let mut data = Vec::with_capacity(data_words);
+    let base = prog_words * stride;
+    for i in 0..data_words {
         let at = base + i * 2;
         data.push(if little {
             u16::from_le_bytes([bytes[at], bytes[at + 1]])
@@ -69,11 +111,11 @@ pub fn parse(bytes: &[u8]) -> Option<Firmware> {
         });
     }
 
-    Some(Firmware {
+    Firmware {
         prog,
         data,
         crc32: crate::checksum::crc32(bytes),
-    })
+    }
 }
 
 /// True when the first four opcodes carry fullsnes's `JRQM $` signature in little-endian order.
@@ -165,5 +207,45 @@ mod tests {
         assert_eq!(PROG_BYTES + DATA_BYTES, 0x2000);
         assert_eq!(RAW_LEN, 0x2000);
         assert_eq!(PADDED_LEN, 0x2800);
+    }
+
+    /// The ST010's joined image in both byte orders gives the same 16 384 + 2 048 words.
+    #[test]
+    fn st010_two_formats_agree() {
+        let mut little = vec![0u8; ST010_LEN];
+        let mut big = vec![0u8; ST010_LEN];
+        for i in 0..ST010_PROG_WORDS {
+            // `JRQM $` first, which is how an image is told apart from its byte-swapped twin, then
+            // a pattern that is not the same read the other way round.
+            let word = if i == 0 {
+                0x97_C004u32
+            } else {
+                (0x12_3456 + i as u32) & 0xFF_FFFF
+            };
+            little[i * 3..i * 3 + 3].copy_from_slice(&[
+                word as u8,
+                (word >> 8) as u8,
+                (word >> 16) as u8,
+            ]);
+            big[i * 3..i * 3 + 3].copy_from_slice(&[
+                (word >> 16) as u8,
+                (word >> 8) as u8,
+                word as u8,
+            ]);
+        }
+        let base = ST010_PROG_WORDS * 3;
+        for i in 0..ST010_DATA_WORDS {
+            let word = (0x8000u16).wrapping_add(i as u16);
+            little[base + i * 2..base + i * 2 + 2].copy_from_slice(&word.to_le_bytes());
+            big[base + i * 2..base + i * 2 + 2].copy_from_slice(&word.to_be_bytes());
+        }
+        let little = parse_st010(&little).expect("the newer form parses");
+        let big = parse_st010(&big).expect("the old form parses");
+        assert_eq!(little.prog, big.prog);
+        assert_eq!(little.data, big.data);
+        assert_eq!(little.prog.len(), 16_384);
+        assert_eq!(little.data.len(), 2_048);
+        assert_eq!(little.prog[1], 0x12_3457);
+        assert_eq!(little.data[0x7FF], 0x87FF);
     }
 }

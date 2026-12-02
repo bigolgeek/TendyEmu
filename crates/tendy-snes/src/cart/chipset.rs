@@ -142,7 +142,7 @@ impl Chipset {
     }
 
     /// True for the boards the core runs: the three plain ROM boards, the two Super FX ones, the
-    /// SA-1, the OBC1, the S-DD1, and the DSP-n family, which runs on firmware the user supplies.
+    /// SA-1, the OBC1, the S-DD1, both SPC7110 boards and the DSP-n family, which runs on firmware the user supplies.
     pub fn is_supported(self) -> bool {
         matches!(
             self,
@@ -150,11 +150,14 @@ impl Chipset {
                 | Chipset::RomRam
                 | Chipset::RomRamBattery
                 | Chipset::Dsp1
+                | Chipset::St010
                 | Chipset::Gsu1
                 | Chipset::Gsu2
                 | Chipset::Sa1
                 | Chipset::Obc1
                 | Chipset::SdD1
+                | Chipset::Spc7110
+                | Chipset::Spc7110Rtc
                 | Chipset::Cx4
         )
     }
@@ -162,8 +165,8 @@ impl Chipset {
     /// The SRAM the board carries, in bytes, for the header's `$FFD8` size code.
     ///
     /// A chip that owns the RAM answers its own size and the header's byte is not consulted for
-    /// it (the ST010's 4 KiB arrives with its lane); every other chipset in the tree today is a
-    /// plain board, so all of them are the header's size.
+    /// it. The OBC1, S-DD1 and SPC7110 boards fix their own size (fullsnes "SNES Cart SPC7110 (Data
+    /// Decompressor)": "ROM+Custom+RAM+Battery", 8 KiB); every other chipset is the header's size.
     pub fn ram_len(self, code: u8) -> usize {
         match self {
             // SA-1 boards may carry up to 2 MiB: `$FFD8` is `1<<N` KiB, capped at 11 (spec 02
@@ -177,6 +180,11 @@ impl Chipset {
             // "SNES Cart S-DD1 (Data Decompressor) PCBs"; spec 04 §2.7). The header's size code is
             // not trusted for it: the whole point of the row is the image that says otherwise.
             Chipset::SdD1 => 8 * 1024,
+            Chipset::Spc7110 | Chipset::Spc7110Rtc => 8 * 1024,
+            // The ST010's RAM "is contained in the ST01n chip" (fullsnes "SNES I/O Ports"), 2Kx16
+            // read as 4Kx8, so it arrives whether or not `$FFD6`'s flag or `$FFD8`'s code say so
+            // — the title's header carries `$FFD8 = 00` (spec 06 §2.1, §3.2).
+            Chipset::St010 => super::chip::st010::RAM_LEN,
             _ => super::ram_len_of(code),
         }
     }

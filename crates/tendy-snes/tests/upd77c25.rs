@@ -47,21 +47,52 @@ fn ld(id: u16, dst: u8) -> u32 {
     (3 << 22) | (u32::from(id) << 6) | u32::from(dst)
 }
 
+/// The chip and the 256-word data RAM it addresses, which lives beside the register file so one
+/// interpreter can serve both parts. `Deref` keeps the register fields reachable as `cpu.pc`.
+#[derive(Clone)]
+struct Chip {
+    cpu: Upd77c25,
+    ram: [u16; 256],
+}
+
+impl Chip {
+    fn step(&mut self) {
+        self.cpu.step(&mut self.ram);
+    }
+}
+
+impl std::ops::Deref for Chip {
+    type Target = Upd77c25;
+
+    fn deref(&self) -> &Upd77c25 {
+        &self.cpu
+    }
+}
+
+impl std::ops::DerefMut for Chip {
+    fn deref_mut(&mut self) -> &mut Upd77c25 {
+        &mut self.cpu
+    }
+}
+
 /// A chip holding `prog` (zero-padded to 2048 words) and `data` (zero-padded to 1024 words).
-fn start(prog: &[u32], data: &[u16]) -> Upd77c25 {
+fn start(prog: &[u32], data: &[u16]) -> Chip {
     let mut p = prog.to_vec();
     p.resize(2048, 0);
     let mut d = data.to_vec();
     d.resize(1024, 0);
-    Upd77c25::new(&Firmware {
-        prog: p,
-        data: d,
-        crc32: 0,
-    })
+    Chip {
+        cpu: Upd77c25::new(&Firmware {
+            prog: p,
+            data: d,
+            crc32: 0,
+        }),
+        ram: [0; 256],
+    }
 }
 
 /// One instruction, then the chip.
-fn one(word: u32) -> Upd77c25 {
+fn one(word: u32) -> Chip {
     let mut cpu = start(&[word], &[]);
     cpu.step();
     cpu

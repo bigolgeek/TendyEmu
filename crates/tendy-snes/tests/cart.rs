@@ -179,14 +179,11 @@ fn bad_checksum_still_loads() {
 fn refuses_a_coprocessor_with_its_name() {
     // fullsnes "Chipset (FFD6h)": the high nibble names the family and `x3h`..`x6h` are
     // co-processor boards; `$00`/`$01`/`$02` and the shapes this build runs (the Super FX
-    // boards, the SA-1, the OBC1, the S-DD1, the DSP-n family, the CX4) are checked by their own
-    // tests.
+    // boards, the SA-1, the OBC1, the S-DD1, the DSP-n family, the ST010) are checked by their
+    // own tests.
     let cases: &[(usize, u8, u8, &str)] = &[
         (0x8000, 0xE3, 0x00, "SGB"),
         (0x8000, 0xE5, 0x00, "Satellaview"),
-        (0x8000, 0xF5, 0x00, "SPC7110"),
-        (0x8000, 0xF9, 0x00, "SPC7110+RTC"),
-        (0x8000, 0xF6, 0x01, "ST010"),
     ];
     for &(size, byte, subtype, name) in cases {
         let mut rom = common::synth_cart(Board::LoRom, size, byte, 0, &[0xEA]);

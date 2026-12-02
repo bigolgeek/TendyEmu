@@ -63,13 +63,10 @@ fn obc1_loads_with_8k_ram() {
 #[test]
 fn other_chips_still_refused() {
     // Acceptance 2: one refusal per chip the core does not run, word for byte the v1 line. The
-    // CX4 runs now and its own refusal is checked in `tests/cx4.rs`.
+    // ST010 is a chip now (#42): its refusal — no firmware set — is in `tests/st010.rs`.
     let cases: &[(u8, u8, &str)] = &[
         (0xE3, 0x00, "SGB"),
         (0xE5, 0x00, "Satellaview"),
-        (0xF5, 0x00, "SPC7110"),
-        (0xF9, 0x00, "SPC7110+RTC"),
-        (0xF6, 0x01, "ST010"),
         (0x20, 0x00, "unknown"),
     ];
     for &(byte, subtype, name) in cases {
