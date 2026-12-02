@@ -1,3 +1,5 @@
 # N64 frame pins (`name frame checksum`, FNV-1a 64 over 320x240 native RGBA buffer)
 synthetic_colorbars_16bpp 2 fd83d65996260f25
 synthetic_gradient_32bpp 2 530b7683f4a848a5
+rdp_triangle 1 ca6320439f707071
+fast3d_triangle_end_to_end 1 66636b130206f15b

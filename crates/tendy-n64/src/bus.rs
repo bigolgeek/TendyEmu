@@ -129,6 +129,9 @@ impl N64Bus {
             &mut self.save,
             &mut self.mi,
         );
+        self.ai
+            .tick(cycles, &self.rdram, &mut self.mi, self.vi.tv_standard());
+        self.rdp.tick(cycles, &mut self.mi);
     }
 
     /// Returns and clears any CPU stall cycles accrued by direct PI cartridge accesses.
@@ -156,7 +159,7 @@ impl N64Bus {
     }
 
     #[inline]
-    fn read_mmio_u32(&self, paddr: u32) -> u32 {
+    fn read_mmio_u32(&mut self, paddr: u32) -> u32 {
         let addr = paddr & !3;
         match addr {
             0x03F0_0000..=0x03FF_FFFF => self.rdram.read_reg(addr),
@@ -177,11 +180,17 @@ impl N64Bus {
         let addr = paddr & !3;
         match addr {
             0x03F0_0000..=0x03FF_FFFF => self.rdram.write_reg(addr, val),
-            0x0404_0000..=0x040F_FFFF => self.rsp.write_reg_u32(addr, val),
-            0x0410_0000..=0x042F_FFFF => self.rdp.write_u32(addr, val),
+            0x0404_0000..=0x040F_FFFF => {
+                self.rsp
+                    .write_reg_u32(addr, val, &mut self.rdram, &mut self.rdp, &mut self.mi);
+            }
+            0x0410_0000..=0x042F_FFFF => {
+                self.rdp
+                    .write_u32(addr, val, &mut self.rdram, &self.rsp.dmem, &mut self.mi);
+            }
             0x0430_0000..=0x043F_FFFF => self.mi.write_u32(addr, val),
             0x0440_0000..=0x044F_FFFF => self.vi.write_u32(addr, val, &mut self.mi),
-            0x0450_0000..=0x045F_FFFF => self.ai.write_u32(addr, val),
+            0x0450_0000..=0x045F_FFFF => self.ai.write_u32(addr, val, &mut self.mi),
             0x0460_0000..=0x046F_FFFF => self.pi.write_u32(addr, val, &mut self.mi),
             0x0470_0000..=0x047F_FFFF => self.ri.write_u32(addr, val),
             0x0480_0000..=0x048F_FFFF => self.si.write_u32(addr, val, &mut self.mi),
@@ -190,7 +199,7 @@ impl N64Bus {
     }
 
     #[inline]
-    fn read_byte_non_rdram(&self, paddr: u32) -> u8 {
+    fn read_byte_non_rdram(&mut self, paddr: u32) -> u8 {
         match paddr {
             0x0000_0000..=0x03EF_FFFF => self.rdram.read_u8(paddr),
             0x0400_0000..=0x0403_FFFF => self.rsp.read_mem_u8(paddr),
