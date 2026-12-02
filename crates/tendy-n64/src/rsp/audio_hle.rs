@@ -1,0 +1,757 @@
+//! RSP Audio HLE for N64 audio microcode command lists (ABI1 `aspMain` and ABI2 `n_aspMain`
+//! core opcodes) (libultra `abi.h` / n64brew "Reality Signal Processor"; `02-nintendo-64.md` §§7, 10).
+//!
+//! All arithmetic is strictly integer / 16-bit fixed-point (`i16`/`i32`/`i64`), matching the
+//! RSP's 16-bit vector DSP behaviour with zero floating-point operations.
+
+use crate::rdram::Rdram;
+
+use super::{OsTask, SP_DMEM_SIZE};
+
+const DMEM_MASK: usize = SP_DMEM_SIZE - 1;
+const MAX_COMMANDS: usize = 8192;
+
+// ABI1 / ABI2 shared flags from libultra `abi.h`.
+const A_INIT: u8 = 0x01;
+const A_AUX: u8 = 0x08;
+const A_VOL: u8 = 0x04;
+const A_LEFT: u8 = 0x02;
+
+/// Detected audio microcode ABI family.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AudioAbi {
+    /// Original libultra `aspMain` (opcodes `0x00..=0x0F`, segment table + `A_SETBUFF`).
+    Abi1,
+    /// Later libultra `n_aspMain` (opcodes `0x00..=0x17`, direct `A_LOADBUFF2`/`A_SAVEBUFF2`).
+    Abi2,
+}
+
+/// Executes an `OSTask` (`M_AUDTASK`) command list against `dmem` and `rdram`.
+pub fn run_audio_task(task: &OsTask, dmem: &mut [u8; SP_DMEM_SIZE], rdram: &mut Rdram) {
+    let list_addr = task.data_ptr & 0x00FF_FFFF;
+    let cmd_count = ((task.data_size as usize) / 8).min(MAX_COMMANDS);
+    if cmd_count == 0 {
+        return;
+    }
+
+    let mut cmds = Vec::with_capacity(cmd_count);
+    let mut is_abi2 = false;
+    for i in 0..cmd_count {
+        let addr = list_addr.wrapping_add((i as u32) * 8);
+        let w0 = rdram.read_u32(addr);
+        let w1 = rdram.read_u32(addr.wrapping_add(4));
+        let op = (w0 >> 24) as u8;
+        if op >= 0x10 {
+            is_abi2 = true;
+        }
+        cmds.push((w0, w1));
+    }
+
+    let abi = if is_abi2 {
+        AudioAbi::Abi2
+    } else {
+        AudioAbi::Abi1
+    };
+
+    let mut state = AudioHleState::new();
+    match abi {
+        AudioAbi::Abi1 => {
+            for (w0, w1) in cmds {
+                state.exec_abi1(w0, w1, dmem, rdram);
+            }
+        }
+        AudioAbi::Abi2 => {
+            for (w0, w1) in cmds {
+                state.exec_abi2(w0, w1, dmem, rdram);
+            }
+        }
+    }
+}
+
+#[inline]
+fn sat_i16(v: i32) -> i16 {
+    v.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16
+}
+
+/// Signed Q15 multiply with RSP `VMULF`-style half-LSB rounding.
+#[inline]
+fn q15_mul(a: i16, b: i16) -> i32 {
+    (i32::from(a) * i32::from(b) + 0x4000) >> 15
+}
+
+#[inline]
+fn read_dmem_i16(dmem: &[u8; SP_DMEM_SIZE], addr: usize) -> i16 {
+    let a0 = addr & DMEM_MASK;
+    let a1 = (addr + 1) & DMEM_MASK;
+    i16::from_be_bytes([dmem[a0], dmem[a1]])
+}
+
+#[inline]
+fn write_dmem_i16(dmem: &mut [u8; SP_DMEM_SIZE], addr: usize, val: i16) {
+    let bytes = val.to_be_bytes();
+    let a0 = addr & DMEM_MASK;
+    let a1 = (addr + 1) & DMEM_MASK;
+    dmem[a0] = bytes[0];
+    dmem[a1] = bytes[1];
+}
+
+struct AudioHleState {
+    segments: [u32; 16],
+    in_buf: usize,
+    out_buf: usize,
+    count: usize,
+    aux1: usize,
+    aux2: usize,
+    aux3: usize,
+    loop_addr: u32,
+    adpcm_table: [i16; 128],
+
+    // Envelope mixer state (ABI1 & ABI2).
+    vol_left: i16,
+    vol_right: i16,
+    target_left: i16,
+    target_right: i16,
+    rate_left: u32,
+    rate_right: u32,
+    dry_amt: i16,
+    wet_amt: i16,
+    // ABI2 envelope setup fields.
+    abi2_vol: [i16; 2],
+    abi2_step: [i16; 2],
+    abi2_ramp: [i16; 2],
+}
+
+impl AudioHleState {
+    fn new() -> Self {
+        Self {
+            segments: [0; 16],
+            in_buf: 0,
+            out_buf: 0,
+            count: 0,
+            aux1: 0,
+            aux2: 0,
+            aux3: 0,
+            loop_addr: 0,
+            adpcm_table: [0; 128],
+            vol_left: 0,
+            vol_right: 0,
+            target_left: 0,
+            target_right: 0,
+            rate_left: 0x0001_0000,
+            rate_right: 0x0001_0000,
+            dry_amt: 0x7FFF,
+            wet_amt: 0,
+            abi2_vol: [0; 2],
+            abi2_step: [0; 2],
+            abi2_ramp: [0; 2],
+        }
+    }
+
+    #[inline]
+    fn resolve_addr(&self, addr: u32) -> u32 {
+        let seg = ((addr >> 24) & 0x0F) as usize;
+        self.segments[seg].wrapping_add(addr & 0x00FF_FFFF) & 0x00FF_FFFF
+    }
+
+    fn load_buff(
+        dmem: &mut [u8; SP_DMEM_SIZE],
+        rdram: &Rdram,
+        dmem_addr: usize,
+        dram_addr: u32,
+        count: usize,
+    ) {
+        let len = count.min(SP_DMEM_SIZE);
+        for i in 0..len {
+            dmem[(dmem_addr + i) & DMEM_MASK] = rdram.read_u8(dram_addr.wrapping_add(i as u32));
+        }
+    }
+
+    fn save_buff(
+        dmem: &[u8; SP_DMEM_SIZE],
+        rdram: &mut Rdram,
+        dmem_addr: usize,
+        dram_addr: u32,
+        count: usize,
+    ) {
+        let len = count.min(SP_DMEM_SIZE);
+        for i in 0..len {
+            rdram.write_u8(
+                dram_addr.wrapping_add(i as u32),
+                dmem[(dmem_addr + i) & DMEM_MASK],
+            );
+        }
+    }
+
+    fn clear_buff(dmem: &mut [u8; SP_DMEM_SIZE], addr: usize, count: usize) {
+        let len = count.min(SP_DMEM_SIZE);
+        for i in 0..len {
+            dmem[(addr + i) & DMEM_MASK] = 0;
+        }
+    }
+
+    fn move_dmem(dmem: &mut [u8; SP_DMEM_SIZE], src: usize, dst: usize, count: usize) {
+        let len = count.min(SP_DMEM_SIZE);
+        let mut tmp = [0u8; SP_DMEM_SIZE];
+        for (i, slot) in tmp.iter_mut().take(len).enumerate() {
+            *slot = dmem[(src + i) & DMEM_MASK];
+        }
+        for (i, &b) in tmp.iter().take(len).enumerate() {
+            dmem[(dst + i) & DMEM_MASK] = b;
+        }
+    }
+
+    fn load_adpcm(&mut self, rdram: &Rdram, dram_addr: u32, count: usize) {
+        let words = (count / 2).min(self.adpcm_table.len());
+        for (i, slot) in self.adpcm_table.iter_mut().enumerate().take(words) {
+            *slot = rdram.read_u16(dram_addr.wrapping_add((i as u32) * 2)) as i16;
+        }
+    }
+
+    /// 4-bit N64 VADPCM decoder (16 samples per 9-byte frame, 2 predictor vectors per entry).
+    fn decode_adpcm(
+        &self,
+        dmem: &mut [u8; SP_DMEM_SIZE],
+        rdram: &mut Rdram,
+        flags: u8,
+        state_addr: u32,
+    ) {
+        let mut state = [0i16; 16];
+        if (flags & A_INIT) == 0 && state_addr != 0 {
+            for (i, slot) in state.iter_mut().enumerate() {
+                *slot = rdram.read_u16(state_addr.wrapping_add((i as u32) * 2)) as i16;
+            }
+        }
+
+        let mut in_pos = self.in_buf & DMEM_MASK;
+        let mut out_pos = self.out_buf & DMEM_MASK;
+        let frames = self.count / 32;
+
+        let mut in1 = state[14];
+        let mut in2 = state[15];
+
+        for _ in 0..frames {
+            let header = dmem[in_pos & DMEM_MASK];
+            in_pos = (in_pos + 1) & DMEM_MASK;
+
+            let shift = ((header >> 4) & 0x0F).min(12);
+            let pred_idx = ((header & 0x0F) as usize).min(7);
+            let base = pred_idx * 16;
+            let v0 = &self.adpcm_table[base..base + 8];
+            let v1 = &self.adpcm_table[base + 8..base + 16];
+
+            for _sub in 0..2 {
+                let mut residuals = [0i32; 8];
+                for pair in 0..4 {
+                    let byte = dmem[in_pos & DMEM_MASK];
+                    in_pos = (in_pos + 1) & DMEM_MASK;
+                    let hi = ((byte as i8) >> 4) as i32;
+                    let lo = (((byte << 4) as i8) >> 4) as i32;
+                    residuals[pair * 2] = hi << shift;
+                    residuals[pair * 2 + 1] = lo << shift;
+                }
+
+                let mut sub_out = [0i16; 8];
+                for i in 0..8 {
+                    let mut acc = i32::from(in1) * i32::from(v0[i])
+                        + i32::from(in2) * i32::from(v1[i])
+                        + (residuals[i] << 11);
+                    for j in 0..i {
+                        acc += residuals[j] * i32::from(v1[i - 1 - j]);
+                    }
+                    let sample = sat_i16((acc + 1024) >> 11);
+                    sub_out[i] = sample;
+                    write_dmem_i16(dmem, out_pos, sample);
+                    out_pos = (out_pos + 2) & DMEM_MASK;
+                }
+                in1 = sub_out[6];
+                in2 = sub_out[7];
+
+                // Shift recent samples into state[0..16].
+                state.copy_within(8..16, 0);
+                state[8..16].copy_from_slice(&sub_out);
+            }
+        }
+
+        if state_addr != 0 {
+            for (i, &s) in state.iter().enumerate() {
+                rdram.write_u16(state_addr.wrapping_add((i as u32) * 2), s as u16);
+            }
+        }
+    }
+
+    fn mix_buffer(
+        dmem: &mut [u8; SP_DMEM_SIZE],
+        gain: i16,
+        in_addr: usize,
+        out_addr: usize,
+        count: usize,
+    ) {
+        let samples = (count / 2).min(SP_DMEM_SIZE / 2);
+        for i in 0..samples {
+            let x = read_dmem_i16(dmem, in_addr + i * 2);
+            let y = read_dmem_i16(dmem, out_addr + i * 2);
+            let mixed = sat_i16(i32::from(y) + q15_mul(x, gain));
+            write_dmem_i16(dmem, out_addr + i * 2, mixed);
+        }
+    }
+
+    fn interleave(
+        dmem: &mut [u8; SP_DMEM_SIZE],
+        out_addr: usize,
+        left_addr: usize,
+        right_addr: usize,
+        mono_bytes: usize,
+    ) {
+        let samples = (mono_bytes / 2).min(SP_DMEM_SIZE / 4);
+        let mut interleaved = [0i16; SP_DMEM_SIZE / 2];
+        for i in 0..samples {
+            interleaved[i * 2] = read_dmem_i16(dmem, left_addr + i * 2);
+            interleaved[i * 2 + 1] = read_dmem_i16(dmem, right_addr + i * 2);
+        }
+        for (i, &sample) in interleaved.iter().enumerate().take(samples * 2) {
+            write_dmem_i16(dmem, out_addr + i * 2, sample);
+        }
+    }
+
+    /// Integer Q16.16 linear resampler (`pitch` in Q1.15 where `0x8000` = 1.0x).
+    fn resample(
+        &self,
+        dmem: &mut [u8; SP_DMEM_SIZE],
+        rdram: &mut Rdram,
+        flags: u8,
+        pitch: u16,
+        state_addr: u32,
+    ) {
+        let mut hist = [0i16; 4];
+        let mut phase: u32 = 0;
+        if (flags & A_INIT) == 0 && state_addr != 0 {
+            for (i, slot) in hist.iter_mut().enumerate() {
+                *slot = rdram.read_u16(state_addr.wrapping_add((i as u32) * 2)) as i16;
+            }
+            phase = rdram.read_u32(state_addr.wrapping_add(8)) & 0xFFFF;
+        }
+
+        let step = u32::from(pitch) << 1; // Q16.16 (`0x8000 << 1 == 0x1_0000`)
+        let out_samples = (self.count / 2).min(SP_DMEM_SIZE / 2);
+
+        let read_input = |idx: usize| -> i16 {
+            if idx < 4 {
+                hist[idx]
+            } else {
+                read_dmem_i16(dmem, self.in_buf + (idx - 4) * 2)
+            }
+        };
+
+        // Buffer output first so overlapping `in_buf` / `out_buf` regions cannot alias mid-pass.
+        let mut out = Vec::with_capacity(out_samples);
+        let mut cur_phase = phase + (4 << 16);
+        let mut max_idx = 4usize;
+
+        for _ in 0..out_samples {
+            let idx = (cur_phase >> 16) as usize;
+            let frac = (cur_phase & 0xFFFF) as i64;
+            let s0 = i64::from(read_input(idx));
+            let s1 = i64::from(read_input(idx + 1));
+            let sample = s0 + (((s1 - s0) * frac) >> 16);
+            out.push(sat_i16(sample as i32));
+            max_idx = idx;
+            cur_phase = cur_phase.wrapping_add(step);
+        }
+
+        let mut next_hist = [0i16; 4];
+        let save_base = max_idx.saturating_sub(3);
+        for (i, slot) in next_hist.iter_mut().enumerate() {
+            *slot = read_input(save_base + i);
+        }
+
+        for (i, &s) in out.iter().enumerate() {
+            write_dmem_i16(dmem, self.out_buf + i * 2, s);
+        }
+
+        if state_addr != 0 {
+            for (i, &s) in next_hist.iter().enumerate() {
+                rdram.write_u16(state_addr.wrapping_add((i as u32) * 2), s as u16);
+            }
+            rdram.write_u32(state_addr.wrapping_add(8), cur_phase & 0xFFFF);
+        }
+    }
+
+    fn exec_abi1(&mut self, w0: u32, w1: u32, dmem: &mut [u8; SP_DMEM_SIZE], rdram: &mut Rdram) {
+        let op = (w0 >> 24) as u8;
+        match op {
+            0x00 => {} // A_SPNOOP
+            0x01 => {
+                // A_ADPCM
+                let flags = ((w0 >> 16) & 0xFF) as u8;
+                let state_addr = if w1 == 0 { 0 } else { self.resolve_addr(w1) };
+                self.decode_adpcm(dmem, rdram, flags, state_addr);
+            }
+            0x02 => {
+                // A_CLEARBUFF
+                let addr = (w0 & 0xFFFF) as usize;
+                let count = (w1 & 0xFFFF) as usize;
+                Self::clear_buff(dmem, addr, count);
+            }
+            0x03 => {
+                // A_ENVMIXER
+                let flags = ((w0 >> 16) & 0xFF) as u8;
+                let state_addr = if w1 == 0 { 0 } else { self.resolve_addr(w1) };
+                self.exec_abi1_envmixer(dmem, rdram, flags, state_addr);
+            }
+            0x04 => {
+                // A_LOADBUFF
+                let dram_addr = self.resolve_addr(w1);
+                Self::load_buff(dmem, rdram, self.in_buf, dram_addr, self.count);
+            }
+            0x05 => {
+                // A_RESAMPLE
+                let flags = ((w0 >> 16) & 0xFF) as u8;
+                let pitch = (w0 & 0xFFFF) as u16;
+                let state_addr = if w1 == 0 { 0 } else { self.resolve_addr(w1) };
+                self.resample(dmem, rdram, flags, pitch, state_addr);
+            }
+            0x06 => {
+                // A_SAVEBUFF
+                let dram_addr = self.resolve_addr(w1);
+                Self::save_buff(dmem, rdram, self.out_buf, dram_addr, self.count);
+            }
+            0x07 => {
+                // A_SEGMENT
+                let seg = ((w1 >> 24) & 0x0F) as usize;
+                self.segments[seg] = w1 & 0x00FF_FFFF;
+            }
+            0x08 => {
+                // A_SETBUFF
+                let flags = ((w0 >> 16) & 0xFF) as u8;
+                let a = (w0 & 0xFFFF) as usize;
+                let b = ((w1 >> 16) & 0xFFFF) as usize;
+                let c = (w1 & 0xFFFF) as usize;
+                if (flags & A_AUX) != 0 {
+                    self.aux1 = a;
+                    self.aux2 = b;
+                    self.aux3 = c;
+                } else {
+                    self.in_buf = a;
+                    self.out_buf = b;
+                    self.count = c;
+                }
+            }
+            0x09 => {
+                // A_SETVOL
+                let flags = ((w0 >> 16) & 0xFF) as u8;
+                let v = (w0 & 0xFFFF) as i16;
+                if (flags & A_AUX) != 0 {
+                    self.dry_amt = v;
+                    self.wet_amt = (w1 & 0xFFFF) as i16;
+                } else if (flags & A_VOL) != 0 {
+                    if (flags & A_LEFT) != 0 {
+                        self.vol_left = v;
+                    } else {
+                        self.vol_right = v;
+                    }
+                } else if (flags & A_LEFT) != 0 {
+                    self.target_left = v;
+                    self.rate_left = w1;
+                } else {
+                    self.target_right = v;
+                    self.rate_right = w1;
+                }
+            }
+            0x0A => {
+                // A_DMEMMOVE
+                let src = (w0 & 0xFFFF) as usize;
+                let dst = ((w1 >> 16) & 0xFFFF) as usize;
+                let count = (w1 & 0xFFFF) as usize;
+                Self::move_dmem(dmem, src, dst, count);
+            }
+            0x0B => {
+                // A_LOADADPCM
+                let count = (w0 & 0xFFFF) as usize;
+                let dram_addr = self.resolve_addr(w1);
+                self.load_adpcm(rdram, dram_addr, count);
+            }
+            0x0C => {
+                // A_MIXER
+                let gain = (w0 & 0xFFFF) as i16;
+                let in_addr = ((w1 >> 16) & 0xFFFF) as usize;
+                let out_addr = (w1 & 0xFFFF) as usize;
+                Self::mix_buffer(dmem, gain, in_addr, out_addr, self.count);
+            }
+            0x0D => {
+                // A_INTERLEAVE
+                let left = ((w1 >> 16) & 0xFFFF) as usize;
+                let right = (w1 & 0xFFFF) as usize;
+                Self::interleave(dmem, self.out_buf, left, right, self.count);
+            }
+            0x0F => {
+                // A_SETLOOP
+                self.loop_addr = self.resolve_addr(w1);
+            }
+            _ => {}
+        }
+    }
+
+    fn exec_abi1_envmixer(
+        &mut self,
+        dmem: &mut [u8; SP_DMEM_SIZE],
+        rdram: &mut Rdram,
+        flags: u8,
+        state_addr: u32,
+    ) {
+        let (mut vl32, mut vr32): (i64, i64);
+        if (flags & A_INIT) != 0 || state_addr == 0 {
+            vl32 = i64::from(self.vol_left) << 16;
+            vr32 = i64::from(self.vol_right) << 16;
+        } else {
+            vl32 = i64::from(rdram.read_u32(state_addr) as i32);
+            vr32 = i64::from(rdram.read_u32(state_addr.wrapping_add(4)) as i32);
+            self.rate_left = rdram.read_u32(state_addr.wrapping_add(8));
+            self.rate_right = rdram.read_u32(state_addr.wrapping_add(12));
+            self.target_left = rdram.read_u16(state_addr.wrapping_add(16)) as i16;
+            self.target_right = rdram.read_u16(state_addr.wrapping_add(18)) as i16;
+            self.dry_amt = rdram.read_u16(state_addr.wrapping_add(20)) as i16;
+            self.wet_amt = rdram.read_u16(state_addr.wrapping_add(22)) as i16;
+        }
+
+        let target_l32 = i64::from(self.target_left) << 16;
+        let target_r32 = i64::from(self.target_right) << 16;
+        let use_aux = (flags & 0x02) != 0; // A_AUX on ENVMIXER (`flags & A_AUX` or wet_amt != 0)
+        let samples = (self.count / 2).min(SP_DMEM_SIZE / 2);
+
+        for i in 0..samples {
+            let vl = (vl32 >> 16).clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as i16;
+            let vr = (vr32 >> 16).clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as i16;
+
+            let dry_l = q15_mul(vl, self.dry_amt) as i16;
+            let dry_r = q15_mul(vr, self.dry_amt) as i16;
+
+            let x = read_dmem_i16(dmem, self.in_buf + i * 2);
+            let cur_out = read_dmem_i16(dmem, self.out_buf + i * 2);
+            let cur_aux1 = read_dmem_i16(dmem, self.aux1 + i * 2);
+            write_dmem_i16(
+                dmem,
+                self.out_buf + i * 2,
+                sat_i16(i32::from(cur_out) + q15_mul(x, dry_l)),
+            );
+            write_dmem_i16(
+                dmem,
+                self.aux1 + i * 2,
+                sat_i16(i32::from(cur_aux1) + q15_mul(x, dry_r)),
+            );
+
+            if use_aux || self.wet_amt != 0 {
+                let wet_l = q15_mul(vl, self.wet_amt) as i16;
+                let wet_r = q15_mul(vr, self.wet_amt) as i16;
+                let cur_aux2 = read_dmem_i16(dmem, self.aux2 + i * 2);
+                let cur_aux3 = read_dmem_i16(dmem, self.aux3 + i * 2);
+                write_dmem_i16(
+                    dmem,
+                    self.aux2 + i * 2,
+                    sat_i16(i32::from(cur_aux2) + q15_mul(x, wet_l)),
+                );
+                write_dmem_i16(
+                    dmem,
+                    self.aux3 + i * 2,
+                    sat_i16(i32::from(cur_aux3) + q15_mul(x, wet_r)),
+                );
+            }
+
+            if (i & 7) == 7 {
+                vl32 = step_exp_ramp(vl32, target_l32, self.rate_left);
+                vr32 = step_exp_ramp(vr32, target_r32, self.rate_right);
+            }
+        }
+
+        self.vol_left = (vl32 >> 16).clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as i16;
+        self.vol_right = (vr32 >> 16).clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as i16;
+
+        if state_addr != 0 {
+            rdram.write_u32(state_addr, (vl32 as i32) as u32);
+            rdram.write_u32(state_addr.wrapping_add(4), (vr32 as i32) as u32);
+            rdram.write_u32(state_addr.wrapping_add(8), self.rate_left);
+            rdram.write_u32(state_addr.wrapping_add(12), self.rate_right);
+            rdram.write_u16(state_addr.wrapping_add(16), self.target_left as u16);
+            rdram.write_u16(state_addr.wrapping_add(18), self.target_right as u16);
+            rdram.write_u16(state_addr.wrapping_add(20), self.dry_amt as u16);
+            rdram.write_u16(state_addr.wrapping_add(22), self.wet_amt as u16);
+        }
+    }
+
+    fn exec_abi2(&mut self, w0: u32, w1: u32, dmem: &mut [u8; SP_DMEM_SIZE], rdram: &mut Rdram) {
+        let op = (w0 >> 24) as u8;
+        match op {
+            0x00 => {} // A_SPNOOP
+            0x01 => {
+                // A_ADPCM2
+                let flags = ((w0 >> 16) & 0xFF) as u8;
+                let state_addr = w1 & 0x00FF_FFFF;
+                self.decode_adpcm(dmem, rdram, flags, state_addr);
+            }
+            0x02 => {
+                // A_CLEARBUFF2
+                let addr = (w0 & 0x0FFF) as usize;
+                let count = (w1 & 0x0FFF) as usize;
+                Self::clear_buff(dmem, addr, count);
+            }
+            0x04 => {
+                // A_ADDMIXER
+                let count = ((w0 >> 12) & 0x0FF0) as usize;
+                let in_addr = ((w1 >> 16) & 0xFFFF) as usize;
+                let out_addr = (w1 & 0xFFFF) as usize;
+                let samples = (count / 2).min(SP_DMEM_SIZE / 2);
+                for i in 0..samples {
+                    let x = read_dmem_i16(dmem, in_addr + i * 2);
+                    let y = read_dmem_i16(dmem, out_addr + i * 2);
+                    write_dmem_i16(dmem, out_addr + i * 2, sat_i16(i32::from(x) + i32::from(y)));
+                }
+            }
+            0x05 => {
+                // A_RESAMPLE2
+                let flags = ((w0 >> 16) & 0xFF) as u8;
+                let pitch = (w0 & 0xFFFF) as u16;
+                let state_addr = w1 & 0x00FF_FFFF;
+                self.resample(dmem, rdram, flags, pitch, state_addr);
+            }
+            0x08 => {
+                // A_SETBUFF2
+                self.in_buf = (w0 & 0xFFFF) as usize;
+                self.out_buf = ((w1 >> 16) & 0xFFFF) as usize;
+                self.count = (w1 & 0xFFFF) as usize;
+            }
+            0x09 => {
+                // A_DUPLICATE
+                let rep = ((w0 >> 16) & 0xFF) as usize;
+                let in_addr = (w0 & 0xFFFF) as usize;
+                let out_addr = ((w1 >> 16) & 0xFFFF) as usize;
+                for r in 0..rep {
+                    Self::move_dmem(dmem, in_addr, out_addr + r * 128, 128);
+                }
+            }
+            0x0A => {
+                // A_DMEMMOVE2
+                let src = (w0 & 0xFFFF) as usize;
+                let dst = ((w1 >> 16) & 0xFFFF) as usize;
+                let count = (w1 & 0xFFFF) as usize;
+                Self::move_dmem(dmem, src, dst, count);
+            }
+            0x0B => {
+                // A_LOADADPCM2
+                let count = (w0 & 0xFFFF) as usize;
+                let dram_addr = w1 & 0x00FF_FFFF;
+                self.load_adpcm(rdram, dram_addr, count);
+            }
+            0x0C => {
+                // A_MIXER2
+                let count = ((w0 >> 12) & 0x0FF0) as usize;
+                let gain = (w0 & 0xFFFF) as i16;
+                let in_addr = ((w1 >> 16) & 0xFFFF) as usize;
+                let out_addr = (w1 & 0xFFFF) as usize;
+                Self::mix_buffer(dmem, gain, in_addr, out_addr, count);
+            }
+            0x0D => {
+                // A_INTERLEAVE2
+                let count = ((w0 >> 12) & 0x0FF0) as usize;
+                let out_addr = (w0 & 0x0FFF) as usize;
+                let left = ((w1 >> 16) & 0xFFFF) as usize;
+                let right = (w1 & 0xFFFF) as usize;
+                Self::interleave(dmem, out_addr, left, right, count);
+            }
+            0x0E => {
+                // A_HILOGAIN
+                let gain = ((w0 >> 16) & 0xFF) as i32;
+                let count = (w0 & 0xFFFF) as usize;
+                let addr = ((w1 >> 16) & 0xFFFF) as usize;
+                let samples = (count / 2).min(SP_DMEM_SIZE / 2);
+                for i in 0..samples {
+                    let s = i32::from(read_dmem_i16(dmem, addr + i * 2));
+                    write_dmem_i16(dmem, addr + i * 2, sat_i16((s * gain) >> 4));
+                }
+            }
+            0x0F => {
+                // A_SETLOOP2
+                self.loop_addr = w1 & 0x00FF_FFFF;
+            }
+            0x11 => {
+                // A_ENVSETUP1
+                self.abi2_vol[0] = (w0 & 0xFFFF) as i16;
+                self.abi2_ramp[0] = ((w1 >> 16) & 0xFFFF) as i16;
+                self.abi2_ramp[1] = (w1 & 0xFFFF) as i16;
+            }
+            0x12 => {
+                // A_ENVMIXER2
+                let in_addr = ((w0 >> 16) & 0xFF) as usize * 16;
+                let count = ((w0 >> 8) & 0xFF) as usize * 16;
+                let out_addr = ((w1 >> 24) & 0xFF) as usize * 16;
+                let aux1 = ((w1 >> 16) & 0xFF) as usize * 16;
+                let aux2 = ((w1 >> 8) & 0xFF) as usize * 16;
+                let aux3 = (w1 & 0xFF) as usize * 16;
+                let samples = (count / 2).min(SP_DMEM_SIZE / 2);
+                let mut vl = i32::from(self.abi2_vol[0]);
+                let mut vr = i32::from(self.abi2_vol[1]);
+                for i in 0..samples {
+                    let x = read_dmem_i16(dmem, in_addr + i * 2);
+                    let dl = sat_i16(
+                        i32::from(read_dmem_i16(dmem, out_addr + i * 2)) + q15_mul(x, sat_i16(vl)),
+                    );
+                    let dr = sat_i16(
+                        i32::from(read_dmem_i16(dmem, aux1 + i * 2)) + q15_mul(x, sat_i16(vr)),
+                    );
+                    write_dmem_i16(dmem, out_addr + i * 2, dl);
+                    write_dmem_i16(dmem, aux1 + i * 2, dr);
+                    if aux2 != 0 && aux3 != 0 {
+                        let wl = sat_i16(
+                            i32::from(read_dmem_i16(dmem, aux2 + i * 2))
+                                + q15_mul(x, self.abi2_step[0]),
+                        );
+                        let wr = sat_i16(
+                            i32::from(read_dmem_i16(dmem, aux3 + i * 2))
+                                + q15_mul(x, self.abi2_step[1]),
+                        );
+                        write_dmem_i16(dmem, aux2 + i * 2, wl);
+                        write_dmem_i16(dmem, aux3 + i * 2, wr);
+                    }
+                    if (i & 7) == 7 {
+                        vl = (vl + i32::from(self.abi2_ramp[0]))
+                            .clamp(i32::from(i16::MIN), i32::from(i16::MAX));
+                        vr = (vr + i32::from(self.abi2_ramp[1]))
+                            .clamp(i32::from(i16::MIN), i32::from(i16::MAX));
+                    }
+                }
+            }
+            0x13 => {
+                // A_LOADBUFF2
+                let count = ((w0 >> 12) & 0x0FF0) as usize;
+                let dmem_addr = (w0 & 0x0FFF) as usize;
+                let dram_addr = w1 & 0x00FF_FFFF;
+                Self::load_buff(dmem, rdram, dmem_addr, dram_addr, count);
+            }
+            0x14 => {
+                // A_SAVEBUFF2
+                let count = ((w0 >> 12) & 0x0FF0) as usize;
+                let dmem_addr = (w0 & 0x0FFF) as usize;
+                let dram_addr = w1 & 0x00FF_FFFF;
+                Self::save_buff(dmem, rdram, dmem_addr, dram_addr, count);
+            }
+            0x15 => {
+                // A_ENVSETUP2
+                self.abi2_vol[1] = ((w1 >> 16) & 0xFFFF) as i16;
+                self.abi2_step[0] = ((w0 >> 16) & 0xFFFF) as i16;
+                self.abi2_step[1] = (w0 & 0xFFFF) as i16;
+            }
+            _ => {}
+        }
+    }
+}
+
+#[inline]
+fn step_exp_ramp(cur: i64, target: i64, rate: u32) -> i64 {
+    if cur == target || rate == 0 || rate == 0x0001_0000 {
+        return cur;
+    }
+    let next = (cur * i64::from(rate)) >> 16;
+    if cur < target {
+        next.min(target)
+    } else {
+        next.max(target)
+    }
+}
