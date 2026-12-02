@@ -124,6 +124,7 @@ impl N64Bus {
         self.vi.tick(cycles, &mut self.mi);
         self.ai
             .tick(cycles, &self.rdram, &mut self.mi, self.vi.tv_standard());
+        self.rdp.tick(cycles, &mut self.mi);
     }
 
     /// Returns and clears any CPU stall cycles accrued by direct PI cartridge accesses.
@@ -176,7 +177,10 @@ impl N64Bus {
                 self.rsp
                     .write_reg_u32(addr, val, &mut self.rdram, &mut self.mi);
             }
-            0x0410_0000..=0x042F_FFFF => self.rdp.write_u32(addr, val),
+            0x0410_0000..=0x042F_FFFF => {
+                self.rdp
+                    .write_u32(addr, val, &mut self.rdram, &self.rsp.dmem, &mut self.mi);
+            }
             0x0430_0000..=0x043F_FFFF => self.mi.write_u32(addr, val),
             0x0440_0000..=0x044F_FFFF => self.vi.write_u32(addr, val, &mut self.mi),
             0x0450_0000..=0x045F_FFFF => self.ai.write_u32(addr, val, &mut self.mi),
