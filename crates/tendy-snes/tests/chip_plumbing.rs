@@ -101,9 +101,9 @@ fn a_state_with_a_different_chip_kind_is_refused() {
 
 #[test]
 fn a_version_6_state_is_refused() {
-    // The GSU's rows moved the layout on past the SA-1's, so the previous version is refused as a
-    // wrong version rather than misread.
-    assert_eq!(STATE_VERSION, 7);
+    // The OBC1's three latches moved the layout on past the GSU's, so every earlier version is
+    // refused as a wrong version rather than misread.
+    assert_eq!(STATE_VERSION, 8);
     let mut machine = fresh_machine();
     let mut old = machine.encode_state();
     old[STATE_MAGIC.len()..STATE_MAGIC.len() + 2].copy_from_slice(&6u16.to_le_bytes());
