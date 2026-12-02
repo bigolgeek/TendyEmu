@@ -122,6 +122,13 @@ impl N64Bus {
             &mut self.mi,
         );
         self.vi.tick(cycles, &mut self.mi);
+        self.si.tick(
+            cycles,
+            &mut self.rdram,
+            &mut self.pif,
+            &mut self.save,
+            &mut self.mi,
+        );
         self.ai
             .tick(cycles, &self.rdram, &mut self.mi, self.vi.tv_standard());
         self.rdp.tick(cycles, &mut self.mi);
@@ -186,7 +193,7 @@ impl N64Bus {
             0x0450_0000..=0x045F_FFFF => self.ai.write_u32(addr, val, &mut self.mi),
             0x0460_0000..=0x046F_FFFF => self.pi.write_u32(addr, val, &mut self.mi),
             0x0470_0000..=0x047F_FFFF => self.ri.write_u32(addr, val),
-            0x0480_0000..=0x048F_FFFF => self.si.write_u32(addr, val),
+            0x0480_0000..=0x048F_FFFF => self.si.write_u32(addr, val, &mut self.mi),
             _ => {}
         }
     }

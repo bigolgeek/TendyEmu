@@ -15,7 +15,7 @@
 
 use std::sync::Mutex;
 
-use tendy_core::Buttons;
+use tendy_core::{Buttons, Capability, Machine, Stick};
 
 use crate::app::App;
 use crate::menu::{Row, RowAct};
@@ -171,6 +171,27 @@ fn axis(raw: i16) -> f32 {
     (f32::from(raw) / 32_767.0).clamp(-1.0, 1.0)
 }
 
+/// Scales a normalised `-1.0..=1.0` axis to the core contract [`Stick`] range (`-32768..=32767`)
+/// after applying [`DEADZONE`] once per axis (`01-foundation.md` §3).
+fn scale_axis_to_stick(val: f32) -> i16 {
+    if val.abs() < DEADZONE {
+        return 0;
+    }
+    (val * 32_767.0).round().clamp(-32_768.0, 32_767.0) as i16
+}
+
+/// Converts a gamepad's left stick to the core [`Stick`] contract (`-32768..=32767`, `+x` right,
+/// `+y` up) with [`DEADZONE`] applied once per axis (`01-foundation.md` §3).
+pub fn stick(state: Option<&GamepadState>) -> Stick {
+    let Some(state) = state else {
+        return Stick::default();
+    };
+    Stick {
+        x: scale_axis_to_stick(state.left_x),
+        y: scale_axis_to_stick(state.left_y),
+    }
+}
+
 /// The shipped pad layout: face buttons one to one, shoulders `L R`, `Back` Select, `Start`
 /// Start, D-pad to D-pad. The left stick adds its directions on top (see [`GamepadState::stick_dpad`]),
 /// so a pad with a tired D-pad still steers. No core is asked for a button it lacks: §2.5 drops
@@ -190,21 +211,68 @@ pub const DEFAULT_BINDINGS: [(GamepadButton, Buttons); 12] = [
     (GamepadButton::DpadRight, Buttons::RIGHT),
 ];
 
-/// The pad bits a gamepad contributes: every binding whose button is held, plus the left stick's
-/// directions. No pad contributes nothing.
-pub fn pad_bits(bindings: &[(GamepadButton, Buttons)], state: Option<&GamepadState>) -> Buttons {
+/// The pad bits a gamepad contributes without left-stick-to-D-pad synthesis (used when the core
+/// consumes the stick as an analog axis via [`Capability::AnalogStick`]).
+pub fn pad_bits_buttons(
+    bindings: &[(GamepadButton, Buttons)],
+    state: Option<&GamepadState>,
+) -> Buttons {
     let Some(state) = state else {
         return Buttons::NONE;
     };
     bindings
         .iter()
         .filter(|(button, _)| state.is_down(*button))
-        .fold(state.stick_dpad(), |pad, (_, bit)| pad.with(*bit))
+        .fold(Buttons::NONE, |pad, (_, bit)| pad.with(*bit))
+}
+
+/// The pad bits a gamepad contributes: every binding whose button is held, plus the left stick's
+/// directions. No pad contributes nothing.
+pub fn pad_bits(bindings: &[(GamepadButton, Buttons)], state: Option<&GamepadState>) -> Buttons {
+    let Some(state) = state else {
+        return Buttons::NONE;
+    };
+    pad_bits_buttons(bindings, Some(state)).with(state.stick_dpad())
 }
 
 /// The keyboard's pad and the gamepad's, as one: both work at once.
 pub fn merge(keyboard: Buttons, state: Option<&GamepadState>) -> Buttons {
     pad_bits(&DEFAULT_BINDINGS, state).with(keyboard)
+}
+
+/// Routes keyboard and gamepad state (`0..=3`) to `machine` according to its capabilities:
+/// - Cores with [`Capability::AnalogStick`] receive digital button bindings separately from
+///   `set_stick` (no left-stick-to-D-pad synthesis).
+/// - Cores without [`Capability::AnalogStick`] keep the `stick_dpad` merge.
+/// - Cores with [`Capability::FourPlayers`] receive all four slots (`0..=3`), with keyboard
+///   merged onto player 0.
+pub fn apply_input(machine: &mut dyn Machine, keyboard: Buttons, pads: &[Option<GamepadState>; 4]) {
+    let caps = machine.capabilities();
+    let has_analog = caps.has(Capability::AnalogStick);
+    let four_players = caps.has(Capability::FourPlayers);
+    let player_count = if four_players { 4 } else { 1 };
+
+    for (idx, pad) in pads.iter().enumerate().take(player_count) {
+        let player = idx as u8;
+        let pad_buttons = if has_analog {
+            pad_bits_buttons(&DEFAULT_BINDINGS, pad.as_ref())
+        } else {
+            pad_bits(&DEFAULT_BINDINGS, pad.as_ref())
+        };
+        let buttons = if player == 0 {
+            pad_buttons.with(keyboard)
+        } else {
+            pad_buttons
+        };
+        if has_analog || four_players {
+            machine.set_buttons_for(player, buttons);
+        } else {
+            machine.set_buttons(buttons);
+        }
+        if has_analog {
+            machine.set_stick(player, stick(pad.as_ref()));
+        }
+    }
 }
 
 /// Polls XInput slot `slot` (`0` is the first pad). `None` means nothing is plugged in or there is
@@ -255,17 +323,23 @@ impl PadPoll {
     }
 }
 
-/// Polls the first pad once per frame, keeping the retry cache beside the window.
+/// Polls XInput slots once per frame, keeping the retry cache beside the window.
 static PADS: Mutex<Option<PadPoll>> = Mutex::new(None);
 
-fn poll_first() -> Option<GamepadState> {
+fn poll_slot(slot: u8) -> Option<GamepadState> {
     let mut pads = PADS.lock().unwrap_or_else(|poison| poison.into_inner());
-    pads.get_or_insert_with(PadPoll::default).poll(0)
+    pads.get_or_insert_with(PadPoll::default).poll(slot)
 }
 
-/// Runs every frame: while a game is running and the window loop is up, polls the pad and hands
-/// the machine the keyboard's pad with the pad's bits ORed on. The keys module runs first, so its
-/// bits are replaced by the same bits plus the pad's — never lost.
+fn poll_all() -> [Option<GamepadState>; 4] {
+    let mut pads = PADS.lock().unwrap_or_else(|poison| poison.into_inner());
+    let poll = pads.get_or_insert_with(PadPoll::default);
+    [poll.poll(0), poll.poll(1), poll.poll(2), poll.poll(3)]
+}
+
+/// Runs every frame: while a game is running and the window loop is up, polls the pad(s) and
+/// hands the machine the keyboard's pad merged with the gamepad buttons (and analog stick when the
+/// core declares [`Capability::AnalogStick`]).
 pub fn on_frame(app: &mut App) {
     // Paused, no game, or drawer open: nothing should reach a paused machine, and a pad button
     // held while the drawer closes must not press the game.
@@ -277,10 +351,15 @@ pub fn on_frame(app: &mut App) {
     if !crate::file_pick::is_interactive() {
         return;
     }
-    let state = poll_first();
+    let caps = app.capabilities();
+    let pads = if caps.has(Capability::FourPlayers) {
+        poll_all()
+    } else {
+        [poll_slot(0), None, None, None]
+    };
     let keyboard = crate::keys::current_pad(app).unwrap_or(Buttons::NONE);
     if let Some(machine) = app.machine_mut() {
-        machine.set_buttons(merge(keyboard, state.as_ref()));
+        apply_input(machine, keyboard, &pads);
     }
 }
 

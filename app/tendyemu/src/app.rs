@@ -608,9 +608,27 @@ impl App {
 
         self.install_machine(machine, detected.system, path, rate);
 
-        let body = path.and_then(|path| battery::read(&self.paths, detected.system, path));
+        let body = path.and_then(|path| {
+            let ext = self
+                .machine
+                .as_ref()
+                .and_then(|machine| machine.battery_extension())
+                .unwrap_or_else(|| battery::extension(detected.system));
+            battery::read_with_ext(&self.paths, detected.system, path, ext)
+        });
         if let (Some(body), Some(machine)) = (body, self.machine.as_mut()) {
             let _ = machine.load_battery_body(&body, battery::now_ms());
+        }
+        if let (Some(path), Some(machine)) = (path, self.machine.as_mut())
+            && machine.capabilities().has(Capability::ControllerPak)
+        {
+            for player in 0..4u8 {
+                if let Some(pak) =
+                    battery::read_controller_pak(&self.paths, detected.system, path, player)
+                {
+                    let _ = machine.load_controller_pak(player, &pak);
+                }
+            }
         }
         if let Some(list) =
             path.and_then(|path| recents::record(&self.paths, detected.system, path).ok())
@@ -671,20 +689,37 @@ impl App {
         self.refresh();
     }
 
-    /// Writes the running game's battery, when it has one.
+    /// Writes the running game's battery (and Controller Paks, when present).
     pub fn write_battery(&mut self) {
         let (Some(system), Some(rom)) = (self.system, self.rom.clone()) else {
             return;
         };
-        let Some(body) = self
+        let battery_save = self.machine.as_ref().and_then(|machine| {
+            let ext = machine
+                .battery_extension()
+                .unwrap_or_else(|| battery::extension(system));
+            machine.battery_body().map(|body| (ext, body))
+        });
+        if let Some((ext, body)) = battery_save
+            && let Err(why) = battery::write_with_ext(&self.paths, system, &rom, ext, &body)
+        {
+            self.show_notice(format!("battery not written: {why}"), true);
+        }
+        let paks: Vec<(u8, Vec<u8>)> = self
             .machine
             .as_ref()
-            .and_then(|machine| machine.battery_body())
-        else {
-            return;
-        };
-        if let Err(why) = battery::write(&self.paths, system, &rom, &body) {
-            self.show_notice(format!("battery not written: {why}"), true);
+            .filter(|machine| machine.capabilities().has(Capability::ControllerPak))
+            .map(|machine| {
+                (0..4u8)
+                    .filter_map(|player| machine.controller_pak(player).map(|pak| (player, pak)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        for (player, pak) in paks {
+            if let Err(why) = battery::write_controller_pak(&self.paths, system, &rom, player, &pak)
+            {
+                self.show_notice(format!("controller pak not written: {why}"), true);
+            }
         }
     }
 

@@ -91,6 +91,36 @@ impl Pif {
         }
     }
 
+    /// Executes the Joybus frame in PIF RAM if the command byte at `0x3F` has [`PIF_CMD_JOYBUS`]
+    /// set, routing channels `0..=3` to `controllers` and channel `4` to `cart_device`.
+    pub fn execute_command_with<'a>(
+        &mut self,
+        controllers: &'a mut [crate::controller::ControllerPort; crate::controller::NUM_PORTS],
+        cart_device: Option<&'a mut dyn JoybusDevice>,
+    ) {
+        if (self.ram[PIF_CMD_OFFSET] & PIF_CMD_JOYBUS) != 0 {
+            self.process_joybus_with(controllers, cart_device);
+        }
+    }
+
+    /// Parses and executes the Joybus frame in PIF RAM across channels `0..=3` (`controllers`)
+    /// and channel `4` (`cart_device`).
+    pub fn process_joybus_with<'a>(
+        &mut self,
+        controllers: &'a mut [crate::controller::ControllerPort; crate::controller::NUM_PORTS],
+        cart_device: Option<&'a mut dyn JoybusDevice>,
+    ) {
+        let [c0, c1, c2, c3] = controllers;
+        let mut channels: [Option<&mut dyn JoybusDevice>; 5] = [
+            Some(c0 as &mut dyn JoybusDevice),
+            Some(c1 as &mut dyn JoybusDevice),
+            Some(c2 as &mut dyn JoybusDevice),
+            Some(c3 as &mut dyn JoybusDevice),
+            cart_device,
+        ];
+        self.process_joybus_channels(&mut channels);
+    }
+
     /// Parses and executes the Joybus frame in PIF RAM, routing channel 4 (cartridge bus) to
     /// `cart_device` and leaving channels `0..=3` unattached until controller support lands.
     pub fn process_joybus(&mut self, cart_device: Option<&mut dyn JoybusDevice>) {

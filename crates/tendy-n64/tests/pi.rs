@@ -426,11 +426,10 @@ fn unmapped_reads_and_writes_never_panic() {
     let mut bus = N64Bus::new(BASE_RDRAM_BYTES);
     bus.load_rom(&[0x80, 0x37, 0x12, 0x40]);
 
-    // Stubbed peripherals (SI, PIF ROM, Cart Domain 2) return 0 and ignore writes cleanly
-    // (VI is implemented in `#164`; AI and SP regs in `#165`; DP regs in `#166`).
+    // Stubbed peripherals (PIF ROM, Cart Domain 2) return 0 and ignore writes cleanly
+    // (VI is implemented in `#164`; AI and SP regs in `#165`; DP regs in `#166`; SI in `#167`).
     for addr in [
-        0x0480_0000u32, // SI
-        0x0490_0000,    // unused RCP IO
+        0x0490_0000u32, // unused RCP IO
         0x0800_0000,    // Cart Domain 2 (save)
         0x1FC0_0000,    // PIF Boot ROM
     ] {
