@@ -1002,11 +1002,11 @@ dependencies = [
 
 [[package]]
 name = "tendy-core"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "tendy-detect"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "sevenz-rust2",
  "tendy-core",
@@ -1016,7 +1016,7 @@ dependencies = [
 
 [[package]]
 name = "tendy-gb"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "tendy-core",
  "tendy-spc",
@@ -1024,7 +1024,7 @@ dependencies = [
 
 [[package]]
 name = "tendy-gba"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "tendy-core",
  "tendy-gb",
@@ -1032,7 +1032,7 @@ dependencies = [
 
 [[package]]
 name = "tendy-nes"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "libm",
  "png",
@@ -1042,7 +1042,7 @@ dependencies = [
 
 [[package]]
 name = "tendy-snes"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "tendy-core",
  "tendy-spc",
@@ -1050,7 +1050,7 @@ dependencies = [
 
 [[package]]
 name = "tendy-spc"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "tendy-gb",
  "tendy-snes",
@@ -1058,7 +1058,7 @@ dependencies = [
 
 [[package]]
 name = "tendyemu"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "cpal",
  "macroquad",

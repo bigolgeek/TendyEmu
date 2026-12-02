@@ -561,8 +561,9 @@ impl Mixer {
         self.fast
     }
 
-    /// Forgets every queued frame: after a jump the machine did not play (a state load or a
-    /// reset, #149) or a speed change (#129), the sound of the moment before belongs nowhere.
+    /// Forgets every queued frame: after a jump the machine did not play (a state load, a reset
+    /// or a pause, #149) or a speed change (#129), the sound of the moment before belongs
+    /// nowhere.
     pub fn clear(&self) {
         self.ring.clear();
     }
@@ -698,8 +699,8 @@ thread_local! {
     static ATTEMPTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Forgets the queued sound after the machine jumps: a state load or a reset starts a new
-/// moment, and the frames queued from the one before would play in front of it (#149). Does
+/// Forgets the queued sound after the machine jumps or pauses: a state load, a reset or a pause
+/// stops the moment before, and the frames queued from it would play out in front (#149). Does
 /// nothing when no window is running.
 pub fn clear() {
     LIVE.with(|cell| {
@@ -719,14 +720,10 @@ pub fn on_frame(app: &mut App) {
     if app.machine().is_none() {
         return;
     }
-    if !crate::file_pick::is_interactive() {
-        discard(app);
-        return;
-    }
     let gain = mix_gain(app);
     LIVE.with(|cell| {
         let mut live = cell.borrow_mut();
-        if live.is_none() && !ATTEMPTED.get() {
+        if live.is_none() && crate::file_pick::is_interactive() && !ATTEMPTED.get() {
             ATTEMPTED.set(true);
             match start(app) {
                 Ok((running, rate, notice)) => {
@@ -1084,5 +1081,226 @@ mod tests {
         assert_eq!(volume_gain(100), 1.0);
         assert!((volume_gain(50) - 0.25).abs() < 1e-6);
         assert_eq!(volume_gain(0), 0.0);
+    }
+
+    struct Scratch {
+        root: std::path::PathBuf,
+    }
+
+    impl Scratch {
+        fn new(name: &str) -> Scratch {
+            let root =
+                std::env::temp_dir().join(format!("tendyemu-audio-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(&root).expect("the scratch folder is writable");
+            Scratch { root }
+        }
+
+        fn paths(&self) -> crate::paths::Paths {
+            crate::paths::Paths::new(self.root.clone())
+        }
+
+        fn rom(&self, name: &str, bytes: &[u8]) -> std::path::PathBuf {
+            let path = self.root.join(name);
+            std::fs::write(&path, bytes).expect("the scratch ROM is writable");
+            path
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    struct LiveGuard;
+
+    impl LiveGuard {
+        fn install() -> LiveGuard {
+            LIVE.with(|cell| {
+                *cell.borrow_mut() = Some(Live {
+                    stream: None,
+                    mixer: Mixer::new(SAMPLE_RATE),
+                    playing: true,
+                });
+            });
+            LiveGuard
+        }
+
+        fn queued_frames(&self) -> usize {
+            LIVE.with(|cell| {
+                cell.borrow()
+                    .as_ref()
+                    .map_or(0, |live| live.mixer.ring().len())
+            })
+        }
+
+        fn drain_samples(&self) -> Vec<f32> {
+            LIVE.with(|cell| {
+                let borrow = cell.borrow();
+                let ring = borrow.as_ref().expect("live mixer").mixer.ring();
+                let mut out = vec![0.0f32; ring.len() * 2];
+                let n = ring.pop_into(&mut out);
+                out.truncate(n);
+                out
+            })
+        }
+    }
+
+    impl Drop for LiveGuard {
+        fn drop(&mut self) {
+            LIVE.with(|cell| {
+                *cell.borrow_mut() = None;
+            });
+        }
+    }
+
+    /// A 32 KiB Game Boy cartridge that plays ~512 Hz on pulse 1 for the first 10 VBlanks, then
+    /// switches to ~2048 Hz forever, so a saved state from early play has a distinct tone from
+    /// later play.
+    fn two_tone_gb_rom() -> Vec<u8> {
+        let mut rom = vec![0u8; 0x8000];
+        rom[0x0040] = 0xD9; // VBlank vector: reti
+        rom[0x0100..0x0104].copy_from_slice(&[0x00, 0xC3, 0x50, 0x01]);
+        rom[0x0134..0x013C].copy_from_slice(b"FLUSHAUD");
+        #[rustfmt::skip]
+        let program: &[u8] = &[
+            0x31, 0xFE, 0xFF,       // ld sp, $FFFE
+            0x3E, 0x80, 0xE0, 0x26, // NR52 = $80 (APU on)
+            0x3E, 0x11, 0xE0, 0x25, // NR51 = $11 (CH1 to L+R)
+            0x3E, 0x77, 0xE0, 0x24, // NR50 = $77 (max volume)
+            0x3E, 0x00, 0xE0, 0x10, // NR10 = $00 (no sweep)
+            0x3E, 0x80, 0xE0, 0x11, // NR11 = $80 (50% duty)
+            0x3E, 0xF0, 0xE0, 0x12, // NR12 = $F0 (volume 15, constant)
+            0x3E, 0x00, 0xE0, 0x13, // NR13 = $00 (period $700 -> ~512 Hz)
+            0x3E, 0x87, 0xE0, 0x14, // NR14 = $87 (trigger)
+            0x3E, 0x01, 0xE0, 0xFF, // IE = $01 (VBlank)
+            0x3E, 0x00, 0xE0, 0x0F, // IF = $00
+            0xFB,                   // ei
+            0x06, 0x0A,             // ld b, 10
+            0x76,                   // halt
+            0x00,                   // nop
+            0x05,                   // dec b
+            0x20, 0xFB,             // jr nz, -5
+            0x3E, 0xC0, 0xE0, 0x13, // NR13 = $C0 (period $7C0 -> ~2048 Hz)
+            0x3E, 0x87, 0xE0, 0x14, // NR14 = $87 (trigger)
+            0x76,                   // halt
+            0x18, 0xFD,             // jr -3
+        ];
+        rom[0x0150..0x0150 + program.len()].copy_from_slice(program);
+        let mut sum = 0u8;
+        for byte in &rom[0x0134..=0x014C] {
+            sum = sum.wrapping_sub(*byte).wrapping_sub(1);
+        }
+        rom[0x014D] = sum;
+        rom
+    }
+
+    #[test]
+    fn load_clears_queue_so_first_samples_come_from_loaded_state() {
+        let scratch = Scratch::new("load-flush");
+        let live = LiveGuard::install();
+        let rom = scratch.rom("tone.gb", &two_tone_gb_rom());
+        let mut app = App::new(scratch.paths());
+        app.open(&rom).expect("the two-tone GB cart opens");
+
+        // Early state: ~512 Hz tone; save slot 1.
+        for _ in 0..3 {
+            app.tick(1.0 / 60.0);
+        }
+        let early = live.drain_samples();
+        let early_hz = measured_hz(&early, SAMPLE_RATE);
+        assert!(
+            (early_hz - 512.0).abs() < 120.0,
+            "expected ~512 Hz in early state, got {early_hz} Hz"
+        );
+        crate::states::save_slot(&mut app, 1).expect("slot 1 saves");
+
+        // Advance past the 10-VBlank switch so the queue holds ~2048 Hz from the later scene.
+        for _ in 0..15 {
+            app.tick(1.0 / 60.0);
+        }
+        let _ = live.drain_samples();
+        for _ in 0..3 {
+            app.tick(1.0 / 60.0);
+        }
+        assert!(live.queued_frames() > 0, "later scene queued audio");
+        let late = live.drain_samples();
+        let late_hz = measured_hz(&late, SAMPLE_RATE);
+        assert!(
+            (late_hz - 2048.0).abs() < 300.0,
+            "expected ~2048 Hz in later scene, got {late_hz} Hz"
+        );
+
+        // Refill the queue with the later scene's ~2048 Hz audio, then load slot 1.
+        for _ in 0..3 {
+            app.tick(1.0 / 60.0);
+        }
+        assert!(
+            live.queued_frames() > 0,
+            "queue holds later scene audio before load"
+        );
+
+        crate::states::load_slot(&mut app, 1).expect("slot 1 loads");
+        assert_eq!(
+            live.queued_frames(),
+            0,
+            "loading a state clears the old audio queue"
+        );
+
+        // The very first samples queued after loading come from the loaded ~512 Hz state.
+        for _ in 0..3 {
+            app.tick(1.0 / 60.0);
+        }
+        let after = live.drain_samples();
+        assert!(!after.is_empty(), "loaded state produces audio");
+        let after_hz = measured_hz(&after, SAMPLE_RATE);
+        assert!(
+            (after_hz - 512.0).abs() < 120.0,
+            "first samples after load should be ~512 Hz from loaded state, got {after_hz} Hz"
+        );
+    }
+
+    #[test]
+    fn reset_and_pause_clear_the_queue() {
+        let scratch = Scratch::new("pause-reset-flush");
+        let live = LiveGuard::install();
+        let rom = scratch.rom("tone.gb", &two_tone_gb_rom());
+        let mut app = App::new(scratch.paths());
+        app.open(&rom).expect("the two-tone GB cart opens");
+
+        for _ in 0..3 {
+            app.tick(1.0 / 60.0);
+        }
+        assert!(live.queued_frames() > 0);
+        app.set_paused(true);
+        assert_eq!(live.queued_frames(), 0, "set_paused(true) clears the queue");
+
+        app.set_paused(false);
+        for _ in 0..3 {
+            app.tick(1.0 / 60.0);
+        }
+        assert!(live.queued_frames() > 0);
+        assert!(app.hotkey("P"));
+        assert!(app.paused());
+        assert_eq!(live.queued_frames(), 0, "pause hotkey clears the queue");
+
+        assert!(app.hotkey("P"));
+        assert!(!app.paused());
+        for _ in 0..3 {
+            app.tick(1.0 / 60.0);
+        }
+        assert!(live.queued_frames() > 0);
+        assert!(app.request(crate::menu::Request::Pause));
+        assert!(app.paused());
+        assert_eq!(live.queued_frames(), 0, "menu pause clears the queue");
+
+        app.set_paused(false);
+        for _ in 0..3 {
+            app.tick(1.0 / 60.0);
+        }
+        assert!(live.queued_frames() > 0);
+        assert!(app.reset());
+        assert_eq!(live.queued_frames(), 0, "reset clears the queue");
     }
 }

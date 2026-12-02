@@ -35,7 +35,7 @@ TITLES = {"added": "Added", "changed": "Changed", "fixed": "Fixed"}
 # Fragments that are not new features. Everything else lands under Added; the
 # lists below are curated when a release's notes are written.
 CHANGED = {"77", "78", "79", "81", "82", "128"}
-FIXED = {"70", "71", "85", "86", "88", "89", "56", "118", "125", "129", "130", "131"}
+FIXED = {"70", "71", "85", "86", "88", "89", "56", "118", "125", "129", "130", "131", "173"}
 
 
 def workspace_version(root):

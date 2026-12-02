@@ -162,6 +162,8 @@ impl App {
         self.paused = paused;
         if paused {
             self.pacer.reset();
+            // A pause stops the sound where the picture stopped (#149).
+            audio::clear();
         }
     }
 

@@ -10,7 +10,7 @@
 //! and then ignored; a value that is not a whole number or a boolean is an error naming the file
 //! and its line, because a silent typo there would quietly run the wrong settings.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -388,48 +388,53 @@ pub fn parse_named(text: &str, default_section: &str, file: &str) -> Result<Load
             }
             continue;
         };
-        let value = match spec.kind {
-            Kind::Bool => match value {
-                "true" => "true".to_string(),
-                "false" => "false".to_string(),
-                _ => {
-                    return Err(format!(
-                        "{file}: line {line_number}: {} must be true or false, got {value:?}",
-                        canonical(&section, key)
-                    ));
-                }
-            },
-            Kind::Int => match value.parse::<i64>() {
-                Ok(number) => number.to_string(),
-                Err(_) => {
-                    return Err(format!(
-                        "{file}: line {line_number}: {} must be a whole number, got {value:?}",
-                        canonical(&section, key)
-                    ));
-                }
-            },
-            Kind::Number => match value.parse::<f64>() {
-                Ok(number) if number.is_finite() => number.to_string(),
-                _ => {
-                    return Err(format!(
-                        "{file}: line {line_number}: {} must be a number, got {value:?}",
-                        canonical(&section, key)
-                    ));
-                }
-            },
-            Kind::Text => unquote(value).to_string(),
-            Kind::Choice(words) => {
-                let word = unquote(value);
-                if words.contains(&word) {
-                    word.to_string()
-                } else {
-                    spec.default.to_string()
-                }
-            }
-        };
+        let value = parse_value(spec, &section, key, value, file, line_number)?;
         config.set(&section, key, value);
     }
     Ok(Loaded { config, notices })
+}
+
+fn parse_value(
+    spec: &Spec,
+    section: &str,
+    key: &str,
+    value: &str,
+    file: &str,
+    line_number: usize,
+) -> Result<String, String> {
+    match spec.kind {
+        Kind::Bool => match value {
+            "true" => Ok("true".to_string()),
+            "false" => Ok("false".to_string()),
+            _ => Err(format!(
+                "{file}: line {line_number}: {} must be true or false, got {value:?}",
+                canonical(section, key)
+            )),
+        },
+        Kind::Int => match value.parse::<i64>() {
+            Ok(number) => Ok(number.to_string()),
+            Err(_) => Err(format!(
+                "{file}: line {line_number}: {} must be a whole number, got {value:?}",
+                canonical(section, key)
+            )),
+        },
+        Kind::Number => match value.parse::<f64>() {
+            Ok(number) if number.is_finite() => Ok(number.to_string()),
+            _ => Err(format!(
+                "{file}: line {line_number}: {} must be a number, got {value:?}",
+                canonical(section, key)
+            )),
+        },
+        Kind::Text => Ok(unquote(value).to_string()),
+        Kind::Choice(words) => {
+            let word = unquote(value);
+            if words.contains(&word) {
+                Ok(word.to_string())
+            } else {
+                Ok(spec.default.to_string())
+            }
+        }
+    }
 }
 
 fn unquote(value: &str) -> &str {
@@ -452,15 +457,23 @@ fn strip_comment(line: &str) -> &str {
     line
 }
 
-/// One key's line, quoted where the kind is not a bare boolean or number.
-fn line(section: &str, key: &str, value: &str) -> String {
+fn format_value(section: &str, key: &str, value: &str) -> String {
     let bare = spec_for(section, key)
         .is_some_and(|spec| matches!(spec.kind, Kind::Bool | Kind::Int | Kind::Number));
     if bare {
-        format!("{key} = {value}\n")
+        value.to_string()
     } else {
-        format!("{key} = \"{value}\"\n")
+        format!("\"{value}\"")
     }
+}
+
+/// One key's line, quoted where the kind is not a bare boolean or number.
+fn line(section: &str, key: &str, value: &str) -> String {
+    line_with_eol(section, key, value, "\n")
+}
+
+fn line_with_eol(section: &str, key: &str, value: &str, eol: &str) -> String {
+    format!("{key} = {}{eol}", format_value(section, key, value))
 }
 
 /// The file form: sections in a fixed order, keys in schema order, and every stored key written.
@@ -548,13 +561,276 @@ pub fn load(paths: &Paths) -> Loaded {
     loaded
 }
 
+enum LineKind<'a> {
+    SectionHeader(&'static str),
+    UnknownSection,
+    Dropped,
+    KnownKey {
+        section: &'static str,
+        canon: &'a str,
+        lhs: &'a str,
+        rhs: &'a str,
+        comment: &'a str,
+        parsed_value: Option<String>,
+    },
+    Other {
+        is_key: bool,
+    },
+}
+
+struct ParsedLine<'a> {
+    body: &'a str,
+    eol: &'a str,
+    kind: LineKind<'a>,
+}
+
+enum Edit {
+    Keep,
+    Drop,
+    Replace(String),
+}
+
+fn parse_lines(text: &str) -> Vec<ParsedLine<'_>> {
+    let mut section: &'static str = APP;
+    let mut unknown_section = false;
+    let mut lines = Vec::new();
+    for raw in text.split_inclusive('\n') {
+        let (body, eol) = if let Some(body) = raw.strip_suffix("\r\n") {
+            (body, "\r\n")
+        } else if let Some(body) = raw.strip_suffix('\n') {
+            (body, "\n")
+        } else {
+            (raw, "")
+        };
+        let code = strip_comment(body);
+        let comment = &body[code.len()..];
+        let trimmed = code.trim();
+        let kind = if trimmed.is_empty() {
+            LineKind::Other { is_key: false }
+        } else if let Some(name) = trimmed
+            .strip_prefix('[')
+            .and_then(|rest| rest.strip_suffix(']'))
+        {
+            let lower = name.trim().to_ascii_lowercase();
+            if let Some(&known) = SECTIONS.iter().find(|&&sec| sec == lower) {
+                section = known;
+                unknown_section = false;
+                LineKind::SectionHeader(known)
+            } else {
+                unknown_section = true;
+                LineKind::UnknownSection
+            }
+        } else if let Some((lhs, rhs)) = code.split_once('=') {
+            if unknown_section {
+                LineKind::Other { is_key: false }
+            } else {
+                let raw_key = lhs.trim();
+                let raw_val = rhs.trim();
+                if DROPPED_KEYS.contains(&(section, raw_key)) {
+                    LineKind::Dropped
+                } else if let Some(spec) = spec_for(section, raw_key) {
+                    let canon = canonical(section, raw_key);
+                    let parsed_value = parse_value(spec, section, raw_key, raw_val, "", 0).ok();
+                    LineKind::KnownKey {
+                        section,
+                        canon,
+                        lhs,
+                        rhs,
+                        comment,
+                        parsed_value,
+                    }
+                } else {
+                    LineKind::Other { is_key: true }
+                }
+            }
+        } else {
+            LineKind::Other { is_key: false }
+        };
+        lines.push(ParsedLine { body, eol, kind });
+    }
+    lines
+}
+
+fn replace_rhs(
+    lhs: &str,
+    rhs: &str,
+    comment: &str,
+    section: &str,
+    key: &str,
+    value: &str,
+) -> String {
+    let formatted = format_value(section, key, value);
+    let trimmed = rhs.trim();
+    let (leading_ws, trailing_ws) = if trimmed.is_empty() {
+        (if rhs.is_empty() { " " } else { rhs }, "")
+    } else {
+        (
+            &rhs[..rhs.len() - rhs.trim_start().len()],
+            &rhs[rhs.trim_end().len()..],
+        )
+    };
+    format!("{lhs}={leading_ws}{formatted}{trailing_ws}{comment}")
+}
+
+/// Updates `existing` with `config`, changing only the lines `config` owns while keeping
+/// comments, blank lines, unknown keys and unknown sections in place. A missing or empty file
+/// gets [`to_text`].
+pub fn merge_text(existing: &str, config: &Config) -> String {
+    if existing.trim().is_empty() {
+        return to_text(config);
+    }
+    let file_eol = if existing.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let lines = parse_lines(existing);
+
+    let mut last_occurrence: BTreeMap<(&'static str, &str), usize> = BTreeMap::new();
+    for (idx, line) in lines.iter().enumerate() {
+        if let LineKind::KnownKey { section, canon, .. } = line.kind {
+            last_occurrence.insert((section, canon), idx);
+        }
+    }
+
+    let mut present: BTreeSet<(&'static str, &str)> = BTreeSet::new();
+    let mut edits = Vec::with_capacity(lines.len());
+    for (idx, line) in lines.iter().enumerate() {
+        let edit = match &line.kind {
+            LineKind::Dropped => Edit::Drop,
+            LineKind::KnownKey {
+                section,
+                canon,
+                lhs,
+                rhs,
+                comment,
+                parsed_value,
+            } => {
+                let last_idx = last_occurrence[&(*section, *canon)];
+                match config.get(section, canon) {
+                    None => Edit::Drop,
+                    Some(target) => {
+                        let last_parsed = match &lines[last_idx].kind {
+                            LineKind::KnownKey { parsed_value, .. } => parsed_value.as_deref(),
+                            _ => None,
+                        };
+                        let unchanged = last_parsed == Some(target);
+                        if idx != last_idx {
+                            if unchanged { Edit::Keep } else { Edit::Drop }
+                        } else {
+                            present.insert((*section, *canon));
+                            if unchanged && parsed_value.as_deref() == Some(target) {
+                                Edit::Keep
+                            } else {
+                                Edit::Replace(replace_rhs(
+                                    lhs, rhs, comment, section, canon, target,
+                                ))
+                            }
+                        }
+                    }
+                }
+            }
+            _ => Edit::Keep,
+        };
+        edits.push(edit);
+    }
+
+    // For each known section header present in the file, attach any missing keys right after
+    // the last kept key line in its final block (or after the header itself if none).
+    let mut insertions: BTreeMap<usize, Vec<(&'static str, &str, &str)>> = BTreeMap::new();
+    let mut missing_sections: Vec<(&'static str, Vec<(&str, &str)>)> = Vec::new();
+    for section in SECTIONS {
+        let missing: Vec<(&str, &str)> = config
+            .ordered(section)
+            .into_iter()
+            .filter(|(key, _)| !present.contains(&(section, *key)))
+            .collect();
+        if missing.is_empty() {
+            continue;
+        }
+        let last_header = lines
+            .iter()
+            .rposition(|line| matches!(line.kind, LineKind::SectionHeader(s) if s == section));
+        if let Some(header_idx) = last_header {
+            let mut anchor = header_idx;
+            for (idx, line) in lines.iter().enumerate().skip(header_idx + 1) {
+                match line.kind {
+                    LineKind::SectionHeader(_) | LineKind::UnknownSection => break,
+                    LineKind::KnownKey { .. } | LineKind::Other { is_key: true, .. }
+                        if !matches!(edits[idx], Edit::Drop) =>
+                    {
+                        anchor = idx;
+                    }
+                    _ => {}
+                }
+            }
+            let entry = insertions.entry(anchor).or_default();
+            for (key, value) in missing {
+                entry.push((section, key, value));
+            }
+        } else {
+            missing_sections.push((section, missing));
+        }
+    }
+
+    let mut out = String::with_capacity(existing.len());
+    for (idx, (line, edit)) in lines.iter().zip(&edits).enumerate() {
+        let append = insertions.get(&idx);
+        match edit {
+            Edit::Drop => {}
+            Edit::Keep => {
+                out.push_str(line.body);
+                if append.is_some() && line.eol.is_empty() {
+                    out.push_str(file_eol);
+                } else {
+                    out.push_str(line.eol);
+                }
+            }
+            Edit::Replace(body) => {
+                out.push_str(body);
+                if append.is_some() && line.eol.is_empty() {
+                    out.push_str(file_eol);
+                } else {
+                    out.push_str(line.eol);
+                }
+            }
+        }
+        if let Some(items) = append {
+            for &(section, key, value) in items {
+                out.push_str(&line_with_eol(section, key, value, file_eol));
+            }
+        }
+    }
+
+    for (section, missing) in missing_sections {
+        if !out.is_empty() {
+            if !out.ends_with('\n') {
+                out.push_str(file_eol);
+            }
+            if !out.ends_with("\n\n") && !out.ends_with("\r\n\r\n") {
+                out.push_str(file_eol);
+            }
+        }
+        out.push_str(&format!("[{section}]{file_eol}"));
+        for (key, value) in missing {
+            out.push_str(&line_with_eol(section, key, value, file_eol));
+        }
+    }
+
+    out
+}
+
 /// Writes the settings file: a temporary file, then a rename (§6.2).
 pub fn save(paths: &Paths, config: &Config) -> io::Result<()> {
     let file = paths.config_file();
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let result = write_atomic(&file, to_text(config).as_bytes());
+    let text = match std::fs::read_to_string(&file) {
+        Ok(existing) => merge_text(&existing, config),
+        Err(_) => to_text(config),
+    };
+    let result = write_atomic(&file, text.as_bytes());
     if result.is_ok() {
         // Our own write must be visible at once, even when the clock's file stamp does not move.
         let mut cache = CACHE.lock().unwrap_or_else(|poison| poison.into_inner());
@@ -740,5 +1016,118 @@ mod tests {
         );
         assert!(!paths.config_file().with_extension("tmp").exists());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn save_keeps_comments_blank_lines_and_unknown_keys_byte_for_byte() {
+        let root =
+            std::env::temp_dir().join(format!("tendyemu-config-keep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = Paths::new(&root);
+        std::fs::create_dir_all(&root).unwrap();
+
+        let original = "\
+# Hand-written settings file
+# Keep every note here.
+
+[app]
+# Window scale on launch
+scale = 3 # default laptop size
+fullscreen = false   # toggle when docked
+user_note = \"hello # keep\"
+
+[gb]
+palette = \"pocket\"
+
+[custom_section]
+extra = 42
+";
+        std::fs::write(paths.config_file(), original).unwrap();
+
+        write_value(&paths, "app", "scale", "5").unwrap();
+        let after = std::fs::read_to_string(paths.config_file()).unwrap();
+        let expected = original.replace(
+            "scale = 3 # default laptop size",
+            "scale = 5 # default laptop size",
+        );
+        assert_eq!(after, expected);
+
+        let loaded = load(&paths);
+        assert_eq!(loaded.config.value(SystemKind::Gb, "scale"), Some("5"));
+        assert_eq!(
+            loaded.config.value(SystemKind::Gb, "palette"),
+            Some("pocket")
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn save_appends_new_key_to_existing_section_and_new_section_at_end() {
+        let existing = "\
+# Top comment
+[app]
+scale = 3
+unknown_opt = 1
+
+# GB notes
+[gb]
+palette = \"dmg-green\"
+";
+        let mut config = parse(existing).unwrap().config;
+        config.set("app", "fullscreen", "true");
+        config.set("nes", "fds_bios", "disksys.rom");
+
+        let merged = merge_text(existing, &config);
+        let expected = "\
+# Top comment
+[app]
+scale = 3
+unknown_opt = 1
+fullscreen = true
+
+# GB notes
+[gb]
+palette = \"dmg-green\"
+
+[nes]
+fds_bios = \"disksys.rom\"
+";
+        assert_eq!(merged, expected);
+        assert_eq!(parse(&merged).unwrap().config, config);
+    }
+
+    #[test]
+    fn missing_or_empty_file_gets_full_default_text() {
+        let root =
+            std::env::temp_dir().join(format!("tendyemu-config-empty-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = Paths::new(&root);
+
+        let mut config = Config::new();
+        config.set("app", "scale", "4");
+        config.set("gb", "palette", "pocket");
+        let full = to_text(&config);
+
+        // Missing file.
+        save(&paths, &config).unwrap();
+        assert_eq!(std::fs::read_to_string(paths.config_file()).unwrap(), full);
+
+        // Empty file.
+        std::fs::write(paths.config_file(), "").unwrap();
+        save(&paths, &config).unwrap();
+        assert_eq!(std::fs::read_to_string(paths.config_file()).unwrap(), full);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn save_preserves_crlf_and_drops_removed_or_retired_keys() {
+        let existing = "[app]\r\n# keep\r\nscale = 4\r\n\r\n[gb]\r\nrewind = \"60\"\r\npalette = \"pocket\"\r\n";
+        let mut config = parse(existing).unwrap().config;
+        config.remove("gb", "palette");
+        config.set("app", "scale", "6");
+
+        let merged = merge_text(existing, &config);
+        assert_eq!(merged, "[app]\r\n# keep\r\nscale = 6\r\n\r\n[gb]\r\n");
     }
 }
