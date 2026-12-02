@@ -29,6 +29,12 @@ pub const TV_TYPE_NTSC: u32 = 1;
 /// Prepares `cpu` and `bus` at the PIF-exit boundary (`PC = 0xFFFF_FFFF_A400_0040`) so the
 /// cartridge's own IPL3 code in SP DMEM executes on subsequent CPU steps.
 pub fn boot_to_ipl3<B: Bus>(cpu: &mut Cpu, bus: &mut B, cart: &Cartridge, cic: Cic) {
+    // PIF configures PI BSD DOM1 timing registers from cartridge header `$01..$03`.
+    bus.write_u32(0x0460_0014, u32::from(cart.header.pi_lat));
+    bus.write_u32(0x0460_0018, u32::from(cart.header.pi_pwd));
+    bus.write_u32(0x0460_001C, u32::from(cart.header.pi_pgs));
+    bus.write_u32(0x0460_0020, u32::from(cart.header.pi_rls));
+
     // PIF copies the first 4 KiB (header + IPL3) from cartridge to SP DMEM.
     let copy_len = cart.rom.len().min(IPL3_BLOCK_BYTES);
     for (i, &byte) in cart.rom[..copy_len].iter().enumerate() {
@@ -75,6 +81,13 @@ pub fn boot_hle_ipl3<B: Bus>(
     rdram_bytes: u32,
 ) {
     boot_to_ipl3(cpu, bus, cart, cic);
+
+    // Populate post-IPL3 RI registers so warm-reset checks see initialized RDRAM.
+    bus.write_u32(0x0470_0000, 0x0E); // RI_MODE
+    bus.write_u32(0x0470_0004, 0x40); // RI_CONFIG
+    bus.write_u32(0x0470_000C, 0x14); // RI_SELECT
+    bus.write_u32(0x0470_0010, 0x0006_3634); // RI_REFRESH
+    bus.write_u32(0x0470_0014, 0x05); // RI_LATENCY
 
     let tv_type = if cart.header.is_pal() {
         TV_TYPE_PAL

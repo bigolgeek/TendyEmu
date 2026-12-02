@@ -1,20 +1,22 @@
-//! Physical memory bus trait and flat RDRAM + cartridge test bus (`#163` replaces this with the
-//! full RCP memory map).
+//! Physical memory bus trait, full N64 RCP/PI physical dispatch (`N64Bus`), and the legacy flat
+//! test bus (`FlatBus`) kept for standalone CPU unit tests.
 
-/// Default RDRAM capacity for [`FlatBus`] (8 MiB with Expansion Pak).
-pub const DEFAULT_RDRAM_BYTES: usize = 8 * 1024 * 1024;
-
-/// 4 KiB RDRAM capacity (base console without Expansion Pak).
-pub const BASE_RDRAM_BYTES: usize = 4 * 1024 * 1024;
+use crate::ai::Ai;
+use crate::mi::Mi;
+use crate::pi::{CART_DOM2_END, CART_DOM2_START, CART_ROM_END, CART_ROM_START, Pi};
+use crate::pif::{PIF_RAM_SIZE, PIF_ROM_START, Pif};
+use crate::rdp::Rdp;
+use crate::rdram::Rdram;
+pub use crate::rdram::{BASE_RDRAM_BYTES, EXPANSION_RDRAM_BYTES as DEFAULT_RDRAM_BYTES};
+use crate::ri::Ri;
+use crate::rsp::{Rsp, SP_DMEM_SIZE, SP_IMEM_SIZE};
+use crate::save::CartSave;
+use crate::si::Si;
+use crate::vi::Vi;
 
 const SP_DMEM_START: u32 = 0x0400_0000;
-const SP_DMEM_SIZE: usize = 0x1000;
 const SP_IMEM_START: u32 = 0x0400_1000;
-const SP_IMEM_SIZE: usize = 0x1000;
-const CART_ROM_START: u32 = 0x1000_0000;
-const CART_ROM_END: u32 = 0x1FC0_0000;
 const PIF_RAM_START: u32 = 0x1FC0_07C0;
-const PIF_RAM_SIZE: usize = 64;
 
 /// Physical memory interface used by the R4300i CPU.
 ///
@@ -45,7 +47,343 @@ pub trait Bus {
     }
 }
 
-/// Flat physical bus backed by RDRAM, SP DMEM/IMEM, PIF RAM, and cartridge ROM.
+/// Full N64 physical memory bus dispatching across RDRAM, RDRAM registers, RCP subsystems
+/// (RSP, RDP, MI, VI, AI, PI, RI, SI), cartridge domains, and PIF ROM/RAM (n64brew, "Memory Map").
+#[derive(Clone, Debug)]
+pub struct N64Bus {
+    pub rdram: Rdram,
+    pub rsp: Rsp,
+    pub rdp: Rdp,
+    pub mi: Mi,
+    pub vi: Vi,
+    pub ai: Ai,
+    pub pi: Pi,
+    pub ri: Ri,
+    pub si: Si,
+    pub pif: Pif,
+    pub save: CartSave,
+    pub rom: Vec<u8>,
+    stall_cycles: u64,
+}
+
+impl N64Bus {
+    /// Creates an N64 bus with `rdram_bytes` (`4 MiB` or `8 MiB`) and an empty cartridge ROM.
+    pub fn new(rdram_bytes: usize) -> Self {
+        Self::from_rom(Vec::new(), rdram_bytes)
+    }
+
+    /// Creates an N64 bus with `rom` loaded at `0x1000_0000` and `rdram_bytes` (`4 MiB` or `8 MiB`).
+    pub fn from_rom(rom: Vec<u8>, rdram_bytes: usize) -> Self {
+        Self {
+            rdram: Rdram::new(rdram_bytes),
+            rsp: Rsp::new(),
+            rdp: Rdp::new(),
+            mi: Mi::new(),
+            vi: Vi::new(),
+            ai: Ai::new(),
+            pi: Pi::new(),
+            ri: Ri::new(),
+            si: Si::new(),
+            pif: Pif::new(),
+            save: CartSave::new(),
+            rom,
+            stall_cycles: 0,
+        }
+    }
+
+    /// Replaces the cartridge ROM image mapped at `0x1000_0000..0x1FC0_0000`.
+    pub fn load_rom(&mut self, rom: &[u8]) {
+        self.rom.clear();
+        self.rom.extend_from_slice(rom);
+    }
+
+    /// Writes big-endian 32-bit words directly through the bus starting at `paddr`.
+    pub fn write_words(&mut self, paddr: u32, words: &[u32]) {
+        for (i, &w) in words.iter().enumerate() {
+            self.write_u32(paddr.wrapping_add((i as u32) * 4), w);
+        }
+    }
+
+    /// Advances active bus timers (such as PI DMA) by `cycles` CPU cycles.
+    #[inline]
+    pub fn tick(&mut self, cycles: u64) {
+        self.pi.tick(
+            cycles,
+            &mut self.rdram,
+            &self.rom,
+            &mut self.save,
+            &mut self.mi,
+        );
+    }
+
+    /// Returns and clears any CPU stall cycles accrued by direct PI cartridge accesses.
+    #[inline]
+    pub fn take_stall_cycles(&mut self) -> u64 {
+        let s = self.stall_cycles;
+        self.stall_cycles = 0;
+        s
+    }
+
+    /// Resets all memory and peripheral registers while preserving RDRAM capacity and loaded ROM.
+    pub fn reset(&mut self) {
+        self.rdram.reset();
+        self.rsp.reset();
+        self.rdp.reset();
+        self.mi.reset();
+        self.vi.reset();
+        self.ai.reset();
+        self.pi.reset();
+        self.ri.reset();
+        self.si.reset();
+        self.pif.reset();
+        self.save.reset();
+        self.stall_cycles = 0;
+    }
+
+    #[inline]
+    fn read_mmio_u32(&self, paddr: u32) -> u32 {
+        let addr = paddr & !3;
+        match addr {
+            0x03F0_0000..=0x03FF_FFFF => self.rdram.read_reg(addr),
+            0x0404_0000..=0x040F_FFFF => self.rsp.read_reg_u32(addr),
+            0x0410_0000..=0x042F_FFFF => self.rdp.read_u32(addr),
+            0x0430_0000..=0x043F_FFFF => self.mi.read_u32(addr),
+            0x0440_0000..=0x044F_FFFF => self.vi.read_u32(addr),
+            0x0450_0000..=0x045F_FFFF => self.ai.read_u32(addr),
+            0x0460_0000..=0x046F_FFFF => self.pi.read_u32(addr),
+            0x0470_0000..=0x047F_FFFF => self.ri.read_u32(addr),
+            0x0480_0000..=0x048F_FFFF => self.si.read_u32(addr),
+            _ => 0,
+        }
+    }
+
+    #[inline]
+    fn write_mmio_u32(&mut self, paddr: u32, val: u32) {
+        let addr = paddr & !3;
+        match addr {
+            0x03F0_0000..=0x03FF_FFFF => self.rdram.write_reg(addr, val),
+            0x0404_0000..=0x040F_FFFF => self.rsp.write_reg_u32(addr, val),
+            0x0410_0000..=0x042F_FFFF => self.rdp.write_u32(addr, val),
+            0x0430_0000..=0x043F_FFFF => self.mi.write_u32(addr, val),
+            0x0440_0000..=0x044F_FFFF => self.vi.write_u32(addr, val),
+            0x0450_0000..=0x045F_FFFF => self.ai.write_u32(addr, val),
+            0x0460_0000..=0x046F_FFFF => self.pi.write_u32(addr, val, &mut self.mi),
+            0x0470_0000..=0x047F_FFFF => self.ri.write_u32(addr, val),
+            0x0480_0000..=0x048F_FFFF => self.si.write_u32(addr, val),
+            _ => {}
+        }
+    }
+
+    #[inline]
+    fn read_byte_non_rdram(&self, paddr: u32) -> u8 {
+        match paddr {
+            0x0000_0000..=0x03EF_FFFF => self.rdram.read_u8(paddr),
+            0x0400_0000..=0x0403_FFFF => self.rsp.read_mem_u8(paddr),
+            0x03F0_0000..=0x03FF_FFFF | 0x0404_0000..=0x04FF_FFFF => {
+                let word = self.read_mmio_u32(paddr);
+                ((word >> (24 - 8 * (paddr & 3))) & 0xFF) as u8
+            }
+            0x0500_0000..=0x07FF_FFFF | 0x1FD0_0000..=0x7FFF_FFFF => {
+                let word = Pi::open_bus_u32(paddr);
+                ((word >> (24 - 8 * (paddr & 3))) & 0xFF) as u8
+            }
+            CART_DOM2_START..=0x0FFF_FFFF => self.save.read_u8(paddr),
+            CART_ROM_START..=0x1FBF_FFFF => Pi::read_cart_rom_byte(&self.rom, paddr),
+            PIF_ROM_START..=0x1FC0_07FF => self.pif.read_u8(paddr),
+            // Unmapped PIF reserved (`0x1FC0_0800..=0x1FCF_FFFF`) and `0x8000_0000..=0xFFFF_FFFF`.
+            _ => {
+                let word = Pi::open_bus_u32(paddr);
+                ((word >> (24 - 8 * (paddr & 3))) & 0xFF) as u8
+            }
+        }
+    }
+
+    #[inline]
+    fn write_byte_non_rdram(&mut self, paddr: u32, val: u8) {
+        match paddr {
+            0x0000_0000..=0x03EF_FFFF => self.rdram.write_u8(paddr, val),
+            0x0400_0000..=0x0403_FFFF => self.rsp.write_mem_u8(paddr, val),
+            CART_DOM2_START..=0x0FFF_FFFF => self.save.write_u8(paddr, val),
+            PIF_ROM_START..=0x1FC0_07FF => self.pif.write_u8(paddr, val),
+            _ => {}
+        }
+    }
+
+    #[inline]
+    fn charge_pi_read_stall(&mut self, paddr: u32) {
+        if (CART_ROM_START..CART_ROM_END).contains(&paddr)
+            || (CART_DOM2_START..CART_DOM2_END).contains(&paddr)
+            || (0x0500_0000..0x0800_0000).contains(&paddr)
+            || (0x1FD0_0000..0x8000_0000).contains(&paddr)
+        {
+            let dom = self.pi.domain_for(paddr);
+            self.stall_cycles = self
+                .stall_cycles
+                .saturating_add(dom.single_access_cpu_cycles());
+        }
+    }
+
+    #[inline]
+    fn charge_pi_write(&mut self, paddr: u32) {
+        if (CART_ROM_START..CART_ROM_END).contains(&paddr)
+            || (CART_DOM2_START..CART_DOM2_END).contains(&paddr)
+            || (0x0500_0000..0x0800_0000).contains(&paddr)
+            || (0x1FD0_0000..0x8000_0000).contains(&paddr)
+        {
+            if self.pi.io_busy {
+                self.pi.error = true;
+            } else {
+                let dom = self.pi.domain_for(paddr);
+                self.pi.io_busy = true;
+                self.pi.io_cycles_remaining = dom.single_access_cpu_cycles();
+            }
+        }
+    }
+
+    #[inline]
+    fn is_mmio_reg(paddr: u32) -> bool {
+        (0x03F0_0000..=0x03FF_FFFF).contains(&paddr) || (0x0404_0000..=0x04FF_FFFF).contains(&paddr)
+    }
+}
+
+impl Bus for N64Bus {
+    #[inline]
+    fn read_u8(&mut self, paddr: u32) -> u8 {
+        if paddr < 0x03F0_0000 {
+            return self.rdram.read_u8(paddr);
+        }
+        self.charge_pi_read_stall(paddr);
+        self.read_byte_non_rdram(paddr)
+    }
+
+    #[inline]
+    fn read_u16(&mut self, paddr: u32) -> u16 {
+        if paddr < 0x03EF_FFFF {
+            return self.rdram.read_u16(paddr);
+        }
+        if Self::is_mmio_reg(paddr) {
+            let word = self.read_mmio_u32(paddr);
+            return ((word >> (16 - 8 * (paddr & 2))) & 0xFFFF) as u16;
+        }
+        self.charge_pi_read_stall(paddr);
+        let b0 = self.read_byte_non_rdram(paddr);
+        let b1 = self.read_byte_non_rdram(paddr.wrapping_add(1));
+        u16::from_be_bytes([b0, b1])
+    }
+
+    #[inline]
+    fn read_u32(&mut self, paddr: u32) -> u32 {
+        if paddr < 0x03EF_FFFC {
+            return self.rdram.read_u32(paddr);
+        }
+        if Self::is_mmio_reg(paddr) {
+            return self.read_mmio_u32(paddr);
+        }
+        self.charge_pi_read_stall(paddr);
+        u32::from_be_bytes([
+            self.read_byte_non_rdram(paddr),
+            self.read_byte_non_rdram(paddr.wrapping_add(1)),
+            self.read_byte_non_rdram(paddr.wrapping_add(2)),
+            self.read_byte_non_rdram(paddr.wrapping_add(3)),
+        ])
+    }
+
+    #[inline]
+    fn read_u64(&mut self, paddr: u32) -> u64 {
+        if paddr < 0x03EF_FFF8 {
+            return self.rdram.read_u64(paddr);
+        }
+        if Self::is_mmio_reg(paddr) {
+            let a = paddr & !7;
+            let hi = u64::from(self.read_mmio_u32(a));
+            let lo = u64::from(self.read_mmio_u32(a.wrapping_add(4)));
+            return (hi << 32) | lo;
+        }
+        self.charge_pi_read_stall(paddr);
+        u64::from_be_bytes([
+            self.read_byte_non_rdram(paddr),
+            self.read_byte_non_rdram(paddr.wrapping_add(1)),
+            self.read_byte_non_rdram(paddr.wrapping_add(2)),
+            self.read_byte_non_rdram(paddr.wrapping_add(3)),
+            self.read_byte_non_rdram(paddr.wrapping_add(4)),
+            self.read_byte_non_rdram(paddr.wrapping_add(5)),
+            self.read_byte_non_rdram(paddr.wrapping_add(6)),
+            self.read_byte_non_rdram(paddr.wrapping_add(7)),
+        ])
+    }
+
+    #[inline]
+    fn write_u8(&mut self, paddr: u32, val: u8) {
+        if paddr < 0x03F0_0000 {
+            self.rdram.write_u8(paddr, val);
+            return;
+        }
+        if Self::is_mmio_reg(paddr) {
+            let shift = 24 - 8 * (paddr & 3);
+            self.write_mmio_u32(paddr, u32::from(val) << shift);
+            return;
+        }
+        self.charge_pi_write(paddr);
+        self.write_byte_non_rdram(paddr, val);
+    }
+
+    #[inline]
+    fn write_u16(&mut self, paddr: u32, val: u16) {
+        if paddr < 0x03EF_FFFF {
+            self.rdram.write_u16(paddr, val);
+            return;
+        }
+        if Self::is_mmio_reg(paddr) {
+            let shift = 16 - 8 * (paddr & 2);
+            self.write_mmio_u32(paddr, u32::from(val) << shift);
+            return;
+        }
+        self.charge_pi_write(paddr);
+        for (i, &b) in val.to_be_bytes().iter().enumerate() {
+            self.write_byte_non_rdram(paddr.wrapping_add(i as u32), b);
+        }
+    }
+
+    #[inline]
+    fn write_u32(&mut self, paddr: u32, val: u32) {
+        if paddr < 0x03EF_FFFC {
+            self.rdram.write_u32(paddr, val);
+            return;
+        }
+        if Self::is_mmio_reg(paddr) {
+            self.write_mmio_u32(paddr, val);
+            return;
+        }
+        self.charge_pi_write(paddr);
+        for (i, &b) in val.to_be_bytes().iter().enumerate() {
+            self.write_byte_non_rdram(paddr.wrapping_add(i as u32), b);
+        }
+    }
+
+    #[inline]
+    fn write_u64(&mut self, paddr: u32, val: u64) {
+        if paddr < 0x03EF_FFF8 {
+            self.rdram.write_u64(paddr, val);
+            return;
+        }
+        if Self::is_mmio_reg(paddr) {
+            self.write_mmio_u32(paddr & !7, (val >> 32) as u32);
+            return;
+        }
+        self.charge_pi_write(paddr);
+        for (i, &b) in val.to_be_bytes().iter().enumerate() {
+            self.write_byte_non_rdram(paddr.wrapping_add(i as u32), b);
+        }
+    }
+
+    #[inline]
+    fn irq_pending(&self) -> bool {
+        self.mi.irq_pending()
+    }
+}
+
+/// Flat physical bus backed by RDRAM, SP DMEM/IMEM, PIF RAM, and cartridge ROM (kept for
+/// standalone CPU unit tests).
 pub struct FlatBus {
     /// Main RDRAM (`0x0000_0000..`).
     pub rdram: Vec<u8>,
