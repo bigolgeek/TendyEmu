@@ -24,23 +24,78 @@ pub fn extension(system: SystemKind) -> &'static str {
 
 /// `<root>/<system>/saves/<stem>.<ext>` (§6.3).
 pub fn save_path(paths: &Paths, system: SystemKind, rom: &Path) -> PathBuf {
+    save_path_with_ext(paths, system, rom, extension(system))
+}
+
+/// `<root>/<system>/saves/<stem>.<ext>` using an explicit extension override (`02-nintendo-64.md` §4).
+pub fn save_path_with_ext(paths: &Paths, system: SystemKind, rom: &Path, ext: &str) -> PathBuf {
+    let stem = rom.file_stem().unwrap_or_default().to_string_lossy();
+    paths.saves_dir(system).join(format!("{stem}.{ext}"))
+}
+
+/// `<root>/<system>/saves/<stem>.p<player+1>.mpk` for per-player Controller Pak persistence.
+pub fn controller_pak_path(paths: &Paths, system: SystemKind, rom: &Path, player: u8) -> PathBuf {
     let stem = rom.file_stem().unwrap_or_default().to_string_lossy();
     paths
         .saves_dir(system)
-        .join(format!("{stem}.{}", extension(system)))
+        .join(format!("{stem}.p{}.mpk", u16::from(player) + 1))
 }
 
 /// The save body to load for `rom`: the per-system file, else one of the same stem and extension
 /// beside the ROM (what the old apps wrote, §6.3).
 pub fn read(paths: &Paths, system: SystemKind, rom: &Path) -> Option<Vec<u8>> {
-    let ext = extension(system);
-    let candidates = [save_path(paths, system, rom), rom.with_extension(ext)];
+    read_with_ext(paths, system, rom, extension(system))
+}
+
+/// Reads a save body using an explicit extension override `ext`.
+pub fn read_with_ext(paths: &Paths, system: SystemKind, rom: &Path, ext: &str) -> Option<Vec<u8>> {
+    let candidates = [
+        save_path_with_ext(paths, system, rom, ext),
+        rom.with_extension(ext),
+    ];
     candidates.iter().find_map(|path| std::fs::read(path).ok())
 }
 
 /// Writes `body` to the per-system folder and returns the file's path.
 pub fn write(paths: &Paths, system: SystemKind, rom: &Path, body: &[u8]) -> io::Result<PathBuf> {
-    let file = save_path(paths, system, rom);
+    write_with_ext(paths, system, rom, extension(system), body)
+}
+
+/// Writes `body` to the per-system folder with explicit extension `ext`.
+pub fn write_with_ext(
+    paths: &Paths,
+    system: SystemKind,
+    rom: &Path,
+    ext: &str,
+    body: &[u8],
+) -> io::Result<PathBuf> {
+    let file = save_path_with_ext(paths, system, rom, ext);
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    write_atomic(&file, body)?;
+    Ok(file)
+}
+
+/// Reads a persisted Controller Pak image for `player` (`0..=3`), if present.
+pub fn read_controller_pak(
+    paths: &Paths,
+    system: SystemKind,
+    rom: &Path,
+    player: u8,
+) -> Option<Vec<u8>> {
+    std::fs::read(controller_pak_path(paths, system, rom, player)).ok()
+}
+
+/// Writes a Controller Pak image for `player` (`0..=3`) atomically into `<system>/saves/`.
+pub fn write_controller_pak(
+    paths: &Paths,
+    system: SystemKind,
+    rom: &Path,
+    player: u8,
+    body: &[u8],
+) -> io::Result<PathBuf> {
+    let file = controller_pak_path(paths, system, rom, player);
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir)?;
     }

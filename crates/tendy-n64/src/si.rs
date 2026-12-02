@@ -1,23 +1,202 @@
-//! Serial Interface (SI) stub (`0x0480_0000..=0x048F_FFFF`, implemented in `#167`).
+//! Serial Interface (SI) registers, 64-byte PIF RAM <-> RDRAM DMA, SI interrupt through MI,
+//! and the four controller ports (`0x0480_0000..=0x048F_FFFF`) (n64brew, "Serial Interface").
 
-/// Serial Interface (SI) register stub.
-#[derive(Clone, Debug, Default)]
-pub struct Si;
+use crate::controller::{ControllerPort, NUM_PORTS, PakKind};
+use crate::mi::{Mi, MiInterrupt};
+use crate::pif::Pif;
+use crate::rdram::Rdram;
+use crate::save::CartSave;
+
+/// CPU cycle budget for a 64-byte SI DMA transfer (`RDRAM <-> PIF RAM`).
+pub const SI_DMA_CYCLES: u64 = 1_500;
+
+/// `SI_STATUS` bit 0: DMA transfer currently in progress.
+pub const SI_STATUS_DMA_BUSY: u32 = 1 << 0;
+/// `SI_STATUS` bit 1: direct PIF IO read in progress.
+pub const SI_STATUS_IO_BUSY: u32 = 1 << 1;
+/// `SI_STATUS` bit 3: DMA/IO collision error.
+pub const SI_STATUS_DMA_ERROR: u32 = 1 << 3;
+/// `SI_STATUS` bit 12: SI interrupt pending (mirrors `MI_INTERRUPT.SI`, cleared on any write).
+pub const SI_STATUS_INTERRUPT: u32 = 1 << 12;
+
+/// Direction of an active 64-byte SI DMA transfer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SiDmaDirection {
+    /// `SI_PIF_AD_RD64B` (`0x0480_0004`): PIF RAM -> RDRAM.
+    PifToRdram,
+    /// `SI_PIF_AD_WR64B` (`0x0480_0010`): RDRAM -> PIF RAM (+ Joybus execution).
+    RdramToPif,
+}
+
+/// Serial Interface (SI) registers, DMA state, and four controller ports.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Si {
+    /// `0x00`: `SI_DRAM_ADDR` (24-bit 8-byte-aligned RDRAM address).
+    pub dram_addr: u32,
+    /// Last PIF address written to `SI_PIF_AD_RD64B` / `SI_PIF_AD_WR64B`.
+    pub pif_addr: u32,
+    /// `SI_STATUS` bit 0: DMA currently in flight.
+    pub dma_busy: bool,
+    /// `SI_STATUS` bit 1: IO read busy flag.
+    pub io_busy: bool,
+    /// `SI_STATUS` bit 3: DMA collision error flag.
+    pub dma_error: bool,
+    /// `SI_STATUS` bit 12: SI interrupt pending latch.
+    pub interrupt: bool,
+    /// Direction of active DMA.
+    pub dma_dir: SiDmaDirection,
+    /// CPU cycles remaining until the active SI DMA finishes.
+    pub dma_cycles_remaining: u64,
+    /// Four controller ports mapped to PIF Joybus channels `0..=3`.
+    pub controllers: [ControllerPort; NUM_PORTS],
+}
+
+impl Default for Si {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl Si {
-    /// Creates a stub SI instance.
+    /// Creates an SI controller in power-on state: port 0 connected with a Controller Pak,
+    /// ports `1..=3` disconnected (`NoDevice`).
     pub fn new() -> Self {
-        Self
+        Self {
+            dram_addr: 0,
+            pif_addr: 0,
+            dma_busy: false,
+            io_busy: false,
+            dma_error: false,
+            interrupt: false,
+            dma_dir: SiDmaDirection::PifToRdram,
+            dma_cycles_remaining: 0,
+            controllers: [
+                ControllerPort::new(true, PakKind::ControllerPak),
+                ControllerPort::disconnected(),
+                ControllerPort::disconnected(),
+                ControllerPort::disconnected(),
+            ],
+        }
     }
 
-    /// Resets stub SI state.
-    pub fn reset(&mut self) {}
-
-    /// Reads an SI register (`0x0480_0000..=0x048F_FFFF`). Stub returns `0`.
-    pub fn read_u32(&self, _paddr: u32) -> u32 {
-        0
+    /// Resets SI registers and transient controller state while preserving attached pads/paks
+    /// and Controller Pak memory contents across console reset.
+    pub fn reset(&mut self) {
+        self.dram_addr = 0;
+        self.pif_addr = 0;
+        self.dma_busy = false;
+        self.io_busy = false;
+        self.dma_error = false;
+        self.interrupt = false;
+        self.dma_dir = SiDmaDirection::PifToRdram;
+        self.dma_cycles_remaining = 0;
+        for port in &mut self.controllers {
+            port.reset();
+        }
     }
 
-    /// Writes an SI register (`0x0480_0000..=0x048F_FFFF`). Stub ignores writes.
-    pub fn write_u32(&mut self, _paddr: u32, _val: u32) {}
+    /// Current value of `SI_STATUS` (`0x0480_0018`).
+    #[inline]
+    pub const fn status(&self) -> u32 {
+        let mut s = 0u32;
+        if self.dma_busy {
+            s |= SI_STATUS_DMA_BUSY;
+        }
+        if self.io_busy {
+            s |= SI_STATUS_IO_BUSY;
+        }
+        if self.dma_error {
+            s |= SI_STATUS_DMA_ERROR;
+        }
+        if self.interrupt {
+            s |= SI_STATUS_INTERRUPT;
+        }
+        s
+    }
+
+    /// Reads an SI register (`0x0480_0000..=0x048F_FFFF`).
+    pub fn read_u32(&self, paddr: u32) -> u32 {
+        match paddr & 0x1C {
+            0x00 => self.dram_addr,
+            0x18 => self.status(),
+            _ => 0,
+        }
+    }
+
+    /// Writes an SI register (`0x0480_0000..=0x048F_FFFF`).
+    pub fn write_u32(&mut self, paddr: u32, val: u32, mi: &mut Mi) {
+        match paddr & 0x1C {
+            0x00 => self.dram_addr = val & 0x00FF_FFF8,
+            0x04 => self.start_dma(SiDmaDirection::PifToRdram, val),
+            0x10 => self.start_dma(SiDmaDirection::RdramToPif, val),
+            0x18 => {
+                self.interrupt = false;
+                self.dma_error = false;
+                mi.clear(MiInterrupt::Si);
+            }
+            _ => {}
+        }
+    }
+
+    fn start_dma(&mut self, dir: SiDmaDirection, pif_addr: u32) {
+        if self.dma_busy {
+            self.dma_error = true;
+            return;
+        }
+        self.pif_addr = pif_addr;
+        self.dma_dir = dir;
+        self.dma_busy = true;
+        self.dma_cycles_remaining = SI_DMA_CYCLES;
+    }
+
+    /// Advances active SI DMA by `cycles` CPU cycles, performing the 64-byte PIF RAM <-> RDRAM
+    /// transfer and running Joybus on PIF-RAM write DMA.
+    pub fn tick(
+        &mut self,
+        cycles: u64,
+        rdram: &mut Rdram,
+        pif: &mut Pif,
+        save: &mut CartSave,
+        mi: &mut Mi,
+    ) {
+        if !self.dma_busy {
+            return;
+        }
+        if cycles < self.dma_cycles_remaining {
+            self.dma_cycles_remaining -= cycles;
+            return;
+        }
+
+        self.dma_cycles_remaining = 0;
+        self.complete_dma(rdram, pif, save, mi);
+    }
+
+    fn complete_dma(&mut self, rdram: &mut Rdram, pif: &mut Pif, save: &mut CartSave, mi: &mut Mi) {
+        match self.dma_dir {
+            SiDmaDirection::RdramToPif => {
+                for (i, slot) in pif.ram.iter_mut().enumerate() {
+                    *slot = rdram.read_u8(self.dram_addr.wrapping_add(i as u32));
+                }
+                let eeprom = save
+                    .eeprom_mut()
+                    .map(|dev| dev as &mut dyn crate::pif::JoybusDevice);
+                pif.execute_command_with(&mut self.controllers, eeprom);
+            }
+            SiDmaDirection::PifToRdram => {
+                // If software wrote directly to PIF RAM via CPU MMIO without WR64B, process any
+                // pending Joybus frame before copying PIF RAM back into RDRAM.
+                let eeprom = save
+                    .eeprom_mut()
+                    .map(|dev| dev as &mut dyn crate::pif::JoybusDevice);
+                pif.execute_command_with(&mut self.controllers, eeprom);
+                for (i, &byte) in pif.ram.iter().enumerate() {
+                    rdram.write_u8(self.dram_addr.wrapping_add(i as u32), byte);
+                }
+            }
+        }
+
+        self.dma_busy = false;
+        self.interrupt = true;
+        mi.raise(MiInterrupt::Si);
+    }
 }

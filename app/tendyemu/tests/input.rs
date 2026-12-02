@@ -4,10 +4,14 @@
 //! one proving every core's buttons can be reached from the keyboard, and one proving a pad and
 //! the keys merge rather than replace each other. The ROM images are built in code.
 
+use std::any::Any;
 use std::fs;
 use std::path::PathBuf;
 
-use tendy_core::{Buttons, SystemKind};
+use tendy_core::{
+    Buttons, Capabilities, Capability, CartIdentity, Frame, Machine, StateRefusal, Stick,
+    SystemKind,
+};
 use tendyemu::app::App;
 use tendyemu::gamepad;
 use tendyemu::keys::{self, Keymap};
@@ -683,4 +687,191 @@ fn r_resets_and_drops_the_timeline_before_it() {
         !rewind::step_back(&mut app),
         "a rewind into the reset's old timeline is a different game"
     );
+}
+
+struct MockAnalogMachine {
+    caps: Capabilities,
+    buttons: [Buttons; 4],
+    sticks: [Stick; 4],
+    pak: Option<Vec<u8>>,
+    frame_buf: [u8; 4],
+}
+
+impl MockAnalogMachine {
+    fn analog_four_player() -> Self {
+        Self {
+            caps: Capabilities::NONE
+                .with(Capability::AnalogStick)
+                .with(Capability::FourPlayers)
+                .with(Capability::ControllerPak),
+            buttons: [Buttons::NONE; 4],
+            sticks: [Stick::default(); 4],
+            pak: Some(vec![0xA5; 32_768]),
+            frame_buf: [0, 0, 0, 0xFF],
+        }
+    }
+
+    fn digital_single_player() -> Self {
+        Self {
+            caps: Capabilities::NONE,
+            buttons: [Buttons::NONE; 4],
+            sticks: [Stick::default(); 4],
+            pak: None,
+            frame_buf: [0, 0, 0, 0xFF],
+        }
+    }
+}
+
+impl Machine for MockAnalogMachine {
+    fn kind(&self) -> SystemKind {
+        SystemKind::N64
+    }
+    fn console_name(&self) -> &'static str {
+        "Mock"
+    }
+    fn cart_identity(&self) -> CartIdentity {
+        CartIdentity::default()
+    }
+    fn cart_storage(&self) -> String {
+        String::new()
+    }
+    fn capabilities(&self) -> Capabilities {
+        self.caps
+    }
+    fn run_frame(&mut self) -> u32 {
+        0
+    }
+    fn frames(&self) -> u64 {
+        0
+    }
+    fn frame_rate(&self) -> f64 {
+        60.0
+    }
+    fn reset(&mut self) {}
+    fn frame(&mut self) -> Frame<'_> {
+        Frame::new(1, 1, &self.frame_buf)
+    }
+    fn frame_checksum(&self) -> u64 {
+        0
+    }
+    fn set_sample_rate(&mut self, _hz: u32) {}
+    fn sample_rate(&self) -> u32 {
+        48_000
+    }
+    fn drain_audio(&mut self, _out: &mut [f32]) -> usize {
+        0
+    }
+    fn channel_names(&self) -> &'static [&'static str] {
+        &[]
+    }
+    fn set_channel_mask(&mut self, _mask: u8) {}
+    fn set_buttons(&mut self, buttons: Buttons) {
+        self.buttons[0] = buttons;
+    }
+    fn battery_body(&self) -> Option<Vec<u8>> {
+        None
+    }
+    fn load_battery_body(&mut self, _bytes: &[u8], _now_ms: u64) -> Result<bool, String> {
+        Ok(false)
+    }
+    fn save_state(&mut self) -> Vec<u8> {
+        Vec::new()
+    }
+    fn load_state(&mut self, _blob: &[u8]) -> Result<(), StateRefusal> {
+        Ok(())
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+    fn set_buttons_for(&mut self, player: u8, buttons: Buttons) {
+        if let Some(slot) = self.buttons.get_mut(usize::from(player)) {
+            *slot = buttons;
+        }
+    }
+    fn set_stick(&mut self, player: u8, stick: Stick) {
+        if let Some(slot) = self.sticks.get_mut(usize::from(player)) {
+            *slot = stick;
+        }
+    }
+    fn controller_pak(&self, player: u8) -> Option<Vec<u8>> {
+        if player == 0 { self.pak.clone() } else { None }
+    }
+    fn load_controller_pak(&mut self, player: u8, bytes: &[u8]) -> Result<bool, String> {
+        if player == 0 && bytes.len() == 32_768 {
+            self.pak = Some(bytes.to_vec());
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+}
+
+#[test]
+fn pad_axis_reaches_analog_stick_contract() {
+    // Deadzone suppresses drift below 0.35 and forwards deflections at or above it.
+    let inside = gamepad::GamepadState {
+        left_x: 0.34,
+        left_y: -0.34,
+        ..Default::default()
+    };
+    assert_eq!(gamepad::stick(Some(&inside)), Stick { x: 0, y: 0 });
+    assert_eq!(gamepad::stick(None), Stick { x: 0, y: 0 });
+
+    let p0 = gamepad::GamepadState::from_xinput(0x1000, 16_384, -32_768);
+    let p1 = gamepad::GamepadState::from_xinput(0x2000, 32_767, -16_384);
+    let stick0 = gamepad::stick(Some(&p0));
+    assert!(stick0.x > 16_000 && stick0.x < 17_000, "{stick0:?}");
+    assert!(stick0.y <= -32_767, "{stick0:?}");
+
+    let mut analog = MockAnalogMachine::analog_four_player();
+    gamepad::apply_input(
+        &mut analog,
+        Buttons::START,
+        &[Some(p0), Some(p1), None, None],
+    );
+    assert_eq!(analog.sticks[0], stick0);
+    assert_eq!(
+        analog.sticks[1],
+        Stick {
+            x: 32_767,
+            y: -16_384
+        }
+    );
+    assert_eq!(analog.sticks[2], Stick::default());
+    // Analog core gets button bindings without stick-to-D-pad synthesis.
+    assert_eq!(analog.buttons[0], Buttons::A.with(Buttons::START));
+    assert_eq!(analog.buttons[1], Buttons::B);
+
+    // Existing non-analog cores keep stick-to-D-pad synthesis inert.
+    let mut digital = MockAnalogMachine::digital_single_player();
+    gamepad::apply_input(&mut digital, Buttons::NONE, &[Some(p0), None, None, None]);
+    assert_eq!(digital.sticks[0], Stick::default());
+    assert_eq!(
+        digital.buttons[0],
+        Buttons::A.with(Buttons::RIGHT).with(Buttons::DOWN)
+    );
+}
+
+#[test]
+fn app_flushes_controller_pak_on_close() {
+    let scratch = Scratch::new("pak-flush");
+    let rom = scratch.root.join("PakGame.z64");
+    let mut pak_bytes = vec![0u8; 32_768];
+    for (i, b) in pak_bytes.iter_mut().enumerate() {
+        *b = ((i * 19 + 5) & 0xFF) as u8;
+    }
+
+    let mut mock = MockAnalogMachine::analog_four_player();
+    mock.pak = Some(pak_bytes.clone());
+
+    let mut app = App::new(scratch.paths());
+    app.open_machine(Box::new(mock), Some(&rom));
+    app.close();
+
+    let saved = tendyemu::battery::read_controller_pak(&scratch.paths(), SystemKind::N64, &rom, 0)
+        .expect("player 1 Controller Pak must be flushed to saves/");
+    assert_eq!(saved, pak_bytes);
 }

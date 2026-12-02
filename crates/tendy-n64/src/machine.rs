@@ -5,6 +5,7 @@ use crate::boot::{boot_hle_ipl3, boot_to_ipl3};
 use crate::bus::{DEFAULT_RDRAM_BYTES, N64Bus};
 use crate::cart::{Cartridge, SaveType};
 use crate::cic::Cic;
+use crate::controller::PakKind;
 use crate::cpu::Cpu;
 use crate::pif::JoybusDevice;
 use crate::save::CartSave;
@@ -146,14 +147,98 @@ impl Machine {
         self.bus.save.load_battery_body(bytes)
     }
 
-    /// Processes the Joybus frame currently in PIF RAM against channel 4 (cartridge EEPROM).
+    /// Processes the Joybus frame currently in PIF RAM across controller ports `0..=3` and
+    /// channel 4 (cartridge EEPROM).
     pub fn process_pif_joybus(&mut self) {
         let eeprom = self
             .bus
             .save
             .eeprom_mut()
             .map(|dev| dev as &mut dyn JoybusDevice);
-        self.bus.pif.process_joybus(eeprom);
+        self.bus
+            .pif
+            .process_joybus_with(&mut self.bus.si.controllers, eeprom);
+    }
+
+    /// Sets the digital pad buttons for player 1 (port `0`).
+    #[inline]
+    pub fn set_buttons(&mut self, buttons: tendy_core::Buttons) {
+        self.set_buttons_for(0, buttons);
+    }
+
+    /// Sets the digital pad buttons for controller `port` (`0..=3`).
+    pub fn set_buttons_for(&mut self, port: u8, buttons: tendy_core::Buttons) {
+        if let Some(slot) = self.bus.si.controllers.get_mut(usize::from(port)) {
+            slot.buttons = buttons;
+        }
+    }
+
+    /// Sets the analog control stick deflection for controller `port` (`0..=3`).
+    pub fn set_stick(&mut self, port: u8, stick: tendy_core::Stick) {
+        if let Some(slot) = self.bus.si.controllers.get_mut(usize::from(port)) {
+            slot.stick = stick;
+        }
+    }
+
+    /// Returns whether controller `port` (`0..=3`) currently has an active Rumble Pak motor.
+    #[inline]
+    pub fn rumble(&self, port: u8) -> bool {
+        self.bus
+            .si
+            .controllers
+            .get(usize::from(port))
+            .is_some_and(|slot| slot.rumble())
+    }
+
+    /// Returns the 32,768-byte Controller Pak image for `port` (`0..=3`), or `None`.
+    pub fn controller_pak(&self, port: u8) -> Option<Vec<u8>> {
+        self.bus
+            .si
+            .controllers
+            .get(usize::from(port))
+            .and_then(|slot| slot.controller_pak())
+    }
+
+    /// Loads Controller Pak `bytes` into `port` (`0..=3`).
+    pub fn load_controller_pak(&mut self, port: u8, bytes: &[u8]) -> Result<bool, String> {
+        let Some(slot) = self.bus.si.controllers.get_mut(usize::from(port)) else {
+            return Ok(false);
+        };
+        slot.load_controller_pak(bytes)
+    }
+
+    /// Attaches or detaches a standard pad on controller `port` (`0..=3`).
+    pub fn set_controller_connected(&mut self, port: u8, connected: bool) {
+        if let Some(slot) = self.bus.si.controllers.get_mut(usize::from(port)) {
+            slot.set_connected(connected);
+        }
+    }
+
+    /// Returns whether a standard pad is attached to controller `port` (`0..=3`).
+    #[inline]
+    pub fn is_controller_connected(&self, port: u8) -> bool {
+        self.bus
+            .si
+            .controllers
+            .get(usize::from(port))
+            .is_some_and(|slot| slot.connected)
+    }
+
+    /// Selects the accessory pak (`None`, `ControllerPak`, or `RumblePak`) for `port` (`0..=3`).
+    pub fn set_controller_pak(&mut self, port: u8, pak: PakKind) {
+        if let Some(slot) = self.bus.si.controllers.get_mut(usize::from(port)) {
+            slot.set_pak(pak);
+        }
+    }
+
+    /// Returns the accessory pak kind currently attached to controller `port` (`0..=3`).
+    #[inline]
+    pub fn controller_pak_kind(&self, port: u8) -> PakKind {
+        self.bus
+            .si
+            .controllers
+            .get(usize::from(port))
+            .map_or(PakKind::None, |slot| slot.pak_kind())
     }
 
     /// Runs one VI field (`1,562,500` CPU cycles at 60 Hz, `1,875,000` at 50 Hz) and scans the
