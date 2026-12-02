@@ -5,6 +5,7 @@ use crate::bus::Bus;
 
 use super::Cpu;
 use super::cop0::{CpuException, STATUS_CU1, STATUS_CU2, STATUS_ERL, STATUS_EXL};
+use super::cop1;
 use super::tlb::{AccessKind, translate_vaddr};
 
 #[inline(always)]
@@ -149,12 +150,11 @@ pub fn execute<B: Bus>(
         }
         0x10 => exec_cop0(cpu, bus, instr),
         0x11 => {
-            // COP1 (stubbed in cop1.rs; raises CpU(1) when Status.CU1 is clear)
+            // COP1 (raises CpU(1) when Status.CU1 is clear)
             if (cpu.cop0.status & STATUS_CU1) == 0 {
                 return Err(CpuException::CoprocessorUnusable(1));
             }
-            cpu.cop1.stub_op(instr);
-            Ok(())
+            cop1::exec_cop1(cpu, instr, delay_pc)
         }
         0x12 => {
             // COP2
@@ -451,12 +451,11 @@ pub fn execute<B: Bus>(
             Ok(())
         }
         0x31 | 0x35 | 0x39 | 0x3D => {
-            // LWC1 / LDC1 / SWC1 / SDC1 (stubbed in cop1.rs; raises CpU(1) when CU1 is clear)
+            // LWC1 / LDC1 / SWC1 / SDC1 (raises CpU(1) when CU1 is clear)
             if (cpu.cop0.status & STATUS_CU1) == 0 {
                 return Err(CpuException::CoprocessorUnusable(1));
             }
-            cpu.cop1.stub_mem(instr);
-            Ok(())
+            cop1::exec_mem(cpu, bus, instr)
         }
         0x3F => {
             // SD
