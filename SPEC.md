@@ -9,8 +9,8 @@ correction governs; this file is amended only when the owner asks for it.
 ## 1. What TendyEmu is
 
 One desktop application that plays Game Boy, Game Boy Color, Super Game Boy, Game Boy Advance,
-NES and Super NES games. The user opens a file; TendyEmu reads it, picks the right emulator core,
-and runs it. There is no "choose your system" step.
+NES, Super NES and Nintendo 64 games. The user opens a file; TendyEmu reads it, picks the right
+emulator core, and runs it. There is no "choose your system" step.
 
 TendyEmu is built by merging three existing Rust emulators that already share one front-end design
 (same windowing, audio, file-picker and archive libraries, same menu shape):
@@ -33,12 +33,14 @@ history**: code is imported into it file by file, cleaned of local paths and int
    imported core produces the same frames, audio and save states as its source commit
    (§8, "inertness"). The one intended difference is SNES save states (#71): the source core wrote
    a 38-byte scaffold, so TendyEmu serialises the whole machine instead. Fixes and features come
-   after, each as its own issue.
+   after, each as its own issue. (Amendment 2026-11-30, #171: principle 3 does not apply to new
+   builds such as Nintendo 64 — there is no earlier core to import, so the new slices are builds.)
 4. **No copyrighted ROMs in the repo.** Tests build their own ROM bytes in code or use public test
    suites whose licence allows redistribution.
 5. **Local and offline.** No accounts, no telemetry, no network access unless a feature the user
    switches on needs it.
-6. **Licence:** `MIT OR Apache-2.0`, the same as all three sources.
+6. **Licence:** `MIT OR Apache-2.0`, the same as all three sources. (Amendment 2026-11-30, #171:
+   unchanged for Nintendo 64; borrowed N64 parts are permissive — ares ISC, parallel-rdp MIT.)
 
 ## 3. Systems in v0.1
 
@@ -49,6 +51,7 @@ history**: code is imported into it file by file, cleaned of local paths and int
 | Game Boy Advance | `.gba` `.agb` | |
 | NES / Famicom | `.nes` `.unf` `.unif` `.fds` `.qd` `.nsf` | NSF opens the music player |
 | Super NES | `.sfc` `.smc` `.swc` `.fig` | coprocessor boards are refused by name, as today |
+| Nintendo 64 | `.z64` `.v64` `.n64` `.rom` | byte order normalised on load; 4 or 8 MiB RDRAM |
 | any of the above | `.zip` `.7z` | the first entry that detects as a ROM is opened |
 
 Soft patches (`.ips`, `.bps`, `.ups`) next to the ROM keep working for the cores that support them
@@ -75,8 +78,13 @@ answer or a refusal out. It is the most-tested piece of the app.
    | NSF | `$0000` | "NESM" `1A` | NES music player |
    | GBA | `$0004`-`$009F` + `$00B2` | Nintendo logo + fixed `96h` | GBA |
    | Game Boy | `$0104`-`$0133` | Nintendo logo | GB; `$0143` bit 7 → Colour-capable, `$0146` = `03h` → SGB-capable |
+   | N64 big-endian | `$0000` | `80 37 12 40` | N64, native order |
+   | N64 byteswapped | `$0000` | `37 80 40 12` | N64, swap 16-bit pairs |
+   | N64 little-endian | `$0000` | `40 12 37 80` | N64, reverse each word |
    | SNES | `$7FC0` / `$FFC0` / `$40FFC0` (+`$200` when size mod 1024 = 512, a copier header) | internal header scores above the threshold the current SNES loader uses | SNES (LoROM / HiROM / ExHiROM) |
 
+   The N64 matcher compares the first three bytes: byte `$00` is a reserved constant and bytes
+   `$01`–`$03` carry the PI BSD DOM1 configuration with latency in `$03`, which varies between dumps.
    The SNES row has no magic number, so it runs **after** every magic-number row and only accepts a
    header that scores, using the SNES core's existing scoring code unchanged.
 3. **Extension fallback** — only when no signature matched (some Game Boy homebrew and test ROMs
