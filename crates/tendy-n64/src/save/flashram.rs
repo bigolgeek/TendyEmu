@@ -6,6 +6,7 @@
 //! `0x0801_0000`.
 
 use crate::pi::CART_DOM2_START;
+use crate::state::{StateError, StateReader, StateWriter};
 
 /// Total FlashRAM capacity in bytes (1 Mbit = 128 KiB).
 pub const FLASH_BYTES: usize = 131_072;
@@ -234,5 +235,57 @@ impl FlashRam {
         let copy_len = bytes.len().min(FLASH_BYTES);
         self.data[..copy_len].copy_from_slice(&bytes[..copy_len]);
         self.reset();
+    }
+
+    /// Writes FlashRAM array data, staging page buffer, command mode, status, pending erase,
+    /// and partial CIR command bytes.
+    pub fn save_state(&self, w: &mut StateWriter) {
+        w.bytes(&self.data);
+        w.bytes(&self.page_buf);
+        w.u8(match self.mode {
+            FlashMode::ReadArray => 0,
+            FlashMode::SiliconId => 1,
+            FlashMode::Status => 2,
+            FlashMode::PageLoad => 3,
+        });
+        w.u8(self.status);
+        match self.pending_erase {
+            PendingErase::None => w.u8(0),
+            PendingErase::Sector(sector) => {
+                w.u8(1);
+                w.u8(sector as u8);
+            }
+            PendingErase::Chip => w.u8(2),
+        }
+        w.bytes(&self.cmd_bytes);
+    }
+
+    /// Reads FlashRAM contents and command/status state into a fresh `FlashRam`.
+    pub fn load_state(r: &mut StateReader<'_>) -> Result<Self, StateError> {
+        let mut flash = Self::new();
+        r.bytes_into(&mut flash.data)?;
+        r.bytes_into(&mut flash.page_buf)?;
+        flash.mode = match r.u8()? {
+            0 => FlashMode::ReadArray,
+            1 => FlashMode::SiliconId,
+            2 => FlashMode::Status,
+            3 => FlashMode::PageLoad,
+            _ => return Err(StateError::BadValue),
+        };
+        flash.status = r.u8()?;
+        flash.pending_erase = match r.u8()? {
+            0 => PendingErase::None,
+            1 => {
+                let sector = usize::from(r.u8()?);
+                if sector >= FLASH_SECTORS {
+                    return Err(StateError::BadValue);
+                }
+                PendingErase::Sector(sector)
+            }
+            2 => PendingErase::Chip,
+            _ => return Err(StateError::BadValue),
+        };
+        r.bytes_into(&mut flash.cmd_bytes)?;
+        Ok(flash)
     }
 }

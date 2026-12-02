@@ -8,6 +8,7 @@ pub mod gfx_hle;
 use crate::mi::{Mi, MiInterrupt};
 use crate::rdp::Rdp;
 use crate::rdram::Rdram;
+use crate::state::{StateError, StateReader, StateWriter};
 
 /// Size of RSP Data Memory (`SP_DMEM`).
 pub const SP_DMEM_SIZE: usize = 0x1000;
@@ -359,5 +360,33 @@ impl Rsp {
         } else if set && !clr {
             *status |= mask;
         }
+    }
+
+    /// Writes RSP DMEM, IMEM, SP DMA/status/PC/IBIST registers, and semaphore.
+    pub fn save_state(&self, w: &mut StateWriter) {
+        w.bytes(&self.dmem);
+        w.bytes(&self.imem);
+        w.u32(self.dma_sp_addr);
+        w.u32(self.dma_ram_addr);
+        w.u32(self.dma_len);
+        w.u32(self.status);
+        w.u32(self.semaphore);
+        w.u32(self.pc);
+        w.u32(self.ibist);
+    }
+
+    /// Reads RSP state into a fresh `Rsp`.
+    pub fn load_state(r: &mut StateReader<'_>) -> Result<Self, StateError> {
+        let mut rsp = Self::new();
+        r.bytes_into(&mut rsp.dmem)?;
+        r.bytes_into(&mut rsp.imem)?;
+        rsp.dma_sp_addr = r.u32()?;
+        rsp.dma_ram_addr = r.u32()?;
+        rsp.dma_len = r.u32()?;
+        rsp.status = r.u32()?;
+        rsp.semaphore = r.u32()?;
+        rsp.pc = r.u32()?;
+        rsp.ibist = r.u32()?;
+        Ok(rsp)
     }
 }

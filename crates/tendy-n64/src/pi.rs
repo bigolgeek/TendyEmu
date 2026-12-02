@@ -4,6 +4,7 @@
 use crate::mi::{Mi, MiInterrupt};
 use crate::rdram::Rdram;
 use crate::save::CartSave;
+use crate::state::{StateError, StateReader, StateWriter};
 
 /// Base physical address of Cartridge Domain 1 Address 2 (Cartridge ROM).
 pub const CART_ROM_START: u32 = 0x1000_0000;
@@ -325,5 +326,70 @@ impl Pi {
         self.dma_busy = false;
         self.interrupt = true;
         mi.raise(MiInterrupt::Pi);
+    }
+
+    /// Writes PI registers, active DMA/IO timers, and BSD domain timings.
+    pub fn save_state(&self, w: &mut StateWriter) {
+        w.u32(self.dram_addr);
+        w.u32(self.cart_addr);
+        w.bool(self.dma_busy);
+        w.bool(self.io_busy);
+        w.bool(self.error);
+        w.bool(self.interrupt);
+        w.u8(match self.dma_dir {
+            DmaDirection::CartToRdram => 0,
+            DmaDirection::RdramToCart => 1,
+        });
+        w.u32(self.dma_len);
+        w.u64(self.dma_cycles_remaining);
+        w.u64(self.io_cycles_remaining);
+        for dom in [self.dom1, self.dom2] {
+            w.u8(dom.lat);
+            w.u8(dom.pwd);
+            w.u8(dom.pgs);
+            w.u8(dom.rls);
+        }
+    }
+
+    /// Reads PI state into a fresh `Pi`.
+    pub fn load_state(r: &mut StateReader<'_>) -> Result<Self, StateError> {
+        let dram_addr = r.u32()?;
+        let cart_addr = r.u32()?;
+        let dma_busy = r.bool()?;
+        let io_busy = r.bool()?;
+        let error = r.bool()?;
+        let interrupt = r.bool()?;
+        let dma_dir = match r.u8()? {
+            0 => DmaDirection::CartToRdram,
+            1 => DmaDirection::RdramToCart,
+            _ => return Err(StateError::BadValue),
+        };
+        let dma_len = r.u32()?;
+        let dma_cycles_remaining = r.u64()?;
+        let io_cycles_remaining = r.u64()?;
+        let read_dom = |r: &mut StateReader<'_>| -> Result<DomainTiming, StateError> {
+            Ok(DomainTiming {
+                lat: r.u8()?,
+                pwd: r.u8()?,
+                pgs: r.u8()?,
+                rls: r.u8()?,
+            })
+        };
+        let dom1 = read_dom(r)?;
+        let dom2 = read_dom(r)?;
+        Ok(Self {
+            dram_addr,
+            cart_addr,
+            dma_busy,
+            io_busy,
+            error,
+            interrupt,
+            dma_dir,
+            dma_len,
+            dma_cycles_remaining,
+            io_cycles_remaining,
+            dom1,
+            dom2,
+        })
     }
 }

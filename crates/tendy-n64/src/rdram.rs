@@ -1,6 +1,8 @@
 //! Nintendo 64 RDRAM (4 MiB base or 8 MiB Expansion Pak), 9th coverage/hidden bit per byte,
 //! and Rambus RDRAM register space (`0x03F0_0000..=0x03FF_FFFF`) (n64brew, "RDRAM").
 
+use crate::state::{StateError, StateReader, StateWriter};
+
 /// 4 MiB RDRAM capacity (base console without Expansion Pak).
 pub const BASE_RDRAM_BYTES: usize = 4 * 1024 * 1024;
 
@@ -454,5 +456,64 @@ impl Rdram {
             next_chip.s_in = true;
         }
         self.update_linear_mapping();
+    }
+
+    /// Writes RDRAM size, contents, 9th coverage/hidden bits, chip registers, and mapping flag.
+    pub fn save_state(&self, w: &mut StateWriter) {
+        w.usize(self.size);
+        w.bytes(&self.data);
+        w.bytes(&self.hidden);
+        w.u32(self.chips.len() as u32);
+        for chip in &self.chips {
+            for v in [
+                chip.config,
+                chip.device_id,
+                chip.delay,
+                chip.mode,
+                chip.ref_interval,
+                chip.ref_row,
+                chip.ras_interval,
+                chip.min_interval,
+                chip.addr_select,
+                chip.manuf,
+            ] {
+                w.u32(v);
+            }
+            w.bool(chip.s_in);
+        }
+        w.bool(self.linear_mapping);
+    }
+
+    /// Reads RDRAM state into a freshly allocated `Rdram`, validating size before allocation.
+    pub fn load_state(r: &mut StateReader<'_>) -> Result<Self, StateError> {
+        let size = r.usize()?;
+        if size != BASE_RDRAM_BYTES && size != EXPANSION_RDRAM_BYTES {
+            return Err(StateError::BadValue);
+        }
+        let mut rdram = Self::new(size);
+        r.bytes_into(&mut rdram.data)?;
+        r.bytes_into(&mut rdram.hidden)?;
+        let chip_count = r.u32()? as usize;
+        if chip_count != rdram.chips.len() {
+            return Err(StateError::LengthMismatch {
+                expected: rdram.chips.len(),
+                found: chip_count,
+            });
+        }
+        for chip in &mut rdram.chips {
+            chip.config = r.u32()?;
+            chip.device_id = r.u32()?;
+            chip.delay = r.u32()?;
+            chip.mode = r.u32()?;
+            chip.ref_interval = r.u32()?;
+            chip.ref_row = r.u32()?;
+            chip.ras_interval = r.u32()?;
+            chip.min_interval = r.u32()?;
+            chip.addr_select = r.u32()?;
+            chip.manuf = r.u32()?;
+            chip.s_in = r.bool()?;
+        }
+        rdram.linear_mapping = r.bool()?;
+        Ok(rdram)
     }
 }

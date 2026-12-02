@@ -12,6 +12,7 @@ use crate::rdp::raster::RdpState;
 use crate::rdp::texture::{ColorFormat, PixelSize};
 use crate::rdram::Rdram;
 use crate::rsp::SP_DMEM_SIZE;
+use crate::state::{StateError, StateReader, StateWriter};
 
 /// `DPC_STATUS` read bit 0: fetch command buffer from RSP DMEM via XBUS (`1`) vs RDRAM (`0`).
 pub const DPC_STATUS_XBUS_DMEM_DMA: u32 = 1 << 0;
@@ -512,5 +513,68 @@ pub const fn command_word_len(w0: u64) -> usize {
         }
         0x24 | 0x25 => 2,
         _ => 1,
+    }
+}
+
+impl Rdp {
+    /// Writes DP command/span registers, command FIFO contents/position, counters, and full
+    /// pipeline/TMEM/tile state.
+    pub fn save_state(&self, w: &mut StateWriter) {
+        for v in [
+            self.start,
+            self.end,
+            self.current,
+            self.status,
+            self.clock_counter,
+            self.buf_busy_counter,
+            self.pipe_busy_counter,
+            self.tmem_counter,
+            self.pending_start,
+        ] {
+            w.u32(v);
+        }
+        for &reg in &self.span_regs {
+            w.u32(reg);
+        }
+        w.u8(self.cmd_fifo_len as u8);
+        for &word in &self.cmd_fifo {
+            w.u64(word);
+        }
+        w.bool(self.dp_irq_pending);
+        w.u64(self.rcp_cycle_rem);
+        self.state.save_state(w);
+    }
+
+    /// Reads RDP state into a fresh `Rdp`, validating FIFO bounds and remainder values.
+    pub fn load_state(r: &mut StateReader<'_>) -> Result<Self, StateError> {
+        let mut rdp = Self::new();
+        rdp.start = r.u32()?;
+        rdp.end = r.u32()?;
+        rdp.current = r.u32()?;
+        rdp.status = r.u32()?;
+        rdp.clock_counter = r.u32()?;
+        rdp.buf_busy_counter = r.u32()?;
+        rdp.pipe_busy_counter = r.u32()?;
+        rdp.tmem_counter = r.u32()?;
+        rdp.pending_start = r.u32()?;
+        for reg in &mut rdp.span_regs {
+            *reg = r.u32()?;
+        }
+        let fifo_len = usize::from(r.u8()?);
+        if fifo_len > MAX_CMD_WORDS {
+            return Err(StateError::BadValue);
+        }
+        rdp.cmd_fifo_len = fifo_len;
+        for word in &mut rdp.cmd_fifo {
+            *word = r.u64()?;
+        }
+        rdp.dp_irq_pending = r.bool()?;
+        let rem = r.u64()?;
+        if rem >= 3 {
+            return Err(StateError::BadValue);
+        }
+        rdp.rcp_cycle_rem = rem;
+        rdp.state = RdpState::load_state(r)?;
+        Ok(rdp)
     }
 }

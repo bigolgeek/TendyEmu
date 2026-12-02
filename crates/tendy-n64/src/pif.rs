@@ -4,6 +4,8 @@
 //! Channel 4 routes cartridge Joybus traffic (EEPROM in `#168`). Channels `0..=3` expose a
 //! [`JoybusDevice`] seam for controller ports added in `#167`.
 
+use crate::state::{StateError, StateReader, StateWriter};
+
 /// Physical start of PIF Boot ROM.
 pub const PIF_ROM_START: u32 = 0x1FC0_0000;
 /// Physical start of 64-byte PIF RAM.
@@ -194,5 +196,17 @@ impl Pif {
         }
 
         self.ram[PIF_CMD_OFFSET] &= !PIF_CMD_JOYBUS;
+    }
+
+    /// Writes the 64-byte PIF RAM.
+    pub fn save_state(&self, w: &mut StateWriter) {
+        w.bytes(&self.ram);
+    }
+
+    /// Reads the 64-byte PIF RAM into a fresh `Pif`.
+    pub fn load_state(r: &mut StateReader<'_>) -> Result<Self, StateError> {
+        let mut pif = Self::new();
+        r.bytes_into(&mut pif.ram)?;
+        Ok(pif)
     }
 }

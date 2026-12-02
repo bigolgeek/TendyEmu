@@ -142,6 +142,16 @@ impl N64Bus {
         s
     }
 
+    #[inline]
+    pub(crate) const fn stall_cycles(&self) -> u64 {
+        self.stall_cycles
+    }
+
+    #[inline]
+    pub(crate) fn set_stall_cycles(&mut self, cycles: u64) {
+        self.stall_cycles = cycles;
+    }
+
     /// Resets all memory and peripheral registers while preserving RDRAM capacity and loaded ROM.
     pub fn reset(&mut self) {
         self.rdram.reset();

@@ -12,6 +12,7 @@ pub use cop1::Cop1;
 pub use tlb::{AccessKind, Tlb, TlbEntry, translate_vaddr};
 
 use crate::bus::Bus;
+use crate::state::{StateError, StateReader, StateWriter};
 
 /// R4300i CPU state.
 #[derive(Clone, Debug)]
@@ -170,160 +171,61 @@ impl Cpu {
         self.in_delay_slot = false;
     }
 
+    /// Writes the CPU core registers (GPRs, HI/LO, PC/delay slot, LL bit, cycle/instruction
+    /// counters) without coprocessors or TLB.
+    pub fn save_core_state(&self, w: &mut StateWriter) {
+        for &r in &self.gpr {
+            w.u64(r);
+        }
+        w.u64(self.hi);
+        w.u64(self.lo);
+        w.u64(self.pc);
+        w.u64(self.next_pc);
+        w.bool(self.in_delay_slot);
+        w.bool(self.ll_bit);
+        w.u64(self.cycles);
+        w.u64(self.instructions);
+    }
+
+    /// Reads CPU core registers into `self` (leaving `cop0`, `cop1`, and `tlb` untouched).
+    pub fn load_core_state(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
+        for reg in &mut self.gpr {
+            *reg = r.u64()?;
+        }
+        self.gpr[0] = 0;
+        self.hi = r.u64()?;
+        self.lo = r.u64()?;
+        self.pc = r.u64()?;
+        self.next_pc = r.u64()?;
+        self.in_delay_slot = r.bool()?;
+        self.ll_bit = r.bool()?;
+        self.cycles = r.u64()?;
+        self.instructions = r.u64()?;
+        Ok(())
+    }
+
     /// Appends CPU, COP0, COP1 (FPRs + FCR31), and TLB state in little-endian order to `out`.
     pub fn save_state(&self, out: &mut Vec<u8>) {
-        for &r in &self.gpr {
-            out.extend_from_slice(&r.to_le_bytes());
-        }
-        out.extend_from_slice(&self.hi.to_le_bytes());
-        out.extend_from_slice(&self.lo.to_le_bytes());
-        out.extend_from_slice(&self.pc.to_le_bytes());
-        out.extend_from_slice(&self.next_pc.to_le_bytes());
-        out.push(u8::from(self.in_delay_slot));
-        out.push(u8::from(self.ll_bit));
-        out.extend_from_slice(&self.cycles.to_le_bytes());
-        out.extend_from_slice(&self.instructions.to_le_bytes());
-
-        // COP0 registers (public fields; `count_half` is internal to `cop0.rs`).
-        for v in [
-            self.cop0.index,
-            self.cop0.random,
-            self.cop0.entry_lo0,
-            self.cop0.entry_lo1,
-            self.cop0.page_mask,
-            self.cop0.wired,
-            self.cop0.count,
-            self.cop0.compare,
-            self.cop0.status,
-            self.cop0.cause,
-            self.cop0.prid,
-            self.cop0.config,
-            self.cop0.ll_addr,
-            self.cop0.watch_lo,
-            self.cop0.watch_hi,
-            self.cop0.parity_err,
-            self.cop0.cache_err,
-            self.cop0.tag_lo,
-            self.cop0.tag_hi,
-        ] {
-            out.extend_from_slice(&v.to_le_bytes());
-        }
-        for v in [
-            self.cop0.context,
-            self.cop0.bad_vaddr,
-            self.cop0.entry_hi,
-            self.cop0.epc,
-            self.cop0.xcontext,
-            self.cop0.error_epc,
-        ] {
-            out.extend_from_slice(&v.to_le_bytes());
-        }
-
-        // COP1 FPRs and FCR31.
-        self.cop1.save_state(out);
-
-        // 32-entry joint TLB.
-        for e in &self.tlb.entries {
-            out.extend_from_slice(&e.page_mask.to_le_bytes());
-            out.extend_from_slice(&e.vpn2.to_le_bytes());
-            out.push(e.r);
-            out.push(e.asid);
-            out.push(u8::from(e.g));
-            out.extend_from_slice(&e.pfn0.to_le_bytes());
-            out.push(e.c0);
-            out.push(u8::from(e.d0));
-            out.push(u8::from(e.v0));
-            out.extend_from_slice(&e.pfn1.to_le_bytes());
-            out.push(e.c1);
-            out.push(u8::from(e.d1));
-            out.push(u8::from(e.v1));
-        }
+        let mut w = StateWriter::new();
+        self.save_core_state(&mut w);
+        self.cop0.save_state(&mut w);
+        self.cop1.save_state_to(&mut w);
+        self.tlb.save_state(&mut w);
+        out.extend_from_slice(&w.finish());
     }
 
     /// Restores CPU, COP0, COP1, and TLB state from `bytes`, returning bytes consumed.
+    ///
+    /// Decodes into a copy first so a truncated or invalid blob leaves `self` untouched.
     pub fn load_state(&mut self, bytes: &[u8]) -> Result<usize, CoreStateError> {
-        let mut off = 0usize;
-        let read_u8 = |b: &[u8], o: &mut usize| -> Result<u8, CoreStateError> {
-            let v = *b.get(*o).ok_or(CoreStateError::Truncated)?;
-            *o += 1;
-            Ok(v)
-        };
-        let read_bool = |b: &[u8], o: &mut usize| -> Result<bool, CoreStateError> {
-            match read_u8(b, o)? {
-                0 => Ok(false),
-                1 => Ok(true),
-                _ => Err(CoreStateError::BadValue),
-            }
-        };
-        let read_u32 = |b: &[u8], o: &mut usize| -> Result<u32, CoreStateError> {
-            let s = b.get(*o..*o + 4).ok_or(CoreStateError::Truncated)?;
-            *o += 4;
-            Ok(u32::from_le_bytes(s.try_into().unwrap()))
-        };
-        let read_u64 = |b: &[u8], o: &mut usize| -> Result<u64, CoreStateError> {
-            let s = b.get(*o..*o + 8).ok_or(CoreStateError::Truncated)?;
-            *o += 8;
-            Ok(u64::from_le_bytes(s.try_into().unwrap()))
-        };
-
-        for r in &mut self.gpr {
-            *r = read_u64(bytes, &mut off)?;
-        }
-        self.gpr[0] = 0;
-        self.hi = read_u64(bytes, &mut off)?;
-        self.lo = read_u64(bytes, &mut off)?;
-        self.pc = read_u64(bytes, &mut off)?;
-        self.next_pc = read_u64(bytes, &mut off)?;
-        self.in_delay_slot = read_bool(bytes, &mut off)?;
-        self.ll_bit = read_bool(bytes, &mut off)?;
-        self.cycles = read_u64(bytes, &mut off)?;
-        self.instructions = read_u64(bytes, &mut off)?;
-
-        self.cop0.index = read_u32(bytes, &mut off)?;
-        self.cop0.random = read_u32(bytes, &mut off)?;
-        self.cop0.entry_lo0 = read_u32(bytes, &mut off)?;
-        self.cop0.entry_lo1 = read_u32(bytes, &mut off)?;
-        self.cop0.page_mask = read_u32(bytes, &mut off)?;
-        self.cop0.wired = read_u32(bytes, &mut off)?;
-        self.cop0.count = read_u32(bytes, &mut off)?;
-        self.cop0.compare = read_u32(bytes, &mut off)?;
-        self.cop0.status = read_u32(bytes, &mut off)?;
-        self.cop0.cause = read_u32(bytes, &mut off)?;
-        self.cop0.prid = read_u32(bytes, &mut off)?;
-        self.cop0.config = read_u32(bytes, &mut off)?;
-        self.cop0.ll_addr = read_u32(bytes, &mut off)?;
-        self.cop0.watch_lo = read_u32(bytes, &mut off)?;
-        self.cop0.watch_hi = read_u32(bytes, &mut off)?;
-        self.cop0.parity_err = read_u32(bytes, &mut off)?;
-        self.cop0.cache_err = read_u32(bytes, &mut off)?;
-        self.cop0.tag_lo = read_u32(bytes, &mut off)?;
-        self.cop0.tag_hi = read_u32(bytes, &mut off)?;
-
-        self.cop0.context = read_u64(bytes, &mut off)?;
-        self.cop0.bad_vaddr = read_u64(bytes, &mut off)?;
-        self.cop0.entry_hi = read_u64(bytes, &mut off)?;
-        self.cop0.epc = read_u64(bytes, &mut off)?;
-        self.cop0.xcontext = read_u64(bytes, &mut off)?;
-        self.cop0.error_epc = read_u64(bytes, &mut off)?;
-
-        off += self.cop1.load_state(&bytes[off..])?;
-
-        for e in &mut self.tlb.entries {
-            e.page_mask = read_u32(bytes, &mut off)?;
-            e.vpn2 = read_u32(bytes, &mut off)?;
-            e.r = read_u8(bytes, &mut off)?;
-            e.asid = read_u8(bytes, &mut off)?;
-            e.g = read_bool(bytes, &mut off)?;
-            e.pfn0 = read_u32(bytes, &mut off)?;
-            e.c0 = read_u8(bytes, &mut off)?;
-            e.d0 = read_bool(bytes, &mut off)?;
-            e.v0 = read_bool(bytes, &mut off)?;
-            e.pfn1 = read_u32(bytes, &mut off)?;
-            e.c1 = read_u8(bytes, &mut off)?;
-            e.d1 = read_bool(bytes, &mut off)?;
-            e.v1 = read_bool(bytes, &mut off)?;
-        }
-
-        Ok(off)
+        let mut r = StateReader::new(bytes);
+        let start_rem = r.remaining();
+        let mut next = Cpu::new(0);
+        next.load_core_state(&mut r)?;
+        next.cop0 = Cop0::load_state(&mut r)?;
+        next.cop1 = Cop1::load_state_from(&mut r)?;
+        next.tlb = Tlb::load_state(&mut r)?;
+        *self = next;
+        Ok(start_rem - r.remaining())
     }
 }

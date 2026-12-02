@@ -1,14 +1,29 @@
 //! Nintendo 64 `Machine`: owns the VR4300 CPU, full physical `N64Bus`, and cartridge, stepping
 //! them together by CPU cycles.
 
+use tendy_core::state::{CoreStateError, try_wrap, unwrap, wrap};
+use tendy_core::{StateRefusal, SystemKind};
+
+use crate::ai::Ai;
 use crate::boot::{boot_hle_ipl3, boot_to_ipl3};
-use crate::bus::{DEFAULT_RDRAM_BYTES, N64Bus};
+use crate::bus::{BASE_RDRAM_BYTES, DEFAULT_RDRAM_BYTES, N64Bus};
 use crate::cart::{Cartridge, SaveType};
 use crate::cic::Cic;
-use crate::controller::PakKind;
-use crate::cpu::Cpu;
-use crate::pif::JoybusDevice;
+use crate::controller::{ControllerPort, NUM_PORTS, PakKind};
+use crate::cpu::{Cop0, Cop1, Cpu, Tlb};
+use crate::mi::Mi;
+use crate::pi::Pi;
+use crate::pif::{JoybusDevice, Pif};
+use crate::rdp::Rdp;
+use crate::rdram::{EXPANSION_RDRAM_BYTES, Rdram};
+use crate::ri::Ri;
+use crate::rsp::Rsp;
 use crate::save::CartSave;
+use crate::si::Si;
+use crate::state::{
+    STATE_MAGIC, STATE_VERSION, StateError, StateReader, StateSection, StateWriter,
+};
+use crate::vi::Vi;
 
 /// Nintendo 64 machine state owning CPU and physical bus.
 pub struct Machine {
@@ -324,5 +339,198 @@ impl Machine {
         if self.bus.rdp.take_dp_irq() {
             self.bus.mi.raise(crate::mi::MiInterrupt::Dp);
         }
+    }
+
+    /// Encodes the full N64 core state blob (without the outer `TNDY` v2 container) into a byte
+    /// vector with one section per hardware owner.
+    pub fn encode_state(&self) -> Vec<u8> {
+        self.encode_recorded(false).0
+    }
+
+    /// Returns the exact byte size of every owner section in [`Machine::encode_state`].
+    pub fn state_sections(&self) -> Vec<StateSection> {
+        self.encode_recorded(true).1
+    }
+
+    #[allow(unused_assignments)]
+    fn encode_recorded(&self, record: bool) -> (Vec<u8>, Vec<StateSection>) {
+        let mut sections = Vec::new();
+        let mut marked = 0usize;
+        let rdram_cap = self.bus.rdram.len();
+        let est_cap = rdram_cap + rdram_cap / 8 + 256 * 1024;
+        let mut w = StateWriter::with_capacity(est_cap);
+        macro_rules! section {
+            ($name:expr) => {
+                if record {
+                    sections.push(StateSection {
+                        name: $name,
+                        bytes: w.len() - marked,
+                    });
+                    marked = w.len();
+                }
+            };
+        }
+
+        w.bytes(&STATE_MAGIC);
+        w.u16(STATE_VERSION);
+        w.bool(self.cart.is_some());
+        w.u32(self.cart.as_ref().map_or(0, |c| c.crc32));
+        w.usize(self.bus.rom.len());
+        w.u8(self.cic.to_tag());
+        w.u64(self.bus.stall_cycles());
+        section!("header");
+
+        self.cpu.save_core_state(&mut w);
+        section!("cpu");
+        self.cpu.cop0.save_state(&mut w);
+        section!("cop0");
+        self.cpu.cop1.save_state_to(&mut w);
+        section!("cop1");
+        self.cpu.tlb.save_state(&mut w);
+        section!("tlb");
+
+        self.bus.rdram.save_state(&mut w);
+        section!("rdram");
+        self.bus.ri.save_state(&mut w);
+        section!("ri");
+        self.bus.mi.save_state(&mut w);
+        section!("mi");
+        self.bus.pi.save_state(&mut w);
+        section!("pi");
+        self.bus.si.save_regs_state(&mut w);
+        section!("si");
+        self.bus.vi.save_state(&mut w);
+        section!("vi");
+        self.bus.ai.save_interface_state(&mut w);
+        section!("ai");
+        self.bus.ai.save_resampler_state(&mut w);
+        section!("audio_resampler");
+        self.bus.pif.save_state(&mut w);
+        section!("pif");
+        self.bus.rsp.save_state(&mut w);
+        section!("rsp");
+        self.bus.rdp.save_state(&mut w);
+        section!("rdp");
+        self.bus.save.save_state(&mut w);
+        section!("save");
+        for port in &self.bus.si.controllers {
+            port.save_state(&mut w);
+        }
+        section!("controllers");
+
+        (w.finish(), sections)
+    }
+
+    /// Decodes a core state blob produced by [`Machine::encode_state`].
+    ///
+    /// Every section is decoded and validated into fresh copies before any field of `self` is
+    /// replaced, so a bad, short, or truncated blob leaves the running machine untouched.
+    pub fn decode_state(&mut self, bytes: &[u8]) -> Result<(), StateError> {
+        let mut r = StateReader::new(bytes);
+        let mut magic = [0u8; 4];
+        r.bytes_into(&mut magic)?;
+        if magic != STATE_MAGIC {
+            return Err(StateError::BadMagic);
+        }
+        let version = r.u16()?;
+        if version != STATE_VERSION {
+            return Err(StateError::BadVersion(version));
+        }
+        let has_cart = r.bool()?;
+        let cart_crc32 = r.u32()?;
+        let rom_len = r.usize()?;
+        let self_has_cart = self.cart.is_some();
+        let self_crc32 = self.cart.as_ref().map_or(0, |c| c.crc32);
+        if has_cart != self_has_cart
+            || (has_cart && cart_crc32 != self_crc32)
+            || rom_len != self.bus.rom.len()
+        {
+            return Err(StateError::RomMismatch);
+        }
+        let cic = Cic::from_tag(r.u8()?).ok_or(StateError::BadValue)?;
+        let stall_cycles = r.u64()?;
+
+        let mut cpu = Cpu::new(0);
+        cpu.load_core_state(&mut r)?;
+        cpu.cop0 = Cop0::load_state(&mut r)?;
+        cpu.cop1 = Cop1::load_state_from(&mut r)?;
+        cpu.tlb = Tlb::load_state(&mut r)?;
+
+        let rdram = Rdram::load_state(&mut r)?;
+        debug_assert!(rdram.len() == BASE_RDRAM_BYTES || rdram.len() == EXPANSION_RDRAM_BYTES);
+        let ri = Ri::load_state(&mut r)?;
+        let mi = Mi::load_state(&mut r)?;
+        let pi = Pi::load_state(&mut r)?;
+        let mut si = Si::load_regs_state(&mut r)?;
+        let mut vi = Vi::load_state(&mut r)?;
+        let mut ai = Ai::load_interface_state(&mut r)?;
+        ai.load_resampler_state(&mut r)?;
+        let pif = Pif::load_state(&mut r)?;
+        let rsp = Rsp::load_state(&mut r)?;
+        let rdp = Rdp::load_state(&mut r)?;
+        let save = CartSave::load_state(&mut r)?;
+
+        let mut controllers = [
+            ControllerPort::disconnected(),
+            ControllerPort::disconnected(),
+            ControllerPort::disconnected(),
+            ControllerPort::disconnected(),
+        ];
+        for (i, port) in controllers.iter_mut().enumerate() {
+            *port = ControllerPort::load_state(&mut r)?;
+            // Buttons and analog stick are live host inputs, not console state.
+            port.buttons = self.bus.si.controllers[i].buttons;
+            port.stick = self.bus.si.controllers[i].stick;
+        }
+        debug_assert_eq!(controllers.len(), NUM_PORTS);
+
+        if r.remaining() != 0 {
+            return Err(StateError::LengthMismatch {
+                expected: 0,
+                found: r.remaining(),
+            });
+        }
+
+        // Rebuild the 320x240 RGBA scanout buffer from the restored VI registers and RDRAM.
+        vi.render_frame(&rdram);
+        si.controllers = controllers;
+
+        self.cpu = cpu;
+        self.bus.rdram = rdram;
+        self.bus.ri = ri;
+        self.bus.mi = mi;
+        self.bus.pi = pi;
+        self.bus.si = si;
+        self.bus.vi = vi;
+        self.bus.ai = ai;
+        self.bus.pif = pif;
+        self.bus.rsp = rsp;
+        self.bus.rdp = rdp;
+        self.bus.save = save;
+        self.bus.set_stall_cycles(stall_cycles);
+        self.cic = cic;
+
+        Ok(())
+    }
+
+    /// Saves the full N64 machine state wrapped in the shared `TNDY` v2 container (`"N64 "`,
+    /// IEEE CRC-32).
+    pub fn save_state(&self) -> Vec<u8> {
+        let blob = self.encode_state();
+        wrap(SystemKind::N64, &blob)
+    }
+
+    /// Fallibly saves the full N64 machine state wrapped in the shared `TNDY` v2 container.
+    pub fn try_save_state(&self) -> Result<Vec<u8>, StateRefusal> {
+        let blob = self.encode_state();
+        try_wrap(SystemKind::N64, &blob)
+    }
+
+    /// Validates and loads a `TNDY` v2 container (or refuses bad/truncated/corrupt states without
+    /// modifying the running machine).
+    pub fn load_state(&mut self, bytes: &[u8]) -> Result<(), StateRefusal> {
+        let blob = unwrap(bytes, SystemKind::N64)?;
+        self.decode_state(blob)
+            .map_err(|err| CoreStateError::from(err).into_refusal())
     }
 }

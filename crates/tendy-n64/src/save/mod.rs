@@ -10,6 +10,7 @@ pub use flashram::{FLASH_BYTES, FLASH_PAGE_BYTES, FLASH_SECTOR_BYTES, FlashMode,
 pub use sram::{SRAM_BYTES, Sram};
 
 use crate::cart::SaveType;
+use crate::state::{StateError, StateReader, StateWriter};
 
 /// Active save chip instance owned by the N64 bus/cartridge.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -173,5 +174,36 @@ impl CartSave {
                 Ok(true)
             }
         }
+    }
+
+    /// Writes the active save chip variant and full state.
+    pub fn save_state(&self, w: &mut StateWriter) {
+        match &self.chip {
+            SaveChip::None => w.u8(0),
+            SaveChip::Eeprom(eeprom) => {
+                w.u8(1);
+                eeprom.save_state(w);
+            }
+            SaveChip::Sram(sram) => {
+                w.u8(2);
+                sram.save_state(w);
+            }
+            SaveChip::FlashRam(flash) => {
+                w.u8(3);
+                flash.save_state(w);
+            }
+        }
+    }
+
+    /// Reads the save chip variant and full state into a fresh `CartSave`.
+    pub fn load_state(r: &mut StateReader<'_>) -> Result<Self, StateError> {
+        let chip = match r.u8()? {
+            0 => SaveChip::None,
+            1 => SaveChip::Eeprom(Eeprom::load_state(r)?),
+            2 => SaveChip::Sram(Sram::load_state(r)?),
+            3 => SaveChip::FlashRam(FlashRam::load_state(r)?),
+            _ => return Err(StateError::BadValue),
+        };
+        Ok(Self { chip })
     }
 }
