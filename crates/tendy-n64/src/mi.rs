@@ -1,6 +1,8 @@
 //! Nintendo 64 MIPS Interface (MI) registers (`0x0430_0000..=0x043F_FFFF`)
 //! (n64brew, "MIPS Interface").
 
+use crate::state::{StateError, StateReader, StateWriter};
+
 /// Retail RCP v2.0 revision reported by `MI_VERSION` (`0x0430_0004`).
 pub const MI_VERSION_VALUE: u32 = 0x0202_0102;
 
@@ -117,5 +119,21 @@ impl Mi {
             }
             _ => {}
         }
+    }
+
+    /// Writes MI mode, interrupt pending, and mask registers.
+    pub fn save_state(&self, w: &mut StateWriter) {
+        w.u32(self.mode);
+        w.u8(self.interrupt);
+        w.u8(self.mask);
+    }
+
+    /// Reads MI registers into a fresh `Mi`.
+    pub fn load_state(r: &mut StateReader<'_>) -> Result<Self, StateError> {
+        Ok(Self {
+            mode: r.u32()?,
+            interrupt: r.u8()?,
+            mask: r.u8()?,
+        })
     }
 }

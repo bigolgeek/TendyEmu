@@ -1,6 +1,8 @@
 //! Nintendo 64 RDRAM Interface (RI) registers (`0x0470_0000..=0x047F_FFFF`)
 //! (n64brew, "RDRAM Interface").
 
+use crate::state::{StateError, StateReader, StateWriter};
+
 /// RDRAM Interface (RI) register block.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Ri {
@@ -73,5 +75,35 @@ impl Ri {
             0x1C => self.werror = 0,
             _ => {}
         }
+    }
+
+    /// Writes all RI registers.
+    pub fn save_state(&self, w: &mut StateWriter) {
+        for v in [
+            self.mode,
+            self.config,
+            self.current_load,
+            self.select,
+            self.refresh,
+            self.latency,
+            self.rerror,
+            self.werror,
+        ] {
+            w.u32(v);
+        }
+    }
+
+    /// Reads all RI registers into a fresh `Ri`.
+    pub fn load_state(r: &mut StateReader<'_>) -> Result<Self, StateError> {
+        Ok(Self {
+            mode: r.u32()?,
+            config: r.u32()?,
+            current_load: r.u32()?,
+            select: r.u32()?,
+            refresh: r.u32()?,
+            latency: r.u32()?,
+            rerror: r.u32()?,
+            werror: r.u32()?,
+        })
     }
 }

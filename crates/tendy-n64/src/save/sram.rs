@@ -2,6 +2,7 @@
 //! (`02-nintendo-64.md` §4).
 
 use crate::pi::CART_DOM2_START;
+use crate::state::{StateError, StateReader, StateWriter};
 
 /// Capacity of standard N64 battery-backed SRAM in bytes (256 Kbit = 32 KiB).
 pub const SRAM_BYTES: usize = 32_768;
@@ -57,5 +58,17 @@ impl Sram {
         self.data.fill(SRAM_ERASED);
         let copy_len = bytes.len().min(SRAM_BYTES);
         self.data[..copy_len].copy_from_slice(&bytes[..copy_len]);
+    }
+
+    /// Writes the full 32 KiB SRAM contents.
+    pub fn save_state(&self, w: &mut StateWriter) {
+        w.bytes(&self.data);
+    }
+
+    /// Reads 32 KiB SRAM contents into a fresh `Sram`.
+    pub fn load_state(r: &mut StateReader<'_>) -> Result<Self, StateError> {
+        let mut sram = Self::new();
+        r.bytes_into(&mut sram.data)?;
+        Ok(sram)
     }
 }

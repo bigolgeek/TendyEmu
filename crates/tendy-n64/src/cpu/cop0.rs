@@ -1,6 +1,8 @@
 //! VR4300 System Control Coprocessor (COP0): registers, timer, and exception dispatch
 //! (NEC VR4300 User's Manual §§5–6).
 
+use crate::state::{StateError, StateReader, StateWriter};
+
 /// COP0 `Status` bit masks.
 pub const STATUS_IE: u32 = 1 << 0;
 pub const STATUS_EXL: u32 = 1 << 1;
@@ -484,6 +486,76 @@ impl Cop0 {
             0b11 => (self.status & STATUS_KX) != 0,
             _ => false,
         }
+    }
+
+    /// Writes all COP0 registers and the `count_half` timer phase.
+    pub fn save_state(&self, w: &mut StateWriter) {
+        for v in [
+            self.index,
+            self.random,
+            self.entry_lo0,
+            self.entry_lo1,
+            self.page_mask,
+            self.wired,
+            self.count,
+            self.compare,
+            self.status,
+            self.cause,
+            self.prid,
+            self.config,
+            self.ll_addr,
+            self.watch_lo,
+            self.watch_hi,
+            self.parity_err,
+            self.cache_err,
+            self.tag_lo,
+            self.tag_hi,
+        ] {
+            w.u32(v);
+        }
+        for v in [
+            self.context,
+            self.bad_vaddr,
+            self.entry_hi,
+            self.epc,
+            self.xcontext,
+            self.error_epc,
+        ] {
+            w.u64(v);
+        }
+        w.bool(self.count_half);
+    }
+
+    /// Reads COP0 registers and `count_half` into a fresh `Cop0`.
+    pub fn load_state(r: &mut StateReader<'_>) -> Result<Self, StateError> {
+        let mut cop0 = Self::new();
+        cop0.index = r.u32()?;
+        cop0.random = r.u32()?;
+        cop0.entry_lo0 = r.u32()?;
+        cop0.entry_lo1 = r.u32()?;
+        cop0.page_mask = r.u32()?;
+        cop0.wired = r.u32()?;
+        cop0.count = r.u32()?;
+        cop0.compare = r.u32()?;
+        cop0.status = r.u32()?;
+        cop0.cause = r.u32()?;
+        cop0.prid = r.u32()?;
+        cop0.config = r.u32()?;
+        cop0.ll_addr = r.u32()?;
+        cop0.watch_lo = r.u32()?;
+        cop0.watch_hi = r.u32()?;
+        cop0.parity_err = r.u32()?;
+        cop0.cache_err = r.u32()?;
+        cop0.tag_lo = r.u32()?;
+        cop0.tag_hi = r.u32()?;
+        cop0.context = r.u64()?;
+        cop0.bad_vaddr = r.u64()?;
+        cop0.entry_hi = r.u64()?;
+        cop0.epc = r.u64()?;
+        cop0.xcontext = r.u64()?;
+        cop0.error_epc = r.u64()?;
+        cop0.count_half = r.bool()?;
+        Ok(cop0)
     }
 }
 

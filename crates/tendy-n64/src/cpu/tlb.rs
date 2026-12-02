@@ -2,6 +2,7 @@
 //! (NEC VR4300 User's Manual §4).
 
 use super::cop0::{Cop0, CpuException, PrivilegeMode, STATUS_ERL, STATUS_KX, STATUS_SX, STATUS_UX};
+use crate::state::{StateError, StateReader, StateWriter};
 
 /// Number of entries in the VR4300 joint TLB.
 pub const TLB_ENTRIES: usize = 32;
@@ -310,5 +311,47 @@ fn translate_vaddr_slow(
                 tlb.lookup(vaddr, asid, kind)
             }
         }
+    }
+}
+
+impl Tlb {
+    /// Writes all 32 joint-TLB entries.
+    pub fn save_state(&self, w: &mut StateWriter) {
+        for e in &self.entries {
+            w.u32(e.page_mask);
+            w.u32(e.vpn2);
+            w.u8(e.r);
+            w.u8(e.asid);
+            w.bool(e.g);
+            w.u32(e.pfn0);
+            w.u8(e.c0);
+            w.bool(e.d0);
+            w.bool(e.v0);
+            w.u32(e.pfn1);
+            w.u8(e.c1);
+            w.bool(e.d1);
+            w.bool(e.v1);
+        }
+    }
+
+    /// Reads all 32 joint-TLB entries into a fresh `Tlb`.
+    pub fn load_state(r: &mut StateReader<'_>) -> Result<Self, StateError> {
+        let mut tlb = Self::new();
+        for e in &mut tlb.entries {
+            e.page_mask = r.u32()?;
+            e.vpn2 = r.u32()?;
+            e.r = r.u8()?;
+            e.asid = r.u8()?;
+            e.g = r.bool()?;
+            e.pfn0 = r.u32()?;
+            e.c0 = r.u8()?;
+            e.d0 = r.bool()?;
+            e.v0 = r.bool()?;
+            e.pfn1 = r.u32()?;
+            e.c1 = r.u8()?;
+            e.d1 = r.bool()?;
+            e.v1 = r.bool()?;
+        }
+        Ok(tlb)
     }
 }

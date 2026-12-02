@@ -17,6 +17,7 @@ pub mod ri;
 pub mod rsp;
 pub mod save;
 pub mod si;
+pub mod state;
 pub mod vi;
 
 pub use bus::{BASE_RDRAM_BYTES, Bus, DEFAULT_RDRAM_BYTES, FlatBus, N64Bus};

@@ -6,6 +6,7 @@ use crate::mi::{Mi, MiInterrupt};
 use crate::pif::Pif;
 use crate::rdram::Rdram;
 use crate::save::CartSave;
+use crate::state::{StateError, StateReader, StateWriter};
 
 /// CPU cycle budget for a 64-byte SI DMA transfer (`RDRAM <-> PIF RAM`).
 pub const SI_DMA_CYCLES: u64 = 1_500;
@@ -198,5 +199,52 @@ impl Si {
         self.dma_busy = false;
         self.interrupt = true;
         mi.raise(MiInterrupt::Si);
+    }
+
+    /// Writes SI registers and active DMA state (controllers are saved in their own section).
+    pub fn save_regs_state(&self, w: &mut StateWriter) {
+        w.u32(self.dram_addr);
+        w.u32(self.pif_addr);
+        w.bool(self.dma_busy);
+        w.bool(self.io_busy);
+        w.bool(self.dma_error);
+        w.bool(self.interrupt);
+        w.u8(match self.dma_dir {
+            SiDmaDirection::PifToRdram => 0,
+            SiDmaDirection::RdramToPif => 1,
+        });
+        w.u64(self.dma_cycles_remaining);
+    }
+
+    /// Reads SI registers and active DMA state into a fresh `Si` with default controllers.
+    pub fn load_regs_state(r: &mut StateReader<'_>) -> Result<Self, StateError> {
+        let dram_addr = r.u32()?;
+        let pif_addr = r.u32()?;
+        let dma_busy = r.bool()?;
+        let io_busy = r.bool()?;
+        let dma_error = r.bool()?;
+        let interrupt = r.bool()?;
+        let dma_dir = match r.u8()? {
+            0 => SiDmaDirection::PifToRdram,
+            1 => SiDmaDirection::RdramToPif,
+            _ => return Err(StateError::BadValue),
+        };
+        let dma_cycles_remaining = r.u64()?;
+        Ok(Self {
+            dram_addr,
+            pif_addr,
+            dma_busy,
+            io_busy,
+            dma_error,
+            interrupt,
+            dma_dir,
+            dma_cycles_remaining,
+            controllers: [
+                ControllerPort::disconnected(),
+                ControllerPort::disconnected(),
+                ControllerPort::disconnected(),
+                ControllerPort::disconnected(),
+            ],
+        })
     }
 }

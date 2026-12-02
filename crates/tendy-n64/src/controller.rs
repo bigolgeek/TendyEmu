@@ -4,6 +4,7 @@
 use tendy_core::{Buttons, Stick};
 
 use crate::pif::{JoybusDevice, JoybusError};
+use crate::state::{StateError, StateReader, StateWriter};
 
 /// Number of N64 controller ports on the console (PIF Joybus channels `0..=3`).
 pub const NUM_PORTS: usize = 4;
@@ -473,6 +474,55 @@ impl ControllerPort {
             status |= STATUS_ADDR_CRC_ERR;
         }
         status
+    }
+
+    /// Writes controller port connection status, pak latches, and attached pak contents
+    /// (excluding live `buttons` and `stick`, which are host inputs rather than state).
+    pub fn save_state(&self, w: &mut StateWriter) {
+        w.bool(self.connected);
+        w.bool(self.pak_removed);
+        w.bool(self.addr_crc_error);
+        match &self.pak {
+            Pak::None => w.u8(0),
+            Pak::ControllerPak(cp) => {
+                w.u8(1);
+                w.bytes(&cp.data);
+            }
+            Pak::RumblePak(rp) => {
+                w.u8(2);
+                w.u8(rp.probe_byte);
+                w.bool(rp.motor_on);
+            }
+        }
+    }
+
+    /// Reads controller port connection status, pak latches, and attached pak contents into a
+    /// fresh `ControllerPort` (with zeroed input fields).
+    pub fn load_state(r: &mut StateReader<'_>) -> Result<Self, StateError> {
+        let connected = r.bool()?;
+        let pak_removed = r.bool()?;
+        let addr_crc_error = r.bool()?;
+        let pak = match r.u8()? {
+            0 => Pak::None,
+            1 => {
+                let mut data = vec![0u8; CONTROLLER_PAK_BYTES];
+                r.bytes_into(&mut data)?;
+                Pak::ControllerPak(ControllerPak { data })
+            }
+            2 => Pak::RumblePak(RumblePak {
+                probe_byte: r.u8()?,
+                motor_on: r.bool()?,
+            }),
+            _ => return Err(StateError::BadValue),
+        };
+        Ok(Self {
+            connected,
+            buttons: Buttons::NONE,
+            stick: Stick::default(),
+            pak,
+            pak_removed,
+            addr_crc_error,
+        })
     }
 }
 

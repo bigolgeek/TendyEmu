@@ -2,6 +2,7 @@
 //! (n64brew, "Joybus Protocol").
 
 use crate::pif::{JoybusDevice, JoybusError};
+use crate::state::{StateError, StateReader, StateWriter};
 
 /// Erased EEPROM fill byte.
 pub const EEPROM_ERASED: u8 = 0xFF;
@@ -107,6 +108,27 @@ impl Eeprom {
         self.data.fill(EEPROM_ERASED);
         let copy_len = bytes.len().min(self.data.len());
         self.data[..copy_len].copy_from_slice(&bytes[..copy_len]);
+    }
+
+    /// Writes EEPROM size variant and full contents.
+    pub fn save_state(&self, w: &mut StateWriter) {
+        w.u8(match self.size {
+            EepromSize::K4 => 0,
+            EepromSize::K16 => 1,
+        });
+        w.bytes(&self.data);
+    }
+
+    /// Reads EEPROM size variant and contents into a fresh `Eeprom`.
+    pub fn load_state(r: &mut StateReader<'_>) -> Result<Self, StateError> {
+        let size = match r.u8()? {
+            0 => EepromSize::K4,
+            1 => EepromSize::K16,
+            _ => return Err(StateError::BadValue),
+        };
+        let mut eeprom = Self::new(size);
+        r.bytes_into(&mut eeprom.data)?;
+        Ok(eeprom)
     }
 }
 

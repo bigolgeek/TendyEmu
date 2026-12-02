@@ -8,6 +8,7 @@ use crate::rdp::blender::{
 use crate::rdp::combiner::{CombineMode, CombinerInputs};
 use crate::rdp::texture::{ColorFormat, PixelSize, TextureImage, TextureUnit};
 use crate::rdram::Rdram;
+use crate::state::{StateError, StateReader, StateWriter};
 
 /// Active framebuffer descriptor configured by `SetColorImage` (`0x3F`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -894,5 +895,95 @@ impl ZCoeffs {
     #[inline]
     fn step_edge(&mut self) {
         self.z = self.z.wrapping_add(self.dzde);
+    }
+}
+
+impl RdpState {
+    /// Writes all RDP pipeline registers, combiner/other-mode words, 4 KiB TMEM, and 8 tiles.
+    pub fn save_state(&self, w: &mut StateWriter) {
+        w.u64(self.other_modes.raw);
+        w.u64(self.combine.raw);
+        self.texture.save_state(w);
+        w.u8(self.texture_image.fmt as u8);
+        w.u8(self.texture_image.siz as u8);
+        w.u32(self.texture_image.width);
+        w.u32(self.texture_image.addr);
+        w.u8(self.color_image.fmt as u8);
+        w.u8(self.color_image.siz as u8);
+        w.u32(self.color_image.width);
+        w.u32(self.color_image.addr);
+        w.u32(self.depth_image);
+        w.i32(self.scissor.ulx);
+        w.i32(self.scissor.uly);
+        w.i32(self.scissor.lrx);
+        w.i32(self.scissor.lry);
+        w.bool(self.scissor.field);
+        w.bool(self.scissor.odd);
+        w.u32(self.fill_color);
+        w.bytes(&self.prim_color);
+        w.u8(self.prim_min_level);
+        w.u8(self.prim_lod_frac);
+        w.bytes(&self.env_color);
+        w.bytes(&self.blend_color);
+        w.bytes(&self.fog_color);
+        w.u32(self.prim_depth_z18);
+        w.u16(self.prim_depth_dz);
+        for &k in &self.convert_k {
+            w.i16(k);
+        }
+        w.bytes(&self.key_center);
+        w.bytes(&self.key_scale);
+        for &kw in &self.key_width {
+            w.u16(kw);
+        }
+    }
+
+    /// Reads RDP pipeline registers, TMEM, and tile descriptors into a fresh `RdpState`.
+    pub fn load_state(r: &mut StateReader<'_>) -> Result<Self, StateError> {
+        let mut s = Self::new();
+        let other_raw = r.u64()?;
+        let combine_raw = r.u64()?;
+        s.other_modes.set_other_modes(other_raw);
+        s.combine.set_combine_mode(combine_raw);
+        s.texture = TextureUnit::load_state(r)?;
+        s.texture_image = TextureImage {
+            fmt: ColorFormat::try_from_u8(r.u8()?)?,
+            siz: PixelSize::try_from_u8(r.u8()?)?,
+            width: r.u32()?,
+            addr: r.u32()?,
+        };
+        s.color_image = ColorImage {
+            fmt: ColorFormat::try_from_u8(r.u8()?)?,
+            siz: PixelSize::try_from_u8(r.u8()?)?,
+            width: r.u32()?,
+            addr: r.u32()?,
+        };
+        s.depth_image = r.u32()?;
+        s.scissor = Scissor {
+            ulx: r.i32()?,
+            uly: r.i32()?,
+            lrx: r.i32()?,
+            lry: r.i32()?,
+            field: r.bool()?,
+            odd: r.bool()?,
+        };
+        s.fill_color = r.u32()?;
+        r.bytes_into(&mut s.prim_color)?;
+        s.prim_min_level = r.u8()?;
+        s.prim_lod_frac = r.u8()?;
+        r.bytes_into(&mut s.env_color)?;
+        r.bytes_into(&mut s.blend_color)?;
+        r.bytes_into(&mut s.fog_color)?;
+        s.prim_depth_z18 = r.u32()?;
+        s.prim_depth_dz = r.u16()?;
+        for k in &mut s.convert_k {
+            *k = r.i16()?;
+        }
+        r.bytes_into(&mut s.key_center)?;
+        r.bytes_into(&mut s.key_scale)?;
+        for kw in &mut s.key_width {
+            *kw = r.u16()?;
+        }
+        Ok(s)
     }
 }

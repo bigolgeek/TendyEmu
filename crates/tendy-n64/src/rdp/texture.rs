@@ -4,6 +4,7 @@
 //! (n64brew, "Reality Display Processor"; SGI/Nintendo N64 Programming Manual).
 
 use crate::rdram::Rdram;
+use crate::state::{StateError, StateReader, StateWriter};
 
 /// Size of RDP on-chip Texture Memory in bytes (4 KiB = 512 x 64-bit words).
 pub const TMEM_BYTES: usize = 4096;
@@ -32,6 +33,18 @@ impl ColorFormat {
             _ => Self::Rgba,
         }
     }
+
+    #[inline]
+    pub(crate) fn try_from_u8(v: u8) -> Result<Self, StateError> {
+        match v {
+            0 => Ok(Self::Rgba),
+            1 => Ok(Self::Yuv),
+            2 => Ok(Self::Ci),
+            3 => Ok(Self::Ia),
+            4 => Ok(Self::I),
+            _ => Err(StateError::BadValue),
+        }
+    }
 }
 
 /// RDP texel/pixel size (`SetTile` / `SetColorImage` `siz[1:0]`).
@@ -53,6 +66,17 @@ impl PixelSize {
             1 => Self::Bits8,
             2 => Self::Bits16,
             _ => Self::Bits32,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn try_from_u8(v: u8) -> Result<Self, StateError> {
+        match v {
+            0 => Ok(Self::Bits4),
+            1 => Ok(Self::Bits8),
+            2 => Ok(Self::Bits16),
+            3 => Ok(Self::Bits32),
+            _ => Err(StateError::BadValue),
         }
     }
 }
@@ -717,4 +741,56 @@ pub const fn rgba5551_to_rgba8888(px: u16) -> [u8; 4] {
         (b5 << 3) | (b5 >> 2),
         a,
     ]
+}
+
+impl TextureUnit {
+    /// Writes 4 KiB TMEM and all 8 tile descriptors.
+    pub fn save_state(&self, w: &mut StateWriter) {
+        w.bytes(&self.tmem);
+        for t in &self.tiles {
+            w.u8(t.fmt as u8);
+            w.u8(t.siz as u8);
+            w.u16(t.line);
+            w.u16(t.tmem);
+            w.u8(t.palette);
+            w.bool(t.clamp_t);
+            w.bool(t.mirror_t);
+            w.u8(t.mask_t);
+            w.u8(t.shift_t);
+            w.bool(t.clamp_s);
+            w.bool(t.mirror_s);
+            w.u8(t.mask_s);
+            w.u8(t.shift_s);
+            w.u16(t.uls);
+            w.u16(t.ult);
+            w.u16(t.lrs);
+            w.u16(t.lrt);
+        }
+    }
+
+    /// Reads 4 KiB TMEM and all 8 tile descriptors into a fresh `TextureUnit`.
+    pub fn load_state(r: &mut StateReader<'_>) -> Result<Self, StateError> {
+        let mut unit = Self::new();
+        r.bytes_into(&mut unit.tmem)?;
+        for t in &mut unit.tiles {
+            t.fmt = ColorFormat::try_from_u8(r.u8()?)?;
+            t.siz = PixelSize::try_from_u8(r.u8()?)?;
+            t.line = r.u16()?;
+            t.tmem = r.u16()?;
+            t.palette = r.u8()?;
+            t.clamp_t = r.bool()?;
+            t.mirror_t = r.bool()?;
+            t.mask_t = r.u8()?;
+            t.shift_t = r.u8()?;
+            t.clamp_s = r.bool()?;
+            t.mirror_s = r.bool()?;
+            t.mask_s = r.u8()?;
+            t.shift_s = r.u8()?;
+            t.uls = r.u16()?;
+            t.ult = r.u16()?;
+            t.lrs = r.u16()?;
+            t.lrt = r.u16()?;
+        }
+        Ok(unit)
+    }
 }

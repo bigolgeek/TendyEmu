@@ -5,6 +5,7 @@ use tendy_core::{Frame, fnv1a64};
 
 use crate::mi::{Mi, MiInterrupt};
 use crate::rdram::Rdram;
+use crate::state::{StateError, StateReader, StateWriter};
 
 /// Fixed output width produced by software VI scanout (`02-nintendo-64.md` §10 row S4).
 pub const VI_OUT_WIDTH: u32 = 320;
@@ -421,5 +422,67 @@ impl Vi {
     #[inline]
     pub fn frame_checksum(&self) -> u64 {
         fnv1a64(&self.framebuffer)
+    }
+
+    /// Writes VI registers, TV standard, and field/scanline timing counters (excluding the
+    /// rendered RGBA picture buffer, which is re-scanned from RDRAM on load).
+    pub fn save_state(&self, w: &mut StateWriter) {
+        for v in [
+            self.ctrl,
+            self.origin,
+            self.width,
+            self.v_intr,
+            self.burst,
+            self.v_sync,
+            self.h_sync,
+            self.h_sync_leap,
+            self.h_video,
+            self.v_video,
+            self.v_burst,
+            self.x_scale,
+            self.y_scale,
+        ] {
+            w.u32(v);
+        }
+        w.u8(match self.tv {
+            TvStandard::Ntsc => 0,
+            TvStandard::Pal => 1,
+            TvStandard::Mpal => 2,
+        });
+        w.u64(self.field_cycles);
+        w.u32(self.current_line);
+        w.u32(self.field);
+        w.bool(self.frame_ready);
+        w.u64(self.frames);
+    }
+
+    /// Reads VI registers and timing state into a fresh `Vi`.
+    pub fn load_state(r: &mut StateReader<'_>) -> Result<Self, StateError> {
+        let mut vi = Self::new();
+        vi.ctrl = r.u32()?;
+        vi.origin = r.u32()?;
+        vi.width = r.u32()?;
+        vi.v_intr = r.u32()?;
+        vi.burst = r.u32()?;
+        vi.v_sync = r.u32()?;
+        vi.h_sync = r.u32()?;
+        vi.h_sync_leap = r.u32()?;
+        vi.h_video = r.u32()?;
+        vi.v_video = r.u32()?;
+        vi.v_burst = r.u32()?;
+        vi.x_scale = r.u32()?;
+        vi.y_scale = r.u32()?;
+        vi.tv = match r.u8()? {
+            0 => TvStandard::Ntsc,
+            1 => TvStandard::Pal,
+            2 => TvStandard::Mpal,
+            _ => return Err(StateError::BadValue),
+        };
+        vi.field_cycles = r.u64()?;
+        vi.current_line = r.u32()?;
+        vi.field = r.u32()?;
+        vi.frame_ready = r.bool()?;
+        vi.frames = r.u64()?;
+        Ok(vi)
     }
 }

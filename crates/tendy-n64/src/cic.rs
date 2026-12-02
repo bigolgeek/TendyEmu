@@ -59,6 +59,27 @@ impl Cic {
     pub const fn is_v1_supported(self) -> bool {
         matches!(self, Cic::Cic6101 | Cic::Cic6102)
     }
+
+    pub(crate) const fn to_tag(self) -> u8 {
+        match self {
+            Cic::Cic6101 => 0,
+            Cic::Cic6102 => 1,
+            Cic::Cic6103 => 2,
+            Cic::Cic6105 => 3,
+            Cic::Cic6106 => 4,
+        }
+    }
+
+    pub(crate) const fn from_tag(tag: u8) -> Option<Self> {
+        match tag {
+            0 => Some(Cic::Cic6101),
+            1 => Some(Cic::Cic6102),
+            2 => Some(Cic::Cic6103),
+            3 => Some(Cic::Cic6105),
+            4 => Some(Cic::Cic6106),
+            _ => None,
+        }
+    }
 }
 
 /// Computes the 64-bit `(crc1, crc2)` boot checksum for CIC-6101/6102 over the 1 MiB region

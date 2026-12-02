@@ -12,6 +12,7 @@ use std::cmp::Ordering;
 use tendy_core::state::CoreStateError;
 
 use crate::bus::Bus;
+use crate::state::{StateError, StateReader, StateWriter};
 
 use super::Cpu;
 use super::cop0::{CpuException, STATUS_FR};
@@ -182,6 +183,14 @@ impl Cop1 {
         out.extend_from_slice(&self.fcr31.to_le_bytes());
     }
 
+    /// Writes COP1 state (`fpr[0..32]` and `fcr31`) to `w`.
+    pub fn save_state_to(&self, w: &mut StateWriter) {
+        for &reg in &self.fpr {
+            w.u64(reg);
+        }
+        w.u32(self.fcr31);
+    }
+
     /// Restores COP1 state from `bytes`, returning bytes consumed (`COP1_STATE_BYTES`).
     pub fn load_state(&mut self, bytes: &[u8]) -> Result<usize, CoreStateError> {
         if bytes.len() < COP1_STATE_BYTES {
@@ -196,6 +205,17 @@ impl Cop1 {
         self.fcr31 = raw_fcr31 & FCR31_WRITABLE_MASK;
         self.fcr0 = VR4300_FCR0;
         Ok(COP1_STATE_BYTES)
+    }
+
+    /// Reads COP1 state (`fpr[0..32]` and `fcr31`) from `r` into a fresh `Cop1`.
+    pub fn load_state_from(r: &mut StateReader<'_>) -> Result<Self, StateError> {
+        let mut cop1 = Self::new();
+        for reg in &mut cop1.fpr {
+            *reg = r.u64()?;
+        }
+        cop1.fcr31 = r.u32()? & FCR31_WRITABLE_MASK;
+        cop1.fcr0 = VR4300_FCR0;
+        Ok(cop1)
     }
 }
 

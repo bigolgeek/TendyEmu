@@ -6,6 +6,7 @@ use std::collections::VecDeque;
 
 use crate::mi::{Mi, MiInterrupt};
 use crate::rdram::Rdram;
+use crate::state::{StateError, StateReader, StateWriter};
 use crate::vi::TvStandard;
 
 /// R4300i CPU clock frequency in Hz (93.75 MHz, both NTSC and PAL).
@@ -406,5 +407,88 @@ impl Ai {
             *slot = self.out_frames.pop_front().unwrap_or(0);
         }
         frames
+    }
+
+    /// Writes AI registers, 2-entry DMA FIFO, delayed-carry latch, and buffered fetch half.
+    pub fn save_interface_state(&self, w: &mut StateWriter) {
+        w.u32(self.dram_addr);
+        w.bool(self.dma_enable);
+        w.u32(self.dacrate);
+        w.u32(self.bitrate);
+        for slot in &self.fifo {
+            w.u32(slot.addr);
+            w.u32(slot.remaining);
+        }
+        w.u8(self.fifo_count);
+        w.bool(self.dma_carry);
+        match self.second_frame {
+            Some((l, r)) => {
+                w.bool(true);
+                w.i16(l);
+                w.i16(r);
+            }
+            None => w.bool(false),
+        }
+    }
+
+    /// Writes AI integer resampler phase, interpolation samples, output rate, and queued samples.
+    pub fn save_resampler_state(&self, w: &mut StateWriter) {
+        w.u64(self.ai_acc);
+        w.i16(self.prev_sample.0);
+        w.i16(self.prev_sample.1);
+        w.i16(self.cur_sample.0);
+        w.i16(self.cur_sample.1);
+        w.u32(self.out_sample_rate);
+        w.u64(self.out_acc);
+        w.u32(self.out_frames.len() as u32);
+        for &s in &self.out_frames {
+            w.i16(s);
+        }
+    }
+
+    /// Reads AI register and DMA FIFO state into a fresh `Ai` (resampler state loaded separately).
+    pub fn load_interface_state(r: &mut StateReader<'_>) -> Result<Self, StateError> {
+        let mut ai = Self::new();
+        ai.dram_addr = r.u32()?;
+        ai.dma_enable = r.bool()?;
+        ai.dacrate = r.u32()?;
+        ai.bitrate = r.u32()?;
+        for slot in &mut ai.fifo {
+            slot.addr = r.u32()?;
+            slot.remaining = r.u32()?;
+        }
+        ai.fifo_count = r.u8()?;
+        if ai.fifo_count > 2 {
+            return Err(StateError::BadValue);
+        }
+        ai.dma_carry = r.bool()?;
+        ai.second_frame = if r.bool()? {
+            Some((r.i16()?, r.i16()?))
+        } else {
+            None
+        };
+        Ok(ai)
+    }
+
+    /// Reads AI resampler phase and queued output frames into `self`.
+    pub fn load_resampler_state(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
+        self.ai_acc = r.u64()?;
+        self.prev_sample = (r.i16()?, r.i16()?);
+        self.cur_sample = (r.i16()?, r.i16()?);
+        let out_rate = r.u32()?;
+        if out_rate == 0 {
+            return Err(StateError::BadValue);
+        }
+        self.out_sample_rate = out_rate;
+        self.out_acc = r.u64()?;
+        let len = r.u32()? as usize;
+        if !len.is_multiple_of(2) || len / 2 > MAX_QUEUED_FRAMES {
+            return Err(StateError::BadValue);
+        }
+        self.out_frames = VecDeque::with_capacity(len);
+        for _ in 0..len {
+            self.out_frames.push_back(r.i16()?);
+        }
+        Ok(())
     }
 }
