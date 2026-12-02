@@ -305,3 +305,94 @@ fn spec_row_archive() {
         assert_eq!(resolve(&name, None), Err(Refusal::not_a_rom(&name)));
     }
 }
+
+#[test]
+fn spec_row_nintendo_64_and_rom_signature_only() {
+    for (ext, format) in [
+        ("z64", Format::N64Z64),
+        ("v64", Format::N64V64),
+        ("n64", Format::N64N64),
+        ("Z64", Format::N64Z64),
+        ("V64", Format::N64V64),
+        ("N64", Format::N64N64),
+    ] {
+        assert_eq!(system_of(ext), Some(SystemKind::N64), ".{ext}");
+        let name = format!("game.{ext}");
+        assert_eq!(
+            resolve(&name, None),
+            Ok(fallback(SystemKind::N64, format)),
+            "{name}"
+        );
+    }
+
+    // `.rom` is accepted by signature only, never by extension alone.
+    assert_eq!(system_of("rom"), None);
+    assert_eq!(
+        resolve("game.rom", None),
+        Err(Refusal::not_a_rom("game.rom"))
+    );
+    let detected = resolve("game.rom", Some(sig(SystemKind::N64, Format::N64V64))).unwrap();
+    assert_eq!(detected.system, SystemKind::N64);
+    assert_eq!(detected.format, Format::N64V64);
+    assert_eq!(detected.basis, Basis::Signature);
+    assert_eq!(detected.notice, None);
+}
+
+#[test]
+fn refuses_gamecube_disc_extensions() {
+    for ext in ["iso", "gcm", "ISO", "Gcm"] {
+        assert_eq!(
+            system_of(ext),
+            None,
+            ".{ext} is refused, not a supported system"
+        );
+        let name = format!("disc.{ext}");
+        let refusal = detect(&name, &[0x00; 0x20]).unwrap_err();
+        assert_eq!(
+            refusal.to_string(),
+            format!("refused: {name} is a GameCube disc; GameCube is not supported")
+        );
+    }
+}
+
+#[test]
+fn refuses_64dd_disk_extension() {
+    for ext in ["ndd", "NDD"] {
+        assert_eq!(
+            system_of(ext),
+            None,
+            ".{ext} is refused, not a supported system"
+        );
+        let name = format!("disk.{ext}");
+        let refusal = detect(&name, &[0x00; 0x1000]).unwrap_err();
+        assert_eq!(
+            refusal.to_string(),
+            format!("refused: {name} is a 64DD disk; TendyEmu does not read 64DD")
+        );
+    }
+}
+
+#[test]
+fn n64_signature_wins_over_extension() {
+    // A `.v64` file containing big-endian `.z64` bytes keeps the signature's byte order, no notice.
+    let detected = resolve("game.v64", Some(sig(SystemKind::N64, Format::N64Z64))).unwrap();
+    assert_eq!(detected.system, SystemKind::N64);
+    assert_eq!(detected.format, Format::N64Z64);
+    assert_eq!(detected.notice, None);
+
+    // An N64 image named `.smc` opens as N64 with the conflict notice.
+    let detected = resolve("game.smc", Some(sig(SystemKind::N64, Format::N64Z64))).unwrap();
+    assert_eq!(detected.system, SystemKind::N64);
+    assert_eq!(
+        detected.notice.as_deref(),
+        Some("file named .smc is a Super NES ROM — opened as Nintendo 64")
+    );
+
+    // A Game Boy image named `.z64` opens as Game Boy with the conflict notice.
+    let detected = resolve("game.z64", Some(sig(SystemKind::Gb, Format::Gb))).unwrap();
+    assert_eq!(detected.system, SystemKind::Gb);
+    assert_eq!(
+        detected.notice.as_deref(),
+        Some("file named .z64 is a Nintendo 64 ROM — opened as Game Boy")
+    );
+}

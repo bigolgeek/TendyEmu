@@ -196,3 +196,58 @@ fn corrupt_archive_refused() {
             .starts_with("refused: cannot read games.zip: ")
     );
 }
+
+#[test]
+fn zip_and_sevenz_detect_n64_by_extension_and_signature() {
+    let mut v64 = vec![0x00; 0x1000];
+    v64[0..4].copy_from_slice(&[0x37, 0x80, 0x40, 0x12]);
+
+    for (kind, name, archive) in [
+        (
+            ArchiveKind::Zip,
+            "n64.zip",
+            zip_of(&[("readme.txt", b"notes"), ("game.rom", &v64)]),
+        ),
+        (
+            ArchiveKind::SevenZ,
+            "n64.7z",
+            sevenz_of(&[("readme.txt", b"notes"), ("game.rom", &v64)]),
+        ),
+    ] {
+        let (entry, detected) = extract(kind, name, &archive).unwrap();
+        assert_eq!(entry.name, "game.rom");
+        assert_eq!(detected.system, SystemKind::N64);
+        assert_eq!(detected.format, Format::N64V64);
+        assert_eq!(detected.basis, Basis::Signature);
+    }
+}
+
+#[test]
+fn zip_and_sevenz_surface_refused_media() {
+    let mut wii = vec![0x00; 0x20];
+    wii[0x18..0x1C].copy_from_slice(&[0x5D, 0x1C, 0x9E, 0xA3]);
+    let mut short_n64 = vec![0x00; 64];
+    short_n64[0..4].copy_from_slice(&[0x80, 0x37, 0x12, 0x40]);
+
+    for (entry_name, bytes, expected) in [
+        (
+            "disc.iso",
+            vec![0x00; 0x20],
+            Refusal::gamecube_disc("disc.iso"),
+        ),
+        ("wii.bin", wii, Refusal::wii_disc("wii.bin")),
+        ("disk.ndd", vec![0x00; 0x1000], Refusal::dd64("disk.ndd")),
+        ("short.rom", short_n64, Refusal::n64_too_short("short.rom")),
+    ] {
+        let zip = zip_of(&[("readme.txt", b"notes"), (entry_name, &bytes)]);
+        assert_eq!(
+            extract(ArchiveKind::Zip, "bad.zip", &zip).unwrap_err(),
+            expected
+        );
+        let sevenz = sevenz_of(&[("readme.txt", b"notes"), (entry_name, &bytes)]);
+        assert_eq!(
+            extract(ArchiveKind::SevenZ, "bad.7z", &sevenz).unwrap_err(),
+            expected
+        );
+    }
+}
