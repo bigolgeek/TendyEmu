@@ -1,0 +1,353 @@
+//! The coprocessor firmware folder: the setting word, the file names, and the two checks that run
+//! before the core sees a byte (spec `docs/specs/snes/01-dsp1.md` §3.3).
+//!
+//! One pair of files per DSP revision, one pair for the ST010 and one file for the CX4, all in
+//! `<root>/snes/firmware/`. The folder is read-only to the emulator: it is the user's dump, and a
+//! file whose length or SHA-1 is not the table's is refused with both digests in the line rather
+//! than run. A variant with no pinned dump refuses in one line and never falls back to another
+//! revision — the cartridge header cannot say which one it wants, so a guess would be a lie.
+
+use std::path::Path;
+
+use tendy_core::SystemKind;
+
+use crate::paths::Paths;
+
+/// The word that means "no firmware": the `[snes] firmware` default.
+pub const NONE: &str = "none";
+
+/// Every word the setting accepts, in menu order.
+pub static WORDS: [&str; 8] = [
+    "none", "dsp1", "dsp1b", "dsp2", "dsp3", "dsp4", "st010", "cx4",
+];
+
+/// 6 144 bytes of program ROM: 2 048 opcodes of three bytes. The data ROM is 1 024 words.
+const DSP_PROGRAM: usize = 6_144;
+const DSP_DATA: usize = 2_048;
+
+/// The one line every firmware refusal ends with: the setting to fix and where it lives. Worded
+/// like `loader::FDS_BIOS_SETTING`, and the same sentence the core's missing-firmware line ends
+/// with (`tendy_snes::cart::refusal::FIRMWARE_HINT`).
+const FIRMWARE_SETTING: &str = " — set \"Firmware\" for this game in Main menu > Emulation";
+
+/// One file the folder must hold: its name, its exact length, and the SHA-1 of its bytes as
+/// lower-case hex.
+struct File {
+    name: &'static str,
+    bytes: usize,
+    sha1: &'static str,
+}
+
+/// One variant: the setting word and the files joined in this order to make the image.
+struct Variant {
+    word: &'static str,
+    files: &'static [File],
+}
+
+/// The table of §3.3. The four DSP-1/DSP-1B files and the two ST010 files are measured dumps; the
+/// CX4 file is #41's. `dsp2`..`dsp4` have no known dump, so they carry no row and refuse until one
+/// is supplied — the header cannot tell them apart from DSP-1 (§2.1), and running the wrong
+/// firmware would answer the game's questions wrongly instead of refusing.
+const VARIANTS: &[Variant] = &[
+    Variant {
+        word: "dsp1",
+        files: &[
+            File {
+                name: "dsp1.program.rom",
+                bytes: DSP_PROGRAM,
+                sha1: "c5d283604beebb3d832f15a0b3fc60d10dd4bddc",
+            },
+            File {
+                name: "dsp1.data.rom",
+                bytes: DSP_DATA,
+                sha1: "589c158685fe3cf88c7ca77cb6083f0e4de9c7c3",
+            },
+        ],
+    },
+    Variant {
+        word: "dsp1b",
+        files: &[
+            File {
+                name: "dsp1b.program.rom",
+                bytes: DSP_PROGRAM,
+                sha1: "03c6c0bdb40846c42aeff6b716e1ea0e001c3ae3",
+            },
+            File {
+                name: "dsp1b.data.rom",
+                bytes: DSP_DATA,
+                sha1: "19d5e822fe15ee6942e9921c3d8275a761a969df",
+            },
+        ],
+    },
+    Variant {
+        word: "dsp2",
+        files: &[],
+    },
+    Variant {
+        word: "dsp3",
+        files: &[],
+    },
+    Variant {
+        word: "dsp4",
+        files: &[],
+    },
+    Variant {
+        word: "st010",
+        files: &[
+            File {
+                name: "st010.program.rom",
+                bytes: 49_152,
+                sha1: "2d0f34074ed3c6dfd61f767ee8b18e699b9769ac",
+            },
+            File {
+                name: "st010.data.rom",
+                bytes: 4_096,
+                sha1: "bd116501ec41c438fff210fd03233c6c9d15a514",
+            },
+        ],
+    },
+    Variant {
+        word: "cx4",
+        files: &[File {
+            name: "cx4.rom",
+            bytes: 3_072,
+            sha1: "a002f4efba42775a31185d443f3ed1790b0e949a",
+        }],
+    },
+];
+
+/// The joined image `word` names: the program first, then the data, without a separator.
+///
+/// The single-file form is accepted too (`<word>.rom` of the joined length), which is how fullsnes
+/// describes the "newer" dumps; its halves are checked against the same rows. Every refusal keeps
+/// the `refused: ` tag and names the file and the setting.
+pub fn load(paths: &Paths, word: &str) -> Result<Vec<u8>, String> {
+    let Some(variant) = VARIANTS.iter().find(|variant| variant.word == word) else {
+        return Err(refused(format!("unknown firmware \"{word}\"")));
+    };
+    if variant.files.is_empty() {
+        return Err(refused(format!("no pinned dump for {word}")));
+    }
+    let dir = paths.firmware_dir(SystemKind::Snes);
+    if variant.files.len() > 1 {
+        let single = dir.join(format!("{word}.rom"));
+        if single.is_file() {
+            let bytes = read(&single)?;
+            let want: usize = variant.files.iter().map(|file| file.bytes).sum();
+            if bytes.len() != want {
+                return Err(refused(format!(
+                    "firmware {} is {} bytes, not {want}",
+                    name(&single),
+                    bytes.len()
+                )));
+            }
+            // The halves are the pair: check each against its own row, so the joined file is
+            // never trusted more than the split one.
+            let mut at = 0;
+            for file in variant.files {
+                let part = &bytes[at..at + file.bytes];
+                check(file, part)?;
+                at += file.bytes;
+            }
+            return Ok(bytes);
+        }
+    }
+    let mut image = Vec::new();
+    for file in variant.files {
+        let path = dir.join(file.name);
+        let bytes = read(&path)?;
+        check(file, &bytes)?;
+        image.extend_from_slice(&bytes);
+    }
+    Ok(image)
+}
+
+/// Reads one file of the folder, naming it if it cannot be read.
+fn read(path: &Path) -> Result<Vec<u8>, String> {
+    std::fs::read(path)
+        .map_err(|why| refused(format!("cannot read firmware {}: {why}", name(path))))
+}
+
+/// The file name alone: the refusal says which file, not where the folder is.
+fn name(path: &Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string())
+}
+
+/// The length and SHA-1 checks for one file. Both refusals carry what was found and what the table
+/// wants, so a wrong dump is diagnosable from the line alone.
+fn check(file: &File, bytes: &[u8]) -> Result<(), String> {
+    if bytes.len() != file.bytes {
+        return Err(refused(format!(
+            "firmware {} is {} bytes, not {}",
+            file.name,
+            bytes.len(),
+            file.bytes
+        )));
+    }
+    let digest = hex(&sha1(bytes));
+    if digest != file.sha1 {
+        return Err(refused(format!(
+            "firmware {} has sha-1 {digest}, not {}",
+            file.name, file.sha1
+        )));
+    }
+    Ok(())
+}
+
+/// `refused: ...` plus the setting the line ends with.
+fn refused(why: String) -> String {
+    format!("refused: {why}{FIRMWARE_SETTING}")
+}
+
+/// SHA-1 (FIPS 180-4). Hand-rolled: one hash is not worth a dependency, and the core must not
+/// gain one either (spec 01 §3.3's crate note is overridden by the job rules).
+pub fn sha1(bytes: &[u8]) -> [u8; 20] {
+    let mut state: [u32; 5] = [
+        0x6745_2301,
+        0xEFCD_AB89,
+        0x98BA_DCFE,
+        0x1032_5476,
+        0xC3D2_E1F0,
+    ];
+    let mut message = bytes.to_vec();
+    message.push(0x80);
+    while message.len() % 64 != 56 {
+        message.push(0);
+    }
+    message.extend_from_slice(&((bytes.len() as u64) * 8).to_be_bytes());
+    for block in message.as_chunks::<64>().0 {
+        let mut words = [0u32; 80];
+        for (word, chunk) in words.iter_mut().zip(block.as_chunks::<4>().0) {
+            *word = u32::from_be_bytes(*chunk);
+        }
+        for i in 16..80 {
+            words[i] = (words[i - 3] ^ words[i - 8] ^ words[i - 14] ^ words[i - 16]).rotate_left(1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e] = state;
+        for (i, word) in words.iter().enumerate() {
+            let (f, k) = match i {
+                0..=19 => ((b & c) | (!b & d), 0x5A82_7999),
+                20..=39 => (b ^ c ^ d, 0x6ED9_EBA1),
+                40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1B_BCDC),
+                _ => (b ^ c ^ d, 0xCA62_C1D6),
+            };
+            let temp = a
+                .rotate_left(5)
+                .wrapping_add(f)
+                .wrapping_add(e)
+                .wrapping_add(k)
+                .wrapping_add(*word);
+            e = d;
+            d = c;
+            c = b.rotate_left(30);
+            b = a;
+            a = temp;
+        }
+        for (slot, add) in state.iter_mut().zip([a, b, c, d, e]) {
+            *slot = slot.wrapping_add(add);
+        }
+    }
+    let mut out = [0u8; 20];
+    for (chunk, word) in out.as_chunks_mut::<4>().0.iter_mut().zip(state) {
+        *chunk = word.to_be_bytes();
+    }
+    out
+}
+
+/// A digest as the lower-case hex the table holds.
+pub fn hex(digest: &[u8; 20]) -> String {
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sha1_matches_the_published_vectors() {
+        // FIPS 180-4's two, the 448-bit one from the standard's own text, and the long one.
+        assert_eq!(hex(&sha1(b"")), "da39a3ee5e6b4b0d3255bfef95601890afd80709");
+        assert_eq!(
+            hex(&sha1(b"abc")),
+            "a9993e364706816aba3e25717850c26c9cd0d89d"
+        );
+        assert_eq!(
+            hex(&sha1(
+                b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"
+            )),
+            "84983e441c3bd26ebaae4aa1f95129e5e54670f1"
+        );
+        assert_eq!(
+            hex(&sha1(&vec![b'a'; 1_000_000])),
+            "34aa973cd4c4daa4f61eeb2bdbad27316534016f"
+        );
+    }
+
+    #[test]
+    fn the_words_are_the_setting_choices() {
+        assert_eq!(WORDS[0], NONE);
+        for variant in VARIANTS {
+            assert!(
+                WORDS.contains(&variant.word),
+                "{} is not a choice",
+                variant.word
+            );
+        }
+        assert_eq!(
+            WORDS.len(),
+            VARIANTS.len() + 1,
+            "one word per variant plus none"
+        );
+    }
+
+    #[test]
+    fn a_variant_without_a_dump_is_refused_rather_than_guessed() {
+        let paths = Paths::new("scratch");
+        let why = load(&paths, "dsp2").expect_err("no dump is pinned");
+        assert_eq!(
+            why,
+            "refused: no pinned dump for dsp2 — set \"Firmware\" for this game in Main menu > \
+             Emulation"
+        );
+    }
+
+    #[test]
+    fn a_missing_file_names_the_setting_and_not_the_folder() {
+        let paths = Paths::new("scratch");
+        let why = load(&paths, "dsp1").expect_err("nothing is there");
+        assert!(
+            why.starts_with("refused: cannot read firmware dsp1.program.rom"),
+            "{why}"
+        );
+        assert!(why.ends_with("Emulation"), "{why}");
+        assert!(
+            !why.contains("scratch"),
+            "the folder stays out of the line: {why}"
+        );
+    }
+
+    #[test]
+    fn a_wrong_length_or_digest_is_refused_with_both_numbers() {
+        // A file that is not the table's length never reaches the hash.
+        let file = &VARIANTS[0].files[0];
+        let why = check(file, &[0u8; 10]).expect_err("wrong length");
+        assert!(why.contains("is 10 bytes, not 6144"), "{why}");
+
+        // Right length, wrong bytes: both digests in the line.
+        let why = check(file, &[0u8; DSP_PROGRAM]).expect_err("wrong digest");
+        assert!(
+            why.contains("firmware dsp1.program.rom has sha-1 "),
+            "{why}"
+        );
+        assert!(
+            why.contains(file.sha1),
+            "the expected digest is named: {why}"
+        );
+        assert!(
+            why.contains(&hex(&sha1(&[0u8; DSP_PROGRAM]))),
+            "the measured digest is named: {why}"
+        );
+    }
+}

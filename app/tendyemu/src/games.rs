@@ -21,13 +21,17 @@ pub const KEYS: [&str; 2] = ["scale", "fullscreen"];
 /// The three keys the systems whose section has `integer_scale` may add.
 const KEYS_INTEGER: [&str; 3] = ["scale", "fullscreen", "integer_scale"];
 
+/// The SNES adds the coprocessor choice: the header cannot say which firmware a chip cartridge
+/// wants, so the game's own file is where the user says it (spec 01 §3.3).
+const KEYS_SNES: [&str; 4] = ["scale", "fullscreen", "integer_scale", "firmware"];
+
 /// The keys a game of `system` may override: the picture every core shares (the pace and palettes
 /// join with the system parity rows, #25–#27). The GBA's section has no integer-scale key.
 pub fn keys(system: SystemKind) -> &'static [&'static str] {
-    if system == SystemKind::Gba {
-        &KEYS
-    } else {
-        &KEYS_INTEGER
+    match system {
+        SystemKind::Gba => &KEYS,
+        SystemKind::Snes => &KEYS_SNES,
+        _ => &KEYS_INTEGER,
     }
 }
 
@@ -197,6 +201,17 @@ pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
         .unwrap_or_default();
     let next = match key {
         "scale" => stepped(&current, step, 1, 6),
+        "firmware" => {
+            let words = crate::firmware::WORDS;
+            let at = words.iter().position(|word| *word == current).unwrap_or(0);
+            let count = words.len();
+            let to = if step < 0 {
+                (at + count - 1) % count
+            } else {
+                (at + 1) % count
+            };
+            words[to].to_string()
+        }
         _ => flipped(&current).to_string(),
     };
     match set(app.paths(), system, crc32, key, &next) {
@@ -228,10 +243,11 @@ pub fn rows(app: &App) -> Vec<Row> {
         let label = match *key {
             "scale" => "Scale (this game)",
             "fullscreen" => "Fullscreen (this game)",
+            "firmware" => "Firmware (this game)",
             _ => "Integer scale (this game)",
         };
         let (kind, value) = match *key {
-            "scale" => (RowKind::Choice, stored.map(str::to_string)),
+            "scale" | "firmware" => (RowKind::Choice, stored.map(str::to_string)),
             _ => (RowKind::Toggle, stored.map(str::to_string)),
         };
         rows.push(Row {

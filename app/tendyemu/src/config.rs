@@ -158,6 +158,7 @@ const NES_KEYS: &[Spec] = &[
 /// `[snes]`: snes `config.rs`'s keys, same names and defaults.
 const SNES_KEYS: &[Spec] = &[
     spec("integer_scale", Kind::Bool, "true"),
+    spec("firmware", Kind::Choice(&crate::firmware::WORDS), "none"),
     spec("muted", Kind::Bool, "false"),
     spec("ff_speed", Kind::Int, "4"),
     spec("channel_voice1", Kind::Bool, "true"),

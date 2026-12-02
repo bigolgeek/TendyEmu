@@ -100,6 +100,12 @@ impl Paths {
         self.system_dir(system).join("recordings")
     }
 
+    /// `<system>/firmware/`: the coprocessor dumps the `[<system>] firmware` setting names. The
+    /// emulator only ever reads it (spec 01 §3.3).
+    pub fn firmware_dir(&self, system: SystemKind) -> PathBuf {
+        self.system_dir(system).join("firmware")
+    }
+
     /// `<system>/cheats/`.
     pub fn cheats_dir(&self, system: SystemKind) -> PathBuf {
         self.system_dir(system).join("cheats")
@@ -127,6 +133,8 @@ impl Paths {
         std::fs::create_dir_all(self.cheats_dir(SystemKind::Gb))?;
         std::fs::create_dir_all(self.cheats_dir(SystemKind::Nes))?;
         std::fs::create_dir_all(self.movies_dir(SystemKind::Nes))?;
+        // The SNES coprocessor dumps live in one folder of their own (spec 01 §3.3).
+        std::fs::create_dir_all(self.firmware_dir(SystemKind::Snes))?;
         Ok(())
     }
 }
@@ -203,6 +211,10 @@ mod tests {
             paths.keys_file(SystemKind::Gb),
             PathBuf::from("scratch").join("gb").join("keys.txt")
         );
+        assert_eq!(
+            paths.firmware_dir(SystemKind::Snes),
+            PathBuf::from("scratch").join("snes").join("firmware")
+        );
     }
 
     #[test]
@@ -231,6 +243,7 @@ mod tests {
         assert!(paths.cheats_dir(SystemKind::Gb).is_dir());
         assert!(paths.cheats_dir(SystemKind::Nes).is_dir());
         assert!(paths.movies_dir(SystemKind::Nes).is_dir());
+        assert!(paths.firmware_dir(SystemKind::Snes).is_dir());
         assert!(!paths.config_file().exists());
         let _ = std::fs::remove_dir_all(&root);
     }
