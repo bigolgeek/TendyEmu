@@ -122,11 +122,30 @@ pub(super) fn dispatch(
             }
             false
         }
-        G_TRI2 | G_QUAD => {
-            let (a0, a1, a2) = unpack_f3dex2_tri(w0);
-            let (b0, b1, b2) = unpack_f3dex2_tri(w1);
-            state.draw_triangle(a0, a1, a2, 0, out);
-            state.draw_triangle(b0, b1, b2, 0, out);
+        G_TRI2 => {
+            if *active_ucode != GfxUcode::L3dex {
+                let (a0, a1, a2) = unpack_f3dex2_tri(w0);
+                let (b0, b1, b2) = unpack_f3dex2_tri(w1);
+                state.draw_triangle(a0, a1, a2, 0, out);
+                state.draw_triangle(b0, b1, b2, 0, out);
+            }
+            false
+        }
+        G_QUAD => {
+            if *active_ucode == GfxUcode::L3dex {
+                // `gspL3DEX` uses opcode `0xB5` for `G_LINE3D` (`gSPLineW3D`, `F3DEX_GBI` `gbi.h`):
+                // `w1[31:24]=flag`, `w1[23:16]=v0*2`, `w1[15:8]=v1*2`, `w1[7:0]=wd`.
+                let flag = ((w1 >> 24) & 0xFF) as u8;
+                let v0 = (((w1 >> 16) & 0xFF) as usize) / 2;
+                let v1 = (((w1 >> 8) & 0xFF) as usize) / 2;
+                let wd = (w1 & 0xFF) as u8;
+                state.draw_line(v0, v1, wd, flag, out);
+            } else {
+                let (a0, a1, a2) = unpack_f3dex2_tri(w0);
+                let (b0, b1, b2) = unpack_f3dex2_tri(w1);
+                state.draw_triangle(a0, a1, a2, 0, out);
+                state.draw_triangle(b0, b1, b2, 0, out);
+            }
             false
         }
         G_MODIFYVTX => {
@@ -144,8 +163,11 @@ pub(super) fn dispatch(
             false
         }
         G_TRI1 => {
-            let (i0, i1, i2) = unpack_f3dex2_tri(w1);
-            state.draw_triangle(i0, i1, i2, 0, out);
+            // `gspL3DEX` treats triangle opcodes as no-ops (`ultra64.ca` `gSPLine3D`).
+            if *active_ucode != GfxUcode::L3dex {
+                let (i0, i1, i2) = unpack_f3dex2_tri(w1);
+                state.draw_triangle(i0, i1, i2, 0, out);
+            }
             false
         }
         G_TEXRECT | G_TEXRECTFLIP => {
