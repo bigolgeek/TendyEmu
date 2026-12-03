@@ -10,11 +10,11 @@ use crate::rdram::Rdram;
 
 #[cfg(test)]
 use super::OsTask;
+#[cfg(test)]
+use super::gfx_hle::read_ucode_data;
 use super::gfx_hle::{
     GfxHleState, GfxUcode, MAX_F3DEX2_DL_DEPTH, find_subslice, unpack_f3dex2_tri,
 };
-#[cfg(test)]
-use super::gfx_hle::read_ucode_data;
 
 /// Maximum display list call stack depth in F3DEX (`ultra64.ca` `gSPDisplayList`).
 pub(super) const MAX_F3DEX_DL_DEPTH: usize = 18;

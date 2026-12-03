@@ -247,8 +247,7 @@ impl Cop0 {
         debug_assert!(cycles < self.cycles_to_compare());
         self.count = self.count.wrapping_add((cycles >> 1) as u32);
         if self.wired > 31 || self.random < self.wired || self.random > 31 {
-            while cycles > 0 && (self.wired > 31 || self.random < self.wired || self.random > 31)
-            {
+            while cycles > 0 && (self.wired > 31 || self.random < self.wired || self.random > 31) {
                 if self.random == self.wired || self.random == 0 {
                     self.random = 31;
                 } else {

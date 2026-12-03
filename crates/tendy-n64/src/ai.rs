@@ -266,7 +266,10 @@ impl Ai {
         }
         let vi_clk = vi_clock_hz(tv);
         let ai_period = CPU_CLOCK_HZ * (u64::from(self.dacrate) + 1);
-        ai_period.saturating_sub(self.ai_acc).div_ceil(vi_clk).max(1)
+        ai_period
+            .saturating_sub(self.ai_acc)
+            .div_ceil(vi_clk)
+            .max(1)
     }
 
     /// Advances AI DMA and integer resampling by `cycles` CPU cycles.

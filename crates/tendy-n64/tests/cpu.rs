@@ -683,13 +683,13 @@ fn batched_run_frame_and_idle_skip_match_single_step_bit_exact() {
             i_type(0x04, 0, 0, -1)
         };
         let prog = [
-            u_type(0x0F, 0, 8, 0xA440), // 0x1000: LUI t0, 0xA440 (VI)
-            i_type(0x0D, 0, 9, 200),    // 0x1004: ORI t1, r0, 200
-            i_type(0x2B, 8, 9, 0x000C), // 0x1008: SW t1, VI_V_INTR
-            u_type(0x0F, 0, 8, 0xA430), // 0x100C: LUI t0, 0xA430 (MI)
-            i_type(0x0D, 0, 9, 1 << 7), // 0x1010: ORI t1, r0, SET_VI_MASK
-            i_type(0x2B, 8, 9, 0x000C), // 0x1014: SW t1, MI_MASK
-            u_type(0x0F, 0, 9, 0x0001), // 0x1018: LUI t1, 1
+            u_type(0x0F, 0, 8, 0xA440),           // 0x1000: LUI t0, 0xA440 (VI)
+            i_type(0x0D, 0, 9, 200),              // 0x1004: ORI t1, r0, 200
+            i_type(0x2B, 8, 9, 0x000C),           // 0x1008: SW t1, VI_V_INTR
+            u_type(0x0F, 0, 8, 0xA430),           // 0x100C: LUI t0, 0xA430 (MI)
+            i_type(0x0D, 0, 9, 1 << 7),           // 0x1010: ORI t1, r0, SET_VI_MASK
+            i_type(0x2B, 8, 9, 0x000C),           // 0x1014: SW t1, MI_MASK
+            u_type(0x0F, 0, 9, 0x0001),           // 0x1018: LUI t1, 1
             u_type(0x0D, 9, 9, 0x8401), // 0x101C: ORI t1, t1, 0x8401 (Compare=65536+... Status)
             0x4080_0000 | (9 << 16) | (11 << 11), // 0x1020: MTC0 t1, Compare
             0x4080_0000 | (9 << 16) | (12 << 11), // 0x1024: MTC0 t1, Status (IE | IM2 | IM7)
@@ -725,7 +725,10 @@ fn batched_run_frame_and_idle_skip_match_single_step_bit_exact() {
         assert_eq!(m_fast.cpu.cop0.epc, m_step.cpu.cop0.epc);
         assert_eq!(m_fast.bus.mi, m_step.bus.mi);
         assert_eq!(m_fast.bus.vi.v_current(), m_step.bus.vi.v_current());
-        assert_eq!(m_fast.bus.rdram.read_u32(0x2000), m_step.bus.rdram.read_u32(0x2000));
+        assert_eq!(
+            m_fast.bus.rdram.read_u32(0x2000),
+            m_step.bus.rdram.read_u32(0x2000)
+        );
         assert!(m_fast.bus.rdram.read_u32(0x2000) > 1);
     }
 }
@@ -755,13 +758,13 @@ fn cpu_frame_time() {
     // 2. 100% active non-idle ALU + load/store + branch loop (no idle skipping).
     let mut active_m = Machine::blank(BASE_RDRAM_BYTES);
     let active_prog = [
-        u_type(0x0F, 0, 8, 0x8001),       // LUI t0, 0x8001
-        i_type(0x09, 9, 9, 1),            // ADDIU t1, t1, 1
-        r_type(9, 10, 10, 0, 0x21),       // ADDU t2, t1, t2
-        i_type(0x2B, 8, 10, 0),           // SW t2, 0(t0)
-        i_type(0x23, 8, 11, 0),           // LW t3, 0(t0)
-        i_type(0x05, 9, 0, -5),           // BNE t1, r0, back to ADDIU
-        r_type(10, 11, 10, 0, 0x26),      // XOR t2, t2, t3 (delay slot)
+        u_type(0x0F, 0, 8, 0x8001),  // LUI t0, 0x8001
+        i_type(0x09, 9, 9, 1),       // ADDIU t1, t1, 1
+        r_type(9, 10, 10, 0, 0x21),  // ADDU t2, t1, t2
+        i_type(0x2B, 8, 10, 0),      // SW t2, 0(t0)
+        i_type(0x23, 8, 11, 0),      // LW t3, 0(t0)
+        i_type(0x05, 9, 0, -5),      // BNE t1, r0, back to ADDIU
+        r_type(10, 11, 10, 0, 0x26), // XOR t2, t2, t3 (delay slot)
     ];
     active_m.bus.write_words(0x1000, &active_prog);
     active_m.cpu.set_pc(KSEG0_BASE | 0x1000);
@@ -774,5 +777,7 @@ fn cpu_frame_time() {
     }
     let active_ms = (t_active.elapsed().as_secs_f64() * 1000.0) / 120.0;
 
-    println!("cpu_frame_time: idle={idle_ms:.3} ms/frame, active={active_ms:.3} ms/frame (120 frames)");
+    println!(
+        "cpu_frame_time: idle={idle_ms:.3} ms/frame, active={active_ms:.3} ms/frame (120 frames)"
+    );
 }
