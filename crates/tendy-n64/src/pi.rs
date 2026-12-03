@@ -77,7 +77,9 @@ impl DomainTiming {
             let until_boundary = page_size - (addr & page_mask);
             let chunk = remaining.min(until_boundary);
             let halfwords = chunk.div_ceil(2) as u64;
-            rcp_cycles += lat_cycles + halfwords * pwd_cycles + rls_cycles;
+            // `PWD` is active strobe width and `RLS` is recovery held high between each 16-bit
+            // halfword transfer (`n64brew`, "Peripheral Interface").
+            rcp_cycles += lat_cycles + halfwords * (pwd_cycles + rls_cycles);
             addr = addr.wrapping_add(chunk);
             remaining -= chunk;
         }
@@ -91,9 +93,7 @@ impl DomainTiming {
     pub fn single_access_cpu_cycles(self) -> u64 {
         let rcp_cycles = u64::from(self.lat)
             + 1
-            + 2 * (u64::from(self.pwd) + 1)
-            + u64::from(self.rls & 0x03)
-            + 1;
+            + 2 * (u64::from(self.pwd) + 1 + u64::from(self.rls & 0x03) + 1);
         (rcp_cycles * 3 / 2).max(1)
     }
 }

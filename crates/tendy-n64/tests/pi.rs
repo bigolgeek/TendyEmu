@@ -154,7 +154,7 @@ fn cart_rom_reads_through_pi_dma() {
         rls: 0x03,
     }
     .dma_cpu_cycles(0x1000_2000, PAYLOAD_LEN as u32);
-    assert_eq!(expected_dma_cycles, 7399);
+    assert_eq!(expected_dma_cycles, 8929);
 
     // Advance until halfway through the DMA: still busy, IRQ not raised yet.
     machine.run_cycles(expected_dma_cycles / 2);
@@ -552,4 +552,35 @@ fn pi_io_busy_latches_write_word_and_rejects_colliding_writes() {
     assert!(!machine.bus.pi.io_busy);
     assert!(!machine.bus.pi.error);
     assert_eq!(machine.bus.read_u32(0x1000_0100), 0x4E36_3420);
+}
+
+#[test]
+fn pi_rls_charges_per_halfword_and_dmem_fetch_charges_sysad_latency() {
+    // n64brew "Peripheral Interface": RLS + 1 is held high between each 16-bit halfword.
+    let base = DomainTiming {
+        lat: 0x40,
+        pwd: 0x12,
+        pgs: 0x07,
+        rls: 0x00,
+    };
+    let slower_rls = DomainTiming { rls: 0x03, ..base };
+    assert_eq!(
+        slower_rls.dma_cpu_cycles(0x1000_0000, 512) - base.dma_cpu_cycles(0x1000_0000, 512),
+        256 * 3 * 3 / 2
+    );
+
+    // n64brew "Memory map" / "SysAD Interface": uncached SP DMEM execution takes ~5 cycles/step,
+    // and boot setup does not leave phantom stall cycles before CPU execution begins.
+    let mut rom = build_synthetic_cart(0x37, 0x12, 0x40, 0x8000_0400, 0x1000);
+    let nop_loop = [i_type(0x04, 0, 0, -1), NOP];
+    for (i, &w) in nop_loop.iter().enumerate() {
+        let off = 0x40 + i * 4;
+        rom[off..off + 4].copy_from_slice(&w.to_be_bytes());
+    }
+    let cart = Cartridge::new(rom).expect("synthetic cart");
+    let mut machine = Machine::new(cart);
+    assert_eq!(machine.cycles(), 0);
+    machine.run_steps(4);
+    assert_eq!(machine.cycles(), 20);
+    assert_eq!(machine.cpu.cop0.count, 10);
 }
