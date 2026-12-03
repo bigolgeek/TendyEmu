@@ -3396,3 +3396,96 @@ fn fast3d_default_viewport_is_upright() {
     let (yh, ym, yl) = viewport_triangle_rows(false, [640, 480, 511, 0], [640, 480, 511, 0]);
     assert_eq!((yh, ym, yl), (60 * 4, 180 * 4, 180 * 4));
 }
+
+/// Draws one clip triangle with `G_CULL_BACK` under a viewport whose `vscale[1]` is
+/// `vscale_y`, and returns the number of words the RDP received.
+///
+/// `(0, +0.5), (-0.5, -0.5), (+0.5, -0.5)` in clip space is counter-clockwise; `reverse` sends
+/// the same vertices clockwise.
+fn cull_back_words(vscale_y: i16, reverse: bool) -> usize {
+    let mut rdram = Rdram::new_4mb();
+    let dmem = [0u8; SP_DMEM_SIZE];
+    let ucode_data_addr = 0x0001_0000;
+    let vp_addr = 0x0002_0000;
+    let proj_addr = 0x0002_0100;
+    let vtx_addr = 0x0002_0200;
+    let dl_addr = 0x0003_0000;
+
+    write_viewport(
+        &mut rdram,
+        vp_addr,
+        [512, vscale_y, 511, 0],
+        [640, 480, 511, 0],
+    );
+    write_mtx(
+        &mut rdram,
+        proj_addr,
+        &[
+            [0x0000_0200, 0, 0, 0],
+            [0, 0x0000_0200, 0, 0],
+            [0, 0, 0x0000_0200, 0],
+            [0, 0, 0, 0x0001_0000],
+        ],
+    );
+    write_vtx(&mut rdram, vtx_addr, [0, 64, 0], [0, 0], [255, 0, 0, 255]);
+    write_vtx(
+        &mut rdram,
+        vtx_addr + 16,
+        [-64, -64, 0],
+        [0, 0],
+        [0, 0, 255, 255],
+    );
+    write_vtx(
+        &mut rdram,
+        vtx_addr + 32,
+        [64, -64, 0],
+        [0, 0],
+        [0, 0, 255, 255],
+    );
+
+    write_dl(
+        &mut rdram,
+        dl_addr,
+        &[
+            cmd_movemem(G_MV_VIEWPORT, 16, vp_addr),
+            cmd_mtx(proj_addr, G_MTX_PROJECTION | G_MTX_LOAD | G_MTX_NOPUSH),
+            (
+                (G_SETGEOMETRYMODE as u32) << 24,
+                G_SHADE | G_SHADING_SMOOTH | G_CULL_BACK,
+            ),
+            cmd_vtx(vtx_addr, 3, 0),
+            if reverse {
+                cmd_tri1(0, 2, 1, 0)
+            } else {
+                cmd_tri1(0, 1, 2, 0)
+            },
+            ((G_ENDDL as u32) << 24, 0),
+        ],
+    );
+
+    let task = make_fast3d_task(&mut rdram, ucode_data_addr, dl_addr);
+    run_gfx_task(&task, &dmem, &rdram).len()
+}
+
+#[test]
+fn fast3d_cull_back_ignores_the_sign_of_viewport_vscale_y() {
+    // `gSPViewport` only "scale[s] the normalized homogeneous coordinates after 4x4 projection
+    // transformation" (`ultra64.ca` Functions Reference v5.1, `gSPViewport`), and screen Y runs
+    // downwards, so a signed area measured after that mapping flips sign with `vscale[1]`.
+    // Culling must therefore be decided on the clip triangle: `G_CULL_BACK` has to drop the
+    // same face whether the cart's viewport mirrors Y or not. Before this test the same
+    // triangle was kept under `vscale[1] = +512` and dropped under `-512`; that is what turned
+    // Banjo-Kazooie's frame 600 black (185 emitted triangles became 69, the complement).
+    for vscale_y in [512, -512] {
+        assert_eq!(
+            cull_back_words(vscale_y, false),
+            0,
+            "counter-clockwise clip triangle must be culled for vscale[1] = {vscale_y}"
+        );
+        assert_eq!(
+            cull_back_words(vscale_y, true),
+            12,
+            "clockwise clip triangle must survive for vscale[1] = {vscale_y}"
+        );
+    }
+}

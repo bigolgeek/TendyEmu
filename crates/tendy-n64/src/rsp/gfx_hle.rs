@@ -2221,14 +2221,35 @@ impl GfxHleState {
         let sv1 = self.project_vertex(cv1, min_cw, persp_tex);
         let sv2 = self.project_vertex(cv2, min_cw, persp_tex);
 
-        // Screen-space signed area for backface/frontface culling. The N64 front face is
-        // the counter-clockwise one: "planes that are rendered by connecting vertices in a
-        // counter-clockwise manner become the front" (`ultra64.ca` N64 Introductory Manual
-        // 3.2.2, "Using Vertices, Edges and Planes"). With screen X right and screen Y
-        // down that winding has a negative signed area, so `G_CULL_BACK` drops positive
-        // areas and `G_CULL_FRONT` drops negative ones.
-        let area = i128::from(sv1.x_16 - sv0.x_16) * i128::from(sv2.y_16 - sv0.y_16)
-            - i128::from(sv1.y_16 - sv0.y_16) * i128::from(sv2.x_16 - sv0.x_16);
+        // Signed area used for backface/frontface culling, taken from whichever triangle still
+        // says where the vertices land.
+        //
+        // `gSPViewport` maps the normalized coordinates onto the screen with `vscale` ("the
+        // scale applied to the normalized homogeneous coordinates after 4x4 projection
+        // transformation", `ultra64.ca` Functions Reference v5.1, `gSPViewport`), and screen Y
+        // runs downwards, so a signed area measured after that mapping changes sign whenever
+        // the sign of `vscale[1]` differs between carts: `G_CULL_BACK` would then throw away
+        // exactly the faces the cart asked to keep (Banjo-Kazooie frame 600: 185 emitted front
+        // faces became 69, the complement of the set, and the scene went black). Measured on
+        // the clip triangle the winding no longer depends on the viewport, and it is still the
+        // winding the old code culled: with the SDK's positive `vscale` the screen-space area
+        // had the sign of this one, so no cart changes which faces it shows. Near-plane
+        // clipping leaves `w > 0` on every surviving vertex, so the undivided cross product
+        // has the same sign as the perspective-divided one.
+        //
+        // `gSPModifyVertex` (`G_MW_POINTS`) replaces the projected position outright and
+        // leaves `cx = cy = 0`, so such a triangle has no clip winding to test; its screen
+        // coordinates are the only ones that mean anything, and they are used instead.
+        let overridden = cv0.screen_override.is_some()
+            || cv1.screen_override.is_some()
+            || cv2.screen_override.is_some();
+        let area = if overridden {
+            i128::from(sv1.x_16 - sv0.x_16) * i128::from(sv2.y_16 - sv0.y_16)
+                - i128::from(sv1.y_16 - sv0.y_16) * i128::from(sv2.x_16 - sv0.x_16)
+        } else {
+            i128::from(cv1.cx - cv0.cx) * i128::from(cv2.cy - cv0.cy)
+                - i128::from(cv1.cy - cv0.cy) * i128::from(cv2.cx - cv0.cx)
+        };
         if area == 0 {
             return;
         }
