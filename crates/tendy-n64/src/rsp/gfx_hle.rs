@@ -17,8 +17,8 @@ use super::{OsTask, SP_DMEM_SIZE};
 
 /// Maximum display list call stack depth in Fast3D (`libultra gbi.h`).
 const MAX_FAST3D_DL_DEPTH: usize = 10;
-/// Maximum display list call stack depth in F3DEX2 (`ultra64.ca` `gSPDisplayList`).
-const MAX_F3DEX2_DL_DEPTH: usize = 18;
+/// Maximum display list call stack depth in F3DEX2 / S2DEX (`ultra64.ca` `gSPDisplayList`).
+pub(crate) const MAX_F3DEX2_DL_DEPTH: usize = 18;
 /// Maximum modelview matrix stack depth in Fast3D (`libultra gbi.h`).
 const MAX_FAST3D_MTX_DEPTH: usize = 10;
 /// Maximum modelview matrix stack depth in F3DEX2 (`ultra64.ca` `gSPMatrix`).
@@ -222,7 +222,11 @@ pub enum GfxUcode {
     Fast3D,
     /// F3DEX2 (`gspF3DEX2` / `F3DZEX` / `F3DLX2`) microcode family.
     F3dex2,
-    /// Recognized newer/other microcode family (e.g. F3DEX, L3DEX2, S2DEX) not yet implemented.
+    /// S2DEX (`gspS2DEX` 1.x, `F3DEX_GBI`) 2D sprite/background microcode.
+    S2dex,
+    /// S2DEX2 (`gspS2DEX` 2.x / `S2DEX2`, `F3DEX_GBI_2`) 2D sprite/background microcode.
+    S2dex2,
+    /// Recognized newer/other microcode family (e.g. F3DEX, L3DEX2) not yet implemented.
     Unsupported,
     /// Unrecognized or empty `ucode_data`.
     Unknown,
@@ -240,28 +244,40 @@ pub fn identify_ucode(task: &OsTask, rdram: &Rdram) -> GfxUcode {
     for (i, byte) in buf.iter_mut().enumerate() {
         *byte = rdram.read_u8(base.wrapping_add(i as u32));
     }
+    identify_ucode_bytes(&buf)
+}
 
+pub(crate) fn identify_ucode_bytes(buf: &[u8]) -> GfxUcode {
     // Check F3DEX2-family markers before F3DEX / Fast3D markers.
     const F3DEX2_MARKERS: &[&[u8]] = &[b"F3DEX2", b"F3DZEX", b"F3DLX2"];
     for marker in F3DEX2_MARKERS {
-        if find_subslice(&buf, marker).is_some() {
+        if find_subslice(buf, marker).is_some() {
             return GfxUcode::F3dex2;
         }
     }
 
+    // Check S2DEX2 (2.x / `S2DEX2`) before S2DEX 1.x.
+    if find_subslice(buf, b"S2DEX2").is_some()
+        || (find_subslice(buf, b"S2DEX").is_some() && find_subslice(buf, b" 2.").is_some())
+    {
+        return GfxUcode::S2dex2;
+    }
+    if find_subslice(buf, b"S2DEX").is_some() {
+        return GfxUcode::S2dex;
+    }
+
     // Check remaining unsupported newer families before Fast3D markers.
-    const UNSUPPORTED_MARKERS: &[&[u8]] = &[
-        b"F3DEX", b"F3DLX", b"F3DLP", b"F3DAM", b"S2DEX", b"L3DEX2", b"L3DEX",
-    ];
+    const UNSUPPORTED_MARKERS: &[&[u8]] =
+        &[b"F3DEX", b"F3DLX", b"F3DLP", b"F3DAM", b"L3DEX2", b"L3DEX"];
     for marker in UNSUPPORTED_MARKERS {
-        if find_subslice(&buf, marker).is_some() {
+        if find_subslice(buf, marker).is_some() {
             return GfxUcode::Unsupported;
         }
     }
 
     const FAST3D_MARKERS: &[&[u8]] = &[b"RSP SW Version", b"Fast3D", b"F3D"];
     for marker in FAST3D_MARKERS {
-        if find_subslice(&buf, marker).is_some() {
+        if find_subslice(buf, marker).is_some() {
             return GfxUcode::Fast3D;
         }
     }
@@ -297,7 +313,10 @@ fn dispatch_rdp_commands(words: &[u64], rdram: &mut Rdram, rdp: &mut Rdp) {
 /// Unknown or unsupported microcode tasks return an empty `Vec` without panicking.
 pub fn run_gfx_task(task: &OsTask, _dmem: &[u8; SP_DMEM_SIZE], rdram: &Rdram) -> Vec<u64> {
     let ucode = identify_ucode(task, rdram);
-    if !matches!(ucode, GfxUcode::Fast3D | GfxUcode::F3dex2) {
+    if !matches!(
+        ucode,
+        GfxUcode::Fast3D | GfxUcode::F3dex2 | GfxUcode::S2dex | GfxUcode::S2dex2
+    ) {
         return Vec::new();
     }
 
@@ -487,26 +506,26 @@ impl ClipVertex {
 
 /// Screen-space vertex prepared for RDP triangle setup.
 #[derive(Clone, Copy, Debug)]
-struct ScreenVertex {
+pub(crate) struct ScreenVertex {
     /// Screen X in `S15.16` fixed-point pixels.
-    x_16: i32,
+    pub x_16: i32,
     /// Screen Y in `S15.16` fixed-point pixels.
-    y_16: i32,
+    pub y_16: i32,
     /// Screen Y quantized to `s11.2` quarter-pixels.
-    y_qtr: i32,
+    pub y_qtr: i32,
     /// Screen Z in `S15.16` (`0x0000..=0x7FC0`).
-    z_16: i32,
+    pub z_16: i32,
     /// Perspective `S` in `S15.16` (scaled by `min_cw / cw` when `persp_tex_en`).
-    s_16: i32,
+    pub s_16: i32,
     /// Perspective `T` in `S15.16`.
-    t_16: i32,
+    pub t_16: i32,
     /// Perspective `W` (`1/W`) in `S15.16` (`0x7FFF << 16` at `min_cw`).
-    w_16: i32,
+    pub w_16: i32,
     /// RGBA `[R, G, B, A]` in `S15.16` (`0..=255 << 16`).
-    rgba_16: [i32; 4],
+    pub rgba_16: [i32; 4],
 }
 
-struct GfxHleState {
+pub(crate) struct GfxHleState {
     segments: [u32; 16],
     projection: Matrix,
     modelview_stack: [Matrix; MAX_F3DEX2_MTX_DEPTH],
@@ -519,8 +538,8 @@ struct GfxHleState {
     num_lights: usize,
     geometry_mode: u32,
     geo: GeoModeLayout,
-    other_mode_h: u32,
-    other_mode_l: u32,
+    pub other_mode_h: u32,
+    pub other_mode_l: u32,
     texture_on: bool,
     texture_tile: u8,
     texture_level: u8,
@@ -533,18 +552,19 @@ struct GfxHleState {
     fog_mul: i16,
     fog_off: i16,
     persp_norm: u32,
-    rdp_half_1: u32,
-    rdp_half_2: u32,
+    pub rdp_half_1: u32,
+    pub rdp_half_2: u32,
     vtx_cache: [CachedVertex; MAX_F3DEX2_VTX_CACHE],
     max_dl_depth: usize,
     max_mtx_depth: usize,
     max_vtx_cache: usize,
-    skipped_commands: usize,
+    pub skipped_commands: usize,
+    pub s2dex: super::s2dex::S2dexState,
 }
 
 impl GfxHleState {
     fn new(ucode: GfxUcode) -> Self {
-        let is_f3dex2 = ucode == GfxUcode::F3dex2;
+        let is_f3dex2 = matches!(ucode, GfxUcode::F3dex2 | GfxUcode::S2dex | GfxUcode::S2dex2);
         Self {
             segments: [0; 16],
             projection: Matrix::identity(),
@@ -592,11 +612,12 @@ impl GfxHleState {
                 MAX_FAST3D_VTX_CACHE
             },
             skipped_commands: 0,
+            s2dex: super::s2dex::S2dexState::new(),
         }
     }
 
     #[inline]
-    fn resolve_addr(&self, seg_addr: u32) -> u32 {
+    pub(crate) fn resolve_addr(&self, seg_addr: u32) -> u32 {
         let seg = ((seg_addr >> 24) & 0x0F) as usize;
         let off = seg_addr & 0x00FF_FFFF;
         self.segments[seg].wrapping_add(off) & 0x00FF_FFFF
@@ -614,7 +635,7 @@ impl GfxHleState {
 
     fn execute_display_list(
         &mut self,
-        ucode: GfxUcode,
+        mut active_ucode: GfxUcode,
         entry_addr: u32,
         rdram: &Rdram,
         out: &mut Vec<u64>,
@@ -628,18 +649,83 @@ impl GfxHleState {
             let w1 = rdram.read_u32(pc.wrapping_add(4));
             pc = pc.wrapping_add(8);
 
-            let done = match ucode {
+            let done = match active_ucode {
                 GfxUcode::Fast3D => {
                     self.dispatch_fast3d(w0, w1, &mut dl_stack, &mut dl_sp, &mut pc, rdram, out)
                 }
-                GfxUcode::F3dex2 => {
-                    self.dispatch_f3dex2(w0, w1, &mut dl_stack, &mut dl_sp, &mut pc, rdram, out)
-                }
+                GfxUcode::F3dex2 => self.dispatch_f3dex2(
+                    &mut active_ucode,
+                    w0,
+                    w1,
+                    &mut dl_stack,
+                    &mut dl_sp,
+                    &mut pc,
+                    rdram,
+                    out,
+                ),
+                GfxUcode::S2dex | GfxUcode::S2dex2 => super::s2dex::dispatch_s2dex(
+                    self,
+                    &mut active_ucode,
+                    w0,
+                    w1,
+                    &mut dl_stack,
+                    &mut dl_sp,
+                    &mut pc,
+                    rdram,
+                    out,
+                ),
                 GfxUcode::Unsupported | GfxUcode::Unknown => true,
             };
             if done {
                 break;
             }
+        }
+    }
+
+    /// Handles `G_LOAD_UCODE` (`gSPLoadUcodeEx` paired with `G_RDPHALF_1` carrying `uc_dstart`),
+    /// switching between supported microcodes (e.g., F3DEX2 <-> S2DEX2) inside one task.
+    pub(crate) fn try_load_ucode(
+        &mut self,
+        active_ucode: &mut GfxUcode,
+        w0: u32,
+        _w1: u32,
+        rdram: &Rdram,
+    ) {
+        if self.rdp_half_1 == 0 {
+            self.skipped_commands += 1;
+            return;
+        }
+        let dstart = self.resolve_addr(self.rdp_half_1);
+        let dsize = (((w0 & 0xFFFF) as usize) + 1).min(MAX_UCODE_DATA_SCAN);
+        let mut buf = vec![0u8; dsize];
+        for (i, byte) in buf.iter_mut().enumerate() {
+            *byte = rdram.read_u8(dstart.wrapping_add(i as u32));
+        }
+        let next = identify_ucode_bytes(&buf);
+        if matches!(
+            next,
+            GfxUcode::Fast3D | GfxUcode::F3dex2 | GfxUcode::S2dex | GfxUcode::S2dex2
+        ) {
+            *active_ucode = next;
+            let is_f3dex2 = matches!(next, GfxUcode::F3dex2 | GfxUcode::S2dex | GfxUcode::S2dex2);
+            self.geo = if is_f3dex2 { F3DEX2_GEO } else { FAST3D_GEO };
+            self.max_dl_depth = if is_f3dex2 {
+                MAX_F3DEX2_DL_DEPTH
+            } else {
+                MAX_FAST3D_DL_DEPTH
+            };
+            self.max_mtx_depth = if is_f3dex2 {
+                MAX_F3DEX2_MTX_DEPTH
+            } else {
+                MAX_FAST3D_MTX_DEPTH
+            };
+            self.max_vtx_cache = if is_f3dex2 {
+                MAX_F3DEX2_VTX_CACHE
+            } else {
+                MAX_FAST3D_VTX_CACHE
+            };
+        } else {
+            self.skipped_commands += 1;
         }
     }
 
@@ -744,6 +830,7 @@ impl GfxHleState {
     #[allow(clippy::too_many_arguments)]
     fn dispatch_f3dex2(
         &mut self,
+        active_ucode: &mut GfxUcode,
         w0: u32,
         w1: u32,
         dl_stack: &mut [u32; MAX_F3DEX2_DL_DEPTH],
@@ -793,10 +880,10 @@ impl GfxHleState {
             | f3dex2::G_SPECIAL_3
             | f3dex2::G_SPECIAL_2
             | f3dex2::G_SPECIAL_1
-            | f3dex2::G_DMA_IO
-            | f3dex2::G_LOAD_UCODE => {
+            | f3dex2::G_DMA_IO => {
                 self.skipped_commands += 1;
             }
+            f3dex2::G_LOAD_UCODE => self.try_load_ucode(active_ucode, w0, w1, rdram),
             f3dex2::G_TEXTURE => self.set_texture(
                 ((w0 >> 11) & 0x07) as u8,
                 ((w0 >> 8) & 0x07) as u8,
@@ -871,7 +958,7 @@ impl GfxHleState {
     }
 
     #[inline]
-    fn dl_step(
+    pub(crate) fn dl_step(
         &self,
         dl_stack: &mut [u32; MAX_F3DEX2_DL_DEPTH],
         dl_sp: &mut usize,
@@ -892,7 +979,11 @@ impl GfxHleState {
     }
 
     #[inline]
-    fn dl_return(dl_stack: &[u32; MAX_F3DEX2_DL_DEPTH], dl_sp: &mut usize, pc: &mut u32) -> bool {
+    pub(crate) fn dl_return(
+        dl_stack: &[u32; MAX_F3DEX2_DL_DEPTH],
+        dl_sp: &mut usize,
+        pc: &mut u32,
+    ) -> bool {
         if *dl_sp == 0 {
             return true;
         }
@@ -902,7 +993,7 @@ impl GfxHleState {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn emit_texrect(
+    pub(crate) fn emit_texrect(
         &self,
         w0: u32,
         w1: u32,
@@ -933,20 +1024,20 @@ impl GfxHleState {
     }
 
     #[inline]
-    fn emit_rdp_setothermode(&mut self, w0: u32, w1: u32, out: &mut Vec<u64>) {
+    pub(crate) fn emit_rdp_setothermode(&mut self, w0: u32, w1: u32, out: &mut Vec<u64>) {
         self.other_mode_h = w0 & 0x00FF_FFFF;
         self.other_mode_l = w1;
         out.push((u64::from(w0) << 32) | u64::from(w1));
     }
 
     #[inline]
-    fn emit_rdp_img(&self, w0: u32, w1: u32, out: &mut Vec<u64>) {
+    pub(crate) fn emit_rdp_img(&self, w0: u32, w1: u32, out: &mut Vec<u64>) {
         let phys = self.resolve_addr(w1);
         out.push((u64::from(w0) << 32) | u64::from(phys));
     }
 
     #[inline]
-    fn encode_set_other_modes(&self) -> u64 {
+    pub(crate) fn encode_set_other_modes(&self) -> u64 {
         (u64::from(G_RDPSETOTHERMODE) << 56)
             | (u64::from(self.other_mode_h & 0x00FF_FFFF) << 32)
             | u64::from(self.other_mode_l)
@@ -1142,7 +1233,7 @@ impl GfxHleState {
     }
 
     #[inline]
-    fn moveword_segment(&mut self, offset: u16, w1: u32) {
+    pub(crate) fn moveword_segment(&mut self, offset: u16, w1: u32) {
         let seg = ((offset as usize) / 4) & 0x0F;
         self.segments[seg] = w1 & 0x00FF_FFFF;
     }
@@ -1610,8 +1701,29 @@ impl GfxHleState {
             return;
         }
 
+        let shade = (self.geometry_mode & self.geo.shade) != 0;
+        let texture = self.texture_on;
+        let zbuffer = (self.geometry_mode & self.geo.zbuffer) != 0;
+        self.emit_screen_triangle(
+            [sv0, sv1, sv2],
+            shade,
+            texture,
+            zbuffer,
+            self.texture_tile,
+            out,
+        );
+    }
+
+    pub(crate) fn emit_screen_triangle(
+        &self,
+        mut verts: [ScreenVertex; 3],
+        shade: bool,
+        texture: bool,
+        zbuffer: bool,
+        tile: u8,
+        out: &mut Vec<u64>,
+    ) {
         // Sort vertices top-to-bottom by Y (`yh <= ym <= yl`, n64brew "Reality Display Processor/Commands").
-        let mut verts = [sv0, sv1, sv2];
         if verts[0].y_qtr > verts[1].y_qtr {
             verts.swap(0, 1);
         }
@@ -1670,17 +1782,13 @@ impl GfxHleState {
             .wrapping_add(((i128::from(dxmdy) * dy_sub) >> 16) as i32);
         let xl = vm.x_16;
 
-        let shade = (self.geometry_mode & self.geo.shade) != 0;
-        let texture = self.texture_on;
-        let zbuffer = (self.geometry_mode & self.geo.zbuffer) != 0;
-
         let cmd =
             RDP_TRI_BASE | (u64::from(shade) << 2) | (u64::from(texture) << 1) | u64::from(zbuffer);
 
         let word0 = (cmd << 56)
             | (lmajor << 55)
             | (u64::from(self.texture_level & 0x07) << 51)
-            | (u64::from(self.texture_tile & 0x07) << 48)
+            | (u64::from(tile & 0x07) << 48)
             | ((u64::from(yl as u16) & 0x3FFF) << 32)
             | ((u64::from(ym as u16) & 0x3FFF) << 16)
             | (u64::from(yh as u16) & 0x3FFF);
@@ -1758,7 +1866,7 @@ fn unpack_f3dex2_tri(word: u32) -> (usize, usize, usize) {
 }
 
 #[inline]
-fn apply_othermode_bits(cur: u32, sft: u32, len: u32, w1: u32) -> u32 {
+pub(crate) fn apply_othermode_bits(cur: u32, sft: u32, len: u32, w1: u32) -> u32 {
     if sft >= 32 || len == 0 {
         return cur;
     }

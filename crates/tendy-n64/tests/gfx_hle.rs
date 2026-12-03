@@ -929,11 +929,10 @@ fn unknown_and_unsupported_ucode_handled_without_panic() {
     assert_eq!(identify_ucode(&garbage_task, &rdram), GfxUcode::Unknown);
     assert!(run_gfx_task(&garbage_task, &dmem, &rdram).is_empty());
 
-    // 3. Out-of-scope F3DEX / S2DEX / L3DEX2 ucode strings -> Unsupported, empty output, no panic.
+    // 3. Out-of-scope F3DEX / L3DEX2 ucode strings -> Unsupported, empty output, no panic.
     for banner in [
         b"RSP Gfx ucode F3DEX 1.21\0".as_slice(),
         b"RSP Gfx ucode F3DLX 1.21\0".as_slice(),
-        b"RSP Gfx ucode S2DEX 1.06\0".as_slice(),
         b"RSP Gfx ucode L3DEX2 2.08\0".as_slice(),
     ] {
         write_bytes(&mut rdram, 0x0001_1000, banner);
@@ -1545,7 +1544,7 @@ fn f3dex2_ucode_identification() {
         assert_eq!(identify_ucode(&task, &rdram), GfxUcode::F3dex2);
     }
 
-    // Verify F3DEX v1 and S2DEX remain Unsupported, and Fast3D remains Fast3D.
+    // Verify F3DEX v1 remains Unsupported, S2DEX2 is S2dex2, and Fast3D remains Fast3D.
     write_bytes(&mut rdram, 0x0001_1000, b"RSP Gfx ucode F3DEX 1.23\0");
     write_bytes(&mut rdram, 0x0001_1100, b"RSP Gfx ucode S2DEX2 2.04\0");
     write_bytes(&mut rdram, 0x0001_1200, b"RSP SW Version: 2.0G, 09-30-96\0");
@@ -1569,7 +1568,7 @@ fn f3dex2_ucode_identification() {
             },
             &rdram
         ),
-        GfxUcode::Unsupported
+        GfxUcode::S2dex2
     );
     assert_eq!(
         identify_ucode(
