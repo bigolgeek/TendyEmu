@@ -8,7 +8,7 @@
 use crate::rdram::Rdram;
 
 use super::gfx_hle::{
-    GfxHleState, GfxUcode, MAX_F3DEX2_DL_DEPTH, ScreenVertex, apply_othermode_bits,
+    GfxHleState, GfxUcode, MAX_F3DEX2_DL_DEPTH, ScreenVertex, apply_othermode_bits, in_rdram_bounds,
 };
 
 // -----------------------------------------------------------------------------
@@ -375,7 +375,11 @@ pub(crate) fn dispatch_s2dex(
     // Normalize shared RDP commands first.
     match op {
         G_RDPHALF_0_OR_TEXRECT => {
-            let next_op = (rdram.read_u32(*pc) >> 24) as u8;
+            let next_op = if in_rdram_bounds(*pc, 4, rdram) {
+                (rdram.read_u32(*pc) >> 24) as u8
+            } else {
+                0
+            };
             let (half1_op, half2_op) = if is_v2 {
                 (op_v2::G_RDPHALF_1, op_v2::G_RDPHALF_2)
             } else {
