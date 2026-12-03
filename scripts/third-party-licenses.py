@@ -101,7 +101,15 @@ EMBEDDED = [
 # Each entry is a mapping with keys: "name", "license", "license_file", and
 # optional "commit" and "path". Entries are checked by gate() with no allow-list:
 # every vendored component must declare a non-copyleft licence and ship a file.
-VENDORED: list[dict[str, str]] = []
+VENDORED: list[dict[str, str]] = [
+    {
+        "name": "ares RSP reciprocal unit",
+        "commit": "99a40a48677075c4b6b120ef69c656fe48fbed98",
+        "license": "ISC",
+        "license_file": "docs/third-party/ares-ISC.txt",
+        "path": "crates/tendy-n64/src/rsp/lle/rcp_lut.rs",
+    },
+]
 
 HEADER = """THIRD-PARTY LICENCES
 ====================
