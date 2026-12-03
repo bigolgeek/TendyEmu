@@ -262,6 +262,7 @@ pub(crate) fn read_ucode_data(task: &OsTask, rdram: &Rdram) -> Vec<u8> {
 }
 
 /// Identifies the graphics microcode from `OSTask.ucode_data` ASCII version strings
+/// (or documented Fast3D/F3DEX v1 DMEM/display-list structure when stringless)
 /// without checking cartridge title or CRC (hack64 / n64brew ucode identification).
 pub fn identify_ucode(task: &OsTask, rdram: &Rdram) -> GfxUcode {
     let mut buf = [0u8; MAX_UCODE_DATA_SCAN];
@@ -269,58 +270,221 @@ pub fn identify_ucode(task: &OsTask, rdram: &Rdram) -> GfxUcode {
     if len == 0 {
         return GfxUcode::Unknown;
     }
-    identify_ucode_bytes(&buf[..len])
+    let (ucode, matched_banner) = identify_ucode_banner(&buf[..len]);
+    if matched_banner.is_none() && ucode == GfxUcode::Fast3D && task.data_ptr != 0 {
+        return classify_stringless_v1_dl(task.data_ptr, rdram);
+    }
+    ucode
 }
 
-pub(crate) fn identify_ucode_bytes(buf: &[u8]) -> GfxUcode {
-    // Check explicit F3DEX2-family names before version-based F3DEX / Fast3D checks.
-    const F3DEX2_MARKERS: &[&[u8]] = &[b"F3DEX2", b"F3DZEX", b"F3DLX2", b"F3DLP2"];
-    for marker in F3DEX2_MARKERS {
-        if find_subslice(buf, marker).is_some() {
-            return GfxUcode::F3dex2;
-        }
+/// Identifies the loaded microcode from `OSTask.ucode_data` (or `G_LOAD_UCODE` data)
+/// and returns both the [`GfxUcode`] and the isolated ASCII ID banner subslice when
+/// identified by an ID string.
+///
+/// Per `ultra64.ca` `OSTask` / `gSPLoadUcodeEx` layout, `ucode_data_size` is commonly
+/// `SP_UCODE_DATA_SIZE` (`0x800`), which can span past the loaded microcode's own data
+/// block into an adjacent microcode's data block (e.g. `S2DEX` linked after `F3DEX2`).
+/// We therefore isolate the earliest `"RSP Gfx"` / `"RSP SW Version"` banner in `buf`
+/// instead of scanning the entire buffer in a fixed marker-priority order.
+pub(crate) fn identify_ucode_banner(buf: &[u8]) -> (GfxUcode, Option<&[u8]>) {
+    // Isolate the earliest `"RSP Gfx"` or `"RSP SW Version"` banner up to its terminator.
+    const BANNER_PREFIXES: &[&[u8]] = &[b"RSP Gfx", b"RSP SW Version"];
+    let earliest_prefix = BANNER_PREFIXES
+        .iter()
+        .filter_map(|p| find_subslice(buf, p))
+        .min();
+
+    if let Some(start) = earliest_prefix {
+        let banner = extract_banner_line(&buf[start..]);
+        let ucode = match_ucode_markers(banner);
+        return (ucode, Some(banner));
     }
 
-    // Check S2DEX2 (2.xx / `S2DEX2`) before S2DEX 1.xx (`ultra64.ca` Programming Manual Ch. 25).
-    if find_subslice(buf, b"S2DEX2").is_some() {
-        return GfxUcode::S2dex2;
-    }
-    if let Some(pos) = find_subslice(buf, b"S2DEX") {
-        return if id_string_major_version(buf, pos) == Some(2) {
-            GfxUcode::S2dex2
-        } else {
-            GfxUcode::S2dex
-        };
+    // Fallback for bare test strings without an `"RSP "` prefix.
+    let marker_ucode = match_ucode_markers(buf);
+    if marker_ucode != GfxUcode::Unknown {
+        return (marker_ucode, Some(buf));
     }
 
-    // F3DEX/F3DLX/F3DLP 2.xx builds use F3DEX2 GBI, whereas 0.9x/1.xx use v1 (SDK release notes / n64brew).
-    const F3DEX_FAMILY_MARKERS: &[&[u8]] = &[b"F3DLP", b"F3DLX", b"F3DEX"];
-    for marker in F3DEX_FAMILY_MARKERS {
-        if let Some(pos) = find_subslice(buf, marker) {
-            return if id_string_major_version(buf, pos) == Some(2) {
-                GfxUcode::F3dex2
-            } else {
-                GfxUcode::F3dex
+    // Structural fallback for stringless Fast3D / F3DEX v1 `ucode_data`:
+    // Fast3D/F3DEX v1 DMEM data embeds a documented 24-byte constant table in the first
+    // 0x60 bytes (at +0x18 after default Vp_t in early Fast3D, or +0x28 after the jump
+    // table in 2.0D+ / F3DEX v1).
+    const FAST3D_DMEM_CONSTANTS: [u8; 24] = [
+        0x0F, 0xFA, 0xF0, 0x06, 0x7F, 0xFF, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x02, 0xFF,
+        0xFF, 0x40, 0x00, 0x00, 0x04, 0x06, 0x33, 0x02, 0x00,
+    ];
+    let head = &buf[..buf.len().min(0x60)];
+    if find_subslice(head, &FAST3D_DMEM_CONSTANTS).is_some() {
+        return (GfxUcode::Fast3D, None);
+    }
+
+    (GfxUcode::Unknown, None)
+}
+
+fn extract_banner_line(tail: &[u8]) -> &[u8] {
+    let end = tail
+        .iter()
+        .position(|&b| b == 0 || b == b'\n' || b == b'\r' || ((b < 0x20 && b != b'\t') || b > 0x7E))
+        .unwrap_or(tail.len());
+    &tail[..end]
+}
+
+#[derive(Clone, Copy)]
+enum MarkerKind {
+    Fixed(GfxUcode),
+    /// Major version `2` selects the second variant (`F3dex2`/`S2dex2`); otherwise v1.
+    Versioned(GfxUcode, GfxUcode),
+}
+
+fn match_ucode_markers(slice: &[u8]) -> GfxUcode {
+    const MARKERS: &[(&[u8], MarkerKind)] = &[
+        (b"F3DEX2", MarkerKind::Fixed(GfxUcode::F3dex2)),
+        (b"F3DZEX", MarkerKind::Fixed(GfxUcode::F3dex2)),
+        (b"F3DLX2", MarkerKind::Fixed(GfxUcode::F3dex2)),
+        (b"F3DLP2", MarkerKind::Fixed(GfxUcode::F3dex2)),
+        (b"S2DEX2", MarkerKind::Fixed(GfxUcode::S2dex2)),
+        (
+            b"S2DEX",
+            MarkerKind::Versioned(GfxUcode::S2dex, GfxUcode::S2dex2),
+        ),
+        (
+            b"F3DLP",
+            MarkerKind::Versioned(GfxUcode::F3dex, GfxUcode::F3dex2),
+        ),
+        (
+            b"F3DLX",
+            MarkerKind::Versioned(GfxUcode::F3dex, GfxUcode::F3dex2),
+        ),
+        (
+            b"F3DEX",
+            MarkerKind::Versioned(GfxUcode::F3dex, GfxUcode::F3dex2),
+        ),
+        (b"F3DAM", MarkerKind::Fixed(GfxUcode::Unsupported)),
+        (b"L3DEX2", MarkerKind::Fixed(GfxUcode::Unsupported)),
+        (b"L3DEX", MarkerKind::Fixed(GfxUcode::Unsupported)),
+        (b"RSP SW Version", MarkerKind::Fixed(GfxUcode::Fast3D)),
+        (b"Fast3D", MarkerKind::Fixed(GfxUcode::Fast3D)),
+        (b"F3D", MarkerKind::Fixed(GfxUcode::Fast3D)),
+    ];
+
+    // Pick the earliest marker match in `slice`, breaking ties at the same offset by longest marker.
+    let mut best: Option<(usize, usize, MarkerKind)> = None;
+    for &(marker, kind) in MARKERS {
+        if let Some(pos) = find_subslice(slice, marker) {
+            let better = match best {
+                None => true,
+                Some((best_pos, best_len, _)) => {
+                    pos < best_pos || (pos == best_pos && marker.len() > best_len)
+                }
             };
+            if better {
+                best = Some((pos, marker.len(), kind));
+            }
         }
     }
 
-    // Check remaining unsupported newer families before Fast3D markers.
-    const UNSUPPORTED_MARKERS: &[&[u8]] = &[b"F3DAM", b"L3DEX2", b"L3DEX"];
-    for marker in UNSUPPORTED_MARKERS {
-        if find_subslice(buf, marker).is_some() {
-            return GfxUcode::Unsupported;
+    match best {
+        Some((_, _, MarkerKind::Fixed(ucode))) => ucode,
+        Some((pos, _, MarkerKind::Versioned(v1, v2))) => {
+            if id_string_major_version(slice, pos) == Some(2) {
+                v2
+            } else {
+                v1
+            }
+        }
+        None => GfxUcode::Unknown,
+    }
+}
+
+/// Validates and refines a stringless v1 display list (`Fast3D` vs `F3DEX` v1) by scanning
+/// GBI v1 opcodes (`gbi.h`, Hack64 Fast3D/F3DEX reference).
+fn classify_stringless_v1_dl(data_ptr: u32, rdram: &Rdram) -> GfxUcode {
+    let mut pc = data_ptr & 0x00FF_FFFF;
+    let mut segments = [0u32; 16];
+    let mut dl_stack = [0u32; 18];
+    let mut dl_sp = 0usize;
+    let mut saw_v1_op = false;
+    let mut is_f3dex = false;
+
+    for _ in 0..512 {
+        if !in_rdram_bounds(pc, 8, rdram) {
+            return GfxUcode::Unknown;
+        }
+        let w0 = rdram.read_u32(pc);
+        let w1 = rdram.read_u32(pc.wrapping_add(4));
+        pc = pc.wrapping_add(8);
+        let op = (w0 >> 24) as u8;
+        match op {
+            G_SPNOOP => {}
+            G_MTX | G_MOVEMEM | G_RDPHALF_2 | G_RDPHALF_1 | G_CLEARGEOMETRYMODE
+            | G_SETGEOMETRYMODE | G_SETOTHERMODE_L | G_SETOTHERMODE_H | G_TEXTURE | G_POPMTX
+            | G_CULLDL | G_TRI1 => {
+                saw_v1_op = true;
+            }
+            G_VTX => {
+                saw_v1_op = true;
+                // F3DEX `gSPVertex` encodes `(n * 16 - 1)` in `w0[9:0]`; Fast3D encodes `n * 16`.
+                if (w0 & 0x0F) == 0x0F {
+                    is_f3dex = true;
+                }
+            }
+            G_MOVEWORD => {
+                saw_v1_op = true;
+                if (w0 & 0xFF) == u32::from(G_MW_SEGMENT) {
+                    let seg = (((w0 >> 8) & 0xFFFF) as usize / 4) & 0x0F;
+                    segments[seg] = w1 & 0x00FF_FFFF;
+                }
+            }
+            G_DL => {
+                saw_v1_op = true;
+                let seg = ((w1 >> 24) & 0x0F) as usize;
+                let target = (segments[seg].wrapping_add(w1 & 0x00FF_FFFF)) & 0x00FF_FFFF;
+                let nopush = ((w0 >> 16) & 0xFF) != 0;
+                if !nopush {
+                    if dl_sp < dl_stack.len() {
+                        dl_stack[dl_sp] = pc;
+                        dl_sp += 1;
+                    } else {
+                        return GfxUcode::Unknown;
+                    }
+                }
+                pc = target;
+            }
+            G_ENDDL => {
+                saw_v1_op = true;
+                if dl_sp == 0 {
+                    return if is_f3dex {
+                        GfxUcode::F3dex
+                    } else {
+                        GfxUcode::Fast3D
+                    };
+                }
+                dl_sp -= 1;
+                pc = dl_stack[dl_sp];
+            }
+            f3dex::G_LOAD_UCODE | f3dex::G_BRANCH_Z | f3dex::G_TRI2 | f3dex::G_QUAD => {
+                saw_v1_op = true;
+                is_f3dex = true;
+            }
+            G_RDPHALF_CONT => {
+                // `0xB2` is `G_RDPHALF_CONT` in Fast3D and `G_MODIFYVTX` in F3DEX.
+                saw_v1_op = true;
+            }
+            0xE4..=0xFF => {}
+            _ => return GfxUcode::Unknown,
         }
     }
 
-    const FAST3D_MARKERS: &[&[u8]] = &[b"RSP SW Version", b"Fast3D", b"F3D"];
-    for marker in FAST3D_MARKERS {
-        if find_subslice(buf, marker).is_some() {
-            return GfxUcode::Fast3D;
+    if saw_v1_op {
+        if is_f3dex {
+            GfxUcode::F3dex
+        } else {
+            GfxUcode::Fast3D
         }
+    } else {
+        GfxUcode::Unknown
     }
-
-    GfxUcode::Unknown
 }
 
 /// Parses the major version digit (`0`, `1`, `2`, ...) from the same ASCII ID
@@ -382,7 +546,10 @@ pub fn run_gfx_task(task: &OsTask, _dmem: &[u8; SP_DMEM_SIZE], rdram: &Rdram) ->
         return Vec::new();
     }
     let ucode_slice = &ucode_buf[..ucode_len];
-    let ucode = identify_ucode_bytes(ucode_slice);
+    let (mut ucode, banner) = identify_ucode_banner(ucode_slice);
+    if banner.is_none() && ucode == GfxUcode::Fast3D && task.data_ptr != 0 {
+        ucode = classify_stringless_v1_dl(task.data_ptr, rdram);
+    }
     if !matches!(
         ucode,
         GfxUcode::Fast3D | GfxUcode::F3dex | GfxUcode::F3dex2 | GfxUcode::S2dex | GfxUcode::S2dex2
@@ -392,7 +559,8 @@ pub fn run_gfx_task(task: &OsTask, _dmem: &[u8; SP_DMEM_SIZE], rdram: &Rdram) ->
 
     let mut state = GfxHleState::new(ucode);
     if matches!(ucode, GfxUcode::F3dex | GfxUcode::F3dex2)
-        && let Some(cap) = f3dex::detect_vtx_cache_size(ucode_slice)
+        && let Some(banner_slice) = banner
+        && let Some(cap) = f3dex::detect_vtx_cache_size(banner_slice)
     {
         state.max_vtx_cache = cap;
     }
@@ -816,7 +984,7 @@ impl GfxHleState {
             *byte = rdram.read_u8(dstart.wrapping_add(i as u32));
         }
         let slice = &buf[..dsize];
-        let next = identify_ucode_bytes(slice);
+        let (next, banner) = identify_ucode_banner(slice);
         if matches!(
             next,
             GfxUcode::Fast3D
@@ -827,8 +995,10 @@ impl GfxHleState {
         ) {
             *active_ucode = next;
             let (_, geo, max_dl_depth, max_mtx_depth, mut max_vtx_cache) = ucode_limits(next);
-            if matches!(next, GfxUcode::F3dex | GfxUcode::F3dex2) {
-                max_vtx_cache = f3dex::detect_vtx_cache_size(slice).unwrap_or(max_vtx_cache);
+            if matches!(next, GfxUcode::F3dex | GfxUcode::F3dex2)
+                && let Some(banner_slice) = banner
+            {
+                max_vtx_cache = f3dex::detect_vtx_cache_size(banner_slice).unwrap_or(max_vtx_cache);
             }
             self.geo = geo;
             self.max_dl_depth = max_dl_depth;
@@ -2212,5 +2382,142 @@ mod tests {
             ..Default::default()
         };
         submit_gfx_task(&task, &[0u8; SP_DMEM_SIZE], &mut rdram, &mut rdp);
+    }
+
+    #[test]
+    fn adjacent_s2dex_banner_after_f3dex2_does_not_hijack_task_or_load_ucode() {
+        let mut rdram = Rdram::new_4mb();
+        let udata_task = 0x0001_0000u32;
+        let udata_load = 0x0001_1000u32;
+        let dl = 0x0002_0000u32;
+
+        // Task start: F3DEX.NoN fifo 2.06 at +0x138, followed by adjacent F3DLX.Rej and S2DEX 1.07.
+        for (i, &b) in b"RSP Gfx ucode F3DEX.NoN   fifo 2.06  Nintendo\0"
+            .iter()
+            .enumerate()
+        {
+            rdram.write_u8(udata_task + 0x138 + i as u32, b);
+        }
+        for (i, &b) in b"RSP Gfx ucode S2DEX  1.07 Nintendo\0".iter().enumerate() {
+            rdram.write_u8(udata_task + 0x559 + i as u32, b);
+        }
+
+        // G_LOAD_UCODE target: F3DLX.Rej fifo 2.06 at +0x138, followed by adjacent S2DEX 1.07 at +0x549.
+        for (i, &b) in b"RSP Gfx ucode F3DLX.Rej   fifo 2.06  Nintendo\0"
+            .iter()
+            .enumerate()
+        {
+            rdram.write_u8(udata_load + 0x138 + i as u32, b);
+        }
+        for (i, &b) in b"RSP Gfx ucode S2DEX  1.07 Nintendo\0".iter().enumerate() {
+            rdram.write_u8(udata_load + 0x549 + i as u32, b);
+        }
+
+        // F3DEX2 DL: G_NOOP, G_RDPHALF_1(udata_load), G_LOAD_UCODE(0x7FF), G_NOOP, G_ENDDL (0xDF),
+        // followed by a trap G_NOOP that must never execute if F3DEX2 stays active.
+        let cmds: [(u32, u32); 6] = [
+            (u32::from(f3dex2::G_NOOP) << 24, 0x1111_1111),
+            (u32::from(f3dex2::G_RDPHALF_1) << 24, udata_load),
+            (
+                (u32::from(f3dex2::G_LOAD_UCODE) << 24) | 0x07FF,
+                0x0009_0000,
+            ),
+            (u32::from(f3dex2::G_NOOP) << 24, 0x2222_2222),
+            (u32::from(f3dex2::G_ENDDL) << 24, 0),
+            (u32::from(f3dex2::G_NOOP) << 24, 0xDEAD_BEEF),
+        ];
+        for (i, &(w0, w1)) in cmds.iter().enumerate() {
+            rdram.write_u32(dl + (i as u32) * 8, w0);
+            rdram.write_u32(dl + (i as u32) * 8 + 4, w1);
+        }
+
+        let task = OsTask {
+            task_type: 1,
+            ucode_data: udata_task,
+            ucode_data_size: 0x800,
+            data_ptr: dl,
+            ..Default::default()
+        };
+        assert_eq!(identify_ucode(&task, &rdram), GfxUcode::F3dex2);
+        let task_ucode_bytes = read_ucode_data(&task, &rdram);
+        let (_, banner_task) = identify_ucode_banner(&task_ucode_bytes);
+        assert_eq!(f3dex::detect_vtx_cache_size(banner_task.unwrap()), Some(32));
+
+        let words = run_gfx_task(&task, &[0u8; SP_DMEM_SIZE], &rdram);
+        assert_eq!(words, vec![0x0000_0000_1111_1111, 0x0000_0000_2222_2222]);
+    }
+
+    #[test]
+    fn stringless_fast3d_and_f3dex_detected_structurally_without_banner() {
+        let mut rdram = Rdram::new_4mb();
+        let udata = 0x0001_0000u32;
+        let dl_fast3d = 0x0002_0000u32;
+        let dl_f3dex = 0x0002_1000u32;
+        let dl_v2 = 0x0002_2000u32;
+
+        // Default Vp_t at +0x00 + documented 24-byte Fast3D/F3DEX DMEM constant table at +0x18 (no ASCII ID).
+        let table: [u8; 48] = [
+            0x02, 0x80, 0x01, 0xE0, 0x01, 0xFF, 0x00, 0x00, 0x02, 0x80, 0x01, 0xE0, 0x01, 0xFF,
+            0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0xFF, 0x00, 0x00, 0x0F, 0xFA, 0xF0, 0x06,
+            0x7F, 0xFF, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x02, 0xFF, 0xFF, 0x40, 0x00,
+            0x00, 0x04, 0x06, 0x33, 0x02, 0x00,
+        ];
+        for (i, &b) in table.iter().enumerate() {
+            rdram.write_u8(udata + i as u32, b);
+        }
+
+        // Fast3D DL: G_SETOTHERMODE_H + G_RDPFULLSYNC + G_ENDDL (`0xB8`).
+        let fast3d_cmds: [(u32, u32); 3] = [
+            ((u32::from(G_SETOTHERMODE_H) << 24) | 0x0000_1402, 0),
+            (0xE900_0000, 0),
+            (u32::from(G_ENDDL) << 24, 0),
+        ];
+        for (i, &(w0, w1)) in fast3d_cmds.iter().enumerate() {
+            rdram.write_u32(dl_fast3d + (i as u32) * 8, w0);
+            rdram.write_u32(dl_fast3d + (i as u32) * 8 + 4, w1);
+        }
+
+        let task_fast3d = OsTask {
+            task_type: 1,
+            ucode_data: udata,
+            ucode_data_size: 0xB00,
+            data_ptr: dl_fast3d,
+            ..Default::default()
+        };
+        assert_eq!(identify_ucode(&task_fast3d, &rdram), GfxUcode::Fast3D);
+        let words = run_gfx_task(&task_fast3d, &[0u8; SP_DMEM_SIZE], &rdram);
+        assert_eq!(words.len(), 2);
+        assert_eq!(words[1], 0xE900_0000_0000_0000);
+
+        // Stringless F3DEX v1 DL (`G_VTX` with `n*16-1` + `G_TRI2` `0xB1` + `G_ENDDL` `0xB8`).
+        let f3dex_cmds: [(u32, u32); 3] = [
+            (0x0400_0C2F, 0x0003_0000),
+            (u32::from(f3dex::G_TRI2) << 24, 0),
+            (u32::from(G_ENDDL) << 24, 0),
+        ];
+        for (i, &(w0, w1)) in f3dex_cmds.iter().enumerate() {
+            rdram.write_u32(dl_f3dex + (i as u32) * 8, w0);
+            rdram.write_u32(dl_f3dex + (i as u32) * 8 + 4, w1);
+        }
+        let task_f3dex = OsTask {
+            task_type: 1,
+            ucode_data: udata,
+            ucode_data_size: 0x800,
+            data_ptr: dl_f3dex,
+            ..Default::default()
+        };
+        assert_eq!(identify_ucode(&task_f3dex, &rdram), GfxUcode::F3dex);
+
+        // F3DEX2 DL (`0xDF` G_ENDDL) must NOT match stringless v1 detection.
+        rdram.write_u32(dl_v2, u32::from(f3dex2::G_ENDDL) << 24);
+        rdram.write_u32(dl_v2 + 4, 0);
+        let task_v2 = OsTask {
+            task_type: 1,
+            ucode_data: udata,
+            ucode_data_size: 0x800,
+            data_ptr: dl_v2,
+            ..Default::default()
+        };
+        assert_eq!(identify_ucode(&task_v2, &rdram), GfxUcode::Unknown);
     }
 }
