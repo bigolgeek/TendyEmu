@@ -42,6 +42,27 @@ const KG_U: i64 = 0x5824; // 0.3443
 const KG_V: i64 = 0xB6E3; // 0.7144
 const KB_FRAC: i64 = 0xC5E3; // +1.7730 - 1.0
 
+/// Returns `true` when `task` carries a valid `M_NJPEGTASK` parameter block within RDRAM bounds.
+pub fn is_supported_jpeg_task(task: &OsTask, rdram: &Rdram) -> bool {
+    let dptr = task.data_ptr & 0x00FF_FFFF;
+    if task.data_ptr == 0 || task.data_size < 24 || (dptr as usize).saturating_add(24) > rdram.len()
+    {
+        return false;
+    }
+    let buf_base = rdram.read_u32(dptr) & 0x00FF_FFFF;
+    let mbs = rdram.read_u32(dptr + 4);
+    let qy_addr = rdram.read_u32(dptr + 12) & 0x00FF_FFFF;
+    let qu_addr = rdram.read_u32(dptr + 16) & 0x00FF_FFFF;
+    let qv_addr = rdram.read_u32(dptr + 20) & 0x00FF_FFFF;
+    if mbs == 0 || (buf_base as usize) >= rdram.len() {
+        return false;
+    }
+    let rdram_len = rdram.len();
+    [qy_addr, qu_addr, qv_addr]
+        .into_iter()
+        .all(|addr| (addr as usize).saturating_add(128) <= rdram_len)
+}
+
 /// Executes an `M_NJPEGTASK` (`OSTask.type == 4`) decompression task in RDRAM.
 ///
 /// Reads `buffer`, `mbs`, `mode`, and `(qTableY, qTableU, qTableV)` from `task.data_ptr`

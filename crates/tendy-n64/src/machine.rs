@@ -17,7 +17,7 @@ use crate::pif::{JoybusDevice, Pif};
 use crate::rdp::Rdp;
 use crate::rdram::{EXPANSION_RDRAM_BYTES, Rdram};
 use crate::ri::Ri;
-use crate::rsp::Rsp;
+use crate::rsp::{Rsp, RspMode, SP_STATUS_HALT};
 use crate::save::CartSave;
 use crate::si::Si;
 use crate::state::{
@@ -112,7 +112,7 @@ impl Machine {
         let mut prev_pc = self.cpu.pc;
         while remaining > 0 {
             if self.cpu.pc < prev_pc {
-                let skipped = try_skip_idle_loop(&mut self.cpu, &mut batched, remaining);
+                let skipped = try_skip_idle_loop(&mut self.cpu, &mut batched, remaining, false);
                 if skipped > 0 {
                     remaining -= skipped;
                     prev_pc = self.cpu.pc;
@@ -149,7 +149,7 @@ impl Machine {
         while self.cpu.cycles < target {
             if self.cpu.pc < prev_pc {
                 let budget = target.saturating_sub(self.cpu.cycles);
-                let skipped = try_skip_idle_loop(&mut self.cpu, &mut batched, budget);
+                let skipped = try_skip_idle_loop(&mut self.cpu, &mut batched, budget, false);
                 if skipped > 0 {
                     prev_pc = self.cpu.pc;
                     if batched.pending_cycles >= batched.next_event {
@@ -174,6 +174,18 @@ impl Machine {
             }
         }
         batched.flush();
+    }
+
+    /// Returns the active RSP execution mode (`Hybrid` or `LleOnly`).
+    #[inline]
+    pub const fn rsp_mode(&self) -> RspMode {
+        self.bus.rsp.mode()
+    }
+
+    /// Sets the active RSP execution mode (`Hybrid` or `LleOnly`).
+    #[inline]
+    pub fn set_rsp_mode(&mut self, mode: RspMode) {
+        self.bus.rsp.set_mode(mode);
     }
 
     /// Total CPU cycles executed since creation or reset.
@@ -324,14 +336,14 @@ impl Machine {
         let mut prev_pc = self.cpu.pc;
         loop {
             if self.cpu.pc < prev_pc {
-                let skipped = try_skip_idle_loop(&mut self.cpu, &mut batched, u64::MAX);
+                let skipped = try_skip_idle_loop(&mut self.cpu, &mut batched, u64::MAX, true);
                 if skipped > 0 {
                     prev_pc = self.cpu.pc;
                     if batched.pending_cycles >= batched.next_event {
                         batched.flush_and_recompute();
-                        if batched.bus.vi.take_frame_ready() {
-                            break;
-                        }
+                    }
+                    if batched.bus.vi.take_frame_ready() {
+                        break;
                     }
                     continue;
                 }
@@ -627,8 +639,15 @@ impl Machine {
 
 /// Fast-forwards a 2-instruction unconditional kernel KSEG0/KSEG1 idle spin loop (`J self; NOP`
 /// or `BEQ/BEQL/BLEZ/BGEZ r0, -1; NOP`) up to the next bus event or COP0 Compare match.
+/// When an LLE RSP task is active, steps the RSP across `RSP_SYNC_QUANTUM` slices without
+/// waking the idle CPU on every 96-cycle boundary.
 #[inline]
-fn try_skip_idle_loop(cpu: &mut Cpu, batched: &mut BatchedBus<'_>, budget: u64) -> u64 {
+fn try_skip_idle_loop(
+    cpu: &mut Cpu,
+    batched: &mut BatchedBus<'_>,
+    budget: u64,
+    stop_on_frame: bool,
+) -> u64 {
     if budget < 2
         || cpu.in_delay_slot
         || cpu.next_pc != cpu.pc.wrapping_add(4)
@@ -651,18 +670,81 @@ fn try_skip_idle_loop(cpu: &mut Cpu, batched: &mut BatchedBus<'_>, budget: u64) 
     if !is_unconditional_self_loop(cpu.pc, i0) {
         return 0;
     }
-    let rem_bus = batched.next_event.saturating_sub(batched.pending_cycles);
-    let cyc_to_cmp = cpu.cop0.cycles_to_compare();
-    let max_skip = rem_bus.min(cyc_to_cmp.saturating_sub(1)).min(budget);
-    let skip = max_skip & !1;
-    if skip == 0 {
+    if (batched.bus.rsp.status & SP_STATUS_HALT) != 0 {
+        let rem_bus = batched.next_event.saturating_sub(batched.pending_cycles);
+        let cyc_to_cmp = cpu.cop0.cycles_to_compare();
+        let max_skip = rem_bus.min(cyc_to_cmp.saturating_sub(1)).min(budget);
+        let skip = max_skip & !1;
+        if skip == 0 {
+            return 0;
+        }
+        cpu.cycles = cpu.cycles.wrapping_add(skip);
+        cpu.instructions = cpu.instructions.wrapping_add(skip);
+        cpu.cop0.advance_even_cycles_no_compare(skip);
+        batched.pending_cycles += skip;
+        return skip;
+    }
+
+    skip_idle_with_active_rsp(cpu, batched, budget, paddr, i0, stop_on_frame)
+}
+
+#[cold]
+fn skip_idle_with_active_rsp(
+    cpu: &mut Cpu,
+    batched: &mut BatchedBus<'_>,
+    budget: u64,
+    paddr: u32,
+    i0: u32,
+    stop_on_frame: bool,
+) -> u64 {
+    batched.flush_and_recompute();
+    if cpu.cop0.interrupt_pending(batched.bus.mi.irq_pending())
+        || (stop_on_frame && batched.bus.vi.is_frame_ready())
+    {
         return 0;
     }
-    cpu.cycles = cpu.cycles.wrapping_add(skip);
-    cpu.instructions = cpu.instructions.wrapping_add(skip);
-    cpu.cop0.advance_even_cycles_no_compare(skip);
-    batched.pending_cycles += skip;
-    skip
+
+    let mut total_skipped = 0u64;
+    while total_skipped < budget {
+        if batched.bus.rdram.read_u32(paddr) != i0 || batched.bus.rdram.read_u32(paddr + 4) != 0 {
+            break;
+        }
+        let non_rsp = batched.bus.next_non_rsp_event_cycles();
+        let cyc_to_cmp = cpu.cop0.cycles_to_compare();
+        let horizon = non_rsp
+            .min(cyc_to_cmp.saturating_sub(1))
+            .min(budget - total_skipped)
+            & !1;
+        if horizon == 0 {
+            break;
+        }
+        if (batched.bus.rsp.status & SP_STATUS_HALT) != 0 {
+            cpu.cycles = cpu.cycles.wrapping_add(horizon);
+            cpu.instructions = cpu.instructions.wrapping_add(horizon);
+            cpu.cop0.advance_even_cycles_no_compare(horizon);
+            batched.pending_cycles += horizon;
+            total_skipped += horizon;
+            break;
+        }
+        let slice = horizon.min(batched.bus.rsp.next_event_cycles()) & !1;
+        if slice == 0 {
+            break;
+        }
+        cpu.cycles = cpu.cycles.wrapping_add(slice);
+        cpu.instructions = cpu.instructions.wrapping_add(slice);
+        cpu.cop0.advance_even_cycles_no_compare(slice);
+        batched.bus.tick(slice);
+        batched.next_event = batched.bus.next_event_cycles();
+        batched.dirty = false;
+        total_skipped += slice;
+
+        if cpu.cop0.interrupt_pending(batched.bus.mi.irq_pending())
+            || (stop_on_frame && batched.bus.vi.is_frame_ready())
+        {
+            break;
+        }
+    }
+    total_skipped
 }
 
 #[inline]

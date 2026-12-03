@@ -550,17 +550,44 @@ fn dispatch_rdp_commands(words: &[u64], rdram: &mut Rdram, rdp: &mut Rdp) {
     rdp.run_commands(words, rdram);
 }
 
+/// Result of attempting a read-only HLE graphics pass before committing RDP commands.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GfxHleOutcome {
+    /// Display list completed cleanly; contains the RDP command words to submit.
+    Completed(Vec<u64>),
+    /// Display list requires interleaved LLE RSP execution (unknown/unsupported ucode,
+    /// self-looping/cyclic `G_DL` fence, or `G_LOAD_UCODE` to an unsupported ucode).
+    FallbackLle,
+}
+
 /// Executes an `OSTask` (`M_GFXTASK`) Fast3D, F3DEX, F3DEX2, L3DEX, L3DEX2,
 /// S2DEX, or S2DEX2 display list from `rdram` and returns the resulting sequence
 /// of 64-bit RDP command words in FIFO order.
 ///
 /// Unknown or unsupported microcode tasks return an empty `Vec` without panicking.
 pub fn run_gfx_task(task: &OsTask, _dmem: &[u8; SP_DMEM_SIZE], rdram: &Rdram) -> Vec<u64> {
+    let (_, out) = run_gfx_task_inner(task, rdram);
+    out
+}
+
+/// Read-only HLE graphics pass used by `RspMode::Hybrid`: returns [`GfxHleOutcome::FallbackLle`]
+/// without touching RDP state when the task uses an unsupported microcode, hits a self-looping
+/// or cyclic `G_DL` fence, or switches via `G_LOAD_UCODE` to an unsupported microcode.
+pub fn try_run_gfx_task(task: &OsTask, _dmem: &[u8; SP_DMEM_SIZE], rdram: &Rdram) -> GfxHleOutcome {
+    let (fallback_lle, out) = run_gfx_task_inner(task, rdram);
+    if fallback_lle {
+        GfxHleOutcome::FallbackLle
+    } else {
+        GfxHleOutcome::Completed(out)
+    }
+}
+
+fn run_gfx_task_inner(task: &OsTask, rdram: &Rdram) -> (bool, Vec<u64>) {
     let mut ucode_buf = [0u8; MAX_UCODE_DATA_SCAN];
     let ucode_len =
         read_ucode_data_into(task.ucode_data, task.ucode_data_size, rdram, &mut ucode_buf);
     if ucode_len == 0 {
-        return Vec::new();
+        return (true, Vec::new());
     }
     let ucode_slice = &ucode_buf[..ucode_len];
     let (mut ucode, banner) = identify_ucode_banner(ucode_slice);
@@ -568,7 +595,7 @@ pub fn run_gfx_task(task: &OsTask, _dmem: &[u8; SP_DMEM_SIZE], rdram: &Rdram) ->
         ucode = classify_stringless_v1_dl(task.data_ptr, rdram);
     }
     if !is_supported_ucode(ucode) {
-        return Vec::new();
+        return (true, Vec::new());
     }
 
     let mut state = GfxHleState::new(ucode);
@@ -580,7 +607,8 @@ pub fn run_gfx_task(task: &OsTask, _dmem: &[u8; SP_DMEM_SIZE], rdram: &Rdram) ->
     }
     let mut out = Vec::with_capacity(1024);
     state.execute_display_list(ucode, task.data_ptr, rdram, &mut out);
-    out
+    let fallback = state.fallback_lle || state.bound_aborts > 0;
+    (fallback, out)
 }
 
 /// 4x4 fixed-point matrix in `S15.16` format (`1.0 == 0x0001_0000`).
@@ -858,6 +886,9 @@ pub(crate) struct GfxHleState {
     pub(crate) max_vtx_cache: usize,
     pub(crate) skipped_commands: usize,
     pub(crate) bound_aborts: usize,
+    pub(crate) cur_cmd_addr: u32,
+    pub(crate) saw_self_loop: bool,
+    pub(crate) fallback_lle: bool,
     pub(crate) s2dex: super::s2dex::S2dexState,
 }
 
@@ -900,6 +931,9 @@ impl GfxHleState {
             max_vtx_cache,
             skipped_commands: 0,
             bound_aborts: 0,
+            cur_cmd_addr: 0,
+            saw_self_loop: false,
+            fallback_lle: false,
             s2dex: super::s2dex::S2dexState::new(),
         }
     }
@@ -936,8 +970,10 @@ impl GfxHleState {
         for _ in 0..MAX_COMMANDS {
             if !in_rdram_bounds(pc, 8, rdram) {
                 self.bound_aborts += 1;
+                self.fallback_lle = true;
                 return;
             }
+            self.cur_cmd_addr = pc;
             let w0 = rdram.read_u32(pc);
             let w1 = rdram.read_u32(pc.wrapping_add(4));
             pc = pc.wrapping_add(8);
@@ -980,6 +1016,7 @@ impl GfxHleState {
                 ),
                 GfxUcode::Unsupported | GfxUcode::Unknown => {
                     self.skipped_commands += 1;
+                    self.fallback_lle = true;
                     true
                 }
             };
@@ -987,9 +1024,13 @@ impl GfxHleState {
                 completed = true;
                 break;
             }
+            if self.saw_self_loop {
+                break;
+            }
         }
         if !completed {
             self.bound_aborts += 1;
+            self.fallback_lle = true;
         }
     }
 
@@ -1029,6 +1070,7 @@ impl GfxHleState {
             self.max_vtx_cache = max_vtx_cache;
         } else {
             self.skipped_commands += 1;
+            self.fallback_lle = true;
         }
     }
 
@@ -1275,7 +1317,7 @@ impl GfxHleState {
 
     #[inline]
     pub(crate) fn dl_step(
-        &self,
+        &mut self,
         dl_stack: &mut [u32; MAX_F3DEX2_DL_DEPTH],
         dl_sp: &mut usize,
         pc: &mut u32,
@@ -1283,6 +1325,12 @@ impl GfxHleState {
         nopush: bool,
     ) {
         let target = self.resolve_addr(seg_target);
+        if target == self.cur_cmd_addr {
+            // Self-looping `G_DL` fence (CPU patches the word once ready); hand off to LLE.
+            self.saw_self_loop = true;
+            self.fallback_lle = true;
+            return;
+        }
         if !nopush {
             if *dl_sp < self.max_dl_depth {
                 dl_stack[*dl_sp] = *pc;

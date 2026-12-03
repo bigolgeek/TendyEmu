@@ -111,10 +111,10 @@ impl N64Bus {
         }
     }
 
-    /// Minimum CPU cycles until any peripheral (`VI`, `AI`, `PI`, `SI`, `RDP`) can raise an
-    /// interrupt, touch RDRAM/PIF/save, or finish the current VI field.
+    /// Minimum CPU cycles until any non-RSP peripheral (`VI`, `AI`, `PI`, `SI`, `RDP`) can raise
+    /// an interrupt, touch RDRAM/PIF/save, or finish the current VI field.
     #[inline]
-    pub fn next_event_cycles(&self) -> u64 {
+    pub fn next_non_rsp_event_cycles(&self) -> u64 {
         let tv = self.vi.tv_standard();
         self.vi
             .next_event_cycles()
@@ -124,7 +124,16 @@ impl N64Bus {
             .min(self.rdp.next_event_cycles())
     }
 
-    /// Advances active bus timers (such as PI DMA and VI scanline timing) by `cycles` CPU cycles.
+    /// Minimum CPU cycles until any peripheral (`VI`, `AI`, `PI`, `SI`, `RDP`, `RSP`) can raise
+    /// an interrupt, touch RDRAM/PIF/save, or finish the current VI field.
+    #[inline]
+    pub fn next_event_cycles(&self) -> u64 {
+        self.next_non_rsp_event_cycles()
+            .min(self.rsp.next_event_cycles())
+    }
+
+    /// Advances active bus timers (such as PI DMA, VI scanline timing, and unhalted LLE RSP)
+    /// by `cycles` CPU cycles.
     #[inline]
     pub fn tick(&mut self, cycles: u64) {
         self.pi.tick(
@@ -144,6 +153,8 @@ impl N64Bus {
         );
         self.ai
             .tick(cycles, &self.rdram, &mut self.mi, self.vi.tv_standard());
+        self.rsp
+            .tick(cycles, &mut self.rdram, &mut self.rdp, &mut self.mi);
         self.rdp.tick(cycles, &mut self.mi);
     }
 

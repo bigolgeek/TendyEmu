@@ -83,6 +83,56 @@ fn detect_audio_abi(task: &OsTask, rdram: &Rdram, cmds: &[(u32, u32)]) -> AudioA
     }
 }
 
+/// Returns `true` when `task` structurally matches a supported standard audio ABI
+/// (`ABI1`, `ABI2`, or `n_audio`) command list so `Hybrid` mode can execute it via HLE;
+/// custom audio microcodes (such as MusyX) return `false` and run on the LLE RSP.
+pub fn is_supported_audio_task(task: &OsTask, rdram: &Rdram) -> bool {
+    if task.data_ptr == 0 || task.data_size < 8 || (task.data_size & 7) != 0 {
+        return false;
+    }
+    let cmd_count = (task.data_size as usize) / 8;
+    if cmd_count > MAX_COMMANDS {
+        return false;
+    }
+    let list_addr = task.data_ptr & 0x00FF_FFFF;
+    if (list_addr as usize).saturating_add(cmd_count * 8) > rdram.len() {
+        return false;
+    }
+
+    // Standard `aspMain` / `n_aspMain` always supplies a DMEM data block whose leading
+    // words are zero constants (`ABI1`) or the 16-bit IMEM jump table (`0x1000..=0x1FFF`).
+    if task.ucode_data == 0 || task.ucode_data_size < 0x20 {
+        return false;
+    }
+    let udata = task.ucode_data & 0x00FF_FFFF;
+    if (udata as usize).saturating_add(0x20) > rdram.len() {
+        return false;
+    }
+    let op0 = rdram.read_u16(udata);
+    let op1 = rdram.read_u16(udata.wrapping_add(2));
+    let valid_udata_word = |w: u16| w == 0 || (0x1000..=0x1FFF).contains(&w);
+    if !valid_udata_word(op0) && !valid_udata_word(op1) {
+        return false;
+    }
+
+    let mut cmds = Vec::with_capacity(cmd_count);
+    for i in 0..cmd_count {
+        let addr = list_addr.wrapping_add((i as u32) * 8);
+        let w0 = rdram.read_u32(addr);
+        let w1 = rdram.read_u32(addr.wrapping_add(4));
+        cmds.push((w0, w1));
+    }
+
+    let abi = detect_audio_abi(task, rdram, &cmds);
+    cmds.iter().all(|&(w0, _)| {
+        let op = (w0 >> 24) as u8;
+        match abi {
+            AudioAbi::Abi1 | AudioAbi::NAudio => op <= 0x0F,
+            AudioAbi::Abi2 => op <= 0x17,
+        }
+    })
+}
+
 /// Executes an `OSTask` (`M_AUDTASK`) command list against `dmem` and `rdram`.
 pub fn run_audio_task(task: &OsTask, dmem: &mut [u8; SP_DMEM_SIZE], rdram: &mut Rdram) {
     let list_addr = task.data_ptr & 0x00FF_FFFF;
