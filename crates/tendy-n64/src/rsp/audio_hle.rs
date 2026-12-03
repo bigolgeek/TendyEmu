@@ -11,19 +11,76 @@ use super::{OsTask, SP_DMEM_SIZE};
 const DMEM_MASK: usize = SP_DMEM_SIZE - 1;
 const MAX_COMMANDS: usize = 8192;
 
-// ABI1 / ABI2 shared flags from libultra `abi.h`.
+// ABI1 / ABI2 / n_audio shared flags from libultra `abi.h` / `n_abi.h`.
 const A_INIT: u8 = 0x01;
+const A_LOOP: u8 = 0x02;
 const A_AUX: u8 = 0x08;
 const A_VOL: u8 = 0x04;
 const A_LEFT: u8 = 0x02;
+
+/// Fixed DMEM buffer base and block size in `n_aspMain` (`n_audio`).
+const NAUDIO_DMEM_BASE: usize = 0x04F0;
+const NAUDIO_BLOCK_BYTES: usize = 0x0170;
 
 /// Detected audio microcode ABI family.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AudioAbi {
     /// Original libultra `aspMain` (opcodes `0x00..=0x0F`, segment table + `A_SETBUFF`).
     Abi1,
-    /// Later libultra `n_aspMain` (opcodes `0x00..=0x17`, direct `A_LOADBUFF2`/`A_SAVEBUFF2`).
+    /// Later libultra / EAD `aspMain` variant with opcodes `0x00..=0x17` (`A_LOADBUFF2`/`A_SAVEBUFF2`).
     Abi2,
+    /// Optimized libultra `n_aspMain` (`n_audio` / `n_abi.h`, opcodes `0x00..=0x0F`, `+0x04F0` DMEM base,
+    /// `0x0170`-byte block size, `w0[23:0]` state pointers on `ADPCM`/`RESAMPLE`).
+    NAudio,
+}
+
+fn detect_audio_abi(task: &OsTask, rdram: &Rdram, cmds: &[(u32, u32)]) -> AudioAbi {
+    let mut has_abi2_op = false;
+    let mut has_seg_or_setbuff = false;
+    let mut has_inline_dma_len = false;
+
+    for &(w0, _) in cmds {
+        let op = (w0 >> 24) as u8;
+        if op >= 0x10 {
+            has_abi2_op = true;
+            break;
+        }
+        if op == 0x07 || op == 0x08 {
+            has_seg_or_setbuff = true;
+        }
+        if (op == 0x04 || op == 0x06) && (w0 & 0x00FF_FFFF) != 0 {
+            has_inline_dma_len = true;
+        }
+    }
+
+    if has_abi2_op {
+        return AudioAbi::Abi2;
+    }
+
+    // In `n_aspMain`, `ucode_data[0x00..0x20]` starts directly with the 16-entry IMEM jump table
+    // (`0x1000..=0x1FFF`), with opcodes `0x07` (`A_SEGMENT`) and `0x08` (`A_SETBUFF`) zeroed
+    // (those slots are reused for `loop_addr` at DMEM `0x000E`). In `aspMain` ABI1, `DMEM[0x00..0x10]`
+    // holds scalar constants starting with `0x0000`.
+    if task.ucode_data != 0 {
+        let base = task.ucode_data & 0x00FF_FFFF;
+        let op0 = rdram.read_u16(base);
+        let op1 = rdram.read_u16(base.wrapping_add(2));
+        let op7 = rdram.read_u16(base.wrapping_add(14));
+        let op8 = rdram.read_u16(base.wrapping_add(16));
+        if (0x1000..=0x1FFF).contains(&op0)
+            && (0x1000..=0x1FFF).contains(&op1)
+            && op7 == 0
+            && op8 == 0
+        {
+            return AudioAbi::NAudio;
+        }
+    }
+
+    if !has_seg_or_setbuff && has_inline_dma_len {
+        AudioAbi::NAudio
+    } else {
+        AudioAbi::Abi1
+    }
 }
 
 /// Executes an `OSTask` (`M_AUDTASK`) command list against `dmem` and `rdram`.
@@ -35,23 +92,14 @@ pub fn run_audio_task(task: &OsTask, dmem: &mut [u8; SP_DMEM_SIZE], rdram: &mut 
     }
 
     let mut cmds = Vec::with_capacity(cmd_count);
-    let mut is_abi2 = false;
     for i in 0..cmd_count {
         let addr = list_addr.wrapping_add((i as u32) * 8);
         let w0 = rdram.read_u32(addr);
         let w1 = rdram.read_u32(addr.wrapping_add(4));
-        let op = (w0 >> 24) as u8;
-        if op >= 0x10 {
-            is_abi2 = true;
-        }
         cmds.push((w0, w1));
     }
 
-    let abi = if is_abi2 {
-        AudioAbi::Abi2
-    } else {
-        AudioAbi::Abi1
-    };
+    let abi = detect_audio_abi(task, rdram, &cmds);
 
     let mut state = AudioHleState::new();
     match abi {
@@ -63,6 +111,11 @@ pub fn run_audio_task(task: &OsTask, dmem: &mut [u8; SP_DMEM_SIZE], rdram: &mut 
         AudioAbi::Abi2 => {
             for (w0, w1) in cmds {
                 state.exec_abi2(w0, w1, dmem, rdram);
+            }
+        }
+        AudioAbi::NAudio => {
+            for (w0, w1) in cmds {
+                state.exec_naudio(w0, w1, dmem, rdram);
             }
         }
     }
@@ -214,17 +267,24 @@ impl AudioHleState {
         rdram: &mut Rdram,
         flags: u8,
         state_addr: u32,
+        frames: usize,
     ) {
         let mut state = [0i16; 16];
-        if (flags & A_INIT) == 0 && state_addr != 0 {
-            for (i, slot) in state.iter_mut().enumerate() {
-                *slot = rdram.read_u16(state_addr.wrapping_add((i as u32) * 2)) as i16;
+        if (flags & A_INIT) == 0 {
+            let load_addr = if (flags & A_LOOP) != 0 && self.loop_addr != 0 {
+                self.loop_addr
+            } else {
+                state_addr
+            };
+            if load_addr != 0 {
+                for (i, slot) in state.iter_mut().enumerate() {
+                    *slot = rdram.read_u16(load_addr.wrapping_add((i as u32) * 2)) as i16;
+                }
             }
         }
 
         let mut in_pos = self.in_buf & DMEM_MASK;
         let mut out_pos = self.out_buf & DMEM_MASK;
-        let frames = self.count / 32;
 
         let mut in1 = state[14];
         let mut in2 = state[15];
@@ -384,7 +444,7 @@ impl AudioHleState {
                 // A_ADPCM
                 let flags = ((w0 >> 16) & 0xFF) as u8;
                 let state_addr = if w1 == 0 { 0 } else { self.resolve_addr(w1) };
-                self.decode_adpcm(dmem, rdram, flags, state_addr);
+                self.decode_adpcm(dmem, rdram, flags, state_addr, self.count / 32);
             }
             0x02 => {
                 // A_CLEARBUFF
@@ -585,7 +645,7 @@ impl AudioHleState {
                 // A_ADPCM2
                 let flags = ((w0 >> 16) & 0xFF) as u8;
                 let state_addr = w1 & 0x00FF_FFFF;
-                self.decode_adpcm(dmem, rdram, flags, state_addr);
+                self.decode_adpcm(dmem, rdram, flags, state_addr, self.count / 32);
             }
             0x02 => {
                 // A_CLEARBUFF2
@@ -737,6 +797,130 @@ impl AudioHleState {
                 self.abi2_vol[1] = ((w1 >> 16) & 0xFFFF) as i16;
                 self.abi2_step[0] = ((w0 >> 16) & 0xFFFF) as i16;
                 self.abi2_step[1] = (w0 & 0xFFFF) as i16;
+            }
+            _ => {}
+        }
+    }
+
+    /// Executes one `n_aspMain` (`n_audio` / `n_abi.h`) command.
+    ///
+    /// Unlike `aspMain` (ABI1), `n_audio` offsets all DMEM buffer addresses by `+0x04F0`,
+    /// encodes `LOADBUFF`/`SAVEBUFF` counts and DMEM offsets directly in `w0`, uses a fixed
+    /// `0x0170`-byte block size for `ENVMIXER`/`RESAMPLE`/`MIXER`/`INTERLEAVE`, and packs the
+    /// RDRAM state address in `w0[23:0]` for `ADPCM` and `RESAMPLE`.
+    fn exec_naudio(&mut self, w0: u32, w1: u32, dmem: &mut [u8; SP_DMEM_SIZE], rdram: &mut Rdram) {
+        let op = (w0 >> 24) as u8;
+        match op {
+            0x00 => {} // A_SPNOOP
+            0x01 => {
+                // n_aADPCMdec: w0 = (0x01 << 24) | state_addr;
+                // w1 = (flags[31:28]) | (count[27:16]) | (in_off[15:12]) | (out_off[11:0]).
+                let state_addr = w0 & 0x00FF_FFFF;
+                let flags = ((w1 >> 28) & 0x0F) as u8;
+                let count = ((w1 >> 16) & 0x0FFF) as usize;
+                self.in_buf = (((w1 >> 12) & 0x0F) as usize) + NAUDIO_DMEM_BASE;
+                self.out_buf = ((w1 & 0x0FFF) as usize) + NAUDIO_DMEM_BASE;
+                self.count = count;
+                self.decode_adpcm(dmem, rdram, flags, state_addr, count.div_ceil(32));
+            }
+            0x02 => {
+                // n_aClearBuffer
+                let addr = ((w0 & 0xFFFF) as usize) + NAUDIO_DMEM_BASE;
+                let count = (w1 & 0xFFFF) as usize;
+                Self::clear_buff(dmem, addr, count);
+            }
+            0x03 => {
+                // n_aEnvMixer: fixed DMEM buffers (in=0x04F0, out=0x09D0, aux1=0x0B40,
+                // aux2=0x0CB0, aux3=0x0E20, count=0x0170).
+                let flags = ((w0 >> 16) & 0xFF) as u8;
+                let state_addr = w1 & 0x00FF_FFFF;
+                self.in_buf = NAUDIO_DMEM_BASE;
+                self.out_buf = NAUDIO_DMEM_BASE + 0x04E0;
+                self.aux1 = NAUDIO_DMEM_BASE + 0x0650;
+                self.aux2 = NAUDIO_DMEM_BASE + 0x07C0;
+                self.aux3 = NAUDIO_DMEM_BASE + 0x0930;
+                self.count = NAUDIO_BLOCK_BYTES;
+                self.exec_abi1_envmixer(dmem, rdram, flags, state_addr);
+            }
+            0x04 => {
+                // n_aLoadBuffer
+                let count = ((w0 >> 12) & 0x0FFF) as usize;
+                let dmem_addr = ((w0 & 0x0FFF) as usize) + NAUDIO_DMEM_BASE;
+                let dram_addr = w1 & 0x00FF_FFFF;
+                Self::load_buff(dmem, rdram, dmem_addr, dram_addr, count);
+            }
+            0x05 => {
+                // n_aResample: w0 = (0x05 << 24) | state_addr;
+                // w1 = (flags[31:30]) | (pitch[29:14]) | (in_off[13:2]) | (out_sel[1:0]).
+                let state_addr = w0 & 0x00FF_FFFF;
+                let flags = ((w1 >> 30) & 0x03) as u8;
+                let pitch = ((w1 >> 14) & 0xFFFF) as u16;
+                self.in_buf = (((w1 >> 2) & 0x0FFF) as usize) + NAUDIO_DMEM_BASE;
+                self.out_buf = if (w1 & 0x03) == 0 {
+                    NAUDIO_DMEM_BASE
+                } else {
+                    NAUDIO_DMEM_BASE + NAUDIO_BLOCK_BYTES
+                };
+                self.count = NAUDIO_BLOCK_BYTES;
+                self.resample(dmem, rdram, flags, pitch, state_addr);
+            }
+            0x06 => {
+                // n_aSaveBuffer
+                let count = ((w0 >> 12) & 0x0FFF) as usize;
+                let dmem_addr = ((w0 & 0x0FFF) as usize) + NAUDIO_DMEM_BASE;
+                let dram_addr = w1 & 0x00FF_FFFF;
+                Self::save_buff(dmem, rdram, dmem_addr, dram_addr, count);
+            }
+            0x09 => {
+                // n_aSetVolume
+                let flags = ((w0 >> 16) & 0xFF) as u8;
+                let v = (w0 & 0xFFFF) as i16;
+                if (flags & A_VOL) == 0 {
+                    self.dry_amt = v;
+                    self.wet_amt = ((w1 >> 16) & 0xFFFF) as i16;
+                } else if (flags & A_LEFT) != 0 {
+                    self.vol_left = v;
+                    self.target_left = ((w1 >> 16) & 0xFFFF) as i16;
+                    self.rate_left = w1 & 0xFFFF;
+                } else {
+                    self.vol_right = v;
+                    self.target_right = ((w1 >> 16) & 0xFFFF) as i16;
+                    self.rate_right = w1 & 0xFFFF;
+                }
+            }
+            0x0A => {
+                // n_aDMEMMove
+                let src = ((w0 & 0xFFFF) as usize) + NAUDIO_DMEM_BASE;
+                let dst = (((w1 >> 16) & 0xFFFF) as usize) + NAUDIO_DMEM_BASE;
+                let count = (w1 & 0xFFFF) as usize;
+                Self::move_dmem(dmem, src, dst, count);
+            }
+            0x0B => {
+                // n_aLoadADPCM
+                let count = (w0 & 0xFFFF) as usize;
+                let dram_addr = w1 & 0x00FF_FFFF;
+                self.load_adpcm(rdram, dram_addr, count);
+            }
+            0x0C => {
+                // n_aMix
+                let gain = (w0 & 0xFFFF) as i16;
+                let in_addr = (((w1 >> 16) & 0xFFFF) as usize) + NAUDIO_DMEM_BASE;
+                let out_addr = ((w1 & 0xFFFF) as usize) + NAUDIO_DMEM_BASE;
+                Self::mix_buffer(dmem, gain, in_addr, out_addr, NAUDIO_BLOCK_BYTES);
+            }
+            0x0D => {
+                // n_aInterleave: fixed left=0x09D0, right=0x0B40, out=0x04F0, mono=0x0170.
+                Self::interleave(
+                    dmem,
+                    NAUDIO_DMEM_BASE,
+                    NAUDIO_DMEM_BASE + 0x04E0,
+                    NAUDIO_DMEM_BASE + 0x0650,
+                    NAUDIO_BLOCK_BYTES,
+                );
+            }
+            0x0F => {
+                // n_aSetLoop
+                self.loop_addr = w1 & 0x00FF_FFFF;
             }
             _ => {}
         }

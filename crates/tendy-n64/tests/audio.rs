@@ -512,3 +512,55 @@ fn rsp_task_completion_sets_taskdone_signal2_not_yield_signal0() {
         "SIGNAL_2 (TASKDONE) must be set"
     );
 }
+
+#[test]
+fn audio_hle_naudio_adpcm_uses_w0_state_and_preserves_w1_target() {
+    let mut machine = Machine::blank(DEFAULT_RDRAM_BYTES);
+
+    // Codebook entry 0: zero predictors so decoded samples equal nibble << shift.
+    let table_addr: u32 = 0x000B_0000;
+    let adpcm_in: u32 = 0x000B_0100;
+    machine.bus.rdram.write_u8(adpcm_in, 0x40); // shift=4, pred=0
+    for i in 1..9u32 {
+        machine.bus.rdram.write_u8(adpcm_in + i, 0x1F); // +1, -1
+    }
+
+    // Put bit 16 = 1 in state_addr (0x000B_0400 -> byte 0x0B has bit 0 set), matching real
+    // n_audio addresses: if misidentified as ABI1, A_ADPCM treats `w1 & 0x00FF_FFFF` as a
+    // segmented RDRAM state address and overwrites the canary below with zeroes.
+    let state_adpcm: u32 = 0x000B_0400;
+    let out_addr: u32 = 0x000B_0500;
+    let w1_adpcm: u32 = (1 << 28) | (32 << 16) | 0x0170; // A_INIT, count=32, in=0, out=0x0170
+    let canary_addr: u32 = w1_adpcm & 0x00FF_FFFF;
+    machine.bus.rdram.write_u32(canary_addr, 0xCAFE_BABE);
+
+    let cmds: &[(u32, u32)] = &[
+        ((0x0B << 24) | 32, table_addr),                // n_aLoadADPCM
+        ((0x04 << 24) | (16 << 12), adpcm_in),          // n_aLoadBuffer (16B -> DMEM 0x04F0)
+        ((0x01 << 24) | state_adpcm, w1_adpcm),         // n_aADPCMdec (w0=state, out=0x0170+0x4F0)
+        ((0x06 << 24) | (32 << 12) | 0x0170, out_addr), // n_aSaveBuffer (32B from 0x0170+0x4F0)
+    ];
+
+    let list_addr: u32 = 0x000B_1000;
+    for (i, &(w0, w1)) in cmds.iter().enumerate() {
+        machine.bus.write_u32(list_addr + (i as u32) * 8, w0);
+        machine.bus.write_u32(list_addr + (i as u32) * 8 + 4, w1);
+    }
+
+    write_ostask(
+        &mut machine,
+        OS_TASK_AUDIO,
+        list_addr,
+        (cmds.len() * 8) as u32,
+    );
+    machine.bus.write_u32(0x0404_0010, (1 << 0) | (1 << 2));
+
+    assert_eq!(
+        machine.bus.rdram.read_u32(canary_addr),
+        0xCAFE_BABE,
+        "n_audio ADPCM must not treat w1 as an RDRAM state address"
+    );
+    assert_eq!(machine.bus.rdram.read_u16(out_addr) as i16, 16);
+    assert_eq!(machine.bus.rdram.read_u16(out_addr + 2) as i16, -16);
+    assert_eq!(machine.bus.rdram.read_u16(state_adpcm + 30) as i16, -16);
+}
