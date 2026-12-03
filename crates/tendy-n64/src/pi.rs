@@ -121,6 +121,8 @@ pub struct Pi {
     pub dma_cycles_remaining: u64,
     /// CPU cycles remaining until IO_BUSY clears.
     pub io_cycles_remaining: u64,
+    /// Latched 32-bit word from the in-flight direct PI CPU write (`n64brew`, "Peripheral Interface").
+    pub io_latch: u32,
     /// `0x14..=0x20`: BSD Domain 1 timing (Cart ROM, 64DD IPL).
     pub dom1: DomainTiming,
     /// `0x24..=0x30`: BSD Domain 2 timing (SRAM, FlashRAM, 64DD regs).
@@ -147,6 +149,7 @@ impl Pi {
             dma_len: 0,
             dma_cycles_remaining: 0,
             io_cycles_remaining: 0,
+            io_latch: 0,
             dom1: DomainTiming::default(),
             dom2: DomainTiming::default(),
         }
@@ -343,6 +346,7 @@ impl Pi {
         w.u32(self.dma_len);
         w.u64(self.dma_cycles_remaining);
         w.u64(self.io_cycles_remaining);
+        w.u32(self.io_latch);
         for dom in [self.dom1, self.dom2] {
             w.u8(dom.lat);
             w.u8(dom.pwd);
@@ -367,6 +371,7 @@ impl Pi {
         let dma_len = r.u32()?;
         let dma_cycles_remaining = r.u64()?;
         let io_cycles_remaining = r.u64()?;
+        let io_latch = r.u32()?;
         let read_dom = |r: &mut StateReader<'_>| -> Result<DomainTiming, StateError> {
             Ok(DomainTiming {
                 lat: r.u8()?,
@@ -388,6 +393,7 @@ impl Pi {
             dma_len,
             dma_cycles_remaining,
             io_cycles_remaining,
+            io_latch,
             dom1,
             dom2,
         })

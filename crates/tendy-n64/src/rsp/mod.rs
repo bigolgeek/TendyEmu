@@ -39,11 +39,11 @@ pub const SP_STATUS_IO_FULL: u32 = 1 << 4;
 pub const SP_STATUS_SINGLE_STEP: u32 = 1 << 5;
 /// `SP_STATUS` read bit 6: raise `MI_INTERRUPT.SP` on `BREAK`.
 pub const SP_STATUS_INTR_BREAK: u32 = 1 << 6;
-/// `SP_STATUS` read bit 7 (`SIGNAL_0` / libultra `SP_STATUS_TASKDONE`).
+/// `SP_STATUS` read bit 7 (`SIGNAL_0` / libultra `SP_STATUS_YIELD`).
 pub const SP_STATUS_SIGNAL_0: u32 = 1 << 7;
-/// `SP_STATUS` read bit 8 (`SIGNAL_1` / libultra `SP_STATUS_YIELD`).
+/// `SP_STATUS` read bit 8 (`SIGNAL_1` / libultra `SP_STATUS_YIELDED`).
 pub const SP_STATUS_SIGNAL_1: u32 = 1 << 8;
-/// `SP_STATUS` read bit 9 (`SIGNAL_2` / libultra `SP_STATUS_YIELDED`).
+/// `SP_STATUS` read bit 9 (`SIGNAL_2` / libultra `SP_STATUS_TASKDONE`).
 pub const SP_STATUS_SIGNAL_2: u32 = 1 << 9;
 
 /// Parsed 64-byte `OSTask` structure stored by CPU software at `DMEM[0x0FC0..0x1000]`.
@@ -344,7 +344,7 @@ impl Rsp {
         if was_halted && !is_halted {
             let task = OsTask::from_dmem(&self.dmem);
             if run_hle_task(&task, &mut self.dmem, rdram, rdp) {
-                self.status |= SP_STATUS_HALT | SP_STATUS_BROKE | SP_STATUS_SIGNAL_0;
+                self.status |= SP_STATUS_HALT | SP_STATUS_BROKE | SP_STATUS_SIGNAL_2;
                 mi.raise(MiInterrupt::Sp);
                 if rdp.take_dp_irq() {
                     mi.raise(MiInterrupt::Dp);

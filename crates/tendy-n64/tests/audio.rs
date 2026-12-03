@@ -7,7 +7,7 @@
 use tendy_n64::ai::{AI_STATUS_BUSY, AI_STATUS_FULL, AI_STATUS_FULL_BIT0, DEFAULT_SAMPLE_RATE_HZ};
 use tendy_n64::rsp::{
     OS_TASK_AUDIO, OS_TASK_DMEM_OFFSET, OS_TASK_GFX, SP_STATUS_BROKE, SP_STATUS_HALT,
-    SP_STATUS_SIGNAL_0,
+    SP_STATUS_SIGNAL_0, SP_STATUS_SIGNAL_1, SP_STATUS_SIGNAL_2,
 };
 use tendy_n64::{Bus, Cartridge, DEFAULT_RDRAM_BYTES, Machine, MiInterrupt};
 
@@ -355,7 +355,7 @@ fn audio_hle_synthetic_abi1_and_abi2_tasks() {
     let status = machine.bus.read_u32(0x0404_0010);
     assert_ne!(status & SP_STATUS_HALT, 0);
     assert_ne!(status & SP_STATUS_BROKE, 0);
-    assert_ne!(status & SP_STATUS_SIGNAL_0, 0);
+    assert_ne!(status & SP_STATUS_SIGNAL_2, 0);
     assert_ne!(machine.bus.mi.interrupt & (MiInterrupt::Sp as u8), 0);
 
     // 16384 * 0.5 = 8192 (0x2000) in L; R passes through 8192 (0x2000) from resample after 4-sample zero history.
@@ -480,10 +480,35 @@ fn graphics_task_completes_and_raises_sp_interrupt() {
     let status = machine.bus.read_u32(0x0404_0010);
     assert_ne!(status & SP_STATUS_HALT, 0);
     assert_ne!(status & SP_STATUS_BROKE, 0);
-    assert_ne!(status & SP_STATUS_SIGNAL_0, 0);
+    assert_ne!(status & SP_STATUS_SIGNAL_2, 0);
     assert_ne!(
         machine.bus.mi.interrupt & (MiInterrupt::Sp as u8),
         0,
         "graphics task stub must raise MI_INTERRUPT.SP so games do not hang"
+    );
+}
+
+#[test]
+fn rsp_task_completion_sets_taskdone_signal2_not_yield_signal0() {
+    let mut machine = Machine::blank(DEFAULT_RDRAM_BYTES);
+    write_ostask(&mut machine, OS_TASK_GFX, 0x0010_0000, 64);
+    machine.bus.write_u32(0x0404_0010, 1 << 0); // clear HALT
+
+    let status = machine.bus.read_u32(0x0404_0010);
+    // Libultra SP ISR checks `SP_STATUS & (YIELDED | TASKDONE)` (`0x0300` = SIGNAL_1 | SIGNAL_2).
+    assert_eq!(
+        status & SP_STATUS_SIGNAL_0,
+        0,
+        "SIGNAL_0 (YIELD) must stay clear"
+    );
+    assert_eq!(
+        status & SP_STATUS_SIGNAL_1,
+        0,
+        "SIGNAL_1 (YIELDED) must stay clear"
+    );
+    assert_ne!(
+        status & SP_STATUS_SIGNAL_2,
+        0,
+        "SIGNAL_2 (TASKDONE) must be set"
     );
 }
