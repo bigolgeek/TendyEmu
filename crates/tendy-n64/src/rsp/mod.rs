@@ -6,12 +6,29 @@ pub mod audio_hle;
 mod f3dex;
 pub mod gfx_hle;
 pub mod jpeg_hle;
+pub mod lle;
 pub mod s2dex;
 
 use crate::mi::{Mi, MiInterrupt};
 use crate::rdp::Rdp;
 use crate::rdram::Rdram;
 use crate::state::{StateError, StateReader, StateWriter};
+
+pub use lle::RspCore;
+
+/// Maximum CPU cycles between interleaved CPU and LLE RSP execution slices
+/// (`96` CPU cycles = exactly `64` RSP cycles at the `2/3` RCP clock ratio).
+pub const RSP_SYNC_QUANTUM: u64 = 96;
+
+/// Execution mode selecting HLE fast path vs low-level RSP interpreter.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RspMode {
+    /// Recognised standard microcodes run via HLE when structurally safe; other tasks run LLE.
+    #[default]
+    Hybrid,
+    /// Force every RSP unhalt onto the LLE RSP interpreter.
+    LleOnly,
+}
 
 /// Size of RSP Data Memory (`SP_DMEM`).
 pub const SP_DMEM_SIZE: usize = 0x1000;
@@ -144,6 +161,12 @@ pub struct Rsp {
     pub pc: u32,
     /// `SP_IBIST` (`0x0408_0004`, IMEM BIST status/control).
     pub ibist: u32,
+    /// Low-level RSP interpreter state (SU, VU, accumulator, control flags, decode cache).
+    pub lle: RspCore,
+    /// Runtime HLE/LLE dispatch mode (host configuration; not part of console save state).
+    mode: RspMode,
+    /// Latched when CPU sets `SP_STATUS_SIGNAL_0` (`osSpTaskYield()`).
+    pub saw_yield_request: bool,
 }
 
 impl Default for Rsp {
@@ -165,7 +188,28 @@ impl Rsp {
             semaphore: 0,
             pc: 0,
             ibist: 0,
+            lle: RspCore::new(),
+            mode: RspMode::Hybrid,
+            saw_yield_request: false,
         }
+    }
+
+    /// Returns the active [`RspMode`] (`Hybrid` or `LleOnly`).
+    #[inline]
+    pub const fn mode(&self) -> RspMode {
+        self.mode
+    }
+
+    /// Sets the active [`RspMode`] (`Hybrid` or `LleOnly`).
+    #[inline]
+    pub fn set_mode(&mut self, mode: RspMode) {
+        self.mode = mode;
+    }
+
+    /// Marks the 1,024-entry IMEM decode cache dirty (use after direct edits to `self.imem`).
+    #[inline]
+    pub fn mark_imem_dirty(&mut self) {
+        self.lle.mark_imem_dirty();
     }
 
     /// Resets DMEM, IMEM, and SP registers (`SP_STATUS_HALT` set).
@@ -179,6 +223,42 @@ impl Rsp {
         self.semaphore = 0;
         self.pc = 0;
         self.ibist = 0;
+        self.lle.reset();
+        self.saw_yield_request = false;
+    }
+
+    /// CPU cycles until the next RSP event or quantum boundary (`u64::MAX` when halted).
+    #[inline]
+    pub const fn next_event_cycles(&self) -> u64 {
+        if (self.status & SP_STATUS_HALT) != 0 {
+            u64::MAX
+        } else if (self.status & SP_STATUS_SINGLE_STEP) != 0 {
+            2
+        } else {
+            RSP_SYNC_QUANTUM
+        }
+    }
+
+    /// Advances the LLE RSP by `cpu_cycles * 2 / 3` RCP cycles when unhalted.
+    #[inline]
+    pub fn tick(&mut self, cpu_cycles: u64, rdram: &mut Rdram, rdp: &mut Rdp, mi: &mut Mi) {
+        if (self.status & SP_STATUS_HALT) != 0 {
+            return;
+        }
+        let mut ctx = lle::SpContext {
+            dmem: &mut self.dmem,
+            imem: &mut self.imem,
+            dma_sp_addr: &mut self.dma_sp_addr,
+            dma_ram_addr: &mut self.dma_ram_addr,
+            dma_len: &mut self.dma_len,
+            status: &mut self.status,
+            semaphore: &mut self.semaphore,
+            pc: &mut self.pc,
+            rdram,
+            rdp,
+            mi,
+        };
+        self.lle.step_cycles(cpu_cycles, &mut ctx);
     }
 
     /// Reads one byte from SP DMEM or IMEM (`paddr` in `0x0400_0000..=0x0403_FFFF`).
@@ -200,6 +280,7 @@ impl Rsp {
             self.dmem[off] = val;
         } else {
             self.imem[off - SP_DMEM_SIZE] = val;
+            self.lle.mark_imem_dirty();
         }
     }
 
@@ -262,7 +343,11 @@ impl Rsp {
     ) {
         if (paddr & 0x000F_FFFF) >= 0x0008_0000 {
             match paddr & 0x04 {
-                0x00 => self.pc = val & 0x0FFC,
+                0x00 => {
+                    self.pc = val & 0x0FFC;
+                    self.lle.next_pc = (self.pc.wrapping_add(4) & 0x0FFC) as u16;
+                    self.lle.in_delay_slot = false;
+                }
                 _ => self.ibist = val,
             }
             return;
@@ -282,94 +367,47 @@ impl Rsp {
     /// Executes an SP DMA transfer (`to_rdram == false`: RDRAM -> SP, `true`: SP -> RDRAM)
     /// using `(length, count, skip)` encoded in `len_reg` (n64brew, "Reality Signal Processor").
     fn execute_dma(&mut self, len_reg: u32, to_rdram: bool, rdram: &mut Rdram) {
-        let row_len = ((len_reg & 0x0FFF) | 7) + 1;
-        let rows = ((len_reg >> 12) & 0xFF) + 1;
-        let skip = (len_reg >> 20) & 0x0FF8;
-
-        let imem_bit = self.dma_sp_addr & 0x1000;
-        let mem: &mut [u8; SP_DMEM_SIZE] = if imem_bit != 0 {
-            &mut self.imem
-        } else {
-            &mut self.dmem
-        };
-
-        let mut sp_off = (self.dma_sp_addr & 0x0FF8) as usize;
-        let mut ram_addr = self.dma_ram_addr & 0x00FF_FFF8;
-
-        for _ in 0..rows {
-            for _ in 0..row_len {
-                if to_rdram {
-                    rdram.write_u8(ram_addr, mem[sp_off]);
-                } else {
-                    mem[sp_off] = rdram.read_u8(ram_addr);
-                }
-                sp_off = (sp_off + 1) & 0x0FFF;
-                ram_addr = ram_addr.wrapping_add(1) & 0x00FF_FFFF;
-            }
-            ram_addr = ram_addr.wrapping_add(skip) & 0x00FF_FFF8;
+        if execute_dma_inner(
+            &mut self.dmem,
+            &mut self.imem,
+            &mut self.dma_sp_addr,
+            &mut self.dma_ram_addr,
+            &mut self.dma_len,
+            len_reg,
+            to_rdram,
+            rdram,
+        ) {
+            self.lle.mark_imem_dirty();
         }
-
-        self.dma_sp_addr = imem_bit | ((sp_off as u32) & 0x0FF8);
-        self.dma_ram_addr = ram_addr & 0x00FF_FFF8;
-        self.dma_len = 0x0FF8;
     }
 
     fn write_status(&mut self, val: u32, rdram: &mut Rdram, rdp: &mut Rdp, mi: &mut Mi) {
         let was_halted = (self.status & SP_STATUS_HALT) != 0;
-
-        // Clear/set HALT (bits 0 / 1).
-        Self::apply_bit_pair(&mut self.status, val, 0, 1, SP_STATUS_HALT);
-        // Clear BROKE (bit 2).
-        if (val & (1 << 2)) != 0 {
-            self.status &= !SP_STATUS_BROKE;
+        if (val & (1 << 10)) != 0 && (val & (1 << 9)) == 0 {
+            self.saw_yield_request = true;
         }
-        // Clear/set MI_INTERRUPT.SP (bits 3 / 4).
-        let clr_intr = (val & (1 << 3)) != 0;
-        let set_intr = (val & (1 << 4)) != 0;
-        if clr_intr && !set_intr {
-            mi.clear(MiInterrupt::Sp);
-        } else if set_intr && !clr_intr {
-            mi.raise(MiInterrupt::Sp);
-        }
-        // Clear/set SINGLE_STEP (bits 5 / 6) and INTR_BREAK (bits 7 / 8).
-        Self::apply_bit_pair(&mut self.status, val, 5, 6, SP_STATUS_SINGLE_STEP);
-        Self::apply_bit_pair(&mut self.status, val, 7, 8, SP_STATUS_INTR_BREAK);
-        // Clear/set SIGNAL_0..=SIGNAL_7 (bits 9..=24).
-        for sig in 0..8u32 {
-            Self::apply_bit_pair(
-                &mut self.status,
-                val,
-                9 + sig * 2,
-                10 + sig * 2,
-                1 << (7 + sig),
-            );
-        }
-
+        write_status_bits(&mut self.status, val, mi);
         let is_halted = (self.status & SP_STATUS_HALT) != 0;
         if was_halted && !is_halted {
-            let task = OsTask::from_dmem(&self.dmem);
-            if run_hle_task(&task, &mut self.dmem, rdram, rdp) {
-                self.status |= SP_STATUS_HALT | SP_STATUS_BROKE | SP_STATUS_SIGNAL_2;
-                mi.raise(MiInterrupt::Sp);
-                if rdp.take_dp_irq() {
-                    mi.raise(MiInterrupt::Dp);
-                }
+            self.on_cpu_unhalt(rdram, rdp, mi);
+        }
+    }
+
+    fn on_cpu_unhalt(&mut self, rdram: &mut Rdram, rdp: &mut Rdp, mi: &mut Mi) {
+        if self.mode == RspMode::LleOnly {
+            return;
+        }
+        let task = OsTask::from_dmem(&self.dmem);
+        if run_hle_task(&task, &mut self.dmem, rdram, rdp) {
+            self.status |= SP_STATUS_HALT | SP_STATUS_BROKE | SP_STATUS_SIGNAL_2;
+            mi.raise(MiInterrupt::Sp);
+            if rdp.take_dp_irq() {
+                mi.raise(MiInterrupt::Dp);
             }
         }
     }
 
-    #[inline]
-    fn apply_bit_pair(status: &mut u32, val: u32, clr_bit: u32, set_bit: u32, mask: u32) {
-        let clr = (val & (1 << clr_bit)) != 0;
-        let set = (val & (1 << set_bit)) != 0;
-        if clr && !set {
-            *status &= !mask;
-        } else if set && !clr {
-            *status |= mask;
-        }
-    }
-
-    /// Writes RSP DMEM, IMEM, SP DMA/status/PC/IBIST registers, and semaphore.
+    /// Writes RSP DMEM, IMEM, SP DMA/status/PC/IBIST registers, semaphore, and LLE core state.
     pub fn save_state(&self, w: &mut StateWriter) {
         w.bytes(&self.dmem);
         w.bytes(&self.imem);
@@ -380,6 +418,8 @@ impl Rsp {
         w.u32(self.semaphore);
         w.u32(self.pc);
         w.u32(self.ibist);
+        self.lle.save_state(w);
+        w.bool(self.saw_yield_request);
     }
 
     /// Reads RSP state into a fresh `Rsp`.
@@ -394,6 +434,89 @@ impl Rsp {
         rsp.semaphore = r.u32()?;
         rsp.pc = r.u32()?;
         rsp.ibist = r.u32()?;
+        rsp.lle = RspCore::load_state(r)?;
+        rsp.saw_yield_request = r.bool()?;
         Ok(rsp)
+    }
+}
+
+/// Shared SP DMA engine for CPU MMIO and RSP `MTC0 $2`/`$3`. Returns `true` when IMEM was
+/// written (`RDRAM -> IMEM`) so the caller can invalidate the decode cache.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn execute_dma_inner(
+    dmem: &mut [u8; SP_DMEM_SIZE],
+    imem: &mut [u8; SP_IMEM_SIZE],
+    dma_sp_addr: &mut u32,
+    dma_ram_addr: &mut u32,
+    dma_len: &mut u32,
+    len_reg: u32,
+    to_rdram: bool,
+    rdram: &mut Rdram,
+) -> bool {
+    let row_len = ((len_reg & 0x0FFF) | 7) + 1;
+    let rows = ((len_reg >> 12) & 0xFF) + 1;
+    let skip = (len_reg >> 20) & 0x0FF8;
+
+    let imem_bit = *dma_sp_addr & 0x1000;
+    let mem: &mut [u8; SP_DMEM_SIZE] = if imem_bit != 0 { imem } else { dmem };
+
+    let mut sp_off = (*dma_sp_addr & 0x0FF8) as usize;
+    let mut ram_addr = *dma_ram_addr & 0x00FF_FFF8;
+
+    for _ in 0..rows {
+        for _ in 0..row_len {
+            if to_rdram {
+                rdram.write_u8(ram_addr, mem[sp_off]);
+            } else {
+                mem[sp_off] = rdram.read_u8(ram_addr);
+            }
+            sp_off = (sp_off + 1) & 0x0FFF;
+            ram_addr = ram_addr.wrapping_add(1) & 0x00FF_FFFF;
+        }
+        ram_addr = ram_addr.wrapping_add(skip) & 0x00FF_FFF8;
+    }
+
+    *dma_sp_addr = imem_bit | ((sp_off as u32) & 0x0FF8);
+    *dma_ram_addr = ram_addr & 0x00FF_FFF8;
+    // After transfer, length wraps to 0xFF8, count decrements to 0, and skip remains latched
+    // (n64brew, "Reality Signal Processor/Interface").
+    *dma_len = (skip << 20) | 0x0FF8;
+
+    imem_bit != 0 && !to_rdram
+}
+
+/// Applies `SP_STATUS` clear/set bit-pairs shared by CPU MMIO and RSP `MTC0 $4`.
+pub(crate) fn write_status_bits(status: &mut u32, val: u32, mi: &mut Mi) {
+    // Clear/set HALT (bits 0 / 1).
+    apply_bit_pair(status, val, 0, 1, SP_STATUS_HALT);
+    // Clear BROKE (bit 2).
+    if (val & (1 << 2)) != 0 {
+        *status &= !SP_STATUS_BROKE;
+    }
+    // Clear/set MI_INTERRUPT.SP (bits 3 / 4).
+    let clr_intr = (val & (1 << 3)) != 0;
+    let set_intr = (val & (1 << 4)) != 0;
+    if clr_intr && !set_intr {
+        mi.clear(MiInterrupt::Sp);
+    } else if set_intr && !clr_intr {
+        mi.raise(MiInterrupt::Sp);
+    }
+    // Clear/set SINGLE_STEP (bits 5 / 6) and INTR_BREAK (bits 7 / 8).
+    apply_bit_pair(status, val, 5, 6, SP_STATUS_SINGLE_STEP);
+    apply_bit_pair(status, val, 7, 8, SP_STATUS_INTR_BREAK);
+    // Clear/set SIGNAL_0..=SIGNAL_7 (bits 9..=24).
+    for sig in 0..8u32 {
+        apply_bit_pair(status, val, 9 + sig * 2, 10 + sig * 2, 1 << (7 + sig));
+    }
+}
+
+#[inline]
+fn apply_bit_pair(status: &mut u32, val: u32, clr_bit: u32, set_bit: u32, mask: u32) {
+    let clr = (val & (1 << clr_bit)) != 0;
+    let set = (val & (1 << set_bit)) != 0;
+    if clr && !set {
+        *status &= !mask;
+    } else if set && !clr {
+        *status |= mask;
     }
 }
