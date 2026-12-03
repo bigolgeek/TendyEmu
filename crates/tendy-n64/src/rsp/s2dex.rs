@@ -489,7 +489,7 @@ fn dispatch_v1(
         }
         op_v1::G_ENDDL => return GfxHleState::dl_return(dl_stack, dl_sp, pc),
         op_v1::G_LOAD_UCODE => state.try_load_ucode(active_ucode, w0, w1, rdram),
-        op_v1::G_MOVEWORD => cmd_moveword(state, w0, w1),
+        op_v1::G_MOVEWORD => cmd_moveword(state, false, w0, w1),
         op_v1::G_RDPHALF_1 => state.rdp_half_1 = w1,
         op_v1::G_RDPHALF_2 => state.rdp_half_2 = w1,
         op_v1::G_SETOTHERMODE_L => {
@@ -552,7 +552,7 @@ fn dispatch_v2(
         }
         op_v2::G_ENDDL => return GfxHleState::dl_return(dl_stack, dl_sp, pc),
         op_v2::G_LOAD_UCODE => state.try_load_ucode(active_ucode, w0, w1, rdram),
-        op_v2::G_MOVEWORD => cmd_moveword(state, w0, w1),
+        op_v2::G_MOVEWORD => cmd_moveword(state, true, w0, w1),
         op_v2::G_RDPHALF_1 => state.rdp_half_1 = w1,
         op_v2::G_RDPHALF_2 => state.rdp_half_2 = w1,
         op_v2::G_SETOTHERMODE_L => {
@@ -576,9 +576,14 @@ fn dispatch_v2(
     false
 }
 
-fn cmd_moveword(state: &mut GfxHleState, w0: u32, w1: u32) {
-    let offset = ((w0 >> 8) & 0xFFFF) as u16;
-    let index = (w0 & 0xFF) as u8;
+fn cmd_moveword(state: &mut GfxHleState, is_v2: bool, w0: u32, w1: u32) {
+    // S2DEX (`F3DEX_GBI`) packs `offset` in [23:8] and `index` in [7:0];
+    // S2DEX2 (`F3DEX_GBI_2`) packs `index` in [23:16] and `offset` in [15:0] (`gbi.h`).
+    let (index, offset) = if is_v2 {
+        (((w0 >> 16) & 0xFF) as u8, (w0 & 0xFFFF) as u16)
+    } else {
+        ((w0 & 0xFF) as u8, ((w0 >> 8) & 0xFFFF) as u16)
+    };
     match index {
         G_MW_SEGMENT => state.moveword_segment(offset, w1),
         G_MW_GENSTAT => {

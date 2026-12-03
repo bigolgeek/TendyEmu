@@ -1313,7 +1313,7 @@ fn s2dex2_ldtx_rect_r_tile_tlut_bilerp_and_segment() {
         dl_addr,
         &[
             (
-                (u32::from(s2dex2::G_MOVEWORD) << 24) | (8 << 8) | u32::from(G_MW_SEGMENT),
+                (u32::from(s2dex2::G_MOVEWORD) << 24) | (u32::from(G_MW_SEGMENT) << 16) | 8,
                 0x0004_0000,
             ),
             (u32::from(s2dex2::G_OBJ_RENDERMODE) << 24, G_OBJRM_BILERP),
@@ -1340,4 +1340,127 @@ fn s2dex2_ldtx_rect_r_tile_tlut_bilerp_and_segment() {
     // `G_OBJRM_BILERP` applies `-0.5` texel (`-16` in `S10.5` = `0xFFF0`) bias.
     assert_eq!(((words[9] >> 48) & 0xFFFF) as u16 as i16, -16);
     assert_eq!((words[15] >> 56) & 0xFF, 0xE4); // TexRect from LDTX_RECT_R
+}
+
+#[test]
+fn s2dex2_moveword_segment_bg_copy_end_to_end() {
+    const ENTRY_POINT: u32 = 0x8000_0400;
+    const FB_ADDR: u32 = 0x0010_0000;
+    const TASK_DRAM_ADDR: u32 = 0x0000_8000;
+    const UCODE_DATA_ADDR: u32 = 0x0001_0000;
+    const BG_ADDR: u32 = 0x0002_0000;
+    const TEX_ADDR: u32 = 0x0006_0000;
+    const DL_ADDR: u32 = 0x0003_0000;
+
+    let run_once = || -> (u64, Vec<u8>) {
+        let mut rom = vec![0u8; 0x1000];
+        rom[0x00] = 0x80;
+        rom[0x01] = 0x37;
+        rom[0x02] = 0x12;
+        rom[0x03] = 0x40;
+        rom[0x04..0x08].copy_from_slice(&0x0000_000Fu32.to_be_bytes());
+        rom[0x08..0x0C].copy_from_slice(&ENTRY_POINT.to_be_bytes());
+        rom[0x0C..0x10].copy_from_slice(&0x0000_1444u32.to_be_bytes());
+        rom[0x20..0x34].copy_from_slice(b"S2DEX2 SEG BG TEST  ");
+        rom[0x3B] = b'N';
+        rom[0x3C..0x3E].copy_from_slice(b"S2");
+        rom[0x3E] = b'E';
+        let cart = Cartridge::new(rom).expect("synthetic cart loads");
+
+        let mut machine = Machine::with_rdram_size(cart, DEFAULT_RDRAM_BYTES);
+        machine
+            .bus
+            .write_words(ENTRY_POINT & 0x1FFF_FFFF, &[0x1000_FFFF, 0x0000_0000]);
+        machine.cpu.set_pc(ENTRY_POINT as i32 as i64 as u64);
+        configure_vi_16bpp(&mut machine, FB_ADDR, 320);
+
+        write_bytes(
+            &mut machine.bus.rdram,
+            UCODE_DATA_ADDR,
+            b"RSP Gfx ucode S2DEX2 2.08  Nintendo\0",
+        );
+
+        let green16: u16 = (31 << 6) | 1;
+        let magenta16: u16 = (31 << 11) | (31 << 1) | 1;
+        for y in 0..16u32 {
+            for x in 0..16u32 {
+                let px = if x < 8 { green16 } else { magenta16 };
+                machine.bus.rdram.write_u16(TEX_ADDR + (y * 16 + x) * 2, px);
+            }
+        }
+
+        // `uObjBg` using segmented `imagePtr = 0x0200_0000` (segment 2 -> `TEX_ADDR`).
+        write_obj_bg(
+            &mut machine.bus.rdram,
+            BG_ADDR,
+            0,
+            16 << 2,
+            20 << 2,
+            16 << 2,
+            0,
+            16 << 2,
+            30 << 2,
+            16 << 2,
+            0x0200_0000,
+            G_BGLT_LOADTILE,
+            0,
+            2,
+            0,
+            0,
+            1024,
+            1024,
+            0,
+        );
+
+        let dl = [
+            (
+                (u32::from(s2dex2::G_MOVEWORD) << 24) | (u32::from(G_MW_SEGMENT) << 16) | 8,
+                TEX_ADDR,
+            ),
+            ((G_SETCIMG as u32) << 24 | (2 << 19) | 319, FB_ADDR),
+            ((G_SETSCISSOR as u32) << 24, ((320 << 2) << 12) | (240 << 2)),
+            cmd_othermode_v2(s2dex2::G_SETOTHERMODE_H, 20, 2, 3 << 20),
+            ((G_SETFILLCOLOR as u32) << 24, 0x0001_0001),
+            (((G_FILLRECT as u32) << 24) | (319 << 14) | (239 << 2), 0),
+            ((G_RDPPIPESYNC as u32) << 24, 0),
+            cmd_othermode_v2(s2dex2::G_SETOTHERMODE_H, 20, 2, 2 << 20),
+            ((s2dex2::G_BG_COPY as u32) << 24, BG_ADDR),
+            ((G_RDPFULLSYNC as u32) << 24, 0),
+            ((s2dex2::G_ENDDL as u32) << 24, 0),
+        ];
+        write_dl(&mut machine.bus.rdram, DL_ADDR, &dl);
+
+        let mut task_words = [0u32; 16];
+        task_words[0] = OS_TASK_GFX;
+        task_words[6] = UCODE_DATA_ADDR;
+        task_words[7] = 0x800;
+        task_words[12] = DL_ADDR;
+        task_words[13] = (dl.len() * 8) as u32;
+        machine.bus.write_words(TASK_DRAM_ADDR, &task_words);
+        machine
+            .bus
+            .write_u32(0x0404_0000, OS_TASK_DMEM_OFFSET as u32);
+        machine.bus.write_u32(0x0404_0004, TASK_DRAM_ADDR);
+        machine.bus.write_u32(0x0404_0008, 63);
+        machine.bus.write_u32(0x0404_0010, 1 << 0);
+
+        machine.run_frame();
+        (machine.frame_checksum(), machine.frame().rgba.to_vec())
+    };
+
+    let (first, rgba) = run_once();
+    let (second, _) = run_once();
+    assert_eq!(first, second);
+
+    let px = |x: usize, y: usize| -> [u8; 4] {
+        let off = (y * 320 + x) * 4;
+        rgba[off..off + 4].try_into().unwrap()
+    };
+    assert_eq!(px(22, 32), [0, 255, 0, 255]);
+    assert_eq!(px(30, 32), [255, 0, 255, 255]);
+    assert_eq!(
+        format!("{first:016x}"),
+        "24f2b52d033cb325",
+        "s2dex2_moveword_segment_bg_copy_end_to_end framebuffer pin"
+    );
 }

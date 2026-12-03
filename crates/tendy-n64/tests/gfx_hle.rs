@@ -1431,7 +1431,7 @@ mod f3dex2_gbi {
 
     pub const fn cmd_moveword(idx: u8, ofs: u16, data: u32) -> (u32, u32) {
         (
-            ((G_MOVEWORD as u32) << 24) | ((ofs as u32) << 8) | (idx as u32),
+            ((G_MOVEWORD as u32) << 24) | ((idx as u32) << 16) | (ofs as u32),
             data,
         )
     }
@@ -1864,8 +1864,8 @@ fn f3dex2_decode_mtx_moveword_geometrymode() {
     // - G_MTX: `0xDA38_0007` = PROJECTION | LOAD | NOPUSH (`(0x04|0x02|0x00) ^ 0x01 = 0x07`)
     // - G_MTX: `0xDA38_0000` = MODELVIEW | MUL | PUSH (`(0x00|0x00|0x01) ^ 0x01 = 0x00`)
     // - G_POPMTX: `0xD838_0002`, `w1 = 64` (pop 1 matrix)
-    // - G_MOVEWORD: `0xDB00_0406` (`G_MW_SEGMENT` seg 1), `0xDB00_0002` (`G_MW_NUMLIGHT` `NUML(1) = 24`),
-    //   `0xDB00_000A` (`G_MW_LIGHTCOL` `G_MWO_aLIGHT_1 = 0x00`)
+    // - G_MOVEWORD: `0xDB06_0004` (`G_MW_SEGMENT` seg 1), `0xDB02_0000` (`G_MW_NUMLIGHT` `NUML(1) = 24`),
+    //   `0xDB0A_0000` (`G_MW_LIGHTCOL` `G_MWO_aLIGHT_1 = 0x00`)
     // - G_GEOMETRYMODE: `0xD9FF_FFFF` / `G_SHADE | G_SHADING_SMOOTH | G_LIGHTING | G_CULL_BACK` (`0x0022_0404`),
     //   then clear `G_CULL_BACK` (`~0x400 & 0x00FF_FFFF = 0x00FF_FBFF` -> `0xD9FF_FBFF`) and set `0`
     assert_eq!(
@@ -1877,13 +1877,13 @@ fn f3dex2_decode_mtx_moveword_geometrymode() {
         0xDA38_0000
     );
     assert_eq!(cmd_popmtx(1), (0xD838_0002, 64));
-    assert_eq!(cmd_moveword(G_MW_SEGMENT, 4, 0x0002_0000).0, 0xDB00_0406);
-    assert_eq!(cmd_moveword(G_MW_NUMLIGHT, 0, 24).0, 0xDB00_0002);
-    assert_eq!(cmd_moveword(G_MW_LIGHTCOL, 0, 0xC832_19FF).0, 0xDB00_000A);
-    assert_eq!(cmd_moveword(G_MW_CLIP, 0x04, 2).0, 0xDB00_0404);
+    assert_eq!(cmd_moveword(G_MW_SEGMENT, 4, 0x0002_0000).0, 0xDB06_0004);
+    assert_eq!(cmd_moveword(G_MW_NUMLIGHT, 0, 24).0, 0xDB02_0000);
+    assert_eq!(cmd_moveword(G_MW_LIGHTCOL, 0, 0xC832_19FF).0, 0xDB0A_0000);
+    assert_eq!(cmd_moveword(G_MW_CLIP, 0x04, 2).0, 0xDB04_0004);
     assert_eq!(
         cmd_moveword(G_MW_FORCEMTX, 0, 0x0001_0000),
-        (0xDB00_000C, 0x0001_0000)
+        (0xDB0C_0000, 0x0001_0000)
     );
     assert_eq!(cmd_movemem(G_MV_MATRIX, 64, 0, proj_addr).0, 0xDC38_000E);
     assert_eq!(
@@ -1909,15 +1909,15 @@ fn f3dex2_decode_mtx_moveword_geometrymode() {
         dl_addr,
         &[
             // Segment 1 -> 0x0002_0000
-            (0xDB00_0406, 0x0002_0000),
+            cmd_moveword(G_MW_SEGMENT, 4, 0x0002_0000),
             cmd_movemem(G_MV_VIEWPORT, 16, 0, 0x0100_0000),
             // Projection via segment 1 + 0x0100
             (0xDA38_0007, 0x0100_0100),
             // Setup 1 directional light + ambient, then override L0 color via `G_MW_LIGHTCOL`
-            (0xDB00_0002, 24),
+            cmd_moveword(G_MW_NUMLIGHT, 0, 24),
             cmd_movemem(G_MV_LIGHT, 16, G_MVO_L0, light_dir_addr),
             cmd_movemem(G_MV_LIGHT, 16, G_MVO_L1, light_amb_addr),
-            (0xDB00_000A, 0xC832_19FF), // L0 color -> (200, 50, 25)
+            cmd_moveword(G_MW_LIGHTCOL, 0, 0xC832_19FF), // L0 color -> (200, 50, 25)
             // Enable shade + smooth + lighting + backface cull
             (0xD9FF_FFFF, 0x0022_0404),
             // Push + translate (+30, 0, 0)
@@ -2974,5 +2974,124 @@ fn f3dex_tri2_end_to_end() {
     assert_eq!(
         actual_hex, expected_hex,
         "f3dex_tri2_end_to_end pin mismatch"
+    );
+}
+
+#[test]
+fn f3dex2_moveword_segment_texture_end_to_end() {
+    use f3dex2_gbi::*;
+    const ENTRY_POINT: u32 = 0x8000_0400;
+    const FB_ADDR: u32 = 0x0010_0000;
+    const TEX_ADDR: u32 = 0x0005_0000;
+    const TASK_DRAM_ADDR: u32 = 0x0000_8000;
+    const UCODE_DATA_ADDR: u32 = 0x0001_0000;
+    const DL_ADDR: u32 = 0x0003_0000;
+
+    let run_once = || -> (u64, Vec<u8>) {
+        let mut rom = vec![0u8; 0x1000];
+        rom[0x00] = 0x80;
+        rom[0x01] = 0x37;
+        rom[0x02] = 0x12;
+        rom[0x03] = 0x40;
+        rom[0x04..0x08].copy_from_slice(&0x0000_000Fu32.to_be_bytes());
+        rom[0x08..0x0C].copy_from_slice(&ENTRY_POINT.to_be_bytes());
+        rom[0x0C..0x10].copy_from_slice(&0x0000_1444u32.to_be_bytes());
+        rom[0x20..0x34].copy_from_slice(b"F3DEX2 SEG TEX TEST ");
+        rom[0x3B] = b'N';
+        rom[0x3C..0x3E].copy_from_slice(b"F2");
+        rom[0x3E] = b'E';
+        let cart = Cartridge::new(rom).expect("synthetic cart loads");
+
+        let mut machine = Machine::with_rdram_size(cart, DEFAULT_RDRAM_BYTES);
+        machine
+            .bus
+            .write_words(ENTRY_POINT & 0x1FFF_FFFF, &[0x1000_FFFF, 0x0000_0000]);
+        machine.cpu.set_pc(ENTRY_POINT as i32 as i64 as u64);
+        configure_vi_16bpp(&mut machine, FB_ADDR, 320);
+
+        write_bytes(
+            &mut machine.bus.rdram,
+            UCODE_DATA_ADDR,
+            b"RSP Gfx ucode F3DEX2 fifo 2.06  Nintendo\0",
+        );
+
+        // 16x16 RGBA5551 checkerboard (red / cyan) at `TEX_ADDR` (`0x0005_0000`).
+        // With the F3DEX2 `G_MOVEWORD` layout bug, segment 2 stayed 0 and read zeros at `0x0000_0000`.
+        let red16: u16 = (31 << 11) | 1;
+        let cyan16: u16 = (31 << 6) | (31 << 1) | 1;
+        for y in 0..16u32 {
+            for x in 0..16u32 {
+                let px = if ((x ^ y) & 4) == 0 { red16 } else { cyan16 };
+                machine.bus.rdram.write_u16(TEX_ADDR + (y * 16 + x) * 2, px);
+            }
+        }
+
+        let dl = [
+            // Segment 2 -> `TEX_ADDR` (`0xDB06_0008`).
+            cmd_moveword(G_MW_SEGMENT, 8, TEX_ADDR),
+            (((G_SETCIMG as u32) << 24) | (2 << 19) | 319, FB_ADDR),
+            ((G_SETSCISSOR as u32) << 24, ((320 << 2) << 12) | (240 << 2)),
+            cmd_othermode(G_SETOTHERMODE_H, 20, 2, 3 << 20),
+            ((G_SETFILLCOLOR as u32) << 24, 0x0001_0001),
+            (
+                ((G_F3D_FILLRECT as u32) << 24) | (319 << 14) | (239 << 2),
+                0,
+            ),
+            ((G_RDPPIPESYNC as u32) << 24, 0),
+            // Switch to `CYCLE_COPY` (`2 << 20`), load 16x16 RGBA16 via segment 2 (`0x0200_0000`).
+            cmd_othermode(G_SETOTHERMODE_H, 20, 2, 2 << 20),
+            ((G_SETTIMG as u32) << 24 | (2 << 19), 0x0200_0000),
+            // SetTile[7] RGBA16 tmem=0, LoadBlock[7] lrs=255 dxt=512 (2048/4).
+            (0xF510_0000, 0x0700_0000),
+            (0xF300_0000, 0x070F_F200),
+            // SetTile[0] RGBA16 line=4 tmem=0, SetTileSize[0] (0,0)-(15,15).
+            (0xF510_0800, 0x0000_0000),
+            (0xF200_0000, (15 << 14) | (15 << 2)),
+            // TexRect at (32, 48)..(47, 63) with dsdx=4<<10, dtdy=1<<10.
+            (
+                ((G_TEXRECT as u32) << 24) | ((47 << 2) << 12) | (63 << 2),
+                ((32 << 2) << 12) | (48 << 2),
+            ),
+            ((G_RDPHALF_1 as u32) << 24, 0),
+            ((G_RDPHALF_2 as u32) << 24, ((4 << 10) << 16) | (1 << 10)),
+            ((G_RDPFULLSYNC as u32) << 24, 0),
+            ((G_ENDDL as u32) << 24, 0),
+        ];
+        write_dl(&mut machine.bus.rdram, DL_ADDR, &dl);
+
+        let mut task_words = [0u32; 16];
+        task_words[0] = OS_TASK_GFX;
+        task_words[6] = UCODE_DATA_ADDR;
+        task_words[7] = 0x800;
+        task_words[12] = DL_ADDR;
+        task_words[13] = (dl.len() * 8) as u32;
+        machine.bus.write_words(TASK_DRAM_ADDR, &task_words);
+        machine
+            .bus
+            .write_u32(0x0404_0000, OS_TASK_DMEM_OFFSET as u32);
+        machine.bus.write_u32(0x0404_0004, TASK_DRAM_ADDR);
+        machine.bus.write_u32(0x0404_0008, 63);
+        machine.bus.write_u32(0x0404_0010, 1 << 0);
+
+        machine.run_frame();
+        (machine.frame_checksum(), machine.frame().rgba.to_vec())
+    };
+
+    let (first, rgba) = run_once();
+    let (second, _) = run_once();
+    assert_eq!(first, second);
+
+    let px = |x: usize, y: usize| -> [u8; 4] {
+        let off = (y * 320 + x) * 4;
+        rgba[off..off + 4].try_into().unwrap()
+    };
+    assert_eq!(px(33, 49), [255, 0, 0, 255]);
+    assert_eq!(px(37, 49), [0, 255, 255, 255]);
+    assert_eq!(px(33, 53), [0, 255, 255, 255]);
+    assert_eq!(px(37, 53), [255, 0, 0, 255]);
+    assert_eq!(
+        format!("{first:016x}"),
+        "18b0da2b0616c025",
+        "f3dex2_moveword_segment_texture_end_to_end framebuffer pin"
     );
 }
