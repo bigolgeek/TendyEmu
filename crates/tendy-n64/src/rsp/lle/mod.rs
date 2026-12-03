@@ -5,8 +5,10 @@
 //! 16-byte aligned (`#[repr(C, align(16))]`) for fixed 8-lane auto-vectorization.
 
 pub mod decode;
+pub mod lsu;
 pub mod rcp_lut;
 pub mod scalar;
+pub mod vector_alu;
 
 use crate::mi::Mi;
 use crate::rdp::Rdp;
