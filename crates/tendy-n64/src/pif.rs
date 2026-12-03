@@ -18,6 +18,12 @@ pub const PIF_CMD_OFFSET: usize = 63;
 
 /// PIF command bit 0: process the Joybus frame currently in PIF RAM.
 pub const PIF_CMD_JOYBUS: u8 = 0x01;
+/// PIF command bit 1: CIC-NUS-6105 challenge-response over `pif.ram[0x30..=0x3E]` (n64brew, "PIF-NUS").
+pub const PIF_CMD_CHALLENGE: u8 = 0x02;
+/// Offset in PIF RAM of the 15-byte (30-nibble) CIC-6105 challenge/response buffer.
+pub const PIF_CHALLENGE_OFFSET: usize = 0x30;
+/// Length in bytes of the CIC-6105 challenge/response buffer (`0x30..=0x3E`).
+pub const PIF_CHALLENGE_BYTES: usize = 15;
 
 /// Index of the cartridge Joybus channel (EEPROM / external cartridge bus).
 pub const JOYBUS_CART_CHANNEL: usize = 4;
@@ -85,24 +91,53 @@ impl Pif {
         }
     }
 
-    /// Executes the Joybus frame in PIF RAM if the command byte at `0x3F` has [`PIF_CMD_JOYBUS`]
-    /// set, routing channel 4 to `cart_device`.
+    /// Executes any active PIF command in `0x3F`: [`PIF_CMD_CHALLENGE`] (CIC-6105) or
+    /// [`PIF_CMD_JOYBUS`] (routing channel 4 to `cart_device`).
     pub fn execute_command(&mut self, cart_device: Option<&mut dyn JoybusDevice>) {
+        if (self.ram[PIF_CMD_OFFSET] & PIF_CMD_CHALLENGE) != 0 {
+            self.process_cic6105_challenge();
+        }
         if (self.ram[PIF_CMD_OFFSET] & PIF_CMD_JOYBUS) != 0 {
             self.process_joybus(cart_device);
         }
     }
 
-    /// Executes the Joybus frame in PIF RAM if the command byte at `0x3F` has [`PIF_CMD_JOYBUS`]
-    /// set, routing channels `0..=3` to `controllers` and channel `4` to `cart_device`.
+    /// Executes any active PIF command in `0x3F`: [`PIF_CMD_CHALLENGE`] (CIC-6105) or
+    /// [`PIF_CMD_JOYBUS`] (routing channels `0..=3` to `controllers` and channel `4` to
+    /// `cart_device`).
     pub fn execute_command_with<'a>(
         &mut self,
         controllers: &'a mut [crate::controller::ControllerPort; crate::controller::NUM_PORTS],
         cart_device: Option<&'a mut dyn JoybusDevice>,
     ) {
+        if (self.ram[PIF_CMD_OFFSET] & PIF_CMD_CHALLENGE) != 0 {
+            self.process_cic6105_challenge();
+        }
         if (self.ram[PIF_CMD_OFFSET] & PIF_CMD_JOYBUS) != 0 {
             self.process_joybus_with(controllers, cart_device);
         }
+    }
+
+    /// Computes the 15-byte (30-nibble) CIC-NUS-6105 challenge-response in place over
+    /// `pif.ram[0x30..=0x3E]` and clears [`PIF_CMD_CHALLENGE`] in `0x3F`
+    /// (n64brew, "PIF-NUS" and "CIC-NUS").
+    pub fn process_cic6105_challenge(&mut self) {
+        let mut chl = [0u8; PIF_CHALLENGE_BYTES * 2];
+        for (k, &byte) in self.ram[PIF_CHALLENGE_OFFSET..PIF_CHALLENGE_OFFSET + PIF_CHALLENGE_BYTES]
+            .iter()
+            .enumerate()
+        {
+            chl[2 * k] = (byte >> 4) & 0x0F;
+            chl[2 * k + 1] = byte & 0x0F;
+        }
+        let rsp = cic6105_challenge_response(&chl);
+        for (k, slot) in self.ram[PIF_CHALLENGE_OFFSET..PIF_CHALLENGE_OFFSET + PIF_CHALLENGE_BYTES]
+            .iter_mut()
+            .enumerate()
+        {
+            *slot = ((rsp[2 * k] & 0x0F) << 4) | (rsp[2 * k + 1] & 0x0F);
+        }
+        self.ram[PIF_CMD_OFFSET] &= !PIF_CMD_CHALLENGE;
     }
 
     /// Parses and executes the Joybus frame in PIF RAM across channels `0..=3` (`controllers`)
@@ -209,4 +244,47 @@ impl Pif {
         r.bytes_into(&mut pif.ram)?;
         Ok(pif)
     }
+}
+
+/// Evaluates the 30-nibble CIC-NUS-6105 / 7105 challenge-response state machine
+/// (n64brew, "CIC-NUS"). Each element of `chl` and the returned array holds one 4-bit nibble.
+pub const fn cic6105_challenge_response(
+    chl: &[u8; PIF_CHALLENGE_BYTES * 2],
+) -> [u8; PIF_CHALLENGE_BYTES * 2] {
+    const LUT0: [u8; 16] = [
+        0x4, 0x7, 0xA, 0x7, 0xE, 0x5, 0xE, 0x1, 0xC, 0xF, 0x8, 0xF, 0x6, 0x3, 0x6, 0x9,
+    ];
+    const LUT1: [u8; 16] = [
+        0x4, 0x1, 0xA, 0x7, 0xE, 0x5, 0xE, 0x1, 0xC, 0x9, 0x8, 0x5, 0x6, 0x3, 0xC, 0x9,
+    ];
+
+    let mut rsp = [0u8; PIF_CHALLENGE_BYTES * 2];
+    let mut key = 0x0Bu8;
+    let mut use_lut1 = false;
+    let mut i = 0usize;
+
+    while i < PIF_CHALLENGE_BYTES * 2 {
+        let r = key.wrapping_add(5u8.wrapping_mul(chl[i] & 0x0F)) & 0x0F;
+        rsp[i] = r;
+        key = if use_lut1 {
+            LUT1[r as usize]
+        } else {
+            LUT0[r as usize]
+        };
+
+        let sgn = (r >> 3) & 0x01;
+        let mag = (if sgn == 1 { !r } else { r }) & 0x07;
+        let mut next_lut1 = if mag % 3 == 1 { sgn == 1 } else { sgn == 0 };
+
+        if use_lut1 && (r == 0x1 || r == 0x9) {
+            next_lut1 = true;
+        }
+        if use_lut1 && (r == 0xB || r == 0xE) {
+            next_lut1 = false;
+        }
+        use_lut1 = next_lut1;
+        i += 1;
+    }
+
+    rsp
 }
