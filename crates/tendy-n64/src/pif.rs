@@ -18,8 +18,12 @@ pub const PIF_CMD_OFFSET: usize = 63;
 
 /// PIF command bit 0: process the Joybus frame currently in PIF RAM.
 pub const PIF_CMD_JOYBUS: u8 = 0x01;
-/// PIF command bit 1: CIC-NUS-6105 challenge-response over `pif.ram[0x30..=0x3E]` (n64brew, "PIF-NUS").
+/// PIF command bit 2: CIC-6105 challenge-response over `pif.ram[0x30..=0x3E]` (n64brew, "PIF-NUS").
 pub const PIF_CMD_CHALLENGE: u8 = 0x02;
+/// PIF command bit 3 (reset mode): terminate the boot process and enable the reset button.
+pub const PIF_CMD_TERMINATE_BOOT: u8 = 0x08;
+/// PIF command bit 4 (reset mode): lock out PIF ROM access.
+pub const PIF_CMD_ROM_LOCKOUT: u8 = 0x10;
 /// Offset in PIF RAM of the 15-byte (30-nibble) CIC-6105 challenge/response buffer.
 pub const PIF_CHALLENGE_OFFSET: usize = 0x30;
 /// Length in bytes of the CIC-6105 challenge/response buffer (`0x30..=0x3E`).
@@ -81,12 +85,21 @@ impl Pif {
     }
 
     /// Writes a byte to PIF ROM (ignored) or PIF RAM (`0x1FC0_07C0..=0x1FC0_07FF`).
+    ///
+    /// The PIF firmware polls the command byte constantly, so a memory-mapped store of a
+    /// command bit is serviced just like an SI-DMA one (n64brew, "PIF-NUS"). Reset-mode
+    /// commands that take no arguments (`0x08` terminate boot, `0x10` ROM lockout) are
+    /// acknowledged here by clearing the bit.
     #[inline]
     pub fn write_u8(&mut self, paddr: u32, val: u8) {
         if paddr >= PIF_RAM_START {
             let off = (paddr - PIF_RAM_START) as usize;
             if let Some(slot) = self.ram.get_mut(off) {
                 *slot = val;
+            }
+            if off == PIF_CMD_OFFSET {
+                let cmd = self.ram[PIF_CMD_OFFSET];
+                self.ram[PIF_CMD_OFFSET] &= !(cmd & (PIF_CMD_TERMINATE_BOOT | PIF_CMD_ROM_LOCKOUT));
             }
         }
     }
