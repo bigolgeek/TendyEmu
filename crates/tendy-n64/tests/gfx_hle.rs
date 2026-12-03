@@ -3321,6 +3321,29 @@ fn viewport_triangle_rows(
     vscale: [i16; 4],
     vtrans: [i16; 4],
 ) -> (u16, u16, u16) {
+    let words = viewport_triangle_words(
+        use_viewport_cmd,
+        vscale,
+        vtrans,
+        G_SHADE | G_SHADING_SMOOTH,
+        false,
+    );
+    assert_eq!(words.len(), 12, "one shaded triangle: {:x?}", words);
+    let w0 = words[0];
+    (
+        (w0 & 0xFFFF) as u16,
+        ((w0 >> 32) & 0xFFFF) as u16,
+        ((w0 >> 16) & 0xFFFF) as u16,
+    )
+}
+
+fn viewport_triangle_words(
+    use_viewport_cmd: bool,
+    vscale: [i16; 4],
+    vtrans: [i16; 4],
+    geom: u32,
+    reverse: bool,
+) -> Vec<u64> {
     let mut rdram = Rdram::new_4mb();
     let dmem = [0u8; SP_DMEM_SIZE];
     let ucode_data_addr = 0x0001_0000;
@@ -3364,21 +3387,18 @@ fn viewport_triangle_rows(
         proj_addr,
         G_MTX_PROJECTION | G_MTX_LOAD | G_MTX_NOPUSH,
     ));
-    dl.push(((G_SETGEOMETRYMODE as u32) << 24, G_SHADE | G_SHADING_SMOOTH));
+    dl.push(((G_SETGEOMETRYMODE as u32) << 24, geom));
     dl.push(cmd_vtx(vtx_addr, 3, 0));
-    dl.push(cmd_tri1(0, 1, 2, 0));
+    if reverse {
+        dl.push(cmd_tri1(0, 2, 1, 0));
+    } else {
+        dl.push(cmd_tri1(0, 1, 2, 0));
+    }
     dl.push(((G_ENDDL as u32) << 24, 0));
     write_dl(&mut rdram, dl_addr, &dl);
 
     let task = make_fast3d_task(&mut rdram, ucode_data_addr, dl_addr);
-    let words = run_gfx_task(&task, &dmem, &rdram);
-    assert_eq!(words.len(), 12, "one shaded triangle: {:x?}", words);
-    let w0 = words[0];
-    (
-        (w0 & 0xFFFF) as u16,
-        ((w0 >> 32) & 0xFFFF) as u16,
-        ((w0 >> 16) & 0xFFFF) as u16,
-    )
+    run_gfx_task(&task, &dmem, &rdram)
 }
 
 #[test]
@@ -3397,95 +3417,40 @@ fn fast3d_default_viewport_is_upright() {
     assert_eq!((yh, ym, yl), (60 * 4, 180 * 4, 180 * 4));
 }
 
-/// Draws one clip triangle with `G_CULL_BACK` under a viewport whose `vscale[1]` is
-/// `vscale_y`, and returns the number of words the RDP received.
-///
-/// `(0, +0.5), (-0.5, -0.5), (+0.5, -0.5)` in clip space is counter-clockwise; `reverse` sends
-/// the same vertices clockwise.
-fn cull_back_words(vscale_y: i16, reverse: bool) -> usize {
-    let mut rdram = Rdram::new_4mb();
-    let dmem = [0u8; SP_DMEM_SIZE];
-    let ucode_data_addr = 0x0001_0000;
-    let vp_addr = 0x0002_0000;
-    let proj_addr = 0x0002_0100;
-    let vtx_addr = 0x0002_0200;
-    let dl_addr = 0x0003_0000;
-
-    write_viewport(
-        &mut rdram,
-        vp_addr,
-        [512, vscale_y, 511, 0],
-        [640, 480, 511, 0],
-    );
-    write_mtx(
-        &mut rdram,
-        proj_addr,
-        &[
-            [0x0000_0200, 0, 0, 0],
-            [0, 0x0000_0200, 0, 0],
-            [0, 0, 0x0000_0200, 0],
-            [0, 0, 0, 0x0001_0000],
-        ],
-    );
-    write_vtx(&mut rdram, vtx_addr, [0, 64, 0], [0, 0], [255, 0, 0, 255]);
-    write_vtx(
-        &mut rdram,
-        vtx_addr + 16,
-        [-64, -64, 0],
-        [0, 0],
-        [0, 0, 255, 255],
-    );
-    write_vtx(
-        &mut rdram,
-        vtx_addr + 32,
-        [64, -64, 0],
-        [0, 0],
-        [0, 0, 255, 255],
-    );
-
-    write_dl(
-        &mut rdram,
-        dl_addr,
-        &[
-            cmd_movemem(G_MV_VIEWPORT, 16, vp_addr),
-            cmd_mtx(proj_addr, G_MTX_PROJECTION | G_MTX_LOAD | G_MTX_NOPUSH),
-            (
-                (G_SETGEOMETRYMODE as u32) << 24,
-                G_SHADE | G_SHADING_SMOOTH | G_CULL_BACK,
-            ),
-            cmd_vtx(vtx_addr, 3, 0),
-            if reverse {
-                cmd_tri1(0, 2, 1, 0)
-            } else {
-                cmd_tri1(0, 1, 2, 0)
-            },
-            ((G_ENDDL as u32) << 24, 0),
-        ],
-    );
-
-    let task = make_fast3d_task(&mut rdram, ucode_data_addr, dl_addr);
-    run_gfx_task(&task, &dmem, &rdram).len()
-}
-
 #[test]
-fn fast3d_cull_back_ignores_the_sign_of_viewport_vscale_y() {
-    // `gSPViewport` only "scale[s] the normalized homogeneous coordinates after 4x4 projection
-    // transformation" (`ultra64.ca` Functions Reference v5.1, `gSPViewport`), and screen Y runs
-    // downwards, so a signed area measured after that mapping flips sign with `vscale[1]`.
-    // Culling must therefore be decided on the clip triangle: `G_CULL_BACK` has to drop the
-    // same face whether the cart's viewport mirrors Y or not. Before this test the same
-    // triangle was kept under `vscale[1] = +512` and dropped under `-512`; that is what turned
-    // Banjo-Kazooie's frame 600 black (185 emitted triangles became 69, the complement).
-    for vscale_y in [512, -512] {
-        assert_eq!(
-            cull_back_words(vscale_y, false),
-            0,
-            "counter-clockwise clip triangle must be culled for vscale[1] = {vscale_y}"
+fn fast3d_cull_back_follows_the_screen_winding() {
+    // The N64 front face is the counter-clockwise one as it lands on the screen ("planes that
+    // are rendered by connecting vertices in a counter-clockwise manner become the front",
+    // Introductory Manual 3.2.2). Screen X is right and screen Y is down, so front is the
+    // negative signed area in screen coordinates, and `G_CULL_BACK` drops the positive area.
+    //
+    // `gSPViewport` maps clip +Y onto the top of the screen for a positive `vscale[1]`, which
+    // reverses the winding: the test triangle (0, 1, 2) is counter-clockwise in clip space and
+    // clockwise on that screen. A negative `vscale[1]` keeps the clip winding, so the same
+    // triangle is then front-facing. Culling therefore follows the viewport, not the clip
+    // space: the same vertex order cannot be kept under both viewport signs.
+    let keep = |vscale_y: i16, reverse: bool| {
+        let words = viewport_triangle_words(
+            true,
+            [512, vscale_y, 511, 0],
+            [640, 480, 511, 0],
+            G_SHADE | G_SHADING_SMOOTH | G_CULL_BACK,
+            reverse,
         );
-        assert_eq!(
-            cull_back_words(vscale_y, true),
-            12,
-            "clockwise clip triangle must survive for vscale[1] = {vscale_y}"
-        );
-    }
+        !words.is_empty()
+    };
+
+    assert!(
+        keep(512, false),
+        "front face culled under a positive vscale_y"
+    );
+    assert!(!keep(512, true), "back face kept under a positive vscale_y");
+    assert!(
+        !keep(-512, false),
+        "front face kept under a negative vscale_y"
+    );
+    assert!(
+        keep(-512, true),
+        "back face culled under a negative vscale_y"
+    );
 }
