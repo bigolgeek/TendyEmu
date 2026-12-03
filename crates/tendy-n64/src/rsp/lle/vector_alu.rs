@@ -179,17 +179,41 @@ pub fn vsubc(core: &mut RspCore, vd: usize, vs: usize, vt: usize, e: usize) {
     core.vco = new_vco;
 }
 
-/// `VSAR`: with `e = 0/1/2` copies `ACC[47..32]`, `ACC[31..16]` or `ACC[15..0]` into `vd` and
-/// stores `vs` back into that same accumulator slice; other element values do nothing
-/// (guide p. 315).
+/// `VSAR`: with encoded 4-bit element `e = 8/9/10` (`0x8`/`0x9`/`0xA`), reads `ACC[47..32]`,
+/// `ACC[31..16]`, or `ACC[15..0]` into `vd` and writes `vs` into that same accumulator slice
+/// (ignoring `vt`). Undocumented element values (including `0..=2`) are a counted no-op
+/// (`vu_stub_count += 1`, no register or accumulator writes).
+///
+/// Sources:
+/// - libdragon `include/rsp.inc`
+///   (`https://github.com/DragonMinded/libdragon/blob/trunk/include/rsp.inc`,
+///   `#define COP2_ACC_HI` / `COP2_ACC_MD` / `COP2_ACC_LO`, `.macro vsarInternal`,
+///   `.macro vsar`, `.macro vectorOp`, `.macro veVectorElements`): encodes `0x8` (HI), `0x9`
+///   (MD), and `0xA` (LO) directly into bits `24..21` (`\element << 21`), rejects all other
+///   values, and titles the opcode "Vector Accumulator Read (and Write)".
+/// - n64brew Wiki (`https://n64brew.dev/wiki/Reality_Signal_Processor/CPU_Core`,
+///   §Accumulator, §Broadcast modifier, §Computational instructions): documents `vsar` (`0x1D`)
+///   extracting `ACCUM_HI` (`47..32`), `ACCUM_MD` (`31..16`), and `ACCUM_LO` (`15..0`), and
+///   maps SGI `[0]/[1]/[2]` (GNU `e(0)/e(1)/e(2)`) to encoded `element` values `8`/`9`/`10`
+///   while `0`/`1`/`2` are vector and quarter-broadcast codes.
+/// - SGI/Nintendo *RSP Programmer's Guide* Rev 1.0
+///   (`https://ultra64.ca/resources/documentation/`, ch. 3 Table 3-3 p. 58, "VU Add
+///   Instructions" p. 68, Appendix A "VSAR — Vector Accumulator Read (and Write)" pp. 314–315):
+///   Table 3-3 encodes SGI `$v1[x]` assembler syntax (`[0]`, `[1]`, `[2]` as used on p. 68)
+///   as `1xxx` (`8`, `9`, `10`), and pp. 68 and 315 specify that `vs` is stored back into the
+///   same accumulator slice (`ACC[i]slice <- VR[vs][i*2]15...0`). (Note: p. 68 prose and
+///   p. 315 pseudo-code write `0/1/2`, conflating the assembler suffix with the raw field.)
 #[inline]
 pub fn vsar(core: &mut RspCore, vd: usize, vs: usize, e: usize) {
     let vs_v = core.vpr[vs & 31];
     let (src, dst) = match e {
-        0 => (core.acc_hi, &mut core.acc_hi),
-        1 => (core.acc_md, &mut core.acc_md),
-        2 => (core.acc_lo, &mut core.acc_lo),
-        _ => return,
+        0x8 => (core.acc_hi, &mut core.acc_hi),
+        0x9 => (core.acc_md, &mut core.acc_md),
+        0xA => (core.acc_lo, &mut core.acc_lo),
+        _ => {
+            core.vu_stub_count = core.vu_stub_count.wrapping_add(1);
+            return;
+        }
     };
     core.vpr[vd & 31] = src;
     *dst = vs_v;
@@ -407,29 +431,28 @@ pub fn vcl(core: &mut RspCore, vd: usize, vs: usize, vt: usize, e: usize) {
     let vd_v = &mut core.vpr[vd & 31];
     let mut new_vcc = 0u16;
     for i in 0..8 {
-        let s = vs_v[i] as i16;
-        let t = vt_v[i] as i16;
         let mut le = ((vcc >> i) & 1) != 0;
         let mut ge = ((vcc >> (i + 8)) & 1) != 0;
         let ext = ((vce >> (i & 7)) & 1) != 0;
         let eq = ((vco >> (i + 8)) & 1) == 0;
         let sign = ((vco >> i) & 1) != 0;
         let res = if sign {
-            let sum = i32::from(s) + i32::from(t);
-            let carry = (sum as u32) > 0xFFFF;
-            if eq {
-                // Guide p. 244 writes this as `(di and 2^16 == 0) || !carry` with VCE set and
-                // `(...) && !carry` with VCE clear; bit 16 of the 32-bit sum is the carry, so
-                // both readings collapse to "VCE forces the low clamp".
-                le = ext || !carry;
+            // Guide p. 244 & Table A-1 p. 152 (`1^16` = 16 one-bits = `0xFFFF`):
+            // `di = VR[vs] + VR[vt]`, `carry = di > 0xFFFF`, `zero = (di & 0xFFFF) == 0`;
+            // when `eq` (or `vce` from `VCH` `vs_hi + vt_hi == -1`),
+            // `le = (!vce && zero && !carry) || (vce && (zero || !carry))`.
+            let sum = u32::from(vs_v[i]) + u32::from(vt_v[i]);
+            let carry = sum > 0xFFFF;
+            let zero = (sum & 0xFFFF) == 0;
+            if eq || ext {
+                le = if ext { zero || !carry } else { zero && !carry };
             }
-            if le { -i32::from(t) } else { i32::from(s) }
+            if le { vt_v[i].wrapping_neg() } else { vs_v[i] }
         } else {
-            let diff = i32::from(s) - i32::from(t);
             if eq {
-                ge = diff as u16 as i16 >= 0;
+                ge = vs_v[i] >= vt_v[i];
             }
-            if ge { i32::from(t) } else { i32::from(s) }
+            if ge { vt_v[i] } else { vs_v[i] }
         };
         if ge {
             new_vcc |= 1 << (i + 8);
@@ -437,8 +460,8 @@ pub fn vcl(core: &mut RspCore, vd: usize, vs: usize, vt: usize, e: usize) {
         if le {
             new_vcc |= 1 << i;
         }
-        core.acc_lo[i] = res as u16;
-        vd_v[i] = res as u16;
+        core.acc_lo[i] = res;
+        vd_v[i] = res;
     }
     core.vcc = new_vcc;
     core.vco = 0;

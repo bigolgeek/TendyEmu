@@ -264,6 +264,18 @@ impl N64Bus {
             || (0x1FD0_0000..0x8000_0000).contains(&paddr)
     }
 
+    /// Stall cycles added for uncached CPU accesses to RSP DMEM/IMEM (`0x0400_0000..=0x0403_FFFF`):
+    /// RCP internal spaces take ~5 PClock cycles across SysAD vs 1 baseline CPU cycle
+    /// (`n64brew`, "Memory map" / "SysAD Interface").
+    const RCP_MEM_STALL_CYCLES: u64 = 4;
+
+    #[inline]
+    fn charge_rcp_mem_stall(&mut self, paddr: u32) {
+        if (0x0400_0000..0x0404_0000).contains(&paddr) {
+            self.stall_cycles = self.stall_cycles.saturating_add(Self::RCP_MEM_STALL_CYCLES);
+        }
+    }
+
     #[inline]
     fn charge_pi_read_stall(&mut self, paddr: u32) {
         if Self::is_pi_bus_addr(paddr) {
@@ -308,6 +320,7 @@ impl Bus for N64Bus {
         if self.pi.io_busy && Self::is_pi_bus_addr(paddr) {
             return ((self.pi.io_latch >> (24 - 8 * (paddr & 3))) & 0xFF) as u8;
         }
+        self.charge_rcp_mem_stall(paddr);
         self.charge_pi_read_stall(paddr);
         self.read_byte_non_rdram(paddr)
     }
@@ -324,6 +337,7 @@ impl Bus for N64Bus {
         if self.pi.io_busy && Self::is_pi_bus_addr(paddr) {
             return ((self.pi.io_latch >> (16 - 8 * (paddr & 2))) & 0xFFFF) as u16;
         }
+        self.charge_rcp_mem_stall(paddr);
         self.charge_pi_read_stall(paddr);
         let b0 = self.read_byte_non_rdram(paddr);
         let b1 = self.read_byte_non_rdram(paddr.wrapping_add(1));
@@ -341,6 +355,7 @@ impl Bus for N64Bus {
         if self.pi.io_busy && Self::is_pi_bus_addr(paddr) {
             return self.pi.io_latch;
         }
+        self.charge_rcp_mem_stall(paddr);
         self.charge_pi_read_stall(paddr);
         u32::from_be_bytes([
             self.read_byte_non_rdram(paddr),
@@ -364,6 +379,7 @@ impl Bus for N64Bus {
         if self.pi.io_busy && Self::is_pi_bus_addr(paddr) {
             return (u64::from(self.pi.io_latch) << 32) | u64::from(self.pi.io_latch);
         }
+        self.charge_rcp_mem_stall(paddr);
         self.charge_pi_read_stall(paddr);
         u64::from_be_bytes([
             self.read_byte_non_rdram(paddr),
@@ -392,6 +408,7 @@ impl Bus for N64Bus {
         if !self.begin_pi_write(paddr, word) {
             return;
         }
+        self.charge_rcp_mem_stall(paddr);
         self.write_byte_non_rdram(paddr, val);
     }
 
@@ -410,6 +427,7 @@ impl Bus for N64Bus {
         if !self.begin_pi_write(paddr, word) {
             return;
         }
+        self.charge_rcp_mem_stall(paddr);
         for (i, &b) in val.to_be_bytes().iter().enumerate() {
             self.write_byte_non_rdram(paddr.wrapping_add(i as u32), b);
         }
@@ -428,6 +446,7 @@ impl Bus for N64Bus {
         if !self.begin_pi_write(paddr, val) {
             return;
         }
+        self.charge_rcp_mem_stall(paddr);
         for (i, &b) in val.to_be_bytes().iter().enumerate() {
             self.write_byte_non_rdram(paddr.wrapping_add(i as u32), b);
         }
@@ -447,6 +466,7 @@ impl Bus for N64Bus {
         if !self.begin_pi_write(paddr, hi) {
             return;
         }
+        self.charge_rcp_mem_stall(paddr);
         for (i, &b) in val.to_be_bytes().iter().enumerate() {
             self.write_byte_non_rdram(paddr.wrapping_add(i as u32), b);
         }

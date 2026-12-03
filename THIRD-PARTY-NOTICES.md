@@ -6,10 +6,15 @@ Rust crates linked into the binary are generated into
 
 ## Vendored and ported sources
 
-No vendored or ported third-party sources are included in this build yet. When
-a permissively licensed component is added (see `docs/licences.md`), its
-upstream copyright line, commit hash, licence text, and a pointer to its
-per-file headers will be listed here and shipped alongside the binary.
+One ported component ships in this build. Its upstream copyright line, commit,
+licence text and file paths are recorded below.
+
+| Component | Upstream | Licence | Upstream files | Changes |
+|---|---|---|---|---|
+| ares RSP reciprocal / inverse-square-root unit | ares, commit `99a40a48677075c4b6b120ef69c656fe48fbed98` | ISC | `ares/n64/rsp/rsp.cpp`, `ares/n64/rsp/interpreter-vpu.cpp` | Ported to Rust over `RspCore` in `crates/tendy-n64/src/rsp/lle/rcp_lut.rs`; integer-only types, ROM tables and divide normalisation only, no behavioural change |
+
+The full upstream notice is reproduced at the top of
+`crates/tendy-n64/src/rsp/lle/rcp_lut.rs` and in `docs/third-party/ares-ISC.txt`.
 
 ### Reference licence texts
 

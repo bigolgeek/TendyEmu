@@ -6,6 +6,7 @@
 
 pub mod decode;
 pub mod lsu;
+pub mod rcp_lut;
 pub mod scalar;
 pub mod vector_alu;
 

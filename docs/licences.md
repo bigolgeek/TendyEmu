@@ -89,10 +89,11 @@ the generated notices name the declared licence and the exception for each.
 
 ## Vendored and ported source
 
-No third-party source is vendored or ported yet.
+One third-party source is ported into the build:
 
 | Name | Upstream commit | Licence | Path | What changed |
 |---|---|---|---|---|
+| ares RSP reciprocal unit | `99a40a4` | ISC | `crates/tendy-n64/src/rsp/lle/rcp_lut.rs` | Integer-only Rust port over `RspCore`; ROM tables and divide normalisation only |
 
 ## Regenerating
 

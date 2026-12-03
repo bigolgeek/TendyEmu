@@ -730,6 +730,31 @@ fn vu_clip_second_half_clamps_to_vt() {
     assert_eq!(c.vce, 0, "VCL clears VCE");
 }
 
+/// 32-bit `VCH -> VCL` boundary check for `VCE = 0` (`vs_hi + vt_hi == 0`) and `VCE = 1`
+/// (`vs_hi + vt_hi == -1`) per guide p. 244 (`1^16` = `0xFFFF`).
+#[test]
+fn vu_clip_32bit_vce_boundaries() {
+    let mut c = core();
+    // 4 opposite-signed 32-bit pairs against vt = +10_0000 (0x000A_0000):
+    // lane 0: -0x000A_0000 (vs_hi=-10, vs_lo=0x0000) -> VCE=0, sum_lo=0 -> le=true
+    // lane 1: -0x0009_FFFF (vs_hi=-10, vs_lo=0x0001) -> VCE=0, sum_lo=1 -> le=false
+    // lane 2: -0x000A_0000 via (-11, 0xFFFF) + (10, 0x0001) -> VCE=1, sum_lo=0x10000 -> le=true
+    // lane 3: -0x0009_FFFF via (-11, 0xFFFF) + (10, 0x0002) -> VCE=1, sum_lo=0x10001 -> le=false
+    c.vpr[1] = [0xFFF6, 0xFFF6, 0xFFF5, 0xFFF5, 0, 0, 0, 0];
+    c.vpr[2] = [0x000A, 0x000A, 0x000A, 0x000A, 0, 0, 0, 0];
+    vector_alu::exec_vu_alu(&mut c, vu(0x25, 0, 2, 1, 3));
+    assert_eq!(c.vce & 0b1111, 0b1100, "lanes 2..3 set VCE");
+
+    c.vpr[1] = [0x0000, 0x0001, 0xFFFF, 0xFFFF, 0, 0, 0, 0];
+    c.vpr[2] = [0x0000, 0x0000, 0x0001, 0x0002, 0, 0, 0, 0];
+    vector_alu::exec_vu_alu(&mut c, vu(0x24, 0, 2, 1, 3));
+    assert_eq!(c.vcc & 0b1111, 0b0101, "lanes 0 and 2 clamp low");
+    assert_eq!(c.vpr[3][0], 0x0000);
+    assert_eq!(c.vpr[3][1], 0x0001);
+    assert_eq!(c.vpr[3][2], 0xFFFF); // -0x0001
+    assert_eq!(c.vpr[3][3], 0xFFFF);
+}
+
 /// `VCR` is the single-precision 1's-complement clip: it clamps to `[~vt, vt]`, rebuilds
 /// `VCC` and never reads `VCO`/`VCE` (guide pp. 246-248).
 #[test]
@@ -753,36 +778,83 @@ fn vu_clip_ones_complement_edges() {
 // 7. VSAR
 // ---------------------------------------------------------------------------------------------
 
-/// `VSAR` element 0/1/2 read `ACC[47:32]`, `ACC[31:16]` and `ACC[15:0]` and write `vs` back
-/// into that slice; other element values do nothing (guide p. 315 and the p. 68 example,
-/// which uses `vsar ..., t[0]` for the high half and `t[1]` for the middle half).
+/// `VSAR` with encoded `e = 0x8` (`[0]`) reads `ACC[47:32]` (`ACC_HI`) into `vd` and writes
+/// `vs` back into `ACC[47:32]` (libdragon `rsp.inc` `COP2_ACC_HI = 0x8`, guide Table 3-3 &
+/// pp. 68, 315).
 #[test]
-fn vu_accumulator_read_selects_high_middle_low() {
-    for (elem, slice) in [(0usize, 0usize), (1, 1), (2, 2)] {
+fn vu_accumulator_read_hi_e8() {
+    let mut c = core();
+    c.acc_hi = [0x1111; 8];
+    c.acc_md = [0x2222; 8];
+    c.acc_lo = [0x3333; 8];
+    c.vpr[4] = [0x4444; 8];
+
+    assert!(vector_alu::exec_vu_alu(&mut c, vu(0x1D, 0x8, 7, 4, 5)));
+    assert_eq!(c.vpr[5], [0x1111; 8]);
+    assert_eq!(c.acc_hi, [0x4444; 8]);
+    assert_eq!(c.acc_md, [0x2222; 8]);
+    assert_eq!(c.acc_lo, [0x3333; 8]);
+    assert_eq!(c.vu_stub_count, 0);
+}
+
+/// `VSAR` with encoded `e = 0x9` (`[1]`) reads `ACC[31:16]` (`ACC_MD`) into `vd` and writes
+/// `vs` back into `ACC[31:16]` (libdragon `rsp.inc` `COP2_ACC_MD = 0x9`, guide Table 3-3 &
+/// pp. 68, 315).
+#[test]
+fn vu_accumulator_read_md_e9() {
+    let mut c = core();
+    c.acc_hi = [0x1111; 8];
+    c.acc_md = [0x2222; 8];
+    c.acc_lo = [0x3333; 8];
+    c.vpr[4] = [0x5555; 8];
+
+    assert!(vector_alu::exec_vu_alu(&mut c, vu(0x1D, 0x9, 7, 4, 5)));
+    assert_eq!(c.vpr[5], [0x2222; 8]);
+    assert_eq!(c.acc_hi, [0x1111; 8]);
+    assert_eq!(c.acc_md, [0x5555; 8]);
+    assert_eq!(c.acc_lo, [0x3333; 8]);
+    assert_eq!(c.vu_stub_count, 0);
+}
+
+/// `VSAR` with encoded `e = 0xA` (`[2]`) reads `ACC[15:0]` (`ACC_LO`) into `vd` and writes
+/// `vs` back into `ACC[15:0]` (libdragon `rsp.inc` `COP2_ACC_LO = 0xA`, guide Table 3-3 &
+/// pp. 68, 315).
+#[test]
+fn vu_accumulator_read_lo_e10() {
+    let mut c = core();
+    c.acc_hi = [0x1111; 8];
+    c.acc_md = [0x2222; 8];
+    c.acc_lo = [0x3333; 8];
+    c.vpr[4] = [0x6666; 8];
+
+    assert!(vector_alu::exec_vu_alu(&mut c, vu(0x1D, 0xA, 7, 4, 5)));
+    assert_eq!(c.vpr[5], [0x3333; 8]);
+    assert_eq!(c.acc_hi, [0x1111; 8]);
+    assert_eq!(c.acc_md, [0x2222; 8]);
+    assert_eq!(c.acc_lo, [0x6666; 8]);
+    assert_eq!(c.vu_stub_count, 0);
+}
+
+/// Undocumented `VSAR` element values (including `0..=2`, `3`, and `0xB..=0xF`) are counted
+/// no-ops: they leave `vd` and `ACC` untouched and increment `vu_stub_count`.
+#[test]
+fn vu_accumulator_read_invalid_element_is_counted_noop() {
+    for (idx, bad_e) in [0usize, 1, 2, 3, 0xB, 0xF].into_iter().enumerate() {
         let mut c = core();
         c.acc_hi = [0x1111; 8];
         c.acc_md = [0x2222; 8];
         c.acc_lo = [0x3333; 8];
         c.vpr[4] = [0x4444; 8];
+        c.vpr[5] = [0x9999; 8];
+        c.vu_stub_count = idx as u64;
 
-        assert!(vector_alu::exec_vu_alu(&mut c, vu(0x1D, elem, 4, 4, 5)));
-        let want = [0x1111u16, 0x2222, 0x3333][slice];
-        assert_eq!(c.vpr[5], [want; 8], "VSAR element {elem}");
-        let replaced = match slice {
-            0 => c.acc_hi,
-            1 => c.acc_md,
-            _ => c.acc_lo,
-        };
-        assert_eq!(replaced, [0x4444; 8], "VSAR writes vs back, element {elem}");
+        assert!(vector_alu::exec_vu_alu(&mut c, vu(0x1D, bad_e, 4, 4, 5)));
+        assert_eq!(c.vpr[5], [0x9999; 8], "e={bad_e} must leave vd alone");
+        assert_eq!(c.acc_hi, [0x1111; 8], "e={bad_e} must leave acc_hi alone");
+        assert_eq!(c.acc_md, [0x2222; 8], "e={bad_e} must leave acc_md alone");
+        assert_eq!(c.acc_lo, [0x3333; 8], "e={bad_e} must leave acc_lo alone");
+        assert_eq!(c.vu_stub_count, (idx + 1) as u64);
     }
-
-    // Element 3 is not a valid accumulator selector: nothing is read or written.
-    let mut c = core();
-    c.acc_hi = [0x1111; 8];
-    c.vpr[5] = [0x9999; 8];
-    assert!(vector_alu::exec_vu_alu(&mut c, vu(0x1D, 3, 4, 4, 5)));
-    assert_eq!(c.vpr[5], [0x9999; 8], "invalid element leaves vd alone");
-    assert_eq!(c.acc_hi, [0x1111; 8], "invalid element leaves ACC alone");
 }
 
 /// `VNOP`/`VNULL` decode successfully and change nothing.
