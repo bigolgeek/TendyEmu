@@ -6,3 +6,4 @@ fast3d_triangle_end_to_end 1 66636b130206f15b
 f3dex2_tri2_end_to_end 1 c325f59be981128e
 s2dex_bg_copy_end_to_end 1 881a27bae435c325
 s2dex_obj_sprite_end_to_end 1 e8efb6631eca4c6a
+f3dex_tri2_end_to_end 1 c325f59be981128e

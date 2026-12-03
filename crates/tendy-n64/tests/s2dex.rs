@@ -42,6 +42,7 @@ mod s2dex1 {
     pub const G_OBJ_RECTANGLE_R: u8 = 0xB2;
     pub const G_RDPHALF_2: u8 = 0xB3;
     pub const G_RDPHALF_1: u8 = 0xB4;
+    pub const G_LOAD_UCODE: u8 = 0xAF;
     pub const G_ENDDL: u8 = 0xB8;
     pub const G_SETOTHERMODE_L: u8 = 0xB9;
     pub const G_SETOTHERMODE_H: u8 = 0xBA;
@@ -832,6 +833,73 @@ fn load_ucode_switches_f3dex2_to_s2dex2_in_single_task() {
     // [0]: G_NOOP, [1]: PipeSync, [2..6]: SetTile + SetTileSize + 2-word TexRect from S2DEX2, [6]: FullSync
     assert_eq!(words.len(), 7);
     assert_eq!(words[0], 0x1111_2222);
+    assert_eq!(words[1], u64::from(G_RDPPIPESYNC) << 56);
+    assert_eq!((words[4] >> 56) & 0xFF, 0xE4);
+    assert_eq!(words[6], u64::from(G_RDPFULLSYNC) << 56);
+}
+
+#[test]
+fn load_ucode_switches_f3dex_to_s2dex1_in_single_task() {
+    let mut rdram = Rdram::new_4mb();
+    let dmem = [0u8; SP_DMEM_SIZE];
+    let f3dex_ucode_data = 0x0001_0000;
+    let s2dex1_ucode_data = 0x0001_1000;
+    let dl_addr = 0x0002_0000;
+    let sp_addr = 0x0002_1000;
+
+    write_bytes(
+        &mut rdram,
+        s2dex1_ucode_data,
+        b"RSP Gfx ucode S2DEX 1.06 Yoshitaka Yasumoto Nintendo\0",
+    );
+    write_obj_sprite(
+        &mut rdram,
+        sp_addr,
+        10 << 2,
+        1024,
+        16 << 5,
+        20 << 2,
+        1024,
+        16 << 5,
+        4,
+        0,
+        0,
+        2,
+        0,
+        0,
+    );
+
+    write_dl(
+        &mut rdram,
+        dl_addr,
+        &[
+            // Start in F3DEX v1: emit a `G_NOOP` (0xC0) and `G_RDPPIPESYNC`.
+            (0xC000_0000, 0x1111_2222),
+            ((G_RDPPIPESYNC as u32) << 24, 0),
+            // Switch to S2DEX 1.x via `G_RDPHALF_1` (`0xB4`) + `G_LOAD_UCODE` (`0xAF`).
+            ((u32::from(s2dex1::G_RDPHALF_1) << 24), s2dex1_ucode_data),
+            ((u32::from(s2dex1::G_LOAD_UCODE) << 24) | 63, 0x0000_8000),
+            // Now in S2DEX 1.x: `0x03` is `G_OBJ_RECTANGLE` (would be `G_MOVEMEM` in F3DEX!).
+            (u32::from(s2dex1::G_OBJ_RECTANGLE) << 24, sp_addr),
+            // Switch back to F3DEX v1 and emit `G_RDPFULLSYNC` + `G_ENDDL`.
+            ((u32::from(s2dex1::G_RDPHALF_1) << 24), f3dex_ucode_data),
+            ((u32::from(s2dex1::G_LOAD_UCODE) << 24) | 63, 0x0000_8000),
+            ((G_RDPFULLSYNC as u32) << 24, 0),
+            ((s2dex1::G_ENDDL as u32) << 24, 0),
+        ],
+    );
+
+    let task = make_task(
+        &mut rdram,
+        f3dex_ucode_data,
+        b"RSP Gfx ucode F3DEX  fifo 1.23\0",
+        dl_addr,
+    );
+    let words = run_gfx_task(&task, &dmem, &rdram);
+
+    // [0]: G_NOOP, [1]: PipeSync, [2..6]: SetTile + SetTileSize + 2-word TexRect from S2DEX 1.x, [6]: FullSync
+    assert_eq!(words.len(), 7);
+    assert_eq!(words[0], 0xC000_0000_1111_2222);
     assert_eq!(words[1], u64::from(G_RDPPIPESYNC) << 56);
     assert_eq!((words[4] >> 56) & 0xFF, 0xE4);
     assert_eq!(words[6], u64::from(G_RDPFULLSYNC) << 56);

@@ -1,19 +1,22 @@
-//! RSP Graphics HLE for Fast3D (`gspFast3D`) and F3DEX2 (`gspF3DEX2`) display
-//! lists (libultra `gbi.h`, `ultra64.ca` Programming Manual, Hack64 Wiki
-//! "Fast3DEX2 Display List Commands", n64brew "Reality Signal Processor" and
-//! "Reality Display Processor/Commands"; `02-nintendo-64.md` §§5, 10).
+//! RSP Graphics HLE for Fast3D (`gspFast3D`), F3DEX (`gspF3DEX` / `F3DLX` /
+//! `F3DLP`), F3DEX2 (`gspF3DEX2`), and S2DEX/S2DEX2 (`gspS2DEX` / `gspS2DEX2`)
+//! display lists (libultra `gbi.h`, `gs2dex.h`, `ultra64.ca` Programming Manual,
+//! Hack64 Wiki "Fast3DEX Display List Commands" and "Fast3DEX2 Display List
+//! Commands", n64brew "Reality Signal Processor" and "Reality Display
+//! Processor/Commands"; `02-nintendo-64.md` §§5, 10).
 //!
 //! All arithmetic is strictly integer / fixed-point (`i16`/`i32`/`i64`/`i128`),
 //! matching the RSP/RDP hardware with zero floating-point operations.
 //!
-//! Supported ucode families: Fast3D (`GfxUcode::Fast3D`) and F3DEX2
-//! (`GfxUcode::F3dex2`). Other families (such as F3DEX, L3DEX2, S2DEX) are
-//! recognized from `ucode_data` and skipped without panicking.
+//! Supported ucode families: Fast3D (`GfxUcode::Fast3D`), F3DEX v1
+//! (`GfxUcode::F3dex`), F3DEX2 (`GfxUcode::F3dex2`), S2DEX (`GfxUcode::S2dex`),
+//! and S2DEX2 (`GfxUcode::S2dex2`). Other families (such as F3DAM, L3DEX,
+//! L3DEX2) are recognized from `ucode_data` and skipped without panicking.
 
 use crate::rdp::Rdp;
 use crate::rdram::Rdram;
 
-use super::{OsTask, SP_DMEM_SIZE};
+use super::{OsTask, SP_DMEM_SIZE, f3dex};
 
 /// Maximum display list call stack depth in Fast3D (`libultra gbi.h`).
 const MAX_FAST3D_DL_DEPTH: usize = 10;
@@ -220,29 +223,39 @@ const RDP_TRI_BASE: u64 = 0xC8;
 pub enum GfxUcode {
     /// Original SGI/Nintendo Fast3D (`gspFast3D`) microcode.
     Fast3D,
+    /// F3DEX v1 (`gspF3DEX` / `F3DLX` / `F3DLP`) microcode family.
+    F3dex,
     /// F3DEX2 (`gspF3DEX2` / `F3DZEX` / `F3DLX2`) microcode family.
     F3dex2,
     /// S2DEX (`gspS2DEX` 1.x, `F3DEX_GBI`) 2D sprite/background microcode.
     S2dex,
     /// S2DEX2 (`gspS2DEX` 2.x / `S2DEX2`, `F3DEX_GBI_2`) 2D sprite/background microcode.
     S2dex2,
-    /// Recognized newer/other microcode family (e.g. F3DEX, L3DEX2) not yet implemented.
+    /// Recognized newer/other microcode family (e.g. F3DAM, L3DEX, L3DEX2) not yet implemented.
     Unsupported,
     /// Unrecognized or empty `ucode_data`.
     Unknown,
 }
 
-/// Identifies the graphics microcode from `OSTask.ucode_data` ASCII version strings
-/// without checking cartridge title or CRC (hack64 / n64brew ucode identification).
-pub fn identify_ucode(task: &OsTask, rdram: &Rdram) -> GfxUcode {
+pub(crate) fn read_ucode_data(task: &OsTask, rdram: &Rdram) -> Vec<u8> {
     if task.ucode_data == 0 || task.ucode_data_size == 0 {
-        return GfxUcode::Unknown;
+        return Vec::new();
     }
     let base = task.ucode_data & 0x00FF_FFFF;
     let len = (task.ucode_data_size as usize).min(MAX_UCODE_DATA_SCAN);
     let mut buf = vec![0u8; len];
     for (i, byte) in buf.iter_mut().enumerate() {
         *byte = rdram.read_u8(base.wrapping_add(i as u32));
+    }
+    buf
+}
+
+/// Identifies the graphics microcode from `OSTask.ucode_data` ASCII version strings
+/// without checking cartridge title or CRC (hack64 / n64brew ucode identification).
+pub fn identify_ucode(task: &OsTask, rdram: &Rdram) -> GfxUcode {
+    let buf = read_ucode_data(task, rdram);
+    if buf.is_empty() {
+        return GfxUcode::Unknown;
     }
     identify_ucode_bytes(&buf)
 }
@@ -266,9 +279,13 @@ pub(crate) fn identify_ucode_bytes(buf: &[u8]) -> GfxUcode {
         return GfxUcode::S2dex;
     }
 
+    // Check F3DEX v1 family markers (F3DEX, F3DLX, F3DLP, and .Rej/.NoN variants).
+    if f3dex::detect_vtx_cache_size(buf).is_some() {
+        return GfxUcode::F3dex;
+    }
+
     // Check remaining unsupported newer families before Fast3D markers.
-    const UNSUPPORTED_MARKERS: &[&[u8]] =
-        &[b"F3DEX", b"F3DLX", b"F3DLP", b"F3DAM", b"L3DEX2", b"L3DEX"];
+    const UNSUPPORTED_MARKERS: &[&[u8]] = &[b"F3DAM", b"L3DEX2", b"L3DEX"];
     for marker in UNSUPPORTED_MARKERS {
         if find_subslice(buf, marker).is_some() {
             return GfxUcode::Unsupported;
@@ -285,7 +302,7 @@ pub(crate) fn identify_ucode_bytes(buf: &[u8]) -> GfxUcode {
     GfxUcode::Unknown
 }
 
-fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+pub(crate) fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     if needle.is_empty() || haystack.len() < needle.len() {
         return None;
     }
@@ -307,20 +324,24 @@ fn dispatch_rdp_commands(words: &[u64], rdram: &mut Rdram, rdp: &mut Rdp) {
     rdp.run_commands(words, rdram);
 }
 
-/// Executes an `OSTask` (`M_GFXTASK`) Fast3D or F3DEX2 display list from `rdram`
-/// and returns the resulting sequence of 64-bit RDP command words in FIFO order.
+/// Executes an `OSTask` (`M_GFXTASK`) Fast3D, F3DEX, F3DEX2, S2DEX, or S2DEX2
+/// display list from `rdram` and returns the resulting sequence of 64-bit RDP
+/// command words in FIFO order.
 ///
 /// Unknown or unsupported microcode tasks return an empty `Vec` without panicking.
 pub fn run_gfx_task(task: &OsTask, _dmem: &[u8; SP_DMEM_SIZE], rdram: &Rdram) -> Vec<u64> {
     let ucode = identify_ucode(task, rdram);
     if !matches!(
         ucode,
-        GfxUcode::Fast3D | GfxUcode::F3dex2 | GfxUcode::S2dex | GfxUcode::S2dex2
+        GfxUcode::Fast3D | GfxUcode::F3dex | GfxUcode::F3dex2 | GfxUcode::S2dex | GfxUcode::S2dex2
     ) {
         return Vec::new();
     }
 
     let mut state = GfxHleState::new(ucode);
+    if ucode == GfxUcode::F3dex {
+        state.max_vtx_cache = f3dex::task_vtx_cache_size(task, rdram);
+    }
     let mut out = Vec::new();
     state.execute_display_list(ucode, task.data_ptr, rdram, &mut out);
     out
@@ -525,6 +546,34 @@ pub(crate) struct ScreenVertex {
     pub rgba_16: [i32; 4],
 }
 
+fn ucode_limits(ucode: GfxUcode) -> (u32, GeoModeLayout, usize, usize, usize) {
+    match ucode {
+        // S2DEX2 uses F3DEX_GBI_2 limits (`ultra64.ca` Programming Manual Ch. 25).
+        GfxUcode::F3dex2 | GfxUcode::S2dex2 => (
+            f3dex2::G_CLIPPING,
+            F3DEX2_GEO,
+            MAX_F3DEX2_DL_DEPTH,
+            MAX_F3DEX2_MTX_DEPTH,
+            MAX_F3DEX2_VTX_CACHE,
+        ),
+        // S2DEX 1.x uses F3DEX_GBI limits (`ultra64.ca` Programming Manual Ch. 25).
+        GfxUcode::F3dex | GfxUcode::S2dex => (
+            f3dex::G_CLIPPING,
+            FAST3D_GEO,
+            f3dex::MAX_F3DEX_DL_DEPTH,
+            f3dex::MAX_F3DEX_MTX_DEPTH,
+            f3dex::MAX_F3DEX_VTX_CACHE,
+        ),
+        _ => (
+            0,
+            FAST3D_GEO,
+            MAX_FAST3D_DL_DEPTH,
+            MAX_FAST3D_MTX_DEPTH,
+            MAX_FAST3D_VTX_CACHE,
+        ),
+    }
+}
+
 pub(crate) struct GfxHleState {
     segments: [u32; 16],
     projection: Matrix,
@@ -538,8 +587,8 @@ pub(crate) struct GfxHleState {
     num_lights: usize,
     geometry_mode: u32,
     geo: GeoModeLayout,
-    pub other_mode_h: u32,
-    pub other_mode_l: u32,
+    pub(crate) other_mode_h: u32,
+    pub(crate) other_mode_l: u32,
     texture_on: bool,
     texture_tile: u8,
     texture_level: u8,
@@ -552,19 +601,19 @@ pub(crate) struct GfxHleState {
     fog_mul: i16,
     fog_off: i16,
     persp_norm: u32,
-    pub rdp_half_1: u32,
-    pub rdp_half_2: u32,
-    vtx_cache: [CachedVertex; MAX_F3DEX2_VTX_CACHE],
+    pub(crate) rdp_half_1: u32,
+    pub(crate) rdp_half_2: u32,
+    vtx_cache: [CachedVertex; f3dex::MAX_F3DLP_VTX_CACHE],
     max_dl_depth: usize,
     max_mtx_depth: usize,
-    max_vtx_cache: usize,
-    pub skipped_commands: usize,
-    pub s2dex: super::s2dex::S2dexState,
+    pub(crate) max_vtx_cache: usize,
+    pub(crate) skipped_commands: usize,
+    pub(crate) s2dex: super::s2dex::S2dexState,
 }
 
 impl GfxHleState {
-    fn new(ucode: GfxUcode) -> Self {
-        let is_f3dex2 = matches!(ucode, GfxUcode::F3dex2 | GfxUcode::S2dex | GfxUcode::S2dex2);
+    pub(crate) fn new(ucode: GfxUcode) -> Self {
+        let (geometry_mode, geo, max_dl_depth, max_mtx_depth, max_vtx_cache) = ucode_limits(ucode);
         Self {
             segments: [0; 16],
             projection: Matrix::identity(),
@@ -576,8 +625,8 @@ impl GfxHleState {
             lights: [Light::default(); MAX_LIGHTS],
             lookat: [Light::default(); 2],
             num_lights: 0,
-            geometry_mode: if is_f3dex2 { f3dex2::G_CLIPPING } else { 0 },
-            geo: if is_f3dex2 { F3DEX2_GEO } else { FAST3D_GEO },
+            geometry_mode,
+            geo,
             other_mode_h: 0,
             other_mode_l: 0,
             texture_on: false,
@@ -595,22 +644,10 @@ impl GfxHleState {
             persp_norm: 0xFFFF,
             rdp_half_1: 0,
             rdp_half_2: 0,
-            vtx_cache: [CachedVertex::default(); MAX_F3DEX2_VTX_CACHE],
-            max_dl_depth: if is_f3dex2 {
-                MAX_F3DEX2_DL_DEPTH
-            } else {
-                MAX_FAST3D_DL_DEPTH
-            },
-            max_mtx_depth: if is_f3dex2 {
-                MAX_F3DEX2_MTX_DEPTH
-            } else {
-                MAX_FAST3D_MTX_DEPTH
-            },
-            max_vtx_cache: if is_f3dex2 {
-                MAX_F3DEX2_VTX_CACHE
-            } else {
-                MAX_FAST3D_VTX_CACHE
-            },
+            vtx_cache: [CachedVertex::default(); f3dex::MAX_F3DLP_VTX_CACHE],
+            max_dl_depth,
+            max_mtx_depth,
+            max_vtx_cache,
             skipped_commands: 0,
             s2dex: super::s2dex::S2dexState::new(),
         }
@@ -633,7 +670,7 @@ impl GfxHleState {
         self.mvp = self.modelview_stack[self.mv_depth].mul(&self.projection);
     }
 
-    fn execute_display_list(
+    pub(crate) fn execute_display_list(
         &mut self,
         mut active_ucode: GfxUcode,
         entry_addr: u32,
@@ -653,6 +690,17 @@ impl GfxHleState {
                 GfxUcode::Fast3D => {
                     self.dispatch_fast3d(w0, w1, &mut dl_stack, &mut dl_sp, &mut pc, rdram, out)
                 }
+                GfxUcode::F3dex => f3dex::dispatch(
+                    self,
+                    &mut active_ucode,
+                    w0,
+                    w1,
+                    &mut dl_stack,
+                    &mut dl_sp,
+                    &mut pc,
+                    rdram,
+                    out,
+                ),
                 GfxUcode::F3dex2 => self.dispatch_f3dex2(
                     &mut active_ucode,
                     w0,
@@ -683,7 +731,8 @@ impl GfxHleState {
     }
 
     /// Handles `G_LOAD_UCODE` (`gSPLoadUcodeEx` paired with `G_RDPHALF_1` carrying `uc_dstart`),
-    /// switching between supported microcodes (e.g., F3DEX2 <-> S2DEX2) inside one task.
+    /// switching between supported microcodes (e.g., F3DEX <-> S2DEX, F3DEX2 <-> S2DEX2) inside
+    /// one task (`ultra64.ca` `gbi.h`, Programming Manual Ch. 25).
     pub(crate) fn try_load_ucode(
         &mut self,
         active_ucode: &mut GfxUcode,
@@ -704,33 +753,28 @@ impl GfxHleState {
         let next = identify_ucode_bytes(&buf);
         if matches!(
             next,
-            GfxUcode::Fast3D | GfxUcode::F3dex2 | GfxUcode::S2dex | GfxUcode::S2dex2
+            GfxUcode::Fast3D
+                | GfxUcode::F3dex
+                | GfxUcode::F3dex2
+                | GfxUcode::S2dex
+                | GfxUcode::S2dex2
         ) {
             *active_ucode = next;
-            let is_f3dex2 = matches!(next, GfxUcode::F3dex2 | GfxUcode::S2dex | GfxUcode::S2dex2);
-            self.geo = if is_f3dex2 { F3DEX2_GEO } else { FAST3D_GEO };
-            self.max_dl_depth = if is_f3dex2 {
-                MAX_F3DEX2_DL_DEPTH
-            } else {
-                MAX_FAST3D_DL_DEPTH
-            };
-            self.max_mtx_depth = if is_f3dex2 {
-                MAX_F3DEX2_MTX_DEPTH
-            } else {
-                MAX_FAST3D_MTX_DEPTH
-            };
-            self.max_vtx_cache = if is_f3dex2 {
-                MAX_F3DEX2_VTX_CACHE
-            } else {
-                MAX_FAST3D_VTX_CACHE
-            };
+            let (_, geo, max_dl_depth, max_mtx_depth, mut max_vtx_cache) = ucode_limits(next);
+            if next == GfxUcode::F3dex {
+                max_vtx_cache = f3dex::detect_vtx_cache_size(&buf).unwrap_or(max_vtx_cache);
+            }
+            self.geo = geo;
+            self.max_dl_depth = max_dl_depth;
+            self.max_mtx_depth = max_mtx_depth;
+            self.max_vtx_cache = max_vtx_cache;
         } else {
             self.skipped_commands += 1;
         }
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn dispatch_fast3d(
+    pub(crate) fn dispatch_fast3d(
         &mut self,
         w0: u32,
         w1: u32,
@@ -1255,7 +1299,7 @@ impl GfxHleState {
         }
     }
 
-    fn modify_vertex(&mut self, slot: usize, field: usize, w1: u32) {
+    pub(crate) fn modify_vertex(&mut self, slot: usize, field: usize, w1: u32) {
         if slot >= self.max_vtx_cache {
             return;
         }
@@ -1298,7 +1342,7 @@ impl GfxHleState {
         }
     }
 
-    fn load_vertices(&mut self, v0: usize, n: usize, seg_addr: u32, rdram: &Rdram) {
+    pub(crate) fn load_vertices(&mut self, v0: usize, n: usize, seg_addr: u32, rdram: &Rdram) {
         let addr = self.resolve_addr(seg_addr);
         for i in 0..n {
             let slot = v0 + i;
@@ -1450,7 +1494,7 @@ impl GfxHleState {
         (to_s0_15(u_q14), to_s0_15(v_q14))
     }
 
-    fn culldl(&self, v0: usize, vn: usize) -> bool {
+    pub(crate) fn culldl(&self, v0: usize, vn: usize) -> bool {
         if v0 > vn || vn >= self.max_vtx_cache {
             return false;
         }
@@ -1466,7 +1510,7 @@ impl GfxHleState {
 
     /// Evaluates `G_BRANCH_Z`: branches if vertex screen Z (`S15.16` in `0..=G_MAXZ`,
     /// matching `G_DEPTOZSrg` from `gbi.h`) is `<= w1`.
-    fn branch_z_passes(&self, w0: u32, w1: u32) -> bool {
+    pub(crate) fn branch_z_passes(&self, w0: u32, w1: u32) -> bool {
         let vtx = ((w0 & 0x0FFF) as usize) / 2;
         if vtx >= self.max_vtx_cache {
             return false;
@@ -1507,7 +1551,14 @@ impl GfxHleState {
         code
     }
 
-    fn draw_triangle(&self, i0: usize, i1: usize, i2: usize, flag: u8, out: &mut Vec<u64>) {
+    pub(crate) fn draw_triangle(
+        &self,
+        i0: usize,
+        i1: usize,
+        i2: usize,
+        flag: u8,
+        out: &mut Vec<u64>,
+    ) {
         if i0 >= self.max_vtx_cache || i1 >= self.max_vtx_cache || i2 >= self.max_vtx_cache {
             return;
         }
@@ -1857,7 +1908,7 @@ impl GfxHleState {
 }
 
 #[inline]
-fn unpack_f3dex2_tri(word: u32) -> (usize, usize, usize) {
+pub(crate) fn unpack_f3dex2_tri(word: u32) -> (usize, usize, usize) {
     (
         (((word >> 16) & 0xFF) as usize) / 2,
         (((word >> 8) & 0xFF) as usize) / 2,

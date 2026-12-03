@@ -3,6 +3,7 @@
 //! and HLE task dispatch (n64brew, "Reality Signal Processor").
 
 pub mod audio_hle;
+mod f3dex;
 pub mod gfx_hle;
 pub mod s2dex;
 
