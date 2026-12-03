@@ -3,7 +3,7 @@
 
 use crate::controller::{ControllerPort, NUM_PORTS, PakKind};
 use crate::mi::{Mi, MiInterrupt};
-use crate::pif::{JoybusDevice, PIF_CMD_JOYBUS, PIF_CMD_OFFSET, Pif};
+use crate::pif::{JoybusDevice, PIF_CMD_CHALLENGE, PIF_CMD_JOYBUS, PIF_CMD_OFFSET, Pif};
 use crate::rdram::Rdram;
 use crate::save::CartSave;
 use crate::state::{StateError, StateReader, StateWriter};
@@ -198,11 +198,14 @@ impl Si {
                 pif.ram[PIF_CMD_OFFSET] &= !PIF_CMD_JOYBUS;
             }
             SiDmaDirection::PifToRdram => {
-                // `RD64B` executes the Joybus frame currently in PIF RAM (including repeat polls
-                // issued without another `WR64B`) before copying PIF RAM back into RDRAM, unless
-                // a non-Joybus PIF command bit (0x02 challenge, 0x20/0x40 checksum) is active
-                // (n64brew, "PIF-NUS", "Serial Interface").
-                if (pif.ram[PIF_CMD_OFFSET] & 0x62) == 0 {
+                // `RD64B` runs the pending PIF command before copying PIF RAM back into RDRAM:
+                // - `0x02` executes the CIC-6105 30-nibble challenge-response at `0x30..=0x3E` and
+                //   clears bit `0x02` (n64brew, "PIF-NUS", "CIC-NUS").
+                // - Otherwise, if checksum bits `0x20`/`0x40` are clear, Joybus executes across
+                //   channels `0..=4` (including repeat polls issued without another `WR64B`).
+                if (pif.ram[PIF_CMD_OFFSET] & PIF_CMD_CHALLENGE) != 0 {
+                    pif.process_cic6105_challenge();
+                } else if (pif.ram[PIF_CMD_OFFSET] & 0x60) == 0 {
                     let eeprom = save.eeprom_mut().map(|dev| dev as &mut dyn JoybusDevice);
                     pif.process_joybus_with(&mut self.controllers, eeprom);
                 }

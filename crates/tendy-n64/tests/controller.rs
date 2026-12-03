@@ -10,7 +10,10 @@ use tendy_n64::controller::{
     RUMBLE_PROBE_ADDR, address_crc, data_crc, encode_pak_address, scale_axis,
 };
 use tendy_n64::cpu::cop0::{CAUSE_IP2, STATUS_IE, STATUS_IM_MASK, reg as c0};
-use tendy_n64::pif::{PIF_CMD_JOYBUS, PIF_CMD_OFFSET, PIF_RAM_SIZE, PIF_RAM_START};
+use tendy_n64::pif::{
+    PIF_CHALLENGE_BYTES, PIF_CHALLENGE_OFFSET, PIF_CMD_CHALLENGE, PIF_CMD_JOYBUS, PIF_CMD_OFFSET,
+    PIF_RAM_SIZE, PIF_RAM_START, cic6105_challenge_response,
+};
 use tendy_n64::si::{SI_DMA_CYCLES, SI_STATUS_DMA_BUSY, SI_STATUS_INTERRUPT};
 use tendy_n64::{Bus, Cartridge, DEFAULT_RDRAM_BYTES, Machine, MiInterrupt};
 
@@ -626,14 +629,14 @@ fn si_rd64b_skips_joybus_when_non_joybus_command_bit_is_active() {
     let mut machine = Machine::new(synthetic_cart(0x8000_0400));
     let dram_buf = 0x0001_0000u32;
 
-    // Simulate a non-Joybus PIF control command (bit 1 = 0x02, CIC challenge/response) with
+    // Simulate a non-Joybus PIF control command (bit 5 = 0x20, PIF checksum/lockout) with
     // non-zero payload at byte 0; RD64B must copy it back untouched instead of parsing it as a
     // Joybus frame.
     let mut buf = [0u8; PIF_RAM_SIZE];
     buf[0] = 0x01;
     buf[1] = 0x04;
     buf[2] = 0x01;
-    buf[PIF_CMD_OFFSET] = 0x02;
+    buf[PIF_CMD_OFFSET] = 0x20;
     for (i, &b) in buf.iter().enumerate() {
         machine.bus.rdram.write_u8(dram_buf + i as u32, b);
     }
@@ -654,4 +657,100 @@ fn si_rd64b_skips_joybus_when_non_joybus_command_bit_is_active() {
     let out: [u8; PIF_RAM_SIZE] =
         std::array::from_fn(|i| machine.bus.rdram.read_u8(dram_buf + i as u32));
     assert_eq!(out, buf);
+}
+
+#[test]
+fn cic6105_pif_challenge_response_via_si_dma_program() {
+    const ENTRY_POINT: u32 = 0x8000_0400;
+    const PIF_BUF_RDRAM: u32 = 0x0001_0000;
+
+    // 1. Direct deterministic nibble test on the 30-nibble zero challenge (exercises LUT0 -> LUT1).
+    let zero_rsp = cic6105_challenge_response(&[0u8; PIF_CHALLENGE_BYTES * 2]);
+    assert_eq!(zero_rsp[0..4], [0xB, 0xF, 0x9, 0xF]);
+    assert_eq!(
+        cic6105_challenge_response(&[0u8; PIF_CHALLENGE_BYTES * 2]),
+        zero_rsp
+    );
+
+    // 2. Tiny in-code MIPS III program driving WR64B + RD64B with PIF command 0x02.
+    let mut machine = Machine::with_rdram_size(synthetic_cart(ENTRY_POINT), DEFAULT_RDRAM_BYTES);
+    machine.boot_hle();
+
+    let challenge: [u8; PIF_CHALLENGE_BYTES] = [
+        0x8B, 0x00, 0x62, 0x00, 0x18, 0x00, 0x06, 0x00, 0x01, 0x00, 0xC0, 0x00, 0xB0, 0x00, 0x00,
+    ];
+    let mut pif_frame = [0xFFu8; PIF_RAM_SIZE];
+    pif_frame[0x2E] = 0x0F;
+    pif_frame[0x2F] = 0x0F;
+    pif_frame[PIF_CHALLENGE_OFFSET..PIF_CHALLENGE_OFFSET + PIF_CHALLENGE_BYTES]
+        .copy_from_slice(&challenge);
+    pif_frame[PIF_CMD_OFFSET] = PIF_CMD_CHALLENGE;
+
+    for (i, &b) in pif_frame.iter().enumerate() {
+        machine.bus.rdram.write_u8(PIF_BUF_RDRAM + i as u32, b);
+    }
+
+    let main_prog = [
+        u_type(0x0F, 0, 10, 0xA480),  // LUI t2, 0xA480 (SI base)
+        u_type(0x0F, 0, 11, 0x0001),  // LUI t3, 0x0001 (PIF_BUF_RDRAM)
+        i_type(0x2B, 10, 11, 0x0000), // SW t3, 0x00(t2) -> SI_DRAM_ADDR
+        u_type(0x0F, 0, 12, 0x1FC0),  // LUI t4, 0x1FC0
+        u_type(0x0D, 12, 12, 0x07C0), // ORI t4, t4, 0x07C0 (PIF_RAM_START)
+        i_type(0x2B, 10, 12, 0x0010), // SW t4, 0x10(t2) -> SI_PIF_AD_WR64B
+        i_type(0x23, 10, 13, 0x0018), // LW t5, 0x18(t2) -> SI_STATUS (poll WR64B)
+        u_type(0x0C, 13, 13, 0x0001), // ANDI t5, t5, 1
+        i_type(0x05, 13, 0, -3),      // BNE t5, r0, poll
+        NOP,
+        i_type(0x2B, 10, 11, 0x0000), // SW t3, 0x00(t2) -> SI_DRAM_ADDR
+        i_type(0x2B, 10, 12, 0x0004), // SW t4, 0x04(t2) -> SI_PIF_AD_RD64B
+        i_type(0x23, 10, 13, 0x0018), // LW t5, 0x18(t2) -> SI_STATUS (poll RD64B)
+        u_type(0x0C, 13, 13, 0x0001), // ANDI t5, t5, 1
+        i_type(0x05, 13, 0, -3),      // BNE t5, r0, poll
+        NOP,
+        u_type(0x0F, 0, 14, 0x8001),  // LUI t6, 0x8001
+        i_type(0x23, 14, 16, 0x0030), // LW s0, 0x30(t6) -> first 4 response bytes
+        i_type(0x23, 14, 17, 0x003C), // LW s1, 0x3C(t6) -> last 3 response bytes + cmd byte
+        i_type(0x04, 0, 0, -1),       // BEQ r0, r0, -1
+        NOP,
+    ];
+    machine
+        .bus
+        .write_words(ENTRY_POINT & 0x1FFF_FFFF, &main_prog);
+
+    machine.run_cycles(10_000);
+
+    let out: [u8; PIF_RAM_SIZE] =
+        std::array::from_fn(|i| machine.bus.rdram.read_u8(PIF_BUF_RDRAM + i as u32));
+
+    // Prefix bytes 0x00..0x2F remain untouched (Joybus did not overwrite them) and cmd bit 0x02 clears.
+    assert_eq!(&out[..0x30], &pif_frame[..0x30]);
+    assert_eq!(out[PIF_CMD_OFFSET], 0x00);
+
+    // Response matches the 30-nibble CIC-6105 algorithm byte-for-byte.
+    let mut chl_nibbles = [0u8; PIF_CHALLENGE_BYTES * 2];
+    for (k, &b) in challenge.iter().enumerate() {
+        chl_nibbles[2 * k] = b >> 4;
+        chl_nibbles[2 * k + 1] = b & 0x0F;
+    }
+    let expected_nibbles = cic6105_challenge_response(&chl_nibbles);
+    let expected_bytes: [u8; PIF_CHALLENGE_BYTES] =
+        std::array::from_fn(|k| (expected_nibbles[2 * k] << 4) | expected_nibbles[2 * k + 1]);
+    assert_eq!(
+        &out[PIF_CHALLENGE_OFFSET..PIF_CHALLENGE_OFFSET + PIF_CHALLENGE_BYTES],
+        &expected_bytes
+    );
+    assert_ne!(&expected_bytes, &challenge);
+    assert_eq!(
+        machine.cpu.gpr[16] as u32,
+        u32::from_be_bytes(expected_bytes[0..4].try_into().unwrap())
+    );
+    assert_eq!(
+        machine.cpu.gpr[17] as u32,
+        u32::from_be_bytes([
+            expected_bytes[12],
+            expected_bytes[13],
+            expected_bytes[14],
+            0x00
+        ])
+    );
 }

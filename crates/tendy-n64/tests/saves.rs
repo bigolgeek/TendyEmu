@@ -401,13 +401,24 @@ fn save_type_detection_advanced_header_table_and_fallback() {
 
     // 2. Cart-ID lookup table hits (3-character $3B..$3D game codes, ignoring $3E region).
     for (prefix, expected_type) in [
+        (*b"NFD", SaveType::None),
+        (*b"NBX", SaveType::None),
         (*b"NSM", SaveType::Eeprom4k),
         (*b"NFX", SaveType::Eeprom4k),
         (*b"NBK", SaveType::Eeprom4k),
+        (*b"NKT", SaveType::Eeprom4k),
         (*b"NDO", SaveType::Eeprom16k),
+        (*b"NMV", SaveType::Eeprom16k),
+        (*b"NB7", SaveType::Eeprom16k),
+        (*b"NPD", SaveType::Eeprom16k),
         (*b"NAL", SaveType::Sram),
         (*b"CZL", SaveType::Sram),
+        (*b"NYW", SaveType::Sram),
+        (*b"CFZ", SaveType::Sram),
         (*b"NZS", SaveType::FlashRam),
+        (*b"NJF", SaveType::FlashRam),
+        (*b"NMQ", SaveType::FlashRam),
+        (*b"NPO", SaveType::FlashRam),
     ] {
         for region in *b"EJP" {
             let code = [prefix[0], prefix[1], prefix[2], region];
