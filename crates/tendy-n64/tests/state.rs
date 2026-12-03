@@ -294,6 +294,25 @@ fn state_round_trips_8mb_rdram() {
     machine.bus.rsp.dmem[0x123] = 0xAB;
     machine.bus.rsp.imem[0x456] = 0xCD;
     machine.bus.rsp.pc = 0x0140;
+    machine.bus.rsp.saw_yield_request = true;
+    machine.bus.rsp.lle.gpr[1] = 0x1234_5678;
+    machine.bus.rsp.lle.gpr[31] = 0x0000_0ABC;
+    machine.bus.rsp.lle.next_pc = 0x0148;
+    machine.bus.rsp.lle.in_delay_slot = true;
+    machine.bus.rsp.lle.vpr[3] = [1, 2, 3, 4, 5, 6, 7, 8];
+    machine.bus.rsp.lle.vpr[29] = [0x8000, 0x7FFF, 0xFFFF, 0x1234, 0, 1, 2, 3];
+    machine.bus.rsp.lle.acc_hi = [0xFFFF, 0, 1, 2, 3, 4, 5, 6];
+    machine.bus.rsp.lle.acc_md = [
+        0x8000, 0x1111, 0x2222, 0x3333, 0x4444, 0x5555, 0x6666, 0x7777,
+    ];
+    machine.bus.rsp.lle.acc_lo = [0xDEAD, 0xBEEF, 0xCAFE, 0xBABE, 1, 2, 3, 4];
+    machine.bus.rsp.lle.vco = 0xA55A;
+    machine.bus.rsp.lle.vcc = 0x5AA5;
+    machine.bus.rsp.lle.vce = 0x3C;
+    machine.bus.rsp.lle.div_in = 0x4321;
+    machine.bus.rsp.lle.div_out = 0x8765_4321;
+    machine.bus.rsp.lle.div_dp = true;
+    machine.bus.rsp.lle.cycle_rem = 2;
     machine.bus.rdp.state.texture.tmem[0x777] = 0x99;
     machine.bus.rdp.state.fill_color = 0xF801_F801;
     machine.set_controller_pak(0, PakKind::ControllerPak);
@@ -339,6 +358,36 @@ fn state_round_trips_8mb_rdram() {
     assert_eq!(restored.cpu.tlb.entries[3], machine.cpu.tlb.entries[3]);
     assert_eq!(restored.bus.rsp.dmem[0x123], 0xAB);
     assert_eq!(restored.bus.rsp.imem[0x456], 0xCD);
+    assert_eq!(restored.bus.rsp.pc, 0x0140);
+    assert!(restored.bus.rsp.saw_yield_request);
+    assert_eq!(restored.bus.rsp.lle.gpr[0], 0);
+    assert_eq!(restored.bus.rsp.lle.gpr[1], 0x1234_5678);
+    assert_eq!(restored.bus.rsp.lle.gpr[31], 0x0000_0ABC);
+    assert_eq!(restored.bus.rsp.lle.next_pc, 0x0148);
+    assert!(restored.bus.rsp.lle.in_delay_slot);
+    assert_eq!(restored.bus.rsp.lle.vpr[3], [1, 2, 3, 4, 5, 6, 7, 8]);
+    assert_eq!(
+        restored.bus.rsp.lle.vpr[29],
+        [0x8000, 0x7FFF, 0xFFFF, 0x1234, 0, 1, 2, 3]
+    );
+    assert_eq!(restored.bus.rsp.lle.acc_hi, [0xFFFF, 0, 1, 2, 3, 4, 5, 6]);
+    assert_eq!(
+        restored.bus.rsp.lle.acc_md,
+        [
+            0x8000, 0x1111, 0x2222, 0x3333, 0x4444, 0x5555, 0x6666, 0x7777
+        ]
+    );
+    assert_eq!(
+        restored.bus.rsp.lle.acc_lo,
+        [0xDEAD, 0xBEEF, 0xCAFE, 0xBABE, 1, 2, 3, 4]
+    );
+    assert_eq!(restored.bus.rsp.lle.vco, 0xA55A);
+    assert_eq!(restored.bus.rsp.lle.vcc, 0x5AA5);
+    assert_eq!(restored.bus.rsp.lle.vce, 0x3C);
+    assert_eq!(restored.bus.rsp.lle.div_in, 0x4321);
+    assert_eq!(restored.bus.rsp.lle.div_out, 0x8765_4321);
+    assert!(restored.bus.rsp.lle.div_dp);
+    assert_eq!(restored.bus.rsp.lle.cycle_rem, 2);
     assert_eq!(restored.bus.rdp.state.texture.tmem[0x777], 0x99);
     assert_eq!(restored.sample_rate(), 48_000);
     assert_eq!(restored.controller_pak_kind(0), PakKind::ControllerPak);

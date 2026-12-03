@@ -11,7 +11,7 @@ use tendy_core::state::CoreStateError;
 pub const STATE_MAGIC: [u8; 4] = *b"N64S";
 
 /// Core state layout version. Bumped whenever any section layout changes.
-pub const STATE_VERSION: u16 = 1;
+pub const STATE_VERSION: u16 = 2;
 
 /// Why a `tendy-n64` state blob was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
