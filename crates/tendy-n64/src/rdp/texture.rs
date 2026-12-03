@@ -121,6 +121,18 @@ pub struct Tile {
     pub lrt: u16,
 }
 
+/// Precomputed vertical (T-axis) sampling state for a scanline of `TextureRectangle`.
+#[derive(Clone, Copy)]
+pub struct PreparedRowSample {
+    t0: i32,
+    t1: i32,
+    tf: i32,
+    row_base0: usize,
+    xor0: usize,
+    row_base1: usize,
+    xor1: usize,
+}
+
 /// RDP Texture Unit owning 4 KiB TMEM and 8 tile descriptors.
 #[derive(Clone, Debug)]
 pub struct TextureUnit {
@@ -249,11 +261,12 @@ impl TextureUnit {
                 let odd = (t_acc & 0x800) != 0;
                 let xor = if odd { 4 } else { 0 };
                 let word_base = (tmem_base + q * 8) & (TMEM_BYTES - 1);
-                for b in 0..8usize {
-                    let dst = (word_base + b) ^ xor;
-                    self.tmem[dst] = rdram.read_u8(src);
-                    src = src.wrapping_add(1);
-                }
+                let bytes = rdram.read_u64(src).to_be_bytes();
+                let d0 = word_base ^ xor;
+                let d1 = (word_base + 4) ^ xor;
+                self.tmem[d0..d0 + 4].copy_from_slice(&bytes[..4]);
+                self.tmem[d1..d1 + 4].copy_from_slice(&bytes[4..]);
+                src = src.wrapping_add(8);
                 t_acc = t_acc.wrapping_add(dxt);
             }
         }
@@ -445,36 +458,65 @@ impl TextureUnit {
         (texel, frac)
     }
 
-    /// Wraps/mirrors/clamps a single integer texel neighbor `(texel + 1)` for 3-point filtering.
+    /// Computes `(texel0, frac_5bit, texel1)` along one axis for 3-point bilinear filtering.
     #[inline]
-    fn step_coord(
-        base_rel: i32,
-        delta: i32,
+    fn transform_coord_pair(
+        coord_10_5: i32,
+        shift: u8,
         ul_10_2: u16,
         lr_10_2: u16,
         clamp: bool,
         mirror: bool,
         mask: u8,
-    ) -> i32 {
-        let mut t = base_rel + delta;
-        let max_texel = ((lr_10_2 as i32) - (ul_10_2 as i32)).max(0) >> 2;
+    ) -> (i32, i32, i32) {
+        let shifted = if shift <= 10 {
+            coord_10_5 >> shift
+        } else {
+            coord_10_5 << (16 - shift)
+        };
+        let rel = shifted - ((ul_10_2 as i32) << 3);
+        let max_coord_10_5 = (((lr_10_2 as i32) - (ul_10_2 as i32)).max(0)) << 3;
+        let clamped = if clamp || mask == 0 {
+            if rel < 0 {
+                0
+            } else if rel > max_coord_10_5 {
+                max_coord_10_5
+            } else {
+                rel
+            }
+        } else {
+            rel
+        };
+        let mut t0 = clamped >> 5;
+        let frac = clamped & 0x1F;
+
+        let mut t1 = (rel >> 5) + 1;
         if clamp || mask == 0 {
-            t = t.clamp(0, max_texel);
+            let max_texel = max_coord_10_5 >> 5;
+            t1 = t1.clamp(0, max_texel);
         }
+
         if mask != 0 {
             let m = mask.min(10);
             let wrap_mask = (1i32 << m) - 1;
-            if mirror && (t & (1 << m)) != 0 {
-                t = wrap_mask - (t & wrap_mask);
+            let bit_m = 1i32 << m;
+            if mirror && (t0 & bit_m) != 0 {
+                t0 = wrap_mask - (t0 & wrap_mask);
             } else {
-                t &= wrap_mask;
+                t0 &= wrap_mask;
+            }
+            if mirror && (t1 & bit_m) != 0 {
+                t1 = wrap_mask - (t1 & wrap_mask);
+            } else {
+                t1 &= wrap_mask;
             }
         }
-        t
+
+        (t0, frac, t1)
     }
 
     /// Reads one decoded RGBA8888 texel from TMEM for `tile` at integer coordinates `(s, t)`.
-    #[inline]
+    #[inline(always)]
     pub fn fetch_texel(
         &self,
         tile: &Tile,
@@ -601,6 +643,111 @@ impl TextureUnit {
         }
     }
 
+    /// Precomputes T-axis texel indices, row base addresses, and fraction once per scanline.
+    #[inline]
+    pub fn prepare_row(
+        &self,
+        tile_idx: usize,
+        t_10_5: i32,
+        sample_type: bool,
+    ) -> PreparedRowSample {
+        let tile = &self.tiles[tile_idx & 7];
+        let (t0, tf, t1) = if !sample_type {
+            let (t0, _) = Self::transform_coord(
+                t_10_5,
+                tile.shift_t,
+                tile.ult,
+                tile.lrt,
+                tile.clamp_t,
+                tile.mirror_t,
+                tile.mask_t,
+            );
+            (t0, 0, t0)
+        } else {
+            Self::transform_coord_pair(
+                t_10_5,
+                tile.shift_t,
+                tile.ult,
+                tile.lrt,
+                tile.clamp_t,
+                tile.mirror_t,
+                tile.mask_t,
+            )
+        };
+        let tmem_base = (tile.tmem as usize) * 8;
+        let line_bytes = (tile.line as usize) * 8;
+        let t0_u = t0.max(0) as usize;
+        let t1_u = t1.max(0) as usize;
+        PreparedRowSample {
+            t0,
+            t1,
+            tf,
+            row_base0: tmem_base + t0_u * line_bytes,
+            xor0: if (t0_u & 1) != 0 { 4 } else { 0 },
+            row_base1: tmem_base + t1_u * line_bytes,
+            xor1: if (t1_u & 1) != 0 { 4 } else { 0 },
+        }
+    }
+
+    /// Samples `tile_idx` at `s_10_5` using precomputed T-axis state from [`Self::prepare_row`].
+    #[inline]
+    pub fn sample_tile_row(
+        &self,
+        tile_idx: usize,
+        s_10_5: i32,
+        row: PreparedRowSample,
+        sample_type: bool,
+        tlut_en: bool,
+        tlut_type: bool,
+    ) -> [u8; 4] {
+        let tile = &self.tiles[tile_idx & 7];
+        if !sample_type {
+            let (s0, _) = Self::transform_coord(
+                s_10_5,
+                tile.shift_s,
+                tile.uls,
+                tile.lrs,
+                tile.clamp_s,
+                tile.mirror_s,
+                tile.mask_s,
+            );
+            return self.fetch_texel(tile, s0, row.t0, tlut_en, tlut_type);
+        }
+
+        let (s0, sf, s1) = Self::transform_coord_pair(
+            s_10_5,
+            tile.shift_s,
+            tile.uls,
+            tile.lrs,
+            tile.clamp_s,
+            tile.mirror_s,
+            tile.mask_s,
+        );
+
+        if tile.fmt == ColorFormat::Rgba && tile.siz == PixelSize::Bits16 && !tlut_en {
+            let fetch_rgba16 = |row_base: usize, xor: usize, s: i32| -> [u8; 4] {
+                let s_u = s.max(0) as usize;
+                let addr = ((row_base + s_u * 2) & (TMEM_BYTES - 1)) ^ xor;
+                let px = u16::from_be_bytes([self.tmem[addr], self.tmem[addr + 1]]);
+                rgba5551_to_rgba8888(px)
+            };
+            if sf == 0 && row.tf == 0 {
+                return fetch_rgba16(row.row_base0, row.xor0, s0);
+            }
+            let tr = fetch_rgba16(row.row_base0, row.xor0, s1);
+            let bl = fetch_rgba16(row.row_base1, row.xor1, s0);
+            return if sf + row.tf <= 32 {
+                let tl = fetch_rgba16(row.row_base0, row.xor0, s0);
+                bilerp_tri(tl, tr, bl, sf, row.tf)
+            } else {
+                let br = fetch_rgba16(row.row_base1, row.xor1, s1);
+                bilerp_tri(br, bl, tr, 32 - sf, 32 - row.tf)
+            };
+        }
+
+        self.bilerp_3pt(tile, s0, s1, sf, row.t0, row.t1, row.tf, tlut_en, tlut_type)
+    }
+
     /// Samples `tile_idx` at `s10.5` coordinates `(s_10_5, t_10_5)` using point sampling
     /// (`sample_type == false`) or N64 3-point bilinear filtering (`sample_type == true`).
     #[inline]
@@ -641,7 +788,7 @@ impl TextureUnit {
         }
 
         // N64 3-point bilinear filtering (SGI/Nintendo N64 RDP hardware filter).
-        let (s0, sf) = Self::transform_coord(
+        let (s0, sf, s1) = Self::transform_coord_pair(
             s_10_5,
             tile.shift_s,
             tile.uls,
@@ -650,7 +797,7 @@ impl TextureUnit {
             tile.mirror_s,
             tile.mask_s,
         );
-        let (t0, tf) = Self::transform_coord(
+        let (t0, tf, t1) = Self::transform_coord_pair(
             t_10_5,
             tile.shift_t,
             tile.ult,
@@ -659,43 +806,26 @@ impl TextureUnit {
             tile.mirror_t,
             tile.mask_t,
         );
+        self.bilerp_3pt(tile, s0, s1, sf, t0, t1, tf, tlut_en, tlut_type)
+    }
 
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    fn bilerp_3pt(
+        &self,
+        tile: &Tile,
+        s0: i32,
+        s1: i32,
+        sf: i32,
+        t0: i32,
+        t1: i32,
+        tf: i32,
+        tlut_en: bool,
+        tlut_type: bool,
+    ) -> [u8; 4] {
         if sf == 0 && tf == 0 {
             return self.fetch_texel(tile, s0, t0, tlut_en, tlut_type);
         }
-
-        // Compute unmasked base texel for neighbor stepping.
-        let s_shifted = if tile.shift_s <= 10 {
-            s_10_5 >> tile.shift_s
-        } else {
-            s_10_5 << (16 - tile.shift_s)
-        };
-        let t_shifted = if tile.shift_t <= 10 {
-            t_10_5 >> tile.shift_t
-        } else {
-            t_10_5 << (16 - tile.shift_t)
-        };
-        let s_base = (s_shifted - ((tile.uls as i32) << 3)) >> 5;
-        let t_base = (t_shifted - ((tile.ult as i32) << 3)) >> 5;
-
-        let s1 = Self::step_coord(
-            s_base,
-            1,
-            tile.uls,
-            tile.lrs,
-            tile.clamp_s,
-            tile.mirror_s,
-            tile.mask_s,
-        );
-        let t1 = Self::step_coord(
-            t_base,
-            1,
-            tile.ult,
-            tile.lrt,
-            tile.clamp_t,
-            tile.mirror_t,
-            tile.mask_t,
-        );
 
         let tr = self.fetch_texel(tile, s1, t0, tlut_en, tlut_type);
         let bl = self.fetch_texel(tile, s0, t1, tlut_en, tlut_type);
@@ -704,28 +834,24 @@ impl TextureUnit {
         // Upper-left triangle: (TL, TR, BL); Lower-right triangle: (BR, BL, TR).
         if sf + tf <= 32 {
             let tl = self.fetch_texel(tile, s0, t0, tlut_en, tlut_type);
-            let mut out = [0u8; 4];
-            for ch in 0..4 {
-                let base = i32::from(tl[ch]);
-                let ds = (i32::from(tr[ch]) - base) * sf;
-                let dt = (i32::from(bl[ch]) - base) * tf;
-                out[ch] = (base + ((ds + dt + 16) >> 5)).clamp(0, 255) as u8;
-            }
-            out
+            bilerp_tri(tl, tr, bl, sf, tf)
         } else {
             let br = self.fetch_texel(tile, s1, t1, tlut_en, tlut_type);
-            let sf_inv = 32 - sf;
-            let tf_inv = 32 - tf;
-            let mut out = [0u8; 4];
-            for ch in 0..4 {
-                let base = i32::from(br[ch]);
-                let ds = (i32::from(bl[ch]) - base) * sf_inv;
-                let dt = (i32::from(tr[ch]) - base) * tf_inv;
-                out[ch] = (base + ((ds + dt + 16) >> 5)).clamp(0, 255) as u8;
-            }
-            out
+            bilerp_tri(br, bl, tr, 32 - sf, 32 - tf)
         }
     }
+}
+
+#[inline(always)]
+fn bilerp_tri(base_px: [u8; 4], ds_px: [u8; 4], dt_px: [u8; 4], sf: i32, tf: i32) -> [u8; 4] {
+    let mut out = [0u8; 4];
+    for ch in 0..4 {
+        let base = i32::from(base_px[ch]);
+        let ds = (i32::from(ds_px[ch]) - base) * sf;
+        let dt = (i32::from(dt_px[ch]) - base) * tf;
+        out[ch] = (base + ((ds + dt + 16) >> 5)).clamp(0, 255) as u8;
+    }
+    out
 }
 
 /// Converts a 16-bit RGBA5551 pixel to RGBA8888 using standard N64 5-to-8 bit expansion.

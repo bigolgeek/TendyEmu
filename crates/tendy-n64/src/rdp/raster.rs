@@ -355,6 +355,48 @@ impl RdpState {
         let two_cycle = self.other_modes.cycle_type == CYCLE_2;
         let need_t0 = self.combine.needs_texel0(two_cycle);
         let need_t1 = self.combine.needs_texel1(two_cycle);
+        let need_noise = self.other_modes.dither_alpha_en || self.combine.needs_noise(two_cycle);
+        let use_z = self.other_modes.z_source_sel
+            && (self.other_modes.z_compare_en || self.other_modes.z_update_en);
+
+        if !flip
+            && need_t0
+            && !need_t1
+            && !two_cycle
+            && self.combine.is_texel0_rgb_1cycle()
+            && self.other_modes.is_opaque_identity_1cycle()
+        {
+            for y in y0..y1 {
+                let dy = y - ry0;
+                let row_c = base.wrapping_add((y as u32) * stride * bpp);
+                let t_row = ((t_init << 5) + dy * step_t) >> 5;
+                let prep0 = self
+                    .texture
+                    .prepare_row(tile, t_row, self.other_modes.sample_type);
+                for x in x0..x1 {
+                    let dx = x - rx0;
+                    let s_10_5 = ((s_init << 5) + dx * step_s) >> 5;
+                    let t0 = self.texture.sample_tile_row(
+                        tile,
+                        s_10_5,
+                        prep0,
+                        self.other_modes.sample_type,
+                        self.other_modes.tlut_en,
+                        self.other_modes.tlut_type,
+                    );
+                    let c_addr = row_c.wrapping_add((x as u32) * bpp);
+                    write_fb_pixel(
+                        rdram,
+                        c_addr,
+                        self.color_image.siz,
+                        [t0[0], t0[1], t0[2]],
+                        7,
+                    );
+                }
+            }
+            return;
+        }
+
         let mut inputs = CombinerInputs {
             texel0: [0; 4],
             texel1: [0; 4],
@@ -374,60 +416,116 @@ impl RdpState {
             let dy = y - ry0;
             let row_c = base.wrapping_add((y as u32) * stride * bpp);
             let row_z = self.depth_image.wrapping_add((y as u32) * stride * 2);
-            for x in x0..x1 {
-                let dx = x - rx0;
-                let (s_10_5, t_10_5) = if !flip {
-                    (
-                        ((s_init << 5) + dx * step_s) >> 5,
-                        ((t_init << 5) + dy * step_t) >> 5,
-                    )
-                } else {
-                    (
-                        ((s_init << 5) + dy * step_s) >> 5,
-                        ((t_init << 5) + dx * step_t) >> 5,
-                    )
-                };
-                if need_t0 {
-                    inputs.texel0 = self.texture.sample_tile(
-                        tile,
-                        s_10_5,
-                        t_10_5,
-                        self.other_modes.sample_type,
-                        self.other_modes.tlut_en,
-                        self.other_modes.tlut_type,
+            if !flip {
+                let t_row = ((t_init << 5) + dy * step_t) >> 5;
+                let prep0 = need_t0.then(|| {
+                    self.texture
+                        .prepare_row(tile, t_row, self.other_modes.sample_type)
+                });
+                let prep1 = need_t1.then(|| {
+                    self.texture
+                        .prepare_row((tile + 1) & 7, t_row, self.other_modes.sample_type)
+                });
+                for x in x0..x1 {
+                    let dx = x - rx0;
+                    let s_10_5 = ((s_init << 5) + dx * step_s) >> 5;
+                    if let Some(p0) = prep0 {
+                        inputs.texel0 = self.texture.sample_tile_row(
+                            tile,
+                            s_10_5,
+                            p0,
+                            self.other_modes.sample_type,
+                            self.other_modes.tlut_en,
+                            self.other_modes.tlut_type,
+                        );
+                    }
+                    if let Some(p1) = prep1 {
+                        inputs.texel1 = self.texture.sample_tile_row(
+                            (tile + 1) & 7,
+                            s_10_5,
+                            p1,
+                            self.other_modes.sample_type,
+                            self.other_modes.tlut_en,
+                            self.other_modes.tlut_type,
+                        );
+                    }
+                    let noise = if need_noise {
+                        Self::pixel_noise(x, y)
+                    } else {
+                        0
+                    };
+                    inputs.noise = noise;
+                    let cc = self.combine.evaluate(&inputs, two_cycle);
+                    let c_addr = row_c.wrapping_add((x as u32) * bpp);
+                    let z_addr = row_z.wrapping_add((x as u32) * 2);
+                    blend_and_write_pixel(
+                        rdram,
+                        c_addr,
+                        self.color_image.siz,
+                        z_addr,
+                        use_z,
+                        &self.other_modes,
+                        cc,
+                        0,
+                        self.blend_color,
+                        self.fog_color,
+                        self.prim_depth_z18,
+                        self.prim_depth_dz,
+                        7,
+                        noise,
                     );
                 }
-                if need_t1 {
-                    inputs.texel1 = self.texture.sample_tile(
-                        (tile + 1) & 7,
-                        s_10_5,
-                        t_10_5,
-                        self.other_modes.sample_type,
-                        self.other_modes.tlut_en,
-                        self.other_modes.tlut_type,
+            } else {
+                for x in x0..x1 {
+                    let dx = x - rx0;
+                    let s_10_5 = ((s_init << 5) + dy * step_s) >> 5;
+                    let t_10_5 = ((t_init << 5) + dx * step_t) >> 5;
+                    if need_t0 {
+                        inputs.texel0 = self.texture.sample_tile(
+                            tile,
+                            s_10_5,
+                            t_10_5,
+                            self.other_modes.sample_type,
+                            self.other_modes.tlut_en,
+                            self.other_modes.tlut_type,
+                        );
+                    }
+                    if need_t1 {
+                        inputs.texel1 = self.texture.sample_tile(
+                            (tile + 1) & 7,
+                            s_10_5,
+                            t_10_5,
+                            self.other_modes.sample_type,
+                            self.other_modes.tlut_en,
+                            self.other_modes.tlut_type,
+                        );
+                    }
+                    let noise = if need_noise {
+                        Self::pixel_noise(x, y)
+                    } else {
+                        0
+                    };
+                    inputs.noise = noise;
+                    let cc = self.combine.evaluate(&inputs, two_cycle);
+                    let c_addr = row_c.wrapping_add((x as u32) * bpp);
+                    let z_addr = row_z.wrapping_add((x as u32) * 2);
+                    blend_and_write_pixel(
+                        rdram,
+                        c_addr,
+                        self.color_image.siz,
+                        z_addr,
+                        use_z,
+                        &self.other_modes,
+                        cc,
+                        0,
+                        self.blend_color,
+                        self.fog_color,
+                        self.prim_depth_z18,
+                        self.prim_depth_dz,
+                        7,
+                        noise,
                     );
                 }
-                let noise = Self::pixel_noise(x, y);
-                inputs.noise = noise;
-                let cc = self.combine.evaluate(&inputs, two_cycle);
-                let c_addr = row_c.wrapping_add((x as u32) * bpp);
-                let z_addr = row_z.wrapping_add((x as u32) * 2);
-                blend_and_write_pixel(
-                    rdram,
-                    c_addr,
-                    self.color_image.siz,
-                    z_addr,
-                    self.other_modes.z_source_sel,
-                    &self.other_modes,
-                    cc,
-                    0,
-                    self.blend_color,
-                    self.fog_color,
-                    self.prim_depth_z18,
-                    self.prim_depth_dz,
-                    7,
-                    noise,
-                );
             }
         }
     }

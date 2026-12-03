@@ -69,6 +69,18 @@ impl CombineMode {
         self.add_a1 = (cmd & 0x07) as u8;
     }
 
+    /// Returns `true` if 1-cycle RGB combiner output is identically `TEXEL0.rgb`.
+    #[inline]
+    pub const fn is_texel0_rgb_1cycle(&self) -> bool {
+        (self.sub_a_rgb1 >= 8 || self.mul_rgb1 >= 16) && self.add_rgb1 == 1
+    }
+
+    /// Returns `true` if the active combiner configuration references `NOISE` (`sub_a_rgb == 7`).
+    #[inline]
+    pub const fn needs_noise(&self, two_cycle: bool) -> bool {
+        self.sub_a_rgb1 == 7 || (two_cycle && self.sub_a_rgb0 == 7)
+    }
+
     /// Returns `true` if the active combiner configuration references `TEXEL0` or `TEXEL0_ALPHA`.
     #[inline]
     pub const fn needs_texel0(&self, two_cycle: bool) -> bool {

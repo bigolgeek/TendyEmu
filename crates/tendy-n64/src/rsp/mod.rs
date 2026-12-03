@@ -5,6 +5,7 @@
 pub mod audio_hle;
 mod f3dex;
 pub mod gfx_hle;
+pub mod jpeg_hle;
 pub mod s2dex;
 
 use crate::mi::{Mi, MiInterrupt};
@@ -110,6 +111,10 @@ pub fn run_hle_task(
         }
         OS_TASK_AUDIO => {
             audio_hle::run_audio_task(task, dmem, rdram);
+            true
+        }
+        jpeg_hle::OS_TASK_NJPEG => {
+            jpeg_hle::run_jpeg_task(task, rdram);
             true
         }
         t if t != 0 => true,
