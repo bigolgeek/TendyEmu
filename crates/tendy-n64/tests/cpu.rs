@@ -641,3 +641,138 @@ fn kseg1_pagemask_trap_ades_ri_and_errorepc() {
         ExcCode::RI as u32
     );
 }
+
+#[test]
+fn batched_run_frame_and_idle_skip_match_single_step_bit_exact() {
+    use tendy_n64::Machine;
+    use tendy_n64::bus::BASE_RDRAM_BYTES;
+
+    let setup = |use_j: bool| -> Machine {
+        let mut m = Machine::blank(BASE_RDRAM_BYTES);
+        // Exception handler at 0x8000_0180:
+        //   LUI  k0, 0xA440        ; VI base
+        //   SW   r0, 0x0010(k0)    ; clear MI_INTERRUPT.VI
+        //   MFC0 k1, Count
+        //   ADDIU k1, k1, 50000
+        //   MTC0 k1, Compare       ; acknowledge timer IRQ if any
+        //   LUI  k0, 0x8000
+        //   LW   k1, 0x2000(k0)
+        //   ADDIU k1, k1, 1
+        //   SW   k1, 0x2000(k0)
+        //   ERET
+        let handler = [
+            u_type(0x0F, 0, 26, 0xA440),
+            i_type(0x2B, 26, 0, 0x0010),
+            0x4000_0000 | (27 << 16) | (9 << 11), // MFC0 k1, Count
+            i_type(0x09, 27, 27, 25000),
+            0x4080_0000 | (27 << 16) | (11 << 11), // MTC0 k1, Compare
+            u_type(0x0F, 0, 26, 0x8000),
+            i_type(0x23, 26, 27, 0x2000),
+            i_type(0x09, 27, 27, 1),
+            i_type(0x2B, 26, 27, 0x2000),
+            ERET,
+        ];
+        m.bus.write_words(0x0180, &handler);
+
+        // Main program at 0x8000_1000:
+        //   enable VI (v_intr = 200) and MI_MASK.VI, COP0 Status = IE | IM2 | IM7, Compare = 100000
+        //   then spin in `J 0x8000_1028; NOP` or `BEQ r0, r0, -1; NOP`
+        let spin_op = if use_j {
+            j_type(0x02, 0x0000_1028)
+        } else {
+            i_type(0x04, 0, 0, -1)
+        };
+        let prog = [
+            u_type(0x0F, 0, 8, 0xA440), // 0x1000: LUI t0, 0xA440 (VI)
+            i_type(0x0D, 0, 9, 200),    // 0x1004: ORI t1, r0, 200
+            i_type(0x2B, 8, 9, 0x000C), // 0x1008: SW t1, VI_V_INTR
+            u_type(0x0F, 0, 8, 0xA430), // 0x100C: LUI t0, 0xA430 (MI)
+            i_type(0x0D, 0, 9, 1 << 7), // 0x1010: ORI t1, r0, SET_VI_MASK
+            i_type(0x2B, 8, 9, 0x000C), // 0x1014: SW t1, MI_MASK
+            u_type(0x0F, 0, 9, 0x0001), // 0x1018: LUI t1, 1
+            u_type(0x0D, 9, 9, 0x8401), // 0x101C: ORI t1, t1, 0x8401 (Compare=65536+... Status)
+            0x4080_0000 | (9 << 16) | (11 << 11), // 0x1020: MTC0 t1, Compare
+            0x4080_0000 | (9 << 16) | (12 << 11), // 0x1024: MTC0 t1, Status (IE | IM2 | IM7)
+            spin_op,                    // 0x1028: J self / BEQ r0, r0, -1
+            NOP,                        // 0x102C: NOP
+        ];
+        m.bus.write_words(0x1000, &prog);
+        m.cpu.set_pc(KSEG0_BASE | 0x1000);
+        m.cpu.cop0.wired = 3;
+        m
+    };
+
+    for use_j in [true, false] {
+        let mut m_step = setup(use_j);
+        m_step.bus.vi.clear_frame_ready();
+        while !m_step.bus.vi.take_frame_ready() {
+            m_step.step();
+        }
+
+        let mut m_fast = setup(use_j);
+        let cycles = m_fast.run_frame();
+        assert_eq!(cycles, 1_562_500);
+
+        assert_eq!(m_fast.cpu.cycles, m_step.cpu.cycles);
+        assert_eq!(m_fast.cpu.instructions, m_step.cpu.instructions);
+        assert_eq!(m_fast.cpu.pc, m_step.cpu.pc);
+        assert_eq!(m_fast.cpu.next_pc, m_step.cpu.next_pc);
+        assert_eq!(m_fast.cpu.in_delay_slot, m_step.cpu.in_delay_slot);
+        assert_eq!(m_fast.cpu.gpr, m_step.cpu.gpr);
+        assert_eq!(m_fast.cpu.cop0.count, m_step.cpu.cop0.count);
+        assert_eq!(m_fast.cpu.cop0.random, m_step.cpu.cop0.random);
+        assert_eq!(m_fast.cpu.cop0.cause, m_step.cpu.cop0.cause);
+        assert_eq!(m_fast.cpu.cop0.epc, m_step.cpu.cop0.epc);
+        assert_eq!(m_fast.bus.mi, m_step.bus.mi);
+        assert_eq!(m_fast.bus.vi.v_current(), m_step.bus.vi.v_current());
+        assert_eq!(m_fast.bus.rdram.read_u32(0x2000), m_step.bus.rdram.read_u32(0x2000));
+        assert!(m_fast.bus.rdram.read_u32(0x2000) > 1);
+    }
+}
+
+#[test]
+#[ignore]
+fn cpu_frame_time() {
+    use std::time::Instant;
+    use tendy_n64::Machine;
+    use tendy_n64::bus::BASE_RDRAM_BYTES;
+
+    // 1. Idle-dominated frame (kernel J-self + NOP waiting for VI interrupt).
+    let mut idle_m = Machine::blank(BASE_RDRAM_BYTES);
+    idle_m
+        .bus
+        .write_words(0x1000, &[j_type(0x02, 0x0000_1000), NOP]);
+    idle_m.cpu.set_pc(KSEG0_BASE | 0x1000);
+    for _ in 0..5 {
+        idle_m.run_frame();
+    }
+    let t_idle = Instant::now();
+    for _ in 0..120 {
+        idle_m.run_frame();
+    }
+    let idle_ms = (t_idle.elapsed().as_secs_f64() * 1000.0) / 120.0;
+
+    // 2. 100% active non-idle ALU + load/store + branch loop (no idle skipping).
+    let mut active_m = Machine::blank(BASE_RDRAM_BYTES);
+    let active_prog = [
+        u_type(0x0F, 0, 8, 0x8001),       // LUI t0, 0x8001
+        i_type(0x09, 9, 9, 1),            // ADDIU t1, t1, 1
+        r_type(9, 10, 10, 0, 0x21),       // ADDU t2, t1, t2
+        i_type(0x2B, 8, 10, 0),           // SW t2, 0(t0)
+        i_type(0x23, 8, 11, 0),           // LW t3, 0(t0)
+        i_type(0x05, 9, 0, -5),           // BNE t1, r0, back to ADDIU
+        r_type(10, 11, 10, 0, 0x26),      // XOR t2, t2, t3 (delay slot)
+    ];
+    active_m.bus.write_words(0x1000, &active_prog);
+    active_m.cpu.set_pc(KSEG0_BASE | 0x1000);
+    for _ in 0..5 {
+        active_m.run_frame();
+    }
+    let t_active = Instant::now();
+    for _ in 0..120 {
+        active_m.run_frame();
+    }
+    let active_ms = (t_active.elapsed().as_secs_f64() * 1000.0) / 120.0;
+
+    println!("cpu_frame_time: idle={idle_ms:.3} ms/frame, active={active_ms:.3} ms/frame (120 frames)");
+}
