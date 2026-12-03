@@ -796,6 +796,125 @@ fn texture_rectangle_copy_mode_and_flip() {
 }
 
 #[test]
+fn rdp_load_block_rgba32_odd_row_swap() {
+    // Regression test for `LoadBlock` 32-bit RGBA odd-row 32-bit word swap (`dxt` increments
+    // once per 64-bit RDRAM fetch, `gbi.h` `CALC_DXT(width, 4)`).
+    let mut machine = Machine::with_rdram_size(build_synthetic_cart(), DEFAULT_RDRAM_BYTES);
+    install_idle_loop(&mut machine);
+    configure_vi(&mut machine, true, FB_ADDR, 320);
+
+    // 4x4 RGBA32 texture: distinct colors on row 0 and row 1 so odd-row word swap is observed.
+    let pixels: [[u32; 4]; 4] = [
+        [0xFF00_00FF, 0x00FF_00FF, 0x0000_FFFF, 0xFFFF_00FF],
+        [0xFF00_FFFF, 0x00FF_FFFF, 0x8040_20FF, 0x1020_30FF],
+        [0x1122_33FF, 0x4455_66FF, 0x7788_99FF, 0xAA00_BBFF],
+        [0xCCDD_EEFF, 0x3366_99FF, 0x9966_33FF, 0x55AA_55FF],
+    ];
+    for (y, row) in pixels.iter().enumerate() {
+        for (x, &px) in row.iter().enumerate() {
+            machine
+                .bus
+                .rdram
+                .write_u32(TEX_ADDR + ((y * 4 + x) as u32) * 4, px);
+        }
+    }
+
+    // `CALC_DXT(4, 4)` = (2048 + 1) / 2 = 1024; `line` for 32b width 4 = ceil(4*2/8) = 1.
+    let mut cmds = vec![
+        cmd_set_color_image(0, 3, 320, FB_ADDR),
+        cmd_set_scissor(0, 0, 320 << 2, 240 << 2),
+        cmd_set_other_modes(
+            CYCLE_FILL,
+            false,
+            false,
+            false,
+            false,
+            (0, 0, 0, 0),
+            (0, 0, 0, 0),
+            false,
+            false,
+            false,
+            ZMODE_OPA,
+            CVG_DST_CLAMP,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+        ),
+        cmd_set_fill_color(0x0000_00FF),
+        cmd_fill_rect(0, 0, 319 << 2, 239 << 2),
+        cmd_set_texture_image(0, 3, 1, TEX_ADDR),
+        cmd_set_tile(0, 3, 0, 0, 7, 0, false, false, 0, 0, false, false, 0, 0),
+        cmd_load_block(7, 0, 0, 15, 1024),
+        cmd_set_tile(0, 3, 1, 0, 0, 0, true, false, 0, 0, true, false, 0, 0),
+        cmd_set_tile_size(0, 0, 0, 3 << 2, 3 << 2),
+        cmd_set_other_modes(
+            CYCLE_1,
+            false,
+            false,
+            false,
+            false,
+            (0, 3, 0, 2),
+            (0, 3, 0, 2),
+            false,
+            false,
+            false,
+            ZMODE_OPA,
+            CVG_DST_FULL,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+        ),
+        // G_CC_DECALRGBA: `(0 - 0) * 0 + TEXEL0`
+        cmd_set_combine((31, 31, 31, 1), (7, 7, 7, 1), (31, 31, 31, 1), (7, 7, 7, 1)),
+    ];
+    cmds.extend(cmd_tex_rect(
+        false,
+        0,
+        16 << 2,
+        16 << 2,
+        20 << 2,
+        20 << 2,
+        0,
+        0,
+        1 << 10,
+        1 << 10,
+    ));
+    cmds.push(CMD_SYNC_FULL);
+
+    for (i, &w) in cmds.iter().enumerate() {
+        machine.bus.rdram.write_u64(DL_ADDR + (i as u32) * 8, w);
+    }
+    let dl_end = DL_ADDR + (cmds.len() as u32) * 8;
+    machine.bus.write_u32(0x0410_0000, DL_ADDR);
+    machine.bus.write_u32(0x0410_0004, dl_end);
+
+    machine.run_frame();
+    let rgba = machine.frame().rgba;
+    let px = |x: usize, y: usize| -> [u8; 4] {
+        let off = (y * 320 + x) * 4;
+        rgba[off..off + 4].try_into().unwrap()
+    };
+    // Row 0 (`y=16`) and Row 1 (`y=17`) must match exact texel order without odd-row word swap error.
+    assert_eq!(px(16, 16), [0xFF, 0x00, 0x00, 0xFF]);
+    assert_eq!(px(18, 16), [0x00, 0x00, 0xFF, 0xFF]);
+    assert_eq!(px(16, 17), [0xFF, 0x00, 0xFF, 0xFF]);
+    assert_eq!(px(17, 17), [0x00, 0xFF, 0xFF, 0xFF]);
+    assert_eq!(px(18, 17), [0x80, 0x40, 0x20, 0xFF]);
+    assert_eq!(px(19, 17), [0x10, 0x20, 0x30, 0xFF]);
+    assert_eq!(
+        format!("{:016x}", machine.frame_checksum()),
+        "0781f909f94d3ec1",
+        "rdp_load_block_rgba32_odd_row_swap framebuffer pin"
+    );
+}
+
+#[test]
 fn texture_formats_tmem_tlut_clamp_mirror_and_filter() {
     let mut rdram = Rdram::new_4mb();
     let mut rdp = Rdp::new();

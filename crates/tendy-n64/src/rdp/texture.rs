@@ -221,7 +221,7 @@ impl TextureUnit {
             // 32-bit RGBA splits RG into lower 2 KiB and BA into upper 2 KiB (n64brew).
             let mut half_off = tmem_base & 0x7FF;
             let mut src = src_start;
-            for q in 0..qwords {
+            for _q in 0..qwords {
                 let odd = (t_acc & 0x800) != 0;
                 let xor = if odd { 4 } else { 0 };
                 // Each 64-bit RDRAM fetch holds 2 RGBA32 texels (8 bytes -> 4 bytes RG + 4 bytes BA).
@@ -239,9 +239,9 @@ impl TextureUnit {
                     self.tmem[(dst_lo | 0x800) + 1] = b3;
                 }
                 half_off = (half_off + 4) & 0x7FF;
-                if q & 1 == 1 {
-                    t_acc = t_acc.wrapping_add(dxt);
-                }
+                // `dxt` is in 1.11 rows per 64-bit RDRAM fetch (`gbi.h` `CALC_DXT(width, 4)`),
+                // so advance `t_acc` on every 64-bit fetch (`q`).
+                t_acc = t_acc.wrapping_add(dxt);
             }
         } else {
             let mut src = src_start;
