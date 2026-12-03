@@ -9,9 +9,11 @@
 //! matching the RSP/RDP hardware with zero floating-point operations.
 //!
 //! Supported ucode families: Fast3D (`GfxUcode::Fast3D`), F3DEX v1
-//! (`GfxUcode::F3dex`), F3DEX2 (`GfxUcode::F3dex2`), S2DEX (`GfxUcode::S2dex`),
-//! and S2DEX2 (`GfxUcode::S2dex2`). Other families (such as F3DAM, L3DEX,
-//! L3DEX2) are recognized from `ucode_data` and skipped without panicking.
+//! (`GfxUcode::F3dex`), F3DEX2 (`GfxUcode::F3dex2`), L3DEX v1
+//! (`GfxUcode::L3dex`), L3DEX2 (`GfxUcode::L3dex2`), S2DEX
+//! (`GfxUcode::S2dex`), and S2DEX2 (`GfxUcode::S2dex2`). Undocumented families
+//! (such as F3DAM) are recognized from `ucode_data` and skipped as counted
+//! no-ops without panicking.
 
 use crate::rdp::Rdp;
 use crate::rdram::Rdram;
@@ -231,7 +233,11 @@ pub enum GfxUcode {
     S2dex,
     /// S2DEX2 (`gspS2DEX` 2.x / `S2DEX2`, `F3DEX_GBI_2`) 2D sprite/background microcode.
     S2dex2,
-    /// Recognized newer/other microcode family (e.g. F3DAM, L3DEX, L3DEX2) not yet implemented.
+    /// L3DEX v1 (`gspL3DEX` 1.x, `F3DEX_GBI`) 3D line microcode.
+    L3dex,
+    /// L3DEX2 (`gspL3DEX` 2.x / `L3DEX2`, `F3DEX_GBI_2`) 3D line microcode.
+    L3dex2,
+    /// Recognized but undocumented microcode family (e.g. F3DAM), skipped as a counted no-op.
     Unsupported,
     /// Unrecognized or empty `ucode_data`.
     Unknown,
@@ -273,51 +279,79 @@ pub fn identify_ucode(task: &OsTask, rdram: &Rdram) -> GfxUcode {
 }
 
 pub(crate) fn identify_ucode_bytes(buf: &[u8]) -> GfxUcode {
-    // Check explicit F3DEX2-family names before version-based F3DEX / Fast3D checks.
-    const F3DEX2_MARKERS: &[&[u8]] = &[b"F3DEX2", b"F3DZEX", b"F3DLX2", b"F3DLP2"];
-    for marker in F3DEX2_MARKERS {
-        if find_subslice(buf, marker).is_some() {
-            return GfxUcode::F3dex2;
+    // Match the earliest ID string in `ucode_data` so adjacent microcode buffers
+    // later in RDRAM (e.g. `S2DEX` after `F3DEX` or `L3DEX` after `F3DAM`) do not
+    // shadow the active task's ucode (`ultra64.ca` Programming Manual Ch. 25).
+    // At the same byte offset, longer/more-specific markers take priority.
+    #[derive(Clone, Copy)]
+    enum MatchKind {
+        Fixed(GfxUcode),
+        VersionedS2dex,
+        VersionedL3dex,
+        VersionedF3dex,
+    }
+
+    const MARKERS: &[(&[u8], MatchKind)] = &[
+        (b"F3DEX2", MatchKind::Fixed(GfxUcode::F3dex2)),
+        (b"F3DZEX", MatchKind::Fixed(GfxUcode::F3dex2)),
+        (b"F3DLX2", MatchKind::Fixed(GfxUcode::F3dex2)),
+        (b"F3DLP2", MatchKind::Fixed(GfxUcode::F3dex2)),
+        (b"S2DEX2", MatchKind::Fixed(GfxUcode::S2dex2)),
+        (b"L3DEX2", MatchKind::Fixed(GfxUcode::L3dex2)),
+        (b"S2DEX", MatchKind::VersionedS2dex),
+        (b"L3DEX", MatchKind::VersionedL3dex),
+        (b"F3DLP", MatchKind::VersionedF3dex),
+        (b"F3DLX", MatchKind::VersionedF3dex),
+        (b"F3DEX", MatchKind::VersionedF3dex),
+        // F3DAM has no public hardware/SDK documentation (ultra64.ca / n64brew / hack64);
+        // keep it as `Unsupported` (counted no-op).
+        (b"F3DAM", MatchKind::Fixed(GfxUcode::Unsupported)),
+        (b"RSP SW Version", MatchKind::Fixed(GfxUcode::Fast3D)),
+        (b"Fast3D", MatchKind::Fixed(GfxUcode::Fast3D)),
+    ];
+
+    let mut best: Option<(usize, usize, MatchKind)> = None;
+    for (prio, &(marker, kind)) in MARKERS.iter().enumerate() {
+        if let Some(pos) = find_subslice(buf, marker) {
+            let replace = match best {
+                None => true,
+                Some((best_pos, best_prio, _)) => (pos, prio) < (best_pos, best_prio),
+            };
+            if replace {
+                best = Some((pos, prio, kind));
+            }
         }
     }
 
-    // Check S2DEX2 (2.xx / `S2DEX2`) before S2DEX 1.xx (`ultra64.ca` Programming Manual Ch. 25).
-    if find_subslice(buf, b"S2DEX2").is_some() {
-        return GfxUcode::S2dex2;
-    }
-    if let Some(pos) = find_subslice(buf, b"S2DEX") {
-        return if id_string_major_version(buf, pos) == Some(2) {
-            GfxUcode::S2dex2
-        } else {
-            GfxUcode::S2dex
+    if let Some((pos, _, kind)) = best {
+        return match kind {
+            MatchKind::Fixed(u) => u,
+            MatchKind::VersionedS2dex => {
+                if id_string_major_version(buf, pos) == Some(2) {
+                    GfxUcode::S2dex2
+                } else {
+                    GfxUcode::S2dex
+                }
+            }
+            MatchKind::VersionedL3dex => {
+                if id_string_major_version(buf, pos) == Some(2) {
+                    GfxUcode::L3dex2
+                } else {
+                    GfxUcode::L3dex
+                }
+            }
+            MatchKind::VersionedF3dex => {
+                if id_string_major_version(buf, pos) == Some(2) {
+                    GfxUcode::F3dex2
+                } else {
+                    GfxUcode::F3dex
+                }
+            }
         };
     }
 
-    // F3DEX/F3DLX/F3DLP 2.xx builds use F3DEX2 GBI, whereas 0.9x/1.xx use v1 (SDK release notes / n64brew).
-    const F3DEX_FAMILY_MARKERS: &[&[u8]] = &[b"F3DLP", b"F3DLX", b"F3DEX"];
-    for marker in F3DEX_FAMILY_MARKERS {
-        if let Some(pos) = find_subslice(buf, marker) {
-            return if id_string_major_version(buf, pos) == Some(2) {
-                GfxUcode::F3dex2
-            } else {
-                GfxUcode::F3dex
-            };
-        }
-    }
-
-    // Check remaining unsupported newer families before Fast3D markers.
-    const UNSUPPORTED_MARKERS: &[&[u8]] = &[b"F3DAM", b"L3DEX2", b"L3DEX"];
-    for marker in UNSUPPORTED_MARKERS {
-        if find_subslice(buf, marker).is_some() {
-            return GfxUcode::Unsupported;
-        }
-    }
-
-    const FAST3D_MARKERS: &[&[u8]] = &[b"RSP SW Version", b"Fast3D", b"F3D"];
-    for marker in FAST3D_MARKERS {
-        if find_subslice(buf, marker).is_some() {
-            return GfxUcode::Fast3D;
-        }
+    if find_subslice(buf, b"F3D").is_some() {
+        return GfxUcode::Fast3D;
     }
 
     GfxUcode::Unknown
@@ -369,9 +403,9 @@ fn dispatch_rdp_commands(words: &[u64], rdram: &mut Rdram, rdp: &mut Rdp) {
     rdp.run_commands(words, rdram);
 }
 
-/// Executes an `OSTask` (`M_GFXTASK`) Fast3D, F3DEX, F3DEX2, S2DEX, or S2DEX2
-/// display list from `rdram` and returns the resulting sequence of 64-bit RDP
-/// command words in FIFO order.
+/// Executes an `OSTask` (`M_GFXTASK`) Fast3D, F3DEX, F3DEX2, L3DEX, L3DEX2,
+/// S2DEX, or S2DEX2 display list from `rdram` and returns the resulting sequence
+/// of 64-bit RDP command words in FIFO order.
 ///
 /// Unknown or unsupported microcode tasks return an empty `Vec` without panicking.
 pub fn run_gfx_task(task: &OsTask, _dmem: &[u8; SP_DMEM_SIZE], rdram: &Rdram) -> Vec<u64> {
@@ -383,10 +417,7 @@ pub fn run_gfx_task(task: &OsTask, _dmem: &[u8; SP_DMEM_SIZE], rdram: &Rdram) ->
     }
     let ucode_slice = &ucode_buf[..ucode_len];
     let ucode = identify_ucode_bytes(ucode_slice);
-    if !matches!(
-        ucode,
-        GfxUcode::Fast3D | GfxUcode::F3dex | GfxUcode::F3dex2 | GfxUcode::S2dex | GfxUcode::S2dex2
-    ) {
+    if !is_supported_ucode(ucode) {
         return Vec::new();
     }
 
@@ -600,18 +631,31 @@ pub(crate) struct ScreenVertex {
     pub rgba_16: [i32; 4],
 }
 
+fn is_supported_ucode(ucode: GfxUcode) -> bool {
+    matches!(
+        ucode,
+        GfxUcode::Fast3D
+            | GfxUcode::F3dex
+            | GfxUcode::F3dex2
+            | GfxUcode::S2dex
+            | GfxUcode::S2dex2
+            | GfxUcode::L3dex
+            | GfxUcode::L3dex2
+    )
+}
+
 fn ucode_limits(ucode: GfxUcode) -> (u32, GeoModeLayout, usize, usize, usize) {
     match ucode {
-        // S2DEX2 uses F3DEX_GBI_2 limits (`ultra64.ca` Programming Manual Ch. 25).
-        GfxUcode::F3dex2 | GfxUcode::S2dex2 => (
+        // S2DEX2 and L3DEX2 use F3DEX_GBI_2 limits (`ultra64.ca` Programming Manual Ch. 25, `gbi.h`).
+        GfxUcode::F3dex2 | GfxUcode::S2dex2 | GfxUcode::L3dex2 => (
             f3dex2::G_CLIPPING,
             F3DEX2_GEO,
             MAX_F3DEX2_DL_DEPTH,
             MAX_F3DEX2_MTX_DEPTH,
             MAX_F3DEX2_VTX_CACHE,
         ),
-        // S2DEX 1.x uses F3DEX_GBI limits (`ultra64.ca` Programming Manual Ch. 25).
-        GfxUcode::F3dex | GfxUcode::S2dex => (
+        // S2DEX 1.x and L3DEX 1.x use F3DEX_GBI limits (`ultra64.ca` Programming Manual Ch. 25, `gbi.h`).
+        GfxUcode::F3dex | GfxUcode::S2dex | GfxUcode::L3dex => (
             f3dex::G_CLIPPING,
             FAST3D_GEO,
             f3dex::MAX_F3DEX_DL_DEPTH,
@@ -751,7 +795,7 @@ impl GfxHleState {
                 GfxUcode::Fast3D => {
                     self.dispatch_fast3d(w0, w1, &mut dl_stack, &mut dl_sp, &mut pc, rdram, out)
                 }
-                GfxUcode::F3dex => f3dex::dispatch(
+                GfxUcode::F3dex | GfxUcode::L3dex => f3dex::dispatch(
                     self,
                     &mut active_ucode,
                     w0,
@@ -762,7 +806,7 @@ impl GfxHleState {
                     rdram,
                     out,
                 ),
-                GfxUcode::F3dex2 => self.dispatch_f3dex2(
+                GfxUcode::F3dex2 | GfxUcode::L3dex2 => self.dispatch_f3dex2(
                     &mut active_ucode,
                     w0,
                     w1,
@@ -783,7 +827,10 @@ impl GfxHleState {
                     rdram,
                     out,
                 ),
-                GfxUcode::Unsupported | GfxUcode::Unknown => true,
+                GfxUcode::Unsupported | GfxUcode::Unknown => {
+                    self.skipped_commands += 1;
+                    true
+                }
             };
             if done {
                 completed = true;
@@ -817,14 +864,7 @@ impl GfxHleState {
         }
         let slice = &buf[..dsize];
         let next = identify_ucode_bytes(slice);
-        if matches!(
-            next,
-            GfxUcode::Fast3D
-                | GfxUcode::F3dex
-                | GfxUcode::F3dex2
-                | GfxUcode::S2dex
-                | GfxUcode::S2dex2
-        ) {
+        if is_supported_ucode(next) {
             *active_ucode = next;
             let (_, geo, max_dl_depth, max_mtx_depth, mut max_vtx_cache) = ucode_limits(next);
             if matches!(next, GfxUcode::F3dex | GfxUcode::F3dex2) {
@@ -977,20 +1017,33 @@ impl GfxHleState {
                 }
             }
             f3dex2::G_TRI1 => {
-                let (i0, i1, i2) = unpack_f3dex2_tri(w0);
-                self.draw_triangle(i0, i1, i2, 0, out);
+                // `gspL3DEX2` treats triangle opcodes as no-ops (`ultra64.ca` `gSPLine3D`).
+                if *active_ucode != GfxUcode::L3dex2 {
+                    let (i0, i1, i2) = unpack_f3dex2_tri(w0);
+                    self.draw_triangle(i0, i1, i2, 0, out);
+                }
             }
             f3dex2::G_TRI2 | f3dex2::G_QUAD => {
-                let (a0, a1, a2) = unpack_f3dex2_tri(w0);
-                let (b0, b1, b2) = unpack_f3dex2_tri(w1);
-                self.draw_triangle(a0, a1, a2, 0, out);
-                self.draw_triangle(b0, b1, b2, 0, out);
+                if *active_ucode != GfxUcode::L3dex2 {
+                    let (a0, a1, a2) = unpack_f3dex2_tri(w0);
+                    let (b0, b1, b2) = unpack_f3dex2_tri(w1);
+                    self.draw_triangle(a0, a1, a2, 0, out);
+                    self.draw_triangle(b0, b1, b2, 0, out);
+                }
             }
-            f3dex2::G_LINE3D
-            | f3dex2::G_SPECIAL_3
-            | f3dex2::G_SPECIAL_2
-            | f3dex2::G_SPECIAL_1
-            | f3dex2::G_DMA_IO => {
+            f3dex2::G_LINE3D => {
+                if *active_ucode == GfxUcode::L3dex2 {
+                    // `gSPLineW3D` (`F3DEX_GBI_2`): `w0[23:16]=va*2`, `w0[15:8]=vb*2`, `w0[7:0]=wd`
+                    // (provoking vertex is placed in `va`).
+                    let v0 = (((w0 >> 16) & 0xFF) as usize) / 2;
+                    let v1 = (((w0 >> 8) & 0xFF) as usize) / 2;
+                    let wd = (w0 & 0xFF) as u8;
+                    self.draw_line(v0, v1, wd, 0, out);
+                } else {
+                    self.skipped_commands += 1;
+                }
+            }
+            f3dex2::G_SPECIAL_3 | f3dex2::G_SPECIAL_2 | f3dex2::G_SPECIAL_1 | f3dex2::G_DMA_IO => {
                 self.skipped_commands += 1;
             }
             f3dex2::G_LOAD_UCODE => self.try_load_ucode(active_ucode, w0, w1, rdram),
@@ -1676,32 +1729,159 @@ impl GfxHleState {
         }
     }
 
-    fn clip_polygon(&self, tri: [ClipVertex; 3]) -> ([ClipVertex; 12], usize) {
-        let mut poly = [tri[0]; 12];
-        poly[1] = tri[1];
-        poly[2] = tri[2];
-        let mut poly_len = 3usize;
-        let planes: [(i64, usize, i64); 6] = [
+    #[inline]
+    fn frustum_planes(&self) -> [(i64, usize, i64); 6] {
+        [
             (1, 0, self.clip_ratio_nx),  // cx + ratio_nx * cw >= 0
             (-1, 0, self.clip_ratio_px), // -cx + ratio_px * cw >= 0
             (1, 1, self.clip_ratio_ny),  // cy + ratio_ny * cw >= 0
             (-1, 1, self.clip_ratio_py), // -cy + ratio_py * cw >= 0
             (1, 2, 1),                   // cz + cw >= 0
             (-1, 2, 1),                  // -cz + cw >= 0
-        ];
+        ]
+    }
 
-        for (sign, axis, ratio) in planes {
+    #[inline]
+    fn plane_dist(v: &ClipVertex, sign: i64, axis: usize, ratio: i64) -> i128 {
+        let coord = match axis {
+            0 => v.cx,
+            1 => v.cy,
+            _ => v.cz,
+        };
+        i128::from(coord) * i128::from(sign) + i128::from(v.cw) * i128::from(ratio)
+    }
+
+    fn clip_line_segment(
+        &self,
+        mut a: ClipVertex,
+        mut b: ClipVertex,
+    ) -> Option<(ClipVertex, ClipVertex)> {
+        for (sign, axis, ratio) in self.frustum_planes() {
+            let da = Self::plane_dist(&a, sign, axis, ratio);
+            let db = Self::plane_dist(&b, sign, axis, ratio);
+            if da < 0 && db < 0 {
+                return None;
+            }
+            if da < 0 {
+                let denom = db - da;
+                if denom == 0 {
+                    return None;
+                }
+                let t_q30 = ((-da) << 30) / denom;
+                a = a.lerp(&b, t_q30);
+            } else if db < 0 {
+                let denom = da - db;
+                if denom == 0 {
+                    return None;
+                }
+                let t_q30 = (da << 30) / denom;
+                b = a.lerp(&b, t_q30);
+            }
+        }
+        (a.cw > 0 && b.cw > 0).then_some((a, b))
+    }
+
+    /// Draws a 3D line segment (`gSPLine3D` / `gSPLineW3D`) as two screen-space RDP
+    /// triangles (`ultra64.ca` `gSPLine3D`, width `1.5 + wd * 0.5` pixels, no culling).
+    pub(crate) fn draw_line(&self, i0: usize, i1: usize, wd: u8, flag: u8, out: &mut Vec<u64>) {
+        if i0 >= self.max_vtx_cache || i1 >= self.max_vtx_cache {
+            return;
+        }
+
+        let mut cv0 = ClipVertex::from_cached(&self.vtx_cache[i0]);
+        let mut cv1 = ClipVertex::from_cached(&self.vtx_cache[i1]);
+
+        if (self.geometry_mode & self.geo.shade) != 0
+            && (self.geometry_mode & self.geo.shading_smooth) == 0
+        {
+            let flat_rgba = if flag != 0 { cv1.rgba_16 } else { cv0.rgba_16 };
+            cv0.rgba_16 = flat_rgba;
+            cv1.rgba_16 = flat_rgba;
+        }
+
+        let c0 = self.clip_outcode(cv0.cx, cv0.cy, cv0.cz, cv0.cw);
+        let c1 = self.clip_outcode(cv1.cx, cv1.cy, cv1.cz, cv1.cw);
+        if (c0 & c1) != 0 {
+            return;
+        }
+
+        let (cv0, cv1) = if (c0 | c1) == 0 && cv0.cw > 0 && cv1.cw > 0 {
+            (cv0, cv1)
+        } else {
+            match self.clip_line_segment(cv0, cv1) {
+                Some(pair) => pair,
+                None => return,
+            }
+        };
+
+        let persp_tex = (self.other_mode_h & (1 << G_MDSFT_TEXTPERSP)) != 0;
+        let min_cw = cv0.cw.min(cv1.cw).max(1);
+        let sv0 = self.project_vertex(&cv0, min_cw, persp_tex);
+        let sv1 = self.project_vertex(&cv1, min_cw, persp_tex);
+
+        let dx = i128::from(sv1.x_16) - i128::from(sv0.x_16);
+        let dy = i128::from(sv1.y_16) - i128::from(sv0.y_16);
+        let len_sq = (dx * dx + dy * dy) as u128;
+        if len_sq == 0 {
+            return;
+        }
+        let len = isqrt_u128(len_sq) as i128;
+        if len == 0 {
+            return;
+        }
+
+        // `gSPLineW3D` width is `1.5 + wd * 0.5` px -> half-width `(3 + wd) / 4` px = `(3 + wd) << 14` in S15.16.
+        let half_w_16 = (3 + i128::from(wd)) << 14;
+        let nx = ((-dy * half_w_16) / len).clamp(i128::from(i32::MIN), i128::from(i32::MAX)) as i32;
+        let ny = ((dx * half_w_16) / len).clamp(i128::from(i32::MIN), i128::from(i32::MAX)) as i32;
+
+        let offset_sv = |base: ScreenVertex, ox: i32, oy: i32| -> ScreenVertex {
+            let x_16 = base.x_16.saturating_add(ox);
+            let y_16 = base.y_16.saturating_add(oy);
+            ScreenVertex {
+                x_16,
+                y_16,
+                y_qtr: (y_16.saturating_add(0x2000)) >> 14,
+                ..base
+            }
+        };
+        let p0 = offset_sv(sv0, -nx, -ny);
+        let p1 = offset_sv(sv1, -nx, -ny);
+        let p2 = offset_sv(sv1, nx, ny);
+        let p3 = offset_sv(sv0, nx, ny);
+
+        let shade = (self.geometry_mode & self.geo.shade) != 0;
+        let texture = self.texture_on;
+        let zbuffer = (self.geometry_mode & self.geo.zbuffer) != 0;
+        self.emit_screen_triangle(
+            [p0, p1, p2],
+            shade,
+            texture,
+            zbuffer,
+            self.texture_tile,
+            out,
+        );
+        self.emit_screen_triangle(
+            [p0, p2, p3],
+            shade,
+            texture,
+            zbuffer,
+            self.texture_tile,
+            out,
+        );
+    }
+
+    fn clip_polygon(&self, tri: [ClipVertex; 3]) -> ([ClipVertex; 12], usize) {
+        let mut poly = [tri[0]; 12];
+        poly[1] = tri[1];
+        poly[2] = tri[2];
+        let mut poly_len = 3usize;
+
+        for (sign, axis, ratio) in self.frustum_planes() {
             if poly_len == 0 {
                 break;
             }
-            let dist = |v: &ClipVertex| -> i128 {
-                let coord = match axis {
-                    0 => v.cx,
-                    1 => v.cy,
-                    _ => v.cz,
-                };
-                i128::from(coord) * i128::from(sign) + i128::from(v.cw) * i128::from(ratio)
-            };
+            let dist = |v: &ClipVertex| -> i128 { Self::plane_dist(v, sign, axis, ratio) };
 
             let mut next = [tri[0]; 12];
             let mut next_len = 0usize;
@@ -2212,5 +2392,104 @@ mod tests {
             ..Default::default()
         };
         submit_gfx_task(&task, &[0u8; SP_DMEM_SIZE], &mut rdram, &mut rdp);
+    }
+
+    #[test]
+    fn f3dam_is_counted_noop_even_with_adjacent_l3dex() {
+        let mut rdram = Rdram::new_4mb();
+        let ucode_data = 0x0001_0000u32;
+        let f3dam_ucode_data = 0x0001_1000u32;
+        let dl = 0x0002_0000u32;
+
+        // Place `F3DAM` first and `L3DEX` later in the same 0x800-byte `ucode_data` window:
+        // earliest marker wins so `F3DAM` stays `Unsupported`, not hijacked by adjacent `L3DEX`.
+        for (i, &b) in b"RSP Gfx ucode F3DAM       fifo 2.05\0".iter().enumerate() {
+            rdram.write_u8(f3dam_ucode_data + 0x138 + i as u32, b);
+        }
+        for (i, &b) in b"RSP Gfx ucode L3DEX       fifo 2.08\0".iter().enumerate() {
+            rdram.write_u8(f3dam_ucode_data + 0x568 + i as u32, b);
+        }
+
+        let f3dam_task = OsTask {
+            task_type: super::super::OS_TASK_GFX,
+            ucode_data: f3dam_ucode_data,
+            ucode_data_size: 0x800,
+            data_ptr: dl,
+            ..Default::default()
+        };
+        assert_eq!(identify_ucode(&f3dam_task, &rdram), GfxUcode::Unsupported);
+        assert!(run_gfx_task(&f3dam_task, &[0u8; SP_DMEM_SIZE], &rdram).is_empty());
+
+        let mut direct_state = GfxHleState::new(GfxUcode::Unsupported);
+        let mut out = Vec::new();
+        direct_state.execute_display_list(GfxUcode::Unsupported, dl, &rdram, &mut out);
+        assert!(out.is_empty());
+        assert_eq!(direct_state.skipped_commands, 1);
+
+        // `G_LOAD_UCODE` targeting `F3DAM` inside an F3DEX2 list leaves it as a counted no-op.
+        for (i, &b) in b"RSP Gfx ucode F3DEX2 fifo 2.08\0".iter().enumerate() {
+            rdram.write_u8(ucode_data + i as u32, b);
+        }
+        rdram.write_u32(dl, u32::from(f3dex2::G_RDPHALF_1) << 24);
+        rdram.write_u32(dl + 4, f3dam_ucode_data);
+        rdram.write_u32(dl + 8, (u32::from(f3dex2::G_LOAD_UCODE) << 24) | 0x07FF);
+        rdram.write_u32(dl + 12, 0);
+        rdram.write_u32(dl + 16, u32::from(f3dex2::G_ENDDL) << 24);
+        rdram.write_u32(dl + 20, 0);
+
+        let mut state = GfxHleState::new(GfxUcode::F3dex2);
+        state.execute_display_list(GfxUcode::F3dex2, dl, &rdram, &mut out);
+        assert!(out.is_empty());
+        assert_eq!(state.skipped_commands, 1);
+    }
+
+    #[test]
+    fn l3dex_line_clipping_and_triangle_noop() {
+        let mut rdram = Rdram::new_4mb();
+        let dl = 0x0002_0000u32;
+        let vtx = 0x0003_0000u32;
+
+        // Two vertices in object space: v0 at (-300, 0, 0) outside left clip, v1 at (0, 0, 0) center.
+        let write_v = |ram: &mut Rdram, addr: u32, x: i16, y: i16, z: i16, rgba: [u8; 4]| {
+            ram.write_u16(addr, x as u16);
+            ram.write_u16(addr + 2, y as u16);
+            ram.write_u16(addr + 4, z as u16);
+            ram.write_u16(addr + 6, 0);
+            ram.write_u32(addr + 8, 0);
+            ram.write_u8(addr + 12, rgba[0]);
+            ram.write_u8(addr + 13, rgba[1]);
+            ram.write_u8(addr + 14, rgba[2]);
+            ram.write_u8(addr + 15, rgba[3]);
+        };
+        // Projection is identity here (`1.0` per unit), so x=-4 is outside [-2, 2] guard band, x=0 is inside.
+        write_v(&mut rdram, vtx, -4, 0, 0, [255, 0, 0, 255]);
+        write_v(&mut rdram, vtx + 16, 0, 0, 0, [0, 255, 0, 255]);
+        // v2, v3 completely behind near/far clip (z = -5, -6).
+        write_v(&mut rdram, vtx + 32, 0, 0, -5, [255, 255, 255, 255]);
+        write_v(&mut rdram, vtx + 48, 1, 0, -6, [255, 255, 255, 255]);
+
+        let cmds: [(u32, u32); 5] = [
+            // `G_VTX` (F3DEX v1): load 4 vertices starting at slot 0.
+            ((u32::from(f3dex::G_VTX) << 24) | (4 << 10) | 63, vtx),
+            // `G_TRI1` is a documented no-op in L3DEX.
+            (u32::from(f3dex::G_TRI1) << 24, 0x0000_0204),
+            // `G_LINE3D` (0xB5): clipped v0->v1 with wd=0 (1.5 px) emits 2 RDP triangles (8 words).
+            (u32::from(f3dex::G_QUAD) << 24, 0x0000_0200),
+            // `G_LINE3D` (0xB5): fully clipped v2->v3 emits 0 RDP triangles.
+            (u32::from(f3dex::G_QUAD) << 24, 0x0004_0600),
+            (u32::from(G_ENDDL) << 24, 0),
+        ];
+        for (i, &(w0, w1)) in cmds.iter().enumerate() {
+            rdram.write_u32(dl + (i as u32) * 8, w0);
+            rdram.write_u32(dl + (i as u32) * 8 + 4, w1);
+        }
+
+        let mut state = GfxHleState::new(GfxUcode::L3dex);
+        let mut out = Vec::new();
+        state.execute_display_list(GfxUcode::L3dex, dl, &rdram, &mut out);
+        assert_eq!(out.len(), 8);
+        assert_eq!(out[0] >> 56, RDP_TRI_BASE);
+        assert_eq!(out[4] >> 56, RDP_TRI_BASE);
+        assert_eq!(state.skipped_commands, 0);
     }
 }
