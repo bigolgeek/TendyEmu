@@ -261,27 +261,36 @@ pub fn identify_ucode(task: &OsTask, rdram: &Rdram) -> GfxUcode {
 }
 
 pub(crate) fn identify_ucode_bytes(buf: &[u8]) -> GfxUcode {
-    // Check F3DEX2-family markers before F3DEX / Fast3D markers.
-    const F3DEX2_MARKERS: &[&[u8]] = &[b"F3DEX2", b"F3DZEX", b"F3DLX2"];
+    // Check explicit F3DEX2-family names before version-based F3DEX / Fast3D checks.
+    const F3DEX2_MARKERS: &[&[u8]] = &[b"F3DEX2", b"F3DZEX", b"F3DLX2", b"F3DLP2"];
     for marker in F3DEX2_MARKERS {
         if find_subslice(buf, marker).is_some() {
             return GfxUcode::F3dex2;
         }
     }
 
-    // Check S2DEX2 (2.x / `S2DEX2`) before S2DEX 1.x.
-    if find_subslice(buf, b"S2DEX2").is_some()
-        || (find_subslice(buf, b"S2DEX").is_some() && find_subslice(buf, b" 2.").is_some())
-    {
+    // Check S2DEX2 (2.xx / `S2DEX2`) before S2DEX 1.xx (`ultra64.ca` Programming Manual Ch. 25).
+    if find_subslice(buf, b"S2DEX2").is_some() {
         return GfxUcode::S2dex2;
     }
-    if find_subslice(buf, b"S2DEX").is_some() {
-        return GfxUcode::S2dex;
+    if let Some(pos) = find_subslice(buf, b"S2DEX") {
+        return if id_string_major_version(buf, pos) == Some(2) {
+            GfxUcode::S2dex2
+        } else {
+            GfxUcode::S2dex
+        };
     }
 
-    // Check F3DEX v1 family markers (F3DEX, F3DLX, F3DLP, and .Rej/.NoN variants).
-    if f3dex::detect_vtx_cache_size(buf).is_some() {
-        return GfxUcode::F3dex;
+    // F3DEX/F3DLX/F3DLP 2.xx builds use F3DEX2 GBI, whereas 0.9x/1.xx use v1 (SDK release notes / n64brew).
+    const F3DEX_FAMILY_MARKERS: &[&[u8]] = &[b"F3DLP", b"F3DLX", b"F3DEX"];
+    for marker in F3DEX_FAMILY_MARKERS {
+        if let Some(pos) = find_subslice(buf, marker) {
+            return if id_string_major_version(buf, pos) == Some(2) {
+                GfxUcode::F3dex2
+            } else {
+                GfxUcode::F3dex
+            };
+        }
     }
 
     // Check remaining unsupported newer families before Fast3D markers.
@@ -300,6 +309,30 @@ pub(crate) fn identify_ucode_bytes(buf: &[u8]) -> GfxUcode {
     }
 
     GfxUcode::Unknown
+}
+
+/// Parses the major version digit (`0`, `1`, `2`, ...) from the same ASCII ID
+/// string starting at `marker_pos` (e.g. `"F3DEX       fifo 2.06"` -> `Some(2)`).
+fn id_string_major_version(buf: &[u8], marker_pos: usize) -> Option<u8> {
+    let tail = &buf[marker_pos..];
+    let end = tail
+        .iter()
+        .position(|&b| b == 0 || b == b'\n' || b == b'\r' || ((b < 0x20 && b != b'\t') || b > 0x7E))
+        .unwrap_or(tail.len());
+    tail[..end]
+        .split(|b| b.is_ascii_whitespace())
+        .skip(1)
+        .find(|tok| {
+            tok.len() >= 3 && tok[0].is_ascii_digit() && tok[1] == b'.' && tok[2].is_ascii_digit()
+        })
+        .map(|tok| tok[0] - b'0')
+}
+
+#[inline]
+pub(crate) fn in_rdram_bounds(addr: u32, len: usize, rdram: &Rdram) -> bool {
+    (addr as usize)
+        .checked_add(len)
+        .is_some_and(|end| end <= rdram.len())
 }
 
 pub(crate) fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
@@ -339,7 +372,7 @@ pub fn run_gfx_task(task: &OsTask, _dmem: &[u8; SP_DMEM_SIZE], rdram: &Rdram) ->
     }
 
     let mut state = GfxHleState::new(ucode);
-    if ucode == GfxUcode::F3dex {
+    if matches!(ucode, GfxUcode::F3dex | GfxUcode::F3dex2) {
         state.max_vtx_cache = f3dex::task_vtx_cache_size(task, rdram);
     }
     let mut out = Vec::new();
@@ -608,6 +641,7 @@ pub(crate) struct GfxHleState {
     max_mtx_depth: usize,
     pub(crate) max_vtx_cache: usize,
     pub(crate) skipped_commands: usize,
+    pub(crate) bound_aborts: usize,
     pub(crate) s2dex: super::s2dex::S2dexState,
 }
 
@@ -649,6 +683,7 @@ impl GfxHleState {
             max_mtx_depth,
             max_vtx_cache,
             skipped_commands: 0,
+            bound_aborts: 0,
             s2dex: super::s2dex::S2dexState::new(),
         }
     }
@@ -680,8 +715,13 @@ impl GfxHleState {
         let mut dl_stack = [0u32; MAX_F3DEX2_DL_DEPTH];
         let mut dl_sp = 0usize;
         let mut pc = self.resolve_addr(entry_addr);
+        let mut completed = false;
 
         for _ in 0..MAX_COMMANDS {
+            if !in_rdram_bounds(pc, 8, rdram) {
+                self.bound_aborts += 1;
+                return;
+            }
             let w0 = rdram.read_u32(pc);
             let w1 = rdram.read_u32(pc.wrapping_add(4));
             pc = pc.wrapping_add(8);
@@ -725,8 +765,12 @@ impl GfxHleState {
                 GfxUcode::Unsupported | GfxUcode::Unknown => true,
             };
             if done {
+                completed = true;
                 break;
             }
+        }
+        if !completed {
+            self.bound_aborts += 1;
         }
     }
 
@@ -761,7 +805,7 @@ impl GfxHleState {
         ) {
             *active_ucode = next;
             let (_, geo, max_dl_depth, max_mtx_depth, mut max_vtx_cache) = ucode_limits(next);
-            if next == GfxUcode::F3dex {
+            if matches!(next, GfxUcode::F3dex | GfxUcode::F3dex2) {
                 max_vtx_cache = f3dex::detect_vtx_cache_size(&buf).unwrap_or(max_vtx_cache);
             }
             self.geo = geo;
@@ -1053,15 +1097,19 @@ impl GfxHleState {
         // and G_RDPHALF_2 (dsdx, dtdy) carrying the second 64-bit RDP word.
         let mut word1_hi = self.rdp_half_1;
         let mut word1_lo = self.rdp_half_2;
-        let next_w0 = rdram.read_u32(*pc);
-        if (next_w0 >> 24) as u8 == half1_op {
-            word1_hi = rdram.read_u32(pc.wrapping_add(4));
-            *pc = pc.wrapping_add(8);
-            let after_w0 = rdram.read_u32(*pc);
-            let after_op = (after_w0 >> 24) as u8;
-            if after_op == half2_op || half_cont_op == Some(after_op) {
-                word1_lo = rdram.read_u32(pc.wrapping_add(4));
+        if in_rdram_bounds(*pc, 8, rdram) {
+            let next_w0 = rdram.read_u32(*pc);
+            if (next_w0 >> 24) as u8 == half1_op {
+                word1_hi = rdram.read_u32(pc.wrapping_add(4));
                 *pc = pc.wrapping_add(8);
+                if in_rdram_bounds(*pc, 8, rdram) {
+                    let after_w0 = rdram.read_u32(*pc);
+                    let after_op = (after_w0 >> 24) as u8;
+                    if after_op == half2_op || half_cont_op == Some(after_op) {
+                        word1_lo = rdram.read_u32(pc.wrapping_add(4));
+                        *pc = pc.wrapping_add(8);
+                    }
+                }
             }
         }
         out.push((u64::from(word1_hi) << 32) | u64::from(word1_lo));
@@ -2054,5 +2102,73 @@ mod tests {
         state.execute_display_list(ucode, task.data_ptr, &rdram, &mut out);
         assert!(out.is_empty());
         assert_eq!(state.skipped_commands, 8);
+        assert_eq!(state.bound_aborts, 0);
+    }
+
+    #[test]
+    fn display_list_leaving_rdram_stops_and_counts() {
+        let mut rdram = Rdram::new_4mb();
+        // Place two F3DEX2 `G_NOOP`s right at the end of 4 MiB RDRAM with no `G_ENDDL`.
+        let dl = (rdram.len() as u32) - 16;
+        rdram.write_u32(dl, 0x0000_0000);
+        rdram.write_u32(dl + 4, 0x1111_1111);
+        rdram.write_u32(dl + 8, 0x0000_0000);
+        rdram.write_u32(dl + 12, 0x2222_2222);
+
+        let mut state = GfxHleState::new(GfxUcode::F3dex2);
+        let mut out = Vec::new();
+        state.execute_display_list(GfxUcode::F3dex2, dl, &rdram, &mut out);
+
+        assert_eq!(out, vec![0x0000_0000_1111_1111, 0x0000_0000_2222_2222]);
+        assert_eq!(state.bound_aborts, 1);
+
+        // Jumping directly outside RDRAM aborts immediately without emitting commands.
+        let mut out_oob = Vec::new();
+        state.execute_display_list(GfxUcode::F3dex2, rdram.len() as u32, &rdram, &mut out_oob);
+        assert!(out_oob.is_empty());
+        assert_eq!(state.bound_aborts, 2);
+    }
+
+    #[test]
+    fn runaway_cyclic_display_list_stops_at_budget_and_counts() {
+        let mut rdram = Rdram::new_4mb();
+        let dl = 0x0002_0000u32;
+        // `G_DL` with `nopush` (`w0[23:16] = 1`) branching to itself forever.
+        rdram.write_u32(dl, (u32::from(f3dex2::G_DL) << 24) | 0x0001_0000);
+        rdram.write_u32(dl + 4, dl);
+
+        let mut state = GfxHleState::new(GfxUcode::F3dex2);
+        let mut out = Vec::new();
+        state.execute_display_list(GfxUcode::F3dex2, dl, &rdram, &mut out);
+
+        assert!(out.is_empty());
+        assert_eq!(state.bound_aborts, 1);
+    }
+
+    #[test]
+    fn submit_gfx_task_runaway_never_writes_outside_rdram() {
+        use crate::rdp::Rdp;
+        let mut rdram = Rdram::new_4mb();
+        let mut rdp = Rdp::new();
+        let ucode_data = 0x0001_0000u32;
+        for (i, &b) in b"RSP Gfx ucode F3DEX       fifo 2.06\0".iter().enumerate() {
+            rdram.write_u8(ucode_data + i as u32, b);
+        }
+        // `G_SETCIMG` targeting beyond 4 MiB RDRAM + `G_FILLRECT` + missing `G_ENDDL` at end of RAM.
+        let dl = (rdram.len() as u32) - 24;
+        rdram.write_u32(dl, (u32::from(G_SETCIMG) << 24) | (2 << 19) | 319);
+        rdram.write_u32(dl + 4, 0x0050_0000);
+        rdram.write_u32(dl + 8, (0xF6 << 24) | (319 << 14) | (239 << 2));
+        rdram.write_u32(dl + 12, 0);
+        rdram.write_u32(dl + 16, 0x0000_0000);
+        rdram.write_u32(dl + 20, 0x3333_3333);
+
+        let task = OsTask {
+            ucode_data,
+            ucode_data_size: 64,
+            data_ptr: dl,
+            ..Default::default()
+        };
+        submit_gfx_task(&task, &[0u8; SP_DMEM_SIZE], &mut rdram, &mut rdp);
     }
 }

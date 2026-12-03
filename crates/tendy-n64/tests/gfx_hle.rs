@@ -1597,6 +1597,214 @@ fn f3dex2_ucode_identification() {
 }
 
 #[test]
+fn ucode_id_string_version_table() {
+    let mut rdram = Rdram::new_4mb();
+    let dmem = [0u8; SP_DMEM_SIZE];
+    let cases: &[(&[u8], GfxUcode)] = &[
+        // Fast3D
+        (b"RSP SW Version: 2.0D, 04-01-96\0", GfxUcode::Fast3D),
+        (b"RSP SW Version: 2.0G, 09-30-96\0", GfxUcode::Fast3D),
+        (b"RSP SW Version: 2.0H, 02-12-97\0", GfxUcode::Fast3D),
+        // F3DEX v1 (0.9x / 1.xx)
+        (
+            b"RSP Gfx ucode F3DEX         0.96 Yoshitaka Yasumoto Nintendo.\0",
+            GfxUcode::F3dex,
+        ),
+        (
+            b"RSP Gfx ucode F3DLX         0.95 Yoshitaka Yasumoto Nintendo.\0",
+            GfxUcode::F3dex,
+        ),
+        (
+            b"RSP Gfx ucode F3DEX         1.21 Yoshitaka Yasumoto Nintendo.\0",
+            GfxUcode::F3dex,
+        ),
+        (
+            b"RSP Gfx ucode F3DEX  fifo 1.23  Yoshitaka Yasumoto 1997 Nintendo\0",
+            GfxUcode::F3dex,
+        ),
+        (
+            b"RSP Gfx ucode F3DEX.NoN fifo 1.23  Yoshitaka Yasumoto 1997 Nintendo\0",
+            GfxUcode::F3dex,
+        ),
+        (
+            b"RSP Gfx ucode F3DEX.Rej fifo 1.23  Yoshitaka Yasumoto 1997 Nintendo\0",
+            GfxUcode::F3dex,
+        ),
+        (
+            b"RSP Gfx ucode F3DLX  fifo 1.23  Yoshitaka Yasumoto 1997 Nintendo\0",
+            GfxUcode::F3dex,
+        ),
+        (
+            b"RSP Gfx ucode F3DLX.NoN fifo 1.23  Yoshitaka Yasumoto 1997 Nintendo\0",
+            GfxUcode::F3dex,
+        ),
+        (
+            b"RSP Gfx ucode F3DLX.Rej fifo 1.23  Yoshitaka Yasumoto 1997 Nintendo\0",
+            GfxUcode::F3dex,
+        ),
+        (
+            b"RSP Gfx ucode F3DLP.Rej fifo 1.23  Yoshitaka Yasumoto 1997 Nintendo\0",
+            GfxUcode::F3dex,
+        ),
+        // F3DEX2 family identified by 2.xx version (fifo / xbus / NoN / Rej)
+        (
+            b"RSP Gfx ucode F3DEX       fifo 2.06  Yoshitaka Yasumoto 1998 Nintendo.\0",
+            GfxUcode::F3dex2,
+        ),
+        (
+            b"RSP Gfx ucode F3DEX       xbus 2.06  Yoshitaka Yasumoto 1998 Nintendo.\0",
+            GfxUcode::F3dex2,
+        ),
+        (
+            b"RSP Gfx ucode F3DEX.NoN   fifo 2.06  Yoshitaka Yasumoto 1998 Nintendo.\0",
+            GfxUcode::F3dex2,
+        ),
+        (
+            b"RSP Gfx ucode F3DEX.NoN   xbus 2.08  Yoshitaka Yasumoto 1999 Nintendo.\0",
+            GfxUcode::F3dex2,
+        ),
+        (
+            b"RSP Gfx ucode F3DEX.Rej   fifo 2.08  Yoshitaka Yasumoto 1999 Nintendo.\0",
+            GfxUcode::F3dex2,
+        ),
+        (
+            b"RSP Gfx ucode F3DEX.Rej   xbus 2.08  Yoshitaka Yasumoto 1999 Nintendo.\0",
+            GfxUcode::F3dex2,
+        ),
+        (
+            b"RSP Gfx ucode F3DLX       fifo 2.06  Yoshitaka Yasumoto 1998 Nintendo.\0",
+            GfxUcode::F3dex2,
+        ),
+        (
+            b"RSP Gfx ucode F3DLX.NoN   xbus 2.08  Yoshitaka Yasumoto 1999 Nintendo.\0",
+            GfxUcode::F3dex2,
+        ),
+        (
+            b"RSP Gfx ucode F3DLX.Rej   fifo 2.08  Yoshitaka Yasumoto 1999 Nintendo.\0",
+            GfxUcode::F3dex2,
+        ),
+        (
+            b"RSP Gfx ucode F3DLX.Rej   xbus 2.08  Yoshitaka Yasumoto 1999 Nintendo.\0",
+            GfxUcode::F3dex2,
+        ),
+        (
+            b"RSP Gfx ucode F3DLP.Rej   fifo 2.08  Yoshitaka Yasumoto 1999 Nintendo.\0",
+            GfxUcode::F3dex2,
+        ),
+        (
+            b"RSP Gfx ucode F3DLP.Rej   xbus 2.08  Yoshitaka Yasumoto 1999 Nintendo.\0",
+            GfxUcode::F3dex2,
+        ),
+        // Explicit F3DEX2-family names
+        (b"RSP Gfx ucode F3DEX2 fifo 2.08\0", GfxUcode::F3dex2),
+        (b"RSP Gfx ucode F3DEX2.NoN xbus 2.08\0", GfxUcode::F3dex2),
+        (b"RSP Gfx ucode F3DEX2.Rej fifo 2.08\0", GfxUcode::F3dex2),
+        (b"RSP Gfx ucode F3DLX2.Rej xbus 2.08\0", GfxUcode::F3dex2),
+        (b"RSP Gfx ucode F3DZEX fifo 2.06H\0", GfxUcode::F3dex2),
+        (b"RSP Gfx ucode F3DZEX.NoN fifo 2.08J\0", GfxUcode::F3dex2),
+        // S2DEX 1.xx vs 2.xx
+        (
+            b"RSP Gfx ucode S2DEX 1.06 Yoshitaka Yasumoto Nintendo\0",
+            GfxUcode::S2dex,
+        ),
+        (
+            b"RSP Gfx ucode S2DEX 1.07 Yoshitaka Yasumoto Nintendo\0",
+            GfxUcode::S2dex,
+        ),
+        (
+            b"RSP Gfx ucode S2DEX fifo 2.04 Yoshitaka Yasumoto 1998 Nintendo\0",
+            GfxUcode::S2dex2,
+        ),
+        (b"RSP Gfx[Safe] S2DEX fifo 2.05\0", GfxUcode::S2dex2),
+        (
+            b"RSP Gfx ucode S2DEX xbus 2.06 Yoshitaka Yasumoto 1998 Nintendo\0",
+            GfxUcode::S2dex2,
+        ),
+        (b"RSP Gfx ucode S2DEX2 fifo 2.08\0", GfxUcode::S2dex2),
+        // Unsupported families (both v1 and 2.xx)
+        (b"RSP Gfx ucode F3DAM 1.00\0", GfxUcode::Unsupported),
+        (b"RSP Gfx ucode L3DEX 1.23\0", GfxUcode::Unsupported),
+        (b"RSP Gfx ucode L3DEX fifo 2.06\0", GfxUcode::Unsupported),
+        (b"RSP Gfx ucode L3DEX2 xbus 2.08\0", GfxUcode::Unsupported),
+    ];
+
+    let addr = 0x0001_0000u32;
+    for (banner, expected) in cases {
+        for off in 0..0x100u32 {
+            rdram.write_u8(addr + off, 0);
+        }
+        write_bytes(&mut rdram, addr, banner);
+        let task = OsTask {
+            task_type: OS_TASK_GFX,
+            ucode_data: addr,
+            ucode_data_size: 0x100,
+            ..Default::default()
+        };
+        assert_eq!(
+            identify_ucode(&task, &rdram),
+            *expected,
+            "banner={}",
+            String::from_utf8_lossy(banner)
+        );
+    }
+
+    // Verify `"F3DEX fifo 2.06"` executes as F3DEX2 and stops at `0xDF` (`G_ENDDL`)
+    // instead of continuing past it into trailing commands.
+    let dl = 0x0002_0000u32;
+    write_bytes(
+        &mut rdram,
+        addr,
+        b"RSP Gfx ucode F3DEX       fifo 2.06  Yoshitaka Yasumoto 1998 Nintendo.\0",
+    );
+    write_dl(
+        &mut rdram,
+        dl,
+        &[
+            (u32::from(f3dex2_gbi::G_NOOP) << 24, 0xAAAA_BBBB),
+            (u32::from(f3dex2_gbi::G_ENDDL) << 24, 0),
+            (u32::from(f3dex2_gbi::G_NOOP) << 24, 0xDEAD_BEEF),
+        ],
+    );
+    let task = OsTask {
+        task_type: OS_TASK_GFX,
+        ucode_data: addr,
+        ucode_data_size: 0x100,
+        data_ptr: dl,
+        ..Default::default()
+    };
+    let words = run_gfx_task(&task, &dmem, &rdram);
+    assert_eq!(words, vec![0x0000_0000_AAAA_BBBB]);
+
+    // Verify S2DEX 1.xx with unrelated `" 2."` after NUL terminator is not misidentified as S2DEX2.
+    write_bytes(&mut rdram, addr, b"RSP Gfx ucode S2DEX 1.07\0 2.05\0");
+    assert_eq!(identify_ucode(&task, &rdram), GfxUcode::S2dex);
+
+    // Verify a display list running off the end of RDRAM stops at the RDRAM bound.
+    let oob_dl = (rdram.len() as u32) - 8;
+    write_dl(
+        &mut rdram,
+        oob_dl,
+        &[(u32::from(f3dex2_gbi::G_NOOP) << 24, 0x1234_5678)],
+    );
+    let oob_task = OsTask {
+        task_type: OS_TASK_GFX,
+        ucode_data: addr,
+        ucode_data_size: 0x100,
+        data_ptr: oob_dl,
+        ..Default::default()
+    };
+    write_bytes(
+        &mut rdram,
+        addr,
+        b"RSP Gfx ucode F3DEX       fifo 2.06  Yoshitaka Yasumoto 1998 Nintendo.\0",
+    );
+    assert_eq!(
+        run_gfx_task(&oob_task, &dmem, &rdram),
+        vec![0x0000_0000_1234_5678]
+    );
+}
+
+#[test]
 fn f3dex2_decode_mtx_moveword_geometrymode() {
     use f3dex2_gbi::*;
     let mut rdram = Rdram::new_4mb();

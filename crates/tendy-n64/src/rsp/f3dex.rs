@@ -44,9 +44,9 @@ pub(super) const G_TEXRECTFLIP: u8 = 0xE5;
 /// `G_CLIPPING` geometry mode bit enabled by default in `F3DEX` / `F3DLX` / `F3DLP` (`gbi.h`).
 pub(super) const G_CLIPPING: u32 = 0x0080_0000;
 
-/// Detects F3DEX v1 family markers from `OSTask.ucode_data` and returns the
+/// Detects F3DEX/F3DEX2 family markers from `OSTask.ucode_data` and returns the
 /// documented vertex cache capacity (`32` for `F3DEX`/`F3DLX`, `64` for `.Rej`,
-/// `80` for `F3DLP`). Must be called after checking F3DEX2 markers.
+/// `80` for `F3DLP`).
 pub(super) fn detect_vtx_cache_size(buf: &[u8]) -> Option<usize> {
     if find_subslice(buf, b"F3DLP").is_some() {
         Some(MAX_F3DLP_VTX_CACHE)
@@ -61,7 +61,7 @@ pub(super) fn detect_vtx_cache_size(buf: &[u8]) -> Option<usize> {
     }
 }
 
-/// Returns the F3DEX v1 vertex cache capacity for `task` from `OSTask.ucode_data`.
+/// Returns the F3DEX/F3DEX2 vertex cache capacity for `task` from `OSTask.ucode_data`.
 pub(super) fn task_vtx_cache_size(task: &OsTask, rdram: &Rdram) -> usize {
     let buf = read_ucode_data(task, rdram);
     detect_vtx_cache_size(&buf).unwrap_or(MAX_F3DEX_VTX_CACHE)
