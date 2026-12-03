@@ -6,7 +6,7 @@ use tendy_core::{StateRefusal, SystemKind};
 
 use crate::ai::Ai;
 use crate::boot::{boot_hle_ipl3, boot_to_ipl3};
-use crate::bus::{BASE_RDRAM_BYTES, DEFAULT_RDRAM_BYTES, N64Bus};
+use crate::bus::{BASE_RDRAM_BYTES, Bus, DEFAULT_RDRAM_BYTES, N64Bus};
 use crate::cart::{Cartridge, SaveType};
 use crate::cic::Cic;
 use crate::controller::{ControllerPort, NUM_PORTS, PakKind};
@@ -104,17 +104,45 @@ impl Machine {
 
     /// Executes `count` CPU steps with synchronous bus advancement.
     pub fn run_steps(&mut self, count: u64) {
+        let mut batched = BatchedBus::new(&mut self.bus);
         for _ in 0..count {
-            self.step();
+            let prev = self.cpu.cycles;
+            self.cpu.step(&mut batched);
+            let stall = batched.bus.take_stall_cycles();
+            if stall > 0 {
+                self.cpu.cycles = self.cpu.cycles.wrapping_add(stall);
+                for _ in 0..stall {
+                    self.cpu.cop0.tick_cycle();
+                }
+            }
+            batched.pending_cycles += self.cpu.cycles.wrapping_sub(prev);
+            if batched.dirty || batched.pending_cycles >= batched.next_event {
+                batched.flush_and_recompute();
+            }
         }
+        batched.flush();
     }
 
     /// Runs the machine until `cycles` CPU cycles have elapsed.
     pub fn run_cycles(&mut self, cycles: u64) {
         let target = self.cpu.cycles.saturating_add(cycles);
+        let mut batched = BatchedBus::new(&mut self.bus);
         while self.cpu.cycles < target {
-            self.step();
+            let prev = self.cpu.cycles;
+            self.cpu.step(&mut batched);
+            let stall = batched.bus.take_stall_cycles();
+            if stall > 0 {
+                self.cpu.cycles = self.cpu.cycles.wrapping_add(stall);
+                for _ in 0..stall {
+                    self.cpu.cop0.tick_cycle();
+                }
+            }
+            batched.pending_cycles += self.cpu.cycles.wrapping_sub(prev);
+            if batched.dirty || batched.pending_cycles >= batched.next_event {
+                batched.flush_and_recompute();
+            }
         }
+        batched.flush();
     }
 
     /// Total CPU cycles executed since creation or reset.
@@ -261,8 +289,24 @@ impl Machine {
     pub fn run_frame(&mut self) -> u32 {
         let start_cycles = self.cpu.cycles;
         self.bus.vi.clear_frame_ready();
-        while !self.bus.vi.take_frame_ready() {
-            self.step();
+        let mut batched = BatchedBus::new(&mut self.bus);
+        loop {
+            let prev = self.cpu.cycles;
+            self.cpu.step(&mut batched);
+            let stall = batched.bus.take_stall_cycles();
+            if stall > 0 {
+                self.cpu.cycles = self.cpu.cycles.wrapping_add(stall);
+                for _ in 0..stall {
+                    self.cpu.cop0.tick_cycle();
+                }
+            }
+            batched.pending_cycles += self.cpu.cycles.wrapping_sub(prev);
+            if batched.dirty || batched.pending_cycles >= batched.next_event {
+                batched.flush_and_recompute();
+                if batched.bus.vi.take_frame_ready() {
+                    break;
+                }
+            }
         }
         self.bus.vi.render_frame(&self.bus.rdram);
         self.bus.vi.frames = self.bus.vi.frames.wrapping_add(1);
@@ -532,5 +576,177 @@ impl Machine {
         let blob = unwrap(bytes, SystemKind::N64)?;
         self.decode_state(blob)
             .map_err(|err| CoreStateError::from(err).into_refusal())
+    }
+}
+
+/// Bus adapter used by `Machine::run_frame` / `run_cycles` / `run_steps` to batch peripheral
+/// `tick` calls up to the next observable event horizon, flushing immediately on non-RDRAM access.
+struct BatchedBus<'a> {
+    bus: &'a mut N64Bus,
+    pending_cycles: u64,
+    next_event: u64,
+    dirty: bool,
+}
+
+impl<'a> BatchedBus<'a> {
+    #[inline]
+    fn new(bus: &'a mut N64Bus) -> Self {
+        let next_event = bus.next_event_cycles();
+        Self {
+            bus,
+            pending_cycles: 0,
+            next_event,
+            dirty: false,
+        }
+    }
+
+    #[inline]
+    fn flush(&mut self) {
+        if self.pending_cycles > 0 {
+            self.bus.tick(self.pending_cycles);
+            self.pending_cycles = 0;
+        }
+    }
+
+    #[inline]
+    fn flush_and_recompute(&mut self) {
+        self.flush();
+        self.next_event = self.bus.next_event_cycles();
+        self.dirty = false;
+    }
+
+    #[cold]
+    fn slow_read_u8(&mut self, paddr: u32) -> u8 {
+        self.flush();
+        self.dirty = true;
+        self.bus.read_u8(paddr)
+    }
+
+    #[cold]
+    fn slow_read_u16(&mut self, paddr: u32) -> u16 {
+        self.flush();
+        self.dirty = true;
+        self.bus.read_u16(paddr)
+    }
+
+    #[cold]
+    fn slow_read_u32(&mut self, paddr: u32) -> u32 {
+        self.flush();
+        self.dirty = true;
+        self.bus.read_u32(paddr)
+    }
+
+    #[cold]
+    fn slow_read_u64(&mut self, paddr: u32) -> u64 {
+        self.flush();
+        self.dirty = true;
+        self.bus.read_u64(paddr)
+    }
+
+    #[cold]
+    fn slow_write_u8(&mut self, paddr: u32, val: u8) {
+        self.flush();
+        self.dirty = true;
+        self.bus.write_u8(paddr, val);
+    }
+
+    #[cold]
+    fn slow_write_u16(&mut self, paddr: u32, val: u16) {
+        self.flush();
+        self.dirty = true;
+        self.bus.write_u16(paddr, val);
+    }
+
+    #[cold]
+    fn slow_write_u32(&mut self, paddr: u32, val: u32) {
+        self.flush();
+        self.dirty = true;
+        self.bus.write_u32(paddr, val);
+    }
+
+    #[cold]
+    fn slow_write_u64(&mut self, paddr: u32, val: u64) {
+        self.flush();
+        self.dirty = true;
+        self.bus.write_u64(paddr, val);
+    }
+}
+
+impl Bus for BatchedBus<'_> {
+    #[inline(always)]
+    fn read_u8(&mut self, paddr: u32) -> u8 {
+        if paddr < 0x03F0_0000 {
+            self.bus.rdram.read_u8(paddr)
+        } else {
+            self.slow_read_u8(paddr)
+        }
+    }
+
+    #[inline(always)]
+    fn read_u16(&mut self, paddr: u32) -> u16 {
+        if paddr < 0x03EF_FFFF {
+            self.bus.rdram.read_u16(paddr)
+        } else {
+            self.slow_read_u16(paddr)
+        }
+    }
+
+    #[inline(always)]
+    fn read_u32(&mut self, paddr: u32) -> u32 {
+        if paddr < 0x03EF_FFFC {
+            self.bus.rdram.read_u32(paddr)
+        } else {
+            self.slow_read_u32(paddr)
+        }
+    }
+
+    #[inline(always)]
+    fn read_u64(&mut self, paddr: u32) -> u64 {
+        if paddr < 0x03EF_FFF8 {
+            self.bus.rdram.read_u64(paddr)
+        } else {
+            self.slow_read_u64(paddr)
+        }
+    }
+
+    #[inline(always)]
+    fn write_u8(&mut self, paddr: u32, val: u8) {
+        if paddr < 0x03F0_0000 {
+            self.bus.rdram.write_u8(paddr, val);
+        } else {
+            self.slow_write_u8(paddr, val);
+        }
+    }
+
+    #[inline(always)]
+    fn write_u16(&mut self, paddr: u32, val: u16) {
+        if paddr < 0x03EF_FFFF {
+            self.bus.rdram.write_u16(paddr, val);
+        } else {
+            self.slow_write_u16(paddr, val);
+        }
+    }
+
+    #[inline(always)]
+    fn write_u32(&mut self, paddr: u32, val: u32) {
+        if paddr < 0x03EF_FFFC {
+            self.bus.rdram.write_u32(paddr, val);
+        } else {
+            self.slow_write_u32(paddr, val);
+        }
+    }
+
+    #[inline(always)]
+    fn write_u64(&mut self, paddr: u32, val: u64) {
+        if paddr < 0x03EF_FFF8 {
+            self.bus.rdram.write_u64(paddr, val);
+        } else {
+            self.slow_write_u64(paddr, val);
+        }
+    }
+
+    #[inline(always)]
+    fn irq_pending(&self) -> bool {
+        self.bus.mi.irq_pending()
     }
 }

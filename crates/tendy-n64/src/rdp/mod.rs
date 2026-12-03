@@ -129,6 +129,12 @@ impl Rdp {
         pending
     }
 
+    /// CPU cycles until a pending DP interrupt needs delivery, or `u64::MAX`.
+    #[inline]
+    pub const fn next_event_cycles(&self) -> u64 {
+        if self.dp_irq_pending { 1 } else { u64::MAX }
+    }
+
     /// Advances `DPC_CLOCK` at RCP frequency (62.5 MHz = 2/3 of 93.75 MHz CPU clock) and
     /// forwards any queued `SyncFull` DP interrupt to `mi`.
     #[inline]
