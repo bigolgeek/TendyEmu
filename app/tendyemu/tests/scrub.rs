@@ -395,6 +395,7 @@ const PROVENANCE_ALLOWED: &[(&str, &str)] = &[
         "same queries as B2, on Dolphin",
     ),
     ("docs/specs/n64-gc/REVIEW.md", "EXI_DeviceIPL.h"),
+    ("THIRD-PARTY-NOTICES.md", "ares, commit `99a40a48"),
 ];
 
 /// At most `max` bytes of `s` starting at byte `start`, stopping on a char boundary.
