@@ -74,6 +74,14 @@ fn pif_eeprom_read_block(machine: &mut Machine, block: u8) -> [u8; 8] {
     out
 }
 
+fn write_dom2_u32(machine: &mut Machine, addr: u32, val: u32) {
+    machine.bus.write_u32(addr, val);
+    let cycles = machine.bus.pi.io_cycles_remaining;
+    if cycles > 0 {
+        machine.bus.tick(cycles);
+    }
+}
+
 fn run_pi_dma_rdram_to_cart(machine: &mut Machine, dram_addr: u32, cart_addr: u32, len: u32) {
     machine.bus.write_u32(0x0460_0000, dram_addr);
     machine.bus.write_u32(0x0460_0004, cart_addr);
@@ -237,7 +245,7 @@ fn flashram_erase_program_read_and_status() {
     assert_eq!(machine.battery_extension(), Some("fla"));
 
     // 1. Silicon ID mode (0xE100_0000 -> CIR at 0x0801_0000), read 8 bytes via PI DMA.
-    machine.bus.write_u32(0x0801_0000, 0xE100_0000);
+    write_dom2_u32(&mut machine, 0x0801_0000, 0xE100_0000);
     run_pi_dma_cart_to_rdram(&mut machine, 0x0001_0000, 0x0800_0000, 8);
     let mut id = [0u8; 8];
     for (i, slot) in id.iter_mut().enumerate() {
@@ -258,14 +266,14 @@ fn flashram_erase_program_read_and_status() {
             machine.bus.rdram.write_u8(0x0001_0100 + i as u32, b);
         }
         // Load Byte Page (0xB400_0000) -> DMA 128 bytes -> Program Page (0xA500_0XXX).
-        machine.bus.write_u32(0x0801_0000, 0xB400_0000);
+        write_dom2_u32(&mut machine, 0x0801_0000, 0xB400_0000);
         run_pi_dma_rdram_to_cart(
             &mut machine,
             0x0001_0100,
             0x0800_0000,
             FLASH_PAGE_BYTES as u32,
         );
-        machine.bus.write_u32(0x0801_0000, 0xA500_0000 | page_num);
+        write_dom2_u32(&mut machine, 0x0801_0000, 0xA500_0000 | page_num);
 
         // Programming switches to Status mode with WSM_READY | PROGRAM_OK.
         let flash = machine.bus.save.flashram().expect("flashram present");
@@ -276,7 +284,7 @@ fn flashram_erase_program_read_and_status() {
         );
 
         // Clear status by writing 0 to flash base address while in Status mode.
-        machine.bus.write_u32(0x0800_0000, 0);
+        write_dom2_u32(&mut machine, 0x0800_0000, 0);
         assert_eq!(
             machine.bus.read_u32(0x0800_0000),
             u32::from(STATUS_WSM_READY) * 0x0001_0001
@@ -284,7 +292,7 @@ fn flashram_erase_program_read_and_status() {
     }
 
     // 3. Switch to ReadArray (0xF000_0000) and verify all three pages via PI DMA.
-    machine.bus.write_u32(0x0801_0000, 0xF000_0000);
+    write_dom2_u32(&mut machine, 0x0801_0000, 0xF000_0000);
     for (page_num, expected) in [(2u32, &page_s0), (133u32, &page_s1), (600u32, &page_hi)] {
         let cart_addr = 0x0800_0000 + page_num * FLASH_PAGE_BYTES as u32;
         run_pi_dma_cart_to_rdram(
@@ -306,26 +314,26 @@ fn flashram_erase_program_read_and_status() {
     for i in 0..FLASH_PAGE_BYTES {
         machine.bus.rdram.write_u8(0x0001_0100 + i as u32, 0x0F);
     }
-    machine.bus.write_u32(0x0801_0000, 0xB400_0000);
+    write_dom2_u32(&mut machine, 0x0801_0000, 0xB400_0000);
     run_pi_dma_rdram_to_cart(
         &mut machine,
         0x0001_0100,
         0x0800_0000,
         FLASH_PAGE_BYTES as u32,
     );
-    machine.bus.write_u32(0x0801_0000, 0xA500_0002);
-    machine.bus.write_u32(0x0801_0000, 0xF000_0000);
+    write_dom2_u32(&mut machine, 0x0801_0000, 0xA500_0002);
+    write_dom2_u32(&mut machine, 0x0801_0000, 0xF000_0000);
     assert_eq!(machine.bus.read_u8(0x0800_0100), page_s0[0] & 0x0F);
     // Restore page_s0[0] check by re-erasing sector 0 before reset/round-trip, or test sector 1 erase first:
     // Sector erase sector 1 (0x4B00_0080 + 0x7800_0000): status reports WSM_READY | ERASE_OK,
     // sector 1 becomes 0xFF, while sector 0 and sector 4 (page 600) remain intact.
-    machine.bus.write_u32(0x0801_0000, 0x4B00_0080);
-    machine.bus.write_u32(0x0801_0000, 0x7800_0000);
+    write_dom2_u32(&mut machine, 0x0801_0000, 0x4B00_0080);
+    write_dom2_u32(&mut machine, 0x0801_0000, 0x7800_0000);
     assert_eq!(
         machine.bus.read_u8(0x0800_0001),
         STATUS_WSM_READY | STATUS_ERASE_OK
     );
-    machine.bus.write_u32(0x0801_0000, 0xF000_0000);
+    write_dom2_u32(&mut machine, 0x0801_0000, 0xF000_0000);
     for i in 0..FLASH_PAGE_BYTES {
         assert_eq!(
             machine.bus.read_u8(0x0800_0100 + i as u32),
@@ -343,7 +351,7 @@ fn flashram_erase_program_read_and_status() {
     );
 
     // 5. Console reset preserves FlashRAM data while resetting mode to ReadArray.
-    machine.bus.write_u32(0x0801_0000, 0xD200_0000);
+    write_dom2_u32(&mut machine, 0x0801_0000, 0xD200_0000);
     assert_eq!(
         machine.bus.save.flashram().unwrap().mode(),
         FlashMode::Status
@@ -362,8 +370,8 @@ fn flashram_erase_program_read_and_status() {
     assert_eq!(reloaded.bus.read_u8(0x0800_0100), page_s0[0] & 0x0F);
     assert_eq!(reloaded.bus.read_u8(0x0801_2C00), page_hi[0]);
 
-    reloaded.bus.write_u32(0x0801_0000, 0x3C00_0000);
-    reloaded.bus.write_u32(0x0801_0000, 0x7800_0000);
+    write_dom2_u32(&mut reloaded, 0x0801_0000, 0x3C00_0000);
+    write_dom2_u32(&mut reloaded, 0x0801_0000, 0x7800_0000);
     assert_eq!(
         reloaded.bus.read_u8(0x0800_0001),
         STATUS_WSM_READY | STATUS_ERASE_OK

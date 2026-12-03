@@ -560,6 +560,13 @@ fn truncated_state_rejected_machine_unchanged() {
 
 #[test]
 fn flashram_mid_command_round_trips() {
+    fn wait_pi_io(machine: &mut Machine) {
+        if machine.bus.pi.io_busy {
+            let c = machine.bus.pi.io_cycles_remaining;
+            machine.bus.tick(c);
+        }
+    }
+
     let cart = build_synthetic_cart(b'F');
 
     // Part A: Sector Erase Setup (0x4B) saved mid-command before Execute Erase (0x78).
@@ -575,6 +582,7 @@ fn flashram_mid_command_round_trips() {
     // Send Sector Erase Setup for sector 1 (page 128 = 0x80) to CIR (0x0801_0000), but do NOT
     // execute yet.
     m1.bus.write_u32(0x0801_0000, 0x4B00_0080);
+    wait_pi_io(&mut m1);
     let saved_erase = m1.save_state();
 
     let mut m1_restored = Machine::with_rdram_size(cart.clone(), BASE_RDRAM_BYTES);
@@ -583,6 +591,7 @@ fn flashram_mid_command_round_trips() {
 
     // Complete the erase command on the restored machine.
     m1_restored.bus.write_u32(0x0801_0000, 0x7800_0000);
+    wait_pi_io(&mut m1_restored);
     let flash = m1_restored.bus.save.flashram().unwrap();
     assert_eq!(flash.mode(), FlashMode::Status);
     assert_eq!(flash.status_byte(), STATUS_WSM_READY | STATUS_ERASE_OK);
@@ -599,12 +608,16 @@ fn flashram_mid_command_round_trips() {
     let mut m2 = Machine::with_rdram_size(cart.clone(), BASE_RDRAM_BYTES);
     m2.set_save_type(SaveType::FlashRam);
     m2.bus.write_u32(0x0801_0000, 0xB400_0000); // enter PageLoad
+    wait_pi_io(&mut m2);
     for i in 0..64u32 {
         m2.bus.write_u8(0x0800_0000 + i, (i as u8) ^ 0xA5);
+        wait_pi_io(&mut m2);
     }
     // Write first 2 bytes of Program Page command (0xA500_0005) to CIR.
     m2.bus.write_u8(0x0801_0000, 0xA5);
+    wait_pi_io(&mut m2);
     m2.bus.write_u8(0x0801_0001, 0x00);
+    wait_pi_io(&mut m2);
 
     let saved_pageload = m2.save_state();
     let mut m2_restored = Machine::with_rdram_size(cart, BASE_RDRAM_BYTES);
@@ -617,9 +630,12 @@ fn flashram_mid_command_round_trips() {
     // Finish writing bytes 64..128 and the remaining 2 CIR bytes (0x00, 0x05 -> page 5).
     for i in 64..FLASH_PAGE_BYTES as u32 {
         m2_restored.bus.write_u8(0x0800_0000 + i, (i as u8) ^ 0xA5);
+        wait_pi_io(&mut m2_restored);
     }
     m2_restored.bus.write_u8(0x0801_0002, 0x00);
+    wait_pi_io(&mut m2_restored);
     m2_restored.bus.write_u8(0x0801_0003, 0x05);
+    wait_pi_io(&mut m2_restored);
 
     let flash2 = m2_restored.bus.save.flashram().unwrap();
     assert_eq!(flash2.mode(), FlashMode::Status);
@@ -627,6 +643,7 @@ fn flashram_mid_command_round_trips() {
 
     // Switch back to ReadArray and check page 5 contents.
     m2_restored.bus.write_u32(0x0801_0000, 0xF000_0000);
+    wait_pi_io(&mut m2_restored);
     let page5_base = 5 * FLASH_PAGE_BYTES;
     let body2 = m2_restored.battery_body().unwrap();
     for i in 0..FLASH_PAGE_BYTES {

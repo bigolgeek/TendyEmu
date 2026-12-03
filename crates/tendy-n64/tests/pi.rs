@@ -426,14 +426,22 @@ fn unmapped_reads_and_writes_never_panic() {
     let mut bus = N64Bus::new(BASE_RDRAM_BYTES);
     bus.load_rom(&[0x80, 0x37, 0x12, 0x40]);
 
+    fn wait_pi_io(bus: &mut N64Bus) {
+        if bus.pi.io_busy {
+            bus.tick(bus.pi.io_cycles_remaining);
+        }
+    }
+
     // Stubbed peripherals (PIF ROM, Cart Domain 2) return 0 and ignore writes cleanly
-    // (VI is implemented in `#164`; AI and SP regs in `#165`; DP regs in `#166`; SI in `#167`).
+    // after any PI IO cycle completes (VI is implemented in `#164`; AI and SP regs in `#165`;
+    // DP regs in `#166`; SI in `#167`).
     for addr in [
         0x0490_0000u32, // unused RCP IO
         0x0800_0000,    // Cart Domain 2 (save)
         0x1FC0_0000,    // PIF Boot ROM
     ] {
         bus.write_u32(addr, 0xDEAD_BEEF);
+        wait_pi_io(&mut bus);
         assert_eq!(bus.read_u32(addr), 0, "stub {addr:#010x} must return 0");
     }
 
@@ -454,9 +462,13 @@ fn unmapped_reads_and_writes_never_panic() {
     ];
     for &addr in &unmapped_addrs {
         bus.write_u8(addr, 0xAA);
+        wait_pi_io(&mut bus);
         bus.write_u16(addr, 0xBBCC);
+        wait_pi_io(&mut bus);
         bus.write_u32(addr, 0x1122_3344);
+        wait_pi_io(&mut bus);
         bus.write_u64(addr, 0x5566_7788_99AA_BBCC);
+        wait_pi_io(&mut bus);
 
         let _ = bus.read_u8(addr);
         let _ = bus.read_u16(addr);
@@ -469,4 +481,75 @@ fn unmapped_reads_and_writes_never_panic() {
             );
         }
     }
+}
+
+#[test]
+fn rdram_mode_inversion_and_manual_current_control_calibration() {
+    let mut bus = N64Bus::new(EXPANSION_RDRAM_BYTES);
+
+    // Unicast chip 0 mode write with DE=1 (bit 25), CE=0 (bit 31), CCValue bits [23:22,15:14,7:6] = 0x3F.
+    // On RDRAM hardware, X2 (bit 30) and CCValue (0x00C0_C0C0) read back bit-inverted (n64brew, "RDRAM").
+    let mode_cc3f = 0x0200_0000u32 | 0x00C0_C0C0;
+    bus.write_u32(0x03F0_000C, mode_cc3f);
+    assert_eq!(bus.read_u32(0x03F0_000C), mode_cc3f ^ 0x40C0_C0C0);
+
+    // Populate RDRAM words while auto current control (CE=1) or CC=0 is active.
+    bus.write_u32(0x0000_0004, 0xA5A5_5A5A);
+
+    // Broadcast manual CC sweep: high CCValue (>= 0x30, weak output drive) collapses reads to 0;
+    // low CCValue (< 0x30) returns stored bits cleanly.
+    bus.write_u32(0x03F8_000C, 0x0200_0000 | 0x00C0_C0C0); // CC = 0x3F
+    assert_eq!(bus.read_u32(0x0000_0004), 0);
+    assert_eq!(bus.read_u8(0x0000_0004), 0);
+
+    bus.write_u32(0x03F8_000C, 0x0200_0000 | 0x00C0_40C0); // CC = 0x2F (< 0x30)
+    assert_eq!(bus.read_u32(0x0000_0004), 0xA5A5_5A5A);
+
+    // Switching back to CE=1 (auto current control) reads stored bits regardless of manual CC bits.
+    bus.write_u32(0x03F8_000C, 0x8200_0000 | 0x00C0_C0C0);
+    assert_eq!(bus.read_u32(0x0000_0004), 0xA5A5_5A5A);
+}
+
+#[test]
+fn pi_io_busy_latches_write_word_and_rejects_colliding_writes() {
+    // Build a synthetic cartridge containing a known pattern ("N64 ") at 0x1000_0000.
+    let mut rom = vec![0u8; 0x1000];
+    rom[0x00..0x04].copy_from_slice(&[0x80, 0x37, 0x12, 0x40]);
+    rom[0x08..0x0C].copy_from_slice(&0x8000_0400u32.to_be_bytes());
+    rom[0x100..0x104].copy_from_slice(&0x4E36_3420u32.to_be_bytes());
+    let cart = tendy_n64::Cartridge::new(rom).expect("synthetic cart");
+    let mut machine = Machine::new(cart);
+    machine.bus.write_u32(0x0460_0014, 0x40); // DOM1 LAT so IO_BUSY stays high > 60 cycles
+
+    // MIPS program in SP DMEM executing back-to-back direct PI stores & loads:
+    //   $t0 = 0xB000_0100 (cart ROM offset 0x100 = 0x4E36_3420)
+    //   SW 1, 0x0C($t0)        -> latches 1, asserts IO_BUSY
+    //   SW 0x5555, 0x08($t0)   -> collides while IO_BUSY -> sets ERROR, ignored
+    //   LW $s0, 0x00($t0)      -> reads io_latch (1) instead of ROM 0x4E36_3420
+    //   BEQ $r0, $r0, -1
+    let prog = [
+        i_type(0x0F, 0, 8, 0xB000u16 as i16), // LUI t0, 0xB000
+        i_type(0x0D, 8, 8, 0x0100),           // ORI t0, t0, 0x0100
+        i_type(0x0D, 0, 9, 1),                // ORI t1, r0, 1
+        i_type(0x0D, 0, 10, 0x5555),          // ORI t2, r0, 0x5555
+        i_type(0x2B, 8, 9, 0x0C),             // SW t1, 0x0C(t0)
+        i_type(0x2B, 8, 10, 0x08),            // SW t2, 0x08(t0)
+        i_type(0x23, 8, 16, 0x00),            // LW s0, 0x00(t0)
+        i_type(0x04, 0, 0, -1),               // BEQ r0, r0, -1
+        NOP,
+    ];
+    machine.bus.write_words(0x0400_0040, &prog);
+    machine.cpu.set_pc(KSEG1_BASE | 0x0400_0040);
+    machine.run_steps(8);
+
+    assert!(machine.bus.pi.io_busy);
+    assert!(machine.bus.pi.error);
+    assert_eq!(machine.bus.pi.io_latch, 1);
+    assert_eq!(machine.cpu.gpr[16] as u32, 1);
+
+    // Clear PI_STATUS.ERROR and tick past io_cycles_remaining; normal ROM reads resume.
+    machine.bus.write_u32(0x0460_0010, 1);
+    assert!(!machine.bus.pi.io_busy);
+    assert!(!machine.bus.pi.error);
+    assert_eq!(machine.bus.read_u32(0x1000_0100), 0x4E36_3420);
 }

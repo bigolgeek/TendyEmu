@@ -74,12 +74,35 @@ impl RdramChip {
         }
     }
 
+    /// Extracts the 6-bit manual current control value `CC[5:0]` from `RDRAM_MODE`
+    /// (`bits 6, 14, 22, 7, 15, 23` = `C0..C5`, n64brew "RDRAM").
+    #[inline]
+    pub const fn manual_cc(&self) -> u8 {
+        let m = self.mode;
+        (((m >> 6) & 1)
+            | (((m >> 14) & 1) << 1)
+            | (((m >> 22) & 1) << 2)
+            | (((m >> 7) & 1) << 3)
+            | (((m >> 15) & 1) << 4)
+            | (((m >> 23) & 1) << 5)) as u8
+    }
+
+    /// Returns `true` when `RDRAM_MODE` has `DeviceEnable` (bit 25) set and `CCEnable` (bit 31)
+    /// clear (manual current control) with insufficient drive current (`CC >= 0x30`, since higher
+    /// `CC` lowers `I_OL` toward 0 mA at `CC = 63`, dropping RSL bits during IPL3 calibration).
+    #[inline]
+    const fn manual_cc_insufficient(&self) -> bool {
+        (self.mode & 0x8200_0000) == 0x0200_0000 && self.manual_cc() >= 0x30
+    }
+
     fn read_reg(&self, reg: u32) -> u32 {
         match reg {
             0x00 => self.config,
             0x04 => self.device_id,
             0x08 => self.delay,
-            0x0C => self.mode,
+            // Mode register: X2 (bit 30) and CCValue C[5:0] (bits 23:22, 15:14, 7:6) are inverted
+            // when read (n64brew, "RDRAM" §Mode).
+            0x0C => self.mode ^ 0x40C0_C0C0,
             0x10 => self.ref_interval,
             0x14 => self.ref_row,
             0x18 => self.ras_interval,
@@ -260,20 +283,30 @@ impl Rdram {
     }
 
     fn update_linear_mapping(&mut self) {
-        self.linear_mapping = self
-            .chips
-            .iter()
-            .enumerate()
-            .all(|(i, c)| c.device_id != INIT_DEVICE_ID && c.id() == (i as u16) * 2);
+        self.linear_mapping = self.chips.iter().enumerate().all(|(i, c)| {
+            c.device_id != INIT_DEVICE_ID && c.id() == (i as u16) * 2 && !c.manual_cc_insufficient()
+        });
     }
 
     /// Reads one byte from RDRAM (`0` past installed size, per n64brew "RDRAM").
     #[inline]
     pub fn read_u8(&self, paddr: u32) -> u8 {
-        match self.resolve_byte_offset(paddr) {
-            Some(off) => self.data[off],
-            None => 0,
+        if self.linear_mapping {
+            let addr = paddr as usize;
+            return if addr < self.size { self.data[addr] } else { 0 };
         }
+        let target_bank_pair = ((paddr >> 21) & 0xFF) as u16;
+        let addr = paddr as usize;
+        for (i, chip) in self.chips.iter().enumerate() {
+            if chip.device_id != INIT_DEVICE_ID && (chip.id() >> 1) == target_bank_pair {
+                if chip.manual_cc_insufficient() {
+                    return 0;
+                }
+                let offset = (addr & (RDRAM_CHIP_BYTES - 1)) + i * RDRAM_CHIP_BYTES;
+                return self.data[offset];
+            }
+        }
+        0
     }
 
     /// Reads a big-endian 16-bit halfword from RDRAM (`0` past installed size).

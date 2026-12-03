@@ -244,12 +244,16 @@ impl N64Bus {
     }
 
     #[inline]
-    fn charge_pi_read_stall(&mut self, paddr: u32) {
-        if (CART_ROM_START..CART_ROM_END).contains(&paddr)
+    fn is_pi_bus_addr(paddr: u32) -> bool {
+        (CART_ROM_START..CART_ROM_END).contains(&paddr)
             || (CART_DOM2_START..CART_DOM2_END).contains(&paddr)
             || (0x0500_0000..0x0800_0000).contains(&paddr)
             || (0x1FD0_0000..0x8000_0000).contains(&paddr)
-        {
+    }
+
+    #[inline]
+    fn charge_pi_read_stall(&mut self, paddr: u32) {
+        if Self::is_pi_bus_addr(paddr) {
             let dom = self.pi.domain_for(paddr);
             self.stall_cycles = self
                 .stall_cycles
@@ -257,21 +261,23 @@ impl N64Bus {
         }
     }
 
+    /// Latches a direct CPU write to the PI external bus and starts `PI_STATUS.IO_BUSY`
+    /// (`n64brew`, "Peripheral Interface"). Colliding writes while `IO_BUSY` is asserted
+    /// set `PI_STATUS.ERROR` and are ignored (`false`).
     #[inline]
-    fn charge_pi_write(&mut self, paddr: u32) {
-        if (CART_ROM_START..CART_ROM_END).contains(&paddr)
-            || (CART_DOM2_START..CART_DOM2_END).contains(&paddr)
-            || (0x0500_0000..0x0800_0000).contains(&paddr)
-            || (0x1FD0_0000..0x8000_0000).contains(&paddr)
-        {
-            if self.pi.io_busy {
-                self.pi.error = true;
-            } else {
-                let dom = self.pi.domain_for(paddr);
-                self.pi.io_busy = true;
-                self.pi.io_cycles_remaining = dom.single_access_cpu_cycles();
-            }
+    fn begin_pi_write(&mut self, paddr: u32, latch_word: u32) -> bool {
+        if !Self::is_pi_bus_addr(paddr) {
+            return true;
         }
+        if self.pi.io_busy {
+            self.pi.error = true;
+            return false;
+        }
+        let dom = self.pi.domain_for(paddr);
+        self.pi.io_latch = latch_word;
+        self.pi.io_busy = true;
+        self.pi.io_cycles_remaining = dom.single_access_cpu_cycles();
+        true
     }
 
     #[inline]
@@ -286,6 +292,9 @@ impl Bus for N64Bus {
         if paddr < 0x03F0_0000 {
             return self.rdram.read_u8(paddr);
         }
+        if self.pi.io_busy && Self::is_pi_bus_addr(paddr) {
+            return ((self.pi.io_latch >> (24 - 8 * (paddr & 3))) & 0xFF) as u8;
+        }
         self.charge_pi_read_stall(paddr);
         self.read_byte_non_rdram(paddr)
     }
@@ -298,6 +307,9 @@ impl Bus for N64Bus {
         if Self::is_mmio_reg(paddr) {
             let word = self.read_mmio_u32(paddr);
             return ((word >> (16 - 8 * (paddr & 2))) & 0xFFFF) as u16;
+        }
+        if self.pi.io_busy && Self::is_pi_bus_addr(paddr) {
+            return ((self.pi.io_latch >> (16 - 8 * (paddr & 2))) & 0xFFFF) as u16;
         }
         self.charge_pi_read_stall(paddr);
         let b0 = self.read_byte_non_rdram(paddr);
@@ -312,6 +324,9 @@ impl Bus for N64Bus {
         }
         if Self::is_mmio_reg(paddr) {
             return self.read_mmio_u32(paddr);
+        }
+        if self.pi.io_busy && Self::is_pi_bus_addr(paddr) {
+            return self.pi.io_latch;
         }
         self.charge_pi_read_stall(paddr);
         u32::from_be_bytes([
@@ -333,6 +348,9 @@ impl Bus for N64Bus {
             let lo = u64::from(self.read_mmio_u32(a.wrapping_add(4)));
             return (hi << 32) | lo;
         }
+        if self.pi.io_busy && Self::is_pi_bus_addr(paddr) {
+            return (u64::from(self.pi.io_latch) << 32) | u64::from(self.pi.io_latch);
+        }
         self.charge_pi_read_stall(paddr);
         u64::from_be_bytes([
             self.read_byte_non_rdram(paddr),
@@ -352,12 +370,15 @@ impl Bus for N64Bus {
             self.rdram.write_u8(paddr, val);
             return;
         }
+        let shift = 24 - 8 * (paddr & 3);
+        let word = u32::from(val) << shift;
         if Self::is_mmio_reg(paddr) {
-            let shift = 24 - 8 * (paddr & 3);
-            self.write_mmio_u32(paddr, u32::from(val) << shift);
+            self.write_mmio_u32(paddr, word);
             return;
         }
-        self.charge_pi_write(paddr);
+        if !self.begin_pi_write(paddr, word) {
+            return;
+        }
         self.write_byte_non_rdram(paddr, val);
     }
 
@@ -367,12 +388,15 @@ impl Bus for N64Bus {
             self.rdram.write_u16(paddr, val);
             return;
         }
+        let shift = 16 - 8 * (paddr & 2);
+        let word = u32::from(val) << shift;
         if Self::is_mmio_reg(paddr) {
-            let shift = 16 - 8 * (paddr & 2);
-            self.write_mmio_u32(paddr, u32::from(val) << shift);
+            self.write_mmio_u32(paddr, word);
             return;
         }
-        self.charge_pi_write(paddr);
+        if !self.begin_pi_write(paddr, word) {
+            return;
+        }
         for (i, &b) in val.to_be_bytes().iter().enumerate() {
             self.write_byte_non_rdram(paddr.wrapping_add(i as u32), b);
         }
@@ -388,7 +412,9 @@ impl Bus for N64Bus {
             self.write_mmio_u32(paddr, val);
             return;
         }
-        self.charge_pi_write(paddr);
+        if !self.begin_pi_write(paddr, val) {
+            return;
+        }
         for (i, &b) in val.to_be_bytes().iter().enumerate() {
             self.write_byte_non_rdram(paddr.wrapping_add(i as u32), b);
         }
@@ -400,11 +426,14 @@ impl Bus for N64Bus {
             self.rdram.write_u64(paddr, val);
             return;
         }
+        let hi = (val >> 32) as u32;
         if Self::is_mmio_reg(paddr) {
-            self.write_mmio_u32(paddr & !7, (val >> 32) as u32);
+            self.write_mmio_u32(paddr & !7, hi);
             return;
         }
-        self.charge_pi_write(paddr);
+        if !self.begin_pi_write(paddr, hi) {
+            return;
+        }
         for (i, &b) in val.to_be_bytes().iter().enumerate() {
             self.write_byte_non_rdram(paddr.wrapping_add(i as u32), b);
         }

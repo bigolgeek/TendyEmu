@@ -14,7 +14,7 @@ use tendy_n64::rsp::gfx_hle::{GfxUcode, identify_ucode, run_gfx_task};
 use tendy_n64::rsp::s2dex::{ObjBg, ObjMtx, ObjSprite, ObjTxtr, ObjTxtrKind};
 use tendy_n64::rsp::{
     OS_TASK_DMEM_OFFSET, OS_TASK_GFX, OsTask, SP_DMEM_SIZE, SP_STATUS_BROKE, SP_STATUS_HALT,
-    SP_STATUS_SIGNAL_0,
+    SP_STATUS_SIGNAL_2,
 };
 use tendy_n64::vi::NTSC_DEFAULT_V_SYNC;
 use tendy_n64::{Bus, Cartridge, DEFAULT_RDRAM_BYTES, Machine, MiInterrupt, Rdram};
@@ -1024,7 +1024,7 @@ fn s2dex_bg_copy_end_to_end() {
         let status = machine.bus.read_u32(0x0404_0010);
         assert_ne!(status & SP_STATUS_HALT, 0);
         assert_ne!(status & SP_STATUS_BROKE, 0);
-        assert_ne!(status & SP_STATUS_SIGNAL_0, 0);
+        assert_ne!(status & SP_STATUS_SIGNAL_2, 0);
         assert_ne!(machine.bus.mi.interrupt & (MiInterrupt::Sp as u8), 0);
         assert_ne!(machine.bus.mi.interrupt & (MiInterrupt::Dp as u8), 0);
 
