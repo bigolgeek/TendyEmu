@@ -237,6 +237,12 @@ impl Vi {
         self.frame_ready = false;
     }
 
+    /// Returns whether the field-complete flag is set without clearing it.
+    #[inline]
+    pub const fn is_frame_ready(&self) -> bool {
+        self.frame_ready
+    }
+
     /// Returns and clears the field-complete flag.
     #[inline]
     pub fn take_frame_ready(&mut self) -> bool {

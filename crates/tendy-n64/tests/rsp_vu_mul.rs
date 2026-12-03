@@ -6,11 +6,7 @@
 //! All test vectors and kernel sequences are constructed in code.
 
 use tendy_n64::rsp::lle::RspCore;
-
-#[path = "../src/rsp/lle/vector_mul.rs"]
-pub mod vector_mul;
-
-use vector_mul::{
+use tendy_n64::rsp::lle::vector_mul::{
     broadcast_vt, clamp_acc_low, clamp_acc_mid_signed, clamp_acc_mid_unsigned, exec_vu_mul,
     exec_vu_mul_fields, vmacf, vmacq, vmacu, vmadh, vmadl, vmadm, vmadn, vmudh, vmudl, vmudm,
     vmudn, vmulf, vmulq, vmulu, vrndn, vrndp,

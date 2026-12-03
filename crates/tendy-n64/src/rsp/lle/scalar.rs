@@ -10,7 +10,7 @@ use crate::rsp::{
 };
 
 use super::decode::{DecodedOp, OpTag};
-use super::{RspCore, SpContext};
+use super::{RspCore, SpContext, lsu, rcp_lut, vector_alu, vector_mul};
 
 #[inline(always)]
 fn set_gpr(core: &mut RspCore, reg: u8, val: u32) {
@@ -260,11 +260,23 @@ pub(crate) fn step_op(core: &mut RspCore, op: DecodedOp, delay_pc: u32, ctx: &mu
             let addr = core.gpr[usize::from(op.b)].wrapping_add(op.imm);
             dmem_write_u32(ctx.dmem, addr, core.gpr[usize::from(op.a)]);
         }
-        OpTag::Lwc2 => stub_lwc2(core, op),
-        OpTag::Swc2 => stub_swc2(core, op),
-        OpTag::Mfc2 | OpTag::Cfc2 | OpTag::Mtc2 | OpTag::Ctc2 | OpTag::Cop2Vu => {
-            stub_cop2(core, op);
-        }
+        OpTag::Lwc2 => lsu::exec_lwc2(core, ctx.dmem, op.imm),
+        OpTag::Swc2 => lsu::exec_swc2(core, ctx.dmem, op.imm),
+        OpTag::Mfc2 => lsu::mfc2(
+            core,
+            usize::from(op.a),
+            usize::from(op.b),
+            usize::from(op.c),
+        ),
+        OpTag::Cfc2 => lsu::cfc2(core, usize::from(op.a), usize::from(op.b)),
+        OpTag::Mtc2 => lsu::mtc2(
+            core,
+            usize::from(op.a),
+            usize::from(op.b),
+            usize::from(op.c),
+        ),
+        OpTag::Ctc2 => lsu::ctc2(core, usize::from(op.a), usize::from(op.b)),
+        OpTag::Cop2Vu => exec_cop2_vu(core, op),
     }
 }
 
@@ -333,16 +345,24 @@ fn mtc0_write(core: &mut RspCore, rd: u8, val: u32, ctx: &mut SpContext<'_>) {
 }
 
 #[inline]
-fn stub_lwc2(core: &mut RspCore, _op: DecodedOp) {
-    core.vu_stub_count = core.vu_stub_count.wrapping_add(1);
-}
-
-#[inline]
-fn stub_swc2(core: &mut RspCore, _op: DecodedOp) {
-    core.vu_stub_count = core.vu_stub_count.wrapping_add(1);
-}
-
-#[inline]
-fn stub_cop2(core: &mut RspCore, _op: DecodedOp) {
-    core.vu_stub_count = core.vu_stub_count.wrapping_add(1);
+fn exec_cop2_vu(core: &mut RspCore, op: DecodedOp) {
+    let funct = (op.imm & 0x3F) as u8;
+    let e = ((op.imm >> 21) & 0x0F) as u8;
+    match funct {
+        0x00..=0x0F => {
+            vector_mul::exec_vu_mul_fields(core, op.a, op.b, op.c, e, funct);
+        }
+        0x30 => rcp_lut::vrcp(core, op.a, op.b & 7, op.c, e),
+        0x31 => rcp_lut::vrcpl(core, op.a, op.b & 7, op.c, e),
+        0x32 => rcp_lut::vrcph(core, op.a, op.b & 7, op.c, e),
+        0x33 => rcp_lut::vmov(core, op.a, op.b & 7, op.c, e),
+        0x34 => rcp_lut::vrsq(core, op.a, op.b & 7, op.c, e),
+        0x35 => rcp_lut::vrsql(core, op.a, op.b & 7, op.c, e),
+        0x36 => rcp_lut::vrsqh(core, op.a, op.b & 7, op.c, e),
+        _ => {
+            if !vector_alu::exec_vu_alu(core, op.imm) {
+                core.vu_stub_count = core.vu_stub_count.wrapping_add(1);
+            }
+        }
+    }
 }

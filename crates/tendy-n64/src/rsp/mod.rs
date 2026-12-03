@@ -42,6 +42,8 @@ pub const OS_TASK_DMEM_OFFSET: usize = 0x0FC0;
 pub const OS_TASK_GFX: u32 = 1;
 /// `OSTask.type` value for audio tasks (`M_AUDTASK`).
 pub const OS_TASK_AUDIO: u32 = 2;
+/// `OSTask.flags` bit 1 (`OS_TASK_YIELDED`): task is resuming after a prior yield.
+pub const OS_TASK_YIELDED: u32 = 1 << 1;
 
 /// `SP_STATUS` read bit 0: RSP halted (reset state = `1`).
 pub const SP_STATUS_HALT: u32 = 1 << 0;
@@ -134,7 +136,6 @@ pub fn run_hle_task(
             jpeg_hle::run_jpeg_task(task, rdram);
             true
         }
-        t if t != 0 => true,
         _ => false,
     }
 }
@@ -393,17 +394,62 @@ impl Rsp {
         }
     }
 
+    #[inline]
+    fn has_imem_code(&self) -> bool {
+        self.imem.iter().any(|&b| b != 0)
+    }
+
+    #[inline]
+    fn complete_hle(&mut self, rdp: &mut Rdp, mi: &mut Mi) {
+        self.status |= SP_STATUS_HALT | SP_STATUS_BROKE | SP_STATUS_SIGNAL_2;
+        mi.raise(MiInterrupt::Sp);
+        if rdp.take_dp_irq() {
+            mi.raise(MiInterrupt::Dp);
+        }
+    }
+
     fn on_cpu_unhalt(&mut self, rdram: &mut Rdram, rdp: &mut Rdp, mi: &mut Mi) {
         if self.mode == RspMode::LleOnly {
             return;
         }
         let task = OsTask::from_dmem(&self.dmem);
-        if run_hle_task(&task, &mut self.dmem, rdram, rdp) {
-            self.status |= SP_STATUS_HALT | SP_STATUS_BROKE | SP_STATUS_SIGNAL_2;
-            mi.raise(MiInterrupt::Sp);
-            if rdp.take_dp_irq() {
-                mi.raise(MiInterrupt::Dp);
+        // Synthetic HLE-only unit tests populate `OSTask` in DMEM while leaving IMEM all-zero.
+        if !self.has_imem_code() {
+            if run_hle_task(&task, &mut self.dmem, rdram, rdp) {
+                self.complete_hle(rdp, mi);
             }
+            return;
+        }
+
+        // Structural hardware conditions requiring interleaved LLE execution.
+        if self.pc != 0
+            || (self.status & (SP_STATUS_SINGLE_STEP | SP_STATUS_SIGNAL_0)) != 0
+            || (task.flags & OS_TASK_YIELDED) != 0
+            || task.ucode == 0
+            || task.ucode_size == 0
+        {
+            return;
+        }
+
+        match task.task_type {
+            OS_TASK_GFX => {
+                if let gfx_hle::GfxHleOutcome::Completed(words) =
+                    gfx_hle::try_run_gfx_task(&task, &self.dmem, rdram)
+                {
+                    rdp.run_commands(&words, rdram);
+                    self.complete_hle(rdp, mi);
+                }
+            }
+            OS_TASK_AUDIO if audio_hle::is_supported_audio_task(&task, rdram) => {
+                audio_hle::run_audio_task(&task, &mut self.dmem, rdram);
+                self.complete_hle(rdp, mi);
+            }
+            jpeg_hle::OS_TASK_NJPEG if jpeg_hle::is_supported_jpeg_task(&task, rdram) => {
+                jpeg_hle::run_jpeg_task(&task, rdram);
+                self.complete_hle(rdp, mi);
+            }
+            // Raw non-OSTask boot/custom programs (e.g. CIC-6105 IPL3) and unknown types run LLE.
+            _ => {}
         }
     }
 

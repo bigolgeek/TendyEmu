@@ -3,10 +3,13 @@
 //!
 //! All RSP programs are assembled in code; no external ROM files are read.
 
+use std::time::Instant;
+
 use tendy_n64::rdp::blender::CYCLE_FILL;
 use tendy_n64::rsp::{
-    RSP_SYNC_QUANTUM, RspMode, SP_STATUS_BROKE, SP_STATUS_HALT, SP_STATUS_INTR_BREAK,
-    SP_STATUS_SIGNAL_0, SP_STATUS_SINGLE_STEP,
+    OS_TASK_AUDIO, OS_TASK_DMEM_OFFSET, OS_TASK_GFX, OsTask, RSP_SYNC_QUANTUM, RspMode,
+    SP_STATUS_BROKE, SP_STATUS_HALT, SP_STATUS_INTR_BREAK, SP_STATUS_SIGNAL_0, SP_STATUS_SIGNAL_1,
+    SP_STATUS_SIGNAL_2, SP_STATUS_SINGLE_STEP,
 };
 use tendy_n64::state::StateError;
 use tendy_n64::{Bus, DEFAULT_RDRAM_BYTES, Machine, MiInterrupt};
@@ -326,15 +329,15 @@ fn break_single_step_and_vu_stub_hooks() {
 
     // Program:
     //   0x000: ADDIU r1, r0, 1
-    //   0x004: LWC2 (stub)
-    //   0x008: SWC2 (stub)
-    //   0x00C: COP2 VU (stub)
+    //   0x004: LWC2 (unimplemented sub-opcode 0x1F -> counted stub)
+    //   0x008: SWC2 (unimplemented sub-opcode 0x1F -> counted stub)
+    //   0x00C: COP2 VU (unimplemented funct 0x3E -> counted stub)
     //   0x010: BREAK
     let prog = [
         i_type(0x09, 0, 1, 1),
-        lwc2(1, 0, 0x04, 0, 0),
-        swc2(1, 0, 0x04, 0, 0),
-        cop2_vu(1, 2, 3, 0, 0x10),
+        lwc2(1, 0, 0x1F, 0, 0),
+        swc2(1, 0, 0x1F, 0, 0),
+        cop2_vu(1, 2, 3, 0, 0x3E),
         BREAK_OP,
     ];
     load_imem_program(&mut m, 0, &prog);
@@ -633,4 +636,754 @@ fn mid_program_save_state_preserves_delay_slot_and_cycle_rem() {
     m_bad.bus.rsp.lle.cycle_rem = 3;
     let bad_blob = m_bad.encode_state();
     assert_eq!(m2.decode_state(&bad_blob), Err(StateError::BadValue));
+}
+
+#[test]
+fn imem_program_exercises_vrcp_vrsq_and_vmov() {
+    let mut m = Machine::blank(DEFAULT_RDRAM_BYTES);
+
+    // DMEM[0x000..0x010]: [0x0001, 0x8000, 0x4000, 0x0000, 0x0002, 0x0000, 0x0000, 0x0000]
+    let inputs: [u16; 8] = [
+        0x0001, 0x8000, 0x4000, 0x0000, 0x0002, 0x0000, 0x0000, 0x0000,
+    ];
+    for (i, &w) in inputs.iter().enumerate() {
+        m.bus.rsp.dmem[i * 2..i * 2 + 2].copy_from_slice(&w.to_be_bytes());
+    }
+
+    let prog = [
+        lwc2(1, 0, 0x04, 0, 0),     // LQV v1, 0(r0)
+        cop2_vu(2, 0, 1, 10, 0x30), // VRCP  v2[0], v1[2]  (1 / 0x4000 -> 0x0001_FFFF)
+        cop2_vu(2, 1, 0, 8, 0x32),  // VRCPH v2[1], v0[0]  (read hi=0x0001, latch 0)
+        cop2_vu(3, 0, 1, 8, 0x32),  // VRCPH v3[0], v1[0]  (latch hi = 0x0001)
+        cop2_vu(3, 1, 1, 9, 0x31),  // VRCPL v3[1], v1[1]  (1 / 0x0001_8000 -> 0x0000_5555)
+        cop2_vu(3, 2, 0, 8, 0x32),  // VRCPH v3[2], v0[0]  (read hi=0x0000)
+        cop2_vu(4, 0, 1, 10, 0x34), // VRSQ  v4[0], v1[2]  (1 / sqrt(0x4000) -> 0x00FF_FF80)
+        cop2_vu(4, 1, 0, 8, 0x36),  // VRSQH v4[1], v0[0]  (read hi=0x00FF)
+        cop2_vu(5, 0, 1, 8, 0x36),  // VRSQH v5[0], v1[0]  (latch hi = 0x0001)
+        cop2_vu(5, 1, 1, 9, 0x35),  // VRSQL v5[1], v1[1]  (1 / sqrt(0x0001_8000) -> 0x0068_82C0)
+        cop2_vu(5, 2, 0, 8, 0x36),  // VRSQH v5[2], v0[0]  (read hi=0x0068)
+        cop2_vu(6, 3, 1, 12, 0x33), // VMOV  v6[3], v1[4]  (copies 0x0002 to v6[3])
+        swc2(2, 0, 0x04, 0, 1),     // SQV v2, 0x10(r0)
+        swc2(3, 0, 0x04, 0, 2),     // SQV v3, 0x20(r0)
+        swc2(4, 0, 0x04, 0, 3),     // SQV v4, 0x30(r0)
+        swc2(5, 0, 0x04, 0, 4),     // SQV v5, 0x40(r0)
+        swc2(6, 0, 0x04, 0, 5),     // SQV v6, 0x50(r0)
+        BREAK_OP,
+    ];
+    load_imem_program(&mut m, 0, &prog);
+    unhalt_lle(&mut m, 0, 0);
+    tick_rsp(&mut m, 200);
+
+    assert_ne!(m.bus.rsp.status & SP_STATUS_BROKE, 0);
+    assert_eq!(m.bus.rsp.lle.vu_stub_count, 0);
+    let rd = |m: &Machine, off: usize| -> u16 {
+        u16::from_be_bytes([m.bus.rsp.dmem[off], m.bus.rsp.dmem[off + 1]])
+    };
+    assert_eq!((rd(&m, 0x12), rd(&m, 0x10)), (0x0001, 0xFFFF));
+    assert_eq!((rd(&m, 0x24), rd(&m, 0x22)), (0x0000, 0x5555));
+    assert_eq!((rd(&m, 0x32), rd(&m, 0x30)), (0x00FF, 0xFF80));
+    assert_eq!((rd(&m, 0x44), rd(&m, 0x42)), (0x0068, 0x82C0));
+    assert_eq!(rd(&m, 0x56), 0x0002);
+}
+
+#[test]
+fn rdp_xbus_end_0x1000_and_immediate_dpc_start_readback() {
+    let mut m = Machine::blank(DEFAULT_RDRAM_BYTES);
+    let fb_addr: u32 = 0x0010_0000;
+
+    // Place a 6-word (48-byte) display list right at the end of DMEM: `0x0FD0..0x1000`.
+    let cmds: [u64; 6] = [
+        (0x3Fu64 << 56) | (2u64 << 51) | (319u64 << 32) | u64::from(fb_addr),
+        (0x2Du64 << 56) | ((320u64 * 4) << 12) | (240u64 * 4),
+        (0x2Fu64 << 56) | (u64::from(CYCLE_FILL) << 52),
+        (0x37u64 << 56) | 0x003F_003F, // bright green RGBA5551
+        (0x36u64 << 56)
+            | ((16u64 * 4) << 44)
+            | ((16u64 * 4) << 32)
+            | ((8u64 * 4) << 12)
+            | (8u64 * 4),
+        0x2900_0000_0000_0000, // SyncFull
+    ];
+    for (i, &w) in cmds.iter().enumerate() {
+        let off = 0x0FD0 + i * 8;
+        m.bus.rsp.dmem[off..off + 8].copy_from_slice(&w.to_be_bytes());
+    }
+
+    // Program sets XBUS, writes DPC_START=0x0FD0, reads DPC_START back into r2 immediately
+    // BEFORE writing DPC_END=0x1000, then reads DPC_CURRENT into r3 and BREAKs.
+    let prog = [
+        i_type(0x09, 0, 1, 1 << 1), // SET_XBUS
+        mtc0(1, 11),                // DPC_STATUS = SET_XBUS
+        i_type(0x09, 0, 4, 0x0FD0),
+        mtc0(4, 8), // DPC_START = 0x0FD0
+        mfc0(2, 8), // r2 = immediate DPC_START readback
+        i_type(0x09, 0, 5, 0x1000),
+        mtc0(5, 9),  // DPC_END = 0x1000
+        mfc0(3, 10), // r3 = DPC_CURRENT
+        BREAK_OP,
+    ];
+    load_imem_program(&mut m, 0, &prog);
+    unhalt_lle(&mut m, 0, 0);
+    tick_rsp(&mut m, 100);
+
+    assert_ne!(m.bus.rsp.status & SP_STATUS_BROKE, 0);
+    assert_eq!(m.bus.rsp.lle.gpr[2], 0x0FD0);
+    assert_eq!(m.bus.rsp.lle.gpr[3], 0x1000);
+    assert_ne!(m.bus.mi.interrupt & (MiInterrupt::Dp as u8), 0);
+    assert_eq!(m.bus.rdram.read_u16(fb_addr + (10 * 320 + 10) * 2), 0x003F);
+}
+
+#[test]
+fn end_to_end_synthetic_lle_3d_task_xbus_and_rdram_fifo() {
+    let mut m = Machine::blank(DEFAULT_RDRAM_BYTES);
+
+    let mtx_ram: u32 = 0x0008_0000;
+    let vtx_ram: u32 = 0x0008_0100;
+    let dl_ram: u32 = 0x0008_0200;
+    let fb_addr: u32 = 0x0010_0000;
+
+    // 4x4 S15.16 matrix (row-major, 4 rows x 8 lanes where lanes 0..4 hold [x, y, z, w] weights):
+    // Row 0: [2, 0, 0, 0], Row 1: [0, 2, 0, 0], Row 2: [0, 0, 1, 0], Row 3: [16, 16, 0, 2].
+    // Only integer halves needed for VMUDH/VMADH: stored as 4 x 16-byte vectors at mtx_ram.
+    let mtx_rows: [[i16; 8]; 4] = [
+        [2, 0, 0, 0, 0, 0, 0, 0],
+        [0, 2, 0, 0, 0, 0, 0, 0],
+        [0, 0, 1, 0, 0, 0, 0, 0],
+        [16, 16, 0, 2, 0, 0, 0, 0],
+    ];
+    for (r, row) in mtx_rows.iter().enumerate() {
+        for (c, &val) in row.iter().enumerate() {
+            m.bus
+                .write_u16(mtx_ram + (r as u32) * 16 + (c as u32) * 2, val as u16);
+        }
+    }
+
+    // 3 vertices [x, y, z, w, 0, 0, 0, 0] in RDRAM:
+    // After mtx multiply (w_out = 2) and perspective divide (* (1/2) via VRCPH/VRCPL):
+    //   v0 = (8, 8, 0, 1)    -> mtx -> (32, 32, 0, 2) -> * 0.5 -> (~16, ~16)
+    //   v1 = (8, 40, 0, 1)   -> mtx -> (32, 96, 0, 2) -> * 0.5 -> (~16, ~48)
+    //   v2 = (40, 40, 0, 1)  -> mtx -> (96, 96, 0, 2) -> * 0.5 -> (~48, ~48)
+    let verts: [[i16; 8]; 3] = [
+        [8, 8, 0, 1, 0, 0, 0, 0],
+        [8, 40, 0, 1, 0, 0, 0, 0],
+        [40, 40, 0, 1, 0, 0, 0, 0],
+    ];
+    for (vi, v) in verts.iter().enumerate() {
+        for (c, &val) in v.iter().enumerate() {
+            m.bus
+                .write_u16(vtx_ram + (vi as u32) * 16 + (c as u32) * 2, val as u16);
+        }
+    }
+
+    // Pre-seed XBUS RDP template at DMEM[0x0200..] (17 words = 136 bytes):
+    //   0..4: SetColorImage (RGBA16, 320, fb_addr), SetScissor (0..320 x 0..240),
+    //         SetOtherModes (CYCLE_1, opaque blender (0,3,0,2)), SetCombine (SHADE)
+    //   4..16: ShadeTriangle (red: R=255, G=0, B=0, A=255), with Y/X coords patched by RSP!
+    //   16: SyncFull
+    let xbus_template: [u64; 17] = [
+        (0x3Fu64 << 56) | (2u64 << 51) | (319u64 << 32) | u64::from(fb_addr),
+        (0x2Du64 << 56) | ((320u64 * 4) << 12) | (240u64 * 4),
+        0x2F00_0000_0F0A_0200, // CYCLE_1, CVG_DST_FULL, blender (CLR_IN*1 + CLR_MEM*0)
+        0x3CFF_FFFF_FFFE_793C, // G_CC_SHADE: (0 - 0)*0 + SHADE
+        // ShadeTriangle (`0x0C`, lft=1 at bit 55 -> `0x0C80_...`): yl/ym/yh and edge X patched by RSP
+        (0x0Cu64 << 56) | (1u64 << 55),
+        0,
+        0,
+        0,
+        // ShadeCoeffs (8 words): R=255, G=0, B=0, A=255, zero deltas
+        0x00FF_0000_0000_00FF,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0x2900_0000_0000_0000, // SyncFull
+    ];
+    for (i, &w) in xbus_template.iter().enumerate() {
+        let off = 0x0200 + i * 8;
+        m.bus.rsp.dmem[off..off + 8].copy_from_slice(&w.to_be_bytes());
+    }
+
+    // Pre-seed RDRAM FIFO template at DMEM[0x0300..] (13 words = 104 bytes) for a green triangle
+    // at X=[64..96], Y=[16..48] (RSP DMA transfers this to dl_ram and fires DPC via RDRAM FIFO).
+    let fifo_template: [u64; 13] = [
+        (0x0Cu64 << 56) | (1u64 << 55) | ((48u64 * 4) << 32) | ((48u64 * 4) << 16) | (16u64 * 4),
+        (64u64 << 48) | ((1u64 << 16) & 0x3FFF_FFFF), // xl = 64.0, dxldy = 1.0
+        (64u64 << 48),                                // xh = 64.0, dxhdy = 0.0
+        (64u64 << 48) | ((1u64 << 16) & 0x3FFF_FFFF), // xm = 64.0, dxmdy = 1.0
+        0x0000_00FF_0000_00FF,                        // R=0, G=255, B=0, A=255
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0x2900_0000_0000_0000, // SyncFull
+    ];
+    for (i, &w) in fifo_template.iter().enumerate() {
+        let off = 0x0300 + i * 8;
+        m.bus.rsp.dmem[off..off + 8].copy_from_slice(&w.to_be_bytes());
+    }
+
+    // Assemble LLE RSP program:
+    //  1. DMA matrix (64B) from mtx_ram -> DMEM[0x000]
+    //  2. DMA 3 vertices (48B) from vtx_ram -> DMEM[0x040]
+    //  3. LQV v0..v3 (matrix), LQV v4..v6 (vertices)
+    //  4. Transform & perspective-divide v4..v6 with VMUDH/VMADH + VRCPH/VRCPL + VMUDM/VMADH,
+    //     storing screen vertices into DMEM[0x080..0x0B0]
+    //  5. Read transformed screen X/Y from DMEM[0x080..0x0B0] and build ShadeTriangle edge
+    //     words in DMEM[0x0220..0x0240]
+    //  6. Submit XBUS DL (0x0200..0x0288), clear MI DP IRQ via nothing? (we test DP IRQ after FIFO!)
+    //  7. DMA fifo_template DMEM[0x0300..0x0368] -> dl_ram, submit via RDRAM FIFO
+    //  8. BREAK (with INTR_BREAK -> MI_INTERRUPT.SP)
+    let xform_vtx = |v_reg: u32, dst_off: i8| -> [u32; 10] {
+        [
+            // Transform: v10 = x*row0 + y*row1 + z*row2 + w*row3 (integer coords in v10[0..4]).
+            cop2_vu(10, 0, v_reg, 8, 0x07),  // VMUDH v10, v0, v[0]
+            cop2_vu(10, 1, v_reg, 9, 0x0F),  // VMADH v10, v1, v[1]
+            cop2_vu(10, 2, v_reg, 10, 0x0F), // VMADH v10, v2, v[2]
+            cop2_vu(10, 3, v_reg, 11, 0x0F), // VMADH v10, v3, v[3]
+            // Double-precision perspective divide by w = (v10[3] << 16) | 0 via VRCPH + VRCPL:
+            //  1 / 0x0002_0000 -> 0x0000_3FFF (hi = 0, lo = 0x3FFF).
+            cop2_vu(12, 0, 10, 11, 0x32), // VRCPH v12[0], v10[3] (latch w_hi = 2)
+            cop2_vu(13, 0, 15, 8, 0x31),  // VRCPL v13[0], v15[0] (w_lo = 0 -> v13[0] = 0x3FFF)
+            cop2_vu(12, 0, 15, 8, 0x32),  // VRCPH v12[0], v15[0] (v12[0] = 0x0000)
+            // Multiply v10 * (1/w) via VMUDM + VMADH, then *2 via VADD to recover screen coords:
+            cop2_vu(14, 10, 13, 8, 0x05), // VMUDM v14, v10, v13[0]
+            cop2_vu(14, 14, 14, 0, 0x10), // VADD  v14, v14, v14
+            swc2(14, 0, 0x04, 0, dst_off),
+        ]
+    };
+
+    let mut prog: Vec<u32> = vec![
+        // DMA mtx_ram -> DMEM[0x000] (64 bytes = len 63)
+        mtc0(0, 0), // SP_MEM_ADDR = 0x000
+        u_type(0x0F, 0, 1, (mtx_ram >> 16) as u16),
+        mtc0(1, 1),
+        i_type(0x09, 0, 2, 63),
+        mtc0(2, 2),
+        // DMA vtx_ram -> DMEM[0x040] (48 bytes = len 47)
+        i_type(0x09, 0, 3, 0x040),
+        mtc0(3, 0),
+        u_type(0x0F, 0, 1, (vtx_ram >> 16) as u16),
+        u_type(0x0D, 1, 1, (vtx_ram & 0xFFFF) as u16),
+        mtc0(1, 1),
+        i_type(0x09, 0, 2, 47),
+        mtc0(2, 2),
+        // Load matrix rows v0..v3 and vertices v4..v6
+        lwc2(0, 0, 0x04, 0, 0),
+        lwc2(1, 0, 0x04, 0, 1),
+        lwc2(2, 0, 0x04, 0, 2),
+        lwc2(3, 0, 0x04, 0, 3),
+        lwc2(4, 0, 0x04, 0, 4),
+        lwc2(5, 0, 0x04, 0, 5),
+        lwc2(6, 0, 0x04, 0, 6),
+    ];
+    prog.extend_from_slice(&xform_vtx(4, 8)); // DMEM[0x080]: v0 screen (x0≈15, y0≈15)
+    prog.extend_from_slice(&xform_vtx(5, 9)); // DMEM[0x090]: v1 screen (x1≈15, y1≈47)
+    prog.extend_from_slice(&xform_vtx(6, 10)); // DMEM[0x0A0]: v2 screen (x2≈47, y2≈47)
+
+    // Read transformed coords from DMEM[0x080..0x0A4] and patch ShadeTriangle at DMEM[0x0220..0x0240]:
+    //  r10 = x0, r11 = y0, r12 = x1, r13 = y1, r14 = x2, r15 = y2 (integers > 0)
+    //  Patch word 0 (0x0220): (0x0C << 24) | (yl << 2 >> 16?), wait:
+    //   bytes[0..8] of ShadeTriangle:
+    //    w0_hi = (0x0C << 24) | (yl_qtr & 0x3FFF)
+    //    w0_lo = ((ym_qtr & 0x3FFF) << 16) | (yh_qtr & 0x3FFF)
+    //    w1_hi = x1 << 16 (xl_init), w1_lo = 1 << 16 (dxldy = +1.0 -> right edge from (x0,y0) to (x2,y2))
+    //    w2_hi = x0 << 16 (xh_init), w2_lo = 0 (dxhdy = 0.0 -> left edge x = x0)
+    //    w3_hi = x0 << 16 (xm_init), w3_lo = 1 << 16 (dxmdy = +1.0)
+    prog.extend_from_slice(&[
+        i_type(0x25, 0, 10, 0x080), // LHU r10, 0x080(r0) (x0)
+        i_type(0x25, 0, 11, 0x082), // LHU r11, 0x082(r0) (y0)
+        i_type(0x25, 0, 13, 0x092), // LHU r13, 0x092(r0) (y1)
+        // Build w0_hi = (0x0C << 24) | (1 << 23) | (y1 << 2)  (lft = 1 at bit 55)
+        r_type(0, 13, 20, 2, 0x00), // SLL r20, r13, 2 (yl_qtr)
+        u_type(0x0F, 0, 21, 0x0C80),
+        r_type(21, 20, 20, 0, 0x25), // OR r20, r21, r20
+        i_type(0x2B, 0, 20, 0x0220), // SW r20, 0x0220(r0)
+        // Build w0_lo = ((y1 << 2) << 16) | (y0 << 2)
+        r_type(0, 13, 20, 18, 0x00), // SLL r20, r13, 18
+        r_type(0, 11, 21, 2, 0x00),  // SLL r21, r11, 2
+        r_type(20, 21, 20, 0, 0x25), // OR r20, r20, r21
+        i_type(0x2B, 0, 20, 0x0224), // SW r20, 0x0224(r0)
+        // Build edge X coords (x0 << 16) and slopes (+1.0 = 0x0001_0000)
+        r_type(0, 10, 20, 16, 0x00), // SLL r20, r10, 16 (x0 << 16)
+        u_type(0x0F, 0, 21, 0x0001), // LUI r21, 0x0001 (1.0 in s15.16)
+        i_type(0x2B, 0, 20, 0x0228), // SW r20, 0x0228(r0) (xl_init)
+        i_type(0x2B, 0, 21, 0x022C), // SW r21, 0x022C(r0) (dxldy = 1.0)
+        i_type(0x2B, 0, 20, 0x0230), // SW r20, 0x0230(r0) (xh_init)
+        i_type(0x2B, 0, 0, 0x0234),  // SW r0,  0x0234(r0) (dxhdy = 0.0)
+        i_type(0x2B, 0, 20, 0x0238), // SW r20, 0x0238(r0) (xm_init)
+        i_type(0x2B, 0, 21, 0x023C), // SW r21, 0x023C(r0) (dxmdy = 1.0)
+        // Submit XBUS DL (0x0200..0x0288 = 136 bytes)
+        i_type(0x09, 0, 1, 1 << 1), // SET_XBUS
+        mtc0(1, 11),
+        i_type(0x09, 0, 2, 0x0200),
+        mtc0(2, 8),
+        i_type(0x09, 0, 2, 0x0288),
+        mtc0(2, 9),
+        // DMA RDRAM FIFO DL from DMEM[0x0300..0x0368] (104 bytes = len 103) -> dl_ram
+        i_type(0x09, 0, 2, 0x0300),
+        mtc0(2, 0),
+        u_type(0x0F, 0, 3, (dl_ram >> 16) as u16),
+        u_type(0x0D, 3, 3, (dl_ram & 0xFFFF) as u16),
+        mtc0(3, 1),
+        i_type(0x09, 0, 4, 103),
+        mtc0(4, 3), // SP_WR_LEN
+        // Submit RDRAM FIFO DL (CLR_XBUS, DPC_START = dl_ram, DPC_END = dl_ram + 104)
+        i_type(0x09, 0, 1, 1 << 0), // CLR_XBUS
+        mtc0(1, 11),
+        mtc0(3, 8),
+        i_type(0x09, 3, 4, 104),
+        mtc0(4, 9),
+        BREAK_OP,
+    ]);
+
+    load_imem_program(&mut m, 0, &prog);
+    // Unhalt with SET_INTR_BREAK so BREAK raises MI_INTERRUPT.SP.
+    unhalt_lle(&mut m, 0, 1 << 8);
+    m.run_cycles(20_000);
+
+    assert_ne!(m.bus.rsp.status & (SP_STATUS_HALT | SP_STATUS_BROKE), 0);
+    assert_eq!(m.bus.rsp.lle.vu_stub_count, 0);
+    assert_ne!(m.bus.mi.interrupt & (MiInterrupt::Sp as u8), 0);
+    assert_ne!(m.bus.mi.interrupt & (MiInterrupt::Dp as u8), 0);
+
+    // Verify rendered red pixel from XBUS ShadeTriangle (e.g. (x0+4, y0+12) ~ (19, 27))
+    // and green pixel from RDRAM FIFO ShadeTriangle (at (68, 32)):
+    let x0 = u16::from_be_bytes([m.bus.rsp.dmem[0x080], m.bus.rsp.dmem[0x081]]) as u32;
+    let y0 = u16::from_be_bytes([m.bus.rsp.dmem[0x082], m.bus.rsp.dmem[0x083]]) as u32;
+    assert!((14..=16).contains(&x0), "unexpected transformed x0={x0}");
+    assert!((14..=16).contains(&y0), "unexpected transformed y0={y0}");
+
+    let red_px = m
+        .bus
+        .rdram
+        .read_u16(fb_addr + ((y0 + 12) * 320 + (x0 + 4)) * 2);
+    let green_px = m.bus.rdram.read_u16(fb_addr + (32 * 320 + 68) * 2);
+    assert_eq!(
+        red_px, 0xF801,
+        "expected pure red RGBA5551, got {red_px:#06x}"
+    );
+    assert_eq!(
+        green_px, 0x07C1,
+        "expected pure green RGBA5551, got {green_px:#06x}"
+    );
+}
+
+#[test]
+fn concurrent_cpu_rsp_rdram_fence() {
+    let mut m = Machine::blank(DEFAULT_RDRAM_BYTES);
+    let cpu_pc: u32 = 0x8000_0400;
+    let flag_addr: u32 = 0x0010_0000;
+    let release_val: u32 = 0xCAFE_BABE;
+
+    // CPU program at 0x8000_0400:
+    //  Wait ~200 iterations, then write 0xCAFE_BABE to flag_addr, then spin in J self; NOP.
+    let cpu_prog = [
+        i_type(0x09, 0, 1, 200),    // 0x400: ADDIU r1, r0, 200
+        i_type(0x09, 1, 1, -1),     // 0x404: ADDIU r1, r1, -1
+        i_type(0x05, 1, 0, -2),     // 0x408: BNE r1, r0, -2 -> 0x404
+        NOP,                        // 0x40C
+        u_type(0x0F, 0, 2, 0x8010), // 0x410: LUI r2, 0x8010
+        u_type(0x0F, 0, 3, 0xCAFE), // 0x414: LUI r3, 0xCAFE
+        u_type(0x0D, 3, 3, 0xBABE), // 0x418: ORI r3, r3, 0xBABE
+        i_type(0x2B, 2, 3, 0),      // 0x41C: SW r3, 0(r2)
+        j_type(0x02, 0x0000_0420),  // 0x420: J self (idle loop)
+        NOP,                        // 0x424
+    ];
+    m.bus.write_words(cpu_pc & 0x1FFF_FFFF, &cpu_prog);
+    m.cpu.set_pc(cpu_pc as i32 as i64 as u64);
+
+    // RSP program: poll flag_addr via SP DMA into DMEM[0x0000] until release_val appears.
+    let rsp_prog = [
+        u_type(0x0F, 0, 2, (release_val >> 16) as u16),
+        u_type(0x0D, 2, 2, (release_val & 0xFFFF) as u16),
+        u_type(0x0F, 0, 4, (flag_addr >> 16) as u16),
+        i_type(0x09, 0, 5, 7), // 8 bytes
+        // loop @ 0x010:
+        mtc0(0, 0),             // SP_MEM_ADDR = 0
+        mtc0(4, 1),             // SP_DRAM_ADDR = flag_addr
+        mtc0(5, 2),             // SP_RD_LEN = 8 bytes
+        i_type(0x23, 0, 1, 0),  // LW r1, 0(r0)
+        i_type(0x05, 1, 2, -5), // BNE r1, r2, loop (0x010)
+        NOP,
+        i_type(0x09, 0, 3, 1), // r3 = 1 (fence observed!)
+        BREAK_OP,
+    ];
+    load_imem_program(&mut m, 0, &rsp_prog);
+    unhalt_lle(&mut m, 0, 1 << 8);
+
+    m.run_cycles(20_000);
+
+    assert_ne!(m.bus.rsp.status & (SP_STATUS_HALT | SP_STATUS_BROKE), 0);
+    assert_eq!(m.bus.rsp.lle.gpr[3], 1);
+    assert_ne!(m.bus.mi.interrupt & (MiInterrupt::Sp as u8), 0);
+}
+
+#[test]
+fn os_sp_task_yield_handshake() {
+    let mut m = Machine::blank(DEFAULT_RDRAM_BYTES);
+    let cpu_pc: u32 = 0x8000_0400;
+
+    // CPU program at 0x8000_0400:
+    //  Wait ~150 iterations, write SET_SIGNAL_0 (1<<10) to SP_STATUS (0xA404_0010),
+    //  then spin in J self; NOP.
+    let cpu_prog = [
+        i_type(0x09, 0, 1, 150),
+        i_type(0x09, 1, 1, -1),
+        i_type(0x05, 1, 0, -2),
+        NOP,
+        u_type(0x0F, 0, 2, 0xA404),  // 0xA404_0010 (KSEG1 SP_STATUS)
+        i_type(0x09, 0, 3, 1 << 10), // SET_SIGNAL_0
+        i_type(0x2B, 2, 3, 0x0010),  // SW r3, 0x0010(r2)
+        j_type(0x02, 0x0000_041C),   // J self
+        NOP,
+    ];
+    m.bus.write_words(cpu_pc & 0x1FFF_FFFF, &cpu_prog);
+    m.cpu.set_pc(cpu_pc as i32 as i64 as u64);
+
+    // RSP program: poll MFC0 r1, $4 until SP_STATUS_SIGNAL_0 (1<<7 = 0x80) is set,
+    // then clear SIGNAL_0 (1<<9) and set SIGNAL_1 (1<<12) via MTC0 $4, and BREAK.
+    let rsp_prog = [
+        mfc0(1, 4),                                    // 0x000: MFC0 r1, SP_STATUS
+        u_type(0x0C, 1, 1, SP_STATUS_SIGNAL_0 as u16), // 0x004: ANDI r1, r1, 0x80
+        i_type(0x04, 1, 0, -3),                        // 0x008: BEQ r1, r0, 0x000
+        NOP,                                           // 0x00C
+        i_type(0x09, 0, 2, (1 << 9) | (1 << 12)),      // 0x010: CLR_SIGNAL_0 | SET_SIGNAL_1
+        mtc0(2, 4),                                    // 0x014
+        BREAK_OP,                                      // 0x018
+    ];
+    load_imem_program(&mut m, 0, &rsp_prog);
+    unhalt_lle(&mut m, 0, 1 << 8);
+
+    m.run_cycles(20_000);
+
+    assert_ne!(m.bus.rsp.status & (SP_STATUS_HALT | SP_STATUS_BROKE), 0);
+    assert_eq!(m.bus.rsp.status & SP_STATUS_SIGNAL_0, 0);
+    assert_ne!(m.bus.rsp.status & SP_STATUS_SIGNAL_1, 0);
+    assert!(m.bus.rsp.saw_yield_request);
+    assert_ne!(m.bus.mi.interrupt & (MiInterrupt::Sp as u8), 0);
+}
+
+#[test]
+fn raw_non_ostask_boot_program_runs_lle_in_hybrid_mode() {
+    let mut m = Machine::blank(DEFAULT_RDRAM_BYTES);
+    assert_eq!(m.rsp_mode(), RspMode::Hybrid);
+
+    let out_ram: u32 = 0x002F_E1C0;
+    // Non-OSTask raw DMEM payload (e.g. CIC-6105 IPL3 style): task_type is arbitrary/0.
+    let vec_a: [u16; 8] = [
+        0xAD17, 0x0014, 0x1234, 0x5678, 0x9ABC, 0xDEF0, 0x0001, 0x0002,
+    ];
+    let vec_b: [u16; 8] = [
+        0x0000, 0x0000, 0xFFFF, 0xFFFF, 0x1111, 0x2222, 0x0001, 0x0002,
+    ];
+    for i in 0..8 {
+        m.bus.rsp.dmem[i * 2..i * 2 + 2].copy_from_slice(&vec_a[i].to_be_bytes());
+        m.bus.rsp.dmem[0x10 + i * 2..0x10 + i * 2 + 2].copy_from_slice(&vec_b[i].to_be_bytes());
+    }
+    // Put a non-OSTask sentinel in OSTask.type slot (0x0FC0) so it is clearly not an OSTask.
+    m.bus.rsp.dmem[OS_TASK_DMEM_OFFSET..OS_TASK_DMEM_OFFSET + 4]
+        .copy_from_slice(&0x6105_1337u32.to_be_bytes());
+
+    let prog = [
+        lwc2(1, 0, 0x04, 0, 0),    // LQV v1, 0x00(r0)
+        lwc2(2, 0, 0x04, 0, 1),    // LQV v2, 0x10(r0)
+        cop2_vu(3, 1, 2, 0, 0x2C), // VXOR v3, v1, v2
+        swc2(3, 0, 0x04, 0, 2),    // SQV v3, 0x20(r0)
+        i_type(0x09, 0, 1, 0x020),
+        mtc0(1, 0), // SP_MEM_ADDR = 0x020
+        u_type(0x0F, 0, 2, (out_ram >> 16) as u16),
+        u_type(0x0D, 2, 2, (out_ram & 0xFFFF) as u16),
+        mtc0(2, 1),             // SP_DRAM_ADDR = out_ram
+        i_type(0x09, 0, 3, 15), // 16 bytes
+        mtc0(3, 3),             // SP_WR_LEN
+        BREAK_OP,
+    ];
+    load_imem_program(&mut m, 0, &prog);
+
+    // Clear HALT in Hybrid mode: must NOT complete synchronously via HLE!
+    m.bus.write_u32(0x0408_0000, 0);
+    m.bus.write_u32(0x0404_0010, (1 << 0) | (1 << 2) | (1 << 8));
+    assert_eq!(m.bus.rsp.status & SP_STATUS_HALT, 0);
+    assert_ne!(m.bus.rsp.next_event_cycles(), u64::MAX);
+
+    m.run_cycles(1_000);
+
+    assert_ne!(m.bus.rsp.status & (SP_STATUS_HALT | SP_STATUS_BROKE), 0);
+    assert_eq!(m.bus.rdram.read_u32(out_ram), 0xAD17_0014);
+    assert_eq!(m.bus.rdram.read_u32(out_ram + 4), 0x1234_5678 ^ 0xFFFF_FFFF);
+}
+
+#[test]
+fn hybrid_vs_lle_only_policy_and_self_loop_rollback() {
+    fn write_ostask_full(m: &mut Machine, task: &OsTask) {
+        let base = 0x0400_0000 + OS_TASK_DMEM_OFFSET as u32;
+        let words = [
+            task.task_type,
+            task.flags,
+            task.ucode_boot,
+            task.ucode_boot_size,
+            task.ucode,
+            task.ucode_size,
+            task.ucode_data,
+            task.ucode_data_size,
+            task.dram_stack,
+            task.dram_stack_size,
+            task.output_buff,
+            task.output_buff_size,
+            task.data_ptr,
+            task.data_size,
+            task.yield_data_ptr,
+            task.yield_data_size,
+        ];
+        for (i, &w) in words.iter().enumerate() {
+            m.bus.write_u32(base + (i as u32) * 4, w);
+        }
+    }
+
+    // Sentinel LLE program in IMEM: sets r29 = 0x1234 and BREAKs.
+    let lle_sentinel = [i_type(0x09, 0, 29, 0x1234), BREAK_OP];
+
+    // 1. Recognised Fast3D task: HLE in Hybrid, LLE in LleOnly.
+    {
+        let mut m = Machine::blank(DEFAULT_RDRAM_BYTES);
+        let udata = 0x0001_0000u32;
+        let dl = 0x0002_0000u32;
+        for (i, &b) in b"RSP SW Version: 2.0D, 04-01-96\0".iter().enumerate() {
+            m.bus.write_u8(udata + i as u32, b);
+        }
+        m.bus.write_u32(dl, 0xF700_0000); // G_SETFILLCOLOR
+        m.bus.write_u32(dl + 4, 0x1122_3344);
+        m.bus.write_u32(dl + 8, 0xB800_0000); // G_ENDDL
+        m.bus.write_u32(dl + 12, 0);
+
+        load_imem_program(&mut m, 0, &lle_sentinel);
+        write_ostask_full(
+            &mut m,
+            &OsTask {
+                task_type: OS_TASK_GFX,
+                ucode_boot: 0x8000_0100,
+                ucode_boot_size: 0x100,
+                ucode: 0x8001_8000,
+                ucode_size: 0x1000,
+                ucode_data: udata,
+                ucode_data_size: 0x800,
+                data_ptr: dl,
+                data_size: 16,
+                ..Default::default()
+            },
+        );
+
+        // Hybrid -> synchronous HLE (sentinel NOT run, fill_color updated, SIGNAL_2 set).
+        m.set_rsp_mode(RspMode::Hybrid);
+        m.bus.write_u32(0x0408_0000, 0);
+        m.bus.write_u32(0x0404_0010, (1 << 0) | (1 << 2));
+        assert_ne!(m.bus.rsp.status & SP_STATUS_HALT, 0);
+        assert_ne!(m.bus.rsp.status & SP_STATUS_SIGNAL_2, 0);
+        assert_eq!(m.bus.rsp.lle.gpr[29], 0);
+        assert_eq!(m.bus.rdp.state.fill_color, 0x1122_3344);
+
+        // LleOnly -> stays unhalted on write_status, runs LLE sentinel on step.
+        m.set_rsp_mode(RspMode::LleOnly);
+        m.bus.write_u32(0x0408_0000, 0);
+        m.bus.write_u32(0x0404_0010, (1 << 0) | (1 << 2));
+        assert_eq!(m.bus.rsp.status & SP_STATUS_HALT, 0);
+        m.run_cycles(50);
+        assert_ne!(m.bus.rsp.status & SP_STATUS_HALT, 0);
+        assert_eq!(m.bus.rsp.lle.gpr[29], 0x1234);
+    }
+
+    // 2. Recognised ABI1 audio task: HLE in Hybrid, LLE in LleOnly.
+    {
+        let mut m = Machine::blank(DEFAULT_RDRAM_BYTES);
+        let udata = 0x0001_0000u32;
+        let list = 0x0002_0000u32;
+        // Standard ABI1 ucode_data starts with zero constants; commands: 2 x A_SPNOOP (0x00).
+        m.bus.write_u32(udata, 0);
+        m.bus.write_u32(list, 0);
+        m.bus.write_u32(list + 8, 0);
+
+        load_imem_program(&mut m, 0, &lle_sentinel);
+        write_ostask_full(
+            &mut m,
+            &OsTask {
+                task_type: OS_TASK_AUDIO,
+                ucode_boot: 0x8000_0100,
+                ucode_boot_size: 0x100,
+                ucode: 0x8001_8000,
+                ucode_size: 0x1000,
+                ucode_data: udata,
+                ucode_data_size: 0x800,
+                data_ptr: list,
+                data_size: 16,
+                ..Default::default()
+            },
+        );
+
+        m.set_rsp_mode(RspMode::Hybrid);
+        m.bus.write_u32(0x0408_0000, 0);
+        m.bus.write_u32(0x0404_0010, (1 << 0) | (1 << 2));
+        assert_ne!(m.bus.rsp.status & SP_STATUS_HALT, 0);
+        assert_eq!(m.bus.rsp.lle.gpr[29], 0);
+
+        m.set_rsp_mode(RspMode::LleOnly);
+        m.bus.write_u32(0x0408_0000, 0);
+        m.bus.write_u32(0x0404_0010, (1 << 0) | (1 << 2));
+        assert_eq!(m.bus.rsp.status & SP_STATUS_HALT, 0);
+        m.run_cycles(50);
+        assert_eq!(m.bus.rsp.lle.gpr[29], 0x1234);
+    }
+
+    // 3. Self-looping G_DL fence rolls back to LLE in Hybrid without dirtying RDP state.
+    {
+        let mut m = Machine::blank(DEFAULT_RDRAM_BYTES);
+        let udata = 0x0001_0000u32;
+        let dl = 0x0002_0000u32;
+        for (i, &b) in b"RSP Gfx ucode F3DEX2 fifo 2.08\0".iter().enumerate() {
+            m.bus.write_u8(udata + i as u32, b);
+        }
+        // DL: G_SETFILLCOLOR 0xDEAD_BEEF, then self-looping G_DL (`de010000 00020008`).
+        m.bus.write_u32(dl, 0xF700_0000);
+        m.bus.write_u32(dl + 4, 0xDEAD_BEEF);
+        m.bus.write_u32(dl + 8, 0xDE01_0000);
+        m.bus.write_u32(dl + 12, dl + 8);
+
+        load_imem_program(&mut m, 0, &lle_sentinel);
+        write_ostask_full(
+            &mut m,
+            &OsTask {
+                task_type: OS_TASK_GFX,
+                ucode_boot: 0x8000_0100,
+                ucode_boot_size: 0x100,
+                ucode: 0x8001_8000,
+                ucode_size: 0x1000,
+                ucode_data: udata,
+                ucode_data_size: 0x800,
+                data_ptr: dl,
+                data_size: 16,
+                ..Default::default()
+            },
+        );
+
+        m.set_rsp_mode(RspMode::Hybrid);
+        m.bus.write_u32(0x0408_0000, 0);
+        m.bus.write_u32(0x0404_0010, (1 << 0) | (1 << 2));
+        assert_eq!(
+            m.bus.rsp.status & SP_STATUS_HALT,
+            0,
+            "must fall back to LLE"
+        );
+        assert_eq!(m.bus.rdp.state.fill_color, 0, "must not dirty RDP state");
+
+        m.run_cycles(50);
+        assert_ne!(m.bus.rsp.status & SP_STATUS_HALT, 0);
+        assert_eq!(m.bus.rsp.lle.gpr[29], 0x1234);
+    }
+
+    // 4. Audio task with data_size == 2 (models MusyX) routes to LLE in Hybrid.
+    {
+        let mut m = Machine::blank(DEFAULT_RDRAM_BYTES);
+        let udata = 0x0001_0000u32;
+        let list = 0x0002_0000u32;
+        load_imem_program(&mut m, 0, &lle_sentinel);
+        write_ostask_full(
+            &mut m,
+            &OsTask {
+                task_type: OS_TASK_AUDIO,
+                ucode_boot: 0x8000_0100,
+                ucode_boot_size: 0x100,
+                ucode: 0x8001_8000,
+                ucode_size: 0x1000,
+                ucode_data: udata,
+                ucode_data_size: 0x800,
+                data_ptr: list,
+                data_size: 2,
+                ..Default::default()
+            },
+        );
+
+        m.set_rsp_mode(RspMode::Hybrid);
+        m.bus.write_u32(0x0408_0000, 0);
+        m.bus.write_u32(0x0404_0010, (1 << 0) | (1 << 2));
+        assert_eq!(m.bus.rsp.status & SP_STATUS_HALT, 0, "MusyX must run LLE");
+
+        m.run_cycles(50);
+        assert_ne!(m.bus.rsp.status & SP_STATUS_HALT, 0);
+        assert_eq!(m.bus.rsp.lle.gpr[29], 0x1234);
+    }
+}
+
+#[ignore = "performance microbenchmark: run with --ignored --release --nocapture"]
+#[test]
+fn rsp_lle_frame_time() {
+    let mut m = Machine::blank(DEFAULT_RDRAM_BYTES);
+    // 10-instruction mixed SU (60%: 6 ops) + VU (40%: 4 ops) inner loop:
+    //   0x000: ADDIU r1, r0, 104166  (init)
+    // loop @ 0x004:
+    //   0x004: LQV   v1, 0(r0)       (VU)
+    //   0x008: ADDIU r2, r2, 1       (SU)
+    //   0x00C: VMULF v2, v1, v1[0]   (VU)
+    //   0x010: SLL   r3, r2, 1       (SU)
+    //   0x014: VADD  v3, v2, v1      (VU)
+    //   0x018: AND   r4, r3, r2      (SU)
+    //   0x01C: SQV   v3, 0x10(r0)    (VU)
+    //   0x020: ADDIU r1, r1, -1      (SU)
+    //   0x024: BNE   r1, r0, loop    (SU)
+    //   0x028: NOP                   (SU)
+    //   0x02C: BREAK
+    //Wait: 104,166 * 10 = 1,041,660 + init (1) + post-loop/extra (6) = 1,041,667 ops!
+    let prog = [
+        u_type(0x0F, 0, 1, 1),     // 0x000: LUI r1, 1
+        u_type(0x0D, 1, 1, 38629), // 0x004: ORI r1, r1, 38629 => 104165
+        // loop @ 0x008 (10 ops/iter * 104165 = 1,041,650 + 2 init + 15 tail = 1,041,667):
+        lwc2(1, 0, 0x04, 0, 0),    // 0x008: LQV v1, 0(r0)
+        i_type(0x09, 2, 2, 1),     // 0x00C: ADDIU r2, r2, 1
+        cop2_vu(2, 1, 1, 0, 0x00), // 0x010: VMULF v2, v1, v1
+        r_type(0, 2, 3, 1, 0x00),  // 0x014: SLL r3, r2, 1
+        cop2_vu(3, 2, 1, 0, 0x10), // 0x018: VADD v3, v2, v1
+        r_type(3, 2, 4, 0, 0x24),  // 0x01C: AND r4, r3, r2
+        swc2(3, 0, 0x04, 0, 1),    // 0x020: SQV v3, 0x10(r0)
+        i_type(0x09, 1, 1, -1),    // 0x024: ADDIU r1, r1, -1
+        i_type(0x05, 1, 0, -9),    // 0x028: BNE r1, r0, 0x008
+        NOP,                       // 0x02C
+        // 14 padding ops + BREAK = 15 ops -> total 2 + 1,041,650 + 15 = 1,041,667 ops
+        NOP,
+        NOP,
+        NOP,
+        NOP,
+        NOP,
+        NOP,
+        NOP,
+        NOP,
+        NOP,
+        NOP,
+        NOP,
+        NOP,
+        NOP,
+        NOP,
+        BREAK_OP,
+    ];
+    for i in 0..8u16 {
+        m.bus.rsp.dmem[(i as usize) * 2..(i as usize) * 2 + 2]
+            .copy_from_slice(&(0x1000u16 + i).to_be_bytes());
+    }
+    load_imem_program(&mut m, 0, &prog);
+    unhalt_lle(&mut m, 0, 0);
+
+    let start = Instant::now();
+    // 1,562,501 CPU cycles = 1,041,667 RCP cycles (2/3 clock ratio).
+    tick_rsp(&mut m, 1_562_501);
+    let elapsed = start.elapsed();
+
+    assert_ne!(m.bus.rsp.status & SP_STATUS_BROKE, 0);
+    assert_eq!(m.bus.rsp.lle.instr_count, 1_041_667);
+    println!(
+        "rsp_lle_frame_time: {:.3} ms/frame (1041667 mixed SU+VU ops)",
+        elapsed.as_secs_f64() * 1000.0
+    );
 }

@@ -235,7 +235,9 @@ pub fn exec_lwc2(core: &mut RspCore, dmem: &[u8; 0x1000], raw: u32) {
                 core.vpr[(base_reg | ((i + k) & 7)) & 31][i] = *w;
             }
         }
-        _ => {}
+        _ => {
+            core.vu_stub_count = core.vu_stub_count.wrapping_add(1);
+        }
     }
 }
 
@@ -329,7 +331,9 @@ pub fn exec_swc2(core: &mut RspCore, dmem: &mut [u8; 0x1000], raw: u32) {
                 dmem[((addr + (i * 2 + 1) as u32) & DMEM_MASK) as usize] = word as u8;
             }
         }
-        _ => {}
+        _ => {
+            core.vu_stub_count = core.vu_stub_count.wrapping_add(1);
+        }
     }
 }
 

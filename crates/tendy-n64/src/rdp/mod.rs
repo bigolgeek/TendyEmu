@@ -205,7 +205,9 @@ impl Rdp {
         match paddr & 0x1C {
             0x00 => {
                 if (self.status & DPC_STATUS_START_VALID) == 0 {
-                    self.pending_start = val & 0x00FF_FFF8;
+                    let aligned = val & 0x00FF_FFF8;
+                    self.start = aligned;
+                    self.pending_start = aligned;
                     self.status |= DPC_STATUS_START_VALID;
                 }
             }
@@ -283,22 +285,24 @@ impl Rdp {
     fn process_dma(&mut self, rdram: &mut Rdram, dmem: &[u8; SP_DMEM_SIZE], mi: &mut Mi) {
         if (self.status & DPC_STATUS_START_VALID) != 0 {
             self.start = self.pending_start;
-            self.current = self.pending_start;
+            self.current = self.start;
             self.status &= !DPC_STATUS_START_VALID;
         }
         self.status &= !DPC_STATUS_END_VALID;
 
         let xbus = (self.status & DPC_STATUS_XBUS_DMEM_DMA) != 0;
-        if xbus {
-            let mut cur = self.current & 0x0FF8;
-            let end = self.end & 0x0FF8;
-            if cur >= end {
-                return;
-            }
-            self.status |= DPC_STATUS_PIPE_BUSY | DPC_STATUS_CMD_BUSY | DPC_STATUS_START_GCLK;
-            while cur < end {
-                let off = cur as usize;
-                let word = u64::from_be_bytes([
+        let mut cur = self.current & 0x00FF_FFF8;
+        let end = self.end & 0x00FF_FFF8;
+        if cur >= end {
+            return;
+        }
+        self.status |= DPC_STATUS_PIPE_BUSY | DPC_STATUS_CMD_BUSY | DPC_STATUS_START_GCLK;
+        while cur < end {
+            let word = if xbus {
+                // Keep 24-bit bounds so `DPC_END == 0x1000` drains to the end of DMEM
+                // without wrapping to 0 before the loop check (n64brew, "RDP/Interface").
+                let off = (cur & 0x0FF8) as usize;
+                u64::from_be_bytes([
                     dmem[off],
                     dmem[off + 1],
                     dmem[off + 2],
@@ -307,24 +311,13 @@ impl Rdp {
                     dmem[off + 5],
                     dmem[off + 6],
                     dmem[off + 7],
-                ]);
-                cur += 8;
-                self.current = cur;
-                self.push_fifo_word(word, rdram);
-            }
-        } else {
-            let mut cur = self.current & 0x00FF_FFF8;
-            let end = self.end & 0x00FF_FFF8;
-            if cur >= end {
-                return;
-            }
-            self.status |= DPC_STATUS_PIPE_BUSY | DPC_STATUS_CMD_BUSY | DPC_STATUS_START_GCLK;
-            while cur < end {
-                let word = rdram.read_u64(cur);
-                cur = cur.wrapping_add(8);
-                self.current = cur;
-                self.push_fifo_word(word, rdram);
-            }
+                ])
+            } else {
+                rdram.read_u64(cur)
+            };
+            cur = cur.wrapping_add(8) & 0x00FF_FFF8;
+            self.current = cur;
+            self.push_fifo_word(word, rdram);
         }
 
         self.status &= !(DPC_STATUS_CMD_BUSY | DPC_STATUS_DMA_BUSY);

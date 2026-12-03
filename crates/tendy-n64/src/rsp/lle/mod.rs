@@ -9,6 +9,7 @@ pub mod lsu;
 pub mod rcp_lut;
 pub mod scalar;
 pub mod vector_alu;
+pub mod vector_mul;
 
 use crate::mi::Mi;
 use crate::rdp::Rdp;
@@ -51,6 +52,8 @@ pub struct RspCore {
     pub div_out: u32,
     /// Diagnostic counter of stubbed VU instructions executed before VU lanes land.
     pub vu_stub_count: u64,
+    /// Diagnostic counter of executed LLE RSP instructions (not part of save state).
+    pub instr_count: u64,
     /// 12-bit byte address (`& 0x0FFC`) of the next instruction (branch delay-slot target).
     pub next_pc: u16,
     /// Vector Carry Out control register (`CFC2`/`CTC2 $0`: bits `7:0` carry, `15:8` ne).
@@ -90,6 +93,7 @@ impl RspCore {
             gpr: [0; 32],
             div_out: 0,
             vu_stub_count: 0,
+            instr_count: 0,
             next_pc: 4,
             vco: 0,
             vcc: 0,
@@ -112,6 +116,7 @@ impl RspCore {
         self.gpr = [0; 32];
         self.div_out = 0;
         self.vu_stub_count = 0;
+        self.instr_count = 0;
         self.next_pc = 4;
         self.vco = 0;
         self.vcc = 0;
@@ -165,6 +170,7 @@ impl RspCore {
         }
         self.ensure_decoded(ctx.imem);
 
+        let mut executed = 0u64;
         for _ in 0..rsp_cycles {
             let cur_pc = *ctx.pc & 0x0FFC;
             let op = self.imem_cache[(cur_pc >> 2) as usize];
@@ -176,6 +182,7 @@ impl RspCore {
             self.in_delay_slot = false;
 
             scalar::step_op(self, op, delay_pc, ctx);
+            executed += 1;
 
             // Re-decode immediately if MTC0 DMA modified IMEM mid-quantum.
             if self.imem_dirty {
@@ -187,6 +194,7 @@ impl RspCore {
                 break;
             }
         }
+        self.instr_count = self.instr_count.wrapping_add(executed);
     }
 
     /// Serializes all architectural `RspCore` state inside the `"rsp"` save-state section.
