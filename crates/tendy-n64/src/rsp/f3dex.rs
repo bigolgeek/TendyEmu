@@ -10,7 +10,7 @@ use crate::rdram::Rdram;
 
 use super::OsTask;
 use super::gfx_hle::{
-    GfxHleState, MAX_F3DEX2_DL_DEPTH, find_subslice, read_ucode_data, unpack_f3dex2_tri,
+    GfxHleState, GfxUcode, MAX_F3DEX2_DL_DEPTH, find_subslice, read_ucode_data, unpack_f3dex2_tri,
 };
 
 /// Maximum display list call stack depth in F3DEX (`ultra64.ca` `gSPDisplayList`).
@@ -89,6 +89,7 @@ fn unpack_vtx(w0: u32) -> (usize, usize) {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn dispatch(
     state: &mut GfxHleState,
+    active_ucode: &mut GfxUcode,
     w0: u32,
     w1: u32,
     dl_stack: &mut [u32; MAX_F3DEX2_DL_DEPTH],
@@ -104,8 +105,11 @@ pub(super) fn dispatch(
             state.load_vertices(v0, n, w1, rdram);
             false
         }
+        // `gSPLoadUcodeEx` (`G_RDPHALF_1` `0xB4` + `G_LOAD_UCODE` `0xAF`) dynamically
+        // switches microcode (e.g. F3DEX <-> S2DEX 1.x) within one task (`ultra64.ca`
+        // `gbi.h` `#ifdef F3DEX_GBI`, Programming Manual Ch. 25).
         G_LOAD_UCODE => {
-            state.skipped_commands += 1;
+            state.try_load_ucode(active_ucode, w0, w1, rdram);
             false
         }
         G_BRANCH_Z => {

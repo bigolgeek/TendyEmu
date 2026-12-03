@@ -7,7 +7,7 @@ each release from `changelog.d/`.
 
 ### Added
 
-- Nintendo 64: cartridges (`.z64`, `.v64`, `.n64`, and `.rom`) now open in the app with Fast3D, F3DEX, and F3DEX2 graphics, ABI1/ABI2 audio, EEPROM/SRAM/FlashRAM cartridge saves, Controller Pak and Rumble Pak support, and save states. Rewind is not offered yet for N64, and other later graphics microcodes (such as S2DEX) are not yet supported (#170, #175).
+- Nintendo 64: cartridges (`.z64`, `.v64`, `.n64`, and `.rom`) now open in the app with Fast3D, F3DEX, F3DEX2, and S2DEX/S2DEX2 graphics, ABI1/ABI2 audio, EEPROM/SRAM/FlashRAM cartridge saves, Controller Pak and Rumble Pak support, and save states. Rewind is not offered yet for N64, and other later graphics microcodes (such as L3DEX and L3DEX2) are not yet supported (#170, #175).
 
 ## 0.3.0
 

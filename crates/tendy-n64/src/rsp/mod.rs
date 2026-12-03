@@ -5,6 +5,7 @@
 pub mod audio_hle;
 mod f3dex;
 pub mod gfx_hle;
+pub mod s2dex;
 
 use crate::mi::{Mi, MiInterrupt};
 use crate::rdp::Rdp;
