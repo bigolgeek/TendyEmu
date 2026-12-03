@@ -105,7 +105,21 @@ impl Machine {
     /// Executes `count` CPU steps with synchronous bus advancement.
     pub fn run_steps(&mut self, count: u64) {
         let mut batched = BatchedBus::new(&mut self.bus);
-        for _ in 0..count {
+        let mut remaining = count;
+        let mut prev_pc = self.cpu.pc;
+        while remaining > 0 {
+            if self.cpu.pc < prev_pc {
+                let skipped = try_skip_idle_loop(&mut self.cpu, &mut batched, remaining);
+                if skipped > 0 {
+                    remaining -= skipped;
+                    prev_pc = self.cpu.pc;
+                    if batched.pending_cycles >= batched.next_event {
+                        batched.flush_and_recompute();
+                    }
+                    continue;
+                }
+            }
+            prev_pc = self.cpu.pc;
             let prev = self.cpu.cycles;
             self.cpu.step(&mut batched);
             let stall = batched.bus.take_stall_cycles();
@@ -116,6 +130,7 @@ impl Machine {
                 }
             }
             batched.pending_cycles += self.cpu.cycles.wrapping_sub(prev);
+            remaining -= 1;
             if batched.dirty || batched.pending_cycles >= batched.next_event {
                 batched.flush_and_recompute();
             }
@@ -127,7 +142,20 @@ impl Machine {
     pub fn run_cycles(&mut self, cycles: u64) {
         let target = self.cpu.cycles.saturating_add(cycles);
         let mut batched = BatchedBus::new(&mut self.bus);
+        let mut prev_pc = self.cpu.pc;
         while self.cpu.cycles < target {
+            if self.cpu.pc < prev_pc {
+                let budget = target.saturating_sub(self.cpu.cycles);
+                let skipped = try_skip_idle_loop(&mut self.cpu, &mut batched, budget);
+                if skipped > 0 {
+                    prev_pc = self.cpu.pc;
+                    if batched.pending_cycles >= batched.next_event {
+                        batched.flush_and_recompute();
+                    }
+                    continue;
+                }
+            }
+            prev_pc = self.cpu.pc;
             let prev = self.cpu.cycles;
             self.cpu.step(&mut batched);
             let stall = batched.bus.take_stall_cycles();
@@ -290,7 +318,22 @@ impl Machine {
         let start_cycles = self.cpu.cycles;
         self.bus.vi.clear_frame_ready();
         let mut batched = BatchedBus::new(&mut self.bus);
+        let mut prev_pc = self.cpu.pc;
         loop {
+            if self.cpu.pc < prev_pc {
+                let skipped = try_skip_idle_loop(&mut self.cpu, &mut batched, u64::MAX);
+                if skipped > 0 {
+                    prev_pc = self.cpu.pc;
+                    if batched.pending_cycles >= batched.next_event {
+                        batched.flush_and_recompute();
+                        if batched.bus.vi.take_frame_ready() {
+                            break;
+                        }
+                    }
+                    continue;
+                }
+            }
+            prev_pc = self.cpu.pc;
             let prev = self.cpu.cycles;
             self.cpu.step(&mut batched);
             let stall = batched.bus.take_stall_cycles();
@@ -577,6 +620,62 @@ impl Machine {
         self.decode_state(blob)
             .map_err(|err| CoreStateError::from(err).into_refusal())
     }
+}
+
+/// Fast-forwards a 2-instruction unconditional kernel KSEG0/KSEG1 idle spin loop (`J self; NOP`
+/// or `BEQ/BEQL/BLEZ/BGEZ r0, -1; NOP`) up to the next bus event or COP0 Compare match.
+#[inline]
+fn try_skip_idle_loop(cpu: &mut Cpu, batched: &mut BatchedBus<'_>, budget: u64) -> u64 {
+    if budget < 2
+        || cpu.in_delay_slot
+        || cpu.next_pc != cpu.pc.wrapping_add(4)
+        || (cpu.pc & 3) != 0
+        || cpu.pc.wrapping_sub(0xFFFF_FFFF_8000_0000) >= 0x4000_0000
+        || !cpu.cop0.is_kernel()
+        || cpu.cop0.interrupt_pending(batched.bus.mi.irq_pending())
+    {
+        return 0;
+    }
+    let paddr = (cpu.pc as u32) & 0x1FFF_FFFF;
+    if paddr >= 0x03EF_FFF8 {
+        return 0;
+    }
+    let i1 = batched.bus.rdram.read_u32(paddr + 4);
+    if i1 != 0 {
+        return 0;
+    }
+    let i0 = batched.bus.rdram.read_u32(paddr);
+    if !is_unconditional_self_loop(cpu.pc, i0) {
+        return 0;
+    }
+    let rem_bus = batched.next_event.saturating_sub(batched.pending_cycles);
+    let cyc_to_cmp = cpu.cop0.cycles_to_compare();
+    let max_skip = rem_bus.min(cyc_to_cmp.saturating_sub(1)).min(budget);
+    let skip = max_skip & !1;
+    if skip == 0 {
+        return 0;
+    }
+    cpu.cycles = cpu.cycles.wrapping_add(skip);
+    cpu.instructions = cpu.instructions.wrapping_add(skip);
+    cpu.cop0.advance_even_cycles_no_compare(skip);
+    batched.pending_cycles += skip;
+    skip
+}
+
+#[inline]
+fn is_unconditional_self_loop(pc: u64, i0: u32) -> bool {
+    if matches!(
+        i0,
+        0x1000_FFFF | 0x5000_FFFF | 0x1800_FFFF | 0x5800_FFFF | 0x0401_FFFF | 0x0403_FFFF
+    ) {
+        return true;
+    }
+    if (i0 >> 26) == 0x02 {
+        let delay_pc = pc.wrapping_add(4);
+        let target = (delay_pc & 0xFFFF_FFFF_F000_0000) | (u64::from(i0 & 0x03FF_FFFF) << 2);
+        return target == pc;
+    }
+    false
 }
 
 /// Bus adapter used by `Machine::run_frame` / `run_cycles` / `run_steps` to batch peripheral
