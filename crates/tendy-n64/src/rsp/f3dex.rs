@@ -8,10 +8,13 @@
 
 use crate::rdram::Rdram;
 
+#[cfg(test)]
 use super::OsTask;
 use super::gfx_hle::{
-    GfxHleState, GfxUcode, MAX_F3DEX2_DL_DEPTH, find_subslice, read_ucode_data, unpack_f3dex2_tri,
+    GfxHleState, GfxUcode, MAX_F3DEX2_DL_DEPTH, find_subslice, unpack_f3dex2_tri,
 };
+#[cfg(test)]
+use super::gfx_hle::read_ucode_data;
 
 /// Maximum display list call stack depth in F3DEX (`ultra64.ca` `gSPDisplayList`).
 pub(super) const MAX_F3DEX_DL_DEPTH: usize = 18;
@@ -62,6 +65,7 @@ pub(super) fn detect_vtx_cache_size(buf: &[u8]) -> Option<usize> {
 }
 
 /// Returns the F3DEX/F3DEX2 vertex cache capacity for `task` from `OSTask.ucode_data`.
+#[cfg(test)]
 pub(super) fn task_vtx_cache_size(task: &OsTask, rdram: &Rdram) -> usize {
     let buf = read_ucode_data(task, rdram);
     detect_vtx_cache_size(&buf).unwrap_or(MAX_F3DEX_VTX_CACHE)
