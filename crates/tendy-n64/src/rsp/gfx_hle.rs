@@ -1269,8 +1269,10 @@ impl GfxHleState {
     }
 
     fn cmd_f3dex2_moveword(&mut self, w0: u32, w1: u32) {
-        let offset = ((w0 >> 8) & 0xFFFF) as u16;
-        let index = (w0 & 0xFF) as u8;
+        // F3DEX2 `gMoveWd` packs `index` in bits [23:16] and `offset` in bits [15:0]
+        // (`libultra gbi.h` `#ifdef F3DEX_GBI_2`).
+        let index = ((w0 >> 16) & 0xFF) as u8;
+        let offset = (w0 & 0xFFFF) as u16;
         match index {
             G_MW_MATRIX => self.moveword_matrix(offset, w1),
             G_MW_NUMLIGHT => {
