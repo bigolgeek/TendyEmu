@@ -929,21 +929,29 @@ fn unknown_and_unsupported_ucode_handled_without_panic() {
     assert_eq!(identify_ucode(&garbage_task, &rdram), GfxUcode::Unknown);
     assert!(run_gfx_task(&garbage_task, &dmem, &rdram).is_empty());
 
-    // 3. Out-of-scope F3DAM / L3DEX / L3DEX2 ucode strings -> Unsupported, empty output, no panic.
-    for banner in [
-        b"RSP Gfx ucode F3DAM 1.00\0".as_slice(),
-        b"RSP Gfx ucode L3DEX2 2.08\0".as_slice(),
-        b"RSP Gfx ucode L3DEX 1.23\0".as_slice(),
+    // 3. Undocumented F3DAM stays Unsupported (counted no-op); L3DEX / L3DEX2 are supported.
+    write_bytes(&mut rdram, 0x0001_1000, b"RSP Gfx ucode F3DAM 1.00\0");
+    let f3dam_task = OsTask {
+        task_type: OS_TASK_GFX,
+        ucode_data: 0x0001_1000,
+        ucode_data_size: 64,
+        ..Default::default()
+    };
+    assert_eq!(identify_ucode(&f3dam_task, &rdram), GfxUcode::Unsupported);
+    assert!(run_gfx_task(&f3dam_task, &dmem, &rdram).is_empty());
+
+    for (banner, expected) in [
+        (b"RSP Gfx ucode L3DEX2 2.08\0".as_slice(), GfxUcode::L3dex2),
+        (b"RSP Gfx ucode L3DEX 1.23\0".as_slice(), GfxUcode::L3dex),
     ] {
-        write_bytes(&mut rdram, 0x0001_1000, banner);
+        write_bytes(&mut rdram, 0x0001_1100, banner);
         let task = OsTask {
             task_type: OS_TASK_GFX,
-            ucode_data: 0x0001_1000,
+            ucode_data: 0x0001_1100,
             ucode_data_size: 64,
             ..Default::default()
         };
-        assert_eq!(identify_ucode(&task, &rdram), GfxUcode::Unsupported);
-        assert!(run_gfx_task(&task, &dmem, &rdram).is_empty());
+        assert_eq!(identify_ucode(&task, &rdram), expected);
     }
 
     // F3DEX v1 and F3DEX2 variants are supported (`GfxUcode::F3dex`, `GfxUcode::F3dex2`).
@@ -1721,11 +1729,11 @@ fn ucode_id_string_version_table() {
             GfxUcode::S2dex2,
         ),
         (b"RSP Gfx ucode S2DEX2 fifo 2.08\0", GfxUcode::S2dex2),
-        // Unsupported families (both v1 and 2.xx)
+        // L3DEX v1 / L3DEX2 and undocumented F3DAM
         (b"RSP Gfx ucode F3DAM 1.00\0", GfxUcode::Unsupported),
-        (b"RSP Gfx ucode L3DEX 1.23\0", GfxUcode::Unsupported),
-        (b"RSP Gfx ucode L3DEX fifo 2.06\0", GfxUcode::Unsupported),
-        (b"RSP Gfx ucode L3DEX2 xbus 2.08\0", GfxUcode::Unsupported),
+        (b"RSP Gfx ucode L3DEX 1.23\0", GfxUcode::L3dex),
+        (b"RSP Gfx ucode L3DEX fifo 2.06\0", GfxUcode::L3dex2),
+        (b"RSP Gfx ucode L3DEX2 xbus 2.08\0", GfxUcode::L3dex2),
     ];
 
     let addr = 0x0001_0000u32;
@@ -2470,7 +2478,7 @@ fn f3dex_ucode_identification() {
         (
             0x1200,
             b"RSP Gfx ucode L3DEX 1.23\0".as_slice(),
-            GfxUcode::Unsupported,
+            GfxUcode::L3dex,
         ),
         (
             0x1300,
@@ -3094,4 +3102,211 @@ fn f3dex2_moveword_segment_texture_end_to_end() {
         "18b0da2b0616c025",
         "f3dex2_moveword_segment_texture_end_to_end framebuffer pin"
     );
+}
+
+#[test]
+fn l3dex_v1_line3d_renders_thin_and_wide_lines_without_culling() {
+    use tendy_n64::rdp::Rdp;
+    let mut rdram = Rdram::new_4mb();
+    let mut rdp = Rdp::new();
+
+    const FB_ADDR: u32 = 0x0010_0000;
+    const UCODE_DATA_ADDR: u32 = 0x0001_0000;
+    const VP_ADDR: u32 = 0x0002_0000;
+    const PROJ_ADDR: u32 = 0x0002_0100;
+    const VTX_ADDR: u32 = 0x0002_0200;
+    const DL_ADDR: u32 = 0x0003_0000;
+
+    write_bytes(
+        &mut rdram,
+        UCODE_DATA_ADDR,
+        b"RSP Gfx ucode L3DEX         1.23 Yoshitaka Yasumoto Nintendo.\0",
+    );
+    // Viewport: `x_screen = 160 + ob.x`, `y_screen = 120 + ob.y` (1/128 projection, vscale=(512, 512)).
+    write_viewport(&mut rdram, VP_ADDR, [512, 512, 511, 0], [640, 480, 511, 0]);
+    write_mtx(
+        &mut rdram,
+        PROJ_ADDR,
+        &[
+            [0x0000_0200, 0, 0, 0],
+            [0, 0x0000_0200, 0, 0],
+            [0, 0, 0x0000_0200, 0],
+            [0, 0, 0, 0x0001_0000],
+        ],
+    );
+    // v0..v1: horizontal thin line (`wd=0` -> 1.5 px) at y=60 (`ob.y=-60`), flat-shaded from v1 (`flag=1`, green).
+    write_vtx(
+        &mut rdram,
+        VTX_ADDR,
+        [-40, -60, 0],
+        [0, 0],
+        [255, 0, 0, 255],
+    );
+    write_vtx(
+        &mut rdram,
+        VTX_ADDR + 16,
+        [40, -60, 0],
+        [0, 0],
+        [0, 255, 0, 255],
+    );
+    // v2..v3: horizontal wide line (`wd=18` -> 1.5 + 9.0 = 10.5 px) at y=160 (`ob.y=+40`), flat-shaded from v2 (`flag=0`, blue).
+    write_vtx(
+        &mut rdram,
+        VTX_ADDR + 32,
+        [-40, 40, 0],
+        [0, 0],
+        [0, 0, 255, 255],
+    );
+    write_vtx(
+        &mut rdram,
+        VTX_ADDR + 48,
+        [40, 40, 0],
+        [0, 0],
+        [255, 255, 0, 255],
+    );
+
+    let dl = [
+        (((G_SETCIMG as u32) << 24) | (2 << 19) | 319, FB_ADDR),
+        ((G_SETSCISSOR as u32) << 24, ((320 << 2) << 12) | (240 << 2)),
+        cmd_othermode(G_SETOTHERMODE_H, 20, 2, 3 << 20), // CYCLE_FILL
+        ((G_SETFILLCOLOR as u32) << 24, 0x0001_0001),
+        (
+            ((G_F3D_FILLRECT as u32) << 24) | (319 << 14) | (239 << 2),
+            0,
+        ),
+        ((G_RDPPIPESYNC as u32) << 24, 0),
+        cmd_othermode(G_SETOTHERMODE_H, 20, 2, 0), // CYCLE_1
+        // G_CC_SHADE: `(0 - 0) * 0 + SHADE`.
+        ((G_SETCOMBINE as u32) << 24 | 0x00FF_FFFF, 0xFFFE_793C),
+        // Enable G_SHADE + G_CULL_FRONT + G_CULL_BACK: lines must ignore polygon culling.
+        (
+            (G_SETGEOMETRYMODE as u32) << 24,
+            G_SHADE | G_CULL_FRONT | G_CULL_BACK,
+        ),
+        cmd_movemem(G_MV_VIEWPORT, 16, VP_ADDR),
+        cmd_mtx(PROJ_ADDR, G_MTX_PROJECTION | G_MTX_LOAD | G_MTX_NOPUSH),
+        // F3DEX v1 `G_VTX` (`0x04`): load 4 vertices into slot 0.
+        ((G_VTX as u32) << 24 | (4 << 10) | 63, VTX_ADDR),
+        // `G_TRI1` (`0xBF`) must be a no-op under L3DEX.
+        ((G_TRI1 as u32) << 24, 0x0000_0204),
+        // `G_LINE3D` (`0xB5`): v0->v1, wd=0, flag=1 -> green 1.5px line at y=60.
+        (0xB500_0000, (1 << 24) | (2 << 8)),
+        // `G_LINE3D` (`0xB5`): v2->v3, wd=18 (half_w = 5.25 px), flag=0 -> blue 10.5px band at y=160.
+        (0xB500_0000, (4 << 16) | (6 << 8) | 18),
+        ((G_RDPFULLSYNC as u32) << 24, 0),
+        ((G_ENDDL as u32) << 24, 0),
+    ];
+    write_dl(&mut rdram, DL_ADDR, &dl);
+
+    let task = OsTask {
+        task_type: OS_TASK_GFX,
+        ucode_data: UCODE_DATA_ADDR,
+        ucode_data_size: 64,
+        data_ptr: DL_ADDR,
+        ..Default::default()
+    };
+    assert_eq!(identify_ucode(&task, &rdram), GfxUcode::L3dex);
+    let words = run_gfx_task(&task, &[0u8; SP_DMEM_SIZE], &rdram);
+    rdp.run_commands(&words, &mut rdram);
+
+    let read_px =
+        |ram: &Rdram, x: u32, y: u32| -> u16 { ram.read_u16(FB_ADDR + (y * 320 + x) * 2) };
+    // Background is black (`0x0001`).
+    assert_eq!(read_px(&rdram, 10, 10), 0x0001);
+    // Thin line at y=60 (`x=120..200`) is green (`g5=31`).
+    assert_eq!(read_px(&rdram, 160, 60), (31 << 6) | 1);
+    assert_eq!(read_px(&rdram, 160, 62), 0x0001);
+    // Wide line (`10.5` px centered at y=160) covers y=156..164 in blue (`b5=31`), outside is black.
+    assert_eq!(read_px(&rdram, 160, 156), (31 << 1) | 1);
+    assert_eq!(read_px(&rdram, 160, 160), (31 << 1) | 1);
+    assert_eq!(read_px(&rdram, 160, 164), (31 << 1) | 1);
+    assert_eq!(read_px(&rdram, 160, 150), 0x0001);
+}
+
+#[test]
+fn l3dex2_v2_line3d_and_load_ucode_renders_lines() {
+    use f3dex2_gbi::*;
+    use tendy_n64::rdp::Rdp;
+    let mut rdram = Rdram::new_4mb();
+    let mut rdp = Rdp::new();
+
+    const FB_ADDR: u32 = 0x0010_0000;
+    const F3DEX2_DATA: u32 = 0x0001_0000;
+    const L3DEX2_DATA: u32 = 0x0001_0400;
+    const VP_ADDR: u32 = 0x0002_0000;
+    const PROJ_ADDR: u32 = 0x0002_0100;
+    const VTX_ADDR: u32 = 0x0002_0200;
+    const DL_ADDR: u32 = 0x0003_0000;
+
+    write_bytes(&mut rdram, F3DEX2_DATA, b"RSP Gfx ucode F3DEX2 fifo 2.08\0");
+    write_bytes(
+        &mut rdram,
+        L3DEX2_DATA,
+        b"RSP Gfx ucode L3DEX       fifo 2.08\0",
+    );
+    write_viewport(&mut rdram, VP_ADDR, [512, 512, 511, 0], [640, 480, 511, 0]);
+    write_mtx(
+        &mut rdram,
+        PROJ_ADDR,
+        &[
+            [0x0000_0200, 0, 0, 0],
+            [0, 0x0000_0200, 0, 0],
+            [0, 0, 0x0000_0200, 0],
+            [0, 0, 0, 0x0001_0000],
+        ],
+    );
+    // Vertical line at x=160 (`ob.x=0`) from y=80 (`ob.y=-40`) to y=140 (`ob.y=+20`), red.
+    write_vtx(&mut rdram, VTX_ADDR, [0, -40, 0], [0, 0], [255, 0, 0, 255]);
+    write_vtx(
+        &mut rdram,
+        VTX_ADDR + 16,
+        [0, 20, 0],
+        [0, 0],
+        [255, 0, 0, 255],
+    );
+
+    let dl = [
+        (((G_SETCIMG as u32) << 24) | (2 << 19) | 319, FB_ADDR),
+        ((G_SETSCISSOR as u32) << 24, ((320 << 2) << 12) | (240 << 2)),
+        cmd_othermode(G_SETOTHERMODE_H, 20, 2, 3 << 20), // CYCLE_FILL
+        ((G_SETFILLCOLOR as u32) << 24, 0x0001_0001),
+        (
+            ((G_F3D_FILLRECT as u32) << 24) | (319 << 14) | (239 << 2),
+            0,
+        ),
+        ((G_RDPPIPESYNC as u32) << 24, 0),
+        cmd_othermode(G_SETOTHERMODE_H, 20, 2, 0), // CYCLE_1
+        ((G_SETCOMBINE as u32) << 24 | 0x00FF_FFFF, 0xFFFE_793C),
+        // Switch dynamically from F3DEX2 to L3DEX2 via `G_LOAD_UCODE`.
+        ((G_RDPHALF_1 as u32) << 24, L3DEX2_DATA),
+        ((0xDDu32 << 24) | 0x003F, 0),
+        ((0xD9u32 << 24) | 0x00FF_FFFF, 0x0000_0004), // G_GEOMETRYMODE: G_SHADE
+        ((0xDCu32 << 24) | (1 << 11) | 8, VP_ADDR),   // G_MV_VIEWPORT = 8
+        ((0xDAu32 << 24) | (64 << 16) | 0x07, PROJ_ADDR), // G_MTX proj | load | nopush
+        // F3DEX2 `G_VTX` (`0x01`): load 2 vertices ending at slot 2.
+        ((0x01u32 << 24) | (2 << 12) | (2 << 1), VTX_ADDR),
+        // `G_TRI1` (`0x05`) must be a no-op under L3DEX2.
+        ((0x05u32 << 24) | (2 << 8), 0),
+        // `G_LINE3D` (`0x08`): v0=0, v1=1, wd=6 (1.5 + 3.0 = 4.5 px).
+        ((0x08u32 << 24) | (2 << 8) | 6, 0),
+        ((G_RDPFULLSYNC as u32) << 24, 0),
+        ((G_ENDDL as u32) << 24, 0),
+    ];
+    write_dl(&mut rdram, DL_ADDR, &dl);
+
+    let task = OsTask {
+        task_type: OS_TASK_GFX,
+        ucode_data: F3DEX2_DATA,
+        ucode_data_size: 64,
+        data_ptr: DL_ADDR,
+        ..Default::default()
+    };
+    let words = run_gfx_task(&task, &[0u8; SP_DMEM_SIZE], &rdram);
+    rdp.run_commands(&words, &mut rdram);
+
+    let read_px =
+        |ram: &Rdram, x: u32, y: u32| -> u16 { ram.read_u16(FB_ADDR + (y * 320 + x) * 2) };
+    // Red (`r5=31`) vertical line at x=160, y=100; untouched at x=150, y=100.
+    assert_eq!(read_px(&rdram, 160, 100), (31 << 11) | 1);
+    assert_eq!(read_px(&rdram, 150, 100), 0x0001);
 }
