@@ -48,6 +48,7 @@ impl Machine {
         bus.save = CartSave::for_type(cart.save_type);
         let mut cpu = Cpu::new(0);
         boot_to_ipl3(&mut cpu, &mut bus, &cart, cic);
+        let _ = bus.take_stall_cycles();
         Self {
             cpu,
             bus,
@@ -73,6 +74,7 @@ impl Machine {
         if let Some(ref cart) = self.cart {
             let rdram_bytes = self.bus.rdram.len() as u32;
             boot_hle_ipl3(&mut self.cpu, &mut self.bus, cart, self.cic, rdram_bytes);
+            let _ = self.bus.take_stall_cycles();
         }
     }
 
@@ -82,6 +84,7 @@ impl Machine {
         self.cpu = Cpu::new(0);
         if let Some(ref cart) = self.cart {
             boot_to_ipl3(&mut self.cpu, &mut self.bus, cart, self.cic);
+            let _ = self.bus.take_stall_cycles();
         }
     }
 
