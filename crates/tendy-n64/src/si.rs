@@ -3,7 +3,7 @@
 
 use crate::controller::{ControllerPort, NUM_PORTS, PakKind};
 use crate::mi::{Mi, MiInterrupt};
-use crate::pif::Pif;
+use crate::pif::{JoybusDevice, PIF_CMD_JOYBUS, PIF_CMD_OFFSET, Pif};
 use crate::rdram::Rdram;
 use crate::save::CartSave;
 use crate::state::{StateError, StateReader, StateWriter};
@@ -178,18 +178,20 @@ impl Si {
                 for (i, slot) in pif.ram.iter_mut().enumerate() {
                     *slot = rdram.read_u8(self.dram_addr.wrapping_add(i as u32));
                 }
-                let eeprom = save
-                    .eeprom_mut()
-                    .map(|dev| dev as &mut dyn crate::pif::JoybusDevice);
-                pif.execute_command_with(&mut self.controllers, eeprom);
+                // `WR64B` with `0x3F & 0x01` configures the Joybus frame in PIF RAM and clears
+                // the trigger bit; the actual Joybus handshakes run when `RD64B` reads PIF RAM
+                // back (n64brew, "PIF-NUS", "Serial Interface").
+                pif.ram[PIF_CMD_OFFSET] &= !PIF_CMD_JOYBUS;
             }
             SiDmaDirection::PifToRdram => {
-                // If software wrote directly to PIF RAM via CPU MMIO without WR64B, process any
-                // pending Joybus frame before copying PIF RAM back into RDRAM.
-                let eeprom = save
-                    .eeprom_mut()
-                    .map(|dev| dev as &mut dyn crate::pif::JoybusDevice);
-                pif.execute_command_with(&mut self.controllers, eeprom);
+                // `RD64B` executes the Joybus frame currently in PIF RAM (including repeat polls
+                // issued without another `WR64B`) before copying PIF RAM back into RDRAM, unless
+                // a non-Joybus PIF command bit (0x02 challenge, 0x20/0x40 checksum) is active
+                // (n64brew, "PIF-NUS", "Serial Interface").
+                if (pif.ram[PIF_CMD_OFFSET] & 0x62) == 0 {
+                    let eeprom = save.eeprom_mut().map(|dev| dev as &mut dyn JoybusDevice);
+                    pif.process_joybus_with(&mut self.controllers, eeprom);
+                }
                 for (i, &byte) in pif.ram.iter().enumerate() {
                     rdram.write_u8(self.dram_addr.wrapping_add(i as u32), byte);
                 }

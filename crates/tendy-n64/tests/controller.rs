@@ -578,3 +578,80 @@ fn four_controllers_and_cart_eeprom_share_si_pif_frame() {
     assert_eq!(pif[29], 0x03, "EEPROM RX len");
     assert_eq!(&pif[31..34], &[0x00, 0x80, 0x00], "EEPROM 4K info");
 }
+
+#[test]
+fn si_rd64b_repolls_joybus_frame_without_repeating_wr64b() {
+    let mut machine = Machine::new(synthetic_cart(0x8000_0400));
+    let dram_buf = 0x0001_0000u32;
+
+    // Initial WR64B + RD64B poll with no buttons held (same 8-byte aligned layout used by
+    // libultra: 0xFF padding, TX=1, RX=4, cmd=0x01, 4 RX bytes, 0xFE end).
+    let frame = [0xFFu8, 0x01, 0x04, 0x01, 0, 0, 0, 0, 0xFE];
+    let pif_first = run_si_joybus_dma(&mut machine, dram_buf, &frame);
+    assert_eq!(pif_first[2], 0x04);
+    assert_eq!(&pif_first[4..8], &[0x00, 0x00, 0x00, 0x00]);
+    assert_eq!(pif_first[PIF_CMD_OFFSET] & PIF_CMD_JOYBUS, 0);
+
+    // Update controller state and issue ONLY SI_PIF_AD_RD64B (no new WR64B), as games do on
+    // subsequent controller polls once the read-buttons frame is configured in PIF RAM.
+    machine.set_buttons_for(0, Buttons::A.with(Buttons::START));
+    machine.set_stick(
+        0,
+        Stick {
+            x: 16_384,
+            y: -16_384,
+        },
+    );
+    for i in 0..PIF_RAM_SIZE {
+        machine.bus.rdram.write_u8(dram_buf + i as u32, 0x55);
+    }
+
+    machine.bus.write_u32(SI_DRAM_ADDR, dram_buf);
+    machine.bus.write_u32(SI_PIF_AD_RD64B, PIF_RAM_START);
+    machine.bus.tick(SI_DMA_CYCLES);
+    assert_eq!(machine.bus.read_u32(SI_STATUS) & SI_STATUS_DMA_BUSY, 0);
+    assert_ne!(machine.bus.read_u32(SI_STATUS) & SI_STATUS_INTERRUPT, 0);
+    machine.bus.write_u32(SI_STATUS, 0);
+
+    let pif_repeat: [u8; PIF_RAM_SIZE] =
+        std::array::from_fn(|i| machine.bus.rdram.read_u8(dram_buf + i as u32));
+    assert_eq!(pif_repeat[2], 0x04);
+    assert_eq!(&pif_repeat[4..6], &[0x90, 0x00]);
+    assert_eq!(pif_repeat[6] as i8, 64);
+    assert_eq!(pif_repeat[7] as i8, -64);
+}
+
+#[test]
+fn si_rd64b_skips_joybus_when_non_joybus_command_bit_is_active() {
+    let mut machine = Machine::new(synthetic_cart(0x8000_0400));
+    let dram_buf = 0x0001_0000u32;
+
+    // Simulate a non-Joybus PIF control command (bit 1 = 0x02, CIC challenge/response) with
+    // non-zero payload at byte 0; RD64B must copy it back untouched instead of parsing it as a
+    // Joybus frame.
+    let mut buf = [0u8; PIF_RAM_SIZE];
+    buf[0] = 0x01;
+    buf[1] = 0x04;
+    buf[2] = 0x01;
+    buf[PIF_CMD_OFFSET] = 0x02;
+    for (i, &b) in buf.iter().enumerate() {
+        machine.bus.rdram.write_u8(dram_buf + i as u32, b);
+    }
+
+    machine.bus.write_u32(SI_DRAM_ADDR, dram_buf);
+    machine.bus.write_u32(SI_PIF_AD_WR64B, PIF_RAM_START);
+    machine.bus.tick(SI_DMA_CYCLES);
+    machine.bus.write_u32(SI_STATUS, 0);
+
+    for i in 0..PIF_RAM_SIZE {
+        machine.bus.rdram.write_u8(dram_buf + i as u32, 0xAA);
+    }
+    machine.bus.write_u32(SI_DRAM_ADDR, dram_buf);
+    machine.bus.write_u32(SI_PIF_AD_RD64B, PIF_RAM_START);
+    machine.bus.tick(SI_DMA_CYCLES);
+    machine.bus.write_u32(SI_STATUS, 0);
+
+    let out: [u8; PIF_RAM_SIZE] =
+        std::array::from_fn(|i| machine.bus.rdram.read_u8(dram_buf + i as u32));
+    assert_eq!(out, buf);
+}
