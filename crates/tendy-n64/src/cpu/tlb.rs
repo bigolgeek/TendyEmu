@@ -208,7 +208,7 @@ pub fn translate_vaddr(
     kind: AccessKind,
 ) -> Result<u32, CpuException> {
     // Fast path: 32-bit KSEG0/KSEG1 (`0xFFFF_FFFF_8000_0000..=0xFFFF_FFFF_BFFF_FFFF`) in Kernel mode.
-    if (vaddr >> 30) == 0x03FF_FFFF_FFFE && cop0.is_kernel() {
+    if vaddr.wrapping_sub(0xFFFF_FFFF_8000_0000) < 0x4000_0000 && cop0.is_kernel() {
         return Ok((vaddr as u32) & 0x1FFF_FFFF);
     }
     translate_vaddr_slow(tlb, cop0, vaddr, kind)

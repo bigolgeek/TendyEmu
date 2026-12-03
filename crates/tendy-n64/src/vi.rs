@@ -295,6 +295,22 @@ impl Vi {
         }
     }
 
+    /// CPU cycles until the next VI field-end or `VI_V_INTR` interrupt event.
+    #[inline]
+    pub fn next_event_cycles(&self) -> u64 {
+        let field_total = self.tv.cycles_per_field();
+        let to_end = field_total.saturating_sub(self.field_cycles).max(1);
+        let num_lines = self.scanlines_per_field();
+        let target_line = u64::from(self.v_intr >> 1);
+        let old_line = (self.field_cycles * num_lines) / field_total;
+        if target_line > old_line && target_line < num_lines {
+            let target_fc = (target_line * field_total).div_ceil(num_lines);
+            to_end.min(target_fc.saturating_sub(self.field_cycles).max(1))
+        } else {
+            to_end
+        }
+    }
+
     /// Advances VI scanline timing by `cycles` CPU cycles, raising `MI_INTERRUPT.VI` when
     /// `VI_V_CURRENT` reaches `VI_V_INTR` (comparing bits `9:1`, n64brew "Video Interface").
     pub fn tick(&mut self, cycles: u64, mi: &mut Mi) {

@@ -150,6 +150,20 @@ impl Si {
         self.dma_cycles_remaining = SI_DMA_CYCLES;
     }
 
+    /// CPU cycles until the active SI DMA completes, or `u64::MAX` when idle.
+    #[inline]
+    pub const fn next_event_cycles(&self) -> u64 {
+        if self.dma_busy {
+            if self.dma_cycles_remaining > 0 {
+                self.dma_cycles_remaining
+            } else {
+                1
+            }
+        } else {
+            u64::MAX
+        }
+    }
+
     /// Advances active SI DMA by `cycles` CPU cycles, performing the 64-byte PIF RAM <-> RDRAM
     /// transfer and running Joybus on PIF-RAM write DMA.
     pub fn tick(

@@ -292,8 +292,7 @@ impl Rdram {
     #[inline]
     pub fn read_u8(&self, paddr: u32) -> u8 {
         if self.linear_mapping {
-            let addr = paddr as usize;
-            return if addr < self.size { self.data[addr] } else { 0 };
+            return self.data.get(paddr as usize).copied().unwrap_or(0);
         }
         let target_bank_pair = ((paddr >> 21) & 0xFF) as u16;
         let addr = paddr as usize;
@@ -313,8 +312,10 @@ impl Rdram {
     #[inline]
     pub fn read_u16(&self, paddr: u32) -> u16 {
         let addr = paddr as usize;
-        if self.linear_mapping && addr + 2 <= self.size {
-            return u16::from_be_bytes([self.data[addr], self.data[addr + 1]]);
+        if self.linear_mapping
+            && let Some(s) = self.data.get(addr..addr + 2)
+        {
+            return u16::from_be_bytes([s[0], s[1]]);
         }
         u16::from_be_bytes([self.read_u8(paddr), self.read_u8(paddr.wrapping_add(1))])
     }
@@ -323,13 +324,10 @@ impl Rdram {
     #[inline]
     pub fn read_u32(&self, paddr: u32) -> u32 {
         let addr = paddr as usize;
-        if self.linear_mapping && addr + 4 <= self.size {
-            return u32::from_be_bytes([
-                self.data[addr],
-                self.data[addr + 1],
-                self.data[addr + 2],
-                self.data[addr + 3],
-            ]);
+        if self.linear_mapping
+            && let Some(s) = self.data.get(addr..addr + 4)
+        {
+            return u32::from_be_bytes([s[0], s[1], s[2], s[3]]);
         }
         u32::from_be_bytes([
             self.read_u8(paddr),
@@ -343,17 +341,10 @@ impl Rdram {
     #[inline]
     pub fn read_u64(&self, paddr: u32) -> u64 {
         let addr = paddr as usize;
-        if self.linear_mapping && addr + 8 <= self.size {
-            return u64::from_be_bytes([
-                self.data[addr],
-                self.data[addr + 1],
-                self.data[addr + 2],
-                self.data[addr + 3],
-                self.data[addr + 4],
-                self.data[addr + 5],
-                self.data[addr + 6],
-                self.data[addr + 7],
-            ]);
+        if self.linear_mapping
+            && let Some(s) = self.data.get(addr..addr + 8)
+        {
+            return u64::from_be_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]]);
         }
         u64::from_be_bytes([
             self.read_u8(paddr),

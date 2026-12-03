@@ -237,27 +237,39 @@ pub enum GfxUcode {
     Unknown,
 }
 
-pub(crate) fn read_ucode_data(task: &OsTask, rdram: &Rdram) -> Vec<u8> {
-    if task.ucode_data == 0 || task.ucode_data_size == 0 {
-        return Vec::new();
+pub(crate) fn read_ucode_data_into(
+    addr: u32,
+    size: u32,
+    rdram: &Rdram,
+    buf: &mut [u8; MAX_UCODE_DATA_SCAN],
+) -> usize {
+    if addr == 0 || size == 0 {
+        return 0;
     }
-    let base = task.ucode_data & 0x00FF_FFFF;
-    let len = (task.ucode_data_size as usize).min(MAX_UCODE_DATA_SCAN);
-    let mut buf = vec![0u8; len];
-    for (i, byte) in buf.iter_mut().enumerate() {
+    let base = addr & 0x00FF_FFFF;
+    let len = (size as usize).min(MAX_UCODE_DATA_SCAN);
+    for (i, byte) in buf[..len].iter_mut().enumerate() {
         *byte = rdram.read_u8(base.wrapping_add(i as u32));
     }
-    buf
+    len
+}
+
+#[cfg(test)]
+pub(crate) fn read_ucode_data(task: &OsTask, rdram: &Rdram) -> Vec<u8> {
+    let mut buf = [0u8; MAX_UCODE_DATA_SCAN];
+    let len = read_ucode_data_into(task.ucode_data, task.ucode_data_size, rdram, &mut buf);
+    buf[..len].to_vec()
 }
 
 /// Identifies the graphics microcode from `OSTask.ucode_data` ASCII version strings
 /// without checking cartridge title or CRC (hack64 / n64brew ucode identification).
 pub fn identify_ucode(task: &OsTask, rdram: &Rdram) -> GfxUcode {
-    let buf = read_ucode_data(task, rdram);
-    if buf.is_empty() {
+    let mut buf = [0u8; MAX_UCODE_DATA_SCAN];
+    let len = read_ucode_data_into(task.ucode_data, task.ucode_data_size, rdram, &mut buf);
+    if len == 0 {
         return GfxUcode::Unknown;
     }
-    identify_ucode_bytes(&buf)
+    identify_ucode_bytes(&buf[..len])
 }
 
 pub(crate) fn identify_ucode_bytes(buf: &[u8]) -> GfxUcode {
@@ -363,7 +375,14 @@ fn dispatch_rdp_commands(words: &[u64], rdram: &mut Rdram, rdp: &mut Rdp) {
 ///
 /// Unknown or unsupported microcode tasks return an empty `Vec` without panicking.
 pub fn run_gfx_task(task: &OsTask, _dmem: &[u8; SP_DMEM_SIZE], rdram: &Rdram) -> Vec<u64> {
-    let ucode = identify_ucode(task, rdram);
+    let mut ucode_buf = [0u8; MAX_UCODE_DATA_SCAN];
+    let ucode_len =
+        read_ucode_data_into(task.ucode_data, task.ucode_data_size, rdram, &mut ucode_buf);
+    if ucode_len == 0 {
+        return Vec::new();
+    }
+    let ucode_slice = &ucode_buf[..ucode_len];
+    let ucode = identify_ucode_bytes(ucode_slice);
     if !matches!(
         ucode,
         GfxUcode::Fast3D | GfxUcode::F3dex | GfxUcode::F3dex2 | GfxUcode::S2dex | GfxUcode::S2dex2
@@ -372,10 +391,12 @@ pub fn run_gfx_task(task: &OsTask, _dmem: &[u8; SP_DMEM_SIZE], rdram: &Rdram) ->
     }
 
     let mut state = GfxHleState::new(ucode);
-    if matches!(ucode, GfxUcode::F3dex | GfxUcode::F3dex2) {
-        state.max_vtx_cache = f3dex::task_vtx_cache_size(task, rdram);
+    if matches!(ucode, GfxUcode::F3dex | GfxUcode::F3dex2)
+        && let Some(cap) = f3dex::detect_vtx_cache_size(ucode_slice)
+    {
+        state.max_vtx_cache = cap;
     }
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(1024);
     state.execute_display_list(ucode, task.data_ptr, rdram, &mut out);
     out
 }
@@ -790,11 +811,12 @@ impl GfxHleState {
         }
         let dstart = self.resolve_addr(self.rdp_half_1);
         let dsize = (((w0 & 0xFFFF) as usize) + 1).min(MAX_UCODE_DATA_SCAN);
-        let mut buf = vec![0u8; dsize];
-        for (i, byte) in buf.iter_mut().enumerate() {
+        let mut buf = [0u8; MAX_UCODE_DATA_SCAN];
+        for (i, byte) in buf[..dsize].iter_mut().enumerate() {
             *byte = rdram.read_u8(dstart.wrapping_add(i as u32));
         }
-        let next = identify_ucode_bytes(&buf);
+        let slice = &buf[..dsize];
+        let next = identify_ucode_bytes(slice);
         if matches!(
             next,
             GfxUcode::Fast3D
@@ -806,7 +828,7 @@ impl GfxHleState {
             *active_ucode = next;
             let (_, geo, max_dl_depth, max_mtx_depth, mut max_vtx_cache) = ucode_limits(next);
             if matches!(next, GfxUcode::F3dex | GfxUcode::F3dex2) {
-                max_vtx_cache = f3dex::detect_vtx_cache_size(&buf).unwrap_or(max_vtx_cache);
+                max_vtx_cache = f3dex::detect_vtx_cache_size(slice).unwrap_or(max_vtx_cache);
             }
             self.geo = geo;
             self.max_dl_depth = max_dl_depth;
@@ -1645,17 +1667,20 @@ impl GfxHleState {
             return;
         }
 
-        let clipped = self.clip_polygon([cv0, cv1, cv2]);
-        if clipped.len() < 3 {
+        let (clipped, clipped_len) = self.clip_polygon([cv0, cv1, cv2]);
+        if clipped_len < 3 {
             return;
         }
-        for i in 1..clipped.len() - 1 {
+        for i in 1..clipped_len - 1 {
             self.emit_triangle(&clipped[0], &clipped[i], &clipped[i + 1], out);
         }
     }
 
-    fn clip_polygon(&self, tri: [ClipVertex; 3]) -> Vec<ClipVertex> {
-        let mut poly = vec![tri[0], tri[1], tri[2]];
+    fn clip_polygon(&self, tri: [ClipVertex; 3]) -> ([ClipVertex; 12], usize) {
+        let mut poly = [tri[0]; 12];
+        poly[1] = tri[1];
+        poly[2] = tri[2];
+        let mut poly_len = 3usize;
         let planes: [(i64, usize, i64); 6] = [
             (1, 0, self.clip_ratio_nx),  // cx + ratio_nx * cw >= 0
             (-1, 0, self.clip_ratio_px), // -cx + ratio_px * cw >= 0
@@ -1666,7 +1691,7 @@ impl GfxHleState {
         ];
 
         for (sign, axis, ratio) in planes {
-            if poly.is_empty() {
+            if poly_len == 0 {
                 break;
             }
             let dist = |v: &ClipVertex| -> i128 {
@@ -1678,38 +1703,53 @@ impl GfxHleState {
                 i128::from(coord) * i128::from(sign) + i128::from(v.cw) * i128::from(ratio)
             };
 
-            let mut next = Vec::with_capacity(poly.len() + 2);
-            let len = poly.len();
-            for i in 0..len {
+            let mut next = [tri[0]; 12];
+            let mut next_len = 0usize;
+            for i in 0..poly_len {
                 let a = &poly[i];
-                let b = &poly[(i + 1) % len];
+                let b = &poly[(i + 1) % poly_len];
                 let da = dist(a);
                 let db = dist(b);
                 let a_in = da >= 0;
                 let b_in = db >= 0;
 
                 if a_in && b_in {
-                    next.push(*b);
+                    if next_len < next.len() {
+                        next[next_len] = *b;
+                        next_len += 1;
+                    }
                 } else if a_in && !b_in {
                     let denom = da - db;
-                    if denom != 0 {
+                    if denom != 0 && next_len < next.len() {
                         let t_q30 = (da << 30) / denom;
-                        next.push(a.lerp(b, t_q30));
+                        next[next_len] = a.lerp(b, t_q30);
+                        next_len += 1;
                     }
                 } else if !a_in && b_in {
                     let denom = da - db;
-                    if denom != 0 {
+                    if denom != 0 && next_len < next.len() {
                         let t_q30 = (da << 30) / denom;
-                        next.push(a.lerp(b, t_q30));
+                        next[next_len] = a.lerp(b, t_q30);
+                        next_len += 1;
                     }
-                    next.push(*b);
+                    if next_len < next.len() {
+                        next[next_len] = *b;
+                        next_len += 1;
+                    }
                 }
             }
             poly = next;
+            poly_len = next_len;
         }
 
-        poly.retain(|v| v.cw > 0);
-        poly
+        let mut out_len = 0usize;
+        for i in 0..poly_len {
+            if poly[i].cw > 0 {
+                poly[out_len] = poly[i];
+                out_len += 1;
+            }
+        }
+        (poly, out_len)
     }
 
     fn project_vertex(&self, v: &ClipVertex, min_cw: i64, persp_tex: bool) -> ScreenVertex {

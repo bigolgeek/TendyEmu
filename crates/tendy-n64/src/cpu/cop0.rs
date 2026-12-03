@@ -231,6 +231,39 @@ impl Cop0 {
         }
     }
 
+    /// CPU cycles until `Count` next increments to equal `Compare`.
+    #[inline]
+    pub const fn cycles_to_compare(&self) -> u64 {
+        let delta = self.compare.wrapping_sub(self.count) as u64;
+        let steps = if delta == 0 { 1u64 << 32 } else { delta };
+        steps * 2 - if self.count_half { 1 } else { 0 }
+    }
+
+    /// Advances `Count` and `Random` by an even number of cycles (`2 * pairs`) strictly before
+    /// `Count` reaches `Compare`, preserving `count_half` and `Cause.IP7`.
+    #[inline]
+    pub fn advance_even_cycles_no_compare(&mut self, mut cycles: u64) {
+        debug_assert!(cycles.is_multiple_of(2));
+        debug_assert!(cycles < self.cycles_to_compare());
+        self.count = self.count.wrapping_add((cycles >> 1) as u32);
+        if self.wired > 31 || self.random < self.wired || self.random > 31 {
+            while cycles > 0 && (self.wired > 31 || self.random < self.wired || self.random > 31) {
+                if self.random == self.wired || self.random == 0 {
+                    self.random = 31;
+                } else {
+                    self.random -= 1;
+                }
+                cycles -= 1;
+            }
+        }
+        if cycles > 0 {
+            let period = u64::from(32 - self.wired);
+            let off = u64::from(31 - self.random);
+            let new_off = (off + (cycles % period)) % period;
+            self.random = 31 - (new_off as u32);
+        }
+    }
+
     /// Reads a COP0 register as a 64-bit value (for `DMFC0` and internal inspection).
     /// `MFC0` sign-extends the low 32 bits of this result.
     pub fn read_reg(&self, idx: usize, external_irq: bool) -> u64 {

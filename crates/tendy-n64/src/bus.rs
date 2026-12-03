@@ -111,6 +111,19 @@ impl N64Bus {
         }
     }
 
+    /// Minimum CPU cycles until any peripheral (`VI`, `AI`, `PI`, `SI`, `RDP`) can raise an
+    /// interrupt, touch RDRAM/PIF/save, or finish the current VI field.
+    #[inline]
+    pub fn next_event_cycles(&self) -> u64 {
+        let tv = self.vi.tv_standard();
+        self.vi
+            .next_event_cycles()
+            .min(self.ai.next_event_cycles(tv))
+            .min(self.pi.next_event_cycles())
+            .min(self.si.next_event_cycles())
+            .min(self.rdp.next_event_cycles())
+    }
+
     /// Advances active bus timers (such as PI DMA and VI scanline timing) by `cycles` CPU cycles.
     #[inline]
     pub fn tick(&mut self, cycles: u64) {

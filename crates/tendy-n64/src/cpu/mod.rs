@@ -8,6 +8,7 @@ pub mod ops;
 pub mod tlb;
 
 pub use cop0::{Cop0, CpuException, ExcCode};
+use cop0::{STATUS_ERL, STATUS_EXL, STATUS_IE};
 pub use cop1::Cop1;
 pub use tlb::{AccessKind, Tlb, TlbEntry, translate_vaddr};
 
@@ -102,7 +103,9 @@ impl Cpu {
     /// Executes a single R4300i instruction cycle against `bus`.
     #[inline(always)]
     pub fn step<B: Bus>(&mut self, bus: &mut B) {
-        if self.cop0.interrupt_pending(bus.irq_pending()) {
+        if (self.cop0.status & (STATUS_IE | STATUS_EXL | STATUS_ERL)) == STATUS_IE
+            && self.cop0.interrupt_pending(bus.irq_pending())
+        {
             self.raise_exception(CpuException::Interrupt, self.pc, self.in_delay_slot);
             self.cycles = self.cycles.wrapping_add(1);
             self.cop0.tick_cycle();

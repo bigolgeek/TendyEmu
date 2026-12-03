@@ -258,6 +258,20 @@ impl Ai {
         }
     }
 
+    /// CPU cycles until the next AI DMA sample read / FIFO transition, or `u64::MAX` when idle.
+    #[inline]
+    pub fn next_event_cycles(&self, tv: TvStandard) -> u64 {
+        if !self.dma_enable || self.fifo_count == 0 || self.dacrate == 0 {
+            return u64::MAX;
+        }
+        let vi_clk = vi_clock_hz(tv);
+        let ai_period = CPU_CLOCK_HZ * (u64::from(self.dacrate) + 1);
+        ai_period
+            .saturating_sub(self.ai_acc)
+            .div_ceil(vi_clk)
+            .max(1)
+    }
+
     /// Advances AI DMA and integer resampling by `cycles` CPU cycles.
     pub fn tick(&mut self, cycles: u64, rdram: &Rdram, mi: &mut Mi, tv: TvStandard) {
         if cycles == 0 {

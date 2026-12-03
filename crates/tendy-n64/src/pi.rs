@@ -262,6 +262,19 @@ impl Pi {
         self.dma_busy = true;
     }
 
+    /// CPU cycles until the next PI timer event (`io_busy` clear or DMA completion), or `u64::MAX`.
+    #[inline]
+    pub fn next_event_cycles(&self) -> u64 {
+        let mut next = u64::MAX;
+        if self.io_busy {
+            next = next.min(self.io_cycles_remaining.max(1));
+        }
+        if self.dma_busy {
+            next = next.min(self.dma_cycles_remaining.max(1));
+        }
+        next
+    }
+
     /// Advances active PI timers by `cycles` CPU cycles, executing the DMA transfer and raising
     /// the PI interrupt when its cycle budget completes.
     pub fn tick(
