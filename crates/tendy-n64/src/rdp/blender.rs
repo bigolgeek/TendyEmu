@@ -110,6 +110,23 @@ impl OtherModes {
         self.dither_alpha_en = ((cmd >> 1) & 1) != 0;
         self.alpha_compare_en = (cmd & 1) != 0;
     }
+
+    /// Returns `true` when 1-cycle opaque blending reduces to writing `(cc_rgb, cvg=7)` directly
+    /// for full-coverage primitives (`pixel_cvg == 7`).
+    #[inline]
+    pub const fn is_opaque_identity_1cycle(&self) -> bool {
+        self.cycle_type == CYCLE_1
+            && !self.alpha_compare_en
+            && !self.color_on_cvg
+            && !self.image_read_en
+            && !self.z_compare_en
+            && !self.z_update_en
+            && !self.cvg_x_alpha
+            && (self.cvg_dest == CVG_DST_CLAMP || self.cvg_dest == CVG_DST_FULL)
+            && self.bl_m1a[0] == 0
+            && self.bl_m2a[0] == 0
+            && (self.bl_m2b[0] == 0 || self.bl_m2b[0] == 2)
+    }
 }
 
 /// Compresses an 18-bit (`0,15.3`) Z value and 16-bit `dz` into a 16-bit RDRAM word and 2
@@ -236,8 +253,7 @@ pub fn write_fb_pixel(rdram: &mut Rdram, paddr: u32, siz: PixelSize, rgb: [u8; 3
             let g5 = u16::from(rgb[1] >> 3);
             let b5 = u16::from(rgb[2] >> 3);
             let px = (r5 << 11) | (g5 << 6) | (b5 << 1) | u16::from(cvg3 & 1);
-            rdram.write_u16(paddr, px);
-            rdram.set_hidden_pair(paddr, cvg3 >> 1);
+            rdram.write_u16_with_hidden(paddr, px, cvg3 >> 1);
         }
         PixelSize::Bits32 => {
             let word = (u32::from(rgb[0]) << 24)

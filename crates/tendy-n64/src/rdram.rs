@@ -376,6 +376,23 @@ impl Rdram {
         }
     }
 
+    /// Writes a big-endian 16-bit halfword and its 2 hidden bits in a single pass.
+    #[inline]
+    pub fn write_u16_with_hidden(&mut self, paddr: u32, val: u16, bits: u8) {
+        let addr = paddr as usize;
+        if self.linear_mapping && addr + 2 <= self.size && (addr & 1) == 0 {
+            let bytes = val.to_be_bytes();
+            self.data[addr] = bytes[0];
+            self.data[addr + 1] = bytes[1];
+            let shift = addr & 7;
+            let mask = 0b11u8 << shift;
+            self.hidden[addr >> 3] = (self.hidden[addr >> 3] & !mask) | ((bits & 0b11) << shift);
+            return;
+        }
+        self.write_u16(paddr, val);
+        self.set_hidden_pair(paddr, bits);
+    }
+
     /// Writes a big-endian 16-bit halfword to RDRAM and clears the written bytes' 9th bits.
     #[inline]
     pub fn write_u16(&mut self, paddr: u32, val: u16) {
