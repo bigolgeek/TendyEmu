@@ -206,8 +206,8 @@ fn fast3d_triangle_exact_rdp_words() {
     let vtx_addr = 0x0002_0200;
     let dl_addr = 0x0003_0000;
 
-    // 320x240 viewport (`vscale = [640, -480, 511, 0]`, `vtrans = [640, 480, 511, 0]`).
-    write_viewport(&mut rdram, vp_addr, [640, -480, 511, 0], [640, 480, 511, 0]);
+    // 320x240 viewport (`vscale = [640, 480, 511, 0]`, `vtrans = [640, 480, 511, 0]`).
+    write_viewport(&mut rdram, vp_addr, [640, 480, 511, 0], [640, 480, 511, 0]);
 
     // Scale object coordinates by 1/160 in X, 1/120 in Y, and 1/1024 in Z, mapping
     // `ob` directly into NDC where 160 -> +1.0, 120 -> +1.0, 512 -> +0.5.
@@ -215,10 +215,10 @@ fn fast3d_triangle_exact_rdp_words() {
     // Wait: using `S15.16` integer fractions `65536 / 160` is fractional; instead use a clean
     // power-of-two scale (`1/128` = `0x0200` in `S15.16`) so every product is bit-exact!
     // With `scale = 1/128` (`0x0200` in `S15.16`), `ob` in `[-128, +128]` maps to `[-1.0, +1.0]`:
-    // - `v0 = (0, +85)` -> screen `(160, 40)`? Let's use `vscale = [512, -512, 511, 0]`,
+    // - `v0 = (0, +85)` -> screen `(160, 40)`? Let's use `vscale = [512, 512, 511, 0]`,
     //   `vtrans = [640, 480, 511, 0]` (`128` pixels per NDC unit!):
     //   Then `x_screen = 160 + ob.x`, `y_screen = 120 - ob.y`!
-    write_viewport(&mut rdram, vp_addr, [512, -512, 511, 0], [640, 480, 511, 0]);
+    write_viewport(&mut rdram, vp_addr, [512, 512, 511, 0], [640, 480, 511, 0]);
     let scale_1_128 = 0x0000_0200; // 1 / 128 in S15.16
     write_mtx(
         &mut rdram,
@@ -373,10 +373,11 @@ fn fast3d_textured_triangle_and_texrect_passthrough() {
     let vtx_addr = 0x0002_0100;
     let dl_addr = 0x0003_0000;
 
-    write_viewport(&mut rdram, vp_addr, [640, -480, 511, 0], [640, 480, 511, 0]);
-    // Identity MVP, vertices already in NDC `S15.0`? Wait: with Identity MVP, `ob = (0, 0, 0)` -> `(160, 120)`,
-    // `ob = (-1, -1, 0)` -> `(0, 240)`? No, `vscale = [640, -480]` -> `ob = (1, 1, 0)` is `(320, 0)`!
-    // Use `vscale = [640, -480]` and `ob = (0, 0, 0), (0, -1, 0), (1, -1, 0)` -> screens `(160, 120), (160, 240), (320, 240)`.
+    write_viewport(&mut rdram, vp_addr, [640, 480, 511, 0], [640, 480, 511, 0]);
+    // Identity MVP: `ob` is already normalised device coordinates in S15.16 units, so
+    // `ob.y = +1` is the top of the screen (clip-space Y up) and the viewport maps it to
+    // screen row 0 (`vscale = [640, 480]`, `vtrans = [640, 480]`).
+    // `ob = (0, 0, 0), (0, -1, 0), (1, -1, 0)` -> screens `(160, 120), (160, 240), (320, 240)`.
     write_vtx(
         &mut rdram,
         vtx_addr,
@@ -480,8 +481,8 @@ fn fast3d_matrix_push_pop_and_projection_mul() {
     let vtx_addr = 0x0002_0200;
     let dl_addr = 0x0003_0000;
 
-    // 1 pixel per 1/128th NDC unit (`vscale = [512, -512]`, `vtrans = [640, 480]`).
-    write_viewport(&mut rdram, vp_addr, [512, -512, 511, 0], [640, 480, 511, 0]);
+    // 1 pixel per 1/128th NDC unit (`vscale = [512, 512]`, `vtrans = [640, 480]`).
+    write_viewport(&mut rdram, vp_addr, [512, 512, 511, 0], [640, 480, 511, 0]);
     // Projection = Identity, multiplied by `scale = 1/128` (`0x0200`).
     write_mtx(
         &mut rdram,
@@ -581,7 +582,7 @@ fn fast3d_clipped_triangle_and_backface_cull() {
     let vtx_addr = 0x0002_0200;
     let dl_addr = 0x0003_0000;
 
-    write_viewport(&mut rdram, vp_addr, [512, -512, 511, 0], [640, 480, 511, 0]);
+    write_viewport(&mut rdram, vp_addr, [512, 512, 511, 0], [640, 480, 511, 0]);
     write_mtx(
         &mut rdram,
         proj_addr,
@@ -722,7 +723,7 @@ fn fast3d_lit_vertex_and_lookat_texgen() {
     let vtx_addr = 0x0002_0300;
     let dl_addr = 0x0003_0000;
 
-    write_viewport(&mut rdram, vp_addr, [640, -480, 511, 0], [640, 480, 511, 0]);
+    write_viewport(&mut rdram, vp_addr, [640, 480, 511, 0], [640, 480, 511, 0]);
     // ModelView rotates local +X into eye +Z (`mv[0][2] = +1.0`), +Y stays +Y, +Z into -X:
     write_mtx(
         &mut rdram,
@@ -1021,7 +1022,7 @@ fn fast3d_subpixel_lmajor_flat_shade_and_near_clip() {
 
     // Viewport with 1/4-pixel subpixel offset: vtrans_y = 482 (`120.5` pixels) so `ob.y = 0` -> `120.5`.
     // Scale 1/128 (`0x0200`) -> 1 pixel per object unit.
-    write_viewport(&mut rdram, vp_addr, [512, -512, 511, 0], [640, 482, 511, 0]);
+    write_viewport(&mut rdram, vp_addr, [512, 512, 511, 0], [640, 482, 511, 0]);
     write_mtx(
         &mut rdram,
         proj_addr,
@@ -1224,7 +1225,7 @@ fn fast3d_triangle_end_to_end() {
         write_viewport(
             &mut machine.bus.rdram,
             VP_ADDR,
-            [512, -512, 511, 0],
+            [512, 512, 511, 0],
             [640, 480, 511, 0],
         );
         let scale_1_128 = 0x0000_0200;
@@ -1826,7 +1827,7 @@ fn f3dex2_decode_mtx_moveword_geometrymode() {
     let vtx_addr = 0x0002_0300;
     let dl_addr = 0x0003_0000;
 
-    write_viewport(&mut rdram, vp_addr, [512, -512, 511, 0], [640, 480, 511, 0]);
+    write_viewport(&mut rdram, vp_addr, [512, 512, 511, 0], [640, 480, 511, 0]);
     write_mtx(
         &mut rdram,
         proj_addr,
@@ -1974,7 +1975,7 @@ fn f3dex2_vtx32_quad_modifyvtx_branch_z_texrect() {
     let dl_addr = 0x0003_0000;
     let branch_taken_dl = 0x0003_1000;
 
-    write_viewport(&mut rdram, vp_addr, [512, -512, 511, 0], [640, 480, 511, 0]);
+    write_viewport(&mut rdram, vp_addr, [512, 512, 511, 0], [640, 480, 511, 0]);
     write_mtx(
         &mut rdram,
         proj_addr,
@@ -2142,7 +2143,7 @@ fn f3dex2_tri2_end_to_end() {
         write_viewport(
             &mut machine.bus.rdram,
             VP_ADDR,
-            [512, -512, 511, 0],
+            [512, 512, 511, 0],
             [640, 480, 511, 0],
         );
         let scale_1_128 = 0x0000_0200;
@@ -2562,7 +2563,7 @@ fn f3dex_decode_vtx_tri2_from_quoted_bit_patterns() {
     let dl_addr = 0x0003_0000;
     let branch_taken_dl = 0x0003_1000;
 
-    write_viewport(&mut rdram, vp_addr, [512, -512, 511, 0], [640, 480, 511, 0]);
+    write_viewport(&mut rdram, vp_addr, [512, 512, 511, 0], [640, 480, 511, 0]);
     write_mtx(
         &mut rdram,
         proj_addr,
@@ -2813,7 +2814,7 @@ fn f3dex_tri2_end_to_end() {
         write_viewport(
             &mut machine.bus.rdram,
             VP_ADDR,
-            [512, -512, 511, 0],
+            [512, 512, 511, 0],
             [640, 480, 511, 0],
         );
         let scale_1_128 = 0x0000_0200;
@@ -3122,7 +3123,8 @@ fn l3dex_v1_line3d_renders_thin_and_wide_lines_without_culling() {
         UCODE_DATA_ADDR,
         b"RSP Gfx ucode L3DEX         1.23 Yoshitaka Yasumoto Nintendo.\0",
     );
-    // Viewport: `x_screen = 160 + ob.x`, `y_screen = 120 + ob.y` (1/128 projection, vscale=(512, 512)).
+    // Viewport: `x_screen = 160 + ob.x`, `y_screen = 120 - ob.y` (clip-space Y up, screen
+    // Y down; 1/128 projection, vscale=(512, 512)).
     write_viewport(&mut rdram, VP_ADDR, [512, 512, 511, 0], [640, 480, 511, 0]);
     write_mtx(
         &mut rdram,
@@ -3134,7 +3136,7 @@ fn l3dex_v1_line3d_renders_thin_and_wide_lines_without_culling() {
             [0, 0, 0, 0x0001_0000],
         ],
     );
-    // v0..v1: horizontal thin line (`wd=0` -> 1.5 px) at y=60 (`ob.y=-60`), flat-shaded from v1 (`flag=1`, green).
+    // v0..v1: horizontal thin line (`wd=0` -> 1.5 px) at y=180 (`ob.y=-60`), flat-shaded from v1 (`flag=1`, green).
     write_vtx(
         &mut rdram,
         VTX_ADDR,
@@ -3149,7 +3151,7 @@ fn l3dex_v1_line3d_renders_thin_and_wide_lines_without_culling() {
         [0, 0],
         [0, 255, 0, 255],
     );
-    // v2..v3: horizontal wide line (`wd=18` -> 1.5 + 9.0 = 10.5 px) at y=160 (`ob.y=+40`), flat-shaded from v2 (`flag=0`, blue).
+    // v2..v3: horizontal wide line (`wd=18` -> 1.5 + 9.0 = 10.5 px) at y=80 (`ob.y=+40`), flat-shaded from v2 (`flag=0`, blue).
     write_vtx(
         &mut rdram,
         VTX_ADDR + 32,
@@ -3213,14 +3215,14 @@ fn l3dex_v1_line3d_renders_thin_and_wide_lines_without_culling() {
         |ram: &Rdram, x: u32, y: u32| -> u16 { ram.read_u16(FB_ADDR + (y * 320 + x) * 2) };
     // Background is black (`0x0001`).
     assert_eq!(read_px(&rdram, 10, 10), 0x0001);
-    // Thin line at y=60 (`x=120..200`) is green (`g5=31`).
-    assert_eq!(read_px(&rdram, 160, 60), (31 << 6) | 1);
-    assert_eq!(read_px(&rdram, 160, 62), 0x0001);
-    // Wide line (`10.5` px centered at y=160) covers y=156..164 in blue (`b5=31`), outside is black.
-    assert_eq!(read_px(&rdram, 160, 156), (31 << 1) | 1);
-    assert_eq!(read_px(&rdram, 160, 160), (31 << 1) | 1);
-    assert_eq!(read_px(&rdram, 160, 164), (31 << 1) | 1);
-    assert_eq!(read_px(&rdram, 160, 150), 0x0001);
+    // Thin line at y=180 (`x=120..200`) is green (`g5=31`).
+    assert_eq!(read_px(&rdram, 160, 180), (31 << 6) | 1);
+    assert_eq!(read_px(&rdram, 160, 178), 0x0001);
+    // Wide line (`10.5` px centered at y=80) covers y=76..84 in blue (`b5=31`), outside is black.
+    assert_eq!(read_px(&rdram, 160, 76), (31 << 1) | 1);
+    assert_eq!(read_px(&rdram, 160, 80), (31 << 1) | 1);
+    assert_eq!(read_px(&rdram, 160, 84), (31 << 1) | 1);
+    assert_eq!(read_px(&rdram, 160, 70), 0x0001);
 }
 
 #[test]
@@ -3309,4 +3311,88 @@ fn l3dex2_v2_line3d_and_load_ucode_renders_lines() {
     // Red (`r5=31`) vertical line at x=160, y=100; untouched at x=150, y=100.
     assert_eq!(read_px(&rdram, 160, 100), (31 << 11) | 1);
     assert_eq!(read_px(&rdram, 150, 100), 0x0001);
+}
+
+/// Shapes the `y` rows of one shaded triangle for a 1/128 projection so `ob.y = +64`
+/// maps to clip `y = +0.5` and `ob.y = -64` to `-0.5`, then returns `(yh, ym, yl)` in
+/// RDP quarter-pixel units (`vscale = [512, 512]`, `vtrans = [640, 480]` or default).
+fn viewport_triangle_rows(
+    use_viewport_cmd: bool,
+    vscale: [i16; 4],
+    vtrans: [i16; 4],
+) -> (u16, u16, u16) {
+    let mut rdram = Rdram::new_4mb();
+    let dmem = [0u8; SP_DMEM_SIZE];
+    let ucode_data_addr = 0x0001_0000;
+    let vp_addr = 0x0002_0000;
+    let proj_addr = 0x0002_0100;
+    let vtx_addr = 0x0002_0200;
+    let dl_addr = 0x0003_0000;
+
+    write_viewport(&mut rdram, vp_addr, vscale, vtrans);
+    write_mtx(
+        &mut rdram,
+        proj_addr,
+        &[
+            [0x0000_0200, 0, 0, 0],
+            [0, 0x0000_0200, 0, 0],
+            [0, 0, 0x0000_0200, 0],
+            [0, 0, 0, 0x0001_0000],
+        ],
+    );
+    write_vtx(&mut rdram, vtx_addr, [0, 64, 0], [0, 0], [255, 0, 0, 255]);
+    write_vtx(
+        &mut rdram,
+        vtx_addr + 16,
+        [-64, -64, 0],
+        [0, 0],
+        [0, 0, 255, 255],
+    );
+    write_vtx(
+        &mut rdram,
+        vtx_addr + 32,
+        [64, -64, 0],
+        [0, 0],
+        [0, 0, 255, 255],
+    );
+
+    let mut dl = Vec::new();
+    if use_viewport_cmd {
+        dl.push(cmd_movemem(G_MV_VIEWPORT, 16, vp_addr));
+    }
+    dl.push(cmd_mtx(
+        proj_addr,
+        G_MTX_PROJECTION | G_MTX_LOAD | G_MTX_NOPUSH,
+    ));
+    dl.push(((G_SETGEOMETRYMODE as u32) << 24, G_SHADE | G_SHADING_SMOOTH));
+    dl.push(cmd_vtx(vtx_addr, 3, 0));
+    dl.push(cmd_tri1(0, 1, 2, 0));
+    dl.push(((G_ENDDL as u32) << 24, 0));
+    write_dl(&mut rdram, dl_addr, &dl);
+
+    let task = make_fast3d_task(&mut rdram, ucode_data_addr, dl_addr);
+    let words = run_gfx_task(&task, &dmem, &rdram);
+    assert_eq!(words.len(), 12, "one shaded triangle: {:x?}", words);
+    let w0 = words[0];
+    (
+        (w0 & 0xFFFF) as u16,
+        ((w0 >> 32) & 0xFFFF) as u16,
+        ((w0 >> 16) & 0xFFFF) as u16,
+    )
+}
+
+#[test]
+fn fast3d_positive_vscale_viewport_is_upright() {
+    // The SDK's viewport has positive `vscale[1] = SCREEN_HT*2` (`gbi.h`); clip-space
+    // `y = +0.5` is the top of the screen, so it must land on row 56, not row 184.
+    let (yh, ym, yl) = viewport_triangle_rows(true, [512, 512, 511, 0], [640, 480, 511, 0]);
+    assert_eq!((yh, ym, yl), (56 * 4, 184 * 4, 184 * 4));
+}
+
+#[test]
+fn fast3d_default_viewport_is_upright() {
+    // With no `gSPViewport`, `Viewport::default()` is the SDK's 320x240 setup
+    // (`SCREEN_WD*2`, `SCREEN_HT*2`): row 60 for clip `y = +0.5`, row 180 for `-0.5`.
+    let (yh, ym, yl) = viewport_triangle_rows(false, [640, 480, 511, 0], [640, 480, 511, 0]);
+    assert_eq!((yh, ym, yl), (60 * 4, 180 * 4, 180 * 4));
 }

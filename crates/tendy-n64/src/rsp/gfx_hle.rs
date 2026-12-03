@@ -659,7 +659,16 @@ impl Matrix {
     }
 }
 
-/// Viewport (`Vp_t`) in `S13.2` fixed-point (`libultra gbi.h`).
+/// Viewport (`Vp_t`, `S13.2` fixed point) as loaded by `gSPViewport`.
+///
+/// `vscale` is "the scale applied to the normalized homogeneous coordinates after 4x4
+/// projection transformation" and `vtrans` "the offset added to the scaled value"; both
+/// "are the screen coordinates" (`ultra64.ca` Functions Reference v5.1, `gSPViewport`).
+/// Screen `(0,0)` is the upper-left pixel (`gSPTextureRectangle`, Note) and the clipping
+/// frustum's "left, right, top and bottom ... correspond to the left, right, top, and
+/// bottom of the screen" (N64 Programming Manual ch. 11, "Clipping and Culling"), while
+/// normalized clip-space Y points up, so the microcode maps
+/// `sy = vtrans[1]/4 - (cy/cw)*vscale[1]/4`.
 #[derive(Clone, Copy, Debug)]
 struct Viewport {
     vscale: [i16; 4],
@@ -668,9 +677,11 @@ struct Viewport {
 
 impl Default for Viewport {
     fn default() -> Self {
-        // Default 320x240 centered viewport with Z in 0..=G_MAXZ.
+        // The SDK's own viewport for a 320x240 screen is `SCREEN_WD*2, SCREEN_HT*2,
+        // G_MAXZ/2, 0` for scale and translate (N64 Programming Manual ch. 9, "Basic
+        // Memory Management" example): positive Y scale, Z running 0..=G_MAXZ.
         Self {
-            vscale: [640, -480, 511, 0],
+            vscale: [640, 480, 511, 0],
             vtrans: [640, 480, 511, 0],
         }
     }
@@ -2145,9 +2156,8 @@ impl GfxHleState {
             let (y, yq) = match ov.y_qtr {
                 Some(q) => (i32::from(q) << 14, i32::from(q)),
                 None => {
-                    let y16 = (((i128::from(v.cy) * (i128::from(self.viewport.vscale[1]) << 14))
-                        / cw)
-                        + (i128::from(self.viewport.vtrans[1]) << 14))
+                    let y16 = ((i128::from(self.viewport.vtrans[1]) << 14)
+                        - ((i128::from(v.cy) * (i128::from(self.viewport.vscale[1]) << 14)) / cw))
                         as i32;
                     (y16, (y16 + 0x2000) >> 14)
                 }
@@ -2156,8 +2166,9 @@ impl GfxHleState {
         } else {
             let x16 = (((i128::from(v.cx) * (i128::from(self.viewport.vscale[0]) << 14)) / cw)
                 + (i128::from(self.viewport.vtrans[0]) << 14)) as i32;
-            let y16 = (((i128::from(v.cy) * (i128::from(self.viewport.vscale[1]) << 14)) / cw)
-                + (i128::from(self.viewport.vtrans[1]) << 14)) as i32;
+            let y16 = ((i128::from(self.viewport.vtrans[1]) << 14)
+                - ((i128::from(v.cy) * (i128::from(self.viewport.vscale[1]) << 14)) / cw))
+                as i32;
             let yq = (y16 + 0x2000) >> 14;
             (x16, y16, yq)
         };
@@ -2210,7 +2221,12 @@ impl GfxHleState {
         let sv1 = self.project_vertex(cv1, min_cw, persp_tex);
         let sv2 = self.project_vertex(cv2, min_cw, persp_tex);
 
-        // Screen-space signed area for backface/frontface culling (`ultra64.ca`).
+        // Screen-space signed area for backface/frontface culling. The N64 front face is
+        // the counter-clockwise one: "planes that are rendered by connecting vertices in a
+        // counter-clockwise manner become the front" (`ultra64.ca` N64 Introductory Manual
+        // 3.2.2, "Using Vertices, Edges and Planes"). With screen X right and screen Y
+        // down that winding has a negative signed area, so `G_CULL_BACK` drops positive
+        // areas and `G_CULL_FRONT` drops negative ones.
         let area = i128::from(sv1.x_16 - sv0.x_16) * i128::from(sv2.y_16 - sv0.y_16)
             - i128::from(sv1.y_16 - sv0.y_16) * i128::from(sv2.x_16 - sv0.x_16);
         if area == 0 {
