@@ -289,3 +289,32 @@ fn cycles_accumulate() {
     cpu.step(&mut bus);
     assert_eq!(cpu.cycles, 4);
 }
+
+/// `$AB` is the immediate form of the unstable LAX: A and X both get `(A | %1110_1110) & imm`, not the
+/// immediate byte. A zero in A and an immediate with the low nibble set separates the two rules.
+#[test]
+fn lax_imm_applies_the_unstable_constant() {
+    let (mut cpu, mut bus) = setup(&[0xAB, 0x0F]);
+    cpu.a = 0x00;
+    cpu.x = 0x80;
+    let c = cpu.step(&mut bus);
+    assert_eq!(c, 2);
+    assert_eq!(cpu.a, 0x0E, "A gets the masked immediate, not $0F");
+    assert_eq!(cpu.x, 0x0E, "X gets the same value");
+    assert!(!cpu.flag(FLAG_Z));
+    assert!(!cpu.flag(FLAG_N));
+}
+
+/// `$8B` XAA: `A = (A | %1110_1110) & X & imm`, Z/N from the result. The X term and the constant both
+/// matter here: dropping either leaves a different value.
+#[test]
+fn xaa_applies_the_unstable_constant() {
+    let (mut cpu, mut bus) = setup(&[0x8B, 0xFF]);
+    cpu.a = 0x00;
+    cpu.x = 0x0F;
+    let c = cpu.step(&mut bus);
+    assert_eq!(c, 2);
+    assert_eq!(cpu.a, 0x0E, "A gets (A | $EE) & X & imm, not the immediate");
+    assert!(!cpu.flag(FLAG_Z));
+    assert!(!cpu.flag(FLAG_N));
+}

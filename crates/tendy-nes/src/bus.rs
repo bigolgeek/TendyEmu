@@ -862,10 +862,15 @@ impl Bus for SysBus {
     fn read_unpolled(&mut self, addr: u16) -> u8 {
         // The cycle clocks normally (PPU/APU/mapper, the DMA hijack path and the IRQ event stamp are all
         // unchanged); only the poll snapshot the CPU consumes is carried over from the previous cycle.
+        // The NMI edge is one of them: an edge raised on this cycle's first dot is promoted into
+        // `nmi_before` for an ordinary cycle, and a taken branch's dummy read must not promote it, or the
+        // NMI is taken one instruction early. `nmi_latch` keeps the edge for the next instruction's poll.
         let irq = self.irq_before;
+        let nmi = self.nmi_before;
         let polled = self.frame_pads_polled;
         let v = self.read(addr);
         self.irq_before = irq;
+        self.nmi_before = nmi;
         self.frame_pads_polled = polled;
         v
     }
@@ -1796,6 +1801,39 @@ mod tests {
         assert_eq!(
             fresh.load_state(&mut crate::state::StateReader::new(&bad)),
             Err(crate::state::StateError::BadValue)
+        );
+    }
+
+    /// A taken branch's extra cycle is a dummy read, and its poll belongs to the operand cycle: an NMI
+    /// edge that appears during the dummy read is taken by the *next* instruction. An edge on the first
+    /// dot of a cycle is otherwise promoted into `nmi_before` (that is how an ordinary cycle reports it),
+    /// so the dummy read has to put the snapshot back. The latch keeps the edge either way.
+    #[test]
+    fn branch_dummy_read_does_not_take_an_nmi_edge() {
+        let mut bus = SysBus::new(load(&tiny_rom()).unwrap());
+        // Park the PPU on the first dot of the vblank line with NMI enabled and the flag clear, so the
+        // dummy read's own first PPU dot raises the edge.
+        bus.ppu.scanline = bus.ppu.vblank_line;
+        bus.ppu.dot = 1;
+        bus.ppu.ctrl |= 0x80;
+        bus.ppu.status &= !0x80;
+        bus.nmi_latch = false;
+        bus.nmi_before = false;
+
+        bus.read_unpolled(0x0000);
+
+        assert!(bus.nmi_latch, "the edge the dummy read produced is latched");
+        assert!(
+            !bus.nmi_before,
+            "the branch's poll must not see an edge raised during its dummy read"
+        );
+        assert!(!bus.nmi_poll(), "so the branch does not take the NMI");
+
+        // The next instruction's cycle polls the latch as of before that cycle, and takes it.
+        bus.read(0x0000);
+        assert!(
+            bus.nmi_poll(),
+            "the instruction after the branch takes the NMI"
         );
     }
 }
