@@ -346,10 +346,10 @@ impl Ai {
         }
 
         let addr = self.fifo[0].addr;
-        let l0 = rdram.read_u16(addr) as i16;
-        let r0 = rdram.read_u16(addr.wrapping_add(2)) as i16;
-        let l1 = rdram.read_u16(addr.wrapping_add(4)) as i16;
-        let r1 = rdram.read_u16(addr.wrapping_add(6)) as i16;
+        let l0 = rdram.dma_read_u16(addr) as i16;
+        let r0 = rdram.dma_read_u16(addr.wrapping_add(2)) as i16;
+        let l1 = rdram.dma_read_u16(addr.wrapping_add(4)) as i16;
+        let r1 = rdram.dma_read_u16(addr.wrapping_add(6)) as i16;
 
         // Increment the 13-bit page offset by 8; if it wraps `0x1FF8 -> 0x0000`, latch carry
         // instead of incrementing bits `[23:13]` immediately (n64brew, "Audio Interface").

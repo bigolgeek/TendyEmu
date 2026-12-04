@@ -190,7 +190,7 @@ impl Si {
         match self.dma_dir {
             SiDmaDirection::RdramToPif => {
                 for (i, slot) in pif.ram.iter_mut().enumerate() {
-                    *slot = rdram.read_u8(self.dram_addr.wrapping_add(i as u32));
+                    *slot = rdram.dma_read_u8(self.dram_addr.wrapping_add(i as u32));
                 }
                 // `WR64B` with `0x3F & 0x01` configures the Joybus frame in PIF RAM and clears
                 // the trigger bit; the actual Joybus handshakes run when `RD64B` reads PIF RAM
@@ -210,7 +210,7 @@ impl Si {
                     pif.process_joybus_with(&mut self.controllers, eeprom);
                 }
                 for (i, &byte) in pif.ram.iter().enumerate() {
-                    rdram.write_u8(self.dram_addr.wrapping_add(i as u32), byte);
+                    rdram.dma_write_u8(self.dram_addr.wrapping_add(i as u32), byte);
                 }
             }
         }

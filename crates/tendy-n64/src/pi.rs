@@ -321,14 +321,14 @@ impl Pi {
                         let word = Self::open_bus_u32(c_addr);
                         ((word >> (24 - 8 * (c_addr & 3))) & 0xFF) as u8
                     };
-                    rdram.write_u8(d_addr, byte);
+                    rdram.dma_write_u8(d_addr, byte);
                 }
             }
             DmaDirection::RdramToCart => {
                 for i in 0..len {
                     let c_addr = self.cart_addr.wrapping_add(i);
                     let d_addr = self.dram_addr.wrapping_add(i);
-                    let byte = rdram.read_u8(d_addr);
+                    let byte = rdram.dma_read_u8(d_addr);
                     if (CART_DOM2_START..CART_DOM2_END).contains(&c_addr) {
                         save.write_u8(c_addr, byte);
                     }

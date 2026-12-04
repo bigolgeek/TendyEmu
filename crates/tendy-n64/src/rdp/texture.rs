@@ -238,10 +238,10 @@ impl TextureUnit {
                 let xor = if odd { 4 } else { 0 };
                 // Each 64-bit RDRAM fetch holds 2 RGBA32 texels (8 bytes -> 4 bytes RG + 4 bytes BA).
                 for pair in 0..2usize {
-                    let b0 = rdram.read_u8(src);
-                    let b1 = rdram.read_u8(src.wrapping_add(1));
-                    let b2 = rdram.read_u8(src.wrapping_add(2));
-                    let b3 = rdram.read_u8(src.wrapping_add(3));
+                    let b0 = rdram.dma_read_u8(src);
+                    let b1 = rdram.dma_read_u8(src.wrapping_add(1));
+                    let b2 = rdram.dma_read_u8(src.wrapping_add(2));
+                    let b3 = rdram.dma_read_u8(src.wrapping_add(3));
                     src = src.wrapping_add(4);
 
                     let dst_lo = ((half_off + pair * 2) & 0x7FF) ^ xor;
@@ -261,7 +261,7 @@ impl TextureUnit {
                 let odd = (t_acc & 0x800) != 0;
                 let xor = if odd { 4 } else { 0 };
                 let word_base = (tmem_base + q * 8) & (TMEM_BYTES - 1);
-                let bytes = rdram.read_u64(src).to_be_bytes();
+                let bytes = rdram.dma_read_u64(src).to_be_bytes();
                 let d0 = word_base ^ xor;
                 let d1 = (word_base + 4) ^ xor;
                 self.tmem[d0..d0 + 4].copy_from_slice(&bytes[..4]);
@@ -315,14 +315,14 @@ impl TextureUnit {
                     let src_base = tex_image.addr.wrapping_add(row_src_texel >> 1);
                     for i in 0..row_bytes {
                         let dst = ((row_tmem + i) & (TMEM_BYTES - 1)) ^ xor;
-                        self.tmem[dst] = rdram.read_u8(src_base.wrapping_add(i as u32));
+                        self.tmem[dst] = rdram.dma_read_u8(src_base.wrapping_add(i as u32));
                     }
                 }
                 PixelSize::Bits8 => {
                     let src_base = tex_image.addr.wrapping_add(row_src_texel);
                     for i in 0..(width_texels as usize) {
                         let dst = ((row_tmem + i) & (TMEM_BYTES - 1)) ^ xor;
-                        self.tmem[dst] = rdram.read_u8(src_base.wrapping_add(i as u32));
+                        self.tmem[dst] = rdram.dma_read_u8(src_base.wrapping_add(i as u32));
                     }
                 }
                 PixelSize::Bits16 => {
@@ -330,8 +330,8 @@ impl TextureUnit {
                     for i in 0..(width_texels as usize) {
                         let s = src_base.wrapping_add((i as u32) * 2);
                         let dst = ((row_tmem + i * 2) & (TMEM_BYTES - 1)) ^ xor;
-                        self.tmem[dst] = rdram.read_u8(s);
-                        self.tmem[dst + 1] = rdram.read_u8(s.wrapping_add(1));
+                        self.tmem[dst] = rdram.dma_read_u8(s);
+                        self.tmem[dst + 1] = rdram.dma_read_u8(s.wrapping_add(1));
                     }
                 }
                 PixelSize::Bits32 => {
@@ -339,10 +339,10 @@ impl TextureUnit {
                     for i in 0..(width_texels as usize) {
                         let s = src_base.wrapping_add((i as u32) * 4);
                         let dst_lo = ((row_tmem + i * 2) & 0x7FF) ^ xor;
-                        self.tmem[dst_lo] = rdram.read_u8(s);
-                        self.tmem[dst_lo + 1] = rdram.read_u8(s.wrapping_add(1));
-                        self.tmem[dst_lo | 0x800] = rdram.read_u8(s.wrapping_add(2));
-                        self.tmem[(dst_lo | 0x800) + 1] = rdram.read_u8(s.wrapping_add(3));
+                        self.tmem[dst_lo] = rdram.dma_read_u8(s);
+                        self.tmem[dst_lo + 1] = rdram.dma_read_u8(s.wrapping_add(1));
+                        self.tmem[dst_lo | 0x800] = rdram.dma_read_u8(s.wrapping_add(2));
+                        self.tmem[(dst_lo | 0x800) + 1] = rdram.dma_read_u8(s.wrapping_add(3));
                     }
                 }
             }
@@ -377,8 +377,8 @@ impl TextureUnit {
 
         for i in 0..count {
             let s = src_start.wrapping_add(i * 2);
-            let hi = rdram.read_u8(s);
-            let lo = rdram.read_u8(s.wrapping_add(1));
+            let hi = rdram.dma_read_u8(s);
+            let lo = rdram.dma_read_u8(s.wrapping_add(1));
             let word_base = (tmem_base + (i as usize) * 8) & (TMEM_BYTES - 1);
             for rep in 0..4 {
                 self.tmem[word_base + rep * 2] = hi;

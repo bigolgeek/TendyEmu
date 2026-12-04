@@ -49,11 +49,11 @@ pub fn is_supported_jpeg_task(task: &OsTask, rdram: &Rdram) -> bool {
     {
         return false;
     }
-    let buf_base = rdram.read_u32(dptr) & 0x00FF_FFFF;
-    let mbs = rdram.read_u32(dptr + 4);
-    let qy_addr = rdram.read_u32(dptr + 12) & 0x00FF_FFFF;
-    let qu_addr = rdram.read_u32(dptr + 16) & 0x00FF_FFFF;
-    let qv_addr = rdram.read_u32(dptr + 20) & 0x00FF_FFFF;
+    let buf_base = rdram.dma_read_u32(dptr) & 0x00FF_FFFF;
+    let mbs = rdram.dma_read_u32(dptr + 4);
+    let qy_addr = rdram.dma_read_u32(dptr + 12) & 0x00FF_FFFF;
+    let qu_addr = rdram.dma_read_u32(dptr + 16) & 0x00FF_FFFF;
+    let qv_addr = rdram.dma_read_u32(dptr + 20) & 0x00FF_FFFF;
     if mbs == 0 || (buf_base as usize) >= rdram.len() {
         return false;
     }
@@ -75,12 +75,12 @@ pub fn run_jpeg_task(task: &OsTask, rdram: &mut Rdram) {
         return;
     }
 
-    let buf_base = rdram.read_u32(dptr) & 0x00FF_FFFF;
-    let mbs = rdram.read_u32(dptr + 4);
-    let mode = rdram.read_u32(dptr + 8);
-    let qy_addr = rdram.read_u32(dptr + 12) & 0x00FF_FFFF;
-    let qu_addr = rdram.read_u32(dptr + 16) & 0x00FF_FFFF;
-    let qv_addr = rdram.read_u32(dptr + 20) & 0x00FF_FFFF;
+    let buf_base = rdram.dma_read_u32(dptr) & 0x00FF_FFFF;
+    let mbs = rdram.dma_read_u32(dptr + 4);
+    let mode = rdram.dma_read_u32(dptr + 8);
+    let qy_addr = rdram.dma_read_u32(dptr + 12) & 0x00FF_FFFF;
+    let qu_addr = rdram.dma_read_u32(dptr + 16) & 0x00FF_FFFF;
+    let qv_addr = rdram.dma_read_u32(dptr + 20) & 0x00FF_FFFF;
 
     if mbs == 0 {
         return;
@@ -133,7 +133,7 @@ pub fn run_jpeg_task(task: &OsTask, rdram: &mut Rdram) {
                 &mut out_rgba,
             );
             for (i, &px) in out_rgba.iter().enumerate() {
-                rdram.write_u16(cur.wrapping_add((i as u32) * 2), px);
+                rdram.dma_write_u16(cur.wrapping_add((i as u32) * 2), px);
             }
         } else {
             ycbcr422_to_rgba5551(
@@ -144,7 +144,7 @@ pub fn run_jpeg_task(task: &OsTask, rdram: &mut Rdram) {
                 &mut out_rgba[..128],
             );
             for (i, &px) in out_rgba[..128].iter().enumerate() {
-                rdram.write_u16(cur.wrapping_add((i as u32) * 2), px);
+                rdram.dma_write_u16(cur.wrapping_add((i as u32) * 2), px);
             }
         }
         cur = cur.wrapping_add(in_bytes);
@@ -154,7 +154,7 @@ pub fn run_jpeg_task(task: &OsTask, rdram: &mut Rdram) {
 fn read_qtable(rdram: &Rdram, addr: u32) -> [i16; 64] {
     let mut q = [0i16; 64];
     for (i, entry) in q.iter_mut().enumerate() {
-        *entry = rdram.read_u16(addr.wrapping_add((i as u32) * 2)) as i16;
+        *entry = rdram.dma_read_u16(addr.wrapping_add((i as u32) * 2)) as i16;
     }
     q
 }
@@ -208,7 +208,7 @@ const fn vmudm_u16(vs: i16, vt_u16: i64) -> i16 {
 fn decode_block(rdram: &Rdram, addr: u32, qtable: &[i16; 64], out: &mut [i16; 64]) {
     let mut temp = [0i16; 64];
     for (i, &q) in qtable.iter().enumerate() {
-        let coeff = rdram.read_u16(addr.wrapping_add((i as u32) * 2)) as i16;
+        let coeff = rdram.dma_read_u16(addr.wrapping_add((i as u32) * 2)) as i16;
         let deq = clamp_i16(i32::from(coeff) * i32::from(q));
         let scaled = (i32::from(deq) * 16) as i16;
         temp[UNZIGZAG_TRANSPOSED[i]] = scaled;
@@ -366,9 +366,9 @@ mod tests {
     use crate::vi::Vi;
 
     fn write_qtable(rdram: &mut Rdram, addr: u32, q0: u16, q_rest: u16) {
-        rdram.write_u16(addr, q0);
+        rdram.dma_write_u16(addr, q0);
         for i in 1..64u32 {
-            rdram.write_u16(addr + i * 2, q_rest);
+            rdram.dma_write_u16(addr + i * 2, q_rest);
         }
     }
 
@@ -392,15 +392,15 @@ mod tests {
         // 4:2:0 macroblock: 6 x 8x8 DCT blocks (Y0, Y1, Y2, Y3, U, V).
         let dcs: [i16; 6] = [-128, 0, 64, 128, -64, 64];
         for (b, &dc) in dcs.iter().enumerate() {
-            rdram.write_u16(buf_addr + (b as u32) * 128, dc as u16);
+            rdram.dma_write_u16(buf_addr + (b as u32) * 128, dc as u16);
         }
 
-        rdram.write_u32(param_addr, 0x8000_0000 | buf_addr);
-        rdram.write_u32(param_addr + 4, 1); // mbs = 1
-        rdram.write_u32(param_addr + 8, 2); // mode = 2 (4:2:0 -> 16x16 RGBA5551)
-        rdram.write_u32(param_addr + 12, 0x8000_0000 | qy_addr);
-        rdram.write_u32(param_addr + 16, 0x8000_0000 | qu_addr);
-        rdram.write_u32(param_addr + 20, 0x8000_0000 | qv_addr);
+        rdram.dma_write_u32(param_addr, 0x8000_0000 | buf_addr);
+        rdram.dma_write_u32(param_addr + 4, 1); // mbs = 1
+        rdram.dma_write_u32(param_addr + 8, 2); // mode = 2 (4:2:0 -> 16x16 RGBA5551)
+        rdram.dma_write_u32(param_addr + 12, 0x8000_0000 | qy_addr);
+        rdram.dma_write_u32(param_addr + 16, 0x8000_0000 | qu_addr);
+        rdram.dma_write_u32(param_addr + 20, 0x8000_0000 | qv_addr);
 
         let task = OsTask {
             task_type: OS_TASK_NJPEG,
@@ -411,10 +411,10 @@ mod tests {
         assert!(run_hle_task(&task, &mut dmem, &mut rdram, &mut rdp));
 
         // Verify the four 8x8 quadrants produced distinct expected RGBA5551 colors.
-        let tl = rdram.read_u16(buf_addr);
-        let tr = rdram.read_u16(buf_addr + 8 * 2);
-        let bl = rdram.read_u16(buf_addr + 8 * 16 * 2);
-        let br = rdram.read_u16(buf_addr + (8 * 16 + 8) * 2);
+        let tl = rdram.dma_read_u16(buf_addr);
+        let tr = rdram.dma_read_u16(buf_addr + 8 * 2);
+        let bl = rdram.dma_read_u16(buf_addr + 8 * 16 * 2);
+        let br = rdram.dma_read_u16(buf_addr + (8 * 16 + 8) * 2);
         assert_eq!((tl, tr, bl, br), (0x6981, 0xab91, 0xcc99, 0xeda1));
 
         // Draw the decoded 16x16 RGBA5551 tile onto a 320x240 framebuffer via RDP and pin VI checksum.
@@ -474,15 +474,15 @@ mod tests {
 
         // Zigzag index 1 maps to (u=1, v=0): horizontal cosine gradient across columns 0..7.
         // Y0 has AC[1] = +128 (left bright, right dark); Y1 has AC[2] = +128 (top bright, bottom dark).
-        rdram.write_u16(buf_addr + 2, 128);
-        rdram.write_u16(buf_addr + 128 + 4, 128);
+        rdram.dma_write_u16(buf_addr + 2, 128);
+        rdram.dma_write_u16(buf_addr + 128 + 4, 128);
 
-        rdram.write_u32(param_addr, buf_addr);
-        rdram.write_u32(param_addr + 4, 1);
-        rdram.write_u32(param_addr + 8, 0); // mode = 0 (4:2:2 -> 16x8)
-        rdram.write_u32(param_addr + 12, qy_addr);
-        rdram.write_u32(param_addr + 16, qy_addr);
-        rdram.write_u32(param_addr + 20, qy_addr);
+        rdram.dma_write_u32(param_addr, buf_addr);
+        rdram.dma_write_u32(param_addr + 4, 1);
+        rdram.dma_write_u32(param_addr + 8, 0); // mode = 0 (4:2:2 -> 16x8)
+        rdram.dma_write_u32(param_addr + 12, qy_addr);
+        rdram.dma_write_u32(param_addr + 16, qy_addr);
+        rdram.dma_write_u32(param_addr + 20, qy_addr);
 
         let task = OsTask {
             task_type: OS_TASK_NJPEG,
@@ -493,16 +493,16 @@ mod tests {
         assert!(run_hle_task(&task, &mut dmem, &mut rdram, &mut rdp));
 
         // Y0 varies horizontally (row 0 col 0 > row 0 col 7) and is uniform vertically.
-        let y0_tl = rdram.read_u16(buf_addr);
-        let y0_tr = rdram.read_u16(buf_addr + 7 * 2);
-        let y0_bl = rdram.read_u16(buf_addr + (7 * 16) * 2);
+        let y0_tl = rdram.dma_read_u16(buf_addr);
+        let y0_tr = rdram.dma_read_u16(buf_addr + 7 * 2);
+        let y0_bl = rdram.dma_read_u16(buf_addr + (7 * 16) * 2);
         assert!(y0_tl > y0_tr);
         assert_eq!(y0_tl, y0_bl);
 
         // Y1 varies vertically (row 0 col 8 > row 7 col 8) and is uniform horizontally.
-        let y1_tl = rdram.read_u16(buf_addr + 8 * 2);
-        let y1_tr = rdram.read_u16(buf_addr + 15 * 2);
-        let y1_bl = rdram.read_u16(buf_addr + (7 * 16 + 8) * 2);
+        let y1_tl = rdram.dma_read_u16(buf_addr + 8 * 2);
+        let y1_tr = rdram.dma_read_u16(buf_addr + 15 * 2);
+        let y1_bl = rdram.dma_read_u16(buf_addr + (7 * 16 + 8) * 2);
         assert!(y1_tl > y1_bl);
         assert_eq!(y1_tl, y1_tr);
     }
@@ -520,17 +520,17 @@ mod tests {
         write_qtable(&mut rdram, qy_addr, 4, 1);
 
         // Mode 0 (4:2:2): 4 blocks (Y0, Y1, U, V) -> 16x8 RGBA5551 (256 bytes).
-        rdram.write_u16(buf_addr, (-128i16) as u16); // Y0 dark
-        rdram.write_u16(buf_addr + 128, 128); // Y1 bright
-        rdram.write_u16(buf_addr + 256, 0); // U neutral
-        rdram.write_u16(buf_addr + 384, 0); // V neutral
+        rdram.dma_write_u16(buf_addr, (-128i16) as u16); // Y0 dark
+        rdram.dma_write_u16(buf_addr + 128, 128); // Y1 bright
+        rdram.dma_write_u16(buf_addr + 256, 0); // U neutral
+        rdram.dma_write_u16(buf_addr + 384, 0); // V neutral
 
-        rdram.write_u32(param_addr, buf_addr);
-        rdram.write_u32(param_addr + 4, 1); // mbs = 1
-        rdram.write_u32(param_addr + 8, 0); // mode = 0
-        rdram.write_u32(param_addr + 12, qy_addr);
-        rdram.write_u32(param_addr + 16, qy_addr);
-        rdram.write_u32(param_addr + 20, qy_addr);
+        rdram.dma_write_u32(param_addr, buf_addr);
+        rdram.dma_write_u32(param_addr + 4, 1); // mbs = 1
+        rdram.dma_write_u32(param_addr + 8, 0); // mode = 0
+        rdram.dma_write_u32(param_addr + 12, qy_addr);
+        rdram.dma_write_u32(param_addr + 16, qy_addr);
+        rdram.dma_write_u32(param_addr + 20, qy_addr);
 
         let task = OsTask {
             task_type: OS_TASK_NJPEG,
@@ -540,10 +540,10 @@ mod tests {
         };
         assert!(run_hle_task(&task, &mut dmem, &mut rdram, &mut rdp));
 
-        let left_px = rdram.read_u16(buf_addr);
-        let right_px = rdram.read_u16(buf_addr + 8 * 2);
-        let row7_left = rdram.read_u16(buf_addr + (7 * 16) * 2);
-        let row7_right = rdram.read_u16(buf_addr + (7 * 16 + 8) * 2);
+        let left_px = rdram.dma_read_u16(buf_addr);
+        let right_px = rdram.dma_read_u16(buf_addr + 8 * 2);
+        let row7_left = rdram.dma_read_u16(buf_addr + (7 * 16) * 2);
+        let row7_right = rdram.dma_read_u16(buf_addr + (7 * 16 + 8) * 2);
         assert_eq!(left_px, row7_left);
         assert_eq!(right_px, row7_right);
         assert!(right_px > left_px);
@@ -553,7 +553,7 @@ mod tests {
     fn njpeg_invalid_or_empty_params_are_safe_noops() {
         let mut rdram = Rdram::new_4mb();
         let sentinel = 0xDEAD_BEEFu32;
-        rdram.write_u32(0x0002_0000, sentinel);
+        rdram.dma_write_u32(0x0002_0000, sentinel);
 
         // data_size < 24
         let short_task = OsTask {
@@ -563,11 +563,11 @@ mod tests {
             ..Default::default()
         };
         run_jpeg_task(&short_task, &mut rdram);
-        assert_eq!(rdram.read_u32(0x0002_0000), sentinel);
+        assert_eq!(rdram.dma_read_u32(0x0002_0000), sentinel);
 
         // mbs = 0
-        rdram.write_u32(0x0001_0000, 0x0002_0000);
-        rdram.write_u32(0x0001_0004, 0);
+        rdram.dma_write_u32(0x0001_0000, 0x0002_0000);
+        rdram.dma_write_u32(0x0001_0004, 0);
         let zero_mbs = OsTask {
             task_type: OS_TASK_NJPEG,
             data_ptr: 0x0001_0000,
@@ -575,6 +575,6 @@ mod tests {
             ..Default::default()
         };
         run_jpeg_task(&zero_mbs, &mut rdram);
-        assert_eq!(rdram.read_u32(0x0002_0000), sentinel);
+        assert_eq!(rdram.dma_read_u32(0x0002_0000), sentinel);
     }
 }

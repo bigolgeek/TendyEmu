@@ -63,10 +63,10 @@ fn detect_audio_abi(task: &OsTask, rdram: &Rdram, cmds: &[(u32, u32)]) -> AudioA
     // holds scalar constants starting with `0x0000`.
     if task.ucode_data != 0 {
         let base = task.ucode_data & 0x00FF_FFFF;
-        let op0 = rdram.read_u16(base);
-        let op1 = rdram.read_u16(base.wrapping_add(2));
-        let op7 = rdram.read_u16(base.wrapping_add(14));
-        let op8 = rdram.read_u16(base.wrapping_add(16));
+        let op0 = rdram.dma_read_u16(base);
+        let op1 = rdram.dma_read_u16(base.wrapping_add(2));
+        let op7 = rdram.dma_read_u16(base.wrapping_add(14));
+        let op8 = rdram.dma_read_u16(base.wrapping_add(16));
         if (0x1000..=0x1FFF).contains(&op0)
             && (0x1000..=0x1FFF).contains(&op1)
             && op7 == 0
@@ -108,8 +108,8 @@ pub fn is_supported_audio_task(task: &OsTask, rdram: &Rdram) -> bool {
     if (udata as usize).saturating_add(0x20) > rdram.len() {
         return false;
     }
-    let op0 = rdram.read_u16(udata);
-    let op1 = rdram.read_u16(udata.wrapping_add(2));
+    let op0 = rdram.dma_read_u16(udata);
+    let op1 = rdram.dma_read_u16(udata.wrapping_add(2));
     let valid_udata_word = |w: u16| w == 0 || (0x1000..=0x1FFF).contains(&w);
     if !valid_udata_word(op0) && !valid_udata_word(op1) {
         return false;
@@ -118,8 +118,8 @@ pub fn is_supported_audio_task(task: &OsTask, rdram: &Rdram) -> bool {
     let mut cmds = Vec::with_capacity(cmd_count);
     for i in 0..cmd_count {
         let addr = list_addr.wrapping_add((i as u32) * 8);
-        let w0 = rdram.read_u32(addr);
-        let w1 = rdram.read_u32(addr.wrapping_add(4));
+        let w0 = rdram.dma_read_u32(addr);
+        let w1 = rdram.dma_read_u32(addr.wrapping_add(4));
         cmds.push((w0, w1));
     }
 
@@ -144,8 +144,8 @@ pub fn run_audio_task(task: &OsTask, dmem: &mut [u8; SP_DMEM_SIZE], rdram: &mut 
     let mut cmds = Vec::with_capacity(cmd_count);
     for i in 0..cmd_count {
         let addr = list_addr.wrapping_add((i as u32) * 8);
-        let w0 = rdram.read_u32(addr);
-        let w1 = rdram.read_u32(addr.wrapping_add(4));
+        let w0 = rdram.dma_read_u32(addr);
+        let w1 = rdram.dma_read_u32(addr.wrapping_add(4));
         cmds.push((w0, w1));
     }
 
@@ -265,7 +265,7 @@ impl AudioHleState {
     ) {
         let len = count.min(SP_DMEM_SIZE);
         for i in 0..len {
-            dmem[(dmem_addr + i) & DMEM_MASK] = rdram.read_u8(dram_addr.wrapping_add(i as u32));
+            dmem[(dmem_addr + i) & DMEM_MASK] = rdram.dma_read_u8(dram_addr.wrapping_add(i as u32));
         }
     }
 
@@ -278,7 +278,7 @@ impl AudioHleState {
     ) {
         let len = count.min(SP_DMEM_SIZE);
         for i in 0..len {
-            rdram.write_u8(
+            rdram.dma_write_u8(
                 dram_addr.wrapping_add(i as u32),
                 dmem[(dmem_addr + i) & DMEM_MASK],
             );
@@ -306,7 +306,7 @@ impl AudioHleState {
     fn load_adpcm(&mut self, rdram: &Rdram, dram_addr: u32, count: usize) {
         let words = (count / 2).min(self.adpcm_table.len());
         for (i, slot) in self.adpcm_table.iter_mut().enumerate().take(words) {
-            *slot = rdram.read_u16(dram_addr.wrapping_add((i as u32) * 2)) as i16;
+            *slot = rdram.dma_read_u16(dram_addr.wrapping_add((i as u32) * 2)) as i16;
         }
     }
 
@@ -328,7 +328,7 @@ impl AudioHleState {
             };
             if load_addr != 0 {
                 for (i, slot) in state.iter_mut().enumerate() {
-                    *slot = rdram.read_u16(load_addr.wrapping_add((i as u32) * 2)) as i16;
+                    *slot = rdram.dma_read_u16(load_addr.wrapping_add((i as u32) * 2)) as i16;
                 }
             }
         }
@@ -384,7 +384,7 @@ impl AudioHleState {
 
         if state_addr != 0 {
             for (i, &s) in state.iter().enumerate() {
-                rdram.write_u16(state_addr.wrapping_add((i as u32) * 2), s as u16);
+                rdram.dma_write_u16(state_addr.wrapping_add((i as u32) * 2), s as u16);
             }
         }
     }
@@ -436,9 +436,9 @@ impl AudioHleState {
         let mut phase: u32 = 0;
         if (flags & A_INIT) == 0 && state_addr != 0 {
             for (i, slot) in hist.iter_mut().enumerate() {
-                *slot = rdram.read_u16(state_addr.wrapping_add((i as u32) * 2)) as i16;
+                *slot = rdram.dma_read_u16(state_addr.wrapping_add((i as u32) * 2)) as i16;
             }
-            phase = rdram.read_u32(state_addr.wrapping_add(8)) & 0xFFFF;
+            phase = rdram.dma_read_u32(state_addr.wrapping_add(8)) & 0xFFFF;
         }
 
         let step = u32::from(pitch) << 1; // Q16.16 (`0x8000 << 1 == 0x1_0000`)
@@ -480,9 +480,9 @@ impl AudioHleState {
 
         if state_addr != 0 {
             for (i, &s) in next_hist.iter().enumerate() {
-                rdram.write_u16(state_addr.wrapping_add((i as u32) * 2), s as u16);
+                rdram.dma_write_u16(state_addr.wrapping_add((i as u32) * 2), s as u16);
             }
-            rdram.write_u32(state_addr.wrapping_add(8), cur_phase & 0xFFFF);
+            rdram.dma_write_u32(state_addr.wrapping_add(8), cur_phase & 0xFFFF);
         }
     }
 
@@ -613,14 +613,14 @@ impl AudioHleState {
             vl32 = i64::from(self.vol_left) << 16;
             vr32 = i64::from(self.vol_right) << 16;
         } else {
-            vl32 = i64::from(rdram.read_u32(state_addr) as i32);
-            vr32 = i64::from(rdram.read_u32(state_addr.wrapping_add(4)) as i32);
-            self.rate_left = rdram.read_u32(state_addr.wrapping_add(8));
-            self.rate_right = rdram.read_u32(state_addr.wrapping_add(12));
-            self.target_left = rdram.read_u16(state_addr.wrapping_add(16)) as i16;
-            self.target_right = rdram.read_u16(state_addr.wrapping_add(18)) as i16;
-            self.dry_amt = rdram.read_u16(state_addr.wrapping_add(20)) as i16;
-            self.wet_amt = rdram.read_u16(state_addr.wrapping_add(22)) as i16;
+            vl32 = i64::from(rdram.dma_read_u32(state_addr) as i32);
+            vr32 = i64::from(rdram.dma_read_u32(state_addr.wrapping_add(4)) as i32);
+            self.rate_left = rdram.dma_read_u32(state_addr.wrapping_add(8));
+            self.rate_right = rdram.dma_read_u32(state_addr.wrapping_add(12));
+            self.target_left = rdram.dma_read_u16(state_addr.wrapping_add(16)) as i16;
+            self.target_right = rdram.dma_read_u16(state_addr.wrapping_add(18)) as i16;
+            self.dry_amt = rdram.dma_read_u16(state_addr.wrapping_add(20)) as i16;
+            self.wet_amt = rdram.dma_read_u16(state_addr.wrapping_add(22)) as i16;
         }
 
         let target_l32 = i64::from(self.target_left) << 16;
@@ -676,14 +676,14 @@ impl AudioHleState {
         self.vol_right = (vr32 >> 16).clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as i16;
 
         if state_addr != 0 {
-            rdram.write_u32(state_addr, (vl32 as i32) as u32);
-            rdram.write_u32(state_addr.wrapping_add(4), (vr32 as i32) as u32);
-            rdram.write_u32(state_addr.wrapping_add(8), self.rate_left);
-            rdram.write_u32(state_addr.wrapping_add(12), self.rate_right);
-            rdram.write_u16(state_addr.wrapping_add(16), self.target_left as u16);
-            rdram.write_u16(state_addr.wrapping_add(18), self.target_right as u16);
-            rdram.write_u16(state_addr.wrapping_add(20), self.dry_amt as u16);
-            rdram.write_u16(state_addr.wrapping_add(22), self.wet_amt as u16);
+            rdram.dma_write_u32(state_addr, (vl32 as i32) as u32);
+            rdram.dma_write_u32(state_addr.wrapping_add(4), (vr32 as i32) as u32);
+            rdram.dma_write_u32(state_addr.wrapping_add(8), self.rate_left);
+            rdram.dma_write_u32(state_addr.wrapping_add(12), self.rate_right);
+            rdram.dma_write_u16(state_addr.wrapping_add(16), self.target_left as u16);
+            rdram.dma_write_u16(state_addr.wrapping_add(18), self.target_right as u16);
+            rdram.dma_write_u16(state_addr.wrapping_add(20), self.dry_amt as u16);
+            rdram.dma_write_u16(state_addr.wrapping_add(22), self.wet_amt as u16);
         }
     }
 

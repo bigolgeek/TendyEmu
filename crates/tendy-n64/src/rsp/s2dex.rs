@@ -156,23 +156,23 @@ impl ObjMtx {
     /// Decodes a 24-byte `uObjMtx_t` from RDRAM (`ultra64.ca` Ch. 25, `gs2dex.h`).
     pub fn from_rdram(rdram: &Rdram, paddr: u32) -> Self {
         Self {
-            a: rdram.read_u32(paddr) as i32,
-            b: rdram.read_u32(paddr.wrapping_add(4)) as i32,
-            c: rdram.read_u32(paddr.wrapping_add(8)) as i32,
-            d: rdram.read_u32(paddr.wrapping_add(12)) as i32,
-            x: rdram.read_u16(paddr.wrapping_add(16)) as i16,
-            y: rdram.read_u16(paddr.wrapping_add(18)) as i16,
-            base_scale_x: rdram.read_u16(paddr.wrapping_add(20)),
-            base_scale_y: rdram.read_u16(paddr.wrapping_add(22)),
+            a: rdram.dma_read_u32(paddr) as i32,
+            b: rdram.dma_read_u32(paddr.wrapping_add(4)) as i32,
+            c: rdram.dma_read_u32(paddr.wrapping_add(8)) as i32,
+            d: rdram.dma_read_u32(paddr.wrapping_add(12)) as i32,
+            x: rdram.dma_read_u16(paddr.wrapping_add(16)) as i16,
+            y: rdram.dma_read_u16(paddr.wrapping_add(18)) as i16,
+            base_scale_x: rdram.dma_read_u16(paddr.wrapping_add(20)),
+            base_scale_y: rdram.dma_read_u16(paddr.wrapping_add(22)),
         }
     }
 
     /// Overwrites `{X, Y, BaseScaleX, BaseScaleY}` from an 8-byte `uObjSubMtx_t`.
     pub fn apply_submtx_from_rdram(&mut self, rdram: &Rdram, paddr: u32) {
-        self.x = rdram.read_u16(paddr) as i16;
-        self.y = rdram.read_u16(paddr.wrapping_add(2)) as i16;
-        self.base_scale_x = rdram.read_u16(paddr.wrapping_add(4));
-        self.base_scale_y = rdram.read_u16(paddr.wrapping_add(6));
+        self.x = rdram.dma_read_u16(paddr) as i16;
+        self.y = rdram.dma_read_u16(paddr.wrapping_add(2)) as i16;
+        self.base_scale_x = rdram.dma_read_u16(paddr.wrapping_add(4));
+        self.base_scale_y = rdram.dma_read_u16(paddr.wrapping_add(6));
     }
 }
 
@@ -203,28 +203,28 @@ impl ObjBg {
     pub fn from_rdram(rdram: &Rdram, paddr: u32, scaled: bool) -> Self {
         let (scale_w, scale_h, image_yorig) = if scaled {
             (
-                rdram.read_u16(paddr.wrapping_add(0x1C)),
-                rdram.read_u16(paddr.wrapping_add(0x1E)),
-                rdram.read_u32(paddr.wrapping_add(0x20)) as i32,
+                rdram.dma_read_u16(paddr.wrapping_add(0x1C)),
+                rdram.dma_read_u16(paddr.wrapping_add(0x1E)),
+                rdram.dma_read_u32(paddr.wrapping_add(0x20)) as i32,
             )
         } else {
             (1 << 10, 1 << 10, 0)
         };
         Self {
-            image_x: rdram.read_u16(paddr),
-            image_w: rdram.read_u16(paddr.wrapping_add(0x02)),
-            frame_x: rdram.read_u16(paddr.wrapping_add(0x04)) as i16,
-            frame_w: rdram.read_u16(paddr.wrapping_add(0x06)),
-            image_y: rdram.read_u16(paddr.wrapping_add(0x08)),
-            image_h: rdram.read_u16(paddr.wrapping_add(0x0A)),
-            frame_y: rdram.read_u16(paddr.wrapping_add(0x0C)) as i16,
-            frame_h: rdram.read_u16(paddr.wrapping_add(0x0E)),
-            image_ptr: rdram.read_u32(paddr.wrapping_add(0x10)),
-            image_load: rdram.read_u16(paddr.wrapping_add(0x14)),
-            image_fmt: rdram.read_u8(paddr.wrapping_add(0x16)),
-            image_siz: rdram.read_u8(paddr.wrapping_add(0x17)),
-            image_pal: rdram.read_u16(paddr.wrapping_add(0x18)),
-            image_flip: rdram.read_u16(paddr.wrapping_add(0x1A)),
+            image_x: rdram.dma_read_u16(paddr),
+            image_w: rdram.dma_read_u16(paddr.wrapping_add(0x02)),
+            frame_x: rdram.dma_read_u16(paddr.wrapping_add(0x04)) as i16,
+            frame_w: rdram.dma_read_u16(paddr.wrapping_add(0x06)),
+            image_y: rdram.dma_read_u16(paddr.wrapping_add(0x08)),
+            image_h: rdram.dma_read_u16(paddr.wrapping_add(0x0A)),
+            frame_y: rdram.dma_read_u16(paddr.wrapping_add(0x0C)) as i16,
+            frame_h: rdram.dma_read_u16(paddr.wrapping_add(0x0E)),
+            image_ptr: rdram.dma_read_u32(paddr.wrapping_add(0x10)),
+            image_load: rdram.dma_read_u16(paddr.wrapping_add(0x14)),
+            image_fmt: rdram.dma_read_u8(paddr.wrapping_add(0x16)),
+            image_siz: rdram.dma_read_u8(paddr.wrapping_add(0x17)),
+            image_pal: rdram.dma_read_u16(paddr.wrapping_add(0x18)),
+            image_flip: rdram.dma_read_u16(paddr.wrapping_add(0x1A)),
             scale_w,
             scale_h,
             image_yorig,
@@ -253,18 +253,18 @@ impl ObjSprite {
     /// Reads a 24-byte `uObjSprite_t` from RDRAM (`ultra64.ca` Ch. 25, `gs2dex.h`).
     pub fn from_rdram(rdram: &Rdram, paddr: u32) -> Self {
         Self {
-            obj_x: rdram.read_u16(paddr) as i16,
-            scale_w: rdram.read_u16(paddr.wrapping_add(0x02)),
-            image_w: rdram.read_u16(paddr.wrapping_add(0x04)),
-            obj_y: rdram.read_u16(paddr.wrapping_add(0x08)) as i16,
-            scale_h: rdram.read_u16(paddr.wrapping_add(0x0A)),
-            image_h: rdram.read_u16(paddr.wrapping_add(0x0C)),
-            image_stride: rdram.read_u16(paddr.wrapping_add(0x10)),
-            image_adrs: rdram.read_u16(paddr.wrapping_add(0x12)),
-            image_fmt: rdram.read_u8(paddr.wrapping_add(0x14)),
-            image_siz: rdram.read_u8(paddr.wrapping_add(0x15)),
-            image_pal: rdram.read_u8(paddr.wrapping_add(0x16)),
-            image_flags: rdram.read_u8(paddr.wrapping_add(0x17)),
+            obj_x: rdram.dma_read_u16(paddr) as i16,
+            scale_w: rdram.dma_read_u16(paddr.wrapping_add(0x02)),
+            image_w: rdram.dma_read_u16(paddr.wrapping_add(0x04)),
+            obj_y: rdram.dma_read_u16(paddr.wrapping_add(0x08)) as i16,
+            scale_h: rdram.dma_read_u16(paddr.wrapping_add(0x0A)),
+            image_h: rdram.dma_read_u16(paddr.wrapping_add(0x0C)),
+            image_stride: rdram.dma_read_u16(paddr.wrapping_add(0x10)),
+            image_adrs: rdram.dma_read_u16(paddr.wrapping_add(0x12)),
+            image_fmt: rdram.dma_read_u8(paddr.wrapping_add(0x14)),
+            image_siz: rdram.dma_read_u8(paddr.wrapping_add(0x15)),
+            image_pal: rdram.dma_read_u8(paddr.wrapping_add(0x16)),
+            image_flags: rdram.dma_read_u8(paddr.wrapping_add(0x17)),
         }
     }
 }
@@ -300,14 +300,14 @@ pub struct ObjTxtr {
 
 impl ObjTxtr {
     pub fn from_rdram(rdram: &Rdram, paddr: u32) -> Self {
-        let txtr_type = rdram.read_u32(paddr);
-        let image = rdram.read_u32(paddr.wrapping_add(0x04));
-        let f2 = rdram.read_u16(paddr.wrapping_add(0x08));
-        let f3 = rdram.read_u16(paddr.wrapping_add(0x0A));
-        let f4 = rdram.read_u16(paddr.wrapping_add(0x0C));
-        let sid = rdram.read_u16(paddr.wrapping_add(0x0E));
-        let flag = rdram.read_u32(paddr.wrapping_add(0x10));
-        let mask = rdram.read_u32(paddr.wrapping_add(0x14));
+        let txtr_type = rdram.dma_read_u32(paddr);
+        let image = rdram.dma_read_u32(paddr.wrapping_add(0x04));
+        let f2 = rdram.dma_read_u16(paddr.wrapping_add(0x08));
+        let f3 = rdram.dma_read_u16(paddr.wrapping_add(0x0A));
+        let f4 = rdram.dma_read_u16(paddr.wrapping_add(0x0C));
+        let sid = rdram.dma_read_u16(paddr.wrapping_add(0x0E));
+        let flag = rdram.dma_read_u32(paddr.wrapping_add(0x10));
+        let mask = rdram.dma_read_u32(paddr.wrapping_add(0x14));
         let kind = match txtr_type {
             G_OBJLT_TXTRBLOCK => ObjTxtrKind::Block {
                 tmem: f2,
@@ -376,7 +376,7 @@ pub(crate) fn dispatch_s2dex(
     match op {
         G_RDPHALF_0_OR_TEXRECT => {
             let next_op = if in_rdram_bounds(*pc, 4, rdram) {
-                (rdram.read_u32(*pc) >> 24) as u8
+                (rdram.dma_read_u32(*pc) >> 24) as u8
             } else {
                 0
             };

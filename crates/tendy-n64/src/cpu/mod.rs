@@ -2,11 +2,13 @@
 
 use tendy_core::state::CoreStateError;
 
+pub mod cache;
 pub mod cop0;
 pub mod cop1;
 pub mod ops;
 pub mod tlb;
 
+pub use cache::{Cache, Caches};
 pub use cop0::{Cop0, CpuException, ExcCode};
 use cop0::{STATUS_ERL, STATUS_EXL, STATUS_IE};
 pub use cop1::Cop1;
@@ -38,10 +40,84 @@ pub struct Cpu {
     pub cop1: Cop1,
     /// 32-entry joint TLB.
     pub tlb: Tlb,
+    /// Destination GPR of the load that executed in the previous cycle, for the
+    /// documented one-cycle load-use interlock.
+    pub load_delay: Option<u8>,
     /// Deterministic CPU cycle counter (93.75 MHz master CPU clock).
     pub cycles: u64,
     /// Total executed instruction count.
     pub instructions: u64,
+}
+
+/// `(is_store, base-register index)` for a load/store instruction, `None` otherwise.
+#[inline]
+fn memory_access(instr: u32) -> Option<(bool, usize)> {
+    let op = instr >> 26;
+    let store = matches!(op, 0x28..=0x2E | 0x38 | 0x39 | 0x3C | 0x3D | 0x3F);
+    let load = matches!(
+        op,
+        0x1A | 0x1B | 0x20..=0x27 | 0x30 | 0x31 | 0x34 | 0x35 | 0x37
+    );
+    (load || store).then_some((store, ((instr >> 21) & 0x1F) as usize))
+}
+
+/// Destination GPR of a load instruction, `None` for everything else.
+#[inline]
+fn load_dest(instr: u32) -> Option<u8> {
+    let op = instr >> 26;
+    let load = matches!(op, 0x1A | 0x1B | 0x20..=0x27 | 0x30 | 0x34 | 0x37);
+    let reg = ((instr >> 16) & 0x1F) as u8;
+    (load && reg != 0).then_some(reg)
+}
+
+/// Whether `instr` reads general-purpose register `reg` as a source operand.
+///
+/// Used only for the load-use interlock, so the decode covers the MIPS III instructions
+/// this interpreter executes; any encoding not called out falls back to "reads both",
+/// which can only over-charge an undocumented opcode that faults anyway.
+#[inline]
+fn instruction_reads_gpr(instr: u32, reg: u8) -> bool {
+    if reg == 0 {
+        return false;
+    }
+    let op = instr >> 26;
+    let rs = ((instr >> 21) & 0x1F) as u8;
+    let rt = ((instr >> 16) & 0x1F) as u8;
+    let (rs_read, rt_read) = match op {
+        0x00 => match instr & 0x3F {
+            0x00 | 0x02 | 0x03 | 0x38 | 0x3A | 0x3B | 0x3C | 0x3E | 0x3F => (false, true), // shifts
+            0x08 | 0x09 => (true, false),         // JR, JALR
+            0x10 | 0x12 => (false, false),        // MFHI, MFLO
+            0x11 | 0x13 => (true, false),         // MTHI, MTLO
+            0x0C | 0x0D | 0x0F => (false, false), // SYSCALL, BREAK, SYNC
+            _ => (true, true),
+        },
+        0x01 => (true, false),         // REGIMM branches/traps
+        0x02 | 0x03 => (false, false), // J, JAL
+        0x04..=0x07 => (true, true),   // branches
+        0x08..=0x0E => (true, false),  // ALU with immediate
+        0x0F => (false, false),        // LUI
+        0x10 => match (instr >> 21) & 0x1F {
+            0x04 | 0x05 => (false, true), // MTC0, DMTC0
+            _ => (false, false),
+        },
+        0x11 => match (instr >> 21) & 0x1F {
+            0x04 | 0x06 => (false, true), // MTC1, CTC1
+            _ => (false, false),
+        },
+        0x12 => (false, false),                            // COP2
+        0x14..=0x17 => (true, true),                       // branch-likely
+        0x18 | 0x19 => (true, false),                      // DADDI, DADDIU
+        0x1A | 0x1B | 0x22 | 0x26 => (true, true),         // LDL, LDR, LWL, LWR merge into rt
+        0x1C..=0x21 => (true, false),                      // DADD..., LB, LH
+        0x23..=0x25 | 0x27 => (true, false),               // LW, LBU, LHU, LWU
+        0x28..=0x2E => (true, true),                       // stores
+        0x2F => (true, false),                             // CACHE
+        0x30 | 0x31 | 0x34 | 0x35 | 0x37 => (true, false), // LL, LWC1, LLD, LDC1, LD
+        0x38 | 0x39 | 0x3C | 0x3D | 0x3F => (true, true),  // SC, SWC1, SCD, SDC1, SD
+        _ => (true, true),
+    };
+    (rs_read && rs == reg) || (rt_read && rt == reg)
 }
 
 impl Cpu {
@@ -58,6 +134,7 @@ impl Cpu {
             cop0: Cop0::new(),
             cop1: Cop1::new(),
             tlb: Tlb::new(),
+            load_delay: None,
             cycles: 0,
             instructions: 0,
         }
@@ -136,7 +213,27 @@ impl Cpu {
             }
         };
 
+        let mut stall = bus.fetch_cycles(fault_pc, paddr);
         let instr = bus.read_u32(paddr);
+        // One-cycle load-use interlock: the result of a load is not available to the
+        // instruction that immediately follows it (N64brew "VR4300": "a load followed by
+        // an instruction using the result incurs a one-cycle penalty").
+        if self
+            .load_delay
+            .is_some_and(|reg| instruction_reads_gpr(instr, reg))
+        {
+            stall += 1;
+        }
+        self.load_delay = None;
+        // Data timing needs the virtual address the instruction will access, computed
+        // before execution changes the base register.  Charged after the instruction
+        // commits so a faulting access costs nothing.
+        let data_access = memory_access(instr).map(|(store, rs)| {
+            (
+                store,
+                self.gpr[rs].wrapping_add((instr as u16 as i16 as i64) as u64),
+            )
+        });
 
         let delay_pc = self.next_pc;
         self.pc = delay_pc;
@@ -146,8 +243,30 @@ impl Cpu {
         self.instructions = self.instructions.wrapping_add(1);
         self.cop0.tick_cycle();
 
-        if let Err(exc) = ops::execute(self, bus, instr, delay_pc) {
-            self.raise_exception(exc, fault_pc, in_delay);
+        match ops::execute(self, bus, instr, delay_pc) {
+            Ok(()) => {
+                if let Some((store, vaddr)) = data_access {
+                    stall += bus.data_cycles(vaddr, store);
+                }
+                self.load_delay = load_dest(instr);
+                self.add_stall(stall);
+            }
+            Err(exc) => {
+                self.add_stall(stall);
+                self.raise_exception(exc, fault_pc, in_delay);
+            }
+        }
+    }
+
+    /// Adds `stall` memory-wait cycles to the pipeline, advancing `Count` with them.
+    #[inline]
+    fn add_stall(&mut self, stall: u32) {
+        if stall == 0 {
+            return;
+        }
+        self.cycles = self.cycles.wrapping_add(u64::from(stall));
+        for _ in 0..stall {
+            self.cop0.tick_cycle();
         }
     }
 
@@ -172,6 +291,9 @@ impl Cpu {
         self.pc = vector;
         self.next_pc = vector.wrapping_add(4);
         self.in_delay_slot = false;
+        // The interlock is a pipeline property of the pair that just executed; an
+        // exception ends it (the load has already written its register).
+        self.load_delay = None;
     }
 
     /// Writes the CPU core registers (GPRs, HI/LO, PC/delay slot, LL bit, cycle/instruction
@@ -186,6 +308,8 @@ impl Cpu {
         w.u64(self.next_pc);
         w.bool(self.in_delay_slot);
         w.bool(self.ll_bit);
+        w.bool(self.load_delay.is_some());
+        w.u8(self.load_delay.unwrap_or(0));
         w.u64(self.cycles);
         w.u64(self.instructions);
     }
@@ -202,6 +326,13 @@ impl Cpu {
         self.next_pc = r.u64()?;
         self.in_delay_slot = r.bool()?;
         self.ll_bit = r.bool()?;
+        let has_load_delay = r.bool()?;
+        let load_delay = r.u8()?;
+        self.load_delay = if has_load_delay && load_delay != 0 && load_delay < 32 {
+            Some(load_delay)
+        } else {
+            None
+        };
         self.cycles = r.u64()?;
         self.instructions = r.u64()?;
         Ok(())

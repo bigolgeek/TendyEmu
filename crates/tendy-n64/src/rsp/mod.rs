@@ -528,9 +528,9 @@ pub(crate) fn execute_dma_inner(
     for _ in 0..rows {
         for _ in 0..row_len {
             if to_rdram {
-                rdram.write_u8(ram_addr, mem[sp_off]);
+                rdram.dma_write_u8(ram_addr, mem[sp_off]);
             } else {
-                mem[sp_off] = rdram.read_u8(ram_addr);
+                mem[sp_off] = rdram.dma_read_u8(ram_addr);
             }
             sp_off = (sp_off + 1) & 0x0FFF;
             ram_addr = ram_addr.wrapping_add(1) & 0x00FF_FFFF;

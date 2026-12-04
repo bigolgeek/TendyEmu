@@ -255,7 +255,7 @@ pub(crate) fn read_ucode_data_into(
     let base = addr & 0x00FF_FFFF;
     let len = (size as usize).min(MAX_UCODE_DATA_SCAN);
     for (i, byte) in buf[..len].iter_mut().enumerate() {
-        *byte = rdram.read_u8(base.wrapping_add(i as u32));
+        *byte = rdram.dma_read_u8(base.wrapping_add(i as u32));
     }
     len
 }
@@ -428,8 +428,8 @@ fn classify_stringless_v1_dl(data_ptr: u32, rdram: &Rdram) -> GfxUcode {
         if !in_rdram_bounds(pc, 8, rdram) {
             return GfxUcode::Unknown;
         }
-        let w0 = rdram.read_u32(pc);
-        let w1 = rdram.read_u32(pc.wrapping_add(4));
+        let w0 = rdram.dma_read_u32(pc);
+        let w1 = rdram.dma_read_u32(pc.wrapping_add(4));
         pc = pc.wrapping_add(8);
         let op = (w0 >> 24) as u8;
         match op {
@@ -638,8 +638,8 @@ impl Matrix {
         for (r, row) in m.iter_mut().enumerate() {
             for (c, cell) in row.iter_mut().enumerate() {
                 let idx = (r * 4 + c) as u32;
-                let int_part = rdram.read_u16(paddr.wrapping_add(idx * 2)) as i16;
-                let frac_part = rdram.read_u16(paddr.wrapping_add(32 + idx * 2));
+                let int_part = rdram.dma_read_u16(paddr.wrapping_add(idx * 2)) as i16;
+                let frac_part = rdram.dma_read_u16(paddr.wrapping_add(32 + idx * 2));
                 *cell = (i32::from(int_part) << 16) | i32::from(frac_part);
             }
         }
@@ -695,10 +695,10 @@ impl Viewport {
         let mut vscale = [0i16; 4];
         let mut vtrans = [0i16; 4];
         for (i, s) in vscale.iter_mut().enumerate() {
-            *s = rdram.read_u16(paddr.wrapping_add((i as u32) * 2)) as i16;
+            *s = rdram.dma_read_u16(paddr.wrapping_add((i as u32) * 2)) as i16;
         }
         for (i, t) in vtrans.iter_mut().enumerate() {
-            *t = rdram.read_u16(paddr.wrapping_add(8 + (i as u32) * 2)) as i16;
+            *t = rdram.dma_read_u16(paddr.wrapping_add(8 + (i as u32) * 2)) as i16;
         }
         Self { vscale, vtrans }
     }
@@ -714,14 +714,14 @@ struct Light {
 impl Light {
     fn from_rdram(rdram: &Rdram, paddr: u32) -> Self {
         let col = [
-            rdram.read_u8(paddr),
-            rdram.read_u8(paddr.wrapping_add(1)),
-            rdram.read_u8(paddr.wrapping_add(2)),
+            rdram.dma_read_u8(paddr),
+            rdram.dma_read_u8(paddr.wrapping_add(1)),
+            rdram.dma_read_u8(paddr.wrapping_add(2)),
         ];
         let dir = [
-            rdram.read_u8(paddr.wrapping_add(8)) as i8,
-            rdram.read_u8(paddr.wrapping_add(9)) as i8,
-            rdram.read_u8(paddr.wrapping_add(10)) as i8,
+            rdram.dma_read_u8(paddr.wrapping_add(8)) as i8,
+            rdram.dma_read_u8(paddr.wrapping_add(9)) as i8,
+            rdram.dma_read_u8(paddr.wrapping_add(10)) as i8,
         ];
         Self { col, dir }
     }
@@ -988,8 +988,8 @@ impl GfxHleState {
                 return;
             }
             self.cur_cmd_addr = pc;
-            let w0 = rdram.read_u32(pc);
-            let w1 = rdram.read_u32(pc.wrapping_add(4));
+            let w0 = rdram.dma_read_u32(pc);
+            let w1 = rdram.dma_read_u32(pc.wrapping_add(4));
             pc = pc.wrapping_add(8);
 
             let done = match active_ucode {
@@ -1066,7 +1066,7 @@ impl GfxHleState {
         let dsize = (((w0 & 0xFFFF) as usize) + 1).min(MAX_UCODE_DATA_SCAN);
         let mut buf = [0u8; MAX_UCODE_DATA_SCAN];
         for (i, byte) in buf[..dsize].iter_mut().enumerate() {
-            *byte = rdram.read_u8(dstart.wrapping_add(i as u32));
+            *byte = rdram.dma_read_u8(dstart.wrapping_add(i as u32));
         }
         let slice = &buf[..dsize];
         let (next, banner) = identify_ucode_banner(slice);
@@ -1388,15 +1388,15 @@ impl GfxHleState {
         let mut word1_hi = self.rdp_half_1;
         let mut word1_lo = self.rdp_half_2;
         if in_rdram_bounds(*pc, 8, rdram) {
-            let next_w0 = rdram.read_u32(*pc);
+            let next_w0 = rdram.dma_read_u32(*pc);
             if (next_w0 >> 24) as u8 == half1_op {
-                word1_hi = rdram.read_u32(pc.wrapping_add(4));
+                word1_hi = rdram.dma_read_u32(pc.wrapping_add(4));
                 *pc = pc.wrapping_add(8);
                 if in_rdram_bounds(*pc, 8, rdram) {
-                    let after_w0 = rdram.read_u32(*pc);
+                    let after_w0 = rdram.dma_read_u32(*pc);
                     let after_op = (after_w0 >> 24) as u8;
                     if after_op == half2_op || half_cont_op == Some(after_op) {
-                        word1_lo = rdram.read_u32(pc.wrapping_add(4));
+                        word1_lo = rdram.dma_read_u32(pc.wrapping_add(4));
                         *pc = pc.wrapping_add(8);
                     }
                 }
@@ -1507,7 +1507,8 @@ impl GfxHleState {
 
     fn load_force_matrix_slice(&mut self, rdram: &Rdram, addr: u32, word_base: usize) {
         for i in 0..4 {
-            self.mvp_raw_words[word_base + i] = rdram.read_u32(addr.wrapping_add((i as u32) * 4));
+            self.mvp_raw_words[word_base + i] =
+                rdram.dma_read_u32(addr.wrapping_add((i as u32) * 4));
         }
         for r in 0..4 {
             for c in 0..4 {
@@ -1690,15 +1691,15 @@ impl GfxHleState {
                 break;
             }
             let base = addr.wrapping_add((i as u32) * 16);
-            let x = i64::from(rdram.read_u16(base) as i16);
-            let y = i64::from(rdram.read_u16(base.wrapping_add(2)) as i16);
-            let z = i64::from(rdram.read_u16(base.wrapping_add(4)) as i16);
-            let raw_s = rdram.read_u16(base.wrapping_add(8)) as i16;
-            let raw_t = rdram.read_u16(base.wrapping_add(10)) as i16;
-            let c0 = rdram.read_u8(base.wrapping_add(12));
-            let c1 = rdram.read_u8(base.wrapping_add(13));
-            let c2 = rdram.read_u8(base.wrapping_add(14));
-            let c3 = rdram.read_u8(base.wrapping_add(15));
+            let x = i64::from(rdram.dma_read_u16(base) as i16);
+            let y = i64::from(rdram.dma_read_u16(base.wrapping_add(2)) as i16);
+            let z = i64::from(rdram.dma_read_u16(base.wrapping_add(4)) as i16);
+            let raw_s = rdram.dma_read_u16(base.wrapping_add(8)) as i16;
+            let raw_t = rdram.dma_read_u16(base.wrapping_add(10)) as i16;
+            let c0 = rdram.dma_read_u8(base.wrapping_add(12));
+            let c1 = rdram.dma_read_u8(base.wrapping_add(13));
+            let c2 = rdram.dma_read_u8(base.wrapping_add(14));
+            let c3 = rdram.dma_read_u8(base.wrapping_add(15));
 
             // Row-vector transform by MVP (`S15.16` elements * integer ob -> `S15.16` clip space).
             let m = &self.mvp.m;
@@ -2506,7 +2507,7 @@ mod tests {
         let dl = 0x0002_0000u32;
 
         for (i, &b) in b"RSP Gfx ucode F3DEX2 2.08\0".iter().enumerate() {
-            rdram.write_u8(ucode_data + i as u32, b);
+            rdram.dma_write_u8(ucode_data + i as u32, b);
         }
 
         let cmds: [(u32, u32); 9] = [
@@ -2526,8 +2527,8 @@ mod tests {
             (u32::from(f3dex2::G_ENDDL) << 24, 0),
         ];
         for (i, &(w0, w1)) in cmds.iter().enumerate() {
-            rdram.write_u32(dl + (i as u32) * 8, w0);
-            rdram.write_u32(dl + (i as u32) * 8 + 4, w1);
+            rdram.dma_write_u32(dl + (i as u32) * 8, w0);
+            rdram.dma_write_u32(dl + (i as u32) * 8 + 4, w1);
         }
 
         let task = OsTask {
@@ -2552,10 +2553,10 @@ mod tests {
         let mut rdram = Rdram::new_4mb();
         // Place two F3DEX2 `G_NOOP`s right at the end of 4 MiB RDRAM with no `G_ENDDL`.
         let dl = (rdram.len() as u32) - 16;
-        rdram.write_u32(dl, 0x0000_0000);
-        rdram.write_u32(dl + 4, 0x1111_1111);
-        rdram.write_u32(dl + 8, 0x0000_0000);
-        rdram.write_u32(dl + 12, 0x2222_2222);
+        rdram.dma_write_u32(dl, 0x0000_0000);
+        rdram.dma_write_u32(dl + 4, 0x1111_1111);
+        rdram.dma_write_u32(dl + 8, 0x0000_0000);
+        rdram.dma_write_u32(dl + 12, 0x2222_2222);
 
         let mut state = GfxHleState::new(GfxUcode::F3dex2);
         let mut out = Vec::new();
@@ -2576,8 +2577,8 @@ mod tests {
         let mut rdram = Rdram::new_4mb();
         let dl = 0x0002_0000u32;
         // `G_DL` with `nopush` (`w0[23:16] = 1`) branching to itself forever.
-        rdram.write_u32(dl, (u32::from(f3dex2::G_DL) << 24) | 0x0001_0000);
-        rdram.write_u32(dl + 4, dl);
+        rdram.dma_write_u32(dl, (u32::from(f3dex2::G_DL) << 24) | 0x0001_0000);
+        rdram.dma_write_u32(dl + 4, dl);
 
         let mut state = GfxHleState::new(GfxUcode::F3dex2);
         let mut out = Vec::new();
@@ -2594,16 +2595,16 @@ mod tests {
         let mut rdp = Rdp::new();
         let ucode_data = 0x0001_0000u32;
         for (i, &b) in b"RSP Gfx ucode F3DEX       fifo 2.06\0".iter().enumerate() {
-            rdram.write_u8(ucode_data + i as u32, b);
+            rdram.dma_write_u8(ucode_data + i as u32, b);
         }
         // `G_SETCIMG` targeting beyond 4 MiB RDRAM + `G_FILLRECT` + missing `G_ENDDL` at end of RAM.
         let dl = (rdram.len() as u32) - 24;
-        rdram.write_u32(dl, (u32::from(G_SETCIMG) << 24) | (2 << 19) | 319);
-        rdram.write_u32(dl + 4, 0x0050_0000);
-        rdram.write_u32(dl + 8, (0xF6 << 24) | (319 << 14) | (239 << 2));
-        rdram.write_u32(dl + 12, 0);
-        rdram.write_u32(dl + 16, 0x0000_0000);
-        rdram.write_u32(dl + 20, 0x3333_3333);
+        rdram.dma_write_u32(dl, (u32::from(G_SETCIMG) << 24) | (2 << 19) | 319);
+        rdram.dma_write_u32(dl + 4, 0x0050_0000);
+        rdram.dma_write_u32(dl + 8, (0xF6 << 24) | (319 << 14) | (239 << 2));
+        rdram.dma_write_u32(dl + 12, 0);
+        rdram.dma_write_u32(dl + 16, 0x0000_0000);
+        rdram.dma_write_u32(dl + 20, 0x3333_3333);
 
         let task = OsTask {
             ucode_data,
@@ -2626,10 +2627,10 @@ mod tests {
             .iter()
             .enumerate()
         {
-            rdram.write_u8(udata_task + 0x138 + i as u32, b);
+            rdram.dma_write_u8(udata_task + 0x138 + i as u32, b);
         }
         for (i, &b) in b"RSP Gfx ucode S2DEX  1.07 Nintendo\0".iter().enumerate() {
-            rdram.write_u8(udata_task + 0x559 + i as u32, b);
+            rdram.dma_write_u8(udata_task + 0x559 + i as u32, b);
         }
 
         // G_LOAD_UCODE target: F3DLX.Rej fifo 2.06 at +0x138, followed by adjacent S2DEX 1.07 at +0x549.
@@ -2637,10 +2638,10 @@ mod tests {
             .iter()
             .enumerate()
         {
-            rdram.write_u8(udata_load + 0x138 + i as u32, b);
+            rdram.dma_write_u8(udata_load + 0x138 + i as u32, b);
         }
         for (i, &b) in b"RSP Gfx ucode S2DEX  1.07 Nintendo\0".iter().enumerate() {
-            rdram.write_u8(udata_load + 0x549 + i as u32, b);
+            rdram.dma_write_u8(udata_load + 0x549 + i as u32, b);
         }
 
         // F3DEX2 DL: G_NOOP, G_RDPHALF_1(udata_load), G_LOAD_UCODE(0x7FF), G_NOOP, G_ENDDL (0xDF),
@@ -2657,8 +2658,8 @@ mod tests {
             (u32::from(f3dex2::G_NOOP) << 24, 0xDEAD_BEEF),
         ];
         for (i, &(w0, w1)) in cmds.iter().enumerate() {
-            rdram.write_u32(dl + (i as u32) * 8, w0);
-            rdram.write_u32(dl + (i as u32) * 8 + 4, w1);
+            rdram.dma_write_u32(dl + (i as u32) * 8, w0);
+            rdram.dma_write_u32(dl + (i as u32) * 8 + 4, w1);
         }
 
         let task = OsTask {
@@ -2693,7 +2694,7 @@ mod tests {
             0x00, 0x04, 0x06, 0x33, 0x02, 0x00,
         ];
         for (i, &b) in table.iter().enumerate() {
-            rdram.write_u8(udata + i as u32, b);
+            rdram.dma_write_u8(udata + i as u32, b);
         }
 
         // Fast3D DL: G_SETOTHERMODE_H + G_RDPFULLSYNC + G_ENDDL (`0xB8`).
@@ -2703,8 +2704,8 @@ mod tests {
             (u32::from(G_ENDDL) << 24, 0),
         ];
         for (i, &(w0, w1)) in fast3d_cmds.iter().enumerate() {
-            rdram.write_u32(dl_fast3d + (i as u32) * 8, w0);
-            rdram.write_u32(dl_fast3d + (i as u32) * 8 + 4, w1);
+            rdram.dma_write_u32(dl_fast3d + (i as u32) * 8, w0);
+            rdram.dma_write_u32(dl_fast3d + (i as u32) * 8 + 4, w1);
         }
 
         let task_fast3d = OsTask {
@@ -2726,8 +2727,8 @@ mod tests {
             (u32::from(G_ENDDL) << 24, 0),
         ];
         for (i, &(w0, w1)) in f3dex_cmds.iter().enumerate() {
-            rdram.write_u32(dl_f3dex + (i as u32) * 8, w0);
-            rdram.write_u32(dl_f3dex + (i as u32) * 8 + 4, w1);
+            rdram.dma_write_u32(dl_f3dex + (i as u32) * 8, w0);
+            rdram.dma_write_u32(dl_f3dex + (i as u32) * 8 + 4, w1);
         }
         let task_f3dex = OsTask {
             task_type: 1,
@@ -2739,8 +2740,8 @@ mod tests {
         assert_eq!(identify_ucode(&task_f3dex, &rdram), GfxUcode::F3dex);
 
         // F3DEX2 DL (`0xDF` G_ENDDL) must NOT match stringless v1 detection.
-        rdram.write_u32(dl_v2, u32::from(f3dex2::G_ENDDL) << 24);
-        rdram.write_u32(dl_v2 + 4, 0);
+        rdram.dma_write_u32(dl_v2, u32::from(f3dex2::G_ENDDL) << 24);
+        rdram.dma_write_u32(dl_v2 + 4, 0);
         let task_v2 = OsTask {
             task_type: 1,
             ucode_data: udata,
@@ -2761,10 +2762,10 @@ mod tests {
         // Place `F3DAM` first and `L3DEX` later in the same 0x800-byte `ucode_data` window:
         // earliest marker wins so `F3DAM` stays `Unsupported`, not hijacked by adjacent `L3DEX`.
         for (i, &b) in b"RSP Gfx ucode F3DAM       fifo 2.05\0".iter().enumerate() {
-            rdram.write_u8(f3dam_ucode_data + 0x138 + i as u32, b);
+            rdram.dma_write_u8(f3dam_ucode_data + 0x138 + i as u32, b);
         }
         for (i, &b) in b"RSP Gfx ucode L3DEX       fifo 2.08\0".iter().enumerate() {
-            rdram.write_u8(f3dam_ucode_data + 0x568 + i as u32, b);
+            rdram.dma_write_u8(f3dam_ucode_data + 0x568 + i as u32, b);
         }
 
         let f3dam_task = OsTask {
@@ -2785,14 +2786,14 @@ mod tests {
 
         // `G_LOAD_UCODE` targeting `F3DAM` inside an F3DEX2 list leaves it as a counted no-op.
         for (i, &b) in b"RSP Gfx ucode F3DEX2 fifo 2.08\0".iter().enumerate() {
-            rdram.write_u8(ucode_data + i as u32, b);
+            rdram.dma_write_u8(ucode_data + i as u32, b);
         }
-        rdram.write_u32(dl, u32::from(f3dex2::G_RDPHALF_1) << 24);
-        rdram.write_u32(dl + 4, f3dam_ucode_data);
-        rdram.write_u32(dl + 8, (u32::from(f3dex2::G_LOAD_UCODE) << 24) | 0x07FF);
-        rdram.write_u32(dl + 12, 0);
-        rdram.write_u32(dl + 16, u32::from(f3dex2::G_ENDDL) << 24);
-        rdram.write_u32(dl + 20, 0);
+        rdram.dma_write_u32(dl, u32::from(f3dex2::G_RDPHALF_1) << 24);
+        rdram.dma_write_u32(dl + 4, f3dam_ucode_data);
+        rdram.dma_write_u32(dl + 8, (u32::from(f3dex2::G_LOAD_UCODE) << 24) | 0x07FF);
+        rdram.dma_write_u32(dl + 12, 0);
+        rdram.dma_write_u32(dl + 16, u32::from(f3dex2::G_ENDDL) << 24);
+        rdram.dma_write_u32(dl + 20, 0);
 
         let mut state = GfxHleState::new(GfxUcode::F3dex2);
         state.execute_display_list(GfxUcode::F3dex2, dl, &rdram, &mut out);
@@ -2837,8 +2838,8 @@ mod tests {
             (u32::from(G_ENDDL) << 24, 0),
         ];
         for (i, &(w0, w1)) in cmds.iter().enumerate() {
-            rdram.write_u32(dl + (i as u32) * 8, w0);
-            rdram.write_u32(dl + (i as u32) * 8 + 4, w1);
+            rdram.dma_write_u32(dl + (i as u32) * 8, w0);
+            rdram.dma_write_u32(dl + (i as u32) * 8 + 4, w1);
         }
 
         let mut state = GfxHleState::new(GfxUcode::L3dex);
