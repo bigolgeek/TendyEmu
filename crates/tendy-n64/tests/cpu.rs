@@ -347,6 +347,61 @@ fn address_error_and_cop1_unusable() {
 }
 
 #[test]
+fn cop1_unusable_handler_enables_cu1_and_the_instruction_completes() {
+    // VR4300 manual §5.4 (Status.CU1) and §6 (exceptions): a COP1 instruction with CU1 clear
+    // raises Coprocessor Unusable (CE=1). Entry sets only EXL, so a handler that sets CU1 keeps
+    // it through its own `MTC0 Status` write and through `ERET`, and the instruction completes.
+    let handler = [
+        cop0_mfc0(26, c0::STATUS as u32), // k0 = Status (EXL set by entry)
+        u_type(0x0F, 0, 27, 0x2000),      // k1 = 1 << 29 (CU1)
+        r_type(26, 27, 26, 0, 0x25),      // OR k0, k0, k1
+        cop0_mtc0(26, c0::STATUS as u32), // Status = k0 | CU1
+        cop0_mfc0(16, c0::STATUS as u32), // s0 = Status the handler hands to ERET
+        ERET,
+    ];
+    let prog = [
+        u_type(0x0F, 0, 2, 0x1234), // 0x1000: LUI r2, 0x1234
+        u_type(0x0D, 2, 2, 0x5678), // 0x1004: ORI r2, r2, 0x5678
+        0x4482_0000,                // 0x1008: MTC1 f0, r2 -> Coprocessor Unusable
+        0x4405_0000,                // 0x100C: MFC1 r5, f0
+        u_type(0x0D, 0, 7, 0xBEEF), // 0x1010: marker reached after the retry
+    ];
+
+    let mut bus = FlatBus::new();
+    bus.write_words(0x0180, &handler);
+    bus.write_words(0x1000, &prog);
+    let mut cpu = Cpu::new(KSEG0_BASE | 0x1000);
+    cpu.cop0.status &= !STATUS_CU1;
+
+    for _ in 0..16 {
+        if cpu.gpr[7] == 0xBEEF {
+            break;
+        }
+        cpu.step(&mut bus);
+    }
+
+    assert_eq!(cpu.gpr[7], 0xBEEF, "program did not reach the marker");
+    assert_eq!(
+        cpu.cop0.epc,
+        KSEG0_BASE | 0x1008,
+        "EPC must be the faulting MTC1"
+    );
+    assert_eq!(
+        (cpu.cop0.cause & CAUSE_EXCCODE_MASK) >> CAUSE_EXCCODE_SHIFT,
+        ExcCode::CpU as u32
+    );
+    assert_eq!((cpu.cop0.cause & CAUSE_CE_MASK) >> CAUSE_CE_SHIFT, 1);
+    // Entry did not clobber the handler's CU1; ERET cleared only EXL.
+    let handover = cpu.gpr[16] as u32;
+    assert_ne!(handover & STATUS_CU1, 0, "handler lost CU1");
+    assert_ne!(handover & STATUS_EXL, 0, "handler must run with EXL set");
+    assert_ne!(cpu.cop0.status & STATUS_CU1, 0, "ERET dropped CU1");
+    assert_eq!(cpu.cop0.status & STATUS_EXL, 0, "ERET must clear EXL");
+    // The retried MTC1 ran: f0 holds the bits, so MFC1 read them back.
+    assert_eq!(cpu.gpr[5] as u32, 0x1234_5678);
+}
+
+#[test]
 fn count_compare_timer_interrupt() {
     // Enable IE + IM7 (0x8001), set Compare = 5, loop NOPs until timer interrupt fires.
     let handler = [
