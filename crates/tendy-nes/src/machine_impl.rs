@@ -403,6 +403,19 @@ mod tests {
         assert_eq!((frame.width, frame.height), (256, 240));
     }
 
+    /// #136: an MMC1 cartridge with no battery bit in its header has no save body, so the frontend
+    /// writes no `.sav` for it.
+    #[test]
+    fn an_mmc1_machine_without_a_battery_writes_no_save() {
+        let mut image = vec![
+            0x4E, 0x45, 0x53, 0x1A, 2, 1, 0x10, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        ];
+        image.resize(image.len() + 2 * 16_384 + 8192, 0);
+        let machine = NesMachine::new(image, NesImage::Cartridge, None, ConsoleConfig::default())
+            .expect("the synthetic MMC1 image loads");
+        assert!(machine.battery_body().is_none());
+    }
+
     #[test]
     fn an_nsf_machine_reports_the_player() {
         let machine = NesMachine::new(
