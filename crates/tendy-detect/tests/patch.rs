@@ -4,11 +4,49 @@
 //! through the module's own encoder. The one shared helper is the footer CRC32, and the first
 //! test pins it to its known vector.
 
+use std::alloc::{GlobalAlloc, Layout, System};
 use std::path::PathBuf;
+use std::ptr;
+use std::time::{Duration, Instant};
 
 use tendy_detect::patch::{
     PatchError, apply_path, beside, bps_patch, crc32, ips_patch, patch, ups_patch,
 };
+
+/// The per-request ceiling of the refusing allocator below. Every fixture in this file is
+/// kilobytes and the reservation under test is 1 MiB, so a request past this is an attempted
+/// hostile reservation rather than data.
+const MAX_ONE_ALLOCATION: usize = 32 * 1024 * 1024;
+
+/// An allocator that refuses a single request larger than [`MAX_ONE_ALLOCATION`].
+///
+/// A hostile BPS header can declare a tebibyte target, and the failing reservation asks for
+/// exactly that. Leaving it to the machine is not a deterministic test: it aborts on Windows, but
+/// a host that overcommits hands back the reservation and the ungated path would pass the test
+/// below. Refusing the request here makes the ungated path a hard allocation failure (the
+/// standard library calls `handle_alloc_error`, which aborts) on every platform, while the capped
+/// path - a 1 MiB reservation - is untouched.
+struct RefusingAllocator;
+
+// SAFETY: both branches forward to the system allocator with the caller's own layout, which is
+// all the `GlobalAlloc` contract asks of a wrapper.
+unsafe impl GlobalAlloc for RefusingAllocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        if layout.size() > MAX_ONE_ALLOCATION {
+            return ptr::null_mut();
+        }
+        // SAFETY: the layout is the one the caller passed in.
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
+        // SAFETY: the pointer and layout come from `alloc` above, which forwarded them.
+        unsafe { System.dealloc(pointer, layout) }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: RefusingAllocator = RefusingAllocator;
 
 /// A fresh empty folder per test, named with the process id so parallel tests cannot collide.
 fn scratch(name: &str) -> PathBuf {
@@ -204,6 +242,40 @@ fn bps_bad_crc_refused() {
         bps_patch(source, &wrong_target),
         Err(PatchError::TargetChecksum { .. })
     ));
+}
+
+#[test]
+fn bps_target_size_cap_refuses_a_hostile_reservation() {
+    // A hostile but format-valid header: the patch CRC, the source size and the source CRC all
+    // match, so the only thing between the declared target size and the allocator is the
+    // reservation cap in `bps_patch`. Its target CRC is never reached.
+    let source = b"0123456789abcdef";
+    let hostile_target: u64 = 1 << 40;
+    // One SourceRead of 17 bytes: a legal action for the declared target, but past the end of the
+    // 16-byte source, so the walk stops at the copy instead of filling a tebibyte.
+    let actions = varint(16 << 2);
+    let file = bps_build(
+        source.len() as u64,
+        hostile_target,
+        &actions,
+        crc32(source),
+        crc32(b""),
+    );
+
+    let started = Instant::now();
+    let applied = bps_patch(source, &file);
+    let elapsed = started.elapsed();
+
+    // Getting here at all is the check under test: with the cap gone the reservation itself is a
+    // tebibyte, and the refusing allocator above makes that request fatal before the walk.
+    assert!(
+        matches!(applied, Err(PatchError::OutOfRange(_))),
+        "a hostile BPS target size must be refused by the action walk, got {applied:?}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "the refused patch took {elapsed:?}, so it reserved the declared size instead"
+    );
 }
 
 #[test]
