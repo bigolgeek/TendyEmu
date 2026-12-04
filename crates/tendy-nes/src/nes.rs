@@ -267,9 +267,11 @@ impl PowerOn {
 pub struct Nes {
     pub cpu: Cpu,
     pub bus: SysBus,
-    /// The cartridge's PRG storage should be saved: the iNES battery flag (flags 6 bit 1) is set, the
-    /// board is MMC1, whose PRG RAM is battery-backed on most carts and whose dumps often lack the
-    /// flag, or the board is GTROM (mapper 111 with CHR-RAM), whose PRG flash *is* the save.
+    /// The cartridge's PRG storage should be saved: the iNES battery flag (flags 6 bit 1) is set, or
+    /// the board is GTROM (mapper 111 with CHR-RAM), whose PRG flash *is* the save. The flag is the
+    /// corrected one: `split` applies the game database's fixup to a known bad dump before the
+    /// console reads it, so a genuinely battery-backed board whose dump lacks the bit (a known MMC1
+    /// game in that table) already has it set here.
     pub battery: bool,
     /// The cartridge's CHR memory should be saved: the NES 2.0 header declares CHR-NVRAM
     /// (byte 11 high nibble non-zero). The nibble itself says the memory is non-volatile, so this
@@ -391,9 +393,11 @@ impl Nes {
         // is already here covers mapper 30. nesdev "GTROM" § Self-flashing: the GTROM board is
         // self-flashable by construction, so mapper 111 (with CHR-RAM; the number's other board is
         // MMC1, see `mapper::build`) always keeps its flash.
-        let battery = rom.header.battery
-            || rom.header.mapper == 1
-            || (rom.header.mapper == 111 && rom.chr_is_ram);
+        //
+        // Every other board, MMC1 included, follows the header flag: the board number does not say
+        // whether the cartridge carries a battery, and a known dump whose flag is missing was
+        // already corrected from the game database in `split`.
+        let battery = rom.header.battery || (rom.header.mapper == 111 && rom.chr_is_ram);
         let chr_battery = rom.header.chr_nvram_bytes > 0;
         let region = Region::from(rom.header.timing);
         let vs = rom.header.console_type == ConsoleType::VsSystem;
@@ -784,6 +788,39 @@ mod tests {
         assert_eq!(
             Nes::new(&rom).unwrap().bus.ppu.dot,
             Nes::new_aligned(&rom, 0).unwrap().bus.ppu.dot
+        );
+    }
+
+    /// #136: an MMC1 cartridge whose header has no battery bit must not claim a save. Before the
+    /// fix the board number alone made every MMC1 game battery-backed.
+    #[test]
+    fn mmc1_without_the_battery_flag_has_no_battery() {
+        let rom = rom(2, 1, 0x10, 0x00); // MMC1, flags-6 bit 1 clear
+        assert_eq!(split(&rom).unwrap().header.mapper, 1);
+        assert!(!Nes::new(&rom).unwrap().battery);
+    }
+
+    /// The other direction: dropping the board term must not drop a real MMC1 save.
+    #[test]
+    fn mmc1_with_the_battery_flag_has_a_battery() {
+        let rom = rom(2, 1, 0x12, 0x00); // MMC1 + battery
+        assert!(Nes::new(&rom).unwrap().battery);
+    }
+
+    /// The board number 111 covers two boards, and neither is decided by the number alone: GTROM's
+    /// PRG flash is the save, while the MMC1 variant with CHR-ROM follows its header flag.
+    #[test]
+    fn mapper_111_saves_gtrom_flash_but_not_the_mmc1_variant() {
+        let gtrom = rom(32, 0, 0xF0, 0x60); // mapper 111, CHR-RAM, no battery bit
+        assert!(
+            Nes::new(&gtrom).unwrap().battery,
+            "GTROM's self-flashable PRG is the save"
+        );
+
+        let mmc1 = rom(32, 1, 0xF0, 0x60); // mapper 111, CHR-ROM, no battery bit
+        assert!(
+            !Nes::new(&mmc1).unwrap().battery,
+            "the CHR-ROM board under 111 is MMC1 and follows the header flag"
         );
     }
 
