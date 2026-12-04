@@ -517,24 +517,22 @@ impl Machine for StubN64 {
 }
 
 #[test]
-fn rewind_policy_per_system_keeps_classic_on_and_starts_n64_off() {
+fn rewind_policy_offers_every_system_including_n64() {
     for system in [
         SystemKind::Gb,
         SystemKind::Gba,
         SystemKind::Nes,
         SystemKind::Snes,
+        SystemKind::N64,
     ] {
         let policy = rewind::policy(system);
         assert!(policy.offered, "{} offers rewind", system.key());
         assert_eq!(policy.default_seconds, 10, "{}", system.key());
     }
-    let n64 = rewind::policy(SystemKind::N64);
-    assert!(!n64.offered, "N64 does not offer rewind");
-    assert_eq!(n64.default_seconds, 0);
 
     let scratch = Scratch::new("policy");
     let paths = scratch.paths();
-    // Even when [app] asks for 30 s, N64 starts off and keeps the settings drawer clear of rewind.
+    // The configured 30 s applies to N64 too, now that its deltas fit the shared budget.
     config::write_value(&paths, config::APP, "rewind_seconds", "30").unwrap();
     let mut app = App::new(paths.clone());
     assert!(
@@ -546,47 +544,33 @@ fn rewind_policy_per_system_keeps_classic_on_and_starts_n64_off() {
 
     app.open_machine(Box::new(StubN64::new()), None);
     assert_eq!(app.system(), Some(SystemKind::N64));
-    assert!(!rewind::enabled(), "N64 starts with rewind off");
+    assert!(rewind::enabled(), "N64 starts with rewind on");
+    assert_eq!(rewind::rows(&app)[0].value, "On — 30 s");
     assert!(
-        rewind::rows(&app).is_empty(),
-        "N64 hides the rewind rows in the Game drawer"
-    );
-    assert!(
-        !rewind::on_row(&mut app, 0, RowAct::Activate),
-        "N64 refuses toggling rewind on"
+        rewind::on_row(&mut app, 0, RowAct::Activate),
+        "N64 accepts toggling rewind off"
     );
     assert!(!rewind::enabled());
-    assert!(
-        !settings::rows(&app)
-            .iter()
-            .any(|row| row.label == settings::label(settings::Row::Rewind)),
-        "settings drawer must not offer rewind for N64"
-    );
-    let collected = menu::Rows::collect(&app);
-    assert!(collected.of(Module::Rewind).is_empty());
-    assert!(
-        !collected
-            .of(Module::Settings)
-            .iter()
-            .any(|row| row.label == settings::label(settings::Row::Rewind))
-    );
-
-    for _ in 0..30 {
-        one_frame(&mut app);
-    }
-    assert_eq!(rewind::snapshots(), 0, "N64 allocates no rewind snapshots");
-
-    // Switching to a classic system restores the 10 s / configured policy.
-    let gb_path = scratch.rom("classic.gb", &gb_rom());
-    app.open(&gb_path).expect("GB cart opens after N64");
-    assert!(rewind::enabled(), "GB starts with rewind on");
-    assert_eq!(rewind::rows(&app)[0].value, "On — 30 s");
+    assert!(rewind::on_row(&mut app, 0, RowAct::Activate));
+    assert!(rewind::enabled());
     assert!(
         settings::rows(&app)
             .iter()
             .any(|row| row.label == settings::label(settings::Row::Rewind)),
-        "GB offers rewind in Settings"
+        "settings drawer offers rewind for N64"
     );
+    assert!(!menu::Rows::collect(&app).of(Module::Rewind).is_empty());
+
+    for _ in 0..30 {
+        one_frame(&mut app);
+    }
+    assert!(rewind::snapshots() > 0, "N64 records rewound frames");
+
+    // Switching to a classic system keeps the same policy.
+    let gb_path = scratch.rom("classic.gb", &gb_rom());
+    app.open(&gb_path).expect("GB cart opens after N64");
+    assert!(rewind::enabled(), "GB starts with rewind on");
+    assert_eq!(rewind::rows(&app)[0].value, "On — 30 s");
     for _ in 0..12 {
         one_frame(&mut app);
     }
