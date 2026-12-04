@@ -1,0 +1,1 @@
+Nintendo 64: a graphics task whose display list contains a command the fast path cannot reproduce now runs on the real microcode instead, so games that were stuck on a blank screen at that task draw again.

@@ -1449,6 +1449,203 @@ fn hybrid_vs_lle_only_policy_and_self_loop_rollback() {
     }
 }
 
+/// Writes a full 16-word `OSTask` into DMEM at the libultra `OS_TASK_DMEM_OFFSET`.
+fn write_ostask_words(m: &mut Machine, task: &OsTask) {
+    let base = 0x0400_0000 + OS_TASK_DMEM_OFFSET as u32;
+    let words = [
+        task.task_type,
+        task.flags,
+        task.ucode_boot,
+        task.ucode_boot_size,
+        task.ucode,
+        task.ucode_size,
+        task.ucode_data,
+        task.ucode_data_size,
+        task.dram_stack,
+        task.dram_stack_size,
+        task.output_buff,
+        task.output_buff_size,
+        task.data_ptr,
+        task.data_size,
+        task.yield_data_ptr,
+        task.yield_data_size,
+    ];
+    for (i, &w) in words.iter().enumerate() {
+        m.bus.write_u32(base + (i as u32) * 4, w);
+    }
+}
+
+/// `Unknown` (no recognisable microcode banner) and `Unsupported` (`F3DAM`) graphics tasks are
+/// handed to the interpreter, which is what the hardware does, and complete with both the SP and
+/// DP interrupts raised (libultra `sptask.h`: the task's `SP_STATUS` and the RDP's `SyncFull`).
+#[test]
+fn unknown_and_unsupported_gfx_ucode_run_lle_and_complete_with_sp_and_dp() {
+    let fb_addr: u32 = 0x0010_0000;
+    let udata = 0x0001_0000u32;
+    let dl = 0x0002_0000u32;
+
+    // XBUS display list in DMEM: solid red RGBA5551 fill of (0,0)-(8,8), then `SyncFull`.
+    let xbus_dl: [u64; 6] = [
+        (0x3Fu64 << 56) | (2u64 << 51) | (319u64 << 32) | u64::from(fb_addr),
+        (0x2Du64 << 56) | ((320u64 * 4) << 12) | (240u64 * 4),
+        (0x2Fu64 << 56) | (u64::from(CYCLE_FILL) << 52),
+        (0x37u64 << 56) | 0xF801_F801,
+        (0x36u64 << 56) | (8u64 << 44) | (8u64 << 32),
+        0x2900_0000_0000_0000,
+    ];
+
+    // RSP program: sentinel `r29 = 0x1234`, submit the DMEM list through the XBUS, then `BREAK`.
+    let prog = [
+        i_type(0x09, 0, 29, 0x1234),
+        i_type(0x09, 0, 1, 1 << 1),
+        mtc0(1, 11), // DPC_STATUS = SET_XBUS
+        mtc0(0, 8),  // DPC_START = 0x0000
+        i_type(0x09, 0, 2, 0x0030),
+        mtc0(2, 9), // DPC_END = 0x0030
+        BREAK_OP,
+    ];
+
+    for f3dam in [false, true] {
+        let mut m = Machine::blank(DEFAULT_RDRAM_BYTES);
+        if f3dam {
+            for (i, &b) in b"RSP Gfx ucode F3DAM fifo 2.05\0".iter().enumerate() {
+                m.bus.write_u8(udata + i as u32, b);
+            }
+        } else {
+            // No banner, no `F3D` marker and no structural constants: unidentified microcode.
+            for i in 0..0x800u32 {
+                m.bus.write_u8(udata + i, 0xAA);
+            }
+        }
+        // A well-formed display list the HLE would happily claim if the microcode were known.
+        m.bus.write_u32(dl, 0xF700_0000); // G_SETFILLCOLOR
+        m.bus.write_u32(dl + 4, 0x1122_3344);
+        m.bus.write_u32(dl + 8, 0xB800_0000); // G_ENDDL
+        m.bus.write_u32(dl + 12, 0);
+        for (i, &w) in xbus_dl.iter().enumerate() {
+            m.bus.rsp.dmem[i * 8..(i + 1) * 8].copy_from_slice(&w.to_be_bytes());
+        }
+        load_imem_program(&mut m, 0, &prog);
+        write_ostask_words(
+            &mut m,
+            &OsTask {
+                task_type: OS_TASK_GFX,
+                ucode_boot: 0x8000_0100,
+                ucode_boot_size: 0x100,
+                ucode: 0x8001_8000,
+                ucode_size: 0x1000,
+                ucode_data: udata,
+                ucode_data_size: 0x800,
+                data_ptr: dl,
+                data_size: 16,
+                ..Default::default()
+            },
+        );
+
+        m.set_rsp_mode(RspMode::Hybrid);
+        m.bus.write_u32(0x0408_0000, 0);
+        // CLR_HALT | CLR_BROKE | SET_INTR_BREAK
+        m.bus.write_u32(0x0404_0010, (1 << 0) | (1 << 2) | (1 << 8));
+
+        let kind = if f3dam { "F3DAM" } else { "unknown" };
+        assert_eq!(
+            m.bus.rsp.status & SP_STATUS_HALT,
+            0,
+            "{kind} microcode must run on the interpreter"
+        );
+        assert_eq!(
+            m.bus.rdp.state.fill_color, 0,
+            "{kind} microcode must not be claimed by the HLE"
+        );
+
+        tick_rsp(&mut m, 200);
+
+        assert_ne!(m.bus.rsp.status & SP_STATUS_HALT, 0, "{kind}: must halt");
+        assert_ne!(m.bus.rsp.status & SP_STATUS_BROKE, 0, "{kind}: must BREAK");
+        assert_eq!(m.bus.rsp.lle.gpr[29], 0x1234, "{kind}: LLE program ran");
+        assert_ne!(
+            m.bus.mi.interrupt & (MiInterrupt::Sp as u8),
+            0,
+            "{kind}: SP interrupt"
+        );
+        assert_ne!(
+            m.bus.mi.interrupt & (MiInterrupt::Dp as u8),
+            0,
+            "{kind}: DP interrupt"
+        );
+        assert_eq!(
+            m.bus.rdram.read_u16(fb_addr + (2 * 320 + 2) * 2),
+            0xF801,
+            "{kind}: RDP executed the interpreter's command stream"
+        );
+    }
+}
+
+/// A display list containing a command the HLE does not implement must not be claimed: the
+/// partial command stream would silently differ from the real microcode, so the task runs on the
+/// interpreter instead (`RspMode::Hybrid`).
+#[test]
+fn skipped_display_list_command_falls_back_to_lle_in_hybrid() {
+    let udata = 0x0001_0000u32;
+    let dl = 0x0002_0000u32;
+    let lle_sentinel = [i_type(0x09, 0, 29, 0x1234), BREAK_OP];
+
+    // F3DEX2 (`RSP Gfx ucode`) task; opcode `0x7F` is not part of the F3DEX2 command set.
+    let run = |unknown_command: bool| -> Machine {
+        let mut m = Machine::blank(DEFAULT_RDRAM_BYTES);
+        for (i, &b) in b"RSP Gfx ucode F3DEX2 fifo 2.08\0".iter().enumerate() {
+            m.bus.write_u8(udata + i as u32, b);
+        }
+        m.bus.write_u32(dl, 0xF700_0000); // G_SETFILLCOLOR (RDP pass-through in both GBIs)
+        m.bus.write_u32(dl + 4, 0x1122_3344);
+        if unknown_command {
+            m.bus.write_u32(dl + 8, 0x7F00_0000);
+            m.bus.write_u32(dl + 12, 0);
+        }
+        m.bus.write_u32(dl + 16, 0xDF00_0000); // G_ENDDL (F3DEX2)
+        m.bus.write_u32(dl + 20, 0);
+
+        load_imem_program(&mut m, 0, &lle_sentinel);
+        write_ostask_words(
+            &mut m,
+            &OsTask {
+                task_type: OS_TASK_GFX,
+                ucode_boot: 0x8000_0100,
+                ucode_boot_size: 0x100,
+                ucode: 0x8001_8000,
+                ucode_size: 0x1000,
+                ucode_data: udata,
+                ucode_data_size: 0x800,
+                data_ptr: dl,
+                data_size: 24,
+                ..Default::default()
+            },
+        );
+        m.set_rsp_mode(RspMode::Hybrid);
+        m.bus.write_u32(0x0408_0000, 0);
+        m.bus.write_u32(0x0404_0010, (1 << 0) | (1 << 2));
+        m
+    };
+
+    // Control: the fully understood list is claimed by the HLE (no interpreter run).
+    let m = run(false);
+    assert_ne!(m.bus.rsp.status & SP_STATUS_HALT, 0, "known list must HLE");
+    assert_eq!(m.bus.rdp.state.fill_color, 0x1122_3344);
+    assert_eq!(m.bus.rsp.lle.gpr[29], 0);
+
+    // Same list plus one unimplemented command: diverted to the interpreter.
+    let mut m = run(true);
+    assert_eq!(
+        m.bus.rsp.status & SP_STATUS_HALT,
+        0,
+        "a list with an unimplemented command must run LLE"
+    );
+    assert_eq!(m.bus.rdp.state.fill_color, 0, "no partial HLE stream");
+    tick_rsp(&mut m, 100);
+    assert_ne!(m.bus.rsp.status & SP_STATUS_HALT, 0);
+    assert_eq!(m.bus.rsp.lle.gpr[29], 0x1234);
+}
+
 #[ignore = "performance microbenchmark: run with --ignored --release --nocapture"]
 #[test]
 fn rsp_lle_frame_time() {

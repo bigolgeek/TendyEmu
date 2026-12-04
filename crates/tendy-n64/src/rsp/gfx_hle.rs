@@ -607,7 +607,10 @@ fn run_gfx_task_inner(task: &OsTask, rdram: &Rdram) -> (bool, Vec<u64>) {
     }
     let mut out = Vec::with_capacity(1024);
     state.execute_display_list(ucode, task.data_ptr, rdram, &mut out);
-    let fallback = state.fallback_lle || state.bound_aborts > 0;
+    // A display list the HLE walk did not fully understand must not be claimed: an unknown or
+    // skipped command means the real microcode would have done something we cannot reproduce, so
+    // the task runs on the interpreter instead (structural dispatch, no title checks).
+    let fallback = state.fallback_lle || state.bound_aborts > 0 || state.skipped_commands > 0;
     (fallback, out)
 }
 
