@@ -483,6 +483,96 @@ fn fetching_expansion_audio_only_on_mix_cycles_is_output_neutral() {
     assert_eq!(fast.apu.samples, every_cycle.apu.samples);
 }
 
+/// `(minimum, maximum)` of the APU's mixer over `cycles` CPU cycles: one channel sounding on its
+/// own, with every other mixer input's gain at `0.0`.
+fn mix_extremes(bus: &mut SysBus, cycles: usize) -> (f32, f32) {
+    let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+    for _ in 0..cycles {
+        bus.read(0x0000);
+        let level = bus.apu.mix();
+        lo = lo.min(level);
+        hi = hi.max(level);
+    }
+    (lo, hi)
+}
+
+/// A full-scale N163 square against one full-scale 2A03 square, measured through the mixer and the
+/// board's own level path (`Mapper::expansion_audio` -> `Apu::expansion_pulse`).
+///
+/// The NESdev wiki's *Namco 163 audio*, "Mixing" table records the difference between the loudest
+/// APU square and the loudest single-channel N163 square, and allocates the mapper-19 submappers from
+/// it: 11.0-13.0 dB for submapper 3. A header with no submapper cannot say which board it is, so the
+/// default sits at the middle of that quietest band, 12.5 dB. The pre-fix scale put it at 9.9 dB.
+#[test]
+fn a_full_scale_namco163_square_is_the_documented_margin_over_one_2a03_square() {
+    // One N163 channel, volume 15, a 50% square over 16 samples.
+    let mut chip = bus_for(19);
+    for channel in [
+        Channel::Pulse1,
+        Channel::Pulse2,
+        Channel::Triangle,
+        Channel::Noise,
+        Channel::Dmc,
+    ] {
+        chip.apu.gain.set(channel, 0.0);
+    }
+    program_n163_square(&mut chip);
+    let (chip_lo, chip_hi) = mix_extremes(&mut chip, 400_000);
+
+    // The reference: one 2A03 pulse at volume 15 and 50% duty, the loudest APU square.
+    let mut apu = bus_for(0);
+    for channel in [
+        Channel::Pulse2,
+        Channel::Triangle,
+        Channel::Noise,
+        Channel::Dmc,
+        Channel::Expansion,
+    ] {
+        apu.apu.gain.set(channel, 0.0);
+    }
+    apu.write(0x4015, 0x01);
+    apu.write(0x4000, 0xBF); // duty 2, halt, constant volume 15
+    apu.write(0x4002, 0xFD);
+    apu.write(0x4003, 0x08);
+    let (apu_lo, apu_hi) = mix_extremes(&mut apu, 400_000);
+
+    let db = 20.0 * ((chip_hi - chip_lo) / (apu_hi - apu_lo)).log10();
+    assert!(
+        (11.0..=13.0).contains(&db),
+        "the chip's square is {db} dB over one 2A03 square ({} vs {}), outside the documented band",
+        chip_hi - chip_lo,
+        apu_hi - apu_lo
+    );
+    assert!(
+        (db - 12.5).abs() < 0.1,
+        "the default is the middle of the quietest documented band: {db} dB"
+    );
+}
+
+/// The N163 programmed to play a 50% square at 440 Hz on one channel at volume 15.
+fn program_n163_square(bus: &mut SysBus) {
+    // Samples 0-7 at $F, 8-15 at 0, so the channel's `(sample - 8) * volume` swings -120..=105.
+    for (i, byte) in [0xFFu8, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00]
+        .into_iter()
+        .enumerate()
+    {
+        bus.write(0xF800, i as u8);
+        bus.write(0x4800, byte);
+    }
+    bus.write(0xF800, 0x7E);
+    bus.write(0x4800, 0x00); // wave address 0
+    bus.write(0xF800, 0x78);
+    bus.write(0x4800, 0x1B); // frequency low
+    bus.write(0xF800, 0x7A);
+    bus.write(0x4800, 0x0F); // frequency middle: 3867 -> 440 Hz over 16 samples, 1 channel
+    bus.write(0xF800, 0x7C);
+    bus.write(0x4800, 0xF0); // length 16 samples (64 - 60 = 4 steps of 4), frequency high 0
+    bus.write(0xF800, 0x7D);
+    bus.write(0x4800, 0x00); // phase
+    bus.write(0xF800, 0x7F);
+    bus.write(0x4800, 0x0F); // one enabled channel, volume 15
+}
+
 /// `expansion_due` reports the mixer's own condition, so an emulated second of CPU clocks
 /// costs 176,400 fetches (44,100 output samples, four sub-samples each) instead of 1,789,773.
 #[test]

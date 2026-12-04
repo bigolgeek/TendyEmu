@@ -31,11 +31,20 @@
 
 use crate::state::{StateError, StateReader, StateWriter};
 
-/// Peak of a fully-driven chip against the 2A03 mixer. The N163 mixes at 11-19.5 dB above the
-/// APU depending on the board's mixing resistor (NES 2.0 mappers 19 submappers 3-5), so the board
-/// picks the scale from the submapper; this is the submapper-0 (unspecified) default, the ~13 dB
-/// "ordinary" mix.
-pub const N163_AUDIO_SCALE: f32 = 0.25;
+/// Peak of a fully-driven chip against the 2A03 mixer.
+///
+/// The NESdev wiki's *Namco 163 audio*, "Mixing" table records the difference between the loudest
+/// APU square and the loudest single-channel N163 square on real boards, and the NES 2.0 mapper-19
+/// submapper table allocates the mixing resistors from those recordings: submapper 3 is 11.0-13.0 dB
+/// above the APU's square, 4 is 16.0-17.0 dB, 5 is 18.0-19.5 dB.
+///
+/// One channel at volume 15 with a 4-bit sample of 15 swings `-120..=105` over the chip's 120-step
+/// full scale (the sum `analog_sum` divides by), so a full square has a peak-to-peak of
+/// `1.875 * scale` in the mixer's units, where one 2A03 pulse at level 15 is the mixer's pulse curve
+/// at 15, `0.14938`. `0.336` therefore puts the default square at 12.5 dB — inside submapper 3's
+/// band — and the factors in [`Namco163Audio::set_submapper`] then land at 16.5 dB and 18.5 dB, the
+/// middle of 4's and 5's bands. `tests/it/expansion_audio.rs` pins the ratio.
+pub const N163_AUDIO_SCALE: f32 = 0.336;
 
 /// The chip's RAM, in bytes.
 pub const N163_RAM_LEN: usize = 128;
@@ -94,8 +103,9 @@ impl Namco163Audio {
         Self::default()
     }
 
-    /// NES 2.0 mapper-19 submapper: 3/4/5 select the progressively louder mixing resistors, 0-2
-    /// leave the ordinary level (submapper 2 is "no expansion sound" and is muted by the board).
+    /// NES 2.0 mapper-19 submapper: 3/4/5 select the progressively louder mixing resistors (11.0-13.0,
+    /// 16.0-17.0 and 18.0-19.5 dB above the 2A03's square per the wiki's table), 0-2 leave the
+    /// ordinary level (submapper 2 is "no expansion sound" and is muted by the board).
     pub fn set_submapper(&mut self, submapper: u8) {
         self.scale = match submapper {
             4 => N163_AUDIO_SCALE * 1.58, // +4 dB over the ordinary mix
@@ -475,6 +485,76 @@ mod tests {
         assert!(loud.scale > quiet.scale);
         quiet.set_submapper(2);
         assert_eq!(quiet.scale, N163_AUDIO_SCALE);
+    }
+
+    /// Program one channel, volume 15, with a 50% square over 16 samples (samples 0-7 at $F, 8-15 at
+    /// 0), and return the `(minimum, maximum)` of the chip's output over a few wave cycles. `output`
+    /// is already in the 2A03 mixer's units (`Apu::amplitude_to_pulse_units` is the identity on the
+    /// mixer's pulse curve), so its peak-to-peak is the peak-to-peak the mixer sees.
+    fn full_scale_square(chip: &mut Namco163Audio) -> (f32, f32) {
+        for (i, byte) in [0xFFu8, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00]
+            .into_iter()
+            .enumerate()
+        {
+            poke(chip, u8::try_from(i).unwrap(), byte);
+        }
+        poke(chip, 0x7E, 0x00); // wave address 0
+        // 440 Hz at 1 channel: 1789773 * 3867 / (15 * 65536 * 16) = 440.02 Hz.
+        poke(chip, 0x78, 0x1B);
+        poke(chip, 0x7A, 0x0F);
+        poke(chip, 0x7C, 0xF0); // length 16 samples (64 - 60 = 4 steps of 4), frequency high 0
+        poke(chip, 0x7D, 0x00); // phase
+        enable(chip, 1, 15);
+
+        let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+        for _ in 0..4000 {
+            chip.clock();
+            lo = lo.min(chip.output());
+            hi = hi.max(chip.output());
+        }
+        (lo, hi)
+    }
+
+    /// The NES 2.0 mapper-19 submapper table (NESdev, *Namco 163 audio*, "Mixing") allocates the
+    /// three mixing resistors from recordings of the loudest single-channel N163 square against the
+    /// loudest APU square: submapper 3 is 11.0-13.0 dB above it, 4 is 16.0-17.0 dB and 5 is 18.0-19.5
+    /// dB. Each has to land inside its band. The earlier `0.25` scale put them at 9.9/13.9/16.0 dB,
+    /// below all three, which is the finding this test pins.
+    #[test]
+    fn each_submapper_lands_in_its_documented_mixing_band() {
+        // One 2A03 pulse at its full DAC level of 15 through the mixer's pulse curve.
+        let one_2a03_square = 95.88 / (8128.0 / 15.0 + 100.0);
+
+        fn level_db(chip: &mut Namco163Audio, one_2a03_square: f32) -> f32 {
+            let (lo, hi) = full_scale_square(chip);
+            20.0 * ((hi - lo) / one_2a03_square).log10()
+        }
+
+        let plain = level_db(&mut Namco163Audio::new(), one_2a03_square);
+        assert!(
+            (11.0..=13.0).contains(&plain),
+            "submapper 0 must sit in 3's band: {plain} dB"
+        );
+        assert!(
+            (plain - 12.5).abs() < 0.1,
+            "the default is the middle of the quietest documented band: {plain} dB"
+        );
+
+        let mut four = Namco163Audio::new();
+        four.set_submapper(4);
+        let four = level_db(&mut four, one_2a03_square);
+        assert!(
+            (16.0..=17.0).contains(&four),
+            "submapper 4's band: {four} dB"
+        );
+
+        let mut five = Namco163Audio::new();
+        five.set_submapper(5);
+        let five = level_db(&mut five, one_2a03_square);
+        assert!(
+            (18.0..=19.5).contains(&five),
+            "submapper 5's band: {five} dB"
+        );
     }
 
     #[test]
