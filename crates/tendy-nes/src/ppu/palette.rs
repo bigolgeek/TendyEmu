@@ -1,6 +1,8 @@
 use std::path::Path;
 use std::sync::LazyLock;
 
+use crate::cart::Region;
+
 /// An RGB palette: one `(r, g, b)` per entry, in the order the source gives them — 64 for a
 /// 64-colour .pal or the built-in table, 512 for `palette_512` and `rgb_table`.
 pub type PalTable = Vec<(u8, u8, u8)>;
@@ -77,6 +79,81 @@ pub const NES_PALETTE: [(u8, u8, u8); 64] = [
     (0, 0, 0),
 ];
 
+/// The 2C07 PAL palette: RGB for each of the 64 colour indices, 16 per row.
+///
+/// Transcribed from the NESdev wiki page "PPU palettes", section "2C07"
+/// (https://www.nesdev.org/wiki/PPU_palettes), which publishes this table as
+/// File:2C07 wiki.pal. That file was generated with pally v0.24.1
+/// (`--skip-plot -cld -ppu "2C07" -phd 4 --delay-line-filter -e`), so the hues are the
+/// 2C07's own -15 degree PAL colourburst shift, decoded through the PAL delay line; the
+/// values are transcribed, not derived by tinting the 2C02 table.
+pub const NES_PAL_PALETTE: [(u8, u8, u8); 64] = [
+    (98, 98, 98),
+    (0, 35, 101),
+    (13, 16, 127),
+    (43, 1, 127),
+    (69, 0, 101),
+    (84, 0, 55),
+    (84, 5, 1),
+    (69, 21, 0),
+    (43, 40, 0),
+    (13, 55, 0),
+    (0, 63, 0),
+    (0, 62, 1),
+    (0, 51, 55),
+    (0, 0, 0),
+    (0, 0, 0),
+    (0, 0, 0),
+    (171, 171, 171),
+    (17, 81, 170),
+    (52, 56, 206),
+    (92, 35, 206),
+    (127, 25, 170),
+    (147, 26, 108),
+    (147, 40, 36),
+    (127, 63, 0),
+    (92, 88, 0),
+    (52, 108, 0),
+    (17, 119, 0),
+    (0, 117, 36),
+    (0, 103, 108),
+    (0, 0, 0),
+    (0, 0, 0),
+    (0, 0, 0),
+    (255, 255, 255),
+    (97, 161, 251),
+    (132, 137, 255),
+    (173, 116, 255),
+    (208, 105, 251),
+    (228, 107, 188),
+    (228, 121, 116),
+    (208, 143, 54),
+    (173, 168, 18),
+    (132, 189, 18),
+    (97, 200, 54),
+    (77, 198, 116),
+    (77, 184, 188),
+    (78, 78, 78),
+    (0, 0, 0),
+    (0, 0, 0),
+    (255, 255, 255),
+    (196, 221, 255),
+    (209, 211, 255),
+    (225, 203, 255),
+    (239, 199, 255),
+    (247, 200, 231),
+    (247, 205, 203),
+    (239, 214, 179),
+    (225, 223, 165),
+    (209, 231, 165),
+    (196, 236, 179),
+    (188, 235, 203),
+    (188, 229, 231),
+    (184, 184, 184),
+    (0, 0, 0),
+    (0, 0, 0),
+];
+
 /// Emphasis attenuation: a set PPUMASK emphasis bit scales the two other channels by 209/256 (~0.816).
 pub const EMPH_NUM: u32 = 209;
 
@@ -128,6 +205,12 @@ pub fn palette_512() -> PalTable {
     emphasis_table(NES_PALETTE.as_slice())
 }
 
+/// 512-entry PAL palette: index = (emph << 6) | c, the 2C07 base colours under the same
+/// emphasis rule `palette_512` uses.
+pub fn pal_palette_512() -> PalTable {
+    emphasis_table(NES_PAL_PALETTE.as_slice())
+}
+
 /// Pack an RGB table (`palette_512`, `rgb_table`, …) into the RGBA form `to_rgba_pal` copies:
 /// alpha 255, and any entry the source leaves out stays opaque black.
 pub fn rgba_table(rgb: &[(u8, u8, u8)]) -> RgbaTable {
@@ -138,19 +221,30 @@ pub fn rgba_table(rgb: &[(u8, u8, u8)]) -> RgbaTable {
     out
 }
 
-/// The built-in palette packed for `to_rgba_emph`; built on first use.
-static BUILTIN_RGBA: LazyLock<RgbaTable> = LazyLock::new(|| rgba_table(palette_512().as_slice()));
+/// The NTSC built-in palette packed for `to_rgba_emph`; built on first use.
+static BUILTIN_NTSC_RGBA: LazyLock<RgbaTable> =
+    LazyLock::new(|| rgba_table(palette_512().as_slice()));
 
-/// The built-in palette (every emphasis state) as a packed [`RgbaTable`].
-pub fn builtin_rgba_table() -> &'static RgbaTable {
-    &BUILTIN_RGBA
+/// The PAL built-in palette packed for a [`Region::Pal`] machine; built on first use.
+static BUILTIN_PAL_RGBA: LazyLock<RgbaTable> =
+    LazyLock::new(|| rgba_table(pal_palette_512().as_slice()));
+
+/// The built-in palette (every emphasis state) for `region`, as a packed [`RgbaTable`].
+///
+/// NTSC machines get the 2C02 table; PAL machines get the 2C07 table. Dendy is PAL-timed and
+/// the cited page documents no separate Dendy table, so it shares the 2C07 colours.
+pub fn builtin_rgba_table(region: Region) -> &'static RgbaTable {
+    match region {
+        Region::Ntsc => &BUILTIN_NTSC_RGBA,
+        Region::Pal | Region::Dendy => &BUILTIN_PAL_RGBA,
+    }
 }
 
 /// Convert a frame of palette indices (0..=63) to RGBA bytes (4 per pixel, alpha 255) under a
-/// per-pixel emphasis buffer (same length as `frame`), through the built-in packed table: the
+/// per-pixel emphasis buffer (same length as `frame`), through the built-in NTSC packed table: the
 /// emphasis maths is pre-computed, so each pixel is one 4-byte copy.
 pub fn to_rgba_emph(frame: &[u8], emph: &[u8], out: &mut [u8]) {
-    to_rgba_pal(frame, emph, builtin_rgba_table(), out);
+    to_rgba_pal(frame, emph, builtin_rgba_table(Region::Ntsc), out);
 }
 
 /// Like `to_rgba_emph`, reading a pre-built packed `table` (index = (emphasis << 6) | colour), so a
@@ -873,12 +967,45 @@ mod tests {
     fn builtin_rgba_table_matches_the_emphasis_rule() {
         // The packed table is what every frame copies from, so pin all 512 entries to the
         // per-colour emphasis rule rather than to another converter.
-        let table = builtin_rgba_table();
+        let table = builtin_rgba_table(Region::Ntsc);
         for emph in 0..8u8 {
             for c in 0..64u8 {
                 let idx = usize::from((u16::from(emph) << 6) | u16::from(c));
                 let (r, g, b) = emphasized_rgb(c, emph);
                 assert_eq!(table[idx], [r, g, b, 255], "entry ${idx:03X}");
+            }
+        }
+    }
+
+    #[test]
+    fn pal_palette_is_the_documented_2c07_table() {
+        // Spot checks against the swatch table in nesdev "PPU palettes", section "2C07":
+        // entry $00 is #626262, $01 #002365, $16 #932824, $2A #61C836, $3D #B8B8B8.
+        assert_eq!(NES_PAL_PALETTE[0x00], (0x62, 0x62, 0x62));
+        assert_eq!(NES_PAL_PALETTE[0x01], (0x00, 0x23, 0x65));
+        assert_eq!(NES_PAL_PALETTE[0x16], (0x93, 0x28, 0x24));
+        assert_eq!(NES_PAL_PALETTE[0x2A], (0x61, 0xC8, 0x36));
+        assert_eq!(NES_PAL_PALETTE[0x3D], (0xB8, 0xB8, 0xB8));
+        // The table is its own: it is not the NTSC entry set shifted or scaled.
+        assert_ne!(NES_PAL_PALETTE, NES_PALETTE);
+    }
+
+    #[test]
+    fn the_region_picks_its_documented_table() {
+        let ntsc = builtin_rgba_table(Region::Ntsc);
+        let pal = builtin_rgba_table(Region::Pal);
+        let dendy = builtin_rgba_table(Region::Dendy);
+        assert_eq!(dendy, pal, "Dendy is PAL-timed and uses the 2C07 table");
+        // Hues the two composite tables render differently: dark grey, blue, red, green.
+        for c in [0x00u8, 0x01, 0x16, 0x2A] {
+            assert_ne!(ntsc[usize::from(c)], pal[usize::from(c)], "index ${c:02X}");
+        }
+        // Emphasis keeps the (emph << 6) | colour indexing on the PAL table too.
+        for emph in 0..8u8 {
+            for c in 0..64u8 {
+                let idx = usize::from((u16::from(emph) << 6) | u16::from(c));
+                let (r, g, b) = emphasise(NES_PAL_PALETTE[usize::from(c)], c, emph);
+                assert_eq!(pal[idx], [r, g, b, 255], "entry ${idx:03X}");
             }
         }
     }

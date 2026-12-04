@@ -4,8 +4,10 @@
 use tendy_core::{Buttons, Machine};
 
 use tendy_nes::apu::gain::Channel;
+use tendy_nes::cart::Region;
 use tendy_nes::console::ConsoleConfig;
 use tendy_nes::machine_impl::{NesImage, NesMachine};
+use tendy_nes::ppu::palette;
 
 use crate::common;
 
@@ -130,4 +132,64 @@ fn nes_disk_side_swaps() {
     assert_eq!(machine.next_disk_side(), Some((1, 2)), "advances to side B");
     assert_eq!(machine.disk_side(), Some((1, 2)));
     assert_eq!(machine.next_disk_side(), Some((0, 2)), "wraps to side A");
+}
+
+/// Build a cartridge machine whose header asks for `timing` (NES 2.0 byte 12: 0 NTSC, 1 PAL,
+/// 2 multi, 3 Dendy).
+fn machine_for_timing(timing: u8) -> NesMachine {
+    NesMachine::new(
+        common::loop_rom(0x08, timing),
+        NesImage::Cartridge,
+        None,
+        ConsoleConfig::default(),
+    )
+    .expect("the harness's own NROM image loads")
+}
+
+#[test]
+fn the_cartridge_region_selects_its_colour_table() {
+    // Index $16 (a red hue) is documented differently by the 2C02 and 2C07 tables, so a machine
+    // wired to the wrong table renders a different first pixel.
+    let index = 0x16u8;
+    let ntsc = palette::builtin_rgba_table(Region::Ntsc)[usize::from(index)];
+    assert_ne!(
+        palette::builtin_rgba_table(Region::Pal)[usize::from(index)],
+        ntsc,
+        "index ${index:02X} must differ between the tables"
+    );
+    for (timing, region) in [(0u8, Region::Ntsc), (1, Region::Pal), (3, Region::Dendy)] {
+        let mut machine = machine_for_timing(timing);
+        assert_eq!(machine.nes.region(), region);
+        // Paint one PPU colour index across the framebuffer and let `frame()` convert it.
+        machine.nes.bus.ppu.framebuffer.fill(index);
+        machine.nes.bus.ppu.emphasis.fill(0);
+        let expected = palette::builtin_rgba_table(region)[usize::from(index)];
+        let frame = machine.frame();
+        assert!(
+            frame
+                .rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|pixel| pixel == &expected),
+            "{region:?} rendered a colour outside its table"
+        );
+    }
+}
+
+#[test]
+fn a_loaded_palette_still_overrides_the_region_default() {
+    let mut machine = machine_for_timing(1);
+    machine.nes.bus.ppu.framebuffer.fill(0x16);
+    machine.nes.bus.ppu.emphasis.fill(0);
+    machine.set_palette([[0x12, 0x34, 0x56, 255]; 512]);
+    let frame = machine.frame();
+    assert!(
+        frame
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|p| p == &[0x12, 0x34, 0x56, 255])
+    );
 }

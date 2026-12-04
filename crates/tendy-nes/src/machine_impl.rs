@@ -96,6 +96,7 @@ impl NesMachine {
                 (nes, checksum::crc32(&image), title)
             }
         };
+        let palette = *palette::builtin_rgba_table(nes.region());
         Ok(NesMachine {
             rgba: vec![0; crate::SCREEN_WIDTH * crate::SCREEN_HEIGHT * 4],
             nes,
@@ -103,7 +104,7 @@ impl NesMachine {
             mask: 0xFF,
             gains: ChannelGain::default(),
             title,
-            palette: *palette::builtin_rgba_table(),
+            palette,
             crc32,
             mapper,
             vs,
