@@ -78,7 +78,10 @@ impl Pulse {
             };
             self.timer_period.saturating_sub(sub)
         } else {
-            self.timer_period + change
+            // A saturating add: a period at the top of the range plus its own shifted value cannot
+            // wrap (the load guard keeps the field 11 bits wide, but the sweep must stay total for
+            // any period a caller hands it).
+            self.timer_period.saturating_add(change)
         }
     }
 
@@ -197,6 +200,17 @@ mod tests {
 
         assert_eq!(p.output(), 0);
         assert_eq!(p.timer_period, 0x7FF);
+    }
+
+    /// The upward sweep is a saturating add: a period at the top of the `u16` range plus its own
+    /// shifted value would wrap (and panic in debug) instead of pinning the period at the maximum.
+    #[test]
+    fn sweep_target_saturates_at_the_top_of_the_range() {
+        let mut p = Pulse::new(false);
+        p.timer_period = 0xFFFF;
+        p.sweep_shift = 1;
+
+        assert_eq!(p.sweep_target(), u16::MAX);
     }
 
     #[test]

@@ -99,7 +99,8 @@ pub struct Apu {
     /// The console's analog output section: 2 high-passes (90 Hz, 440 Hz) then a 14 kHz low-pass.
     pub filter: FilterChain,
     /// The right side's analog chain (#76b): the same corners as [`Apu::filter`], its own running
-    /// state. Not serialized, for the same reason as [`Apu::synth_right`].
+    /// state. Not serialized: a load copies [`Apu::filter`] into it (see [`state`]) for the same
+    /// reason as [`Apu::synth_right`].
     pub filter_right: FilterChain,
     /// Band-limited resynthesis between the mixer and the analog chain: the DAC's stepwise output
     /// is spread over a windowed-sinc kernel instead of being point-sampled, so content above the
@@ -107,7 +108,8 @@ pub struct Apu {
     pub synth: BandLimitedSynth,
     /// The right side's resynthesizer (#76b): [`Apu::synth`]'s twin, fed the right-hand mixer level
     /// at the same sub-sample phases. Nothing about it is serialized: the state carries the console,
-    /// and the pan that gives this chain its input is a frontend setting, so a load resets it.
+    /// and the pan that gives this chain its input is a frontend setting, so a load copies the
+    /// loaded left-hand chain into it instead of restarting it from silence.
     pub synth_right: BandLimitedSynth,
     /// Output samples in -1.0..=1.0, appended at `sample_rate`; the frontend drains them. This is
     /// the left side of the pair below.

@@ -8,8 +8,10 @@
 //! #76b's right-hand side is not stored either, on the `sample_rate` precedent: `samples_right`,
 //! `filter_right` and `synth_right` exist only to serve a non-centred
 //! [`ChannelPan`](super::gain::ChannelPan), and the pan itself is the frontend's. The state's audio
-//! is the left stream, so a load resets the right-hand chain rather than let it replay audio from
-//! before the load, and `STATE_VERSION` does not move.
+//! is the left stream, and the right-hand chain carries the same console signal through the same
+//! corners, so a load copies the loaded left chain into it: both sides resume at the same place
+//! rather than one resuming and the other restarting from silence (a one-sided restart clicks).
+//! `STATE_VERSION` does not move.
 
 use super::Apu;
 use super::dmc::{DmaKind, Dmc};
@@ -118,12 +120,23 @@ impl Pulse {
         }
         self.timer_period = r.u16()?;
         self.timer = r.u16()?;
+        // Both are 11-bit hardware fields, and `timer_period` is shifted right by `sweep_shift`
+        // below, so a wider value can only come from a damaged file: refuse it here rather than
+        // carry it into the sweep arithmetic.
+        if self.timer_period > 0x7FF || self.timer > 0x7FF {
+            return Err(StateError::BadValue);
+        }
         self.envelope.load_state(r)?;
         self.length.load_state(r)?;
         self.sweep_enabled = r.bool()?;
         self.sweep_period = r.u8()?;
         self.sweep_negate = r.bool()?;
         self.sweep_shift = r.u8()?;
+        // `sweep_shift` is the 3-bit register field, and a larger shift overflows the right shift
+        // in `sweep_target`.
+        if self.sweep_shift > 7 {
+            return Err(StateError::BadValue);
+        }
         self.sweep_divider = r.u8()?;
         self.sweep_reload = r.bool()?;
         Ok(())
@@ -305,12 +318,13 @@ impl Apu {
         // loaded taps are interpreted at the rate this machine is actually running.
         self.filter.set_rate(self.sample_rate);
         self.samples.clear();
-        // #76b: nothing of the right-hand side is in the state — the pan is the frontend's setting —
-        // so its buffers go and its chain restarts from silence instead of replaying the pre-load
-        // timeline into the right output.
+        // #76b: the right-hand chain is the same console signal through the same corners; only the
+        // pan that feeds it is the frontend's. Both sides resume from the loaded state — copied
+        // rather than restarted — so the first frame after a load is not one-sided, and the right
+        // drain buffer goes for the same reason the left one does.
+        self.filter_right = self.filter;
+        self.synth_right = self.synth;
         self.samples_right.clear();
-        self.filter_right.reset();
-        self.synth_right.reset();
         Ok(())
     }
 }
@@ -362,6 +376,13 @@ mod tests {
         }
         rejects(|a| a.pulse1.duty = 4, "pulse duty 4");
         rejects(|a| a.pulse1.duty_pos = 8, "pulse duty_pos 8");
+        rejects(
+            |a| a.pulse1.timer_period = 0x800,
+            "pulse timer period 0x800",
+        );
+        rejects(|a| a.pulse1.timer = 0x800, "pulse timer 0x800");
+        rejects(|a| a.pulse1.sweep_shift = 8, "pulse sweep shift 8");
+        rejects(|a| a.pulse2.sweep_shift = 8, "pulse 2 sweep shift 8");
         rejects(|a| a.triangle.seq_pos = 32, "triangle seq_pos 32");
         rejects(|a| a.noise.timer_period = 0, "noise timer period 0");
         rejects(|a| a.dmc.timer_period = 0, "DMC timer period 0");
@@ -405,6 +426,121 @@ mod tests {
         out.samples.push(-0.5);
         out.load_state(&mut StateReader::new(&data)).unwrap();
         assert!(out.samples.is_empty());
+    }
+
+    /// #145: the left and right output chains are the same console signal through the same corners,
+    /// so a load has to leave them in the same place. Before the fix it carried the left taps and
+    /// the left resynthesizer's running level and restarted the right chain from silence, which made
+    /// the first frame after a load one-sided.
+    #[test]
+    fn a_load_carries_both_output_chains() {
+        use crate::apu::gain::ChannelPan;
+
+        let mut apu = Apu::new();
+        apu.pan = ChannelPan {
+            pulse1: -0.5,
+            ..ChannelPan::default()
+        };
+        apu.write_register(0x4015, 0x0F);
+        apu.write_register(0x4000, 0xBF); // duty 2, length halted, constant volume 15
+        apu.write_register(0x4002, 0x40);
+        apu.write_register(0x4003, 0x08);
+        for _ in 0..4_000 {
+            apu.clock();
+        }
+        // Both chains ran: the right one only exists off centre, and both analog sections have
+        // history by now.
+        assert!(!apu.samples.is_empty() && !apu.samples_right.is_empty());
+        assert_ne!(
+            apu.filter.hp1.taps(),
+            (0.0, 0.0),
+            "the left chain must be warm"
+        );
+
+        let mut w = StateWriter::new();
+        apu.save_state(&mut w);
+        let data = w.finish();
+
+        let mut out = Apu::new();
+        out.load_state(&mut StateReader::new(&data)).unwrap();
+        assert!(out.samples.is_empty(), "the left drain buffer must go");
+        assert!(
+            out.samples_right.is_empty(),
+            "the right drain buffer must go"
+        );
+        assert_eq!(
+            out.filter, out.filter_right,
+            "the load carried one analog chain and restarted the other"
+        );
+        assert_eq!(
+            out.synth, out.synth_right,
+            "the load carried one resynthesizer and restarted the other"
+        );
+    }
+
+    /// #146: a damaged or hand-edited state must be refused by name, never panic the loader.
+    /// Every byte of a valid state is set to `0x00` and to `0xFF` in turn, each variant is loaded
+    /// into a fresh APU, and every state that loads is clocked a few cycles, so a value that only
+    /// goes wrong later — a table index, a shift, a decrement — shows up too. Two loads per byte
+    /// keeps the loop bounded.
+    #[test]
+    fn every_mutated_state_byte_loads_or_is_refused() {
+        let mut apu = Apu::new();
+        apu.pulse1.timer_period = 0x1AB;
+        apu.pulse1.timer = 0x0CD;
+        apu.pulse1.sweep_shift = 3;
+        apu.pulse2.timer_period = 0x2BC;
+        apu.triangle.timer_period = 0x3CD;
+        apu.triangle.linear_counter = 200;
+        apu.triangle.control = true;
+        apu.noise.timer_period = 202;
+        apu.dmc.timer_period = 428;
+        apu.dmc.bits_remaining = 3;
+        apu.write_register(0x4015, 0x0F);
+        // Every channel must be sounding, so the eight clocks below reach the table indexes, the
+        // sweep shift and the timer reloads rather than short-circuiting on an empty length counter.
+        for length in [
+            &mut apu.pulse1.length,
+            &mut apu.pulse2.length,
+            &mut apu.triangle.length,
+            &mut apu.noise.length,
+        ] {
+            length.value = 200;
+        }
+        let mut w = StateWriter::new();
+        apu.save_state(&mut w);
+        let data = w.finish();
+
+        let mut loads = 0;
+        for i in 0..data.len() {
+            for byte in [0x00_u8, 0xFF] {
+                let mut mutated = data.clone();
+                mutated[i] = byte;
+                let mut out = Apu::new();
+                match out.load_state(&mut StateReader::new(&mutated)) {
+                    Ok(()) => {
+                        for _ in 0..8 {
+                            out.clock();
+                        }
+                    }
+                    Err(
+                        StateError::Truncated
+                        | StateError::BadMagic
+                        | StateError::BadVersion(_)
+                        | StateError::RomMismatch
+                        | StateError::LengthMismatch { .. }
+                        | StateError::BadValue,
+                    ) => {}
+                }
+                loads += 1;
+            }
+        }
+        assert_eq!(loads, 2 * data.len());
+        assert!(
+            data.len() < 1_024,
+            "{} bytes of state: the sweep must stay bounded",
+            data.len()
+        );
     }
 
     /// Every field, including the ones a frame boundary leaves at their default (`dma_req`,
@@ -468,10 +604,14 @@ mod tests {
         apu.filter.hp1.set_taps(-0.5, 0.125);
         apu.filter.hp2.set_taps(0.25, -0.75);
         apu.filter.lp.set_taps(0.5, 0.0625);
+        // The right-hand chain is not stored: a load copies the left one into it, so the source
+        // must be in that same place for the whole-struct comparison below to be about the state.
+        apu.filter_right = apu.filter;
         // Put the resynthesizer mid-window: a level change waiting on some of its ring slots.
         apu.synth.feed(0.5, 0);
         assert_eq!(apu.synth.take_sub(), 0);
         apu.synth.next_sample();
+        apu.synth_right = apu.synth;
 
         let mut w = StateWriter::new();
         apu.save_state(&mut w);
