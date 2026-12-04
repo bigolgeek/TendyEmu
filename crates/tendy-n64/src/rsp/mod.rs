@@ -42,8 +42,12 @@ pub const OS_TASK_DMEM_OFFSET: usize = 0x0FC0;
 pub const OS_TASK_GFX: u32 = 1;
 /// `OSTask.type` value for audio tasks (`M_AUDTASK`).
 pub const OS_TASK_AUDIO: u32 = 2;
-/// `OSTask.flags` bit 1 (`OS_TASK_YIELDED`): task is resuming after a prior yield.
-pub const OS_TASK_YIELDED: u32 = 1 << 1;
+/// `OSTask.flags` bit 0 (`OS_TASK_YIELDED`): the task is resuming a graphics task that
+/// previously yielded (libultra `sptask.h`). Only graphics tasks can yield.
+pub const OS_TASK_YIELDED: u32 = 1 << 0;
+/// `OSTask.flags` bit 1 (`OS_TASK_DP_WAIT`): the boot microcode waits for the RDP pipe to
+/// drain before starting. Not set for audio tasks or the `_fifo` variants.
+pub const OS_TASK_DP_WAIT: u32 = 1 << 1;
 
 /// `SP_STATUS` read bit 0: RSP halted (reset state = `1`).
 pub const SP_STATUS_HALT: u32 = 1 << 0;
@@ -422,9 +426,18 @@ impl Rsp {
         }
 
         // Structural hardware conditions requiring interleaved LLE execution.
+        //
+        // `OS_TASK_DP_WAIT` makes the boot microcode wait for the RDP to drain its current
+        // command stream (ultra64.ca, "OSTask": "necessary if you are going to use the XBUS or
+        // switch the RDP input stream"), which a whole-list HLE pass cannot observe. Every
+        // libultra graphics task also carries a `yield_data_ptr`/`OS_YIELD_DATA_SIZE` buffer,
+        // so a declared yield buffer says nothing about whether the task will actually yield;
+        // it is not a reason to leave HLE.
+        let dp_wait = (task.flags & OS_TASK_DP_WAIT) != 0;
         if self.pc != 0
             || (self.status & (SP_STATUS_SINGLE_STEP | SP_STATUS_SIGNAL_0)) != 0
             || (task.flags & OS_TASK_YIELDED) != 0
+            || dp_wait
             || task.ucode == 0
             || task.ucode_size == 0
         {

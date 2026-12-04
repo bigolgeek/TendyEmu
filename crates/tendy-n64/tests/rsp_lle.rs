@@ -7,9 +7,9 @@ use std::time::Instant;
 
 use tendy_n64::rdp::blender::CYCLE_FILL;
 use tendy_n64::rsp::{
-    OS_TASK_AUDIO, OS_TASK_DMEM_OFFSET, OS_TASK_GFX, OsTask, RSP_SYNC_QUANTUM, RspMode,
-    SP_STATUS_BROKE, SP_STATUS_HALT, SP_STATUS_INTR_BREAK, SP_STATUS_SIGNAL_0, SP_STATUS_SIGNAL_1,
-    SP_STATUS_SIGNAL_2, SP_STATUS_SINGLE_STEP,
+    OS_TASK_AUDIO, OS_TASK_DMEM_OFFSET, OS_TASK_DP_WAIT, OS_TASK_GFX, OS_TASK_YIELDED, OsTask,
+    RSP_SYNC_QUANTUM, RspMode, SP_STATUS_BROKE, SP_STATUS_HALT, SP_STATUS_INTR_BREAK,
+    SP_STATUS_SIGNAL_0, SP_STATUS_SIGNAL_1, SP_STATUS_SIGNAL_2, SP_STATUS_SINGLE_STEP,
 };
 use tendy_n64::state::StateError;
 use tendy_n64::{Bus, DEFAULT_RDRAM_BYTES, Machine, MiInterrupt};
@@ -1315,6 +1315,137 @@ fn hybrid_vs_lle_only_policy_and_self_loop_rollback() {
         m.run_cycles(50);
         assert_ne!(m.bus.rsp.status & SP_STATUS_HALT, 0);
         assert_eq!(m.bus.rsp.lle.gpr[29], 0x1234);
+    }
+
+    // 5. `OSTask.flags` bit 0 is `OS_TASK_YIELDED`, bit 1 is `OS_TASK_DP_WAIT` (libultra
+    //    `sptask.h`). Only the resume flag may divert a graphics task off the HLE path.
+    {
+        assert_eq!(OS_TASK_YIELDED, 0x0001);
+        assert_eq!(OS_TASK_DP_WAIT, 0x0002);
+
+        fn fast3d_task(m: &mut Machine) -> (u32, u32) {
+            let udata = 0x0001_0000u32;
+            let dl = 0x0002_0000u32;
+            for (i, &b) in b"RSP SW Version: 2.0D, 04-01-96\0".iter().enumerate() {
+                m.bus.write_u8(udata + i as u32, b);
+            }
+            m.bus.write_u32(dl, 0xF700_0000); // G_SETFILLCOLOR
+            m.bus.write_u32(dl + 4, 0x1122_3344);
+            m.bus.write_u32(dl + 8, 0xB800_0000); // G_ENDDL
+            m.bus.write_u32(dl + 12, 0);
+            (udata, dl)
+        }
+
+        // DP_WAIT makes the microcode wait for the RDP pipe to drain: not a whole-list HLE job.
+        {
+            let mut m = Machine::blank(DEFAULT_RDRAM_BYTES);
+            let (udata, dl) = fast3d_task(&mut m);
+            load_imem_program(&mut m, 0, &lle_sentinel);
+            write_ostask_full(
+                &mut m,
+                &OsTask {
+                    task_type: OS_TASK_GFX,
+                    flags: OS_TASK_DP_WAIT,
+                    ucode_boot: 0x8000_0100,
+                    ucode_boot_size: 0x100,
+                    ucode: 0x8001_8000,
+                    ucode_size: 0x1000,
+                    ucode_data: udata,
+                    ucode_data_size: 0x800,
+                    data_ptr: dl,
+                    data_size: 16,
+                    ..Default::default()
+                },
+            );
+            m.set_rsp_mode(RspMode::Hybrid);
+            m.bus.write_u32(0x0408_0000, 0);
+            m.bus.write_u32(0x0404_0010, (1 << 0) | (1 << 2));
+            assert_eq!(
+                m.bus.rsp.status & SP_STATUS_HALT,
+                0,
+                "a DP_WAIT task must run LLE"
+            );
+            m.run_cycles(50);
+            assert_eq!(m.bus.rsp.lle.gpr[29], 0x1234);
+            assert_eq!(m.bus.rdp.state.fill_color, 0, "HLE must not have run");
+        }
+
+        // A resume stays on the interpreter; HLE has no saved state to resume from.
+        {
+            let mut m = Machine::blank(DEFAULT_RDRAM_BYTES);
+            let (udata, dl) = fast3d_task(&mut m);
+            load_imem_program(&mut m, 0, &lle_sentinel);
+            write_ostask_full(
+                &mut m,
+                &OsTask {
+                    task_type: OS_TASK_GFX,
+                    flags: OS_TASK_YIELDED,
+                    ucode_boot: 0x8000_0100,
+                    ucode_boot_size: 0x100,
+                    ucode: 0x8001_8000,
+                    ucode_size: 0x1000,
+                    ucode_data: udata,
+                    ucode_data_size: 0x800,
+                    data_ptr: dl,
+                    data_size: 16,
+                    ..Default::default()
+                },
+            );
+            m.set_rsp_mode(RspMode::Hybrid);
+            m.bus.write_u32(0x0408_0000, 0);
+            m.bus.write_u32(0x0404_0010, (1 << 0) | (1 << 2));
+            assert_eq!(
+                m.bus.rsp.status & SP_STATUS_HALT,
+                0,
+                "a resume must run LLE, not HLE"
+            );
+            m.run_cycles(50);
+            assert_eq!(m.bus.rsp.lle.gpr[29], 0x1234);
+        }
+    }
+
+    // 6. A declared yield buffer alone does not divert a graphics task off HLE: libultra gives
+    //    every graphics task a `yield_data_ptr`/`OS_YIELD_DATA_SIZE` buffer (ultra64.ca,
+    //    "OSTask"), whether or not the application ever yields it.
+    {
+        let mut m = Machine::blank(DEFAULT_RDRAM_BYTES);
+        let udata = 0x0001_0000u32;
+        let dl = 0x0002_0000u32;
+        for (i, &b) in b"RSP SW Version: 2.0D, 04-01-96\0".iter().enumerate() {
+            m.bus.write_u8(udata + i as u32, b);
+        }
+        m.bus.write_u32(dl, 0xF700_0000); // G_SETFILLCOLOR
+        m.bus.write_u32(dl + 4, 0x1122_3344);
+        m.bus.write_u32(dl + 8, 0xB800_0000); // G_ENDDL
+        m.bus.write_u32(dl + 12, 0);
+        load_imem_program(&mut m, 0, &lle_sentinel);
+        write_ostask_full(
+            &mut m,
+            &OsTask {
+                task_type: OS_TASK_GFX,
+                ucode_boot: 0x8000_0100,
+                ucode_boot_size: 0x100,
+                ucode: 0x8001_8000,
+                ucode_size: 0x1000,
+                ucode_data: udata,
+                ucode_data_size: 0x800,
+                data_ptr: dl,
+                data_size: 16,
+                yield_data_ptr: 0x0003_0000,
+                yield_data_size: 0xC00, // OS_YIELD_DATA_SIZE
+                ..Default::default()
+            },
+        );
+        m.set_rsp_mode(RspMode::Hybrid);
+        m.bus.write_u32(0x0408_0000, 0);
+        m.bus.write_u32(0x0404_0010, (1 << 0) | (1 << 2));
+        assert_ne!(
+            m.bus.rsp.status & SP_STATUS_HALT,
+            0,
+            "a yield buffer is not a preemption request: the task still HLEs"
+        );
+        assert_eq!(m.bus.rdp.state.fill_color, 0x1122_3344);
+        assert_eq!(m.bus.rsp.lle.gpr[29], 0, "LLE sentinel must not run");
     }
 }
 
