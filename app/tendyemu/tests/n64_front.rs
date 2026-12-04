@@ -15,7 +15,7 @@ use tendyemu::draw;
 use tendyemu::file_pick;
 use tendyemu::menu::{self, Entry, ItemAct, Level, Module, Request, RowAct};
 use tendyemu::paths::Paths;
-use tendyemu::{battery, config, rewind, settings, states, thumb};
+use tendyemu::{battery, config, headless, rewind, settings, states, thumb};
 
 const ENTRY_POINT: u32 = 0x8000_0400;
 
@@ -473,4 +473,97 @@ fn battery_and_controller_pak_persist_through_app_path() {
     fresh.open(&rom).expect("N64 reopens");
     assert_eq!(fresh.machine().unwrap().battery_body(), Some(sram));
     assert_eq!(fresh.machine().unwrap().controller_pak(0), Some(pak));
+}
+
+/// A 0-byte or short image, in either byte order, is refused with the one line the other systems
+/// use, and never reaches a machine (`02-nintendo-64.md` §2.2: the PIF copies a 4 KiB header +
+/// IPL3 block, so anything shorter cannot boot).
+fn short_image(name: &str, len: usize) -> Vec<u8> {
+    let mut bytes = vec![0u8; len];
+    if len >= 4 {
+        if name.ends_with(".v64") {
+            bytes[0..4].copy_from_slice(&[0x37, 0x80, 0x40, 0x12]);
+        } else {
+            bytes[0..4].copy_from_slice(&[0x80, 0x37, 0x12, 0x40]);
+        }
+    }
+    bytes
+}
+
+#[test]
+fn an_empty_or_truncated_image_is_refused_at_every_load_path() {
+    let scratch = Scratch::new("short");
+
+    // The window's open: 0 bytes, a lone header byte, a byte inside the header, and the last size
+    // under the 4 KiB block.
+    for (name, len) in [
+        ("empty.z64", 0usize),
+        ("empty.v64", 0),
+        ("one.z64", 1),
+        ("short_header.v64", 63),
+        ("short_block.z64", 4095),
+    ] {
+        let path = scratch.rom(name, &short_image(name, len));
+        let mut app = App::new(scratch.paths());
+        let why = app.open(&path).expect_err("a short N64 image is refused");
+        assert!(why.starts_with("refused: "), "{why}");
+        assert!(why.contains("cut short"), "{why}");
+        assert!(why.contains("4 KiB"), "{why}");
+        assert!(app.machine().is_none(), "{name}: no machine is installed");
+        assert!(app.refusal().is_some(), "{name}: the line is on screen");
+    }
+
+    // The sweep's per-file runner: the same sizes, every one a refusal row and not a crash row.
+    // Without the leading magic the extension decides, so detection names the system and the core's
+    // own size check is what refuses.
+    for (name, len) in [
+        ("empty.z64", 0usize),
+        ("one.z64", 1),
+        ("short_header.v64", 63),
+        ("short_block.z64", 4095),
+    ] {
+        let path = scratch.rom(name, &vec![0u8; len]);
+        let outcome = headless::run_file(&path, &headless::Options::default());
+        assert_eq!(outcome.system, Some(SystemKind::N64), "{name}");
+        match &outcome.verdict {
+            headless::Verdict::Refused(why) => {
+                assert!(why.starts_with("refused: "), "{name}: {why}");
+                assert!(why.contains("cut short"), "{name}: {why}");
+                assert!(why.contains(&len.to_string()), "{name}: {why}");
+            }
+            other => panic!("{name} must be a refusal row, got {other:?}"),
+        }
+    }
+
+    // With the magic present, detection refuses first, naming the file in its own line.
+    let path = scratch.rom(
+        "magic_below_block.v64",
+        &short_image("magic_below_block.v64", 63),
+    );
+    let outcome = headless::run_file(&path, &headless::Options::default());
+    assert_eq!(
+        outcome.system, None,
+        "signature detection refuses before a core"
+    );
+    match &outcome.verdict {
+        headless::Verdict::Refused(why) => {
+            assert!(why.starts_with("refused: "), "{why}");
+            assert!(why.contains("cut short"), "{why}");
+            assert!(why.contains("magic_below_block.v64"), "{why}");
+        }
+        other => panic!("a 63-byte image with the magic must be refused, got {other:?}"),
+    }
+
+    // A refusal leaves the game already running alone, as it does for the other systems.
+    let mut app = App::new(scratch.paths());
+    let good = scratch.rom("good.z64", &synthetic_z64(*b"TS", b'E', b'N', 0));
+    app.open(&good).expect("the synthetic cartridge opens");
+    let why = app
+        .open(&scratch.root.join("empty.z64"))
+        .expect_err("the empty image is refused");
+    assert!(why.starts_with("refused: "), "{why}");
+    assert_eq!(
+        app.machine().map(|machine| machine.kind()),
+        Some(SystemKind::N64)
+    );
 }
