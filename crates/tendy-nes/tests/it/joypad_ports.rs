@@ -9,6 +9,7 @@
 
 use tendy_nes::cart::split;
 use tendy_nes::console::{ConsoleConfig, Quirks};
+use tendy_nes::controller::{BUTTON_A, BUTTON_B};
 use tendy_nes::cpu::Bus;
 use tendy_nes::expansion::ExpansionDevice;
 use tendy_nes::nes::{Nes, PowerOn};
@@ -38,6 +39,26 @@ fn both_ports_shift_out_the_same_sequence() {
     assert!(
         one.contains(&1),
         "the sequence must not be all zeroes: {one:?}"
+    );
+}
+
+/// The pad records the buttons at the strobe's falling edge: a button that changes between the
+/// high write and the low write is the one the report starts with.
+#[test]
+fn the_pad_records_the_buttons_at_the_strobe_falling_edge() {
+    let mut nes = console(Quirks::default());
+    nes.bus.pads[0].set_buttons(BUTTON_A);
+    nes.bus.write(0x4016, 1);
+    // One instruction of the loop ROM is several bus cycles, so the high write has reached the
+    // pad before the button changes.
+    nes.step();
+    nes.bus.pads[0].set_buttons(BUTTON_B);
+    nes.bus.write(0x4016, 0);
+    let report: Vec<u8> = (0..8).map(|_| nes.bus.read(0x4016) & 1).collect();
+    assert_eq!(
+        report,
+        vec![0, 1, 0, 0, 0, 0, 0, 0],
+        "B, not A: the falling edge is what latches"
     );
 }
 
