@@ -37,10 +37,12 @@ impl Controller {
         self.buttons = sanitize_dpad(buttons);
     }
 
-    /// Write to $4016: bit 0 is the strobe. While it is high the shift register keeps reloading.
+    /// Write to $4016: bit 0 is the strobe. The register is transparent while it is high, so every
+    /// read returns the A button; the falling edge is what latches `buttons` for the shift-out.
     pub fn write(&mut self, val: u8) {
+        let was_high = self.strobe;
         self.strobe = val & 0x01 != 0;
-        if self.strobe {
+        if was_high && !self.strobe {
             self.shift = self.buttons;
         }
     }
@@ -317,11 +319,15 @@ pub struct FourScore {
 const FOUR_SCORE_SIGNATURE: [u8; 2] = [0x08, 0x04];
 
 impl FourScore {
-    /// A `$4016` write: strobes pads 3 and 4; while strobe is high the report is held at its start.
+    /// A `$4016` write: the falling edge of the strobe latches pads 3 and 4 and restarts both read
+    /// counters. While the strobe stays high the report is held at its start.
     pub fn write(&mut self, val: u8) {
+        // Both pads are written with the same value, so either one carries the previous level;
+        // pads 3 and 4 latch their own buttons as their `Controller::write` sees the edge.
+        let was_high = self.pads[0].strobe;
         self.pads[0].write(val);
         self.pads[1].write(val);
-        if val & 0x01 != 0 {
+        if was_high && val & 0x01 == 0 {
             self.reads = [0, 0];
         }
     }
@@ -392,12 +398,12 @@ pub const POWER_PAD_D4_ORDER: [u8; 4] = [4, 3, 12, 8];
 /// into (NESdev, "Power Pad", https://www.nesdev.org/wiki/Power_Pad). The protocol here is built
 /// from that page alone.
 ///
-/// A `$4016` write with bit 0 high records the buttons; with bit 0 low again the pad is read
-/// "two at a time": each read returns one bit of the 8-long sequence [`POWER_PAD_D3_ORDER`] on
-/// bit 3 and, for the first four reads, one bit of [`POWER_PAD_D4_ORDER`] on bit 4. A pressed
-/// button reads 1. From the ninth read on both lines read 1. While the strobe is held high the
-/// pad keeps re-recording, so every read returns the first pair (buttons 2 and 4), the way a
-/// joypad answers with its A button.
+/// A `$4016` write with bit 0 high makes the pad record the buttons; the falling edge holds the
+/// state it had at that moment, and from there the pad is read "two at a time": each read returns
+/// one bit of the 8-long sequence [`POWER_PAD_D3_ORDER`] on bit 3 and, for the first four reads,
+/// one bit of [`POWER_PAD_D4_ORDER`] on bit 4. A pressed button reads 1. From the ninth read on
+/// both lines read 1. While the strobe is held high the pad keeps re-recording, so every read
+/// returns the first pair (buttons 2 and 4), the way a joypad answers with its A button.
 ///
 /// Not modelled: the sensors' analogue settle time. The pad is NES-port-only; the Famicom's
 /// Family Trainer Mat uses a different, matrix-scanned protocol that this device does not speak.
@@ -430,11 +436,13 @@ impl PowerPad {
         }
     }
 
-    /// A `$4016` write: bit 0 is the strobe. While high the pad records the buttons continuously
-    /// and the read position stays at the start.
+    /// A `$4016` write: bit 0 is the strobe. The falling edge records the buttons and restarts the
+    /// read sequence; while the strobe stays high the pad keeps re-recording and answers the first
+    /// pair.
     pub fn write(&mut self, val: u8) {
+        let was_high = self.strobe;
         self.strobe = val & 0x01 != 0;
-        if self.strobe {
+        if was_high && !self.strobe {
             self.latched = self.buttons & 0x0FFF;
             self.reads = 0;
         }
@@ -554,6 +562,28 @@ mod tests {
 
         assert_eq!(c.read(), 0);
         assert_eq!(c.read(), 1);
+    }
+
+    #[test]
+    fn latches_the_buttons_on_the_strobe_falling_edge() {
+        let mut c = Controller::default();
+        c.set_buttons(BUTTON_A);
+        c.write(1);
+        // The player's thumb moves while the strobe is high: the pad reports what was held when
+        // the strobe went low, not what was held when it went high.
+        c.set_buttons(BUTTON_B);
+        c.write(0);
+        assert_eq!(c.read(), 0, "B, not A: the falling edge is what latches");
+
+        // A second low write, with no high write in between, must not re-latch: the report still
+        // holds the snapshot taken at the falling edge.
+        let mut d = Controller::default();
+        d.set_buttons(BUTTON_A);
+        d.write(1);
+        d.write(0);
+        d.set_buttons(BUTTON_B);
+        d.write(0);
+        assert_eq!(d.read(), 1, "the report still starts with A");
     }
 
     #[test]
@@ -776,5 +806,106 @@ mod tests {
         let mut r = crate::state::StateReader::new(&data);
         back.load_state(&mut r).expect("load");
         assert_eq!(back, gun);
+    }
+
+    #[test]
+    fn four_score_latches_the_pads_on_the_strobe_falling_edge() {
+        let bits = |b: u8| -> Vec<u8> { (0..8).map(|i| b >> i & 1).collect() };
+        // One `$4016` write reaches both main pads and the adapter, so all four pads see the same
+        // strobe.
+        fn strobe(p1: &mut Controller, p2: &mut Controller, fs: &mut FourScore, val: u8) {
+            p1.write(val);
+            p2.write(val);
+            fs.write(val);
+        }
+        let mut p1 = Controller::default();
+        let mut p2 = Controller::default();
+        let mut fs = FourScore::default();
+        p1.set_buttons(BUTTON_A);
+        p2.set_buttons(BUTTON_A);
+        fs.pads[0].set_buttons(BUTTON_A);
+        fs.pads[1].set_buttons(BUTTON_A);
+        strobe(&mut p1, &mut p2, &mut fs, 1);
+        // Every pad changes while the strobe is high; the adapter's ports report the state at the
+        // falling edge.
+        p1.set_buttons(BUTTON_B);
+        p2.set_buttons(BUTTON_B);
+        fs.pads[0].set_buttons(BUTTON_B);
+        fs.pads[1].set_buttons(BUTTON_B);
+        strobe(&mut p1, &mut p2, &mut fs, 0);
+        for port in 0..2 {
+            let main = if port == 0 { &mut p1 } else { &mut p2 };
+            let report: Vec<u8> = (0..16).map(|_| fs.read(port, main)).collect();
+            assert_eq!(
+                &report[..8],
+                &bits(BUTTON_B)[..],
+                "port {} pad {}",
+                port + 1,
+                port + 1
+            );
+            assert_eq!(
+                &report[8..],
+                &bits(BUTTON_B)[..],
+                "port {} pad {}",
+                port + 1,
+                port + 3
+            );
+        }
+
+        // The per-port read counter restarts on the falling edge, not on the high write.
+        let mut fs = FourScore::default();
+        strobe(&mut p1, &mut p2, &mut fs, 1);
+        strobe(&mut p1, &mut p2, &mut fs, 0);
+        for _ in 0..3 {
+            fs.read(0, &mut p1);
+        }
+        strobe(&mut p1, &mut p2, &mut fs, 1);
+        assert_eq!(fs.reads[0], 3, "a high write does not restart the report");
+        strobe(&mut p1, &mut p2, &mut fs, 0);
+        assert_eq!(fs.reads, [0, 0], "the falling edge restarts both ports");
+
+        // A second low write, with no high write in between, must not re-latch.
+        let mut main = Controller::default();
+        let mut other = Controller::default();
+        let mut fs = FourScore::default();
+        main.set_buttons(BUTTON_A);
+        strobe(&mut main, &mut other, &mut fs, 1);
+        strobe(&mut main, &mut other, &mut fs, 0);
+        main.set_buttons(BUTTON_B);
+        fs.write(0);
+        assert_eq!(fs.read(0, &mut main), 1, "the report still starts with A");
+    }
+
+    #[test]
+    fn power_pad_records_the_buttons_on_the_strobe_falling_edge() {
+        let l =
+            |pad: &mut PowerPad| -> Vec<u8> { (0..8).map(|_| (pad.read() & 0x08) >> 3).collect() };
+        let mut pad = PowerPad::default();
+        pad.set_button(1, true);
+        pad.write(1);
+        // Button 2 is the first bit of the low line, button 1 the second; the pad records the
+        // state at the falling edge, not the one it held while the strobe was high.
+        pad.set_button(1, false);
+        pad.set_button(2, true);
+        pad.write(0);
+        assert_eq!(l(&mut pad), vec![1, 0, 0, 0, 0, 0, 0, 0]);
+
+        // A second low write, with no high write in between, must not re-record or restart.
+        let mut pad = PowerPad::default();
+        pad.set_button(2, true);
+        pad.write(1);
+        pad.write(0);
+        assert_eq!(
+            pad.read() & 0x08,
+            0x08,
+            "button 2 is the first low-line bit"
+        );
+        pad.set_button(1, true);
+        pad.write(0);
+        assert_eq!(
+            pad.read() & 0x08,
+            0,
+            "the report still runs from button 2: a 0-to-0 write does not re-record"
+        );
     }
 }

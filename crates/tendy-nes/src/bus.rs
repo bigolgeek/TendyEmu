@@ -813,8 +813,19 @@ impl SysBus {
                 // a mapper 99 board latches bit 2 of this write as its bank register at the
                 // write itself - not after the strobe delay, which only the pads wait out.
                 self.cart.write_4016(val);
-                let delay = if self.cycles.is_multiple_of(2) { 2 } else { 1 };
-                self.strobe_pending = Some((val, delay));
+                if val & 0x01 == 0 {
+                    // The pads latch on the strobe's 1-to-0 edge, and the edge is the latch
+                    // instant: a low write reaches them on this cycle, behind any high write
+                    // still in flight, so a button that changes before the next read is not the
+                    // one the edge records.
+                    if let Some((pending, _)) = self.strobe_pending.take() {
+                        self.strobe_devices(pending);
+                    }
+                    self.strobe_devices(val);
+                } else {
+                    let delay = if self.cycles.is_multiple_of(2) { 2 } else { 1 };
+                    self.strobe_pending = Some((val, delay));
+                }
             }
             0x4000..=0x401F => {}
             // Expansion area: a board's own registers (the FDS's $4020-$4097) claim what they
@@ -1423,8 +1434,8 @@ mod tests {
             let addr = 0x4016 + port as u16;
             let mut bus = SysBus::new(load(&tiny_rom()).unwrap());
             bus.pads[port].buttons = BUTTONS;
-            bus.pads[port].write(1); // strobe high reloads the shift register
-            bus.pads[port].write(0); // strobe low starts the shift-out
+            bus.pads[port].write(1); // strobe high: the register is transparent
+            bus.pads[port].write(0); // the falling edge latches the buttons, then shifts them out
 
             // Arm a DMC reload: one byte left, empty buffer, sample at $C000 (no bus conflict).
             bus.apu.dmc.current_addr = 0xC000;
