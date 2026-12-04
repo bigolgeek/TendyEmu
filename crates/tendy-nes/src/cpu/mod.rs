@@ -48,6 +48,16 @@ pub trait Bus {
         false
     }
 
+    /// The bus's own CPU cycle counter, when the bus runs a clock: the system bus does, a flat test
+    /// bus does not. `Cpu::step` reads it before and after an instruction so the cycles a DMA stole
+    /// from the CPU count as the instruction's cost — the bus clocked them, the opcode did not — and
+    /// `Cpu::cycles` stays the machine's clock instead of drifting one DMA run per frame. `None` (the
+    /// default) means the bus has no clock to lose cycles on, and `step` reports the opcode's own
+    /// count, exactly as it did before this method existed.
+    fn cycles(&self) -> Option<u64> {
+        None
+    }
+
     /// Called during BRK or IRQ entry, after the pushes and before the vector fetch.
     /// Returns true if an NMI edge should hijack the vector (use $FFFA instead of the original vector).
     /// If true, the hook must clear the NMI state so it doesn't fire again after this handler.

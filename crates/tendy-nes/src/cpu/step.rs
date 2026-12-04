@@ -3,17 +3,22 @@ use super::{Bus, Cpu, FLAG_I};
 
 impl Cpu {
     /// Run one instruction (or enter a pending interrupt) and return the CPU cycles it took,
-    /// including the +1 page-cross penalty for opcodes that have one and branch penalties.
+    /// including the +1 page-cross penalty for opcodes that have one and branch penalties. On a
+    /// clocked bus (see [`Bus::cycles`]) it also includes the DMA cycles a `$4014`/DMC run steals
+    /// from the CPU: those are cycles the machine ran, so they belong to the instruction that was
+    /// halted, and to `Cpu::cycles`.
     /// A jammed CPU only reads $FFFF (keeping the system clock running) and reports 1 cycle.
     ///
     /// After the instruction the CPU polls the bus for interrupts. The bus reports what it saw before
     /// the instruction's last cycle, so an interrupt raised during the last cycle waits one more instruction.
     pub fn step(&mut self, bus: &mut impl Bus) -> u32 {
+        let clock_start = bus.cycles();
         if self.jammed {
             // The bus keeps running: the halted 6502 reads $FFFF every cycle.
             bus.read(0xFFFF);
-            self.cycles += 1;
-            return 1;
+            let cycles = Self::elapsed(&*bus, clock_start, 1);
+            self.cycles += u64::from(cycles);
+            return cycles;
         }
         let i_masked = self.poll_i.take().unwrap_or(self.flag(FLAG_I));
         let i_before = self.flag(FLAG_I);
@@ -26,6 +31,7 @@ impl Cpu {
             Some(v) => (self.interrupt(bus, v), false),
             None => self.execute(bus),
         };
+        let cycles = Self::elapsed(&*bus, clock_start, cycles);
         self.cycles += u64::from(cycles);
         if self.skip_nmi_poll {
             self.skip_nmi_poll = false;
@@ -37,6 +43,16 @@ impl Cpu {
             self.poll_i = Some(if late_i { i_before } else { self.flag(FLAG_I) });
         }
         cycles
+    }
+
+    /// The instruction's cost: the bus's own clock delta when it keeps one (a DMA stall is time the
+    /// CPU was halted, so it belongs to the instruction that was interrupted), else the opcode
+    /// count the instruction's own accesses added up to.
+    fn elapsed(bus: &impl Bus, start: Option<u64>, counted: u32) -> u32 {
+        match (start, bus.cycles()) {
+            (Some(from), Some(to)) => to.saturating_sub(from).min(u64::from(u32::MAX)) as u32,
+            _ => counted,
+        }
     }
 
     /// Fetch and run one instruction. Returns its cycles, and whether it is CLI, SEI or PLP (which

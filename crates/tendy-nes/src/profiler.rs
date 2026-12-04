@@ -15,6 +15,10 @@
 //! * An interrupt entry (NMI via `$FFFA`, IRQ via `$FFFE`, including a hijacked vector) pushes a
 //!   pseudo-routine keyed by the handler address the CPU lands on; the entry's own cycles are
 //!   charged to it.
+//! * `BRK` (`$00`) is the same kind of entry: the CPU vectors through `$FFFE` just as it does for an
+//!   IRQ, so the handler gets its own frame, charged for the `BRK`'s seven entry cycles, and the
+//!   handler's `RTI` pops it. Without that the handler would be charged to the routine that ran the
+//!   `BRK`, and its `RTI` would pop the wrong frame.
 //! * The routine running when profiling starts is the root frame (keyed by that PC). It is never
 //!   popped, so an unbalanced `RTS` cannot empty the stack.
 //!
@@ -36,6 +40,7 @@ use crate::symbols::Symbols;
 use std::collections::{HashMap, HashSet};
 
 const JSR: u8 = 0x20;
+const BRK: u8 = 0x00;
 const RTS: u8 = 0x60;
 const RTI: u8 = 0x40;
 
@@ -87,8 +92,12 @@ impl Profiler {
         } else {
             nes.bus.peek(nes.cpu.pc)
         };
+        // A software interrupt enters a handler exactly like the hardware ones: `BRK` pushes the
+        // caller's frame and lands on the IRQ vector, so the handler's cost belongs to a frame of its
+        // own and its `RTI` must pop that frame, not the interrupted routine's.
+        let software_interrupt = opcode == Some(BRK);
         let cycles = nes.step();
-        if interrupt {
+        if interrupt || software_interrupt {
             self.push(nes.cpu.pc);
         }
         self.charge(u64::from(cycles));

@@ -841,6 +841,13 @@ impl SysBus {
 }
 
 impl Bus for SysBus {
+    /// The machine's own clock: `Cpu::step`'s window, so a DMA run's stolen cycles are charged to
+    /// the instruction that was halted (and counted in `Cpu::cycles`) instead of vanishing from the
+    /// CPU counter while the PPU, APU and mapper ran them.
+    fn cycles(&self) -> Option<u64> {
+        Some(self.cycles)
+    }
+
     fn read(&mut self, addr: u16) -> u8 {
         self.dma_just_occurred = false;
         let v = if self.oam_page.is_some() || self.apu.dmc.dma_req.is_some() {
