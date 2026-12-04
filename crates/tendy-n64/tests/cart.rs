@@ -162,17 +162,37 @@ fn parses_name_and_region_variants() {
 
 #[test]
 fn refuses_a_short_cartridge() {
-    for len in [0usize, 3, 64, MIN_CART_BYTES - 1] {
-        let mut short = vec![0u8; len];
-        if len >= 4 {
-            short[0..4].copy_from_slice(&[0x80, 0x37, 0x12, 0x40]);
+    // Sizes that stop inside the header (0, 1, 3), inside the header itself (63), exactly one
+    // header (64), and one byte short of the 4 KiB header + IPL3 block PIF copies.
+    for len in [0usize, 1, 3, 63, 64, MIN_CART_BYTES - 1] {
+        // Each file order carries its own magic, so the size check is proven to run before any
+        // header field or byte-order pass reads the image (n64brew, "ROM Header").
+        for magic in [
+            [0x80u8, 0x37, 0x12, 0x40], // .z64
+            [0x37, 0x80, 0x40, 0x12],   // .v64
+            [0x40, 0x12, 0x37, 0x80],   // .n64
+        ] {
+            let mut short = vec![0u8; len];
+            if len >= 4 {
+                short[0..4].copy_from_slice(&magic);
+            }
+            let err = Cartridge::new(short.clone()).unwrap_err();
+            assert_eq!(err, Refusal::TooShort { bytes: len });
+            let msg = err.to_string();
+            assert!(msg.starts_with(REFUSED_TAG), "{msg}");
+            assert!(msg.contains("4 KiB"), "{msg}");
+            assert!(msg.contains(&len.to_string()), "{msg}");
+
+            // The `tendy_core::Machine` wrapper turns the same bytes into the same one-line
+            // refusal; a short image never reaches `Machine::new`'s boot.
+            match tendy_n64::N64Machine::new(short) {
+                Ok(_) => panic!("a {len}-byte image must not build a machine"),
+                Err(wrapped) => {
+                    assert!(wrapped.starts_with(REFUSED_TAG), "{wrapped}");
+                    assert!(wrapped.contains("4 KiB"), "{wrapped}");
+                }
+            }
         }
-        let err = Cartridge::new(short).unwrap_err();
-        assert_eq!(err, Refusal::TooShort { bytes: len });
-        let msg = err.to_string();
-        assert!(msg.starts_with(REFUSED_TAG), "{msg}");
-        assert!(msg.contains("4 KiB"), "{msg}");
-        assert!(msg.contains(&len.to_string()), "{msg}");
     }
 
     // Header::parse itself enforces the 64-byte header minimum.
