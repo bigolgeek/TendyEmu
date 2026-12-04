@@ -13,7 +13,7 @@ use tendy_n64::controller::{CONTROLLER_PAK_BYTES, PakKind};
 use tendyemu::app::App;
 use tendyemu::draw;
 use tendyemu::file_pick;
-use tendyemu::menu::{self, Entry, ItemAct, Level, Module, Request, RowAct};
+use tendyemu::menu::{self, Entry, ItemAct, Level, Module, Request};
 use tendyemu::paths::Paths;
 use tendyemu::{battery, config, headless, rewind, settings, states, thumb};
 
@@ -213,7 +213,8 @@ fn n64_opens_from_the_menu() {
     assert_eq!((frame.width, frame.height), (320, 240));
     assert!(frame.is_complete());
 
-    // Drawer exposes N64 input rows (C-buttons + Z) and state slots, with rewind hidden.
+    // Drawer exposes N64 input rows (C-buttons + Z) and state slots, with rewind offered now that
+    // changed-page snapshots fit the shared budget.
     app.refresh();
     let collected = menu::Rows::collect(&app);
     let input_labels: Vec<&str> = collected
@@ -375,8 +376,8 @@ fn save_state_round_trips_through_the_app_path() {
 }
 
 #[test]
-fn rewind_is_not_offered_for_n64() {
-    let scratch = Scratch::new("no-rewind");
+fn rewind_is_offered_for_n64() {
+    let scratch = Scratch::new("rewind");
     let paths = scratch.paths();
     config::write_value(&paths, config::APP, "rewind_seconds", "30").unwrap();
     let rom = scratch.rom("rewind.z64", &synthetic_z64(*b"RW", b'E', b'N', 0));
@@ -384,29 +385,71 @@ fn rewind_is_not_offered_for_n64() {
     let mut app = App::new(paths);
     app.open(&rom).expect("N64 opens");
 
-    assert!(!rewind::policy(SystemKind::N64).offered);
-    assert!(!rewind::enabled());
-    assert!(rewind::rows(&app).is_empty());
-    assert!(!rewind::on_row(&mut app, 0, RowAct::Activate));
+    assert!(rewind::policy(SystemKind::N64).offered);
+    assert!(rewind::enabled());
+    assert_eq!(rewind::rows(&app)[0].value, "On — 30 s");
     assert!(
-        !settings::rows(&app)
+        settings::rows(&app)
             .iter()
             .any(|row| row.label == settings::label(settings::Row::Rewind)),
-        "Settings drawer hides Rewind for N64"
+        "Settings drawer offers Rewind for N64"
     );
-    let collected = menu::Rows::collect(&app);
-    assert!(collected.of(Module::Rewind).is_empty());
+    assert!(!menu::Rows::collect(&app).of(Module::Rewind).is_empty());
 
     for _ in 0..18 {
         app.tick(1.0 / 60.0);
     }
-    assert_eq!(rewind::snapshots(), 0);
+    assert!(rewind::snapshots() > 0, "N64 keeps a rewind history");
+}
 
-    app.dismiss_notice();
-    app.set_rewinding(true);
-    app.tick(1.0 / 60.0);
-    assert!(!app.bar().rewinding);
-    assert_eq!(app.notice().map(|n| n.text.as_str()), Some("Rewind is off"));
+/// Runs until the machine has completed `target` frames, one frame a tick.
+fn run_to(app: &mut App, target: u64) {
+    while app.machine().expect("a game runs").frames() < target {
+        app.set_paused(true);
+        app.set_paused(false);
+        let rate = app.machine().expect("a game runs").frame_rate();
+        app.tick(1.2 / rate);
+    }
+}
+
+#[test]
+fn n64_rewind_steps_back_through_a_delta_chain() {
+    let scratch = Scratch::new("rewind-chain");
+    let paths = scratch.paths();
+    let rom = scratch.rom("chain.z64", &synthetic_z64(*b"RC", b'E', b'N', 0));
+    let mut app = App::new(paths);
+    app.open(&rom).expect("N64 opens");
+
+    run_to(&mut app, 18);
+    let at_18 = app.machine_mut().expect("a game runs").save_state();
+    run_to(&mut app, 48);
+    assert_eq!(app.machine().expect("a game runs").frames(), 48);
+
+    // Five snapshots sit between frames 18 and 48; each step rebuilds one from the page deltas.
+    while app.machine().expect("a game runs").frames() > 18 {
+        assert!(rewind::step_back(&mut app), "a step back on the way to 18");
+    }
+    assert_eq!(app.machine().expect("a game runs").frames(), 18);
+    // The ring snapshots before the frame's audio hook drains the queue, so drain after the step
+    // the way `App::tick` does before comparing with the state taken after that hook.
+    let mut audio = vec![0.0f32; 4_096];
+    while app
+        .machine_mut()
+        .expect("a game runs")
+        .drain_audio(&mut audio)
+        > 0
+    {}
+    let restored = app.machine_mut().expect("a game runs").save_state();
+    assert_eq!(
+        restored.len(),
+        at_18.len(),
+        "the delta chain restored a state of another size"
+    );
+    let first = restored.iter().zip(&at_18).position(|(a, b)| a != b);
+    assert_eq!(
+        first, None,
+        "the delta chain restores frame 18 byte for byte"
+    );
 }
 
 #[test]
