@@ -407,7 +407,10 @@ impl Rsp {
     fn complete_hle(&mut self, rdp: &mut Rdp, mi: &mut Mi) {
         self.status |= SP_STATUS_HALT | SP_STATUS_BROKE | SP_STATUS_SIGNAL_2;
         mi.raise(MiInterrupt::Sp);
-        if rdp.take_dp_irq() {
+        // A frozen RDP has not started the command buffer, so its `SyncFull` interrupt cannot be
+        // delivered yet; it stays pending and is raised when the app clears `DPC_STATUS.FREEZE`
+        // (n64brew, "Reality Display Processor": FREEZE holds command-buffer start).
+        if !rdp.frozen() && rdp.take_dp_irq() {
             mi.raise(MiInterrupt::Dp);
         }
     }

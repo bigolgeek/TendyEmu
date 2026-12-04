@@ -129,10 +129,21 @@ impl Rdp {
         pending
     }
 
+    /// Whether `DPC_STATUS.FREEZE` currently holds the command buffer (n64brew, "Reality Display
+    /// Processor": a frozen RDP does not start a command buffer).
+    #[inline]
+    pub const fn frozen(&self) -> bool {
+        (self.status & DPC_STATUS_FREEZE) != 0
+    }
+
     /// CPU cycles until a pending DP interrupt needs delivery, or `u64::MAX`.
     #[inline]
     pub const fn next_event_cycles(&self) -> u64 {
-        if self.dp_irq_pending { 1 } else { u64::MAX }
+        if self.dp_irq_pending && !self.frozen() {
+            1
+        } else {
+            u64::MAX
+        }
     }
 
     /// Advances `DPC_CLOCK` at RCP frequency (62.5 MHz = 2/3 of 93.75 MHz CPU clock) and
@@ -145,7 +156,7 @@ impl Rdp {
             self.rcp_cycle_rem = num % 3;
             self.clock_counter = self.clock_counter.wrapping_add(rcp_ticks) & COUNTER_MASK;
         }
-        if self.take_dp_irq() {
+        if !self.frozen() && self.take_dp_irq() {
             mi.raise(MiInterrupt::Dp);
         }
     }
@@ -279,6 +290,12 @@ impl Rdp {
             && ((self.status & (DPC_STATUS_START_VALID | DPC_STATUS_END_VALID)) != 0)
         {
             self.process_dma(rdram, dmem, mi);
+        }
+        // A full-sync interrupt that arrived while the RDP was frozen waits here: a frozen RDP has
+        // not started the list, so the app only sees the completion after it clears FREEZE
+        // (n64brew, "Reality Display Processor").
+        if !is_frozen && self.take_dp_irq() {
+            mi.raise(MiInterrupt::Dp);
         }
     }
 

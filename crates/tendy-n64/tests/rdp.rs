@@ -2090,3 +2090,31 @@ fn rdp_frame_time() {
     let ms_per_frame = (elapsed.as_secs_f64() * 1000.0) / 600.0;
     println!("rdp_frame_time: {ms_per_frame:.3} ms/frame over 600 frames (600+ tris + fill)");
 }
+
+/// A frozen RDP cannot have started a command buffer, so a `SyncFull` interrupt produced by an
+/// HLE graphics pass waits for the app's `CLR_FREEZE` instead of preempting it
+/// (n64brew, "Reality Display Processor": FREEZE holds command-buffer start).
+#[test]
+fn a_full_sync_while_frozen_waits_for_the_freeze_gate() {
+    let mut rdp = Rdp::new();
+    let mut rdram = Rdram::new_4mb();
+    let dmem = [0u8; tendy_n64::rsp::SP_DMEM_SIZE];
+    let mut mi = tendy_n64::Mi::new();
+
+    rdp.write_u32(0x0410_000C, 1 << 3, &mut rdram, &dmem, &mut mi); // SET_FREEZE
+    assert_ne!(rdp.status & DPC_STATUS_FREEZE, 0);
+    rdp.run_commands(&[CMD_SYNC_FULL], &mut rdram);
+    rdp.tick(2, &mut mi);
+    assert_eq!(
+        mi.interrupt & (MiInterrupt::Dp as u8),
+        0,
+        "a frozen RDP must not deliver SyncFull"
+    );
+
+    rdp.write_u32(0x0410_000C, 1 << 2, &mut rdram, &dmem, &mut mi); // CLR_FREEZE
+    assert_ne!(
+        mi.interrupt & (MiInterrupt::Dp as u8),
+        0,
+        "CLR_FREEZE releases the pending SyncFull"
+    );
+}
