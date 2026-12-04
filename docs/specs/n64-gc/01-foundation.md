@@ -191,18 +191,25 @@ Before allocating, the app checks `blob_len` against a **64 MiB** per-state cap 
 ### 4.4 Rewind policy
 
 The ring is `BYTE_BUDGET = 128 MiB`, a snapshot every 6 frames (ten a second), plus the picture.
+A snapshot is stored as the 256-byte pages that differ from the one after it, carrying a CRC-32 per
+page; a full keyframe is written every 64 snapshots so no stored delta chain is longer than 64. The
+newest snapshot is always whole.
 
-| system | state + 640×480 picture | snapshots in 128 MiB | seconds |
+| system | whole state + 640×480 picture | snapshots in 128 MiB (whole) | seconds (whole) |
 |---|---|---|---|
 | GB / GBA / NES / SNES | kilobytes | hundreds | 10 (capped by the setting) |
 | N64, 4 MiB | 4.34 + 0.31 MB | ~28 | 2.8 |
 | N64, 8 MiB | 8.53 + 0.31 MB | ~14 | 1.4 |
 | GC | 45.1 + 1.23 MB | ~2 | 0.2 |
 
-**Policy:** probe one state at load, compute `depth = 128 MiB / (state + picture)`, offer rewind only
-when `depth >= 30` (three seconds). Below that, hide the row and explain why in one Settings line.
-Rewind is capped by memory per system, not promised per system: N64 starts off, GC never offers it.
-The 10-second default stays wherever it fits and is clamped where it does not.
+The whole-state column is a floor. Measured with page deltas, an N64 full-screen redraw changes
+0.46 MiB per snapshot, which keeps 24.1 s of history at 4 MiB RDRAM and 21.3 s at 8 MiB; the worst
+measured workload (full redraw plus 256 KiB of churn a frame) keeps 18.0 s.
+
+**Policy:** every implemented system offers rewind with a 10-second default, clamped by
+`BYTE_BUDGET`. N64's measured delta history clears the three-second floor; the classic systems store
+kilobytes per snapshot and have always cleared it. GC never offers rewind while its state buys under
+a second of history at the budget.
 
 ## 5. Performance
 
