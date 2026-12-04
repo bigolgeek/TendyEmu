@@ -2,6 +2,7 @@
 //! the CPU polls for interrupts at the end of each instruction with what the bus saw before its last cycle.
 
 use tendy_nes::cpu::Bus;
+use tendy_nes::events::EventKind;
 use tendy_nes::nes::Nes;
 
 use crate::common::run_blargg;
@@ -56,6 +57,81 @@ fn oam_dma_takes_513_or_514_cycles() {
     seen.sort_unstable();
     seen.dedup();
     assert_eq!(seen, vec![513, 514]);
+}
+
+/// The DMA run's cycles are the machine's cycles: the CPU was halted, not gone. `Nes::step` must
+/// report them (they happen inside one step — the `$4014` write queues the DMA, the next read cycle
+/// runs it) and `Cpu::cycles` must count them, so the CPU counter and the bus clock cannot drift.
+/// NROM image: `LDA #$02 / STA $4014 / loop: INC $00 / JMP loop`.
+#[test]
+fn oam_dma_cycles_are_charged_to_the_step_and_the_cpu_clock() {
+    let code = [0xA9, 0x02, 0x8D, 0x14, 0x40, 0xE6, 0x00, 0x4C, 0x05, 0x80];
+    let mut nes = Nes::new(&program(&code)).unwrap();
+    let bus_start = nes.bus.cycles;
+    let cpu_start = nes.cpu.cycles;
+    let mut summed = 0u64;
+    while nes.bus.cycles - bus_start < 4_000 {
+        summed += u64::from(nes.step());
+    }
+    assert!(
+        nes.bus.dma_cycles >= 513,
+        "precondition: the frame ran an OAM DMA (got {})",
+        nes.bus.dma_cycles
+    );
+    assert_eq!(
+        summed,
+        nes.bus.cycles - bus_start,
+        "the steps' own cycle returns must add up to the bus clock"
+    );
+    assert_eq!(
+        nes.cpu.cycles - cpu_start,
+        nes.bus.cycles - bus_start,
+        "the CPU clock must include the DMA stall"
+    );
+}
+
+/// Same contract for the APU's DMC, whose fetches steal a halt, a dummy and a get cycle at its own
+/// rate. The sample is the ROM's own bytes (address $C000, length 1), so nothing outside the image
+/// is read. NROM image: enable the DMC at the fastest NTSC rate, then spin on `NOP`s and a `JMP`.
+#[test]
+fn dmc_dma_cycles_are_charged_to_the_step_and_the_cpu_clock() {
+    let code = [
+        0xA9, 0x0F, 0x8D, 0x10, 0x40, // LDA #$0F / STA $4010  rate index 15
+        0xA9, 0x00, 0x8D, 0x12, 0x40, // LDA #$00 / STA $4012  sample address $C000
+        0xA9, 0x01, 0x8D, 0x13, 0x40, // LDA #$01 / STA $4013  length 1
+        0xA9, 0x10, 0x8D, 0x15, 0x40, // LDA #$10 / STA $4015  enable the DMC, IRQ off
+        0xEA, 0xEA, 0xEA, 0xEA, // NOPs
+        0x4C, 0x18, 0x80, // loop: JMP loop
+    ];
+    let mut nes = Nes::new(&program(&code)).unwrap();
+    nes.bus.events.enabled = true;
+    let bus_start = nes.bus.cycles;
+    let cpu_start = nes.cpu.cycles;
+    let mut summed = 0u64;
+    for _ in 0..2_000 {
+        summed += u64::from(nes.step());
+    }
+    let fetches = nes
+        .bus
+        .events
+        .events
+        .iter()
+        .filter(|e| e.kind == EventKind::DmcDma)
+        .count();
+    assert!(
+        fetches >= 2,
+        "precondition: the DMC fetched while the CPU ran (got {fetches})"
+    );
+    assert_eq!(
+        summed,
+        nes.bus.cycles - bus_start,
+        "the steps' own cycle returns must add up to the bus clock"
+    );
+    assert_eq!(
+        nes.cpu.cycles - cpu_start,
+        nes.bus.cycles - bus_start,
+        "the CPU clock must include the DMC's stolen cycles"
+    );
 }
 
 #[test]

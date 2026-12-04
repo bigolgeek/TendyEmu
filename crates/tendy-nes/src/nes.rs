@@ -589,7 +589,9 @@ impl Nes {
     }
 
     /// Run one CPU instruction (or interrupt entry). The bus advances the PPU and APU on every access,
-    /// so nothing has to catch up afterwards. Returns the instruction's CPU cycles.
+    /// so nothing has to catch up afterwards. Returns the instruction's CPU cycles, the cycles a DMA
+    /// run stole from it included (`Cpu::step` measures the bus clock), so this is the machine's real
+    /// elapsed time and `cpu.cycles` tracks `bus.cycles`.
     pub fn step(&mut self) -> u32 {
         self.cpu.step(&mut self.bus)
     }

@@ -167,3 +167,66 @@ fn disasm_bytes_column_matches_nestest_log() {
         nes.step();
     }
 }
+
+/// NROM image: `LDA #$02 / STA $4014` then `loop: INC $00 / JMP loop`, so the first read after the
+/// `$4014` write steals 513/514 cycles for the OAM copy.
+fn dma_rom() -> Vec<u8> {
+    let mut prg = vec![0xEAu8; 0x8000];
+    prg[..10].copy_from_slice(&[0xA9, 0x02, 0x8D, 0x14, 0x40, 0xE6, 0x00, 0x4C, 0x05, 0x80]);
+    prg[0x7FFA..0x8000].copy_from_slice(&[0x00, 0x80, 0x00, 0x80, 0x00, 0x80]);
+    let mut v = vec![0x4E, 0x45, 0x53, 0x1A, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    v.extend(prg);
+    v.extend(vec![0u8; 8192]);
+    v
+}
+
+/// `CYC:` is the machine's clock, so every gap between two lines must be the cycles the bus actually
+/// advanced between them. A DMA run stalls the CPU inside one `Nes::step`: counting only the opcode's
+/// own cycles left the column a whole OAM copy behind after the first frame and every later value
+/// wrong, which is what a trace of DMA-heavy code (every game) showed.
+#[test]
+fn cyc_column_tracks_the_bus_through_an_oam_dma() {
+    let mut nes = Nes::new(&dma_rom()).unwrap();
+    let mut tr = Tracer::new(Vec::new());
+    let mut takes = Vec::new();
+    let cpu_start = nes.cpu.cycles;
+    for _ in 0..64 {
+        let bus_before = nes.bus.cycles;
+        let took = tr.step(&mut nes).unwrap();
+        assert_eq!(
+            u64::from(took),
+            nes.bus.cycles - bus_before,
+            "step returned less than the bus advanced"
+        );
+        takes.push(u64::from(took));
+    }
+    assert!(
+        nes.bus.dma_cycles >= 513,
+        "precondition: the run took an OAM DMA (got {})",
+        nes.bus.dma_cycles
+    );
+    let text = String::from_utf8(tr.out).unwrap();
+    let cyc: Vec<u64> = text
+        .lines()
+        .map(|l| l.rsplit("CYC:").next().unwrap().parse().unwrap())
+        .collect();
+    assert_eq!(cyc.len(), takes.len(), "one line per step");
+    assert_eq!(
+        cyc[0], cpu_start,
+        "the first line prints the clock at entry"
+    );
+    for i in 1..cyc.len() {
+        assert_eq!(
+            cyc[i] - cyc[i - 1],
+            takes[i - 1],
+            "line {i}: the column must advance by the bus's {0} cycles",
+            takes[i - 1]
+        );
+    }
+    let logged: u64 = takes[..takes.len() - 1].iter().sum();
+    assert_eq!(
+        cyc[cyc.len() - 1] - cyc[0],
+        logged,
+        "the whole logged column is the bus clock over the same span"
+    );
+}

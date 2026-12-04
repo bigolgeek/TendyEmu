@@ -141,3 +141,106 @@ fn genie_bytes_are_what_the_profiler_fetches() {
         "the profiler missed the JSR the CPU ran: it read the cartridge, not the CPU's byte"
     );
 }
+
+/// NROM image: reset -> `LDA #$02 / STA $4014` then `loop: INC $00 / JMP loop`, so the first read
+/// after the `$4014` write steals 513/514 cycles for the OAM copy.
+fn dma_rom() -> Vec<u8> {
+    let mut prg = vec![0xEAu8; 0x8000];
+    prg[..10].copy_from_slice(&[0xA9, 0x02, 0x8D, 0x14, 0x40, 0xE6, 0x00, 0x4C, 0x05, 0x80]);
+    prg[0x7FFA..0x8000].copy_from_slice(&[0x00, 0x80, 0x00, 0x80, 0x00, 0x80]);
+    let mut v = vec![0x4E, 0x45, 0x53, 0x1A, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    v.extend(prg);
+    v.extend(vec![0u8; 8192]);
+    v
+}
+
+/// The module's contract: a profiled run is cycle-identical to an unprofiled one, which includes the
+/// cycles a DMA run steals from the CPU. The profiler charges what `Nes::step` returns, so the total
+/// is the bus clock over the frame — not the sum of the opcodes' own counts.
+#[test]
+fn total_matches_the_bus_clock_through_an_oam_dma() {
+    let mut nes = Nes::new(&dma_rom()).unwrap();
+    let bus_start = nes.bus.cycles;
+    let mut p = Profiler::new();
+    p.run_frame(&mut nes);
+    assert!(
+        nes.bus.dma_cycles >= 513,
+        "precondition: the frame ran an OAM DMA (got {})",
+        nes.bus.dma_cycles
+    );
+    assert_eq!(
+        p.total_cycles,
+        nes.bus.cycles - bus_start,
+        "every cycle the bus ran is charged to a routine"
+    );
+    let excl: u64 = p.routines.values().map(|s| s.exclusive).sum();
+    assert_eq!(excl, p.total_cycles, "exclusive time adds up to the total");
+}
+
+const CALLER: u16 = 0x8010;
+const HANDLER: u16 = 0x9000;
+const MAIN: u16 = 0x8000;
+
+/// NROM image: `main: LDA #$01 / JSR $8010 / INC $01 / JMP main`, `$8010: BRK, pad, RTS`, and the
+/// IRQ vector ($FFFE) at `HANDLER: INC $02 / RTI`.
+fn brk_rom() -> Vec<u8> {
+    let mut prg = vec![0xEAu8; 0x8000];
+    let mut put = |addr: u16, bytes: &[u8]| {
+        let o = (addr - 0x8000) as usize;
+        prg[o..o + bytes.len()].copy_from_slice(bytes);
+    };
+    put(
+        MAIN,
+        &[0xA9, 0x01, 0x20, 0x10, 0x80, 0xE6, 0x01, 0x4C, 0x00, 0x80],
+    );
+    // BRK (2-byte instruction, so its RTI returns to $8012), then the RTS that ends the routine.
+    put(CALLER, &[0x00, 0xEA, 0x60]);
+    put(HANDLER, &[0xE6, 0x02, 0x40]);
+    // NMI, reset, IRQ vectors.
+    prg[0x7FFA..0x8000].copy_from_slice(&[0x00, 0x80, 0x00, 0x80, 0x00, 0x90]);
+    let mut v = vec![0x4E, 0x45, 0x53, 0x1A, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    v.extend(prg);
+    v.extend(vec![0u8; 8192]);
+    v
+}
+
+/// `BRK` vectors through `$FFFE` like an IRQ, so it opens a frame at the handler: the handler is
+/// charged for `BRK`'s seven entry cycles, and its `RTI` pops that frame. Charging the handler to the
+/// routine that ran the `BRK` (the old behaviour) made that routine own its callee's work and left
+/// the profiler's stack one frame short afterwards.
+#[test]
+fn brk_opens_a_handler_frame_that_its_rti_pops() {
+    let mut nes = Nes::new(&brk_rom()).unwrap();
+    let mut p = Profiler::new();
+    // LDA, JSR, BRK, INC $02, RTI, RTS, INC $01, JMP: exactly one pass through the handler.
+    for _ in 0..8 {
+        p.step(&mut nes);
+    }
+    assert_eq!(
+        p.depth(),
+        1,
+        "the RTI must pop the BRK's frame and the RTS the JSR's, leaving the root"
+    );
+    let handler = *p
+        .routines
+        .get(&HANDLER)
+        .expect("BRK must open a frame at the handler address");
+    // 7 entry cycles + INC $02 (5) + RTI (6).
+    assert_eq!(
+        (handler.calls, handler.exclusive, handler.inclusive),
+        (1, 18, 18),
+        "the handler owns its entry and its own instructions"
+    );
+    let caller = p.routines[&CALLER];
+    assert_eq!(
+        (caller.calls, caller.exclusive, caller.inclusive),
+        (1, 6, 24),
+        "the caller is charged only its own RTS, and includes the handler it entered"
+    );
+    assert_eq!(
+        p.routines[&MAIN].exclusive,
+        2 + 6 + 5 + 3,
+        "main is charged LDA, JSR, INC and JMP, not the BRK handler"
+    );
+    assert_eq!(p.total_cycles, 2 + 6 + 7 + 5 + 6 + 6 + 5 + 3);
+}

@@ -134,6 +134,10 @@ struct Watch<'a, 'b, B: Bus> {
 }
 
 impl<B: Bus> Bus for Watch<'_, '_, B> {
+    fn cycles(&self) -> Option<u64> {
+        self.inner.cycles()
+    }
+
     fn read(&mut self, addr: u16) -> u8 {
         let v = self.inner.read(addr);
         log_access(self.brs, self.hits, Access::Read, addr, v);
