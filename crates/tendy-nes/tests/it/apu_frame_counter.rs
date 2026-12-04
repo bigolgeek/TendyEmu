@@ -106,6 +106,179 @@ fn five_step_write_clocks_half_frame() {
     assert_eq!(a.pulse1.length.value, 1);
 }
 
+/// The `$4017` reset is not immediate: "If the write occurs during an APU cycle, the effects occur
+/// 3 CPU cycles after the write cycle, and if the write occurs between APU cycles, the effects
+/// occurs 4 CPU cycles after the write cycle" (NESdev, *APU frame counter*, Control register).
+/// The counter keeps counting through those cycles and only then restarts at 0, so the sequence
+/// position advances for `delay - 1` clocks and is back at 0 on the `delay`-th.
+///
+/// The document gives only the 3-or-4 alternative, never which phase takes which, so what this pins
+/// is the pair itself and the property those delays exist for: the two write phases differ by one
+/// cycle and their resets land on the same half of a cycle pair.
+#[test]
+fn frame_counter_reset_lands_three_or_four_cycles_after_the_write() {
+    let mut delays = [0u8; 2];
+    let mut landing = [0u64; 2];
+    for (i, pre_clocks) in [0u32, 1].into_iter().enumerate() {
+        let mut a = Apu::new();
+        for _ in 0..pre_clocks {
+            a.clock();
+        }
+        // Away from every step, so only the reset can move the counter.
+        a.frame_cycle = 10_000;
+        let written_at = a.cycle;
+
+        a.write_register(0x4017, 0x00);
+        let delay = a.reset_delay;
+        delays[i] = delay;
+        landing[i] = (written_at + u64::from(delay)) % 2;
+        assert!(
+            matches!(delay, 3 | 4),
+            "the reset is 3 or 4 CPU cycles out, got {delay}"
+        );
+        assert!(!a.five_step);
+        assert!(!a.irq_inhibit);
+
+        for step in 1..delay {
+            a.clock();
+            assert_eq!(a.frame_cycle, 10_000 + u32::from(step));
+            assert_eq!(a.reset_delay, delay - step);
+        }
+        a.clock();
+        assert_eq!(a.frame_cycle, 0, "the reset restarts the sequence at 0");
+        assert_eq!(a.reset_delay, 0);
+    }
+    delays.sort_unstable();
+    assert_eq!(delays, [3, 4], "the two write phases differ by one cycle");
+    assert_eq!(landing[0], landing[1], "both resets land on the same phase");
+}
+
+/// A `$4017` write on the cycle whose next clock would finish the four-step frame IRQ, i.e. the
+/// same-cycle write/clock race. The write's reset is still `delay` cycles out, so the step inside
+/// that window runs and wraps the counter, but the inhibit bit the write latched suppresses the
+/// flag on the last of its three cycles and acknowledges the one already pending. The sequence then
+/// restarts from the reset, so the next half-frame clock lands 14,913 cycles later.
+#[test]
+fn frame_irq_race_write_restarts_the_sequence_on_the_documented_cycle() {
+    for even in [true, false] {
+        let mut a = Apu::new();
+        if even {
+            // The power-on lead puts frame 29,829 on an even CPU cycle.
+            a.power_on();
+        }
+        while a.frame_cycle < 29_829 {
+            a.clock();
+        }
+        assert_eq!(a.frame_cycle, 29_829);
+        assert_eq!(a.cycle.is_multiple_of(2), even);
+        // The frame IRQ is already pending: its first of three cycles raised it.
+        assert!(a.frame_irq);
+        a.pulse1.length.value = 6;
+
+        a.write_register(0x4017, 0x40);
+        let delay = a.reset_delay;
+        assert!(matches!(delay, 3 | 4));
+        assert!(a.irq_inhibit);
+        assert!(
+            !a.frame_irq,
+            "the inhibit write acknowledges the pending flag"
+        );
+        assert!(!a.irq());
+        assert_eq!(
+            a.pulse1.length.value, 6,
+            "a four-step write clocks no frames"
+        );
+
+        // The next clock runs the counter's last step: four-step wraps to 0, the inhibit keeps the
+        // flag clear, and the write's reset is still pending.
+        a.clock();
+        assert_eq!(a.frame_cycle, 0);
+        assert!(!a.frame_irq);
+        assert_eq!(a.reset_delay, delay - 1);
+
+        // The remaining clocks count the sequence up from the wrap; the last one is the reset.
+        for step in 2..delay {
+            a.clock();
+            assert_eq!(a.frame_cycle, u32::from(step - 1));
+            assert_eq!(a.reset_delay, delay - step);
+        }
+        a.clock();
+        assert_eq!(a.frame_cycle, 0, "the write restarted the counter");
+        assert_eq!(a.reset_delay, 0);
+        assert_eq!(a.pulse1.length.value, 6);
+        assert!(!a.frame_irq);
+        assert!(!a.irq());
+
+        // The restart is the reference point, not the write cycle: the next half-frame clock (step
+        // 2 of four) is 14,913 clocks away.
+        for _ in 0..14_912 {
+            a.clock();
+        }
+        assert_eq!(a.pulse1.length.value, 6);
+        a.clock();
+        assert_eq!(a.pulse1.length.value, 5, "half-frame clock after the reset");
+    }
+}
+
+/// The five-step `M` write on the cycle before the four-step IRQ step. The mode bit moves the
+/// sequencer onto the five-step table before the step lands, so the flag is never set ("In this
+/// mode, the interrupt flag is never set"), and the write's own quarter and half frame clocks
+/// arrive with the reset `delay` cycles later - not at the write.
+#[test]
+fn five_step_write_on_the_irq_cycle_clocks_at_the_reset() {
+    for even in [true, false] {
+        let mut a = Apu::new();
+        if even {
+            a.power_on();
+        }
+        while a.frame_cycle < 29_827 {
+            a.clock();
+        }
+        assert_eq!(a.frame_cycle, 29_827);
+        assert_eq!(a.cycle.is_multiple_of(2), even);
+        assert!(!a.frame_irq, "the four-step flag is not pending yet");
+        a.pulse1.length.value = 6;
+        // Both quarter- and half-frame paths, so the reset's immediate clocks are visible.
+        a.pulse1.envelope.start = true;
+        a.pulse1.envelope.decay = 0;
+
+        a.write_register(0x4017, 0x80);
+        let delay = a.reset_delay;
+        assert!(matches!(delay, 3 | 4));
+        assert!(a.five_step);
+        assert!(!a.irq_inhibit);
+        assert_eq!(
+            a.pulse1.length.value, 6,
+            "no frame clock at the write itself"
+        );
+        assert!(a.pulse1.envelope.start);
+
+        // Every clock up to the reset lands on a five-step no-op: the four-step step that would
+        // have set the flag at 29,828 must not run, and nothing is clocked early.
+        for _ in 1..delay {
+            a.clock();
+            assert!(!a.frame_irq);
+            assert_eq!(a.pulse1.length.value, 6);
+            assert!(a.pulse1.envelope.start);
+        }
+        a.clock();
+        assert_eq!(a.frame_cycle, 0);
+        assert_eq!(a.reset_delay, 0);
+        assert_eq!(
+            a.pulse1.length.value, 5,
+            "the five-step reset clocks the half frame once"
+        );
+        assert!(!a.pulse1.envelope.start, "and the quarter frame too");
+        assert_eq!(a.pulse1.envelope.decay, 15);
+        assert!(!a.frame_irq);
+        assert!(!a.irq());
+
+        a.clock();
+        assert_eq!(a.pulse1.length.value, 5, "one half-frame clock, not two");
+        assert_eq!(a.frame_cycle, 1);
+    }
+}
+
 #[test]
 fn blargg_len_ctr() {
     crate::skip_without_roms!();
