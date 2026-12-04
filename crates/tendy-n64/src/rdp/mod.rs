@@ -330,7 +330,7 @@ impl Rdp {
                     dmem[off + 7],
                 ])
             } else {
-                rdram.read_u64(cur)
+                rdram.dma_read_u64(cur)
             };
             cur = cur.wrapping_add(8) & 0x00FF_FFF8;
             self.current = cur;

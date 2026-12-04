@@ -10,7 +10,7 @@ use crate::bus::{BASE_RDRAM_BYTES, Bus, DEFAULT_RDRAM_BYTES, N64Bus};
 use crate::cart::{Cartridge, SaveType};
 use crate::cic::Cic;
 use crate::controller::{ControllerPort, NUM_PORTS, PakKind};
-use crate::cpu::{Cop0, Cop1, Cpu, Tlb};
+use crate::cpu::{Caches, Cop0, Cop1, Cpu, Tlb};
 use crate::mi::Mi;
 use crate::pi::Pi;
 use crate::pif::{JoybusDevice, Pif};
@@ -490,6 +490,8 @@ impl Machine {
         section!("cop1");
         self.cpu.tlb.save_state(&mut w);
         section!("tlb");
+        self.bus.caches.save_state(&mut w);
+        section!("cache");
 
         self.bus.rdram.save_state(&mut w);
         section!("rdram");
@@ -557,6 +559,7 @@ impl Machine {
         cpu.cop0 = Cop0::load_state(&mut r)?;
         cpu.cop1 = Cop1::load_state_from(&mut r)?;
         cpu.tlb = Tlb::load_state(&mut r)?;
+        let caches = Caches::load_state(&mut r)?;
 
         let rdram = Rdram::load_state(&mut r)?;
         debug_assert!(rdram.len() == BASE_RDRAM_BYTES || rdram.len() == EXPANSION_RDRAM_BYTES);
@@ -594,11 +597,16 @@ impl Machine {
         }
 
         // Rebuild the 320x240 RGBA scanout buffer from the restored VI registers and RDRAM.
+        // The render is a reconstruction, not a VI access: keep the engine-access record
+        // exactly as the saved machine had it.
+        let tracking = rdram.set_engine_tracking(false);
         vi.render_frame(&rdram);
+        rdram.set_engine_tracking(tracking);
         si.controllers = controllers;
 
         self.cpu = cpu;
         self.bus.rdram = rdram;
+        self.bus.caches = caches;
         self.bus.ri = ri;
         self.bus.mi = mi;
         self.bus.pi = pi;
@@ -927,6 +935,21 @@ impl Bus for BatchedBus<'_> {
         } else {
             self.slow_write_u64(paddr, val);
         }
+    }
+
+    #[inline(always)]
+    fn fetch_cycles(&mut self, vaddr: u64, paddr: u32) -> u32 {
+        self.bus.fetch_cycles(vaddr, paddr)
+    }
+
+    #[inline(always)]
+    fn data_cycles(&mut self, vaddr: u64, store: bool) -> u32 {
+        self.bus.data_cycles(vaddr, store)
+    }
+
+    #[inline(always)]
+    fn cache_instruction(&mut self, vaddr: u64, op: u32) {
+        self.bus.cache_instruction(vaddr, op);
     }
 
     #[inline(always)]

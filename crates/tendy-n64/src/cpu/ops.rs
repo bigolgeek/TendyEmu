@@ -374,10 +374,13 @@ pub fn execute<B: Bus>(
             Ok(())
         }
         0x2F => {
-            // CACHE (no-op in flat/cacheless interpreter; requires COP0 usability)
+            // CACHE (VR4300 UM §16 "CACHE"): applies the operation to the primary caches
+            // when the address is in KSEG0; KSEG1 bypasses them.
             if !cpu.cop0.cop0_usable() {
                 return Err(CpuException::CoprocessorUnusable(0));
             }
+            let vaddr = cpu.gpr[rs_idx(instr)].wrapping_add(sext16(instr));
+            bus.cache_instruction(vaddr, (instr >> 16) & 0x1F);
             Ok(())
         }
         0x30 => {

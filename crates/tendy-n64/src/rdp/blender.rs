@@ -222,7 +222,7 @@ const fn expand5(c5: u8) -> u8 {
 pub fn read_fb_pixel(rdram: &Rdram, paddr: u32, siz: PixelSize) -> ([u8; 3], u8) {
     match siz {
         PixelSize::Bits16 => {
-            let px = rdram.read_u16(paddr);
+            let px = rdram.dma_read_u16(paddr);
             let r = expand5(((px >> 11) & 0x1F) as u8);
             let g = expand5(((px >> 6) & 0x1F) as u8);
             let b = expand5(((px >> 1) & 0x1F) as u8);
@@ -231,7 +231,7 @@ pub fn read_fb_pixel(rdram: &Rdram, paddr: u32, siz: PixelSize) -> ([u8; 3], u8)
             ([r, g, b], cvg)
         }
         PixelSize::Bits32 => {
-            let word = rdram.read_u32(paddr);
+            let word = rdram.dma_read_u32(paddr);
             let r = ((word >> 24) & 0xFF) as u8;
             let g = ((word >> 16) & 0xFF) as u8;
             let b = ((word >> 8) & 0xFF) as u8;
@@ -253,14 +253,14 @@ pub fn write_fb_pixel(rdram: &mut Rdram, paddr: u32, siz: PixelSize, rgb: [u8; 3
             let g5 = u16::from(rgb[1] >> 3);
             let b5 = u16::from(rgb[2] >> 3);
             let px = (r5 << 11) | (g5 << 6) | (b5 << 1) | u16::from(cvg3 & 1);
-            rdram.write_u16_with_hidden(paddr, px, cvg3 >> 1);
+            rdram.dma_write_u16_with_hidden(paddr, px, cvg3 >> 1);
         }
         PixelSize::Bits32 => {
             let word = (u32::from(rgb[0]) << 24)
                 | (u32::from(rgb[1]) << 16)
                 | (u32::from(rgb[2]) << 8)
                 | (u32::from(cvg3) << 5);
-            rdram.write_u32(paddr, word);
+            rdram.dma_write_u32(paddr, word);
         }
         _ => {}
     }
@@ -342,7 +342,7 @@ pub fn blend_and_write_pixel(
     // Z-buffer compare & update.
     if use_z && (modes.z_compare_en || modes.z_update_en) {
         if modes.z_compare_en {
-            let old_z16 = rdram.read_u16(z_addr);
+            let old_z16 = rdram.dma_read_u16(z_addr);
             let old_hidden = rdram.hidden_pair(z_addr);
             let old_z18 = decompress_z(old_z16);
             let old_dz16 = decompress_dz(old_z16, old_hidden);
@@ -359,7 +359,7 @@ pub fn blend_and_write_pixel(
         }
         if modes.z_update_en {
             let (new_z16, new_hidden) = compress_z(pixel_z18, pixel_dz16);
-            rdram.write_u16(z_addr, new_z16);
+            rdram.dma_write_u16(z_addr, new_z16);
             rdram.set_hidden_pair(z_addr, new_hidden);
         }
     }

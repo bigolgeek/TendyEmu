@@ -2,6 +2,10 @@
 //! test bus (`FlatBus`) kept for standalone CPU unit tests.
 
 use crate::ai::Ai;
+use crate::cpu::Caches;
+use crate::cpu::cache::{
+    D_FILL, D_LINE_SHIFT, I_FILL, I_LINE_SHIFT, RDRAM_CACHEABLE_END, RDRAM_LATENCY,
+};
 use crate::mi::Mi;
 use crate::pi::{CART_DOM2_END, CART_DOM2_START, CART_ROM_END, CART_ROM_START, Pi};
 use crate::pif::{PIF_RAM_SIZE, PIF_ROM_START, Pif};
@@ -45,6 +49,25 @@ pub trait Bus {
     fn irq_pending(&self) -> bool {
         false
     }
+
+    /// Stall cycles for the instruction fetch at virtual address `vaddr` (already
+    /// translated to `paddr`).  A cacheless bus charges nothing; the VR4300 model in
+    /// [`N64Bus`] charges cache fills and uncached RDRAM access.
+    fn fetch_cycles(&mut self, vaddr: u64, paddr: u32) -> u32 {
+        let _ = (vaddr, paddr);
+        0
+    }
+
+    /// Stall cycles for one data access at virtual address `vaddr`.
+    fn data_cycles(&mut self, vaddr: u64, store: bool) -> u32 {
+        let _ = (vaddr, store);
+        0
+    }
+
+    /// Applies one `CACHE` instruction (`rt` field `op`) at virtual address `vaddr`.
+    fn cache_instruction(&mut self, vaddr: u64, op: u32) {
+        let _ = (vaddr, op);
+    }
 }
 
 /// Full N64 physical memory bus dispatching across RDRAM, RDRAM registers, RCP subsystems
@@ -63,6 +86,9 @@ pub struct N64Bus {
     pub pif: Pif,
     pub save: CartSave,
     pub rom: Vec<u8>,
+    /// VR4300 primary caches.  They live with the bus because the bus is where the
+    /// non-CPU RCP masters that force coherency live (see [`N64Bus::sync_caches`]).
+    pub caches: Caches,
     stall_cycles: u64,
 }
 
@@ -91,6 +117,7 @@ impl N64Bus {
             pif: Pif::new(),
             save: CartSave::new(),
             rom,
+            caches: Caches::new(),
             stall_cycles: 0,
         }
     }
@@ -158,6 +185,25 @@ impl N64Bus {
         self.rdp.tick(cycles, &mut self.mi);
     }
 
+    /// Applies every non-CPU RDRAM access recorded since the last CPU access to the
+    /// primary caches: an engine write invalidates the lines it covers in both caches
+    /// (a stale line must never be read or executed), and an engine read clears the dirty
+    /// bit of the data lines it covers, because that read forced their write-back
+    /// (VR4300 UM §11.3.1).  4 KiB page granularity: engine transfers are contiguous, so
+    /// the pages it touches are almost exactly the lines it touched.
+    #[inline]
+    fn sync_caches(&mut self) {
+        for page in self.rdram.take_written_pages() {
+            let base = page << 12;
+            self.caches.icache.invalidate_page(base, I_LINE_SHIFT);
+            self.caches.dcache.invalidate_page(base, D_LINE_SHIFT);
+        }
+        for page in self.rdram.take_read_pages() {
+            let base = page << 12;
+            self.caches.dcache.writeback_page(base, D_LINE_SHIFT);
+        }
+    }
+
     /// Returns and clears any CPU stall cycles accrued by direct PI cartridge accesses.
     #[inline]
     pub fn take_stall_cycles(&mut self) -> u64 {
@@ -189,6 +235,7 @@ impl N64Bus {
         self.si.reset();
         self.pif.reset();
         self.save.reset();
+        self.caches = Caches::new();
         self.stall_cycles = 0;
     }
 
@@ -481,6 +528,55 @@ impl Bus for N64Bus {
         for (i, &b) in val.to_be_bytes().iter().enumerate() {
             self.write_byte_non_rdram(paddr.wrapping_add(i as u32), b);
         }
+    }
+
+    #[inline]
+    fn fetch_cycles(&mut self, vaddr: u64, paddr: u32) -> u32 {
+        self.sync_caches();
+        if paddr >= RDRAM_CACHEABLE_END {
+            return 0; // RCP/MMIO: charged by the bus
+        }
+        match (vaddr >> 29) & 7 {
+            4 => self
+                .caches
+                .icache
+                .access(paddr, I_LINE_SHIFT, I_FILL, false, 0),
+            5 => RDRAM_LATENCY, // KSEG1 bypasses the cache
+            _ => 0,             // TLB-mapped: treated as uncached in this model
+        }
+    }
+
+    /// One data access.  A cached load miss fills a 16-byte line; a cached store also
+    /// holds the data cache for its documented second cycle; an uncached RDRAM access
+    /// pays `M`, and replacing a dirty line pays one more `M` for its write-back.
+    #[inline]
+    fn data_cycles(&mut self, vaddr: u64, store: bool) -> u32 {
+        self.sync_caches();
+        let seg = (vaddr >> 29) & 7;
+        if seg != 4 && seg != 5 {
+            return 0;
+        }
+        let paddr = (vaddr as u32) & 0x1FFF_FFFF;
+        if paddr >= RDRAM_CACHEABLE_END {
+            return 0;
+        }
+        if seg == 5 {
+            if store {
+                // An uncached store writes RDRAM behind the cache's back.
+                self.caches.dcache.invalidate_addr(paddr, D_LINE_SHIFT);
+            }
+            return RDRAM_LATENCY;
+        }
+        self.caches
+            .dcache
+            .access(paddr, D_LINE_SHIFT, D_FILL, store, RDRAM_LATENCY)
+            + u32::from(store)
+    }
+
+    #[inline]
+    fn cache_instruction(&mut self, vaddr: u64, op: u32) {
+        self.sync_caches();
+        self.caches.instruction(vaddr, op);
     }
 
     #[inline]

@@ -174,7 +174,7 @@ impl RdpState {
                         let mut x = x0;
                         if same_halves && (x & 1) == 0 {
                             while x + 1 < x1 {
-                                rdram.write_u32(
+                                rdram.dma_write_u32(
                                     row_addr.wrapping_add((x as u32) * 2),
                                     self.fill_color,
                                 );
@@ -183,7 +183,7 @@ impl RdpState {
                         }
                         while x < x1 {
                             let val = if (x & 1) == 0 { hi16 } else { lo16 };
-                            rdram.write_u16(row_addr.wrapping_add((x as u32) * 2), val);
+                            rdram.dma_write_u16(row_addr.wrapping_add((x as u32) * 2), val);
                             x += 1;
                         }
                     }
@@ -192,7 +192,10 @@ impl RdpState {
                     for y in y0..y1 {
                         let row_addr = base.wrapping_add((y as u32) * stride * 4);
                         for x in x0..x1 {
-                            rdram.write_u32(row_addr.wrapping_add((x as u32) * 4), self.fill_color);
+                            rdram.dma_write_u32(
+                                row_addr.wrapping_add((x as u32) * 4),
+                                self.fill_color,
+                            );
                         }
                     }
                 }
@@ -300,9 +303,9 @@ impl RdpState {
                             } else {
                                 self.fill_color as u16
                             };
-                            rdram.write_u16(c_addr, val);
+                            rdram.dma_write_u16(c_addr, val);
                         }
-                        PixelSize::Bits32 => rdram.write_u32(c_addr, self.fill_color),
+                        PixelSize::Bits32 => rdram.dma_write_u32(c_addr, self.fill_color),
                         _ => {}
                     }
                 }
@@ -748,9 +751,9 @@ impl RdpState {
                                     } else {
                                         self.fill_color as u16
                                     };
-                                    rdram.write_u16(c_addr, val);
+                                    rdram.dma_write_u16(c_addr, val);
                                 }
-                                PixelSize::Bits32 => rdram.write_u32(c_addr, self.fill_color),
+                                PixelSize::Bits32 => rdram.dma_write_u32(c_addr, self.fill_color),
                                 _ => {}
                             }
                         } else {

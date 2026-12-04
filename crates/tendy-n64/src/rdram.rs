@@ -130,7 +130,93 @@ impl RdramChip {
     }
 }
 
+/// Coherence record granularity: one bit per 4 KiB page of RDRAM.
+const PAGE_SHIFT: u32 = 12;
+
+/// Bit-packed page set plus the list of set pages, drained by the CPU caches.
+#[derive(Clone, Debug, Default)]
+struct PageSet {
+    bits: Vec<u64>,
+    list: Vec<u32>,
+}
+
+impl PageSet {
+    fn with_pages(page_count: usize) -> Self {
+        Self {
+            bits: vec![0; page_count.div_ceil(64)],
+            list: Vec::new(),
+        }
+    }
+
+    #[inline]
+    fn note(&mut self, paddr: u32, len: u32) {
+        if len == 0 {
+            return;
+        }
+        let start = (paddr as usize) >> PAGE_SHIFT;
+        let end = ((paddr as usize).saturating_add(len as usize) + 4095) >> PAGE_SHIFT;
+        let limit = self.bits.len() * 64;
+        for page in start..end.min(limit) {
+            let word = page >> 6;
+            let mask = 1u64 << (page & 63);
+            if self.bits[word] & mask == 0 {
+                self.bits[word] |= mask;
+                self.list.push(page as u32);
+            }
+        }
+    }
+
+    fn take(&mut self) -> Vec<u32> {
+        let pages = std::mem::take(&mut self.list);
+        for &page in &pages {
+            self.bits[(page >> 6) as usize] &= !(1u64 << (page & 63));
+        }
+        pages
+    }
+
+    fn save_state(&self, w: &mut StateWriter) {
+        w.u32(self.list.len() as u32);
+        for &page in &self.list {
+            w.u32(page);
+        }
+    }
+
+    fn load_state(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
+        let count = r.u32()? as usize;
+        let limit = self.bits.len() * 64;
+        if count > limit {
+            return Err(StateError::LengthMismatch {
+                expected: limit,
+                found: count,
+            });
+        }
+        for _ in 0..count {
+            let page = r.u32()? as usize;
+            if page >= limit {
+                return Err(StateError::BadValue);
+            }
+            let word = page >> 6;
+            let mask = 1u64 << (page & 63);
+            if self.bits[word] & mask == 0 {
+                self.bits[word] |= mask;
+                self.list.push(page as u32);
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Nintendo 64 RDRAM subsystem (4 MiB or 8 MiB) with per-byte 9th (coverage/hidden) bit.
+///
+/// # Cache coherence
+///
+/// The CPU caches are not coherent with the RCP bus masters.  Every read and write made
+/// through the plain [`Rdram::read_u8`]-style methods is an engine access (PI, SI, SP, AI,
+/// VI, RDP); the CPU reaches memory through the `cpu_` prefixed methods instead.  Engine
+/// accesses record their 4 KiB pages in [`PageSet`]s, which [`crate::bus::N64Bus`] drains
+/// before the next CPU access: written pages invalidate the CPU cache lines they cover,
+/// read pages write the dirty lines back.  Both sets are part of the save state, so a
+/// restore applies exactly the same coherency the uninterrupted run would.
 #[derive(Clone, Debug)]
 pub struct Rdram {
     size: usize,
@@ -140,6 +226,14 @@ pub struct Rdram {
     chips: Vec<RdramChip>,
     /// True when chips are mapped sequentially at `0x0000_0000..self.size` (fast path).
     linear_mapping: bool,
+    /// Pages written by a non-CPU bus master since the CPU last synced its caches.
+    written_pages: PageSet,
+    /// Pages read by a non-CPU bus master since the CPU last synced its caches.  Interior
+    /// mutability because engine reads (VI scanout, AI, RDP textures) hold `&Rdram`.
+    read_pages: std::cell::RefCell<PageSet>,
+    /// When clear, engine accesses are not recorded.  Used while a decoded state rebuilds
+    /// its scanout buffer: that render is a reconstruction, not a hardware access.
+    track_engine: std::cell::Cell<bool>,
 }
 
 impl Rdram {
@@ -158,6 +252,9 @@ impl Rdram {
             hidden: vec![0u8; size / 8],
             chips,
             linear_mapping: true,
+            written_pages: PageSet::with_pages(size >> PAGE_SHIFT),
+            read_pages: std::cell::RefCell::new(PageSet::with_pages(size >> PAGE_SHIFT)),
+            track_engine: std::cell::Cell::new(true),
         }
     }
 
@@ -209,6 +306,43 @@ impl Rdram {
             *chip = RdramChip::new(i);
         }
         self.linear_mapping = true;
+        self.written_pages = PageSet::with_pages(self.size >> PAGE_SHIFT);
+        *self.read_pages.get_mut() = PageSet::with_pages(self.size >> PAGE_SHIFT);
+        self.track_engine.set(true);
+    }
+
+    /// Enables or disables recording of engine accesses, returning the previous setting.
+    pub fn set_engine_tracking(&self, on: bool) -> bool {
+        self.track_engine.replace(on)
+    }
+
+    /// Drains the 4 KiB pages written by a non-CPU bus master since the last call.
+    pub fn take_written_pages(&mut self) -> Vec<u32> {
+        self.written_pages.take()
+    }
+
+    /// Drains the 4 KiB pages read by a non-CPU bus master since the last call.
+    pub fn take_read_pages(&mut self) -> Vec<u32> {
+        self.read_pages.get_mut().take()
+    }
+
+    /// Records a non-CPU read so the CPU writes the dirty lines back before the next
+    /// cached access.
+    #[inline]
+    pub fn note_engine_read(&self, paddr: u32, len: u32) {
+        if !self.track_engine.get() {
+            return;
+        }
+        self.read_pages.borrow_mut().note(paddr, len);
+    }
+
+    /// Records a non-CPU write so the CPU invalidates the lines it covers.
+    #[inline]
+    pub fn note_engine_write(&mut self, paddr: u32, len: u32) {
+        if !self.track_engine.get() {
+            return;
+        }
+        self.written_pages.note(paddr, len);
     }
 
     /// Reads the 9th (coverage/hidden) bit for byte `paddr` (`false` if out of range).
@@ -291,6 +425,19 @@ impl Rdram {
     /// Reads one byte from RDRAM (`0` past installed size, per n64brew "RDRAM").
     #[inline]
     pub fn read_u8(&self, paddr: u32) -> u8 {
+        self.raw_read_u8(paddr)
+    }
+
+    /// Reads one byte as a non-CPU bus master (`0` past installed size).  Records the page
+    /// so the CPU writes its dirty line back before the next cached access.
+    #[inline]
+    pub fn dma_read_u8(&self, paddr: u32) -> u8 {
+        self.note_engine_read(paddr, 1);
+        self.raw_read_u8(paddr)
+    }
+
+    #[inline]
+    fn raw_read_u8(&self, paddr: u32) -> u8 {
         if self.linear_mapping {
             return self.data.get(paddr as usize).copied().unwrap_or(0);
         }
@@ -311,18 +458,47 @@ impl Rdram {
     /// Reads a big-endian 16-bit halfword from RDRAM (`0` past installed size).
     #[inline]
     pub fn read_u16(&self, paddr: u32) -> u16 {
+        self.raw_read_u16(paddr)
+    }
+
+    /// Reads a big-endian 16-bit halfword as a non-CPU bus master (`0` past installed
+    /// size).  Records the pages for the CPU cache write-back.
+    #[inline]
+    pub fn dma_read_u16(&self, paddr: u32) -> u16 {
+        self.note_engine_read(paddr, 2);
+        self.raw_read_u16(paddr)
+    }
+
+    #[inline]
+    fn raw_read_u16(&self, paddr: u32) -> u16 {
         let addr = paddr as usize;
         if self.linear_mapping
             && let Some(s) = self.data.get(addr..addr + 2)
         {
             return u16::from_be_bytes([s[0], s[1]]);
         }
-        u16::from_be_bytes([self.read_u8(paddr), self.read_u8(paddr.wrapping_add(1))])
+        u16::from_be_bytes([
+            self.raw_read_u8(paddr),
+            self.raw_read_u8(paddr.wrapping_add(1)),
+        ])
     }
 
     /// Reads a big-endian 32-bit word from RDRAM (`0` past installed size).
     #[inline]
     pub fn read_u32(&self, paddr: u32) -> u32 {
+        self.raw_read_u32(paddr)
+    }
+
+    /// Reads a big-endian 32-bit word as a non-CPU bus master (`0` past installed size).
+    /// Records the pages for the CPU cache write-back.
+    #[inline]
+    pub fn dma_read_u32(&self, paddr: u32) -> u32 {
+        self.note_engine_read(paddr, 4);
+        self.raw_read_u32(paddr)
+    }
+
+    #[inline]
+    fn raw_read_u32(&self, paddr: u32) -> u32 {
         let addr = paddr as usize;
         if self.linear_mapping
             && let Some(s) = self.data.get(addr..addr + 4)
@@ -330,16 +506,29 @@ impl Rdram {
             return u32::from_be_bytes([s[0], s[1], s[2], s[3]]);
         }
         u32::from_be_bytes([
-            self.read_u8(paddr),
-            self.read_u8(paddr.wrapping_add(1)),
-            self.read_u8(paddr.wrapping_add(2)),
-            self.read_u8(paddr.wrapping_add(3)),
+            self.raw_read_u8(paddr),
+            self.raw_read_u8(paddr.wrapping_add(1)),
+            self.raw_read_u8(paddr.wrapping_add(2)),
+            self.raw_read_u8(paddr.wrapping_add(3)),
         ])
     }
 
     /// Reads a big-endian 64-bit doubleword from RDRAM (`0` past installed size).
     #[inline]
     pub fn read_u64(&self, paddr: u32) -> u64 {
+        self.raw_read_u64(paddr)
+    }
+
+    /// Reads a big-endian 64-bit doubleword as a non-CPU bus master (`0` past installed
+    /// size).  Records the pages for the CPU cache write-back.
+    #[inline]
+    pub fn dma_read_u64(&self, paddr: u32) -> u64 {
+        self.note_engine_read(paddr, 8);
+        self.raw_read_u64(paddr)
+    }
+
+    #[inline]
+    fn raw_read_u64(&self, paddr: u32) -> u64 {
         let addr = paddr as usize;
         if self.linear_mapping
             && let Some(s) = self.data.get(addr..addr + 8)
@@ -347,20 +536,33 @@ impl Rdram {
             return u64::from_be_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]]);
         }
         u64::from_be_bytes([
-            self.read_u8(paddr),
-            self.read_u8(paddr.wrapping_add(1)),
-            self.read_u8(paddr.wrapping_add(2)),
-            self.read_u8(paddr.wrapping_add(3)),
-            self.read_u8(paddr.wrapping_add(4)),
-            self.read_u8(paddr.wrapping_add(5)),
-            self.read_u8(paddr.wrapping_add(6)),
-            self.read_u8(paddr.wrapping_add(7)),
+            self.raw_read_u8(paddr),
+            self.raw_read_u8(paddr.wrapping_add(1)),
+            self.raw_read_u8(paddr.wrapping_add(2)),
+            self.raw_read_u8(paddr.wrapping_add(3)),
+            self.raw_read_u8(paddr.wrapping_add(4)),
+            self.raw_read_u8(paddr.wrapping_add(5)),
+            self.raw_read_u8(paddr.wrapping_add(6)),
+            self.raw_read_u8(paddr.wrapping_add(7)),
         ])
     }
 
     /// Writes one byte to RDRAM and clears its 9th bit to `0` (RCP write semantics).
     #[inline]
     pub fn write_u8(&mut self, paddr: u32, val: u8) {
+        self.raw_write_u8(paddr, val);
+    }
+
+    /// Writes one byte as a non-CPU bus master.  Records the page so the CPU invalidates
+    /// the lines it covers.
+    #[inline]
+    pub fn dma_write_u8(&mut self, paddr: u32, val: u8) {
+        self.note_engine_write(paddr, 1);
+        self.raw_write_u8(paddr, val);
+    }
+
+    #[inline]
+    fn raw_write_u8(&mut self, paddr: u32, val: u8) {
         if let Some(off) = self.resolve_byte_offset(paddr) {
             self.data[off] = val;
             self.clear_hidden_byte(off);
@@ -369,7 +571,13 @@ impl Rdram {
 
     /// Writes a big-endian 16-bit halfword and its 2 hidden bits in a single pass.
     #[inline]
-    pub fn write_u16_with_hidden(&mut self, paddr: u32, val: u16, bits: u8) {
+    pub fn dma_write_u16_with_hidden(&mut self, paddr: u32, val: u16, bits: u8) {
+        self.note_engine_write(paddr, 2);
+        self.raw_write_u16_with_hidden(paddr, val, bits);
+    }
+
+    #[inline]
+    fn raw_write_u16_with_hidden(&mut self, paddr: u32, val: u16, bits: u8) {
         let addr = paddr as usize;
         if self.linear_mapping && addr + 2 <= self.size && (addr & 1) == 0 {
             let bytes = val.to_be_bytes();
@@ -380,13 +588,26 @@ impl Rdram {
             self.hidden[addr >> 3] = (self.hidden[addr >> 3] & !mask) | ((bits & 0b11) << shift);
             return;
         }
-        self.write_u16(paddr, val);
+        self.raw_write_u16(paddr, val);
         self.set_hidden_pair(paddr, bits);
     }
 
     /// Writes a big-endian 16-bit halfword to RDRAM and clears the written bytes' 9th bits.
     #[inline]
     pub fn write_u16(&mut self, paddr: u32, val: u16) {
+        self.raw_write_u16(paddr, val);
+    }
+
+    /// Writes a big-endian 16-bit halfword as a non-CPU bus master; records the page for
+    /// the CPU cache invalidation.
+    #[inline]
+    pub fn dma_write_u16(&mut self, paddr: u32, val: u16) {
+        self.note_engine_write(paddr, 2);
+        self.raw_write_u16(paddr, val);
+    }
+
+    #[inline]
+    fn raw_write_u16(&mut self, paddr: u32, val: u16) {
         let bytes = val.to_be_bytes();
         let addr = paddr as usize;
         if self.linear_mapping && addr + 2 <= self.size {
@@ -401,13 +622,26 @@ impl Rdram {
             return;
         }
         for (i, &b) in bytes.iter().enumerate() {
-            self.write_u8(paddr.wrapping_add(i as u32), b);
+            self.raw_write_u8(paddr.wrapping_add(i as u32), b);
         }
     }
 
     /// Writes a big-endian 32-bit word to RDRAM and clears the written bytes' 9th bits.
     #[inline]
     pub fn write_u32(&mut self, paddr: u32, val: u32) {
+        self.raw_write_u32(paddr, val);
+    }
+
+    /// Writes a big-endian 32-bit word as a non-CPU bus master; records the page for the
+    /// CPU cache invalidation.
+    #[inline]
+    pub fn dma_write_u32(&mut self, paddr: u32, val: u32) {
+        self.note_engine_write(paddr, 4);
+        self.raw_write_u32(paddr, val);
+    }
+
+    #[inline]
+    fn raw_write_u32(&mut self, paddr: u32, val: u32) {
         let bytes = val.to_be_bytes();
         let addr = paddr as usize;
         if self.linear_mapping && addr + 4 <= self.size {
@@ -423,13 +657,27 @@ impl Rdram {
             return;
         }
         for (i, &b) in bytes.iter().enumerate() {
-            self.write_u8(paddr.wrapping_add(i as u32), b);
+            self.raw_write_u8(paddr.wrapping_add(i as u32), b);
         }
     }
 
-    /// Writes a big-endian 64-bit doubleword to RDRAM and clears the written bytes' 9th bits.
+    /// Writes a big-endian 64-bit doubleword to RDRAM and clears the written bytes' 9th
+    /// bits.
     #[inline]
     pub fn write_u64(&mut self, paddr: u32, val: u64) {
+        self.raw_write_u64(paddr, val);
+    }
+
+    /// Writes a big-endian 64-bit doubleword as a non-CPU bus master; records the page for
+    /// the CPU cache invalidation.
+    #[inline]
+    pub fn dma_write_u64(&mut self, paddr: u32, val: u64) {
+        self.note_engine_write(paddr, 8);
+        self.raw_write_u64(paddr, val);
+    }
+
+    #[inline]
+    fn raw_write_u64(&mut self, paddr: u32, val: u64) {
         let bytes = val.to_be_bytes();
         let addr = paddr as usize;
         if self.linear_mapping && addr + 8 <= self.size {
@@ -444,7 +692,7 @@ impl Rdram {
             return;
         }
         for (i, &b) in bytes.iter().enumerate() {
-            self.write_u8(paddr.wrapping_add(i as u32), b);
+            self.raw_write_u8(paddr.wrapping_add(i as u32), b);
         }
     }
 
@@ -523,6 +771,8 @@ impl Rdram {
             w.bool(chip.s_in);
         }
         w.bool(self.linear_mapping);
+        self.written_pages.save_state(w);
+        self.read_pages.borrow().save_state(w);
     }
 
     /// Reads RDRAM state into a freshly allocated `Rdram`, validating size before allocation.
@@ -555,6 +805,8 @@ impl Rdram {
             chip.s_in = r.bool()?;
         }
         rdram.linear_mapping = r.bool()?;
+        rdram.written_pages.load_state(r)?;
+        rdram.read_pages.get_mut().load_state(r)?;
         Ok(rdram)
     }
 }

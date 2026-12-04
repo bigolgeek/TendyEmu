@@ -408,14 +408,14 @@ impl Vi {
 
                 if is_32bpp {
                     let paddr = (row_base + src_x * 4) as u32;
-                    let pixel = rdram.read_u32(paddr);
+                    let pixel = rdram.dma_read_u32(paddr);
                     self.framebuffer[dst] = ((pixel >> 24) & 0xFF) as u8;
                     self.framebuffer[dst + 1] = ((pixel >> 16) & 0xFF) as u8;
                     self.framebuffer[dst + 2] = ((pixel >> 8) & 0xFF) as u8;
                     self.framebuffer[dst + 3] = 0xFF;
                 } else {
                     let paddr = (row_base + src_x * 2) as u32;
-                    let pixel = rdram.read_u16(paddr);
+                    let pixel = rdram.dma_read_u16(paddr);
                     let r5 = ((pixel >> 11) & 0x1F) as u8;
                     let g5 = ((pixel >> 6) & 0x1F) as u8;
                     let b5 = ((pixel >> 1) & 0x1F) as u8;

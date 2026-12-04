@@ -190,7 +190,7 @@ mod tests {
         let dl = 0x0002_0000u32;
 
         for (i, &b) in b"RSP Gfx ucode F3DEX  fifo 1.23\0".iter().enumerate() {
-            rdram.write_u8(ucode_data + i as u32, b);
+            rdram.dma_write_u8(ucode_data + i as u32, b);
         }
 
         let cmds: [(u32, u32); 4] = [
@@ -203,8 +203,8 @@ mod tests {
             (0xB800_0000, 0),
         ];
         for (i, &(w0, w1)) in cmds.iter().enumerate() {
-            rdram.write_u32(dl + (i as u32) * 8, w0);
-            rdram.write_u32(dl + (i as u32) * 8 + 4, w1);
+            rdram.dma_write_u32(dl + (i as u32) * 8, w0);
+            rdram.dma_write_u32(dl + (i as u32) * 8 + 4, w1);
         }
 
         let task = OsTask {
