@@ -5,6 +5,7 @@ use crate::cart::Cartridge;
 use crate::cic::Cic;
 use crate::cpu::Cpu;
 use crate::cpu::cop0::{DEFAULT_CONFIG, DEFAULT_STATUS, VR4300_PRID};
+use crate::pi::DomainTiming;
 
 /// Physical address of SP DMEM where PIF copies the first 4 KiB of the cartridge.
 pub const SP_DMEM_PADDR: u32 = 0x0400_0000;
@@ -14,6 +15,12 @@ pub const IPL3_ENTRY_VADDR: u64 = 0xFFFF_FFFF_A400_0040;
 
 /// Size of the header + IPL3 block copied from cartridge `$0000..$1000` into SP DMEM.
 pub const IPL3_BLOCK_BYTES: usize = 0x1000;
+
+/// Cartridge offset where IPL2 begins reading IPL3 into SP DMEM; `$0000..$0040` is the header.
+pub const IPL2_READ_START: usize = 0x40;
+
+/// Bytes IPL2 reads from cartridge `$0040..$1000` into SP DMEM, one 32-bit word at a time.
+pub const IPL2_READ_BYTES: usize = IPL3_BLOCK_BYTES - IPL2_READ_START;
 
 /// Maximum payload size copied by IPL3 from cartridge `$1000..` into RDRAM (1 MiB).
 pub const IPL3_COPY_BYTES: usize = 0x10_0000;
@@ -25,6 +32,23 @@ const PIF_BOOT_INFO_PADDR: u32 = 0x1FC0_07E4;
 pub const TV_TYPE_PAL: u32 = 0;
 /// TV type constant left in `$s4` and `osTvType` (`0x8000_0300`): NTSC.
 pub const TV_TYPE_NTSC: u32 = 1;
+
+/// CPU cycles IPL2 spends reading IPL3 from cartridge `$0040..$1000` into SP DMEM.
+///
+/// IPL2 programs PI Domain 1 from the cartridge header `$00..$03` and then reads IPL3 one 32-bit
+/// word at a time, because PI DMA can only target RDRAM, not DMEM (n64brew, "Initial Program
+/// Load" § IPL2). Each word is a direct 32-bit PI read whose cost is the Domain 1 `LAT`, `PWD` and
+/// `RLS` values the header supplies (n64brew, "Peripheral Interface"), which is also how
+/// `Pi` charges a direct CPU access.
+pub fn ipl2_read_cpu_cycles(cart: &Cartridge) -> u64 {
+    let dom1 = DomainTiming {
+        lat: cart.header.pi_lat,
+        pwd: cart.header.pi_pwd,
+        pgs: cart.header.pi_pgs,
+        rls: cart.header.pi_rls,
+    };
+    dom1.single_access_cpu_cycles() * (IPL2_READ_BYTES as u64 / 4)
+}
 
 /// Prepares `cpu` and `bus` at the PIF-exit boundary (`PC = 0xFFFF_FFFF_A400_0040`) so the
 /// cartridge's own IPL3 code in SP DMEM executes on subsequent CPU steps.
@@ -39,6 +63,15 @@ pub fn boot_to_ipl3<B: Bus>(cpu: &mut Cpu, bus: &mut B, cart: &Cartridge, cic: C
     let copy_len = cart.rom.len().min(IPL3_BLOCK_BYTES);
     for (i, &byte) in cart.rom[..copy_len].iter().enumerate() {
         bus.write_u8(SP_DMEM_PADDR + (i as u32), byte);
+    }
+
+    // Charge the documented stage this HLE path skips: IPL2 reads IPL3 out of the cartridge into
+    // DMEM one 32-bit word at a time over the PI bus (n64brew, "Initial Program Load" § IPL2).
+    // That is time between power-on and IPL3's first instruction.
+    let ipl2_cycles = ipl2_read_cpu_cycles(cart);
+    cpu.cycles = cpu.cycles.wrapping_add(ipl2_cycles);
+    for _ in 0..ipl2_cycles {
+        cpu.cop0.tick_cycle();
     }
 
     let tv_type = if cart.header.is_pal() {

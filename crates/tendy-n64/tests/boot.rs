@@ -3,7 +3,8 @@
 //! All cartridge images are assembled in memory from code literals; no external ROM files are read.
 
 use tendy_n64::boot::{
-    IPL3_COPY_BYTES, IPL3_ENTRY_VADDR, TV_TYPE_NTSC, TV_TYPE_PAL, boot_hle_ipl3, boot_to_ipl3,
+    IPL3_BLOCK_BYTES, IPL3_COPY_BYTES, IPL3_ENTRY_VADDR, TV_TYPE_NTSC, TV_TYPE_PAL, boot_hle_ipl3,
+    boot_to_ipl3,
 };
 use tendy_n64::cart::MIN_CART_BYTES;
 use tendy_n64::cic::checksum_6101_6102;
@@ -179,4 +180,33 @@ fn cic_checksum_and_execution_are_deterministic() {
         )
     };
     assert_eq!(run_once(), run_once());
+}
+
+#[test]
+fn ipl2_read_of_ipl3_is_charged_at_header_domain1_timings() {
+    // n64brew "Initial Program Load" § IPL2: after programming PI Domain 1 from the ROM header,
+    // IPL2 reads IPL3 (cartridge `$0040..$1000`) into SP DMEM one 32-bit word at a time, because
+    // PI DMA cannot target DMEM. n64brew "Peripheral Interface": LAT is the cycles-1 address
+    // phase, PWD the cycles-1 strobe width and RLS the cycles-1 gap between each 16-bit half.
+    // This synthetic header is `$80371240`: LAT 64, PWD 18, PGS 7, RLS 3, so one 32-bit direct
+    // read costs (64+1) + 2*((18+1) + (3+1)) = 111 RCP cycles = 166 CPU cycles.
+    let rom = build_synthetic_header(0x8000_0400, b'E', MIN_CART_BYTES);
+    let cart = Cartridge::new(rom).expect("synthetic cart");
+    assert_eq!(
+        (
+            cart.header.pi_lat,
+            cart.header.pi_pwd,
+            cart.header.pi_pgs,
+            cart.header.pi_rls
+        ),
+        (0x40, 0x12, 0x07, 0x03)
+    );
+
+    let mut bus = FlatBus::new();
+    let mut cpu = Cpu::new(0);
+    boot_to_ipl3(&mut cpu, &mut bus, &cart, Cic::Cic6102);
+
+    let reads = ((IPL3_BLOCK_BYTES - 0x40) / 4) as u64;
+    assert_eq!(cpu.cycles, 166 * reads);
+    assert_eq!(cpu.cop0.count, (166 * reads / 2) as u32);
 }

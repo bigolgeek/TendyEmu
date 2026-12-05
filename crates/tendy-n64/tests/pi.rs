@@ -570,7 +570,8 @@ fn pi_rls_charges_per_halfword_and_dmem_fetch_charges_sysad_latency() {
     );
 
     // n64brew "Memory map" / "SysAD Interface": uncached SP DMEM execution takes ~5 cycles/step,
-    // and boot setup does not leave phantom stall cycles before CPU execution begins.
+    // and boot setup leaves no phantom bus stall cycles before CPU execution begins. The only
+    // boot cost is the documented IPL2 read of IPL3 over the PI bus.
     let mut rom = build_synthetic_cart(0x37, 0x12, 0x40, 0x8000_0400, 0x1000);
     let nop_loop = [i_type(0x04, 0, 0, -1), NOP];
     for (i, &w) in nop_loop.iter().enumerate() {
@@ -578,9 +579,11 @@ fn pi_rls_charges_per_halfword_and_dmem_fetch_charges_sysad_latency() {
         rom[off..off + 4].copy_from_slice(&w.to_be_bytes());
     }
     let cart = Cartridge::new(rom).expect("synthetic cart");
+    let boot_cycles = tendy_n64::boot::ipl2_read_cpu_cycles(&cart);
+    assert_ne!(boot_cycles, 0);
     let mut machine = Machine::new(cart);
-    assert_eq!(machine.cycles(), 0);
+    assert_eq!(machine.cycles(), boot_cycles);
     machine.run_steps(4);
-    assert_eq!(machine.cycles(), 20);
-    assert_eq!(machine.cpu.cop0.count, 10);
+    assert_eq!(machine.cycles(), boot_cycles + 20);
+    assert_eq!(machine.cpu.cop0.count, ((boot_cycles + 20) / 2) as u32);
 }
