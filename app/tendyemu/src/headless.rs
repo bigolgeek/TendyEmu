@@ -2,8 +2,8 @@
 //! #84).
 //!
 //! [`parse`] is the one grammar for the whole binary: `main.rs` reads the line before the window
-//! exists, so `--help`, a refusal by name and a headless sweep never flash one. The window takes a
-//! file and the three start options; `--headless` takes the sweep's own flags.
+//! exists, so `--help`, `--version`, a refusal by name and a headless sweep never flash one. The
+//! window takes a file and the three start options; `--headless` takes the sweep's own flags.
 //!
 //! The window and the device calls are the binary's job. This module is the same detection, the
 //! same `loader::build` and the same `Machine::run_frame` as the window loop, with the picture
@@ -473,6 +473,8 @@ fn collect(dir: &Path, base: &Path, out: &mut Vec<(PathBuf, String)>) -> std::io
 pub struct Command {
     /// `--help` or `-h`: print [`HELP`] and exit 0.
     pub help: bool,
+    /// `--version`: print [`version`] and exit 0, whatever else the line says.
+    pub version: bool,
     /// `--headless`: run the sweep instead of opening the window.
     pub headless: bool,
     /// The one file or folder argument.
@@ -505,8 +507,16 @@ usage: tendyemu [<file>] [--scale N] [--fullscreen] [--no-audio]
   --blank-frames N  with --headless: the longer horizon a one-colour row gets (1800)
   --sample          with --headless: judge only on the sample frame
   --any-frame       with --headless: judge on any frame up to the horizon
+  --version         this build's version, one line
   --help, -h        this text
 ";
+
+/// The one line `--version` prints: the binary's name and the version from the workspace
+/// manifest. This package inherits `version` from `[workspace.package]`, so a release bumps the
+/// one line and this reports it; no build script is involved.
+pub fn version() -> String {
+    format!("tendyemu {}", env!("CARGO_PKG_VERSION"))
+}
 
 impl Command {
     /// Applies the start options to a fresh session.
@@ -547,6 +557,7 @@ pub fn parse(args: &[OsString]) -> Result<Command, String> {
     while let Some(word) = words.next() {
         match word.as_str() {
             "--help" | "-h" => command.help = true,
+            "--version" => command.version = true,
             "--headless" => command.headless = true,
             "--fullscreen" => command.fullscreen = true,
             "--no-audio" => command.no_audio = true,
@@ -617,6 +628,10 @@ pub fn cli(args: &[OsString]) -> i32 {
             return 2;
         }
     };
+    if command.version {
+        println!("{}", version());
+        return 0;
+    }
     if command.help {
         print!("{HELP}");
         return 0;
