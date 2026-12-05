@@ -114,7 +114,8 @@ fn five_step_write_clocks_half_frame() {
 ///
 /// The document gives only the 3-or-4 alternative, never which phase takes which, so what this pins
 /// is the pair itself and the property those delays exist for: the two write phases differ by one
-/// cycle and their resets land on the same half of a cycle pair.
+/// cycle and their resets land on the same half of a cycle pair. Which phase takes which is pinned
+/// by `frame_counter_reset_is_three_cycles_on_the_even_phase_and_four_on_the_odd`.
 #[test]
 fn frame_counter_reset_lands_three_or_four_cycles_after_the_write() {
     let mut delays = [0u8; 2];
@@ -418,6 +419,74 @@ fn idle_rom() -> Vec<u8> {
     v[16 + 0x3FFC] = 0x00;
     v[16 + 0x3FFD] = 0x80;
     v
+}
+
+/// `idle_rom()` with `program` at $8000: a two-byte NROM header's PRG starts at offset 16.
+fn program_rom(program: &[u8]) -> Vec<u8> {
+    let mut v = idle_rom();
+    v[16..16 + program.len()].copy_from_slice(program);
+    v
+}
+
+/// Which CPU-cycle phase takes the 3-cycle `$4017` reset and which takes the 4-cycle one.
+///
+/// NESdev's *APU frame counter* gives only the alternative: "If the write occurs during an APU
+/// cycle, the effects occur 3 CPU cycles after the write cycle, and if the write occurs between APU
+/// cycles, the effects occurs 4 CPU cycles after the write cycle." Which side of the CPU/APU cycle
+/// pair is "during an APU cycle" is not written down there, and the sequence table's GET/PUT
+/// annotations pin the phase of the counter's own steps, not the write's. The mapping is measured
+/// instead by the public AccuracyCoin *Frame Counter IRQ* test, which writes `$4017` on a known
+/// phase of the pair and reads `$4015` one CPU cycle either side of the cycle the flag is due; a
+/// core that swaps the phases sets the flag one cycle late and fails. The pair that test accepts is
+/// the one below: a write on the even (put) phase takes 3 CPU cycles, a write on the odd (get)
+/// phase takes 4. Both delays are odd, so either write lands its reset on the same phase.
+#[test]
+fn frame_counter_reset_is_three_cycles_on_the_even_phase_and_four_on_the_odd() {
+    // `LDA #$00 / STA $4017 / JMP *`: two cycles, then the store's fourth cycle is CPU cycle 8.
+    let even_write = [0xA9, 0x00, 0x8D, 0x17, 0x40, 0x4C, 0x05, 0x80];
+    // A three-cycle `LDA $00` first moves every later cycle one across, so the same store writes
+    // on cycle 11.
+    let odd_write = [0xA5, 0x00, 0xA9, 0x00, 0x8D, 0x17, 0x40, 0x4C, 0x07, 0x80];
+
+    for (program, even, delay) in [(&even_write[..], true, 3u8), (&odd_write[..], false, 4u8)] {
+        let mut nes = Nes::new(&program_rom(program)).unwrap();
+        // Power-on leaves the machine two CPU cycles in (the reset vector's two reads), and the
+        // program's opcodes take it to the cycle its comment names.
+        assert_eq!(nes.bus.apu.cycle, 2);
+        for _ in 0..8 {
+            if nes.bus.apu.reset_delay != 0 {
+                break;
+            }
+            nes.step();
+        }
+        assert_ne!(nes.bus.apu.reset_delay, 0, "the program writes $4017");
+        let phase = if even { "even" } else { "odd" };
+        assert_eq!(
+            nes.bus.apu.cycle.is_multiple_of(2),
+            even,
+            "the store's write cycle is the {phase} phase"
+        );
+        assert_eq!(
+            nes.bus.apu.reset_delay, delay,
+            "the {phase} phase takes the {delay}-cycle reset"
+        );
+        let write_cycle = nes.bus.apu.cycle;
+        assert!(
+            !(write_cycle + u64::from(delay)).is_multiple_of(2),
+            "the {phase} write's reset lands on the odd phase"
+        );
+
+        // The counter keeps counting through the delay and restarts on the delay-th clock.
+        for _ in 1..delay {
+            nes.bus.apu.clock();
+        }
+        nes.bus.apu.clock();
+        assert_eq!(
+            nes.bus.apu.frame_cycle, 0,
+            "the {phase} write restarts the sequence at 0"
+        );
+        assert_eq!(nes.bus.apu.reset_delay, 0);
+    }
 }
 
 #[test]
