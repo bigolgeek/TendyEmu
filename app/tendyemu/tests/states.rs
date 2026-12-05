@@ -483,6 +483,101 @@ fn f7_failed_state_load_shows_plain_sentence_notice_not_debug_text() {
 }
 
 #[test]
+fn older_state_refused_with_its_version_the_version_read_and_the_release() {
+    let scratch = Scratch::new("older-version-named");
+    let paths = scratch.paths();
+
+    /// Rewrites the core layout version inside a saved slot, leaving the container and (for Game
+    /// Boy) the trailing FNV-1a checksum valid, so the load reaches the version check.
+    fn set_layout_version(paths: &Paths, system: SystemKind, rom: &Path, version: u16) {
+        let file = states::state_path(paths, system, rom, 1);
+        let wrapped = fs::read(&file).expect("the saved state exists");
+        let mut blob = unwrap(&wrapped, system)
+            .expect("the saved container unwraps")
+            .to_vec();
+        blob[4..6].copy_from_slice(&version.to_le_bytes());
+        if system == SystemKind::Gb {
+            // Game Boy checks the trailing FNV-1a checksum before reading the version.
+            let body_end = blob.len() - 8;
+            let sum = fnv1a64(&blob[4..body_end]);
+            blob[body_end..].copy_from_slice(&sum.to_le_bytes());
+        }
+        fs::write(&file, wrap(system, &blob)).expect("the rewritten state is written");
+    }
+
+    // A state from a release that read a layout this build has moved past: the bar names the
+    // version in the file, the version this build reads, and the last release that read it.
+    let cases = [
+        (
+            SystemKind::Gba,
+            "named.gba",
+            gba_rom(),
+            12,
+            "refused: this save state is an older version: it holds Game Boy Advance layout 12, \
+             this build reads 13, and TendyEmu 0.1.0 was the last release to read it — save a new \
+             state",
+        ),
+        (
+            SystemKind::Snes,
+            "named.sfc",
+            snes_rom(),
+            3,
+            "refused: this save state is an older version: it holds Super NES layout 3, this build \
+             reads 14, and TendyEmu 0.2.0 was the last release to read it — save a new state",
+        ),
+        (
+            // No released build shipped version 2 of the Nintendo 64 layout, so the release is
+            // named as unknown rather than invented.
+            SystemKind::N64,
+            "named.z64",
+            n64_rom(),
+            2,
+            "refused: this save state is an older version: it holds Nintendo 64 layout 2, this \
+             build reads 3, and no TendyEmu release is recorded as reading it — save a new state",
+        ),
+    ];
+    for (system, name, bytes, older, text) in cases {
+        let rom = scratch.rom(name, &bytes);
+        let mut app = App::new(paths.clone());
+        app.open(&rom)
+            .unwrap_or_else(|why| panic!("{name} opens: {why}"));
+        states::save_slot(&mut app, 1).unwrap_or_else(|why| panic!("{name} saves: {why}"));
+        let before = app
+            .machine_mut()
+            .expect("an open game has a machine")
+            .save_state();
+
+        set_layout_version(&paths, system, &rom, older);
+        assert!(app.hotkey("F7"));
+        let notice = app.notice().expect("the refusal leaves a notice");
+        assert!(notice.error, "{name}: {notice:?}");
+        assert_eq!(notice.text, text, "{name}");
+
+        // A refusal is total: the running game is exactly where it was.
+        let after = app
+            .machine_mut()
+            .expect("the running game stays open")
+            .save_state();
+        assert_eq!(after, before, "{name}: a refused state loads nothing");
+    }
+
+    // A state from a newer build names both numbers and asks for the update, not a release.
+    let rom = scratch.rom("newer.gb", &gb_rom());
+    let mut app = App::new(paths.clone());
+    app.open(&rom).expect("the cartridge opens");
+    states::save_slot(&mut app, 1).expect("the state is written");
+    set_layout_version(&paths, SystemKind::Gb, &rom, 11);
+    assert!(app.hotkey("F7"));
+    let notice = app.notice().expect("the refusal leaves a notice");
+    assert!(notice.error, "{notice:?}");
+    assert_eq!(
+        notice.text,
+        "refused: this save state is a newer version: it holds Game Boy layout 11, this build \
+         reads 10 — update TendyEmu"
+    );
+}
+
+#[test]
 fn state_over_64_mib_is_refused() {
     let scratch = Scratch::new("over-64-mib");
     let paths = scratch.paths();

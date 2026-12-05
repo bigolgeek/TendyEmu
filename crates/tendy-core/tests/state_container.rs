@@ -5,8 +5,9 @@
 //! a state of another system can never reach a core it does not belong to.
 
 use tendy_core::state::{
-    CoreStateError, HEADER_LEN, HEADER_LEN_V1, Header, MAGIC, MAX_STATE_BYTES, VERSION,
-    check_header, check_size, try_wrap, unwrap, wrap,
+    CoreStateError, HEADER_LEN, HEADER_LEN_V1, Header, MAGIC, MAX_STATE_BYTES,
+    STATE_LAYOUT_RELEASES, VERSION, check_header, check_size, release_that_read_state, try_wrap,
+    unwrap, wrap,
 };
 use tendy_core::{StateRefusal, SystemKind, crc32};
 
@@ -204,6 +205,7 @@ fn core_state_error_variants_map_to_plain_sentences() {
             CoreStateError::BadVersion {
                 found: 11,
                 expected: 12,
+                system: SystemKind::Gb,
             },
             "older version",
         ),
@@ -211,6 +213,7 @@ fn core_state_error_variants_map_to_plain_sentences() {
             CoreStateError::BadVersion {
                 found: 13,
                 expected: 12,
+                system: SystemKind::Gb,
             },
             "newer version",
         ),
@@ -218,6 +221,7 @@ fn core_state_error_variants_map_to_plain_sentences() {
             CoreStateError::BadVersion {
                 found: 12,
                 expected: 12,
+                system: SystemKind::Gb,
             },
             "version",
         ),
@@ -255,6 +259,53 @@ fn core_state_error_variants_map_to_plain_sentences() {
                 "{err:?} leaked debug name {name}: {text:?}"
             );
         }
+    }
+}
+
+#[test]
+fn older_state_names_both_versions_and_the_last_release_that_read_it() {
+    // Each row is a released layout version: the newest tag whose core wrote that number is the
+    // last release that could read a state carrying it.
+    assert_eq!(release_that_read_state(SystemKind::Gba, 12), Some("0.1.0"));
+    assert_eq!(release_that_read_state(SystemKind::Snes, 3), Some("0.2.0"));
+    assert_eq!(release_that_read_state(SystemKind::Gb, 10), Some("0.3.0"));
+    assert_eq!(release_that_read_state(SystemKind::Nes, 12), Some("0.3.0"));
+    // No release shipped these, so no release is named for them.
+    assert_eq!(release_that_read_state(SystemKind::N64, 2), None);
+    assert_eq!(release_that_read_state(SystemKind::Gb, 9), None);
+
+    let text = CoreStateError::BadVersion {
+        found: 12,
+        expected: 13,
+        system: SystemKind::Gba,
+    }
+    .refusal_message();
+    assert_eq!(
+        text,
+        "this save state is an older version: it holds Game Boy Advance layout 12, this build \
+         reads 13, and TendyEmu 0.1.0 was the last release to read it — save a new state"
+    );
+
+    let unrecorded = CoreStateError::BadVersion {
+        found: 2,
+        expected: 3,
+        system: SystemKind::N64,
+    }
+    .refusal_message();
+    assert!(
+        unrecorded.contains("no TendyEmu release is recorded as reading it"),
+        "{unrecorded}"
+    );
+    assert!(!unrecorded.contains("TendyEmu 0."), "{unrecorded}");
+
+    // One row per (system, layout): a second row would make the release ambiguous.
+    for (at, (kind, layout, _)) in STATE_LAYOUT_RELEASES.iter().enumerate() {
+        assert!(
+            !STATE_LAYOUT_RELEASES[..at]
+                .iter()
+                .any(|(seen, seen_layout, _)| seen == kind && seen_layout == layout),
+            "{kind:?} layout {layout} has two releases"
+        );
     }
 }
 

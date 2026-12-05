@@ -41,6 +41,7 @@ impl From<StateError> for CoreStateError {
             StateError::BadVersion(found) => Self::BadVersion {
                 found,
                 expected: STATE_VERSION,
+                system: tendy_core::SystemKind::N64,
             },
             StateError::RomMismatch => Self::RomMismatch,
             StateError::LengthMismatch { expected, found } => {

@@ -165,6 +165,32 @@ fn read_u32(bytes: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
 }
 
+/// The TendyEmu release that last read each core's state layout version.
+///
+/// A core writes exactly one layout version and refuses every other, so the newest published
+/// release whose `STATE_VERSION` was `version` is the last release that could read a state
+/// carrying it. A row is added when a core's `STATE_VERSION` changes for a release
+/// (`RELEASING.md`); a version with no row — one from before the first release, or one no
+/// release shipped — is reported as unknown rather than given a release that may never have
+/// read it.
+pub const STATE_LAYOUT_RELEASES: &[(SystemKind, u16, &str)] = &[
+    (SystemKind::Gb, 10, "0.3.0"),
+    (SystemKind::Gba, 12, "0.1.0"),
+    (SystemKind::Gba, 13, "0.3.0"),
+    (SystemKind::Nes, 12, "0.3.0"),
+    (SystemKind::Snes, 3, "0.2.0"),
+    (SystemKind::Snes, 14, "0.3.0"),
+];
+
+/// The last TendyEmu release that read `version` of `system`'s state layout, when one is
+/// recorded in [`STATE_LAYOUT_RELEASES`].
+pub fn release_that_read_state(system: SystemKind, version: u16) -> Option<&'static str> {
+    STATE_LAYOUT_RELEASES
+        .iter()
+        .find(|(kind, layout, _)| *kind == system && *layout == version)
+        .map(|(_, _, release)| *release)
+}
+
 /// Why a core refused its own state blob, normalized across cores so one message table turns
 /// every core's state error into a plain sentence a player can act on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -179,6 +205,8 @@ pub enum CoreStateError {
         found: u16,
         /// Layout version this core expects.
         expected: u16,
+        /// The system whose layout the version numbers describe.
+        system: SystemKind,
     },
     /// The trailing checksum does not match the body.
     BadChecksum,
@@ -206,15 +234,30 @@ impl CoreStateError {
                 "this isn't a valid save state for this system — check the file or save a new state"
                     .to_owned()
             }
-            CoreStateError::BadVersion { found, expected } => match found.cmp(&expected) {
-                std::cmp::Ordering::Less => {
-                    "this save state is from an older version and can't be loaded — save a new state"
-                        .to_owned()
-                }
-                std::cmp::Ordering::Greater => {
-                    "this save state is from a newer version and can't be loaded — update TendyEmu"
-                        .to_owned()
-                }
+            CoreStateError::BadVersion {
+                found,
+                expected,
+                system,
+            } => match found.cmp(&expected) {
+                std::cmp::Ordering::Less => match release_that_read_state(system, found) {
+                    Some(release) => format!(
+                        "this save state is an older version: it holds {} layout {found}, this \
+                         build reads {expected}, and TendyEmu {release} was the last release to \
+                         read it — save a new state",
+                        system.display_name()
+                    ),
+                    None => format!(
+                        "this save state is an older version: it holds {} layout {found}, this \
+                         build reads {expected}, and no TendyEmu release is recorded as reading \
+                         it — save a new state",
+                        system.display_name()
+                    ),
+                },
+                std::cmp::Ordering::Greater => format!(
+                    "this save state is a newer version: it holds {} layout {found}, this build \
+                     reads {expected} — update TendyEmu",
+                    system.display_name()
+                ),
                 std::cmp::Ordering::Equal => {
                     "this save state version can't be loaded — save a new state".to_owned()
                 }

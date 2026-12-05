@@ -15,14 +15,20 @@ pub enum StateError {
 
 impl StateError {
     /// Maps this error into [`tendy_core::state::CoreStateError`] using the caller's expected
-    /// `STATE_VERSION` (shared between GB and GBA with different version numbers).
-    pub fn into_core_error(self, expected_version: u16) -> tendy_core::state::CoreStateError {
+    /// `STATE_VERSION` (shared between GB and GBA with different version numbers) and the system
+    /// whose layout the versions describe, so a refusal can name the numbers and the release.
+    pub fn into_core_error(
+        self,
+        expected_version: u16,
+        system: tendy_core::SystemKind,
+    ) -> tendy_core::state::CoreStateError {
         match self {
             StateError::Truncated => tendy_core::state::CoreStateError::Truncated,
             StateError::BadMagic => tendy_core::state::CoreStateError::BadMagic,
             StateError::BadVersion(found) => tendy_core::state::CoreStateError::BadVersion {
                 found,
                 expected: expected_version,
+                system,
             },
             StateError::BadChecksum => tendy_core::state::CoreStateError::BadChecksum,
             StateError::BadValue => tendy_core::state::CoreStateError::BadValue,
