@@ -508,6 +508,38 @@ fn an_ordinary_opcode_clears_the_prefix_registers() {
 }
 
 #[test]
+fn an_inc_clears_the_with_prefix_so_the_next_rotate_writes_r0() {
+    // fullsnes "GSU Prefix Opcodes": the prefixes are cleared by the next opcode unless it is a
+    // prefix or a branch. `ADD R2` consumes the first `WITH R2`, so a second `WITH R2` re-arms it;
+    // `INC` then clears it and the following `ROL` must rotate `R0` (Sreg = Dreg = R0), not the R2
+    // the `WITH` had selected. A decompressor's bit reader relies on this: it shifts the buffer
+    // with `WITH R2 ; ADD R2`, carries the old bit 15 into `ROL R0` and uses `INC R2` to put the
+    // prefix back to R0 before the rotate.
+    let mut machine = gsu_machine(0x14);
+    load_program(
+        &mut machine,
+        &[
+            0xF0, 0x00, 0x00, // IWT R0,#0000h
+            0xF2, 0x01, 0x80, // IWT R2,#8001h
+            0x22, // WITH R2
+            0x52, // ADD R2 -> R2 + R2 = 0002h, CY = the old bit 15 = 1; the prefix is consumed
+            0x22, // WITH R2: re-arm the prefix so INC is the op that clears it
+            0xD2, // INC R2 -> R2 = 0003h, and the prefixes are gone
+            0x04, // ROL -> R0 = R0 << 1 | CY = 0001h
+            0x00, // STOP
+        ],
+    );
+    start(&mut machine, 0);
+    run(&mut machine, 128);
+    assert_eq!(get_reg(&mut machine, 0), 0x0001, "the rotate lands in R0");
+    assert_eq!(
+        get_reg(&mut machine, 2),
+        0x0003,
+        "R2 is only the INC destination"
+    );
+}
+
+#[test]
 fn a_move_to_r15_jumps_and_takes_its_delay_slot_after_the_opcode() {
     let mut machine = gsu_machine(0x14);
     load_program(
