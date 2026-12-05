@@ -1,10 +1,10 @@
 //! The windowed binary: one window for every core (DESIGN §6.1, §7.2).
 //!
 //! `tendyemu <file>` opens the file, and with no argument the window waits with the drawer's Open
-//! ROM row. The command line is read before the window exists, so `--help`, a refused flag and a
-//! headless sweep never flash one (issue #84). The loop passes the frame time to `App::tick`,
-//! performs what the drawer asked for and paints; everything that can be decided without a window
-//! lives in the library half.
+//! ROM row. The command line is read before the window exists, so `--help`, `--version`, a refused
+//! flag and a headless sweep never flash one (issue #84). The loop passes the frame time to
+//! `App::tick`, performs what the drawer asked for and paints; everything that can be decided
+//! without a window lives in the library half.
 
 use std::ffi::OsString;
 
@@ -40,6 +40,10 @@ fn main() {
             std::process::exit(2);
         }
     };
+    if command.version {
+        println!("{}", headless::version());
+        return;
+    }
     if command.help {
         print!("{}", headless::HELP);
         return;

@@ -1,4 +1,5 @@
-//! The command line (issue #84): `--help`, a flag refused by name, and the start options.
+//! The command line (issue #84): `--help`, `--version`, a flag refused by name, and the start
+//! options.
 //!
 //! The parser is the library's, so the start options are applied and checked with no window at
 //! all. Help and the refusals run the binary itself: an exit code and the words on stderr are the
@@ -6,7 +7,7 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use tendyemu::app::App;
@@ -48,6 +49,34 @@ fn binary() -> Command {
     Command::new(env!("CARGO_BIN_EXE_tendyemu"))
 }
 
+/// The version the workspace manifest declares, read from the file itself so the test pins the one
+/// line a release bumps and not this build's copy of it.
+fn workspace_version() -> String {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.toml");
+    let text = fs::read_to_string(&manifest).expect("the workspace manifest is readable");
+    let mut in_package = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_package = line == "[workspace.package]";
+            continue;
+        }
+        if in_package && let Some(rest) = line.strip_prefix("version") {
+            return rest
+                .trim_start()
+                .strip_prefix('=')
+                .unwrap_or_else(|| panic!("not a version line: {line}"))
+                .trim()
+                .trim_matches('"')
+                .to_string();
+        }
+    }
+    panic!(
+        "[workspace.package] has no version in {}",
+        manifest.display()
+    );
+}
+
 #[test]
 fn help_lists_every_flag_including_headless() {
     let out = binary().arg("--help").output().expect("the binary runs");
@@ -59,6 +88,7 @@ fn help_lists_every_flag_including_headless() {
     );
     for flag in [
         "--help",
+        "--version",
         "--scale",
         "--fullscreen",
         "--no-audio",
@@ -70,6 +100,37 @@ fn help_lists_every_flag_including_headless() {
     ] {
         assert!(text.contains(flag), "--help does not list {flag}:\n{text}");
     }
+}
+
+#[test]
+fn version_prints_the_workspace_version_on_one_line() {
+    let out = binary().arg("--version").output().expect("the binary runs");
+    assert_eq!(out.status.code(), Some(0), "--version is not a failure");
+    assert!(out.stderr.is_empty(), "--version says nothing on stderr");
+    let text = String::from_utf8_lossy(&out.stdout);
+    let line = text.trim_end_matches(['\r', '\n']);
+    assert_eq!(line.lines().count(), 1, "--version is one line:\n{text}");
+    assert!(
+        !line.contains("usage:"),
+        "--version is not the help screen:\n{text}"
+    );
+    assert_eq!(
+        line,
+        format!("tendyemu {}", workspace_version()),
+        "--version does not print the version from the workspace manifest"
+    );
+}
+
+#[test]
+fn version_is_a_flag_and_takes_no_argument() {
+    let command = headless::parse(&args(&["--version"])).expect("a good line");
+    assert!(command.version);
+    assert_eq!(command.path, None, "--version is not a file");
+
+    // The flag wins over the file on the same line, as `--help` does.
+    let command = headless::parse(&args(&["a.gb", "--version"])).expect("a good line");
+    assert!(command.version);
+    assert_eq!(command.path, Some(PathBuf::from("a.gb")));
 }
 
 #[test]
