@@ -27,6 +27,7 @@ impl From<StateError> for tendy_core::state::CoreStateError {
             StateError::BadVersion(found) => Self::BadVersion {
                 found,
                 expected: STATE_VERSION,
+                system: tendy_core::SystemKind::Snes,
             },
             StateError::BadChecksum => Self::BadChecksum,
             StateError::BadValue => Self::BadValue,

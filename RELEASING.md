@@ -17,6 +17,10 @@ or newer.
    version = "0.2.0"
    ```
 
+   If a core's save-state layout changed, add a row `(SystemKind, <new STATE_VERSION>, "<version>")`
+   to `STATE_LAYOUT_RELEASES` in `crates/tendy-core/src/state.rs`: that table is what an older
+   state's refusal reads to name the last release that could read it.
+
 2. **Write the notes.** Every change that is worth telling a player about is a
    file `changelog.d/<issue-number>.md` with one or more lines (they become
    bullets). If a change has no fragment yet, add one now. Fragments left over

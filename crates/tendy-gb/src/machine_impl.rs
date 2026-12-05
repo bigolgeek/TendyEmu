@@ -286,7 +286,7 @@ impl tendy_core::Machine for GbMachine {
 
     fn load_state(&mut self, blob: &[u8]) -> Result<(), StateRefusal> {
         self.core.decode_state(blob).map_err(|why| {
-            why.into_core_error(crate::state::STATE_VERSION)
+            why.into_core_error(crate::state::STATE_VERSION, tendy_core::SystemKind::Gb)
                 .into_refusal()
         })
     }
@@ -304,7 +304,7 @@ impl tendy_core::Machine for GbMachine {
         // running machine untouched, so the copy is exactly what the caller would get.
         let mut probe = self.core.clone();
         probe.decode_state(blob).err().map(|why| {
-            why.into_core_error(crate::state::STATE_VERSION)
+            why.into_core_error(crate::state::STATE_VERSION, tendy_core::SystemKind::Gb)
                 .refusal_message()
         })
     }

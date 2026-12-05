@@ -192,9 +192,10 @@ impl tendy_core::Machine for GbaMachine {
     }
 
     fn load_state(&mut self, blob: &[u8]) -> Result<(), StateRefusal> {
-        self.core
-            .load_state(blob)
-            .map_err(|why| why.into_core_error(crate::STATE_VERSION).into_refusal())
+        self.core.load_state(blob).map_err(|why| {
+            why.into_core_error(crate::STATE_VERSION, tendy_core::SystemKind::Gba)
+                .into_refusal()
+        })
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
@@ -280,7 +281,7 @@ mod tests {
         // BadChecksum (variant on the shared StateError enum)
         assert_plain_refusal(
             tendy_gb::state::StateError::BadChecksum
-                .into_core_error(crate::STATE_VERSION)
+                .into_core_error(crate::STATE_VERSION, tendy_core::SystemKind::Gba)
                 .into_refusal(),
             "checksum mismatch",
         );
