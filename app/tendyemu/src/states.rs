@@ -8,11 +8,14 @@
 //! | System | State file | Thumbnail |
 //! |---|---|---|
 //! | GB, GBA | `<stem>-<slot>.state`, slots 1–9 | `<stem>-<slot>.thumb.png` |
-//! | NES | `<stem>.state`, one state | `<stem>.png` |
+//! | NES | `<stem>.state` for slot 1, `<stem>-<slot>.state` for 2–9 | `<stem>.png`, `<stem>-<slot>.png` |
 //! | SNES | `<stem>.slot<slot>.state`, slots 1–5 | `<stem>.slot<slot>.png` |
 //!
 //! The slot number, the save and the load also reach the window's `F5`/`F7` through
 //! [`selected_slot`], [`save_selected`] and [`load_selected`].
+//!
+//! A save over a filled slot keeps the file it replaces once, beside it as `<state>.bak`
+//! ([`backup_path`]), so a mistimed `F5` costs one save, not the run.
 
 use std::fs;
 use std::io::{self, Read};
@@ -33,8 +36,7 @@ use crate::thumb;
 /// The slots each source app offers today.
 pub fn slot_count(system: SystemKind) -> u8 {
     match system {
-        SystemKind::Gb | SystemKind::Gba => 9,
-        SystemKind::Nes => 1,
+        SystemKind::Gb | SystemKind::Gba | SystemKind::Nes => 9,
         SystemKind::Snes | SystemKind::N64 => 5,
     }
 }
@@ -83,10 +85,21 @@ pub fn state_path(paths: &Paths, system: SystemKind, rom: &Path, slot: u8) -> Pa
     );
     let name = match system {
         SystemKind::Gb | SystemKind::Gba => format!("{stem}-{slot}.state"),
-        SystemKind::Nes => format!("{stem}.state"),
+        // The old app wrote one NES state as `<stem>.state`, so that name stays slot 1: an
+        // existing state keeps loading there instead of being stranded by the new slots.
+        SystemKind::Nes if slot == 1 => format!("{stem}.state"),
+        SystemKind::Nes => format!("{stem}-{slot}.state"),
         SystemKind::Snes | SystemKind::N64 => format!("{stem}.slot{slot}.state"),
     };
     paths.states_dir(system).join(name)
+}
+
+/// The one backup a save keeps of the state it overwrites: the state's own path with `.bak`
+/// appended (`<stem>-<slot>.state.bak`), beside it.
+pub fn backup_path(state: &Path) -> PathBuf {
+    let mut name = state.as_os_str().to_os_string();
+    name.push(".bak");
+    PathBuf::from(name)
 }
 
 /// Saves the running game's state to `slot`, then its thumbnail. Returns the bar's notice.
@@ -113,6 +126,16 @@ pub fn save_slot(app: &mut App, slot: u8) -> Result<String, String> {
         && let Err(why) = fs::create_dir_all(dir)
     {
         return Err(format!("cannot write {}: {why}", file.display()));
+    }
+    // Keep the state this save replaces, once (#141). A backup that cannot be written refuses the
+    // save instead of losing the old state: the whole point is that F5 cannot eat the previous one.
+    if file.is_file() {
+        let backup = backup_path(&file);
+        let old =
+            fs::read(&file).map_err(|why| format!("cannot back up {}: {why}", file.display()))?;
+        if let Err(why) = battery::write_atomic(&backup, &old) {
+            return Err(format!("cannot back up {}: {why}", backup.display()));
+        }
     }
     if let Err(why) = battery::write_atomic(&file, &wrapped) {
         return Err(format!("cannot write {}: {why}", file.display()));
