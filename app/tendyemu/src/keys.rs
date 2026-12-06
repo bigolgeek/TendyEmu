@@ -565,8 +565,12 @@ pub fn current_pad(app: &App) -> Option<Buttons> {
     })
 }
 
-/// Player two's keyboard pad (#108), read from `keys2.txt`; `None` without a game.
+/// Player two's keyboard pad (#108), read from `keys2.txt`; `None` without a game, and off the
+/// NES, where the second layout is not offered.
 pub fn current_pad2(app: &App) -> Option<Buttons> {
+    if app.system() != Some(SystemKind::Nes) {
+        return None;
+    }
     with_live(app, |entry| {
         pad_with_turbo(app.held_buttons(), &entry.map2, entry.turbo)
     })
@@ -752,11 +756,12 @@ pub fn on_frame(app: &mut App) {
     if let Some((map, map2, turbo)) = with_live(app, |entry| (entry.map, entry.map2, entry.turbo)) {
         let pad = pad_with_turbo(app.held_buttons(), &map, turbo);
         let pad2 = pad_with_turbo(app.held_buttons(), &map2, turbo);
+        // Player two's keyboard is the NES's second pad, live only while the Four Score makes
+        // four players real: the N64 advertises four players too, but has one keyboard layout.
+        let second = app.system() == Some(SystemKind::Nes);
         if let Some(machine) = app.machine_mut() {
             machine.set_buttons(pad);
-            // Player two's keyboard is a second pad, live only while the Four Score makes four
-            // players real (#108).
-            if machine.capabilities().has(Capability::FourPlayers) {
+            if second && machine.capabilities().has(Capability::FourPlayers) {
                 machine.set_buttons_for(1, pad2);
             }
         }
