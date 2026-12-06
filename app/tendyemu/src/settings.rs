@@ -152,7 +152,7 @@ fn visible(row: Row, running: Option<SystemKind>, config: &Config) -> bool {
     }
 }
 
-const REWIND_CHOICES: [&str; 5] = ["0", "5", "10", "30", "60"];
+const REWIND_CHOICES: [&str; 6] = ["0", "5", "10", "30", "60", "120"];
 const CONSOLE_CHOICES: [&str; 4] = ["auto", "dmg", "cgb", "sgb"];
 const BOOT_CHOICES: [&str; 3] = ["off", "builtin", "file"];
 

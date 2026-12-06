@@ -576,3 +576,56 @@ fn rewind_policy_offers_every_system_including_n64() {
     }
     assert!(rewind::snapshots() > 0, "GB records snapshots again");
 }
+
+#[test]
+fn the_rewind_row_offers_120_seconds_and_keeps_it() {
+    // #97: the source app offered 0/5/10/30/60/120, and the ring holds the whole span.
+    let scratch = Scratch::new("120s");
+    let rom = scratch.rom("long-rewind.gb", &gb_rom());
+    let mut app = App::new(scratch.paths());
+    app.open(&rom).expect("the built cartridge opens");
+
+    let rewind_at = |app: &App| {
+        settings::rows(app)
+            .iter()
+            .position(|row| row.label == settings::label(settings::Row::Rewind))
+            .expect("the Emulation page offers Rewind")
+    };
+    let mut at = rewind_at(&app);
+    for _ in 0..6 {
+        if settings::rows(&app)[at].value == "120 s" {
+            break;
+        }
+        assert!(settings::on_row(
+            &mut app,
+            at,
+            RowAct::Step(settings::Direction::Right)
+        ));
+        at = rewind_at(&app);
+    }
+    assert_eq!(
+        settings::rows(&app)[at].value,
+        "120 s",
+        "the row reaches 120 seconds"
+    );
+    assert_eq!(
+        config::load(&scratch.paths())
+            .config
+            .get(config::APP, "rewind_seconds"),
+        Some("120"),
+        "and stores it"
+    );
+    // The Game page's own row names the span the ring holds.
+    assert_eq!(rewind::rows(&app)[0].value, "On — 120 s");
+    assert_eq!(rewind::budget_for(120), 12 * rewind::BYTE_BUDGET);
+
+    // A restart: the same folder, a new app, the same span.
+    let mut restarted = App::new(scratch.paths());
+    restarted.open(&rom).expect("the cartridge opens again");
+    assert_eq!(
+        rewind::rows(&restarted)[0].value,
+        "On — 120 s",
+        "the choice survives a restart"
+    );
+    assert!(rewind::enabled());
+}

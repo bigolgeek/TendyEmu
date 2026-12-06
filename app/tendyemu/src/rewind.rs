@@ -40,8 +40,17 @@ pub const SNAPSHOT_SPACING: u64 = 6;
 pub const SNAPSHOTS_PER_SEC: usize = 10;
 
 /// Bytes of snapshot the ring may hold at once. A 32 KiB save chip Game Boy frame is ~100 KiB and
-/// a Super NES frame ~250 KiB, so this holds ten seconds of either with room to spare.
+/// a Super NES frame ~250 KiB, so this holds ten seconds of either with room to spare. The measured
+/// value is the ten-second (`DEFAULT_SECONDS`) budget; a longer span scales it (see [`budget_for`]).
 pub const BYTE_BUDGET: usize = 128 * 1024 * 1024;
+
+/// Bytes the ring may hold for a span of `seconds`: the measured ten-second budget, in the same
+/// proportion. The ring grows only as frames are played, so a long span costs nothing until it is
+/// used; what it buys is that the span, not the budget, is what bounds the history (#97).
+pub fn budget_for(seconds: u64) -> usize {
+    let spans = (seconds / DEFAULT_SECONDS).max(1) as usize;
+    BYTE_BUDGET.saturating_mul(spans)
+}
 
 /// The span §6.2 asks for when the settings file says nothing (`rewind_seconds`).
 pub const DEFAULT_SECONDS: u64 = 10;
@@ -441,7 +450,10 @@ impl Session {
         Session {
             system: None,
             rom: None,
-            ring: Ring::new(DEFAULT_SECONDS as usize * SNAPSHOTS_PER_SEC, BYTE_BUDGET),
+            ring: Ring::new(
+                DEFAULT_SECONDS as usize * SNAPSHOTS_PER_SEC,
+                budget_for(DEFAULT_SECONDS),
+            ),
             seconds: DEFAULT_SECONDS,
             since: 0,
             last_frame: 0,
@@ -477,7 +489,7 @@ impl Session {
     fn set_seconds(&mut self, seconds: u64) {
         if seconds != self.seconds {
             self.seconds = seconds;
-            self.ring = Ring::new(seconds as usize * SNAPSHOTS_PER_SEC, BYTE_BUDGET);
+            self.ring = Ring::new(seconds as usize * SNAPSHOTS_PER_SEC, budget_for(seconds));
             self.since = 0;
         }
     }
@@ -555,10 +567,13 @@ pub fn rows(app: &App) -> Vec<Row> {
     if app.machine().is_none() || !policy(system).offered {
         return Vec::new();
     }
-    let (enabled, seconds, held) = SESSION.with(|cell| {
+    let (enabled, held) = SESSION.with(|cell| {
         let session = cell.borrow();
-        (session.enabled, session.seconds, session.ring.len())
+        (session.enabled, session.ring.len())
     });
+    // The span shown is the setting's, so changing the Rewind row on the Emulation page is
+    // visible here at once; the ring itself is resized on the next frame (#97).
+    let seconds = wanted_seconds(app);
     let toggle = if enabled {
         format!("On — {seconds} s")
     } else {
@@ -920,6 +935,20 @@ mod tests {
             assert_eq!(ring.pop(), Ok(Some(frames[n].clone())), "snapshot {n}");
         }
         assert_eq!(ring.pop(), Ok(None));
+    }
+
+    #[test]
+    fn a_long_span_scales_the_byte_budget_with_it() {
+        // #97: the measured budget is the ten-second one, so a 120 s ring is given twelve times
+        // it and holds the whole span instead of the budget truncating the history.
+        assert_eq!(budget_for(DEFAULT_SECONDS), BYTE_BUDGET);
+        assert_eq!(budget_for(120), 12 * BYTE_BUDGET);
+        let mut ring = Ring::new(120 * SNAPSHOTS_PER_SEC, budget_for(120));
+        for n in 0..1_200u32 {
+            ring.push(n.to_le_bytes().to_vec());
+        }
+        assert_eq!(ring.len(), 1_200, "the whole 120 s of snapshots is held");
+        assert_eq!(ring.pop(), Ok(Some(1_199u32.to_le_bytes().to_vec())));
     }
 
     #[test]
