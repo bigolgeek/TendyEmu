@@ -84,9 +84,14 @@ impl Machine {
         ticks
     }
 
-    /// 57 344 BGR555 words, row-major, top-left first.
+    /// The finished frame, row-major, top-left first: 256x224, 512x224, 256x239 or 512x239 words.
     pub fn frame(&self) -> &[u16] {
         self.bus.ppu.frame()
+    }
+
+    /// The picture's size, `(width, height)`, as `frame()` holds it.
+    pub fn frame_size(&self) -> (usize, usize) {
+        self.bus.ppu.frame_size()
     }
 
     pub fn frame_checksum(&self) -> u64 {

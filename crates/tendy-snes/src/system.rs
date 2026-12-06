@@ -95,7 +95,8 @@ impl System for Machine {
     }
 
     fn frame(&self) -> Frame<'_> {
-        Frame::new(crate::WIDTH, crate::HEIGHT, Machine::frame(self))
+        let (width, height) = Machine::frame_size(self);
+        Frame::new(width, height, Machine::frame(self))
     }
 
     fn drain_audio(&mut self, out: &mut [f32]) -> usize {

@@ -991,6 +991,16 @@ mod tests {
         assert_eq!(window_size(GAME_BOY, &three), (480, 456));
         assert_eq!(window_size(Picture::SGB, &three), (768, 696));
         assert_eq!(window_size(Picture::NES, &three), (768, 744));
+        // The two SNES picture shapes of #68: a 512-dot hi-res frame and a 239-line overscan one,
+        // both taken from the frame itself rather than a table of console sizes.
+        assert_eq!(
+            window_size(Picture::from_frame((512, 224)), &three),
+            (1536, 672 + BAR_H as i32)
+        );
+        assert_eq!(
+            window_size(Picture::from_frame((256, 239)), &three),
+            (768, 717 + BAR_H as i32)
+        );
         let without_bar = DisplayOptions {
             bar: false,
             ..three

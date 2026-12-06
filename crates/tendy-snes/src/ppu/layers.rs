@@ -80,9 +80,6 @@ fn draw_layer(
     sub: bool,
 ) {
     let big = regs.bgmode & (0x10 << index) != 0;
-    // Modes 5 and 6 are 512-wide on hardware; v1 renders the main screen's even dot of each
-    // pair, so output pixel `x` is source pixel `2x` (the UNVERIFIED row of the design).
-    let hires = mode == 5 || mode == 6;
     let mosaic_size = mosaic_size(regs, index);
     let row = usize::from(ppu.line) - 1;
     let source_y = if mosaic_size > 1 {
@@ -90,30 +87,84 @@ fn draw_layer(
     } else {
         row
     };
+    // In modes 5 and 6 the layer is fetched at 512 dots and de-interleaved: an even dot goes to the
+    // main screen and an odd dot to the sub (snes.nesdev.org "Backgrounds"/"High resolution": "the
+    // background layers are automatically de-interleaved into the main and sub-screens, rendering
+    // each tile at half its usual width, but with twice the density of pixels"). In the other modes
+    // both screens sample the same 256 dots.
+    let split = ppu.hires_split;
     for x in 0..WIDTH {
-        let source_x = if hires { x * 2 } else { x };
-        let source_x = if mosaic_size > 1 {
-            source_x - source_x % mosaic_size
+        let dot = if split { x * 2 } else { x };
+        let dot = if mosaic_size > 1 {
+            dot - dot % mosaic_size
         } else {
-            source_x
+            dot
         };
-        // Modes 2, 4 and 6 take a per-column offset from BG3's map entry.
-        let (add_x, add_y) = offset_per_tile(ppu, regs, mode, layer, source_x, source_y);
-        let hofs = i32::from(regs.bghofs[usize::from(index)]) + add_x;
-        let vofs = i32::from(regs.bgvofs[usize::from(index)]) + add_y;
-        let fetch_x = (source_x as i32 + hofs).max(0) as usize;
-        let fetch_y = (source_y as i32 + vofs).max(0) as usize;
-        let pixel = fetch(ppu, regs, index, depth, fetch_x, fetch_y, big, mode);
-        if pixel.index == 0 {
-            // Index 0 is transparent for every BG.
-            continue;
-        }
         if main {
-            colour::offer(&mut ppu.main[x], regs, Screen::Main, x, pixel);
+            draw_pixel(
+                ppu,
+                regs,
+                mode,
+                layer,
+                index,
+                depth,
+                x,
+                dot,
+                source_y,
+                big,
+                Screen::Main,
+            );
         }
         if sub {
-            colour::offer(&mut ppu.sub[x], regs, Screen::Sub, x, pixel);
+            let dot = if split { dot + 1 } else { dot };
+            draw_pixel(
+                ppu,
+                regs,
+                mode,
+                layer,
+                index,
+                depth,
+                x,
+                dot,
+                source_y,
+                big,
+                Screen::Sub,
+            );
         }
+    }
+}
+
+/// Offers `layer`'s pixel at source column `source_x` to `screen`'s column `x`.
+#[allow(clippy::too_many_arguments)]
+fn draw_pixel(
+    ppu: &mut Ppu,
+    regs: &PpuRegs,
+    mode: u8,
+    layer: Layer,
+    index: u8,
+    depth: u8,
+    x: usize,
+    source_x: usize,
+    source_y: usize,
+    big: bool,
+    screen: Screen,
+) {
+    // Modes 2, 4 and 6 take a per-column offset from BG3's map entry.
+    let (add_x, add_y) = offset_per_tile(ppu, regs, mode, layer, source_x, source_y);
+    let hofs = i32::from(regs.bghofs[usize::from(index)]) + add_x;
+    let vofs = i32::from(regs.bgvofs[usize::from(index)]) + add_y;
+    let fetch_x = (source_x as i32 + hofs).max(0) as usize;
+    let fetch_y = (source_y as i32 + vofs).max(0) as usize;
+    let pixel = fetch(ppu, regs, index, depth, fetch_x, fetch_y, big, mode);
+    if pixel.index == 0 {
+        // Index 0 is transparent for every BG.
+        return;
+    }
+    // Window positions are in 256-dot units in high resolution (fullsnes "Hires Notes": "Window
+    // X1/X2 coordinates are always counted in full-pixels"), which is `x`.
+    match screen {
+        Screen::Main => colour::offer(&mut ppu.main[x], regs, Screen::Main, x, pixel),
+        Screen::Sub => colour::offer(&mut ppu.sub[x], regs, Screen::Sub, x, pixel),
     }
 }
 

@@ -269,23 +269,47 @@ pub fn compose(ppu: &mut Ppu) {
     let mode = regs.bgmode & 7;
     let blank = regs.inidisp & 0x80 != 0;
     let brightness = regs.inidisp & 0x0F;
+    let width = ppu.frame_w;
     for x in 0..WIDTH {
         let main = ppu.main[x];
         let sub = ppu.sub[x];
-        let mut colour = resolve(ppu, &regs, mode, main);
-        if blank {
-            colour = 0;
+        if width > WIDTH {
+            // High resolution: "The main-screen appears on every even column, and the sub-screen
+            // appears on every odd column" (snes.nesdev.org "Backgrounds"/"High resolution").
+            ppu.line_out[x * 2] = finish(ppu, &regs, mode, x, main, sub, blank, brightness);
+            ppu.line_out[x * 2 + 1] = finish(ppu, &regs, mode, x, sub, main, blank, brightness);
         } else {
-            colour = math(ppu, &regs, mode, x as u8, main, sub, colour);
-            colour = brighten(colour, brightness);
+            ppu.line_out[x] = finish(ppu, &regs, mode, x, main, sub, blank, brightness);
         }
-        ppu.line_out[x] = colour;
     }
     let line = usize::from(ppu.line);
-    if (1..=224).contains(&line) {
-        let start = (line - 1) * WIDTH;
-        ppu.frame[start..start + WIDTH].copy_from_slice(&ppu.line_out);
+    if line >= 1 && line <= ppu.frame_h {
+        let start = (line - 1) * width;
+        ppu.frame[start..start + width].copy_from_slice(&ppu.line_out[..width]);
     }
+}
+
+/// One output pixel's colour from the pixel `front` and what lies behind it on the other screen.
+///
+/// `x` is the 256-dot column: the colour-math window (`$2131`'s enable sits beside `CGWSEL`'s
+/// 8-bit window in `$2130`) is counted in full pixels even when the frame is 512 wide.
+#[allow(clippy::too_many_arguments)]
+fn finish(
+    ppu: &Ppu,
+    regs: &PpuRegs,
+    mode: u8,
+    x: usize,
+    front: Pixel,
+    behind: Pixel,
+    blank: bool,
+    brightness: u8,
+) -> u16 {
+    let colour = resolve(ppu, regs, mode, front);
+    if blank {
+        return 0;
+    }
+    let colour = math(ppu, regs, mode, x as u8, front, behind, colour);
+    brighten(colour, brightness)
 }
 
 /// The 15-bit colour a pixel stands for: CGRAM, or the direct-colour word for a 256-colour BG when

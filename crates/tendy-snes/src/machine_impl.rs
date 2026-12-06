@@ -15,7 +15,7 @@ use crate::cart::Cartridge;
 use crate::machine::Machine as Core;
 use crate::picture::{BYTES_PER_PIXEL, bgr555_to_rgba};
 use crate::system::System as Source;
-use crate::{FPS, FRAME_PIXELS, HEIGHT, WIDTH};
+use crate::{FPS, MAX_FRAME_BYTES};
 
 /// The eight DSP voices, as the source's CHANNELS rows name them (`snes src/settings.rs`).
 const CHANNEL_NAMES: [&str; 8] = [
@@ -71,7 +71,7 @@ impl SnesMachine {
         let cart = Cartridge::with_board(rom, firmware, board).map_err(|why| why.to_string())?;
         Ok(SnesMachine {
             core: Core::new(cart),
-            rgba: vec![0; FRAME_PIXELS * BYTES_PER_PIXEL],
+            rgba: vec![0; MAX_FRAME_BYTES],
         })
     }
 }
@@ -118,8 +118,10 @@ impl Machine for SnesMachine {
     }
 
     fn frame(&mut self) -> Frame<'_> {
-        bgr555_to_rgba(self.core.frame(), &mut self.rgba);
-        Frame::new(WIDTH as u32, HEIGHT as u32, &self.rgba)
+        let (width, height) = self.core.frame_size();
+        let rgba = &mut self.rgba[..width * height * BYTES_PER_PIXEL];
+        bgr555_to_rgba(self.core.frame(), rgba);
+        Frame::new(width as u32, height as u32, rgba)
     }
 
     fn frame_checksum(&self) -> u64 {
