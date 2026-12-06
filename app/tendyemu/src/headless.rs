@@ -660,7 +660,26 @@ impl Command {
     /// next run keeps it (§6.2). `--no-audio` belongs to this run alone: it silences the mix, says
     /// `MUTED` in the bar, and leaves the sound setting to the rows that own it.
     pub fn apply(&self, app: &mut App) -> Result<(), String> {
-        let mut config = crate::config::load(app.paths()).config;
+        self.write_settings(app.paths())?;
+        if self.no_audio {
+            app.set_muted(true);
+        }
+        // The cable flags are stored for the cable UI (#98) and the trace flags for the trace
+        // panel (#48); until those land, a run that asks to trace says so instead of pretending.
+        if self.trace_pc || self.trace_swi.is_some() {
+            return Err(
+                "--trace-pc and --trace-swi are read; tracing arrives with the trace panel (#48)"
+                    .to_string(),
+            );
+        }
+        Ok(())
+    }
+
+    /// The start options that are settings: the `config.toml` keys the drawer's own rows read,
+    /// written to `paths`. The windowed path hands it the app's root; the headless sweep hands it
+    /// the root its machine will read, before the machine is built (#111).
+    fn write_settings(&self, paths: &crate::paths::Paths) -> Result<(), String> {
+        let mut config = crate::config::load(paths).config;
         let mut changed = false;
         if let Some(scale) = self.scale {
             config.set(crate::config::APP, "scale", scale.to_string());
@@ -694,19 +713,8 @@ impl Command {
             changed = true;
         }
         if changed {
-            crate::config::save(app.paths(), &config)
+            crate::config::save(paths, &config)
                 .map_err(|why| format!("settings not written: {why}"))?;
-        }
-        if self.no_audio {
-            app.set_muted(true);
-        }
-        // The cable flags are stored for the cable UI (#98) and the trace flags for the trace
-        // panel (#48); until those land, a run that asks to trace says so instead of pretending.
-        if self.trace_pc || self.trace_swi.is_some() {
-            return Err(
-                "--trace-pc and --trace-swi are read; tracing arrives with the trace panel (#48)"
-                    .to_string(),
-            );
         }
         Ok(())
     }
@@ -885,6 +893,12 @@ fn word_after(words: &mut impl Iterator<Item = String>, flag: &str) -> Result<St
 /// the report was printed (refusals are rows, not errors), 2 for a bad command line and 1 when the
 /// folder cannot be read.
 pub fn cli(args: &[OsString]) -> i32 {
+    cli_with(&crate::paths::Paths::default(), args)
+}
+
+/// [`cli`] with the settings root named, so a test can drive a whole sweep against a scratch
+/// folder instead of the live one.
+fn cli_with(paths: &crate::paths::Paths, args: &[OsString]) -> i32 {
     let command = match parse(args) {
         Ok(command) => command,
         Err(why) => {
@@ -901,7 +915,7 @@ pub fn cli(args: &[OsString]) -> i32 {
         print!("{HELP}");
         return 0;
     }
-    let Some(path) = command.path else {
+    let Some(path) = &command.path else {
         eprintln!("tendyemu: --headless needs a file or a folder");
         eprintln!("{USAGE}");
         return 2;
@@ -912,12 +926,18 @@ pub fn cli(args: &[OsString]) -> i32 {
         return 1;
     }
     let mut code = 0;
+    // #111: the start options are settings the sweep's own machine reads, so they reach the file
+    // before the machine is built. The windowed path applies them the same way, to its app.
+    if let Err(why) = command.write_settings(paths) {
+        eprintln!("tendyemu: {why}");
+        return 2;
+    }
     if path.is_dir() {
         if command.screenshot.is_some() {
             eprintln!("screenshot: --screenshot takes one file, not a folder");
             return 2;
         }
-        match sweep(&path, &options) {
+        match sweep(path, &options) {
             Ok(report) => {
                 println!("{report}");
             }
@@ -927,7 +947,7 @@ pub fn cli(args: &[OsString]) -> i32 {
             }
         }
     } else {
-        let (outcome, picture) = run_file_picture(&path, &options, command.screenshot.is_some());
+        let (outcome, picture) = run_file_picture(path, &options, command.screenshot.is_some());
         let report = Report::new(options, vec![outcome]);
         println!("{report}");
         if let Some(file) = &command.screenshot {
@@ -958,7 +978,7 @@ pub fn cli(args: &[OsString]) -> i32 {
         );
     }
     if command.write_config {
-        match write_config(&crate::paths::Paths::default()) {
+        match write_config(paths) {
             Ok(()) => println!("settings: written"),
             Err(why) => {
                 eprintln!("{why}");
@@ -996,6 +1016,58 @@ mod tests {
         for name in ["a.srm", "a.sav", "notes.txt", "a.png", "no-extension"] {
             assert!(!is_rom_name(name), "{name}");
         }
+    }
+
+    /// An iNES cartridge: NOPs in PRG, an empty CHR bank and the vectors at $8000.
+    fn nes_rom() -> Vec<u8> {
+        let mut rom = vec![b'N', b'E', b'S', 0x1A, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        rom.extend(std::iter::repeat_n(0xEAu8, 16 * 1024));
+        rom.extend(std::iter::repeat_n(0x00u8, 8 * 1024));
+        let vectors = 16 + 16 * 1024 - 6;
+        for at in [vectors, vectors + 2, vectors + 4] {
+            rom[at] = 0x00;
+            rom[at + 1] = 0x80;
+        }
+        rom
+    }
+
+    /// A settings root of this test's own, empty.
+    fn scratch_paths(name: &str) -> crate::paths::Paths {
+        let paths = crate::paths::Paths::new(
+            std::env::temp_dir().join(format!("tendyemu-headless-{name}-{}", std::process::id())),
+        );
+        let _ = std::fs::remove_dir_all(paths.root());
+        std::fs::create_dir_all(paths.root()).expect("the scratch folder is writable");
+        paths
+    }
+
+    /// #111: the sweep used to exit before the start options were applied, so `--ram-init ones
+    /// --seed 7 --write-config` wrote a settings file without them and the console read zeros.
+    #[test]
+    fn a_sweep_writes_the_start_options_before_it_reads_the_settings() {
+        let paths = scratch_paths("power-on");
+        let rom = paths.root().join("power-on.nes");
+        std::fs::write(&rom, nes_rom()).expect("the ROM is written");
+        let code = cli_with(
+            &paths,
+            &[
+                "--headless".into(),
+                "--frames".into(),
+                "1".into(),
+                "--ram-init".into(),
+                "ones".into(),
+                "--seed".into(),
+                "7".into(),
+                "--write-config".into(),
+                rom.into(),
+            ],
+        );
+        assert_eq!(code, 0);
+        let written =
+            std::fs::read_to_string(paths.config_file()).expect("the settings file is written");
+        assert!(written.contains("ram_init = \"ones\""), "{written}");
+        assert!(written.contains("seed = 7"), "{written}");
+        let _ = std::fs::remove_dir_all(paths.root());
     }
 
     #[test]
