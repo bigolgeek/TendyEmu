@@ -176,7 +176,7 @@ impl Port {
         let pad = match self.device {
             DeviceKind::None => return 0,
             DeviceKind::Pad => self.pads[0],
-            DeviceKind::Multitap => self.pads[if select { 2 } else { 0 }],
+            DeviceKind::Multitap => self.pads[if select { 0 } else { 2 }],
             DeviceKind::Mouse => return self.mouse_bit(index),
             DeviceKind::Scope => return self.scope_bit(index),
         };
@@ -190,7 +190,7 @@ impl Port {
             // Decision: "bit 1 is the attached device's pin-5 line, `0` when it has none".
             DeviceKind::None | DeviceKind::Pad | DeviceKind::Mouse | DeviceKind::Scope => 0,
             DeviceKind::Multitap => {
-                let pad = self.pads[if select { 3 } else { 1 }];
+                let pad = self.pads[if select { 1 } else { 3 }];
                 // The report extends each pad with one "connected" bit, which is 1 for every pad
                 // this model has: snes.nesdev.org "Multitap": "extends the report of each
                 // controller with 1 extra bit indicating whether a controller is connected (1)".
@@ -461,8 +461,8 @@ impl Joypad {
     /// `$4017` are open bus (fullsnes "SNES Unpredictable Things"); `$4017` bits 4-2 are grounded,
     /// so they read 1.
     ///
-    /// `select` is `WRIO` bit 7: 0 reads a multitap's pads 2/3, 1 its pads 4/5 (fullsnes MP5:
-    /// "[4201h].Bit7=0 ;-select Player 4/5 ... [4201h].Bit7=1").
+    /// `select` is `WRIO` bit 7: 1 reads a multitap's pads 2/3, 0 its pads 4/5 (fullsnes MP5:
+    /// "[4201h].Bit7=0 ;-select Player 4/5 ... [4201h].Bit7=1 ;-select Player 2/3").
     pub fn read_manual(&mut self, addr: Addr, mdr: u8, select: bool) -> u8 {
         let port2 = addr.offset() & 1 != 0;
         let port = if port2 {

@@ -391,8 +391,9 @@ fn multitap_detect_and_read() {
     input.pads[1] = Buttons::B; // pad 2
     input.pads[2] = Buttons::A; // pad 3
     machine.set_input(&input);
-    // WRIO bit 7 selects pads 2/3 (0) or 4/5 (1); the reset value is $FF, so clear it.
-    machine.bus.io.wrio = 0;
+    // WRIO bit 7 selects pads 2/3 (1) or 4/5 (0); the reset value is $FF, so it already
+    // puts the auto-read on pads 2/3.
+    machine.bus.io.wrio = 0x80;
 
     machine.bus.write(Addr::new(0, 0x4016), 0x01);
     let mut a = 0u8;
@@ -431,9 +432,9 @@ fn multitap_detect_and_read() {
 }
 
 #[test]
-fn multitap_wrio_bit7_selects_pads_4_and_5() {
-    // fullsnes MP5: "[4201h].Bit7=0 ;-select Player 4/5 ... [4201h].Bit7=1" — with bit 7 set the
-    // manual read returns pads 4/5 instead of 2/3.
+fn multitap_wrio_bit7_clear_selects_pads_4_and_5() {
+    // fullsnes MP5: "[4201h].Bit7=0 ;-select Player 4/5 ... [4201h].Bit7=1 ;-select Player 2/3" —
+    // with bit 7 clear the manual read returns pads 4/5 instead of 2/3.
     let mut machine = fresh();
     machine
         .set_ports(DeviceKind::Pad, DeviceKind::Multitap)
@@ -444,11 +445,11 @@ fn multitap_wrio_bit7_selects_pads_4_and_5() {
     input.pads[3] = Buttons::START; // pad 4
     input.pads[4] = Buttons::SELECT; // pad 5
     machine.set_input(&input);
-    machine.bus.io.wrio = 0x80;
+    machine.bus.io.wrio = 0;
     machine.bus.write(Addr::new(0, 0x4016), 0x01);
     machine.bus.write(Addr::new(0, 0x4016), 0x00);
     // Pads 4 and 5 are the two data lines in the same sixteen clocks: bit 0 is pad 4 and bit 1
-    // pad 5, exactly as pads 2/3 are with bit 7 clear.
+    // pad 5, exactly as pads 2/3 are with bit 7 set.
     let mut pad4 = 0u16;
     let mut pad5 = 0u16;
     for _ in 0..16 {
