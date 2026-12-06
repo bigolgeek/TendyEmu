@@ -275,6 +275,56 @@ fn a_state_from_the_previous_layout_version_is_refused_by_the_version_it_names()
 }
 
 #[test]
+fn an_nsf2_non_returning_init_keeps_its_registers_across_the_nmi() {
+    // Non-returning INIT (NSF2 bit 5): the first call (Y = $80) returns; the second (Y = $81)
+    // parks with A/X/Y set. PLAY deliberately clobbers all three — NSF2 §Non-Returning INIT puts
+    // saving and restoring A, X and Y on the player's NMI wrapper — and counts its calls.
+    let mut program = vec![0u8; 0x2000];
+    let init = [
+        0xC0, 0x81, // CPY #$81
+        0xF0, 0x01, // BEQ park
+        0x60, // RTS (the first call)
+        0xA9, 0x11, // park: LDA #$11
+        0xA2, 0x22, // LDX #$22
+        0xA0, 0x33, // LDY #$33
+        0x4C, 0x0B, 0x80, // JMP $800B
+    ];
+    program[..init.len()].copy_from_slice(&init);
+    let play = [
+        0xA9, 0xAA, // LDA #$AA
+        0xA2, 0xBB, // LDX #$BB
+        0xA0, 0xCC, // LDY #$CC
+        0xEE, 0x02, 0x03, // INC $0302
+        0x60, // RTS
+    ];
+    program[0x1000..0x1000 + play.len()].copy_from_slice(&play);
+
+    let mut rom = nsf(0x8000, 0x8000, 0x9000, &program);
+    rom[5] = 2; // NSF2
+    rom[0x7C] = 0x20; // non-returning INIT
+    let mut nes = boot(&rom, 1);
+    nes.run_frame();
+    let sp = nes.cpu.sp;
+    for _ in 0..4 {
+        nes.run_frame();
+    }
+    assert!(
+        nes.bus.ram[0x0302] > 1,
+        "PLAY runs from the NMI: {} calls",
+        nes.bus.ram[0x0302]
+    );
+    assert_eq!(
+        (nes.cpu.a, nes.cpu.x, nes.cpu.y),
+        (0x11, 0x22, 0x33),
+        "the wrapper saves and restores A, X and Y around PLAY"
+    );
+    assert_eq!(
+        nes.cpu.sp, sp,
+        "the wrapper leaves the stack exactly as the interrupted INIT left it"
+    );
+}
+
+#[test]
 fn a_chip_without_an_nsf_hook_is_still_refused() {
     for flags in [0x40u8, 0x80] {
         let mut rom = nsf(0x8000, 0x8000, 0x9000, &contract_program());

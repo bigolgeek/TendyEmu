@@ -60,7 +60,8 @@ state_len@3000 = 138372
 roundtrip@3000 = ok
 
 [nes/nsf]
-audio@600 = fa277e0d401e0849
+# moved on purpose: the NSF2 NMI wrapper now saves A/X/Y around PLAY (#147)
+audio@600 = 21217e202618d9bc
 audio_peak@600 = 0.234876
 roundtrip@600 = ok
 # skipped: fds-bios.rom not in TENDY_TEST_ROMS
