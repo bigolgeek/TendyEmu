@@ -128,6 +128,7 @@ pub const RESERVED: &[(Key, &str)] = &[
     ("F6", "takes a screenshot"),
     ("F7", "loads the selected state"),
     ("F8", "rewinds while held"),
+    ("F9", "starts and stops a recording"),
     ("F11", "opens and closes the drawer"),
     ("Escape", "opens and closes the drawer"),
 ];

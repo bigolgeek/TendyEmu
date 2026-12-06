@@ -389,6 +389,55 @@ fn gif_records_each_system() {
 }
 
 #[test]
+fn f9_starts_and_stops_a_recording_as_the_row_does() {
+    let scratch = Scratch::new("f9");
+    let rom = scratch.rom("f9.gb", &gb_rom());
+    let mut app = App::new(scratch.paths());
+    app.open(&rom).expect("the built cartridge opens");
+    // Pick WAV by its label; the choice is a session preference shared by every game.
+    for _ in 0..5 {
+        if record::rows(&app)[0].value == "WAV" {
+            break;
+        }
+        assert!(record::on_row(
+            &mut app,
+            0,
+            RowAct::Step(tendyemu::settings::Direction::Right)
+        ));
+    }
+    assert_eq!(record::rows(&app)[1].label, "Start recording");
+    assert!(!record::recording());
+
+    assert!(app.hotkey("F9"), "F9 is the window's key");
+    assert!(record::recording(), "F9 started the capture");
+    assert_eq!(
+        record::rows(&app)[1].label,
+        "Stop recording",
+        "the drawer row follows the key"
+    );
+    let started = app.notice().expect("the start is named").text.clone();
+    assert!(started.starts_with("recording "), "{started}");
+
+    run(&mut app, 1.0);
+    assert!(app.hotkey("F9"), "a second F9 stops it");
+    assert!(!record::recording(), "the capture is closed");
+
+    let dir = scratch.paths().recordings_dir(SystemKind::Gb);
+    let files = files_in(&dir, "wav");
+    assert_eq!(files.len(), 1, "one WAV in {}", dir.display());
+    let name = files[0]
+        .file_name()
+        .expect("a file name")
+        .to_string_lossy()
+        .into_owned();
+    let notice = app.notice().expect("the stop is named").text.clone();
+    assert!(
+        notice.starts_with("recording saved ") && notice.contains(&name),
+        "the stop names {name} as the row does: {notice}"
+    );
+}
+
+#[test]
 fn the_bar_names_a_capture_while_it_runs() {
     // #151: a player who forgets a recording is on fills the disk, so the bar says so for as
     // long as one runs, for both capture paths.

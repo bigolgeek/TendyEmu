@@ -1002,20 +1002,26 @@ pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
             if act != RowAct::Activate {
                 return false;
             }
-            if recording() {
-                stop(app);
-            } else if let Err(why) = start(app) {
-                app.show_notice(format!("recording not started: {why}"), true);
-            }
-            true
+            toggle(app)
         }
         _ => false,
     }
 }
 
-/// Whether a capture is running. The status bar reads this (#151).
+/// Whether a capture is running. The status bar reads this (#151), and F9 asks it (#93).
 pub fn recording() -> bool {
     SESSION.with(|cell| cell.borrow().recorder.is_some())
+}
+
+/// Starts the chosen capture, or stops the one running: the same path the Video page's
+/// `Start recording` row takes, and what `F9` does (#93).
+pub fn toggle(app: &mut App) -> bool {
+    if recording() {
+        stop(app);
+    } else if let Err(why) = start(app) {
+        app.show_notice(format!("recording not started: {why}"), true);
+    }
+    true
 }
 
 /// Starts capturing the running game in the chosen mode.

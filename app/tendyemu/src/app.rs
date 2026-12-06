@@ -202,8 +202,8 @@ impl App {
 
     /// The session keys by name, one action each: `P` pause, `F2`/`]` the next speed,
     /// `F3`/`[` the previous speed, `M` mute, `F5` save the selected state slot, `F7` load it,
-    /// `R` reset, `F6` screenshot, `F1` the status bar, `F11` the drawer. `false` for a key this
-    /// window does not use, or for a slot key with no game (#82).
+    /// `R` reset, `F6` screenshot, `F9` start and stop a recording, `F1` the status bar, `F11` the
+    /// drawer. `false` for a key this window does not use, or for a slot key with no game (#82).
     pub fn hotkey(&mut self, key: &str) -> bool {
         // #74: a game button keeps its key; the window's own key does nothing while one is bound
         // to it, so the player never gets two actions from one press.
@@ -228,6 +228,8 @@ impl App {
             // #82: the four keys the old apps had. R asks nothing, as a reset is not a save.
             "R" => self.reset(),
             "F6" => screenshot::take(self),
+            // #93: F9 is the Video page's Start/Stop recording row, in one key.
+            "F9" => record::toggle(self),
             "F1" => settings::toggle_status_bar(self),
             "F11" => self.toggle_drawer(),
             _ => false,
