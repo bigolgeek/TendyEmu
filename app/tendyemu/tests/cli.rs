@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use tendyemu::app::App;
+use tendyemu::config;
 use tendyemu::display;
 use tendyemu::headless;
 use tendyemu::paths::Paths;
@@ -97,9 +98,222 @@ fn help_lists_every_flag_including_headless() {
         "--blank-frames",
         "--sample",
         "--any-frame",
+        // #101: the flags this wave started reading.
+        "--boot-rom",
+        "--cgb",
+        "--sgb",
+        "--link",
+        "--link-port",
+        "--trace-pc",
+        "--trace-swi",
+        "--screenshot",
+        "--write-config",
+        "--audio-stats",
+        "--palette",
+        "--crop-top",
+        "--crop-bottom",
+        "--crop-side",
+        "--aspect",
+        "--ntsc",
+        "--crt",
+        "--sprite-limit",
+        "--ram-init",
+        "--four-score",
+        "--vs-dip",
+        "--seed",
     ] {
         assert!(text.contains(flag), "--help does not list {flag}:\n{text}");
     }
+}
+
+/// A 32 KiB Game Boy cartridge: a title, a valid header checksum and no mapper.
+fn gb_rom() -> Vec<u8> {
+    let mut rom = vec![0u8; 0x8000];
+    rom[0x100..0x104].copy_from_slice(&[0x00, 0xC3, 0x50, 0x01]);
+    rom[0x134..0x13C].copy_from_slice(b"CLIFLAGS");
+    let mut sum = 0u8;
+    for byte in &rom[0x134..=0x14C] {
+        sum = sum.wrapping_sub(*byte).wrapping_sub(1);
+    }
+    rom[0x14D] = sum;
+    rom
+}
+
+#[test]
+fn the_flags_this_wave_added_parse_and_a_bad_value_names_its_flag() {
+    // #101: every flag the parity notes listed as unread is read now.
+    let command = headless::parse(&args(&[
+        "--headless",
+        "--screenshot",
+        "shot.png",
+        "--write-config",
+        "--audio-stats",
+        "--frames",
+        "2",
+        "a.gb",
+    ]))
+    .expect("a good headless line");
+    assert_eq!(command.screenshot, Some(PathBuf::from("shot.png")));
+    assert!(command.write_config);
+    assert!(command.audio_stats);
+
+    let command = headless::parse(&args(&[
+        "--cgb",
+        "--link",
+        "server",
+        "--link-port",
+        "8765",
+        "--palette",
+        "composite",
+        "--crop-top",
+        "8",
+        "--crop-side",
+        "8",
+        "--aspect",
+        "4:3",
+        "--ntsc",
+        "--crt",
+        "off",
+        "--sprite-limit",
+        "on",
+        "--ram-init",
+        "ones",
+        "--four-score",
+        "--vs-dip",
+        "3",
+        "--seed",
+        "7",
+        "--trace-pc",
+        "--trace-swi",
+        "4",
+        "a.nes",
+    ]))
+    .expect("every flag the wave added is read");
+    assert!(command.cgb);
+    assert_eq!(command.link_role.as_deref(), Some("server"));
+    assert_eq!(command.link_port, Some(8765));
+    assert!(command.trace_pc);
+    assert_eq!(command.trace_swi, Some(4));
+    for (key, value) in [
+        ("palette", "composite"),
+        ("crop_top", "8"),
+        ("crop_side", "8"),
+        ("aspect", "4:3"),
+        ("ntsc", "true"),
+        ("crt", "off"),
+        ("sprite_limit", "on"),
+        ("ram_init", "ones"),
+        ("four_score", "true"),
+        ("vs_dip", "3"),
+        ("seed", "7"),
+    ] {
+        assert!(
+            command.nes_settings.contains(&(key, value.to_string())),
+            "{key} = {value} was not read: {:?}",
+            command.nes_settings
+        );
+    }
+
+    // A bad value is refused by name, whatever flag it belongs to.
+    for (line, flag) in [
+        (&["--link", "peer"][..], "--link"),
+        (&["--link-port", "0"][..], "--link-port"),
+        (&["--link-port", "70000"][..], "--link-port"),
+        (&["--aspect", "wide"][..], "--aspect"),
+        (&["--ram-init", "seven"][..], "--ram-init"),
+        (&["--crop-top", "999"][..], "--crop-top"),
+        (&["--trace-swi", "x"][..], "--trace-swi"),
+        (&["--cgb", "--sgb"][..], "--cgb"),
+        (&["--screenshot", "shot.png"][..], "--screenshot"),
+        (&["--write-config"][..], "--write-config"),
+        (&["--boot-rom", "no-such-file.bin"][..], "--boot-rom"),
+    ] {
+        let why = headless::parse(&args(line)).expect_err(&format!("{line:?} is a bad line"));
+        assert!(why.contains(flag), "{line:?}: {why}");
+    }
+}
+
+#[test]
+fn the_start_flags_write_the_settings_they_name() {
+    // #101: the boot ROM, console, cable and NES flags are settings the drawer already owns, so
+    // the window starts under the values the line named.
+    let scratch = Scratch::new("start-flags");
+    let paths = scratch.paths();
+    let boot = scratch.root.join("boot.bin");
+    fs::write(&boot, vec![0u8; 256]).expect("the boot ROM is writable");
+    let boot = boot.to_str().expect("the path is text").to_string();
+    let command = headless::parse(&args(&[
+        "--boot-rom",
+        &boot,
+        "--cgb",
+        "--link",
+        "client",
+        "--link-port",
+        "9000",
+        "--palette",
+        "composite",
+        "--four-score",
+        "--ram-init",
+        "random",
+        "a.gb",
+    ]))
+    .expect("a good line");
+    let mut app = App::new(paths.clone());
+    command.apply(&mut app).expect("the start flags apply");
+
+    let file = config::load(&paths).config;
+    assert_eq!(file.get("gb", "boot_rom"), Some(boot.as_str()));
+    assert_eq!(file.get("gb", "boot_choice"), Some("file"));
+    assert_eq!(file.get("gb", "console"), Some("cgb"));
+    assert_eq!(file.get("gb", "link_role"), Some("client"));
+    assert_eq!(file.get("gb", "link_port"), Some("9000"));
+    assert_eq!(file.get("nes", "palette"), Some("composite"));
+    assert_eq!(file.get("nes", "four_score"), Some("true"));
+    assert_eq!(file.get("nes", "ram_init"), Some("random"));
+}
+
+#[test]
+fn a_headless_run_writes_a_png_and_the_settings_file() {
+    // #101: `--screenshot` keeps the last frame and writes it as a PNG; `--write-config` leaves
+    // the settings file the run read.
+    let scratch = Scratch::new("headless-writes");
+    let rom = scratch.root.join("game.gb");
+    fs::write(&rom, gb_rom()).expect("the cartridge is writable");
+    let options = headless::Options {
+        frames: 4,
+        long: 4,
+        any_frame: false,
+    };
+    let (outcome, picture) = headless::run_file_picture(&rom, &options, true);
+    assert_eq!(outcome.frames, 4, "the run went the frames asked for");
+    assert!(
+        matches!(
+            outcome.verdict,
+            headless::Verdict::Draws { .. } | headless::Verdict::Blank
+        ),
+        "{:?}",
+        outcome.verdict
+    );
+    let picture = picture.expect("the run kept its last frame");
+    assert_eq!(
+        picture.rgba.len(),
+        (picture.width * picture.height) as usize * 4,
+        "one RGBA pixel per point"
+    );
+    let file = scratch.root.join("shot.png");
+    tendyemu::screenshot::write_png(&file, picture.width, picture.height, &picture.rgba)
+        .expect("the PNG writes");
+    let bytes = fs::read(&file).expect("the PNG is readable");
+    assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"), "the file is a PNG");
+
+    let paths = scratch.paths();
+    config::write_value(&paths, "gb", "console", "dmg").expect("a key is stored");
+    headless::write_config(&paths).expect("the settings file writes");
+    assert_eq!(
+        config::load(&paths).config.get("gb", "console"),
+        Some("dmg"),
+        "the settings file holds the key the run read"
+    );
 }
 
 #[test]
