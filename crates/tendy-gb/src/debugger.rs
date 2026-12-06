@@ -907,3 +907,112 @@ pub fn panel_shade(shade: u8) -> [u8; 4] {
 /// `main.rs`'s `DRAWER_BG` in bytes, so a texture's gaps and the rectangle it sits on are one
 /// colour.
 pub const PANEL_BG: [u8; 4] = [0x0A, 0x0A, 0x10, 0xFF];
+
+/// One instruction for the shared panel, in the shape the NES engine's `trace::insn` returns: the
+/// bytes it occupies and its text. The map is Pan Docs' "CPU Instruction Set"
+/// (`https://gbdev.io/pandocs/CPU_Instruction_Set.html`), written out compactly.
+///
+/// Uncovered, and drawn as their raw bytes: the whole `$CB` page, and the base opcodes the SM83
+/// leaves illegal (`$D3 $DB $DD $E3 $E4 $EB $EC $ED $F4 $FC $FD`).
+pub fn insn(peek: &mut dyn FnMut(u16) -> u8, pc: u16) -> (Vec<u8>, String) {
+    const R8: [&str; 8] = ["B", "C", "D", "E", "H", "L", "(HL)", "A"];
+    const RR: [&str; 4] = ["BC", "DE", "HL", "SP"];
+    const CC: [&str; 4] = ["NZ", "Z", "NC", "C"];
+    const ALU: [&str; 8] = ["ADD A", "ADC A", "SUB", "SBC A", "AND", "XOR", "OR", "CP"];
+    let b = [peek(pc), peek(pc.wrapping_add(1)), peek(pc.wrapping_add(2))];
+    let op = b[0];
+    let imm8 = b[1];
+    let imm16 = u16::from_le_bytes([b[1], b[2]]);
+    let rel = |offset: u8| {
+        u32::from(
+            pc.wrapping_add(2)
+                .wrapping_add_signed(i16::from(offset as i8)),
+        )
+    };
+    let (len, text) = match op {
+        0x00 => (1, "NOP".to_string()),
+        0x02 => (1, "LD (BC),A".to_string()),
+        0x08 => (3, format!("LD (${imm16:04X}),SP")),
+        0x0A => (1, "LD A,(BC)".to_string()),
+        0x10 => (2, "STOP".to_string()),
+        0x12 => (1, "LD (DE),A".to_string()),
+        0x1A => (1, "LD A,(DE)".to_string()),
+        0x22 => (1, "LD (HL+),A".to_string()),
+        0x2A => (1, "LD A,(HL+)".to_string()),
+        0x32 => (1, "LD (HL-),A".to_string()),
+        0x3A => (1, "LD A,(HL-)".to_string()),
+        0x07 => (1, "RLCA".to_string()),
+        0x0F => (1, "RRCA".to_string()),
+        0x17 => (1, "RLA".to_string()),
+        0x1F => (1, "RRA".to_string()),
+        0x27 => (1, "DAA".to_string()),
+        0x2F => (1, "CPL".to_string()),
+        0x37 => (1, "SCF".to_string()),
+        0x3F => (1, "CCF".to_string()),
+        0x76 => (1, "HALT".to_string()),
+        0xD9 => (1, "RETI".to_string()),
+        0xE0 => (2, format!("LDH (${imm8:02X}),A")),
+        0xE2 => (1, "LD (C),A".to_string()),
+        0xE8 => (2, format!("ADD SP,{:+}", imm8 as i8)),
+        0xE9 => (1, "JP HL".to_string()),
+        0xEA => (3, format!("LD (${imm16:04X}),A")),
+        0xF0 => (2, format!("LDH A,(${imm8:02X})")),
+        0xF2 => (1, "LD A,(C)".to_string()),
+        0xF3 => (1, "DI".to_string()),
+        0xF8 => (2, format!("LD HL,SP{:+}", imm8 as i8)),
+        0xF9 => (1, "LD SP,HL".to_string()),
+        0xFA => (3, format!("LD A,(${imm16:04X})")),
+        0xFB => (1, "EI".to_string()),
+        0x01 | 0x11 | 0x21 | 0x31 => (3, format!("LD {},${imm16:04X}", RR[usize::from(op >> 4)])),
+        0x03 | 0x13 | 0x23 | 0x33 => (1, format!("INC {}", RR[usize::from(op >> 4)])),
+        0x0B | 0x1B | 0x2B | 0x3B => (1, format!("DEC {}", RR[usize::from(op >> 4)])),
+        0x09 | 0x19 | 0x29 | 0x39 => (1, format!("ADD HL,{}", RR[usize::from(op >> 4)])),
+        0x04..=0x3C if op & 7 == 4 => (1, format!("INC {}", R8[usize::from(op >> 3)])),
+        0x05..=0x3D if op & 7 == 5 => (1, format!("DEC {}", R8[usize::from(op >> 3)])),
+        0x06..=0x3E if op & 7 == 6 => (2, format!("LD {},${imm8:02X}", R8[usize::from(op >> 3)])),
+        0x18 => (2, format!("JR ${:04X}", rel(imm8))),
+        0x20 | 0x28 | 0x30 | 0x38 => (
+            2,
+            format!("JR {},${:04X}", CC[usize::from((op >> 3) & 3)], rel(imm8)),
+        ),
+        0x40..=0x7F => (
+            1,
+            format!(
+                "LD {},{}",
+                R8[usize::from((op >> 3) & 7)],
+                R8[usize::from(op & 7)]
+            ),
+        ),
+        0x80..=0xBF => (
+            1,
+            format!(
+                "{},{}",
+                ALU[usize::from((op >> 3) & 7)],
+                R8[usize::from(op & 7)]
+            ),
+        ),
+        0xC0 | 0xC8 | 0xD0 | 0xD8 => (1, format!("RET {}", CC[usize::from((op >> 3) & 3)])),
+        0xC1 | 0xD1 | 0xE1 | 0xF1 => (1, format!("POP {}", RR[usize::from((op >> 4) & 3)])),
+        0xC3 => (3, format!("JP ${imm16:04X}")),
+        0xC4 | 0xCC | 0xD4 | 0xDC => (
+            3,
+            format!("CALL {},${imm16:04X}", CC[usize::from((op >> 3) & 3)]),
+        ),
+        0xC5 | 0xD5 | 0xE5 | 0xF5 => (1, format!("PUSH {}", RR[usize::from((op >> 4) & 3)])),
+        0xC6 | 0xCE | 0xD6 | 0xDE | 0xE6 | 0xEE | 0xF6 | 0xFE => (
+            2,
+            format!("{},${imm8:02X}", ALU[usize::from((op >> 3) & 7)]),
+        ),
+        0xC7 | 0xCF | 0xD7 | 0xDF | 0xE7 | 0xEF | 0xF7 | 0xFF => {
+            (1, format!("RST ${:02X}", op & 0x38))
+        }
+        0xC9 => (1, "RET".to_string()),
+        0xCA | 0xC2 | 0xDA | 0xD2 => (
+            3,
+            format!("JP {},${imm16:04X}", CC[usize::from((op >> 3) & 3)]),
+        ),
+        0xCD => (3, format!("CALL ${imm16:04X}")),
+        _ => (1, format!("db ${op:02X}")),
+    };
+    (b[..len].to_vec(), text)
+}
