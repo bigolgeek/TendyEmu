@@ -8,6 +8,7 @@ pub mod cic;
 pub mod controller;
 pub mod core_impl;
 pub mod cpu;
+pub mod debugger;
 pub mod machine;
 pub mod mi;
 pub mod pi;

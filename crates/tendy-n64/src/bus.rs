@@ -279,6 +279,24 @@ impl N64Bus {
         }
     }
 
+    /// A side-effect-free byte for the debugger's memory view: RDRAM, the RSP's DMEM/IMEM, the
+    /// cartridge's ROM and its save chip, all read from their own arrays. `None` for the MMIO
+    /// registers (a read latches or clocks one) and for open bus.
+    pub fn peek(&self, paddr: u32) -> Option<u8> {
+        if paddr >= 0xC000_0000 {
+            return None;
+        }
+        // MIPS kseg0/kseg1 (`n64brew`, "Memory map"): the top three bits are stripped.
+        let paddr = paddr & 0x1FFF_FFFF;
+        match paddr {
+            0x0000_0000..=0x03EF_FFFF => Some(self.rdram.read_u8(paddr)),
+            0x0400_0000..=0x0403_FFFF => Some(self.rsp.read_mem_u8(paddr)),
+            CART_DOM2_START..=0x0FFF_FFFF => Some(self.save.read_u8(paddr)),
+            CART_ROM_START..=0x1FBF_FFFF => Some(Pi::read_cart_rom_byte(&self.rom, paddr)),
+            _ => None,
+        }
+    }
+
     #[inline]
     fn read_byte_non_rdram(&mut self, paddr: u32) -> u8 {
         match paddr {

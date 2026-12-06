@@ -357,13 +357,23 @@ impl std::error::Error for StateRefusal {}
 pub struct DebugReg {
     /// The core's own name (`A`, `PC`, `R1`, `V0`).
     pub name: &'static str,
-    pub value: u32,
+    /// Eight bytes: a 64-bit machine's register needs the room (`VR4300`).
+    pub value: u64,
     /// 8, 16, 32 or 64: how many hex digits the panel writes.
     pub bits: u8,
 }
 
 impl DebugReg {
     pub const fn new(name: &'static str, value: u32, bits: u8) -> DebugReg {
+        DebugReg {
+            name,
+            value: value as u64,
+            bits,
+        }
+    }
+
+    /// A register wider than 32 bits.
+    pub const fn wide(name: &'static str, value: u64, bits: u8) -> DebugReg {
         DebugReg { name, value, bits }
     }
 

@@ -260,6 +260,55 @@ impl Machine for N64Machine {
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
     }
+
+    fn debug_cpu(&mut self) -> Option<tendy_core::DebugCpu> {
+        Some(crate::debugger::cpu(&self.core))
+    }
+
+    fn debug_disasm(&mut self, addr: u32, count: usize) -> Vec<tendy_core::DebugInsn> {
+        let mut out = Vec::with_capacity(count);
+        let mut pc = addr;
+        for _ in 0..count {
+            let (bytes, text) = crate::debugger::insn(&mut |a| self.core.bus.peek(a), pc);
+            let step = u32::try_from(bytes.len()).unwrap_or(4).max(4);
+            out.push(tendy_core::DebugInsn {
+                addr: pc,
+                bytes,
+                text,
+            });
+            pc = pc.wrapping_add(step);
+        }
+        out
+    }
+
+    fn debug_peek(&mut self, addr: u32) -> Option<u8> {
+        self.core.bus.peek(addr)
+    }
+
+    fn debug_step(&mut self) -> bool {
+        self.core.step_instruction()
+    }
+
+    fn debug_views(&mut self) -> Vec<tendy_core::DebugView<'_>> {
+        vec![
+            tendy_core::DebugView {
+                name: "RDRAM",
+                bytes: self.core.bus.rdram.data(),
+            },
+            tendy_core::DebugView {
+                name: "ROM",
+                bytes: &self.core.bus.rom,
+            },
+            tendy_core::DebugView {
+                name: "SP DMEM",
+                bytes: &self.core.bus.rsp.dmem,
+            },
+            tendy_core::DebugView {
+                name: "SP IMEM",
+                bytes: &self.core.bus.rsp.imem,
+            },
+        ]
+    }
 }
 
 #[cfg(test)]

@@ -25,7 +25,7 @@ fn cpu_and_disassembly_come_from_the_machine() {
         .expect("the Game Boy answers a debugger");
     // Post-boot, Pan Docs "CPU Registers and Flags": PC = $0100, SP = $FFFE.
     assert_eq!(cpu.pc, 0x0100);
-    let named: Vec<(&str, u32)> = cpu.regs.iter().map(|reg| (reg.name, reg.value)).collect();
+    let named: Vec<(&str, u64)> = cpu.regs.iter().map(|reg| (reg.name, reg.value)).collect();
     assert!(named.contains(&("PC", 0x0100)), "the header names the PC");
     assert!(named.contains(&("SP", 0xFFFE)), "the header names the SP");
     assert!(cpu.flags.contains("ime="), "the flags line names IME");

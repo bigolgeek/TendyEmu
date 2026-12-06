@@ -18,7 +18,7 @@ fn cpu_and_disassembly_come_from_the_machine() {
     // GBATEK's post-boot state: the CPU starts at the cartridge header's entry point, in ARM state.
     assert_eq!(cpu.pc, 0x0800_00C0);
     assert!(cpu.flags.contains("ARM"), "the CPSR line names ARM state");
-    let named: Vec<(&str, u32)> = cpu.regs.iter().map(|reg| (reg.name, reg.value)).collect();
+    let named: Vec<(&str, u64)> = cpu.regs.iter().map(|reg| (reg.name, reg.value)).collect();
     assert!(
         named.contains(&("PC", 0x0800_00C0)),
         "the header names the PC"

@@ -19,7 +19,7 @@ fn cpu_and_disassembly_come_from_the_machine() {
         .expect("the Super NES answers a debugger");
     // The harness image's reset vector points at `$00:8000`, which holds `jmp $8003`.
     assert_eq!(cpu.pc, 0x00_8000);
-    let named: Vec<(&str, u32)> = cpu.regs.iter().map(|reg| (reg.name, reg.value)).collect();
+    let named: Vec<(&str, u64)> = cpu.regs.iter().map(|reg| (reg.name, reg.value)).collect();
     assert!(named.contains(&("PB", 0x00)), "the header names the bank");
     assert!(
         named.contains(&("PC", 0x8000)),
