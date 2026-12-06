@@ -382,3 +382,78 @@ fn nes_parity_rows_reachable() {
         }
     }
 }
+
+/// The video timing a running machine uses (#138): a region pick retimes even an iNES 1.0 image,
+/// whose header cannot name a timing, and Auto keeps the header's own answer. An iNES header's
+/// bytes 12-15 are padding (the iNES format stops at byte 9's mapper nibble plus the console
+/// flags), so only NES 2.0 byte 12 bits 0-1 name NTSC/PAL/multi-region/Dendy —
+/// <https://www.nesdev.org/wiki/NES_2.0#Byte_12>.
+#[test]
+fn a_region_choice_retimes_an_ines_1_image() {
+    use tendy_nes::cart::Region;
+    use tendyemu::config;
+
+    let scratch = Scratch::new("region");
+    let paths = scratch.paths();
+    let mut pal = nes_rom();
+    pal[7] = 0x08; // NES 2.0
+    pal[12] = 1; // byte 12 bits 0-1 = PAL
+    let dendy = {
+        let mut d = pal.clone();
+        d[12] = 3; // byte 12 bits 0-1 = Dendy
+        scratch.write("dendy.nes", &d)
+    };
+    let pal = scratch.write("pal.nes", &pal);
+    let ines = scratch.write("ines.nes", &nes_rom());
+
+    // The region the running core reports, and the rate the pacer is given.
+    fn seen(app: &App) -> (Region, f64) {
+        let machine = app.machine().expect("an open game has a machine");
+        let nes = machine
+            .as_any()
+            .downcast_ref::<tendy_nes::NesMachine>()
+            .expect("the NES core");
+        (nes.nes.region(), machine.frame_rate())
+    }
+
+    let mut app = App::new(paths.clone());
+
+    // Auto: an iNES 1.0 image runs as NTSC, exactly as it did before the row existed.
+    app.open(&ines).expect("the iNES image opens");
+    assert_eq!(seen(&app), (Region::Ntsc, 60.0988), "Auto, iNES 1.0");
+    assert_row(&app, "Video", "Region");
+    // ... and the drawer row offers the pick, unset meaning Auto.
+    assert_eq!(
+        app.setting(SystemKind::Nes, "region").as_deref(),
+        Some("auto"),
+        "Auto is the default"
+    );
+
+    // A PAL pick retimes that same image.
+    config::write_value(&paths, "nes", "region", "pal").expect("the key is stored");
+    app.open(&ines).expect("the iNES image reopens");
+    assert_eq!(
+        seen(&app),
+        (Region::Pal, 50.007),
+        "PAL over an iNES 1.0 header"
+    );
+
+    // Auto on a NES 2.0 PAL header keeps today's reading of byte 12.
+    config::write_value(&paths, "nes", "region", "auto").expect("the key is stored");
+    app.open(&pal).expect("the PAL image opens");
+    assert_eq!(seen(&app), (Region::Pal, 50.007), "Auto, NES 2.0 PAL");
+
+    // A pick overrides the header in the other direction too.
+    config::write_value(&paths, "nes", "region", "ntsc").expect("the key is stored");
+    app.open(&pal).expect("the PAL image reopens");
+    assert_eq!(
+        seen(&app),
+        (Region::Ntsc, 60.0988),
+        "NTSC over a NES 2.0 PAL header"
+    );
+
+    // Dendy is its own timing, not PAL's.
+    config::write_value(&paths, "nes", "region", "dendy").expect("the key is stored");
+    app.open(&dendy).expect("the Dendy image opens");
+    assert_eq!(seen(&app).0, Region::Dendy, "Dendy");
+}

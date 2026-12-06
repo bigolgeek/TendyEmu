@@ -560,6 +560,9 @@ pub enum DisplayRow {
     SpriteLimit,
     Palette,
     Filter,
+    /// The TV system the picture is timed as (#138): a machine setting the drawer writes, read
+    /// again when the game is opened.
+    Region,
     /// The swap interval: wait for the display's own retrace, or present as soon as a frame is
     /// ready (#150).
     Vsync,
@@ -587,6 +590,7 @@ pub fn row_list(system: Option<SystemKind>) -> Vec<DisplayRow> {
             DisplayRow::CropBottom,
             DisplayRow::CropSide,
             DisplayRow::Palette,
+            DisplayRow::Region,
             DisplayRow::SpriteLimit,
         ]);
     }
@@ -671,6 +675,12 @@ pub fn rows(app: &App) -> Vec<Row> {
                     RowKind::Toggle,
                     "Draw the sprites past the eighth on a line; display only.",
                 ),
+                DisplayRow::Region => (
+                    "Region",
+                    region_label(app),
+                    RowKind::Choice,
+                    "The TV system the game is timed as: Auto reads the header; a pick applies when the game is opened again.",
+                ),
                 DisplayRow::Filter => (
                     "Filter",
                     options.filter.label().to_string(),
@@ -725,6 +735,36 @@ fn nes_palette_label(app: &App) -> String {
     }
 }
 
+/// The Region row's four words in step order, with the value column's text.
+const REGION_WORDS: [(&str, &str); 4] = [
+    ("auto", "Auto"),
+    ("ntsc", "NTSC"),
+    ("pal", "PAL"),
+    ("dendy", "Dendy"),
+];
+
+/// The Region row's value column: the stored pick, or `Auto` when the key is unset.
+fn region_label(app: &App) -> String {
+    let word = app.setting(SystemKind::Nes, "region").unwrap_or_default();
+    REGION_WORDS
+        .iter()
+        .find(|(choice, _)| *choice == word)
+        .map_or_else(|| "Auto".to_string(), |(_, label)| (*label).to_string())
+}
+
+/// The next region word, wrapping at both ends.
+fn region_step(word: &str, forward: bool) -> &'static str {
+    let at = REGION_WORDS
+        .iter()
+        .position(|(choice, _)| *choice == word)
+        .unwrap_or(0);
+    let next = match forward {
+        true => (at + 1) % REGION_WORDS.len(),
+        false => (at + REGION_WORDS.len() - 1) % REGION_WORDS.len(),
+    };
+    REGION_WORDS[next].0
+}
+
 /// The next shade set, `DMG green -> grey -> pocket` and back.
 fn palette_step(
     name: tendy_gb::palette::PaletteName,
@@ -770,6 +810,9 @@ pub fn stepped(options: DisplayOptions, row: DisplayRow, act: &RowAct) -> Option
         DisplayRow::CropBottom => next.crop_bottom = stepped_crop(options.crop_bottom, direction),
         DisplayRow::CropSide => next.crop_side = stepped_crop(options.crop_side, direction),
         DisplayRow::SpriteLimit => next.sprite_limit = !options.sprite_limit,
+        // The Region row is a machine setting, not a picture rule: it writes the key itself
+        // before this function is called.
+        DisplayRow::Region => return None,
         // The Game Boy shade row steps in place; the NES palette row needs a file dialog and is
         // handled before this function is called.
         DisplayRow::Palette => next.palette = palette_step(options.palette, forward(direction)),
@@ -830,6 +873,27 @@ pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
             }
         };
     }
+    if row == DisplayRow::Region {
+        // #138: the TV system the game is timed as. A step writes `[nes] region`; the machine
+        // picks it up when the game is next opened (timing is fixed at power-on).
+        let direction = match act {
+            RowAct::Step(direction) => direction,
+            RowAct::Activate => Direction::Right,
+            RowAct::Key(_) => return false,
+        };
+        let current = app.setting(SystemKind::Nes, "region").unwrap_or_default();
+        let next = region_step(&current, direction == Direction::Right);
+        return match config::write_value(app.paths(), SystemKind::Nes.key(), "region", next) {
+            Ok(()) => {
+                app.show_notice("Region applies when the game is opened again", false);
+                true
+            }
+            Err(why) => {
+                app.show_notice(format!("display setting not written: {why}"), true);
+                false
+            }
+        };
+    }
     let Some(next) = stepped(options(app), row, &act) else {
         return false;
     };
@@ -878,6 +942,8 @@ pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
             next.filter.name().to_string(),
         ),
         DisplayRow::Vsync => (config::APP, "vsync", next.vsync.to_string()),
+        // Handled above, with its own key and its next-open rule.
+        DisplayRow::Region => unreachable!("the Region row writes before the stepped table"),
     };
     match config::write_value(app.paths(), section, key, &value) {
         Ok(()) => {
@@ -1094,6 +1160,7 @@ mod tests {
                 DisplayRow::CropBottom,
                 DisplayRow::CropSide,
                 DisplayRow::Palette,
+                DisplayRow::Region,
                 DisplayRow::SpriteLimit,
                 DisplayRow::Vsync
             ]

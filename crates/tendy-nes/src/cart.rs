@@ -155,6 +155,20 @@ impl From<Timing> for Region {
     }
 }
 
+impl Region {
+    /// The `[nes] region` setting's word as a timing, or `None` for `auto` (and for anything this
+    /// build does not know): `None` leaves the header's answer alone, so a NES 2.0 image keeps
+    /// reading byte 12 and an iNES 1.0 image keeps running as NTSC.
+    pub fn from_choice(word: &str) -> Option<Region> {
+        match word {
+            "ntsc" => Some(Region::Ntsc),
+            "pal" => Some(Region::Pal),
+            "dendy" => Some(Region::Dendy),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RomData {
     pub header: Header,

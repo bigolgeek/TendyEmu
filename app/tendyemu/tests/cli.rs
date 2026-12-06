@@ -114,6 +114,7 @@ fn help_lists_every_flag_including_headless() {
         "--crop-bottom",
         "--crop-side",
         "--aspect",
+        "--region",
         "--ntsc",
         "--crt",
         "--sprite-limit",

@@ -567,6 +567,7 @@ usage: tendyemu [<file>] [--scale N] [--fullscreen] [--no-audio] [--song N]
   --crop-bottom N   the NES overscan rows to hide at the bottom
   --crop-side N     the NES overscan columns to hide on each side
   --aspect WORD     the NES picture shape: square or 4:3
+  --region WORD     the NES TV system: auto, ntsc, pal or dendy
   --ntsc            run the NES at its NTSC timing
   --crt WORD        the NES CRT filter: on or off
   --sprite-limit WORD  the NES eight-sprites-a-line limit: on or off
@@ -767,6 +768,9 @@ pub fn parse(args: &[OsString]) -> Result<Command, String> {
             "--crop-bottom" => command.nes_number("crop_bottom", &mut words, 239)?,
             "--crop-side" => command.nes_number("crop_side", &mut words, 239)?,
             "--aspect" => command.nes_choice("aspect", &mut words, &["square", "4:3"])?,
+            "--region" => {
+                command.nes_choice("region", &mut words, &["auto", "ntsc", "pal", "dendy"])?
+            }
             "--ntsc" => command.nes_setting("ntsc", "true"),
             "--crt" => command.nes_choice("crt", &mut words, &["on", "off"])?,
             "--sprite-limit" => command.nes_bool("sprite_limit", &mut words)?,
