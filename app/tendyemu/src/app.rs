@@ -71,6 +71,9 @@ pub struct App {
     /// The last refusal, kept whole for the refusal screen.
     refusal: Option<String>,
     sample_rate: u32,
+    /// Reset-button presses since the game opened (#111): the index `[nes] reset_align = random`
+    /// draws its phase from, so a seed replays the same sequence of resets.
+    nes_resets: u32,
 }
 
 impl App {
@@ -103,6 +106,7 @@ impl App {
             notice: None,
             refusal: None,
             sample_rate: audio::SAMPLE_RATE,
+            nes_resets: 0,
         }
     }
 
@@ -304,16 +308,42 @@ impl App {
     /// different game than the one on screen — the old app's `R` key), and the bar says `reset`.
     /// A reset asks nothing: it is not a save (#82). `false` with no game.
     pub fn reset(&mut self) -> bool {
+        // #111: `[nes] reset_align` moves the CPU/PPU phase on every press, drawn from the seed
+        // by the press count, so one seed replays one sequence of resets.
+        let extra_dots = self.nes_reset_dots();
         let Some(machine) = self.machine.as_mut() else {
             return false;
         };
-        machine.reset();
+        match machine.as_any_mut().downcast_mut::<tendy_nes::NesMachine>() {
+            Some(nes) => nes.nes.reset_aligned(extra_dots),
+            None => machine.reset(),
+        }
         rewind::forget(self);
         self.pacer.reset();
         // A reset is a jump: the sound queued before it belongs to the old moment (#149).
         audio::clear();
         self.show_notice("reset", false);
         true
+    }
+
+    /// The dots the next reset button press moves the CPU/PPU phase by, from `[nes] reset_align`
+    /// and `[nes] seed` — `0`, today's reset, when neither is set. The section is read here rather
+    /// than at open because the row applies at the next reset, which is what its label says.
+    fn nes_reset_dots(&mut self) -> u8 {
+        if self.system != Some(SystemKind::Nes) {
+            return 0;
+        }
+        let index = self.nes_resets;
+        self.nes_resets = self.nes_resets.saturating_add(1);
+        let config = config::load(self.paths()).config;
+        let word = |key: &str| config.value(SystemKind::Nes, key).unwrap_or_default();
+        tendy_nes::nes::PowerOn {
+            reset_phase: tendy_nes::nes::PhaseChoice::from_name(word("reset_align"))
+                .unwrap_or(tendy_nes::nes::PhaseChoice::Exact(0)),
+            seed: word("seed").trim().parse::<u64>().unwrap_or(0),
+            ..tendy_nes::nes::PowerOn::default()
+        }
+        .reset_phase_for(index)
     }
 
     /// `F11`: closes an open drawer, opens a closed one, and re-asks the modules for their rows.
@@ -760,6 +790,8 @@ impl App {
         self.paused = false;
         self.fast_forward = false;
         self.picture = None;
+        // #111: a new game starts a new reset sequence for `reset_align = random`.
+        self.nes_resets = 0;
         self.menu.close();
         self.apply_video();
         // #98: a Game Boy opens on the cable the settings name.

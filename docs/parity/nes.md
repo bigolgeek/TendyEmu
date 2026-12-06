@@ -97,12 +97,12 @@ full, including the settings that only appeared in its config file.
 | Rewind window in seconds | yes | `Emulation > Rewind`; choices 0, 5, 10, 30 and 60 seconds against the old 0 to 3600 |
 | Run-ahead, 0 to 4 frames | gap | no speculative frames — #49 |
 | Session history and the scrub bar | gap | no input log, keyframes or `H` bar — #110 |
-| RAM init at power-on | gap | no power-on options — #111 |
-| Power-on alignment | gap | no power-on options — #111 |
-| Reset alignment | gap | reset is fixed — #111 |
-| Random mapper and seed | gap | no power-on options — #111 |
-| Overclock lines | gap | no overclock — #111 |
-| Hardware quirks and console presets | gap | no quirk rows or preset picker — #111 |
+| RAM init at power-on | yes | `Emulation > Power-on RAM`; zero, ones or the seed's random fill, an app choice because the hardware's RAM is undefined at power-up (`test:tests/nes_power_on.rs::ram_init_fills_the_work_ram`) — #111 |
+| Power-on alignment | yes | `Emulation > Power-on alignment`; the PPU dot phase the console starts on, fixed 0 to 3 or the seed's draw (`test:tests/nes_power_on.rs::power_on_alignment_offsets_the_ppu_phase`) — #111 |
+| Reset alignment | yes | `Emulation > Reset alignment`; the phase the reset button lands on, drawn fresh per press from the seed when set to random (`test:tests/nes_power_on.rs::reset_alignment_moves_the_ppu_phase_when_the_button_is_pressed`) — #111 |
+| Random mapper and seed | yes | `Emulation > Random mapper bank` and `Emulation > Power-on seed`; the seed picks the PRG bank at the reset vector and repeats it (`test:tests/nes_power_on.rs::random_mapper_banks_by_seed`) — #111 |
+| Overclock lines | yes | `Emulation > Overclock lines`; idle post-render lines added to the frame at open (`test:tests/nes_power_on.rs::overclock_lines_lengthen_every_frame`) — #111 |
+| Hardware quirks and console presets | gap | no preset picker and no quirk rows: no public document defines a console quirk set or a preset, so none is invented; the settings key quirks still applies the single named quirks the core already defines — #111 |
 | Vs. System arcade boards | gap | the core boots a Vs. cartridge but the coin and service keys and the DIP switch setting are missing — #112 |
 
 ## Tools and overlays

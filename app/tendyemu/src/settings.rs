@@ -31,6 +31,14 @@ pub enum Row {
     BootRomFile,
     SgbSoundRom,
     NesFdsBios,
+    /// The five power-on and timing rows of #111; each writes one `[nes]` key the loader reads
+    /// into the console it builds.
+    NesRamInit,
+    NesAlign,
+    NesResetAlign,
+    NesRandomMapper,
+    NesSeed,
+    NesOverclock,
     Firmware,
     /// The one switch for every per-game override (#100).
     PerGame,
@@ -39,7 +47,7 @@ pub enum Row {
 }
 
 /// The rows in drawer order.
-pub const ALL: [Row; 10] = [
+pub const ALL: [Row; 16] = [
     Row::StatusBar,
     Row::Rewind,
     Row::Console,
@@ -47,6 +55,12 @@ pub const ALL: [Row; 10] = [
     Row::BootRomFile,
     Row::SgbSoundRom,
     Row::NesFdsBios,
+    Row::NesRamInit,
+    Row::NesAlign,
+    Row::NesResetAlign,
+    Row::NesRandomMapper,
+    Row::NesSeed,
+    Row::NesOverclock,
     Row::Firmware,
     Row::PerGame,
     Row::FrameTime,
@@ -62,6 +76,12 @@ pub fn key(row: Row) -> &'static str {
         Row::BootRomFile => "boot_rom",
         Row::SgbSoundRom => "sgb_sound_rom",
         Row::NesFdsBios => "fds_bios",
+        Row::NesRamInit => "ram_init",
+        Row::NesAlign => "align",
+        Row::NesResetAlign => "reset_align",
+        Row::NesRandomMapper => "random_mapper",
+        Row::NesSeed => "seed",
+        Row::NesOverclock => "overclock",
         Row::Firmware => "firmware",
         Row::PerGame => "per_game",
         Row::FrameTime => "bar_frame_time",
@@ -78,6 +98,12 @@ pub fn label(row: Row) -> &'static str {
         Row::BootRomFile => "Boot ROM file",
         Row::SgbSoundRom => "SGB sound ROM",
         Row::NesFdsBios => "FDS BIOS",
+        Row::NesRamInit => "Power-on RAM",
+        Row::NesAlign => "Power-on alignment",
+        Row::NesResetAlign => "Reset alignment",
+        Row::NesRandomMapper => "Random mapper bank",
+        Row::NesSeed => "Power-on seed",
+        Row::NesOverclock => "Overclock lines",
         Row::Firmware => "Firmware",
         Row::PerGame => "Per-game settings",
         Row::FrameTime => "Frame time",
@@ -93,6 +119,12 @@ fn desc(row: Row) -> &'static str {
         Row::BootRomFile => "The boot ROM file the row above runs",
         Row::SgbSoundRom => "The SGB cartridge image that carries the sound",
         Row::NesFdsBios => "An 8192-byte FDS BIOS file you supply",
+        Row::NesRamInit => "The 2 KiB work RAM at power-on: zero, ones or the seed's fill",
+        Row::NesAlign => "The PPU dot phase the console starts on",
+        Row::NesResetAlign => "The PPU phase the reset button lands on",
+        Row::NesRandomMapper => "Let the seed pick the PRG bank at the reset vector",
+        Row::NesSeed => "The seed the random choices repeat",
+        Row::NesOverclock => "Idle scanlines added to every frame",
         Row::Firmware => "The coprocessor dump a chip cartridge runs",
         Row::PerGame => "Use each game's own settings file",
         Row::FrameTime => "Milliseconds a frame took and frames dropped, on the bar",
@@ -101,8 +133,16 @@ fn desc(row: Row) -> &'static str {
 
 fn kind(row: Row) -> RowKind {
     match row {
-        Row::StatusBar | Row::PerGame | Row::FrameTime => RowKind::Toggle,
-        Row::Rewind | Row::Console | Row::BootRom | Row::Firmware => RowKind::Choice,
+        Row::StatusBar | Row::PerGame | Row::FrameTime | Row::NesRandomMapper => RowKind::Toggle,
+        Row::Rewind
+        | Row::Console
+        | Row::BootRom
+        | Row::Firmware
+        | Row::NesRamInit
+        | Row::NesAlign
+        | Row::NesResetAlign
+        | Row::NesSeed
+        | Row::NesOverclock => RowKind::Choice,
         _ => RowKind::Pick,
     }
 }
@@ -112,7 +152,13 @@ fn section(row: Row) -> &'static str {
     match row {
         Row::StatusBar | Row::Rewind | Row::PerGame | Row::FrameTime => config::APP,
         Row::Console | Row::BootRom | Row::BootRomFile | Row::SgbSoundRom => "gb",
-        Row::NesFdsBios => "nes",
+        Row::NesFdsBios
+        | Row::NesRamInit
+        | Row::NesAlign
+        | Row::NesResetAlign
+        | Row::NesRandomMapper
+        | Row::NesSeed
+        | Row::NesOverclock => "nes",
         Row::Firmware => "snes",
     }
 }
@@ -122,7 +168,13 @@ fn system(row: Row) -> Option<SystemKind> {
     match row {
         Row::StatusBar | Row::Rewind | Row::PerGame | Row::FrameTime => None,
         Row::Console | Row::BootRom | Row::BootRomFile | Row::SgbSoundRom => Some(SystemKind::Gb),
-        Row::NesFdsBios => Some(SystemKind::Nes),
+        Row::NesFdsBios
+        | Row::NesRamInit
+        | Row::NesAlign
+        | Row::NesResetAlign
+        | Row::NesRandomMapper
+        | Row::NesSeed
+        | Row::NesOverclock => Some(SystemKind::Nes),
         Row::Firmware => Some(SystemKind::Snes),
     }
 }
@@ -167,6 +219,14 @@ fn visible(row: Row, running: Option<SystemKind>, config: &Config) -> bool {
 const REWIND_CHOICES: [&str; 6] = ["0", "5", "10", "30", "60", "120"];
 const CONSOLE_CHOICES: [&str; 4] = ["auto", "dmg", "cgb", "sgb"];
 const BOOT_CHOICES: [&str; 3] = ["off", "builtin", "file"];
+/// The power-on work-RAM fills (#111): this app's own documented choices, since the hardware's
+/// contents are undefined at power-up (<https://www.nesdev.org/wiki/CPU_power_up_state>).
+const RAM_INIT_CHOICES: [&str; 3] = ["zero", "ones", "random"];
+/// The pins `align` and `reset_align` accept: a fixed dot phase, or the seed's draw.
+const ALIGN_CHOICES: [&str; 5] = ["0", "1", "2", "3", "random"];
+/// The overclock steps, in idle scanlines a frame: 341 dots a line, so eight lines give the CPU
+/// about 908 more cycles a frame.
+const OVERCLOCK_CHOICES: [&str; 5] = ["0", "8", "16", "24", "32"];
 
 /// The section a shared row writes: the running system's own section while it stores the key
 /// (§6.2 lets a system section repeat any `[app]` key and win), else `[app]`.
@@ -245,6 +305,28 @@ pub fn text(config: &Config, running: Option<SystemKind>, row: Row) -> String {
                 value
             }
         }
+        Row::NesRamInit => match value.as_str() {
+            "ones" => "Ones".to_string(),
+            "random" => "Random".to_string(),
+            _ => "Zero".to_string(),
+        },
+        Row::NesAlign | Row::NesResetAlign => match value.as_str() {
+            "" | "0" => "0".to_string(),
+            "random" => "Random".to_string(),
+            dots => dots.to_string(),
+        },
+        Row::NesRandomMapper => match value.as_str() {
+            "true" => "On".to_string(),
+            _ => "Off".to_string(),
+        },
+        Row::NesSeed => match value.as_str() {
+            "" => "0".to_string(),
+            seed => seed.to_string(),
+        },
+        Row::NesOverclock => match value.as_str() {
+            "" => "0 lines".to_string(),
+            lines => format!("{lines} lines"),
+        },
         _ if value.is_empty() => "(none)".to_string(),
         _ => Path::new(&value)
             .file_name()
@@ -304,6 +386,20 @@ pub fn apply(config: &mut Config, running: Option<SystemKind>, row: Row, act: Ro
             crate::firmware::NONE,
             direction,
         ),
+        Row::NesRamInit => next(&RAM_INIT_CHOICES, &current, "zero", direction),
+        Row::NesAlign | Row::NesResetAlign => next(&ALIGN_CHOICES, &current, "0", direction),
+        Row::NesRandomMapper => flipped(&current).to_string(),
+        // One seed at a time, and the row shows the number, so a seed is repeatable by reading it
+        // back; the arrow keys are the only input the drawer has.
+        Row::NesSeed => {
+            let seed = current.trim().parse::<u64>().unwrap_or(0);
+            match direction {
+                Direction::Left => seed.saturating_sub(1),
+                Direction::Right => seed.saturating_add(1),
+            }
+            .to_string()
+        }
+        Row::NesOverclock => next(&OVERCLOCK_CHOICES, &current, "0", direction),
         _ => return false,
     };
     let section = match row {
@@ -314,6 +410,21 @@ pub fn apply(config: &mut Config, running: Option<SystemKind>, row: Row, act: Ro
     };
     config.set(section, key(row), value);
     true
+}
+
+/// What a power-on row says when it changes (#111): a setting that cannot reach the console until
+/// the next open (or the next reset, for the one row that applies then) says so instead of
+/// silently waiting.
+fn announced(row: Row) -> Option<&'static str> {
+    match row {
+        Row::NesResetAlign => Some("reset alignment applies at the next reset"),
+        Row::NesRamInit
+        | Row::NesAlign
+        | Row::NesRandomMapper
+        | Row::NesSeed
+        | Row::NesOverclock => Some("power-on settings apply when the game is opened again"),
+        _ => None,
+    }
 }
 
 /// The `F1` key: flips the status bar, writes it where the row reads it, and says which way it
@@ -406,7 +517,12 @@ pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
         return false;
     }
     match config::save(app.paths(), &config) {
-        Ok(()) => true,
+        Ok(()) => {
+            if let Some(line) = announced(row) {
+                app.show_notice(line, false);
+            }
+            true
+        }
         Err(why) => {
             app.show_notice(format!("settings not written: {why}"), true);
             false
@@ -420,6 +536,62 @@ pub fn on_frame(_app: &mut App) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_power_on_rows_write_their_nes_keys() {
+        let mut config = Config::new();
+        let nes = Some(SystemKind::Nes);
+        assert_eq!(text(&config, nes, Row::NesRamInit), "Zero");
+        assert_eq!(text(&config, nes, Row::NesAlign), "0");
+        assert_eq!(text(&config, nes, Row::NesRandomMapper), "Off");
+        assert_eq!(text(&config, nes, Row::NesSeed), "0");
+        assert_eq!(text(&config, nes, Row::NesOverclock), "0 lines");
+
+        for (row, word, shown) in [
+            (Row::NesRamInit, "ones", "Ones"),
+            (Row::NesAlign, "1", "1"),
+            (Row::NesResetAlign, "1", "1"),
+            (Row::NesRandomMapper, "true", "On"),
+            (Row::NesSeed, "1", "1"),
+            (Row::NesOverclock, "8", "8 lines"),
+        ] {
+            assert!(
+                apply(&mut config, nes, row, RowAct::Step(Direction::Right)),
+                "{row:?}"
+            );
+            assert_eq!(config.get("nes", key(row)), Some(word), "{row:?}");
+            assert_eq!(text(&config, nes, row), shown, "{row:?}");
+        }
+
+        // The phase rows run 0, 1, 2, 3, random and back to 0.
+        for _ in 0..3 {
+            apply(
+                &mut config,
+                nes,
+                Row::NesAlign,
+                RowAct::Step(Direction::Right),
+            );
+        }
+        assert_eq!(config.get("nes", "align"), Some("random"));
+        assert_eq!(text(&config, nes, Row::NesAlign), "Random");
+        apply(
+            &mut config,
+            nes,
+            Row::NesAlign,
+            RowAct::Step(Direction::Right),
+        );
+        assert_eq!(config.get("nes", "align"), Some("0"));
+        // The seed steps both ways and never below zero.
+        apply(
+            &mut config,
+            nes,
+            Row::NesSeed,
+            RowAct::Step(Direction::Left),
+        );
+        assert_eq!(config.get("nes", "seed"), Some("0"));
+        assert!(!visible(Row::NesOverclock, Some(SystemKind::Gb), &config));
+        assert!(visible(Row::NesOverclock, nes, &config));
+    }
 
     #[test]
     fn a_status_bar_in_a_system_section_is_flipped_where_it_lives() {

@@ -163,13 +163,8 @@ pub fn build_with(
                 _ => None,
             };
             Box::new(
-                tendy_nes::NesMachine::new(
-                    rom,
-                    image,
-                    bios,
-                    tendy_nes::console::ConsoleConfig::default(),
-                )
-                .map_err(refused)?,
+                tendy_nes::NesMachine::new(rom, image, bios, nes_console(sources.paths)?)
+                    .map_err(refused)?,
             )
         }
         SystemKind::Snes => {
@@ -202,6 +197,57 @@ pub fn build_with(
         }
     };
     Ok(Built { machine, notice })
+}
+
+/// The console the `[nes]` power-on keys describe (#111): one read, one `ConsoleConfig`.
+///
+/// The keys are the ones `config.rs` already accepts, so a value the settings parser refused
+/// never reaches here. An absent key keeps the default console, which is byte for byte the
+/// console `ConsoleConfig::default()` builds, so a file without these keys cannot move an
+/// existing picture or state checksum. The section, not a per-game override: the power-on
+/// options belong to the console, like the FDS BIOS.
+///
+/// Hardware basis (<https://www.nesdev.org/wiki/CPU_power_up_state> § RAM contents): internal RAM
+/// "have an unreliable state on power-up", so the `zero`/`ones`/`random` fills are this app's own
+/// documented choices, not hardware. The CPU/PPU alignment the `phase` key picks is the
+/// "one of three relative alignments" of <https://www.nesdev.org/wiki/PPU_frame_timing> §
+/// CPU-PPU Clock Alignment. A randomised mapper bank is likewise an app option: the wiki states
+/// no power-on value for the MMC3's bank registers.
+pub fn nes_console(
+    paths: Option<&crate::paths::Paths>,
+) -> Result<tendy_nes::console::ConsoleConfig, String> {
+    use tendy_nes::bus::RamPowerOn;
+    use tendy_nes::console::{ConsoleConfig, Quirks};
+    use tendy_nes::nes::{PhaseChoice, PowerOn};
+
+    let Some(paths) = paths else {
+        return Ok(ConsoleConfig::default());
+    };
+    let config = crate::config::load(paths).config;
+    let word = |key: &str| config.value(SystemKind::Nes, key).unwrap_or_default();
+    let number = |key: &str| word(key).trim().parse::<u64>().unwrap_or(0);
+    let phase = |key: &str| PhaseChoice::from_name(word(key)).unwrap_or(PhaseChoice::Exact(0));
+    let mut quirks = Quirks::default();
+    for name in word("quirks").split(',').map(str::trim) {
+        if !name.is_empty() && !quirks.set_name(name) {
+            return Err(refused(format!(
+                "`[nes] quirks` names {name:?}, which is not a quirk ({})",
+                Quirks::NAMES.join(", ")
+            )));
+        }
+    }
+    Ok(ConsoleConfig::with_quirks(
+        PowerOn {
+            ram: RamPowerOn::from_name(word("ram_init")).unwrap_or(RamPowerOn::Zero),
+            phase: phase("align"),
+            random_mapper: word("random_mapper") == "true",
+            seed: number("seed"),
+            seed_auto: false,
+            reset_phase: phase("reset_align"),
+            overclock: u16::try_from(number("overclock")).unwrap_or(0),
+        },
+        quirks,
+    ))
 }
 
 /// The coprocessor image the SNES cartridge's settings name, if any (spec 01 §3.3).
