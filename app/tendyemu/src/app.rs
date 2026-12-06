@@ -16,8 +16,8 @@ use crate::recents::{self, Recent};
 use crate::status_bar::{self, BarState};
 use crate::timing::{self, FramePacer};
 use crate::{
-    audio, avi, caps, config, disk, display, first_run, gamepad, games, keys, loader, nsf, record,
-    rewind, screenshot, settings, states, switch, thumb,
+    audio, avi, caps, cheats, config, disk, display, first_run, gamepad, games, keys, loader, nsf,
+    record, rewind, screenshot, settings, states, switch, thumb,
 };
 
 /// How long a bucket of frames counts for before the bar's rate moves on.
@@ -70,6 +70,8 @@ pub struct App {
     notice: Option<Notice>,
     /// The last refusal, kept whole for the refusal screen.
     refusal: Option<String>,
+    /// The open game's cheat list and the switch on each code (#99).
+    cheat_list: cheats::List,
     sample_rate: u32,
     /// Reset-button presses since the game opened (#111): the index `[nes] reset_align = random`
     /// draws its phase from, so a seed replays the same sequence of resets.
@@ -107,6 +109,7 @@ impl App {
             clock: 0.0,
             notice: None,
             refusal: None,
+            cheat_list: cheats::List::default(),
             sample_rate: audio::SAMPLE_RATE,
             nes_resets: 0,
             logs: crate::nes_log::Logs::default(),
@@ -147,6 +150,16 @@ impl App {
         self.machine
             .as_ref()
             .map_or(Capabilities::NONE, |machine| machine.capabilities())
+    }
+
+    /// The open game's cheat list and the switch on each code (#99).
+    pub fn cheats(&self) -> &cheats::List {
+        &self.cheat_list
+    }
+
+    /// Replaces that list; the cheat module owns when.
+    pub(crate) fn set_cheats(&mut self, list: cheats::List) {
+        self.cheat_list = list;
     }
 
     pub fn menu(&self) -> &Menu {
@@ -323,6 +336,8 @@ impl App {
         }
         rewind::forget(self);
         self.pacer.reset();
+        // #99: a reset keeps the codes the player switched on installed on the new power-on.
+        cheats::install(self);
         // A reset is a jump: the sound queued before it belongs to the old moment (#149).
         audio::clear();
         self.show_notice("reset", false);
@@ -811,6 +826,8 @@ impl App {
         self.apply_video();
         // #98: a Game Boy opens on the cable the settings name.
         crate::link::on_open(self);
+        // #99: the new game's own codes, installed before its first frame.
+        cheats::install(self);
         // The cabinet (and, later, the ports' devices) is configuration: plug it in before the
         // first frame, not on the first drawer visit. A refusal is the caller's one line to show;
         // the logs written on the way in come first, as a silent write is worse than a device line.
@@ -866,6 +883,7 @@ impl App {
         self.machine = None;
         self.rom = None;
         self.system = None;
+        self.cheat_list = cheats::List::default();
         self.paused = false;
         self.picture = None;
         self.fps = 0.0;
@@ -1180,6 +1198,7 @@ impl App {
             Module::Screenshot => screenshot::on_row(self, at.index, act),
             Module::Record => record::on_row(self, at.index, act),
             Module::Avi => avi::on_row(self, at.index, act),
+            Module::Cheats => cheats::on_row(self, at.index, act),
             // Own rows carry their request; they never come back as a module reference.
             Module::Menu => false,
         }

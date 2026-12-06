@@ -45,10 +45,12 @@ pub enum Level {
     Input,
     Link,
     Emulation,
+    /// The per-game cheat list (#99).
+    Cheats,
 }
 
 impl Level {
-    pub const ALL: [Level; 8] = [
+    pub const ALL: [Level; 9] = [
         Level::Top,
         Level::RecentRoms,
         Level::Game,
@@ -57,6 +59,7 @@ impl Level {
         Level::Input,
         Level::Link,
         Level::Emulation,
+        Level::Cheats,
     ];
 
     /// The header's name for the page.
@@ -70,6 +73,7 @@ impl Level {
             Level::Input => "Input",
             Level::Link => "Link",
             Level::Emulation => "Emulation",
+            Level::Cheats => "Cheats",
         }
     }
 
@@ -90,7 +94,7 @@ impl Level {
             Level::Input => Some(Section::Input),
             Level::Link => Some(Section::Link),
             Level::Emulation => Some(Section::Emulation),
-            Level::Top | Level::RecentRoms => None,
+            Level::Top | Level::RecentRoms | Level::Cheats => None,
         }
     }
 }
@@ -248,6 +252,12 @@ impl Row {
         }
     }
 
+    /// The same row, shown only while one of `systems` runs.
+    pub fn on(mut self, systems: Systems) -> Row {
+        self.systems = systems;
+        self
+    }
+
     /// The same row, shown only while `system` runs. A row without this is shared by every system.
     pub fn only_on(mut self, system: SystemKind) -> Row {
         self.systems = Systems::only(system);
@@ -294,12 +304,13 @@ pub enum Module {
     Nsf,
     Link,
     Logs,
+    Cheats,
 }
 
 impl Module {
     /// The order the drawer collects rows in. A module's rows land on the page its
     /// [`Module::level`] names, and inside a page in this order.
-    pub const ROW_ORDER: [Module; 22] = [
+    pub const ROW_ORDER: [Module; 23] = [
         Module::Caps,
         Module::States,
         Module::Rewind,
@@ -322,6 +333,7 @@ impl Module {
         Module::Nsf,
         Module::Link,
         Module::Logs,
+        Module::Cheats,
     ];
 
     /// The page this module's rows are drawn on.
@@ -345,6 +357,7 @@ impl Module {
             | Module::Games
             | Module::Logs
             | Module::FirstRun => Level::Emulation,
+            Module::Cheats => Level::Cheats,
         }
     }
 
@@ -374,6 +387,7 @@ impl Module {
             Module::Record => "RECORDING",
             Module::Avi => "AVI",
             Module::Link => "LINK",
+            Module::Cheats => "CHEATS",
         }
     }
 }
@@ -494,6 +508,18 @@ fn own_rows(app: &App, level: Level) -> Vec<Row> {
                     rows.push(section_row(Section::Link));
                 }
             }
+            // #99: the per-game code list, for the two consoles whose formats this build reads.
+            rows.push(
+                Row::action(
+                    "Cheats",
+                    "This game's codes, switched on and off",
+                    "Enter",
+                    Request::Enter(Level::Cheats),
+                )
+                .on(Systems::only(SystemKind::Gb).with(SystemKind::Nes))
+                .requiring(tendy_core::Capability::Cheats),
+            );
+            rows.last_mut().expect("just pushed").value = ">".to_string();
             rows.push(Row::action(
                 "Quit",
                 "Write the battery and close",
@@ -563,7 +589,12 @@ fn own_rows(app: &App, level: Level) -> Vec<Row> {
             ));
             rows
         }
-        Level::Video | Level::Audio | Level::Input | Level::Link | Level::Emulation => Vec::new(),
+        Level::Video
+        | Level::Audio
+        | Level::Input
+        | Level::Link
+        | Level::Emulation
+        | Level::Cheats => Vec::new(),
     }
 }
 
@@ -593,6 +624,7 @@ fn module_rows(app: &App, module: Module) -> Vec<Row> {
         Module::Screenshot => crate::screenshot::rows(app),
         Module::Record => crate::record::rows(app),
         Module::Avi => crate::avi::rows(app),
+        Module::Cheats => crate::cheats::rows(app),
     }
 }
 

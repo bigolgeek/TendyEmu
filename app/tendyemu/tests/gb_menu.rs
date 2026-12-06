@@ -109,9 +109,11 @@ fn top_level_is_the_gb_apps_rows() {
             "Input",
             "Link",
             "Emulation",
+            // #99 added the per-game cheat list the old app's drawer had no page for.
+            "Cheats",
             "Quit",
         ],
-        "the old app's nine top-level rows"
+        "the old app's nine top-level rows plus Link and the cheats page #99 added"
     );
 }
 

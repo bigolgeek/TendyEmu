@@ -103,7 +103,7 @@ Sizes: S is a few hours in one module, M a day across two, L more than that.
 | Hold `F8` to walk the picture back | yes | Game > Rewind (hold F8) |
 | Step back one snapshot | yes | Game > Step back |
 | Link cable role and port | gap | M: the core has `link.rs`; `Level::Link` does not exist and `loader.rs` builds a lone machine. #98 |
-| Cheats: Game Genie and GameShark codes from the file, listed, toggled | gap | L: the core has `cheats.rs` and `Capability::Cheats`; there is no row, no list page and no file section. #99 |
+| Cheats: Game Genie and GameShark codes from the file, listed, toggled | yes | Main menu > Cheats |
 | The debugger panel | gap | L: `Capability::Debugger` and `Trace` are reported, and `F3` is speed-down here; #48 covers the panel. |
 | Save a state into one of nine slots | yes | Game > Save state, key F5 |
 | Load a state | yes | Game > Load state, key F7 |
