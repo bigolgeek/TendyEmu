@@ -86,7 +86,15 @@ pub fn peek(machine: &mut Machine, addr: u32) -> Option<u8> {
     if low_banks && (0x2000..0x6000).contains(&offset) {
         return None;
     }
-    Some(machine.bus.peek(addr))
+    // `$6000-$7FFF` and `$8000-$FFFF` in the low banks, and everything in banks `$40-$7D` and
+    // `$C0-$FF`, is the cartridge. It goes through `cart_peek`: `Bus::peek` is the DMA path and
+    // runs the co-processor (`cart_read` → `chip.read`), which a viewer must never do (spec §2).
+    let cartridge = matches!(bank, 0x40..=0x7D | 0xC0..=0xFF) || (low_banks && offset >= 0x6000);
+    Some(if cartridge {
+        machine.bus.cart_peek(addr)
+    } else {
+        machine.bus.peek(addr)
+    })
 }
 
 /// One instruction at `addr`, decoded from the crate's own [`opcodes::TABLE`] with the operand

@@ -5,10 +5,42 @@
 mod common;
 
 use tendy_core::Machine as _;
+use tendy_snes::addr::Addr;
+use tendy_snes::cart::{Board, Chip};
 use tendy_snes::machine_impl::SnesMachine;
 
 fn machine() -> SnesMachine {
     SnesMachine::new(common::synth_lorom(0x8000, &[0xEA])).expect("the built cartridge is valid")
+}
+
+/// A Super FX board (`$FFD6 = $14`) with a job left running: `BRA -2` at Game Pak RAM `$0100`, and
+/// the chip started through the port pair a driver uses (`gsu_handoff`). The stores are `poke`s, so
+/// no bus tick runs and the chip has not executed a step — `GO` is up and the RAM window is its own.
+fn super_fx_machine() -> SnesMachine {
+    let rom = common::synth_cart(Board::LoRom, 0x8000, 0x14, 0, &[0xEA]);
+    let mut machine = SnesMachine::new(rom).expect("the Super FX image loads");
+    assert!(
+        matches!(machine.core.bus.cart.chip, Chip::Gsu(_)),
+        "the board carries a chip"
+    );
+    let bus = &mut machine.core.bus;
+    for (at, byte) in [(0x6100u16, 0x05u8), (0x6101, 0xFE)] {
+        bus.poke(Addr::new(0x00, at), byte);
+    }
+    bus.poke(Addr::new(0x00, 0x303A), 0x18); // SCMR: RON = 1, RAN = 1
+    bus.poke(Addr::new(0x00, 0x3039), 0x01); // CLSR: 21 MHz
+    bus.poke(Addr::new(0x00, 0x3034), 0x70); // PBR = $70
+    bus.poke(Addr::new(0x00, 0x303C), 0x00); // RAMBR = 0
+    bus.poke(Addr::new(0x00, 0x301E), 0x00); // R15 low: the pair only latches
+    bus.poke(Addr::new(0x00, 0x301F), 0x01); // R15 high commits and sets GO
+    assert_eq!(
+        bus.cart
+            .chip_peek(Addr::new(0x00, 0x3030))
+            .map(|sfr| sfr & 0x20),
+        Some(0x20),
+        "SFR.GO: the job is running"
+    );
+    machine
 }
 
 #[test]
@@ -92,6 +124,32 @@ fn peek_has_no_side_effects() {
     plain.run_frame();
     assert_eq!(peeked.frame_checksum(), plain.frame_checksum());
     assert_eq!(peeked.frames(), plain.frames());
+
+    // The same contract on a chipped board. A Super FX job is left started through `poke`, so the
+    // chip owns Game Pak RAM and its *read* path answers `$6000` with the S-CPU's open-bus latch
+    // instead of the byte; the panel must show the RAM byte, and no peek may move the chip.
+    let mut chipped = super_fx_machine();
+    let before = chipped.save_state();
+    assert_eq!(
+        chipped.debug_peek(0x00_6100),
+        Some(0x05),
+        "the panel reads Game Pak RAM, not the open-bus latch"
+    );
+    for base in [
+        0x00_6000u32,
+        0x00_8000,
+        0x40_0000,
+        0x80_8000,
+        0xC0_0000,
+        0xFF_0000,
+    ] {
+        let _ = chipped.debug_peek(base);
+    }
+    assert_eq!(
+        chipped.save_state(),
+        before,
+        "peeking a cartridge row ran the co-processor"
+    );
 }
 
 #[test]
