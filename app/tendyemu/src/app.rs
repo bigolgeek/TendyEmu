@@ -455,6 +455,8 @@ impl App {
             muted: self.muted,
             paused: self.paused,
             rewinding,
+            recording: record::recording(),
+            recording_avi: avi::recording(),
             held: self.held() || rewinding,
             notice: self.notice.as_ref().map(|notice| notice.text.clone()),
             notice_error: self.notice.as_ref().is_some_and(|notice| notice.error),

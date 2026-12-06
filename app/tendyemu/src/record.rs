@@ -1002,7 +1002,7 @@ pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
             if act != RowAct::Activate {
                 return false;
             }
-            if SESSION.with(|cell| cell.borrow().recorder.is_some()) {
+            if recording() {
                 stop(app);
             } else if let Err(why) = start(app) {
                 app.show_notice(format!("recording not started: {why}"), true);
@@ -1011,6 +1011,11 @@ pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
         }
         _ => false,
     }
+}
+
+/// Whether a capture is running. The status bar reads this (#151).
+pub fn recording() -> bool {
+    SESSION.with(|cell| cell.borrow().recorder.is_some())
 }
 
 /// Starts capturing the running game in the chosen mode.

@@ -701,12 +701,17 @@ pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
     if index != 0 || act != RowAct::Activate {
         return false;
     }
-    if SESSION.with(|cell| cell.borrow().recording.is_some()) {
+    if recording() {
         stop(app);
     } else if let Err(why) = start(app) {
         app.show_notice(format!("AVI recording not started: {why}"), true);
     }
     true
+}
+
+/// Whether an AVI capture is running. The status bar reads this (#151).
+pub fn recording() -> bool {
+    SESSION.with(|cell| cell.borrow().recording.is_some())
 }
 
 /// Starts an AVI capture of the running game.

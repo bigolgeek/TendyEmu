@@ -389,6 +389,49 @@ fn gif_records_each_system() {
 }
 
 #[test]
+fn the_bar_names_a_capture_while_it_runs() {
+    // #151: a player who forgets a recording is on fills the disk, so the bar says so for as
+    // long as one runs, for both capture paths.
+    let scratch = Scratch::new("bar-recs");
+    let rom = scratch.rom("bar.gb", &gb_rom());
+    let mut app = App::new(scratch.paths());
+    app.open(&rom).expect("the built cartridge opens");
+    // A capture writes something only in a mode the player picked; WAV is the shortest.
+    for _ in 0..5 {
+        if record::rows(&app)[0].value == "WAV" {
+            break;
+        }
+        record::on_row(
+            &mut app,
+            0,
+            RowAct::Step(tendyemu::settings::Direction::Right),
+        );
+    }
+    assert!(!app.bar().recording && !app.bar().recording_avi);
+
+    assert!(
+        record::on_row(&mut app, 1, RowAct::Activate),
+        "the record row starts a capture"
+    );
+    assert!(app.bar().recording, "the bar says REC");
+    assert!(
+        avi::on_row(&mut app, 0, RowAct::Activate),
+        "and an AVI can run beside it"
+    );
+    assert!(app.bar().recording_avi, "the bar says REC AVI");
+    run(&mut app, 0.5);
+
+    assert!(
+        record::on_row(&mut app, 1, RowAct::Activate),
+        "the record row stops it"
+    );
+    assert!(!app.bar().recording, "the marker goes with it");
+    assert!(app.bar().recording_avi, "the AVI is still running");
+    assert!(avi::on_row(&mut app, 0, RowAct::Activate), "stop the AVI");
+    assert!(!app.bar().recording_avi, "no marker once both are done");
+}
+
+#[test]
 fn avi_records_each_system() {
     let scratch = Scratch::new("avi");
     for (system, name, bytes) in all_roms() {

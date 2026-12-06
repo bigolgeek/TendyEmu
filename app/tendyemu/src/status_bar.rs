@@ -39,6 +39,10 @@ pub struct BarState {
     pub paused: bool,
     /// A rewind key is held: the speed slot says `REW` instead of `1x` (#82).
     pub rewinding: bool,
+    /// The record module is writing a file (WAV, GIF or MP4): the bar says `REC` (#151).
+    pub recording: bool,
+    /// An AVI capture is running: the bar says `REC AVI` (#151).
+    pub recording_avi: bool,
     /// Held for any reason (a pause, the drawer, no game). The fps slot dashes for every held
     /// state; `PAUSED` does not.
     pub held: bool,
@@ -61,6 +65,8 @@ impl Default for BarState {
             muted: false,
             paused: false,
             rewinding: false,
+            recording: false,
+            recording_avi: false,
             held: true,
             notice: None,
             notice_error: false,
@@ -145,6 +151,20 @@ pub fn status_words(state: &BarState) -> Vec<Word> {
             kind: WordKind::Word,
         });
     }
+    // #151: a capture that is running is said for as long as it runs, and never dropped: a
+    // player who forgets a recording is on fills the disk.
+    if state.recording {
+        words.push(Word {
+            text: "REC".to_string(),
+            kind: WordKind::Word,
+        });
+    }
+    if state.recording_avi {
+        words.push(Word {
+            text: "REC AVI".to_string(),
+            kind: WordKind::Word,
+        });
+    }
     if let Some(system) = state.system {
         words.push(Word {
             text: system.display_name().to_string(),
@@ -222,6 +242,8 @@ mod tests {
             muted: false,
             paused: false,
             rewinding: false,
+            recording: false,
+            recording_avi: false,
             held: false,
             notice: None,
             notice_error: false,
@@ -317,5 +339,43 @@ mod tests {
         let texts: Vec<&str> = kept.iter().map(|word| word.text.as_str()).collect();
         assert!(texts.contains(&"MUTE"));
         assert!(texts.contains(&"PAUSED"));
+    }
+
+    #[test]
+    fn a_running_recording_is_named_on_the_bar_and_never_dropped() {
+        // #151: the marker holds for as long as the capture runs, on the narrowest bar.
+        let mut state = state();
+        state.recording = true;
+        let words = status_words(&state);
+        let rec = words
+            .iter()
+            .find(|word| word.text == "REC")
+            .expect("the record module's capture is named");
+        assert_eq!(
+            rec.kind,
+            WordKind::Word,
+            "REC is not a droppable stat field"
+        );
+        let (kept, _) = fitted(&words, 0.0, 7.0);
+        assert!(kept.iter().any(|word| word.text == "REC"));
+
+        // An AVI capture has its own marker, and both can be on at once.
+        state.recording_avi = true;
+        let texts: Vec<String> = status_words(&state)
+            .iter()
+            .map(|word| word.text.clone())
+            .collect();
+        assert!(texts.contains(&"REC".to_string()), "{texts:?}");
+        assert!(texts.contains(&"REC AVI".to_string()), "{texts:?}");
+
+        // Stopping both takes both words off.
+        state.recording = false;
+        state.recording_avi = false;
+        assert!(
+            !status_words(&state)
+                .iter()
+                .any(|word| word.text.starts_with("REC")),
+            "a stopped capture leaves no marker"
+        );
     }
 }
