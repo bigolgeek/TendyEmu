@@ -373,3 +373,56 @@ fn battery_written_on_exit() {
     assert_eq!(written.len(), body.len());
     assert_eq!(written, body);
 }
+
+#[test]
+fn a_paused_game_steps_exactly_one_frame_by_key_and_row() {
+    // #103: while paused, the old NES app's backtick and a Game page row advance one frame and
+    // nothing else; a running game ignores both.
+    let scratch = Scratch::new("step-frame");
+    let rom = scratch.rom("step.gb", &gb_rom(false));
+    let mut app = App::new(scratch.paths());
+    app.open(&rom).expect("the built cartridge opens");
+    let frames = |app: &App| app.machine().expect("a game runs").frames();
+
+    assert!(
+        !app.hotkey("GraveAccent"),
+        "a running game ignores the step key"
+    );
+    assert_eq!(frames(&app), 0);
+    assert!(
+        !menu::Rows::collect(&app)
+            .own(Level::Game)
+            .iter()
+            .any(|row| row.label == "Step frame"),
+        "the row is a paused command"
+    );
+
+    app.set_paused(true);
+    assert!(app.hotkey("GraveAccent"));
+    assert_eq!(frames(&app), 1, "exactly one frame");
+    assert_eq!(app.tick(1.0), 0, "the pause still holds after a step");
+    assert_eq!(frames(&app), 1, "and no frame runs on time while paused");
+    assert!(
+        app.frame().is_some(),
+        "the stepped picture is there to draw"
+    );
+
+    // The Game page row does the same, and only while paused.
+    app.refresh();
+    let row = menu::Rows::collect(&app)
+        .own(Level::Game)
+        .iter()
+        .find(|row| row.label == "Step frame")
+        .cloned()
+        .expect("the paused Game page offers a step row");
+    assert_eq!(row.act, Some(Request::StepFrame));
+    assert!(app.request(Request::StepFrame));
+    assert_eq!(frames(&app), 2);
+
+    app.set_paused(false);
+    assert!(
+        !app.request(Request::StepFrame),
+        "resumed, the row is inert"
+    );
+    assert_eq!(frames(&app), 2);
+}

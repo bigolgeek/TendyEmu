@@ -238,6 +238,7 @@ fn handle_keys(app: &mut App) {
         (KeyCode::F1, "F1"),
         (KeyCode::F6, "F6"),
         (KeyCode::F9, "F9"),
+        (KeyCode::GraveAccent, "GraveAccent"),
         (KeyCode::F11, "F11"),
         (KeyCode::F2, "F2"),
         (KeyCode::LeftBracket, "LeftBracket"),

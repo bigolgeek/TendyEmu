@@ -171,6 +171,25 @@ impl App {
         self.set_paused(!self.paused);
     }
 
+    /// Advances exactly one frame while paused (#103), the old NES app's step key and row. The
+    /// pacer is left alone — a step is not time passing — and the frame's sound is dropped, as a
+    /// pause is silent. `false` when the game is running or nothing is open.
+    pub fn step_frame(&mut self) -> bool {
+        if !self.paused {
+            return false;
+        }
+        {
+            let Some(machine) = self.machine.as_mut() else {
+                return false;
+            };
+            self.picture = None;
+            machine.run_frame();
+        }
+        self.run_hooks();
+        audio::clear();
+        true
+    }
+
     pub fn muted(&self) -> bool {
         self.muted
     }
@@ -230,6 +249,8 @@ impl App {
             "F6" => screenshot::take(self),
             // #93: F9 is the Video page's Start/Stop recording row, in one key.
             "F9" => record::toggle(self),
+            // #103: the old NES app's backtick steps one frame while paused.
+            "GraveAccent" => self.step_frame(),
             "F1" => settings::toggle_status_bar(self),
             "F11" => self.toggle_drawer(),
             _ => false,
@@ -872,6 +893,7 @@ impl App {
                 self.set_paused(true);
                 true
             }
+            Request::StepFrame => self.step_frame(),
             Request::Reset => self.reset(),
             Request::Quit => {
                 self.quit_app();

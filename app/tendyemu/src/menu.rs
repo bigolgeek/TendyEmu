@@ -512,6 +512,15 @@ fn own_rows(app: &App, level: Level) -> Vec<Row> {
                 "P",
                 request,
             ));
+            if app.paused() {
+                // #103: paused, one row advances exactly one frame, as the backtick key does.
+                rows.push(Row::action(
+                    "Step frame",
+                    "Advance exactly one frame",
+                    "`",
+                    Request::StepFrame,
+                ));
+            }
             rows.push(Row::action(
                 "Reset",
                 "Press the console's reset button",
@@ -578,6 +587,8 @@ pub enum Request {
     Enter(Level),
     Resume,
     Pause,
+    /// Advance exactly one frame while paused (#103).
+    StepFrame,
     Reset,
     Quit,
     /// A row a module produced.

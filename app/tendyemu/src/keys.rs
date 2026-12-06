@@ -129,6 +129,7 @@ pub const RESERVED: &[(Key, &str)] = &[
     ("F7", "loads the selected state"),
     ("F8", "rewinds while held"),
     ("F9", "starts and stops a recording"),
+    ("GraveAccent", "steps one frame while paused"),
     ("F11", "opens and closes the drawer"),
     ("Escape", "opens and closes the drawer"),
 ];
