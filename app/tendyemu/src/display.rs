@@ -133,6 +133,8 @@ pub struct DisplayOptions {
     pub crop_bottom: u32,
     /// Columns hidden at each side.
     pub crop_side: u32,
+    /// Draw the sprites past the eighth on a line, display only.
+    pub sprite_limit: bool,
     /// The status bar takes `BAR_H` off the bottom.
     pub bar: bool,
 }
@@ -147,6 +149,7 @@ impl DisplayOptions {
         crop_top: 0,
         crop_bottom: 0,
         crop_side: 0,
+        sprite_limit: true,
         bar: true,
     };
 
@@ -187,6 +190,7 @@ pub fn options(app: &App) -> DisplayOptions {
         crop_top: number(value("crop_top")),
         crop_bottom: number(value("crop_bottom")),
         crop_side: number(value("crop_side")),
+        sprite_limit: on("sprite_limit", true),
         bar: on("status_bar", true),
     }
     .clamped()
@@ -383,6 +387,8 @@ pub enum DisplayRow {
     CropTop,
     CropBottom,
     CropSide,
+    SpriteLimit,
+    Palette,
 }
 
 /// The rows this picture gets, in drawer order.
@@ -401,6 +407,8 @@ pub fn row_list(system: Option<SystemKind>) -> Vec<DisplayRow> {
             DisplayRow::CropTop,
             DisplayRow::CropBottom,
             DisplayRow::CropSide,
+            DisplayRow::Palette,
+            DisplayRow::SpriteLimit,
         ]);
     }
     rows
@@ -459,6 +467,18 @@ pub fn rows(app: &App) -> Vec<Row> {
                     RowKind::Choice,
                     "Columns hidden at each side; the hidden columns still run.",
                 ),
+                DisplayRow::Palette => (
+                    "Palette",
+                    palette_label(app),
+                    RowKind::Choice,
+                    "The colours to draw with: the built-in table, a generated NTSC one, or a .pal file (Activate opens the file).",
+                ),
+                DisplayRow::SpriteLimit => (
+                    "Sprite limit",
+                    on_off(options.sprite_limit).to_string(),
+                    RowKind::Toggle,
+                    "Draw the sprites past the eighth on a line; display only.",
+                ),
             };
             Row {
                 label: label.to_string(),
@@ -476,6 +496,19 @@ pub fn rows(app: &App) -> Vec<Row> {
 
 fn on_off(on: bool) -> &'static str {
     if on { "On" } else { "Off" }
+}
+
+/// The palette row's value: the built-in table, the generated NTSC one, or the chosen file's name.
+fn palette_label(app: &App) -> String {
+    let value = app.setting(SystemKind::Nes, "palette").unwrap_or_default();
+    match value.as_str() {
+        "" => "Built-in".to_string(),
+        "ntsc" => "NTSC".to_string(),
+        path => std::path::Path::new(path).file_name().map_or_else(
+            || path.to_string(),
+            |name| name.to_string_lossy().into_owned(),
+        ),
+    }
 }
 
 /// What one row action does to the options, or `None` when nothing changes.
@@ -506,6 +539,9 @@ pub fn stepped(options: DisplayOptions, row: DisplayRow, act: &RowAct) -> Option
         DisplayRow::CropTop => next.crop_top = stepped_crop(options.crop_top, direction),
         DisplayRow::CropBottom => next.crop_bottom = stepped_crop(options.crop_bottom, direction),
         DisplayRow::CropSide => next.crop_side = stepped_crop(options.crop_side, direction),
+        DisplayRow::SpriteLimit => next.sprite_limit = !options.sprite_limit,
+        // The palette row's steps are its own: a file choice needs a dialog, so `on_row` writes it.
+        DisplayRow::Palette => return None,
     }
     let next = next.clamped();
     (next != options).then_some(next)
@@ -524,6 +560,38 @@ pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
     let Some(row) = row_list(app.system()).get(index).copied() else {
         return false;
     };
+    if row == DisplayRow::Palette {
+        // The palette row's own steps: a press toggles the built-in and generated tables, and
+        // Activate opens the .pal file dialog. The chosen value is the `[nes] palette` key.
+        let value = match act {
+            RowAct::Activate => {
+                let dir = crate::file_pick::start_dir(app.rom());
+                let Some(path) = crate::file_pick::palette(&dir) else {
+                    return false;
+                };
+                path.to_string_lossy().into_owned()
+            }
+            RowAct::Step(_) => {
+                let current = app.setting(SystemKind::Nes, "palette").unwrap_or_default();
+                if current == "ntsc" {
+                    String::new()
+                } else {
+                    "ntsc".to_string()
+                }
+            }
+            RowAct::Key(_) => return false,
+        };
+        return match config::write_value(app.paths(), SystemKind::Nes.key(), "palette", &value) {
+            Ok(()) => {
+                app.apply_video();
+                true
+            }
+            Err(why) => {
+                app.show_notice(format!("display setting not written: {why}"), true);
+                false
+            }
+        };
+    }
     let Some(next) = stepped(options(app), row, &act) else {
         return false;
     };
@@ -556,12 +624,18 @@ pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
             "crop_side",
             next.crop_side.to_string(),
         ),
+        DisplayRow::SpriteLimit => (
+            SystemKind::Nes.key(),
+            "sprite_limit",
+            next.sprite_limit.to_string(),
+        ),
+        DisplayRow::Palette => unreachable!("the palette row is written above"),
     };
     match config::write_value(app.paths(), section, key, &value) {
         Ok(()) => {
-            // The crop is the machine's own window over its picture, so the running core has to
-            // hear about a change; the next frame is the cropped one.
-            app.apply_crop();
+            // The crop, the sprite limit and the palette are the machine's own window and colour
+            // table, so the running core has to hear about a change; the next frame shows it.
+            app.apply_video();
             true
         }
         Err(why) => {
@@ -734,7 +808,9 @@ mod tests {
                 DisplayRow::Aspect,
                 DisplayRow::CropTop,
                 DisplayRow::CropBottom,
-                DisplayRow::CropSide
+                DisplayRow::CropSide,
+                DisplayRow::Palette,
+                DisplayRow::SpriteLimit
             ]
         );
         for system in [
@@ -748,9 +824,13 @@ mod tests {
             assert!(
                 !rows.iter().any(|row| matches!(
                     row,
-                    DisplayRow::CropTop | DisplayRow::CropBottom | DisplayRow::CropSide
+                    DisplayRow::CropTop
+                        | DisplayRow::CropBottom
+                        | DisplayRow::CropSide
+                        | DisplayRow::Palette
+                        | DisplayRow::SpriteLimit
                 )),
-                "only the NES picture has rows to crop: {system:?}"
+                "only the NES picture has these rows: {system:?}"
             );
         }
         assert_eq!(

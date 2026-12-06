@@ -547,3 +547,51 @@ fn the_crop_rows_shrink_the_nes_picture_and_its_window() {
         "the window follows the cropped picture"
     );
 }
+
+#[test]
+fn the_palette_row_repaints_and_the_sprite_row_moves_no_emulated_state() {
+    let scratch = Scratch::new("palette-rows");
+    let rom = scratch.rom("palette.nes", &nes_rom());
+    let mut app = App::new(scratch.paths());
+    app.open(&rom).expect("the built NES cartridge opens");
+    let index = |app: &App, label: &str| {
+        display::rows(app)
+            .iter()
+            .position(|row| row.label == label)
+            .unwrap_or_else(|| panic!("the Video page holds `{label}`"))
+    };
+
+    // Built-in by default; a step picks the generated NTSC table, and the first pixel's colour
+    // is that table's.
+    let palette = index(&app, "Palette");
+    let builtin = app.frame().expect("a running game").rgba[..4].to_vec();
+    assert!(display::on_row(
+        &mut app,
+        palette,
+        RowAct::Step(Direction::Right)
+    ));
+    assert_eq!(
+        app.setting(tendy_core::SystemKind::Nes, "palette")
+            .as_deref(),
+        Some("ntsc")
+    );
+    let ntsc = app.frame().expect("a running game").rgba[..4].to_vec();
+    assert_ne!(builtin, ntsc, "the palette row changes the picture");
+
+    // The sprite row flips the draw rule only: the picture the core produced, and the frame
+    // checksum that stands for its state, are unchanged.
+    let limit = index(&app, "Sprite limit");
+    let before = app.machine().expect("a machine").frame_checksum();
+    assert!(display::on_row(
+        &mut app,
+        limit,
+        RowAct::Step(Direction::Right)
+    ));
+    let after = app.machine().expect("a machine").frame_checksum();
+    assert_eq!(before, after, "the sprite row moves no emulated state");
+    assert_eq!(
+        app.setting(tendy_core::SystemKind::Nes, "sprite_limit")
+            .as_deref(),
+        Some("false")
+    );
+}

@@ -64,6 +64,9 @@ pub struct NesMachine {
     vs: bool,
     /// Whether the image is an NSF file rather than a cartridge.
     nsf: bool,
+    /// Whether the display draws the sprites past the eighth on a line (the drawer's sprite-limit
+    /// row). Display only: the PPU's own evaluation, `$2002` overflow and sprite 0 hit never see it.
+    sprite_limit: bool,
 }
 
 /// Pixels of the PPU picture the window hides: the rows a television's overscan cut off.
@@ -159,6 +162,7 @@ impl NesMachine {
             mapper,
             vs,
             nsf,
+            sprite_limit: true,
         })
     }
 
@@ -200,6 +204,23 @@ impl NesMachine {
     /// buffer.
     pub fn set_crop(&mut self, top: u32, bottom: u32, side: u32) {
         self.crop = Crop { top, bottom, side }.clamped();
+    }
+
+    /// Whether the display draws the sprites past the eighth on a line.
+    pub fn sprite_limit(&self) -> bool {
+        self.sprite_limit
+    }
+
+    /// Sets the sprite-limit row: on (the hardware's eight a line) or off (every sprite a line,
+    /// display only).
+    ///
+    /// The NES draws at most eight sprites on a line and keeps the rest in OAM; the row draws them
+    /// past the eighth for the look some games' art expects (NESdev wiki, "PPU OAM": sprite
+    /// evaluation fills a 32-byte secondary OAM with eight entries). Nothing else follows the row:
+    /// `$2002` overflow, sprite 0 hit and the CPU's timing stay the hardware's.
+    pub fn set_sprite_limit(&mut self, on: bool) {
+        self.sprite_limit = on;
+        self.nes.bus.ppu.set_sprite_limit_removed(!on);
     }
 }
 

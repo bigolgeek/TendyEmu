@@ -676,23 +676,49 @@ impl App {
         self.fast_forward = false;
         self.picture = None;
         self.menu.close();
-        self.apply_crop();
+        self.apply_video();
     }
 
-    /// Applies the drawer's overscan rows to the running NES picture.
+    /// Applies the drawer's video rows to the running NES picture: the overscan crop, the
+    /// sprite-limit switch and the palette.
     ///
-    /// The crop is the machine's window over its finished picture, display only: the PPU keeps
-    /// drawing every row and column, so this stores three numbers and the next `frame()` is the
-    /// cropped one. Other systems have no overscan rows, so there is nothing to apply.
-    pub(crate) fn apply_crop(&mut self) {
+    /// The crop is the machine's window over its finished picture and the sprite limit is a draw
+    /// rule, so neither changes emulated state: this stores three numbers, one flag and a colour
+    /// table, and the next `frame()` shows them. Other systems have no such rows, so there is
+    /// nothing to apply.
+    pub(crate) fn apply_video(&mut self) {
         if self.system != Some(SystemKind::Nes) {
             return;
         }
         let options = display::options(self);
+        let choice = self.setting(SystemKind::Nes, "palette").unwrap_or_default();
+        let mut failure = None;
         if let Some(machine) = self.machine.as_mut()
             && let Some(nes) = machine.as_any_mut().downcast_mut::<tendy_nes::NesMachine>()
         {
             nes.set_crop(options.crop_top, options.crop_bottom, options.crop_side);
+            nes.set_sprite_limit(options.sprite_limit);
+            let table = match choice.as_str() {
+                "" => Some(*tendy_nes::ppu::palette::builtin_rgba_table(
+                    nes.nes.region(),
+                )),
+                "ntsc" => Some(tendy_nes::ppu::palette::rgba_table(
+                    &tendy_nes::ppu::palette::ntsc_palette(),
+                )),
+                path => match tendy_nes::ppu::palette::load_pal_table(std::path::Path::new(path)) {
+                    Ok((table, _)) => Some(tendy_nes::ppu::palette::rgba_table(&table)),
+                    Err(why) => {
+                        failure = Some(format!("palette {path}: {why}"));
+                        None
+                    }
+                },
+            };
+            if let Some(table) = table {
+                nes.set_palette(table);
+            }
+        }
+        if let Some(why) = failure {
+            self.show_notice(why, true);
         }
     }
 
