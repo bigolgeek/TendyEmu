@@ -560,9 +560,15 @@ pub fn held_names(app: &App) -> Vec<String> {
 /// The keyboard's share of player one's pad for the running system, or `None` without a game
 /// (the gamepad module merges its own bits onto this).
 pub fn current_pad(app: &App) -> Option<Buttons> {
+    let turbo = turbo_on(app);
     with_live(app, |entry| {
-        pad_with_turbo(app.held_buttons(), &entry.map, entry.turbo)
+        pad_with_turbo(app.held_buttons(), &entry.map, turbo && entry.turbo)
     })
+}
+
+/// Whether the two auto-fire keys act on the running system: they are the NES's (#108).
+fn turbo_on(app: &App) -> bool {
+    app.system() == Some(SystemKind::Nes)
 }
 
 /// Player two's keyboard pad (#108), read from `keys2.txt`; `None` without a game, and off the
@@ -754,14 +760,15 @@ pub fn on_frame(app: &mut App) {
     }
 
     if let Some((map, map2, turbo)) = with_live(app, |entry| (entry.map, entry.map2, entry.turbo)) {
-        let pad = pad_with_turbo(app.held_buttons(), &map, turbo);
-        let pad2 = pad_with_turbo(app.held_buttons(), &map2, turbo);
         // Player two's keyboard is the NES's second pad, live only while the Four Score makes
         // four players real: the N64 advertises four players too, but has one keyboard layout.
-        let second = app.system() == Some(SystemKind::Nes);
+        // The auto-fire keys ride along with the NES, their own console (#108).
+        let nes = app.system() == Some(SystemKind::Nes);
+        let pad = pad_with_turbo(app.held_buttons(), &map, nes && turbo);
+        let pad2 = pad_with_turbo(app.held_buttons(), &map2, nes && turbo);
         if let Some(machine) = app.machine_mut() {
             machine.set_buttons(pad);
-            if second && machine.capabilities().has(Capability::FourPlayers) {
+            if nes && machine.capabilities().has(Capability::FourPlayers) {
                 machine.set_buttons_for(1, pad2);
             }
         }

@@ -428,6 +428,22 @@ fn player_one_keys_never_press_an_n64_controller_two() {
     );
 }
 
+/// #108: the auto-fire keys are the NES's; F and G are ordinary keys on every other system.
+#[test]
+fn the_auto_fire_keys_do_not_fire_on_a_game_boy() {
+    let scratch = Scratch::new("turbo-gb");
+    let mut app = App::new(scratch.paths());
+    app.open_bytes("one.gb", gb_rom(), None)
+        .expect("the Game Boy cart opens");
+    app.set_held_buttons(keys::TURBO_KEYS.iter().map(|key| key.to_string()).collect());
+    for _ in 0..4 {
+        keys::on_frame(&mut app);
+        let pad = keys::current_pad(&app).expect("a game is running");
+        assert!(!pad.contains(Buttons::A), "{pad:?}");
+        assert!(!pad.contains(Buttons::B), "{pad:?}");
+    }
+}
+
 #[test]
 fn gamepad_merges_with_keys() {
     // A keyboard A, and a pad B held at the same time: both reach the pad word.
