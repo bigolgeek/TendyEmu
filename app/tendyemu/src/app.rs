@@ -1213,7 +1213,10 @@ impl App {
             return 0;
         }
         let speed = self.effective_speed();
-        let due = self.pacer.frames_due_at(dt, speed);
+        // #107: under audio sync a live output's queue decides how many frames this tick runs;
+        // every other case keeps the wall clock's cadence.
+        let due = audio::audio_clock_frames(self, speed)
+            .unwrap_or_else(|| self.pacer.frames_due_at(dt, speed));
         let mut ran = 0;
         for _ in 0..due {
             if self.machine.is_some() {

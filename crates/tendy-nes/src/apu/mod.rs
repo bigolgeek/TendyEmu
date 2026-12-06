@@ -1,6 +1,7 @@
 //! The 2A03 audio processing unit: five channels, frame counter, mixer and sample output.
 
 pub mod dmc;
+pub mod eq;
 pub mod expansion;
 pub mod filter;
 pub mod gain;

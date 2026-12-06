@@ -9,6 +9,7 @@ use tendy_nes::console::{ConsoleConfig, Quirks};
 use tendy_nes::cpu::Bus;
 use tendy_nes::nes::Nes;
 use tendy_nes::nsf::{NMI_ENTRY, Nsf, NsfBoard, NsfError, NsfHeader, NsfInfo, RESET_ENTRY};
+use tendy_nes::state::{STATE_VERSION, StateError};
 
 /// A single-song, 2A03, NTSC, standard-speed NSF header with `program` after it.
 fn nsf(load: u16, init: u16, play: u16, program: &[u8]) -> Vec<u8> {
@@ -168,13 +169,122 @@ fn bad_magic_is_a_load_error() {
 }
 
 #[test]
-fn expansion_chip_file_is_refused() {
-    let mut rom = nsf(0x8000, 0x8000, 0x9000, &contract_program());
-    rom[0x7B] = 0x01; // VRC6
-    assert_eq!(
-        Nes::from_nsf(&rom, 1, &ConsoleConfig::default()).err(),
-        Some(NsfError::UnsupportedChip(0x01))
+fn a_vrc6_tune_plays_through_the_chip_core() {
+    // INIT at $8000: pulse 1, duty 0, volume 15, period $040, enabled; then RTS.
+    let mut vrc6 = vec![0u8; 0x2000];
+    let init = [
+        0xA9, 0x0F, 0x8D, 0x00, 0x90, // LDA #$0F / STA $9000
+        0xA9, 0x40, 0x8D, 0x01, 0x90, // LDA #$40 / STA $9001
+        0xA9, 0x80, 0x8D, 0x02, 0x90, // LDA #$80 / STA $9002 (enable)
+        0x60, // RTS
+    ];
+    vrc6[..init.len()].copy_from_slice(&init);
+    vrc6[0x1000] = 0x60; // PLAY: RTS
+
+    let mut rom = nsf(0x8000, 0x8000, 0x9000, &vrc6);
+    rom[0x7B] = 0x01; // expansion audio: VRC6
+    let mut nes = boot(&rom, 1);
+    for _ in 0..30 {
+        nes.run_frame();
+    }
+    let samples = std::mem::take(&mut nes.bus.apu.samples);
+    let with_chip = rms(&samples);
+    assert!(
+        with_chip > 0.01,
+        "the VRC6 pulse reaches the mixer: rms {with_chip}"
     );
+
+    // The same program with no chip flag decodes nothing: only the 2A03's idle bias is left.
+    let mut plain = rom.clone();
+    plain[0x7B] = 0;
+    let mut nes = boot(&plain, 1);
+    for _ in 0..30 {
+        nes.run_frame();
+    }
+    let without = rms(&std::mem::take(&mut nes.bus.apu.samples));
+    assert!(
+        without < 0.01,
+        "a 2A03-only tune stays under the audible floor: {without} vs {with_chip}"
+    );
+}
+
+#[test]
+fn an_mmc5_tune_plays_through_the_chip_core() {
+    // INIT at $8000: enable both MMC5 pulses, duty 2, constant volume 15, period $010, length
+    // load 1, then RTS. The register map is the MMC5 audio page's `$5000-$5015`.
+    let mut mmc5 = vec![0u8; 0x2000];
+    let init = [
+        0xA9, 0x03, 0x8D, 0x15, 0x50, // LDA #$03 / STA $5015 (both channels enabled)
+        0xA9, 0xBF, 0x8D, 0x00, 0x50, // LDA #$BF / STA $5000 (duty 2, halt, volume 15)
+        0xA9, 0xBF, 0x8D, 0x04, 0x50, // LDA #$BF / STA $5004
+        0xA9, 0x10, 0x8D, 0x02, 0x50, // LDA #$10 / STA $5002 (period low)
+        0xA9, 0x08, 0x8D, 0x03, 0x50, // LDA #$08 / STA $5003 (period high 0, length 254)
+        0xA9, 0x10, 0x8D, 0x06, 0x50, // LDA #$10 / STA $5006
+        0xA9, 0x08, 0x8D, 0x07, 0x50, // LDA #$08 / STA $5007
+        0x60, // RTS
+    ];
+    mmc5[..init.len()].copy_from_slice(&init);
+    mmc5[0x1000] = 0x60; // PLAY: RTS
+
+    let mut rom = nsf(0x8000, 0x8000, 0x9000, &mmc5);
+    rom[0x7B] = 0x08; // expansion audio: MMC5
+    let mut nes = boot(&rom, 1);
+    for _ in 0..30 {
+        nes.run_frame();
+    }
+    let samples = std::mem::take(&mut nes.bus.apu.samples);
+    let with_chip = rms(&samples);
+    assert!(
+        with_chip > 0.01,
+        "the MMC5 pulses reach the mixer: rms {with_chip}"
+    );
+
+    // The same program with no chip flag decodes nothing: only the 2A03's idle bias is left.
+    let mut plain = rom.clone();
+    plain[0x7B] = 0;
+    let mut nes = boot(&plain, 1);
+    for _ in 0..30 {
+        nes.run_frame();
+    }
+    let without = rms(&std::mem::take(&mut nes.bus.apu.samples));
+    assert!(
+        without < 0.01,
+        "a 2A03-only tune stays under the audible floor: {without} vs {with_chip}"
+    );
+}
+
+#[test]
+fn a_state_from_the_previous_layout_version_is_refused_by_the_version_it_names() {
+    let rom = nsf(0x8000, 0x8000, 0x9000, &contract_program());
+    let mut nes = boot(&rom, 1);
+    for _ in 0..5 {
+        nes.run_frame();
+    }
+    let mut old = nes.save_state();
+    assert_eq!(
+        &old[4..6],
+        &STATE_VERSION.to_le_bytes(),
+        "the state names this build's layout version"
+    );
+    old[4..6].copy_from_slice(&(STATE_VERSION - 1).to_le_bytes());
+    assert_eq!(
+        nes.load_state(&old),
+        Err(StateError::BadVersion(STATE_VERSION - 1)),
+        "an older layout is refused on its number, not misparsed"
+    );
+}
+
+#[test]
+fn a_chip_without_an_nsf_hook_is_still_refused() {
+    for flags in [0x40u8, 0x80] {
+        let mut rom = nsf(0x8000, 0x8000, 0x9000, &contract_program());
+        rom[0x7B] = flags;
+        assert_eq!(
+            Nes::from_nsf(&rom, 1, &ConsoleConfig::default()).err(),
+            Some(NsfError::UnsupportedChip(flags)),
+            "${flags:02X} has no core this board can route"
+        );
+    }
 }
 
 #[test]
