@@ -162,6 +162,110 @@ impl Mmc5Pulse {
     }
 }
 
+/// The chip's audio block: two pulse channels and the raw-PCM channel, with the 240 Hz
+/// length/envelope clock shared by the pulses. The cartridge and the NSF board drive this one
+/// block, so the register map, the clock and the mixer level exist once
+/// (`https://www.nesdev.org/wiki/MMC5_audio`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mmc5Audio {
+    pulse1: Mmc5Pulse,
+    pulse2: Mmc5Pulse,
+    /// `$5010`: bit 0 puts the PCM channel in read mode.
+    pcm_ctrl: u8,
+    /// `$5011`: the raw DAC level.
+    pcm_output: u8,
+    /// Counts CPU cycles down to the next 240 Hz clock.
+    divider: u16,
+    /// Alternates every CPU cycle: the pulse timers advance on every second one.
+    phase: u8,
+}
+
+impl Default for Mmc5Audio {
+    fn default() -> Self {
+        Mmc5Audio {
+            pulse1: Mmc5Pulse::default(),
+            pulse2: Mmc5Pulse::default(),
+            pcm_ctrl: 0,
+            pcm_output: 0,
+            divider: AUDIO_240HZ_DIVIDER,
+            phase: 0,
+        }
+    }
+}
+
+impl Mmc5Audio {
+    /// A CPU write to one of the audio registers `$5000-$5015`: true when `addr` is one of them.
+    pub(crate) fn write(&mut self, addr: u16, val: u8) -> bool {
+        match addr {
+            0x5000..=0x5003 => self.pulse1.write(addr, val),
+            0x5004..=0x5007 => self.pulse2.write(addr, val),
+            0x5010 => self.pcm_ctrl = val,
+            0x5011 => {
+                // Writes are ignored in PCM read mode; a write of 0 does not change the DAC.
+                if self.pcm_ctrl & 1 == 0 && val != 0 {
+                    self.pcm_output = val;
+                }
+            }
+            0x5015 => {
+                self.pulse1.set_enabled(val & 1 != 0);
+                self.pulse2.set_enabled(val & 2 != 0);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// `$5015` read: one bit per pulse channel's length counter.
+    pub(crate) fn status(&self) -> u8 {
+        u8::from(self.pulse1.length > 0) | (u8::from(self.pulse2.length > 0) << 1)
+    }
+
+    /// One CPU cycle.
+    pub(crate) fn clock(&mut self) {
+        self.divider = self.divider.saturating_sub(1);
+        if self.divider == 0 {
+            self.divider = AUDIO_240HZ_DIVIDER;
+            self.pulse1.clock_length();
+            self.pulse1.clock_envelope();
+            self.pulse2.clock_length();
+            self.pulse2.clock_envelope();
+        }
+        self.phase ^= 1;
+        if self.phase == 0 {
+            self.pulse1.clock_timer();
+            self.pulse2.clock_timer();
+        }
+    }
+
+    /// The mixer value the chip contributes, in APU pulse units and with the MMC5's inverted
+    /// polarity. Two pulse channels read 0..=15 each; the raw PCM channel is scaled so full scale
+    /// is one pulse channel's peak.
+    pub(crate) fn output(&self) -> f32 {
+        let pulses = f32::from(self.pulse1.output() + self.pulse2.output());
+        let pcm = f32::from(self.pcm_output) * (15.0 / 255.0);
+        -(pulses + pcm)
+    }
+
+    pub(crate) fn save_state(&self, w: &mut StateWriter) {
+        self.pulse1.save_state(w);
+        self.pulse2.save_state(w);
+        w.u8(self.pcm_ctrl);
+        w.u8(self.pcm_output);
+        w.u16(self.divider);
+        w.u8(self.phase);
+    }
+
+    pub(crate) fn load_state(&mut self, r: &mut StateReader) -> Result<(), StateError> {
+        self.pulse1.load_state(r)?;
+        self.pulse2.load_state(r)?;
+        self.pcm_ctrl = r.u8()?;
+        self.pcm_output = r.u8()?;
+        self.divider = r.u16()?;
+        self.phase = r.u8()?;
+        Ok(())
+    }
+}
+
 /// The chip's two CHR bank-register sets. `$5120-$5127` always serve sprite fetches; `$5128-$512B`
 /// serve background fetches while 8x16 sprites are enabled.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -238,12 +342,7 @@ pub struct Mmc5 {
     mul_b: u8,
 
     // Audio.
-    pulse1: Mmc5Pulse,
-    pulse2: Mmc5Pulse,
-    pcm_ctrl: u8,
-    pcm_output: u8,
-    audio_divider: u16,
-    audio_phase: u8,
+    audio: Mmc5Audio,
 }
 
 impl Mmc5 {
@@ -300,12 +399,7 @@ impl Mmc5 {
             nt_read_counter: 0,
             mul_a: 0,
             mul_b: 0,
-            pulse1: Mmc5Pulse::default(),
-            pulse2: Mmc5Pulse::default(),
-            pcm_ctrl: 0,
-            pcm_output: 0,
-            audio_divider: AUDIO_240HZ_DIVIDER,
-            audio_phase: 0,
+            audio: Mmc5Audio::default(),
         }
     }
 
@@ -612,42 +706,14 @@ impl Mmc5 {
     /// polarity. Two pulse channels read 0..=15 each; the raw PCM channel is scaled so full scale
     /// is one pulse channel's peak.
     pub fn audio_output(&self) -> f32 {
-        let pulses = f32::from(self.pulse1.output() + self.pulse2.output());
-        let pcm = f32::from(self.pcm_output) * (15.0 / 255.0);
-        -(pulses + pcm)
-    }
-
-    fn clock_audio(&mut self) {
-        self.audio_divider = self.audio_divider.saturating_sub(1);
-        if self.audio_divider == 0 {
-            self.audio_divider = AUDIO_240HZ_DIVIDER;
-            self.pulse1.clock_length();
-            self.pulse1.clock_envelope();
-            self.pulse2.clock_length();
-            self.pulse2.clock_envelope();
-        }
-        self.audio_phase ^= 1;
-        if self.audio_phase == 0 {
-            self.pulse1.clock_timer();
-            self.pulse2.clock_timer();
-        }
+        self.audio.output()
     }
 
     fn write_register(&mut self, addr: u16, val: u8) {
+        if self.audio.write(addr, val) {
+            return;
+        }
         match addr {
-            0x5000..=0x5003 => self.pulse1.write(addr, val),
-            0x5004..=0x5007 => self.pulse2.write(addr, val),
-            0x5010 => self.pcm_ctrl = val,
-            0x5011 => {
-                // Writes are ignored in PCM read mode; a write of 0 does not change the DAC.
-                if self.pcm_ctrl & 1 == 0 && val != 0 {
-                    self.pcm_output = val;
-                }
-            }
-            0x5015 => {
-                self.pulse1.set_enabled(val & 1 != 0);
-                self.pulse2.set_enabled(val & 2 != 0);
-            }
             0x5100 => self.prg_mode = val & 3,
             0x5101 => self.chr_mode = val & 3,
             0x5102 => self.ram_protect1 = val & 3,
@@ -728,7 +794,7 @@ impl Mapper for Mmc5 {
     /// CPU access in `$4020-$5FFF`: the board's register and ExRAM window. `None` means open bus.
     fn ext_read(&mut self, addr: u16) -> Option<u8> {
         let v = match addr {
-            0x5015 => u8::from(self.pulse1.length > 0) | (u8::from(self.pulse2.length > 0) << 1),
+            0x5015 => self.audio.status(),
             0x5204 => {
                 let v = (u8::from(self.ppu_in_frame) << 6) | (u8::from(self.irq_pending) << 7);
                 self.irq_pending = false;
@@ -874,7 +940,7 @@ impl Mapper for Mmc5 {
     }
 
     fn cpu_clock(&mut self) {
-        self.clock_audio();
+        self.audio.clock();
         if self.ppu_idle > 0 {
             self.ppu_idle -= 1;
             if self.ppu_idle == 0 {
@@ -941,12 +1007,7 @@ impl Mapper for Mmc5 {
         w.u8(self.nt_read_counter);
         w.u8(self.mul_a);
         w.u8(self.mul_b);
-        self.pulse1.save_state(w);
-        self.pulse2.save_state(w);
-        w.u8(self.pcm_ctrl);
-        w.u8(self.pcm_output);
-        w.u16(self.audio_divider);
-        w.u8(self.audio_phase);
+        self.audio.save_state(w);
         w.bytes(&self.exram);
         w.bytes(&self.vram);
         w.bytes(&self.prg_ram);
@@ -995,12 +1056,7 @@ impl Mapper for Mmc5 {
         self.nt_read_counter = r.u8()?;
         self.mul_a = r.u8()?;
         self.mul_b = r.u8()?;
-        self.pulse1.load_state(r)?;
-        self.pulse2.load_state(r)?;
-        self.pcm_ctrl = r.u8()?;
-        self.pcm_output = r.u8()?;
-        self.audio_divider = r.u16()?;
-        self.audio_phase = r.u8()?;
+        self.audio.load_state(r)?;
         r.bytes_into(&mut self.exram)?;
         r.bytes_into(&mut self.vram)?;
         r.bytes_into(&mut self.prg_ram)?;

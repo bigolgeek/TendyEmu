@@ -16,9 +16,9 @@
 //! Scope:
 //!
 //! * **The chips the core has.** A file's `$07B` chip flags route the cartridge cores this build
-//!   already has (see *Expansion audio* below); a file asking for a chip with no NSF hook — MMC5
-//!   audio, whose pulses live in the cartridge code, and VT02+ — is refused with
-//!   [`NsfError::UnsupportedChip`] rather than played without the missing channels.
+//!   already has (see *Expansion audio* below); a file asking for VT02+ audio, which has no core,
+//!   is refused with [`NsfError::UnsupportedChip`] rather than played without the missing
+//!   channels.
 //! * **Standard-speed files only.** `PLAY` hangs off the PPU's vblank NMI, i.e. it runs at the
 //!   region's frame rate (60.0988 Hz NTSC, 50.0070 Hz PAL). A play period further than 1 % from
 //!   that frame period needs a timer to call `PLAY`, which this core does not have, so it is
@@ -27,8 +27,9 @@
 //!   $80` for the NMI alone), which is what the format assumes: an NSF is sound code, its pattern
 //!   and nametable accesses are not meant to be drawn.
 //! * **Expansion audio.** The header's `$07B` flags route the VRC6, VRC7, FDS, Namco 163 and
-//!   Sunsoft 5B cores (the ones `apu::expansion` builds) at the registers the format lists. MMC5's
-//!   two pulses live in the cartridge code and VT02+ has no core, so those flags are refused.
+//!   Sunsoft 5B cores (the ones `apu::expansion` builds) and the MMC5's audio block
+//!   (`mapper::mmc5`) at the registers the format lists. VT02+ has no core, so its flag is
+//!   refused.
 //! * **NSF2 and NSFe.** Version 2's feature flags are read; the appended metadata and an NSFe
 //!   chunk list fill the player's text fields. NSF2's IRQ feature is refused by name: this player
 //!   has no `$401B-$401D` timer, and a tune relying on it would hang. Non-returning INIT and
@@ -38,6 +39,7 @@
 use crate::apu::expansion::fds::FdsSound;
 use crate::apu::expansion::{Namco163Audio, Opll, Vrc6Audio, Ym2149};
 use crate::cart::{CartHooks, Mapper, Mirroring, Region, chr_read, chr_write, copy_prefix};
+use crate::mapper::mmc5::Mmc5Audio;
 use crate::state::{StateError, StateReader, StateWriter};
 use std::fmt;
 
@@ -170,8 +172,7 @@ pub enum NsfError {
     BadMagic,
     /// Not the format version this reader reads (1 or 2).
     UnsupportedVersion(u8),
-    /// The chip flags ask for a chip this build has no core for (MMC5 audio and VT02+ are the
-    /// cartridge code's; see the module doc).
+    /// The chip flags ask for a chip this build has no core for (VT02+; see the module doc).
     UnsupportedChip(u8),
     /// An NSF2 file that needs the IRQ feature: this player has no `$401B-$401D` timer.
     UnsupportedIrq,
@@ -204,7 +205,7 @@ impl fmt::Display for NsfError {
             }
             NsfError::UnsupportedChip(flags) => write!(
                 f,
-                "expansion audio (chip flags ${flags:02X}) is not supported: MMC5 and VT02+ audio have no NSF hook in this build"
+                "expansion audio (chip flags ${flags:02X}) is not supported: VT02+ audio has no core in this build"
             ),
             NsfError::UnsupportedIrq => write!(
                 f,
@@ -351,10 +352,10 @@ fn nul_strings(bytes: &[u8]) -> Vec<String> {
         .collect()
 }
 
-/// The chips this build routes from an NSF header's `$07B` flags: VRC6, VRC7, FDS, Namco 163 and
-/// Sunsoft 5B. MMC5's two pulses live in the cartridge code (`mapper/mmc5.rs`), where an NSF has no
-/// board to decode `$5000-$5015`, and VT02+ has no core at all.
-const SUPPORTED_CHIPS: u8 = 0x01 | 0x02 | 0x04 | 0x10 | 0x20;
+/// The chips this build routes from an NSF header's `$07B` flags: VRC6, VRC7, FDS, MMC5, Namco 163
+/// and Sunsoft 5B. VT02+ (bit 6) and bit 7 are the flags with no core
+/// (`https://www.nesdev.org/wiki/NSF` §Header).
+const SUPPORTED_CHIPS: u8 = 0x01 | 0x02 | 0x04 | 0x08 | 0x10 | 0x20;
 
 /// Read an NSF2 metadata list (no `NSFE` fourCC, `https://www.nesdev.org/wiki/NSF2`): the 'auth'
 /// and 'tlbl' chunks fill the text fields, and an unknown capital chunk is only refused when the
@@ -700,17 +701,19 @@ pub struct NsfExpansion {
     vrc6: Option<Vrc6Audio>,
     vrc7: Option<Opll>,
     fds: Option<FdsSound>,
+    mmc5: Option<Mmc5Audio>,
     n163: Option<Namco163Audio>,
     ym2149: Option<Ym2149>,
 }
 
 impl NsfExpansion {
-    /// The chips `flags` names (`$07B` bits 0, 1, 2, 4 and 5).
+    /// The chips `flags` names (`$07B` bits 0, 1, 2, 3, 4 and 5).
     fn new(flags: u8) -> NsfExpansion {
         NsfExpansion {
             vrc6: (flags & 0x01 != 0).then(Vrc6Audio::new),
             vrc7: (flags & 0x02 != 0).then(Opll::new),
             fds: (flags & 0x04 != 0).then(FdsSound::new),
+            mmc5: (flags & 0x08 != 0).then(Mmc5Audio::default),
             n163: (flags & 0x10 != 0).then(Namco163Audio::new),
             ym2149: (flags & 0x20 != 0).then(Ym2149::new),
         }
@@ -720,12 +723,18 @@ impl NsfExpansion {
         self.vrc6.is_some()
             || self.vrc7.is_some()
             || self.fds.is_some()
+            || self.mmc5.is_some()
             || self.n163.is_some()
             || self.ym2149.is_some()
     }
 
     /// A CPU write to a chip register: true when a present chip decoded `addr`.
     fn write(&mut self, addr: u16, val: u8) -> bool {
+        if let Some(mmc5) = self.mmc5.as_mut()
+            && mmc5.write(addr, val)
+        {
+            return true;
+        }
         if let Some(vrc6) = self.vrc6.as_mut()
             && matches!(addr, 0x9000..=0x9003 | 0xA000..=0xA002 | 0xB000..=0xB002)
         {
@@ -806,6 +815,9 @@ impl NsfExpansion {
         if let Some(fds) = self.fds.as_mut() {
             fds.clock();
         }
+        if let Some(mmc5) = self.mmc5.as_mut() {
+            mmc5.clock();
+        }
         if let Some(n163) = self.n163.as_mut() {
             n163.clock();
         }
@@ -815,7 +827,9 @@ impl NsfExpansion {
     }
 
     /// The chips' summed level, in the 2A03 mixer's scale: each chip reports one, the FDS a mixer
-    /// amplitude (converted the way its board converts it).
+    /// amplitude (converted the way its board converts it). The MMC5 is not in this sum: its
+    /// channels already report pulse units, so [`NsfBoard::expansion_audio`] adds them after the
+    /// conversion into that scale.
     fn output(&self) -> f32 {
         let mut level = 0.0;
         if let Some(vrc6) = self.vrc6.as_ref() {
@@ -836,6 +850,11 @@ impl NsfExpansion {
         level
     }
 
+    /// The MMC5 block's level in APU pulse units, as its cartridge board reports it.
+    fn mmc5_output(&self) -> f32 {
+        self.mmc5.as_ref().map_or(0.0, Mmc5Audio::output)
+    }
+
     /// The chip a tune plays through, for the frontend's APU viewer; a multi-chip tune gets one
     /// label. Static for a given header, and the player asks once per image.
     fn name(&self) -> Option<&'static str> {
@@ -845,6 +864,7 @@ impl NsfExpansion {
             (self.vrc6.is_some(), "VRC6"),
             (self.vrc7.is_some(), "VRC7"),
             (self.fds.is_some(), "FDS 2C33"),
+            (self.mmc5.is_some(), "MMC5"),
             (self.n163.is_some(), "Namco 163"),
             (self.ym2149.is_some(), "Sunsoft 5B"),
         ] {
@@ -869,6 +889,9 @@ impl NsfExpansion {
         if let Some(vrc7) = self.vrc7.as_ref() {
             vrc7.save_state(w);
         }
+        if let Some(mmc5) = self.mmc5.as_ref() {
+            mmc5.save_state(w);
+        }
         if let Some(n163) = self.n163.as_ref() {
             n163.save_state(w);
         }
@@ -883,6 +906,9 @@ impl NsfExpansion {
         }
         if let Some(vrc7) = self.vrc7.as_mut() {
             vrc7.load_state(r)?;
+        }
+        if let Some(mmc5) = self.mmc5.as_mut() {
+            mmc5.load_state(r)?;
         }
         if let Some(n163) = self.n163.as_mut() {
             n163.load_state(r)?;
@@ -1077,9 +1103,11 @@ impl Mapper for NsfBoard {
 
     fn expansion_audio(&self) -> f32 {
         // The chips report the 2A03 mixer's scale; the bus's hook is in pulse units, so the
-        // conversion is the one every expansion board makes.
+        // conversion is the one every expansion board makes. The MMC5's channels are already in
+        // those units, so they join after the conversion.
         if self.audio.any() {
             crate::apu::Apu::amplitude_to_pulse_units(self.audio.output())
+                + self.audio.mmc5_output()
         } else {
             0.0
         }
@@ -1352,14 +1380,14 @@ mod tests {
 
     #[test]
     fn supported_expansion_chips_are_accepted_and_the_rest_are_named() {
-        for flags in [0x01u8, 0x02, 0x04, 0x10, 0x20, 0x37] {
+        for flags in [0x01u8, 0x02, 0x04, 0x08, 0x10, 0x20, 0x3F] {
             let mut bytes = nsf(0x8000, 0x8000, 0x8000, &[0x60]);
             bytes[0x7B] = flags;
             let nsf = Nsf::parse(&bytes).unwrap_or_else(|why| panic!("${flags:02X}: {why}"));
             let board = nsf.board(1).unwrap();
             assert!(board.expansion_audio_name().is_some(), "${flags:02X}");
         }
-        for flags in [0x08u8, 0x40, 0x80] {
+        for flags in [0x40u8, 0x80] {
             let mut bytes = nsf(0x8000, 0x8000, 0x8000, &[0x60]);
             bytes[0x7B] = flags;
             assert_eq!(
@@ -1400,6 +1428,35 @@ mod tests {
         assert!(!board.hooks().cpu_clock);
         assert_eq!(board.expansion_audio(), 0.0);
         assert_eq!(board.expansion_audio_name(), None);
+    }
+
+    #[test]
+    fn an_mmc5_board_routes_its_registers_to_the_chip_core() {
+        let mut bytes = nsf(0x8000, 0x8000, 0x8000, &[0x60]);
+        bytes[0x7B] = 0x08;
+        let header = parse_header(&bytes).unwrap();
+        let mut board = NsfBoard::new(&header, &bytes[HEADER_LEN..], 0);
+        assert_eq!(board.expansion_audio_name(), Some("MMC5"));
+        assert!(board.hooks().cpu_clock, "the bus must clock the chip");
+
+        // Enable both pulses, duty 2, constant volume 15, period $010: the same register writes
+        // the cartridge board decodes from $5000-$5015.
+        board.cpu_write(0x5015, 0x03);
+        board.cpu_write(0x5000, 0xBF);
+        board.cpu_write(0x5004, 0xBF);
+        board.cpu_write(0x5002, 0x10);
+        board.cpu_write(0x5003, 0x08);
+        board.cpu_write(0x5006, 0x10);
+        board.cpu_write(0x5007, 0x08);
+        let mut quietest = 0.0f32;
+        for _ in 0..64 {
+            board.cpu_clock();
+            quietest = quietest.min(board.expansion_audio());
+        }
+        assert!(
+            quietest < -10.0,
+            "the MMC5 pulses reach the mixer hook, inverted: {quietest}"
+        );
     }
 
     /// A little-endian chunk: fourCC, u32 length, payload.
@@ -1842,7 +1899,7 @@ mod tests {
     #[test]
     fn info_refuses_what_parse_refuses() {
         let mut bytes = nsf(0x8000, 0x8000, 0x8000, &[0x60]);
-        bytes[0x7B] = 0x08; // MMC5 audio: the cartridge code's, no NSF hook here
-        assert_eq!(NsfInfo::read(&bytes), Err(NsfError::UnsupportedChip(0x08)));
+        bytes[0x7B] = 0x40; // VT02+ audio: no core at all
+        assert_eq!(NsfInfo::read(&bytes), Err(NsfError::UnsupportedChip(0x40)));
     }
 }

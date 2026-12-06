@@ -208,8 +208,53 @@ fn a_vrc6_tune_plays_through_the_chip_core() {
 }
 
 #[test]
+fn an_mmc5_tune_plays_through_the_chip_core() {
+    // INIT at $8000: enable both MMC5 pulses, duty 2, constant volume 15, period $010, length
+    // load 1, then RTS. The register map is the MMC5 audio page's `$5000-$5015`.
+    let mut mmc5 = vec![0u8; 0x2000];
+    let init = [
+        0xA9, 0x03, 0x8D, 0x15, 0x50, // LDA #$03 / STA $5015 (both channels enabled)
+        0xA9, 0xBF, 0x8D, 0x00, 0x50, // LDA #$BF / STA $5000 (duty 2, halt, volume 15)
+        0xA9, 0xBF, 0x8D, 0x04, 0x50, // LDA #$BF / STA $5004
+        0xA9, 0x10, 0x8D, 0x02, 0x50, // LDA #$10 / STA $5002 (period low)
+        0xA9, 0x08, 0x8D, 0x03, 0x50, // LDA #$08 / STA $5003 (period high 0, length 254)
+        0xA9, 0x10, 0x8D, 0x06, 0x50, // LDA #$10 / STA $5006
+        0xA9, 0x08, 0x8D, 0x07, 0x50, // LDA #$08 / STA $5007
+        0x60, // RTS
+    ];
+    mmc5[..init.len()].copy_from_slice(&init);
+    mmc5[0x1000] = 0x60; // PLAY: RTS
+
+    let mut rom = nsf(0x8000, 0x8000, 0x9000, &mmc5);
+    rom[0x7B] = 0x08; // expansion audio: MMC5
+    let mut nes = boot(&rom, 1);
+    for _ in 0..30 {
+        nes.run_frame();
+    }
+    let samples = std::mem::take(&mut nes.bus.apu.samples);
+    let with_chip = rms(&samples);
+    assert!(
+        with_chip > 0.01,
+        "the MMC5 pulses reach the mixer: rms {with_chip}"
+    );
+
+    // The same program with no chip flag decodes nothing: only the 2A03's idle bias is left.
+    let mut plain = rom.clone();
+    plain[0x7B] = 0;
+    let mut nes = boot(&plain, 1);
+    for _ in 0..30 {
+        nes.run_frame();
+    }
+    let without = rms(&std::mem::take(&mut nes.bus.apu.samples));
+    assert!(
+        without < 0.01,
+        "a 2A03-only tune stays under the audible floor: {without} vs {with_chip}"
+    );
+}
+
+#[test]
 fn a_chip_without_an_nsf_hook_is_still_refused() {
-    for flags in [0x08u8, 0x40, 0x80] {
+    for flags in [0x40u8, 0x80] {
         let mut rom = nsf(0x8000, 0x8000, 0x9000, &contract_program());
         rom[0x7B] = flags;
         assert_eq!(
