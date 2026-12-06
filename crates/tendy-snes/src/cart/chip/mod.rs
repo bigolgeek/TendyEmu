@@ -19,6 +19,7 @@ pub mod cx4_data;
 pub mod dsp;
 pub mod firmware;
 pub mod gsu;
+pub mod icd2;
 pub mod obc1;
 pub mod sa1;
 pub mod sdd1;
