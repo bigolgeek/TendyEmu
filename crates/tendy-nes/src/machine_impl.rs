@@ -10,6 +10,7 @@ use tendy_core::{
     fnv1a64,
 };
 
+use crate::apu::AudioOptions;
 use crate::apu::gain::{Channel, ChannelGain};
 use crate::cart::{ConsoleType, Region};
 use crate::console::ConsoleConfig;
@@ -230,6 +231,18 @@ impl NesMachine {
     pub fn set_sprite_limit(&mut self, on: bool) {
         self.sprite_limit = on;
         self.nes.bus.ppu.set_sprite_limit_removed(!on);
+    }
+
+    /// The host-side audio switches in force: the ultrasonic-triangle hold and the DMC pop
+    /// softening (the drawer's two Fixes rows).
+    pub fn audio_options(&self) -> AudioOptions {
+        self.nes.bus.apu.options
+    }
+
+    /// Sets the drawer's two Fixes rows. Frontend settings, not console state: the APU holds them
+    /// outside its save state, and `false` (the default) is the console's own behaviour.
+    pub fn set_audio_options(&mut self, options: AudioOptions) {
+        self.nes.bus.apu.options = options;
     }
 }
 

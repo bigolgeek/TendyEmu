@@ -8,6 +8,7 @@ use crate::app::App;
 use crate::config;
 use crate::menu::{Row, RowAct, RowKind, Systems};
 use crate::settings::Direction;
+use tendy_core::SystemKind;
 
 /// The speed stops, slowest first: 0.25x, 0.5x, 1x, 2x, 3x, 4x. There is no 1.5x.
 pub const SPEEDS: [f64; 6] = [0.25, 0.5, 1.0, 2.0, 3.0, 4.0];
@@ -136,9 +137,10 @@ fn row(label_text: impl Into<String>, value: impl Into<String>) -> Row {
     }
 }
 
-/// The Emulation page's `SPEED` rows (#83, #92): the speed ladder, then the frameskip switch.
+/// The Emulation page's `SPEED` rows (#83, #92): the speed ladder, the frameskip switch, and the
+/// NES's Sync row (#107).
 pub fn rows(app: &App) -> Vec<Row> {
-    vec![
+    let mut rows = vec![
         row("Speed", label(speed(app))),
         Row {
             label: "Frameskip".to_string(),
@@ -150,16 +152,32 @@ pub fn rows(app: &App) -> Vec<Row> {
             requires: None,
             act: None,
         },
-    ]
+    ];
+    if app.system() == Some(SystemKind::Nes) {
+        rows.push(Row {
+            label: "Sync".to_string(),
+            value: crate::audio::sync(app).label().to_string(),
+            kind: RowKind::Choice,
+            desc: "What paces a 1x run: the audio clock, or the display's refresh with the pitch nudged at most 0.5 %.",
+            hotkey: "",
+            systems: Systems::only(SystemKind::Nes),
+            requires: None,
+            act: None,
+        });
+    }
+    rows
 }
 
-/// Steps a row: the Speed row walks the ladder, the Frameskip row flips its two values. Both are
-/// written through `config.toml`, so the row and the next run agree.
+/// Steps a row: the Speed row walks the ladder, the Frameskip row flips its two values, the Sync
+/// row flips its two. All are written through `config.toml`, so the row and the next run agree.
 pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
     match (index, act) {
         (0, RowAct::Step(Direction::Left)) => step(app, Direction::Left),
         (0, RowAct::Step(_) | RowAct::Activate) => step(app, Direction::Right),
         (1, RowAct::Step(_) | RowAct::Activate) => remember_frameskip(app, frameskip(app).step()),
+        (2, RowAct::Step(_) | RowAct::Activate) if app.system() == Some(SystemKind::Nes) => {
+            crate::audio::remember_sync(app, crate::audio::sync(app).step())
+        }
         _ => false,
     }
 }

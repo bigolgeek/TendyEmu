@@ -92,6 +92,78 @@ pub fn rate(app: &App) -> u32 {
 /// One volume step: the issue's 5, 0 to 100.
 pub const VOLUME_STEP: u8 = 5;
 
+/// What paces a 1x run (#107): the audio clock, or the display's refresh.
+///
+/// Audio is the source app's default and the console-honest one: at 1x a live output's queue
+/// decides how many frames a pass runs, so the sound card's clock is the master and the picture
+/// follows it. Video paces from the window's frame time instead (the display's refresh) and lets
+/// the queue's depth wander, which the fill controller answers by steering the source rate by at
+/// most [`TRIM_MAX`] — a pitch change, never a tempo change.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Sync {
+    /// The output queue paces a 1x run (the default).
+    #[default]
+    Audio,
+    /// The window's frame time paces it.
+    Video,
+}
+
+/// The `config.toml` key the Sync row writes, in the `[nes]` section (the source app's own key).
+pub const SYNC_KEY: &str = "sync";
+
+impl Sync {
+    /// The settings-file spelling.
+    pub fn name(self) -> &'static str {
+        match self {
+            Sync::Audio => "audio",
+            Sync::Video => "video",
+        }
+    }
+
+    /// The spelling, or `None` for anything else.
+    pub fn from_name(word: &str) -> Option<Sync> {
+        match word {
+            "audio" => Some(Sync::Audio),
+            "video" => Some(Sync::Video),
+            _ => None,
+        }
+    }
+
+    /// The drawer row's value text.
+    pub fn label(self) -> &'static str {
+        match self {
+            Sync::Audio => "Audio",
+            Sync::Video => "Video",
+        }
+    }
+
+    /// The other choice: the row has two, so a step is a flip.
+    pub fn step(self) -> Sync {
+        match self {
+            Sync::Audio => Sync::Video,
+            Sync::Video => Sync::Audio,
+        }
+    }
+}
+
+/// The Sync setting in force: `[nes] sync`, audio unless a file says otherwise.
+pub fn sync(app: &App) -> Sync {
+    app.setting(SystemKind::Nes, SYNC_KEY)
+        .as_deref()
+        .and_then(Sync::from_name)
+        .unwrap_or_default()
+}
+
+/// Remembers the Sync choice and reports a failed write as one notice: the file is the only copy.
+pub fn remember_sync(app: &mut App, sync: Sync) -> bool {
+    match config::write_value(app.paths(), SystemKind::Nes.key(), SYNC_KEY, sync.name()) {
+        Ok(()) => true,
+        Err(why) => {
+            app.show_notice(format!("sync setting not written: {why}"), true);
+            false
+        }
+    }
+}
 /// The volume in force for the running system, 0-100: `[app] volume` unless the system's own
 /// section overrides it. With no game open the shared key reads: there is no system to override
 /// it, and the row must write where it reads. A hand-edited value outside the range reads at the
@@ -118,9 +190,33 @@ pub fn stepped_volume(volume: u8, direction: Direction) -> u8 {
     }
 }
 
+/// One row of the Audio page, in the order the page lists it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AudioRowId {
+    /// The shared rows: volume, mute, sample rate.
+    Base(AudioRow),
+    /// #107: the two host-side NES fixes.
+    SilenceUltrasonic,
+    ReduceDmcPop,
+    /// A mute row of the running core (#94).
+    Channel(usize),
+}
+
+/// The rows the page lists, in order. The fixes are the NES's own: the switches live in the
+/// `[nes]` section and only that core reads them.
+fn layout(app: &App) -> Vec<AudioRowId> {
+    let mut ids: Vec<AudioRowId> = ROWS.iter().copied().map(AudioRowId::Base).collect();
+    if app.system() == Some(SystemKind::Nes) {
+        ids.push(AudioRowId::SilenceUltrasonic);
+        ids.push(AudioRowId::ReduceDmcPop);
+    }
+    ids.extend((0..channel_names(app).len()).map(AudioRowId::Channel));
+    ids
+}
+
 /// The Audio page: the volume slider, mute, then one mute row per channel the running core
 /// answers. Volume and mute are shared rows: the mix is one sound for every console (issue #81).
-/// The channel rows are the running system's own (#94).
+/// The channel rows are the running system's own (#94); the two Fixes rows are the NES's (#107).
 pub fn rows(app: &App) -> Vec<Row> {
     let on_off = if app.muted() { "On" } else { "Off" };
     let mut rows = vec![
@@ -155,6 +251,31 @@ pub fn rows(app: &App) -> Vec<Row> {
             act: None,
         },
     ];
+    if app.system() == Some(SystemKind::Nes) {
+        for (label, key, desc) in [
+            (
+                "Silence ultrasonic",
+                "silence_ultrasonic_triangle",
+                "Hold the triangle's level instead of its ultrasonic output.",
+            ),
+            (
+                "Reduce DMC pop",
+                "reduce_dmc_pop",
+                "Soften the click of a large $4011 write; later writes only.",
+            ),
+        ] {
+            rows.push(Row {
+                label: label.to_string(),
+                value: if nes_fix(app, key) { "On" } else { "Off" }.to_string(),
+                kind: RowKind::Toggle,
+                desc,
+                hotkey: "",
+                systems: Systems::only(SystemKind::Nes),
+                requires: None,
+                act: None,
+            });
+        }
+    }
     for name in channel_names(app) {
         rows.push(Row {
             label: (*name).to_string(),
@@ -168,6 +289,43 @@ pub fn rows(app: &App) -> Vec<Row> {
         });
     }
     rows
+}
+
+/// The `[nes]` boolean `key`: on only when the file says `true`.
+fn nes_fix(app: &App, key: &str) -> bool {
+    app.setting(SystemKind::Nes, key).as_deref() == Some("true")
+}
+
+/// The two host-side switches the Fixes rows name, as the core takes them.
+pub fn options(app: &App) -> tendy_nes::apu::AudioOptions {
+    tendy_nes::apu::AudioOptions {
+        silence_ultrasonic_triangle: nes_fix(app, "silence_ultrasonic_triangle"),
+        reduce_dmc_pop: nes_fix(app, "reduce_dmc_pop"),
+    }
+}
+
+/// Hands the remembered Fixes rows to a NES machine: on open, and on a row change so the switch is
+/// heard at once.
+pub fn apply_nes(app: &App, machine: &mut dyn Machine) {
+    if let Some(nes) = machine.as_any_mut().downcast_mut::<tendy_nes::NesMachine>() {
+        nes.set_audio_options(options(app));
+    }
+}
+
+/// A Fix row's action: flips the `[nes]` key, then hands the new switches to the running core.
+fn toggle_fix(app: &mut App, key: &str) -> bool {
+    let on = !nes_fix(app, key);
+    if let Err(why) = config::write_value(app.paths(), SystemKind::Nes.key(), key, bool_word(on)) {
+        app.show_notice(format!("{key} setting not written: {why}"), true);
+        return false;
+    }
+    let options = options(app);
+    if let Some(machine) = app.machine_mut()
+        && let Some(nes) = machine.as_any_mut().downcast_mut::<tendy_nes::NesMachine>()
+    {
+        nes.set_audio_options(options);
+    }
+    true
 }
 
 /// The channel names the running core answers: four on the Game Boy, eight on the Super NES. The
@@ -216,8 +374,10 @@ fn mask(app: &App, names: &[&'static str]) -> u8 {
 }
 
 /// Applies the saved channel mask to a freshly opened machine, so a muted channel stays muted
-/// across a restart and across a game change (#94).
+/// across a restart and across a game change (#94). The NES's own gain, pan and Fix settings are
+/// applied here too (#106, #107).
 pub fn open(app: &App, machine: &mut dyn Machine) {
+    apply_nes(app, machine);
     if !matches!(machine.kind(), SystemKind::Gb | SystemKind::Snes) {
         return;
     }
@@ -301,25 +461,28 @@ fn step_volume(app: &mut App, direction: Direction) -> bool {
     }
 }
 
-/// A row action: index 0 steps the volume, index 1 flips mute, and the rows after them are the
-/// running core's channels (#94).
+/// A row action, by the row the page listed at `index`: the shared rows first, then the NES fixes
+/// and the running core's channel mutes, in [`layout`]'s order.
 pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
-    let Some(row) = ROWS.get(index).copied() else {
-        // The channel rows follow the two fixed ones; a step or Enter flips the channel.
-        return match act {
-            RowAct::Step(_) | RowAct::Activate => {
-                toggle_channel(app, index.saturating_sub(ROWS.len()))
-            }
-            RowAct::Key(_) => false,
-        };
+    let Some(row) = layout(app).get(index).copied() else {
+        return false;
     };
-    match (row, act) {
-        (AudioRow::Volume, RowAct::Step(direction)) => step_volume(app, direction),
-        (AudioRow::Volume, RowAct::Activate) => step_volume(app, Direction::Right),
-        (AudioRow::Mute, RowAct::Activate | RowAct::Step(_)) => toggle_mute(app),
-        (AudioRow::Rate, RowAct::Step(direction)) => step_rate(app, direction),
-        (AudioRow::Rate, RowAct::Activate) => step_rate(app, Direction::Right),
-        _ => false,
+    let step = matches!(act, RowAct::Step(_) | RowAct::Activate);
+    match row {
+        AudioRowId::Base(AudioRow::Volume) => match act {
+            RowAct::Step(direction) => step_volume(app, direction),
+            RowAct::Activate => step_volume(app, Direction::Right),
+            RowAct::Key(_) => false,
+        },
+        AudioRowId::Base(AudioRow::Mute) => step && toggle_mute(app),
+        AudioRowId::Base(AudioRow::Rate) => match act {
+            RowAct::Step(direction) => step_rate(app, direction),
+            RowAct::Activate => step_rate(app, Direction::Right),
+            RowAct::Key(_) => false,
+        },
+        AudioRowId::SilenceUltrasonic => step && toggle_fix(app, "silence_ultrasonic_triangle"),
+        AudioRowId::ReduceDmcPop => step && toggle_fix(app, "reduce_dmc_pop"),
+        AudioRowId::Channel(at) => step && toggle_channel(app, at),
     }
 }
 
@@ -660,6 +823,45 @@ fn window_start(x: f64, half: usize, total: usize) -> Option<usize> {
 
 // ------------------------------------------------------------------------------------- the mix
 
+/// Frames a pass of the audio-clock pacing runs, so the queue climbs back toward `target` — at
+/// most three, so a stall cannot become a burst (the source app's rule, kept: a long stall must
+/// not run a quarter second of frames in one tick).
+pub fn frames_to_queue(queued: usize, target: usize, samples_per_frame: usize) -> u32 {
+    if queued >= target || samples_per_frame == 0 {
+        return 0;
+    }
+    (target - queued).div_ceil(samples_per_frame).min(3) as u32
+}
+
+/// Frames a tick runs when the audio clock paces it (#107): the live queue's depth against the
+/// prefill, or `None` when the display's frame time is the pacer — video sync, no window, a speed
+/// other than 1x, or a recording that needs a fixed rate. Only a NES run is paced this way: the
+/// Sync row is the `[nes]` setting, and every other core keeps the wall clock's cadence.
+pub fn audio_clock_frames(app: &App, speed: f64) -> Option<u32> {
+    if speed != 1.0
+        || app.system() != Some(SystemKind::Nes)
+        || sync(app) != Sync::Audio
+        || crate::record::recording()
+        || crate::avi::recording()
+    {
+        return None;
+    }
+    let fps = app.machine()?.frame_rate();
+    LIVE.with(|cell| {
+        let live = cell.borrow();
+        let live = live.as_ref()?;
+        if !live.playing {
+            return None;
+        }
+        let per_frame = (f64::from(live.mixer.device_hz()) / fps).round().max(1.0) as usize;
+        Some(frames_to_queue(
+            live.mixer.ring().len(),
+            PREFILL_FRAMES,
+            per_frame,
+        ))
+    })
+}
+
 /// The core's samples, at the device's rate, in the device's queue.
 ///
 /// One mixer lives for the whole run: a system switch changes the machine and the machine's rate,
@@ -927,6 +1129,7 @@ pub fn on_frame(app: &mut App) {
                 // The one rule for fast-forward (#129): above 1x the mixer drains the machine
                 // and drops the samples, clears on the speed change, and tops the queue back up
                 // on the way down, so the queue never runs ahead of the picture.
+                // #107: the row's choice also decides whether the queue paces the frames.
                 running.mixer.set_speed(app.effective_speed());
                 if let Some(machine) = app.machine_mut() {
                     running.mixer.push(machine, gain);
@@ -1488,5 +1691,116 @@ mod tests {
         assert!(live.queued_frames() > 0);
         assert!(app.reset());
         assert_eq!(live.queued_frames(), 0, "reset clears the queue");
+    }
+
+    /// A one-song NSF whose INIT and PLAY are bare RTS routines: enough to open a NES run.
+    fn nsf_rom() -> Vec<u8> {
+        let mut nsf = vec![0u8; 0x80];
+        nsf[0..5].copy_from_slice(b"NESM\x1A");
+        nsf[5] = 1;
+        nsf[6] = 1;
+        nsf[7] = 1;
+        nsf[8..10].copy_from_slice(&0x8000u16.to_le_bytes());
+        nsf[10..12].copy_from_slice(&0x8000u16.to_le_bytes());
+        nsf[12..14].copy_from_slice(&0x8001u16.to_le_bytes());
+        nsf.extend_from_slice(&[0x60, 0x60]);
+        nsf
+    }
+
+    #[test]
+    fn the_two_fixes_are_rows_that_are_remembered_and_reach_the_core() {
+        let scratch = Scratch::new("nes-fixes");
+        let rom = scratch.rom("tune.nsf", &nsf_rom());
+        let mut app = App::new(scratch.paths());
+        app.open(&rom).expect("the harness's own NSF opens");
+
+        let labels: Vec<String> = rows(&app).into_iter().map(|row| row.label).collect();
+        let at = labels
+            .iter()
+            .position(|label| label == "Silence ultrasonic")
+            .expect("the ultrasonic row is on the NES Audio page");
+        assert_eq!(labels[at + 1], "Reduce DMC pop");
+
+        assert!(on_row(&mut app, at, RowAct::Activate));
+        assert!(
+            config::load(app.paths())
+                .config
+                .value(SystemKind::Nes, "silence_ultrasonic_triangle")
+                == Some("true"),
+            "the row writes the [nes] key the next start reads"
+        );
+        let machine = app
+            .machine_mut()
+            .and_then(|machine| machine.as_any_mut().downcast_mut::<tendy_nes::NesMachine>())
+            .expect("a NES machine is running");
+        assert!(machine.audio_options().silence_ultrasonic_triangle);
+        assert!(
+            !machine.audio_options().reduce_dmc_pop,
+            "only the one row moved"
+        );
+
+        // A fresh app over the same folder opens with the remembered switch applied.
+        let rom2 = scratch.rom("tune.nsf", &nsf_rom());
+        let mut again = App::new(scratch.paths());
+        again.open(&rom2).expect("reopen");
+        let machine = again
+            .machine_mut()
+            .and_then(|machine| machine.as_any_mut().downcast_mut::<tendy_nes::NesMachine>())
+            .expect("a NES machine is running");
+        assert!(machine.audio_options().silence_ultrasonic_triangle);
+    }
+
+    #[test]
+    fn the_sync_row_round_trips_and_picks_the_pacing_clock() {
+        let scratch = Scratch::new("nes-sync");
+        let mut app = App::new(scratch.paths());
+        assert_eq!(sync(&app), Sync::Audio, "audio is the default");
+        assert!(remember_sync(&mut app, Sync::Video));
+        assert_eq!(
+            config::load(app.paths())
+                .config
+                .value(SystemKind::Nes, SYNC_KEY),
+            Some("video")
+        );
+        assert_eq!(sync(&app), Sync::Video);
+        assert_eq!(Sync::Video.step(), Sync::Audio);
+        assert!(remember_sync(&mut app, Sync::Audio));
+        assert_eq!(sync(&app), Sync::Audio);
+
+        // With a live output, audio sync paces a 1x run from the queue; video sync hands the tick
+        // back to the wall clock, and a speed other than 1x always does.
+        let _live = LiveGuard::install();
+        let rom = scratch.rom("tune.nsf", &nsf_rom());
+        app.open(&rom).expect("the harness's own NSF opens");
+        assert_eq!(
+            audio_clock_frames(&app, 1.0),
+            Some(3),
+            "an empty queue runs three frames a tick, and no more"
+        );
+        assert!(remember_sync(&mut app, Sync::Video));
+        assert_eq!(
+            audio_clock_frames(&app, 1.0),
+            None,
+            "video sync leaves pacing to the display"
+        );
+        assert!(remember_sync(&mut app, Sync::Audio));
+        assert_eq!(
+            audio_clock_frames(&app, 2.0),
+            None,
+            "fast-forward keeps the wall clock"
+        );
+    }
+
+    #[test]
+    fn audio_clock_pacing_asks_for_frames_only_until_the_queue_is_full() {
+        assert_eq!(
+            frames_to_queue(0, 3_072, 799),
+            3,
+            "a stall is capped at three"
+        );
+        assert_eq!(frames_to_queue(3_071, 3_072, 799), 1);
+        assert_eq!(frames_to_queue(3_072, 3_072, 799), 0, "the target holds");
+        assert_eq!(frames_to_queue(4_000, 3_072, 799), 0);
+        assert_eq!(frames_to_queue(0, 3_072, 0), 0, "a zero frame runs nothing");
     }
 }
