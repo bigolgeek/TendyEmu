@@ -70,6 +70,9 @@ const APP_KEYS: &[Spec] = &[
     spec("last_folder", Kind::Text, ""),
     // #96: the Input page's Gamepad row is shared; a system section may repeat it.
     spec("gamepad", Kind::Bool, "true"),
+    // #100: one switch for every per-game override. On unless stored off, so a file that already
+    // has an override keeps working as it did; a system section may repeat the key.
+    spec("per_game", Kind::Bool, "true"),
 ];
 
 /// `[gb]`: gb `config.rs`'s keys, same names and defaults.
@@ -103,7 +106,6 @@ const GB_KEYS: &[Spec] = &[
     spec("keys_file", Kind::Text, ""),
     spec("gamepad", Kind::Bool, "true"),
     spec("state_slot", Kind::Int, "1"),
-    spec("per_game", Kind::Bool, "false"),
     spec("key_right", Kind::Text, ""),
     spec("key_left", Kind::Text, ""),
     spec("key_up", Kind::Text, ""),
@@ -861,19 +863,24 @@ pub fn write_value(paths: &Paths, section: &str, key: &str, value: &str) -> io::
     save(paths, &config)
 }
 
+/// Whether the per-game overrides apply. The shared switch is on unless stored off; off, every
+/// game runs the system's own values and its file is left alone (#100).
+pub fn per_game_enabled(config: &Config, system: SystemKind) -> bool {
+    config.value(system, "per_game") != Some("false")
+}
+
 /// The value `system` runs with, per-game file first: what `App::setting` asks for.
 pub fn setting(app: &App, system: SystemKind, key: &str) -> Option<String> {
+    let config = load(app.paths()).config;
     if app.system() == Some(system)
+        && per_game_enabled(&config, system)
         && let Some(machine) = app.machine()
         && let Some(value) =
             crate::games::value(app.paths(), system, machine.cart_identity().crc32, key)
     {
         return Some(value);
     }
-    load(app.paths())
-        .config
-        .value(system, key)
-        .map(str::to_string)
+    config.value(system, key).map(str::to_string)
 }
 
 /// The drawer's `CONFIG FILE` rows: where the file is, and the first line it had to ignore.

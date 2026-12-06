@@ -295,3 +295,78 @@ console = \"dmg\"
     let expected_gb = expected.replace("console = \"dmg\"", "console = \"cgb\"");
     assert_eq!(after_gb, expected_gb);
 }
+
+#[test]
+fn the_per_game_switch_turns_every_override_off_at_once() {
+    // #100: on, the game's own file wins; off, the system's values win and the file is left
+    // alone, so switching back on restores the same overrides.
+    let scratch = Scratch::new("per-game-switch");
+    let paths = scratch.paths();
+    config::write_value(&paths, "gb", "scale", "4").unwrap();
+    let rom = scratch.rom("game.gb", &gb_rom());
+    let mut app = App::new(paths.clone());
+    app.open(&rom).expect("the built cartridge opens");
+    let crc32 = app.machine().expect("a machine runs").cart_identity().crc32;
+    games::set(&paths, SystemKind::Gb, crc32, "scale", "6").unwrap();
+    assert_eq!(
+        config::setting(&app, SystemKind::Gb, "scale").as_deref(),
+        Some("6"),
+        "the switch starts on: the game's file wins"
+    );
+
+    let at = settings::rows(&app)
+        .iter()
+        .position(|row| row.label == settings::label(settings::Row::PerGame))
+        .expect("the Emulation page offers the per-game switch");
+    assert_eq!(settings::rows(&app)[at].value, "On");
+    assert!(settings::on_row(&mut app, at, RowAct::Activate));
+    assert_eq!(settings::rows(&app)[at].value, "Off");
+    assert_eq!(
+        config::load(&paths).config.get(config::APP, "per_game"),
+        Some("false"),
+        "the shared switch is written"
+    );
+    assert_eq!(
+        config::setting(&app, SystemKind::Gb, "scale").as_deref(),
+        Some("4"),
+        "off, the system's value wins"
+    );
+    assert_eq!(
+        games::value(&paths, SystemKind::Gb, crc32, "scale").as_deref(),
+        Some("6"),
+        "the game's file is untouched"
+    );
+
+    // A per-game row cannot change anything while the switch is off, and says so.
+    let row = games::rows(&app)
+        .iter()
+        .position(|row| row.label == "Scale (this game)")
+        .expect("the game's rows are still listed");
+    assert!(!games::on_row(&mut app, row, RowAct::Activate));
+    assert_eq!(
+        games::value(&paths, SystemKind::Gb, crc32, "scale").as_deref(),
+        Some("6"),
+        "and the file keeps its value"
+    );
+
+    // Back on: the same override applies again, after a restart too.
+    let at = settings::rows(&app)
+        .iter()
+        .position(|row| row.label == settings::label(settings::Row::PerGame))
+        .expect("the row stays");
+    assert!(settings::on_row(&mut app, at, RowAct::Activate));
+    assert_eq!(
+        config::setting(&app, SystemKind::Gb, "scale").as_deref(),
+        Some("6")
+    );
+    let mut restarted = App::new(paths.clone());
+    restarted.open(&rom).expect("the cartridge opens again");
+    assert_eq!(
+        settings::rows(&restarted)
+            .iter()
+            .find(|row| row.label == settings::label(settings::Row::PerGame))
+            .map(|row| row.value.as_str()),
+        Some("On"),
+        "the switch survives a restart"
+    );
+}

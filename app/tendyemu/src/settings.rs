@@ -32,10 +32,12 @@ pub enum Row {
     SgbSoundRom,
     NesFdsBios,
     Firmware,
+    /// The one switch for every per-game override (#100).
+    PerGame,
 }
 
 /// The rows in drawer order.
-pub const ALL: [Row; 8] = [
+pub const ALL: [Row; 9] = [
     Row::StatusBar,
     Row::Rewind,
     Row::Console,
@@ -44,6 +46,7 @@ pub const ALL: [Row; 8] = [
     Row::SgbSoundRom,
     Row::NesFdsBios,
     Row::Firmware,
+    Row::PerGame,
 ];
 
 /// The `config.toml` key each row writes.
@@ -57,6 +60,7 @@ pub fn key(row: Row) -> &'static str {
         Row::SgbSoundRom => "sgb_sound_rom",
         Row::NesFdsBios => "fds_bios",
         Row::Firmware => "firmware",
+        Row::PerGame => "per_game",
     }
 }
 
@@ -71,6 +75,7 @@ pub fn label(row: Row) -> &'static str {
         Row::SgbSoundRom => "SGB sound ROM",
         Row::NesFdsBios => "FDS BIOS",
         Row::Firmware => "Firmware",
+        Row::PerGame => "Per-game settings",
     }
 }
 
@@ -84,12 +89,13 @@ fn desc(row: Row) -> &'static str {
         Row::SgbSoundRom => "The SGB cartridge image that carries the sound",
         Row::NesFdsBios => "An 8192-byte FDS BIOS file you supply",
         Row::Firmware => "The coprocessor dump a chip cartridge runs",
+        Row::PerGame => "Use each game's own settings file",
     }
 }
 
 fn kind(row: Row) -> RowKind {
     match row {
-        Row::StatusBar => RowKind::Toggle,
+        Row::StatusBar | Row::PerGame => RowKind::Toggle,
         Row::Rewind | Row::Console | Row::BootRom | Row::Firmware => RowKind::Choice,
         _ => RowKind::Pick,
     }
@@ -98,7 +104,7 @@ fn kind(row: Row) -> RowKind {
 /// The section the row writes: `[app]` for the shared rows, the system's own section otherwise.
 fn section(row: Row) -> &'static str {
     match row {
-        Row::StatusBar | Row::Rewind => config::APP,
+        Row::StatusBar | Row::Rewind | Row::PerGame => config::APP,
         Row::Console | Row::BootRom | Row::BootRomFile | Row::SgbSoundRom => "gb",
         Row::NesFdsBios => "nes",
         Row::Firmware => "snes",
@@ -108,7 +114,7 @@ fn section(row: Row) -> &'static str {
 /// The system whose game shows the row; `None` for a row every system shares.
 fn system(row: Row) -> Option<SystemKind> {
     match row {
-        Row::StatusBar | Row::Rewind => None,
+        Row::StatusBar | Row::Rewind | Row::PerGame => None,
         Row::Console | Row::BootRom | Row::BootRomFile | Row::SgbSoundRom => Some(SystemKind::Gb),
         Row::NesFdsBios => Some(SystemKind::Nes),
         Row::Firmware => Some(SystemKind::Snes),
@@ -184,6 +190,10 @@ pub fn text(config: &Config, running: Option<SystemKind>, row: Row) -> String {
     let value = current(config, running, row);
     match row {
         Row::StatusBar => match value.as_str() {
+            "false" => "Off".to_string(),
+            _ => "On".to_string(),
+        },
+        Row::PerGame => match value.as_str() {
             "false" => "Off".to_string(),
             _ => "On".to_string(),
         },
@@ -270,6 +280,7 @@ pub fn apply(config: &mut Config, running: Option<SystemKind>, row: Row, act: Ro
     let current = current(config, running, row);
     let value = match row {
         Row::StatusBar => flipped(&current).to_string(),
+        Row::PerGame => flipped(&current).to_string(),
         Row::Rewind => next(&REWIND_CHOICES, &current, "10", direction),
         Row::Console => next(&CONSOLE_CHOICES, &current, "auto", direction),
         Row::BootRom => {
@@ -285,7 +296,7 @@ pub fn apply(config: &mut Config, running: Option<SystemKind>, row: Row, act: Ro
         _ => return false,
     };
     let section = match row {
-        Row::StatusBar | Row::Rewind => shared_section(config, running, row),
+        Row::StatusBar | Row::Rewind | Row::PerGame => shared_section(config, running, row),
         _ => section(row),
     };
     config.set(section, key(row), value);

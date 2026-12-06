@@ -169,6 +169,11 @@ pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
     let Some((system, crc32)) = running(app) else {
         return false;
     };
+    // #100: with the switch off this game's file is inert, so a change here would be invisible.
+    if !config::per_game_enabled(&config::load(app.paths()).config, system) {
+        app.show_notice("per-game settings are off", false);
+        return false;
+    }
     let step = match act {
         RowAct::Step(Direction::Left) => -1,
         RowAct::Step(Direction::Right) | RowAct::Activate => 1,
