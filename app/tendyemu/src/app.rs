@@ -17,7 +17,7 @@ use crate::status_bar::{self, BarState};
 use crate::timing::{self, FramePacer};
 use crate::{
     audio, avi, caps, cheats, config, disk, display, first_run, gamepad, games, keys, loader, nsf,
-    record, rewind, screenshot, settings, states, switch, thumb,
+    record, rewind, runahead, screenshot, settings, states, switch, thumb,
 };
 
 /// How long a bucket of frames counts for before the bar's rate moves on.
@@ -54,6 +54,8 @@ pub struct App {
     /// The picture a rewind step restored (#128): drawn instead of the machine's until a frame
     /// runs. The cores' save states do not carry their frame buffers.
     picture: Option<rewind::Picture>,
+    /// The shared run-ahead session (#49): `k`, the committed state and the staged picture.
+    runahead: runahead::RunAhead,
     paused: bool,
     muted: bool,
     /// The SGB's sound line has been said this run: the same nag on every open would be noise.
@@ -105,6 +107,7 @@ impl App {
             fast_forward: false,
             rewinding: false,
             picture: None,
+            runahead: runahead::RunAhead::new(),
             paused: false,
             muted,
             sgb_noticed: false,
@@ -146,6 +149,25 @@ impl App {
             Some(machine) => Some(machine.as_mut()),
             None => None,
         }
+    }
+
+    /// The run-ahead session, readable (#49).
+    pub fn runahead(&self) -> &runahead::RunAhead {
+        &self.runahead
+    }
+
+    /// The machine and the run-ahead session at once, for a speculative step: two disjoint fields
+    /// borrowed together.
+    pub(crate) fn machine_and_runahead(
+        &mut self,
+    ) -> (
+        Option<&mut (dyn Machine + 'static)>,
+        &mut runahead::RunAhead,
+    ) {
+        (
+            self.machine.as_mut().map(|machine| machine.as_mut()),
+            &mut self.runahead,
+        )
     }
 
     /// The file the running game was opened from.
@@ -655,7 +677,12 @@ impl App {
                 .machine
                 .as_ref()
                 .map_or_else(String::new, |machine| machine.cart_storage().to_string()),
-            frame: self.machine.as_ref().map_or(0, |machine| machine.frames()),
+            // #49: the bar counts committed frames; a speculative run must not show.
+            frame: self
+                .machine
+                .as_ref()
+                .map_or(0, |machine| self.runahead.frames_shown(machine.as_ref())),
+            run_ahead: self.runahead.k(),
             // #152: the optional field, and the frames the pacer could not run this game.
             frame_time: settings::bar_frame_time(self),
             dropped: self.pacer.dropped(),
@@ -980,6 +1007,9 @@ impl App {
         self.rom = path.map(Path::to_path_buf);
         // A new game starts a new rewind timeline at once, not on the first tick (#128).
         rewind::open(self);
+        // #49: run-ahead reads the game's configured `k` before its first frame, and the
+        // committed frame count starts at the machine's own.
+        runahead::open(self);
         self.pacer.set_fps(rate);
         // #152: the drop count belongs to the game that is opening, not the last one.
         self.pacer.reset_dropped();
@@ -1328,6 +1358,9 @@ impl App {
         record::on_frame(self);
         avi::on_frame(self);
         audio::on_frame(self);
+        // #49: after the committed frame's own consumers (sound, recorder, rewind ring), and
+        // before the next poll, so the speculative frames run the committed frame's input.
+        runahead::on_frame(self);
         keys::on_frame(self);
         gamepad::on_frame(self);
         crate::nes::on_frame(self);
@@ -1422,6 +1455,7 @@ impl App {
             Module::Logs => crate::nes_log::on_row(self, at.index, act),
             Module::NesTools => crate::tools::on_row(self, at.index, act),
             Module::Timing => timing::on_row(self, at.index, act),
+            Module::RunAhead => runahead::on_row(self, at.index, act),
             Module::Paths => crate::paths::on_row(self, at.index, act),
             Module::Games => games::on_row(self, at.index, act),
             Module::States => states::on_row(self, at.index, act),

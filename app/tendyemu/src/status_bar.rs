@@ -41,6 +41,9 @@ pub struct BarState {
     pub muted: bool,
     /// A real pause: the only thing that puts the `PAUSED` word on the bar.
     pub paused: bool,
+    /// The run-ahead in force (#49): `RA n` after the title while `n > 0`, and the frame count is
+    /// the committed one, never the speculative frames.
+    pub run_ahead: usize,
     /// A rewind key is held: the speed slot says `REW` instead of `1x` (#82).
     pub rewinding: bool,
     /// The record module is writing a file (WAV, GIF or MP4): the bar says `REC` (#151).
@@ -70,6 +73,7 @@ impl Default for BarState {
             dropped: 0,
             muted: false,
             paused: false,
+            run_ahead: 0,
             rewinding: false,
             recording: false,
             recording_avi: false,
@@ -159,6 +163,13 @@ pub fn status_words(state: &BarState) -> Vec<Word> {
         words.push(Word {
             text: state.title.clone(),
             kind: WordKind::Title,
+        });
+    }
+    // #49: the run-ahead amount sits with the title, while it is on.
+    if state.run_ahead > 0 {
+        words.push(Word {
+            text: format!("RA {}", state.run_ahead),
+            kind: WordKind::Word,
         });
     }
     if state.muted {
@@ -280,6 +291,7 @@ mod tests {
             dropped: 0,
             muted: false,
             paused: false,
+            run_ahead: 0,
             rewinding: false,
             recording: false,
             recording_avi: false,

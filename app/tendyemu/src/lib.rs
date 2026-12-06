@@ -29,6 +29,7 @@ pub mod paths;
 pub mod recents;
 pub mod record;
 pub mod rewind;
+pub mod runahead;
 pub mod screenshot;
 pub mod settings;
 pub mod states;
