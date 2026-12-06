@@ -630,6 +630,24 @@ impl Command {
         Ok(())
     }
 
+    /// Records one `[nes]` bool key: the line says `on`/`off`, the file holds `true`/`false`,
+    /// which is the only spelling `config::parse` reads back for a `Kind::Bool` key (#101).
+    fn nes_bool(
+        &mut self,
+        key: &'static str,
+        words: &mut impl Iterator<Item = String>,
+    ) -> Result<(), String> {
+        let flag = format!("--{}", key.replace('_', "-"));
+        let value = word_after(words, &flag)?;
+        let value = match value.as_str() {
+            "on" => "true",
+            "off" => "false",
+            _ => return Err(format!("{flag} takes on, off, not `{value}`")),
+        };
+        self.nes_settings.push((key, value.to_string()));
+        Ok(())
+    }
+
     /// Applies the start options to a fresh session.
     ///
     /// `--scale` and `--fullscreen` are settings, not session state: they are written to
@@ -747,7 +765,7 @@ pub fn parse(args: &[OsString]) -> Result<Command, String> {
             "--aspect" => command.nes_choice("aspect", &mut words, &["square", "4:3"])?,
             "--ntsc" => command.nes_setting("ntsc", "true"),
             "--crt" => command.nes_choice("crt", &mut words, &["on", "off"])?,
-            "--sprite-limit" => command.nes_choice("sprite_limit", &mut words, &["on", "off"])?,
+            "--sprite-limit" => command.nes_bool("sprite_limit", &mut words)?,
             "--ram-init" => {
                 command.nes_choice("ram_init", &mut words, &["zero", "ones", "random"])?
             }

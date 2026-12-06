@@ -201,7 +201,7 @@ fn the_flags_this_wave_added_parse_and_a_bad_value_names_its_flag() {
         ("aspect", "4:3"),
         ("ntsc", "true"),
         ("crt", "off"),
-        ("sprite_limit", "on"),
+        ("sprite_limit", "true"),
         ("ram_init", "ones"),
         ("four_score", "true"),
         ("vs_dip", "3"),
@@ -214,12 +214,23 @@ fn the_flags_this_wave_added_parse_and_a_bad_value_names_its_flag() {
         );
     }
 
+    // `off` is the same bool spelled the way the file reads it back (#101).
+    let command = headless::parse(&args(&["--sprite-limit", "off", "a.nes"])).expect("a good line");
+    assert!(
+        command
+            .nes_settings
+            .contains(&("sprite_limit", "false".to_string())),
+        "--sprite-limit off is not false: {:?}",
+        command.nes_settings
+    );
+
     // A bad value is refused by name, whatever flag it belongs to.
     for (line, flag) in [
         (&["--link", "peer"][..], "--link"),
         (&["--link-port", "0"][..], "--link-port"),
         (&["--link-port", "70000"][..], "--link-port"),
         (&["--aspect", "wide"][..], "--aspect"),
+        (&["--sprite-limit", "maybe"][..], "--sprite-limit"),
         (&["--ram-init", "seven"][..], "--ram-init"),
         (&["--crop-top", "999"][..], "--crop-top"),
         (&["--trace-swi", "x"][..], "--trace-swi"),
@@ -255,13 +266,21 @@ fn the_start_flags_write_the_settings_they_name() {
         "--four-score",
         "--ram-init",
         "random",
+        "--sprite-limit",
+        "on",
         "a.gb",
     ]))
     .expect("a good line");
     let mut app = App::new(paths.clone());
     command.apply(&mut app).expect("the start flags apply");
 
-    let file = config::load(&paths).config;
+    let loaded = config::load(&paths);
+    assert!(
+        loaded.notices.is_empty(),
+        "the file the flags wrote must parse clean: {:?}",
+        loaded.notices
+    );
+    let file = loaded.config;
     assert_eq!(file.get("gb", "boot_rom"), Some(boot.as_str()));
     assert_eq!(file.get("gb", "boot_choice"), Some("file"));
     assert_eq!(file.get("gb", "console"), Some("cgb"));
@@ -270,6 +289,17 @@ fn the_start_flags_write_the_settings_they_name() {
     assert_eq!(file.get("nes", "palette"), Some("composite"));
     assert_eq!(file.get("nes", "four_score"), Some("true"));
     assert_eq!(file.get("nes", "ram_init"), Some("random"));
+    // #101: `--sprite-limit on` is a bool key, so the file must hold the bool the parser reads.
+    assert_eq!(file.get("nes", "sprite_limit"), Some("true"));
+    let raw = fs::read_to_string(paths.config_file()).expect("the settings file is readable");
+    assert!(
+        raw.contains("sprite_limit = true"),
+        "the file holds the bool, not the word:\n{raw}"
+    );
+    assert!(
+        !raw.contains("sprite_limit = on"),
+        "the word `on` does not belong in a bool key:\n{raw}"
+    );
 }
 
 #[test]
