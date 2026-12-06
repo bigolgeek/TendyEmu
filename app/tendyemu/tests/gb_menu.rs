@@ -108,9 +108,12 @@ fn top_level_is_the_gb_apps_rows() {
             "Audio",
             "Input",
             "Emulation",
+            // #99 added the per-game cheat list the old app's drawer had no page for.
+            "Cheats",
             "Quit",
         ],
-        "the old app's nine top-level rows, minus Link, which the parity table records as a gap"
+        "the old app's nine top-level rows, minus Link, which the parity table records as a gap, \
+         plus the cheats page #99 added"
     );
 }
 

@@ -16,8 +16,8 @@ use crate::recents::{self, Recent};
 use crate::status_bar::{self, BarState};
 use crate::timing::{self, FramePacer};
 use crate::{
-    audio, avi, caps, config, disk, display, first_run, gamepad, games, keys, loader, nsf, record,
-    rewind, screenshot, settings, states, switch, thumb,
+    audio, avi, caps, cheats, config, disk, display, first_run, gamepad, games, keys, loader, nsf,
+    record, rewind, screenshot, settings, states, switch, thumb,
 };
 
 /// How long a bucket of frames counts for before the bar's rate moves on.
@@ -70,6 +70,8 @@ pub struct App {
     notice: Option<Notice>,
     /// The last refusal, kept whole for the refusal screen.
     refusal: Option<String>,
+    /// The open game's cheat list and the switch on each code (#99).
+    cheat_list: cheats::List,
     sample_rate: u32,
 }
 
@@ -102,6 +104,7 @@ impl App {
             clock: 0.0,
             notice: None,
             refusal: None,
+            cheat_list: cheats::List::default(),
             sample_rate: audio::SAMPLE_RATE,
         }
     }
@@ -140,6 +143,16 @@ impl App {
         self.machine
             .as_ref()
             .map_or(Capabilities::NONE, |machine| machine.capabilities())
+    }
+
+    /// The open game's cheat list and the switch on each code (#99).
+    pub fn cheats(&self) -> &cheats::List {
+        &self.cheat_list
+    }
+
+    /// Replaces that list; the cheat module owns when.
+    pub(crate) fn set_cheats(&mut self, list: cheats::List) {
+        self.cheat_list = list;
     }
 
     pub fn menu(&self) -> &Menu {
@@ -310,6 +323,8 @@ impl App {
         machine.reset();
         rewind::forget(self);
         self.pacer.reset();
+        // #99: a reset keeps the codes the player switched on installed on the new power-on.
+        cheats::install(self);
         // A reset is a jump: the sound queued before it belongs to the old moment (#149).
         audio::clear();
         self.show_notice("reset", false);
@@ -749,6 +764,8 @@ impl App {
         self.picture = None;
         self.menu.close();
         self.apply_video();
+        // #99: the new game's own codes, installed before its first frame.
+        cheats::install(self);
     }
 
     /// Applies the drawer's video rows to the running NES picture: the overscan crop, the
@@ -800,6 +817,7 @@ impl App {
         self.machine = None;
         self.rom = None;
         self.system = None;
+        self.cheat_list = cheats::List::default();
         self.paused = false;
         self.picture = None;
         self.fps = 0.0;
@@ -1020,6 +1038,7 @@ impl App {
             Module::Screenshot => screenshot::on_row(self, at.index, act),
             Module::Record => record::on_row(self, at.index, act),
             Module::Avi => avi::on_row(self, at.index, act),
+            Module::Cheats => cheats::on_row(self, at.index, act),
             // Own rows carry their request; they never come back as a module reference.
             Module::Menu => false,
         }

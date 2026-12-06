@@ -6,6 +6,7 @@ pub mod audio;
 pub mod avi;
 pub mod battery;
 pub mod caps;
+pub mod cheats;
 pub mod config;
 pub mod display;
 pub mod disk;
