@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use tendy_core::{Capabilities, Capability, Frame, Machine, SystemKind};
 
 use crate::battery;
+use crate::debugger::{self, Action, Key, Panel};
 use crate::menu::{self, ItemAct, Level, Menu, Module, Request, RowAct};
 use crate::paths::Paths;
 use crate::recents::{self, Recent};
@@ -88,6 +89,8 @@ pub struct App {
     pub(crate) hdpack: Option<tendy_nes::hdpack::Pack>,
     /// The composed `scale`x picture `present_frame` returns while a pack runs.
     pub(crate) composed: Vec<u8>,
+    /// The shared debugger panel (#48). Session state only: no config key, no save state.
+    debugger: Panel,
 }
 
 impl App {
@@ -128,6 +131,7 @@ impl App {
             scrub: None,
             hdpack: None,
             composed: Vec::new(),
+            debugger: Panel::new(4, 0xFFFF),
         }
     }
 
@@ -244,6 +248,166 @@ impl App {
         true
     }
 
+    /// The shared debugger panel (#48). Session state only: no config key, no save state.
+    pub fn debugger(&self) -> &Panel {
+        &self.debugger
+    }
+
+    /// `F12`: opens or closes the panel. Refused while the drawer owns the keyboard and for a core
+    /// that answers no debugger. The panel holds the game while it is open; closing resumes only
+    /// what the panel stopped.
+    pub fn debug_toggle(&mut self) -> bool {
+        if self.machine.is_none() {
+            return false;
+        }
+        // The core that actually answers the panel's debugger methods, not the capability bit
+        // alone: a core whose adapter has not landed yet opens nothing rather than an empty panel.
+        if !self.debugger.is_open()
+            && self
+                .machine
+                .as_mut()
+                .and_then(|machine| machine.debug_cpu())
+                .is_none()
+        {
+            self.show_notice("this system has no debugger yet", true);
+            return false;
+        }
+        let open = self.debugger.toggle(self.menu.is_open());
+        if open {
+            self.pacer.reset();
+            audio::clear();
+        }
+        open
+    }
+
+    /// One key for the open panel; `true` when the panel took it, so none reaches the pad or the
+    /// window's own hotkey list.
+    pub fn debugger_key(&mut self, key: &str) -> bool {
+        if !self.debugger.is_open() {
+            return false;
+        }
+        let Some(key) = Key::from_name(key) else {
+            return false;
+        };
+        let pc = self.debug_pc().unwrap_or(0);
+        match self.debugger.key(key, pc) {
+            Action::None => true,
+            Action::StepInstruction => {
+                if let Some(machine) = self.machine.as_mut() {
+                    machine.debug_step();
+                }
+                audio::clear();
+                true
+            }
+            Action::StepFrame => {
+                // `N` runs through the stop it is parked on, then stops at the next breakpoint.
+                if let Some(addr) = self.debug_run(true) {
+                    self.on_breakpoint(addr);
+                }
+                audio::clear();
+                true
+            }
+            Action::Close => {
+                self.debugger.close();
+                true
+            }
+            Action::Notice(text) => {
+                self.show_notice(text, false);
+                true
+            }
+        }
+    }
+
+    /// The machine's program counter, when the core answers a debugger.
+    fn debug_pc(&mut self) -> Option<u32> {
+        self.machine
+            .as_mut()
+            .and_then(|machine| machine.debug_cpu())
+            .map(|cpu| cpu.pc)
+    }
+
+    /// Runs one frame by instruction steps, stopping before a watched PC. `skip_first` lets the
+    /// caller leave the stop it is parked on (the panel's `N`). Returns the PC that stopped it.
+    fn debug_run(&mut self, skip_first: bool) -> Option<u32> {
+        let watches = self.debugger.watches().to_vec();
+        let machine = self.machine.as_mut()?;
+        let mut budget: u32 = 8_000_000;
+        let mut first = true;
+        loop {
+            if !(first && skip_first)
+                && let Some(cpu) = machine.debug_cpu()
+                && watches.contains(&cpu.pc)
+            {
+                return Some(cpu.pc);
+            }
+            first = false;
+            if machine.debug_step() {
+                return None;
+            }
+            budget -= 1;
+            if budget == 0 {
+                // A core that cannot step would never end the frame; run it the plain way.
+                machine.run_frame();
+                return None;
+            }
+        }
+    }
+
+    /// A breakpoint stopped the game: open the panel on the CPU view and say where.
+    fn on_breakpoint(&mut self, pc: u32) {
+        let at = debugger::format_addr(pc, self.debugger.digits());
+        self.debugger.hit();
+        self.pacer.reset();
+        audio::clear();
+        self.show_notice(format!("breakpoint {at}"), false);
+    }
+
+    /// What the open panel paints this frame, or `None` while it is shut.
+    pub fn debug_snapshot(&mut self) -> Option<debugger::Snapshot> {
+        if !self.debugger.is_open() {
+            return None;
+        }
+        let mask = self.debugger.mask();
+        let (view, start) = (self.debugger.view(), self.debugger.address());
+        let machine = self.machine.as_mut()?;
+        let spaces: Vec<&'static str> = machine.debug_views().iter().map(|v| v.name).collect();
+        self.debugger.set_spaces(spaces);
+        let cpu = machine.debug_cpu();
+        let pc = cpu.as_ref().map_or(0, |cpu| cpu.pc);
+        let (insns, bytes) = match view {
+            debugger::View::Cpu => (machine.debug_disasm(pc, 12), Vec::new()),
+            debugger::View::Memory => {
+                let bytes = (0..u32::from(debugger::ROWS) * u32::from(debugger::ROW_BYTES))
+                    .map(|i| machine.debug_peek(start.wrapping_add(i) & mask))
+                    .collect();
+                (Vec::new(), bytes)
+            }
+            debugger::View::Space(index) => {
+                let count = debugger::ROWS as usize * debugger::ROW_BYTES as usize;
+                let bytes = machine
+                    .debug_views()
+                    .get(index)
+                    .map_or_else(Vec::new, |view| {
+                        if view.bytes.is_empty() {
+                            return Vec::new();
+                        }
+                        let len = view.bytes.len();
+                        let first = start as usize % len;
+                        (0..count)
+                            .map(|i| Some(view.bytes[(first + i) % len]))
+                            .collect()
+                    });
+                (Vec::new(), bytes)
+            }
+        };
+        Some(debugger::snapshot(
+            &self.debugger,
+            cpu.as_ref(),
+            &insns,
+            &bytes,
+        ))
+    }
+
     pub fn muted(&self) -> bool {
         self.muted
     }
@@ -294,6 +458,12 @@ impl App {
         // pad's Start is Enter too, so this is asked before the claimed-key guard.
         if self.scrub.is_some() && key == "Enter" {
             return self.history_resume();
+        }
+        // #48: F12 opens and closes the shared debugger panel, and is asked before the pad's
+        // claimed-key guard: the panel is the window's own key, not a button's.
+        if key == "F12" {
+            self.debug_toggle();
+            return true;
         }
         // #74: a game button keeps its key; the window's own key does nothing while one is bound
         // to it, so the player never gets two actions from one press.
@@ -525,7 +695,7 @@ impl App {
 
     /// Whether the loop is held: a pause, the drawer, or no game.
     pub fn held(&self) -> bool {
-        self.paused || self.menu.is_open() || self.machine.is_none()
+        self.paused || self.menu.is_open() || self.machine.is_none() || self.debugger.is_open()
     }
 
     /// The names of the buttons currently down, as `main.rs` reports them.
@@ -693,6 +863,8 @@ impl App {
             recording_avi: avi::recording(),
             cheats: self.cheat_list.enabled(),
             held: self.held() || rewinding,
+            debug: self.debugger.is_open(),
+            breakpoints: self.debugger.watch_count(),
             notice: self.notice.as_ref().map(|notice| notice.text.clone()),
             notice_error: self.notice.as_ref().is_some_and(|notice| notice.error),
         }
@@ -1005,6 +1177,9 @@ impl App {
         audio::open(self, machine.as_mut());
         self.machine = Some(machine);
         self.system = Some(system);
+        // #48: the panel's address width follows the system, and a new game starts with no
+        // watches — a breakpoint names a PC in the game it was set on.
+        self.debugger = Panel::new(debug_digits(system), debug_mask(system));
         self.rom = path.map(Path::to_path_buf);
         // A new game starts a new rewind timeline at once, not on the first tick (#128).
         rewind::open(self);
@@ -1133,6 +1308,7 @@ impl App {
         self.fps = 0.0;
         self.history = None;
         self.scrub = None;
+        self.debugger = Panel::new(4, 0xFFFF);
         rewind::forget(self);
         self.refresh();
     }
@@ -1257,8 +1433,20 @@ impl App {
             if self.machine.is_some() {
                 // A real frame takes the screen back from a rewind step's picture (#128).
                 self.picture = None;
-                self.run_frame_once();
-                ran += 1;
+                // #48: with a breakpoint armed, the frame runs one instruction at a time so the
+                // stop lands before the watched instruction; a hit holds the game and opens the
+                // panel, and the rest of the tick's frames wait for the player.
+                if self.debugger.watch_count() > 0 {
+                    ran += 1;
+                    if let Some(addr) = self.debug_run(false) {
+                        self.on_breakpoint(addr);
+                        self.run_hooks();
+                        break;
+                    }
+                } else {
+                    self.run_frame_once();
+                    ran += 1;
+                }
             }
             self.run_hooks();
         }
@@ -1430,6 +1618,11 @@ impl App {
                 true
             }
             Request::StepFrame => self.step_frame(),
+            Request::Debugger => {
+                self.menu.close();
+                self.debug_toggle();
+                true
+            }
             Request::Reset => self.reset(),
             Request::Quit => {
                 self.quit_app();
@@ -1508,6 +1701,25 @@ fn magnify(src: &[u8], scale: usize, out: &mut [u8]) {
                 }
             }
         }
+    }
+}
+
+/// Hex digits the debugger prints an address with on `system`: four for the 16-bit buses (GB,
+/// NES), six for the 65816's bank:offset, eight for the 32-/64-bit machines.
+fn debug_digits(system: SystemKind) -> usize {
+    match system {
+        SystemKind::Gb | SystemKind::Nes => 4,
+        SystemKind::Snes => 6,
+        SystemKind::Gba | SystemKind::N64 => 8,
+    }
+}
+
+/// Every bit of `system`'s address space, so the panel's cursor wraps inside it.
+fn debug_mask(system: SystemKind) -> u32 {
+    match system {
+        SystemKind::Gb | SystemKind::Nes => 0xFFFF,
+        SystemKind::Snes => 0xFF_FFFF,
+        SystemKind::Gba | SystemKind::N64 => u32::MAX,
     }
 }
 

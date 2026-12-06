@@ -631,11 +631,11 @@ Capabilities each core reports (the #16 tests assert exactly these):
 
 | Core | Always | Only when |
 |---|---|---|
-| tendy-gb | ChannelMask, Cheats, BootRom, Palettes, LcdFilter, Link, Debugger, Trace, RunAhead | SgbBorder: running as SGB · SgbSound: SGB with an SGB sound cartridge loaded · Tilt: MBC7 cartridge |
-| tendy-gba | ChannelMask, Cheats, Link, Debugger, Trace, RunAhead | — |
-| tendy-nes | ChannelMask, Cheats, Palettes, Movies, Tas, RunAhead, HdPacks, CrtNtsc, Shaders, Debugger, Trace, MemoryView, RetroAchievements | DiskSwap: FDS/QD · NsfPlayer: NSF · VsSystem: Vs. header |
-| tendy-snes | ChannelMask, RunAhead | — |
-| tendy-n64 | AnalogStick, FourPlayers, Rumble, RunAhead | ControllerPak: a Controller Pak in a port |
+| tendy-gb | ChannelMask, Cheats, BootRom, Palettes, LcdFilter, Link, Debugger, RunAhead, CrtNtsc, Shaders | SgbBorder: running as SGB · SgbSound: SGB with an SGB sound cartridge loaded · Tilt: MBC7 cartridge |
+| tendy-gba | ChannelMask, Cheats, Link, Debugger, RunAhead, CrtNtsc, Shaders | — |
+| tendy-nes | ChannelMask, Cheats, Palettes, Movies, Tas, RunAhead, HdPacks, CrtNtsc, Shaders, Debugger, MemoryView, RetroAchievements | DiskSwap: FDS/QD · NsfPlayer: NSF · VsSystem: Vs. header |
+| tendy-snes | ChannelMask, Cheats, Debugger, RunAhead, CrtNtsc, Shaders | — |
+| tendy-n64 | AnalogStick, FourPlayers, Rumble, Debugger, RunAhead, CrtNtsc, Shaders | ControllerPak: a Controller Pak in a port |
 
 Two of these are UNVERIFIED:
 

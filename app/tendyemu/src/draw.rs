@@ -537,6 +537,41 @@ pub fn paint_tools(app: &App, picture: (u32, u32), rect: (f32, f32, f32, f32)) {
     }
 }
 
+/// The shared debugger panel (#48): the open views' lines over the picture's right 62 %, the same
+/// panel rectangle the Game Boy front end used. Lines are already formatted by
+/// [`crate::debugger::snapshot`]; this only draws them.
+pub fn paint_debugger(snapshot: &crate::debugger::Snapshot, picture: (f32, f32, f32, f32)) {
+    const SIZE: f32 = 13.0;
+    const LINE: f32 = 15.0;
+    let (px, py, pw, ph) = picture;
+    if pw <= 0.0 || ph <= 0.0 {
+        return;
+    }
+    let w = (pw * 0.62).max(240.0).min(pw);
+    let x = px + pw - w;
+    draw_rectangle(x, py, w, ph, Color::new(0.04, 0.05, 0.08, 0.94));
+    let mut y = py + 8.0;
+    draw_text(&snapshot.title, x + 8.0, y, SIZE, ACCENT);
+    let aw = text_width(&snapshot.address, SIZE);
+    draw_text(&snapshot.address, x + w - 8.0 - aw, y, SIZE, TEXT);
+    y += LINE;
+    if let Some(message) = &snapshot.message {
+        let line = fit_with_ellipsis(message, w - 16.0, SIZE);
+        draw_text(&line, x + 8.0, y, SIZE, DIM);
+        y += LINE;
+    }
+    draw_line(x + 8.0, y, x + w - 8.0, y, 1.0, FILL);
+    y += 6.0;
+    for line in &snapshot.lines {
+        if y + LINE > py + ph {
+            break;
+        }
+        let line = fit_with_ellipsis(line, w - 16.0, SIZE);
+        draw_text(&line, x + 8.0, y, SIZE, TEXT);
+        y += LINE;
+    }
+}
+
 /// The text chip's size and spacing.
 const TOOL_SIZE: f32 = 13.0;
 const TOOL_LINE: f32 = 16.0;

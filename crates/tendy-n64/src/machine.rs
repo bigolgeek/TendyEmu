@@ -371,6 +371,18 @@ impl Machine {
         self.cpu.cycles.wrapping_sub(start_cycles) as u32
     }
 
+    /// One instruction for the debugger's `Space`, closing a frame exactly the way `run_frame`
+    /// does (render the VI picture, count the frame). Answers whether the step ended a frame.
+    pub fn step_instruction(&mut self) -> bool {
+        self.step();
+        if self.bus.vi.take_frame_ready() {
+            self.bus.vi.render_frame(&self.bus.rdram);
+            self.bus.vi.frames = self.bus.vi.frames.wrapping_add(1);
+            return true;
+        }
+        false
+    }
+
     /// Number of VI frames completed via `run_frame`.
     #[inline]
     pub const fn frames(&self) -> u64 {

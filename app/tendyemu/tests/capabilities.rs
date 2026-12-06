@@ -76,7 +76,6 @@ fn gb_base() -> Vec<Capability> {
         Capability::LcdFilter,
         Capability::Link,
         Capability::Debugger,
-        Capability::Trace,
         Capability::RunAhead,
         Capability::CrtNtsc,
         Capability::Shaders,
@@ -90,7 +89,6 @@ fn nes_base() -> Vec<Capability> {
         Capability::Cheats,
         Capability::Palettes,
         Capability::Debugger,
-        Capability::Trace,
         Capability::MemoryView,
         Capability::Movies,
         Capability::Tas,
@@ -314,7 +312,6 @@ fn capabilities_gba() {
             Capability::Cheats,
             Capability::Link,
             Capability::Debugger,
-            Capability::Trace,
             Capability::RunAhead,
             Capability::CrtNtsc,
             Capability::Shaders,
@@ -371,12 +368,13 @@ fn capabilities_nsf() {
 #[test]
 fn capabilities_snes() {
     let machine = SnesMachine::new(snes_rom()).expect("a LoROM cartridge boots");
-    // #47/#49/#50: cheat codes, run-ahead, and the shared CRT pass and shader over its picture.
+    // #47/#48/#49/#50: cheat codes, debugger, run-ahead, and the shared CRT pass and shader.
     assert_caps(
         machine.capabilities(),
         &[
             Capability::ChannelMask,
             Capability::Cheats,
+            Capability::Debugger,
             Capability::RunAhead,
             Capability::CrtNtsc,
             Capability::Shaders,
@@ -391,6 +389,7 @@ fn capabilities_n64() {
     assert_caps(
         machine.capabilities(),
         &[
+            Capability::Debugger,
             Capability::AnalogStick,
             Capability::FourPlayers,
             Capability::Rumble,

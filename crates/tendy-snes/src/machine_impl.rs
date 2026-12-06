@@ -98,10 +98,11 @@ impl Machine for SnesMachine {
     }
 
     fn capabilities(&self) -> Capabilities {
-        // #47/#49/#50: cheat codes, run-ahead, and the shared CRT pass and shader over its picture.
+        // #47/#48/#49/#50: cheat codes, debugger, run-ahead, and the shared CRT pass and shader.
         Capabilities::NONE
             .with(Capability::ChannelMask)
             .with(Capability::Cheats)
+            .with(Capability::Debugger)
             .with(Capability::RunAhead)
             .with(Capability::CrtNtsc)
             .with(Capability::Shaders)
@@ -198,6 +199,58 @@ impl Machine for SnesMachine {
 
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
+    }
+
+    fn debug_cpu(&mut self) -> Option<tendy_core::DebugCpu> {
+        Some(crate::debugger::cpu(&self.core))
+    }
+
+    fn debug_disasm(&mut self, addr: u32, count: usize) -> Vec<tendy_core::DebugInsn> {
+        let (m, x) = (self.core.cpu.p.m(), self.core.cpu.p.x());
+        let mut out = Vec::with_capacity(count);
+        let mut at = addr;
+        for _ in 0..count {
+            let (bytes, text) =
+                crate::debugger::insn(&mut |a| crate::debugger::peek(&mut self.core, a), at, m, x);
+            // A 65816 instruction is at most four bytes; an address peek cannot answer steps one.
+            let step = u32::try_from(bytes.len()).unwrap_or(1).max(1);
+            out.push(tendy_core::DebugInsn {
+                addr: at,
+                bytes,
+                text,
+            });
+            at = at.wrapping_add(step);
+        }
+        out
+    }
+
+    fn debug_peek(&mut self, addr: u32) -> Option<u8> {
+        crate::debugger::peek(&mut self.core, addr)
+    }
+
+    fn debug_step(&mut self) -> bool {
+        self.core.step_instruction()
+    }
+
+    fn debug_views(&mut self) -> Vec<tendy_core::DebugView<'_>> {
+        vec![
+            tendy_core::DebugView {
+                name: "WRAM",
+                bytes: &self.core.bus.wram[..],
+            },
+            tendy_core::DebugView {
+                name: "VRAM",
+                bytes: &self.core.bus.ppu.vram[..],
+            },
+            tendy_core::DebugView {
+                name: "OAM",
+                bytes: &self.core.bus.ppu.oam[..],
+            },
+            tendy_core::DebugView {
+                name: "APU RAM",
+                bytes: &self.core.bus.apu.ram[..],
+            },
+        ]
     }
 }
 

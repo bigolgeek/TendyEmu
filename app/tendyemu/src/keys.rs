@@ -133,6 +133,7 @@ pub const RESERVED: &[(Key, &str)] = &[
     ("F9", "starts and stops a recording"),
     ("GraveAccent", "steps one frame while paused"),
     ("F11", "opens and closes the drawer"),
+    ("F12", "opens and closes the debugger"),
     ("Escape", "opens and closes the drawer"),
 ];
 

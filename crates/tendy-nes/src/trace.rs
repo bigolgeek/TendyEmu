@@ -388,6 +388,30 @@ pub fn disasm(nes: &mut Nes, pc: u16) -> String {
     String::from_utf8(out).expect("ASCII disassembly")
 }
 
+/// [disasm]'s two halves apart: the bytes the instruction occupies and its mnemonic and operand,
+/// for a caller that draws them in separate columns (the debugger panel). Same decode, same
+/// side-effect-free `SysBus::peek`.
+pub fn insn(nes: &mut Nes, pc: u16) -> (Vec<u8>, String) {
+    let raw = fetch_bytes(nes, pc);
+    let Some(op) = raw[0] else {
+        return (Vec::new(), "??".to_string());
+    };
+    let entry = &OPS[op as usize];
+    let len = operand_len(entry.mode) + 1;
+    let bytes: Vec<u8> = raw.iter().take(len).flatten().copied().collect();
+    let mut text = Vec::new();
+    let write = |out: &mut Vec<u8>| -> io::Result<()> {
+        if !entry.official {
+            out.write_all(b"*")?;
+        }
+        write_mnemonic(out, entry.mn)?;
+        write_operand(out, entry.mode, &raw, pc)?;
+        Ok(())
+    };
+    write(&mut text).expect("writing to a Vec cannot fail");
+    (bytes, String::from_utf8(text).expect("ASCII disassembly"))
+}
+
 /// `disasm` written straight to `out`, so the trace path needs no line-sized `String`.
 fn write_disasm<W: Write>(out: &mut W, nes: &mut Nes, pc: u16) -> io::Result<()> {
     let bytes = fetch_bytes(nes, pc);

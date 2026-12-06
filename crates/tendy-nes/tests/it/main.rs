@@ -29,6 +29,7 @@ mod cpu_jam;
 mod cpu_opcodes;
 mod cpu_reset;
 mod cpu_roms;
+mod debugger_panel;
 mod determinism;
 mod emphasis;
 mod events_bus;

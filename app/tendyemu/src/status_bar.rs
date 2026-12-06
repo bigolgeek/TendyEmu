@@ -55,6 +55,10 @@ pub struct BarState {
     /// Held for any reason (a pause, the drawer, no game). The fps slot dashes for every held
     /// state; `PAUSED` does not.
     pub held: bool,
+    /// The debugger panel is open: the bar says `DEBUG` after the title (#48).
+    pub debug: bool,
+    /// Execute breakpoints armed: the bar says `BRK n` (#48).
+    pub breakpoints: usize,
     /// The notice in the right-hand slot.
     pub notice: Option<String>,
     /// Whether the notice is an error (it gets the error chip).
@@ -81,6 +85,8 @@ impl Default for BarState {
             recording_avi: false,
             cheats: 0,
             held: true,
+            debug: false,
+            breakpoints: 0,
             notice: None,
             notice_error: false,
         }
@@ -184,6 +190,20 @@ pub fn status_words(state: &BarState) -> Vec<Word> {
     if state.paused {
         words.push(Word {
             text: "PAUSED".to_string(),
+            kind: WordKind::Word,
+        });
+    }
+    // #48: the panel and its breakpoints are words after the title, so a game that stops by a
+    // breakpoint says why without the panel's help.
+    if state.debug {
+        words.push(Word {
+            text: "DEBUG".to_string(),
+            kind: WordKind::Word,
+        });
+    }
+    if state.breakpoints > 0 {
+        words.push(Word {
+            text: format!("BRK {}", state.breakpoints),
             kind: WordKind::Word,
         });
     }
@@ -308,6 +328,8 @@ mod tests {
             recording_avi: false,
             cheats: 0,
             held: false,
+            debug: false,
+            breakpoints: 0,
             notice: None,
             notice_error: false,
         }

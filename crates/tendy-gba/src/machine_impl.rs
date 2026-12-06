@@ -133,7 +133,6 @@ impl tendy_core::Machine for GbaMachine {
             .with(Capability::Cheats)
             .with(Capability::Link)
             .with(Capability::Debugger)
-            .with(Capability::Trace)
             // #49/#50: run-ahead, and the shared CRT pass and shader over every system's picture.
             .with(Capability::RunAhead)
             .with(Capability::CrtNtsc)
@@ -220,6 +219,66 @@ impl tendy_core::Machine for GbaMachine {
 
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
+    }
+
+    fn debug_cpu(&mut self) -> Option<tendy_core::DebugCpu> {
+        Some(crate::debugger::cpu(&self.core))
+    }
+
+    fn debug_disasm(&mut self, addr: u32, count: usize) -> Vec<tendy_core::DebugInsn> {
+        let thumb = self.core.cpu.cpsr & (1 << 5) != 0;
+        let mut out = Vec::with_capacity(count);
+        let mut pc = addr;
+        for _ in 0..count {
+            let (bytes, text) = crate::debugger::insn(&mut |a| self.core.bus.peek(a), pc, thumb);
+            let step = if bytes.is_empty() {
+                if thumb { 2 } else { 4 }
+            } else {
+                bytes.len() as u32
+            };
+            out.push(tendy_core::DebugInsn {
+                addr: pc,
+                bytes,
+                text,
+            });
+            pc = pc.wrapping_add(step);
+        }
+        out
+    }
+
+    fn debug_peek(&mut self, addr: u32) -> Option<u8> {
+        self.core.bus.peek(addr)
+    }
+
+    fn debug_step(&mut self) -> bool {
+        let frames = self.core.frames;
+        self.core.step_instruction();
+        self.core.frames > frames
+    }
+
+    fn debug_views(&mut self) -> Vec<tendy_core::DebugView<'_>> {
+        vec![
+            tendy_core::DebugView {
+                name: "VRAM",
+                bytes: &self.core.bus.vram[..],
+            },
+            tendy_core::DebugView {
+                name: "PALETTE",
+                bytes: &self.core.bus.palette,
+            },
+            tendy_core::DebugView {
+                name: "OAM",
+                bytes: &self.core.bus.oam,
+            },
+            tendy_core::DebugView {
+                name: "EWRAM",
+                bytes: &self.core.bus.ewram[..],
+            },
+            tendy_core::DebugView {
+                name: "IWRAM",
+                bytes: &self.core.bus.iwram[..],
+            },
+        ]
     }
 }
 

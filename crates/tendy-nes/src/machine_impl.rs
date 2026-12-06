@@ -6,8 +6,8 @@
 
 use tendy_core::state::CoreStateError;
 use tendy_core::{
-    Buttons, Capabilities, Capability, CartIdentity, Frame, Machine, StateRefusal, SystemKind,
-    fnv1a64,
+    Buttons, Capabilities, Capability, CartIdentity, DebugCpu, DebugInsn, DebugView, Frame,
+    Machine, StateRefusal, SystemKind, fnv1a64,
 };
 
 use crate::apu::AudioOptions;
@@ -438,7 +438,6 @@ impl Machine for NesMachine {
             .with(Capability::CrtNtsc)
             .with(Capability::Shaders)
             .with(Capability::Debugger)
-            .with(Capability::Trace)
             .with(Capability::MemoryView)
             .with(Capability::RetroAchievements);
         if self.is_disk() {
@@ -644,6 +643,50 @@ impl Machine for NesMachine {
 
     fn nsf_song(&self) -> Option<u8> {
         self.nsf.then_some(self.nsf_song)
+    }
+
+    fn debug_cpu(&mut self) -> Option<DebugCpu> {
+        Some(crate::debugger::cpu(&self.nes))
+    }
+
+    fn debug_disasm(&mut self, addr: u32, count: usize) -> Vec<DebugInsn> {
+        let mut out = Vec::with_capacity(count);
+        let mut pc = addr as u16;
+        for _ in 0..count {
+            let (bytes, text) = crate::trace::insn(&mut self.nes, pc);
+            // An address `peek` cannot answer (I/O, open bus) has no instruction to show; the
+            // panel draws the `??` line rather than inventing one.
+            let step = if bytes.is_empty() {
+                1
+            } else {
+                bytes.len() as u16
+            };
+            out.push(DebugInsn {
+                addr: u32::from(pc),
+                bytes,
+                text,
+            });
+            pc = pc.wrapping_add(step);
+        }
+        out
+    }
+
+    fn debug_peek(&mut self, addr: u32) -> Option<u8> {
+        u16::try_from(addr)
+            .ok()
+            .and_then(|addr| crate::debugger::peek(&mut self.nes, addr))
+    }
+
+    fn debug_step(&mut self) -> bool {
+        let done = self.nes.step_instruction();
+        if done {
+            self.frames += 1;
+        }
+        done
+    }
+
+    fn debug_views(&mut self) -> Vec<DebugView<'_>> {
+        crate::debugger::views(&self.nes)
     }
 }
 

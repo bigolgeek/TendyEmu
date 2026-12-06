@@ -72,6 +72,7 @@ pub mod addr;
 pub mod bus;
 pub mod cheats;
 pub mod cpu;
+pub mod debugger;
 pub mod dma;
 pub mod io;
 pub mod ppu;

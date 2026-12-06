@@ -26,6 +26,7 @@ pub mod bus;
 pub mod cart;
 pub mod cheats;
 pub mod cpu;
+pub mod debugger;
 pub mod dma;
 pub mod irq;
 pub mod notes;
@@ -226,9 +227,16 @@ impl Gba {
     /// One instruction, for a debugger's `Space` (G7 wires the key). Charges the clock exactly as
     /// the frame loop does, so a stepped machine and a running one agree — picture included.
     pub fn step_instruction(&mut self) -> u32 {
+        let target = self.bus.lcd.frames + 1;
         let cycles = self.cpu.step(&mut self.bus);
         self.bus.tick(cycles);
         self.ppu.sync(&self.bus);
+        // `run_frame`'s frame accounting, at the instruction that ends the frame, so a machine
+        // stepped to the end of frame *n* reports the frame *n* checksum a running one does.
+        if self.bus.lcd.frames >= target {
+            self.frames += 1;
+            self.checksum = fnv1a64_colours_continue(self.checksum, self.ppu.frame());
+        }
         cycles
     }
 

@@ -191,7 +191,6 @@ impl tendy_core::Machine for GbMachine {
             .with(Capability::LcdFilter)
             .with(Capability::Link)
             .with(Capability::Debugger)
-            .with(Capability::Trace)
             // #49/#50: run-ahead, and the shared CRT pass and shader over every system's picture.
             .with(Capability::RunAhead)
             .with(Capability::CrtNtsc)
@@ -325,6 +324,92 @@ impl tendy_core::Machine for GbMachine {
 
     fn set_tilt(&mut self, x: i8, y: i8) {
         self.core.set_tilt(x, y);
+    }
+
+    fn debug_cpu(&mut self) -> Option<tendy_core::DebugCpu> {
+        let cpu = &self.core.cpu;
+        // Pan Docs, "CPU Registers and Flags": AF, BC, DE, HL, SP, PC and the four flags Z N H C.
+        let flag = |on: bool, name: char| {
+            if on { name } else { name.to_ascii_lowercase() }
+        };
+        let flags: String = [
+            flag(cpu.f.z(), 'Z'),
+            flag(cpu.f.n(), 'N'),
+            flag(cpu.f.h(), 'H'),
+            flag(cpu.f.c(), 'C'),
+        ]
+        .into_iter()
+        .collect();
+        Some(tendy_core::DebugCpu {
+            pc: u32::from(cpu.pc),
+            regs: vec![
+                tendy_core::DebugReg::new("A", u32::from(cpu.a), 8),
+                tendy_core::DebugReg::new("F", u32::from(cpu.f.0 & 0xF0), 8),
+                tendy_core::DebugReg::new("B", u32::from(cpu.b), 8),
+                tendy_core::DebugReg::new("C", u32::from(cpu.c), 8),
+                tendy_core::DebugReg::new("D", u32::from(cpu.d), 8),
+                tendy_core::DebugReg::new("E", u32::from(cpu.e), 8),
+                tendy_core::DebugReg::new("H", u32::from(cpu.h), 8),
+                tendy_core::DebugReg::new("L", u32::from(cpu.l), 8),
+                tendy_core::DebugReg::new("SP", u32::from(cpu.sp), 16),
+                tendy_core::DebugReg::new("PC", u32::from(cpu.pc), 16),
+            ],
+            flags: format!("{flags} ime={}", u8::from(cpu.ime)),
+        })
+    }
+
+    fn debug_disasm(&mut self, addr: u32, count: usize) -> Vec<tendy_core::DebugInsn> {
+        let mut out = Vec::with_capacity(count);
+        let mut pc = addr as u16;
+        for _ in 0..count {
+            let (bytes, text) = crate::debugger::insn(&mut |a| self.core.bus.peek_stored(a), pc);
+            let step = bytes.len().max(1) as u16;
+            out.push(tendy_core::DebugInsn {
+                addr: u32::from(pc),
+                bytes,
+                text,
+            });
+            pc = pc.wrapping_add(step);
+        }
+        out
+    }
+
+    fn debug_peek(&mut self, addr: u32) -> Option<u8> {
+        u16::try_from(addr)
+            .ok()
+            .map(|addr| self.core.bus.peek_stored(addr))
+    }
+
+    fn debug_step(&mut self) -> bool {
+        // `step_instruction` charges the clock and counts the frame exactly as `run_frame` does;
+        // it does not say whether the step ended one, so compare the framing around it. A boot
+        // ROM's frames are drawn and dropped (never counted), so the frame flag going away counts
+        // as a frame there too.
+        let frames = self.core.frames;
+        let ready = self.core.bus.ppu.frame_ready;
+        self.core.step_instruction();
+        self.core.frames > frames || (ready && !self.core.bus.ppu.frame_ready)
+    }
+
+    fn debug_views(&mut self) -> Vec<tendy_core::DebugView<'_>> {
+        vec![
+            tendy_core::DebugView {
+                name: "VRAM 0",
+                bytes: &self.core.bus.ppu.vram,
+            },
+            tendy_core::DebugView {
+                name: "VRAM 1",
+                bytes: &self.core.bus.ppu.vram1,
+            },
+            tendy_core::DebugView {
+                name: "OAM",
+                bytes: &self.core.bus.ppu.oam,
+            },
+            tendy_core::DebugView {
+                name: "WRAM",
+                bytes: &self.core.bus.wram,
+            },
+        ]
     }
 }
 

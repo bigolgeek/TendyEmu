@@ -204,6 +204,10 @@ async fn run(command: Command) {
                 // #113: the drawer's debug views sit on the picture, in its own pixels.
                 let size = (frame.width, frame.height);
                 draw::paint_tools(&app, size, rect);
+                // #48: the shared debugger panel, over the picture's right side.
+                if let Some(snapshot) = app.debug_snapshot() {
+                    draw::paint_debugger(&snapshot, rect);
+                }
                 // #115: `aim` is the machine's own picture, which a pack only magnifies, so the
                 // pointer still aims at the Zapper's pixels.
                 aim_rect = Some((rect, aim.0, aim.1));
@@ -354,6 +358,52 @@ fn handle_keys(app: &mut App) {
         return;
     }
 
+    // #48: while the debugger panel is open it owns the keyboard. Every key it knows goes to it —
+    // the pad and the window's own hotkeys wait until it is shut — and F12 closes it.
+    if app.debugger().is_open() {
+        for (code, name) in [
+            (KeyCode::Tab, "Tab"),
+            (KeyCode::Space, "Space"),
+            (KeyCode::N, "N"),
+            (KeyCode::B, "B"),
+            (KeyCode::D, "D"),
+            (KeyCode::Up, "Up"),
+            (KeyCode::Down, "Down"),
+            (KeyCode::Left, "Left"),
+            (KeyCode::Right, "Right"),
+            (KeyCode::PageUp, "PageUp"),
+            (KeyCode::PageDown, "PageDown"),
+            (KeyCode::G, "G"),
+            (KeyCode::Backspace, "Backspace"),
+            (KeyCode::Enter, "Enter"),
+            (KeyCode::KpEnter, "Enter"),
+            (KeyCode::Escape, "Escape"),
+            (KeyCode::A, "A"),
+            (KeyCode::C, "C"),
+            (KeyCode::E, "E"),
+            (KeyCode::F, "F"),
+            (KeyCode::Key0, "0"),
+            (KeyCode::Key1, "1"),
+            (KeyCode::Key2, "2"),
+            (KeyCode::Key3, "3"),
+            (KeyCode::Key4, "4"),
+            (KeyCode::Key5, "5"),
+            (KeyCode::Key6, "6"),
+            (KeyCode::Key7, "7"),
+            (KeyCode::Key8, "8"),
+            (KeyCode::Key9, "9"),
+        ] {
+            if is_key_pressed(code) {
+                app.debugger_key(name);
+            }
+        }
+        if is_key_pressed(KeyCode::F12) {
+            app.debug_toggle();
+        }
+        app.set_held_buttons(Vec::new());
+        return;
+    }
+
     // A game button keeps its key (#74), so a bound Escape neither opens the drawer nor is taken
     // away from the player; the same guard covers F1 below. M moved to the hotkey list in #81.
     if is_key_pressed(KeyCode::Escape) && !tendyemu::keys::claimed(app, "Escape") {
@@ -374,6 +424,7 @@ fn handle_keys(app: &mut App) {
         (KeyCode::RightBracket, "RightBracket"),
         (KeyCode::F3, "F3"),
         (KeyCode::F10, "F10"),
+        (KeyCode::F12, "F12"),
         // #117: a tune's song keys. `App::hotkey` takes them only while an NSF is open.
         (KeyCode::Up, "Up"),
         (KeyCode::Down, "Down"),
