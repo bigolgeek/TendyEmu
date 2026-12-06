@@ -57,6 +57,10 @@ fn mode5_frame_is_512_by_224() {
         row.iter().all(|&pixel| pixel == 0x001F),
         "the backdrop is drawn across the whole 512-dot line, not two 128-dot halves"
     );
+    // The last word of the frame: a row written at the 256-dot stride would never reach it, so
+    // this pins the frame's own stride as well as its size.
+    let last = machine.frame().len() - 1;
+    assert_eq!(machine.frame()[last], 0x001F, "the last line is drawn too");
 }
 
 #[test]
