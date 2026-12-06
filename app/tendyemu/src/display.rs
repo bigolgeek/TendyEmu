@@ -670,7 +670,8 @@ mod tests {
             vec![
                 DisplayRow::Scale,
                 DisplayRow::Fullscreen,
-                DisplayRow::IntegerScale
+                DisplayRow::IntegerScale,
+                DisplayRow::Vsync
             ]
         );
         assert_eq!(
@@ -679,18 +680,19 @@ mod tests {
                 DisplayRow::Scale,
                 DisplayRow::Fullscreen,
                 DisplayRow::IntegerScale,
-                DisplayRow::Aspect
+                DisplayRow::Aspect,
+                DisplayRow::Vsync
             ]
         );
         assert_eq!(
             row_list(Some(SystemKind::Gba)),
-            vec![DisplayRow::Scale, DisplayRow::Fullscreen],
-            "the GBA section has no integer-scale key to write"
+            vec![DisplayRow::Scale, DisplayRow::Fullscreen, DisplayRow::Vsync],
+            "the GBA section has no integer-scale key to write and still has a swap interval"
         );
         assert_eq!(
             row_list(Some(SystemKind::N64)),
-            vec![DisplayRow::Scale, DisplayRow::Fullscreen],
-            "the N64 section has no integer-scale key to write"
+            vec![DisplayRow::Scale, DisplayRow::Fullscreen, DisplayRow::Vsync],
+            "the N64 section has no integer-scale key to write and still has a swap interval"
         );
     }
 
