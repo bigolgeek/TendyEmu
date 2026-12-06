@@ -196,6 +196,9 @@ pub struct Bus {
     /// The MSU-1 at `$2000-$2007`, when the front end found a `.msu` file beside the image.
     /// `None` is every v1 machine and every image without one, and the window then reads open bus.
     pub msu1: Option<crate::msu1::Msu1>,
+    /// The enabled cheat codes (spec 12). Configuration, not state: rebuilt from the front end's
+    /// list, never encoded, and an empty book is one branch on the cartridge's read path.
+    pub cheats: crate::cheats::CheatBook,
     /// Master clocks since reset, never wrapped.
     pub master: u64,
     /// The last value driven on the data bus.
@@ -250,6 +253,7 @@ impl Bus {
             joypad: Joypad::new(),
             io: CpuIo::default(),
             msu1: None,
+            cheats: crate::cheats::CheatBook::new(),
             master: 0,
             mdr: 0,
             dma_open: 0xFF,
