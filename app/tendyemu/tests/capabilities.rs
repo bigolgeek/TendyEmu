@@ -369,10 +369,13 @@ fn capabilities_nsf() {
 #[test]
 fn capabilities_snes() {
     let machine = SnesMachine::new(snes_rom()).expect("a LoROM cartridge boots");
+    // #47/#50: the SNES core applies cheat codes through the shared page, and the shared CRT
+    // pass and shader draw over its picture.
     assert_caps(
         machine.capabilities(),
         &[
             Capability::ChannelMask,
+            Capability::Cheats,
             Capability::CrtNtsc,
             Capability::Shaders,
         ],

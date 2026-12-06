@@ -47,6 +47,8 @@ pub struct BarState {
     pub recording: bool,
     /// An AVI capture is running: the bar says `REC AVI` (#151).
     pub recording_avi: bool,
+    /// How many cheat codes are switched on; `CHEATS n` is drawn while it is not zero (#47).
+    pub cheats: usize,
     /// Held for any reason (a pause, the drawer, no game). The fps slot dashes for every held
     /// state; `PAUSED` does not.
     pub held: bool,
@@ -73,6 +75,7 @@ impl Default for BarState {
             rewinding: false,
             recording: false,
             recording_avi: false,
+            cheats: 0,
             held: true,
             notice: None,
             notice_error: false,
@@ -187,6 +190,14 @@ pub fn status_words(state: &BarState) -> Vec<Word> {
             kind: WordKind::Word,
         });
     }
+    // #47: how many cheat codes are on, right after the title's words and never dropped — a player
+    // must be able to tell a game running under a code from one that is not.
+    if state.cheats > 0 {
+        words.push(Word {
+            text: format!("CHEATS {}", state.cheats),
+            kind: WordKind::Word,
+        });
+    }
     if let Some(system) = state.system {
         words.push(Word {
             text: system.display_name().to_string(),
@@ -283,6 +294,7 @@ mod tests {
             rewinding: false,
             recording: false,
             recording_avi: false,
+            cheats: 0,
             held: false,
             notice: None,
             notice_error: false,
@@ -392,6 +404,32 @@ mod tests {
         let (kept, dropped) = fitted(&words, 0.0, 7.0);
         assert_eq!(dropped, 6, "system, rate, ms, drop, speed and storage");
         assert!(!kept.iter().any(|word| word.text.ends_with(" ms")));
+    }
+
+    #[test]
+    fn a_running_code_list_is_named_on_the_bar_and_never_dropped() {
+        // #47: the count holds while any code is on, and a narrow bar may not count it out.
+        let mut state = state();
+        assert!(
+            !status_words(&state)
+                .iter()
+                .any(|word| word.text.starts_with("CHEATS")),
+            "no code, no word"
+        );
+        state.cheats = 2;
+        let words = status_words(&state);
+        let at = words
+            .iter()
+            .position(|word| word.text == "CHEATS 2")
+            .expect("the count is on the bar");
+        assert_eq!(words[at].kind, WordKind::Word);
+        assert_eq!(
+            words[at - 1].kind,
+            WordKind::Title,
+            "the word follows the title"
+        );
+        let (kept, _) = fitted(&words, 0.0, 7.0);
+        assert!(kept.iter().any(|word| word.text == "CHEATS 2"));
     }
 
     #[test]

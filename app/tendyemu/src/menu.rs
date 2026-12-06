@@ -518,7 +518,7 @@ fn own_rows(app: &App, level: Level) -> Vec<Row> {
                     rows.push(section_row(Section::Link));
                 }
             }
-            // #99: the per-game code list, for the two consoles whose formats this build reads.
+            // #99/#47: the per-game code list, for the four consoles whose formats this build reads.
             rows.push(
                 Row::action(
                     "Cheats",
@@ -526,7 +526,10 @@ fn own_rows(app: &App, level: Level) -> Vec<Row> {
                     "Enter",
                     Request::Enter(Level::Cheats),
                 )
-                .on(Systems::only(SystemKind::Gb).with(SystemKind::Nes))
+                .on(Systems::only(SystemKind::Gb)
+                    .with(SystemKind::Nes)
+                    .with(SystemKind::Snes)
+                    .with(SystemKind::Gba))
                 .requiring(tendy_core::Capability::Cheats),
             );
             rows.last_mut().expect("just pushed").value = ">".to_string();

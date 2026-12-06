@@ -5,19 +5,21 @@
 //!
 //! * NES: `<stem>.cht`, RetroArch's `key = value` list, read through [`tendy_nes::cheatdb`] —
 //!   that module's docs cite the format and the corpus it was measured against.
-//! * Game Boy: `<stem>.txt`, one code per line, `#` starting a comment. A Game Boy code is a bare
-//!   hex string in one of the two adapter notations `tendy-gb`'s `cheats` module documents
-//!   (Pan Docs' "Game Genie/Shark Cheats" chapter), so a `key = value` grammar would be another
-//!   layer over one token.
+//! * Game Boy, SNES and Game Boy Advance: `<stem>.txt`, one code per line, `#` starting a comment.
+//!   A Game Boy code is a bare hex string in one of the two adapter notations `tendy-gb`'s
+//!   `cheats` module documents (Pan Docs' "Game Genie/Shark Cheats" chapter); a SNES code is the
+//!   `XXXX-XXXX` / `XXXXXXXX` pair of `docs/specs/snes/12-cheats.md`; an Advance code is
+//!   `AAAAAAAA:VV`. Each format's own module documents and cites it, so a `key = value` grammar
+//!   would be another layer over one token.
 //!
 //! The switch on each code is kept beside the list in `<stem>.enabled`: one `<entry> <on|off>`
 //! line per code, numbered from zero in the order the list lists them. The list file itself is
 //! never written, so a `.cht` from a published database stays exactly as its author shipped it.
 //!
 //! A toggle installs the enabled codes into the running machine at once — the Game Boy's read
-//! patch book, the NES's Game Genie list and its RAM freezes — and an install replaces the whole
-//! set, so a code switched off cannot stay applied. A code the list's format cannot decode stays
-//! in the list with the reason and cannot be switched on.
+//! patch book, the NES's Game Genie list and its RAM freezes, the SNES book and the Advance's —
+//! and an install replaces the whole set, so a code switched off cannot stay applied. A code the
+//! list's format cannot decode stays in the list with the reason and cannot be switched on.
 
 use std::io;
 use std::path::PathBuf;
@@ -28,7 +30,8 @@ use crate::app::App;
 use crate::menu::{Row, RowAct, RowKind, Systems};
 use crate::settings::Direction;
 
-/// The file a Game Boy's codes are kept in, beside the `.cht` an NES keeps.
+/// The file a Game Boy's codes are kept in, beside the `.cht` an NES keeps. The SNES and the Game
+/// Boy Advance use the same extension: their codes are one bare token a line, like the Game Boy's.
 const GB_EXT: &str = "txt";
 /// The file an NES's codes are kept in: the name DESIGN §6.3 gives it.
 const NES_EXT: &str = "cht";
@@ -56,8 +59,19 @@ pub struct List {
     pub gb: Vec<tendy_gb::cheats::CheatEntry>,
     /// The record's entries in the NES cheat database's own shape, with `enabled` applied.
     pub nes: Vec<tendy_nes::cheatdb::Entry>,
+    /// The enabled codes in the SNES core's own shape (spec 12).
+    pub snes: Vec<tendy_snes::cheats::CheatEntry>,
+    /// The enabled codes in the Game Boy Advance core's own shape.
+    pub gba: Vec<tendy_gba::cheats::CheatEntry>,
     /// Why the list file could not be read at all, when it could not.
     pub notice: Option<String>,
+}
+
+impl List {
+    /// How many codes are switched on, for the bar's `CHEATS n`.
+    pub fn enabled(&self) -> usize {
+        self.codes.iter().filter(|code| code.on).count()
+    }
 }
 
 /// The list of the game that is open. Empty with no game, and for a console with no code list.
@@ -77,7 +91,7 @@ pub fn load(app: &App) -> List {
     let dir = app.paths().cheats_dir(system);
     let ext = match system {
         SystemKind::Nes => NES_EXT,
-        SystemKind::Gb => GB_EXT,
+        SystemKind::Gb | SystemKind::Snes | SystemKind::Gba => GB_EXT,
         _ => return List::default(),
     };
     // The stem can hold dots, so the extension is appended rather than swapped in.
@@ -93,7 +107,7 @@ pub fn load(app: &App) -> List {
     if system == SystemKind::Nes {
         load_nes(&file, stem, &state, &mut list);
     } else {
-        load_gb(&file, &state, &mut list);
+        load_plain(&file, &state, &mut list, Plain::of(system));
     }
     list
 }
@@ -150,8 +164,28 @@ fn nes_label(entry: &tendy_nes::cheatdb::Entry) -> String {
     codes.join("+")
 }
 
-/// The Game Boy list: one code per line, `#` starting a comment.
-fn load_gb(file: &std::path::Path, state: &[(usize, bool)], list: &mut List) {
+/// The consoles whose codes are one bare token a line, and so share the `.txt` list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Plain {
+    Gb,
+    Snes,
+    Gba,
+}
+
+impl Plain {
+    /// The format `system`'s codes are written in. Only called for a console with a `.txt` list.
+    fn of(system: SystemKind) -> Plain {
+        match system {
+            SystemKind::Snes => Plain::Snes,
+            SystemKind::Gba => Plain::Gba,
+            _ => Plain::Gb,
+        }
+    }
+}
+
+/// A list of one-code-per-line files: `#` starts a comment, and a line the console's own parser
+/// refuses stays in the list, off, with the reason on its row.
+fn load_plain(file: &std::path::Path, state: &[(usize, bool)], list: &mut List, which: Plain) {
     let text = match std::fs::read(file) {
         Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
         Err(why) => {
@@ -170,31 +204,49 @@ fn load_gb(file: &std::path::Path, state: &[(usize, bool)], list: &mut List) {
             .find(|(at, _)| *at == index)
             .map(|(_, on)| *on)
             .unwrap_or(false);
-        match tendy_gb::cheats::Code::parse(line) {
-            Ok(code) => {
+        match parse_line(which, line) {
+            Ok(spelling) => {
                 list.codes.push(Code {
-                    label: code.text.clone(),
+                    label: spelling.clone(),
                     on,
                     note: None,
                 });
-                list.gb.push(tendy_gb::cheats::CheatEntry {
-                    text: code.text,
-                    on,
-                });
+                keep(which, list, spelling, on);
             }
-            Err(why) => {
+            Err(note) => {
                 list.codes.push(Code {
                     label: line.to_string(),
                     on: false,
-                    note: Some(why.message(line)),
+                    note: Some(note),
                 });
-                list.gb.push(tendy_gb::cheats::CheatEntry {
-                    text: line.to_string(),
-                    on: false,
-                });
+                keep(which, list, line.to_string(), false);
             }
         }
         index += 1;
+    }
+}
+
+/// One line through the console's own parser: the canonical spelling, or the refusal's sentence.
+fn parse_line(which: Plain, line: &str) -> Result<String, String> {
+    match which {
+        Plain::Gb => tendy_gb::cheats::Code::parse(line)
+            .map(|code| code.text)
+            .map_err(|why| why.message(line)),
+        Plain::Snes => tendy_snes::cheats::Code::parse(line)
+            .map(|code| code.text)
+            .map_err(|why| why.message(line)),
+        Plain::Gba => tendy_gba::cheats::Code::parse(line)
+            .map(|code| code.text)
+            .map_err(|why| why.message(line)),
+    }
+}
+
+/// Keeps one entry in the console's own shape, so `install` hands the core exactly what it parses.
+fn keep(which: Plain, list: &mut List, text: String, on: bool) {
+    match which {
+        Plain::Gb => list.gb.push(tendy_gb::cheats::CheatEntry { text, on }),
+        Plain::Snes => list.snes.push(tendy_snes::cheats::CheatEntry { text, on }),
+        Plain::Gba => list.gba.push(tendy_gba::cheats::CheatEntry { text, on }),
     }
 }
 
@@ -269,11 +321,33 @@ pub fn install(app: &mut App) -> Vec<String> {
                 }
             }));
         }
+        Some(SystemKind::Snes) => {
+            if let Some(machine) = app.machine_mut()
+                && let Some(snes) = machine
+                    .as_any_mut()
+                    .downcast_mut::<tendy_snes::SnesMachine>()
+            {
+                notices.extend(snes.core.apply_cheats(&list.snes));
+            }
+        }
+        Some(SystemKind::Gba) => {
+            if let Some(machine) = app.machine_mut()
+                && let Some(gba) = machine.as_any_mut().downcast_mut::<tendy_gba::GbaMachine>()
+            {
+                notices.extend(gba.apply_codes(&list.gba));
+            }
+        }
         _ => {}
     }
     app.set_cheats(list);
     notices
 }
+
+/// The consoles whose code lists this build reads.
+const CHEAT_SYSTEMS: Systems = Systems::only(SystemKind::Gb)
+    .with(SystemKind::Nes)
+    .with(SystemKind::Snes)
+    .with(SystemKind::Gba);
 
 /// The Cheats page: one toggle per code, then `Reload`. A console with no list still gets the
 /// page, saying where its list would go.
@@ -298,7 +372,7 @@ pub fn rows(app: &App) -> Vec<Row> {
                 "Switch this code on or off while the game runs."
             },
             hotkey: "",
-            systems: Systems::only(SystemKind::Gb).with(SystemKind::Nes),
+            systems: CHEAT_SYSTEMS,
             requires: Some(Capability::Cheats),
             act: None,
         });
@@ -317,7 +391,7 @@ pub fn rows(app: &App) -> Vec<Row> {
             "Re-read this game's code list from its folder."
         },
         hotkey: "",
-        systems: Systems::only(SystemKind::Gb).with(SystemKind::Nes),
+        systems: CHEAT_SYSTEMS,
         requires: Some(Capability::Cheats),
         act: None,
     });
@@ -376,7 +450,12 @@ mod tests {
         paths
     }
 
-    const SYSTEMS_UNDER_TEST: [SystemKind; 2] = [SystemKind::Gb, SystemKind::Nes];
+    const SYSTEMS_UNDER_TEST: [SystemKind; 4] = [
+        SystemKind::Gb,
+        SystemKind::Nes,
+        SystemKind::Snes,
+        SystemKind::Gba,
+    ];
 
     /// A 32 KiB cartridge that copies the ROM byte at `$01B9` into work RAM at `$C000`, then
     /// spins: the read the cheat book has to answer.
@@ -396,6 +475,35 @@ mod tests {
             sum = sum.wrapping_sub(*byte).wrapping_sub(1);
         }
         rom[0x14D] = sum;
+        rom
+    }
+
+    /// A 32 KiB LoROM image with a valid header: enough for the SNES core to open it and for a
+    /// code's address to resolve through the board.
+    fn snes_rom() -> Vec<u8> {
+        let mut rom = vec![0xEAu8; 0x8000];
+        let at = 0x7FC0;
+        rom[at..at + 21].copy_from_slice(b"PATTERN              ");
+        rom[at + 0x15] = 0x20;
+        rom[at + 0x16] = 0x00;
+        rom[at + 0x17] = 0x08;
+        rom[at + 0x19] = 0x01;
+        rom
+    }
+
+    /// A 512-byte Advance image: an ARM branch at the entry point and a valid header.
+    fn gba_rom() -> Vec<u8> {
+        let mut rom = vec![0u8; 0x200];
+        rom[0..4].copy_from_slice(&0xEA00_002Eu32.to_le_bytes());
+        rom[0xA0..0xA8].copy_from_slice(b"PATTERN\0");
+        rom[0xAC..0xB0].copy_from_slice(b"TPIN");
+        rom[0xB0..0xB2].copy_from_slice(b"00");
+        rom[0xB2] = 0x96;
+        let mut complement: u8 = 0;
+        for &byte in &rom[0xA0..=0xBC] {
+            complement = complement.wrapping_sub(byte);
+        }
+        rom[0xBD] = complement.wrapping_sub(0x19);
         rom
     }
 
@@ -430,6 +538,23 @@ mod tests {
         std::fs::write(&rom, nes_rom()).unwrap();
         let mut app = App::new(paths.clone());
         app.open(&rom).expect("the NES core accepts the cartridge");
+        app
+    }
+
+    fn open_snes(paths: &Paths) -> App {
+        let rom = paths.root().join("PATTERN.sfc");
+        std::fs::write(&rom, snes_rom()).unwrap();
+        let mut app = App::new(paths.clone());
+        app.open(&rom).expect("the SNES core accepts the cartridge");
+        app
+    }
+
+    fn open_gba(paths: &Paths) -> App {
+        let rom = paths.root().join("PATTERN.gba");
+        std::fs::write(&rom, gba_rom()).unwrap();
+        let mut app = App::new(paths.clone());
+        app.open(&rom)
+            .expect("the Game Boy Advance core accepts the cartridge");
         app
     }
 
@@ -650,6 +775,108 @@ mod tests {
             "0 on\n",
             "Reload leaves the switch file alone"
         );
+        let _ = std::fs::remove_dir_all(paths.root());
+    }
+
+    /// The number of codes the running SNES machine holds.
+    fn snes_book(app: &mut App) -> usize {
+        let machine = app.machine_mut().expect("a game is open");
+        let snes = machine
+            .as_any_mut()
+            .downcast_mut::<tendy_snes::SnesMachine>()
+            .expect("a SNES machine");
+        snes.core.bus.cheats.len()
+    }
+
+    /// The number of codes the running Game Boy Advance machine holds.
+    fn gba_book(app: &mut App) -> usize {
+        let machine = app.machine_mut().expect("a game is open");
+        let gba = machine
+            .as_any_mut()
+            .downcast_mut::<tendy_gba::GbaMachine>()
+            .expect("a Game Boy Advance machine");
+        gba.cheat_book().len()
+    }
+
+    #[test]
+    fn a_snes_list_is_read_switched_on_and_refused_by_name() {
+        let paths = scratch("snes");
+        std::fs::write(
+            paths.cheats_dir(SystemKind::Snes).join("PATTERN.txt"),
+            "# a ROM patch and a register address\n0081235A\n00210001\n",
+        )
+        .unwrap();
+
+        let mut app = open_snes(&paths);
+        let codes = list_of(&app).to_vec();
+        assert_eq!(codes.len(), 2, "one row a code");
+        assert_eq!(codes[0].label, "0081235A");
+        assert_eq!(codes[1].label, "00210001");
+        assert!(codes.iter().all(|code| !code.on && code.note.is_none()));
+
+        // Row 0 is a ROM patch: the machine's book takes it.
+        assert!(on_row(&mut app, 0, RowAct::Activate));
+        assert_eq!(snes_book(&mut app), 1);
+        assert_eq!(app.bar().cheats, 1, "the bar counts the code that is on");
+
+        // Row 1 names a register: the book refuses it at install, with the word for why.
+        assert!(on_row(&mut app, 1, RowAct::Activate));
+        assert_eq!(snes_book(&mut app), 1, "the refused code is not applied");
+        assert_eq!(
+            app.notice().map(|notice| notice.text.as_str()),
+            Some("cheat 00210001: not patchable")
+        );
+        assert_eq!(app.bar().cheats, 2, "the drawer still shows it switched on");
+
+        // Switching row 0 off replaces the book, so the patch is gone.
+        assert!(on_row(&mut app, 0, RowAct::Activate));
+        assert_eq!(snes_book(&mut app), 0);
+        let _ = std::fs::remove_dir_all(paths.root());
+    }
+
+    #[test]
+    fn a_gba_list_is_read_switched_on_and_refused_by_name() {
+        let paths = scratch("gba");
+        std::fs::write(
+            paths.cheats_dir(SystemKind::Gba).join("PATTERN.txt"),
+            "# a raw write and an encrypted line\n02000100:63\nF8A3CE39 45161C10\n",
+        )
+        .unwrap();
+
+        let mut app = open_gba(&paths);
+        let codes = list_of(&app).to_vec();
+        assert_eq!(codes.len(), 2);
+        assert_eq!(codes[0].label, "02000100:63");
+        assert_eq!(
+            codes[1].note.as_deref(),
+            Some("cheat F8A3CE39 45161C10: encrypted code (enter AAAAAAAA:VV)"),
+            "an encrypted line is named, not misparsed"
+        );
+
+        assert!(
+            !on_row(&mut app, 1, RowAct::Activate),
+            "a refused code stays off"
+        );
+        assert!(on_row(&mut app, 0, RowAct::Activate));
+        assert_eq!(gba_book(&mut app), 1);
+        assert_eq!(app.bar().cheats, 1);
+
+        assert!(on_row(&mut app, 0, RowAct::Activate));
+        assert_eq!(gba_book(&mut app), 0);
+        let _ = std::fs::remove_dir_all(paths.root());
+    }
+
+    #[test]
+    fn a_console_without_a_list_still_gets_the_page() {
+        // The SNES and the Advance are in the row's system set, so the drawer offers the page and
+        // the empty list names where its file would go.
+        let paths = scratch("snes-empty");
+        let app = open_snes(&paths);
+        let rows = rows(&app);
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].value.ends_with("PATTERN.txt"), "{}", rows[0].value);
+        assert!(rows[0].systems.has(SystemKind::Snes));
+        assert!(rows[0].systems.has(SystemKind::Gba));
         let _ = std::fs::remove_dir_all(paths.root());
     }
 }

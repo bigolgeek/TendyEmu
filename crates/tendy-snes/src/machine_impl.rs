@@ -98,9 +98,10 @@ impl Machine for SnesMachine {
     }
 
     fn capabilities(&self) -> Capabilities {
-        // #50: the shared CRT pass and shader draw over every system's picture.
+        // #47/#50: cheat codes, and the shared CRT pass and shader over every system's picture.
         Capabilities::NONE
             .with(Capability::ChannelMask)
+            .with(Capability::Cheats)
             .with(Capability::CrtNtsc)
             .with(Capability::Shaders)
     }
