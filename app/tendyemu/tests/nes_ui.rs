@@ -713,6 +713,40 @@ fn a_family_keyboard_claims_its_own_keys() {
     assert!(!tendyemu::keys::claimed(&app, "F5"));
 }
 
+/// #114/#110: the cycle profiler and the session history both own the frame, so one cannot start
+/// while the other runs; the other way round the profiler would stop with an empty report.
+#[test]
+fn the_profiler_and_the_session_history_refuse_each_other() {
+    let scratch = Scratch::new("history-profiler");
+    let rom = scratch.root.join("game.nes");
+    fs::write(&rom, nes2_rom(0)).expect("the ROM is writable");
+    config::write_value(&scratch.paths(), "nes", "history", "true").expect("the setting");
+    let mut app = App::new(scratch.paths());
+    app.open(&rom).expect("a cartridge opens");
+
+    // The history is on: the profiler row refuses and stays off.
+    assert!(tendyemu::nes_log::on_row(&mut app, 2, RowAct::Activate));
+    assert_eq!(tendyemu::nes_log::rows(&app)[2].value, "Off");
+    let notice = app.notice().expect("the refusal is said").text.clone();
+    assert!(notice.contains("history"), "{notice}");
+
+    // The profiler is on: the Session history row refuses and the setting stays off.
+    config::write_value(&scratch.paths(), "nes", "history", "false").expect("the setting");
+    let mut app = App::new(scratch.paths());
+    app.open(&rom).expect("a cartridge opens");
+    assert!(tendyemu::nes_log::on_row(&mut app, 2, RowAct::Activate));
+    assert_eq!(tendyemu::nes_log::rows(&app)[2].value, "On");
+    let at = settings_row(&app, "Session history");
+    assert!(!settings::on_row(&mut app, at, RowAct::Activate));
+    let row = settings::rows(&app)
+        .into_iter()
+        .find(|row| row.label == "Session history")
+        .expect("the row is on the Emulation page");
+    assert_eq!(row.value, "Off", "the history did not start");
+    let notice = app.notice().expect("the refusal is said").text.clone();
+    assert!(notice.contains("profiler"), "{notice}");
+}
+
 /// A Four Score and a Vs. cabinet want the same two port lines, so the open refuses the clash
 /// in one line and leaves the adapter unplugged.
 #[test]

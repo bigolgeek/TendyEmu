@@ -505,6 +505,18 @@ pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
     let Some(row) = visible_rows.get(index).copied() else {
         return false;
     };
+    // #110/#114: the profiler and the session history both own the frame, so the history cannot
+    // start while the profiler runs: its frames would never be recorded.
+    if row == Row::NesHistory
+        && text(&config, running, row) == "Off"
+        && app.logs.running(crate::nes_log::Log::Profile)
+    {
+        app.show_notice(
+            "the cycle profiler is on; stop it to turn session history on",
+            true,
+        );
+        return false;
+    }
     let changed = match row {
         Row::BootRomFile | Row::SgbSoundRom | Row::NesFdsBios => {
             if !matches!(act, RowAct::Activate) {

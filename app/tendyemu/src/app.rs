@@ -1102,6 +1102,16 @@ impl App {
     /// are independent switches; each writes a file beside the image.
     pub(crate) fn toggle_log(&mut self, log: crate::nes_log::Log) {
         let name = log.name();
+        // #110/#114: the two both own the frame. While the session history runs, `run_frame_once`
+        // takes the history branch, so the profiler would never step and its report would be empty.
+        if !self.logs.running(log) && log == crate::nes_log::Log::Profile && self.history.is_some()
+        {
+            self.show_notice(
+                "session history is on; turn it off to run the cycle profiler",
+                true,
+            );
+            return;
+        }
         if self.logs.running(log) {
             let Some(machine) = self.machine.as_mut() else {
                 return;
