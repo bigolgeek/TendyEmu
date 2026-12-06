@@ -24,6 +24,7 @@ pub mod arm;
 pub mod bios;
 pub mod bus;
 pub mod cart;
+pub mod cheats;
 pub mod cpu;
 pub mod dma;
 pub mod irq;
@@ -276,7 +277,7 @@ impl Gba {
     /// A state that can be carried back to this exact moment: registers, the clock, every internal
     /// memory and the I/O page. The cartridge is not in it — a ROM is the machine's identity, not
     /// its contents — but the SRAM is, as it is on the Game Boy side.
-    fn encode(&self) -> Vec<u8> {
+    pub fn encode(&self) -> Vec<u8> {
         self.encode_recorded(false).0
     }
 
@@ -383,7 +384,7 @@ impl Gba {
 
     /// Restore [`Gba::encode`]'s body. Every field is read into a local before anything is written,
     /// so a state that turns out to be damaged leaves the running machine untouched.
-    fn decode(&mut self, bytes: &[u8]) -> Result<(), StateError> {
+    pub fn decode(&mut self, bytes: &[u8]) -> Result<(), StateError> {
         let mut r = StateReader::new(bytes);
         let mut magic = [0u8; 4];
         for byte in &mut magic {

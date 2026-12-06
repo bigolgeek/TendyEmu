@@ -379,6 +379,9 @@ pub struct Bus {
     pub keycnt_writes: Option<Vec<KeycntWrite>>,
     /// The last value on the data bus, for reads of nothing.
     pub open_bus: u32,
+    /// The enabled cheat codes (issue #47). Configuration, not state: rebuilt from the front end's
+    /// list, never encoded, and an empty book is one branch on the Game Pak's read path.
+    pub cheats: crate::cheats::CheatBook,
     /// CPU cycles executed since power-on, which is also the LCD's clock.
     pub cycles: u64,
     /// The BIOS: the word a read of it returns, the calls it has answered, and the wait an
@@ -449,6 +452,7 @@ impl Bus {
             shoulders: Shoulders::NONE,
             keycnt_writes: None,
             open_bus: 0,
+            cheats: crate::cheats::CheatBook::new(),
             cycles: 0,
             bios: Bios::new(),
             waits: 0,
@@ -574,6 +578,11 @@ impl Bus {
             self.raise(irq::VCOUNT);
         }
         if line == VBLANK_FIRST_LINE {
+            // Issue #47: a RAM code writes on the first cycle of V-Blank, before the game's own
+            // V-Blank handler (a cheat device's handler sits there). The bytes are in place for
+            // the whole vblank and for the frame that follows.
+            self.cheats
+                .apply_wram(&mut self.ewram[..], &mut self.iwram[..]);
             self.run_timed_dma(Timing::VBlank)
         } else {
             0
@@ -1689,7 +1698,13 @@ impl Bus {
         if len == 0 {
             return None;
         }
-        Some(self.cart.read(offset % len))
+        let offset = offset % len;
+        let byte = self.cart.read(offset);
+        Some(if self.cheats.is_empty() {
+            byte
+        } else {
+            self.cheats.read_rom(offset, byte)
+        })
     }
 
     /// One byte of the I/O page, with the derived registers answered instead of stored.
