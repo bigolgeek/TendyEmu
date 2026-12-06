@@ -316,7 +316,7 @@ pub enum Module {
 impl Module {
     /// The order the drawer collects rows in. A module's rows land on the page its
     /// [`Module::level`] names, and inside a page in this order.
-    pub const ROW_ORDER: [Module; 25] = [
+    pub const ROW_ORDER: [Module; 26] = [
         Module::Caps,
         Module::States,
         Module::Rewind,
