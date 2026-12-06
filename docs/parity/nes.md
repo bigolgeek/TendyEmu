@@ -22,7 +22,7 @@ full, including the settings that only appeared in its config file.
 | Drawer menu, mouse and keyboard | yes | `Esc`, `F11`; the old F11 binding is back |
 | Quit | yes | `Main menu > Quit`; the old Esc quit key opens the drawer now |
 | Archives: a .zip or .7z runs its first ROM | yes | `Main menu > Open ROM...`; the detector extracts the entry and the archive stays in recents |
-| UNIF board images | gap | the detector names a .unf and the core parses UNIF, but the cart reader only takes iNES and the loader never asks the UNIF reader, so the image is refused at open — #102 |
+| UNIF board images | yes | `Main menu > Open ROM...`; the loader asks the UNIF reader first, so the MAPR board that names a mapper this core builds runs (`test:crates/tendy-nes/tests/it/machine.rs::a_unif_image_opens_and_runs_its_named_board`) — #102 |
 | A ROM path on the command line | yes | `Main menu > Open ROM...`; the first argument takes the same open path |
 | A refused ROM keeps the running game and shows the core's reason | yes | `Esc` dismisses the refusal screen |
 
@@ -47,10 +47,10 @@ full, including the settings that only appeared in its config file.
 | Fullscreen | yes | `Video > Fullscreen` |
 | Aspect: square pixels or 4:3 | yes | `Video > Aspect` |
 | Integer scale | yes | `Video > Integer scale` |
-| Crop top, bottom and side | gap | overscan rows cannot be hidden — #104 |
-| Palette: built-in, generated NTSC, or a .pal file | gap | no palette row; the core takes a table but nothing sets it — #105 |
+| Crop top, bottom and side | yes | `Video > Crop top`, `Video > Crop bottom`, `Video > Crop sides`; the window follows the smaller picture and a hidden row still runs (`test:crates/tendy-nes/tests/it/machine.rs::cropping_the_overscan_hides_pixels_and_changes_no_emulated_state`) — #104 |
+| Palette: built-in, generated NTSC, or a .pal file | yes | `Video > Palette`; a step swaps the built-in and generated tables and Activate opens a .pal file — #105 |
 | NTSC composite filter | gap | no filter row — #50 |
-| Sprite limit switch, display only | gap | the core draws eight sprites a line with no override — #105 |
+| Sprite limit switch, display only | yes | `Video > Sprite limit`; the row draws the sprites past the eighth and moves no emulated state (`test:crates/tendy-nes/tests/it/ppu_sprites.rs::switching_the_sprite_limit_off_drops_the_kept_sprites_and_their_draw`) — #105 |
 | Status bar on or off | yes | `Emulation > Status bar`, and the key `F1` flips the same setting |
 | CRT filter and its five detail rows | gap | no filter, scanline, mask, curvature or glow row — #50 |
 | Pipeline shaders | gap | no shader support — #50 |

@@ -264,6 +264,18 @@ impl Ppu {
         }
     }
 
+    /// Turns the display-only sprite-limit removal on or off.
+    ///
+    /// Off also drops the sprites the last line kept: the vector is only rebuilt while the flag
+    /// is set, so leaving it behind drew the previous line's extra sprites for the rest of the
+    /// frame when the row was switched back on (#105).
+    pub fn set_sprite_limit_removed(&mut self, removed: bool) {
+        self.sprite_limit_removed = removed;
+        if !removed {
+            self.extra_sprites.clear();
+        }
+    }
+
     /// One dot of the sprite fetch window (257-320): slot k = (dot-257)/8 is built over 8 dots.
     pub fn sprite_fetch_dot(&mut self, cart: &mut dyn Mapper) {
         let d = self.dot;
@@ -384,7 +396,9 @@ impl Ppu {
             }
         }
         // Sprite-limit removal: only where the eight real slots drew nothing, and never sprite 0.
-        if out.is_none() && visible && !self.extra_sprites.is_empty() {
+        // The flag is re-checked here so a row switched off cannot keep drawing the extras the
+        // last line kept.
+        if out.is_none() && visible && self.sprite_limit_removed && !self.extra_sprites.is_empty() {
             for e in &self.extra_sprites {
                 let c = x.wrapping_sub(usize::from(e.x));
                 if c < 8 {

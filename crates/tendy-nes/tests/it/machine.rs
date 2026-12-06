@@ -193,3 +193,129 @@ fn a_loaded_palette_still_overrides_the_region_default() {
             .all(|p| p == &[0x12, 0x34, 0x56, 255])
     );
 }
+
+/// A UNIF image around the harness's NROM program, in the shape the format defines: a 32-byte
+/// header then Type+Length+Value chunks (https://www.nesdev.org/wiki/UNIF). `board` is the
+/// `MAPR` name the image claims.
+fn unif_image(board: &str) -> Vec<u8> {
+    fn chunk(out: &mut Vec<u8>, id: &[u8; 4], data: &[u8]) {
+        out.extend_from_slice(id);
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(data);
+    }
+    let ines = common::loop_rom(0, 0);
+    let mut image = Vec::new();
+    image.extend_from_slice(b"UNIF");
+    image.extend_from_slice(&7u32.to_le_bytes()); // revision
+    image.extend_from_slice(&[0; 24]);
+    chunk(&mut image, b"MAPR", format!("{board}\0").as_bytes());
+    chunk(&mut image, b"PRG0", &ines[16..16 + 16_384]);
+    chunk(&mut image, b"CHR0", &ines[16 + 16_384..]);
+    image
+}
+
+#[test]
+fn a_unif_image_opens_and_runs_its_named_board() {
+    // The same program in iNES shape: the UNIF file must open as that cartridge, not at all.
+    let ines = NesMachine::new(
+        common::loop_rom(0, 0),
+        NesImage::Cartridge,
+        None,
+        ConsoleConfig::default(),
+    )
+    .expect("the iNES control image loads");
+    let mut unif = NesMachine::new(
+        unif_image("NES-NROM"),
+        NesImage::Cartridge,
+        None,
+        ConsoleConfig::default(),
+    )
+    .expect("a UNIF image opens");
+    assert_eq!(unif.cart_storage(), "mapper 0", "the MAPR board runs");
+    assert_eq!(
+        unif.cart_identity().crc32,
+        ines.cart_identity().crc32,
+        "the UNIF and iNES copies of the program are one cartridge"
+    );
+    unif.run_frame();
+}
+
+#[test]
+fn a_unif_board_this_crate_cannot_build_is_named() {
+    let err = NesMachine::new(
+        unif_image("UNKNOWN-BOARD"),
+        NesImage::Cartridge,
+        None,
+        ConsoleConfig::default(),
+    )
+    .err()
+    .expect("an unknown board is refused");
+    assert!(
+        err.contains("UNKNOWN-BOARD"),
+        "the refusal names the board: {err}"
+    );
+}
+
+#[test]
+fn cropping_the_overscan_hides_pixels_and_changes_no_emulated_state() {
+    let mut control = cart();
+    let mut machine = cart();
+    for _ in 0..3 {
+        control.run_frame();
+        machine.run_frame();
+    }
+    let full: Vec<u8> = machine.frame().rgba.to_vec();
+    assert_eq!(full.len(), 256 * 240 * 4);
+
+    machine.set_crop(8, 8, 8);
+    assert_eq!(
+        machine.crop(),
+        tendy_nes::Crop {
+            top: 8,
+            bottom: 8,
+            side: 8
+        }
+    );
+    let frame = machine.frame();
+    assert_eq!(
+        (frame.width, frame.height),
+        (240, 224),
+        "the window shrinks"
+    );
+    let cropped = frame.rgba.to_vec();
+    for row in 0..224 {
+        let start = ((row + 8) * 256 + 8) * 4;
+        assert_eq!(
+            &cropped[row * 240 * 4..(row + 1) * 240 * 4],
+            &full[start..start + 240 * 4],
+            "row {row} is the uncropped row"
+        );
+    }
+
+    // The hidden rows still emulate: a cropped machine and one that never cropped produce the
+    // same picture from here on.
+    machine.run_frame();
+    control.run_frame();
+    assert_eq!(
+        machine.frame_checksum(),
+        control.frame_checksum(),
+        "the crop changed emulated state"
+    );
+}
+
+#[test]
+fn a_crop_that_would_hide_the_whole_picture_keeps_one_row_and_two_columns() {
+    let mut machine = cart();
+    machine.set_crop(u32::MAX, u32::MAX, u32::MAX);
+    assert_eq!(
+        machine.crop(),
+        tendy_nes::Crop {
+            top: 239,
+            bottom: 0,
+            side: 127
+        }
+    );
+    let frame = machine.frame();
+    assert_eq!((frame.width, frame.height), (2, 1));
+    assert_eq!(frame.rgba.len(), 2 * 4);
+}

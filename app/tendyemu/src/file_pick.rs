@@ -26,6 +26,9 @@ pub const BOOT_ROM_FILTER: (&str, &[&str]) = ("Boot ROM", &["bin"]);
 /// The keys file filter.
 pub const KEYS_FILTER: (&str, &[&str]) = ("Keys file", &["txt", "toml"]);
 
+/// The palette filter: a `.pal` table for the NES picture.
+pub const PALETTE_FILTER: (&str, &[&str]) = ("Palette", &["pal"]);
+
 /// Whether a dialog may open. The window loop sets this at startup.
 static INTERACTIVE: AtomicBool = AtomicBool::new(false);
 
@@ -67,6 +70,11 @@ pub fn boot_rom(start_dir: &Path) -> Option<PathBuf> {
 /// The keys file dialog.
 pub fn keys(start_dir: &Path) -> Option<PathBuf> {
     dialog(start_dir, std::slice::from_ref(&KEYS_FILTER))
+}
+
+/// The palette dialog: a `.pal` colour table.
+pub fn palette(start_dir: &Path) -> Option<PathBuf> {
+    dialog(start_dir, std::slice::from_ref(&PALETTE_FILTER))
 }
 
 /// The folder a dialog should start in: the running ROM's own, or the working directory.

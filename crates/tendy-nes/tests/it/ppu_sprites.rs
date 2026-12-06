@@ -24,15 +24,14 @@ fn run(sprites: &[[u8; 4]], ctrl: u8, mask: u8, bg_tile: bool) -> Ppu {
     run_opt(sprites, ctrl, mask, bg_tile, false).0
 }
 
-/// `run` with the sprite limit optionally removed. Also returns the tick at which `$2002`
-/// bit 6 (sprite 0 hit) and bit 5 (overflow) were first seen set.
-fn run_opt(
+/// `run_opt`'s OAM/nametable/palette setup, left un-ticked so a test can change the PPU mid-frame.
+fn scene(
     sprites: &[[u8; 4]],
     ctrl: u8,
     mask: u8,
     bg_tile: bool,
     unlimited: bool,
-) -> (Ppu, Option<usize>, Option<usize>) {
+) -> (Ppu, Box<dyn Mapper>) {
     let mut cart = load(&chr_ram_rom()).unwrap();
     let mut p = Ppu::new();
     p.sprite_limit_removed = unlimited;
@@ -71,6 +70,19 @@ fn run_opt(
     w(&mut p, cart.as_mut(), 0x2005, 0);
     w(&mut p, cart.as_mut(), 0x2005, 0);
     w(&mut p, cart.as_mut(), 0x2001, mask);
+    (p, cart)
+}
+
+/// `run` with the sprite limit optionally removed. Also returns the tick at which `$2002`
+/// bit 6 (sprite 0 hit) and bit 5 (overflow) were first seen set.
+fn run_opt(
+    sprites: &[[u8; 4]],
+    ctrl: u8,
+    mask: u8,
+    bg_tile: bool,
+    unlimited: bool,
+) -> (Ppu, Option<usize>, Option<usize>) {
+    let (mut p, mut cart) = scene(sprites, ctrl, mask, bg_tile, unlimited);
     let (mut hit, mut overflow) = (None, None);
     for t in 0..(262 * 341 + 241 * 341) {
         p.tick(cart.as_mut());
@@ -399,4 +411,36 @@ fn extra_sprites_respect_flip_and_the_left_clip() {
     assert_eq!(px(&q, 4, 10), 0x0F);
     let (r, _, _) = run_opt(&v, 0, 0x1E, false, true);
     assert_eq!(px(&r, 4, 10), 0x21);
+}
+
+#[test]
+fn switching_the_sprite_limit_off_drops_the_kept_sprites_and_their_draw() {
+    // The kept vector is only rebuilt while the flag is set, so switching the row back on must
+    // empty it and the draw must re-check the flag: otherwise the previous line's extras kept
+    // drawing for the rest of the frame (#105).
+    let mut p = Ppu::new();
+    p.mask = 0x10; // sprites shown, background off
+    p.sprite_limit_removed = true;
+    p.extra_sprites.push(tendy_nes::ppu::sprites::ExtraSprite {
+        x: 20,
+        lo: 0x80,
+        hi: 0x00,
+        attr: 0,
+        chr_addr: 0,
+        oam: 8,
+        chr_rom: None,
+    });
+    // The eight slots are empty here, so the extra is what draws at x = 20.
+    assert_eq!(p.sprite_pixel(20), Some((1, 4, false, false)));
+
+    p.set_sprite_limit_removed(false);
+    assert!(
+        p.extra_sprites.is_empty(),
+        "switching back on drops the sprites the last line kept"
+    );
+    assert_eq!(
+        p.sprite_pixel(20),
+        None,
+        "a kept sprite cannot draw once the limit is back"
+    );
 }

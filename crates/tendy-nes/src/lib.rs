@@ -52,7 +52,7 @@ pub mod hdpack;
 
 pub mod machine_impl;
 
-pub use machine_impl::{NesImage, NesMachine};
+pub use machine_impl::{Crop, NesImage, NesMachine};
 
 #[cfg(test)]
 mod tests {

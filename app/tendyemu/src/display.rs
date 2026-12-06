@@ -193,6 +193,14 @@ pub struct DisplayOptions {
     pub integer_scale: bool,
     /// Square pixels or a 4:3 box.
     pub aspect: Aspect,
+    /// Rows of overscan hidden at the top of an NES picture.
+    pub crop_top: u32,
+    /// Rows hidden at the bottom.
+    pub crop_bottom: u32,
+    /// Columns hidden at each side.
+    pub crop_side: u32,
+    /// Draw the sprites past the eighth on a line, display only.
+    pub sprite_limit: bool,
     /// The status bar takes `BAR_H` off the bottom.
     pub bar: bool,
     /// The shade set a monochrome picture is drawn in.
@@ -208,6 +216,10 @@ impl DisplayOptions {
         fullscreen: false,
         integer_scale: true,
         aspect: Aspect::Square,
+        crop_top: 0,
+        crop_bottom: 0,
+        crop_side: 0,
+        sprite_limit: true,
         bar: true,
         palette: tendy_gb::palette::PaletteName::DmgGreen,
         filter: LcdFilter::None,
@@ -247,6 +259,10 @@ pub fn options(app: &App) -> DisplayOptions {
             Some("4:3") => Aspect::Four3,
             _ => Aspect::Square,
         },
+        crop_top: number(value("crop_top")),
+        crop_bottom: number(value("crop_bottom")),
+        crop_side: number(value("crop_side")),
+        sprite_limit: on("sprite_limit", true),
         bar: on("status_bar", true),
         palette: value("palette")
             .as_deref()
@@ -259,6 +275,21 @@ pub fn options(app: &App) -> DisplayOptions {
     }
     .clamped()
 }
+
+/// The overscan rows a value names: the `crop_*` keys, and a missing or unreadable one as 0.
+///
+/// The ceiling is [`MAX_CROP`]; the core holds the window to at least one visible pixel, so a
+/// user setting that would hide the picture still shows a row.
+fn number(value: Option<String>) -> u32 {
+    value
+        .and_then(|word| word.parse::<u32>().ok())
+        .unwrap_or(0)
+        .min(MAX_CROP)
+}
+
+/// The most rows or columns one crop row may hide: half the NES picture, so the three rows
+/// together cannot talk the window into an empty buffer.
+pub const MAX_CROP: u32 = 120;
 
 /// The DPI factor to divide and multiply by, with the values that cannot mean a display (`0`, a
 /// negative, `NaN`, `inf`) read as 1.
@@ -509,6 +540,10 @@ pub enum DisplayRow {
     Fullscreen,
     IntegerScale,
     Aspect,
+    CropTop,
+    CropBottom,
+    CropSide,
+    SpriteLimit,
     Palette,
     Filter,
 }
@@ -530,6 +565,13 @@ pub fn row_list(system: Option<SystemKind>) -> Vec<DisplayRow> {
     }
     if system == Some(SystemKind::Nes) {
         rows.push(DisplayRow::Aspect);
+        rows.extend([
+            DisplayRow::CropTop,
+            DisplayRow::CropBottom,
+            DisplayRow::CropSide,
+            DisplayRow::Palette,
+            DisplayRow::SpriteLimit,
+        ]);
     }
     rows
 }
@@ -569,11 +611,46 @@ pub fn rows(app: &App) -> Vec<Row> {
                     RowKind::Choice,
                     "Square pixels, or the 4:3 shape of the set the NES was made for.",
                 ),
-                DisplayRow::Palette => (
-                    "Palette",
-                    palette_label(options.palette).to_string(),
+                DisplayRow::CropTop => (
+                    "Crop top",
+                    format!("{} px", options.crop_top),
                     RowKind::Choice,
-                    "The monochrome shade set: DMG green, grey, or Pocket.",
+                    "Rows of overscan hidden at the top; the hidden rows still run.",
+                ),
+                DisplayRow::CropBottom => (
+                    "Crop bottom",
+                    format!("{} px", options.crop_bottom),
+                    RowKind::Choice,
+                    "Rows of overscan hidden at the bottom; the hidden rows still run.",
+                ),
+                DisplayRow::CropSide => (
+                    "Crop sides",
+                    format!("{} px", options.crop_side),
+                    RowKind::Choice,
+                    "Columns hidden at each side; the hidden columns still run.",
+                ),
+                DisplayRow::Palette => {
+                    if app.system() == Some(SystemKind::Gb) {
+                        (
+                            "Palette",
+                            gb_palette_label(options.palette).to_string(),
+                            RowKind::Choice,
+                            "The monochrome shade set: DMG green, grey, or Pocket.",
+                        )
+                    } else {
+                        (
+                            "Palette",
+                            nes_palette_label(app),
+                            RowKind::Choice,
+                            "The colours to draw with: the built-in table, a generated NTSC one, or a .pal file (Activate opens the file).",
+                        )
+                    }
+                }
+                DisplayRow::SpriteLimit => (
+                    "Sprite limit",
+                    on_off(options.sprite_limit).to_string(),
+                    RowKind::Toggle,
+                    "Draw the sprites past the eighth on a line; display only.",
                 ),
                 DisplayRow::Filter => (
                     "Filter",
@@ -600,12 +677,26 @@ fn on_off(on: bool) -> &'static str {
     if on { "On" } else { "Off" }
 }
 
-/// The shade set's name for the row's value column.
-fn palette_label(name: tendy_gb::palette::PaletteName) -> &'static str {
+/// The Game Boy shade set's name for the row's value column.
+fn gb_palette_label(name: tendy_gb::palette::PaletteName) -> &'static str {
     match name {
         tendy_gb::palette::PaletteName::DmgGreen => "DMG green",
         tendy_gb::palette::PaletteName::Grey => "Grey",
         tendy_gb::palette::PaletteName::Pocket => "Pocket",
+    }
+}
+
+/// The NES palette row's value: the built-in table, the generated NTSC one, or the chosen file's
+/// name.
+fn nes_palette_label(app: &App) -> String {
+    let value = app.setting(SystemKind::Nes, "palette").unwrap_or_default();
+    match value.as_str() {
+        "" => "Built-in".to_string(),
+        "ntsc" => "NTSC".to_string(),
+        path => std::path::Path::new(path).file_name().map_or_else(
+            || path.to_string(),
+            |name| name.to_string_lossy().into_owned(),
+        ),
     }
 }
 
@@ -650,6 +741,12 @@ pub fn stepped(options: DisplayOptions, row: DisplayRow, act: &RowAct) -> Option
                 Aspect::Four3 => Aspect::Square,
             }
         }
+        DisplayRow::CropTop => next.crop_top = stepped_crop(options.crop_top, direction),
+        DisplayRow::CropBottom => next.crop_bottom = stepped_crop(options.crop_bottom, direction),
+        DisplayRow::CropSide => next.crop_side = stepped_crop(options.crop_side, direction),
+        DisplayRow::SpriteLimit => next.sprite_limit = !options.sprite_limit,
+        // The Game Boy shade row steps in place; the NES palette row needs a file dialog and is
+        // handled before this function is called.
         DisplayRow::Palette => next.palette = palette_step(options.palette, forward(direction)),
         DisplayRow::Filter => next.filter = options.filter.step(forward(direction)),
     }
@@ -662,11 +759,51 @@ fn forward(direction: Direction) -> bool {
     direction == Direction::Right
 }
 
+/// One crop row's next value: a pixel a step, held to `0..=MAX_CROP`.
+fn stepped_crop(value: u32, direction: Direction) -> u32 {
+    match direction {
+        Direction::Left => value.saturating_sub(1),
+        Direction::Right => (value + 1).min(MAX_CROP),
+    }
+}
+
 /// A DISPLAY row's action: writes the value to the section that owns the key.
 pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
     let Some(row) = row_list(app.system()).get(index).copied() else {
         return false;
     };
+    if row == DisplayRow::Palette && app.system() != Some(SystemKind::Gb) {
+        // The NES palette row's own steps: a press toggles the built-in and generated tables,
+        // and Activate opens the .pal file dialog. The chosen value is the `[nes] palette` key.
+        let value = match act {
+            RowAct::Activate => {
+                let dir = crate::file_pick::start_dir(app.rom());
+                let Some(path) = crate::file_pick::palette(&dir) else {
+                    return false;
+                };
+                path.to_string_lossy().into_owned()
+            }
+            RowAct::Step(_) => {
+                let current = app.setting(SystemKind::Nes, "palette").unwrap_or_default();
+                if current == "ntsc" {
+                    String::new()
+                } else {
+                    "ntsc".to_string()
+                }
+            }
+            RowAct::Key(_) => return false,
+        };
+        return match config::write_value(app.paths(), SystemKind::Nes.key(), "palette", &value) {
+            Ok(()) => {
+                app.apply_video();
+                true
+            }
+            Err(why) => {
+                app.show_notice(format!("display setting not written: {why}"), true);
+                false
+            }
+        };
+    }
     let Some(next) = stepped(options(app), row, &act) else {
         return false;
     };
@@ -688,6 +825,22 @@ pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
             }
             .to_string(),
         ),
+        DisplayRow::CropTop => (SystemKind::Nes.key(), "crop_top", next.crop_top.to_string()),
+        DisplayRow::CropBottom => (
+            SystemKind::Nes.key(),
+            "crop_bottom",
+            next.crop_bottom.to_string(),
+        ),
+        DisplayRow::CropSide => (
+            SystemKind::Nes.key(),
+            "crop_side",
+            next.crop_side.to_string(),
+        ),
+        DisplayRow::SpriteLimit => (
+            SystemKind::Nes.key(),
+            "sprite_limit",
+            next.sprite_limit.to_string(),
+        ),
         DisplayRow::Palette => (
             SystemKind::Gb.key(),
             "palette",
@@ -708,6 +861,17 @@ pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
                 && let Some(gb) = machine.as_any_mut().downcast_mut::<tendy_gb::GbMachine>()
             {
                 gb.set_palette(next.palette);
+            }
+            // The crop and sprite-limit rows are the NES machine's own window and draw rule; the
+            // running core has to hear about a change, and the next frame shows it.
+            if matches!(
+                row,
+                DisplayRow::CropTop
+                    | DisplayRow::CropBottom
+                    | DisplayRow::CropSide
+                    | DisplayRow::SpriteLimit
+            ) {
+                app.apply_video();
             }
             true
         }
@@ -894,9 +1058,34 @@ mod tests {
                 DisplayRow::Scale,
                 DisplayRow::Fullscreen,
                 DisplayRow::IntegerScale,
-                DisplayRow::Aspect
+                DisplayRow::Aspect,
+                DisplayRow::CropTop,
+                DisplayRow::CropBottom,
+                DisplayRow::CropSide,
+                DisplayRow::Palette,
+                DisplayRow::SpriteLimit
             ]
         );
+        for system in [
+            None,
+            Some(SystemKind::Gb),
+            Some(SystemKind::Gba),
+            Some(SystemKind::Snes),
+            Some(SystemKind::N64),
+        ] {
+            let rows = row_list(system);
+            assert!(
+                !rows.iter().any(|row| matches!(
+                    row,
+                    DisplayRow::CropTop
+                        | DisplayRow::CropBottom
+                        | DisplayRow::CropSide
+                        | DisplayRow::Palette
+                        | DisplayRow::SpriteLimit
+                )),
+                "only the NES picture has these rows: {system:?}"
+            );
+        }
         assert_eq!(
             row_list(Some(SystemKind::Gba)),
             vec![DisplayRow::Scale, DisplayRow::Fullscreen],

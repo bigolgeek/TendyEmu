@@ -563,3 +563,114 @@ fn the_palette_and_filter_rows_change_the_picture_and_are_remembered() {
         "the filter must not touch the frame"
     );
 }
+
+#[test]
+fn the_crop_rows_shrink_the_nes_picture_and_its_window() {
+    let scratch = Scratch::new("crop-rows");
+    let paths = scratch.paths();
+    let rom = scratch.rom("crop.nes", &nes_rom());
+    let mut app = App::new(paths.clone());
+    app.open(&rom).expect("the built NES cartridge opens");
+    assert_eq!(
+        app.frame().map(|frame| (frame.width, frame.height)),
+        Some((256, 240))
+    );
+
+    let index = |app: &App, label: &str| {
+        display::rows(app)
+            .iter()
+            .position(|row| row.label == label)
+            .unwrap_or_else(|| panic!("the Video page holds `{label}`"))
+    };
+    for label in ["Crop top", "Crop bottom", "Crop sides"] {
+        let at = index(&app, label);
+        for _ in 0..8 {
+            assert!(
+                display::on_row(&mut app, at, RowAct::Step(Direction::Right)),
+                "{label} steps"
+            );
+        }
+    }
+    let frame = app.frame().expect("a running game");
+    assert_eq!(
+        (frame.width, frame.height),
+        (240, 224),
+        "eight pixels off each edge"
+    );
+
+    // Remembered: a new app opens the same game cropped, and the window follows the picture.
+    let mut restarted = App::new(paths.clone());
+    restarted.open(&rom).expect("the cartridge opens again");
+    let options = display::options(&restarted);
+    assert_eq!(
+        (options.crop_top, options.crop_bottom, options.crop_side),
+        (8, 8, 8)
+    );
+    let picture = restarted
+        .frame()
+        .map(|frame| Picture::from_frame((frame.width, frame.height)))
+        .expect("a running game");
+    assert_eq!(
+        picture,
+        Picture {
+            width: 240,
+            height: 224
+        }
+    );
+    assert_eq!(
+        display::window_size(picture, &options),
+        (
+            240 * options.scale as i32,
+            224 * options.scale as i32 + BAR_H as i32
+        ),
+        "the window follows the cropped picture"
+    );
+}
+
+#[test]
+fn the_palette_row_repaints_and_the_sprite_row_moves_no_emulated_state() {
+    let scratch = Scratch::new("palette-rows");
+    let rom = scratch.rom("palette.nes", &nes_rom());
+    let mut app = App::new(scratch.paths());
+    app.open(&rom).expect("the built NES cartridge opens");
+    let index = |app: &App, label: &str| {
+        display::rows(app)
+            .iter()
+            .position(|row| row.label == label)
+            .unwrap_or_else(|| panic!("the Video page holds `{label}`"))
+    };
+
+    // Built-in by default; a step picks the generated NTSC table, and the first pixel's colour
+    // is that table's.
+    let palette = index(&app, "Palette");
+    let builtin = app.frame().expect("a running game").rgba[..4].to_vec();
+    assert!(display::on_row(
+        &mut app,
+        palette,
+        RowAct::Step(Direction::Right)
+    ));
+    assert_eq!(
+        app.setting(tendy_core::SystemKind::Nes, "palette")
+            .as_deref(),
+        Some("ntsc")
+    );
+    let ntsc = app.frame().expect("a running game").rgba[..4].to_vec();
+    assert_ne!(builtin, ntsc, "the palette row changes the picture");
+
+    // The sprite row flips the draw rule only: the picture the core produced, and the frame
+    // checksum that stands for its state, are unchanged.
+    let limit = index(&app, "Sprite limit");
+    let before = app.machine().expect("a machine").frame_checksum();
+    assert!(display::on_row(
+        &mut app,
+        limit,
+        RowAct::Step(Direction::Right)
+    ));
+    let after = app.machine().expect("a machine").frame_checksum();
+    assert_eq!(before, after, "the sprite row moves no emulated state");
+    assert_eq!(
+        app.setting(tendy_core::SystemKind::Nes, "sprite_limit")
+            .as_deref(),
+        Some("false")
+    );
+}
