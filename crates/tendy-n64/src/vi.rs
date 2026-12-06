@@ -231,6 +231,18 @@ impl Vi {
         ((self.effective_v_sync() >> 1) + 1) as u64
     }
 
+    /// CPU cycles per VI HSYNC, the trigger for the RI's `SetRR` refresh broadcast. Before software
+    /// programs `VI_V_SYNC` the hardware runs at its 41 µs power-on default rather than a field of
+    /// `v_sync` lines (n64brew *RDRAM Interface*, `RI_REFRESH`).
+    #[inline]
+    pub const fn hsync_cycles(&self) -> u64 {
+        if self.v_sync == 0 {
+            crate::rdram::POWER_ON_HSYNC_CYCLES
+        } else {
+            self.tv.cycles_per_field() / self.scanlines_per_field()
+        }
+    }
+
     /// Clears the pending field-complete flag before stepping a frame.
     #[inline]
     pub fn clear_frame_ready(&mut self) {

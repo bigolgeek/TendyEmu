@@ -21,6 +21,63 @@ pub const RDRAM_DEVICE_MANUF_NEC: u32 = 0x0000_0500;
 /// Broadcast `DeviceId` reset value written by IPL3 during daisy-chain enumeration.
 const INIT_DEVICE_ID: u32 = 0x8000_0000;
 
+/// Power-on VI HSYNC period in CPU cycles: 41 µs at 93.75 MHz = 3,843.75, rounded up (n64brew
+/// *RDRAM Interface*, `RI_REFRESH`: "VI HSYNC defaults to 41us on power-cycle").
+pub const POWER_ON_HSYNC_CYCLES: u64 = 3_844;
+
+/// RDRAM channel occupancy of one `SetRR` burst refresh: `tRetryRefreshClean` = 213 tCYCLE =
+/// 852 ns at `tCYCLE` = 4 ns (NEC uPD488170L, §11 "Hit, Retry and Miss Delay Characteristics",
+/// p.331), rounded up to whole CPU cycles.
+pub const REFRESH_BLOCK_CYCLES: u32 = 80;
+
+/// RDRAM auto-refresh scheduler. The RI broadcasts one `SetRR` per VI HSYNC ("The N64 implements
+/// refresh by broadcasting one SetRR command whenever VI emits a horizontal sync pulse", n64brew
+/// *RDRAM*); every request that arrives during the burst is Nacked until `tRetryRefreshClean`
+/// has elapsed (NEC uPD488170L §11).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refresh {
+    /// CPU cycles left until the next VI HSYNC broadcasts `SetRR`.
+    to_hsync: u64,
+    /// CPU cycles the channel is still blocked by the last broadcast.
+    blocked: u32,
+}
+
+impl Refresh {
+    /// Boots with one full power-on HSYNC to the first refresh broadcast.
+    pub const fn new() -> Self {
+        Self {
+            to_hsync: POWER_ON_HSYNC_CYCLES,
+            blocked: 0,
+        }
+    }
+
+    /// Advances by `cycles`; `hsync_cycles` is the VI HSYNC period in CPU cycles.
+    pub fn tick(&mut self, mut cycles: u64, hsync_cycles: u64) {
+        while cycles > 0 {
+            let step = self.to_hsync.min(cycles);
+            self.blocked = self.blocked.saturating_sub(step as u32);
+            self.to_hsync -= step;
+            cycles -= step;
+            if self.to_hsync == 0 {
+                self.blocked = REFRESH_BLOCK_CYCLES;
+                self.to_hsync = hsync_cycles.max(1);
+            }
+        }
+    }
+
+    /// CPU cycles an RDRAM transaction presented now must wait for the refresh to finish.
+    #[inline]
+    pub const fn blocked(&self) -> u32 {
+        self.blocked
+    }
+}
+
+impl Default for Refresh {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Per-chip Rambus RDRAM register state (`0x03F0_0000..=0x03FF_FFFF`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RdramChip {
