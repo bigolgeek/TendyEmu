@@ -226,9 +226,10 @@ fn a_breakpoint_stops_before_the_instruction_and_reopens_the_panel() {
 }
 
 #[test]
-fn a_core_without_an_adapter_opens_nothing() {
-    // The GB core advertises the capability its own views answer, but this panel asks for a CPU
-    // snapshot the GB adapter does not provide yet: the panel must refuse rather than show blanks.
+fn a_game_boy_opens_the_panel_with_its_own_registers() {
+    // The GB core's adapter answers the panel now, so `F12` over a Game Boy opens it and the
+    // header and listing are the machine's own: post-boot `PC=0100`, and the image's first
+    // instruction at `$0100` (`nop`, then `jp $0150`).
     let scratch = Scratch::new("gb");
     let mut rom = vec![0u8; 0x8000];
     rom[0x100..0x104].copy_from_slice(&[0x00, 0xC3, 0x50, 0x01]);
@@ -242,5 +243,24 @@ fn a_core_without_an_adapter_opens_nothing() {
     app.open_bytes("caps.gb", rom, None)
         .expect("the GB image opens");
     app.hotkey("F12");
-    assert!(!app.debugger().is_open());
+    assert!(
+        app.debugger().is_open(),
+        "the GB adapter answers the shared panel"
+    );
+    let snapshot = app
+        .debug_snapshot()
+        .expect("an open panel paints a snapshot");
+    assert!(
+        snapshot.lines.iter().any(|line| line.contains("PC=0100")),
+        "the header is the machine's own: {:?}",
+        snapshot.lines
+    );
+    assert!(
+        snapshot
+            .lines
+            .iter()
+            .any(|line| line.contains("NOP") && line.contains("$0100")),
+        "the listing decodes the image's first instruction: {:?}",
+        snapshot.lines
+    );
 }
