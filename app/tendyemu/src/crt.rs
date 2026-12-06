@@ -25,7 +25,7 @@
 
 use crate::app::App;
 use crate::config::{self, APP};
-use crate::menu::{Row, RowKind, RowAct};
+use crate::menu::{Row, RowAct, RowKind};
 use tendy_core::SystemKind;
 
 /// 1.0 in 8.8 fixed point: a weight of [`ONE`] leaves a channel untouched.
@@ -215,9 +215,7 @@ pub fn params(config: &config::Config, system: Option<SystemKind>) -> Params {
     };
     Params {
         // The old `[nes] crt` word is the switch's older spelling, and `crt_enabled` the newer.
-        enabled: on("crt_enabled")
-            .or_else(|| on("crt"))
-            .unwrap_or(false),
+        enabled: on("crt_enabled").or_else(|| on("crt")).unwrap_or(false),
         scanline_strength: number("crt_scanline_strength", DEFAULT_SCANLINE_STRENGTH),
         mask: value("crt_mask")
             .and_then(Mask::from_name)
@@ -226,6 +224,12 @@ pub fn params(config: &config::Config, system: Option<SystemKind>) -> Params {
         curvature: number("crt_curvature", DEFAULT_CURVATURE),
         bloom: number("crt_bloom", DEFAULT_BLOOM),
     }
+}
+
+/// The parameters the running system's window uses: the settings file read once, then
+/// [`params`].
+pub fn options(app: &App) -> Params {
+    params(&config::load(app.paths()).config, app.system())
 }
 
 /// The drawer's CRT group.
@@ -298,14 +302,19 @@ pub fn rows(app: &App) -> Vec<Row> {
 
 /// The NES composite switch (`[nes] ntsc_filter`), off unless stored on.
 pub fn ntsc_filter(config: &config::Config) -> bool {
-    match config.get(SystemKind::Nes.key(), "ntsc_filter") {
-        Some("true") => true,
-        _ => false,
-    }
+    matches!(
+        config.get(SystemKind::Nes.key(), "ntsc_filter"),
+        Some("true")
+    )
 }
 
 fn on_off(on: bool) -> &'static str {
     if on { "on" } else { "off" }
+}
+
+/// A `Kind::Bool` key's file spelling: `config::parse` reads only `true`/`false` back.
+fn bool_word(on: bool) -> &'static str {
+    if on { "true" } else { "false" }
 }
 
 fn mask_label(mask: Mask) -> String {
@@ -339,15 +348,23 @@ pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
     // changes which rows exist: index 0 is always the switch.
     let write = if index == 0 {
         let on = !params.enabled;
-        store(app, "crt_enabled", on_off(on))
+        store(app, "crt_enabled", bool_word(on))
     } else if app.system() == Some(SystemKind::Nes) && index == ntsc_index(&params) {
         let on = !ntsc_filter(&config);
-        store_in(app, SystemKind::Nes.key(), "ntsc_filter", on_off(on))
+        store_in(app, SystemKind::Nes.key(), "ntsc_filter", bool_word(on))
     } else if params.enabled {
         match index {
-            1 => store(app, "crt_scanline_strength", &step(params.scanline_strength).to_string()),
+            1 => store(
+                app,
+                "crt_scanline_strength",
+                &step(params.scanline_strength).to_string(),
+            ),
             2 => store(app, "crt_mask", params.mask.step(forward).name()),
-            3 => store(app, "crt_mask_strength", &step(params.mask_strength).to_string()),
+            3 => store(
+                app,
+                "crt_mask_strength",
+                &step(params.mask_strength).to_string(),
+            ),
             4 => store(app, "crt_curvature", &step(params.curvature).to_string()),
             5 => store(app, "crt_bloom", &step(params.bloom).to_string()),
             _ => return false,
@@ -448,7 +465,11 @@ mod tests {
         assert_eq!(crt_weight(0, 0, &slot), 256, "an open slot");
         assert_eq!(crt_weight(2, 0, &slot), 153, "a covered column");
         assert_eq!(crt_weight(0, 1, &slot), 153, "the next row is staggered");
-        assert_eq!(crt_weight(2, 1, &slot), 256, "and its covered column is the other one");
+        assert_eq!(
+            crt_weight(2, 1, &slot),
+            256,
+            "and its covered column is the other one"
+        );
 
         // Off is 1.0 everywhere, whatever the other parameters say.
         let off = Params {

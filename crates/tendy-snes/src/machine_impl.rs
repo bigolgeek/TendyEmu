@@ -98,7 +98,11 @@ impl Machine for SnesMachine {
     }
 
     fn capabilities(&self) -> Capabilities {
-        Capabilities::NONE.with(Capability::ChannelMask)
+        // #50: the shared CRT pass and shader draw over every system's picture.
+        Capabilities::NONE
+            .with(Capability::ChannelMask)
+            .with(Capability::CrtNtsc)
+            .with(Capability::Shaders)
     }
 
     fn run_frame(&mut self) -> u32 {

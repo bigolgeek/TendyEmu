@@ -307,12 +307,14 @@ pub enum Module {
     Cheats,
     /// The NES debug views and layer keys (#113).
     NesTools,
+    /// The CRT filter and the NES composite switch (#50).
+    Crt,
 }
 
 impl Module {
     /// The order the drawer collects rows in. A module's rows land on the page its
     /// [`Module::level`] names, and inside a page in this order.
-    pub const ROW_ORDER: [Module; 24] = [
+    pub const ROW_ORDER: [Module; 25] = [
         Module::Caps,
         Module::States,
         Module::Rewind,
@@ -337,6 +339,7 @@ impl Module {
         Module::Logs,
         Module::Cheats,
         Module::NesTools,
+        Module::Crt,
     ];
 
     /// The page this module's rows are drawn on.
@@ -348,6 +351,7 @@ impl Module {
             Module::Display | Module::Thumb | Module::Screenshot | Module::Record | Module::Avi => {
                 Level::Video
             }
+            Module::Crt => Level::Video,
             Module::Audio => Level::Audio,
             Module::Keys | Module::Gamepad => Level::Input,
             Module::Link => Level::Link,
@@ -393,6 +397,7 @@ impl Module {
             Module::Avi => "AVI",
             Module::Link => "LINK",
             Module::Cheats => "CHEATS",
+            Module::Crt => "CRT",
         }
     }
 }
@@ -631,6 +636,7 @@ fn module_rows(app: &App, module: Module) -> Vec<Row> {
         Module::Record => crate::record::rows(app),
         Module::Avi => crate::avi::rows(app),
         Module::Cheats => crate::cheats::rows(app),
+        Module::Crt => crate::crt::rows(app),
     }
 }
 

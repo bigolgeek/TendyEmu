@@ -32,6 +32,7 @@ pub mod record;
 pub mod rewind;
 pub mod screenshot;
 pub mod settings;
+pub mod shader;
 pub mod states;
 pub mod status_bar;
 pub mod switch;

@@ -707,9 +707,13 @@ mod tests {
     /// filter on changes the RGBA picture the window shows and nothing else.
     #[test]
     fn the_ntsc_option_filters_a_patterned_frame_and_leaves_the_checksum() {
-        let mut machine =
-            NesMachine::new(nrom_image(), NesImage::Cartridge, None, ConsoleConfig::default())
-                .expect("the harness's own NROM image loads");
+        let mut machine = NesMachine::new(
+            nrom_image(),
+            NesImage::Cartridge,
+            None,
+            ConsoleConfig::default(),
+        )
+        .expect("the harness's own NROM image loads");
         // A one-pixel black/white checkerboard: the case a composite signal cannot separate
         // into luma and chroma, so the filter must change it.
         for y in 0..crate::SCREEN_HEIGHT {

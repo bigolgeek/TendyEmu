@@ -66,7 +66,7 @@ fn assert_caps(caps: Capabilities, expected: &[Capability], what: &str) {
     }
 }
 
-/// The eight capabilities every Game Boy model reports (DESIGN §2.3).
+/// The ten capabilities every Game Boy model reports (DESIGN §2.3, #50).
 fn gb_base() -> Vec<Capability> {
     vec![
         Capability::ChannelMask,
@@ -77,6 +77,8 @@ fn gb_base() -> Vec<Capability> {
         Capability::Link,
         Capability::Debugger,
         Capability::Trace,
+        Capability::CrtNtsc,
+        Capability::Shaders,
     ]
 }
 
@@ -312,6 +314,8 @@ fn capabilities_gba() {
             Capability::Link,
             Capability::Debugger,
             Capability::Trace,
+            Capability::CrtNtsc,
+            Capability::Shaders,
         ],
         "GBA",
     );
@@ -365,7 +369,15 @@ fn capabilities_nsf() {
 #[test]
 fn capabilities_snes() {
     let machine = SnesMachine::new(snes_rom()).expect("a LoROM cartridge boots");
-    assert_caps(machine.capabilities(), &[Capability::ChannelMask], "SNES");
+    assert_caps(
+        machine.capabilities(),
+        &[
+            Capability::ChannelMask,
+            Capability::CrtNtsc,
+            Capability::Shaders,
+        ],
+        "SNES",
+    );
 }
 
 #[test]
@@ -378,6 +390,8 @@ fn capabilities_n64() {
             Capability::FourPlayers,
             Capability::Rumble,
             Capability::ControllerPak,
+            Capability::CrtNtsc,
+            Capability::Shaders,
         ],
         "N64",
     );
