@@ -75,6 +75,16 @@ impl Paths {
         self.system_dir(system).join("keys.txt")
     }
 
+    /// `<system>/keys2.txt`: player two's keyboard layout (#108).
+    pub fn keys2_file(&self, system: SystemKind) -> PathBuf {
+        self.system_dir(system).join("keys2.txt")
+    }
+
+    /// `<system>/gamepad.txt`: the pad buttons' bindings (#108).
+    pub fn gamepad_file(&self, system: SystemKind) -> PathBuf {
+        self.system_dir(system).join("gamepad.txt")
+    }
+
     /// `<system>/games/<crc32>.toml`.
     pub fn games_dir(&self, system: SystemKind) -> PathBuf {
         self.system_dir(system).join("games")

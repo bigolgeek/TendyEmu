@@ -47,10 +47,18 @@ pub enum Row {
     /// One Vs. System cabinet DIP switch, 1 to 8 (#112). The eight rows write one byte,
     /// `[nes] vs_dip`, bit 0 being switch 1.
     NesDip(u8),
+    /// The Four Score adapter (#108): four pads on the console's two ports.
+    NesFourScore,
+    /// A port's chosen device (#109): Pad, Zapper, Paddle or Power Pad.
+    NesPort(u8),
+    /// The expansion port's device (#109): None, Paddle or Keyboard.
+    NesExpansion,
+    /// The session history and its H scrub bar (#110).
+    NesHistory,
 }
 
 /// The rows in drawer order.
-pub const ALL: [Row; 24] = [
+pub const ALL: [Row; 29] = [
     Row::StatusBar,
     Row::Rewind,
     Row::Console,
@@ -67,6 +75,11 @@ pub const ALL: [Row; 24] = [
     Row::Firmware,
     Row::PerGame,
     Row::FrameTime,
+    Row::NesFourScore,
+    Row::NesPort(1),
+    Row::NesPort(2),
+    Row::NesExpansion,
+    Row::NesHistory,
     Row::NesDip(1),
     Row::NesDip(2),
     Row::NesDip(3),
@@ -96,6 +109,11 @@ pub fn key(row: Row) -> &'static str {
         Row::Firmware => "firmware",
         Row::PerGame => "per_game",
         Row::FrameTime => "bar_frame_time",
+        Row::NesFourScore => "four_score",
+        Row::NesPort(1) => "port1",
+        Row::NesPort(_) => "port2",
+        Row::NesExpansion => "expansion",
+        Row::NesHistory => "history",
         Row::NesDip(_) => "vs_dip",
     }
 }
@@ -119,6 +137,11 @@ pub fn label(row: Row) -> &'static str {
         Row::Firmware => "Firmware",
         Row::PerGame => "Per-game settings",
         Row::FrameTime => "Frame time",
+        Row::NesFourScore => "Four Score",
+        Row::NesPort(1) => "Port 1",
+        Row::NesPort(_) => "Port 2",
+        Row::NesExpansion => "Expansion",
+        Row::NesHistory => "Session history",
         Row::NesDip(_) => "DIP switch",
     }
 }
@@ -150,15 +173,24 @@ fn desc(row: Row) -> &'static str {
         Row::Firmware => "The coprocessor dump a chip cartridge runs",
         Row::PerGame => "Use each game's own settings file",
         Row::FrameTime => "Milliseconds a frame took and frames dropped, on the bar",
+        Row::NesFourScore => "Read four pads on the console's two ports",
+        Row::NesPort(1) => "The device in the first port",
+        Row::NesPort(_) => "The device in the second port",
+        Row::NesExpansion => "The device in the Famicom expansion port",
+        Row::NesHistory => "Record the session so H can scrub it",
         Row::NesDip(_) => "One Vs. System cabinet DIP switch",
     }
 }
 
 fn kind(row: Row) -> RowKind {
     match row {
-        Row::StatusBar | Row::PerGame | Row::FrameTime | Row::NesRandomMapper | Row::NesDip(_) => {
-            RowKind::Toggle
-        }
+        Row::StatusBar
+        | Row::PerGame
+        | Row::FrameTime
+        | Row::NesRandomMapper
+        | Row::NesDip(_)
+        | Row::NesFourScore
+        | Row::NesHistory => RowKind::Toggle,
         Row::Rewind
         | Row::Console
         | Row::BootRom
@@ -167,7 +199,9 @@ fn kind(row: Row) -> RowKind {
         | Row::NesAlign
         | Row::NesResetAlign
         | Row::NesSeed
-        | Row::NesOverclock => RowKind::Choice,
+        | Row::NesOverclock
+        | Row::NesPort(_)
+        | Row::NesExpansion => RowKind::Choice,
         _ => RowKind::Pick,
     }
 }
@@ -184,7 +218,11 @@ fn section(row: Row) -> &'static str {
         | Row::NesRandomMapper
         | Row::NesSeed
         | Row::NesOverclock
-        | Row::NesDip(_) => "nes",
+        | Row::NesDip(_)
+        | Row::NesFourScore
+        | Row::NesPort(_)
+        | Row::NesExpansion
+        | Row::NesHistory => "nes",
         Row::Firmware => "snes",
     }
 }
@@ -201,7 +239,11 @@ fn system(row: Row) -> Option<SystemKind> {
         | Row::NesRandomMapper
         | Row::NesSeed
         | Row::NesOverclock
-        | Row::NesDip(_) => Some(SystemKind::Nes),
+        | Row::NesDip(_)
+        | Row::NesFourScore
+        | Row::NesPort(_)
+        | Row::NesExpansion
+        | Row::NesHistory => Some(SystemKind::Nes),
         Row::Firmware => Some(SystemKind::Snes),
     }
 }
@@ -250,6 +292,8 @@ fn visible_with(row: Row, running: Option<SystemKind>, config: &Config, cabinet:
         Row::Rewind => running.is_none_or(|system| crate::rewind::policy(system).offered),
         Row::BootRomFile => boot_choice(config) == "file",
         Row::NesDip(_) => cabinet,
+        // The adapter needs the two ports a Vs. cabinet drives, so it is not offered beside one.
+        Row::NesFourScore => !cabinet,
         _ => true,
     }
 }
@@ -304,6 +348,25 @@ pub fn text(config: &Config, running: Option<SystemKind>, row: Row) -> String {
         Row::FrameTime => match value.as_str() {
             "true" => "On".to_string(),
             _ => "Off".to_string(),
+        },
+        Row::NesFourScore => match value.as_str() {
+            "true" => "On".to_string(),
+            _ => "Off".to_string(),
+        },
+        Row::NesHistory => match value.as_str() {
+            "true" => "On".to_string(),
+            _ => "Off".to_string(),
+        },
+        Row::NesPort(_) => match value.as_str() {
+            "zapper" => "Zapper".to_string(),
+            "paddle" => "Paddle".to_string(),
+            "power_pad" => "Power Pad".to_string(),
+            _ => "Pad".to_string(),
+        },
+        Row::NesExpansion => match value.as_str() {
+            "paddle" => "Paddle".to_string(),
+            "keyboard" => "Keyboard".to_string(),
+            _ => "None".to_string(),
         },
         Row::Rewind => {
             if running.is_some_and(|system| !crate::rewind::policy(system).offered) {
@@ -450,6 +513,9 @@ pub fn apply(config: &mut Config, running: Option<SystemKind>, row: Row, act: Ro
             let byte = current.parse::<u8>().unwrap_or(0) ^ (1 << (n - 1));
             byte.to_string()
         }
+        Row::NesPort(_) => next(&crate::nes::PORT_CHOICES, &current, "pad", direction),
+        Row::NesExpansion => next(&crate::nes::EXPANSION_CHOICES, &current, "none", direction),
+        Row::NesHistory => flipped(&current).to_string(),
         _ => return false,
     };
     let section = match row {
@@ -548,6 +614,18 @@ pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
     let Some(row) = visible_rows.get(index).copied() else {
         return false;
     };
+    // #110/#114: the profiler and the session history both own the frame, so the history cannot
+    // start while the profiler runs: its frames would never be recorded.
+    if row == Row::NesHistory
+        && text(&config, running, row) == "Off"
+        && app.logs.running(crate::nes_log::Log::Profile)
+    {
+        app.show_notice(
+            "the cycle profiler is on; stop it to turn session history on",
+            true,
+        );
+        return false;
+    }
     let changed = match row {
         Row::BootRomFile | Row::SgbSoundRom | Row::NesFdsBios => {
             if !matches!(act, RowAct::Activate) {
@@ -570,8 +648,23 @@ pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
     }
     match config::save(app.paths(), &config) {
         Ok(()) => {
-            if let Some(line) = announced(row) {
+            // #108/#109: the adapter and the port devices are plugged in or out now, not on the
+            // next open.
+            if matches!(row, Row::NesFourScore | Row::NesPort(_) | Row::NesExpansion) {
+                if let Some(why) = crate::nes::open(app) {
+                    app.show_notice(why, true);
+                }
+            } else if let Some(line) = announced(row) {
                 app.show_notice(line, false);
+            }
+            // #110: the history starts now when the row turns it on, and is dropped when off.
+            if row == Row::NesHistory {
+                if config.get("nes", "history") == Some("true") {
+                    app.attach_history();
+                } else {
+                    app.history = None;
+                    app.scrub = None;
+                }
             }
             true
         }

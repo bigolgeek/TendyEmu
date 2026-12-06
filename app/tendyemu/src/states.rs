@@ -239,6 +239,8 @@ pub fn load_slot(app: &mut App, slot: u8) -> Result<(), String> {
     // The sound queued before the load belongs to the old moment; the loaded state's sound
     // starts the queue afresh (#149).
     crate::audio::clear();
+    // #110: the loaded state is a new timeline, so the session log starts again at it.
+    app.restart_history();
     Ok(())
 }
 

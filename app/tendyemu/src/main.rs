@@ -117,6 +117,8 @@ async fn run(command: Command) {
         }
         clear_background(draw::BG);
 
+        // #109: where the drawn picture landed, so the pointer can aim at its pixels.
+        let mut aim_rect = None;
         if let Some(frame) = app.frame() {
             let native = Picture::from_frame((frame.width, frame.height));
             // #91: a filter draws the picture through a buffer of its own, one filter cell to a
@@ -163,10 +165,10 @@ async fn run(command: Command) {
                 request_new_screen_size(w as f32, h as f32);
             }
             if let Some(texture) = &texture {
-                draw::blit(
-                    texture,
-                    display::display_rect(picture, &options, win_w, win_h, screen_dpi_scale()),
-                );
+                let rect =
+                    display::display_rect(picture, &options, win_w, win_h, screen_dpi_scale());
+                draw::blit(texture, rect);
+                aim_rect = Some((rect, frame.width, frame.height));
             }
             // #117: a tune has no picture of its own, so its title screen paints over the frame.
             if let Some(lines) = tendyemu::nsf::screen_lines(&app) {
@@ -179,6 +181,26 @@ async fn run(command: Command) {
             match app.refusal() {
                 Some(why) => draw::paint_error(why, win_w, win_h),
                 None => draw::paint_idle(win_w, win_h, "Open a ROM to start"),
+            }
+        }
+
+        // #109: the pointer aims the Zapper at the picture pixel under it and drives a paddle's
+        // knob. The picture is drawn through the crop, so the crop offset puts the aim back on the
+        // PPU's own 256x240 coordinates.
+        if !app.menu().is_open()
+            && let Some(((x, y, w, h), width, height)) = aim_rect
+            && w > 0.0
+            && h > 0.0
+        {
+            let (mx, my) = mouse_position();
+            if mx >= x && mx < x + w && my >= y && my < y + h {
+                let px = (options.crop_side as f32 + (mx - x) / w * width as f32)
+                    .floor()
+                    .clamp(0.0, 255.0) as u8;
+                let py = (options.crop_top as f32 + (my - y) / h * height as f32)
+                    .floor()
+                    .clamp(0.0, 239.0) as u8;
+                tendyemu::nes::aim(px, py, is_mouse_button_down(MouseButton::Left));
             }
         }
 
@@ -296,6 +318,12 @@ fn handle_keys(app: &mut App) {
         (KeyCode::Down, "Down"),
         (KeyCode::F5, "F5"),
         (KeyCode::F7, "F7"),
+        // #110: the session history's scrub bar.
+        (KeyCode::H, "H"),
+        (KeyCode::PageUp, "PageUp"),
+        (KeyCode::PageDown, "PageDown"),
+        (KeyCode::Home, "Home"),
+        (KeyCode::End, "End"),
     ] {
         if is_key_pressed(code) {
             app.hotkey(name);

@@ -398,6 +398,52 @@ fn every_core_button_reachable_from_keyboard() {
     assert_ne!(gb.get(Buttons::B), snes.get(Buttons::B));
 }
 
+/// #108: the second keyboard layout belongs to the NES. An N64 advertises four players, and its
+/// player-one keys must not press controller 2.
+#[test]
+fn player_one_keys_never_press_an_n64_controller_two() {
+    let scratch = Scratch::new("n64-pad2");
+    let mut app = App::new(scratch.paths());
+    app.open_machine(Box::new(MockAnalogMachine::analog_four_player()), None);
+    let map = Keymap::builtin(SystemKind::N64);
+    app.set_held_buttons(vec![map.get(Buttons::A).to_string()]);
+    for _ in 0..2 {
+        keys::on_frame(&mut app);
+    }
+    let mock = app
+        .machine()
+        .expect("a game is running")
+        .as_any()
+        .downcast_ref::<MockAnalogMachine>()
+        .expect("the mock machine");
+    assert!(
+        mock.buttons[0].contains(Buttons::A),
+        "player one keeps the key"
+    );
+    assert_eq!(mock.buttons[1], Buttons::NONE, "controller 2 stays empty");
+    assert_eq!(
+        keys::current_pad2(&app),
+        None,
+        "no second layout off the NES"
+    );
+}
+
+/// #108: the auto-fire keys are the NES's; F and G are ordinary keys on every other system.
+#[test]
+fn the_auto_fire_keys_do_not_fire_on_a_game_boy() {
+    let scratch = Scratch::new("turbo-gb");
+    let mut app = App::new(scratch.paths());
+    app.open_bytes("one.gb", gb_rom(), None)
+        .expect("the Game Boy cart opens");
+    app.set_held_buttons(keys::TURBO_KEYS.iter().map(|key| key.to_string()).collect());
+    for _ in 0..4 {
+        keys::on_frame(&mut app);
+        let pad = keys::current_pad(&app).expect("a game is running");
+        assert!(!pad.contains(Buttons::A), "{pad:?}");
+        assert!(!pad.contains(Buttons::B), "{pad:?}");
+    }
+}
+
 #[test]
 fn gamepad_merges_with_keys() {
     // A keyboard A, and a pad B held at the same time: both reach the pad word.

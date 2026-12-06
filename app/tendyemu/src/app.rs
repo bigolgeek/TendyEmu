@@ -78,6 +78,10 @@ pub struct App {
     nes_resets: u32,
     /// The NES code/data, lag and profiler logs, empty until one is started (#114).
     pub(crate) logs: crate::nes_log::Logs,
+    /// The session's pad-input history (#110), while `[nes] history` is on.
+    pub(crate) history: Option<tendy_nes::history::History>,
+    /// The frame the H scrub bar is showing, while the bar is up (#110).
+    pub(crate) scrub: Option<usize>,
 }
 
 impl App {
@@ -113,6 +117,8 @@ impl App {
             sample_rate: audio::SAMPLE_RATE,
             nes_resets: 0,
             logs: crate::nes_log::Logs::default(),
+            history: None,
+            scrub: None,
         }
     }
 
@@ -256,12 +262,24 @@ impl App {
         if nsf::hotkey(self, key) {
             return true;
         }
+        // #110: while the H scrub bar is up, Enter resumes from the frame it shows. The NES
+        // pad's Start is Enter too, so this is asked before the claimed-key guard.
+        if self.scrub.is_some() && key == "Enter" {
+            return self.history_resume();
+        }
         // #74: a game button keeps its key; the window's own key does nothing while one is bound
         // to it, so the player never gets two actions from one press.
         if keys::claimed(self, key) {
             return false;
         }
         match key {
+            // #110: the session history's bar. H opens and closes it; the page keys walk a frame
+            // and the home keys a second; Enter (above) resumes.
+            "H" => self.history_toggle(),
+            "PageUp" => self.history_step(-1),
+            "PageDown" => self.history_step(1),
+            "Home" => self.history_step(-60),
+            "End" => self.history_step(60),
             "P" => {
                 self.toggle_pause();
                 true
@@ -319,6 +337,93 @@ impl App {
         self.rewinding
     }
 
+    /// The frame the session history has recorded up to, or `None` with history off (#110).
+    pub fn history_position(&self) -> Option<usize> {
+        self.history
+            .as_ref()
+            .map(tendy_nes::history::History::position)
+    }
+
+    /// Opens the H scrub bar, or closes it and returns to where the game was (#110). A game with
+    /// the history off says so once in the bar.
+    pub fn history_toggle(&mut self) -> bool {
+        if self.history.is_none() {
+            self.show_notice("Session history is off; turn it on in the settings", true);
+            return false;
+        }
+        if self.scrub.is_some() {
+            return self.history_cancel();
+        }
+        self.set_paused(true);
+        self.scrub = self.history_position();
+        self.show_notice(
+            "scrub: PageUp/PageDown a frame, Home/End a second, Enter to resume",
+            false,
+        );
+        true
+    }
+
+    /// Puts the machine at `frame`, replaying the logged input (#110). The bar stays up.
+    pub fn history_seek(&mut self, frame: usize) -> bool {
+        let (Some(history), Some(machine)) = (self.history.as_mut(), self.machine.as_mut()) else {
+            return false;
+        };
+        let Some(nes) = machine.as_any_mut().downcast_mut::<tendy_nes::NesMachine>() else {
+            return false;
+        };
+        let end = history.end();
+        match history.seek(&mut nes.nes, frame) {
+            Ok(()) => {
+                self.scrub = Some(frame);
+                self.show_notice(format!("scrub: frame {frame} of {end}"), false);
+                true
+            }
+            Err(why) => {
+                self.show_notice(why.to_string(), true);
+                false
+            }
+        }
+    }
+
+    /// Walks the scrub bar `delta` frames (a negative delta walks back) (#110).
+    pub fn history_step(&mut self, delta: i64) -> bool {
+        let Some(frame) = self.scrub else {
+            return false;
+        };
+        let target = if delta < 0 {
+            frame.saturating_sub(delta.unsigned_abs() as usize)
+        } else {
+            frame.saturating_add(delta as usize)
+        };
+        self.history_seek(target)
+    }
+
+    /// Enter on the scrub bar: keep the frame on screen, drop the future it replaced, and run
+    /// again from here (#110).
+    pub fn history_resume(&mut self) -> bool {
+        let Some(frame) = self.scrub.take() else {
+            return false;
+        };
+        if let Some(history) = self.history.as_mut() {
+            history.truncate_after(frame);
+        }
+        self.set_paused(false);
+        self.show_notice(format!("resumed at frame {frame}"), false);
+        true
+    }
+
+    /// H again while the bar is up: put the machine back where the game had reached (#110).
+    fn history_cancel(&mut self) -> bool {
+        let Some(end) = self.history.as_ref().map(tendy_nes::history::History::end) else {
+            return false;
+        };
+        let sought = self.history_seek(end);
+        self.scrub = None;
+        self.set_paused(false);
+        self.show_notice("scrub closed", false);
+        sought
+    }
+
     /// Presses the console's reset button: the machine goes back to power-on, the rewind ring is
     /// dropped (it held the timeline before the reset, and walking back into it would be a
     /// different game than the one on screen — the old app's `R` key), and the bar says `reset`.
@@ -335,6 +440,8 @@ impl App {
             None => machine.reset(),
         }
         rewind::forget(self);
+        // #110: the frames before the reset are not this game any more, so the log starts again.
+        self.restart_history();
         self.pacer.reset();
         // #99: a reset keeps the codes the player switched on installed on the new power-on.
         cheats::install(self);
@@ -831,7 +938,41 @@ impl App {
         // The cabinet (and, later, the ports' devices) is configuration: plug it in before the
         // first frame, not on the first drawer visit. A refusal is the caller's one line to show;
         // the logs written on the way in come first, as a silent write is worse than a device line.
-        logs_notice.or(crate::nes::open(self))
+        let notice = crate::nes::open(self);
+        self.history = None;
+        self.scrub = None;
+        // #110: a session history, when the drawer has it on, starts at this machine's power-on.
+        if system == SystemKind::Nes
+            && self.setting(SystemKind::Nes, "history").as_deref() == Some("true")
+        {
+            self.attach_history();
+        }
+        logs_notice.or(notice)
+    }
+
+    /// Attaches a fresh session history to the running NES (#110). Called at open, and when the
+    /// drawer's row turns the history on mid-session.
+    pub(crate) fn attach_history(&mut self) {
+        self.history = None;
+        self.scrub = None;
+        let Some(machine) = self.machine.as_mut() else {
+            return;
+        };
+        let Some(nes) = machine.as_any_mut().downcast_mut::<tendy_nes::NesMachine>() else {
+            return;
+        };
+        let mut history = tendy_nes::history::History::new();
+        history.attach(&nes.nes);
+        self.history = Some(history);
+    }
+
+    /// Restarts a running session history after a jump the log cannot explain (#110): a reset, a
+    /// state load and a rewind restore all leave frames on record that the machine no longer has.
+    /// Does nothing while the history is off.
+    pub(crate) fn restart_history(&mut self) {
+        if self.history.is_some() {
+            self.attach_history();
+        }
     }
 
     /// Applies the drawer's video rows to the running NES picture: the overscan crop, the
@@ -887,6 +1028,8 @@ impl App {
         self.paused = false;
         self.picture = None;
         self.fps = 0.0;
+        self.history = None;
+        self.scrub = None;
         rewind::forget(self);
         self.refresh();
     }
@@ -1045,6 +1188,14 @@ impl App {
         // The core raises this on a pad read and never lowers it, so the frame's row is a
         // difference this module takes: clear it now, read it after the frame.
         nes.nes.bus.frame_pads_polled = false;
+        // #110: the history records this frame's pads and runs it, so seeking can replay it. A
+        // profiler log's frame is not recorded (it would double-run the frame), which is why the
+        // two are not left on together.
+        if let Some(history) = self.history.as_mut() {
+            history.step(&mut nes.nes);
+            self.logs.after_frame(nes);
+            return;
+        }
         if self.logs.run_frame(nes).is_none() {
             nes.run_frame();
         }
@@ -1058,6 +1209,16 @@ impl App {
     /// are independent switches; each writes a file beside the image.
     pub(crate) fn toggle_log(&mut self, log: crate::nes_log::Log) {
         let name = log.name();
+        // #110/#114: the two both own the frame. While the session history runs, `run_frame_once`
+        // takes the history branch, so the profiler would never step and its report would be empty.
+        if !self.logs.running(log) && log == crate::nes_log::Log::Profile && self.history.is_some()
+        {
+            self.show_notice(
+                "session history is on; turn it off to run the cycle profiler",
+                true,
+            );
+            return;
+        }
         if self.logs.running(log) {
             let machine = self
                 .machine
