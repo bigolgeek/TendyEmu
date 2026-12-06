@@ -284,7 +284,10 @@ fn a_four_score_offers_four_players_and_four_pads() {
     // port has run out of bits there and shifts in 1s, which is what tells the adapter from the
     // two-pad route.
     let empty = shift_port(&mut app, 0x4016, 24);
-    assert_eq!(empty[9], 0, "an empty pad 3 reads 0, not an exhausted joypad's 1");
+    assert_eq!(
+        empty[9], 0,
+        "an empty pad 3 reads 0, not an exhausted joypad's 1"
+    );
 
     let machine = app.machine_mut().expect("a game is running");
     machine.set_buttons_for(1, tendy_core::Buttons::A);
@@ -483,6 +486,145 @@ fn frames_without_history(scratch: &Scratch, rom: &std::path::Path, frames: u32)
         assert!(plain.step_frame());
     }
     plain.machine().expect("a game").frame_checksum()
+}
+
+/// A 16 KiB NROM image whose backdrop colour is white while pad 1's A is held and dark blue
+/// otherwise: one pad read a frame, then a palette write in vblank. A replay that feeds the wrong
+/// pads for a frame therefore draws a different picture, which is what the history tests compare.
+fn pad_palette_rom() -> Vec<u8> {
+    let base = 0x8000u16;
+    let mut rom = vec![b'N', b'E', b'S', 0x1A, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    rom.resize(16 + 0x4000 + 0x2000, 0);
+    let mut p: Vec<u8> = Vec::new();
+    // Strobe $4016, read A, pick a palette byte from the table at $8100 and keep it at $00.
+    p.extend([0xA9, 0x01, 0x8D, 0x16, 0x40]); // LDA #1 ; STA $4016
+    p.extend([0xA9, 0x00, 0x8D, 0x16, 0x40]); // LDA #0 ; STA $4016
+    p.extend([0xAD, 0x16, 0x40, 0x29, 0x01, 0xAA]); // LDA $4016 ; AND #1 ; TAX
+    p.extend([0xBD, 0x00, 0x81, 0x85, 0x00]); // LDA $8100,X ; STA $00
+    let wait = base + p.len() as u16;
+    p.extend([0xAD, 0x02, 0x20]); // LDA $2002
+    let branch = p.len();
+    p.extend([0x10, 0x00]); // BPL wait, displacement patched below
+    p.extend([0xA9, 0x3F, 0x8D, 0x06, 0x20]); // LDA #$3F ; STA $2006
+    p.extend([0xA9, 0x00, 0x8D, 0x06, 0x20]); // LDA #0 ; STA $2006
+    p.extend([0xA5, 0x00, 0x8D, 0x07, 0x20]); // LDA $00 ; STA $2007
+    // Leave `v` on $3F00: with rendering off, the backdrop is palette[v & 0x1F] ("Backdrop
+    // override", NESdev PPU palettes), so the address after the write decides the colour shown.
+    p.extend([0xA9, 0x3F, 0x8D, 0x06, 0x20]); // LDA #$3F ; STA $2006
+    p.extend([0xA9, 0x00, 0x8D, 0x06, 0x20]); // LDA #0 ; STA $2006
+    p.extend([0x4C, (base & 0xFF) as u8, (base >> 8) as u8]); // JMP base
+    p[branch + 1] = (wait as i32 - (base as i32 + branch as i32 + 2)) as i8 as u8;
+    rom[16..16 + p.len()].copy_from_slice(&p);
+    // $8100: the palette byte for A up and A down.
+    rom[16 + 0x100] = 0x30;
+    rom[16 + 0x101] = 0x01;
+    for v in [0x3FFA, 0x3FFC, 0x3FFE] {
+        rom[16 + v] = 0x00;
+        rom[16 + v + 1] = 0x80;
+    }
+    rom
+}
+
+/// #110: a reset is a new timeline. The history restarts at it, so a seek into the post-reset
+/// stretch replays the post-reset pads; before the fix the log still claimed the frames before the
+/// reset, and the replay put the pre-reset picture back on screen.
+#[test]
+fn the_session_history_restarts_at_a_reset() {
+    let scratch = Scratch::new("history-reset");
+    let rom = scratch.root.join("pad.nes");
+    fs::write(&rom, pad_palette_rom()).expect("the ROM is writable");
+    config::write_value(&scratch.paths(), "nes", "history", "true").expect("the setting");
+
+    let mut app = App::new(scratch.paths());
+    app.open(&rom).expect("a cartridge opens");
+    app.set_paused(true);
+    // Before the reset, pad 1's A is held every frame.
+    app.set_held_buttons(vec!["X".to_string()]);
+    for _ in 0..5 {
+        assert!(app.step_frame());
+    }
+    app.set_held_buttons(Vec::new());
+    assert!(app.reset());
+    for _ in 0..10 {
+        assert!(app.step_frame());
+    }
+    assert_eq!(
+        app.history_position(),
+        Some(10),
+        "the log starts again at the reset"
+    );
+
+    // A seek to post-reset frame 3 draws what a fresh run from the reset drew, not the
+    // pre-reset run that held A.
+    assert!(app.history_seek(3));
+    let mut fresh = App::new(scratch.paths());
+    fresh.open(&rom).expect("a cartridge opens");
+    fresh.set_paused(true);
+    assert!(fresh.reset());
+    for _ in 0..3 {
+        assert!(fresh.step_frame());
+    }
+    assert_eq!(
+        app.machine().expect("a game").frame_checksum(),
+        fresh.machine().expect("a game").frame_checksum(),
+        "the replay fed the post-reset pads"
+    );
+}
+
+/// #110: a state load is a jump too: the log restarts at the loaded machine.
+#[test]
+fn the_session_history_restarts_at_a_state_load() {
+    let scratch = Scratch::new("history-load");
+    let rom = scratch.root.join("save.nes");
+    fs::write(&rom, nes2_rom(0)).expect("the ROM is writable");
+    config::write_value(&scratch.paths(), "nes", "history", "true").expect("the setting");
+    let mut app = App::new(scratch.paths());
+    app.open(&rom).expect("a cartridge opens");
+    app.set_paused(true);
+    for _ in 0..6 {
+        assert!(app.step_frame());
+    }
+    tendyemu::states::save_slot(&mut app, 1).expect("the state is written");
+    for _ in 0..4 {
+        assert!(app.step_frame());
+    }
+    tendyemu::states::load_slot(&mut app, 1).expect("the state loads");
+    assert_eq!(
+        app.history_position(),
+        Some(0),
+        "the log restarts at the state"
+    );
+}
+
+/// #110: a rewind restore is a jump too: the log restarts at the snapshot's frame.
+#[test]
+fn the_session_history_restarts_at_a_rewind() {
+    let scratch = Scratch::new("history-rewind");
+    let rom = scratch.root.join("rewind.nes");
+    fs::write(&rom, nes2_rom(0)).expect("the ROM is writable");
+    let mut app = App::new(scratch.paths());
+    app.open(&rom).expect("a cartridge opens");
+    app.set_paused(true);
+    // Play a stretch with the history off, so the rewind ring holds snapshots.
+    for _ in 0..12 {
+        assert!(app.step_frame());
+    }
+    // Turn the session history on from the drawer's row, then record two frames on top.
+    let at = settings_row(&app, "Session history");
+    assert!(settings::on_row(&mut app, at, RowAct::Activate));
+    for _ in 0..2 {
+        assert!(app.step_frame());
+    }
+    assert_eq!(app.history_position(), Some(2));
+    assert!(
+        tendyemu::rewind::step_back(&mut app),
+        "a snapshot to step to"
+    );
+    assert_eq!(
+        app.history_position(),
+        Some(0),
+        "the log restarts at the snapshot"
+    );
 }
 
 /// #110: the session history records the pad input of every frame, and seeking replays it. The

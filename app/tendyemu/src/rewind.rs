@@ -685,6 +685,8 @@ pub fn step_back(app: &mut App) -> bool {
         session.last_frame = frames;
         session.since = 0;
     });
+    // #110: the restored frame is a new timeline, so the session log starts again at it.
+    app.restart_history();
     true
 }
 

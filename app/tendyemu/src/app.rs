@@ -417,6 +417,8 @@ impl App {
         };
         machine.reset();
         rewind::forget(self);
+        // #110: the frames before the reset are not this game any more, so the log starts again.
+        self.restart_history();
         self.pacer.reset();
         // A reset is a jump: the sound queued before it belongs to the old moment (#149).
         audio::clear();
@@ -894,6 +896,15 @@ impl App {
         let mut history = tendy_nes::history::History::new();
         history.attach(&nes.nes);
         self.history = Some(history);
+    }
+
+    /// Restarts a running session history after a jump the log cannot explain (#110): a reset, a
+    /// state load and a rewind restore all leave frames on record that the machine no longer has.
+    /// Does nothing while the history is off.
+    pub(crate) fn restart_history(&mut self) {
+        if self.history.is_some() {
+            self.attach_history();
+        }
     }
 
     /// Applies the drawer's video rows to the running NES picture: the overscan crop, the
