@@ -54,14 +54,20 @@ pub const DRIVER_BASE: u16 = 0x4100;
 pub const DRIVER_LEN: usize = 0x100;
 /// The stub's reset entry, and the value the reset vector (`$FFFC/$FFFD`) answers with.
 pub const RESET_ENTRY: u16 = DRIVER_BASE;
-/// The stub's NMI entry, and the value the NMI vector (`$FFFA/$FFFB`) answers with: it calls the
-/// tune's `PLAY` routine.
+/// The stub's NMI entry, and the value the NMI vector (`$FFFA/$FFFB`) answers with: it saves A, X
+/// and Y, calls the tune's `PLAY` routine and restores them.
 pub const NMI_ENTRY: u16 = DRIVER_BASE + 0xF0;
 /// The stub's IRQ/BRK entry: a bare `RTI`, so a stray interrupt cannot run the tune twice.
-pub const IRQ_ENTRY: u16 = DRIVER_BASE + 0xF4;
+pub const IRQ_ENTRY: u16 = DRIVER_BASE + 0xFE;
 
-/// The NMI handler is a `JSR`/`RTI` pair, so the IRQ entry has to sit clear of it.
-const _: () = assert!(IRQ_ENTRY >= NMI_ENTRY + 4);
+/// `PHA / TXA PHA / TYA PHA / JSR $0000 / PLA TAY / PLA TAX / PLA / RTI`: the A, X and Y save
+/// NSF2 puts on the player's NMI wrapper (`https://www.nesdev.org/wiki/NSF2` §Non-Returning INIT).
+const NMI_WRAPPER_LEN: u16 = 14;
+
+/// The NMI handler has to fit between its entry and the IRQ entry, and the IRQ entry inside the
+/// page.
+const _: () = assert!(IRQ_ENTRY >= NMI_ENTRY + NMI_WRAPPER_LEN);
+const _: () = assert!(((IRQ_ENTRY - DRIVER_BASE) as usize) < DRIVER_LEN);
 
 /// Video timing an NSF declares at `$07A` bits 0-1.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1178,8 +1184,8 @@ impl Stub {
 /// zero `$4000-$4013`, write `$4015 = $00` then `$0F`, `$4017 = $40` (4-step, frame IRQ off),
 /// load the header's bank assignment into `$5FF8-$5FFF` for a bank-switched file, then `INIT` with
 /// A = song and X = region. It finishes by writing `$2000 = $80`: the vblank NMI on, rendering
-/// off, whatever `INIT` did to the register. The NMI entry calls `PLAY` and returns; a file with
-/// no `PLAY` (`play_addr == 0`) gets a bare `RTI`.
+/// off, whatever `INIT` did to the register. The NMI entry saves A, X and Y, calls `PLAY` and
+/// restores them; a file with no `PLAY` (`play_addr == 0`) gets a bare `RTI`.
 fn build_driver(header: &NsfHeader, song: u8) -> [u8; DRIVER_LEN] {
     let mut s = Stub::new();
     s.byte(0x78); // SEI
@@ -1243,14 +1249,29 @@ fn build_driver(header: &NsfHeader, song: u8) -> [u8; DRIVER_LEN] {
     page[..s.len()].copy_from_slice(&s.code);
     let nmi = usize::from(NMI_ENTRY - DRIVER_BASE);
     if header.play_addr != 0 && !header.nsf2.suppressed_play {
-        page[nmi] = 0x20; // JSR
-        page[nmi + 1] = header.play_addr as u8;
-        page[nmi + 2] = (header.play_addr >> 8) as u8;
+        // NSF2 §Non-Returning INIT: "The NMI wrapper will be responsible for saving and
+        // restoring A,X,Y." P is already on the stack from the hardware interrupt.
+        let wrapper = [
+            0x48, // PHA
+            0x8A, // TXA
+            0x48, // PHA
+            0x98, // TYA
+            0x48, // PHA
+            0x20, // JSR PLAY
+            header.play_addr as u8,
+            (header.play_addr >> 8) as u8,
+            0x68, // PLA
+            0xA8, // TAY
+            0x68, // PLA
+            0xAA, // TAX
+            0x68, // PLA
+            0x40, // RTI
+        ];
+        page[nmi..nmi + wrapper.len()].copy_from_slice(&wrapper);
     } else {
-        // No PLAY, or a suppressed one: an NMI still has to return.
+        // No PLAY, or a suppressed one: an NMI still has to return, and nothing to save around.
         page[nmi] = 0x40; // RTI
     }
-    page[nmi + 3] = 0x40; // RTI
     page[usize::from(IRQ_ENTRY - DRIVER_BASE)] = 0x40; // RTI
     page
 }
@@ -1678,9 +1699,11 @@ mod tests {
         );
         let nmi = usize::from(NMI_ENTRY - DRIVER_BASE);
         assert_eq!(
-            &page[nmi..nmi + 4],
-            &[0x20, 0x56, 0x84, 0x40],
-            "JSR PLAY / RTI"
+            &page[nmi..nmi + 14],
+            &[
+                0x48, 0x8A, 0x48, 0x98, 0x48, 0x20, 0x56, 0x84, 0x68, 0xA8, 0x68, 0xAA, 0x68, 0x40
+            ],
+            "PHA, TXA/PHA, TYA/PHA, JSR PLAY, PLA/TAY, PLA/TAX, PLA, RTI"
         );
         assert_eq!(
             page[usize::from(IRQ_ENTRY - DRIVER_BASE)],
