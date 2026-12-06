@@ -277,7 +277,7 @@ fn oam_decay_off_never_touches_stamps() {
         let _ = nes.bus.read(0x2004);
     }
     assert_eq!(nes.bus.ppu.oam_stamp, [0; 32]);
-    assert_eq!(&nes.save_state()[4..6], &[12, 0], "STATE_VERSION 12");
+    assert_eq!(&nes.save_state()[4..6], &[13, 0], "STATE_VERSION 13");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -302,7 +302,7 @@ fn state_layout_is_independent_of_the_decay_quirk() {
         decayed_state.len(),
         "layout depends on config"
     );
-    assert_eq!(&decayed_state[4..6], &[12, 0], "STATE_VERSION 12");
+    assert_eq!(&decayed_state[4..6], &[13, 0], "STATE_VERSION 13");
 
     let mut into_plain = boot_console(&rom, &ConsoleConfig::default());
     into_plain

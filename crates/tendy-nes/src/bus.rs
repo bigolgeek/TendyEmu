@@ -160,10 +160,8 @@ pub struct SysBus {
     pub frame_pads_polled: bool,
     /// CPU cycles the last OAM DMA ($4014) took: 513, or 514 when it started on an odd cycle.
     pub dma_cycles: u32,
-    /// Page(s) written to $4014; queued OAM DMA requests until the CPU's read cycle.
+    /// Page written to $4014, queued until the CPU's next read cycle.
     pub oam_page: Option<u8>,
-    /// Second $4014 request made before the first DMA ran; chained after it.
-    pub oam_next: Option<u8>,
     /// CPU cycles since power-on.
     pub cycles: u64,
     /// An NMI edge from the PPU that the CPU has not taken yet.
@@ -222,8 +220,6 @@ struct DmaRun {
     halted: bool,
     /// DMC unit stage: 0 idle, 1 halt cycle due, 2 dummy cycle due, 3 waiting for a get cycle.
     dmc: u8,
-    /// A chained OAM DMA's halt cycle is due.
-    oam_setup: bool,
     oam: Option<u8>,
     count: u16,
     oam_val: Option<u8>,
@@ -251,7 +247,6 @@ impl SysBus {
             frame_pads_polled: true,
             dma_cycles: 0,
             oam_page: None,
-            oam_next: None,
             cycles: 0,
             nmi_latch: false,
             nmi_before: false,
@@ -568,7 +563,6 @@ impl SysBus {
             addr,
             halted: false,
             dmc: 0,
-            oam_setup: false,
             oam: self.oam_page.take(),
             count: 0,
             oam_val: None,
@@ -600,9 +594,6 @@ impl SysBus {
                 if run.dmc == 3 && parity == get {
                     self.dma_dmc_get(&mut run);
                     dmc_got = true;
-                    busy = true;
-                } else if run.oam_setup {
-                    run.oam_setup = false;
                     busy = true;
                 } else if parity == get && run.oam.is_some() && run.oam_val.is_none() {
                     let page = run.oam.unwrap();
@@ -746,7 +737,7 @@ impl SysBus {
         });
     }
 
-    /// OAM put cycle: write the byte to OAM at OAMADDR. After 256 bytes, a queued $4014 page chains on.
+    /// OAM put cycle: write the byte to OAM at OAMADDR. The page ends after its 256th byte.
     fn dma_oam_put(&mut self, run: &mut DmaRun) {
         let a = self.ppu.oam_addr;
         // DMA writes through $2004, so they refresh the row with the decay quirk on.
@@ -754,11 +745,10 @@ impl SysBus {
         self.ppu.oam_addr = a.wrapping_add(1);
         run.count += 1;
         if run.count == 256 {
-            run.oam = self.oam_next.take();
-            if run.oam.is_some() {
-                run.count = 0;
-                run.oam_setup = true;
-            }
+            // One page per $4014 write (NESdev wiki, "PPU OAM" / DMA): the CPU is halted for the
+            // whole copy, so it cannot queue a second one; a write before the halt only replaces
+            // the page (`$4014` write handler). The run ends here.
+            run.oam = None;
         }
     }
 
@@ -1290,7 +1280,6 @@ impl SysBus {
         w.u8(self.open_bus);
         w.u32(self.dma_cycles);
         w.opt_u8(self.oam_page);
-        w.opt_u8(self.oam_next);
         w.u64(self.cycles);
         w.bool(self.nmi_latch);
         w.bool(self.nmi_before);
@@ -1356,7 +1345,6 @@ impl SysBus {
         self.open_bus = r.u8()?;
         self.dma_cycles = r.u32()?;
         self.oam_page = r.opt_u8()?;
-        self.oam_next = r.opt_u8()?;
         self.cycles = r.u64()?;
         self.nmi_latch = r.bool()?;
         self.nmi_before = r.bool()?;
