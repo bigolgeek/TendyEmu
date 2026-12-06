@@ -214,6 +214,21 @@ const NES_KEYS2: [Key; 17] = [
 /// free in both NES layouts.
 pub const TURBO_KEYS: [Key; 2] = ["F", "G"];
 
+/// The Family BASIC keyboard's own host keys (#109): the matrix's `f1`-`f8` and
+/// `lbracket`/`rbracket` (NESdev, "Family BASIC Keyboard", the matrix table), in the app's names.
+const FAMILY_KEYS: [Key; 10] = [
+    "F1",
+    "F2",
+    "F3",
+    "F4",
+    "F5",
+    "F6",
+    "F7",
+    "F8",
+    "LeftBracket",
+    "RightBracket",
+];
+
 /// A Super NES layout: the snes app's, which keeps the physical face diamond.
 const SNES_KEYS: [Key; 17] = [
     "Up",
@@ -507,17 +522,25 @@ pub fn pad_with_turbo(held: &[String], map: &Keymap, held_on: bool) -> Buttons {
     pad
 }
 
-/// Whether one of the running system's buttons holds `key` (#74).
+/// Whether one of the running system's buttons holds `key`, or a plugged-in Family BASIC keyboard
+/// does (#74, #108, #109).
 ///
 /// A reserved key is never held by a button (#79), so this is true only for keys the window
 /// left free: `Backspace` when a layout does not bind it (rewind then holds it, #78) and the
 /// drawer's navigation keys, which the window takes back while the drawer is open.
 pub fn claimed(app: &App, key: &str) -> bool {
-    live_map(app).is_some_and(|(_, map)| {
+    if live_map(app).is_some_and(|(_, map)| {
         Buttons::ALL
             .iter()
             .any(|(button, _)| map.get(*button) == key)
-    })
+    }) {
+        return true;
+    }
+    // #109: a Family BASIC keyboard's own keys are hardware on the expansion port, so the window
+    // stands down while it is plugged in and the matrix reads them.
+    app.system() == Some(SystemKind::Nes)
+        && app.setting(SystemKind::Nes, "expansion").as_deref() == Some("keyboard")
+        && FAMILY_KEYS.contains(&key)
 }
 
 /// Whether the host key a keys file names is down this frame.

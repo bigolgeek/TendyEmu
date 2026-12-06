@@ -675,6 +675,44 @@ fn history_off_runs_the_same_picture_and_leaves_no_log() {
     );
 }
 
+/// A Family BASIC keyboard's own keys are hardware on the expansion port, so the window must not
+/// act on them too: F5 types into the matrix instead of saving a state (#109).
+#[test]
+fn a_family_keyboard_claims_its_own_keys() {
+    let scratch = Scratch::new("family-keys");
+    config::write_value(&scratch.paths(), "nes", "expansion", "keyboard").expect("the setting");
+    let mut app = App::new(scratch.paths());
+    app.open_bytes("game.nes", nes2_rom(0), None)
+        .expect("a cartridge opens");
+
+    for key in ["F1", "F5", "F8", "LeftBracket", "RightBracket"] {
+        assert!(
+            tendyemu::keys::claimed(&app, key),
+            "{key} is the keyboard's"
+        );
+        assert!(!app.hotkey(key), "{key} does not reach the window");
+    }
+
+    // The same names still type into the matrix: F5 is matrix position 27.
+    let held = tendyemu::nes::family_held(&["F5".to_string()]);
+    let at = tendy_nes::expansion::FAMILY_KEY_NAMES
+        .iter()
+        .position(|name| *name == "f5")
+        .expect("f5 is on the matrix");
+    assert_eq!(
+        held[at / 8] & (1 << (at % 8)),
+        1 << (at % 8),
+        "F5 is down on the matrix"
+    );
+
+    // Without the keyboard the key is the window's again.
+    let plain = Scratch::new("family-keys-off");
+    let mut app = App::new(plain.paths());
+    app.open_bytes("game.nes", nes2_rom(0), None)
+        .expect("a cartridge opens");
+    assert!(!tendyemu::keys::claimed(&app, "F5"));
+}
+
 /// A Four Score and a Vs. cabinet want the same two port lines, so the open refuses the clash
 /// in one line and leaves the adapter unplugged.
 #[test]
