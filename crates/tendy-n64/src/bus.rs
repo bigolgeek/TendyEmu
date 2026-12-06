@@ -10,8 +10,8 @@ use crate::mi::Mi;
 use crate::pi::{CART_DOM2_END, CART_DOM2_START, CART_ROM_END, CART_ROM_START, Pi};
 use crate::pif::{PIF_RAM_SIZE, PIF_ROM_START, Pif};
 use crate::rdp::Rdp;
-use crate::rdram::Rdram;
 pub use crate::rdram::{BASE_RDRAM_BYTES, EXPANSION_RDRAM_BYTES as DEFAULT_RDRAM_BYTES};
+use crate::rdram::{Rdram, Refresh};
 use crate::ri::Ri;
 use crate::rsp::{Rsp, SP_DMEM_SIZE, SP_IMEM_SIZE};
 use crate::save::CartSave;
@@ -89,6 +89,8 @@ pub struct N64Bus {
     /// VR4300 primary caches.  They live with the bus because the bus is where the
     /// non-CPU RCP masters that force coherency live (see [`N64Bus::sync_caches`]).
     pub caches: Caches,
+    /// RI auto-refresh: one `SetRR` per VI HSYNC blocks the RDRAM channel.
+    refresh: Refresh,
     stall_cycles: u64,
 }
 
@@ -118,6 +120,7 @@ impl N64Bus {
             save: CartSave::new(),
             rom,
             caches: Caches::new(),
+            refresh: Refresh::new(),
             stall_cycles: 0,
         }
     }
@@ -171,6 +174,7 @@ impl N64Bus {
             &mut self.mi,
         );
         self.vi.tick(cycles, &mut self.mi);
+        self.refresh.tick(cycles, self.vi.hsync_cycles());
         self.si.tick(
             cycles,
             &mut self.rdram,
@@ -536,13 +540,19 @@ impl Bus for N64Bus {
         if paddr >= RDRAM_CACHEABLE_END {
             return 0; // RCP/MMIO: charged by the bus
         }
-        match (vaddr >> 29) & 7 {
+        let fill = match (vaddr >> 29) & 7 {
             4 => self
                 .caches
                 .icache
                 .access(paddr, I_LINE_SHIFT, I_FILL, false, 0),
             5 => RDRAM_LATENCY, // KSEG1 bypasses the cache
             _ => 0,             // TLB-mapped: treated as uncached in this model
+        };
+        // A transaction issued during a `SetRR` burst is Nacked until it finishes (uPD488170L §11).
+        if fill == 0 {
+            0
+        } else {
+            fill + self.refresh.blocked()
         }
     }
 
@@ -565,12 +575,18 @@ impl Bus for N64Bus {
                 // An uncached store writes RDRAM behind the cache's back.
                 self.caches.dcache.invalidate_addr(paddr, D_LINE_SHIFT);
             }
-            return RDRAM_LATENCY;
+            return RDRAM_LATENCY + self.refresh.blocked();
         }
-        self.caches
+        let fill = self
+            .caches
             .dcache
-            .access(paddr, D_LINE_SHIFT, D_FILL, store, RDRAM_LATENCY)
-            + u32::from(store)
+            .access(paddr, D_LINE_SHIFT, D_FILL, store, RDRAM_LATENCY);
+        // A transaction issued during a `SetRR` burst is Nacked until it finishes (uPD488170L §11).
+        if fill == 0 {
+            u32::from(store)
+        } else {
+            fill + self.refresh.blocked() + u32::from(store)
+        }
     }
 
     #[inline]

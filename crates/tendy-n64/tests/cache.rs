@@ -151,3 +151,35 @@ fn a_store_hit_keeps_the_line_dirty() {
         D_FILL + RDRAM_LATENCY
     );
 }
+
+/// RDRAM auto-refresh. The RI broadcasts one `SetRR` per VI HSYNC ("The N64 implements refresh by
+/// broadcasting one SetRR command whenever VI emits a horizontal sync pulse", n64brew *RDRAM*;
+/// *RDRAM Interface* `RI_REFRESH`: "VI HSYNC defaults to 41us on power-cycle"), and the RDRAM Nacks
+/// every request until the burst refresh ends: `tRetryRefreshClean` = 213 tCYCLE = 852 ns at
+/// `tCYCLE` = 4 ns (NEC uPD488170L §11 "Hit, Retry and Miss Delay Characteristics", p.331).
+#[test]
+fn rdram_refresh_blocks_the_channel_once_per_power_on_hsync() {
+    // 41 µs and 852 ns at the 93.75 MHz CPU clock, in whole CPU cycles (852 ns rounds up to 80).
+    const HSYNC_CYCLES: u64 = 3_844;
+    const BLOCK_CYCLES: u32 = 80;
+    let mut bus = N64Bus::new(DEFAULT_RDRAM_BYTES);
+    let uncached = KSEG1 | 0x0000_1000;
+
+    // Before the first HSYNC an uncached RDRAM read pays only the external access time `M`.
+    assert_eq!(bus.data_cycles(uncached, false), RDRAM_LATENCY);
+
+    // One cycle short of the HSYNC: the refresh has not been broadcast yet.
+    bus.tick(HSYNC_CYCLES - 1);
+    assert_eq!(bus.data_cycles(uncached, false), RDRAM_LATENCY);
+
+    // The HSYNC broadcasts `SetRR`; a request that arrives during the burst refresh waits for it.
+    bus.tick(1);
+    assert_eq!(
+        bus.data_cycles(uncached, false),
+        RDRAM_LATENCY + BLOCK_CYCLES
+    );
+
+    // Once `tRetryRefreshClean` has elapsed the channel serves requests normally again.
+    bus.tick(u64::from(BLOCK_CYCLES));
+    assert_eq!(bus.data_cycles(uncached, false), RDRAM_LATENCY);
+}
