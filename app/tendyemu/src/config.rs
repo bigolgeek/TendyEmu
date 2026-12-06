@@ -150,6 +150,13 @@ const NES_KEYS: &[Spec] = &[
     spec("sprite_limit", Kind::Bool, "true"),
     spec("run_ahead", Kind::Int, "0"),
     spec("four_score", Kind::Bool, "false"),
+    spec("port1", Kind::Choice(&crate::nes::PORT_CHOICES), "pad"),
+    spec("port2", Kind::Choice(&crate::nes::PORT_CHOICES), "pad"),
+    spec(
+        "expansion",
+        Kind::Choice(&crate::nes::EXPANSION_CHOICES),
+        "none",
+    ),
     spec("vs_dip", Kind::Int, "0"),
     spec("history", Kind::Bool, "false"),
     spec("seed", Kind::Int, "0"),

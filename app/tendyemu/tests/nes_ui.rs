@@ -353,6 +353,121 @@ fn a_gamepad_binding_file_rebinds_a_pad_button() {
     assert!(pad.contains(tendy_core::Buttons::A), "{pad:?}");
 }
 
+/// The NES's expansion port, as the drawer's `port1`, `port2` and `expansion` rows plug devices in.
+/// Each device has its own entry in `controller.rs`/`expansion.rs`; the drawer only chooses one.
+fn nes_machine(app: &mut App) -> &mut tendy_nes::NesMachine {
+    app.machine_mut()
+        .expect("a game is running")
+        .as_any_mut()
+        .downcast_mut::<tendy_nes::NesMachine>()
+        .expect("the running machine is an NES")
+}
+
+#[test]
+fn a_port_row_plugs_the_zapper_and_paddle_in_and_out() {
+    let scratch = Scratch::new("ports");
+    config::write_value(&scratch.paths(), "nes", "port1", "zapper")
+        .expect("the setting is written");
+    config::write_value(&scratch.paths(), "nes", "port2", "paddle")
+        .expect("the setting is written");
+    let mut app = App::new(scratch.paths());
+    app.open_bytes("game.nes", nes2_rom(0), None)
+        .expect("a cartridge opens");
+    {
+        let nes = nes_machine(&mut app);
+        assert!(nes.nes.bus.zappers[0].is_some(), "port 1 carries the gun");
+        assert!(
+            nes.nes.bus.paddles[1].is_some(),
+            "port 2 carries the paddle"
+        );
+        assert!(nes.nes.bus.zappers[1].is_none());
+    }
+
+    // The rows are choices: stepping Port 1 past Zapper lands on the paddle and replugs the port.
+    let at = settings_row(&app, "Port 1");
+    assert!(settings::on_row(
+        &mut app,
+        at,
+        RowAct::Step(settings::Direction::Right)
+    ));
+    let value = config::load(app.paths())
+        .config
+        .get("nes", "port1")
+        .map(str::to_string);
+    assert_eq!(value.as_deref(), Some("paddle"));
+}
+
+/// NESdev, "Family BASIC Keyboard": the matrix is nine rows of eight keys; a held key clears its
+/// bit, and `$4017` D4-D1 read the selected row's column.
+#[test]
+fn the_family_keyboard_maps_host_keys_onto_its_matrix() {
+    let held = tendyemu::nes::family_held(&["A".to_string(), "Up".to_string(), "1".to_string()]);
+    // `a` is row 6 position 0; `1` is row 7 position 5; `up` is row 8 position 2.
+    assert_eq!(held[6] & 0b0000_0001, 0b0000_0001, "a");
+    assert_eq!(held[7] & 0b0010_0000, 0b0010_0000, "1");
+    assert_eq!(held[8] & 0b0000_0100, 0b0000_0100, "up");
+    assert_eq!(held[0], 0, "no key on row 0 is held");
+}
+
+#[test]
+fn the_power_pad_maps_twelve_host_keys_onto_its_buttons() {
+    // Button n is bit n - 1 (NESdev, "Power Pad": the mat's twelve contacts).
+    assert_eq!(tendyemu::nes::power_pad_buttons(&["1".to_string()]), 0x001);
+    assert_eq!(tendyemu::nes::power_pad_buttons(&["0".to_string()]), 0x200);
+    assert_eq!(
+        tendyemu::nes::power_pad_buttons(&["F4".to_string(), "F12".to_string()]),
+        0x400 | 0x800,
+        "buttons 11 and 12"
+    );
+    assert_eq!(tendyemu::nes::power_pad_buttons(&[]), 0);
+}
+
+/// A Four Score and a port device both want the port lines, so the open refuses the adapter in
+/// one line and leaves the chosen device plugged in.
+#[test]
+fn a_four_score_beside_a_port_device_is_refused_in_one_line() {
+    let scratch = Scratch::new("device-clash");
+    config::write_value(&scratch.paths(), "nes", "four_score", "true").expect("the setting");
+    config::write_value(&scratch.paths(), "nes", "port1", "zapper").expect("the setting");
+    let mut app = App::new(scratch.paths());
+    app.open_bytes("game.nes", nes2_rom(0), None)
+        .expect("a cartridge opens");
+    let notice = app.notice().expect("the clash is said").text.clone();
+    assert!(notice.contains("Four Score"), "{notice}");
+    assert!(
+        notice.contains("unplug") || notice.contains("port"),
+        "{notice}"
+    );
+    assert!(!app.capabilities().has(Capability::FourPlayers));
+    assert!(nes_machine(&mut app).nes.bus.zappers[0].is_some());
+}
+
+/// The expansion row chooses the Famicom paddle or the Family BASIC keyboard.
+#[test]
+fn the_expansion_row_chooses_the_paddle_or_the_keyboard() {
+    let scratch = Scratch::new("expansion");
+    config::write_value(&scratch.paths(), "nes", "expansion", "keyboard").expect("the setting");
+    let mut app = App::new(scratch.paths());
+    app.open_bytes("game.nes", nes2_rom(0), None)
+        .expect("a cartridge opens");
+    assert!(
+        nes_machine(&mut app).nes.bus.expansion.keyboard().is_some(),
+        "the expansion port carries the keyboard"
+    );
+
+    let at = settings_row(&app, "Expansion");
+    assert!(settings::on_row(
+        &mut app,
+        at,
+        RowAct::Step(settings::Direction::Right)
+    ));
+    assert_eq!(
+        config::load(app.paths()).config.get("nes", "expansion"),
+        Some("none"),
+        "past the keyboard the row wraps to empty"
+    );
+}
+
 /// A Four Score and a Vs. cabinet want the same two port lines, so the open refuses the clash
 /// in one line and leaves the adapter unplugged.
 #[test]
