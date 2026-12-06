@@ -275,6 +275,96 @@ pub fn apply_input(machine: &mut dyn Machine, keyboard: Buttons, pads: &[Option<
     }
 }
 
+/// The Linux joystick API, `linux/joystick.h`: one character device per pad, `/dev/input/jsN`,
+/// each read returning whole 8-byte records in host order. Kept in its own module, free of
+/// `cfg`, so the decode is compiled and tested on every host.
+pub mod js {
+    /// `struct js_event`'s `type` for a button record.
+    pub const JS_EVENT_BUTTON: u8 = 0x01;
+    /// `struct js_event`'s `type` for an axis record.
+    pub const JS_EVENT_AXIS: u8 = 0x02;
+    /// Set in `type` on the records the kernel repeats when the device is opened: the whole pad's
+    /// state as it stands right now.
+    pub const JS_EVENT_INIT: u8 = 0x80;
+
+    /// One `struct js_event`: `__u32 time; __s16 value; __u8 type; __u8 number;`.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct JsEvent {
+        pub time: u32,
+        pub value: i16,
+        pub kind: u8,
+        pub number: u8,
+    }
+
+    impl JsEvent {
+        /// The record's eight bytes. The struct is in host order; every Linux target the release
+        /// archives name is little-endian, which is what this reads.
+        pub fn from_bytes(bytes: [u8; 8]) -> JsEvent {
+            JsEvent {
+                time: u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
+                value: i16::from_le_bytes([bytes[4], bytes[5]]),
+                kind: bytes[6],
+                number: bytes[7],
+            }
+        }
+    }
+
+    /// The button bit a standard Linux pad's driver reports for each numbered button, in XInput's
+    /// own `wButtons` layout — the layout the rest of this module already maps. The order is the
+    /// one `xpad` gives an Xbox-style pad (A, B, X, Y, LB, RB, Back, Start, Guide, LS, RS); a pad
+    /// that differs reports different numbers and needs a mapping of its own.
+    pub fn button_bit(number: u8) -> u16 {
+        match number {
+            0 => 0x1000,  // A
+            1 => 0x2000,  // B
+            2 => 0x4000,  // X
+            3 => 0x8000,  // Y
+            4 => 0x0100,  // LB
+            5 => 0x0200,  // RB
+            6 => 0x0020,  // Back
+            7 => 0x0010,  // Start
+            8 => 0x0400,  // Guide
+            9 => 0x0040,  // LS
+            10 => 0x0080, // RS
+            _ => 0,
+        }
+    }
+
+    /// The state a stream of `js_event`s builds: the XInput button word and the left stick, which
+    /// is all [`super::GamepadState`] carries.
+    #[derive(Clone, Debug, Default, PartialEq, Eq)]
+    pub struct PadEvents {
+        pub buttons: u16,
+        pub left_x: i16,
+        pub left_y: i16,
+    }
+
+    impl PadEvents {
+        /// Folds one record into the state. A button record's `value` is 1 for pressed and 0 for
+        /// released; axis 0 and 1 are the left stick. The device's own Y axis grows downwards and
+        /// XInput's `sThumbLY` grows upwards, so the sign is flipped, clamped at the one value
+        /// whose negation does not fit.
+        pub fn apply(&mut self, event: JsEvent) {
+            match event.kind & !JS_EVENT_INIT {
+                JS_EVENT_BUTTON => {
+                    let bit = button_bit(event.number);
+                    if event.value != 0 {
+                        self.buttons |= bit;
+                    } else {
+                        self.buttons &= !bit;
+                    }
+                }
+                JS_EVENT_AXIS => match event.number {
+                    0 => self.left_x = event.value,
+                    1 => self.left_y = event.value.saturating_neg(),
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
+    }
+}
+
 /// Polls XInput slot `slot` (`0` is the first pad). `None` means nothing is plugged in or there is
 /// no backend on this platform; either way the keyboard runs alone.
 pub fn poll(slot: u8) -> Option<GamepadState> {
@@ -529,10 +619,96 @@ mod backend {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "linux")]
 mod backend {
-    //! No gamepad backend outside Windows. `poll` is the only platform-specific call, so the
+    //! Linux: the kernel's joystick API (`linux/joystick.h`), one character device per pad at
+    //! `/dev/input/jsN`. Opened read-only and non-blocking, so a poll never waits; each read is a
+    //! run of whole 8-byte records, decoded by [`super::js`]. Nothing here needs a library, which
+    //! keeps the no-dependency rule.
+    use std::fs::File;
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::sync::Mutex;
+
+    use super::GamepadState;
+    use super::js::{JsEvent, PadEvents};
+
+    /// `O_NONBLOCK` on Linux: a poll reads what is there and returns.
+    const O_NONBLOCK: i32 = 0o4000;
+
+    /// One open pad and the state its records have built.
+    struct Pad {
+        file: File,
+        state: PadEvents,
+    }
+
+    /// One slot per pad, opened the first time its slot is asked for and dropped when the device
+    /// goes away (a read error), so plugging it back in works.
+    static PADS: Mutex<[Option<Pad>; 4]> = Mutex::new([None, None, None, None]);
+
+    pub(super) fn poll(slot: u8) -> Option<GamepadState> {
+        if slot > 3 {
+            return None;
+        }
+        let mut pads = PADS.lock().unwrap_or_else(|poison| poison.into_inner());
+        let at = usize::from(slot);
+        if pads[at].is_none() {
+            let file = File::options()
+                .read(true)
+                .custom_flags(O_NONBLOCK)
+                .open(format!("/dev/input/js{slot}"))
+                .ok()?;
+            pads[at] = Some(Pad {
+                file,
+                state: PadEvents::default(),
+            });
+        }
+        let pad = pads[at].as_mut()?;
+        let mut buffer = [0u8; 64];
+        let mut lost = false;
+        loop {
+            match pad.file.read(&mut buffer) {
+                // A non-blocking read with nothing pending says so with `WouldBlock`; zero means
+                // the same thing on some kernels.
+                Ok(0) => break,
+                Ok(read) => {
+                    for chunk in buffer[..read].chunks_exact(8) {
+                        pad.state.apply(JsEvent::from_bytes([
+                            chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6],
+                            chunk[7],
+                        ]));
+                    }
+                    if read < buffer.len() {
+                        break;
+                    }
+                }
+                Err(why) if why.kind() == std::io::ErrorKind::WouldBlock => break,
+                // A pad unplugged under us: forget it, so the next poll opens it again.
+                Err(_) => {
+                    lost = true;
+                    break;
+                }
+            }
+        }
+        if lost {
+            pads[at] = None;
+            return None;
+        }
+        let state = pad.state.clone();
+        Some(GamepadState::from_xinput(
+            state.buttons,
+            state.left_x,
+            state.left_y,
+        ))
+    }
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+mod backend {
+    //! No gamepad backend on this platform yet. `poll` is the only platform-specific call, so the
     //! mapping and the merge with the keyboard still work; a build on another OS runs on its keys.
+    //! macOS needs IOKit's HID manager (`IOHIDManager`, in the IOKit framework) and a machine to
+    //! test it on, which this lane does not have (#153).
     use super::GamepadState;
 
     pub(super) fn poll(_slot: u8) -> Option<GamepadState> {
@@ -843,5 +1019,67 @@ mod tests {
         assert_eq!(std::mem::size_of::<backend::XinputGamepad>(), 12);
         assert_eq!(std::mem::size_of::<backend::XinputState>(), 16);
         assert_eq!(std::mem::align_of::<backend::XinputState>(), 4);
+    }
+
+    #[test]
+    fn a_linux_joystick_stream_builds_the_xinput_layout_the_rest_of_the_module_maps() {
+        // #153: the decode of `linux/joystick.h`'s records is platform-free, so it is proved here.
+        let mut pad = js::PadEvents::default();
+        pad.apply(js::JsEvent {
+            time: 1,
+            value: 1,
+            kind: js::JS_EVENT_BUTTON,
+            number: 0,
+        });
+        assert_eq!(pad.buttons, 0x1000, "button 0 is A");
+        pad.apply(js::JsEvent {
+            time: 2,
+            value: 0,
+            kind: js::JS_EVENT_BUTTON,
+            number: 0,
+        });
+        assert_eq!(pad.buttons, 0, "a released button clears its bit");
+
+        // The whole pad the kernel repeats on open: the INIT flag does not change what a record
+        // means, so a held Start still reads as Start.
+        pad.apply(js::JsEvent {
+            time: 3,
+            value: 1,
+            kind: js::JS_EVENT_BUTTON | js::JS_EVENT_INIT,
+            number: 7,
+        });
+        assert_eq!(pad.buttons, 0x0010, "Start");
+
+        // The left stick: the device's Y grows downwards, XInput's up, so a stick pushed up is
+        // the negative value on the device and the positive one here.
+        pad.apply(js::JsEvent {
+            time: 4,
+            value: 32_767,
+            kind: js::JS_EVENT_AXIS,
+            number: 0,
+        });
+        pad.apply(js::JsEvent {
+            time: 5,
+            value: -32_767,
+            kind: js::JS_EVENT_AXIS,
+            number: 1,
+        });
+        let state = GamepadState::from_xinput(pad.buttons, pad.left_x, pad.left_y);
+        assert_eq!(state.left_x, 1.0);
+        assert_eq!(state.left_y, 1.0, "the stick is pushed up");
+        assert!(state.is_down(GamepadButton::Start));
+
+        // A record's eight bytes, as the kernel writes them: time, value, type, number.
+        let event = js::JsEvent::from_bytes([0x10, 0, 0, 0, 0x01, 0x00, 0x81, 0x02]);
+        assert_eq!(
+            event,
+            js::JsEvent {
+                time: 16,
+                value: 1,
+                kind: 0x81,
+                number: 2
+            }
+        );
+        assert_eq!(js::JsEvent::from_bytes([0u8; 8]), js::JsEvent::default());
     }
 }
