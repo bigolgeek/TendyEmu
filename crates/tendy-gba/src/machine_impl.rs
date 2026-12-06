@@ -92,6 +92,18 @@ impl GbaMachine {
     pub fn system_mut(&mut self) -> &mut dyn System {
         &mut self.core
     }
+
+    /// The enabled cheat codes of the cartridge in the slot (#47), in the Advance's own format;
+    /// returns the notice for every refused code. The Game Boy-shaped `System::apply_cheats` is a
+    /// different question — a Game Boy code on an Advance — and still refuses those by name.
+    pub fn apply_codes(&mut self, entries: &[crate::cheats::CheatEntry]) -> Vec<String> {
+        self.core.apply_codes(entries)
+    }
+
+    /// The codes in force, so a caller can say how many of a list were applied (#47).
+    pub fn cheat_book(&self) -> &crate::cheats::CheatBook {
+        self.core.bus.cheat_book()
+    }
 }
 
 impl tendy_core::Machine for GbaMachine {

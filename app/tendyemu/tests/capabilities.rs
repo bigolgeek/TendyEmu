@@ -365,7 +365,13 @@ fn capabilities_nsf() {
 #[test]
 fn capabilities_snes() {
     let machine = SnesMachine::new(snes_rom()).expect("a LoROM cartridge boots");
-    assert_caps(machine.capabilities(), &[Capability::ChannelMask], "SNES");
+    // #47: the SNES core now applies Game Genie and Pro Action Replay codes through the shared
+    // Cheats page, so the row is offered.
+    assert_caps(
+        machine.capabilities(),
+        &[Capability::ChannelMask, Capability::Cheats],
+        "SNES",
+    );
 }
 
 #[test]
