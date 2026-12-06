@@ -484,3 +484,66 @@ fn the_display_options_are_settings_and_survive_a_restart() {
         "no game runs, so no 4:3"
     );
 }
+
+#[test]
+fn the_crop_rows_shrink_the_nes_picture_and_its_window() {
+    let scratch = Scratch::new("crop-rows");
+    let paths = scratch.paths();
+    let rom = scratch.rom("crop.nes", &nes_rom());
+    let mut app = App::new(paths.clone());
+    app.open(&rom).expect("the built NES cartridge opens");
+    assert_eq!(
+        app.frame().map(|frame| (frame.width, frame.height)),
+        Some((256, 240))
+    );
+
+    let index = |app: &App, label: &str| {
+        display::rows(app)
+            .iter()
+            .position(|row| row.label == label)
+            .unwrap_or_else(|| panic!("the Video page holds `{label}`"))
+    };
+    for label in ["Crop top", "Crop bottom", "Crop sides"] {
+        let at = index(&app, label);
+        for _ in 0..8 {
+            assert!(
+                display::on_row(&mut app, at, RowAct::Step(Direction::Right)),
+                "{label} steps"
+            );
+        }
+    }
+    let frame = app.frame().expect("a running game");
+    assert_eq!(
+        (frame.width, frame.height),
+        (240, 224),
+        "eight pixels off each edge"
+    );
+
+    // Remembered: a new app opens the same game cropped, and the window follows the picture.
+    let mut restarted = App::new(paths.clone());
+    restarted.open(&rom).expect("the cartridge opens again");
+    let options = display::options(&restarted);
+    assert_eq!(
+        (options.crop_top, options.crop_bottom, options.crop_side),
+        (8, 8, 8)
+    );
+    let picture = restarted
+        .frame()
+        .map(|frame| Picture::from_frame((frame.width, frame.height)))
+        .expect("a running game");
+    assert_eq!(
+        picture,
+        Picture {
+            width: 240,
+            height: 224
+        }
+    );
+    assert_eq!(
+        display::window_size(picture, &options),
+        (
+            240 * options.scale as i32,
+            224 * options.scale as i32 + BAR_H as i32
+        ),
+        "the window follows the cropped picture"
+    );
+}

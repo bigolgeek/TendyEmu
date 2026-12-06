@@ -255,3 +255,67 @@ fn a_unif_board_this_crate_cannot_build_is_named() {
         "the refusal names the board: {err}"
     );
 }
+
+#[test]
+fn cropping_the_overscan_hides_pixels_and_changes_no_emulated_state() {
+    let mut control = cart();
+    let mut machine = cart();
+    for _ in 0..3 {
+        control.run_frame();
+        machine.run_frame();
+    }
+    let full: Vec<u8> = machine.frame().rgba.to_vec();
+    assert_eq!(full.len(), 256 * 240 * 4);
+
+    machine.set_crop(8, 8, 8);
+    assert_eq!(
+        machine.crop(),
+        tendy_nes::Crop {
+            top: 8,
+            bottom: 8,
+            side: 8
+        }
+    );
+    let frame = machine.frame();
+    assert_eq!(
+        (frame.width, frame.height),
+        (240, 224),
+        "the window shrinks"
+    );
+    let cropped = frame.rgba.to_vec();
+    for row in 0..224 {
+        let start = ((row + 8) * 256 + 8) * 4;
+        assert_eq!(
+            &cropped[row * 240 * 4..(row + 1) * 240 * 4],
+            &full[start..start + 240 * 4],
+            "row {row} is the uncropped row"
+        );
+    }
+
+    // The hidden rows still emulate: a cropped machine and one that never cropped produce the
+    // same picture from here on.
+    machine.run_frame();
+    control.run_frame();
+    assert_eq!(
+        machine.frame_checksum(),
+        control.frame_checksum(),
+        "the crop changed emulated state"
+    );
+}
+
+#[test]
+fn a_crop_that_would_hide_the_whole_picture_keeps_one_row_and_two_columns() {
+    let mut machine = cart();
+    machine.set_crop(u32::MAX, u32::MAX, u32::MAX);
+    assert_eq!(
+        machine.crop(),
+        tendy_nes::Crop {
+            top: 239,
+            bottom: 0,
+            side: 127
+        }
+    );
+    let frame = machine.frame();
+    assert_eq!((frame.width, frame.height), (2, 1));
+    assert_eq!(frame.rgba.len(), 2 * 4);
+}

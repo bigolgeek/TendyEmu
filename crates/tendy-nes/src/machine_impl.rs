@@ -40,6 +40,12 @@ pub struct NesMachine {
     pub nes: Nes,
     /// The RGBA picture `frame()` fills.
     rgba: Vec<u8>,
+    /// The cropped window `frame()` returns while [`Crop`] hides anything: whole rows of the
+    /// picture above, rejoined, so the buffer is contiguous.
+    cropped: Vec<u8>,
+    /// The overscan window the display hides. Display only: `frame()` reads the PPU picture
+    /// through it, and nothing behind it stops running.
+    crop: Crop,
     /// Frames run since power-on.
     frames: u64,
     /// The last channel mask, so unmuting can restore each channel's own gain.
@@ -58,6 +64,38 @@ pub struct NesMachine {
     vs: bool,
     /// Whether the image is an NSF file rather than a cartridge.
     nsf: bool,
+}
+
+/// Pixels of the PPU picture the window hides: the rows a television's overscan cut off.
+///
+/// The PPU always renders 256x240 and the emulated machine never sees this struct: it is the
+/// front end's window over the finished picture, so a hidden row or column is still drawn by the
+/// PPU, still read by sprite-zero hits and still part of a save state.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Crop {
+    /// Rows hidden at the top of the picture.
+    pub top: u32,
+    /// Rows hidden at the bottom.
+    pub bottom: u32,
+    /// Columns hidden at each side.
+    pub side: u32,
+}
+
+impl Crop {
+    /// No crop: the whole 256x240 picture.
+    pub const NONE: Crop = Crop {
+        top: 0,
+        bottom: 0,
+        side: 0,
+    };
+
+    /// The same crop, held to a window at least one pixel high and two wide.
+    fn clamped(self) -> Crop {
+        let top = self.top.min(crate::SCREEN_HEIGHT as u32 - 1);
+        let bottom = self.bottom.min(crate::SCREEN_HEIGHT as u32 - 1 - top);
+        let side = self.side.min((crate::SCREEN_WIDTH as u32 - 1) / 2);
+        Crop { top, bottom, side }
+    }
 }
 
 impl NesMachine {
@@ -109,6 +147,8 @@ impl NesMachine {
         let palette = *palette::builtin_rgba_table(nes.region());
         Ok(NesMachine {
             rgba: vec![0; crate::SCREEN_WIDTH * crate::SCREEN_HEIGHT * 4],
+            cropped: Vec::new(),
+            crop: Crop::NONE,
             nes,
             frames: 0,
             mask: 0xFF,
@@ -142,6 +182,24 @@ impl NesMachine {
     /// Whether an FDS disk image is loaded.
     pub fn is_disk(&self) -> bool {
         self.nes.bus.cart().disk_side().is_some()
+    }
+
+    /// The overscan window the display hides, held to at least one visible pixel.
+    pub fn crop(&self) -> Crop {
+        self.crop
+    }
+
+    /// Hide `top`, `bottom` and `side` pixels of the picture, display only.
+    ///
+    /// This is the front end's window over the finished picture, not an emulator setting: the PPU
+    /// keeps drawing every row and column, so a hidden one still costs its cycles and a game's
+    /// raster effects, sprite-zero hit and save state are unchanged (NESdev wiki, "PPU
+    /// rendering": the visible picture is 240 lines inside the 241-drawn-line frame, and the
+    /// top and bottom ones are what a television's overscan hides). A crop that would hide the
+    /// whole picture is held to one row and two columns, so `frame()` never returns an empty
+    /// buffer.
+    pub fn set_crop(&mut self, top: u32, bottom: u32, side: u32) {
+        self.crop = Crop { top, bottom, side }.clamped();
     }
 }
 
@@ -240,11 +298,28 @@ impl Machine for NesMachine {
             &self.palette,
             &mut self.rgba,
         );
-        Frame::new(
-            crate::SCREEN_WIDTH as u32,
-            crate::SCREEN_HEIGHT as u32,
-            &self.rgba,
-        )
+        let crop = self.crop;
+        if crop == Crop::NONE {
+            return Frame::new(
+                crate::SCREEN_WIDTH as u32,
+                crate::SCREEN_HEIGHT as u32,
+                &self.rgba,
+            );
+        }
+        // A window over the converted picture: whole rows of `rgba` copied without the hidden
+        // columns. Nothing here touches the PPU, so the crop is display only.
+        let x0 = crop.side as usize;
+        let y0 = crop.top as usize;
+        let width = crate::SCREEN_WIDTH - 2 * x0;
+        let height = crate::SCREEN_HEIGHT - y0 - crop.bottom as usize;
+        self.cropped.clear();
+        self.cropped.reserve(width * height * 4);
+        for row in y0..y0 + height {
+            let start = (row * crate::SCREEN_WIDTH + x0) * 4;
+            self.cropped
+                .extend_from_slice(&self.rgba[start..start + width * 4]);
+        }
+        Frame::new(width as u32, height as u32, &self.cropped)
     }
 
     fn frame_checksum(&self) -> u64 {

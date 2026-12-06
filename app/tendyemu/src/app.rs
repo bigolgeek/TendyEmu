@@ -676,6 +676,24 @@ impl App {
         self.fast_forward = false;
         self.picture = None;
         self.menu.close();
+        self.apply_crop();
+    }
+
+    /// Applies the drawer's overscan rows to the running NES picture.
+    ///
+    /// The crop is the machine's window over its finished picture, display only: the PPU keeps
+    /// drawing every row and column, so this stores three numbers and the next `frame()` is the
+    /// cropped one. Other systems have no overscan rows, so there is nothing to apply.
+    pub(crate) fn apply_crop(&mut self) {
+        if self.system != Some(SystemKind::Nes) {
+            return;
+        }
+        let options = display::options(self);
+        if let Some(machine) = self.machine.as_mut()
+            && let Some(nes) = machine.as_any_mut().downcast_mut::<tendy_nes::NesMachine>()
+        {
+            nes.set_crop(options.crop_top, options.crop_bottom, options.crop_side);
+        }
     }
 
     /// Writes the battery and forgets the game. A file that was never opened has nothing to write.

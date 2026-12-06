@@ -47,7 +47,7 @@ full, including the settings that only appeared in its config file.
 | Fullscreen | yes | `Video > Fullscreen` |
 | Aspect: square pixels or 4:3 | yes | `Video > Aspect` |
 | Integer scale | yes | `Video > Integer scale` |
-| Crop top, bottom and side | gap | overscan rows cannot be hidden — #104 |
+| Crop top, bottom and side | yes | `Video > Crop top`, `Video > Crop bottom`, `Video > Crop sides`; the window follows the smaller picture and a hidden row still runs (`test:crates/tendy-nes/tests/it/machine.rs::cropping_the_overscan_hides_pixels_and_changes_no_emulated_state`) — #104 |
 | Palette: built-in, generated NTSC, or a .pal file | gap | no palette row; the core takes a table but nothing sets it — #105 |
 | NTSC composite filter | gap | no filter row — #50 |
 | Sprite limit switch, display only | gap | the core draws eight sprites a line with no override — #105 |

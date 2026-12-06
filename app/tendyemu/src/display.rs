@@ -127,6 +127,12 @@ pub struct DisplayOptions {
     pub integer_scale: bool,
     /// Square pixels or a 4:3 box.
     pub aspect: Aspect,
+    /// Rows of overscan hidden at the top of an NES picture.
+    pub crop_top: u32,
+    /// Rows hidden at the bottom.
+    pub crop_bottom: u32,
+    /// Columns hidden at each side.
+    pub crop_side: u32,
     /// The status bar takes `BAR_H` off the bottom.
     pub bar: bool,
 }
@@ -138,6 +144,9 @@ impl DisplayOptions {
         fullscreen: false,
         integer_scale: true,
         aspect: Aspect::Square,
+        crop_top: 0,
+        crop_bottom: 0,
+        crop_side: 0,
         bar: true,
     };
 
@@ -175,10 +184,28 @@ pub fn options(app: &App) -> DisplayOptions {
             Some("4:3") => Aspect::Four3,
             _ => Aspect::Square,
         },
+        crop_top: number(value("crop_top")),
+        crop_bottom: number(value("crop_bottom")),
+        crop_side: number(value("crop_side")),
         bar: on("status_bar", true),
     }
     .clamped()
 }
+
+/// The overscan rows a value names: the `crop_*` keys, and a missing or unreadable one as 0.
+///
+/// The ceiling is [`MAX_CROP`]; the core holds the window to at least one visible pixel, so a
+/// user setting that would hide the picture still shows a row.
+fn number(value: Option<String>) -> u32 {
+    value
+        .and_then(|word| word.parse::<u32>().ok())
+        .unwrap_or(0)
+        .min(MAX_CROP)
+}
+
+/// The most rows or columns one crop row may hide: half the NES picture, so the three rows
+/// together cannot talk the window into an empty buffer.
+pub const MAX_CROP: u32 = 120;
 
 /// The DPI factor to divide and multiply by, with the values that cannot mean a display (`0`, a
 /// negative, `NaN`, `inf`) read as 1.
@@ -353,6 +380,9 @@ pub enum DisplayRow {
     Fullscreen,
     IntegerScale,
     Aspect,
+    CropTop,
+    CropBottom,
+    CropSide,
 }
 
 /// The rows this picture gets, in drawer order.
@@ -367,6 +397,11 @@ pub fn row_list(system: Option<SystemKind>) -> Vec<DisplayRow> {
     }
     if system == Some(SystemKind::Nes) {
         rows.push(DisplayRow::Aspect);
+        rows.extend([
+            DisplayRow::CropTop,
+            DisplayRow::CropBottom,
+            DisplayRow::CropSide,
+        ]);
     }
     rows
 }
@@ -405,6 +440,24 @@ pub fn rows(app: &App) -> Vec<Row> {
                     .to_string(),
                     RowKind::Choice,
                     "Square pixels, or the 4:3 shape of the set the NES was made for.",
+                ),
+                DisplayRow::CropTop => (
+                    "Crop top",
+                    format!("{} px", options.crop_top),
+                    RowKind::Choice,
+                    "Rows of overscan hidden at the top; the hidden rows still run.",
+                ),
+                DisplayRow::CropBottom => (
+                    "Crop bottom",
+                    format!("{} px", options.crop_bottom),
+                    RowKind::Choice,
+                    "Rows of overscan hidden at the bottom; the hidden rows still run.",
+                ),
+                DisplayRow::CropSide => (
+                    "Crop sides",
+                    format!("{} px", options.crop_side),
+                    RowKind::Choice,
+                    "Columns hidden at each side; the hidden columns still run.",
                 ),
             };
             Row {
@@ -450,9 +503,20 @@ pub fn stepped(options: DisplayOptions, row: DisplayRow, act: &RowAct) -> Option
                 Aspect::Four3 => Aspect::Square,
             }
         }
+        DisplayRow::CropTop => next.crop_top = stepped_crop(options.crop_top, direction),
+        DisplayRow::CropBottom => next.crop_bottom = stepped_crop(options.crop_bottom, direction),
+        DisplayRow::CropSide => next.crop_side = stepped_crop(options.crop_side, direction),
     }
     let next = next.clamped();
     (next != options).then_some(next)
+}
+
+/// One crop row's next value: a pixel a step, held to `0..=MAX_CROP`.
+fn stepped_crop(value: u32, direction: Direction) -> u32 {
+    match direction {
+        Direction::Left => value.saturating_sub(1),
+        Direction::Right => (value + 1).min(MAX_CROP),
+    }
 }
 
 /// A DISPLAY row's action: writes the value to the section that owns the key.
@@ -481,9 +545,25 @@ pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
             }
             .to_string(),
         ),
+        DisplayRow::CropTop => (SystemKind::Nes.key(), "crop_top", next.crop_top.to_string()),
+        DisplayRow::CropBottom => (
+            SystemKind::Nes.key(),
+            "crop_bottom",
+            next.crop_bottom.to_string(),
+        ),
+        DisplayRow::CropSide => (
+            SystemKind::Nes.key(),
+            "crop_side",
+            next.crop_side.to_string(),
+        ),
     };
     match config::write_value(app.paths(), section, key, &value) {
-        Ok(()) => true,
+        Ok(()) => {
+            // The crop is the machine's own window over its picture, so the running core has to
+            // hear about a change; the next frame is the cropped one.
+            app.apply_crop();
+            true
+        }
         Err(why) => {
             app.show_notice(format!("display setting not written: {why}"), true);
             false
@@ -651,9 +731,28 @@ mod tests {
                 DisplayRow::Scale,
                 DisplayRow::Fullscreen,
                 DisplayRow::IntegerScale,
-                DisplayRow::Aspect
+                DisplayRow::Aspect,
+                DisplayRow::CropTop,
+                DisplayRow::CropBottom,
+                DisplayRow::CropSide
             ]
         );
+        for system in [
+            None,
+            Some(SystemKind::Gb),
+            Some(SystemKind::Gba),
+            Some(SystemKind::Snes),
+            Some(SystemKind::N64),
+        ] {
+            let rows = row_list(system);
+            assert!(
+                !rows.iter().any(|row| matches!(
+                    row,
+                    DisplayRow::CropTop | DisplayRow::CropBottom | DisplayRow::CropSide
+                )),
+                "only the NES picture has rows to crop: {system:?}"
+            );
+        }
         assert_eq!(
             row_list(Some(SystemKind::Gba)),
             vec![DisplayRow::Scale, DisplayRow::Fullscreen],
