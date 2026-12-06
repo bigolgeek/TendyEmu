@@ -219,7 +219,7 @@ fn default_path_reproduces_the_pre_s2_bytes() {
                 + EXPANSION_STATE_BYTES,
             "{label}: save_state length"
         );
-        assert_eq!(&got.state[4..6], &[12, 0], "{label}: STATE_VERSION 12");
+        assert_eq!(&got.state[4..6], &[13, 0], "{label}: STATE_VERSION 13");
         assert_eq!(
             got.state[WARMUP_STATE_OFFSET], 0,
             "{label}: a default console's warm-up is off"

@@ -106,7 +106,7 @@ fn detached_state_is_the_attached_layout_with_a_zero_presence_byte() {
     let mut nes = Nes::new(&rom()).expect("build console");
     nes.run_frame();
     let plain = nes.save_state();
-    assert_eq!(&plain[4..6], &[12, 0], "STATE_VERSION 12");
+    assert_eq!(&plain[4..6], &[13, 0], "STATE_VERSION 13");
     nes.bus.attach_four_score();
     let attached = nes.save_state();
     assert_eq!(

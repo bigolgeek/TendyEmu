@@ -9,6 +9,7 @@ use tendy_nes::console::{ConsoleConfig, Quirks};
 use tendy_nes::cpu::Bus;
 use tendy_nes::nes::Nes;
 use tendy_nes::nsf::{NMI_ENTRY, Nsf, NsfBoard, NsfError, NsfHeader, NsfInfo, RESET_ENTRY};
+use tendy_nes::state::{STATE_VERSION, StateError};
 
 /// A single-song, 2A03, NTSC, standard-speed NSF header with `program` after it.
 fn nsf(load: u16, init: u16, play: u16, program: &[u8]) -> Vec<u8> {
@@ -249,6 +250,27 @@ fn an_mmc5_tune_plays_through_the_chip_core() {
     assert!(
         without < 0.01,
         "a 2A03-only tune stays under the audible floor: {without} vs {with_chip}"
+    );
+}
+
+#[test]
+fn a_state_from_the_previous_layout_version_is_refused_by_the_version_it_names() {
+    let rom = nsf(0x8000, 0x8000, 0x9000, &contract_program());
+    let mut nes = boot(&rom, 1);
+    for _ in 0..5 {
+        nes.run_frame();
+    }
+    let mut old = nes.save_state();
+    assert_eq!(
+        &old[4..6],
+        &STATE_VERSION.to_le_bytes(),
+        "the state names this build's layout version"
+    );
+    old[4..6].copy_from_slice(&(STATE_VERSION - 1).to_le_bytes());
+    assert_eq!(
+        nes.load_state(&old),
+        Err(StateError::BadVersion(STATE_VERSION - 1)),
+        "an older layout is refused on its number, not misparsed"
     );
 }
 
