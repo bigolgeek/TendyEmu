@@ -107,10 +107,11 @@ fn top_level_is_the_gb_apps_rows() {
             "Video",
             "Audio",
             "Input",
+            "Link",
             "Emulation",
             "Quit",
         ],
-        "the old app's nine top-level rows, minus Link, which the parity table records as a gap"
+        "the old app's nine top-level rows"
     );
 }
 

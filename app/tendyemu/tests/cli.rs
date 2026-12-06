@@ -190,7 +190,7 @@ fn the_flags_this_wave_added_parse_and_a_bad_value_names_its_flag() {
     ]))
     .expect("every flag the wave added is read");
     assert!(command.cgb);
-    assert_eq!(command.link_role.as_deref(), Some("server"));
+    assert_eq!(command.link_role.as_deref(), Some("host"));
     assert_eq!(command.link_port, Some(8765));
     assert!(command.trace_pc);
     assert_eq!(command.trace_swi, Some(4));
@@ -284,7 +284,7 @@ fn the_start_flags_write_the_settings_they_name() {
     assert_eq!(file.get("gb", "boot_rom"), Some(boot.as_str()));
     assert_eq!(file.get("gb", "boot_choice"), Some("file"));
     assert_eq!(file.get("gb", "console"), Some("cgb"));
-    assert_eq!(file.get("gb", "link_role"), Some("client"));
+    assert_eq!(file.get("gb", "link_role"), Some("player2"));
     assert_eq!(file.get("gb", "link_port"), Some("9000"));
     assert_eq!(file.get("nes", "palette"), Some("composite"));
     assert_eq!(file.get("nes", "four_score"), Some("true"));

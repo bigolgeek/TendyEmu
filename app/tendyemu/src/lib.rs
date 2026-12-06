@@ -17,6 +17,7 @@ pub mod gamepad;
 pub mod games;
 pub mod headless;
 pub mod keys;
+pub mod link;
 pub mod loader;
 pub mod menu;
 pub mod msu1;

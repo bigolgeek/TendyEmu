@@ -749,6 +749,8 @@ impl App {
         self.picture = None;
         self.menu.close();
         self.apply_video();
+        // #98: a Game Boy opens on the cable the settings name.
+        crate::link::on_open(self);
     }
 
     /// Applies the drawer's video rows to the running NES picture: the overscan crop, the
@@ -930,6 +932,7 @@ impl App {
         settings::on_frame(self);
         switch::on_frame(self);
         nsf::on_frame(self);
+        crate::link::on_frame(self);
         display::on_frame(self);
         caps::on_frame(self);
         crate::paths::on_frame(self);
@@ -1010,6 +1013,7 @@ impl App {
             Module::Settings => settings::on_row(self, at.index, act),
             Module::Disk => disk::on_row(self, at.index, act),
             Module::Nsf => nsf::on_row(self, at.index, act),
+            Module::Link => crate::link::on_row(self, at.index, act),
             Module::Timing => timing::on_row(self, at.index, act),
             Module::Paths => crate::paths::on_row(self, at.index, act),
             Module::Games => games::on_row(self, at.index, act),
