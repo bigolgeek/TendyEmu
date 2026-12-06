@@ -320,7 +320,7 @@ fn state_round_trips_8mb_rdram() {
 
     // Check section breakdown sums to encode_state().len().
     let sections = machine.state_sections();
-    assert_eq!(sections.len(), 19);
+    assert_eq!(sections.len(), 20);
     let raw_blob = machine.encode_state();
     let section_sum: usize = sections.iter().map(|s| s.bytes).sum();
     assert_eq!(section_sum, raw_blob.len());

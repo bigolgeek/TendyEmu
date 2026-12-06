@@ -540,7 +540,7 @@ fn older_state_refused_with_its_version_the_version_read_and_the_release() {
             n64_rom(),
             2,
             "refused: this save state is an older version: it holds Nintendo 64 layout 2, this \
-             build reads 3, and no TendyEmu release is recorded as reading it — save a new state",
+             build reads 4, and no TendyEmu release is recorded as reading it — save a new state",
         ),
     ];
     for (system, name, bytes, older, text) in cases {

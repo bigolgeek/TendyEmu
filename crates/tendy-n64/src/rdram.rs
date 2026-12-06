@@ -70,6 +70,23 @@ impl Refresh {
     pub const fn blocked(&self) -> u32 {
         self.blocked
     }
+
+    /// Writes the refresh phase (cycles to the next broadcast, cycles left in the burst) into `w`.
+    pub fn save_state(&self, w: &mut StateWriter) {
+        w.u64(self.to_hsync);
+        w.u32(self.blocked);
+    }
+
+    /// Reads a refresh phase written by [`Refresh::save_state`], validating it before it is used.
+    pub fn load_state(r: &mut StateReader<'_>) -> Result<Self, StateError> {
+        let to_hsync = r.u64()?;
+        let blocked = r.u32()?;
+        // `tick` never leaves the phase at zero or a burst longer than `tRetryRefreshClean`.
+        if to_hsync == 0 || blocked > REFRESH_BLOCK_CYCLES {
+            return Err(StateError::BadValue);
+        }
+        Ok(Self { to_hsync, blocked })
+    }
 }
 
 impl Default for Refresh {
@@ -865,5 +882,36 @@ impl Rdram {
         rdram.written_pages.load_state(r)?;
         rdram.read_pages.get_mut().load_state(r)?;
         Ok(rdram)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The refresh phase round-trips, and a phase `tick` can never produce is refused.
+    #[test]
+    fn refresh_state_round_trips_and_refuses_an_impossible_phase() {
+        let mut phase = Refresh::new();
+        phase.tick(1_000, POWER_ON_HSYNC_CYCLES);
+        let mut w = StateWriter::new();
+        phase.save_state(&mut w);
+        let bytes = w.finish();
+        assert_eq!(bytes.len(), 12, "u64 cycles to HSYNC + u32 burst cycles");
+        assert_eq!(
+            Refresh::load_state(&mut StateReader::new(&bytes)),
+            Ok(phase)
+        );
+
+        // Cycles to the next broadcast are never zero, and a burst never outlasts its window.
+        for (at, len) in [(0, 8), (8, 4)] {
+            let mut bad = bytes.clone();
+            bad[at..at + len].fill(if at == 0 { 0 } else { 81 });
+            assert_eq!(
+                Refresh::load_state(&mut StateReader::new(&bad)),
+                Err(StateError::BadValue),
+                "byte {at}"
+            );
+        }
     }
 }

@@ -448,8 +448,15 @@ mod tests {
         assert_eq!(machine.battery_body(), Some(save));
 
         // Frame, audio drain, and save-state round-trip via raw core blob.
+        // A frame closes on the first instruction whose cycles reach the field length, so it
+        // returns one NTSC field plus at most one instruction's fetch (a cached line fill that
+        // is Nacked by a `SetRR` burst waits up to `REFRESH_BLOCK_CYCLES`).
         let cycles = machine.run_frame();
-        assert_eq!(cycles, 1_562_500);
+        let overshoot = crate::cpu::cache::I_FILL + crate::rdram::REFRESH_BLOCK_CYCLES;
+        assert!(
+            (1_562_500..=1_562_500 + overshoot).contains(&cycles),
+            "one field: {cycles}"
+        );
         assert_eq!(machine.frames(), 1);
         let frame = machine.frame();
         assert_eq!((frame.width, frame.height), (320, 240));

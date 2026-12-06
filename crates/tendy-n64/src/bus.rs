@@ -166,6 +166,14 @@ impl N64Bus {
     /// by `cycles` CPU cycles.
     #[inline]
     pub fn tick(&mut self, cycles: u64) {
+        self.tick_peripherals(cycles);
+        self.advance_refresh(cycles);
+    }
+
+    /// Advances every peripheral `tick` does except the RI refresh clock, which a batched bus
+    /// keeps current itself ([`N64Bus::advance_refresh`]).
+    #[inline]
+    pub(crate) fn tick_peripherals(&mut self, cycles: u64) {
         self.pi.tick(
             cycles,
             &mut self.rdram,
@@ -174,7 +182,6 @@ impl N64Bus {
             &mut self.mi,
         );
         self.vi.tick(cycles, &mut self.mi);
-        self.refresh.tick(cycles, self.vi.hsync_cycles());
         self.si.tick(
             cycles,
             &mut self.rdram,
@@ -187,6 +194,14 @@ impl N64Bus {
         self.rsp
             .tick(cycles, &mut self.rdram, &mut self.rdp, &mut self.mi);
         self.rdp.tick(cycles, &mut self.mi);
+    }
+
+    /// Advances the RI auto-refresh phase alone. The phase decides whether a cache fill is
+    /// Nacked, so a batched bus advances it to the batch's cycle position before sampling a
+    /// fill's cost; otherwise the batch would charge the phase it started with.
+    #[inline]
+    pub(crate) fn advance_refresh(&mut self, cycles: u64) {
+        self.refresh.tick(cycles, self.vi.hsync_cycles());
     }
 
     /// Applies every non-CPU RDRAM access recorded since the last CPU access to the
@@ -224,6 +239,17 @@ impl N64Bus {
     #[inline]
     pub(crate) fn set_stall_cycles(&mut self, cycles: u64) {
         self.stall_cycles = cycles;
+    }
+
+    /// The RI auto-refresh phase, encoded as the state's `refresh` section.
+    #[inline]
+    pub(crate) const fn refresh(&self) -> &Refresh {
+        &self.refresh
+    }
+
+    #[inline]
+    pub(crate) fn set_refresh(&mut self, refresh: Refresh) {
+        self.refresh = refresh;
     }
 
     /// Resets all memory and peripheral registers while preserving RDRAM capacity and loaded ROM.

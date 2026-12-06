@@ -15,7 +15,7 @@ use crate::mi::Mi;
 use crate::pi::Pi;
 use crate::pif::{JoybusDevice, Pif};
 use crate::rdp::Rdp;
-use crate::rdram::{EXPANSION_RDRAM_BYTES, Rdram};
+use crate::rdram::{EXPANSION_RDRAM_BYTES, Rdram, Refresh};
 use crate::ri::Ri;
 use crate::rsp::{Rsp, RspMode, SP_STATUS_HALT};
 use crate::save::CartSave;
@@ -507,6 +507,8 @@ impl Machine {
 
         self.bus.rdram.save_state(&mut w);
         section!("rdram");
+        self.bus.refresh().save_state(&mut w);
+        section!("refresh");
         self.bus.ri.save_state(&mut w);
         section!("ri");
         self.bus.mi.save_state(&mut w);
@@ -575,6 +577,7 @@ impl Machine {
 
         let rdram = Rdram::load_state(&mut r)?;
         debug_assert!(rdram.len() == BASE_RDRAM_BYTES || rdram.len() == EXPANSION_RDRAM_BYTES);
+        let refresh = Refresh::load_state(&mut r)?;
         let ri = Ri::load_state(&mut r)?;
         let mi = Mi::load_state(&mut r)?;
         let pi = Pi::load_state(&mut r)?;
@@ -618,6 +621,7 @@ impl Machine {
 
         self.cpu = cpu;
         self.bus.rdram = rdram;
+        self.bus.set_refresh(refresh);
         self.bus.caches = caches;
         self.bus.ri = ri;
         self.bus.mi = mi;
@@ -790,6 +794,8 @@ struct BatchedBus<'a> {
     pending_cycles: u64,
     next_event: u64,
     dirty: bool,
+    /// Cycles of `pending_cycles` already applied to the RI refresh clock (see `sync_refresh`).
+    refresh_done: u64,
 }
 
 impl<'a> BatchedBus<'a> {
@@ -801,14 +807,30 @@ impl<'a> BatchedBus<'a> {
             pending_cycles: 0,
             next_event,
             dirty: false,
+            refresh_done: 0,
+        }
+    }
+
+    /// Brings the RI refresh clock up to the batch's cycle position. The refresh phase decides
+    /// whether a cache fill is Nacked, so sampling it without this charges every fill in the
+    /// batch the phase the batch started with — and a frame then ends on a different
+    /// instruction from the one the direct bus (`Machine::step`) reaches.
+    #[inline]
+    fn sync_refresh(&mut self) {
+        if self.pending_cycles > self.refresh_done {
+            self.bus
+                .advance_refresh(self.pending_cycles - self.refresh_done);
+            self.refresh_done = self.pending_cycles;
         }
     }
 
     #[inline]
     fn flush(&mut self) {
         if self.pending_cycles > 0 {
-            self.bus.tick(self.pending_cycles);
+            self.bus.tick_peripherals(self.pending_cycles);
+            self.sync_refresh();
             self.pending_cycles = 0;
+            self.refresh_done = 0;
         }
     }
 
@@ -951,11 +973,13 @@ impl Bus for BatchedBus<'_> {
 
     #[inline(always)]
     fn fetch_cycles(&mut self, vaddr: u64, paddr: u32) -> u32 {
+        self.sync_refresh();
         self.bus.fetch_cycles(vaddr, paddr)
     }
 
     #[inline(always)]
     fn data_cycles(&mut self, vaddr: u64, store: bool) -> u32 {
+        self.sync_refresh();
         self.bus.data_cycles(vaddr, store)
     }
 
