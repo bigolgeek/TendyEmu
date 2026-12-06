@@ -291,6 +291,8 @@ pub enum Module {
     Config,
     Settings,
     Timing,
+    /// Run-ahead, shared by every proven core (#49).
+    RunAhead,
     Paths,
     Games,
     States,
@@ -331,6 +333,7 @@ impl Module {
         Module::Settings,
         Module::Disk,
         Module::Timing,
+        Module::RunAhead,
         Module::Paths,
         Module::Games,
         Module::FirstRun,
@@ -360,6 +363,7 @@ impl Module {
             | Module::Settings
             | Module::Disk
             | Module::Timing
+            | Module::RunAhead
             | Module::Paths
             | Module::Games
             | Module::Logs
@@ -386,6 +390,7 @@ impl Module {
             Module::Logs => "LOGS",
             Module::NesTools => "TOOLS",
             Module::Timing => "SPEED",
+            Module::RunAhead => "RUN-AHEAD",
             Module::Paths => "FOLDERS",
             Module::Games => "THIS GAME",
             Module::States => "STATE",
@@ -629,6 +634,7 @@ fn module_rows(app: &App, module: Module) -> Vec<Row> {
         Module::Logs => crate::nes_log::rows(app),
         Module::NesTools => crate::tools::rows(app),
         Module::Timing => crate::timing::rows(app),
+        Module::RunAhead => crate::runahead::rows(app),
         Module::Paths => crate::paths::rows(app),
         Module::Games => crate::games::rows(app),
         Module::States => crate::states::rows(app),

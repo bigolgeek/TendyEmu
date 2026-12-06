@@ -134,7 +134,8 @@ impl tendy_core::Machine for GbaMachine {
             .with(Capability::Link)
             .with(Capability::Debugger)
             .with(Capability::Trace)
-            // #50: the shared CRT pass and shader draw over every system's picture.
+            // #49/#50: run-ahead, and the shared CRT pass and shader over every system's picture.
+            .with(Capability::RunAhead)
             .with(Capability::CrtNtsc)
             .with(Capability::Shaders)
     }

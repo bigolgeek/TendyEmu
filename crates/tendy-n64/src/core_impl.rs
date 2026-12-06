@@ -148,7 +148,8 @@ impl Machine for N64Machine {
             .with(Capability::AnalogStick)
             .with(Capability::FourPlayers)
             .with(Capability::Rumble)
-            // #50: the shared CRT pass and shader draw over every system's picture.
+            // #49/#50: run-ahead, and the shared CRT pass and shader over every system's picture.
+            .with(Capability::RunAhead)
             .with(Capability::CrtNtsc)
             .with(Capability::Shaders);
         if (0..NUM_PORTS as u8)

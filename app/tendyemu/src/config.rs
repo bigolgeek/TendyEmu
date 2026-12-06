@@ -79,6 +79,9 @@ const APP_KEYS: &[Spec] = &[
     spec("frameskip", Kind::Choice(&["off", "auto"]), "off"),
     // #150: the Video page's swap-interval switch, shared by every system.
     spec("vsync", Kind::Bool, "true"),
+    // #49: run-ahead, shared by every system; a system section may repeat it (an old
+    // `[nes] run_ahead` wins for the NES, and the drawer row writes it back where it was).
+    spec("run_ahead", Kind::Int, "0"),
     // #50: the CRT pass, shared by every system. The older `[nes] crt*` keys are still read as a
     // fallback (`crate::crt::params`), so a file written before the move keeps its picture.
     spec("crt", Kind::Text, "off"),
