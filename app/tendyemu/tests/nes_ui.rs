@@ -280,6 +280,12 @@ fn a_four_score_offers_four_players_and_four_pads() {
         .expect("a plain cartridge opens");
     assert!(app.capabilities().has(Capability::FourPlayers));
 
+    // With pads 3 and 4 empty, a real Four Score answers 0 on the second byte; a plain joypad's
+    // port has run out of bits there and shifts in 1s, which is what tells the adapter from the
+    // two-pad route.
+    let empty = shift_port(&mut app, 0x4016, 24);
+    assert_eq!(empty[9], 0, "an empty pad 3 reads 0, not an exhausted joypad's 1");
+
     let machine = app.machine_mut().expect("a game is running");
     machine.set_buttons_for(1, tendy_core::Buttons::A);
     machine.set_buttons_for(2, tendy_core::Buttons::A);
