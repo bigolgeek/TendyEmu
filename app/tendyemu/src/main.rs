@@ -68,6 +68,8 @@ async fn run(command: Command) {
 
     let mut texture: Option<Texture2D> = None;
     let mut picture_size = (0u16, 0u16);
+    // The last filtered picture, for the LCD filter's ghost setting.
+    let mut ghost: Vec<u8> = Vec::new();
     let mut follower = Follower::new();
     // The window is created windowed; the first pass asks the display for its mode, so a
     // remembered `fullscreen = true` (or `--fullscreen`) really starts fullscreen.
@@ -102,21 +104,47 @@ async fn run(command: Command) {
         clear_background(draw::BG);
 
         if let Some(frame) = app.frame() {
-            let (width, height) = (frame.width as u16, frame.height as u16);
+            let native = Picture::from_frame((frame.width, frame.height));
+            // #91: a filter draws the picture through a buffer of its own, one filter cell to a
+            // whole number of window pixels; with no filter the frame goes up as the core made it.
+            let fitted = display::fit_scale(native, &options, win_w, win_h, screen_dpi_scale());
+            let cells = display::filter_scale(native, fitted, options.filter);
+            let drawn;
+            let rgba: &[u8] = if cells > 1 {
+                drawn = display::filtered(
+                    frame.rgba,
+                    frame.width,
+                    frame.height,
+                    options.filter,
+                    cells,
+                    Some(&ghost),
+                );
+                if options.filter == display::LcdFilter::GridGhost {
+                    ghost.clone_from(&drawn);
+                } else {
+                    ghost.clear();
+                }
+                &drawn
+            } else {
+                ghost.clear();
+                frame.rgba
+            };
+            let width = (frame.width * cells) as u16;
+            let height = (frame.height * cells) as u16;
             if picture_size != (width, height) || texture.is_none() {
-                let made = Texture2D::from_rgba8(width, height, frame.rgba);
+                let made = Texture2D::from_rgba8(width, height, rgba);
                 made.set_filter(FilterMode::Nearest);
                 texture = Some(made);
                 picture_size = (width, height);
             } else if let Some(texture) = &texture {
-                texture.update_from_bytes(u32::from(width), u32::from(height), frame.rgba);
+                texture.update_from_bytes(u32::from(width), u32::from(height), rgba);
             }
             // The picture's size is the machine's, never a constant: a Super Game Boy border or
             // a core that changes shape mid-game resizes the window by the same rule (#18). While
             // fullscreen the display mode owns the size.
             let picture = Picture::from_frame((u32::from(width), u32::from(height)));
             if !options.fullscreen
-                && let Some((w, h)) = follower.follow(Some(picture), options)
+                && let Some((w, h)) = follower.follow(Some(native), options)
             {
                 request_new_screen_size(w as f32, h as f32);
             }
