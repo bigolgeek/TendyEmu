@@ -469,6 +469,128 @@ pub(crate) fn thumb_rect(
     Some((x, y, w, h))
 }
 
+/// The NES debug views (#113): the panels the drawer's TOOLS group turned on, painted over the
+/// picture. The values come from `tools`, which reads the core's public viewer functions; this
+/// function only puts them on screen.
+///
+/// The two text panels sit at the picture's top left in a chip of their own so they read on any
+/// background, and the two image panels stack up from its bottom left at the picture's scale,
+/// capped at 2x so a large window does not bury the game.
+pub fn paint_tools(app: &App, picture: (u32, u32), rect: (f32, f32, f32, f32)) {
+    use crate::tools::{self, Tool};
+
+    let (x0, y0, w, h) = rect;
+    if w <= 0.0 || h <= 0.0 {
+        return;
+    }
+    let scale = (w / picture.0.max(1) as f32).clamp(1.0, 2.0);
+    let mut top = y0 + 4.0;
+    for tool in [Tool::Input, Tool::Apu] {
+        if !tool.on(app) {
+            continue;
+        }
+        let lines = tools::text(app, tool);
+        if lines.is_empty() {
+            continue;
+        }
+        let widest = lines
+            .iter()
+            .map(|line| text_width(line, TOOL_SIZE))
+            .fold(0.0f32, f32::max);
+        let chip_h = lines.len() as f32 * TOOL_LINE + 6.0;
+        draw_rectangle(
+            x0 + 4.0,
+            top,
+            widest + 10.0,
+            chip_h,
+            Color::new(0.05, 0.06, 0.08, 0.75),
+        );
+        let mut baseline = top + TOOL_SIZE + 2.0;
+        for line in &lines {
+            draw_text(line, x0 + 8.0, baseline, TOOL_SIZE, TEXT);
+            baseline += TOOL_LINE;
+        }
+        top += chip_h + 4.0;
+    }
+    // The image panels stack up from the picture's bottom edge, so the text stays on top.
+    let mut bottom = y0 + h;
+    for tool in [Tool::Pattern, Tool::Palette] {
+        if !tool.on(app) {
+            continue;
+        }
+        let Some(image) = tools::image(app, tool) else {
+            continue;
+        };
+        let (view_w, view_h) = (image.width as f32 * scale, image.height as f32 * scale);
+        bottom -= view_h + 6.0;
+        let texture = view_texture(tool, &image);
+        draw_texture_ex(
+            &texture,
+            x0 + 6.0,
+            bottom,
+            WHITE,
+            DrawTextureParams {
+                dest_size: Some(vec2(view_w, view_h)),
+                ..Default::default()
+            },
+        );
+    }
+}
+
+/// The text chip's size and spacing.
+const TOOL_SIZE: f32 = 13.0;
+const TOOL_LINE: f32 = 16.0;
+
+struct CachedView {
+    tool: u8,
+    stamp: u64,
+    texture: Texture2D,
+}
+
+thread_local! {
+    static VIEWS: RefCell<Vec<CachedView>> = const { RefCell::new(Vec::new()) };
+}
+
+/// One panel's pixels as a texture, rebuilt only when the pixels change: the views read live
+/// machine state, so their bytes differ frame to frame while a game runs.
+fn view_texture(tool: crate::tools::Tool, image: &crate::tools::Image) -> Texture2D {
+    let stamp = fnv1a64(&image.rgba);
+    VIEWS.with(|cell| {
+        let mut views = cell.borrow_mut();
+        let id = tool as u8;
+        if let Some(cached) = views.iter_mut().find(|cached| cached.tool == id) {
+            if cached.stamp != stamp
+                || cached.texture.width() != f32::from(image.width)
+                || cached.texture.height() != f32::from(image.height)
+            {
+                let made = Texture2D::from_rgba8(image.width, image.height, &image.rgba);
+                made.set_filter(FilterMode::Nearest);
+                cached.texture = made;
+                cached.stamp = stamp;
+            }
+            return cached.texture.clone();
+        }
+        let made = Texture2D::from_rgba8(image.width, image.height, &image.rgba);
+        made.set_filter(FilterMode::Nearest);
+        views.push(CachedView {
+            tool: id,
+            stamp,
+            texture: made.clone(),
+        });
+        made
+    })
+}
+
+/// FNV-1a 64 over the panel's pixels: the cache's cheap "did anything change" test.
+fn fnv1a64(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
 struct CachedThumb {
     state: PathBuf,
     stamp: (Option<SystemTime>, u64),
