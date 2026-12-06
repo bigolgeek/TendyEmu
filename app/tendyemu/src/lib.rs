@@ -8,6 +8,7 @@ pub mod battery;
 pub mod caps;
 pub mod cheats;
 pub mod config;
+pub mod debugger;
 pub mod display;
 pub mod disk;
 pub mod draw;

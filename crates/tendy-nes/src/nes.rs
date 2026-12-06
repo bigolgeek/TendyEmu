@@ -604,6 +604,18 @@ impl Nes {
         }
     }
 
+    /// One CPU instruction, the frame loop of [`Nes::run_frame`] one step at a time, answering
+    /// whether the instruction completed a frame. The frame flag `run_frame` clears at the start of
+    /// a frame is cleared here at the same moment, so instructions stepped through this method add
+    /// up to the frame `run_frame` would have run: same CPU step, same PPU bookkeeping.
+    pub fn step_instruction(&mut self) -> bool {
+        if self.bus.ppu.frame_ready {
+            self.bus.ppu.frame_ready = false;
+        }
+        self.step();
+        self.bus.ppu.frame_ready
+    }
+
     /// Header (magic, version, rom_hash) then CPU then bus. Taken between instructions.
     ///
     /// The buffer starts at the previous state's length: rewind takes one of these every

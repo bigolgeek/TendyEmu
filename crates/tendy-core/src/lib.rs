@@ -351,6 +351,62 @@ impl fmt::Display for StateRefusal {
 
 impl std::error::Error for StateRefusal {}
 
+/// One CPU register in the debugger panel's header: its name as the core writes it, its value and
+/// the width it is shown with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DebugReg {
+    /// The core's own name (`A`, `PC`, `R1`, `V0`).
+    pub name: &'static str,
+    pub value: u32,
+    /// 8, 16, 32 or 64: how many hex digits the panel writes.
+    pub bits: u8,
+}
+
+impl DebugReg {
+    pub const fn new(name: &'static str, value: u32, bits: u8) -> DebugReg {
+        DebugReg { name, value, bits }
+    }
+
+    /// The register with its value: `A=1234`, `PC=080001A4`.
+    pub fn text(&self) -> String {
+        let digits = usize::from(self.bits).div_ceil(4);
+        format!("{}={:0width$X}", self.name, self.value, width = digits)
+    }
+}
+
+/// A side-effect-free CPU snapshot for the debugger panel. It is taken from the core's own
+/// registers; nothing here is guessed or synthesised.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DebugCpu {
+    /// The instruction pointer, the same address the disassembly starts from.
+    pub pc: u32,
+    /// The registers the core has, in the order the panel prints them.
+    pub regs: Vec<DebugReg>,
+    /// The flags word as the core's own notation writes it (`nvmxdizc`, `ZNHc`), or empty.
+    pub flags: String,
+}
+
+/// One disassembled instruction: the panel prints `addr: bytes  text`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DebugInsn {
+    /// The bus address the instruction starts at.
+    pub addr: u32,
+    /// The bytes it occupies on the bus.
+    pub bytes: Vec<u8>,
+    /// The mnemonic and operand, or a raw-data form (`.word`, `db $XX`) where the core has no
+    /// decoder for that opcode.
+    pub text: String,
+}
+
+/// A named read-only memory array the panel shows as a hex tab: the machine's own bytes, borrowed
+/// straight from the array it holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DebugView<'a> {
+    /// The tab's name (`VRAM`, `OAM`, `CGRAM`, `APU RAM`).
+    pub name: &'static str,
+    pub bytes: &'a [u8],
+}
+
 /// One running game. The front end holds a `Box<dyn Machine>`; it knows nothing else about a core
 /// except through `as_any` (DESIGN §2.3). Method sources are in DESIGN §2.2.
 pub trait Machine: Any {
@@ -467,6 +523,38 @@ pub trait Machine: Any {
     /// Battery save extension override for this loaded game, if different from the system default.
     fn battery_extension(&self) -> Option<&'static str> {
         None
+    }
+
+    /// A side-effect-free CPU snapshot for the debugger panel, or `None` when this core answers
+    /// no debugger at all. Taken from the core's own registers; a core that cannot answer returns
+    /// `None` and the panel is not offered.
+    fn debug_cpu(&mut self) -> Option<DebugCpu> {
+        None
+    }
+
+    /// The next `count` instructions from `addr`, decoded by the core's own opcode table. A core
+    /// without a decoder returns an empty list. Reading the bytes must not touch the machine.
+    fn debug_disasm(&mut self, _addr: u32, _count: usize) -> Vec<DebugInsn> {
+        Vec::new()
+    }
+
+    /// A side-effect-free byte read from the CPU bus: the debugger's `peek`. `None` for an address
+    /// a read would have a side effect on (an I/O register, open bus) or for a core with no peek.
+    fn debug_peek(&mut self, _addr: u32) -> Option<u8> {
+        None
+    }
+
+    /// Runs one CPU instruction, charging the clock the way `run_frame` does. Returns whether the
+    /// step completed a frame. A core that cannot step returns `false` and the panel's stepping
+    /// keys do nothing.
+    fn debug_step(&mut self) -> bool {
+        false
+    }
+
+    /// The machine's named memories as the panel's hex tabs, borrowed from the arrays the core
+    /// holds. Empty for a core with no such views.
+    fn debug_views(&mut self) -> Vec<DebugView<'_>> {
+        Vec::new()
     }
 }
 

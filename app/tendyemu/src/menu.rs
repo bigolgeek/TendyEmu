@@ -592,6 +592,16 @@ fn own_rows(app: &App, level: Level) -> Vec<Row> {
                 "",
                 Request::Reset,
             ));
+            // #48: the shared debugger panel, on every core that answers one.
+            rows.push(
+                Row::action(
+                    "Debugger",
+                    "Registers, disassembly and memory; holds the game while open",
+                    "F12",
+                    Request::Debugger,
+                )
+                .requiring(tendy_core::Capability::Debugger),
+            );
             rows
         }
         Level::Video
@@ -666,6 +676,8 @@ pub enum Request {
     /// Advance exactly one frame while paused (#103).
     StepFrame,
     Reset,
+    /// Open the shared debugger panel (#48).
+    Debugger,
     Quit,
     /// A row a module produced.
     Row(Ref, RowAct),

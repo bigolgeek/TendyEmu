@@ -1,8 +1,9 @@
 //! CPU debugger core: breakpoints and a step engine, no UI.
 //!
-//! Parked by decision: the cheat database is wired into the launch path
-//! (`launch::rom_cheats`), leaving this core unreached from the frontend. A
-//! debugger UI is a feature of its own; nothing here is wired into `main`/`launch` yet.
+//! Nothing wires this engine into a launch path yet: no front end reaches it, and the cheat
+//! database that once pointed here is not called from `main`/`launch`. A debugger UI is a feature
+//! of its own (issue #48); this file also carries the panel's per-console adapters at the bottom
+//! (`cpu`, `peek`, `views`), which the front end's shared panel asks for through `Machine`.
 //!
 //! Like the trace logger (`Tracer` in `src/trace.rs`), the debugger wraps stepping from the
 //! outside instead of hooking the CPU core: every instrumented run routes bus accesses through
@@ -37,7 +38,6 @@
 
 use crate::cpu::{Bus, Cpu};
 use std::mem;
-
 /// What a breakpoint watches: `Exec` runs at the address; `Read`/`Write` are the bus accesses of
 /// the same name (including opcode/operand fetches for `Read`); `Any` matches both.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -394,6 +394,75 @@ impl Debugger {
             Some(i)
         })
     }
+}
+
+/// The panel's CPU header for an NES: the six registers NESdev's "CPU registers" page lists, with
+/// the status byte spelled out as NESdev "Status flags" names its bits (`N V - B D I Z C`, the
+/// unused bit always 1 on the chip and shown as `U` here). A set flag is uppercase, a clear one
+/// lowercase, the 65816 convention the panel uses for every console.
+pub fn cpu(nes: &crate::nes::Nes) -> tendy_core::DebugCpu {
+    let c = &nes.cpu;
+    tendy_core::DebugCpu {
+        pc: u32::from(c.pc),
+        regs: vec![
+            tendy_core::DebugReg::new("A", u32::from(c.a), 8),
+            tendy_core::DebugReg::new("X", u32::from(c.x), 8),
+            tendy_core::DebugReg::new("Y", u32::from(c.y), 8),
+            tendy_core::DebugReg::new("S", u32::from(c.sp), 8),
+            tendy_core::DebugReg::new("P", u32::from(c.p), 8),
+            tendy_core::DebugReg::new("PC", u32::from(c.pc), 16),
+        ],
+        flags: flags(c.p),
+    }
+}
+
+/// The status byte as `nVUBdIzC`: one letter a flag, uppercase when set.
+fn flags(p: u8) -> String {
+    // NESdev, "Status flags": bit 7 N, 6 V, 5 unused, 4 B, 3 D, 2 I, 1 Z, 0 C.
+    const NAMES: [(u8, char); 8] = [
+        (0x80, 'N'),
+        (0x40, 'V'),
+        (0x20, 'U'),
+        (0x10, 'B'),
+        (0x08, 'D'),
+        (0x04, 'I'),
+        (0x02, 'Z'),
+        (0x01, 'C'),
+    ];
+    NAMES
+        .iter()
+        .map(|(bit, name)| {
+            if p & bit != 0 {
+                *name
+            } else {
+                name.to_ascii_lowercase()
+            }
+        })
+        .collect()
+}
+
+/// One side-effect-free bus byte for the panel's memory and disassembly views: `SysBus::peek`
+/// answers RAM and cartridge reads and `None` for I/O, so a viewer can never spend a PPU/APU read.
+pub fn peek(nes: &mut crate::nes::Nes, addr: u16) -> Option<u8> {
+    nes.bus.peek(addr)
+}
+
+/// The NES memories the panel shows as hex tabs, borrowed from the arrays the PPU holds.
+pub fn views(nes: &crate::nes::Nes) -> Vec<tendy_core::DebugView<'_>> {
+    vec![
+        tendy_core::DebugView {
+            name: "VRAM",
+            bytes: &nes.bus.ppu.vram,
+        },
+        tendy_core::DebugView {
+            name: "OAM",
+            bytes: &nes.bus.ppu.oam,
+        },
+        tendy_core::DebugView {
+            name: "PALETTE",
+            bytes: &nes.bus.ppu.palette,
+        },
+    ]
 }
 
 #[cfg(test)]
