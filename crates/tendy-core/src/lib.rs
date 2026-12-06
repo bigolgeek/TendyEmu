@@ -431,6 +431,11 @@ pub trait Machine: Any {
     fn next_disk_side(&mut self) -> Option<(usize, usize)> {
         None
     }
+    /// The one-based NSF song the player was started with, for a tune's song row (#117). `None` for
+    /// every other image, so a frontend can tell a tune from a game.
+    fn nsf_song(&self) -> Option<u8> {
+        None
+    }
     /// Analog stick position for `player` (`0..=3`), `-32768..=32767` per axis (`+x` right, `+y` up).
     fn set_stick(&mut self, _player: u8, _stick: Stick) {}
     /// Digital pad for `player` (`0..=3`). Player 0 forwards to `set_buttons` by default.

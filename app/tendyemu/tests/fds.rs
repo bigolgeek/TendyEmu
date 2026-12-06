@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use tendy_core::SystemKind;
 use tendyemu::app::App;
 use tendyemu::config::{self, Config};
-use tendyemu::menu::{Module, Rows};
+use tendyemu::menu::{Module, Row as DrawerRow, RowAct, RowKind, Rows};
 use tendyemu::paths::Paths;
 use tendyemu::settings::{self, Row};
 
@@ -355,5 +355,117 @@ fn the_row_and_its_key_never_disagree() {
         loaded.value(SystemKind::Nes, "fds_bios"),
         Some(bios.to_string_lossy().as_ref()),
         "the row's key is the key on disk"
+    );
+}
+
+/// A two-side `.fds` image: the block layout of [`fds_image`] on both sides, with a different
+/// first data byte on each so a test can tell side A from side B.
+fn two_side_image() -> Vec<u8> {
+    let mut disk = Vec::from(tendy_nes::mapper::fds::FDS_MAGIC);
+    disk.push(2);
+    disk.extend_from_slice(&[0u8; 11]);
+    for marker in [0xDEu8, 0xBE] {
+        let mut side = vec![0u8; tendy_nes::mapper::fds::SIDE_LEN];
+        side[0] = 0x01;
+        side[1..15].copy_from_slice(b"*NINTENDO-HVC*");
+        side[0x38] = 0x02;
+        side[0x39] = 1;
+        side[0x3A] = 0x03;
+        side[0x3A + 0x0B] = 0x00;
+        side[0x3A + 0x0C] = 0x60;
+        side[0x3A + 0x0D] = 4;
+        side[0x4A] = 0x04;
+        side[0x4B] = marker;
+        side[0x4C..0x4F].copy_from_slice(&[0xAD, 0xBE, 0xEF]);
+        disk.extend_from_slice(&side);
+    }
+    disk
+}
+
+/// The drawer row with `label`, wherever its module put it.
+fn row_named(app: &App, label: &str) -> Option<DrawerRow> {
+    Rows::collect(app)
+        .groups()
+        .iter()
+        .flat_map(|group| group.rows.iter())
+        .find(|row| row.label == label)
+        .cloned()
+}
+
+/// A scratch folder with a bootable BIOS and a two-side disk chosen in the config.
+fn two_side_disk_app(scratch: &Scratch) -> (App, PathBuf) {
+    let bios = scratch.write("disksys.rom", &fds_bios());
+    scratch.choose_bios(&bios);
+    let disk = scratch.write("game.fds", &two_side_image());
+    (App::new(scratch.paths()), disk)
+}
+
+#[test]
+fn the_side_row_names_the_side_in_the_drive_and_swaps_it() {
+    let scratch = Scratch::new("side-row");
+    let (mut app, disk) = two_side_disk_app(&scratch);
+    app.open(&disk).expect("a two-side disk opens");
+
+    let row = row_named(&app, "FDS side").expect("the drawer offers the side row");
+    assert_eq!(row.kind, RowKind::Action, "Enter swaps the side");
+    assert_eq!(
+        row.value, "Side A of 2",
+        "the row shows the side in the drive"
+    );
+    assert!(row.shown_for(Some(SystemKind::Nes)));
+    assert!(!row.shown_for(Some(SystemKind::Snes)), "an NES row");
+
+    assert!(
+        tendyemu::disk::on_row(&mut app, 0, RowAct::Activate),
+        "Enter on the row swaps the side"
+    );
+    let machine = app.machine_mut().expect("a machine is running");
+    assert_eq!(machine.disk_side(), Some((1, 2)), "side B is in the drive");
+    assert_eq!(
+        row_named(&app, "FDS side").map(|row| row.value),
+        Some("Side B of 2".to_string()),
+        "the row follows the drive"
+    );
+
+    assert!(tendyemu::disk::on_row(&mut app, 0, RowAct::Activate));
+    assert_eq!(
+        app.machine_mut().and_then(|machine| machine.disk_side()),
+        Some((0, 2)),
+        "the last side wraps back to the first"
+    );
+}
+
+#[test]
+fn the_side_key_swaps_the_disk() {
+    let scratch = Scratch::new("side-key");
+    let (mut app, disk) = two_side_disk_app(&scratch);
+    app.open(&disk).expect("a two-side disk opens");
+
+    assert!(
+        tendyemu::keys::reserved(tendyemu::disk::DISK_KEY).is_some(),
+        "the side key is a window key, so the Input page can name it"
+    );
+    assert!(app.hotkey("F9"), "F9 swaps the side");
+    let machine = app.machine_mut().expect("a machine is running");
+    assert_eq!(machine.disk_side(), Some((1, 2)));
+    machine.run_frame();
+    assert_eq!(machine.frames(), 1, "the swapped side still runs");
+}
+
+#[test]
+fn the_side_row_and_key_do_nothing_without_a_disk() {
+    let scratch = Scratch::new("side-none");
+    let mut app = App::new(scratch.paths());
+    let nes = scratch.write("cart.nes", &nes_rom());
+    app.open(&nes).expect("a cartridge opens");
+
+    assert!(
+        row_named(&app, "FDS side").is_none(),
+        "a cartridge game gets no side row"
+    );
+    assert!(!app.hotkey("F9"), "and F9 does nothing");
+    assert_eq!(
+        app.machine_mut().and_then(|machine| machine.disk_side()),
+        None
     );
 }

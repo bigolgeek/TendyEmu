@@ -283,12 +283,14 @@ pub enum Module {
     Screenshot,
     Record,
     Avi,
+    Disk,
+    Nsf,
 }
 
 impl Module {
     /// The order the drawer collects rows in. A module's rows land on the page its
     /// [`Module::level`] names, and inside a page in this order.
-    pub const ROW_ORDER: [Module; 18] = [
+    pub const ROW_ORDER: [Module; 20] = [
         Module::Caps,
         Module::States,
         Module::Rewind,
@@ -303,16 +305,20 @@ impl Module {
         Module::Switch,
         Module::Config,
         Module::Settings,
+        Module::Disk,
         Module::Timing,
         Module::Paths,
         Module::Games,
         Module::FirstRun,
+        Module::Nsf,
     ];
 
     /// The page this module's rows are drawn on.
     pub fn level(self) -> Level {
         match self {
-            Module::Menu | Module::Caps | Module::States | Module::Rewind => Level::Game,
+            Module::Menu | Module::Caps | Module::States | Module::Rewind | Module::Nsf => {
+                Level::Game
+            }
             Module::Display | Module::Thumb | Module::Screenshot | Module::Record | Module::Avi => {
                 Level::Video
             }
@@ -321,6 +327,7 @@ impl Module {
             Module::Switch
             | Module::Config
             | Module::Settings
+            | Module::Disk
             | Module::Timing
             | Module::Paths
             | Module::Games
@@ -340,6 +347,8 @@ impl Module {
             Module::Switch => "SESSION",
             Module::Config => "CONFIG FILE",
             Module::Settings => "SETTINGS",
+            Module::Disk => "DISK",
+            Module::Nsf => "TUNE",
             Module::Timing => "SPEED",
             Module::Paths => "FOLDERS",
             Module::Games => "THIS GAME",
@@ -536,6 +545,8 @@ fn module_rows(app: &App, module: Module) -> Vec<Row> {
         Module::Switch => crate::switch::rows(app),
         Module::Config => crate::config::rows(app),
         Module::Settings => crate::settings::rows(app),
+        Module::Disk => crate::disk::rows(app),
+        Module::Nsf => crate::nsf::rows(app),
         Module::Timing => crate::timing::rows(app),
         Module::Paths => crate::paths::rows(app),
         Module::Games => crate::games::rows(app),

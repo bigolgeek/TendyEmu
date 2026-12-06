@@ -92,6 +92,41 @@ pub fn paint_idle(win_w: f32, win_h: f32, message: &str) {
     );
 }
 
+/// The NSF title screen (#117): the tune's title, artist, copyright and song line, centred over the
+/// empty picture on a panel, so the text reads on any background.
+pub fn paint_nsf(lines: &[String; 4], win_w: f32, win_h: f32) {
+    let sizes = [26.0, 16.0, 14.0, 16.0];
+    let colors = [TEXT, DIM, DIM, ACCENT];
+    let widest = lines
+        .iter()
+        .zip(sizes)
+        .map(|(line, size)| text_width(line, size))
+        .fold(0.0f32, f32::max);
+    let pad = 18.0;
+    let line_h = sizes[0] * 1.6;
+    let panel_w = (widest + 2.0 * pad).min(win_w - 16.0);
+    let panel_h = line_h + 3.0 * 24.0 + 2.0 * pad;
+    let panel_x = ((win_w - panel_w) / 2.0).max(8.0);
+    let panel_y = ((win_h - panel_h) / 2.0).max(8.0);
+    draw_rectangle(panel_x, panel_y, panel_w, panel_h, PANEL);
+    let mut y = panel_y + pad + sizes[0];
+    for ((line, size), colour) in lines.iter().zip(sizes).zip(colors) {
+        let width = text_width(line, size);
+        draw_text(
+            line,
+            panel_x + ((panel_w - width) / 2.0).max(pad * 0.5),
+            y,
+            size,
+            colour,
+        );
+        y += if size == sizes[0] {
+            line_h - sizes[0] + 8.0
+        } else {
+            24.0
+        };
+    }
+}
+
 /// The status bar: the left-hand words, then the notice in the right-hand slot.
 pub fn paint_bar(state: &BarState, win_w: f32, win_h: f32) {
     let top = win_h - status_bar::BAR_H;

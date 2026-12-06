@@ -485,6 +485,8 @@ pub struct Command {
     pub fullscreen: bool,
     /// True after `--no-audio`: this run starts with the sound off.
     pub no_audio: bool,
+    /// `--song N`: the one-based NSF song to start with (#117), absent for the file's own.
+    pub song: Option<u32>,
     /// With `--headless`: how far the sweep runs, and which frames it judges.
     pub options: Options,
 }
@@ -495,13 +497,14 @@ pub const USAGE: &str = "usage: tendyemu [<file>] [flags]; tendyemu --help lists
 
 /// `--help`: every flag the one binary takes, with what each does.
 pub const HELP: &str = "\
-usage: tendyemu [<file>] [--scale N] [--fullscreen] [--no-audio]
+usage: tendyemu [<file>] [--scale N] [--fullscreen] [--no-audio] [--song N]
        tendyemu --headless [--frames N] [--blank-frames N] [--sample|--any-frame] <file-or-folder>
 
   <file>            open a ROM or an archive at start
   --scale N         window scale, 1 to 6; remembered in config.toml
   --fullscreen      start fullscreen; remembered in config.toml
   --no-audio        start with the sound off
+  --song N          with an NSF: the song to start with, 1-based
   --headless        sweep a file or a folder with no window and no sound device
   --frames N        with --headless: the frame every row is judged on (600)
   --blank-frames N  with --headless: the longer horizon a one-colour row gets (1800)
@@ -561,6 +564,7 @@ pub fn parse(args: &[OsString]) -> Result<Command, String> {
             "--headless" => command.headless = true,
             "--fullscreen" => command.fullscreen = true,
             "--no-audio" => command.no_audio = true,
+            "--song" => command.song = Some(number(&mut words, "--song")?),
             "--scale" => command.scale = Some(number(&mut words, "--scale")?),
             "--frames" => {
                 command.options.frames = number(&mut words, "--frames")?;
@@ -595,6 +599,11 @@ pub fn parse(args: &[OsString]) -> Result<Command, String> {
             crate::display::MIN_SCALE,
             crate::display::MAX_SCALE
         ));
+    }
+    if let Some(song) = command.song
+        && !(1..=u32::from(u8::MAX)).contains(&song)
+    {
+        return Err(format!("--song takes 1 to 255, not {song}"));
     }
     if sweep_option && !command.headless {
         return Err(

@@ -58,6 +58,8 @@ pub struct NesMachine {
     vs: bool,
     /// Whether the image is an NSF file rather than a cartridge.
     nsf: bool,
+    /// The one-based song the tune was started with (#117).
+    nsf_song: u8,
 }
 
 impl NesMachine {
@@ -72,6 +74,7 @@ impl NesMachine {
         let mut mapper = 0;
         let mut vs = false;
         let mut nsf = false;
+        let mut nsf_song = 0;
         let (nes, crc32, title) = match kind {
             NesImage::Cartridge => {
                 let data = crate::cart::split(&image).map_err(|e| format!("{e:?}"))?;
@@ -92,7 +95,12 @@ impl NesMachine {
             NesImage::Nsf { song } => {
                 nsf = true;
                 let nes = Nes::from_nsf(&image, song, &console).map_err(|e| e.to_string())?;
-                let title = nsf::NsfInfo::read(&image).map_or_else(|_| String::new(), |i| i.title);
+                let info = nsf::NsfInfo::read(&image);
+                // The song the player really started: the file's own when the request was `0`.
+                nsf_song = info.as_ref().map_or(1, |info| {
+                    info.pick_song(Some(song)).unwrap_or(info.start_song)
+                });
+                let title = info.map_or_else(|_| String::new(), |i| i.title);
                 (nes, checksum::crc32(&image), title)
             }
         };
@@ -109,6 +117,7 @@ impl NesMachine {
             mapper,
             vs,
             nsf,
+            nsf_song,
         })
     }
 
@@ -347,6 +356,10 @@ impl Machine for NesMachine {
     fn next_disk_side(&mut self) -> Option<(usize, usize)> {
         self.nes.bus.cart_mut().next_disk_side()
     }
+
+    fn nsf_song(&self) -> Option<u8> {
+        self.nsf.then_some(self.nsf_song)
+    }
 }
 
 #[cfg(test)]
@@ -429,6 +442,23 @@ mod tests {
         assert_eq!(machine.cart_storage(), "NSF player");
         assert!(machine.capabilities().has(Capability::NsfPlayer));
         assert!(!machine.capabilities().has(Capability::DiskSwap));
+        assert_eq!(
+            machine.nsf_song(),
+            Some(1),
+            "the song the tune started with is reported"
+        );
+        assert_eq!(
+            NesMachine::new(
+                nsf_image(),
+                NesImage::Nsf { song: 0 },
+                None,
+                ConsoleConfig::default()
+            )
+            .expect("the harness's own NSF loads")
+            .nsf_song(),
+            Some(1),
+            "a `0` request is the file's own starting song"
+        );
     }
 
     #[test]

@@ -122,6 +122,7 @@ pub const RESERVED: &[(Key, &str)] = &[
     ("F1", "toggles the status bar"),
     ("F2", "speeds the game up"),
     ("F3", "slows the game down"),
+    ("F9", "swaps the FDS disk side"),
     ("LeftBracket", "steps the speed down"),
     ("RightBracket", "steps the speed up"),
     ("F5", "saves the selected state"),
