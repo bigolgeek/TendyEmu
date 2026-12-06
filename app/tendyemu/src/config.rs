@@ -68,6 +68,8 @@ const APP_KEYS: &[Spec] = &[
     spec("status_bar", Kind::Bool, "true"),
     spec("speed", Kind::Number, "1"),
     spec("last_folder", Kind::Text, ""),
+    // #96: the Input page's Gamepad row is shared; a system section may repeat it.
+    spec("gamepad", Kind::Bool, "true"),
 ];
 
 /// `[gb]`: gb `config.rs`'s keys, same names and defaults.

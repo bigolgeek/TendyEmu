@@ -18,7 +18,7 @@ use std::sync::Mutex;
 use tendy_core::{Buttons, Capability, Machine, Stick};
 
 use crate::app::App;
-use crate::menu::{Row, RowAct};
+use crate::menu::{Row, RowAct, RowKind};
 
 /// Left-stick deadzone, in stick units (`1.0` is full deflection).
 ///
@@ -352,6 +352,14 @@ pub fn on_frame(app: &mut App) {
         return;
     }
     let caps = app.capabilities();
+    // #96: the row is the switch. Off, the keyboard still plays; the pad is not read at all.
+    if !enabled(app) {
+        let keyboard = crate::keys::current_pad(app).unwrap_or(Buttons::NONE);
+        if let Some(machine) = app.machine_mut() {
+            apply_input(machine, keyboard, &[None; 4]);
+        }
+        return;
+    }
     let pads = if caps.has(Capability::FourPlayers) {
         poll_all()
     } else {
@@ -363,14 +371,62 @@ pub fn on_frame(app: &mut App) {
     }
 }
 
-/// The Input page has no gamepad settings in this slice; the pad's layout is fixed.
-pub fn rows(_app: &App) -> Vec<Row> {
-    Vec::new()
+/// Whether pad input is on: the running system's `gamepad` key, on unless stored off (#96).
+pub fn enabled(app: &App) -> bool {
+    match app.system() {
+        Some(system) => app.setting(system, "gamepad").as_deref() != Some("false"),
+        None => crate::config::load(app.paths())
+            .config
+            .get(crate::config::APP, "gamepad")
+            .is_none_or(|word| word != "false"),
+    }
 }
 
-/// Nothing on the Input page is a gamepad row yet.
-pub fn on_row(_app: &mut App, _index: usize, _act: RowAct) -> bool {
-    false
+/// The Input page's gamepad row: turns pad input on and off (#96). The mapping itself is fixed
+/// (see [`DEFAULT_BINDINGS`]); this row is the switch the window loop reads.
+pub fn rows(app: &App) -> Vec<Row> {
+    vec![Row {
+        label: "Gamepad".to_string(),
+        value: if enabled(app) { "On" } else { "Off" }.to_string(),
+        kind: RowKind::Toggle,
+        desc: "Read the gamepad; off, the keyboard plays alone.",
+        hotkey: "",
+        systems: crate::menu::Systems::ALL,
+        requires: None,
+        act: None,
+    }]
+}
+
+/// Flips the gamepad row, writing the switch where the value is read from (#96).
+pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
+    if index != 0 || !matches!(act, RowAct::Activate | RowAct::Step(_)) {
+        return false;
+    }
+    let on = !enabled(app);
+    let system = app.system();
+    let section = match system {
+        Some(system)
+            if crate::config::load(app.paths())
+                .config
+                .get(system.key(), "gamepad")
+                .is_some() =>
+        {
+            system.key()
+        }
+        _ => crate::config::APP,
+    };
+    match crate::config::write_value(
+        app.paths(),
+        section,
+        "gamepad",
+        if on { "true" } else { "false" },
+    ) {
+        Ok(()) => true,
+        Err(why) => {
+            app.show_notice(format!("gamepad setting not written: {why}"), true);
+            false
+        }
+    }
 }
 
 #[cfg(target_os = "windows")]
