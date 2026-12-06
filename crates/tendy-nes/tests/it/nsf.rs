@@ -168,13 +168,56 @@ fn bad_magic_is_a_load_error() {
 }
 
 #[test]
-fn expansion_chip_file_is_refused() {
-    let mut rom = nsf(0x8000, 0x8000, 0x9000, &contract_program());
-    rom[0x7B] = 0x01; // VRC6
-    assert_eq!(
-        Nes::from_nsf(&rom, 1, &ConsoleConfig::default()).err(),
-        Some(NsfError::UnsupportedChip(0x01))
+fn a_vrc6_tune_plays_through_the_chip_core() {
+    // INIT at $8000: pulse 1, duty 0, volume 15, period $040, enabled; then RTS.
+    let mut vrc6 = vec![0u8; 0x2000];
+    let init = [
+        0xA9, 0x0F, 0x8D, 0x00, 0x90, // LDA #$0F / STA $9000
+        0xA9, 0x40, 0x8D, 0x01, 0x90, // LDA #$40 / STA $9001
+        0xA9, 0x80, 0x8D, 0x02, 0x90, // LDA #$80 / STA $9002 (enable)
+        0x60, // RTS
+    ];
+    vrc6[..init.len()].copy_from_slice(&init);
+    vrc6[0x1000] = 0x60; // PLAY: RTS
+
+    let mut rom = nsf(0x8000, 0x8000, 0x9000, &vrc6);
+    rom[0x7B] = 0x01; // expansion audio: VRC6
+    let mut nes = boot(&rom, 1);
+    for _ in 0..30 {
+        nes.run_frame();
+    }
+    let samples = std::mem::take(&mut nes.bus.apu.samples);
+    let with_chip = rms(&samples);
+    assert!(
+        with_chip > 0.01,
+        "the VRC6 pulse reaches the mixer: rms {with_chip}"
     );
+
+    // The same program with no chip flag decodes nothing: only the 2A03's idle bias is left.
+    let mut plain = rom.clone();
+    plain[0x7B] = 0;
+    let mut nes = boot(&plain, 1);
+    for _ in 0..30 {
+        nes.run_frame();
+    }
+    let without = rms(&std::mem::take(&mut nes.bus.apu.samples));
+    assert!(
+        without < 0.01,
+        "a 2A03-only tune stays under the audible floor: {without} vs {with_chip}"
+    );
+}
+
+#[test]
+fn a_chip_without_an_nsf_hook_is_still_refused() {
+    for flags in [0x08u8, 0x40, 0x80] {
+        let mut rom = nsf(0x8000, 0x8000, 0x9000, &contract_program());
+        rom[0x7B] = flags;
+        assert_eq!(
+            Nes::from_nsf(&rom, 1, &ConsoleConfig::default()).err(),
+            Some(NsfError::UnsupportedChip(flags)),
+            "${flags:02X} has no core this board can route"
+        );
+    }
 }
 
 #[test]

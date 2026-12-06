@@ -15,9 +15,10 @@
 //!
 //! Scope:
 //!
-//! * **2A03 only.** A file whose chip flags ask for VRC6, VRC7, FDS, MMC5, Namco 163, Sunsoft 5B
-//!   or VT02+ audio is refused with [`NsfError::UnsupportedChip`] rather than played without the
-//!   missing channels.
+//! * **The chips the core has.** A file's `$07B` chip flags route the cartridge cores this build
+//!   already has (see *Expansion audio* below); a file asking for a chip with no NSF hook — MMC5
+//!   audio, whose pulses live in the cartridge code, and VT02+ — is refused with
+//!   [`NsfError::UnsupportedChip`] rather than played without the missing channels.
 //! * **Standard-speed files only.** `PLAY` hangs off the PPU's vblank NMI, i.e. it runs at the
 //!   region's frame rate (60.0988 Hz NTSC, 50.0070 Hz PAL). A play period further than 1 % from
 //!   that frame period needs a timer to call `PLAY`, which this core does not have, so it is
@@ -25,9 +26,18 @@
 //! * **No rendering.** The stub leaves the PPU's rendering disabled (`$2001` untouched, `$2000 =
 //!   $80` for the NMI alone), which is what the format assumes: an NSF is sound code, its pattern
 //!   and nametable accesses are not meant to be drawn.
-//! * **Version 1.** NSF2's extra header semantics are not read.
+//! * **Expansion audio.** The header's `$07B` flags route the VRC6, VRC7, FDS, Namco 163 and
+//!   Sunsoft 5B cores (the ones `apu::expansion` builds) at the registers the format lists. MMC5's
+//!   two pulses live in the cartridge code and VT02+ has no core, so those flags are refused.
+//! * **NSF2 and NSFe.** Version 2's feature flags are read; the appended metadata and an NSFe
+//!   chunk list fill the player's text fields. NSF2's IRQ feature is refused by name: this player
+//!   has no `$401B-$401D` timer, and a tune relying on it would hang. Non-returning INIT and
+//!   suppressed PLAY are honoured in the driver. An NSFe 'regn' chunk is not read: the region is
+//!   the file's NTSC/PAL field, and Dendy is not offered as a rate here.
 
-use crate::cart::{Mapper, Mirroring, Region, chr_read, chr_write, copy_prefix};
+use crate::apu::expansion::fds::FdsSound;
+use crate::apu::expansion::{Namco163Audio, Opll, Vrc6Audio, Ym2149};
+use crate::cart::{CartHooks, Mapper, Mirroring, Region, chr_read, chr_write, copy_prefix};
 use crate::state::{StateError, StateReader, StateWriter};
 use std::fmt;
 
@@ -80,10 +90,34 @@ impl NsfRegion {
     }
 }
 
+/// The NSF2 feature flags at `$07C` (`https://www.nesdev.org/wiki/NSF2` §File Format): bits 0-3 are
+/// reserved, and every flag is clear in a version 1 file, whose `$07C` byte must be ignored.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Nsf2Flags {
+    /// Bit 4: the file may use IRQs (the player's $401B-$401D timer, or the APU's own).
+    pub irq: bool,
+    /// Bit 5: INIT is called twice and the second call need not return; PLAY runs from the NMI.
+    pub non_returning_init: bool,
+    /// Bit 6: PLAY is never called.
+    pub suppressed_play: bool,
+    /// Bit 7: the appended metadata contains a chunk required for playback.
+    pub mandatory_metadata: bool,
+}
+
+/// Split one `$07C` byte (or an NSFe 'NSF2' chunk's byte) into its flags.
+fn nsf2_flags(flags: u8) -> Nsf2Flags {
+    Nsf2Flags {
+        irq: flags & 0x10 != 0,
+        non_returning_init: flags & 0x20 != 0,
+        suppressed_play: flags & 0x40 != 0,
+        mandatory_metadata: flags & 0x80 != 0,
+    }
+}
+
 /// The 128-byte NSF header, as far as this reader reads it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NsfHeader {
-    /// Format version (`$005`). Only 1 is accepted.
+    /// Format version (`$005`): 1, or 2 for NSF2.
     pub version: u8,
     /// Number of songs in the file (`$006`).
     pub song_count: u8,
@@ -103,8 +137,10 @@ pub struct NsfHeader {
     pub pal_speed: u16,
     /// `$07A` bits 0-1.
     pub region: NsfRegion,
-    /// `$07B`: expansion-audio chip flags. Must be 0 for this core.
+    /// `$07B`: expansion-audio chip flags.
     pub chip_flags: u8,
+    /// `$07C`: NSF2's feature flags; all clear for a version 1 file.
+    pub nsf2: Nsf2Flags,
     /// `$070-$077`: initial bank number for each 4 KiB window at `$8000-$FFFF` (`$5FF8-$5FFF`).
     /// All zero means the file is not bank-switched.
     pub bank_init: [u8; 8],
@@ -132,10 +168,17 @@ pub enum NsfError {
     TooShort,
     /// The file does not start with [`MAGIC`].
     BadMagic,
-    /// Not the format version this reader reads (1).
+    /// Not the format version this reader reads (1 or 2).
     UnsupportedVersion(u8),
-    /// The chip flags ask for expansion audio, which this core does not emulate.
+    /// The chip flags ask for a chip this build has no core for (MMC5 audio and VT02+ are the
+    /// cartridge code's; see the module doc).
     UnsupportedChip(u8),
+    /// An NSF2 file that needs the IRQ feature: this player has no `$401B-$401D` timer.
+    UnsupportedIrq,
+    /// An NSF2 file whose mandatory metadata names a chunk this build does not know.
+    UnsupportedMetadata([u8; 4]),
+    /// A malformed NSFe chunk list (a truncated chunk, or one past `NEND`).
+    BadChunk,
     /// A play period that is not the region's frame rate; honouring it would need a timer.
     UnsupportedSpeed(u16),
     /// A request for a song the file does not have.
@@ -154,12 +197,25 @@ impl fmt::Display for NsfError {
             }
             NsfError::BadMagic => write!(f, "not an NSF file: the NESM signature is missing"),
             NsfError::UnsupportedVersion(version) => {
-                write!(f, "NSF version {version} is not supported (version 1 only)")
+                write!(
+                    f,
+                    "NSF version {version} is not supported (versions 1 and 2 only)"
+                )
             }
             NsfError::UnsupportedChip(flags) => write!(
                 f,
-                "expansion audio (chip flags ${flags:02X}) is not supported: this slice is 2A03 only"
+                "expansion audio (chip flags ${flags:02X}) is not supported: MMC5 and VT02+ audio have no NSF hook in this build"
             ),
+            NsfError::UnsupportedIrq => write!(
+                f,
+                "this NSF2 file needs the IRQ feature, which this player does not have"
+            ),
+            NsfError::UnsupportedMetadata(chunk) => write!(
+                f,
+                "this NSF2 file needs the metadata chunk {:?}, which this player does not know",
+                String::from_utf8_lossy(chunk)
+            ),
+            NsfError::BadChunk => write!(f, "the NSFe chunk list is malformed"),
             NsfError::UnsupportedSpeed(period) => write!(
                 f,
                 "play period {period} us is not the region's frame rate; only standard-speed NSF files are supported"
@@ -205,9 +261,9 @@ fn standard_speed(period: u16, region: Region) -> bool {
 
 /// Parse and validate the 128-byte header.
 ///
-/// Rejects: a short file, a bad signature, a version other than 1, any expansion-audio chip flag,
-/// and a play period that is not the region's frame rate. It does not look at the program data;
-/// [`Nsf::parse`] does that.
+/// Rejects: a short file, a bad signature, a version other than 1 or 2, and a play period that is
+/// not the region's frame rate. Chip support is the board's question and is checked by
+/// [`Nsf::parse`], which also reads an NSFe file's chunks. It does not look at the program data.
 pub fn parse_header(bytes: &[u8]) -> Result<NsfHeader, NsfError> {
     if bytes.len() < HEADER_LEN {
         return Err(NsfError::TooShort);
@@ -216,16 +272,20 @@ pub fn parse_header(bytes: &[u8]) -> Result<NsfHeader, NsfError> {
         return Err(NsfError::BadMagic);
     }
     let version = bytes[5];
-    if version != 1 {
+    if version != 1 && version != 2 {
         return Err(NsfError::UnsupportedVersion(version));
     }
     if bytes[6] == 0 {
         return Err(NsfError::BadSong(0));
     }
     let chip_flags = bytes[0x7B];
-    if chip_flags != 0 {
-        return Err(NsfError::UnsupportedChip(chip_flags));
-    }
+    // A version 1 file's `$07C` is reserved and must be ignored (NSF2's rule for the reverse);
+    // only a version 2 file's feature bits are read.
+    let nsf2 = if version == 2 {
+        nsf2_flags(bytes[0x7C])
+    } else {
+        Nsf2Flags::default()
+    };
     let region_bits = bytes[0x7A];
     let region = if region_bits & 0x02 != 0 {
         NsfRegion::Dual
@@ -247,12 +307,169 @@ pub fn parse_header(bytes: &[u8]) -> Result<NsfHeader, NsfError> {
         pal_speed: word(bytes, 0x78),
         region,
         chip_flags,
+        nsf2,
         bank_init,
     };
     if !standard_speed(header.speed(region.region()), region.region()) {
         return Err(NsfError::UnsupportedSpeed(header.speed(region.region())));
     }
     Ok(header)
+}
+
+/// The text fields the player screen shows, from an NSF header or an NSFe/NSF2 chunk.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NsfText {
+    pub title: String,
+    pub artist: String,
+    pub copyright: String,
+}
+
+/// One chunk of an NSFe or NSF2 metadata list: four-character code and payload.
+fn next_chunk(bytes: &[u8], at: usize) -> Result<(&[u8; 4], &[u8]), NsfError> {
+    if bytes.len() < at + 8 {
+        return Err(NsfError::BadChunk);
+    }
+    let code: &[u8; 4] = bytes[at..at + 4]
+        .try_into()
+        .map_err(|_| NsfError::BadChunk)?;
+    let len =
+        u32::from_le_bytes([bytes[at + 4], bytes[at + 5], bytes[at + 6], bytes[at + 7]]) as usize;
+    let start = at + 8;
+    let end = start.checked_add(len).ok_or(NsfError::BadChunk)?;
+    if end > bytes.len() {
+        return Err(NsfError::BadChunk);
+    }
+    Ok((code, &bytes[start..end]))
+}
+
+/// A NUL-separated list of strings, without the empty tail a trailing NUL leaves.
+fn nul_strings(bytes: &[u8]) -> Vec<String> {
+    bytes
+        .split(|&byte| byte == 0)
+        .map(|part| String::from_utf8_lossy(part).trim().to_string())
+        .filter(|part| !part.is_empty())
+        .collect()
+}
+
+/// The chips this build routes from an NSF header's `$07B` flags: VRC6, VRC7, FDS, Namco 163 and
+/// Sunsoft 5B. MMC5's two pulses live in the cartridge code (`mapper/mmc5.rs`), where an NSF has no
+/// board to decode `$5000-$5015`, and VT02+ has no core at all.
+const SUPPORTED_CHIPS: u8 = 0x01 | 0x02 | 0x04 | 0x10 | 0x20;
+
+/// Read an NSF2 metadata list (no `NSFE` fourCC, `https://www.nesdev.org/wiki/NSF2`): the 'auth'
+/// and 'tlbl' chunks fill the text fields, and an unknown capital chunk is only refused when the
+/// header says the metadata is mandatory.
+fn read_metadata(
+    bytes: &[u8],
+    mandatory: bool,
+    text: &mut NsfText,
+    labels: &mut Vec<String>,
+) -> Result<(), NsfError> {
+    let mut at = 0;
+    while at < bytes.len() {
+        let (code, data) = next_chunk(bytes, at)?;
+        if code == b"NEND" {
+            return Ok(());
+        }
+        match code {
+            b"auth" => {
+                let strings = nul_strings(data);
+                if let Some(artist) = strings.first() {
+                    text.artist.clone_from(artist);
+                }
+                if let Some(copyright) = strings.get(1) {
+                    text.copyright.clone_from(copyright);
+                }
+            }
+            b"tlbl" => *labels = nul_strings(data),
+            _ if mandatory && code.iter().all(u8::is_ascii_uppercase) => {
+                return Err(NsfError::UnsupportedMetadata(*code));
+            }
+            _ => {}
+        }
+        at += 8 + data.len();
+    }
+    Ok(())
+}
+
+/// Read an NSFe file (`https://www.nesdev.org/wiki/NSFe`) into the same header and program an NSF
+/// uses. The required INFO, DATA and NEND chunks must be there; BANK, RATE, 'auth' and 'tlbl' fill
+/// in the rest. NSFe numbers its first song 0, so the one-based starting song is one higher.
+fn parse_nsfe(bytes: &[u8]) -> Result<(NsfHeader, Vec<u8>, NsfText), NsfError> {
+    let mut info: Option<&[u8]> = None;
+    let mut data: Option<&[u8]> = None;
+    let mut banks = [0u8; 8];
+    let mut rate = (0u16, 0u16);
+    let mut text = NsfText::default();
+    let mut labels: Vec<String> = Vec::new();
+    let mut nsf2 = Nsf2Flags::default();
+    let mut at = 4;
+    while at + 8 <= bytes.len() {
+        let (code, chunk) = next_chunk(bytes, at)?;
+        match code {
+            b"INFO" => info = Some(chunk),
+            b"DATA" => data = Some(chunk),
+            b"BANK" if chunk.len() >= 8 => banks.copy_from_slice(&chunk[..8]),
+            b"RATE" if chunk.len() >= 4 => {
+                rate = (
+                    u16::from_le_bytes([chunk[0], chunk[1]]),
+                    u16::from_le_bytes([chunk[2], chunk[3]]),
+                );
+            }
+            // The NSF2 chunk is the header's `$07C` byte, so an NSFe file can use NSF2's features
+            // (`https://www.nesdev.org/wiki/NSFe` §NSF2).
+            b"NSF2" if !chunk.is_empty() => nsf2 = nsf2_flags(chunk[0]),
+            b"auth" => {
+                let strings = nul_strings(chunk);
+                if let Some(artist) = strings.first() {
+                    text.artist.clone_from(artist);
+                }
+                if let Some(copyright) = strings.get(1) {
+                    text.copyright.clone_from(copyright);
+                }
+            }
+            b"tlbl" => labels = nul_strings(chunk),
+            b"NEND" => break,
+            _ => {}
+        }
+        at += 8 + chunk.len();
+    }
+    if let Some(first) = labels.first() {
+        text.title.clone_from(first);
+    }
+    let info = info.ok_or(NsfError::BadChunk)?;
+    let program = data.ok_or(NsfError::BadChunk)?.to_vec();
+    if info.len() < 9 {
+        return Err(NsfError::BadChunk);
+    }
+    let region_bits = info[6];
+    let region = if region_bits & 0x02 != 0 {
+        NsfRegion::Dual
+    } else if region_bits & 0x01 != 0 {
+        NsfRegion::Pal
+    } else {
+        NsfRegion::Ntsc
+    };
+    let start = if info.len() > 8 { info[8] } else { 0 };
+    let songs = u8::try_from(labels.len()).unwrap_or(u8::MAX);
+    let header = NsfHeader {
+        version: if nsf2 == Nsf2Flags::default() { 1 } else { 2 },
+        song_count: songs.max(start + 1),
+        start_song: start + 1,
+        load_addr: u16::from_le_bytes([info[0], info[1]]),
+        init_addr: u16::from_le_bytes([info[2], info[3]]),
+        play_addr: u16::from_le_bytes([info[4], info[5]]),
+        ntsc_speed: rate.0,
+        pal_speed: rate.1,
+        region,
+        chip_flags: info[7],
+        nsf2,
+        bank_init: banks,
+    };
+    if !standard_speed(header.speed(region.region()), region.region()) {
+        return Err(NsfError::UnsupportedSpeed(header.speed(region.region())));
+    }
+    Ok((header, program, text))
 }
 
 /// What the player screen shows about a tune: the header's three 32-byte text fields and its song
@@ -278,11 +495,12 @@ impl NsfInfo {
     /// same error) and read its text fields.
     pub fn read(bytes: &[u8]) -> Result<NsfInfo, NsfError> {
         let nsf = Nsf::parse(bytes)?;
+        let song_count = nsf.song_count();
         Ok(NsfInfo {
-            title: text_field(&bytes[0x0E..0x2E]),
-            artist: text_field(&bytes[0x2E..0x4E]),
-            copyright: text_field(&bytes[0x4E..0x6E]),
-            song_count: nsf.song_count(),
+            title: nsf.text.title,
+            artist: nsf.text.artist,
+            copyright: nsf.text.copyright,
+            song_count,
             start_song: nsf.header.start_song.max(1),
         })
     }
@@ -323,20 +541,47 @@ impl NsfInfo {
 pub struct Nsf {
     pub header: NsfHeader,
     /// The program bytes: the file after the 128-byte header, cut to the length the header declares
-    /// when `$07D-$07F` is non-zero (NSF2's backward-compatible length field).
+    /// when `$07D-$07F` is non-zero (NSF2's backward-compatible length field). An NSFe file's
+    /// 'DATA' chunk.
     pub program: Vec<u8>,
+    /// The text the player screen shows: the header's three fields, or the NSFe/NSF2 chunks.
+    pub text: NsfText,
 }
 
 impl Nsf {
-    /// Parse a whole NSF image.
+    /// Parse a whole NSF, NSF2 or NSFe image.
     ///
     /// Besides [`parse_header`]'s checks, a flat (non-bank-switched) file whose load address is
     /// below `$6000` is refused: the board only decodes `$6000-$FFFF`, so the data would be
     /// unreachable. A load address of `$6000-$7FFF` is accepted and mapped into the board's work
     /// RAM window, which the driver's RAM clear leaves alone (the board write-protects the loaded
     /// image, so the program survives the clear that the format asks for before `INIT`).
+    ///
+    /// An NSFe image is read through its chunks. An NSF2 image's appended metadata is read for
+    /// its text; the IRQ feature is refused because this player has no timer, and the chip flags
+    /// are checked against the chips the board can route.
     pub fn parse(bytes: &[u8]) -> Result<Nsf, NsfError> {
+        if bytes.len() >= 4 && &bytes[..4] == b"NSFE" {
+            let (header, program, text) = parse_nsfe(bytes)?;
+            // An NSFe file's 'NSF2' chunk can ask for the same features, IRQ included.
+            if header.nsf2.irq {
+                return Err(NsfError::UnsupportedIrq);
+            }
+            check_chips(header.chip_flags)?;
+            if !header.bankswitched() && header.load_addr < 0x6000 {
+                return Err(NsfError::UnsupportedLoad(header.load_addr));
+            }
+            return Ok(Nsf {
+                header,
+                program,
+                text,
+            });
+        }
         let header = parse_header(bytes)?;
+        if header.nsf2.irq {
+            return Err(NsfError::UnsupportedIrq);
+        }
+        check_chips(header.chip_flags)?;
         let declared =
             u32::from(bytes[0x7D]) | u32::from(bytes[0x7E]) << 8 | u32::from(bytes[0x7F]) << 16;
         let available = (bytes.len() - HEADER_LEN) as u32;
@@ -348,7 +593,33 @@ impl Nsf {
         if !header.bankswitched() && header.load_addr < 0x6000 {
             return Err(NsfError::UnsupportedLoad(header.load_addr));
         }
-        Ok(Nsf { header, program })
+        let mut text = NsfText {
+            title: text_field(&bytes[0x0E..0x2E]),
+            artist: text_field(&bytes[0x2E..0x4E]),
+            copyright: text_field(&bytes[0x4E..0x6E]),
+        };
+        // Metadata follows the declared length, and is present in a version 1 file too
+        // (`https://www.nesdev.org/wiki/NSF2` §Metadata). Without bit 7 it is optional, so a
+        // malformed or unknown chunk is skipped rather than refusing the tune.
+        if declared != 0 && bytes.len() > HEADER_LEN + len as usize {
+            let mut labels = Vec::new();
+            let rest = &bytes[HEADER_LEN + len as usize..];
+            if header.nsf2.mandatory_metadata {
+                read_metadata(rest, true, &mut text, &mut labels)?;
+            } else {
+                let _ = read_metadata(rest, false, &mut text, &mut labels);
+            }
+            if text.title.is_empty()
+                && let Some(first) = labels.first()
+            {
+                text.title.clone_from(first);
+            }
+        }
+        Ok(Nsf {
+            header,
+            program,
+            text,
+        })
     }
 
     /// The console video timing the file runs as.
@@ -408,6 +679,219 @@ pub struct NsfBoard {
     chr_ram: Vec<u8>,
     /// The driver page at [`DRIVER_BASE`].
     driver: [u8; DRIVER_LEN],
+    /// The expansion chips the header's `$07B` flags ask for (empty for a 2A03 tune).
+    audio: NsfExpansion,
+}
+
+/// Refuse a header whose `$07B` flags name a chip the board cannot route.
+fn check_chips(flags: u8) -> Result<(), NsfError> {
+    if flags & !SUPPORTED_CHIPS != 0 {
+        return Err(NsfError::UnsupportedChip(flags));
+    }
+    Ok(())
+}
+
+/// The expansion chips an NSF may ask for, each the same core its cartridge board uses. The
+/// register ranges are the ones `https://www.nesdev.org/wiki/NSF` lists under *Sound Chip
+/// Support*; every register is write-only there, and a chip is clocked once per CPU cycle, as its
+/// board clocks it.
+#[derive(Clone, Debug, Default)]
+pub struct NsfExpansion {
+    vrc6: Option<Vrc6Audio>,
+    vrc7: Option<Opll>,
+    fds: Option<FdsSound>,
+    n163: Option<Namco163Audio>,
+    ym2149: Option<Ym2149>,
+}
+
+impl NsfExpansion {
+    /// The chips `flags` names (`$07B` bits 0, 1, 2, 4 and 5).
+    fn new(flags: u8) -> NsfExpansion {
+        NsfExpansion {
+            vrc6: (flags & 0x01 != 0).then(Vrc6Audio::new),
+            vrc7: (flags & 0x02 != 0).then(Opll::new),
+            fds: (flags & 0x04 != 0).then(FdsSound::new),
+            n163: (flags & 0x10 != 0).then(Namco163Audio::new),
+            ym2149: (flags & 0x20 != 0).then(Ym2149::new),
+        }
+    }
+
+    fn any(&self) -> bool {
+        self.vrc6.is_some()
+            || self.vrc7.is_some()
+            || self.fds.is_some()
+            || self.n163.is_some()
+            || self.ym2149.is_some()
+    }
+
+    /// A CPU write to a chip register: true when a present chip decoded `addr`.
+    fn write(&mut self, addr: u16, val: u8) -> bool {
+        if let Some(vrc6) = self.vrc6.as_mut()
+            && matches!(addr, 0x9000..=0x9003 | 0xA000..=0xA002 | 0xB000..=0xB002)
+        {
+            vrc6.write(addr, val);
+            return true;
+        }
+        if let Some(vrc7) = self.vrc7.as_mut() {
+            match addr {
+                0x9010 => {
+                    vrc7.write_select(val);
+                    return true;
+                }
+                0x9030 => {
+                    vrc7.write_data(val);
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        if let Some(fds) = self.fds.as_mut() {
+            match addr {
+                0x4040..=0x407F => {
+                    fds.write_wave(addr, val);
+                    return true;
+                }
+                0x4080..=0x408A => {
+                    fds.write(addr, val);
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        if let Some(n163) = self.n163.as_mut() {
+            match addr {
+                0x4800 => {
+                    n163.write_address(val);
+                    return true;
+                }
+                0xF800 => {
+                    n163.write_data(val);
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        if let Some(ym2149) = self.ym2149.as_mut() {
+            match addr {
+                0xC000 => {
+                    ym2149.write_select(val);
+                    return true;
+                }
+                0xE000 => {
+                    ym2149.write_data(val);
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// A CPU read of a chip register: only the Namco 163's `$4800` data port is readable.
+    fn read(&mut self, addr: u16) -> Option<u8> {
+        match addr {
+            0x4800 => self.n163.as_mut().map(Namco163Audio::read_data),
+            _ => None,
+        }
+    }
+
+    /// One CPU cycle into every present chip.
+    fn clock(&mut self) {
+        if let Some(vrc6) = self.vrc6.as_mut() {
+            vrc6.clock();
+        }
+        if let Some(vrc7) = self.vrc7.as_mut() {
+            vrc7.clock();
+        }
+        if let Some(fds) = self.fds.as_mut() {
+            fds.clock();
+        }
+        if let Some(n163) = self.n163.as_mut() {
+            n163.clock();
+        }
+        if let Some(ym2149) = self.ym2149.as_mut() {
+            ym2149.clock();
+        }
+    }
+
+    /// The chips' summed level, in the 2A03 mixer's scale: each chip reports one, the FDS a mixer
+    /// amplitude (converted the way its board converts it).
+    fn output(&self) -> f32 {
+        let mut level = 0.0;
+        if let Some(vrc6) = self.vrc6.as_ref() {
+            level += vrc6.output();
+        }
+        if let Some(vrc7) = self.vrc7.as_ref() {
+            level += vrc7.output();
+        }
+        if let Some(fds) = self.fds.as_ref() {
+            level += fds.mix_level();
+        }
+        if let Some(n163) = self.n163.as_ref() {
+            level += n163.output();
+        }
+        if let Some(ym2149) = self.ym2149.as_ref() {
+            level += ym2149.output();
+        }
+        level
+    }
+
+    /// The chip a tune plays through, for the frontend's APU viewer; a multi-chip tune gets one
+    /// label. Static for a given header, and the player asks once per image.
+    fn name(&self) -> Option<&'static str> {
+        let mut only: Option<&'static str> = None;
+        let mut count = 0;
+        for (present, name) in [
+            (self.vrc6.is_some(), "VRC6"),
+            (self.vrc7.is_some(), "VRC7"),
+            (self.fds.is_some(), "FDS 2C33"),
+            (self.n163.is_some(), "Namco 163"),
+            (self.ym2149.is_some(), "Sunsoft 5B"),
+        ] {
+            if present {
+                count += 1;
+                only = Some(name);
+            }
+        }
+        match count {
+            0 => None,
+            1 => only,
+            _ => Some("expansion audio"),
+        }
+    }
+
+    // shortcut: `FdsSound` has no serialiser, so an FDS tune's wave unit restarts after a load;
+    // upgrade when the FDS core grows a save_state.
+    fn save_state(&self, w: &mut StateWriter) {
+        if let Some(vrc6) = self.vrc6.as_ref() {
+            vrc6.save_state(w);
+        }
+        if let Some(vrc7) = self.vrc7.as_ref() {
+            vrc7.save_state(w);
+        }
+        if let Some(n163) = self.n163.as_ref() {
+            n163.save_state(w);
+        }
+        if let Some(ym2149) = self.ym2149.as_ref() {
+            ym2149.save_state(w);
+        }
+    }
+
+    fn load_state(&mut self, r: &mut StateReader) -> Result<(), StateError> {
+        if let Some(vrc6) = self.vrc6.as_mut() {
+            vrc6.load_state(r)?;
+        }
+        if let Some(vrc7) = self.vrc7.as_mut() {
+            vrc7.load_state(r)?;
+        }
+        if let Some(n163) = self.n163.as_mut() {
+            n163.load_state(r)?;
+        }
+        if let Some(ym2149) = self.ym2149.as_mut() {
+            ym2149.load_state(r)?;
+        }
+        Ok(())
+    }
 }
 
 impl NsfBoard {
@@ -439,6 +923,7 @@ impl NsfBoard {
             prg_ram: vec![0; 0x2000],
             chr_ram: vec![0; 0x2000],
             driver: build_driver(header, song),
+            audio: NsfExpansion::new(header.chip_flags),
         }
     }
 
@@ -520,6 +1005,9 @@ impl Mapper for NsfBoard {
         if self.ext_write(addr, val) {
             return;
         }
+        if self.audio.write(addr, val) {
+            return;
+        }
         if (0x6000..=0x7FFF).contains(&addr) && !self.in_program(addr) {
             self.prg_ram[usize::from(addr - 0x6000)] = val;
         }
@@ -563,7 +1051,7 @@ impl Mapper for NsfBoard {
         if (DRIVER_BASE..DRIVER_BASE + DRIVER_LEN as u16).contains(&addr) {
             Some(self.driver[usize::from(addr - DRIVER_BASE)])
         } else {
-            None
+            self.audio.read(addr)
         }
     }
 
@@ -572,7 +1060,33 @@ impl Mapper for NsfBoard {
             self.bank_select[usize::from(addr - 0x5FF8)] = val;
             return true;
         }
-        false
+        self.audio.write(addr, val)
+    }
+
+    /// A chip is clocked once per CPU cycle, so the bus must call [`Mapper::cpu_clock`].
+    fn hooks(&self) -> CartHooks {
+        CartHooks {
+            irq: false,
+            cpu_clock: self.audio.any(),
+        }
+    }
+
+    fn cpu_clock(&mut self) {
+        self.audio.clock();
+    }
+
+    fn expansion_audio(&self) -> f32 {
+        // The chips report the 2A03 mixer's scale; the bus's hook is in pulse units, so the
+        // conversion is the one every expansion board makes.
+        if self.audio.any() {
+            crate::apu::Apu::amplitude_to_pulse_units(self.audio.output())
+        } else {
+            0.0
+        }
+    }
+
+    fn expansion_audio_name(&self) -> Option<&'static str> {
+        self.audio.name()
     }
 
     /// Board state only: work RAM, the bank registers and CHR-RAM. The program and the driver are
@@ -581,13 +1095,14 @@ impl Mapper for NsfBoard {
         w.bytes(&self.prg_ram);
         w.bytes(&self.bank_select);
         w.bytes(&self.chr_ram);
+        self.audio.save_state(w);
     }
 
     fn load_state(&mut self, r: &mut StateReader) -> Result<(), StateError> {
         r.bytes_into(&mut self.prg_ram)?;
         r.bytes_into(&mut self.bank_select)?;
         r.bytes_into(&mut self.chr_ram)?;
-        Ok(())
+        self.audio.load_state(r)
     }
 }
 
@@ -621,6 +1136,10 @@ impl Stub {
 
     fn ldx_imm(&mut self, value: u8) {
         self.code.extend_from_slice(&[0xA2, value]);
+    }
+
+    fn ldy_imm(&mut self, value: u8) {
+        self.code.extend_from_slice(&[0xA0, value]);
     }
 
     fn sta_abs(&mut self, addr: u16) {
@@ -693,9 +1212,23 @@ fn build_driver(header: &NsfHeader, song: u8) -> [u8; DRIVER_LEN] {
     }
     s.lda_imm(song);
     s.ldx_imm(header.region.init_flag());
-    s.jsr(header.init_addr);
-    s.lda_imm(0x80);
-    s.sta_abs(0x2000);
+    if header.nsf2.non_returning_init {
+        // NSF2's two INIT calls (`https://www.nesdev.org/wiki/NSF2` §Non-Returning INIT): the
+        // first has Y = $80 and must return, then NMI is enabled and the second has Y = $81 and
+        // need not return. PLAY keeps arriving from the NMI handler below.
+        s.ldy_imm(0x80);
+        s.jsr(header.init_addr);
+        s.lda_imm(0x80);
+        s.sta_abs(0x2000);
+        s.lda_imm(song);
+        s.ldx_imm(header.region.init_flag());
+        s.ldy_imm(0x81);
+        s.jsr(header.init_addr);
+    } else {
+        s.jsr(header.init_addr);
+        s.lda_imm(0x80);
+        s.sta_abs(0x2000);
+    }
     let idle = DRIVER_BASE + s.len() as u16;
     s.jmp(idle);
     assert!(
@@ -706,10 +1239,13 @@ fn build_driver(header: &NsfHeader, song: u8) -> [u8; DRIVER_LEN] {
     let mut page = [0u8; DRIVER_LEN];
     page[..s.len()].copy_from_slice(&s.code);
     let nmi = usize::from(NMI_ENTRY - DRIVER_BASE);
-    if header.play_addr != 0 {
+    if header.play_addr != 0 && !header.nsf2.suppressed_play {
         page[nmi] = 0x20; // JSR
         page[nmi + 1] = header.play_addr as u8;
         page[nmi + 2] = (header.play_addr >> 8) as u8;
+    } else {
+        // No PLAY, or a suppressed one: an NMI still has to return.
+        page[nmi] = 0x40; // RTI
     }
     page[nmi + 3] = 0x40; // RTI
     page[usize::from(IRQ_ENTRY - DRIVER_BASE)] = 0x40; // RTI
@@ -793,19 +1329,222 @@ mod tests {
     }
 
     #[test]
-    fn version_2_is_unsupported() {
+    fn version_2_headers_are_read() {
         let mut bytes = nsf(0x8000, 0x8000, 0x8000, &[]);
         bytes[5] = 2;
-        assert_eq!(parse_header(&bytes), Err(NsfError::UnsupportedVersion(2)));
+        bytes[0x7C] = 0x60; // non-returning INIT and suppressed PLAY
+        let header = parse_header(&bytes).unwrap();
+        assert_eq!(header.version, 2);
+        assert!(header.nsf2.non_returning_init);
+        assert!(header.nsf2.suppressed_play);
+        assert!(!header.nsf2.irq && !header.nsf2.mandatory_metadata);
+        assert!(Nsf::parse(&bytes).is_ok(), "a plain NSF2 tune opens");
+
+        // The IRQ feature needs a timer this player does not have, and is refused by name.
+        bytes[0x7C] = 0x10;
+        assert_eq!(Nsf::parse(&bytes).unwrap_err(), NsfError::UnsupportedIrq);
+
+        // A version 1 file's `$07C` is reserved and must not be read as flags.
+        let mut old = nsf(0x8000, 0x8000, 0x8000, &[]);
+        old[0x7C] = 0x60;
+        assert_eq!(parse_header(&old).unwrap().nsf2, Nsf2Flags::default());
     }
 
     #[test]
-    fn expansion_chips_are_unsupported() {
-        for flags in [1u8, 0x02, 0x20, 0x80] {
-            let mut bytes = nsf(0x8000, 0x8000, 0x8000, &[]);
+    fn supported_expansion_chips_are_accepted_and_the_rest_are_named() {
+        for flags in [0x01u8, 0x02, 0x04, 0x10, 0x20, 0x37] {
+            let mut bytes = nsf(0x8000, 0x8000, 0x8000, &[0x60]);
             bytes[0x7B] = flags;
-            assert_eq!(parse_header(&bytes), Err(NsfError::UnsupportedChip(flags)));
+            let nsf = Nsf::parse(&bytes).unwrap_or_else(|why| panic!("${flags:02X}: {why}"));
+            let board = nsf.board(1).unwrap();
+            assert!(board.expansion_audio_name().is_some(), "${flags:02X}");
         }
+        for flags in [0x08u8, 0x40, 0x80] {
+            let mut bytes = nsf(0x8000, 0x8000, 0x8000, &[0x60]);
+            bytes[0x7B] = flags;
+            assert_eq!(
+                Nsf::parse(&bytes).unwrap_err(),
+                NsfError::UnsupportedChip(flags)
+            );
+        }
+    }
+
+    #[test]
+    fn a_vrc6_tune_decodes_its_registers_and_reports_its_level() {
+        let mut bytes = nsf(0x8000, 0x8000, 0x8000, &[0x60]);
+        bytes[0x7B] = 0x01;
+        let header = parse_header(&bytes).unwrap();
+        let mut board = NsfBoard::new(&header, &bytes[HEADER_LEN..], 0);
+        assert_eq!(board.expansion_audio_name(), Some("VRC6"));
+
+        // $9000 with the mode bit set is a constant level, so any clocked chip reports it.
+        board.cpu_write(0x9000, 0x8F);
+        board.cpu_write(0x9001, 0x07);
+        board.cpu_write(0x9002, 0x80);
+        for _ in 0..32 {
+            board.cpu_clock();
+        }
+        assert!(
+            board.expansion_audio() > 0.0,
+            "a sounding VRC6 pulse reaches the mixer hook"
+        );
+        assert!(
+            board.hooks().cpu_clock,
+            "the bus must clock the chip every cycle"
+        );
+
+        // A board without a chip answers 0.0 and needs no clock.
+        let plain = nsf(0x8000, 0x8000, 0x8000, &[0x60]);
+        let header = parse_header(&plain).unwrap();
+        let board = NsfBoard::new(&header, &plain[HEADER_LEN..], 0);
+        assert!(!board.hooks().cpu_clock);
+        assert_eq!(board.expansion_audio(), 0.0);
+        assert_eq!(board.expansion_audio_name(), None);
+    }
+
+    /// A little-endian chunk: fourCC, u32 length, payload.
+    fn chunk(code: &[u8; 4], data: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(code);
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(data);
+        out
+    }
+
+    #[test]
+    fn an_nsfe_file_is_read_through_its_chunks() {
+        let mut info = Vec::new();
+        info.extend_from_slice(&0x8000u16.to_le_bytes());
+        info.extend_from_slice(&0x8000u16.to_le_bytes());
+        info.extend_from_slice(&0x8001u16.to_le_bytes());
+        info.push(0); // NTSC
+        info.push(0x01); // VRC6
+        info.push(2); // first song (zero-based: the third track)
+        let mut file = b"NSFE".to_vec();
+        file.extend(chunk(b"tlbl", b"First\0Second\0Third\0"));
+        file.extend(chunk(b"auth", b"Composer\0(c) 2026\0"));
+        file.extend(chunk(b"INFO", &info));
+        file.extend(chunk(b"DATA", &[0x60, 0x60]));
+        file.extend(chunk(b"NEND", &[]));
+
+        let nsf = Nsf::parse(&file).expect("the NSFe image opens");
+        assert_eq!(nsf.header.load_addr, 0x8000);
+        assert_eq!(nsf.header.play_addr, 0x8001);
+        assert_eq!(nsf.header.chip_flags, 0x01);
+        assert_eq!(nsf.header.start_song, 3, "NSFe counts songs from zero");
+        assert_eq!(nsf.header.song_count, 3);
+        assert_eq!(nsf.program, vec![0x60, 0x60]);
+        assert_eq!(
+            nsf.text.title, "First",
+            "the first track label is the title"
+        );
+        assert_eq!(nsf.text.artist, "Composer");
+        assert_eq!(nsf.text.copyright, "(c) 2026");
+        let shown = NsfInfo::read(&file).unwrap();
+        assert_eq!(shown.title, "First");
+
+        // The required chunks are required.
+        let mut missing = b"NSFE".to_vec();
+        missing.extend(chunk(b"DATA", &[0x60]));
+        assert_eq!(Nsf::parse(&missing).unwrap_err(), NsfError::BadChunk);
+
+        // The 'NSF2' chunk is the header's $07C byte: suppressed PLAY here, and IRQ refused.
+        let nsf2_file = |flags: u8| {
+            let mut file = b"NSFE".to_vec();
+            file.extend(chunk(b"INFO", &info));
+            file.extend(chunk(b"DATA", &[0x60]));
+            file.extend(chunk(b"NSF2", &[flags]));
+            file.extend(chunk(b"NEND", &[]));
+            file
+        };
+        let nsf = Nsf::parse(&nsf2_file(0x40)).expect("an NSFe file with NSF2 features opens");
+        assert_eq!(nsf.header.version, 2);
+        assert!(nsf.header.nsf2.suppressed_play);
+        let board = nsf.board(1).unwrap();
+        assert_eq!(
+            board.driver()[usize::from(NMI_ENTRY - DRIVER_BASE)],
+            0x40,
+            "the 'NSF2' chunk's suppressed PLAY reaches the driver"
+        );
+        assert_eq!(
+            Nsf::parse(&nsf2_file(0x10)).unwrap_err(),
+            NsfError::UnsupportedIrq
+        );
+    }
+
+    #[test]
+    fn nsf2_metadata_fills_the_text_fields() {
+        let mut bytes = nsf(0x8000, 0x8000, 0x8000, &[0x60]);
+        bytes[5] = 2;
+        bytes[0x0E..0x0E + 5].copy_from_slice(b"Title");
+        bytes[0x7D] = 1; // the data is one byte; the chunks follow it
+        bytes.extend(chunk(b"auth", b"Artist\0(c) 2026\0"));
+        bytes.extend(chunk(b"NEND", &[]));
+        let parsed = Nsf::parse(&bytes).expect("an NSF2 tune with metadata opens");
+        assert_eq!(parsed.program, vec![0x60]);
+        assert_eq!(
+            parsed.text.title, "Title",
+            "the header's own field still wins"
+        );
+        assert_eq!(parsed.text.artist, "Artist");
+        assert_eq!(parsed.text.copyright, "(c) 2026");
+
+        // A chunk the player does not know is only refused when the header says it is mandatory.
+        let mut optional = bytes.clone();
+        optional[0x7C] = 0x00;
+        optional.truncate(HEADER_LEN + 1);
+        optional.extend(chunk(b"ZZZZ", b"x"));
+        assert!(
+            Nsf::parse(&optional).is_ok(),
+            "optional metadata is skipped"
+        );
+        let mut mandatory = optional;
+        mandatory[0x7C] = 0x80;
+        assert_eq!(
+            Nsf::parse(&mandatory).unwrap_err(),
+            NsfError::UnsupportedMetadata(*b"ZZZZ")
+        );
+
+        // A version 1 file may carry the same optional metadata after its declared length, and a
+        // truncated chunk there is junk, not a refusal (`https://www.nesdev.org/wiki/NSF2`).
+        let mut v1 = nsf(0x8000, 0x8000, 0x8000, &[0x60]);
+        v1[0x7D] = 1;
+        v1.extend(chunk(b"tlbl", b"One\0Two\0"));
+        let nsf = Nsf::parse(&v1).expect("a version 1 tune with metadata opens");
+        assert_eq!(nsf.program, vec![0x60]);
+        assert_eq!(nsf.text.title, "One", "the track label fills the title");
+        let mut junk = v1.clone();
+        junk.extend_from_slice(b"tlbl\x10\x00"); // a chunk header the file cuts short
+        assert!(
+            Nsf::parse(&junk).is_ok(),
+            "optional metadata that does not parse is skipped"
+        );
+    }
+
+    #[test]
+    fn an_nsf2_tune_builds_the_driver_its_flags_ask_for() {
+        // Suppressed PLAY: the NMI handler is a bare RTI.
+        let mut bytes = nsf(0x8000, 0x8000, 0x8001, &[0u8; 0x2000]);
+        bytes[5] = 2;
+        bytes[0x7C] = 0x40;
+        let header = parse_header(&bytes).unwrap();
+        let board = NsfBoard::new(&header, &bytes[HEADER_LEN..], 0);
+        let nmi = usize::from(NMI_ENTRY - DRIVER_BASE);
+        assert_eq!(board.driver()[nmi], 0x40, "no JSR PLAY, just RTI");
+
+        // Non-returning INIT: two JSRs to INIT, with Y = $80 then Y = $81.
+        let mut bytes = nsf(0x8000, 0x8123, 0x8001, &[0u8; 0x2000]);
+        bytes[5] = 2;
+        bytes[0x7C] = 0x20;
+        let header = parse_header(&bytes).unwrap();
+        let board = NsfBoard::new(&header, &bytes[HEADER_LEN..], 0);
+        let page = board.driver();
+        let calls: Vec<usize> = (0..page.len().saturating_sub(6))
+            .filter(|&at| page[at] == 0x20 && page[at + 1] == 0x23 && page[at + 2] == 0x81)
+            .collect();
+        assert_eq!(calls.len(), 2, "INIT is called twice");
+        assert_eq!(page[calls[0] - 2..calls[0]], [0xA0, 0x80], "Y = $80 first");
+        assert_eq!(page[calls[1] - 2..calls[1]], [0xA0, 0x81], "Y = $81 second");
     }
 
     #[test]
@@ -1103,7 +1842,7 @@ mod tests {
     #[test]
     fn info_refuses_what_parse_refuses() {
         let mut bytes = nsf(0x8000, 0x8000, 0x8000, &[0x60]);
-        bytes[0x7B] = 0x01;
-        assert_eq!(NsfInfo::read(&bytes), Err(NsfError::UnsupportedChip(1)));
+        bytes[0x7B] = 0x08; // MMC5 audio: the cartridge code's, no NSF hook here
+        assert_eq!(NsfInfo::read(&bytes), Err(NsfError::UnsupportedChip(0x08)));
     }
 }
