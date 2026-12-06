@@ -744,6 +744,9 @@ impl App {
         path: Option<&Path>,
         rate: f64,
     ) -> Option<String> {
+        // #114: a log belongs to the game it was started on, so it is stopped and written while
+        // that game's bus and file name still exist; the new game starts with every log off.
+        let logs_notice = self.stop_logs();
         // §6.4: the old game's battery is written before its core goes away.
         self.write_battery();
         // #94: the saved channel mask belongs to the new machine before its first frame.
@@ -762,8 +765,9 @@ impl App {
         self.menu.close();
         self.apply_video();
         // The cabinet (and, later, the ports' devices) is configuration: plug it in before the
-        // first frame, not on the first drawer visit. A refusal is the caller's one line to show.
-        crate::nes::open(self)
+        // first frame, not on the first drawer visit. A refusal is the caller's one line to show;
+        // the logs written on the way in come first, as a silent write is worse than a device line.
+        logs_notice.or(crate::nes::open(self))
     }
 
     /// Applies the drawer's video rows to the running NES picture: the overscan crop, the
@@ -822,8 +826,43 @@ impl App {
         self.refresh();
     }
 
-    /// Writes the running game's battery (and Controller Paks, when present).
+    /// Stops every running NES log against the machine that is going away and says what it wrote
+    /// (#114). A stop that fails keeps its reason instead of claiming a write; every log is off
+    /// afterwards, so the next game starts clean.
+    fn stop_logs(&mut self) -> Option<String> {
+        let mut said = Vec::new();
+        for log in [
+            crate::nes_log::Log::Code,
+            crate::nes_log::Log::Lag,
+            crate::nes_log::Log::Profile,
+        ] {
+            if !self.logs.running(log) {
+                continue;
+            }
+            let machine = self
+                .machine
+                .as_mut()
+                .and_then(|machine| machine.as_any_mut().downcast_mut::<tendy_nes::NesMachine>());
+            match self.logs.stop(log, machine) {
+                Ok(()) => {
+                    let beside = crate::nes_log::beside(self.rom.as_deref(), log.suffix())
+                        .map(|file| format!(": {}", file.display()))
+                        .unwrap_or_default();
+                    said.push(format!("{} stopped and written{beside}", log.name()));
+                }
+                Err(why) => said.push(why),
+            }
+        }
+        (!said.is_empty()).then(|| said.join("; "))
+    }
+
+    /// Writes the running game's battery (and Controller Paks, when present), and stops and writes
+    /// any running log: this is the last point at which the machine still exists, so it serves a
+    /// close, a quit and the window loop's own exit (#114).
     pub fn write_battery(&mut self) {
+        if let Some(said) = self.stop_logs() {
+            self.show_notice(said, false);
+        }
         let (Some(system), Some(rom)) = (self.system, self.rom.clone()) else {
             return;
         };
@@ -944,7 +983,10 @@ impl App {
         if self.logs.run_frame(nes).is_none() {
             nes.run_frame();
         }
-        self.logs.after_frame(nes);
+        // #114: a lag row that cannot be written closes the log and says why once.
+        if let Some(why) = self.logs.after_frame(nes) {
+            self.show_notice(why, true);
+        }
     }
 
     /// Starts or stops one NES diagnostic log (#114), and says which in the bar. The three logs
@@ -952,13 +994,11 @@ impl App {
     pub(crate) fn toggle_log(&mut self, log: crate::nes_log::Log) {
         let name = log.name();
         if self.logs.running(log) {
-            let Some(machine) = self.machine.as_mut() else {
-                return;
-            };
-            let Some(nes) = machine.as_any_mut().downcast_mut::<tendy_nes::NesMachine>() else {
-                return;
-            };
-            match self.logs.stop(log, nes) {
+            let machine = self
+                .machine
+                .as_mut()
+                .and_then(|machine| machine.as_any_mut().downcast_mut::<tendy_nes::NesMachine>());
+            match self.logs.stop(log, machine) {
                 Ok(()) => self.show_notice(format!("{name} stopped and written"), false),
                 Err(why) => self.show_notice(why, true),
             }

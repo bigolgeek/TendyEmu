@@ -109,14 +109,21 @@ impl Logs {
     }
 
     /// Stops `log` and writes its file. Stopping a log that is not running does nothing.
-    pub fn stop(&mut self, log: Log, machine: &mut NesMachine) -> Result<(), String> {
+    ///
+    /// The code/data log is read from `machine`'s bus, so a stop without one reports it instead
+    /// of claiming a write (#114).
+    pub fn stop(&mut self, log: Log, machine: Option<&mut NesMachine>) -> Result<(), String> {
         match log {
             Log::Code => {
                 let Some(file) = self.code.take() else {
                     return Ok(());
                 };
-                let Some(cdl) = machine.nes.bus.cdl() else {
-                    return Ok(());
+                let cdl = machine.and_then(|machine| machine.nes.bus.cdl());
+                let Some(cdl) = cdl else {
+                    return Err(format!(
+                        "the code/data log was not written to {}: no cartridge to read its flags",
+                        file.display()
+                    ));
                 };
                 cdl.write(&file)
                     .map_err(|why| format!("the code/data log was not written: {why}"))
@@ -145,18 +152,18 @@ impl Logs {
         Some(machine.run_frame_profiled(profiler))
     }
 
-    /// After any frame: writes the lag row when the lag log is on.
-    pub fn after_frame(&mut self, machine: &mut NesMachine) {
-        let Some((file, rows)) = self.lag.as_mut() else {
-            return;
-        };
+    /// After any frame: writes the lag row when the lag log is on. A write that fails closes the
+    /// log and returns why, which the app says once in the bar (#114).
+    pub fn after_frame(&mut self, machine: &mut NesMachine) -> Option<String> {
+        let (file, rows) = self.lag.as_mut()?;
         let polled = u8::from(machine.nes.bus.frame_pads_polled);
-        // A write failure closes the log rather than freezing the picture; the bar says why.
-        if writeln!(file, "{},{polled}", *rows).is_err() {
+        // A write failure closes the log rather than freezing the picture.
+        if let Err(why) = writeln!(file, "{},{polled}", *rows) {
             self.lag = None;
-            return;
+            return Some(format!("the lag log was not written: {why}"));
         }
         *rows += 1;
+        None
     }
 }
 
@@ -210,4 +217,51 @@ pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
     };
     app.toggle_log(log);
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::paths::Paths;
+
+    /// A 16 KiB PRG, 8 KiB CHR NES 2.0 image.
+    fn rom() -> Vec<u8> {
+        let mut rom = vec![
+            b'N', b'E', b'S', 0x1A, 1, 1, 0, 0x08, 0, 0, 0, 0, 0, 0, 0, 0,
+        ];
+        rom.extend(std::iter::repeat_n(0xEAu8, 16 * 1024));
+        rom.extend(std::iter::repeat_n(0x00u8, 8 * 1024));
+        let vectors = 16 + 16 * 1024 - 6;
+        for at in [vectors, vectors + 2, vectors + 4] {
+            rom[at] = 0x00;
+            rom[at + 1] = 0x80;
+        }
+        rom
+    }
+
+    #[test]
+    fn a_lag_write_failure_stops_the_log_and_reaches_the_bar() {
+        let root = std::env::temp_dir().join(format!("tendyemu-nes-log-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("the scratch folder is writable");
+        let csv = root.join("game-lag.csv");
+        std::fs::write(&csv, b"frame,polled\n").expect("the header is writable");
+        let mut app = App::new(Paths::new(root.clone()));
+        app.open_bytes("game.nes", rom(), Some(&root.join("game.nes")))
+            .expect("the cartridge opens");
+        app.set_paused(true);
+        // A sink opened for reading refuses every write, as a full or closed file does.
+        let read_only = std::fs::File::open(&csv).expect("the CSV is readable");
+        app.logs.lag = Some((read_only, 0));
+
+        assert!(app.step_frame());
+        let notice = app
+            .notice()
+            .expect("the failure reaches the bar")
+            .text
+            .clone();
+        assert!(notice.contains("lag log"), "{notice}");
+        assert!(!app.logs.running(Log::Lag), "a failed log is off");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

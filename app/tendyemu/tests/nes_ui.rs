@@ -36,15 +36,15 @@ impl Drop for Scratch {
     }
 }
 
-/// A 16 KiB PRG, 8 KiB CHR NES 2.0 image. `console` is the header's console-type nibble: 0 is a
-/// plain NES, 1 a Vs. System.
-fn nes2_rom(console: u8) -> Vec<u8> {
+/// A `banks`-bank (16 KiB each) PRG, 8 KiB CHR NES 2.0 image. `console` is the header's
+/// console-type nibble: 0 is a plain NES, 1 a Vs. System.
+fn nes2_rom_prg(console: u8, banks: u8) -> Vec<u8> {
     let mut rom = vec![
         b'N',
         b'E',
         b'S',
         0x1A,
-        1,
+        banks,
         1,
         0,
         0x08 | console,
@@ -57,14 +57,20 @@ fn nes2_rom(console: u8) -> Vec<u8> {
         0,
         0,
     ];
-    rom.extend(std::iter::repeat_n(0xEAu8, 16 * 1024));
+    let prg = usize::from(banks) * 16 * 1024;
+    rom.extend(std::iter::repeat_n(0xEAu8, prg));
     rom.extend(std::iter::repeat_n(0x00u8, 8 * 1024));
-    let vectors = 16 + 16 * 1024 - 6;
+    let vectors = 16 + prg - 6;
     for at in [vectors, vectors + 2, vectors + 4] {
         rom[at] = 0x00;
         rom[at + 1] = 0x80;
     }
     rom
+}
+
+/// A one-bank image, the ordinary cartridge.
+fn nes2_rom(console: u8) -> Vec<u8> {
+    nes2_rom_prg(console, 1)
 }
 
 /// A read of `addr` on the running NES, through the CPU's own bus path.
@@ -269,4 +275,124 @@ fn a_four_score_on_a_vs_cabinet_is_refused_in_one_line() {
     assert!(notice.contains("Four Score"), "{notice}");
     assert!(notice.contains("Vs."), "{notice}");
     assert!(!app.capabilities().has(Capability::FourPlayers));
+}
+
+/// Two games with different PRG sizes, so each game's code/data log is its own file by size as
+/// well as by name.
+fn two_games(name: &str) -> (Scratch, PathBuf, PathBuf) {
+    let scratch = Scratch::new(name);
+    let first = scratch.root.join("first.nes");
+    let second = scratch.root.join("second.nes");
+    fs::write(&first, nes2_rom(0)).expect("the ROM is writable");
+    fs::write(&second, nes2_rom_prg(0, 2)).expect("the ROM is writable");
+    (scratch, first, second)
+}
+
+#[test]
+fn a_machine_switch_stops_the_running_logs_and_names_what_it_wrote() {
+    let (scratch, first, second) = two_games("logs-switch");
+    let mut app = App::new(scratch.paths());
+    app.open(&first).expect("the first cartridge opens");
+    app.set_paused(true);
+    assert!(log_row(&mut app, 0));
+    for _ in 0..3 {
+        assert!(app.step_frame());
+    }
+
+    app.open(&second).expect("the second cartridge opens");
+    let notice = app
+        .notice()
+        .expect("the switch says what it wrote")
+        .text
+        .clone();
+    assert!(notice.contains("first.cdl"), "{notice}");
+    assert!(notice.contains("written"), "{notice}");
+    let cdl = fs::read(scratch.root.join("first.cdl")).expect("the first game's log is written");
+    assert_eq!(cdl.len(), 16 * 1024, "the first game's PRG size");
+    assert!(
+        cdl.iter().any(|flag| *flag != 0),
+        "the first game's own flags"
+    );
+
+    // Game B starts with every log off, and its stop writes its own file.
+    assert!(
+        menu::Rows::collect(&app)
+            .of(Module::Logs)
+            .iter()
+            .all(|row| row.value == "Off"),
+        "a new game starts with no log running"
+    );
+    app.set_paused(true);
+    assert!(log_row(&mut app, 0));
+    for _ in 0..3 {
+        assert!(app.step_frame());
+    }
+    assert!(log_row(&mut app, 0));
+    let second_cdl = fs::read(scratch.root.join("second.cdl")).expect("the second game's log");
+    assert_eq!(
+        second_cdl.len(),
+        32 * 1024,
+        "the second game's own PRG size"
+    );
+    assert_eq!(
+        fs::read(scratch.root.join("first.cdl"))
+            .expect("the first game's log stays")
+            .len(),
+        16 * 1024,
+        "the second game's log does not overwrite the first's"
+    );
+}
+
+#[test]
+fn a_machine_switch_keeps_the_lag_rows_with_their_game() {
+    let (scratch, first, second) = two_games("logs-lag-switch");
+    let mut app = App::new(scratch.paths());
+    app.open(&first).expect("the first cartridge opens");
+    app.set_paused(true);
+    assert!(log_row(&mut app, 1));
+    for _ in 0..2 {
+        assert!(app.step_frame());
+    }
+    let lag = scratch.root.join("first-lag.csv");
+    let before = fs::read_to_string(&lag).expect("the lag log is written");
+    assert_eq!(before.lines().count(), 3, "a header and two frames");
+
+    app.open(&second).expect("the second cartridge opens");
+    app.set_paused(true);
+    for _ in 0..3 {
+        assert!(app.step_frame());
+    }
+    let after = fs::read_to_string(&lag).expect("the lag log is still there");
+    assert_eq!(
+        after.lines().count(),
+        3,
+        "the second game does not append to the first game's CSV: {after:?}"
+    );
+    assert!(
+        !scratch.root.join("second-lag.csv").exists(),
+        "a new game starts with the lag log off"
+    );
+}
+
+#[test]
+fn quitting_writes_the_code_log_and_the_profiler() {
+    let scratch = Scratch::new("logs-quit");
+    let rom = scratch.root.join("game.nes");
+    fs::write(&rom, nes2_rom(0)).expect("the ROM is writable");
+    let mut app = App::new(scratch.paths());
+    app.open(&rom).expect("a cartridge opens");
+    app.set_paused(true);
+    assert!(log_row(&mut app, 0));
+    assert!(log_row(&mut app, 2));
+    for _ in 0..3 {
+        assert!(app.step_frame());
+    }
+
+    assert!(app.request(Request::Quit));
+    assert!(app.quit_requested());
+    let cdl = fs::read(scratch.root.join("game.cdl")).expect("the code log is written on quit");
+    assert!(cdl.iter().any(|flag| *flag != 0), "the run's flags");
+    let profile = fs::read_to_string(scratch.root.join("game.profile.txt"))
+        .expect("the profiler is written on quit");
+    assert!(profile.contains("routine"), "{profile}");
 }
