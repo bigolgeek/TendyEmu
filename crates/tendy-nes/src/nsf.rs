@@ -665,7 +665,8 @@ impl Nsf {
 }
 
 /// The cartridge the tune runs on: the file's program at `$8000-$FFFF` (bank-switched in 4 KiB
-/// windows when the header asks for it), 8 KiB of work RAM at `$6000-$7FFF`, 8 KiB of CHR-RAM, and
+/// windows when the header asks for it), 8 KiB of work RAM at `$6000-$7FFF` — or, with the FDS
+/// flag, two more bank windows there and 24 KiB of RAM at `$8000-$DFFF` — 8 KiB of CHR-RAM, and
 /// the [`DRIVER_BASE`] stub the reset and NMI vectors point into.
 pub struct NsfBoard {
     /// Flat program image for a non-bank-switched file.
@@ -680,6 +681,12 @@ pub struct NsfBoard {
     bank_select: [u8; 8],
     /// `$6000-$7FFF` work RAM.
     prg_ram: Vec<u8>,
+    /// `$5FF6-$5FF7`: with the FDS flag and bank switching, the banks shown at `$6000-$6FFF` and
+    /// `$7000-$7FFF`.
+    fds_bank: [u8; 2],
+    /// `$8000-$DFFF`: the 24 KiB the FDS gives its disk image. Empty unless the FDS flag and bank
+    /// switching are both on.
+    fds_ram: Vec<u8>,
     /// 8 KiB of pattern memory. An NSF never renders, but the PPU's `$2007` port and the debug
     /// views still reach it, and the tune's own code is free to poke it.
     chr_ram: Vec<u8>,
@@ -911,6 +918,7 @@ impl NsfBoard {
     /// asks.
     pub fn new(header: &NsfHeader, program: &[u8], song: u8) -> NsfBoard {
         let bankswitched = header.bankswitched();
+        let fds = bankswitched && header.chip_flags & 0x04 != 0;
         let bank_pool = if bankswitched {
             // The low twelve bits of the load address are the padding in front of bank 0.
             let mut pool = vec![0xFF; usize::from(header.load_addr & 0x0FFF)];
@@ -930,6 +938,15 @@ impl NsfBoard {
             bankswitched,
             bank_select: header.bank_init,
             prg_ram: vec![0; 0x2000],
+            // The FDS gives an NSF two more bank windows and 24 KiB of RAM; without bank
+            // switching there is no pool to bank them out of, so a plain FDS tune keeps the
+            // usual board (`https://www.nesdev.org/wiki/NSF` §FDS Bankswitching).
+            fds_bank: if fds {
+                [header.bank_init[6], header.bank_init[7]]
+            } else {
+                [0; 2]
+            },
+            fds_ram: if fds { vec![0; 0x6000] } else { Vec::new() },
             chr_ram: vec![0; 0x2000],
             driver: build_driver(header, song),
             audio: NsfExpansion::new(header.chip_flags),
@@ -956,16 +973,18 @@ impl NsfBoard {
         offset >= 0 && (offset as usize) < self.program.len()
     }
 
+    /// Whether the FDS's two extra bank windows and its 24 KiB RAM are in play: the FDS flag with
+    /// bank switching, the only case `$5FF6-$5FF7` exist in
+    /// (`https://www.nesdev.org/wiki/NSF` §FDS Bankswitching).
+    fn fds(&self) -> bool {
+        !self.fds_ram.is_empty()
+    }
+
     /// A byte of the program window at `$8000-$FFFF`: banked or flat.
     fn window_read(&self, addr: u16) -> u8 {
         if self.bankswitched {
             let window = usize::from((addr - 0x8000) >> 12);
-            let offset = usize::from(addr & 0x0FFF);
-            let bank = usize::from(self.bank_select[window]);
-            self.bank_pool
-                .get(bank * 0x1000 + offset)
-                .copied()
-                .unwrap_or(0xFF)
+            self.bank_read(self.bank_select[window], addr)
         } else {
             let offset = usize::from(addr) as i32 - i32::from(self.load_addr);
             if offset < 0 {
@@ -973,6 +992,15 @@ impl NsfBoard {
             }
             self.program.get(offset as usize).copied().unwrap_or(0xFF)
         }
+    }
+
+    /// One byte of `bank`'s 4 KiB page, at the offset `addr` names inside a window.
+    fn bank_read(&self, bank: u8, addr: u16) -> u8 {
+        let bank = usize::from(bank);
+        self.bank_pool
+            .get(bank * 0x1000 + usize::from(addr & 0x0FFF))
+            .copied()
+            .unwrap_or(0xFF)
     }
 
     /// One of the three vectors the board answers, as the byte at `addr`.
@@ -999,12 +1027,17 @@ impl Mapper for NsfBoard {
             0xFFFA..=0xFFFF => self.vector(addr),
             // The flat program image may sit in the work-RAM window; it wins over RAM there.
             0x6000..=0x7FFF => {
-                if self.in_program(addr) {
+                if self.fds() {
+                    // `$5FF6`/`$5FF7` bank these two windows out of the same pool as $8000-$FFFF.
+                    self.bank_read(self.fds_bank[usize::from(addr >= 0x7000)], addr)
+                } else if self.in_program(addr) {
                     self.program[usize::from(addr - self.load_addr)]
                 } else {
                     self.prg_ram[usize::from(addr - 0x6000)]
                 }
             }
+            // The FDS's disk-image RAM, writable, ends where the bank windows start.
+            0x8000..=0xDFFF if self.fds() => self.fds_ram[usize::from(addr - 0x8000)],
             0x8000..=0xFFFF => self.window_read(addr),
             _ => 0,
         }
@@ -1015,6 +1048,10 @@ impl Mapper for NsfBoard {
             return;
         }
         if self.audio.write(addr, val) {
+            return;
+        }
+        if self.fds() && (0x8000..=0xDFFF).contains(&addr) {
+            self.fds_ram[usize::from(addr - 0x8000)] = val;
             return;
         }
         if (0x6000..=0x7FFF).contains(&addr) && !self.in_program(addr) {
@@ -1069,6 +1106,11 @@ impl Mapper for NsfBoard {
             self.bank_select[usize::from(addr - 0x5FF8)] = val;
             return true;
         }
+        // §FDS Bankswitching: two more registers, one 4 KiB window each, only with the FDS.
+        if self.fds() && (0x5FF6..=0x5FF7).contains(&addr) {
+            self.fds_bank[usize::from(addr - 0x5FF6)] = val;
+            return true;
+        }
         self.audio.write(addr, val)
     }
 
@@ -1098,12 +1140,15 @@ impl Mapper for NsfBoard {
         self.audio.name()
     }
 
-    /// Board state only: work RAM, the bank registers and CHR-RAM. The program and the driver are
-    /// ROM, and the driver has the song number baked in, so neither is saved.
+    /// Board state only: work RAM, the bank registers, CHR-RAM and the FDS's windows and RAM. The
+    /// program and the driver are ROM, and the driver has the song number baked in, so neither is
+    /// saved.
     fn save_state(&self, w: &mut StateWriter) {
         w.bytes(&self.prg_ram);
         w.bytes(&self.bank_select);
         w.bytes(&self.chr_ram);
+        w.bytes(&self.fds_bank);
+        w.bytes(&self.fds_ram);
         self.audio.save_state(w);
     }
 
@@ -1111,6 +1156,8 @@ impl Mapper for NsfBoard {
         r.bytes_into(&mut self.prg_ram)?;
         r.bytes_into(&mut self.bank_select)?;
         r.bytes_into(&mut self.chr_ram)?;
+        r.bytes_into(&mut self.fds_bank)?;
+        r.bytes_into(&mut self.fds_ram)?;
         self.audio.load_state(r)
     }
 }
@@ -1904,6 +1951,83 @@ mod tests {
         assert!(
             board.expansion_audio() > 0.0,
             "the programmed channel reaches the mixer"
+        );
+    }
+
+    /// A bank-switched file with the FDS flag (`https://www.nesdev.org/wiki/NSF` §FDS
+    /// Bankswitching): `$5FF6`/`$5FF7` bank `$6000-$6FFF`/`$7000-$7FFF` out of the same 4 KiB
+    /// image, the header's `$076`/`$077` start those windows and `$E000-$FFFF` on the same banks,
+    /// and `$8000-$DFFF` is the 24 KiB RAM the disk image loads into.
+    #[test]
+    fn fds_bank_switching_adds_the_two_windows_and_the_ram() {
+        let mut bytes = nsf(0x8000, 0x8000, 0x0000, &[]);
+        bytes[0x70..0x78].copy_from_slice(&[0, 0, 0, 0, 0, 0, 6, 7]);
+        bytes[0x7B] = 0x04; // FDS audio
+        let header = parse_header(&bytes).unwrap();
+        let mut program = Vec::new();
+        for bank in 0..8u8 {
+            program.extend(vec![bank; 0x1000]);
+        }
+        bytes.extend_from_slice(&program);
+        let mut board = NsfBoard::new(&header, &bytes[HEADER_LEN..], 0);
+
+        assert_eq!(board.cpu_read(0x6000), 6, "$076 banks $6000-$6FFF");
+        assert_eq!(board.cpu_read(0x7000), 7, "$077 banks $7000-$7FFF");
+        assert_eq!(board.cpu_read(0xE000), 6, "the same bank at $E000");
+        assert_eq!(board.cpu_read(0xF000), 7);
+
+        board.cpu_write(0x5FF6, 2);
+        board.cpu_write(0x5FF7, 3);
+        assert_eq!(board.cpu_read(0x6000), 2);
+        assert_eq!(board.cpu_read(0x6FFF), 2);
+        assert_eq!(board.cpu_read(0x7000), 3);
+        assert_eq!(board.cpu_read(0xE000), 6, "$5FF6 does not move $E000");
+
+        // $8000-$DFFF is the disk image's RAM: reads return what was written.
+        assert_eq!(board.cpu_read(0x8000), 0);
+        board.cpu_write(0x8000, 0x5A);
+        board.cpu_write(0xDFFF, 0xA5);
+        assert_eq!(board.cpu_read(0x8000), 0x5A);
+        assert_eq!(board.cpu_read(0xDFFF), 0xA5);
+        assert_eq!(board.cpu_read(0xE000), 6, "the RAM window ends at $E000");
+
+        // The two registers and the RAM are board state and ride the save.
+        let saved = {
+            let mut w = StateWriter::new();
+            board.save_state(&mut w);
+            w.finish()
+        };
+        let mut fresh = NsfBoard::new(&header, &bytes[HEADER_LEN..], 0);
+        let mut r = StateReader::new(&saved);
+        fresh.load_state(&mut r).unwrap();
+        assert_eq!(r.remaining(), 0);
+        assert_eq!(fresh.cpu_read(0x6000), 2, "the window register came back");
+        assert_eq!(fresh.cpu_read(0xDFFF), 0xA5, "the disk-image RAM came back");
+    }
+
+    /// The two extra windows are the FDS flag's, and the two registers are writable only with it
+    /// (§FDS Bankswitching; the format's writable-address list makes `$5FF6-$5FF7` conditional on
+    /// "bankswitching and FDS").
+    #[test]
+    fn fds_windows_need_the_fds_flag() {
+        let mut bytes = nsf(0x8000, 0x8000, 0x0000, &[]);
+        bytes[0x70..0x78].copy_from_slice(&[0, 0, 0, 0, 0, 0, 6, 7]);
+        let header = parse_header(&bytes).unwrap();
+        let mut program = Vec::new();
+        for bank in 0..8u8 {
+            program.extend(vec![bank; 0x1000]);
+        }
+        bytes.extend_from_slice(&program);
+        let mut board = NsfBoard::new(&header, &bytes[HEADER_LEN..], 0);
+
+        board.cpu_write(0x6000, 0x42);
+        board.cpu_write(0x5FF6, 2);
+        assert_eq!(board.cpu_read(0x6000), 0x42, "work RAM, not a bank window");
+        board.cpu_write(0x8000, 0x5A);
+        assert_eq!(
+            board.cpu_read(0x8000),
+            0,
+            "the program window stays read-only"
         );
     }
 
