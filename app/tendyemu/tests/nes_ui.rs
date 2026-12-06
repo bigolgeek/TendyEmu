@@ -6,7 +6,8 @@ use std::path::PathBuf;
 
 use tendy_core::Capability;
 use tendyemu::app::App;
-use tendyemu::menu::RowAct;
+use tendyemu::menu;
+use tendyemu::menu::{Module, Ref, Request, RowAct};
 use tendyemu::paths::Paths;
 use tendyemu::{config, settings};
 
@@ -155,7 +156,107 @@ fn the_drawer_sets_each_vs_dip_switch_and_a_plain_nes_has_none() {
     assert_eq!(port_byte(&mut plain, 0x4016) & 0x18, 0x00);
 }
 
-/// The NES section key the DIP row writes to.
+/// Flips one row of the drawer's LOGS page, through the app's own request path.
+fn log_row(app: &mut App, index: usize) -> bool {
+    app.request(Request::Row(
+        Ref {
+            module: Module::Logs,
+            index,
+        },
+        RowAct::Activate,
+    ))
+}
+
+#[test]
+fn each_log_starts_and_stops_and_writes_its_file() {
+    let scratch = Scratch::new("logs");
+    let rom = scratch.root.join("game.nes");
+    fs::write(&rom, nes2_rom(0)).expect("the ROM is writable");
+    let mut app = App::new(scratch.paths());
+    app.open(&rom).expect("a cartridge opens");
+    app.set_paused(true);
+    assert_eq!(
+        menu::Rows::collect(&app).of(Module::Logs).len(),
+        3,
+        "the drawer offers the three logs"
+    );
+
+    // The code/data log: one flag byte per PRG byte, and the reset code the ROM ran is marked.
+    assert!(log_row(&mut app, 0));
+    for _ in 0..5 {
+        assert!(app.step_frame());
+    }
+    assert!(log_row(&mut app, 0));
+    let cdl = fs::read(scratch.root.join("game.cdl")).expect("the code/data log is written");
+    assert_eq!(cdl.len(), 16 * 1024, "one byte a PRG-ROM byte");
+    assert!(
+        cdl.iter().any(|flag| *flag != 0),
+        "the reset code was marked"
+    );
+
+    // The lag log: a header and one row a frame.
+    assert!(log_row(&mut app, 1));
+    for _ in 0..3 {
+        assert!(app.step_frame());
+    }
+    assert!(log_row(&mut app, 1));
+    let lag =
+        fs::read_to_string(scratch.root.join("game-lag.csv")).expect("the lag log is written");
+    let rows: Vec<&str> = lag.lines().collect();
+    assert_eq!(rows.first(), Some(&"frame,polled"));
+    assert_eq!(rows.len(), 4, "a header and three frames: {lag:?}");
+    assert!(
+        rows[1..]
+            .iter()
+            .all(|row| row.ends_with(",0") || row.ends_with(",1"))
+    );
+
+    // The profiler: the routine table its report writes.
+    assert!(log_row(&mut app, 2));
+    for _ in 0..3 {
+        assert!(app.step_frame());
+    }
+    assert!(log_row(&mut app, 2));
+    let profile =
+        fs::read_to_string(scratch.root.join("game.profile.txt")).expect("the profile is written");
+    assert!(profile.contains("routine"), "{profile}");
+    assert!(profile.contains("total cycles:"), "{profile}");
+}
+
+/// The picture checksum after `frames` frames on a fresh app with the drawer's logs started
+/// where `logs` says.
+fn checksum_after(scratch: &Scratch, rom: &std::path::Path, logs: bool, frames: u32) -> u64 {
+    let mut app = App::new(scratch.paths());
+    app.open(rom).expect("a cartridge opens");
+    app.set_paused(true);
+    if logs {
+        for row in 0..3 {
+            assert!(log_row(&mut app, row));
+        }
+    }
+    for _ in 0..frames {
+        assert!(app.step_frame());
+    }
+    app.machine().expect("a game is running").frame_checksum()
+}
+
+#[test]
+fn a_running_log_changes_no_picture() {
+    let plain = Scratch::new("logs-plain");
+    let logged = Scratch::new("logs-on");
+    let plain_rom = plain.root.join("game.nes");
+    let logged_rom = logged.root.join("game.nes");
+    fs::write(&plain_rom, nes2_rom(0)).expect("the ROM is writable");
+    fs::write(&logged_rom, nes2_rom(0)).expect("the ROM is writable");
+    assert_eq!(
+        checksum_after(&plain, &plain_rom, false, 8),
+        checksum_after(&logged, &logged_rom, true, 8),
+        "a log records the run, it does not change it"
+    );
+}
+
+/// A Four Score and a Vs. cabinet want the same two port lines, so the open refuses the clash
+/// in one line and leaves the adapter unplugged.
 #[test]
 fn a_four_score_on_a_vs_cabinet_is_refused_in_one_line() {
     let scratch = Scratch::new("vs-clash");

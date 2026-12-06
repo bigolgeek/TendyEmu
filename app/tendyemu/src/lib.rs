@@ -21,6 +21,7 @@ pub mod loader;
 pub mod menu;
 pub mod msu1;
 pub mod nes;
+pub mod nes_log;
 pub mod nsf;
 pub mod paths;
 pub mod recents;

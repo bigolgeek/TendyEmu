@@ -69,6 +69,9 @@ pub struct NesMachine {
     /// Whether the display draws the sprites past the eighth on a line (the drawer's sprite-limit
     /// row). Display only: the PPU's own evaluation, `$2002` overflow and sprite 0 hit never see it.
     sprite_limit: bool,
+    /// PRG-ROM bytes in the image, which is the length of the code/data log's file (#114). `0`
+    /// for a disk or a tune, which have no PRG ROM to mark.
+    prg_len: usize,
 }
 
 /// Pixels of the PPU picture the window hides: the rows a television's overscan cut off.
@@ -116,6 +119,7 @@ impl NesMachine {
         let mut vs = false;
         let mut nsf = false;
         let mut nsf_song = 0;
+        let mut prg_len = 0;
         let (nes, crc32, title) = match kind {
             NesImage::Cartridge => {
                 // A UNIF image names its board in the `MAPR` chunk instead of quoting an iNES
@@ -131,6 +135,7 @@ impl NesMachine {
                 let data = crate::cart::split(&rom).map_err(|e| format!("{e:?}"))?;
                 mapper = data.header.mapper;
                 vs = data.header.console_type == ConsoleType::VsSystem;
+                prg_len = data.prg.len();
                 let crc32 = gamedb::rom_crc32(&data.prg, &data.chr);
                 let nes = Nes::from_rom_data_console(data, hash, &console)
                     .map_err(|e| format!("{e:?}"))?;
@@ -172,6 +177,7 @@ impl NesMachine {
             nsf,
             nsf_song,
             sprite_limit: true,
+            prg_len,
         })
     }
 
@@ -230,6 +236,22 @@ impl NesMachine {
     pub fn set_sprite_limit(&mut self, on: bool) {
         self.sprite_limit = on;
         self.nes.bus.ppu.set_sprite_limit_removed(!on);
+    }
+
+    /// Runs one frame instruction by instruction under `profiler` (#114). The profiler steps the
+    /// same instructions the plain run does, so the frame is identical; it is the frame counter
+    /// and the cycle count this wrapper adds that keep the two paths the same.
+    pub fn run_frame_profiled(&mut self, profiler: &mut crate::profiler::Profiler) -> u32 {
+        let before = self.nes.cpu.cycles;
+        profiler.run_frame(&mut self.nes);
+        self.frames += 1;
+        (self.nes.cpu.cycles - before) as u32
+    }
+
+    /// PRG-ROM bytes in the image: the length of the code/data log's file (#114). `0` for a disk
+    /// or a tune.
+    pub fn prg_rom_len(&self) -> usize {
+        self.prg_len
     }
 }
 

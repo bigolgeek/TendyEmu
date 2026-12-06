@@ -71,6 +71,8 @@ pub struct App {
     /// The last refusal, kept whole for the refusal screen.
     refusal: Option<String>,
     sample_rate: u32,
+    /// The NES code/data, lag and profiler logs, empty until one is started (#114).
+    pub(crate) logs: crate::nes_log::Logs,
 }
 
 impl App {
@@ -103,6 +105,7 @@ impl App {
             notice: None,
             refusal: None,
             sample_rate: audio::SAMPLE_RATE,
+            logs: crate::nes_log::Logs::default(),
         }
     }
 
@@ -179,11 +182,11 @@ impl App {
             return false;
         }
         {
-            let Some(machine) = self.machine.as_mut() else {
+            if self.machine.is_none() {
                 return false;
-            };
+            }
             self.picture = None;
-            machine.run_frame();
+            self.run_frame_once();
         }
         self.run_hooks();
         audio::clear();
@@ -898,10 +901,10 @@ impl App {
         let due = self.pacer.frames_due_at(dt, speed);
         let mut ran = 0;
         for _ in 0..due {
-            if let Some(machine) = self.machine.as_mut() {
+            if self.machine.is_some() {
                 // A real frame takes the screen back from a rewind step's picture (#128).
                 self.picture = None;
-                machine.run_frame();
+                self.run_frame_once();
                 ran += 1;
             }
             self.run_hooks();
@@ -922,6 +925,60 @@ impl App {
             self.fps = f64::from(prev_frames + self.fps_frames) / secs;
         }
         ran
+    }
+
+    /// Runs one frame of the open game through the NES log hooks (#114): the lag CSV is sampled
+    /// around the frame, and the cycle profiler, when it runs, does the stepping itself. Every
+    /// other system, and every frame with no log on, takes the plain path.
+    fn run_frame_once(&mut self) {
+        let Some(machine) = self.machine.as_mut() else {
+            return;
+        };
+        let Some(nes) = machine.as_any_mut().downcast_mut::<tendy_nes::NesMachine>() else {
+            machine.run_frame();
+            return;
+        };
+        // The core raises this on a pad read and never lowers it, so the frame's row is a
+        // difference this module takes: clear it now, read it after the frame.
+        nes.nes.bus.frame_pads_polled = false;
+        if self.logs.run_frame(nes).is_none() {
+            nes.run_frame();
+        }
+        self.logs.after_frame(nes);
+    }
+
+    /// Starts or stops one NES diagnostic log (#114), and says which in the bar. The three logs
+    /// are independent switches; each writes a file beside the image.
+    pub(crate) fn toggle_log(&mut self, log: crate::nes_log::Log) {
+        let name = log.name();
+        if self.logs.running(log) {
+            let Some(machine) = self.machine.as_mut() else {
+                return;
+            };
+            let Some(nes) = machine.as_any_mut().downcast_mut::<tendy_nes::NesMachine>() else {
+                return;
+            };
+            match self.logs.stop(log, nes) {
+                Ok(()) => self.show_notice(format!("{name} stopped and written"), false),
+                Err(why) => self.show_notice(why, true),
+            }
+            return;
+        }
+        let Some(file) = crate::nes_log::beside(self.rom.as_deref(), log.suffix()) else {
+            self.show_notice("open the game from a file to write a log beside it", true);
+            return;
+        };
+        let Some(machine) = self.machine.as_mut() else {
+            self.show_notice("open a game to start a log", true);
+            return;
+        };
+        let Some(nes) = machine.as_any_mut().downcast_mut::<tendy_nes::NesMachine>() else {
+            return;
+        };
+        match self.logs.start(log, nes, file.clone()) {
+            Ok(()) => self.show_notice(format!("{name} started: {}", file.display()), false),
+            Err(why) => self.show_notice(why, true),
+        }
     }
 
     /// The fixed order every frame's module hooks run in. A new module appends a line here and
@@ -1023,6 +1080,7 @@ impl App {
             Module::Settings => settings::on_row(self, at.index, act),
             Module::Disk => disk::on_row(self, at.index, act),
             Module::Nsf => nsf::on_row(self, at.index, act),
+            Module::Logs => crate::nes_log::on_row(self, at.index, act),
             Module::Timing => timing::on_row(self, at.index, act),
             Module::Paths => crate::paths::on_row(self, at.index, act),
             Module::Games => games::on_row(self, at.index, act),
