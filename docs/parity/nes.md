@@ -22,7 +22,7 @@ full, including the settings that only appeared in its config file.
 | Drawer menu, mouse and keyboard | yes | `Esc`, `F11`; the old F11 binding is back |
 | Quit | yes | `Main menu > Quit`; the old Esc quit key opens the drawer now |
 | Archives: a .zip or .7z runs its first ROM | yes | `Main menu > Open ROM...`; the detector extracts the entry and the archive stays in recents |
-| UNIF board images | gap | the detector names a .unf and the core parses UNIF, but the cart reader only takes iNES and the loader never asks the UNIF reader, so the image is refused at open — #102 |
+| UNIF board images | yes | `Main menu > Open ROM...`; the loader asks `unif::to_ines` first, so the `MAPR` board that names a mapper this core builds runs (`crates/tendy-nes/tests/it/machine.rs` opens a `.unf`) — #102 |
 | A ROM path on the command line | yes | `Main menu > Open ROM...`; the first argument takes the same open path |
 | A refused ROM keeps the running game and shows the core's reason | yes | `Esc` dismisses the refusal screen |
 

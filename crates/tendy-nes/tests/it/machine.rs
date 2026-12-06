@@ -193,3 +193,65 @@ fn a_loaded_palette_still_overrides_the_region_default() {
             .all(|p| p == &[0x12, 0x34, 0x56, 255])
     );
 }
+
+/// A UNIF image around the harness's NROM program, in the shape the format defines: a 32-byte
+/// header then Type+Length+Value chunks (https://www.nesdev.org/wiki/UNIF). `board` is the
+/// `MAPR` name the image claims.
+fn unif_image(board: &str) -> Vec<u8> {
+    fn chunk(out: &mut Vec<u8>, id: &[u8; 4], data: &[u8]) {
+        out.extend_from_slice(id);
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(data);
+    }
+    let ines = common::loop_rom(0, 0);
+    let mut image = Vec::new();
+    image.extend_from_slice(b"UNIF");
+    image.extend_from_slice(&7u32.to_le_bytes()); // revision
+    image.extend_from_slice(&[0; 24]);
+    chunk(&mut image, b"MAPR", format!("{board}\0").as_bytes());
+    chunk(&mut image, b"PRG0", &ines[16..16 + 16_384]);
+    chunk(&mut image, b"CHR0", &ines[16 + 16_384..]);
+    image
+}
+
+#[test]
+fn a_unif_image_opens_and_runs_its_named_board() {
+    // The same program in iNES shape: the UNIF file must open as that cartridge, not at all.
+    let ines = NesMachine::new(
+        common::loop_rom(0, 0),
+        NesImage::Cartridge,
+        None,
+        ConsoleConfig::default(),
+    )
+    .expect("the iNES control image loads");
+    let mut unif = NesMachine::new(
+        unif_image("NES-NROM"),
+        NesImage::Cartridge,
+        None,
+        ConsoleConfig::default(),
+    )
+    .expect("a UNIF image opens");
+    assert_eq!(unif.cart_storage(), "mapper 0", "the MAPR board runs");
+    assert_eq!(
+        unif.cart_identity().crc32,
+        ines.cart_identity().crc32,
+        "the UNIF and iNES copies of the program are one cartridge"
+    );
+    unif.run_frame();
+}
+
+#[test]
+fn a_unif_board_this_crate_cannot_build_is_named() {
+    let err = NesMachine::new(
+        unif_image("UNKNOWN-BOARD"),
+        NesImage::Cartridge,
+        None,
+        ConsoleConfig::default(),
+    )
+    .err()
+    .expect("an unknown board is refused");
+    assert!(
+        err.contains("UNKNOWN-BOARD"),
+        "the refusal names the board: {err}"
+    );
+}

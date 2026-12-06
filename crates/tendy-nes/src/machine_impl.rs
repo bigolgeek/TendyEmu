@@ -64,7 +64,7 @@ impl NesMachine {
     /// Build a machine from an image, its kind, an optional FDS BIOS (8192 bytes), and the console
     /// configuration (DESIGN §2.10).
     pub fn new(
-        image: Vec<u8>,
+        mut image: Vec<u8>,
         kind: NesImage,
         fds_bios: Option<Vec<u8>>,
         console: ConsoleConfig,
@@ -74,11 +74,21 @@ impl NesMachine {
         let mut nsf = false;
         let (nes, crc32, title) = match kind {
             NesImage::Cartridge => {
-                let data = crate::cart::split(&image).map_err(|e| format!("{e:?}"))?;
+                // A UNIF image names its board in the `MAPR` chunk instead of quoting an iNES
+                // mapper number; `crate::unif` turns it into the same bytes `cart::split` reads.
+                // The loader asks the UNIF reader first, so a `.unf` file opens instead of being
+                // refused at the iNES magic (https://www.nesdev.org/wiki/UNIF).
+                let hash = fnv1a64(&image);
+                let rom = if crate::unif::is_unif(&image) {
+                    crate::unif::to_ines(&image).map_err(|e| format!("{e:?}"))?
+                } else {
+                    std::mem::take(&mut image)
+                };
+                let data = crate::cart::split(&rom).map_err(|e| format!("{e:?}"))?;
                 mapper = data.header.mapper;
                 vs = data.header.console_type == ConsoleType::VsSystem;
                 let crc32 = gamedb::rom_crc32(&data.prg, &data.chr);
-                let nes = Nes::from_rom_data_console(data, fnv1a64(&image), &console)
+                let nes = Nes::from_rom_data_console(data, hash, &console)
                     .map_err(|e| format!("{e:?}"))?;
                 (nes, crc32, String::new())
             }
