@@ -253,3 +253,36 @@ pub fn on_frame(app: &mut App) {
 pub fn cabinet_attached(app: &App) -> bool {
     app.capabilities().has(Capability::VsSystem)
 }
+
+/// #115: the HD pack beside the loaded image — `<stem>/hires.txt`, a folder named after the
+/// image and holding the pack's `hires.txt` and its art. A pack is presentation only: the tracer
+/// is switched on so the compositor can read this frame's tiles, and nothing else about the
+/// machine changes. A pack that cannot be drawn is refused in the loader's own one line, which
+/// names the file; the plain picture stays.
+pub fn open_pack(app: &mut App) -> Option<String> {
+    app.hdpack = None;
+    app.composed.clear();
+    if app.system() != Some(SystemKind::Nes) {
+        return None;
+    }
+    let dir = pack_dir(app.rom()?)?;
+    let (pack, notices) = tendy_nes::hdpack::Pack::load(&dir);
+    let Some(pack) = pack else {
+        // A rejection is already `<path>: line <n>: <reason> (no pack loaded)`.
+        return notices.into_iter().next();
+    };
+    if let Some(machine) = app.machine_mut()
+        && let Some(nes) = machine.as_any_mut().downcast_mut::<tendy_nes::NesMachine>()
+    {
+        nes.nes.bus.ppu.set_tile_trace(true);
+    }
+    app.hdpack = Some(pack);
+    None
+}
+
+/// The folder a pack lives in for `rom`: `<stem>/hires.txt` beside the image, and only when that
+/// file is there.
+fn pack_dir(rom: &std::path::Path) -> Option<std::path::PathBuf> {
+    let dir = rom.parent()?.join(rom.file_stem()?);
+    dir.join("hires.txt").is_file().then_some(dir)
+}

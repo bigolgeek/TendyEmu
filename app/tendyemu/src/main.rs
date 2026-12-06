@@ -119,7 +119,7 @@ async fn run(command: Command) {
 
         // #109: where the drawn picture landed, so the pointer can aim at its pixels.
         let mut aim_rect = None;
-        if let Some(frame) = app.frame() {
+        if let Some(frame) = app.present_frame() {
             let native = Picture::from_frame((frame.width, frame.height));
             // #91: a filter draws the picture through a buffer of its own, one filter cell to a
             // whole number of window pixels; with no filter the frame goes up as the core made it.

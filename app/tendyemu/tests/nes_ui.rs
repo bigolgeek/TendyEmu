@@ -648,6 +648,7 @@ fn scene(scratch: &Scratch) -> App {
     app.open(&rom).expect("a cartridge opens");
     app.set_paused(true);
     let nes = nes_machine(&mut app);
+    nes.nes.bus.ppu.set_tile_trace(true);
     let (ppu, cart) = nes.nes.bus.ppu_and_cart();
     ppu.ctrl = 0x00;
     ppu.mask = 0x1E;
@@ -676,6 +677,12 @@ fn scene(scratch: &Scratch) -> App {
 /// The RGBA of palette index `at`, as the machine renders it.
 fn colour(at: u8) -> [u8; 4] {
     tendy_nes::ppu::palette::rgba_table(&tendy_nes::ppu::palette::NES_PALETTE)[usize::from(at)]
+}
+
+/// The pixel at screen (`x`, `y`) of the picture.
+fn pixel(frame: &tendy_core::Frame<'_>, x: usize, y: usize) -> [u8; 4] {
+    let at = (y * frame.width as usize + x) * 4;
+    frame.rgba[at..at + 4].try_into().expect("four bytes")
 }
 
 /// The picture after `frames` frames of `app`.
@@ -806,4 +813,107 @@ fn the_tools_group_is_hidden_without_a_nes() {
             row.label
         );
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// #115: the HD pack beside the image. A pack is presentation only; the 1x picture is unchanged.
+// ---------------------------------------------------------------------------------------------
+
+/// Write a 16x16 RGBA PNG, the size a pack's `<img>` art is drawn at.
+fn write_png(path: &std::path::Path, rgba: &[u8; 16 * 16 * 4]) {
+    let file = fs::File::create(path).expect("the art file is writable");
+    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), 16, 16);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().expect("the PNG header is written");
+    writer.write_image_data(rgba).expect("the art is written");
+}
+
+/// 16x16 of one colour.
+fn solid(rgba: [u8; 4]) -> [u8; 16 * 16 * 4] {
+    let mut art = [0u8; 16 * 16 * 4];
+    for px in art.as_chunks_mut::<4>().0 {
+        *px = rgba;
+    }
+    art
+}
+
+/// `<root>/<stem>/hires.txt` and the art it names, the pack the app discovers beside `game.nes`.
+fn pack_beside(root: &std::path::Path, text: &str) {
+    let dir = root.join("game");
+    fs::create_dir_all(&dir).expect("the pack folder is writable");
+    write_png(&dir.join("a.png"), &solid([200, 0, 0, 255]));
+    fs::write(dir.join("hires.txt"), text).expect("hires.txt is writable");
+}
+
+/// The one-tile pack: background tile `$01` in palette `0F 16 27 30`, the scene's palette 0.
+const ONE_TILE: &str = "<ver>105\n<scale>2\n<img>a.png\n<tile>0,01,0F162730,0,0,1,N\n";
+
+#[test]
+fn a_pack_beside_the_image_composes_its_tiles() {
+    let scratch = Scratch::new("hdp-compose");
+    pack_beside(&scratch.root, ONE_TILE);
+    let mut app = scene(&scratch);
+    // Tile `$01` on the top row of cells only, the rest of the screen empty (`$00`), so the
+    // pack's art has somewhere to land and somewhere to leave alone.
+    {
+        let nes = nes_machine(&mut app);
+        let (ppu, cart) = nes.nes.bus.ppu_and_cart();
+        for cell in 0..0x3C0u16 {
+            ppu.mem_write(cart, 0x2000 + cell, 0x00);
+        }
+        for cell in 0..32u16 {
+            ppu.mem_write(cart, 0x2000 + cell, 0x01);
+        }
+    }
+    for _ in 0..3 {
+        assert!(app.step_frame());
+    }
+
+    // The 1x picture is the machine's own frame, unchanged by the pack.
+    let plain = app.frame().expect("a game is running");
+    assert_eq!((plain.width, plain.height), (256, 240));
+    assert_eq!(pixel(&plain, 0, 0), colour(0x30));
+
+    // The presented picture is the pack's: scale 2, with the art over the tile.
+    let frame = app.present_frame().expect("a game is running");
+    assert_eq!((frame.width, frame.height), (512, 480));
+    assert_eq!(frame.rgba.len(), 512 * 480 * 4);
+    assert_eq!(pixel(&frame, 0, 0), [200, 0, 0, 255], "the pack's art");
+    // Below the top row nothing matched, so the magnified 1x picture stands: an empty tile is
+    // the backdrop at the bottom left.
+    assert_eq!(pixel(&frame, 0, 479), colour(0x0F));
+}
+
+#[test]
+fn with_no_pack_the_presented_picture_is_the_frame() {
+    let scratch = Scratch::new("hdp-none");
+    let mut app = scene(&scratch);
+    for _ in 0..3 {
+        assert!(app.step_frame());
+    }
+    let plain = app.frame().expect("a game is running").rgba.to_vec();
+    let frame = app.present_frame().expect("a game is running");
+    assert_eq!((frame.width, frame.height), (256, 240));
+    assert_eq!(frame.rgba, plain, "no pack, no change to the picture");
+}
+
+#[test]
+fn a_malformed_pack_is_refused_in_one_line_and_leaves_the_plain_picture() {
+    let scratch = Scratch::new("hdp-bad");
+    // No `<ver>` and no `<scale>`: the loader refuses the pack.
+    pack_beside(&scratch.root, "not a pack\n");
+    let mut app = scene(&scratch);
+    let notice = app.notice().expect("the refusal is said").text.clone();
+    assert!(
+        notice.contains("hires.txt"),
+        "the line names the file: {notice}"
+    );
+    assert!(!notice.contains('\n'), "and it is one line: {notice:?}");
+    for _ in 0..2 {
+        assert!(app.step_frame());
+    }
+    let frame = app.present_frame().expect("a game is running");
+    assert_eq!((frame.width, frame.height), (256, 240), "the 1x path");
+    assert_eq!(pixel(&frame, 0, 0), colour(0x30));
 }

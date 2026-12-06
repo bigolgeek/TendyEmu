@@ -77,6 +77,10 @@ pub struct App {
     pub(crate) history: Option<tendy_nes::history::History>,
     /// The frame the H scrub bar is showing, while the bar is up (#110).
     pub(crate) scrub: Option<usize>,
+    /// The HD pack beside the loaded image (#115), empty when the game has none.
+    pub(crate) hdpack: Option<tendy_nes::hdpack::Pack>,
+    /// The composed `scale`x picture `present_frame` returns while a pack runs.
+    pub(crate) composed: Vec<u8>,
 }
 
 impl App {
@@ -112,6 +116,8 @@ impl App {
             logs: crate::nes_log::Logs::default(),
             history: None,
             scrub: None,
+            hdpack: None,
+            composed: Vec::new(),
         }
     }
 
@@ -677,6 +683,44 @@ impl App {
         self.machine.as_mut().map(|machine| machine.frame())
     }
 
+    /// The picture the window presents (#115): with an HD pack beside the image, the pack's own
+    /// `scale`x composition over the magnified picture; without one, exactly [`App::frame`], byte
+    /// for byte. Screenshots, recordings and save-state thumbnails keep asking [`App::frame`]: a
+    /// pack is what the window shows, not what the machine made.
+    pub fn present_frame(&mut self) -> Option<Frame<'_>> {
+        let Some(scale) = self.hdpack.as_ref().map(|pack| usize::from(pack.scale)) else {
+            return self.frame();
+        };
+        let wide = tendy_nes::SCREEN_WIDTH * scale;
+        let high = tendy_nes::SCREEN_HEIGHT * scale;
+        // The 1x picture first: a pack's rules key the full 256x240 trace this frame made.
+        let full = {
+            let machine = self.machine.as_mut()?;
+            let frame = machine.frame();
+            let full = (frame.width as usize, frame.height as usize)
+                == (tendy_nes::SCREEN_WIDTH, tendy_nes::SCREEN_HEIGHT);
+            if full {
+                if self.composed.len() != wide * high * 4 {
+                    self.composed = vec![0u8; wide * high * 4];
+                }
+                magnify(frame.rgba, scale, &mut self.composed);
+            }
+            full
+        };
+        // shortcut: the rules key the whole picture, so a cropped window takes the plain path
+        // until the composer can take one; the crop hides rows, it does not rescale them.
+        if !full {
+            return self.frame();
+        }
+        if let Some(pack) = self.hdpack.as_ref()
+            && let Some(machine) = self.machine.as_mut()
+            && let Some(nes) = machine.as_any_mut().downcast_mut::<tendy_nes::NesMachine>()
+        {
+            pack.compose(&mut nes.nes.bus, &mut self.composed);
+        }
+        Some(Frame::new(wide as u32, high as u32, &self.composed))
+    }
+
     /// Shows a picture a rewind step restored, or `None` to go back to the machine's frame.
     pub(crate) fn show_picture(&mut self, picture: Option<rewind::Picture>) {
         self.picture = picture;
@@ -869,6 +913,15 @@ impl App {
         // The cabinet (and, later, the ports' devices) is configuration: plug it in before the
         // first frame, not on the first drawer visit. A refusal is the caller's one line to show.
         let notice = crate::nes::open(self);
+        // #115: the pack beside the image, before the first frame. A refusal names the file and
+        // rides in the open's line rather than fighting it for the bar.
+        let notice = match crate::nes::open_pack(self) {
+            Some(pack) => Some(match notice {
+                Some(line) => format!("{line}; {pack}"),
+                None => pack,
+            }),
+            None => notice,
+        };
         self.history = None;
         self.scrub = None;
         // #110: a session history, when the drawer has it on, starts at this machine's power-on.
@@ -1250,6 +1303,24 @@ impl App {
     /// Whether the cursor's row belongs to a module. Used by the window's key handler.
     pub fn menu_item_act(&self) -> Option<ItemAct> {
         self.menu.item().map(|item| item.act)
+    }
+}
+
+/// Scale a 1x NES picture up by `scale`, nearest neighbour, into `out` (#115): the buffer an HD
+/// pack draws its tiles over. `src` is 256x240 RGBA and `out` is `scale` times that in each axis.
+fn magnify(src: &[u8], scale: usize, out: &mut [u8]) {
+    let wide = tendy_nes::SCREEN_WIDTH * scale;
+    for y in 0..tendy_nes::SCREEN_HEIGHT {
+        for x in 0..tendy_nes::SCREEN_WIDTH {
+            let at = (y * tendy_nes::SCREEN_WIDTH + x) * 4;
+            let pixel = &src[at..at + 4];
+            for sy in 0..scale {
+                for sx in 0..scale {
+                    let to = ((y * scale + sy) * wide + x * scale + sx) * 4;
+                    out[to..to + 4].copy_from_slice(pixel);
+                }
+            }
+        }
     }
 }
 
