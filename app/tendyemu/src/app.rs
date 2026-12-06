@@ -1221,6 +1221,7 @@ impl App {
             Module::Disk => disk::on_row(self, at.index, act),
             Module::Nsf => nsf::on_row(self, at.index, act),
             Module::Logs => crate::nes_log::on_row(self, at.index, act),
+            Module::NesTools => crate::tools::on_row(self, at.index, act),
             Module::Timing => timing::on_row(self, at.index, act),
             Module::Paths => crate::paths::on_row(self, at.index, act),
             Module::Games => games::on_row(self, at.index, act),

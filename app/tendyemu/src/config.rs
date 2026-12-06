@@ -159,6 +159,14 @@ const NES_KEYS: &[Spec] = &[
     ),
     spec("vs_dip", Kind::Int, "0"),
     spec("history", Kind::Bool, "false"),
+    // #113: the Tools group's four panels and the two layer keys. Off is both the panel's off
+    // and a shown layer, so a file without them draws the picture it always did.
+    spec("overlay_input", Kind::Bool, "false"),
+    spec("viewer_apu", Kind::Bool, "false"),
+    spec("viewer_pattern", Kind::Bool, "false"),
+    spec("viewer_palette", Kind::Bool, "false"),
+    spec("hide_bg", Kind::Bool, "false"),
+    spec("hide_sprites", Kind::Bool, "false"),
     spec("seed", Kind::Int, "0"),
     spec("crop_top", Kind::Int, "0"),
     spec("crop_bottom", Kind::Int, "0"),

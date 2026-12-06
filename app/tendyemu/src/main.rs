@@ -168,7 +168,10 @@ async fn run(command: Command) {
                 let rect =
                     display::display_rect(picture, &options, win_w, win_h, screen_dpi_scale());
                 draw::blit(texture, rect);
-                aim_rect = Some((rect, frame.width, frame.height));
+                // #113: the drawer's debug views sit on the picture, in its own pixels.
+                let size = (frame.width, frame.height);
+                draw::paint_tools(&app, size, rect);
+                aim_rect = Some((rect, size.0, size.1));
             }
             // #117: a tune has no picture of its own, so its title screen paints over the frame.
             if let Some(lines) = tendyemu::nsf::screen_lines(&app) {

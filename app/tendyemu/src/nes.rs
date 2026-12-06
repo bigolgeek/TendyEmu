@@ -206,6 +206,8 @@ pub fn on_frame(app: &mut App) {
     }
     let (coins, service) = vs_pressed(app);
     let dip = dip(app);
+    // #113: the two layer keys, read once this frame. Both shown is the picture as it was.
+    let layers = crate::tools::layers(app);
     // The mat and the keyboard listen to their own fixed keys: they are hardware laid over the
     // host, not pad buttons, so a keys file cannot take them (#109). Headless runs have no window
     // to ask, so nothing is held.
@@ -229,6 +231,7 @@ pub fn on_frame(app: &mut App) {
         nes.nes.bus.set_vs_dip(dip);
         nes.nes.bus.set_vs_inputs(coins, service);
     }
+    nes.nes.bus.ppu.layers = layers;
     let mat = power_pad_buttons(&held);
     for port in 0..2 {
         nes.nes.bus.set_power_pad(port, mat);

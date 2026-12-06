@@ -34,6 +34,7 @@ pub mod status_bar;
 pub mod switch;
 pub mod thumb;
 pub mod timing;
+pub mod tools;
 
 // Declared but not used yet: tendy-spc arrives with the cores' sound coprocessor (§6.1, owned by
 // a later issue).

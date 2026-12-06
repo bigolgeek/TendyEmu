@@ -67,6 +67,19 @@ fn nes2_rom(console: u8) -> Vec<u8> {
     rom
 }
 
+/// A 16 KiB PRG, 8 KiB CHR NES 2.0 image whose CHR-ROM carries four solid tiles: `$01` (colour
+/// 3), `$02` (colour 3), so a frame has a background and a sprite to draw. Everything else is 0.
+fn nes2_rom_chr() -> Vec<u8> {
+    let mut rom = nes2_rom(0);
+    let chr = 16 + 16 * 1024;
+    for tile in [0x01usize, 0x02] {
+        for byte in 0..16 {
+            rom[chr + tile * 16 + byte] = 0xFF;
+        }
+    }
+    rom
+}
+
 /// A read of `addr` on the running NES, through the CPU's own bus path.
 fn port_byte(app: &mut App, addr: u16) -> u8 {
     use tendy_nes::cpu::Bus;
@@ -541,4 +554,256 @@ fn a_four_score_on_a_vs_cabinet_is_refused_in_one_line() {
     assert!(notice.contains("Four Score"), "{notice}");
     assert!(notice.contains("Vs."), "{notice}");
     assert!(!app.capabilities().has(Capability::FourPlayers));
+}
+
+// ---------------------------------------------------------------------------------------------
+// #113: the Tools group — input overlay, APU viewer, pattern tables, palette and OAM, and the
+// two layer keys. The rows are the app's; the panels read the core's public viewer functions.
+// ---------------------------------------------------------------------------------------------
+
+/// Flips one row of the drawer's TOOLS group, through the app's own request path.
+fn tools_row(app: &mut App, index: usize) -> bool {
+    app.request(Request::Row(
+        Ref {
+            module: Module::NesTools,
+            index,
+        },
+        RowAct::Activate,
+    ))
+}
+
+/// The six rows in drawer order, with the setting key each one writes.
+const TOOL_KEYS: [&str; 6] = [
+    "overlay_input",
+    "viewer_apu",
+    "viewer_pattern",
+    "viewer_palette",
+    "hide_bg",
+    "hide_sprites",
+];
+
+#[test]
+fn each_tools_row_writes_its_key_and_remembers_it() {
+    let scratch = Scratch::new("tools-rows");
+    let mut app = App::new(scratch.paths());
+    app.open_bytes("game.nes", nes2_rom(0), None)
+        .expect("a cartridge opens");
+    let collected = menu::Rows::collect(&app);
+    let rows = collected.of(Module::NesTools);
+    assert_eq!(rows.len(), 6, "the group has its six rows");
+    for (row, key) in rows.iter().zip(TOOL_KEYS) {
+        assert!(!row.label.is_empty(), "{key} has a label");
+        assert_eq!(row.kind, menu::RowKind::Toggle, "{key} is a switch");
+        assert!(
+            !row.shown_for(None) && !row.shown_for(Some(tendy_core::SystemKind::Gb)),
+            "{key} is a NES row"
+        );
+    }
+
+    for (index, key) in TOOL_KEYS.iter().enumerate() {
+        let before = config::load(app.paths()).config.get("nes", key).is_some();
+        assert!(!before, "{key} starts unset");
+        assert!(tools_row(&mut app, index), "{key} flips on");
+        assert_eq!(
+            config::load(app.paths()).config.get("nes", key),
+            Some("true"),
+            "{key} is written"
+        );
+        let notice = app
+            .notice()
+            .expect("the bar says which panel is on")
+            .text
+            .clone();
+        assert!(
+            notice == "on" || notice.ends_with(" on") || notice.ends_with(" hidden"),
+            "{key}: {notice}"
+        );
+        assert!(tools_row(&mut app, index), "{key} flips back");
+        assert_eq!(
+            config::load(app.paths()).config.get("nes", key),
+            Some("false"),
+            "{key} is written off"
+        );
+    }
+
+    // The value is remembered: a fresh app over the same folder shows what was stored.
+    config::write_value(&scratch.paths(), "nes", "viewer_apu", "true").expect("the setting");
+    let mut reopened = App::new(scratch.paths());
+    reopened
+        .open_bytes("game.nes", nes2_rom(0), None)
+        .expect("a cartridge opens");
+    let collected = menu::Rows::collect(&reopened);
+    let rows = collected.of(Module::NesTools);
+    assert_eq!(rows[1].label, "APU viewer");
+    assert_eq!(rows[1].value, "On", "the remembered value");
+}
+
+/// A NES app paused on a picture that has both layers: tile `$01` over the whole nametable in
+/// background palette 0 (`0F 16 27 30`), sprite 0 on tile `$02` at (40, 20) in sprite palette 0,
+/// and its third colour `$12`, so a background pixel and a sprite pixel can be told apart.
+fn scene(scratch: &Scratch) -> App {
+    let rom = scratch.root.join("game.nes");
+    fs::write(&rom, nes2_rom_chr()).expect("the ROM is writable");
+    let mut app = App::new(scratch.paths());
+    app.open(&rom).expect("a cartridge opens");
+    app.set_paused(true);
+    let nes = nes_machine(&mut app);
+    let (ppu, cart) = nes.nes.bus.ppu_and_cart();
+    ppu.ctrl = 0x00;
+    ppu.mask = 0x1E;
+    for cell in 0..0x3C0u16 {
+        ppu.mem_write(cart, 0x2000 + cell, 0x01);
+    }
+    for (addr, value) in [
+        (0x3F00u16, 0x0Fu8),
+        (0x3F01, 0x16),
+        (0x3F02, 0x27),
+        (0x3F03, 0x30),
+        (0x3F10, 0x0F),
+        (0x3F11, 0x16),
+        (0x3F12, 0x27),
+        (0x3F13, 0x12),
+    ] {
+        ppu.mem_write(cart, addr, value);
+    }
+    for n in 0..64 {
+        ppu.oam[n * 4] = 0xFF;
+    }
+    ppu.oam[0..4].copy_from_slice(&[20, 0x02, 0x00, 40]);
+    app
+}
+
+/// The RGBA of palette index `at`, as the machine renders it.
+fn colour(at: u8) -> [u8; 4] {
+    tendy_nes::ppu::palette::rgba_table(&tendy_nes::ppu::palette::NES_PALETTE)[usize::from(at)]
+}
+
+/// The picture after `frames` frames of `app`.
+fn picture(app: &mut App, frames: u32) -> Vec<u8> {
+    for _ in 0..frames {
+        assert!(app.step_frame());
+    }
+    app.frame().expect("a game is running").rgba.to_vec()
+}
+
+#[test]
+fn both_layers_shown_keeps_the_picture_and_each_key_hides_only_its_own() {
+    // The picture with both layers shown is the picture before the two keys existed: the keys
+    // default to showing both, so no setting at all is the same run.
+    let plain = scene(&Scratch::new("layers-plain"));
+    let mut plain = plain;
+    let shown = picture(&mut plain, 3);
+    assert_eq!(
+        &shown[0..4],
+        &colour(0x30),
+        "the background tile is drawn at (0, 0)"
+    );
+    let at = |bytes: &[u8], x: usize, y: usize| {
+        let at = (y * 256 + x) * 4;
+        [bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]
+    };
+    assert_eq!(at(&shown, 40, 21), colour(0x12), "the sprite is drawn");
+
+    // Hiding the sprites leaves every background pixel alone and takes the sprite away.
+    let scratch = Scratch::new("layers-sprites");
+    config::write_value(&scratch.paths(), "nes", "hide_sprites", "true").expect("the setting");
+    let mut sprites_hidden = scene(&scratch);
+    tendyemu::nes::on_frame(&mut sprites_hidden);
+    let hidden = picture(&mut sprites_hidden, 3);
+    assert_eq!(at(&hidden, 0, 0), at(&shown, 0, 0), "the background stays");
+    assert_eq!(
+        at(&hidden, 40, 21),
+        colour(0x30),
+        "the sprite's pixel is the background now"
+    );
+
+    // Hiding the background leaves the sprite alone and puts the backdrop under it.
+    let scratch = Scratch::new("layers-bg");
+    config::write_value(&scratch.paths(), "nes", "hide_bg", "true").expect("the setting");
+    let mut bg_hidden = scene(&scratch);
+    tendyemu::nes::on_frame(&mut bg_hidden);
+    let hidden = picture(&mut bg_hidden, 3);
+    assert_eq!(
+        at(&hidden, 0, 0),
+        colour(0x0F),
+        "the backdrop shows where the background was"
+    );
+    assert_eq!(at(&hidden, 40, 21), colour(0x12), "the sprite stays");
+}
+
+#[test]
+fn the_tools_panels_read_the_core() {
+    let scratch = Scratch::new("tools-panels");
+    let app = scene(&scratch);
+
+    // The input overlay names each port's device and the buttons held this frame.
+    let lines = tendyemu::tools::text(&app, tendyemu::tools::Tool::Input);
+    assert!(!lines.is_empty(), "the overlay has a line");
+    assert!(
+        lines.iter().any(|line| line.contains("port 1")),
+        "{lines:?}"
+    );
+
+    // The APU view has a row a channel, each with the period, the volume and whether it is on.
+    let lines = tendyemu::tools::text(&app, tendyemu::tools::Tool::Apu);
+    assert_eq!(lines.len(), 4, "pulse 1, pulse 2, triangle and noise");
+    for (line, name) in lines
+        .iter()
+        .zip(["Pulse 1", "Pulse 2", "Triangle", "Noise"])
+    {
+        assert!(line.contains(name), "{line:?}");
+        assert!(line.contains("period"), "{line:?}");
+        assert!(line.contains("volume"), "{line:?}");
+        assert!(line.contains("on") || line.contains("off"), "{line:?}");
+    }
+
+    // The pattern tables are both 128x128 tiles side by side, and tile `$01` is solid colour 3.
+    let image = tendyemu::tools::image(&app, tendyemu::tools::Tool::Pattern)
+        .expect("the running NES has pattern tables");
+    assert_eq!((image.width, image.height), (256, 128));
+    assert_eq!(image.rgba.len(), 256 * 128 * 4);
+    let first = &image.rgba[8 * 4..8 * 4 + 4];
+    assert_eq!(first, &[255, 255, 255, 255], "tile $01's first pixel");
+
+    // The palette and OAM view holds the 32 entries and the 64 sprites.
+    let image = tendyemu::tools::image(&app, tendyemu::tools::Tool::Palette)
+        .expect("the running NES has a palette");
+    assert_eq!(image.width, 256);
+    assert_eq!(
+        image.height,
+        16 + 32,
+        "a palette strip over the sprite grid"
+    );
+    assert_eq!(image.rgba.len(), 256 * 48 * 4);
+    assert_eq!(&image.rgba[0..4], &colour(0x0F), "the backdrop swatch");
+
+    // Every panel on, and the frame still runs: the views are read-only.
+    for key in TOOL_KEYS {
+        config::write_value(&scratch.paths(), "nes", key, "true").expect("the setting");
+    }
+    let mut app = scene(&scratch);
+    tendyemu::nes::on_frame(&mut app);
+    assert!(app.step_frame(), "a frame runs with every panel on");
+    assert!(
+        tendyemu::tools::image(&app, tendyemu::tools::Tool::Palette).is_some(),
+        "the panel still reads after a frame"
+    );
+}
+
+#[test]
+fn the_tools_group_is_hidden_without_a_nes() {
+    let scratch = Scratch::new("tools-hidden");
+    let app = App::new(scratch.paths());
+    assert!(
+        menu::Rows::collect(&app).of(Module::NesTools).is_empty(),
+        "no game open: no Tools group"
+    );
+    for row in tendyemu::tools::rows(&app) {
+        assert!(!row.shown_for(None), "{} stays hidden", row.label);
+        assert!(
+            !row.shown_for(Some(tendy_core::SystemKind::Gb)),
+            "{} is a NES row",
+            row.label
+        );
+    }
 }
