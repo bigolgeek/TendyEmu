@@ -329,12 +329,34 @@ impl Bus {
         }
     }
 
-    /// The cartridge read the S-CPU makes: the chip first, then the board decode.
+    /// The cartridge read the S-CPU makes: the chip first, then the board decode, then the cheat
+    /// book's read patch (spec 12 §3).
     fn cart_read(&mut self, addr: Addr) -> u8 {
         let (now, open_bus) = (self.master, self.mdr);
-        self.cart
+        let value = self
+            .cart
             .chip_read(addr, now, open_bus)
-            .unwrap_or_else(|| self.cart.read(addr))
+            .unwrap_or_else(|| self.cart.read(addr));
+        self.cheat_read(addr, value)
+    }
+
+    /// The cheat book's read patch, keyed by the ROM or SRAM byte the address maps to.
+    ///
+    /// The patch sits on the cartridge's own read path rather than on [`Bus::read`], so the CPU
+    /// read, the DMA read and a debugger's peek all answer the patched byte: that is what a device
+    /// between the cartridge and the bus does (fullsnes "SNES Cart Cheat Devices - Theory": the
+    /// hardware patches "on ROM reading (by watching address bus)"). An empty book costs one test.
+    fn cheat_read(&mut self, addr: Addr, value: u8) -> u8 {
+        if self.cheats.is_empty() {
+            return value;
+        }
+        if !self.cart.ram.is_empty()
+            && let Some(offset) = self.cart.board.ram_offset(addr, self.cart.ram.len())
+        {
+            return self.cheats.read_sram(offset, value);
+        }
+        let offset = self.cart.board.rom_offset(addr, self.cart.rom_mask);
+        self.cheats.read_rom(offset, value)
     }
 
     /// The cartridge write the S-CPU makes: the chip if it takes the store, else the board.
@@ -765,6 +787,10 @@ impl Bus {
     /// Boy's loader an NMI they could not have seen on hardware, and both re-entered their handlers
     /// before the instruction that clears the handshake byte could run.
     fn vblank(&mut self) {
+        // spec 12 §2's second decision: a PAR code's WRAM byte is rewritten "on each Vblank NMI"
+        // (fullsnes), at the event that sets the flag and before the CPU takes the NMI, so a
+        // handler that reads the byte first thing sees the code's value.
+        self.cheats.apply_wram(&mut self.wram[..]);
         // fullsnes "SNES PPU Interrupts": the latch "gets set when [4200h].7 AND [4210h].7 changes
         // from 0-to-1". Test the flag's own 0-to-1 edge before setting it: this function has two
         // callers for the same v-blank (the counter walk in [`Bus::sample_counters`] for a `tick`
