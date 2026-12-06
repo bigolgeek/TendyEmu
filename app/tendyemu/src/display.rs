@@ -201,6 +201,8 @@ pub struct DisplayOptions {
     pub crop_side: u32,
     /// Draw the sprites past the eighth on a line, display only.
     pub sprite_limit: bool,
+    /// Wait for the display's retrace before presenting the next frame (#150).
+    pub vsync: bool,
     /// The status bar takes `BAR_H` off the bottom.
     pub bar: bool,
     /// The shade set a monochrome picture is drawn in.
@@ -220,6 +222,7 @@ impl DisplayOptions {
         crop_bottom: 0,
         crop_side: 0,
         sprite_limit: true,
+        vsync: true,
         bar: true,
         palette: tendy_gb::palette::PaletteName::DmgGreen,
         filter: LcdFilter::None,
@@ -263,6 +266,7 @@ pub fn options(app: &App) -> DisplayOptions {
         crop_bottom: number(value("crop_bottom")),
         crop_side: number(value("crop_side")),
         sprite_limit: on("sprite_limit", true),
+        vsync: on("vsync", true),
         bar: on("status_bar", true),
         palette: value("palette")
             .as_deref()
@@ -291,6 +295,16 @@ fn number(value: Option<String>) -> u32 {
 /// together cannot talk the window into an empty buffer.
 pub const MAX_CROP: u32 = 120;
 
+/// The swap interval the window starts with (#150): on is `Some(1)` — wait for the display's
+/// retrace — and off is `Some(0)`, present as soon as a frame is ready. A settings file that does
+/// not name the key is on, the setting's default; the window can only be told this once, before
+/// its first frame, so a change takes effect on the next start.
+pub fn swap_interval(config: &crate::config::Config) -> i32 {
+    match config.get(crate::config::APP, "vsync") {
+        Some("false") => 0,
+        _ => 1,
+    }
+}
 /// The DPI factor to divide and multiply by, with the values that cannot mean a display (`0`, a
 /// negative, `NaN`, `inf`) read as 1.
 pub fn sane_dpi(dpi: f32) -> f32 {
@@ -546,6 +560,9 @@ pub enum DisplayRow {
     SpriteLimit,
     Palette,
     Filter,
+    /// The swap interval: wait for the display's own retrace, or present as soon as a frame is
+    /// ready (#150).
+    Vsync,
 }
 
 /// The rows this picture gets, in drawer order.
@@ -573,6 +590,8 @@ pub fn row_list(system: Option<SystemKind>) -> Vec<DisplayRow> {
             DisplayRow::SpriteLimit,
         ]);
     }
+    // #150: one swap interval for every system and every driver.
+    rows.push(DisplayRow::Vsync);
     rows
 }
 
@@ -657,6 +676,12 @@ pub fn rows(app: &App) -> Vec<Row> {
                     options.filter.label().to_string(),
                     RowKind::Choice,
                     "The LCD cell grid, its ghosting, or each pixel doubled.",
+                ),
+                DisplayRow::Vsync => (
+                    "Vsync",
+                    on_off(options.vsync).to_string(),
+                    RowKind::Toggle,
+                    "Wait for the display's retrace before the next frame; off, present at once.",
                 ),
             };
             Row {
@@ -749,6 +774,7 @@ pub fn stepped(options: DisplayOptions, row: DisplayRow, act: &RowAct) -> Option
         // handled before this function is called.
         DisplayRow::Palette => next.palette = palette_step(options.palette, forward(direction)),
         DisplayRow::Filter => next.filter = options.filter.step(forward(direction)),
+        DisplayRow::Vsync => next.vsync = !options.vsync,
     }
     let next = next.clamped();
     (next != options).then_some(next)
@@ -851,6 +877,7 @@ pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
             "filter",
             next.filter.name().to_string(),
         ),
+        DisplayRow::Vsync => (config::APP, "vsync", next.vsync.to_string()),
     };
     match config::write_value(app.paths(), section, key, &value) {
         Ok(()) => {
@@ -1035,14 +1062,14 @@ mod tests {
                 DisplayRow::Fullscreen,
                 DisplayRow::IntegerScale,
                 DisplayRow::Palette,
-                DisplayRow::Filter
+                DisplayRow::Filter,
+                DisplayRow::Vsync
             ],
             "the monochrome Game Boy gets the shade set and the LCD filter"
         );
         for system in [
             None,
             Some(SystemKind::Gba),
-            Some(SystemKind::Nes),
             Some(SystemKind::Snes),
             Some(SystemKind::N64),
         ] {
@@ -1052,6 +1079,10 @@ mod tests {
                 "{system:?} has no palette or filter of its own"
             );
         }
+        assert!(
+            !row_list(Some(SystemKind::Nes)).contains(&DisplayRow::Filter),
+            "the NES has a palette table but no LCD filter"
+        );
         assert_eq!(
             row_list(Some(SystemKind::Nes)),
             vec![
@@ -1063,12 +1094,12 @@ mod tests {
                 DisplayRow::CropBottom,
                 DisplayRow::CropSide,
                 DisplayRow::Palette,
-                DisplayRow::SpriteLimit
+                DisplayRow::SpriteLimit,
+                DisplayRow::Vsync
             ]
         );
         for system in [
             None,
-            Some(SystemKind::Gb),
             Some(SystemKind::Gba),
             Some(SystemKind::Snes),
             Some(SystemKind::N64),
@@ -1083,18 +1114,29 @@ mod tests {
                         | DisplayRow::Palette
                         | DisplayRow::SpriteLimit
                 )),
-                "only the NES picture has these rows: {system:?}"
+                "only the NES and Game Boy picture have these rows: {system:?}"
             );
         }
+        let gb_rows = row_list(Some(SystemKind::Gb));
+        assert!(
+            !gb_rows.iter().any(|row| matches!(
+                row,
+                DisplayRow::CropTop
+                    | DisplayRow::CropBottom
+                    | DisplayRow::CropSide
+                    | DisplayRow::SpriteLimit
+            )),
+            "the Game Boy has the shade set and filter, not the NES crop or sprite rows"
+        );
         assert_eq!(
             row_list(Some(SystemKind::Gba)),
-            vec![DisplayRow::Scale, DisplayRow::Fullscreen],
-            "the GBA section has no integer-scale key to write"
+            vec![DisplayRow::Scale, DisplayRow::Fullscreen, DisplayRow::Vsync],
+            "the GBA section has no integer-scale key to write and still has a swap interval"
         );
         assert_eq!(
             row_list(Some(SystemKind::N64)),
-            vec![DisplayRow::Scale, DisplayRow::Fullscreen],
-            "the N64 section has no integer-scale key to write"
+            vec![DisplayRow::Scale, DisplayRow::Fullscreen, DisplayRow::Vsync],
+            "the N64 section has no integer-scale key to write and still has a swap interval"
         );
     }
 

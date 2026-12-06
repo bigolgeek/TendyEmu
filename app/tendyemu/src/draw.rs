@@ -23,6 +23,8 @@ pub const TEXT: Color = Color::new(0.90, 0.92, 0.95, 1.0);
 pub const DIM: Color = Color::new(0.52, 0.56, 0.62, 1.0);
 /// The selected row's fill.
 pub const FILL: Color = Color::new(0.17, 0.21, 0.29, 1.0);
+/// The pointer's row, while it is not the selected one (#90).
+pub const HOVER: Color = Color::new(0.13, 0.16, 0.22, 1.0);
 /// A value that can be changed.
 pub const ACCENT: Color = Color::new(0.45, 0.66, 0.96, 1.0);
 /// A refusal.
@@ -307,6 +309,16 @@ pub fn paint_drawer(title: &str, menu: &Menu, entries: &[Entry], layout: &Layout
                         FILL,
                     );
                     draw_rectangle(menu::ROW_FILL_X, slot.y + 1.0, 2.0, slot.h - 2.0, ACCENT);
+                } else if menu.hovered() == Some(slot.index) {
+                    // #90: the pointer's row lights up under the cursor, one shade under the
+                    // selected fill so the two can never be mistaken for each other.
+                    draw_rectangle(
+                        menu::ROW_FILL_X,
+                        slot.y + 1.0,
+                        (layout.dw - menu::ROW_FILL_INSET).max(0.0),
+                        slot.h - 2.0,
+                        HOVER,
+                    );
                 }
                 let colour = if item.enabled { TEXT } else { DIM };
                 let value_w = if item.row.value.is_empty() {
@@ -362,6 +374,13 @@ pub fn paint_drawer(title: &str, menu: &Menu, entries: &[Entry], layout: &Layout
     );
     let hints = menu::hints(menu.level(), menu.capture().is_some());
     draw_text(hints[0], menu::ROW_X, footer_top + 28.0, 11.0, DIM);
+    // #90: how many rows the cursor can land on, counted on the same line as the keys.
+    let count = menu.count_label();
+    if !count.is_empty() {
+        let text = fit_with_ellipsis(&count, layout.dw - 2.0 * menu::ROW_X, 11.0);
+        let x = layout.dw - menu::ROW_INSET - text_width(&text, 11.0);
+        draw_text(&text, x, footer_top + 28.0, 11.0, DIM);
+    }
 }
 
 /// The refusal screen: the whole message, wrapped, and how to get back.

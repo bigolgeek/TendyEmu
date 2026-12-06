@@ -445,7 +445,7 @@ fn the_side_key_swaps_the_disk() {
         tendyemu::keys::reserved(tendyemu::disk::DISK_KEY).is_some(),
         "the side key is a window key, so the Input page can name it"
     );
-    assert!(app.hotkey("F9"), "F9 swaps the side");
+    assert!(app.hotkey("F10"), "F10 swaps the side");
     let machine = app.machine_mut().expect("a machine is running");
     assert_eq!(machine.disk_side(), Some((1, 2)));
     machine.run_frame();
@@ -463,7 +463,7 @@ fn the_side_row_and_key_do_nothing_without_a_disk() {
         row_named(&app, "FDS side").is_none(),
         "a cartridge game gets no side row"
     );
-    assert!(!app.hotkey("F9"), "and F9 does nothing");
+    assert!(!app.hotkey("F10"), "and F10 does nothing");
     assert_eq!(
         app.machine_mut().and_then(|machine| machine.disk_side()),
         None

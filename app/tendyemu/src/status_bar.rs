@@ -34,11 +34,19 @@ pub struct BarState {
     /// The cartridge's storage as the machine names it (`SRAM`, `none`, `mapper 4`).
     pub cart: String,
     pub frame: u64,
+    /// Whether the optional frame-time field is on ([`crate::settings::Row::FrameTime`], #152).
+    pub frame_time: bool,
+    /// Frames the pacer could not run, since this game opened (#152).
+    pub dropped: u64,
     pub muted: bool,
     /// A real pause: the only thing that puts the `PAUSED` word on the bar.
     pub paused: bool,
     /// A rewind key is held: the speed slot says `REW` instead of `1x` (#82).
     pub rewinding: bool,
+    /// The record module is writing a file (WAV, GIF or MP4): the bar says `REC` (#151).
+    pub recording: bool,
+    /// An AVI capture is running: the bar says `REC AVI` (#151).
+    pub recording_avi: bool,
     /// Held for any reason (a pause, the drawer, no game). The fps slot dashes for every held
     /// state; `PAUSED` does not.
     pub held: bool,
@@ -58,9 +66,13 @@ impl Default for BarState {
             system: None,
             cart: String::new(),
             frame: 0,
+            frame_time: false,
+            dropped: 0,
             muted: false,
             paused: false,
             rewinding: false,
+            recording: false,
+            recording_avi: false,
             held: true,
             notice: None,
             notice_error: false,
@@ -88,6 +100,22 @@ impl BarState {
         } else {
             format!("{:03.1} fps", self.fps.min(999.9))
         }
+    }
+
+    /// The frame-time slot's text (#152): milliseconds per emulated frame, from the same window
+    /// the rate is read over. Empty before a game runs and while the loop is held, where there is
+    /// no frame to time.
+    pub fn frame_ms_label(&self) -> String {
+        if self.system.is_none() || self.held || self.fps <= 0.0 {
+            String::new()
+        } else {
+            format!("{:.1} ms", 1_000.0 / self.fps)
+        }
+    }
+
+    /// The drop slot's text (#152): the frames the catch-up limit refused, as a count.
+    pub fn dropped_label(&self) -> String {
+        format!("{} drop", self.dropped)
     }
 
     /// The system slot's word: `GB`, `GBA`, `NES`, `SNES`, `N64`.
@@ -145,6 +173,20 @@ pub fn status_words(state: &BarState) -> Vec<Word> {
             kind: WordKind::Word,
         });
     }
+    // #151: a capture that is running is said for as long as it runs, and never dropped: a
+    // player who forgets a recording is on fills the disk.
+    if state.recording {
+        words.push(Word {
+            text: "REC".to_string(),
+            kind: WordKind::Word,
+        });
+    }
+    if state.recording_avi {
+        words.push(Word {
+            text: "REC AVI".to_string(),
+            kind: WordKind::Word,
+        });
+    }
     if let Some(system) = state.system {
         words.push(Word {
             text: system.display_name().to_string(),
@@ -157,6 +199,21 @@ pub fn status_words(state: &BarState) -> Vec<Word> {
             text: fps,
             kind: WordKind::Stat,
         });
+    }
+    // #152: the optional frame-time field. Both words are stat fields, so a narrow bar counts
+    // them out with the rest; the drop count is only worth a slot while a frame was timed.
+    if state.frame_time {
+        let ms = state.frame_ms_label();
+        if !ms.is_empty() {
+            words.push(Word {
+                text: ms,
+                kind: WordKind::Stat,
+            });
+            words.push(Word {
+                text: state.dropped_label(),
+                kind: WordKind::Stat,
+            });
+        }
     }
     words.push(Word {
         text: state.speed_label(),
@@ -219,9 +276,13 @@ mod tests {
             system: Some(SystemKind::Snes),
             cart: "SRAM".to_string(),
             frame: 10,
+            frame_time: false,
+            dropped: 0,
             muted: false,
             paused: false,
             rewinding: false,
+            recording: false,
+            recording_avi: false,
             held: false,
             notice: None,
             notice_error: false,
@@ -287,6 +348,53 @@ mod tests {
     }
 
     #[test]
+    fn the_optional_frame_time_field_is_two_droppable_stats() {
+        // #152: off by default, so the bar is unchanged; on, the ms per frame and the drop count
+        // join the stat fields and a narrow bar may count them out.
+        let mut state = state();
+        assert!(
+            !status_words(&state)
+                .iter()
+                .any(|word| word.text.ends_with(" ms")),
+            "the field is off unless the setting names it"
+        );
+        state.frame_time = true;
+        state.dropped = 7;
+        let words = status_words(&state);
+        // 1000 / 59.7 is 16.75 ms, printed to one decimal.
+        let ms = words
+            .iter()
+            .find(|word| word.text == "16.8 ms")
+            .expect("the frame time is on the bar");
+        assert_eq!(ms.kind, WordKind::Stat, "a field the bar may drop");
+        let drops = words
+            .iter()
+            .find(|word| word.text == "7 drop")
+            .expect("the drop count is on the bar");
+        assert_eq!(drops.kind, WordKind::Stat, "a field the bar may drop");
+
+        // A held loop has no frame to time, so neither word is there.
+        state.held = true;
+        state.frame_time = true;
+        let texts: Vec<String> = status_words(&state)
+            .iter()
+            .map(|word| word.text.clone())
+            .collect();
+        assert!(!texts.iter().any(|text| text.ends_with(" ms")), "{texts:?}");
+        assert!(
+            !texts.iter().any(|text| text.ends_with(" drop")),
+            "{texts:?}"
+        );
+
+        // On the narrowest bar the two fields go with the other stats, and are counted.
+        state.held = false;
+        let words = status_words(&state);
+        let (kept, dropped) = fitted(&words, 0.0, 7.0);
+        assert_eq!(dropped, 6, "system, rate, ms, drop, speed and storage");
+        assert!(!kept.iter().any(|word| word.text.ends_with(" ms")));
+    }
+
+    #[test]
     fn a_narrow_bar_drops_the_title_first() {
         let words = status_words(&state());
         let width: f32 = 210.0;
@@ -317,5 +425,43 @@ mod tests {
         let texts: Vec<&str> = kept.iter().map(|word| word.text.as_str()).collect();
         assert!(texts.contains(&"MUTE"));
         assert!(texts.contains(&"PAUSED"));
+    }
+
+    #[test]
+    fn a_running_recording_is_named_on_the_bar_and_never_dropped() {
+        // #151: the marker holds for as long as the capture runs, on the narrowest bar.
+        let mut state = state();
+        state.recording = true;
+        let words = status_words(&state);
+        let rec = words
+            .iter()
+            .find(|word| word.text == "REC")
+            .expect("the record module's capture is named");
+        assert_eq!(
+            rec.kind,
+            WordKind::Word,
+            "REC is not a droppable stat field"
+        );
+        let (kept, _) = fitted(&words, 0.0, 7.0);
+        assert!(kept.iter().any(|word| word.text == "REC"));
+
+        // An AVI capture has its own marker, and both can be on at once.
+        state.recording_avi = true;
+        let texts: Vec<String> = status_words(&state)
+            .iter()
+            .map(|word| word.text.clone())
+            .collect();
+        assert!(texts.contains(&"REC".to_string()), "{texts:?}");
+        assert!(texts.contains(&"REC AVI".to_string()), "{texts:?}");
+
+        // Stopping both takes both words off.
+        state.recording = false;
+        state.recording_avi = false;
+        assert!(
+            !status_words(&state)
+                .iter()
+                .any(|word| word.text.starts_with("REC")),
+            "a stopped capture leaves no marker"
+        );
     }
 }

@@ -256,10 +256,23 @@ pub fn is_rom_name(name: &str) -> bool {
         .is_some()
 }
 
+/// The last frame a headless run drew, kept only when `--screenshot` asks for it (#101).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LastFrame {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
 /// Reads `path`, detects what it is, builds the core and runs it for `options.frames` (and to
 /// `options.long` when the sample is one colour), all inside `catch_unwind` so one bad cartridge
-/// is one `crash` row and not the end of the sweep.
-pub fn run_file(path: &Path, options: &Options) -> Outcome {
+/// is one `crash` row and not the end of the sweep. `capture` keeps the last frame's pixels for
+/// `--screenshot`.
+pub fn run_file_picture(
+    path: &Path,
+    options: &Options,
+    capture: bool,
+) -> (Outcome, Option<LastFrame>) {
     let file = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -279,17 +292,18 @@ pub fn run_file(path: &Path, options: &Options) -> Outcome {
         Ok(bytes) => bytes,
         Err(why) => {
             outcome.verdict = Verdict::Refused(format!("refused: cannot read {file}: {why}"));
-            return outcome;
+            return (outcome, None);
         }
     };
     let (entry, detected) = match tendy_detect::open(&file, bytes) {
         Ok(opened) => opened,
         Err(refusal) => {
             outcome.verdict = Verdict::Refused(refusal.to_string());
-            return outcome;
+            return (outcome, None);
         }
     };
     outcome.system = Some(detected.system);
+    let mut picture = None;
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         // The sweep reads the same config root the window does, so the firmware setting and the
         // per-game files apply to it unchanged (`scripts/sweep.sh` needs no new flag).
@@ -303,7 +317,7 @@ pub fn run_file(path: &Path, options: &Options) -> Outcome {
             },
         )?
         .machine;
-        Ok::<RunData, String>(run(&mut *machine, options))
+        Ok::<RunData, String>(run(&mut *machine, options, capture))
     })) {
         Ok(Ok(data)) => {
             outcome.title = data.title;
@@ -312,11 +326,17 @@ pub fn run_file(path: &Path, options: &Options) -> Outcome {
             outcome.width = data.width;
             outcome.height = data.height;
             outcome.verdict = data.verdict;
+            picture = data.picture;
         }
         Ok(Err(why)) => outcome.verdict = Verdict::Refused(why),
         Err(payload) => outcome.verdict = Verdict::Crashed(panic_text(&*payload)),
     }
-    outcome
+    (outcome, picture)
+}
+
+/// One file's run, without keeping the pixels.
+pub fn run_file(path: &Path, options: &Options) -> Outcome {
+    run_file_picture(path, options, false).0
 }
 
 /// What one run produced before it became an `Outcome`.
@@ -327,9 +347,11 @@ struct RunData {
     width: u32,
     height: u32,
     verdict: Verdict,
+    /// The last frame's pixels, when the run was asked to keep them.
+    picture: Option<LastFrame>,
 }
 
-fn run(machine: &mut dyn Machine, options: &Options) -> RunData {
+fn run(machine: &mut dyn Machine, options: &Options, capture: bool) -> RunData {
     let sample = options.frames.max(1);
     let horizon = options.long.max(sample);
     let mut frames = 0u32;
@@ -379,6 +401,16 @@ fn run(machine: &mut dyn Machine, options: &Options) -> RunData {
         let frame = machine.frame();
         (frame.width, frame.height)
     };
+    let picture = if capture {
+        let frame = machine.frame();
+        Some(LastFrame {
+            width: frame.width,
+            height: frame.height,
+            rgba: frame.rgba.to_vec(),
+        })
+    } else {
+        None
+    };
     RunData {
         title: machine.cart_identity().title,
         frames,
@@ -386,6 +418,7 @@ fn run(machine: &mut dyn Machine, options: &Options) -> RunData {
         width,
         height,
         verdict,
+        picture,
     }
 }
 
@@ -489,6 +522,25 @@ pub struct Command {
     pub song: Option<u32>,
     /// With `--headless`: how far the sweep runs, and which frames it judges.
     pub options: Options,
+    /// `--screenshot FILE` (#101): with a headless run of one file, write the last frame there.
+    pub screenshot: Option<PathBuf>,
+    /// `--write-config`: with a headless run, write the settings file the run read.
+    pub write_config: bool,
+    /// `--audio-stats`: with a headless run, say what the mix was asked for.
+    pub audio_stats: bool,
+    /// `--boot-rom FILE` (#101): the Game Boy boot ROM this run uses.
+    pub boot_rom: Option<PathBuf>,
+    /// `--cgb` / `--sgb`: the Game Boy console this run uses. Both at once is refused.
+    pub cgb: bool,
+    pub sgb: bool,
+    /// `--link ROLE` and `--link-port N` (#101): stored for the cable UI (#98).
+    pub link_role: Option<String>,
+    pub link_port: Option<u16>,
+    /// `--trace-pc` and `--trace-swi N` (#101): read for the trace panel (#48).
+    pub trace_pc: bool,
+    pub trace_swi: Option<u32>,
+    /// The NES display and power-on flags (#101), each as the `[nes]` key it writes.
+    pub nes_settings: Vec<(&'static str, String)>,
 }
 
 /// One line, printed under a refusal: enough to find the flags, short enough to sit beside the
@@ -505,11 +557,33 @@ usage: tendyemu [<file>] [--scale N] [--fullscreen] [--no-audio] [--song N]
   --fullscreen      start fullscreen; remembered in config.toml
   --no-audio        start with the sound off
   --song N          with an NSF: the song to start with, 1-based
+  --boot-rom FILE   the Game Boy boot ROM to run; remembered in config.toml
+  --cgb             run the Game Boy cartridge as a Colour machine
+  --sgb             run the Game Boy cartridge as a Super Game Boy
+  --link ROLE       the cable role this run takes: off, server or client
+  --link-port N     the cable's port, 1 to 65535 (8765)
+  --palette NAME    the NES palette the game runs with
+  --crop-top N      the NES overscan rows to hide at the top
+  --crop-bottom N   the NES overscan rows to hide at the bottom
+  --crop-side N     the NES overscan columns to hide on each side
+  --aspect WORD     the NES picture shape: square or 4:3
+  --ntsc            run the NES at its NTSC timing
+  --crt WORD        the NES CRT filter: on or off
+  --sprite-limit WORD  the NES eight-sprites-a-line limit: on or off
+  --ram-init WORD   the NES power-on RAM: zero, ones or random
+  --four-score      the NES Four Score adapter at power-on
+  --vs-dip N        the NES Vs. System DIP switches, 0 to 255
+  --seed N          the seed the NES power-on RAM is filled from
   --headless        sweep a file or a folder with no window and no sound device
   --frames N        with --headless: the frame every row is judged on (600)
   --blank-frames N  with --headless: the longer horizon a one-colour row gets (1800)
   --sample          with --headless: judge only on the sample frame
   --any-frame       with --headless: judge on any frame up to the horizon
+  --screenshot FILE with --headless on one file: write the last frame there as a PNG
+  --write-config    with --headless: write the settings file the run read
+  --audio-stats     with --headless: print the mix the run was asked for
+  --trace-pc        trace the program counter (the trace panel is #48)
+  --trace-swi N     trace software interrupts for N frames (the trace panel is #48)
   --version         this build's version, one line
   --help, -h        this text
 ";
@@ -522,6 +596,61 @@ pub fn version() -> String {
 }
 
 impl Command {
+    /// Records one `[nes]` key a flag named (#101).
+    fn nes_setting(&mut self, key: &'static str, value: impl Into<String>) {
+        self.nes_settings.push((key, value.into()));
+    }
+
+    /// Records one numeric `[nes]` key, refused by name when the value is not in `0..=max`.
+    fn nes_number(
+        &mut self,
+        key: &'static str,
+        words: &mut impl Iterator<Item = String>,
+        max: u32,
+    ) -> Result<(), String> {
+        let flag = format!("--{}", key.replace('_', "-"));
+        let value = bounded(words, &flag, max)?;
+        self.nes_settings.push((key, value.to_string()));
+        Ok(())
+    }
+
+    /// Records one worded `[nes]` key, refused by name when the word is not one of `choices`.
+    fn nes_choice(
+        &mut self,
+        key: &'static str,
+        words: &mut impl Iterator<Item = String>,
+        choices: &[&str],
+    ) -> Result<(), String> {
+        let flag = format!("--{}", key.replace('_', "-"));
+        let value = word_after(words, &flag)?;
+        if !choices.contains(&value.as_str()) {
+            return Err(format!(
+                "{flag} takes {}, not `{value}`",
+                choices.join(", ")
+            ));
+        }
+        self.nes_settings.push((key, value));
+        Ok(())
+    }
+
+    /// Records one `[nes]` bool key: the line says `on`/`off`, the file holds `true`/`false`,
+    /// which is the only spelling `config::parse` reads back for a `Kind::Bool` key (#101).
+    fn nes_bool(
+        &mut self,
+        key: &'static str,
+        words: &mut impl Iterator<Item = String>,
+    ) -> Result<(), String> {
+        let flag = format!("--{}", key.replace('_', "-"));
+        let value = word_after(words, &flag)?;
+        let value = match value.as_str() {
+            "on" => "true",
+            "off" => "false",
+            _ => return Err(format!("{flag} takes on, off, not `{value}`")),
+        };
+        self.nes_settings.push((key, value.to_string()));
+        Ok(())
+    }
+
     /// Applies the start options to a fresh session.
     ///
     /// `--scale` and `--fullscreen` are settings, not session state: they are written to
@@ -540,6 +669,29 @@ impl Command {
             config.set(crate::config::APP, "fullscreen", "true");
             changed = true;
         }
+        // #101: the boot ROM, console, cable and NES flags are settings the drawer already owns.
+        if let Some(boot) = &self.boot_rom {
+            config.set("gb", "boot_rom", boot.to_string_lossy());
+            config.set("gb", "boot_choice", "file");
+            changed = true;
+        }
+        if self.cgb || self.sgb {
+            config.set("gb", "console", if self.cgb { "cgb" } else { "sgb" });
+            changed = true;
+        }
+        if let Some(role) = &self.link_role {
+            config.set("gb", "link_role", role.clone());
+            changed = true;
+        }
+        if let Some(port) = self.link_port {
+            config.set("gb", "link_port", port.to_string());
+            changed = true;
+        }
+        for (key, value) in &self.nes_settings {
+            let key: &'static str = key;
+            config.set("nes", key, value.as_str());
+            changed = true;
+        }
         if changed {
             crate::config::save(app.paths(), &config)
                 .map_err(|why| format!("settings not written: {why}"))?;
@@ -547,8 +699,23 @@ impl Command {
         if self.no_audio {
             app.set_muted(true);
         }
+        // The cable flags are stored for the cable UI (#98) and the trace flags for the trace
+        // panel (#48); until those land, a run that asks to trace says so instead of pretending.
+        if self.trace_pc || self.trace_swi.is_some() {
+            return Err(
+                "--trace-pc and --trace-swi are read; tracing arrives with the trace panel (#48)"
+                    .to_string(),
+            );
+        }
         Ok(())
     }
+}
+
+/// Writes the settings file a headless run read, so `--write-config` leaves the keys on disk
+/// (#101). The file keeps every comment and unknown key it had, as a save from the drawer does.
+pub fn write_config(paths: &crate::paths::Paths) -> Result<(), String> {
+    let config = crate::config::load(paths).config;
+    crate::config::save(paths, &config).map_err(|why| format!("settings not written: {why}"))
 }
 
 /// Parses the arguments after the program name. An error is one line that names the flag or the
@@ -566,6 +733,61 @@ pub fn parse(args: &[OsString]) -> Result<Command, String> {
             "--no-audio" => command.no_audio = true,
             "--song" => command.song = Some(number(&mut words, "--song")?),
             "--scale" => command.scale = Some(number(&mut words, "--scale")?),
+            // #101: the window's start options the drawer already owns as settings.
+            "--boot-rom" => {
+                let value = word_after(&mut words, "--boot-rom")?;
+                if !Path::new(&value).is_file() {
+                    return Err(format!(
+                        "--boot-rom needs a file that exists, not `{value}`"
+                    ));
+                }
+                command.boot_rom = Some(PathBuf::from(value));
+            }
+            "--cgb" => command.cgb = true,
+            "--sgb" => command.sgb = true,
+            "--link" => {
+                let role = word_after(&mut words, "--link")?;
+                if !["off", "server", "client"].contains(&role.as_str()) {
+                    return Err(format!("--link takes off, server or client, not `{role}`"));
+                }
+                command.link_role = Some(role);
+            }
+            "--link-port" => {
+                let port = bounded(&mut words, "--link-port", 65535)?;
+                if port == 0 {
+                    return Err("--link-port takes 1 to 65535, not 0".to_string());
+                }
+                command.link_port = Some(port as u16);
+            }
+            "--trace-pc" => command.trace_pc = true,
+            "--trace-swi" => command.trace_swi = Some(number(&mut words, "--trace-swi")?),
+            // The NES display and power-on flags (#101): each writes one `[nes]` key.
+            "--palette" => command.nes_setting("palette", word_after(&mut words, "--palette")?),
+            "--crop-top" => command.nes_number("crop_top", &mut words, 239)?,
+            "--crop-bottom" => command.nes_number("crop_bottom", &mut words, 239)?,
+            "--crop-side" => command.nes_number("crop_side", &mut words, 239)?,
+            "--aspect" => command.nes_choice("aspect", &mut words, &["square", "4:3"])?,
+            "--ntsc" => command.nes_setting("ntsc", "true"),
+            "--crt" => command.nes_choice("crt", &mut words, &["on", "off"])?,
+            "--sprite-limit" => command.nes_bool("sprite_limit", &mut words)?,
+            "--ram-init" => {
+                command.nes_choice("ram_init", &mut words, &["zero", "ones", "random"])?
+            }
+            "--four-score" => command.nes_setting("four_score", "true"),
+            "--vs-dip" => command.nes_number("vs_dip", &mut words, 255)?,
+            "--seed" => command.nes_number("seed", &mut words, u32::MAX)?,
+            "--screenshot" => {
+                command.screenshot = Some(PathBuf::from(word_after(&mut words, "--screenshot")?));
+                sweep_option = true;
+            }
+            "--write-config" => {
+                command.write_config = true;
+                sweep_option = true;
+            }
+            "--audio-stats" => {
+                command.audio_stats = true;
+                sweep_option = true;
+            }
             "--frames" => {
                 command.options.frames = number(&mut words, "--frames")?;
                 sweep_option = true;
@@ -605,9 +827,14 @@ pub fn parse(args: &[OsString]) -> Result<Command, String> {
     {
         return Err(format!("--song takes 1 to 255, not {song}"));
     }
+    if command.cgb && command.sgb {
+        return Err("--cgb and --sgb name two consoles: pick one".to_string());
+    }
     if sweep_option && !command.headless {
         return Err(
-            "--frames, --blank-frames, --sample and --any-frame need --headless".to_string(),
+            "--frames, --blank-frames, --sample, --any-frame, --screenshot, --write-config and \
+             --audio-stats need --headless"
+                .to_string(),
         );
     }
     Ok(command)
@@ -620,6 +847,24 @@ fn number(words: &mut impl Iterator<Item = String>, flag: &str) -> Result<u32, S
             .parse()
             .map_err(|_| format!("{flag} needs a number, not `{value}`")),
         None => Err(format!("{flag} needs a number")),
+    }
+}
+
+/// The number after a flag, refused by name when it is not a whole number in `0..=max`.
+fn bounded(words: &mut impl Iterator<Item = String>, flag: &str, max: u32) -> Result<u32, String> {
+    let value = number(words, flag)?;
+    if value > max {
+        return Err(format!("{flag} takes 0 to {max}, not {value}"));
+    }
+    Ok(value)
+}
+
+/// The word after a flag, or one line naming the flag it belongs to.
+fn word_after(words: &mut impl Iterator<Item = String>, flag: &str) -> Result<String, String> {
+    match words.next() {
+        Some(value) if !value.is_empty() && !value.starts_with("--") => Ok(value),
+        Some(value) => Err(format!("{flag} needs a value, not `{value}`")),
+        None => Err(format!("{flag} needs a value")),
     }
 }
 
@@ -655,22 +900,62 @@ pub fn cli(args: &[OsString]) -> i32 {
         eprintln!("sweep: {} does not exist", path.display());
         return 1;
     }
+    let mut code = 0;
     if path.is_dir() {
+        if command.screenshot.is_some() {
+            eprintln!("screenshot: --screenshot takes one file, not a folder");
+            return 2;
+        }
         match sweep(&path, &options) {
             Ok(report) => {
                 println!("{report}");
-                0
             }
             Err(why) => {
                 eprintln!("sweep: cannot read {}: {why}", path.display());
-                1
+                code = 1;
             }
         }
     } else {
-        let report = Report::new(options, vec![run_file(&path, &options)]);
+        let (outcome, picture) = run_file_picture(&path, &options, command.screenshot.is_some());
+        let report = Report::new(options, vec![outcome]);
         println!("{report}");
-        0
+        if let Some(file) = &command.screenshot {
+            // #101: the last frame the run drew, as a PNG, where the flag asked for it.
+            match picture {
+                Some(frame) => {
+                    match crate::screenshot::write_png(file, frame.width, frame.height, &frame.rgba)
+                    {
+                        Ok(()) => println!("screenshot: {}", file.display()),
+                        Err(why) => {
+                            eprintln!("screenshot: {why}");
+                            code = 1;
+                        }
+                    }
+                }
+                None => {
+                    eprintln!("screenshot: the run drew no frame to write");
+                    code = 1;
+                }
+            }
+        }
     }
+    if command.audio_stats {
+        // #101: a headless run opens no device, so the one true line is the rate it asked for.
+        println!(
+            "audio: {} Hz, no device opened in a headless run",
+            crate::audio::SAMPLE_RATE
+        );
+    }
+    if command.write_config {
+        match write_config(&crate::paths::Paths::default()) {
+            Ok(()) => println!("settings: written"),
+            Err(why) => {
+                eprintln!("{why}");
+                code = 1;
+            }
+        }
+    }
+    code
 }
 
 #[cfg(test)]

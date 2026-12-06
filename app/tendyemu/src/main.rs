@@ -16,13 +16,19 @@ use tendyemu::file_pick;
 use tendyemu::headless::{self, Command};
 use tendyemu::menu;
 
-fn window_conf() -> Conf {
+fn window_conf(vsync: i32) -> Conf {
     Conf {
         window_title: "TendyEmu".to_string(),
         window_width: 960,
         window_height: 720,
         high_dpi: true,
         window_resizable: true,
+        // #150: the driver is told the swap interval once, before the first frame. The setting is
+        // read by `main` before the window exists, so a change lands on the next start.
+        platform: macroquad::miniquad::conf::Platform {
+            swap_interval: Some(vsync),
+            ..Default::default()
+        },
         ..Default::default()
     }
 }
@@ -51,7 +57,12 @@ fn main() {
     if command.headless {
         std::process::exit(headless::cli(&args));
     }
-    macroquad::Window::from_config(window_conf(), run(command));
+    macroquad::Window::from_config(
+        window_conf(tendyemu::display::swap_interval(
+            &tendyemu::config::load(&tendyemu::paths::Paths::default()).config,
+        )),
+        run(command),
+    );
 }
 
 async fn run(command: Command) {
@@ -84,10 +95,13 @@ async fn run(command: Command) {
             app.request(request);
         }
 
-        app.tick(get_frame_time() as f64);
+        let ran = app.tick(get_frame_time() as f64);
         while let Some(request) = app.take_request() {
             app.request(request);
         }
+        // #92: Auto keeps the picture of a late tick — but only the redraw: the emulated frames
+        // above ran, and their sound was mixed. Reading it after the tick sees this tick's choice.
+        let redraw = app.frameskip().draw_due(ran);
 
         let win_w = screen_width();
         let win_h = screen_height();
@@ -136,7 +150,7 @@ async fn run(command: Command) {
                 made.set_filter(FilterMode::Nearest);
                 texture = Some(made);
                 picture_size = (width, height);
-            } else if let Some(texture) = &texture {
+            } else if redraw && let Some(texture) = &texture {
                 texture.update_from_bytes(u32::from(width), u32::from(height), rgba);
             }
             // The picture's size is the machine's, never a constant: a Super Game Boy border or
@@ -211,15 +225,35 @@ fn handle_keys(app: &mut App) {
         if consumed {
             app.refresh();
         }
+        // #90: the drawer follows the pointer. The layout is asked for once, so hover, the wheel
+        // and a click all land on the same rows the painter is about to draw.
+        let dw = menu::drawer_width(screen_width());
+        let (mx, my) = mouse_position();
+        let entries = app.menu().entries();
+        let layout = menu::layout(dw, screen_height(), &entries, app.menu().first());
+        app.menu_mut().hover(menu::hit(&layout, mx, my));
+        let (_, wheel) = mouse_wheel();
+        if wheel != 0.0 {
+            app.menu_mut().wheel(wheel < 0.0);
+            app.refresh();
+        }
         if is_mouse_button_pressed(MouseButton::Left) {
-            let (x, y) = mouse_position();
-            let dw = menu::drawer_width(screen_width());
-            let entries = app.menu().entries();
-            let layout = menu::layout(dw, screen_height(), &entries, app.menu().first());
-            if let Some(index) = menu::hit(&layout, x, y) {
-                menu::click(app.menu_mut(), index, x);
-                app.refresh();
+            match menu::hit(&layout, mx, my) {
+                Some(index) => {
+                    menu::click(app.menu_mut(), index, mx);
+                }
+                // A click beside the panel goes back one level, and at the top closes the drawer.
+                None if mx > dw => {
+                    app.menu_mut().back();
+                }
+                None => {}
             }
+            app.refresh();
+        }
+        // A right click is always "back one level", wherever it lands (#90).
+        if is_mouse_button_pressed(MouseButton::Right) {
+            app.menu_mut().back();
+            app.refresh();
         }
         app.set_held_buttons(Vec::new());
         return;
@@ -249,12 +283,14 @@ fn handle_keys(app: &mut App) {
         (KeyCode::R, "R"),
         (KeyCode::F1, "F1"),
         (KeyCode::F6, "F6"),
+        (KeyCode::F9, "F9"),
+        (KeyCode::GraveAccent, "GraveAccent"),
         (KeyCode::F11, "F11"),
         (KeyCode::F2, "F2"),
         (KeyCode::LeftBracket, "LeftBracket"),
         (KeyCode::RightBracket, "RightBracket"),
         (KeyCode::F3, "F3"),
-        (KeyCode::F9, "F9"),
+        (KeyCode::F10, "F10"),
         // #117: a tune's song keys. `App::hotkey` takes them only while an NSF is open.
         (KeyCode::Up, "Up"),
         (KeyCode::Down, "Down"),

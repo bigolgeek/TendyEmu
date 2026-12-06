@@ -171,6 +171,25 @@ impl App {
         self.set_paused(!self.paused);
     }
 
+    /// Advances exactly one frame while paused (#103), the old NES app's step key and row. The
+    /// pacer is left alone — a step is not time passing — and the frame's sound is dropped, as a
+    /// pause is silent. `false` when the game is running or nothing is open.
+    pub fn step_frame(&mut self) -> bool {
+        if !self.paused {
+            return false;
+        }
+        {
+            let Some(machine) = self.machine.as_mut() else {
+                return false;
+            };
+            self.picture = None;
+            machine.run_frame();
+        }
+        self.run_hooks();
+        audio::clear();
+        true
+    }
+
     pub fn muted(&self) -> bool {
         self.muted
     }
@@ -195,6 +214,12 @@ impl App {
         timing::remember(self, speed);
     }
 
+    /// The frameskip in force (#92): Off or Auto, read from the settings file so the row and the
+    /// window loop see one value.
+    pub fn frameskip(&self) -> timing::Frameskip {
+        timing::frameskip(self)
+    }
+
     /// Steps to the next faster speed; at 4x the ladder holds, as it does at 0.25x.
     pub fn cycle_speed(&mut self) {
         timing::step(self, settings::Direction::Right);
@@ -202,8 +227,9 @@ impl App {
 
     /// The session keys by name, one action each: `P` pause, `F2`/`]` the next speed,
     /// `F3`/`[` the previous speed, `M` mute, `F5` save the selected state slot, `F7` load it,
-    /// `R` reset, `F6` screenshot, `F1` the status bar, `F11` the drawer, `F9` the FDS disk side.
-    /// `false` for a key this window does not use, or for a slot key with no game (#82).
+    /// `R` reset, `F6` screenshot, `F9` start and stop a recording, `F1` the status bar, `F11` the
+    /// drawer, and the FDS disk side. `false` for a key this window does not use, or for a slot key
+    /// with no game (#82).
     pub fn hotkey(&mut self, key: &str) -> bool {
         // #117: an open tune's Up and Down change the song. They come first because the pad's
         // Up and Down would otherwise keep the keys for a game that is not playing.
@@ -233,9 +259,13 @@ impl App {
             // #82: the four keys the old apps had. R asks nothing, as a reset is not a save.
             "R" => self.reset(),
             "F6" => screenshot::take(self),
+            // #93: F9 is the Video page's Start/Stop recording row, in one key.
+            "F9" => record::toggle(self),
+            // #103: the old NES app's backtick steps one frame while paused.
+            "GraveAccent" => self.step_frame(),
             "F1" => settings::toggle_status_bar(self),
-            // #116: F9 mounts the next side of an FDS disk; quiet on a cartridge.
-            "F9" => disk::swap(self),
+            // #116: F10 mounts the next side of an FDS disk; quiet on a cartridge.
+            "F10" => disk::swap(self),
             "F11" => self.toggle_drawer(),
             _ => false,
         }
@@ -465,9 +495,14 @@ impl App {
                 .as_ref()
                 .map_or_else(String::new, |machine| machine.cart_storage().to_string()),
             frame: self.machine.as_ref().map_or(0, |machine| machine.frames()),
+            // #152: the optional field, and the frames the pacer could not run this game.
+            frame_time: settings::bar_frame_time(self),
+            dropped: self.pacer.dropped(),
             muted: self.muted,
             paused: self.paused,
             rewinding,
+            recording: record::recording(),
+            recording_avi: avi::recording(),
             held: self.held() || rewinding,
             notice: self.notice.as_ref().map(|notice| notice.text.clone()),
             notice_error: self.notice.as_ref().is_some_and(|notice| notice.error),
@@ -692,19 +727,23 @@ impl App {
 
     fn install_machine(
         &mut self,
-        machine: Box<dyn Machine>,
+        mut machine: Box<dyn Machine>,
         system: SystemKind,
         path: Option<&Path>,
         rate: f64,
     ) {
         // §6.4: the old game's battery is written before its core goes away.
         self.write_battery();
+        // #94: the saved channel mask belongs to the new machine before its first frame.
+        audio::open(self, machine.as_mut());
         self.machine = Some(machine);
         self.system = Some(system);
         self.rom = path.map(Path::to_path_buf);
         // A new game starts a new rewind timeline at once, not on the first tick (#128).
         rewind::open(self);
         self.pacer.set_fps(rate);
+        // #152: the drop count belongs to the game that is opening, not the last one.
+        self.pacer.reset_dropped();
         self.paused = false;
         self.fast_forward = false;
         self.picture = None;
@@ -944,6 +983,7 @@ impl App {
                 self.set_paused(true);
                 true
             }
+            Request::StepFrame => self.step_frame(),
             Request::Reset => self.reset(),
             Request::Quit => {
                 self.quit_app();

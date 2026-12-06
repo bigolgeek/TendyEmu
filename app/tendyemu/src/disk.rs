@@ -17,10 +17,11 @@ use crate::app::App;
 use crate::menu::{Row, RowAct, RowKind, Systems};
 use tendy_core::SystemKind;
 
-/// The key that swaps the side. The old app's F8 is rewind here (#82, #128), so the side key is
-/// F9: no game button binds it on any default layout and the window reserves it, so a rebind can
-/// never take the swap away. F4 stays a key a button may hold (#79, `input.rs` pins it).
-pub const DISK_KEY: &str = "F9";
+/// The key that swaps the side. The old app's F8 is rewind here (#82, #128), and F9 starts and
+/// stops a recording (#93), so the side key is F10: no game button binds it on any default layout
+/// and the window reserves it, so a rebind can never take the swap away. F4 stays a key a button
+/// may hold (#79, `input.rs` pins it).
+pub const DISK_KEY: &str = "F10";
 
 /// The drawer row's label.
 pub const DISK_ROW: &str = "FDS side";

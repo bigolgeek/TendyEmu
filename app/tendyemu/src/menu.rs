@@ -521,6 +521,15 @@ fn own_rows(app: &App, level: Level) -> Vec<Row> {
                 "P",
                 request,
             ));
+            if app.paused() {
+                // #103: paused, one row advances exactly one frame, as the backtick key does.
+                rows.push(Row::action(
+                    "Step frame",
+                    "Advance exactly one frame",
+                    "`",
+                    Request::StepFrame,
+                ));
+            }
             rows.push(Row::action(
                 "Reset",
                 "Press the console's reset button",
@@ -589,6 +598,8 @@ pub enum Request {
     Enter(Level),
     Resume,
     Pause,
+    /// Advance exactly one frame while paused (#103).
+    StepFrame,
     Reset,
     Quit,
     /// A row a module produced.
@@ -649,6 +660,9 @@ pub struct Menu {
     open: bool,
     level: Level,
     cursor: usize,
+    /// The row under the pointer this frame, if any: hovering highlights it without taking the
+    /// cursor, so a still mouse never fights the arrow keys.
+    hover: Option<usize>,
     first: usize,
     viewport: usize,
     capture: Option<Ref>,
@@ -671,6 +685,7 @@ impl Menu {
         self.open = true;
         self.level = Level::Top;
         self.first = 0;
+        self.hover = None;
         self.capture = None;
         self.request = None;
         self.cursor = self.first_selectable();
@@ -678,6 +693,7 @@ impl Menu {
 
     pub fn close(&mut self) {
         self.open = false;
+        self.hover = None;
         self.capture = None;
     }
 
@@ -689,6 +705,7 @@ impl Menu {
     pub fn set_level(&mut self, level: Level) {
         self.level = level;
         self.first = 0;
+        self.hover = None;
         self.cursor = self.first_selectable();
     }
 
@@ -703,6 +720,59 @@ impl Menu {
 
     pub fn cursor(&self) -> usize {
         self.cursor
+    }
+
+    /// The row the pointer is over, for the hover highlight. `None` over a heading, a gap, a
+    /// disabled row or outside the list.
+    pub fn hovered(&self) -> Option<usize> {
+        self.hover
+    }
+
+    /// Reports the row under the pointer (#90). Only a row that can be chosen counts, so a
+    /// heading never lights up.
+    pub fn hover(&mut self, index: Option<usize>) {
+        self.hover = index.filter(
+            |index| matches!(self.entries().get(*index), Some(Entry::Item(item)) if item.enabled),
+        );
+    }
+
+    /// One wheel notch walks one row, as Up/Down do (#90). `down` is a notch towards the bottom.
+    pub fn wheel(&mut self, down: bool) -> bool {
+        self.move_by(if down { 1 } else { -1 });
+        true
+    }
+
+    /// A right click, or a click beside the drawer: back one level, closing at the top (#90).
+    pub fn back(&mut self) -> bool {
+        esc(self)
+    }
+
+    /// The cursor's place among the rows it can land on, `(3, 9)` for the third of nine.
+    pub fn counter(&self) -> (usize, usize) {
+        let selectable: Vec<usize> = self
+            .entries()
+            .iter()
+            .enumerate()
+            .filter_map(|(index, entry)| match entry {
+                Entry::Item(item) if item.enabled => Some(index),
+                _ => None,
+            })
+            .collect();
+        let at = selectable
+            .iter()
+            .position(|index| *index == self.cursor)
+            .map_or(0, |at| at + 1);
+        (at, selectable.len())
+    }
+
+    /// The footer's row count: `3 of 9`, or empty when there is no row to land on.
+    pub fn count_label(&self) -> String {
+        let (at, total) = self.counter();
+        if total == 0 {
+            String::new()
+        } else {
+            format!("{at} of {total}")
+        }
     }
 
     /// The first entry the list is scrolled to.
@@ -1411,5 +1481,83 @@ mod tests {
         assert_eq!(parent_line(Level::Top, ""), "No game loaded");
         assert_eq!(parent_line(Level::Top, "Zelda.gb"), "Zelda.gb");
         assert_eq!(parent_line(Level::Game, "Zelda.gb"), "Main menu");
+    }
+
+    #[test]
+    fn a_hover_marks_the_row_without_taking_the_cursor() {
+        // #90: the pointer highlights the row it is over; the arrow keys keep their own row until
+        // a click moves the cursor there.
+        let app = app();
+        let mut menu = refreshed(&app);
+        menu.open();
+        let start = menu.cursor();
+        let row = menu
+            .entries()
+            .iter()
+            .enumerate()
+            .find(|(index, entry)| {
+                *index != start && matches!(entry, Entry::Item(item) if item.enabled)
+            })
+            .map(|(index, _)| index)
+            .expect("a second row to hover");
+        menu.hover(Some(row));
+        assert_eq!(menu.hovered(), Some(row));
+        assert_eq!(menu.cursor(), start, "hover does not move the cursor");
+        // An index that is not a row never lights up.
+        menu.hover(Some(usize::MAX));
+        assert_eq!(menu.hovered(), None);
+        menu.hover(None);
+        assert_eq!(menu.hovered(), None);
+    }
+
+    #[test]
+    fn a_wheel_notch_walks_one_row() {
+        let app = app();
+        let mut menu = refreshed(&app);
+        menu.open();
+        let first = menu.cursor();
+        assert!(menu.wheel(true));
+        let second = menu.cursor();
+        assert_ne!(second, first, "one notch moves to the next row");
+        assert!(menu.wheel(false));
+        assert_eq!(menu.cursor(), first, "and one back returns");
+        // Wrapping matches the arrow keys: the wheel uses the same walk, so a whole turn of
+        // notches comes back to the row it started on.
+        for _ in 0..menu.counter().1 {
+            menu.wheel(true);
+        }
+        assert_eq!(menu.cursor(), first, "a full turn of notches wraps once");
+    }
+
+    #[test]
+    fn a_right_click_backs_out_a_level_and_then_closes() {
+        // #90: right click (or a click beside the panel) is Esc's meaning.
+        let app = app();
+        let mut menu = refreshed(&app);
+        menu.open();
+        menu.set_level(Level::Audio);
+        assert!(menu.back(), "a section goes back to the top");
+        assert_eq!(menu.level(), Level::Top);
+        assert!(menu.is_open());
+        assert!(!menu.back(), "the top level closes the drawer");
+        assert!(!menu.is_open());
+    }
+
+    #[test]
+    fn the_footer_counts_the_rows_the_cursor_can_land_on() {
+        let app = app();
+        let mut menu = refreshed(&app);
+        menu.open();
+        let (at, total) = menu.counter();
+        assert_eq!(at, 1, "the cursor opens on the first row");
+        assert!(total > 1, "the top page has more than one row");
+        assert_eq!(menu.count_label(), format!("1 of {total}"));
+
+        menu.move_by(2);
+        assert_eq!(menu.counter().0, 3, "the third row of the page");
+        assert_eq!(menu.count_label(), format!("3 of {total}"));
+        // The count is over rows that can be chosen, not headings or gaps: it never moves on a
+        // page whose rows all show.
+        assert_eq!(menu.counter().1, total);
     }
 }

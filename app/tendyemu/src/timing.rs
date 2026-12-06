@@ -19,6 +19,11 @@ pub const NORMAL: usize = 2;
 /// a system section may repeat it, and then that value wins for that system (§6.2).
 pub const KEY: &str = "speed";
 
+/// The `config.toml` key the Frameskip row writes (#92). `[app]` holds it for every system; a
+/// system section may repeat it. `[gb] frameskip` has been a key since the source app, so an old
+/// file's value is read here unchanged.
+pub const FRAMESKIP_KEY: &str = "frameskip";
+
 /// The nearest stop to `speed`, so a hand-edited value runs at the closest speed the drawer
 /// offers. Anything not a positive number is 1x.
 pub fn snapped(speed: f64) -> f64 {
@@ -79,12 +84,12 @@ pub fn stepped(speed: f64, direction: Direction) -> f64 {
 /// The section the next change writes: a system section that already names the key keeps its own
 /// value, otherwise `[app]` — so the row always writes where it reads (#81's volume row does the
 /// same).
-fn write_section(app: &App) -> &'static str {
+fn write_section(app: &App, key: &str) -> &'static str {
     match app.system() {
         Some(system)
             if config::load(app.paths())
                 .config
-                .get(system.key(), KEY)
+                .get(system.key(), key)
                 .is_some() =>
         {
             system.key()
@@ -108,7 +113,7 @@ pub fn step(app: &mut App, direction: Direction) -> bool {
 /// Writes `speed`, snapped to the ladder, to the settings file. A failed write is one notice and
 /// the old value stays in force, because the file is the only copy.
 pub fn remember(app: &mut App, speed: f64) -> bool {
-    match config::write_value(app.paths(), write_section(app), KEY, &word(speed)) {
+    match config::write_value(app.paths(), write_section(app, KEY), KEY, &word(speed)) {
         Ok(()) => true,
         Err(why) => {
             app.show_notice(format!("speed setting not written: {why}"), true);
@@ -131,20 +136,58 @@ fn row(label_text: impl Into<String>, value: impl Into<String>) -> Row {
     }
 }
 
-/// The Emulation page's `SPEED` row, shared by every system.
+/// The Emulation page's `SPEED` rows (#83, #92): the speed ladder, then the frameskip switch.
 pub fn rows(app: &App) -> Vec<Row> {
-    vec![row("Speed", label(speed(app)))]
+    vec![
+        row("Speed", label(speed(app))),
+        Row {
+            label: "Frameskip".to_string(),
+            value: frameskip(app).label().to_string(),
+            kind: RowKind::Toggle,
+            desc: "Auto redraws only a tick that kept time; the emulated frames still run",
+            hotkey: "",
+            systems: Systems::ALL,
+            requires: None,
+            act: None,
+        },
+    ]
 }
 
-/// Steps the Speed row: Enter or Right one stop faster, Left one stop slower.
+/// Steps a row: the Speed row walks the ladder, the Frameskip row flips its two values. Both are
+/// written through `config.toml`, so the row and the next run agree.
 pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
-    if index != 0 {
-        return false;
+    match (index, act) {
+        (0, RowAct::Step(Direction::Left)) => step(app, Direction::Left),
+        (0, RowAct::Step(_) | RowAct::Activate) => step(app, Direction::Right),
+        (1, RowAct::Step(_) | RowAct::Activate) => remember_frameskip(app, frameskip(app).step()),
+        _ => false,
     }
-    match act {
-        RowAct::Step(Direction::Left) => step(app, Direction::Left),
-        RowAct::Step(_) | RowAct::Activate => step(app, Direction::Right),
-        RowAct::Key(_) => false,
+}
+
+/// The frameskip in force (#92): the game's system section first, then `[app]`, then Off. With no
+/// game open the shared key reads, as the speed does.
+pub fn frameskip(app: &App) -> Frameskip {
+    let word = match app.system() {
+        Some(system) => app.setting(system, FRAMESKIP_KEY),
+        None => config::load(app.paths())
+            .config
+            .get(config::APP, FRAMESKIP_KEY)
+            .map(str::to_string),
+    };
+    word.as_deref()
+        .and_then(Frameskip::from_name)
+        .unwrap_or_default()
+}
+
+/// Writes `frameskip`, and reports a failed write as one notice: the file is the only copy.
+pub fn remember_frameskip(app: &mut App, skip: Frameskip) -> bool {
+    let section = write_section(app, FRAMESKIP_KEY);
+    match config::write_value(app.paths(), section, FRAMESKIP_KEY, skip.name()) {
+        Ok(()) => true,
+        Err(why) => {
+            app.show_notice(format!("frameskip setting not written: {why}"), true);
+            false
+        }
     }
 }
 
@@ -221,6 +264,9 @@ impl Frameskip {
 pub struct FramePacer {
     fps: f64,
     acc: f64,
+    /// Frames a slow tick owed that [`CATCH_UP_LIMIT`] refused to run, counted for the bar
+    /// (#152): a number above zero is the loop, not the cartridge, falling behind.
+    dropped: u64,
 }
 
 impl Default for FramePacer {
@@ -231,7 +277,21 @@ impl Default for FramePacer {
 
 impl FramePacer {
     pub fn new(fps: f64) -> FramePacer {
-        FramePacer { fps, acc: 0.0 }
+        FramePacer {
+            fps,
+            acc: 0.0,
+            dropped: 0,
+        }
+    }
+
+    /// Frames the catch-up limit refused to run since the count was last cleared (#152).
+    pub fn dropped(&self) -> u64 {
+        self.dropped
+    }
+
+    /// Starts a new game's drop count at zero: the old game's stalls are not the new one's.
+    pub fn reset_dropped(&mut self) {
+        self.dropped = 0;
     }
 
     /// The rate this pacer runs at.
@@ -260,6 +320,8 @@ impl FramePacer {
         }
         self.acc -= due;
         if due > f64::from(CATCH_UP_LIMIT) {
+            // #152: the frames past the limit are the ones this tick dropped, and the bar says so.
+            self.dropped += due as u64 - u64::from(CATCH_UP_LIMIT);
             CATCH_UP_LIMIT
         } else {
             due as u32
@@ -301,6 +363,23 @@ mod tests {
         assert_eq!(pacer.frames_due_at(1.0, 1.0), CATCH_UP_LIMIT);
         // The next ordinary tick owes one frame, not the rest of the backlog.
         assert_eq!(pacer.frames_due_at(1.0 / 60.0, 1.0), 1);
+    }
+
+    #[test]
+    fn a_slow_tick_counts_the_frames_it_could_not_run() {
+        // #152: one second at 60 fps owes 60 frames; the tick runs the limit and counts the rest.
+        let mut pacer = FramePacer::new(60.0);
+        assert_eq!(pacer.dropped(), 0);
+        assert_eq!(pacer.frames_due_at(1.0, 1.0), CATCH_UP_LIMIT);
+        assert_eq!(pacer.dropped(), 60 - u64::from(CATCH_UP_LIMIT));
+        // A tick that keeps time drops nothing, and the count holds its value.
+        assert_eq!(pacer.frames_due_at(1.0 / 60.0, 1.0), 1);
+        assert_eq!(pacer.dropped(), 60 - u64::from(CATCH_UP_LIMIT));
+        // A new game starts the count again; clearing the accumulator does not.
+        pacer.reset();
+        assert_eq!(pacer.dropped(), 60 - u64::from(CATCH_UP_LIMIT));
+        pacer.reset_dropped();
+        assert_eq!(pacer.dropped(), 0);
     }
 
     #[test]

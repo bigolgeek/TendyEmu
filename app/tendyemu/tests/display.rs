@@ -19,7 +19,7 @@ use tendyemu::config;
 use tendyemu::display::{
     self, Aspect, DisplayOptions, DisplayRow, Follower, LcdFilter, MAX_SCALE, MIN_SCALE, Picture,
 };
-use tendyemu::menu::RowAct;
+use tendyemu::menu::{RowAct, RowKind};
 use tendyemu::paths::Paths;
 use tendyemu::settings::Direction;
 use tendyemu::status_bar::BAR_H;
@@ -672,5 +672,56 @@ fn the_palette_row_repaints_and_the_sprite_row_moves_no_emulated_state() {
         app.setting(tendy_core::SystemKind::Nes, "sprite_limit")
             .as_deref(),
         Some("false")
+    );
+}
+
+#[test]
+fn the_vsync_row_picks_the_swap_interval_the_window_starts_with() {
+    // #150: the row is a Video-page toggle writing `[app] vsync`; the interval the window is
+    // built with is read from the same key, and the pacer catches up when the driver does not
+    // wait.
+    let scratch = Scratch::new("vsync");
+    let paths = scratch.paths();
+    let mut app = App::new(paths.clone());
+    app.refresh();
+    let at = display::rows(&app)
+        .iter()
+        .position(|row| row.label == "Vsync")
+        .expect("the Video page offers the Vsync row");
+    assert_eq!(display::rows(&app)[at].kind, RowKind::Toggle);
+    assert_eq!(display::rows(&app)[at].value, "On");
+    assert_eq!(
+        display::swap_interval(&config::load(&paths).config),
+        1,
+        "on waits for the retrace"
+    );
+
+    assert!(display::on_row(&mut app, at, RowAct::Activate));
+    assert_eq!(display::rows(&app)[at].value, "Off");
+    assert_eq!(
+        config::load(&paths).config.get(config::APP, "vsync"),
+        Some("false"),
+        "the shared key is written"
+    );
+    assert_eq!(
+        display::swap_interval(&config::load(&paths).config),
+        0,
+        "off presents as soon as a frame is ready"
+    );
+
+    // A restart reads the same key, and the pacer loses nothing without a retrace to wait for.
+    let restarted = App::new(paths.clone());
+    assert!(!display::options(&restarted).vsync);
+    assert_eq!(
+        display::swap_interval(&config::load(restarted.paths()).config),
+        0
+    );
+    let rom = scratch.rom("game.gb", &gb_rom());
+    let mut app = App::new(paths.clone());
+    app.open(&rom).expect("the built cartridge opens");
+    assert_eq!(
+        app.tick(3.0 / 60.0),
+        2,
+        "a tick worth two frames runs two when nothing waits for the display"
     );
 }

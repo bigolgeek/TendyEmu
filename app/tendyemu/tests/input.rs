@@ -13,6 +13,7 @@ use tendy_core::{
     SystemKind,
 };
 use tendyemu::app::App;
+use tendyemu::config;
 use tendyemu::gamepad;
 use tendyemu::keys::{self, Keymap};
 use tendyemu::menu::{self, Entry, Level, RowAct};
@@ -874,4 +875,56 @@ fn app_flushes_controller_pak_on_close() {
     let saved = tendyemu::battery::read_controller_pak(&scratch.paths(), SystemKind::N64, &rom, 0)
         .expect("player 1 Controller Pak must be flushed to saves/");
     assert_eq!(saved, pak_bytes);
+}
+
+#[test]
+fn the_gamepad_row_flips_pad_input_and_remembers_it() {
+    // #96: the Input page's row is the switch the window loop reads. A real pad's play on each
+    // core is the one part no headless test can show.
+    let scratch = Scratch::new("gamepad-row");
+    let rom = scratch.rom("gamepad.gb", &gb_rom());
+    let mut app = App::new(scratch.paths());
+    app.open(&rom).expect("the built cartridge opens");
+
+    let rows = gamepad::rows(&app);
+    assert_eq!(rows.len(), 1, "the Input page has one gamepad row");
+    assert_eq!(rows[0].label, "Gamepad");
+    assert_eq!(rows[0].value, "On", "a fresh install reads the pad");
+    assert_eq!(rows[0].kind, menu::RowKind::Toggle);
+    assert!(gamepad::enabled(&app));
+
+    assert!(gamepad::on_row(&mut app, 0, RowAct::Activate));
+    assert_eq!(gamepad::rows(&app)[0].value, "Off");
+    assert!(
+        !gamepad::enabled(&app),
+        "the window loop's switch follows the row"
+    );
+    assert_eq!(
+        config::load(&scratch.paths())
+            .config
+            .get(config::APP, "gamepad"),
+        Some("false"),
+        "the switch is written where it is read"
+    );
+
+    // A restart: the same folder, a new app, the same switch, and the drawer shows it.
+    let mut restarted = App::new(scratch.paths());
+    restarted.open(&rom).expect("the cartridge opens again");
+    assert!(!gamepad::enabled(&restarted));
+    let shown = menu::Rows::collect(&restarted);
+    assert!(
+        shown
+            .of(menu::Module::Gamepad)
+            .iter()
+            .any(|row| row.label == "Gamepad" && row.value == "Off"),
+        "the Input page shows the switch off"
+    );
+
+    // And back on.
+    assert!(gamepad::on_row(
+        &mut restarted,
+        0,
+        RowAct::Step(tendyemu::settings::Direction::Right)
+    ));
+    assert!(gamepad::enabled(&restarted));
 }
