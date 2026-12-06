@@ -8,6 +8,7 @@ pub mod battery;
 pub mod caps;
 pub mod config;
 pub mod display;
+pub mod disk;
 pub mod draw;
 pub mod file_pick;
 pub mod firmware;

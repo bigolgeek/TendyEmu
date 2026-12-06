@@ -222,6 +222,7 @@ fn handle_keys(app: &mut App) {
         (KeyCode::LeftBracket, "LeftBracket"),
         (KeyCode::RightBracket, "RightBracket"),
         (KeyCode::F3, "F3"),
+        (KeyCode::F9, "F9"),
         (KeyCode::F5, "F5"),
         (KeyCode::F7, "F7"),
     ] {

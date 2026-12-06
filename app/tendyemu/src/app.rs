@@ -16,8 +16,8 @@ use crate::recents::{self, Recent};
 use crate::status_bar::{self, BarState};
 use crate::timing::{self, FramePacer};
 use crate::{
-    audio, avi, caps, config, display, first_run, gamepad, games, keys, loader, record, rewind,
-    screenshot, settings, states, switch, thumb,
+    audio, avi, caps, config, disk, display, first_run, gamepad, games, keys, loader, record,
+    rewind, screenshot, settings, states, switch, thumb,
 };
 
 /// How long a bucket of frames counts for before the bar's rate moves on.
@@ -202,8 +202,8 @@ impl App {
 
     /// The session keys by name, one action each: `P` pause, `F2`/`]` the next speed,
     /// `F3`/`[` the previous speed, `M` mute, `F5` save the selected state slot, `F7` load it,
-    /// `R` reset, `F6` screenshot, `F1` the status bar, `F11` the drawer. `false` for a key this
-    /// window does not use, or for a slot key with no game (#82).
+    /// `R` reset, `F6` screenshot, `F1` the status bar, `F11` the drawer, `F9` the FDS disk side.
+    /// `false` for a key this window does not use, or for a slot key with no game (#82).
     pub fn hotkey(&mut self, key: &str) -> bool {
         // #74: a game button keeps its key; the window's own key does nothing while one is bound
         // to it, so the player never gets two actions from one press.
@@ -229,6 +229,8 @@ impl App {
             "R" => self.reset(),
             "F6" => screenshot::take(self),
             "F1" => settings::toggle_status_bar(self),
+            // #116: F9 mounts the next side of an FDS disk; quiet on a cartridge.
+            "F9" => disk::swap(self),
             "F11" => self.toggle_drawer(),
             _ => false,
         }
@@ -890,6 +892,7 @@ impl App {
             Module::Switch => switch::on_row(self, at.index, act),
             Module::Config => config::on_row(self, at.index, act),
             Module::Settings => settings::on_row(self, at.index, act),
+            Module::Disk => disk::on_row(self, at.index, act),
             Module::Timing => timing::on_row(self, at.index, act),
             Module::Paths => crate::paths::on_row(self, at.index, act),
             Module::Games => games::on_row(self, at.index, act),
