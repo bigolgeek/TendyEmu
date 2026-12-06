@@ -159,6 +159,21 @@ const NES_KEYS: &[Spec] = &[
 const SNES_KEYS: &[Spec] = &[
     spec("integer_scale", Kind::Bool, "true"),
     spec("firmware", Kind::Choice(&crate::firmware::WORDS), "none"),
+    // The board a dump lies about (#46): the automatic pick is "auto", and a named board only
+    // changes the `$8000`-window decode, never the header bytes or the coprocessor.
+    spec(
+        "board",
+        Kind::Choice(&["auto", "lorom", "hirom", "exhirom"]),
+        "auto",
+    ),
+    // The two controller ports (spec 10 §3.4): port 1 defaults to the pad, port 2 to nothing, so
+    // the default machine is v1's. A Super Scope is port 2 only and is not offered on port 1.
+    spec("port1", Kind::Choice(&["pad", "mouse", "none"]), "pad"),
+    spec(
+        "port2",
+        Kind::Choice(&["none", "pad", "multitap", "mouse", "scope"]),
+        "none",
+    ),
     spec("muted", Kind::Bool, "false"),
     spec("ff_speed", Kind::Int, "4"),
     spec("channel_voice1", Kind::Bool, "true"),
@@ -1010,6 +1025,58 @@ mod tests {
             loaded.config.value(SystemKind::Gb, "sgb_rom"),
             Some("sgb.bin")
         );
+    }
+
+    #[test]
+    fn the_snes_board_words_round_trip_and_default_to_auto() {
+        // #46: the board override is a choice, and a file that names no board writes no line.
+        for word in ["auto", "lorom", "hirom", "exhirom"] {
+            let mut config = Config::new();
+            config.set("snes", "board", word);
+            let text = to_text(&config);
+            assert_eq!(
+                parse(&text)
+                    .unwrap()
+                    .config
+                    .value(SystemKind::Snes, "board"),
+                Some(word),
+                "{word}"
+            );
+        }
+        assert_eq!(Config::new().value(SystemKind::Snes, "board"), Some("auto"));
+        assert!(!to_text(&Config::new()).contains("board"));
+    }
+
+    #[test]
+    fn the_snes_port_words_round_trip_and_default_to_v1s_machine() {
+        // spec 10 §3.4: port 1 defaults to the pad, port 2 to nothing, and neither line is written
+        // into a fresh file.
+        for (key, words, default) in [
+            ("port1", &["pad", "mouse", "none"][..], "pad"),
+            (
+                "port2",
+                &["none", "pad", "multitap", "mouse", "scope"][..],
+                "none",
+            ),
+        ] {
+            for word in words {
+                let mut config = Config::new();
+                config.set("snes", key, *word);
+                let text = to_text(&config);
+                assert_eq!(
+                    parse(&text).unwrap().config.value(SystemKind::Snes, key),
+                    Some(*word),
+                    "{key} = {word}"
+                );
+            }
+            assert_eq!(
+                Config::new().value(SystemKind::Snes, key),
+                Some(default),
+                "{key}"
+            );
+        }
+        let text = to_text(&Config::new());
+        assert!(!text.contains("port1") && !text.contains("port2"));
     }
 
     #[test]

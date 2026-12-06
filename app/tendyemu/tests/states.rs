@@ -523,7 +523,7 @@ fn older_state_refused_with_its_version_the_version_read_and_the_release() {
             snes_rom(),
             3,
             "refused: this save state is an older version: it holds Super NES layout 3, this build \
-             reads 14, and TendyEmu 0.2.0 was the last release to read it — save a new state",
+             reads 15, and TendyEmu 0.2.0 was the last release to read it — save a new state",
         ),
         (
             // No released build shipped version 2 of the Nintendo 64 layout, so the release is

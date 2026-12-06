@@ -77,6 +77,7 @@ pub mod checksum;
 
 pub mod machine_impl;
 
+pub use cart::Board;
 pub use cart::Cartridge;
 pub use joypad::Buttons;
 pub use machine::Machine;

@@ -105,6 +105,25 @@ impl Machine {
         self.bus.joypad.set(buttons);
     }
 
+    /// Feeds one frame of host input for every port (spec 10 §3.1).
+    pub fn set_input(&mut self, input: &crate::joypad::Input) {
+        self.bus.joypad.set_input(input);
+    }
+
+    /// Plugs a device into each port; the one-line refusal is the joypad's.
+    pub fn set_ports(
+        &mut self,
+        port1: crate::joypad::DeviceKind,
+        port2: crate::joypad::DeviceKind,
+    ) -> Result<(), &'static str> {
+        self.bus.joypad.set_ports(port1, port2)
+    }
+
+    /// The device on each port.
+    pub fn devices(&self) -> (crate::joypad::DeviceKind, crate::joypad::DeviceKind) {
+        self.bus.joypad.devices()
+    }
+
     /// Interleaved stereo f32 at 32 kHz; returns stereo frames written.
     pub fn drain_audio(&mut self, out: &mut [f32]) -> usize {
         self.bus.apu.read_samples(out)

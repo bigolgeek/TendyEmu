@@ -266,6 +266,38 @@ fn every_refusal_class_starts_with_the_sweep_tag() {
 }
 
 #[test]
+fn a_forced_board_changes_only_the_map() {
+    // #46: a dump whose header names the wrong board still runs through the user's board. The
+    // header bytes are untouched, so the status line keeps saying what the file says, and with no
+    // forced board the automatic pick is the header's.
+    let mut rom = common::synth_hirom(0x4_0000, &[0xEA]);
+    // $01:8000 is offset 0x8000 through LoROM's `bank<<15` decode and 0x18000 through HiROM's
+    // linear one (fullsnes "SNES Memory Map"), so one byte at each tells the maps apart.
+    rom[0x8000] = 0xA5;
+    rom[0x18000] = 0x5A;
+    let mut auto = Cartridge::new(rom.clone()).unwrap();
+    assert_eq!(auto.board, Board::HiRom);
+    let mut forced = Cartridge::with_board(rom, None, Some(Board::LoRom)).unwrap();
+    assert_eq!(forced.board, Board::LoRom);
+    assert_eq!(
+        forced.header.map_mode, 1,
+        "the header byte is not rewritten"
+    );
+    assert_eq!(forced.header.title, auto.header.title);
+    assert_eq!(forced.read(Addr::new(0x01, 0x8000)), 0xA5);
+    assert_eq!(auto.read(Addr::new(0x01, 0x8000)), 0x5A);
+}
+
+#[test]
+fn an_auto_board_keeps_the_detected_one() {
+    let rom = common::synth_lorom(0x8000, &[0xEA]);
+    let automatic = Cartridge::with_board(rom.clone(), None, None).unwrap();
+    let plain = Cartridge::new(rom).unwrap();
+    assert_eq!(automatic.board, plain.board);
+    assert_eq!(automatic.header.map_mode, plain.header.map_mode);
+}
+
+#[test]
 fn refuses_a_short_image() {
     // "the smallest licensed board is 32 KiB, and a smaller image cannot hold vectors at
     // $FFE0-$FFFF in any map".

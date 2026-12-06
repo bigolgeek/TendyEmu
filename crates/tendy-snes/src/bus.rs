@@ -775,7 +775,7 @@ impl Bus {
             self.nmi_latch = true;
         }
         if self.io.nmitimen & 0x01 != 0 {
-            self.joypad.begin_auto_read();
+            self.joypad.begin_auto_read(self.io.wrio & 0x80 != 0);
         }
         if self.ppu.regs.inidisp & 0x80 == 0 {
             self.ppu.reload_oamadd();
@@ -913,7 +913,9 @@ impl Bus {
             0x2008..=0x20FF => self.mdr,
             0x2100..=0x21FF => self.read_b_bus((offset & 0xFF) as u8),
             0x2200..=0x3FFF => self.chip_read_or_mdr(addr),
-            0x4000..=0x41FF => self.joypad.read_manual(addr, self.mdr),
+            0x4000..=0x41FF => self
+                .joypad
+                .read_manual(addr, self.mdr, self.io.wrio & 0x80 != 0),
             0x4200..=0x4211 => self.io.read(addr, self.mdr),
             0x4212 => self.hvbjoy(),
             0x4213..=0x4217 => self.io.read(addr, self.mdr),

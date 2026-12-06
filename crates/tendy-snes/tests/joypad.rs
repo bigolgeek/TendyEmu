@@ -7,7 +7,7 @@ mod common;
 use tendy_snes::Machine;
 use tendy_snes::addr::Addr;
 use tendy_snes::cart::Cartridge;
-use tendy_snes::joypad::Buttons;
+use tendy_snes::joypad::{Buttons, DeviceKind, Input, MouseInput, ScopeInput};
 use tendy_snes::ppu::LineEvents;
 
 fn fresh() -> Machine {
@@ -270,9 +270,9 @@ fn a_port_with_no_pad_reads_a_zero_word() {
             "${offset:04X} is a port with no pad: no button is pressed there"
         );
     }
-    // The manual port 2 register's data line reads zero — no controller, no button bit — while its
-    // JOY4 line (bit 1) stays high. snes.nesdev.org "Controller reading": "If no controller is
-    // connected to a port all bits should read as 0."
+    // The manual port 2 register's data line reads zero — no controller, no button bit — and its
+    // JOY4 line (bit 1) is the empty port's pin-5 line, which reads 0 (spec 10 §2, Decision:
+    // "bit 1 is the attached device's pin-5 line, `0` when it has none"), not v1's high.
     assert_eq!(
         machine.bus.read(Addr::new(0, 0x4017)) & 0x01,
         0x00,
@@ -280,8 +280,8 @@ fn a_port_with_no_pad_reads_a_zero_word() {
     );
     assert_eq!(
         machine.bus.read(Addr::new(0, 0x4017)) & 0x02,
-        0x02,
-        "$4017's JOY4 line (bit 1) is not the data line and reads high"
+        0x00,
+        "$4017's JOY4 line (bit 1) is an empty port's pin 5 and reads 0"
     );
     // And the auto-read of port 1 still carries the pressed button.
     assert_eq!(
@@ -325,7 +325,303 @@ fn buttons_register_sets_the_pressed_bits() {
     }
 }
 
-/// The manual registers' unused bits are open bus, and only those.
+/// Runs the auto-read the way the hardware starts it, with a whole `Input`.
+fn auto_read_input(machine: &mut Machine, input: &Input) {
+    machine.set_input(input);
+    machine.bus.io.nmitimen = 0x01;
+    machine.bus.ppu.line = 225;
+    machine.bus.on_line_events(LineEvents(LineEvents::VBLANK));
+}
+
+#[test]
+fn second_pad_reads_in_joy2() {
+    // Spec 10 acceptance 3: `port2 = pad` puts pad 2's bits in `$421A`/`$421B` (fullsnes
+    // "Automatic Reading": "421Ah/421Bh - JOY2 ... (gameport 2, pin 4)").
+    let mut machine = fresh();
+    machine.set_ports(DeviceKind::Pad, DeviceKind::Pad).unwrap();
+    let mut input = Input::default();
+    input.pads[1] = Buttons::A;
+    auto_read_input(&mut machine, &input);
+    assert_eq!(
+        u16::from_le_bytes([
+            machine.bus.read(Addr::new(0, 0x421A)),
+            machine.bus.read(Addr::new(0, 0x421B)),
+        ]),
+        0x0080,
+        "pad 2's A is JOY2 bit 7"
+    );
+    assert_eq!(
+        u16::from_le_bytes([
+            machine.bus.read(Addr::new(0, 0x4218)),
+            machine.bus.read(Addr::new(0, 0x4219)),
+        ]),
+        0x0000,
+        "port 1 is untouched"
+    );
+}
+
+#[test]
+fn second_pad_manual_read_on_4017() {
+    // A manual poll of port 2: `$4017` bit 0 is JOY2 (gameport 2, pin 4), fullsnes "Manual
+    // Reading".
+    let mut machine = fresh();
+    machine.set_ports(DeviceKind::Pad, DeviceKind::Pad).unwrap();
+    let mut input = Input::default();
+    input.pads[1] = Buttons(Buttons::B.0 | Buttons::START.0);
+    machine.set_input(&input);
+    let register = input.pads[1].register();
+    machine.bus.write(Addr::new(0, 0x4016), 0x01);
+    machine.bus.write(Addr::new(0, 0x4016), 0x00);
+    let mut shifted = 0u16;
+    for _ in 0..16 {
+        shifted = (shifted << 1) | u16::from(machine.bus.read(Addr::new(0, 0x4017)) & 0x01);
+    }
+    assert_eq!(shifted, register, "the same serial order as port 1");
+}
+
+#[test]
+fn multitap_detect_and_read() {
+    // Spec 10 acceptance 4 and fullsnes MP5's detection: with the strobe on, the multitap forces
+    // its second line high (A = $FF); with the strobe low, pad 3's first eight bits follow (B).
+    let mut machine = fresh();
+    machine
+        .set_ports(DeviceKind::Pad, DeviceKind::Multitap)
+        .unwrap();
+    let mut input = Input::default();
+    input.pads[1] = Buttons::B; // pad 2
+    input.pads[2] = Buttons::A; // pad 3
+    machine.set_input(&input);
+    // WRIO bit 7 selects pads 2/3 (1) or 4/5 (0); the reset value is $FF, so it already
+    // puts the auto-read on pads 2/3.
+    machine.bus.io.wrio = 0x80;
+
+    machine.bus.write(Addr::new(0, 0x4016), 0x01);
+    let mut a = 0u8;
+    for _ in 0..8 {
+        a = (a << 1) | u8::from(machine.bus.read(Addr::new(0, 0x4017)) & 0x02 != 0);
+    }
+    machine.bus.write(Addr::new(0, 0x4016), 0x00);
+    let mut b = 0u8;
+    for _ in 0..8 {
+        b = (b << 1) | u8::from(machine.bus.read(Addr::new(0, 0x4017)) & 0x02 != 0);
+    }
+    assert_eq!(a, 0xFF, "the strobe forces the multitap's bit 1 high");
+    assert_ne!(b, 0xFF, "a pad answers, so the port is a multitap");
+
+    // With the auto-read, pad 2 is JOY2 and pad 3 is JOY4 (fullsnes MP5: "Player 3 data will
+    // obviously show up in JOY4 register, not in JOY3 register").
+    machine.bus.io.nmitimen = 0x01;
+    machine.bus.ppu.line = 225;
+    machine.bus.on_line_events(LineEvents(LineEvents::VBLANK));
+    assert_eq!(
+        u16::from_le_bytes([
+            machine.bus.read(Addr::new(0, 0x421A)),
+            machine.bus.read(Addr::new(0, 0x421B)),
+        ]),
+        0x8000,
+        "pad 2's B is JOY2"
+    );
+    assert_eq!(
+        u16::from_le_bytes([
+            machine.bus.read(Addr::new(0, 0x421E)),
+            machine.bus.read(Addr::new(0, 0x421F)),
+        ]),
+        0x0080,
+        "pad 3's A is JOY4"
+    );
+}
+
+#[test]
+fn multitap_wrio_bit7_clear_selects_pads_4_and_5() {
+    // fullsnes MP5: "[4201h].Bit7=0 ;-select Player 4/5 ... [4201h].Bit7=1 ;-select Player 2/3" —
+    // with bit 7 clear the manual read returns pads 4/5 instead of 2/3.
+    let mut machine = fresh();
+    machine
+        .set_ports(DeviceKind::Pad, DeviceKind::Multitap)
+        .unwrap();
+    let mut input = Input::default();
+    input.pads[1] = Buttons::B;
+    input.pads[2] = Buttons::A;
+    input.pads[3] = Buttons::START; // pad 4
+    input.pads[4] = Buttons::SELECT; // pad 5
+    machine.set_input(&input);
+    machine.bus.io.wrio = 0;
+    machine.bus.write(Addr::new(0, 0x4016), 0x01);
+    machine.bus.write(Addr::new(0, 0x4016), 0x00);
+    // Pads 4 and 5 are the two data lines in the same sixteen clocks: bit 0 is pad 4 and bit 1
+    // pad 5, exactly as pads 2/3 are with bit 7 set.
+    let mut pad4 = 0u16;
+    let mut pad5 = 0u16;
+    for _ in 0..16 {
+        let byte = machine.bus.read(Addr::new(0, 0x4017));
+        pad4 = (pad4 << 1) | u16::from(byte & 0x01);
+        pad5 = (pad5 << 1) | u16::from(byte & 0x02 != 0);
+    }
+    assert_eq!(pad4, input.pads[3].register(), "bit 0 is pad 4");
+    assert_eq!(pad5, input.pads[4].register(), "bit 1 is pad 5");
+}
+
+#[test]
+fn mouse_report_layout() {
+    // fullsnes "SNES Controllers Mouse": 1-8 unused 0, 9 right, 10 left, 11-12 sensitivity,
+    // 13-16 ID 0001, 17 vertical direction, 18-24 vertical offset, 25 horizontal direction,
+    // 26-32 horizontal offset.
+    let mut machine = fresh();
+    machine
+        .set_ports(DeviceKind::Mouse, DeviceKind::None)
+        .unwrap();
+    let input = Input {
+        mouse: MouseInput {
+            dx: -5,
+            dy: 3,
+            left: true,
+            right: false,
+        },
+        ..Input::default()
+    };
+    machine.set_input(&input);
+    machine.bus.write(Addr::new(0, 0x4016), 0x01);
+    machine.bus.write(Addr::new(0, 0x4016), 0x00);
+    let mut report = 0u32;
+    for _ in 0..32 {
+        report = (report << 1) | u32::from(machine.bus.read(Addr::new(0, 0x4016)) & 0x01);
+    }
+    let expected = (1 << 22) | (1 << 16) | (3 << 8) | (1 << 7) | 5;
+    assert_eq!(report, expected, "report ${report:08X}");
+    assert_eq!(report & 0x0F00_0000, 0, "the first eight bits are 0");
+    assert_eq!((report >> 16) & 0xF, 0b0001, "the ID nibble is 0001");
+}
+
+#[test]
+fn mouse_offsets_clear_on_read() {
+    let mut machine = fresh();
+    machine
+        .set_ports(DeviceKind::Mouse, DeviceKind::None)
+        .unwrap();
+    let input = Input {
+        mouse: MouseInput {
+            dx: 10,
+            dy: 0,
+            left: false,
+            right: false,
+        },
+        ..Input::default()
+    };
+    machine.set_input(&input);
+    for pass in 0..2 {
+        machine.bus.write(Addr::new(0, 0x4016), 0x01);
+        machine.bus.write(Addr::new(0, 0x4016), 0x00);
+        let mut report = 0u32;
+        for _ in 0..32 {
+            report = (report << 1) | u32::from(machine.bus.read(Addr::new(0, 0x4016)) & 0x01);
+        }
+        if pass == 0 {
+            assert_eq!(report & 0x7F, 10, "the first read carries the motion");
+        } else {
+            assert_eq!(report & 0x7F, 0, "a read resets the offsets");
+        }
+    }
+}
+
+#[test]
+fn mouse_sensitivity_cycles() {
+    // fullsnes "SNES Controllers Mouse": a clock while the strobe is high increments the
+    // sensitivity, wrapping 2 → 0.
+    let mut machine = fresh();
+    machine
+        .set_ports(DeviceKind::Mouse, DeviceKind::None)
+        .unwrap();
+    for expected in [1u32, 2, 0] {
+        machine.bus.write(Addr::new(0, 0x4016), 0x01);
+        machine.bus.read(Addr::new(0, 0x4016)); // the clock while STB=1
+        machine.bus.write(Addr::new(0, 0x4016), 0x00);
+        let mut report = 0u32;
+        for _ in 0..32 {
+            report = (report << 1) | u32::from(machine.bus.read(Addr::new(0, 0x4016)) & 0x01);
+        }
+        assert_eq!((report >> 20) & 0x3, expected, "sensitivity {expected}");
+    }
+}
+
+#[test]
+fn scope_report_layout() {
+    // fullsnes "SNES Controllers SuperScope": 1 fire, 2 cursor, 3 turbo, 4 pause, 5-6 0,
+    // 7 offscreen, 8 noise, 9-12 1, 13-16 ID 1111.
+    let mut machine = fresh();
+    machine
+        .set_ports(DeviceKind::Pad, DeviceKind::Scope)
+        .unwrap();
+    let input = Input {
+        scope: ScopeInput {
+            x: 100,
+            y: 50,
+            on_picture: true,
+            fire: true,
+            cursor: true,
+            turbo: false,
+            pause: false,
+        },
+        ..Input::default()
+    };
+    machine.set_input(&input);
+    machine.bus.write(Addr::new(0, 0x4016), 0x01);
+    machine.bus.write(Addr::new(0, 0x4016), 0x00);
+    let mut report = 0u16;
+    for _ in 0..16 {
+        report = (report << 1) | u16::from(machine.bus.read(Addr::new(0, 0x4017)) & 0x01);
+    }
+    assert_eq!(
+        report, 0xC0FF,
+        "fire and cursor, the $0F ID, report ${report:04X}"
+    );
+    assert_eq!(report & 0x0F, 0x0F, "the ID nibble is 1111");
+}
+
+#[test]
+fn a_scope_in_port_1_is_refused_in_one_line() {
+    // spec 10 §2: the gun "will only function properly when plugged into Port 2".
+    let mut machine = fresh();
+    let why = machine
+        .set_ports(DeviceKind::Scope, DeviceKind::Pad)
+        .unwrap_err();
+    assert_eq!(why, "refused: the Super Scope is port 2 only");
+    let why = machine
+        .set_ports(DeviceKind::Multitap, DeviceKind::Multitap)
+        .unwrap_err();
+    assert_eq!(why, "refused: one multitap, not one on each port");
+}
+
+#[test]
+fn two_runs_with_the_same_input_agree() {
+    // spec 10 §3.2: the input is a per-frame value, so the same script gives the same frames.
+    let script = |frame: u64| {
+        let mut input = Input::default();
+        input.pads[0] = if frame.is_multiple_of(2) {
+            Buttons::B
+        } else {
+            Buttons::NONE
+        };
+        input.mouse.dx = if frame.is_multiple_of(3) { 4 } else { -2 };
+        input.mouse.dy = 1;
+        input.scope.fire = frame.is_multiple_of(5);
+        input
+    };
+    let run = || {
+        let rom = common::synth_lorom(0x8000, &[0xEA]);
+        let cart = Cartridge::new(rom).unwrap();
+        let mut machine = Machine::new(cart);
+        machine
+            .set_ports(DeviceKind::Mouse, DeviceKind::Scope)
+            .unwrap();
+        for frame in 0..60 {
+            machine.set_input(&script(frame));
+            machine.run_frame();
+        }
+        machine.frame_checksum()
+    };
+    assert_eq!(run(), run());
+}
+
 ///
 /// fullsnes "SNES Unpredictable Things", the unused-bits table: "4016h FCh JOYA Bit7-2 are open
 /// bus" and "4017h E0h JOYB Bit7-5 are open bus". `$4017`'s bits 4-2 are its own data lines, so
@@ -334,16 +630,16 @@ fn buttons_register_sets_the_pressed_bits() {
 fn the_manual_registers_take_only_their_documented_open_bus_bits() {
     let mut m = fresh();
     m.bus.mdr = 0xFC;
-    m.bus.joypad.index = 0; // no button held: bit 0 is the first bit of the (zero) shift register
     m.bus.joypad.strobe = 0;
     assert_eq!(
         m.bus.read(Addr::new(0, 0x4016)),
-        0xFE,
+        0xFC,
         "fullsnes: JOYA's bits 7-2 are open bus ($FC) and bits 1-0 are the port's own lines"
     );
     assert_eq!(
         m.bus.read(Addr::new(0, 0x4017)),
-        0xE2,
-        "fullsnes: JOYB's bits 7-5 are open bus ($E0), bit 1 floats high, bit 0 is the data line"
+        0xFC,
+        "fullsnes: JOYB's bits 7-5 are open bus ($E0), bits 4-2 are grounded and read 1, and \
+         bits 1-0 are the empty port's own lines"
     );
 }
