@@ -43,17 +43,19 @@ pub enum Level {
     Video,
     Audio,
     Input,
+    Link,
     Emulation,
 }
 
 impl Level {
-    pub const ALL: [Level; 7] = [
+    pub const ALL: [Level; 8] = [
         Level::Top,
         Level::RecentRoms,
         Level::Game,
         Level::Video,
         Level::Audio,
         Level::Input,
+        Level::Link,
         Level::Emulation,
     ];
 
@@ -66,6 +68,7 @@ impl Level {
             Level::Video => "Video",
             Level::Audio => "Audio",
             Level::Input => "Input",
+            Level::Link => "Link",
             Level::Emulation => "Emulation",
         }
     }
@@ -85,6 +88,7 @@ impl Level {
             Level::Video => Some(Section::Video),
             Level::Audio => Some(Section::Audio),
             Level::Input => Some(Section::Input),
+            Level::Link => Some(Section::Link),
             Level::Emulation => Some(Section::Emulation),
             Level::Top | Level::RecentRoms => None,
         }
@@ -98,6 +102,7 @@ pub enum Section {
     Video,
     Audio,
     Input,
+    Link,
     Emulation,
 }
 
@@ -116,6 +121,7 @@ impl Section {
             Section::Video => "Video",
             Section::Audio => "Audio",
             Section::Input => "Input",
+            Section::Link => "Link",
             Section::Emulation => "Emulation",
         }
     }
@@ -126,6 +132,7 @@ impl Section {
             Section::Video => Level::Video,
             Section::Audio => Level::Audio,
             Section::Input => Level::Input,
+            Section::Link => Level::Link,
             Section::Emulation => Level::Emulation,
         }
     }
@@ -285,12 +292,13 @@ pub enum Module {
     Avi,
     Disk,
     Nsf,
+    Link,
 }
 
 impl Module {
     /// The order the drawer collects rows in. A module's rows land on the page its
     /// [`Module::level`] names, and inside a page in this order.
-    pub const ROW_ORDER: [Module; 20] = [
+    pub const ROW_ORDER: [Module; 21] = [
         Module::Caps,
         Module::States,
         Module::Rewind,
@@ -311,6 +319,7 @@ impl Module {
         Module::Games,
         Module::FirstRun,
         Module::Nsf,
+        Module::Link,
     ];
 
     /// The page this module's rows are drawn on.
@@ -324,6 +333,7 @@ impl Module {
             }
             Module::Audio => Level::Audio,
             Module::Keys | Module::Gamepad => Level::Input,
+            Module::Link => Level::Link,
             Module::Switch
             | Module::Config
             | Module::Settings
@@ -359,6 +369,7 @@ impl Module {
             Module::Screenshot => "SCREENSHOT",
             Module::Record => "RECORDING",
             Module::Avi => "AVI",
+            Module::Link => "LINK",
         }
     }
 }
@@ -460,14 +471,24 @@ fn own_rows(app: &App, level: Level) -> Vec<Row> {
                 Request::Enter(Level::RecentRoms),
             ));
             rows.last_mut().expect("just pushed").value = format!("{recent} >");
-            for section in Section::ALL {
-                rows.push(Row::action(
+            // #98: the Link page is offered only by a core with a cable, so the other four
+            // systems' Main menu keeps the rows it had.
+            let section_row = |section: Section| {
+                let mut row = Row::action(
                     section.name(),
                     "Settings for this session",
                     "Enter",
                     Request::Enter(section.level()),
-                ));
-                rows.last_mut().expect("just pushed").value = ">".to_string();
+                );
+                row.value = ">".to_string();
+                row
+            };
+            for section in Section::ALL {
+                rows.push(section_row(section));
+                if section == Section::Input && app.capabilities().has(tendy_core::Capability::Link)
+                {
+                    rows.push(section_row(Section::Link));
+                }
             }
             rows.push(Row::action(
                 "Quit",
@@ -538,7 +559,7 @@ fn own_rows(app: &App, level: Level) -> Vec<Row> {
             ));
             rows
         }
-        Level::Video | Level::Audio | Level::Input | Level::Emulation => Vec::new(),
+        Level::Video | Level::Audio | Level::Input | Level::Link | Level::Emulation => Vec::new(),
     }
 }
 
@@ -556,6 +577,7 @@ fn module_rows(app: &App, module: Module) -> Vec<Row> {
         Module::Settings => crate::settings::rows(app),
         Module::Disk => crate::disk::rows(app),
         Module::Nsf => crate::nsf::rows(app),
+        Module::Link => crate::link::rows(app),
         Module::Timing => crate::timing::rows(app),
         Module::Paths => crate::paths::rows(app),
         Module::Games => crate::games::rows(app),

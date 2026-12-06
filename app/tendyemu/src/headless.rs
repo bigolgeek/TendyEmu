@@ -560,7 +560,7 @@ usage: tendyemu [<file>] [--scale N] [--fullscreen] [--no-audio] [--song N]
   --boot-rom FILE   the Game Boy boot ROM to run; remembered in config.toml
   --cgb             run the Game Boy cartridge as a Colour machine
   --sgb             run the Game Boy cartridge as a Super Game Boy
-  --link ROLE       the cable role this run takes: off, server or client
+  --link ROLE       the cable role this run takes: off, host or player 2
   --link-port N     the cable's port, 1 to 65535 (8765)
   --palette NAME    the NES palette the game runs with
   --crop-top N      the NES overscan rows to hide at the top
@@ -747,10 +747,17 @@ pub fn parse(args: &[OsString]) -> Result<Command, String> {
             "--sgb" => command.sgb = true,
             "--link" => {
                 let role = word_after(&mut words, "--link")?;
-                if !["off", "server", "client"].contains(&role.as_str()) {
-                    return Err(format!("--link takes off, server or client, not `{role}`"));
-                }
-                command.link_role = Some(role);
+                // #98: the cable's own words, so the drawer reads back what the flag wrote.
+                // `server`/`client` stay as aliases for scripts written before the Link page.
+                let role = match role.as_str() {
+                    "off" => "off",
+                    "host" | "server" => "host",
+                    "player2" | "player_2" | "client" => "player2",
+                    _ => {
+                        return Err(format!("--link takes off, host or player2, not `{role}`"));
+                    }
+                };
+                command.link_role = Some(role.to_string());
             }
             "--link-port" => {
                 let port = bounded(&mut words, "--link-port", 65535)?;
