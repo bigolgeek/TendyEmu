@@ -464,9 +464,9 @@ fn each_game_boy_channel_has_a_mute_row_that_survives_a_restart() {
     let rows = audio::rows(&app);
     let labels: Vec<&str> = rows.iter().map(|row| row.label.as_str()).collect();
     assert_eq!(
-        &labels[2..],
+        &labels[3..],
         &["Pulse 1", "Pulse 2", "Wave", "Noise"],
-        "the four Game Boy channels follow volume and mute"
+        "the four Game Boy channels follow volume, mute and the sample rate"
     );
     let index = rows
         .iter()
@@ -519,7 +519,7 @@ fn the_super_nes_has_one_row_per_dsp_voice() {
     let expected = [
         "Voice 1", "Voice 2", "Voice 3", "Voice 4", "Voice 5", "Voice 6", "Voice 7", "Voice 8",
     ];
-    assert_eq!(&labels[2..], &expected, "eight DSP voices");
+    assert_eq!(&labels[3..], &expected, "eight DSP voices");
 
     let index = rows
         .iter()
@@ -548,5 +548,63 @@ fn a_core_without_channel_rows_gains_none() {
     let mut app = App::new(scratch.paths());
     app.open(&path).expect("the built cartridge opens");
     assert_eq!(app.system(), Some(SystemKind::Nes));
-    assert_eq!(audio::rows(&app).len(), 2, "volume and mute only");
+    assert_eq!(audio::rows(&app).len(), 3, "volume, mute and the rate only");
+}
+
+#[test]
+fn the_sample_rate_row_cycles_auto_44_48_96_and_survives_a_restart() {
+    let scratch = Scratch::new("rate-row");
+    let mut app = App::new(scratch.paths());
+    let rows = audio::rows(&app);
+    let index = rows
+        .iter()
+        .position(|row| row.label == "Sample rate")
+        .expect("the audio page offers a sample rate");
+    assert_eq!(rows[index].value, "Auto", "auto is the default");
+    assert_eq!(audio::rate(&app), 0);
+    assert_eq!(rows[index].kind, tendyemu::menu::RowKind::Choice);
+
+    for (word, text) in [
+        (44_100, "44.1 kHz"),
+        (48_000, "48 kHz"),
+        (96_000, "96 kHz"),
+        (0, "Auto"),
+    ] {
+        let at = audio::rows(&app)
+            .iter()
+            .position(|row| row.label == "Sample rate")
+            .expect("the row stays");
+        assert!(audio::on_row(
+            &mut app,
+            at,
+            RowAct::Step(tendyemu::settings::Direction::Right)
+        ));
+        assert_eq!(audio::rate(&app), word);
+        assert_eq!(audio::rows(&app)[at].value, text);
+        assert_eq!(
+            config::load(&scratch.paths())
+                .config
+                .get(config::APP, "audio_rate"),
+            Some(word.to_string().as_str()),
+            "the row writes where the card reads it"
+        );
+    }
+
+    // A restart: the same folder, a new app, the same choice.
+    let mut picked = App::new(scratch.paths());
+    assert!(audio::on_row(
+        &mut picked,
+        index,
+        RowAct::Step(tendyemu::settings::Direction::Right)
+    ));
+    assert_eq!(audio::rate(&picked), 44_100);
+    let restarted = App::new(scratch.paths());
+    let rows = audio::rows(&restarted);
+    assert_eq!(
+        rows.iter()
+            .find(|row| row.label == "Sample rate")
+            .map(|row| row.value.as_str()),
+        Some("44.1 kHz"),
+        "the choice survives a restart"
+    );
 }

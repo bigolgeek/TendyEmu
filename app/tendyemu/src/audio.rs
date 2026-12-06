@@ -47,16 +47,47 @@ pub const TRIM_MAX: f32 = 0.005;
 /// How hard the fill controller leans: 4 % of the fill error saturates the trim.
 pub const FILL_GAIN: f64 = 0.04;
 
-/// The Audio page's rows, in drawer order (issue #81). The channel rows (#94) follow these two
-/// and are numbered from [`ROWS`].
+/// The Audio page's rows, in drawer order (issue #81). The channel rows (#94) follow these and are
+/// numbered from [`ROWS`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AudioRow {
     Volume,
     Mute,
+    /// The rate the card is asked for (#95).
+    Rate,
 }
 
 /// The rows, in the order [`on_row`] numbers them.
-pub const ROWS: [AudioRow; 2] = [AudioRow::Volume, AudioRow::Mute];
+pub const ROWS: [AudioRow; 3] = [AudioRow::Volume, AudioRow::Mute, AudioRow::Rate];
+
+/// The rate choices, in the row's order: auto (the card's own), then the three the source app
+/// offered (#95).
+pub const RATES: [u32; 4] = [0, 44_100, 48_000, 96_000];
+
+/// A rate's value text: `Auto`, `44.1 kHz`, `48 kHz`, `96 kHz`.
+pub fn rate_label(hz: u32) -> &'static str {
+    match hz {
+        44_100 => "44.1 kHz",
+        48_000 => "48 kHz",
+        96_000 => "96 kHz",
+        _ => "Auto",
+    }
+}
+
+/// The rate the settings file asks for, snapped to a choice the row offers: `0` is auto.
+pub fn rate(app: &App) -> u32 {
+    let value = match app.system() {
+        Some(system) => app.setting(system, "audio_rate"),
+        None => config::load(app.paths())
+            .config
+            .get(config::APP, "audio_rate")
+            .map(str::to_string),
+    };
+    value
+        .and_then(|word| word.trim().parse::<u32>().ok())
+        .filter(|hz| RATES.contains(hz))
+        .unwrap_or(0)
+}
 
 /// One volume step: the issue's 5, 0 to 100.
 pub const VOLUME_STEP: u8 = 5;
@@ -109,6 +140,16 @@ pub fn rows(app: &App) -> Vec<Row> {
             kind: RowKind::Toggle,
             desc: "Silence the mix; the game keeps running.",
             hotkey: "M",
+            systems: Systems::ALL,
+            requires: None,
+            act: None,
+        },
+        Row {
+            label: "Sample rate".to_string(),
+            value: rate_label(rate(app)).to_string(),
+            kind: RowKind::Choice,
+            desc: "The rate the sound card is asked for; Auto takes the card's own.",
+            hotkey: "",
             systems: Systems::ALL,
             requires: None,
             act: None,
@@ -276,7 +317,46 @@ pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
         (AudioRow::Volume, RowAct::Step(direction)) => step_volume(app, direction),
         (AudioRow::Volume, RowAct::Activate) => step_volume(app, Direction::Right),
         (AudioRow::Mute, RowAct::Activate | RowAct::Step(_)) => toggle_mute(app),
+        (AudioRow::Rate, RowAct::Step(direction)) => step_rate(app, direction),
+        (AudioRow::Rate, RowAct::Activate) => step_rate(app, Direction::Right),
         _ => false,
+    }
+}
+
+/// A step on the Sample rate row: the next choice, wrapping, written where the value is read
+/// from (`[app]` unless the running system's section already names it). The card is asked for the
+/// new rate the next time the window opens its stream (#95).
+fn step_rate(app: &mut App, direction: Direction) -> bool {
+    let current = rate(app);
+    let at = RATES
+        .iter()
+        .position(|hz| *hz == current)
+        .unwrap_or_default();
+    let step = match direction {
+        Direction::Left => RATES.len() - 1,
+        Direction::Right => 1,
+    };
+    let next = RATES[(at + step) % RATES.len()];
+    if next == current {
+        return false;
+    }
+    let system = app.system().unwrap_or(SystemKind::Gb);
+    let section = if app.system().is_some()
+        && config::load(app.paths())
+            .config
+            .get(system.key(), "audio_rate")
+            .is_some()
+    {
+        system.key()
+    } else {
+        config::APP
+    };
+    match config::write_value(app.paths(), section, "audio_rate", &next.to_string()) {
+        Ok(()) => true,
+        Err(why) => {
+            app.show_notice(format!("sample rate setting not written: {why}"), true);
+            false
+        }
     }
 }
 
