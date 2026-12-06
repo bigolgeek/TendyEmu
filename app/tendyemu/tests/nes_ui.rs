@@ -876,13 +876,33 @@ fn a_pack_beside_the_image_composes_its_tiles() {
     assert_eq!(pixel(&plain, 0, 0), colour(0x30));
 
     // The presented picture is the pack's: scale 2, with the art over the tile.
-    let frame = app.present_frame().expect("a game is running");
+    let (frame, _) = app.present_frame().expect("a game is running");
     assert_eq!((frame.width, frame.height), (512, 480));
     assert_eq!(frame.rgba.len(), 512 * 480 * 4);
     assert_eq!(pixel(&frame, 0, 0), [200, 0, 0, 255], "the pack's art");
     // Below the top row nothing matched, so the magnified 1x picture stands: an empty tile is
     // the backdrop at the bottom left.
     assert_eq!(pixel(&frame, 0, 479), colour(0x0F));
+}
+
+/// The window maps the pointer onto the machine's own picture, not onto the composed one: a pack
+/// magnifies the 1x frame, so a pointer at a quarter of the drawn width aims at pixel 64, never at
+/// pixel 128 or clamped at 255 (#115).
+#[test]
+fn a_pack_magnified_picture_still_aims_at_the_1x_pixels() {
+    let scratch = Scratch::new("hdp-aim");
+    pack_beside(&scratch.root, ONE_TILE);
+    let mut app = scene(&scratch);
+    for _ in 0..3 {
+        assert!(app.step_frame());
+    }
+    let (frame, aim) = app.present_frame().expect("a game is running");
+    assert_eq!(
+        (frame.width, frame.height),
+        (512, 480),
+        "the pack magnifies the picture"
+    );
+    assert_eq!(aim, (256, 240), "the pointer aims at the 1x picture");
 }
 
 #[test]
@@ -893,7 +913,7 @@ fn with_no_pack_the_presented_picture_is_the_frame() {
         assert!(app.step_frame());
     }
     let plain = app.frame().expect("a game is running").rgba.to_vec();
-    let frame = app.present_frame().expect("a game is running");
+    let (frame, _) = app.present_frame().expect("a game is running");
     assert_eq!((frame.width, frame.height), (256, 240));
     assert_eq!(frame.rgba, plain, "no pack, no change to the picture");
 }
@@ -912,7 +932,7 @@ fn a_rewind_picture_is_presented_as_itself_with_a_pack() {
         tendyemu::rewind::step_back(&mut app),
         "a snapshot to step to"
     );
-    let frame = app.present_frame().expect("a game is running");
+    let (frame, _) = app.present_frame().expect("a game is running");
     assert_eq!(
         (frame.width, frame.height),
         (256, 240),
@@ -935,7 +955,7 @@ fn a_malformed_pack_is_refused_in_one_line_and_leaves_the_plain_picture() {
     for _ in 0..2 {
         assert!(app.step_frame());
     }
-    let frame = app.present_frame().expect("a game is running");
+    let (frame, _) = app.present_frame().expect("a game is running");
     assert_eq!((frame.width, frame.height), (256, 240), "the 1x path");
     assert_eq!(pixel(&frame, 0, 0), colour(0x30));
 }

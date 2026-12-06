@@ -683,11 +683,15 @@ impl App {
         self.machine.as_mut().map(|machine| machine.frame())
     }
 
-    /// The picture the window presents (#115): with an HD pack beside the image, the pack's own
-    /// `scale`x composition over the magnified picture; without one, exactly [`App::frame`], byte
-    /// for byte. Screenshots, recordings and save-state thumbnails keep asking [`App::frame`]: a
-    /// pack is what the window shows, not what the machine made.
-    pub fn present_frame(&mut self) -> Option<Frame<'_>> {
+    /// The picture the window presents (#115), with the size the pointer aims at: with an HD pack
+    /// beside the image, the pack's own `scale`x composition over the magnified picture; without
+    /// one, exactly [`App::frame`], byte for byte. Screenshots, recordings and save-state
+    /// thumbnails keep asking [`App::frame`]: a pack is what the window shows, not what the machine
+    /// made.
+    ///
+    /// The size is the machine's own frame, which a pack only magnifies: the Zapper and paddle
+    /// aim at that picture's pixels, so the window must not read the composed size (#115).
+    pub fn present_frame(&mut self) -> Option<(Frame<'_>, (u32, u32))> {
         // A rewind step's stored picture (#128) is the picture: a pack's rules key the frame the
         // machine last made, which is not that picture, so it takes the plain path.
         let Some(scale) = self
@@ -696,15 +700,18 @@ impl App {
             .filter(|_| self.picture.is_none())
             .map(|pack| usize::from(pack.scale))
         else {
-            return self.frame();
+            let frame = self.frame()?;
+            return Some((frame, (frame.width, frame.height)));
         };
         let wide = tendy_nes::SCREEN_WIDTH * scale;
         let high = tendy_nes::SCREEN_HEIGHT * scale;
-        // The 1x picture first: a pack's rules key the full 256x240 trace this frame made.
-        let full = {
+        // The 1x picture first: a pack's rules key the full 256x240 trace this frame made, and
+        // that 1x picture is the one the pointer aims at (#115).
+        let (full, aim) = {
             let machine = self.machine.as_mut()?;
             let frame = machine.frame();
-            let full = (frame.width as usize, frame.height as usize)
+            let aim = (frame.width, frame.height);
+            let full = (aim.0 as usize, aim.1 as usize)
                 == (tendy_nes::SCREEN_WIDTH, tendy_nes::SCREEN_HEIGHT);
             if full {
                 if self.composed.len() != wide * high * 4 {
@@ -712,12 +719,13 @@ impl App {
                 }
                 magnify(frame.rgba, scale, &mut self.composed);
             }
-            full
+            (full, aim)
         };
         // shortcut: the rules key the whole picture, so a cropped window takes the plain path
         // until the composer can take one; the crop hides rows, it does not rescale them.
         if !full {
-            return self.frame();
+            let frame = self.frame()?;
+            return Some((frame, aim));
         }
         if let Some(pack) = self.hdpack.as_ref()
             && let Some(machine) = self.machine.as_mut()
@@ -725,7 +733,7 @@ impl App {
         {
             pack.compose(&mut nes.nes.bus, &mut self.composed);
         }
-        Some(Frame::new(wide as u32, high as u32, &self.composed))
+        Some((Frame::new(wide as u32, high as u32, &self.composed), aim))
     }
 
     /// Shows a picture a rewind step restored, or `None` to go back to the machine's frame.

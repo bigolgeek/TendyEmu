@@ -119,7 +119,7 @@ async fn run(command: Command) {
 
         // #109: where the drawn picture landed, so the pointer can aim at its pixels.
         let mut aim_rect = None;
-        if let Some(frame) = app.present_frame() {
+        if let Some((frame, aim)) = app.present_frame() {
             let native = Picture::from_frame((frame.width, frame.height));
             // #91: a filter draws the picture through a buffer of its own, one filter cell to a
             // whole number of window pixels; with no filter the frame goes up as the core made it.
@@ -171,7 +171,9 @@ async fn run(command: Command) {
                 // #113: the drawer's debug views sit on the picture, in its own pixels.
                 let size = (frame.width, frame.height);
                 draw::paint_tools(&app, size, rect);
-                aim_rect = Some((rect, size.0, size.1));
+                // #115: `aim` is the machine's own picture, which a pack only magnifies, so the
+                // pointer still aims at the Zapper's pixels.
+                aim_rect = Some((rect, aim.0, aim.1));
             }
             // #117: a tune has no picture of its own, so its title screen paints over the frame.
             if let Some(lines) = tendyemu::nsf::screen_lines(&app) {
@@ -188,21 +190,18 @@ async fn run(command: Command) {
         }
 
         // #109: the pointer aims the Zapper at the picture pixel under it and drives a paddle's
-        // knob. The picture is drawn through the crop, so the crop offset puts the aim back on the
-        // PPU's own 256x240 coordinates.
+        // knob.
         if !app.menu().is_open()
-            && let Some(((x, y, w, h), width, height)) = aim_rect
-            && w > 0.0
-            && h > 0.0
+            && let Some((rect, width, height)) = aim_rect
         {
             let (mx, my) = mouse_position();
-            if mx >= x && mx < x + w && my >= y && my < y + h {
-                let px = (options.crop_side as f32 + (mx - x) / w * width as f32)
-                    .floor()
-                    .clamp(0.0, 255.0) as u8;
-                let py = (options.crop_top as f32 + (my - y) / h * height as f32)
-                    .floor()
-                    .clamp(0.0, 239.0) as u8;
+            if let Some((px, py)) = aim_pixel(
+                mx,
+                my,
+                rect,
+                (width, height),
+                (options.crop_side, options.crop_top),
+            ) {
                 tendyemu::nes::aim(px, py, is_mouse_button_down(MouseButton::Left));
             }
         }
@@ -228,6 +227,26 @@ async fn run(command: Command) {
     }
 
     app.write_battery();
+}
+
+/// The picture pixel the pointer at (`mx`, `my`) aims at (#109): the drawn rect covers the
+/// machine's own picture — magnified by a pack or a filter, never resized by either — and the crop
+/// rows hidden inside it put the aim back on the PPU's coordinates. `None` beside the picture or on
+/// a rect with no area.
+fn aim_pixel(
+    mx: f32,
+    my: f32,
+    rect: (f32, f32, f32, f32),
+    size: (u32, u32),
+    crop: (u32, u32),
+) -> Option<(u8, u8)> {
+    let (x, y, w, h) = rect;
+    if w <= 0.0 || h <= 0.0 || mx < x || mx >= x + w || my < y || my >= y + h {
+        return None;
+    }
+    let px = (crop.0 as f32 + (mx - x) / w * size.0 as f32).floor();
+    let py = (crop.1 as f32 + (my - y) / h * size.1 as f32).floor();
+    Some((px.clamp(0.0, 255.0) as u8, py.clamp(0.0, 239.0) as u8))
 }
 
 /// The drawer's navigation keys, the session keys, and opening the drawer itself.
@@ -336,4 +355,47 @@ fn handle_keys(app: &mut App) {
     app.set_rewinding(tendyemu::rewind::held(app));
     let held = tendyemu::keys::held_names(app);
     app.set_held_buttons(held);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::aim_pixel;
+
+    /// A pack draws the 1x picture at 2x inside the same rect: the pointer at a quarter of the
+    /// drawn width aims at the 1x picture's quarter, not at the composed picture's (#115).
+    #[test]
+    fn a_magnified_rect_aims_at_the_1x_pixels() {
+        let rect = (0.0, 0.0, 512.0, 480.0);
+        assert_eq!(
+            aim_pixel(128.0, 120.0, rect, (256, 240), (0, 0)),
+            Some((64, 60))
+        );
+        assert_eq!(
+            aim_pixel(384.0, 240.0, rect, (256, 240), (0, 0)),
+            Some((192, 120))
+        );
+    }
+
+    /// The crop hides rows inside the machine's picture, so the aim carries its offset.
+    #[test]
+    fn the_crop_offset_is_inside_the_machines_frame() {
+        let rect = (10.0, 20.0, 200.0, 200.0);
+        assert_eq!(aim_pixel(10.0, 20.0, rect, (64, 64), (8, 4)), Some((8, 4)));
+        assert_eq!(
+            aim_pixel(209.0, 219.0, rect, (64, 64), (8, 4)),
+            Some((71, 67))
+        );
+    }
+
+    /// Beside the picture, and on a rect with no area, there is no pixel to aim at.
+    #[test]
+    fn a_pointer_off_the_picture_aims_at_nothing() {
+        let rect = (0.0, 0.0, 512.0, 480.0);
+        assert_eq!(aim_pixel(512.0, 240.0, rect, (256, 240), (0, 0)), None);
+        assert_eq!(aim_pixel(0.0, -1.0, rect, (256, 240), (0, 0)), None);
+        assert_eq!(
+            aim_pixel(0.0, 0.0, (0.0, 0.0, 0.0, 0.0), (256, 240), (0, 0)),
+            None
+        );
+    }
 }
