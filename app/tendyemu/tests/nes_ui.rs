@@ -468,6 +468,65 @@ fn the_expansion_row_chooses_the_paddle_or_the_keyboard() {
     );
 }
 
+/// A second app that ran `frames` frames of the same ROM with history left off.
+fn frames_without_history(scratch: &Scratch, rom: &std::path::Path, frames: u32) -> u64 {
+    let mut plain = App::new(scratch.paths());
+    plain.open(rom).expect("a cartridge opens");
+    plain.set_paused(true);
+    for _ in 0..frames {
+        assert!(plain.step_frame());
+    }
+    plain.machine().expect("a game").frame_checksum()
+}
+
+/// #110: the session history records the pad input of every frame, and seeking replays it. The
+/// picture is the same one the plain run made, so retention changes nothing when it is off.
+#[test]
+fn the_session_history_records_and_seeks_to_a_chosen_frame() {
+    let scratch = Scratch::new("history");
+    let rom = scratch.root.join("game.nes");
+    fs::write(&rom, nes2_rom(0)).expect("the ROM is writable");
+    config::write_value(&scratch.paths(), "nes", "history", "true").expect("the setting");
+    let mut app = App::new(scratch.paths());
+    app.open(&rom).expect("a cartridge opens");
+    app.set_paused(true);
+    for _ in 0..10 {
+        assert!(app.step_frame());
+    }
+    assert_eq!(app.history_position(), Some(10));
+
+    // The bar walks back to frame 5; the picture is the one a plain five-frame run made.
+    assert!(app.history_seek(5));
+    assert_eq!(app.history_position(), Some(5));
+    let plain = frames_without_history(&scratch, &rom, 5);
+    assert_eq!(app.machine().expect("a game").frame_checksum(), plain);
+
+    // Enter resumes from here and the dropped future is gone: the next frame is 6.
+    assert!(app.history_resume());
+    assert!(!app.paused(), "resuming runs the game again");
+    app.set_paused(true);
+    assert!(app.step_frame());
+    assert_eq!(app.history_position(), Some(6));
+}
+
+#[test]
+fn history_off_runs_the_same_picture_and_leaves_no_log() {
+    let scratch = Scratch::new("history-off");
+    let rom = scratch.root.join("game.nes");
+    fs::write(&rom, nes2_rom(0)).expect("the ROM is writable");
+    let mut app = App::new(scratch.paths());
+    app.open(&rom).expect("a cartridge opens");
+    app.set_paused(true);
+    for _ in 0..8 {
+        assert!(app.step_frame());
+    }
+    assert_eq!(app.history_position(), None);
+    assert_eq!(
+        app.machine().expect("a game").frame_checksum(),
+        frames_without_history(&scratch, &rom, 8)
+    );
+}
+
 /// A Four Score and a Vs. cabinet want the same two port lines, so the open refuses the clash
 /// in one line and leaves the adapter unplugged.
 #[test]

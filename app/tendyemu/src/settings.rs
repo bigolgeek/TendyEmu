@@ -45,10 +45,12 @@ pub enum Row {
     NesPort(u8),
     /// The expansion port's device (#109): None, Paddle or Keyboard.
     NesExpansion,
+    /// The session history and its H scrub bar (#110).
+    NesHistory,
 }
 
 /// The rows in drawer order.
-pub const ALL: [Row; 22] = [
+pub const ALL: [Row; 23] = [
     Row::StatusBar,
     Row::Rewind,
     Row::Console,
@@ -63,6 +65,7 @@ pub const ALL: [Row; 22] = [
     Row::NesPort(1),
     Row::NesPort(2),
     Row::NesExpansion,
+    Row::NesHistory,
     Row::NesDip(1),
     Row::NesDip(2),
     Row::NesDip(3),
@@ -90,6 +93,7 @@ pub fn key(row: Row) -> &'static str {
         Row::NesPort(1) => "port1",
         Row::NesPort(_) => "port2",
         Row::NesExpansion => "expansion",
+        Row::NesHistory => "history",
         Row::NesDip(_) => "vs_dip",
     }
 }
@@ -111,6 +115,7 @@ pub fn label(row: Row) -> &'static str {
         Row::NesPort(1) => "Port 1",
         Row::NesPort(_) => "Port 2",
         Row::NesExpansion => "Expansion",
+        Row::NesHistory => "Session history",
         Row::NesDip(_) => "DIP switch",
     }
 }
@@ -140,15 +145,19 @@ fn desc(row: Row) -> &'static str {
         Row::NesPort(1) => "The device in the first port",
         Row::NesPort(_) => "The device in the second port",
         Row::NesExpansion => "The device in the Famicom expansion port",
+        Row::NesHistory => "Record the session so H can scrub it",
         Row::NesDip(_) => "One Vs. System cabinet DIP switch",
     }
 }
 
 fn kind(row: Row) -> RowKind {
     match row {
-        Row::StatusBar | Row::PerGame | Row::FrameTime | Row::NesDip(_) | Row::NesFourScore => {
-            RowKind::Toggle
-        }
+        Row::StatusBar
+        | Row::PerGame
+        | Row::FrameTime
+        | Row::NesDip(_)
+        | Row::NesFourScore
+        | Row::NesHistory => RowKind::Toggle,
         Row::Rewind
         | Row::Console
         | Row::BootRom
@@ -168,7 +177,8 @@ fn section(row: Row) -> &'static str {
         | Row::NesDip(_)
         | Row::NesFourScore
         | Row::NesPort(_)
-        | Row::NesExpansion => "nes",
+        | Row::NesExpansion
+        | Row::NesHistory => "nes",
         Row::Firmware => "snes",
     }
 }
@@ -182,7 +192,8 @@ fn system(row: Row) -> Option<SystemKind> {
         | Row::NesDip(_)
         | Row::NesFourScore
         | Row::NesPort(_)
-        | Row::NesExpansion => Some(SystemKind::Nes),
+        | Row::NesExpansion
+        | Row::NesHistory => Some(SystemKind::Nes),
         Row::Firmware => Some(SystemKind::Snes),
     }
 }
@@ -281,6 +292,10 @@ pub fn text(config: &Config, running: Option<SystemKind>, row: Row) -> String {
             _ => "Off".to_string(),
         },
         Row::NesFourScore => match value.as_str() {
+            "true" => "On".to_string(),
+            _ => "Off".to_string(),
+        },
+        Row::NesHistory => match value.as_str() {
             "true" => "On".to_string(),
             _ => "Off".to_string(),
         },
@@ -406,6 +421,7 @@ pub fn apply(config: &mut Config, running: Option<SystemKind>, row: Row, act: Ro
         }
         Row::NesPort(_) => next(&crate::nes::PORT_CHOICES, &current, "pad", direction),
         Row::NesExpansion => next(&crate::nes::EXPANSION_CHOICES, &current, "none", direction),
+        Row::NesHistory => flipped(&current).to_string(),
         _ => return false,
     };
     let section = match row {
@@ -517,6 +533,15 @@ pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
                 && let Some(why) = crate::nes::open(app)
             {
                 app.show_notice(why, true);
+            }
+            // #110: the history starts now when the row turns it on, and is dropped when off.
+            if row == Row::NesHistory {
+                if config.get("nes", "history") == Some("true") {
+                    app.attach_history();
+                } else {
+                    app.history = None;
+                    app.scrub = None;
+                }
             }
             true
         }

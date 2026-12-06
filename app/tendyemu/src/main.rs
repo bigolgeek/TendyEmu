@@ -318,6 +318,12 @@ fn handle_keys(app: &mut App) {
         (KeyCode::Down, "Down"),
         (KeyCode::F5, "F5"),
         (KeyCode::F7, "F7"),
+        // #110: the session history's scrub bar.
+        (KeyCode::H, "H"),
+        (KeyCode::PageUp, "PageUp"),
+        (KeyCode::PageDown, "PageDown"),
+        (KeyCode::Home, "Home"),
+        (KeyCode::End, "End"),
     ] {
         if is_key_pressed(code) {
             app.hotkey(name);
