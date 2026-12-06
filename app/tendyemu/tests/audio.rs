@@ -541,25 +541,36 @@ fn the_super_nes_has_one_row_per_dsp_voice() {
 
 #[test]
 fn a_core_without_channel_rows_gains_none() {
-    // #94 names the Game Boy and the Super NES; on the NES the page keeps its three shared rows
-    // and the two host-side fixes (#107), and no channel rows.
+    // #94 names the Game Boy and the Super NES; on the NES the page keeps its three shared rows,
+    // the six mixer gains and pans, the three EQ bands and the two host-side fixes (#106, #107),
+    // and no channel mute rows.
     let scratch = Scratch::new("channels-nes");
     let path = scratch.rom("channels.nes", &nes_rom());
     let mut app = App::new(scratch.paths());
     app.open(&path).expect("the built cartridge opens");
     assert_eq!(app.system(), Some(SystemKind::Nes));
     let labels: Vec<String> = audio::rows(&app).into_iter().map(|row| row.label).collect();
-    assert_eq!(
-        labels,
-        [
-            "Volume",
-            "Mute",
-            "Sample rate",
-            "Silence ultrasonic",
-            "Reduce DMC pop"
-        ],
-        "volume, mute, the rate and the two fixes only"
-    );
+    let mut expected = vec!["Volume", "Mute", "Sample rate"];
+    expected.extend([
+        "Pulse 1 gain",
+        "Pulse 2 gain",
+        "Triangle gain",
+        "Noise gain",
+        "DMC gain",
+        "Expansion gain",
+        "Pulse 1 pan",
+        "Pulse 2 pan",
+        "Triangle pan",
+        "Noise pan",
+        "DMC pan",
+        "Expansion pan",
+        "EQ low",
+        "EQ mid",
+        "EQ high",
+        "Silence ultrasonic",
+        "Reduce DMC pop",
+    ]);
+    assert_eq!(labels, expected, "no channel mute rows on the NES");
 }
 
 #[test]

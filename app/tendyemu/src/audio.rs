@@ -195,6 +195,11 @@ pub fn stepped_volume(volume: u8, direction: Direction) -> u8 {
 enum AudioRowId {
     /// The shared rows: volume, mute, sample rate.
     Base(AudioRow),
+    /// #106: six mixer gains, six pans and the three EQ bands, in [`CHANNELS`] and [`EQ_BANDS`]
+    /// order.
+    Gain(usize),
+    Pan(usize),
+    Eq(usize),
     /// #107: the two host-side NES fixes.
     SilenceUltrasonic,
     ReduceDmcPop,
@@ -202,11 +207,27 @@ enum AudioRowId {
     Channel(usize),
 }
 
-/// The rows the page lists, in order. The fixes are the NES's own: the switches live in the
-/// `[nes]` section and only that core reads them.
+/// The six mixer inputs the NES pages list, in the mixer's own order.
+const CHANNELS: [tendy_nes::apu::gain::Channel; 6] = tendy_nes::apu::gain::Channel::ALL;
+
+/// The three EQ bands, low to high.
+const EQ_BANDS: [&str; 3] = ["low", "mid", "high"];
+
+/// Gain runs 0.0 to 2.0 and pan -1.0 to 1.0, both in steps of 0.1 (counted in tenths so the float
+/// never drifts); the EQ runs -12 to 12 dB in whole dB. A step at an end wraps round, as the source
+/// app's rows did.
+const GAIN_TENTHS: (i32, i32) = (0, 20);
+const PAN_TENTHS: (i32, i32) = (-10, 10);
+const EQ_DB: (i32, i32) = (-12, 12);
+
+/// The rows the page lists, in order. The mixer and the fixes are the NES's own: their keys live
+/// in the `[nes]` section and only that core reads them.
 fn layout(app: &App) -> Vec<AudioRowId> {
     let mut ids: Vec<AudioRowId> = ROWS.iter().copied().map(AudioRowId::Base).collect();
     if app.system() == Some(SystemKind::Nes) {
+        ids.extend((0..CHANNELS.len()).map(AudioRowId::Gain));
+        ids.extend((0..CHANNELS.len()).map(AudioRowId::Pan));
+        ids.extend((0..EQ_BANDS.len()).map(AudioRowId::Eq));
         ids.push(AudioRowId::SilenceUltrasonic);
         ids.push(AudioRowId::ReduceDmcPop);
     }
@@ -252,6 +273,46 @@ pub fn rows(app: &App) -> Vec<Row> {
         },
     ];
     if app.system() == Some(SystemKind::Nes) {
+        for (index, channel) in CHANNELS.iter().enumerate() {
+            rows.push(Row {
+                label: mixer_label("gain", *channel),
+                value: format!("{:.1}", gain_value(app, index)),
+                kind: RowKind::Choice,
+                desc: "This channel's level; 1.0 is the console's own.",
+                hotkey: "",
+                systems: Systems::only(SystemKind::Nes),
+                requires: None,
+                act: None,
+            });
+        }
+        for (index, channel) in CHANNELS.iter().enumerate() {
+            rows.push(Row {
+                label: mixer_label("pan", *channel),
+                value: format!("{:.1}", pan_value(app, index)),
+                kind: RowKind::Choice,
+                desc: "This channel's stereo position, -1.0 left to 1.0 right.",
+                hotkey: "",
+                systems: Systems::only(SystemKind::Nes),
+                requires: None,
+                act: None,
+            });
+        }
+        for (index, band) in EQ_BANDS.iter().enumerate() {
+            rows.push(Row {
+                label: format!("EQ {band}"),
+                value: format!("{:+} dB", eq_value(app, index).round() as i32),
+                kind: RowKind::Choice,
+                desc: match index {
+                    0 => "Bass shelf at 200 Hz, -12 to 12 dB.",
+                    1 => "Mid band at 1 kHz, -12 to 12 dB.",
+                    _ => "Treble shelf at 4 kHz, -12 to 12 dB.",
+                },
+                hotkey: "",
+                systems: Systems::only(SystemKind::Nes),
+                requires: None,
+                act: None,
+            });
+        }
         for (label, key, desc) in [
             (
                 "Silence ultrasonic",
@@ -296,35 +357,199 @@ fn nes_fix(app: &App, key: &str) -> bool {
     app.setting(SystemKind::Nes, key).as_deref() == Some("true")
 }
 
-/// The two host-side switches the Fixes rows name, as the core takes them.
-pub fn options(app: &App) -> tendy_nes::apu::AudioOptions {
-    tendy_nes::apu::AudioOptions {
-        silence_ultrasonic_triangle: nes_fix(app, "silence_ultrasonic_triangle"),
-        reduce_dmc_pop: nes_fix(app, "reduce_dmc_pop"),
+/// A mixer row's label: the source app's names (`Pulse 1 gain`, `Expansion pan`).
+fn mixer_label(kind: &str, channel: tendy_nes::apu::gain::Channel) -> String {
+    format!("{} {kind}", channel_caption(channel))
+}
+
+/// A mixer channel's row name: the core's own channel name, title-cased as one word pair, with the
+/// expansion input named the way the source app named it.
+fn channel_caption(channel: tendy_nes::apu::gain::Channel) -> &'static str {
+    match channel {
+        tendy_nes::apu::gain::Channel::Pulse1 => "Pulse 1",
+        tendy_nes::apu::gain::Channel::Pulse2 => "Pulse 2",
+        tendy_nes::apu::gain::Channel::Triangle => "Triangle",
+        tendy_nes::apu::gain::Channel::Noise => "Noise",
+        tendy_nes::apu::gain::Channel::Dmc => "DMC",
+        tendy_nes::apu::gain::Channel::Expansion => "Expansion",
     }
 }
 
-/// Hands the remembered Fixes rows to a NES machine: on open, and on a row change so the switch is
-/// heard at once.
+/// One `[nes]` number, or `None` when the file's text is not a number.
+fn nes_number(app: &App, key: &str) -> Option<f32> {
+    app.setting(SystemKind::Nes, key)
+        .and_then(|value| value.trim().parse::<f32>().ok())
+        .filter(|value| value.is_finite())
+}
+
+/// A channel's gain in force, held to `0.0..=2.0`; 1.0 (the console's own level) when unset.
+fn gain_value(app: &App, index: usize) -> f32 {
+    let channel = CHANNELS[index];
+    nes_number(app, &format!("gain_{}", channel.as_str()))
+        .unwrap_or(1.0)
+        .clamp(0.0, 2.0)
+}
+
+/// A channel's pan in force, held to `-1.0..=1.0`; centred when unset.
+fn pan_value(app: &App, index: usize) -> f32 {
+    let channel = CHANNELS[index];
+    nes_number(app, &format!("pan_{}", channel.as_str()))
+        .unwrap_or(0.0)
+        .clamp(-1.0, 1.0)
+}
+
+/// One EQ band's gain in force, held to `-12..=12` dB; flat when unset.
+fn eq_value(app: &App, index: usize) -> f32 {
+    nes_number(app, &format!("eq_{}", EQ_BANDS[index]))
+        .unwrap_or(0.0)
+        .clamp(-12.0, 12.0)
+}
+
+/// The settings value a tenths count reads: `1`, `0.5`, `-0.1`.
+fn tenths_text(tenths: i32) -> String {
+    format!("{:.1}", f64::from(tenths) / 10.0)
+}
+
+/// One step along a whole-number range, wrapping at the ends (the source app's rows wrapped).
+fn stepped_range(value: i32, (min, max): (i32, i32), direction: Direction) -> i32 {
+    match direction {
+        Direction::Right if value >= max => min,
+        Direction::Right => value + 1,
+        Direction::Left if value <= min => max,
+        Direction::Left => value - 1,
+    }
+}
+
+/// Writes one `[nes]` key, reporting a failed write as one notice: the file is the only copy.
+fn write_nes(app: &mut App, key: &str, value: &str) -> bool {
+    match config::write_value(app.paths(), SystemKind::Nes.key(), key, value) {
+        Ok(()) => true,
+        Err(why) => {
+            app.show_notice(format!("{key} setting not written: {why}"), true);
+            false
+        }
+    }
+}
+
+/// A mixer row's action (#106): a tenth either way, written to the `[nes]` key, then handed to the
+/// running core so the change is heard at once.
+fn step_mixer(app: &mut App, kind: MixKind, index: usize, direction: Direction) -> bool {
+    let (key, text) = match kind {
+        MixKind::Gain => {
+            let channel = CHANNELS[index];
+            let tenths = stepped_range(
+                (gain_value(app, index) * 10.0).round() as i32,
+                GAIN_TENTHS,
+                direction,
+            );
+            (format!("gain_{}", channel.as_str()), tenths_text(tenths))
+        }
+        MixKind::Pan => {
+            let channel = CHANNELS[index];
+            let tenths = stepped_range(
+                (pan_value(app, index) * 10.0).round() as i32,
+                PAN_TENTHS,
+                direction,
+            );
+            (format!("pan_{}", channel.as_str()), tenths_text(tenths))
+        }
+    };
+    if !write_nes(app, &key, &text) {
+        return false;
+    }
+    apply_nes_to_running(app);
+    true
+}
+
+/// An EQ row's action: one whole dB either way, written and handed to the running core.
+fn step_eq(app: &mut App, index: usize, direction: Direction) -> bool {
+    let db = stepped_range(eq_value(app, index).round() as i32, EQ_DB, direction);
+    if !write_nes(app, &format!("eq_{}", EQ_BANDS[index]), &db.to_string()) {
+        return false;
+    }
+    apply_nes_to_running(app);
+    true
+}
+
+/// Hands the current mixer and EQ settings to the running machine, if there is one.
+fn apply_nes_to_running(app: &mut App) {
+    let audio = nes_audio(app);
+    if let Some(machine) = app.machine_mut()
+        && let Some(nes) = machine.as_any_mut().downcast_mut::<tendy_nes::NesMachine>()
+    {
+        audio.apply(nes);
+    }
+}
+
+/// The three EQ bands as the core takes them.
+fn eq_settings(app: &App) -> tendy_nes::apu::eq::Eq {
+    tendy_nes::apu::eq::Eq {
+        low: eq_value(app, 0),
+        mid: eq_value(app, 1),
+        high: eq_value(app, 2),
+    }
+}
+
+/// Which mixer row a step belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MixKind {
+    Gain,
+    Pan,
+}
+
+/// Every NES audio setting the page owns, read once so the file and the core agree.
+struct NesAudio {
+    options: tendy_nes::apu::AudioOptions,
+    gains: [f32; 6],
+    pans: [f32; 6],
+    eq: tendy_nes::apu::eq::Eq,
+}
+
+/// The settings in force, as the core takes them.
+fn nes_audio(app: &App) -> NesAudio {
+    let mut gains = [1.0f32; 6];
+    let mut pans = [0.0f32; 6];
+    for index in 0..CHANNELS.len() {
+        gains[index] = gain_value(app, index);
+        pans[index] = pan_value(app, index);
+    }
+    NesAudio {
+        options: tendy_nes::apu::AudioOptions {
+            silence_ultrasonic_triangle: nes_fix(app, "silence_ultrasonic_triangle"),
+            reduce_dmc_pop: nes_fix(app, "reduce_dmc_pop"),
+        },
+        gains,
+        pans,
+        eq: eq_settings(app),
+    }
+}
+
+impl NesAudio {
+    /// Hands every setting to a machine: on open, and on a row change, so each is heard at once.
+    fn apply(self, nes: &mut tendy_nes::NesMachine) {
+        nes.set_audio_options(self.options);
+        for (index, &channel) in CHANNELS.iter().enumerate() {
+            nes.set_gain(channel, self.gains[index]);
+            nes.set_pan(channel, self.pans[index]);
+        }
+        nes.set_eq(self.eq);
+    }
+}
+
+/// Hands the remembered NES audio settings to a machine that is about to run.
 pub fn apply_nes(app: &App, machine: &mut dyn Machine) {
     if let Some(nes) = machine.as_any_mut().downcast_mut::<tendy_nes::NesMachine>() {
-        nes.set_audio_options(options(app));
+        nes_audio(app).apply(nes);
     }
 }
 
 /// A Fix row's action: flips the `[nes]` key, then hands the new switches to the running core.
 fn toggle_fix(app: &mut App, key: &str) -> bool {
     let on = !nes_fix(app, key);
-    if let Err(why) = config::write_value(app.paths(), SystemKind::Nes.key(), key, bool_word(on)) {
-        app.show_notice(format!("{key} setting not written: {why}"), true);
+    if !write_nes(app, key, bool_word(on)) {
         return false;
     }
-    let options = options(app);
-    if let Some(machine) = app.machine_mut()
-        && let Some(nes) = machine.as_any_mut().downcast_mut::<tendy_nes::NesMachine>()
-    {
-        nes.set_audio_options(options);
-    }
+    apply_nes_to_running(app);
     true
 }
 
@@ -478,6 +703,21 @@ pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
         AudioRowId::Base(AudioRow::Rate) => match act {
             RowAct::Step(direction) => step_rate(app, direction),
             RowAct::Activate => step_rate(app, Direction::Right),
+            RowAct::Key(_) => false,
+        },
+        AudioRowId::Gain(at) => match act {
+            RowAct::Step(direction) => step_mixer(app, MixKind::Gain, at, direction),
+            RowAct::Activate => step_mixer(app, MixKind::Gain, at, Direction::Right),
+            RowAct::Key(_) => false,
+        },
+        AudioRowId::Pan(at) => match act {
+            RowAct::Step(direction) => step_mixer(app, MixKind::Pan, at, direction),
+            RowAct::Activate => step_mixer(app, MixKind::Pan, at, Direction::Right),
+            RowAct::Key(_) => false,
+        },
+        AudioRowId::Eq(at) => match act {
+            RowAct::Step(direction) => step_eq(app, at, direction),
+            RowAct::Activate => step_eq(app, at, Direction::Right),
             RowAct::Key(_) => false,
         },
         AudioRowId::SilenceUltrasonic => step && toggle_fix(app, "silence_ultrasonic_triangle"),
@@ -1748,6 +1988,101 @@ mod tests {
             .and_then(|machine| machine.as_any_mut().downcast_mut::<tendy_nes::NesMachine>())
             .expect("a NES machine is running");
         assert!(machine.audio_options().silence_ultrasonic_triangle);
+    }
+
+    #[test]
+    fn the_mixer_rows_step_write_and_reach_the_core() {
+        let scratch = Scratch::new("nes-mixer");
+        let rom = scratch.rom("tune.nsf", &nsf_rom());
+        let mut app = App::new(scratch.paths());
+        app.open(&rom).expect("the harness's own NSF opens");
+
+        let labels: Vec<String> = rows(&app).into_iter().map(|row| row.label).collect();
+        for label in [
+            "Pulse 1 gain",
+            "Pulse 2 gain",
+            "Triangle gain",
+            "Noise gain",
+            "DMC gain",
+            "Expansion gain",
+            "Pulse 1 pan",
+            "Expansion pan",
+            "EQ low",
+            "EQ mid",
+            "EQ high",
+        ] {
+            assert!(labels.iter().any(|at| at == label), "missing row {label}");
+        }
+        let at = |label: &str| {
+            labels
+                .iter()
+                .position(|row| row == label)
+                .expect("the row is on the page")
+        };
+        assert_eq!(rows(&app)[at("Pulse 1 gain")].value, "1.0", "unity default");
+        assert_eq!(rows(&app)[at("EQ mid")].value, "+0 dB", "flat default");
+
+        // Five steps right: 1.0 -> 1.5, written to [nes] and heard by the core.
+        for _ in 0..5 {
+            assert!(on_row(
+                &mut app,
+                at("Pulse 1 gain"),
+                RowAct::Step(Direction::Right)
+            ));
+        }
+        assert_eq!(
+            config::load(app.paths())
+                .config
+                .value(SystemKind::Nes, "gain_pulse1"),
+            Some("1.5")
+        );
+        let machine = app
+            .machine_mut()
+            .and_then(|machine| machine.as_any_mut().downcast_mut::<tendy_nes::NesMachine>())
+            .expect("a NES machine is running");
+        assert!((machine.gain(tendy_nes::apu::gain::Channel::Pulse1) - 1.5).abs() < 1e-6);
+
+        // One step left of centre is -0.1, and one dB up is +1 dB.
+        assert!(on_row(
+            &mut app,
+            at("Pulse 2 pan"),
+            RowAct::Step(Direction::Left)
+        ));
+        assert_eq!(
+            config::load(app.paths())
+                .config
+                .value(SystemKind::Nes, "pan_pulse2"),
+            Some("-0.1")
+        );
+        assert!(on_row(
+            &mut app,
+            at("EQ low"),
+            RowAct::Step(Direction::Right)
+        ));
+        assert_eq!(
+            config::load(app.paths())
+                .config
+                .value(SystemKind::Nes, "eq_low"),
+            Some("1")
+        );
+        let machine = app
+            .machine_mut()
+            .and_then(|machine| machine.as_any_mut().downcast_mut::<tendy_nes::NesMachine>())
+            .expect("a NES machine is running");
+        assert_eq!(machine.eq().low, 1.0);
+
+        // A fresh app over the same folder opens with every row in force.
+        let rom2 = scratch.rom("tune.nsf", &nsf_rom());
+        let mut again = App::new(scratch.paths());
+        again.open(&rom2).expect("reopen");
+        let machine = again
+            .machine_mut()
+            .and_then(|machine| machine.as_any_mut().downcast_mut::<tendy_nes::NesMachine>())
+            .expect("a NES machine is running");
+        assert!((machine.gain(tendy_nes::apu::gain::Channel::Pulse1) - 1.5).abs() < 1e-6);
+        assert!((machine.pan(tendy_nes::apu::gain::Channel::Pulse2) + 0.1).abs() < 1e-6);
+        assert_eq!(machine.eq().low, 1.0);
+        assert_eq!(rows(&again)[at("Pulse 1 gain")].value, "1.5");
     }
 
     #[test]

@@ -11,6 +11,7 @@ use tendy_core::{
 };
 
 use crate::apu::AudioOptions;
+use crate::apu::eq::{Eq, EqStage};
 use crate::apu::gain::{Channel, ChannelGain};
 use crate::cart::{ConsoleType, Region};
 use crate::console::ConsoleConfig;
@@ -70,6 +71,12 @@ pub struct NesMachine {
     /// Whether the display draws the sprites past the eighth on a line (the drawer's sprite-limit
     /// row). Display only: the PPU's own evaluation, `$2002` overflow and sprite 0 hit never see it.
     sprite_limit: bool,
+    /// The three-band EQ settings (#106): frontend, not emulated state.
+    eq: Eq,
+    /// The running EQ for the current sample rate; flat settings leave every sample alone.
+    eq_stage: EqStage,
+    /// The rate `eq_stage` was built for, so a new rate rebuilds it.
+    eq_rate: f64,
 }
 
 /// Pixels of the PPU picture the window hides: the rows a television's overscan cut off.
@@ -173,6 +180,9 @@ impl NesMachine {
             nsf,
             nsf_song,
             sprite_limit: true,
+            eq: Eq::default(),
+            eq_stage: EqStage::new(Eq::default(), crate::apu::SAMPLE_RATE),
+            eq_rate: crate::apu::SAMPLE_RATE,
         })
     }
 
@@ -243,6 +253,51 @@ impl NesMachine {
     /// outside its save state, and `false` (the default) is the console's own behaviour.
     pub fn set_audio_options(&mut self, options: AudioOptions) {
         self.nes.bus.apu.options = options;
+    }
+
+    /// One channel's mixer gain (#106). The restore table `set_channel_mask` uses follows it, so a
+    /// later unmute brings back the row's value rather than a stale one.
+    pub fn set_gain(&mut self, channel: Channel, gain: f32) {
+        let index = Channel::ALL
+            .iter()
+            .position(|&at| at == channel)
+            .unwrap_or(0);
+        let enabled = self.mask & (1 << index) != 0;
+        self.nes
+            .bus
+            .apu
+            .gain
+            .set(channel, if enabled { gain } else { 0.0 });
+        self.gains.set(channel, gain);
+    }
+
+    /// The gain in force on `channel` (#106).
+    pub fn gain(&self, channel: Channel) -> f32 {
+        self.nes.bus.apu.gain.get(channel)
+    }
+
+    /// One channel's stereo placement, `-1.0..=1.0` (#106).
+    pub fn set_pan(&mut self, channel: Channel, pan: f32) {
+        self.nes.bus.apu.pan.set(channel, pan);
+    }
+
+    /// The pan in force on `channel` (#106).
+    pub fn pan(&self, channel: Channel) -> f32 {
+        self.nes.bus.apu.pan.get(channel)
+    }
+
+    /// The three-band output EQ in force (#106).
+    pub fn eq(&self) -> Eq {
+        self.eq
+    }
+
+    /// Sets the three-band EQ and rebuilds its running filters for the current rate. Flat settings
+    /// bypass the stage, so the stream stays the console's own bit for bit.
+    pub fn set_eq(&mut self, eq: Eq) {
+        let rate = self.nes.bus.apu.sample_rate;
+        self.eq = eq;
+        self.eq_stage = EqStage::new(eq, rate);
+        self.eq_rate = rate;
     }
 }
 
@@ -383,6 +438,14 @@ impl Machine for NesMachine {
 
     fn drain_audio(&mut self, out: &mut [f32]) -> usize {
         let apu = &mut self.nes.bus.apu;
+        // #106: the EQ runs on the drained frame, in place, before the mix reads it; a flat set
+        // returns without touching a sample.
+        if self.eq_rate != apu.sample_rate {
+            self.eq_stage = EqStage::new(self.eq, apu.sample_rate);
+            self.eq_rate = apu.sample_rate;
+        }
+        self.eq_stage
+            .process(&mut apu.samples, &mut apu.samples_right);
         let (left, right): (&[f32], &[f32]) = if apu.samples_right.is_empty() {
             (&apu.samples, &apu.samples)
         } else {
@@ -681,6 +744,91 @@ mod tests {
         assert_plain_refusal(
             machine.load_state(&bad_value).unwrap_err(),
             "damaged or for a different game",
+        );
+    }
+
+    /// A 200 ms 60 Hz tone at the APU's default rate, as the machine would have queued it.
+    fn tone() -> Vec<f32> {
+        let rate = crate::apu::SAMPLE_RATE;
+        (0..(rate * 0.2) as usize)
+            .map(|n| (0.2 * (2.0 * std::f64::consts::PI * 60.0 * n as f64 / rate).sin()) as f32)
+            .collect()
+    }
+
+    #[test]
+    fn a_flat_eq_leaves_drained_samples_alone_and_a_band_moves_them() {
+        let mut flat = NesMachine::new(
+            nsf_image(),
+            NesImage::Nsf { song: 1 },
+            None,
+            ConsoleConfig::default(),
+        )
+        .expect("the harness's own NSF loads");
+        let mut boosted = NesMachine::new(
+            nsf_image(),
+            NesImage::Nsf { song: 1 },
+            None,
+            ConsoleConfig::default(),
+        )
+        .expect("the harness's own NSF loads");
+        let input = tone();
+        flat.nes.bus.apu.samples = input.clone();
+        boosted.nes.bus.apu.samples = input.clone();
+        boosted.set_eq(Eq {
+            low: 6.0,
+            ..Eq::default()
+        });
+
+        let mut out = vec![0.0f32; input.len() * 2];
+        let frames = flat.drain_audio(&mut out);
+        assert_eq!(frames, input.len());
+        for (index, sample) in input.iter().enumerate() {
+            assert_eq!(out[index * 2].to_bits(), sample.to_bits(), "sample {index}");
+        }
+
+        let mut boosted_out = vec![0.0f32; input.len() * 2];
+        let frames = boosted.drain_audio(&mut boosted_out);
+        assert_eq!(frames, input.len());
+        let rms = |samples: &[f32]| {
+            let half = &samples[samples.len() / 2..];
+            (half
+                .iter()
+                .map(|&s| f64::from(s) * f64::from(s))
+                .sum::<f64>()
+                / half.len() as f64)
+                .sqrt()
+        };
+        let ratio = rms(&boosted_out) / rms(&out);
+        assert!(
+            (ratio - 2.0).abs() < 0.15,
+            "a +6 dB low shelf should double a 60 Hz tone, measured {ratio}"
+        );
+    }
+
+    #[test]
+    fn a_gain_row_and_a_mute_keep_each_other() {
+        let mut machine = NesMachine::new(
+            nsf_image(),
+            NesImage::Nsf { song: 1 },
+            None,
+            ConsoleConfig::default(),
+        )
+        .expect("the harness's own NSF loads");
+        machine.set_gain(Channel::Triangle, 0.5);
+        machine.set_pan(Channel::Pulse1, -1.0);
+        assert_eq!(machine.gain(Channel::Triangle), 0.5);
+        assert_eq!(machine.pan(Channel::Pulse1), -1.0);
+        machine.set_channel_mask(0);
+        assert_eq!(
+            machine.gain(Channel::Triangle),
+            0.0,
+            "the mask wins while off"
+        );
+        machine.set_channel_mask(0xFF);
+        assert_eq!(
+            machine.gain(Channel::Triangle),
+            0.5,
+            "an unmute restores the row's own gain"
         );
     }
 }
