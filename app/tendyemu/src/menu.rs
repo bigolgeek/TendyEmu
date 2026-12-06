@@ -475,8 +475,9 @@ fn own_rows(app: &App, level: Level) -> Vec<Row> {
                 Request::Enter(Level::RecentRoms),
             ));
             rows.last_mut().expect("just pushed").value = format!("{recent} >");
-            // #98: the Link page is offered only by a core with a cable, so the other four
-            // systems' Main menu keeps the rows it had.
+            // #98: the Link page is offered only by a Game Boy session — the one core whose
+            // `link` module has a cable — so every other system's Main menu keeps the rows it had.
+            // The capability alone is not enough: the GBA core reports `Link` and has no cable.
             let section_row = |section: Section| {
                 let mut row = Row::action(
                     section.name(),
@@ -489,8 +490,7 @@ fn own_rows(app: &App, level: Level) -> Vec<Row> {
             };
             for section in Section::ALL {
                 rows.push(section_row(section));
-                if section == Section::Input && app.capabilities().has(tendy_core::Capability::Link)
-                {
+                if section == Section::Input && app.system() == Some(SystemKind::Gb) {
                     rows.push(section_row(Section::Link));
                 }
             }
@@ -1299,6 +1299,65 @@ mod tests {
         let mut menu = Menu::new();
         menu.set_rows(Rows::collect(app));
         menu
+    }
+
+    /// A 32 KiB Game Boy cartridge the core accepts.
+    fn gb_rom() -> Vec<u8> {
+        let mut rom = vec![0u8; 0x8000];
+        rom[0x100..0x104].copy_from_slice(&[0x00, 0xC3, 0x50, 0x01]);
+        rom[0x134..0x13C].copy_from_slice(b"SHELLGB ");
+        let mut sum = 0u8;
+        for byte in &rom[0x134..=0x14C] {
+            sum = sum.wrapping_sub(*byte).wrapping_sub(1);
+        }
+        rom[0x14D] = sum;
+        rom
+    }
+
+    /// A 32 KiB Game Boy Advance cartridge: the ARM branch at $08000000 and a valid header
+    /// complement, which is all the core's header parse asks for.
+    fn gba_rom() -> Vec<u8> {
+        let mut rom = vec![0u8; 0x8000];
+        rom[0..4].copy_from_slice(&0xEA00_002Eu32.to_le_bytes());
+        rom[0xB2] = 0x96;
+        let mut x: u8 = 0;
+        for byte in &rom[0xA0..=0xBC] {
+            x = x.wrapping_sub(*byte);
+        }
+        rom[0xBD] = x.wrapping_sub(0x19);
+        rom
+    }
+
+    /// The Main menu's section rows, by label.
+    fn top_rows(app: &App) -> Vec<String> {
+        Rows::collect(app)
+            .own(Level::Top)
+            .iter()
+            .map(|row| row.label.clone())
+            .collect()
+    }
+
+    /// #98: the cable is Game Boy only, so a GBA session must not open a Link page with no rows.
+    #[test]
+    fn only_a_game_boy_session_offers_the_link_page() {
+        let mut app = App::new(scratch("link-section"));
+        app.open_bytes("link.gba", gba_rom(), None)
+            .expect("the GBA core accepts a header-only cart");
+        assert_eq!(app.system(), Some(SystemKind::Gba));
+        assert!(
+            app.capabilities().has(tendy_core::Capability::Link),
+            "the GBA core still reports the capability"
+        );
+        assert!(
+            !top_rows(&app).iter().any(|label| label == "Link"),
+            "a GBA session was offered a Link page"
+        );
+        app.open_bytes("link.gb", gb_rom(), None)
+            .expect("the GB core accepts the cart");
+        assert!(
+            top_rows(&app).iter().any(|label| label == "Link"),
+            "a Game Boy session keeps its Link page"
+        );
     }
 
     #[test]
