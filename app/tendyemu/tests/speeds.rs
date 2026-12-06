@@ -12,6 +12,7 @@ use tendyemu::app::App;
 use tendyemu::config;
 use tendyemu::menu::{self, Entry, Level, Module, RowKind};
 use tendyemu::paths::Paths;
+use tendyemu::timing::Frameskip;
 
 /// A scratch config folder, removed when the test ends.
 struct Scratch {
@@ -60,30 +61,38 @@ fn gb_rom() -> Vec<u8> {
     rom
 }
 
-/// The one Speed row's value as the drawer would draw it.
+/// The SPEED group's rows as the drawer would draw them: the ladder, then the frameskip switch
+/// (#92).
 fn row_value(app: &App) -> String {
     let rows = app.menu().rows().of(Module::Timing);
-    assert_eq!(rows.len(), 1, "one Speed row, not {}", rows.len());
+    assert_eq!(rows.len(), 2, "Speed and Frameskip, not {}", rows.len());
     assert_eq!(rows[0].label, "Speed");
     assert_eq!(rows[0].kind, RowKind::Choice);
+    assert_eq!(rows[1].label, "Frameskip");
+    assert_eq!(rows[1].kind, RowKind::Toggle);
     rows[0].value.clone()
 }
 
-/// Opens the drawer on the Emulation page with the cursor on the Speed row.
-fn cursor_on_speed(app: &mut App) {
+/// Opens the drawer on the Emulation page with the cursor on the row called `label`.
+fn cursor_on(app: &mut App, label: &str) {
     app.menu_mut().open();
     app.menu_mut().set_level(Level::Emulation);
     app.refresh();
     let entries = app.menu().entries();
     let index = entries
         .iter()
-        .position(|entry| matches!(entry, Entry::Item(item) if item.row.label == "Speed"))
-        .expect("the Emulation page holds the Speed row");
+        .position(|entry| matches!(entry, Entry::Item(item) if item.row.label == label))
+        .unwrap_or_else(|| panic!("the Emulation page holds the {label} row"));
     app.menu_mut().select(index);
     assert!(
-        matches!(app.menu().item(), Some(item) if item.row.label == "Speed"),
-        "the cursor is on the Speed row"
+        matches!(app.menu().item(), Some(item) if item.row.label == label),
+        "the cursor is on the {label} row"
     );
+}
+
+/// Opens the drawer on the Emulation page with the cursor on the Speed row.
+fn cursor_on_speed(app: &mut App) {
+    cursor_on(app, "Speed");
 }
 
 /// Presses one drawer key on the Speed row: the real drawer path from the key to the row action.
@@ -231,4 +240,62 @@ fn a_game_reads_the_shared_speed_and_keeps_its_own_section() {
     assert_eq!(state.speed, 2.0);
     state.speed = 4.0;
     assert_eq!(state.speed_label(), "4x");
+}
+
+#[test]
+fn the_frameskip_row_flips_off_and_auto_and_survives_a_restart() {
+    // #92: Off is the default and every tick redraws; Auto keeps the picture of a tick that ran
+    // more than one emulated frame, and the frames themselves still run.
+    let scratch = Scratch::new("frameskip");
+    let paths = scratch.paths();
+    let mut app = App::new(paths.clone());
+    app.refresh();
+    assert_eq!(row_value(&app), "1x", "the ladder keeps its first row");
+    assert_eq!(
+        app.menu().rows().of(Module::Timing)[1].value,
+        "Off",
+        "the frameskip row starts off"
+    );
+    assert_eq!(app.frameskip(), Frameskip::Off);
+
+    // The drawer's Enter on the row flips it, through the real key path.
+    cursor_on(&mut app, "Frameskip");
+    assert!(menu::key(app.menu_mut(), "Enter"));
+    let request = app
+        .take_request()
+        .expect("the drawer asks the app to act on the row");
+    assert!(app.request(request));
+    app.refresh();
+    assert_eq!(app.menu().rows().of(Module::Timing)[1].value, "Auto");
+    assert_eq!(
+        config::load(&paths).config.get(config::APP, "frameskip"),
+        Some("auto"),
+        "the shared key is written"
+    );
+    assert_eq!(app.frameskip(), Frameskip::Auto);
+
+    // A restart reads the same key, so the row and the next run agree.
+    let mut restarted = App::new(paths.clone());
+    restarted.refresh();
+    assert_eq!(restarted.frameskip(), Frameskip::Auto);
+    assert_eq!(restarted.menu().rows().of(Module::Timing)[1].value, "Auto");
+
+    // A tick that ran two emulated frames: Auto keeps the old picture, and both frames ran.
+    let rom = scratch.rom("game.gb", &gb_rom());
+    let mut app = App::new(paths.clone());
+    app.open(&rom).expect("the built cartridge opens");
+    let before = app.machine().expect("a machine runs").frames();
+    let ran = app.tick(3.0 / 60.0);
+    assert_eq!(ran, 2, "a 50 ms tick owes two frames at 60 fps");
+    assert!(
+        !app.frameskip().draw_due(ran),
+        "Auto redraws neither of the two"
+    );
+    assert_eq!(
+        app.machine().expect("a machine runs").frames(),
+        before + 2,
+        "the emulated frames ran even though the picture did not change"
+    );
+    // Off, the same tick redraws its last frame.
+    assert!(Frameskip::Off.draw_due(ran));
 }

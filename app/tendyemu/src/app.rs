@@ -214,6 +214,12 @@ impl App {
         timing::remember(self, speed);
     }
 
+    /// The frameskip in force (#92): Off or Auto, read from the settings file so the row and the
+    /// window loop see one value.
+    pub fn frameskip(&self) -> timing::Frameskip {
+        timing::frameskip(self)
+    }
+
     /// Steps to the next faster speed; at 4x the ladder holds, as it does at 0.25x.
     pub fn cycle_speed(&mut self) {
         timing::step(self, settings::Direction::Right);

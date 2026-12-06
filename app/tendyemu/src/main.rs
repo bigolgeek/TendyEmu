@@ -82,10 +82,13 @@ async fn run(command: Command) {
             app.request(request);
         }
 
-        app.tick(get_frame_time() as f64);
+        let ran = app.tick(get_frame_time() as f64);
         while let Some(request) = app.take_request() {
             app.request(request);
         }
+        // #92: Auto keeps the picture of a late tick — but only the redraw: the emulated frames
+        // above ran, and their sound was mixed. Reading it after the tick sees this tick's choice.
+        let redraw = app.frameskip().draw_due(ran);
 
         let win_w = screen_width();
         let win_h = screen_height();
@@ -108,7 +111,7 @@ async fn run(command: Command) {
                 made.set_filter(FilterMode::Nearest);
                 texture = Some(made);
                 picture_size = (width, height);
-            } else if let Some(texture) = &texture {
+            } else if redraw && let Some(texture) = &texture {
                 texture.update_from_bytes(u32::from(width), u32::from(height), frame.rgba);
             }
             // The picture's size is the machine's, never a constant: a Super Game Boy border or

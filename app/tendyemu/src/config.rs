@@ -75,6 +75,8 @@ const APP_KEYS: &[Spec] = &[
     spec("per_game", Kind::Bool, "true"),
     // #152: the bar's optional frame-time and drop-count field. Off unless stored on.
     spec("bar_frame_time", Kind::Bool, "false"),
+    // #92: the Frameskip row, shared by every system; a system section may repeat it.
+    spec("frameskip", Kind::Choice(&["off", "auto"]), "off"),
 ];
 
 /// `[gb]`: gb `config.rs`'s keys, same names and defaults.

@@ -19,6 +19,11 @@ pub const NORMAL: usize = 2;
 /// a system section may repeat it, and then that value wins for that system (§6.2).
 pub const KEY: &str = "speed";
 
+/// The `config.toml` key the Frameskip row writes (#92). `[app]` holds it for every system; a
+/// system section may repeat it. `[gb] frameskip` has been a key since the source app, so an old
+/// file's value is read here unchanged.
+pub const FRAMESKIP_KEY: &str = "frameskip";
+
 /// The nearest stop to `speed`, so a hand-edited value runs at the closest speed the drawer
 /// offers. Anything not a positive number is 1x.
 pub fn snapped(speed: f64) -> f64 {
@@ -79,12 +84,12 @@ pub fn stepped(speed: f64, direction: Direction) -> f64 {
 /// The section the next change writes: a system section that already names the key keeps its own
 /// value, otherwise `[app]` — so the row always writes where it reads (#81's volume row does the
 /// same).
-fn write_section(app: &App) -> &'static str {
+fn write_section(app: &App, key: &str) -> &'static str {
     match app.system() {
         Some(system)
             if config::load(app.paths())
                 .config
-                .get(system.key(), KEY)
+                .get(system.key(), key)
                 .is_some() =>
         {
             system.key()
@@ -108,7 +113,7 @@ pub fn step(app: &mut App, direction: Direction) -> bool {
 /// Writes `speed`, snapped to the ladder, to the settings file. A failed write is one notice and
 /// the old value stays in force, because the file is the only copy.
 pub fn remember(app: &mut App, speed: f64) -> bool {
-    match config::write_value(app.paths(), write_section(app), KEY, &word(speed)) {
+    match config::write_value(app.paths(), write_section(app, KEY), KEY, &word(speed)) {
         Ok(()) => true,
         Err(why) => {
             app.show_notice(format!("speed setting not written: {why}"), true);
@@ -131,20 +136,58 @@ fn row(label_text: impl Into<String>, value: impl Into<String>) -> Row {
     }
 }
 
-/// The Emulation page's `SPEED` row, shared by every system.
+/// The Emulation page's `SPEED` rows (#83, #92): the speed ladder, then the frameskip switch.
 pub fn rows(app: &App) -> Vec<Row> {
-    vec![row("Speed", label(speed(app)))]
+    vec![
+        row("Speed", label(speed(app))),
+        Row {
+            label: "Frameskip".to_string(),
+            value: frameskip(app).label().to_string(),
+            kind: RowKind::Toggle,
+            desc: "Auto redraws only a tick that kept time; the emulated frames still run",
+            hotkey: "",
+            systems: Systems::ALL,
+            requires: None,
+            act: None,
+        },
+    ]
 }
 
-/// Steps the Speed row: Enter or Right one stop faster, Left one stop slower.
+/// Steps a row: the Speed row walks the ladder, the Frameskip row flips its two values. Both are
+/// written through `config.toml`, so the row and the next run agree.
 pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
-    if index != 0 {
-        return false;
+    match (index, act) {
+        (0, RowAct::Step(Direction::Left)) => step(app, Direction::Left),
+        (0, RowAct::Step(_) | RowAct::Activate) => step(app, Direction::Right),
+        (1, RowAct::Step(_) | RowAct::Activate) => remember_frameskip(app, frameskip(app).step()),
+        _ => false,
     }
-    match act {
-        RowAct::Step(Direction::Left) => step(app, Direction::Left),
-        RowAct::Step(_) | RowAct::Activate => step(app, Direction::Right),
-        RowAct::Key(_) => false,
+}
+
+/// The frameskip in force (#92): the game's system section first, then `[app]`, then Off. With no
+/// game open the shared key reads, as the speed does.
+pub fn frameskip(app: &App) -> Frameskip {
+    let word = match app.system() {
+        Some(system) => app.setting(system, FRAMESKIP_KEY),
+        None => config::load(app.paths())
+            .config
+            .get(config::APP, FRAMESKIP_KEY)
+            .map(str::to_string),
+    };
+    word.as_deref()
+        .and_then(Frameskip::from_name)
+        .unwrap_or_default()
+}
+
+/// Writes `frameskip`, and reports a failed write as one notice: the file is the only copy.
+pub fn remember_frameskip(app: &mut App, skip: Frameskip) -> bool {
+    let section = write_section(app, FRAMESKIP_KEY);
+    match config::write_value(app.paths(), section, FRAMESKIP_KEY, skip.name()) {
+        Ok(()) => true,
+        Err(why) => {
+            app.show_notice(format!("frameskip setting not written: {why}"), true);
+            false
+        }
     }
 }
 
