@@ -8,9 +8,15 @@
 //! converter is rebuilt for a new rate.
 
 use std::f64::consts::PI;
+use std::fs;
+use std::path::PathBuf;
 
 use tendy_core::{Machine, SystemKind};
+use tendyemu::app::App;
 use tendyemu::audio::{Converter, Mixer, PREFILL_FRAMES, SampleRing, volume_gain};
+use tendyemu::menu::RowAct;
+use tendyemu::paths::Paths;
+use tendyemu::{audio, config};
 
 /// The rate every test card runs at.
 const DEVICE: u32 = 48_000;
@@ -413,4 +419,134 @@ fn fast_forward_drops_sound_and_returns_to_the_prefill() {
         (PREFILL_FRAMES / 2..=PREFILL_FRAMES + 2 * BLOCK).contains(&fill),
         "the queue settled at {fill} frames a second after returning to 1x"
     );
+}
+
+// --------------------------------------------------------------- the channel mute rows (#94)
+
+/// A scratch config folder, removed when the test ends.
+struct Scratch {
+    root: PathBuf,
+}
+
+impl Scratch {
+    fn new(name: &str) -> Scratch {
+        let root =
+            std::env::temp_dir().join(format!("tendyemu-audio-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("the scratch folder is writable");
+        Scratch { root }
+    }
+
+    fn paths(&self) -> Paths {
+        Paths::new(self.root.clone())
+    }
+
+    fn rom(&self, name: &str, bytes: &[u8]) -> PathBuf {
+        let path = self.root.join(name);
+        fs::write(&path, bytes).expect("the scratch ROM is writable");
+        path
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+#[test]
+fn each_game_boy_channel_has_a_mute_row_that_survives_a_restart() {
+    let scratch = Scratch::new("channels-gb");
+    let path = scratch.rom("channels.gb", &gb_rom());
+    let mut app = App::new(scratch.paths());
+    app.open(&path).expect("the built cartridge opens");
+
+    let rows = audio::rows(&app);
+    let labels: Vec<&str> = rows.iter().map(|row| row.label.as_str()).collect();
+    assert_eq!(
+        &labels[2..],
+        &["Pulse 1", "Pulse 2", "Wave", "Noise"],
+        "the four Game Boy channels follow volume and mute"
+    );
+    let index = rows
+        .iter()
+        .position(|row| row.label == "Pulse 2")
+        .expect("the second pulse has a row");
+
+    assert!(audio::on_row(&mut app, index, RowAct::Activate));
+    assert_eq!(
+        config::load(&scratch.paths())
+            .config
+            .get("gb", "channel_pulse2"),
+        Some("false"),
+        "the switch is written under the source's own key"
+    );
+    assert_eq!(audio::rows(&app)[index].value, "Off");
+    // The game keeps playing: the machine runs its frame with the channel off.
+    for _ in 0..3 {
+        app.tick(1.0 / 60.0);
+    }
+    assert!(app.machine().expect("a game runs").frames() > 0);
+
+    // A restart reads the same file and shows the same switch.
+    let mut restarted = App::new(scratch.paths());
+    restarted.open(&path).expect("the cartridge opens again");
+    assert_eq!(
+        audio::rows(&restarted)[index].value,
+        "Off",
+        "the muted channel survives a restart"
+    );
+    assert!(audio::on_row(&mut restarted, index, RowAct::Activate));
+    assert_eq!(
+        config::load(&scratch.paths())
+            .config
+            .get("gb", "channel_pulse2"),
+        Some("true"),
+        "unmuting writes the switch back"
+    );
+    assert_eq!(audio::rows(&restarted)[index].value, "On");
+}
+
+#[test]
+fn the_super_nes_has_one_row_per_dsp_voice() {
+    let scratch = Scratch::new("channels-snes");
+    let path = scratch.rom("channels.sfc", &snes_rom());
+    let mut app = App::new(scratch.paths());
+    app.open(&path).expect("the built cartridge opens");
+
+    let rows = audio::rows(&app);
+    let labels: Vec<&str> = rows.iter().map(|row| row.label.as_str()).collect();
+    let expected = [
+        "Voice 1", "Voice 2", "Voice 3", "Voice 4", "Voice 5", "Voice 6", "Voice 7", "Voice 8",
+    ];
+    assert_eq!(&labels[2..], &expected, "eight DSP voices");
+
+    let index = rows
+        .iter()
+        .position(|row| row.label == "Voice 7")
+        .expect("the seventh voice has a row");
+    assert!(audio::on_row(
+        &mut app,
+        index,
+        RowAct::Step(tendyemu::settings::Direction::Right)
+    ));
+    assert_eq!(
+        config::load(&scratch.paths())
+            .config
+            .get("snes", "channel_voice7"),
+        Some("false"),
+        "a step flips the voice too"
+    );
+}
+
+#[test]
+fn a_core_without_channel_rows_gains_none() {
+    // #94 names the Game Boy and the Super NES; the sound page keeps its two shared rows alone
+    // on the other systems.
+    let scratch = Scratch::new("channels-nes");
+    let path = scratch.rom("channels.nes", &nes_rom());
+    let mut app = App::new(scratch.paths());
+    app.open(&path).expect("the built cartridge opens");
+    assert_eq!(app.system(), Some(SystemKind::Nes));
+    assert_eq!(audio::rows(&app).len(), 2, "volume and mute only");
 }

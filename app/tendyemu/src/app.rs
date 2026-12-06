@@ -663,13 +663,15 @@ impl App {
 
     fn install_machine(
         &mut self,
-        machine: Box<dyn Machine>,
+        mut machine: Box<dyn Machine>,
         system: SystemKind,
         path: Option<&Path>,
         rate: f64,
     ) {
         // §6.4: the old game's battery is written before its core goes away.
         self.write_battery();
+        // #94: the saved channel mask belongs to the new machine before its first frame.
+        audio::open(self, machine.as_mut());
         self.machine = Some(machine);
         self.system = Some(system);
         self.rom = path.map(Path::to_path_buf);

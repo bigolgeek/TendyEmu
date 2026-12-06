@@ -47,7 +47,8 @@ pub const TRIM_MAX: f32 = 0.005;
 /// How hard the fill controller leans: 4 % of the fill error saturates the trim.
 pub const FILL_GAIN: f64 = 0.04;
 
-/// The Audio page's rows, in drawer order (issue #81).
+/// The Audio page's rows, in drawer order (issue #81). The channel rows (#94) follow these two
+/// and are numbered from [`ROWS`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AudioRow {
     Volume,
@@ -86,11 +87,12 @@ pub fn stepped_volume(volume: u8, direction: Direction) -> u8 {
     }
 }
 
-/// The Audio page: the volume slider, then mute. Both are shared rows: the mix is one sound for
-/// every console (issue #81).
+/// The Audio page: the volume slider, mute, then one mute row per channel the running core
+/// answers. Volume and mute are shared rows: the mix is one sound for every console (issue #81).
+/// The channel rows are the running system's own (#94).
 pub fn rows(app: &App) -> Vec<Row> {
     let on_off = if app.muted() { "On" } else { "Off" };
-    vec![
+    let mut rows = vec![
         Row {
             label: "Volume".to_string(),
             value: volume(app).to_string(),
@@ -111,7 +113,104 @@ pub fn rows(app: &App) -> Vec<Row> {
             requires: None,
             act: None,
         },
-    ]
+    ];
+    for name in channel_names(app) {
+        rows.push(Row {
+            label: (*name).to_string(),
+            value: if channel_on(app, name) { "On" } else { "Off" }.to_string(),
+            kind: RowKind::Toggle,
+            desc: "Mute this channel; the game keeps running.",
+            hotkey: "",
+            systems: Systems::ALL,
+            requires: None,
+            act: None,
+        });
+    }
+    rows
+}
+
+/// The channel names the running core answers: four on the Game Boy, eight on the Super NES. The
+/// NES answers its own six, but its per-channel mixer rows are a later lane (#94 names the two).
+pub fn channel_names(app: &App) -> &'static [&'static str] {
+    match app.system() {
+        Some(SystemKind::Gb | SystemKind::Snes) => {
+            app.machine().map_or(&[], |machine| machine.channel_names())
+        }
+        _ => &[],
+    }
+}
+
+/// The `config.toml` key a channel's mute is stored under: the source apps' own names
+/// (`channel_pulse1`, `channel_wave`, `channel_voice1`) (#94).
+pub fn channel_key(name: &str) -> String {
+    let mut key = String::from("channel_");
+    for character in name.chars() {
+        if character.is_ascii_alphanumeric() {
+            key.push(character.to_ascii_lowercase());
+        }
+    }
+    key
+}
+
+/// Whether a channel plays: its own key in the running system's section, on unless stored off.
+pub fn channel_on(app: &App, name: &str) -> bool {
+    let Some(system) = app.system() else {
+        return true;
+    };
+    config::load(app.paths())
+        .config
+        .value(system, &channel_key(name))
+        != Some("false")
+}
+
+/// The mask the settings file asks for, one bit per channel, bit 0 first.
+fn mask(app: &App, names: &[&'static str]) -> u8 {
+    let mut mask = 0u8;
+    for (index, name) in names.iter().enumerate() {
+        if channel_on(app, name) {
+            mask |= 1 << index;
+        }
+    }
+    mask
+}
+
+/// Applies the saved channel mask to a freshly opened machine, so a muted channel stays muted
+/// across a restart and across a game change (#94).
+pub fn open(app: &App, machine: &mut dyn Machine) {
+    if !matches!(machine.kind(), SystemKind::Gb | SystemKind::Snes) {
+        return;
+    }
+    let names = machine.channel_names();
+    if names.is_empty() {
+        return;
+    }
+    machine.set_channel_mask(mask(app, names));
+}
+
+/// A channel row's action: writes the switch where the value is read from, then hands the new
+/// mask to the running core, so the change is heard at once.
+fn toggle_channel(app: &mut App, index: usize) -> bool {
+    let Some(system) = app.system() else {
+        return false;
+    };
+    let Some(name) = channel_names(app).get(index).copied() else {
+        return false;
+    };
+    let key = channel_key(name);
+    let on = !channel_on(app, name);
+    if let Err(why) = config::write_value(app.paths(), system.key(), &key, bool_word(on)) {
+        app.show_notice(format!("channel setting not written: {why}"), true);
+        return false;
+    }
+    let mask = mask(app, channel_names(app));
+    if let Some(machine) = app.machine_mut() {
+        machine.set_channel_mask(mask);
+    }
+    true
+}
+
+fn bool_word(on: bool) -> &'static str {
+    if on { "true" } else { "false" }
 }
 
 /// Writes the mute switch and remembers it in `[app] mute`.
@@ -161,10 +260,17 @@ fn step_volume(app: &mut App, direction: Direction) -> bool {
     }
 }
 
-/// A row action: index 0 steps the volume, index 1 flips mute.
+/// A row action: index 0 steps the volume, index 1 flips mute, and the rows after them are the
+/// running core's channels (#94).
 pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
     let Some(row) = ROWS.get(index).copied() else {
-        return false;
+        // The channel rows follow the two fixed ones; a step or Enter flips the channel.
+        return match act {
+            RowAct::Step(_) | RowAct::Activate => {
+                toggle_channel(app, index.saturating_sub(ROWS.len()))
+            }
+            RowAct::Key(_) => false,
+        };
     };
     match (row, act) {
         (AudioRow::Volume, RowAct::Step(direction)) => step_volume(app, direction),
