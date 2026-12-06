@@ -297,8 +297,9 @@ fn pattern_image(bus: &SysBus) -> Image {
     }
 }
 
-/// The palette's 32 entries as an 8x16 swatch each, and the 64 sprites under them as an 8x8 tile
-/// each in a 16-wide grid.
+/// The palette's 32 entries as an 8x16 swatch each, and the 64 sprites under them as a tile each,
+/// in a 16-wide grid — 8x16 sprites as the 8x16 cell their tile pair fills, 32 to a row so the
+/// panel keeps its size.
 fn palette_image(bus: &SysBus) -> Image {
     let dump = viewer::palette(&bus.ppu);
     let oam = viewer::oam(&bus.ppu);
@@ -308,16 +309,31 @@ fn palette_image(bus: &SysBus) -> Image {
         swatch(&mut rgba, entry * 8, 0, 8, table[usize::from(*index)]);
     }
     let tiles = viewer::pattern_tables(bus.cart());
-    let plane = if bus.ppu.ctrl & 0x08 != 0 { 1 } else { 0 };
+    // $2000 bit 5 draws 8x16 sprites: the sprite is the tile pair its tile byte names, from the
+    // bank that byte's bit 0 picks; bit 3 names the background's bank only (NESdev, "PPU OAM":
+    // 8x16 sprite tile and attribute bytes).
+    let tall = bus.ppu.ctrl & 0x20 != 0;
+    let across = if tall { 32 } else { 16 };
+    let cell = if tall { 16 } else { 8 };
     for sprite in oam.sprites.iter() {
         let palette = dump.sprites[usize::from(sprite.palette())];
-        let tile = tiles.tile(plane, sprite.tile);
-        let x0 = usize::from(sprite.index % 16) * 8;
-        let y0 = 16 + usize::from(sprite.index / 16) * 8;
-        for (y, row) in tile.pixels.iter().enumerate() {
-            for (x, pixel) in row.iter().enumerate() {
-                let colour = table[usize::from(palette[usize::from(*pixel & 3)])];
-                swatch(&mut rgba, x0 + x, y0 + y, 1, colour);
+        let (bank, pair) = if tall {
+            (sprite.pattern_table_16(), sprite.tile_pair_16())
+        } else {
+            (
+                if bus.ppu.ctrl & 0x08 != 0 { 1 } else { 0 },
+                (sprite.tile, sprite.tile),
+            )
+        };
+        let x0 = usize::from(sprite.index) % across * 8;
+        let y0 = 16 + usize::from(sprite.index) / across * cell;
+        for (half, number) in [pair.0, pair.1].iter().take(cell / 8).enumerate() {
+            let tile = tiles.tile(usize::from(bank), *number);
+            for (y, row) in tile.pixels.iter().enumerate() {
+                for (x, pixel) in row.iter().enumerate() {
+                    let colour = table[usize::from(palette[usize::from(*pixel & 3)])];
+                    swatch(&mut rgba, x0 + x, y0 + half * 8 + y, 1, colour);
+                }
             }
         }
     }

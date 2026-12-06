@@ -797,6 +797,48 @@ fn the_tools_panels_read_the_core() {
     );
 }
 
+/// `$2000` bit 5 draws 8x16 sprites: the sprite is the tile pair its OAM tile byte names, fetched
+/// from the bank that byte's bit 0 picks — bit 3 names the background's bank only (NESdev, "PPU
+/// OAM": 8x16 sprite tile and attribute bytes). The panel cell is 8x16, so both halves show.
+#[test]
+fn an_eight_by_sixteen_sprite_shows_both_its_tiles() {
+    let scratch = Scratch::new("oam-8x16");
+    let mut app = scene(&scratch);
+    {
+        let nes = nes_machine(&mut app);
+        // 8x16 sprites, and the background on bank 1: sprite 0's tile byte `$02` still picks
+        // bank 0, where its pair `$02` (solid) and `$03` (empty) live.
+        nes.nes.bus.ppu.ctrl = 0x28;
+    }
+    let image = tendyemu::tools::image(&app, tendyemu::tools::Tool::Palette)
+        .expect("the running NES has a palette and OAM");
+    assert_eq!(
+        (image.width, image.height),
+        (256, 48),
+        "the panel keeps its size"
+    );
+    let at = |x: usize, y: usize| {
+        let at = (y * 256 + x) * 4;
+        [
+            image.rgba[at],
+            image.rgba[at + 1],
+            image.rgba[at + 2],
+            image.rgba[at + 3],
+        ]
+    };
+    // Sprite 0's cell: the pair's first tile is solid colour 3, its second is the empty tile 0.
+    assert_eq!(
+        at(0, 16),
+        colour(0x12),
+        "the top half is the pair's first tile, from bank 0"
+    );
+    assert_eq!(
+        at(0, 24),
+        colour(0x0F),
+        "the bottom half is the pair's second tile, not the first one again"
+    );
+}
+
 #[test]
 fn the_tools_group_is_hidden_without_a_nes() {
     let scratch = Scratch::new("tools-hidden");
