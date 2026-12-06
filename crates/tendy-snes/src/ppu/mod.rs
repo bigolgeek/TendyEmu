@@ -28,7 +28,8 @@ pub use regs::PpuRegs;
 
 use crate::state::{StateError, StateReader, StateWriter};
 use crate::{
-    CGRAM_SIZE, DOTS_PER_LINE, FRAME_PIXELS, HEIGHT, LINES_PER_FRAME, OAM_SIZE, VRAM_SIZE, WIDTH,
+    CGRAM_SIZE, DOTS_PER_LINE, FRAME_PIXELS, HEIGHT, LINES_PER_FRAME, MAX_WIDTH, OAM_SIZE,
+    OVERSCAN_HEIGHT, VRAM_SIZE, WIDTH,
 };
 
 /// One source pixel with everything composition needs, declared once for `layers.rs`,
@@ -103,11 +104,19 @@ pub struct Ppu {
     pub regs: PpuRegs,
     /// The snapshot the line being drawn uses.
     pub latched: PpuRegs,
-    /// 57 344 BGR555 words, reused every frame.
+    /// BGR555, `frame_w * frame_h` words, reused every frame; the size is the frame's own.
     pub frame: Vec<u16>,
+    /// Dots in this frame: 256, or 512 with high resolution on.
+    pub frame_w: usize,
+    /// Lines in this frame: 224, or 239 with overscan on.
+    pub frame_h: usize,
+    /// True for modes 5 and 6, whose BG layers are fetched at 512 dots and de-interleaved into the
+    /// two screens (snes.nesdev.org "Backgrounds"/"High resolution"); false for the pseudo-hires
+    /// of the other modes, where both screens sample the same 256 dots.
+    pub hires_split: bool,
     pub main: [Pixel; WIDTH],
     pub sub: [Pixel; WIDTH],
-    pub line_out: [u16; WIDTH],
+    pub line_out: [u16; MAX_WIDTH],
     /// Dot inside the line; `line` is the V counter.
     pub dot: u16,
     pub line: u16,
@@ -155,9 +164,12 @@ impl Ppu {
             regs: PpuRegs::default(),
             latched: PpuRegs::default(),
             frame: vec![0; FRAME_PIXELS],
+            frame_w: WIDTH,
+            frame_h: HEIGHT,
+            hires_split: false,
             main: [Pixel::default(); WIDTH],
             sub: [Pixel::default(); WIDTH],
-            line_out: [0; WIDTH],
+            line_out: [0; MAX_WIDTH],
             dot: 0,
             line: 0,
             field: false,
@@ -202,8 +214,13 @@ impl Ppu {
         if self.dot == 0 {
             events |= LineEvents::START;
             // steps 1-8. Lines 0 and 225-261 are the OBJ-prefetch and V-blank lines; nothing is
-            // visible there, and step 8 only writes `frame` for 1..=224.
-            if (1..=224).contains(&self.line) {
+            // visible there, and step 8 only writes `frame` for the visible rows. The frame's size
+            // is sampled on its first visible line, so a mode or `SETINI` write in the preceding
+            // v-blank applies to this frame and nothing changes size mid-frame.
+            if self.line == 1 {
+                self.sample_frame_size();
+            }
+            if self.line >= 1 && usize::from(self.line) <= self.frame_h {
                 self.render_line();
             }
             // The overflow flags are set during evaluation and cleared at V=0.
@@ -265,6 +282,30 @@ impl Ppu {
         }
         sprites::draw(self);
         colour::compose(self);
+    }
+
+    /// Sizes this frame from `BGMODE` and `SETINI` as they stand on its first visible line.
+    ///
+    /// snes.nesdev.org "Backgrounds"/"High resolution": high resolution is forced in modes 5 and 6
+    /// and selectable elsewhere with SETINI bit 3, which "doubles the horizontal output resolution
+    /// from 256 to 512 pixels"; SETINI bit 2 "enables the full 239 line picture instead of only
+    /// 224". The mode is read here rather than per line because a frame has one width: a switch
+    /// written during v-blank applies whole to the next frame, which is what a game means by it.
+    fn sample_frame_size(&mut self) {
+        let mode = self.regs.bgmode & 0x07;
+        let split = matches!(mode, 5 | 6);
+        let hires = split || self.regs.setini & 0x08 != 0;
+        self.hires_split = split;
+        self.frame_w = if hires { MAX_WIDTH } else { WIDTH };
+        self.frame_h = if self.regs.setini & 0x04 != 0 {
+            OVERSCAN_HEIGHT
+        } else {
+            HEIGHT
+        };
+        let len = self.frame_w * self.frame_h;
+        if self.frame.len() != len {
+            self.frame.resize(len, 0);
+        }
     }
 
     /// `$2100`-`$213F` as an offset from `$2100`. Write-only ports are stored, never read back.
@@ -362,8 +403,13 @@ impl Ppu {
     }
 
     pub fn frame(&self) -> &[u16] {
-        debug_assert_eq!(self.frame.len(), WIDTH * HEIGHT);
+        debug_assert_eq!(self.frame.len(), self.frame_w * self.frame_h);
         &self.frame
+    }
+
+    /// The size of the picture in `frame()`: 256x224, 512x224, 256x239 or 512x239.
+    pub fn frame_size(&self) -> (usize, usize) {
+        (self.frame_w, self.frame_h)
     }
 
     /// Resets the H/V counter latch and the two read flip-flops (`$213F`).

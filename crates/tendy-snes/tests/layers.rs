@@ -1,7 +1,6 @@
 //! `tests/layers.rs` — modes 0-7, the priority chart, windows, colour math, mosaic, offset-per-tile,
-//! the 256-pixel rendering of modes 5/6 and the next-line rule.
+//! the 512-dot rendering of modes 5/6 and the next-line rule.
 
-use tendy_snes::WIDTH;
 use tendy_snes::ppu::Ppu;
 
 /// Dots in a line; four master clocks each.
@@ -24,8 +23,9 @@ fn at_line(ppu: &mut Ppu, line: u16) {
 
 /// The finished frame row for screen line `line` (1..=224).
 fn row_of(ppu: &Ppu, line: u16) -> Vec<u16> {
-    let start = (usize::from(line) - 1) * WIDTH;
-    ppu.frame[start..start + WIDTH].to_vec()
+    let width = ppu.frame_w;
+    let start = (usize::from(line) - 1) * width;
+    ppu.frame[start..start + width].to_vec()
 }
 
 /// A PPU with brightness 15, so a colour's value is not scaled.
@@ -976,16 +976,18 @@ mod layers {
         put_entry(&mut ppu, 0x1000, 0, 1, 0x60);
         ppu.write(0x2C, 0x01); // BG1 on the main screen
 
-        // Output pixel x is source pixel 2x (the hi-res half-resolution rule of the design), so output
-        // 0, 4, 8 and 12 sample source columns 0, 8, 16 and 24: the two halves of map entry 0 and
-        // then the two halves of map entry 1.
+        // The frame is 512 dots wide and BG1's dots are de-interleaved across it: output 0, 8, 16
+        // and 24 are source dots 0, 8, 16 and 24, the two halves of map entry 0 and then the two
+        // halves of map entry 1 (snes.nesdev.org "Backgrounds"/"High resolution").
         at_line(&mut ppu, 1);
         let top = row_of(&ppu, 1);
+        assert_eq!(top.len(), 512, "mode 5 is a 512-dot frame");
         assert_eq!(
-            (top[0], top[4], top[8], top[12]),
+            (top[0], top[8], top[16], top[24]),
             (0x001F, 0x03E0, 0x7C00, 0x0003),
-            "mode 5 with the size bit clear is 16x8: pixels 0-7 are entry 0's N and N+1, and pixels \
-             8-15 start map entry 1 — fullsnes \"Backgrounds\", \"replaced with a 16x8 pixel tile mode\""
+            "mode 5 with the size bit clear is 16x8: dots 0-7 are entry 0's N and N+1, and dots \
+             16-31 start map entry 1 — fullsnes \"Backgrounds\", \"replaced with a 16x8 pixel tile \
+             mode\""
         );
         // 16x8, not 16x16: line 9 is the next map row, so it reads entry $60, not entry 0's
         // bottom half ($20).
@@ -997,27 +999,76 @@ mod layers {
         );
     }
 
-    /// the `UNVERIFIED:` row: modes 5 and 6 render the main screen's even dot, so a one-pixel
-    /// checkerboard collapses to the even columns.
+    /// Modes 5 and 6 are forced high resolution: the frame is 512 dots, an even dot of the layer is
+    /// drawn on the main screen and an odd dot on the sub, and the composed row interleaves them
+    /// (snes.nesdev.org "Backgrounds"/"High resolution": "the background layers are automatically
+    /// de-interleaved into the main and sub-screens, rendering each tile at half its usual width,
+    /// but with twice the density of pixels").
     #[test]
-    fn mode5_renders_at_half_horizontal_resolution() {
+    fn mode5_is_512_wide_and_de_interleaves_the_layer() {
         let mut ppu = new_ppu();
         ppu.write(0x05, 0x05); // mode 5
         map_base(&mut ppu, 0, 0x400);
-        // A mode-5 entry is 16x8, so the tilemap must show the same checkerboard in
-        // both halves: tile 1 is the entry's N and tile 2 its N+1.
+        // One 16x8 entry: tile 1 (dots 0-7) alternates colour 1/2 per dot, tile 2 (dots 8-15) is
+        // colour 3 everywhere.
         column_tile(&mut ppu, 0, 1, 4, &[1, 2, 1, 2, 1, 2, 1, 2]);
-        column_tile(&mut ppu, 0, 2, 4, &[1, 2, 1, 2, 1, 2, 1, 2]);
+        solid_tile(&mut ppu, 0, 2, 4, 3);
         fill_map(&mut ppu, 0x400, 1);
         set_colour(&mut ppu, 1, 0x001F);
         set_colour(&mut ppu, 2, 0x03E0);
-        ppu.write(0x2C, 0x01);
+        set_colour(&mut ppu, 3, 0x7C00);
+        ppu.write(0x2C, 0x01); // BG1 on the main screen
+        ppu.write(0x2D, 0x01); // and on the sub screen, where the odd dots go
         at_line(&mut ppu, 120);
         let row = row_of(&ppu, 120);
-        assert_eq!(row.len(), 256);
+        assert_eq!(row.len(), 512, "mode 5 forces the 512-dot picture");
+        assert_eq!(
+            &row[0..4],
+            &[0x001F, 0x03E0, 0x001F, 0x03E0],
+            "output 2n is the main screen's dot 2n, output 2n+1 the sub screen's dot 2n+1"
+        );
+        assert_eq!(
+            &row[8..16],
+            &[0x7C00; 8],
+            "dots 8-15 are the entry's second half, tile N+1"
+        );
+        assert_eq!(
+            &row[16..20],
+            &[0x001F, 0x03E0, 0x001F, 0x03E0],
+            "dot 16 starts the next 16-dot entry, back at tile N"
+        );
+    }
+
+    /// The 512-dot row is the layer at full width: the left and right 256 output columns are the
+    /// left and right halves of the 512-dot tilemap, not one half repeated (#68).
+    #[test]
+    fn mode5_left_and_right_halves_differ() {
+        let mut ppu = new_ppu();
+        ppu.write(0x05, 0x05);
+        map_base(&mut ppu, 0, 0x400);
+        solid_tile(&mut ppu, 0, 1, 4, 1);
+        solid_tile(&mut ppu, 0, 2, 4, 1);
+        solid_tile(&mut ppu, 0, 3, 4, 3);
+        solid_tile(&mut ppu, 0, 4, 4, 3);
+        set_colour(&mut ppu, 1, 0x001F);
+        set_colour(&mut ppu, 3, 0x7C00);
+        // A mode-5 entry is 16 dots wide and covers its tile and the N+1 neighbour, so each half
+        // is painted with the pair: entries 0-15 are tiles 1/2, entries 16-31 are tiles 3/4.
+        for column in 0..32 {
+            let tile = if column < 16 { 1 } else { 3 };
+            put_map(&mut ppu, 0x400, column, tile);
+        }
+        ppu.write(0x2C, 0x01);
+        ppu.write(0x2D, 0x01);
+        at_line(&mut ppu, 120);
+        let row = row_of(&ppu, 120);
         assert!(
-            row.iter().all(|&pixel| pixel == 0x001F),
-            "every output pixel is the even dot of its pair: odd source columns never appear"
+            row[0..256].iter().all(|&pixel| pixel == 0x001F),
+            "the left 256 columns are tilemap entries 0-15"
+        );
+        assert!(
+            row[256..].iter().all(|&pixel| pixel == 0x7C00),
+            "the right 256 columns are tilemap entries 16-31"
         );
     }
 

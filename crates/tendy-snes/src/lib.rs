@@ -10,6 +10,15 @@ pub const WIDTH: usize = 256;
 pub const HEIGHT: usize = 224;
 /// Picture size in pixels: 57 344.
 pub const FRAME_PIXELS: usize = WIDTH * HEIGHT;
+/// The widest picture: 512 dots when high resolution is on (BGMODE 5/6, or SETINI bit 3 for the
+/// other modes — snes.nesdev.org "PPU registers", SETINI: "doubles the horizontal output
+/// resolution from 256 to 512 pixels").
+pub const MAX_WIDTH: usize = 2 * WIDTH;
+/// The tallest picture: 239 lines with overscan (snes.nesdev.org "PPU registers", SETINI bit 2:
+/// "enables the full 239 line picture ... instead of only 224").
+pub const OVERSCAN_HEIGHT: usize = 239;
+/// Bytes the largest picture takes as RGBA8888 (four bytes a pixel).
+pub const MAX_FRAME_BYTES: usize = MAX_WIDTH * OVERSCAN_HEIGHT * 4;
 /// The master clock, 21.47727 MHz.
 pub const MASTER_CLOCK_HZ: u32 = 21_477_272;
 /// Dots in a line: 1364 master clocks / 4.

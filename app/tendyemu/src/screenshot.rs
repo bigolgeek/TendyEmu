@@ -277,6 +277,25 @@ mod tests {
     }
 
     #[test]
+    fn a_512_by_239_frame_is_written_at_its_own_size() {
+        // #68: the two new SNES picture shapes go through the same writer, sized by the frame.
+        let dir = scratch("hires");
+        let path = dir.join("frame.png");
+        let rgba = vec![0x1Fu8; 512 * 239 * 4];
+        write_png(&path, 512, 239, &rgba).expect("the picture is written");
+        let written = std::fs::read(&path).expect("the PNG is written");
+        assert_eq!(
+            u32::from_be_bytes([written[16], written[17], written[18], written[19]]),
+            512
+        );
+        assert_eq!(
+            u32::from_be_bytes([written[20], written[21], written[22], written[23]]),
+            239
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn the_name_is_the_stem_and_the_index() {
         let path = screenshot_path(Path::new("roms"), Path::new("Tetris.gb"), 3);
         assert_eq!(path.file_name().unwrap().to_string_lossy(), "Tetris-3.png");
