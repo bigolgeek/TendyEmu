@@ -57,16 +57,19 @@ fn gb_rom() -> Vec<u8> {
 }
 
 #[test]
-fn the_audio_page_is_volume_then_mute() {
+fn the_audio_page_is_volume_then_mute_then_rate() {
     let scratch = Scratch::new("rows");
     let app = App::new(scratch.paths());
     let rows = audio::rows(&app);
-    assert_eq!(rows.len(), 2);
+    assert_eq!(rows.len(), 3);
     assert_eq!(rows[0].label, "Volume");
     assert_eq!(rows[0].value, "100");
     assert_eq!(rows[1].label, "Mute");
     assert_eq!(rows[1].value, "Off");
     assert_eq!(rows[1].hotkey, "M");
+    // #95: the sound card's rate, Auto unless the player picks one.
+    assert_eq!(rows[2].label, "Sample rate");
+    assert_eq!(rows[2].value, "Auto");
     for row in &rows {
         assert!(row.systems.all(), "{} is shared by every system", row.label);
     }
