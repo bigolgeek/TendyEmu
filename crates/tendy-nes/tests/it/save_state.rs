@@ -208,3 +208,30 @@ fn a_state_from_the_previous_layout_version_is_rejected() {
         "a rejected state must not touch the machine"
     );
 }
+
+/// Layout 12 was the last one that carried the bus's dead second-DMA-page byte. A state written
+/// then must be refused on its version, not read field by field into the shorter layout where the
+/// following latch and counter bytes would land in the removed slot (#135).
+#[test]
+fn a_state_from_the_second_dma_page_layout_is_refused_by_version() {
+    let rom = nop_nrom();
+    let mut a = Nes::new(&rom).unwrap();
+    for _ in 0..200 {
+        a.step();
+    }
+    let mut old = a.save_state();
+
+    let mut b = Nes::new(&rom).unwrap();
+    for _ in 0..50 {
+        b.step();
+    }
+    let before = b.save_state();
+    old[4..6].copy_from_slice(&12u16.to_le_bytes());
+
+    assert_eq!(b.load_state(&old), Err(StateError::BadVersion(12)));
+    assert_eq!(
+        b.save_state(),
+        before,
+        "a rejected state must not touch the machine"
+    );
+}

@@ -670,6 +670,19 @@ impl App {
             mut machine,
             notice: built_notice,
         } = built;
+        // #138: the drawer's Region row retimes a machine the user placed on another TV system.
+        // The header's own answer is the default (`auto` keeps it), and this runs before the
+        // first tick, when the PPU is still on line 0, so the frame geometry starts exactly as it
+        // would at power-on.
+        if detected.system == SystemKind::Nes
+            && let Some(region) = self
+                .setting(SystemKind::Nes, "region")
+                .as_deref()
+                .and_then(tendy_nes::cart::Region::from_choice)
+            && let Some(nes) = machine.as_any_mut().downcast_mut::<tendy_nes::NesMachine>()
+        {
+            nes.nes.bus.set_region(region);
+        }
         let rate = machine.frame_rate();
         machine.set_sample_rate(self.sample_rate);
         let sgb_notice = self.attach_sgb(machine.as_mut());

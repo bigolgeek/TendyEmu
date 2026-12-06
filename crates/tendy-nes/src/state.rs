@@ -52,7 +52,8 @@ pub const STATE_MAGIC: [u8; 4] = *b"NESS";
 /// count and strobe) inserted between the Four Score block and the expansion block.
 /// 12: MMC1 SOROM/SXROM PRG-RAM grew from 8 KiB to 16/32 KiB, paged from the CHR register,
 /// so the cartridge block's length differs.
-pub const STATE_VERSION: u16 = 12;
+/// 13: the bus's dead second OAM-DMA page byte no longer reaches the file (one page per `$4014`).
+pub const STATE_VERSION: u16 = 13;
 
 /// 64-bit FNV-1a, used to tie a state to its ROM.
 pub fn fnv1a64(bytes: &[u8]) -> u64 {

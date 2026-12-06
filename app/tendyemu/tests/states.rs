@@ -193,6 +193,13 @@ fn slot_files_named_as_source_apps() {
         ),
         (SystemKind::Nes, "roms/SMB.nes", 1, "SMB.state", "SMB.png"),
         (
+            SystemKind::Nes,
+            "roms/SMB.nes",
+            2,
+            "SMB-2.state",
+            "SMB-2.png",
+        ),
+        (
             SystemKind::Snes,
             "roms/Zelda.sfc",
             5,
@@ -225,7 +232,7 @@ fn slot_files_named_as_source_apps() {
     // The counts are the source apps' own.
     assert_eq!(states::slot_count(SystemKind::Gb), 9);
     assert_eq!(states::slot_count(SystemKind::Gba), 9);
-    assert_eq!(states::slot_count(SystemKind::Nes), 1);
+    assert_eq!(states::slot_count(SystemKind::Nes), 9);
     assert_eq!(states::slot_count(SystemKind::Snes), 5);
     assert_eq!(states::slot_count(SystemKind::N64), 5);
     // The stem survives a cartridge file with a longer extension.
@@ -633,4 +640,75 @@ fn state_over_64_mib_is_refused() {
         .expect("the running game stays open")
         .save_state();
     assert_eq!(after, before);
+}
+
+/// A second save over a filled slot keeps the state it replaced, as one backup file beside it, on
+/// every system: the old bytes survive a mistimed `F5` (#141).
+#[test]
+fn overwriting_a_slot_keeps_one_backup() {
+    let scratch = Scratch::new("backup");
+    let paths = scratch.paths();
+    for (system, name, bytes) in [
+        (SystemKind::Nes, "backup.nes", nes_rom()),
+        (SystemKind::Snes, "backup.sfc", snes_rom()),
+    ] {
+        let rom = scratch.rom(name, &bytes);
+        let mut app = App::new(paths.clone());
+        app.open(&rom)
+            .unwrap_or_else(|why| panic!("{name} opens: {why}"));
+        for _ in 0..2 {
+            app.tick(1.0 / 60.0);
+        }
+        let first = app
+            .machine_mut()
+            .expect("an open game has a machine")
+            .save_state();
+        states::save_slot(&mut app, 1).unwrap_or_else(|why| panic!("{name} saves: {why}"));
+
+        for _ in 0..2 {
+            app.tick(1.0 / 60.0);
+        }
+        let second = app
+            .machine_mut()
+            .expect("an open game has a machine")
+            .save_state();
+        assert_ne!(first, second, "{name}: precondition, the two states differ");
+        states::save_slot(&mut app, 1).unwrap_or_else(|why| panic!("{name} re-saves: {why}"));
+
+        let slot = states::state_path(&paths, system, &rom, 1);
+        let backup = states::backup_path(&slot);
+        assert!(backup.is_file(), "{name}: {}", backup.display());
+        let live = fs::read(&slot).expect("the slot file");
+        let kept = fs::read(&backup).expect("the backup file");
+        assert_eq!(
+            unwrap(&live, system),
+            Ok(&second[..]),
+            "{name}: the new state"
+        );
+        assert_eq!(
+            unwrap(&kept, system),
+            Ok(&first[..]),
+            "{name}: the state it replaced"
+        );
+
+        // One backup only: a third save replaces the backup with the second save's state.
+        for _ in 0..2 {
+            app.tick(1.0 / 60.0);
+        }
+        states::save_slot(&mut app, 1).unwrap_or_else(|why| panic!("{name} saves again: {why}"));
+        assert_eq!(
+            unwrap(&fs::read(&backup).expect("the backup file"), system),
+            Ok(&second[..]),
+            "{name}: the backup tracks the state that was just replaced"
+        );
+        assert_eq!(
+            fs::read_dir(backup.parent().expect("states folder"))
+                .expect("the states folder")
+                .filter_map(Result::ok)
+                .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "bak"))
+                .count(),
+            1,
+            "{name}: exactly one backup file"
+        );
+    }
 }

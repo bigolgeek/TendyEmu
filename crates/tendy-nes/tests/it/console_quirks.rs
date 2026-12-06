@@ -87,6 +87,11 @@ const FOUR_SCORE_STATE_BYTES: usize = 9;
 const POWER_PAD_STATE_BYTES: usize = 14;
 /// The expansion-port block, last: a kind byte and a u16 length, no payload with nothing attached.
 const EXPANSION_STATE_BYTES: usize = 3;
+/// The bus bytes after the second-DMA-page slot that `STATE_VERSION` 13 removed: `cycles` (u64),
+/// the five per-cycle latches, the strobe byte and `last_2007` (u64).
+const AFTER_SECOND_DMA_PAGE: usize = 8 + 5 + 1 + 8;
+/// The removed slot itself: a `None` `opt_u8` wrote one presence byte.
+const SECOND_DMA_PAGE_BYTES: usize = 1;
 /// Drained APU samples over the two frames, as `f32::to_bits`.
 const PINNED_AUDIO_SAMPLES: usize = 1408;
 const PINNED_AUDIO: u64 = 0xeade_e4a5_a00f_c38b;
@@ -216,10 +221,11 @@ fn default_path_reproduces_the_pre_s2_bytes() {
                 + ZAPPER_STATE_BYTES
                 + FOUR_SCORE_STATE_BYTES
                 + POWER_PAD_STATE_BYTES
-                + EXPANSION_STATE_BYTES,
+                + EXPANSION_STATE_BYTES
+                - SECOND_DMA_PAGE_BYTES,
             "{label}: save_state length"
         );
-        assert_eq!(&got.state[4..6], &[12, 0], "{label}: STATE_VERSION 12");
+        assert_eq!(&got.state[4..6], &[13, 0], "{label}: STATE_VERSION 13");
         assert_eq!(
             got.state[WARMUP_STATE_OFFSET], 0,
             "{label}: a default console's warm-up is off"
@@ -255,14 +261,25 @@ fn default_path_reproduces_the_pre_s2_bytes() {
 
 /// A `save_state()` with the later additions undone: the appended `Ppu.warmup` byte, the 32
 /// `Ppu.oam_stamp` values, the `Ppu.glitch_2006` tag byte and the two trailing device blocks
-/// (the paddle, the Zapper) dropped, and `STATE_VERSION` put back to 1. Equals the
-/// pre-warm-up state minus the one-byte `Apu.frame_irq_new` that was removed (the v9 shrink), so it
-/// is not byte for byte the pre-warm-up state.
+/// (the paddle, the Zapper) dropped, the bus's removed second-DMA-page slot put back as the zero
+/// presence byte it always was, and `STATE_VERSION` put back to 1. Equals the pre-warm-up state
+/// minus the one-byte `Apu.frame_irq_new` that was removed (the v9 shrink), so it is not byte for
+/// byte the pre-warm-up state.
 fn state_without_the_quirk_fields(state: &[u8]) -> Vec<u8> {
     let mut v = Vec::with_capacity(PINNED_STATE_LEN);
+    // Where layout 13's removed slot sat, between `oam_page` and `cycles`.
+    let page_slot = state.len()
+        - PADDLE_STATE_BYTES
+        - ZAPPER_STATE_BYTES
+        - FOUR_SCORE_STATE_BYTES
+        - POWER_PAD_STATE_BYTES
+        - EXPANSION_STATE_BYTES
+        - AFTER_SECOND_DMA_PAGE;
     v.extend_from_slice(&state[..WARMUP_STATE_OFFSET]);
+    v.extend_from_slice(&state[GLITCH_2006_STATE_OFFSET + GLITCH_2006_STATE_BYTES..page_slot]);
+    v.push(0);
     v.extend_from_slice(
-        &state[GLITCH_2006_STATE_OFFSET + GLITCH_2006_STATE_BYTES
+        &state[page_slot
             ..state.len()
                 - PADDLE_STATE_BYTES
                 - ZAPPER_STATE_BYTES

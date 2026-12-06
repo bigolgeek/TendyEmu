@@ -147,6 +147,13 @@ const NES_KEYS: &[Spec] = &[
     spec("rewind_seconds", Kind::Int, "10"),
     spec("random_mapper", Kind::Bool, "false"),
     spec("overclock", Kind::Int, "0"),
+    // #138: the TV system a cartridge runs as. `auto` reads the header (NES 2.0 byte 12) and
+    // keeps today's behaviour; the others retime an image whose header cannot say (iNES 1.0).
+    spec(
+        "region",
+        Kind::Choice(&["auto", "ntsc", "pal", "dendy"]),
+        "auto",
+    ),
     spec("sprite_limit", Kind::Bool, "true"),
     spec("run_ahead", Kind::Int, "0"),
     spec("four_score", Kind::Bool, "false"),

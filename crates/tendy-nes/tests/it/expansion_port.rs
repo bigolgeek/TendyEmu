@@ -103,7 +103,7 @@ fn state_round_trips_and_detached_block_is_three_zero_bytes() {
     let mut nes = console();
     nes.run_frame();
     let plain = nes.save_state();
-    assert_eq!(&plain[4..6], &[12, 0], "STATE_VERSION 12");
+    assert_eq!(&plain[4..6], &[13, 0], "STATE_VERSION 13");
     assert_eq!(plain[plain.len() - 3..], [0, 0, 0], "kind 0, length 0");
 
     nes.bus.expansion = ExpansionDevice::Fixed {

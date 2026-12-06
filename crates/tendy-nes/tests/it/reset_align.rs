@@ -94,6 +94,11 @@ fn default_reset_path_is_byte_identical() {
     const POWER_PAD_STATE_BYTES: usize = 14;
     /// The expansion-port block: kind byte and u16 length.
     const EXPANSION_STATE_BYTES: usize = 3;
+    /// The bus bytes after the second-DMA-page slot that `STATE_VERSION` 13 removed: `cycles`
+    /// (u64), the five per-cycle latches, the strobe byte and `last_2007` (u64).
+    const AFTER_SECOND_DMA_PAGE: usize = 8 + 5 + 1 + 8;
+    /// The removed slot itself: a `None` `opt_u8` wrote one presence byte.
+    const SECOND_DMA_PAGE_BYTES: usize = 1;
     /// All device blocks, stripped together, in write order: paddle, Zapper, Four Score, Power Pad,
     /// expansion.
     const DEVICE_STATE_BYTES: usize = PADDLE_STATE_BYTES
@@ -103,14 +108,17 @@ fn default_reset_path_is_byte_identical() {
         + EXPANSION_STATE_BYTES;
 
     /// The state with the later additions undone: the appended `warmup` byte and stamps dropped,
-    /// the Zapper's trailing device block dropped and the version field put back to 1. Must equal
-    /// the pre-warm-up bytes exactly.
+    /// the Zapper's trailing device block dropped, the second-DMA-page slot a later layout removed
+    /// put back as the `None` presence byte it always was, and the version field put back to 1.
+    /// Must equal the pre-warm-up bytes exactly.
     fn without_quirk_fields(state: &[u8]) -> Vec<u8> {
         let mut v = Vec::with_capacity(PIN_STATE_LEN);
+        // Where layout 13's removed slot sat, between `oam_page` and `cycles`.
+        let page_slot = state.len() - DEVICE_STATE_BYTES - AFTER_SECOND_DMA_PAGE;
         v.extend_from_slice(&state[..WARMUP_STATE_OFFSET]);
-        v.extend_from_slice(
-            &state[WARMUP_STATE_OFFSET + QUIRK_STATE_BYTES..state.len() - DEVICE_STATE_BYTES],
-        );
+        v.extend_from_slice(&state[WARMUP_STATE_OFFSET + QUIRK_STATE_BYTES..page_slot]);
+        v.push(0);
+        v.extend_from_slice(&state[page_slot..state.len() - DEVICE_STATE_BYTES]);
         v[4] = 1;
         v
     }
@@ -127,7 +135,7 @@ fn default_reset_path_is_byte_identical() {
     let state = nes.save_state();
     assert_eq!(
         state.len(),
-        PIN_STATE_LEN + QUIRK_STATE_BYTES + DEVICE_STATE_BYTES,
+        PIN_STATE_LEN + QUIRK_STATE_BYTES + DEVICE_STATE_BYTES - SECOND_DMA_PAGE_BYTES,
         "save_state length"
     );
     assert_eq!(
@@ -157,7 +165,7 @@ fn default_reset_path_is_byte_identical() {
     let state = nes.save_state();
     assert_eq!(
         state.len(),
-        PIN_STATE_LEN + QUIRK_STATE_BYTES + DEVICE_STATE_BYTES,
+        PIN_STATE_LEN + QUIRK_STATE_BYTES + DEVICE_STATE_BYTES - SECOND_DMA_PAGE_BYTES,
         "save_state length after reset"
     );
     assert_eq!(
