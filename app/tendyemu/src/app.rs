@@ -74,6 +74,8 @@ pub struct App {
     /// Reset-button presses since the game opened (#111): the index `[nes] reset_align = random`
     /// draws its phase from, so a seed replays the same sequence of resets.
     nes_resets: u32,
+    /// The NES code/data, lag and profiler logs, empty until one is started (#114).
+    pub(crate) logs: crate::nes_log::Logs,
 }
 
 impl App {
@@ -107,6 +109,7 @@ impl App {
             refusal: None,
             sample_rate: audio::SAMPLE_RATE,
             nes_resets: 0,
+            logs: crate::nes_log::Logs::default(),
         }
     }
 
@@ -183,11 +186,11 @@ impl App {
             return false;
         }
         {
-            let Some(machine) = self.machine.as_mut() else {
+            if self.machine.is_none() {
                 return false;
-            };
+            }
             self.picture = None;
-            machine.run_frame();
+            self.run_frame_once();
         }
         self.run_hooks();
         audio::clear();
@@ -717,7 +720,7 @@ impl App {
         machine.set_sample_rate(self.sample_rate);
         let sgb_notice = self.attach_sgb(machine.as_mut());
 
-        self.install_machine(machine, detected.system, path, rate);
+        let device_notice = self.install_machine(machine, detected.system, path, rate);
 
         let body = path.and_then(|path| {
             let ext = self
@@ -747,9 +750,15 @@ impl App {
             self.recents = list;
         }
         let open_notice = if detected.system == SystemKind::N64 {
-            sgb_notice.or(detected.notice).or(built_notice)
+            sgb_notice
+                .or(built_notice)
+                .or(detected.notice)
+                .or(device_notice)
         } else {
-            sgb_notice.or(built_notice).or(detected.notice)
+            sgb_notice
+                .or(device_notice)
+                .or(built_notice)
+                .or(detected.notice)
         };
         self.show_notice(
             open_notice.unwrap_or_else(|| format!("{} opened", detected.system.display_name())),
@@ -764,7 +773,10 @@ impl App {
         let system = machine.kind();
         let rate = machine.frame_rate();
         machine.set_sample_rate(self.sample_rate);
-        self.install_machine(machine, system, path, rate);
+        let device_notice = self.install_machine(machine, system, path, rate);
+        if let Some(line) = device_notice {
+            self.show_notice(line, true);
+        }
         self.refresh();
     }
 
@@ -774,7 +786,10 @@ impl App {
         system: SystemKind,
         path: Option<&Path>,
         rate: f64,
-    ) {
+    ) -> Option<String> {
+        // #114: a log belongs to the game it was started on, so it is stopped and written while
+        // that game's bus and file name still exist; the new game starts with every log off.
+        let logs_notice = self.stop_logs();
         // §6.4: the old game's battery is written before its core goes away.
         self.write_battery();
         // #94: the saved channel mask belongs to the new machine before its first frame.
@@ -796,6 +811,10 @@ impl App {
         self.apply_video();
         // #98: a Game Boy opens on the cable the settings name.
         crate::link::on_open(self);
+        // The cabinet (and, later, the ports' devices) is configuration: plug it in before the
+        // first frame, not on the first drawer visit. A refusal is the caller's one line to show;
+        // the logs written on the way in come first, as a silent write is worse than a device line.
+        logs_notice.or(crate::nes::open(self))
     }
 
     /// Applies the drawer's video rows to the running NES picture: the overscan crop, the
@@ -854,8 +873,43 @@ impl App {
         self.refresh();
     }
 
-    /// Writes the running game's battery (and Controller Paks, when present).
+    /// Stops every running NES log against the machine that is going away and says what it wrote
+    /// (#114). A stop that fails keeps its reason instead of claiming a write; every log is off
+    /// afterwards, so the next game starts clean.
+    fn stop_logs(&mut self) -> Option<String> {
+        let mut said = Vec::new();
+        for log in [
+            crate::nes_log::Log::Code,
+            crate::nes_log::Log::Lag,
+            crate::nes_log::Log::Profile,
+        ] {
+            if !self.logs.running(log) {
+                continue;
+            }
+            let machine = self
+                .machine
+                .as_mut()
+                .and_then(|machine| machine.as_any_mut().downcast_mut::<tendy_nes::NesMachine>());
+            match self.logs.stop(log, machine) {
+                Ok(()) => {
+                    let beside = crate::nes_log::beside(self.rom.as_deref(), log.suffix())
+                        .map(|file| format!(": {}", file.display()))
+                        .unwrap_or_default();
+                    said.push(format!("{} stopped and written{beside}", log.name()));
+                }
+                Err(why) => said.push(why),
+            }
+        }
+        (!said.is_empty()).then(|| said.join("; "))
+    }
+
+    /// Writes the running game's battery (and Controller Paks, when present), and stops and writes
+    /// any running log: this is the last point at which the machine still exists, so it serves a
+    /// close, a quit and the window loop's own exit (#114).
     pub fn write_battery(&mut self) {
+        if let Some(said) = self.stop_logs() {
+            self.show_notice(said, false);
+        }
         let (Some(system), Some(rom)) = (self.system, self.rom.clone()) else {
             return;
         };
@@ -933,10 +987,10 @@ impl App {
         let due = self.pacer.frames_due_at(dt, speed);
         let mut ran = 0;
         for _ in 0..due {
-            if let Some(machine) = self.machine.as_mut() {
+            if self.machine.is_some() {
                 // A real frame takes the screen back from a rewind step's picture (#128).
                 self.picture = None;
-                machine.run_frame();
+                self.run_frame_once();
                 ran += 1;
             }
             self.run_hooks();
@@ -959,6 +1013,61 @@ impl App {
         ran
     }
 
+    /// Runs one frame of the open game through the NES log hooks (#114): the lag CSV is sampled
+    /// around the frame, and the cycle profiler, when it runs, does the stepping itself. Every
+    /// other system, and every frame with no log on, takes the plain path.
+    fn run_frame_once(&mut self) {
+        let Some(machine) = self.machine.as_mut() else {
+            return;
+        };
+        let Some(nes) = machine.as_any_mut().downcast_mut::<tendy_nes::NesMachine>() else {
+            machine.run_frame();
+            return;
+        };
+        // The core raises this on a pad read and never lowers it, so the frame's row is a
+        // difference this module takes: clear it now, read it after the frame.
+        nes.nes.bus.frame_pads_polled = false;
+        if self.logs.run_frame(nes).is_none() {
+            nes.run_frame();
+        }
+        // #114: a lag row that cannot be written closes the log and says why once.
+        if let Some(why) = self.logs.after_frame(nes) {
+            self.show_notice(why, true);
+        }
+    }
+
+    /// Starts or stops one NES diagnostic log (#114), and says which in the bar. The three logs
+    /// are independent switches; each writes a file beside the image.
+    pub(crate) fn toggle_log(&mut self, log: crate::nes_log::Log) {
+        let name = log.name();
+        if self.logs.running(log) {
+            let machine = self
+                .machine
+                .as_mut()
+                .and_then(|machine| machine.as_any_mut().downcast_mut::<tendy_nes::NesMachine>());
+            match self.logs.stop(log, machine) {
+                Ok(()) => self.show_notice(format!("{name} stopped and written"), false),
+                Err(why) => self.show_notice(why, true),
+            }
+            return;
+        }
+        let Some(file) = crate::nes_log::beside(self.rom.as_deref(), log.suffix()) else {
+            self.show_notice("open the game from a file to write a log beside it", true);
+            return;
+        };
+        let Some(machine) = self.machine.as_mut() else {
+            self.show_notice("open a game to start a log", true);
+            return;
+        };
+        let Some(nes) = machine.as_any_mut().downcast_mut::<tendy_nes::NesMachine>() else {
+            return;
+        };
+        match self.logs.start(log, nes, file.clone()) {
+            Ok(()) => self.show_notice(format!("{name} started: {}", file.display()), false),
+            Err(why) => self.show_notice(why, true),
+        }
+    }
+
     /// The fixed order every frame's module hooks run in. A new module appends a line here and
     /// nothing else changes.
     fn run_hooks(&mut self) {
@@ -971,6 +1080,7 @@ impl App {
         audio::on_frame(self);
         keys::on_frame(self);
         gamepad::on_frame(self);
+        crate::nes::on_frame(self);
         first_run::on_frame(self);
         games::on_frame(self);
         config::on_frame(self);
@@ -1059,6 +1169,7 @@ impl App {
             Module::Disk => disk::on_row(self, at.index, act),
             Module::Nsf => nsf::on_row(self, at.index, act),
             Module::Link => crate::link::on_row(self, at.index, act),
+            Module::Logs => crate::nes_log::on_row(self, at.index, act),
             Module::Timing => timing::on_row(self, at.index, act),
             Module::Paths => crate::paths::on_row(self, at.index, act),
             Module::Games => games::on_row(self, at.index, act),
