@@ -189,6 +189,37 @@ fn crt_keeps_every_systems_frame_and_checksum() {
     }
 }
 
+/// #50: the pass never reaches a capture: a screenshot with the filter on is the same file as one
+/// with it off, byte for byte.
+#[test]
+fn crt_never_reaches_captures() {
+    let off = Scratch::new("capture-off");
+    let on = Scratch::new("capture-on");
+    let rom_off = off.rom("filters.nes", &nes_rom());
+    let rom_on = on.rom("filters.nes", &nes_rom());
+
+    set_crt(&off, false);
+    set_crt(&on, true);
+
+    let mut plain = App::new(off.paths());
+    plain.open(&rom_off).expect("the image opens");
+    let mut filtered = App::new(on.paths());
+    filtered.open(&rom_on).expect("the image opens");
+    assert!(crt::options(&filtered).enabled);
+
+    for _ in 0..5 {
+        plain.machine_mut().expect("a game runs").run_frame();
+        filtered.machine_mut().expect("a game runs").run_frame();
+    }
+    let plain_path = screenshot::save(&mut plain).expect("the screenshot is written");
+    let filtered_path = screenshot::save(&mut filtered).expect("the screenshot is written");
+    assert_eq!(
+        fs::read(&plain_path).expect("the file is readable"),
+        fs::read(&filtered_path).expect("the file is readable"),
+        "the filter is not part of a capture"
+    );
+}
+
 /// #50: the pass would change the picture if it were applied, so the equality above is not
 /// vacuous.
 #[test]
@@ -256,6 +287,21 @@ fn crt_rows_are_the_drawers() {
         let rows = Rows::collect(&app).of(Module::Crt).to_vec();
         assert_eq!(rows[0].value, "off");
         assert!(rows.iter().all(|row| row.label != "Scanlines"));
+
+        // The composite switch is the NES core's own: the row reaches the running machine.
+        if name.ends_with(".nes") {
+            let index = rows
+                .iter()
+                .position(|row| row.label == "NTSC")
+                .expect("the NES has the composite switch");
+            assert!(crt::on_row(&mut app, index, menu::RowAct::Activate));
+            let machine = app.machine_mut().expect("a game runs");
+            let nes = machine
+                .as_any_mut()
+                .downcast_mut::<tendy_nes::NesMachine>()
+                .expect("the NES machine");
+            assert!(nes.ntsc(), "the row switched the core's filter on");
+        }
     }
 }
 
