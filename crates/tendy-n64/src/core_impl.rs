@@ -145,6 +145,7 @@ impl Machine for N64Machine {
 
     fn capabilities(&self) -> Capabilities {
         let mut caps = Capabilities::NONE
+            .with(Capability::Debugger)
             .with(Capability::AnalogStick)
             .with(Capability::FourPlayers)
             .with(Capability::Rumble);

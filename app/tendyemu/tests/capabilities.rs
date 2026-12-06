@@ -76,7 +76,6 @@ fn gb_base() -> Vec<Capability> {
         Capability::LcdFilter,
         Capability::Link,
         Capability::Debugger,
-        Capability::Trace,
     ]
 }
 
@@ -87,7 +86,6 @@ fn nes_base() -> Vec<Capability> {
         Capability::Cheats,
         Capability::Palettes,
         Capability::Debugger,
-        Capability::Trace,
         Capability::MemoryView,
         Capability::Movies,
         Capability::Tas,
@@ -311,7 +309,6 @@ fn capabilities_gba() {
             Capability::Cheats,
             Capability::Link,
             Capability::Debugger,
-            Capability::Trace,
         ],
         "GBA",
     );
@@ -365,7 +362,11 @@ fn capabilities_nsf() {
 #[test]
 fn capabilities_snes() {
     let machine = SnesMachine::new(snes_rom()).expect("a LoROM cartridge boots");
-    assert_caps(machine.capabilities(), &[Capability::ChannelMask], "SNES");
+    assert_caps(
+        machine.capabilities(),
+        &[Capability::ChannelMask, Capability::Debugger],
+        "SNES",
+    );
 }
 
 #[test]
@@ -374,6 +375,7 @@ fn capabilities_n64() {
     assert_caps(
         machine.capabilities(),
         &[
+            Capability::Debugger,
             Capability::AnalogStick,
             Capability::FourPlayers,
             Capability::Rumble,

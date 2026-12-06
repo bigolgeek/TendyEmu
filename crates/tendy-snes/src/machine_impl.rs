@@ -98,7 +98,9 @@ impl Machine for SnesMachine {
     }
 
     fn capabilities(&self) -> Capabilities {
-        Capabilities::NONE.with(Capability::ChannelMask)
+        Capabilities::NONE
+            .with(Capability::ChannelMask)
+            .with(Capability::Debugger)
     }
 
     fn run_frame(&mut self) -> u32 {

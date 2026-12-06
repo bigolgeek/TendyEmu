@@ -190,8 +190,7 @@ impl tendy_core::Machine for GbMachine {
             .with(Capability::Palettes)
             .with(Capability::LcdFilter)
             .with(Capability::Link)
-            .with(Capability::Debugger)
-            .with(Capability::Trace);
+            .with(Capability::Debugger);
         if self.is_sgb() {
             caps = caps.with(Capability::SgbBorder);
             if self.core.sgb_rom.is_some() {

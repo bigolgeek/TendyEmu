@@ -631,10 +631,11 @@ Capabilities each core reports (the #16 tests assert exactly these):
 
 | Core | Always | Only when |
 |---|---|---|
-| tendy-gb | ChannelMask, Cheats, BootRom, Palettes, LcdFilter, Link, Debugger, Trace | SgbBorder: running as SGB · SgbSound: SGB with an SGB sound cartridge loaded · Tilt: MBC7 cartridge |
-| tendy-gba | ChannelMask, Cheats, Link, Debugger, Trace | — |
-| tendy-nes | ChannelMask, Cheats, Palettes, Movies, Tas, RunAhead, HdPacks, CrtNtsc, Shaders, Debugger, Trace, MemoryView, RetroAchievements | DiskSwap: FDS/QD · NsfPlayer: NSF · VsSystem: Vs. header |
-| tendy-snes | ChannelMask | — |
+| tendy-gb | ChannelMask, Cheats, BootRom, Palettes, LcdFilter, Link, Debugger | SgbBorder: running as SGB · SgbSound: SGB with an SGB sound cartridge loaded · Tilt: MBC7 cartridge |
+| tendy-gba | ChannelMask, Cheats, Link, Debugger | — |
+| tendy-nes | ChannelMask, Cheats, Palettes, Movies, Tas, RunAhead, HdPacks, CrtNtsc, Shaders, Debugger, MemoryView, RetroAchievements | DiskSwap: FDS/QD · NsfPlayer: NSF · VsSystem: Vs. header |
+| tendy-snes | ChannelMask, Debugger | — |
+| tendy-n64 | Debugger, AnalogStick, FourPlayers, Rumble | ControllerPak: a controller pak in a port |
 
 Two of these are UNVERIFIED:
 
