@@ -122,6 +122,7 @@ impl tendy_core::Machine for GbaMachine {
             .with(Capability::Link)
             .with(Capability::Debugger)
             .with(Capability::Trace)
+            .with(Capability::RunAhead)
     }
 
     fn run_frame(&mut self) -> u32 {
