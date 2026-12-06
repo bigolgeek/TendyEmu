@@ -72,6 +72,27 @@ impl Machine {
         while !self.bus.ppu.frame_ready {
             ticks += self.cpu.step(&mut self.bus);
         }
+        self.finish_frame();
+        ticks
+    }
+
+    /// One CPU instruction, for the debugger's `Space`, answering whether it ended a frame. The
+    /// frame's bookkeeping is [`Machine::finish_frame`], the same call `run_frame` makes, so a
+    /// stepped frame is the frame a running one makes.
+    pub fn step_instruction(&mut self) -> bool {
+        if !self.bus.ppu.frame_ready {
+            self.cpu.step(&mut self.bus);
+        }
+        if self.bus.ppu.frame_ready {
+            self.finish_frame();
+            return true;
+        }
+        false
+    }
+
+    /// Folds the finished frame into `frames` and the two checksums and clears the flag. One
+    /// place, so `run_frame` and `step_instruction` cannot disagree about what a counted frame is.
+    fn finish_frame(&mut self) {
         self.bus.ppu.take_frame();
         self.frames += 1;
         let frame = self.bus.ppu.frame();
@@ -81,7 +102,6 @@ impl Machine {
         for word in frame {
             self.checksum = fnv1a64_continue(self.checksum, &word.to_le_bytes());
         }
-        ticks
     }
 
     /// The finished frame, row-major, top-left first: 256x224, 512x224, 256x239 or 512x239 words.

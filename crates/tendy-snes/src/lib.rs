@@ -71,6 +71,7 @@ pub const AUDIO_STAGING: usize = 4096;
 pub mod addr;
 pub mod bus;
 pub mod cpu;
+pub mod debugger;
 pub mod dma;
 pub mod io;
 pub mod ppu;
