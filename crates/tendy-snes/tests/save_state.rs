@@ -347,8 +347,14 @@ fn every_device_field_round_trips() {
     original.bus.io.div_remainder = 0x89AB;
     original.bus.io.wmadd = 0x0001_2345;
     original.bus.joypad.set(Buttons(0xA55A));
-    original.bus.joypad.index = 3;
-    original.bus.joypad.strobe = 1;
+    // Advance Port 1's serial position three clocks with the strobe low, the public path the
+    // cartridge uses; a high strobe would hold it at zero.
+    original
+        .bus
+        .write(tendy_snes::addr::Addr::new(0, 0x4016), 0x00);
+    for _ in 0..3 {
+        original.bus.read(tendy_snes::addr::Addr::new(0, 0x4016));
+    }
     original.bus.joypad.auto = true;
     original.bus.joypad.auto_timer = 0x0B00;
     original.bus.joypad.shift[2] = 0x1234;

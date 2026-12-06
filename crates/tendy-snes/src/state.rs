@@ -38,7 +38,7 @@ impl From<StateError> for tendy_core::state::CoreStateError {
 /// The four bytes every state file starts with.
 pub const STATE_MAGIC: [u8; 4] = *b"SNST";
 /// The state layout version. Any field change bumps it.
-pub const STATE_VERSION: u16 = 14;
+pub const STATE_VERSION: u16 = 15;
 
 /// FNV-1a, 64-bit, from the offset basis.
 pub fn fnv1a64(bytes: &[u8]) -> u64 {

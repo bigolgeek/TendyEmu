@@ -53,12 +53,25 @@ pub struct CartIdentity {
     pub crc32: u32,
 }
 
-/// What the front end is allowed to ask the machine. Seventeen methods, no link, no second pad.
+/// What the front end is allowed to ask the machine.
 pub trait System {
     fn run_frame(&mut self) -> u32;
     fn frame(&self) -> Frame<'_>;
     fn drain_audio(&mut self, out: &mut [f32]) -> usize;
     fn set_buttons(&mut self, buttons: Buttons);
+    /// The whole per-frame input: five pads, the mouse and the scope (spec 10 §3.1). The default
+    /// body keeps a caller that only knows `set_buttons` working unchanged.
+    fn set_input(&mut self, input: &crate::joypad::Input) {
+        self.set_buttons(input.pads[0]);
+    }
+    /// The two port devices. The default is v1's pad-and-nothing; the core overrides it.
+    fn set_ports(
+        &mut self,
+        _port1: crate::joypad::DeviceKind,
+        _port2: crate::joypad::DeviceKind,
+    ) -> Result<(), &'static str> {
+        Ok(())
+    }
     fn frames(&self) -> u64;
     fn frame_checksum(&self) -> u64;
     /// "Super Nintendo (NTSC)".
@@ -91,6 +104,18 @@ impl System for Machine {
 
     fn set_buttons(&mut self, buttons: Buttons) {
         Machine::set_buttons(self, buttons)
+    }
+
+    fn set_input(&mut self, input: &crate::joypad::Input) {
+        Machine::set_input(self, input)
+    }
+
+    fn set_ports(
+        &mut self,
+        port1: crate::joypad::DeviceKind,
+        port2: crate::joypad::DeviceKind,
+    ) -> Result<(), &'static str> {
+        Machine::set_ports(self, port1, port2)
     }
 
     fn frames(&self) -> u64 {

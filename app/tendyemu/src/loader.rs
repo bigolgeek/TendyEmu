@@ -170,6 +170,12 @@ pub fn build_with(
             let board = snes_board(&rom, sources.paths);
             let mut machine = tendy_snes::SnesMachine::with_board(rom, firmware.as_deref(), board)
                 .map_err(refused)?;
+            // The two ports (spec 10 §3.4): a device clash is the core's one line, shown in place
+            // of the plain "opened" notice rather than silently ignored.
+            let (port1, port2) = snes_ports(sources.paths);
+            if let Err(why) = machine.core.set_ports(port1, port2) {
+                notice = Some(why.to_string());
+            }
             // A `.msu` beside the image is the whole switch ([Abridged]: "The datafile must be
             // present to enable MSU1"); with none the machine's bus is v1's, byte for byte.
             if let Some(path) = sources.rom
@@ -239,6 +245,33 @@ fn snes_board(rom: &[u8], paths: Option<&crate::paths::Paths>) -> Option<tendy_s
         "exhirom" => Some(tendy_snes::Board::ExHiRom),
         _ => None,
     }
+}
+
+/// The two port devices the settings name (spec 10 §3.4).
+///
+/// The defaults are v1's: a pad in port 1 and nothing in port 2. A word outside the offered choice
+/// list has already fallen back to its default in the settings parser, so an unknown word here is
+/// `none` rather than a refusal.
+fn snes_ports(
+    paths: Option<&crate::paths::Paths>,
+) -> (
+    tendy_snes::joypad::DeviceKind,
+    tendy_snes::joypad::DeviceKind,
+) {
+    use tendy_snes::joypad::DeviceKind;
+    let Some(paths) = paths else {
+        return (DeviceKind::Pad, DeviceKind::None);
+    };
+    let config = crate::config::load(paths).config;
+    let word = |key: &str, default: &str| {
+        config
+            .value(SystemKind::Snes, key)
+            .map(str::to_string)
+            .unwrap_or_else(|| default.to_string())
+    };
+    let port1 = DeviceKind::from_word(&word("port1", "pad")).unwrap_or(DeviceKind::Pad);
+    let port2 = DeviceKind::from_word(&word("port2", "none")).unwrap_or(DeviceKind::None);
+    (port1, port2)
 }
 
 /// The console to build, and whether the drawer's choice had to be replaced.
