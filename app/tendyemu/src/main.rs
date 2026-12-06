@@ -61,7 +61,7 @@ async fn run(command: Command) {
         app.show_notice(why, true);
     }
     if let Some(path) = &command.path
-        && let Err(why) = app.open(path)
+        && let Err(why) = app.open_song(path, command.song.unwrap_or(0) as u8)
     {
         app.show_notice(why, true);
     }
@@ -125,6 +125,10 @@ async fn run(command: Command) {
                     texture,
                     display::display_rect(picture, &options, win_w, win_h, screen_dpi_scale()),
                 );
+            }
+            // #117: a tune has no picture of its own, so its title screen paints over the frame.
+            if let Some(lines) = tendyemu::nsf::screen_lines(&app) {
+                draw::paint_nsf(&lines, win_w, win_h);
             }
         } else {
             texture = None;
@@ -223,6 +227,9 @@ fn handle_keys(app: &mut App) {
         (KeyCode::RightBracket, "RightBracket"),
         (KeyCode::F3, "F3"),
         (KeyCode::F9, "F9"),
+        // #117: a tune's song keys. `App::hotkey` takes them only while an NSF is open.
+        (KeyCode::Up, "Up"),
+        (KeyCode::Down, "Down"),
         (KeyCode::F5, "F5"),
         (KeyCode::F7, "F7"),
     ] {

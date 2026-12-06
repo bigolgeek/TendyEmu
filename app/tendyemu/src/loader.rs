@@ -82,6 +82,8 @@ pub struct Sources<'a> {
     /// per-game file are read from (spec 01 §3.3). Without it a chip cartridge is refused for its
     /// missing firmware, as the core says.
     pub paths: Option<&'a crate::paths::Paths>,
+    /// The one-based NSF song to start with (#117); `0` is the file's own starting song.
+    pub nsf_song: u8,
 }
 
 /// A built machine, and the one line the player should see about how it was built.
@@ -143,7 +145,9 @@ pub fn build_with(
             let image = match detected.format {
                 Format::Qd => tendy_nes::NesImage::Disk { qd: true },
                 Format::FdsHeadered | Format::FdsRaw => tendy_nes::NesImage::Disk { qd: false },
-                Format::Nsf => tendy_nes::NesImage::Nsf { song: 0 },
+                Format::Nsf => tendy_nes::NesImage::Nsf {
+                    song: sources.nsf_song,
+                },
                 Format::Ines | Format::Nes20 | Format::Unif => tendy_nes::NesImage::Cartridge,
                 // Detection never pairs another system's layout with the NES; a stray one is a
                 // cartridge and the core refuses it if it is not.

@@ -20,6 +20,7 @@ pub mod keys;
 pub mod loader;
 pub mod menu;
 pub mod msu1;
+pub mod nsf;
 pub mod paths;
 pub mod recents;
 pub mod record;

@@ -16,7 +16,7 @@ use crate::recents::{self, Recent};
 use crate::status_bar::{self, BarState};
 use crate::timing::{self, FramePacer};
 use crate::{
-    audio, avi, caps, config, disk, display, first_run, gamepad, games, keys, loader, record,
+    audio, avi, caps, config, disk, display, first_run, gamepad, games, keys, loader, nsf, record,
     rewind, screenshot, settings, states, switch, thumb,
 };
 
@@ -205,6 +205,11 @@ impl App {
     /// `R` reset, `F6` screenshot, `F1` the status bar, `F11` the drawer, `F9` the FDS disk side.
     /// `false` for a key this window does not use, or for a slot key with no game (#82).
     pub fn hotkey(&mut self, key: &str) -> bool {
+        // #117: an open tune's Up and Down change the song. They come first because the pad's
+        // Up and Down would otherwise keep the keys for a game that is not playing.
+        if nsf::hotkey(self, key) {
+            return true;
+        }
         // #74: a game button keeps its key; the window's own key does nothing while one is bound
         // to it, so the player never gets two actions from one press.
         if keys::claimed(self, key) {
@@ -536,13 +541,19 @@ impl App {
     /// Opens `path`: detect, build, load the battery, remember it. On a refusal the running game is
     /// untouched and the refusal text goes to the bar (§6.4).
     pub fn open(&mut self, path: &Path) -> Result<SystemKind, String> {
+        self.open_song(path, 0)
+    }
+
+    /// Opens `path` with NSF song `song` (one-based, `0` for the file's own starting song). Every
+    /// other image kind ignores it, so this is `open` with one more word for a tune (#117).
+    pub fn open_song(&mut self, path: &Path, song: u8) -> Result<SystemKind, String> {
         let name = path
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| path.to_string_lossy().into_owned());
         let bytes =
             std::fs::read(path).map_err(|why| format!("refused: cannot read {name}: {why}"))?;
-        self.open_bytes(&name, bytes, Some(path))
+        self.open_bytes_song(&name, bytes, Some(path), song)
     }
 
     /// Opens bytes that came from somewhere other than a file of their own: an archive entry, or a
@@ -554,7 +565,18 @@ impl App {
         bytes: Vec<u8>,
         path: Option<&Path>,
     ) -> Result<SystemKind, String> {
-        match self.try_open(name, bytes, path) {
+        self.open_bytes_song(name, bytes, path, 0)
+    }
+
+    /// [`Self::open_bytes`] with an NSF starting song (#117).
+    pub fn open_bytes_song(
+        &mut self,
+        name: &str,
+        bytes: Vec<u8>,
+        path: Option<&Path>,
+        song: u8,
+    ) -> Result<SystemKind, String> {
+        match self.try_open(name, bytes, path, song) {
             Ok(system) => {
                 self.refusal = None;
                 Ok(system)
@@ -572,6 +594,7 @@ impl App {
         name: &str,
         bytes: Vec<u8>,
         path: Option<&Path>,
+        song: u8,
     ) -> Result<SystemKind, String> {
         let (entry, detected) =
             tendy_detect::open(name, bytes).map_err(|refusal| refusal.to_string())?;
@@ -598,6 +621,7 @@ impl App {
                 gb_console: console,
                 gb_boot: loader::BootRom::from_setting(&choice, boot_file.as_deref()),
                 paths: Some(self.paths()),
+                nsf_song: song,
             },
         )?;
         let loader::Built {
@@ -815,6 +839,7 @@ impl App {
         config::on_frame(self);
         settings::on_frame(self);
         switch::on_frame(self);
+        nsf::on_frame(self);
         display::on_frame(self);
         caps::on_frame(self);
         crate::paths::on_frame(self);
@@ -893,6 +918,7 @@ impl App {
             Module::Config => config::on_row(self, at.index, act),
             Module::Settings => settings::on_row(self, at.index, act),
             Module::Disk => disk::on_row(self, at.index, act),
+            Module::Nsf => nsf::on_row(self, at.index, act),
             Module::Timing => timing::on_row(self, at.index, act),
             Module::Paths => crate::paths::on_row(self, at.index, act),
             Module::Games => games::on_row(self, at.index, act),
