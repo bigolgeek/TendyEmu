@@ -127,6 +127,8 @@ pub struct DisplayOptions {
     pub integer_scale: bool,
     /// Square pixels or a 4:3 box.
     pub aspect: Aspect,
+    /// Wait for the display's retrace before presenting the next frame (#150).
+    pub vsync: bool,
     /// The status bar takes `BAR_H` off the bottom.
     pub bar: bool,
 }
@@ -138,6 +140,7 @@ impl DisplayOptions {
         fullscreen: false,
         integer_scale: true,
         aspect: Aspect::Square,
+        vsync: true,
         bar: true,
     };
 
@@ -175,9 +178,21 @@ pub fn options(app: &App) -> DisplayOptions {
             Some("4:3") => Aspect::Four3,
             _ => Aspect::Square,
         },
+        vsync: on("vsync", true),
         bar: on("status_bar", true),
     }
     .clamped()
+}
+
+/// The swap interval the window starts with (#150): on is `Some(1)` — wait for the display's
+/// retrace — and off is `Some(0)`, present as soon as a frame is ready. A settings file that does
+/// not name the key is on, the setting's default; the window can only be told this once, before
+/// its first frame, so a change takes effect on the next start.
+pub fn swap_interval(config: &crate::config::Config) -> i32 {
+    match config.get(crate::config::APP, "vsync") {
+        Some("false") => 0,
+        _ => 1,
+    }
 }
 
 /// The DPI factor to divide and multiply by, with the values that cannot mean a display (`0`, a
@@ -353,6 +368,9 @@ pub enum DisplayRow {
     Fullscreen,
     IntegerScale,
     Aspect,
+    /// The swap interval: wait for the display's own retrace, or present as soon as a frame is
+    /// ready (#150).
+    Vsync,
 }
 
 /// The rows this picture gets, in drawer order.
@@ -368,6 +386,8 @@ pub fn row_list(system: Option<SystemKind>) -> Vec<DisplayRow> {
     if system == Some(SystemKind::Nes) {
         rows.push(DisplayRow::Aspect);
     }
+    // #150: one swap interval for every system and every driver.
+    rows.push(DisplayRow::Vsync);
     rows
 }
 
@@ -405,6 +425,12 @@ pub fn rows(app: &App) -> Vec<Row> {
                     .to_string(),
                     RowKind::Choice,
                     "Square pixels, or the 4:3 shape of the set the NES was made for.",
+                ),
+                DisplayRow::Vsync => (
+                    "Vsync",
+                    on_off(options.vsync).to_string(),
+                    RowKind::Toggle,
+                    "Wait for the display's retrace before the next frame; off, present at once.",
                 ),
             };
             Row {
@@ -450,6 +476,7 @@ pub fn stepped(options: DisplayOptions, row: DisplayRow, act: &RowAct) -> Option
                 Aspect::Four3 => Aspect::Square,
             }
         }
+        DisplayRow::Vsync => next.vsync = !options.vsync,
     }
     let next = next.clamped();
     (next != options).then_some(next)
@@ -481,6 +508,7 @@ pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
             }
             .to_string(),
         ),
+        DisplayRow::Vsync => (config::APP, "vsync", next.vsync.to_string()),
     };
     match config::write_value(app.paths(), section, key, &value) {
         Ok(()) => true,

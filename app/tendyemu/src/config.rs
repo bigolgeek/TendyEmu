@@ -77,6 +77,8 @@ const APP_KEYS: &[Spec] = &[
     spec("bar_frame_time", Kind::Bool, "false"),
     // #92: the Frameskip row, shared by every system; a system section may repeat it.
     spec("frameskip", Kind::Choice(&["off", "auto"]), "off"),
+    // #150: the Video page's swap-interval switch, shared by every system.
+    spec("vsync", Kind::Bool, "true"),
 ];
 
 /// `[gb]`: gb `config.rs`'s keys, same names and defaults.

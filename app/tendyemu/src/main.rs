@@ -16,13 +16,19 @@ use tendyemu::file_pick;
 use tendyemu::headless::{self, Command};
 use tendyemu::menu;
 
-fn window_conf() -> Conf {
+fn window_conf(vsync: i32) -> Conf {
     Conf {
         window_title: "TendyEmu".to_string(),
         window_width: 960,
         window_height: 720,
         high_dpi: true,
         window_resizable: true,
+        // #150: the driver is told the swap interval once, before the first frame. The setting is
+        // read by `main` before the window exists, so a change lands on the next start.
+        platform: macroquad::miniquad::conf::Platform {
+            swap_interval: Some(vsync),
+            ..Default::default()
+        },
         ..Default::default()
     }
 }
@@ -51,7 +57,12 @@ fn main() {
     if command.headless {
         std::process::exit(headless::cli(&args));
     }
-    macroquad::Window::from_config(window_conf(), run(command));
+    macroquad::Window::from_config(
+        window_conf(tendyemu::display::swap_interval(
+            &tendyemu::config::load(&tendyemu::paths::Paths::default()).config,
+        )),
+        run(command),
+    );
 }
 
 async fn run(command: Command) {
