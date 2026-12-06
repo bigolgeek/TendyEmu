@@ -249,6 +249,13 @@ impl Panel {
         // The address field swallows its own keys and enough to leave, so a mistyped `G` cannot
         // also set a breakpoint or step the machine.
         if self.typing.is_some() {
+            // `B` and `D` are the breakpoint keys before the digit arm of `Key::from_name`; inside
+            // the field they are the hex digits `parse_hex_address` already accepts.
+            let key = match key {
+                Key::Watch => Key::Digit('B'),
+                Key::Clear => Key::Digit('D'),
+                other => other,
+            };
             return match key {
                 Key::Digit(c) => {
                     if let Some(text) = self.typing.as_mut()

@@ -53,6 +53,24 @@ fn goto_refuses_more_digits_than_the_console_has() {
 }
 
 #[test]
+fn goto_types_the_hex_digits_b_and_d() {
+    // `B` and `D` are the breakpoint keys, but they are also hex digits: while the address field
+    // is open they must type, or `$DBFE` (GB WRAM), `$D010` and every other address with a B or D
+    // is unreachable through the keyboard.
+    let (mut app, _scratch) = app("hexbd");
+    app.hotkey("F12");
+    assert!(app.debugger_key("G"));
+    for key in ["D", "B", "F", "E"] {
+        assert!(
+            app.debugger_key(key),
+            "{key} is the address field's while typing"
+        );
+    }
+    assert!(app.debugger_key("Enter"));
+    assert_eq!(app.debugger().address(), 0xDBFE);
+}
+
+#[test]
 fn goto_refuses_a_non_hex_address() {
     use tendyemu::debugger::parse_hex_address;
     assert_eq!(parse_hex_address("12G4", 4), None);
