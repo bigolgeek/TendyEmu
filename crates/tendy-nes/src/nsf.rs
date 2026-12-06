@@ -759,13 +759,16 @@ impl NsfExpansion {
             }
         }
         if let Some(n163) = self.n163.as_mut() {
+            // `$4800` is the data port and `$F800` the address latch (NESdev *Namco 163 audio*
+            // §Data Port / §Address Port; `https://www.nesdev.org/wiki/NSF` §Namco 163 Sound
+            // lists the pair).
             match addr {
                 0x4800 => {
-                    n163.write_address(val);
+                    n163.write_data(val);
                     return true;
                 }
                 0xF800 => {
-                    n163.write_data(val);
+                    n163.write_address(val);
                     return true;
                 }
                 _ => {}
@@ -1837,6 +1840,48 @@ mod tests {
         assert_eq!(info.pick_song(None), Ok(4));
         assert_eq!(info.pick_song(Some(5)), Ok(5));
         assert_eq!(info.pick_song(Some(6)), Err(NsfError::BadSong(6)));
+    }
+
+    /// `https://www.nesdev.org/wiki/NSF` §Namco 163 Sound names `$4800` and `$F800`; the chip's
+    /// own map (NESdev *Namco 163 audio* §Address Port `$F800-$FFFF`, §Data Port `$4800-$4FFF`,
+    /// the order the cartridge board in `mapper::n163` uses) makes `$F800` the address latch and
+    /// `$4800` the data port. A channel is programmed by an address write and then its bytes.
+    #[test]
+    fn a_namco_163_address_write_then_a_data_byte_programs_the_chip() {
+        let mut bytes = nsf(0x8000, 0x8000, 0x8000, &[0x60]);
+        bytes[0x7B] = 0x10; // Namco 163 audio
+        let header = parse_header(&bytes).unwrap();
+        let mut board = NsfBoard::new(&header, &bytes[HEADER_LEN..], 0);
+        let chip_ram = |board: &NsfBoard, at: usize| board.audio.n163.as_ref().unwrap().ram()[at];
+
+        // Address $7F (channel 8's volume and the enabled-channel count) then one data byte.
+        board.cpu_write(0xF800, 0x7F);
+        board.cpu_clock();
+        board.cpu_write(0x4800, 0x3F);
+        assert_eq!(
+            chip_ram(&board, 0x7F),
+            0x3F,
+            "$F800 is the address port and $4800 the data port"
+        );
+
+        // Auto-increment through the channel 8 block at $78-$7F: frequency $000100, wave length
+        // $00 (256 samples), wave address $00, volume 15 in one channel.
+        board.cpu_write(0xF800, 0xF8);
+        board.cpu_clock();
+        for byte in [0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x0F] {
+            board.cpu_write(0x4800, byte);
+        }
+        // Wave byte 0 holds sample 15 in its low nibble; the phase starts there.
+        board.cpu_write(0xF800, 0x00);
+        board.cpu_clock();
+        board.cpu_write(0x4800, 0x0F);
+        for _ in 0..64 {
+            board.cpu_clock();
+        }
+        assert!(
+            board.expansion_audio() > 0.0,
+            "the programmed channel reaches the mixer"
+        );
     }
 
     #[test]
