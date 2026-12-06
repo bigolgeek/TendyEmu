@@ -167,7 +167,8 @@ pub fn build_with(
         }
         SystemKind::Snes => {
             let firmware = snes_firmware(&rom, sources.paths)?;
-            let mut machine = tendy_snes::SnesMachine::with_firmware(rom, firmware.as_deref())
+            let board = snes_board(&rom, sources.paths);
+            let mut machine = tendy_snes::SnesMachine::with_board(rom, firmware.as_deref(), board)
                 .map_err(refused)?;
             // A `.msu` beside the image is the whole switch ([Abridged]: "The datafile must be
             // present to enable MSU1"); with none the machine's bus is v1's, byte for byte.
@@ -218,6 +219,26 @@ fn snes_firmware(
         return Ok(None);
     }
     crate::firmware::load(paths, &word).map(Some)
+}
+
+/// The board the settings force for this image, or `None` for the automatic pick (#46).
+///
+/// The per-game file wins over `[snes] board`, exactly as the firmware word does, so a single bad
+/// dump is fixed without moving every other title. An unknown or empty word is `auto`: the core's
+/// own header score is never bypassed by a typo, and `auto` keeps v1's behaviour byte for byte.
+fn snes_board(rom: &[u8], paths: Option<&crate::paths::Paths>) -> Option<tendy_snes::Board> {
+    let paths = paths?;
+    let key = tendy_snes::cart::rom_key(rom)?;
+    let config = crate::config::load(paths).config;
+    let word = crate::games::value(paths, SystemKind::Snes, key, "board")
+        .or_else(|| config.value(SystemKind::Snes, "board").map(str::to_string))
+        .unwrap_or_default();
+    match word.as_str() {
+        "lorom" => Some(tendy_snes::Board::LoRom),
+        "hirom" => Some(tendy_snes::Board::HiRom),
+        "exhirom" => Some(tendy_snes::Board::ExHiRom),
+        _ => None,
+    }
 }
 
 /// The console to build, and whether the drawer's choice had to be replaced.

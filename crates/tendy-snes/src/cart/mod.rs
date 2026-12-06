@@ -59,6 +59,22 @@ impl Cartridge {
     /// board with no firmware, or with bytes that are not a uPD77C25 image, is refused with the
     /// line of spec 01 §3.7 rather than run wrong.
     pub fn with_firmware(rom: Vec<u8>, firmware: Option<&[u8]>) -> Result<Cartridge, Refusal> {
+        Cartridge::with_board(rom, firmware, None)
+    }
+
+    /// The constructor with a user-forced board, for a dump whose header lies (#46).
+    ///
+    /// The header is still parsed and scored the same way — the automatic pick is unchanged when
+    /// `forced` is `None`, which is what every caller without the setting passes. When the user
+    /// names a board, only the mapping changes: the image is decoded through that board's windows
+    /// (fullsnes "SNES Memory Map") while `header.map_mode` keeps the byte the image carries, so a
+    /// game with a HiROM header and a LoROM body runs and the status line still reports what the
+    /// file says. A forced board never adds or removes a coprocessor: `$FFD6` is the same byte.
+    pub fn with_board(
+        rom: Vec<u8>,
+        firmware: Option<&[u8]>,
+        forced: Option<Board>,
+    ) -> Result<Cartridge, Refusal> {
         // A 512-byte SWC/UFO header is present iff `(filesize AND 3FFh) = 200h`
         // (fullsnes "SNES Cartridge ROM-Image Headers and File Extensions").
         let has_copier_header = rom.len() % 1024 == 512;
@@ -72,7 +88,8 @@ impl Cartridge {
         }
         // Pads before the header is scored, so the score sees the size the hardware maps.
         pad_to_power_of_two(&mut rom);
-        let (mut header, board) = Header::parse(&rom)?;
+        let (mut header, detected) = Header::parse(&rom)?;
+        let board = forced.unwrap_or(detected);
         header.has_copier_header = has_copier_header;
         let chipset =
             Chipset::from_byte(header.chipset_byte, header.chipset_subtype).for_rom_size(rom.len());

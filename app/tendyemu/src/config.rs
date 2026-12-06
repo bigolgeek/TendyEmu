@@ -159,6 +159,13 @@ const NES_KEYS: &[Spec] = &[
 const SNES_KEYS: &[Spec] = &[
     spec("integer_scale", Kind::Bool, "true"),
     spec("firmware", Kind::Choice(&crate::firmware::WORDS), "none"),
+    // The board a dump lies about (#46): the automatic pick is "auto", and a named board only
+    // changes the `$8000`-window decode, never the header bytes or the coprocessor.
+    spec(
+        "board",
+        Kind::Choice(&["auto", "lorom", "hirom", "exhirom"]),
+        "auto",
+    ),
     spec("muted", Kind::Bool, "false"),
     spec("ff_speed", Kind::Int, "4"),
     spec("channel_voice1", Kind::Bool, "true"),
@@ -1010,6 +1017,26 @@ mod tests {
             loaded.config.value(SystemKind::Gb, "sgb_rom"),
             Some("sgb.bin")
         );
+    }
+
+    #[test]
+    fn the_snes_board_words_round_trip_and_default_to_auto() {
+        // #46: the board override is a choice, and a file that names no board writes no line.
+        for word in ["auto", "lorom", "hirom", "exhirom"] {
+            let mut config = Config::new();
+            config.set("snes", "board", word);
+            let text = to_text(&config);
+            assert_eq!(
+                parse(&text)
+                    .unwrap()
+                    .config
+                    .value(SystemKind::Snes, "board"),
+                Some(word),
+                "{word}"
+            );
+        }
+        assert_eq!(Config::new().value(SystemKind::Snes, "board"), Some("auto"));
+        assert!(!to_text(&Config::new()).contains("board"));
     }
 
     #[test]
