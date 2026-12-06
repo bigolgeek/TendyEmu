@@ -179,15 +179,35 @@ fn handle_keys(app: &mut App) {
         if consumed {
             app.refresh();
         }
+        // #90: the drawer follows the pointer. The layout is asked for once, so hover, the wheel
+        // and a click all land on the same rows the painter is about to draw.
+        let dw = menu::drawer_width(screen_width());
+        let (mx, my) = mouse_position();
+        let entries = app.menu().entries();
+        let layout = menu::layout(dw, screen_height(), &entries, app.menu().first());
+        app.menu_mut().hover(menu::hit(&layout, mx, my));
+        let (_, wheel) = mouse_wheel();
+        if wheel != 0.0 {
+            app.menu_mut().wheel(wheel < 0.0);
+            app.refresh();
+        }
         if is_mouse_button_pressed(MouseButton::Left) {
-            let (x, y) = mouse_position();
-            let dw = menu::drawer_width(screen_width());
-            let entries = app.menu().entries();
-            let layout = menu::layout(dw, screen_height(), &entries, app.menu().first());
-            if let Some(index) = menu::hit(&layout, x, y) {
-                menu::click(app.menu_mut(), index, x);
-                app.refresh();
+            match menu::hit(&layout, mx, my) {
+                Some(index) => {
+                    menu::click(app.menu_mut(), index, mx);
+                }
+                // A click beside the panel goes back one level, and at the top closes the drawer.
+                None if mx > dw => {
+                    app.menu_mut().back();
+                }
+                None => {}
             }
+            app.refresh();
+        }
+        // A right click is always "back one level", wherever it lands (#90).
+        if is_mouse_button_pressed(MouseButton::Right) {
+            app.menu_mut().back();
+            app.refresh();
         }
         app.set_held_buttons(Vec::new());
         return;
