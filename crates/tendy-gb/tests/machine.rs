@@ -106,6 +106,62 @@ fn gb_frame_rgba_complete() {
 }
 
 #[test]
+fn the_palette_option_recolours_the_same_shades() {
+    let rom = common::synth_rom(&common::entry(&[]));
+    let mut green = GbMachine::new(
+        rom.clone(),
+        GbOptions {
+            palette: PaletteName::DmgGreen,
+            ..GbOptions::default()
+        },
+    )
+    .expect("valid cartridge");
+    let mut grey = GbMachine::new(
+        rom,
+        GbOptions {
+            palette: PaletteName::Grey,
+            ..GbOptions::default()
+        },
+    )
+    .expect("valid cartridge");
+    green.run_frame();
+    grey.run_frame();
+    let picture = green.frame();
+    let recoloured = grey.frame();
+    assert_eq!(
+        (picture.width, picture.height),
+        (recoloured.width, recoloured.height)
+    );
+    let green_table = table(PaletteName::DmgGreen);
+    let grey_table = table(PaletteName::Grey);
+    let mut changed = 0;
+    for (index, (green_pixel, grey_pixel)) in picture
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(recoloured.rgba.as_chunks::<4>().0)
+        .enumerate()
+    {
+        assert!(
+            green_table.contains(green_pixel),
+            "pixel {index} is not one of the green set's four colours"
+        );
+        assert!(
+            grey_table.contains(grey_pixel),
+            "pixel {index} is not one of the grey set's four colours"
+        );
+        if green_pixel != grey_pixel {
+            changed += 1;
+        }
+    }
+    assert!(
+        changed > 0,
+        "the option must reach the picture, not only the setter"
+    );
+}
+
+#[test]
 fn gb_state_blob_is_native() {
     let rom = common::synth_rom(&common::entry(&[]));
     let mut machine = GbMachine::new(rom.clone(), GbOptions::default()).expect("valid cartridge");

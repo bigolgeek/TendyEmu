@@ -78,6 +78,8 @@ pub struct Sources<'a> {
     pub gb_console: Console,
     /// The `[gb] boot_choice` and `boot_rom` settings; `Off` when the caller does not name one.
     pub gb_boot: BootRom<'a>,
+    /// The `[gb] palette` setting: the shade set a monochrome picture is drawn in.
+    pub gb_palette: tendy_gb::palette::PaletteName,
     /// The config root, when the caller has one: it is where the `[snes] firmware` word and the
     /// per-game file are read from (spec 01 §3.3). Without it a chip cartridge is refused for its
     /// missing firmware, as the core says.
@@ -133,6 +135,7 @@ pub fn build_with(
                         model,
                         boot_rom,
                         sgb_sound_rom: None,
+                        palette: sources.gb_palette,
                     },
                 )
                 .map_err(refused)?,

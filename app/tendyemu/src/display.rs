@@ -116,6 +116,72 @@ pub const MAX_SCALE: u32 = 6;
 /// The window scale a fresh session starts at (§6.2's `scale = 3`).
 pub const DEFAULT_SCALE: u32 = 3;
 
+/// The Game Boy LCD filter: a display-only pass over the finished picture.
+///
+/// Nothing here is emulated state: the machine's own frame, the save state and the frame checksum
+/// are the same whatever this says. The pass draws the picture's pixels as the panel's cell grid
+/// and, for the ghost setting, blends each cell with the frame before it — the smear a passive
+/// matrix LCD leaves behind.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LcdFilter {
+    /// The picture as the core draws it.
+    #[default]
+    None,
+    /// A one-pixel dark seam between cells.
+    Grid,
+    /// The seams, plus a quarter of the previous frame kept in every cell.
+    GridGhost,
+    /// Every cell drawn as two by two, for a picture at half the window's scale.
+    Doubler,
+}
+
+impl LcdFilter {
+    /// The word `config.toml` writes.
+    pub fn name(self) -> &'static str {
+        match self {
+            LcdFilter::None => "none",
+            LcdFilter::Grid => "grid",
+            LcdFilter::GridGhost => "grid-ghost",
+            LcdFilter::Doubler => "doubler",
+        }
+    }
+
+    /// The settings-file spelling, or `None` for anything else.
+    pub fn from_name(word: &str) -> Option<LcdFilter> {
+        match word {
+            "none" => Some(LcdFilter::None),
+            "grid" => Some(LcdFilter::Grid),
+            "grid-ghost" | "grid_ghost" => Some(LcdFilter::GridGhost),
+            "doubler" => Some(LcdFilter::Doubler),
+            _ => None,
+        }
+    }
+
+    /// The row's value column.
+    pub fn label(self) -> &'static str {
+        match self {
+            LcdFilter::None => "None",
+            LcdFilter::Grid => "Grid",
+            LcdFilter::GridGhost => "Grid + ghost",
+            LcdFilter::Doubler => "Doubler",
+        }
+    }
+
+    /// The next filter, `none -> grid -> grid + ghost -> doubler` and back.
+    pub fn step(self, forward: bool) -> LcdFilter {
+        match (self, forward) {
+            (LcdFilter::None, true) => LcdFilter::Grid,
+            (LcdFilter::Grid, true) => LcdFilter::GridGhost,
+            (LcdFilter::GridGhost, true) => LcdFilter::Doubler,
+            (LcdFilter::Doubler, true) => LcdFilter::None,
+            (LcdFilter::None, false) => LcdFilter::Doubler,
+            (LcdFilter::Grid, false) => LcdFilter::None,
+            (LcdFilter::GridGhost, false) => LcdFilter::Grid,
+            (LcdFilter::Doubler, false) => LcdFilter::GridGhost,
+        }
+    }
+}
+
 /// The picture rules the window runs under.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DisplayOptions {
@@ -129,6 +195,10 @@ pub struct DisplayOptions {
     pub aspect: Aspect,
     /// The status bar takes `BAR_H` off the bottom.
     pub bar: bool,
+    /// The shade set a monochrome picture is drawn in.
+    pub palette: tendy_gb::palette::PaletteName,
+    /// The LCD filter the picture is drawn through.
+    pub filter: LcdFilter,
 }
 
 impl DisplayOptions {
@@ -139,6 +209,8 @@ impl DisplayOptions {
         integer_scale: true,
         aspect: Aspect::Square,
         bar: true,
+        palette: tendy_gb::palette::PaletteName::DmgGreen,
+        filter: LcdFilter::None,
     };
 
     /// The same options with the scale inside the range the rows offer.
@@ -176,6 +248,14 @@ pub fn options(app: &App) -> DisplayOptions {
             _ => Aspect::Square,
         },
         bar: on("status_bar", true),
+        palette: value("palette")
+            .as_deref()
+            .and_then(tendy_gb::palette::PaletteName::from_name)
+            .unwrap_or_default(),
+        filter: value("filter")
+            .as_deref()
+            .and_then(LcdFilter::from_name)
+            .unwrap_or_default(),
     }
     .clamped()
 }
@@ -346,6 +426,82 @@ pub fn buffer_scale(picture: Picture, scale: u32) -> u32 {
         .unwrap_or(1)
 }
 
+/// The multiple a filter draws the picture's cells at: the window's own fitted multiple for the
+/// grid, and two for the doubler, which draws every cell twice whatever the window is.
+pub fn filter_scale(picture: Picture, scale: u32, filter: LcdFilter) -> u32 {
+    match filter {
+        LcdFilter::None => 1,
+        LcdFilter::Doubler => 2,
+        LcdFilter::Grid | LcdFilter::GridGhost => buffer_scale(picture, scale).max(1),
+    }
+}
+
+/// The picture drawn through `filter`, `n` screen pixels to a cell, as `width*n` by `height*n` RGBA.
+///
+/// Display only: the bytes are a copy of the core's frame, and nothing in the machine, the save
+/// state or the checksum sees them. `previous` is the buffer this function returned for the last
+/// frame, which only the ghost setting reads; it is ignored unless it has the same length.
+///
+/// The grid is the seam between cells: the last pixel column and row of every cell are drawn at
+/// three quarters of the cell's own colour, which is the dark line a passive matrix panel shows
+/// between its pixels. The ghost keeps a quarter of the previous frame in every cell, the smear
+/// of a cell that has not finished changing. A cell of one pixel has no room for a seam, so the
+/// grid is not drawn at 1x.
+pub fn filtered(
+    src: &[u8],
+    width: u32,
+    height: u32,
+    filter: LcdFilter,
+    n: u32,
+    previous: Option<&[u8]>,
+) -> Vec<u8> {
+    let n = n.max(1);
+    let (width, height) = (width as usize, height as usize);
+    if filter == LcdFilter::None || src.len() < width * height * 4 {
+        return src.to_vec();
+    }
+    let (out_w, out_h) = (width * n as usize, height * n as usize);
+    let mut out = vec![0u8; out_w * out_h * 4];
+    let seam = |value: u8| value - value / 4;
+    for y in 0..height {
+        for x in 0..width {
+            let at = (y * width + x) * 4;
+            for dy in 0..n as usize {
+                for dx in 0..n as usize {
+                    let edge = n >= 2 && (dx == n as usize - 1 || dy == n as usize - 1);
+                    let to = ((y * n as usize + dy) * out_w + x * n as usize + dx) * 4;
+                    for channel in 0..3 {
+                        let value = src[at + channel];
+                        out[to + channel] = if edge && filter != LcdFilter::Doubler {
+                            seam(value)
+                        } else {
+                            value
+                        };
+                    }
+                    out[to + 3] = 0xFF;
+                }
+            }
+        }
+    }
+    if filter == LcdFilter::GridGhost
+        && let Some(previous) = previous.filter(|buffer| buffer.len() == out.len())
+    {
+        for (pixel, before) in out
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(previous.as_chunks::<4>().0)
+        {
+            for channel in 0..3 {
+                // A quarter of the last frame, as the cell's own slow switch.
+                pixel[channel] =
+                    ((u16::from(pixel[channel]) * 3 + u16::from(before[channel])) / 4) as u8;
+            }
+        }
+    }
+    out
+}
+
 /// One of the display module's rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DisplayRow {
@@ -353,17 +509,24 @@ pub enum DisplayRow {
     Fullscreen,
     IntegerScale,
     Aspect,
+    Palette,
+    Filter,
 }
 
 /// The rows this picture gets, in drawer order.
 ///
 /// The NES keeps its 4:3 aspect row; the handhelds' pixels are square, so the row would offer a
 /// shape their screens never had. The GBA and N64 sections have no `integer_scale` key (#21), so
-/// they get no row to write.
+/// they get no row to write. The shade set and the LCD filter are the monochrome Game Boy's: a
+/// Colour picture's colours come from the cartridge and its panel was not the DMG's.
 pub fn row_list(system: Option<SystemKind>) -> Vec<DisplayRow> {
     let mut rows = vec![DisplayRow::Scale, DisplayRow::Fullscreen];
     if !matches!(system, Some(SystemKind::Gba | SystemKind::N64)) {
         rows.push(DisplayRow::IntegerScale);
+    }
+    if system == Some(SystemKind::Gb) {
+        rows.push(DisplayRow::Palette);
+        rows.push(DisplayRow::Filter);
     }
     if system == Some(SystemKind::Nes) {
         rows.push(DisplayRow::Aspect);
@@ -406,6 +569,18 @@ pub fn rows(app: &App) -> Vec<Row> {
                     RowKind::Choice,
                     "Square pixels, or the 4:3 shape of the set the NES was made for.",
                 ),
+                DisplayRow::Palette => (
+                    "Palette",
+                    palette_label(options.palette).to_string(),
+                    RowKind::Choice,
+                    "The monochrome shade set: DMG green, grey, or Pocket.",
+                ),
+                DisplayRow::Filter => (
+                    "Filter",
+                    options.filter.label().to_string(),
+                    RowKind::Choice,
+                    "The LCD cell grid, its ghosting, or each pixel doubled.",
+                ),
             };
             Row {
                 label: label.to_string(),
@@ -423,6 +598,31 @@ pub fn rows(app: &App) -> Vec<Row> {
 
 fn on_off(on: bool) -> &'static str {
     if on { "On" } else { "Off" }
+}
+
+/// The shade set's name for the row's value column.
+fn palette_label(name: tendy_gb::palette::PaletteName) -> &'static str {
+    match name {
+        tendy_gb::palette::PaletteName::DmgGreen => "DMG green",
+        tendy_gb::palette::PaletteName::Grey => "Grey",
+        tendy_gb::palette::PaletteName::Pocket => "Pocket",
+    }
+}
+
+/// The next shade set, `DMG green -> grey -> pocket` and back.
+fn palette_step(
+    name: tendy_gb::palette::PaletteName,
+    forward: bool,
+) -> tendy_gb::palette::PaletteName {
+    use tendy_gb::palette::PaletteName;
+    match (name, forward) {
+        (PaletteName::DmgGreen, true) => PaletteName::Grey,
+        (PaletteName::Grey, true) => PaletteName::Pocket,
+        (PaletteName::Pocket, true) => PaletteName::DmgGreen,
+        (PaletteName::DmgGreen, false) => PaletteName::Pocket,
+        (PaletteName::Grey, false) => PaletteName::DmgGreen,
+        (PaletteName::Pocket, false) => PaletteName::Grey,
+    }
 }
 
 /// What one row action does to the options, or `None` when nothing changes.
@@ -450,9 +650,16 @@ pub fn stepped(options: DisplayOptions, row: DisplayRow, act: &RowAct) -> Option
                 Aspect::Four3 => Aspect::Square,
             }
         }
+        DisplayRow::Palette => next.palette = palette_step(options.palette, forward(direction)),
+        DisplayRow::Filter => next.filter = options.filter.step(forward(direction)),
     }
     let next = next.clamped();
     (next != options).then_some(next)
+}
+
+/// A step or an activation as one direction: a choice row's Enter is a step to the right.
+fn forward(direction: Direction) -> bool {
+    direction == Direction::Right
 }
 
 /// A DISPLAY row's action: writes the value to the section that owns the key.
@@ -481,9 +688,29 @@ pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
             }
             .to_string(),
         ),
+        DisplayRow::Palette => (
+            SystemKind::Gb.key(),
+            "palette",
+            next.palette.name().to_string(),
+        ),
+        DisplayRow::Filter => (
+            SystemKind::Gb.key(),
+            "filter",
+            next.filter.name().to_string(),
+        ),
     };
     match config::write_value(app.paths(), section, key, &value) {
-        Ok(()) => true,
+        Ok(()) => {
+            // The shade set is read when the machine is built, so a running picture only changes
+            // when it is handed over now; the filter is read by the window each frame.
+            if row == DisplayRow::Palette
+                && let Some(machine) = app.machine_mut()
+                && let Some(gb) = machine.as_any_mut().downcast_mut::<tendy_gb::GbMachine>()
+            {
+                gb.set_palette(next.palette);
+            }
+            true
+        }
         Err(why) => {
             app.show_notice(format!("display setting not written: {why}"), true);
             false
@@ -642,9 +869,25 @@ mod tests {
             vec![
                 DisplayRow::Scale,
                 DisplayRow::Fullscreen,
-                DisplayRow::IntegerScale
-            ]
+                DisplayRow::IntegerScale,
+                DisplayRow::Palette,
+                DisplayRow::Filter
+            ],
+            "the monochrome Game Boy gets the shade set and the LCD filter"
         );
+        for system in [
+            None,
+            Some(SystemKind::Gba),
+            Some(SystemKind::Nes),
+            Some(SystemKind::Snes),
+            Some(SystemKind::N64),
+        ] {
+            assert!(
+                !row_list(system).contains(&DisplayRow::Palette)
+                    && !row_list(system).contains(&DisplayRow::Filter),
+                "{system:?} has no palette or filter of its own"
+            );
+        }
         assert_eq!(
             row_list(Some(SystemKind::Nes)),
             vec![

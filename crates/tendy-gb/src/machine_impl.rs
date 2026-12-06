@@ -39,6 +39,8 @@ pub struct GbOptions {
     pub boot_rom: Option<Vec<u8>>,
     /// The SGB cartridge for SGB sound: 262144 bytes, `Super GAMEBOY` at `$7FC0`.
     pub sgb_sound_rom: Option<Vec<u8>>,
+    /// The shade set a monochrome picture is drawn in; a Colour picture ignores it.
+    pub palette: crate::palette::PaletteName,
 }
 
 /// The channel names [`tendy_core::Machine::set_channel_mask`] controls, bit 0 first.
@@ -120,7 +122,7 @@ impl GbMachine {
             core,
             rgba: Vec::new(),
             screen: SgbScreen::new(),
-            palette: PaletteName::default(),
+            palette: options.palette,
             border: false,
             sample_rate: 44_100,
         })

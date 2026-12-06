@@ -372,6 +372,12 @@ impl App {
         (choice, file)
     }
 
+    /// The `[gb] palette` word, as the drawer writes it: the shade set a monochrome picture is
+    /// drawn in. A word this build does not know takes the default set.
+    pub fn gb_palette(&self) -> tendy_gb::palette::PaletteName {
+        tendy_gb::palette::PaletteName::from_name(&self.gb_section("palette")).unwrap_or_default()
+    }
+
     /// One `[gb]` key from the settings file, or the empty string when unset.
     fn gb_section(&self, key: &str) -> String {
         config::load(self.paths())
@@ -595,6 +601,7 @@ impl App {
                 fds_bios: bios.as_deref(),
                 gb_console: console,
                 gb_boot: loader::BootRom::from_setting(&choice, boot_file.as_deref()),
+                gb_palette: self.gb_palette(),
                 paths: Some(self.paths()),
             },
         )?;

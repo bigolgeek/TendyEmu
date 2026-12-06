@@ -16,7 +16,9 @@ use std::path::{Path, PathBuf};
 
 use tendyemu::app::App;
 use tendyemu::config;
-use tendyemu::display::{self, Aspect, DisplayOptions, Follower, MAX_SCALE, MIN_SCALE, Picture};
+use tendyemu::display::{
+    self, Aspect, DisplayOptions, DisplayRow, Follower, LcdFilter, MAX_SCALE, MIN_SCALE, Picture,
+};
 use tendyemu::menu::RowAct;
 use tendyemu::paths::Paths;
 use tendyemu::settings::Direction;
@@ -482,5 +484,82 @@ fn the_display_options_are_settings_and_survive_a_restart() {
         display::options(&next).aspect,
         Aspect::Square,
         "no game runs, so no 4:3"
+    );
+}
+
+/// #91: the Video page's Palette and Filter rows change a running Game Boy picture, and the two
+/// choices are in `config.toml` for the next run.
+#[test]
+fn the_palette_and_filter_rows_change_the_picture_and_are_remembered() {
+    let scratch = Scratch::new("palette-filter");
+    let rom = scratch.rom("game.gb", &gb_rom());
+    let mut app = App::new(scratch.paths());
+    app.open(&rom).expect("the built cartridge opens");
+
+    let rows = display::row_list(app.system());
+    let palette_row = rows
+        .iter()
+        .position(|row| *row == DisplayRow::Palette)
+        .expect("a Game Boy run has the Palette row");
+    let filter_row = rows
+        .iter()
+        .position(|row| *row == DisplayRow::Filter)
+        .expect("a Game Boy run has the Filter row");
+
+    // The picture as it is drawn now, and as it is after one step of the shade row.
+    let picture = |app: &mut App| -> Vec<u8> {
+        let machine = app.machine_mut().expect("a machine is running");
+        machine.run_frame();
+        machine.frame().rgba.to_vec()
+    };
+    let green = picture(&mut app);
+    assert!(display::on_row(
+        &mut app,
+        palette_row,
+        RowAct::Step(Direction::Right)
+    ));
+    let grey = picture(&mut app);
+    assert_ne!(green, grey, "the shade row must reach the running picture");
+    let grey_table = tendy_gb::palette::table(tendy_gb::palette::PaletteName::Grey);
+    for (index, pixel) in grey.as_chunks::<4>().0.iter().enumerate() {
+        assert!(
+            grey_table.contains(pixel),
+            "pixel {index} of the running picture is not one of the grey set's colours"
+        );
+    }
+
+    // The filter row steps to the grid, and the pass draws the cells with seams.
+    assert!(display::on_row(
+        &mut app,
+        filter_row,
+        RowAct::Step(Direction::Right)
+    ));
+    let options = display::options(&app);
+    assert_eq!(options.filter, LcdFilter::Grid);
+    let cells = display::filter_scale(Picture::GAME_BOY, 3, LcdFilter::Grid);
+    assert_eq!(cells, 3);
+    let drawn = display::filtered(&grey, 160, 144, LcdFilter::Grid, cells, None);
+    assert_eq!(drawn.len(), 160 * 3 * 144 * 3 * 4);
+    // The seam between two cells is darker than the cell's own colour; the cell's own first
+    // pixel keeps it.
+    assert_eq!(&drawn[0..3], &grey[0..3]);
+    assert!(
+        drawn[3 * 4..3 * 4 + 3]
+            .iter()
+            .zip(&grey[0..3])
+            .all(|(seam, cell)| seam <= cell)
+    );
+
+    // Both choices are in the file: a new app reads them back.
+    let restarted = App::new(scratch.paths());
+    let options = display::options(&restarted);
+    assert_eq!(options.palette, tendy_gb::palette::PaletteName::Grey);
+    assert_eq!(options.filter, LcdFilter::Grid);
+
+    // The filter has no emulated state: the core's own frame is the same either way.
+    assert_eq!(
+        picture(&mut app),
+        grey,
+        "the filter must not touch the frame"
     );
 }

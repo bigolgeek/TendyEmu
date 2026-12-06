@@ -67,8 +67,8 @@ Sizes: S is a few hours in one module, M a day across two, L more than that.
 | Record GIF, WAV, GIF + WAV or MP4 | yes | Video > Record |
 | Start and stop a recording (ten-minute cap) | yes | Video > Start recording |
 | AVI recording, which the old app did not have | yes | Video > Start AVI recording |
-| The three DMG shade sets (green, grey, pocket) | gap | S: the core has the tables (`palette::table`) and `GbMachine::set_palette`, but `GbOptions` carries no palette and no row chooses one. #91 |
-| The LCD filter (none, grid, grid + ghost, doubler) | gap | M: `display.rs` has the buffer and the scaling hook only; there is no filter pass and no row. #91 |
+| The three DMG shade sets (green, grey, pocket) | yes | Video > Palette |
+| The LCD filter (none, grid, grid + ghost, doubler) | yes | Video > Filter |
 | Frameskip off or auto | gap | M: `timing.rs` names Off and Auto, but nothing skips a redraw and no row chooses one. #92 |
 | `F6` takes a screenshot | yes | key F6 |
 | `F9` starts and stops a recording | gap | S: no `F9` binding in `main.rs`; the drawer's Start recording row is the only way. #93 |
