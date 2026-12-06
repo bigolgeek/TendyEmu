@@ -36,10 +36,13 @@ pub enum Row {
     PerGame,
     /// The bar's optional frame time and drop count (#152).
     FrameTime,
+    /// One Vs. System cabinet DIP switch, 1 to 8 (#112). The eight rows write one byte,
+    /// `[nes] vs_dip`, bit 0 being switch 1.
+    NesDip(u8),
 }
 
 /// The rows in drawer order.
-pub const ALL: [Row; 10] = [
+pub const ALL: [Row; 18] = [
     Row::StatusBar,
     Row::Rewind,
     Row::Console,
@@ -50,6 +53,14 @@ pub const ALL: [Row; 10] = [
     Row::Firmware,
     Row::PerGame,
     Row::FrameTime,
+    Row::NesDip(1),
+    Row::NesDip(2),
+    Row::NesDip(3),
+    Row::NesDip(4),
+    Row::NesDip(5),
+    Row::NesDip(6),
+    Row::NesDip(7),
+    Row::NesDip(8),
 ];
 
 /// The `config.toml` key each row writes.
@@ -65,6 +76,7 @@ pub fn key(row: Row) -> &'static str {
         Row::Firmware => "firmware",
         Row::PerGame => "per_game",
         Row::FrameTime => "bar_frame_time",
+        Row::NesDip(_) => "vs_dip",
     }
 }
 
@@ -81,6 +93,16 @@ pub fn label(row: Row) -> &'static str {
         Row::Firmware => "Firmware",
         Row::PerGame => "Per-game settings",
         Row::FrameTime => "Frame time",
+        Row::NesDip(_) => "DIP switch",
+    }
+}
+
+/// The label the drawer shows. The eight DIP rows differ only by number, so the number is added
+/// here rather than spelled out eight times in [`label`].
+fn row_label(row: Row) -> String {
+    match row {
+        Row::NesDip(n) => format!("DIP {n}"),
+        _ => label(row).to_string(),
     }
 }
 
@@ -96,12 +118,13 @@ fn desc(row: Row) -> &'static str {
         Row::Firmware => "The coprocessor dump a chip cartridge runs",
         Row::PerGame => "Use each game's own settings file",
         Row::FrameTime => "Milliseconds a frame took and frames dropped, on the bar",
+        Row::NesDip(_) => "One Vs. System cabinet DIP switch",
     }
 }
 
 fn kind(row: Row) -> RowKind {
     match row {
-        Row::StatusBar | Row::PerGame | Row::FrameTime => RowKind::Toggle,
+        Row::StatusBar | Row::PerGame | Row::FrameTime | Row::NesDip(_) => RowKind::Toggle,
         Row::Rewind | Row::Console | Row::BootRom | Row::Firmware => RowKind::Choice,
         _ => RowKind::Pick,
     }
@@ -112,7 +135,7 @@ fn section(row: Row) -> &'static str {
     match row {
         Row::StatusBar | Row::Rewind | Row::PerGame | Row::FrameTime => config::APP,
         Row::Console | Row::BootRom | Row::BootRomFile | Row::SgbSoundRom => "gb",
-        Row::NesFdsBios => "nes",
+        Row::NesFdsBios | Row::NesDip(_) => "nes",
         Row::Firmware => "snes",
     }
 }
@@ -122,7 +145,7 @@ fn system(row: Row) -> Option<SystemKind> {
     match row {
         Row::StatusBar | Row::Rewind | Row::PerGame | Row::FrameTime => None,
         Row::Console | Row::BootRom | Row::BootRomFile | Row::SgbSoundRom => Some(SystemKind::Gb),
-        Row::NesFdsBios => Some(SystemKind::Nes),
+        Row::NesFdsBios | Row::NesDip(_) => Some(SystemKind::Nes),
         Row::Firmware => Some(SystemKind::Snes),
     }
 }
@@ -153,13 +176,24 @@ fn boot_choice(config: &Config) -> &str {
 
 /// Whether the drawer shows the row: its system is running, and the file row only when the boot
 /// choice is `File` (as in the source app, where the row grew its file picker only then).
+///
+/// The unit tests use this shape; the drawer asks [`visible_with`], because a DIP row also needs
+/// to know whether a cabinet is attached.
+#[cfg(test)]
 fn visible(row: Row, running: Option<SystemKind>, config: &Config) -> bool {
+    visible_with(row, running, config, true)
+}
+
+/// [`visible`], with whether the running game has a Vs. cabinet attached: the eight DIP rows mean
+/// nothing on a plain NES, so they are offered only beside a Vs. board (#112).
+fn visible_with(row: Row, running: Option<SystemKind>, config: &Config, cabinet: bool) -> bool {
     if !system(row).is_none_or(|system| running == Some(system)) {
         return false;
     }
     match row {
         Row::Rewind => running.is_none_or(|system| crate::rewind::policy(system).offered),
         Row::BootRomFile => boot_choice(config) == "file",
+        Row::NesDip(_) => cabinet,
         _ => true,
     }
 }
@@ -215,6 +249,14 @@ pub fn text(config: &Config, running: Option<SystemKind>, row: Row) -> String {
                     "0" | "" => "off".to_string(),
                     seconds => format!("{seconds} s"),
                 }
+            }
+        }
+        Row::NesDip(n) => {
+            let byte = value.parse::<u8>().unwrap_or(0);
+            if byte & (1 << (n - 1)) != 0 {
+                "On".to_string()
+            } else {
+                "Off".to_string()
             }
         }
         Row::Console => match value.as_str() {
@@ -304,6 +346,10 @@ pub fn apply(config: &mut Config, running: Option<SystemKind>, row: Row, act: Ro
             crate::firmware::NONE,
             direction,
         ),
+        Row::NesDip(n) => {
+            let byte = current.parse::<u8>().unwrap_or(0) ^ (1 << (n - 1));
+            byte.to_string()
+        }
         _ => return false,
     };
     let section = match row {
@@ -356,10 +402,11 @@ pub fn bar_frame_time(app: &App) -> bool {
 pub fn rows(app: &App) -> Vec<DrawerRow> {
     let config = config::load(app.paths()).config;
     let running = app.system();
+    let cabinet = crate::nes::cabinet_attached(app);
     ALL.iter()
-        .filter(|row| visible(**row, running, &config))
+        .filter(|row| visible_with(**row, running, &config, cabinet))
         .map(|row| DrawerRow {
-            label: label(*row).to_string(),
+            label: row_label(*row),
             value: text(&config, running, *row),
             kind: kind(*row),
             desc: desc(*row),
@@ -377,10 +424,11 @@ pub fn rows(app: &App) -> Vec<DrawerRow> {
 pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
     let running = app.system();
     let mut config = config::load(app.paths()).config;
+    let cabinet = crate::nes::cabinet_attached(app);
     let visible_rows: Vec<Row> = ALL
         .iter()
         .copied()
-        .filter(|row| visible(*row, running, &config))
+        .filter(|row| visible_with(*row, running, &config, cabinet))
         .collect();
     let Some(row) = visible_rows.get(index).copied() else {
         return false;

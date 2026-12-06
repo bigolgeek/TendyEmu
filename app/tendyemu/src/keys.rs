@@ -23,7 +23,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use macroquad::prelude::{KeyCode, is_key_down, is_key_pressed};
-use tendy_core::{Buttons, SystemKind};
+use tendy_core::{Buttons, Capability, SystemKind};
 
 use crate::app::App;
 use crate::menu::{self, Item, ItemAct, Module, Ref, Row, RowAct, RowKind};
@@ -458,6 +458,10 @@ pub fn down(name: &str) -> bool {
 
 /// The host-key names down this frame, as the window's key table reports them, for the running
 /// system's bindings. `main.rs` puts the result into [`App::set_held_buttons`].
+///
+/// A Vs. System cabinet's coin and service keys ride along here when the cartridge is a Vs. board
+/// (issue #112): they are app keys, so no keys file names them, and `nes.rs` reads them back out
+/// of the held names.
 pub fn held_names(app: &App) -> Vec<String> {
     let Some((_, map)) = live_map(app) else {
         return Vec::new();
@@ -470,6 +474,13 @@ pub fn held_names(app: &App) -> Vec<String> {
         }
         if down(name) {
             held.push(name.to_string());
+        }
+    }
+    if app.capabilities().has(Capability::VsSystem) {
+        for name in crate::nes::VS_KEYS {
+            if down(name) && !held.iter().any(|other| other == name) {
+                held.push(name.to_string());
+            }
         }
     }
     held

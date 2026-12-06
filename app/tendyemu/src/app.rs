@@ -674,7 +674,7 @@ impl App {
         machine.set_sample_rate(self.sample_rate);
         let sgb_notice = self.attach_sgb(machine.as_mut());
 
-        self.install_machine(machine, detected.system, path, rate);
+        let device_notice = self.install_machine(machine, detected.system, path, rate);
 
         let body = path.and_then(|path| {
             let ext = self
@@ -704,9 +704,15 @@ impl App {
             self.recents = list;
         }
         let open_notice = if detected.system == SystemKind::N64 {
-            sgb_notice.or(detected.notice).or(built_notice)
+            sgb_notice
+                .or(built_notice)
+                .or(detected.notice)
+                .or(device_notice)
         } else {
-            sgb_notice.or(built_notice).or(detected.notice)
+            sgb_notice
+                .or(device_notice)
+                .or(built_notice)
+                .or(detected.notice)
         };
         self.show_notice(
             open_notice.unwrap_or_else(|| format!("{} opened", detected.system.display_name())),
@@ -721,7 +727,10 @@ impl App {
         let system = machine.kind();
         let rate = machine.frame_rate();
         machine.set_sample_rate(self.sample_rate);
-        self.install_machine(machine, system, path, rate);
+        let device_notice = self.install_machine(machine, system, path, rate);
+        if let Some(line) = device_notice {
+            self.show_notice(line, true);
+        }
         self.refresh();
     }
 
@@ -731,7 +740,7 @@ impl App {
         system: SystemKind,
         path: Option<&Path>,
         rate: f64,
-    ) {
+    ) -> Option<String> {
         // §6.4: the old game's battery is written before its core goes away.
         self.write_battery();
         // #94: the saved channel mask belongs to the new machine before its first frame.
@@ -749,6 +758,9 @@ impl App {
         self.picture = None;
         self.menu.close();
         self.apply_video();
+        // The cabinet (and, later, the ports' devices) is configuration: plug it in before the
+        // first frame, not on the first drawer visit. A refusal is the caller's one line to show.
+        crate::nes::open(self)
     }
 
     /// Applies the drawer's video rows to the running NES picture: the overscan crop, the
@@ -924,6 +936,7 @@ impl App {
         audio::on_frame(self);
         keys::on_frame(self);
         gamepad::on_frame(self);
+        crate::nes::on_frame(self);
         first_run::on_frame(self);
         games::on_frame(self);
         config::on_frame(self);
