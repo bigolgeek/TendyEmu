@@ -204,6 +204,16 @@ const NES_KEYS: [Key; 17] = [
     "C",
 ];
 
+/// Player two's NES layout (#108): keys no player-one button holds, so the two players can press
+/// at once. `C` is A, `V` is B, `B` Start and `N` Select.
+const NES_KEYS2: [Key; 17] = [
+    "I", "K", "J", "L", "C", "V", "Q", "W", "A", "S", "B", "N", "U", "O", "Y", "T", "E",
+];
+
+/// The two auto-fire keys (#108): held, they toggle A and B on alternate frames. `F` and `G` are
+/// free in both NES layouts.
+pub const TURBO_KEYS: [Key; 2] = ["F", "G"];
+
 /// A Super NES layout: the snes app's, which keeps the physical face diamond.
 const SNES_KEYS: [Key; 17] = [
     "Up",
@@ -279,6 +289,15 @@ impl Keymap {
         Keymap { keys }
     }
 
+    /// Player two's shipped layout (#108): the NES has a second keyboard table; every other
+    /// system's second player uses the same bindings as the first.
+    pub fn builtin_second(system: SystemKind) -> Keymap {
+        match system {
+            SystemKind::Nes => Keymap { keys: NES_KEYS2 },
+            _ => Keymap::builtin(system),
+        }
+    }
+
     /// The file's `button = key` text. A button the file names takes that key; one it does not
     /// keeps the built-in key, so a three-line file is a keymap rather than an error.
     ///
@@ -287,7 +306,13 @@ impl Keymap {
     /// reserves (#79) is skipped — that button keeps the key it had — and described in
     /// [`Loaded::notice`], so the bar can say so once.
     pub fn from_text(system: SystemKind, text: &str) -> Result<Loaded, String> {
-        let mut map = Keymap::builtin(system);
+        Keymap::from_text_on(Keymap::builtin(system), text)
+    }
+
+    /// [`Keymap::from_text`] starting from `base` instead of the system's first-player table:
+    /// player two's file (#108) keeps player two's built-in keys where it is silent.
+    pub fn from_text_on(base: Keymap, text: &str) -> Result<Loaded, String> {
+        let mut map = base;
         let mut bound: Vec<(Key, usize)> = Vec::new();
         let mut ignored: Vec<String> = Vec::new();
         for (n, line) in text.lines().enumerate() {
@@ -401,30 +426,59 @@ impl Keymap {
     }
 }
 
-/// Reads `<system>/keys.txt`; a missing file is the built-in layout, and a malformed one is an
-/// error the caller reports once before keeping the built-in layout. A file naming a reserved
-/// key loads the rest and carries one notice (#79).
-pub fn load(paths: &Paths, system: SystemKind) -> Result<Loaded, String> {
-    let file = paths.keys_file(system);
-    match fs::read_to_string(&file) {
-        Ok(text) => Keymap::from_text(system, &text),
+/// Reads one keys file: a missing file is `missing`, and a malformed one is an error the caller
+/// reports once before keeping the built-in layout.
+fn read_keys(
+    file: &std::path::Path,
+    missing: Keymap,
+    parse: impl Fn(&str) -> Result<Loaded, String>,
+) -> Result<Loaded, String> {
+    match fs::read_to_string(file) {
+        Ok(text) => parse(&text),
         Err(why) if why.kind() == std::io::ErrorKind::NotFound => Ok(Loaded {
-            map: Keymap::builtin(system),
+            map: missing,
             notice: None,
         }),
         Err(why) => Err(format!("cannot read {}: {why}", file.display())),
     }
 }
 
-/// Writes `<system>/keys.txt`: a temporary file first, then a rename over the old one.
-pub fn save(paths: &Paths, system: SystemKind, map: &Keymap) -> Result<(), String> {
-    let file = paths.keys_file(system);
-    let dir = file.parent().unwrap_or_else(|| paths.root());
+/// Reads `<system>/keys.txt`; a missing file is the built-in layout, and a malformed one is an
+/// error the caller reports once before keeping the built-in layout. A file naming a reserved
+/// key loads the rest and carries one notice (#79).
+pub fn load(paths: &Paths, system: SystemKind) -> Result<Loaded, String> {
+    read_keys(&paths.keys_file(system), Keymap::builtin(system), |text| {
+        Keymap::from_text(system, text)
+    })
+}
+
+/// Reads `<system>/keys2.txt`, player two's layout (#108), on top of player two's built-in keys.
+pub fn load_second(paths: &Paths, system: SystemKind) -> Result<Loaded, String> {
+    read_keys(
+        &paths.keys2_file(system),
+        Keymap::builtin_second(system),
+        |text| Keymap::from_text_on(Keymap::builtin_second(system), text),
+    )
+}
+
+/// Writes one keys file: a temporary file first, then a rename over the old one.
+fn write_keys(file: &std::path::Path, map: &Keymap) -> Result<(), String> {
+    let dir = file.parent().unwrap_or_else(|| std::path::Path::new("."));
     fs::create_dir_all(dir).map_err(|why| format!("cannot create {}: {why}", dir.display()))?;
     let temp = file.with_extension("txt.tmp");
     fs::write(&temp, map.to_text())
         .map_err(|why| format!("cannot write {}: {why}", temp.display()))?;
-    fs::rename(&temp, &file).map_err(|why| format!("cannot replace {}: {why}", file.display()))
+    fs::rename(&temp, file).map_err(|why| format!("cannot replace {}: {why}", file.display()))
+}
+
+/// Writes `<system>/keys.txt`.
+pub fn save(paths: &Paths, system: SystemKind, map: &Keymap) -> Result<(), String> {
+    write_keys(&paths.keys_file(system), map)
+}
+
+/// Writes `<system>/keys2.txt` (#108).
+pub fn save_second(paths: &Paths, system: SystemKind, map: &Keymap) -> Result<(), String> {
+    write_keys(&paths.keys2_file(system), map)
 }
 
 /// The pad bits the bound keys among `held` press.
@@ -433,6 +487,21 @@ pub fn pad(held: &[String], map: &Keymap) -> Buttons {
     for (button, _) in Buttons::ALL {
         if held.iter().any(|down| down == map.get(button)) {
             pad = pad.with(button);
+        }
+    }
+    pad
+}
+
+/// [`pad`] with the two auto-fire keys (#108): on a `held_on` frame each held turbo key presses
+/// A or B, and on the next frame it does not. One toggle a frame is a 30 Hz press at the NES's
+/// 60 Hz, which is the rate the old app's turbo keys ran at.
+pub fn pad_with_turbo(held: &[String], map: &Keymap, held_on: bool) -> Buttons {
+    let mut pad = pad(held, map);
+    if held_on {
+        for (key, button) in TURBO_KEYS.iter().zip([Buttons::A, Buttons::B]) {
+            if held.iter().any(|down| down == key) {
+                pad = pad.with(button);
+            }
         }
     }
     pad
@@ -463,17 +532,19 @@ pub fn down(name: &str) -> bool {
 /// (issue #112): they are app keys, so no keys file names them, and `nes.rs` reads them back out
 /// of the held names.
 pub fn held_names(app: &App) -> Vec<String> {
-    let Some((_, map)) = live_map(app) else {
+    let Some((_, map, map2)) = live_maps(app) else {
         return Vec::new();
     };
     let mut held: Vec<String> = Vec::new();
-    for (button, _) in Buttons::ALL {
-        let name = map.get(button);
-        if held.iter().any(|other| other == name) {
-            continue;
-        }
-        if down(name) {
-            held.push(name.to_string());
+    for map in [&map, &map2] {
+        for (button, _) in Buttons::ALL {
+            let name = map.get(button);
+            if held.iter().any(|other| other == name) {
+                continue;
+            }
+            if down(name) {
+                held.push(name.to_string());
+            }
         }
     }
     if app.capabilities().has(Capability::VsSystem) {
@@ -486,10 +557,19 @@ pub fn held_names(app: &App) -> Vec<String> {
     held
 }
 
-/// The keyboard's share of the pad for the running system, or `None` without a game (the gamepad
-/// module merges its own bits onto this).
+/// The keyboard's share of player one's pad for the running system, or `None` without a game
+/// (the gamepad module merges its own bits onto this).
 pub fn current_pad(app: &App) -> Option<Buttons> {
-    live_map(app).map(|(_, map)| pad(app.held_buttons(), &map))
+    with_live(app, |entry| {
+        pad_with_turbo(app.held_buttons(), &entry.map, entry.turbo)
+    })
+}
+
+/// Player two's keyboard pad (#108), read from `keys2.txt`; `None` without a game.
+pub fn current_pad2(app: &App) -> Option<Buttons> {
+    with_live(app, |entry| {
+        pad_with_turbo(app.held_buttons(), &entry.map2, entry.turbo)
+    })
 }
 
 /// The Input page: one rebind row a button, the keys-file dialog, and the reset row.
@@ -633,6 +713,8 @@ pub fn on_frame(app: &mut App) {
     if let Some(why) = with_live(app, |entry| entry.notice.take()).flatten() {
         app.show_notice(why, true);
     }
+    // #108: the auto-fire phase flips once a frame, so a held turbo key presses every other one.
+    with_live(app, |entry| entry.turbo = !entry.turbo);
 
     // A pending "Reset keys" question belongs to the row (#87): moving off it, closing the drawer
     // or leaving the page drops the question, so a later Enter can never wipe the table unasked.
@@ -667,10 +749,16 @@ pub fn on_frame(app: &mut App) {
         menu::key(app.menu_mut(), name);
     }
 
-    if let Some((_, map)) = live_map(app) {
-        let pad = pad(app.held_buttons(), &map);
+    if let Some((map, map2, turbo)) = with_live(app, |entry| (entry.map, entry.map2, entry.turbo)) {
+        let pad = pad_with_turbo(app.held_buttons(), &map, turbo);
+        let pad2 = pad_with_turbo(app.held_buttons(), &map2, turbo);
         if let Some(machine) = app.machine_mut() {
             machine.set_buttons(pad);
+            // Player two's keyboard is a second pad, live only while the Four Score makes four
+            // players real (#108).
+            if machine.capabilities().has(Capability::FourPlayers) {
+                machine.set_buttons_for(1, pad2);
+            }
         }
     }
 }
@@ -807,12 +895,16 @@ struct Live {
     root: PathBuf,
     system: SystemKind,
     map: Keymap,
+    /// Player two's layout, from `<system>/keys2.txt` (#108).
+    map2: Keymap,
     /// A keys-file problem to put in the bar once.
     notice: Option<String>,
     /// The rebind row the last frame saw armed, so the arming key is not taken as the new key.
     armed: Option<Ref>,
     /// The "Reset keys" row asked, and waits for the second Enter (#87).
     reset_asked: bool,
+    /// The auto-fire phase: one flip a frame makes a held turbo key a 30 Hz press (#108).
+    turbo: bool,
 }
 
 /// Every folder's live bindings. A test's scratch folder is its own entry, so tests running in
@@ -834,13 +926,19 @@ fn ensure_live(app: &App) -> Option<SystemKind> {
         Ok(loaded) => (loaded.map, loaded.notice),
         Err(why) => (Keymap::builtin(system), Some(why)),
     };
+    let (map2, notice2) = match load_second(app.paths(), system) {
+        Ok(loaded) => (loaded.map, loaded.notice),
+        Err(why) => (Keymap::builtin_second(system), Some(why)),
+    };
     live.push(Live {
         root: root.to_path_buf(),
         system,
         map,
-        notice,
+        map2,
+        notice: notice.or(notice2),
         armed: None,
         reset_asked: false,
+        turbo: false,
     });
     Some(system)
 }
@@ -859,6 +957,11 @@ fn with_live<R>(app: &App, f: impl FnOnce(&mut Live) -> R) -> Option<R> {
 /// The running system and its cached bindings.
 fn live_map(app: &App) -> Option<(SystemKind, Keymap)> {
     with_live(app, |entry| (entry.system, entry.map))
+}
+
+/// Both cached keyboard layouts: player one's and player two's (#108).
+fn live_maps(app: &App) -> Option<(SystemKind, Keymap, Keymap)> {
+    with_live(app, |entry| (entry.system, entry.map, entry.map2))
 }
 
 /// Puts a just-written map into the cache.

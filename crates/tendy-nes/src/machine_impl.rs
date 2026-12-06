@@ -72,6 +72,10 @@ pub struct NesMachine {
     /// PRG-ROM bytes in the image, which is the length of the code/data log's file (#114). `0`
     /// for a disk or a tune, which have no PRG ROM to mark.
     prg_len: usize,
+    /// Whether the Four Score adapter is plugged in (#108). Configuration, not emulated state:
+    /// `capabilities()` advertises four players while it is on, and `set_buttons_for` routes the
+    /// extra pads.
+    four_score: bool,
 }
 
 /// Pixels of the PPU picture the window hides: the rows a television's overscan cut off.
@@ -178,6 +182,7 @@ impl NesMachine {
             nsf_song,
             sprite_limit: true,
             prg_len,
+            four_score: false,
         })
     }
 
@@ -196,6 +201,17 @@ impl NesMachine {
     /// Whether the loaded cartridge is a Vs. System board.
     pub fn is_vs_system(&self) -> bool {
         self.vs
+    }
+
+    /// Plugs the Four Score adapter in or out (#108). Configuration, not emulated state: the
+    /// adapter is plugged in before the first frame, exactly as `attach_four_score` documents.
+    pub fn set_four_score(&mut self, on: bool) {
+        self.four_score = on;
+        if on {
+            self.nes.bus.attach_four_score();
+        } else {
+            self.nes.bus.detach_four_score();
+        }
     }
 
     /// Whether an FDS disk image is loaded.
@@ -255,6 +271,27 @@ impl NesMachine {
     }
 }
 
+/// The core's `Buttons` as the joypad's shift-register byte (NESdev, "Controller reading": A is
+/// bit 0, then B, Select, Start, Up, Down, Left, Right).
+fn controller_bits(buttons: Buttons) -> u8 {
+    let mut bits = 0u8;
+    for (button, value) in [
+        (Buttons::A, 0x01),
+        (Buttons::B, 0x02),
+        (Buttons::SELECT, 0x04),
+        (Buttons::START, 0x08),
+        (Buttons::UP, 0x10),
+        (Buttons::DOWN, 0x20),
+        (Buttons::LEFT, 0x40),
+        (Buttons::RIGHT, 0x80),
+    ] {
+        if buttons.contains(button) {
+            bits |= value;
+        }
+    }
+    bits
+}
+
 impl Machine for NesMachine {
     fn kind(&self) -> SystemKind {
         SystemKind::Nes
@@ -312,6 +349,9 @@ impl Machine for NesMachine {
         }
         if self.is_vs_system() {
             caps = caps.with(Capability::VsSystem);
+        }
+        if self.four_score {
+            caps = caps.with(Capability::FourPlayers);
         }
         caps
     }
@@ -429,22 +469,22 @@ impl Machine for NesMachine {
     }
 
     fn set_buttons(&mut self, buttons: Buttons) {
-        let mut bits = 0u8;
-        for (button, value) in [
-            (Buttons::A, 0x01),
-            (Buttons::B, 0x02),
-            (Buttons::SELECT, 0x04),
-            (Buttons::START, 0x08),
-            (Buttons::UP, 0x10),
-            (Buttons::DOWN, 0x20),
-            (Buttons::LEFT, 0x40),
-            (Buttons::RIGHT, 0x80),
-        ] {
-            if buttons.contains(button) {
-                bits |= value;
-            }
+        self.nes.bus.pads[0].set_buttons(controller_bits(buttons));
+    }
+
+    /// Player 1 is the first port, player 2 the second, and players 3 and 4 the Four Score's
+    /// second byte on those ports (NESdev, "Four Score": pads 3 and 4 follow pads 1 and 2 in the
+    /// 24-read report). Nothing happens for a player with no adapter attached.
+    fn set_buttons_for(&mut self, player: u8, buttons: Buttons) {
+        let bits = controller_bits(buttons);
+        match player {
+            0 => self.nes.bus.pads[0].set_buttons(bits),
+            1 => self.nes.bus.pads[1].set_buttons(bits),
+            pad => self
+                .nes
+                .bus
+                .set_four_score_buttons(usize::from(pad - 2), bits),
         }
-        self.nes.bus.pads[0].set_buttons(bits);
     }
 
     fn battery_body(&self) -> Option<Vec<u8>> {

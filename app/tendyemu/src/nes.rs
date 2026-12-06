@@ -50,14 +50,18 @@ pub fn open(app: &mut App) -> Option<String> {
         return None;
     }
     let dip = dip(app);
-    let clash = four_score_asked(app);
+    let score = four_score_asked(app);
     let mut refused = false;
     if let Some(machine) = app.machine_mut()
         && let Some(nes) = machine.as_any_mut().downcast_mut::<tendy_nes::NesMachine>()
-        && nes.is_vs_system()
     {
-        nes.nes.bus.attach_vs_inputs(dip);
-        refused = clash;
+        if nes.is_vs_system() {
+            nes.nes.bus.attach_vs_inputs(dip);
+            refused = score;
+        } else {
+            // #108: the adapter is configuration, plugged in before the first frame.
+            nes.set_four_score(score);
+        }
     }
     refused.then(|| {
         "Four Score needs the console's two ports; a Vs. cabinet drives its own coin, service and DIP lines".to_string()

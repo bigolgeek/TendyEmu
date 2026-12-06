@@ -211,6 +211,71 @@ pub const DEFAULT_BINDINGS: [(GamepadButton, Buttons); 12] = [
     (GamepadButton::DpadRight, Buttons::RIGHT),
 ];
 
+/// `<system>/gamepad.txt`'s format, read on top of [`DEFAULT_BINDINGS`]: one `core button = pad
+/// button` a line (`a = Y`, `select = Back`), `#` and blank lines ignored. A core button the file
+/// names takes that pad button; one it does not keeps its shipped binding. An unknown name, or a
+/// line that is not `name = name`, is refused with the 1-based line number (#108).
+pub fn bindings_from_text(text: &str) -> Result<Vec<(GamepadButton, Buttons)>, String> {
+    let mut bindings = DEFAULT_BINDINGS.to_vec();
+    for (n, line) in text.lines().enumerate() {
+        let line_number = n + 1;
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let (name, button) = line.split_once('=').ok_or_else(|| {
+            format!("line {line_number}: expected `button = pad button`, got {line:?}")
+        })?;
+        let name = name.trim();
+        let button = button.trim();
+        let Some((bits, _)) = Buttons::ALL.iter().find(|(_, core)| *core == name) else {
+            return Err(format!("line {line_number}: unknown button `{name}`"));
+        };
+        let Some(pad_button) = GamepadButton::from_name(button) else {
+            return Err(format!(
+                "line {line_number}: unknown gamepad button `{button}`"
+            ));
+        };
+        bindings.retain(|(_, core)| core != bits);
+        bindings.push((pad_button, *bits));
+    }
+    Ok(bindings)
+}
+
+/// The running system's pad bindings: `<system>/gamepad.txt` when it parses, the shipped table
+/// otherwise. Cached per config folder and system, so the file is read once a session; a missing
+/// file is the shipped table and a broken one is one plain line.
+pub fn bindings(app: &mut App) -> Vec<(GamepadButton, Buttons)> {
+    let Some(system) = app.system() else {
+        return DEFAULT_BINDINGS.to_vec();
+    };
+    let file = app.paths().gamepad_file(system);
+    let mut cache = BINDINGS.lock().unwrap_or_else(|poison| poison.into_inner());
+    if let Some((_, bindings)) = cache.iter().find(|(at, _)| *at == file) {
+        return bindings.clone();
+    }
+    let loaded = match std::fs::read_to_string(&file) {
+        Ok(text) => bindings_from_text(&text),
+        Err(why) if why.kind() == std::io::ErrorKind::NotFound => Ok(DEFAULT_BINDINGS.to_vec()),
+        Err(why) => Err(format!("cannot read {}: {why}", file.display())),
+    };
+    let (bindings, notice) = match loaded {
+        Ok(bindings) => (bindings, None),
+        Err(why) => (DEFAULT_BINDINGS.to_vec(), Some(why)),
+    };
+    if let Some(why) = notice {
+        app.show_notice(format!("gamepad bindings: {why}"), true);
+    }
+    cache.push((file, bindings.clone()));
+    bindings
+}
+
+/// One core button on one pad button.
+type Binding = (GamepadButton, Buttons);
+
+/// The loaded bindings, so a file is read once a folder (#108).
+static BINDINGS: Mutex<Vec<(std::path::PathBuf, Vec<Binding>)>> = Mutex::new(Vec::new());
+
 /// The pad bits a gamepad contributes without left-stick-to-D-pad synthesis (used when the core
 /// consumes the stick as an analog axis via [`Capability::AnalogStick`]).
 pub fn pad_bits_buttons(
@@ -244,9 +309,20 @@ pub fn merge(keyboard: Buttons, state: Option<&GamepadState>) -> Buttons {
 /// - Cores with [`Capability::AnalogStick`] receive digital button bindings separately from
 ///   `set_stick` (no left-stick-to-D-pad synthesis).
 /// - Cores without [`Capability::AnalogStick`] keep the `stick_dpad` merge.
-/// - Cores with [`Capability::FourPlayers`] receive all four slots (`0..=3`), with keyboard
-///   merged onto player 0.
+/// - Cores with [`Capability::FourPlayers`] receive all four slots (`0..=3`), with the keyboard's
+///   two layouts merged onto players one and two (#108).
 pub fn apply_input(machine: &mut dyn Machine, keyboard: Buttons, pads: &[Option<GamepadState>; 4]) {
+    apply_input_with(machine, keyboard, Buttons::NONE, &DEFAULT_BINDINGS, pads);
+}
+
+/// [`apply_input`] with player two's keyboard pad and the bindings a `gamepad.txt` names.
+pub fn apply_input_with(
+    machine: &mut dyn Machine,
+    keyboard: Buttons,
+    keyboard2: Buttons,
+    bindings: &[(GamepadButton, Buttons)],
+    pads: &[Option<GamepadState>; 4],
+) {
     let caps = machine.capabilities();
     let has_analog = caps.has(Capability::AnalogStick);
     let four_players = caps.has(Capability::FourPlayers);
@@ -255,14 +331,14 @@ pub fn apply_input(machine: &mut dyn Machine, keyboard: Buttons, pads: &[Option<
     for (idx, pad) in pads.iter().enumerate().take(player_count) {
         let player = idx as u8;
         let pad_buttons = if has_analog {
-            pad_bits_buttons(&DEFAULT_BINDINGS, pad.as_ref())
+            pad_bits_buttons(bindings, pad.as_ref())
         } else {
-            pad_bits(&DEFAULT_BINDINGS, pad.as_ref())
+            pad_bits(bindings, pad.as_ref())
         };
-        let buttons = if player == 0 {
-            pad_buttons.with(keyboard)
-        } else {
-            pad_buttons
+        let buttons = match player {
+            0 => pad_buttons.with(keyboard),
+            1 => pad_buttons.with(keyboard2),
+            _ => pad_buttons,
         };
         if has_analog || four_players {
             machine.set_buttons_for(player, buttons);
@@ -442,11 +518,13 @@ pub fn on_frame(app: &mut App) {
         return;
     }
     let caps = app.capabilities();
+    let bindings = bindings(app);
     // #96: the row is the switch. Off, the keyboard still plays; the pad is not read at all.
     if !enabled(app) {
         let keyboard = crate::keys::current_pad(app).unwrap_or(Buttons::NONE);
+        let keyboard2 = crate::keys::current_pad2(app).unwrap_or(Buttons::NONE);
         if let Some(machine) = app.machine_mut() {
-            apply_input(machine, keyboard, &[None; 4]);
+            apply_input_with(machine, keyboard, keyboard2, &bindings, &[None; 4]);
         }
         return;
     }
@@ -456,8 +534,9 @@ pub fn on_frame(app: &mut App) {
         [poll_slot(0), None, None, None]
     };
     let keyboard = crate::keys::current_pad(app).unwrap_or(Buttons::NONE);
+    let keyboard2 = crate::keys::current_pad2(app).unwrap_or(Buttons::NONE);
     if let Some(machine) = app.machine_mut() {
-        apply_input(machine, keyboard, &pads);
+        apply_input_with(machine, keyboard, keyboard2, &bindings, &pads);
     }
 }
 

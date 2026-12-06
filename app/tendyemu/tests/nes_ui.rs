@@ -255,6 +255,104 @@ fn a_running_log_changes_no_picture() {
     );
 }
 
+/// Shifts `count` bits out of the port at `addr`: one strobe, then one read a bit.
+fn shift_port(app: &mut App, addr: u16, count: usize) -> Vec<u8> {
+    use tendy_nes::cpu::Bus;
+    let machine = app.machine_mut().expect("a game is running");
+    let nes = machine
+        .as_any_mut()
+        .downcast_mut::<tendy_nes::NesMachine>()
+        .expect("the running machine is an NES");
+    nes.nes.bus.write(0x4016, 1);
+    nes.nes.bus.write(0x4016, 0);
+    (0..count).map(|_| nes.nes.bus.read(addr) & 1).collect()
+}
+
+/// The Four Score adapter is `[nes] four_score`: it advertises four players, and players three
+/// and four answer on the two ports' second byte (NESdev, "Four Score", the 24-read report).
+#[test]
+fn a_four_score_offers_four_players_and_four_pads() {
+    let scratch = Scratch::new("four-score");
+    config::write_value(&scratch.paths(), "nes", "four_score", "true")
+        .expect("the setting is written");
+    let mut app = App::new(scratch.paths());
+    app.open_bytes("game.nes", nes2_rom(0), None)
+        .expect("a plain cartridge opens");
+    assert!(app.capabilities().has(Capability::FourPlayers));
+
+    let machine = app.machine_mut().expect("a game is running");
+    machine.set_buttons_for(1, tendy_core::Buttons::A);
+    machine.set_buttons_for(2, tendy_core::Buttons::A);
+    machine.set_buttons_for(3, tendy_core::Buttons::START);
+
+    // $4016: pad 1 then pad 3; $4017: pad 2 then pad 4, bit 0 first.
+    let port1 = shift_port(&mut app, 0x4016, 24);
+    let port2 = shift_port(&mut app, 0x4017, 24);
+    assert_eq!(port1[0], 0, "pad 1 has nothing held");
+    assert_eq!(port1[8], 1, "pad 3's A is the second byte's first bit");
+    assert_eq!(port2[0], 1, "pad 2's A");
+    assert_eq!(
+        port2[11], 1,
+        "pad 4's Start is its B bit (bit 3 of the second byte)"
+    );
+}
+
+#[test]
+fn without_a_four_score_the_ports_stay_two_pads() {
+    let scratch = Scratch::new("no-four-score");
+    let mut app = App::new(scratch.paths());
+    app.open_bytes("game.nes", nes2_rom(0), None)
+        .expect("a plain cartridge opens");
+    assert!(!app.capabilities().has(Capability::FourPlayers));
+}
+
+/// `<system>/keys2.txt` is player two's own layout, read beside `keys.txt`.
+#[test]
+fn the_second_keyboard_layout_plays_player_two() {
+    let scratch = Scratch::new("keys2");
+    let dir = scratch.root.join("nes");
+    fs::create_dir_all(&dir).expect("the system folder is writable");
+    fs::write(dir.join("keys2.txt"), "a = 9\nb = 0\n").expect("player two's keys are writable");
+    let mut app = App::new(scratch.paths());
+    app.open_bytes("game.nes", nes2_rom(0), None)
+        .expect("a cartridge opens");
+
+    app.set_held_buttons(vec!["9".to_string()]);
+    let second = tendyemu::keys::current_pad2(&app).expect("a game is running");
+    assert!(second.contains(tendy_core::Buttons::A), "{second:?}");
+    assert!(!second.contains(tendy_core::Buttons::B));
+    // Player one's map does not know K, so the key does not reach player one.
+    let first = tendyemu::keys::current_pad(&app).expect("a game is running");
+    assert!(!first.contains(tendy_core::Buttons::A));
+}
+
+/// The two auto-fire keys toggle A and B on alternate frames: held, they press 30 times a second
+/// on a 60 Hz console (NESdev, "Controller reading": the pad is read once a frame).
+#[test]
+fn the_auto_fire_keys_toggle_every_other_frame() {
+    let map = tendyemu::keys::Keymap::builtin(tendy_core::SystemKind::Nes);
+    let held = vec![
+        tendyemu::keys::TURBO_KEYS[0].to_string(),
+        tendyemu::keys::TURBO_KEYS[1].to_string(),
+    ];
+    let on = tendyemu::keys::pad_with_turbo(&held, &map, true);
+    let off = tendyemu::keys::pad_with_turbo(&held, &map, false);
+    assert!(on.contains(tendy_core::Buttons::A));
+    assert!(on.contains(tendy_core::Buttons::B));
+    assert!(!off.contains(tendy_core::Buttons::A));
+    assert!(!off.contains(tendy_core::Buttons::B));
+}
+
+/// `<system>/gamepad.txt` rebinds a pad button: `a = Y` puts the core's A on the pad's Y.
+#[test]
+fn a_gamepad_binding_file_rebinds_a_pad_button() {
+    // XInput's Y is bit 15 of the button word.
+    let state = tendyemu::gamepad::GamepadState::from_xinput(0x8000, 0, 0);
+    let bindings = tendyemu::gamepad::bindings_from_text("a = Y\n").expect("the line parses");
+    let pad = tendyemu::gamepad::pad_bits(&bindings, Some(&state));
+    assert!(pad.contains(tendy_core::Buttons::A), "{pad:?}");
+}
+
 /// A Four Score and a Vs. cabinet want the same two port lines, so the open refuses the clash
 /// in one line and leaves the adapter unplugged.
 #[test]

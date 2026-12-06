@@ -39,10 +39,12 @@ pub enum Row {
     /// One Vs. System cabinet DIP switch, 1 to 8 (#112). The eight rows write one byte,
     /// `[nes] vs_dip`, bit 0 being switch 1.
     NesDip(u8),
+    /// The Four Score adapter (#108): four pads on the console's two ports.
+    NesFourScore,
 }
 
 /// The rows in drawer order.
-pub const ALL: [Row; 18] = [
+pub const ALL: [Row; 19] = [
     Row::StatusBar,
     Row::Rewind,
     Row::Console,
@@ -53,6 +55,7 @@ pub const ALL: [Row; 18] = [
     Row::Firmware,
     Row::PerGame,
     Row::FrameTime,
+    Row::NesFourScore,
     Row::NesDip(1),
     Row::NesDip(2),
     Row::NesDip(3),
@@ -76,6 +79,7 @@ pub fn key(row: Row) -> &'static str {
         Row::Firmware => "firmware",
         Row::PerGame => "per_game",
         Row::FrameTime => "bar_frame_time",
+        Row::NesFourScore => "four_score",
         Row::NesDip(_) => "vs_dip",
     }
 }
@@ -93,6 +97,7 @@ pub fn label(row: Row) -> &'static str {
         Row::Firmware => "Firmware",
         Row::PerGame => "Per-game settings",
         Row::FrameTime => "Frame time",
+        Row::NesFourScore => "Four Score",
         Row::NesDip(_) => "DIP switch",
     }
 }
@@ -118,13 +123,16 @@ fn desc(row: Row) -> &'static str {
         Row::Firmware => "The coprocessor dump a chip cartridge runs",
         Row::PerGame => "Use each game's own settings file",
         Row::FrameTime => "Milliseconds a frame took and frames dropped, on the bar",
+        Row::NesFourScore => "Read four pads on the console's two ports",
         Row::NesDip(_) => "One Vs. System cabinet DIP switch",
     }
 }
 
 fn kind(row: Row) -> RowKind {
     match row {
-        Row::StatusBar | Row::PerGame | Row::FrameTime | Row::NesDip(_) => RowKind::Toggle,
+        Row::StatusBar | Row::PerGame | Row::FrameTime | Row::NesDip(_) | Row::NesFourScore => {
+            RowKind::Toggle
+        }
         Row::Rewind | Row::Console | Row::BootRom | Row::Firmware => RowKind::Choice,
         _ => RowKind::Pick,
     }
@@ -135,7 +143,7 @@ fn section(row: Row) -> &'static str {
     match row {
         Row::StatusBar | Row::Rewind | Row::PerGame | Row::FrameTime => config::APP,
         Row::Console | Row::BootRom | Row::BootRomFile | Row::SgbSoundRom => "gb",
-        Row::NesFdsBios | Row::NesDip(_) => "nes",
+        Row::NesFdsBios | Row::NesDip(_) | Row::NesFourScore => "nes",
         Row::Firmware => "snes",
     }
 }
@@ -145,7 +153,7 @@ fn system(row: Row) -> Option<SystemKind> {
     match row {
         Row::StatusBar | Row::Rewind | Row::PerGame | Row::FrameTime => None,
         Row::Console | Row::BootRom | Row::BootRomFile | Row::SgbSoundRom => Some(SystemKind::Gb),
-        Row::NesFdsBios | Row::NesDip(_) => Some(SystemKind::Nes),
+        Row::NesFdsBios | Row::NesDip(_) | Row::NesFourScore => Some(SystemKind::Nes),
         Row::Firmware => Some(SystemKind::Snes),
     }
 }
@@ -194,6 +202,8 @@ fn visible_with(row: Row, running: Option<SystemKind>, config: &Config, cabinet:
         Row::Rewind => running.is_none_or(|system| crate::rewind::policy(system).offered),
         Row::BootRomFile => boot_choice(config) == "file",
         Row::NesDip(_) => cabinet,
+        // The adapter needs the two ports a Vs. cabinet drives, so it is not offered beside one.
+        Row::NesFourScore => !cabinet,
         _ => true,
     }
 }
@@ -238,6 +248,10 @@ pub fn text(config: &Config, running: Option<SystemKind>, row: Row) -> String {
             _ => "On".to_string(),
         },
         Row::FrameTime => match value.as_str() {
+            "true" => "On".to_string(),
+            _ => "Off".to_string(),
+        },
+        Row::NesFourScore => match value.as_str() {
             "true" => "On".to_string(),
             _ => "Off".to_string(),
         },
@@ -454,7 +468,15 @@ pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
         return false;
     }
     match config::save(app.paths(), &config) {
-        Ok(()) => true,
+        Ok(()) => {
+            // #108: the adapter is plugged in or out now, not on the next open.
+            if row == Row::NesFourScore
+                && let Some(why) = crate::nes::open(app)
+            {
+                app.show_notice(why, true);
+            }
+            true
+        }
         Err(why) => {
             app.show_notice(format!("settings not written: {why}"), true);
             false
