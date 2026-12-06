@@ -71,7 +71,15 @@ impl std::fmt::Display for Refusal {
         f.write_str(REFUSED_TAG)?;
         match self {
             Refusal::Coprocessor { chipset, byte } => {
-                write!(f, "{}, not in v1 ($FFD6 = ${byte:02X})", chipset.name())
+                write!(f, "{}", chipset.name())?;
+                // Spec 06 §3.3 / §7 item 2: the ST011 shares the ST010's documented instruction
+                // set but not its clock, and no `st011` firmware image is pinned, so the family's
+                // usual "not in v1" would hide the one fact that decides the board.
+                match chipset {
+                    Chipset::St011 => write!(f, ", no st011 firmware image is pinned")?,
+                    _ => write!(f, ", not in v1")?,
+                }
+                write!(f, " ($FFD6 = ${byte:02X})")
             }
             Refusal::Firmware { chipset, byte } => {
                 write!(

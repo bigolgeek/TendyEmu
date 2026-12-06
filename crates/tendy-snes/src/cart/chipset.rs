@@ -46,7 +46,8 @@ impl Chipset {
     /// uses a DSP1, DSP2, DSP3, or DSP4, and no info if a ST010/ST011 game uses ST010 or ST011."
     /// Those families are refused under their first member's name; the other names stay in the
     /// enum for a future board database, and a GSU is refined by image size in
-    /// [`Chipset::for_rom_size`].
+    /// [`Chipset::for_rom_size`]. `$FFBF` does name the ST01n part (`01h`/`02h`), so that pair is
+    /// the exception.
     ///
     /// Every value this table does not name is `Unknown(byte)` and is refused with the byte
     /// printed, which is what `$55` (S-RTC, which the enum has no variant for) and `$F5.02`
@@ -78,8 +79,12 @@ impl Chipset {
                 0x00 => Chipset::Spc7110,
                 _ => Chipset::Unknown(byte),
             },
+            // The ST01n pair, which the header's subtype does separate: fullsnes "Seta
+            // ST010/ST011 Chips" lists "F6h.01h ROM+Custom+Battery (ST010)" and
+            // "F6h.02h ROM+Custom+Battery (ST011)".
             0xF6 => match subtype {
                 0x01 => Chipset::St010,
+                0x02 => Chipset::St011,
                 _ => Chipset::Unknown(byte),
             },
             0xF9 => match subtype {
@@ -184,7 +189,7 @@ impl Chipset {
             // The ST010's RAM "is contained in the ST01n chip" (fullsnes "SNES I/O Ports"), 2Kx16
             // read as 4Kx8, so it arrives whether or not `$FFD6`'s flag or `$FFD8`'s code say so
             // — the title's header carries `$FFD8 = 00` (spec 06 §2.1, §3.2).
-            Chipset::St010 => super::chip::st010::RAM_LEN,
+            Chipset::St010 | Chipset::St011 => super::chip::st010::RAM_LEN,
             _ => super::ram_len_of(code),
         }
     }
