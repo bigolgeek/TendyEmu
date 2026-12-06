@@ -898,6 +898,28 @@ fn with_no_pack_the_presented_picture_is_the_frame() {
     assert_eq!(frame.rgba, plain, "no pack, no change to the picture");
 }
 
+/// A rewind step's stored picture (#128) is the picture the window shows: a pack's rules key the
+/// frame the machine made, so a scrubbed picture takes the plain path and keeps its own size.
+#[test]
+fn a_rewind_picture_is_presented_as_itself_with_a_pack() {
+    let scratch = Scratch::new("hdp-rewind");
+    pack_beside(&scratch.root, ONE_TILE);
+    let mut app = scene(&scratch);
+    for _ in 0..12 {
+        assert!(app.step_frame());
+    }
+    assert!(
+        tendyemu::rewind::step_back(&mut app),
+        "a snapshot to step to"
+    );
+    let frame = app.present_frame().expect("a game is running");
+    assert_eq!(
+        (frame.width, frame.height),
+        (256, 240),
+        "the stored picture, not the pack's composition"
+    );
+}
+
 #[test]
 fn a_malformed_pack_is_refused_in_one_line_and_leaves_the_plain_picture() {
     let scratch = Scratch::new("hdp-bad");

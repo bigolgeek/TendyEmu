@@ -688,7 +688,14 @@ impl App {
     /// for byte. Screenshots, recordings and save-state thumbnails keep asking [`App::frame`]: a
     /// pack is what the window shows, not what the machine made.
     pub fn present_frame(&mut self) -> Option<Frame<'_>> {
-        let Some(scale) = self.hdpack.as_ref().map(|pack| usize::from(pack.scale)) else {
+        // A rewind step's stored picture (#128) is the picture: a pack's rules key the frame the
+        // machine last made, which is not that picture, so it takes the plain path.
+        let Some(scale) = self
+            .hdpack
+            .as_ref()
+            .filter(|_| self.picture.is_none())
+            .map(|pack| usize::from(pack.scale))
+        else {
             return self.frame();
         };
         let wide = tendy_nes::SCREEN_WIDTH * scale;
