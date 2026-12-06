@@ -126,8 +126,8 @@ full, including the settings that only appeared in its config file.
 | Record and play FM2 movies | gap | no recorder or player — #51 |
 | Import a BizHawk .bk2 | gap | no movie import — #51 |
 | TAS editor model | gap | the old app kept the model unwired, so nothing was reachable there either — #60 |
-| Game Genie codes at launch | gap | no code entry — #99 |
-| Cheats folder of RetroArch lists | gap | no cheat database read — #99 |
+| Game Genie codes at launch | yes | `Main menu > Cheats` installs a game's switched-on codes when it opens and on reset |
+| Cheats folder of RetroArch lists | yes | `Main menu > Cheats` reads the game's .cht list and keeps each switch in .enabled beside it |
 | RetroAchievements | gap | the old app had the offline engine only and never wired it to a frame, so nothing was reachable there either — #52 |
 | HD packs | gap | no replacement tiles — #115 |
 

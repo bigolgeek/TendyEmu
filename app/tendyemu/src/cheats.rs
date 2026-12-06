@@ -80,8 +80,9 @@ pub fn load(app: &App) -> List {
         SystemKind::Gb => GB_EXT,
         _ => return List::default(),
     };
-    let file = dir.join(stem).with_extension(ext);
-    let state = read_state(&dir.join(stem).with_extension(STATE_EXT));
+    // The stem can hold dots, so the extension is appended rather than swapped in.
+    let file = dir.join(format!("{stem}.{ext}"));
+    let state = read_state(&dir.join(format!("{stem}.{STATE_EXT}")));
     let mut list = List {
         file: Some(file.clone()),
         ..List::default()
@@ -333,7 +334,10 @@ pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
         return false;
     }
     let mut list = load(app);
-    if index >= list.codes.len() {
+    // The drawer's last row is Reload. A file edited outside the app can make the reloaded list
+    // longer or shorter than the one shown, so a row the shown list did not have, or one the
+    // reloaded list no longer has, re-reads instead of toggling a code the player never saw.
+    if index >= app.cheats().codes.len() || index >= list.codes.len() {
         let notices = install(app);
         if let Some(first) = notices.first() {
             app.show_notice(first.clone(), true);
@@ -344,14 +348,6 @@ pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
         return false;
     }
     list.codes[index].on = !list.codes[index].on;
-    let on = list.codes[index].on;
-    if app.system() == Some(SystemKind::Nes) {
-        if let Some(entry) = list.nes.get_mut(index) {
-            entry.enabled = on;
-        }
-    } else if let Some(entry) = list.gb.get_mut(index) {
-        entry.on = on;
-    }
     if let Err(why) = write_state(&list) {
         app.show_notice(format!("cheat list: {why}"), true);
         return false;
@@ -417,7 +413,11 @@ mod tests {
     }
 
     fn open_gb(paths: &Paths) -> App {
-        let rom = paths.root().join("PATTERN.gb");
+        open_gb_named(paths, "PATTERN.gb")
+    }
+
+    fn open_gb_named(paths: &Paths, name: &str) -> App {
+        let rom = paths.root().join(name);
         std::fs::write(&rom, gb_rom()).unwrap();
         let mut app = App::new(paths.clone());
         app.open(&rom)
@@ -445,6 +445,26 @@ mod tests {
         assert_eq!(list_of(&app)[1].label, "010238CD");
         // No switch file: every code loads off, so opening a game cannot change it by itself.
         assert!(list_of(&app).iter().all(|code| !code.on));
+        let _ = std::fs::remove_dir_all(paths.root());
+    }
+
+    #[test]
+    fn a_rom_name_with_a_dot_keeps_its_whole_stem() {
+        let paths = scratch("gb-dot");
+        let dir = paths.cheats_dir(SystemKind::Gb);
+        std::fs::write(dir.join("TWIN.PACK.txt"), "0A1-B9F\n010238CD\n").unwrap();
+        std::fs::write(dir.join("TWIN.PACK.enabled"), "0 off\n1 on\n").unwrap();
+
+        let mut app = open_gb_named(&paths, "TWIN.PACK.gb");
+        assert_eq!(list_of(&app).len(), 2, "the list is named TWIN.PACK.txt");
+        assert!(list_of(&app)[1].on, "the switch is named TWIN.PACK.enabled");
+
+        assert!(on_row(&mut app, 0, RowAct::Activate));
+        assert_eq!(
+            std::fs::read_to_string(dir.join("TWIN.PACK.enabled")).unwrap(),
+            "0 on\n1 on\n",
+            "the switch is written beside the whole stem"
+        );
         let _ = std::fs::remove_dir_all(paths.root());
     }
 
@@ -608,14 +628,28 @@ mod tests {
     #[test]
     fn reload_rereads_a_list_edited_outside_the_app() {
         let paths = scratch("reload");
-        let list = paths.cheats_dir(SystemKind::Gb).join("PATTERN.txt");
+        let dir = paths.cheats_dir(SystemKind::Gb);
+        let list = dir.join("PATTERN.txt");
         std::fs::write(&list, "0A1-B9F\n").unwrap();
         let mut app = open_gb(&paths);
         assert_eq!(list_of(&app).len(), 1);
+        // A switch on file, so "Reload does not rewrite it" is a real question.
+        assert!(on_row(&mut app, 0, RowAct::Activate));
+        let state = dir.join("PATTERN.enabled");
+        assert_eq!(std::fs::read_to_string(&state).unwrap(), "0 on\n");
 
+        // A line added outside the app: row 1 is the drawer's Reload row, and pressing it reads
+        // the new line in off instead of toggling a code the player never saw.
         std::fs::write(&list, "0A1-B9F\n010238CD\n").unwrap();
         assert!(on_row(&mut app, 1, RowAct::Activate));
         assert_eq!(list_of(&app).len(), 2);
+        assert!(list_of(&app)[0].on);
+        assert!(!list_of(&app)[1].on, "a newly added code stays off");
+        assert_eq!(
+            std::fs::read_to_string(&state).unwrap(),
+            "0 on\n",
+            "Reload leaves the switch file alone"
+        );
         let _ = std::fs::remove_dir_all(paths.root());
     }
 }
