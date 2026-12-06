@@ -1384,6 +1384,23 @@ impl Bus {
         self.access_cycles(addr, width, false)
     }
 
+    /// A side-effect-free byte for the debugger's memory view: the RAMs, the palette, VRAM, OAM and
+    /// the cartridge's ROM, read from the arrays themselves. `None` for the BIOS (read-protected),
+    /// the I/O page (a read spends the register) and the save chip (an EEPROM read clocks it).
+    pub fn peek(&self, addr: u32) -> Option<u8> {
+        Some(match addr >> 24 {
+            0x02 => self.ewram[(addr as usize) & (EWRAM_SIZE - 1)],
+            0x03 => self.iwram[(addr as usize) & (IWRAM_SIZE - 1)],
+            0x05 => self.palette[(addr as usize) & (PALETTE_SIZE - 1)],
+            0x06 => self.vram[self.vram_offset(addr)?],
+            0x07 => self.oam[(addr as usize) & (OAM_SIZE - 1)],
+            0x08 | 0x09 => self.rom_byte((addr - ROM_BASE) as usize)?,
+            0x0A | 0x0B => self.rom_byte((addr - ROM_WS1_BASE) as usize)?,
+            0x0C | 0x0D => self.rom_byte((addr - ROM_WS2_BASE) as usize)?,
+            _ => return None,
+        })
+    }
+
     /// An opcode fetch of a halfword, charged as a fetch rather than as data: this is what the Game
     /// Pak prefetch buffer helps, and the only reason the two paths differ.
     pub fn fetch16(&mut self, addr: u32) -> u16 {
