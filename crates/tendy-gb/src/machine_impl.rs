@@ -191,7 +191,10 @@ impl tendy_core::Machine for GbMachine {
             .with(Capability::LcdFilter)
             .with(Capability::Link)
             .with(Capability::Debugger)
-            .with(Capability::Trace);
+            .with(Capability::Trace)
+            // #50: the shared CRT pass and shader draw over every system's picture.
+            .with(Capability::CrtNtsc)
+            .with(Capability::Shaders);
         if self.is_sgb() {
             caps = caps.with(Capability::SgbBorder);
             if self.core.sgb_rom.is_some() {

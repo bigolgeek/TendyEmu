@@ -81,6 +81,9 @@ async fn run(command: Command) {
     let mut picture_size = (0u16, 0u16);
     // The last filtered picture, for the LCD filter's ghost setting.
     let mut ghost: Vec<u8> = Vec::new();
+    // #50: the CRT material, loaded once; `None` means the driver refused it or it is not on.
+    let mut crt_material: Option<tendyemu::shader::CrtMaterial> = None;
+    let mut crt_refused = false;
     let mut follower = Follower::new();
     // The window is created windowed; the first pass asks the display for its mode, so a
     // remembered `fullscreen = true` (or `--fullscreen`) really starts fullscreen.
@@ -106,6 +109,10 @@ async fn run(command: Command) {
         let win_w = screen_width();
         let win_h = screen_height();
         let options = display::options(&app);
+        // #50: the CRT pass's parameters are read before the frame is borrowed, and the notice a
+        // refused shader raises is shown after the borrow has ended.
+        let crt = tendyemu::crt::options(&app);
+        let mut crt_refused_now = false;
         if options.fullscreen != fullscreen {
             set_fullscreen(options.fullscreen);
             fullscreen = options.fullscreen;
@@ -147,6 +154,26 @@ async fn run(command: Command) {
             };
             let width = (frame.width * cells) as u16;
             let height = (frame.height * cells) as u16;
+            // #50: the CRT pass is presentation. The GPU shader draws the texture; when the driver
+            // refuses it the CPU reference pass writes the buffer instead, and the notice says so
+            // once. Neither path is ever read back by a capture.
+            let mut crt_buffer: Option<Vec<u8>> = None;
+            if crt.enabled {
+                if crt_material.is_none() && !crt_refused {
+                    match tendyemu::shader::CrtMaterial::load() {
+                        Ok(made) => crt_material = Some(made),
+                        Err(_) => {
+                            crt_refused = true;
+                            crt_refused_now = true;
+                        }
+                    }
+                }
+                if crt_material.is_none() {
+                    crt_buffer =
+                        tendyemu::crt::presented(rgba, u32::from(width), u32::from(height), &crt);
+                }
+            }
+            let rgba = crt_buffer.as_deref().unwrap_or(rgba);
             if picture_size != (width, height) || texture.is_none() {
                 let made = Texture2D::from_rgba8(width, height, rgba);
                 made.set_filter(FilterMode::Nearest);
@@ -167,7 +194,13 @@ async fn run(command: Command) {
             if let Some(texture) = &texture {
                 let rect =
                     display::display_rect(picture, &options, win_w, win_h, screen_dpi_scale());
-                draw::blit(texture, rect);
+                if crt.enabled
+                    && let Some(material) = &crt_material
+                {
+                    material.draw(texture, rect, &crt, (u32::from(width), u32::from(height)));
+                } else {
+                    draw::blit(texture, rect);
+                }
                 // #113: the drawer's debug views sit on the picture, in its own pixels.
                 let size = (frame.width, frame.height);
                 draw::paint_tools(&app, size, rect);
@@ -187,6 +220,12 @@ async fn run(command: Command) {
                 Some(why) => draw::paint_error(why, win_w, win_h),
                 None => draw::paint_idle(win_w, win_h, "Open a ROM to start"),
             }
+        }
+
+        // #50: the shader is loaded once; a driver that refused it gets the CPU fallback and this
+        // one notice, never a retry per frame.
+        if crt_refused_now {
+            app.show_notice(tendyemu::shader::UNAVAILABLE, false);
         }
 
         // #109: the pointer aims the Zapper at the picture pixel under it and drives a paddle's

@@ -79,6 +79,15 @@ const APP_KEYS: &[Spec] = &[
     spec("frameskip", Kind::Choice(&["off", "auto"]), "off"),
     // #150: the Video page's swap-interval switch, shared by every system.
     spec("vsync", Kind::Bool, "true"),
+    // #50: the CRT pass, shared by every system. The older `[nes] crt*` keys are still read as a
+    // fallback (`crate::crt::params`), so a file written before the move keeps its picture.
+    spec("crt", Kind::Text, "off"),
+    spec("crt_enabled", Kind::Bool, "false"),
+    spec("crt_scanline_strength", Kind::Int, "50"),
+    spec("crt_mask", Kind::Text, "aperture"),
+    spec("crt_mask_strength", Kind::Int, "35"),
+    spec("crt_curvature", Kind::Int, "8"),
+    spec("crt_bloom", Kind::Int, "10"),
 ];
 
 /// `[gb]`: gb `config.rs`'s keys, same names and defaults.
@@ -142,6 +151,8 @@ const NES_KEYS: &[Spec] = &[
     spec("align", Kind::Text, ""),
     spec("reset_align", Kind::Text, ""),
     spec("ntsc", Kind::Bool, "false"),
+    // #50: the composite NTSC simulation, the NES core's own filter. Off is the palette path.
+    spec("ntsc_filter", Kind::Bool, "false"),
     spec("sync", Kind::Choice(&["audio", "video"]), "audio"),
     spec("crt", Kind::Text, "off"),
     spec("rewind_seconds", Kind::Int, "10"),

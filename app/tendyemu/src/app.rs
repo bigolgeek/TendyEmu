@@ -1056,12 +1056,16 @@ impl App {
         }
         let options = display::options(self);
         let choice = self.setting(SystemKind::Nes, "palette").unwrap_or_default();
+        // #50: the composite filter is the NES core's own frame conversion, so the machine hears
+        // the switch through this same store-and-apply path as the palette.
+        let ntsc = self.setting(SystemKind::Nes, "ntsc_filter").as_deref() == Some("true");
         let mut failure = None;
         if let Some(machine) = self.machine.as_mut()
             && let Some(nes) = machine.as_any_mut().downcast_mut::<tendy_nes::NesMachine>()
         {
             nes.set_crop(options.crop_top, options.crop_bottom, options.crop_side);
             nes.set_sprite_limit(options.sprite_limit);
+            nes.set_ntsc(ntsc);
             let table = match choice.as_str() {
                 "" => Some(*tendy_nes::ppu::palette::builtin_rgba_table(
                     nes.nes.region(),
@@ -1432,6 +1436,7 @@ impl App {
             Module::Record => record::on_row(self, at.index, act),
             Module::Avi => avi::on_row(self, at.index, act),
             Module::Cheats => cheats::on_row(self, at.index, act),
+            Module::Crt => crate::crt::on_row(self, at.index, act),
             // Own rows carry their request; they never come back as a module reference.
             Module::Menu => false,
         }

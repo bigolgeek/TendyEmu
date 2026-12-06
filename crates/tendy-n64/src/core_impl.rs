@@ -147,7 +147,10 @@ impl Machine for N64Machine {
         let mut caps = Capabilities::NONE
             .with(Capability::AnalogStick)
             .with(Capability::FourPlayers)
-            .with(Capability::Rumble);
+            .with(Capability::Rumble)
+            // #50: the shared CRT pass and shader draw over every system's picture.
+            .with(Capability::CrtNtsc)
+            .with(Capability::Shaders);
         if (0..NUM_PORTS as u8)
             .any(|port| self.core.controller_pak_kind(port) == PakKind::ControllerPak)
         {

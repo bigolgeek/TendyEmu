@@ -42,6 +42,10 @@ pub struct NesMachine {
     pub nes: Nes,
     /// The RGBA picture `frame()` fills.
     rgba: Vec<u8>,
+    /// The composite NTSC filter (#50), when the display asked for it.
+    ntsc: Option<Box<crate::ntsc::NtscFilter>>,
+    /// The filter's RGB24 scratch, kept so a frame allocates nothing.
+    ntsc_rgb: Vec<u8>,
     /// The cropped window `frame()` returns while [`Crop`] hides anything: whole rows of the
     /// picture above, rejoined, so the buffer is contiguous.
     cropped: Vec<u8>,
@@ -175,6 +179,8 @@ impl NesMachine {
         let palette = *palette::builtin_rgba_table(nes.region());
         Ok(NesMachine {
             rgba: vec![0; crate::SCREEN_WIDTH * crate::SCREEN_HEIGHT * 4],
+            ntsc: None,
+            ntsc_rgb: Vec::new(),
             cropped: Vec::new(),
             crop: Crop::NONE,
             nes,
@@ -207,6 +213,32 @@ impl NesMachine {
     /// RGB PPU table).
     pub fn set_palette(&mut self, palette: RgbaTable) {
         self.palette = palette;
+        // The composite filter's YIQ table is derived from the palette, so it follows the change.
+        if self.ntsc.is_some() {
+            self.set_ntsc(true);
+        }
+    }
+
+    /// Renders `frame()` through the composite NTSC filter (#50), or through the plain palette
+    /// lookup when off.
+    ///
+    /// Display only: the filter reads the PPU's indexed framebuffer and writes the RGBA picture the
+    /// window uploads. `frame_checksum`, the save state, movies and screenshots read the indexed
+    /// frame, so none of them changes.
+    pub fn set_ntsc(&mut self, on: bool) {
+        self.ntsc = on.then(|| {
+            let table: Vec<(u8, u8, u8)> = self
+                .palette
+                .iter()
+                .map(|rgba| (rgba[0], rgba[1], rgba[2]))
+                .collect();
+            Box::new(crate::ntsc::NtscFilter::with_table(&table))
+        });
+    }
+
+    /// Whether `frame()` renders through the composite NTSC filter.
+    pub fn ntsc(&self) -> bool {
+        self.ntsc.is_some()
     }
 
     /// Whether the loaded cartridge is a Vs. System board.
@@ -452,12 +484,21 @@ impl Machine for NesMachine {
 
     fn frame(&mut self) -> Frame<'_> {
         let ppu = &self.nes.bus.ppu;
-        palette::to_rgba_pal(
-            &ppu.framebuffer,
-            &ppu.emphasis,
-            &self.palette,
-            &mut self.rgba,
-        );
+        match &self.ntsc {
+            // The composite filter reads the same indexed frame the palette path does (#50).
+            Some(filter) => filter.apply_rgba(
+                &ppu.framebuffer,
+                &ppu.emphasis,
+                &mut self.ntsc_rgb,
+                &mut self.rgba,
+            ),
+            None => palette::to_rgba_pal(
+                &ppu.framebuffer,
+                &ppu.emphasis,
+                &self.palette,
+                &mut self.rgba,
+            ),
+        }
         let crop = self.crop;
         if crop == Crop::NONE {
             return Frame::new(
@@ -659,6 +700,51 @@ mod tests {
         assert_eq!(machine.frames(), 1);
         let frame = machine.frame();
         assert_eq!((frame.width, frame.height), (256, 240));
+    }
+
+    /// #50: the composite filter is a display choice over the indexed frame. The machine's own
+    /// picture checksum, the save state and every capture read the PPU's frame, so switching the
+    /// filter on changes the RGBA picture the window shows and nothing else.
+    #[test]
+    fn the_ntsc_option_filters_a_patterned_frame_and_leaves_the_checksum() {
+        let mut machine = NesMachine::new(
+            nrom_image(),
+            NesImage::Cartridge,
+            None,
+            ConsoleConfig::default(),
+        )
+        .expect("the harness's own NROM image loads");
+        // A one-pixel black/white checkerboard: the case a composite signal cannot separate
+        // into luma and chroma, so the filter must change it.
+        for y in 0..crate::SCREEN_HEIGHT {
+            for x in 0..crate::SCREEN_WIDTH {
+                machine.nes.bus.ppu.framebuffer[y * crate::SCREEN_WIDTH + x] =
+                    if (x + y) % 2 == 0 { 0x30 } else { 0x0F };
+            }
+        }
+        let plain = machine.frame().rgba.to_vec();
+        let checksum = machine.frame_checksum();
+
+        machine.set_ntsc(true);
+        let filtered = machine.frame().rgba.to_vec();
+        assert_ne!(plain, filtered, "the indexed frame reached the filter");
+        assert_eq!(
+            filtered.len(),
+            plain.len(),
+            "the filter keeps the picture's shape"
+        );
+        assert_eq!(
+            machine.frame_checksum(),
+            checksum,
+            "the checksum is the PPU's frame, never the filter's output"
+        );
+
+        machine.set_ntsc(false);
+        assert_eq!(
+            machine.frame().rgba.to_vec(),
+            plain,
+            "off is byte-identical"
+        );
     }
 
     /// #136: an MMC1 cartridge with no battery bit in its header has no save body, so the frontend
