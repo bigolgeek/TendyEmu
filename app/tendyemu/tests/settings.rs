@@ -370,3 +370,41 @@ fn the_per_game_switch_turns_every_override_off_at_once() {
         "the switch survives a restart"
     );
 }
+
+#[test]
+fn the_frame_time_row_turns_the_bars_optional_field_on_and_survives_a_restart() {
+    // #152: the row is the only switch for the bar's ms-per-frame and drop-count field, and the
+    // bar reads it at once, from the file.
+    let scratch = Scratch::new("frame-time");
+    let paths = scratch.paths();
+    let rom = scratch.rom("game.gb", &gb_rom());
+    let mut app = App::new(paths.clone());
+    app.open(&rom).expect("the built cartridge opens");
+    let at = settings::rows(&app)
+        .iter()
+        .position(|row| row.label == settings::label(settings::Row::FrameTime))
+        .expect("the Emulation page offers the frame-time row");
+    assert_eq!(settings::rows(&app)[at].value, "Off");
+    assert!(
+        !app.bar().frame_time,
+        "the field is off until the row names it"
+    );
+
+    assert!(settings::on_row(&mut app, at, RowAct::Activate));
+    assert_eq!(settings::rows(&app)[at].value, "On");
+    assert_eq!(
+        config::load(&paths)
+            .config
+            .get(config::APP, settings::key(settings::Row::FrameTime)),
+        Some("true"),
+        "the shared switch is written to the settings file"
+    );
+    assert!(
+        app.bar().frame_time,
+        "the bar reads the same key the row wrote"
+    );
+
+    let mut restarted = App::new(paths.clone());
+    restarted.open(&rom).expect("the cartridge opens again");
+    assert!(restarted.bar().frame_time, "the field survives a restart");
+}

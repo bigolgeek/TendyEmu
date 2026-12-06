@@ -475,6 +475,9 @@ impl App {
                 .as_ref()
                 .map_or_else(String::new, |machine| machine.cart_storage().to_string()),
             frame: self.machine.as_ref().map_or(0, |machine| machine.frames()),
+            // #152: the optional field, and the frames the pacer could not run this game.
+            frame_time: settings::bar_frame_time(self),
+            dropped: self.pacer.dropped(),
             muted: self.muted,
             paused: self.paused,
             rewinding,
@@ -699,6 +702,8 @@ impl App {
         // A new game starts a new rewind timeline at once, not on the first tick (#128).
         rewind::open(self);
         self.pacer.set_fps(rate);
+        // #152: the drop count belongs to the game that is opening, not the last one.
+        self.pacer.reset_dropped();
         self.paused = false;
         self.fast_forward = false;
         self.picture = None;

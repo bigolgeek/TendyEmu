@@ -73,6 +73,8 @@ const APP_KEYS: &[Spec] = &[
     // #100: one switch for every per-game override. On unless stored off, so a file that already
     // has an override keeps working as it did; a system section may repeat the key.
     spec("per_game", Kind::Bool, "true"),
+    // #152: the bar's optional frame-time and drop-count field. Off unless stored on.
+    spec("bar_frame_time", Kind::Bool, "false"),
 ];
 
 /// `[gb]`: gb `config.rs`'s keys, same names and defaults.

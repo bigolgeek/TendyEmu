@@ -34,6 +34,10 @@ pub struct BarState {
     /// The cartridge's storage as the machine names it (`SRAM`, `none`, `mapper 4`).
     pub cart: String,
     pub frame: u64,
+    /// Whether the optional frame-time field is on ([`crate::settings::Row::FrameTime`], #152).
+    pub frame_time: bool,
+    /// Frames the pacer could not run, since this game opened (#152).
+    pub dropped: u64,
     pub muted: bool,
     /// A real pause: the only thing that puts the `PAUSED` word on the bar.
     pub paused: bool,
@@ -62,6 +66,8 @@ impl Default for BarState {
             system: None,
             cart: String::new(),
             frame: 0,
+            frame_time: false,
+            dropped: 0,
             muted: false,
             paused: false,
             rewinding: false,
@@ -94,6 +100,22 @@ impl BarState {
         } else {
             format!("{:03.1} fps", self.fps.min(999.9))
         }
+    }
+
+    /// The frame-time slot's text (#152): milliseconds per emulated frame, from the same window
+    /// the rate is read over. Empty before a game runs and while the loop is held, where there is
+    /// no frame to time.
+    pub fn frame_ms_label(&self) -> String {
+        if self.system.is_none() || self.held || self.fps <= 0.0 {
+            String::new()
+        } else {
+            format!("{:.1} ms", 1_000.0 / self.fps)
+        }
+    }
+
+    /// The drop slot's text (#152): the frames the catch-up limit refused, as a count.
+    pub fn dropped_label(&self) -> String {
+        format!("{} drop", self.dropped)
     }
 
     /// The system slot's word: `GB`, `GBA`, `NES`, `SNES`, `N64`.
@@ -178,6 +200,21 @@ pub fn status_words(state: &BarState) -> Vec<Word> {
             kind: WordKind::Stat,
         });
     }
+    // #152: the optional frame-time field. Both words are stat fields, so a narrow bar counts
+    // them out with the rest; the drop count is only worth a slot while a frame was timed.
+    if state.frame_time {
+        let ms = state.frame_ms_label();
+        if !ms.is_empty() {
+            words.push(Word {
+                text: ms,
+                kind: WordKind::Stat,
+            });
+            words.push(Word {
+                text: state.dropped_label(),
+                kind: WordKind::Stat,
+            });
+        }
+    }
     words.push(Word {
         text: state.speed_label(),
         kind: WordKind::Stat,
@@ -239,6 +276,8 @@ mod tests {
             system: Some(SystemKind::Snes),
             cart: "SRAM".to_string(),
             frame: 10,
+            frame_time: false,
+            dropped: 0,
             muted: false,
             paused: false,
             rewinding: false,
@@ -306,6 +345,53 @@ mod tests {
                 .any(|word| word.text == "REW" && word.kind == WordKind::Stat),
             "REW is a stat field"
         );
+    }
+
+    #[test]
+    fn the_optional_frame_time_field_is_two_droppable_stats() {
+        // #152: off by default, so the bar is unchanged; on, the ms per frame and the drop count
+        // join the stat fields and a narrow bar may count them out.
+        let mut state = state();
+        assert!(
+            !status_words(&state)
+                .iter()
+                .any(|word| word.text.ends_with(" ms")),
+            "the field is off unless the setting names it"
+        );
+        state.frame_time = true;
+        state.dropped = 7;
+        let words = status_words(&state);
+        // 1000 / 59.7 is 16.75 ms, printed to one decimal.
+        let ms = words
+            .iter()
+            .find(|word| word.text == "16.8 ms")
+            .expect("the frame time is on the bar");
+        assert_eq!(ms.kind, WordKind::Stat, "a field the bar may drop");
+        let drops = words
+            .iter()
+            .find(|word| word.text == "7 drop")
+            .expect("the drop count is on the bar");
+        assert_eq!(drops.kind, WordKind::Stat, "a field the bar may drop");
+
+        // A held loop has no frame to time, so neither word is there.
+        state.held = true;
+        state.frame_time = true;
+        let texts: Vec<String> = status_words(&state)
+            .iter()
+            .map(|word| word.text.clone())
+            .collect();
+        assert!(!texts.iter().any(|text| text.ends_with(" ms")), "{texts:?}");
+        assert!(
+            !texts.iter().any(|text| text.ends_with(" drop")),
+            "{texts:?}"
+        );
+
+        // On the narrowest bar the two fields go with the other stats, and are counted.
+        state.held = false;
+        let words = status_words(&state);
+        let (kept, dropped) = fitted(&words, 0.0, 7.0);
+        assert_eq!(dropped, 6, "system, rate, ms, drop, speed and storage");
+        assert!(!kept.iter().any(|word| word.text.ends_with(" ms")));
     }
 
     #[test]

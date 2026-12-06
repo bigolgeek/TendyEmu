@@ -34,10 +34,12 @@ pub enum Row {
     Firmware,
     /// The one switch for every per-game override (#100).
     PerGame,
+    /// The bar's optional frame time and drop count (#152).
+    FrameTime,
 }
 
 /// The rows in drawer order.
-pub const ALL: [Row; 9] = [
+pub const ALL: [Row; 10] = [
     Row::StatusBar,
     Row::Rewind,
     Row::Console,
@@ -47,6 +49,7 @@ pub const ALL: [Row; 9] = [
     Row::NesFdsBios,
     Row::Firmware,
     Row::PerGame,
+    Row::FrameTime,
 ];
 
 /// The `config.toml` key each row writes.
@@ -61,6 +64,7 @@ pub fn key(row: Row) -> &'static str {
         Row::NesFdsBios => "fds_bios",
         Row::Firmware => "firmware",
         Row::PerGame => "per_game",
+        Row::FrameTime => "bar_frame_time",
     }
 }
 
@@ -76,6 +80,7 @@ pub fn label(row: Row) -> &'static str {
         Row::NesFdsBios => "FDS BIOS",
         Row::Firmware => "Firmware",
         Row::PerGame => "Per-game settings",
+        Row::FrameTime => "Frame time",
     }
 }
 
@@ -90,12 +95,13 @@ fn desc(row: Row) -> &'static str {
         Row::NesFdsBios => "An 8192-byte FDS BIOS file you supply",
         Row::Firmware => "The coprocessor dump a chip cartridge runs",
         Row::PerGame => "Use each game's own settings file",
+        Row::FrameTime => "Milliseconds a frame took and frames dropped, on the bar",
     }
 }
 
 fn kind(row: Row) -> RowKind {
     match row {
-        Row::StatusBar | Row::PerGame => RowKind::Toggle,
+        Row::StatusBar | Row::PerGame | Row::FrameTime => RowKind::Toggle,
         Row::Rewind | Row::Console | Row::BootRom | Row::Firmware => RowKind::Choice,
         _ => RowKind::Pick,
     }
@@ -104,7 +110,7 @@ fn kind(row: Row) -> RowKind {
 /// The section the row writes: `[app]` for the shared rows, the system's own section otherwise.
 fn section(row: Row) -> &'static str {
     match row {
-        Row::StatusBar | Row::Rewind | Row::PerGame => config::APP,
+        Row::StatusBar | Row::Rewind | Row::PerGame | Row::FrameTime => config::APP,
         Row::Console | Row::BootRom | Row::BootRomFile | Row::SgbSoundRom => "gb",
         Row::NesFdsBios => "nes",
         Row::Firmware => "snes",
@@ -114,7 +120,7 @@ fn section(row: Row) -> &'static str {
 /// The system whose game shows the row; `None` for a row every system shares.
 fn system(row: Row) -> Option<SystemKind> {
     match row {
-        Row::StatusBar | Row::Rewind | Row::PerGame => None,
+        Row::StatusBar | Row::Rewind | Row::PerGame | Row::FrameTime => None,
         Row::Console | Row::BootRom | Row::BootRomFile | Row::SgbSoundRom => Some(SystemKind::Gb),
         Row::NesFdsBios => Some(SystemKind::Nes),
         Row::Firmware => Some(SystemKind::Snes),
@@ -196,6 +202,10 @@ pub fn text(config: &Config, running: Option<SystemKind>, row: Row) -> String {
         Row::PerGame => match value.as_str() {
             "false" => "Off".to_string(),
             _ => "On".to_string(),
+        },
+        Row::FrameTime => match value.as_str() {
+            "true" => "On".to_string(),
+            _ => "Off".to_string(),
         },
         Row::Rewind => {
             if running.is_some_and(|system| !crate::rewind::policy(system).offered) {
@@ -281,6 +291,7 @@ pub fn apply(config: &mut Config, running: Option<SystemKind>, row: Row, act: Ro
     let value = match row {
         Row::StatusBar => flipped(&current).to_string(),
         Row::PerGame => flipped(&current).to_string(),
+        Row::FrameTime => flipped(&current).to_string(),
         Row::Rewind => next(&REWIND_CHOICES, &current, "10", direction),
         Row::Console => next(&CONSOLE_CHOICES, &current, "auto", direction),
         Row::BootRom => {
@@ -296,7 +307,9 @@ pub fn apply(config: &mut Config, running: Option<SystemKind>, row: Row, act: Ro
         _ => return false,
     };
     let section = match row {
-        Row::StatusBar | Row::Rewind | Row::PerGame => shared_section(config, running, row),
+        Row::StatusBar | Row::Rewind | Row::PerGame | Row::FrameTime => {
+            shared_section(config, running, row)
+        }
         _ => section(row),
     };
     config.set(section, key(row), value);
@@ -329,6 +342,14 @@ pub fn toggle_status_bar(app: &mut App) -> bool {
             false
         }
     }
+}
+
+/// Whether the bar's optional frame-time field is on (#152): the running system's section, then
+/// `[app]`, then off. The bar asks once a frame, through the config file's cache.
+pub fn bar_frame_time(app: &App) -> bool {
+    let config = config::load(app.paths()).config;
+    let system = app.system().unwrap_or(SystemKind::Gb);
+    config.value(system, key(Row::FrameTime)) == Some("true")
 }
 
 /// The drawer's `SETTINGS` rows for the running system.

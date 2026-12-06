@@ -221,6 +221,9 @@ impl Frameskip {
 pub struct FramePacer {
     fps: f64,
     acc: f64,
+    /// Frames a slow tick owed that [`CATCH_UP_LIMIT`] refused to run, counted for the bar
+    /// (#152): a number above zero is the loop, not the cartridge, falling behind.
+    dropped: u64,
 }
 
 impl Default for FramePacer {
@@ -231,7 +234,21 @@ impl Default for FramePacer {
 
 impl FramePacer {
     pub fn new(fps: f64) -> FramePacer {
-        FramePacer { fps, acc: 0.0 }
+        FramePacer {
+            fps,
+            acc: 0.0,
+            dropped: 0,
+        }
+    }
+
+    /// Frames the catch-up limit refused to run since the count was last cleared (#152).
+    pub fn dropped(&self) -> u64 {
+        self.dropped
+    }
+
+    /// Starts a new game's drop count at zero: the old game's stalls are not the new one's.
+    pub fn reset_dropped(&mut self) {
+        self.dropped = 0;
     }
 
     /// The rate this pacer runs at.
@@ -260,6 +277,8 @@ impl FramePacer {
         }
         self.acc -= due;
         if due > f64::from(CATCH_UP_LIMIT) {
+            // #152: the frames past the limit are the ones this tick dropped, and the bar says so.
+            self.dropped += due as u64 - u64::from(CATCH_UP_LIMIT);
             CATCH_UP_LIMIT
         } else {
             due as u32
@@ -301,6 +320,23 @@ mod tests {
         assert_eq!(pacer.frames_due_at(1.0, 1.0), CATCH_UP_LIMIT);
         // The next ordinary tick owes one frame, not the rest of the backlog.
         assert_eq!(pacer.frames_due_at(1.0 / 60.0, 1.0), 1);
+    }
+
+    #[test]
+    fn a_slow_tick_counts_the_frames_it_could_not_run() {
+        // #152: one second at 60 fps owes 60 frames; the tick runs the limit and counts the rest.
+        let mut pacer = FramePacer::new(60.0);
+        assert_eq!(pacer.dropped(), 0);
+        assert_eq!(pacer.frames_due_at(1.0, 1.0), CATCH_UP_LIMIT);
+        assert_eq!(pacer.dropped(), 60 - u64::from(CATCH_UP_LIMIT));
+        // A tick that keeps time drops nothing, and the count holds its value.
+        assert_eq!(pacer.frames_due_at(1.0 / 60.0, 1.0), 1);
+        assert_eq!(pacer.dropped(), 60 - u64::from(CATCH_UP_LIMIT));
+        // A new game starts the count again; clearing the accumulator does not.
+        pacer.reset();
+        assert_eq!(pacer.dropped(), 60 - u64::from(CATCH_UP_LIMIT));
+        pacer.reset_dropped();
+        assert_eq!(pacer.dropped(), 0);
     }
 
     #[test]
