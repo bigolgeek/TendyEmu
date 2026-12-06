@@ -91,7 +91,7 @@ Sizes: S is a few hours in one module, M a day across two, L more than that.
 | Rebind a button | yes | Input > A |
 | Load a `button = key` file | yes | Input > Load keys file... |
 | Reset the keys to their defaults | yes | Input > Reset keys |
-| Play with an XInput pad | gap | S: `gamepad.rs` has the backend and no row; #96 adds the row and #55 tests it. |
+| Play with an XInput pad | yes | Input > Gamepad |
 
 ## Emulation
 
