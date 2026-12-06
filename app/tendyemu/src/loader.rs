@@ -225,8 +225,30 @@ pub fn nes_console(
     };
     let config = crate::config::load(paths).config;
     let word = |key: &str| config.value(SystemKind::Nes, key).unwrap_or_default();
-    let number = |key: &str| word(key).trim().parse::<u64>().unwrap_or(0);
-    let phase = |key: &str| PhaseChoice::from_name(word(key)).unwrap_or(PhaseChoice::Exact(0));
+    // #111: a hand-edited value outside the key's range is refused here, by name, the way the
+    // `quirks` key refuses a word it does not know — never quietly replaced by a default.
+    let number = |key: &str, max: u64| -> Result<u64, String> {
+        let text = word(key);
+        let value = text
+            .trim()
+            .parse::<u64>()
+            .map_err(|_| refused(format!("`[nes] {key}` is {text:?}, not a number")))?;
+        if value > max {
+            return Err(refused(format!("`[nes] {key}` is {value}, not 0 to {max}")));
+        }
+        Ok(value)
+    };
+    let phase = |key: &str| -> Result<PhaseChoice, String> {
+        let text = word(key);
+        if text.is_empty() {
+            return Ok(PhaseChoice::Exact(0));
+        }
+        PhaseChoice::from_name(text).ok_or_else(|| {
+            refused(format!(
+                "`[nes] {key}` names {text:?}, which is not a phase (0, 1, 2, 3, random)"
+            ))
+        })
+    };
     let mut quirks = Quirks::default();
     for name in word("quirks").split(',').map(str::trim) {
         if !name.is_empty() && !quirks.set_name(name) {
@@ -239,12 +261,12 @@ pub fn nes_console(
     Ok(ConsoleConfig::with_quirks(
         PowerOn {
             ram: RamPowerOn::from_name(word("ram_init")).unwrap_or(RamPowerOn::Zero),
-            phase: phase("align"),
+            phase: phase("align")?,
             random_mapper: word("random_mapper") == "true",
-            seed: number("seed"),
+            seed: number("seed", u32::MAX.into())?,
             seed_auto: false,
-            reset_phase: phase("reset_align"),
-            overclock: u16::try_from(number("overclock")).unwrap_or(0),
+            reset_phase: phase("reset_align")?,
+            overclock: number("overclock", 32)? as u16,
         },
         quirks,
     ))
@@ -480,6 +502,67 @@ mod tests {
         }
         rom[0x14D] = sum;
         rom
+    }
+
+    /// A settings root holding one hand-edited `config.toml`.
+    fn nes_paths(name: &str, text: &str) -> crate::paths::Paths {
+        let dir = scratch(name);
+        std::fs::write(dir.join("config.toml"), text).expect("the settings file is written");
+        crate::paths::Paths::new(dir)
+    }
+
+    /// #111: `overclock` and `align` used to fall back to 0 for a value out of its range, while
+    /// the settings parser elsewhere refuses loudly.
+    #[test]
+    fn a_power_on_value_out_of_range_is_refused_by_name() {
+        for (index, (text, key, range)) in [
+            ("[nes]\noverclock = 70000\n", "overclock", "0 to 32"),
+            ("[nes]\nalign = 9\n", "align", "not a phase"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let paths = nes_paths(&format!("power-on-range-{index}"), text);
+            let why = match nes_console(Some(&paths)) {
+                Ok(_) => panic!("{key} = {text:?} must be refused"),
+                Err(why) => why,
+            };
+            assert!(why.starts_with("refused: "), "{why}");
+            assert!(why.contains(key), "the line names {key}: {why}");
+            assert!(why.contains(range), "the line names its range: {why}");
+            assert!(!why.contains('\n'), "one line: {why}");
+            let _ = std::fs::remove_dir_all(paths.root());
+        }
+    }
+
+    /// The refusal the `quirks` key already had, pinned so the power-on validation keeps it.
+    #[test]
+    fn an_unknown_quirk_name_is_refused_by_name() {
+        let paths = nes_paths(
+            "power-on-quirk-bad",
+            "[nes]\nquirks = \"ppu-warmup, warp\"\n",
+        );
+        let why = match nes_console(Some(&paths)) {
+            Ok(_) => panic!("an unknown quirk name must be refused"),
+            Err(why) => why,
+        };
+        assert!(why.starts_with("refused: "), "{why}");
+        assert!(why.contains("quirks"), "{why}");
+        assert!(why.contains("warp"), "the line names the word: {why}");
+        assert!(!why.contains('\n'), "one line: {why}");
+        let _ = std::fs::remove_dir_all(paths.root());
+    }
+
+    /// A name that is a quirk reaches the console instead of being refused with the rest.
+    #[test]
+    fn a_named_quirk_reaches_the_console() {
+        let paths = nes_paths("power-on-quirk", "[nes]\nquirks = \"ppu-reset\"\n");
+        let console = match nes_console(Some(&paths)) {
+            Ok(console) => console,
+            Err(why) => panic!("a known quirk name must be accepted: {why}"),
+        };
+        assert!(console.quirks.ppu_reset_on_reset, "the name set its field");
+        let _ = std::fs::remove_dir_all(paths.root());
     }
 
     /// One IPS record at `offset`, ready to go between the magic and the EOF marker.
