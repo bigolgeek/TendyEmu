@@ -625,7 +625,7 @@ pub fn fm2_header_console(
     let mut header = vec![
         ("version".to_owned(), FM2_VERSION.to_string()),
         ("emuVersion".to_owned(), EMU_VERSION.to_string()),
-        ("emuName".to_owned(), "nes-rust".to_owned()),
+        ("emuName".to_owned(), "TendyEmu".to_owned()),
         ("romFilename".to_owned(), rom_filename.to_owned()),
         ("romChecksum".to_owned(), rom_checksum.to_owned()),
         ("guid".to_owned(), guid.to_owned()),
@@ -955,6 +955,26 @@ mod tests {
         assert_eq!(movie.frames[0].commands, 0);
         assert_eq!(movie.frames[0].pads[0], BUTTON_RIGHT | BUTTON_A);
         assert_eq!(movie.frames[0].pads[1], 0);
+    }
+
+    #[test]
+    fn a_recording_names_tendyemu_and_still_reads_the_old_name() {
+        // #51: new recordings carry this app's name; the key is informational, so a file the
+        // earlier app wrote with its old name still parses and plays.
+        let header = fm2_header(
+            "synthetic.nes",
+            "0000000000000000",
+            &guid_from_seed(1),
+            Region::Ntsc,
+        );
+        let name = header
+            .iter()
+            .find(|(key, _)| key == "emuName")
+            .map(|(_, value)| value.as_str());
+        assert_eq!(name, Some("TendyEmu"));
+        let old = parse_fm2("version 3\nemuName nes-rust\n|0|........|........||\n")
+            .expect("a recording from the earlier app still parses");
+        assert_eq!(old.frames.len(), 1);
     }
 
     #[test]

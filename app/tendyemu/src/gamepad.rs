@@ -316,17 +316,19 @@ pub fn apply_input(machine: &mut dyn Machine, keyboard: Buttons, pads: &[Option<
 }
 
 /// [`apply_input`] with player two's keyboard pad and the bindings a `gamepad.txt` names.
+/// Returns player one's merged pad, which a movie records (#51).
 pub fn apply_input_with(
     machine: &mut dyn Machine,
     keyboard: Buttons,
     keyboard2: Buttons,
     bindings: &[(GamepadButton, Buttons)],
     pads: &[Option<GamepadState>; 4],
-) {
+) -> Buttons {
     let caps = machine.capabilities();
     let has_analog = caps.has(Capability::AnalogStick);
     let four_players = caps.has(Capability::FourPlayers);
     let player_count = if four_players { 4 } else { 1 };
+    let mut player_one = Buttons::NONE;
 
     for (idx, pad) in pads.iter().enumerate().take(player_count) {
         let player = idx as u8;
@@ -340,6 +342,9 @@ pub fn apply_input_with(
             1 => pad_buttons.with(keyboard2),
             _ => pad_buttons,
         };
+        if player == 0 {
+            player_one = buttons;
+        }
         if has_analog || four_players {
             machine.set_buttons_for(player, buttons);
         } else {
@@ -349,6 +354,7 @@ pub fn apply_input_with(
             machine.set_stick(player, stick(pad.as_ref()));
         }
     }
+    player_one
 }
 
 /// The Linux joystick API, `linux/joystick.h`: one character device per pad, `/dev/input/jsN`,
@@ -523,9 +529,11 @@ pub fn on_frame(app: &mut App) {
     if !enabled(app) {
         let keyboard = crate::keys::current_pad(app).unwrap_or(Buttons::NONE);
         let keyboard2 = crate::keys::current_pad2(app).unwrap_or(Buttons::NONE);
+        let mut pad = Buttons::NONE;
         if let Some(machine) = app.machine_mut() {
-            apply_input_with(machine, keyboard, keyboard2, &bindings, &[None; 4]);
+            pad = apply_input_with(machine, keyboard, keyboard2, &bindings, &[None; 4]);
         }
+        app.set_live_pad(pad);
         return;
     }
     let pads = if caps.has(Capability::FourPlayers) {
@@ -535,9 +543,11 @@ pub fn on_frame(app: &mut App) {
     };
     let keyboard = crate::keys::current_pad(app).unwrap_or(Buttons::NONE);
     let keyboard2 = crate::keys::current_pad2(app).unwrap_or(Buttons::NONE);
+    let mut pad = Buttons::NONE;
     if let Some(machine) = app.machine_mut() {
-        apply_input_with(machine, keyboard, keyboard2, &bindings, &pads);
+        pad = apply_input_with(machine, keyboard, keyboard2, &bindings, &pads);
     }
+    app.set_live_pad(pad);
 }
 
 /// Whether pad input is on: the running system's `gamepad` key, on unless stored off (#96).

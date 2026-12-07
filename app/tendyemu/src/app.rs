@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-use tendy_core::{Capabilities, Capability, Frame, Machine, SystemKind};
+use tendy_core::{Buttons, Capabilities, Capability, Frame, Machine, SystemKind};
 
 use crate::battery;
 use crate::debugger::{self, Action, Key, Panel};
@@ -91,6 +91,8 @@ pub struct App {
     pub(crate) composed: Vec<u8>,
     /// The shared debugger panel (#48). Session state only: no config key, no save state.
     debugger: Panel,
+    /// The pad the input path last gave player one (#51): what a movie records for this frame.
+    live_pad: Buttons,
 }
 
 impl App {
@@ -132,6 +134,7 @@ impl App {
             hdpack: None,
             composed: Vec::new(),
             debugger: Panel::new(4, 0xFFFF),
+            live_pad: Buttons::NONE,
         }
     }
 
@@ -493,7 +496,8 @@ impl App {
             // #81: M silences the mix and remembers it; the drawer shows the same switch.
             "M" => audio::toggle_mute(self),
             // #82: the four keys the old apps had. R asks nothing, as a reset is not a save.
-            "R" => self.reset(),
+            // #51: a movie owns the run while it plays, so R cannot seed a desync.
+            "R" => !crate::movie::is_playing() && self.reset(),
             "F6" => screenshot::take(self),
             // #93: F9 is the Video page's Start/Stop recording row, in one key.
             "F9" => record::toggle(self),
@@ -637,6 +641,8 @@ impl App {
             Some(nes) => nes.nes.reset_aligned(extra_dots),
             None => machine.reset(),
         }
+        // #51: a reset is an input, recorded on the frame it applies to.
+        crate::movie::on_reset();
         rewind::forget(self);
         // #110: the frames before the reset are not this game any more, so the log starts again.
         self.restart_history();
@@ -705,6 +711,17 @@ impl App {
 
     pub fn set_held_buttons(&mut self, held: Vec<String>) {
         self.held = held;
+    }
+
+    /// The pad the input path last gave player one (#51). A movie records exactly this value for
+    /// the frame that follows, and the gamepad module's merged pad is the final word when it runs.
+    pub fn live_pad(&self) -> Buttons {
+        self.live_pad
+    }
+
+    /// Records the pad [`App::live_pad`] returns: called by the keyboard and gamepad input paths.
+    pub fn set_live_pad(&mut self, pad: Buttons) {
+        self.live_pad = pad;
     }
 
     pub fn sample_rate(&self) -> u32 {
@@ -867,6 +884,7 @@ impl App {
             breakpoints: self.debugger.watch_count(),
             notice: self.notice.as_ref().map(|notice| notice.text.clone()),
             notice_error: self.notice.as_ref().is_some_and(|notice| notice.error),
+            movie: crate::movie::bar_label(),
         }
     }
 
@@ -1472,6 +1490,11 @@ impl App {
     /// around the frame, and the cycle profiler, when it runs, does the stepping itself. Every
     /// other system, and every frame with no log on, takes the plain path.
     fn run_frame_once(&mut self) {
+        // #51: a playing movie sets the frame's input here, and a recording takes it here, so
+        // both sit on the same once-per-frame path the pad uses.
+        if !crate::movie::before_frame(self) {
+            return;
+        }
         let Some(machine) = self.machine.as_mut() else {
             return;
         };
@@ -1660,6 +1683,7 @@ impl App {
             Module::Thumb => thumb::on_row(self, at.index, act),
             Module::FirstRun => first_run::on_row(self, at.index, act),
             Module::Rewind => rewind::on_row(self, at.index, act),
+            Module::Movie => crate::movie::on_row(self, at.index, act),
             Module::Screenshot => screenshot::on_row(self, at.index, act),
             Module::Record => record::on_row(self, at.index, act),
             Module::Avi => avi::on_row(self, at.index, act),

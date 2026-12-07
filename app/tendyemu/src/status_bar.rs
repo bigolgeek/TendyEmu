@@ -50,6 +50,8 @@ pub struct BarState {
     pub recording: bool,
     /// An AVI capture is running: the bar says `REC AVI` (#151).
     pub recording_avi: bool,
+    /// A movie is recording or playing: `REC n` or `PLAY n/total` (#51).
+    pub movie: Option<String>,
     /// How many cheat codes are switched on; `CHEATS n` is drawn while it is not zero (#47).
     pub cheats: usize,
     /// Held for any reason (a pause, the drawer, no game). The fps slot dashes for every held
@@ -83,6 +85,7 @@ impl Default for BarState {
             rewinding: false,
             recording: false,
             recording_avi: false,
+            movie: None,
             cheats: 0,
             held: true,
             debug: false,
@@ -221,6 +224,13 @@ pub fn status_words(state: &BarState) -> Vec<Word> {
             kind: WordKind::Word,
         });
     }
+    // #51: a movie names the frame it is on, and is exactly as hard to forget as a capture.
+    if let Some(movie) = &state.movie {
+        words.push(Word {
+            text: movie.clone(),
+            kind: WordKind::Word,
+        });
+    }
     // #47: how many cheat codes are on, right after the title's words and never dropped — a player
     // must be able to tell a game running under a code from one that is not.
     if state.cheats > 0 {
@@ -326,6 +336,7 @@ mod tests {
             rewinding: false,
             recording: false,
             recording_avi: false,
+            movie: None,
             cheats: 0,
             held: false,
             debug: false,
@@ -535,5 +546,20 @@ mod tests {
                 .any(|word| word.text.starts_with("REC")),
             "a stopped capture leaves no marker"
         );
+    }
+
+    #[test]
+    fn a_movie_is_named_on_the_bar_and_never_dropped() {
+        // #51: the frame count of the take or the playback, never counted out.
+        let mut state = state();
+        state.movie = Some("PLAY 3/9".to_string());
+        let words = status_words(&state);
+        let word = words
+            .iter()
+            .find(|word| word.text == "PLAY 3/9")
+            .expect("the movie is named");
+        assert_eq!(word.kind, WordKind::Word);
+        let (kept, _) = fitted(&words, 0.0, 7.0);
+        assert!(kept.iter().any(|word| word.text == "PLAY 3/9"));
     }
 }
