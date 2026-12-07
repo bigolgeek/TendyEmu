@@ -5,6 +5,7 @@ use std::fmt;
 
 pub mod pin;
 pub mod state;
+pub mod watch;
 
 /// Which core runs a file. Game Boy, Color and Super Game Boy share `Gb`: one core runs all three,
 /// and the model is a core setting chosen as today (SPEC §4).
