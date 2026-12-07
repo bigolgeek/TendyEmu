@@ -273,9 +273,14 @@ impl App {
         if self.speed() < 1.0 {
             timing::remember(self, 1.0);
         }
-        // Section B: a debugger panel left open would keep a memory view on a hardcore game;
-        // the reset below reinstalls the code list, which `cheats::install` empties in hardcore.
-        self.debugger.close();
+        // Section B: a debugger session left on a hardcore game would keep a memory view, a trace
+        // or a search over it; since #48 the trace and the search outlive the panel, so the whole
+        // session stops here. `debugger_is_active` is the one answer to "is the debugger in use".
+        let trace_said = if self.debugger_is_active() {
+            self.stop_debug_session()
+        } else {
+            None
+        };
         // Section B: a log started in casual keeps writing through a hardcore switch unless it is
         // stopped here; stopping writes its file beside the image it was started on.
         let logs = self.stop_logs();
@@ -286,6 +291,10 @@ impl App {
             self.reset();
         }
         let mut said = String::from("hardcore mode on");
+        if let Some(trace) = trace_said {
+            said.push_str("; ");
+            said.push_str(&trace);
+        }
         if let Some(logs) = logs {
             said.push_str("; ");
             said.push_str(&logs);
@@ -543,6 +552,10 @@ impl App {
                 true
             }
             Action::Search(filter) => {
+                // #52: a search reads memory, so hardcore refuses it before the first step.
+                if self.refuse_hardcore(hardcore::Action::RamSearch) {
+                    return true;
+                }
                 let hits = self.search_step(filter);
                 let message = format!("{hits} hit(s) after step {}", self.search.step_count());
                 self.debugger.set_search(true);
@@ -591,6 +604,16 @@ impl App {
         self.debugger.is_open() || self.trace.is_on() || self.debugger.searching()
     }
 
+    /// Stops a whole debugger session: the trace, the search's results and the panel. Returns the
+    /// trace's own stopping line when one was running (#48: a trace outlives the panel).
+    fn stop_debug_session(&mut self) -> Option<String> {
+        let said = self.trace.is_on().then(|| self.trace_toggle());
+        self.debugger.set_search(false);
+        self.search = ram_search::Search::new(self.debugger.address(), self.debugger.mask());
+        self.debugger.close();
+        said
+    }
+
     /// `T`: starts or stops the trace. A started trace also writes `trace.log` beside the config,
     /// up to [`trace::FILE_CAP`]; the ring keeps recording past that.
     fn trace_toggle(&mut self) -> String {
@@ -607,6 +630,10 @@ impl App {
             self.trace.stop();
             self.debugger.set_trace_on(false);
             return message;
+        }
+        // #52: a trace reads every instruction the game runs, so hardcore refuses it at the start.
+        if !self.hardcore_allows(hardcore::Action::Trace) {
+            return format!("refused: {}", hardcore::Action::Trace.refusal());
         }
         self.trace.clear();
         let path = self.paths.root().join("trace.log");
@@ -2619,6 +2646,59 @@ mod tests {
             crate::tools::Tool::Input.on(&app),
             "the casual view comes back when hardcore goes off"
         );
+    }
+
+    /// #52 section B: since #48 a trace keeps running with the panel shut, so the hardcore switch
+    /// stops the trace itself rather than only closing the panel.
+    #[test]
+    fn hardcore_stops_a_trace_running_with_the_panel_shut() {
+        let paths = scratch("hardcore-trace-shut");
+        std::fs::create_dir_all(paths.root()).expect("scratch folder");
+        let file = paths.root().join("test.nes");
+        std::fs::write(&file, nes_rom()).expect("write the ROM");
+        let mut app = App::new(paths.clone());
+        app.open(&file).expect("opens");
+        // A trace started from the panel, then the panel shut: the trace runs on (#48).
+        assert!(app.debug_toggle(), "the panel opens");
+        assert!(app.debugger_key("T"), "T starts the trace");
+        assert!(app.trace().is_on());
+        assert!(!app.debug_toggle(), "F12 shuts the panel");
+        assert!(
+            app.trace().is_on(),
+            "the trace keeps running with the panel shut"
+        );
+        assert!(app.debugger_is_active(), "the debugger is still in use");
+
+        assert!(app.toggle_hardcore(), "the first press arms the switch");
+        assert!(app.toggle_hardcore(), "the second press confirms it");
+        assert!(app.hardcore());
+        assert!(!app.trace().is_on(), "the switch stopped the trace");
+        assert!(!app.debugger_is_active(), "the debugger is inactive");
+        assert!(
+            app.notice()
+                .is_some_and(|notice| notice.text.contains("trace off")),
+            "the bar says the trace stopped"
+        );
+    }
+
+    /// #52 section B: a trace started while hardcore is on is refused before it records anything.
+    #[test]
+    fn hardcore_refuses_a_started_trace() {
+        let paths = scratch("hardcore-trace-start");
+        std::fs::create_dir_all(paths.root()).expect("scratch folder");
+        let file = paths.root().join("test.nes");
+        std::fs::write(&file, nes_rom()).expect("write the ROM");
+        let mut app = App::new(paths.clone());
+        app.open(&file).expect("opens");
+        assert!(app.toggle_hardcore());
+        assert!(app.toggle_hardcore());
+        assert!(app.hardcore());
+
+        let said = app.trace_toggle();
+        assert!(said.starts_with("refused:"), "{said}");
+        assert!(said.contains("trace"), "{said}");
+        assert!(!app.trace().is_on(), "no trace was started");
+        assert!(!app.debugger_is_active());
     }
 
     /// #52 section B: `App::setting` reads the per-game file first, so the refusal has to be at
