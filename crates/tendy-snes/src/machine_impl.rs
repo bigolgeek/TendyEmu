@@ -103,6 +103,7 @@ impl Machine for SnesMachine {
             .with(Capability::ChannelMask)
             .with(Capability::Cheats)
             .with(Capability::Debugger)
+            .with(Capability::Trace)
             .with(Capability::RunAhead)
             .with(Capability::CrtNtsc)
             .with(Capability::Shaders)

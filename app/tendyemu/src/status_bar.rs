@@ -59,6 +59,8 @@ pub struct BarState {
     pub debug: bool,
     /// Execute breakpoints armed: the bar says `BRK n` (#48).
     pub breakpoints: usize,
+    /// The instruction trace is running: the bar says `TRACE` (#48).
+    pub trace: bool,
     /// The notice in the right-hand slot.
     pub notice: Option<String>,
     /// Whether the notice is an error (it gets the error chip).
@@ -87,6 +89,7 @@ impl Default for BarState {
             held: true,
             debug: false,
             breakpoints: 0,
+            trace: false,
             notice: None,
             notice_error: false,
         }
@@ -204,6 +207,13 @@ pub fn status_words(state: &BarState) -> Vec<Word> {
     if state.breakpoints > 0 {
         words.push(Word {
             text: format!("BRK {}", state.breakpoints),
+            kind: WordKind::Word,
+        });
+    }
+    // #48: a trace running is a session long enough to forget, so the bar says it while it runs.
+    if state.trace {
+        words.push(Word {
+            text: "TRACE".to_string(),
             kind: WordKind::Word,
         });
     }
@@ -330,6 +340,7 @@ mod tests {
             held: false,
             debug: false,
             breakpoints: 0,
+            trace: false,
             notice: None,
             notice_error: false,
         }

@@ -438,6 +438,7 @@ impl Machine for NesMachine {
             .with(Capability::CrtNtsc)
             .with(Capability::Shaders)
             .with(Capability::Debugger)
+            .with(Capability::Trace)
             .with(Capability::MemoryView)
             .with(Capability::RetroAchievements);
         if self.is_disk() {

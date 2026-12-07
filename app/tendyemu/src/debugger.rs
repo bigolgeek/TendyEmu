@@ -1,5 +1,5 @@
 //! The debugger panel's headless half, shared by every core: the view cycle, the hex-address
-//! parser, the watch (breakpoint) list and the key state machine.
+//! parser, the watch (breakpoint) list, the instruction-trace tab and the key state machine.
 //!
 //! Nothing here names macroquad or a window, and nothing here holds a machine: a caller hands in
 //! the CPU's program counter, the console's address width and a [`Snapshot`] of what the core
@@ -12,6 +12,12 @@
 //! the address and then closes. A breakpoint is an execute breakpoint on the PC, in-session only:
 //! it is not in the config and not in a save state, because it describes the person at the
 //! keyboard, not the machine.
+//!
+//! #48's follow-up slice adds the `T` trace switch with its `Trace` tab and the `S` RAM search
+//! with its field: the trace ring itself is [`crate::trace`] and the search's filters are
+//! [`crate::ram_search`]. The panel only says what the person asked for; the app answers.
+
+use crate::ram_search::Filter;
 
 /// Bytes a memory view row holds.
 pub const ROW_BYTES: u16 = 16;
@@ -19,14 +25,21 @@ pub const ROW_BYTES: u16 = 16;
 pub const ROWS: u16 = 16;
 /// Watched addresses the list holds before `B` starts refusing.
 pub const WATCH_LIMIT: usize = 32;
+/// Trace records the `Trace` tab shows, newest last.
+pub const TRACE_ROWS: usize = 40;
 /// The message `G` puts up; also the one the tests read.
 pub const GOTO_PROMPT: &str = "address (hex, Enter to go, Esc to stop)";
+/// The message `S` puts up.
+pub const SEARCH_PROMPT: &str =
+    "search: value in hex, L less, G greater, Enter to run, Esc to stop";
 
 /// One view of the panel. `Space` is the core's own memory tab at `index`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum View {
     Cpu,
     Memory,
+    Trace,
+    Search,
     Space(usize),
 }
 
@@ -41,6 +54,12 @@ pub enum Action {
     StepFrame,
     /// `Esc` outside the address field: the panel asked to close.
     Close,
+    /// `T`: start or stop the instruction trace.
+    ToggleTrace,
+    /// `S` and `Enter`: run one RAM-search step with this filter.
+    Search(Filter),
+    /// `B` in the search results: watch the selected hit.
+    WatchHit,
     /// A line for the status bar and the panel's own header.
     Notice(String),
 }
@@ -61,7 +80,17 @@ pub enum Key {
     PageDown,
     /// `G`: start typing an address.
     Goto,
-    /// A hex digit typed while `G` is waiting for one.
+    /// `T`: the trace switch.
+    Trace,
+    /// `S`: the search field.
+    Search,
+    /// `C`: narrow a running search to the bytes that moved.
+    Changed,
+    /// `U`: narrow a running search to the bytes that stayed.
+    Unchanged,
+    /// `L`: the search field's "less than" mode.
+    Less,
+    /// A hex digit typed while `G` or `S` is waiting for one.
     Digit(char),
     Backspace,
     Enter,
@@ -85,6 +114,11 @@ impl Key {
             "PageUp" => Key::PageUp,
             "PageDown" => Key::PageDown,
             "G" => Key::Goto,
+            "T" => Key::Trace,
+            "S" => Key::Search,
+            "C" => Key::Changed,
+            "U" => Key::Unchanged,
+            "L" => Key::Less,
             "Backspace" => Key::Backspace,
             "Enter" => Key::Enter,
             "Escape" => Key::Escape,
@@ -97,6 +131,32 @@ impl Key {
             }
             _ => return None,
         })
+    }
+}
+
+/// The search field's comparison, chosen by `L`/`G` while the value is typed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Equal,
+    Less,
+    Greater,
+}
+
+/// The value being typed after `S`, and how it compares.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SearchField {
+    text: String,
+    kind: Kind,
+}
+
+impl Kind {
+    /// `=`, `<` or `>`: how the field and the hits are written.
+    fn op(self) -> char {
+        match self {
+            Kind::Equal => '=',
+            Kind::Less => '<',
+            Kind::Greater => '>',
+        }
     }
 }
 
@@ -119,6 +179,16 @@ pub struct Panel {
     watches: Vec<u32>,
     /// The last thing the panel said, shown under its title.
     message: Option<String>,
+    /// Whether the trace is running: the panel draws `TRACE` in its header and the bar.
+    trace_on: bool,
+    /// Whether a RAM search has results: the `Search` tab exists while it does.
+    searching: bool,
+    /// How many hits the search left, the ceiling for the results cursor.
+    hits: usize,
+    /// The results row `B` watches.
+    search_cursor: usize,
+    /// The value being typed after `S`.
+    field: Option<SearchField>,
 }
 
 impl Panel {
@@ -134,6 +204,11 @@ impl Panel {
             typing: None,
             watches: Vec::new(),
             message: None,
+            trace_on: false,
+            searching: false,
+            hits: 0,
+            search_cursor: 0,
+            field: None,
         }
     }
 
@@ -147,6 +222,7 @@ impl Panel {
         if self.open {
             self.open = false;
             self.typing = None;
+            self.field = None;
         } else if !drawer_open {
             self.open = true;
         }
@@ -156,6 +232,7 @@ impl Panel {
     pub fn close(&mut self) {
         self.open = false;
         self.typing = None;
+        self.field = None;
     }
 
     /// Opens the panel on the CPU view, where a breakpoint hit lands.
@@ -163,6 +240,7 @@ impl Panel {
         self.open = true;
         self.view = View::Cpu;
         self.typing = None;
+        self.field = None;
     }
 
     /// The core's memory tabs for the running machine; called every frame the panel is open.
@@ -176,22 +254,26 @@ impl Panel {
         }
     }
 
-    /// The current view's title: `CPU`, `Memory` or the core's tab name.
+    /// The current view's title: `CPU`, `Memory`, `Trace`, `Search` or the core's tab name.
     pub fn view_name(&self) -> &'static str {
         match self.view {
             View::Cpu => "CPU",
             View::Memory => "Memory",
+            View::Trace => "Trace",
+            View::Search => "Search",
             View::Space(index) => self.spaces.get(index).copied().unwrap_or("Memory"),
         }
     }
 
-    /// The header line: `CPU (1 of 3)`.
+    /// The header line: `CPU (1 of 3)`. The `Search` tab is counted only while a search exists.
     pub fn title(&self) -> String {
-        let count = 2 + self.spaces.len();
+        let count = 3 + self.spaces.len() + usize::from(self.searching);
         let at = match self.view {
             View::Cpu => 1,
             View::Memory => 2,
-            View::Space(index) => 3 + index,
+            View::Trace => 3,
+            View::Search => 4,
+            View::Space(index) => 5 + index,
         };
         format!("{} ({} of {count})", self.view_name(), at)
     }
@@ -242,17 +324,73 @@ impl Panel {
         self.watches.contains(&pc)
     }
 
+    /// Whether a trace is running.
+    pub fn trace_on(&self) -> bool {
+        self.trace_on
+    }
+
+    /// The app runs the trace; this only tells the panel and the bar it is on.
+    pub fn set_trace_on(&mut self, on: bool) {
+        self.trace_on = on;
+    }
+
+    /// Whether a RAM search has results, so the `Search` tab is there.
+    pub fn searching(&self) -> bool {
+        self.searching
+    }
+
+    /// The app runs the search; this tells the panel whether its tab exists. Turning it off drops
+    /// the results cursor and leaves the `Search` tab.
+    pub fn set_search(&mut self, active: bool) {
+        self.searching = active;
+        if !active {
+            self.hits = 0;
+            self.search_cursor = 0;
+            if self.view == View::Search {
+                self.view = View::Memory;
+            }
+        }
+    }
+
+    /// How many hits the last step left; the results cursor stays inside them.
+    pub fn set_hits(&mut self, hits: usize) {
+        self.hits = hits;
+        if self.search_cursor >= hits {
+            self.search_cursor = hits.saturating_sub(1);
+        }
+    }
+
+    /// The results row `B` watches.
+    pub fn search_cursor(&self) -> usize {
+        self.search_cursor
+    }
+
+    /// Opens the `Search` tab, where a step's hits are listed.
+    pub fn show_search(&mut self) {
+        self.view = View::Search;
+    }
+
+    /// Says something under the title without a status-bar notice, for what only the panel shows.
+    pub fn say(&mut self, text: impl Into<String>) {
+        self.message = Some(text.into());
+    }
+
     /// One key. `pc` is the machine's program counter, for `B` in the CPU view and for the
     /// `$PC` line; everything the panel does to itself happens here, and what the front end must
     /// do comes back as an [`Action`].
     pub fn key(&mut self, key: Key, pc: u32) -> Action {
+        // The search field swallows its own keys, so a mistyped search cannot set a breakpoint.
+        if self.field.is_some() {
+            return self.search_key(key);
+        }
         // The address field swallows its own keys and enough to leave, so a mistyped `G` cannot
         // also set a breakpoint or step the machine.
         if self.typing.is_some() {
-            // `B` and `D` are the breakpoint keys before the digit arm of `Key::from_name`; inside
-            // the field they are the hex digits `parse_hex_address` already accepts.
+            // `B`, `C` and `D` are the breakpoint, search and clear keys before the digit arm of
+            // `Key::from_name`; inside the field they are the hex digits the parser accepts.
             let key = match key {
                 Key::Watch => Key::Digit('B'),
+                Key::Changed => Key::Digit('C'),
                 Key::Clear => Key::Digit('D'),
                 other => other,
             };
@@ -285,15 +423,16 @@ impl Panel {
 
         match key {
             Key::Tab => {
+                let first_space = if self.spaces.is_empty() {
+                    View::Cpu
+                } else {
+                    View::Space(0)
+                };
                 self.view = match self.view {
                     View::Cpu => View::Memory,
-                    View::Memory => {
-                        if self.spaces.is_empty() {
-                            View::Cpu
-                        } else {
-                            View::Space(0)
-                        }
-                    }
+                    View::Memory => View::Trace,
+                    View::Trace if self.searching => View::Search,
+                    View::Trace | View::Search => first_space,
                     View::Space(index) if index + 1 < self.spaces.len() => View::Space(index + 1),
                     View::Space(_) => View::Cpu,
                 };
@@ -301,6 +440,34 @@ impl Panel {
             }
             Key::Space => Action::StepInstruction,
             Key::Frame => Action::StepFrame,
+            Key::Trace => Action::ToggleTrace,
+            Key::Search => {
+                // A search reads the bus at the memory cursor, so it needs one of the memory views.
+                if !matches!(self.view, View::Memory | View::Space(_) | View::Search) {
+                    let message = "search needs a memory view".to_string();
+                    self.message = Some(message.clone());
+                    return Action::Notice(message);
+                }
+                self.field = Some(SearchField {
+                    text: String::new(),
+                    kind: Kind::Equal,
+                });
+                self.message = Some(SEARCH_PROMPT.to_string());
+                Action::Notice(SEARCH_PROMPT.to_string())
+            }
+            Key::Changed | Key::Unchanged => {
+                if !self.searching {
+                    let message = "no search yet: S starts one".to_string();
+                    self.message = Some(message.clone());
+                    return Action::Notice(message);
+                }
+                Action::Search(if key == Key::Changed {
+                    Filter::Changed
+                } else {
+                    Filter::Unchanged
+                })
+            }
+            Key::Watch if self.view == View::Search => Action::WatchHit,
             Key::Watch => self.toggle_watch(self.watch_target(pc)),
             Key::Clear => {
                 let message = if self.watches.is_empty() {
@@ -312,6 +479,15 @@ impl Panel {
                 };
                 self.message = Some(message.clone());
                 Action::Notice(message)
+            }
+            Key::Up | Key::Down if self.view == View::Search => {
+                let last = self.hits.saturating_sub(1);
+                self.search_cursor = if key == Key::Up {
+                    self.search_cursor.saturating_sub(1)
+                } else {
+                    (self.search_cursor + 1).min(last)
+                };
+                Action::None
             }
             Key::Up => {
                 self.walk(-i64::from(ROW_BYTES));
@@ -342,16 +518,96 @@ impl Panel {
                 self.message = Some(GOTO_PROMPT.to_string());
                 Action::Notice(GOTO_PROMPT.to_string())
             }
-            Key::Digit(_) | Key::Backspace | Key::Enter => Action::None,
+            Key::Digit(_) | Key::Backspace | Key::Enter | Key::Less => Action::None,
             Key::Escape => Action::Close,
         }
+    }
+
+    /// One key for the search field: hex digits type the value, `L`/`G` pick the comparison, `Enter`
+    /// runs the step and `Esc` gives up on it.
+    fn search_key(&mut self, key: Key) -> Action {
+        let digit = match key {
+            Key::Digit(c) => Some(c),
+            // The hex digits whose letters are also panel keys type as digits here, as they do in
+            // the address field: `B` breakpoint, `C` changed and `D` clear are `$B`, `$C` and `$D`.
+            Key::Watch => Some('B'),
+            Key::Changed => Some('C'),
+            Key::Clear => Some('D'),
+            _ => None,
+        };
+        if let Some(c) = digit {
+            if let Some(field) = self.field.as_mut()
+                && c.is_ascii_hexdigit()
+                && field.text.len() < 2
+            {
+                field.text.push(c.to_ascii_uppercase());
+            }
+            self.message = Some(self.search_text());
+            return Action::None;
+        }
+        match key {
+            // `G` is the field's "greater than", the way `B` and `D` are its digits.
+            Key::Less | Key::Goto => {
+                let kind = if key == Key::Less {
+                    Kind::Less
+                } else {
+                    Kind::Greater
+                };
+                if let Some(field) = self.field.as_mut() {
+                    field.kind = kind;
+                }
+                self.message = Some(self.search_text());
+                Action::None
+            }
+            Key::Backspace => {
+                if let Some(field) = self.field.as_mut() {
+                    field.text.pop();
+                }
+                self.message = Some(self.search_text());
+                Action::None
+            }
+            Key::Enter => self.commit_search(),
+            Key::Escape => {
+                self.field = None;
+                let message = "search cancelled".to_string();
+                self.message = Some(message.clone());
+                Action::Notice(message)
+            }
+            _ => Action::None,
+        }
+    }
+
+    /// The field's line: `search =05_`.
+    fn search_text(&self) -> String {
+        self.field.as_ref().map_or_else(String::new, |field| {
+            format!("search {}{}_", field.kind.op(), field.text)
+        })
+    }
+
+    /// `Enter` in the search field: the filter the typed value makes, or why there is none.
+    fn commit_search(&mut self) -> Action {
+        let Some(field) = self.field.clone() else {
+            return Action::None;
+        };
+        let value = u8::from_str_radix(&field.text, 16).ok();
+        let Some(value) = value else {
+            let message = "search needs a hex value".to_string();
+            self.message = Some(message.clone());
+            return Action::Notice(message);
+        };
+        self.field = None;
+        Action::Search(match field.kind {
+            Kind::Equal => Filter::Equal(value),
+            Kind::Less => Filter::Less(value),
+            Kind::Greater => Filter::Greater(value),
+        })
     }
 
     /// Where `B` puts its breakpoint: the PC on the CPU view, the cursor in a memory view.
     fn watch_target(&self, pc: u32) -> u32 {
         match self.view {
             View::Cpu => pc,
-            View::Memory | View::Space(_) => self.addr,
+            View::Memory | View::Trace | View::Search | View::Space(_) => self.addr,
         }
     }
 
@@ -438,6 +694,10 @@ pub fn snapshot(
                     insn.text
                 ));
             }
+        }
+        View::Trace | View::Search => {
+            // The app fills these two: the trace ring and the search's hits are its state, not the
+            // panel's, and both are built from the machine the app holds.
         }
         View::Memory | View::Space(_) => {
             for (row, chunk) in bytes.chunks(usize::from(ROW_BYTES)).enumerate() {
