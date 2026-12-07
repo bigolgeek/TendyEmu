@@ -1064,6 +1064,7 @@ impl App {
             debug: self.debugger.is_open(),
             breakpoints: self.debugger.watch_count(),
             trace: self.trace.is_on(),
+            trace_full: self.trace.file_capped(),
             notice: self.notice.as_ref().map(|notice| notice.text.clone()),
             notice_error: self.notice.as_ref().is_some_and(|notice| notice.error),
         }
