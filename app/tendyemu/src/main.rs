@@ -266,6 +266,14 @@ async fn run(command: Command) {
             draw::paint_state_thumb(&app, &entries, &layout, win_h, options.bar);
         }
 
+        // #52: the achievements list and an unlock popup sit above the drawer and the bar.
+        if let Some(panel) = app.achievements_panel() {
+            draw::paint_achievements(&panel, win_w, win_h);
+        }
+        if let Some(text) = app.ra_popup_text() {
+            draw::paint_unlock(text, win_w, win_h);
+        }
+
         next_frame().await;
     }
 
@@ -404,6 +412,14 @@ fn handle_keys(app: &mut App) {
         return;
     }
 
+    // #52: the achievements list owns Escape and A while it is open; every other key falls
+    // through to the pad and the window, so a player can keep playing with it up.
+    if app.achievements_open()
+        && (is_key_pressed(KeyCode::Escape) || is_key_pressed(KeyCode::A))
+    {
+        app.close_achievements();
+    }
+
     // A game button keeps its key (#74), so a bound Escape neither opens the drawer nor is taken
     // away from the player; the same guard covers F1 below. M moved to the hotkey list in #81.
     if is_key_pressed(KeyCode::Escape) && !tendyemu::keys::claimed(app, "Escape") {
@@ -432,6 +448,8 @@ fn handle_keys(app: &mut App) {
         (KeyCode::F7, "F7"),
         // #110: the session history's scrub bar.
         (KeyCode::H, "H"),
+        // #52: the achievements list.
+        (KeyCode::A, "A"),
         (KeyCode::PageUp, "PageUp"),
         (KeyCode::PageDown, "PageDown"),
         (KeyCode::Home, "Home"),

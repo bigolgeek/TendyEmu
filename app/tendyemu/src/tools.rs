@@ -129,6 +129,10 @@ pub fn rows(app: &App) -> Vec<Row> {
 
 /// Flips the row: the key is written where the row reads it, and the bar says which way it went.
 pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
+    // #52: the debug views read memory, which hardcore's memory-view rule blocks.
+    if app.refuse_hardcore(crate::hardcore::Action::RamSearch) {
+        return false;
+    }
     if !matches!(act, RowAct::Activate | RowAct::Step(_)) {
         return false;
     }

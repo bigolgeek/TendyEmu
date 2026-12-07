@@ -42,7 +42,7 @@ status word only.
 |---|---|---|
 | F11 opens the drawer | yes | `key: F11` |
 | Esc opens and closes the drawer | yes | `key: Escape` |
-| Main menu order: Open ROM, Recent ROMs, Game, Video, Audio, Input, Emulation, Cheats, Quit | yes | `drawer: Main menu > * Open ROM..., Recent ROMs, Game, Video, Audio, Input, Emulation, Cheats, Quit` |
+| Main menu order: Open ROM, Recent ROMs, Game, Video, Audio, Input, Emulation, Cheats, Achievements, Hardcore mode, Quit | yes | `drawer: Main menu > * Open ROM..., Recent ROMs, Game, Video, Audio, Input, Emulation, Cheats, Achievements, Hardcore mode, Quit` |
 | Every row explains itself in the footer | yes | `all-rows: desc` |
 | The footer's counter (`n of N`, selectable rows only) | gap | S: `menu.rs`/`draw.rs` draw no counter; old rule counted rows the cursor can land on — #90 |
 

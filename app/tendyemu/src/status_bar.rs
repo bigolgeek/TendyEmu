@@ -59,6 +59,10 @@ pub struct BarState {
     pub debug: bool,
     /// Execute breakpoints armed: the bar says `BRK n` (#48).
     pub breakpoints: usize,
+    /// Hardcore mode is on: the bar says `HC` (#52, compliance section E).
+    pub hardcore: bool,
+    /// An achievement is Primed: the bar says `TRIG` (#52).
+    pub trigger: bool,
     /// The notice in the right-hand slot.
     pub notice: Option<String>,
     /// Whether the notice is an error (it gets the error chip).
@@ -87,6 +91,8 @@ impl Default for BarState {
             held: true,
             debug: false,
             breakpoints: 0,
+            hardcore: false,
+            trigger: false,
             notice: None,
             notice_error: false,
         }
@@ -204,6 +210,20 @@ pub fn status_words(state: &BarState) -> Vec<Word> {
     if state.breakpoints > 0 {
         words.push(Word {
             text: format!("BRK {}", state.breakpoints),
+            kind: WordKind::Word,
+        });
+    }
+    // #52: the hardcore mark is never dropped, and the Trigger indicator says a challenge is
+    // about to complete.
+    if state.hardcore {
+        words.push(Word {
+            text: "HC".to_string(),
+            kind: WordKind::Word,
+        });
+    }
+    if state.trigger {
+        words.push(Word {
+            text: "TRIG".to_string(),
             kind: WordKind::Word,
         });
     }
@@ -330,6 +350,8 @@ mod tests {
             held: false,
             debug: false,
             breakpoints: 0,
+            hardcore: false,
+            trigger: false,
             notice: None,
             notice_error: false,
         }

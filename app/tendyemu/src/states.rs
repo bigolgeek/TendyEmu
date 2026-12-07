@@ -116,11 +116,14 @@ pub fn save_slot(app: &mut App, slot: u8) -> Result<String, String> {
         return Err("refused: the game is not a file on disk".to_string());
     };
     let slot = slot.clamp(1, slot_count(system));
+    // #52: the hit counts ride after the core's blob; an empty section when no set is loaded.
+    let trailer = app.ra_state_bytes();
     let Some(machine) = app.machine_mut() else {
         return Err("refused: no game is running".to_string());
     };
     let blob = machine.save_state();
-    let wrapped = try_wrap(system, &blob).map_err(|why| why.to_string())?;
+    let mut wrapped = try_wrap(system, &blob).map_err(|why| why.to_string())?;
+    wrapped.extend_from_slice(&trailer);
     let file = state_path(app.paths(), system, &rom, slot);
     if let Some(dir) = file.parent()
         && let Err(why) = fs::create_dir_all(dir)
@@ -218,6 +221,10 @@ fn read_state_file(file: &Path, running: SystemKind) -> Result<Vec<u8>, String> 
 /// Loads slot `slot` of the running game. `Err` is the whole notice, the container's or the core's
 /// own words unchanged.
 pub fn load_slot(app: &mut App, slot: u8) -> Result<(), String> {
+    // #52: section B and G — loading a save state is always blocked in hardcore mode.
+    if app.refuse_hardcore(crate::hardcore::Action::LoadState) {
+        return Err(crate::hardcore::Action::LoadState.refusal().to_string());
+    }
     let Some(system) = app.system() else {
         return Err("refused: no game is running".to_string());
     };
@@ -228,10 +235,13 @@ pub fn load_slot(app: &mut App, slot: u8) -> Result<(), String> {
     let file = state_path(app.paths(), system, &rom, slot);
     let bytes = read_state_file(&file, system)?;
     let blob = unwrap(&bytes, system).map_err(|why| why.to_string())?;
+    let trailer_start = bytes.len() - blob.len();
     let Some(machine) = app.machine_mut() else {
         return Err("refused: no game is running".to_string());
     };
     machine.load_state(blob).map_err(|why| why.to_string())?;
+    // #52: the state's own hit counts, when the file carried them.
+    app.ra_restore_state(crate::ra::session::trailer(&bytes, trailer_start));
     // Loading is a new timeline: the ring held the run this state replaced, and walking back
     // into it would mix two runs (#128). The screen goes back to the machine's own frame too.
     rewind::forget(app);

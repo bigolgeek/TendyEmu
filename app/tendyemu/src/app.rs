@@ -11,8 +11,10 @@ use tendy_core::{Capabilities, Capability, Frame, Machine, SystemKind};
 
 use crate::battery;
 use crate::debugger::{self, Action, Key, Panel};
+use crate::hardcore;
 use crate::menu::{self, ItemAct, Level, Menu, Module, Request, RowAct};
 use crate::paths::Paths;
+use crate::ra;
 use crate::recents::{self, Recent};
 use crate::status_bar::{self, BarState};
 use crate::timing::{self, FramePacer};
@@ -91,6 +93,16 @@ pub struct App {
     pub(crate) composed: Vec<u8>,
     /// The shared debugger panel (#48). Session state only: no config key, no save state.
     debugger: Panel,
+    /// Hardcore mode's one switch (#52). Off until the player turns it on.
+    hardcore: hardcore::Mode,
+    /// The second press that confirms switching hardcore on mid-session.
+    hardcore_armed: bool,
+    /// The running game's achievement session, when its set file exists.
+    ra: Option<ra::session::Session>,
+    /// The achievements list panel is on show.
+    achievements_open: bool,
+    /// The newest unlock popup, counted down in frames.
+    ra_popup: Option<ra::ui::Popup>,
 }
 
 impl App {
@@ -132,6 +144,11 @@ impl App {
             hdpack: None,
             composed: Vec::new(),
             debugger: Panel::new(4, 0xFFFF),
+            hardcore: hardcore::Mode::new(),
+            hardcore_armed: false,
+            ra: None,
+            achievements_open: false,
+            ra_popup: None,
         }
     }
 
@@ -190,6 +207,188 @@ impl App {
             .map_or(Capabilities::NONE, |machine| machine.capabilities())
     }
 
+    /// The list's rows.
+    pub fn achievements_summary(&self) -> Option<(usize, usize)> {
+        self.ra.as_ref().map(|session| {
+            let lines = session.lines();
+            (
+                lines.iter().filter(|line| line.unlocked).count(),
+                lines.len(),
+            )
+        })
+    }
+
+    /// Whether hardcore mode is on (#52).
+    pub fn hardcore(&self) -> bool {
+        self.hardcore.on()
+    }
+
+    /// The policy question without a notice: modules that answer with their own line ask this.
+    pub fn hardcore_allows(&self, action: hardcore::Action) -> bool {
+        self.hardcore.allows(action)
+    }
+
+    /// The policy question every blocked action asks: `true` means "refused", and the notice is
+    /// already up.
+    pub(crate) fn refuse_hardcore(&mut self, action: hardcore::Action) -> bool {
+        if self.hardcore.allows(action) {
+            return false;
+        }
+        let text = format!("refused: {}", action.refusal());
+        self.show_notice(text, true);
+        true
+    }
+
+    /// The one hardcore switch. Turning it on mid-session asks for a second press and then
+    /// resets the game (section B); turning it off is always allowed.
+    pub fn toggle_hardcore(&mut self) -> bool {
+        if self.hardcore.on() {
+            self.hardcore.set(false);
+            self.hardcore_armed = false;
+            self.show_notice("hardcore mode off", false);
+            return true;
+        }
+        if self.machine.is_some() && !self.hardcore_armed {
+            self.hardcore_armed = true;
+            self.show_notice(
+                "hardcore mode resets the game: choose it again to confirm",
+                false,
+            );
+            return true;
+        }
+        self.hardcore_armed = false;
+        self.hardcore.set(true);
+        // Section B: a slowed speed is slow motion, so the mode starts the game at 1x.
+        if self.speed() < 1.0 {
+            timing::remember(self, 1.0);
+        }
+        // Section B: a debugger panel left open would keep a memory view on a hardcore game;
+        // the reset below reinstalls the code list, which `cheats::install` empties in hardcore.
+        self.debugger.close();
+        if let Some(session) = self.ra.as_mut() {
+            session.reset_hits();
+        }
+        if self.machine.is_some() {
+            self.reset();
+        }
+        self.show_notice("hardcore mode on", false);
+        true
+    }
+
+    /// Whether the achievements list is on show.
+    pub fn achievements_open(&self) -> bool {
+        self.achievements_open
+    }
+
+    /// Opens or closes the achievements list, closing the drawer when it opens so the panel is
+    /// not hidden behind it.
+    pub fn toggle_achievements(&mut self) -> bool {
+        self.achievements_open = !self.achievements_open;
+        if self.achievements_open {
+            self.menu.close();
+        }
+        true
+    }
+
+    pub fn close_achievements(&mut self) {
+        self.achievements_open = false;
+    }
+
+    /// The list panel's lines while it is open.
+    pub fn achievements_panel(&self) -> Option<ra::ui::Panel> {
+        self.achievements_open
+            .then(|| ra::ui::panel(self.ra.as_ref(), self.hardcore.on()))
+    }
+
+    /// The unlock popup's text while it is up.
+    pub fn ra_popup_text(&self) -> Option<&str> {
+        self.ra_popup.as_ref().map(|popup| popup.text.as_str())
+    }
+
+    /// Whether a Trigger flag is waiting on its last condition, for the bar's `TRIG`.
+    pub fn trigger_mark(&self) -> bool {
+        self.ra.as_ref().is_some_and(ra::session::Session::primed)
+    }
+
+    /// Evaluates one frame. The window calls this after the frame's hooks; a test calls it
+    /// directly, and both get the same unlocks.
+    pub(crate) fn ra_update(&mut self) -> Vec<ra::session::Unlock> {
+        let Some(session) = self.ra.as_mut() else {
+            return Vec::new();
+        };
+        let Some(machine) = self.machine.as_mut() else {
+            return Vec::new();
+        };
+        let mut reader = ra::memory::MachineReader(machine.as_mut());
+        session.update(&mut reader)
+    }
+
+    /// Puts an unlock in the popup and writes the local unlock file. A write that fails is the
+    /// notice; the unlock is still in memory and the next unlock tries again.
+    pub(crate) fn ra_announce(&mut self, unlock: &ra::session::Unlock) {
+        self.ra_popup = Some(ra::ui::Popup::unlock(&unlock.title, unlock.points));
+        let saved = self.ra.as_ref().map(|session| {
+            ra::session::save_unlocked(
+                &ra::dir(&self.paths),
+                &ra::hash_name(session.hash),
+                &session.unlocked_ids(),
+            )
+        });
+        if let Some(Err(why)) = saved {
+            self.show_notice(format!("achievement unlocked but not written: {why}"), true);
+        }
+    }
+
+    /// Counts the popup down one rendered frame.
+    pub(crate) fn ra_tick_popup(&mut self) {
+        if let Some(popup) = self.ra_popup.as_mut() {
+            popup.frames = popup.frames.saturating_sub(1);
+            if popup.frames == 0 {
+                self.ra_popup = None;
+            }
+        }
+    }
+
+    /// The hit-count section a save state carries, empty with no achievement session.
+    pub(crate) fn ra_state_bytes(&self) -> Vec<u8> {
+        self.ra
+            .as_ref()
+            .map_or_else(Vec::new, ra::session::Session::state_bytes)
+    }
+
+    /// Restores the hit section a state carried, when this game's session is running.
+    pub(crate) fn ra_restore_state(&mut self, bytes: &[u8]) {
+        if let Some(session) = self.ra.as_mut() {
+            session.restore_state(bytes);
+        }
+    }
+
+    /// Reads the game's set and unlock files. No file, no session: the panel says so.
+    fn start_achievements(&mut self, system: SystemKind) {
+        self.ra = None;
+        self.achievements_open = false;
+        self.ra_popup = None;
+        let Some(path) = self.rom.clone() else {
+            return;
+        };
+        let Ok(bytes) = std::fs::read(&path) else {
+            return;
+        };
+        let hash = ra::hash::game_hash(system, &bytes);
+        let name = ra::hash_name(hash);
+        let dir = ra::dir(&self.paths);
+        match ra::session::load_set(&dir, &name) {
+            None => {}
+            Some(Err(why)) => {
+                self.show_notice(format!("achievement set not read: {why}"), true);
+            }
+            Some(Ok(set)) => {
+                let unlocked = ra::session::load_unlocked(&dir, &name);
+                self.ra = Some(ra::session::Session::new(system, hash, set, &unlocked));
+            }
+        }
+    }
+
     /// The open game's cheat list and the switch on each code (#99).
     pub fn cheats(&self) -> &cheats::List {
         &self.cheat_list
@@ -233,6 +432,10 @@ impl App {
     /// pacer is left alone — a step is not time passing — and the frame's sound is dropped, as a
     /// pause is silent. `false` when the game is running or nothing is open.
     pub fn step_frame(&mut self) -> bool {
+        // #52: frame advance is on the hardcore page's blocked list (section B).
+        if self.refuse_hardcore(hardcore::Action::FrameAdvance) {
+            return false;
+        }
         if !self.paused {
             return false;
         }
@@ -258,6 +461,11 @@ impl App {
     /// what the panel stopped.
     pub fn debug_toggle(&mut self) -> bool {
         if self.machine.is_none() {
+            return false;
+        }
+        // #52: the debugger and its memory view are blocked while hardcore is on. Closing an
+        // already open panel stays allowed.
+        if !self.debugger.is_open() && self.refuse_hardcore(hardcore::Action::Debugger) {
             return false;
         }
         // The core that actually answers the panel's debugger methods, not the capability bit
@@ -482,6 +690,8 @@ impl App {
                 self.toggle_pause();
                 true
             }
+            // #52: the achievements list, the same page the drawer's row opens.
+            "A" => self.toggle_achievements(),
             "F2" => timing::step(self, settings::Direction::Right),
             "F3" => timing::step(self, settings::Direction::Left),
             // #83: the side keys step the same ladder the Speed row shows; a held key stops at
@@ -520,6 +730,10 @@ impl App {
 
     /// Reports the rewind key. A fresh hold starts the pacer from zero, as a pause does.
     pub fn set_rewinding(&mut self, on: bool) {
+        // #52: rewind is off in hardcore mode; the key says so once per hold.
+        if on && self.refuse_hardcore(hardcore::Action::Rewind) {
+            return;
+        }
         if self.rewinding != on {
             self.pacer.reset();
             if !on {
@@ -545,6 +759,10 @@ impl App {
     /// Opens the H scrub bar, or closes it and returns to where the game was (#110). A game with
     /// the history off says so once in the bar.
     pub fn history_toggle(&mut self) -> bool {
+        // #52: the session history's scrub walks the game backwards, which hardcore blocks.
+        if self.refuse_hardcore(hardcore::Action::Rewind) {
+            return false;
+        }
         if self.history.is_none() {
             self.show_notice("Session history is off; turn it on in the settings", true);
             return false;
@@ -563,6 +781,10 @@ impl App {
 
     /// Puts the machine at `frame`, replaying the logged input (#110). The bar stays up.
     pub fn history_seek(&mut self, frame: usize) -> bool {
+        // #52: same rule as rewind.
+        if self.refuse_hardcore(hardcore::Action::Rewind) {
+            return false;
+        }
         let (Some(history), Some(machine)) = (self.history.as_mut(), self.machine.as_mut()) else {
             return false;
         };
@@ -643,6 +865,10 @@ impl App {
         self.pacer.reset();
         // #99: a reset keeps the codes the player switched on installed on the new power-on.
         cheats::install(self);
+        // #52: a console reset zeroes every hit count (hit-counts page).
+        if let Some(session) = self.ra.as_mut() {
+            session.reset_hits();
+        }
         // A reset is a jump: the sound queued before it belongs to the old moment (#149).
         audio::clear();
         self.show_notice("reset", false);
@@ -865,6 +1091,8 @@ impl App {
             held: self.held() || rewinding,
             debug: self.debugger.is_open(),
             breakpoints: self.debugger.watch_count(),
+            hardcore: self.hardcore.on(),
+            trigger: self.trigger_mark(),
             notice: self.notice.as_ref().map(|notice| notice.text.clone()),
             notice_error: self.notice.as_ref().is_some_and(|notice| notice.error),
         }
@@ -1181,6 +1409,8 @@ impl App {
         // watches — a breakpoint names a PC in the game it was set on.
         self.debugger = Panel::new(debug_digits(system), debug_mask(system));
         self.rom = path.map(Path::to_path_buf);
+        // #52: the game's own achievement set and unlock file, read before its first frame.
+        self.start_achievements(system);
         // A new game starts a new rewind timeline at once, not on the first tick (#128).
         rewind::open(self);
         // #49: run-ahead reads the game's configured `k` before its first frame, and the
@@ -1566,6 +1796,7 @@ impl App {
         crate::link::on_frame(self);
         display::on_frame(self);
         caps::on_frame(self);
+        crate::ra::on_frame(self);
         crate::paths::on_frame(self);
     }
 
@@ -1621,6 +1852,16 @@ impl App {
             Request::Debugger => {
                 self.menu.close();
                 self.debug_toggle();
+                true
+            }
+            Request::Achievements => {
+                self.menu.close();
+                self.toggle_achievements();
+                true
+            }
+            Request::Hardcore => {
+                self.toggle_hardcore();
+                self.refresh();
                 true
             }
             Request::Reset => self.reset(),
@@ -1851,5 +2092,101 @@ mod tests {
         app.open_bytes("test.gb", gb_rom(), None).expect("opens");
         app.set_paused(true);
         assert_eq!(app.tick(0.5), 0);
+    }
+
+    /// A ROM on disk, for the tests that need a state file or an achievement set beside it.
+    fn gb_file(paths: &Paths) -> PathBuf {
+        let dir = paths.root().join("game");
+        std::fs::create_dir_all(&dir).expect("scratch folder");
+        let file = dir.join("test.gb");
+        std::fs::write(&file, gb_rom()).expect("write the ROM");
+        file
+    }
+
+    #[test]
+    fn hardcore_refuses_every_blocked_action_and_keeps_saving() {
+        let paths = scratch("hardcore");
+        let mut app = App::new(paths.clone());
+        let file = gb_file(&paths);
+        app.open(&file).expect("opens");
+
+        // Casual: the same actions work.
+        assert!(app.debug_toggle());
+        assert!(!app.debug_toggle());
+        app.set_paused(true);
+        assert!(app.step_frame());
+        app.set_rewinding(true);
+        assert!(app.rewinding());
+        app.set_rewinding(false);
+        assert!(timing::remember(&mut app, 0.5));
+        assert_eq!(app.speed(), 0.5);
+        assert!(states::save_slot(&mut app, 1).is_ok());
+        assert!(states::load_slot(&mut app, 1).is_ok());
+
+        // Casual to hardcore mid-session: the first press only confirms, the second resets.
+        assert!(app.toggle_hardcore());
+        assert!(!app.hardcore());
+        assert!(app.toggle_hardcore());
+        assert!(app.hardcore());
+        assert_eq!(app.speed(), 1.0, "the reset starts the mode at 1x");
+
+        assert!(!app.step_frame());
+        assert!(
+            app.notice()
+                .is_some_and(|notice| notice.text.contains("frame advance"))
+        );
+        assert!(!app.debug_toggle());
+        app.set_rewinding(true);
+        assert!(!app.rewinding());
+        assert!(!timing::remember(&mut app, 0.5));
+        assert_eq!(app.speed(), 1.0);
+        assert!(!app.history_toggle());
+        assert!(!cheats::on_row(&mut app, 0, RowAct::Activate));
+        // Creating a state stays allowed; loading one is always blocked.
+        assert!(states::save_slot(&mut app, 2).is_ok());
+        assert!(states::load_slot(&mut app, 2).is_err());
+
+        // Hardcore to casual is allowed any time.
+        assert!(app.toggle_hardcore());
+        assert!(!app.hardcore());
+        assert!(timing::remember(&mut app, 0.5));
+    }
+
+    #[test]
+    fn a_game_with_a_set_unlocks_an_achievement_and_writes_it() {
+        let paths = scratch("ra-unlock");
+        let mut app = App::new(paths.clone());
+        let file = gb_file(&paths);
+        let hash = ra::hash::game_hash(SystemKind::Gb, &gb_rom());
+        let name = ra::hash_name(hash);
+        let dir = ra::dir(&paths);
+        std::fs::create_dir_all(&dir).expect("achievements folder");
+        std::fs::write(
+            dir.join(format!("{name}.txt")),
+            "achievement 1\ntitle: Free\npoints: 5\ncore:\n  0xH0000=0\n",
+        )
+        .expect("write the set");
+
+        app.open(&file).expect("opens");
+        assert_eq!(app.achievements_summary(), Some((0, 1)));
+        app.tick(0.05);
+        assert_eq!(app.achievements_summary(), Some((1, 1)));
+        assert!(
+            app.ra_popup_text()
+                .is_some_and(|text| text.contains("Free")),
+            "the unlock popup"
+        );
+        assert_eq!(
+            ra::session::load_unlocked(&dir, &name),
+            vec!["1".to_string()]
+        );
+        app.toggle_achievements();
+        let panel = app.achievements_panel().expect("the panel is open");
+        assert!(
+            panel
+                .lines
+                .iter()
+                .any(|line| line.starts_with("[X] 1 Free"))
+        );
     }
 }
