@@ -103,17 +103,16 @@ impl Mode {
 }
 
 /// The user agent section C asks for:
-/// `EmulatorName/v1.0.0 (OSName 10.0) core_name/v0.5.0`. This is a pure builder; this slice
-/// sends it nowhere.
+/// `EmulatorName/<version> (OSName <version>) core_name/<version>`. This is a pure builder; this
+/// slice sends it nowhere.
 pub fn user_agent(os_name: &str, os_version: &str, core: &str, core_version: &str) -> String {
     format!(
-        "TendyEmu/{} ({os_name} {os_version}) {core}/v{core_version}",
+        "TendyEmu/{} ({os_name} {os_version}) {core}/{core_version}",
         env!("CARGO_PKG_VERSION")
     )
 }
 
-/// The host's OS name for the optional second segment, in the page's spelling. The version is
-/// left out: this build has no OS-version source, and the segment is optional as a whole.
+/// The host's OS name for the second segment, in the page's spelling.
 fn os_name() -> &'static str {
     match std::env::consts::OS {
         "windows" => "Windows",
@@ -122,19 +121,72 @@ fn os_name() -> &'static str {
     }
 }
 
+/// The host OS's version, the rest of the second segment. Windows is asked through
+/// `RtlGetVersion`, which reports the real build number; `GetVersionExW` answers 6.2 unless the
+/// executable carries a manifest naming its Windows versions.
+#[cfg(windows)]
+fn os_version() -> String {
+    /// `RTL_OSVERSIONINFOW`, the structure `RtlGetVersion` fills.
+    #[repr(C)]
+    struct VersionInfo {
+        size: u32,
+        major: u32,
+        minor: u32,
+        build: u32,
+        _platform: u32,
+        _service_pack: [u16; 128],
+    }
+
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn RtlGetVersion(info: *mut VersionInfo) -> i32;
+    }
+
+    let mut info = VersionInfo {
+        size: std::mem::size_of::<VersionInfo>() as u32,
+        major: 0,
+        minor: 0,
+        build: 0,
+        _platform: 0,
+        _service_pack: [0; 128],
+    };
+    // SAFETY: `info` is a live RTL_OSVERSIONINFOW with its size field set, which is what the
+    // function writes through its only argument; a non-zero status means it wrote nothing usable.
+    if unsafe { RtlGetVersion(&mut info) } != 0 {
+        return "unknown".to_string();
+    }
+    format!("{}.{}.{}", info.major, info.minor, info.build)
+}
+
+/// The host OS's version. A Linux kernel names its release in `/proc`.
+#[cfg(target_os = "linux")]
+fn os_version() -> String {
+    std::fs::read_to_string("/proc/sys/kernel/osrelease")
+        .ok()
+        .map(|text| text.trim().to_string())
+        .filter(|release| !release.is_empty())
+        .unwrap_or_else(|| "unknown".to_string())
+}
+
+/// The host OS's version. macOS has no file to read here, so it reports the word the format
+/// needs rather than a guess.
+#[cfg(not(any(windows, target_os = "linux")))]
+fn os_version() -> String {
+    "unknown".to_string()
+}
+
 /// The core's own name for the third segment: the page asks for the core, not the system's
 /// short key (`nes` names a system, `tendynes` names the core that emulates it).
 fn core_name(system: SystemKind) -> String {
     format!("tendy{}", system.key())
 }
 
-/// The user agent for a running core, with this build's version and the host OS.
+/// The user agent for a running core, with this build's version, the host OS and its version.
 pub fn user_agent_for(system: SystemKind) -> String {
-    format!(
-        "TendyEmu/{} ({}) {}/v{}",
-        env!("CARGO_PKG_VERSION"),
+    user_agent(
         os_name(),
-        core_name(system),
+        &os_version(),
+        &core_name(system),
         env!("CARGO_PKG_VERSION"),
     )
 }
@@ -184,25 +236,38 @@ mod tests {
         }
         // Section B: states may be created; the page never lists fast-forward or run-ahead.
         assert!(mode.allows(Action::SaveState));
-        assert_eq!(
-            user_agent("Windows", "11", "nes", env!("CARGO_PKG_VERSION")),
-            format!(
-                "TendyEmu/{} (Windows 11) nes/v{}",
-                env!("CARGO_PKG_VERSION"),
-                env!("CARGO_PKG_VERSION")
-            )
-        );
     }
 
     #[test]
-    fn the_running_user_agent_names_the_core_not_the_short_key() {
+    fn the_user_agent_names_the_build_the_host_and_the_core() {
+        let version = env!("CARGO_PKG_VERSION");
+        assert_eq!(
+            user_agent("Windows", "10.0.19045", "tendynes", "1.2.3"),
+            format!("TendyEmu/{version} (Windows 10.0.19045) tendynes/1.2.3")
+        );
         let agent = user_agent_for(SystemKind::Nes);
         assert!(
-            agent.starts_with(&format!("TendyEmu/{} (", env!("CARGO_PKG_VERSION"))),
+            agent.starts_with(&format!("TendyEmu/{version} (")),
             "{agent}"
         );
-        assert!(agent.contains(") tendynes/v"), "{agent}");
-        // The second segment is the OS, not the CPU the build was made for.
+        // The second segment names the OS and its version (`Windows 10.0.22631`), never the
+        // architecture the build was made for.
+        let segment = agent
+            .split_once('(')
+            .and_then(|(_, rest)| rest.split_once(')'))
+            .map(|(segment, _)| segment)
+            .unwrap_or_default();
+        #[cfg(windows)]
+        assert!(
+            segment.split(' ').count() == 2
+                && segment
+                    .rsplit(' ')
+                    .next()
+                    .is_some_and(|word| word.starts_with(|ch: char| ch.is_ascii_digit())),
+            "the OS segment carries its version: {segment:?}"
+        );
         assert!(!agent.contains(std::env::consts::ARCH), "{agent}");
+        // The third segment names the core and its version, not the system's short key.
+        assert!(agent.ends_with(&format!("tendynes/{version}")), "{agent}");
     }
 }
