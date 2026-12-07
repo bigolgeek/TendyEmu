@@ -680,6 +680,12 @@ pub fn forget(app: &App) {
 /// The snapshot's own picture goes up with it (#128): the cores do not save their frame buffers,
 /// so restoring the state alone would leave the screen showing the frame the player rewound from.
 pub fn step_back(app: &mut App) -> bool {
+    // #51: a playing movie owns every frame the machine runs, and a rewind is a machine change
+    // under it — the same rule `App::reset` keeps. A plain notice: a held key asks every tick.
+    if crate::movie::is_playing() {
+        app.show_notice("refused: stop the movie before a rewind", false);
+        return false;
+    }
     if app.machine().is_none() {
         return false;
     }

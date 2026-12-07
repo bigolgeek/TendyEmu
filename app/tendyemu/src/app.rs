@@ -1125,7 +1125,8 @@ impl App {
         machine.set_sample_rate(self.sample_rate);
         let sgb_notice = self.attach_sgb(machine.as_mut());
 
-        let device_notice = self.install_machine(machine, detected.system, path, rate);
+        let (saved_take, device_notice) =
+            self.install_machine(machine, detected.system, path, rate);
 
         let body = path.and_then(|path| {
             let ext = self
@@ -1165,8 +1166,14 @@ impl App {
                 .or(built_notice)
                 .or(detected.notice)
         };
+        let opened =
+            open_notice.unwrap_or_else(|| format!("{} opened", detected.system.display_name()));
+        // #51: a take this open ended was written, and its own line survives in this one.
         self.show_notice(
-            open_notice.unwrap_or_else(|| format!("{} opened", detected.system.display_name())),
+            match saved_take {
+                Some(saved) => format!("{opened}; {saved}"),
+                None => opened,
+            },
             false,
         );
         self.refresh();
@@ -1178,23 +1185,32 @@ impl App {
         let system = machine.kind();
         let rate = machine.frame_rate();
         machine.set_sample_rate(self.sample_rate);
-        let device_notice = self.install_machine(machine, system, path, rate);
-        if let Some(line) = device_notice {
+        let (saved_take, device_notice) = self.install_machine(machine, system, path, rate);
+        if let Some(line) = device_notice.or(saved_take) {
             self.show_notice(line, true);
         }
         self.refresh();
     }
 
+    /// Returns the take's save line, if a recording was running, and the notice the open itself
+    /// wants: a device or log refusal, which outranks the take's line.
     fn install_machine(
         &mut self,
         mut machine: Box<dyn Machine>,
         system: SystemKind,
         path: Option<&Path>,
         rate: f64,
-    ) -> Option<String> {
+    ) -> (Option<String>, Option<String>) {
         // #51: a movie belongs to the cartridge it started on, so another game ends the take and
         // writes it, the AVI capture's own rule. The old machine is still here for its checksum.
+        // The write's own line is handed back, because the open's notice would hide it.
+        let recording = crate::movie::is_recording();
         crate::movie::stop(self);
+        let take_notice = if recording {
+            self.notice.as_ref().map(|notice| notice.text.clone())
+        } else {
+            None
+        };
         // #114: a log belongs to the game it was started on, so it is stopped and written while
         // that game's bus and file name still exist; the new game starts with every log off.
         let logs_notice = self.stop_logs();
@@ -1248,7 +1264,7 @@ impl App {
         {
             self.attach_history();
         }
-        logs_notice.or(notice)
+        (take_notice, logs_notice.or(notice))
     }
 
     /// Attaches a fresh session history to the running NES (#110). Called at open, and when the
@@ -1325,6 +1341,8 @@ impl App {
 
     /// Writes the battery and forgets the game. A file that was never opened has nothing to write.
     pub fn close(&mut self) {
+        // #51: the take ends with its game, while the machine is still here for its checksum.
+        crate::movie::stop(self);
         self.write_battery();
         self.machine = None;
         self.rom = None;

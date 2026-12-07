@@ -281,6 +281,12 @@ fn opening_another_game_ends_the_take_and_saves_it() {
     let other = scratch.rom("other.sfc", &snes_rom());
     app.open(&other).expect("the other game opens");
     assert!(!movie::is_recording(), "the take ends with its game");
+    // The open's own notice keeps the write's line, so the player learns the take was saved.
+    let notice = app
+        .notice()
+        .map(|notice| notice.text.clone())
+        .unwrap_or_default();
+    assert!(notice.contains("movie saved: "), "{notice}");
     let file = only_movie(&scratch.paths(), SystemKind::Nes);
     let recorded = Movie::parse(&fs::read_to_string(&file).expect("readable")).expect("parses");
     assert_eq!(recorded.system(), Some(SystemKind::Nes));
@@ -325,6 +331,64 @@ fn a_reset_is_refused_while_a_movie_plays() {
         .map(|notice| notice.text.clone())
         .unwrap_or_default();
     assert!(notice.contains("refused"), "{notice}");
+}
+
+#[test]
+fn a_rewind_is_refused_while_a_movie_plays() {
+    let scratch = Scratch::new("playrewind");
+    let (rom, mut app) = open(&scratch, "playrewind.nes", &nes_rom());
+    movie::start_record(&mut app).expect("recording starts");
+    app.set_paused(true);
+    for frame in 0..13 {
+        step(&mut app, frame);
+    }
+    assert!(movie::stop(&mut app));
+    let file = only_movie(&scratch.paths(), SystemKind::Nes);
+
+    let mut app = App::new(scratch.paths());
+    app.open(&rom).expect("the game reopens");
+    if !rewind::enabled() {
+        assert!(
+            rewind::on_row(&mut app, 0, RowAct::Activate),
+            "the Rewind row turns on"
+        );
+    }
+    movie::play(&mut app, &file).expect("the movie plays");
+    app.set_paused(true);
+    for _ in 0..13 {
+        assert!(app.step_frame(), "the playing movie runs a frame");
+    }
+    assert!(movie::is_playing());
+    assert!(
+        rewind::snapshots() > 0,
+        "the playback left a snapshot to step to"
+    );
+    assert!(
+        !rewind::step_back(&mut app),
+        "a rewind is refused while the movie plays"
+    );
+    assert!(movie::is_playing(), "and the playback goes on");
+    let notice = app
+        .notice()
+        .map(|notice| notice.text.clone())
+        .unwrap_or_default();
+    assert!(notice.contains("refused"), "{notice}");
+}
+
+#[test]
+fn closing_the_game_ends_the_take_and_saves_it() {
+    let scratch = Scratch::new("close");
+    let (_rom, mut app) = open(&scratch, "close.nes", &nes_rom());
+    movie::start_record(&mut app).expect("recording starts");
+    app.set_paused(true);
+    for frame in 0..3 {
+        step(&mut app, frame);
+    }
+    app.close();
+    assert!(!movie::is_recording(), "the take ends with its game");
+    let file = only_movie(&scratch.paths(), SystemKind::Nes);
+    let recorded = Movie::parse(&fs::read_to_string(&file).expect("readable")).expect("parses");
+    assert_eq!(recorded.frames.len(), 3, "the take holds the frames it ran");
 }
 
 #[test]
