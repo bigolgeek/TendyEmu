@@ -266,6 +266,32 @@ fn a_playing_movie_sets_the_pad_the_frame_runs_with() {
 }
 
 #[test]
+fn the_bar_counts_playback_forward() {
+    let scratch = Scratch::new("counter");
+    let (rom, mut app) = open(&scratch, "counter.nes", &nes_rom());
+    movie::start_record(&mut app).expect("recording starts");
+    app.set_paused(true);
+    for frame in 0..3 {
+        step(&mut app, frame);
+    }
+    assert!(movie::stop(&mut app));
+    let file = only_movie(&scratch.paths(), SystemKind::Nes);
+
+    let mut app = App::new(scratch.paths());
+    app.open(&rom).expect("the game reopens");
+    movie::play(&mut app, &file).expect("the movie plays");
+    assert_eq!(movie::bar_label(), Some("PLAY 0/3".to_string()));
+    assert!(movie::before_frame(&mut app), "frame 0 is applied");
+    assert_eq!(
+        movie::bar_label(),
+        Some("PLAY 1/3".to_string()),
+        "the bar counts the frames played, not the frames left"
+    );
+    // The drawer's row prints the same two numbers, from the same formatter.
+    assert_eq!(movie::rows(&app)[1].value, "1/3", "row and bar agree");
+}
+
+#[test]
 fn rerecording_cuts_the_take_back_to_the_state_and_replays() {
     // 13b: a state saved mid-take anchors the frame; loading it again truncates the movie there
     // and recording continues, and the shorter take still replays from power-on.

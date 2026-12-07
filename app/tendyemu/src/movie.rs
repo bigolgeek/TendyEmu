@@ -199,8 +199,13 @@ pub fn bar_label() -> Option<String> {
     SESSION.with(|cell| match &*cell.borrow() {
         Mode::Idle => None,
         Mode::Record { movie, .. } => Some(format!("REC {}", movie.frames.len())),
-        Mode::Play { movie, pos } => Some(format!("PLAY {}/{pos}", movie.frames.len())),
+        Mode::Play { movie, pos } => Some(format!("PLAY {}", progress(movie, *pos))),
     })
+}
+
+/// The playback position, `n/total`, so the bar's word and the row cannot disagree.
+fn progress(movie: &Movie, pos: usize) -> String {
+    format!("{pos}/{}", movie.frames.len())
 }
 
 /// Starts recording the running game from power-on, into `<system>/movies/`.
@@ -555,7 +560,7 @@ fn recorded_frames() -> usize {
 /// The play row's `n/total`, while a movie plays.
 fn bar_play() -> Option<String> {
     SESSION.with(|cell| match &*cell.borrow() {
-        Mode::Play { movie, pos } => Some(format!("{pos}/{}", movie.frames.len())),
+        Mode::Play { movie, pos } => Some(progress(movie, *pos)),
         _ => None,
     })
 }
