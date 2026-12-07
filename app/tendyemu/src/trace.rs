@@ -33,7 +33,6 @@ pub struct Trace {
     on: bool,
     lines: VecDeque<String>,
     out: Option<BufWriter<File>>,
-    path: Option<PathBuf>,
     written: u64,
     file_bytes: usize,
     capped: bool,
@@ -56,14 +55,12 @@ impl Trace {
     pub fn start(&mut self, path: Option<PathBuf>) -> std::io::Result<()> {
         self.on = true;
         self.out = None;
-        self.path = None;
         self.file_bytes = 0;
         self.capped = false;
         if let Some(path) = path {
             // Recreated each run, so a trace file is one session's records and never a mixture.
             let file = File::create(&path)?;
             self.out = Some(BufWriter::new(file));
-            self.path = Some(path);
         }
         Ok(())
     }
@@ -74,7 +71,6 @@ impl Trace {
         if let Some(mut out) = self.out.take() {
             let _ = out.flush();
         }
-        self.path = None;
     }
 
     /// Records the instruction the machine is parked on, then leaves the stepping to the caller.
@@ -129,7 +125,6 @@ impl Trace {
         }
         if full {
             self.out = None;
-            self.path = None;
             self.capped = true;
         }
     }
@@ -138,21 +133,6 @@ impl Trace {
     pub fn tail(&self, count: usize) -> impl Iterator<Item = &String> {
         let skip = self.lines.len().saturating_sub(count);
         self.lines.iter().skip(skip)
-    }
-
-    /// Every record still in the ring, oldest first.
-    pub fn lines(&self) -> impl Iterator<Item = &String> {
-        self.lines.iter()
-    }
-
-    /// How many records the ring holds now (at most [`CAPACITY`]).
-    pub fn len(&self) -> usize {
-        self.lines.len()
-    }
-
-    /// Whether the ring is empty.
-    pub fn is_empty(&self) -> bool {
-        self.lines.is_empty()
     }
 
     /// How many records have been taken since the trace started, including those the ring dropped.
@@ -172,11 +152,6 @@ impl Trace {
         self.written = 0;
         self.file_bytes = 0;
         self.capped = false;
-    }
-
-    /// The file the trace writes, when one is open.
-    pub fn path(&self) -> Option<&std::path::Path> {
-        self.path.as_deref()
     }
 }
 
@@ -228,18 +203,12 @@ mod tests {
         for pc in 0..CAPACITY as u32 + 3 {
             push(&mut trace, pc);
         }
-        assert_eq!(trace.len(), CAPACITY);
+        let ring: Vec<&String> = trace.tail(CAPACITY + 1).collect();
+        assert_eq!(ring.len(), CAPACITY);
         assert_eq!(trace.written(), CAPACITY as u64 + 3);
         // The three oldest are gone: the ring starts at record 3 and ends at the newest.
-        assert!(trace.lines().next().unwrap().starts_with("$0003"));
-        assert!(
-            trace
-                .lines()
-                .last()
-                .unwrap()
-                .starts_with(&format!("${:04X}", CAPACITY as u32 + 2))
-        );
-        assert_eq!(trace.tail(2).count(), 2);
+        assert!(ring[0].starts_with("$0003"));
+        assert!(ring[CAPACITY - 1].starts_with(&format!("${:04X}", CAPACITY as u32 + 2)));
     }
 
     #[test]
@@ -260,7 +229,7 @@ mod tests {
         push(&mut trace, 0x8000);
         trace.clear();
         assert!(!trace.is_on());
-        assert!(trace.is_empty());
+        assert_eq!(trace.tail(1).count(), 0, "the ring is empty");
         assert_eq!(trace.written(), 0);
     }
 
@@ -275,10 +244,12 @@ mod tests {
         push(&mut trace, 0x8000);
         push(&mut trace, 0x8002);
         trace.stop();
+        // A stopped trace holds no writer: a later record reaches the ring, never the file.
+        push(&mut trace, 0x8004);
+        assert_eq!(trace.written(), 3);
         let written = std::fs::read_to_string(&path).expect("the trace file reads back");
         assert_eq!(written.lines().count(), 2);
         assert!(written.starts_with("$8000"), "{written}");
-        assert_eq!(trace.path(), None, "a stopped trace holds no file");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -297,20 +268,28 @@ mod tests {
         }
         assert!(trace.file_capped(), "the writer stopped at the cap");
         assert_eq!(trace.written(), wanted as u64, "the ring took every record");
-        assert_eq!(
-            trace.len(),
-            CAPACITY,
-            "the ring still runs, inside its own bound"
-        );
-        assert_eq!(trace.path(), None, "a capped trace holds no open file");
         let newest = format!("${:04X}", wanted as u32 - 1);
         assert!(
             trace
-                .lines()
-                .last()
+                .tail(1)
+                .next()
                 .expect("the ring holds the newest record")
                 .starts_with(&newest),
             "records after the cap are still in the ring"
+        );
+        assert_eq!(
+            trace.tail(CAPACITY + 1).count(),
+            CAPACITY,
+            "the ring still runs, inside its own bound"
+        );
+        // The writer is closed at the cap, so the file on disk is already final and a later record
+        // cannot grow it — the observable the closed writer used to be asserted by.
+        let size = std::fs::metadata(&path).expect("the capped file").len();
+        push(&mut trace, wanted as u32);
+        assert_eq!(
+            std::fs::metadata(&path).expect("the capped file").len(),
+            size,
+            "a capped file takes no more lines"
         );
         trace.stop();
         let written = std::fs::read_to_string(&path).expect("the trace file reads back");

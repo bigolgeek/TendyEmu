@@ -426,7 +426,7 @@ fn trace_does_not_change_the_frames(name: &str, file: &str, bytes: Vec<u8>, fram
     let want = plain_frames(&mut plain, frames);
     let (mut traced, _b) = app_with(&format!("traced-{name}"), file, bytes);
     let got = traced_frames(&mut traced, frames);
-    assert!(!traced.trace().is_empty(), "the trace recorded something");
+    assert!(traced.trace().written() > 0, "the trace recorded something");
     assert_eq!(got, want, "{name}: a traced frame is the plain frame");
 }
 
