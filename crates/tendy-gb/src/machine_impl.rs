@@ -191,6 +191,7 @@ impl tendy_core::Machine for GbMachine {
             .with(Capability::LcdFilter)
             .with(Capability::Link)
             .with(Capability::Debugger)
+            .with(Capability::Trace)
             // #49/#50: run-ahead, and the shared CRT pass and shader over every system's picture.
             .with(Capability::RunAhead)
             .with(Capability::CrtNtsc)

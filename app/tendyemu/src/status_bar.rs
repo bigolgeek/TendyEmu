@@ -61,6 +61,10 @@ pub struct BarState {
     pub debug: bool,
     /// Execute breakpoints armed: the bar says `BRK n` (#48).
     pub breakpoints: usize,
+    /// The instruction trace is running: the bar says `TRACE` (#48).
+    pub trace: bool,
+    /// The trace file reached its cap while the ring kept recording: the bar says `TRACE FULL`.
+    pub trace_full: bool,
     /// The notice in the right-hand slot.
     pub notice: Option<String>,
     /// Whether the notice is an error (it gets the error chip).
@@ -90,6 +94,8 @@ impl Default for BarState {
             held: true,
             debug: false,
             breakpoints: 0,
+            trace: false,
+            trace_full: false,
             notice: None,
             notice_error: false,
         }
@@ -207,6 +213,19 @@ pub fn status_words(state: &BarState) -> Vec<Word> {
     if state.breakpoints > 0 {
         words.push(Word {
             text: format!("BRK {}", state.breakpoints),
+            kind: WordKind::Word,
+        });
+    }
+    // #48: a trace running is a session long enough to forget, so the bar says it while it runs —
+    // and says the file stopped once it reaches its cap, because the ring records on.
+    if state.trace {
+        words.push(Word {
+            text: if state.trace_full {
+                "TRACE FULL"
+            } else {
+                "TRACE"
+            }
+            .to_string(),
             kind: WordKind::Word,
         });
     }
@@ -341,6 +360,8 @@ mod tests {
             held: false,
             debug: false,
             breakpoints: 0,
+            trace: false,
+            trace_full: false,
             notice: None,
             notice_error: false,
         }
@@ -353,6 +374,20 @@ mod tests {
         assert!(words.iter().any(|word| word.text == "59.7 fps"));
         assert!(words.iter().any(|word| word.text == "1x"));
         assert!(words.iter().any(|word| word.text == "Super NES"));
+    }
+
+    #[test]
+    fn a_trace_that_filled_its_file_says_so_on_the_bar() {
+        let mut state = state();
+        state.trace = true;
+        assert!(status_words(&state).iter().any(|word| word.text == "TRACE"));
+        // The ring is still on after the file stops, so the word changes rather than vanishing.
+        state.trace_full = true;
+        assert!(
+            status_words(&state)
+                .iter()
+                .any(|word| word.text == "TRACE FULL")
+        );
     }
 
     #[test]
