@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-use tendy_core::{Capabilities, Capability, Frame, Machine, SystemKind};
+use tendy_core::{Buttons, Capabilities, Capability, Frame, Machine, SystemKind};
 
 use crate::battery;
 use crate::debugger::{self, Action, Key, Panel};
@@ -91,6 +91,8 @@ pub struct App {
     pub(crate) composed: Vec<u8>,
     /// The shared debugger panel (#48). Session state only: no config key, no save state.
     debugger: Panel,
+    /// The pad the input path last gave player one (#51): what a movie records for this frame.
+    live_pad: Buttons,
 }
 
 impl App {
@@ -132,6 +134,7 @@ impl App {
             hdpack: None,
             composed: Vec::new(),
             debugger: Panel::new(4, 0xFFFF),
+            live_pad: Buttons::NONE,
         }
     }
 
@@ -493,6 +496,7 @@ impl App {
             // #81: M silences the mix and remembers it; the drawer shows the same switch.
             "M" => audio::toggle_mute(self),
             // #82: the four keys the old apps had. R asks nothing, as a reset is not a save.
+            // #51: a movie owns the run while it plays; `App::reset` is the one guard.
             "R" => self.reset(),
             "F6" => screenshot::take(self),
             // #93: F9 is the Video page's Start/Stop recording row, in one key.
@@ -627,6 +631,12 @@ impl App {
     /// different game than the one on screen — the old app's `R` key), and the bar says `reset`.
     /// A reset asks nothing: it is not a save (#82). `false` with no game.
     pub fn reset(&mut self) -> bool {
+        // #51: a reset is an input, and a playing movie owns every frame's input; the drawer's
+        // Game > Reset row comes through here too, so the two paths cannot disagree.
+        if crate::movie::is_playing() {
+            self.show_notice("refused: stop the movie before a reset", true);
+            return false;
+        }
         // #111: `[nes] reset_align` moves the CPU/PPU phase on every press, drawn from the seed
         // by the press count, so one seed replays one sequence of resets.
         let extra_dots = self.nes_reset_dots();
@@ -637,6 +647,8 @@ impl App {
             Some(nes) => nes.nes.reset_aligned(extra_dots),
             None => machine.reset(),
         }
+        // #51: a reset is an input, recorded on the frame it applies to.
+        crate::movie::on_reset();
         rewind::forget(self);
         // #110: the frames before the reset are not this game any more, so the log starts again.
         self.restart_history();
@@ -705,6 +717,17 @@ impl App {
 
     pub fn set_held_buttons(&mut self, held: Vec<String>) {
         self.held = held;
+    }
+
+    /// The pad the input path last gave player one (#51). A movie records exactly this value for
+    /// the frame that follows, and the gamepad module's merged pad is the final word when it runs.
+    pub fn live_pad(&self) -> Buttons {
+        self.live_pad
+    }
+
+    /// Records the pad [`App::live_pad`] returns: called by the keyboard and gamepad input paths.
+    pub fn set_live_pad(&mut self, pad: Buttons) {
+        self.live_pad = pad;
     }
 
     pub fn sample_rate(&self) -> u32 {
@@ -867,6 +890,7 @@ impl App {
             breakpoints: self.debugger.watch_count(),
             notice: self.notice.as_ref().map(|notice| notice.text.clone()),
             notice_error: self.notice.as_ref().is_some_and(|notice| notice.error),
+            movie: crate::movie::bar_label(),
         }
     }
 
@@ -1101,7 +1125,8 @@ impl App {
         machine.set_sample_rate(self.sample_rate);
         let sgb_notice = self.attach_sgb(machine.as_mut());
 
-        let device_notice = self.install_machine(machine, detected.system, path, rate);
+        let (saved_take, device_notice) =
+            self.install_machine(machine, detected.system, path, rate);
 
         let body = path.and_then(|path| {
             let ext = self
@@ -1141,8 +1166,14 @@ impl App {
                 .or(built_notice)
                 .or(detected.notice)
         };
+        let opened =
+            open_notice.unwrap_or_else(|| format!("{} opened", detected.system.display_name()));
+        // #51: a take this open ended was written, and its own line survives in this one.
         self.show_notice(
-            open_notice.unwrap_or_else(|| format!("{} opened", detected.system.display_name())),
+            match saved_take {
+                Some(saved) => format!("{opened}; {saved}"),
+                None => opened,
+            },
             false,
         );
         self.refresh();
@@ -1154,20 +1185,32 @@ impl App {
         let system = machine.kind();
         let rate = machine.frame_rate();
         machine.set_sample_rate(self.sample_rate);
-        let device_notice = self.install_machine(machine, system, path, rate);
-        if let Some(line) = device_notice {
+        let (saved_take, device_notice) = self.install_machine(machine, system, path, rate);
+        if let Some(line) = device_notice.or(saved_take) {
             self.show_notice(line, true);
         }
         self.refresh();
     }
 
+    /// Returns the take's save line, if a recording was running, and the notice the open itself
+    /// wants: a device or log refusal, which outranks the take's line.
     fn install_machine(
         &mut self,
         mut machine: Box<dyn Machine>,
         system: SystemKind,
         path: Option<&Path>,
         rate: f64,
-    ) -> Option<String> {
+    ) -> (Option<String>, Option<String>) {
+        // #51: a movie belongs to the cartridge it started on, so another game ends the take and
+        // writes it, the AVI capture's own rule. The old machine is still here for its checksum.
+        // The write's own line is handed back, because the open's notice would hide it.
+        let recording = crate::movie::is_recording();
+        crate::movie::stop(self);
+        let take_notice = if recording {
+            self.notice.as_ref().map(|notice| notice.text.clone())
+        } else {
+            None
+        };
         // #114: a log belongs to the game it was started on, so it is stopped and written while
         // that game's bus and file name still exist; the new game starts with every log off.
         let logs_notice = self.stop_logs();
@@ -1221,7 +1264,7 @@ impl App {
         {
             self.attach_history();
         }
-        logs_notice.or(notice)
+        (take_notice, logs_notice.or(notice))
     }
 
     /// Attaches a fresh session history to the running NES (#110). Called at open, and when the
@@ -1298,6 +1341,8 @@ impl App {
 
     /// Writes the battery and forgets the game. A file that was never opened has nothing to write.
     pub fn close(&mut self) {
+        // #51: the take ends with its game, while the machine is still here for its checksum.
+        crate::movie::stop(self);
         self.write_battery();
         self.machine = None;
         self.rom = None;
@@ -1472,6 +1517,11 @@ impl App {
     /// around the frame, and the cycle profiler, when it runs, does the stepping itself. Every
     /// other system, and every frame with no log on, takes the plain path.
     fn run_frame_once(&mut self) {
+        // #51: a playing movie sets the frame's input here, and a recording takes it here, so
+        // both sit on the same once-per-frame path the pad uses.
+        if !crate::movie::before_frame(self) {
+            return;
+        }
         let Some(machine) = self.machine.as_mut() else {
             return;
         };
@@ -1660,6 +1710,7 @@ impl App {
             Module::Thumb => thumb::on_row(self, at.index, act),
             Module::FirstRun => first_run::on_row(self, at.index, act),
             Module::Rewind => rewind::on_row(self, at.index, act),
+            Module::Movie => crate::movie::on_row(self, at.index, act),
             Module::Screenshot => screenshot::on_row(self, at.index, act),
             Module::Record => record::on_row(self, at.index, act),
             Module::Avi => avi::on_row(self, at.index, act),

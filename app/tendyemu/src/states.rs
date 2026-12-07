@@ -140,6 +140,8 @@ pub fn save_slot(app: &mut App, slot: u8) -> Result<String, String> {
     if let Err(why) = battery::write_atomic(&file, &wrapped) {
         return Err(format!("cannot write {}: {why}", file.display()));
     }
+    // #51: a state taken during a movie recording remembers the frame it belongs to.
+    crate::movie::on_state_saved(&file);
     let picture = app
         .frame()
         .map(|frame| (frame.width, frame.height, frame.rgba.to_vec()));
@@ -226,12 +228,19 @@ pub fn load_slot(app: &mut App, slot: u8) -> Result<(), String> {
     };
     let slot = slot.clamp(1, slot_count(system));
     let file = state_path(app.paths(), system, &rom, slot);
+    // #51: a state from another take would leave a recording describing a run that never
+    // happened, so it is refused before anything is loaded.
+    if let Some(why) = crate::movie::state_load_refusal(&file) {
+        return Err(why);
+    }
     let bytes = read_state_file(&file, system)?;
     let blob = unwrap(&bytes, system).map_err(|why| why.to_string())?;
     let Some(machine) = app.machine_mut() else {
         return Err("refused: no game is running".to_string());
     };
     machine.load_state(blob).map_err(|why| why.to_string())?;
+    // #51: recording continues from the state's frame; the frames after it are cut away.
+    crate::movie::on_state_loaded(&file);
     // Loading is a new timeline: the ring held the run this state replaced, and walking back
     // into it would mix two runs (#128). The screen goes back to the machine's own frame too.
     rewind::forget(app);

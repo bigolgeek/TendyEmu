@@ -23,6 +23,7 @@ pub mod keys;
 pub mod link;
 pub mod loader;
 pub mod menu;
+pub mod movie;
 pub mod msu1;
 pub mod nes;
 pub mod nes_log;
