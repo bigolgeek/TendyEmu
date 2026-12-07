@@ -7,7 +7,7 @@
 //! `Machine::debug_peek`, the debugger's documented side-effect-free read, so a search observes the
 //! machine and never clocks it: no frame can change because of one.
 
-pub use tendy_core::watch::{Row, WATCH_LIMIT, Watch};
+pub use tendy_core::watch::Watch;
 
 /// Bytes one search covers: the 64 KiB block the memory cursor is in. `shortcut:` a wider console
 /// searches that block rather than all of its space, which keeps one step to 65536 peeks; widen it
