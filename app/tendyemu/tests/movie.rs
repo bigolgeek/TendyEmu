@@ -266,6 +266,30 @@ fn a_playing_movie_sets_the_pad_the_frame_runs_with() {
 }
 
 #[test]
+fn a_reset_is_refused_while_a_movie_plays() {
+    let scratch = Scratch::new("reset");
+    let (rom, mut app) = open(&scratch, "reset.nes", &nes_rom());
+    movie::start_record(&mut app).expect("recording starts");
+    app.set_paused(true);
+    for frame in 0..3 {
+        step(&mut app, frame);
+    }
+    assert!(movie::stop(&mut app));
+    let file = only_movie(&scratch.paths(), SystemKind::Nes);
+
+    let mut app = App::new(scratch.paths());
+    app.open(&rom).expect("the game reopens");
+    movie::play(&mut app, &file).expect("the movie plays");
+    assert!(!app.reset(), "a reset is refused while the movie plays");
+    assert!(movie::is_playing(), "and the playback goes on");
+    let notice = app
+        .notice()
+        .map(|notice| notice.text.clone())
+        .unwrap_or_default();
+    assert!(notice.contains("refused"), "{notice}");
+}
+
+#[test]
 fn the_bar_counts_playback_forward() {
     let scratch = Scratch::new("counter");
     let (rom, mut app) = open(&scratch, "counter.nes", &nes_rom());

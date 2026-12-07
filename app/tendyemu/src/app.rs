@@ -496,8 +496,8 @@ impl App {
             // #81: M silences the mix and remembers it; the drawer shows the same switch.
             "M" => audio::toggle_mute(self),
             // #82: the four keys the old apps had. R asks nothing, as a reset is not a save.
-            // #51: a movie owns the run while it plays, so R cannot seed a desync.
-            "R" => !crate::movie::is_playing() && self.reset(),
+            // #51: a movie owns the run while it plays; `App::reset` is the one guard.
+            "R" => self.reset(),
             "F6" => screenshot::take(self),
             // #93: F9 is the Video page's Start/Stop recording row, in one key.
             "F9" => record::toggle(self),
@@ -631,6 +631,12 @@ impl App {
     /// different game than the one on screen — the old app's `R` key), and the bar says `reset`.
     /// A reset asks nothing: it is not a save (#82). `false` with no game.
     pub fn reset(&mut self) -> bool {
+        // #51: a reset is an input, and a playing movie owns every frame's input; the drawer's
+        // Game > Reset row comes through here too, so the two paths cannot disagree.
+        if crate::movie::is_playing() {
+            self.show_notice("refused: stop the movie before a reset", true);
+            return false;
+        }
         // #111: `[nes] reset_align` moves the CPU/PPU phase on every press, drawn from the seed
         // by the press count, so one seed replays one sequence of resets.
         let extra_dots = self.nes_reset_dots();
