@@ -11,7 +11,7 @@
 //! system nes
 //! rom_crc32 0123abcd
 //! start power-on
-//! guid 0123abcd4567ef89
+//! guid 0123abcd6a1b2c3d4e5f6071
 //! rerecords 0
 //! frames 2
 //! final_checksum 9e3779b97f4a7c15
@@ -485,12 +485,13 @@ fn take_path(paths: &Paths, system: SystemKind, rom: &Path) -> PathBuf {
 }
 
 /// A take's identity, for the anchor a save state leaves. The cartridge hash keeps two games
-/// apart; the clock keeps two takes of one game apart.
+/// apart; the whole clock keeps two takes of one game apart (a bare sub-second fraction repeats
+/// every second).
 fn new_guid(crc32: u32) -> String {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.subsec_nanos());
-    format!("{crc32:08x}{nanos:08x}")
+        .map_or(0, |elapsed| elapsed.as_nanos());
+    format!("{crc32:08x}{nanos:016x}")
 }
 
 /// A module row: the drawer sends its activation back to [`on_row`].
@@ -642,6 +643,18 @@ mod tests {
         assert!(movie.frames[1].reset);
         assert_eq!(movie.frames[1].pad, Buttons::A);
         assert_eq!(movie.system(), Some(SystemKind::Snes));
+    }
+
+    #[test]
+    fn a_take_guid_carries_more_than_the_sub_second_clock() {
+        // A 32-bit sub-second fraction repeats every second, so two takes of one cartridge could
+        // share an identity and accept each other's state anchors.
+        let guid = new_guid(0x1a2b_3c4d);
+        let (crc, clock) = guid.split_at(8);
+        assert_eq!(crc, "1a2b3c4d", "{guid}");
+        assert!(clock.len() > 8, "the clock half is {clock:?}");
+        let clock = u128::from_str_radix(clock, 16).expect("the clock half is hex");
+        assert!(clock > u128::from(u32::MAX), "the clock is wider than 32 bits");
     }
 
     #[test]
