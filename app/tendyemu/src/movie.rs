@@ -424,6 +424,12 @@ pub fn on_state_loaded(state: &Path) {
     if anchor_guid != guid {
         return;
     }
+    cut_back_to(frame);
+}
+
+/// A jump backwards during a recording — a rewind, or a state load whose anchor names this take —
+/// cuts the movie to `frame` and counts the rerecord (spec 13 §3.4).
+pub fn cut_back_to(frame: usize) {
     SESSION.with(|cell| {
         if let Mode::Record {
             movie, rerecords, ..
@@ -552,9 +558,15 @@ pub fn rows(app: &App) -> Vec<Row> {
 
 /// This recording's frame count, for the row's value column.
 fn recorded_frames() -> usize {
+    take_frame().unwrap_or(0)
+}
+
+/// The take's frame at this moment, which a rewind snapshot names so a step back can cut the
+/// movie to it (spec 13 §3.4). `None` when no take is recording.
+pub fn take_frame() -> Option<usize> {
     SESSION.with(|cell| match &*cell.borrow() {
-        Mode::Record { movie, .. } => movie.frames.len(),
-        _ => 0,
+        Mode::Record { movie, .. } => Some(movie.frames.len()),
+        _ => None,
     })
 }
 
@@ -654,7 +666,10 @@ mod tests {
         assert_eq!(crc, "1a2b3c4d", "{guid}");
         assert!(clock.len() > 8, "the clock half is {clock:?}");
         let clock = u128::from_str_radix(clock, 16).expect("the clock half is hex");
-        assert!(clock > u128::from(u32::MAX), "the clock is wider than 32 bits");
+        assert!(
+            clock > u128::from(u32::MAX),
+            "the clock is wider than 32 bits"
+        );
     }
 
     #[test]

@@ -8,8 +8,10 @@ use std::path::{Path, PathBuf};
 use tendy_core::{Buttons, SystemKind};
 use tendyemu::app::App;
 use tendyemu::keys::Keymap;
+use tendyemu::menu::RowAct;
 use tendyemu::movie::{self, Movie};
 use tendyemu::paths::Paths;
+use tendyemu::rewind;
 use tendyemu::states;
 
 /// A scratch config folder, removed when the test ends.
@@ -387,6 +389,56 @@ fn rerecording_cuts_the_take_back_to_the_state_and_replays() {
             app.machine().expect("a game runs").frame_checksum(),
             *want,
             "frame {frame} of the rerecorded take"
+        );
+    }
+}
+
+#[test]
+fn rewind_while_recording_truncates_and_counts() {
+    // Spec 13 §3.4's third rerecord rule: a rewind during a take cuts the movie to the restored
+    // snapshot's frame, counts the rerecord, and the shorter take still describes the run.
+    let scratch = Scratch::new("rewind");
+    let (rom, mut app) = open(&scratch, "rewind.nes", &nes_rom());
+    movie::start_record(&mut app).expect("recording starts");
+    app.set_paused(true);
+    if !rewind::enabled() {
+        assert!(
+            rewind::on_row(&mut app, 0, RowAct::Activate),
+            "the Rewind row turns on"
+        );
+    }
+    let mut expected = Vec::new();
+    for frame in 0..13 {
+        expected.push(step(&mut app, frame));
+    }
+    // Snapshots sit every six frames, at 6 and 12: two steps back land on frame 6.
+    for _ in 0..2 {
+        assert!(rewind::step_back(&mut app), "a snapshot to step to");
+    }
+    expected.truncate(6);
+    for frame in 6..8 {
+        expected.push(step(&mut app, frame));
+    }
+    assert!(movie::stop(&mut app));
+    let file = only_movie(&scratch.paths(), SystemKind::Nes);
+    let recorded = Movie::parse(&fs::read_to_string(&file).expect("readable")).expect("parses");
+    assert_eq!(
+        recorded.frames.len(),
+        expected.len(),
+        "the take holds the frames after the rewind, not the ones it threw away"
+    );
+    assert_eq!(recorded.value("rerecords"), Some("2"), "both rewinds count");
+
+    let mut app = App::new(scratch.paths());
+    app.open(&rom).expect("the game reopens");
+    movie::play(&mut app, &file).expect("the movie plays");
+    app.set_paused(true);
+    for (frame, want) in expected.iter().enumerate() {
+        assert!(app.step_frame(), "frame {frame} runs");
+        assert_eq!(
+            app.machine().expect("a game runs").frame_checksum(),
+            *want,
+            "frame {frame} of the rewound take"
         );
     }
 }

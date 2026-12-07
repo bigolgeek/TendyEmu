@@ -104,10 +104,14 @@ pub const fn policy(system: SystemKind) -> Policy {
 /// taken it (#74).
 pub const REWIND_KEYS: [&str; 2] = ["F8", "Backspace"];
 
-/// Bytes a snapshot spends in front of its picture: `u32` width and `u32` height, little-endian.
-/// A zero width means the snapshot has no picture (none is written that way; it is the read
-/// fallback for a snapshot from a build that did not keep one).
-const PICTURE_HEADER: usize = 8;
+/// Bytes a snapshot spends in front of its picture: `u32` width and `u32` height, then the take's
+/// frame at the moment it was taken, little-endian (`u64::MAX` when no take was recording). A zero
+/// width means the snapshot has no picture (none is written that way; it is the read fallback for
+/// a snapshot from a build that did not keep one).
+const PICTURE_HEADER: usize = 16;
+
+/// The header's "no take was recording" frame: a rewind then cuts nothing.
+const NO_TAKE_FRAME: u64 = u64::MAX;
 
 /// The picture the machine was showing on a snapshot's frame (#128).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -119,13 +123,25 @@ pub struct Picture {
 }
 
 /// One snapshot as the ring stores it: the picture's header and pixels, then the save state.
-fn snapshot_bytes(state: &[u8], frame: Frame<'_>) -> Vec<u8> {
+fn snapshot_bytes(state: &[u8], frame: Frame<'_>, take_frame: Option<usize>) -> Vec<u8> {
+    let take_frame = take_frame.map_or(NO_TAKE_FRAME, |frame| frame as u64);
     let mut bytes = Vec::with_capacity(PICTURE_HEADER + frame.rgba.len() + state.len());
     bytes.extend_from_slice(&frame.width.to_le_bytes());
     bytes.extend_from_slice(&frame.height.to_le_bytes());
+    bytes.extend_from_slice(&take_frame.to_le_bytes());
     bytes.extend_from_slice(frame.rgba);
     bytes.extend_from_slice(state);
     bytes
+}
+
+/// The take's frame a snapshot was taken at, to cut the movie back to it; `None` when the
+/// snapshot was taken with no take recording, which cuts nothing.
+fn snapshot_take_frame(bytes: &[u8]) -> Option<usize> {
+    let head: [u8; 8] = bytes.get(8..PICTURE_HEADER)?.try_into().ok()?;
+    match u64::from_le_bytes(head) {
+        NO_TAKE_FRAME => None,
+        frame => usize::try_from(frame).ok(),
+    }
 }
 
 /// Splits a snapshot into the picture it carries and the state behind it.
@@ -679,6 +695,11 @@ pub fn step_back(app: &mut App) -> bool {
         return false;
     }
     let frames = machine.frames();
+    // #51: a recording is cut back to the frame this snapshot was taken at and counts the
+    // rerecord (spec 13 §3.4). Taken before the picture goes up, while the movie still has it.
+    if let Some(frame) = snapshot_take_frame(&snapshot) {
+        crate::movie::cut_back_to(frame);
+    }
     app.show_picture(picture);
     SESSION.with(|cell| {
         let mut session = cell.borrow_mut();
@@ -754,7 +775,9 @@ pub fn on_frame(app: &mut App) {
             // State first, then the picture of the frame it belongs to (#128).
             let state = machine.save_state();
             let frame = machine.frame();
-            session.ring.push(snapshot_bytes(&state, frame));
+            session
+                .ring
+                .push(snapshot_bytes(&state, frame, crate::movie::take_frame()));
         }
     });
 }
@@ -779,12 +802,17 @@ mod tests {
     fn a_snapshot_carries_its_picture_and_hands_the_state_back() {
         let rgba = [1u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
         let frame = Frame::new(2, 2, &rgba);
-        let bytes = snapshot_bytes(b"STATE", frame);
+        let bytes = snapshot_bytes(b"STATE", frame, Some(7));
         let (picture, state) = split_snapshot(&bytes);
         let picture = picture.expect("the snapshot carries its picture");
         assert_eq!((picture.width, picture.height), (2, 2));
         assert_eq!(picture.rgba, rgba);
         assert_eq!(state, b"STATE");
+        assert_eq!(
+            snapshot_take_frame(&bytes),
+            Some(7),
+            "and the take frame it was taken at"
+        );
     }
 
     #[test]
@@ -796,7 +824,7 @@ mod tests {
             assert!(picture.is_none(), "{bytes:?}");
             assert_eq!(state, bytes);
         }
-        let mut bytes = snapshot_bytes(b"state", Frame::new(2, 2, &[0u8; 16]));
+        let mut bytes = snapshot_bytes(b"state", Frame::new(2, 2, &[0u8; 16]), None);
         // Cut inside the pixels, not the state: a picture that cannot be complete is not used.
         bytes.truncate(PICTURE_HEADER + 10);
         let (picture, state) = split_snapshot(&bytes);
