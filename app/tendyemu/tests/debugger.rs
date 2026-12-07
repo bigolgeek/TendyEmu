@@ -14,16 +14,31 @@ fn tab_cycles_the_views() {
     let mut p = panel();
     p.set_spaces(vec!["VRAM", "OAM"]);
     assert_eq!(p.view_name(), "CPU");
+    assert_eq!(p.title(), "CPU (1 of 5)", "CPU, Memory, Trace, VRAM, OAM");
     p.key(Key::Tab, 0);
     assert_eq!(p.view_name(), "Memory");
+    assert_eq!(p.title(), "Memory (2 of 5)");
     p.key(Key::Tab, 0);
     assert_eq!(p.view_name(), "Trace");
+    assert_eq!(p.title(), "Trace (3 of 5)");
+    // The core's tabs start right after Trace while no search exists, so no number is skipped
+    // and none is past the total.
     p.key(Key::Tab, 0);
     assert_eq!(p.view_name(), "VRAM");
+    assert_eq!(p.title(), "VRAM (4 of 5)");
     p.key(Key::Tab, 0);
     assert_eq!(p.view_name(), "OAM");
+    assert_eq!(p.title(), "OAM (5 of 5)");
     p.key(Key::Tab, 0);
     assert_eq!(p.view_name(), "CPU");
+    // A search adds the Search tab in front of them: one more tab, and the core's tabs move along.
+    p.set_search(true);
+    for _ in 0..4 {
+        p.key(Key::Tab, 0); // Memory, Trace, Search, VRAM
+    }
+    assert_eq!(p.title(), "VRAM (5 of 6)");
+    p.key(Key::Tab, 0);
+    assert_eq!(p.title(), "OAM (6 of 6)");
 }
 
 #[test]
@@ -333,6 +348,34 @@ fn the_trace_tab_records_steps_and_the_bar_says_trace() {
     let path = app.paths().root().join("trace.log");
     let file = std::fs::read_to_string(&path).expect("the trace wrote its file");
     assert_eq!(file.lines().count(), 1, "{file}");
+}
+
+#[test]
+fn a_frame_stepped_while_tracing_is_recorded() {
+    let (mut app, _scratch) = app("trace-step-frame");
+    assert!(app.hotkey("F12"));
+    assert!(app.debugger_key("T"), "T starts the trace");
+    assert!(app.trace().is_on());
+    // Close the panel so the window's own keys are heard again, then hold the machine on a pause.
+    assert!(app.hotkey("F12"));
+    assert!(!app.held());
+    assert!(app.hotkey("P"));
+    let before = app.machine().expect("open").frames();
+    assert!(app.hotkey("GraveAccent"), "the backtick steps one frame");
+    assert_eq!(
+        app.machine().expect("open").frames(),
+        before + 1,
+        "exactly one frame ran"
+    );
+    let stepped = app.trace().written();
+    assert!(stepped > 0, "the stepped frame went through the recorder");
+    // The Game page's step row is the same call, so it is recorded the same way.
+    assert!(app.request(tendyemu::menu::Request::StepFrame));
+    assert_eq!(app.machine().expect("open").frames(), before + 2);
+    assert!(
+        app.trace().written() > stepped,
+        "the row's frame was recorded too"
+    );
 }
 
 #[test]

@@ -240,15 +240,20 @@ impl App {
     /// Advances exactly one frame while paused (#103), the old NES app's step key and row. The
     /// pacer is left alone — a step is not time passing — and the frame's sound is dropped, as a
     /// pause is silent. `false` when the game is running or nothing is open.
+    ///
+    /// #48: with a trace on, the frame takes the panel's per-instruction path, or it would run
+    /// through `run_frame` and leave the Trace tab and `trace.log` with a gap and no message.
     pub fn step_frame(&mut self) -> bool {
-        if !self.paused {
+        if !self.paused || self.machine.is_none() {
             return false;
         }
-        {
-            if self.machine.is_none() {
-                return false;
+        self.picture = None;
+        if self.trace.is_on() {
+            // `skip_first`, as the panel's `N`: the stop the machine is parked on is behind us.
+            if let Some(addr) = self.debug_run(true) {
+                self.on_breakpoint(addr);
             }
-            self.picture = None;
+        } else {
             self.run_frame_once();
         }
         self.run_hooks();
@@ -367,10 +372,19 @@ impl App {
         self.debugger.is_open() || self.trace.is_on() || self.debugger.searching()
     }
 
-    /// `T`: starts or stops the trace. A started trace also writes `trace.log` beside the config.
+    /// `T`: starts or stops the trace. A started trace also writes `trace.log` beside the config,
+    /// up to [`trace::FILE_CAP`]; the ring keeps recording past that.
     fn trace_toggle(&mut self) -> String {
         if self.trace.is_on() {
-            let message = format!("trace off, {} line(s) recorded", self.trace.written());
+            let capped = if self.trace.file_capped() {
+                format!(", file stopped at {} KiB", trace::FILE_CAP / 1024)
+            } else {
+                String::new()
+            };
+            let message = format!(
+                "trace off, {} line(s) recorded{capped}",
+                self.trace.written()
+            );
             self.trace.stop();
             self.debugger.set_trace_on(false);
             return message;
@@ -379,7 +393,11 @@ impl App {
         let path = self.paths.root().join("trace.log");
         self.debugger.set_trace_on(true);
         match self.trace.start(Some(path.clone())) {
-            Ok(()) => format!("trace on, writing {}", path.display()),
+            Ok(()) => format!(
+                "trace on, writing {} (file stops at {} KiB, the ring keeps recording)",
+                path.display(),
+                trace::FILE_CAP / 1024
+            ),
             // The ring still runs; only the file is missing, and the notice says which it is.
             Err(why) => format!("trace on, file unavailable: {why}"),
         }
@@ -528,15 +546,28 @@ impl App {
         Some(snapshot)
     }
 
-    /// The `Trace` tab's body: the newest records, oldest first.
+    /// The `Trace` tab's body: the newest records, oldest first. A file that reached its cap gets
+    /// one row saying so, because the ring records on without it.
     fn trace_lines(&self) -> Vec<String> {
-        let mut lines: Vec<String> = self.trace.tail(debugger::TRACE_ROWS).cloned().collect();
+        let capped = self.trace.file_capped();
+        let room = if capped {
+            debugger::TRACE_ROWS - 1
+        } else {
+            debugger::TRACE_ROWS
+        };
+        let mut lines: Vec<String> = self.trace.tail(room).cloned().collect();
         if lines.is_empty() {
             lines.push(if self.trace.is_on() {
                 "trace on - step or run to record".to_string()
             } else {
                 "trace off - T starts one".to_string()
             });
+        }
+        if capped {
+            lines.push(format!(
+                "file stopped at {} KiB, the ring keeps recording",
+                trace::FILE_CAP / 1024
+            ));
         }
         lines
     }

@@ -23,6 +23,10 @@ use crate::debugger;
 /// Records the ring keeps; the oldest drops off the front when it fills.
 pub const CAPACITY: usize = 512;
 
+/// Bytes the file beside the config may reach before its writer closes. The ring keeps recording
+/// past it: the file is a convenience copy, not a log that may fill the drive a trace is left on.
+pub const FILE_CAP: usize = 128 * 1024;
+
 /// The trace: whether it is on, the ring the panel shows, and the file it also writes.
 #[derive(Default)]
 pub struct Trace {
@@ -31,6 +35,8 @@ pub struct Trace {
     out: Option<BufWriter<File>>,
     path: Option<PathBuf>,
     written: u64,
+    file_bytes: usize,
+    capped: bool,
 }
 
 impl Trace {
@@ -44,12 +50,15 @@ impl Trace {
         self.on
     }
 
-    /// Starts recording. `path`, when given, also receives every line. A file that cannot be
-    /// opened still leaves the ring running, and the error comes back for the caller to say.
+    /// Starts recording. `path`, when given, also receives lines until [`FILE_CAP`] is reached. A
+    /// file that cannot be opened still leaves the ring running, and the error comes back for the
+    /// caller to say.
     pub fn start(&mut self, path: Option<PathBuf>) -> std::io::Result<()> {
         self.on = true;
         self.out = None;
         self.path = None;
+        self.file_bytes = 0;
+        self.capped = false;
         if let Some(path) = path {
             // Recreated each run, so a trace file is one session's records and never a mixture.
             let file = File::create(&path)?;
@@ -97,16 +106,31 @@ impl Trace {
     }
 
     /// Adds one finished record to the ring and the file, dropping the oldest when the ring is full.
+    /// The file takes whole lines only and closes once [`FILE_CAP`] is reached; the ring records on.
     fn push(&mut self, line: String) {
         self.lines.push_back(line.clone());
         while self.lines.len() > CAPACITY {
             self.lines.pop_front();
         }
         self.written += 1;
+        let mut full = false;
         if let Some(out) = self.out.as_mut() {
-            // A failed write loses that line from the file, never the frame: the ring and the
-            // emulation are untouched by it.
-            let _ = writeln!(out, "{line}");
+            let size = line.len() + 1;
+            if self.file_bytes + size > FILE_CAP {
+                // Never split a line across the cap, so the file always ends on a record boundary.
+                let _ = out.flush();
+                full = true;
+            } else {
+                // A failed write loses that line from the file, never the frame: the ring and the
+                // emulation are untouched by it.
+                let _ = writeln!(out, "{line}");
+                self.file_bytes += size;
+            }
+        }
+        if full {
+            self.out = None;
+            self.path = None;
+            self.capped = true;
         }
     }
 
@@ -136,11 +160,18 @@ impl Trace {
         self.written
     }
 
+    /// Whether the file stopped at [`FILE_CAP`] while the ring kept recording.
+    pub fn file_capped(&self) -> bool {
+        self.capped
+    }
+
     /// Drops the ring, the count and the file.
     pub fn clear(&mut self) {
         self.stop();
         self.lines.clear();
         self.written = 0;
+        self.file_bytes = 0;
+        self.capped = false;
     }
 
     /// The file the trace writes, when one is open.
@@ -248,6 +279,47 @@ mod tests {
         assert_eq!(written.lines().count(), 2);
         assert!(written.starts_with("$8000"), "{written}");
         assert_eq!(trace.path(), None, "a stopped trace holds no file");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_file_stops_at_its_cap_and_the_ring_keeps_recording() {
+        let dir = std::env::temp_dir().join(format!("tendyemu-trace-cap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("a scratch folder");
+        let path = dir.join("trace.log");
+        let mut trace = Trace::new();
+        trace.start(Some(path.clone())).expect("the file opens");
+        // Several times more records than the cap can hold, so the writer must stop partway.
+        let wanted = FILE_CAP / 8 + CAPACITY;
+        for pc in 0..wanted as u32 {
+            push(&mut trace, pc);
+        }
+        assert!(trace.file_capped(), "the writer stopped at the cap");
+        assert_eq!(trace.written(), wanted as u64, "the ring took every record");
+        assert_eq!(
+            trace.len(),
+            CAPACITY,
+            "the ring still runs, inside its own bound"
+        );
+        assert_eq!(trace.path(), None, "a capped trace holds no open file");
+        let newest = format!("${:04X}", wanted as u32 - 1);
+        assert!(
+            trace
+                .lines()
+                .last()
+                .expect("the ring holds the newest record")
+                .starts_with(&newest),
+            "records after the cap are still in the ring"
+        );
+        trace.stop();
+        let written = std::fs::read_to_string(&path).expect("the trace file reads back");
+        assert!(written.len() <= FILE_CAP, "{} bytes", written.len());
+        assert!(written.ends_with('\n'), "every line in the file is whole");
+        assert!(
+            written.lines().count() < wanted,
+            "the file holds fewer lines than the ring took"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

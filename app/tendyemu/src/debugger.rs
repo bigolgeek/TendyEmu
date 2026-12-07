@@ -273,7 +273,8 @@ impl Panel {
             View::Memory => 2,
             View::Trace => 3,
             View::Search => 4,
-            View::Space(index) => 5 + index,
+            // The core's tabs follow `Search`, which is only in the count while it exists.
+            View::Space(index) => 4 + index + usize::from(self.searching),
         };
         format!("{} ({} of {count})", self.view_name(), at)
     }
@@ -657,7 +658,7 @@ impl Panel {
 /// painter borrows nothing from a machine.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Snapshot {
-    /// `Memory (2 of 5)`.
+    /// `CPU (1 of 3)`.
     pub title: String,
     /// The address field: the typed digits with a cursor, or the cursor's address.
     pub address: String,
