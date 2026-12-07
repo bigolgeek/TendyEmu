@@ -112,12 +112,29 @@ pub fn user_agent(os_name: &str, os_version: &str, core: &str, core_version: &st
     )
 }
 
+/// The host's OS name for the optional second segment, in the page's spelling. The version is
+/// left out: this build has no OS-version source, and the segment is optional as a whole.
+fn os_name() -> &'static str {
+    match std::env::consts::OS {
+        "windows" => "Windows",
+        "macos" => "macOS",
+        other => other,
+    }
+}
+
+/// The core's own name for the third segment: the page asks for the core, not the system's
+/// short key (`nes` names a system, `tendynes` names the core that emulates it).
+fn core_name(system: SystemKind) -> String {
+    format!("tendy{}", system.key())
+}
+
 /// The user agent for a running core, with this build's version and the host OS.
 pub fn user_agent_for(system: SystemKind) -> String {
-    user_agent(
-        std::env::consts::OS,
-        std::env::consts::ARCH,
-        system.key(),
+    format!(
+        "TendyEmu/{} ({}) {}/v{}",
+        env!("CARGO_PKG_VERSION"),
+        os_name(),
+        core_name(system),
         env!("CARGO_PKG_VERSION"),
     )
 }
@@ -175,5 +192,17 @@ mod tests {
                 env!("CARGO_PKG_VERSION")
             )
         );
+    }
+
+    #[test]
+    fn the_running_user_agent_names_the_core_not_the_short_key() {
+        let agent = user_agent_for(SystemKind::Nes);
+        assert!(
+            agent.starts_with(&format!("TendyEmu/{} (", env!("CARGO_PKG_VERSION"))),
+            "{agent}"
+        );
+        assert!(agent.contains(") tendynes/v"), "{agent}");
+        // The second segment is the OS, not the CPU the build was made for.
+        assert!(!agent.contains(std::env::consts::ARCH), "{agent}");
     }
 }

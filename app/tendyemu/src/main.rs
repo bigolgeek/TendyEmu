@@ -412,12 +412,15 @@ fn handle_keys(app: &mut App) {
         return;
     }
 
-    // #52: the achievements list owns Escape and A while it is open; every other key falls
+    // #52: the achievements list owns Escape and D while it is open; every other key falls
     // through to the pad and the window, so a player can keep playing with it up.
-    if app.achievements_open()
-        && (is_key_pressed(KeyCode::Escape) || is_key_pressed(KeyCode::A))
-    {
+    if app.achievements_open() && (is_key_pressed(KeyCode::Escape) || is_key_pressed(KeyCode::D)) {
         app.close_achievements();
+        // The closing press belongs to the panel alone: Escape must not also open the drawer on
+        // the same frame, and D must not reopen the list it just closed. D is not a pad button in
+        // any built-in layout, so a player's `A` no longer closes it by accident either.
+        app.set_held_buttons(Vec::new());
+        return;
     }
 
     // A game button keeps its key (#74), so a bound Escape neither opens the drawer nor is taken
@@ -449,7 +452,7 @@ fn handle_keys(app: &mut App) {
         // #110: the session history's scrub bar.
         (KeyCode::H, "H"),
         // #52: the achievements list.
-        (KeyCode::A, "A"),
+        (KeyCode::D, "D"),
         (KeyCode::PageUp, "PageUp"),
         (KeyCode::PageDown, "PageDown"),
         (KeyCode::Home, "Home"),

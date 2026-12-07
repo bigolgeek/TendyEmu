@@ -3,15 +3,15 @@
 //! A set is read from `<config>/achievements/<game hash>.txt`, one file per game. The format:
 //!
 //! ```text
-//! # a comment; blank lines are ignored
+//! # a comment takes the rest of a line; blank lines are ignored
 //! achievement 001                 # the service's achievement id
 //! title: First Steps
 //! description: Reach the door on the first level
 //! points: 5
-//! core:                           # the core group: every condition must be true
+//! core:                           # every condition in the core group must be true
 //!   0xH075A=1
 //!   0xH075B>=5.3.                 # hit target 3
-//! alt:                            # an alternative group: any one alt group may pass
+//! alt:                            # any one alt group may pass
 //!   0xH075C=2
 //! ```
 //!
@@ -64,9 +64,10 @@ impl Set {
         let mut current: Option<Achievement> = None;
         let mut group: Option<GroupKind> = None;
         for (number, raw) in text.lines().enumerate() {
-            let line = raw.trim();
+            // A `#` starts a comment anywhere on the line; a line may also be a comment alone.
+            let line = raw.split_once('#').map_or(raw, |(before, _)| before).trim();
             let at = number + 1;
-            if line.is_empty() || line.starts_with('#') {
+            if line.is_empty() {
                 continue;
             }
             if let Some(id) = line.strip_prefix("achievement ") {
@@ -187,6 +188,18 @@ alt:
         assert_eq!(achievement.core.conditions[1].op, Op::Ge);
         assert_eq!(achievement.alts.len(), 1);
         assert_eq!(achievement.alts[0].conditions[0].flag, Flag::Trigger);
+    }
+
+    #[test]
+    fn an_inline_comment_is_stripped() {
+        let set = Set::parse(
+            "achievement 001  # the service's id\npoints: 5  # a value\ncore:  # the core group\n  0xH075A=1  # a condition\n",
+        )
+        .unwrap();
+        let achievement = &set.achievements[0];
+        assert_eq!(achievement.id, "001");
+        assert_eq!(achievement.points, 5);
+        assert_eq!(achievement.core.conditions.len(), 1);
     }
 
     #[test]

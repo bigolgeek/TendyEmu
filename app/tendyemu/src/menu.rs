@@ -541,7 +541,7 @@ fn own_rows(app: &App, level: Level) -> Vec<Row> {
             rows.push(Row::action(
                 "Achievements",
                 "This game's achievements, progress and Trigger indicator",
-                "A",
+                "D",
                 Request::Achievements,
             ));
             rows.last_mut().expect("just pushed").value = match app.achievements_summary() {

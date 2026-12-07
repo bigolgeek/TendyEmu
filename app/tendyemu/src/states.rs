@@ -235,7 +235,13 @@ pub fn load_slot(app: &mut App, slot: u8) -> Result<(), String> {
     let file = state_path(app.paths(), system, &rom, slot);
     let bytes = read_state_file(&file, system)?;
     let blob = unwrap(&bytes, system).map_err(|why| why.to_string())?;
-    let trailer_start = bytes.len() - blob.len();
+    // #52: the trailer rides after the container's header and the core's blob, so its start is
+    // counted from the header the container declares, never from the blob's length alone.
+    let header_len = match check_header(&bytes, system) {
+        Ok(Header::Container { header_len, .. }) => header_len,
+        _ => 0,
+    };
+    let trailer_start = header_len + blob.len();
     let Some(machine) = app.machine_mut() else {
         return Err("refused: no game is running".to_string());
     };

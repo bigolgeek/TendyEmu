@@ -28,6 +28,7 @@ use tendy_core::SystemKind;
 use super::logic::{Condition, Flag, Operand};
 use super::memory::{History, MemRef, Reader};
 use super::set::{Achievement, Group, Set};
+use crate::battery;
 
 /// What an achievement looks like to the list and the unlock popup.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -212,6 +213,14 @@ impl Session {
         let Ok(text) = std::str::from_utf8(text) else {
             return;
         };
+        // A state replaces the counts it was saved with, not only the rows it carries: the
+        // section writes non-zero counts alone, so a count that was 0 at save time would
+        // otherwise keep its later value. Zero first, then apply the saved rows.
+        for groups in &mut self.hits {
+            for hits in groups {
+                hits.fill(0);
+            }
+        }
         for line in text.lines() {
             let mut fields = line.split('\t');
             let (Some(id), Some(group), Some(condition), Some(count)) =
@@ -273,7 +282,9 @@ pub fn save_unlocked(dir: &Path, hash: &str, ids: &[String]) -> io::Result<()> {
         text.push_str(id);
         text.push('\n');
     }
-    fs::write(dir.join(format!("{hash}.earned")), text)
+    // The same temporary-then-rename path the battery and the states use, so a crash or a full
+    // disk cannot leave this game's earned list empty (a lost line costs an unlock).
+    battery::write_atomic(&dir.join(format!("{hash}.earned")), text.as_bytes())
 }
 
 /// Reads a set file: `<dir>/<hash>.txt`.
