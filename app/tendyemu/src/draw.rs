@@ -129,6 +129,54 @@ pub fn paint_nsf(lines: &[String; 4], win_w: f32, win_h: f32) {
     }
 }
 
+/// The achievements list (#52): the panel's title and its already-formatted lines, centred over
+/// the picture on a panel of its own.
+pub fn paint_achievements(panel: &crate::ra::ui::Panel, win_w: f32, win_h: f32) {
+    const SIZE: f32 = 14.0;
+    const LINE: f32 = 19.0;
+    const TITLE: f32 = 18.0;
+    let pad = 16.0;
+    let widest = panel
+        .lines
+        .iter()
+        .map(|line| text_width(line, SIZE))
+        .fold(text_width(&panel.title, TITLE), f32::max);
+    let panel_w = (widest + 2.0 * pad).min(win_w - 32.0).max(240.0);
+    let body = panel.lines.len() as f32 * LINE;
+    let panel_h = (body + TITLE + 3.0 * pad).min(win_h - 32.0);
+    let x = ((win_w - panel_w) / 2.0).max(16.0);
+    let y = ((win_h - panel_h) / 2.0).max(16.0);
+    draw_rectangle(x, y, panel_w, panel_h, Color::new(0.04, 0.05, 0.08, 0.96));
+    draw_text(&panel.title, x + pad, y + pad + TITLE, TITLE, ACCENT);
+    let mut at = y + pad + TITLE + pad + SIZE;
+    for line in &panel.lines {
+        if at + LINE > y + panel_h {
+            break;
+        }
+        let text = fit_with_ellipsis(line, panel_w - 2.0 * pad, SIZE);
+        draw_text(&text, x + pad, at, SIZE, TEXT);
+        at += LINE;
+    }
+}
+
+/// The unlock popup (#52): one line in a chip near the top of the picture.
+pub fn paint_unlock(text: &str, win_w: f32, win_h: f32) {
+    const SIZE: f32 = 18.0;
+    let width = text_width(text, SIZE);
+    let pad = 16.0;
+    let w = (width + 2.0 * pad).min(win_w - 32.0);
+    let x = (win_w - w) / 2.0;
+    let y = (win_h * 0.12).max(24.0);
+    draw_rectangle(x, y, w, SIZE + 2.0 * pad, PANEL);
+    draw_text(
+        fit_with_ellipsis(text, w - 2.0 * pad, SIZE),
+        x + pad,
+        y + pad + SIZE * 0.8,
+        SIZE,
+        ACCENT,
+    );
+}
+
 /// The status bar: the left-hand words, then the notice in the right-hand slot.
 pub fn paint_bar(state: &BarState, win_w: f32, win_h: f32) {
     let top = win_h - status_bar::BAR_H;

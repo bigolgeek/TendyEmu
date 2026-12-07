@@ -614,6 +614,10 @@ pub fn rows(app: &App) -> Vec<Row> {
 
 /// Handles the rewind rows: index 0 toggles, index 1 steps back one snapshot.
 pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
+    // #52: rewind and the session history's scrub are blocked in hardcore mode.
+    if app.refuse_hardcore(crate::hardcore::Action::Rewind) {
+        return false;
+    }
     let Some(system) = app.system() else {
         return false;
     };

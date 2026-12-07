@@ -291,7 +291,17 @@ fn state_path(list: &List) -> Option<PathBuf> {
 /// Installs the enabled codes into the running machine and keeps the list the drawer shows.
 /// Returns the lines the cores refused, for the status bar.
 pub fn install(app: &mut App) -> Vec<String> {
-    let list = load(app);
+    let mut list = load(app);
+    // #52: hardcore mode never installs a code, whatever the list file says.
+    if app.hardcore() {
+        list.gb.clear();
+        list.nes.clear();
+        list.snes.clear();
+        list.gba.clear();
+        for code in &mut list.codes {
+            code.on = false;
+        }
+    }
     let mut notices: Vec<String> = list.notice.iter().cloned().collect();
     match app.system() {
         Some(SystemKind::Gb) => {
@@ -401,6 +411,9 @@ pub fn rows(app: &App) -> Vec<Row> {
 /// Enter or Left/Right on a code flips it, writes the switch and installs the new set. The last
 /// row re-reads the file, which is how a list edited outside the app is picked up.
 pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
+    if app.refuse_hardcore(crate::hardcore::Action::Cheats) {
+        return false;
+    }
     if !matches!(
         act,
         RowAct::Activate | RowAct::Step(Direction::Left | Direction::Right)

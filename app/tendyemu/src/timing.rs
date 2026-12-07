@@ -105,6 +105,14 @@ fn write_section(app: &App, key: &str) -> &'static str {
 pub fn step(app: &mut App, direction: Direction) -> bool {
     let current = speed(app);
     let next = stepped(current, direction);
+    // #52: slow motion is blocked in hardcore mode (section B); a faster stop stays allowed.
+    if next < 1.0 && !app.hardcore_allows(crate::hardcore::Action::Slowdown) {
+        app.show_notice(
+            format!("refused: {}", crate::hardcore::Action::Slowdown.refusal()),
+            true,
+        );
+        return true;
+    }
     if next != current {
         remember(app, next);
     }
@@ -114,6 +122,14 @@ pub fn step(app: &mut App, direction: Direction) -> bool {
 /// Writes `speed`, snapped to the ladder, to the settings file. A failed write is one notice and
 /// the old value stays in force, because the file is the only copy.
 pub fn remember(app: &mut App, speed: f64) -> bool {
+    // #52: a row or a key cannot set a slowed speed while hardcore is on.
+    if speed < 1.0 && !app.hardcore_allows(crate::hardcore::Action::Slowdown) {
+        app.show_notice(
+            format!("refused: {}", crate::hardcore::Action::Slowdown.refusal()),
+            true,
+        );
+        return false;
+    }
     match config::write_value(app.paths(), write_section(app, KEY), KEY, &word(speed)) {
         Ok(()) => true,
         Err(why) => {

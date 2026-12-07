@@ -546,6 +546,24 @@ fn own_rows(app: &App, level: Level) -> Vec<Row> {
             );
             rows.last_mut().expect("just pushed").value = ">".to_string();
             rows.push(Row::action(
+                "Achievements",
+                "This game's achievements, progress and Trigger indicator",
+                "D",
+                Request::Achievements,
+            ));
+            rows.last_mut().expect("just pushed").value = match app.achievements_summary() {
+                Some((earned, total)) => format!("{earned}/{total} >"),
+                None => ">".to_string(),
+            };
+            let mut hardcore = Row::action(
+                "Hardcore mode",
+                "Block cheats, rewind, slow motion, frame advance, state loading and the debugger",
+                "",
+                Request::Hardcore,
+            );
+            hardcore.value = if app.hardcore() { "On" } else { "Off" }.to_string();
+            rows.push(hardcore);
+            rows.push(Row::action(
                 "Quit",
                 "Write the battery and close",
                 "",
@@ -701,6 +719,10 @@ pub enum Request {
     Reset,
     /// Open the shared debugger panel (#48).
     Debugger,
+    /// Open or close the achievements list (#52).
+    Achievements,
+    /// Turn hardcore mode on or off (#52).
+    Hardcore,
     Quit,
     /// A row a module produced.
     Row(Ref, RowAct),

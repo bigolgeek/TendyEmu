@@ -209,6 +209,10 @@ pub fn rows(app: &App) -> Vec<Row> {
 
 /// The row that was flipped: starts the log when it is off, stops and writes it when it is on.
 pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
+    // #52: the trace and the cycle profiler are blocked in hardcore mode.
+    if app.refuse_hardcore(crate::hardcore::Action::Trace) {
+        return false;
+    }
     if !matches!(act, RowAct::Activate | RowAct::Step(_)) {
         return false;
     }

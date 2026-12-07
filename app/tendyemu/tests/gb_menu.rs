@@ -111,9 +111,12 @@ fn top_level_is_the_gb_apps_rows() {
             "Emulation",
             // #99 added the per-game cheat list the old app's drawer had no page for.
             "Cheats",
+            // #52 added the achievements page and the hardcore switch.
+            "Achievements",
+            "Hardcore mode",
             "Quit",
         ],
-        "the old app's nine top-level rows plus Link and the cheats page #99 added"
+        "the old app's nine top-level rows plus Link, the cheats page #99 and #52's two rows"
     );
 }
 
