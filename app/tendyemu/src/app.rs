@@ -265,20 +265,6 @@ impl App {
         // Section B: a debugger panel left open would keep a memory view on a hardcore game;
         // the reset below reinstalls the code list, which `cheats::install` empties in hardcore.
         self.debugger.close();
-        // Section B: the debug views and the two layer keys are persisted settings, so a viewer
-        // left on in casual would keep drawing a hardcore game. Write them off here; the picture
-        // reads them when it is drawn, so the next frame is already clean.
-        let mut failure = None;
-        for tool in crate::tools::ALL {
-            if !tool.on(self) {
-                continue;
-            }
-            if let Err(why) =
-                config::write_value(self.paths(), SystemKind::Nes.key(), tool.key(), "false")
-            {
-                failure = Some(format!("debug view settings not written: {why}"));
-            }
-        }
         // Section B: a log started in casual keeps writing through a hardcore switch unless it is
         // stopped here; stopping writes its file beside the image it was started on.
         let logs = self.stop_logs();
@@ -293,14 +279,7 @@ impl App {
             said.push_str("; ");
             said.push_str(&logs);
         }
-        match failure {
-            Some(why) => {
-                said.push_str("; ");
-                said.push_str(&why);
-                self.show_notice(said, true);
-            }
-            None => self.show_notice(said, false),
-        }
+        self.show_notice(said, false);
         true
     }
 
@@ -2359,14 +2338,53 @@ mod tests {
         );
         assert!(!crate::nes_log::on_row(&mut app, 0, RowAct::Activate));
         assert!(!crate::tools::on_row(&mut app, 0, RowAct::Activate));
-        // The log and the view that were on from casual were stopped or written off.
+        // The log that was on from casual was stopped.
         assert!(
             !app.logs.running(crate::nes_log::Log::Code),
             "the switch stopped the running log"
         );
-        assert_eq!(
-            app.setting(SystemKind::Nes, "overlay_input").as_deref(),
-            Some("false")
+        // The view that was on from casual is refused at the read, so nothing draws it...
+        assert!(
+            !crate::tools::Tool::Input.on(&app),
+            "hardcore refuses the casual view at the read"
+        );
+        // ...and the player's setting is left alone: leaving the mode brings the view back.
+        assert!(
+            app.setting(SystemKind::Nes, "overlay_input").as_deref() == Some("true"),
+            "hardcore does not rewrite the casual setting"
+        );
+        assert!(app.toggle_hardcore());
+        assert!(!app.hardcore());
+        assert!(
+            crate::tools::Tool::Input.on(&app),
+            "the casual view comes back when hardcore goes off"
+        );
+    }
+
+    /// #52 section B: `App::setting` reads the per-game file first, so the refusal has to be at
+    /// the read; writing `[nes]` off in `toggle_hardcore` never reached this case.
+    #[test]
+    fn hardcore_refuses_a_debug_view_a_games_own_file_turns_on() {
+        let paths = scratch("hardcore-per-game");
+        std::fs::create_dir_all(paths.root()).expect("scratch folder");
+        let file = paths.root().join("test.nes");
+        std::fs::write(&file, nes_rom()).expect("write the ROM");
+        let mut app = App::new(paths.clone());
+        app.open(&file).expect("opens");
+        let crc32 = app.machine().expect("a machine runs").cart_identity().crc32;
+        games::set(&paths, SystemKind::Nes, crc32, "overlay_input", "true")
+            .expect("the game's file");
+        assert!(
+            crate::tools::Tool::Input.on(&app),
+            "casual draws the per-game view"
+        );
+
+        assert!(app.toggle_hardcore());
+        assert!(app.toggle_hardcore());
+        assert!(app.hardcore());
+        assert!(
+            !crate::tools::Tool::Input.on(&app),
+            "hardcore refuses a per-game view at the read"
         );
     }
 

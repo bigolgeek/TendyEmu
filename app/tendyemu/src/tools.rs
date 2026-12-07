@@ -85,7 +85,12 @@ impl Tool {
 
     /// Whether the row's subject is on: a panel is drawn, a hidden layer is hidden. Off is the
     /// value every row starts with, so a file written before these keys existed changes nothing.
+    /// Hardcore refuses here, at the read (#52 section B): a view stored on, in `[nes]` or for one
+    /// game, draws nothing while the mode is on and comes back unchanged when it goes off.
     pub fn on(self, app: &App) -> bool {
+        if app.hardcore() {
+            return false;
+        }
         app.setting(SystemKind::Nes, self.key()).as_deref() == Some("true")
     }
 
