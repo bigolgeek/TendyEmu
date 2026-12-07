@@ -266,6 +266,42 @@ fn a_playing_movie_sets_the_pad_the_frame_runs_with() {
 }
 
 #[test]
+fn opening_another_game_ends_the_take_and_saves_it() {
+    let scratch = Scratch::new("switch");
+    let (rom, mut app) = open(&scratch, "switch.nes", &nes_rom());
+    movie::start_record(&mut app).expect("recording starts");
+    app.set_paused(true);
+    let mut checksum = 0;
+    for frame in 0..3 {
+        checksum = step(&mut app, frame);
+    }
+    // A second cartridge opens mid-take: the take belongs to the game it started on.
+    let other = scratch.rom("other.sfc", &snes_rom());
+    app.open(&other).expect("the other game opens");
+    assert!(!movie::is_recording(), "the take ends with its game");
+    let file = only_movie(&scratch.paths(), SystemKind::Nes);
+    let recorded = Movie::parse(&fs::read_to_string(&file).expect("readable")).expect("parses");
+    assert_eq!(recorded.system(), Some(SystemKind::Nes));
+    assert_eq!(
+        recorded.frames.len(),
+        3,
+        "the saved take holds only the first game's frames"
+    );
+    assert_eq!(
+        recorded.final_checksum(),
+        Some(checksum),
+        "the take keeps the checksum of the machine it recorded on"
+    );
+
+    // Playback ends the same way.
+    app.open(&rom).expect("the first game reopens");
+    movie::play(&mut app, &file).expect("the movie plays");
+    assert!(movie::is_playing());
+    app.open(&other).expect("the other game opens again");
+    assert!(!movie::is_playing(), "the playback ends with its game");
+}
+
+#[test]
 fn a_reset_is_refused_while_a_movie_plays() {
     let scratch = Scratch::new("reset");
     let (rom, mut app) = open(&scratch, "reset.nes", &nes_rom());

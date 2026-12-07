@@ -1192,6 +1192,9 @@ impl App {
         path: Option<&Path>,
         rate: f64,
     ) -> Option<String> {
+        // #51: a movie belongs to the cartridge it started on, so another game ends the take and
+        // writes it, the AVI capture's own rule. The old machine is still here for its checksum.
+        crate::movie::stop(self);
         // #114: a log belongs to the game it was started on, so it is stopped and written while
         // that game's bus and file name still exist; the new game starts with every log off.
         let logs_notice = self.stop_logs();
