@@ -66,7 +66,7 @@ fn assert_caps(caps: Capabilities, expected: &[Capability], what: &str) {
     }
 }
 
-/// The ten capabilities every Game Boy model reports (DESIGN §2.3, #50).
+/// The eleven capabilities every Game Boy model reports (DESIGN §2.3, #50).
 fn gb_base() -> Vec<Capability> {
     vec![
         Capability::ChannelMask,
@@ -76,19 +76,21 @@ fn gb_base() -> Vec<Capability> {
         Capability::LcdFilter,
         Capability::Link,
         Capability::Debugger,
+        Capability::Trace,
         Capability::RunAhead,
         Capability::CrtNtsc,
         Capability::Shaders,
     ]
 }
 
-/// The thirteen capabilities every NES image reports, whatever its medium (DESIGN §2.3).
+/// The fourteen capabilities every NES image reports, whatever its medium (DESIGN §2.3).
 fn nes_base() -> Vec<Capability> {
     vec![
         Capability::ChannelMask,
         Capability::Cheats,
         Capability::Palettes,
         Capability::Debugger,
+        Capability::Trace,
         Capability::MemoryView,
         Capability::Movies,
         Capability::Tas,
@@ -312,6 +314,7 @@ fn capabilities_gba() {
             Capability::Cheats,
             Capability::Link,
             Capability::Debugger,
+            Capability::Trace,
             Capability::RunAhead,
             Capability::CrtNtsc,
             Capability::Shaders,
@@ -375,6 +378,7 @@ fn capabilities_snes() {
             Capability::ChannelMask,
             Capability::Cheats,
             Capability::Debugger,
+            Capability::Trace,
             Capability::RunAhead,
             Capability::CrtNtsc,
             Capability::Shaders,
@@ -390,6 +394,7 @@ fn capabilities_n64() {
         machine.capabilities(),
         &[
             Capability::Debugger,
+            Capability::Trace,
             Capability::AnalogStick,
             Capability::FourPlayers,
             Capability::Rumble,

@@ -29,6 +29,9 @@ pub const KEYS_FILTER: (&str, &[&str]) = ("Keys file", &["txt", "toml"]);
 /// The palette filter: a `.pal` table for the NES picture.
 pub const PALETTE_FILTER: (&str, &[&str]) = ("Palette", &["pal"]);
 
+/// The movie filter: one recorded input movie (#51).
+pub const MOVIE_FILTER: (&str, &[&str]) = ("Input movie", &[super::movie::EXTENSION]);
+
 /// Whether a dialog may open. The window loop sets this at startup.
 static INTERACTIVE: AtomicBool = AtomicBool::new(false);
 
@@ -75,6 +78,11 @@ pub fn keys(start_dir: &Path) -> Option<PathBuf> {
 /// The palette dialog: a `.pal` colour table.
 pub fn palette(start_dir: &Path) -> Option<PathBuf> {
     dialog(start_dir, std::slice::from_ref(&PALETTE_FILTER))
+}
+
+/// The movie dialog: one `.tmv` take (#51).
+pub fn movie(start_dir: &Path) -> Option<PathBuf> {
+    dialog(start_dir, std::slice::from_ref(&MOVIE_FILTER))
 }
 
 /// The folder a dialog should start in: the running ROM's own, or the working directory.

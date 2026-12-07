@@ -94,120 +94,62 @@ pub fn narrow_between(
     hits
 }
 
-/// One watched address: the byte from the latest [`RamWatch::poll`] and, once the address has been
-/// read twice, the byte before it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct WatchRow {
-    /// The address as displayed, normalised into `$0000-$07FF` (`$0810` and `$0010` are one row).
-    addr: u16,
-    /// The byte at `addr` in the latest poll; 0 before the first poll.
-    value: u8,
-    /// The byte at `addr` in the poll before the latest one. `None` until it has been read twice,
-    /// so the first reading is never reported as a change.
-    previous: Option<u8>,
-    /// Whether any poll has read this row yet (the watch may gain addresses mid-session).
-    seen: bool,
-}
+/// One watched address: the shared [`tendy_core::watch::Row`], under the name this crate has always
+/// exported.
+pub use tendy_core::watch::Row as WatchRow;
 
-impl WatchRow {
-    /// The normalised address (`$0000-$07FF`).
-    pub fn addr(&self) -> u16 {
-        self.addr
-    }
+use tendy_core::watch::Watch;
 
-    /// The byte at the address in the latest poll.
-    pub fn value(&self) -> u8 {
-        self.value
-    }
-
-    /// The byte from the previous poll, if this address has been read at least twice.
-    pub fn previous(&self) -> Option<u8> {
-        self.previous
-    }
-
-    /// Whether the latest poll differs from the one before it.
-    pub fn changed(&self) -> bool {
-        self.previous.is_some_and(|prev| prev != self.value)
-    }
-
-    /// Record a fresh reading. The old value moves into `previous` only from the second sample
-    /// on, so an address added mid-session never reports its first reading as a change.
-    fn sample(&mut self, byte: u8) {
-        self.previous = if self.seen { Some(self.value) } else { None };
-        self.value = byte;
-        self.seen = true;
-    }
-}
-
-/// A list of watched addresses, re-read on demand. The frontend polls it once per emulated frame
-/// and prints it; there is no in-window widget here.
+/// A list of watched addresses over this bus: the shared [`Watch`] model
+/// ([`tendy_core::watch`]) with the NES's own address rule. Any RAM mirror (`$0010`, `$0810`,
+/// `$1010`, `$1810`) is one row, and an address outside work RAM (`$0000-$1FFF`) is refused rather
+/// than masked: [`SysBus::ram_index`](crate::bus::SysBus::ram_index) rejects it, because folding
+/// `$2004` into the 2KB page would silently watch a different guest address.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct RamWatch {
-    rows: Vec<WatchRow>,
-}
+pub struct RamWatch(Watch);
 
 impl RamWatch {
     /// An empty watch list.
     pub fn new() -> RamWatch {
-        RamWatch { rows: Vec::new() }
+        RamWatch(Watch::new())
     }
 
     /// Start watching `addr` (any RAM mirror: `$0010`, `$0810`, `$1010`, `$1810` are the same
-    /// byte). Returns true when it was added: false when it was already on the list, or when the
-    /// address is outside work RAM (`$0000-$1FFF`), which the shared
-    /// [`SysBus::ram_index`](crate::bus::SysBus::ram_index) rejects - masking `$2004` into the 2KB
-    /// page would silently watch a different guest address.
+    /// byte). Returns true when it was added: false when it was already on the list, when the
+    /// address is outside work RAM (`$0000-$1FFF`), or when the list is full
+    /// ([`tendy_core::watch::WATCH_LIMIT`]).
     pub fn add(&mut self, addr: u16) -> bool {
-        let Some(idx) = SysBus::ram_index(addr) else {
-            return false;
-        };
-        let addr = idx as u16;
-        if self.rows.iter().any(|row| row.addr == addr) {
-            return false;
-        }
-        self.rows.push(WatchRow {
-            addr,
-            value: 0,
-            previous: None,
-            seen: false,
-        });
-        true
+        SysBus::ram_index(addr).is_some_and(|idx| self.0.add(idx as u32))
     }
 
     /// Stop watching `addr` (in any of its mirrors); returns true when it had been watched.
     pub fn remove(&mut self, addr: u16) -> bool {
-        let Some(idx) = SysBus::ram_index(addr) else {
-            return false;
-        };
-        let addr = idx as u16;
-        let before = self.rows.len();
-        self.rows.retain(|row| row.addr != addr);
-        self.rows.len() != before
+        SysBus::ram_index(addr).is_some_and(|idx| self.0.remove(idx as u32))
     }
 
     /// Drop every watched address.
     pub fn clear(&mut self) {
-        self.rows.clear();
+        self.0.clear();
     }
 
     /// Whether the list is empty.
     pub fn is_empty(&self) -> bool {
-        self.rows.is_empty()
+        self.0.is_empty()
     }
 
     /// How many addresses are watched.
     pub fn len(&self) -> usize {
-        self.rows.len()
+        self.0.len()
     }
 
     /// The watched addresses, in the order they were added.
     pub fn addrs(&self) -> impl Iterator<Item = u16> + '_ {
-        self.rows.iter().map(WatchRow::addr)
+        self.0.rows().iter().map(|row| row.addr() as u16)
     }
 
     /// The current readings, in the order the addresses were added.
     pub fn rows(&self) -> &[WatchRow] {
-        &self.rows
+        self.0.rows()
     }
 
     /// Re-read every watched address through the bus's side-effect-free
@@ -215,28 +157,20 @@ impl RamWatch {
     /// Call once per frame: that repetition is what makes the list a per-frame view. A row the bus
     /// will not peek keeps its last reading.
     pub fn poll(&mut self, bus: &mut SysBus) -> &[WatchRow] {
-        for row in &mut self.rows {
-            if let Some(byte) = bus.peek(row.addr) {
-                row.sample(byte);
-            }
-        }
-        &self.rows
+        self.0.poll(|addr| bus.peek(addr as u16));
+        self.0.rows()
     }
 
     /// The same poll over a page indexed by RAM address: a `cheat_snapshot` kept from an earlier
     /// frame, or a synthetic page in a test. Rows the slice does not cover keep their last reading.
     pub fn poll_snapshot(&mut self, page: &[u8]) -> &[WatchRow] {
-        for row in &mut self.rows {
-            if let Some(&byte) = page.get(usize::from(row.addr)) {
-                row.sample(byte);
-            }
-        }
-        &self.rows
+        self.0.poll(|addr| page.get(addr as usize).copied());
+        self.0.rows()
     }
 
     /// Whether any address moved since the previous poll.
     pub fn any_changed(&self) -> bool {
-        self.rows.iter().any(WatchRow::changed)
+        self.0.any_changed()
     }
 }
 
@@ -244,14 +178,7 @@ impl fmt::Display for RamWatch {
     /// One line, `$0043=07 $0044=2A*`: `$` and the address in uppercase hex, the value as two hex
     /// digits, and a `*` on every byte that moved since the previous poll.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (i, row) in self.rows.iter().enumerate() {
-            if i > 0 {
-                f.write_str(" ")?;
-            }
-            let mark = if row.changed() { '*' } else { ' ' };
-            write!(f, "${:04X}={:02X}{mark}", row.addr, row.value)?;
-        }
-        Ok(())
+        fmt::Display::fmt(&self.0, f)
     }
 }
 
@@ -264,7 +191,7 @@ mod tests {
         bytes.to_vec()
     }
 
-    fn watched(watch: &RamWatch) -> Vec<(u16, u8)> {
+    fn watched(watch: &RamWatch) -> Vec<(u32, u8)> {
         watch
             .rows()
             .iter()

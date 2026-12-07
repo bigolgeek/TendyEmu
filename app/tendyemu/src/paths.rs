@@ -138,13 +138,13 @@ impl Paths {
             std::fs::create_dir_all(self.states_dir(system))?;
             std::fs::create_dir_all(self.screenshots_dir(system))?;
             std::fs::create_dir_all(self.recordings_dir(system))?;
+            std::fs::create_dir_all(self.movies_dir(system))?;
         }
-        // Only the systems with cheats, and only the nes with movies (§6.3).
+        // Only the systems with cheats.
         std::fs::create_dir_all(self.cheats_dir(SystemKind::Gb))?;
         std::fs::create_dir_all(self.cheats_dir(SystemKind::Nes))?;
         std::fs::create_dir_all(self.cheats_dir(SystemKind::Snes))?;
         std::fs::create_dir_all(self.cheats_dir(SystemKind::Gba))?;
-        std::fs::create_dir_all(self.movies_dir(SystemKind::Nes))?;
         // The SNES coprocessor dumps live in one folder of their own (spec 01 §3.3).
         std::fs::create_dir_all(self.firmware_dir(SystemKind::Snes))?;
         Ok(())
@@ -248,6 +248,7 @@ mod tests {
                 paths.screenshots_dir(system),
                 paths.recordings_dir(system),
                 paths.games_dir(system),
+                paths.movies_dir(system),
             ] {
                 assert!(dir.is_dir(), "{}", dir.display());
             }

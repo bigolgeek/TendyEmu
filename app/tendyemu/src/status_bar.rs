@@ -50,6 +50,8 @@ pub struct BarState {
     pub recording: bool,
     /// An AVI capture is running: the bar says `REC AVI` (#151).
     pub recording_avi: bool,
+    /// A movie is recording or playing: `REC n` or `PLAY n/total` (#51).
+    pub movie: Option<String>,
     /// How many cheat codes are switched on; `CHEATS n` is drawn while it is not zero (#47).
     pub cheats: usize,
     /// Held for any reason (a pause, the drawer, no game). The fps slot dashes for every held
@@ -63,6 +65,10 @@ pub struct BarState {
     pub hardcore: bool,
     /// An achievement is Primed: the bar says `TRIG` (#52).
     pub trigger: bool,
+    /// The instruction trace is running: the bar says `TRACE` (#48).
+    pub trace: bool,
+    /// The trace file reached its cap while the ring kept recording: the bar says `TRACE FULL`.
+    pub trace_full: bool,
     /// The notice in the right-hand slot.
     pub notice: Option<String>,
     /// Whether the notice is an error (it gets the error chip).
@@ -87,12 +93,15 @@ impl Default for BarState {
             rewinding: false,
             recording: false,
             recording_avi: false,
+            movie: None,
             cheats: 0,
             held: true,
             debug: false,
             breakpoints: 0,
             hardcore: false,
             trigger: false,
+            trace: false,
+            trace_full: false,
             notice: None,
             notice_error: false,
         }
@@ -227,6 +236,19 @@ pub fn status_words(state: &BarState) -> Vec<Word> {
             kind: WordKind::Word,
         });
     }
+    // #48: a trace running is a session long enough to forget, so the bar says it while it runs —
+    // and says the file stopped once it reaches its cap, because the ring records on.
+    if state.trace {
+        words.push(Word {
+            text: if state.trace_full {
+                "TRACE FULL"
+            } else {
+                "TRACE"
+            }
+            .to_string(),
+            kind: WordKind::Word,
+        });
+    }
     // #151: a capture that is running is said for as long as it runs, and never dropped: a
     // player who forgets a recording is on fills the disk.
     if state.recording {
@@ -238,6 +260,13 @@ pub fn status_words(state: &BarState) -> Vec<Word> {
     if state.recording_avi {
         words.push(Word {
             text: "REC AVI".to_string(),
+            kind: WordKind::Word,
+        });
+    }
+    // #51: a movie names the frame it is on, and is exactly as hard to forget as a capture.
+    if let Some(movie) = &state.movie {
+        words.push(Word {
+            text: movie.clone(),
             kind: WordKind::Word,
         });
     }
@@ -346,12 +375,15 @@ mod tests {
             rewinding: false,
             recording: false,
             recording_avi: false,
+            movie: None,
             cheats: 0,
             held: false,
             debug: false,
             breakpoints: 0,
             hardcore: false,
             trigger: false,
+            trace: false,
+            trace_full: false,
             notice: None,
             notice_error: false,
         }
@@ -364,6 +396,20 @@ mod tests {
         assert!(words.iter().any(|word| word.text == "59.7 fps"));
         assert!(words.iter().any(|word| word.text == "1x"));
         assert!(words.iter().any(|word| word.text == "Super NES"));
+    }
+
+    #[test]
+    fn a_trace_that_filled_its_file_says_so_on_the_bar() {
+        let mut state = state();
+        state.trace = true;
+        assert!(status_words(&state).iter().any(|word| word.text == "TRACE"));
+        // The ring is still on after the file stops, so the word changes rather than vanishing.
+        state.trace_full = true;
+        assert!(
+            status_words(&state)
+                .iter()
+                .any(|word| word.text == "TRACE FULL")
+        );
     }
 
     #[test]
@@ -557,5 +603,20 @@ mod tests {
                 .any(|word| word.text.starts_with("REC")),
             "a stopped capture leaves no marker"
         );
+    }
+
+    #[test]
+    fn a_movie_is_named_on_the_bar_and_never_dropped() {
+        // #51: the frame count of the take or the playback, never counted out.
+        let mut state = state();
+        state.movie = Some("PLAY 3/9".to_string());
+        let words = status_words(&state);
+        let word = words
+            .iter()
+            .find(|word| word.text == "PLAY 3/9")
+            .expect("the movie is named");
+        assert_eq!(word.kind, WordKind::Word);
+        let (kept, _) = fitted(&words, 0.0, 7.0);
+        assert!(kept.iter().any(|word| word.text == "PLAY 3/9"));
     }
 }

@@ -797,6 +797,8 @@ pub fn on_frame(app: &mut App) {
                 machine.set_buttons_for(1, pad2);
             }
         }
+        // #51: the pad a movie records is the one the machine was just given.
+        app.set_live_pad(pad);
     }
 }
 

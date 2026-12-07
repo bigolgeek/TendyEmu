@@ -299,6 +299,8 @@ pub enum Module {
     Thumb,
     FirstRun,
     Rewind,
+    /// Input movies, shared by every core (#51).
+    Movie,
     Screenshot,
     Record,
     Avi,
@@ -316,10 +318,11 @@ pub enum Module {
 impl Module {
     /// The order the drawer collects rows in. A module's rows land on the page its
     /// [`Module::level`] names, and inside a page in this order.
-    pub const ROW_ORDER: [Module; 26] = [
+    pub const ROW_ORDER: [Module; 27] = [
         Module::Caps,
         Module::States,
         Module::Rewind,
+        Module::Movie,
         Module::Display,
         Module::Thumb,
         Module::Screenshot,
@@ -348,9 +351,12 @@ impl Module {
     /// The page this module's rows are drawn on.
     pub fn level(self) -> Level {
         match self {
-            Module::Menu | Module::Caps | Module::States | Module::Rewind | Module::Nsf => {
-                Level::Game
-            }
+            Module::Menu
+            | Module::Caps
+            | Module::States
+            | Module::Rewind
+            | Module::Movie
+            | Module::Nsf => Level::Game,
             Module::Display | Module::Thumb | Module::Screenshot | Module::Record | Module::Avi => {
                 Level::Video
             }
@@ -397,6 +403,7 @@ impl Module {
             Module::Thumb => "SLOTS",
             Module::FirstRun => "FIRST RUN",
             Module::Rewind => "REWIND",
+            Module::Movie => "MOVIE",
             Module::Screenshot => "SCREENSHOT",
             Module::Record => "RECORDING",
             Module::Avi => "AVI",
@@ -669,6 +676,7 @@ fn module_rows(app: &App, module: Module) -> Vec<Row> {
         Module::Thumb => crate::thumb::rows(app),
         Module::FirstRun => crate::first_run::rows(app),
         Module::Rewind => crate::rewind::rows(app),
+        Module::Movie => crate::movie::rows(app),
         Module::Screenshot => crate::screenshot::rows(app),
         Module::Record => crate::record::rows(app),
         Module::Avi => crate::avi::rows(app),

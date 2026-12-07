@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-use tendy_core::{Capabilities, Capability, Frame, Machine, SystemKind};
+use tendy_core::{Buttons, Capabilities, Capability, Frame, Machine, SystemKind};
 
 use crate::battery;
 use crate::debugger::{self, Action, Key, Panel};
@@ -20,7 +20,7 @@ use crate::status_bar::{self, BarState};
 use crate::timing::{self, FramePacer};
 use crate::{
     audio, avi, caps, cheats, config, disk, display, first_run, gamepad, games, keys, loader, nsf,
-    record, rewind, runahead, screenshot, settings, states, switch, thumb,
+    ram_search, record, rewind, runahead, screenshot, settings, states, switch, thumb, trace,
 };
 
 /// How long a bucket of frames counts for before the bar's rate moves on.
@@ -103,6 +103,13 @@ pub struct App {
     achievements_open: bool,
     /// The newest unlock popup, counted down in frames.
     ra_popup: Option<ra::ui::Popup>,
+    /// The pad the input path last gave player one (#51): what a movie records for this frame.
+    live_pad: Buttons,
+    /// The panel's instruction trace (#48): the ring and the file beside the config.
+    trace: trace::Trace,
+    /// The panel's RAM search and its watch list (#48), over the core's side-effect-free peek.
+    search: ram_search::Search,
+    watch: ram_search::Watch,
 }
 
 impl App {
@@ -149,6 +156,10 @@ impl App {
             ra: None,
             achievements_open: false,
             ra_popup: None,
+            live_pad: Buttons::NONE,
+            trace: trace::Trace::new(),
+            search: ram_search::Search::new(0, 0xFFFF),
+            watch: ram_search::Watch::new(),
         }
     }
 
@@ -439,19 +450,24 @@ impl App {
     /// Advances exactly one frame while paused (#103), the old NES app's step key and row. The
     /// pacer is left alone — a step is not time passing — and the frame's sound is dropped, as a
     /// pause is silent. `false` when the game is running or nothing is open.
+    ///
+    /// #48: with a trace on, the frame takes the panel's per-instruction path, or it would run
+    /// through `run_frame` and leave the Trace tab and `trace.log` with a gap and no message.
     pub fn step_frame(&mut self) -> bool {
         // #52: frame advance is on the hardcore page's blocked list (section B).
         if self.refuse_hardcore(hardcore::Action::FrameAdvance) {
             return false;
         }
-        if !self.paused {
+        if !self.paused || self.machine.is_none() {
             return false;
         }
-        {
-            if self.machine.is_none() {
-                return false;
+        self.picture = None;
+        if self.trace.is_on() {
+            // `skip_first`, as the panel's `N`: the stop the machine is parked on is behind us.
+            if let Some(addr) = self.debug_run(true) {
+                self.on_breakpoint(addr);
             }
-            self.picture = None;
+        } else {
             self.run_frame_once();
         }
         self.run_hooks();
@@ -509,9 +525,7 @@ impl App {
         match self.debugger.key(key, pc) {
             Action::None => true,
             Action::StepInstruction => {
-                if let Some(machine) = self.machine.as_mut() {
-                    machine.debug_step();
-                }
+                self.debug_step_recorded();
                 audio::clear();
                 true
             }
@@ -521,6 +535,27 @@ impl App {
                     self.on_breakpoint(addr);
                 }
                 audio::clear();
+                true
+            }
+            Action::ToggleTrace => {
+                let message = self.trace_toggle();
+                self.show_notice(message, false);
+                true
+            }
+            Action::Search(filter) => {
+                let hits = self.search_step(filter);
+                let message = format!("{hits} hit(s) after step {}", self.search.step_count());
+                self.debugger.set_search(true);
+                self.debugger.set_hits(hits);
+                self.debugger.show_search();
+                self.debugger.say(message.clone());
+                self.show_notice(message, false);
+                true
+            }
+            Action::WatchHit => {
+                let message = self.watch_hit();
+                self.debugger.say(message.clone());
+                self.show_notice(message, false);
                 true
             }
             Action::Close => {
@@ -534,6 +569,95 @@ impl App {
         }
     }
 
+    /// The panel's trace ring, its search and its RAM watch list, readable (#48).
+    pub fn trace(&self) -> &trace::Trace {
+        &self.trace
+    }
+
+    /// The running RAM search.
+    pub fn search(&self) -> &ram_search::Search {
+        &self.search
+    }
+
+    /// The RAM watch list.
+    pub fn watch(&self) -> &ram_search::Watch {
+        &self.watch
+    }
+
+    /// Whether the debugger is reading the machine right now: the panel is open, a trace is
+    /// running, or a search has results. The one plain answer a lane that must not disturb a
+    /// debug session (hardcore mode, #52) can ask.
+    pub fn debugger_is_active(&self) -> bool {
+        self.debugger.is_open() || self.trace.is_on() || self.debugger.searching()
+    }
+
+    /// `T`: starts or stops the trace. A started trace also writes `trace.log` beside the config,
+    /// up to [`trace::FILE_CAP`]; the ring keeps recording past that.
+    fn trace_toggle(&mut self) -> String {
+        if self.trace.is_on() {
+            let capped = if self.trace.file_capped() {
+                format!(", file stopped at {} KiB", trace::FILE_CAP / 1024)
+            } else {
+                String::new()
+            };
+            let message = format!(
+                "trace off, {} line(s) recorded{capped}",
+                self.trace.written()
+            );
+            self.trace.stop();
+            self.debugger.set_trace_on(false);
+            return message;
+        }
+        self.trace.clear();
+        let path = self.paths.root().join("trace.log");
+        self.debugger.set_trace_on(true);
+        match self.trace.start(Some(path.clone())) {
+            Ok(()) => format!(
+                "trace on, writing {} (file stops at {} KiB, the ring keeps recording)",
+                path.display(),
+                trace::FILE_CAP / 1024
+            ),
+            // The ring still runs; only the file is missing, and the notice says which it is.
+            Err(why) => format!("trace on, file unavailable: {why}"),
+        }
+    }
+
+    /// One search step over the block the memory cursor is in, through the core's own peek.
+    fn search_step(&mut self, filter: ram_search::Filter) -> usize {
+        let start = self.debugger.address();
+        let mask = self.debugger.mask();
+        if !self.search.is_active() || self.search_hits().is_empty() {
+            self.search = ram_search::Search::new(start, mask);
+        }
+        let machine = &mut self.machine;
+        self.search.step(
+            |addr| {
+                machine
+                    .as_mut()
+                    .and_then(|machine| machine.debug_peek(addr))
+            },
+            filter,
+        )
+    }
+
+    /// The search's current hits, for the app's own tests and the watch key.
+    fn search_hits(&self) -> &[u32] {
+        self.search.hits()
+    }
+
+    /// `B` in the search results: puts the selected hit on the RAM watch list.
+    fn watch_hit(&mut self) -> String {
+        let Some(&addr) = self.search_hits().get(self.debugger.search_cursor()) else {
+            return "no hit to watch".to_string();
+        };
+        let at = debugger::format_addr(addr, self.debugger.digits());
+        if self.watch.add(addr) {
+            format!("watch {at} added ({})", self.watch.len())
+        } else {
+            format!("watch {at} already listed or the list is full")
+        }
+    }
+
     /// The machine's program counter, when the core answers a debugger.
     fn debug_pc(&mut self) -> Option<u32> {
         self.machine
@@ -542,28 +666,42 @@ impl App {
             .map(|cpu| cpu.pc)
     }
 
+    /// One instruction, recorded first when the trace is on: the record is what the panel's
+    /// `Trace` tab shows and what `trace.log` holds.
+    fn debug_step_recorded(&mut self) -> bool {
+        let Some(machine) = self.machine.as_mut() else {
+            return false;
+        };
+        if self.trace.is_on() {
+            self.trace.record(machine.as_mut(), self.debugger.digits());
+        }
+        machine.debug_step()
+    }
+
     /// Runs one frame by instruction steps, stopping before a watched PC. `skip_first` lets the
     /// caller leave the stop it is parked on (the panel's `N`). Returns the PC that stopped it.
     fn debug_run(&mut self, skip_first: bool) -> Option<u32> {
         let watches = self.debugger.watches().to_vec();
-        let machine = self.machine.as_mut()?;
         let mut budget: u32 = 8_000_000;
         let mut first = true;
         loop {
             if !(first && skip_first)
-                && let Some(cpu) = machine.debug_cpu()
-                && watches.contains(&cpu.pc)
+                && let Some(pc) = self.debug_pc()
+                && watches.contains(&pc)
             {
-                return Some(cpu.pc);
+                return Some(pc);
             }
             first = false;
-            if machine.debug_step() {
+            self.machine.as_ref()?;
+            if self.debug_step_recorded() {
                 return None;
             }
             budget -= 1;
             if budget == 0 {
                 // A core that cannot step would never end the frame; run it the plain way.
-                machine.run_frame();
+                if let Some(machine) = self.machine.as_mut() {
+                    machine.run_frame();
+                }
                 return None;
             }
         }
@@ -592,6 +730,7 @@ impl App {
         let pc = cpu.as_ref().map_or(0, |cpu| cpu.pc);
         let (insns, bytes) = match view {
             debugger::View::Cpu => (machine.debug_disasm(pc, 12), Vec::new()),
+            debugger::View::Trace | debugger::View::Search => (Vec::new(), Vec::new()),
             debugger::View::Memory => {
                 let bytes = (0..u32::from(debugger::ROWS) * u32::from(debugger::ROW_BYTES))
                     .map(|i| machine.debug_peek(start.wrapping_add(i) & mask))
@@ -616,12 +755,74 @@ impl App {
                 (Vec::new(), bytes)
             }
         };
-        Some(debugger::snapshot(
-            &self.debugger,
-            cpu.as_ref(),
-            &insns,
-            &bytes,
-        ))
+        let mut snapshot = debugger::snapshot(&self.debugger, cpu.as_ref(), &insns, &bytes);
+        // The trace and the search are the app's state; the panel only said which tab is open.
+        match view {
+            debugger::View::Trace => snapshot.lines = self.trace_lines(),
+            debugger::View::Search => snapshot.lines = self.search_lines(),
+            _ => {}
+        }
+        Some(snapshot)
+    }
+
+    /// The `Trace` tab's body: the newest records, oldest first. A file that reached its cap gets
+    /// one row saying so, because the ring records on without it.
+    fn trace_lines(&self) -> Vec<String> {
+        let capped = self.trace.file_capped();
+        let room = if capped {
+            debugger::TRACE_ROWS - 1
+        } else {
+            debugger::TRACE_ROWS
+        };
+        let mut lines: Vec<String> = self.trace.tail(room).cloned().collect();
+        if lines.is_empty() {
+            lines.push(if self.trace.is_on() {
+                "trace on - step or run to record".to_string()
+            } else {
+                "trace off - T starts one".to_string()
+            });
+        }
+        if capped {
+            lines.push(format!(
+                "file stopped at {} KiB, the ring keeps recording",
+                trace::FILE_CAP / 1024
+            ));
+        }
+        lines
+    }
+
+    /// The `Search` tab's body: the RAM watch list, then one line a hit, the results cursor marked
+    /// `>`. The machine is held while the panel is open, so the values move only on a step.
+    fn search_lines(&mut self) -> Vec<String> {
+        let mut lines = Vec::new();
+        if !self.watch.is_empty() {
+            let watch = &mut self.watch;
+            let machine = &mut self.machine;
+            watch.poll(|addr| {
+                machine
+                    .as_mut()
+                    .and_then(|machine| machine.debug_peek(addr))
+            });
+            lines.push(format!("watch {}", self.watch));
+        }
+        let cursor = self.debugger.search_cursor();
+        for (index, (&addr, &value)) in self
+            .search
+            .hits()
+            .iter()
+            .zip(self.search.values())
+            .enumerate()
+        {
+            let mark = if index == cursor { '>' } else { ' ' };
+            lines.push(format!(
+                "{mark}{} = {value:02X}",
+                debugger::format_addr(addr, self.debugger.digits())
+            ));
+        }
+        if lines.is_empty() {
+            lines.push(self.search.message().to_string());
+        }
+        lines
     }
 
     pub fn muted(&self) -> bool {
@@ -713,6 +914,7 @@ impl App {
             // #81: M silences the mix and remembers it; the drawer shows the same switch.
             "M" => audio::toggle_mute(self),
             // #82: the four keys the old apps had. R asks nothing, as a reset is not a save.
+            // #51: a movie owns the run while it plays; `App::reset` is the one guard.
             "R" => self.reset(),
             "F6" => screenshot::take(self),
             // #93: F9 is the Video page's Start/Stop recording row, in one key.
@@ -859,6 +1061,12 @@ impl App {
     /// different game than the one on screen — the old app's `R` key), and the bar says `reset`.
     /// A reset asks nothing: it is not a save (#82). `false` with no game.
     pub fn reset(&mut self) -> bool {
+        // #51: a reset is an input, and a playing movie owns every frame's input; the drawer's
+        // Game > Reset row comes through here too, so the two paths cannot disagree.
+        if crate::movie::is_playing() {
+            self.show_notice("refused: stop the movie before a reset", true);
+            return false;
+        }
         // #111: `[nes] reset_align` moves the CPU/PPU phase on every press, drawn from the seed
         // by the press count, so one seed replays one sequence of resets.
         let extra_dots = self.nes_reset_dots();
@@ -869,6 +1077,8 @@ impl App {
             Some(nes) => nes.nes.reset_aligned(extra_dots),
             None => machine.reset(),
         }
+        // #51: a reset is an input, recorded on the frame it applies to.
+        crate::movie::on_reset();
         rewind::forget(self);
         // #110: the frames before the reset are not this game any more, so the log starts again.
         self.restart_history();
@@ -941,6 +1151,17 @@ impl App {
 
     pub fn set_held_buttons(&mut self, held: Vec<String>) {
         self.held = held;
+    }
+
+    /// The pad the input path last gave player one (#51). A movie records exactly this value for
+    /// the frame that follows, and the gamepad module's merged pad is the final word when it runs.
+    pub fn live_pad(&self) -> Buttons {
+        self.live_pad
+    }
+
+    /// Records the pad [`App::live_pad`] returns: called by the keyboard and gamepad input paths.
+    pub fn set_live_pad(&mut self, pad: Buttons) {
+        self.live_pad = pad;
     }
 
     pub fn sample_rate(&self) -> u32 {
@@ -1103,8 +1324,11 @@ impl App {
             breakpoints: self.debugger.watch_count(),
             hardcore: self.hardcore.on(),
             trigger: self.trigger_mark(),
+            trace: self.trace.is_on(),
+            trace_full: self.trace.file_capped(),
             notice: self.notice.as_ref().map(|notice| notice.text.clone()),
             notice_error: self.notice.as_ref().is_some_and(|notice| notice.error),
+            movie: crate::movie::bar_label(),
         }
     }
 
@@ -1339,7 +1563,8 @@ impl App {
         machine.set_sample_rate(self.sample_rate);
         let sgb_notice = self.attach_sgb(machine.as_mut());
 
-        let device_notice = self.install_machine(machine, detected.system, path, rate);
+        let (saved_take, device_notice) =
+            self.install_machine(machine, detected.system, path, rate);
 
         let body = path.and_then(|path| {
             let ext = self
@@ -1386,7 +1611,14 @@ impl App {
         if self.hardcore() {
             open_line.push_str("; hardcore mode is on");
         }
-        self.show_notice(open_line, false);
+        // #51: a take this open ended was written, and its own line survives in this one.
+        self.show_notice(
+            match saved_take {
+                Some(saved) => format!("{open_line}; {saved}"),
+                None => open_line,
+            },
+            false,
+        );
         self.refresh();
         Ok(detected.system)
     }
@@ -1396,20 +1628,32 @@ impl App {
         let system = machine.kind();
         let rate = machine.frame_rate();
         machine.set_sample_rate(self.sample_rate);
-        let device_notice = self.install_machine(machine, system, path, rate);
-        if let Some(line) = device_notice {
+        let (saved_take, device_notice) = self.install_machine(machine, system, path, rate);
+        if let Some(line) = device_notice.or(saved_take) {
             self.show_notice(line, true);
         }
         self.refresh();
     }
 
+    /// Returns the take's save line, if a recording was running, and the notice the open itself
+    /// wants: a device or log refusal, which outranks the take's line.
     fn install_machine(
         &mut self,
         mut machine: Box<dyn Machine>,
         system: SystemKind,
         path: Option<&Path>,
         rate: f64,
-    ) -> Option<String> {
+    ) -> (Option<String>, Option<String>) {
+        // #51: a movie belongs to the cartridge it started on, so another game ends the take and
+        // writes it, the AVI capture's own rule. The old machine is still here for its checksum.
+        // The write's own line is handed back, because the open's notice would hide it.
+        let recording = crate::movie::is_recording();
+        crate::movie::stop(self);
+        let take_notice = if recording {
+            self.notice.as_ref().map(|notice| notice.text.clone())
+        } else {
+            None
+        };
         // #114: a log belongs to the game it was started on, so it is stopped and written while
         // that game's bus and file name still exist; the new game starts with every log off.
         let logs_notice = self.stop_logs();
@@ -1422,6 +1666,11 @@ impl App {
         // #48: the panel's address width follows the system, and a new game starts with no
         // watches — a breakpoint names a PC in the game it was set on.
         self.debugger = Panel::new(debug_digits(system), debug_mask(system));
+        // The trace and the RAM search belong to the game they were started on, too: a trace file
+        // is closed, the ring dropped, and the search restarts over the new machine's space.
+        self.trace.clear();
+        self.search = ram_search::Search::new(0, debug_mask(system));
+        self.watch.clear();
         self.rom = path.map(Path::to_path_buf);
         // #52: the game's own achievement set and unlock file, read before its first frame.
         self.start_achievements(system);
@@ -1465,7 +1714,7 @@ impl App {
         {
             self.attach_history();
         }
-        logs_notice.or(notice)
+        (take_notice, logs_notice.or(notice))
     }
 
     /// Attaches a fresh session history to the running NES (#110). Called at open, and when the
@@ -1542,6 +1791,8 @@ impl App {
 
     /// Writes the battery and forgets the game. A file that was never opened has nothing to write.
     pub fn close(&mut self) {
+        // #51: the take ends with its game, while the machine is still here for its checksum.
+        crate::movie::stop(self);
         self.write_battery();
         self.machine = None;
         self.rom = None;
@@ -1553,6 +1804,9 @@ impl App {
         self.history = None;
         self.scrub = None;
         self.debugger = Panel::new(4, 0xFFFF);
+        self.trace.clear();
+        self.search = ram_search::Search::new(0, 0xFFFF);
+        self.watch.clear();
         rewind::forget(self);
         self.refresh();
     }
@@ -1677,10 +1931,10 @@ impl App {
             if self.machine.is_some() {
                 // A real frame takes the screen back from a rewind step's picture (#128).
                 self.picture = None;
-                // #48: with a breakpoint armed, the frame runs one instruction at a time so the
-                // stop lands before the watched instruction; a hit holds the game and opens the
-                // panel, and the rest of the tick's frames wait for the player.
-                if self.debugger.watch_count() > 0 {
+                // #48: with a breakpoint armed — or a trace running, which needs every instruction
+                // boundary — the frame runs one instruction at a time; a hit holds the game and
+                // opens the panel, and the rest of the tick's frames wait for the player.
+                if self.debugger.watch_count() > 0 || self.trace.is_on() {
                     ran += 1;
                     if let Some(addr) = self.debug_run(false) {
                         self.on_breakpoint(addr);
@@ -1716,6 +1970,11 @@ impl App {
     /// around the frame, and the cycle profiler, when it runs, does the stepping itself. Every
     /// other system, and every frame with no log on, takes the plain path.
     fn run_frame_once(&mut self) {
+        // #51: a playing movie sets the frame's input here, and a recording takes it here, so
+        // both sit on the same once-per-frame path the pad uses.
+        if !crate::movie::before_frame(self) {
+            return;
+        }
         let Some(machine) = self.machine.as_mut() else {
             return;
         };
@@ -1915,6 +2174,7 @@ impl App {
             Module::Thumb => thumb::on_row(self, at.index, act),
             Module::FirstRun => first_run::on_row(self, at.index, act),
             Module::Rewind => rewind::on_row(self, at.index, act),
+            Module::Movie => crate::movie::on_row(self, at.index, act),
             Module::Screenshot => screenshot::on_row(self, at.index, act),
             Module::Record => record::on_row(self, at.index, act),
             Module::Avi => avi::on_row(self, at.index, act),

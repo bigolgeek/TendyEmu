@@ -254,9 +254,12 @@ impl Gsu {
             return Region::None;
         }
         if matches!(low, 0x70 | 0x71) {
-            // fullsnes "GSU Memory Map": `70-71` is 64 KiB, 32 KiB per bank (`RAMBR` picks the
-            // bank the GSU's own operand addressing sees).
-            return Region::Ram(((usize::from(low) & 1) << 15) | usize::from(off & 0x7FFF));
+            // fullsnes "GSU Memory Map": `70-71/F0-F1:0000-FFFF  Game Pak RAM with mirrors
+            // (64Kbyte max?, usually 32K)`, and "only 32Kbyte or 64Kbyte RAM, so RAMBR should be
+            // always zero" — so the whole chip is bank `$70` at offsets `0000-FFFF` and `RAMBR`
+            // never splits it. The bank bit is the chip's next address line, which a 32/64 KiB
+            // chip does not have; the length mask at the use sites mirrors `$71` onto `$70`.
+            return Region::Ram(((usize::from(low) & 1) << 16) | usize::from(off));
         }
         if matches!(low, 0x40..=0x5F) {
             return Region::Rom;

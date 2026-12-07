@@ -92,16 +92,34 @@ fn a_32k_board_mirrors_and_its_window_sees_the_first_8k() {
 }
 
 #[test]
-fn a_64k_board_does_not_mirror() {
+fn a_64k_board_fills_bank_70_and_bank_71_repeats_it() {
+    // fullsnes "GSU Memory Map": `70-71/F0-F1:0000-FFFF  Game Pak RAM with mirrors (64Kbyte
+    // max?, usually 32K)`, and `RAMBR` (the GSU's one-bit `70h/71h` select) "should be always
+    // zero" on those boards, so the whole 64 KiB is offset `0000-FFFF` of bank `$70`. A 64 KiB
+    // chip has no address line for the bank bit, so `$71` repeats `$70`; the upper half is at
+    // `$70:8000`, not at `$71:0000`.
     let mut machine = machine(0x15, 0x8000, Some(0x06));
     machine.bus.write(Addr::new(0x70, 0x0000), 0x5A);
-    machine.bus.write(Addr::new(0x71, 0x0000), 0xA5);
-    assert_eq!(machine.bus.read(Addr::new(0x70, 0x0000)), 0x5A);
-    assert_eq!(machine.bus.read(Addr::new(0x71, 0x0000)), 0xA5);
+    machine.bus.write(Addr::new(0x70, 0x8000), 0xA5);
     assert_eq!(
-        machine.bus.read(Addr::new(0xF1, 0x0000)),
+        machine.bus.read(Addr::new(0x70, 0x0000)),
+        0x5A,
+        "$70:8000 is the upper 32 KiB, not a mirror of $70:0000"
+    );
+    assert_eq!(
+        machine.bus.read(Addr::new(0x70, 0x8000)),
         0xA5,
-        "$F1 is $71"
+        "the upper half answers at $70:8000"
+    );
+    assert_eq!(
+        machine.bus.read(Addr::new(0x71, 0x0000)),
+        0x5A,
+        "$71 repeats $70:0000 on a 64 KiB chip"
+    );
+    assert_eq!(
+        machine.bus.read(Addr::new(0xF0, 0x8000)),
+        0xA5,
+        "$F0 is $70"
     );
 }
 
