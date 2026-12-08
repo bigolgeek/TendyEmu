@@ -20,7 +20,8 @@ const BLOCK: usize = 0x10000;
 /// windows, so the fixed one is the block's last page and not the image's.
 ///
 /// CHR is 8 KiB of RAM and is not bankswitched; mirroring is the header's (solder pads) and never
-/// changes. Both registers are cleared at power-on, leaving block 0 page 0 in the `$8000` window.
+/// changes. The 232 and 071 pages do not state a power-on value; both registers start at 0 here
+/// (block 0 page 0 in the `$8000` window), the only state the menu code needs before it writes them.
 pub struct Quattro {
     prg: Vec<u8>,
     chr: Vec<u8>,
