@@ -34,8 +34,12 @@
 //! note says why nothing else can be assumed: "Because the values in R6, R7, RF, and $8000 are
 //! unspecified at power on, the reset vector must point into $E000-$FFFF".
 //!
-//! `$A000-$BFFE, even` — mirroring, "0: vertical; 1: horizontal" (mapper 64's own register; the
-//! page's Variants section gives mapper 158 the other arrangement, which this board is not).
+//! `$A000-$BFFE, even` — mirroring. The page's current line (rev 24679) reads "0: Horizontal (PPU
+//! A10) / 1: Vertical (PPU A11)"; the earlier rev 24677 said "0: vertical; 1: horizontal". This file
+//! keeps the pre-edit polarity, which is what the A10/A11 wording describes and what the MMC3 does:
+//! 0 selects `Mirroring::Vertical` (A10) and 1 selects `Mirroring::Horizontal` (A11).
+//! `mirroring_register_and_no_prg_ram` pins that mapping. (The page's Variants section gives mapper
+//! 158 the other arrangement, which this board is not.)
 //!
 //! IRQs, quoted from "IRQ counter operation": "In scanline mode, the counter is clocked using a very
 //! similar method to that used by the MMC3 and follows the same restrictions. [...] In CPU cycle
@@ -586,5 +590,49 @@ mod tests {
         assert_eq!(b.irq.delay, 0);
         b.cpu_clock();
         assert_eq!(b.irq.delay, 4);
+    }
+
+    /// Save/load a mid-count IRQ in both modes: every field, including the four-cycle delay and the
+    /// A12 low-filter timestamp, must survive a round trip.
+    #[test]
+    fn irq_state_round_trips_mid_count() {
+        for a in [
+            // Scanline mode: mid-count, a rise pending its four cycles, A12 mid-filter.
+            RamboIrq {
+                latch: 5,
+                counter: 3,
+                reload: false,
+                enabled: true,
+                pending: false,
+                cycle_mode: false,
+                prescale: 0,
+                delay: 3,
+                a12: true,
+                low_since: 0x1234,
+            },
+            // CPU-cycle mode: mid-count, the ÷4 prescaler part-way, the line already pending.
+            RamboIrq {
+                latch: 1,
+                counter: 1,
+                reload: false,
+                enabled: true,
+                pending: true,
+                cycle_mode: true,
+                prescale: 2,
+                delay: 1,
+                a12: false,
+                low_since: 0xFFFF_0000,
+            },
+        ] {
+            let mut w = StateWriter::new();
+            a.save_state(&mut w);
+            let bytes = w.finish();
+
+            let mut b = RamboIrq::default();
+            let mut r = StateReader::new(&bytes);
+            b.load_state(&mut r).unwrap();
+            assert_eq!(r.remaining(), 0);
+            assert_eq!(a, b);
+        }
     }
 }
