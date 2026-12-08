@@ -904,6 +904,10 @@ impl Bus {
     }
 
     /// H=278 of lines 0-224: the controller is the bus master for one line's units.
+    ///
+    /// The controller is taken out for the call, so a line event raised by a unit's own write would
+    /// meet an empty one. It cannot: a unit is at most four bytes, 32 master clocks (8 dots) from
+    /// H=278, and no line start, V=0 reload or frame end falls before H=340.
     fn hdma_line(&mut self) {
         let mut dma = std::mem::take(&mut self.dma);
         dma.hdma_line(self);
@@ -1000,15 +1004,27 @@ impl Bus {
 
     /// `$420B`: every enabled channel runs to completion inside this write.
     ///
-    /// The controller is moved out for the duration, the trick the names: `Dma` is `Default`, so
-    /// this is two copies of eight channels rather than an allocation.
+    /// The controller stays in the bus for the whole transfer and only the channels the transfer
+    /// moves are copied in and out. A GP-DMA pauses the CPU, not the picture: fullsnes `420Bh -
+    /// MDMAEN` says "The CPU is paused during the transfer. The transfer can be interrupted by
+    /// H-DMA transfers.", and "SNES DMA and HDMA Start/Enable Registers" says "HDMA has higher prio
+    /// than DMA". A 10752-byte transfer at "fixed 8 master cycles per byte" is 63 scanlines, so it
+    /// always covers the next frame's V=0 ("H=6, V=0 reload HDMA registers") and its first lines.
     fn start_gpdma(&mut self, mask: u8) {
-        let mut dma = std::mem::take(&mut self.dma);
+        let mut dma = self.dma.clone();
         dma.mdmaen |= mask;
         self.dma_active = true;
         dma.run_gpdma(mask, self);
         self.dma_active = false;
-        self.dma = dma;
+        self.dma.mdmaen = dma.mdmaen;
+        // Put back what the transfer itself advanced: the copy is only the runner.
+        for channel in 0..8 {
+            if mask & (1 << channel) != 0 {
+                let spent = &dma.channels[channel];
+                self.dma.channels[channel].a1t = spent.a1t;
+                self.dma.channels[channel].das = spent.das;
+            }
+        }
     }
 
     /// One byte of a DMA write to the B-bus, charged at eight master clocks (fullsnes "SNES DMA and

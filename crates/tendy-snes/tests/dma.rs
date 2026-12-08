@@ -9,6 +9,7 @@
 
 mod common;
 
+use tendy_snes::DOTS_PER_LINE;
 use tendy_snes::Machine;
 use tendy_snes::addr::Addr;
 use tendy_snes::cart::{Board, Cartridge};
@@ -716,5 +717,76 @@ fn a_b_to_a_transfer_through_the_wram_port_fills_cartridge_ram() {
         bus.io.wmadd,
         0x200 + 14,
         "the WRAM port's counter advanced with the read"
+    );
+}
+
+/// HDMA runs inside a general-purpose DMA: the V=0 table reload and each line's unit still happen
+/// while the transfer holds the CPU.
+///
+/// fullsnes "SNES DMA and HDMA Start/Enable Registers" lists "HDMA has higher prio than DMA", and
+/// `420Bh - MDMAEN` says "The CPU is paused during the transfer. The transfer can be interrupted by
+/// H-DMA transfers." with "H=6, V=0 reload HDMA registers" in "SNES Timing H/V Events". A 10752-byte
+/// transfer is 63 scanlines, longer than the v-blank it starts in, so it always covers a V=0 and the
+/// first visible lines: a controller that leaves the bus for the transfer loses both.
+#[test]
+fn hdma_reloads_and_moves_inside_a_general_purpose_dma() {
+    let mut machine = fresh();
+    let bus = &mut machine.bus;
+    // HDMA channel 1 writes one byte a line to $2100 (a raster split) from a work-RAM table: one
+    // line of 80h (forced blank), ten of 0Fh (screen on), then the 00h terminator.
+    bus.wram[0x2000..0x2005].copy_from_slice(&[0x01, 0x80, 0x0A, 0x0F, 0x00]);
+    let c = &mut bus.dma.channels[1];
+    c.dmap = 0x00;
+    c.bbad = 0x00;
+    c.a1t = Addr::new(0x7E, 0x2000);
+    bus.dma.hdmaen = 0x02;
+    bus.dma.begin_frame();
+    // GP-DMA channel 0 moves 3900 bytes from work RAM into VRAM: 31200 master clocks, the 22 lines
+    // to the frame end plus the first 298 dots of line 0, so it is still running at V=0 and at
+    // line 0's own HDMA tick (H=278).
+    bus.wram[0x1000..0x1000 + 3900].fill(0x5A);
+    let c = &mut bus.dma.channels[0];
+    c.dmap = 0x00;
+    c.bbad = 0x18;
+    c.a1t = Addr::new(0x7E, 0x1000);
+    c.das = 3900;
+
+    // Line 240: the split has already run, so the channel is ended for the frame.
+    while !(bus.ppu.line == 240 && bus.ppu.dot == 0) {
+        bus.tick(4);
+    }
+    assert_eq!((bus.ppu.line, bus.ppu.dot), (240, 0), "at line 240, dot 0");
+    assert_eq!(bus.ppu.regs.inidisp, 0x0F, "the split's last byte so far");
+    assert!(
+        bus.dma.channels[1].line_end,
+        "the table's 00h entry ended the channel before the transfer"
+    );
+
+    bus.write(Addr::new(0, 0x420B), 0x01);
+    assert_eq!(bus.dma.channels[0].das, 0, "the transfer ran to completion");
+    assert_eq!(
+        bus.dma.channels[0].a1t,
+        Addr::new(0x7E, 0x1000 + 3900),
+        "all 3900 bytes moved"
+    );
+    assert_eq!(bus.ppu.line, 0, "it ended in the next frame's line 0");
+    assert!(
+        !bus.dma.channels[1].line_end,
+        "V=0 inside the transfer reloaded the real controller"
+    );
+    assert_eq!(
+        bus.dma.channels[1].a2a, 0x2002,
+        "the table restarted at its first entry, whose unit was moved"
+    );
+    assert_eq!(
+        bus.ppu.regs.inidisp, 0x80,
+        "line 0's HDMA unit was written inside the transfer"
+    );
+    for _ in 0..DOTS_PER_LINE {
+        bus.tick(4);
+    }
+    assert_eq!(
+        bus.ppu.regs.inidisp, 0x0F,
+        "the next line's unit still moves after the transfer"
     );
 }
