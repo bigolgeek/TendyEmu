@@ -2681,6 +2681,55 @@ mod tests {
         );
     }
 
+    /// A debugger panel open on a NES game whose `trace.log` has reached [`trace::FILE_CAP`] and
+    /// whose ring is still recording.
+    fn capped_trace(name: &str) -> App {
+        let paths = scratch(name);
+        std::fs::create_dir_all(paths.root()).expect("scratch folder");
+        let file = paths.root().join("test.nes");
+        std::fs::write(&file, nes_rom()).expect("write the ROM");
+        let mut app = App::new(paths);
+        app.open(&file).expect("opens");
+        assert!(app.debug_toggle(), "the panel opens");
+        assert!(app.debugger_key("T"), "T starts the trace");
+        for _ in 0..20_000 {
+            if app.trace().file_capped() {
+                break;
+            }
+            assert!(app.debugger_key("Space"), "Space steps and records");
+        }
+        assert!(app.trace().file_capped(), "the file reached its cap");
+        app
+    }
+
+    /// #48: `TRACE` alone would hide that `trace.log` stopped and the ring is all that is left.
+    #[test]
+    fn a_capped_trace_file_says_trace_full_on_the_bar() {
+        let app = capped_trace("trace-cap-bar");
+        let bar = app.bar();
+        assert!(bar.trace, "the ring is still recording");
+        assert!(bar.trace_full, "the cap is on the bar's state");
+        let texts: Vec<String> = status_bar::status_words(&bar)
+            .into_iter()
+            .map(|word| word.text)
+            .collect();
+        assert!(texts.iter().any(|text| text == "TRACE FULL"), "{texts:?}");
+    }
+
+    /// #48: the stopping line must say the file stopped, or the record count reads as the whole
+    /// story when half of it never reached the disk.
+    #[test]
+    fn stopping_a_capped_trace_says_the_file_stopped_at_the_cap() {
+        let mut app = capped_trace("trace-cap-stop");
+        let said = app.trace_toggle();
+        assert!(said.starts_with("trace off, "), "{said}");
+        assert!(
+            said.ends_with(&format!("file stopped at {} KiB", trace::FILE_CAP / 1024)),
+            "{said}"
+        );
+        assert!(!app.trace().is_on());
+    }
+
     /// #52 section B: a trace started while hardcore is on is refused before it records anything.
     #[test]
     fn hardcore_refuses_a_started_trace() {

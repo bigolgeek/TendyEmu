@@ -70,7 +70,9 @@ names macroquad or a window."*) to `src/debugger.rs`, with the SNES's memories a
    labelled with what the map puts there (WRAM, ROM, SRAM, I/O, open bus — gb-rust `Console::region`). A
    byte the debugger cannot read without a side effect — `$2100-$21FF`, `$4000-$43FF` and any coprocessor
    window — is drawn `--`.
-3. **VRAM**, 4. **OAM**, 5. **CGRAM** (as BGR555 words), 6. **APU RAM** — hex views of the arrays.
+3. **Trace** — the newest records of the running instruction trace (#48, §3.6).
+4. **Search** — the watch list and the RAM search's hits, while a search exists (#48).
+5. **VRAM**, 6. **OAM**, 7. **CGRAM** (as BGR555 words), 8. **APU RAM** — hex views of the arrays.
 
 Tile, tile-map and sprite *pictures* (gb-rust's `Tiles`/`Map`/`Oam` views) are not in this issue (§4).
 
@@ -85,8 +87,10 @@ Tile, tile-map and sprite *pictures* (gb-rust's `Tiles`/`Map`/`Oam` views) are n
   stopping before the instruction at a watched address"*, `src/main.rs:938`). While the
   list is empty, the frame runs through the unchanged `run_frame`; while it is not, through
   instruction steps (gb-rust: *"the price of a breakpoint and is paid only while the list has something in
-  it"*). Breakpoints stay armed with the panel shut (gb-rust: *"a breakpoint is a standing order, not a
-  view"*, `main.rs:1197`); a hit pauses the game and opens the panel on the CPU view.
+  it"*). A running trace (§3.6) takes the same instruction-stepping path with no breakpoint armed, because
+  a record needs every instruction boundary. Breakpoints stay armed with the panel shut (gb-rust: *"a
+  breakpoint is a standing order, not a view"*, `main.rs:1197`); a hit pauses the game and opens the panel
+  on the CPU view.
 - The breakpoint list is in-session only: not in `config.toml`, not in a save state (gb-rust
   `Watches` doc: *"because a breakpoint describes the person at the keyboard, not the machine"*,
   `debugger.rs:466`).
@@ -101,6 +105,8 @@ each frame completes, on a synthesized cartridge, same checksum after every fram
 `peek_has_no_side_effects` — `peek` every address of `$00:0000-$00:FFFF` and `$7E:0000-$7F:FFFF` between two
 frames, then compare the encoded state and the next frame's checksum with a machine that was not peeked.
 Movies (13) and rewind (11) are unaffected: a breakpoint pauses, and a paused frame is not a frame.
+The instruction trace (§3.6) also only reads, and `trace_does_not_change_the_checksum_*` in
+`tests/debugger.rs` proves a traced frame is the frame the game would have run untraced.
 
 ### 3.4 Where it lives, and the frozen surface — changed deliberately
 
@@ -129,14 +135,36 @@ Movies (13) and rewind (11) are unaffected: a breakpoint pauses, and a paused fr
   *"`F2`, `F3`, `F4`, `F8`, `F9` and `H` stay free"*). Refused while the drawer is open, always allowed to
   close (gb-rust `Debugger::toggle`). Inside the panel: `Tab`, `Space`, `N`, `B`, `D`, `G`, hex digits,
   `Enter`, `Backspace`, `Esc` (cancel the address, then close), arrows, `PgUp/PgDn` — gb-rust's list
-  (`src/main.rs:2704-2737`). The panel owns those keys, so none reaches the pad.
+  (`src/main.rs:2704-2737`) — plus `T` for the instruction trace and `S` for the RAM search (#48). The
+  panel owns those keys, so none reaches the pad.
 - **Holding the machine:** while the panel is open the game is held, and `Space`/`N` step it; closing the
   panel resumes only what the panel stopped (gb-rust: *"closing it resumes only what it stopped and never a
   `P` the player pressed first"*).
 - **Menu:** `Game > Debugger (F3)` — an action row that closes the drawer and opens the panel.
-- **Bar:** `DEBUG` after the title while the panel is open; `BRK n` while `n` breakpoints are armed; a hit
+- **Bar:** `DEBUG` after the title while the panel is open; `BRK n` while `n` breakpoints are armed;
+  `TRACE` while a trace runs, `TRACE FULL` once its file has reached its cap (§3.6); a hit
   is the notice `breakpoint $00:8123` (gb-rust's wording, `main.rs:1649`).
 - **Config:** none — the panel is in-session.
+
+### 3.6 The instruction trace (#48)
+
+- `T` starts and stops a trace. Every instruction the panel steps (`Space`, `N`) and every instruction
+  of a frame the game runs is recorded as one line — `$8000 E8  INX  A=00 X=01 f=nv fr 12`
+  (`app/tendyemu/src/trace.rs`'s `line`). A traced frame therefore runs one `Cpu::step` at a time
+  (§3.2's trade), which is why hardcore mode (#52) refuses a trace.
+- The **Trace** tab shows the newest `TRACE_ROWS` (40) records, oldest first — one fewer while the cap
+  row below shows. An empty trace says `trace on - step or run to record`, or `trace off - T starts one`.
+- The ring keeps `CAPACITY` (512) records and drops the oldest. The trace also writes `trace.log` beside
+  the config, recreated at each start; that file stops at `FILE_CAP` (128 KiB) on a whole-line boundary,
+  and the tab then adds `file stopped at 128 KiB, the ring keeps recording` because the ring records on
+  without it.
+- A running trace takes every instruction through the stepping path, so the bar says `TRACE FULL` once the
+  file is capped (§3.5), and stopping says `trace off, N line(s) recorded, file stopped at 128 KiB`. The
+  count `N` is every record taken, not only those the file kept.
+- The trace outlives the panel: closing `F3` leaves it recording. `T` stops it, opening another game
+  clears it, and hardcore mode stops it (#52). It is not in `config.toml` and not in a save state.
+- It only reads: records are built from the side-effect-free `debug_cpu` and `debug_disasm`, so a traced
+  frame is the frame the game would have run untraced (§3.3).
 
 ## 4. What we do not build
 
@@ -144,8 +172,9 @@ Movies (13) and rewind (11) are unaffected: a breakpoint pauses, and a paused fr
 - No read/write (data) breakpoints, no conditional breakpoints, no step-over/step-out, no call stack.
 - No SPC700 debugger (APU RAM is viewable as bytes; the SPC trace tool `tests/spc_trace.rs` stays the APU's
   instrument).
-- No tile, tile-map or sprite pictures (gb-rust's three PPU views); no symbol files; no trace log in the
-  window (`--trace`-style tools are not promised by `SPEC.md` §3).
+- No tile, tile-map or sprite pictures (gb-rust's three PPU views); no symbol files; no
+  `--trace-pc`-style command-line flags (`SPEC.md` §3 promises none) — §3.6's panel trace and its
+  `trace.log` are the trace this front end offers.
 - No coprocessor registers (01-08 own their chips).
 
 ## 5. Acceptance
@@ -184,7 +213,7 @@ Movies (13) and rewind (11) are unaffected: a breakpoint pauses, and a paused fr
 - **Risk:** the `finish_frame` refactor touches the one frame loop in the crate; acceptance 6's sweep is the
   guard.
 - **Risk:** breakpoint frames run ~one `Cpu::step` call per instruction through the trait, slower than
-  `run_frame`; only while breakpoints are armed (gb-rust measured the same trade).
+  `run_frame`; only while breakpoints are armed or a trace is on (gb-rust measured the same trade).
 
 Size: L
 Depends on: none
