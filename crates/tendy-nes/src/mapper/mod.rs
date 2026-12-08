@@ -24,6 +24,7 @@ pub mod nina;
 pub mod nina_hes;
 pub mod nrom;
 pub mod quattro;
+pub mod rambo1;
 pub mod sunsoft4;
 pub mod sunsoft_latch;
 pub mod tqrom;
@@ -65,6 +66,7 @@ use nina::Nina;
 use nina_hes::NinaHes;
 use nrom::Nrom;
 use quattro::Quattro;
+use rambo1::Rambo1;
 use sunsoft_latch::{Sunsoft1, Sunsoft2};
 use sunsoft4::Sunsoft4;
 use tqrom::Tqrom;
@@ -78,8 +80,8 @@ use vrc7::Vrc7;
 use vs::Vs;
 
 /// Parse an iNES file and build the mapper for it (mappers 0-5, 7, 9-11, 13, 19, 21-26, 30, 34, 38,
-/// 41, 47, 66, 68, 69, 71, 78, 79, 85, 87, 93, 94, 99, 105, 111, 113, 118, 119, 140, 152, 180, 184,
-/// 185, 210, 228 and 232).
+/// 41, 47, 64, 66, 68, 69, 71, 78, 79, 85, 87, 93, 94, 99, 105, 111, 113, 118, 119, 140, 152, 180,
+/// 184, 185, 210, 228 and 232).
 pub fn load(bytes: &[u8]) -> Result<Box<dyn Mapper>, CartError> {
     build(split(bytes)?)
 }
@@ -105,6 +107,8 @@ pub fn build(rom: RomData) -> Result<Box<dyn Mapper>, CartError> {
         2 => Ok(Box::new(Uxrom::new(rom))),
         3 => Ok(Box::new(Cnrom::new(rom))),
         4 => Ok(Box::new(Mmc3::new(rom))),
+        // Mapper 64: Tengen RAMBO-1.
+        64 => Ok(Box::new(Rambo1::new(rom))),
         5 => Ok(Box::new(Mmc5::new(rom))),
         7 => Ok(Box::new(Axrom::new(rom))),
         9 => Ok(Box::new(Mmc2Mmc4::new(rom, false))),
