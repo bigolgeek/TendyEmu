@@ -19,6 +19,7 @@ pub mod mmc3;
 pub mod mmc5;
 pub mod nina;
 pub mod nrom;
+pub mod quattro;
 pub mod sunsoft_latch;
 pub mod unrom_variants;
 pub mod unrom512;
@@ -52,6 +53,7 @@ use mmc5::Mmc5;
 use n163::{Namco163, Namco340};
 use nina::Nina;
 use nrom::Nrom;
+use quattro::Quattro;
 use sunsoft_latch::{Sunsoft1, Sunsoft2};
 use unrom_variants::{Un1rom, UnromInverted};
 use unrom512::Unrom512;
@@ -62,7 +64,7 @@ use vrc7::Vrc7;
 use vs::Vs;
 
 /// Parse an iNES file and build the mapper for it (mappers 0-5, 7, 9-11, 13, 19, 21-26, 30, 34, 38,
-/// 66, 69, 71, 78, 79, 85, 87, 93, 94, 99, 111, 140, 152, 180, 184, 185, 210 and 228).
+/// 66, 69, 71, 78, 79, 85, 87, 93, 94, 99, 111, 140, 152, 180, 184, 185, 210, 228 and 232).
 pub fn load(bytes: &[u8]) -> Result<Box<dyn Mapper>, CartError> {
     build(split(bytes)?)
 }
@@ -132,6 +134,8 @@ pub fn build(rom: RomData) -> Result<Box<dyn Mapper>, CartError> {
         180 => Ok(Box::new(UnromInverted::new(rom))),
         184 => Ok(Box::new(Sunsoft1::new(rom))),
         185 => Ok(Box::new(CnromSecurity::new(rom))),
+        // Mapper 232 is the Camerica board with a 64 KB super-bank register above its 16 KB one.
+        232 => Ok(Box::new(Quattro::new(rom))),
         m => Err(CartError::UnsupportedMapper(m)),
     }
 }
@@ -316,6 +320,34 @@ mod tests {
     #[test]
     fn bad_file_is_error() {
         assert!(matches!(load(&[0u8; 8]), Err(CartError::TooShort)));
+    }
+
+    /// Mapper 232 (the "Quattro" board, nesdev "INES Mapper 071"): `$8000-$BFFF` picks a 64 KB
+    /// block with bits 3-4, `$C000-$FFFF` a 16 KB page inside it with bits 0-1, and `$C000-$FFFF`
+    /// fixes the block's own last page, not the image's.
+    #[test]
+    fn loads_mapper_232_quattro_super_banks() {
+        let mut v = rom(16, 0, 0x80, 0xE0);
+        for bank in 0..16 {
+            v[16 + bank * 0x4000] = bank as u8;
+        }
+        let mut m = load(&v).unwrap();
+
+        assert_eq!(m.cpu_read(0x8000), 0, "power-on: block 0, page 0");
+        assert_eq!(m.cpu_read(0xC000), 3, "the block's last page");
+        m.cpu_write(0xC000, 0x02);
+        assert_eq!(m.cpu_read(0x8000), 2, "page 2 of block 0");
+        assert_eq!(
+            m.cpu_read(0xC000),
+            3,
+            "the fixed page ignores the page register"
+        );
+        m.cpu_write(0x8000, 0x08);
+        assert_eq!(m.cpu_read(0x8000), 6, "page 2 of block 1");
+        assert_eq!(m.cpu_read(0xC000), 7, "the block's last page moved with it");
+        m.cpu_write(0x8000, 0x10);
+        assert_eq!(m.cpu_read(0x8000), 10);
+        assert_eq!(m.cpu_read(0xC000), 11);
     }
 
     #[test]
