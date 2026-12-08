@@ -18,7 +18,12 @@ use tendy_snes::machine::Machine;
 
 /// A Super FX cartridge: 32 KiB of Game Pak RAM (no extended header), `$FFD6 = chipset`.
 fn gsu_machine(chipset: u8) -> Machine {
-    let rom = common::synth_cart(Board::LoRom, 0x8000, chipset, 0, &[0xEA]);
+    gsu_machine_with_rom_byte(chipset, 0xEA)
+}
+
+/// The same, with `byte` sitting at ROM offset 3 (just past the reset stub's `jmp`).
+fn gsu_machine_with_rom_byte(chipset: u8, byte: u8) -> Machine {
+    let rom = common::synth_cart(Board::LoRom, 0x8000, chipset, 0, &[byte]);
     let cart = Cartridge::new(rom).expect("a Super FX image loads");
     assert!(
         matches!(cart.chip, Chip::Gsu(_)),
@@ -603,13 +608,68 @@ fn getbh_and_getbl_keep_the_other_half() {
             0xFE, 0x00, 0x80, // IWT R14,#8000h
             0x3F, 0xDF, // ROMB
             0xF0, 0xAA, 0xAA, // IWT R0,#AAAAh
-            0x3D, 0xEF, // GETBH: R0 = (R0 AND 00FFh) OR (buffer << 8)
+            0x3D,
+            0xEF, // GETBH: R0 = (Sreg AND 00FFh) OR (buffer << 8); here Sreg = Dreg = R0
             0x00, // STOP
         ],
     );
     start(&mut machine, 0);
     run(&mut machine, 64);
     assert_eq!(get_reg(&mut machine, 0), 0x4CAA);
+}
+
+#[test]
+fn getbh_takes_its_low_half_from_the_source_register() {
+    // The manual's example: buffer 75h, Sreg R2 = 4ABDh, Dreg R6 -> 75BDh.
+    let mut machine = gsu_machine_with_rom_byte(0x14, 0x75);
+    load_program(
+        &mut machine,
+        &[
+            0xF0, 0x00, 0x00, // IWT R0,#0000h (the ROMBR this program selects)
+            0xFE, 0x03, 0x80, // IWT R14,#8003h: the ROM buffer reads ROM[3] = 75h
+            0x3F, 0xDF, // ROMB: ROMBR = R0 = 0
+            0xF2, 0xBD, 0x4A, // IWT R2,#4ABDh
+            0xB2, // FROM R2: Sreg = R2
+            0x16, // TO R6: Dreg = R6
+            0x3D, 0xEF, // GETBH: R6 = 75BDh
+            0x00, // STOP
+        ],
+    );
+    start(&mut machine, 0);
+    run(&mut machine, 64);
+    assert_eq!(get_reg(&mut machine, 6), 0x75BD);
+    assert_eq!(
+        get_reg(&mut machine, 2),
+        0x4ABD,
+        "the source is not written"
+    );
+}
+
+#[test]
+fn getbl_takes_its_high_half_from_the_source_register() {
+    // The same example through GETBL: R6 = 4A75h.
+    let mut machine = gsu_machine_with_rom_byte(0x14, 0x75);
+    load_program(
+        &mut machine,
+        &[
+            0xF0, 0x00, 0x00, // IWT R0,#0000h
+            0xFE, 0x03, 0x80, // IWT R14,#8003h: the ROM buffer reads ROM[3] = 75h
+            0x3F, 0xDF, // ROMB
+            0xF2, 0xBD, 0x4A, // IWT R2,#4ABDh
+            0xB2, // FROM R2: Sreg = R2
+            0x16, // TO R6: Dreg = R6
+            0x3E, 0xEF, // GETBL: R6 = 4A75h
+            0x00, // STOP
+        ],
+    );
+    start(&mut machine, 0);
+    run(&mut machine, 64);
+    assert_eq!(get_reg(&mut machine, 6), 0x4A75);
+    assert_eq!(
+        get_reg(&mut machine, 2),
+        0x4ABD,
+        "the source is not written"
+    );
 }
 
 #[test]
