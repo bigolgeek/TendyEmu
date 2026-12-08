@@ -17,6 +17,7 @@ pub mod mmc1;
 pub mod mmc2_mmc4;
 pub mod mmc3;
 pub mod mmc5;
+pub mod nes_qj;
 pub mod nina;
 pub mod nrom;
 pub mod sunsoft_latch;
@@ -52,6 +53,7 @@ use mmc2_mmc4::Mmc2Mmc4;
 use mmc3::Mmc3;
 use mmc5::Mmc5;
 use n163::{Namco163, Namco340};
+use nes_qj::NesQj;
 use nina::Nina;
 use nrom::Nrom;
 use sunsoft_latch::{Sunsoft1, Sunsoft2};
@@ -66,7 +68,7 @@ use vrc7::Vrc7;
 use vs::Vs;
 
 /// Parse an iNES file and build the mapper for it (mappers 0-5, 7, 9-11, 13, 19, 21-26, 30, 34, 38,
-/// 66, 69, 71, 78, 79, 85, 87, 93, 94, 99, 111, 118, 119, 140, 152, 180, 184, 185, 210 and
+/// 47, 66, 69, 71, 78, 79, 85, 87, 93, 94, 99, 111, 118, 119, 140, 152, 180, 184, 185, 210 and
 /// 228).
 pub fn load(bytes: &[u8]) -> Result<Box<dyn Mapper>, CartError> {
     build(split(bytes)?)
@@ -101,6 +103,9 @@ pub fn build(rom: RomData) -> Result<Box<dyn Mapper>, CartError> {
         21 | 22 | 23 | 25 => Ok(Box::new(Vrc2_4::new(rom))),
         24 | 26 => Ok(Box::new(Vrc6::new(rom))),
         30 => Ok(Box::new(Unrom512::new(rom))),
+        // Mapper 47: an MMC3 two-in-one multicart, one 128 KB block per game and the block
+        // register in the RAM window (nesdev "INES Mapper 047").
+        47 => Ok(Box::new(NesQj::new(rom))),
         19 => Ok(Box::new(Namco163::new(rom))),
         69 => Ok(Box::new(Fme7::new(rom))),
         85 => Ok(Box::new(Vrc7::new(rom))),
