@@ -33,11 +33,6 @@ impl Gsu {
         self.sfr & B != 0
     }
 
-    /// The register a `Dreg` selects.
-    fn dreg_value(&self) -> u16 {
-        self.r[usize::from(self.dreg & 0x0F)]
-    }
-
     /// The register a `Sreg` selects.
     fn sreg_value(&self) -> u16 {
         self.r[usize::from(self.sreg & 0x0F)]
@@ -247,12 +242,19 @@ impl Gsu {
                 let value = u16::from(self.rom_buffer());
                 self.write_dreg(value);
             }
+            // `GETBH` fills the high half from the ROM buffer and takes the low half from the
+            // *source* register: SNES Development Manual Book II, "GETBH", pp. 2-9-51..54 —
+            // "loads one byte from the ROM buffer into the high byte of the destination register
+            // and the low byte of the source register into the low byte of the destination
+            // register" (buffer 75h, Sreg R2 = 4ABDh -> R6 = 75BDh).
             Op::GetBh => {
-                let value = (self.dreg_value() & 0x00FF) | (u16::from(self.rom_buffer()) << 8);
+                let value = (self.sreg_value() & 0x00FF) | (u16::from(self.rom_buffer()) << 8);
                 self.write_dreg(value);
             }
+            // `GETBL` is the mirror image — "GETBL also loads the high byte of the source register
+            // into the high byte of the destination register" (same section) — R6 = 4A75h.
             Op::GetBl => {
-                let value = (self.dreg_value() & 0xFF00) | u16::from(self.rom_buffer());
+                let value = (self.sreg_value() & 0xFF00) | u16::from(self.rom_buffer());
                 self.write_dreg(value);
             }
             Op::GetBs => {
