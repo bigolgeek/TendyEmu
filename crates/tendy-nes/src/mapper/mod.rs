@@ -19,6 +19,7 @@ pub mod mmc3;
 pub mod mmc5;
 pub mod nina;
 pub mod nrom;
+pub mod rambo1;
 pub mod sunsoft_latch;
 pub mod unrom_variants;
 pub mod unrom512;
@@ -52,6 +53,7 @@ use mmc5::Mmc5;
 use n163::{Namco163, Namco340};
 use nina::Nina;
 use nrom::Nrom;
+use rambo1::Rambo1;
 use sunsoft_latch::{Sunsoft1, Sunsoft2};
 use unrom_variants::{Un1rom, UnromInverted};
 use unrom512::Unrom512;
@@ -88,6 +90,8 @@ pub fn build(rom: RomData) -> Result<Box<dyn Mapper>, CartError> {
         2 => Ok(Box::new(Uxrom::new(rom))),
         3 => Ok(Box::new(Cnrom::new(rom))),
         4 => Ok(Box::new(Mmc3::new(rom))),
+        // Mapper 64: Tengen RAMBO-1.
+        64 => Ok(Box::new(Rambo1::new(rom))),
         5 => Ok(Box::new(Mmc5::new(rom))),
         7 => Ok(Box::new(Axrom::new(rom))),
         9 => Ok(Box::new(Mmc2Mmc4::new(rom, false))),
