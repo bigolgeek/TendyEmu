@@ -19,6 +19,7 @@ pub mod mmc3;
 pub mod mmc5;
 pub mod nina;
 pub mod nrom;
+pub mod sunsoft4;
 pub mod sunsoft_latch;
 pub mod unrom_variants;
 pub mod unrom512;
@@ -53,6 +54,7 @@ use n163::{Namco163, Namco340};
 use nina::Nina;
 use nrom::Nrom;
 use sunsoft_latch::{Sunsoft1, Sunsoft2};
+use sunsoft4::Sunsoft4;
 use unrom_variants::{Un1rom, UnromInverted};
 use unrom512::Unrom512;
 use uxrom::Uxrom;
@@ -62,7 +64,7 @@ use vrc7::Vrc7;
 use vs::Vs;
 
 /// Parse an iNES file and build the mapper for it (mappers 0-5, 7, 9-11, 13, 19, 21-26, 30, 34, 38,
-/// 66, 69, 71, 78, 79, 85, 87, 93, 94, 99, 111, 140, 152, 180, 184, 185, 210 and 228).
+/// 66, 68, 69, 71, 78, 79, 85, 87, 93, 94, 99, 111, 140, 152, 180, 184, 185, 210 and 228).
 pub fn load(bytes: &[u8]) -> Result<Box<dyn Mapper>, CartError> {
     build(split(bytes)?)
 }
@@ -97,6 +99,7 @@ pub fn build(rom: RomData) -> Result<Box<dyn Mapper>, CartError> {
         24 | 26 => Ok(Box::new(Vrc6::new(rom))),
         30 => Ok(Box::new(Unrom512::new(rom))),
         19 => Ok(Box::new(Namco163::new(rom))),
+        68 => Ok(Box::new(Sunsoft4::new(rom))),
         69 => Ok(Box::new(Fme7::new(rom))),
         85 => Ok(Box::new(Vrc7::new(rom))),
         210 => Ok(Box::new(Namco340::new(rom))),
