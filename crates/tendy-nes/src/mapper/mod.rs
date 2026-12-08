@@ -19,6 +19,7 @@ pub mod mmc2_mmc4;
 pub mod mmc3;
 pub mod mmc5;
 pub mod nina;
+pub mod nina_hes;
 pub mod nrom;
 pub mod quattro;
 pub mod sunsoft_latch;
@@ -54,6 +55,7 @@ use mmc3::Mmc3;
 use mmc5::Mmc5;
 use n163::{Namco163, Namco340};
 use nina::Nina;
+use nina_hes::NinaHes;
 use nrom::Nrom;
 use quattro::Quattro;
 use sunsoft_latch::{Sunsoft1, Sunsoft2};
@@ -66,7 +68,8 @@ use vrc7::Vrc7;
 use vs::Vs;
 
 /// Parse an iNES file and build the mapper for it (mappers 0-5, 7, 9-11, 13, 19, 21-26, 30, 34, 38,
-/// 41, 66, 69, 71, 78, 79, 85, 87, 93, 94, 99, 111, 140, 152, 180, 184, 185, 210, 228 and 232).
+/// 41, 66, 69, 71, 78, 79, 85, 87, 93, 94, 99, 111, 113, 140, 152, 180, 184, 185, 210, 228 and
+/// 232).
 pub fn load(bytes: &[u8]) -> Result<Box<dyn Mapper>, CartError> {
     build(split(bytes)?)
 }
@@ -138,6 +141,8 @@ pub fn build(rom: RomData) -> Result<Box<dyn Mapper>, CartError> {
         185 => Ok(Box::new(CnromSecurity::new(rom))),
         // Mapper 41's register is decoded from the write address inside $6000-$67FF.
         41 => Ok(Box::new(Caltron::new(rom))),
+        // Mapper 113 is the NINA latch with a wider byte: mirroring, three PRG bits, four CHR bits.
+        113 => Ok(Box::new(NinaHes::new(rom))),
         // Mapper 232 is the Camerica board with a 64 KB super-bank register above its 16 KB one.
         232 => Ok(Box::new(Quattro::new(rom))),
         m => Err(CartError::UnsupportedMapper(m)),
@@ -399,6 +404,39 @@ mod tests {
             0x41,
             "the blocked write changes nothing"
         );
+    }
+
+    /// Mapper 113 (HES NTD-8, nesdev "INES Mapper 113"): one register in `$4100-$5FFF` whose byte
+    /// is `MCPP PCCC` — mirroring, the CHR bank's top bit, the 3-bit PRG bank and the CHR bank's
+    /// bottom bits.
+    #[test]
+    fn loads_mapper_113_hes_nina() {
+        let mut v = rom(4, 16, 0x10, 0x70);
+        for bank in 0..2 {
+            v[16 + bank * 0x8000] = bank as u8;
+        }
+        for bank in 0..16 {
+            v[16 + 4 * 0x4000 + bank * 0x2000] = 0x40 + bank as u8;
+        }
+        let mut m = load(&v).unwrap();
+
+        assert_eq!(m.cpu_read(0x8000), 0, "power-on: PRG bank 0");
+        assert_eq!(m.ppu_read(0x0000), 0x40, "power-on: CHR bank 0");
+        assert_eq!(
+            m.mirroring(),
+            Mirroring::Horizontal,
+            "the header's arrangement"
+        );
+        m.cpu_write(0x4100, 0x49); // PRG 1, CHR 8|1 = 9, horizontal
+        assert_eq!(m.cpu_read(0x8000), 1);
+        assert_eq!(m.ppu_read(0x0000), 0x49);
+        m.cpu_write(0x5101, 0xC1); // the same decode: vertical, CHR 8|1, PRG 0
+        assert_eq!(m.mirroring(), Mirroring::Vertical);
+        assert_eq!(m.cpu_read(0x8000), 0);
+        assert_eq!(m.ppu_read(0x0000), 0x49);
+        m.cpu_write(0x4000, 0xFF); // outside the decode
+        assert_eq!(m.cpu_read(0x8000), 0);
+        assert_eq!(m.mirroring(), Mirroring::Vertical);
     }
 
     #[test]
