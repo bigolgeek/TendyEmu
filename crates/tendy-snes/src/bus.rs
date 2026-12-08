@@ -1008,8 +1008,9 @@ impl Bus {
     /// moves are copied in and out. A GP-DMA pauses the CPU, not the picture: fullsnes `420Bh -
     /// MDMAEN` says "The CPU is paused during the transfer. The transfer can be interrupted by
     /// H-DMA transfers.", and "SNES DMA and HDMA Start/Enable Registers" says "HDMA has higher prio
-    /// than DMA". A 10752-byte transfer at "fixed 8 master cycles per byte" is 63 scanlines, so it
-    /// always covers the next frame's V=0 ("H=6, V=0 reload HDMA registers") and its first lines.
+    /// than DMA". A 10752-byte transfer at "fixed 8 master cycles per byte" is 63 scanlines, so one
+    /// started in v-blank covers the next frame's V=0 ("H=6, V=0 reload HDMA registers") and its
+    /// first lines.
     fn start_gpdma(&mut self, mask: u8) {
         let mut dma = self.dma.clone();
         dma.mdmaen |= mask;
