@@ -53,7 +53,8 @@ impl NesEvent {
             prg_ram: vec![0; 0x2000],
             shift: 0,
             count: 0,
-            // MMC1's documented power-on value: PRG mode 3, the last 16 KiB bank fixed at $C000.
+            // PRG mode powers on as 3 (nesdev MMC1, Control); mirroring and CHR mode are taken as
+            // 0, which NWC sets itself.
             control: 0x0C,
             a_reg: 0,
             b_reg: 0,
@@ -66,9 +67,9 @@ impl NesEvent {
         }
     }
 
-    /// The counter value that raises the IRQ: `$20000000 | (DIP << 25)` (§ Disch Notes, the
-    /// `[1 D C B A x...]` value), i.e. six and a quarter minutes of M2 cycles at the tournament
-    /// setting.
+    /// The counter value that raises the IRQ: `$20000000 | DIP`, where `DIP` is already pre-shifted
+    /// to bit 27 of the `[1 D C B A x...]` value (§ Disch Notes), i.e. six and a quarter minutes of
+    /// M2 cycles at the tournament setting.
     fn threshold() -> u32 {
         0x2000_0000 | DIP
     }
@@ -92,7 +93,10 @@ impl NesEvent {
     fn prg_offset(&self, addr: u16) -> usize {
         if !self.unlocked {
             // "On powerup and reset, the first 32k of PRG ... is selected at $8000 no matter what"
-            // (§ Disch Notes, Powerup / Reset / Initialization).
+            // (§ Disch Notes, Powerup / Reset / Initialization). The same page wires PRG A14 to
+            // both chips, so a 16+16 control mode plus an $E000 write could move the first window
+            // before the timer unlocks; the code ignores both here because NWC unlocks within its
+            // first second.
             return usize::from(addr & 0x7FFF) % self.prg.len();
         }
         if self.a_reg & 0x08 == 0 {
@@ -326,6 +330,11 @@ mod tests {
         // The first 32 KiB is hardwired until the 0-then-1 sequence on $A000 bit 4.
         assert_eq!(m.cpu_read(0x8000), 0);
         assert_eq!(m.cpu_read(0xC000), 1);
+        // A bit-4 = 1 write on its own must not unlock anything: only the 0-then-1 sequence does.
+        // AA = 2, so a premature unlock would read banks 4/5 instead of the hardwired 0/1.
+        latch(&mut *m, 0xA000, 0x14); // I=1, O=0, AA=2, with no run write before it
+        assert_eq!(m.cpu_read(0x8000), 0, "the reset alone did not unlock");
+        assert_eq!(m.cpu_read(0xC000), 1);
         latch(&mut *m, 0xA000, 0x08); // I=0, O=1: a run write, not an unlock
         assert_eq!(m.cpu_read(0x8000), 0, "still the hardwired first 32 KiB");
         latch(&mut *m, 0xA000, 0x00); // I=0, O=0, bank 0
@@ -349,6 +358,31 @@ mod tests {
         latch(&mut *m, 0x8000, 0x04); // PRG mode 1: 32 KiB at bank B>>1
         assert_eq!(m.cpu_read(0x8000), 8);
         assert_eq!(m.cpu_read(0xC000), 9);
+    }
+
+    #[test]
+    fn a_write_one_cycle_after_another_is_ignored() {
+        let mut m = crate::mapper::load(&rom()).unwrap();
+
+        // Five serial bits for control $03 (PRG mode 0, horizontal mirroring), the first of them
+        // followed one CPU cycle later by a second write. The MMC1 ignores that one, so the bits
+        // stay 1,1,0,0,0; had it landed they would be 1,0,1,0,0 and the control value $05.
+        m.cpu_write(0x8000, 0x80);
+        m.cpu_clock();
+        m.cpu_clock();
+        m.cpu_write(0x8000, 0x01);
+        m.cpu_clock();
+        m.cpu_write(0x8000, 0x00); // one CPU cycle after the write above: ignored
+        for bit in 1..5 {
+            m.cpu_clock();
+            m.cpu_clock();
+            m.cpu_write(0x8000, (0x03u8 >> bit) & 0x01);
+        }
+        assert_eq!(
+            m.mirroring(),
+            Mirroring::Horizontal,
+            "the write one cycle after another never entered the shift register"
+        );
     }
 
     #[test]
