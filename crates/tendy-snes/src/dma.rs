@@ -268,7 +268,7 @@ pub trait BusPort {
     fn begin_dma(&mut self) {}
     /// One general-purpose channel is about to move its first byte: `a1t` is the start address as
     /// software set it, before the loop steps it, and `channel` its number (spec 04 §3.2: a chip
-    /// cannot read `$43xx` itself while the controller is moved out of the bus).
+    /// cannot read `$43xx` itself: the transfer runs on a copy of the controller).
     fn dma_channel_start(&mut self, _channel: u8, _a1t: Addr) {}
     /// That channel's transfer has ended.
     fn dma_channel_end(&mut self, _channel: u8) {}
