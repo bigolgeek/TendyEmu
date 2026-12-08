@@ -20,6 +20,7 @@ pub mod mmc5;
 pub mod nina;
 pub mod nrom;
 pub mod sunsoft_latch;
+pub mod txsrom;
 pub mod unrom_variants;
 pub mod unrom512;
 pub mod uxrom;
@@ -53,6 +54,7 @@ use n163::{Namco163, Namco340};
 use nina::Nina;
 use nrom::Nrom;
 use sunsoft_latch::{Sunsoft1, Sunsoft2};
+use txsrom::Txsrom;
 use unrom_variants::{Un1rom, UnromInverted};
 use unrom512::Unrom512;
 use uxrom::Uxrom;
@@ -62,7 +64,7 @@ use vrc7::Vrc7;
 use vs::Vs;
 
 /// Parse an iNES file and build the mapper for it (mappers 0-5, 7, 9-11, 13, 19, 21-26, 30, 34, 38,
-/// 66, 69, 71, 78, 79, 85, 87, 93, 94, 99, 111, 140, 152, 180, 184, 185, 210 and 228).
+/// 66, 69, 71, 78, 79, 85, 87, 93, 94, 99, 111, 118, 140, 152, 180, 184, 185, 210 and 228).
 pub fn load(bytes: &[u8]) -> Result<Box<dyn Mapper>, CartError> {
     build(split(bytes)?)
 }
@@ -123,6 +125,9 @@ pub fn build(rom: RomData) -> Result<Box<dyn Mapper>, CartError> {
         // GTROM has no CHR-ROM to read.
         111 if rom.chr_is_ram => Ok(Box::new(Gtrom::new(rom))),
         111 => Ok(Box::new(Mmc1::new(rom))),
+        // Mapper 118: TKSROM and TLSROM, an MMC3 whose CHR A17 drives CIRAM A10 (nesdev
+        // "INES Mapper 118").
+        118 => Ok(Box::new(Txsrom::new(rom))),
         140 => Ok(Box::new(GnromMoved::new(rom, gnrom_moved::Kind::JalecoJf))),
         152 => Ok(Box::new(CnromUnrom::new(
             rom,
