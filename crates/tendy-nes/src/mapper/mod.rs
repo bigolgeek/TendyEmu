@@ -2,6 +2,7 @@ pub mod action52;
 pub mod axrom;
 pub mod bnrom;
 pub mod camerica;
+pub mod caltron;
 pub mod cnrom;
 pub mod cnrom_security;
 pub mod cnrom_unrom;
@@ -35,6 +36,7 @@ use crate::cart::{CartError, Mapper, RomData, split};
 use action52::Action52;
 use axrom::Axrom;
 use bnrom::Bnrom;
+use caltron::Caltron;
 use camerica::Camerica;
 use cnrom::Cnrom;
 use cnrom_security::CnromSecurity;
@@ -64,7 +66,7 @@ use vrc7::Vrc7;
 use vs::Vs;
 
 /// Parse an iNES file and build the mapper for it (mappers 0-5, 7, 9-11, 13, 19, 21-26, 30, 34, 38,
-/// 66, 69, 71, 78, 79, 85, 87, 93, 94, 99, 111, 140, 152, 180, 184, 185, 210, 228 and 232).
+/// 41, 66, 69, 71, 78, 79, 85, 87, 93, 94, 99, 111, 140, 152, 180, 184, 185, 210, 228 and 232).
 pub fn load(bytes: &[u8]) -> Result<Box<dyn Mapper>, CartError> {
     build(split(bytes)?)
 }
@@ -134,6 +136,8 @@ pub fn build(rom: RomData) -> Result<Box<dyn Mapper>, CartError> {
         180 => Ok(Box::new(UnromInverted::new(rom))),
         184 => Ok(Box::new(Sunsoft1::new(rom))),
         185 => Ok(Box::new(CnromSecurity::new(rom))),
+        // Mapper 41's register is decoded from the write address inside $6000-$67FF.
+        41 => Ok(Box::new(Caltron::new(rom))),
         // Mapper 232 is the Camerica board with a 64 KB super-bank register above its 16 KB one.
         232 => Ok(Box::new(Quattro::new(rom))),
         m => Err(CartError::UnsupportedMapper(m)),
@@ -348,6 +352,53 @@ mod tests {
         m.cpu_write(0x8000, 0x10);
         assert_eq!(m.cpu_read(0x8000), 10);
         assert_eq!(m.cpu_read(0xC000), 11);
+    }
+
+    /// Mapper 41 (Caltron multicart, nesdev "INES Mapper 041"): the `$6000-$67FF` register is the
+    /// address's low six bits — A0-A2 the 32 KB PRG bank, A3-A4 CHR bank bits 2-3, A5 the
+    /// mirroring — and `$8000-$FFFF` supplies CHR bank bits 0-1 from the byte written, ANDed with
+    /// the PRG byte there (the inner register's bus conflict), only while A2 was last set.
+    #[test]
+    fn loads_mapper_41_caltron_multicart() {
+        let mut v = rom(16, 16, 0x90, 0x20);
+        for bank in 0..8 {
+            let base = 16 + bank * 0x8000;
+            v[base..base + 4].fill(0xFF); // the bus-conflict byte at the inner register's address
+            v[base + 4] = bank as u8;
+        }
+        for bank in 0..16 {
+            v[16 + 16 * 0x4000 + bank * 0x2000] = 0x40 + bank as u8;
+        }
+        let mut m = load(&v).unwrap();
+
+        assert_eq!(m.cpu_read(0x8004), 0, "power-on: PRG bank 0");
+        assert_eq!(m.ppu_read(0x0000), 0x40, "power-on: CHR bank 0");
+        assert_eq!(m.mirroring(), Mirroring::Vertical, "both registers clear");
+        m.cpu_write(0x6004, 0x00); // A2: PRG bank 4 and the inner register open
+        assert_eq!(m.cpu_read(0x8004), 4);
+        m.cpu_write(0x6005, 0x00); // A0 and A2: PRG bank 5
+        assert_eq!(m.cpu_read(0x8004), 5);
+        m.cpu_write(0x8000, 0x02); // CHR bits 0-1, ANDed with the $FF there
+        assert_eq!(m.ppu_read(0x0000), 0x42);
+        m.cpu_write(0x8004, 0x03); // ANDed with the bank byte 0x05: CHR bits 0-1 = 1
+        assert_eq!(m.ppu_read(0x0000), 0x41);
+        m.cpu_write(0x6015, 0x00); // A0, A2 and A4: PRG 5, CHR bits 2-3 = 2
+        assert_eq!(m.ppu_read(0x0000), 0x49);
+        m.cpu_write(0x6035, 0x00); // A5: horizontal mirroring
+        assert_eq!(m.mirroring(), Mirroring::Horizontal);
+        assert_eq!(m.ppu_read(0x0000), 0x49, "A5 does not disturb the CHR bank");
+        m.cpu_write(0x6001, 0x00); // A2 clear: PRG bank 1, the inner register write-protected
+        assert_eq!(
+            m.ppu_read(0x0000),
+            0x41,
+            "the outer register's A3-A4 are the CHR bank's high bits"
+        );
+        m.cpu_write(0x8000, 0x03);
+        assert_eq!(
+            m.ppu_read(0x0000),
+            0x41,
+            "the blocked write changes nothing"
+        );
     }
 
     #[test]
