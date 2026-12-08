@@ -14,8 +14,8 @@ pub const STATE_MAGIC: [u8; 4] = *b"N64S";
 ///
 /// Version 3 adds the VR4300 primary caches (`cache` section) and the pending load-use
 /// interlock register in the CPU section. Version 4 adds the RI auto-refresh phase
-/// (`refresh` section).
-pub const STATE_VERSION: u16 = 4;
+/// (`refresh` section). Version 5 adds the pending floating-point result register.
+pub const STATE_VERSION: u16 = 5;
 
 /// Why a `tendy-n64` state blob was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
