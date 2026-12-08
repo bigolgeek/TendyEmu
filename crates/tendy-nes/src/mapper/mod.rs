@@ -19,12 +19,15 @@ pub mod mmc2_mmc4;
 pub mod mmc3;
 pub mod mmc5;
 pub mod nes_event;
+pub mod nes_qj;
 pub mod nina;
 pub mod nina_hes;
 pub mod nrom;
 pub mod quattro;
 pub mod sunsoft4;
 pub mod sunsoft_latch;
+pub mod tqrom;
+pub mod txsrom;
 pub mod unrom_variants;
 pub mod unrom512;
 pub mod uxrom;
@@ -57,12 +60,15 @@ use mmc3::Mmc3;
 use mmc5::Mmc5;
 use n163::{Namco163, Namco340};
 use nes_event::NesEvent;
+use nes_qj::NesQj;
 use nina::Nina;
 use nina_hes::NinaHes;
 use nrom::Nrom;
 use quattro::Quattro;
 use sunsoft_latch::{Sunsoft1, Sunsoft2};
 use sunsoft4::Sunsoft4;
+use tqrom::Tqrom;
+use txsrom::Txsrom;
 use unrom_variants::{Un1rom, UnromInverted};
 use unrom512::Unrom512;
 use uxrom::Uxrom;
@@ -72,8 +78,8 @@ use vrc7::Vrc7;
 use vs::Vs;
 
 /// Parse an iNES file and build the mapper for it (mappers 0-5, 7, 9-11, 13, 19, 21-26, 30, 34, 38,
-/// 41, 66, 68, 69, 71, 78, 79, 85, 87, 93, 94, 99, 105, 111, 113, 140, 152, 180, 184, 185, 210,
-/// 228 and 232).
+/// 41, 47, 66, 68, 69, 71, 78, 79, 85, 87, 93, 94, 99, 105, 111, 113, 118, 119, 140, 152, 180, 184,
+/// 185, 210, 228 and 232).
 pub fn load(bytes: &[u8]) -> Result<Box<dyn Mapper>, CartError> {
     build(split(bytes)?)
 }
@@ -107,6 +113,9 @@ pub fn build(rom: RomData) -> Result<Box<dyn Mapper>, CartError> {
         21 | 22 | 23 | 25 => Ok(Box::new(Vrc2_4::new(rom))),
         24 | 26 => Ok(Box::new(Vrc6::new(rom))),
         30 => Ok(Box::new(Unrom512::new(rom))),
+        // Mapper 47: an MMC3 two-in-one multicart, one 128 KB block per game and the block
+        // register in the RAM window (nesdev "INES Mapper 047").
+        47 => Ok(Box::new(NesQj::new(rom))),
         19 => Ok(Box::new(Namco163::new(rom))),
         68 => Ok(Box::new(Sunsoft4::new(rom))),
         69 => Ok(Box::new(Fme7::new(rom))),
@@ -136,6 +145,12 @@ pub fn build(rom: RomData) -> Result<Box<dyn Mapper>, CartError> {
         // GTROM has no CHR-ROM to read.
         111 if rom.chr_is_ram => Ok(Box::new(Gtrom::new(rom))),
         111 => Ok(Box::new(Mmc1::new(rom))),
+        // Mapper 118: TKSROM and TLSROM, an MMC3 whose CHR A17 drives CIRAM A10 (nesdev
+        // "INES Mapper 118").
+        118 => Ok(Box::new(Txsrom::new(rom))),
+        // Mapper 119: TQROM, an MMC3 with a CHR ROM and a CHR RAM chip chosen per bank by the
+        // bank register's bit 6 (nesdev "INES Mapper 119").
+        119 => Ok(Box::new(Tqrom::new(rom))),
         140 => Ok(Box::new(GnromMoved::new(rom, gnrom_moved::Kind::JalecoJf))),
         152 => Ok(Box::new(CnromUnrom::new(
             rom,

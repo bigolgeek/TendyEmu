@@ -264,28 +264,39 @@ impl Mmc3 {
     /// Byte offset into CHR for a PPU address in 0x0000..=0x1FFF, in 1 KB banks. `bank_select`
     /// bit 7 swaps the two 4 KB halves before the register split is applied.
     fn chr_offset(&self, addr: u16) -> usize {
+        let a = self.chr_swapped(addr);
+        (usize::from(self.chr_bank_at(a)) % self.chr_bank_count()) * 0x400 + usize::from(a & 0x3FF)
+    }
+
+    /// `bank_select` bit 7's 4 KB half swap, so the rest of the CHR decode sees the register that
+    /// covers the address.
+    fn chr_swapped(&self, addr: u16) -> u16 {
         let off = addr & 0x1FFF;
-        let a = if self.bank_select & 0x80 != 0 {
+        if self.bank_select & 0x80 != 0 {
             off ^ 0x1000
         } else {
             off
-        };
-        let n = self.chr_bank_count();
-        let (bank, within) = if a < 0x0800 {
-            (
-                usize::from(self.regs[0] & 0xFE) + usize::from((a >> 10) & 1),
-                usize::from(a & 0x3FF),
-            )
+        }
+    }
+
+    /// The CHR bank number a swapped PPU address selects, before it is folded onto the memory's
+    /// size: 2 KB registers 0 and 1 keep their low bit clear and take the 1 KB half from A10, as
+    /// the chip's own A10 line does (nesdev's *MMC3*, "CHR Banks").
+    fn chr_bank_at(&self, a: u16) -> u8 {
+        if a < 0x0800 {
+            (self.regs[0] & 0xFE) | ((a >> 10) & 1) as u8
         } else if a < 0x1000 {
-            (
-                usize::from(self.regs[1] & 0xFE) + usize::from((a >> 10) & 1),
-                usize::from(a & 0x3FF),
-            )
+            (self.regs[1] & 0xFE) | ((a >> 10) & 1) as u8
         } else {
-            let slot = usize::from((a - 0x1000) >> 10);
-            (usize::from(self.regs[2 + slot]), usize::from(a & 0x3FF))
-        };
-        (bank % n) * 0x400 + within
+            self.regs[2 + usize::from((a - 0x1000) >> 10)]
+        }
+    }
+
+    /// The CHR bank number a 1 KB PPU window selects, before it is folded onto the memory's size.
+    /// Bit 7 is the chip's CHR A17 line and bit 6 TQROM's chip select; a board that wires either
+    /// to something other than the ROM reads it here. `slot` is the window index, `addr >> 10`.
+    pub fn chr_bank_number(&self, slot: usize) -> u8 {
+        self.chr_bank_at(self.chr_swapped((slot as u16) * 0x400))
     }
 }
 
