@@ -18,10 +18,12 @@ pub mod mmc1;
 pub mod mmc2_mmc4;
 pub mod mmc3;
 pub mod mmc5;
+pub mod nes_event;
 pub mod nina;
 pub mod nina_hes;
 pub mod nrom;
 pub mod quattro;
+pub mod sunsoft4;
 pub mod sunsoft_latch;
 pub mod unrom_variants;
 pub mod unrom512;
@@ -54,11 +56,13 @@ use mmc2_mmc4::Mmc2Mmc4;
 use mmc3::Mmc3;
 use mmc5::Mmc5;
 use n163::{Namco163, Namco340};
+use nes_event::NesEvent;
 use nina::Nina;
 use nina_hes::NinaHes;
 use nrom::Nrom;
 use quattro::Quattro;
 use sunsoft_latch::{Sunsoft1, Sunsoft2};
+use sunsoft4::Sunsoft4;
 use unrom_variants::{Un1rom, UnromInverted};
 use unrom512::Unrom512;
 use uxrom::Uxrom;
@@ -68,8 +72,8 @@ use vrc7::Vrc7;
 use vs::Vs;
 
 /// Parse an iNES file and build the mapper for it (mappers 0-5, 7, 9-11, 13, 19, 21-26, 30, 34, 38,
-/// 41, 66, 69, 71, 78, 79, 85, 87, 93, 94, 99, 111, 113, 140, 152, 180, 184, 185, 210, 228 and
-/// 232).
+/// 41, 66, 68, 69, 71, 78, 79, 85, 87, 93, 94, 99, 105, 111, 113, 140, 152, 180, 184, 185, 210,
+/// 228 and 232).
 pub fn load(bytes: &[u8]) -> Result<Box<dyn Mapper>, CartError> {
     build(split(bytes)?)
 }
@@ -104,6 +108,7 @@ pub fn build(rom: RomData) -> Result<Box<dyn Mapper>, CartError> {
         24 | 26 => Ok(Box::new(Vrc6::new(rom))),
         30 => Ok(Box::new(Unrom512::new(rom))),
         19 => Ok(Box::new(Namco163::new(rom))),
+        68 => Ok(Box::new(Sunsoft4::new(rom))),
         69 => Ok(Box::new(Fme7::new(rom))),
         85 => Ok(Box::new(Vrc7::new(rom))),
         210 => Ok(Box::new(Namco340::new(rom))),
@@ -124,6 +129,7 @@ pub fn build(rom: RomData) -> Result<Box<dyn Mapper>, CartError> {
         93 => Ok(Box::new(Sunsoft2::new(rom))),
         94 => Ok(Box::new(Un1rom::new(rom))),
         99 => Ok(Box::new(Vs::new(rom))),
+        105 => Ok(Box::new(NesEvent::new(rom))),
         // nesdev "INES Mapper 111" gives the number to two unrelated boards: GTROM, whose board has
         // CHR-RAM (the PRG image carries no CHR at all), and a Chinese MMC1 variant whose translation
         // has CHR-ROM. CHR-ROM therefore means the MMC1 variant; the two cannot be confused, because
