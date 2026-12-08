@@ -17,6 +17,7 @@ pub mod mmc1;
 pub mod mmc2_mmc4;
 pub mod mmc3;
 pub mod mmc5;
+pub mod nes_event;
 pub mod nina;
 pub mod nrom;
 pub mod sunsoft4;
@@ -51,6 +52,7 @@ use mmc2_mmc4::Mmc2Mmc4;
 use mmc3::Mmc3;
 use mmc5::Mmc5;
 use n163::{Namco163, Namco340};
+use nes_event::NesEvent;
 use nina::Nina;
 use nrom::Nrom;
 use sunsoft_latch::{Sunsoft1, Sunsoft2};
@@ -64,7 +66,7 @@ use vrc7::Vrc7;
 use vs::Vs;
 
 /// Parse an iNES file and build the mapper for it (mappers 0-5, 7, 9-11, 13, 19, 21-26, 30, 34, 38,
-/// 66, 68, 69, 71, 78, 79, 85, 87, 93, 94, 99, 111, 140, 152, 180, 184, 185, 210 and 228).
+/// 66, 68, 69, 71, 78, 79, 85, 87, 93, 94, 99, 105, 111, 140, 152, 180, 184, 185, 210 and 228).
 pub fn load(bytes: &[u8]) -> Result<Box<dyn Mapper>, CartError> {
     build(split(bytes)?)
 }
@@ -120,6 +122,7 @@ pub fn build(rom: RomData) -> Result<Box<dyn Mapper>, CartError> {
         93 => Ok(Box::new(Sunsoft2::new(rom))),
         94 => Ok(Box::new(Un1rom::new(rom))),
         99 => Ok(Box::new(Vs::new(rom))),
+        105 => Ok(Box::new(NesEvent::new(rom))),
         // nesdev "INES Mapper 111" gives the number to two unrelated boards: GTROM, whose board has
         // CHR-RAM (the PRG image carries no CHR at all), and a Chinese MMC1 variant whose translation
         // has CHR-ROM. CHR-ROM therefore means the MMC1 variant; the two cannot be confused, because
