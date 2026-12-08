@@ -42,7 +42,7 @@ pub struct Tqrom {
 impl Tqrom {
     pub fn new(rom: RomData) -> Tqrom {
         // The RAM chip is a second memory, so the image's own CHR is not it: a TQROM image keeps
-        // its CHR-ROM and gets the documented 8 KB (or what a NES 2.0 header asks for) beside it.
+        // its CHR-ROM and gets 8 KB, or the header's CHR RAM when that is larger, beside it.
         let chr_ram = vec![0; rom.header.chr_ram_size().max(0x2000)];
         Tqrom {
             mmc3: Mmc3::new(rom),

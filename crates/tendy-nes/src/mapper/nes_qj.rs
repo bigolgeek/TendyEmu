@@ -105,7 +105,9 @@ impl Mapper for NesQj {
                     self.select(usize::from(val & 1));
                 }
             }
-            0xA001 => {
+            // The page heads the gate "$A001-$BFFF, odd": every odd address in that range is the
+            // same register, as the inner MMC3's own decode says.
+            addr if addr & 0xE001 == 0xA001 => {
                 self.ram_protect = val;
                 self.mmc3.cpu_write(addr, val);
             }
@@ -259,6 +261,15 @@ mod tests {
         m.cpu_write(0x6000, 0);
         assert_eq!(m.cpu_read(0x8000), 2, "block 0's bank 2");
         assert_eq!(m.ppu_read(0x0000), 0);
+
+        // The page heads the gate "$A001-$BFFF, odd", so a mirror such as $A003 is the same
+        // register.
+        m.cpu_write(0xA001, 0x00); // disabled again
+        m.cpu_write(0x6000, 1);
+        assert_eq!(m.cpu_read(0x8000), 2, "the gate is shut again");
+        m.cpu_write(0xA003, 0x80);
+        m.cpu_write(0x6000, 1);
+        assert_eq!(m.cpu_read(0x8000), 18, "$A003 is $A001's mirror");
     }
 
     /// The scanline counter is the MMC3's, and the block switch keeps it.

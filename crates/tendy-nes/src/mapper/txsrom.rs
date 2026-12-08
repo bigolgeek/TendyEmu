@@ -242,6 +242,16 @@ mod tests {
         assert_eq!(m.nt_read(0x2420, &ciram), Some(0xA1));
         assert_eq!(m.nt_read(0x2830, &ciram), Some(0xB0));
         assert_eq!(m.nt_read(0x2C40, &ciram), Some(0xB1));
+        // Slots 0 and 1 select the same page, so $2410 aliases $2010's byte; slots 2 and 3 the
+        // same, so $2C30 aliases $2830's.
+        assert_eq!(m.nt_read(0x2410, &ciram), Some(0xA0), "$2410 aliases $2010");
+        assert_eq!(m.nt_read(0x2C30, &ciram), Some(0xB0), "$2C30 aliases $2830");
+        // And the two pages do not alias each other: $2810 is page 0's 0x10, never $2010's page 1.
+        assert_eq!(
+            m.nt_read(0x2810, &ciram),
+            Some(0x00),
+            "$2810 is page 0's 0x10"
+        );
         assert_ne!(
             m.nt_read(0x2010, &ciram),
             m.nt_read(0x2830, &ciram),
