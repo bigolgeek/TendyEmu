@@ -1126,6 +1126,28 @@ mod tests {
     }
 
     #[test]
+    fn the_gba_bios_flag_names_its_value_and_checks_the_file() {
+        assert_eq!(
+            parse(&["--gba-bios".into()]).expect_err("a missing value"),
+            "--gba-bios needs a value"
+        );
+        assert_eq!(
+            parse(&["--gba-bios".into(), "no-such-bios.bin".into()]).expect_err("no file"),
+            "--gba-bios needs a file that exists, not `no-such-bios.bin`"
+        );
+        // Both are bad command lines: exit 2, the same as any other parse refusal.
+        assert_eq!(cli(&["--headless".into(), "--gba-bios".into()]), 2);
+        assert_eq!(
+            cli(&[
+                "--headless".into(),
+                "--gba-bios".into(),
+                "no-such-bios.bin".into()
+            ]),
+            2
+        );
+    }
+
+    #[test]
     fn the_tally_counts_each_verdict_once() {
         let mut tally = Tally::default();
         tally.add(&Verdict::Draws { at: 1, colours: 2 });
