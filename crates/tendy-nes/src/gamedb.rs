@@ -12,7 +12,8 @@
 //! hash can be looked up across all of them: the NewRisingSun NES 2.0 header database, NesCartDB,
 //! and FCEUmm's table of header fixups. Every row in [`TABLE`] below appears in both the
 //! NewRisingSun database and FCEUmm's table, and the two agree on every field it carries; a dump
-//! that only one of them lists is left out.
+//! that only one of them lists is left out. One exception: `F05870D5` (NINA-06, mapper 79) has no
+//! FCEUmm row, and its board comes from NesCartDB.
 //!
 //! What a fixup may change is the three iNES 1.0 fields whose wrong value is invisible until the
 //! game misbehaves: mapper, mirroring and the battery flag. Sizes are not touched, because a wrong
@@ -584,7 +585,12 @@ mod tests {
             (0xF74D_FC91, 1),
         ] {
             let fixup = lookup(crc32).unwrap_or_else(|| panic!("{crc32:08X} is in the database"));
-            assert_eq!(fixup.mapper, Some(mapper), "{}: wrong board", fixup.name);
+            assert_eq!(
+                (fixup.mapper, fixup.mirroring, fixup.battery),
+                (Some(mapper), None, None),
+                "{}: wrong board",
+                fixup.name
+            );
         }
     }
 
