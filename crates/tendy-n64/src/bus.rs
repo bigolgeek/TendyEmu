@@ -26,23 +26,25 @@ const PIF_RAM_START: u32 = 0x1FC0_07C0;
 /// (N64brew, "Memory map", § Range `0x0400'0000 - 0x04FF'FFFF`: "in general for standard
 /// registers, they are quite fast and take only 5-6 PClock cycles").  The low end of the
 /// documented range is charged; the 6-PClock end costs one more clock per access.
-pub const RCP_REGISTER_ACCESS: u32 = 5;
+const RCP_REGISTER_ACCESS: u32 = 5;
 
 /// PClocks one CPU access to an MIPS Interface register takes (same page: "MI regs are a
 /// bit faster and take about 2 cycles").
-pub const MI_REGISTER_ACCESS: u32 = 2;
+const MI_REGISTER_ACCESS: u32 = 2;
 
-/// Stall cycles for one CPU access to RCP register space `0x0400_0000..=0x04FF_FFFF`.
+/// Stall cycles for one CPU access to RCP register space `0x0404_0000..=0x04FF_FFFF`.
 ///
 /// The RCP answers these itself, without an external bus, in the documented 5-6 PClocks
 /// (2 for the MIPS Interface).  The instruction that performs the access already costs one
-/// PClock, so the stall is the documented access time minus that clock.  Accesses outside
-/// this range — the RDRAM registers at `0x03F0_0000`, which stall the RI's RDRAM channel,
-/// and the PI/SI external buses — are not covered by that sentence and stay with their own
-/// models.
+/// PClock, so the stall is the documented access time minus that clock.  The range starts at
+/// the RSP registers: DMEM/IMEM at `0x0400_0000..=0x0403_FFFF` already pay
+/// `RCP_MEM_STALL_CYCLES` on every CPU access, from the same 5-PClock sentence.  Accesses
+/// outside this range — the RDRAM registers at `0x03F0_0000`, which stall the RI's RDRAM
+/// channel, and the PI/SI external buses — are not covered by that sentence and stay with
+/// their own models.
 #[inline]
 const fn rcp_register_access_cycles(paddr: u32) -> u32 {
-    const RCP_REG_START: u32 = 0x0400_0000;
+    const RCP_REG_START: u32 = 0x0404_0000;
     const RCP_REG_END: u32 = 0x0500_0000;
     const MI_REG_START: u32 = 0x0430_0000;
     const MI_REG_END: u32 = 0x0440_0000;

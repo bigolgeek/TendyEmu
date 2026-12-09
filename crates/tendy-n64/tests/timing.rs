@@ -215,6 +215,7 @@ fn rcp_register_access_costs_the_documented_pclocks() {
         i_type(0x23, 2, 9, 0),  // LW  t1, 0(t2)   MI_MODE (0xA430_0000)
         i_type(0x2B, 1, 8, 4),  // SW  t0, 4(t1)   PI_BSD_DOM1_LAT (0xA460_0014)
         i_type(0x23, 4, 10, 0), // LW  t2, 0(t4)   cached RDRAM (0x8000_0400)
+        i_type(0x23, 5, 11, 0), // LW  t3, 0(t5)   RSP DMEM (0xA400_0000)
         NOP,
     ];
     m.bus.write_words(0x1000, &prog);
@@ -223,6 +224,7 @@ fn rcp_register_access_costs_the_documented_pclocks() {
         m.cpu.gpr[1] = 0xFFFF_FFFF_A460_0010;
         m.cpu.gpr[2] = 0xFFFF_FFFF_A430_0000;
         m.cpu.gpr[4] = KSEG0_BASE | 0x0400;
+        m.cpu.gpr[5] = 0xFFFF_FFFF_A400_0000;
         let mut out = Vec::new();
         for _ in 0..prog.len() {
             let before = m.cpu.cycles;
@@ -232,7 +234,7 @@ fn rcp_register_access_costs_the_documented_pclocks() {
         out
     };
     run(&mut m); // first pass fills the instruction line
-    assert_eq!(run(&mut m), vec![5, 2, 5, 1, 1]);
+    assert_eq!(run(&mut m), vec![5, 2, 5, 1, 5, 1]);
 }
 
 #[test]
