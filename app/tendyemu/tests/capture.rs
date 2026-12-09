@@ -173,62 +173,92 @@ fn screenshot_native_size_each_system() {
 }
 
 #[test]
-fn rewind_steps_back_each_system() {
-    let scratch = Scratch::new("rewind");
-    for (_system, name, bytes) in all_roms() {
-        let path = scratch.rom(name, &bytes);
-        let mut app = App::new(scratch.paths());
-        app.open(&path)
-            .unwrap_or_else(|why| panic!("{name} opens: {why}"));
-        // Two seconds of frames so the ring holds a few snapshots at 6 frames apart.
-        run(&mut app, 2.0);
+fn rewind_steps_back_gb() {
+    rewind_steps_back(SystemKind::Gb);
+}
 
-        let rows = rewind::rows(&app);
-        assert_eq!(rows.len(), 2, "{name}");
-        // Rewind starts on, like the Game Boy front end it comes from.
-        assert_eq!(rows[0].value, "On — 10 s", "{name}");
-        assert!(
-            rewind::on_row(&mut app, 0, RowAct::Activate),
-            "{name}: the toggle is taken"
-        );
-        assert_eq!(rewind::rows(&app)[0].value, "Off", "{name}");
-        assert!(
-            rewind::on_row(&mut app, 0, RowAct::Activate),
-            "{name}: the toggle is taken again"
-        );
-        assert_eq!(rewind::rows(&app)[0].value, "On — 10 s", "{name}");
-        run(&mut app, 2.0);
-        // Three more frames, so the newest snapshot is behind the running state: stepping back
-        // has somewhere to go. The snapshot cadence is six frames.
-        run_frames(&mut app, 3);
-        let now = state_digest(&mut app);
-        let held: usize = rewind::rows(&app)[1]
-            .value
-            .split(' ')
-            .next()
-            .and_then(|count| count.parse().ok())
-            .expect("the step row counts what it holds");
-        assert!(held > 10, "{name}: {held} snapshots held");
+#[test]
+fn rewind_steps_back_gba() {
+    rewind_steps_back(SystemKind::Gba);
+}
 
-        assert!(
-            rewind::on_row(&mut app, 1, RowAct::Activate),
-            "{name}: there is a snapshot to step back to"
-        );
-        let first = state_digest(&mut app);
-        assert_ne!(first, now, "{name}: the machine state moved back");
-        assert!(
-            rewind::on_row(&mut app, 1, RowAct::Activate),
-            "{name}: stepping back again works"
-        );
-        let second = state_digest(&mut app);
-        assert_ne!(second, first, "{name}: a second step goes further back");
-        // The ring is still usable after the loads: the next frames keep the session going.
-        run(&mut app, 0.5);
-        assert!(
-            rewind::on_row(&mut app, 1, RowAct::Activate),
-            "{name}: the ring refills after a rewind"
-        );
-    }
+#[test]
+fn rewind_steps_back_nes() {
+    rewind_steps_back(SystemKind::Nes);
+}
+
+#[test]
+fn rewind_steps_back_snes() {
+    rewind_steps_back(SystemKind::Snes);
+}
+
+/// The cartridge for `system`, built in code.
+fn rom(system: SystemKind) -> (&'static str, Vec<u8>) {
+    let (_, name, bytes) = all_roms()
+        .into_iter()
+        .find(|(each, ..)| *each == system)
+        .expect("every system has a cartridge");
+    (name, bytes)
+}
+
+/// One system's rewind: two seconds of frames, three more, then two steps back, then the ring
+/// refills. One test per system, so libtest runs the four legs on four threads; each leg gets its
+/// own scratch folder, since the legs share one process.
+fn rewind_steps_back(system: SystemKind) {
+    let (name, bytes) = rom(system);
+    let scratch = Scratch::new(name);
+    let path = scratch.rom(name, &bytes);
+    let mut app = App::new(scratch.paths());
+    app.open(&path)
+        .unwrap_or_else(|why| panic!("{name} opens: {why}"));
+    // Two seconds of frames so the ring holds a few snapshots at 6 frames apart.
+    run(&mut app, 2.0);
+
+    let rows = rewind::rows(&app);
+    assert_eq!(rows.len(), 2, "{name}");
+    // Rewind starts on, like the Game Boy front end it comes from.
+    assert_eq!(rows[0].value, "On — 10 s", "{name}");
+    assert!(
+        rewind::on_row(&mut app, 0, RowAct::Activate),
+        "{name}: the toggle is taken"
+    );
+    assert_eq!(rewind::rows(&app)[0].value, "Off", "{name}");
+    assert!(
+        rewind::on_row(&mut app, 0, RowAct::Activate),
+        "{name}: the toggle is taken again"
+    );
+    assert_eq!(rewind::rows(&app)[0].value, "On — 10 s", "{name}");
+    run(&mut app, 2.0);
+    // Three more frames, so the newest snapshot is behind the running state: stepping back
+    // has somewhere to go. The snapshot cadence is six frames.
+    run_frames(&mut app, 3);
+    let now = state_digest(&mut app);
+    let held: usize = rewind::rows(&app)[1]
+        .value
+        .split(' ')
+        .next()
+        .and_then(|count| count.parse().ok())
+        .expect("the step row counts what it holds");
+    assert!(held > 10, "{name}: {held} snapshots held");
+
+    assert!(
+        rewind::on_row(&mut app, 1, RowAct::Activate),
+        "{name}: there is a snapshot to step back to"
+    );
+    let first = state_digest(&mut app);
+    assert_ne!(first, now, "{name}: the machine state moved back");
+    assert!(
+        rewind::on_row(&mut app, 1, RowAct::Activate),
+        "{name}: stepping back again works"
+    );
+    let second = state_digest(&mut app);
+    assert_ne!(second, first, "{name}: a second step goes further back");
+    // The ring is still usable after the loads: the next frames keep the session going.
+    run(&mut app, 0.5);
+    assert!(
+        rewind::on_row(&mut app, 1, RowAct::Activate),
+        "{name}: the ring refills after a rewind"
+    );
 }
 
 /// Runs exactly `frames` emulated frames, bypassing the pacer.
