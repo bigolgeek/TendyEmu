@@ -221,6 +221,8 @@ pub enum CoreStateError {
     },
     /// A field holds a value this build cannot accept.
     BadValue,
+    /// The state was saved with a different BIOS image than the machine runs.
+    BiosMismatch,
 }
 
 impl CoreStateError {
@@ -276,6 +278,11 @@ impl CoreStateError {
             }
             CoreStateError::BadValue => {
                 "the save state is damaged or for a different game — check the ROM or save a new state"
+                    .to_owned()
+            }
+            CoreStateError::BiosMismatch => {
+                "this save state needs the GBA BIOS image it was taken with — set the same BIOS \
+                 image or save a new state"
                     .to_owned()
             }
         }

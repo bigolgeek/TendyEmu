@@ -1221,6 +1221,19 @@ impl App {
             .map(PathBuf::from)
     }
 
+    /// The GBA BIOS file the `[gba] bios` setting names, or `None` when it is empty (#120).
+    ///
+    /// The system section, not a per-game override, for the same reason as the FDS BIOS: the image
+    /// belongs to the console, and a cartridge that cannot open never gets a per-game setting.
+    pub fn gba_bios(&self) -> Option<PathBuf> {
+        let key = settings::key(settings::Row::GbaBios);
+        config::load(self.paths())
+            .config
+            .value(SystemKind::Gba, key)
+            .filter(|value| !value.trim().is_empty())
+            .map(PathBuf::from)
+    }
+
     /// The `[gb] console` word, as the drawer writes it. The system section, not a per-game
     /// override: the console is chosen before a cartridge is open, so no game can own it.
     pub fn gb_console(&self) -> String {
@@ -1543,6 +1556,7 @@ impl App {
         let (entry, detected) =
             tendy_detect::open(name, bytes).map_err(|refusal| refusal.to_string())?;
         let bios = self.fds_bios();
+        let gba_bios = self.gba_bios();
         // #85: `auto` follows the cartridge's own SGB flag (DESIGN §3.2 row 7: `$0146 = $03` and
         // the old-licensee byte `$014B = $33`), read from the image itself so a cartridge without
         // the built-in logo still counts. A cartridge that also asks for Colour keeps the Colour
@@ -1565,6 +1579,7 @@ impl App {
                 gb_console: console,
                 gb_boot: loader::BootRom::from_setting(&choice, boot_file.as_deref()),
                 gb_palette: self.gb_palette(),
+                gba_bios: gba_bios.as_deref(),
                 paths: Some(self.paths()),
                 nsf_song: song,
             },

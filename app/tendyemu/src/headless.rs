@@ -308,11 +308,20 @@ pub fn run_file_picture(
         // The sweep reads the same config root the window does, so the firmware setting and the
         // per-game files apply to it unchanged (`scripts/sweep.sh` needs no new flag).
         let paths = crate::paths::Paths::default();
+        // #120: the GBA BIOS row's file, so a sweep of the Advance library can run a real image
+        // through the same setting the window reads.
+        let gba_bios = crate::config::load(&paths)
+            .config
+            .value(tendy_core::SystemKind::Gba, "bios")
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(std::path::PathBuf::from);
         let mut machine = crate::loader::build_with(
             &entry,
             &detected,
             crate::loader::Sources {
                 paths: Some(&paths),
+                gba_bios: gba_bios.as_deref(),
                 ..Default::default()
             },
         )?
@@ -530,6 +539,9 @@ pub struct Command {
     pub audio_stats: bool,
     /// `--boot-rom FILE` (#101): the Game Boy boot ROM this run uses.
     pub boot_rom: Option<PathBuf>,
+    /// `--gba-bios FILE` (#120): the Advance's BIOS image this run runs in place of the built-in
+    /// BIOS. Remembered in config.toml as `[gba] bios`.
+    pub gba_bios: Option<PathBuf>,
     /// `--cgb` / `--sgb`: the Game Boy console this run uses. Both at once is refused.
     pub cgb: bool,
     pub sgb: bool,
@@ -558,6 +570,8 @@ usage: tendyemu [<file>] [--scale N] [--fullscreen] [--no-audio] [--song N]
   --no-audio        start with the sound off
   --song N          with an NSF: the song to start with, 1-based
   --boot-rom FILE   the Game Boy boot ROM to run; remembered in config.toml
+  --gba-bios FILE   a 16 KiB GBA BIOS image to run instead of the built-in BIOS;
+                    remembered in config.toml
   --cgb             run the Game Boy cartridge as a Colour machine
   --sgb             run the Game Boy cartridge as a Super Game Boy
   --link ROLE       the cable role this run takes: off, host or player 2
@@ -695,6 +709,10 @@ impl Command {
             config.set("gb", "boot_choice", "file");
             changed = true;
         }
+        if let Some(bios) = &self.gba_bios {
+            config.set("gba", "bios", bios.to_string_lossy());
+            changed = true;
+        }
         if self.cgb || self.sgb {
             config.set("gb", "console", if self.cgb { "cgb" } else { "sgb" });
             changed = true;
@@ -751,6 +769,15 @@ pub fn parse(args: &[OsString]) -> Result<Command, String> {
                     ));
                 }
                 command.boot_rom = Some(PathBuf::from(value));
+            }
+            "--gba-bios" => {
+                let value = word_after(&mut words, "--gba-bios")?;
+                if !Path::new(&value).is_file() {
+                    return Err(format!(
+                        "--gba-bios needs a file that exists, not `{value}`"
+                    ));
+                }
+                command.gba_bios = Some(PathBuf::from(value));
             }
             "--cgb" => command.cgb = true,
             "--sgb" => command.sgb = true,
@@ -1095,6 +1122,28 @@ mod tests {
                 "no-such-file.gb".into()
             ]),
             1
+        );
+    }
+
+    #[test]
+    fn the_gba_bios_flag_names_its_value_and_checks_the_file() {
+        assert_eq!(
+            parse(&["--gba-bios".into()]).expect_err("a missing value"),
+            "--gba-bios needs a value"
+        );
+        assert_eq!(
+            parse(&["--gba-bios".into(), "no-such-bios.bin".into()]).expect_err("no file"),
+            "--gba-bios needs a file that exists, not `no-such-bios.bin`"
+        );
+        // Both are bad command lines: exit 2, the same as any other parse refusal.
+        assert_eq!(cli(&["--headless".into(), "--gba-bios".into()]), 2);
+        assert_eq!(
+            cli(&[
+                "--headless".into(),
+                "--gba-bios".into(),
+                "no-such-bios.bin".into()
+            ]),
+            2
         );
     }
 

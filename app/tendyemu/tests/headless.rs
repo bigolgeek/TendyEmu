@@ -306,6 +306,12 @@ fn sweep_a_folder() {
     if std::env::var_os("TENDY_SWEEP_SAMPLE").is_some_and(|set| set != "0") {
         args.push("--sample".into());
     }
+    // #120: a real Advance BIOS image for the sweep's GBA rows, through the same flag the
+    // binary takes.
+    if let Some(bios) = std::env::var_os("TENDY_SWEEP_GBA_BIOS") {
+        args.push("--gba-bios".into());
+        args.push(bios);
+    }
     args.push(dir);
     assert_eq!(headless::cli(&args), 0, "the sweep ran");
 }

@@ -80,6 +80,8 @@ pub struct Sources<'a> {
     pub gb_boot: BootRom<'a>,
     /// The `[gb] palette` setting: the shade set a monochrome picture is drawn in.
     pub gb_palette: tendy_gb::palette::PaletteName,
+    /// The `[gba] bios` file the Emulation page names: run in place of the built-in BIOS.
+    pub gba_bios: Option<&'a Path>,
     /// The config root, when the caller has one: it is where the `[snes] firmware` word and the
     /// per-game file are read from (spec 01 §3.3). Without it a chip cartridge is refused for its
     /// missing firmware, as the core says.
@@ -101,6 +103,8 @@ const FDS_BIOS_SETTING: &str = "set \"FDS BIOS\" in Main menu > Emulation";
 
 /// The one line every boot ROM refusal ends with.
 const BOOT_ROM_SETTING: &str = "set \"Boot ROM\" in Main menu > Emulation";
+/// The one line every GBA BIOS refusal ends with: the row that names the file.
+const GBA_BIOS_SETTING: &str = "set \"GBA BIOS\" in Main menu > Emulation";
 
 /// Builds the core `detected` names from the bytes `entry` carries.
 pub fn build(entry: &Entry, detected: &Detected) -> Result<Box<dyn Machine>, String> {
@@ -143,7 +147,10 @@ pub fn build_with(
                 .map_err(refused)?,
             )
         }
-        SystemKind::Gba => Box::new(tendy_gba::GbaMachine::new(rom, None).map_err(refused)?),
+        SystemKind::Gba => {
+            let bios = gba_bios(sources.gba_bios)?;
+            Box::new(tendy_gba::GbaMachine::new(rom, bios).map_err(refused)?)
+        }
         SystemKind::Nes => {
             let image = match detected.format {
                 Format::Qd => tendy_nes::NesImage::Disk { qd: true },
@@ -434,6 +441,28 @@ fn refused(why: String) -> String {
     } else {
         format!("refused: {why}")
     }
+}
+
+/// The GBA BIOS image the `[gba] bios` setting names, read here so a bad file refuses with its
+/// name in the line. The core owns the two checks (length and the published checksum); this adds
+/// the file and the row that fixes it.
+fn gba_bios(setting: Option<&Path>) -> Result<Option<Vec<u8>>, String> {
+    let Some(path) = setting.filter(|path| !path.as_os_str().is_empty()) else {
+        return Ok(None);
+    };
+    let bytes = std::fs::read(path).map_err(|why| {
+        refused(format!(
+            "cannot read the GBA BIOS {}: {why} — {GBA_BIOS_SETTING}",
+            path.display()
+        ))
+    })?;
+    tendy_gba::bios::Image::new(&bytes).map_err(|why| {
+        refused(format!(
+            "the GBA BIOS {} {why} — {GBA_BIOS_SETTING}",
+            path.display()
+        ))
+    })?;
+    Ok(Some(bytes))
 }
 
 /// The FDS BIOS bytes for a disk image: the file the `[nes] fds_bios` setting names, else the

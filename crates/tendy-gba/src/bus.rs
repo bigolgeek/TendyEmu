@@ -464,6 +464,23 @@ impl Bus {
         }
     }
 
+    /// Install a checked BIOS image, and put the two I/O registers its boot code reads before it
+    /// writes them at the hardware's power-on values.
+    ///
+    /// `POSTFLG` starts clear: GBATEK, *4000300h - POSTFLG*, "After initial reset, the GBA BIOS
+    /// initializes the register to 01h, and any further execution of the Reset vector (00000000h)
+    /// will pass control to the Debug vector (0000001Ch) when sensing the register to be still set
+    /// to 01h" — so a boot that starts with 01h already there would take the debug path instead of
+    /// booting. `WAITCNT` starts at `0000h`, its documented startup value (GBATEK, *4000204h -
+    /// WAITCNT*: "At startup, the default setting is 0000h"); the image's own boot code writes the
+    /// cartridge's faster setting, which is what this bus starts from without an image.
+    pub fn install_bios(&mut self, image: crate::bios::Image) {
+        self.bios.install(image);
+        self.io[POSTFLG] = 0;
+        self.io[WAITCNT] = 0;
+        self.io[WAITCNT + 1] = 0;
+    }
+
     /// Advance the master clock `cycles` cycles: what one step of the CPU cost.
     ///
     /// Time is spent in pieces, each ending at the next thing the display does — the start of the
@@ -1337,9 +1354,13 @@ impl Bus {
         // GBATEK, *Reading from BIOS Memory (00000000-00003FFF)*: "the GBA allows to read opcodes or
         // data only if the program counter is located inside of the BIOS area. If the program
         // counter is not in the BIOS area, reading will return the most recent successfully fetched
-        // BIOS opcode". Our program counter is never inside it — the calls are `bios.rs` — so every
-        // read of the region hands back that word.
+        // BIOS opcode". With no image the program counter is never inside it — the calls are
+        // `bios.rs` — so every read of the region hands back that word; with one, a read from code
+        // running in the region sees the image's own bytes.
         if is_bios(addr) {
+            if let Some(byte) = self.bios.image_byte(addr) {
+                return byte;
+            }
             return (self.bios.latch >> (8 * (addr & 3))) as u8;
         }
         match self.mapped8(addr) {
@@ -1416,6 +1437,9 @@ impl Bus {
         let lo = self.lane8(addr);
         let hi = self.lane8(addr.wrapping_add(1));
         self.charge(addr, 2, true);
+        if is_bios(addr) {
+            self.bios.latch_fetch(addr);
+        }
         u16::from_le_bytes([lo, hi])
     }
 
@@ -1428,6 +1452,9 @@ impl Bus {
             self.lane8(addr.wrapping_add(3)),
         ];
         self.charge(addr, 4, true);
+        if is_bios(addr) {
+            self.bios.latch_fetch(addr);
+        }
         u32::from_le_bytes(bytes)
     }
 

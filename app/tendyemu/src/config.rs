@@ -134,7 +134,7 @@ const GB_KEYS: &[Spec] = &[
     spec("key_start", Kind::Text, ""),
 ];
 
-/// `[gba]`: the GBA front end's legacy BIOS key — read for old files, no drawer row since #70 —
+/// `[gba]`: the Advance's BIOS image (`bios`) — the row that names it, and the core that runs it.
 /// plus the state slot the shared slot row writes.
 const GBA_KEYS: &[Spec] = &[
     spec("bios", Kind::Text, ""),

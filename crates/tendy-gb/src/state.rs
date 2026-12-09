@@ -11,6 +11,9 @@ pub enum StateError {
     BadVersion(u16),
     BadChecksum,
     BadValue,
+    /// The state needs a different BIOS image than the machine runs (the Game Boy Advance's
+    /// `[gba] bios` history): the same ROM, a different BIOS.
+    BiosMismatch,
 }
 
 impl StateError {
@@ -32,6 +35,7 @@ impl StateError {
             },
             StateError::BadChecksum => tendy_core::state::CoreStateError::BadChecksum,
             StateError::BadValue => tendy_core::state::CoreStateError::BadValue,
+            StateError::BiosMismatch => tendy_core::state::CoreStateError::BiosMismatch,
         }
     }
 }

@@ -68,16 +68,16 @@ pub struct GbaMachine {
 
 impl GbaMachine {
     /// Builds the machine. The error text is the source's own refusal text, from
-    /// [`Cartridge::new`].
+    /// [`Cartridge::new`] or [`Gba::with_bios`]'s image checks.
     ///
-    /// The source runs a high-level BIOS and has no input for a BIOS image, so `bios` cannot be
-    /// installed: the parameter rides the contract's signature and is otherwise unread. A cartridge
-    /// that does not parse is refused before the machine is built.
+    /// `bios` is the loader's checked image; it reaches the core through [`Gba::with_bios`], so a
+    /// machine built here runs the supplied image instead of the built-in BIOS. `None` is the
+    /// built-in BIOS, byte-identical to [`Gba::new`]. A cartridge that does not parse is refused
+    /// before the machine is built.
     pub fn new(rom: Vec<u8>, bios: Option<Vec<u8>>) -> Result<GbaMachine, String> {
-        let _ = bios;
         let cart = Cartridge::new(rom)?;
         Ok(GbaMachine {
-            core: Gba::new(cart),
+            core: Gba::with_bios(cart, bios.as_deref())?,
             rgba: Vec::new(),
             sample_rate: 44_100,
         })
@@ -286,6 +286,8 @@ impl tendy_core::Machine for GbaMachine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bios::{self, BIOS_CHECKSUM, IMAGE_LEN};
+    use crate::bus::EWRAM_BASE;
     use tendy_core::Machine as _;
 
     fn gba_rom() -> Vec<u8> {
@@ -299,6 +301,60 @@ mod tests {
         }
         rom[0xBD] = x.wrapping_sub(0x19);
         rom
+    }
+
+    /// A 16 KiB image whose reset routine writes a marker into EWRAM and loops, and whose last
+    /// word makes the SWI 0Dh sum the published checksum — the same construction the core's own
+    /// image tests use, without the SWI vector this test does not need.
+    fn synth_image() -> Vec<u8> {
+        fn put(image: &mut [u8], at: usize, word: u32) {
+            image[at..at + 4].copy_from_slice(&word.to_le_bytes());
+        }
+        let mut image = vec![0u8; IMAGE_LEN];
+        put(&mut image, 0x00, 0xEA00_000E); // b $40
+        put(&mut image, 0x40, 0xE59F_2008); // ldr r2, [pc, #8] -> $50
+        put(&mut image, 0x44, 0xE3A0_00AA); // mov r0, #0xAA
+        put(&mut image, 0x48, 0xE582_0000); // str r0, [r2]
+        put(&mut image, 0x4C, 0xEAFF_FFFE); // b .
+        put(&mut image, 0x50, EWRAM_BASE);
+        let sum = bios::checksum(&image[..IMAGE_LEN - 4]);
+        put(&mut image, IMAGE_LEN - 4, BIOS_CHECKSUM.wrapping_sub(sum));
+        image
+    }
+
+    #[test]
+    fn an_image_passed_to_the_machine_is_installed_and_runs() {
+        let mut machine = GbaMachine::new(gba_rom(), Some(synth_image())).expect("GBA loads");
+        assert!(
+            machine.core.has_bios_image(),
+            "the image the loader passes reached the core"
+        );
+        assert_eq!(machine.core.cpu.r[15], 0, "powers on at the reset vector");
+        let mut ran = false;
+        for _ in 0..64 {
+            machine.core.step_instruction();
+            if machine.core.bus.ewram[0] == 0xAA {
+                ran = true;
+                break;
+            }
+        }
+        assert!(ran, "the image's own reset vector ran");
+
+        // The machine the app builds without an image still runs the built-in BIOS.
+        let builtin = GbaMachine::new(gba_rom(), None).expect("GBA loads");
+        assert!(!builtin.core.has_bios_image());
+    }
+
+    #[test]
+    fn a_state_from_another_bios_image_refuses_by_naming_the_bios_image() {
+        let mut with_image = GbaMachine::new(gba_rom(), Some(synth_image())).expect("GBA loads");
+        let saved = with_image.save_state();
+        let mut builtin = GbaMachine::new(gba_rom(), None).expect("GBA loads");
+        let StateRefusal::Core(msg) = builtin.load_state(&saved).unwrap_err() else {
+            panic!("expected a Core refusal");
+        };
+        assert!(msg.contains("BIOS image"), "{msg}");
+        assert!(!msg.contains("different game"), "{msg}");
     }
 
     fn assert_plain_refusal(refusal: StateRefusal, expected_phrase: &str) {

@@ -3,9 +3,9 @@
 //! A Game Boy Advance cartridge calls the BIOS constantly: division, square roots, the affine
 //! parameter sets, decompression, memory fills, waits. Every one of them is a `SWI` whose comment
 //! field names the call, and on hardware the CPU traps to `$00000008` and the real BIOS does the
-//! work. There is no BIOS image here and never will be one. What this module has instead is a Rust
-//! function per call, dispatched from [`Cpu::software_interrupt`], plus the two places where the
-//! BIOS's *own* code is observable and therefore has to be modelled:
+//! work. Unless the user supplies a BIOS image, there is no image here: what this module has
+//! instead is a Rust function per call, dispatched from [`Cpu::software_interrupt`], plus the two
+//! places where the BIOS's *own* code is observable and therefore has to be modelled:
 //!
 //! **The interrupt handler.** `$00000018` holds `b $00000128`, and the handler there saves six
 //! registers, loads the user's handler pointer from `[$03007FFC]` and jumps to it — the sequence
@@ -68,6 +68,85 @@ pub const OPCODE_AFTER_SWI: u32 = 0xE3A0_2004;
 
 /// `GetBiosChecksum`'s answer for a GBA or GBA SP (GBATEK, *SWI 0Dh*: "The checksum is BAAE187Fh").
 pub const BIOS_CHECKSUM: u32 = 0xBAAE_187F;
+
+/// The length of a BIOS image: the 16 KiB system ROM the hardware maps at `$00000000` (GBATEK,
+/// *GBA Memory Map*: "`00000000-00003FFF` BIOS").
+pub const IMAGE_LEN: usize = 0x4000;
+
+/// The checksums GBATEK publishes for a real image under *SWI 0Dh*: `BAAE187Fh` "for a GBA and GBA
+/// SP", and `BAAE1880h` for the NDS/3DS image that runs in GBA mode, "whereas the only difference
+/// is that the byte at [3F0Ch] is changed from 00h to 01h, otherwise the BIOS is 1:1 same as GBA
+/// BIOS". A file of the right length whose sum is neither is not a GBA BIOS and is refused.
+pub const IMAGE_CHECKSUMS: [u32; 2] = [BIOS_CHECKSUM, 0xBAAE_1880];
+
+/// The checksum SWI 0Dh computes: GBATEK, *SWI 0Dh*, "Calculates the checksum of the BIOS ROM (by
+/// reading in 32bit units, and adding up these values)" — a wrapping 32-bit sum of the 4 096
+/// little-endian words.
+pub fn checksum(image: &[u8]) -> u32 {
+    let mut sum = 0u32;
+    for word in image.as_chunks::<4>().0 {
+        sum = sum.wrapping_add(u32::from_le_bytes(*word));
+    }
+    sum
+}
+
+/// A BIOS image the user supplied: the 16 KiB the hardware maps at `$00000000`, checked by its
+/// length and by the checksum SWI 0Dh reports.
+///
+/// The image is held only by the machine: a save state records [`Image::checksum`] instead, so a
+/// state that needs an image is never resumed with another one (or with the built-in BIOS).
+#[derive(Clone, Debug)]
+pub struct Image {
+    bytes: Box<[u8; IMAGE_LEN]>,
+    checksum: u32,
+}
+
+impl Image {
+    /// Reads an image, refusing what is wrong with it in the caller's line: a wrong length, or a
+    /// 16 KiB file whose word-sum is not one of the published GBA BIOS checksums.
+    pub fn new(bytes: &[u8]) -> Result<Image, String> {
+        if bytes.len() != IMAGE_LEN {
+            return Err(format!(
+                "is {} bytes; a GBA BIOS image is {IMAGE_LEN}",
+                bytes.len()
+            ));
+        }
+        let mut image = Box::new([0u8; IMAGE_LEN]);
+        image.copy_from_slice(bytes);
+        let checksum = checksum(bytes);
+        if !IMAGE_CHECKSUMS.contains(&checksum) {
+            return Err(format!(
+                "is not a known GBA BIOS (its checksum is {checksum:08X}h; a GBA BIOS is \
+                 BAAE187Fh, and the NDS/3DS image of it is BAAE1880h)"
+            ));
+        }
+        Ok(Image {
+            bytes: image,
+            checksum,
+        })
+    }
+
+    /// The word-sum a save state records the image by.
+    pub fn checksum(&self) -> u32 {
+        self.checksum
+    }
+
+    /// One byte of the image; `addr` is inside the BIOS.
+    pub fn byte(&self, addr: u32) -> u8 {
+        self.bytes[(addr as usize) & (IMAGE_LEN - 1)]
+    }
+
+    /// The little-endian word at `addr & !3`, which is the opcode a fetch latches.
+    pub fn word(&self, addr: u32) -> u32 {
+        let at = (addr as usize) & !3 & (IMAGE_LEN - 1);
+        u32::from_le_bytes([
+            self.bytes[at],
+            self.bytes[at + 1],
+            self.bytes[at + 2],
+            self.bytes[at + 3],
+        ])
+    }
+}
 
 /// `SOUNDBIAS`'s two levels: "0=Level 000h, any other value=Level 200h" (GBATEK, *SWI 19h*).
 const SOUNDBIAS_LOW: u16 = 0x000;
@@ -138,6 +217,18 @@ pub fn call_name(number: u32) -> &'static str {
 /// deliberately drops.
 #[derive(Clone, Debug)]
 pub struct Bios {
+    /// The image the machine runs in place of the built-in BIOS, when the user supplied one.
+    ///
+    /// Not part of a save state: the state records [`Bios::image_checksum`] instead, so a state
+    /// taken with an image is refused rather than resumed on another BIOS (or on the built-in one).
+    pub image: Option<Image>,
+    /// True while the program counter of the instruction being executed is inside the BIOS area.
+    ///
+    /// That is the one condition under which a read of the region answers with the image's own
+    /// bytes instead of the opcode latch (GBATEK, *Reading from BIOS Memory*: "the GBA allows to
+    /// read opcodes or data only if the program counter is located inside of the BIOS area").
+    /// Derived from the PC on every step, never saved.
+    pub pc_inside: bool,
     /// The word a read of the BIOS region returns while the PC is outside it. See the module
     /// documentation for the four points that set it.
     pub latch: u32,
@@ -194,6 +285,8 @@ impl Bios {
     /// The BIOS after the boot sequence: its opcode latch holds the word the boot code last fetched.
     pub fn new() -> Bios {
         Bios {
+            image: None,
+            pc_inside: false,
             latch: OPCODE_AFTER_BOOT,
             calls: [0; CALL_COUNT],
             unimplemented: None,
@@ -221,10 +314,50 @@ impl Bios {
         self.trace = Vec::with_capacity(limit.min(65_536));
     }
 
+    /// Install a checked image: from now on the machine runs it instead of the built-in BIOS.
+    ///
+    /// The latch starts clear because nothing has been fetched yet, and the PC (at the reset
+    /// vector) is inside the region. `Bus::install_bios` sets the two I/O registers the image's
+    /// boot code reads before it writes them.
+    pub fn install(&mut self, image: Image) {
+        self.image = Some(image);
+        self.pc_inside = true;
+        self.latch = 0;
+    }
+
+    /// True when the machine runs a supplied image instead of the built-in BIOS.
+    pub fn has_image(&self) -> bool {
+        self.image.is_some()
+    }
+
+    /// The checksum a save state records this machine's BIOS by: the image's, or 0 for the
+    /// built-in BIOS.
+    pub fn image_checksum(&self) -> u32 {
+        self.image.as_ref().map_or(0, Image::checksum)
+    }
+
+    /// The image's byte at `addr` when a read may see it: only while the PC is inside the BIOS.
+    /// `None` means the read protection answers with [`Bios::latch`] instead.
+    pub fn image_byte(&self, addr: u32) -> Option<u8> {
+        if !self.pc_inside {
+            return None;
+        }
+        self.image.as_ref().map(|image| image.byte(addr))
+    }
+
+    /// The opcode a fetch from the image just read, which is what a later read from outside the
+    /// region returns (GBATEK, *Reading from BIOS Memory*).
+    pub fn latch_fetch(&mut self, addr: u32) {
+        if let (true, Some(image)) = (self.pc_inside, self.image.as_ref()) {
+            self.latch = image.word(addr);
+        }
+    }
+
     /// The bytes this slice's state needs. Written at the end of [`crate::Gba`]'s payload, so a
     /// save state reproduces the BIOS's record — including which call it refused, and the calls
     /// that can be parked mid-flight (`IntrWait`'s, a `RegisterRamReset`'s and a block copy's).
-    pub const STATE_LEN: usize = 4 + 4 * CALL_COUNT + 24 + 4 + 28;
+    /// Version 14 appends the checksum of the image the machine runs (0 for the built-in BIOS).
+    pub const STATE_LEN: usize = 4 + 4 * CALL_COUNT + 24 + 4 + 28 + 4;
 
     /// [`Bios::decode`]'s other half.
     pub fn encode(&self) -> Vec<u8> {
@@ -252,6 +385,7 @@ impl Bios {
             bytes.extend_from_slice(&word.to_le_bytes());
         }
         bytes.extend_from_slice(&self.copy_pc.to_le_bytes());
+        bytes.extend_from_slice(&self.image_checksum().to_le_bytes());
         bytes
     }
 
@@ -282,6 +416,8 @@ impl Bios {
         })
         .filter(|copy| copy.number != 0);
         self.copy_pc = word(base + 52);
+        // The image's checksum is the caller's check (`Gba::decode` compares it before this runs);
+        // decoding leaves the installed image alone.
     }
 
     /// How many times a call has been made.
