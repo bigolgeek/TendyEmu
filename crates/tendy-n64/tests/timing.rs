@@ -202,7 +202,7 @@ fn store_of_a_just_loaded_register_costs_one_more_clock() {
 
 #[test]
 fn a_float_store_does_not_read_a_gpr_named_by_its_fpr_field() {
-    // Table 7-7 (p. 222): `SWC1 ft, offset (base)` / `SDC1 ft, offset (base)` name an FPR in `ft`
+    // Table 7-7 (p. 223): `SWC1 ft, offset (base)` / `SDC1 ft, offset (base)` name an FPR in `ft`
     // and a GPR in `base`. A load into the GPR whose number matches `ft` is therefore not a use.
     for store in [swc1(1, 5, 0), sdc1(1, 5, 0)] {
         // f5 and r5 share a number but are different register files.
@@ -237,7 +237,7 @@ fn a_float_store_of_the_just_loaded_base_register_costs_one_more_clock() {
 
 #[test]
 fn a_doubleword_fpu_move_of_the_just_loaded_register_costs_one_more_clock() {
-    // Chapter 17 (p. 583): "DMTC1 rt, fs ... The contents of general purpose register rt are
+    // Chapter 17 (p. 584): "DMTC1 rt, fs ... The contents of general purpose register rt are
     // loaded into Floating-Point General Purpose register fs" — `rt` is a GPR read.
     let dependent = [lw(1, 6, 0), dmtc1(6, 4)]; // LW r6, 0(r1) then DMTC1 r6, f4
     let independent = [lw(1, 6, 0), dmtc1(7, 4)]; // DMTC1 r7, f4 reads a register nobody loaded
