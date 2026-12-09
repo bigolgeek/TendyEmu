@@ -514,6 +514,12 @@ fn older_state_refused_with_its_version_the_version_read_and_the_release() {
 
     // A state from a release that read a layout this build has moved past: the bar names the
     // version in the file, the version this build reads, and the last release that read it.
+    // The Nintendo 64 number is the core's own `STATE_VERSION`, so a layout bump cannot re-break it.
+    let n64_text = format!(
+        "refused: this save state is an older version: it holds Nintendo 64 layout 2, this build \
+         reads {}, and no TendyEmu release is recorded as reading it — save a new state",
+        tendy_n64::state::STATE_VERSION
+    );
     let cases = [
         (
             SystemKind::Gba,
@@ -534,13 +540,12 @@ fn older_state_refused_with_its_version_the_version_read_and_the_release() {
         ),
         (
             // No released build shipped version 2 of the Nintendo 64 layout, so the release is
-            // named as unknown rather than invented.
+            // named as unknown rather than invented. The version read is the core's own.
             SystemKind::N64,
             "named.z64",
             n64_rom(),
             2,
-            "refused: this save state is an older version: it holds Nintendo 64 layout 2, this \
-             build reads 4, and no TendyEmu release is recorded as reading it — save a new state",
+            n64_text.as_str(),
         ),
     ];
     for (system, name, bytes, older, text) in cases {

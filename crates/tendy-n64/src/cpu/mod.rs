@@ -6,6 +6,7 @@ pub mod cache;
 pub mod cop0;
 pub mod cop1;
 pub mod ops;
+pub mod timing;
 pub mod tlb;
 
 pub use cache::{Cache, Caches};
@@ -43,6 +44,10 @@ pub struct Cpu {
     /// Destination GPR of the load that executed in the previous cycle, for the
     /// documented one-cycle load-use interlock.
     pub load_delay: Option<u8>,
+    /// Destination FPR of a floating-point result the pipeline cannot bypass EX-to-EX, or
+    /// [`timing::FP_COND`] for a compare's condition code, for the documented one-clock
+    /// interlock (manual §7.5.6).
+    pub fp_delay: Option<u8>,
     /// Deterministic CPU cycle counter (93.75 MHz master CPU clock).
     pub cycles: u64,
     /// Total executed instruction count.
@@ -135,6 +140,7 @@ impl Cpu {
             cop1: Cop1::new(),
             tlb: Tlb::new(),
             load_delay: None,
+            fp_delay: None,
             cycles: 0,
             instructions: 0,
         }
@@ -225,6 +231,10 @@ impl Cpu {
             stall += 1;
         }
         self.load_delay = None;
+        if self.fp_delay.is_some_and(|reg| timing::fp_uses(instr, reg)) {
+            stall += 1;
+        }
+        self.fp_delay = None;
         // Data timing needs the virtual address the instruction will access, computed
         // before execution changes the base register.  Charged after the instruction
         // commits so a faulting access costs nothing.
@@ -248,7 +258,9 @@ impl Cpu {
                 if let Some((store, vaddr)) = data_access {
                     stall += bus.data_cycles(vaddr, store);
                 }
+                stall += timing::multi_cycle_stall(instr);
                 self.load_delay = load_dest(instr);
+                self.fp_delay = timing::fp_dest(instr);
                 self.add_stall(stall);
             }
             Err(exc) => {
@@ -288,12 +300,16 @@ impl Cpu {
     #[cold]
     fn raise_exception(&mut self, exc: CpuException, fault_pc: u64, in_delay_slot: bool) {
         let vector = self.cop0.take_exception(exc, fault_pc, in_delay_slot);
+        // "When a pipeline exception condition occurs, the pipeline stalls for 2 PCycles"
+        // (VR4300 User's Manual §4.7).
+        self.add_stall(timing::EXCEPTION_STALL);
         self.pc = vector;
         self.next_pc = vector.wrapping_add(4);
         self.in_delay_slot = false;
         // The interlock is a pipeline property of the pair that just executed; an
         // exception ends it (the load has already written its register).
         self.load_delay = None;
+        self.fp_delay = None;
     }
 
     /// Writes the CPU core registers (GPRs, HI/LO, PC/delay slot, LL bit, cycle/instruction
@@ -310,6 +326,8 @@ impl Cpu {
         w.bool(self.ll_bit);
         w.bool(self.load_delay.is_some());
         w.u8(self.load_delay.unwrap_or(0));
+        w.bool(self.fp_delay.is_some());
+        w.u8(self.fp_delay.unwrap_or(0));
         w.u64(self.cycles);
         w.u64(self.instructions);
     }
@@ -330,6 +348,13 @@ impl Cpu {
         let load_delay = r.u8()?;
         self.load_delay = if has_load_delay && load_delay != 0 && load_delay < 32 {
             Some(load_delay)
+        } else {
+            None
+        };
+        let has_fp_delay = r.bool()?;
+        let fp_delay = r.u8()?;
+        self.fp_delay = if has_fp_delay && fp_delay <= timing::FP_COND {
+            Some(fp_delay)
         } else {
             None
         };
