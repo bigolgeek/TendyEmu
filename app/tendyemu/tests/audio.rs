@@ -172,43 +172,75 @@ fn each_core_rate_converted_to_device() {
     }
 }
 
-/// A card asking for 10 ms blocks every 10 ms is never left without frames, for all four
-/// systems, once the queue has its prefill.
 #[test]
-fn no_underrun_at_normal_speed_each_system() {
-    for (name, mut machine) in machines() {
-        machine.set_sample_rate(DEVICE);
-        let mut mixer = Mixer::new(DEVICE);
-        let mut block = vec![0.0f32; BLOCK * 2];
-        let mut due = 0.0f64;
-        let mut underruns = 0;
-        // The window's own rule: the card starts once the queue holds the prefill.
-        let mut playing = false;
-        for _ in 0..120 {
-            machine.run_frame();
-            mixer.push(machine.as_mut(), 1.0);
-            if mixer.ring().len() >= tendyemu::audio::PREFILL_FRAMES {
-                playing = true;
-                break;
-            }
-        }
-        assert!(playing, "{name}: the prefill never filled");
+fn no_underrun_at_normal_speed_gb() {
+    no_underrun_at_normal_speed("gb");
+}
 
-        // Five seconds of playback at 1x: not one callback may come up short.
-        for _ in 0..(5 * 60) {
-            machine.run_frame();
-            mixer.push(machine.as_mut(), 1.0);
-            due += f64::from(DEVICE) / machine.frame_rate();
-            while due >= BLOCK as f64 {
-                due -= BLOCK as f64;
-                let got = mixer.ring().pop_or_zero(&mut block) / 2;
-                if got < BLOCK {
-                    underruns += 1;
-                }
+#[test]
+fn no_underrun_at_normal_speed_gba() {
+    no_underrun_at_normal_speed("gba");
+}
+
+#[test]
+fn no_underrun_at_normal_speed_nes() {
+    no_underrun_at_normal_speed("nes");
+}
+
+#[test]
+fn no_underrun_at_normal_speed_snes() {
+    no_underrun_at_normal_speed("snes");
+}
+
+#[test]
+fn no_underrun_at_normal_speed_n64() {
+    no_underrun_at_normal_speed("n64");
+}
+
+/// The one machine a per-console test runs.
+fn machine(name: &str) -> Box<dyn Machine> {
+    machines()
+        .into_iter()
+        .find(|(each, _)| *each == name)
+        .map(|(_, machine)| machine)
+        .expect("the console has a machine")
+}
+
+/// One core's five seconds of playback: one test per core, so libtest runs the five legs on five
+/// threads.
+fn no_underrun_at_normal_speed(name: &str) {
+    let mut machine = machine(name);
+    machine.set_sample_rate(DEVICE);
+    let mut mixer = Mixer::new(DEVICE);
+    let mut block = vec![0.0f32; BLOCK * 2];
+    let mut due = 0.0f64;
+    let mut underruns = 0;
+    // The window's own rule: the card starts once the queue holds the prefill.
+    let mut playing = false;
+    for _ in 0..120 {
+        machine.run_frame();
+        mixer.push(machine.as_mut(), 1.0);
+        if mixer.ring().len() >= tendyemu::audio::PREFILL_FRAMES {
+            playing = true;
+            break;
+        }
+    }
+    assert!(playing, "{name}: the prefill never filled");
+
+    // Five seconds of playback at 1x: not one callback may come up short.
+    for _ in 0..(5 * 60) {
+        machine.run_frame();
+        mixer.push(machine.as_mut(), 1.0);
+        due += f64::from(DEVICE) / machine.frame_rate();
+        while due >= BLOCK as f64 {
+            due -= BLOCK as f64;
+            let got = mixer.ring().pop_or_zero(&mut block) / 2;
+            if got < BLOCK {
+                underruns += 1;
             }
         }
-        assert_eq!(underruns, 0, "{name}: {underruns} starved callbacks");
     }
+    assert_eq!(underruns, 0, "{name}: {underruns} starved callbacks");
 }
 
 /// A card whose crystal runs 0.1 % fast does not drain the queue: the fill controller stretches

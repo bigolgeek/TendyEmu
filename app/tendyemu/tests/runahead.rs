@@ -196,15 +196,6 @@ fn machine(system: SystemKind) -> Box<dyn Machine> {
     }
 }
 
-/// Every core the shared path runs.
-const CORES: [SystemKind; 5] = [
-    SystemKind::Gb,
-    SystemKind::Gba,
-    SystemKind::Nes,
-    SystemKind::Snes,
-    SystemKind::N64,
-];
-
 /// Bit patterns, so "the samples are equal" is bit for bit and not `-0.0 == 0.0`.
 fn bits(samples: &[f32]) -> Vec<u32> {
     samples.iter().map(|sample| sample.to_bits()).collect()
@@ -229,45 +220,69 @@ fn drained(machine: &mut dyn Machine) -> Vec<f32> {
 /// byte-identical to a plain run — state, picture checksum and drained sound after every frame.
 /// Taking the checksum and the state at commit time is the honest reading: they are what the
 /// hooks and the recorder see, before the speculation runs.
-#[test]
-fn run_ahead_leaves_committed_frames_identical() {
-    for system in CORES {
-        let mut plain = machine(system);
-        let mut ahead = machine(system);
-        let mut session = RunAhead::new();
-        session.set_k(2);
-        // The N64's state is megabytes; a hundred frames is enough to expose drift and keeps the
-        // debug test suite usable. Every other core takes the spec's 600.
-        let frames = if system == SystemKind::N64 { 100 } else { 600 };
-        for frame in 0..frames {
-            plain.run_frame();
-            let plain_state = plain.save_state();
-            let plain_check = plain.frame_checksum();
-            let plain_audio = drained(plain.as_mut());
+///
+/// One test per core, so libtest runs the five legs on five threads.
+fn committed_frames_are_identical(system: SystemKind) {
+    let mut plain = machine(system);
+    let mut ahead = machine(system);
+    let mut session = RunAhead::new();
+    session.set_k(2);
+    // The N64's state is megabytes; a hundred frames is enough to expose drift and keeps the
+    // debug test suite usable. Every other core takes the spec's 600.
+    let frames = if system == SystemKind::N64 { 100 } else { 600 };
+    for frame in 0..frames {
+        plain.run_frame();
+        let plain_state = plain.save_state();
+        let plain_check = plain.frame_checksum();
+        let plain_audio = drained(plain.as_mut());
 
-            ahead.run_frame();
-            let ahead_state = ahead.save_state();
-            let ahead_check = ahead.frame_checksum();
-            let ahead_audio = drained(ahead.as_mut());
+        ahead.run_frame();
+        let ahead_state = ahead.save_state();
+        let ahead_check = ahead.frame_checksum();
+        let ahead_audio = drained(ahead.as_mut());
 
-            assert_eq!(
-                ahead_state, plain_state,
-                "{system:?}: committed state at frame {frame}"
-            );
-            assert_eq!(
-                ahead_check, plain_check,
-                "{system:?}: committed picture at frame {frame}"
-            );
-            assert_eq!(
-                bits(&ahead_audio),
-                bits(&plain_audio),
-                "{system:?}: committed audio at frame {frame}"
-            );
-            session
-                .step(ahead.as_mut())
-                .unwrap_or_else(|why| panic!("{system:?}: frame {frame}: {why}"));
-        }
+        assert_eq!(
+            ahead_state, plain_state,
+            "{system:?}: committed state at frame {frame}"
+        );
+        assert_eq!(
+            ahead_check, plain_check,
+            "{system:?}: committed picture at frame {frame}"
+        );
+        assert_eq!(
+            bits(&ahead_audio),
+            bits(&plain_audio),
+            "{system:?}: committed audio at frame {frame}"
+        );
+        session
+            .step(ahead.as_mut())
+            .unwrap_or_else(|why| panic!("{system:?}: frame {frame}: {why}"));
     }
+}
+
+#[test]
+fn run_ahead_leaves_committed_frames_identical_gb() {
+    committed_frames_are_identical(SystemKind::Gb);
+}
+
+#[test]
+fn run_ahead_leaves_committed_frames_identical_gba() {
+    committed_frames_are_identical(SystemKind::Gba);
+}
+
+#[test]
+fn run_ahead_leaves_committed_frames_identical_nes() {
+    committed_frames_are_identical(SystemKind::Nes);
+}
+
+#[test]
+fn run_ahead_leaves_committed_frames_identical_snes() {
+    committed_frames_are_identical(SystemKind::Snes);
+}
+
+#[test]
+fn run_ahead_leaves_committed_frames_identical_n64() {
+    committed_frames_are_identical(SystemKind::N64);
 }
 
 /// The picture clause: with the input held, the frame staged at displayed frame `t` is exactly
