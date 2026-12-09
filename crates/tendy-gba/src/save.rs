@@ -602,6 +602,19 @@ impl EepromSize {
             EepromSize::Undetermined => 0,
         }
     }
+
+    /// The address bits the chip decodes, as a mask. GBATEK, *Data and Address Width*: "Addressing
+    /// works in units of 64bits respectively, that is, for 512 Bytes EEPROMS: an address range of
+    /// 0-3Fh, 6bit bus width; and for 8KByte EEPROMs: a range of 0-3FFh, 14bit bus width (only the
+    /// lower 10 address bits are used, upper 4 bits should be zero)". The bits above the range are
+    /// not wired to the chip, so a request that sets them names the block its low bits select.
+    /// Before the size is decided the 8 KiB range is the one used, as in `request_lengths`.
+    fn address_mask(self) -> u16 {
+        match self {
+            EepromSize::K4bit => 0x3F,
+            EepromSize::K64kbit | EepromSize::Undetermined => 0x3FF,
+        }
+    }
 }
 
 /// What a decoded request asks for.
@@ -734,10 +747,17 @@ impl Eeprom {
         data
     }
 
+    /// The block a request's address selects: the chip decodes only the address bits GBATEK lists
+    /// (see [`EepromSize::address_mask`]), so the raw field is masked, never clamped or skipped.
+    fn block(&self, addr: u16) -> usize {
+        (addr & self.size.address_mask()) as usize
+    }
+
     /// The 64 data bits of a block, MSB first (bit 7 of byte 0 first).
     fn block_bits(&self, addr: u16) -> Vec<bool> {
         let mut bits = Vec::with_capacity(64);
-        for &byte in &self.data[addr as usize * 8..addr as usize * 8 + 8] {
+        let at = self.block(addr) * 8;
+        for &byte in &self.data[at..at + 8] {
             for bit in (0..8).rev() {
                 bits.push(byte & (1 << bit) != 0);
             }
@@ -797,7 +817,7 @@ impl Eeprom {
                     return Err(EepromError::BadTerminator);
                 }
                 let data = Self::decode_data(&bits[header..header + 64]);
-                let at = addr as usize * 8;
+                let at = self.block(addr) * 8;
                 self.data[at..at + 8].copy_from_slice(&data);
                 self.busy_until = cycles + EEPROM_WRITE_CYCLES;
                 Ok(EepromOutcome::Written)
@@ -1840,6 +1860,44 @@ mod tests {
         assert_eq!(
             eeprom.receive(&read_request(0x2AA, 14), 0),
             Ok(EepromOutcome::Read(0x2AA))
+        );
+    }
+
+    /// The 64 data bits of a read response, back into the block's 8 bytes.
+    fn block_bytes(response: &[bool]) -> [u8; 8] {
+        let mut got = [0u8; 8];
+        for (byte_index, byte) in got.iter_mut().enumerate() {
+            for bit_index in 0..8 {
+                if response[4 + byte_index * 8 + bit_index] {
+                    *byte |= 1 << (7 - bit_index);
+                }
+            }
+        }
+        got
+    }
+
+    /// GBATEK, *Data and Address Width*: "for 8KByte EEPROMs: a range of 0-3FFh, 14bit bus width
+    /// (only the lower 10 address bits are used, upper 4 bits should be zero)". The four bits above
+    /// the chip's range are not wired to it, so a request that sets them names the block its low
+    /// ten bits select — a masked address, not a skipped or refused request.
+    #[test]
+    fn eeprom_masks_the_request_address_to_the_chip() {
+        let mut eeprom = Eeprom::with_size(EepromSize::K64kbit);
+        // 0x3F0F's low ten bits are 0x30F.
+        let over_wide = 0x3F0F;
+        assert_eq!(
+            eeprom.receive(&write_request(over_wide, *b"ABCDEFGH", 14), 0),
+            Ok(EepromOutcome::Written)
+        );
+        assert_eq!(
+            block_bytes(&eeprom.response(0x30F)),
+            *b"ABCDEFGH",
+            "the write landed in the block the address names"
+        );
+        assert_eq!(
+            block_bytes(&eeprom.response(over_wide)),
+            *b"ABCDEFGH",
+            "the over-wide read returns that block"
         );
     }
 
