@@ -195,38 +195,47 @@ fn a_click_on_a_choice_row_steps_it_forward_and_the_chevron_steps_it_back() {
 }
 
 #[test]
-fn an_advance_run_offers_no_gba_bios_row_and_an_old_key_still_loads() {
+fn an_advance_run_offers_the_gba_bios_row_and_an_old_key_still_loads() {
     let scratch = Scratch::new("gba-bios");
+    // A file the row can name: 16 KiB whose word sum is the published checksum (the last word
+    // alone, since every other word is zero).
+    let mut image = vec![0u8; 0x4000];
+    image[0x3FFC..].copy_from_slice(&0xBAAE_187Fu32.to_le_bytes());
+    let bios_path = scratch.root.join("gba.bin");
+    fs::write(&bios_path, &image).expect("the BIOS file");
+    let bios_path = bios_path.to_string_lossy().replace('\\', "/");
     fs::write(
         scratch.paths().config_file(),
-        "[gba]\nbios = \"bios/gba.bin\"\n",
+        format!("[gba]\nbios = \"{bios_path}\"\n"),
     )
     .expect("the config file");
 
-    // The core runs its built-in BIOS and ignores a file, so the row is gone (#70).
+    // #120: the core runs the image the row names, so the row is offered for an Advance game and
+    // shows the file the key already holds.
     let app = app_with(&scratch, &gba_rom());
-    let labels: Vec<String> = drawer(&app, Level::Emulation)
+    let rows: Vec<(String, String)> = drawer(&app, Level::Emulation)
         .entries()
         .into_iter()
         .filter_map(|entry| match entry {
-            Entry::Item(item) => Some(item.row.label),
+            Entry::Item(item) => Some((item.row.label, item.row.value)),
             _ => None,
         })
         .collect();
+    let row = rows
+        .iter()
+        .find(|(label, _)| label == "GBA BIOS")
+        .unwrap_or_else(|| panic!("the GBA BIOS row is back, got {rows:?}"));
+    assert_eq!(row.1, "gba.bin", "the row shows the file the key names");
     assert!(
-        !labels.iter().any(|label| label == "GBA BIOS"),
-        "no GBA BIOS row, got {labels:?}"
-    );
-    assert!(
-        labels.iter().any(|label| label == "Status bar"),
-        "the page still has its rows: {labels:?}"
+        rows.iter().any(|(label, _)| label == "Status bar"),
+        "the page still has its rows: {rows:?}"
     );
 
-    // A file written while the row existed still loads, with no notice, and keeps its value.
+    // A file written by an older build still loads, with no notice, and keeps its value.
     let loaded = tendyemu::config::load(&scratch.paths());
     assert!(loaded.notices.is_empty(), "{:?}", loaded.notices);
-    assert_eq!(loaded.config.get("gba", "bios"), Some("bios/gba.bin"));
-    assert!(tendyemu::config::to_text(&loaded.config).contains("bios = \"bios/gba.bin\""));
+    assert_eq!(loaded.config.get("gba", "bios"), Some(bios_path.as_str()));
+    assert!(tendyemu::config::to_text(&loaded.config).contains(&format!("bios = \"{bios_path}\"")));
 }
 
 #[test]

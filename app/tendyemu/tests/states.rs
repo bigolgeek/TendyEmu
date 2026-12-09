@@ -527,7 +527,7 @@ fn older_state_refused_with_its_version_the_version_read_and_the_release() {
             gba_rom(),
             12,
             "refused: this save state is an older version: it holds Game Boy Advance layout 12, \
-             this build reads 13, and TendyEmu 0.1.0 was the last release to read it — save a new \
+             this build reads 14, and TendyEmu 0.1.0 was the last release to read it — save a new \
              state",
         ),
         (
