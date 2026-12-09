@@ -104,8 +104,12 @@ const STATE_MAGIC: [u8; 4] = *b"GBAG";
 /// Version 13 appends the byte a cut-short clear had reached, the whole of a `CpuSet`/`CpuFastSet`
 /// an interrupt took (its next source, destination and count, and the `R2` that describes it), the
 /// address that copy is parked at, and the `4000800h` wait control the 256K WRAM is priced from —
-/// which a state taken after a cartridge overclocked the WRAM would otherwise lose.
-pub(crate) const STATE_VERSION: u16 = 13;
+/// which a state taken after a cartridge overclocked the WRAM would otherwise lose. Version 14
+/// appends the checksum of the BIOS image the machine runs (0 for the built-in BIOS): a state that
+/// needs an image is refused on a machine without it, and the reverse, because every BIOS-visible
+/// thing in the payload (the calls, the latch, the reset I/O values) belongs to one BIOS or the
+/// other.
+pub(crate) const STATE_VERSION: u16 = 14;
 
 /// One section of a state payload: the label a byte breakdown reports and the bytes it wrote.
 ///
@@ -145,6 +149,9 @@ pub struct Gba {
 impl Gba {
     /// Power-on to GBATEK's post-boot state: the cartridge in the slot, the CPU at the cartridge's
     /// entry point in ARM state, `VCOUNT` 0, and the I/O page at its published values.
+    ///
+    /// This is the built-in BIOS's machine. To run a supplied image instead, use
+    /// [`Gba::with_bios`], which powers on at the reset vector with the image mapped.
     pub fn new(cart: Cartridge) -> Gba {
         let entry_point = cart.entry_point();
         let mut gba = Gba {
@@ -161,6 +168,27 @@ impl Gba {
         gba.bus.sound.set_sample_rate(gba.sample_rate);
         gba.bus.sound.set_channel_mask(gba.channel_mask);
         gba
+    }
+
+    /// Power-on with a BIOS image to run in place of the built-in BIOS: the image is checked (its
+    /// length and its published checksum, [`bios::Image::new`]), mapped at `$00000000`, and the CPU
+    /// starts at the reset vector so the image's own boot code runs. `None` is [`Gba::new`].
+    pub fn with_bios(cart: Cartridge, image: Option<&[u8]>) -> Result<Gba, String> {
+        match image {
+            None => Ok(Gba::new(cart)),
+            Some(bytes) => {
+                let image = bios::Image::new(bytes)?;
+                let mut gba = Gba::new(cart);
+                gba.bus.install_bios(image);
+                gba.cpu = Cpu::reset();
+                Ok(gba)
+            }
+        }
+    }
+
+    /// True when this machine runs a supplied BIOS image rather than the built-in BIOS.
+    pub fn has_bios_image(&self) -> bool {
+        self.bus.bios.has_image()
     }
 
     /// Plug a link cable in, or pull it out with `None`, as unit `slot` of it: 0 is the parent
@@ -241,9 +269,10 @@ impl Gba {
     }
 
     /// Power-on again, with the cartridge still in the slot. Game > Reset's job; for
-    /// now it is `Gba::new` with the same ROM bytes.
+    /// now it is `Gba::new` with the same ROM bytes — and the same BIOS image, if one is installed.
     pub fn reset(&mut self) {
         let cart = self.bus.cart.clone();
+        let image = self.bus.bios.image.clone();
         let sample_rate = self.sample_rate;
         let channel_mask = self.channel_mask;
         // The cable is session state, not machine state: `Game > Reset` must not unplug the other
@@ -252,6 +281,10 @@ impl Gba {
         let slot = self.bus.serial.slot();
         let link = self.link.clone();
         *self = Gba::new(cart);
+        if let Some(image) = image {
+            self.bus.install_bios(image);
+            self.cpu = Cpu::reset();
+        }
         self.link = link;
         self.sample_rate = sample_rate;
         self.channel_mask = channel_mask;
@@ -467,6 +500,20 @@ impl Gba {
         r.bytes_into(&mut iwram[..])?;
         r.bytes_into(&mut vram[..])?;
         r.bytes_into(&mut bios_state)?;
+        // Version 14's last word is the BIOS image the state was taken with (0 for the built-in
+        // BIOS). Every call count, the opcode latch and the power-on I/O values belong to one BIOS
+        // or the other, so a state that needs an image cannot be resumed without it — and a
+        // built-in state cannot be resumed on an image. Checked before anything is written, so a
+        // refused state leaves the running machine exactly as it was.
+        let state_bios = u32::from_le_bytes([
+            bios_state[bios::Bios::STATE_LEN - 4],
+            bios_state[bios::Bios::STATE_LEN - 3],
+            bios_state[bios::Bios::STATE_LEN - 2],
+            bios_state[bios::Bios::STATE_LEN - 1],
+        ]);
+        if state_bios != self.bus.bios.image_checksum() {
+            return Err(StateError::BadValue);
+        }
         r.bytes_into(&mut timing)?;
         let mut timers = [0u8; 32];
         r.bytes_into(&mut timers)?;

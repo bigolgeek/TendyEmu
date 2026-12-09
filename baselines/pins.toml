@@ -45,8 +45,8 @@ frame@60 = 7ca592d6a073967f
 frame@600 = 6b0480b160b8b0ff
 audio = 9ec15ac5261a1205
 audio_peak = 0.250000
-state@600 = b2ba8c412bd0969b
-state_len@600 = 550814
+state@600 = 1f862ae81cad7734
+state_len@600 = 550818
 roundtrip@600 = ok
 
 [nes/cart]

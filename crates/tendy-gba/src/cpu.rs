@@ -192,6 +192,19 @@ impl Cpu {
         cpu
     }
 
+    /// The ARM7TDMI's reset state: Supervisor mode, ARM state, IRQ and FIQ masked, every register
+    /// clear and `PC` at `$00000000` (ARM DDI 0084D, *Reset*: the processor starts in Supervisor
+    /// mode with both interrupt masks set). A supplied BIOS image boots from here, and its own code
+    /// sets the stacks and switches mode; without one the built-in BIOS starts at
+    /// [`Cpu::post_boot`] instead.
+    pub fn reset() -> Cpu {
+        let mut cpu = Cpu::new();
+        cpu.cpsr = MODE_SVC | FLAG_I | FLAG_F;
+        cpu.r = [0; 16];
+        cpu.bank_sp_lr = [[0; 2]; BANK_COUNT];
+        cpu
+    }
+
     /// True in Thumb state (`CPSR` bit 5).
     pub fn thumb(&self) -> bool {
         self.cpsr & FLAG_T != 0
@@ -469,6 +482,9 @@ impl Cpu {
     /// written and this takes as soon as the instruction is done.
     pub fn step(&mut self, bus: &mut Bus) -> u32 {
         bus.waits = 0;
+        // Read protection asks where the *program counter* is, so the region's answer is set from
+        // it once per instruction (GBATEK, *Reading from BIOS Memory*).
+        bus.bios.pc_inside = crate::bios::in_bios(self.r[15]);
         // A store to `HALTCNT` stops the CPU between instructions (GBATEK, *4000301h - HALTCNT*).
         // Taking it here rather than inside the store keeps the write inside its own instruction.
         if bus.halt_request {
@@ -510,9 +526,10 @@ impl Cpu {
             }
             self.halted = false;
         }
-        if crate::bios::in_bios(self.r[15]) {
+        if crate::bios::in_bios(self.r[15]) && !bus.bios.has_image() {
             // The BIOS is code we implement, not an image: an address inside it means one of the
-            // documented operations, and nothing here executes `18h`'s bytes.
+            // documented operations, and nothing here executes `18h`'s bytes. With an image the
+            // region is simply code the CPU decodes, like any other memory.
             let cycles = crate::bios::step(self, bus);
             return cycles + bus.waits;
         }
@@ -573,6 +590,15 @@ impl Cpu {
     /// one function both instruction sets reach.
     pub(super) fn software_interrupt(&mut self, comment: u32, bus: &mut Bus) -> u32 {
         self.swi_calls += 1;
+        if bus.bios.has_image() {
+            // The image's own handler runs: the exception saves the caller's status in `SPSR_svc`,
+            // puts the instruction after the `SWI` in `LR_svc` and jumps to the vector at
+            // `$00000008` (GBATEK, *Actions performed by CPU when entering an exception*). The
+            // instruction itself costs `2S+1N`; the handler's own instructions are charged as the
+            // CPU fetches them.
+            self.enter_exception(MODE_SVC, VECTOR_SWI, self.r[15]);
+            return 3;
+        }
         let number = if self.thumb() {
             comment & 0xFF
         } else {
