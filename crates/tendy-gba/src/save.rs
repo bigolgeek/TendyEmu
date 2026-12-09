@@ -1883,7 +1883,7 @@ mod tests {
     #[test]
     fn eeprom_masks_the_request_address_to_the_chip() {
         let mut eeprom = Eeprom::with_size(EepromSize::K64kbit);
-        // 0x3F0F's low ten bits are 0x30F, the chip's last block.
+        // 0x3F0F's low ten bits are 0x30F.
         let over_wide = 0x3F0F;
         assert_eq!(
             eeprom.receive(&write_request(over_wide, *b"ABCDEFGH", 14), 0),
