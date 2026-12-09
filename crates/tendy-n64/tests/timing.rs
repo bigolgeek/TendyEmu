@@ -47,6 +47,12 @@ const fn bc1(likely: bool, taken_on_true: bool, imm: i16) -> u32 {
 const fn mtc1(rt: u32, fs: u32) -> u32 {
     (0x11 << 26) | (0x04 << 21) | (rt << 16) | (fs << 11)
 }
+const fn dmtc1(rt: u32, fs: u32) -> u32 {
+    (0x11 << 26) | (0x05 << 21) | (rt << 16) | (fs << 11)
+}
+const fn lw(base: u32, rt: u32, imm: i16) -> u32 {
+    i_type(0x23, base, rt, imm)
+}
 
 const NOP: u32 = 0;
 const SYSCALL: u32 = 0x0C;
@@ -192,6 +198,51 @@ fn store_of_a_just_loaded_register_costs_one_more_clock() {
             "load 0x{load:08X} then independent SDC1"
         );
     }
+}
+
+#[test]
+fn a_float_store_does_not_read_a_gpr_named_by_its_fpr_field() {
+    // Table 7-7 (p. 223): `SWC1 ft, offset (base)` / `SDC1 ft, offset (base)` name an FPR in `ft`
+    // and a GPR in `base`. A load into the GPR whose number matches `ft` is therefore not a use.
+    for store in [swc1(1, 5, 0), sdc1(1, 5, 0)] {
+        // f5 and r5 share a number but are different register files.
+        let collides = [lw(1, 5, 0), store];
+        let control = [lw(1, 6, 0), store];
+        assert_eq!(
+            costs(&collides),
+            costs(&control),
+            "LW r5 then store f5 from 0(r1) must cost no interlock (store 0x{store:08X})"
+        );
+    }
+}
+
+#[test]
+fn a_float_store_of_the_just_loaded_base_register_costs_one_more_clock() {
+    // The other half of the same row: `base` is a GPR read, so the load-use interlock still
+    // applies to it. Table 7-13 note: "The hardware interlocks for one cycle if the load result
+    // is used by the instruction in the load delay slot."
+    for store in [swc1(2, 5, 0), sdc1(2, 5, 0)] {
+        // r2 is loaded from 0x2000 and holds 0, so both stores land on address 0.
+        let dependent = [lw(1, 2, 0), store];
+        let independent = [lw(1, 6, 0), swc1(0, 5, 0)];
+        let dependent: u64 = costs(&dependent).iter().sum();
+        let independent: u64 = costs(&independent).iter().sum();
+        assert_eq!(
+            dependent,
+            independent + 1,
+            "store f5, 0(r2) after LW r2 must cost one interlock clock (store 0x{store:08X})"
+        );
+    }
+}
+
+#[test]
+fn a_doubleword_fpu_move_of_the_just_loaded_register_costs_one_more_clock() {
+    // Chapter 17 (p. 584): "DMTC1 rt, fs ... The contents of general purpose register rt are
+    // loaded into Floating-Point General Purpose register fs" — `rt` is a GPR read.
+    let dependent = [lw(1, 6, 0), dmtc1(6, 4)]; // LW r6, 0(r1) then DMTC1 r6, f4
+    let independent = [lw(1, 6, 0), dmtc1(7, 4)]; // DMTC1 r7, f4 reads a register nobody loaded
+    assert_eq!(costs(&dependent), vec![1, 1 + 1], "LW r6 then DMTC1 r6, f4");
+    assert_eq!(costs(&independent), vec![1, 1], "LW r6 then DMTC1 r7, f4");
 }
 
 #[test]

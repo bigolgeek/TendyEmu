@@ -106,8 +106,11 @@ fn instruction_reads_gpr(instr: u32, reg: u8) -> bool {
             0x04 | 0x05 => (false, true), // MTC0, DMTC0
             _ => (false, false),
         },
-        0x11 => match (instr >> 21) & 0x1F {
-            0x04 | 0x06 => (false, true), // MTC1, CTC1
+        0x11 => match rs {
+            // Chapter 17 (p. 584): "DMTC1 rt, fs ... The contents of general purpose register rt
+            // are loaded into Floating-Point General Purpose register fs." MTC1 and CTC1 read a
+            // GPR in `rt` the same way; MFC1/DMFC1/CFC1 only write it.
+            0x04..=0x06 => (false, true), // MTC1, DMTC1, CTC1
             _ => (false, false),
         },
         0x12 => (false, false),                            // COP2
@@ -119,7 +122,11 @@ fn instruction_reads_gpr(instr: u32, reg: u8) -> bool {
         0x28..=0x2E => (true, true),                       // stores
         0x2F => (true, false),                             // CACHE
         0x30 | 0x31 | 0x34 | 0x35 | 0x37 => (true, false), // LL, LWC1, LLD, LDC1, LD
-        0x38 | 0x39 | 0x3C | 0x3D | 0x3F => (true, true),  // SC, SWC1, SCD, SDC1, SD
+        0x38 | 0x3C | 0x3F => (true, true),                // SC, SCD, SD store rt
+        // Table 7-7 (p. 223): "SWC1 ft, offset (base) ... Stores the contents of the FPU general
+        // purpose register ft to the memory position specified by the address." The `ft` field is
+        // an FPR, so only `base` is a GPR here (the FPR side is `timing::fp_uses`).
+        0x39 | 0x3D => (true, false), // SWC1, SDC1
         _ => (true, true),
     };
     (rs_read && rs == reg) || (rt_read && rt == reg)
