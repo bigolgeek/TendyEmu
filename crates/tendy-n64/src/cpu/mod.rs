@@ -44,8 +44,9 @@ pub struct Cpu {
     /// Destination GPR of the load that executed in the previous cycle, for the
     /// documented one-cycle load-use interlock.
     pub load_delay: Option<u8>,
-    /// Destination FPR of a floating-point result the pipeline cannot bypass EX-to-EX,
-    /// for the documented one-clock interlock (manual §7.5.6).
+    /// Destination FPR of a floating-point result the pipeline cannot bypass EX-to-EX, or
+    /// [`timing::FP_COND`] for a compare's condition code, for the documented one-clock
+    /// interlock (manual §7.5.6).
     pub fp_delay: Option<u8>,
     /// Deterministic CPU cycle counter (93.75 MHz master CPU clock).
     pub cycles: u64,
@@ -352,7 +353,7 @@ impl Cpu {
         };
         let has_fp_delay = r.bool()?;
         let fp_delay = r.u8()?;
-        self.fp_delay = if has_fp_delay && fp_delay < 32 {
+        self.fp_delay = if has_fp_delay && fp_delay <= timing::FP_COND {
             Some(fp_delay)
         } else {
             None

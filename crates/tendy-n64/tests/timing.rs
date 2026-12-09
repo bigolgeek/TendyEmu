@@ -29,6 +29,21 @@ const fn lwc1(base: u32, ft: u32, imm: i16) -> u32 {
 const fn ldc1(base: u32, ft: u32, imm: i16) -> u32 {
     i_type(0x35, base, ft, imm)
 }
+const fn swc1(base: u32, ft: u32, imm: i16) -> u32 {
+    i_type(0x39, base, ft, imm)
+}
+const fn sdc1(base: u32, ft: u32, imm: i16) -> u32 {
+    i_type(0x3D, base, ft, imm)
+}
+const fn bc1(likely: bool, taken_on_true: bool, imm: i16) -> u32 {
+    let rt = match (likely, taken_on_true) {
+        (false, false) => 0, // BC1F
+        (false, true) => 1,  // BC1T
+        (true, false) => 2,  // BC1FL
+        (true, true) => 3,   // BC1TL
+    };
+    i_type(0x11, 0x08, rt, imm)
+}
 const fn mtc1(rt: u32, fs: u32) -> u32 {
     (0x11 << 26) | (0x04 << 21) | (rt << 16) | (fs << 11)
 }
@@ -143,6 +158,38 @@ fn dependent_coprocessor_load_costs_one_more_clock() {
             costs(&independent),
             vec![1, 3],
             "load 0x{load:08X} then ADD.S"
+        );
+    }
+}
+
+#[test]
+fn compare_result_used_by_the_next_branch_costs_one_more_clock() {
+    // §7.5.6: the bypass limitation covers "the floating-point result of a compare"; Table 7-12:
+    // the FPU branch instructions "can be used to test the result of the compare (C.cond.fmt)".
+    let compare = fp_op(FMT_S, 4, 2, 0, 0x32); // C.eq.S f2, f4
+    let dependent = [compare, bc1(false, true, 0)]; // BC1T reads FCR31.C
+    assert_eq!(costs(&dependent), vec![1, 1 + 1], "C.eq.S then BC1T");
+
+    let independent = [compare, NOP];
+    assert_eq!(costs(&independent), vec![1, 1], "C.eq.S then NOP");
+}
+
+#[test]
+fn store_of_a_just_loaded_register_costs_one_more_clock() {
+    // Table 7-13 note: "The hardware interlocks for one cycle if the load result is used by the
+    // instruction in the load delay slot."
+    for load in [lwc1(1, 4, 0), ldc1(1, 4, 0)] {
+        let dependent = [load, swc1(1, 4, 0)]; // SWC1 stores the register just loaded
+        assert_eq!(
+            costs(&dependent),
+            vec![1, 1 + 1],
+            "load 0x{load:08X} then dependent SWC1"
+        );
+        let independent = [load, sdc1(1, 6, 0)]; // SDC1 stores another register
+        assert_eq!(
+            costs(&independent),
+            vec![1, 1],
+            "load 0x{load:08X} then independent SDC1"
         );
     }
 }

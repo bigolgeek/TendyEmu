@@ -91,11 +91,19 @@ pub(crate) fn multi_cycle_stall(instr: u32) -> u32 {
     cycles - 1
 }
 
-/// Floating-point register written by `instr` when the write cannot be bypassed EX-to-EX.
+/// Sentinel "register" standing for the FPU condition code (`FCR31.C`) that a compare writes
+/// and `BC1T`/`BC1F`/`BC1TL`/`BC1FL` read, so the one-clock interlock can be tracked by register
+/// number like an FPR result.
+pub(crate) const FP_COND: u8 = 32;
+
+/// Floating-point result written by `instr` when the write cannot be bypassed EX-to-EX: an FPR, or
+/// `FP_COND` for a compare's condition code.
 ///
-/// §7.5.6 (p. 230) names the result of a compare, computational, `LWC1` or `LDC1`
-/// instruction; the caution beside it exempts load/store/transfer instructions (other
-/// than `LWC1`/`LDC1`), so `MTC1`, `DMTC1` and the compare's FCR31 write are not tracked.
+/// §7.5.6 (p. 230): "the VR4300 pipeline does not perform a bypass from EX to EX stage of the next
+/// instruction for the floating-point result of a compare, computational, LWC1, or LDC1
+/// instruction." Table 7-14 note *1 (p. 233): "If the result of a floating-point instruction is
+/// needed by the subsequent instruction, one additional pipeline clock is required to perform a
+/// hardware interlock bypass."
 pub(crate) fn fp_dest(instr: u32) -> Option<u8> {
     let op = instr >> 26;
     if op == 0x31 || op == 0x35 {
@@ -107,20 +115,37 @@ pub(crate) fn fp_dest(instr: u32) -> Option<u8> {
     let fmt = (instr >> 21) & 0x1F;
     let funct = instr & 0x3F;
     let writes_fd = match fmt {
-        0x10 | 0x11 => matches!(funct, 0x00..=0x07 | 0x08..=0x0F | 0x20 | 0x21 | 0x24 | 0x25),
+        0x10 | 0x11 => match funct {
+            0x30..=0x3F => return Some(FP_COND), // C.cond writes FCR31.C, not an FPR
+            _ => matches!(funct, 0x00..=0x07 | 0x08..=0x0F | 0x20 | 0x21 | 0x24 | 0x25),
+        },
         0x14 | 0x15 => matches!(funct, 0x20 | 0x21),
         _ => false,
     };
     writes_fd.then_some(((instr >> 6) & 0x1F) as u8)
 }
 
-/// Whether `instr` needs FPR `reg` at its EX stage, i.e. it is one of the floating-point
-/// computational or compare instructions the §7.5.6 bypass rule is about.
+/// Whether `instr` needs the FPU result `reg` (an FPR, or `FP_COND` for the condition code) at its
+/// EX stage.
+///
+/// The consumers are the §7.5.6 computational and compare instructions, the FPU branches — Table
+/// 7-12 (p. 229): "These instructions can be used to test the result of the compare (C.cond.fmt)
+/// instruction" — and `SWC1`/`SDC1`, since Table 7-13 (p. 230) says "The hardware interlocks for
+/// one cycle if the load result is used by the instruction in the load delay slot". Integer
+/// operations and the other transfer instructions are exempt (§7.5.6 caution).
 pub(crate) fn fp_uses(instr: u32, reg: u8) -> bool {
-    if instr >> 26 != 0x11 {
+    let op = instr >> 26;
+    if op == 0x39 || op == 0x3D {
+        return reg != FP_COND && ((instr >> 16) & 0x1F) as u8 == reg; // SWC1, SDC1 store ft
+    }
+    if op != 0x11 {
         return false;
     }
     let fmt = (instr >> 21) & 0x1F;
+    if fmt == 0x08 {
+        // BC1F/BC1T/BC1FL/BC1TL read the condition code a compare wrote.
+        return reg == FP_COND && ((instr >> 16) & 0x1F) <= 0x03;
+    }
     let funct = instr & 0x3F;
     let fs = ((instr >> 11) & 0x1F) as u8;
     let ft = ((instr >> 16) & 0x1F) as u8;
