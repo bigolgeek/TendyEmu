@@ -22,6 +22,41 @@ const SP_DMEM_START: u32 = 0x0400_0000;
 const SP_IMEM_START: u32 = 0x0400_1000;
 const PIF_RAM_START: u32 = 0x1FC0_07C0;
 
+/// PClocks one CPU access to an RCP register takes, the instruction's own clock included
+/// (N64brew, "Memory map", § Range `0x0400'0000 - 0x04FF'FFFF`: "in general for standard
+/// registers, they are quite fast and take only 5-6 PClock cycles").  The low end of the
+/// documented range is charged; the 6-PClock end costs one more clock per access.
+pub const RCP_REGISTER_ACCESS: u32 = 5;
+
+/// PClocks one CPU access to an MIPS Interface register takes (same page: "MI regs are a
+/// bit faster and take about 2 cycles").
+pub const MI_REGISTER_ACCESS: u32 = 2;
+
+/// Stall cycles for one CPU access to RCP register space `0x0400_0000..=0x04FF_FFFF`.
+///
+/// The RCP answers these itself, without an external bus, in the documented 5-6 PClocks
+/// (2 for the MIPS Interface).  The instruction that performs the access already costs one
+/// PClock, so the stall is the documented access time minus that clock.  Accesses outside
+/// this range — the RDRAM registers at `0x03F0_0000`, which stall the RI's RDRAM channel,
+/// and the PI/SI external buses — are not covered by that sentence and stay with their own
+/// models.
+#[inline]
+const fn rcp_register_access_cycles(paddr: u32) -> u32 {
+    const RCP_REG_START: u32 = 0x0400_0000;
+    const RCP_REG_END: u32 = 0x0500_0000;
+    const MI_REG_START: u32 = 0x0430_0000;
+    const MI_REG_END: u32 = 0x0440_0000;
+    if paddr < RCP_REG_START || paddr >= RCP_REG_END {
+        return 0;
+    }
+    let access = if paddr >= MI_REG_START && paddr < MI_REG_END {
+        MI_REGISTER_ACCESS
+    } else {
+        RCP_REGISTER_ACCESS
+    };
+    access - 1
+}
+
 /// Physical memory interface used by the R4300i CPU.
 ///
 /// Addresses passed to these methods are 32-bit physical addresses (`paddr`) after segment/TLB
@@ -602,7 +637,8 @@ impl Bus for N64Bus {
 
     /// One data access.  A cached load miss fills a 16-byte line; a cached store also
     /// holds the data cache for its documented second cycle; an uncached RDRAM access
-    /// pays `M`, and replacing a dirty line pays one more `M` for its write-back.
+    /// pays `M`; a CPU access to an RCP register pays the register interface's own
+    /// access time; and replacing a dirty line pays one more `M` for its write-back.
     #[inline]
     fn data_cycles(&mut self, vaddr: u64, store: bool) -> u32 {
         self.sync_caches();
@@ -612,7 +648,7 @@ impl Bus for N64Bus {
         }
         let paddr = (vaddr as u32) & 0x1FFF_FFFF;
         if paddr >= RDRAM_CACHEABLE_END {
-            return 0;
+            return rcp_register_access_cycles(paddr);
         }
         if seg == 5 {
             if store {

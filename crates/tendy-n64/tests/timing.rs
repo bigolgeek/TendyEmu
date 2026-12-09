@@ -6,7 +6,7 @@
 //! Every program is built from literals in code; no external ROM files are read.
 
 use tendy_n64::cpu::cop0::STATUS_CU1;
-use tendy_n64::{Cpu, FlatBus};
+use tendy_n64::{Cpu, FlatBus, Machine};
 
 const KSEG0_BASE: u64 = 0xFFFF_FFFF_8000_0000;
 const FMT_S: u32 = 0x10;
@@ -199,6 +199,40 @@ fn cache_operation_holds_the_data_cache_for_two_cycles() {
     // §4.6.8: a data-cache operation instruction occupies two PCycles.
     let cache_op = i_type(0x2F, 1, 0, 0); // CACHE 0, 0(r1)
     assert_eq!(costs(&[cache_op, NOP])[0], 2);
+}
+
+#[test]
+fn rcp_register_access_costs_the_documented_pclocks() {
+    // N64brew "Memory map", § Range 0x0400'0000 - 0x04FF'FFFF (RCP registers): "in general for
+    // standard registers, they are quite fast and take only 5-6 PClock cycles (MI regs are a
+    // bit faster and take about 2 cycles)".  The low end of each range is charged, and the
+    // instruction's own PClock is part of that access, so a PI register costs 5 in total and
+    // an MI register 2.  A cached RDRAM access still costs its one PClock: the rule is not a
+    // blanket charge on every load or store.
+    let mut m = Machine::blank(4 * 1024 * 1024);
+    let prog = [
+        i_type(0x23, 1, 8, 0),  // LW  t0, 0(t1)   PI_STATUS (0xA460_0010)
+        i_type(0x23, 2, 9, 0),  // LW  t1, 0(t2)   MI_MODE (0xA430_0000)
+        i_type(0x2B, 1, 8, 4),  // SW  t0, 4(t1)   PI_BSD_DOM1_LAT (0xA460_0014)
+        i_type(0x23, 4, 10, 0), // LW  t2, 0(t4)   cached RDRAM (0x8000_0400)
+        NOP,
+    ];
+    m.bus.write_words(0x1000, &prog);
+    let run = |m: &mut Machine| -> Vec<u64> {
+        m.cpu.set_pc(KSEG0_BASE | 0x1000);
+        m.cpu.gpr[1] = 0xFFFF_FFFF_A460_0010;
+        m.cpu.gpr[2] = 0xFFFF_FFFF_A430_0000;
+        m.cpu.gpr[4] = KSEG0_BASE | 0x0400;
+        let mut out = Vec::new();
+        for _ in 0..prog.len() {
+            let before = m.cpu.cycles;
+            m.step();
+            out.push(m.cpu.cycles - before);
+        }
+        out
+    };
+    run(&mut m); // first pass fills the instruction line
+    assert_eq!(run(&mut m), vec![5, 2, 5, 1, 1]);
 }
 
 #[test]
