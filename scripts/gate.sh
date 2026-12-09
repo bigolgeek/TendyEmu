@@ -9,7 +9,7 @@
 #   4. cargo test --workspace --release --doc
 #
 # Tests build with LTO off (`CARGO_PROFILE_RELEASE_LTO=false`): the thin-LTO link of ~176 test
-# binaries is 95% of a cold build (measured 471 s -> 88 s). The shipped binary is untouched —
+# binaries is 95% of a cold build (measured 471 s -> 66 s). The shipped binary is untouched —
 # cargo fingerprints the profile, so a plain `cargo build --release` still links with LTO.
 #
 # The private-names check is `app/tendyemu/tests/scrub.rs`, one of the binaries run below. It
@@ -63,6 +63,12 @@ while IFS= read -r line; do
         *'"executable":"'*) ;;
         *) continue ;;
     esac
+    # Only test-harness builds: `cargo test` also emits the plain app binary, whose
+    # target has "test":true but whose profile does not — running it opens the window.
+    case ${line#*'"profile":'} in
+        *'"test":true'*) ;;
+        *) continue ;;
+    esac
     exe=${line#*'"executable":"'}
     exe=${exe%%'"'*}
     man=${line#*'"manifest_path":"'}
@@ -71,16 +77,20 @@ while IFS= read -r line; do
     pkg=${pkg%%'"'*}
     pkg=${pkg##*#} # path+file:///…#name@version
     pkg=${pkg%@*}
-    # JSON escapes a backslash; a Windows path reads the same with forward slashes.
-    EXE+=("$(printf '%s' "$exe" | tr '\\' /)")
-    DIR+=("$(dirname "$(printf '%s' "$man" | tr '\\' /)")")
+    # JSON escapes a backslash; a Windows path reads the same with forward slashes. The
+    # substitutions are bash's own: a fork per line costs more than the test run on Windows.
+    EXE+=("${exe//\\//}")
+    man=${man//\\//}
+    DIR+=("${man%/*}")
     PKG+=("$pkg")
 done <"$BUILD_JSON"
 [ "${#EXE[@]}" -gt 0 ] || die "the build named no test executables"
 
 run_one() {
-    local i=$1 rc=$LOGS/$(printf '%03d' "$i").rc
-    local log=$LOGS/$(printf '%03d' "$i").log
+    local i=$1 name rc log
+    printf -v name '%03d' "$i"
+    rc=$LOGS/$name.rc
+    log=$LOGS/$name.log
     (
         cd "${DIR[i]}" &&
             CARGO_MANIFEST_DIR="${DIR[i]}" CARGO_PKG_NAME="${PKG[i]}" "${EXE[i]}"
@@ -106,17 +116,18 @@ doc_rc=$?
 
 failed=0
 for ((i = 0; i < ${#EXE[@]}; i++)); do
-    rc=$(cat "$LOGS/$(printf '%03d' "$i").rc")
+    printf -v name '%03d' "$i"
+    rc=$(<"$LOGS/$name.rc")
     if [ "$rc" != 0 ]; then
         failed=$((failed + 1))
         printf '\n-- FAILED (exit %s): %s\n' "$rc" "${EXE[i]}"
-        tail -n 20 "$LOGS/$(printf '%03d' "$i").log"
+        tail -n 30 "$LOGS/$name.log"
     fi
 done
 if [ "$doc_rc" != 0 ]; then
     failed=$((failed + 1))
     printf '\n-- FAILED (exit %s): doc tests\n' "$doc_rc"
-    tail -n 20 "$LOGS/doc.log"
+    tail -n 30 "$LOGS/doc.log"
 fi
 
 step "totals"
