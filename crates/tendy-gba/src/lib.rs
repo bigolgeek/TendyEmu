@@ -512,7 +512,7 @@ impl Gba {
             bios_state[bios::Bios::STATE_LEN - 1],
         ]);
         if state_bios != self.bus.bios.image_checksum() {
-            return Err(StateError::BadValue);
+            return Err(StateError::BiosMismatch);
         }
         r.bytes_into(&mut timing)?;
         let mut timers = [0u8; 32];
