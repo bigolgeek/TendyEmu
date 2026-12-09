@@ -12,7 +12,8 @@
 //! hash can be looked up across all of them: the NewRisingSun NES 2.0 header database, NesCartDB,
 //! and FCEUmm's table of header fixups. Every row in [`TABLE`] below appears in both the
 //! NewRisingSun database and FCEUmm's table, and the two agree on every field it carries; a dump
-//! that only one of them lists is left out.
+//! that only one of them lists is left out. One exception: `F05870D5` (NINA-06, mapper 79) has no
+//! FCEUmm row, and its board comes from NesCartDB.
 //!
 //! What a fixup may change is the three iNES 1.0 fields whose wrong value is invisible until the
 //! game misbehaves: mapper, mirroring and the battery flag. Sizes are not touched, because a wrong
@@ -135,6 +136,16 @@ pub const TABLE: &[Fixup] = &[
         mirroring: None,
         battery: Some(true),
     },
+    // 0x5E66EAEA — Videomation (US), CPROM. The header says mapper 12, a Gouder SL-5020B and FFE
+    // Magic Card board for large games; 32 KB of PRG with CHR-RAM is CPROM, which only this paint
+    // program uses.
+    Fixup {
+        crc32: 0x5E66_EAEA,
+        name: "Videomation (US)",
+        mapper: Some(13),
+        mirroring: None,
+        battery: None,
+    },
     // 0x6D65CAC6 — Terra Cresta (Japan), HVC-UNROM.
     Fixup {
         crc32: 0x6D65_CAC6,
@@ -143,6 +154,15 @@ pub const TABLE: &[Fixup] = &[
         mirroring: Some(Mirroring::Horizontal),
         battery: Some(false),
     },
+    // 0x934DB14A — All-Pro Basketball (US), SLROM / MMC1. The header says mapper 65 (Irem H3001),
+    // the old Disch-era mislabelling of this MMC1 cartridge.
+    Fixup {
+        crc32: 0x934D_B14A,
+        name: "All-Pro Basketball (US)",
+        mapper: Some(1),
+        mirroring: None,
+        battery: None,
+    },
     // 0x9EA1DC76 — Rainbow Islands (USA), UNROM-09.
     Fixup {
         crc32: 0x9EA1_DC76,
@@ -150,6 +170,15 @@ pub const TABLE: &[Fixup] = &[
         mapper: Some(2),
         mirroring: Some(Mirroring::Horizontal),
         battery: Some(false),
+    },
+    // 0xA5E8D2CD — Breakthru (US), SFEOROM / MMC1. The header says mapper 65 (Irem H3001), the old
+    // Disch-era mislabelling of this MMC1 cartridge.
+    Fixup {
+        crc32: 0xA5E8_D2CD,
+        name: "Breakthru (US)",
+        mapper: Some(1),
+        mirroring: None,
+        battery: None,
     },
     // 0xB3C30BEA — Xevious (Japan), Namcot 3303 NROM board.
     Fixup {
@@ -192,6 +221,15 @@ pub const TABLE: &[Fixup] = &[
         mirroring: None,
         battery: Some(true),
     },
+    // 0xD8EE7669 — Adventures of Rad Gravity (US), SLROM / MMC1. The header says mapper 65 (Irem
+    // H3001), the old Disch-era mislabelling of this MMC1 cartridge.
+    Fixup {
+        crc32: 0xD8EE_7669,
+        name: "Adventures of Rad Gravity (US)",
+        mapper: Some(1),
+        mirroring: None,
+        battery: None,
+    },
     // 0xE1B260DA — Argos no Senshi (Japan), HVC-UNROM.
     Fixup {
         crc32: 0xE1B2_60DA,
@@ -231,6 +269,25 @@ pub const TABLE: &[Fixup] = &[
         mapper: Some(1),
         mirroring: None,
         battery: Some(true),
+    },
+    // 0xF05870D5 — Mermaids of Atlantis (US), NINA-03/06. The header says mapper 8, which names no
+    // board (it is a synonym of 6); 64 KB of PRG with 64 KB of CHR is NINA-03/06's maxima, and the
+    // PRG writes the NINA latch.
+    Fixup {
+        crc32: 0xF058_70D5,
+        name: "Mermaids of Atlantis (US)",
+        mapper: Some(79),
+        mirroring: None,
+        battery: None,
+    },
+    // 0xF74DFC91 — Win, Lose or Draw (US), SGROM / MMC1. The header says mapper 65 (Irem H3001),
+    // the old Disch-era mislabelling of this MMC1 cartridge.
+    Fixup {
+        crc32: 0xF74D_FC91,
+        name: "Win, Lose or Draw (US)",
+        mapper: Some(1),
+        mirroring: None,
+        battery: None,
     },
     // 0xFCDACA80 — Elevator Action (Japan), Taito FC008 NROM-256.
     Fixup {
@@ -513,6 +570,28 @@ mod tests {
             ),
             (Some(2), Some(Mirroring::Vertical), Some(false))
         );
+    }
+
+    #[test]
+    fn mislabelled_headers_name_the_board_they_really_are() {
+        // Six dumps whose header names a board the cartridge is not; without the fixup the file is
+        // refused (65, 8 and 12 are not the boards these are). One row per dump, in table order.
+        for (crc32, mapper) in [
+            (0x5E66_EAEA, 13),
+            (0x934D_B14A, 1),
+            (0xA5E8_D2CD, 1),
+            (0xD8EE_7669, 1),
+            (0xF058_70D5, 79),
+            (0xF74D_FC91, 1),
+        ] {
+            let fixup = lookup(crc32).unwrap_or_else(|| panic!("{crc32:08X} is in the database"));
+            assert_eq!(
+                (fixup.mapper, fixup.mirroring, fixup.battery),
+                (Some(mapper), None, None),
+                "{}: wrong board",
+                fixup.name
+            );
+        }
     }
 
     #[test]
