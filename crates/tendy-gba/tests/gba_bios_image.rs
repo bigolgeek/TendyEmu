@@ -139,7 +139,10 @@ fn a_read_of_the_bios_from_outside_returns_the_last_fetched_opcode() {
     let mut gba = Gba::with_bios(cart(&[]), Some(&image)).expect("accepted");
     assert!(step_until(&mut gba, 64, |gba| gba.bus.ewram[0] == 0xAA));
     let latched = gba.bus.bios.latch;
-    assert_ne!(latched, 0xEA00_000E, "the latch moved with the fetches");
+    assert_eq!(
+        latched, 0xE582_0000,
+        "the latch holds the last executed fetch: the STR at $48"
+    );
 
     // A cartridge instruction that reads `$00000000` from code outside the region (GBATEK,
     // *Reading from BIOS Memory*): `MOV R1,#0` / `LDR R0,[R1]` / `B .`, at the entry point.
