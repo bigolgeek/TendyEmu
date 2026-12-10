@@ -42,7 +42,7 @@ const SNIFF_MIN: u8 = 10;
 /// multiple of the PPU's 8 KiB page (the tile ROM, the instruction ROM and the 16 KiB program
 /// banks). Every other member is what the dump carried along and is not part of the cartridge.
 pub fn is_chip_len(len: usize) -> bool {
-    len == PROM_LEN || (len > 0 && len % CHR_PAGE_LEN == 0)
+    len == PROM_LEN || (len > 0 && len.is_multiple_of(CHR_PAGE_LEN))
 }
 
 /// Why a dump cannot be turned into an image.
@@ -119,7 +119,7 @@ impl Pc10Set {
                     return Err(Pc10Error::TwoProms);
                 }
                 prom = Some(*bytes);
-            } else if bytes.len() % PRG_BANK_LEN == 0 {
+            } else if bytes.len().is_multiple_of(PRG_BANK_LEN) {
                 // shortcut: an 8 KiB-multiple chip that is also a 16 KiB one is read as a program
                 // chip, which is what NROM and UxROM need; a board whose tile ROM is 16 KiB or more
                 // gets its own rule when such a set turns up.
@@ -270,9 +270,11 @@ fn holds_vectors(chip: &[u8]) -> bool {
 /// bytes, so it lands there by accident at most a word or two; the measured instruction ROMs score
 /// 13 and 12 of 20.
 fn instruction_score(chip: &[u8]) -> u8 {
-    chip.chunks_exact(2)
+    chip.as_chunks::<2>()
+        .0
+        .iter()
         .take(SNIFF_WORDS)
-        .filter(|word| (0xC000..=0xDFFF).contains(&u16::from_le_bytes([word[0], word[1]])))
+        .filter(|word| (0xC000..=0xDFFF).contains(&u16::from_le_bytes(**word)))
         .count() as u8
 }
 
