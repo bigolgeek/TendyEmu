@@ -271,3 +271,43 @@ fn a_zip_of_a_game_boy_image_is_still_detected_the_old_way() {
         "Game Boy (DMG)"
     );
 }
+
+#[test]
+fn the_nametables_row_is_remembered_per_set() {
+    // The owner decision: the row writes the open set's own file, keyed by the image's cart hash,
+    // so the next open of the same set reads it back instead of falling to `auto` (#59).
+    let scratch = Scratch::new("mirroring");
+    let mut app = App::new(scratch.paths());
+    app.open_bytes("arcade.zip", nrom_set(), None)
+        .expect("the set opens");
+    let crc32 = app.machine().expect("a machine runs").cart_identity().crc32;
+    let at = settings::rows(&app)
+        .iter()
+        .position(|row| row.label == "Arcade nametables")
+        .expect("the row is offered");
+    // `auto` -> horizontal -> vertical.
+    for _ in 0..2 {
+        settings::on_row(&mut app, at, RowAct::Activate);
+    }
+    assert_eq!(
+        games::value(&scratch.paths(), SystemKind::Nes, crc32, "pc10_mirroring").as_deref(),
+        Some("vertical"),
+        "the value is written to the set's own file"
+    );
+
+    let mut reopened = App::new(scratch.paths());
+    reopened
+        .open_bytes("arcade.zip", nrom_set(), None)
+        .expect("the set opens again");
+    let machine = reopened.machine_mut().expect("a machine runs");
+    let nes = machine
+        .as_any_mut()
+        .downcast_mut::<tendy_nes::NesMachine>()
+        .expect("the running machine is an NES");
+    let (_, cart) = nes.nes.bus.ppu_and_cart();
+    assert_eq!(
+        cart.mirroring(),
+        tendy_nes::cart::Mirroring::Vertical,
+        "the remembered arrangement is the one the reopened set is built with"
+    );
+}
