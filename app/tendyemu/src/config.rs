@@ -181,8 +181,9 @@ const NES_KEYS: &[Spec] = &[
     spec("vs_dip", Kind::Int, "0"),
     spec("history", Kind::Bool, "false"),
     // #59: the two fields a header-less PlayChoice-10 set cannot carry — its board and its
-    // nametable arrangement. `auto` reads the board off the chip sizes and means the horizontal
-    // arrangement; the per-game file holds a set's own answer, which wins over this row.
+    // nametable arrangement. `auto` reads the board off the chip sizes and means horizontal
+    // mirroring (the iNES flags 6 bit 0 clear, vertical arrangement); the per-game file holds a
+    // set's own answer, which wins over this row.
     spec("pc10_board", Kind::Choice(&["auto", "0", "2"]), "auto"),
     spec(
         "pc10_mirroring",

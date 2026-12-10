@@ -333,7 +333,7 @@ mod tests {
         assert_eq!(
             image[6] & 0x0F,
             0x00,
-            "flags 6 bit 0 clear is the horizontal arrangement"
+            "flags 6 bit 0 clear is the vertical arrangement (horizontal mirroring)"
         );
         assert_eq!(image[7] & 0x03, 0x02, "the PlayChoice-10 console bit");
         assert_eq!(
@@ -390,7 +390,7 @@ mod tests {
         assert_eq!(
             image[6] & 0x0F,
             0x01,
-            "flags 6 bit 0 is the horizontal arrangement's"
+            "flags 6 bit 0 set is the horizontal arrangement (vertical mirroring)"
         );
         assert_eq!(image[7], 0x02, "mapper 2 has no high nibble");
         let prg = &image[16..16 + 6 * PRG_BANK_LEN];

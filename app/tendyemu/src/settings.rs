@@ -346,8 +346,10 @@ const RAM_INIT_CHOICES: [&str; 3] = ["zero", "ones", "random"];
 /// sizes, and only the two boards a measured set needed are offered — a board joins this list with
 /// the document that describes it and a set that needs it.
 const PC10_BOARD_CHOICES: [&str; 3] = ["auto", "0", "2"];
-/// The nametable arrangements a header-less set may state (#59), in the words the solder pads use
-/// (nesdev *NROM*, *UxROM* §Solder pad config).
+/// The nametable arrangements a header-less set may state (#59), named after the mirroring so the
+/// row word, `Mirroring` and the iNES header bit agree: `horizontal` is `Mirroring::Horizontal`
+/// (flags 6 bit 0 clear, the vertical arrangement) and `vertical` is `Mirroring::Vertical` (bit 0
+/// set, the horizontal arrangement).
 const PC10_ARRANGEMENT_CHOICES: [&str; 3] = ["auto", "horizontal", "vertical"];
 /// The pins `align` and `reset_align` accept: a fixed dot phase, or the seed's draw.
 const ALIGN_CHOICES: [&str; 5] = ["0", "1", "2", "3", "random"];

@@ -181,6 +181,21 @@ fn a_playchoice_zip_opens_and_draws() {
     let machine = app.machine_mut().expect("a machine runs");
     machine.run_frame();
     machine.run_frame();
+    // `auto` on the nametables row is horizontal mirroring: flags 6 bit 0 clear, the vertical
+    // arrangement, which this crate's `cart::parse_header` names `Mirroring::Horizontal` (nesdev
+    // *iNES* §Flags 6).
+    {
+        let nes = machine
+            .as_any_mut()
+            .downcast_mut::<tendy_nes::NesMachine>()
+            .expect("the running machine is an NES");
+        let (_, cart) = nes.nes.bus.ppu_and_cart();
+        assert_eq!(
+            cart.mirroring(),
+            tendy_nes::cart::Mirroring::Horizontal,
+            "the default arrangement"
+        );
+    }
     let frame = app.frame().expect("the machine has a picture");
     assert_eq!(
         &frame.rgba[0..4],

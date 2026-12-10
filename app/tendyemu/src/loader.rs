@@ -231,12 +231,13 @@ fn pc10_open(
     };
     let arrangement = match pc10_word(paths, crc32, "pc10_mirroring").as_str() {
         // nesdev *iNES* §Flags 6 bit 0: "0: vertical arrangement (\"horizontal mirrored\") … 1:
-        // horizontal arrangement (\"vertically mirrored\")". The horizontal arrangement is flags 6
-        // bit 0 set, which is this crate's `Mirroring::Vertical` (see `cart::parse_header`), and it
-        // is what `auto` means: a fixed-H board's default and the arrangement the measured 32 KiB
-        // set needs.
-        "vertical" => tendy_nes::cart::Mirroring::Horizontal,
-        _ => tendy_nes::cart::Mirroring::Vertical,
+        // horizontal arrangement (\"vertically mirrored\")". Bit 0 clear is the vertical
+        // arrangement, i.e. horizontal mirroring, which this crate's `cart::parse_header` names
+        // `Mirroring::Horizontal`, and it is what `auto` means: the fixed-H board's default and the
+        // one arrangement a measured set draws its playfield with — the other leaves the title
+        // graphics in the playfield.
+        "vertical" => tendy_nes::cart::Mirroring::Vertical,
+        _ => tendy_nes::cart::Mirroring::Horizontal,
     };
     // The entry is the image this open synthesized, not a file on disk: its name is the set's plus
     // a suffix, so no patch sitting beside the archive is applied to it.
