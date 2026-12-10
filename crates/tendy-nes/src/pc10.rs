@@ -371,7 +371,7 @@ mod tests {
 
     #[test]
     fn two_prg_chips_put_the_vector_tail_last() {
-        // Stored top-first, the way the owner's second set is stored: the slice's order is the
+        // Stored top-first, the way a dump may store it: the slice's order is the
         // archive's, and the rule moves the chip with the vector tail to the end of the image.
         let top = program_chip(4, 0x22, 0xC001);
         let mut lower = vec![0x11u8; 2 * PRG_BANK_LEN];
@@ -386,7 +386,7 @@ mod tests {
         .expect("the set splits");
 
         let image = set.image(2, Mirroring::Vertical);
-        assert_eq!(image[4], 6, "eight banks follow the header");
+        assert_eq!(image[4], 6, "six banks follow the header");
         assert_eq!(
             image[6] & 0x0F,
             0x01,

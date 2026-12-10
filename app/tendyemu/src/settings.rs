@@ -58,7 +58,7 @@ pub enum Row {
     /// The board of a header-less PlayChoice-10 set (#59): `auto` reads it off the chip sizes,
     /// and NROM and UxROM are the two boards a measured set needed.
     NesPc10Board,
-    /// The nametable arrangement of a header-less PlayChoice-10 set (#59).
+    /// The nametable mirroring of a header-less PlayChoice-10 set (#59).
     NesPc10Mirroring,
 }
 
@@ -186,7 +186,7 @@ fn desc(row: Row) -> &'static str {
         Row::NesSeed => "The seed the random choices repeat",
         Row::NesOverclock => "Idle scanlines added to every frame",
         Row::NesPc10Board => "The board of a header-less PlayChoice-10 set",
-        Row::NesPc10Mirroring => "The nametable arrangement of a header-less PlayChoice-10 set",
+        Row::NesPc10Mirroring => "The nametable mirroring of a header-less PlayChoice-10 set",
         Row::Firmware => "The coprocessor dump a chip cartridge runs",
         Row::PerGame => "Use each game's own settings file",
         Row::FrameTime => "Milliseconds a frame took and frames dropped, on the bar",
