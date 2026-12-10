@@ -113,14 +113,15 @@ fn members_with(
     }
 }
 
-/// The sizes of the members that can be a PlayChoice-10 chip, read from the zip central directory
-/// alone: an archive that is not a set is left alone without being decompressed (#59).
+/// The uncompressed size of every file member in a zip, read from the central directory alone: an
+/// archive that is not a PlayChoice-10 set is left alone without being decompressed (#59).
 ///
-/// A member is a chip when it is the 16-byte security PROM or a positive multiple of the PPU's
-/// 8 KiB page (the two documented sizes on nesdev *PC10 ROM-Images* §MAME Format and *iNES* §iNES
-/// file format items 3-6). `None` when the container has no directory to read — a `.7z` is walked
-/// through [`members`] instead — or cannot be read at all.
-pub fn chip_sizes(kind: ArchiveKind, bytes: &[u8]) -> Option<Vec<u64>> {
+/// Which sizes are chips is the set rule's business, not this walk's (`tendy_nes::pc10`): a member
+/// is a chip when it is the 16-byte security PROM or a positive multiple of the PPU's 8 KiB page
+/// (nesdev *PC10 ROM-Images* §MAME Format, *iNES* §iNES file format items 3-6).
+/// `None` when the container has no directory to read — a `.7z` is walked through [`members`]
+/// instead — or cannot be read at all.
+pub fn member_sizes(kind: ArchiveKind, bytes: &[u8]) -> Option<Vec<u64>> {
     if kind != ArchiveKind::Zip {
         return None;
     }
@@ -128,12 +129,8 @@ pub fn chip_sizes(kind: ArchiveKind, bytes: &[u8]) -> Option<Vec<u64>> {
     let mut sizes = Vec::new();
     for index in 0..archive.len() {
         let member = archive.by_index_raw(index).ok()?;
-        if member.is_dir() {
-            continue;
-        }
-        let size = member.size();
-        if size == 16 || (size > 0 && size % 8192 == 0) {
-            sizes.push(size);
+        if !member.is_dir() {
+            sizes.push(member.size());
         }
     }
     Some(sizes)
@@ -299,9 +296,10 @@ mod tests {
     }
 
     #[test]
-    fn members_returns_every_file_and_chip_sizes_the_chips() {
+    fn members_returns_every_file_and_member_sizes_the_directory() {
         // A set's members plus the readme the dumps carry: `members` keeps them all in stored
-        // order, and `chip_sizes` names only the two documented chip sizes.
+        // order, and `member_sizes` reads every file's size from the directory, the 730-byte
+        // readme included — the set rule decides what is a chip.
         let archive = zip_of(&[
             ("security.prm", &[0x3A; 16]),
             ("u1", &[0x11; 32768]),
@@ -312,12 +310,12 @@ mod tests {
         assert_eq!(names, ["security.prm", "u1", "readme.html"]);
         assert_eq!(members[1].bytes.len(), 32768);
         assert_eq!(
-            chip_sizes(ArchiveKind::Zip, &archive),
-            Some(vec![16, 32768]),
-            "the 730-byte readme is not a chip"
+            member_sizes(ArchiveKind::Zip, &archive),
+            Some(vec![16, 32768, 730]),
+            "every file member, folders excepted"
         );
         // A 7-Zip archive has no central directory to read, so the members walk decides instead.
-        assert_eq!(chip_sizes(ArchiveKind::SevenZ, &archive), None);
+        assert_eq!(member_sizes(ArchiveKind::SevenZ, &archive), None);
     }
 
     #[test]

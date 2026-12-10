@@ -295,19 +295,20 @@ pub fn run_file_picture(
             return (outcome, None);
         }
     };
-    let (entry, detected) = match tendy_detect::open(&file, bytes) {
+    // The sweep reads the same config root the window does, so the firmware setting and the
+    // per-game files apply to it unchanged (`scripts/sweep.sh` needs no new flag) — and so a
+    // header-less PlayChoice-10 set is read with the board its own file states (#59).
+    let paths = crate::paths::Paths::default();
+    let (entry, detected) = match crate::loader::open(&file, bytes, Some(&paths)) {
         Ok(opened) => opened,
-        Err(refusal) => {
-            outcome.verdict = Verdict::Refused(refusal.to_string());
+        Err(refused) => {
+            outcome.verdict = Verdict::Refused(refused.why);
             return (outcome, None);
         }
     };
     outcome.system = Some(detected.system);
     let mut picture = None;
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        // The sweep reads the same config root the window does, so the firmware setting and the
-        // per-game files apply to it unchanged (`scripts/sweep.sh` needs no new flag).
-        let paths = crate::paths::Paths::default();
         // #120: the GBA BIOS row's file, so a sweep of the Advance library can run a real image
         // through the same setting the window reads.
         let gba_bios = crate::config::load(&paths)

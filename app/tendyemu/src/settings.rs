@@ -55,10 +55,15 @@ pub enum Row {
     NesExpansion,
     /// The session history and its H scrub bar (#110).
     NesHistory,
+    /// The board of a header-less PlayChoice-10 set (#59): `auto` reads it off the chip sizes,
+    /// and NROM and UxROM are the two boards a measured set needed.
+    NesPc10Board,
+    /// The nametable arrangement of a header-less PlayChoice-10 set (#59).
+    NesPc10Mirroring,
 }
 
 /// The rows in drawer order.
-pub const ALL: [Row; 30] = [
+pub const ALL: [Row; 32] = [
     Row::StatusBar,
     Row::Rewind,
     Row::Console,
@@ -73,6 +78,8 @@ pub const ALL: [Row; 30] = [
     Row::NesRandomMapper,
     Row::NesSeed,
     Row::NesOverclock,
+    Row::NesPc10Board,
+    Row::NesPc10Mirroring,
     Row::Firmware,
     Row::PerGame,
     Row::FrameTime,
@@ -108,6 +115,8 @@ pub fn key(row: Row) -> &'static str {
         Row::NesRandomMapper => "random_mapper",
         Row::NesSeed => "seed",
         Row::NesOverclock => "overclock",
+        Row::NesPc10Board => "pc10_board",
+        Row::NesPc10Mirroring => "pc10_mirroring",
         Row::Firmware => "firmware",
         Row::PerGame => "per_game",
         Row::FrameTime => "bar_frame_time",
@@ -137,6 +146,8 @@ pub fn label(row: Row) -> &'static str {
         Row::NesRandomMapper => "Random mapper bank",
         Row::NesSeed => "Power-on seed",
         Row::NesOverclock => "Overclock lines",
+        Row::NesPc10Board => "Arcade board",
+        Row::NesPc10Mirroring => "Arcade nametables",
         Row::Firmware => "Firmware",
         Row::PerGame => "Per-game settings",
         Row::FrameTime => "Frame time",
@@ -174,6 +185,8 @@ fn desc(row: Row) -> &'static str {
         Row::NesRandomMapper => "Let the seed pick the PRG bank at the reset vector",
         Row::NesSeed => "The seed the random choices repeat",
         Row::NesOverclock => "Idle scanlines added to every frame",
+        Row::NesPc10Board => "The board of a header-less PlayChoice-10 set",
+        Row::NesPc10Mirroring => "The nametable arrangement of a header-less PlayChoice-10 set",
         Row::Firmware => "The coprocessor dump a chip cartridge runs",
         Row::PerGame => "Use each game's own settings file",
         Row::FrameTime => "Milliseconds a frame took and frames dropped, on the bar",
@@ -204,6 +217,8 @@ fn kind(row: Row) -> RowKind {
         | Row::NesResetAlign
         | Row::NesSeed
         | Row::NesOverclock
+        | Row::NesPc10Board
+        | Row::NesPc10Mirroring
         | Row::NesPort(_)
         | Row::NesExpansion => RowKind::Choice,
         _ => RowKind::Pick,
@@ -223,6 +238,8 @@ fn section(row: Row) -> &'static str {
         | Row::NesRandomMapper
         | Row::NesSeed
         | Row::NesOverclock
+        | Row::NesPc10Board
+        | Row::NesPc10Mirroring
         | Row::NesDip(_)
         | Row::NesFourScore
         | Row::NesPort(_)
@@ -245,6 +262,8 @@ fn system(row: Row) -> Option<SystemKind> {
         | Row::NesRandomMapper
         | Row::NesSeed
         | Row::NesOverclock
+        | Row::NesPc10Board
+        | Row::NesPc10Mirroring
         | Row::NesDip(_)
         | Row::NesFourScore
         | Row::NesPort(_)
@@ -288,6 +307,19 @@ fn visible(row: Row, running: Option<SystemKind>, config: &Config) -> bool {
     visible_with(row, running, config, true)
 }
 
+/// Whether the drawer offers `row` to this app: [`visible_with`], plus the rows that outlive their
+/// system — a PlayChoice-10 set refused for its board leaves nothing running, and its two arcade
+/// rows are the only way to give it one (#59).
+fn offered(
+    app: &App,
+    row: Row,
+    running: Option<SystemKind>,
+    config: &Config,
+    cabinet: bool,
+) -> bool {
+    visible_with(row, running, config, cabinet) || (is_arcade(row) && app.pc10_refused().is_some())
+}
+
 /// [`visible`], with whether the running game has a Vs. cabinet attached: the eight DIP rows mean
 /// nothing on a plain NES, so they are offered only beside a Vs. board (#112).
 fn visible_with(row: Row, running: Option<SystemKind>, config: &Config, cabinet: bool) -> bool {
@@ -310,6 +342,13 @@ const BOOT_CHOICES: [&str; 3] = ["off", "builtin", "file"];
 /// The power-on work-RAM fills (#111): this app's own documented choices, since the hardware's
 /// contents are undefined at power-up (<https://www.nesdev.org/wiki/CPU_power_up_state>).
 const RAM_INIT_CHOICES: [&str; 3] = ["zero", "ones", "random"];
+/// The boards a header-less PlayChoice-10 set may state (#59): `auto` reads the board off the chip
+/// sizes, and only the two boards a measured set needed are offered — a board joins this list with
+/// the document that describes it and a set that needs it.
+const PC10_BOARD_CHOICES: [&str; 3] = ["auto", "0", "2"];
+/// The nametable arrangements a header-less set may state (#59), in the words the solder pads use
+/// (nesdev *NROM*, *UxROM* §Solder pad config).
+const PC10_ARRANGEMENT_CHOICES: [&str; 3] = ["auto", "horizontal", "vertical"];
 /// The pins `align` and `reset_align` accept: a fixed dot phase, or the seed's draw.
 const ALIGN_CHOICES: [&str; 5] = ["0", "1", "2", "3", "random"];
 /// The overclock steps, in idle scanlines a frame: 341 dots a line, so eight lines give the CPU
@@ -442,6 +481,7 @@ pub fn text(config: &Config, running: Option<SystemKind>, row: Row) -> String {
             "" => "0 lines".to_string(),
             lines => format!("{lines} lines"),
         },
+        Row::NesPc10Board | Row::NesPc10Mirroring => arcade_words(row, &value),
         _ if value.is_empty() => "(none)".to_string(),
         _ => Path::new(&value)
             .file_name()
@@ -451,6 +491,18 @@ pub fn text(config: &Config, running: Option<SystemKind>, row: Row) -> String {
 
 fn flipped(current: &str) -> &'static str {
     if current == "true" { "false" } else { "true" }
+}
+
+/// The two arcade rows' value column, from the word a PlayChoice-10 set's file (or `[nes]`) holds
+/// (#59). Anything unrecognised is `auto`, which is what the row does with it.
+fn arcade_words(row: Row, word: &str) -> String {
+    match (row, word) {
+        (Row::NesPc10Board, "0") => "NROM".to_string(),
+        (Row::NesPc10Board, "2") => "UxROM".to_string(),
+        (Row::NesPc10Mirroring, "horizontal") => "Horizontal".to_string(),
+        (Row::NesPc10Mirroring, "vertical") => "Vertical".to_string(),
+        _ => "Auto".to_string(),
+    }
 }
 
 /// The next (or previous) word in a wrapped list, starting from the default if the value is not in
@@ -515,6 +567,8 @@ pub fn apply(config: &mut Config, running: Option<SystemKind>, row: Row, act: Ro
             .to_string()
         }
         Row::NesOverclock => next(&OVERCLOCK_CHOICES, &current, "0", direction),
+        Row::NesPc10Board => next(&PC10_BOARD_CHOICES, &current, "auto", direction),
+        Row::NesPc10Mirroring => next(&PC10_ARRANGEMENT_CHOICES, &current, "auto", direction),
         Row::NesDip(n) => {
             let byte = current.parse::<u8>().unwrap_or(0) ^ (1 << (n - 1));
             byte.to_string()
@@ -545,6 +599,9 @@ fn announced(row: Row) -> Option<&'static str> {
         | Row::NesRandomMapper
         | Row::NesSeed
         | Row::NesOverclock => Some("power-on settings apply when the game is opened again"),
+        Row::NesPc10Board | Row::NesPc10Mirroring => {
+            Some("arcade settings apply when the set is opened again")
+        }
         _ => None,
     }
 }
@@ -591,10 +648,17 @@ pub fn rows(app: &App) -> Vec<DrawerRow> {
     let running = app.system();
     let cabinet = crate::nes::cabinet_attached(app);
     ALL.iter()
-        .filter(|row| visible_with(**row, running, &config, cabinet))
+        .filter(|row| offered(app, **row, running, &config, cabinet))
         .map(|row| DrawerRow {
             label: row_label(*row),
-            value: text(&config, running, *row),
+            // #59: a PlayChoice-10 set's two arcade rows show what that set's file holds.
+            value: match pc10_key(app) {
+                Some(crc32) if is_arcade(*row) => arcade_words(
+                    *row,
+                    &crate::loader::pc10_word(Some(app.paths()), crc32, key(*row)),
+                ),
+                _ => text(&config, running, *row),
+            },
             kind: kind(*row),
             desc: desc(*row),
             hotkey: "",
@@ -603,6 +667,23 @@ pub fn rows(app: &App) -> Vec<DrawerRow> {
             act: None,
         })
         .collect()
+}
+
+/// Whether the row states one of a PlayChoice-10 set's two arcade fields (#59).
+fn is_arcade(row: Row) -> bool {
+    matches!(row, Row::NesPc10Board | Row::NesPc10Mirroring)
+}
+
+/// The cart key of the PlayChoice-10 set the arcade rows belong to (#59): the running set, or the
+/// one the last open refused for its board. `None` for any other game, whose board is its own
+/// header's.
+fn pc10_key(app: &App) -> Option<u32> {
+    if let Some((_, crc32)) = app.pc10_refused() {
+        return Some(*crc32);
+    }
+    let machine = app.machine()?;
+    let nes = machine.as_any().downcast_ref::<tendy_nes::NesMachine>()?;
+    nes.is_playchoice().then(|| machine.cart_identity().crc32)
 }
 
 /// Writes one changed value. A path row opens the boot-ROM dialog and stores the file it returns;
@@ -615,7 +696,7 @@ pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
     let visible_rows: Vec<Row> = ALL
         .iter()
         .copied()
-        .filter(|row| visible_with(*row, running, &config, cabinet))
+        .filter(|row| offered(app, *row, running, &config, cabinet))
         .collect();
     let Some(row) = visible_rows.get(index).copied() else {
         return false;
@@ -631,6 +712,32 @@ pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
             true,
         );
         return false;
+    }
+    // #59: the two arcade rows belong to the PlayChoice-10 set, which remembers its own value: the
+    // running set's file, or the one the last open refused for its board. Writing `[nes]` instead
+    // would move every other set's board with it. The step starts from the value that set shows,
+    // so a value already in its file is stepped on rather than overwritten from the row above it.
+    if is_arcade(row)
+        && let Some(crc32) = pc10_key(app)
+    {
+        let Some(direction) = direction(&act) else {
+            return false;
+        };
+        let current = crate::loader::pc10_word(Some(app.paths()), crc32, key(row));
+        let value = match row {
+            Row::NesPc10Board => next(&PC10_BOARD_CHOICES, &current, "auto", direction),
+            _ => next(&PC10_ARRANGEMENT_CHOICES, &current, "auto", direction),
+        };
+        return match crate::games::set(app.paths(), SystemKind::Nes, crc32, key(row), &value) {
+            Ok(()) => {
+                app.show_notice("arcade settings saved; open the set again", false);
+                true
+            }
+            Err(why) => {
+                app.show_notice(format!("arcade settings not written: {why}"), true);
+                false
+            }
+        };
     }
     let changed = match row {
         Row::BootRomFile | Row::SgbSoundRom | Row::GbaBios | Row::NesFdsBios => {

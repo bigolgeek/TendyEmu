@@ -105,6 +105,173 @@ const FDS_BIOS_SETTING: &str = "set \"FDS BIOS\" in Main menu > Emulation";
 const BOOT_ROM_SETTING: &str = "set \"Boot ROM\" in Main menu > Emulation";
 /// The one line every GBA BIOS refusal ends with: the row that names the file.
 const GBA_BIOS_SETTING: &str = "set \"GBA BIOS\" in Main menu > Emulation";
+/// The one line every PlayChoice-10 board refusal ends with: the row that states the board (#59).
+const PC10_BOARD_SETTING: &str = "set \"Arcade board\" in Main menu > Emulation";
+
+/// A refusal from [`open`], and the PlayChoice-10 set it refused when that was the subject.
+///
+/// The drawer's two arcade rows belong to the set, not to `[nes]` (#59), so a set refused for its
+/// board is written to its own file — which needs the cart key the image would report. The app
+/// keeps this pair for as long as the refusal stands; every other open forgets it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refused {
+    /// The whole line, starting `refused: `.
+    pub why: String,
+    /// `Some((set name, cart CRC))` when a PlayChoice-10 set was refused for its board.
+    pub pc10: Option<(String, u32)>,
+}
+
+impl Refused {
+    /// A refusal that names nothing but itself.
+    fn new(why: impl Into<String>) -> Refused {
+        Refused {
+            why: why.into(),
+            pc10: None,
+        }
+    }
+}
+
+/// Opens a file the way detection does, with the one archive detection cannot name (#59).
+///
+/// Detection runs first and unchanged, so an archive holding a ROM opens exactly as it always did.
+/// A header-less PlayChoice-10 set is the archive detection refuses for holding no ROM — its
+/// members are the cartridge's chips, not a file — so that refusal is the only one retried, and
+/// only after the chip sizes match the shape of a set.
+pub fn open(
+    name: &str,
+    bytes: Vec<u8>,
+    paths: Option<&crate::paths::Paths>,
+) -> Result<(Entry, Detected), Refused> {
+    let Some(kind) = tendy_detect::ArchiveKind::from_name(name) else {
+        return tendy_detect::open(name, bytes)
+            .map_err(|refusal| Refused::new(refusal.to_string()));
+    };
+    match tendy_detect::archive::extract(kind, name, &bytes) {
+        Ok(opened) => Ok(opened),
+        Err(refusal) if refusal == tendy_detect::Refusal::no_rom_inside(name) => {
+            match pc10_open(name, kind, &bytes, paths) {
+                Ok(Some(opened)) => Ok(opened),
+                Ok(None) => Err(Refused::new(refusal.to_string())),
+                Err(refused) => Err(refused),
+            }
+        }
+        Err(refusal) => Err(Refused::new(refusal.to_string())),
+    }
+}
+
+/// The PlayChoice-10 path (`tendy_nes::pc10`): the archive's members, the chip split, the player's
+/// two rows, and an iNES image the rest of the app already knows how to open.
+///
+/// `Ok(None)` is "not a set after all", so the caller keeps the refusal detection made; `Err` is a
+/// set that cannot be built, which is the one line the player sees.
+fn pc10_open(
+    name: &str,
+    kind: tendy_detect::ArchiveKind,
+    bytes: &[u8],
+    paths: Option<&crate::paths::Paths>,
+) -> Result<Option<(Entry, Detected)>, Refused> {
+    // The shape, before anything is decompressed: a set carries exactly one 16-byte security PROM
+    // and at least one bigger chip, and no ordinary archive does. Every other member is not a chip
+    // and does not count — the dumps carry a 730-byte readme.html — and a `.7z` has no central
+    // directory to read, so its members decide below instead.
+    let shape = match tendy_detect::archive::member_sizes(kind, bytes) {
+        Some(sizes) => {
+            let (mut chips, mut proms) = (0, 0);
+            for len in sizes {
+                let Ok(len) = usize::try_from(len) else {
+                    continue;
+                };
+                if tendy_nes::pc10::is_chip_len(len) {
+                    chips += 1;
+                    proms += usize::from(len == tendy_nes::pc10::PROM_LEN);
+                }
+            }
+            proms == 1 && chips > 1
+        }
+        None => true,
+    };
+    if !shape {
+        return Ok(None);
+    }
+    let members = tendy_detect::archive::members(kind, name, bytes)
+        .map_err(|refusal| Refused::new(refusal.to_string()))?;
+    let chips: Vec<(&str, &[u8])> = members
+        .iter()
+        .map(|entry| (entry.name.as_str(), entry.bytes.as_slice()))
+        .collect();
+    let set = match tendy_nes::pc10::Pc10Set::new(&chips) {
+        Ok(set) => set,
+        // The PROM count is the shape test again: a dump that has none, or two, is not one
+        // cartridge's set, and the archive's own refusal is the one to show.
+        Err(tendy_nes::pc10::Pc10Error::NoProm | tendy_nes::pc10::Pc10Error::TwoProms) => {
+            return Ok(None);
+        }
+        Err(why) => {
+            return Err(Refused::new(format!(
+                "refused: {name} is a PlayChoice-10 set; {why}"
+            )));
+        }
+    };
+    let crc32 = set.crc32();
+    // The board and the nametable arrangement are the cartridge's wiring, not ROM content (nesdev
+    // *NROM* and *UxROM* §Solder pad config: "Fixed H or V, controlled by solder pads"), so no dump
+    // can carry them: the player's row for this set is where they come from.
+    let board = match pc10_word(paths, crc32, "pc10_board").as_str() {
+        "0" => Some(0),
+        "2" => Some(2),
+        _ => set.implied_board(),
+    };
+    let Some(board) = board else {
+        return Err(Refused {
+            why: format!(
+                "refused: {name} is a PlayChoice-10 set; its dump has no board — {PC10_BOARD_SETTING}"
+            ),
+            pc10: Some((name.to_owned(), crc32)),
+        });
+    };
+    let arrangement = match pc10_word(paths, crc32, "pc10_mirroring").as_str() {
+        // nesdev *iNES* §Flags 6 bit 0: "0: vertical arrangement (\"horizontal mirrored\") … 1:
+        // horizontal arrangement (\"vertically mirrored\")". The horizontal arrangement is flags 6
+        // bit 0 set, which is this crate's `Mirroring::Vertical` (see `cart::parse_header`), and it
+        // is what `auto` means: a fixed-H board's default and the arrangement the measured 32 KiB
+        // set needs.
+        "vertical" => tendy_nes::cart::Mirroring::Horizontal,
+        _ => tendy_nes::cart::Mirroring::Vertical,
+    };
+    // The entry is the image this open synthesized, not a file on disk: its name is the set's plus
+    // a suffix, so no patch sitting beside the archive is applied to it.
+    Ok(Some((
+        Entry {
+            name: format!("{name} (PlayChoice-10)"),
+            bytes: set.image(board, arrangement),
+        },
+        Detected {
+            system: SystemKind::Nes,
+            format: Format::Ines,
+            basis: tendy_detect::Basis::Signature,
+            notice: None,
+            gb: None,
+            copier_header: false,
+        },
+    )))
+}
+
+/// One of the two PlayChoice-10 rows for the set whose chips hash to `crc32` (#59): the set's own
+/// file first, then the `[nes]` row, then `auto` — `config::setting`'s order, asked before there is
+/// a machine to ask.
+pub(crate) fn pc10_word(paths: Option<&crate::paths::Paths>, crc32: u32, key: &str) -> String {
+    let Some(paths) = paths else {
+        return String::new();
+    };
+    crate::games::value(paths, SystemKind::Nes, crc32, key)
+        .or_else(|| {
+            crate::config::load(paths)
+                .config
+                .value(SystemKind::Nes, key)
+                .map(str::to_string)
+        })
+        .unwrap_or_default()
+}
 
 /// Builds the core `detected` names from the bytes `entry` carries.
 pub fn build(entry: &Entry, detected: &Detected) -> Result<Box<dyn Machine>, String> {

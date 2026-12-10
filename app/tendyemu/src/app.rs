@@ -75,6 +75,9 @@ pub struct App {
     notice: Option<Notice>,
     /// The last refusal, kept whole for the refusal screen.
     refusal: Option<String>,
+    /// The PlayChoice-10 set the last open refused for its board (#59): its name and cart key, so
+    /// the drawer's arcade rows can write that set's own file while nothing runs.
+    pc10_refused: Option<(String, u32)>,
     /// The open game's cheat list and the switch on each code (#99).
     cheat_list: cheats::List,
     sample_rate: u32,
@@ -142,6 +145,7 @@ impl App {
             clock: 0.0,
             notice: None,
             refusal: None,
+            pc10_refused: None,
             cheat_list: cheats::List::default(),
             sample_rate: audio::SAMPLE_RATE,
             nes_resets: 0,
@@ -1394,6 +1398,12 @@ impl App {
         self.refusal.as_deref()
     }
 
+    /// The PlayChoice-10 set the last open refused for its board (#59): its name and the cart key
+    /// its image would report. `None` when the last open was not such a refusal.
+    pub fn pc10_refused(&self) -> Option<&(String, u32)> {
+        self.pc10_refused.as_ref()
+    }
+
     pub fn dismiss_refusal(&mut self) {
         self.refusal = None;
         if self.notice.as_ref().is_some_and(|notice| notice.error) {
@@ -1553,8 +1563,16 @@ impl App {
         path: Option<&Path>,
         song: u8,
     ) -> Result<SystemKind, String> {
-        let (entry, detected) =
-            tendy_detect::open(name, bytes).map_err(|refusal| refusal.to_string())?;
+        // #59: the set a refusal remembered is forgotten as soon as another file is tried, so the
+        // arcade rows can never write a file for a game that is not the subject any more.
+        self.pc10_refused = None;
+        let (entry, detected) = match loader::open(name, bytes, Some(self.paths())) {
+            Ok(opened) => opened,
+            Err(refused) => {
+                self.pc10_refused = refused.pc10;
+                return Err(refused.why);
+            }
+        };
         let bios = self.fds_bios();
         let gba_bios = self.gba_bios();
         // #85: `auto` follows the cartridge's own SGB flag (DESIGN §3.2 row 7: `$0146 = $03` and
@@ -1808,9 +1826,13 @@ impl App {
             nes.set_sprite_limit(options.sprite_limit);
             nes.set_ntsc(ntsc);
             let table = match choice.as_str() {
-                "" => Some(*tendy_nes::ppu::palette::builtin_rgba_table(
-                    nes.nes.region(),
-                )),
+                // #59: an empty row is the machine's own default — the region's composite table,
+                // or the 2C03 RGB table a PlayChoice-10 image starts on. Writing the composite
+                // table here would overwrite that default on the first tick.
+                "" => {
+                    nes.reset_palette();
+                    None
+                }
                 "ntsc" => Some(tendy_nes::ppu::palette::rgba_table(
                     &tendy_nes::ppu::palette::ntsc_palette(),
                 )),
