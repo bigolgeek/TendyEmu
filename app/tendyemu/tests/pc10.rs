@@ -23,8 +23,8 @@ struct Scratch {
 
 impl Scratch {
     fn new(name: &str) -> Scratch {
-        let root = std::path::PathBuf::from(std::env::temp_dir())
-            .join(format!("tendyemu-pc10-{name}-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("tendyemu-pc10-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).expect("the scratch folder is writable");
         Scratch { root }
