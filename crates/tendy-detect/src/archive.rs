@@ -90,6 +90,99 @@ pub fn open(name: &str, bytes: Vec<u8>) -> Result<(Entry, crate::Detected), crat
     ))
 }
 
+/// Every file entry in an archive, in stored order (#59).
+///
+/// [`extract`] picks one ROM out of an archive because a file names the system it is. A
+/// PlayChoice-10 set is the one archive that is not a file: the whole set is the cartridge, and
+/// what each member means comes from its size and its bytes, not from its name — so this returns
+/// all of them, folders and entries over `MAX_ENTRY_BYTES` excepted.
+pub fn members(kind: ArchiveKind, archive_name: &str, bytes: &[u8]) -> Result<Vec<Entry>, Refusal> {
+    members_with(kind, archive_name, bytes, MAX_ENTRY_BYTES)
+}
+
+/// `members` with the cap passed in, so a unit test need not allocate 64 MiB.
+fn members_with(
+    kind: ArchiveKind,
+    archive_name: &str,
+    bytes: &[u8],
+    cap: u64,
+) -> Result<Vec<Entry>, Refusal> {
+    match kind {
+        ArchiveKind::Zip => members_zip(archive_name, bytes, cap),
+        ArchiveKind::SevenZ => members_sevenz(archive_name, bytes, cap),
+    }
+}
+
+/// The uncompressed size of every file member in a zip, read from the central directory alone: an
+/// archive that is not a PlayChoice-10 set is left alone without being decompressed (#59).
+///
+/// Which sizes are chips is the set rule's business, not this walk's (`tendy_nes::pc10`): a member
+/// is a chip when it is the 16-byte security PROM or a positive multiple of the PPU's 8 KiB page
+/// (nesdev *PC10 ROM-Images* §MAME Format, *iNES* §iNES file format items 3-6).
+/// `None` when the container has no directory to read — a `.7z` is walked through [`members`]
+/// instead — or cannot be read at all.
+pub fn member_sizes(kind: ArchiveKind, bytes: &[u8]) -> Option<Vec<u64>> {
+    if kind != ArchiveKind::Zip {
+        return None;
+    }
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).ok()?;
+    let mut sizes = Vec::new();
+    for index in 0..archive.len() {
+        let member = archive.by_index_raw(index).ok()?;
+        if !member.is_dir() {
+            sizes.push(member.size());
+        }
+    }
+    Some(sizes)
+}
+
+/// [`members`] over a zip: every file entry, read in stored order.
+fn members_zip(archive_name: &str, bytes: &[u8], cap: u64) -> Result<Vec<Entry>, Refusal> {
+    let mut archive =
+        zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| cannot_read(archive_name, e))?;
+    let mut entries = Vec::with_capacity(archive.len());
+    for index in 0..archive.len() {
+        let mut member = archive
+            .by_index(index)
+            .map_err(|e| cannot_read(archive_name, e))?;
+        if member.is_dir() {
+            continue;
+        }
+        let name = member.name().to_owned();
+        let Some(bytes) = bounded(&mut member, cap).map_err(|e| cannot_read(archive_name, e))?
+        else {
+            continue;
+        };
+        entries.push(Entry { name, bytes });
+    }
+    Ok(entries)
+}
+
+/// [`members_zip`] over a 7-Zip archive: a solid block decodes in order anyway, so every entry is
+/// drained and kept.
+fn members_sevenz(archive_name: &str, bytes: &[u8], cap: u64) -> Result<Vec<Entry>, Refusal> {
+    use sevenz_rust2::EntryDecision;
+
+    let mut archive =
+        sevenz_rust2::ArchiveReader::new(Cursor::new(bytes), sevenz_rust2::Password::empty())
+            .map_err(|e| cannot_read(archive_name, e))?;
+    let mut entries = Vec::new();
+    archive
+        .for_each_entries_with_decision(|entry, data| {
+            if entry.is_directory() {
+                return Ok(EntryDecision::Continue);
+            }
+            let name = entry.name().to_owned();
+            let Some(bytes) = bounded(data, cap)? else {
+                return Ok(EntryDecision::Continue);
+            };
+            entries.push(Entry { name, bytes });
+            Ok(EntryDecision::Continue)
+        })
+        .map_err(|e| cannot_read(archive_name, e))?;
+    Ok(entries)
+}
+
 /// Both passes in one traversal: the first entry whose extension names a system wins outright;
 /// the first entry whose bytes match a signature is kept only until such an entry appears.
 fn pick_zip(archive_name: &str, bytes: &[u8], cap: u64) -> Result<Option<Entry>, Refusal> {
@@ -200,6 +293,29 @@ mod tests {
             writer.write_all(bytes).unwrap();
         }
         writer.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn members_returns_every_file_and_member_sizes_the_directory() {
+        // A set's members plus the readme the dumps carry: `members` keeps them all in stored
+        // order, and `member_sizes` reads every file's size from the directory, the 730-byte
+        // readme included — the set rule decides what is a chip.
+        let archive = zip_of(&[
+            ("security.prm", &[0x3A; 16]),
+            ("u1", &[0x11; 32768]),
+            ("readme.html", &[b'x'; 730]),
+        ]);
+        let members = members_with(ArchiveKind::Zip, "set.zip", &archive, MAX_ENTRY_BYTES).unwrap();
+        let names: Vec<&str> = members.iter().map(|entry| entry.name.as_str()).collect();
+        assert_eq!(names, ["security.prm", "u1", "readme.html"]);
+        assert_eq!(members[1].bytes.len(), 32768);
+        assert_eq!(
+            member_sizes(ArchiveKind::Zip, &archive),
+            Some(vec![16, 32768, 730]),
+            "every file member, folders excepted"
+        );
+        // A 7-Zip archive has no central directory to read, so the members walk decides instead.
+        assert_eq!(member_sizes(ArchiveKind::SevenZ, &archive), None);
     }
 
     #[test]

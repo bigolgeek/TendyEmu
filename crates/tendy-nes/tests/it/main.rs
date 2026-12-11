@@ -59,6 +59,7 @@ mod movie;
 mod nmi_race;
 mod nsf;
 mod overclock;
+mod pc10;
 mod power_pad;
 mod ppu_background;
 mod ppu_core;

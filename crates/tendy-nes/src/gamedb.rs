@@ -26,7 +26,7 @@
 //! no stderr line is printed — and every change that is made is reported to stderr, one line per
 //! ROM, so a user can tell why a game they know is mislabelled now behaves.
 
-use crate::cart::{Header, Mirroring};
+use crate::cart::{ConsoleType, Header, Mirroring};
 use crate::checksum::{crc32, crc32_continue};
 
 /// One row of the database: the hash of the ROM's data and the board it really is.
@@ -365,22 +365,28 @@ fn on_off(flag: bool) -> &'static str {
 /// database does not know or whose header already matches it.
 ///
 /// A NES 2.0 header is trusted as written: it comes from the same databases this table is drawn
-/// from, and its author's lookup is newer than ours.
+/// from, and its author's lookup is newer than ours. A PlayChoice-10 header is trusted for the same
+/// reason and one more (#59): it is the one this emulator writes for a dump that carries no header,
+/// and its board and nametable arrangement are the ones the player's rows state, so a database row
+/// must not overwrite them.
 pub fn apply(header: &mut Header, prg: &[u8], chr: &[u8]) -> Option<Correction> {
-    if header.nes2 {
-        return None;
-    }
     apply_in(TABLE, header, prg, chr)
 }
 
 /// The lookup-and-rewrite behind [`apply`], against an arbitrary table: the tests use it to drive
 /// a fixup whose hash they build a fixture around.
+///
+/// The two trusted headers are skipped here rather than in [`apply`], so the rule holds for every
+/// table — [`apply`] is this function with the real one.
 pub fn apply_in(
     table: &[Fixup],
     header: &mut Header,
     prg: &[u8],
     chr: &[u8],
 ) -> Option<Correction> {
+    if header.nes2 || header.console_type == ConsoleType::PlayChoice10 {
+        return None;
+    }
     let crc32 = rom_crc32(prg, chr);
     let index = table
         .binary_search_by_key(&crc32, |fixup| fixup.crc32)
@@ -656,6 +662,25 @@ mod tests {
         assert_eq!(apply(&mut header, &rom[16..], &[]), None);
         assert_eq!(header.mapper, 0);
         assert!(header.battery);
+    }
+
+    #[test]
+    fn playchoice_headers_are_trusted() {
+        // #59: the same data with the PlayChoice-10 console bit (flags 7 bit 1) and the NROM board
+        // the database would rewrite. The header this emulator writes for a header-less set must
+        // keep the player's rows, so no field is corrected.
+        let rom = image_with_hash(0xCEBD_2A31, 0x00, 0x02);
+        let mut header = crate::cart::parse_header(&rom).expect("valid header");
+        assert_eq!(header.console_type, crate::cart::ConsoleType::PlayChoice10);
+
+        assert_eq!(apply(&mut header, &rom[16..], &[]), None);
+        assert_eq!(header.mapper, 0, "the player's board is kept");
+        assert!(!header.battery);
+
+        // And through the load path, which is where the database actually runs.
+        let loaded = split(&rom).expect("the fixture is a valid image");
+        assert_eq!(loaded.header.mapper, 0);
+        assert!(!loaded.header.battery);
     }
 
     #[test]

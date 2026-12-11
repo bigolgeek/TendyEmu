@@ -1080,6 +1080,7 @@ dependencies = [
  "tendy-nes",
  "tendy-snes",
  "tendy-spc",
+ "zip",
 ]
 
 [[package]]

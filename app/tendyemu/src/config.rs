@@ -180,6 +180,16 @@ const NES_KEYS: &[Spec] = &[
     ),
     spec("vs_dip", Kind::Int, "0"),
     spec("history", Kind::Bool, "false"),
+    // #59: the two fields a header-less PlayChoice-10 set cannot carry — its board and its
+    // nametable arrangement. `auto` reads the board off the chip sizes and means horizontal
+    // mirroring (the iNES flags 6 bit 0 clear, vertical arrangement); the per-game file holds a
+    // set's own answer, which wins over this row.
+    spec("pc10_board", Kind::Choice(&["auto", "0", "2"]), "auto"),
+    spec(
+        "pc10_mirroring",
+        Kind::Choice(&["auto", "horizontal", "vertical"]),
+        "auto",
+    ),
     // #113: the Tools group's four panels and the two layer keys. Off is both the panel's off
     // and a shown layer, so a file without them draws the picture it always did.
     spec("overlay_input", Kind::Bool, "false"),

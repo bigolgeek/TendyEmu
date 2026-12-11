@@ -68,6 +68,9 @@ pub struct NesMachine {
     mapper: u16,
     /// Whether the loaded cartridge is a Vs. System board.
     vs: bool,
+    /// Whether the loaded cartridge is a PlayChoice-10 board (#59): its picture renders through the
+    /// 2C03 RGB part and its console names the cabinet.
+    pc10: bool,
     /// Whether the image is an NSF file rather than a cartridge.
     nsf: bool,
     /// The one-based song the tune was started with (#117).
@@ -122,6 +125,22 @@ impl Crop {
     }
 }
 
+/// The palette a machine renders through until the drawer's row says otherwise: the composite
+/// table for the region, or — for a PlayChoice-10 board — the 2C03 RGB part's.
+///
+/// The cabinet's PPU "holds the same color palette than its NES equivalent" (*Nintendo Playchoice
+/// 10 Hardware Description v0.2*, Oliver Achten, `https://archive.nesdev.org/pc10doc.txt`, §Game
+/// part), so the same 64 entries are drawn through the chip's RGB DAC instead of the composite
+/// one (nesdev *PPU palettes* §2C03 and 2C05): of the 64 entries only 10 coincide, so this is a
+/// visible difference, not a rename.
+fn default_palette(pc10: bool, region: Region) -> RgbaTable {
+    if pc10 {
+        palette::rgba_table(&palette::rgb_emphasis_table(&palette::RP2C03_DAC))
+    } else {
+        *palette::builtin_rgba_table(region)
+    }
+}
+
 impl NesMachine {
     /// Build a machine from an image, its kind, an optional FDS BIOS (8192 bytes), and the console
     /// configuration (DESIGN §2.10).
@@ -133,6 +152,7 @@ impl NesMachine {
     ) -> Result<NesMachine, String> {
         let mut mapper = 0;
         let mut vs = false;
+        let mut pc10 = false;
         let mut nsf = false;
         let mut nsf_song = 0;
         let mut prg_len = 0;
@@ -151,6 +171,7 @@ impl NesMachine {
                 let data = crate::cart::split(&rom).map_err(|e| format!("{e:?}"))?;
                 mapper = data.header.mapper;
                 vs = data.header.console_type == ConsoleType::VsSystem;
+                pc10 = data.header.console_type == ConsoleType::PlayChoice10;
                 prg_len = data.prg.len();
                 let crc32 = gamedb::rom_crc32(&data.prg, &data.chr);
                 let nes = Nes::from_rom_data_console(data, hash, &console)
@@ -176,7 +197,7 @@ impl NesMachine {
                 (nes, checksum::crc32(&image), title)
             }
         };
-        let palette = *palette::builtin_rgba_table(nes.region());
+        let palette = default_palette(pc10, nes.region());
         Ok(NesMachine {
             rgba: vec![0; crate::SCREEN_WIDTH * crate::SCREEN_HEIGHT * 4],
             ntsc: None,
@@ -192,6 +213,7 @@ impl NesMachine {
             crc32,
             mapper,
             vs,
+            pc10,
             nsf,
             nsf_song,
             sprite_limit: true,
@@ -244,6 +266,21 @@ impl NesMachine {
     /// Whether the loaded cartridge is a Vs. System board.
     pub fn is_vs_system(&self) -> bool {
         self.vs
+    }
+
+    /// Whether the loaded cartridge is a PlayChoice-10 board (#59).
+    pub fn is_playchoice(&self) -> bool {
+        self.pc10
+    }
+
+    /// Puts the machine's own default palette back, undoing a `.pal` file or the generated table
+    /// the drawer's row picked: the region's composite table, or the 2C03 one for a
+    /// PlayChoice-10 image (#59). What the palette row's empty value means.
+    pub fn reset_palette(&mut self) {
+        self.palette = default_palette(self.pc10, self.nes.region());
+        if self.ntsc.is_some() {
+            self.set_ntsc(true);
+        }
     }
 
     /// Plugs the Four Score adapter in or out (#108). Configuration, not emulated state: the
@@ -398,6 +435,15 @@ impl Machine for NesMachine {
     }
 
     fn console_name(&self) -> &'static str {
+        if self.pc10 {
+            // The cabinet's game part is a whole NES with an RGB PPU, so it has no PAL or Dendy
+            // variant; the region row can still retime an image whose dump came from elsewhere.
+            return match self.nes.region() {
+                Region::Ntsc => "PlayChoice-10 (NTSC)",
+                Region::Pal => "PlayChoice-10 (PAL)",
+                Region::Dendy => "PlayChoice-10 (Dendy)",
+            };
+        }
         match self.nes.region() {
             Region::Ntsc => "NES (NTSC)",
             Region::Pal => "NES (PAL)",

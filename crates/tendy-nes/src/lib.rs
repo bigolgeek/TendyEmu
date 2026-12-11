@@ -14,6 +14,7 @@ pub const CPU_HZ_PAL: f64 = 1_662_607.0;
 pub const CPU_HZ_DENDY: f64 = 1_773_448.0;
 
 pub mod cart;
+pub mod pc10;
 pub mod gamedb;
 pub mod mapper;
 pub mod cpu;
