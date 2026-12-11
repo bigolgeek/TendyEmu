@@ -107,7 +107,7 @@ jobs:
           rm -rf package dist
           mkdir -p "package/$name" dist
           cp "target/${{ matrix.target }}/release/$binary" "package/$name/"
-          cp README.md LICENSE-MIT LICENSE-APACHE THIRD-PARTY-LICENSES.txt CHANGELOG.md "package/$name/"
+          cp README.md LICENSE THIRD-PARTY-LICENSES.txt CHANGELOG.md "package/$name/"
           cd package
           case "${{ matrix.archive }}" in
             zip) "$seven_zip" a -tzip "../dist/$name.zip" "$name" > /dev/null ;;
@@ -131,7 +131,7 @@ jobs:
             tar.gz) tar -xzf "dist/$name.tar.gz" -C check ;;
           esac
           missing=0
-          for file in "$binary" README.md LICENSE-MIT LICENSE-APACHE THIRD-PARTY-LICENSES.txt CHANGELOG.md; do
+          for file in "$binary" README.md LICENSE THIRD-PARTY-LICENSES.txt CHANGELOG.md; do
             if [ ! -f "check/$name/$file" ]; then
               echo "::error::$file is missing from $name"
               missing=1
@@ -139,7 +139,7 @@ jobs:
           done
           [ "$missing" -eq 0 ]
           count=$(find "check/$name" -mindepth 1 -maxdepth 1 | wc -l)
-          if [ "$count" -ne 6 ]; then
+          if [ "$count" -ne 5 ]; then
             echo "::error::$name holds unexpected entries:"
             find "check/$name" -mindepth 1 -maxdepth 1
             exit 1

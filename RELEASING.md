@@ -73,8 +73,8 @@ or newer.
    named after the tag. It must hold `tendyemu-<version>-x86_64-pc-windows-msvc.zip`,
    `tendyemu-<version>-x86_64-unknown-linux-gnu.tar.gz` and `SHA256SUMS`, with
    the changelog section as the release notes. Each archive contains the
-   `tendyemu` binary, `README.md`, `LICENSE-MIT`, `LICENSE-APACHE`,
-   `THIRD-PARTY-LICENSES.txt` and `CHANGELOG.md`.
+   `tendyemu` binary, `README.md`, `LICENSE`, `THIRD-PARTY-LICENSES.txt` and
+   `CHANGELOG.md`.
 
 9. **Publish.** Press **Publish release**. That is the only step that makes the
    release public, and it is done by hand on purpose.

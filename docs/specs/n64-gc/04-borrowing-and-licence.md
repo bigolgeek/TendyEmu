@@ -1,5 +1,7 @@
 # 04. Borrowing and licence
 
+> Superseded in part 2026-12-11: TendyEmu is now GPL-3.0-or-later (docs/DECISIONS.md).
+
 **Status:** spec, v1 · **Depends on:** nothing · **Decides:** D1 · **Informs:** D3, D4.
 
 What may be copied into this repo, from where, under what notice. A licence mistake is not fixable

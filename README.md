@@ -151,6 +151,6 @@ a game:
 
 ## Licence
 
-Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option. The
-screenshots in `docs/images/` come from free homebrew and test ROMs under their own licences;
-see [docs/images/CREDITS.md](docs/images/CREDITS.md).
+Released under the [GNU General Public License, version 3 or later](LICENSE). Releases up to 0.3.0
+were MIT OR Apache-2.0. The screenshots in `docs/images/` come from free homebrew and test ROMs
+under their own licences; see [docs/images/CREDITS.md](docs/images/CREDITS.md).

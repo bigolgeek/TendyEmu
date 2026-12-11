@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-TendyEmu is dual-licensed under MIT or Apache-2.0. Notices for third-party
+TendyEmu is licensed under GPL-3.0-or-later. Notices for third-party
 Rust crates linked into the binary are generated into
 `THIRD-PARTY-LICENSES.txt` by `scripts/third-party-licenses.py`.
 

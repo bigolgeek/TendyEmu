@@ -1,5 +1,7 @@
 # Nintendo 64 and GameCube — spec set
 
+> Superseded in part 2026-12-11: TendyEmu is now GPL-3.0-or-later (docs/DECISIONS.md).
+
 Status: **spec, v1 · approved 2026-11-30: D1 = A (N64 only, MIT/Apache), D2–D5 as recommended · no code**.
 
 ## Verdict

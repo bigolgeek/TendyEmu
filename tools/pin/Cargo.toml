@@ -2,7 +2,7 @@
 name = "tendy-pin"
 version = "0.1.0"
 edition = "2024"
-license = "MIT OR Apache-2.0"
+license = "GPL-3.0-or-later"
 publish = false
 description = "Inertness pin runner: runs a probe against a source core checked out beside this repo (DESIGN §5.6)."
 
