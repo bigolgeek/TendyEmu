@@ -290,17 +290,19 @@ fn cycles_accumulate() {
     assert_eq!(cpu.cycles, 4);
 }
 
-/// `$AB` is the immediate form of the unstable LAX: A and X both get `(A | %1110_1110) & imm`, not the
-/// immediate byte. A zero in A and an immediate with the low nibble set separates the two rules.
+/// `$AB` ATX #imm: both registers take the immediate byte (LDA+TAX). Blargg's instr_test-v5
+/// 03-immediate pins this with a checksum taken from a real 2A03, and Mesen reads it the same way:
+/// unlike `$8B` XAA there is no OR constant. A zero in A and an immediate with the low nibble set
+/// separates the two readings ($0F here, against $0E for the XAA constant).
 #[test]
-fn lax_imm_applies_the_unstable_constant() {
+fn lax_imm_loads_both_registers() {
     let (mut cpu, mut bus) = setup(&[0xAB, 0x0F]);
     cpu.a = 0x00;
     cpu.x = 0x80;
     let c = cpu.step(&mut bus);
     assert_eq!(c, 2);
-    assert_eq!(cpu.a, 0x0E, "A gets the masked immediate, not $0F");
-    assert_eq!(cpu.x, 0x0E, "X gets the same value");
+    assert_eq!(cpu.a, 0x0F, "A takes the immediate byte");
+    assert_eq!(cpu.x, 0x0F, "X takes the same value");
     assert!(!cpu.flag(FLAG_Z));
     assert!(!cpu.flag(FLAG_N));
 }

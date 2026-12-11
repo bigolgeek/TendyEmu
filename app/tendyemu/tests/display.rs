@@ -145,15 +145,35 @@ fn open_built(app: &mut App, scratch: &Scratch, name: &str, bytes: &[u8]) -> Pic
 }
 
 fn test_roms() -> Option<PathBuf> {
-    std::env::var_os("TENDY_TEST_ROMS")
-        .map(PathBuf::from)
-        .filter(|folder| folder.is_dir())
+    folder("TENDY_TEST_ROMS")
 }
 
 fn nes_test_roms() -> Option<PathBuf> {
-    std::env::var_os("TENDY_NES_TEST_ROMS")
-        .map(PathBuf::from)
-        .filter(|folder| folder.is_dir())
+    folder("TENDY_NES_TEST_ROMS")
+}
+
+/// The folder `var` names; `None` only under the opt-out. A missing folder fails, naming the
+/// variable: a run that measured no real cartridge is what let CI report green over absent ROMs.
+fn folder(var: &str) -> Option<PathBuf> {
+    let opt_out = std::env::var_os("TENDY_SKIP_ROM_TESTS").is_some();
+    let Some(value) = std::env::var_os(var) else {
+        assert!(
+            opt_out,
+            "{var} is not set: point it at the test-ROM folder (see scripts/test-roms.txt), or set \
+             TENDY_SKIP_ROM_TESTS=1 to run without ROMs"
+        );
+        return None;
+    };
+    let path = PathBuf::from(value);
+    if path.is_dir() {
+        return Some(path);
+    }
+    assert!(
+        opt_out,
+        "{} is not a folder: fix {var}, or set TENDY_SKIP_ROM_TESTS=1 to run without ROMs",
+        path.display()
+    );
+    None
 }
 
 /// Opens a real cartridge from `folder`, or prints the skip line and answers `None`.

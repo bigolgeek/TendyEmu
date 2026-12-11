@@ -126,22 +126,32 @@ impl Measured {
     }
 }
 
-/// `TENDY_TEST_ROMS` when it names a folder; the one skip sentence otherwise.
+/// `TENDY_TEST_ROMS` when it names a folder. Without one the suite fails, naming the variable,
+/// unless `TENDY_SKIP_ROM_TESTS` is set - the skip sentence then says so.
 fn test_roms() -> Option<PathBuf> {
-    match std::env::var_os("TENDY_TEST_ROMS") {
-        None => {
-            println!("# skipped: TENDY_TEST_ROMS is not set (no pins measured)");
-            None
+    let opt_out = std::env::var_os("TENDY_SKIP_ROM_TESTS").is_some();
+    let root = match std::env::var_os("TENDY_TEST_ROMS") {
+        Some(value) => PathBuf::from(value),
+        None if opt_out => {
+            println!("# skipped: TENDY_TEST_ROMS is not set (TENDY_SKIP_ROM_TESTS is)");
+            return None;
         }
-        Some(value) => {
-            let root = PathBuf::from(value);
-            if root.is_dir() {
-                Some(root)
-            } else {
-                println!("# skipped: TENDY_TEST_ROMS is not a folder (no pins measured)");
-                None
-            }
-        }
+        None => panic!(
+            "TENDY_TEST_ROMS is not set: point it at the folder holding the GB test ROMs (see \
+             scripts/test-roms.txt), or set TENDY_SKIP_ROM_TESTS=1 to run without ROMs"
+        ),
+    };
+    if root.is_dir() {
+        Some(root)
+    } else if opt_out {
+        println!("# skipped: TENDY_TEST_ROMS is not a folder (TENDY_SKIP_ROM_TESTS is)");
+        None
+    } else {
+        panic!(
+            "{} is not a folder: fix TENDY_TEST_ROMS, or set TENDY_SKIP_ROM_TESTS=1 to run without \
+             ROMs",
+            root.display()
+        )
     }
 }
 

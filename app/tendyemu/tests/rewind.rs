@@ -49,9 +49,17 @@ impl Drop for Scratch {
     }
 }
 
-/// A free ROM from the test set, or `None` when this machine does not carry it.
+/// A free ROM from the test set, or `None` under the opt-out. Without a ROM folder the suite
+/// fails, naming the variable.
 fn test_rom(name: &str) -> Option<PathBuf> {
-    let dir = std::env::var_os("TENDY_TEST_ROMS")?;
+    let Some(dir) = std::env::var_os("TENDY_TEST_ROMS") else {
+        assert!(
+            std::env::var_os("TENDY_SKIP_ROM_TESTS").is_some(),
+            "TENDY_TEST_ROMS is not set: point it at the test-ROM folder (see \
+             scripts/test-roms.txt), or set TENDY_SKIP_ROM_TESTS=1 to run without ROMs"
+        );
+        return None;
+    };
     let path = PathBuf::from(dir).join(name);
     path.is_file().then_some(path)
 }

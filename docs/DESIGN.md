@@ -1381,7 +1381,9 @@ How the pins are taken:
   imported core and compares every pin.
 - **ROMs.** They are found through the environment variable `TENDY_TEST_ROMS` (a folder), never a path in the
   repo. A run whose ROM is missing reports "skipped: <rom> not in TENDY_TEST_ROMS" and passes. CI and contributors
-  without the file still see green, and the owner's run checks it.
+  without the file still see green, and the owner's run checks it. A run with **no folder at all** fails, naming
+  the variable, so a lane that never fetched the ROMs cannot report a match it did not measure; setting
+  `TENDY_SKIP_ROM_TESTS=1` is the deliberate opt-out, and the skip sentence it prints says so.
 
 | Run | ROM | What is pinned |
 |---|---|---|

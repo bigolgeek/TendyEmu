@@ -177,6 +177,10 @@ pub struct SysBus {
     pub dma_just_occurred: bool,
     /// Buffered $4016 write: (value, CPU cycles until it reaches the pads).
     strobe_pending: Option<(u8, u8)>,
+    /// `cycles` at which [`Self::strobe_pending`] was buffered. A low write flushes a pending high
+    /// only when it lands in the same cycle: a high write that has waited a cycle is the get/put
+    /// qualification, not a pulse. Transient, not part of save states.
+    strobe_pending_at: u64,
     /// CPU cycle of the last `$2007` read the PPU actually acted on, or `u64::MAX` for none yet.
     /// A `$2007` read on the very next cycle is not performed - see `access_read`.
     pub last_2007: u64,
@@ -254,6 +258,7 @@ impl SysBus {
             irq_before: false,
             dma_just_occurred: false,
             strobe_pending: None,
+            strobe_pending_at: u64::MAX,
             last_2007: u64::MAX,
             joy_oe: 0,
             joy_hold: 0,
@@ -808,13 +813,22 @@ impl SysBus {
                     // instant: a low write reaches them on this cycle, behind any high write
                     // still in flight, so a button that changes before the next read is not the
                     // one the edge records.
-                    if let Some((pending, _)) = self.strobe_pending.take() {
+                    //
+                    // A high write that has already waited a cycle is not in flight: the delay
+                    // is the get/put qualification (AccuracyCoin "Controller Strobing", error 4:
+                    // an RMW's dummy high write on one cycle and its low write on the next do
+                    // not strobe). Only a high write made in *this* cycle, with no bus cycle
+                    // between, forms the pulse - a frontend strobing before a read does that.
+                    if let Some((pending, _)) = self.strobe_pending.take()
+                        && self.strobe_pending_at == self.cycles
+                    {
                         self.strobe_devices(pending);
                     }
                     self.strobe_devices(val);
                 } else {
                     let delay = if self.cycles.is_multiple_of(2) { 2 } else { 1 };
                     self.strobe_pending = Some((val, delay));
+                    self.strobe_pending_at = self.cycles;
                 }
             }
             0x4000..=0x401F => {}
@@ -1358,6 +1372,9 @@ impl SysBus {
         } else {
             None
         };
+        // Not saved: a write buffered before the snapshot is treated as stale, so a low write does
+        // not invent a pulse from it. Only a same-cycle pair is a strobe (see the `$4016` write).
+        self.strobe_pending_at = u64::MAX;
         self.last_2007 = r.u64()?;
         // Presence is configuration (#131): `bool` refuses a byte other than 0/1, then the byte
         // is ignored. Each device's own fields are still read in order, so the stream stays

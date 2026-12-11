@@ -418,7 +418,12 @@ fn sweep_counts_match_sources() {
 #[test]
 fn headless_sweep_n64_test_roms() {
     let Some(root) = std::env::var_os("TENDY_TEST_ROMS") else {
-        println!("# skipped: TENDY_TEST_ROMS is not set (no N64 test ROMs swept)");
+        assert!(
+            std::env::var_os("TENDY_SKIP_ROM_TESTS").is_some(),
+            "TENDY_TEST_ROMS is not set: point it at the test-ROM folder (see \
+             scripts/test-roms.txt), or set TENDY_SKIP_ROM_TESTS=1 to run without ROMs"
+        );
+        println!("# skipped: TENDY_TEST_ROMS is not set (TENDY_SKIP_ROM_TESTS is)");
         return;
     };
     let root = PathBuf::from(root);

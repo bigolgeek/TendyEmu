@@ -2,9 +2,10 @@ use super::addressing::Operand;
 use super::opcodes::Mn;
 use super::{Bus, Cpu, FLAG_C, FLAG_N, FLAG_V};
 
-/// The constant the two unstable LAX forms OR into A. The chips disagree on this value and on which
-/// of A's top bits it keeps; the usual choice, documented in the unstable-opcode section of NESdev's
-/// *CPU unofficial opcodes*, is `%1110_1110`, and both `$8B` and `$AB` use it so the pair agrees.
+/// The constant `$8B` XAA ORs into A. The chips disagree on this value and on which of A's top bits
+/// it keeps; the usual choice, documented in the unstable-opcode section of NESdev's *CPU unofficial
+/// opcodes*, is `%1110_1110`. `$AB` does not use it: its immediate form is LDA+TAX (see the opcode
+/// table).
 const UNSTABLE_LAX_MAGIC: u8 = 0xEE;
 
 impl Cpu {
@@ -40,14 +41,6 @@ impl Cpu {
         match mn {
             Mn::Lax => {
                 let v = bus.read(addr);
-                self.a = v;
-                self.x = v;
-                self.set_zn(v);
-            }
-            // `$AB`: the immediate form. It shares the unstable quirk with XAA, so both registers get
-            // `(A | UNSTABLE_LAX_MAGIC) & imm` rather than the immediate byte.
-            Mn::LaxImm => {
-                let v = (self.a | UNSTABLE_LAX_MAGIC) & bus.read(addr);
                 self.a = v;
                 self.x = v;
                 self.set_zn(v);

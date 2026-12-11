@@ -57,10 +57,19 @@ fn synthetic() -> Machine {
     machine(common::synth_lorom(0x8000, PROGRAM))
 }
 
-/// The test ROM's bytes, or `None` when the suite is not on this machine.
+/// The test ROM's bytes, or `None` when the opt-out says to run without ROMs. Without a folder this
+/// fails, naming the variable, unless `TENDY_SKIP_ROM_TESTS` is set.
 fn test_rom() -> Option<Vec<u8>> {
-    let root = std::env::var_os("TENDY_TEST_ROMS")?;
-    let path = PathBuf::from(root).join(TEST_ROM);
+    let opt_out = std::env::var_os("TENDY_SKIP_ROM_TESTS").is_some();
+    let root = match std::env::var_os("TENDY_TEST_ROMS") {
+        Some(root) => PathBuf::from(root),
+        None if opt_out => return None,
+        None => panic!(
+            "TENDY_TEST_ROMS is not set: point it at the folder holding snes-test-roms (see \
+             scripts/test-roms.txt), or set TENDY_SKIP_ROM_TESTS=1 to run without ROMs"
+        ),
+    };
+    let path = root.join(TEST_ROM);
     if !path.is_file() {
         println!("skipped: {} is not present", path.display());
         return None;

@@ -61,11 +61,13 @@ jobs:
       - name: Fetch public test ROMs
         run: python tools/fetch_test_roms.py
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      # ROM-backed suites run here: NES reads the public set above, the GB and SNES public
-      # ROMs are fetched in the `roms` job. Anything still absent prints its skip sentence.
+      # ROM-backed suites run here too: the fetch above writes the whole public set into `roms/`,
+      # and both variables name it, so nothing depends on a suite skipping itself. Anything still
+      # absent (the owner's local-only files) prints its skip sentence.
       - run: cargo test --release --workspace
         env:
           TENDY_NES_TEST_ROMS: ${{ github.workspace }}/roms
+          TENDY_TEST_ROMS: ${{ github.workspace }}/roms
 
   roms:
     name: ROM tests (public set)

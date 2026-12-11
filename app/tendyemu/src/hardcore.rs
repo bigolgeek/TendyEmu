@@ -252,20 +252,22 @@ mod tests {
         );
         // The second segment names the OS and its version (`Windows 10.0.22631`), never the
         // architecture the build was made for.
-        let segment = agent
-            .split_once('(')
-            .and_then(|(_, rest)| rest.split_once(')'))
-            .map(|(segment, _)| segment)
-            .unwrap_or_default();
         #[cfg(windows)]
-        assert!(
-            segment.split(' ').count() == 2
-                && segment
-                    .rsplit(' ')
-                    .next()
-                    .is_some_and(|word| word.starts_with(|ch: char| ch.is_ascii_digit())),
-            "the OS segment carries its version: {segment:?}"
-        );
+        {
+            let segment = agent
+                .split_once('(')
+                .and_then(|(_, rest)| rest.split_once(')'))
+                .map(|(segment, _)| segment)
+                .unwrap_or_default();
+            assert!(
+                segment.split(' ').count() == 2
+                    && segment
+                        .rsplit(' ')
+                        .next()
+                        .is_some_and(|word| word.starts_with(|ch: char| ch.is_ascii_digit())),
+                "the OS segment carries its version: {segment:?}"
+            );
+        }
         assert!(!agent.contains(std::env::consts::ARCH), "{agent}");
         // The third segment names the core and its version, not the system's short key.
         assert!(agent.ends_with(&format!("tendynes/{version}")), "{agent}");

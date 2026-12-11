@@ -58,7 +58,6 @@ pub enum Mn {
     Jsr,
     Las,
     Lax,
-    LaxImm,
     Lda,
     Ldx,
     Ldy,
@@ -326,8 +325,10 @@ pub const OPS: [Op; 256] = [
     op(Mn::Tay, Mode::Imp, 2, false, true),  // 0xA8
     op(Mn::Lda, Mode::Imm, 2, false, true),  // 0xA9
     op(Mn::Tax, Mode::Imp, 2, false, true),  // 0xAA
-    // 0xAB: the immediate form of LAX is unstable and shares XAA's constant (see `UNSTABLE_LAX_MAGIC`).
-    op(Mn::LaxImm, Mode::Imm, 2, false, false),
+    // 0xAB: the immediate form of LAX. Blargg's instr_test-v5 03-immediate (checksum taken from a
+    // real 2A03) and Mesen both read it as LDA+TAX - A = X = imm, no OR constant - so it is the
+    // plain `Lax` arm, not XAA's unstable-constant form.
+    op(Mn::Lax, Mode::Imm, 2, false, false),
     op(Mn::Ldy, Mode::Abs, 4, false, true),  // 0xAC
     op(Mn::Lda, Mode::Abs, 4, false, true),  // 0xAD
     op(Mn::Ldx, Mode::Abs, 4, false, true),  // 0xAE

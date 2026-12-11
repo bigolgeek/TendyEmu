@@ -153,15 +153,20 @@ fn pinned(run: &str) -> Vec<pin::Pin> {
         .collect()
 }
 
-/// `TENDY_TEST_ROMS`: the shared public test-ROM folder the pins were taken from, or the
-/// the skip sentence when a machine has no ROM library.
+/// `TENDY_TEST_ROMS`: the shared public test-ROM folder the pins were taken from. Without one the
+/// suite fails, naming the variable, unless `TENDY_SKIP_ROM_TESTS` is set - the skip sentence then
+/// says so.
 fn rom_root() -> Option<std::path::PathBuf> {
     match std::env::var_os("TENDY_TEST_ROMS") {
         Some(value) => Some(std::path::PathBuf::from(value)),
-        None => {
-            println!("# skipped: TENDY_TEST_ROMS is not set (no pins measured)");
+        None if std::env::var_os("TENDY_SKIP_ROM_TESTS").is_some() => {
+            println!("# skipped: TENDY_TEST_ROMS is not set (TENDY_SKIP_ROM_TESTS is)");
             None
         }
+        None => panic!(
+            "TENDY_TEST_ROMS is not set: point it at the folder holding apu_test/ (see \
+             scripts/test-roms.txt), or set TENDY_SKIP_ROM_TESTS=1 to run without ROMs"
+        ),
     }
 }
 
