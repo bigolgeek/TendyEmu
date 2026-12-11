@@ -81,8 +81,9 @@ audio_peak = 0.000031
 # moved on purpose: STATE_VERSION 10, the S-DD1 port file (#40)
 # moved on purpose: STATE_VERSION 11, the DSP's register rows (#37)
 # moved on purpose: STATE_VERSION 14, the CX4 rows (#41)
-state@3000 = 0562c9d6beb63530
-state_len@3000 = 264715
+# moved on purpose: STATE_VERSION 15, a serialized row per controller port (#46, #127)
+state@3000 = 9cfa0a7715b84eaa
+state_len@3000 = 264768
 roundtrip@3000 = ok
 
 [snes/refusals]
