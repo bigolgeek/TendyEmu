@@ -136,7 +136,6 @@ impl Cpu {
             | Mn::Brk
             | Mn::Jam => self.exec_flow(bus, op.mn, operand),
             Mn::Lax
-            | Mn::LaxImm
             | Mn::Sax
             | Mn::Dcp
             | Mn::Isb
