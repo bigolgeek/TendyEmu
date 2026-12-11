@@ -39,8 +39,10 @@ history**: code is imported into it file by file, cleaned of local paths and int
    suites whose licence allows redistribution.
 5. **Local and offline.** No accounts, no telemetry, no network access unless a feature the user
    switches on needs it.
-6. **Licence:** `MIT OR Apache-2.0`, the same as all three sources. (Amendment 2026-11-30, #171:
-   unchanged for Nintendo 64; borrowed N64 parts are permissive — ares ISC, parallel-rdp MIT.)
+6. **Licence:** `GPL-3.0-or-later`. (Amendment 2026-12-11: GPL-3.0-or-later from the release after
+   0.3.0, so GPL emulator code (Dolphin, melonDS, ...) may be ported; 0.1.0-0.3.0 remain MIT OR
+   Apache-2.0. Amendment 2026-11-30, #171: unchanged for Nintendo 64; borrowed N64 parts are
+   permissive — ares ISC, parallel-rdp MIT.)
 
 ## 3. Systems in v0.1
 

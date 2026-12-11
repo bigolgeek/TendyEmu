@@ -92,7 +92,7 @@ members = ["crates/*", "app/tendyemu"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-license = "MIT OR Apache-2.0"
+license = "GPL-3.0-or-later"
 
 [workspace.dependencies]
 tendy-core = { path = "crates/tendy-core" }
@@ -120,7 +120,7 @@ codegen-units = 1
 |---|---|---|
 | Versions | as above | The three source `Cargo.toml` files agree on every shared crate, so nothing needed choosing. `png 0.17` is in nes only. |
 | Edition | 2024 | All three sources use it. A virtual manifest has no edition of its own, so it must set `resolver = "3"`. Needs Rust 1.85 or newer. |
-| Licence | MIT OR Apache-2.0 | SPEC principle and all three sources. `LICENSE-MIT` and `LICENSE-APACHE` are already at the root. Every crate sets `license.workspace = true`. |
+| Licence | GPL-3.0-or-later | Owner decision 2026-12-11 (DECISIONS.md): GPL-3.0-or-later from the release after 0.3.0, so GPL emulator code may be ported. `LICENSE` holds the GPL-3.0 text. Every crate sets `license.workspace = true`. |
 | Release profile | snes's | snes is the only source with one. gb and nes build with the default profile. |
 | `[features]` | nes `ppu-profile = []` moves to tendy-nes | Feature flags are per crate. |
 | New dependencies | none | The sources parse `config.toml` by hand, with no toml/serde crate. TendyEmu keeps that parser (§6.2). |

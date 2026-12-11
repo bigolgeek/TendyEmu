@@ -1,7 +1,7 @@
 # Licences
 
-TendyEmu itself is dual-licensed under MIT or Apache-2.0, at your option: see
-[`LICENSE-MIT`](../LICENSE-MIT) and [`LICENSE-APACHE`](../LICENSE-APACHE).
+TendyEmu itself is licensed under GPL-3.0-or-later: see [`LICENSE`](../LICENSE). Releases up to
+0.3.0 were dual-licensed MIT or Apache-2.0, at your option.
 
 ## Third-party census
 
@@ -36,9 +36,10 @@ package.
 | ISC | 1 |
 | Zlib | 1 |
 
-Verdict: nothing copyleft. No crate declares GPL, LGPL, AGPL, MPL, EPL, CDDL or SSPL, no crate
-is missing a licence string, and no crate relies on `license-file` without a `license` string.
-A free public binary release is not blocked by a licence term.
+Verdict: every dependency is compatible with GPL-3.0-or-later. All 139 crates declare a permissive
+licence (MIT, Apache-2.0, ISC, BSD, Zlib, Unlicense, CC0 or Unicode-3.0); none declares GPL-2.0-only,
+AGPL, SSPL, CDDL or EPL; no crate is missing a licence string; and no crate relies on `license-file`
+without a `license` string. A GPL-3.0-or-later binary release is not blocked by a licence term.
 
 ## Reviewed exceptions
 
@@ -100,6 +101,7 @@ One third-party source is ported into the build:
     python scripts/third-party-licenses.py
 
 writes `THIRD-PARTY-LICENSES.txt` in the repository root. The file is generated and gitignored.
-The script exits non-zero on a copyleft licence, a missing licence, a crate with no licence file
-(outside the reviewed allow-list), or a tree entry that metadata cannot resolve.
+The script exits non-zero on a licence GPL-3.0-or-later cannot absorb (GPL-2.0-only, AGPL, SSPL,
+CDDL, EPL), a missing licence, a crate with no licence file (outside the reviewed allow-list), or a
+tree entry that metadata cannot resolve.
 `python scripts/third-party-licenses.py --self-test` tests the gate itself.
