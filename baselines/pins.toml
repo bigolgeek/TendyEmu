@@ -55,8 +55,9 @@ frame@600 = 1581017f321d4cfb
 frame@3000 = 1581017f321d4cfb
 audio = 9538f145b4f33c0c
 audio_peak = 0.234876
-state@3000 = 12448302b01d0273
-state_len@3000 = 138372
+# moved on purpose: STATE_VERSION 13, the unreachable chained OAM page removed (#135)
+state@3000 = f5b51b9e94aebaec
+state_len@3000 = 138371
 roundtrip@3000 = ok
 
 [nes/nsf]
