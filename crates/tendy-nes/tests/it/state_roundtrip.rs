@@ -99,7 +99,9 @@ fn truncated_state_is_an_error() {
     );
 }
 
-/// The APU after `frames` frames of `rom`, with the output drain buffer emptied (it is not state).
+/// The APU after `frames` frames of `rom`, with the fields the format does not carry put where a
+/// load leaves them: the drain buffers empty, and the right-hand output chain copied from the left
+/// (#145, `state::tests::a_load_carries_both_output_chains`).
 fn warm_apu(rom: &str, frames: usize) -> Apu {
     let mut nes = Nes::new(&rom_file(rom)).unwrap();
     for _ in 0..frames {
@@ -107,6 +109,9 @@ fn warm_apu(rom: &str, frames: usize) -> Apu {
     }
     let mut apu = nes.bus.apu.clone();
     apu.samples.clear();
+    apu.samples_right.clear();
+    apu.filter_right = apu.filter;
+    apu.synth_right = apu.synth;
     apu
 }
 
