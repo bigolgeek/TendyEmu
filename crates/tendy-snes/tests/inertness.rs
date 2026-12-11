@@ -46,16 +46,32 @@ fn pinned(pins: &[Pin], run: &str, key: &str) -> String {
         .clone()
 }
 
-/// The test ROM's bytes, or the skip line.
+/// The test ROM's bytes, or the skip line. Without a ROM folder the suite fails, naming the
+/// variable, unless `TENDY_SKIP_ROM_TESTS` is set; with a folder but without this ROM it prints the
+/// skip sentence, as the design says.
 fn test_rom() -> Option<Vec<u8>> {
-    let Some(root) = std::env::var_os("TENDY_TEST_ROMS") else {
-        println!("skipped: TENDY_TEST_ROMS is not set");
-        return None;
+    let opt_out = std::env::var_os("TENDY_SKIP_ROM_TESTS").is_some();
+    let root = match std::env::var_os("TENDY_TEST_ROMS") {
+        Some(root) => PathBuf::from(root),
+        None if opt_out => {
+            println!("skipped: TENDY_TEST_ROMS is not set");
+            return None;
+        }
+        None => panic!(
+            "TENDY_TEST_ROMS is not set: point it at the folder holding snes-test-roms (see \
+             scripts/test-roms.txt), or set TENDY_SKIP_ROM_TESTS=1 to run without ROMs"
+        ),
     };
-    let root = PathBuf::from(root);
     if !root.is_dir() {
-        println!("skipped: TENDY_TEST_ROMS is not a folder");
-        return None;
+        if opt_out {
+            println!("skipped: TENDY_TEST_ROMS is not a folder");
+            return None;
+        }
+        panic!(
+            "{} is not a folder: fix TENDY_TEST_ROMS, or set TENDY_SKIP_ROM_TESTS=1 to run without \
+             ROMs",
+            root.display()
+        );
     }
     let path = root.join(TEST_ROM);
     if !path.is_file() {

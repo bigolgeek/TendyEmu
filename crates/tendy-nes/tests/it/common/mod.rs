@@ -55,17 +55,32 @@ pub fn roms_present() -> bool {
     rom_root().is_dir()
 }
 
+/// The deliberate, visible way to run without the ROMs: `TENDY_SKIP_ROM_TESTS`.
+///
+/// A missing folder is a failure, not a skip - four CI lanes went green on suites that had quietly
+/// skipped themselves when the fetch step did not put the ROMs where they were expected. Opting out
+/// is still possible, but it has to be said out loud and the skip sentence names it.
+pub fn rom_skip_allowed() -> bool {
+    std::env::var_os("TENDY_SKIP_ROM_TESTS").is_some()
+}
+
 /// Prints the skip sentence and returns from the calling test when no ROM folder is
-/// configured. A test that reads a real ROM opens with `crate::skip_without_roms!();`, so a
-/// contributor or runner without the collection still sees green, and a machine that has it
-/// checks the test exactly.
+/// configured. A test that reads a real ROM opens with `crate::skip_without_roms!();`; without a
+/// folder it fails, naming the variable to set, unless `TENDY_SKIP_ROM_TESTS` is set - a green run
+/// that measured nothing is worse than a red one.
 #[macro_export]
 macro_rules! skip_without_roms {
     () => {
         if !$crate::common::roms_present() {
-            println!(
-                "# skipped: no NES test-ROM folder (set TENDY_NES_TEST_ROMS; see scripts/test-roms.txt)"
-            );
+            if !$crate::common::rom_skip_allowed() {
+                panic!(
+                    "no NES test-ROM folder at {}: set TENDY_NES_TEST_ROMS (or TENDY_TEST_ROMS) to \
+                     the folder, see scripts/test-roms.txt, or set TENDY_SKIP_ROM_TESTS=1 to run \
+                     without ROMs",
+                    $crate::common::rom_root().display()
+                );
+            }
+            println!("# skipped: no NES test-ROM folder (TENDY_SKIP_ROM_TESTS is set)");
             return;
         }
     };

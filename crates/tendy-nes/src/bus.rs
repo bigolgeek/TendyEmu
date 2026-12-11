@@ -819,10 +819,10 @@ impl SysBus {
                     // an RMW's dummy high write on one cycle and its low write on the next do
                     // not strobe). Only a high write made in *this* cycle, with no bus cycle
                     // between, forms the pulse - a frontend strobing before a read does that.
-                    if let Some((pending, _)) = self.strobe_pending.take() {
-                        if self.strobe_pending_at == self.cycles {
-                            self.strobe_devices(pending);
-                        }
+                    if let Some((pending, _)) = self.strobe_pending.take()
+                        && self.strobe_pending_at == self.cycles
+                    {
+                        self.strobe_devices(pending);
                     }
                     self.strobe_devices(val);
                 } else {
