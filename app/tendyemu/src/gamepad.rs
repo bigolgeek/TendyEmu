@@ -761,11 +761,9 @@ mod backend {
                 // the same thing on some kernels.
                 Ok(0) => break,
                 Ok(read) => {
-                    for chunk in buffer[..read].chunks_exact(8) {
-                        pad.state.apply(JsEvent::from_bytes([
-                            chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6],
-                            chunk[7],
-                        ]));
+                    let (chunks, _) = buffer[..read].as_chunks::<8>();
+                    for chunk in chunks {
+                        pad.state.apply(JsEvent::from_bytes(*chunk));
                     }
                     if read < buffer.len() {
                         break;
