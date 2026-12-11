@@ -1014,10 +1014,12 @@ fn mean(lines: &[LineCost]) -> f64 {
 /// `save_state()` after [`MEASURED_FRAMES`] frames of `nestest`, pinned from the build before the
 /// profiler: the digest and the state's length. The profiler changes no emulated behaviour, and with the
 /// `ppu-profile` feature off it changes no code that runs at all, so this must stay exactly here.
-/// It moved once, for `STATE_VERSION` 12 (MMC1 SOROM/SXROM PRG-RAM size): the serialised version word
+/// It moved for `STATE_VERSION` 12 (MMC1 SOROM/SXROM PRG-RAM size): the serialised version word
 /// is part of the digest and nothing else changed - the
 /// length is the same and the pre-bump build reproduces 0x55f7_9152_facb_0738 exactly.
-const NESTEST_300_STATE: (u64, usize) = (0x0490_7675_064c_0adb, 138_372);
+/// It moved again for `STATE_VERSION` 13 (`#135`: the unreachable chained OAM page's saved byte is
+/// gone, 138372 -> 138371); main before the CI branch reproduces these values unchanged.
+const NESTEST_300_STATE: (u64, usize) = (0x46dc_8243_473e_339a, 138_371);
 
 /// The pin that proves the counters are compiled out of the default build: the same 300 frames, the
 /// same serialised machine, byte for byte.
