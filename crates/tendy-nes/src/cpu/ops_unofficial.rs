@@ -46,6 +46,11 @@ impl Cpu {
             }
             // `$AB`: the immediate form. It shares the unstable quirk with XAA, so both registers get
             // `(A | UNSTABLE_LAX_MAGIC) & imm` rather than the immediate byte.
+            //
+            // Known conflict: instr_test-v5 03-immediate ("AB ATX #n") wants `$FF` here - the
+            // constant Blargg's 2A03 shows, i.e. A = X = imm - while `$FF` fails
+            // `cpu_instructions::lax_imm_applies_the_unstable_constant` (#137), which wants `$EE`.
+            // Both cannot hold; left as #137 delivered it.
             Mn::LaxImm => {
                 let v = (self.a | UNSTABLE_LAX_MAGIC) & bus.read(addr);
                 self.a = v;
