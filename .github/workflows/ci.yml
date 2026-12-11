@@ -93,6 +93,8 @@ jobs:
       - name: ROM-backed tests
         env:
           TENDY_TEST_ROMS: ${{ github.workspace }}/roms/test
+          # apu_test.nes (display suite) is on the same public list, so it lands here too.
+          TENDY_NES_TEST_ROMS: ${{ github.workspace }}/roms/test
         run: |
           cargo test --release -p tendy-gb
           cargo test --release -p tendy-snes
