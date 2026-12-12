@@ -6,7 +6,7 @@ Rust crates linked into the binary are generated into
 
 ## Vendored and ported sources
 
-Ten ported components ship in this build. Their upstream copyright lines,
+Eleven ported components ship in this build. Their upstream copyright lines,
 commits, licence texts and file paths are recorded below.
 
 | Component | Upstream | Licence | Upstream files | Changes |
@@ -16,6 +16,7 @@ commits, licence texts and file paths are recorded below.
 | PokeMini save EEPROM | PokeMini, commit `ac59d1a627b5d4bebf83126a7141259668e5fb09` | GPL-3.0-or-later | `source/MinxIO.c`, `source/MinxIO.h` | Ported to Rust in `crates/tendy-pm/src/eeprom.rs`: the 8 KiB save EEPROM's serial controller; its body is the app's `.eep` battery file |
 | PokeMini keypad and shake sensor | PokeMini, commit `ac59d1a627b5d4bebf83126a7141259668e5fb09` | GPL-3.0-or-later | `source/IOMap.h`, `source/MinxIO.c`, `source/MinxIRQ.c` | Ported to Rust in `crates/tendy-pm/src/keys.rs`: the active-low pad at `$2052`, and one latched interrupt per key and for the sensor, raised on the press or shake edge only |
 | PokeMini timers, clock and interrupt controller | PokeMini, commit `ac59d1a627b5d4bebf83126a7141259668e5fb09` | GPL-3.0-or-later | `source/MinxTimers.c`, `source/MinxTimers.h`, `source/MinxIRQ.c` | Ported to Rust in `crates/tendy-pm/src/timers.rs` and `crates/tendy-pm/src/irq.rs`; the 8.24 down-counters, prescaler tables, 256 Hz divider, second counter and the priority-ordered interrupt scan keep upstream's arithmetic, with the host clock driving the second counter through `tick_rtc` |
+| PokeMini piezo, volume and 48 kHz mix | PokeMini, commit `ac59d1a627b5d4bebf83126a7141259668e5fb09` | GPL-3.0-or-later | `source/MinxAudio.c`, `source/MinxAudio.h`, `source/IOMap.h` | Ported to Rust in `crates/tendy-pm/src/audio.rs`: upstream's shipped `directpwm` engine reads Timer 3's live counters for the pulse and adds the volume byte's three settings over the pulse-area term, capped at `$7FFC` so the loudest level still fits the signed 16-bit sample; the mix runs at 48 kHz through an integer cycle accumulator. The other three engines and the piezo high-pass filter are not ported |
 | Virtual Boy NEC V810 CPU, timer, hardware register decode, VIP display and VSU sound | VirtualFriend, commit `c6e312a929232e21e470c607071e81d15ef4ac9d` | MIT | `virtualfriend/src/` | Ported to Rust in `crates/tendy-vb/src/v810/`, `crates/tendy-vb/src/timer.rs`, `crates/tendy-vb/src/hardware.rs`, `crates/tendy-vb/src/vip.rs` and `crates/tendy-vb/src/vsu.rs` |
 | GBA e-Reader dot code (sync and alignment marks, address bars, block header, Reed-Solomon) | mGBA, commit `6a2c66e6afc999c069edd1a4dd2f22f29ff39d7b`, Copyright (c) 2013-2020 Jeffrey Pfau | MPL-2.0 | `src/gba/cart/` | Ported to Rust in `crates/tendy-gba/src/ereader/dots.rs` |
 | 64DD drive: ASIC registers, command set, mecha timers and RTC | ares, commit `99a40a48677075c4b6b120ef69c656fe48fbed98` | ISC | `ares/n64/dd/` | Ported to Rust in `crates/tendy-n64/src/dd/drive.rs` |
