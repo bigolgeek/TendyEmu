@@ -480,16 +480,9 @@ pub fn build_with(
                 let mut machine = tendy_n64::N64Machine::from_core(
                     tendy_n64::machine::Machine::with_disk(ipl, None),
                 );
-                machine
-                    .insert_disk(rom)
-                    .map_err(|why| why.to_string())?;
+                machine.insert_disk(rom).map_err(|why| why.to_string())?;
                 // §4.4: the region mismatch is reported, and the disk still runs.
-                if let Some(disk) = machine
-                    .core
-                    .bus
-                    .dd
-                    .as_ref()
-                    .and_then(|drive| drive.disk())
+                if let Some(disk) = machine.core.bus.dd.as_ref().and_then(|drive| drive.disk())
                     && disk.system().region != ipl_region
                 {
                     notice = Some(format!(
@@ -750,9 +743,10 @@ fn dd_ipl(paths: Option<&crate::paths::Paths>) -> Result<tendy_n64::dd::ipl::Ipl
         .filter(|value| !value.is_empty())
         .ok_or_else(|| DD_IPL_SETTING.to_string())?;
     let path = Path::new(file);
-    let name = path
-        .file_name()
-        .map_or_else(|| file.to_string(), |name| name.to_string_lossy().into_owned());
+    let name = path.file_name().map_or_else(
+        || file.to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    );
     let bytes = std::fs::read(path)
         .map_err(|why| refused(format!("cannot read the 64DD IPL ROM {name}: {why}")))?;
     tendy_n64::dd::ipl::IplRom::parse(bytes)

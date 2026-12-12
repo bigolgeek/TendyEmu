@@ -282,7 +282,12 @@ impl Machine for N64Machine {
                 .as_ref()
                 .is_some_and(|drive| drive.disk().is_some()),
         };
-        let asic_id = self.core.bus.ipl.as_ref().map(crate::dd::ipl::IplRom::asic_id);
+        let asic_id = self
+            .core
+            .bus
+            .ipl
+            .as_ref()
+            .map(crate::dd::ipl::IplRom::asic_id);
         self.core.bus.attach_drive(Some(disk));
         if let (Some(asic_id), Some(drive)) = (asic_id, self.core.bus.dd.as_mut()) {
             drive.set_asic_id(asic_id);

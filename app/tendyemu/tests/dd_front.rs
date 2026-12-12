@@ -7,11 +7,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use tendy_core::{Capability, SystemKind};
+use tendy_n64::N64Machine;
 use tendy_n64::dd::drive::{
     ASIC_BM_CTL_STATUS, ASIC_CMD_STATUS, ASIC_DATA, ASIC_HOST_SECBYTE, Command, Drive,
 };
 use tendy_n64::dd::{BLOCKS, RETAIL_BYTES, SECTORS_PER_BLOCK, retail_offsets};
-use tendy_n64::N64Machine;
 use tendyemu::app::App;
 use tendyemu::menu::{self, Entry, ItemAct, Level, Request};
 use tendyemu::paths::Paths;
@@ -263,10 +263,7 @@ fn a_disk_write_flushes_on_save_state_and_on_quit() {
 
     // F5's path flushes first (§4.4): the state that follows meets the written sector.
     states::save_slot(&mut app, 1).expect("the state saves");
-    let saved = app
-        .paths()
-        .saves_dir(SystemKind::N64)
-        .join("demo.ndd");
+    let saved = app.paths().saves_dir(SystemKind::N64).join("demo.ndd");
     let body = fs::read(&saved).expect("the disk was written by the save-state path");
     assert_eq!(body.len(), RETAIL_BYTES);
     let reopened = tendy_n64::DdDisk::parse(body).expect("the written body parses");
