@@ -56,8 +56,8 @@ pub fn ipl2_read_cpu_cycles(cart: &Cartridge) -> u64 {
 /// domain 1 timing comes from the ROM's header (`$00..$04`) instead of a cartridge's.
 ///
 /// PIF reports the boot device as the drive (`s3 = 1`) and sets the 64DD bit in the boot status
-/// word (bit 3, ares' `pif/hle.cpp`: `osinfo.bit(3) = hello.bit(3); //64dd`). The disk boot carries
-/// no CIC seed: the IPL ROM does not checksum anything.
+/// word (`osinfo` bit 3). The disk boot carries no CIC seed: the IPL ROM does not checksum
+/// anything.
 pub fn boot_to_dd_ipl3(cpu: &mut Cpu, bus: &mut N64Bus, ipl: &IplRom) {
     let timing = ipl.pi_timing();
     bus.write_u32(0x0460_0014, u32::from(timing.lat));
