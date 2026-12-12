@@ -5,6 +5,7 @@
 //! results are worked out from the part's instruction table.
 
 use tendy_gnw::beeper::Beeper;
+use tendy_gnw::display;
 use tendy_gnw::sm5a::{ROM_BYTES, Sm5a};
 
 /// The program counter's low six bits are a shift register whose input bit is set when bits 0 and
@@ -253,6 +254,68 @@ fn sm5a_lcd_latch_registers() {
     let latch = core.latch();
     assert!(!latch.on);
     assert_eq!(latch.h2[8], 10, "the segments are still latched");
+}
+
+#[test]
+fn sm5a_segment_latch() {
+    // The program shifts two groups into W', copies them to W, then turns the display on: what
+    // the program wrote is what the latch holds, and the panel lights exactly the segments those
+    // pins carry.
+    let mut asm = Asm::new(0x3c0);
+    asm.ops(&[
+        0x23, // LAX 3
+        0x62, // WR: W' = [.., 3]
+        0x2a, // LAX 10
+        0x63, // WS: W' = [.., 3, 10]
+        0x5c, // TW: W = W'
+        0x23, // LAX 3
+        0x03, // ATBP: BP = 3, display on
+        0x5e, 0x00, // CEND
+    ]);
+    let mut core = asm.core();
+    run(&mut core);
+
+    let latch = core.latch();
+    assert!(latch.on, "BP bit 0 is the display enable");
+    let mut want = [0u8; 9];
+    want[7] = 3;
+    want[8] = 10;
+    assert_eq!(latch.h1, want, "the writes landed in W, the H1 row");
+    assert_eq!(latch.h2, want, "TW copies W' to W and leaves W' alone");
+
+    // 3 is bits 0 and 1 of group 7; 10 is bits 1 and 3 of group 8 — pins 28, 29, 33 and 35 of
+    // the H1 row, which Ball's map wires to four of its playfield segments. The same bits on H2
+    // (pins 64 and up) are not on Ball's panel, so four of its cells light and the rest ghost.
+    let panel = display::panel("ball").expect("Ball's panel");
+    let mut rgba = vec![0u8; panel.rgba_bytes()];
+    display::render(&latch, panel, &mut rgba);
+
+    let mut lit = 0;
+    for (rect, pin) in panel.cells() {
+        let (x, y) = rect.centre();
+        let at = (y as usize * panel.width as usize + x as usize) * 4;
+        let got: [u8; 4] = rgba[at..at + 4].try_into().expect("four bytes a pixel");
+        let want = if pin.lit(&latch) {
+            display::ON
+        } else {
+            display::OFF
+        };
+        assert_eq!(got, want, "{pin:?} at ({x}, {y})");
+        if pin.lit(&latch) {
+            lit += 1;
+        }
+    }
+    assert_eq!(lit, 4, "the four set pins Ball's map uses");
+
+    // The display flag is not the latch: switching it off leaves the segments latched and the
+    // panel showing only their ghosts.
+    let mut off = latch;
+    off.on = false;
+    display::render(&off, panel, &mut rgba);
+    assert!(
+        !rgba.as_chunks::<4>().0.contains(&display::ON),
+        "nothing lights while the display is off"
+    );
 }
 
 #[test]
