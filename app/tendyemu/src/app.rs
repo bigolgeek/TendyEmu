@@ -1492,6 +1492,28 @@ impl App {
     /// The size is the machine's own frame, which a pack only magnifies: the Zapper and paddle
     /// aim at that picture's pixels, so the window must not read the composed size (#115).
     pub fn present_frame(&mut self) -> Option<(Frame<'_>, (u32, u32))> {
+        // 05 §6.2: the DS core's frame is its two panels stacked, 256x384; the window shows them in
+        // the layout `[ds] layout` names. The frame checksum is over the core's stacked buffer, so
+        // a layout changes what is drawn and never what the machine says it made.
+        if self.system == Some(SystemKind::Nds) {
+            let layout = display::ds_layout(self);
+            if layout != display::DsLayout::Stacked {
+                let (machine_size, rgba) = match &self.picture {
+                    Some(picture) => ((picture.width, picture.height), picture.rgba.as_slice()),
+                    None => {
+                        let machine = self.machine.as_mut()?;
+                        let frame = machine.frame();
+                        ((frame.width, frame.height), frame.rgba)
+                    }
+                };
+                layout.compose(rgba, &mut self.composed);
+                let picture = layout.picture();
+                return Some((
+                    Frame::new(picture.width, picture.height, &self.composed),
+                    machine_size,
+                ));
+            }
+        }
         // A rewind step's stored picture (#128) is the picture: a pack's rules key the frame the
         // machine last made, which is not that picture, so it takes the plain path.
         let Some(scale) = self

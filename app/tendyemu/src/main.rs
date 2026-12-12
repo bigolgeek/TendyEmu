@@ -9,6 +9,7 @@
 use std::ffi::OsString;
 
 use macroquad::prelude::*;
+use tendy_core::Capability;
 use tendyemu::app::App;
 use tendyemu::display::{self, Follower, Picture};
 use tendyemu::draw;
@@ -126,6 +127,8 @@ async fn run(command: Command) {
 
         // #109: where the drawn picture landed, so the pointer can aim at its pixels.
         let mut aim_rect = None;
+        // 05 §6.2: and, on the DS, the pen: the composed picture's rect and its own pixel size.
+        let mut touch_rect = None;
         if let Some((frame, aim)) = app.present_frame() {
             let native = Picture::from_frame((frame.width, frame.height));
             // #91: a filter draws the picture through a buffer of its own, one filter cell to a
@@ -211,6 +214,8 @@ async fn run(command: Command) {
                 // #115: `aim` is the machine's own picture, which a pack only magnifies, so the
                 // pointer still aims at the Zapper's pixels.
                 aim_rect = Some((rect, aim.0, aim.1));
+                // 05 §6.2: the DS's pen reads the composed picture, not the core's stacked one.
+                touch_rect = Some((rect, size.0, size.1));
             }
             // #117: a tune has no picture of its own, so its title screen paints over the frame.
             if let Some(lines) = tendyemu::nsf::screen_lines(&app) {
@@ -246,6 +251,23 @@ async fn run(command: Command) {
                 (options.crop_side, options.crop_top),
             ) {
                 tendyemu::nes::aim(px, py, is_mouse_button_down(MouseButton::Left));
+            }
+        }
+
+        // 05 §6.2: the pointer is the DS's pen, down while the left button is held. A point over the
+        // upper panel, a top-only layout and an open drawer all mean the pen is up, so letting go
+        // is heard as a release.
+        if let Some((rect, width, height)) = touch_rect
+            && app.capabilities().has(Capability::Touchscreen)
+        {
+            let point = if app.menu().is_open() || !is_mouse_button_down(MouseButton::Left) {
+                None
+            } else {
+                let (mx, my) = mouse_position();
+                display::touch_at(options.ds_layout, mx, my, rect, (width, height))
+            };
+            if let Some(machine) = app.machine_mut() {
+                machine.set_touch(point);
             }
         }
 
