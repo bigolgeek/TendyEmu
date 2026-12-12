@@ -122,6 +122,10 @@ const GNW_MODEL_SETTING: &str = "set \"Model\" in Main menu > Emulation";
 /// The one line every Pokémon Mini BIOS refusal ends with: the row that names the file.
 const PM_BIOS_SETTING: &str = "set \"BIOS\" in Main menu > Emulation";
 
+/// The whole line a 64DD disk open without its IPL ROM ends with (`01-addons.md` §4.2), which is
+/// why it carries its own `refused:` rather than a setting suffix.
+const DD_IPL_SETTING: &str = "refused: 64DD disk needs the IPL ROM — set \"Firmware\" for this game in Main menu > Emulation";
+
 /// The model a Game & Watch dump runs as (`03-game-and-watch.md` §3.1, §3.2, §7).
 ///
 /// A CRC-32 one of the sixteen models knows runs as that model, whatever the row says: the dump is
@@ -468,21 +472,40 @@ pub fn build_with(
             Box::new(machine)
         }
         SystemKind::N64 => {
-            // A 64DD disk is recognised now (`Format::Disk64Dd`), but the drive is a later slice:
-            // the core's own wording names it (`01-addons.md` §4.3), not a cartridge parse.
             if detected.format == Format::Disk64Dd {
-                return Err(refused(
-                    tendy_n64::cart::Refusal::UnsupportedMedia {
-                        media: tendy_n64::cart::Media::Disk64Dd,
-                    }
-                    .to_string(),
-                ));
+                // 01 §4.5: a disk is a drive of its own, never a cartridge. The IPL ROM is the
+                // firmware the "Firmware" row names; without it the one line of §4.2 is the open.
+                let ipl = dd_ipl(sources.paths)?;
+                let ipl_region = ipl.region();
+                let mut machine = tendy_n64::N64Machine::from_core(
+                    tendy_n64::machine::Machine::with_disk(ipl, None),
+                );
+                machine
+                    .insert_disk(rom)
+                    .map_err(|why| why.to_string())?;
+                // §4.4: the region mismatch is reported, and the disk still runs.
+                if let Some(disk) = machine
+                    .core
+                    .bus
+                    .dd
+                    .as_ref()
+                    .and_then(|drive| drive.disk())
+                    && disk.system().region != ipl_region
+                {
+                    notice = Some(format!(
+                        "{} IPL with a {} disk",
+                        region_word(ipl_region),
+                        region_word(disk.system().region)
+                    ));
+                }
+                Box::new(machine)
+            } else {
+                let machine = tendy_n64::N64Machine::new(rom).map_err(refused)?;
+                if machine.is_byteswapped() {
+                    notice = Some("Nintendo 64 (byteswapped)".to_string());
+                }
+                Box::new(machine)
             }
-            let machine = tendy_n64::N64Machine::new(rom).map_err(refused)?;
-            if machine.is_byteswapped() {
-                notice = Some("Nintendo 64 (byteswapped)".to_string());
-            }
-            Box::new(machine)
         }
         SystemKind::Nds => {
             let machine = tendy_nds::Nds::new(rom).map_err(refused)?;
@@ -711,6 +734,38 @@ fn bsx_bios(rom: &[u8], paths: Option<&crate::paths::Paths>) -> Result<Vec<u8>, 
         return Err(unavailable());
     }
     crate::firmware::load(paths, &word)
+}
+
+/// The drive's IPL ROM, from `[n64] dd_ipl` — the file the "Firmware" row picks
+/// (`01-addons.md` §4.2, §4.5). The drive needs it before a disk can be looked at, so no setting,
+/// an unreadable file and a file that is not a 4 MiB IPL each answer in one line.
+fn dd_ipl(paths: Option<&crate::paths::Paths>) -> Result<tendy_n64::dd::ipl::IplRom, String> {
+    let Some(paths) = paths else {
+        return Err(DD_IPL_SETTING.to_string());
+    };
+    let config = crate::config::load(paths).config;
+    let file = config
+        .value(SystemKind::N64, "dd_ipl")
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| DD_IPL_SETTING.to_string())?;
+    let path = Path::new(file);
+    let name = path
+        .file_name()
+        .map_or_else(|| file.to_string(), |name| name.to_string_lossy().into_owned());
+    let bytes = std::fs::read(path)
+        .map_err(|why| refused(format!("cannot read the 64DD IPL ROM {name}: {why}")))?;
+    tendy_n64::dd::ipl::IplRom::parse(bytes)
+        .map_err(|why| refused(format!("{name} is not a 64DD IPL ROM: {why}")))
+}
+
+/// The region a mismatch notice names (`01-addons.md` §4.4).
+fn region_word(region: tendy_n64::dd::Region) -> &'static str {
+    match region {
+        tendy_n64::dd::Region::Japan => "Japanese",
+        tendy_n64::dd::Region::Usa => "USA",
+        tendy_n64::dd::Region::Development => "development",
+    }
 }
 
 /// The board the settings force for this image, or `None` for the automatic pick (#46).
@@ -1195,18 +1250,18 @@ mod tests {
         };
         assert_eq!(why, "refused: GameCube is not built yet");
 
-        // A 64DD disk is recognised too; the N64 arm must not hand it to the cartridge parser
-        // (`01-addons.md` §4.3), so the core's own media line is what the owner reads.
+        // A 64DD disk is recognised too, and opens through the drive rather than the cartridge
+        // parser (`01-addons.md` §4.5). With no settings folder there is no IPL ROM, so the open
+        // is §4.2's one line — the same line the owner sees without the Firmware row set.
         let mut disk = vec![0u8; 0x1000];
         disk[..4].copy_from_slice(&[0xE8, 0x48, 0xD3, 0x16]);
         let (entry, detected) =
             tendy_detect::open("disk.d64", disk).expect("the region word names a disk");
         let why = match build(&entry, &detected) {
-            Ok(_) => panic!("no 64DD drive exists yet"),
+            Ok(_) => panic!("a disk without its IPL ROM must be refused"),
             Err(why) => why,
         };
-        assert!(why.starts_with("refused: "), "{why}");
-        assert!(why.contains("does not read 64DD"), "{why}");
+        assert_eq!(why, DD_IPL_SETTING);
     }
 
     #[test]

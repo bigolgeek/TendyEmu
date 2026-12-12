@@ -36,6 +36,9 @@ pub enum Row {
     /// The Pokémon Mini's BIOS (`04-pokemon-mini.md` §6, §7): empty is the bundled FreeBIOS, the
     /// console's unmodified default; a file is the user's own dump of the original part.
     PmBios,
+    /// The 64DD drive's IPL ROM (`01-addons.md` §4.2, §4.5): the 4 MiB firmware a disk boots from.
+    /// Empty is no drive at all, so a disk refuses in one line.
+    DdIpl,
     NesFdsBios,
     /// The five power-on and timing rows of #111; each writes one `[nes]` key the loader reads
     /// into the console it builds.
@@ -69,7 +72,7 @@ pub enum Row {
 }
 
 /// The rows in drawer order.
-pub const ALL: [Row; 34] = [
+pub const ALL: [Row; 35] = [
     Row::StatusBar,
     Row::Rewind,
     Row::Console,
@@ -79,6 +82,7 @@ pub const ALL: [Row; 34] = [
     Row::SgbSoundRom,
     Row::GbaBios,
     Row::PmBios,
+    Row::DdIpl,
     Row::NesFdsBios,
     Row::NesRamInit,
     Row::NesAlign,
@@ -118,6 +122,7 @@ pub fn key(row: Row) -> &'static str {
         Row::SgbSoundRom => "sgb_sound_rom",
         Row::GbaBios => "bios",
         Row::PmBios => "bios",
+        Row::DdIpl => "dd_ipl",
         Row::NesFdsBios => "fds_bios",
         Row::NesRamInit => "ram_init",
         Row::NesAlign => "align",
@@ -151,6 +156,7 @@ pub fn label(row: Row) -> &'static str {
         Row::SgbSoundRom => "SGB sound ROM",
         Row::GbaBios => "GBA BIOS",
         Row::PmBios => "BIOS",
+        Row::DdIpl => "Firmware",
         Row::NesFdsBios => "FDS BIOS",
         Row::NesRamInit => "Power-on RAM",
         Row::NesAlign => "Power-on alignment",
@@ -192,6 +198,7 @@ fn desc(row: Row) -> &'static str {
         Row::SgbSoundRom => "The SGB cartridge image that carries the sound",
         Row::GbaBios => "A 16384-byte GBA BIOS file you supply",
         Row::PmBios => "The FreeBIOS we ship, or a 4096-byte dump you supply",
+        Row::DdIpl => "The 4 MiB 64DD IPL ROM a disk boots from",
         Row::NesFdsBios => "An 8192-byte FDS BIOS file you supply",
         Row::NesRamInit => "The 2 KiB work RAM at power-on: zero, ones or the seed's fill",
         Row::NesAlign => "The PPU dot phase the console starts on",
@@ -248,6 +255,7 @@ fn section(row: Row) -> &'static str {
         Row::GnwModel => "gnw",
         Row::GbaBios => "gba",
         Row::PmBios => "pm",
+        Row::DdIpl => "n64",
         Row::NesFdsBios
         | Row::NesRamInit
         | Row::NesAlign
@@ -274,6 +282,7 @@ fn system(row: Row) -> Option<SystemKind> {
         Row::GnwModel => Some(SystemKind::GameAndWatch),
         Row::GbaBios => Some(SystemKind::Gba),
         Row::PmBios => Some(SystemKind::PokemonMini),
+        Row::DdIpl => Some(SystemKind::N64),
         Row::NesFdsBios
         | Row::NesRamInit
         | Row::NesAlign
@@ -294,6 +303,11 @@ fn system(row: Row) -> Option<SystemKind> {
 
 /// The systems that see the row: a shared row is on every menu, a system's row only on its own.
 fn systems(row: Row) -> crate::menu::Systems {
+    // The 64DD's IPL is set before any disk can open, so its row is offered with no game running:
+    // `offered` keeps it to the 64DD and to an empty drawer (see `visible_with`).
+    if row == Row::DdIpl {
+        return crate::menu::Systems::ALL;
+    }
     match system(row) {
         Some(system) => crate::menu::Systems::only(system),
         None => crate::menu::Systems::ALL,
@@ -342,6 +356,12 @@ fn offered(
 /// [`visible`], with whether the running game has a Vs. cabinet attached: the eight DIP rows mean
 /// nothing on a plain NES, so they are offered only beside a Vs. board (#112).
 fn visible_with(row: Row, running: Option<SystemKind>, config: &Config, cabinet: bool) -> bool {
+    // §4.2's refusal names the "Firmware" row, and a disk cannot open until it is set, so the row
+    // is offered with no game running. Every other system's drawer still hides it, and a running
+    // N64 game shows it like any N64 row.
+    if row == Row::DdIpl && running.is_none() {
+        return true;
+    }
     if !system(row).is_none_or(|system| running == Some(system)) {
         return false;
     }
@@ -640,6 +660,7 @@ fn announced(row: Row) -> Option<&'static str> {
         }
         Row::GnwModel => Some("the model applies when the dump is opened again"),
         Row::PmBios => Some("the BIOS applies when a game is opened again"),
+        Row::DdIpl => Some("the IPL applies when a disk is opened again"),
         _ => None,
     }
 }
@@ -778,12 +799,22 @@ pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
         };
     }
     let changed = match row {
-        Row::BootRomFile | Row::SgbSoundRom | Row::GbaBios | Row::PmBios | Row::NesFdsBios => {
+        Row::BootRomFile
+        | Row::SgbSoundRom
+        | Row::GbaBios
+        | Row::PmBios
+        | Row::DdIpl
+        | Row::NesFdsBios => {
             if !matches!(act, RowAct::Activate) {
                 return false;
             }
             let dir = crate::file_pick::start_dir(app.rom());
-            let Some(path) = crate::file_pick::boot_rom(&dir) else {
+            let picked = if row == Row::DdIpl {
+                crate::file_pick::ipl_rom(&dir)
+            } else {
+                crate::file_pick::boot_rom(&dir)
+            };
+            let Some(path) = picked else {
                 return false;
             };
             config.set(section(row), key(row), path.to_string_lossy());

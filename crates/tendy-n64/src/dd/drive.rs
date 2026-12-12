@@ -589,6 +589,12 @@ impl Drive {
         &self.ds
     }
 
+    /// Whether the drive's write-protect latch is set (`ASIC_STATUS` bit 2), which the IPL turns on
+    /// for a protected disk and every write command checks.
+    pub fn write_protected(&self) -> bool {
+        self.io.status.write_protect
+    }
+
     /// The drive's EEPROM, `$1C`/`$1D`'s store and the 64DD's battery save.
     pub fn eeprom(&self) -> &[u8; EEPROM_BYTES] {
         &self.eeprom

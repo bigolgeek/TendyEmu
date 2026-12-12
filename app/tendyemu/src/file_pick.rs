@@ -27,6 +27,9 @@ pub const ROM_FILTERS: [(&str, &[&str]); 3] = [
 /// The boot ROM filter: one 256-byte file.
 pub const BOOT_ROM_FILTER: (&str, &[&str]) = ("Boot ROM", &["bin"]);
 
+/// The 64DD IPL ROM filter: one 4 MiB firmware file (`01-addons.md` §4.2).
+pub const IPL_FILTER: (&str, &[&str]) = ("64DD IPL ROM", &["bin", "rom"]);
+
 /// The keys file filter.
 pub const KEYS_FILTER: (&str, &[&str]) = ("Keys file", &["txt", "toml"]);
 
@@ -75,6 +78,11 @@ pub fn rom(start_dir: &Path) -> Option<PathBuf> {
 /// The boot ROM dialog: one 256-byte `.bin`.
 pub fn boot_rom(start_dir: &Path) -> Option<PathBuf> {
     dialog(start_dir, std::slice::from_ref(&BOOT_ROM_FILTER))
+}
+
+/// The 64DD IPL dialog: the drive's 4 MiB firmware (`01-addons.md` §4.2).
+pub fn ipl_rom(start_dir: &Path) -> Option<PathBuf> {
+    dialog(start_dir, std::slice::from_ref(&IPL_FILTER))
 }
 
 /// The keys file dialog.

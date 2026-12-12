@@ -34,6 +34,8 @@ pub struct BarState {
     /// The title of the Sufami Turbo mini cartridge in slot B, when the adaptor's second socket is
     /// full. Slot B shows in the status bar only (`01-addons.md` §1.5).
     pub sufami_b: Option<String>,
+    /// The disk in the 64DD's drive, titled by its four ID bytes (`01-addons.md` §4.2, §4.5).
+    pub disk: Option<String>,
     /// The cartridge's storage as the machine names it (`SRAM`, `none`, `mapper 4`).
     pub cart: String,
     pub frame: u64,
@@ -89,6 +91,7 @@ impl Default for BarState {
             speed: 1.0,
             system: None,
             sufami_b: None,
+            disk: None,
             cart: String::new(),
             frame: 0,
             frame_time: false,
@@ -206,6 +209,13 @@ pub fn status_words(state: &BarState) -> Vec<Word> {
     if let Some(title) = &state.sufami_b {
         words.push(Word {
             text: format!("B: {title}"),
+            kind: WordKind::Stat,
+        });
+    }
+    // §4.5: a disk in the drive is named by its ID, so the player can tell two disks apart.
+    if let Some(title) = &state.disk {
+        words.push(Word {
+            text: format!("D: {title}"),
             kind: WordKind::Stat,
         });
     }
@@ -393,6 +403,7 @@ mod tests {
             speed: 1.0,
             system: Some(SystemKind::Snes),
             sufami_b: None,
+            disk: None,
             cart: "SRAM".to_string(),
             frame: 10,
             frame_time: false,
