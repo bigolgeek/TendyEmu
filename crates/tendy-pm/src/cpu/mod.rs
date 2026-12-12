@@ -255,12 +255,22 @@ impl Cpu {
             self.notify_irq(bus);
         }
 
-        match self.status {
+        // An interrupt can become deliverable without the core touching `F` or `U`: a timer fires,
+        // or the game enables a source that is already waiting. Ask once per instruction, at the
+        // boundary the reference asks from.
+        let status = self.status;
+        if matches!(status, Status::Normal | Status::Halt) {
+            self.notify_irq(bus);
+        }
+
+        match status {
             Status::Irq => {
                 self.status = Status::Normal;
                 self.call_i(bus, self.irq_vector);
                 20
             }
+            // A halted core wakes: the poll above has already latched the interrupt, and the entry
+            // costs its own instruction on the next step, as it does in the reference.
             Status::Halt | Status::Stop => 8,
             Status::Normal => {
                 let opcode = self.fetch8(bus);
