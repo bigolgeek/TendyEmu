@@ -4,7 +4,7 @@
 //! parameter sets, decompression, memory fills, waits. Every one of them is a `SWI` whose comment
 //! field names the call, and on hardware the CPU traps to `$00000008` and the real BIOS does the
 //! work. Unless the user supplies a BIOS image, there is no image here: what this module has
-//! instead is a Rust function per call, dispatched from [`Cpu::software_interrupt`], plus the two
+//! instead is a Rust function per call, dispatched from [`Bus::swi`](crate::bus::Bus::swi), plus the two
 //! places where the BIOS's *own* code is observable and therefore has to be modelled:
 //!
 //! **The interrupt handler.** `$00000018` holds `b $00000128`, and the handler there saves six
@@ -40,7 +40,8 @@
 //! source was read for any of it.
 
 use crate::bus::{self, Bus, DISPSTAT, IE, IF, IME, IO_BASE, SOUNDBIAS, WAITCNT};
-use crate::cpu::{Cpu, MODE_SYS};
+use tendy_arm::Cpu;
+use tendy_arm::cpu::MODE_SYS;
 
 pub use tendy_gb::gba_types::SwiCall;
 

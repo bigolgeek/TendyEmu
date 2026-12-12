@@ -40,8 +40,8 @@
 
 use crate::CLOCK_HZ;
 use crate::bus::{Bus, CYCLES_PER_FRAME, IO_BASE};
-use crate::cpu::Cpu;
 use crate::sound::{self, FIFO_A, FIFO_B, SOUNDBIAS, SOUNDCNT_H, SOUNDCNT_X};
+use tendy_arm::Cpu;
 
 /// The word this driver writes at `SoundArea::ident` once [`init`] has run. GBATEK says the field
 /// "flags ... whether the work area has been initialized" without giving its value; any non-zero

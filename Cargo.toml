@@ -16,6 +16,7 @@ tendy-detect = { path = "crates/tendy-detect" }
 tendy-spc = { path = "crates/tendy-spc" }
 tendy-gb = { path = "crates/tendy-gb" }
 tendy-gba = { path = "crates/tendy-gba" }
+tendy-arm = { path = "crates/tendy-arm" }
 tendy-nes = { path = "crates/tendy-nes" }
 tendy-snes = { path = "crates/tendy-snes" }
 tendy-n64 = { path = "crates/tendy-n64" }
