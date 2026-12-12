@@ -45,6 +45,9 @@ crates/tendy-pm/src/memory.rs | ported | PokeMini | GPL-3.0-or-later | ac59d1a62
 # stepping. The I/O port's decode, keys and rumble stay ours (S3, S6).
 crates/tendy-pm/src/eeprom.rs | ported | PokeMini | GPL-3.0-or-later | ac59d1a627b5d4bebf83126a7141259668e5fb09 | source/MinxIO.c
 crates/tendy-pm/src/keys.rs | ported | PokeMini | GPL-3.0-or-later | ac59d1a627b5d4bebf83126a7141259668e5fb09 | source/
+# The three timers, the 256 Hz divider, the second counter and the interrupt controller.
+crates/tendy-pm/src/timers.rs | ported | PokeMini | GPL-3.0-or-later | ac59d1a627b5d4bebf83126a7141259668e5fb09 | source/
+crates/tendy-pm/src/irq.rs | ported | PokeMini | GPL-3.0-or-later | ac59d1a627b5d4bebf83126a7141259668e5fb09 | source/
 
 
 # Game Boy Advance: the e-Reader's dot code — sync and alignment marks, address bars, the block

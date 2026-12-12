@@ -6,7 +6,7 @@ Rust crates linked into the binary are generated into
 
 ## Vendored and ported sources
 
-Nine ported components ship in this build. Their upstream copyright lines,
+Ten ported components ship in this build. Their upstream copyright lines,
 commits, licence texts and file paths are recorded below.
 
 | Component | Upstream | Licence | Upstream files | Changes |
@@ -15,6 +15,7 @@ commits, licence texts and file paths are recorded below.
 | PokeMini memory map | PokeMini, commit `ac59d1a627b5d4bebf83126a7141259668e5fb09` | GPL-3.0-or-later | `source/Hardware.c` | Ported to Rust in `crates/tendy-pm/src/memory.rs`: the BIOS, RAM and I/O windows, the mirrored cartridge window with its power-of-two mask, and the vendor reset values for the I/O registers; reads return the register file until the devices land in their own slices |
 | PokeMini save EEPROM | PokeMini, commit `ac59d1a627b5d4bebf83126a7141259668e5fb09` | GPL-3.0-or-later | `source/MinxIO.c`, `source/MinxIO.h` | Ported to Rust in `crates/tendy-pm/src/eeprom.rs`: the 8 KiB save EEPROM's serial controller; its body is the app's `.eep` battery file |
 | PokeMini keypad and shake sensor | PokeMini, commit `ac59d1a627b5d4bebf83126a7141259668e5fb09` | GPL-3.0-or-later | `source/IOMap.h`, `source/MinxIO.c`, `source/MinxIRQ.c` | Ported to Rust in `crates/tendy-pm/src/keys.rs`: the active-low pad at `$2052`, and one latched interrupt per key and for the sensor, raised on the press or shake edge only |
+| PokeMini timers, clock and interrupt controller | PokeMini, commit `ac59d1a627b5d4bebf83126a7141259668e5fb09` | GPL-3.0-or-later | `source/MinxTimers.c`, `source/MinxTimers.h`, `source/MinxIRQ.c` | Ported to Rust in `crates/tendy-pm/src/timers.rs` and `crates/tendy-pm/src/irq.rs`; the 8.24 down-counters, prescaler tables, 256 Hz divider, second counter and the priority-ordered interrupt scan keep upstream's arithmetic, with the host clock driving the second counter through `tick_rtc` |
 | Virtual Boy NEC V810 CPU, timer, hardware register decode, VIP display and VSU sound | VirtualFriend, commit `c6e312a929232e21e470c607071e81d15ef4ac9d` | MIT | `virtualfriend/src/` | Ported to Rust in `crates/tendy-vb/src/v810/`, `crates/tendy-vb/src/timer.rs`, `crates/tendy-vb/src/hardware.rs`, `crates/tendy-vb/src/vip.rs` and `crates/tendy-vb/src/vsu.rs` |
 | GBA e-Reader dot code (sync and alignment marks, address bars, block header, Reed-Solomon) | mGBA, commit `6a2c66e6afc999c069edd1a4dd2f22f29ff39d7b`, Copyright (c) 2013-2020 Jeffrey Pfau | MPL-2.0 | `src/gba/cart/` | Ported to Rust in `crates/tendy-gba/src/ereader/dots.rs` |
 | 64DD drive: ASIC registers, command set, mecha timers and RTC | ares, commit `99a40a48677075c4b6b120ef69c656fe48fbed98` | ISC | `ares/n64/dd/` | Ported to Rust in `crates/tendy-n64/src/dd/drive.rs` |
@@ -22,8 +23,9 @@ commits, licence texts and file paths are recorded below.
 | Sharp SM5xx MCU cores: SM5A, and the SM500 and SM510 base they build on | MAME, commit `f34f02505e32c1993c6a782b6814232cbfc74e36` | BSD-3-Clause | `src/devices/cpu/sm510/` | Translated to Rust in `crates/tendy-gnw/src/sm5a.rs` and `crates/tendy-gnw/src/sm510.rs`; the instruction tables, counter shift registers, RAM decoding and LCD latch registers are kept, and the timer-driven LCD refresh and divider become calls these cores make as they run |
 
 The full upstream notices are reproduced at the top of
-`crates/tendy-n64/src/rsp/lle/rcp_lut.rs`, `crates/tendy-pm/src/cpu/execute.rs` and
-`crates/tendy-pm/src/memory.rs`, `crates/tendy-pm/src/eeprom.rs`, `crates/tendy-pm/src/keys.rs`, and in
+`crates/tendy-n64/src/rsp/lle/rcp_lut.rs`, `crates/tendy-pm/src/cpu/execute.rs`,
+`crates/tendy-pm/src/memory.rs`, `crates/tendy-pm/src/eeprom.rs`, `crates/tendy-pm/src/keys.rs`,
+`crates/tendy-pm/src/timers.rs`, `crates/tendy-pm/src/irq.rs`, and in
 `docs/third-party/ares-ISC.txt` and `docs/third-party/pokemini-GPL-3.0-or-later.txt`.
 The MAME notice sits at the top of `crates/tendy-gnw/src/sm5a.rs` and
 `crates/tendy-gnw/src/sm510.rs`, with the
