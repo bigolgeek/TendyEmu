@@ -763,7 +763,8 @@ impl Sm5a {
     ///
     /// The ROM and the illegal-opcode count are not part of it: the machine holds the dump, and a
     /// count of past refusals cannot change the next opcode.
-    pub const STATE_BYTES: usize = state::REGISTER_BYTES + state::packed(BANKS * ROWS) + LATCH_BYTES;
+    pub const STATE_BYTES: usize =
+        state::REGISTER_BYTES + state::packed(BANKS * ROWS) + LATCH_BYTES;
 
     /// Writes the core's state, [`Sm5a::STATE_BYTES`] long.
     pub fn save_state(&self) -> Vec<u8> {
@@ -794,7 +795,8 @@ impl Sm5a {
             | u8::from(self.ext_wakeup) << 2
             | u8::from(self.halt) << 3;
 
-        let ram = &mut out[state::REGISTER_BYTES..state::REGISTER_BYTES + state::packed(BANKS * ROWS)];
+        let ram =
+            &mut out[state::REGISTER_BYTES..state::REGISTER_BYTES + state::packed(BANKS * ROWS)];
         state::pack(&self.ram, ram);
 
         let latch = &mut out[state::REGISTER_BYTES + state::packed(BANKS * ROWS)..];

@@ -26,6 +26,9 @@ pub enum Row {
     StatusBar,
     Rewind,
     Console,
+    /// The Game & Watch model an unlisted dump runs as (`03-game-and-watch.md` §7): `auto` lets
+    /// the dump's CRC name it, and a picked model is what an unknown CRC runs anyway.
+    GnwModel,
     BootRom,
     BootRomFile,
     SgbSoundRom,
@@ -63,10 +66,11 @@ pub enum Row {
 }
 
 /// The rows in drawer order.
-pub const ALL: [Row; 32] = [
+pub const ALL: [Row; 33] = [
     Row::StatusBar,
     Row::Rewind,
     Row::Console,
+    Row::GnwModel,
     Row::BootRom,
     Row::BootRomFile,
     Row::SgbSoundRom,
@@ -104,6 +108,7 @@ pub fn key(row: Row) -> &'static str {
         Row::StatusBar => "status_bar",
         Row::Rewind => "rewind_seconds",
         Row::Console => "console",
+        Row::GnwModel => "model",
         Row::BootRom => "boot_choice",
         Row::BootRomFile => "boot_rom",
         Row::SgbSoundRom => "sgb_sound_rom",
@@ -135,6 +140,7 @@ pub fn label(row: Row) -> &'static str {
         Row::StatusBar => "Status bar",
         Row::Rewind => "Rewind",
         Row::Console => "Console",
+        Row::GnwModel => "Model",
         Row::BootRom => "Boot ROM",
         Row::BootRomFile => "Boot ROM file",
         Row::SgbSoundRom => "SGB sound ROM",
@@ -174,6 +180,7 @@ fn desc(row: Row) -> &'static str {
         Row::StatusBar => "The line under the picture",
         Row::Rewind => "How much play can be stepped back",
         Row::Console => "Which Game Boy the cartridge runs as",
+        Row::GnwModel => "The model an unlisted Game & Watch dump runs as",
         Row::BootRom => "Off, the boot page we ship, or a file you supply",
         Row::BootRomFile => "The boot ROM file the row above runs",
         Row::SgbSoundRom => "The SGB cartridge image that carries the sound",
@@ -210,6 +217,7 @@ fn kind(row: Row) -> RowKind {
         | Row::NesHistory => RowKind::Toggle,
         Row::Rewind
         | Row::Console
+        | Row::GnwModel
         | Row::BootRom
         | Row::Firmware
         | Row::NesRamInit
@@ -230,6 +238,7 @@ fn section(row: Row) -> &'static str {
     match row {
         Row::StatusBar | Row::Rewind | Row::PerGame | Row::FrameTime => config::APP,
         Row::Console | Row::BootRom | Row::BootRomFile | Row::SgbSoundRom => "gb",
+        Row::GnwModel => "gnw",
         Row::GbaBios => "gba",
         Row::NesFdsBios
         | Row::NesRamInit
@@ -254,6 +263,7 @@ fn system(row: Row) -> Option<SystemKind> {
     match row {
         Row::StatusBar | Row::Rewind | Row::PerGame | Row::FrameTime => None,
         Row::Console | Row::BootRom | Row::BootRomFile | Row::SgbSoundRom => Some(SystemKind::Gb),
+        Row::GnwModel => Some(SystemKind::GameAndWatch),
         Row::GbaBios => Some(SystemKind::Gba),
         Row::NesFdsBios
         | Row::NesRamInit
@@ -338,6 +348,17 @@ fn visible_with(row: Row, running: Option<SystemKind>, config: &Config, cabinet:
 
 const REWIND_CHOICES: [&str; 6] = ["0", "5", "10", "30", "60", "120"];
 const CONSOLE_CHOICES: [&str; 4] = ["auto", "dmg", "cgb", "sgb"];
+/// The models the `gnw.model` row offers: `auto` (the CRC names the dump) and the six this build
+/// has panels and cores for (`03-game-and-watch.md` §3.1, §7).
+const GNW_MODEL_CHOICES: [&str; 7] = [
+    "auto",
+    "ball",
+    "flagman",
+    "vermin",
+    "fire",
+    "judge",
+    "donkey-kong",
+];
 const BOOT_CHOICES: [&str; 3] = ["off", "builtin", "file"];
 /// The power-on work-RAM fills (#111): this app's own documented choices, since the hardware's
 /// contents are undefined at power-up (<https://www.nesdev.org/wiki/CPU_power_up_state>).
@@ -438,6 +459,10 @@ pub fn text(config: &Config, running: Option<SystemKind>, row: Row) -> String {
             "cgb" => "Colour".to_string(),
             "sgb" => "SGB".to_string(),
             _ => "Auto".to_string(),
+        },
+        Row::GnwModel => match tendy_gnw::model::by_id(&value) {
+            Some(model) => model.name.to_string(),
+            None => "Auto (CRC)".to_string(),
         },
         Row::BootRom => match boot_choice(config) {
             "builtin" => "Built-in".to_string(),
@@ -545,6 +570,7 @@ pub fn apply(config: &mut Config, running: Option<SystemKind>, row: Row, act: Ro
         Row::FrameTime => flipped(&current).to_string(),
         Row::Rewind => next(&REWIND_CHOICES, &current, "10", direction),
         Row::Console => next(&CONSOLE_CHOICES, &current, "auto", direction),
+        Row::GnwModel => next(&GNW_MODEL_CHOICES, &current, "auto", direction),
         Row::BootRom => {
             let from = boot_choice(config).to_string();
             next(&BOOT_CHOICES, &from, "off", direction)
@@ -604,6 +630,7 @@ fn announced(row: Row) -> Option<&'static str> {
         Row::NesPc10Board | Row::NesPc10Mirroring => {
             Some("arcade settings apply when the set is opened again")
         }
+        Row::GnwModel => Some("the model applies when the dump is opened again"),
         _ => None,
     }
 }

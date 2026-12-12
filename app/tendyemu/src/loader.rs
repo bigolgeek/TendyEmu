@@ -113,6 +113,43 @@ const PC10_BOARD_SETTING: &str = "set \"Arcade board\" in Main menu > Emulation"
 const SUFAMI_BASE_IS_FIRMWARE: &str = "refused: the Sufami Turbo base cartridge is firmware, not a game — \
      set it as \"Firmware\" for a mini cartridge in Main menu > Emulation";
 
+/// The one line every unknown-CRC Game & Watch refusal ends with: the row that names the model.
+const GNW_MODEL_SETTING: &str = "set \"Model\" in Main menu > Emulation";
+
+/// The model a Game & Watch dump runs as (`03-game-and-watch.md` §3.1, §3.2, §7).
+///
+/// A CRC-32 one of the six models knows runs as that model, whatever the row says: the dump is the
+/// better witness, and the row exists for the dumps the table has never seen. An unknown CRC asks
+/// the `gnw.model` row; `auto` is no answer, so the line is detection's own `model is unknown`
+/// sentence plus the row that settles it — never a guess. A name the table does not know is refused
+/// with the models listed, and a model this build has no core or panel for is refused by name.
+fn gnw_model(
+    entry: &Entry,
+    detected: Option<&'static str>,
+    paths: Option<&crate::paths::Paths>,
+) -> Result<&'static tendy_gnw::model::Model, String> {
+    if let Some(name) = detected {
+        return tendy_gnw::model::by_name(name)
+            .ok_or_else(|| refused(tendy_detect::Refusal::gnw_model_not_in_build(name).reason));
+    }
+    let word = match paths {
+        Some(paths) => crate::config::load(paths)
+            .config
+            .value(SystemKind::GameAndWatch, "model")
+            .unwrap_or("auto")
+            .to_string(),
+        None => "auto".to_string(),
+    };
+    if let Some(model) = tendy_gnw::model::by_id(&word) {
+        return Ok(model);
+    }
+    // `auto`, or a word the settings layer already refused: no model, so no run.
+    Err(refused(format!(
+        "{}; {GNW_MODEL_SETTING}",
+        tendy_detect::Refusal::gnw_model_unknown(&entry.name).reason
+    )))
+}
+
 /// A refusal from [`open`], and the PlayChoice-10 set it refused when that was the subject.
 ///
 /// The drawer's two arcade rows belong to the set, not to `[nes]` (#59), so a set refused for its
@@ -445,12 +482,16 @@ pub fn build_with(
             let machine = tendy_nds::Nds::new(rom).map_err(refused)?;
             Box::new(machine)
         }
+        SystemKind::GameAndWatch => {
+            // The dump names its model by CRC-32; when the CRC is not one of the six, the
+            // `gnw.model` row says what to run it as, and `auto` there is the refusal that names
+            // both facts (`03-game-and-watch.md` §3.1, §7).
+            let model = gnw_model(entry, detected.gnw_model, sources.paths)?;
+            Box::new(tendy_gnw::Gnw::new(&rom, model).map_err(refused)?)
+        }
         // The new systems are recognised by F2's detection but have no core yet; this is the
         // clean "not built yet" line the brief asks for, not a crash.
-        SystemKind::VirtualBoy
-        | SystemKind::GameAndWatch
-        | SystemKind::PokemonMini
-        | SystemKind::Gc => {
+        SystemKind::VirtualBoy | SystemKind::PokemonMini | SystemKind::Gc => {
             return Err(refused(format!(
                 "{} is not built yet",
                 detected.system.display_name()

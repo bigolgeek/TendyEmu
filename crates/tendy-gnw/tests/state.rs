@@ -20,7 +20,10 @@ const WALK: [u8; 63] = [
 /// A dump of `bytes` holding `program` from the reset vector, laid down along the walk order.
 fn dump(bytes: usize, program: &[u8]) -> Vec<u8> {
     let mut rom = vec![0; bytes];
-    let mut at = WALK.iter().position(|&step| step == 0x3c).expect("0x3c walks");
+    let mut at = WALK
+        .iter()
+        .position(|&step| step == 0x3c)
+        .expect("0x3c walks");
     for &op in program {
         rom[0x3c0 | WALK[at % WALK.len()] as usize] = op;
         at += 1;
@@ -70,14 +73,20 @@ fn state_round_trips_96() {
         "the divider moves the state on"
     );
 
-    machine.load_state(&saved).expect("a state this build wrote");
+    machine
+        .load_state(&saved)
+        .expect("a state this build wrote");
     assert_eq!(machine.frame_checksum(), latch);
     assert_eq!(
         machine.save_state(),
         saved,
         "load then save is the same blob"
     );
-    assert_eq!(machine.frames(), 5, "a load does not rewind the frame count");
+    assert_eq!(
+        machine.frames(),
+        5,
+        "a load does not rewind the frame count"
+    );
 }
 
 #[test]
@@ -94,11 +103,17 @@ fn a_dump_runs_exactly_as_it_did_when_the_state_was_taken() {
     let ahead = machine.frame_checksum();
     let ahead_state = machine.save_state();
 
-    machine.load_state(&saved).expect("a state this build wrote");
+    machine
+        .load_state(&saved)
+        .expect("a state this build wrote");
     for _ in 0..4 {
         machine.run_frame();
     }
-    assert_eq!(machine.frame_checksum(), ahead, "the latch runs the same way");
+    assert_eq!(
+        machine.frame_checksum(),
+        ahead,
+        "the latch runs the same way"
+    );
     assert_eq!(machine.save_state(), ahead_state, "and so does the state");
     assert_eq!(machine.illegal_ops(), 0);
 }
@@ -117,7 +132,9 @@ fn an_sm510_state_is_the_core_s_own_bytes_plus_the_frame() {
 
     let latch = machine.frame_checksum();
     machine.run_frame();
-    machine.load_state(&saved).expect("a state this build wrote");
+    machine
+        .load_state(&saved)
+        .expect("a state this build wrote");
     assert_eq!(machine.frame_checksum(), latch);
 }
 

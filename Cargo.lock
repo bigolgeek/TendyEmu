@@ -1110,6 +1110,7 @@ dependencies = [
  "tendy-detect",
  "tendy-gb",
  "tendy-gba",
+ "tendy-gnw",
  "tendy-n64",
  "tendy-nds",
  "tendy-nes",

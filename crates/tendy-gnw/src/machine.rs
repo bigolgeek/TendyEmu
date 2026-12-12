@@ -11,12 +11,12 @@
 use tendy_core::{Buttons, Capabilities, CartIdentity, Frame, Machine, StateRefusal, SystemKind};
 use tendy_core::{crc32, fnv1a64};
 
+use crate::CYCLES_PER_FRAME;
 use crate::beeper::Beeper;
 use crate::display::{self, Panel, Segments};
 use crate::model::{Mcu, Model};
-use crate::sm510::Sm510;
 use crate::sm5a::Sm5a;
-use crate::CYCLES_PER_FRAME;
+use crate::sm510::Sm510;
 
 /// Frames a second: the 273-cycle frame is a sixtieth of the crystal (`03-game-and-watch.md` §5).
 pub const FRAME_RATE: f64 = 60.0;
@@ -237,7 +237,8 @@ impl Machine for Gnw {
         let mut cycles = 0;
         while cycles < CYCLES_PER_FRAME {
             let spent = self.cpu.run_cycles(1);
-            self.beeper.advance(spent * crate::CLOCKS_PER_CYCLE, self.cpu.beeper());
+            self.beeper
+                .advance(spent * crate::CLOCKS_PER_CYCLE, self.cpu.beeper());
             cycles += spent;
         }
         self.render();
@@ -340,7 +341,8 @@ impl Machine for Gnw {
         if buttons.contains(Buttons::LEFT) {
             k |= 8;
         }
-        self.cpu.set_inputs(k, buttons.contains(Buttons::RIGHT), false);
+        self.cpu
+            .set_inputs(k, buttons.contains(Buttons::RIGHT), false);
     }
 
     fn battery_body(&self) -> Option<Vec<u8>> {
@@ -429,7 +431,10 @@ mod tests {
         let machine = Gnw::new(&dump(4096), kong).expect("a 4,096-byte SM510 dump opens");
         assert_eq!(machine.panel().width, display::DUAL_WIDTH);
         assert_eq!(machine.panel().height, display::DUAL_HEIGHT);
-        assert!(Gnw::new(&dump(2048), kong).is_ok(), "2,048 bytes is an SM510 too");
+        assert!(
+            Gnw::new(&dump(2048), kong).is_ok(),
+            "2,048 bytes is an SM510 too"
+        );
         assert!(
             Gnw::new(&dump(2048), ball).is_err(),
             "an SM5A model takes only 1,856 bytes"
