@@ -109,8 +109,8 @@ const STATE_MAGIC: [u8; 4] = *b"GBAG";
 /// appends the checksum of the BIOS image the machine runs (0 for the built-in BIOS): a state that
 /// needs an image is refused on a machine without it, and the reverse, because every BIOS-visible
 /// thing in the payload (the calls, the latch, the reset I/O values) belongs to one BIOS or the
-/// other. Every cartridge — with or without a sensor — writes this version, so an ordinary
-/// cartridge's payload, and the pin that hashes it, stay exactly what version 14 shipped.
+/// other. An ordinary cartridge — one without a sensor — writes this version, and keeps writing
+/// exactly what version 14 shipped, so its payload and the pin that hashes it do not move.
 pub(crate) const STATE_VERSION: u16 = 14;
 
 /// Wire version of an **e-Reader's** payload: version 14 plus the sensor's own section, written
