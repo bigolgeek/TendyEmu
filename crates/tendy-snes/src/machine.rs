@@ -126,6 +126,16 @@ impl Machine {
         self.bus.joypad.pressed
     }
 
+    /// The title in one of the Sufami Turbo adaptor's sockets, when the adaptor is fitted and the
+    /// socket is full (`01-addons.md` §1.5). The title is what the status bar names the game by.
+    ///
+    /// A read of the fitted adaptor, not a change to the machine: the field is A1's and A4 fills
+    /// it; this only names what is already there.
+    pub fn sufami_title(&self, socket: crate::cart::SufamiSocket) -> Option<String> {
+        let slot = self.bus.cart.sufami.as_ref()?.slots[socket.index()].as_ref()?;
+        Some(slot.header.title.clone())
+    }
+
     pub fn set_buttons(&mut self, buttons: Buttons) {
         self.bus.joypad.set(buttons);
     }

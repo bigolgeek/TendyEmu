@@ -31,6 +31,9 @@ pub struct BarState {
     pub speed: f64,
     /// The running system, drawn as one word. `None` before a game opens.
     pub system: Option<SystemKind>,
+    /// The title of the Sufami Turbo mini cartridge in slot B, when the adaptor's second socket is
+    /// full. Slot B shows in the status bar only (`01-addons.md` §1.5).
+    pub sufami_b: Option<String>,
     /// The cartridge's storage as the machine names it (`SRAM`, `none`, `mapper 4`).
     pub cart: String,
     pub frame: u64,
@@ -83,6 +86,7 @@ impl Default for BarState {
             target_fps: 60.0,
             speed: 1.0,
             system: None,
+            sufami_b: None,
             cart: String::new(),
             frame: 0,
             frame_time: false,
@@ -192,6 +196,14 @@ pub fn status_words(state: &BarState) -> Vec<Word> {
         words.push(Word {
             text: state.title.clone(),
             kind: WordKind::Title,
+        });
+    }
+    // §1.5: the Sufami Turbo's second socket is named on the bar, with the title it belongs to.
+    // It is a stat field, so a bar too narrow for it counts it out rather than overflowing.
+    if let Some(title) = &state.sufami_b {
+        words.push(Word {
+            text: format!("B: {title}"),
+            kind: WordKind::Stat,
         });
     }
     // #49: the run-ahead amount sits with the title, while it is on.
@@ -370,6 +382,7 @@ mod tests {
             target_fps: 59.7275,
             speed: 1.0,
             system: Some(SystemKind::Snes),
+            sufami_b: None,
             cart: "SRAM".to_string(),
             frame: 10,
             frame_time: false,
@@ -537,6 +550,30 @@ mod tests {
         );
         let (kept, _) = fitted(&words, 0.0, 7.0);
         assert!(kept.iter().any(|word| word.text == "CHEATS 2"));
+    }
+
+    #[test]
+    fn a_sufami_slot_b_is_named_on_the_bar_with_the_title() {
+        // Spec 01 §1.5: the second socket shows in the status bar only. It sits with the title,
+        // and a bar too narrow for it drops it with the other stat fields.
+        let mut state = state();
+        assert!(
+            !status_words(&state)
+                .iter()
+                .any(|word| word.text.starts_with("B: ")),
+            "an empty socket says nothing"
+        );
+        state.sufami_b = Some("GAME B".to_string());
+        let words = status_words(&state);
+        let at = words
+            .iter()
+            .position(|word| word.text == "B: GAME B")
+            .expect("the second socket is named");
+        assert_eq!(words[at].kind, WordKind::Stat);
+        assert_eq!(words[at - 1].kind, WordKind::Title, "it follows the title");
+        let (kept, dropped) = fitted(&words, 2.0, 7.0);
+        assert_eq!(dropped, 5, "the five stat fields, slot B among them");
+        assert!(kept.is_empty());
     }
 
     #[test]
