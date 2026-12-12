@@ -1,15 +1,15 @@
-//! The segment renderer and the five SM5A segment maps (`03-game-and-watch.md` §5, §9).
+//! The segment renderer and the six segment maps (`03-game-and-watch.md` §5, §9).
 //!
 //! The maps are clean-room sketches of the printed panels, so these tests hold them to what a
-//! map must be — every pin on the part, used once, inside the canvas, no two segments on top of
+//! map must be — every pin on its part, used once, inside the canvas, no two segments on top of
 //! each other — and to what the renderer must do: light exactly the segments whose pin is lit.
 
 use tendy_gnw::display::{
-    BACKGROUND, GROUPS, OFF, ON, PINS, Panel, Rect, SCREEN_HEIGHT, SCREEN_WIDTH, panel, panels,
-    render,
+    BACKGROUND, DUAL_HEIGHT, DUAL_WIDTH, OFF, ON, Panel, Rect, SCREEN_HEIGHT, SCREEN_WIDTH, panel,
+    panels, render,
 };
 use tendy_gnw::model::{MODELS, Mcu};
-use tendy_gnw::sm5a::Latch;
+use tendy_gnw::sm5a::{GROUPS, Latch, PINS};
 
 /// The pixel at `(x, y)` in an RGBA canvas `width` pixels wide.
 fn pixel(rgba: &[u8], width: u16, x: u16, y: u16) -> [u8; 4] {
@@ -35,42 +35,57 @@ fn assert_painted(latch: &Latch, panel: &Panel, rgba: &[u8]) {
 
 /// A latch with one pin lit, and the display on.
 fn one_pin(index: u8) -> Latch {
-    let pin = tendy_gnw::display::Pin::at(index);
     let mut latch = Latch {
         on: true,
         ..Latch::default()
     };
-    let row = if pin.common == 0 {
-        &mut latch.h1
+    let nibble = index as usize / 4;
+    let bit = index % 4;
+    if nibble < GROUPS {
+        latch.h1[nibble] |= 1 << bit;
     } else {
-        &mut latch.h2
-    };
-    row[pin.group as usize] |= 1 << pin.bit;
+        latch.h2[nibble - GROUPS] |= 1 << bit;
+    }
     latch
 }
 
-#[test]
-fn the_five_sm5a_models_all_have_a_panel() {
-    let drawn: Vec<&str> = panels().iter().map(|panel| panel.id).collect();
-    let sm5a: Vec<&str> = MODELS
+/// The pins the part behind `panel` has: the model table says which MCU each model carries.
+fn pins_on_the_part(panel: &Panel) -> usize {
+    let model = MODELS
         .iter()
-        .filter(|model| model.mcu == Mcu::Sm5a)
-        .map(|model| model.id)
-        .collect();
-    assert_eq!(drawn, sm5a, "one panel per SM5A model, in table order");
+        .find(|model| model.id == panel.id)
+        .unwrap_or_else(|| panic!("{} is not a model", panel.id));
+    match model.mcu {
+        Mcu::Sm5a => PINS,
+        Mcu::Sm510 => tendy_gnw::sm510::PINS,
+    }
+}
 
-    for model in MODELS.iter().filter(|model| model.mcu == Mcu::Sm5a) {
+#[test]
+fn every_model_has_its_panel() {
+    let drawn: Vec<&str> = panels().iter().map(|panel| panel.id).collect();
+    let models: Vec<&str> = MODELS.iter().map(|model| model.id).collect();
+    assert_eq!(drawn, models, "one panel per model, in table order");
+
+    for model in MODELS.iter() {
         let panel = panel(model.id).expect("the model's panel");
-        assert_eq!(panel.width, SCREEN_WIDTH);
-        assert_eq!(panel.height, SCREEN_HEIGHT);
+        let (width, height) = match model.mcu {
+            Mcu::Sm5a => (SCREEN_WIDTH, SCREEN_HEIGHT),
+            Mcu::Sm510 => (DUAL_WIDTH, DUAL_HEIGHT),
+        };
+        assert_eq!(
+            (panel.width, panel.height),
+            (width, height),
+            "{}: the model's canvas",
+            panel.id
+        );
         assert_eq!(
             panel.rgba_bytes(),
-            SCREEN_WIDTH as usize * SCREEN_HEIGHT as usize * 4,
-            "{}: a 640×480 canvas",
+            width as usize * height as usize * 4,
+            "{}: four bytes a pixel",
             panel.id
         );
     }
-    assert!(panel("donkey-kong").is_none(), "the dual panel is S4");
     assert!(panel("nonsense").is_none());
 }
 
@@ -78,27 +93,16 @@ fn the_five_sm5a_models_all_have_a_panel() {
 fn every_map_is_wired_once_onto_the_part() {
     for panel in panels() {
         let cells = panel.cells();
+        let part = pins_on_the_part(panel);
         assert!(!cells.is_empty(), "{}: draws something", panel.id);
 
         let mut pins = Vec::new();
         for (rect, pin) in &cells {
             assert!(
-                (pin.group as usize) < GROUPS,
-                "{}: group {} is off the part",
+                (pin.index as usize) < part,
+                "{}: pin {} is off the part, which has {part}",
                 panel.id,
-                pin.group
-            );
-            assert!(
-                pin.bit < 4,
-                "{}: bit {} is off the nibble",
-                panel.id,
-                pin.bit
-            );
-            assert!(
-                pin.common < 2,
-                "{}: common {} is not H1 or H2",
-                panel.id,
-                pin.common
+                pin.index
             );
             assert!(
                 rect.w > 0 && rect.h > 0,
@@ -120,7 +124,7 @@ fn every_map_is_wired_once_onto_the_part() {
         // One pin per printed segment: a panel that wired two elements to one pin would light
         // both, and the game's writes could not tell them apart.
         let mut sorted = pins.clone();
-        sorted.sort_by_key(|pin| (pin.common, pin.group, pin.bit));
+        sorted.sort_unstable();
         let unique = sorted.len();
         sorted.dedup();
         assert_eq!(unique, sorted.len(), "{}: a pin is wired twice", panel.id);
@@ -155,22 +159,22 @@ fn a_panel_lights_the_segment_its_pin_carries() {
     let ball = panel("ball").expect("Ball's panel");
     let mut rgba = vec![0u8; ball.rgba_bytes()];
 
-    // One pin at a time, over every pin any panel uses: the cell wired to it is lit, every
-    // other cell is a ghost, and the rest of the canvas is the panel's background.
-    for pin in 0..PINS as u8 {
-        let latch = one_pin(pin);
+    // One pin at a time, over every pin the part has: the cell wired to it is lit, every other
+    // cell is a ghost, and the rest of the canvas is the panel's background.
+    for index in 0..PINS as u8 {
+        let latch = one_pin(index);
         render(&latch, ball, &mut rgba);
         assert_painted(&latch, ball, &rgba);
 
         let lit: Vec<Rect> = ball
             .cells()
             .into_iter()
-            .filter(|(_, cell)| *cell == tendy_gnw::display::Pin::at(pin))
+            .filter(|(_, cell)| cell.index == index)
             .map(|(rect, _)| rect)
             .collect();
         assert!(
             lit.len() <= 1,
-            "Ball wires pin {pin} to {} segments",
+            "Ball wires pin {index} to {} segments",
             lit.len()
         );
         if let Some(rect) = lit.first() {
@@ -178,7 +182,7 @@ fn a_panel_lights_the_segment_its_pin_carries() {
             assert_eq!(
                 pixel(&rgba, ball.width, x, y),
                 ON,
-                "pin {pin} lights its segment"
+                "pin {index} lights its segment"
             );
         }
 
@@ -186,7 +190,7 @@ fn a_panel_lights_the_segment_its_pin_carries() {
         assert_eq!(
             pixel(&rgba, ball.width, 1, SCREEN_HEIGHT - 2),
             BACKGROUND,
-            "pin {pin}: the canvas is the panel's background"
+            "pin {index}: the canvas is the panel's background"
         );
     }
 }

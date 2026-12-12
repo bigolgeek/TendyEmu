@@ -15,16 +15,15 @@
 //! Time: a 32.768 kHz crystal, two crystal clocks per machine cycle, so 16,384 cycles a second and
 //! 546 crystal clocks (273 cycles) per 60 Hz frame (`03-game-and-watch.md` §5).
 
-/// Crystal clocks the MCU runs at.
-pub const CLOCK_HZ: u32 = 32_768;
-/// Crystal clocks in one machine cycle.
-pub const CLOCKS_PER_CYCLE: u32 = 2;
-/// Machine cycles in a 60 Hz frame: 32,768 / 60 crystal clocks, halved.
-pub const CYCLES_PER_FRAME: u32 = 273;
+use crate::CLOCKS_PER_CYCLE;
+use crate::display::Segments;
+
 /// Program-ROM size of an SM5A dump, in bytes.
 pub const ROM_BYTES: usize = 0x740;
 /// Output groups, four LCD segment pins each; the panel drives two rows from W and W'.
 pub const GROUPS: usize = 9;
+/// Segment pins on the part: nine groups of four, on each of two rows.
+pub const PINS: usize = GROUPS * 4 * 2;
 
 /// RAM banks (BM selects one of five) and rows per bank (a 4-bit BL selects 13).
 const BANKS: usize = 5;
@@ -47,6 +46,26 @@ pub struct Latch {
     pub h2: [u8; GROUPS],
     /// False while the program has the display switched off (BP bit 0); nothing lights.
     pub on: bool,
+}
+
+impl Segments for Latch {
+    /// A pin is one bit of one row's nibbles: H1's 36 pins first, then H2's. The order is the
+    /// renderer's, so a map's pin 0 is H1's first segment (`display::Pin`).
+    fn lit(&self, pin: u8) -> bool {
+        if !self.on {
+            return false;
+        }
+        let nibble = pin as usize / 4;
+        let bit = pin % 4;
+        let segments = if nibble < GROUPS {
+            self.h1[nibble]
+        } else if nibble < GROUPS * 2 {
+            self.h2[nibble - GROUPS]
+        } else {
+            return false;
+        };
+        segments & (1 << bit) != 0
+    }
 }
 
 /// An SM5A and its program ROM.

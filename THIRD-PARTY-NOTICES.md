@@ -12,11 +12,12 @@ commits, licence texts and file paths are recorded below.
 | Component | Upstream | Licence | Upstream files | Changes |
 |---|---|---|---|---|
 | ares RSP reciprocal / inverse-square-root unit | ares, commit `99a40a48677075c4b6b120ef69c656fe48fbed98` | ISC | `ares/n64/rsp/rsp.cpp`, `ares/n64/rsp/interpreter-vpu.cpp` | Ported to Rust over `RspCore` in `crates/tendy-n64/src/rsp/lle/rcp_lut.rs`; integer-only types, ROM tables and divide normalisation only, no behavioural change |
-| Sharp SM5xx MCU cores: SM5A, and the SM500 and SM510 base they build on | MAME, commit `f34f02505e32c1993c6a782b6814232cbfc74e36` | BSD-3-Clause | `src/devices/cpu/sm510/` | Translated to Rust in `crates/tendy-gnw/src/sm5a.rs`; the instruction table, counter shift register, RAM decoding and LCD latch registers are kept, and the timer-driven LCD refresh and divider become calls this core makes as it runs |
+| Sharp SM5xx MCU cores: SM5A, and the SM500 and SM510 base they build on | MAME, commit `f34f02505e32c1993c6a782b6814232cbfc74e36` | BSD-3-Clause | `src/devices/cpu/sm510/` | Translated to Rust in `crates/tendy-gnw/src/sm5a.rs` and `crates/tendy-gnw/src/sm510.rs`; the instruction tables, counter shift registers, RAM decoding and LCD latch registers are kept, and the timer-driven LCD refresh and divider become calls these cores make as they run |
 
 The full upstream notice is reproduced at the top of
 `crates/tendy-n64/src/rsp/lle/rcp_lut.rs` and in `docs/third-party/ares-ISC.txt`.
-The MAME notice sits at the top of `crates/tendy-gnw/src/sm5a.rs`, with the
+The MAME notice sits at the top of `crates/tendy-gnw/src/sm5a.rs` and
+`crates/tendy-gnw/src/sm510.rs`, with the
 licence text kept in `docs/third-party/mame-BSD-3-Clause.txt`.
 
 ### Reference licence texts

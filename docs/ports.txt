@@ -32,6 +32,8 @@
 # Virtual Boy: the V810 interpreter, cache-side helpers, PSW, interrupts and sign extension.
 crates/tendy-vb/src/v810 | ported | VirtualFriend | MIT | c6e312a929232e21e470c607071e81d15ef4ac9d | virtualfriend/src/
 crates/tendy-gnw/src/sm5a.rs | ported | MAME | BSD-3-Clause | f34f02505e32c1993c6a782b6814232cbfc74e36 | src/devices/cpu/sm510
+# The SM510: the wider part, its program pages, its eight RAM banks and its 32 LCD-RAM nibbles.
+crates/tendy-gnw/src/sm510.rs | ported | MAME | BSD-3-Clause | f34f02505e32c1993c6a782b6814232cbfc74e36 | src/devices/cpu/sm510
 # The V810's on-chip timer and the hardware register block's timer decode.
 crates/tendy-vb/src/timer.rs | ported | VirtualFriend | MIT | c6e312a929232e21e470c607071e81d15ef4ac9d | virtualfriend/src/
 crates/tendy-vb/src/hardware.rs | ported | VirtualFriend | MIT | c6e312a929232e21e470c607071e81d15ef4ac9d | virtualfriend/src/
