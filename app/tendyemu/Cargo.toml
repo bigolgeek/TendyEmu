@@ -10,6 +10,7 @@ tendy-detect.workspace = true
 tendy-spc.workspace = true
 tendy-gb.workspace = true
 tendy-gba.workspace = true
+tendy-nds.workspace = true
 tendy-nes.workspace = true
 tendy-snes.workspace = true
 tendy-n64.workspace = true

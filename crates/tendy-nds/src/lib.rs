@@ -1,0 +1,21 @@
+//! A Nintendo DS that boots a cartridge and runs both CPUs.
+//!
+//! This is the skeleton the other DS slices sit on (S2 of `docs/specs/m24/05-ds.md`): [`header`]
+//! reads and checks the cartridge header, [`boot`] copies both segments into main RAM, writes the
+//! loaded header at `$027FFE00`, sets the ARM9 and ARM7 entry points and steps them.
+//!
+//! The machine boots **directly**, with no firmware and no BIOS: the header is all it needs, and
+//! the high-level BIOS calls arrive with the memory map (S3). There is no video yet — `frame()`
+//! hands out a black 256x384 picture — and the only memory that answers is main RAM, 4 MiB
+//! mirrored four times at `$02000000..$02FFFFFF`.
+//!
+//! The two CPUs are the shared [`tendy_arm`] interpreter: an ARM946E-S at
+//! 67.027964 MHz with CP15 and its two TCMs, and an ARM7TDMI at 33.513982 MHz. A frame is 263
+//! scanlines of 4,260 ARM9 cycles (2,130 on the ARM7), 59.8261 Hz; the ARM9 runs first and the
+//! ARM7 follows from its own entry.
+
+pub mod boot;
+pub mod header;
+
+pub use boot::{Bus, MAIN_RAM_BASE, MAIN_RAM_BYTES, Nds};
+pub use header::{Header, HeaderError, Segment};

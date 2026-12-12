@@ -11,5 +11,7 @@ tendy-n64.workspace = true
 # The `.gnw` model table lives in its own crate, so detection keeps no second copy of the six
 # CRCs (`03-game-and-watch.md` §3.1).
 tendy-gnw.workspace = true
+# The DS header's logo/CRC test has one implementation, in the core (`05-ds.md` §9.2).
+tendy-nds.workspace = true
 sevenz-rust2.workspace = true
 zip.workspace = true

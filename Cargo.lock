@@ -1016,6 +1016,7 @@ dependencies = [
  "tendy-core",
  "tendy-gnw",
  "tendy-n64",
+ "tendy-nds",
  "tendy-snes",
  "zip",
 ]
@@ -1045,6 +1046,14 @@ version = "0.3.0"
 name = "tendy-n64"
 version = "0.3.0"
 dependencies = [
+ "tendy-core",
+]
+
+[[package]]
+name = "tendy-nds"
+version = "0.3.0"
+dependencies = [
+ "tendy-arm",
  "tendy-core",
 ]
 
@@ -1099,6 +1108,7 @@ dependencies = [
  "tendy-gb",
  "tendy-gba",
  "tendy-n64",
+ "tendy-nds",
  "tendy-nes",
  "tendy-snes",
  "tendy-spc",
