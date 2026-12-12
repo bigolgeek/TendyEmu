@@ -439,23 +439,50 @@ fn virtual_boy_image_and_size_gate() {
     }
 }
 
+/// A 1,856-byte synthetic Ball dump: zeros plus the four-byte tail that puts its CRC-32 on Ball's
+/// `0xAC94E6E4`. The tail was solved with zlib's CRC-32 offline; this is not a dumped ROM.
+fn ball_dump() -> Vec<u8> {
+    let mut ball = vec![0u8; 1852];
+    ball.extend_from_slice(&[0x82, 0xEE, 0x24, 0xDC]);
+    ball
+}
+
 #[test]
-fn game_and_watch_dump_size_and_model_crc() {
-    // 2,048 bytes of zeros: the right size, an unknown CRC, so the model picker opens.
-    let detected = detect("ball.gnw", &vec![0u8; 2048]).expect("a .gnw opens by extension");
+fn detects_ball_by_crc() {
+    let ball = ball_dump();
+    assert_eq!(ball.len(), 1856);
+    assert_eq!(tendy_core::crc32(&ball), 0xAC94_E6E4);
+
+    let detected = detect("ball.gnw", &ball).expect("a named dump opens");
+    assert_eq!(detected.system, SystemKind::GameAndWatch);
+    assert_eq!(detected.format, Format::Gnw);
+    assert_eq!(detected.basis, Basis::Extension);
+    assert_eq!(detected.gnw_model, Some("Ball"));
+}
+
+#[test]
+fn unknown_crc_opens_the_picker() {
+    // 2,048 bytes of zeros: a valid program-ROM size, no known CRC, so the model is not guessed.
+    let detected = detect("homebrew.gnw", &vec![0u8; 2048]).expect("a .gnw opens by extension");
     assert_eq!(detected.system, SystemKind::GameAndWatch);
     assert_eq!(detected.format, Format::Gnw);
     assert_eq!(detected.basis, Basis::Extension);
     assert_eq!(detected.gnw_model, None);
+}
 
-    // 2,044 zero bytes plus the four that put the dump's CRC-32 on Ball's 0xAC94E6E4. The tail was
-    // solved with zlib's CRC-32 offline; this is a synthetic image, not a dumped ROM.
-    let mut ball = vec![0u8; 2044];
-    ball.extend_from_slice(&[0x60, 0xF7, 0x04, 0xB9]);
-    assert_eq!(tendy_core::crc32(&ball), 0xAC94_E6E4);
-    let detected = detect("ball.gnw", &ball).expect("a named dump opens");
-    assert_eq!(detected.gnw_model, Some("Ball"));
+#[test]
+fn refuses_a_16k_file() {
+    let name = "big.gnw";
+    assert_eq!(
+        detect(name, &vec![0u8; 16 * 1024]).unwrap_err().to_string(),
+        format!(
+            "refused: {name} is not a Game & Watch dump (expected 1,856, 2,048 or 4,096 bytes)"
+        )
+    );
+}
 
+#[test]
+fn the_size_gate_is_the_three_program_rom_sizes() {
     for len in [0usize, 1855, 2049, 4097] {
         let name = "x.gnw";
         assert_eq!(
@@ -465,6 +492,18 @@ fn game_and_watch_dump_size_and_model_crc() {
             )
         );
     }
+}
+
+#[test]
+fn the_picker_refusals_carry_the_spec_wording() {
+    assert_eq!(
+        Refusal::gnw_model_unknown("homebrew.gnw").to_string(),
+        "refused: homebrew.gnw is a Game & Watch dump but the model is unknown"
+    );
+    assert_eq!(
+        Refusal::gnw_model_not_in_build("Mario").to_string(),
+        "refused: Mario is not implemented in this build (six models in v1)"
+    );
 }
 
 #[test]

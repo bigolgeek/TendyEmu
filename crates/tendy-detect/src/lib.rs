@@ -207,6 +207,23 @@ impl Refusal {
         }
     }
 
+    /// `refused: <file> is a Game & Watch dump but the model is unknown`: the picker opened on an
+    /// unknown CRC and the user cancelled it (spec `03-game-and-watch.md` §3.2).
+    pub fn gnw_model_unknown(file: &str) -> Refusal {
+        Refusal {
+            reason: format!("{file} is a Game & Watch dump but the model is unknown"),
+        }
+    }
+
+    /// `refused: <model> is not implemented in this build (six models in v1)`: the picker's answer
+    /// or the `gnw.model` setting names a table model this build does not carry (spec
+    /// `03-game-and-watch.md` §3.2).
+    pub fn gnw_model_not_in_build(model: &str) -> Refusal {
+        Refusal {
+            reason: format!("{model} is not implemented in this build (six models in v1)"),
+        }
+    }
+
     /// `refused: <file> is a GameCube disc cut short (header or file table past the end)` (spec `06-gamecube.md` §2).
     pub fn gc_cut_short(file: &str) -> Refusal {
         Refusal {
