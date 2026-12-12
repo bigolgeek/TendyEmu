@@ -370,7 +370,9 @@ impl Machine for Pm {
     }
 
     fn capabilities(&self) -> Capabilities {
-        Capabilities::NONE
+        // §7: the console's boot ROM is `Capability::BootRom`; the default is the bundled FreeBIOS
+        // and the `[pm] BIOS` row swaps in the user's own dump.
+        Capabilities::NONE.with(tendy_core::Capability::BootRom)
     }
 
     fn run_frame(&mut self) -> u32 {

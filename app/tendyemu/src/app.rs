@@ -1242,6 +1242,18 @@ impl App {
             .map(PathBuf::from)
     }
 
+    /// The Pokémon Mini BIOS file the `[pm] bios` setting names, or `None` for the bundled
+    /// FreeBIOS (`04-pokemon-mini.md` §6, §7). The system section: the image belongs to the
+    /// console, not to a game.
+    pub fn pm_bios(&self) -> Option<PathBuf> {
+        let key = settings::key(settings::Row::PmBios);
+        config::load(self.paths())
+            .config
+            .value(SystemKind::PokemonMini, key)
+            .filter(|value| !value.trim().is_empty())
+            .map(PathBuf::from)
+    }
+
     /// The `[gb] console` word, as the drawer writes it. The system section, not a per-game
     /// override: the console is chosen before a cartridge is open, so no game can own it.
     pub fn gb_console(&self) -> String {
@@ -1599,6 +1611,7 @@ impl App {
         };
         let bios = self.fds_bios();
         let gba_bios = self.gba_bios();
+        let pm_bios = self.pm_bios();
         // #85: `auto` follows the cartridge's own SGB flag (DESIGN §3.2 row 7: `$0146 = $03` and
         // the old-licensee byte `$014B = $33`), read from the image itself so a cartridge without
         // the built-in logo still counts. A cartridge that also asks for Colour keeps the Colour
@@ -1622,6 +1635,7 @@ impl App {
                 gb_boot: loader::BootRom::from_setting(&choice, boot_file.as_deref()),
                 gb_palette: self.gb_palette(),
                 gba_bios: gba_bios.as_deref(),
+                pm_bios: pm_bios.as_deref(),
                 paths: Some(self.paths()),
                 nsf_song: song,
             },

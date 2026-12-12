@@ -33,6 +33,9 @@ pub enum Row {
     BootRomFile,
     SgbSoundRom,
     GbaBios,
+    /// The Pokémon Mini's BIOS (`04-pokemon-mini.md` §6, §7): empty is the bundled FreeBIOS, the
+    /// console's unmodified default; a file is the user's own dump of the original part.
+    PmBios,
     NesFdsBios,
     /// The five power-on and timing rows of #111; each writes one `[nes]` key the loader reads
     /// into the console it builds.
@@ -66,7 +69,7 @@ pub enum Row {
 }
 
 /// The rows in drawer order.
-pub const ALL: [Row; 33] = [
+pub const ALL: [Row; 34] = [
     Row::StatusBar,
     Row::Rewind,
     Row::Console,
@@ -75,6 +78,7 @@ pub const ALL: [Row; 33] = [
     Row::BootRomFile,
     Row::SgbSoundRom,
     Row::GbaBios,
+    Row::PmBios,
     Row::NesFdsBios,
     Row::NesRamInit,
     Row::NesAlign,
@@ -113,6 +117,7 @@ pub fn key(row: Row) -> &'static str {
         Row::BootRomFile => "boot_rom",
         Row::SgbSoundRom => "sgb_sound_rom",
         Row::GbaBios => "bios",
+        Row::PmBios => "bios",
         Row::NesFdsBios => "fds_bios",
         Row::NesRamInit => "ram_init",
         Row::NesAlign => "align",
@@ -145,6 +150,7 @@ pub fn label(row: Row) -> &'static str {
         Row::BootRomFile => "Boot ROM file",
         Row::SgbSoundRom => "SGB sound ROM",
         Row::GbaBios => "GBA BIOS",
+        Row::PmBios => "BIOS",
         Row::NesFdsBios => "FDS BIOS",
         Row::NesRamInit => "Power-on RAM",
         Row::NesAlign => "Power-on alignment",
@@ -185,6 +191,7 @@ fn desc(row: Row) -> &'static str {
         Row::BootRomFile => "The boot ROM file the row above runs",
         Row::SgbSoundRom => "The SGB cartridge image that carries the sound",
         Row::GbaBios => "A 16384-byte GBA BIOS file you supply",
+        Row::PmBios => "The FreeBIOS we ship, or a 4096-byte dump you supply",
         Row::NesFdsBios => "An 8192-byte FDS BIOS file you supply",
         Row::NesRamInit => "The 2 KiB work RAM at power-on: zero, ones or the seed's fill",
         Row::NesAlign => "The PPU dot phase the console starts on",
@@ -240,6 +247,7 @@ fn section(row: Row) -> &'static str {
         Row::Console | Row::BootRom | Row::BootRomFile | Row::SgbSoundRom => "gb",
         Row::GnwModel => "gnw",
         Row::GbaBios => "gba",
+        Row::PmBios => "pm",
         Row::NesFdsBios
         | Row::NesRamInit
         | Row::NesAlign
@@ -265,6 +273,7 @@ fn system(row: Row) -> Option<SystemKind> {
         Row::Console | Row::BootRom | Row::BootRomFile | Row::SgbSoundRom => Some(SystemKind::Gb),
         Row::GnwModel => Some(SystemKind::GameAndWatch),
         Row::GbaBios => Some(SystemKind::Gba),
+        Row::PmBios => Some(SystemKind::PokemonMini),
         Row::NesFdsBios
         | Row::NesRamInit
         | Row::NesAlign
@@ -464,6 +473,8 @@ pub fn text(config: &Config, running: Option<SystemKind>, row: Row) -> String {
             Some(model) => model.name.to_string(),
             None => "Auto (CRC)".to_string(),
         },
+        // §7: the bundled FreeBIOS is the default; the row only names a file when one is set.
+        Row::PmBios if value.is_empty() => "FreeBIOS".to_string(),
         Row::BootRom => match boot_choice(config) {
             "builtin" => "Built-in".to_string(),
             "file" => {
@@ -631,6 +642,7 @@ fn announced(row: Row) -> Option<&'static str> {
             Some("arcade settings apply when the set is opened again")
         }
         Row::GnwModel => Some("the model applies when the dump is opened again"),
+        Row::PmBios => Some("the BIOS applies when a game is opened again"),
         _ => None,
     }
 }
@@ -769,7 +781,7 @@ pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
         };
     }
     let changed = match row {
-        Row::BootRomFile | Row::SgbSoundRom | Row::GbaBios | Row::NesFdsBios => {
+        Row::BootRomFile | Row::SgbSoundRom | Row::GbaBios | Row::PmBios | Row::NesFdsBios => {
             if !matches!(act, RowAct::Activate) {
                 return false;
             }
