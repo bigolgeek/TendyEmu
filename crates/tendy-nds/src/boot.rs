@@ -59,8 +59,6 @@ pub const STATE_LEN: usize =
 
 /// A direct-booted Nintendo DS.
 pub struct Nds {
-    /// The cartridge, kept whole for the reset button and the cartridge interface (S4).
-    image: Vec<u8>,
     header: Header,
     bus: Bus,
     cpu9: Cpu,
@@ -95,6 +93,7 @@ impl Nds {
         let at = ram_offset(LOADED_HEADER, HEADER_LEN as u32)
             .expect("512 bytes at the top of the first RAM mirror fit in main RAM");
         ram[at..at + HEADER_LEN].copy_from_slice(header.bytes());
+        bus.install_cart(image);
 
         let mut cpu9 = Cpu::arm946e();
         cpu9.r[15] = header.arm9().entry & !1;
@@ -109,7 +108,6 @@ impl Nds {
         }
 
         Ok(Nds {
-            image,
             header,
             bus,
             cpu9,
@@ -209,16 +207,8 @@ impl Machine for Nds {
     fn cart_identity(&self) -> CartIdentity {
         CartIdentity {
             title: self.header.title(),
-            crc32: tendy_core::crc32(&self.image),
+            crc32: tendy_core::crc32(self.bus.cart().image()),
         }
-    }
-
-    fn cart_storage(&self) -> String {
-        "DS card".to_owned()
-    }
-
-    fn capabilities(&self) -> Capabilities {
-        Capabilities::NONE.with(Capability::Debugger)
     }
 
     fn run_frame(&mut self) -> u32 {
@@ -241,7 +231,7 @@ impl Machine for Nds {
     }
 
     fn reset(&mut self) {
-        *self = Nds::new(std::mem::take(&mut self.image))
+        *self = Nds::new(self.bus.cart().image().to_vec())
             .expect("the machine was booted from this image");
     }
 
@@ -273,12 +263,40 @@ impl Machine for Nds {
 
     fn set_buttons(&mut self, _buttons: Buttons) {}
 
-    fn battery_body(&self) -> Option<Vec<u8>> {
-        None
+    fn set_touch(&mut self, point: Option<(u16, u16)>) {
+        match point {
+            Some((x, y)) => self.bus.spi_mut().set_touch(x, y),
+            None => self.bus.spi_mut().clear_touch(),
+        }
     }
 
-    fn load_battery_body(&mut self, _bytes: &[u8], _now_ms: u64) -> Result<bool, String> {
-        Ok(false)
+    fn cart_storage(&self) -> String {
+        match self.bus.cart().storage_label() {
+            Some(label) => format!("DS card + {label}"),
+            None => "DS card".to_string(),
+        }
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        // The microphone arrives with the sound slice (S8), which is the first thing that can
+        // answer `set_microphone`.
+        Capabilities::NONE
+            .with(Capability::Debugger)
+            .with(Capability::DualScreen)
+            .with(Capability::Touchscreen)
+    }
+
+    fn battery_body(&self) -> Option<Vec<u8>> {
+        self.bus.cart().save_body().map(<[u8]>::to_vec)
+    }
+
+    fn load_battery_body(&mut self, bytes: &[u8], _now_ms: u64) -> Result<bool, String> {
+        // "A `.sav` is accepted only if its length is one of the chip sizes" (`05-ds.md` §5).
+        if self.bus.cart_mut().load_save(bytes) {
+            Ok(true)
+        } else {
+            Err("a DS save must be exactly one of the save-chip sizes".to_string())
+        }
     }
 
     fn save_state(&mut self) -> Vec<u8> {

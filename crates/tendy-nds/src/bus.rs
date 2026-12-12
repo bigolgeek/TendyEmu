@@ -25,10 +25,13 @@
 
 use tendy_arm::{Bus as ArmBus, Cpu};
 
+use crate::cart::{self, Cart};
 use crate::debug_text::{self, DebugText};
 use crate::dma::{self, Dma};
 use crate::ipc::{self, Ipc};
 use crate::irq;
+use crate::rtc::{self, Rtc};
+use crate::spi::{self, Spi};
 use crate::timers::Timers;
 
 /// Where main RAM starts in both maps.
@@ -147,6 +150,9 @@ pub struct Bus {
     dma: [Dma; 2],
     ipc: Ipc,
     text: DebugText,
+    cart: Cart,
+    spi: Spi,
+    rtc: Rtc,
     /// Set by a write to the ARM7's `HALTCNT`; cleared when the core takes it.
     halt_request: bool,
     /// The ARM9's clock cycles since the machine started, for the debug clock port.
@@ -181,6 +187,9 @@ impl Bus {
             dma: [Dma::new(); 2],
             ipc: Ipc::new(),
             text: DebugText::new(),
+            cart: Cart::empty(),
+            spi: Spi::new(),
+            rtc: Rtc::new(),
             halt_request: false,
             cycles: 0,
             dma_active: false,
@@ -190,6 +199,40 @@ impl Bus {
     /// Choose the map the next access runs in.
     pub fn set_side(&mut self, side: Side) {
         self.side = side;
+    }
+
+    /// Put a cartridge image in the slot. The save chip comes from the table; a game the table
+    /// does not name gets one sniffed from its commands.
+    pub fn install_cart(&mut self, image: Vec<u8>) {
+        self.cart = Cart::new(image);
+    }
+
+    /// The cartridge, for the battery file and the identity line.
+    pub fn cart(&self) -> &Cart {
+        &self.cart
+    }
+
+    /// The cartridge, for loading a saved body and for touch calibration in the SPI device.
+    pub fn cart_mut(&mut self) -> &mut Cart {
+        &mut self.cart
+    }
+
+    /// The ARM7's serial port: firmware, touchscreen ADC, microphone.
+    pub fn spi_mut(&mut self) -> &mut Spi {
+        &mut self.spi
+    }
+
+    pub fn spi(&self) -> &Spi {
+        &self.spi
+    }
+
+    /// The clock chip, whose time comes from the host.
+    pub fn rtc_mut(&mut self) -> &mut Rtc {
+        &mut self.rtc
+    }
+
+    pub fn rtc(&self) -> &Rtc {
+        &self.rtc
     }
 
     /// The map the next access runs in.
@@ -305,6 +348,9 @@ impl Bus {
         if (FIFO_RECV..FIFO_RECV + 4).contains(&addr) {
             return Some(self.fifo_recv(addr - FIFO_RECV, width));
         }
+        if (cart::ROMDATAIN..cart::ROMDATAIN + 4).contains(&addr) {
+            return Some(self.read_rom_data(addr, width));
+        }
         if (IO_BASE..IO_BASE + 0x0100_0000).contains(&addr) {
             return Some(self.io_read(addr, width));
         }
@@ -377,6 +423,9 @@ impl Bus {
             return byte;
         }
         let offset = (addr & IO_MASK) as usize;
+        if let Some(byte) = self.device_read8(offset) {
+            return byte;
+        }
         if (IPCSYNC..IPCSYNC + 2).contains(&offset) {
             let value = self.sync_read(self.side);
             return (value >> (8 * (offset & 1))) as u8;
@@ -389,6 +438,37 @@ impl Bus {
             return self.timers[self.side.index()].read8(offset);
         }
         self.page(self.side)[offset]
+    }
+
+    /// The I/O page's device registers that are computed rather than stored: `AUXSPICNT`/`DATA`
+    /// and the ROM registers on both CPUs, then `SPICNT`/`SPIDATA` and the RTC clock line on the
+    /// ARM7, which is the only CPU wired to them (GBATEK, *DS Cartridges*, *DS Serial Ports*).
+    fn device_read8(&mut self, offset: usize) -> Option<u8> {
+        let cpu = self.side.index();
+        if (cart::AUXSPICNT..cart::AUXSPICNT + 2).contains(&offset) {
+            let shift = 8 * (offset - cart::AUXSPICNT);
+            return Some((self.cart.read_aux_spi_cnt(cpu) >> shift) as u8);
+        }
+        if offset == cart::AUXSPIDATA {
+            return Some(self.cart.read_aux_spi_data(cpu));
+        }
+        if (cart::ROMCTRL..cart::ROMCTRL + 4).contains(&offset) {
+            let shift = 8 * (offset - cart::ROMCTRL);
+            return Some((self.cart.read_rom_ctrl(cpu) >> shift) as u8);
+        }
+        if self.side == Side::Arm7 {
+            if (spi::SPICNT..spi::SPICNT + 2).contains(&offset) {
+                let shift = 8 * (offset - spi::SPICNT);
+                return Some((self.spi.read_cnt() >> shift) as u8);
+            }
+            if offset == spi::SPIDATA {
+                return Some(self.spi.read_data());
+            }
+            if offset == rtc::RTC {
+                return Some(self.rtc.read());
+            }
+        }
+        None
     }
 
     fn io_read(&mut self, addr: u32, width: u32) -> u32 {
@@ -407,12 +487,42 @@ impl Bus {
             }
             return;
         }
+        if self.device_write(addr, width, value) {
+            return;
+        }
         if self.text.write(addr, width, value) {
             return;
         }
         for index in 0..width {
             self.io_write8(addr.wrapping_add(index), (value >> (8 * index)) as u8);
         }
+    }
+
+    /// Stores to the cartridge and serial-port registers. They are only meaningful at their own
+    /// widths, so a mismatched store is dropped rather than smeared over the page.
+    fn device_write(&mut self, addr: u32, width: u32, value: u32) -> bool {
+        let offset = (addr & IO_MASK) as usize;
+        let cpu = self.side.index();
+        match (offset, width) {
+            (cart::AUXSPICNT, 2) => self.cart.write_aux_spi_cnt(cpu, value as u16),
+            (cart::AUXSPIDATA, 1) => self.cart.write_aux_spi_data(cpu, value as u8),
+            (cart::ROMCTRL, 4) => {
+                let requests = self.cart.write_rom_ctrl(cpu, value);
+                self.apply(self.side, requests);
+            }
+            (cart::ROMCMDOUT_L, 4) => self.cart.write_rom_cmd_out(cpu, false, value),
+            (cart::ROMCMDOUT_H, 4) => self.cart.write_rom_cmd_out(cpu, true, value),
+            (spi::SPICNT, 2) if self.side == Side::Arm7 => self.spi.write_cnt(value as u16),
+            (spi::SPIDATA, 1) if self.side == Side::Arm7 => {
+                let irq = self.spi.write_data(value as u8);
+                if irq != 0 {
+                    self.raise(self.side, irq);
+                }
+            }
+            (rtc::RTC, 1) if self.side == Side::Arm7 => self.rtc.write(value as u8),
+            _ => return false,
+        }
+        true
     }
 
     fn io_write8(&mut self, addr: u32, value: u8) {
@@ -584,7 +694,8 @@ impl Bus {
         self.page_u32(side, IF)
     }
 
-    /// Advance one CPU's timers by `cpu_cycles` of its own clock.
+    /// Advance one CPU's timers by `cpu_cycles` of its own clock, and the cartridge's word-ready
+    /// timer with it: a word landing at `$04100010` is what starts the card's DMA channel.
     pub fn tick(&mut self, side: Side, cpu_cycles: u32) {
         // Both CPUs' timers count at the ARM7's 33.513982 MHz, so the ARM9's 67 MHz cycles are
         // halved (GBATEK, *DS Timers*).
@@ -599,6 +710,33 @@ impl Bus {
         if flags != 0 {
             self.raise(side, flags);
         }
+        let requests = self.cart.tick(side.index(), cpu_cycles);
+        self.apply(side, requests);
+    }
+
+    /// Carry out what a device asked for: raise its interrupt bits and start the DMA channels
+    /// whose start timing names it.
+    fn apply(&mut self, side: Side, requests: crate::cart::Requests) {
+        if requests.irq != 0 {
+            self.raise(side, requests.irq);
+        }
+        if requests.dma {
+            self.trigger_dma(side, crate::cart::Cart::dma_mode(side.index()));
+        }
+    }
+
+    /// `$04100010`, the cartridge's data port: one read takes the next word of the block, so a
+    /// narrower read shifts out a slice of that same word.
+    fn read_rom_data(&mut self, addr: u32, width: u32) -> u32 {
+        let (word, requests) = self.cart.read_data_in(self.side.index());
+        self.apply(self.side, requests);
+        let shift = 8 * (addr - cart::ROMDATAIN);
+        let mask = if width >= 4 {
+            u32::MAX
+        } else {
+            (1u32 << (8 * width)) - 1
+        };
+        (word >> shift) & mask
     }
 
     /// How many ARM9 clock cycles have run, for the debug clock port.

@@ -1,0 +1,374 @@
+// Ported from NooDS (GPL-3.0-or-later), commit 4cb1439c330248b26cdf5f8dbcfa4e5ac53dcda0; upstream path src/core/io/.
+//
+// Upstream notice (src/core/io/spi.cpp at that commit):
+//
+//     Copyright 2019-2026 Hydr8gon
+//
+//     This file is part of NooDS.
+//
+//     NooDS is free software: you can redistribute it and/or modify it
+//     under the terms of the GNU General Public License as published by
+//     the Free Software Foundation, either version 3 of the License, or
+//     (at your option) any later version.
+//
+//     NooDS is distributed in the hope that it will be useful, but
+//     WITHOUT ANY WARRANTY; without even the implied warranty of
+//     MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+//     General Public License for more details.
+//
+//     You should have received a copy of the GNU General Public License
+//     along with NooDS. If not, see <https://www.gnu.org/licenses/>.
+//! The ARM7's SPI bus at `$040001C0` (`05-ds.md` §5, §9).
+//!
+//! One byte in, one byte out (GBATEK, *DS SPI Bus*): `SPICNT`'s bits 8-9 pick the device, bit 15
+//! enables the bus, bit 11 holds the chip select across transfers and bit 14 asks for interrupt
+//! 23 when a transfer finishes. The first byte written after the bus is enabled is the command,
+//! and the device decides what the next bytes mean.
+//!
+//! Three devices answer here. Device 1 is the 256 KiB firmware. The machine has no firmware file
+//! and no Nintendo boot code, so [`firmware`] generates one at power-on — the shape §5 asks for:
+//! defaults for the touch calibration, a fixed nickname, English, and an empty Wi-Fi
+//! configuration with its CRCs filled in. Device 2 is the touchscreen's ADC; a press is turned
+//! into the two 12-bit values a read returns. Device 0, the power-management chip, is not
+//! emulated: the battery is always full and no game gets an answer.
+//!
+//! The microphone's channel (6) answers silence — both bytes zero — until S8 feeds samples.
+
+use std::sync::OnceLock;
+
+use crate::irq;
+
+/// `SPICNT`'s offset in the I/O page, and `SPIDATA`'s one byte later.
+pub const SPICNT: usize = 0x1C0;
+pub const SPIDATA: usize = 0x1C2;
+
+/// The firmware the machine hands out: 256 KiB, as the real one is (spec §5).
+pub const FIRMWARE_BYTES: usize = 0x2_0000;
+/// The second user-settings copy, which the touch calibration is read from.
+const USER_SETTINGS: usize = 0x1_FF00;
+/// The first user-settings copy.
+const USER_SETTINGS_ALT: usize = 0x1_FE00;
+/// The access-point blocks, two of 0x100 bytes.
+const ACCESS_POINTS: usize = 0x1_FA00;
+
+/// Bits 8-9: the device select.
+const DEVICE_MASK: u16 = 0x0300;
+/// Bit 10: 16-bit transfers (bugged upstream: the address steps by two, one byte comes back).
+const WIDE: u16 = 1 << 10;
+/// Bit 11: hold the chip select, so the next byte continues this command.
+const HOLD: u16 = 1 << 11;
+/// Bit 14: ask for interrupt 23 when a transfer finishes.
+const IRQ_ENABLE: u16 = 1 << 14;
+/// Bit 15: the bus is enabled.
+const ENABLE: u16 = 1 << 15;
+/// The bits a store may change.
+const WRITABLE: u16 = 0xCF03;
+
+/// The SPI bus, its registers and the touch ADC.
+pub struct Spi {
+    firmware: &'static [u8],
+    write_count: u32,
+    address: u32,
+    command: u8,
+    spi_cnt: u16,
+    spi_data: u8,
+    /// The ADC values a read reports; `(0x000, 0xFFF)` while nothing is pressed.
+    touch_x: u16,
+    touch_y: u16,
+}
+
+impl Default for Spi {
+    fn default() -> Spi {
+        Spi::new()
+    }
+}
+
+impl Spi {
+    pub fn new() -> Spi {
+        Spi {
+            firmware: firmware(),
+            write_count: 0,
+            address: 0,
+            command: 0,
+            spi_cnt: 0,
+            spi_data: 0,
+            touch_x: 0x000,
+            touch_y: 0xFFF,
+        }
+    }
+
+    /// `SPICNT` as a 16-bit read.
+    pub fn read_cnt(&self) -> u16 {
+        self.spi_cnt
+    }
+
+    /// A 16-bit store to `SPICNT`; only bits 0-1, 8-9, 10-11, 14 and 15 exist.
+    pub fn write_cnt(&mut self, value: u16) {
+        self.spi_cnt = (self.spi_cnt & !WRITABLE) | (value & WRITABLE);
+    }
+
+    /// `SPIDATA` as an 8-bit read: the byte the last transfer returned.
+    pub fn read_data(&self) -> u8 {
+        self.spi_data
+    }
+
+    /// An 8-bit store to `SPIDATA`: the command byte, then the data bytes, then the answer.
+    /// Returns the request bits the caller should raise (interrupt 23 on a completed transfer).
+    pub fn write_data(&mut self, value: u8) -> u32 {
+        if self.spi_cnt & ENABLE == 0 {
+            self.spi_data = 0;
+            return 0;
+        }
+        if self.write_count == 0 {
+            self.command = value;
+            self.address = 0;
+            self.spi_data = 0;
+        } else {
+            match (self.spi_cnt & DEVICE_MASK) >> 8 {
+                // Device 1: the firmware image.
+                1 if self.command == 0x03 => {
+                    if self.write_count < 4 {
+                        self.address |= u32::from(value) << ((3 - self.write_count) * 8);
+                    } else {
+                        self.spi_data = self
+                            .firmware
+                            .get(self.address as usize)
+                            .copied()
+                            .unwrap_or(0);
+                        // "16-bit mode is bugged": the address steps by two but one byte comes
+                        // back.
+                        self.address += if self.spi_cnt & WIDE != 0 { 2 } else { 1 };
+                    }
+                }
+                // Device 2: the touchscreen's ADC, in channels 1, 5 and 6.
+                2 => self.touch_byte(),
+                _ => self.spi_data = 0,
+            }
+        }
+        if self.spi_cnt & HOLD != 0 {
+            self.write_count += 1;
+        } else {
+            self.write_count = 0;
+        }
+        if self.spi_cnt & IRQ_ENABLE != 0 {
+            irq::SPI
+        } else {
+            0
+        }
+    }
+
+    /// One byte of a touchscreen transfer. Channel 1 is Y, 5 is X, 6 is the microphone (silent
+    /// until S8). Each 12-bit value goes out MSB first, three dummy bits ahead of it.
+    fn touch_byte(&mut self) {
+        let channel = (self.command & 0x70) >> 4;
+        let odd = self.write_count & 1 != 0;
+        self.spi_data = match channel {
+            1 if odd => (self.touch_y >> 5) as u8,
+            1 => (self.touch_y << 3) as u8,
+            5 if odd => (self.touch_x >> 5) as u8,
+            5 => (self.touch_x << 3) as u8,
+            // The microphone would shift with the console's clock; with no samples yet the
+            // sample is zero, which both bytes of the pair report.
+            6 => 0,
+            _ => 0,
+        };
+    }
+
+    /// A press on the lower screen at `(x, y)`, in its 256x192 pixels. The firmware's calibration
+    /// points turn that into the ADC values the games read; a one-pixel border is ignored because
+    /// the conversion would divide by zero there (GBATEK: pressing that close is impossible).
+    pub fn set_touch(&mut self, x: u16, y: u16) {
+        let x = x.clamp(1, 254);
+        let y = y.clamp(1, 190);
+        let adc_x1 = self.firmware_u16(USER_SETTINGS + 0x58);
+        let adc_y1 = self.firmware_u16(USER_SETTINGS + 0x5A);
+        let scr_x1 = self.firmware[USER_SETTINGS + 0x5C];
+        let scr_y1 = self.firmware[USER_SETTINGS + 0x5D];
+        let adc_x2 = self.firmware_u16(USER_SETTINGS + 0x5E);
+        let adc_y2 = self.firmware_u16(USER_SETTINGS + 0x60);
+        let scr_x2 = self.firmware[USER_SETTINGS + 0x62];
+        let scr_y2 = self.firmware[USER_SETTINGS + 0x63];
+        if scr_x2 != scr_x1 {
+            self.touch_x = ((i32::from(x) - (i32::from(scr_x1) - 1))
+                * (i32::from(adc_x2) - i32::from(adc_x1))
+                / (i32::from(scr_x2) - i32::from(scr_x1))
+                + i32::from(adc_x1)) as u16
+                & 0xFFF;
+        }
+        if scr_y2 != scr_y1 {
+            self.touch_y = ((i32::from(y) - (i32::from(scr_y1) - 1))
+                * (i32::from(adc_y2) - i32::from(adc_y1))
+                / (i32::from(scr_y2) - i32::from(scr_y1))
+                + i32::from(adc_y1)) as u16
+                & 0xFFF;
+        }
+    }
+
+    /// The pen lifted: the ADC reports its idle pair.
+    pub fn clear_touch(&mut self) {
+        self.touch_x = 0x000;
+        self.touch_y = 0xFFF;
+    }
+
+    /// The ADC pair a press reads, for a test.
+    pub fn touch(&self) -> (u16, u16) {
+        (self.touch_x, self.touch_y)
+    }
+
+    fn firmware_u16(&self, at: usize) -> u16 {
+        u16::from_le_bytes([self.firmware[at], self.firmware[at + 1]])
+    }
+
+    /// The state block's bytes: the shift register and the two registers.
+    pub fn state(&self) -> [u8; 12] {
+        let mut out = [0u8; 12];
+        out[0..4].copy_from_slice(&self.write_count.to_le_bytes());
+        out[4..8].copy_from_slice(&self.address.to_le_bytes());
+        out[8] = self.command;
+        out[9] = self.spi_data;
+        out[10..12].copy_from_slice(&self.spi_cnt.to_le_bytes());
+        out
+    }
+
+    /// Read the state block; `false` when a field is impossible.
+    pub fn load_state(&mut self, bytes: &[u8]) -> bool {
+        if bytes.len() < 12 {
+            return false;
+        }
+        self.write_count = u32::from_le_bytes(bytes[0..4].try_into().unwrap());
+        self.address = u32::from_le_bytes(bytes[4..8].try_into().unwrap());
+        self.command = bytes[8];
+        self.spi_data = bytes[9];
+        self.spi_cnt = u16::from_le_bytes(bytes[10..12].try_into().unwrap()) & WRITABLE;
+        self.write_count <= 4 + FIRMWARE_BYTES as u32 && self.address as usize <= FIRMWARE_BYTES
+    }
+}
+
+/// The generated firmware image, made once and shared: no Nintendo byte is in it and it does not
+/// change, so every machine can point at the same buffer.
+fn firmware() -> &'static [u8] {
+    static IMAGE: OnceLock<Box<[u8]>> = OnceLock::new();
+    IMAGE.get_or_init(|| build_firmware().into_boxed_slice())
+}
+
+/// The synthetic firmware (`05-ds.md` §5): the header's user-settings pointer, an empty Wi-Fi
+/// configuration, two access points marked "not configured", and two copies of the user settings
+/// with the calibration the touchscreen reads back.
+fn build_firmware() -> Vec<u8> {
+    let mut image = vec![0u8; FIRMWARE_BYTES];
+    // Header: user settings at 0x1FE00, as an offset divided by 8 (GBATEK, *DS Firmware*).
+    image[0x20] = 0xC0;
+    image[0x21] = 0x3F;
+    // Wi-Fi configuration: length 0x138, a fixed MAC and every channel enabled.
+    image[0x2C] = 0x38;
+    image[0x2D] = 0x01;
+    image[0x36..0x3C].copy_from_slice(&[0x00, 0x09, 0xBF, 0x12, 0x34, 0x00]);
+    image[0x3C] = 0xFE;
+    image[0x3D] = 0x3F;
+    let mut crc = crc16(0, &image[0x2C..0x2C + 0x138]);
+    image[0x2A] = crc as u8;
+    image[0x2B] = (crc >> 8) as u8;
+
+    // Two access-point blocks: neither configured, each CRC'd over its first 0xFE bytes.
+    for base in [ACCESS_POINTS, ACCESS_POINTS + 0x100, ACCESS_POINTS + 0x200] {
+        image[base + 0xE7] = 0xFF;
+        image[base + 0xF5] = 0x28;
+        crc = crc16(0, &image[base..base + 0xFE]);
+        image[base + 0xFE] = crc as u8;
+        image[base + 0xFF] = (crc >> 8) as u8;
+    }
+
+    // Both user-settings copies.
+    for base in [USER_SETTINGS_ALT, USER_SETTINGS] {
+        image[base] = 5; // version
+        image[base + 0x02] = 2; // favourite colour
+        image[base + 0x03] = 5; // birthday month
+        image[base + 0x04] = 25; // birthday day
+        for (index, letter) in "Tendy".encode_utf16().enumerate() {
+            let at = base + 0x06 + index * 2;
+            image[at..at + 2].copy_from_slice(&letter.to_le_bytes());
+        }
+        image[base + 0x1A] = 5; // nickname length
+        // Touch calibration: ADC (0x0FF0, 0x0BF0) at screen (0xFF, 0xBF), origin at (0, 0).
+        image[base + 0x5E] = 0xF0;
+        image[base + 0x5F] = 0x0F;
+        image[base + 0x60] = 0xF0;
+        image[base + 0x61] = 0x0B;
+        image[base + 0x62] = 0xFF;
+        image[base + 0x63] = 0xBF;
+        image[base + 0x64] = 0; // language: English
+        let crc = crc16(0xFFFF, &image[base..base + 0x70]);
+        image[base + 0x72] = crc as u8;
+        image[base + 0x73] = (crc >> 8) as u8;
+    }
+    image
+}
+
+/// NooDS's CRC16: a reflected table-driven update, seeded with 0 or `$FFFF` depending on the
+/// block being protected. Upstream keeps the running value in 32 bits and truncates at the end;
+/// the shift of `0xF001` by seven overflows 16 bits, so the width is part of the result.
+fn crc16(mut value: u32, data: &[u8]) -> u16 {
+    const TABLE: [u32; 8] = [
+        0xC0C1, 0xC181, 0xC301, 0xC601, 0xCC01, 0xD801, 0xF001, 0xA001,
+    ];
+    for byte in data {
+        value ^= u32::from(*byte);
+        for (index, entry) in TABLE.iter().enumerate() {
+            value = (value >> 1)
+                ^ if value & 1 != 0 {
+                    entry << (7 - index)
+                } else {
+                    0
+                };
+        }
+    }
+    value as u16
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_firmware_is_the_shape_the_spec_asks_for() {
+        let image = firmware();
+        assert_eq!(image.len(), FIRMWARE_BYTES);
+        assert_eq!(
+            u32::from(u16::from_le_bytes([image[0x20], image[0x21]])) * 8,
+            0x1_FE00
+        );
+        assert_eq!(
+            crc16(0, &image[0x2C..0x2C + 0x138]),
+            u16::from_le_bytes([image[0x2A], image[0x2B]])
+        );
+        assert_eq!(
+            crc16(0xFFFF, &image[USER_SETTINGS..USER_SETTINGS + 0x70]),
+            u16::from_le_bytes([image[USER_SETTINGS + 0x72], image[USER_SETTINGS + 0x73]])
+        );
+    }
+
+    #[test]
+    fn a_firmware_read_walks_the_image() {
+        let mut spi = Spi::new();
+        spi.write_cnt(ENABLE | HOLD | (1 << 8));
+        spi.write_data(0x03);
+        for byte in [0x00, 0x00, 0x20] {
+            spi.write_data(byte);
+        }
+        // The fourth write is the one that clocks the byte at the address out.
+        spi.write_data(0);
+        assert_eq!(spi.read_data(), 0xC0, "byte $20 of the header");
+        spi.write_data(0);
+        assert_eq!(spi.read_data(), 0x3F);
+    }
+
+    #[test]
+    fn a_touch_is_turned_into_the_adc_pair_games_read() {
+        let mut spi = Spi::new();
+        spi.set_touch(128, 96);
+        // x = 128 -> (128 + 1) * 0x0FF0 / 0xFF = 129 * 16 = 2064; y = 96 -> 97 * 16 = 1552.
+        assert_eq!(spi.touch(), (2064, 1552));
+        spi.clear_touch();
+        assert_eq!(spi.touch(), (0x000, 0xFFF));
+    }
+}
