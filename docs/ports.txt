@@ -19,3 +19,5 @@
 # Refused whatever the row says: GPL-2.0-only (cannot combine with our GPL-3.0-or-later), a
 # non-commercial or absent licence, and the sources the census measured as not borrowable
 # (snes9x, Red Viper, No$gba, lazuli). The licence list lives in the test's BORROWABLE_LICENCES.
+
+crates/tendy-gnw/src/sm5a.rs | ported | MAME | BSD-3-Clause | f34f02505e32c1993c6a782b6814232cbfc74e36 | src/devices/cpu/sm510
