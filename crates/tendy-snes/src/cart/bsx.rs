@@ -128,8 +128,9 @@ impl Bsx {
     }
 
     /// The board's state rows (spec 01 §2.6): the pack, the SRAM, the MCC's latched and applied
-    /// bits, and the receiver's register file. The two queues are B4's and empty until then. The
-    /// pack is mostly `$FF`, so the state container compresses it well.
+    /// bits, and the receiver's register file. There is no queue state to save: the two queues are
+    /// modelled empty, always (spec 01 §2.4, §2.11). The pack is mostly `$FF`, so the state
+    /// container compresses it well.
     pub fn save_state(&self, w: &mut StateWriter) {
         w.bytes(&self.flash);
         w.bytes(&self.sram);

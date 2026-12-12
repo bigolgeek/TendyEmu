@@ -16,10 +16,25 @@ use crate::paths::Paths;
 /// The word that means "no firmware": the `[snes] firmware` default.
 pub const NONE: &str = "none";
 
+/// The Satellaview's BIOS word (spec `01-addons.md` §2.5, "one firmware key, `bsx_bios`").
+///
+/// A data pack is FLASH content, not a cartridge: it runs on the board this BIOS brings up, so
+/// the key is per game like the coprocessor images and the file is the user's own dump.
+pub const BSX_BIOS: &str = "bsx_bios";
+
 /// Every word the setting accepts, in menu order.
-pub static WORDS: [&str; 8] = [
-    "none", "dsp1", "dsp1b", "dsp2", "dsp3", "dsp4", "st010", "cx4",
+pub static WORDS: [&str; 9] = [
+    "none", "dsp1", "dsp1b", "dsp2", "dsp3", "dsp4", "st010", "cx4", "bsx_bios",
 ];
+
+/// The BS-X BIOS's one file, its size and the header byte the board reads: a 1 MiB image whose
+/// `$7FD6` is `$E5` (spec `01-addons.md` §2.2, `REVIEW.md`). No digest is pinned — the table below
+/// holds hashes of measured dumps, and no free file carries a hash this build can check — so the
+/// length and the board byte are the checks, and a wrong file is refused by name.
+const BSX_BIOS_FILE: &str = "bsx_bios.bin";
+const BSX_BIOS_BYTES: usize = 1 << 20;
+const BSX_BIOS_BYTE_AT: usize = 0x7FD6;
+const BSX_BIOS_BYTE: u8 = 0xE5;
 
 /// 6 144 bytes of program ROM: 2 048 opcodes of three bytes. The data ROM is 1 024 words.
 const DSP_PROGRAM: usize = 6_144;
@@ -122,6 +137,9 @@ const VARIANTS: &[Variant] = &[
 /// describes the "newer" dumps; its halves are checked against the same rows. Every refusal keeps
 /// the `refused: ` tag and names the file and the setting.
 pub fn load(paths: &Paths, word: &str) -> Result<Vec<u8>, String> {
+    if word == BSX_BIOS {
+        return load_bsx_bios(paths);
+    }
     let Some(variant) = VARIANTS.iter().find(|variant| variant.word == word) else {
         return Err(refused(format!("unknown firmware \"{word}\"")));
     };
@@ -166,6 +184,31 @@ pub fn load(paths: &Paths, word: &str) -> Result<Vec<u8>, String> {
 fn read(path: &Path) -> Result<Vec<u8>, String> {
     std::fs::read(path)
         .map_err(|why| refused(format!("cannot read firmware {}: {why}", name(path))))
+}
+
+/// The BS-X BIOS: one 1 MiB `$E5` image (spec `01-addons.md` §2.2, §2.5).
+///
+/// The header byte at `$7FD6` is the board's own test — the same byte that makes a cartridge a
+/// Satellaview board — so a wrong file is refused here by name and byte instead of failing later
+/// as a board that never boots.
+fn load_bsx_bios(paths: &Paths) -> Result<Vec<u8>, String> {
+    let path = paths.firmware_dir(SystemKind::Snes).join(BSX_BIOS_FILE);
+    let bytes = read(&path)?;
+    if bytes.len() != BSX_BIOS_BYTES {
+        return Err(refused(format!(
+            "firmware {} is {} bytes, not {BSX_BIOS_BYTES}",
+            name(&path),
+            bytes.len()
+        )));
+    }
+    let byte = bytes[BSX_BIOS_BYTE_AT];
+    if byte != BSX_BIOS_BYTE {
+        return Err(refused(format!(
+            "firmware {} is not a BS-X BIOS (${BSX_BIOS_BYTE_AT:04X} = ${byte:02X}, not $E5)",
+            name(&path)
+        )));
+    }
+    Ok(bytes)
 }
 
 /// The file name alone: the refusal says which file, not where the folder is.
@@ -343,10 +386,11 @@ mod tests {
                 variant.word
             );
         }
+        assert!(WORDS.contains(&BSX_BIOS), "the BS-X BIOS is a choice");
         assert_eq!(
             WORDS.len(),
-            VARIANTS.len() + 1,
-            "one word per variant plus none"
+            VARIANTS.len() + 2,
+            "one word per variant, plus none and the BS-X BIOS, whose own loader checks it"
         );
     }
 
@@ -451,6 +495,55 @@ mod tests {
             gamecube_ipl(&paths).expect("the user's IPL"),
             root.join("gc").join("ipl.bin")
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Spec `01-addons.md` §2.2/§2.5: the BS-X BIOS is the user's own 1 MiB `$E5` image, refused by
+    /// name and by byte when it is not — never guessed at, and never shipped.
+    #[test]
+    fn the_bsx_bios_is_one_mib_with_the_boards_byte() {
+        let root =
+            std::env::temp_dir().join(format!("tendyemu-firmware-bsx-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = Paths::new(&root);
+
+        // Nothing supplied: the file and the setting are named, not the folder.
+        let why = load(&paths, BSX_BIOS).expect_err("no BIOS");
+        assert!(
+            why.starts_with("refused: cannot read firmware bsx_bios.bin"),
+            "{why}"
+        );
+        assert!(why.ends_with(FIRMWARE_SETTING), "{why}");
+        assert!(
+            !why.contains("temp"),
+            "the folder stays out of the line: {why}"
+        );
+
+        // A short file, then the right length with a byte that is not `$E5`.
+        let dir = paths.firmware_dir(SystemKind::Snes);
+        std::fs::create_dir_all(&dir).expect("the firmware folder");
+        let path = dir.join(BSX_BIOS_FILE);
+        std::fs::write(&path, vec![0u8; BSX_BIOS_BYTES - 1]).expect("a short BIOS");
+        let why = load(&paths, BSX_BIOS).expect_err("short");
+        assert!(
+            why.contains(&format!(
+                "is {} bytes, not {BSX_BIOS_BYTES}",
+                BSX_BIOS_BYTES - 1
+            )),
+            "{why}"
+        );
+
+        let mut bios = vec![0u8; BSX_BIOS_BYTES];
+        std::fs::write(&path, &bios).expect("a BIOS with the wrong byte");
+        let why = load(&paths, BSX_BIOS).expect_err("not a BS-X BIOS");
+        assert!(
+            why.contains("is not a BS-X BIOS ($7FD6 = $00, not $E5)"),
+            "{why}"
+        );
+
+        bios[BSX_BIOS_BYTE_AT] = BSX_BIOS_BYTE;
+        std::fs::write(&path, &bios).expect("the BIOS");
+        assert_eq!(load(&paths, BSX_BIOS).expect("the user's BIOS"), bios);
         let _ = std::fs::remove_dir_all(&root);
     }
 }
