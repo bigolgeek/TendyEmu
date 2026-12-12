@@ -96,7 +96,9 @@ impl Raster {
             disp3d_cnt: 0,
             edge_color: [0; 8],
             clear_color: 0,
-            clear_depth: 0,
+            // The power-on clear depth is 7FFFh, the most distant value (GBATEK, CLEAR_DEPTH:
+            // "0..7FFFh, usually 7FFFh"); at 0 no polygon would pass its first depth test.
+            clear_depth: 0x7FFF,
             fog_color: 0,
             fog_offset: 0,
             fog_table: [0; 32],
