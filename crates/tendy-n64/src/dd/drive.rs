@@ -1,7 +1,6 @@
+// Ported from ares (ISC), commit 99a40a48677075c4b6b120ef69c656fe48fbed98; upstream path ares/n64/dd.
 //! The 64DD drive: the ASIC's registers and commands, the mecha and its timers, and the RTC
 //! (`01-addons.md` §4.3, slice D2).
-//!
-//! Ported from ares (ISC), commit 99a40a48677075c4b6b120ef69c656fe48fbed98; upstream path ares/n64/dd.
 //!
 //! The host owns one register block of 64 halfwords at `$0500_0500`. A command is a number
 //! written to `ASIC_CMD` whose argument, if it has one, went into `ASIC_DATA` first; the answer
@@ -123,9 +122,11 @@ pub enum Command {
 }
 
 impl Command {
-    /// The command a written word names, or `None` for one this drive has no handler for — the
-    /// instruction set goes on past `$1B` with commands only a writer or a development drive
-    /// answers (n64brew, "64DD/Commands").
+    /// The command a written word names, or `None` for one this drive has no handler for: the
+    /// instruction set goes on past `$1B`, and the ones that matter are the EEPROM pair (`$1C`,
+    /// `$1D`) and the memory commands (`$30`-`$32`), which land with the save slice (D4) and
+    /// answer `undefined command` until then.  The rest are a writer's or a development drive's
+    /// (n64brew, "64DD/Commands").
     fn from_word(word: u16) -> Option<Self> {
         Some(match word {
             0x00 => Self::Nop,
@@ -242,7 +243,7 @@ struct SectorErrors {
 }
 
 /// The drive's registers other than the controller's settings.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Io {
     /// `ASIC_DATA`.
     data: u16,
@@ -262,25 +263,6 @@ struct Io {
     error: SectorErrors,
     micro_error: bool,
     micro_enable: bool,
-}
-
-impl Default for Io {
-    fn default() -> Self {
-        Self {
-            data: 0,
-            status: Status::default(),
-            current_track: 0,
-            current_sector: 0,
-            sector_size_buf: 0,
-            sector_size: 0,
-            sector_block: 0,
-            id: 0,
-            bm: BlockTransfer::default(),
-            error: SectorErrors::default(),
-            micro_error: false,
-            micro_enable: false,
-        }
-    }
 }
 
 /// The four things the drive's clock fires.
@@ -418,7 +400,7 @@ const fn bcd_decode(value: u8) -> u8 {
 /// The days in a BCD month of a two-digit BCD year, February counting leap years.
 fn days_in_month(month: u8, year: u8) -> u8 {
     match bcd_decode(month) {
-        2 if bcd_decode(year) % 4 == 0 => 29,
+        2 if bcd_decode(year).is_multiple_of(4) => 29,
         2 => 28,
         4 | 6 | 9 | 11 => 30,
         _ => 31,
@@ -885,7 +867,11 @@ impl Drive {
                 self.io.status.reset = false;
             }
             Command::ReadVersion => {
-                self.io.data = if self.io.data & 1 == 0 { 0x0114 } else { 0x5300 };
+                self.io.data = if self.io.data & 1 == 0 {
+                    0x0114
+                } else {
+                    0x5300
+                };
             }
             Command::SetDiskType => self.ctl.disk_type = (self.io.data & 0x0F) as u8,
             Command::RequestStatus => {
@@ -924,8 +910,12 @@ impl Drive {
             Command::SetRtcMinuteSecond => {
                 self.rtc.ram[4..6].copy_from_slice(&self.io.data.to_be_bytes());
             }
-            Command::GetRtcYearMonth => self.io.data = u16::from_be_bytes([self.rtc.ram[0], self.rtc.ram[1]]),
-            Command::GetRtcDayHour => self.io.data = u16::from_be_bytes([self.rtc.ram[2], self.rtc.ram[3]]),
+            Command::GetRtcYearMonth => {
+                self.io.data = u16::from_be_bytes([self.rtc.ram[0], self.rtc.ram[1]])
+            }
+            Command::GetRtcDayHour => {
+                self.io.data = u16::from_be_bytes([self.rtc.ram[2], self.rtc.ram[3]])
+            }
             Command::GetRtcMinuteSecond => {
                 self.io.data = u16::from_be_bytes([self.rtc.ram[4], self.rtc.ram[5]]);
             }
@@ -1032,7 +1022,7 @@ impl Drive {
                 self.io.bm.c1_single = true;
                 self.io.bm.c1_double = true;
             }
-            if within < usize::from(SECTORS_PER_BLOCK) {
+            if within < SECTORS_PER_BLOCK {
                 let lba = self.lba_of_block(track, head, block);
                 let bytes = self.sector_bytes(lba, within);
                 let size = self.sector_len();
@@ -1055,14 +1045,14 @@ impl Drive {
         } else {
             // Writing: this request takes the sector the host filled in last time, writes it, and
             // asks for the next. C1 and C2 data are the drive's own, not the host's.
-            if within <= usize::from(SECTORS_PER_BLOCK) {
+            if within <= SECTORS_PER_BLOCK {
                 if within > 0 {
                     let previous = self.io.current_sector.wrapping_sub(1);
                     self.write_sector(previous);
                 }
                 self.io.status.request_user_sector = true;
             }
-            if within >= usize::from(SECTORS_PER_BLOCK) {
+            if within >= SECTORS_PER_BLOCK {
                 if self.io.bm.block_transfer {
                     // The whole track: wrap to the track's other block.
                     self.io.bm.block_transfer = false;
@@ -1083,7 +1073,11 @@ impl Drive {
     fn sector_bytes(&self, lba: Option<usize>, sector: usize) -> [u8; 0x100] {
         let mut bytes = [0u8; 0x100];
         let start = sector * self.sector_len();
-        if let Some(block) = self.disk.as_ref().and_then(|disk| lba.and_then(|lba| disk.block(lba))) {
+        if let Some(block) = self
+            .disk
+            .as_ref()
+            .and_then(|disk| lba.and_then(|lba| disk.block(lba)))
+        {
             for (at, byte) in bytes.iter_mut().enumerate() {
                 if let Some(&value) = block.get(start + at) {
                     *byte = value;

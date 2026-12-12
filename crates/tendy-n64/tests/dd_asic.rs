@@ -3,6 +3,7 @@
 //!
 //! Every test builds its own disk from literals, so nothing here needs the IPL ROM or a dump.
 
+use tendy_n64::DdDisk;
 use tendy_n64::dd::drive::{
     ASIC_BM_CTL_STATUS, ASIC_CMD_STATUS, ASIC_CUR_SECTOR, ASIC_CUR_TK, ASIC_DATA, ASIC_ERR_SECTOR,
     ASIC_HARD_RESET, ASIC_HOST_SECBYTE, ASIC_ID, ASIC_MISC, Command, Drive,
@@ -10,7 +11,6 @@ use tendy_n64::dd::drive::{
 use tendy_n64::dd::{
     BLOCKS, RESERVED_TRACKS, SECTORS_PER_BLOCK, ZONE_END, ZONE_TO_PHYS, ZONE_TRACKS,
 };
-use tendy_n64::DdDisk;
 
 /// The `ASIC_STATUS` bits this file reads, in the hardware's order.
 const DISK_CHANGE: u16 = 0x0001;
@@ -61,7 +61,9 @@ fn image() -> Vec<u8> {
 
 /// A drive with that disk in the slot.
 fn drive() -> Drive {
-    Drive::new(Some(DdDisk::parse(image()).expect("a synthetic retail disk")))
+    Drive::new(Some(
+        DdDisk::parse(image()).expect("a synthetic retail disk"),
+    ))
 }
 
 /// `ASIC_STATUS`, which also acknowledges a buffer manager interrupt.
@@ -93,11 +95,19 @@ fn the_drive_powers_on_in_its_documented_state() {
     let latched = DISK_CHANGE | RESET | DISK | HEAD_RETRACT | SPM_OFF;
     assert_eq!(word & latched, latched, "status {word:#06X}");
     assert_eq!(word & (BUSY | BM_INT | DATA_REQ), 0, "idle");
-    assert_eq!(drive.read_half(ASIC_MISC), 0x0005, "a retail drive's MISC_REG");
+    assert_eq!(
+        drive.read_half(ASIC_MISC),
+        0x0005,
+        "a retail drive's MISC_REG"
+    );
     assert_eq!(drive.read_half(ASIC_ID), 3, "a retail drive's ID");
     assert_eq!(drive.read_half(ASIC_CUR_TK), 0, "the heads are home");
     assert_eq!(drive.read_half(ASIC_CUR_SECTOR), 0xC3, "sector 0");
-    assert_eq!(drive.clock_due(), Some(187_500_000), "the RTC's two seconds");
+    assert_eq!(
+        drive.clock_due(),
+        Some(187_500_000),
+        "the RTC's two seconds"
+    );
     assert!(!drive.cartridge_line());
 }
 
@@ -156,7 +166,10 @@ fn the_simple_commands_answer_after_eight_thousand_cycles() {
     }
 
     // `Clear Reset Flag` clears both of the latches the drive sets at power on.
-    assert_eq!(status(&mut drive) & (DISK_CHANGE | RESET), DISK_CHANGE | RESET);
+    assert_eq!(
+        status(&mut drive) & (DISK_CHANGE | RESET),
+        DISK_CHANGE | RESET
+    );
     send(&mut drive, Command::ClearResetFlag, 0);
     drive.tick(8_000);
     assert_eq!(status(&mut drive) & (DISK_CHANGE | RESET), 0);
@@ -217,7 +230,10 @@ fn a_seek_outside_the_disk_is_refused() {
 fn a_write_seek_into_the_rom_area_latches_the_protection() {
     let mut drive = drive();
     send(&mut drive, Command::WriteSeek, 0x0064);
-    assert_eq!(status(&mut drive) & (WPROTECT | MECHA_ERROR), WPROTECT | MECHA_ERROR);
+    assert_eq!(
+        status(&mut drive) & (WPROTECT | MECHA_ERROR),
+        WPROTECT | MECHA_ERROR
+    );
     drive.tick(203_623_000);
 
     // Zone 3 of a type 0 disk is its RAM area.
@@ -361,22 +377,36 @@ fn a_block_transfer_writes_a_ram_block_and_refuses_a_rom_one() {
     drive.tick(200_700_000 + 993_000 + 500 * 19_300);
 
     drive.write_half(ASIC_BM_CTL_STATUS, 0x8000);
-    assert_eq!(drive.bm_request_due(), Some(drive.now() + 50_000 + 500 / 15));
+    assert_eq!(
+        drive.bm_request_due(),
+        Some(drive.now() + 50_000 + 500 / 15)
+    );
     drive.tick(50_000 + 500 / 15);
     assert_ne!(status(&mut drive) & DATA_REQ, 0, "the drive wants sector 0");
     for at in 0..192u32 {
         assert!(drive.write_buffer_byte(0x0500_0400 + at, at as u8 | 0x80));
     }
-    assert_eq!(drive.bm_request_due(), Some(drive.now() + 38_000 + 500 / 15));
+    assert_eq!(
+        drive.bm_request_due(),
+        Some(drive.now() + 38_000 + 500 / 15)
+    );
     drive.tick(38_000 + 500 / 15);
 
-    let lba = 0x05A2 + 2 * (500 - 0x1D1) + (0 ^ ((500 - 0x1D1) & 1)) as usize;
+    let step = 500 - 0x1D1;
+    let lba = (0x05A2 + 2 * step + (step & 1)) as usize;
     assert_eq!(lba, 1513, "the geometry this test expects");
-    let written = drive.disk().and_then(|disk| disk.block(lba)).expect("a block");
+    let written = drive
+        .disk()
+        .and_then(|disk| disk.block(lba))
+        .expect("a block");
     assert_eq!(&written[..192], &drive.sector_buffer()[..192]);
 
     // The ROM area keeps its bytes: the block keeps the marker the image gave it.
-    let rom = drive.disk().and_then(|disk| disk.block(200)).expect("block 200").to_vec();
+    let rom = drive
+        .disk()
+        .and_then(|disk| disk.block(200))
+        .expect("block 200")
+        .to_vec();
     send(&mut drive, Command::WriteSeek, 0x0064);
     drive.tick(300_000_000);
     drive.write_half(ASIC_BM_CTL_STATUS, 0x8000);
@@ -386,7 +416,10 @@ fn a_block_transfer_writes_a_ram_block_and_refuses_a_rom_one() {
         assert!(drive.write_buffer_byte(0x0500_0400 + at, 0xAA));
     }
     drive.tick(38_000 + 100 / 15);
-    let refused = drive.disk().and_then(|disk| disk.block(200)).expect("block 200");
+    let refused = drive
+        .disk()
+        .and_then(|disk| disk.block(200))
+        .expect("block 200");
     assert_eq!(refused, &rom[..], "a ROM block takes no write");
     assert_ne!(bm_status(&mut drive) & 0x0400, 0, "the manager's error bit");
 }
@@ -488,13 +521,25 @@ fn an_unknown_command_is_an_error_the_status_command_reports() {
 #[test]
 fn the_three_memories_hold_bytes() {
     let mut drive = drive();
-    for (address, value) in [(0x0500_0001u32, 0x42u8), (0x0500_0400, 0x7E), (0x0500_05BF, 0x11)] {
+    for (address, value) in [
+        (0x0500_0001u32, 0x42u8),
+        (0x0500_0400, 0x7E),
+        (0x0500_05BF, 0x11),
+    ] {
         assert!(drive.write_buffer_byte(address, value), "{address:#010X}");
-        assert_eq!(drive.read_buffer_byte(address), Some(value), "{address:#010X}");
+        assert_eq!(
+            drive.read_buffer_byte(address),
+            Some(value),
+            "{address:#010X}"
+        );
     }
     assert_eq!(drive.read_buffer_byte(0x0500_0508), None, "the registers");
     assert!(!drive.write_buffer_byte(0x0500_0508, 1));
-    assert_eq!(drive.read_buffer_byte(0x0600_0000), None, "the IPL ROM is not here");
+    assert_eq!(
+        drive.read_buffer_byte(0x0600_0000),
+        None,
+        "the IPL ROM is not here"
+    );
 }
 
 /// The block each track holds is the inverse of the geometry the disk's containers use: read one
@@ -515,7 +560,11 @@ fn the_drive_reads_the_block_the_geometry_puts_on_every_zone() {
                 let starts = [0x000, 0x09E, 0x13C, 0x1D1, 0x266, 0x2FB, 0x390, 0x425];
                 starts[zone] + within
             };
-            let step = if head == 1 { usable - 1 - within } else { within };
+            let step = if head == 1 {
+                usable - 1 - within
+            } else {
+                within
+            };
             let band = ZONE_TO_PHYS[0]
                 .iter()
                 .position(|&p| usize::from(p) == physical)
@@ -527,11 +576,12 @@ fn the_drive_reads_the_block_the_geometry_puts_on_every_zone() {
             };
             let lba = start + 2 * step + (step & 1);
 
-            drive.write_half(
-                ASIC_HOST_SECBYTE,
-                tendy_n64::dd::ZONE_SECTORS[physical] - 1,
+            drive.write_half(ASIC_HOST_SECBYTE, tendy_n64::dd::ZONE_SECTORS[physical] - 1);
+            send(
+                &mut drive,
+                Command::ReadSeek,
+                ((head as u16) << 12) | track as u16,
             );
-            send(&mut drive, Command::ReadSeek, ((head as u16) << 12) | track as u16);
             drive.tick(993_000 + 200_700_000 + 19_300 * 1_200);
             drive.write_half(ASIC_BM_CTL_STATUS, 0xC000);
             drive.tick(50_000 + track as u64 / 15);

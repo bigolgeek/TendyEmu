@@ -2,8 +2,8 @@
 //! when a drive is fitted, and a bus without one is the N64 exactly as it was.
 
 use tendy_n64::dd::drive::{
-    ASIC_CMD_STATUS, ASIC_CUR_TK, ASIC_DATA, ASIC_HARD_RESET, ASIC_ID,
-    ASIC_MISC, Command, C2S_BASE, DS_BASE,
+    ASIC_CMD_STATUS, ASIC_CUR_TK, ASIC_DATA, ASIC_HARD_RESET, ASIC_ID, ASIC_MISC, C2S_BASE,
+    Command, DS_BASE,
 };
 use tendy_n64::{Bus, DEFAULT_RDRAM_BYTES, N64Bus};
 
@@ -33,7 +33,11 @@ fn the_bus_carries_the_drive_registers() {
 
     // `Read Version` answers 0x0114 in `ASIC_DATA`, and the mecha line rises when it does.
     write(&mut bus, ASIC_DATA, 0x0000_0000);
-    write(&mut bus, ASIC_CMD_STATUS, u32::from(Command::ReadVersion as u16) << 16);
+    write(
+        &mut bus,
+        ASIC_CMD_STATUS,
+        u32::from(Command::ReadVersion as u16) << 16,
+    );
     assert_ne!(read(&mut bus, ASIC_CMD_STATUS) & 0x0080_0000, 0, "busy");
     bus.tick(8_000);
     let status = read(&mut bus, ASIC_CMD_STATUS);
@@ -75,5 +79,9 @@ fn a_bus_with_no_drive_is_unchanged() {
     assert_eq!(fitted & 0xFFFF_0000, 0x0059_0000, "a drive with no disk");
     bus.detach_drive();
     bus.tick(1_200);
-    assert_eq!(bus.read_u32(ASIC_CMD_STATUS), open, "and the bus is open again");
+    assert_eq!(
+        bus.read_u32(ASIC_CMD_STATUS),
+        open,
+        "and the bus is open again"
+    );
 }

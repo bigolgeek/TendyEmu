@@ -32,3 +32,5 @@
 # Virtual Boy: the V810 interpreter, cache-side helpers, PSW, interrupts and sign extension.
 crates/tendy-vb/src/v810 | ported | VirtualFriend | MIT | c6e312a929232e21e470c607071e81d15ef4ac9d | virtualfriend/src/
 crates/tendy-gnw/src/sm5a.rs | ported | MAME | BSD-3-Clause | f34f02505e32c1993c6a782b6814232cbfc74e36 | src/devices/cpu/sm510
+# 64DD: the drive — ASIC registers, commands, mecha timers, RTC.
+crates/tendy-n64/src/dd/drive.rs | ported | ares | ISC | 99a40a48677075c4b6b120ef69c656fe48fbed98 | ares/n64/dd
