@@ -8,10 +8,11 @@
 //! S4 ported `vip/{core,vram,world,util}.rs` and the standard/h-bias path of
 //! `vip/drawing/{mod,shared,normal_hbias}.rs`: the frame buffers and their swap, the display
 //! clock, drawing in eight-row blocks, the world attributes, background maps and character
-//! tables, and the shades. Affine worlds, objects, the column table and per-column brightness are
-//! S5; stereo presentation is S6. Upstream packed its registers through `bitvec` and
-//! `tartan_bitfield`; plain masks do the same job with no dependency, the way `psw.rs` and
-//! `timer.rs` replaced them.
+//! tables, and the shades. S5 ported the rest of the drawing paths — affine worlds
+//! (`drawing/affine.rs`), the four groups of objects (`drawing/obj.rs`, `object.rs`) and the two
+//! column tables with their per-column brightness (the display half of `core.rs`); stereo
+//! presentation is S6. Upstream packed its registers through `bitvec` and `tartan_bitfield`;
+//! plain masks do the same job with no dependency, the way `psw.rs` and `timer.rs` replaced them.
 //!
 //! The two native buffers hold the shade the LED panel shows at each pixel (§5): 0 is off and 1-3
 //! are the lit shades from `BRTA`-`BRTC`. They are what a frame pin hashes, never a composed RGBA
@@ -1122,8 +1123,7 @@ fn draw_affine_background(
         let pixel_y = (destination_y + i64::from(window_y)) as u32;
 
         // The row's element, wrapping inside world attribute memory as the hardware does.
-        let element =
-            BACKGROUND_MAPS_START + ((world.param_base * 2 + window_y * 16) & 0x1_FFFF);
+        let element = BACKGROUND_MAPS_START + ((world.param_base * 2 + window_y * 16) & 0x1_FFFF);
         let source_x = i32::from(vram.get_u16(element) as i16);
         let parallax_source = vram.get_u16(element + 2) as i16;
         let source_y = i32::from(vram.get_u16(element + 4) as i16);
@@ -1343,17 +1343,7 @@ fn draw_character_run(
     palette: PaletteRegister,
 ) {
     draw_character_pixels(
-        vram,
-        state,
-        left_eye,
-        x,
-        y,
-        offset_x,
-        offset_y,
-        1,
-        count,
-        character,
-        palette,
+        vram, state, left_eye, x, y, offset_x, offset_y, 1, count, character, palette,
     );
 }
 

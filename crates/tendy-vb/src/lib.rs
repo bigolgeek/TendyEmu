@@ -4,8 +4,9 @@
 //! V810 interpreter, its 1 KiB instruction cache and the exception model (`02-virtual-boy.md`
 //! §2, §4). S3 fills in the bus: 64 KiB of WRAM with its documented power-on sequence, the
 //! on-chip timer and the interrupt line it raises. S4 adds the VIP: frame buffers, worlds,
-//! background maps and shades. S7 adds the VSU, the six-channel sound unit (§2, §5). The pad and
-//! state modules follow in later slices, once their port is attributed in `docs/ports.txt`
+//! background maps and shades. S5 adds the VIP's affine worlds, its objects and the column
+//! tables' per-column brightness. S7 adds the VSU, the six-channel sound unit (§2, §5). The pad
+//! and state modules follow in later slices, once their port is attributed in `docs/ports.txt`
 //! (`02-virtual-boy.md` §11).
 
 pub mod bus;

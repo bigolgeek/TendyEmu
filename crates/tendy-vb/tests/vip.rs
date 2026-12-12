@@ -384,10 +384,10 @@ fn affine_scene() -> Bus {
 
     // Repeat is the column's brightness multiplier, and the pointer walks inwards from `CTA`: four
     // entries give the left eye's first sixteen columns repeat 1, 2, 3 and 4.
-    bus.set_u16(LEFT_COLUMN_TABLE + 4 * 2, 0x0000);
-    bus.set_u16(LEFT_COLUMN_TABLE + 3 * 2, 0x0100);
-    bus.set_u16(LEFT_COLUMN_TABLE + 2 * 2, 0x0200);
-    bus.set_u16(LEFT_COLUMN_TABLE + 1 * 2, 0x0300);
+    bus.set_u16(LEFT_COLUMN_TABLE + 8, 0x0000);
+    bus.set_u16(LEFT_COLUMN_TABLE + 6, 0x0100);
+    bus.set_u16(LEFT_COLUMN_TABLE + 4, 0x0200);
+    bus.set_u16(LEFT_COLUMN_TABLE + 2, 0x0300);
     bus.set_u16(RIGHT_COLUMN_TABLE + 64 * 2, 0x0100);
     bus.set_u16(VIP_REGISTERS + CTA, (64 << 8) | 4);
 
@@ -442,7 +442,11 @@ fn vip_affine_and_column_table() {
         "the right eye's source starts nine pixels in, and its first columns are doubled"
     );
     assert_eq!(at(left, 0, 1), 64, "the second row has no parallax");
-    assert_eq!(at(right, 0, 1), 128, "but the column table still doubles it");
+    assert_eq!(
+        at(right, 0, 1),
+        128,
+        "but the column table still doubles it"
+    );
     assert_eq!(
         at(left, 16, 111),
         192,
@@ -489,7 +493,11 @@ fn vip_affine_and_column_table() {
     run_frames(&mut bus, 2);
     let (left, _) = bus.frames();
     assert_eq!(at(left, 0, 1), 64, "the locked entry's repeat 1");
-    assert_eq!(at(left, 8, 1), 128, "still repeat 1, so the tile's own shade");
+    assert_eq!(
+        at(left, 8, 1),
+        128,
+        "still repeat 1, so the tile's own shade"
+    );
     assert_eq!(at(left, 12, 1), 128, "and no fourth-column boost");
 }
 
@@ -565,7 +573,11 @@ fn vip_objects_draw_in_both_eyes() {
         }
     }
     assert_eq!(at(left, 89, 40), 0, "nothing to the left of object 12");
-    assert_eq!(at(right, 91, 40), 0, "the right eye's object 12 starts at 110");
+    assert_eq!(
+        at(right, 91, 40),
+        0,
+        "the right eye's object 12 starts at 110"
+    );
 
     // Object 10 is visible to the left eye only, and through its palette's shade 1.
     for y in 60..68 {
@@ -573,7 +585,11 @@ fn vip_objects_draw_in_both_eyes() {
             assert_eq!(at(left, x, y), 64, "object 10 at ({x}, {y})");
         }
     }
-    assert_eq!(at(right, 200, 60), 0, "the right eye does not see object 10");
+    assert_eq!(
+        at(right, 200, 60),
+        0,
+        "the right eye does not see object 10"
+    );
 
     // Object 8 comes from the second object world, group 2, and its character is flipped.
     for y in 100..108 {
@@ -628,10 +644,14 @@ fn vip_pinned_frame_checksums_match_pins_txt() {
     assert!(!pins.is_empty(), "pins.txt must contain a frame pin");
 
     for (name, frames, expected) in pins {
-        assert_eq!(name, "synthetic_world_background", "unknown pin {name}");
+        let scene: fn() -> Bus = match name.as_str() {
+            "synthetic_world_background" => world_zero_scene,
+            "synthetic_affine_and_column_table" => affine_scene,
+            other => panic!("unknown pin {other}"),
+        };
 
         let run = || {
-            let mut bus = world_zero_scene();
+            let mut bus = scene();
             run_frames(&mut bus, frames);
             let (left, right) = bus.frames();
             let mut bytes = Vec::with_capacity(left.len() + right.len());
@@ -649,29 +669,4 @@ fn vip_pinned_frame_checksums_match_pins_txt() {
             "pin mismatch for {name} after {frames} frames"
         );
     }
-}
-
-#[test]
-#[ignore]
-fn tmp_vip_affine_perf() {
-    let mut bus = affine_scene();
-    run_frames(&mut bus, 10);
-    let start = std::time::Instant::now();
-    run_frames(&mut bus, 200);
-    let elapsed = start.elapsed();
-    println!(
-        "affine draw+show: {:.3} ms/frame",
-        elapsed.as_secs_f64() * 1000.0 / 200.0
-    );
-
-    // Drawing off: how much of that is the compose alone?
-    bus.set_u16(VIP_REGISTERS + XPCTRL, 0);
-    run_frames(&mut bus, 10);
-    let start = std::time::Instant::now();
-    run_frames(&mut bus, 200);
-    let elapsed = start.elapsed();
-    println!(
-        "affine show only: {:.3} ms/frame",
-        elapsed.as_secs_f64() * 1000.0 / 200.0
-    );
 }
