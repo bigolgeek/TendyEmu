@@ -11,7 +11,12 @@
 use tendy_core::Buttons;
 
 use crate::{
-    cart::CartRam, hardware::Hardware, v810::interrupt::InterruptRequest, vip::Vip, vsu::Vsu,
+    cart::{CartRam, HEADER_BYTES, Header},
+    hardware::Hardware,
+    state::{StateError, StateReader, StateWriter},
+    v810::interrupt::InterruptRequest,
+    vip::Vip,
+    vsu::Vsu,
 };
 
 /// The top five address bits are not decoded; the CPU mirrors the 128 MiB bus into them.
@@ -224,6 +229,67 @@ impl Bus {
     /// Loads a battery body; `Ok(true)` once the RAM holds it (`00-foundation.md` §5.2).
     pub fn load_battery_body(&mut self, bytes: &[u8]) -> Result<bool, String> {
         self.cart_ram.load(bytes)
+    }
+
+    /// Appends the bus's devices to a state blob, in `02-virtual-boy.md` §7's order: WRAM, the
+    /// VIP, the VSU, the timer, the Game Pak RAM, then the pad latch and the header copy.
+    pub(crate) fn save_state(&self, w: &mut StateWriter) {
+        w.raw(&*self.wram);
+        w.usize(self.wram_settle);
+        w.u8(self.wram_dummy_reads);
+
+        self.vip.save_state(w);
+        self.vsu.save_state(w);
+        self.hardware.timer().save_state(w);
+        self.cart_ram.save_state(w);
+        self.hardware.pad().save_state(w);
+        w.raw(&self.header_copy());
+    }
+
+    /// Restores what [`Self::save_state`] wrote.
+    ///
+    /// Everything is decoded into fresh devices and swapped in at the end, so a refused blob
+    /// leaves the machine running exactly as it was. The header copy is what ties a state to its
+    /// cartridge: a different one is [`StateError::RomMismatch`].
+    pub(crate) fn load_state(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
+        let mut wram = Box::new([0u8; WRAM_BYTES]);
+        r.raw_into(&mut *wram)?;
+        let wram_settle = r.usize()?;
+        let wram_dummy_reads = r.u8()?;
+
+        let mut vip = Vip::new();
+        vip.load_state(r)?;
+
+        let mut vsu = Vsu::new();
+        vsu.load_state(r)?;
+
+        let mut hardware = Hardware::new();
+        hardware.timer_mut().load_state(r)?;
+        let mut cart_ram = CartRam::new();
+        cart_ram.load_state(r)?;
+        hardware.pad_mut().load_state(r)?;
+
+        let mut header = [0u8; HEADER_BYTES];
+        r.raw_into(&mut header)?;
+        if header != self.header_copy() {
+            return Err(StateError::RomMismatch);
+        }
+
+        self.wram = wram;
+        self.wram_settle = wram_settle;
+        self.wram_dummy_reads = wram_dummy_reads;
+        self.vip = vip;
+        self.vsu = vsu;
+        self.hardware = hardware;
+        self.cart_ram = cart_ram;
+        Ok(())
+    }
+
+    /// The cartridge's 32 header bytes, zero when the image is too short to carry a header.
+    fn header_copy(&self) -> [u8; HEADER_BYTES] {
+        Header::parse(&self.rom)
+            .map(|header| header.bytes())
+            .unwrap_or([0; HEADER_BYTES])
     }
 
     /// A read before the settle has finished does not count as one of the eight: the RAM is not

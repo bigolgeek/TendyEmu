@@ -6,13 +6,14 @@
 //! on-chip timer and the interrupt line it raises. S4 adds the VIP: frame buffers, worlds,
 //! background maps and shades. S6 composes the two eye buffers into the boundary frame
 //! ([`stereo`]). S7 adds the VSU, the six-channel sound unit (§2, §5). S8 adds the Double-Grip
-//! pad and the Game Pak's 8 KiB battery RAM. The state module follows in a later slice, once its
-//! port is attributed in `docs/ports.txt` (`02-virtual-boy.md` §11).
+//! pad and the Game Pak's 8 KiB battery RAM. S9 adds [`state`], the 339,008-byte save state of
+//! §7, which is this crate's own layout rather than a port, so `docs/ports.txt` gains no row.
 
 pub mod bus;
 pub mod cart;
 pub mod hardware;
 pub mod pad;
+pub mod state;
 pub mod stereo;
 pub mod timer;
 pub mod v810;
@@ -22,6 +23,7 @@ pub mod vsu;
 
 pub use bus::Bus;
 pub use cart::Header;
+pub use state::{BLOB_BYTES, StateError};
 pub use v810::CpuV810;
 pub use vip::Vip;
 pub use vsu::Vsu;

@@ -5,6 +5,8 @@
 //! slot from `0xFFFFFFF0`, which the mirror maps to the last 16 bytes of the image. There is no
 //! BIOS: the cartridge is the boot device.
 
+use crate::state::{StateError, StateReader, StateWriter};
+
 /// Bytes at the end of every image: the 32-byte header plus the 512-byte exception vector table.
 pub const TAIL_BYTES: usize = 0x220;
 
@@ -83,6 +85,18 @@ impl Header {
             .unwrap_or(self.title.len());
         &self.title[..end]
     }
+
+    /// The 32 header bytes in cartridge order: the state's copy of the header
+    /// (`02-virtual-boy.md` §7), which is what ties a state to its cartridge.
+    pub fn bytes(&self) -> [u8; HEADER_BYTES] {
+        let mut bytes = [0u8; HEADER_BYTES];
+        bytes[TITLE_AT..RESERVED_AT].copy_from_slice(&self.title);
+        bytes[RESERVED_AT..MAKER_AT].copy_from_slice(&self.reserved);
+        bytes[MAKER_AT..GAME_AT].copy_from_slice(&self.maker_code);
+        bytes[GAME_AT..VERSION_AT].copy_from_slice(&self.game_code);
+        bytes[VERSION_AT] = self.version;
+        bytes
+    }
 }
 
 /// Whether `byte` is printable, non-space Shift-JIS: ASCII graphics, half-width katakana, and the
@@ -137,6 +151,16 @@ impl CartRam {
         self.bytes.fill(0);
         self.bytes[..bytes.len()].copy_from_slice(bytes);
         Ok(true)
+    }
+
+    /// Appends the 8 KiB chip (`02-virtual-boy.md` §7's Game Pak RAM row).
+    pub(crate) fn save_state(&self, w: &mut StateWriter) {
+        w.raw(&*self.bytes);
+    }
+
+    /// Restores what [`Self::save_state`] wrote.
+    pub(crate) fn load_state(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
+        r.raw_into(&mut *self.bytes)
     }
 }
 

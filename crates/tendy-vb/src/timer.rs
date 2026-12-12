@@ -6,6 +6,8 @@
 //! job with no dependency, the way `psw.rs` replaced `bitvec`. The deferred-interrupt and
 //! level-triggered behaviour are the port's.
 
+use crate::state::{StateError, StateReader, StateWriter};
+
 /// The timer ticks at the minimum interval of 20 µs, or every fifth one (100 µs), both counted
 /// in V810 clock cycles. 20 µs at 20 MHz is 400 cycles.
 const MIN_INTERVAL_CYCLES: usize = 20 * crate::CYCLES_PER_US;
@@ -149,6 +151,47 @@ impl Timer {
         }
 
         self.timer_interval = new_timer_interval;
+    }
+
+    /// Appends the timer (`02-virtual-boy.md` §7's timer row): the reload and counter, the
+    /// control bits, and both tick counters, down to the deferred interrupt.
+    pub(crate) fn save_state(&self, w: &mut StateWriter) {
+        w.u16(self.reload);
+        w.u16(self.counter);
+        w.bool(self.enabled);
+        w.bool(self.did_zero);
+        w.bool(self.interrupt_enabled);
+        w.bool(self.timer_interval);
+        w.usize(self.tick_interval_counter);
+        w.usize(self.tick_20us_counter);
+        w.bool(self.deferred_interrupt);
+        w.bool(self.interrupt_pending);
+    }
+
+    /// Restores what [`Self::save_state`] wrote.
+    pub(crate) fn load_state(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
+        let reload = r.u16()?;
+        let counter = r.u16()?;
+        let enabled = r.bool()?;
+        let did_zero = r.bool()?;
+        let interrupt_enabled = r.bool()?;
+        let timer_interval = r.bool()?;
+        let tick_interval_counter = r.usize()?;
+        let tick_20us_counter = r.usize()?;
+        let deferred_interrupt = r.bool()?;
+        let interrupt_pending = r.bool()?;
+
+        self.reload = reload;
+        self.counter = counter;
+        self.enabled = enabled;
+        self.did_zero = did_zero;
+        self.interrupt_enabled = interrupt_enabled;
+        self.timer_interval = timer_interval;
+        self.tick_interval_counter = tick_interval_counter;
+        self.tick_20us_counter = tick_20us_counter;
+        self.deferred_interrupt = deferred_interrupt;
+        self.interrupt_pending = interrupt_pending;
+        Ok(())
     }
 
     /// Run the timer for `cycles` cycles.

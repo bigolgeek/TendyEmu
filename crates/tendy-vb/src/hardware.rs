@@ -61,6 +61,26 @@ impl Hardware {
         self.pad.step(cycles);
         self.timer.step(cycles)
     }
+
+    /// The timer, for the state's section order (`02-virtual-boy.md` §7).
+    pub(crate) fn timer(&self) -> &Timer {
+        &self.timer
+    }
+
+    /// The timer, mutably.
+    pub(crate) fn timer_mut(&mut self) -> &mut Timer {
+        &mut self.timer
+    }
+
+    /// The pad, for the state's section order (`02-virtual-boy.md` §7).
+    pub(crate) fn pad(&self) -> &Pad {
+        &self.pad
+    }
+
+    /// The pad, mutably.
+    pub(crate) fn pad_mut(&mut self) -> &mut Pad {
+        &mut self.pad
+    }
 }
 
 impl Default for Hardware {
