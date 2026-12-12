@@ -173,6 +173,9 @@ pub struct Bus {
     halt_request: bool,
     /// The ARM9's clock cycles since the machine started, for the debug clock port.
     cycles: u64,
+    /// The odd ARM9 half-cycle the sound unit still owes: `cycles / 2` truncates per instruction,
+    /// and a third of this machine's instructions are an odd number of cycles.
+    sound_odd: u32,
     /// True while a DMA transfer is walking, so a transfer that programs another cannot recurse.
     dma_active: bool,
 }
@@ -207,6 +210,7 @@ impl Bus {
             spu: Spu::new(),
             halt_request: false,
             cycles: 0,
+            sound_odd: 0,
             dma_active: false,
         }
     }
@@ -818,9 +822,13 @@ impl Bus {
         };
         if side == Side::Arm9 {
             self.cycles += u64::from(cpu_cycles);
-            // The sound unit counts at the ARM7's 33.513982 MHz too, and `ticks` is already in
-            // that unit: one of its two tick calls per instruction is enough to place a sample.
-            self.with_sound(|spu, mem| spu.tick(mem, ticks));
+            // The sound unit counts at the ARM7's 33.513982 MHz too, so the ARM9's 67 MHz clocks
+            // are halved here. The odd half is carried rather than dropped: a one-cycle store would
+            // otherwise lose half its time and the unit would run almost a third slow.
+            let total = cpu_cycles + self.sound_odd;
+            self.sound_odd = total & 1;
+            let sound_ticks = total / 2;
+            self.with_sound(|spu, mem| spu.tick(mem, sound_ticks));
         }
         let flags = self.timers[side.index()].tick(ticks);
         if flags != 0 {

@@ -99,7 +99,6 @@ const CAP_CNT_MASK: u8 = 0x8F;
 /// The two channel formats that read their samples from memory.
 const PCM8: u32 = 0;
 const PCM16: u32 = 1;
-const PCM: [u32; 2] = [PCM8, PCM16];
 const ADPCM: u32 = 2;
 const PSG: u32 = 3;
 
@@ -244,8 +243,8 @@ pub struct Spu {
     adpcm_index: [u8; CHANNELS],
     adpcm_loop_index: [u8; CHANNELS],
     adpcm_toggle: [bool; CHANNELS],
-    /// The PSG channels' counters.
-    duty_cycles: [u8; DUTY_FIRST - 6],
+    /// The PSG channels' counters: six duty steps, two noise shift registers.
+    duty_cycles: [u8; NOISE_FIRST - DUTY_FIRST],
     noise_values: [u16; 2],
     /// A one-shot channel that ended with `SOUNDxCNT` bit 15 set keeps its last output here.
     held: [(i64, i64); CHANNELS],
@@ -302,7 +301,7 @@ impl Spu {
             adpcm_index: [0; CHANNELS],
             adpcm_loop_index: [0; CHANNELS],
             adpcm_toggle: [false; CHANNELS],
-            duty_cycles: [0; DUTY_FIRST - 6],
+            duty_cycles: [0; NOISE_FIRST - DUTY_FIRST],
             noise_values: [0; 2],
             held: [(0, 0); CHANNELS],
             held_on: 0,
@@ -357,6 +356,11 @@ impl Spu {
     /// One byte into a sound register, with the side effects a real store has: a channel starts on
     /// its enable bit's 0-to-1 edge, `SOUNDCNT`'s master enable starts every armed channel at once,
     /// and a source address written under a running channel restarts it.
+    ///
+    /// Each register keeps its live bits and replaces only the byte being stored; a byte store is
+    /// not `OR`-ed into the field the way treating the value as a mask would (GBATEK's byte-wide
+    /// register ports). The mask and value are split here for that reason, as upstream's
+    /// `writeSoundCnt(mask, value)` does.
     pub fn write8(&mut self, mem: &mut SoundMem, offset: usize, value: u8) {
         if !Self::owns(offset) {
             return;
@@ -364,35 +368,45 @@ impl Spu {
         if offset < CONTROL_BASE {
             let relative = offset - REG_BASE;
             let channel = relative / CHANNEL_STRIDE;
-            let mask = u32::from(value) << (8 * (relative & 3));
+            let shift = 8 * (relative & 3);
+            let mask = 0xFFu32 << shift;
+            let value = u32::from(value) << shift;
             match relative % CHANNEL_STRIDE {
-                0..=3 => self.write_sound_cnt(mem, channel, mask),
-                0x4..=0x7 => self.write_sound_sad(mem, channel, mask),
-                0x8 | 0x9 => self.write_sound_tmr(channel, mask as u16),
-                0xA | 0xB => self.write_sound_pnt(channel, mask as u16),
-                _ => self.write_sound_len(channel, mask),
+                0..=3 => self.write_sound_cnt(mem, channel, mask, value),
+                0x4..=0x7 => self.write_sound_sad(mem, channel, mask, value),
+                0x8 | 0x9 => self.write_sound_tmr(channel, mask as u16, value as u16),
+                0xA | 0xB => self.write_sound_pnt(channel, mask as u16, value as u16),
+                _ => self.write_sound_len(channel, mask, value),
             }
             return;
         }
+        let shift = 8 * (offset & 1);
         match offset {
             0x500 | 0x501 => {
-                self.write_main_sound_cnt(mem, u16::from(value) << (8 * (offset & 1)))
+                self.write_main_sound_cnt(mem, 0xFFu16 << shift, u16::from(value) << shift)
             }
-            0x504 | 0x505 => self.write_sound_bias(u16::from(value) << (8 * (offset & 1))),
+            0x504 | 0x505 => self.write_sound_bias(0xFFu16 << shift, u16::from(value) << shift),
             0x508 => self.write_snd_cap_cnt(0, value),
             0x509 => self.write_snd_cap_cnt(1, value),
-            0x510..=0x513 => self.write_snd_cap_dad(0, u32::from(value) << (8 * (offset & 3))),
-            0x514 | 0x515 => self.write_snd_cap_len(0, u16::from(value) << (8 * (offset & 1))),
-            0x518..=0x51B => self.write_snd_cap_dad(1, u32::from(value) << (8 * (offset & 3))),
-            0x51C | 0x51D => self.write_snd_cap_len(1, u16::from(value) << (8 * (offset & 1))),
+            0x510..=0x513 => {
+                let shift = 8 * (offset & 3);
+                self.write_snd_cap_dad(0, 0xFFu32 << shift, u32::from(value) << shift)
+            }
+            0x514 | 0x515 => self.write_snd_cap_len(0, 0xFFu16 << shift, u16::from(value) << shift),
+            0x518..=0x51B => {
+                let shift = 8 * (offset & 3);
+                self.write_snd_cap_dad(1, 0xFFu32 << shift, u32::from(value) << shift)
+            }
+            0x51C | 0x51D => self.write_snd_cap_len(1, 0xFFu16 << shift, u16::from(value) << shift),
             _ => {}
         }
     }
 
     /// `SOUNDxCNT`: start the channel on the enable bit's rising edge when its source is valid.
-    fn write_sound_cnt(&mut self, mem: &mut SoundMem, channel: usize, mask: u32) {
-        let enable = self.sound_cnt[channel] & START == 0 && mask & START != 0;
-        self.sound_cnt[channel] = (self.sound_cnt[channel] & !(mask & CNT_MASK)) | (mask & CNT_MASK);
+    fn write_sound_cnt(&mut self, mem: &mut SoundMem, channel: usize, mask: u32, value: u32) {
+        let enable = self.sound_cnt[channel] & START == 0 && value & START != 0;
+        let mask = mask & CNT_MASK;
+        self.sound_cnt[channel] = (self.sound_cnt[channel] & !mask) | (value & mask);
         let format = (self.sound_cnt[channel] >> FORMAT_SHIFT) & 3;
         if enable
             && self.main_sound_cnt & MASTER_ENABLE != 0
@@ -405,9 +419,9 @@ impl Spu {
     }
 
     /// `SOUNDxSAD`: a new source address restarts a running channel of a memory format.
-    fn write_sound_sad(&mut self, mem: &mut SoundMem, channel: usize, mask: u32) {
+    fn write_sound_sad(&mut self, mem: &mut SoundMem, channel: usize, mask: u32, value: u32) {
         let mask = mask & SAD_MASK;
-        self.sound_sad[channel] = (self.sound_sad[channel] & !mask) | (mask);
+        self.sound_sad[channel] = (self.sound_sad[channel] & !mask) | (value & mask);
         if (self.sound_cnt[channel] >> FORMAT_SHIFT) & 3 == PSG {
             return;
         }
@@ -422,26 +436,26 @@ impl Spu {
     }
 
     /// `SOUNDxTMR` and `SOUNDxPNT` are plain storage: the timer reloads, the loop point in words.
-    fn write_sound_tmr(&mut self, channel: usize, mask: u16) {
-        self.sound_tmr[channel] = (self.sound_tmr[channel] & !mask) | mask;
+    fn write_sound_tmr(&mut self, channel: usize, mask: u16, value: u16) {
+        self.sound_tmr[channel] = (self.sound_tmr[channel] & !mask) | (value & mask);
     }
 
-    fn write_sound_pnt(&mut self, channel: usize, mask: u16) {
-        self.sound_pnt[channel] = (self.sound_pnt[channel] & !mask) | mask;
+    fn write_sound_pnt(&mut self, channel: usize, mask: u16, value: u16) {
+        self.sound_pnt[channel] = (self.sound_pnt[channel] & !mask) | (value & mask);
     }
 
     /// `SOUNDxLEN`: the buffer's length in words past the loop point.
-    fn write_sound_len(&mut self, channel: usize, mask: u32) {
+    fn write_sound_len(&mut self, channel: usize, mask: u32, value: u32) {
         let mask = mask & LEN_MASK;
-        self.sound_len[channel] = (self.sound_len[channel] & !mask) | mask;
+        self.sound_len[channel] = (self.sound_len[channel] & !mask) | (value & mask);
     }
 
     /// `SOUNDCNT`: the master enable's rising edge starts every armed channel, its falling edge
     /// stops all of them.
-    fn write_main_sound_cnt(&mut self, mem: &mut SoundMem, mask: u16) {
-        let enable = self.main_sound_cnt & MASTER_ENABLE == 0 && mask & MASTER_ENABLE != 0;
+    fn write_main_sound_cnt(&mut self, mem: &mut SoundMem, mask: u16, value: u16) {
+        let enable = self.main_sound_cnt & MASTER_ENABLE == 0 && value & MASTER_ENABLE != 0;
         let mask = mask & MAIN_CNT_MASK;
-        self.main_sound_cnt = (self.main_sound_cnt & !mask) | mask;
+        self.main_sound_cnt = (self.main_sound_cnt & !mask) | (value & mask);
         if enable {
             for channel in 0..CHANNELS {
                 let format = (self.sound_cnt[channel] >> FORMAT_SHIFT) & 3;
@@ -458,9 +472,9 @@ impl Spu {
     }
 
     /// `SOUNDBIAS`: bits 0-9, the pedestal the DAC's signed samples are added to.
-    fn write_sound_bias(&mut self, mask: u16) {
+    fn write_sound_bias(&mut self, mask: u16, value: u16) {
         let mask = mask & BIAS_MASK;
-        self.sound_bias = (self.sound_bias & !mask) | mask;
+        self.sound_bias = (self.sound_bias & !mask) | (value & mask);
     }
 
     /// `SNDCAPxCNT`: the start bit's rising edge resets the write pointer and the sample clock.
@@ -473,16 +487,16 @@ impl Spu {
     }
 
     /// `SNDCAPxDAD`: a new destination restarts the capture from its beginning.
-    fn write_snd_cap_dad(&mut self, channel: usize, mask: u32) {
+    fn write_snd_cap_dad(&mut self, channel: usize, mask: u32, value: u32) {
         let mask = mask & SAD_MASK;
-        self.snd_cap_dad[channel] = (self.snd_cap_dad[channel] & !mask) | mask;
+        self.snd_cap_dad[channel] = (self.snd_cap_dad[channel] & !mask) | (value & mask);
         self.snd_cap_current[channel] = self.snd_cap_dad[channel];
         self.snd_cap_timers[channel] = self.sound_tmr[1 + (channel << 1)];
     }
 
     /// `SNDCAPxLEN`: the buffer's length in words.
-    fn write_snd_cap_len(&mut self, channel: usize, mask: u16) {
-        self.snd_cap_len[channel] = (self.snd_cap_len[channel] & !mask) | mask;
+    fn write_snd_cap_len(&mut self, channel: usize, mask: u16, value: u16) {
+        self.snd_cap_len[channel] = (self.snd_cap_len[channel] & !mask) | (value & mask);
     }
 
     /// Put a channel into its start state: the pointer at its source, the timer at its reload, and
@@ -552,9 +566,8 @@ impl Spu {
                 overflow = self.sound_timers[channel] < self.sound_tmr[channel];
                 match format {
                     PCM8 | PCM16 => {
-                        self.sound_current[channel] = self
-                            .sound_current[channel]
-                            .wrapping_add(1 + format);
+                        self.sound_current[channel] =
+                            self.sound_current[channel].wrapping_add(1 + format);
                     }
                     ADPCM => self.advance_adpcm(mem, channel),
                     _ => self.advance_psg(channel),
@@ -562,8 +575,7 @@ impl Spu {
                 // The end of the buffer: repeat from the loop point, or stop.
                 if format != PSG && self.past_end(channel) {
                     if (self.sound_cnt[channel] >> REPEAT_SHIFT) & 3 == 1 {
-                        self.sound_current[channel] = self
-                            .sound_sad[channel]
+                        self.sound_current[channel] = self.sound_sad[channel]
                             .wrapping_add(u32::from(self.sound_pnt[channel]).wrapping_mul(4));
                         if format == ADPCM {
                             self.adpcm_value[channel] = self.adpcm_loop_value[channel];
@@ -628,13 +640,8 @@ impl Spu {
 
                 // The capture takes the mixer as it stands, clamped to the 24-bit headroom
                 // upstream allows, and writes PCM16 or PCM8 from it.
-                let mut sample = if unit == 0 { mixer_left } else { mixer_right };
-                if sample > 0x7F_FFFF {
-                    sample = 0x7F_FFFF;
-                }
-                if sample < -0x80_0000 {
-                    sample = -0x80_0000;
-                }
+                let sample = if unit == 0 { mixer_left } else { mixer_right };
+                let sample = sample.clamp(-0x80_0000, 0x7F_FFFF);
                 if self.snd_cap_cnt[unit] & 0x08 != 0 {
                     mem.write8(self.snd_cap_current[unit], (sample >> 16) as u8);
                     self.snd_cap_current[unit] = self.snd_cap_current[unit].wrapping_add(1);
@@ -724,8 +731,7 @@ impl Spu {
     /// One IMA-ADPCM nibble: the step table scaled by the nibble's four bits, added or subtracted,
     /// then the index moves by the three low bits (GBATEK, *IMA-ADPCM Format*).
     fn advance_adpcm(&mut self, mem: &mut SoundMem, channel: usize) {
-        let loop_at = self
-            .sound_sad[channel]
+        let loop_at = self.sound_sad[channel]
             .wrapping_add(u32::from(self.sound_pnt[channel]).wrapping_mul(4));
         if self.sound_current[channel] == loop_at && !self.adpcm_toggle[channel] {
             self.adpcm_loop_value[channel] = self.adpcm_value[channel];
@@ -772,10 +778,7 @@ impl Spu {
         self.out_acc += 1.0;
         while self.out_acc >= step {
             self.out_acc -= step;
-            self.push_sample(
-                f32::from(left) / 32_768.0,
-                f32::from(right) / 32_768.0,
-            );
+            self.push_sample(f32::from(left) / 32_768.0, f32::from(right) / 32_768.0);
         }
     }
 
@@ -943,7 +946,8 @@ impl Spu {
         }
         self.adpcm_index.copy_from_slice(&bytes[at..at + CHANNELS]);
         at += CHANNELS;
-        self.adpcm_loop_index.copy_from_slice(&bytes[at..at + CHANNELS]);
+        self.adpcm_loop_index
+            .copy_from_slice(&bytes[at..at + CHANNELS]);
         at += CHANNELS;
         for index in 0..CHANNELS {
             self.adpcm_toggle[index] = bytes[at + index] & 1 != 0;

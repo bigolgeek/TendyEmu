@@ -112,10 +112,7 @@ fn channel_mix(data: i64, volume: u32, pan: u32) -> (i64, i64) {
     if pan == 127 {
         pan += 1;
     }
-    (
-        (value * (128 - pan) / 128) >> 3,
-        (value * pan / 128) >> 3,
-    )
+    ((value * (128 - pan) / 128) >> 3, (value * pan / 128) >> 3)
 }
 
 /// A mixer sum as the DAC hands it out: `SOUNDCNT`'s master volume, eight fractional bits dropped,
@@ -156,7 +153,11 @@ fn the_psg_duty_wave_is_one_high_step_in_eight() {
     for (index, frame) in out.chunks(2).enumerate() {
         // The positive rail is 255/512, not 256/512: the pan step and the eight-bit drop both
         // truncate, which is why a full-scale high step is 16,320 and not 16,384.
-        let want = if index == 7 { 16_320.0 / 32_768.0 } else { -0.5 };
+        let want = if index == 7 {
+            16_320.0 / 32_768.0
+        } else {
+            -0.5
+        };
         assert_eq!(frame, [want, want], "duty step {index}");
     }
 }
@@ -170,7 +171,11 @@ fn the_noise_channel_runs_the_documented_lfsr() {
     arm(&mut nds, 14, cnt(3, 127, 64), 0, EVERY_SAMPLE, 4);
 
     let out = samples(&mut nds, 4);
-    assert_eq!(out[0], 16_320.0 / 32_768.0, "the +rail keeps 255 of its 256 steps");
+    assert_eq!(
+        out[0],
+        16_320.0 / 32_768.0,
+        "the +rail keeps 255 of its 256 steps"
+    );
     assert_eq!(out[2], -0.5);
     assert_eq!(out[4], -0.5);
     assert_eq!(out[6], -0.5);
@@ -222,7 +227,7 @@ fn the_capture_unit_writes_the_mixer_into_main_ram() {
     let mut nds = sound_machine();
     pcm16(&mut nds, &[1000, 2000]);
     arm(&mut nds, 0, cnt(1, 127, 64), SAMPLES, EVERY_SAMPLE, 4);
-    write16(&mut nds, 0x408, EVERY_SAMPLE);
+    write16(&mut nds, 0x418, EVERY_SAMPLE);
     write32(&mut nds, SNDCAP0DAD, CAPTURE);
     write32(&mut nds, SNDCAP0LEN, 4);
     write8(&mut nds, SNDCAP0CNT, 0x80);
@@ -245,20 +250,20 @@ fn the_microphone_level_reaches_the_codecs_sixth_channel() {
 
     // Device 2, then the channel-6 command and two clocks.
     write16(&mut nds, 0x1C0, 0x8000 | 0x0800 | 2 << 8);
-    write8(&mut nds, 0x1C1, 0x60);
-    write8(&mut nds, 0x1C1, 0);
+    write8(&mut nds, 0x1C2, 0x60);
+    write8(&mut nds, 0x1C2, 0);
     nds.bus().set_side(Side::Arm7);
-    assert_eq!(nds.bus().read8(IO + 0x1C1), 0x64);
-    write8(&mut nds, 0x1C1, 0);
+    assert_eq!(nds.bus().read8(IO + 0x1C2), 0x64);
+    write8(&mut nds, 0x1C2, 0);
     nds.bus().set_side(Side::Arm7);
-    assert_eq!(nds.bus().read8(IO + 0x1C1), 0x00);
+    assert_eq!(nds.bus().read8(IO + 0x1C2), 0x00);
 
     // Silence is a zero reading.
     nds.set_microphone(0);
-    write8(&mut nds, 0x1C1, 0x60);
-    write8(&mut nds, 0x1C1, 0);
+    write8(&mut nds, 0x1C2, 0x60);
+    write8(&mut nds, 0x1C2, 0);
     nds.bus().set_side(Side::Arm7);
-    assert_eq!(nds.bus().read8(IO + 0x1C1), 0);
+    assert_eq!(nds.bus().read8(IO + 0x1C2), 0);
 }
 
 #[test]
@@ -308,7 +313,10 @@ fn the_mixed_output_is_the_hand_computed_sum() {
 
     // The chain's simple case, pinned so the helpers below are the same arithmetic the tests above
     // already checked by hand.
-    assert_eq!(dac(channel_mix(1000, 127, 64).0, 127, 512), 448.0 / 32_768.0);
+    assert_eq!(
+        dac(channel_mix(1000, 127, 64).0, 127, 512),
+        448.0 / 32_768.0
+    );
 
     let out = samples(&mut nds, 4);
     let duty = channel_mix(-0x7FFF, 20, 96);
