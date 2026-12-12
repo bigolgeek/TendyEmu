@@ -16,13 +16,19 @@
 
 pub mod boot;
 pub mod bus;
+pub mod cart;
 pub mod debug_text;
 pub mod dma;
 pub mod header;
 pub mod ipc;
 pub mod irq;
+pub mod rtc;
+pub mod save;
+pub mod spi;
 pub mod timers;
 
 pub use boot::{LOADED_HEADER, Nds};
 pub use bus::{Bus, MAIN_RAM_BASE, MAIN_RAM_BYTES, MAIN_RAM_WINDOW};
+pub use cart::Cart;
 pub use header::{Header, HeaderError, Segment};
+pub use save::Chip;
