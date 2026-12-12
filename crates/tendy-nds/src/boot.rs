@@ -231,16 +231,22 @@ impl Machine for Nds {
     }
 
     fn run_frame(&mut self) -> u32 {
+        // One scanline at a time, ARM9 then ARM7, so a handshake inside a line is possible once
+        // IPC lands (S3). Neither CPU has an I/O map to stall on yet.
         let mut arm9 = 0;
-        while arm9 < ARM9_CYCLES_PER_LINE * LINES_PER_FRAME {
-            arm9 += self.cpu9.step(&mut self.bus);
-        }
-        let mut arm7 = 0;
-        while arm7 < ARM7_CYCLES_PER_LINE * LINES_PER_FRAME {
-            arm7 += self.cpu7.step(&mut self.bus);
+        for _ in 0..LINES_PER_FRAME {
+            let mut arm9_line = 0;
+            while arm9_line < ARM9_CYCLES_PER_LINE {
+                arm9_line += self.cpu9.step(&mut self.bus);
+            }
+            arm9 += arm9_line;
+            let mut arm7_line = 0;
+            while arm7_line < ARM7_CYCLES_PER_LINE {
+                arm7_line += self.cpu7.step(&mut self.bus);
+            }
         }
         self.frames += 1;
-        ARM9_CYCLES_PER_LINE * LINES_PER_FRAME
+        arm9
     }
 
     fn frames(&self) -> u64 {
