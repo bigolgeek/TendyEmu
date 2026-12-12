@@ -9,7 +9,7 @@
 //! hand-assembled tone that also writes one lit pixel into the frame buffer. No ROM is committed.
 
 use tendy_core::state::{HEADER_LEN, MAGIC, VERSION, unwrap, wrap};
-use tendy_core::{SystemKind, crc32};
+use tendy_core::{Machine, SystemKind, crc32};
 use tendy_pm::machine::{STATE_LEN, STATE_MAGIC, STATE_VERSION};
 use tendy_pm::{FRAME_HEIGHT, FRAME_WIDTH, Pm};
 
@@ -82,7 +82,9 @@ fn state_round_trips_5k() {
 
     let blob = run.save_state();
     assert_eq!(blob.len(), STATE_LEN);
-    assert!(STATE_LEN > 5_000 && STATE_LEN < 20_000, "the spec's '5k' is the order of it");
+    // Spec §7 guessed ~5 KiB; the exact blob is 13,110 because the LCD carries both its display
+    // memory and the panel it last produced, which is what makes a resume exact.
+    assert_eq!(STATE_LEN, 13_110, "the whole-console state is 13,110 bytes");
     assert_eq!(&blob[..4], &STATE_MAGIC);
     assert_eq!(
         u16::from_le_bytes([blob[4], blob[5]]),
@@ -103,8 +105,10 @@ fn state_round_trips_5k() {
         drain(&mut run, &mut want_audio);
     }
 
-    // The resumed run: a fresh console, the blob, the same twenty frames.
+    // The resumed run: a fresh console, the battery's current body, the blob, the same twenty
+    // frames. The state must not roll the battery back to what it held when the state was taken.
     let mut resumed = Pm::new(&rom).expect("a second console");
+    resumed.load_battery_body(&body, 0).expect("the battery file loads");
     resumed.load_state(&blob).expect("the blob loads");
     assert_eq!(resumed.frames(), 40);
     assert_eq!(
@@ -133,7 +137,7 @@ fn state_round_trips_5k() {
     assert_eq!(frame.height, FRAME_HEIGHT as u32);
 
     // The shared container: tag, header, CRC, and a refusal for a different system.
-    let raw = wrap(&blob, SystemKind::PokemonMini);
+    let raw = wrap(SystemKind::PokemonMini, &blob);
     assert_eq!(&raw[..4], MAGIC);
     assert_eq!(u16::from_le_bytes([raw[4], raw[5]]), VERSION);
     assert_eq!(&raw[6..10], SystemKind::PokemonMini.tag());

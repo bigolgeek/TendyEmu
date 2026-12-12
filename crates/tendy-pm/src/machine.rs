@@ -299,7 +299,7 @@ impl Pm {
             lcd: Lcd::new(),
             audio: Audio::new(),
             port: Port::default(),
-            user_bios: bios.bytes() != Bios::free().bytes(),
+            user_bios,
             rom_crc: tendy_core::crc32(rom),
             title,
             canvas: vec![0; FRAME_WIDTH * FRAME_HEIGHT * 4],
