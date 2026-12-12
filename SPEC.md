@@ -60,7 +60,7 @@ history**: code is imported into it file by file, cleaned of local paths and int
 | Super NES | `.sfc` `.smc` `.swc` `.fig` | coprocessor boards are refused by name, as today |
 | Nintendo 64 | `.z64` `.v64` `.n64` `.rom` | byte order normalised on load; 4 or 8 MiB RDRAM |
 | Virtual Boy | `.vb` `.vboy` | stereo presentation, no firmware |
-| Game & Watch | `.gnw` | raw MCU dump, user supplied; six models in v1 |
+| Game & Watch | `.gnw` | raw MCU dump, user supplied; sixteen models in v1 (six SM5A/SM510, ten SM511) |
 | Pokemon Mini | `.min` | FreeBIOS ships; `.minc` refused |
 | Nintendo DS | `.nds` `.srl` | DS mode; DSi is a later phase |
 | GameCube | `.iso` `.gcm` `.rvz` | Wii refused by name; IPL optional |
