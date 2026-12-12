@@ -9,8 +9,6 @@ pub mod watch;
 
 /// Which core runs a file. Game Boy, Color and Super Game Boy share `Gb`: one core runs all three,
 /// and the model is a core setting chosen as today (SPEC §4).
-///
-/// Tag `"GC  "` is reserved for a future GameCube variant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SystemKind {
     /// `tendy-gb`: DMG, CGB, SGB.
@@ -23,16 +21,32 @@ pub enum SystemKind {
     Snes,
     /// `tendy-n64`.
     N64,
+    /// `tendy-vb`.
+    VirtualBoy,
+    /// `tendy-gnw`.
+    GameAndWatch,
+    /// `tendy-pm`.
+    PokemonMini,
+    /// `tendy-nds`.
+    Nds,
+    /// `tendy-gc`.
+    Gc,
 }
 
 impl SystemKind {
-    /// Every system, in menu order.
-    pub const ALL: [SystemKind; 5] = [
+    /// Every system, in menu order: the five shipping systems keep their positions, the new ones
+    /// follow in build order (00-foundation §1).
+    pub const ALL: [SystemKind; 10] = [
         SystemKind::Gb,
         SystemKind::Gba,
         SystemKind::Nes,
         SystemKind::Snes,
         SystemKind::N64,
+        SystemKind::VirtualBoy,
+        SystemKind::GameAndWatch,
+        SystemKind::PokemonMini,
+        SystemKind::Nds,
+        SystemKind::Gc,
     ];
 
     /// The four bytes a save-state container stores for this system (DESIGN §2.7).
@@ -43,6 +57,11 @@ impl SystemKind {
             SystemKind::Nes => *b"NES ",
             SystemKind::Snes => *b"SNES",
             SystemKind::N64 => *b"N64 ",
+            SystemKind::VirtualBoy => *b"VB  ",
+            SystemKind::GameAndWatch => *b"GNW ",
+            SystemKind::PokemonMini => *b"PM  ",
+            SystemKind::Nds => *b"DS  ",
+            SystemKind::Gc => *b"GC  ",
         }
     }
 
@@ -51,7 +70,8 @@ impl SystemKind {
         SystemKind::ALL.into_iter().find(|s| s.tag() == tag)
     }
 
-    /// Settings section, folder and keys-file name: `gb`, `gba`, `nes`, `snes`, `n64`.
+    /// Settings section, folder and keys-file name: `gb`, `gba`, `nes`, `snes`, `n64`, and the new
+    /// systems' own keys.
     pub const fn key(self) -> &'static str {
         match self {
             SystemKind::Gb => "gb",
@@ -59,6 +79,11 @@ impl SystemKind {
             SystemKind::Nes => "nes",
             SystemKind::Snes => "snes",
             SystemKind::N64 => "n64",
+            SystemKind::VirtualBoy => "vb",
+            SystemKind::GameAndWatch => "gnw",
+            SystemKind::PokemonMini => "pm",
+            SystemKind::Nds => "ds",
+            SystemKind::Gc => "gc",
         }
     }
 
@@ -70,6 +95,11 @@ impl SystemKind {
             SystemKind::Nes => "NES",
             SystemKind::Snes => "Super NES",
             SystemKind::N64 => "Nintendo 64",
+            SystemKind::VirtualBoy => "Virtual Boy",
+            SystemKind::GameAndWatch => "Game & Watch",
+            SystemKind::PokemonMini => "Pokemon Mini",
+            SystemKind::Nds => "Nintendo DS",
+            SystemKind::Gc => "GameCube",
         }
     }
 
@@ -82,7 +112,12 @@ impl SystemKind {
             SystemKind::Gba => Some(*b"GBAG"),
             SystemKind::Nes => Some(*b"NESS"),
             SystemKind::Snes => Some(*b"SNST"),
-            SystemKind::N64 => None,
+            SystemKind::N64
+            | SystemKind::VirtualBoy
+            | SystemKind::GameAndWatch
+            | SystemKind::PokemonMini
+            | SystemKind::Nds
+            | SystemKind::Gc => None,
         }
     }
 }
@@ -119,8 +154,8 @@ impl<'a> Frame<'a> {
     }
 }
 
-/// The logical pad (SPEC §5): D-pad, A B X Y, L R, Start, Select, C-buttons, Z, one bit each.
-/// Each core maps it to its own pad (DESIGN §2.5).
+/// The logical pad (SPEC §5): D-pad, A B X Y, L R, Start, Select, C-buttons, Z and the Virtual
+/// Boy's right D-pad, one bit each. Each core maps it to its own pad (DESIGN §2.5).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Buttons(pub u32);
 
@@ -161,9 +196,17 @@ impl Buttons {
     pub const C_RIGHT: Buttons = Buttons(1 << 15);
     /// Z trigger (N64).
     pub const Z: Buttons = Buttons(1 << 16);
+    /// Right D-pad up (Virtual Boy's second pad).
+    pub const R_UP: Buttons = Buttons(1 << 17);
+    /// Right D-pad down (Virtual Boy's second pad).
+    pub const R_DOWN: Buttons = Buttons(1 << 18);
+    /// Right D-pad left (Virtual Boy's second pad).
+    pub const R_LEFT: Buttons = Buttons(1 << 19);
+    /// Right D-pad right (Virtual Boy's second pad).
+    pub const R_RIGHT: Buttons = Buttons(1 << 20);
 
     /// Every button with the name the keys file uses, in settings order.
-    pub const ALL: [(Buttons, &'static str); 17] = [
+    pub const ALL: [(Buttons, &'static str); 21] = [
         (Buttons::UP, "up"),
         (Buttons::DOWN, "down"),
         (Buttons::LEFT, "left"),
@@ -181,6 +224,10 @@ impl Buttons {
         (Buttons::C_LEFT, "c_left"),
         (Buttons::C_RIGHT, "c_right"),
         (Buttons::Z, "z"),
+        (Buttons::R_UP, "r_up"),
+        (Buttons::R_DOWN, "r_down"),
+        (Buttons::R_LEFT, "r_left"),
+        (Buttons::R_RIGHT, "r_right"),
     ];
 
     /// Whether every bit of `other` is pressed.
@@ -262,11 +309,23 @@ pub enum Capability {
     ControllerPak = 25,
     /// Memory card storage.
     MemoryCard = 26,
+    /// Stereo presentation (Virtual Boy).
+    Stereo3d = 27,
+    /// A touchscreen on the lower panel (DS).
+    Touchscreen = 28,
+    /// Two screens with a selectable layout (DS).
+    DualScreen = 29,
+    /// A microphone input level (DS).
+    Microphone = 30,
+    /// e-Reader card scans (a GBA add-on).
+    CardScan = 31,
+    /// A 64DD disk image (an N64 add-on).
+    DiskImage = 32,
 }
 
-/// A set of capabilities, one bit per `Capability` discriminant.
+/// A set of capabilities, one bit per `Capability` discriminant. Values 0-32 need 33 bits.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct Capabilities(pub u32);
+pub struct Capabilities(pub u64);
 
 impl Capabilities {
     /// No capability.
@@ -274,13 +333,27 @@ impl Capabilities {
 
     /// The set plus `cap`.
     pub const fn with(self, cap: Capability) -> Capabilities {
-        Capabilities(self.0 | (1 << cap as u32))
+        Capabilities(self.0 | (1 << cap as u64))
     }
 
     /// Whether `cap` is in the set.
     pub const fn has(self, cap: Capability) -> bool {
-        (self.0 & (1 << cap as u32)) != 0
+        (self.0 & (1 << cap as u64)) != 0
     }
+}
+
+/// How a stereo core presents its two eye pictures (Virtual Boy, 02 §5).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Stereo {
+    /// Both eyes in one picture, red and cyan.
+    #[default]
+    Anaglyph,
+    /// The two eye pictures side by side.
+    SideBySide,
+    /// The left eye picture only.
+    LeftEye,
+    /// The right eye picture only.
+    RightEye,
 }
 
 /// What the status bar, per-game settings and cheat files key on.
@@ -292,6 +365,98 @@ pub struct CartIdentity {
     /// CRC-32 (IEEE), computed as each source computes it today (DESIGN §2.6).
     pub crc32: u32,
 }
+
+/// What an accepted e-Reader card scan contained (01 §3.5).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScanReport {
+    /// The strips decoded from the dump.
+    pub strips: u32,
+    /// Bytes of card data the dump carried.
+    pub bytes: usize,
+    /// The card's title, when its header carries one.
+    pub title: Option<String>,
+}
+
+/// Why `Machine::scan_card` refused a dump. `Display` prints the full status line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ScanError {
+    /// This system has no card scanner (every core but the e-Reader).
+    Unsupported,
+    /// The dump's size is not one of the four strip-dump sizes.
+    BadSize(usize),
+}
+
+impl fmt::Display for ScanError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ScanError::Unsupported => write!(f, "refused: this system has no card scanner"),
+            ScanError::BadSize(bytes) => write!(
+                f,
+                "refused: card scan is {bytes} bytes — not a strip dump (1872, 2912, 1344 or 2112)"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ScanError {}
+
+/// The container a 64DD disk image is held in (01 §4.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DiskFormat {
+    /// A `.ndd` image, LBAs in order.
+    Ndd,
+    /// A MAME image, in physical order.
+    Mame,
+    /// An SDK `.d64` master image.
+    D64,
+}
+
+/// What the drive holds (01 §4.5).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiskInfo {
+    /// The disk's title, from its disk ID block.
+    pub title: String,
+    /// The four ASCII bytes of the disk ID.
+    pub id: [u8; 4],
+    /// The image container.
+    pub format: DiskFormat,
+    /// The image's size in bytes.
+    pub size: u64,
+    /// Whether the disk is write-protected.
+    pub protected: bool,
+}
+
+/// What `Machine::insert_disk` accepted (01 §4.5).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiskReport {
+    /// The disk now in the drive.
+    pub disk: DiskInfo,
+    /// Whether a disk was already inserted and this one replaced it.
+    pub replaced: bool,
+}
+
+/// Why `Machine::insert_disk` refused an image. `Display` prints the full status line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DiskError {
+    /// This system has no disk drive (every core but the 64DD).
+    Unsupported,
+    /// The image's size matches neither disk container.
+    BadSize(usize),
+}
+
+impl fmt::Display for DiskError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            DiskError::Unsupported => write!(f, "refused: this system has no disk drive"),
+            DiskError::BadSize(bytes) => write!(
+                f,
+                "refused: 64DD image is 0x{bytes:X} bytes — not a disk (0x3DEC800 ndd, 0x435B0C0 MAME, or a .d64 master)"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for DiskError {}
 
 /// Why a save state was not loaded. `Display` prints the full status line.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -447,6 +612,10 @@ pub trait Machine: Any {
     /// computed from the RGBA buffer.
     fn frame_checksum(&self) -> u64;
 
+    /// Chooses how a stereo core presents its two eye pictures (Virtual Boy). Set at load and on
+    /// change; a core without stereo ignores it.
+    fn set_stereo_mode(&mut self, _mode: Stereo) {}
+
     /// Sets the rate `drain_audio` produces at, in Hz.
     fn set_sample_rate(&mut self, hz: u32);
     /// The rate `drain_audio` produces at, in Hz.
@@ -456,11 +625,23 @@ pub trait Machine: Any {
     fn drain_audio(&mut self, out: &mut [f32]) -> usize;
     /// The names of the channels `set_channel_mask` controls, bit 0 first.
     fn channel_names(&self) -> &'static [&'static str];
-    /// Mutes channels: bit n set means channel n plays.
-    fn set_channel_mask(&mut self, mask: u8);
+    /// Mutes channels: bit n set means channel n plays. The mask is wide enough for a core's whole
+    /// channel count (`u32` since the DS has 16); a core with fewer channels reads the low bits.
+    fn set_channel_mask(&mut self, mask: u32);
 
     /// The logical pad for player 1 (DESIGN §2.5). NES ports 2-4 and NES extra devices go through the NES module (DESIGN §6.1).
     fn set_buttons(&mut self, buttons: Buttons);
+    /// The touchscreen position in lower-panel pixels, `None` on release (DS).
+    fn set_touch(&mut self, _point: Option<(u16, u16)>) {}
+    /// Closes (`true`) or opens the lid: a closed lid pauses the machine and raises the lid IRQ (DS).
+    fn set_lid(&mut self, _closed: bool) {}
+    /// The microphone's input level, 0-255, one sample per frame (DS).
+    fn set_microphone(&mut self, _level: u8) {}
+    /// Accepts a decoded e-Reader strip dump (never a camera frame). The default refuses: only the
+    /// e-Reader inside `tendy-gba` scans cards.
+    fn scan_card(&mut self, _image: &[u8]) -> Result<ScanReport, ScanError> {
+        Err(ScanError::Unsupported)
+    }
 
     /// Battery-backed memory (plus RTC where the cartridge has one), or `None` when there is no battery.
     fn battery_body(&self) -> Option<Vec<u8>>;
@@ -496,6 +677,15 @@ pub trait Machine: Any {
     }
     /// Ejects and inserts the next side. Returns the new (side index, side count).
     fn next_disk_side(&mut self) -> Option<(usize, usize)> {
+        None
+    }
+    /// Inserts a whole 64DD disk image, replacing the inserted disk. The default refuses: only the
+    /// 64DD drive in `tendy-n64` takes disks.
+    fn insert_disk(&mut self, _image: Vec<u8>) -> Result<DiskReport, DiskError> {
+        Err(DiskError::Unsupported)
+    }
+    /// The 64DD disk in the drive, if any.
+    fn disk(&self) -> Option<DiskInfo> {
         None
     }
     /// The one-based NSF song the player was started with, for a tune's song row (#117). `None` for
@@ -566,6 +756,12 @@ pub trait Machine: Any {
     /// holds. Empty for a core with no such views.
     fn debug_views(&mut self) -> Vec<DebugView<'_>> {
         Vec::new()
+    }
+
+    /// Captured debug text (the DS's no$gba message ports), cleared on read. `None` for a core with
+    /// no such port.
+    fn debug_text(&mut self) -> Option<String> {
+        None
     }
 }
 
