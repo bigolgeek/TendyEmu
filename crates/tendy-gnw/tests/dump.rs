@@ -40,7 +40,7 @@ fn roms() -> Option<PathBuf> {
 }
 
 /// The dump to run out of `path`: the file itself when `GNW_ROM` named one, else the first `.gnw`
-/// in the folder whose CRC-32 is one of the six models this build runs.
+/// in the folder whose CRC-32 is one of the sixteen models this build runs.
 fn a_dump(path: &Path) -> Option<(PathBuf, Vec<u8>, &'static model::Model)> {
     if path.is_file() {
         let bytes = fs::read(path).ok()?;
@@ -74,7 +74,7 @@ fn user_dump_runs_600_frames() {
     };
     let Some((path, bytes, model)) = a_dump(&source) else {
         println!(
-            "skipped: no .gnw dump in {} has a CRC-32 this build's six models know",
+            "skipped: no .gnw dump in {} has a CRC-32 this build's sixteen models know",
             source.display()
         );
         return;

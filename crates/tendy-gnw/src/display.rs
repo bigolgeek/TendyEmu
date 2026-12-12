@@ -249,17 +249,36 @@ fn fill_rect(out: &mut [u8], width: u16, height: u16, rect: Rect, colour: [u8; 4
     }
 }
 
-/// Every panel this build draws, in the model table's order (`model::MODELS`).
+/// The six panels of §3.1's table, in `model::MODELS` order — the set S4's display tests pin.
 static PANELS: [&Panel; 6] = [&BALL, &FLAGMAN, &VERMIN, &FIRE, &JUDGE, &DONKEY_KONG];
+
+/// The ten SM511 panels, in `model::SM511_MODELS` order.
+static SM511_PANELS: [&Panel; 10] = [
+    &PINBALL,
+    &SAFE_BUSTER,
+    &MARIOS_CEMENT_FACTORY,
+    &SNOOPY,
+    &POPEYE,
+    &DONKEY_KONG_JR,
+    &MARIOS_BOMBS_AWAY,
+    &MICKEY_MOUSE,
+    &SUPER_MARIO_BROS,
+    &CLIMBER,
+];
 
 /// The panel for a `gnw.model` settings id, if this build draws it.
 pub fn panel(id: &str) -> Option<&'static Panel> {
-    PANELS.iter().copied().find(|panel| panel.id == id)
+    all_panels().find(|panel| panel.id == id)
 }
 
-/// Every panel this build draws.
+/// The six panels of §3.1's table, in model order.
 pub fn panels() -> &'static [&'static Panel] {
     &PANELS
+}
+
+/// Every panel this build draws: the six, then the SM511 ten.
+pub fn all_panels() -> impl Iterator<Item = &'static Panel> {
+    PANELS.iter().chain(SM511_PANELS.iter()).copied()
 }
 
 /// Ball (AC-01): two jugglers, the balls between them, and the score-and-time block in the upper
@@ -451,5 +470,266 @@ static DONKEY_KONG: Panel = Panel {
         Element::seg(60, 650, 360, 12, 86),
         Element::seg(420, 660, 44, 24, 87), // his foot
         Element::seg(60, 676, 48, 28, 88),  // the oil drum at the bottom left
+    ],
+};
+
+// -- The ten SM511 panels ---------------------------------------------------------------------
+//
+// Clean-room sketches, like the six above: a few printed segments per game, laid out from what
+// each panel prints, with no artwork and no dump behind them. What they are held to is structural
+// — every pin on the part, once, inside the canvas, nothing on top of anything else
+// (`tests/sm511_models.rs`). The games themselves are single-glass except Pinball and Safe Buster,
+// which keep the two glasses' 480×720 canvas.
+
+/// Pinball (PB-59): two glasses. The top prints the score, the ball, three pins, the launch lane
+/// and the flippers; the bottom the ball in play, four posts and the bumpers.
+static PINBALL: Panel = Panel {
+    id: "pinball",
+    width: DUAL_WIDTH,
+    height: DUAL_HEIGHT,
+    elements: &[
+        // -- the top glass ---------------------------------------------------------------------
+        Element::digit(24, 20, 36, 56, 0),
+        Element::digit(68, 20, 36, 56, 7),
+        Element::digit(112, 20, 36, 56, 14),
+        Element::seg(220, 120, 32, 32, 21), // the ball at the top of the table
+        Element::seg(220, 180, 32, 32, 22), // pin one
+        Element::seg(150, 240, 32, 32, 23), // pin two
+        Element::seg(290, 240, 32, 32, 24), // pin three
+        Element::seg(30, 120, 20, 180, 25), // the launch lane
+        Element::seg(60, 300, 140, 20, 26), // the left flipper
+        Element::seg(280, 300, 140, 20, 27), // the right flipper
+        // -- the bottom glass: game B's board, where the ball drains --------------------------
+        Element::digit(24, 392, 36, 56, 64),
+        Element::digit(68, 392, 36, 56, 71),
+        Element::seg(60, 600, 320, 20, 78), // the trough
+        Element::seg(200, 540, 32, 32, 79), // the ball in play
+        Element::seg(60, 480, 32, 32, 80),  // four posts
+        Element::seg(140, 480, 32, 32, 81),
+        Element::seg(220, 480, 32, 32, 82),
+        Element::seg(300, 480, 32, 32, 83),
+        Element::seg(60, 660, 140, 20, 84),  // the left bumper
+        Element::seg(280, 660, 140, 20, 85), // the right bumper
+    ],
+};
+
+/// Safe Buster (JB-63): two glasses. The top the safe and its dial, the guard and the bell; the
+/// bottom six print positions of the room the safe stands in.
+static SAFE_BUSTER: Panel = Panel {
+    id: "safe-buster",
+    width: DUAL_WIDTH,
+    height: DUAL_HEIGHT,
+    elements: &[
+        // -- the top glass ---------------------------------------------------------------------
+        Element::digit(24, 20, 36, 56, 0),
+        Element::digit(68, 20, 36, 56, 7),
+        Element::digit(112, 20, 36, 56, 14),
+        Element::seg(60, 120, 150, 60, 21),  // the safe's door
+        Element::seg(240, 120, 150, 60, 22), // the dial
+        Element::seg(60, 200, 150, 60, 23),  // the guard
+        Element::seg(240, 200, 150, 60, 24), // the alarm bell
+        Element::seg(60, 280, 150, 60, 25),  // the floor
+        Element::seg(240, 280, 150, 60, 26), // the ladder
+        // -- the bottom glass ------------------------------------------------------------------
+        Element::digit(24, 392, 36, 56, 64),
+        Element::digit(68, 392, 36, 56, 71),
+        Element::seg(60, 480, 150, 60, 78),
+        Element::seg(240, 480, 150, 60, 79),
+        Element::seg(60, 560, 150, 60, 80),
+        Element::seg(240, 560, 150, 60, 81),
+        Element::seg(60, 640, 150, 60, 82),
+        Element::seg(240, 640, 150, 60, 83),
+    ],
+};
+
+/// Mario's Cement Factory (CM-72): the score and time block, the conveyor and the truck.
+static MARIOS_CEMENT_FACTORY: Panel = Panel {
+    id: "marios-cement-factory",
+    width: SCREEN_WIDTH,
+    height: SCREEN_HEIGHT,
+    elements: &[
+        Element::digit(24, 28, 30, 48, 0),
+        Element::digit(62, 28, 30, 48, 7),
+        Element::digit(100, 28, 30, 48, 14),
+        Element::digit(540, 28, 30, 48, 21),
+        Element::digit(578, 28, 30, 48, 28),
+        Element::seg(70, 150, 80, 50, 35),  // the cement bag
+        Element::seg(210, 150, 80, 50, 36), // the hopper
+        Element::seg(350, 150, 80, 50, 37), // the truck
+        Element::seg(490, 150, 80, 50, 38), // the conveyor
+        Element::seg(70, 240, 80, 50, 39),  // Mario's arm up
+        Element::seg(210, 240, 80, 50, 40), // his arm down
+        Element::seg(350, 240, 80, 50, 41), // the pile
+        Element::seg(490, 240, 80, 50, 42), // the trick bag
+        Element::seg(70, 330, 80, 50, 43),  // level one
+        Element::seg(210, 330, 80, 50, 44), // level two
+        Element::seg(350, 330, 80, 50, 45), // the pit
+        Element::seg(490, 330, 80, 50, 46), // the lift
+    ],
+};
+
+/// Snoopy (SM-91): Snoopy, the bubbles he blows, and the alarm clock that wakes him.
+static SNOOPY: Panel = Panel {
+    id: "snoopy",
+    width: SCREEN_WIDTH,
+    height: SCREEN_HEIGHT,
+    elements: &[
+        Element::digit(24, 28, 30, 48, 0),
+        Element::digit(62, 28, 30, 48, 7),
+        Element::digit(100, 28, 30, 48, 14),
+        Element::digit(540, 28, 30, 48, 21),
+        Element::digit(578, 28, 30, 48, 28),
+        Element::seg(70, 150, 80, 50, 35),  // Snoopy on his back
+        Element::seg(210, 150, 80, 50, 36), // a big bubble
+        Element::seg(350, 150, 80, 50, 37), // the cat
+        Element::seg(490, 150, 80, 50, 38), // the alarm clock
+        Element::seg(70, 240, 80, 50, 39),  // one ear up
+        Element::seg(210, 240, 80, 50, 40), // one ear down
+        Element::seg(350, 240, 80, 50, 41), // a small bubble
+        Element::seg(490, 240, 80, 50, 42), // a small bubble
+        Element::seg(70, 330, 80, 50, 43),  // his bed
+        Element::seg(210, 330, 80, 50, 44), // the window
+    ],
+};
+
+/// Popeye (PG-92): the spinach can, Bluto's punch, Olive and the boat.
+static POPEYE: Panel = Panel {
+    id: "popeye",
+    width: SCREEN_WIDTH,
+    height: SCREEN_HEIGHT,
+    elements: &[
+        Element::digit(24, 28, 30, 48, 0),
+        Element::digit(62, 28, 30, 48, 7),
+        Element::digit(100, 28, 30, 48, 14),
+        Element::digit(540, 28, 30, 48, 21),
+        Element::digit(578, 28, 30, 48, 28),
+        Element::seg(70, 150, 80, 50, 35),  // the spinach can
+        Element::seg(210, 150, 80, 50, 36), // Popeye's pipe
+        Element::seg(350, 150, 80, 50, 37), // Bluto
+        Element::seg(490, 150, 80, 50, 38), // Olive Oyl
+        Element::seg(70, 240, 80, 50, 39),  // the punch left
+        Element::seg(210, 240, 80, 50, 40), // the punch right
+        Element::seg(350, 240, 80, 50, 41), // the boat
+        Element::seg(490, 240, 80, 50, 42), // the barrel
+        Element::seg(70, 330, 80, 50, 43),  // the heart
+        Element::seg(210, 330, 80, 50, 44), // the anchor
+    ],
+};
+
+/// Donkey Kong Jr. (CJ-93): the cage, the vines and the key.
+static DONKEY_KONG_JR: Panel = Panel {
+    id: "donkey-kong-jr",
+    width: SCREEN_WIDTH,
+    height: SCREEN_HEIGHT,
+    elements: &[
+        Element::digit(24, 28, 30, 48, 0),
+        Element::digit(62, 28, 30, 48, 7),
+        Element::digit(100, 28, 30, 48, 14),
+        Element::digit(540, 28, 30, 48, 21),
+        Element::digit(578, 28, 30, 48, 28),
+        Element::seg(70, 150, 80, 50, 35),  // Donkey Kong's cage
+        Element::seg(210, 150, 80, 50, 36), // the vine's top length
+        Element::seg(350, 150, 80, 50, 37), // its middle
+        Element::seg(490, 150, 80, 50, 38), // its bottom
+        Element::seg(70, 240, 80, 50, 39),  // the key
+        Element::seg(210, 240, 80, 50, 40), // the lock
+        Element::seg(350, 240, 80, 50, 41), // Junior's arm up
+        Element::seg(490, 240, 80, 50, 42), // his arm down
+        Element::seg(70, 330, 80, 50, 43),  // the fruit
+        Element::seg(210, 330, 80, 50, 44), // the snapjaw
+        Element::seg(350, 330, 80, 50, 45), // the spark
+        Element::seg(490, 330, 80, 50, 46), // the ladder
+    ],
+};
+
+/// Mario's Bombs Away (TB-94): the bomb, the tank, the jungle and the lit fuse.
+static MARIOS_BOMBS_AWAY: Panel = Panel {
+    id: "marios-bombs-away",
+    width: SCREEN_WIDTH,
+    height: SCREEN_HEIGHT,
+    elements: &[
+        Element::digit(24, 28, 30, 48, 0),
+        Element::digit(62, 28, 30, 48, 7),
+        Element::digit(100, 28, 30, 48, 14),
+        Element::digit(540, 28, 30, 48, 21),
+        Element::digit(578, 28, 30, 48, 28),
+        Element::seg(70, 150, 80, 50, 35),  // the bomb
+        Element::seg(210, 150, 80, 50, 36), // the tank
+        Element::seg(350, 150, 80, 50, 37), // the jungle
+        Element::seg(490, 150, 80, 50, 38), // the helicopter
+        Element::seg(70, 240, 80, 50, 39),  // the fuse, lit
+        Element::seg(210, 240, 80, 50, 40), // the guard left
+        Element::seg(350, 240, 80, 50, 41), // the guard right
+        Element::seg(490, 240, 80, 50, 42), // the river
+        Element::seg(70, 330, 80, 50, 43),  // the bridge
+    ],
+};
+
+/// Mickey Mouse (DC-95): Mickey, the bucket, Minnie and the piano.
+static MICKEY_MOUSE: Panel = Panel {
+    id: "mickey-mouse",
+    width: SCREEN_WIDTH,
+    height: SCREEN_HEIGHT,
+    elements: &[
+        Element::digit(24, 28, 30, 48, 0),
+        Element::digit(62, 28, 30, 48, 7),
+        Element::digit(100, 28, 30, 48, 14),
+        Element::digit(540, 28, 30, 48, 21),
+        Element::digit(578, 28, 30, 48, 28),
+        Element::seg(70, 150, 80, 50, 35),  // Mickey
+        Element::seg(210, 150, 80, 50, 36), // the bucket
+        Element::seg(350, 150, 80, 50, 37), // Minnie
+        Element::seg(490, 150, 80, 50, 38), // the piano
+        Element::seg(70, 240, 80, 50, 39),  // the note
+        Element::seg(210, 240, 80, 50, 40), // the stairs
+        Element::seg(350, 240, 80, 50, 41), // the door
+        Element::seg(490, 240, 80, 50, 42), // the clock
+    ],
+};
+
+/// Super Mario Bros. (YM-105): Mario, the platforms, the flagpole and the castle.
+static SUPER_MARIO_BROS: Panel = Panel {
+    id: "super-mario-bros",
+    width: SCREEN_WIDTH,
+    height: SCREEN_HEIGHT,
+    elements: &[
+        Element::digit(24, 28, 30, 48, 0),
+        Element::digit(62, 28, 30, 48, 7),
+        Element::digit(100, 28, 30, 48, 14),
+        Element::digit(540, 28, 30, 48, 21),
+        Element::digit(578, 28, 30, 48, 28),
+        Element::seg(70, 150, 80, 50, 35),  // Mario
+        Element::seg(210, 150, 80, 50, 36), // the left platform
+        Element::seg(350, 150, 80, 50, 37), // the right platform
+        Element::seg(490, 150, 80, 50, 38), // the flagpole
+        Element::seg(70, 240, 80, 50, 39),  // the goomba
+        Element::seg(210, 240, 80, 50, 40), // the koopa
+        Element::seg(350, 240, 80, 50, 41), // the coin
+        Element::seg(490, 240, 80, 50, 42), // the pipe
+        Element::seg(70, 330, 80, 50, 43),  // the castle
+    ],
+};
+
+/// Climber (DR-106): the climber, the ledges and the arrows that point the way up.
+static CLIMBER: Panel = Panel {
+    id: "climber",
+    width: SCREEN_WIDTH,
+    height: SCREEN_HEIGHT,
+    elements: &[
+        Element::digit(24, 28, 30, 48, 0),
+        Element::digit(62, 28, 30, 48, 7),
+        Element::digit(100, 28, 30, 48, 14),
+        Element::digit(540, 28, 30, 48, 21),
+        Element::digit(578, 28, 30, 48, 28),
+        Element::seg(70, 150, 80, 50, 35),  // the climber
+        Element::seg(210, 150, 80, 50, 36), // the top ledge
+        Element::seg(350, 150, 80, 50, 37), // the middle ledge
+        Element::seg(490, 150, 80, 50, 38), // the bottom ledge
+        Element::seg(70, 240, 80, 50, 39),  // the gap on the left
+        Element::seg(210, 240, 80, 50, 40), // the gap on the right
+        Element::seg(350, 240, 80, 50, 41), // the bird
+        Element::seg(490, 240, 80, 50, 42), // the arrow up
+        Element::seg(70, 330, 80, 50, 43),  // the arrow down
+        Element::seg(210, 330, 80, 50, 44), // the arrow right
     ],
 };

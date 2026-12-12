@@ -348,17 +348,14 @@ fn visible_with(row: Row, running: Option<SystemKind>, config: &Config, cabinet:
 
 const REWIND_CHOICES: [&str; 6] = ["0", "5", "10", "30", "60", "120"];
 const CONSOLE_CHOICES: [&str; 4] = ["auto", "dmg", "cgb", "sgb"];
-/// The models the `gnw.model` row offers: `auto` (the CRC names the dump) and the six this build
-/// has panels and cores for (`03-game-and-watch.md` §3.1, §7).
-const GNW_MODEL_CHOICES: [&str; 7] = [
-    "auto",
-    "ball",
-    "flagman",
-    "vermin",
-    "fire",
-    "judge",
-    "donkey-kong",
-];
+/// The models the `gnw.model` row offers: `auto` (the CRC names the dump) and every model this
+/// build has a panel and core for, straight from the table so the two cannot drift
+/// (`03-game-and-watch.md` §3.1, §7).
+fn gnw_model_choices() -> Vec<&'static str> {
+    std::iter::once("auto")
+        .chain(tendy_gnw::model::models().map(|model| model.id))
+        .collect()
+}
 const BOOT_CHOICES: [&str; 3] = ["off", "builtin", "file"];
 /// The power-on work-RAM fills (#111): this app's own documented choices, since the hardware's
 /// contents are undefined at power-up (<https://www.nesdev.org/wiki/CPU_power_up_state>).
@@ -570,7 +567,7 @@ pub fn apply(config: &mut Config, running: Option<SystemKind>, row: Row, act: Ro
         Row::FrameTime => flipped(&current).to_string(),
         Row::Rewind => next(&REWIND_CHOICES, &current, "10", direction),
         Row::Console => next(&CONSOLE_CHOICES, &current, "auto", direction),
-        Row::GnwModel => next(&GNW_MODEL_CHOICES, &current, "auto", direction),
+        Row::GnwModel => next(&gnw_model_choices(), &current, "auto", direction),
         Row::BootRom => {
             let from = boot_choice(config).to_string();
             next(&BOOT_CHOICES, &from, "off", direction)
@@ -1013,5 +1010,32 @@ mod tests {
         config.set("gb", "boot_choice", "file");
         assert!(visible(Row::BootRomFile, Some(SystemKind::Gb), &config));
         assert!(!visible(Row::BootRomFile, Some(SystemKind::Gba), &config));
+    }
+
+    #[test]
+    fn the_model_row_offers_the_whole_table() {
+        // `auto`, then every model the build has a panel and core for in table order — the six of
+        // §3.1 and the SM511 ten — and back to `auto`. The list comes from the table itself, so a
+        // model without a row here would be unreachable from the settings file.
+        let mut config = Config::new();
+        let gnw = Some(SystemKind::GameAndWatch);
+        let mut seen = vec!["auto".to_string()];
+        for _ in 0..tendy_gnw::model::models().count() + 1 {
+            assert!(apply(
+                &mut config,
+                gnw,
+                Row::GnwModel,
+                RowAct::Step(Direction::Right)
+            ));
+            seen.push(config.get("gnw", "model").unwrap_or_default().to_string());
+        }
+        let expected: Vec<String> = std::iter::once("auto".to_string())
+            .chain(
+                tendy_gnw::model::models()
+                    .map(|row| row.id.to_string())
+                    .chain(std::iter::once("auto".to_string())),
+            )
+            .collect();
+        assert_eq!(seen, expected);
     }
 }

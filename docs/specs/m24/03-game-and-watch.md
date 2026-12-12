@@ -83,11 +83,11 @@ picker, because homebrew and re-dumps exist.
 |---|---|
 | `.gnw` outside the three program-ROM sizes | `refused: <file> is not a Game & Watch dump (expected 1,856, 2,048 or 4,096 bytes)` |
 | unknown CRC, user cancels the picker | `refused: <file> is a Game & Watch dump but the model is unknown` |
-| model outside the six | `refused: <model> is not implemented in this build (six models in v1)` |
+| model outside the sixteen | `refused: <model> is not implemented in this build (sixteen models in v1)` |
 | no extension, no signature | `refused: not a recognised ROM (<file>)` |
 | archive with several `.gnw` members | existing archive rules, unchanged |
 
-The picker lists the six implemented models first, then every other model in the table as disabled rows with
+The picker lists the sixteen implemented models first, then every other model in the table as disabled rows with
 "not in this build", so a user with a 1984 dump learns why it will not run without reading a changelog.
 
 ## 4. Input mapping
@@ -233,13 +233,15 @@ ROM or artwork ships.
 | S4 | SM510 core, page/bank, Donkey Kong dual panel | `dk_two_panels_compose` | S3 | 2 |
 | S5 | states, app integration, status, gated dump test | `gnw_opens_from_the_menu` | S4 | 1 |
 | S6 | SM511 melody + ten more models | `melody_rom_plays` | S4 | 1–2 |
+| S6b | the SM511 in the machine: its state block, the Model row and the sixteen-model wording | `a_resumed_sm511_state_matches_an_uninterrupted_run` | S5, S6 | 1 |
 
 S3 is the estimate risk: five segment maps in one slice is optimistic if each needs a photo study. Split it
 by device if the first two take more than a week.
 
 ## Open questions
 
-- **Six devices or ten?** Recommended: six; Donkey Kong proves dual panel, and the next ten are table work.
+- **Six devices or ten?** Settled: sixteen. S6's table carries the ten SM511s and §3.1's picker lists
+  them all beside the six SM5A/SM510 models.
 - **User-supplied SVG backdrop in v1?** Recommended: no; it drags in a renderer and a licence question.
 - **Approximate segment maps acceptable?** Recommended: yes for v1, stated in the UI as "clean-room panel";
   exact maps need a teardown.

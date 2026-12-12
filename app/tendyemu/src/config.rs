@@ -266,6 +266,8 @@ const N64_KEYS: &[Spec] = &[
 
 /// `[gnw]`: the Game & Watch rows (`03-game-and-watch.md` §7). `model` names the model an
 /// unlisted dump runs as; `auto` lets the CRC decide, which is what a known dump uses anyway.
+/// The words are `model::models()` in table order — the six of §3.1 and the SM511 ten — and
+/// `the_gnw_model_choices_are_the_whole_table` keeps the literal and the table together.
 const GNW_KEYS: &[Spec] = &[
     spec(
         "model",
@@ -277,6 +279,16 @@ const GNW_KEYS: &[Spec] = &[
             "fire",
             "judge",
             "donkey-kong",
+            "pinball",
+            "safe-buster",
+            "marios-cement-factory",
+            "snoopy",
+            "popeye",
+            "donkey-kong-jr",
+            "marios-bombs-away",
+            "mickey-mouse",
+            "super-mario-bros",
+            "climber",
         ]),
         "auto",
     ),
@@ -1287,5 +1299,20 @@ fds_bios = \"disksys.rom\"
 
         let merged = merge_text(existing, &config);
         assert_eq!(merged, "[app]\r\n# keep\r\nscale = 6\r\n\r\n[gb]\r\n");
+    }
+
+    #[test]
+    fn the_gnw_model_choices_are_the_whole_table() {
+        // `gnw.model` is a Choice row, so a word it does not list is silently reset to `auto` on
+        // load — the app would refuse a model the build runs. The words are a literal; this keeps
+        // them the table's own list, in its order, `auto` first (`03-game-and-watch.md` §3.1, §7).
+        let spec = find(GNW_KEYS, "model").expect("gnw.model is a known key");
+        let Kind::Choice(words) = &spec.kind else {
+            panic!("gnw.model is a choice row");
+        };
+        let expected: Vec<&str> = std::iter::once("auto")
+            .chain(tendy_gnw::model::models().map(|row| row.id))
+            .collect();
+        assert_eq!(*words, expected.as_slice());
     }
 }
