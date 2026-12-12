@@ -77,6 +77,9 @@ pub const IRQ_A: u8 = 0x1C;
 /// `$202A` bit 6: the shake sensor's status, the one bit of that byte this module owns.
 pub const ACT4_SHOCK: u8 = 0x40;
 
+/// What the save state carries of the keys (`04-pokemon-mini.md` §7 allots them eight bytes).
+pub const STATE_LEN: usize = 4;
+
 /// Pad bit to interrupt number, in the order PokeMini lays the status byte out.
 const KEY_IRQS: [(u8, u8); 8] = [
     (PAD_A, IRQ_A),
@@ -191,11 +194,37 @@ impl Keys {
         if self.shock { ACT4_SHOCK } else { 0 }
     }
 
-    /// A CPU write to `$202A`: a one in bit 6 acknowledges the sensor.
+    /// Writes `$202A`: only the shock bit is this module's; the controller keeps the rest of the
+    /// byte.
     pub fn write_act4(&mut self, value: u8) {
         if value & ACT4_SHOCK != 0 {
             self.shock = false;
         }
+    }
+
+    /// The pad and its latches as four bytes, for a save state (`04-pokemon-mini.md` §7): `$2052`,
+    /// the sensor's last look, `$2029`, and `$202A`'s shock bit.
+    pub fn state(&self) -> [u8; STATE_LEN] {
+        [self.pad, u8::from(self.shaken), self.act3, u8::from(self.shock)]
+    }
+
+    /// Restores what [`Keys::state`] wrote, or `false` when a flag byte is not a flag.
+    pub fn load_state(&mut self, state: &[u8]) -> bool {
+        let Some(state) = state.get(..STATE_LEN) else {
+            return false;
+        };
+        let (shaken, shock) = match (state[1], state[3]) {
+            (0, 0) => (false, false),
+            (1, 0) => (true, false),
+            (0, 1) => (false, true),
+            (1, 1) => (true, true),
+            _ => return false,
+        };
+        self.pad = state[0];
+        self.shaken = shaken;
+        self.act3 = state[2];
+        self.shock = shock;
+        true
     }
 
     /// Reads a register this module owns (`$2052`, `$2029`), or returns `None` when the address
