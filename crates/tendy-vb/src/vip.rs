@@ -28,7 +28,7 @@ const FRAME_PIXELS: usize = FRAME_WIDTH * FRAME_HEIGHT;
 const FRAME_BUFFER_HEIGHT: usize = 256;
 
 /// The VIP's memory: four frame buffers, four character tables, background maps, world and
-/// object tables, all one 256 KiB space (§7).
+/// object tables, all one 256 KiB space (§2's VIP row, from upstream's memory map).
 const VRAM_BYTES: usize = 0x4_0000;
 const VRAM_MASK: u32 = VRAM_BYTES as u32 - 1;
 
@@ -852,12 +852,12 @@ fn draw_block_row(vram: &mut Vram, state: &RenderState, block: u8) {
     }
 }
 
-/// Walks the world's window and paints its background, one pixel at a time, for one eye.
+/// Walks the world's window and paints its background for one eye, a character run at a time.
 ///
 /// `block_start_y` is the first of the eight rows being drawn. The window is clipped to the block
 /// and the frame before either loop runs, rather than tested inside them: upstream skips the same
 /// rows and columns, but only after walking all of them for every block. The picture is the same;
-/// the clipping is what keeps a full-screen frame inside the 4 ms budget of `02-virtual-boy.md` §7.
+/// the clipping is what keeps a full-screen frame inside the 4 ms budget of `02-virtual-boy.md` §9.
 fn draw_normal_background(
     vram: &mut Vram,
     state: &RenderState,
