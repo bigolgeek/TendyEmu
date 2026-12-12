@@ -61,6 +61,17 @@ const WORLD_ATTRIBUTES: u32 = 0x3_D800;
 const WORLD_ATTRIBUTES_LENGTH: u32 = 32;
 const WORLD_COUNT: usize = 32;
 
+/// The 1,024 objects, each an eight-byte attribute block, and the two 512-byte column tables:
+/// the left eye's from `0x3DC00` and the right's from `0x3DE00` (§2, from the Sacred Tech
+/// Scroll's object and column table sections).
+const OBJECT_ATTRIBUTES: u32 = 0x3_E000;
+const OBJECT_ATTRIBUTES_LENGTH: u32 = 8;
+const OBJECT_COUNT: u16 = 0x400;
+/// The four groups of objects, which object worlds take one at a time from the top.
+const OBJECT_GROUPS: u16 = 4;
+const LEFT_COLUMN_TABLE: u32 = 0x3_DC00;
+const RIGHT_COLUMN_TABLE: u32 = 0x3_DE00;
+
 /// One display frame: 20 ms of the 20 MHz clock, 50 Hz (§2).
 const CYCLES_PER_MS: usize = 1000 * crate::CYCLES_PER_US;
 pub const FRAME_CYCLES: usize = 20 * CYCLES_PER_MS;
@@ -306,6 +317,40 @@ fn framebuffer_addresses(use_fb_1: bool) -> (u32, u32) {
     (left, left + FRAME_BUFFER_RIGHT_STRIDE)
 }
 
+/// One object: an 8×8 character with a place on the image, its own parallax, and which eyes see
+/// it (§2's object row, from the Sacred Tech Scroll's object attribute format).
+struct Object {
+    display_pointer_x: i16,
+    display_pointer_y: u32,
+    render_left: bool,
+    render_right: bool,
+    parallax: i16,
+    /// The attribute word that names the character and its palette and flips. Its low sixteen
+    /// bits are laid out like a background map entry, so one client decodes both.
+    character: u16,
+}
+
+impl Object {
+    /// Reads object `index` out of the object attribute table.
+    fn parse(vram: &Vram, index: u16) -> Object {
+        let base = OBJECT_ATTRIBUTES + u32::from(index % OBJECT_COUNT) * OBJECT_ATTRIBUTES_LENGTH;
+        let mut halfwords = [0u16; 4];
+        for (offset, halfword) in halfwords.iter_mut().enumerate() {
+            *halfword = vram.get_u16(base + (offset as u32) * 2);
+        }
+
+        Object {
+            display_pointer_x: sign_extend_16(halfwords[0] & 0x3FF, 10),
+            display_pointer_y: u32::from((halfwords[2] & 0xFF) as u8),
+            render_left: halfwords[1] & 0x8000 != 0,
+            render_right: halfwords[1] & 0x4000 != 0,
+            parallax: sign_extend_16(halfwords[1] & 0x3FF, 10),
+            // Bit 11 is unused; the rest is the character number, its flips and its palette.
+            character: halfwords[3] & !0x0800,
+        }
+    }
+}
+
 pub struct Vip {
     /// Where the display process is in the 20 ms frame, in cycles.
     clock: usize,
@@ -335,7 +380,11 @@ pub struct Vip {
     /// `FRMCYC`: this many extra display frames per drawn frame.
     frmcyc: u8,
 
-    /// The most recent column table entry per eye. The column table itself is S5.
+    /// `CTA`: where each eye's column table starts, the right eye's index in the high byte and
+    /// the left's in the low one.
+    column_table_start: u16,
+    /// The entry each eye's display pointer has reached. The pointer loads `CTA` for the
+    /// leftmost four columns and steps one entry inwards every four columns after that.
     last_left_column_table_index: u8,
     last_right_column_table_index: u8,
 
@@ -369,6 +418,7 @@ impl Vip {
             frmcyc: 0,
             last_left_column_table_index: 0,
             last_right_column_table_index: 0,
+            column_table_start: 0,
             sbout_high_cycles: 0,
             displaying: Displaying::None,
             in_drawing: false,
@@ -518,6 +568,13 @@ impl Vip {
             0x028 => self.render.brightness_c = value as u8,
             0x02A => self.render.led_rest_duration = value as u8,
             0x02E => self.frmcyc = (value & 0xF) as u8,
+            0x030 => {
+                // Writing `CTA` also points both display pointers at it; the next frame starts
+                // them from here in any case.
+                self.column_table_start = value;
+                self.last_left_column_table_index = value as u8;
+                self.last_right_column_table_index = (value >> 8) as u8;
+            }
             0x042 => self.write_drawing_control(value),
             0x048 => self.render.object_group_end0 = value & 0x3FF,
             0x04A => self.render.object_group_end1 = value & 0x3FF,
@@ -754,29 +811,55 @@ impl Vip {
             + u16::from(self.render.brightness_c))
             * 2)
         .min(255) as u8;
+        let brightness = [0, brightness_a, brightness_b, brightness_c];
 
-        for x in 0..FRAME_WIDTH {
-            for y in 0..FRAME_HEIGHT {
-                // Pixels are stored in columns: x's 256 rows come before x + 1's.
-                let pixel_byte_index = ((x * FRAME_BUFFER_HEIGHT + y) >> 2) as u32;
-                let bit_index = (y & 0x3) << 1;
+        // Each eye's column table says how bright that column is: one entry serves four columns,
+        // read from `CTA` inwards, unless `LOCK` pins the first entry across the whole image.
+        let mut left_index = self.column_table_start as u8;
+        let mut right_index = (self.column_table_start >> 8) as u8;
 
-                let left = (self.vram.get_u8(left_address + pixel_byte_index) >> bit_index) & 0x3;
-                let right = (self.vram.get_u8(right_address + pixel_byte_index) >> bit_index) & 0x3;
+        for group in 0..FRAME_WIDTH / 4 {
+            let left_repeat = column_repeat(&self.vram, LEFT_COLUMN_TABLE, left_index);
+            let right_repeat = column_repeat(&self.vram, RIGHT_COLUMN_TABLE, right_index);
 
-                let shade = |pixel: u8| match pixel {
-                    0 => 0,
-                    1 => brightness_a,
-                    2 => brightness_b,
-                    _ => brightness_c,
-                };
+            for x in group * 4..group * 4 + 4 {
+                for y in 0..FRAME_HEIGHT {
+                    // Pixels are stored in columns: x's 256 rows come before x + 1's.
+                    let pixel_byte_index = ((x * FRAME_BUFFER_HEIGHT + y) >> 2) as u32;
+                    let bit_index = (y & 0x3) << 1;
 
-                let index = y * FRAME_WIDTH + x;
-                self.left_frame[index] = shade(left);
-                self.right_frame[index] = shade(right);
+                    let left =
+                        (self.vram.get_u8(left_address + pixel_byte_index) >> bit_index) & 0x3;
+                    let right =
+                        (self.vram.get_u8(right_address + pixel_byte_index) >> bit_index) & 0x3;
+
+                    let index = y * FRAME_WIDTH + x;
+                    self.left_frame[index] = lighten(brightness[left as usize], left_repeat);
+                    self.right_frame[index] = lighten(brightness[right as usize], right_repeat);
+                }
+            }
+
+            if !self.lock_column_table {
+                left_index = left_index.wrapping_sub(1);
+                right_index = right_index.wrapping_sub(1);
             }
         }
+
+        self.last_left_column_table_index = left_index;
+        self.last_right_column_table_index = right_index;
     }
+}
+
+/// The `Repeat` field of one column table entry, plus one: how many times the panel lights the
+/// column, which is the column's brightness multiplier (§2's column table row).
+fn column_repeat(vram: &Vram, table: u32, index: u8) -> u16 {
+    (vram.get_u16(table + u32::from(index) * 2) >> 8) + 1
+}
+
+/// A pixel's shade after the column table has had its say: each repeat lights the pixel again, so
+/// brightness multiplies, up to the 255 the frame buffers hold.
+fn lighten(shade: u8, repeat: u16) -> u8 {
+    (u16::from(shade) * repeat).min(255) as u8
 }
 
 impl Default for Vip {
@@ -812,6 +895,11 @@ fn draw_block_row(vram: &mut Vram, state: &RenderState, block: u8) {
 
     let y = u32::from(block) * 8;
 
+    // The group of objects the next object world draws: group 3 first, then down, and round
+    // again. It starts at the top for every block, which matches starting it once a frame because
+    // both walk the same worlds in the same order.
+    let mut object_group_counter = OBJECT_GROUPS - 1;
+
     for x in 0..FRAME_WIDTH {
         let pixel_byte_index = ((x * FRAME_BUFFER_HEIGHT + y as usize) >> 2) as u32;
         vram.set_u16(left_address + pixel_byte_index, clear);
@@ -846,8 +934,40 @@ fn draw_block_row(vram: &mut Vram, state: &RenderState, block: u8) {
                     draw_normal_background(vram, state, &world, false, hbias, y);
                 }
             }
-            // S5: an affine world's background and an object world's objects.
-            BackgroundType::Affine | BackgroundType::Obj => {}
+            BackgroundType::Affine => {
+                if render_left {
+                    draw_affine_background(vram, state, &world, true, y);
+                }
+                if render_right {
+                    draw_affine_background(vram, state, &world, false, y);
+                }
+            }
+            BackgroundType::Obj => {
+                // Each object world in turn takes the next group of objects, from group 3 down.
+                let (first, last) = match object_group_counter {
+                    0 => (0, state.object_group_end0),
+                    1 => (state.object_group_end0 + 1, state.object_group_end1),
+                    2 => (state.object_group_end1 + 1, state.object_group_end2),
+                    _ => (state.object_group_end2 + 1, state.object_group_end3),
+                };
+                let first = first & 0x3FF;
+                let last = last & 0x3FF;
+
+                // Objects draw in reverse, and a group whose end sits below its start keeps
+                // counting down through object 1,023 and round to its start again.
+                let count = (last.wrapping_sub(first) & 0x3FF) + 1;
+                for step in 0..count {
+                    let object = Object::parse(vram, last.wrapping_sub(step));
+                    draw_object(vram, state, &object, true, y);
+                    draw_object(vram, state, &object, false, y);
+                }
+
+                object_group_counter = if object_group_counter == 0 {
+                    OBJECT_GROUPS - 1
+                } else {
+                    object_group_counter - 1
+                };
+            }
         }
     }
 }
@@ -940,10 +1060,218 @@ fn draw_normal_background(
                 offset_y,
                 run,
                 character,
+                background_palette(state, character),
             );
 
             window_x += run;
             source_x = source_x.wrapping_add(run);
+        }
+    }
+}
+
+/// The palette a background map entry names: its top two bits pick one of the four background
+/// palette registers.
+fn background_palette(state: &RenderState, character: u16) -> PaletteRegister {
+    match character >> 14 {
+        0 => state.background_palette_control0,
+        1 => state.background_palette_control1,
+        2 => state.background_palette_control2,
+        _ => state.background_palette_control3,
+    }
+}
+
+/// Draws one block row of an affine world's background for one eye.
+///
+/// An affine world is a background that can turn and zoom. Instead of the source moving one pixel
+/// per column, each row of the world has a 16-byte element — a 13.3 fixed-point source
+/// coordinate, the row's own parallax, a 7.9 fixed-point step added once per column — so a step
+/// below a pixel reads the same character twice and a step above one skips characters. A row whose
+/// step is a whole number of pixels is drawn a character at a time, the way a background world is;
+/// a row that turns or zooms by a fraction is drawn a pixel at a time, because consecutive columns
+/// then read different characters.
+fn draw_affine_background(
+    vram: &mut Vram,
+    state: &RenderState,
+    world: &World,
+    left_eye: bool,
+    block_start_y: u32,
+) {
+    let parallax_x = i64::from(world.background_x_destination)
+        + if left_eye {
+            -i64::from(world.background_parallax_destination)
+        } else {
+            i64::from(world.background_parallax_destination)
+        };
+    let destination_y = i64::from(world.background_y_destination);
+
+    // An affine world reads the low ten bits of the width field and can be any height; the
+    // window is one pixel past each field.
+    let world_width = i64::from(world.window_width & 0x3FF) + 1;
+    let world_height = i64::from(world.window_height) + 1;
+
+    let first_column = (-parallax_x).max(0);
+    let last_column = world_width.min(FRAME_WIDTH as i64 - parallax_x);
+    let first_row = (i64::from(block_start_y) - destination_y).max(0);
+    let last_row = (i64::from(block_start_y) + 8 - destination_y).min(world_height);
+
+    if first_column >= last_column || first_row >= last_row {
+        return;
+    }
+
+    for window_y in (first_row as u32)..(last_row as u32) {
+        let pixel_y = (destination_y + i64::from(window_y)) as u32;
+
+        // The row's element, wrapping inside world attribute memory as the hardware does.
+        let element =
+            BACKGROUND_MAPS_START + ((world.param_base * 2 + window_y * 16) & 0x1_FFFF);
+        let source_x = i32::from(vram.get_u16(element) as i16);
+        let parallax_source = vram.get_u16(element + 2) as i16;
+        let source_y = i32::from(vram.get_u16(element + 4) as i16);
+        let step_x = i32::from(vram.get_u16(element + 6) as i16);
+        let step_y = i32::from(vram.get_u16(element + 8) as i16);
+
+        // A negative element parallax moves the left eye's source and any other value the
+        // right's: that is how one world sits at a different depth in each eye.
+        let eye_shift = if left_eye {
+            if parallax_source < 0 {
+                u32::from(parallax_source.unsigned_abs())
+            } else {
+                0
+            }
+        } else if parallax_source > 0 {
+            u32::from(parallax_source as u16)
+        } else {
+            0
+        };
+
+        // A step of whole pixels keeps a run of columns inside one character of the map, so the
+        // row is drawn a character at a time; a step with a fractional part, a vertical part or a
+        // negative direction lands in a new character every column and is drawn a pixel at a time.
+        let step = if step_y == 0 && step_x >= 0 && step_x & 0x1FF == 0 {
+            (step_x >> 9) as u32
+        } else {
+            u32::MAX
+        };
+        let mut window_x = first_column as u32;
+        let last_window_x = last_column as u32;
+
+        while window_x < last_window_x {
+            let column = window_x + eye_shift;
+
+            // 13.3 and 7.9 fixed point: a source coordinate shifted up six bits sits on the same
+            // scale as the step times a whole column, and nine bits back down gives pixels.
+            let background_x = (((source_x << 6) + step_x * column as i32) >> 9) as u32;
+            let background_y = (((source_y << 6) + step_y * column as i32) >> 9) as u32;
+            let offset_x = background_x & 0x7;
+            let character = background_character(vram, world, background_x, background_y);
+            let pixel_x = (parallax_x + i64::from(window_x)) as u32;
+
+            let run = match step {
+                // A whole-pixel step: the columns it takes the source to walk the rest of this
+                // character. A zero step reads the same source pixel for the whole window.
+                0 => last_window_x - window_x,
+                u32::MAX => 1,
+                step => ((7 - offset_x) / step + 1).min(last_window_x - window_x),
+            };
+
+            if run == 1 {
+                draw_character_run(
+                    vram,
+                    state,
+                    left_eye,
+                    pixel_x,
+                    pixel_y,
+                    offset_x,
+                    background_y & 0x7,
+                    1,
+                    character,
+                    background_palette(state, character),
+                );
+            } else {
+                draw_character_pixels(
+                    vram,
+                    state,
+                    left_eye,
+                    pixel_x,
+                    pixel_y,
+                    offset_x,
+                    background_y & 0x7,
+                    step,
+                    run,
+                    character,
+                    background_palette(state, character),
+                );
+            }
+
+            window_x += run;
+        }
+    }
+}
+
+/// The palette an object names: like a background entry, its top two bits pick one of the four
+/// object palette registers.
+fn object_palette(state: &RenderState, character: u16) -> PaletteRegister {
+    match character >> 14 {
+        0 => state.object_palette_control0,
+        1 => state.object_palette_control1,
+        2 => state.object_palette_control2,
+        _ => state.object_palette_control3,
+    }
+}
+
+/// Draws one object into one eye's frame buffer for the block row being drawn. Whether an object
+/// appears in an eye is the object's own business, not its world's.
+fn draw_object(
+    vram: &mut Vram,
+    state: &RenderState,
+    object: &Object,
+    left_eye: bool,
+    block_start_y: u32,
+) {
+    let visible = if left_eye {
+        object.render_left
+    } else {
+        object.render_right
+    };
+    if !visible {
+        return;
+    }
+
+    let parallax_x = i64::from(object.display_pointer_x)
+        + if left_eye {
+            -i64::from(object.parallax)
+        } else {
+            i64::from(object.parallax)
+        };
+    let top = i64::from(object.display_pointer_y);
+
+    let first_column = (-parallax_x).max(0);
+    let last_column = 8.min(FRAME_WIDTH as i64 - parallax_x);
+    let first_row = (i64::from(block_start_y) - top).max(0);
+    let last_row = (i64::from(block_start_y) + 8 - top).min(8);
+
+    if first_column >= last_column || first_row >= last_row {
+        return;
+    }
+
+    let palette = object_palette(state, object.character);
+
+    // Only the pixels of the 8×8 character that land on this block row are drawn, so an object
+    // costs its eight visible rows across a frame rather than eight rows per block.
+    for offset_y in (first_row as u32)..(last_row as u32) {
+        for offset_x in (first_column as u32)..(last_column as u32) {
+            draw_character_run(
+                vram,
+                state,
+                left_eye,
+                (parallax_x + i64::from(offset_x)) as u32,
+                (top + i64::from(offset_y)) as u32,
+                offset_x,
+                offset_y,
+                1,
+                object.character,
+                palette,
+            );
         }
     }
 }
@@ -1000,7 +1328,7 @@ fn character_row_address(character_index: u16, row: u32) -> u32 {
 }
 
 /// Draws `count` pixels of one character row starting at the character's column `offset_x`, one
-/// 2-bit pixel at a time, flipped or not, through the palette the map entry names.
+/// 2-bit pixel at a time, flipped or not, through `palette`.
 #[allow(clippy::too_many_arguments)]
 fn draw_character_run(
     vram: &mut Vram,
@@ -1012,14 +1340,39 @@ fn draw_character_run(
     offset_y: u32,
     count: u32,
     character: u16,
+    palette: PaletteRegister,
 ) {
-    let palette = match character >> 14 {
-        0 => state.background_palette_control0,
-        1 => state.background_palette_control1,
-        2 => state.background_palette_control2,
-        _ => state.background_palette_control3,
-    };
+    draw_character_pixels(
+        vram,
+        state,
+        left_eye,
+        x,
+        y,
+        offset_x,
+        offset_y,
+        1,
+        count,
+        character,
+        palette,
+    );
+}
 
+/// Draws `count` pixels of one character row, advancing `step` columns of the character for each
+/// pixel: a background world steps once per column, an affine world as far as its row's step says.
+#[allow(clippy::too_many_arguments)]
+fn draw_character_pixels(
+    vram: &mut Vram,
+    state: &RenderState,
+    left_eye: bool,
+    x: u32,
+    y: u32,
+    offset_x: u32,
+    offset_y: u32,
+    step: u32,
+    count: u32,
+    character: u16,
+    palette: PaletteRegister,
+) {
     let offset_y = if character & 0x1000 != 0 {
         7 - offset_y
     } else {
@@ -1056,8 +1409,8 @@ fn draw_character_run(
     let removal_mask = !(0x3u8 << pixel_shift);
     let column = (y >> 2) + base;
 
-    for step in 0..count {
-        let offset = offset_x + step;
+    for index in 0..count {
+        let offset = offset_x + index * step;
         let shift = if horizontal_flip {
             (7 - offset) * 2
         } else {
@@ -1070,7 +1423,7 @@ fn draw_character_run(
             continue;
         }
 
-        let address = column + (x + step) * (FRAME_BUFFER_HEIGHT as u32 / 4);
+        let address = column + (x + index) * (FRAME_BUFFER_HEIGHT as u32 / 4);
         let existing = vram.get_u8(address);
         vram.set_u8(address, (existing & removal_mask) | (pixel << pixel_shift));
     }
