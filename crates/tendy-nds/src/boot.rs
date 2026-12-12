@@ -28,6 +28,7 @@ use crate::bus::{self, Bus, SHARED_BYTES, Side, WRAM7_BYTES};
 use crate::gpu::Gpu;
 use crate::header::{HEADER_LEN, Header};
 use crate::irq;
+use crate::spu::{self, Spu};
 
 pub use crate::bus::{MAIN_RAM_BASE, MAIN_RAM_BYTES, MAIN_RAM_WINDOW};
 
@@ -49,7 +50,7 @@ pub const FRAME_RATE: f64 = 67_027_964.0 / (ARM9_CYCLES_PER_LINE * LINES_PER_FRA
 /// The first byte of a state blob is the mode it was saved in: `ds` (S11 adds `dsi`).
 const STATE_MODE_DS: u8 = 0;
 /// The second byte is this layout's version. The blocks are the spec's order; later slices append.
-pub const STATE_VERSION: u8 = 5;
+pub const STATE_VERSION: u8 = 6;
 /// One CPU's registers, zero-padded to the spec's block size.
 const CPU_BLOCK_LEN: usize = 1_024;
 /// The two TCM arrays, instruction then data.
@@ -60,7 +61,7 @@ const WRAM_LEN: usize = WRAM7_BYTES + SHARED_BYTES;
 /// registers, which the table does not list).
 const VIDEO_LEN: usize = Gpu::state_len();
 /// The whole blob: mode, version, frames, RAM, the two WRAMs, TCMs, video, both CPU blocks, the
-/// devices.
+/// devices, then the sound unit's block.
 pub const STATE_LEN: usize = 2
     + 8
     + MAIN_RAM_BYTES
@@ -68,7 +69,8 @@ pub const STATE_LEN: usize = 2
     + TCM_LEN
     + VIDEO_LEN
     + 2 * CPU_BLOCK_LEN
-    + bus::DEVICE_BLOCK_LEN;
+    + bus::DEVICE_BLOCK_LEN
+    + Spu::state_len();
 
 /// A direct-booted Nintendo DS.
 pub struct Nds {
@@ -268,23 +270,30 @@ impl Machine for Nds {
 
     fn set_sample_rate(&mut self, hz: u32) {
         self.sample_rate = hz;
+        self.bus.set_sample_rate(hz);
     }
 
     fn sample_rate(&self) -> u32 {
         self.sample_rate
     }
 
-    fn drain_audio(&mut self, _out: &mut [f32]) -> usize {
-        0
+    fn drain_audio(&mut self, out: &mut [f32]) -> usize {
+        self.bus.drain_audio(out)
     }
 
     fn channel_names(&self) -> &'static [&'static str] {
-        &[]
+        &spu::CHANNEL_NAMES
     }
 
-    fn set_channel_mask(&mut self, _mask: u32) {}
+    fn set_channel_mask(&mut self, mask: u32) {
+        self.bus.set_channel_mask(mask);
+    }
 
     fn set_buttons(&mut self, _buttons: Buttons) {}
+
+    fn set_microphone(&mut self, level: u8) {
+        self.bus.spi_mut().set_microphone(level);
+    }
 
     fn set_touch(&mut self, point: Option<(u16, u16)>) {
         match point {
@@ -301,12 +310,13 @@ impl Machine for Nds {
     }
 
     fn capabilities(&self) -> Capabilities {
-        // The microphone arrives with the sound slice (S8), which is the first thing that can
-        // answer `set_microphone`.
+        // The microphone arrives with S8: `set_microphone` now feeds the SPI codec's channel 6
+        // (`05-ds.md` §8).
         Capabilities::NONE
             .with(Capability::Debugger)
             .with(Capability::DualScreen)
             .with(Capability::Touchscreen)
+            .with(Capability::Microphone)
     }
 
     fn battery_body(&self) -> Option<Vec<u8>> {
@@ -346,6 +356,7 @@ impl Machine for Nds {
         encode_cpu(&self.cpu7, &mut block);
         blob.extend_from_slice(&block);
         self.bus.save_devices(&mut blob);
+        self.bus.sound_state(&mut blob);
         debug_assert_eq!(blob.len(), STATE_LEN);
         blob
     }
@@ -405,9 +416,14 @@ impl Machine for Nds {
                 "the save state's video block is short".to_owned(),
             ));
         }
-        if self.bus.load_devices(blob, at).is_none() {
+        let Some(at) = self.bus.load_devices(blob, at) else {
             return Err(StateRefusal::Core(
                 "the save state's IPC FIFO lengths are impossible".to_owned(),
+            ));
+        };
+        if !self.bus.load_sound_state(&blob[at..at + Spu::state_len()]) {
+            return Err(StateRefusal::Core(
+                "the save state's sound block is short".to_owned(),
             ));
         }
         self.cpu9 = cpu9;

@@ -26,6 +26,7 @@ pub mod irq;
 pub mod rtc;
 pub mod save;
 pub mod spi;
+pub mod spu;
 pub mod timers;
 
 pub use boot::{LOADED_HEADER, Nds};

@@ -33,6 +33,7 @@ use crate::ipc::{self, Ipc};
 use crate::irq;
 use crate::rtc::{self, Rtc};
 use crate::spi::{self, Spi};
+use crate::spu::{SoundMem, Spu};
 use crate::timers::Timers;
 
 /// Where main RAM starts in both maps.
@@ -166,6 +167,8 @@ pub struct Bus {
     cart: Cart,
     spi: Spi,
     rtc: Rtc,
+    /// The sound unit: sixteen channels, the mixers and the two capture units.
+    spu: Spu,
     /// Set by a write to the ARM7's `HALTCNT`; cleared when the core takes it.
     halt_request: bool,
     /// The ARM9's clock cycles since the machine started, for the debug clock port.
@@ -201,6 +204,7 @@ impl Bus {
             cart: Cart::empty(),
             spi: Spi::new(),
             rtc: Rtc::new(),
+            spu: Spu::new(),
             halt_request: false,
             cycles: 0,
             dma_active: false,
@@ -244,6 +248,54 @@ impl Bus {
 
     pub fn rtc(&self) -> &Rtc {
         &self.rtc
+    }
+
+    /// The sound unit, for the audio the app drains and for its saved block.
+    pub fn spu(&self) -> &Spu {
+        &self.spu
+    }
+
+    /// Run `act` with the sound unit and the three memories a channel or a capture unit can reach.
+    /// The borrows are split by field so the unit and the RAM are both mutable at once.
+    fn with_sound<R>(&mut self, act: impl FnOnce(&mut Spu, &mut SoundMem) -> R) -> R {
+        let wramcnt = self.wramcnt();
+        let mut mem = SoundMem {
+            ram: &mut self.ram,
+            wram7: &mut self.wram7,
+            shared: &mut self.shared,
+            wramcnt,
+        };
+        act(&mut self.spu, &mut mem)
+    }
+
+    /// Move the sound unit by `clocks` of the 33.513982 MHz clock, mixing a sample every 1,024.
+    pub fn sound_tick(&mut self, clocks: u32) {
+        self.with_sound(|spu, mem| spu.tick(mem, clocks));
+    }
+
+    /// Interleaved stereo frames, up to `out.len()/2`.
+    pub fn drain_audio(&mut self, out: &mut [f32]) -> usize {
+        self.spu.read_samples(out)
+    }
+
+    /// The rate the app plays at (48 kHz by default).
+    pub fn set_sample_rate(&mut self, hz: u32) {
+        self.spu.set_sample_rate(hz);
+    }
+
+    /// Which channels stay audible; bit 0 is `ch1`.
+    pub fn set_channel_mask(&mut self, mask: u32) {
+        self.spu.set_channel_mask(mask);
+    }
+
+    /// Append the sound block to a state blob.
+    pub fn sound_state(&self, out: &mut Vec<u8>) {
+        self.spu.state(out);
+    }
+
+    /// Restore the sound block; `false` when the slice is short.
+    pub fn load_sound_state(&mut self, bytes: &[u8]) -> bool {
+        self.spu.load_state(bytes)
     }
 
     /// The video hardware, for the line loop and the finished picture.
@@ -501,6 +553,11 @@ impl Bus {
             return Some((self.cart.read_rom_ctrl(cpu) >> shift) as u8);
         }
         if self.side == Side::Arm7 {
+            // The sound unit is the ARM7's: `$04000400` is also the ARM9's `GXFIFO` (GBATEK, *DS
+            // Sound* vs *DS 3D Display*), so only this map answers it.
+            if let Some(byte) = self.spu.read8(offset) {
+                return Some(byte);
+            }
             if (spi::SPICNT..spi::SPICNT + 2).contains(&offset) {
                 let shift = 8 * (offset - spi::SPICNT);
                 return Some((self.spi.read_cnt() >> shift) as u8);
@@ -547,6 +604,15 @@ impl Bus {
     fn device_write(&mut self, addr: u32, width: u32, value: u32) -> bool {
         let offset = (addr & IO_MASK) as usize;
         let cpu = self.side.index();
+        // The sound unit takes its stores a byte at a time, the way the hardware's 8-bit register
+        // ports do, and they are the ARM7's alone (its `$04000400` is the ARM9's `GXFIFO`).
+        if self.side == Side::Arm7 && Spu::owns(offset) {
+            for index in 0..width {
+                let byte = (value >> (8 * index)) as u8;
+                self.with_sound(|spu, mem| spu.write8(mem, offset + index as usize, byte));
+            }
+            return true;
+        }
         match (offset, width) {
             (cart::AUXSPICNT, 2) => self.cart.write_aux_spi_cnt(cpu, value as u16),
             (cart::AUXSPIDATA, 1) => self.cart.write_aux_spi_data(cpu, value as u8),
@@ -752,6 +818,9 @@ impl Bus {
         };
         if side == Side::Arm9 {
             self.cycles += u64::from(cpu_cycles);
+            // The sound unit counts at the ARM7's 33.513982 MHz too, and `ticks` is already in
+            // that unit: one of its two tick calls per instruction is enough to place a sample.
+            self.with_sound(|spu, mem| spu.tick(mem, ticks));
         }
         let flags = self.timers[side.index()].tick(ticks);
         if flags != 0 {
