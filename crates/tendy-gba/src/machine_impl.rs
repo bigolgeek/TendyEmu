@@ -185,8 +185,8 @@ impl tendy_core::Machine for GbaMachine {
         &CHANNELS
     }
 
-    fn set_channel_mask(&mut self, mask: u8) {
-        self.core.set_channel_mask(mask);
+    fn set_channel_mask(&mut self, mask: u32) {
+        self.core.set_channel_mask(mask as u8);
     }
 
     fn set_buttons(&mut self, buttons: Logical) {

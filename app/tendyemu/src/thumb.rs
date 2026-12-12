@@ -26,11 +26,18 @@ pub struct Image {
     pub rgba: Vec<u8>,
 }
 
-/// The thumbnail that belongs beside `state`, named as its source app names it (§6.3): GB and GBA
-/// use `<stem>-<slot>.thumb.png`, NES and SNES the state's own name with `.png` for `.state`.
+/// The thumbnail that belongs beside `state`, named as its source app names it (§6.3): GB, GBA and
+/// the systems introduced in TendyEmu use `<stem>-<slot>.thumb.png`, NES and SNES the state's own
+/// name with `.png` for `.state`.
 pub fn thumb_path(state: &Path, system: SystemKind) -> PathBuf {
     match system {
-        SystemKind::Gb | SystemKind::Gba => state.with_extension("thumb.png"),
+        SystemKind::Gb
+        | SystemKind::Gba
+        | SystemKind::VirtualBoy
+        | SystemKind::GameAndWatch
+        | SystemKind::PokemonMini
+        | SystemKind::Nds
+        | SystemKind::Gc => state.with_extension("thumb.png"),
         SystemKind::Nes | SystemKind::Snes | SystemKind::N64 => state.with_extension("png"),
     }
 }

@@ -370,6 +370,18 @@ pub fn build_with(
             }
             Box::new(machine)
         }
+        // The new systems have types and tags (F1) but no core yet; detection refuses them in F2,
+        // so this is the second line of defence until the core's slice lands.
+        SystemKind::VirtualBoy
+        | SystemKind::GameAndWatch
+        | SystemKind::PokemonMini
+        | SystemKind::Nds
+        | SystemKind::Gc => {
+            return Err(refused(format!(
+                "{} is not built yet",
+                detected.system.display_name()
+            )));
+        }
     };
     Ok(Built { machine, notice })
 }

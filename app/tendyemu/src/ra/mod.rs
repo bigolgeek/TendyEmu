@@ -55,13 +55,21 @@ pub fn hash_name(hash: [u8; 16]) -> String {
 pub fn address_mask(system: SystemKind) -> u32 {
     match system {
         // NES and Game Boy are 16-bit CPU address spaces; the NES doc says to use the first
-        // mirror below $0800, and the Game Boy doc lists $0000-$FFFF.
-        SystemKind::Nes | SystemKind::Gb => 0xFFFF,
+        // mirror below $0800, and the Game Boy doc lists $0000-$FFFF. The two small new machines
+        // fit in 16 bits as well.
+        SystemKind::Nes | SystemKind::Gb | SystemKind::GameAndWatch | SystemKind::PokemonMini => {
+            0xFFFF
+        }
         // The SNES is a 24-bit address space; the memory inspector uses bank $7E for WRAM.
         SystemKind::Snes => 0xFF_FFFF,
         // The N64 doc's GameShark codes are KSEG0 addresses ($80xxxxxx), and the GBA doc's
-        // memory map is in the CPU's 32-bit virtual addresses ($02000000 WRAM, ...).
-        SystemKind::N64 | SystemKind::Gba => u32::MAX,
+        // memory map is in the CPU's 32-bit virtual addresses ($02000000 WRAM, ...). The Virtual
+        // Boy, DS and GameCube CPUs are 32-bit too.
+        SystemKind::N64
+        | SystemKind::Gba
+        | SystemKind::VirtualBoy
+        | SystemKind::Nds
+        | SystemKind::Gc => u32::MAX,
     }
 }
 

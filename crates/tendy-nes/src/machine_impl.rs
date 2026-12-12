@@ -55,7 +55,7 @@ pub struct NesMachine {
     /// Frames run since power-on.
     frames: u64,
     /// The last channel mask, so unmuting can restore each channel's own gain.
-    mask: u8,
+    mask: u32,
     /// The per-channel gains to restore when a channel is unmuted.
     gains: ChannelGain,
     /// The display title; `new` cannot see the file name, so the caller sets it.
@@ -615,7 +615,7 @@ impl Machine for NesMachine {
         &NAMES
     }
 
-    fn set_channel_mask(&mut self, mask: u8) {
+    fn set_channel_mask(&mut self, mask: u32) {
         for (index, channel) in Channel::ALL.into_iter().enumerate() {
             let bit = 1 << index;
             let enabled = mask & bit != 0;

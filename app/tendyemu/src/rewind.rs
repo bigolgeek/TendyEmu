@@ -90,12 +90,24 @@ pub struct Policy {
 /// threshold (#176).
 pub const fn policy(system: SystemKind) -> Policy {
     match system {
-        SystemKind::Gb | SystemKind::Gba | SystemKind::Nes | SystemKind::Snes | SystemKind::N64 => {
-            Policy {
-                default_seconds: DEFAULT_SECONDS,
-                offered: true,
-            }
-        }
+        SystemKind::Gb
+        | SystemKind::Gba
+        | SystemKind::Nes
+        | SystemKind::Snes
+        | SystemKind::N64
+        | SystemKind::VirtualBoy
+        | SystemKind::GameAndWatch
+        | SystemKind::PokemonMini
+        | SystemKind::Nds => Policy {
+            default_seconds: DEFAULT_SECONDS,
+            offered: true,
+        },
+        // The GameCube's compressed state is minutes of work per snapshot; 00-foundation §5.2
+        // keeps rewind off for it.
+        SystemKind::Gc => Policy {
+            default_seconds: DEFAULT_SECONDS,
+            offered: false,
+        },
     }
 }
 

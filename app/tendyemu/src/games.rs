@@ -32,7 +32,14 @@ pub fn keys(system: SystemKind) -> &'static [&'static str] {
     match system {
         SystemKind::Gba | SystemKind::N64 => &KEYS,
         SystemKind::Snes => &KEYS_SNES,
-        _ => &KEYS_INTEGER,
+        SystemKind::Gb | SystemKind::Nes => &KEYS_INTEGER,
+        // A per-game override is a setting the app can store for the system; the systems
+        // introduced in TendyEmu have no settings schema yet (F6), so they offer none.
+        SystemKind::VirtualBoy
+        | SystemKind::GameAndWatch
+        | SystemKind::PokemonMini
+        | SystemKind::Nds
+        | SystemKind::Gc => &[],
     }
 }
 
