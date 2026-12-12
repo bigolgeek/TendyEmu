@@ -507,7 +507,9 @@ fn the_hard_reset_word_restarts_the_drive() {
 fn an_unknown_command_is_an_error_the_status_command_reports() {
     let mut drive = drive();
     drive.write_half(ASIC_DATA, 0);
-    drive.write_half(ASIC_CMD_STATUS, 0x40);
+    // $16 is COMMAND_BAD in the H8's dispatch table. $40 is not: it is a hidden command the dev ROM
+    // implements, and this drive does not.
+    drive.write_half(ASIC_CMD_STATUS, 0x16);
     assert_eq!(drive.mecha_response_due(), Some(drive.now() + 8_000));
     drive.tick(8_000);
     assert_ne!(status(&mut drive) & MECHA_ERROR, 0);
