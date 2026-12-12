@@ -205,7 +205,12 @@ impl Keys {
     /// The pad and its latches as four bytes, for a save state (`04-pokemon-mini.md` §7): `$2052`,
     /// the sensor's last look, `$2029`, and `$202A`'s shock bit.
     pub fn state(&self) -> [u8; STATE_LEN] {
-        [self.pad, u8::from(self.shaken), self.act3, u8::from(self.shock)]
+        [
+            self.pad,
+            u8::from(self.shaken),
+            self.act3,
+            u8::from(self.shock),
+        ]
     }
 
     /// Restores what [`Keys::state`] wrote, or `false` when a flag byte is not a flag.

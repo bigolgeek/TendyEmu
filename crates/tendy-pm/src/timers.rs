@@ -594,12 +594,8 @@ impl Timers {
         self.tmr8 = u32::from_le_bytes([state[at], state[at + 1], state[at + 2], state[at + 3]]);
         self.seconds =
             u32::from_le_bytes([state[at + 4], state[at + 5], state[at + 6], state[at + 7]]);
-        self.second_cycles = u32::from_le_bytes([
-            state[at + 8],
-            state[at + 9],
-            state[at + 10],
-            state[at + 11],
-        ]);
+        self.second_cycles =
+            u32::from_le_bytes([state[at + 8], state[at + 9], state[at + 10], state[at + 11]]);
         self.t3_word = u16::from_le_bytes([state[at + 12], state[at + 13]]);
         self.t3_pivot = u16::from_le_bytes([state[at + 14], state[at + 15]]);
         let flags = u16::from_le_bytes([state[at + 16], state[at + 17]]);

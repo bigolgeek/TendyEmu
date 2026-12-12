@@ -219,7 +219,9 @@ fn the_battery_lands_in_a_dot_eep() {
     }
     app.close();
 
-    let file = paths.saves_dir(SystemKind::PokemonMini).join("Homebrew.eep");
+    let file = paths
+        .saves_dir(SystemKind::PokemonMini)
+        .join("Homebrew.eep");
     assert!(file.is_file(), "the battery file lands next to the dump");
     assert_eq!(
         fs::read(&file).expect("battery reads").len(),

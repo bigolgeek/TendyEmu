@@ -33,7 +33,7 @@ pub use header::{HEADER_LEN, HEADER_OFFSET, Header};
 pub use irq::Irq;
 pub use keys::Keys;
 pub use lcd::Lcd;
-pub use machine::{Pm, FRAME_HEIGHT, FRAME_RATE, FRAME_WIDTH};
+pub use machine::{FRAME_HEIGHT, FRAME_RATE, FRAME_WIDTH, Pm};
 pub use memory::Memory;
 pub use prc::Prc;
 pub use timers::Timers;

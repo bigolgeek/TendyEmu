@@ -108,7 +108,9 @@ fn state_round_trips_5k() {
     // The resumed run: a fresh console, the battery's current body, the blob, the same twenty
     // frames. The state must not roll the battery back to what it held when the state was taken.
     let mut resumed = Pm::new(&rom).expect("a second console");
-    resumed.load_battery_body(&body, 0).expect("the battery file loads");
+    resumed
+        .load_battery_body(&body, 0)
+        .expect("the battery file loads");
     resumed.load_state(&blob).expect("the blob loads");
     assert_eq!(resumed.frames(), 40);
     assert_eq!(
@@ -127,9 +129,19 @@ fn state_round_trips_5k() {
         );
         drain(&mut resumed, &mut got_audio);
     }
-    assert_eq!(got_audio.len(), want_audio.len(), "the resume made the same audio");
-    assert_eq!(got_audio, want_audio, "the resumed audio is the run's audio");
-    assert!(want_audio.iter().any(|s| *s != 0.0), "the tone reached the mix");
+    assert_eq!(
+        got_audio.len(),
+        want_audio.len(),
+        "the resume made the same audio"
+    );
+    assert_eq!(
+        got_audio, want_audio,
+        "the resumed audio is the run's audio"
+    );
+    assert!(
+        want_audio.iter().any(|s| *s != 0.0),
+        "the tone reached the mix"
+    );
 
     // The panel is the hardware's 96x64, three times up.
     let frame = resumed.frame();

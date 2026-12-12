@@ -28,7 +28,7 @@ use crate::header::Header;
 use crate::irq::Irq;
 use crate::keys::Keys;
 use crate::lcd::Lcd;
-use crate::memory::{Memory, IO_START, RAM_START};
+use crate::memory::{IO_START, Memory, RAM_START};
 use crate::prc::Prc;
 use crate::timers::Timers;
 
@@ -394,11 +394,8 @@ impl Machine for Pm {
             };
             self.timers.sync(spent, &mut self.irq);
             let refresh = {
-                let mut bus = RenderBus {
-                    mem: &mut self.mem,
-                };
-                self.prc
-                    .sync(spent, &mut bus, &mut self.lcd, &mut self.irq)
+                let mut bus = RenderBus { mem: &mut self.mem };
+                self.prc.sync(spent, &mut bus, &mut self.lcd, &mut self.irq)
             };
             self.audio.sync(spent, &self.timers);
             cycles += spent;
