@@ -359,6 +359,7 @@ pub fn retail_offsets(disk_type: u8) -> Option<Vec<usize>> {
 }
 
 /// A 64DD disk, held as a retail dump whatever container it came in.
+#[derive(Clone)]
 pub struct Disk {
     image: Vec<u8>,
     format: DiskFormat,

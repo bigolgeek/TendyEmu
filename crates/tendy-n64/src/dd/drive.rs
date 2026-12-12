@@ -429,6 +429,7 @@ fn days_in_month(month: u8, year: u8) -> u8 {
 ///
 /// Time only moves in [`Drive::tick`], which takes whole CPU cycles, so a test can run a command
 /// to the cycle it answers on.
+#[derive(Clone)]
 pub struct Drive {
     disk: Option<Disk>,
     /// ares' `program.disk.error`: one byte per block saying it holds a C1 error, indexed
@@ -448,6 +449,20 @@ pub struct Drive {
     mseq: [u8; 0x40],
     now: u64,
     timers: Timers,
+}
+
+/// The registers, not the disk: a formatted `Drive` stays one line per field.
+impl core::fmt::Debug for Drive {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Drive")
+            .field("disk", &self.disk.is_some())
+            .field("track", &self.io.current_track)
+            .field("sector", &self.io.current_sector)
+            .field("status", &self.io.status)
+            .field("bm", &self.io.bm)
+            .field("now", &self.now)
+            .finish()
+    }
 }
 
 impl Drive {
