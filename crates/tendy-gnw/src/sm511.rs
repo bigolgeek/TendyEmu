@@ -130,6 +130,28 @@ impl Melody {
         stopped
     }
 
+    /// The sequencer's own bytes in a save state: control, then the step, the duty phase and the
+    /// place in the image.
+    pub(crate) fn save(&self) -> [u8; 5] {
+        [
+            self.rd,
+            self.step_count,
+            self.duty_count,
+            self.duty_index,
+            self.address,
+        ]
+    }
+
+    /// Restores [`Melody::save`]'s bytes, every field masked to the width the sequencer reads, so
+    /// a blob another tool wrote cannot put a step counter out of its range.
+    pub(crate) fn load(&mut self, bytes: &[u8]) {
+        self.rd = bytes[0] & 3;
+        self.step_count = bytes[1] & 0x1f;
+        self.duty_count = bytes[2] & 0x1f;
+        self.duty_index = bytes[3] & 3;
+        self.address = bytes[4];
+    }
+
     /// One crystal clock, returning the R pin's level: the duty index's low bit while a tone
     /// plays, low for a rest, a stop or an undefined command.
     pub(crate) fn clock(&mut self, div: u16) -> u8 {
@@ -284,5 +306,21 @@ impl Sm511 {
     /// The crystal clocks one machine cycle advances: four out of reset, two after CLKHI.
     pub fn clocks_per_cycle(&self) -> u8 {
         self.core.clocks_per_cycle()
+    }
+
+    // -- state ----------------------------------------------------------------------------------
+
+    /// The bytes a state of this part takes: the SM510 block plus the melody block
+    /// (`sm510::Sm510::STATE_BYTES` + `sm510::Sm510::MELODY_STATE_BYTES`).
+    pub const STATE_BYTES: usize = Sm510::STATE_BYTES + Sm510::MELODY_STATE_BYTES;
+
+    /// Writes the part's state, [`Sm511::STATE_BYTES`] long.
+    pub fn save_state(&self) -> Vec<u8> {
+        self.core.save_state()
+    }
+
+    /// Restores what [`Sm511::save_state`] wrote, or says why the bytes are not that.
+    pub fn load_state(&mut self, bytes: &[u8]) -> Result<(), String> {
+        self.core.load_state(bytes)
     }
 }

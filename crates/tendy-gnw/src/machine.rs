@@ -1,9 +1,11 @@
 //! One Game & Watch: its MCU, its panel and its beeper (`03-game-and-watch.md` §8, slice S5).
 //!
 //! The machine is the [`Machine`] the app holds: the dump decides which MCU runs it, the model's
-//! clean-room panel paints its latch, and the piezo is the one channel. Time is the part's own —
-//! a 32.768 kHz crystal, two clocks to a cycle and 273 cycles to a frame, so one `run_frame` is
-//! one 60 Hz picture with no pacing table (`03-game-and-watch.md` §5).
+//! clean-room panel paints its latch, and the piezo is the one channel. Time is the part's own — a
+//! 32.768 kHz crystal, 546 crystal clocks to a 60 Hz frame, so one `run_frame` is one picture with
+//! no pacing table (`03-game-and-watch.md` §5). The SM5A and SM510 spend two clocks a machine
+//! cycle (273 a frame) and an SM511 four out of reset, so the frame counts crystal clocks, not
+//! cycles.
 //!
 //! The picture *is* the latch. [`Gnw::frame_checksum`] hashes the latch bytes, never the canvas,
 //! so editing a segment map or a palette moves no pin (`display.rs` says the same).
@@ -11,14 +13,14 @@
 use tendy_core::{Buttons, Capabilities, CartIdentity, Frame, Machine, StateRefusal, SystemKind};
 use tendy_core::{crc32, fnv1a64};
 
-use crate::CYCLES_PER_FRAME;
 use crate::beeper::Beeper;
 use crate::display::{self, Panel, Segments};
 use crate::model::{Mcu, Model};
 use crate::sm5a::Sm5a;
 use crate::sm510::Sm510;
+use crate::sm511::Sm511;
 
-/// Frames a second: the 273-cycle frame is a sixtieth of the crystal (`03-game-and-watch.md` §5).
+/// Frames a second: a frame is 546 of the crystal's 32,768 clocks (`03-game-and-watch.md` §5).
 pub const FRAME_RATE: f64 = 60.0;
 
 /// Bytes the model id takes in a save state, NUL padded (`03-game-and-watch.md` §8).
@@ -45,11 +47,12 @@ impl Segments for Latch {
     }
 }
 
-/// Which core a dump runs on. Both are boxed: the SM510 alone is over four kilobytes of registers
-/// and RAM, and the machine itself is a handful of pointers either way.
+/// Which core a dump runs on. All three are boxed: the SM510 alone is over four kilobytes of
+/// registers and RAM, and the machine itself is a handful of pointers either way.
 enum Cpu {
     Sm5a(Box<Sm5a>),
     Sm510(Box<Sm510>),
+    Sm511(Box<Sm511>),
 }
 
 impl Cpu {
@@ -57,6 +60,7 @@ impl Cpu {
         match self {
             Cpu::Sm5a(core) => core.run_cycles(cycles),
             Cpu::Sm510(core) => core.run_cycles(cycles),
+            Cpu::Sm511(core) => core.run_cycles(cycles),
         }
     }
 
@@ -64,6 +68,7 @@ impl Cpu {
         match self {
             Cpu::Sm5a(core) => core.set_inputs(k, ba, b),
             Cpu::Sm510(core) => core.set_inputs(k, ba, b),
+            Cpu::Sm511(core) => core.set_inputs(k, ba, b),
         }
     }
 
@@ -71,6 +76,7 @@ impl Cpu {
         match self {
             Cpu::Sm5a(core) => Latch::Sm5a(core.latch()),
             Cpu::Sm510(core) => Latch::Sm510(core.latch()),
+            Cpu::Sm511(core) => Latch::Sm510(core.latch()),
         }
     }
 
@@ -78,6 +84,7 @@ impl Cpu {
         match self {
             Cpu::Sm5a(core) => core.beeper(),
             Cpu::Sm510(core) => core.beeper(),
+            Cpu::Sm511(core) => core.beeper(),
         }
     }
 
@@ -85,6 +92,7 @@ impl Cpu {
         match self {
             Cpu::Sm5a(core) => core.reset(),
             Cpu::Sm510(core) => core.reset(),
+            Cpu::Sm511(core) => core.reset(),
         }
     }
 
@@ -92,6 +100,7 @@ impl Cpu {
         match self {
             Cpu::Sm5a(core) => core.halted(),
             Cpu::Sm510(core) => core.halted(),
+            Cpu::Sm511(core) => core.halted(),
         }
     }
 
@@ -99,6 +108,17 @@ impl Cpu {
         match self {
             Cpu::Sm5a(core) => core.illegal_ops(),
             Cpu::Sm510(core) => core.illegal_ops(),
+            Cpu::Sm511(core) => core.illegal_ops(),
+        }
+    }
+
+    /// Crystal clocks one machine cycle takes on this part: two on the SM5A and SM510, and four
+    /// or two on an SM511 depending on `CLKHI`/`CLKLO` (`sm511.cpp`).
+    fn clocks_per_cycle(&self) -> u8 {
+        match self {
+            Cpu::Sm5a(_) => crate::CLOCKS_PER_CYCLE as u8,
+            Cpu::Sm510(core) => core.clocks_per_cycle(),
+            Cpu::Sm511(core) => core.clocks_per_cycle(),
         }
     }
 
@@ -106,6 +126,7 @@ impl Cpu {
         match self {
             Cpu::Sm5a(core) => core.save_state(),
             Cpu::Sm510(core) => core.save_state(),
+            Cpu::Sm511(core) => core.save_state(),
         }
     }
 
@@ -114,6 +135,7 @@ impl Cpu {
         match self {
             Cpu::Sm5a(_) => Sm5a::STATE_BYTES,
             Cpu::Sm510(_) => Sm510::STATE_BYTES,
+            Cpu::Sm511(_) => Sm511::STATE_BYTES,
         }
     }
 
@@ -121,6 +143,7 @@ impl Cpu {
         match self {
             Cpu::Sm5a(core) => core.load_state(bytes),
             Cpu::Sm510(core) => core.load_state(bytes),
+            Cpu::Sm511(core) => core.load_state(bytes),
         }
     }
 }
@@ -146,11 +169,25 @@ impl Gnw {
     /// 1,856 bytes and an SM510 model takes 2,048 or 4,096, so a 4,096-byte SM510 dump is valid
     /// for any SM510 model the picker names (`03-game-and-watch.md` §3.1).
     pub fn new(rom: &[u8], model: &'static Model) -> Result<Gnw, String> {
+        Self::with_melody(rom, model, None)
+    }
+
+    /// The same, with the model's melody image when the owner has one.
+    ///
+    /// An SM511's 256-byte melody ROM sits on the die and no decap has read one out, so it is a
+    /// second image beside the program, not part of it (`sm511.rs`); without one the part runs
+    /// silently. A model with no melody controller ignores `melody`.
+    pub fn with_melody(
+        rom: &[u8],
+        model: &'static Model,
+        melody: Option<&[u8]>,
+    ) -> Result<Gnw, String> {
         let panel = display::panel(model.id)
             .ok_or_else(|| format!("this build has no panel for {}", model.name))?;
         let cpu = match model.mcu {
             Mcu::Sm5a => Cpu::Sm5a(Box::new(Sm5a::new(rom)?)),
             Mcu::Sm510 => Cpu::Sm510(Box::new(Sm510::new(rom)?)),
+            Mcu::Sm511 => Cpu::Sm511(Box::new(Sm511::new(rom, melody)?)),
         };
         let mut machine = Gnw {
             model,
@@ -235,11 +272,15 @@ impl Machine for Gnw {
     }
 
     fn run_frame(&mut self) -> u32 {
+        // A frame is 546 crystal clocks, and the clock divisor can change inside one (CLKHI on an
+        // SM511), so the loop counts the clocks each single cycle actually spent.
+        let mut clocks = 0;
         let mut cycles = 0;
-        while cycles < CYCLES_PER_FRAME {
+        while clocks < crate::FRAME_CLOCKS {
             let spent = self.cpu.run_cycles(1);
-            self.beeper
-                .advance(spent * crate::CLOCKS_PER_CYCLE, self.cpu.beeper());
+            let clocks_spent = spent * u32::from(self.cpu.clocks_per_cycle());
+            self.beeper.advance(clocks_spent, self.cpu.beeper());
+            clocks += clocks_spent;
             cycles += spent;
         }
         self.render();
@@ -440,5 +481,30 @@ mod tests {
             Gnw::new(&dump(2048), ball).is_err(),
             "an SM5A model takes only 1,856 bytes"
         );
+    }
+
+    #[test]
+    fn the_ten_sm511_models_open_run_and_draw() {
+        for entry in model::SM511_MODELS.iter() {
+            let row = &entry.model;
+            let mut machine =
+                Gnw::new(&dump(4096), row).unwrap_or_else(|why| panic!("{}: {why}", row.id));
+            assert_eq!(machine.panel().id, row.id, "{}: its own panel", row.id);
+            assert!(
+                Gnw::new(&dump(2048), row).is_err(),
+                "{}: an SM511 program is 4,096 bytes",
+                row.id
+            );
+            assert_eq!(machine.state_bytes(), 128, "{}: the SM511 state", row.id);
+            assert!(machine.run_frame() > 0, "{}: a frame ran", row.id);
+            let frame = machine.frame();
+            assert_eq!(
+                frame.rgba.len(),
+                frame.width as usize * frame.height as usize * 4,
+                "{}: the canvas is the panel's",
+                row.id
+            );
+            assert_eq!(machine.frames(), 1, "{}: one frame in", row.id);
+        }
     }
 }

@@ -918,9 +918,23 @@ impl Sm510 {
     /// count are not part of it.
     pub const STATE_BYTES: usize = state::REGISTER_BYTES + state::packed(RAM_CELLS);
 
-    /// Writes the core's state, [`Sm510::STATE_BYTES`] long.
+    /// What an SM511 appends to [`Sm510::STATE_BYTES`]: bit 0 of the first byte says whether a
+    /// melody image is loaded, the second is the machine-cycle divisor `CLKHI`/`CLKLO` move, and
+    /// the five after it are the sequencer's (`Melody::save`). Eight, so the block stays aligned.
+    pub const MELODY_STATE_BYTES: usize = 8;
+
+    /// The bytes this part's state takes. An SM511 carries the melody block whether or not it has
+    /// an image, so a state's length follows from the part and nothing else.
+    pub fn state_bytes(&self) -> usize {
+        match self.part {
+            Part::Sm510 => Self::STATE_BYTES,
+            Part::Sm511 => Self::STATE_BYTES + Self::MELODY_STATE_BYTES,
+        }
+    }
+
+    /// Writes the core's state, [`Sm510::state_bytes`] long.
     pub fn save_state(&self) -> Vec<u8> {
-        let mut out = vec![0u8; Self::STATE_BYTES];
+        let mut out = vec![0u8; self.state_bytes()];
         let reg = &mut out[..state::REGISTER_BYTES];
         reg[0..2].copy_from_slice(&self.pc.to_le_bytes());
         reg[2..4].copy_from_slice(&self.prev_pc.to_le_bytes());
@@ -947,6 +961,14 @@ impl Sm510 {
             | u8::from(self.ext_wakeup) << 2
             | u8::from(self.halt) << 3;
         state::pack(&self.ram, &mut out[state::REGISTER_BYTES..]);
+        if self.part == Part::Sm511 {
+            let tail = &mut out[Self::STATE_BYTES..];
+            tail[0] = u8::from(self.melody.is_some());
+            tail[1] = self.clk_div;
+            if let Some(melody) = &self.melody {
+                tail[2..7].copy_from_slice(&melody.save());
+            }
+        }
         out
     }
 
@@ -956,12 +978,33 @@ impl Sm510 {
     /// index a table out of its bounds. The ROM, its size mask and the illegal-opcode count are
     /// the machine's or a diagnostic, not the state.
     pub fn load_state(&mut self, bytes: &[u8]) -> Result<(), String> {
-        if bytes.len() != Self::STATE_BYTES {
+        if bytes.len() != self.state_bytes() {
             return Err(format!(
-                "an SM510 state is {} bytes, this one is {}",
-                Self::STATE_BYTES,
+                "an {} state is {} bytes, this one is {}",
+                match self.part {
+                    Part::Sm510 => "SM510",
+                    Part::Sm511 => "SM511",
+                },
+                self.state_bytes(),
                 bytes.len()
             ));
+        }
+        if self.part == Part::Sm511 {
+            let tail = &bytes[Self::STATE_BYTES..];
+            // A state's melody block and this part's own must be the same shape: with no image
+            // there is no sequencer to put its bytes back into, and a silent divergence is worse
+            // than a refusal.
+            if (tail[0] & 1 != 0) != self.melody.is_some() {
+                return Err(format!(
+                    "this state carries {}melody image, and this SM511 has {}",
+                    if tail[0] & 1 != 0 { "a " } else { "no " },
+                    if self.melody.is_some() { "one" } else { "none" }
+                ));
+            }
+            self.clk_div = if tail[1] == 4 { 4 } else { 2 };
+            if let Some(melody) = &mut self.melody {
+                melody.load(&tail[2..7]);
+            }
         }
         let reg = &bytes[..state::REGISTER_BYTES];
         self.pc = u16::from_le_bytes([reg[0], reg[1]]) & 0xfff;

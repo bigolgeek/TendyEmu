@@ -12,8 +12,10 @@
 
 use std::time::{Duration, Instant};
 
+use tendy_core::Machine;
 use tendy_gnw::CLOCK_HZ;
 use tendy_gnw::sm511::{MELODY_BYTES, ROM_BYTES, Sm511};
+use tendy_gnw::{Gnw, model};
 
 /// The program counter's low six bits are a shift register, so a program is not laid out in
 /// address order (see `sm510.rs` for the same table and the derivation).
@@ -338,4 +340,31 @@ fn the_sm511_runs_a_hundred_times_real_time() {
     // The divider still runs and the controller has been through the image: a hundred seconds is
     // 3.3 M crystal clocks, and the shortest note is 2,048 of them.
     assert!(core.melody().is_some());
+}
+
+#[test]
+fn the_machine_plays_the_melody_through_its_piezo() {
+    // The acceptance program, this time inside a machine: PRE 0, SME, then poll TMEL at 0xd80.
+    let mut asm = Asm::new(0xdc0);
+    asm.ops(&[0x61, 0x00, 0x60, 0x31, 0x76, 0xc0]);
+    asm.at(0xd80);
+    asm.ops(&[0x60, 0x32, 0x80, 0x5d]);
+
+    let pinball = model::by_id("pinball").expect("Pinball is in the build");
+    let image = tone_then_stop(0x18);
+    let mut machine =
+        Gnw::with_melody(&asm.rom, pinball, Some(&image)).expect("a synthetic SM511 dump");
+
+    // Two frames are 1,092 crystal clocks and the note runs for 2,048, so the tone is still
+    // playing and the piezo has carried both levels of the square wave.
+    let mut out = vec![0.0f32; 4096];
+    let mut levels = [false; 2];
+    for _ in 0..2 {
+        machine.run_frame();
+        let n = machine.drain_audio(&mut out);
+        for &sample in &out[..n] {
+            levels[(sample > 0.0) as usize] = true;
+        }
+    }
+    assert_eq!(levels, [true, true], "the piezo carries the melody");
 }

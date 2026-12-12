@@ -21,5 +21,9 @@ pub const CLOCK_HZ: u32 = 32_768;
 /// Crystal clocks in one SM510 machine cycle: the instruction clock is half the crystal. The
 /// SM511 comes out of reset at four to a cycle and CLKHI halves that (see `sm511.rs`).
 pub const CLOCKS_PER_CYCLE: u32 = 2;
-/// Machine cycles in a 60 Hz frame: 32,768 / 60 crystal clocks, halved (`03-game-and-watch.md` §5).
-pub const CYCLES_PER_FRAME: u32 = 273;
+/// Crystal clocks in a 60 Hz frame: 32,768 / 60 (`03-game-and-watch.md` §5).
+pub const FRAME_CLOCKS: u32 = CLOCK_HZ / 60;
+/// Machine cycles in a 60 Hz frame on a two-clock part: 32,768 / 60 crystal clocks, halved. An
+/// SM511 out of reset spends four a cycle and so fits half as many; `machine.rs` counts frames in
+/// crystal clocks for that reason.
+pub const CYCLES_PER_FRAME: u32 = FRAME_CLOCKS / CLOCKS_PER_CYCLE;
