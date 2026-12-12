@@ -1,9 +1,16 @@
 //! The tendy-detect extension fallback tests (DESIGN §8, #13).
 
 use tendy_core::SystemKind;
-use tendy_detect::extension::{resolve, system_of};
+use tendy_detect::extension::system_of;
 use tendy_detect::signature::Match;
 use tendy_detect::{Basis, Detected, Format, Refusal, detect};
+
+/// `extension::resolve` with no bytes: the DESIGN §3.3 rows read none. The M24 media rows pass a
+/// sample through `detect` instead, because their extension alone is not enough (`00-foundation.md`
+/// §6.1).
+fn resolve(name: &str, by_signature: Option<Match>) -> Result<Detected, Refusal> {
+    tendy_detect::extension::resolve(name, b"", by_signature)
+}
 
 /// Every row of DESIGN §3.3: extension, system, and the format when no signature matched.
 const TABLE: &[(&str, SystemKind, Format)] = &[
@@ -33,6 +40,7 @@ fn fallback(system: SystemKind, format: Format) -> Detected {
         notice: None,
         gb: None,
         copier_header: false,
+        gnw_model: None,
     }
 }
 
@@ -339,30 +347,38 @@ fn spec_row_nintendo_64_and_rom_signature_only() {
 }
 
 #[test]
-fn refuses_gamecube_disc_extensions() {
-    for ext in ["iso", "gcm", "ISO", "Gcm"] {
+fn gamecube_disc_extensions_open_and_legacy_images_are_refused() {
+    // M24: a disc is a system now (`00-foundation.md` §6.1); only the legacy containers refuse.
+    for ext in ["iso", "gcm", "ISO", "Gcm", "rvz"] {
         assert_eq!(
             system_of(ext),
-            None,
-            ".{ext} is refused, not a supported system"
+            Some(SystemKind::Gc),
+            ".{ext} names GameCube"
         );
         let name = format!("disc.{ext}");
-        let refusal = detect(&name, &[0x00; 0x20]).unwrap_err();
+        let detected = detect(&name, &[0x00; 0x20]).expect("a disc extension opens GameCube");
+        assert_eq!(detected.system, SystemKind::Gc, "{name}");
+        assert_eq!(detected.format, Format::GameCubeDisc, "{name}");
+        assert_eq!(detected.basis, Basis::Extension, "{name}");
+    }
+    for (ext, name) in [
+        ("wia", "disc.wia"),
+        ("ciso", "disc.ciso"),
+        ("gcz", "disc.gcz"),
+    ] {
+        assert_eq!(system_of(ext), None, ".{ext} is refused, not a system");
         assert_eq!(
-            refusal.to_string(),
-            format!("refused: {name} is a GameCube disc; GameCube is not supported")
+            detect(name, &[0x00; 0x20]).unwrap_err().to_string(),
+            format!("refused: {name} is a .{ext} image; convert it to .rvz or .iso first")
         );
     }
 }
 
 #[test]
-fn refuses_64dd_disk_extension() {
-    for ext in ["ndd", "NDD"] {
-        assert_eq!(
-            system_of(ext),
-            None,
-            ".{ext} is refused, not a supported system"
-        );
+fn disk_64dd_needs_its_size_or_region_word() {
+    // A `.ndd`/`.d64` that fails its own test keeps the old line (`00-foundation.md` §6.1).
+    for ext in ["ndd", "NDD", "d64"] {
+        assert_eq!(system_of(ext), Some(SystemKind::N64), ".{ext} names N64");
         let name = format!("disk.{ext}");
         let refusal = detect(&name, &[0x00; 0x1000]).unwrap_err();
         assert_eq!(
@@ -370,6 +386,176 @@ fn refuses_64dd_disk_extension() {
             format!("refused: {name} is a 64DD disk; TendyEmu does not read 64DD")
         );
     }
+
+    // The two retail sizes are the signature, name or no name (`01-addons.md` §4.2).
+    for len in [0x3DEC800usize, 0x435B0C0] {
+        let image = vec![0u8; len];
+        let detected = detect("disk.ndd", &image).unwrap();
+        assert_eq!(detected.system, SystemKind::N64);
+        assert_eq!(detected.format, Format::Disk64Dd);
+        assert_eq!(detected.basis, Basis::Signature);
+    }
+
+    // A `.d64` master has no magic: the region word at offset 0 is its test.
+    for word in [[0xE8, 0x48, 0xD3, 0x16], [0x22, 0x63, 0xEE, 0x56]] {
+        let mut image = vec![0u8; 0x1000];
+        image[..4].copy_from_slice(&word);
+        let detected = detect("disk.d64", &image).expect("the region word names a disk");
+        assert_eq!(detected.system, SystemKind::N64);
+        assert_eq!(detected.format, Format::Disk64Dd);
+        assert_eq!(detected.basis, Basis::Signature);
+    }
+    // The development image's zero word is told apart from an `.ndd` by byte `$04` = `$10`.
+    let mut dev = vec![0u8; 0x1000];
+    dev[4] = 0x10;
+    assert_eq!(detect("disk.d64", &dev).unwrap().format, Format::Disk64Dd);
+}
+
+#[test]
+fn virtual_boy_image_and_size_gate() {
+    // Maker at len-$207 and game code at len-$205, both ASCII (`02-virtual-boy.md` §3.1).
+    let mut rom = vec![0u8; 0x400];
+    rom[0x1F9..0x1FB].copy_from_slice(b"NS");
+    rom[0x1FB..0x1FF].copy_from_slice(b"VUEJ");
+    let detected = detect("game.vb", &rom).expect("a Virtual Boy image opens");
+    assert_eq!(detected.system, SystemKind::VirtualBoy);
+    assert_eq!(detected.format, Format::Vb);
+    assert_eq!(detected.basis, Basis::Signature);
+
+    // The right size with no ASCII codes is opened by extension.
+    let detected = detect("game.vboy", &vec![0u8; 0x800]).expect("a .vboy opens by extension");
+    assert_eq!(detected.format, Format::Vb);
+    assert_eq!(detected.basis, Basis::Extension);
+
+    // 512 bytes is under the 1 KiB floor, 0x500 is not a power of two, 32 MiB is over the ceiling.
+    for len in [0x200usize, 0x500, 0x200_0000] {
+        let name = "game.vb";
+        assert_eq!(
+            detect(name, &vec![0u8; len]).unwrap_err().to_string(),
+            format!(
+                "refused: {name} is not a Virtual Boy ROM (size must be a power of two, 1 KiB to 16 MiB)"
+            )
+        );
+    }
+}
+
+#[test]
+fn game_and_watch_dump_size_and_model_crc() {
+    // 2,048 bytes of zeros: the right size, an unknown CRC, so the model picker opens.
+    let detected = detect("ball.gnw", &vec![0u8; 2048]).expect("a .gnw opens by extension");
+    assert_eq!(detected.system, SystemKind::GameAndWatch);
+    assert_eq!(detected.format, Format::Gnw);
+    assert_eq!(detected.basis, Basis::Extension);
+    assert_eq!(detected.gnw_model, None);
+
+    // 2,044 zero bytes plus the four that put the dump's CRC-32 on Ball's 0xAC94E6E4. The tail was
+    // solved with zlib's CRC-32 offline; this is a synthetic image, not a dumped ROM.
+    let mut ball = vec![0u8; 2044];
+    ball.extend_from_slice(&[0x60, 0xF7, 0x04, 0xB9]);
+    assert_eq!(tendy_core::crc32(&ball), 0xAC94_E6E4);
+    let detected = detect("ball.gnw", &ball).expect("a named dump opens");
+    assert_eq!(detected.gnw_model, Some("Ball"));
+
+    for len in [0usize, 1855, 2049, 4097] {
+        let name = "x.gnw";
+        assert_eq!(
+            detect(name, &vec![0u8; len]).unwrap_err().to_string(),
+            format!(
+                "refused: {name} is not a Game & Watch dump (expected 1,856, 2,048 or 4,096 bytes)"
+            )
+        );
+    }
+}
+
+#[test]
+fn pokemon_mini_header_and_size_gate() {
+    fn rom(len: usize, marker: &[u8; 2]) -> Vec<u8> {
+        let mut rom = vec![0u8; len];
+        rom[0x2100..0x2102].copy_from_slice(marker);
+        rom[0x2102..0x2104].copy_from_slice(&[0xCE, 0xC4]); // LD NB,#bb
+        rom[0x2105] = 0xF3; // JMPW #ssss
+        rom
+    }
+
+    // Both markers the public documentation gives (`04-pokemon-mini.md` §3.1).
+    for marker in [b"MN", b"PM"] {
+        let detected = detect("game.min", &rom(0x2200, marker)).expect("a Pokemon Mini opens");
+        assert_eq!(detected.system, SystemKind::PokemonMini);
+        assert_eq!(detected.format, Format::PokemonMini);
+        assert_eq!(detected.basis, Basis::Signature);
+    }
+
+    // A marker with no long jump at the reset entry is not the signature; the size opens it.
+    let mut no_jump = rom(0x2200, b"MN");
+    no_jump[0x2105] = 0x00;
+    let detected = detect("game.min", &no_jump).expect("a .min opens by extension");
+    assert_eq!(detected.basis, Basis::Extension);
+    assert_eq!(detected.format, Format::PokemonMini);
+
+    assert_eq!(
+        detect("game.min", &vec![0u8; 0x2100])
+            .unwrap_err()
+            .to_string(),
+        "refused: game.min is cut short (Pokémon Mini image under 8,449 bytes)"
+    );
+    assert_eq!(
+        detect("game.min", &vec![0u8; 0x20_0001])
+            .unwrap_err()
+            .to_string(),
+        "refused: game.min is too large for a Pokémon Mini cartridge (2 MiB maximum)"
+    );
+    assert_eq!(
+        detect("game.minc", &[0x00; 8]).unwrap_err().to_string(),
+        "refused: game.minc is a Pokémon Mini colour map; colour maps are not supported yet"
+    );
+}
+
+#[test]
+fn nds_extension_and_dsiware_refusal() {
+    // No checksums: the extension decides, and nothing else is claimed.
+    let rom = vec![0u8; 0x400];
+    let detected = detect("game.nds", &rom).expect("a .nds opens by extension");
+    assert_eq!(detected.system, SystemKind::Nds);
+    assert_eq!(detected.format, Format::Nds);
+    assert_eq!(detected.basis, Basis::Extension);
+    assert_eq!(detected.gnw_model, None);
+    assert_eq!(
+        detect("game.srl", &rom).expect("a .srl opens").format,
+        Format::Nds
+    );
+
+    assert_eq!(system_of("app"), None, "DSiWare is refused, not a system");
+    assert_eq!(
+        detect("title.app", b"whatever").unwrap_err().to_string(),
+        "refused: title.app is a DSiWare title; TendyEmu does not run DSiWare"
+    );
+}
+
+#[test]
+fn sufami_turbo_id_beats_the_super_nes_extension() {
+    let mut mini = vec![0u8; 0x8000];
+    mini[..14].copy_from_slice(b"BANDAI SFC-ADX");
+    let detected = detect("game.sfc", &mini).expect("a mini cartridge opens");
+    assert_eq!(detected.system, SystemKind::Snes);
+    assert_eq!(detected.format, Format::SufamiTurbo);
+    assert_eq!(detected.basis, Basis::Signature);
+
+    // A 13-byte near miss is not the id: `.sfc` opens it as a plain Super NES image, and a name
+    // that says nothing is not a ROM at all.
+    let detected = detect("game.sfc", &mini[..13]).expect(".sfc still names Super NES");
+    assert_eq!(detected.format, Format::Snes);
+    assert_eq!(detected.basis, Basis::Extension);
+    assert_eq!(
+        detect("game.rom", &mini[..13]).unwrap_err(),
+        Refusal::not_a_rom("game.rom")
+    );
+
+    // The signature wins over a conflicting extension, with the notice naming the system.
+    let detected = detect("game.gb", &mini).expect("the signature decides");
+    assert_eq!(
+        detected.notice.as_deref(),
+        Some("file named .gb is a Game Boy ROM — opened as Super NES")
+    );
 }
 
 #[test]

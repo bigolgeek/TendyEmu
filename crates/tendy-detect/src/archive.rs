@@ -30,7 +30,22 @@ impl ArchiveKind {
 /// The largest entry the loader reads, in bytes. `sevenz-rust2`'s memory limit covers only its own
 /// buffers and dictionaries, not the size of what it extracts (docs.rs, sevenz-rust2 0.25.0,
 /// `ArchiveReader::new_with_memory_limit`), so this cap is enforced by reading through `Read::take`.
+///
+/// Three extensions raise it for their own entry (`00-foundation.md` §6.1): `.nds`/`.srl` to
+/// 512 MiB and `.ndd`/`.d64` to 72 MiB; every other entry keeps this cap.
 pub const MAX_ENTRY_BYTES: u64 = 64 * 1024 * 1024;
+
+/// The cap for one archive entry: its extension's larger limit, else `default`.
+fn entry_cap(name: &str, default: u64) -> u64 {
+    match extension::extension_of(name)
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("nds" | "srl") => 512 * 1024 * 1024,
+        Some("ndd" | "d64") => 72 * 1024 * 1024,
+        _ => default,
+    }
+}
 
 /// One file, taken from disk or out of an archive.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,11 +59,13 @@ pub struct Entry {
 /// Picks the ROM inside an archive (SPEC §4 step 1).
 /// - Pass 1: the first file entry, in stored order, whose extension `extension::system_of` knows.
 /// - Pass 2: the first file entry whose bytes match a signature.
-/// - Otherwise, if an entry triggered a media-specific refusal (`.iso`, `.gcm`, `.ndd`, Wii disc,
-///   or a truncated N64 header), return that entry so `detect` surfaces the specific refusal.
+/// - Otherwise, if an entry triggered a media-specific refusal (`.minc`, `.app`, `.wia`, Wii disc,
+///   a truncated N64 header, or a disc image at all), return that entry so `detect` surfaces the
+///   specific refusal.
 /// - Otherwise `Refusal::no_rom_inside`.
 ///
-/// Folders are skipped, nested paths count, and entries over `MAX_ENTRY_BYTES` are skipped.
+/// Folders are skipped, nested paths count, and entries over `MAX_ENTRY_BYTES` are skipped — but a
+/// `.nds`/`.srl` entry may run to 512 MiB and a `.ndd`/`.d64` to 72 MiB (`00-foundation.md` §6.1).
 pub fn extract(
     kind: ArchiveKind,
     archive_name: &str,
@@ -191,6 +208,7 @@ fn pick_zip(archive_name: &str, bytes: &[u8], cap: u64) -> Result<Option<Entry>,
     let mut by_name = None;
     let mut by_signature = None;
     let mut by_refusal = None;
+    let mut saw_disc = false;
     for index in 0..archive.len() {
         let mut member = archive
             .by_index(index)
@@ -199,7 +217,14 @@ fn pick_zip(archive_name: &str, bytes: &[u8], cap: u64) -> Result<Option<Entry>,
             continue;
         }
         let name = member.name().to_owned();
-        let Some(bytes) = bounded(&mut member, cap).map_err(|e| cannot_read(archive_name, e))?
+        // A disc is refused by name whether or not it fits: a 1.36 GB `.iso` is never read
+        // (`06-gamecube.md` §2).
+        if extension::is_disc_extension(&name) {
+            saw_disc = true;
+            continue;
+        }
+        let Some(bytes) = bounded(&mut member, entry_cap(&name, cap))
+            .map_err(|e| cannot_read(archive_name, e))?
         else {
             continue;
         };
@@ -211,7 +236,11 @@ fn pick_zip(archive_name: &str, bytes: &[u8], cap: u64) -> Result<Option<Entry>,
         }
         classify_fallback(entry, &mut by_signature, &mut by_refusal);
     }
-    Ok(by_name.or(by_signature).or(by_refusal))
+    match by_name.or(by_signature).or(by_refusal) {
+        Some(entry) => Ok(Some(entry)),
+        None if saw_disc => Err(Refusal::disc_in_archive(archive_name)),
+        None => Ok(None),
+    }
 }
 
 /// `pick_zip` over a 7-Zip archive. `EntryDecision::Stop` returns the hit; a miss drains the entry,
@@ -225,13 +254,18 @@ fn pick_sevenz(archive_name: &str, bytes: &[u8], cap: u64) -> Result<Option<Entr
     let mut by_name = None;
     let mut by_signature = None;
     let mut by_refusal = None;
+    let mut saw_disc = false;
     archive
         .for_each_entries_with_decision(|entry, data| {
             if entry.is_directory() {
                 return Ok(EntryDecision::Continue);
             }
             let name = entry.name().to_owned();
-            let Some(bytes) = bounded(data, cap)? else {
+            if extension::is_disc_extension(&name) {
+                saw_disc = true;
+                return Ok(EntryDecision::Continue);
+            }
+            let Some(bytes) = bounded(data, entry_cap(&name, cap))? else {
                 return Ok(EntryDecision::Continue);
             };
             let entry = Entry { name, bytes };
@@ -243,7 +277,11 @@ fn pick_sevenz(archive_name: &str, bytes: &[u8], cap: u64) -> Result<Option<Entr
             Ok(EntryDecision::Continue)
         })
         .map_err(|e| cannot_read(archive_name, e))?;
-    Ok(by_name.or(by_signature).or(by_refusal))
+    match by_name.or(by_signature).or(by_refusal) {
+        Some(entry) => Ok(Some(entry)),
+        None if saw_disc => Err(Refusal::disc_in_archive(archive_name)),
+        None => Ok(None),
+    }
 }
 
 /// Records the first signature-matched ROM or, failing that, the first refused media entry.
@@ -332,5 +370,23 @@ mod tests {
             extract_with(ArchiveKind::Zip, "games.zip", &archive, MAX_ENTRY_BYTES).unwrap();
         assert_eq!(entry.name, "big.gb");
         assert_eq!(detected.system, SystemKind::Gb);
+    }
+
+    #[test]
+    fn m24_media_extensions_get_a_larger_cap() {
+        // `00-foundation.md` §6.1: the two cartridge formats that really are bigger than 64 MiB.
+        for (name, cap) in [
+            ("game.nds", 512 * 1024 * 1024),
+            ("game.srl", 512 * 1024 * 1024),
+            ("Game.NDS", 512 * 1024 * 1024),
+            ("disk.ndd", 72 * 1024 * 1024),
+            ("disk.d64", 72 * 1024 * 1024),
+        ] {
+            assert_eq!(entry_cap(name, 1 << 20), cap, "{name}");
+        }
+        // Everything else keeps the caller's cap.
+        for name in ["game.gb", "game.iso", "game.rvz", "game.min", "noext"] {
+            assert_eq!(entry_cap(name, 1 << 20), 1 << 20, "{name}");
+        }
     }
 }

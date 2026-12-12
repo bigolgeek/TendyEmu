@@ -253,6 +253,7 @@ fn pc10_open(
             notice: None,
             gb: None,
             copier_header: false,
+            gnw_model: None,
         },
     )))
 }
@@ -364,14 +365,24 @@ pub fn build_with(
             Box::new(machine)
         }
         SystemKind::N64 => {
+            // A 64DD disk is recognised now (`Format::Disk64Dd`), but the drive is a later slice:
+            // the core's own wording names it (`01-addons.md` §4.3), not a cartridge parse.
+            if detected.format == Format::Disk64Dd {
+                return Err(refused(
+                    tendy_n64::cart::Refusal::UnsupportedMedia {
+                        media: tendy_n64::cart::Media::Disk64Dd,
+                    }
+                    .to_string(),
+                ));
+            }
             let machine = tendy_n64::N64Machine::new(rom).map_err(refused)?;
             if machine.is_byteswapped() {
                 notice = Some("Nintendo 64 (byteswapped)".to_string());
             }
             Box::new(machine)
         }
-        // The new systems have types and tags (F1) but no core yet; detection refuses them in F2,
-        // so this is the second line of defence until the core's slice lands.
+        // The new systems are recognised by F2's detection but have no core yet; this is the
+        // clean "not built yet" line the brief asks for, not a crash.
         SystemKind::VirtualBoy
         | SystemKind::GameAndWatch
         | SystemKind::PokemonMini
@@ -935,6 +946,32 @@ mod tests {
             Err(why) => why,
         };
         assert!(why.starts_with("refused: "), "{why}");
+    }
+
+    #[test]
+    fn an_unbuilt_system_is_a_refusal_line_not_a_crash() {
+        // #189: detection recognises the new systems before any core exists. Building one is the
+        // one clean line, never a panic or a match arm that forgot the variant.
+        let (entry, detected) =
+            tendy_detect::open("game.vb", vec![0u8; 0x400]).expect("a .vb image detects by size");
+        let why = match build(&entry, &detected) {
+            Ok(_) => panic!("no Virtual Boy core exists yet"),
+            Err(why) => why,
+        };
+        assert_eq!(why, "refused: Virtual Boy is not built yet");
+
+        // A 64DD disk is recognised too; the N64 arm must not hand it to the cartridge parser
+        // (`01-addons.md` §4.3), so the core's own media line is what the owner reads.
+        let mut disk = vec![0u8; 0x1000];
+        disk[..4].copy_from_slice(&[0xE8, 0x48, 0xD3, 0x16]);
+        let (entry, detected) =
+            tendy_detect::open("disk.d64", disk).expect("the region word names a disk");
+        let why = match build(&entry, &detected) {
+            Ok(_) => panic!("no 64DD drive exists yet"),
+            Err(why) => why,
+        };
+        assert!(why.starts_with("refused: "), "{why}");
+        assert!(why.contains("does not read 64DD"), "{why}");
     }
 
     #[test]
