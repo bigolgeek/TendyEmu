@@ -217,7 +217,9 @@ fn refused_open_keeps_running_game() {
     tick_n(&mut app, 20);
     let frames = app.machine().expect("a game runs").frames();
 
-    let junk = scratch.rom("not-a-rom.bin", &[0x5Au8; 1_024]);
+    // 1 KiB of zeros: a power of two, so it is not even a Virtual Boy candidate (§3.1 needs a
+    // header), and no other system's signature is in it.
+    let junk = scratch.rom("not-a-rom.bin", &[0x00u8; 1_024]);
     let why = app
         .open(&junk)
         .expect_err("a file with no signature is refused");

@@ -27,10 +27,10 @@ use crate::paths::Paths;
 pub const APP: &str = "app";
 
 /// The system sections, in write order.
-pub const SYSTEMS: [&str; 6] = ["gb", "gba", "nes", "snes", "n64", "gnw"];
+pub const SYSTEMS: [&str; 7] = ["gb", "gba", "nes", "snes", "n64", "gnw", "vb"];
 
 /// Every section name the file may hold.
-pub const SECTIONS: [&str; 7] = [APP, "gb", "gba", "nes", "snes", "n64", "gnw"];
+pub const SECTIONS: [&str; 8] = [APP, "gb", "gba", "nes", "snes", "n64", "gnw", "vb"];
 
 /// How a value is read and written back.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -297,6 +297,19 @@ const GNW_KEYS: &[Spec] = &[
     spec("state_slot", Kind::Int, "1"),
 ];
 
+/// `[vb]`: the Virtual Boy's rows (`02-virtual-boy.md` §5, §10). `stereo` is the presentation the
+/// picture is composed in — the hardware's red pair (anaglyph) until the drawer says otherwise.
+const VB_KEYS: &[Spec] = &[
+    spec(
+        "stereo",
+        Kind::Choice(&["anaglyph", "side-by-side", "left", "right"]),
+        "anaglyph",
+    ),
+    spec("keys_file", Kind::Text, ""),
+    spec("gamepad", Kind::Bool, "true"),
+    spec("state_slot", Kind::Int, "1"),
+];
+
 /// The pass-through families of the nes mixer and CRT settings: numbers, names or pairs this layer
 /// does not interpret, kept as written for the nes rows (#26).
 const NES_RAW_PREFIXES: [&str; 3] = ["gain_", "pan_", "eq_"];
@@ -324,6 +337,7 @@ fn system_keys(section: &str) -> &'static [Spec] {
         "snes" => SNES_KEYS,
         "n64" => N64_KEYS,
         "gnw" => GNW_KEYS,
+        "vb" => VB_KEYS,
         _ => &[],
     }
 }

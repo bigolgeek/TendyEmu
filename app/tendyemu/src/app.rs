@@ -1750,6 +1750,13 @@ impl App {
         audio::open(self, machine.as_mut());
         self.machine = Some(machine);
         self.system = Some(system);
+        // 02 §5: the stored presentation reaches the machine before its first frame, so the
+        // picture is composed the way the drawer's Stereo row already reads. A core without
+        // stereo modes ignores the call.
+        let mode = display::stereo(self);
+        if let Some(machine) = self.machine.as_mut() {
+            machine.set_stereo_mode(mode);
+        }
         // #48: the panel's address width follows the system, and a new game starts with no
         // watches — a breakpoint names a PC in the game it was set on.
         self.debugger = Panel::new(debug_digits(system), debug_mask(system));
