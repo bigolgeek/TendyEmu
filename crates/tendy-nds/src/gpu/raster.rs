@@ -35,6 +35,10 @@
 //!   next frame rather than part-way through, since no line is drawn twice.
 //! - The buffers are 256 pixels a line rather than NooDS's 512-entry lines that only fill half of
 //!   each, so its `- 512` and `+ 512` neighbour reads become `- 256` and `+ 256`.
+//! - `clear_depth` powers on at `0x7FFF`, most distant, as GBATEK and desmume have it; NooDS
+//!   starts at 0, where the first depth test of a frame could never pass.
+//! - NooDS keeps a `stencilClear` flag per scanline, because its 48-line cache can draw a line
+//!   more than once as polygons arrive; a line here is drawn once, so one flag per line is enough.
 
 use super::IS_3D;
 use super::three_d::{POLYGONS, Polygon, Vertex};
