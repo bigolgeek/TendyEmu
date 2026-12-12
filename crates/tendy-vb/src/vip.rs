@@ -940,6 +940,8 @@ impl Vip {
         registers.bool(self.shown);
         registers.bool(self.shown_framebuffer_1);
         registers.raw(&self.shown_brightness);
+        // CTA, the column-table start VB.S5 added; last so the earlier fields keep their offsets.
+        registers.u16(self.column_table_start);
         w.bytes(&registers.finish());
     }
 
@@ -1007,6 +1009,7 @@ impl Vip {
         let shown_framebuffer_1 = r.bool()?;
         let mut shown_brightness = [0u8; 3];
         r.raw_into(&mut shown_brightness)?;
+        let column_table_start = r.u16()?;
 
         if r.remaining() != 0 {
             return Err(StateError::BadValue);
@@ -1024,6 +1027,7 @@ impl Vip {
         self.frmcyc = frmcyc;
         self.last_left_column_table_index = last_left_column_table_index;
         self.last_right_column_table_index = last_right_column_table_index;
+        self.column_table_start = column_table_start;
         self.clock = clock;
         self.sbout_high_cycles = sbout_high_cycles;
         self.in_drawing = in_drawing;
@@ -1610,5 +1614,25 @@ fn draw_character_pixels(
         let address = column + (x + index) * (FRAME_BUFFER_HEIGHT as u32 / 4);
         let existing = vram.get_u8(address);
         vram.set_u8(address, (existing & removal_mask) | (pixel << pixel_shift));
+    }
+}
+
+#[cfg(test)]
+mod state_tests {
+    use super::*;
+
+    #[test]
+    fn save_state_keeps_the_column_table_start() {
+        let mut vip = Vip::new();
+        vip.write(REGISTER_START + 0x030, 0xA55A);
+        let mut w = StateWriter::new();
+        vip.save_state(&mut w);
+        let blob = w.finish();
+
+        let mut restored = Vip::new();
+        restored
+            .load_state(&mut StateReader::new(&blob))
+            .expect("load");
+        assert_eq!(restored.column_table_start, 0xA55A);
     }
 }
