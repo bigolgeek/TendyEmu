@@ -32,6 +32,8 @@
 //! (§3.3) — so [`Ereader::dma_done`] drops it when a DMA3 transfer has read all 40 bytes of the
 //! scanline register, and a read that stops short leaves the flag up.
 
+pub mod dots;
+
 use crate::cart::Cartridge;
 use tendy_gb::state::{StateError, StateReader, StateWriter};
 
@@ -96,7 +98,7 @@ pub enum Event {
 pub struct Ereader {
     /// The picture the sensor is looking at: [`LINES`] scanlines of [`LINE_BYTES`] bytes each, in
     /// the scanline register's own order — byte 39 of a line holds its leftmost eight pixels, pixel
-    /// `x` in bit `x & 7`. C2 fills this from a card dump.
+    /// `x` in bit `x & 7`. C3 fills this from a card dump.
     pub image: Box<[u8]>,
     /// `$0DFC0000-$0DFC0027`: the last line the sensor loaded.
     pub scanline: [u8; LINE_BYTES],
