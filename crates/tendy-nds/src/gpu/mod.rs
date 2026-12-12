@@ -155,61 +155,67 @@ impl Gpu {
         let base = 0x0680_0000 + ((self.disp_cap_cnt & 0x0003_0000) >> 16) * 0x2_0000;
         let write_at = ((self.disp_cap_cnt & 0x000C_0000) >> 3) + line as u32 * width * 2;
         let line_bytes = width * 2;
+        let writes_here = (line as u32) < height;
 
-        match (self.disp_cap_cnt & 0x6000_0000) >> 29 {
-            // Source A: the finished 2D line of Engine A. Bit 24 asks for the 3D layer instead,
-            // which S6 brings; until then the 2D line is the honest stand-in.
-            0 => {
-                let source = self.two_d[0].layers[0];
-                for i in 0..width as usize {
-                    let color = rgb6_to_rgb5(source[i]);
-                    let at = base + (write_at + i as u32 * 2) & 0x1FFFF;
-                    self.vram.write8(at, color as u8, false);
-                    self.vram.write8(at + 1, (color >> 8) as u8, false);
-                }
-            }
-            // Source B: a block of VRAM, copied over.
-            1 => {
-                if self.disp_cap_cnt & (1 << 25) == 0 {
-                    let read_at =
-                        ((self.disp_cap_cnt & 0x0C00_0000) >> 11) + line as u32 * line_bytes;
-                    for i in 0..width {
-                        let color = self.vram.read16(base + (read_at + i * 2) & 0x1FFFF, false);
-                        let at = base + (write_at + i * 2) & 0x1FFFF;
+        if writes_here {
+            match (self.disp_cap_cnt & 0x6000_0000) >> 29 {
+                // Source A: the finished 2D line of Engine A. Bit 24 asks for the 3D layer
+                // instead, which S6 brings; until then the 2D line is the honest stand-in.
+                0 => {
+                    let source = self.two_d[0].layers[0];
+                    for i in 0..width as usize {
+                        let color = rgb6_to_rgb5(source[i]);
+                        let at = base + ((write_at + i as u32 * 2) & 0x1FFFF);
                         self.vram.write8(at, color as u8, false);
                         self.vram.write8(at + 1, (color >> 8) as u8, false);
                     }
                 }
-            }
-            // Blended: source A mixed with VRAM by EVA/16 and EVB/16.
-            _ => {
-                if self.disp_cap_cnt & (1 << 25) == 0 {
-                    let read_at =
-                        ((self.disp_cap_cnt & 0x0C00_0000) >> 11) + line as u32 * line_bytes;
-                    let eva = u32::from(self.disp_cap_cnt & 0x1F).min(16);
-                    let evb = u32::from((self.disp_cap_cnt >> 8) & 0x1F).min(16);
-                    let source = self.two_d[0].layers[0];
-                    for i in 0..width as usize {
-                        let first = rgb6_to_rgb5(source[i]);
-                        let second = self
-                            .vram
-                            .read16(base + (read_at + i as u32 * 2) & 0x1FFFF, false);
-                        let channel = |shift: u32| {
-                            ((((u32::from(first) >> shift) & 0x1F) * eva
-                                + ((u32::from(second) >> shift) & 0x1F) * evb)
-                                / 16)
-                                .min(31) as u16
-                        };
-                        let color = 0x8000 | (channel(10) << 10) | (channel(5) << 5) | channel(0);
-                        let at = base + (write_at + i as u32 * 2) & 0x1FFFF;
-                        self.vram.write8(at, color as u8, false);
-                        self.vram.write8(at + 1, (color >> 8) as u8, false);
+                // Source B: a block of VRAM, copied over.
+                1 => {
+                    if self.disp_cap_cnt & (1 << 25) == 0 {
+                        let read_at =
+                            ((self.disp_cap_cnt & 0x0C00_0000) >> 11) + line as u32 * line_bytes;
+                        for i in 0..width {
+                            let color = self
+                                .vram
+                                .read16(base + ((read_at + i * 2) & 0x1FFFF), false);
+                            let at = base + ((write_at + i * 2) & 0x1FFFF);
+                            self.vram.write8(at, color as u8, false);
+                            self.vram.write8(at + 1, (color >> 8) as u8, false);
+                        }
+                    }
+                }
+                // Blended: source A mixed with VRAM by EVA/16 and EVB/16.
+                _ => {
+                    if self.disp_cap_cnt & (1 << 25) == 0 {
+                        let read_at =
+                            ((self.disp_cap_cnt & 0x0C00_0000) >> 11) + line as u32 * line_bytes;
+                        let eva = u32::from(self.disp_cap_cnt & 0x1F).min(16);
+                        let evb = u32::from((self.disp_cap_cnt >> 8) & 0x1F).min(16);
+                        let source = self.two_d[0].layers[0];
+                        for i in 0..width as usize {
+                            let first = rgb6_to_rgb5(source[i]);
+                            let second = self
+                                .vram
+                                .read16(base + ((read_at + i as u32 * 2) & 0x1FFFF), false);
+                            let channel = |shift: u32| {
+                                ((((u32::from(first) >> shift) & 0x1F) * eva
+                                    + ((u32::from(second) >> shift) & 0x1F) * evb)
+                                    / 16)
+                                    .min(31) as u16
+                            };
+                            let color =
+                                0x8000 | (channel(10) << 10) | (channel(5) << 5) | channel(0);
+                            let at = base + ((write_at + i as u32 * 2) & 0x1FFFF);
+                            self.vram.write8(at, color as u8, false);
+                            self.vram.write8(at + 1, (color >> 8) as u8, false);
+                        }
                     }
                 }
             }
         }
 
-        // The capture stops after the last line it asked for.
+        // The busy bit clears after the capture's last line, as NooDS does (`gpu.cpp` 455).
         if line as u32 + 1 == height {
             self.capturing = false;
             self.disp_cap_cnt &= !(1 << 31);
@@ -413,6 +419,27 @@ impl Gpu {
         // serving the ARM7, bit 1 bank D.
         if side == Side::Arm7 && offset == VRAMCNT {
             return Some(self.vram.stat);
+        }
+        if side == Side::Arm9 {
+            // The capture register's busy bit is hardware's to clear, so it is read from the
+            // engine rather than from the page's copy.
+            if (DISPACAP_START..DISPACAP_START + 4).contains(&offset) {
+                return Some((self.disp_cap_cnt >> (8 * (offset - DISPACAP_START))) as u8);
+            }
+            if (POWCNT1..POWCNT1 + 2).contains(&offset) {
+                return Some((self.pow_cnt1 >> (8 * (offset - POWCNT1))) as u8);
+            }
+            // Only the bits a bank has survive the write, and that is what reads back. `$04000247`
+            // in this range is `WRAMCNT`, which the bus keeps.
+            if (VRAMCNT..VRAMCNT + 10).contains(&offset) {
+                let index = match offset - VRAMCNT {
+                    0..=6 => offset - VRAMCNT,
+                    7 => return None,
+                    8 => 7,
+                    _ => 8,
+                };
+                return Some(self.vram.cnt[index]);
+            }
         }
         None
     }

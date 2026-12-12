@@ -133,8 +133,10 @@ impl Vram {
     /// A store to `VRAMCNT_A` to `VRAMCNT_I`: remember it and rebuild the mapping.
     pub fn write_cnt(&mut self, index: usize, value: u8) {
         if index < 9 {
-            // Bits 5 and 6 are unused, so they read back clear.
-            self.cnt[index] = value & 0x87;
+            // NooDS's `writeVramCnt`: which bits each bank has depends on the bank. A and B have
+            // no MST bit 2, E has neither offset nor bit 2, H and I have no offset.
+            const MASKS: [u8; 9] = [0x9B, 0x9B, 0x9F, 0x9F, 0x87, 0x9F, 0x9F, 0x83, 0x83];
+            self.cnt[index] = value & MASKS[index];
             self.remap();
         }
     }
