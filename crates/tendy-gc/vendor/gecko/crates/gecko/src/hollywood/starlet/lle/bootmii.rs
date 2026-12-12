@@ -28,7 +28,11 @@ impl BootMii {
             u32::from_be_bytes(*bytes) as usize
         };
 
-        assert_eq!(field(HEADER_SIZE_FIELD), HEADER_SIZE, "unsupported BootMii ARM header");
+        assert_eq!(
+            field(HEADER_SIZE_FIELD),
+            HEADER_SIZE,
+            "unsupported BootMii ARM header"
+        );
         assert_eq!(
             HEADER_SIZE + field(LOADER_SIZE_FIELD) + field(ELF_SIZE_FIELD),
             image.len(),
@@ -38,7 +42,11 @@ impl BootMii {
         Self { image: Some(image) }
     }
 
-    pub(super) fn dispatch<const SYSTEM: SystemId>(&mut self, cpu: &mut Cpu, bus: &mut Bus<SYSTEM>) {
+    pub(super) fn dispatch<const SYSTEM: SystemId>(
+        &mut self,
+        cpu: &mut Cpu,
+        bus: &mut Bus<SYSTEM>,
+    ) {
         let [Some((ENTRY_POINT, _)), _] = cpu.pipeline.pending() else {
             return;
         };
@@ -54,11 +62,16 @@ impl BootMii {
         cpu.set_pc(ENTRY_POINT);
     }
 
-    pub(super) fn entering_boot2<const SYSTEM: SystemId>(&self, cpu: &Cpu, bus: &Bus<SYSTEM>) -> bool {
+    pub(super) fn entering_boot2<const SYSTEM: SystemId>(
+        &self,
+        cpu: &Cpu,
+        bus: &Bus<SYSTEM>,
+    ) -> bool {
         let [Some((MINI_BOOT2_ENTRY, _)), _] = cpu.pipeline.pending() else {
             return false;
         };
 
-        self.image.is_none() && bus.mmio.phys_read_u32(MINI_BOOT2_ARGUMENT) == MINI_BOOT2_ARGUMENT_VALUE
+        self.image.is_none()
+            && bus.mmio.phys_read_u32(MINI_BOOT2_ARGUMENT) == MINI_BOOT2_ARGUMENT_VALUE
     }
 }

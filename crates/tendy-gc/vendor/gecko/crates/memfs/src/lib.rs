@@ -32,8 +32,9 @@ fn normalize(path: &Path) -> PathBuf {
 }
 
 fn parent_is_dir(nodes: &BTreeMap<PathBuf, Node>, path: &Path) -> bool {
-    path.parent()
-        .is_none_or(|parent| parent.as_os_str().is_empty() || matches!(nodes.get(parent), Some(Node::Dir)))
+    path.parent().is_none_or(|parent| {
+        parent.as_os_str().is_empty() || matches!(nodes.get(parent), Some(Node::Dir))
+    })
 }
 
 pub struct Metadata {
@@ -96,7 +97,10 @@ pub fn create_dir_all(path: impl AsRef<Path>) -> io::Result<()> {
     let path = self::normalize(path.as_ref());
     let mut nodes = NODES.lock().unwrap();
 
-    let mut ancestors: Vec<&Path> = path.ancestors().filter(|a| !a.as_os_str().is_empty()).collect();
+    let mut ancestors: Vec<&Path> = path
+        .ancestors()
+        .filter(|a| !a.as_os_str().is_empty())
+        .collect();
     ancestors.reverse();
 
     for ancestor in ancestors {
@@ -158,7 +162,11 @@ pub fn remove_dir(path: impl AsRef<Path>) -> io::Result<()> {
     let mut nodes = NODES.lock().unwrap();
 
     match nodes.get(&path) {
-        Some(Node::Dir) if nodes.keys().any(|key| key != &path && key.starts_with(&path)) => {
+        Some(Node::Dir)
+            if nodes
+                .keys()
+                .any(|key| key != &path && key.starts_with(&path)) =>
+        {
             Err(ErrorKind::DirectoryNotEmpty.into())
         }
         Some(Node::Dir) => {
@@ -183,7 +191,11 @@ pub fn rename(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
         return Err(ErrorKind::NotFound.into());
     }
 
-    let moved: Vec<PathBuf> = nodes.keys().filter(|key| key.starts_with(&from)).cloned().collect();
+    let moved: Vec<PathBuf> = nodes
+        .keys()
+        .filter(|key| key.starts_with(&from))
+        .cloned()
+        .collect();
     for key in moved {
         let node = nodes.remove(&key).unwrap();
         nodes.insert(to.join(key.strip_prefix(&from).unwrap()), node);

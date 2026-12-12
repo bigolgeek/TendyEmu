@@ -10,9 +10,9 @@ use crate::hollywood::starlet::lle::scheduler::STEPS_PER_MICROSECOND;
 use forwarder::{Flow, Forwarder};
 use smoltcp::phy::ChecksumCapabilities;
 use smoltcp::wire::{
-    ArpOperation, ArpPacket, ArpRepr, DHCP_CLIENT_PORT, DHCP_SERVER_PORT, DhcpMessageType, DhcpOpCode, DhcpOption,
-    DhcpPacket, DhcpRepr, EthernetAddress, EthernetProtocol, IpProtocol, Ipv4Address, Ipv4Packet, Ipv4Repr, UdpPacket,
-    UdpRepr,
+    ArpOperation, ArpPacket, ArpRepr, DHCP_CLIENT_PORT, DHCP_SERVER_PORT, DhcpMessageType,
+    DhcpOpCode, DhcpOption, DhcpPacket, DhcpRepr, EthernetAddress, EthernetProtocol, IpProtocol,
+    Ipv4Address, Ipv4Packet, Ipv4Repr, UdpPacket, UdpRepr,
 };
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
@@ -88,7 +88,9 @@ fn host_address() -> io::Result<Ipv4Addr> {
 
     match socket.local_addr()? {
         SocketAddr::V4(address) if !address.ip().is_unspecified() => Ok(*address.ip()),
-        address => Err(io::Error::other(format!("unexpected host address {address}"))),
+        address => Err(io::Error::other(format!(
+            "unexpected host address {address}"
+        ))),
     }
 }
 
@@ -102,7 +104,10 @@ pub(super) struct Network {
 impl Network {
     #[cfg(not(target_family = "wasm"))]
     pub(super) fn poll(&mut self) -> Vec<Frame> {
-        self.forwarder.as_mut().map(Forwarder::poll).unwrap_or_default()
+        self.forwarder
+            .as_mut()
+            .map(Forwarder::poll)
+            .unwrap_or_default()
     }
 
     pub(super) fn receive(
@@ -125,13 +130,20 @@ impl Network {
     fn ipv4(&mut self, bytes: &[u8], station: EthernetAddress) -> Option<Frame> {
         let checksums = ChecksumCapabilities::default();
         let packet = Ipv4Packet::new_checked(bytes).expect("invalid Wi-Fi IPv4 packet");
-        let ip = Ipv4Repr::parse(&packet, &checksums).expect("invalid Wi-Fi IPv4 header or checksum");
+        let ip =
+            Ipv4Repr::parse(&packet, &checksums).expect("invalid Wi-Fi IPv4 header or checksum");
 
         match ip.next_header {
             IpProtocol::Udp => {
-                let udp_packet = UdpPacket::new_checked(packet.payload()).expect("invalid Wi-Fi UDP packet");
-                let udp = UdpRepr::parse(&udp_packet, &ip.src_addr.into(), &ip.dst_addr.into(), &checksums)
-                    .expect("invalid Wi-Fi UDP header or checksum");
+                let udp_packet =
+                    UdpPacket::new_checked(packet.payload()).expect("invalid Wi-Fi UDP packet");
+                let udp = UdpRepr::parse(
+                    &udp_packet,
+                    &ip.src_addr.into(),
+                    &ip.dst_addr.into(),
+                    &checksums,
+                )
+                .expect("invalid Wi-Fi UDP header or checksum");
 
                 if udp.src_port == DHCP_CLIENT_PORT && udp.dst_port == DHCP_SERVER_PORT {
                     assert!(
@@ -142,8 +154,10 @@ impl Network {
                 }
 
                 #[cfg(not(target_family = "wasm"))]
-                self.forwarder(station)
-                    .receive_udp(Flow::new(&ip, udp.src_port, udp.dst_port), udp_packet.payload());
+                self.forwarder(station).receive_udp(
+                    Flow::new(&ip, udp.src_port, udp.dst_port),
+                    udp_packet.payload(),
+                );
             }
             #[cfg(not(target_family = "wasm"))]
             IpProtocol::Tcp => self.forwarder(station).receive_tcp(&ip, &packet),
@@ -159,11 +173,17 @@ impl Network {
 
     #[cfg(not(target_family = "wasm"))]
     fn forwarder(&mut self, station: EthernetAddress) -> &mut Forwarder {
-        self.forwarder.get_or_insert_with(|| Forwarder::new(station))
+        self.forwarder
+            .get_or_insert_with(|| Forwarder::new(station))
     }
 }
 
-fn arp(bytes: &[u8], lease: Lease, station: EthernetAddress, gateway: EthernetAddress) -> Option<Frame> {
+fn arp(
+    bytes: &[u8],
+    lease: Lease,
+    station: EthernetAddress,
+    gateway: EthernetAddress,
+) -> Option<Frame> {
     let packet = ArpPacket::new_checked(bytes).expect("invalid Wi-Fi ARP packet");
     let ArpRepr::EthernetIpv4 {
         operation,
@@ -208,9 +228,15 @@ fn dhcp(bytes: &[u8], lease: Lease, station: EthernetAddress) -> Option<Frame> {
 
     let request = DhcpRepr::parse(&packet).expect("invalid DHCP request");
     assert_eq!(request.client_hardware_address, station);
-    assert!(request.relay_agent_ip.is_unspecified(), "DHCP relay is unsupported");
+    assert!(
+        request.relay_agent_ip.is_unspecified(),
+        "DHCP relay is unsupported"
+    );
 
-    if request.server_identifier.is_some_and(|server| server != SERVER_ADDRESS) {
+    if request
+        .server_identifier
+        .is_some_and(|server| server != SERVER_ADDRESS)
+    {
         return None;
     }
 

@@ -51,7 +51,10 @@ pub(crate) struct Bluetooth {
 impl Bluetooth {
     #[cfg(feature = "jit")]
     pub(crate) fn dispatch_address(address: u32) -> bool {
-        matches!(address, REQUEST_DISPATCH | REQUEST_RECEIVE | REQUEST_RECEIVED)
+        matches!(
+            address,
+            REQUEST_DISPATCH | REQUEST_RECEIVE | REQUEST_RECEIVED
+        )
     }
 
     pub(crate) fn new(wiimote_address: [u8; 6], sensor_bar: SensorBarPosition) -> Self {
@@ -69,7 +72,11 @@ impl Bluetooth {
         self.poll_timer = PollTimer::Uninitialized;
     }
 
-    pub(crate) fn dispatch<const SYSTEM: SystemId>(&mut self, cpu: &mut Cpu, mmio: &mut Mmio<SYSTEM>) {
+    pub(crate) fn dispatch<const SYSTEM: SystemId>(
+        &mut self,
+        cpu: &mut Cpu,
+        mmio: &mut Mmio<SYSTEM>,
+    ) {
         let Some((address, instruction)) = cpu.pipeline.pending()[0] else {
             return;
         };
@@ -136,7 +143,12 @@ impl Bluetooth {
         Self::reply(cpu, request, result);
     }
 
-    fn complete_reads<const SYSTEM: SystemId>(&mut self, cpu: &mut Cpu, mmio: &mut Mmio<SYSTEM>, instruction: u32) {
+    fn complete_reads<const SYSTEM: SystemId>(
+        &mut self,
+        cpu: &mut Cpu,
+        mmio: &mut Mmio<SYSTEM>,
+        instruction: u32,
+    ) {
         if self.pending_reads.is_empty() && self.closing.is_none() {
             return;
         }
@@ -158,12 +170,20 @@ impl Bluetooth {
                 let queue = mmio.phys_read_u32(REQUEST_QUEUE);
 
                 self.poll_timer = PollTimer::Creating;
-                Self::call(cpu, CREATE_TIMER, &[POLL_INTERVAL_US, ONE_SHOT, queue, POLL_MESSAGE]);
+                Self::call(
+                    cpu,
+                    CREATE_TIMER,
+                    &[POLL_INTERVAL_US, ONE_SHOT, queue, POLL_MESSAGE],
+                );
                 return;
             }
             PollTimer::Creating => {
                 let timer = cpu.registers[0];
-                assert!((timer as i32) >= 0, "Bluetooth timer creation failed: {}", timer as i32);
+                assert!(
+                    (timer as i32) >= 0,
+                    "Bluetooth timer creation failed: {}",
+                    timer as i32
+                );
 
                 self.poll_timer = PollTimer::Ready(timer);
                 tracing::debug!(timer, "OH1 poll timer created");
@@ -181,7 +201,11 @@ impl Bluetooth {
             PollTimer::Restarting(timer) => {
                 let result = cpu.registers[0] as i32;
                 if result < 0 {
-                    tracing::warn!(timer, result, "OH1 poll timer restart failed, recreating it");
+                    tracing::warn!(
+                        timer,
+                        result,
+                        "OH1 poll timer restart failed, recreating it"
+                    );
                     self.poll_timer = PollTimer::Uninitialized;
                     return;
                 }
@@ -194,7 +218,9 @@ impl Bluetooth {
             .pending_reads
             .iter()
             .enumerate()
-            .find_map(|(index, &request)| Some((index, Self::transfer(&mut self.device, mmio, request)?)));
+            .find_map(|(index, &request)| {
+                Some((index, Self::transfer(&mut self.device, mmio, request)?))
+            });
         if let Some((index, result)) = ready {
             let request = self.pending_reads.remove(index);
             Self::reply(cpu, request, result);

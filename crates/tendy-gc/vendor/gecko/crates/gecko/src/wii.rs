@@ -64,7 +64,11 @@ impl Wii {
         Self::new_with_starlet_lle(entrypoint, None, SdCard::default())
     }
 
-    fn new_with_starlet_lle(entrypoint: u32, starlet_lle: Option<&ConsoleFiles>, sd_card: SdCard) -> Self {
+    fn new_with_starlet_lle(
+        entrypoint: u32,
+        starlet_lle: Option<&ConsoleFiles>,
+        sd_card: SdCard,
+    ) -> Self {
         let mut emu = Self::with_starlet(entrypoint, starlet_lle.map(StarletLle::new), sd_card);
         if starlet_lle.is_some() {
             Self::boot_ios(&mut emu);
@@ -89,7 +93,11 @@ impl Wii {
         emu.boot_broadway(&code);
     }
 
-    fn run_starlet_until<T>(emu: &mut Wii, timeout: &str, mut poll: impl FnMut(&mut Wii) -> Option<T>) -> T {
+    fn run_starlet_until<T>(
+        emu: &mut Wii,
+        timeout: &str,
+        mut poll: impl FnMut(&mut Wii) -> Option<T>,
+    ) -> T {
         let mut elapsed = 0;
         loop {
             if let Some(value) = poll(emu) {
@@ -113,8 +121,12 @@ impl Wii {
 
     fn acknowledge_ipc(emu: &mut Wii, control: PpcCtrl, timeout: &str) {
         control.write(emu, WriteMask::FULL_U32);
-        Self::wait_for_starlet(emu, timeout, |emu| !emu.hollywood.ipc.ppcctrl.ack_response());
-        Cause::zeroed().with_ipc(true).write(emu, WriteMask::FULL_U32);
+        Self::wait_for_starlet(emu, timeout, |emu| {
+            !emu.hollywood.ipc.ppcctrl.ack_response()
+        });
+        Cause::zeroed()
+            .with_ipc(true)
+            .write(emu, WriteMask::FULL_U32);
     }
 
     fn boot_ios(emu: &mut Wii) {
@@ -139,7 +151,9 @@ impl Wii {
         // IOS preserves X2 during worker startup when Broadway IPC interrupts are enabled.
         Self::acknowledge_ipc(
             emu,
-            Self::ipc_control().with_arm_post_ack(true).with_ack_response(true),
+            Self::ipc_control()
+                .with_arm_post_ack(true)
+                .with_ack_response(true),
             "IOS startup acknowledgement timed out",
         );
         tracing::info!("IOS startup handshake complete");
@@ -180,7 +194,10 @@ impl Wii {
         sd_card: SdCard,
         #[cfg(feature = "hooks")] host: Option<Box<dyn crate::hooks::Host<{ WII }> + Send>>,
     ) -> Self {
-        assert!(dvd.header().is_wii(), "apploader HLE only supports Wii discs");
+        assert!(
+            dvd.header().is_wii(),
+            "apploader HLE only supports Wii discs"
+        );
 
         let game_name = String::from_utf8_lossy(&dvd.header().game_name);
         let game_name = game_name.trim_end_matches('\0');
@@ -277,7 +294,8 @@ impl Wii {
     pub(crate) fn write_ios_low_memory(emu: &mut Wii, imv: &ios::MemoryValues) {
         // MEM2 layout.
         emu.mmio.phys_write_u32(0x0000_3118, imv.mem2_physical_size);
-        emu.mmio.phys_write_u32(0x0000_311C, imv.mem2_simulated_size);
+        emu.mmio
+            .phys_write_u32(0x0000_311C, imv.mem2_simulated_size);
         emu.mmio.phys_write_u32(0x0000_3120, imv.mem2_end);
         emu.mmio.phys_write_u32(0x0000_3124, imv.mem2_arena_begin);
         emu.mmio.phys_write_u32(0x0000_3128, imv.mem2_arena_end);
@@ -320,7 +338,8 @@ impl Wii {
 
         // MEM1 layout (kernel writes).
         emu.mmio.phys_write_u32(0x0000_3100, imv.mem1_physical_size);
-        emu.mmio.phys_write_u32(0x0000_3104, imv.mem1_simulated_size);
+        emu.mmio
+            .phys_write_u32(0x0000_3104, imv.mem1_simulated_size);
         emu.mmio.phys_write_u32(0x0000_3108, imv.mem1_end);
         emu.mmio.phys_write_u32(0x0000_310C, imv.mem1_arena_begin);
         // 0x3110 is conditionally overwritten by the apploader when the DOL
@@ -362,7 +381,8 @@ impl Wii {
         emu.mmio.phys_write_u8(0x0000_0006, header.disk_id);
         emu.mmio.phys_write_u8(0x0000_0007, header.version);
         emu.mmio.phys_write_u8(0x0000_0008, header.audio_streaming);
-        emu.mmio.phys_write_u8(0x0000_0009, header.streaming_buffer_size);
+        emu.mmio
+            .phys_write_u8(0x0000_0009, header.streaming_buffer_size);
 
         let ios_title_id = dvd.tmd_ios_title_id();
         let ios_major = ios_title_id as u16;
@@ -387,11 +407,14 @@ impl Wii {
         emu.mmio.phys_write_u32(0x0000_00CC, video_mode);
 
         if !header.is_ntsc() {
-            emu.vi.dcr.set_video_format(crate::flipper::vi::regs::VideoFormat::Pal);
+            emu.vi
+                .dcr
+                .set_video_format(crate::flipper::vi::regs::VideoFormat::Pal);
             crate::scheduler::reseed_vsync(emu);
         }
 
-        emu.starlet.prepare_disc_boot(header.game_code, dvd.tmd_title_id());
+        emu.starlet
+            .prepare_disc_boot(header.game_code, dvd.tmd_title_id());
 
         // Game ID dup.
         emu.mmio.phys_write_u32(0x0000_3180, game_id);
@@ -493,7 +516,10 @@ impl Wii {
         // }
         call_function(emu, close_ptr);
         let entrypoint = emu.gekko.gprs[3];
-        assert!(entrypoint != 0, "Apploader_ReturnEpilogue() returned null entrypoint");
+        assert!(
+            entrypoint != 0,
+            "Apploader_ReturnEpilogue() returned null entrypoint"
+        );
         emu.gekko.pc = entrypoint;
         tracing::info!(
             entrypoint = format!("{entrypoint:08X}"),

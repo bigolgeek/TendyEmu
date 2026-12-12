@@ -16,7 +16,8 @@ const AVAILABILITY_REPLY: [u8; 7] = [0xFE, 0xFD, AVAILABILITY_REQUEST, 0x00, 0x0
 const GAME_NAME_OFFSET: usize = 5;
 
 const NAT_NEGOTIATION_VERSION: u8 = 3;
-const NAT_NEGOTIATION_HEADER: [u8; 7] = [0xFD, 0xFC, 0x1E, 0x66, 0x6A, 0xB2, NAT_NEGOTIATION_VERSION];
+const NAT_NEGOTIATION_HEADER: [u8; 7] =
+    [0xFD, 0xFC, 0x1E, 0x66, 0x6A, 0xB2, NAT_NEGOTIATION_VERSION];
 const TYPE_OFFSET: usize = NAT_NEGOTIATION_HEADER.len();
 const PUBLIC_IP_OFFSET: usize = 15;
 const PUBLIC_PORT_OFFSET: usize = PUBLIC_IP_OFFSET + 4;
@@ -31,7 +32,11 @@ pub(super) fn serves(name: &str) -> bool {
     HOST_SUFFIXES.iter().any(|suffix| name.ends_with(suffix))
 }
 
-pub(super) fn udp(source: SocketAddrV4, destination: SocketAddrV4, request: &[u8]) -> Option<Vec<u8>> {
+pub(super) fn udp(
+    source: SocketAddrV4,
+    destination: SocketAddrV4,
+    request: &[u8],
+) -> Option<Vec<u8>> {
     if *destination.ip() != SERVER_ADDRESS {
         return None;
     }
@@ -76,7 +81,8 @@ fn nat_negotiation(source: SocketAddrV4, request: &[u8]) -> Option<Vec<u8>> {
             reply[TYPE_OFFSET] = ADDRESS_REPLY;
 
             reply[PUBLIC_IP_OFFSET..PUBLIC_PORT_OFFSET].copy_from_slice(&source.ip().octets());
-            reply[PUBLIC_PORT_OFFSET..PUBLIC_ADDRESS_END].copy_from_slice(&source.port().to_be_bytes());
+            reply[PUBLIC_PORT_OFFSET..PUBLIC_ADDRESS_END]
+                .copy_from_slice(&source.port().to_be_bytes());
         }
         _ => {
             tracing::error!(kind, request = %format!("{request:02X?}"), "unsupported GameSpy NAT negotiation packet");

@@ -75,7 +75,9 @@ impl Default for Ehci {
 impl Ehci {
     pub(crate) fn read(&self, offset: u32) -> u32 {
         match offset {
-            STRUCTURAL_PARAMETERS => StructuralParameters::zeroed().with_port_count(PORT_COUNT).raw(),
+            STRUCTURAL_PARAMETERS => StructuralParameters::zeroed()
+                .with_port_count(PORT_COUNT)
+                .raw(),
             COMMAND => self.command.raw(),
             STATUS => Status::zeroed()
                 .with_halted(!self.command.run())
@@ -90,7 +92,10 @@ impl Ehci {
             | CONFIGURATION
             | PORT_START..=PORT_END => self.registers.get(&offset).copied().unwrap_or(0),
             _ => {
-                tracing::error!(offset = format!("{offset:#04X}"), "unhandled EHCI register read");
+                tracing::error!(
+                    offset = format!("{offset:#04X}"),
+                    "unhandled EHCI register read"
+                );
                 self.registers.get(&offset).copied().unwrap_or(0)
             }
         }
@@ -109,10 +114,13 @@ impl Ehci {
                 }
             }
             STATUS => {}
-            INTERRUPT_ENABLE | FRAME_INDEX | SEGMENT | PERIODIC_LIST | ASYNC_LIST | CONFIGURATION => {
+            INTERRUPT_ENABLE | FRAME_INDEX | SEGMENT | PERIODIC_LIST | ASYNC_LIST
+            | CONFIGURATION => {
                 self.registers.insert(offset, value);
             }
-            PORT_START..=PORT_END if value & !(PortControl::POWER_MASK | PortControl::COMPANION_OWNER_MASK) == 0 => {
+            PORT_START..=PORT_END
+                if value & !(PortControl::POWER_MASK | PortControl::COMPANION_OWNER_MASK) == 0 =>
+            {
                 self.registers.insert(offset, value);
             }
             _ => {

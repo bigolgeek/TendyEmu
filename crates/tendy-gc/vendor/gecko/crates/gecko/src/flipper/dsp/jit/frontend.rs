@@ -6,8 +6,8 @@ use std::cell::{Cell, RefCell};
 use std::mem::offset_of;
 
 use jit_gir::{
-    Condition, Effects, Frontend, FunctionBuilder, Guest, GuestLayoutBuilder, GuestMem, HostFunctionId, HostFunctions,
-    Slot, Type, Value,
+    Condition, Effects, Frontend, FunctionBuilder, Guest, GuestLayoutBuilder, GuestMem,
+    HostFunctionId, HostFunctions, Slot, Type, Value,
 };
 
 use crate::flipper::dsp::core::regs::StatusRegister;
@@ -35,8 +35,12 @@ const TOP_BITS_EQUAL: u64 = StatusRegister::zeroed().with_top_two_bits_equal(tru
 const LOGICAL_ZERO: u64 = StatusRegister::zeroed().with_logical_zero(true).raw() as u64;
 const OVERFLOW_STICKY: u64 = StatusRegister::zeroed().with_overflow_sticky(true).raw() as u64;
 const INTERRUPT_ENABLE: u64 = StatusRegister::zeroed().with_interrupt_enable(true).raw() as u64;
-const EXTERNAL_INTERRUPT_ENABLE: u64 = StatusRegister::zeroed().with_external_interrupt_enable(true).raw() as u64;
-const MULTIPLY_UNSCALED: u64 = StatusRegister::zeroed().with_product_multiply_result_by_2(true).raw() as u64;
+const EXTERNAL_INTERRUPT_ENABLE: u64 = StatusRegister::zeroed()
+    .with_external_interrupt_enable(true)
+    .raw() as u64;
+const MULTIPLY_UNSCALED: u64 = StatusRegister::zeroed()
+    .with_product_multiply_result_by_2(true)
+    .raw() as u64;
 const SIGN_EXTEND_40: u64 = StatusRegister::SIGN_EXTENSION_MODE_MASK as u64;
 const UNSIGNED_OPERANDS: u64 = StatusRegister::zeroed()
     .with_multiplication_operands_are_signed(true)
@@ -58,7 +62,8 @@ const ADDRESS_NAMES: [&str; 4] = ["ar0", "ar1", "ar2", "ar3"];
 const INDEX_NAMES: [&str; 4] = ["ix0", "ix1", "ix2", "ix3"];
 const WRAP_NAMES: [&str; 4] = ["wr0", "wr1", "wr2", "wr3"];
 const STACK_NAMES: [&str; 4] = ["st0_ptr", "st1_ptr", "st2_ptr", "st3_ptr"];
-const ACCUMULATOR_NAMES: [[&str; 3]; 2] = [["ac0.h", "ac0.m", "ac0.l"], ["ac1.h", "ac1.m", "ac1.l"]];
+const ACCUMULATOR_NAMES: [[&str; 3]; 2] =
+    [["ac0.h", "ac0.m", "ac0.l"], ["ac1.h", "ac1.m", "ac1.l"]];
 const AX_NAMES: [[&str; 2]; 2] = [["ax0.l", "ax0.h"], ["ax1.l", "ax1.h"]];
 const POINTER_NAMES: [&str; 4] = ["iram", "irom", "dram", "coef"];
 
@@ -127,7 +132,10 @@ pub(super) struct DspFrontend<const SYSTEM: SystemId> {
     product_value: Cell<Option<AssembledRegister<4>>>,
 }
 
-extern "C" fn read_interface<const SYSTEM: SystemId>(system: &mut System<SYSTEM>, address: u32) -> u32 {
+extern "C" fn read_interface<const SYSTEM: SystemId>(
+    system: &mut System<SYSTEM>,
+    address: u32,
+) -> u32 {
     let pending = system.dsp.pending_exceptions;
     let value = dsp::read_dmem(system, address as u16) as u32;
 
@@ -138,7 +146,11 @@ extern "C" fn read_interface<const SYSTEM: SystemId>(system: &mut System<SYSTEM>
     }
 }
 
-extern "C" fn write_interface<const SYSTEM: SystemId>(system: &mut System<SYSTEM>, address: u32, value: u32) -> u32 {
+extern "C" fn write_interface<const SYSTEM: SystemId>(
+    system: &mut System<SYSTEM>,
+    address: u32,
+    value: u32,
+) -> u32 {
     dsp::write_dmem(system, address as u16, value as u16);
     (system.dsp.jit_stale || address as u16 == dsp::addr::IFX_DMBL) as u32
 }
@@ -157,7 +169,12 @@ impl<const SYSTEM: SystemId> DspFrontend<SYSTEM> {
         let mut layout = GuestLayoutBuilder::new();
 
         let slots = Registers {
-            pc: layout.add_narrow_slot("pc", Type::I32, 2, registers + offset_of!(core::Registers, pc)),
+            pc: layout.add_narrow_slot(
+                "pc",
+                Type::I32,
+                2,
+                registers + offset_of!(core::Registers, pc),
+            ),
             address: std::array::from_fn(|index| {
                 let offset = registers + offset_of!(core::Registers, ar) + index * word;
                 layout.add_narrow_slot(ADDRESS_NAMES[index], Type::I32, 2, offset)
@@ -207,8 +224,18 @@ impl<const SYSTEM: SystemId> DspFrontend<SYSTEM> {
                     layout.add_narrow_slot(AX_NAMES[index][1], Type::I32, 2, high),
                 ]
             }),
-            config: layout.add_narrow_slot("cr", Type::I32, 2, registers + offset_of!(core::Registers, config)),
-            status: layout.add_narrow_slot("sr", Type::I32, 2, registers + offset_of!(core::Registers, status)),
+            config: layout.add_narrow_slot(
+                "cr",
+                Type::I32,
+                2,
+                registers + offset_of!(core::Registers, config),
+            ),
+            status: layout.add_narrow_slot(
+                "sr",
+                Type::I32,
+                2,
+                registers + offset_of!(core::Registers, status),
+            ),
             product_low: layout.add_narrow_slot(
                 "prod.l",
                 Type::I32,
@@ -252,7 +279,11 @@ impl<const SYSTEM: SystemId> DspFrontend<SYSTEM> {
                 1,
                 dsp + offset_of!(Dsp, pending_exceptions),
             ),
-            remaining: layout.add_slot("remaining", Type::I32, dsp + offset_of!(Dsp, jit_remaining)),
+            remaining: layout.add_slot(
+                "remaining",
+                Type::I32,
+                dsp + offset_of!(Dsp, jit_remaining),
+            ),
             iram: layout.add_slot(POINTER_NAMES[0], Type::I64, dsp + offset_of!(Dsp, iram)),
             irom: layout.add_slot(POINTER_NAMES[1], Type::I64, dsp + offset_of!(Dsp, irom)),
             dram: layout.add_slot(POINTER_NAMES[2], Type::I64, dsp + offset_of!(Dsp, dram)),
@@ -280,7 +311,8 @@ impl<const SYSTEM: SystemId> DspFrontend<SYSTEM> {
                 memory: None,
             },
             registers: slots,
-            stacks: stack_offsets.map(|offset| (registers + offset + DspStack::<32>::data_offset()) as u64),
+            stacks: stack_offsets
+                .map(|offset| (registers + offset + DspStack::<32>::data_offset()) as u64),
             functions,
             loop_ends: RefCell::new(vec![false; 1 << u16::BITS].into_boxed_slice()),
             wait: Cell::new(WaitCondition::None),
@@ -299,7 +331,8 @@ impl<const SYSTEM: SystemId> DspFrontend<SYSTEM> {
 
         for base in [0, IROM_BASE] {
             for address in base..base + IMEM_WORDS {
-                let instruction = Instruction::from_words(dsp.read_imem(address), dsp.read_imem(address + 1));
+                let instruction =
+                    Instruction::from_words(dsp.read_imem(address), dsp.read_imem(address + 1));
 
                 match instruction.opcode() {
                     opcode::LOOP_REG | opcode::LOOPI => loop_ends[address as usize + 1] = true,
@@ -506,7 +539,9 @@ impl<const SYSTEM: SystemId> DspFrontend<SYSTEM> {
             reg::IX0..=reg::IX3 => builder.get_state(slots.index[(index - reg::IX0) as usize]),
             reg::WR0..=reg::WR3 => builder.get_state(slots.wrap[(index - reg::WR0) as usize]),
             reg::ST0..=reg::ST3 => self.pop(builder, (index - reg::ST0) as usize),
-            reg::AC0H | reg::AC1H => builder.get_state(slots.accumulators[(index - reg::AC0H) as usize].high),
+            reg::AC0H | reg::AC1H => {
+                builder.get_state(slots.accumulators[(index - reg::AC0H) as usize].high)
+            }
             reg::CONFIG => builder.get_state(slots.config),
             reg::SR => {
                 let status = builder.get_state(slots.status);
@@ -523,7 +558,9 @@ impl<const SYSTEM: SystemId> DspFrontend<SYSTEM> {
             reg::PRODM2 => builder.get_state(slots.product_mid2),
             reg::AX0L | reg::AX1L => builder.get_state(slots.ax[(index - reg::AX0L) as usize][0]),
             reg::AX0H | reg::AX1H => builder.get_state(slots.ax[(index - reg::AX0H) as usize][1]),
-            reg::AC0L | reg::AC1L => builder.get_state(slots.accumulators[(index - reg::AC0L) as usize].low),
+            reg::AC0L | reg::AC1L => {
+                builder.get_state(slots.accumulators[(index - reg::AC0L) as usize].low)
+            }
             reg::AC0M | reg::AC1M => self.saturated_mid(builder, (index - reg::AC0M) as usize),
             _ => unreachable!("DSP register {index}"),
         }
@@ -539,7 +576,10 @@ impl<const SYSTEM: SystemId> DspFrontend<SYSTEM> {
             reg::ST0..=reg::ST3 => return self.push(builder, (index - reg::ST0) as usize, value),
             reg::AC0H | reg::AC1H => {
                 let extended = builder.sign_extend_inreg(value, 8);
-                return builder.set_state(slots.accumulators[(index - reg::AC0H) as usize].high, extended);
+                return builder.set_state(
+                    slots.accumulators[(index - reg::AC0H) as usize].high,
+                    extended,
+                );
             }
             reg::CONFIG => slots.config,
             reg::SR => slots.status,
@@ -577,7 +617,8 @@ impl<const SYSTEM: SystemId> DspFrontend<SYSTEM> {
         let slots = self.registers.accumulators[index];
 
         if let Some(cached) = self.accumulator_values[index].get()
-            && cached.parts == [slots.high, slots.mid, slots.low].map(|slot| builder.get_state(slot))
+            && cached.parts
+                == [slots.high, slots.mid, slots.low].map(|slot| builder.get_state(slot))
         {
             return cached.value;
         }
@@ -717,13 +758,25 @@ impl<const SYSTEM: SystemId> DspFrontend<SYSTEM> {
         ]
     }
 
-    fn update_result_flags(&self, builder: &mut FunctionBuilder, result: Value, carry: Value, overflow: Value) {
+    fn update_result_flags(
+        &self,
+        builder: &mut FunctionBuilder,
+        result: Value,
+        carry: Value,
+        overflow: Value,
+    ) {
         let flags = self.result_flags(builder, result);
         self.write_status(builder, &flags);
         self.write_status(builder, &[(CARRY, carry), (OVERFLOW, overflow)]);
     }
 
-    fn add_flags(&self, builder: &mut FunctionBuilder, a: Value, b: Value, result: Value) -> (Value, Value) {
+    fn add_flags(
+        &self,
+        builder: &mut FunctionBuilder,
+        a: Value,
+        b: Value,
+        result: Value,
+    ) -> (Value, Value) {
         let mask = builder.iconst(Type::I64, MASK_40);
         let result_bits = builder.band(result, mask);
         let a_bits = builder.band(a, mask);
@@ -735,7 +788,13 @@ impl<const SYSTEM: SystemId> DspFrontend<SYSTEM> {
         (carry, overflow)
     }
 
-    fn sub_flags(&self, builder: &mut FunctionBuilder, a: Value, b: Value, result: Value) -> (Value, Value) {
+    fn sub_flags(
+        &self,
+        builder: &mut FunctionBuilder,
+        a: Value,
+        b: Value,
+        result: Value,
+    ) -> (Value, Value) {
         let mask = builder.iconst(Type::I64, MASK_40);
         let result_bits = builder.band(result, mask);
         let a_bits = builder.band(a, mask);
@@ -886,7 +945,9 @@ impl<const SYSTEM: SystemId> Frontend for DspFrontend<SYSTEM> {
     fn begin_block(&mut self, builder: &mut FunctionBuilder, at: u64) {
         self.entry = at as u16;
         self.words = 0;
-        self.accumulator_values.iter().for_each(|cached| cached.set(None));
+        self.accumulator_values
+            .iter()
+            .for_each(|cached| cached.set(None));
         self.product_value.set(None);
 
         builder.assume(self.registers.pc, at);
@@ -937,7 +998,9 @@ impl<const SYSTEM: SystemId> Frontend for DspFrontend<SYSTEM> {
 
         match operation {
             opcode::NOP | opcode::NX_0 | opcode::NX_1 => {}
-            opcode::DAR | opcode::IAR | opcode::SUBARN | opcode::ADDARN => self.address_register(builder, instruction),
+            opcode::DAR | opcode::IAR | opcode::SUBARN | opcode::ADDARN => {
+                self.address_register(builder, instruction)
+            }
             opcode::LRI
             | opcode::LR
             | opcode::SR

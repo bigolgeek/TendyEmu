@@ -24,7 +24,13 @@ impl Shared {
                     NEXT.fetch_add(1, Ordering::Relaxed)
                 ))
                 .unwrap();
-                result = unsafe { libc::shm_open(name.as_ptr(), libc::O_RDWR | libc::O_CREAT | libc::O_EXCL, 0o600) };
+                result = unsafe {
+                    libc::shm_open(
+                        name.as_ptr(),
+                        libc::O_RDWR | libc::O_CREAT | libc::O_EXCL,
+                        0o600,
+                    )
+                };
                 if result >= 0 {
                     unsafe {
                         libc::shm_unlink(name.as_ptr());
@@ -112,7 +118,13 @@ impl Reservation {
         self.base
     }
 
-    pub(super) fn map(&mut self, offset: usize, len: usize, shared: &Shared, backing_offset: usize) -> io::Result<()> {
+    pub(super) fn map(
+        &mut self,
+        offset: usize,
+        len: usize,
+        shared: &Shared,
+        backing_offset: usize,
+    ) -> io::Result<()> {
         assert!(offset <= self.len && len <= self.len - offset);
         let address = unsafe {
             libc::mmap(

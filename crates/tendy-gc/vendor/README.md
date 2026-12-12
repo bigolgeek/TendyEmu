@@ -1,7 +1,9 @@
 # Vendored: gecko
 
-Ported from gecko (GPL-3.0-only), commit 7064036155fae1f067a2ead55b57820e4cbfed7f; upstream path
-`crates/` and `submodules/`.
+Ported from gecko (GPL-3.0-only), commit 7064036155fae1f067a2ead55b57820e4cbfed7f; upstream path crates/ submodules/.
+
+That is `crates/` and `submodules/` of the gecko repository — the line above is kept on one
+line to match `docs/ports.txt` exactly.
 
 `crates/tendy-gc` is a `Machine` around **gecko**, a GameCube/Wii emulator in Rust
 (<https://github.com/ioncodes/gecko>), pinned at the commit above — the one `06-gamecube.md` §1
@@ -34,7 +36,7 @@ manifest and `rust-toolchain.toml`, images and docs.
 
 ## What changed (exhaustive)
 
-Each change carries a `TendyEmu:` comment at the site.
+Each change carries a `TendyEmu spike edit:` comment at the site.
 
 1. `crates/gecko/src/ipl.rs` — the `IPL_HLE` `include_bytes!` of upstream's 4,664-byte IPL stub,
    the two Dolphin font blobs it alone used, and `hle_rom()` are deleted (`06-gamecube.md` §10:

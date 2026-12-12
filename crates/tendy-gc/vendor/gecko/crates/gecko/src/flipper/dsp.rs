@@ -7,7 +7,11 @@ pub mod instruction;
 pub mod interpreter;
 #[cfg(all(
     feature = "jit",
-    any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+    any(
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        target_arch = "wasm32"
+    )
 ))]
 pub mod jit;
 pub mod regs;
@@ -15,8 +19,10 @@ mod wait;
 
 // Dolphin's DSP IROM/coefficient replacement, used until a real dump is loaded
 // (see submodules/dolphin/docs/DSP/free_dsp_rom).
-pub static FREE_IROM: &[u8] = include_bytes!("../../../../submodules/dolphin/Data/Sys/GC/dsp_rom.bin");
-pub static FREE_COEF: &[u8] = include_bytes!("../../../../submodules/dolphin/Data/Sys/GC/dsp_coef.bin");
+pub static FREE_IROM: &[u8] =
+    include_bytes!("../../../../submodules/dolphin/Data/Sys/GC/dsp_rom.bin");
+pub static FREE_COEF: &[u8] =
+    include_bytes!("../../../../submodules/dolphin/Data/Sys/GC/dsp_coef.bin");
 
 pub struct Lut<const SYSTEM: SystemId>;
 
@@ -51,7 +57,11 @@ use crate::flipper::dsp::instruction::Instruction;
 use crate::mmio::Mmio;
 #[cfg(all(
     feature = "jit",
-    any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+    any(
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        target_arch = "wasm32"
+    )
 ))]
 use crate::system::ExecutionMode;
 use crate::system::{System, SystemId};
@@ -102,13 +112,21 @@ pub struct Dsp {
 
     #[cfg(all(
         feature = "jit",
-        any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+        any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "wasm32"
+        )
     ))]
     pub jit_remaining: i32,
 
     #[cfg(all(
         feature = "jit",
-        any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+        any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "wasm32"
+        )
     ))]
     pub jit_stale: bool,
 
@@ -183,12 +201,20 @@ impl Dsp {
 
             #[cfg(all(
                 feature = "jit",
-                any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+                any(
+                    target_arch = "x86_64",
+                    target_arch = "aarch64",
+                    target_arch = "wasm32"
+                )
             ))]
             jit_remaining: 0,
             #[cfg(all(
                 feature = "jit",
-                any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+                any(
+                    target_arch = "x86_64",
+                    target_arch = "aarch64",
+                    target_arch = "wasm32"
+                )
             ))]
             jit_stale: true,
             wait_table: vec![WaitCondition::None; 0x10000].into_boxed_slice(),
@@ -201,12 +227,18 @@ impl Dsp {
 
     #[inline(always)]
     pub fn is_waiting_for_cpu_mail(&self) -> bool {
-        matches!(self.wait_table[self.registers.pc as usize], WaitCondition::CpuMailbox)
+        matches!(
+            self.wait_table[self.registers.pc as usize],
+            WaitCondition::CpuMailbox
+        )
     }
 
     #[inline(always)]
     pub fn is_waiting_for_dsp_mail(&self) -> bool {
-        matches!(self.wait_table[self.registers.pc as usize], WaitCondition::DspMailbox)
+        matches!(
+            self.wait_table[self.registers.pc as usize],
+            WaitCondition::DspMailbox
+        )
     }
 
     #[inline(always)]
@@ -249,7 +281,13 @@ impl Dsp {
 
     #[inline(always)]
     fn hw_loop_ends_within(&self, len: u16) -> bool {
-        !self.registers.loop_addr.is_empty() && self.registers.loop_addr.top().wrapping_sub(self.registers.pc) <= len
+        !self.registers.loop_addr.is_empty()
+            && self
+                .registers
+                .loop_addr
+                .top()
+                .wrapping_sub(self.registers.pc)
+                <= len
     }
 
     pub fn rebuild_wait_table(&mut self) {
@@ -262,7 +300,9 @@ impl Dsp {
             let cpu = MAILBOX_OFFSETS
                 .iter()
                 .any(|&o| self.matches_mail_wait_at(pc, o, 0xFFFE, false))
-                || IPL_OFFSETS.iter().any(|&o| self.matches_ipl_cpu_mail_wait_at(pc, o));
+                || IPL_OFFSETS
+                    .iter()
+                    .any(|&o| self.matches_ipl_cpu_mail_wait_at(pc, o));
             let dsp = MAILBOX_OFFSETS
                 .iter()
                 .any(|&o| self.matches_mail_wait_at(pc, o, 0xFFFC, true));
@@ -278,7 +318,11 @@ impl Dsp {
 
         #[cfg(all(
             feature = "jit",
-            any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+            any(
+                target_arch = "x86_64",
+                target_arch = "aarch64",
+                target_arch = "wasm32"
+            )
         ))]
         {
             self.jit_stale = true;
@@ -445,8 +489,8 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
             self::dispatch_gc_dsp_ext(self, instruction::GcDspExt(ext));
         }
 
-        let at_loop_end =
-            !self.dsp.registers.loop_addr.is_empty() && self.dsp.registers.nia == self.dsp.registers.loop_addr.top();
+        let at_loop_end = !self.dsp.registers.loop_addr.is_empty()
+            && self.dsp.registers.nia == self.dsp.registers.loop_addr.top();
         if at_loop_end {
             let counter = self.dsp.registers.loop_counter.top().wrapping_sub(1);
             if counter != 0 {
@@ -465,10 +509,15 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
 
     pub fn execute_dsp_batch(&mut self) {
         #[cfg(feature = "frame-timings")]
-        let _timer = crate::profile::frame_timings::Timer::new(crate::profile::frame_timings::Kind::DspRun);
+        let _timer =
+            crate::profile::frame_timings::Timer::new(crate::profile::frame_timings::Kind::DspRun);
         #[cfg(all(
             feature = "jit",
-            any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+            any(
+                target_arch = "x86_64",
+                target_arch = "aarch64",
+                target_arch = "wasm32"
+            )
         ))]
         if self.execution_mode == ExecutionMode::Jit {
             self.execute_dsp_batch_jit();
@@ -479,10 +528,15 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
 
     pub fn drain_dsp_synchronous(&mut self, max_steps: u32) {
         #[cfg(feature = "frame-timings")]
-        let _timer = crate::profile::frame_timings::Timer::new(crate::profile::frame_timings::Kind::DspRun);
+        let _timer =
+            crate::profile::frame_timings::Timer::new(crate::profile::frame_timings::Kind::DspRun);
         #[cfg(all(
             feature = "jit",
-            any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+            any(
+                target_arch = "x86_64",
+                target_arch = "aarch64",
+                target_arch = "wasm32"
+            )
         ))]
         if self.execution_mode == ExecutionMode::Jit {
             self.drain_dsp_synchronous_jit(max_steps);
@@ -493,7 +547,11 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
 
     #[cfg(all(
         feature = "jit",
-        any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+        any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "wasm32"
+        )
     ))]
     fn dsp_jit_step(&mut self, jit: &mut jit::DspJit<SYSTEM>, budget: u64) -> u64 {
         let consumed = jit.run(self, budget.min(i32::MAX as u64) as i32);
@@ -506,7 +564,11 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
 
     #[cfg(all(
         feature = "jit",
-        any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+        any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "wasm32"
+        )
     ))]
     #[cfg_attr(feature = "hotpath", hotpath::measure(label = "dsp_batch"))]
     fn execute_dsp_batch_jit(&mut self) {
@@ -518,7 +580,10 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
             return;
         }
 
-        let mut jit = self.dsp_jit.take().unwrap_or_else(|| Box::new(jit::DspJit::new()));
+        let mut jit = self
+            .dsp_jit
+            .take()
+            .unwrap_or_else(|| Box::new(jit::DspJit::new()));
 
         let mut budget = crate::scheduler::DSP_BATCH_SIZE as u64;
         while budget > 0 {
@@ -559,7 +624,11 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
 
     #[cfg(all(
         feature = "jit",
-        any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+        any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "wasm32"
+        )
     ))]
     #[cfg_attr(feature = "hotpath", hotpath::measure(label = "dsp_drain"))]
     fn drain_dsp_synchronous_jit(&mut self, max_steps: u32) {
@@ -579,7 +648,10 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
             return;
         }
 
-        let mut jit = self.dsp_jit.take().unwrap_or_else(|| Box::new(jit::DspJit::new()));
+        let mut jit = self
+            .dsp_jit
+            .take()
+            .unwrap_or_else(|| Box::new(jit::DspJit::new()));
 
         let mut budget = max_steps as u64;
 
@@ -736,11 +808,13 @@ pub static DSP_DRAIN_NANOS: std::sync::atomic::AtomicU64 = std::sync::atomic::At
 #[cfg(feature = "jit-stats")]
 pub static DSP_DRAIN_EXIT_HALT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 #[cfg(feature = "jit-stats")]
-pub static DSP_DRAIN_EXIT_ANSWERED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static DSP_DRAIN_EXIT_ANSWERED: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
 #[cfg(feature = "jit-stats")]
 pub static DSP_DRAIN_EXIT_WAIT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 #[cfg(feature = "jit-stats")]
-pub static DSP_DRAIN_EXIT_BUDGET: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static DSP_DRAIN_EXIT_BUDGET: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
 #[cfg(feature = "jit-stats")]
 pub static DSP_BATCH_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 #[cfg(feature = "jit-stats")]
@@ -823,10 +897,15 @@ fn read_ifx<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>, addr: u16) -> u16 
         addr::IFX_YN2 => sys.dsp.accelerator.yn2 as u16,
         addr::IFX_GAIN => sys.dsp.accelerator.gain as u16,
         addr::IFX_ACIN => sys.dsp.accelerator.input,
-        addr::IFX_ACDSAMP => accelerator::read_decoded_sample::<SYSTEM>(&mut sys.dsp, sys.mmio.ram_view()),
+        addr::IFX_ACDSAMP => {
+            accelerator::read_decoded_sample::<SYSTEM>(&mut sys.dsp, sys.mmio.ram_view())
+        }
         addr::IFX_ACDRAW => accelerator::read_raw::<SYSTEM>(&mut sys.dsp, sys.mmio.ram_view()),
         _ => {
-            tracing::debug!(addr = format!("{:04X}", addr), "Read from unknown DSP IFX register");
+            tracing::debug!(
+                addr = format!("{:04X}", addr),
+                "Read from unknown DSP IFX register"
+            );
             read_word(&*sys.dsp.ifx, addr - 0xFF00)
         }
     }
@@ -838,7 +917,8 @@ fn write_ifx<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>, addr: u16, value:
         // DMBH (DSP Mailbox High): store data bits (14:0), busy is preserved
         addr::IFX_DMBH => {
             let busy = sys.dsp.mailbox_to_cpu_hi.busy();
-            sys.dsp.mailbox_to_cpu_hi = regs::MailboxToCpuHi::from_raw(value & 0x7FFF).with_busy(busy);
+            sys.dsp.mailbox_to_cpu_hi =
+                regs::MailboxToCpuHi::from_raw(value & 0x7FFF).with_busy(busy);
         }
         // DMBL (DSP Mailbox Low): writing sets DMBH.M
         addr::IFX_DMBL => {
@@ -894,7 +974,9 @@ fn write_ifx<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>, addr: u16, value:
         addr::IFX_YN2 => sys.dsp.accelerator.set_yn2(value as i16),
         addr::IFX_GAIN => sys.dsp.accelerator.gain = value as i16,
         addr::IFX_ACIN => sys.dsp.accelerator.input = value,
-        addr::IFX_ACDRAW => accelerator::write_raw::<SYSTEM>(&mut sys.dsp, sys.mmio.ram_view_mut(), value),
+        addr::IFX_ACDRAW => {
+            accelerator::write_raw::<SYSTEM>(&mut sys.dsp, sys.mmio.ram_view_mut(), value)
+        }
         // ACDSAMP is read-only
         addr::IFX_ACDSAMP => {}
         _ => {
@@ -928,7 +1010,10 @@ pub fn dispatch<const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruc
 }
 
 #[inline(always)]
-pub fn dispatch_gc_dsp_ext<const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: instruction::GcDspExt) {
+pub fn dispatch_gc_dsp_ext<const SYSTEM: SystemId>(
+    ctx: &mut System<SYSTEM>,
+    instr: instruction::GcDspExt,
+) {
     Lut::<SYSTEM>::EXT_TABLE[instr.0 as usize](ctx, instr);
 }
 

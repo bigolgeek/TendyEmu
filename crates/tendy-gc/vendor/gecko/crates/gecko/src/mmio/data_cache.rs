@@ -1,6 +1,7 @@
 use super::constants::{CACHED_ALIAS, MEM2_BASE, MEM2_END, RAM_END, UNCACHED_ALIAS};
 use super::{
-    CODE_LINE_BYTES, CODE_LINE_MASK, CODE_LINE_SHIFT, FASTMEM_PAGE_BYTES, FASTMEM_PAGE_SHIFT, Memory, Mmio, PHYS_MASK,
+    CODE_LINE_BYTES, CODE_LINE_MASK, CODE_LINE_SHIFT, FASTMEM_PAGE_BYTES, FASTMEM_PAGE_SHIFT,
+    Memory, Mmio, PHYS_MASK,
 };
 use crate::system::SystemId;
 
@@ -60,7 +61,11 @@ pub(crate) struct DataCache {
 
 impl DataCache {
     fn bank(&self, phys: u32) -> (&Bank, usize) {
-        let bank = if phys <= RAM_END { &self.mem1 } else { &self.mem2 };
+        let bank = if phys <= RAM_END {
+            &self.mem1
+        } else {
+            &self.mem2
+        };
         let offset = (phys - bank.base) as usize;
 
         (bank, offset)
@@ -182,7 +187,12 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
 
         match ea & !PHYS_MASK {
             UNCACHED_ALIAS => host,
-            CACHED_ALIAS if host != 0 && !self.efb_writeback_pages.contains(&(phys >> FASTMEM_PAGE_SHIFT)) => {
+            CACHED_ALIAS
+                if host != 0
+                    && !self
+                        .efb_writeback_pages
+                        .contains(&(phys >> FASTMEM_PAGE_SHIFT)) =>
+            {
                 cache.page_pointer(phys)
             }
             _ => 0,
@@ -305,7 +315,8 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
         }
 
         if dirty {
-            self.phys_slice_mut(address, LINE_BYTES).copy_from_slice(&line);
+            self.phys_slice_mut(address, LINE_BYTES)
+                .copy_from_slice(&line);
         }
     }
 }

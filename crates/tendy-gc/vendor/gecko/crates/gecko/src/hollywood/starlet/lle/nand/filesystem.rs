@@ -96,15 +96,21 @@ impl Superblock {
     }
 
     fn lookup(&self, path: &[&[u8]]) -> Entry<'_> {
-        path.iter()
-            .fold(self.entry(0), |directory, name| self.find_child(directory, name))
+        path.iter().fold(self.entry(0), |directory, name| {
+            self.find_child(directory, name)
+        })
     }
 
     fn find_child(&self, directory: Entry<'_>, name: &[u8]) -> Entry<'_> {
         let mut index = directory.child();
 
         for _ in 0..ENTRY_COUNT {
-            assert_ne!(index, NO_ENTRY, "NAND has no entry named {}", name.escape_ascii());
+            assert_ne!(
+                index,
+                NO_ENTRY,
+                "NAND has no entry named {}",
+                name.escape_ascii()
+            );
 
             let entry = self.entry(index);
             if entry.name() == name {
@@ -114,14 +120,20 @@ impl Superblock {
             index = entry.sibling();
         }
 
-        panic!("cyclic NAND directory while looking up {}", name.escape_ascii());
+        panic!(
+            "cyclic NAND directory while looking up {}",
+            name.escape_ascii()
+        );
     }
 }
 
 impl Entry<'_> {
     fn name(&self) -> &[u8] {
         let name = &self.data[..ENTRY_NAME_SIZE];
-        let length = name.iter().position(|&byte| byte == 0).unwrap_or(name.len());
+        let length = name
+            .iter()
+            .position(|&byte| byte == 0)
+            .unwrap_or(name.len());
 
         &name[..length]
     }

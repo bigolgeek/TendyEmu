@@ -55,8 +55,16 @@ impl Mapping {
             });
         }
 
-        let offset = if self.swapped { offset ^ BANK_A_SIZE } else { offset };
-        let end = if offset < BANK_A_SIZE { BANK_A_SIZE } else { SRAM_SIZE };
+        let offset = if self.swapped {
+            offset ^ BANK_A_SIZE
+        } else {
+            offset
+        };
+        let end = if offset < BANK_A_SIZE {
+            BANK_A_SIZE
+        } else {
+            SRAM_SIZE
+        };
         if offset >= end {
             return None;
         }
@@ -106,7 +114,11 @@ pub(super) struct InternalMemory {
 
 impl InternalMemory {
     pub(super) fn new(boot_rom: Vec<u8>) -> Self {
-        assert_eq!(boot_rom.len(), BOOT_ROM_SIZE, "boot0 must be {BOOT_ROM_SIZE} bytes");
+        assert_eq!(
+            boot_rom.len(),
+            BOOT_ROM_SIZE,
+            "boot0 must be {BOOT_ROM_SIZE} bytes"
+        );
 
         #[cfg(feature = "jit")]
         let sram = Memory::new(SRAM_SIZE);
@@ -121,7 +133,11 @@ impl InternalMemory {
     }
 
     #[cfg(all(feature = "jit", any(target_arch = "x86_64", target_arch = "aarch64")))]
-    pub(super) fn map_fastmem(&self, space: &mut AddressSpace, mapping: Mapping) -> std::io::Result<()> {
+    pub(super) fn map_fastmem(
+        &self,
+        space: &mut AddressSpace,
+        mapping: Mapping,
+    ) -> std::io::Result<()> {
         for window in [LOW_WINDOW_BASE, HIGH_WINDOW_BASE] {
             for half in [0, BANK_A_SIZE as u32] {
                 let ea = window + half;
@@ -147,7 +163,9 @@ impl InternalMemory {
     }
 
     pub(super) fn dma_read(&self, address: u32, output: &mut [u8]) -> bool {
-        let Some(source) = Self::dma_range(address, output.len()).and_then(|range| self.sram.get(range)) else {
+        let Some(source) =
+            Self::dma_range(address, output.len()).and_then(|range| self.sram.get(range))
+        else {
             return false;
         };
 
@@ -156,7 +174,9 @@ impl InternalMemory {
     }
 
     pub(super) fn dma_write(&mut self, address: u32, input: &[u8]) -> bool {
-        let Some(destination) = Self::dma_range(address, input.len()).and_then(|range| self.sram.get_mut(range)) else {
+        let Some(destination) =
+            Self::dma_range(address, input.len()).and_then(|range| self.sram.get_mut(range))
+        else {
             return false;
         };
 
@@ -165,10 +185,16 @@ impl InternalMemory {
     }
 
     #[inline]
-    pub(super) fn read_array<const N: usize>(&self, mapping: Mapping, address: u32) -> Option<[u8; N]> {
+    pub(super) fn read_array<const N: usize>(
+        &self,
+        mapping: Mapping,
+        address: u32,
+    ) -> Option<[u8; N]> {
         let region = mapping.region(address)?;
         if N <= region.remaining {
-            return self.backing(region.backing)[region.offset..].first_chunk().copied();
+            return self.backing(region.backing)[region.offset..]
+                .first_chunk()
+                .copied();
         }
 
         let mut data = [0; N];
@@ -190,7 +216,9 @@ impl InternalMemory {
     }
 
     pub(super) fn write(&mut self, mapping: Mapping, address: u32, input: &[u8]) -> bool {
-        if !mapping.transfer(address, input.len(), |backing, _, _| backing == Backing::Sram) {
+        if !mapping.transfer(address, input.len(), |backing, _, _| {
+            backing == Backing::Sram
+        }) {
             return false;
         }
 

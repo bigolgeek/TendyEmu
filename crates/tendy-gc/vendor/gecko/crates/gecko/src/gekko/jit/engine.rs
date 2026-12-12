@@ -58,7 +58,11 @@ pub fn instructions_from_counts(
         .sum()
 }
 
-unsafe extern "C" fn read<const SYSTEM: SystemId>(context: *mut u8, address: u64, size: u32) -> u64 {
+unsafe extern "C" fn read<const SYSTEM: SystemId>(
+    context: *mut u8,
+    address: u64,
+    size: u32,
+) -> u64 {
     let context = unsafe { &*context.cast::<MemoryContext<SYSTEM>>() };
     let system = unsafe { &mut *context.system };
     let address = address as u32;
@@ -78,7 +82,12 @@ unsafe extern "C" fn read<const SYSTEM: SystemId>(context: *mut u8, address: u64
     value
 }
 
-unsafe extern "C" fn write<const SYSTEM: SystemId>(context: *mut u8, address: u64, size: u32, value: u64) {
+unsafe extern "C" fn write<const SYSTEM: SystemId>(
+    context: *mut u8,
+    address: u64,
+    size: u32,
+    value: u64,
+) {
     let context = unsafe { &*context.cast::<MemoryContext<SYSTEM>>() };
     let system = unsafe { &mut *context.system };
     let address = address as u32;
@@ -87,7 +96,9 @@ unsafe extern "C" fn write<const SYSTEM: SystemId>(context: *mut u8, address: u6
     count_callback(address);
 
     #[cfg(not(feature = "hooks"))]
-    if (UNCACHED_ALIAS | GX_FIFO_BASE..=UNCACHED_ALIAS | GX_FIFO_END).contains(&address) && size <= 4 {
+    if (UNCACHED_ALIAS | GX_FIFO_BASE..=UNCACHED_ALIAS | GX_FIFO_END).contains(&address)
+        && size <= 4
+    {
         match size {
             1 => crate::flipper::cp::gather_pipe_write_u8(system, value as u8),
             2 => crate::flipper::cp::gather_pipe_write_u16(system, value as u16),
@@ -270,15 +281,24 @@ impl<const SYSTEM: SystemId> GekkoJit<SYSTEM> {
         self.instance.take_if(|instance| {
             let frontend = instance.jit.frontend();
 
-            instance.base != base || frontend.cache_ready != cache_ready || frontend.host_memory != host_memory
+            instance.base != base
+                || frontend.cache_ready != cache_ready
+                || frontend.host_memory != host_memory
         });
 
         if self.instance.is_none() {
             self.flush_with_refcount(&mut system.mmio);
         }
 
-        self.instance
-            .get_or_insert_with(|| Instance::new(&mut self.memory, &system.mmio, base, cache_ready, host_memory))
+        self.instance.get_or_insert_with(|| {
+            Instance::new(
+                &mut self.memory,
+                &system.mmio,
+                base,
+                cache_ready,
+                host_memory,
+            )
+        })
     }
 
     pub fn run_block(&mut self, system: &mut System<SYSTEM>) {
@@ -417,10 +437,14 @@ impl<const SYSTEM: SystemId> GekkoJit<SYSTEM> {
             .jit
             .frontend()
             .execution_counts()
-            .filter_map(|(location, count)| instance.blocks.get(&location).map(|spec| (count, spec)))
+            .filter_map(|(location, count)| {
+                instance.blocks.get(&location).map(|spec| (count, spec))
+            })
             .collect();
 
-        entries.sort_by_key(|(count, spec)| std::cmp::Reverse(count.saturating_mul(spec.len() as u64)));
+        entries.sort_by_key(|(count, spec)| {
+            std::cmp::Reverse(count.saturating_mul(spec.len() as u64))
+        });
         entries
     }
 
@@ -454,7 +478,9 @@ impl<const SYSTEM: SystemId> GekkoJit<SYSTEM> {
 
         let disassembly_path = path.with_file_name(format!(
             "{}-disasm.txt",
-            path.file_stem().and_then(|name| name.to_str()).unwrap_or("ppc-heatmap")
+            path.file_stem()
+                .and_then(|name| name.to_str())
+                .unwrap_or("ppc-heatmap")
         ));
 
         crate::profile::write_file_atomic(&disassembly_path, |file| {
@@ -462,8 +488,10 @@ impl<const SYSTEM: SystemId> GekkoJit<SYSTEM> {
                 writeln!(file, "pc={:#010X} executions={count}", spec.start_pc)?;
 
                 for (pc, &word) in spec.pcs().zip(&spec.instrs) {
-                    let instruction = disasm::decode_gekko(word)
-                        .map_or_else(|| "<undecoded>".to_owned(), |instruction| instruction.to_string());
+                    let instruction = disasm::decode_gekko(word).map_or_else(
+                        || "<undecoded>".to_owned(),
+                        |instruction| instruction.to_string(),
+                    );
                     writeln!(file, "{pc:08X} {word:08X} {instruction}")?;
                 }
             }
@@ -486,7 +514,8 @@ impl<const SYSTEM: SystemId> GekkoJit<SYSTEM> {
             return Ok(());
         };
 
-        let counts: FxHashMap<CodeLocation, u64> = instance.jit.frontend().execution_counts().collect();
+        let counts: FxHashMap<CodeLocation, u64> =
+            instance.jit.frontend().execution_counts().collect();
         let baseline = std::mem::take(&mut self.listing_baseline);
         let delta = |location: &CodeLocation| {
             let count = counts.get(location).copied().unwrap_or(0);
@@ -510,13 +539,17 @@ impl<const SYSTEM: SystemId> GekkoJit<SYSTEM> {
             }
         }
 
-        hot.sort_unstable_by_key(|&(weight, _, _, location)| (std::cmp::Reverse(weight), location.pc));
+        hot.sort_unstable_by_key(|&(weight, _, _, location)| {
+            (std::cmp::Reverse(weight), location.pc)
+        });
         hot.truncate(top_k);
 
         std::fs::create_dir_all(directory)?;
 
         let separator = "=".repeat(100);
-        let mut index_text = String::from("rank pc executions guest_instructions share ppc_instructions host_bytes\n");
+        let mut index_text = String::from(
+            "rank pc executions guest_instructions share ppc_instructions host_bytes\n",
+        );
         let (mut guest_total, mut host_total) = (0usize, 0usize);
 
         for (rank, &(weight, executions, guest, root)) in hot.iter().enumerate() {
@@ -582,11 +615,18 @@ impl<const SYSTEM: SystemId> GekkoJit<SYSTEM> {
                 let address = code.as_ptr() as u64;
 
                 if let Some(spec) = instance.blocks.get(location) {
-                    let _ = writeln!(text, "-- ppc ({} instructions, {:?})", spec.len(), spec.terminator);
+                    let _ = writeln!(
+                        text,
+                        "-- ppc ({} instructions, {:?})",
+                        spec.len(),
+                        spec.terminator
+                    );
 
                     for (pc, &word) in spec.pcs().zip(&spec.instrs) {
-                        let instruction = disasm::decode_gekko(word)
-                            .map_or_else(|| "<undecoded>".to_owned(), |instruction| instruction.to_string());
+                        let instruction = disasm::decode_gekko(word).map_or_else(
+                            || "<undecoded>".to_owned(),
+                            |instruction| instruction.to_string(),
+                        );
                         let _ = writeln!(text, "{pc:08X} {word:08X} {instruction}");
                     }
 
@@ -611,7 +651,9 @@ impl<const SYSTEM: SystemId> GekkoJit<SYSTEM> {
             }
 
             let path = directory.join(format!("{rank:03}-{:08X}.txt", root.pc));
-            crate::profile::write_file_atomic(&path, |file| std::io::Write::write_all(file, text.as_bytes()))?;
+            crate::profile::write_file_atomic(&path, |file| {
+                std::io::Write::write_all(file, text.as_bytes())
+            })?;
         }
 
         let _ = writeln!(
@@ -645,10 +687,15 @@ impl<const SYSTEM: SystemId> GekkoJit<SYSTEM> {
             }
 
             let words = (0..block.instr_count as u32)
-                .map(|index| system.mmio.try_fetch_instruction(block.pc.wrapping_add(index * 4)))
+                .map(|index| {
+                    system
+                        .mmio
+                        .try_fetch_instruction(block.pc.wrapping_add(index * 4))
+                })
                 .collect::<Option<Vec<_>>>();
-            let valid =
-                words.is_some_and(|words| !words.is_empty() && crate::jit::cache::hash_words(words) == block.hash);
+            let valid = words.is_some_and(|words| {
+                !words.is_empty() && crate::jit::cache::hash_words(words) == block.hash
+            });
 
             if valid {
                 instance.compile(&mut system.mmio, location);

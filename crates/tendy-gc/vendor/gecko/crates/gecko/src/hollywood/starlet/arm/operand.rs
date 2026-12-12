@@ -14,7 +14,10 @@ impl Cpu {
     pub(super) fn read_arm_operand(&self, inst: arm::Instruction) -> (u32, bool) {
         let form = inst.form();
         let (value, shift) = match form {
-            arm::Form::Imm | arm::Form::PsrImm => (u32::from(inst.imm8()), Shift::Ror(u32::from(inst.rotate()) * 2)),
+            arm::Form::Imm | arm::Form::PsrImm => (
+                u32::from(inst.imm8()),
+                Shift::Ror(u32::from(inst.rotate()) * 2),
+            ),
             arm::Form::RegImm | arm::Form::MemReg => (
                 self.registers[inst.rm() as usize],
                 Shift::decode_immediate(inst.shift(), u32::from(inst.amount())),
@@ -28,7 +31,9 @@ impl Cpu {
             }
             arm::Form::MemImm => (u32::from(inst.off12()), Shift::Lsl(0)),
             arm::Form::HalfImm => (u32::from(inst.half_offset()), Shift::Lsl(0)),
-            arm::Form::HalfReg | arm::Form::PsrReg => (self.registers[inst.rm() as usize], Shift::Lsl(0)),
+            arm::Form::HalfReg | arm::Form::PsrReg => {
+                (self.registers[inst.rm() as usize], Shift::Lsl(0))
+            }
             form => unreachable!("unsupported ARM operand form: {form:?}"),
         };
         shift.apply(value, self.cpsr.c())

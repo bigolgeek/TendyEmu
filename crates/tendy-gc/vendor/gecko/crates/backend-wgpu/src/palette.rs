@@ -10,12 +10,22 @@ impl PaletteConverter {
     pub(crate) fn new(
         device: &wgpu::Device,
         pack_formats_wgsl: &str,
-        make_pipeline: impl Fn(&str, &str, &wgpu::PipelineLayout, &wgpu::ShaderModule) -> wgpu::RenderPipeline,
+        make_pipeline: impl Fn(
+            &str,
+            &str,
+            &wgpu::PipelineLayout,
+            &wgpu::ShaderModule,
+        ) -> wgpu::RenderPipeline,
     ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("efb_palette"),
             source: wgpu::ShaderSource::Wgsl(
-                format!("{}\n{}", include_str!("shaders/efb_palette.wgsl"), pack_formats_wgsl).into(),
+                format!(
+                    "{}\n{}",
+                    include_str!("shaders/efb_palette.wgsl"),
+                    pack_formats_wgsl
+                )
+                .into(),
             ),
         });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {

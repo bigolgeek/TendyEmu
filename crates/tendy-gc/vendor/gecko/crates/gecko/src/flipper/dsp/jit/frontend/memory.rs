@@ -30,7 +30,12 @@ impl<const SYSTEM: SystemId> DspFrontend<SYSTEM> {
         builder.shl(index, one)
     }
 
-    fn read_data(&mut self, builder: &mut FunctionBuilder, address: Value, enabled: Value) -> Value {
+    fn read_data(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        address: Value,
+        enabled: Value,
+    ) -> Value {
         let coef_end = builder.iconst(Type::I32, COEF_END);
         let in_memory = builder.icmp(Condition::Ult, address, coef_end);
 
@@ -209,7 +214,9 @@ impl<const SYSTEM: SystemId> DspFrontend<SYSTEM> {
                 let address = self.subtracted_address(builder, register);
                 builder.set_state(self.registers.address[register], address);
             }
-            opcode::ADDARN => self.step_address(builder, register, Step::Index(instruction.ix2() as usize)),
+            opcode::ADDARN => {
+                self.step_address(builder, register, Step::Index(instruction.ix2() as usize))
+            }
             operation => unreachable!("DSP address register operation {operation}"),
         }
     }
@@ -266,8 +273,8 @@ impl<const SYSTEM: SystemId> DspFrontend<SYSTEM> {
                 let destination = instruction.r5();
                 let address = builder.get_state(self.registers.address[source]);
                 let value = self.read_data(builder, address, enabled);
-                let stepped =
-                    Self::post_step(operation, source).map(|step| self.stepped_address(builder, source, step));
+                let stepped = Self::post_step(operation, source)
+                    .map(|step| self.stepped_address(builder, source, step));
 
                 self.write_register(builder, destination, value);
 
@@ -318,7 +325,11 @@ impl<const SYSTEM: SystemId> DspFrontend<SYSTEM> {
         }
     }
 
-    pub(super) fn extension_source(&self, builder: &mut FunctionBuilder, extension: u8) -> Option<Value> {
+    pub(super) fn extension_source(
+        &self,
+        builder: &mut FunctionBuilder,
+        extension: u8,
+    ) -> Option<Value> {
         match extension {
             0x10..=0x1F => Some(self.read_register(builder, reg::AC0L + (extension & 0x3))),
             0x20..=0x3F => Some(self.read_register(builder, reg::AC0L + ((extension >> 3) & 0x3))),
@@ -330,7 +341,13 @@ impl<const SYSTEM: SystemId> DspFrontend<SYSTEM> {
         }
     }
 
-    fn step_pair(&self, builder: &mut FunctionBuilder, first: usize, first_indexed: bool, second_indexed: bool) {
+    fn step_pair(
+        &self,
+        builder: &mut FunctionBuilder,
+        first: usize,
+        first_indexed: bool,
+        second_indexed: bool,
+    ) {
         let step = |register, indexed| {
             if indexed {
                 Step::Index(register)
@@ -343,7 +360,12 @@ impl<const SYSTEM: SystemId> DspFrontend<SYSTEM> {
         self.step_address(builder, 3, step(3, second_indexed));
     }
 
-    pub(super) fn extension(&mut self, builder: &mut FunctionBuilder, extension: u8, source: Option<Value>) {
+    pub(super) fn extension(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        extension: u8,
+        source: Option<Value>,
+    ) {
         let enabled = builder.bconst(true);
         let low = extension & 0xF;
 
@@ -435,13 +457,26 @@ impl<const SYSTEM: SystemId> DspFrontend<SYSTEM> {
                     builder.set_state(self.registers.ax[lower as usize][1], first_value);
                     builder.set_state(self.registers.ax[lower as usize][0], second_value);
                 } else {
-                    self.write_register(builder, if upper != 0 { reg::AX0H } else { reg::AX0L }, first_value);
+                    self.write_register(
+                        builder,
+                        if upper != 0 { reg::AX0H } else { reg::AX0L },
+                        first_value,
+                    );
                     let second_value = self.read_data(builder, second, different_bank);
                     let second_value = builder.select(same_bank, first_value, second_value);
-                    self.write_register(builder, if lower != 0 { reg::AX1H } else { reg::AX1L }, second_value);
+                    self.write_register(
+                        builder,
+                        if lower != 0 { reg::AX1H } else { reg::AX1L },
+                        second_value,
+                    );
                 }
 
-                self.step_pair(builder, first_register, variant & 0x1 != 0, variant & 0x2 != 0);
+                self.step_pair(
+                    builder,
+                    first_register,
+                    variant & 0x1 != 0,
+                    variant & 0x2 != 0,
+                );
             }
         }
     }

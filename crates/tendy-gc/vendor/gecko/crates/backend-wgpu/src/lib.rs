@@ -19,7 +19,9 @@ use gecko::common::Address;
 #[cfg(feature = "renderdoc-capture")]
 use gecko::flipper::gx::draw::Primitive;
 use gecko::flipper::gx::draw::{Scissor, TextureFormat, Viewport};
-use gecko::flipper::gx::regs::{AlphaCompare, BlendMode, CompareFunc, CullMode, MagFilter, MinFilter, WrapMode, ZMode};
+use gecko::flipper::gx::regs::{
+    AlphaCompare, BlendMode, CompareFunc, CullMode, MagFilter, MinFilter, WrapMode, ZMode,
+};
 
 use gecko::host::{DrawState, TextureKey};
 use glam::Mat4;
@@ -72,7 +74,11 @@ pub(crate) struct RendererStats {
 
 #[cfg(feature = "gx-stats")]
 impl RendererStats {
-    pub(crate) fn snapshot(&self, channel_len: usize, channel_cap: usize) -> gecko::host::RenderStats {
+    pub(crate) fn snapshot(
+        &self,
+        channel_len: usize,
+        channel_cap: usize,
+    ) -> gecko::host::RenderStats {
         let load = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
         gecko::host::RenderStats {
             actions_sent: load(&self.actions_sent),
@@ -217,10 +223,11 @@ pub(crate) struct FrameUniforms {
     pub texcoord_scales: [glam::UVec4; 4],
 }
 
-pub(crate) const FRAME_UNIFORMS_SIZE: NonZeroU64 = match NonZeroU64::new(std::mem::size_of::<FrameUniforms>() as u64) {
-    Some(v) => v,
-    None => panic!("FrameUniforms must be non-zero sized"),
-};
+pub(crate) const FRAME_UNIFORMS_SIZE: NonZeroU64 =
+    match NonZeroU64::new(std::mem::size_of::<FrameUniforms>() as u64) {
+        Some(v) => v,
+        None => panic!("FrameUniforms must be non-zero sized"),
+    };
 const _: () = assert!(std::mem::size_of::<FrameUniforms>() == 1632);
 
 #[repr(C)]
@@ -235,10 +242,11 @@ pub(crate) struct DrawUniforms {
     pub tex_lod_bias: [f32; 8],
 }
 
-pub(crate) const DRAW_UNIFORMS_SIZE: NonZeroU64 = match NonZeroU64::new(std::mem::size_of::<DrawUniforms>() as u64) {
-    Some(v) => v,
-    None => panic!("DrawUniforms must be non-zero sized"),
-};
+pub(crate) const DRAW_UNIFORMS_SIZE: NonZeroU64 =
+    match NonZeroU64::new(std::mem::size_of::<DrawUniforms>() as u64) {
+        Some(v) => v,
+        None => panic!("DrawUniforms must be non-zero sized"),
+    };
 
 pub const EFB_WIDTH: u32 = 640;
 pub const EFB_HEIGHT: u32 = 528;
@@ -458,7 +466,11 @@ impl GxRenderer {
         let requested_scale = efb_scale;
         let efb_scale = efb_scale.clamp(1, MAX_EFB_SCALE).min(max_scale);
         if efb_scale != requested_scale {
-            tracing::warn!(requested = requested_scale, effective = efb_scale, "EFB scale clamped");
+            tracing::warn!(
+                requested = requested_scale,
+                effective = efb_scale,
+                "EFB scale clamped"
+            );
         }
 
         let efb_w = EFB_WIDTH * efb_scale;
@@ -472,10 +484,16 @@ impl GxRenderer {
         );
 
         let copy_filter_wgsl = include_str!("shaders/copy_filter.wgsl");
-        let copy_color_wgsl = format!("{copy_filter_wgsl}\n{}", include_str!("shaders/copy_color.wgsl"));
+        let copy_color_wgsl = format!(
+            "{copy_filter_wgsl}\n{}",
+            include_str!("shaders/copy_color.wgsl")
+        );
         let pack_formats_wgsl = include_str!("shaders/efb_pack_formats.wgsl");
 
-        let xfb_copy_wgsl = format!("{copy_color_wgsl}\n{}", include_str!("shaders/xfb_copy.wgsl"));
+        let xfb_copy_wgsl = format!(
+            "{copy_color_wgsl}\n{}",
+            include_str!("shaders/xfb_copy.wgsl")
+        );
         let xfb_copy_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("xfb_copy_shader"),
             source: wgpu::ShaderSource::Wgsl(xfb_copy_wgsl.into()),
@@ -698,43 +716,45 @@ impl GxRenderer {
         });
         let xfb_view = xfb_texture.create_view(&Default::default());
 
-        let xfb_copy_bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("xfb_copy_bgl"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
+        let xfb_copy_bind_group_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("xfb_copy_bgl"),
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
                     },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        multisampled: false,
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            multisampled: false,
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        },
+                        count: None,
                     },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-            ],
-        });
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 2,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        count: None,
+                    },
+                ],
+            });
 
-        let xfb_copy_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("xfb_copy_layout"),
-            bind_group_layouts: &[Some(&xfb_copy_bind_group_layout)],
-            immediate_size: 0,
-        });
+        let xfb_copy_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("xfb_copy_layout"),
+                bind_group_layouts: &[Some(&xfb_copy_bind_group_layout)],
+                immediate_size: 0,
+            });
         let xfb_copy_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("xfb_copy_pipeline"),
             layout: Some(&xfb_copy_pipeline_layout),
@@ -788,7 +808,8 @@ impl GxRenderer {
             })
         };
         let xfb_copy_uniform_buffer = make_copy_uniform_buffer("xfb_copy_uniforms");
-        let efb_color_readback_uniform_buffer = make_copy_uniform_buffer("efb_color_readback_uniforms");
+        let efb_color_readback_uniform_buffer =
+            make_copy_uniform_buffer("efb_color_readback_uniforms");
 
         let make_efb_sample_bg = |label: &str, buffer: &wgpu::Buffer| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -814,37 +835,40 @@ impl GxRenderer {
         let efb_color_readback_bind_group =
             make_efb_sample_bg("efb_color_readback_bg", &efb_color_readback_uniform_buffer);
 
-        let efb_depth_resolve_bg_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("efb_depth_resolve_bgl"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
+        let efb_depth_resolve_bg_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("efb_depth_resolve_bgl"),
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
                     },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        multisampled: true,
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        sample_type: wgpu::TextureSampleType::Depth,
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            multisampled: true,
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            sample_type: wgpu::TextureSampleType::Depth,
+                        },
+                        count: None,
                     },
-                    count: None,
-                },
-            ],
-        });
-        let efb_depth_resolve_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("efb_depth_pack_layout"),
-            bind_group_layouts: &[Some(&efb_depth_resolve_bg_layout)],
-            immediate_size: 0,
-        });
-        let efb_depth_resolve_uniform_buffer = make_copy_uniform_buffer("efb_depth_resolve_uniforms");
+                ],
+            });
+        let efb_depth_resolve_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("efb_depth_pack_layout"),
+                bind_group_layouts: &[Some(&efb_depth_resolve_bg_layout)],
+                immediate_size: 0,
+            });
+        let efb_depth_resolve_uniform_buffer =
+            make_copy_uniform_buffer("efb_depth_resolve_uniforms");
         let efb_depth_cache_uniform_buffer = make_copy_uniform_buffer("efb_depth_cache_uniforms");
 
         let make_depth_pack_bg = |label: &str, buffer: &wgpu::Buffer| {
@@ -865,45 +889,49 @@ impl GxRenderer {
         };
         let efb_depth_resolve_bind_group =
             make_depth_pack_bg("efb_depth_resolve_bg", &efb_depth_resolve_uniform_buffer);
-        let efb_depth_cache_bind_group = make_depth_pack_bg("efb_depth_cache_bg", &efb_depth_cache_uniform_buffer);
+        let efb_depth_cache_bind_group =
+            make_depth_pack_bg("efb_depth_cache_bg", &efb_depth_cache_uniform_buffer);
 
-        let make_pack_pipeline =
-            |label: &str, entry: &str, layout: &wgpu::PipelineLayout, shader: &wgpu::ShaderModule| {
-                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                    label: Some(label),
-                    layout: Some(layout),
-                    vertex: wgpu::VertexState {
-                        module: shader,
-                        entry_point: Some("vs_main"),
-                        buffers: &[],
-                        compilation_options: Default::default(),
-                    },
-                    fragment: Some(wgpu::FragmentState {
-                        module: shader,
-                        entry_point: Some(entry),
-                        targets: &[Some(wgpu::ColorTargetState {
-                            format: wgpu::TextureFormat::Rgba8Unorm,
-                            blend: None,
-                            write_mask: wgpu::ColorWrites::ALL,
-                        })],
-                        compilation_options: Default::default(),
-                    }),
-                    primitive: wgpu::PrimitiveState {
-                        topology: wgpu::PrimitiveTopology::TriangleList,
-                        ..Default::default()
-                    },
-                    depth_stencil: None,
-                    multisample: wgpu::MultisampleState {
-                        count: 1,
-                        mask: !0,
-                        alpha_to_coverage_enabled: false,
-                    },
-                    multiview_mask: None,
-                    cache: None,
-                })
-            };
-        let color_pack =
-            |label: &str, entry: &str| make_pack_pipeline(label, entry, &xfb_copy_pipeline_layout, &efb_pack_shader);
+        let make_pack_pipeline = |label: &str,
+                                  entry: &str,
+                                  layout: &wgpu::PipelineLayout,
+                                  shader: &wgpu::ShaderModule| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(layout),
+                vertex: wgpu::VertexState {
+                    module: shader,
+                    entry_point: Some("vs_main"),
+                    buffers: &[],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: shader,
+                    entry_point: Some(entry),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: Default::default(),
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    ..Default::default()
+                },
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState {
+                    count: 1,
+                    mask: !0,
+                    alpha_to_coverage_enabled: false,
+                },
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let color_pack = |label: &str, entry: &str| {
+            make_pack_pipeline(label, entry, &xfb_copy_pipeline_layout, &efb_pack_shader)
+        };
         let efb_pack_pipelines = render::EfbPackPipelines {
             rgba8: color_pack("efb_pack_rgba8", "fs_rgba8"),
             rgba8_intensity: color_pack("efb_pack_rgba8_intensity", "fs_rgba8_intensity"),
@@ -920,7 +948,12 @@ impl GxRenderer {
             rg8: color_pack("efb_pack_rg8", "fs_rg8"),
         };
         let depth_pack = |label: &str, entry: &str| {
-            make_pack_pipeline(label, entry, &efb_depth_resolve_pipeline_layout, &efb_depth_shader)
+            make_pack_pipeline(
+                label,
+                entry,
+                &efb_depth_resolve_pipeline_layout,
+                &efb_depth_shader,
+            )
         };
         let efb_depth_pack_pipelines = render::EfbDepthPackPipelines {
             z24x8: depth_pack("efb_depth_pack_z24x8", "fs_rgba8"),
@@ -934,7 +967,8 @@ impl GxRenderer {
             r8: depth_pack("efb_depth_pack_r8", "fs_r8"),
             rg8: depth_pack("efb_depth_pack_rg8", "fs_rg8"),
         };
-        let palette_converter = palette::PaletteConverter::new(device, pack_formats_wgsl, make_pack_pipeline);
+        let palette_converter =
+            palette::PaletteConverter::new(device, pack_formats_wgsl, make_pack_pipeline);
         let efb_clear = clear::EfbClear::new(
             device,
             surface_format,
@@ -942,7 +976,8 @@ impl GxRenderer {
             EFB_SAMPLE_COUNT,
         );
 
-        let cached_keys = shader_specialization::load_cached_keys(&shader_specialization::shader_cache_path());
+        let cached_keys =
+            shader_specialization::load_cached_keys(&shader_specialization::shader_cache_path());
         let prewarmed = prewarm_shader_variants(device, &cached_keys);
 
         let mut shader_cache: FxHashMap<ShaderKey, wgpu::ShaderModule> =
@@ -956,8 +991,11 @@ impl GxRenderer {
         let uber_pipeline_cache: FxHashMap<pipeline::UberPipelineKey, wgpu::RenderPipeline> =
             FxHashMap::with_capacity_and_hasher(64, Default::default());
         #[cfg(not(target_arch = "wasm32"))]
-        let pipeline_compiler =
-            pipeline::PipelineCompiler::new(device.clone(), pipeline_layout.clone(), surface_format);
+        let pipeline_compiler = pipeline::PipelineCompiler::new(
+            device.clone(),
+            pipeline_layout.clone(),
+            surface_format,
+        );
 
         GxRenderer {
             #[cfg(feature = "gx-stats")]
@@ -1031,7 +1069,9 @@ impl GxRenderer {
             current_viewport: Viewport::default(),
             current_scissor: Scissor::default(),
             current_zmode: ZMode::default(),
-            current_blend_mode: BlendMode::from_raw(0).with_color_update(true).with_alpha_update(true),
+            current_blend_mode: BlendMode::from_raw(0)
+                .with_color_update(true)
+                .with_alpha_update(true),
             current_cull_mode: CullMode::None,
             current_alpha_compare: AlphaCompare::from_raw(0)
                 .with_comp0(CompareFunc::Always)
@@ -1058,7 +1098,9 @@ impl GxRenderer {
             texture_decoder: texture_decode::TextureDecoder::new(device),
             texture_staging_buffer,
             texture_staging_capacity: initial_texture_staging_capacity,
-            texture_staging_scratch: Vec::with_capacity(initial_texture_staging_capacity as usize / 4),
+            texture_staging_scratch: Vec::with_capacity(
+                initial_texture_staging_capacity as usize / 4,
+            ),
             current_encoder: None,
             upload_belt: wgpu::util::StagingBelt::new(device.clone(), UPLOAD_BELT_CHUNK_BYTES),
 
@@ -1161,9 +1203,10 @@ impl GxRenderer {
             self.stats
                 .command_buffers_submitted
                 .fetch_add(command_buffer_count, Ordering::Relaxed);
-            self.stats
-                .queue_submit_cpu_ns
-                .fetch_add(submit_started.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            self.stats.queue_submit_cpu_ns.fetch_add(
+                submit_started.elapsed().as_nanos() as u64,
+                Ordering::Relaxed,
+            );
         }
 
         self.upload_belt.recall();
@@ -1174,7 +1217,9 @@ impl GxRenderer {
     /// Reallocate the staging buffer to fit `needed` bytes. Safe to call only
     /// when no encoder commands reference the existing buffer.
     pub(crate) fn grow_texture_staging(&mut self, device: &wgpu::Device, needed: u64) {
-        let new_cap = needed.next_power_of_two().min(device.limits().max_buffer_size);
+        let new_cap = needed
+            .next_power_of_two()
+            .min(device.limits().max_buffer_size);
         self.texture_staging_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("gx_texture_staging"),
             size: new_cap,
@@ -1257,7 +1302,10 @@ impl GxRenderer {
             return;
         }
         let shader = self.shader_cache[&key.shader].clone();
-        if self.pipeline_compiler.request(self.pipeline_generation, key, shader) {
+        if self
+            .pipeline_compiler
+            .request(self.pipeline_generation, key, shader)
+        {
             self.pending_pipeline_keys.insert(key);
         }
     }
@@ -1362,7 +1410,10 @@ impl GxRenderer {
                         s.spawn(move || chunk.iter().map(compile).collect::<Vec<_>>())
                     })
                     .collect();
-                handles.into_iter().flat_map(|h| h.join().unwrap()).collect()
+                handles
+                    .into_iter()
+                    .flat_map(|h| h.join().unwrap())
+                    .collect()
             })
         };
 
@@ -1389,7 +1440,10 @@ impl GxRenderer {
     }
 }
 
-fn prewarm_shader_variants(device: &wgpu::Device, keys: &[ShaderKey]) -> Vec<(ShaderKey, wgpu::ShaderModule)> {
+fn prewarm_shader_variants(
+    device: &wgpu::Device,
+    keys: &[ShaderKey],
+) -> Vec<(ShaderKey, wgpu::ShaderModule)> {
     if keys.is_empty() {
         return Vec::new();
     }
@@ -1413,7 +1467,10 @@ fn prewarm_shader_variants(device: &wgpu::Device, keys: &[ShaderKey]) -> Vec<(Sh
                 })
             })
             .collect();
-        handles.into_iter().flat_map(|h| h.join().unwrap()).collect()
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().unwrap())
+            .collect()
     });
 
     let modules: Vec<(ShaderKey, wgpu::ShaderModule)> = compiled

@@ -71,8 +71,8 @@ impl<const SYSTEM: SystemId> MmioAccess<System<SYSTEM>> for PpcCtrl {
         }
 
         // PPC just ACKed a pending reply
-        let ack_happened =
-            (current.arm_post_ack() && incoming.arm_post_ack()) || (current.arm_response() && incoming.arm_response());
+        let ack_happened = (current.arm_post_ack() && incoming.arm_post_ack())
+            || (current.arm_response() && incoming.arm_response());
         if ack_happened {
             tracing::debug!(
                 cleared_y2 = current.arm_post_ack() && incoming.arm_post_ack(),

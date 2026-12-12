@@ -4,7 +4,8 @@ use std::cell::Cell;
 use std::mem::offset_of;
 
 use jit_gir::{
-    Condition, Frontend, FunctionBuilder, Guest, GuestLayoutBuilder, GuestMem, HostFunctions, Opcode, Slot, Type, Value,
+    Condition, Frontend, FunctionBuilder, Guest, GuestLayoutBuilder, GuestMem, HostFunctions,
+    Opcode, Slot, Type, Value,
 };
 
 use super::{ParserKey, ResolvedArray, TEXGEN_COUNT};
@@ -133,7 +134,10 @@ impl Decoder<'_> {
         let mut end = 0;
 
         for &(field, value, lanes) in outputs {
-            assert_eq!(field, end, "vertex outputs must cover DrawVertex in field order");
+            assert_eq!(
+                field, end,
+                "vertex outputs must cover DrawVertex in field order"
+            );
             end = field + lanes * FLOAT_SIZE;
 
             let address = self.address(self.out, field as u64);
@@ -149,7 +153,11 @@ impl Decoder<'_> {
             self.builder.store_host(FLOAT_SIZE as u32, address, last);
         }
 
-        assert_eq!(end, size_of::<DrawVertex>(), "vertex outputs must cover DrawVertex");
+        assert_eq!(
+            end,
+            size_of::<DrawVertex>(),
+            "vertex outputs must cover DrawVertex"
+        );
     }
 
     fn stream_byte(&mut self) -> Value {
@@ -205,20 +213,34 @@ impl Decoder<'_> {
         }
     }
 
-    fn component(&mut self, base: Value, offset: u64, format: ComponentFormat, scale: f32) -> Value {
+    fn component(
+        &mut self,
+        base: Value,
+        offset: u64,
+        format: ComponentFormat,
+        scale: f32,
+    ) -> Value {
         let size = format.size() as u32;
         let raw = self.load(Type::I32, size, base, offset);
-        let raw = if size > 1 { self.builder.bswap(raw, size) } else { raw };
+        let raw = if size > 1 {
+            self.builder.bswap(raw, size)
+        } else {
+            raw
+        };
 
         if format == ComponentFormat::F32 {
             return self.builder.float_unary(Opcode::Bitcast, Type::F32, raw);
         }
 
         let value = match format {
-            ComponentFormat::S8 | ComponentFormat::S16 => self.builder.sign_extend_inreg(raw, size * 8),
+            ComponentFormat::S8 | ComponentFormat::S16 => {
+                self.builder.sign_extend_inreg(raw, size * 8)
+            }
             _ => raw,
         };
-        let value = self.builder.float_unary(Opcode::FfromSint, Type::F32, value);
+        let value = self
+            .builder
+            .float_unary(Opcode::FfromSint, Type::F32, value);
         let scale = self.constant(scale);
         self.builder.float_binary(Opcode::Fmul, value, scale)
     }
@@ -280,7 +302,9 @@ impl Decoder<'_> {
             let mask = self.builder.iconst(Type::I32, largest as u64);
             let value = self.builder.lshr(raw, shift);
             let value = self.builder.band(value, mask);
-            *channel = self.builder.float_unary(Opcode::FfromSint, Type::F32, value);
+            *channel = self
+                .builder
+                .float_unary(Opcode::FfromSint, Type::F32, value);
             *maximum = self.constant(largest as f32);
         }
 
@@ -337,7 +361,12 @@ impl Decoder<'_> {
         } else {
             0
         };
-        let source = self.attribute(vcd_lo.normal(), ARRAY_NRM, vat_a.nrm_data_size(), extra_indices);
+        let source = self.attribute(
+            vcd_lo.normal(),
+            ARRAY_NRM,
+            vat_a.nrm_data_size(),
+            extra_indices,
+        );
         let [x, y, z] = match source {
             Some(source) => self.vector(source, normal_format, 3, normal_scale),
             None => [zero, zero, one],
@@ -413,7 +442,12 @@ impl Decoder<'_> {
         for (index, texcoord) in texcoords.iter_mut().enumerate() {
             let count = counts[index].components();
             let format = formats[index];
-            let source = self.attribute(attributes[index], ARRAY_TEX0 + index, count * format.size(), 0);
+            let source = self.attribute(
+                attributes[index],
+                ARRAY_TEX0 + index,
+                count * format.size(),
+                0,
+            );
             *texcoord = source.map(|source| {
                 let [s, t] = self.vector(source, format, count, scale(shifts[index]));
                 self.texcoord(s, t)

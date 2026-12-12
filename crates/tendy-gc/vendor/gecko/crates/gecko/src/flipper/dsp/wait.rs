@@ -8,7 +8,17 @@ pub(super) fn window<const N: usize>(read: impl Fn(u16) -> u16, start: u16) -> [
 
 pub(super) fn interrupt_wait_at(pc: u16, read: impl Fn(u16) -> u16) -> WaitCondition {
     let words = window::<9>(&read, pc);
-    if let [0x8100, 0x8900, 0x00DF, rhs, 0x00DE, lhs, 0x8200, 0x0293, target] = words
+    if let [
+        0x8100,
+        0x8900,
+        0x00DF,
+        rhs,
+        0x00DE,
+        lhs,
+        0x8200,
+        0x0293,
+        target,
+    ] = words
         && lhs < 0x1000
         && rhs < 0x1000
         && target == pc

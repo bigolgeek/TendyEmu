@@ -95,12 +95,14 @@ impl CommandProcessor {
 
     #[inline(always)]
     pub fn fifo_write_ptr(&self) -> u32 {
-        (((self.fifo_write_ptr_hi.raw() as u32) << 16) | (self.fifo_write_ptr_lo.raw() as u32)) & !0x1F
+        (((self.fifo_write_ptr_hi.raw() as u32) << 16) | (self.fifo_write_ptr_lo.raw() as u32))
+            & !0x1F
     }
 
     #[inline(always)]
     pub fn fifo_read_ptr(&self) -> u32 {
-        (((self.fifo_read_ptr_hi.raw() as u32) << 16) | (self.fifo_read_ptr_lo.raw() as u32)) & !0x1F
+        (((self.fifo_read_ptr_hi.raw() as u32) << 16) | (self.fifo_read_ptr_lo.raw() as u32))
+            & !0x1F
     }
 
     #[inline(always)]
@@ -223,7 +225,11 @@ pub fn gather_pipe_bursted<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>) {
         let mut burst = [0u8; GP_BURST as usize];
         burst.copy_from_slice(&sys.cp.gather_pipe[..GP_BURST as usize]);
 
-        match sys.mmio.ram_view_mut().slice_mut(wptr as usize, GP_BURST as usize) {
+        match sys
+            .mmio
+            .ram_view_mut()
+            .slice_mut(wptr as usize, GP_BURST as usize)
+        {
             Some(dst) => dst.copy_from_slice(&burst),
             None => tracing::warn!(
                 wptr = format!("{wptr:#010X}"),
@@ -270,7 +276,10 @@ pub fn pump_handler<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>) {
 pub fn pump_fifo<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>) {
     let mut consumed = 0u32;
 
-    while !sys.cp.interrupt_active() && sys.cp.control.gp_fifo_read_enable() && sys.cp.fifo_rw_distance() >= GP_BURST {
+    while !sys.cp.interrupt_active()
+        && sys.cp.control.gp_fifo_read_enable()
+        && sys.cp.fifo_rw_distance() >= GP_BURST
+    {
         let read_ptr = sys.cp.fifo_read_ptr();
         // Breakpoint comparison remains enabled when the CPU masks its IRQ.
         // Reading past it can consume the next frame's PE token too early.
@@ -281,7 +290,11 @@ pub fn pump_fifo<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>) {
         }
 
         let mut burst = [0u8; GP_BURST as usize];
-        match sys.mmio.ram_view().slice(read_ptr as usize, GP_BURST as usize) {
+        match sys
+            .mmio
+            .ram_view()
+            .slice(read_ptr as usize, GP_BURST as usize)
+        {
             Some(src) => burst.copy_from_slice(src),
             None => unreachable!("pump_fifo: FIFO read pointer unmapped"),
         }
@@ -301,7 +314,8 @@ pub fn pump_fifo<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>) {
     // Yield after a token interrupt so the CPU can observe it before another
     // token overwrites it.
     if consumed > 0 || !sys.gx.fifo.is_empty() {
-        sys.gx.drain_fifo_until_token(&mut sys.mmio, sys.render_sink.as_mut());
+        sys.gx
+            .drain_fifo_until_token(&mut sys.mmio, sys.render_sink.as_mut());
         sys.gx.defer_pending_efb_writebacks(&mut sys.mmio);
         sys.check_gx_pe_interrupts();
         sys.cp.refresh_status(!sys.gx.fifo.is_empty());

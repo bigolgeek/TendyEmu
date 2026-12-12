@@ -58,7 +58,8 @@ impl Fastmem {
 
             for (bank, memory) in [(RAM_BASE, ram), (MEM2_BASE, mem2)] {
                 for offset in (0..memory.len()).step_by(STORE_PAGE_BYTES) {
-                    stores[((bank | alias) as usize + offset) >> STORE_PAGE_SHIFT] = memory.as_ptr() as usize + offset;
+                    stores[((bank | alias) as usize + offset) >> STORE_PAGE_SHIFT] =
+                        memory.as_ptr() as usize + offset;
                 }
             }
         }
@@ -78,9 +79,12 @@ impl Fastmem {
 
         for offset in (0..FASTMEM_PAGE_BYTES).step_by(STORE_PAGE_BYTES) {
             let phys = (ea + offset) as u32 & PHYS_MASK;
-            let code = self.code_index(phys).is_some_and(|index| self.code_pages[index] != 0);
+            let code = self
+                .code_index(phys)
+                .is_some_and(|index| self.code_pages[index] != 0);
 
-            self.stores[(ea + offset) >> STORE_PAGE_SHIFT] = if host == 0 || code { 0 } else { host + offset };
+            self.stores[(ea + offset) >> STORE_PAGE_SHIFT] =
+                if host == 0 || code { 0 } else { host + offset };
         }
 
         Ok(())

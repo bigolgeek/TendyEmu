@@ -146,7 +146,11 @@ fn classify_polling_loop(spec: &BlockSpec) -> bool {
     validate_idle_loop(&spec.instrs[..last_idx])
 }
 
-fn is_idle_loop_terminator(instr: crate::gekko::instruction::Instruction, branch_pc: u32, block_start_pc: u32) -> bool {
+fn is_idle_loop_terminator(
+    instr: crate::gekko::instruction::Instruction,
+    branch_pc: u32,
+    block_start_pc: u32,
+) -> bool {
     if instr.primary_opcode() != 16 {
         return false;
     }
@@ -220,8 +224,10 @@ fn xform_dataflow(instr: crate::gekko::instruction::Instruction) -> Option<(u32,
     let read_a_or_zero = if ra == 0 { 0 } else { bit(ra) };
 
     Some(match instr.xo10() {
-        266 | 40 | 10 | 138 | 202 | 234 | 8 | 136 | 200 | 232 | 104 | 235 | 75 | 11 | 491 | 459 | 778 | 552 | 522
-        | 650 | 714 | 746 | 520 | 648 | 712 | 744 | 616 | 747 | 1003 | 971 => (bit(ra) | bit(rb), bit(rd_or_s)),
+        266 | 40 | 10 | 138 | 202 | 234 | 8 | 136 | 200 | 232 | 104 | 235 | 75 | 11 | 491 | 459
+        | 778 | 552 | 522 | 650 | 714 | 746 | 520 | 648 | 712 | 744 | 616 | 747 | 1003 | 971 => {
+            (bit(ra) | bit(rb), bit(rd_or_s))
+        }
         28 | 60 | 124 | 284 | 316 | 412 | 444 | 476 => (bit(rd_or_s) | bit(rb), bit(ra)),
         26 | 922 | 954 => (bit(rd_or_s), bit(ra)),
         24 | 536 | 792 => (bit(rd_or_s) | bit(rb), bit(ra)),

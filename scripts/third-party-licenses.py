@@ -195,6 +195,34 @@ VENDORED: list[dict[str, str]] = [
         "license_file": "docs/third-party/ares-ISC.txt",
         "path": "crates/tendy-n64/src/rsp/lle/rcp_lut.rs",
     },
+    # The GameCube core, vendored whole at one pinned commit (GC.S2, 06-gamecube.md §10). The
+    # tree holds two other licences, each with its own entry below, because a row's licence
+    # covers the tree's own files and cannot speak for either.
+    {
+        "name": "gecko GameCube/Wii core",
+        "commit": "7064036155fae1f067a2ead55b57820e4cbfed7f",
+        "license": "GPL-3.0-only",
+        "license_file": "docs/third-party/gecko-GPL-3.0-only.txt",
+        "path": "crates/tendy-gc/vendor",
+    },
+    # gecko's build includes these instruction tables at compile time; the submodule carries the
+    # MPL-2.0, file-level copyleft the combined GPLv3 binary may carry.
+    {
+        "name": "chipi-spec instruction tables",
+        "commit": "b424d46c",
+        "license": "MPL-2.0",
+        "license_file": "docs/third-party/chipi-spec-MPL-2.0.txt",
+        "path": "crates/tendy-gc/vendor/gecko/submodules/chipi-spec",
+    },
+    # Dolphin's own DSP IROM replacement, not a Nintendo dump (06-gamecube.md §10): gecko's DSP
+    # core includes the 8 KiB ROM and 4 KiB coefficients at compile time.
+    {
+        "name": "Dolphin free DSP ROM v0.4",
+        "commit": "a5e2a0d97307ef146879a6f46a86d728a3ac2e97",
+        "license": "GPL-2.0-or-later",
+        "license_file": "docs/third-party/dolphin-GPL-2.0-or-later.txt",
+        "path": "crates/tendy-gc/vendor/gecko/submodules/dolphin/Data/Sys/GC",
+    },
 ]
 
 

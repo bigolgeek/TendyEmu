@@ -5,7 +5,10 @@ use std::ops::RangeInclusive;
 
 use super::cp15::FaultStatus;
 use super::{Bus, Cpu};
-use page_table::{Address, EntryAddress, FirstLevelDescriptor, FirstLevelKind, SecondLevelDescriptor, SecondLevelKind};
+use page_table::{
+    Address, EntryAddress, FirstLevelDescriptor, FirstLevelKind, SecondLevelDescriptor,
+    SecondLevelKind,
+};
 
 const CACHE_ENTRIES: usize = 256;
 const CODE_PAGE_SHIFT: u32 = u32::BITS;
@@ -59,7 +62,9 @@ impl Cpu {
     }
 
     pub(super) fn code_page_mapped(&mut self, bus: &mut impl Bus, page: u64) -> bool {
-        let address = Address::zeroed().with_page((page >> CODE_PAGE_SHIFT) as u32).raw();
+        let address = Address::zeroed()
+            .with_page((page >> CODE_PAGE_SHIFT) as u32)
+            .raw();
         self.code_page(bus, address) == Some(page)
     }
 
@@ -70,7 +75,11 @@ impl Cpu {
     }
 
     #[inline]
-    pub(super) fn try_translate(&mut self, bus: &mut impl Bus, address: u32) -> Result<u32, FaultStatus> {
+    pub(super) fn try_translate(
+        &mut self,
+        bus: &mut impl Bus,
+        address: u32,
+    ) -> Result<u32, FaultStatus> {
         if !self.cp15.control.mmu() {
             return Ok(address);
         }
@@ -158,7 +167,9 @@ impl Cpu {
                 if let Ok(physical) = self.walk_page_table(bus, address)
                     && physical != address
                 {
-                    panic!("Starlet fastmem needs identity mapped memory, {address:#010X} maps to {physical:#010X}");
+                    panic!(
+                        "Starlet fastmem needs identity mapped memory, {address:#010X} maps to {physical:#010X}"
+                    );
                 }
             }
 

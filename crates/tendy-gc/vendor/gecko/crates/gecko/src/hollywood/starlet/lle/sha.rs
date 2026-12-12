@@ -44,11 +44,19 @@ impl Sha {
             }
             SHA_SRC => self.src = value,
             SHA_H0..=SHA_H4 => self.h[(offset - SHA_H0) as usize / 4] = value,
-            _ => tracing::error!(offset, value = format!("{value:08X}"), "unhandled SHA-1 register write"),
+            _ => tracing::error!(
+                offset,
+                value = format!("{value:08X}"),
+                "unhandled SHA-1 register write"
+            ),
         }
     }
 
-    fn execute<const SYSTEM: SystemId>(&mut self, memory: &mut Memory<SYSTEM>, interrupts: &mut ArmInterrupts) {
+    fn execute<const SYSTEM: SystemId>(
+        &mut self,
+        memory: &mut Memory<SYSTEM>,
+        interrupts: &mut ArmInterrupts,
+    ) {
         let len = (self.ctrl.blocks() as usize + 1) * BLOCK_SIZE;
         let data = memory.read(self.src, len);
         let (blocks, _) = data.as_chunks::<BLOCK_SIZE>();

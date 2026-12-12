@@ -26,8 +26,9 @@ const SLOT_VERSION: u32 = 0xFC;
 const TIMEOUT_CLOCK_FREQUENCY: u8 = 48;
 const VOLTAGE_3V3: u8 = 7;
 
-const HOST_POWER_CONTROL_WRITABLE: u32 =
-    HostPowerControl::POWER_MASK | HostPowerControl::VOLTAGE_MASK | HostPowerControl::FOUR_BIT_BUS_MASK;
+const HOST_POWER_CONTROL_WRITABLE: u32 = HostPowerControl::POWER_MASK
+    | HostPowerControl::VOLTAGE_MASK
+    | HostPowerControl::FOUR_BIT_BUS_MASK;
 
 const CLOCK_CONTROL_WRITABLE: u32 = ClockControl::INTERNAL_ENABLE_MASK
     | ClockControl::INTERNAL_STABLE_MASK
@@ -141,7 +142,10 @@ impl Sdio {
 
     pub(crate) fn read(&mut self, offset: u32) -> u32 {
         if let Some(&value) = self.unhandled_registers.get(&offset) {
-            tracing::error!(offset = format!("{offset:#04X}"), "unhandled SDIO register read");
+            tracing::error!(
+                offset = format!("{offset:#04X}"),
+                "unhandled SDIO register read"
+            );
             return value;
         }
 
@@ -164,13 +168,21 @@ impl Sdio {
                 .with_voltage_3v3(true)
                 .raw(),
             _ => {
-                tracing::error!(offset = format!("{offset:#04X}"), "unhandled SDIO register read");
+                tracing::error!(
+                    offset = format!("{offset:#04X}"),
+                    "unhandled SDIO register read"
+                );
                 0
             }
         }
     }
 
-    pub(crate) fn write<const SYSTEM: SystemId>(&mut self, offset: u32, value: u32, memory: &mut Memory<SYSTEM>) {
+    pub(crate) fn write<const SYSTEM: SystemId>(
+        &mut self,
+        offset: u32,
+        value: u32,
+        memory: &mut Memory<SYSTEM>,
+    ) {
         self.unhandled_registers.remove(&offset);
 
         match offset {
@@ -179,7 +191,9 @@ impl Sdio {
             ARGUMENT => self.argument = value,
             TRANSFER_COMMAND => self.send_command(TransferCommand::from_raw(value), memory),
             BUFFER_DATA => self.write_buffer(value),
-            HOST_POWER_CONTROL if value & !HOST_POWER_CONTROL_WRITABLE == 0 => self.set_power(value),
+            HOST_POWER_CONTROL if value & !HOST_POWER_CONTROL_WRITABLE == 0 => {
+                self.set_power(value)
+            }
             CLOCK_TIMEOUT_RESET if value & !CLOCK_CONTROL_WRITABLE == 0 => self.set_clock(value),
             INTERRUPT_STATUS => {
                 self.interrupt_status &= !value;
@@ -208,7 +222,11 @@ impl Sdio {
         self.interrupt_status.with_card_interrupt(card_interrupt)
     }
 
-    fn send_command<const SYSTEM: SystemId>(&mut self, command: TransferCommand, memory: &mut Memory<SYSTEM>) {
+    fn send_command<const SYSTEM: SystemId>(
+        &mut self,
+        command: TransferCommand,
+        memory: &mut Memory<SYSTEM>,
+    ) {
         self.response = 0;
         self.transfer = None;
         self.interrupt_status = InterruptStatus::default();
@@ -339,7 +357,10 @@ impl Sdio {
         }
 
         if clock.reset_command() || clock.reset_data() {
-            tracing::error!(value = format!("{value:08X}"), "unsupported partial SDIO reset");
+            tracing::error!(
+                value = format!("{value:08X}"),
+                "unsupported partial SDIO reset"
+            );
             self.unhandled_registers.insert(CLOCK_TIMEOUT_RESET, value);
             return;
         }

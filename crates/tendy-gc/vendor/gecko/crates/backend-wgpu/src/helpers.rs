@@ -20,13 +20,17 @@ pub fn map_min_filter(filter: MinFilter) -> wgpu::FilterMode {
         MinFilter::Nearest | MinFilter::NearestMipmapNearest | MinFilter::NearestMipmapLinear => {
             wgpu::FilterMode::Nearest
         }
-        MinFilter::Linear | MinFilter::LinearMipmapNearest | MinFilter::LinearMipmapLinear => wgpu::FilterMode::Linear,
+        MinFilter::Linear | MinFilter::LinearMipmapNearest | MinFilter::LinearMipmapLinear => {
+            wgpu::FilterMode::Linear
+        }
     }
 }
 
 pub fn map_mipmap_filter(filter: MinFilter) -> wgpu::MipmapFilterMode {
     match filter {
-        MinFilter::NearestMipmapLinear | MinFilter::LinearMipmapLinear => wgpu::MipmapFilterMode::Linear,
+        MinFilter::NearestMipmapLinear | MinFilter::LinearMipmapLinear => {
+            wgpu::MipmapFilterMode::Linear
+        }
         _ => wgpu::MipmapFilterMode::Nearest,
     }
 }

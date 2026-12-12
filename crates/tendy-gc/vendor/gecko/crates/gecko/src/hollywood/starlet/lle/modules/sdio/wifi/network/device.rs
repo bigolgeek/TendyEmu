@@ -7,7 +7,8 @@ pub(super) const MTU: usize = 1500;
 
 const QUEUE_CAPACITY: usize = 256;
 const FRAGMENT_OFFSET_UNIT: usize = 8;
-const FRAGMENT_PAYLOAD_SIZE: usize = (MTU - IPV4_HEADER_LEN) / FRAGMENT_OFFSET_UNIT * FRAGMENT_OFFSET_UNIT;
+const FRAGMENT_PAYLOAD_SIZE: usize =
+    (MTU - IPV4_HEADER_LEN) / FRAGMENT_OFFSET_UNIT * FRAGMENT_OFFSET_UNIT;
 
 #[derive(Default)]
 pub(super) struct PacketDevice {
@@ -54,7 +55,11 @@ impl PacketDevice {
             self.outgoing.push_back(fragment);
         }
 
-        tracing::debug!(length = packet.len(), fragments = count, "Wi-Fi IPv4 packet fragmented");
+        tracing::debug!(
+            length = packet.len(),
+            fragments = count,
+            "Wi-Fi IPv4 packet fragmented"
+        );
     }
 
     pub(super) fn outgoing_full(&self) -> bool {

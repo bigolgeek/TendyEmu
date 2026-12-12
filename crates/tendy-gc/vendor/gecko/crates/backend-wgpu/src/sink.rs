@@ -147,7 +147,9 @@ impl RenderWorker {
                     mut batch,
                     done_tx,
                 } => {
-                    let worker_scratch = self.gx.replace_vertex_scratch(std::mem::take(&mut batch.vertices));
+                    let worker_scratch = self
+                        .gx
+                        .replace_vertex_scratch(std::mem::take(&mut batch.vertices));
                     for action in batch.actions.drain(..) {
                         self.exec_action(action);
                     }
@@ -201,7 +203,9 @@ impl RenderWorker {
     }
 
     fn exec_batch_returning_vertices(&mut self, batch: &mut ActionBatch) {
-        let worker_scratch = self.gx.replace_vertex_scratch(std::mem::take(&mut batch.vertices));
+        let worker_scratch = self
+            .gx
+            .replace_vertex_scratch(std::mem::take(&mut batch.vertices));
         for action in batch.actions.drain(..) {
             self.exec_action(action);
         }
@@ -246,8 +250,10 @@ impl RenderWorker {
             // The emu thread blocks on `done_tx` and holds the only mutable
             // RamViewMut while this command runs. FIFO channel ordering also
             // ensures all prior EFB copy commands have reached the worker.
-            let mem1 = std::slice::from_raw_parts_mut(request.mem1_addr as *mut u8, request.mem1_len);
-            let mem2 = std::slice::from_raw_parts_mut(request.mem2_addr as *mut u8, request.mem2_len);
+            let mem1 =
+                std::slice::from_raw_parts_mut(request.mem1_addr as *mut u8, request.mem1_len);
+            let mem2 =
+                std::slice::from_raw_parts_mut(request.mem2_addr as *mut u8, request.mem2_len);
             gecko::mmio::RamViewMut {
                 mem1,
                 mem2,
@@ -258,21 +264,28 @@ impl RenderWorker {
         let writeback_count = self.gx.pending_writebacks.len() as u64;
         #[cfg(feature = "gx-stats")]
         let writeback_started = std::time::Instant::now();
-        self.gx.drain_pending_writebacks(&self.device, &self.queue, &mut ram);
+        self.gx
+            .drain_pending_writebacks(&self.device, &self.queue, &mut ram);
 
         #[cfg(feature = "gx-stats")]
         {
-            self.gx.stats.efb_drain_requests.fetch_add(1, Ordering::Relaxed);
+            self.gx
+                .stats
+                .efb_drain_requests
+                .fetch_add(1, Ordering::Relaxed);
             if writeback_count != 0 {
-                self.gx.stats.efb_drain_nonempty.fetch_add(1, Ordering::Relaxed);
+                self.gx
+                    .stats
+                    .efb_drain_nonempty
+                    .fetch_add(1, Ordering::Relaxed);
                 self.gx
                     .stats
                     .efb_writebacks
                     .fetch_add(writeback_count, Ordering::Relaxed);
-                self.gx
-                    .stats
-                    .efb_writeback_cpu_ns
-                    .fetch_add(writeback_started.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                self.gx.stats.efb_writeback_cpu_ns.fetch_add(
+                    writeback_started.elapsed().as_nanos() as u64,
+                    Ordering::Relaxed,
+                );
             }
             self.gx
                 .stats
@@ -289,7 +302,9 @@ impl ThreadedSink {
     /// Configure replacements before attaching this sink to an emulator.
     pub fn load_texture_pack(&self, root: &std::path::Path, game_id: &str) {
         let pack = crate::texture_pack::TexturePack::discover(root, game_id);
-        let _ = self.work_tx.send(WorkerCommand::LoadTexturePack(Box::new(pack)));
+        let _ = self
+            .work_tx
+            .send(WorkerCommand::LoadTexturePack(Box::new(pack)));
     }
 
     fn reclaim_batch(&mut self) {
@@ -344,7 +359,9 @@ impl RenderSink for ThreadedSink {
             batch: self.take_batch(false),
             done_tx,
         };
-        self.work_tx.send(command).expect("render worker thread stopped");
+        self.work_tx
+            .send(command)
+            .expect("render worker thread stopped");
         let (batch, depth) = done_rx.recv().expect("render worker thread stopped");
         self.pending_actions = batch.actions;
         self.scratch = batch.vertices;
@@ -411,7 +428,10 @@ impl RenderSink for ThreadedSink {
                     });
                 }
             }
-        } else if matches!(&action, GxAction::InvalidateStateCaches | GxAction::InvalidateCaches) {
+        } else if matches!(
+            &action,
+            GxAction::InvalidateStateCaches | GxAction::InvalidateCaches
+        ) {
             self.pending_efb_textures.clear();
         }
 
@@ -466,7 +486,8 @@ impl RenderSink for ThreadedSink {
                 && copy.width == width
                 && copy.height == height
                 && (copy.format.base_texture_format() == fmt
-                    || (copy.format.is_palette_index() && fmt == gecko::flipper::gx::draw::TextureFormat::CI8))
+                    || (copy.format.is_palette_index()
+                        && fmt == gecko::flipper::gx::draw::TextureFormat::CI8))
         })
     }
 
@@ -568,7 +589,12 @@ impl InlineSink {
         queue: wgpu::Queue,
         surface_format: wgpu::TextureFormat,
     ) -> (Arc<Mutex<GxRenderer>>, Self) {
-        let gx = Arc::new(Mutex::new(GxRenderer::new(&device, &queue, surface_format, 1)));
+        let gx = Arc::new(Mutex::new(GxRenderer::new(
+            &device,
+            &queue,
+            surface_format,
+            1,
+        )));
         let sink = InlineSink {
             gx: gx.clone(),
             device,
@@ -583,7 +609,10 @@ impl InlineSink {
 #[cfg(not(target_arch = "wasm32"))]
 impl RenderSink for InlineSink {
     fn capture_efb_depth(&mut self) -> Option<Vec<u32>> {
-        self.gx.lock().unwrap().capture_efb_depth(&self.device, &self.queue)
+        self.gx
+            .lock()
+            .unwrap()
+            .capture_efb_depth(&self.device, &self.queue)
     }
 
     fn peek_efb_depth(&mut self, x: u32, y: u32) -> u32 {
@@ -595,12 +624,15 @@ impl RenderSink for InlineSink {
     }
 
     fn exec(&mut self, action: GxAction) {
-        self.gx.lock().unwrap().process_action_with_external_scratch(
-            &self.device,
-            &self.queue,
-            &action,
-            &mut self.scratch,
-        );
+        self.gx
+            .lock()
+            .unwrap()
+            .process_action_with_external_scratch(
+                &self.device,
+                &self.queue,
+                &action,
+                &mut self.scratch,
+            );
 
         if let GxAction::Draw(boxed) = action {
             self.recycled_draw_data.push(boxed);
@@ -681,27 +713,28 @@ impl Renderer {
             label: Some("efb_blit_shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/efb_blit.wgsl").into()),
         });
-        let blit_bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("blit_bgl"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
+        let blit_bind_group_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("blit_bgl"),
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
                     },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-            ],
-        });
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        count: None,
+                    },
+                ],
+            });
         let blit_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("blit_layout"),
             bind_group_layouts: &[Some(&blit_bind_group_layout)],
@@ -841,10 +874,13 @@ impl Renderer {
     pub fn capture_xfb(&self) -> Option<crate::capture::CapturedFrame> {
         let texture = self.shared.output.lock().unwrap().clone();
         let aspect = match (self.target_aspect, *self.last_target_size.lock().unwrap()) {
-            (TargetAspect::Stretch, Some((width, height))) => TargetAspect::Ratio(width as f32 / height as f32),
+            (TargetAspect::Stretch, Some((width, height))) => {
+                TargetAspect::Ratio(width as f32 / height as f32)
+            }
             (aspect, _) => aspect,
         };
-        crate::capture::capture_texture(&self.device, &self.queue, &texture).map(|frame| frame.with_aspect(aspect))
+        crate::capture::capture_texture(&self.device, &self.queue, &texture)
+            .map(|frame| frame.with_aspect(aspect))
     }
 
     /// Blit the latest XFB output to the given render target. `target_size`
@@ -852,9 +888,11 @@ impl Renderer {
     /// XFB to `self.target_aspect`. Called by the windowing thread on each
     /// redraw.
     pub fn blit(&self, queue: &wgpu::Queue, target: &wgpu::TextureView, target_size: (u32, u32)) {
-        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("xfb_blit_encoder"),
-        });
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("xfb_blit_encoder"),
+            });
         self.blit_into_encoder(
             &mut encoder,
             target,
@@ -947,7 +985,10 @@ pub fn snap_size_to_aspect(requested: (u32, u32), target_aspect: TargetAspect) -
 /// sub-rect with the requested width:height, leaving the cleared surface
 /// visible as letterbox/pillarbox bars.
 #[inline(always)]
-pub fn viewport_for_aspect(target_size: (u32, u32), target_aspect: TargetAspect) -> (f32, f32, f32, f32) {
+pub fn viewport_for_aspect(
+    target_size: (u32, u32),
+    target_aspect: TargetAspect,
+) -> (f32, f32, f32, f32) {
     let (w, h) = (target_size.0.max(1) as f32, target_size.1.max(1) as f32);
     match target_aspect {
         TargetAspect::Stretch => (0.0, 0.0, w, h),

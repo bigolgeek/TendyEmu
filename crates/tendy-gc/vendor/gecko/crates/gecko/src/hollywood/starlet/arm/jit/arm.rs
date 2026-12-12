@@ -2,7 +2,10 @@ use chapa::BitField;
 use jit_gir::{Condition, FlagCondition, FunctionBuilder, Location, Opcode, Slot, Type, Value};
 
 use super::shift::ShiftKind;
-use super::{CodeLocation, Exit, FlagUpdate, Instruction, LR, PC, R8, SOFTWARE_INTERRUPT_VECTOR, SP, StarletFrontend};
+use super::{
+    CodeLocation, Exit, FlagUpdate, Instruction, LR, PC, R8, SOFTWARE_INTERRUPT_VECTOR, SP,
+    StarletFrontend,
+};
 use crate::hollywood::starlet::arm::decoder::{self, arm};
 use crate::hollywood::starlet::arm::semihosting::ARM_SEMIHOSTING;
 use crate::hollywood::starlet::arm::shift::Shift;
@@ -11,10 +14,17 @@ use crate::hollywood::starlet::arm::{Mode, Psr, UNDEFINED_VECTOR, cp15};
 const ARM_STORE_PC_OFFSET: u32 = 12;
 const ARM_OPERAND_PC_OFFSET: u32 = 8;
 const ARM_REGISTER_SHIFT_PC_OFFSET: u32 = 12;
-const CONDITION_FLAGS: u32 = Psr::NEGATIVE_MASK | Psr::ZERO_MASK | Psr::CARRY_MASK | Psr::OVERFLOW_MASK;
+const CONDITION_FLAGS: u32 =
+    Psr::NEGATIVE_MASK | Psr::ZERO_MASK | Psr::CARRY_MASK | Psr::OVERFLOW_MASK;
 const CPSR_CONTROL: u32 = Psr::IRQ_DISABLE_MASK | Psr::FIQ_DISABLE_MASK | Psr::MODE_MASK;
 const SPSR_CONTROL: u32 = CPSR_CONTROL | Psr::STATE_MASK;
-const BANKED_MODES: [Mode; 5] = [Mode::Fiq, Mode::Irq, Mode::Supervisor, Mode::Abort, Mode::Undefined];
+const BANKED_MODES: [Mode; 5] = [
+    Mode::Fiq,
+    Mode::Irq,
+    Mode::Supervisor,
+    Mode::Abort,
+    Mode::Undefined,
+];
 const UNBANKED_MODES: [Mode; 2] = [Mode::User, Mode::System];
 
 fn operand_pc_offset(form: arm::Form) -> u32 {
@@ -24,7 +34,12 @@ fn operand_pc_offset(form: arm::Form) -> u32 {
     }
 }
 
-pub(super) fn load(builder: &mut FunctionBuilder, address: Value, size: u32, signed: bool) -> Value {
+pub(super) fn load(
+    builder: &mut FunctionBuilder,
+    address: Value,
+    size: u32,
+    signed: bool,
+) -> Value {
     if !signed {
         return builder.load(Type::I32, size, address);
     }
@@ -104,17 +119,30 @@ impl ArmCondition {
 }
 
 impl StarletFrontend {
-    pub(super) fn arm(&mut self, builder: &mut FunctionBuilder, instruction: arm::Instruction, at: CodeLocation) {
+    pub(super) fn arm(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        instruction: arm::Instruction,
+        at: CodeLocation,
+    ) {
         use arm::Mnemonic as M;
 
         match instruction.mnemonic() {
-            M::Ldr | M::Str | M::Ldrh | M::Strh | M::Ldrsb | M::Ldrsh => self.single_transfer(builder, instruction, at),
+            M::Ldr | M::Str | M::Ldrh | M::Strh | M::Ldrsb | M::Ldrsh => {
+                self.single_transfer(builder, instruction, at)
+            }
             M::Ldm | M::Stm => self.block_transfer(builder, instruction, at),
-            M::Add | M::Sub | M::Rsb | M::Cmp | M::Cmn => self.add_subtract(builder, instruction, at),
+            M::Add | M::Sub | M::Rsb | M::Cmp | M::Cmn => {
+                self.add_subtract(builder, instruction, at)
+            }
             M::Adc | M::Sbc | M::Rsc => self.add_subtract_carry(builder, instruction, at),
-            M::And | M::Eor | M::Orr | M::Bic | M::Tst | M::Teq => self.logical(builder, instruction, at),
+            M::And | M::Eor | M::Orr | M::Bic | M::Tst | M::Teq => {
+                self.logical(builder, instruction, at)
+            }
             M::Mov | M::Mvn => self.mov(builder, instruction, at),
-            M::Multiply | M::Umull | M::Umlal | M::Smull | M::Smlal | M::Smulbb => self.multiply(builder, instruction),
+            M::Multiply | M::Umull | M::Umlal | M::Smull | M::Smlal | M::Smulbb => {
+                self.multiply(builder, instruction)
+            }
             M::Clz => {
                 let value = builder.get_state(self.registers[instruction.rm() as usize]);
                 let value = builder.clz(value);
@@ -134,7 +162,14 @@ impl StarletFrontend {
         }
     }
 
-    fn enter_exception(&mut self, builder: &mut FunctionBuilder, at: CodeLocation, mode: Mode, vector: u32, link: u32) {
+    fn enter_exception(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        at: CodeLocation,
+        mode: Mode,
+        vector: u32,
+        link: u32,
+    ) {
         let bank = mode.index().expect("exception modes have an SPSR");
         let cpsr = builder.get_state(self.cpsr);
 
@@ -182,10 +217,21 @@ impl StarletFrontend {
         }
 
         let link = at.address.wrapping_add(at.width());
-        self.enter_exception(builder, at, Mode::Supervisor, SOFTWARE_INTERRUPT_VECTOR, link);
+        self.enter_exception(
+            builder,
+            at,
+            Mode::Supervisor,
+            SOFTWARE_INTERRUPT_VECTOR,
+            link,
+        );
     }
 
-    fn coprocessor(&mut self, builder: &mut FunctionBuilder, instruction: arm::Instruction, at: CodeLocation) {
+    fn coprocessor(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        instruction: arm::Instruction,
+        at: CodeLocation,
+    ) {
         if !cp15::accessible(instruction, at.mode) {
             self.undefined(builder, at);
             return;
@@ -195,7 +241,12 @@ impl StarletFrontend {
         if !cp15::cache_test(instruction, at.mode) {
             assert_ne!(rd, PC, "CP15 transfer through PC at {:08X}", at.address);
 
-            self.leave(builder, Instruction::Arm(instruction), at, Exit::Coprocessor);
+            self.leave(
+                builder,
+                Instruction::Arm(instruction),
+                at,
+                Exit::Coprocessor,
+            );
             return;
         }
 
@@ -244,16 +295,36 @@ impl StarletFrontend {
                 (value, Some(carry))
             }
             arm::Form::RegImm => {
-                let value = self.register_value(builder, instruction.rm() as usize, at, ARM_OPERAND_PC_OFFSET);
-                let shift = Shift::decode_immediate(instruction.shift(), instruction.amount().into());
+                let value = self.register_value(
+                    builder,
+                    instruction.rm() as usize,
+                    at,
+                    ARM_OPERAND_PC_OFFSET,
+                );
+                let shift =
+                    Shift::decode_immediate(instruction.shift(), instruction.amount().into());
 
                 self.shift_immediate(builder, value, shift)
             }
             arm::Form::RegReg => {
-                let value = self.register_value(builder, instruction.rm() as usize, at, ARM_REGISTER_SHIFT_PC_OFFSET);
-                let amount = self.register_value(builder, instruction.rs() as usize, at, ARM_OPERAND_PC_OFFSET);
-                let (value, carry) =
-                    self.shift_register(builder, value, amount, ShiftKind::decode(instruction.shift()));
+                let value = self.register_value(
+                    builder,
+                    instruction.rm() as usize,
+                    at,
+                    ARM_REGISTER_SHIFT_PC_OFFSET,
+                );
+                let amount = self.register_value(
+                    builder,
+                    instruction.rs() as usize,
+                    at,
+                    ARM_OPERAND_PC_OFFSET,
+                );
+                let (value, carry) = self.shift_register(
+                    builder,
+                    value,
+                    amount,
+                    ShiftKind::decode(instruction.shift()),
+                );
 
                 (value, Some(carry))
             }
@@ -344,7 +415,12 @@ impl StarletFrontend {
         builder.set_state(self.cpsr, result);
     }
 
-    pub(super) fn set_nz(&self, builder: &mut FunctionBuilder, result: Value, carry: Option<Value>) {
+    pub(super) fn set_nz(
+        &self,
+        builder: &mut FunctionBuilder,
+        result: Value,
+        carry: Option<Value>,
+    ) {
         let ty = builder.function().value_type(result);
         let zero = builder.iconst(ty, 0);
         let negative = builder.icmp(Condition::Slt, result, zero);
@@ -443,7 +519,12 @@ impl StarletFrontend {
         unsupported
     }
 
-    fn check_return_mode(&self, builder: &mut FunctionBuilder, instruction: arm::Instruction, at: CodeLocation) {
+    fn check_return_mode(
+        &self,
+        builder: &mut FunctionBuilder,
+        instruction: arm::Instruction,
+        at: CodeLocation,
+    ) {
         let (_, mode) = self.saved_mode(builder, at);
         let unsupported = Self::unsupported_mode(builder, mode);
 
@@ -463,7 +544,10 @@ impl StarletFrontend {
             let user = builder.get_state(self.registers[register]);
             let mut value = user;
 
-            for banked in BANKED_MODES.into_iter().filter(|banked| banked.is_banked(register)) {
+            for banked in BANKED_MODES
+                .into_iter()
+                .filter(|banked| banked.is_banked(register))
+            {
                 let saved = builder.get_state(self.banked_slot(banked, register));
                 let banked = builder.iconst(Type::I32, (banked as u32).into());
                 let entered = builder.icmp(Condition::Eq, mode, banked);
@@ -475,7 +559,12 @@ impl StarletFrontend {
         }
     }
 
-    fn return_from_exception(&mut self, builder: &mut FunctionBuilder, target: Value, at: CodeLocation) {
+    fn return_from_exception(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        target: Value,
+        at: CodeLocation,
+    ) {
         let (spsr, mode) = self.saved_mode(builder, at);
 
         self.enter_mode(builder, at.mode, mode);
@@ -504,8 +593,14 @@ impl StarletFrontend {
         instruction: arm::Instruction,
         at: CodeLocation,
     ) {
-        let add = matches!(instruction.mnemonic(), arm::Mnemonic::Add | arm::Mnemonic::Cmn);
-        let compare = matches!(instruction.mnemonic(), arm::Mnemonic::Cmn | arm::Mnemonic::Cmp);
+        let add = matches!(
+            instruction.mnemonic(),
+            arm::Mnemonic::Add | arm::Mnemonic::Cmn
+        );
+        let compare = matches!(
+            instruction.mnemonic(),
+            arm::Mnemonic::Cmn | arm::Mnemonic::Cmp
+        );
         let pc_offset = operand_pc_offset(instruction.form());
         let base = self.register_value(builder, instruction.rn() as usize, at, pc_offset);
         let (offset, _) = self.operand(builder, instruction, at);
@@ -534,7 +629,12 @@ impl StarletFrontend {
         }
     }
 
-    fn add_subtract_carry(&mut self, builder: &mut FunctionBuilder, instruction: arm::Instruction, at: CodeLocation) {
+    fn add_subtract_carry(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        instruction: arm::Instruction,
+        at: CodeLocation,
+    ) {
         let pc_offset = operand_pc_offset(instruction.form());
         let base = self.register_value(builder, instruction.rn() as usize, at, pc_offset);
         let (operand, _) = self.operand(builder, instruction, at);
@@ -667,10 +767,21 @@ impl StarletFrontend {
         let offset = match instruction.form() {
             arm::Form::MemImm => builder.iconst(Type::I32, instruction.off12().into()),
             arm::Form::HalfImm => builder.iconst(Type::I32, instruction.half_offset().into()),
-            arm::Form::HalfReg => self.register_value(builder, instruction.rm() as usize, at, ARM_OPERAND_PC_OFFSET),
+            arm::Form::HalfReg => self.register_value(
+                builder,
+                instruction.rm() as usize,
+                at,
+                ARM_OPERAND_PC_OFFSET,
+            ),
             arm::Form::MemReg => {
-                let value = self.register_value(builder, instruction.rm() as usize, at, ARM_OPERAND_PC_OFFSET);
-                let shift = Shift::decode_immediate(instruction.shift(), instruction.amount().into());
+                let value = self.register_value(
+                    builder,
+                    instruction.rm() as usize,
+                    at,
+                    ARM_OPERAND_PC_OFFSET,
+                );
+                let shift =
+                    Shift::decode_immediate(instruction.shift(), instruction.amount().into());
 
                 self.shift_immediate(builder, value, shift).0
             }
@@ -705,13 +816,20 @@ impl StarletFrontend {
         }
 
         match loaded {
-            Some(value) if rd == PC && instruction.mnemonic() == M::Ldr => self.indirect_jump(builder, value),
+            Some(value) if rd == PC && instruction.mnemonic() == M::Ldr => {
+                self.indirect_jump(builder, value)
+            }
             Some(value) => self.write_register(builder, rd, value),
             None => {}
         }
     }
 
-    pub(super) fn logical(&mut self, builder: &mut FunctionBuilder, instruction: arm::Instruction, at: CodeLocation) {
+    pub(super) fn logical(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        instruction: arm::Instruction,
+        at: CodeLocation,
+    ) {
         let rd = instruction.rd() as usize;
         let rn = instruction.rn() as usize;
 
@@ -738,12 +856,20 @@ impl StarletFrontend {
             builder.binary(opcode, base, operand)
         };
 
-        if !matches!(instruction.mnemonic(), arm::Mnemonic::Tst | arm::Mnemonic::Teq) {
+        if !matches!(
+            instruction.mnemonic(),
+            arm::Mnemonic::Tst | arm::Mnemonic::Teq
+        ) {
             builder.set_state(self.registers[rd], value);
         }
     }
 
-    pub(super) fn mov(&mut self, builder: &mut FunctionBuilder, instruction: arm::Instruction, at: CodeLocation) {
+    pub(super) fn mov(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        instruction: arm::Instruction,
+        at: CodeLocation,
+    ) {
         let (operand, carry) = self.operand(builder, instruction, at);
         let value = if instruction.mnemonic() == arm::Mnemonic::Mvn {
             builder.bnot(operand)
@@ -792,12 +918,20 @@ impl StarletFrontend {
                     self.set_nz(builder, result, None);
                 }
             }
-            M::Umull | M::Smull | M::Umlal | M::Smlal => self.multiply_long(builder, instruction, rm, rs),
+            M::Umull | M::Smull | M::Umlal | M::Smlal => {
+                self.multiply_long(builder, instruction, rm, rs)
+            }
             mnemonic => unreachable!("{mnemonic:?} is not a multiply"),
         }
     }
 
-    fn multiply_long(&mut self, builder: &mut FunctionBuilder, instruction: arm::Instruction, rm: Value, rs: Value) {
+    fn multiply_long(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        instruction: arm::Instruction,
+        rm: Value,
+        rs: Value,
+    ) {
         use arm::Mnemonic as M;
 
         let signed = matches!(instruction.mnemonic(), M::Smull | M::Smlal);
@@ -848,7 +982,12 @@ impl StarletFrontend {
                 let psr = builder.get_state(slot);
                 builder.set_state(self.registers[rd], psr);
             }
-            _ => self.leave(builder, Instruction::Arm(instruction), at, Exit::Unsupported),
+            _ => self.leave(
+                builder,
+                Instruction::Arm(instruction),
+                at,
+                Exit::Unsupported,
+            ),
         }
     }
 
@@ -861,7 +1000,12 @@ impl StarletFrontend {
         builder.bor(kept, taken)
     }
 
-    fn msr(&mut self, builder: &mut FunctionBuilder, instruction: arm::Instruction, at: CodeLocation) {
+    fn msr(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        instruction: arm::Instruction,
+        at: CodeLocation,
+    ) {
         let value = match instruction.form() {
             arm::Form::PsrImm => builder.iconst(Type::I32, instruction.imm().into()),
             arm::Form::PsrReg => {
@@ -877,15 +1021,28 @@ impl StarletFrontend {
             address: at.address.wrapping_add(4),
             ..at
         };
-        let flags = if instruction.flags() { CONDITION_FLAGS } else { 0 };
+        let flags = if instruction.flags() {
+            CONDITION_FLAGS
+        } else {
+            0
+        };
 
         if instruction.psr() != 0 {
             let Some(bank) = at.mode.index() else {
-                self.leave(builder, Instruction::Arm(instruction), at, Exit::Unsupported);
+                self.leave(
+                    builder,
+                    Instruction::Arm(instruction),
+                    at,
+                    Exit::Unsupported,
+                );
                 return;
             };
 
-            let control = if instruction.control() { SPSR_CONTROL } else { 0 };
+            let control = if instruction.control() {
+                SPSR_CONTROL
+            } else {
+                0
+            };
             let spsr = builder.get_state(self.spsr[bank]);
             let spsr = Self::merge_psr(builder, spsr, value, flags | control);
             builder.set_state(self.spsr[bank], spsr);
@@ -939,7 +1096,11 @@ impl StarletFrontend {
         self.jump_to(builder, target, mode);
     }
 
-    pub(super) fn condition(&self, builder: &mut FunctionBuilder, condition: ArmCondition) -> Value {
+    pub(super) fn condition(
+        &self,
+        builder: &mut FunctionBuilder,
+        condition: ArmCondition,
+    ) -> Value {
         let cpsr = builder.get_state(self.cpsr);
         let predicate = match condition.test {
             ConditionTest::Equal => builder.test_bits(cpsr, Psr::ZERO_MASK.into()),
@@ -975,7 +1136,12 @@ impl StarletFrontend {
         }
     }
 
-    pub(super) fn branch(&self, builder: &mut FunctionBuilder, instruction: arm::Instruction, at: CodeLocation) {
+    pub(super) fn branch(
+        &self,
+        builder: &mut FunctionBuilder,
+        instruction: arm::Instruction,
+        at: CodeLocation,
+    ) {
         if instruction.mnemonic() == arm::Mnemonic::Bx {
             let rm = instruction.rm() as usize;
 

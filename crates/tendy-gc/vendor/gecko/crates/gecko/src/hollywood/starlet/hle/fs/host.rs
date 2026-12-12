@@ -73,7 +73,9 @@ impl IosDevice for HostBackedFile {
                 return IPC_EINVAL;
             }
         };
-        ctx.mmio.phys_slice_mut(out_ptr, n).copy_from_slice(&buf[..n]);
+        ctx.mmio
+            .phys_slice_mut(out_ptr, n)
+            .copy_from_slice(&buf[..n]);
         n as i32
     }
 

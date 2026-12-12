@@ -156,7 +156,12 @@ impl GxRenderer {
         let alignment = self.texture_decoder.offset_alignment;
         let levels = texture.mip_level_count();
 
-        let mut upload = DecodeUpload::new(self.texture_staging_scratch.len() as u64, alignment, levels, data);
+        let mut upload = DecodeUpload::new(
+            self.texture_staging_scratch.len() as u64,
+            alignment,
+            levels,
+            data,
+        );
         if upload.end > self.texture_staging_capacity {
             let _ = self.submit_pending(queue);
             self.grow_texture_staging(device, upload.end);
@@ -169,7 +174,11 @@ impl GxRenderer {
         scratch.resize(upload.bytes_start as usize, 0);
         scratch.extend_from_slice(&data.bytes);
         scratch.resize(upload.palette_start as usize, 0);
-        scratch.extend(data.palette.iter().flat_map(|&entry| u32::from(entry).to_le_bytes()));
+        scratch.extend(
+            data.palette
+                .iter()
+                .flat_map(|&entry| u32::from(entry).to_le_bytes()),
+        );
 
         let mut encoder = self.take_or_create_encoder(device);
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -180,7 +189,9 @@ impl GxRenderer {
 
         let tile = block_dims(format);
         let mut raw_offset = 0;
-        for (level, (width, height)) in mip_dimensions(texture.width(), texture.height(), levels).enumerate() {
+        for (level, (width, height)) in
+            mip_dimensions(texture.width(), texture.height(), levels).enumerate()
+        {
             let header = upload.start + level as u64 * upload.header_stride;
             let words_start = header + PARAMS_SIZE;
             let params = DecodeParams {

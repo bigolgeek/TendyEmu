@@ -131,7 +131,10 @@ impl Bluetooth {
             }
             OP_DISCONNECT => {
                 let reason = params.get(2).copied().unwrap_or(0x13);
-                tracing::warn!(reason = format!("{reason:#04x}"), "guest requested HCI disconnect");
+                tracing::warn!(
+                    reason = format!("{reason:#04x}"),
+                    "guest requested HCI disconnect"
+                );
                 self.queue_command_status(opcode);
                 self.queue_disconnection_complete(reason);
                 self.connected = false;
@@ -211,7 +214,10 @@ impl Bluetooth {
     }
 
     fn queue_command_status(&mut self, opcode: u16) {
-        self.queue_hci_event(EV_COMMAND_STATUS, &[0x00, 0x01, opcode as u8, (opcode >> 8) as u8]);
+        self.queue_hci_event(
+            EV_COMMAND_STATUS,
+            &[0x00, 0x01, opcode as u8, (opcode >> 8) as u8],
+        );
     }
 
     fn queue_return_link_keys(&mut self) {
@@ -273,7 +279,9 @@ impl Bluetooth {
     fn queue_read_remote_supported_features_complete(&mut self) {
         self.queue_hci_event(
             EV_READ_REMOTE_SUPPORTED_FEATURES_COMPLETE,
-            &[0x00, 0x00, 0x01, 0xBC, 0x02, 0x04, 0x38, 0x08, 0x00, 0x00, 0x00],
+            &[
+                0x00, 0x00, 0x01, 0xBC, 0x02, 0x04, 0x38, 0x08, 0x00, 0x00, 0x00,
+            ],
         );
     }
 
@@ -285,7 +293,10 @@ impl Bluetooth {
     }
 
     fn queue_read_clock_offset_complete(&mut self) {
-        self.queue_hci_event(EV_READ_CLOCK_OFFSET_COMPLETE, &[0x00, 0x00, 0x01, 0x18, 0x38]);
+        self.queue_hci_event(
+            EV_READ_CLOCK_OFFSET_COMPLETE,
+            &[0x00, 0x00, 0x01, 0x18, 0x38],
+        );
     }
 
     fn queue_authentication_complete(&mut self) {
@@ -293,7 +304,10 @@ impl Bluetooth {
     }
 
     fn queue_connection_packet_type_changed(&mut self) {
-        self.queue_hci_event(EV_CONNECTION_PACKET_TYPE_CHANGED, &[0x00, 0x00, 0x01, 0x18, 0xCC]);
+        self.queue_hci_event(
+            EV_CONNECTION_PACKET_TYPE_CHANGED,
+            &[0x00, 0x00, 0x01, 0x18, 0xCC],
+        );
     }
 
     fn queue_mode_change(&mut self) {

@@ -5,8 +5,8 @@ use crate::flipper::dsp::instruction::{Instruction, opcode};
 use crate::system::SystemId;
 
 use super::{
-    ABOVE_S32, CARRY, DspFrontend, LOGICAL_ZERO, MASK_40, MULTIPLY_UNSCALED, OVERFLOW, OVERFLOW_STICKY, SIGN,
-    SIGN_EXTEND_40, TOP_BITS_EQUAL, UNSIGNED_OPERANDS, ZERO,
+    ABOVE_S32, CARRY, DspFrontend, LOGICAL_ZERO, MASK_40, MULTIPLY_UNSCALED, OVERFLOW,
+    OVERFLOW_STICKY, SIGN, SIGN_EXTEND_40, TOP_BITS_EQUAL, UNSIGNED_OPERANDS, ZERO,
 };
 
 const ROUNDING_HALF: u64 = 0x8000;
@@ -69,7 +69,13 @@ impl<const SYSTEM: SystemId> DspFrontend<SYSTEM> {
         (rounded, carry)
     }
 
-    fn write_accumulator_result(&self, builder: &mut FunctionBuilder, index: usize, result: Value, flags: [Value; 2]) {
+    fn write_accumulator_result(
+        &self,
+        builder: &mut FunctionBuilder,
+        index: usize,
+        result: Value,
+        flags: [Value; 2],
+    ) {
         let [carry, overflow] = flags;
         self.set_accumulator(builder, index, result);
         self.update_result_flags(builder, result, carry, overflow);
@@ -87,7 +93,13 @@ impl<const SYSTEM: SystemId> DspFrontend<SYSTEM> {
         self.update_add_flags(builder, a, operand, result);
     }
 
-    fn sub_from_accumulator(&self, builder: &mut FunctionBuilder, index: usize, operand: Value, store: bool) {
+    fn sub_from_accumulator(
+        &self,
+        builder: &mut FunctionBuilder,
+        index: usize,
+        operand: Value,
+        store: bool,
+    ) {
         let a = self.accumulator(builder, index);
         let result = builder.isub(a, operand);
 
@@ -98,7 +110,13 @@ impl<const SYSTEM: SystemId> DspFrontend<SYSTEM> {
         self.update_sub_flags(builder, a, operand, result);
     }
 
-    fn combine_product_flags(&self, builder: &mut FunctionBuilder, carry: Value, overflow: Value, sticky: Value) {
+    fn combine_product_flags(
+        &self,
+        builder: &mut FunctionBuilder,
+        carry: Value,
+        overflow: Value,
+        sticky: Value,
+    ) {
         self.write_status(builder, &[(CARRY, carry), (OVERFLOW, overflow)]);
 
         let sticky = builder.bor(sticky, overflow);
@@ -183,7 +201,14 @@ impl<const SYSTEM: SystemId> DspFrontend<SYSTEM> {
         );
     }
 
-    fn dynamic_shift(&self, builder: &mut FunctionBuilder, index: usize, amount: Value, logical: bool, reversed: bool) {
+    fn dynamic_shift(
+        &self,
+        builder: &mut FunctionBuilder,
+        index: usize,
+        amount: Value,
+        logical: bool,
+        reversed: bool,
+    ) {
         let mask = builder.iconst(Type::I32, SHIFT_AMOUNT_MASK);
         let low = builder.band(amount, mask);
         let left_flag = builder.test_bits(amount, SHIFT_LEFT_FLAG);
@@ -192,7 +217,11 @@ impl<const SYSTEM: SystemId> DspFrontend<SYSTEM> {
         let negated = builder.band(negated, mask);
         let count = builder.select(left_flag, negated, low);
         let count = builder.zext(Type::I64, count);
-        let left = if reversed { builder.not(left_flag) } else { left_flag };
+        let left = if reversed {
+            builder.not(left_flag)
+        } else {
+            left_flag
+        };
 
         let accumulator = self.accumulator(builder, index);
         let bits = self.masked_40(builder, accumulator);
@@ -298,7 +327,10 @@ impl<const SYSTEM: SystemId> DspFrontend<SYSTEM> {
                 let flags = self.result_flags(builder, value);
                 let clear = builder.bconst(false);
                 self.write_status(builder, &flags);
-                self.write_status(builder, &[(ABOVE_S32, clear), (CARRY, clear), (OVERFLOW, clear)]);
+                self.write_status(
+                    builder,
+                    &[(ABOVE_S32, clear), (CARRY, clear), (OVERFLOW, clear)],
+                );
             }
             opcode::CLR => {
                 let zero = builder.iconst(Type::I64, 0);
@@ -380,12 +412,20 @@ impl<const SYSTEM: SystemId> DspFrontend<SYSTEM> {
                 self.write_register(builder, reg::AX0L + instruction.acsel3(), value);
             }
             opcode::INCM | opcode::INC => {
-                let step = if operation == opcode::INCM { ROUNDING_UNIT } else { 1 };
+                let step = if operation == opcode::INCM {
+                    ROUNDING_UNIT
+                } else {
+                    1
+                };
                 let operand = builder.iconst(Type::I64, step);
                 self.add_to_accumulator(builder, d, operand);
             }
             opcode::DECM | opcode::DEC => {
-                let step = if operation == opcode::DECM { ROUNDING_UNIT } else { 1 };
+                let step = if operation == opcode::DECM {
+                    ROUNDING_UNIT
+                } else {
+                    1
+                };
                 let operand = builder.iconst(Type::I64, step);
                 self.sub_from_accumulator(builder, d, operand, true);
             }
@@ -449,7 +489,9 @@ impl<const SYSTEM: SystemId> DspFrontend<SYSTEM> {
                 let value = self.accumulator(builder, 1 - d);
                 self.clear_carry_overflow(builder, d, value);
             }
-            opcode::MOVP | opcode::MOVPZ => self.move_product(builder, d, operation == opcode::MOVPZ),
+            opcode::MOVP | opcode::MOVPZ => {
+                self.move_product(builder, d, operation == opcode::MOVPZ)
+            }
             opcode::MOVNP => {
                 let product = self.product(builder);
                 let (carry, overflow) = self.product_flags(builder);
@@ -509,8 +551,8 @@ impl<const SYSTEM: SystemId> DspFrontend<SYSTEM> {
             }
             opcode::SBCLR | opcode::SBSET => {
                 let bit = STATUS_BIT_BASE + instruction.bit3() as u32;
-                let protected =
-                    bit == STATUS_PROTECTED_BIT || (operation == opcode::SBSET && bit == STATUS_UNWRITABLE_BIT);
+                let protected = bit == STATUS_PROTECTED_BIT
+                    || (operation == opcode::SBSET && bit == STATUS_UNWRITABLE_BIT);
 
                 if !protected {
                     let set = builder.bconst(operation == opcode::SBSET);
@@ -573,13 +615,19 @@ impl<const SYSTEM: SystemId> DspFrontend<SYSTEM> {
     fn ax_operands(&self, builder: &mut FunctionBuilder, index: usize) -> (Value, Value) {
         let low = builder.get_state(self.registers.ax[index][0]);
         let high = builder.get_state(self.registers.ax[index][1]);
-        (self.signed_word(builder, low), self.signed_word(builder, high))
+        (
+            self.signed_word(builder, low),
+            self.signed_word(builder, high),
+        )
     }
 
     fn mulc_operands(&self, builder: &mut FunctionBuilder, s: u8, t: u8) -> (Value, Value) {
         let mid = builder.get_state(self.registers.accumulators[s as usize].mid);
         let high = builder.get_state(self.registers.ax[t as usize][1]);
-        (self.signed_word(builder, mid), self.signed_word(builder, high))
+        (
+            self.signed_word(builder, mid),
+            self.signed_word(builder, high),
+        )
     }
 
     pub(super) fn multiply(&mut self, builder: &mut FunctionBuilder, instruction: Instruction) {
@@ -619,13 +667,17 @@ impl<const SYSTEM: SystemId> DspFrontend<SYSTEM> {
 
         match operation {
             opcode::MULMV | opcode::MULXMV | opcode::MULCMV => self.move_product(builder, d, false),
-            opcode::MULMVZ | opcode::MULXMVZ | opcode::MULCMVZ => self.move_product(builder, d, true),
+            opcode::MULMVZ | opcode::MULXMVZ | opcode::MULCMVZ => {
+                self.move_product(builder, d, true)
+            }
             opcode::MULAC | opcode::MULXAC | opcode::MULCAC => self.add_product(builder, d, false),
             _ => {}
         }
 
         let product = match operation {
-            opcode::MULX | opcode::MULXMV | opcode::MULXMVZ | opcode::MULXAC => self.mulx_product(builder, s, t),
+            opcode::MULX | opcode::MULXMV | opcode::MULXMVZ | opcode::MULXAC => {
+                self.mulx_product(builder, s, t)
+            }
             opcode::MADD | opcode::MADDX | opcode::MADDC => {
                 let current = self.product(builder);
                 builder.iadd(current, product)

@@ -112,8 +112,13 @@ impl<'a> RamView<'a> {
 
         let end = addr.checked_add(len - 1)?;
         let (first, last) = if end < self.mem1.len() {
-            (addr >> MEMORY_DIRTY_PAGE_SHIFT, end >> MEMORY_DIRTY_PAGE_SHIFT)
-        } else if addr >= MEM2_BASE as usize && end < (MEM2_BASE as usize).checked_add(self.mem2.len())? {
+            (
+                addr >> MEMORY_DIRTY_PAGE_SHIFT,
+                end >> MEMORY_DIRTY_PAGE_SHIFT,
+            )
+        } else if addr >= MEM2_BASE as usize
+            && end < (MEM2_BASE as usize).checked_add(self.mem2.len())?
+        {
             let first = MEM1_DIRTY_PAGES + ((addr - MEM2_BASE as usize) >> MEMORY_DIRTY_PAGE_SHIFT);
             let last = MEM1_DIRTY_PAGES + ((end - MEM2_BASE as usize) >> MEMORY_DIRTY_PAGE_SHIFT);
             (first, last)
@@ -121,7 +126,11 @@ impl<'a> RamView<'a> {
             return None;
         };
 
-        self.memory_page_generations.get(first..=last)?.iter().copied().max()
+        self.memory_page_generations
+            .get(first..=last)?
+            .iter()
+            .copied()
+            .max()
     }
 }
 
@@ -165,15 +174,23 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
         let (ram, mem2, lcache, fastmem) = Self::allocate_memory(mem2_len);
 
         #[cfg(not(feature = "jit"))]
-        let (ram, mem2, lcache) = (vec![0u8; RAM_SIZE], vec![0u8; mem2_len], vec![0u8; LCACHE_SIZE]);
+        let (ram, mem2, lcache) = (
+            vec![0u8; RAM_SIZE],
+            vec![0u8; mem2_len],
+            vec![0u8; LCACHE_SIZE],
+        );
 
         // Map MEM1 and (Wii) MEM2 at their physical, cached and uncached aliases.
         let ram_ptr = ram.as_ptr() as usize;
         let mut fastmem_lut = vec![0usize; FASTMEM_LUT_PAGES];
-        for (bank, len, backing) in [(0u32, RAM_SIZE, ram_ptr), (MEM2_BASE, mem2_len, mem2.as_ptr() as usize)] {
+        for (bank, len, backing) in [
+            (0u32, RAM_SIZE, ram_ptr),
+            (MEM2_BASE, mem2_len, mem2.as_ptr() as usize),
+        ] {
             for alias in RAM_ALIASES {
                 for offset in (0..len).step_by(FASTMEM_PAGE_BYTES) {
-                    fastmem_lut[((bank | alias) as usize + offset) >> FASTMEM_PAGE_SHIFT] = backing + offset;
+                    fastmem_lut[((bank | alias) as usize + offset) >> FASTMEM_PAGE_SHIFT] =
+                        backing + offset;
                 }
             }
         }
@@ -232,7 +249,9 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
         let mapping = fastmem::enabled().then(|| fastmem::Fastmem::new(&ram, &mem2, &lcache, None));
         let mapping = mapping.and_then(|mapping| {
             mapping
-                .inspect_err(|error| tracing::warn!(%error, "host fastmem unavailable; using software LUT"))
+                .inspect_err(
+                    |error| tracing::warn!(%error, "host fastmem unavailable; using software LUT"),
+                )
                 .ok()
         });
 
@@ -247,8 +266,18 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
         self.fastmem.as_ref()?;
 
         let space = fastmem::AddressSpace::new().and_then(|mut space| {
-            space.map(RAM_BASE, &self.ram, 0..self.ram.len(), region::Protection::READ)?;
-            space.map(MEM2_BASE, &self.mem2, 0..self.mem2.len(), region::Protection::READ)?;
+            space.map(
+                RAM_BASE,
+                &self.ram,
+                0..self.ram.len(),
+                region::Protection::READ,
+            )?;
+            space.map(
+                MEM2_BASE,
+                &self.mem2,
+                0..self.mem2.len(),
+                region::Protection::READ,
+            )?;
             map_sram(&mut space)?;
             Ok(space)
         });
@@ -306,7 +335,8 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
             }
 
             let phys_base = page << FASTMEM_PAGE_SHIFT;
-            let is_fastmem = phys_base <= RAM_END || (SYSTEM == WII && (MEM2_BASE..=MEM2_END).contains(&phys_base));
+            let is_fastmem = phys_base <= RAM_END
+                || (SYSTEM == WII && (MEM2_BASE..=MEM2_END).contains(&phys_base));
             let aliases: &[u32] = if is_fastmem { &RAM_ALIASES } else { &[] };
 
             for &alias in aliases {
@@ -385,7 +415,10 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
             LCACHE_BASE..=LCACHE_END => (&self.lcache, (phys - LCACHE_BASE) as usize),
             MEM2_BASE..=MEM2_END if SYSTEM == WII => (&self.mem2, (phys - MEM2_BASE) as usize),
             _ => {
-                tracing::error!(phys_addr = format!("{:08X}", phys), "unmapped physical read");
+                tracing::error!(
+                    phys_addr = format!("{:08X}", phys),
+                    "unmapped physical read"
+                );
                 (&self.ram, 0)
             }
         }
@@ -406,7 +439,10 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
             LCACHE_BASE..=LCACHE_END => (&mut self.lcache, (phys - LCACHE_BASE) as usize),
             MEM2_BASE..=MEM2_END if SYSTEM == WII => (&mut self.mem2, (phys - MEM2_BASE) as usize),
             _ => {
-                tracing::error!(phys_addr = format!("{:08X}", phys), "unmapped physical write");
+                tracing::error!(
+                    phys_addr = format!("{:08X}", phys),
+                    "unmapped physical write"
+                );
                 (&mut self.ram, 0)
             }
         }
@@ -663,7 +699,9 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
         while left != 0 {
             let page = Self::memory_dirty_page_index(line).expect("dirty line within its bank");
             let page_lines = left.min((page_bytes - line % page_bytes) / CODE_LINE_BYTES);
-            let (generation, wrapped) = self.memory_write_generation.overflowing_add(page_lines as u64);
+            let (generation, wrapped) = self
+                .memory_write_generation
+                .overflowing_add(page_lines as u64);
 
             self.memory_write_generation = generation + wrapped as u64;
             self.memory_page_generations[page] = self.memory_write_generation;
@@ -775,7 +813,11 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
             lcache_vaddr = format!("{lcache_vaddr:08X}"),
             lcache_paddr = format!("{lcache_paddr:08X}"),
             length,
-            direction = if dmal.load() { "mem -> lcache" } else { "lcache -> mem" },
+            direction = if dmal.load() {
+                "mem -> lcache"
+            } else {
+                "lcache -> mem"
+            },
             "locked cache DMA"
         );
 

@@ -198,19 +198,31 @@ impl Mac {
 
     pub(super) fn read(&self, offset: u32) -> u32 {
         match offset {
-            _ if let Some(queue) = pio_queue(offset, PIO_TRANSMIT_CONTROL) => self.transmit[queue].control.raw(),
+            _ if let Some(queue) = pio_queue(offset, PIO_TRANSMIT_CONTROL) => {
+                self.transmit[queue].control.raw()
+            }
             DMA_INTERRUPT_STATUS => self.dma_interrupt_status.raw(),
             DMA_INTERRUPT_MASK => self.dma_interrupt_mask,
             MAC_CONTROL => self.control.raw(),
             INTERRUPT_STATUS => self.interrupt_status().raw(),
             INTERRUPT_MASK => self.interrupt_mask,
-            TRANSMIT_STATUS_LOW => self.transmit_status.front().map_or(0, |status| status.raw()),
+            TRANSMIT_STATUS_LOW => self
+                .transmit_status
+                .front()
+                .map_or(0, |status| status.raw()),
             PIO_RECEIVE_CONTROL => self.receive.control().raw(),
             CHANNEL => Halfwords::zeroed().with_low(self.channel).raw(),
             OBJECT_ADDRESS => self.object_address.raw(),
-            OBJECT_DATA => self.object_data.get(&self.object_key()).copied().unwrap_or(0),
+            OBJECT_DATA => self
+                .object_data
+                .get(&self.object_key())
+                .copied()
+                .unwrap_or(0),
             CFP_START | CFP_START_LOW => self.cfp_start,
-            PHY_VERSION => PhyVersion::zeroed().with_kind(G_PHY).with_revision(PHY_REVISION).raw(),
+            PHY_VERSION => PhyVersion::zeroed()
+                .with_kind(G_PHY)
+                .with_revision(PHY_REVISION)
+                .raw(),
             RADIO_CONTROL => self.radio_control,
             RADIO_DATA if Halfwords::from_raw(self.radio_control).high() == RADIO_ID_REGISTER => {
                 let id = Halfwords::from_raw(
@@ -220,11 +232,19 @@ impl Mac {
                         .raw(),
                 );
 
-                Halfwords::zeroed().with_low(id.high()).with_high(id.low()).raw()
+                Halfwords::zeroed()
+                    .with_low(id.high())
+                    .with_high(id.low())
+                    .raw()
             }
             PHY_ACCESS => Halfwords::zeroed()
                 .with_low(self.phy_address)
-                .with_high(self.phy_registers.get(&self.phy_address).copied().unwrap_or(0))
+                .with_high(
+                    self.phy_registers
+                        .get(&self.phy_address)
+                        .copied()
+                        .unwrap_or(0),
+                )
                 .raw(),
             _ => {
                 tracing::error!(offset = format!("{offset:03X}"), "unhandled Wi-Fi MAC read");
@@ -241,7 +261,9 @@ impl Mac {
                     self.transmit_frame(frame_id, &frame);
                 }
             }
-            _ if let Some(queue) = pio_queue(offset, PIO_TRANSMIT_DATA) => self.write_fifo(queue, value),
+            _ if let Some(queue) = pio_queue(offset, PIO_TRANSMIT_DATA) => {
+                self.write_fifo(queue, value)
+            }
             DMA_INTERRUPT_STATUS => {
                 self.dma_interrupt_status &= !value;
             }
@@ -304,7 +326,9 @@ impl Mac {
     }
 
     fn object_key(&self) -> u32 {
-        self.object_address.with_auto_increment(OBJECT_INCREMENT_NONE).raw()
+        self.object_address
+            .with_auto_increment(OBJECT_INCREMENT_NONE)
+            .raw()
     }
 
     fn listening(&self) -> bool {
@@ -395,7 +419,9 @@ fn capture_into_pcap(frame: &[u8]) {
         Mutex::new(PcapWriter::with_header(file, header).expect("failed to write pcap header"))
     });
 
-    let timestamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
     let packet = PcapPacket::new(timestamp, frame.len() as u32, frame);
     let _ = PCAP.lock().unwrap().write_packet(&packet);
 }

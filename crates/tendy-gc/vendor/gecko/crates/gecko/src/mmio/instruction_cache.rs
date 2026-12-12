@@ -27,9 +27,11 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
         let offset = (phys - base) as usize;
 
         let mut lines = self.instruction_cache.lines.borrow_mut();
-        let line = lines
-            .entry(base)
-            .or_insert_with(|| self.phys_slice(base, CODE_LINE_BYTES as usize).try_into().unwrap());
+        let line = lines.entry(base).or_insert_with(|| {
+            self.phys_slice(base, CODE_LINE_BYTES as usize)
+                .try_into()
+                .unwrap()
+        });
 
         u32::from_be_bytes(line[offset..offset + 4].try_into().unwrap())
     }

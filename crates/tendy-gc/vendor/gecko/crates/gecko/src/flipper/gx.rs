@@ -6,7 +6,11 @@ pub mod draw;
 pub mod fifo;
 #[cfg(all(
     feature = "jit",
-    any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+    any(
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        target_arch = "wasm32"
+    )
 ))]
 pub mod jit;
 pub mod math;
@@ -114,22 +118,38 @@ pub struct GraphicsProcessor {
 
     #[cfg(all(
         feature = "jit",
-        any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+        any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "wasm32"
+        )
     ))]
     pub jit_vtx: jit::VertexJit,
     #[cfg(all(
         feature = "jit",
-        any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+        any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "wasm32"
+        )
     ))]
     pub jit_vtx_arrays: jit::ResolvedArrays,
     #[cfg(all(
         feature = "jit",
-        any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+        any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "wasm32"
+        )
     ))]
     pub jit_vtx_arrays_key: Option<jit::VtxKey>,
     #[cfg(all(
         feature = "jit",
-        any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+        any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "wasm32"
+        )
     ))]
     pub jit_vtx_arrays_ok: bool,
     #[cfg(feature = "vtx-jit-validate")]
@@ -169,14 +189,21 @@ impl XfbRegion {
         stride as usize * height.saturating_sub(1) as usize + width as usize * 2
     }
 
-    pub fn hash_ram(ram: &RamView<'_>, base: u32, stride: u32, width: u32, height: u32) -> Option<u64> {
+    pub fn hash_ram(
+        ram: &RamView<'_>,
+        base: u32,
+        stride: u32,
+        width: u32,
+        height: u32,
+    ) -> Option<u64> {
         ram.slice(base as usize, Self::ram_len(stride, width, height))
             .map(twox_hash::xxhash3_64::Hasher::oneshot)
     }
 
     pub fn cpu_written(&self, ram: &RamView<'_>, base: u32) -> bool {
         self.ram_hash.is_some_and(|prev| {
-            Self::hash_ram(ram, base, self.stride, self.width, self.height).is_some_and(|now| now != prev)
+            Self::hash_ram(ram, base, self.stride, self.width, self.height)
+                .is_some_and(|now| now != prev)
         })
     }
 
@@ -273,7 +300,9 @@ impl GraphicsProcessor {
             cur_bump_imask: 0,
             cur_zmode: Default::default(),
             cur_pe_control: Default::default(),
-            cur_blend_mode: BlendMode::from_raw(0).with_color_update(true).with_alpha_update(true),
+            cur_blend_mode: BlendMode::from_raw(0)
+                .with_color_update(true)
+                .with_alpha_update(true),
             cur_alpha_compare: Default::default(),
             cur_viewport: Default::default(),
             cur_scissor: Default::default(),
@@ -292,22 +321,38 @@ impl GraphicsProcessor {
             xfb_last_emit_gen: 0,
             #[cfg(all(
                 feature = "jit",
-                any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+                any(
+                    target_arch = "x86_64",
+                    target_arch = "aarch64",
+                    target_arch = "wasm32"
+                )
             ))]
             jit_vtx: jit::VertexJit::new(),
             #[cfg(all(
                 feature = "jit",
-                any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+                any(
+                    target_arch = "x86_64",
+                    target_arch = "aarch64",
+                    target_arch = "wasm32"
+                )
             ))]
             jit_vtx_arrays: jit::ResolvedArrays::default(),
             #[cfg(all(
                 feature = "jit",
-                any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+                any(
+                    target_arch = "x86_64",
+                    target_arch = "aarch64",
+                    target_arch = "wasm32"
+                )
             ))]
             jit_vtx_arrays_key: None,
             #[cfg(all(
                 feature = "jit",
-                any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+                any(
+                    target_arch = "x86_64",
+                    target_arch = "aarch64",
+                    target_arch = "wasm32"
+                )
             ))]
             jit_vtx_arrays_ok: false,
             #[cfg(feature = "vtx-jit-validate")]
@@ -353,7 +398,9 @@ pub fn present_xfb<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>) {
         .any(|(&base, region)| region.overlaps(base, raw_base, raw_len));
 
     if !has_gpu_copy {
-        self::present_raw_xfb(sys, raw_base, frame_w, frame_h, raw_stride, frame_w, frame_h);
+        self::present_raw_xfb(
+            sys, raw_base, frame_w, frame_h, raw_stride, frame_w, frame_h,
+        );
         return;
     }
 
@@ -376,9 +423,22 @@ pub fn present_xfb<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>) {
 
     let frame_base = sys.vi.latched_field_base(bytes_per_row as u32);
 
-    let cpu_written_base = cpu_written_xfb_base(&sys.gx.xfb_regions, &sys.mmio.ram_view(), frame_base, xfb_bytes);
+    let cpu_written_base = cpu_written_xfb_base(
+        &sys.gx.xfb_regions,
+        &sys.mmio.ram_view(),
+        frame_base,
+        xfb_bytes,
+    );
     if let Some(base) = cpu_written_base {
-        self::present_raw_xfb(sys, base, frame_w, frame_h, bytes_per_row as u32, frame_w, frame_h);
+        self::present_raw_xfb(
+            sys,
+            base,
+            frame_w,
+            frame_h,
+            bytes_per_row as u32,
+            frame_w,
+            frame_h,
+        );
         return;
     }
 
@@ -487,7 +547,10 @@ pub fn present_xfb<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>) {
         let Some(closer_copy_seq) = parts.last().map(|(_, copy_seq, _)| *copy_seq) else {
             continue;
         };
-        if parts.iter().any(|(_, copy_seq, _)| *copy_seq > closer_copy_seq) {
+        if parts
+            .iter()
+            .any(|(_, copy_seq, _)| *copy_seq > closer_copy_seq)
+        {
             continue;
         }
         if closer_copy_seq <= sys.gx.xfb_last_emit_gen {
@@ -536,7 +599,9 @@ pub fn present_xfb<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>) {
                 .gx
                 .xfb_regions
                 .iter()
-                .filter(|&(&addr, _)| addr <= frame_base && (frame_base as u64) < addr as u64 + xfb_bytes)
+                .filter(|&(&addr, _)| {
+                    addr <= frame_base && (frame_base as u64) < addr as u64 + xfb_bytes
+                })
                 .max_by_key(|&(&addr, _)| addr)
                 .map(|(&addr, region)| (region.first_seq, region.copy_seq, addr));
 
@@ -562,7 +627,10 @@ pub fn present_xfb<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>) {
     }
 
     let closer_copy_seq = parts.last().map(|(_, copy_seq, _)| *copy_seq).unwrap_or(0);
-    if parts.iter().any(|(_, copy_seq, _)| *copy_seq > closer_copy_seq) {
+    if parts
+        .iter()
+        .any(|(_, copy_seq, _)| *copy_seq > closer_copy_seq)
+    {
         return;
     }
 
@@ -600,13 +668,18 @@ fn present_raw_xfb<const SYSTEM: SystemId>(
 
         let out = &mut pixels[(y * width) as usize..][..copy_w as usize];
         for (word, out) in row.chunks_exact(4).zip(out.chunks_exact_mut(2)) {
-            let [p0, p1] = crate::flipper::vi::yuyv_to_rgb(u32::from_be_bytes(word.try_into().unwrap()));
+            let [p0, p1] =
+                crate::flipper::vi::yuyv_to_rgb(u32::from_be_bytes(word.try_into().unwrap()));
             out[0] = 0xFF00_0000 | p0;
             out[1] = 0xFF00_0000 | p1;
         }
     }
 
-    sys.render_sink.exec(GxAction::PresentRawXfb { width, height, pixels });
+    sys.render_sink.exec(GxAction::PresentRawXfb {
+        width,
+        height,
+        pixels,
+    });
 }
 
 impl<const SYSTEM: SystemId> System<SYSTEM> {
@@ -797,7 +870,11 @@ impl GraphicsProcessor {
         self.texture_hashes.clear();
         #[cfg(all(
             feature = "jit",
-            any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+            any(
+                target_arch = "x86_64",
+                target_arch = "aarch64",
+                target_arch = "wasm32"
+            )
         ))]
         {
             self.jit_vtx_arrays_key = None;

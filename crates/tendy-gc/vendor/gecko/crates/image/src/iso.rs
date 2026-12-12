@@ -13,19 +13,26 @@ pub struct Iso {
 impl Iso {
     pub fn parse(data: impl Into<ChunkedData>) -> Self {
         let data = data.into();
-        let header =
-            Header::read_from_bytes(&data.slice(DVD_HEADER_OFFSET..DVD_HEADER_OFFSET + DVD_HEADER_SIZE)).unwrap();
+        let header = Header::read_from_bytes(
+            &data.slice(DVD_HEADER_OFFSET..DVD_HEADER_OFFSET + DVD_HEADER_SIZE),
+        )
+        .unwrap();
         let header_info = HeaderInfo::read_from_bytes(
             &data.slice(DVD_HEADER_INFO_OFFSET..DVD_HEADER_INFO_OFFSET + DVD_HEADER_INFO_SIZE),
         )
         .unwrap();
-        let apploader =
-            Apploader::read_from_bytes(&data.slice(DVD_APPLOADER_OFFSET..DVD_APPLOADER_OFFSET + DVD_APPLOADER_SIZE))
-                .unwrap();
+        let apploader = Apploader::read_from_bytes(
+            &data.slice(DVD_APPLOADER_OFFSET..DVD_APPLOADER_OFFSET + DVD_APPLOADER_SIZE),
+        )
+        .unwrap();
 
         let fst_start = header.offset_filesystem.get() as usize;
         let fst_end = fst_start + header.filesystem_size.get() as usize;
-        let file_offset_shift = if header.gc_magic == crate::GC_MAGIC { 0 } else { 2 };
+        let file_offset_shift = if header.gc_magic == crate::GC_MAGIC {
+            0
+        } else {
+            2
+        };
         let filesystem = FstNode::parse(&data.slice(fst_start..fst_end), file_offset_shift);
 
         Iso {

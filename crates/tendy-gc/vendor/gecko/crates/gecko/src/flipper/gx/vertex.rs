@@ -6,7 +6,11 @@ use crate::host::{DrawSegment, DrawState, DrawVertex, RenderSink};
 use crate::mmio::{Mmio, RamView};
 #[cfg(all(
     feature = "jit",
-    any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+    any(
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        target_arch = "wasm32"
+    )
 ))]
 use crate::system::ExecutionMode;
 use crate::system::SystemId;
@@ -14,7 +18,11 @@ use std::io::{Cursor, Read};
 
 #[cfg(all(
     feature = "jit",
-    any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+    any(
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        target_arch = "wasm32"
+    )
 ))]
 use super::jit;
 
@@ -159,7 +167,13 @@ impl GraphicsProcessor {
 
             for entry in entries {
                 let len = entry.vertex_count * vertex_stride;
-                self::record_draw_arrays(rec, &view, &vf, &data[offset..offset + len], entry.vertex_count);
+                self::record_draw_arrays(
+                    rec,
+                    &view,
+                    &vf,
+                    &data[offset..offset + len],
+                    entry.vertex_count,
+                );
                 offset += len;
             }
 
@@ -170,7 +184,12 @@ impl GraphicsProcessor {
                 let Some(desc) = desc else {
                     continue;
                 };
-                let len = super::texture::mip_data_size(desc.width, desc.height, desc.format, mip_levels[slot]);
+                let len = super::texture::mip_data_size(
+                    desc.width,
+                    desc.height,
+                    desc.format,
+                    mip_levels[slot],
+                );
                 rec.use_draw_texture(&view, desc.ram_addr as u32, len);
             }
         }
@@ -191,12 +210,18 @@ impl GraphicsProcessor {
         let mut skip_data = std::mem::take(&mut self.skip_filter_data);
         let mut skip_entries = std::mem::take(&mut self.skip_filter_entries);
         let vcd = VcdLo::from_raw(self.cp_regs[VCD_LO_REG]);
-        let (data, entries) =
-            if self::filter_skipped_vertices(data, entries, vcd, vertex_stride, &mut skip_data, &mut skip_entries) {
-                (skip_data.as_slice(), skip_entries.as_slice())
-            } else {
-                (data, entries)
-            };
+        let (data, entries) = if self::filter_skipped_vertices(
+            data,
+            entries,
+            vcd,
+            vertex_stride,
+            &mut skip_data,
+            &mut skip_entries,
+        ) {
+            (skip_data.as_slice(), skip_entries.as_slice())
+        } else {
+            (data, entries)
+        };
 
         let decoded_count = data.len() / vertex_stride;
         if decoded_count == 0 {
@@ -282,11 +307,18 @@ impl GraphicsProcessor {
                 ambient_color: self.cached_ambient_color,
                 material_color: self.cached_material_color,
                 lights: self.cached_lights,
-                active_texcoords: (self.xf_mem[crate::flipper::gx::constants::XF_NUM_TEXGENS] as u8).min(8),
+                active_texcoords: (self.xf_mem[crate::flipper::gx::constants::XF_NUM_TEXGENS]
+                    as u8)
+                    .min(8),
                 texgen_types: (0..8).fold(0, |types, i| {
-                    types | ((TexGenReg::from_raw(self.xf_mem[XF_TEXGEN_BASE + i]).texgen_type() as u32) << (i * 3))
+                    types
+                        | ((TexGenReg::from_raw(self.xf_mem[XF_TEXGEN_BASE + i]).texgen_type()
+                            as u32)
+                            << (i * 3))
                 }),
-                texcoord_scales: std::array::from_fn(|i| (self.bp_regs[BP_SU_SSIZE0 + i] & 0xffff) + 1),
+                texcoord_scales: std::array::from_fn(|i| {
+                    (self.bp_regs[BP_SU_SSIZE0 + i] & 0xffff) + 1
+                }),
                 ztex_bias: TevZtex1::from_raw(self.bp_regs[BP_TEV_ZTEX1]).bias(),
                 ztex_type: ztex2.tex_type(),
                 ztex_op: self.effective_ztex_op(),
@@ -407,9 +439,12 @@ impl GraphicsProcessor {
             vat_c.tex6_cnt(),
             vat_c.tex7_cnt(),
         ];
-        let tex_stream_sizes: [usize; 8] = std::array::from_fn(|i| attr_stream_size(tex_attrs[i], tex_data_sizes[i]));
-        let tex_bases: [usize; 8] = std::array::from_fn(|i| self.cp_regs[ARRAY_BASE_REG + ARRAY_TEX0 + i] as usize);
-        let tex_strides: [usize; 8] = std::array::from_fn(|i| self.cp_regs[ARRAY_STRIDE_REG + ARRAY_TEX0 + i] as usize);
+        let tex_stream_sizes: [usize; 8] =
+            std::array::from_fn(|i| attr_stream_size(tex_attrs[i], tex_data_sizes[i]));
+        let tex_bases: [usize; 8] =
+            std::array::from_fn(|i| self.cp_regs[ARRAY_BASE_REG + ARRAY_TEX0 + i] as usize);
+        let tex_strides: [usize; 8] =
+            std::array::from_fn(|i| self.cp_regs[ARRAY_STRIDE_REG + ARRAY_TEX0 + i] as usize);
 
         let has_pnmtxidx = vcd_lo.pos_nrm_mtx_idx();
         let has_tex_mtx_idx = [
@@ -477,12 +512,23 @@ impl GraphicsProcessor {
         }
     }
 
-    fn decode_vertex(&self, cur: &mut Cursor<&[u8]>, data: &[u8], ram: &RamView<'_>, vf: &VertexFormat) -> DrawVertex {
+    fn decode_vertex(
+        &self,
+        cur: &mut Cursor<&[u8]>,
+        data: &[u8],
+        ram: &RamView<'_>,
+        vf: &VertexFormat,
+    ) -> DrawVertex {
         // Resolve an indexed vertex attribute (positions, normals, colors,
         // texcoords) to a slice in whichever bank holds it. If the address
         // falls outside both MEM1 and MEM2, fall back to a zero-filled
         // buffer.
-        fn fetch<'a>(view: &'a RamView<'_>, addr: usize, len: usize, scratch: &'a mut [u8]) -> &'a [u8] {
+        fn fetch<'a>(
+            view: &'a RamView<'_>,
+            addr: usize,
+            len: usize,
+            scratch: &'a mut [u8],
+        ) -> &'a [u8] {
             if let Some(s) = view.slice(addr, len) {
                 s
             } else {
@@ -521,7 +567,8 @@ impl GraphicsProcessor {
         let pos_mtx_base = pos_mtx_idx as usize * XF_POS_MTX_STRIDE;
         let nrm_mtx_idx = (pos_mtx_idx as usize) & 31;
         let nrm_mtx_base = XF_NRM_MTX_BASE + nrm_mtx_idx * 3;
-        let nrm_mtx: [f32; 9] = std::array::from_fn(|i| f32::from_bits(self.xf_mem[nrm_mtx_base + i]));
+        let nrm_mtx: [f32; 9] =
+            std::array::from_fn(|i| f32::from_bits(self.xf_mem[nrm_mtx_base + i]));
 
         // Read position
         let position = if vf.pos_attr == AttributeType::Direct {
@@ -531,7 +578,10 @@ impl GraphicsProcessor {
         } else {
             let pos_index = read_index(cur, vf.pos_attr);
             let pos_addr = vf.pos_base + pos_index * vf.pos_stride;
-            decode_position(fetch(ram, pos_addr, vf.pos_data_size, &mut scratch), &vf.vat_a)
+            decode_position(
+                fetch(ram, pos_addr, vf.pos_data_size, &mut scratch),
+                &vf.vat_a,
+            )
         };
 
         // Read normal
@@ -542,11 +592,18 @@ impl GraphicsProcessor {
         } else if vf.nrm_attr != AttributeType::None {
             let nrm_index = read_index(cur, vf.nrm_attr);
             if vf.vat_a.nrm_index3() && vf.vat_a.nrm_cnt() == regs::NrmCount::Nbt {
-                let idx_size = if vf.nrm_attr == AttributeType::Index8 { 1 } else { 2 };
+                let idx_size = if vf.nrm_attr == AttributeType::Index8 {
+                    1
+                } else {
+                    2
+                };
                 cur.set_position(cur.position() + (2 * idx_size) as u64);
             }
             let nrm_addr = vf.nrm_base_addr + nrm_index * vf.nrm_stride;
-            decode_normal(fetch(ram, nrm_addr, vf.nrm_data_size, &mut scratch), &vf.vat_a)
+            decode_normal(
+                fetch(ram, nrm_addr, vf.nrm_data_size, &mut scratch),
+                &vf.vat_a,
+            )
         } else {
             [0.0, 0.0, 1.0]
         };
@@ -617,7 +674,13 @@ impl GraphicsProcessor {
         let pos_view = self.xf_transform_3x4(pos_mtx_base, position);
 
         let mut texcoords: [[f32; 3]; 8] = [[0.0, 0.0, 1.0]; 8];
-        self.apply_all_texgens(position, normal, &raw_texcoords, &tex_mtx_idx, &mut texcoords);
+        self.apply_all_texgens(
+            position,
+            normal,
+            &raw_texcoords,
+            &tex_mtx_idx,
+            &mut texcoords,
+        );
 
         DrawVertex {
             position,
@@ -714,31 +777,56 @@ fn record_draw_arrays(
         offset += has as usize;
     }
 
-    let mut scan = |offset: usize, attr: AttributeType, base: usize, stride: usize, data_size: usize| {
-        self::scan_indexed_component(
-            rec,
-            ram,
-            data,
-            vf.vertex_stride,
-            vertex_count,
-            offset,
-            attr,
-            base,
-            stride,
-            data_size,
-        );
-    };
+    let mut scan =
+        |offset: usize, attr: AttributeType, base: usize, stride: usize, data_size: usize| {
+            self::scan_indexed_component(
+                rec,
+                ram,
+                data,
+                vf.vertex_stride,
+                vertex_count,
+                offset,
+                attr,
+                base,
+                stride,
+                data_size,
+            );
+        };
 
-    scan(offset, vf.pos_attr, vf.pos_base, vf.pos_stride, vf.pos_data_size);
+    scan(
+        offset,
+        vf.pos_attr,
+        vf.pos_base,
+        vf.pos_stride,
+        vf.pos_data_size,
+    );
     offset += attr_stream_size(vf.pos_attr, vf.pos_data_size);
 
-    scan(offset, vf.nrm_attr, vf.nrm_base_addr, vf.nrm_stride, vf.nrm_data_size);
+    scan(
+        offset,
+        vf.nrm_attr,
+        vf.nrm_base_addr,
+        vf.nrm_stride,
+        vf.nrm_data_size,
+    );
     offset += vf.vat_a.nrm_stream_size(vf.nrm_attr);
 
-    scan(offset, vf.clr0_attr, vf.clr0_base, vf.clr0_stride, vf.clr0_data_size);
+    scan(
+        offset,
+        vf.clr0_attr,
+        vf.clr0_base,
+        vf.clr0_stride,
+        vf.clr0_data_size,
+    );
     offset += attr_stream_size(vf.clr0_attr, vf.clr0_data_size);
 
-    scan(offset, vf.clr1_attr, vf.clr1_base, vf.clr1_stride, vf.clr1_data_size);
+    scan(
+        offset,
+        vf.clr1_attr,
+        vf.clr1_base,
+        vf.clr1_stride,
+        vf.clr1_data_size,
+    );
     offset += attr_stream_size(vf.clr1_attr, vf.clr1_data_size);
 
     for tc in 0..8 {
@@ -797,7 +885,12 @@ fn scan_indexed_component(
 
     if let Some(max) = max_index {
         let len = stride * max + data_size;
-        rec.use_memory(ram, base as u32, len, super::recorder::MemoryUpdateType::VertexStream);
+        rec.use_memory(
+            ram,
+            base as u32,
+            len,
+            super::recorder::MemoryUpdateType::VertexStream,
+        );
     }
 }
 
@@ -845,7 +938,12 @@ fn decode_texcoord(data: &[u8], fmt: ComponentFormat, shift: u8, cnt: TexCount) 
 }
 
 #[inline(always)]
-fn decode_components<const N: usize>(data: &[u8], num: usize, fmt: ComponentFormat, recip: f32) -> [f32; N] {
+fn decode_components<const N: usize>(
+    data: &[u8],
+    num: usize,
+    fmt: ComponentFormat,
+    recip: f32,
+) -> [f32; N] {
     let mut result = [0.0f32; N];
 
     match fmt {
@@ -941,7 +1039,11 @@ fn dispatch_decode<const SYSTEM: SystemId>(
     #[cfg_attr(
         not(all(
             feature = "jit",
-            any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+            any(
+                target_arch = "x86_64",
+                target_arch = "aarch64",
+                target_arch = "wasm32"
+            )
         )),
         allow(unused_variables)
     )]
@@ -952,7 +1054,11 @@ fn dispatch_decode<const SYSTEM: SystemId>(
 ) {
     #[cfg(all(
         feature = "jit",
-        any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+        any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "wasm32"
+        )
     ))]
     if gp.execution_mode == ExecutionMode::Jit {
         let vat_index = (cmd & 0b111) as usize;
@@ -961,7 +1067,13 @@ fn dispatch_decode<const SYSTEM: SystemId>(
             gp.jit_vtx_arrays_ok
         } else {
             let view = mmio.ram_view();
-            let ok = jit::resolve_arrays_for_draw(&gp.cp_regs, &key, view.mem1, view.mem2, &mut gp.jit_vtx_arrays);
+            let ok = jit::resolve_arrays_for_draw(
+                &gp.cp_regs,
+                &key,
+                view.mem1,
+                view.mem2,
+                &mut gp.jit_vtx_arrays,
+            );
             gp.jit_vtx_arrays_key = Some(key);
             gp.jit_vtx_arrays_ok = ok;
             ok
@@ -971,8 +1083,14 @@ fn dispatch_decode<const SYSTEM: SystemId>(
             let base = verts.len();
 
             let parser = jit::ParserKey::new(key, &gp.xf_mem);
-            gp.jit_vtx
-                .decode(parser, &gp.xf_mem, &gp.jit_vtx_arrays, data, vertex_count, verts);
+            gp.jit_vtx.decode(
+                parser,
+                &gp.xf_mem,
+                &gp.jit_vtx_arrays,
+                data,
+                vertex_count,
+                verts,
+            );
 
             #[cfg(feature = "vtx-jit-validate")]
             {

@@ -18,7 +18,11 @@ impl GraphicsProcessor {
         w.bytes(bytemuck::cast_slice(&self.tmem[TLUT_MEM_ENTRIES..]));
     }
 
-    pub(crate) fn load_tmem_tail(&mut self, r: &mut StateReader<'_>, present: bool) -> Result<(), StateError> {
+    pub(crate) fn load_tmem_tail(
+        &mut self,
+        r: &mut StateReader<'_>,
+        present: bool,
+    ) -> Result<(), StateError> {
         let tail = &mut self.tmem[TLUT_MEM_ENTRIES..];
         if !present {
             tail.fill(0);
@@ -29,13 +33,19 @@ impl GraphicsProcessor {
     }
 
     pub fn texture_is_preloaded(&self, slot: usize) -> bool {
-        TxSetImage1::from_raw(self.bp_regs[tx_slot_reg(BP_TX_SETIMAGE1_I0, BP_TX_SETIMAGE1_I4, slot)])
-            .manually_managed()
+        TxSetImage1::from_raw(
+            self.bp_regs[tx_slot_reg(BP_TX_SETIMAGE1_I0, BP_TX_SETIMAGE1_I4, slot)],
+        )
+        .manually_managed()
     }
 
     pub(crate) fn texture_tmem_bases(&self, slot: usize) -> [usize; 2] {
-        let image1 = TxSetImage1::from_raw(self.bp_regs[tx_slot_reg(BP_TX_SETIMAGE1_I0, BP_TX_SETIMAGE1_I4, slot)]);
-        let image2 = TxSetImage2::from_raw(self.bp_regs[tx_slot_reg(BP_TX_SETIMAGE2_I0, BP_TX_SETIMAGE2_I4, slot)]);
+        let image1 = TxSetImage1::from_raw(
+            self.bp_regs[tx_slot_reg(BP_TX_SETIMAGE1_I0, BP_TX_SETIMAGE1_I4, slot)],
+        );
+        let image2 = TxSetImage2::from_raw(
+            self.bp_regs[tx_slot_reg(BP_TX_SETIMAGE2_I0, BP_TX_SETIMAGE2_I4, slot)],
+        );
         [image1.tmem_even(), image2.tmem_odd()].map(|line| usize::from(line) * TMEM_LINE_SIZE)
     }
 
@@ -43,7 +53,9 @@ impl GraphicsProcessor {
         self.tmem_generation = self.tmem_generation.wrapping_add(1);
 
         for slot in 0..self.cur_textures.len() {
-            let image0 = TxSetImage0::from_raw(self.bp_regs[tx_slot_reg(BP_TX_SETIMAGE0_I0, BP_TX_SETIMAGE0_I4, slot)]);
+            let image0 = TxSetImage0::from_raw(
+                self.bp_regs[tx_slot_reg(BP_TX_SETIMAGE0_I0, BP_TX_SETIMAGE0_I4, slot)],
+            );
             if image0.format().is_paletted() || self.texture_is_preloaded(slot) {
                 self.tex_dirty |= 1 << slot;
             }

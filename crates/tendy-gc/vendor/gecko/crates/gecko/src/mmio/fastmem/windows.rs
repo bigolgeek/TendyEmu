@@ -4,8 +4,15 @@ use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
 use windows_sys::Win32::System::Memory::*;
 
-type Alloc =
-    unsafe extern "system" fn(HANDLE, *const c_void, usize, u32, u32, *mut MEM_EXTENDED_PARAMETER, u32) -> *mut c_void;
+type Alloc = unsafe extern "system" fn(
+    HANDLE,
+    *const c_void,
+    usize,
+    u32,
+    u32,
+    *mut MEM_EXTENDED_PARAMETER,
+    u32,
+) -> *mut c_void;
 type Map = unsafe extern "system" fn(
     HANDLE,
     HANDLE,
@@ -82,10 +89,14 @@ impl Reservation {
     pub(super) fn new(len: usize) -> io::Result<Self> {
         unsafe {
             let module = GetModuleHandleA(c"KernelBase.dll".as_ptr().cast());
-            let alloc = GetProcAddress(module, c"VirtualAlloc2".as_ptr().cast())
-                .ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, "VirtualAlloc2 unavailable"))?;
-            let map = GetProcAddress(module, c"MapViewOfFile3".as_ptr().cast())
-                .ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, "MapViewOfFile3 unavailable"))?;
+            let alloc =
+                GetProcAddress(module, c"VirtualAlloc2".as_ptr().cast()).ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::Unsupported, "VirtualAlloc2 unavailable")
+                })?;
+            let map =
+                GetProcAddress(module, c"MapViewOfFile3".as_ptr().cast()).ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::Unsupported, "MapViewOfFile3 unavailable")
+                })?;
             let alloc: Alloc = std::mem::transmute(alloc);
             let map_view: Map = std::mem::transmute(map);
             let base = alloc(
@@ -155,7 +166,13 @@ impl Reservation {
         Ok(())
     }
 
-    pub(super) fn map(&mut self, offset: usize, len: usize, shared: &Shared, backing_offset: usize) -> io::Result<()> {
+    pub(super) fn map(
+        &mut self,
+        offset: usize,
+        len: usize,
+        shared: &Shared,
+        backing_offset: usize,
+    ) -> io::Result<()> {
         self.split(offset)?;
         self.split(offset + len)?;
 

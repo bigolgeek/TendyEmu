@@ -6,13 +6,15 @@ use super::memory_controller::{self, MemoryController};
 use super::modules::{DiscInterface, Ehci, SdCard, Sdio, Usb};
 use super::nand::Nand;
 use super::regs::{
-    AES_BASE, AES_END, ArmInterrupts, Boot0, DI_COVER, DI_STATUS, DI_TRANSFER_END, DI_TRANSFER_START, DiFlags,
-    EHCI_BASE, EHCI_END, EXI_BOOT_BASE, EXI_BOOT_END, EXI_BOOT_SIZE, EfuseAddr, ExiControl, Gpio1In, Gpio1Out,
-    HW_AHBPROT, HW_ALARM, HW_ARMIRQFLAG, HW_ARMIRQMASK, HW_BASE, HW_BOOT0, HW_DIFLAGS, HW_EFUSEADDR, HW_EFUSEDATA,
-    HW_END, HW_EXICTRL, HW_GPIO1BINTFLAG, HW_GPIO1IN, HW_GPIO1INTFLAG, HW_GPIO1OUT, HW_IPC_ARMCTRL, HW_IPC_ARMMSG,
-    HW_IPC_PPCCTRL, HW_IPC_PPCMSG, HW_PPCIRQFLAG, HW_PPCIRQMASK, HW_RESETS, HW_SIZE, HW_SPARE0, HW_SRNPROT, HW_TIMER,
-    HW_USB_RESET, NAND_BASE, NAND_END, Resets, SD_CARD_BASE, SD_CARD_END, SDIO_BASE, SDIO_END, SHA_BASE, SHA_END,
-    Spare0, SramProtection, USB_RESET_ALL, USB0_BASE, USB0_END, USB1_BASE, USB1_END,
+    AES_BASE, AES_END, ArmInterrupts, Boot0, DI_COVER, DI_STATUS, DI_TRANSFER_END,
+    DI_TRANSFER_START, DiFlags, EHCI_BASE, EHCI_END, EXI_BOOT_BASE, EXI_BOOT_END, EXI_BOOT_SIZE,
+    EfuseAddr, ExiControl, Gpio1In, Gpio1Out, HW_AHBPROT, HW_ALARM, HW_ARMIRQFLAG, HW_ARMIRQMASK,
+    HW_BASE, HW_BOOT0, HW_DIFLAGS, HW_EFUSEADDR, HW_EFUSEDATA, HW_END, HW_EXICTRL,
+    HW_GPIO1BINTFLAG, HW_GPIO1IN, HW_GPIO1INTFLAG, HW_GPIO1OUT, HW_IPC_ARMCTRL, HW_IPC_ARMMSG,
+    HW_IPC_PPCCTRL, HW_IPC_PPCMSG, HW_PPCIRQFLAG, HW_PPCIRQMASK, HW_RESETS, HW_SIZE, HW_SPARE0,
+    HW_SRNPROT, HW_TIMER, HW_USB_RESET, NAND_BASE, NAND_END, Resets, SD_CARD_BASE, SD_CARD_END,
+    SDIO_BASE, SDIO_END, SHA_BASE, SHA_END, Spare0, SramProtection, USB_RESET_ALL, USB0_BASE,
+    USB0_END, USB1_BASE, USB1_END,
 };
 use super::scheduler::{Event, Scheduler};
 use super::seeprom::Seeprom;
@@ -150,7 +152,8 @@ impl Hardware {
         };
 
         self.scheduler.cancel(Event::TimerAlarm);
-        self.scheduler.schedule_in(self.steps_until(ticks), Event::TimerAlarm);
+        self.scheduler
+            .schedule_in(self.steps_until(ticks), Event::TimerAlarm);
     }
 
     pub(super) fn skip_idle(&mut self, budget: u64, loop_steps: u64) -> u64 {
@@ -327,14 +330,17 @@ impl Hardware {
 }
 
 #[inline]
-fn ram<const SYSTEM: SystemId>(mmio: &mut Mmio<SYSTEM>, address: u32, len: usize) -> Option<&mut [u8]> {
+fn ram<const SYSTEM: SystemId>(
+    mmio: &mut Mmio<SYSTEM>,
+    address: u32,
+    len: usize,
+) -> Option<&mut [u8]> {
     let last = u32::try_from(len.checked_sub(1)?).ok()?;
     let end = address.checked_add(last)?;
 
     match (address, end) {
-        (MEM1_BASE..=MEM1_END, MEM1_BASE..=MEM1_END) | (MEM2_BASE..=MEM2_END, MEM2_BASE..=MEM2_END) => {
-            Some(mmio.phys_slice_mut(address, len))
-        }
+        (MEM1_BASE..=MEM1_END, MEM1_BASE..=MEM1_END)
+        | (MEM2_BASE..=MEM2_END, MEM2_BASE..=MEM2_END) => Some(mmio.phys_slice_mut(address, len)),
         _ => None,
     }
 }
@@ -423,7 +429,9 @@ impl<const SYSTEM: SystemId> Bus<'_, SYSTEM> {
             return memory.first_chunk().copied();
         }
 
-        self.hw.internal_memory.read_array(self.hw.mapping(), address)
+        self.hw
+            .internal_memory
+            .read_array(self.hw.mapping(), address)
     }
 
     #[inline]
@@ -466,22 +474,28 @@ impl<const SYSTEM: SystemId> Bus<'_, SYSTEM> {
 
     fn read_mmio<const N: usize>(&mut self, address: u32) -> u32 {
         if memory_controller::contains(address) {
-            return self.hw.memory_controller.read(address, N).unwrap_or_else(|| {
-                tracing::error!(
-                    address = format!("{address:08X}"),
-                    width = N * 8,
-                    "unhandled Starlet memory-controller read"
-                );
+            return self
+                .hw
+                .memory_controller
+                .read(address, N)
+                .unwrap_or_else(|| {
+                    tracing::error!(
+                        address = format!("{address:08X}"),
+                        width = N * 8,
+                        "unhandled Starlet memory-controller read"
+                    );
 
-                0
-            });
+                    0
+                });
         }
 
         let aligned = address & !3;
         let word = match aligned {
             EXI_ALIAS_BASE..=EXI_ALIAS_END => self.exi.read_starlet(aligned - EXI_ALIAS_BASE),
             DI_STATUS => self.hw.disc_interface.read_status(),
-            DI_TRANSFER_START..=DI_TRANSFER_END => self.hw.disc_interface.read_transfer(aligned - DI_STATUS),
+            DI_TRANSFER_START..=DI_TRANSFER_END => {
+                self.hw.disc_interface.read_transfer(aligned - DI_STATUS)
+            }
             DI_COVER => self.hw.disc_interface.read_cover(),
             EXI_BOOT_BASE..=EXI_BOOT_END => {
                 let offset = (aligned - EXI_BOOT_BASE) as usize;
@@ -491,7 +505,9 @@ impl<const SYSTEM: SystemId> Bus<'_, SYSTEM> {
             USB0_BASE..=USB0_END => self.hw.usb[0].read(aligned - USB0_BASE),
             USB1_BASE..=USB1_END => self.hw.usb[1].read(aligned - USB1_BASE),
             SDIO_BASE..=SDIO_END => self.hw.sdio.read(aligned - SDIO_BASE),
-            SD_CARD_BASE..=SD_CARD_END => self.hw.sd_card.read(aligned - SD_CARD_BASE, self.sd_card),
+            SD_CARD_BASE..=SD_CARD_END => {
+                self.hw.sd_card.read(aligned - SD_CARD_BASE, self.sd_card)
+            }
             NAND_BASE..=NAND_END => self.hw.nand.read(aligned - NAND_BASE),
             AES_BASE..=AES_END => self.hw.aes.read(aligned - AES_BASE),
             SHA_BASE..=SHA_END => self.hw.sha.read(aligned - SHA_BASE),
@@ -510,7 +526,11 @@ impl<const SYSTEM: SystemId> Bus<'_, SYSTEM> {
                     width = N * 8,
                     "unmapped Starlet read"
                 );
-                self.hw.unhandled_registers.get(&aligned).copied().unwrap_or(0)
+                self.hw
+                    .unhandled_registers
+                    .get(&aligned)
+                    .copied()
+                    .unwrap_or(0)
             }
         };
 
@@ -540,12 +560,17 @@ impl<const SYSTEM: SystemId> Bus<'_, SYSTEM> {
         };
 
         match address {
-            EXI_ALIAS_BASE..=EXI_ALIAS_END => self.exi.write_starlet::<SYSTEM>(address - EXI_ALIAS_BASE, value),
+            EXI_ALIAS_BASE..=EXI_ALIAS_END => self
+                .exi
+                .write_starlet::<SYSTEM>(address - EXI_ALIAS_BASE, value),
             DI_STATUS => {
                 self.hw.disc_interface.write_status(value);
                 self.hw.update_disc_interrupt();
             }
-            DI_TRANSFER_START..=DI_TRANSFER_END => self.hw.disc_interface.write_transfer(address - DI_STATUS, value),
+            DI_TRANSFER_START..=DI_TRANSFER_END => self
+                .hw
+                .disc_interface
+                .write_transfer(address - DI_STATUS, value),
             DI_COVER => {
                 self.hw.disc_interface.write_cover(value);
                 self.hw.update_disc_interrupt();
@@ -561,10 +586,16 @@ impl<const SYSTEM: SystemId> Bus<'_, SYSTEM> {
                 sdio.write(address - SDIO_BASE, value, &mut memory);
                 self.hw.update_sdio_interrupt();
             }
-            SD_CARD_BASE..=SD_CARD_END => sd_card.write(address - SD_CARD_BASE, value, &mut memory, self.sd_card),
+            SD_CARD_BASE..=SD_CARD_END => {
+                sd_card.write(address - SD_CARD_BASE, value, &mut memory, self.sd_card)
+            }
             NAND_BASE..=NAND_END => nand.write(address - NAND_BASE, value, scheduler, &mut memory),
-            AES_BASE..=AES_END => aes.write(address - AES_BASE, value, &mut memory, interrupt_status),
-            SHA_BASE..=SHA_END => sha.write(address - SHA_BASE, value, &mut memory, interrupt_status),
+            AES_BASE..=AES_END => {
+                aes.write(address - AES_BASE, value, &mut memory, interrupt_status)
+            }
+            SHA_BASE..=SHA_END => {
+                sha.write(address - SHA_BASE, value, &mut memory, interrupt_status)
+            }
             HW_BASE..=HW_END => {
                 match address - HW_BASE {
                     HW_IPC_PPCMSG => self.ipc.ppcmsg = PpcMsg::from_raw(value),

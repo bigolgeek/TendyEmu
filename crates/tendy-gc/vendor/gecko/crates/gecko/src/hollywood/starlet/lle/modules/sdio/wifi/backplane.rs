@@ -82,7 +82,11 @@ impl Backplane {
             return value;
         }
 
-        read_be_subword(self.read_word(core, offset & !3), lane(offset, size), size as u32)
+        read_be_subword(
+            self.read_word(core, offset & !3),
+            lane(offset, size),
+            size as u32,
+        )
     }
 
     pub(super) fn write(&mut self, address: u32, size: u16, value: u32) {
@@ -92,7 +96,11 @@ impl Backplane {
         }
 
         let word = offset & !3;
-        let current = if size == 4 { 0 } else { self.read_word(core, word) };
+        let current = if size == 4 {
+            0
+        } else {
+            self.read_word(core, word)
+        };
 
         self.write_word(
             core,
@@ -107,7 +115,9 @@ impl Backplane {
                 .with_number(CHIP_NUMBER)
                 .with_cores(CORES.len() as u8)
                 .raw(),
-            (_, TARGET_STATE_LOW) if (core as usize) < CORES.len() => self.target_state[core as usize],
+            (_, TARGET_STATE_LOW) if (core as usize) < CORES.len() => {
+                self.target_state[core as usize]
+            }
             (_, CORE_ID_LOW) if (core as usize) < CORES.len() => 0,
             (_, CORE_ID_HIGH) if (core as usize) < CORES.len() => {
                 let Core { code, revision } = CORES[core as usize];
@@ -121,7 +131,11 @@ impl Backplane {
             }
             (WIRELESS, _) => self.mac.read(offset),
             _ => {
-                tracing::error!(core, offset = format!("{offset:03X}"), "unhandled Wi-Fi backplane read");
+                tracing::error!(
+                    core,
+                    offset = format!("{offset:03X}"),
+                    "unhandled Wi-Fi backplane read"
+                );
                 0
             }
         }

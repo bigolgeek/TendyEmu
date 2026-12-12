@@ -117,7 +117,7 @@ the moving files' SPDX headers (the censuses in `docs/specs/m24/`):
 | MAME SM5xx | BSD-3-Clause | `license:BSD-3-Clause` header in every ported device file | `tendy-gnw` port |
 | PokeMini | GPL-3.0-or-later | `LICENSE` plus the "either version 3 … or later" clause in the source headers | `tendy-pm` port |
 | NooDS | GPL-3.0-or-later | GitHub API `GPL-3.0`; file headers say "version 3 or later" | `tendy-nds` port |
-| gecko | GPL-3.0-only | `LICENSE` is the GPLv3 text with no "or later" statement; one file keeps its GPL-2.0-or-later Dolphin header | `tendy-gc/vendor` tree |
+| gecko | GPL-3.0-only | `LICENSE` is the GPLv3 text with no "or later" statement; one file keeps its GPL-2.0-or-later Dolphin header. The tree also carries MPL-2.0 instruction tables (`submodules/chipi-spec`) and Dolphin's GPL-2.0-or-later free DSP ROM v0.4, each with its own `VENDORED` row | `tendy-gc/vendor` tree |
 | mGBA e-Reader | MPL-2.0 | GitHub licence API; the port keeps the file-level MPL notice | `tendy-gba` port |
 | ares 64DD | ISC | upstream files read; no per-file SPDX, one notice at the module root | `tendy-n64` port |
 | SkyEmu table | MIT | `LICENSE`, © 2021 Skyler Saleh; the data file carries its own melonDS-team MIT header | `tendy-nds/data` |

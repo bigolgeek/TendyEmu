@@ -25,13 +25,24 @@ impl Wc24 {
 }
 
 impl IosDevice for Wc24 {
-    fn ioctl(&mut self, ctx: &mut DeviceContext<'_>, cmd: u32, _: u32, _: u32, out: u32, len: u32) -> i32 {
+    fn ioctl(
+        &mut self,
+        ctx: &mut DeviceContext<'_>,
+        cmd: u32,
+        _: u32,
+        _: u32,
+        out: u32,
+        len: u32,
+    ) -> i32 {
         if out == 0 || len < 32 {
             return IPC_EINVAL;
         }
 
         match cmd {
-            IOCTL_SUSPEND_SCHEDULER | IOCTL_TRY_SUSPEND_SCHEDULER | IOCTL_RESUME_SCHEDULER | IOCTL_SET_RTC_COUNTER => {
+            IOCTL_SUSPEND_SCHEDULER
+            | IOCTL_TRY_SUSPEND_SCHEDULER
+            | IOCTL_RESUME_SCHEDULER
+            | IOCTL_SET_RTC_COUNTER => {
                 ctx.mmio.phys_slice_mut(out, 32).fill(0);
             }
             IOCTL_REQUEST_GENERATED_USER_ID => {
@@ -50,8 +61,12 @@ impl IosDevice for Wc24 {
 
                 ctx.mmio.phys_slice_mut(out, 32).fill(0);
                 ctx.mmio.phys_write_u32(out, status as u32);
-                ctx.mmio.phys_slice_mut(out + 4, 8).copy_from_slice(&config[8..16]);
-                ctx.mmio.phys_slice_mut(out + 12, 4).copy_from_slice(&config[20..24]);
+                ctx.mmio
+                    .phys_slice_mut(out + 4, 8)
+                    .copy_from_slice(&config[8..16]);
+                ctx.mmio
+                    .phys_slice_mut(out + 12, 4)
+                    .copy_from_slice(&config[20..24]);
             }
             _ => return IPC_EINVAL,
         }

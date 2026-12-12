@@ -164,11 +164,17 @@ pub fn transfer_done_handler<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>) {
 }
 
 #[inline(always)]
-fn process_dvd_command<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>, cmd: Command, dvd: Option<&dyn image::Dvd>) {
+fn process_dvd_command<const SYSTEM: SystemId>(
+    sys: &mut System<SYSTEM>,
+    cmd: Command,
+    dvd: Option<&dyn image::Dvd>,
+) {
     if !matches!(cmd, Command::RequestError) {
         sys.di.drive_error = ERROR_NONE;
     }
-    if matches!(cmd, Command::ReadSectorData | Command::ReadDiskId) && (dvd.is_none() || sys.di.cover.cover_status()) {
+    if matches!(cmd, Command::ReadSectorData | Command::ReadDiskId)
+        && (dvd.is_none() || sys.di.cover.cover_status())
+    {
         sys.di.drive_error = ERROR_MEDIUM_NOT_PRESENT;
         sys.di.pending_device_error = true;
         return;
@@ -185,7 +191,10 @@ fn process_dvd_command<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>, cmd: Co
             let src = sys.di.cmdbuf1 << 2;
             let dst = sys.di.dma_address.address();
             let len = sys.di.cmdbuf2 as usize;
-            assert!(len == sys.di.dma_length.length() as usize, "DMA length mismatch");
+            assert!(
+                len == sys.di.dma_length.length() as usize,
+                "DMA length mismatch"
+            );
 
             let buffer = sys.mmio.phys_slice_mut(dst, len);
             dvd.unwrap().read_disc_into(src as usize, buffer);
@@ -233,7 +242,10 @@ fn process_dvd_command<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>, cmd: Co
                 .with_error(sys.di.drive_error)
                 .raw();
             sys.di.drive_error = ERROR_NONE;
-            tracing::debug!(response = format!("{:08X}", sys.di.immbuf), "RequestError command");
+            tracing::debug!(
+                response = format!("{:08X}", sys.di.immbuf),
+                "RequestError command"
+            );
         }
     }
 }
@@ -249,13 +261,21 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
 
     pub fn open_cover(&mut self) {
         tracing::debug!("DVD drive cover opened");
-        self.di.cover = self.di.cover.with_cover_interrupt(true).with_cover_status(true);
+        self.di.cover = self
+            .di
+            .cover
+            .with_cover_interrupt(true)
+            .with_cover_status(true);
         self::refresh_interrupts(self);
     }
 
     pub fn close_cover(&mut self) {
         tracing::debug!("DVD drive cover closed");
-        self.di.cover = self.di.cover.with_cover_status(false).with_cover_interrupt(false);
+        self.di.cover = self
+            .di
+            .cover
+            .with_cover_status(false)
+            .with_cover_interrupt(false);
         self::refresh_interrupts(self);
     }
 }

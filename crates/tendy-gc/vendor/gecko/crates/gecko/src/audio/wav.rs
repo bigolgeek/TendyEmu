@@ -34,7 +34,8 @@ impl WavAudioSink {
                 bits_per_sample: 16,
                 sample_format: hound::SampleFormat::Int,
             };
-            let writer = hound::WavWriter::create(&self.path, spec).expect("failed to open WAV file for audio dump");
+            let writer = hound::WavWriter::create(&self.path, spec)
+                .expect("failed to open WAV file for audio dump");
 
             tracing::info!(
                 path = %self.path.display(),

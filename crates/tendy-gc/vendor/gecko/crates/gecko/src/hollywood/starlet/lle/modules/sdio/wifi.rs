@@ -159,27 +159,35 @@ impl Wifi {
         }
 
         let status = match index {
-            SEND_RELATIVE_ADDRESS if argument == 0 => {
-                PublishedAddress::zeroed().with_address(RELATIVE_CARD_ADDRESS).raw()
-            }
+            SEND_RELATIVE_ADDRESS if argument == 0 => PublishedAddress::zeroed()
+                .with_address(RELATIVE_CARD_ADDRESS)
+                .raw(),
             IO_SEND_OP_COND => OperatingConditions::zeroed()
                 .with_voltage_window(IO_VOLTAGE_WINDOW)
                 .with_functions(IO_FUNCTION_COUNT)
                 .with_ready(true)
                 .raw(),
-            SELECT_CARD if PublishedAddress::from_raw(argument).address() == RELATIVE_CARD_ADDRESS => {
+            SELECT_CARD
+                if PublishedAddress::from_raw(argument).address() == RELATIVE_CARD_ADDRESS =>
+            {
                 CardStatus::zeroed().with_current_state(IO_ONLY_STATE).raw()
             }
             IO_RW_DIRECT => self.io_rw_direct(DirectArgument::from_raw(argument)),
             _ => return None,
         };
 
-        Some(Response { status, transfer: None })
+        Some(Response {
+            status,
+            transfer: None,
+        })
     }
 
     pub(super) fn write_extended(&mut self, argument: ExtendedArgument, value: u32) {
-        self.backplane
-            .write(argument.address() & BACKPLANE_ADDRESS_MASK, argument.count(), value);
+        self.backplane.write(
+            argument.address() & BACKPLANE_ADDRESS_MASK,
+            argument.count(),
+            value,
+        );
     }
 
     pub(super) fn write_fifo(&mut self, queue: usize, value: u32) {
@@ -223,12 +231,17 @@ impl Wifi {
             .then(|| backplane::transmit_queue(address))
             .flatten();
 
-        if argument.function() != BACKPLANE_FUNCTION || !(register || receive_fifo || transmit_queue.is_some()) {
+        if argument.function() != BACKPLANE_FUNCTION
+            || !(register || receive_fifo || transmit_queue.is_some())
+        {
             return None;
         }
 
         let transfer = if let Some(queue) = transmit_queue {
-            Transfer::WriteFifo { queue, remaining: size }
+            Transfer::WriteFifo {
+                queue,
+                remaining: size,
+            }
         } else if argument.write() {
             Transfer::Write(argument)
         } else if receive_fifo {
@@ -265,7 +278,11 @@ impl Wifi {
         };
 
         value.unwrap_or_else(|| {
-            tracing::error!(function, address = format!("{address:05X}"), "unhandled SDIO card read");
+            tracing::error!(
+                function,
+                address = format!("{address:05X}"),
+                "unhandled SDIO card read"
+            );
             0
         })
     }
@@ -294,7 +311,11 @@ fn pointer_byte(pointer: u32, range: &RangeInclusive<u32>, address: u32) -> u8 {
 
 fn read_cis(address: u32) -> Option<u8> {
     if (COMMON_CIS..COMMON_CIS + CIS_SIZE).contains(&address) {
-        return Some(CIS.get((address - COMMON_CIS) as usize).copied().unwrap_or(TUPLE_END));
+        return Some(
+            CIS.get((address - COMMON_CIS) as usize)
+                .copied()
+                .unwrap_or(TUPLE_END),
+        );
     }
 
     if (FUNCTION_CIS..FUNCTION_CIS + CIS_SIZE).contains(&address) {

@@ -1,5 +1,7 @@
 use crate::ChunkedData;
-use crate::dvd::{Apploader, DVD_APPLOADER_OFFSET, DVD_APPLOADER_SIZE, DVD_HEADER_OFFSET, DVD_HEADER_SIZE, Header};
+use crate::dvd::{
+    Apploader, DVD_APPLOADER_OFFSET, DVD_APPLOADER_SIZE, DVD_HEADER_OFFSET, DVD_HEADER_SIZE, Header,
+};
 use zerocopy::FromBytes;
 
 pub const RVZ_MAGIC: [u8; 4] = [b'R', b'V', b'Z', 0x01];
@@ -113,7 +115,8 @@ impl Rvz {
         let chunk_size = self::be32(&header, h2 + H2_CHUNK_SIZE);
 
         let mut disc_header = [0u8; DISC_HEADER_SIZE];
-        disc_header.copy_from_slice(&header[h2 + H2_DISC_HEADER..h2 + H2_DISC_HEADER + DISC_HEADER_SIZE]);
+        disc_header
+            .copy_from_slice(&header[h2 + H2_DISC_HEADER..h2 + H2_DISC_HEADER + DISC_HEADER_SIZE]);
 
         let num_raw_data = self::be32(&header, h2 + H2_NUM_RAW_DATA);
         let raw_data_off = self::be64(&header, h2 + H2_RAW_DATA_OFFSET);
@@ -123,7 +126,9 @@ impl Rvz {
         let groups_compressed_size = self::be32(&header, h2 + H2_GROUPS_SIZE);
 
         let raw_data_blob = self::decompress_metadata(
-            &data.slice(raw_data_off as usize..raw_data_off as usize + raw_data_compressed_size as usize),
+            &data.slice(
+                raw_data_off as usize..raw_data_off as usize + raw_data_compressed_size as usize,
+            ),
             compression,
             (num_raw_data as usize) * RAW_DATA_ENTRY_SIZE,
         );
@@ -139,14 +144,18 @@ impl Rvz {
         let (partitions, data_partition) = if disc_type == 2 {
             let num_partitions = self::be32(&header, h2 + H2_NUM_PARTITIONS);
             let partition_entry_size = self::be32(&header, h2 + H2_PARTITION_ENTRY_SIZE) as usize;
-            let partition_entries_off = self::be64(&header, h2 + H2_PARTITION_ENTRIES_OFFSET) as usize;
+            let partition_entries_off =
+                self::be64(&header, h2 + H2_PARTITION_ENTRIES_OFFSET) as usize;
             assert!(
                 partition_entry_size >= RVZ_PARTITION_ENTRY_SIZE,
                 "RVZ partition_entry_size {partition_entry_size} smaller than expected baseline {RVZ_PARTITION_ENTRY_SIZE}"
             );
-            let partitions_blob = data
-                .slice(partition_entries_off..partition_entries_off + (num_partitions as usize) * partition_entry_size);
-            let partitions = self::parse_partitions(&partitions_blob, num_partitions, partition_entry_size);
+            let partitions_blob = data.slice(
+                partition_entries_off
+                    ..partition_entries_off + (num_partitions as usize) * partition_entry_size,
+            );
+            let partitions =
+                self::parse_partitions(&partitions_blob, num_partitions, partition_entry_size);
             assert!(!partitions.is_empty(), "Wii RVZ has no partitions");
 
             let data_idx = self::pick_data_partition(
@@ -191,7 +200,8 @@ impl Rvz {
                     DVD_APPLOADER_OFFSET as u64,
                     &mut apploader_bytes,
                 );
-                let apploader = Apploader::read_from_bytes(&apploader_bytes).expect("invalid apploader");
+                let apploader =
+                    Apploader::read_from_bytes(&apploader_bytes).expect("invalid apploader");
 
                 (header, apploader)
             }
@@ -220,7 +230,8 @@ impl Rvz {
                     DVD_APPLOADER_OFFSET as u64,
                     &mut apploader_bytes,
                 );
-                let apploader = Apploader::read_from_bytes(&apploader_bytes).expect("invalid apploader");
+                let apploader =
+                    Apploader::read_from_bytes(&apploader_bytes).expect("invalid apploader");
 
                 (header, apploader)
             }
@@ -305,7 +316,9 @@ fn parse_groups(blob: &[u8], count: u32) -> Vec<GroupEntry> {
 fn decompress_metadata(payload: &[u8], compression: Compression, expected: usize) -> Vec<u8> {
     let decompressed = match compression {
         Compression::None => payload.to_vec(),
-        Compression::Zstd => zstd::decode_all(std::io::Cursor::new(payload)).expect("failed to zstd-decode metadata"),
+        Compression::Zstd => {
+            zstd::decode_all(std::io::Cursor::new(payload)).expect("failed to zstd-decode metadata")
+        }
     };
 
     assert_eq!(
@@ -334,7 +347,8 @@ fn read_into(
 
     if offset < 0x80 {
         let take = core::cmp::min(0x80 - offset as usize, remaining);
-        buf[buf_off..buf_off + take].copy_from_slice(&disc_header[offset as usize..offset as usize + take]);
+        buf[buf_off..buf_off + take]
+            .copy_from_slice(&disc_header[offset as usize..offset as usize + take]);
         buf_off += take;
         offset += take as u64;
         remaining -= take;
@@ -351,15 +365,23 @@ fn read_into(
         assert!(group_idx < rd.num_groups, "group index out of range");
 
         let group_offset_in_data = (group_idx as u64) * (chunk_size as u64);
-        let this_chunk_size = core::cmp::min(chunk_size as u64, rd.data_size - group_offset_in_data) as usize;
+        let this_chunk_size =
+            core::cmp::min(chunk_size as u64, rd.data_size - group_offset_in_data) as usize;
 
         let group = &groups[(rd.group_index + group_idx) as usize];
-        let chunk = self::decompress_group(file, group, this_chunk_size, compression, group_offset_in_data);
+        let chunk = self::decompress_group(
+            file,
+            group,
+            this_chunk_size,
+            compression,
+            group_offset_in_data,
+        );
 
         let byte_off_in_chunk = (within - group_offset_in_data) as usize;
         let avail = this_chunk_size - byte_off_in_chunk;
         let take = core::cmp::min(avail, remaining);
-        buf[buf_off..buf_off + take].copy_from_slice(&chunk[byte_off_in_chunk..byte_off_in_chunk + take]);
+        buf[buf_off..buf_off + take]
+            .copy_from_slice(&chunk[byte_off_in_chunk..byte_off_in_chunk + take]);
 
         buf_off += take;
         offset += take as u64;
@@ -390,7 +412,9 @@ fn decompress_group(
 
     let decompressed: Vec<u8> = match effective {
         Compression::None => payload.to_vec(),
-        Compression::Zstd => zstd::decode_all(std::io::Cursor::new(payload)).expect("failed to zstd-decode group"),
+        Compression::Zstd => {
+            zstd::decode_all(std::io::Cursor::new(payload)).expect("failed to zstd-decode group")
+        }
     };
 
     if group.rvz_packed_size == 0 {
@@ -510,12 +534,14 @@ fn pick_data_partition(
         );
 
         for e in 0..num as usize {
-            let part_off = (u32::from_be_bytes(entries[e * 8..e * 8 + 4].try_into().unwrap()) as u64) << 2;
+            let part_off =
+                (u32::from_be_bytes(entries[e * 8..e * 8 + 4].try_into().unwrap()) as u64) << 2;
             let part_type = u32::from_be_bytes(entries[e * 8 + 4..e * 8 + 8].try_into().unwrap());
             if part_type != 0 {
                 continue;
             }
-            let expected_first_sector = (part_off + WII_PARTITION_DATA_OFFSET) / WII_BLOCK_TOTAL_SIZE;
+            let expected_first_sector =
+                (part_off + WII_PARTITION_DATA_OFFSET) / WII_BLOCK_TOTAL_SIZE;
             if let Some(idx) = partitions
                 .iter()
                 .position(|p| (p.data[0].first_sector as u64) == expected_first_sector)
@@ -550,7 +576,10 @@ fn read_partition_decrypted(
     buf: &mut [u8],
 ) {
     let sectors_per_chunk = (chunk_size as u64) / WII_BLOCK_TOTAL_SIZE;
-    assert!(sectors_per_chunk >= 1, "RVZ chunk_size smaller than one Wii sector");
+    assert!(
+        sectors_per_chunk >= 1,
+        "RVZ chunk_size smaller than one Wii sector"
+    );
     let chunk_user_size = sectors_per_chunk * WII_BLOCK_DATA_SIZE;
 
     let mut buf_off = 0usize;
@@ -561,7 +590,10 @@ fn read_partition_decrypted(
         let mut slot_opt: Option<&WiiPartitionData> = None;
         for s in &partition.data {
             let slot_user_size = (s.num_sectors as u64) * WII_BLOCK_DATA_SIZE;
-            if s.num_sectors > 0 && offset >= slot_user_start && offset < slot_user_start + slot_user_size {
+            if s.num_sectors > 0
+                && offset >= slot_user_start
+                && offset < slot_user_start + slot_user_size
+            {
                 slot_opt = Some(s);
                 break;
             }
@@ -585,15 +617,22 @@ fn read_partition_decrypted(
         let this_chunk_user_size = (sectors_in_this_chunk * WII_BLOCK_DATA_SIZE) as usize;
 
         let group = &groups[(slot.group_index as u64 + chunk_idx) as usize];
-        let chunk_disc_offset_enc = (slot.first_sector as u64 + chunk_first_sector_in_slot) * WII_BLOCK_TOTAL_SIZE;
+        let chunk_disc_offset_enc =
+            (slot.first_sector as u64 + chunk_first_sector_in_slot) * WII_BLOCK_TOTAL_SIZE;
 
-        let chunk =
-            self::decompress_partition_chunk(file, group, this_chunk_user_size, compression, chunk_disc_offset_enc);
+        let chunk = self::decompress_partition_chunk(
+            file,
+            group,
+            this_chunk_user_size,
+            compression,
+            chunk_disc_offset_enc,
+        );
 
         let byte_off_in_chunk = (within_slot - chunk_idx * chunk_user_size) as usize;
         let avail = this_chunk_user_size - byte_off_in_chunk;
         let take = core::cmp::min(avail, remaining);
-        buf[buf_off..buf_off + take].copy_from_slice(&chunk[byte_off_in_chunk..byte_off_in_chunk + take]);
+        buf[buf_off..buf_off + take]
+            .copy_from_slice(&chunk[byte_off_in_chunk..byte_off_in_chunk + take]);
 
         buf_off += take;
         offset += take as u64;
@@ -624,9 +663,8 @@ fn decompress_partition_chunk(
 
     let decompressed: Vec<u8> = match effective {
         Compression::None => payload.to_vec(),
-        Compression::Zstd => {
-            zstd::decode_all(std::io::Cursor::new(payload)).expect("failed to zstd-decode partition group")
-        }
+        Compression::Zstd => zstd::decode_all(std::io::Cursor::new(payload))
+            .expect("failed to zstd-decode partition group"),
     };
 
     assert!(
@@ -689,7 +727,8 @@ impl Lfg {
 
     fn initialize(&mut self) {
         for i in 17..LFG_K {
-            self.buffer[i] = (self.buffer[i - 17] << 23) ^ (self.buffer[i - 16] >> 9) ^ self.buffer[i - 1];
+            self.buffer[i] =
+                (self.buffer[i - 17] << 23) ^ (self.buffer[i - 16] >> 9) ^ self.buffer[i - 1];
         }
 
         for x in self.buffer.iter_mut() {
@@ -754,7 +793,9 @@ impl crate::Dvd for Rvz {
     }
 
     fn read_partition_into(&self, partition_offset: u64, offset: usize, buf: &mut [u8]) {
-        let partition = self.find_partition(partition_offset).expect("RVZ partition not found");
+        let partition = self
+            .find_partition(partition_offset)
+            .expect("RVZ partition not found");
         assert!(
             offset as u64 + buf.len() as u64 <= self::partition_user_size(partition),
             "read past end of RVZ partition"
@@ -771,9 +812,9 @@ impl crate::Dvd for Rvz {
     }
 
     fn read_disc_into(&self, offset: usize, buf: &mut [u8]) {
-        let read_size = self
-            .data_partition
-            .map_or(self.iso_size, |idx| self::partition_user_size(&self.partitions[idx]));
+        let read_size = self.data_partition.map_or(self.iso_size, |idx| {
+            self::partition_user_size(&self.partitions[idx])
+        });
         assert!(
             (offset as u64) + (buf.len() as u64) <= read_size,
             "read past end of disc image"

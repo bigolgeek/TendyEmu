@@ -3,10 +3,18 @@ use jit_gir::{Condition, FunctionBuilder, Type, Value};
 use crate::flipper::dsp::instruction::opcode;
 use crate::system::SystemId;
 
-use super::{CALL_STACK, DATA_STACK, Decoded, DspFrontend, HALTED, LOOP_ADDRESS_STACK, LOOP_COUNTER_STACK, WORD_MASK};
+use super::{
+    CALL_STACK, DATA_STACK, Decoded, DspFrontend, HALTED, LOOP_ADDRESS_STACK, LOOP_COUNTER_STACK,
+    WORD_MASK,
+};
 
 impl<const SYSTEM: SystemId> DspFrontend<SYSTEM> {
-    pub(super) fn control(&mut self, builder: &mut FunctionBuilder, decoded: &Decoded, natural: u16) {
+    pub(super) fn control(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        decoded: &Decoded,
+        natural: u16,
+    ) {
         let instruction = decoded.instruction;
         let operation = instruction.opcode();
         let fallthrough = builder.iconst(Type::I32, natural as u64);
@@ -16,14 +24,20 @@ impl<const SYSTEM: SystemId> DspFrontend<SYSTEM> {
                 let target = instruction.imm16();
                 let taken = self.condition(builder, instruction.cond());
                 let address = builder.iconst(Type::I32, target as u64);
-                (builder.select(taken, address, fallthrough), vec![target, natural])
+                (
+                    builder.select(taken, address, fallthrough),
+                    vec![target, natural],
+                )
             }
             opcode::CALLCC => {
                 let target = instruction.imm16();
                 let taken = self.condition(builder, instruction.cond());
                 self.push_if(builder, taken, CALL_STACK, fallthrough);
                 let address = builder.iconst(Type::I32, target as u64);
-                (builder.select(taken, address, fallthrough), vec![target, natural])
+                (
+                    builder.select(taken, address, fallthrough),
+                    vec![target, natural],
+                )
             }
             opcode::RETCC => {
                 let taken = self.condition(builder, instruction.cond());
@@ -53,7 +67,10 @@ impl<const SYSTEM: SystemId> DspFrontend<SYSTEM> {
                 let taken = self.condition(builder, instruction.cond());
                 let skipped = natural.wrapping_add(decoded.skipped);
                 let skip = builder.iconst(Type::I32, skipped as u64);
-                (builder.select(taken, fallthrough, skip), vec![natural, skipped])
+                (
+                    builder.select(taken, fallthrough, skip),
+                    vec![natural, skipped],
+                )
             }
             opcode::HALT => {
                 let control_status = builder.get_state(self.registers.control_status);
@@ -64,7 +81,9 @@ impl<const SYSTEM: SystemId> DspFrontend<SYSTEM> {
             }
             opcode::LOOP_REG | opcode::LOOPI | opcode::BLOOP | opcode::BLOOPI => {
                 let counter = match operation {
-                    opcode::LOOP_REG | opcode::BLOOP => self.read_register(builder, instruction.r5()),
+                    opcode::LOOP_REG | opcode::BLOOP => {
+                        self.read_register(builder, instruction.r5())
+                    }
                     _ => builder.iconst(Type::I32, instruction.imm8() as u64),
                 };
                 let last = match operation {
@@ -80,7 +99,10 @@ impl<const SYSTEM: SystemId> DspFrontend<SYSTEM> {
                 self.push_if(builder, looping, LOOP_ADDRESS_STACK, end);
                 self.push_if(builder, looping, LOOP_COUNTER_STACK, counter);
 
-                (builder.select(looping, fallthrough, end), vec![natural, after])
+                (
+                    builder.select(looping, fallthrough, end),
+                    vec![natural, after],
+                )
             }
             _ => unreachable!("DSP control operation {operation}"),
         };

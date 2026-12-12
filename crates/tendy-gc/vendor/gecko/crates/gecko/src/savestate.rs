@@ -6,7 +6,8 @@ pub const STATE_VERSION: u32 = 5;
 
 const COMPRESSION_LEVEL: i32 = 1;
 
-const HEADER_LEN: usize = size_of::<[u8; 4]>() + size_of::<u32>() + size_of::<SystemId>() + size_of::<u64>();
+const HEADER_LEN: usize =
+    size_of::<[u8; 4]>() + size_of::<u32>() + size_of::<SystemId>() + size_of::<u64>();
 
 #[derive(Debug)]
 pub enum StateError {
@@ -56,7 +57,8 @@ impl StateWriter {
 
     #[inline(always)]
     pub fn pod<T: Copy>(&mut self, value: &T) {
-        let bytes = unsafe { std::slice::from_raw_parts((value as *const T).cast::<u8>(), size_of::<T>()) };
+        let bytes =
+            unsafe { std::slice::from_raw_parts((value as *const T).cast::<u8>(), size_of::<T>()) };
         self.buf.extend_from_slice(bytes);
     }
 
@@ -175,7 +177,8 @@ impl<'a> StateReader<'a> {
 
     #[inline(always)]
     pub fn bytes(&mut self) -> Result<&'a [u8], StateError> {
-        let len = usize::try_from(self.u64()?).map_err(|_| StateError::Corrupt("buffer size exceeds address space"))?;
+        let len = usize::try_from(self.u64()?)
+            .map_err(|_| StateError::Corrupt("buffer size exceeds address space"))?;
 
         self.take(len)
     }
@@ -233,8 +236,8 @@ pub fn unpack(system: SystemId, data: &[u8]) -> Result<Vec<u8>, StateError> {
         return Err(StateError::Corrupt("implausible payload size"));
     }
 
-    let uncompressed_len =
-        usize::try_from(uncompressed_len).map_err(|_| StateError::Corrupt("payload size exceeds address space"))?;
+    let uncompressed_len = usize::try_from(uncompressed_len)
+        .map_err(|_| StateError::Corrupt("payload size exceeds address space"))?;
     let payload = zstd::bulk::decompress(&data[HEADER_LEN..], uncompressed_len)?;
 
     Ok(payload)
@@ -323,7 +326,11 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         }
 
         self.dsp.pending_exceptions = if version >= 2 { r.u8()? } else { 0 };
-        self.gx.zfreeze_plane = if version >= 3 { r.pod()? } else { Default::default() };
+        self.gx.zfreeze_plane = if version >= 3 {
+            r.pod()?
+        } else {
+            Default::default()
+        };
         self.gx.load_tmem_tail(&mut r, version >= 4)?;
         self.di.drive_error = if version >= 5 { r.u32()? } else { 0 };
         self.di.pending_device_error = if version >= 5 { r.bool()? } else { false };
@@ -334,10 +341,12 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
 
         self.invalidate_code();
 
-        self.render_sink.exec(crate::host::GxAction::InvalidateStateCaches);
+        self.render_sink
+            .exec(crate::host::GxAction::InvalidateStateCaches);
         self.render_sink.reset_efb();
         self.gx.resend_render_state(self.render_sink.as_mut());
-        self.audio_sink.set_sample_rate(self.ai.control.aid_sample_rate_hz());
+        self.audio_sink
+            .set_sample_rate(self.ai.control.aid_sample_rate_hz());
 
         Ok(())
     }

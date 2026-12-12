@@ -75,7 +75,9 @@ impl Deref for Memory {
     fn deref(&self) -> &[u8] {
         match &self.backing {
             Backing::Owned(data) => data,
-            Backing::Shared(data) => unsafe { std::slice::from_raw_parts(data.address() as *const u8, self.len) },
+            Backing::Shared(data) => unsafe {
+                std::slice::from_raw_parts(data.address() as *const u8, self.len)
+            },
         }
     }
 }
@@ -85,7 +87,9 @@ impl DerefMut for Memory {
     fn deref_mut(&mut self) -> &mut [u8] {
         match &mut self.backing {
             Backing::Owned(data) => data,
-            Backing::Shared(data) => unsafe { std::slice::from_raw_parts_mut(data.address() as *mut u8, self.len) },
+            Backing::Shared(data) => unsafe {
+                std::slice::from_raw_parts_mut(data.address() as *mut u8, self.len)
+            },
         }
     }
 }
@@ -138,7 +142,8 @@ impl AddressSpace {
         let len = range.len();
         let mapped = len.next_multiple_of(VIEW_GRANULARITY);
 
-        self.reservation.map(ea as usize, mapped, backing, range.start)?;
+        self.reservation
+            .map(ea as usize, mapped, backing, range.start)?;
         self.protect(ea as usize, len, protection)?;
 
         if mapped > len {
@@ -169,7 +174,9 @@ impl AddressSpace {
     }
 
     pub(crate) fn ranges(&self) -> impl Iterator<Item = RangeInclusive<u32>> {
-        self.views.iter().map(|view| view.ea..=view.ea + (view.len as u32 - 1))
+        self.views
+            .iter()
+            .map(|view| view.ea..=view.ea + (view.len as u32 - 1))
     }
 
     pub(crate) fn slice(&self, ea: u32, len: usize) -> Option<&[u8]> {
@@ -217,12 +224,17 @@ impl Fastmem {
                 _ => (ram, mem2),
             };
 
-            mapping.space.map(alias, ram, 0..ram.len(), Protection::READ_WRITE)?;
+            mapping
+                .space
+                .map(alias, ram, 0..ram.len(), Protection::READ_WRITE)?;
 
             if !mem2.is_empty() {
-                mapping
-                    .space
-                    .map(MEM2_BASE | alias, mem2, 0..mem2.len(), Protection::READ_WRITE)?;
+                mapping.space.map(
+                    MEM2_BASE | alias,
+                    mem2,
+                    0..mem2.len(),
+                    Protection::READ_WRITE,
+                )?;
             }
         }
 
@@ -261,9 +273,15 @@ impl Fastmem {
 
         let protection = |offset: usize| {
             let phys = (ea + offset) as u32 & PHYS_MASK;
-            let code = self.code_index(phys).is_some_and(|index| self.code_pages[index] != 0);
+            let code = self
+                .code_index(phys)
+                .is_some_and(|index| self.code_pages[index] != 0);
 
-            if code { Protection::READ } else { Protection::READ_WRITE }
+            if code {
+                Protection::READ
+            } else {
+                Protection::READ_WRITE
+            }
         };
 
         let mut start = 0;
@@ -316,7 +334,11 @@ impl Fastmem {
 
     fn protect_code_page(&self, lut: &[usize], phys: u32, code: bool) {
         let page = phys as usize & !(self.host_page_bytes - 1);
-        let protection = if code { Protection::READ } else { Protection::READ_WRITE };
+        let protection = if code {
+            Protection::READ
+        } else {
+            Protection::READ_WRITE
+        };
 
         for alias in RAM_ALIASES {
             let ea = page | alias as usize;

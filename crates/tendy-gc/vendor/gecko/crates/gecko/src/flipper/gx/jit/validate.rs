@@ -55,7 +55,11 @@ pub struct CompareCtx {
     pub vertex_count: u32,
 }
 
-pub fn compare_draw_vertices(jit: &[DrawVertex], interp: &[DrawVertex], _ctx: &CompareCtx) -> Vec<Mismatch> {
+pub fn compare_draw_vertices(
+    jit: &[DrawVertex],
+    interp: &[DrawVertex],
+    _ctx: &CompareCtx,
+) -> Vec<Mismatch> {
     const CAP: usize = 64;
 
     let mut out: Vec<Mismatch> = Vec::new();
@@ -72,7 +76,13 @@ pub fn compare_draw_vertices(jit: &[DrawVertex], interp: &[DrawVertex], _ctx: &C
         cmp4(i, Field::Color1, j.color1, p.color1, &mut out);
 
         for tc in 0..8 {
-            cmp3(i, Field::Texcoord(tc as u8), j.texcoords[tc], p.texcoords[tc], &mut out);
+            cmp3(
+                i,
+                Field::Texcoord(tc as u8),
+                j.texcoords[tc],
+                p.texcoords[tc],
+                &mut out,
+            );
         }
 
         if out.len() >= CAP {
@@ -133,7 +143,11 @@ fn ulp_diff(a: f32, b: f32) -> u32 {
     let bi = b.to_bits() as i32;
 
     fn map(x: i32) -> i64 {
-        if x < 0 { (-(x as i64)) | (1i64 << 31) } else { x as i64 }
+        if x < 0 {
+            (-(x as i64)) | (1i64 << 31)
+        } else {
+            x as i64
+        }
     }
 
     let d = (map(ai) - map(bi)).unsigned_abs();

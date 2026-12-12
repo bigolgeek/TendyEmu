@@ -58,7 +58,12 @@ impl Bluetooth {
                                 "guest connected Wiimote HID control channel"
                             );
 
-                            self.queue_l2cap_connect_rsp(ident, source_cid, L2CAP_CID_HID_CONTROL, 0);
+                            self.queue_l2cap_connect_rsp(
+                                ident,
+                                source_cid,
+                                L2CAP_CID_HID_CONTROL,
+                                0,
+                            );
                             self.queue_l2cap_config_req(source_cid);
                         }
                         L2CAP_PSM_HID_INTERRUPT => {
@@ -68,11 +73,19 @@ impl Bluetooth {
                                 "guest connected Wiimote HID interrupt channel"
                             );
 
-                            self.queue_l2cap_connect_rsp(ident, source_cid, L2CAP_CID_HID_INTERRUPT, 0);
+                            self.queue_l2cap_connect_rsp(
+                                ident,
+                                source_cid,
+                                L2CAP_CID_HID_INTERRUPT,
+                                0,
+                            );
                             self.queue_l2cap_config_req(source_cid);
                         }
                         _ => {
-                            tracing::debug!(psm = format!("{psm:#06x}"), "rejected unknown L2CAP PSM");
+                            tracing::debug!(
+                                psm = format!("{psm:#06x}"),
+                                "rejected unknown L2CAP PSM"
+                            );
                             self.queue_l2cap_connect_rsp(ident, source_cid, 0, 2);
                         }
                     }
@@ -120,7 +133,10 @@ impl Bluetooth {
                     } else if Some(channel) == self.host_hid_control_cid {
                         tracing::debug!("Wiimote HID control channel configured");
                         if self.host_hid_interrupt_cid.is_none() {
-                            self.queue_l2cap_connect_request(L2CAP_PSM_HID_INTERRUPT, L2CAP_CID_HID_INTERRUPT);
+                            self.queue_l2cap_connect_request(
+                                L2CAP_PSM_HID_INTERRUPT,
+                                L2CAP_CID_HID_INTERRUPT,
+                            );
                         }
                     }
                 }
@@ -148,7 +164,10 @@ impl Bluetooth {
                     self.queue_acl_l2cap(L2CAP_CID_SIGNALING, &response);
                     tracing::debug!(dest_cid, source_cid, "disconnected Wiimote L2CAP channel");
                 }
-                _ => tracing::debug!(code = format!("{code:#04x}"), "ignored L2CAP signaling command"),
+                _ => tracing::debug!(
+                    code = format!("{code:#04x}"),
+                    "ignored L2CAP signaling command"
+                ),
             }
 
             payload = &payload[4 + len..];
@@ -171,7 +190,9 @@ impl Bluetooth {
             "sending Wiimote input report to guest"
         );
 
-        let cid = self.host_hid_interrupt_cid.unwrap_or(L2CAP_CID_HID_INTERRUPT);
+        let cid = self
+            .host_hid_interrupt_cid
+            .unwrap_or(L2CAP_CID_HID_INTERRUPT);
         self.queue_acl_l2cap(cid, &report);
     }
 
@@ -207,7 +228,9 @@ impl Bluetooth {
         let mut payload = Vec::with_capacity(18);
         payload.extend_from_slice(&[L2CAP_CONFIG_RSP, ident, 0x0E, 0x00]);
         payload.extend_from_slice(&channel.to_le_bytes());
-        payload.extend_from_slice(&[0x00, 0x00, 0x00, 0x00, 0x01, 0x02, 0x80, 0x02, 0x02, 0x02, 0xFF, 0xFF]);
+        payload.extend_from_slice(&[
+            0x00, 0x00, 0x00, 0x00, 0x01, 0x02, 0x80, 0x02, 0x02, 0x02, 0xFF, 0xFF,
+        ]);
         self.queue_acl_l2cap(L2CAP_CID_SIGNALING, &payload);
     }
 
@@ -220,7 +243,10 @@ impl Bluetooth {
         frame.extend_from_slice(&l2cap_len.to_le_bytes());
         frame.extend_from_slice(&cid.to_le_bytes());
         frame.extend_from_slice(payload);
-        tracing::debug!(bytes = format!("{frame:02X?}"), "queued Bluetooth ACL frame");
+        tracing::debug!(
+            bytes = format!("{frame:02X?}"),
+            "queued Bluetooth ACL frame"
+        );
         super::push_capped(&mut self.pending_acl, frame);
     }
 

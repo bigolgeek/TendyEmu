@@ -7,7 +7,12 @@ use crate::mmio::{Mmio, RamView, RamViewMut};
 
 impl GraphicsProcessor {
     #[cfg_attr(feature = "hotpath", hotpath::measure)]
-    pub fn load_bp(&mut self, renderer: &mut dyn RenderSink, ram: &mut RamViewMut<'_>, data: &[u8]) {
+    pub fn load_bp(
+        &mut self,
+        renderer: &mut dyn RenderSink,
+        ram: &mut RamViewMut<'_>,
+        data: &[u8],
+    ) {
         let idx = data[0] as usize;
         let raw_val = u32::from_be_bytes([0, data[1], data[2], data[3]]);
 
@@ -31,7 +36,13 @@ impl GraphicsProcessor {
 
         let command_write = matches!(
             idx,
-            BP_BP_MASK | BP_LOAD_TLUT1 | BP_PRELOAD_MODE | BP_PE_DONE | BP_PE_TOKEN | BP_PE_TOKEN_INT | BP_PE_COPY_CMD
+            BP_BP_MASK
+                | BP_LOAD_TLUT1
+                | BP_PRELOAD_MODE
+                | BP_PE_DONE
+                | BP_PE_TOKEN
+                | BP_PE_TOKEN_INT
+                | BP_PE_COPY_CMD
         );
         if val == old && !command_write {
             return;
@@ -273,12 +284,23 @@ impl GraphicsProcessor {
         }
     }
 
-    fn snapshot_texture(&mut self, renderer: &mut dyn RenderSink, ram: &RamView<'_>, slot: usize, image3_val: u32) {
-        let image0 =
-            TxSetImage0::from_raw(self.bp_regs[self::tx_slot_reg(BP_TX_SETIMAGE0_I0, BP_TX_SETIMAGE0_I4, slot)]);
+    fn snapshot_texture(
+        &mut self,
+        renderer: &mut dyn RenderSink,
+        ram: &RamView<'_>,
+        slot: usize,
+        image3_val: u32,
+    ) {
+        let image0 = TxSetImage0::from_raw(
+            self.bp_regs[self::tx_slot_reg(BP_TX_SETIMAGE0_I0, BP_TX_SETIMAGE0_I4, slot)],
+        );
         let image3 = TxSetImage3::from_raw(image3_val);
-        let mode0 = TxSetMode0::from_raw(self.bp_regs[self::tx_slot_reg(BP_TX_SETMODE0_I0, BP_TX_SETMODE0_I4, slot)]);
-        let mode1 = TxSetMode1::from_raw(self.bp_regs[self::tx_slot_reg(BP_TX_SETMODE1_I0, BP_TX_SETMODE1_I4, slot)]);
+        let mode0 = TxSetMode0::from_raw(
+            self.bp_regs[self::tx_slot_reg(BP_TX_SETMODE0_I0, BP_TX_SETMODE0_I4, slot)],
+        );
+        let mode1 = TxSetMode1::from_raw(
+            self.bp_regs[self::tx_slot_reg(BP_TX_SETMODE1_I0, BP_TX_SETMODE1_I4, slot)],
+        );
 
         let width = (image0.width() + 1) as u32;
         let height = (image0.height() + 1) as u32;
@@ -307,7 +329,8 @@ impl GraphicsProcessor {
         // ones, since bind groups are built lazily and resolve to whichever
         // GPU texture is current at render-pass time.
         let mipmapped = mode0.min_filter().uses_mipmaps();
-        let mip_levels = texture::mip_level_count(width, height, mode0.min_filter(), mode1.max_lod());
+        let mip_levels =
+            texture::mip_level_count(width, height, mode0.min_filter(), mode1.max_lod());
         let lod_key = if mipmapped { mip_levels } else { 0 };
         let preloaded = self.texture_is_preloaded(slot);
         let mut cache_id = self::texture_cache_id(ram_addr, format, tlut, palette, lod_key);
@@ -338,8 +361,15 @@ impl GraphicsProcessor {
             rec.use_memory(ram, ram_addr as u32, raw_size, MemoryUpdateType::TextureMap);
         }
 
-        let gpu_copy =
-            !preloaded && self.is_pending_gpu_copy(renderer, ram_addr as u32, width, height, format, mip_levels);
+        let gpu_copy = !preloaded
+            && self.is_pending_gpu_copy(
+                renderer,
+                ram_addr as u32,
+                width,
+                height,
+                format,
+                mip_levels,
+            );
         let changed = !gpu_copy
             && match tex_slice {
                 Some(tex) => self::texture_data_changed(
@@ -442,14 +472,21 @@ impl GraphicsProcessor {
         format: draw::TextureFormat,
         mip_levels: u32,
     ) -> bool {
-        mip_levels == 1 && self.recorder.is_none() && renderer.has_pending_efb_texture(addr, width, height, format)
+        mip_levels == 1
+            && self.recorder.is_none()
+            && renderer.has_pending_efb_texture(addr, width, height, format)
     }
 
     pub(crate) fn texture_mip_levels(&self, slot: usize) -> u32 {
-        let image =
-            TxSetImage0::from_raw(self.bp_regs[self::tx_slot_reg(BP_TX_SETIMAGE0_I0, BP_TX_SETIMAGE0_I4, slot)]);
-        let mode0 = TxSetMode0::from_raw(self.bp_regs[self::tx_slot_reg(BP_TX_SETMODE0_I0, BP_TX_SETMODE0_I4, slot)]);
-        let mode1 = TxSetMode1::from_raw(self.bp_regs[self::tx_slot_reg(BP_TX_SETMODE1_I0, BP_TX_SETMODE1_I4, slot)]);
+        let image = TxSetImage0::from_raw(
+            self.bp_regs[self::tx_slot_reg(BP_TX_SETIMAGE0_I0, BP_TX_SETIMAGE0_I4, slot)],
+        );
+        let mode0 = TxSetMode0::from_raw(
+            self.bp_regs[self::tx_slot_reg(BP_TX_SETMODE0_I0, BP_TX_SETMODE0_I4, slot)],
+        );
+        let mode1 = TxSetMode1::from_raw(
+            self.bp_regs[self::tx_slot_reg(BP_TX_SETMODE1_I0, BP_TX_SETMODE1_I4, slot)],
+        );
         texture::mip_level_count(
             u32::from(image.width()) + 1,
             u32::from(image.height()) + 1,
@@ -464,7 +501,8 @@ impl GraphicsProcessor {
                 continue;
             }
 
-            let image3_val = self.bp_regs[self::tx_slot_reg(BP_TX_SETIMAGE3_I0, BP_TX_SETIMAGE3_I4, slot)];
+            let image3_val =
+                self.bp_regs[self::tx_slot_reg(BP_TX_SETIMAGE3_I0, BP_TX_SETIMAGE3_I4, slot)];
             self.snapshot_texture(renderer, ram, slot, image3_val);
         }
     }
@@ -493,7 +531,8 @@ impl GraphicsProcessor {
             let slot = self.tex_dirty.trailing_zeros() as usize;
             self.tex_dirty &= !(1 << slot);
 
-            let image3_val = self.bp_regs[self::tx_slot_reg(BP_TX_SETIMAGE3_I0, BP_TX_SETIMAGE3_I4, slot)];
+            let image3_val =
+                self.bp_regs[self::tx_slot_reg(BP_TX_SETIMAGE3_I0, BP_TX_SETIMAGE3_I4, slot)];
             self.snapshot_texture(renderer, ram, slot, image3_val);
         }
     }
@@ -512,10 +551,12 @@ impl GraphicsProcessor {
                 continue;
             }
 
-            let image0 =
-                TxSetImage0::from_raw(self.bp_regs[self::tx_slot_reg(BP_TX_SETIMAGE0_I0, BP_TX_SETIMAGE0_I4, slot)]);
-            let image3 =
-                TxSetImage3::from_raw(self.bp_regs[self::tx_slot_reg(BP_TX_SETIMAGE3_I0, BP_TX_SETIMAGE3_I4, slot)]);
+            let image0 = TxSetImage0::from_raw(
+                self.bp_regs[self::tx_slot_reg(BP_TX_SETIMAGE0_I0, BP_TX_SETIMAGE0_I4, slot)],
+            );
+            let image3 = TxSetImage3::from_raw(
+                self.bp_regs[self::tx_slot_reg(BP_TX_SETIMAGE3_I0, BP_TX_SETIMAGE3_I4, slot)],
+            );
             let width = (image0.width() + 1) as u32;
             let height = (image0.height() + 1) as u32;
             let mip_levels = self.texture_mip_levels(slot);
@@ -616,7 +657,8 @@ impl GraphicsProcessor {
         let src_h = dims.height_minus1() as u32 + 1;
 
         let dest_addr = EfbCopyDst::from_raw(self.bp_regs[BP_PE_COPY_DST]).addr();
-        let dest_stride = EfbCopyDstStride::from_raw(self.bp_regs[BP_PE_COPY_DST_STRIDE]).stride_bytes();
+        let dest_stride =
+            EfbCopyDstStride::from_raw(self.bp_regs[BP_PE_COPY_DST_STRIDE]).stride_bytes();
 
         let cmd = PeCopyCmd::from_raw(trigger);
         let filter = CopyFilter::from_registers(
@@ -635,7 +677,8 @@ impl GraphicsProcessor {
         let g = clear_gb.green() as f32 / 255.0;
         let b = clear_gb.blue() as f32 / 255.0;
 
-        let clear_z = PeClearZ::from_raw(self.bp_regs[BP_PE_COPY_CLEAR_Z]).z() as f32 / DEPTH_24_BIT_RANGE;
+        let clear_z =
+            PeClearZ::from_raw(self.bp_regs[BP_PE_COPY_CLEAR_Z]).z() as f32 / DEPTH_24_BIT_RANGE;
 
         tracing::debug!(
             src_x,
@@ -651,9 +694,14 @@ impl GraphicsProcessor {
         );
 
         if copy_to_xfb {
-            let yscale_reg = DispCopyYScale::from_raw(self.bp_regs[BP_PE_COPY_YSCALE]).scale() as f32;
+            let yscale_reg =
+                DispCopyYScale::from_raw(self.bp_regs[BP_PE_COPY_YSCALE]).scale() as f32;
             let y_scale = if cmd.scale_invert() {
-                if yscale_reg == 0.0 { 1.0 } else { 256.0 / yscale_reg }
+                if yscale_reg == 0.0 {
+                    1.0
+                } else {
+                    256.0 / yscale_reg
+                }
             } else {
                 yscale_reg / 256.0
             };
@@ -662,7 +710,9 @@ impl GraphicsProcessor {
             } else {
                 1.0
             };
-            let dst_h = (1.0 + dims.height_minus1() as f32 * y_scale).floor().max(1.0) as u32;
+            let dst_h = (1.0 + dims.height_minus1() as f32 * y_scale)
+                .floor()
+                .max(1.0) as u32;
             let gamma = match cmd.gamma() {
                 0 => 1.0,
                 1 => 1.7,
@@ -677,7 +727,10 @@ impl GraphicsProcessor {
             self.xfb_copy_seq += 1;
             let copy_seq = self.xfb_copy_seq;
             let present_seq = self.xfb_present_seq;
-            let first_seq = self.xfb_regions.get(&dest_addr).map_or(copy_seq, |r| r.first_seq);
+            let first_seq = self
+                .xfb_regions
+                .get(&dest_addr)
+                .map_or(copy_seq, |r| r.first_seq);
 
             self.xfb_regions.insert(
                 dest_addr,
@@ -733,7 +786,11 @@ impl GraphicsProcessor {
             };
 
             if let Some(fmt) = resolved {
-                let (w, h) = if half { (src_w / 2, src_h / 2) } else { (src_w, src_h) };
+                let (w, h) = if half {
+                    (src_w / 2, src_h / 2)
+                } else {
+                    (src_w, src_h)
+                };
                 let row_bytes = texture::encoded_row_bytes(w, fmt);
                 let row_count = texture::encoded_row_count(h, fmt);
 
@@ -825,7 +882,11 @@ impl GraphicsProcessor {
 /// at `base_i4` (TX_SETMODE*/TX_SETIMAGE*/TX_SETTLUT all share this layout).
 #[inline(always)]
 pub(super) fn tx_slot_reg(base_i0: usize, base_i4: usize, slot: usize) -> usize {
-    if slot < 4 { base_i0 + slot } else { base_i4 + (slot - 4) }
+    if slot < 4 {
+        base_i0 + slot
+    } else {
+        base_i4 + (slot - 4)
+    }
 }
 
 fn slot_palette(tmem: &[u16], tmem_offset: u16) -> &[u16] {
@@ -852,7 +913,8 @@ fn texture_cache_id(
     lod_key: u32,
 ) -> TextureKey {
     let variant = if format.is_paletted() {
-        let palette_bytes: &[u8] = bytemuck::cast_slice(&palette[..format.palette_entries().min(palette.len())]);
+        let palette_bytes: &[u8] =
+            bytemuck::cast_slice(&palette[..format.palette_entries().min(palette.len())]);
         let mut h = twox_hash::xxhash3_64::Hasher::oneshot(palette_bytes);
         h ^= tlut.format as u64;
         h ^= (tlut.tmem_offset as u64) << 8;
@@ -891,7 +953,8 @@ fn texture_data_changed(
 
     let mut hash = twox_hash::xxhash3_64::Hasher::oneshot(tex);
     if format.is_paletted() {
-        let palette_bytes: &[u8] = bytemuck::cast_slice(&palette[..format.palette_entries().min(palette.len())]);
+        let palette_bytes: &[u8] =
+            bytemuck::cast_slice(&palette[..format.palette_entries().min(palette.len())]);
         hash ^= twox_hash::xxhash3_64::Hasher::oneshot(palette_bytes);
         // Palette pixel format is part of the visual state too, so fold it
         // into the hash or a format switch alone wouldn't force a redecode.
@@ -952,6 +1015,11 @@ impl GraphicsProcessor {
 
         self.write_tmem(dst_base * 2, src);
 
-        tracing::debug!(ram_base = format!("{ram_base:#010X}"), tmem_offset, entries, "LOADTLUT");
+        tracing::debug!(
+            ram_base = format!("{ram_base:#010X}"),
+            tmem_offset,
+            entries,
+            "LOADTLUT"
+        );
     }
 }

@@ -62,7 +62,10 @@ impl Header {
     }
 
     pub fn is_ntsc(&self) -> bool {
-        matches!(self.game_code[3], b'E' | b'B' | b'N' | b'J' | b'W' | b'K' | b'Q' | b'T')
+        matches!(
+            self.game_code[3],
+            b'E' | b'B' | b'N' | b'J' | b'W' | b'K' | b'Q' | b'T'
+        )
     }
 
     pub fn game_id(&self) -> String {
@@ -110,8 +113,15 @@ pub struct Apploader {
 }
 
 pub enum FstNode {
-    File { name: String, offset: u32, size: u32 },
-    Directory { name: String, children: Vec<FstNode> },
+    File {
+        name: String,
+        offset: u32,
+        size: u32,
+    },
+    Directory {
+        name: String,
+        children: Vec<FstNode>,
+    },
 }
 
 impl FstNode {
@@ -120,7 +130,13 @@ impl FstNode {
         let string_table = &fst[total_entries * 12..];
 
         let mut index = 1;
-        let children = Self::parse_dir(fst, string_table, &mut index, total_entries, file_offset_shift);
+        let children = Self::parse_dir(
+            fst,
+            string_table,
+            &mut index,
+            total_entries,
+            file_offset_shift,
+        );
 
         Self::Directory {
             name: String::new(),
@@ -128,12 +144,19 @@ impl FstNode {
         }
     }
 
-    fn parse_dir(fst: &[u8], strings: &[u8], index: &mut usize, end: usize, file_offset_shift: u32) -> Vec<Self> {
+    fn parse_dir(
+        fst: &[u8],
+        strings: &[u8],
+        index: &mut usize,
+        end: usize,
+        file_offset_shift: u32,
+    ) -> Vec<Self> {
         let mut entries = Vec::new();
         while *index < end {
             let base = *index * 12;
             let flags = fst[base];
-            let name_off = u32::from_be_bytes([0, fst[base + 1], fst[base + 2], fst[base + 3]]) as usize;
+            let name_off =
+                u32::from_be_bytes([0, fst[base + 1], fst[base + 2], fst[base + 3]]) as usize;
             let name = Self::read_cstr(strings, name_off);
             let offset = u32::from_be_bytes(fst[base + 4..base + 8].try_into().unwrap());
             let length = u32::from_be_bytes(fst[base + 8..base + 12].try_into().unwrap());

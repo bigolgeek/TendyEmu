@@ -4,7 +4,8 @@ use super::{Decoder, FLOAT_SIZE, selector};
 use crate::flipper::gx::constants::*;
 use crate::flipper::gx::jit::{ParserKey, TEXGEN_COUNT};
 use crate::flipper::gx::regs::{
-    DualTexGenReg, MatrixIndex0, MatrixIndex1, TexGenInputForm, TexGenProjection, TexGenReg, TexGenSrc,
+    DualTexGenReg, MatrixIndex0, MatrixIndex1, TexGenInputForm, TexGenProjection, TexGenReg,
+    TexGenSrc,
 };
 
 const NORMAL_EPSILON: f32 = 1e-10;
@@ -48,7 +49,9 @@ impl Decoder<'_> {
         }
 
         let index = self.stream_byte();
-        let mask = self.builder.iconst(Type::I32, MatrixIndex0::POS_MTX_IDX_MASK as u64);
+        let mask = self
+            .builder
+            .iconst(Type::I32, MatrixIndex0::POS_MTX_IDX_MASK as u64);
         self.builder.band(index, mask)
     }
 
@@ -60,7 +63,14 @@ impl Decoder<'_> {
         self.builder.iadd(base, offset)
     }
 
-    fn transform(&mut self, matrix: Value, stride: usize, rows: usize, columns: usize, input: Value) -> Value {
+    fn transform(
+        &mut self,
+        matrix: Value,
+        stride: usize,
+        rows: usize,
+        columns: usize,
+        input: Value,
+    ) -> Value {
         let mut products = [Value::NONE; AFFINE_ROWS];
 
         for row in 0..AFFINE_ROWS {
@@ -91,16 +101,30 @@ impl Decoder<'_> {
 
     pub(super) fn transform_position(&mut self, index: Value, position: Value) -> Value {
         let matrix = self.matrix(0, index, XF_POS_MTX_STRIDE);
-        self.transform(matrix, MATRIX_COLUMNS, AFFINE_ROWS, MATRIX_COLUMNS, position)
+        self.transform(
+            matrix,
+            MATRIX_COLUMNS,
+            AFFINE_ROWS,
+            MATRIX_COLUMNS,
+            position,
+        )
     }
 
     pub(super) fn transform_normal(&mut self, index: Value, normal: Value) -> Value {
         let mask = self.builder.iconst(Type::I32, NORMAL_MATRIX_COUNT - 1);
         let index = self.builder.band(index, mask);
         let matrix = self.matrix(XF_NRM_MTX_BASE, index, NORMAL_MATRIX_CELLS);
-        let transformed = self.transform(matrix, NORMAL_MATRIX_CELLS, AFFINE_ROWS, NORMAL_MATRIX_CELLS, normal);
+        let transformed = self.transform(
+            matrix,
+            NORMAL_MATRIX_CELLS,
+            AFFINE_ROWS,
+            NORMAL_MATRIX_CELLS,
+            normal,
+        );
 
-        let squared = self.builder.float_binary(Opcode::Fmul, transformed, transformed);
+        let squared = self
+            .builder
+            .float_binary(Opcode::Fmul, transformed, transformed);
         let mut length = self.builder.extract_lane(squared, 0);
 
         for lane in 1..NORMAL_MATRIX_CELLS as u32 {
@@ -112,7 +136,9 @@ impl Decoder<'_> {
         let epsilon = self.constant(NORMAL_EPSILON);
         let degenerate = self.builder.fcmp(FloatCondition::Lt, length, epsilon);
         let divisor = self.splat(length);
-        let normalized = self.builder.float_binary(Opcode::Fdiv, transformed, divisor);
+        let normalized = self
+            .builder
+            .float_binary(Opcode::Fdiv, transformed, divisor);
         let zero = self.constant(0.0);
         let zero = self.splat(zero);
         self.builder.select(degenerate, zero, normalized)
@@ -170,11 +196,18 @@ impl Decoder<'_> {
 
         let (coordinates, q) = match texgen.projection() {
             TexGenProjection::St => {
-                let coordinates = self.transform(matrix, MATRIX_COLUMNS, TEXTURE_ROWS, MATRIX_COLUMNS, input);
+                let coordinates =
+                    self.transform(matrix, MATRIX_COLUMNS, TEXTURE_ROWS, MATRIX_COLUMNS, input);
                 (coordinates, one)
             }
             TexGenProjection::Stq => {
-                let coordinates = self.transform(matrix, MATRIX_COLUMNS, PROJECTIVE_ROWS, MATRIX_COLUMNS, input);
+                let coordinates = self.transform(
+                    matrix,
+                    MATRIX_COLUMNS,
+                    PROJECTIVE_ROWS,
+                    MATRIX_COLUMNS,
+                    input,
+                );
                 let q = self.builder.extract_lane(coordinates, 2);
                 (coordinates, q)
             }
@@ -202,7 +235,13 @@ impl Decoder<'_> {
 
             let cell = XF_POST_MTX_BASE + dual.post_mtx_idx() as usize * POST_MATRIX_CELLS;
             let matrix = self.address(self.xf, (cell * FLOAT_SIZE) as u64);
-            let coordinates = self.transform(matrix, MATRIX_COLUMNS, AFFINE_ROWS, MATRIX_COLUMNS, coordinates);
+            let coordinates = self.transform(
+                matrix,
+                MATRIX_COLUMNS,
+                AFFINE_ROWS,
+                MATRIX_COLUMNS,
+                coordinates,
+            );
             let q = self.builder.extract_lane(coordinates, 2);
             (coordinates, q)
         } else {

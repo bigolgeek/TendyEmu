@@ -13,7 +13,11 @@ pub(super) fn answer(name: &str, query: &[u8], address: Ipv4Addr) -> Option<Vec<
         return None;
     }
 
-    assert_eq!(packet.authority_record_count(), 0, "unsupported DNS authority records");
+    assert_eq!(
+        packet.authority_record_count(),
+        0,
+        "unsupported DNS authority records"
+    );
     assert_eq!(
         packet.additional_record_count(),
         0,

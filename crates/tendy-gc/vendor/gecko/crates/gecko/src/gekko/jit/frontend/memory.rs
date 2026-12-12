@@ -6,12 +6,20 @@ use crate::system::{System, SystemId, WII};
 
 use super::{CONDITION_EQUAL, GekkoFrontend};
 
-pub(super) extern "C" fn store_byte<const SYSTEM: SystemId>(system: &mut System<SYSTEM>, address: u32, value: u32) {
+pub(super) extern "C" fn store_byte<const SYSTEM: SystemId>(
+    system: &mut System<SYSTEM>,
+    address: u32,
+    value: u32,
+) {
     system.store_byte(address, value);
     system.request_jit_exit_if_needed();
 }
 
-pub(super) extern "C" fn refill<const SYSTEM: SystemId>(system: &mut System<SYSTEM>, address: u32, size: u32) {
+pub(super) extern "C" fn refill<const SYSTEM: SystemId>(
+    system: &mut System<SYSTEM>,
+    address: u32,
+    size: u32,
+) {
     system.read_u8(address);
 
     if size > 1 {
@@ -23,7 +31,9 @@ pub(super) extern "C" fn refill<const SYSTEM: SystemId>(system: &mut System<SYST
 
 impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
     pub(super) fn prepare_memory(&self, builder: &mut FunctionBuilder, address: Value, size: u32) {
-        let Some(ready) = self.cache_ready else { return };
+        let Some(ready) = self.cache_ready else {
+            return;
+        };
 
         let ready = builder.iconst(Type::I64, ready as u64);
         let alias_mask = builder.iconst(Type::I32, !crate::mmio::PHYS_MASK as u64);
@@ -137,16 +147,26 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
         }
     }
 
-    pub(super) fn memory(&mut self, builder: &mut FunctionBuilder, instruction: Instruction, pc: u32) -> bool {
+    pub(super) fn memory(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        instruction: Instruction,
+        pc: u32,
+    ) -> bool {
         let operation = instruction.opcode();
 
-        if matches!(operation, opcode::LSWI | opcode::LSWX | opcode::STSWI | opcode::STSWX) {
+        if matches!(
+            operation,
+            opcode::LSWI | opcode::LSWX | opcode::STSWI | opcode::STSWX
+        ) {
             self.string_memory(builder, instruction, pc);
             return true;
         }
 
         let (size, load, floating, signed, reverse, update) = match operation {
-            opcode::LWZ | opcode::LWZX | opcode::LWARX | opcode::ECIWX => (4, true, false, false, false, false),
+            opcode::LWZ | opcode::LWZX | opcode::LWARX | opcode::ECIWX => {
+                (4, true, false, false, false, false)
+            }
             opcode::LWZU | opcode::LWZUX => (4, true, false, false, false, true),
             opcode::LBZ | opcode::LBZX => (1, true, false, false, false, false),
             opcode::LBZU | opcode::LBZUX => (1, true, false, false, false, true),
@@ -154,7 +174,9 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
             opcode::LHZU | opcode::LHZUX => (2, true, false, false, false, true),
             opcode::LHA | opcode::LHAX => (2, true, false, true, false, false),
             opcode::LHAU | opcode::LHAUX => (2, true, false, true, false, true),
-            opcode::STW | opcode::STWX | opcode::STWCX_DOT | opcode::ECOWX => (4, false, false, false, false, false),
+            opcode::STW | opcode::STWX | opcode::STWCX_DOT | opcode::ECOWX => {
+                (4, false, false, false, false, false)
+            }
             opcode::STWU | opcode::STWUX => (4, false, false, false, false, true),
             opcode::STB | opcode::STBX => (1, false, false, false, false, false),
             opcode::STBU | opcode::STBUX => (1, false, false, false, false, true),
@@ -217,7 +239,8 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
             self.prepare_memory(builder, address, size);
 
             if load {
-                let bits = builder.load(if size == 8 { Type::I64 } else { Type::I32 }, size, address);
+                let bits =
+                    builder.load(if size == 8 { Type::I64 } else { Type::I32 }, size, address);
                 let value = if floating {
                     if size == 4 {
                         let single = builder.float_unary(Opcode::Bitcast, Type::F32, bits);
@@ -258,14 +281,19 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
                 } else {
                     let value = builder.get_state(self.registers.general[register]);
 
-                    if reverse { builder.bswap(value, size) } else { value }
+                    if reverse {
+                        builder.bswap(value, size)
+                    } else {
+                        value
+                    }
                 };
 
                 // Fucking Homebrew Channel
                 if size == 1 {
                     let alias_mask = builder.iconst(Type::I32, !crate::mmio::PHYS_MASK as u64);
                     let alias = builder.band(address, alias_mask);
-                    let uncached_alias = builder.iconst(Type::I32, crate::mmio::constants::UNCACHED_ALIAS as u64);
+                    let uncached_alias =
+                        builder.iconst(Type::I32, crate::mmio::constants::UNCACHED_ALIAS as u64);
                     let uncached = builder.icmp(Condition::Eq, alias, uncached_alias);
                     let physical_mask = builder.iconst(Type::I32, crate::mmio::PHYS_MASK as u64);
                     let physical = builder.band(address, physical_mask);
@@ -284,7 +312,8 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
 
                     builder.call_if(uncached, self.runtime.store_byte, &[address, value]);
                     if update {
-                        builder.set_state(self.registers.general[instruction.ra() as usize], address);
+                        builder
+                            .set_state(self.registers.general[instruction.ra() as usize], address);
                     }
                     let next = builder.iconst(Type::I32, pc.wrapping_add(4) as u64);
                     self.set_next_pc(builder, next);

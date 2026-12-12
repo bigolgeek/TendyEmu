@@ -22,7 +22,11 @@ pub(super) fn dns(name: &str, query: &[u8]) -> Option<Vec<u8>> {
 }
 
 // Return a UDP response payload or None to forward the UDP packet through the host.
-pub(super) fn udp(source: SocketAddrV4, destination: SocketAddrV4, request: &[u8]) -> Option<Vec<u8>> {
+pub(super) fn udp(
+    source: SocketAddrV4,
+    destination: SocketAddrV4,
+    request: &[u8],
+) -> Option<Vec<u8>> {
     gamespy::udp(source, destination, request)
 }
 

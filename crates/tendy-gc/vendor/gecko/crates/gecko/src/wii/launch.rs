@@ -1,8 +1,12 @@
 use super::Wii;
 use crate::hollywood::ipc::{IOS_IOCTL, IOS_IOCTLV, IOS_OPEN};
 use crate::hollywood::regs::PpcMsg;
-use crate::hollywood::starlet::hle::di::{DI_RET_OK, IOCTL_DVD_LOW_OPEN_PARTITION, IOCTL_DVD_READ_DISC_ID};
-use crate::hollywood::starlet::hle::es::{IOCTL_GET_NUM_TICKET_VIEWS, IOCTL_GET_TICKET_VIEWS, IOCTL_LAUNCH};
+use crate::hollywood::starlet::hle::di::{
+    DI_RET_OK, IOCTL_DVD_LOW_OPEN_PARTITION, IOCTL_DVD_READ_DISC_ID,
+};
+use crate::hollywood::starlet::hle::es::{
+    IOCTL_GET_NUM_TICKET_VIEWS, IOCTL_GET_TICKET_VIEWS, IOCTL_LAUNCH,
+};
 use crate::mmio::traits::{MmioAccess, WriteMask};
 use crate::mmio::virt_to_phys;
 use std::mem::offset_of;
@@ -76,7 +80,10 @@ pub(super) fn reload_ios(emu: &mut Wii, title_id: u64) {
     launch.launch_title(fd);
     Wii::handshake_ios(emu);
 
-    tracing::info!(title_id = format!("{title_id:016X}"), "IOS reloaded for the disc title");
+    tracing::info!(
+        title_id = format!("{title_id:016X}"),
+        "IOS reloaded for the disc title"
+    );
 }
 
 pub(super) fn open_disc_partition(emu: &mut Wii, partition_offset: u64) {
@@ -103,7 +110,10 @@ impl<'a> Launch<'a> {
 
         let result = self.request(IOS_OPEN, 0, [self.address(DEVICE_PATH), OPEN_NONE, 0, 0, 0]);
         let Ok(fd) = u32::try_from(result) else {
-            panic!("IOS refused to open {} for the launch: {result}", device.escape_ascii());
+            panic!(
+                "IOS refused to open {} for the launch: {result}",
+                device.escape_ascii()
+            );
         };
 
         fd
@@ -115,7 +125,10 @@ impl<'a> Launch<'a> {
             self.vector(TICKET_VIEW_COUNT, TICKET_VIEW_COUNT_SIZE),
         ];
         let result = self.ioctlv(fd, IOCTL_GET_NUM_TICKET_VIEWS, &vectors, 1);
-        assert_eq!(result, ES_OK, "ES rejected GetNumTicketViews for the IOS reload");
+        assert_eq!(
+            result, ES_OK,
+            "ES rejected GetNumTicketViews for the IOS reload"
+        );
 
         let count = self.read(TICKET_VIEW_COUNT);
         assert!(
@@ -133,7 +146,10 @@ impl<'a> Launch<'a> {
             self.vector(TICKET_VIEWS, count * TICKET_VIEW_SIZE),
         ];
         let result = self.ioctlv(fd, IOCTL_GET_TICKET_VIEWS, &vectors, 2);
-        assert_eq!(result, ES_OK, "ES rejected GetTicketViews for the IOS reload");
+        assert_eq!(
+            result, ES_OK,
+            "ES rejected GetTicketViews for the IOS reload"
+        );
     }
 
     fn launch_title(&mut self, fd: u32) {
@@ -143,7 +159,13 @@ impl<'a> Launch<'a> {
         ];
         self.write(VECTORS, &vectors);
 
-        let arguments = [IOCTL_LAUNCH, vectors.len() as u32, 0, self.address(VECTORS), 0];
+        let arguments = [
+            IOCTL_LAUNCH,
+            vectors.len() as u32,
+            0,
+            self.address(VECTORS),
+            0,
+        ];
         self.submit(IOS_IOCTLV, fd, arguments);
     }
 
@@ -159,7 +181,10 @@ impl<'a> Launch<'a> {
         ];
         let result = self.request(IOS_IOCTL, fd, arguments);
 
-        assert_eq!(result, DI_RET_OK, "DI rejected ReadDiscID for the disc launch");
+        assert_eq!(
+            result, DI_RET_OK,
+            "DI rejected ReadDiscID for the disc launch"
+        );
     }
 
     fn open_partition(&mut self, fd: u32, partition_offset: u64) {
@@ -214,7 +239,9 @@ impl<'a> Launch<'a> {
 
         Wii::acknowledge_ipc(
             self.emu,
-            Wii::ipc_control().with_arm_response(true).with_ack_response(true),
+            Wii::ipc_control()
+                .with_arm_response(true)
+                .with_ack_response(true),
             "IOS did not accept the launch acknowledgement",
         );
 
@@ -236,9 +263,11 @@ impl<'a> Launch<'a> {
             .with_execute(true)
             .write(self.emu, WriteMask::FULL_U32);
 
-        Wii::wait_for_starlet(self.emu, "IOS did not acknowledge the launch request", |emu| {
-            emu.hollywood.ipc.ppcctrl.arm_post_ack()
-        });
+        Wii::wait_for_starlet(
+            self.emu,
+            "IOS did not acknowledge the launch request",
+            |emu| emu.hollywood.ipc.ppcctrl.arm_post_ack(),
+        );
         Wii::ipc_control()
             .with_arm_post_ack(true)
             .write(self.emu, WriteMask::FULL_U32);

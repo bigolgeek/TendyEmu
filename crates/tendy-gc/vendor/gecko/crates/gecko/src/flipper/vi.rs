@@ -168,7 +168,9 @@ impl VideoInterface {
     fn even_field_active_half_lines(&self) -> (u32, u32) {
         let equ = self.vtr.equalization_pulse() as u32;
         let acv = self.vtr.active_video() as u32;
-        let start = self.half_lines_per_odd_field() + 3 * equ + self.vte.pre_blanking_in_half_lines() as u32;
+        let start = self.half_lines_per_odd_field()
+            + 3 * equ
+            + self.vte.pre_blanking_in_half_lines() as u32;
         (start, start + 2 * acv)
     }
 
@@ -211,7 +213,8 @@ impl VideoInterface {
             self.ticks_last_line_start = cycles;
         }
 
-        self.dpv.set_vertical_count((1 + self.half_line_count / 2) as u16);
+        self.dpv
+            .set_vertical_count((1 + self.half_line_count / 2) as u16);
 
         let hl_width = self.htr0.halfline_width() as u32;
         let current_vct = 1 + self.half_line_count / 2;
@@ -225,7 +228,8 @@ impl VideoInterface {
                     } else {
                         0
                     };
-                    if current_vct == $di.vertical_count() as u32 && current_parity == target_parity {
+                    if current_vct == $di.vertical_count() as u32 && current_parity == target_parity
+                    {
                         $di.set_interrupt(true);
                     }
                 }

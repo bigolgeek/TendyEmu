@@ -15,7 +15,11 @@ impl FramePacer {
         self.deadline = None;
     }
 
-    pub fn frame_delay<const SYSTEM: SystemId>(&mut self, sys: &System<SYSTEM>, start_cycles: u64) -> Duration {
+    pub fn frame_delay<const SYSTEM: SystemId>(
+        &mut self,
+        sys: &System<SYSTEM>,
+        start_cycles: u64,
+    ) -> Duration {
         if sys.audio_sink.has_buffered_audio() {
             self.reset();
             return Duration::ZERO;
@@ -28,7 +32,11 @@ impl FramePacer {
     fn advance(&mut self, emulated: Duration) -> Duration {
         let now = Instant::now();
         let deadline = self.deadline.map_or(now, |previous| previous + emulated);
-        let deadline = if now > deadline + MAX_LAG { now } else { deadline };
+        let deadline = if now > deadline + MAX_LAG {
+            now
+        } else {
+            deadline
+        };
 
         self.deadline = Some(deadline);
         deadline.saturating_duration_since(now)

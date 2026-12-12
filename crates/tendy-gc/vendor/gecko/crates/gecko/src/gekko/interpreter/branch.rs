@@ -3,7 +3,10 @@ use crate::gekko::instruction::{Instruction, opcode};
 use crate::system::{System, SystemId};
 
 #[inline(always)]
-pub fn branch<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
+pub fn branch<const OP: usize, const SYSTEM: SystemId>(
+    ctx: &mut System<SYSTEM>,
+    instr: Instruction,
+) {
     ctx.scheduler.cycles += crate::gekko::cycles::cycles_for_op(OP) as u64;
     match OP {
         opcode::BX => {
@@ -45,7 +48,8 @@ pub fn branch<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>,
         }
         opcode::BCCTRX => {
             let bo = instr.bo();
-            let condition = (bo & 0x10) != 0 || (ctx.gekko.cr.get_bit(instr.bi()) == ((bo & 0x08) != 0));
+            let condition =
+                (bo & 0x10) != 0 || (ctx.gekko.cr.get_bit(instr.bi()) == ((bo & 0x08) != 0));
             if condition {
                 ctx.gekko.nia = ctx.gekko.spr.ctr & !3;
             }

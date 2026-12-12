@@ -33,7 +33,11 @@ pub(crate) fn vec_len<const SYS: SystemId>(mmio: &Mmio<SYS>, vec_ptr: u32, idx: 
 }
 
 /// Whether the ioctlv vectors have exactly the lengths in `lens`.
-pub(crate) fn vec_lens_match<const SYS: SystemId>(mmio: &Mmio<SYS>, vec_ptr: u32, lens: &[u32]) -> bool {
+pub(crate) fn vec_lens_match<const SYS: SystemId>(
+    mmio: &Mmio<SYS>,
+    vec_ptr: u32,
+    lens: &[u32],
+) -> bool {
     (0..)
         .zip(lens)
         .all(|(idx, &len)| self::vec_len(mmio, vec_ptr, idx) == len)
@@ -69,7 +73,12 @@ pub trait IosDevice: Send {
     }
 
     fn seek(&mut self, ctx: &mut DeviceContext<'_>, offset: i32, whence: i32) -> i32 {
-        tracing::warn!(device = &ctx.device_path, offset, whence, "IOS_Seek: unimplemented");
+        tracing::warn!(
+            device = &ctx.device_path,
+            offset,
+            whence,
+            "IOS_Seek: unimplemented"
+        );
         0
     }
 
@@ -94,7 +103,14 @@ pub trait IosDevice: Send {
         IPC_EINVAL
     }
 
-    fn ioctlv(&mut self, ctx: &mut DeviceContext<'_>, cmd: u32, in_count: u32, io_count: u32, vec_ptr: u32) -> i32 {
+    fn ioctlv(
+        &mut self,
+        ctx: &mut DeviceContext<'_>,
+        cmd: u32,
+        in_count: u32,
+        io_count: u32,
+        vec_ptr: u32,
+    ) -> i32 {
         tracing::warn!(
             device = &ctx.device_path,
             cmd = format!("{cmd:#010X}"),
@@ -112,7 +128,10 @@ pub trait IosDevice: Send {
 
     fn save_state(&mut self, _w: &mut crate::savestate::StateWriter) {}
 
-    fn load_state(&mut self, _r: &mut crate::savestate::StateReader<'_>) -> Result<(), crate::savestate::StateError> {
+    fn load_state(
+        &mut self,
+        _r: &mut crate::savestate::StateReader<'_>,
+    ) -> Result<(), crate::savestate::StateError> {
         Ok(())
     }
 

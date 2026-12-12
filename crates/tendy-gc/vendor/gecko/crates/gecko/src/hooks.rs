@@ -120,7 +120,13 @@ pub trait Host<const SYSTEM: SystemId> {
     fn on_cpu_post(&mut self, emu: &mut System<SYSTEM>);
 
     /// Called before a bus read. Return Some(val) to override the read value.
-    fn on_bus_read_pre(&mut self, emu: &mut System<SYSTEM>, virt_addr: u32, phys_addr: u32, size: u8) -> Option<u32>;
+    fn on_bus_read_pre(
+        &mut self,
+        emu: &mut System<SYSTEM>,
+        virt_addr: u32,
+        phys_addr: u32,
+        size: u8,
+    ) -> Option<u32>;
 
     /// Called after a bus read completes. Returns the (possibly modified) value.
     fn on_bus_read_post(
@@ -143,5 +149,12 @@ pub trait Host<const SYSTEM: SystemId> {
     ) -> u32;
 
     /// Called after a bus write completes.
-    fn on_bus_write_post(&mut self, emu: &mut System<SYSTEM>, virt_addr: u32, phys_addr: u32, size: u8, value: u32);
+    fn on_bus_write_post(
+        &mut self,
+        emu: &mut System<SYSTEM>,
+        virt_addr: u32,
+        phys_addr: u32,
+        size: u8,
+        value: u32,
+    );
 }

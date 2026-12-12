@@ -4,7 +4,8 @@ pub const GCN_BANNER_WIDTH: u32 = 96;
 pub const GCN_BANNER_HEIGHT: u32 = 32;
 
 const GCN_PIXELS_OFFSET: usize = 0x20;
-const GCN_PIXELS_END: usize = GCN_PIXELS_OFFSET + (GCN_BANNER_WIDTH * GCN_BANNER_HEIGHT * 2) as usize;
+const GCN_PIXELS_END: usize =
+    GCN_PIXELS_OFFSET + (GCN_BANNER_WIDTH * GCN_BANNER_HEIGHT * 2) as usize;
 const WII_IMET_MAGIC_OFFSET: usize = 0x40;
 const WII_U8_OFFSET: usize = 0x600;
 const U8_MAGIC: [u8; 4] = [0x55, 0xAA, 0x38, 0x2D];
@@ -85,7 +86,9 @@ fn decode_gcn(buf: &[u8], decode: TextureDecoder) -> Option<Banner> {
 }
 
 fn decode_wii(buf: &[u8], decode: TextureDecoder) -> Option<Banner> {
-    if buf.len() < WII_U8_OFFSET + 32 || &buf[WII_IMET_MAGIC_OFFSET..WII_IMET_MAGIC_OFFSET + 4] != b"IMET" {
+    if buf.len() < WII_U8_OFFSET + 32
+        || &buf[WII_IMET_MAGIC_OFFSET..WII_IMET_MAGIC_OFFSET + 4] != b"IMET"
+    {
         tracing::warn!("wii banner: outer layout / IMET magic missing");
         return None;
     }
@@ -112,7 +115,8 @@ fn strip_imd5_and_lz77(banner_bin: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
 
-    let decompressed_size = (lz77[5] as usize) | ((lz77[6] as usize) << 8) | ((lz77[7] as usize) << 16);
+    let decompressed_size =
+        (lz77[5] as usize) | ((lz77[6] as usize) << 8) | ((lz77[7] as usize) << 16);
     let inner = self::lz77_decompress(&lz77[8..], decompressed_size);
     if inner.is_none() {
         tracing::warn!("wii banner: LZ77 decompress failed");
@@ -134,7 +138,10 @@ fn find_file(fst: &[u8], name: &str, shift: u32) -> Option<(usize, usize)> {
         let name_off = self::u24_be(fst, base + 1)? as usize;
         if self::read_cstr_at(strings, name_off)?.eq_ignore_ascii_case(name) {
             let offset = (self::u32_be(fst, base + 4)? as u64) << shift;
-            return Some((usize::try_from(offset).ok()?, self::u32_be(fst, base + 8)? as usize));
+            return Some((
+                usize::try_from(offset).ok()?,
+                self::u32_be(fst, base + 8)? as usize,
+            ));
         }
     }
 
@@ -182,11 +189,16 @@ fn decode_largest_tpl(archive: &[u8], decode: TextureDecoder) -> Option<Banner> 
 
         let offset = self::u32_be(archive, base + 4)? as usize;
         let size = self::u32_be(archive, base + 8)? as usize;
-        let Some(tpl) = offset.checked_add(size).and_then(|end| archive.get(offset..end)) else {
+        let Some(tpl) = offset
+            .checked_add(size)
+            .and_then(|end| archive.get(offset..end))
+        else {
             continue;
         };
 
-        let Some(count) = self::u32_be(tpl, 4) else { continue };
+        let Some(count) = self::u32_be(tpl, 4) else {
+            continue;
+        };
         if count as usize > tpl.len() / 8 {
             continue;
         }
@@ -204,7 +216,11 @@ fn decode_largest_tpl(archive: &[u8], decode: TextureDecoder) -> Option<Banner> 
 
             let (width, height) = (texture.width, texture.height);
             if let Some(rgba) = decode(texture) {
-                best = Some(Banner { width, height, rgba });
+                best = Some(Banner {
+                    width,
+                    height,
+                    rgba,
+                });
             }
         }
     }
@@ -287,7 +303,8 @@ fn parse_palette(tpl: &[u8], offset: usize) -> Option<Palette<'_>> {
         return None;
     }
 
-    let count = u16::from_be_bytes(tpl.get(offset..offset.checked_add(2)?)?.try_into().ok()?) as usize;
+    let count =
+        u16::from_be_bytes(tpl.get(offset..offset.checked_add(2)?)?.try_into().ok()?) as usize;
     let format = self::u32_be(tpl, offset.checked_add(4)?)?;
     let start = self::u32_be(tpl, offset.checked_add(8)?)? as usize;
     if count == 0 {

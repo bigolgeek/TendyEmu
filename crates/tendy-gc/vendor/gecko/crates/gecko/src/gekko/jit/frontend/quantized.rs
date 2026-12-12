@@ -79,7 +79,8 @@ impl GqrTables {
 
         for (index, gqr) in gqrs.into_iter().enumerate() {
             let shift = index as u32 * ID_BITS;
-            load_ids |= self.id(index * 2, ((gqr >> LOAD_FIELDS_SHIFT) & FIELDS_MASK) as u16) << shift;
+            load_ids |=
+                self.id(index * 2, ((gqr >> LOAD_FIELDS_SHIFT) & FIELDS_MASK) as u16) << shift;
             store_ids |= self.id(index * 2 + 1, (gqr & FIELDS_MASK) as u16) << shift;
         }
 
@@ -106,7 +107,10 @@ impl GqrTables {
     }
 }
 
-pub(super) extern "C" fn refresh_gqr_ids<const SYSTEM: SystemId>(system: &mut System<SYSTEM>, tables: u64) {
+pub(super) extern "C" fn refresh_gqr_ids<const SYSTEM: SystemId>(
+    system: &mut System<SYSTEM>,
+    tables: u64,
+) {
     let tables = unsafe { &*(tables as usize as *const RefCell<GqrTables>) };
     tables.borrow_mut().refresh(&mut system.gekko);
 }
@@ -120,7 +124,12 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
         self.gqr_tables.borrow_mut().last = None;
     }
 
-    pub(super) fn prepare_quantized(&self, memory: &dyn GuestMem, instruction: Instruction, at: CodeLocation) {
+    pub(super) fn prepare_quantized(
+        &self,
+        memory: &dyn GuestMem,
+        instruction: Instruction,
+        at: CodeLocation,
+    ) {
         if self.specialized && at.pc == self.block.start_pc {
             self.scan_pairs(memory, at.pc);
         }
@@ -184,7 +193,10 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
             let id = builder.lshr(ids, shift);
             let mask = builder.iconst(Type::I64, ID_MASK);
             let id = builder.band(id, mask);
-            let shift = builder.iconst(Type::I64, (SPECIALIZATION_SHIFT + position as u32 * ID_BITS) as u64);
+            let shift = builder.iconst(
+                Type::I64,
+                (SPECIALIZATION_SHIFT + position as u32 * ID_BITS) as u64,
+            );
             let id = builder.shl(id, shift);
             target = builder.bor(target, id);
         }
@@ -193,12 +205,20 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
     }
 
     pub(super) fn refresh_gqr_ids_call(&self, builder: &mut FunctionBuilder) {
-        let tables = builder.iconst(Type::I64, std::ptr::from_ref(self.gqr_tables.as_ref()) as u64);
+        let tables = builder.iconst(
+            Type::I64,
+            std::ptr::from_ref(self.gqr_tables.as_ref()) as u64,
+        );
 
         builder.call(self.runtime.refresh_gqr_ids, &[tables]);
     }
 
-    pub(super) fn quantized(&mut self, builder: &mut FunctionBuilder, instruction: Instruction, at: CodeLocation) {
+    pub(super) fn quantized(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        instruction: Instruction,
+        at: CodeLocation,
+    ) {
         let packed = at.quantization.expect("quantization specialization");
 
         self.guard_floating_point(builder);
@@ -222,7 +242,11 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
         let fields = self.gqr_tables.borrow().values[pair][id as usize];
         let format = (fields & FORMAT_MASK) as u8;
         let scale = ((fields >> SCALE_SHIFT) & SCALE_MASK) as usize;
-        let factor = if load { DEQUANT_TABLE[scale] } else { QUANT_TABLE[scale] };
+        let factor = if load {
+            DEQUANT_TABLE[scale]
+        } else {
+            QUANT_TABLE[scale]
+        };
         let factor_bits = builder.iconst(Type::I32, factor.to_bits() as u64);
         let factor = builder.float_unary(Opcode::Bitcast, Type::F32, factor_bits);
         let size = quant_element_size(format);

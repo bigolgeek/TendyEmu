@@ -82,7 +82,10 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
 
         self.gekko.pc = base | IRQ_DECREMENTER;
 
-        tracing::debug!(addr = format!("{:08X}", self.gekko.pc), "decrementer IRQ triggered");
+        tracing::debug!(
+            addr = format!("{:08X}", self.gekko.pc),
+            "decrementer IRQ triggered"
+        );
     }
 
     pub fn cause_trap_exception(&mut self) {
@@ -94,7 +97,8 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
 
         self.gekko.spr.srr0 = Srr0::from(self.gekko.cia);
         // SRR1: MSR bits 0, 5-9, 16-31 preserved; bit 14 (TRAP) set
-        self.gekko.spr.srr1 = chapa::extract_bits!(self.gekko.msr; 0, 5..=9, 16..=31).raw() | (1 << (31 - 14));
+        self.gekko.spr.srr1 =
+            chapa::extract_bits!(self.gekko.msr; 0, 5..=9, 16..=31).raw() | (1 << (31 - 14));
 
         self.gekko.msr = self
             .gekko
@@ -115,7 +119,10 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
 
         self.gekko.nia = base | IRQ_PROGRAM;
 
-        tracing::debug!(addr = format!("{:08X}", self.gekko.nia), "trap exception triggered");
+        tracing::debug!(
+            addr = format!("{:08X}", self.gekko.nia),
+            "trap exception triggered"
+        );
     }
 
     /// Raise a Floating-Point Unavailable exception (0x00800).
@@ -173,7 +180,8 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
 
         self.gekko.spr.srr0 = Srr0::from(self.gekko.cia);
         // SRR1[11] = floating-point enabled exception indicator
-        self.gekko.spr.srr1 = chapa::extract_bits!(self.gekko.msr; 0, 5..=9, 16..=31).raw() | (1 << (31 - 11));
+        self.gekko.spr.srr1 =
+            chapa::extract_bits!(self.gekko.msr; 0, 5..=9, 16..=31).raw() | (1 << (31 - 11));
 
         self.gekko.msr = self
             .gekko
@@ -263,6 +271,9 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
 
         self.gekko.nia = base | IRQ_SYSTEM_CALL;
 
-        tracing::debug!(addr = format!("{:08X}", self.gekko.nia), "system call IRQ triggered");
+        tracing::debug!(
+            addr = format!("{:08X}", self.gekko.nia),
+            "system call IRQ triggered"
+        );
     }
 }

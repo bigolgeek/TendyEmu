@@ -79,7 +79,14 @@ impl IosDevice for FileSystem {
         }
     }
 
-    fn ioctlv(&mut self, ctx: &mut DeviceContext<'_>, cmd: u32, in_count: u32, io_count: u32, vec_ptr: u32) -> i32 {
+    fn ioctlv(
+        &mut self,
+        ctx: &mut DeviceContext<'_>,
+        cmd: u32,
+        in_count: u32,
+        io_count: u32,
+        vec_ptr: u32,
+    ) -> i32 {
         match cmd {
             IOCTL_READ_DIR => self.read_dir(ctx, in_count, io_count, vec_ptr),
             IOCTL_GET_USAGE => self.get_usage(ctx, in_count, io_count, vec_ptr),
@@ -104,7 +111,8 @@ impl FileSystem {
             return FS_EINVAL;
         }
 
-        let Some(path) = self::read_guest_path(ctx, in_ptr + FS_ATTR_PATH_OFFSET, FS_MAX_PATH) else {
+        let Some(path) = self::read_guest_path(ctx, in_ptr + FS_ATTR_PATH_OFFSET, FS_MAX_PATH)
+        else {
             return FS_EINVAL;
         };
 
@@ -128,7 +136,13 @@ impl FileSystem {
         0
     }
 
-    fn read_dir(&self, ctx: &mut DeviceContext<'_>, in_count: u32, io_count: u32, vec_ptr: u32) -> i32 {
+    fn read_dir(
+        &self,
+        ctx: &mut DeviceContext<'_>,
+        in_count: u32,
+        io_count: u32,
+        vec_ptr: u32,
+    ) -> i32 {
         let with_names = match (in_count, io_count) {
             (1, 1) => false,
             (2, 2) => true,
@@ -231,7 +245,9 @@ impl FileSystem {
 
         let returned_count = entries.len().min(max_entries as usize);
         {
-            let out = ctx.mmio.phys_slice_mut(names_ptr, required_names_len as usize);
+            let out = ctx
+                .mmio
+                .phys_slice_mut(names_ptr, required_names_len as usize);
             self::write_dir_names(out, &entries[..returned_count]);
         }
         ctx.mmio.phys_write_u32(count_ptr, returned_count as u32);
@@ -247,14 +263,24 @@ impl FileSystem {
         0
     }
 
-    fn get_attr(&self, ctx: &mut DeviceContext<'_>, in_ptr: u32, in_len: u32, out_ptr: u32, out_len: u32) -> i32 {
+    fn get_attr(
+        &self,
+        ctx: &mut DeviceContext<'_>,
+        in_ptr: u32,
+        in_len: u32,
+        out_ptr: u32,
+        out_len: u32,
+    ) -> i32 {
         if (in_len as usize) < FS_MAX_PATH || (out_len as usize) < FS_CREATE_INPUT_LEN {
             tracing::warn!(in_len, out_len, "FS_GetAttr: invalid buffer size");
             return FS_EINVAL;
         }
 
         let Some(path) = self::read_guest_path(ctx, in_ptr, FS_MAX_PATH) else {
-            tracing::warn!(in_ptr = format!("{in_ptr:#010X}"), "FS_GetAttr: invalid path");
+            tracing::warn!(
+                in_ptr = format!("{in_ptr:#010X}"),
+                "FS_GetAttr: invalid path"
+            );
             return FS_EINVAL;
         };
 
@@ -292,20 +318,34 @@ impl FileSystem {
         let free_clusters = FS_STATS_USABLE_CLUSTERS - used_clusters;
         let free_inodes = FS_STATS_TOTAL_INODES - used_inodes;
 
-        ctx.mmio.phys_write_u32(out_ptr + 0x00, FS_USAGE_CLUSTER_SIZE as u32);
+        ctx.mmio
+            .phys_write_u32(out_ptr + 0x00, FS_USAGE_CLUSTER_SIZE as u32);
         ctx.mmio.phys_write_u32(out_ptr + 0x04, free_clusters);
         ctx.mmio.phys_write_u32(out_ptr + 0x08, used_clusters);
         ctx.mmio.phys_write_u32(out_ptr + 0x0C, 0); // bad clusters
-        ctx.mmio.phys_write_u32(out_ptr + 0x10, FS_STATS_RESERVED_CLUSTERS);
+        ctx.mmio
+            .phys_write_u32(out_ptr + 0x10, FS_STATS_RESERVED_CLUSTERS);
         ctx.mmio.phys_write_u32(out_ptr + 0x14, free_inodes);
         ctx.mmio.phys_write_u32(out_ptr + 0x18, used_inodes);
 
-        tracing::debug!(free_clusters, used_clusters, free_inodes, used_inodes, "FS_GetStats");
+        tracing::debug!(
+            free_clusters,
+            used_clusters,
+            free_inodes,
+            used_inodes,
+            "FS_GetStats"
+        );
 
         0
     }
 
-    fn get_usage(&self, ctx: &mut DeviceContext<'_>, in_count: u32, io_count: u32, vec_ptr: u32) -> i32 {
+    fn get_usage(
+        &self,
+        ctx: &mut DeviceContext<'_>,
+        in_count: u32,
+        io_count: u32,
+        vec_ptr: u32,
+    ) -> i32 {
         if in_count != 1 || io_count != 2 {
             tracing::warn!(in_count, io_count, "FS_GetUsage: unexpected vector counts");
             return FS_EINVAL;
@@ -339,9 +379,10 @@ impl FileSystem {
 
         let host_path = host::nand_to_host(&self.host_root, &path);
         let (used_clusters, used_inodes) = match self::path_usage(&host_path) {
-            Ok((used_clusters, used_inodes)) => {
-                (self::saturating_u32(used_clusters), self::saturating_u32(used_inodes))
-            }
+            Ok((used_clusters, used_inodes)) => (
+                self::saturating_u32(used_clusters),
+                self::saturating_u32(used_inodes),
+            ),
             Err(err) => {
                 tracing::warn!(
                     %path,
@@ -374,7 +415,10 @@ impl FileSystem {
         }
 
         let Some(path) = self::read_guest_path(ctx, in_ptr, FS_MAX_PATH) else {
-            tracing::warn!(in_ptr = format!("{in_ptr:#010X}"), "FS_Delete: invalid path");
+            tracing::warn!(
+                in_ptr = format!("{in_ptr:#010X}"),
+                "FS_Delete: invalid path"
+            );
             return FS_EINVAL;
         };
 
@@ -406,7 +450,10 @@ impl FileSystem {
         }
 
         let Some(src_path) = self::read_guest_path(ctx, in_ptr, FS_MAX_PATH) else {
-            tracing::warn!(in_ptr = format!("{in_ptr:#010X}"), "FS_Rename: invalid source path");
+            tracing::warn!(
+                in_ptr = format!("{in_ptr:#010X}"),
+                "FS_Rename: invalid source path"
+            );
             return FS_EINVAL;
         };
         let dst_ptr = in_ptr + FS_MAX_PATH as u32;
@@ -488,8 +535,12 @@ impl FileSystem {
             return FS_EINVAL;
         }
 
-        let Some(path) = self::read_guest_path(ctx, in_ptr + FS_CREATE_PATH_OFFSET, FS_MAX_PATH) else {
-            tracing::warn!(in_ptr = format!("{in_ptr:#010X}"), "FS_CreateDir: invalid path");
+        let Some(path) = self::read_guest_path(ctx, in_ptr + FS_CREATE_PATH_OFFSET, FS_MAX_PATH)
+        else {
+            tracing::warn!(
+                in_ptr = format!("{in_ptr:#010X}"),
+                "FS_CreateDir: invalid path"
+            );
             return FS_EINVAL;
         };
 
@@ -525,13 +576,21 @@ impl FileSystem {
             return FS_EINVAL;
         }
 
-        let Some(path) = self::read_guest_path(ctx, in_ptr + FS_CREATE_PATH_OFFSET, FS_MAX_PATH) else {
-            tracing::warn!(in_ptr = format!("{in_ptr:#010X}"), "FS_CreateFile: invalid path");
+        let Some(path) = self::read_guest_path(ctx, in_ptr + FS_CREATE_PATH_OFFSET, FS_MAX_PATH)
+        else {
+            tracing::warn!(
+                in_ptr = format!("{in_ptr:#010X}"),
+                "FS_CreateFile: invalid path"
+            );
             return FS_EINVAL;
         };
 
         let host_path = host::nand_to_host(&self.host_root, &path);
-        match vfs::OpenOptions::new().write(true).create_new(true).open(&host_path) {
+        match vfs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&host_path)
+        {
             Ok(_) => {
                 tracing::debug!(
                     %path,

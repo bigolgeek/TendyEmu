@@ -12,11 +12,17 @@ pub fn mcrxr<const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instructio
         .with_eq(xer.carry())
         .with_so(false);
     ctx.gekko.cr.set_field(instr.crfd(), field);
-    ctx.gekko.spr.xer = xer.with_summary_overflow(false).with_overflow(false).with_carry(false);
+    ctx.gekko.spr.xer = xer
+        .with_summary_overflow(false)
+        .with_overflow(false)
+        .with_carry(false);
 }
 
 #[inline(always)]
-pub fn cr_ops<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
+pub fn cr_ops<const OP: usize, const SYSTEM: SystemId>(
+    ctx: &mut System<SYSTEM>,
+    instr: Instruction,
+) {
     ctx.scheduler.cycles += crate::gekko::cycles::cycles_for_op(OP) as u64;
     match OP {
         opcode::MTCRF => {

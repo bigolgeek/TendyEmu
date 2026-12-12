@@ -140,7 +140,10 @@ impl SerialInterface {
         }
 
         // Update RDST interrupt in COMCSR
-        let any_rdst = self.status.rdst0() || self.status.rdst1() || self.status.rdst2() || self.status.rdst3();
+        let any_rdst = self.status.rdst0()
+            || self.status.rdst1()
+            || self.status.rdst2()
+            || self.status.rdst3();
         self.comcsr = self.comcsr.with_rdst_interrupt(any_rdst);
     }
 
@@ -173,7 +176,11 @@ impl SerialInterface {
                     self.io_buffer[0..10].copy_from_slice(&origin);
                 }
                 _ => {
-                    tracing::warn!(cmd = format!("{cmd:02X}"), channel, "unknown SI buffer command");
+                    tracing::warn!(
+                        cmd = format!("{cmd:02X}"),
+                        channel,
+                        "unknown SI buffer command"
+                    );
                 }
             }
             self.comcsr = self.comcsr.with_com_error(false);
@@ -224,7 +231,11 @@ crate::mmio_device_dispatch! {
 }
 
 #[inline(always)]
-pub fn si_read<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>, phys: u32, size: u32) -> Option<u32> {
+pub fn si_read<const SYSTEM: SystemId>(
+    sys: &mut System<SYSTEM>,
+    phys: u32,
+    size: u32,
+) -> Option<u32> {
     let offset = phys - SI_BASE;
 
     if (0x80..=0xFF).contains(&offset) {
@@ -256,7 +267,12 @@ pub fn si_read<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>, phys: u32, size
 }
 
 #[inline(always)]
-pub fn si_write<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>, phys: u32, size: u32, val: u32) -> bool {
+pub fn si_write<const SYSTEM: SystemId>(
+    sys: &mut System<SYSTEM>,
+    phys: u32,
+    size: u32,
+    val: u32,
+) -> bool {
     let offset = phys - SI_BASE;
 
     if (0x80..=0xFF).contains(&offset) {

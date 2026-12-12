@@ -39,7 +39,8 @@ impl<const SYSTEM: SystemId> DspJit<SYSTEM> {
         };
 
         Self {
-            jit: Jit::new(DspFrontend::new(), config, DataMemory::None).expect("DSP JIT initialization"),
+            jit: Jit::new(DspFrontend::new(), config, DataMemory::None)
+                .expect("DSP JIT initialization"),
             blocks: FxHashMap::default(),
         }
     }
@@ -59,7 +60,9 @@ impl<const SYSTEM: SystemId> DspJit<SYSTEM> {
     #[inline(never)]
     fn compile(&mut self, dsp: &Dsp, pc: u16) {
         #[cfg(feature = "frame-timings")]
-        let _timer = crate::profile::frame_timings::Timer::new(crate::profile::frame_timings::Kind::DspCompile);
+        let _timer = crate::profile::frame_timings::Timer::new(
+            crate::profile::frame_timings::Kind::DspCompile,
+        );
 
         self.jit.frontend().wait.set(dsp.wait_table[pc as usize]);
 
@@ -87,7 +90,11 @@ impl<const SYSTEM: SystemId> DspJit<SYSTEM> {
 
         let mut location = system.dsp.registers.pc as u64;
 
-        while let Some(missing) = self.jit.run_cached(location, system).expect("DSP JIT execution") {
+        while let Some(missing) = self
+            .jit
+            .run_cached(location, system)
+            .expect("DSP JIT execution")
+        {
             self.compile(&system.dsp, missing as u16);
             location = missing;
         }
@@ -101,12 +108,18 @@ impl<const SYSTEM: SystemId> DspJit<SYSTEM> {
             .map(|(&pc, &words)| CachedBlockDsp {
                 pc,
                 words,
-                hash: cache::hash_words((0..words).map(|offset| dsp.read_imem(pc.wrapping_add(offset)) as u32)),
+                hash: cache::hash_words(
+                    (0..words).map(|offset| dsp.read_imem(pc.wrapping_add(offset)) as u32),
+                ),
             })
             .collect()
     }
 
-    pub fn precompile_blocks(&mut self, dsp: &mut Dsp, blocks: &[CachedBlockDsp]) -> (usize, usize) {
+    pub fn precompile_blocks(
+        &mut self,
+        dsp: &mut Dsp,
+        blocks: &[CachedBlockDsp],
+    ) -> (usize, usize) {
         self.refresh(dsp);
 
         let mut compiled = 0;
@@ -117,7 +130,8 @@ impl<const SYSTEM: SystemId> DspJit<SYSTEM> {
                 continue;
             }
 
-            let words = (0..block.words).map(|offset| dsp.read_imem(block.pc.wrapping_add(offset)) as u32);
+            let words =
+                (0..block.words).map(|offset| dsp.read_imem(block.pc.wrapping_add(offset)) as u32);
 
             if block.words == 0 || cache::hash_words(words) != block.hash {
                 skipped += 1;

@@ -72,7 +72,12 @@ impl TexturePack {
                 },
                 None => (stem.as_str(), 0),
             };
-            match pack.entries.entry(name.to_owned()).or_default().entry(level) {
+            match pack
+                .entries
+                .entry(name.to_owned())
+                .or_default()
+                .entry(level)
+            {
                 btree_map::Entry::Vacant(slot) => {
                     slot.insert(path);
                 }
@@ -84,7 +89,11 @@ impl TexturePack {
 
         pack.entries.retain(|_, levels| levels.contains_key(&0));
         if !pack.entries.is_empty() {
-            tracing::info!(game_id, textures = pack.entries.len(), "indexed Dolphin texture pack");
+            tracing::info!(
+                game_id,
+                textures = pack.entries.len(),
+                "indexed Dolphin texture pack"
+            );
         }
 
         pack
@@ -104,7 +113,9 @@ impl TexturePack {
         }
 
         let names = self::texture_names(width, height, format, data)?;
-        let name = names.into_iter().find(|name| self.entries.contains_key(name))?;
+        let name = names
+            .into_iter()
+            .find(|name| self.entries.contains_key(name))?;
         if self.failed.contains(&name) {
             return None;
         }
@@ -148,7 +159,12 @@ impl TexturePack {
     }
 }
 
-fn texture_names(width: u32, height: u32, format: TextureFormat, data: &EncodedTexture) -> Option<[String; 3]> {
+fn texture_names(
+    width: u32,
+    height: u32,
+    format: TextureFormat,
+    data: &EncodedTexture,
+) -> Option<[String; 3]> {
     let bytes = data.bytes.get(..raw_data_size(width, height, format))?;
     let hash = twox_hash::xxhash64::Hasher::oneshot(0, bytes);
 
@@ -189,7 +205,10 @@ fn texture_names(width: u32, height: u32, format: TextureFormat, data: &EncodedT
         palette = format!("_{:016x}", twox_hash::xxhash64::Hasher::oneshot(0, &used));
     }
 
-    let base = format!("tex1_{width}x{height}{}", if data.mipmaps_enabled { "_m" } else { "" });
+    let base = format!(
+        "tex1_{width}x{height}{}",
+        if data.mipmaps_enabled { "_m" } else { "" }
+    );
     let fmt = format as u8;
     Some([
         format!("{base}_{hash:016x}{palette}_{fmt}"),
@@ -267,7 +286,10 @@ fn load_image(path: &Path, limit: u32) -> Result<(Vec<RgbaImage>, u32), Error> {
         return Err("replacement file too large".into());
     }
 
-    if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("dds")) {
+    if path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("dds"))
+    {
         return self::decode_dds(std::fs::File::open(path)?, limit);
     }
 
@@ -298,13 +320,24 @@ fn decode_dds(reader: impl std::io::Read, limit: u32) -> Result<(Vec<RgbaImage>,
     }
 
     type Decoder = fn(&[u8], usize, usize, &mut [u32]) -> Result<(), &'static str>;
-    let (block_size, decoder): (usize, Decoder) = match (dds.get_d3d_format(), dds.get_dxgi_format()) {
-        (Some(D3d::DXT1), _) | (_, Some(Dxgi::BC1_UNorm | Dxgi::BC1_UNorm_sRGB)) => (8, texture2ddecoder::decode_bc1a),
-        (Some(D3d::DXT3), _) | (_, Some(Dxgi::BC2_UNorm | Dxgi::BC2_UNorm_sRGB)) => (16, texture2ddecoder::decode_bc2),
-        (Some(D3d::DXT5), _) | (_, Some(Dxgi::BC3_UNorm | Dxgi::BC3_UNorm_sRGB)) => (16, texture2ddecoder::decode_bc3),
-        (_, Some(Dxgi::BC7_UNorm | Dxgi::BC7_UNorm_sRGB)) => (16, texture2ddecoder::decode_bc7),
-        _ => return Err("unsupported DDS format (expected BC1/DXT1, BC2/DXT3, BC3/DXT5 or BC7)".into()),
-    };
+    let (block_size, decoder): (usize, Decoder) =
+        match (dds.get_d3d_format(), dds.get_dxgi_format()) {
+            (Some(D3d::DXT1), _) | (_, Some(Dxgi::BC1_UNorm | Dxgi::BC1_UNorm_sRGB)) => {
+                (8, texture2ddecoder::decode_bc1a)
+            }
+            (Some(D3d::DXT3), _) | (_, Some(Dxgi::BC2_UNorm | Dxgi::BC2_UNorm_sRGB)) => {
+                (16, texture2ddecoder::decode_bc2)
+            }
+            (Some(D3d::DXT5), _) | (_, Some(Dxgi::BC3_UNorm | Dxgi::BC3_UNorm_sRGB)) => {
+                (16, texture2ddecoder::decode_bc3)
+            }
+            (_, Some(Dxgi::BC7_UNorm | Dxgi::BC7_UNorm_sRGB)) => (16, texture2ddecoder::decode_bc7),
+            _ => {
+                return Err(
+                    "unsupported DDS format (expected BC1/DXT1, BC2/DXT3, BC3/DXT5 or BC7)".into(),
+                );
+            }
+        };
 
     let count = dds.get_num_mipmap_levels();
     if count == 0 || count > width.max(height).ilog2() + 1 {
@@ -316,7 +349,10 @@ fn decode_dds(reader: impl std::io::Read, limit: u32) -> Result<(Vec<RgbaImage>,
     let mut skipped = 0;
     for (w, h) in mip_dimensions(width, height, count) {
         let len = w.div_ceil(4) as usize * h.div_ceil(4) as usize * block_size;
-        let source = dds.data.get(offset..offset + len).ok_or("truncated DDS mip data")?;
+        let source = dds
+            .data
+            .get(offset..offset + len)
+            .ok_or("truncated DDS mip data")?;
 
         offset += len;
         if self::validate_size(w, h, limit).is_err() {
@@ -344,7 +380,13 @@ fn decode_dds(reader: impl std::io::Read, limit: u32) -> Result<(Vec<RgbaImage>,
     Ok((levels, skipped))
 }
 
-fn upload(device: &wgpu::Device, queue: &wgpu::Queue, name: &str, levels: &[RgbaImage], tick: u64) -> Replacement {
+fn upload(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    name: &str,
+    levels: &[RgbaImage],
+    tick: u64,
+) -> Replacement {
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some(name),
         size: wgpu::Extent3d {
@@ -356,7 +398,9 @@ fn upload(device: &wgpu::Device, queue: &wgpu::Queue, name: &str, levels: &[Rgba
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: wgpu::TextureFormat::Rgba8Unorm,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_DST
+            | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
     });
 

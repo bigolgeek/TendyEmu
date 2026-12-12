@@ -250,7 +250,13 @@ impl EfbClear {
         let w = w.min(target_width.saturating_sub(x));
         let h = h.min(target_height.saturating_sub(y));
         if w == 0 || h == 0 {
-            tracing::warn!(x, y, w, h, "clear: zero-area after clamping to target, skipping");
+            tracing::warn!(
+                x,
+                y,
+                w,
+                h,
+                "clear: zero-area after clamping to target, skipping"
+            );
             return false;
         }
 
@@ -271,7 +277,13 @@ impl EfbClear {
             depth: 1.0 - depth,
             _pad: [0.0; 3],
         };
-        crate::stage_buffer_write(belt, encoder, &self.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
+        crate::stage_buffer_write(
+            belt,
+            encoder,
+            &self.uniform_buffer,
+            0,
+            bytemuck::bytes_of(&uniforms),
+        );
 
         let group_label = format!(
             "EFB Clear rect=({},{} {}x{}) masks={}",

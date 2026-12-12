@@ -1,8 +1,8 @@
 use crate::common::Address;
 use crate::flipper::gx::draw::{Primitive, Scissor, TextureFormat, Viewport};
 use crate::flipper::gx::regs::{
-    AlphaCompare, BlendMode, ChanCtrl, CopyFilter0, CopyFilter1, CullMode, MagFilter, MinFilter, PeCopyCmd, WrapMode,
-    ZMode,
+    AlphaCompare, BlendMode, ChanCtrl, CopyFilter0, CopyFilter1, CullMode, MagFilter, MinFilter,
+    PeCopyCmd, WrapMode, ZMode,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
@@ -26,7 +26,10 @@ pub struct TextureKey {
 
 impl TextureKey {
     pub const fn non_paletted(ram_addr: Address) -> Self {
-        Self { ram_addr, variant: 0 }
+        Self {
+            ram_addr,
+            variant: 0,
+        }
     }
 }
 
@@ -369,9 +372,20 @@ pub trait RenderSink: Send {
 
     fn vertex_scratch(&mut self) -> &mut Vec<DrawVertex>;
 
-    fn inspect_draws(&mut self, _gx: &crate::flipper::gx::GraphicsProcessor, _segments: &[DrawSegment]) {}
+    fn inspect_draws(
+        &mut self,
+        _gx: &crate::flipper::gx::GraphicsProcessor,
+        _segments: &[DrawSegment],
+    ) {
+    }
 
-    fn has_pending_efb_texture(&self, _addr: u32, _width: u32, _height: u32, _fmt: TextureFormat) -> bool {
+    fn has_pending_efb_texture(
+        &self,
+        _addr: u32,
+        _width: u32,
+        _height: u32,
+        _fmt: TextureFormat,
+    ) -> bool {
         false
     }
 

@@ -14,7 +14,8 @@ impl GraphicsProcessor {
         let num_texgens = (self.xf_mem[XF_NUM_TEXGENS] as usize).min(8);
 
         for tg in 0..num_texgens {
-            out_texcoords[tg] = self.compute_texgen(tg, position, normal, raw_texcoords, tex_mtx_indices);
+            out_texcoords[tg] =
+                self.compute_texgen(tg, position, normal, raw_texcoords, tex_mtx_indices);
         }
 
         for tg in num_texgens..8 {
@@ -115,7 +116,12 @@ impl GraphicsProcessor {
     }
 
     #[inline(always)]
-    fn apply_tex_matrix(&self, tg: &TexGenReg, tex_mtx_base: usize, input: &[f32; 4]) -> (f32, f32, f32) {
+    fn apply_tex_matrix(
+        &self,
+        tg: &TexGenReg,
+        tex_mtx_base: usize,
+        input: &[f32; 4],
+    ) -> (f32, f32, f32) {
         let m: [f32; 12] = std::array::from_fn(|i| f32::from_bits(self.xf_mem[tex_mtx_base + i]));
         let s = m[0] * input[0] + m[1] * input[1] + m[2] * input[2] + m[3] * input[3];
         let t = m[4] * input[0] + m[5] * input[1] + m[6] * input[2] + m[7] * input[3];

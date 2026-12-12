@@ -7,8 +7,8 @@ mod system;
 use std::cell::{Cell, RefCell};
 
 use jit_gir::{
-    Condition, Endian, Frontend, FunctionBuilder, Guest, GuestLayoutBuilder, GuestMem, GuestMemory, HostFunctions,
-    Location, Slot, SlotSet, Type, Value,
+    Condition, Endian, Frontend, FunctionBuilder, Guest, GuestLayoutBuilder, GuestMem, GuestMemory,
+    HostFunctions, Location, Slot, SlotSet, Type, Value,
 };
 
 use crate::gekko::condition::ConditionField;
@@ -20,8 +20,9 @@ use crate::system::{System, SystemId};
 use super::{abi, block, idle};
 
 const REGISTER_NAMES: [&str; 32] = [
-    "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "r16", "r17",
-    "r18", "r19", "r20", "r21", "r22", "r23", "r24", "r25", "r26", "r27", "r28", "r29", "r30", "r31",
+    "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12", "r13", "r14",
+    "r15", "r16", "r17", "r18", "r19", "r20", "r21", "r22", "r23", "r24", "r25", "r26", "r27",
+    "r28", "r29", "r30", "r31",
 ];
 const FLOAT_REGISTER_NAMES: [[&str; 2]; 32] = [
     ["f0", "ps1_0"],
@@ -206,8 +207,16 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
                 Type::Bool,
                 abi::dec_interrupt_pending_offset::<SYSTEM>(),
             ),
-            interrupt_status: layout.add_slot("interrupt_status", Type::I32, abi::pi_intsr_offset::<SYSTEM>()),
-            interrupt_mask: layout.add_slot("interrupt_mask", Type::I32, abi::pi_intmr_offset::<SYSTEM>()),
+            interrupt_status: layout.add_slot(
+                "interrupt_status",
+                Type::I32,
+                abi::pi_intsr_offset::<SYSTEM>(),
+            ),
+            interrupt_mask: layout.add_slot(
+                "interrupt_mask",
+                Type::I32,
+                abi::pi_intmr_offset::<SYSTEM>(),
+            ),
             special: [None; 1024],
             segment: std::array::from_fn(|index| {
                 layout.add_slot(
@@ -216,9 +225,21 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
                     abi::sr_base_offset::<SYSTEM>() + index * size_of::<u32>(),
                 )
             }),
-            timebase_offset: layout.add_slot("timebase_offset", Type::I64, abi::timebase_offset_offset::<SYSTEM>()),
-            decrementer_cycle: layout.add_slot("decrementer_cycle", Type::I64, abi::dec_start_cycle_offset::<SYSTEM>()),
-            decrementer_value: layout.add_slot("decrementer_value", Type::I32, abi::dec_start_value_offset::<SYSTEM>()),
+            timebase_offset: layout.add_slot(
+                "timebase_offset",
+                Type::I64,
+                abi::timebase_offset_offset::<SYSTEM>(),
+            ),
+            decrementer_cycle: layout.add_slot(
+                "decrementer_cycle",
+                Type::I64,
+                abi::dec_start_cycle_offset::<SYSTEM>(),
+            ),
+            decrementer_value: layout.add_slot(
+                "decrementer_value",
+                Type::I32,
+                abi::dec_start_value_offset::<SYSTEM>(),
+            ),
             general: std::array::from_fn(|index| {
                 layout.add_slot(
                     REGISTER_NAMES[index],
@@ -256,10 +277,26 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
             nia: layout.add_slot("nia", Type::I32, abi::nia_offset::<SYSTEM>()),
             cycles: layout.add_slot("cycles", Type::I64, abi::cycles_offset::<SYSTEM>()),
             deadline: layout.add_slot("deadline", Type::I64, abi::next_deadline_offset::<SYSTEM>()),
-            reservation: layout.add_slot("reservation", Type::I32, abi::reserve_addr_offset::<SYSTEM>()),
-            exception: layout.add_slot("jit_exception", Type::I32, abi::jit_exception_offset::<SYSTEM>()),
-            gqr_load_ids: layout.add_slot("gqr_load_ids", Type::I64, abi::gqr_load_ids_offset::<SYSTEM>()),
-            gqr_store_ids: layout.add_slot("gqr_store_ids", Type::I64, abi::gqr_store_ids_offset::<SYSTEM>()),
+            reservation: layout.add_slot(
+                "reservation",
+                Type::I32,
+                abi::reserve_addr_offset::<SYSTEM>(),
+            ),
+            exception: layout.add_slot(
+                "jit_exception",
+                Type::I32,
+                abi::jit_exception_offset::<SYSTEM>(),
+            ),
+            gqr_load_ids: layout.add_slot(
+                "gqr_load_ids",
+                Type::I64,
+                abi::gqr_load_ids_offset::<SYSTEM>(),
+            ),
+            gqr_store_ids: layout.add_slot(
+                "gqr_store_ids",
+                Type::I64,
+                abi::gqr_store_ids_offset::<SYSTEM>(),
+            ),
             dirty: layout.add_slot("dirty", Type::Bool, abi::jit_dirty_offset::<SYSTEM>()),
         };
 
@@ -400,13 +437,23 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
         builder.set_state(self.registers.condition, result);
     }
 
-    fn write_condition_predicates(&self, builder: &mut FunctionBuilder, field: u8, predicates: [Value; 4]) {
+    fn write_condition_predicates(
+        &self,
+        builder: &mut FunctionBuilder,
+        field: u8,
+        predicates: [Value; 4],
+    ) {
         let zero = builder.iconst(Type::I32, 0);
         let mut result = zero;
 
-        for (mask, predicate) in [CONDITION_LESS, CONDITION_GREATER, CONDITION_EQUAL, CONDITION_SUMMARY]
-            .into_iter()
-            .zip(predicates)
+        for (mask, predicate) in [
+            CONDITION_LESS,
+            CONDITION_GREATER,
+            CONDITION_EQUAL,
+            CONDITION_SUMMARY,
+        ]
+        .into_iter()
+        .zip(predicates)
         {
             let mask = builder.iconst(Type::I32, mask as u64);
             let bit = builder.select(predicate, mask, zero);
@@ -417,8 +464,24 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
     }
 
     fn compare(&self, builder: &mut FunctionBuilder, field: u8, a: Value, b: Value, signed: bool) {
-        let less = builder.icmp(if signed { Condition::Slt } else { Condition::Ult }, a, b);
-        let greater = builder.icmp(if signed { Condition::Sgt } else { Condition::Ugt }, a, b);
+        let less = builder.icmp(
+            if signed {
+                Condition::Slt
+            } else {
+                Condition::Ult
+            },
+            a,
+            b,
+        );
+        let greater = builder.icmp(
+            if signed {
+                Condition::Sgt
+            } else {
+                Condition::Ugt
+            },
+            a,
+            b,
+        );
         let equal = builder.icmp(Condition::Eq, a, b);
         let summary = self.read_xer_flag(builder, XER_SUMMARY_OVERFLOW);
 
@@ -432,9 +495,14 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
         let overflow = builder.lshr(xer, shift);
         let result = builder.bor(ordered, overflow);
 
-        for (mask, predicate) in [CONDITION_LESS, CONDITION_GREATER, CONDITION_EQUAL, CONDITION_SUMMARY]
-            .into_iter()
-            .zip([less, greater, equal, summary])
+        for (mask, predicate) in [
+            CONDITION_LESS,
+            CONDITION_GREATER,
+            CONDITION_EQUAL,
+            CONDITION_SUMMARY,
+        ]
+        .into_iter()
+        .zip([less, greater, equal, summary])
         {
             builder.define_bit_predicate(result, mask.trailing_zeros(), predicate);
         }
@@ -445,7 +513,11 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
     fn condition_bit(&self, builder: &mut FunctionBuilder, bit: u8, set: bool) -> Value {
         let packed = builder.get_state(self.registers.condition);
         let predicate = builder.test_bits(packed, 1u64 << (31 - bit));
-        if set { predicate } else { builder.not(predicate) }
+        if set {
+            predicate
+        } else {
+            builder.not(predicate)
+        }
     }
 
     fn read_xer_flag(&self, builder: &mut FunctionBuilder, flag: u32) -> Value {
@@ -469,7 +541,12 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
         self.write_xer_flag(builder, XER_SUMMARY_OVERFLOW, summary);
     }
 
-    fn branch_condition(&self, builder: &mut FunctionBuilder, instruction: Instruction, use_count: bool) -> Value {
+    fn branch_condition(
+        &self,
+        builder: &mut FunctionBuilder,
+        instruction: Instruction,
+        use_count: bool,
+    ) -> Value {
         let options = instruction.bo();
         let mut take = builder.bconst(true);
 
@@ -492,7 +569,11 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
         }
 
         if options & BRANCH_IGNORE_CONDITION == 0 {
-            let satisfied = self.condition_bit(builder, instruction.bi(), options & BRANCH_CONDITION_TRUE != 0);
+            let satisfied = self.condition_bit(
+                builder,
+                instruction.bi(),
+                options & BRANCH_CONDITION_TRUE != 0,
+            );
             take = builder.band(take, satisfied);
         }
 
@@ -553,7 +634,10 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
 
                 #[cfg(feature = "jit-stats")]
                 {
-                    let calls = builder.iconst(Type::I64, std::ptr::from_ref(&self.idle_statistics[0]) as u64);
+                    let calls = builder.iconst(
+                        Type::I64,
+                        std::ptr::from_ref(&self.idle_statistics[0]) as u64,
+                    );
                     let total = builder.load_host(Type::I64, 8, calls);
                     let one = builder.iconst(Type::I64, 1);
                     let zero = builder.iconst(Type::I64, 0);
@@ -562,7 +646,10 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
                     builder.store_host(8, calls, total);
 
                     let elapsed = builder.isub(advanced, cycles);
-                    let skipped = builder.iconst(Type::I64, std::ptr::from_ref(&self.idle_statistics[1]) as u64);
+                    let skipped = builder.iconst(
+                        Type::I64,
+                        std::ptr::from_ref(&self.idle_statistics[1]) as u64,
+                    );
                     let total = builder.load_host(Type::I64, 8, skipped);
                     let total = builder.iadd(total, elapsed);
                     builder.store_host(8, skipped, total);
@@ -640,7 +727,9 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
             (opcode::BCX, Some(target)) if !self.ends_block(&instruction) => {
                 builder.jump_if(take, CodeLocation::at(target));
             }
-            (opcode::BCX, Some(target)) => builder.branch(take, CodeLocation::at(target), fallthrough),
+            (opcode::BCX, Some(target)) => {
+                builder.branch(take, CodeLocation::at(target), fallthrough)
+            }
             (opcode::BCLRX, _) if !instruction.lk() => builder.jump_return(next),
             _ => builder.jump_indirect(next),
         }
@@ -744,10 +833,16 @@ impl<const SYSTEM: SystemId> Frontend for GekkoFrontend<SYSTEM> {
         builder.store_host(8, address, next);
     }
 
-    fn translate(&mut self, builder: &mut FunctionBuilder, instruction: &Instruction, at: CodeLocation) {
+    fn translate(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        instruction: &Instruction,
+        at: CodeLocation,
+    ) {
         self.block.instrs.push(instruction.0);
         self.block.addresses.push(at.pc);
-        self.block.terminator = block::classify_terminator(*instruction).unwrap_or(block::TermKind::LengthCap);
+        self.block.terminator =
+            block::classify_terminator(*instruction).unwrap_or(block::TermKind::LengthCap);
 
         let operation = instruction.opcode();
 
@@ -760,13 +855,19 @@ impl<const SYSTEM: SystemId> Frontend for GekkoFrontend<SYSTEM> {
         builder.set_state(self.registers.cia, pc);
 
         let cycles = builder.get_state(self.registers.cycles);
-        let cost = builder.iconst(Type::I64, crate::gekko::cycles::cycles_for_op(operation) as u64);
+        let cost = builder.iconst(
+            Type::I64,
+            crate::gekko::cycles::cycles_for_op(operation) as u64,
+        );
         let cycles = builder.iadd(cycles, cost);
         builder.set_state(self.registers.cycles, cycles);
 
         if quantized::is_quantized(operation) {
             self.quantized(builder, *instruction, at);
-        } else if matches!(operation, opcode::BX | opcode::BCX | opcode::BCLRX | opcode::BCCTRX) {
+        } else if matches!(
+            operation,
+            opcode::BX | opcode::BCX | opcode::BCLRX | opcode::BCCTRX
+        ) {
             self.branch(builder, *instruction, at.pc);
         } else if !self.integer(builder, *instruction)
             && !self.floating_point(builder, *instruction, at.pc)

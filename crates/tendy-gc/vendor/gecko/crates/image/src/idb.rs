@@ -24,8 +24,12 @@ pub fn parse_idb_symbols(data: &[u8]) -> Result<SymbolTable, IdbError> {
     let format = identify_idb_file(&mut cursor).map_err(|e| IdbError::Parse(e.to_string()))?;
 
     match format {
-        IDBFormats::Separated(IDAVariants::IDA32(sections)) => extract_symbols(sections, &mut cursor),
-        IDBFormats::Separated(IDAVariants::IDA64(sections)) => extract_symbols(sections, &mut cursor),
+        IDBFormats::Separated(IDAVariants::IDA32(sections)) => {
+            extract_symbols(sections, &mut cursor)
+        }
+        IDBFormats::Separated(IDAVariants::IDA64(sections)) => {
+            extract_symbols(sections, &mut cursor)
+        }
         IDBFormats::InlineUncompressed(sections) => extract_symbols(sections, &mut cursor),
         IDBFormats::InlineCompressed(compressed) => {
             let mut decompressed = Vec::new();
@@ -63,7 +67,9 @@ where
         .transpose()
         .map_err(|e| IdbError::Parse(e.to_string()))?;
 
-    let root_info_idx = id0.root_node().map_err(|e| IdbError::Parse(e.to_string()))?;
+    let root_info_idx = id0
+        .root_node()
+        .map_err(|e| IdbError::Parse(e.to_string()))?;
     let root_info = id0
         .ida_info(root_info_idx)
         .map_err(|e| IdbError::Parse(e.to_string()))?;
@@ -72,7 +78,10 @@ where
     let mut symbols = Vec::new();
 
     // extract function chunks with address ranges
-    if let Some(funcs_idx) = id0.funcs_idx().map_err(|e| IdbError::Parse(e.to_string()))? {
+    if let Some(funcs_idx) = id0
+        .funcs_idx()
+        .map_err(|e| IdbError::Parse(e.to_string()))?
+    {
         for func_result in id0.fchunks(funcs_idx) {
             let func = match func_result {
                 Ok(f) => f,

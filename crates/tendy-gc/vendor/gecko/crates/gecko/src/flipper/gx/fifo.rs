@@ -7,7 +7,11 @@ use crate::system::SystemId;
 
 impl GraphicsProcessor {
     #[cfg_attr(feature = "hotpath", hotpath::measure)]
-    pub fn drain_fifo<const SYSTEM: SystemId>(&mut self, mmio: &mut Mmio<SYSTEM>, renderer: &mut dyn RenderSink) {
+    pub fn drain_fifo<const SYSTEM: SystemId>(
+        &mut self,
+        mmio: &mut Mmio<SYSTEM>,
+        renderer: &mut dyn RenderSink,
+    ) {
         self.drain_fifo_inner(mmio, renderer, false);
     }
 
@@ -205,7 +209,8 @@ fn drain_buf<const SYSTEM: SystemId>(
                             break;
                         }
 
-                        let scan_count = u16::from_be_bytes([fifo[scan + 1], fifo[scan + 2]]) as usize;
+                        let scan_count =
+                            u16::from_be_bytes([fifo[scan + 1], fifo[scan + 2]]) as usize;
                         let Some(scan_data_len) = scan_count.checked_mul(stride) else {
                             break;
                         };

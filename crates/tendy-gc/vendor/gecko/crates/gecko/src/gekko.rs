@@ -18,7 +18,8 @@ use crate::gekko::condition::ConditionRegister;
 pub struct Lut<const SYSTEM: crate::system::SystemId>;
 
 impl<const SYSTEM: crate::system::SystemId> Lut<SYSTEM> {
-    pub const TABLE: &[instruction::Handler<crate::system::System<SYSTEM>>; instruction::OPCODE_COUNT] = crate::handler_table!(
+    pub const TABLE: &[instruction::Handler<crate::system::System<SYSTEM>>;
+         instruction::OPCODE_COUNT] = crate::handler_table!(
         crate::gekko::instruction, instruction::Handler<crate::system::System<SYSTEM>>, SYSTEM, crate::gekko::interpreter;
         groups {
         branch { BX BCX BCLRX BCCTRX }

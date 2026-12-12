@@ -48,6 +48,7 @@ pub fn apply_skip_patch(ipl: &mut [u8]) {
     let hash = crc32fast::hash(ipl);
     if let Some(patch) = SKIP_PATCHES.iter().find(|p| p.ipl_hash == hash) {
         tracing::info!("Applying skip patch: {}", patch.name);
-        ipl[patch.offset as usize..patch.offset as usize + patch.patch.len()].copy_from_slice(&patch.patch);
+        ipl[patch.offset as usize..patch.offset as usize + patch.patch.len()]
+            .copy_from_slice(&patch.patch);
     }
 }

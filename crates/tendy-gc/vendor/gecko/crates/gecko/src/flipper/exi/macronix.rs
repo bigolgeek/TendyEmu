@@ -239,7 +239,10 @@ impl super::device::ExiDevice for ExiMacronix {
         w.u32(self.rtc);
     }
 
-    fn load_state(&mut self, r: &mut crate::savestate::StateReader<'_>) -> Result<(), crate::savestate::StateError> {
+    fn load_state(
+        &mut self,
+        r: &mut crate::savestate::StateReader<'_>,
+    ) -> Result<(), crate::savestate::StateError> {
         self.sram.data = r.pod()?;
         self.sram_dirty = r.bool()?;
         self.command = r.u32()?;
@@ -291,7 +294,9 @@ impl Sram {
     }
 
     pub fn empty() -> Self {
-        let mut sram = Self { data: [0; SRAM_SIZE] };
+        let mut sram = Self {
+            data: [0; SRAM_SIZE],
+        };
 
         sram.fix_flash_id_checksums();
 

@@ -11,7 +11,11 @@ impl ChunkedData {
     pub fn from_chunks(chunks: Vec<Vec<u8>>) -> Self {
         let chunk_size = chunks.first().map_or(1, |chunk| chunk.len().max(1));
         assert!(
-            chunks.iter().rev().skip(1).all(|chunk| chunk.len() == chunk_size),
+            chunks
+                .iter()
+                .rev()
+                .skip(1)
+                .all(|chunk| chunk.len() == chunk_size),
             "all chunks except the last must be {chunk_size} bytes"
         );
 

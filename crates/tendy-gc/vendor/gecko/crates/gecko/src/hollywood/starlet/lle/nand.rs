@@ -1,7 +1,9 @@
 mod filesystem;
 
 use super::bus::Memory;
-use super::regs::{NAND_ADDR0, NAND_ADDR1, NAND_CONFIG, NAND_CTRL, NAND_DATABUF, NAND_ECCBUF, NandCtrl};
+use super::regs::{
+    NAND_ADDR0, NAND_ADDR1, NAND_CONFIG, NAND_CTRL, NAND_DATABUF, NAND_ECCBUF, NandCtrl,
+};
 use super::scheduler::{Event, STEPS_PER_MICROSECOND, Scheduler};
 use crate::system::SystemId;
 use crate::vfs::File;
@@ -104,7 +106,10 @@ impl Nand {
                         "NAND command submitted while busy"
                     );
                     self.execute(memory);
-                    scheduler.schedule_in(command_delay_steps(self.ctrl.command()), Event::NandCompletion);
+                    scheduler.schedule_in(
+                        command_delay_steps(self.ctrl.command()),
+                        Event::NandCompletion,
+                    );
                 }
             }
             NAND_CONFIG => self.config = value,
@@ -112,7 +117,11 @@ impl Nand {
             NAND_ADDR1 => self.addr1 = value,
             NAND_DATABUF => self.databuf = value,
             NAND_ECCBUF => self.eccbuf = value,
-            _ => tracing::error!(offset, value = format!("{value:08X}"), "unhandled NAND register write"),
+            _ => tracing::error!(
+                offset,
+                value = format!("{value:08X}"),
+                "unhandled NAND register write"
+            ),
         }
     }
 
@@ -145,7 +154,10 @@ impl Nand {
             }
             CMD_PROGRAM_COLUMN => self.program_column(memory, len),
             CMD_PROGRAM_CONFIRM => {
-                let (page, data) = self.program.take().expect("NAND program confirm without page setup");
+                let (page, data) = self
+                    .program
+                    .take()
+                    .expect("NAND program confirm without page setup");
                 let mut stored = self.read_page(page, 0, RAW_PAGE_SIZE);
                 for (byte, programmed) in stored.iter_mut().zip(data) {
                     *byte &= programmed;
@@ -154,7 +166,10 @@ impl Nand {
             }
             CMD_ERASE => self.erase = Some(self.addr1 / PAGES_PER_BLOCK * PAGES_PER_BLOCK),
             CMD_ERASE_CONFIRM => {
-                let first = self.erase.take().expect("NAND erase confirm without block setup");
+                let first = self
+                    .erase
+                    .take()
+                    .expect("NAND erase confirm without block setup");
                 for page in first..first + PAGES_PER_BLOCK {
                     self.store_page(page, vec![0xFF; RAW_PAGE_SIZE]);
                 }
@@ -177,12 +192,21 @@ impl Nand {
             let data = match command {
                 CMD_STATUS => vec![STATUS_READY; len],
                 CMD_READ_ID => {
-                    assert_eq!(self.addr0, 0, "unsupported NAND Read ID address {:#X}", self.addr0);
-                    assert!(len <= CHIP_ID.len(), "unsupported NAND Read ID length {len:#X}");
+                    assert_eq!(
+                        self.addr0, 0,
+                        "unsupported NAND Read ID address {:#X}",
+                        self.addr0
+                    );
+                    assert!(
+                        len <= CHIP_ID.len(),
+                        "unsupported NAND Read ID length {len:#X}"
+                    );
                     CHIP_ID[..len].to_vec()
                 }
                 CMD_READ_START => self.read_page(self.addr1, self.addr0, len),
-                _ => unimplemented!("unsupported NAND read command {command:#04X}, length {len:#X}"),
+                _ => {
+                    unimplemented!("unsupported NAND read command {command:#04X}, length {len:#X}")
+                }
             };
 
             let (page, spare) = data.split_at(len.min(PAGE_SIZE));
@@ -204,7 +228,10 @@ impl Nand {
             "NAND program without write flag: {:#010X}",
             self.ctrl.raw()
         );
-        let (_, data) = self.program.as_mut().expect("NAND column program without page setup");
+        let (_, data) = self
+            .program
+            .as_mut()
+            .expect("NAND column program without page setup");
         let column = self.addr0 as usize;
         assert!(
             column + len <= data.len(),
@@ -213,7 +240,8 @@ impl Nand {
         let count = len.min(PAGE_SIZE);
         data[column..column + count].copy_from_slice(&memory.read(self.databuf, count));
         if len > count {
-            data[column + count..column + len].copy_from_slice(&memory.read(self.eccbuf, len - count));
+            data[column + count..column + len]
+                .copy_from_slice(&memory.read(self.eccbuf, len - count));
         }
     }
 
@@ -224,7 +252,11 @@ impl Nand {
         }
 
         let offset = page as u64 * RAW_PAGE_SIZE as u64;
-        let size = self.file.metadata().expect("failed to read NAND image size").len();
+        let size = self
+            .file
+            .metadata()
+            .expect("failed to read NAND image size")
+            .len();
         assert!(
             offset + data.len() as u64 <= size,
             "NAND write exceeds image at page {page:#X}"

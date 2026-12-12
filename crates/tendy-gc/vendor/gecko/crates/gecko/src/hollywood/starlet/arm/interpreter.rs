@@ -2,7 +2,9 @@ use super::cp15::FaultStatus;
 use super::decoder::{arm, base_written_back, registers, thumb};
 use super::semihosting::{ARM_SEMIHOSTING, THUMB_SEMIHOSTING};
 use super::shift::Shift;
-use super::{Bus, Cpu, DATA_ABORT_VECTOR, Mode, Psr, SOFTWARE_INTERRUPT_VECTOR, UNDEFINED_VECTOR, cp15};
+use super::{
+    Bus, Cpu, DATA_ABORT_VECTOR, Mode, Psr, SOFTWARE_INTERRUPT_VECTOR, UNDEFINED_VECTOR, cp15,
+};
 
 const DATA_ABORT_RETURN_OFFSET: u32 = 8;
 
@@ -129,15 +131,18 @@ impl<B: Bus> Interpreter<'_, B> {
     }
 
     fn read8(&mut self, address: u32) -> u8 {
-        self.translate(address).map_or(0, |address| self.mmio.read8(address))
+        self.translate(address)
+            .map_or(0, |address| self.mmio.read8(address))
     }
 
     fn read16(&mut self, address: u32) -> u16 {
-        self.translate(address).map_or(0, |address| self.mmio.read16(address))
+        self.translate(address)
+            .map_or(0, |address| self.mmio.read16(address))
     }
 
     fn read32(&mut self, address: u32) -> u32 {
-        self.translate(address).map_or(0, |address| self.mmio.read32(address))
+        self.translate(address)
+            .map_or(0, |address| self.mmio.read32(address))
     }
 
     fn write8(&mut self, address: u32, value: u8) {
@@ -199,7 +204,9 @@ impl<B: Bus> arm::Ops for Interpreter<'_, B> {
             return;
         }
 
-        let value = self.cpu.read_coprocessor(inst, self.cpu.pc().wrapping_sub(8));
+        let value = self
+            .cpu
+            .read_coprocessor(inst, self.cpu.pc().wrapping_sub(8));
 
         if inst.rd() == 15 {
             self.cpu.cpsr = chapa::insert_bits!(self.cpu.cpsr; 28..=31; value);
@@ -285,7 +292,9 @@ impl<B: Bus> arm::Ops for Interpreter<'_, B> {
 
                 if saved {
                     let mode = self.cpu.cpsr.mode();
-                    let index = mode.index().expect("SPSR access requires an exception mode");
+                    let index = mode
+                        .index()
+                        .expect("SPSR access requires an exception mode");
                     self.cpu.spsr[index] = psr;
                 } else {
                     self.cpu.switch_mode(psr.mode());
@@ -302,7 +311,8 @@ impl<B: Bus> arm::Ops for Interpreter<'_, B> {
         let rs = self.cpu.registers[inst.rs() as usize];
         let accumulator = match op {
             Umlal | Smlal => {
-                ((self.cpu.registers[inst.hi() as usize] as u64) << 32) | self.cpu.registers[inst.lo() as usize] as u64
+                ((self.cpu.registers[inst.hi() as usize] as u64) << 32)
+                    | self.cpu.registers[inst.lo() as usize] as u64
             }
             Umull | Smull => 0,
         };
@@ -313,7 +323,8 @@ impl<B: Bus> arm::Ops for Interpreter<'_, B> {
         let result = product.wrapping_add(accumulator);
 
         self.cpu.set_register(inst.lo() as usize, result as u32);
-        self.cpu.set_register(inst.hi() as usize, (result >> 32) as u32);
+        self.cpu
+            .set_register(inst.hi() as usize, (result >> 32) as u32);
         if inst.s() {
             self.cpu.cpsr.set_n(result >> 63 != 0);
             self.cpu.cpsr.set_z(result == 0);
@@ -381,7 +392,11 @@ impl<B: Bus> arm::Ops for Interpreter<'_, B> {
         };
         let address = if inst.pre() { updated_base } else { base };
 
-        let width = if inst.mnemonic() == arm::Mnemonic::Ldrsb { 1 } else { 2 };
+        let width = if inst.mnemonic() == arm::Mnemonic::Ldrsb {
+            1
+        } else {
+            2
+        };
         if self.alignment_abort(address, width) {
             return;
         }
@@ -494,7 +509,8 @@ impl<B: Bus> arm::Ops for Interpreter<'_, B> {
     }
 
     fn bx(&mut self, inst: arm::Instruction) {
-        self.cpu.branch_exchange(self.cpu.registers[inst.rm() as usize]);
+        self.cpu
+            .branch_exchange(self.cpu.registers[inst.rm() as usize]);
     }
 
     fn multiply(&mut self, inst: arm::Instruction) {
@@ -517,7 +533,8 @@ impl<B: Bus> arm::Ops for Interpreter<'_, B> {
     fn smulbb(&mut self, inst: arm::Instruction) {
         let rm = self.cpu.registers[inst.rm() as usize] as i16 as i32;
         let rs = self.cpu.registers[inst.rs() as usize] as i16 as i32;
-        self.cpu.set_register(inst.dest() as usize, (rm * rs) as u32);
+        self.cpu
+            .set_register(inst.dest() as usize, (rm * rs) as u32);
     }
 
     fn swi(&mut self, inst: arm::Instruction) {
@@ -530,7 +547,8 @@ impl<B: Bus> arm::Ops for Interpreter<'_, B> {
     }
 
     fn clz(&mut self, inst: arm::Instruction) {
-        self.cpu.registers[inst.rd() as usize] = self.cpu.registers[inst.rm() as usize].leading_zeros();
+        self.cpu.registers[inst.rd() as usize] =
+            self.cpu.registers[inst.rm() as usize].leading_zeros();
     }
 
     fn swp(&mut self, inst: arm::Instruction) {
@@ -566,8 +584,12 @@ impl<B: Bus> thumb::Ops for Interpreter<'_, B> {
 
         let shift = match op {
             thumb::ShiftImmediateKind::LslShiftImm => Shift::Lsl(offset),
-            thumb::ShiftImmediateKind::LsrShiftImm => Shift::Lsr(if offset == 0 { 32 } else { offset }),
-            thumb::ShiftImmediateKind::AsrShiftImm => Shift::Asr(if offset == 0 { 32 } else { offset }),
+            thumb::ShiftImmediateKind::LsrShiftImm => {
+                Shift::Lsr(if offset == 0 { 32 } else { offset })
+            }
+            thumb::ShiftImmediateKind::AsrShiftImm => {
+                Shift::Asr(if offset == 0 { 32 } else { offset })
+            }
         };
 
         let (result, carry) = shift.apply(self.cpu.registers[rs], self.cpu.cpsr.c());
@@ -584,10 +606,16 @@ impl<B: Bus> thumb::Ops for Interpreter<'_, B> {
         let rn = inst.rn() as usize;
 
         let (result, carry, overflow) = match op {
-            thumb::AddSubtractKind::AddReg3 => Self::add_with_carry(rs, self.cpu.registers[rn], false),
+            thumb::AddSubtractKind::AddReg3 => {
+                Self::add_with_carry(rs, self.cpu.registers[rn], false)
+            }
             thumb::AddSubtractKind::AddImm3 => Self::add_with_carry(rs, inst.imm3() as u32, false),
-            thumb::AddSubtractKind::SubReg3 => Self::add_with_carry(rs, !self.cpu.registers[rn], true),
-            thumb::AddSubtractKind::SubImm3 => Self::add_with_carry(rs, !(inst.imm3() as u32), true),
+            thumb::AddSubtractKind::SubReg3 => {
+                Self::add_with_carry(rs, !self.cpu.registers[rn], true)
+            }
+            thumb::AddSubtractKind::SubImm3 => {
+                Self::add_with_carry(rs, !(inst.imm3() as u32), true)
+            }
         };
         self.cpu.set_register(rd, result);
 
@@ -607,7 +635,8 @@ impl<B: Bus> thumb::Ops for Interpreter<'_, B> {
             }
             thumb::ImmediateKind::AddImm8 => {
                 let value = self.cpu.registers[inst.dest8() as usize];
-                let (result, carry, overflow) = Self::add_with_carry(value, inst.imm8() as u32, false);
+                let (result, carry, overflow) =
+                    Self::add_with_carry(value, inst.imm8() as u32, false);
                 self.cpu.set_register(inst.dest8() as usize, result);
                 self.cpu.cpsr.set_n(result >> 31 != 0);
                 self.cpu.cpsr.set_z(result == 0);
@@ -616,7 +645,8 @@ impl<B: Bus> thumb::Ops for Interpreter<'_, B> {
             }
             thumb::ImmediateKind::SubImm8 => {
                 let value = self.cpu.registers[inst.dest8() as usize];
-                let (result, carry, overflow) = Self::add_with_carry(value, !(inst.imm8() as u32), true);
+                let (result, carry, overflow) =
+                    Self::add_with_carry(value, !(inst.imm8() as u32), true);
                 self.cpu.set_register(inst.dest8() as usize, result);
                 self.cpu.cpsr.set_n(result >> 31 != 0);
                 self.cpu.cpsr.set_z(result == 0);
@@ -625,7 +655,8 @@ impl<B: Bus> thumb::Ops for Interpreter<'_, B> {
             }
             thumb::ImmediateKind::CmpImm8 => {
                 let value = self.cpu.registers[inst.dest8() as usize];
-                let (result, carry, overflow) = Self::add_with_carry(value, !(inst.imm8() as u32), true);
+                let (result, carry, overflow) =
+                    Self::add_with_carry(value, !(inst.imm8() as u32), true);
                 self.cpu.cpsr.set_n(result >> 31 != 0);
                 self.cpu.cpsr.set_z(result == 0);
                 self.cpu.cpsr.set_c(carry);
@@ -692,7 +723,8 @@ impl<B: Bus> thumb::Ops for Interpreter<'_, B> {
                 self.cpu.set_register(rd, rs);
             }
             thumb::HighRegisterKind::CmpHigh => {
-                let (result, carry, overflow) = Self::add_with_carry(self.cpu.registers[rd], !rs, true);
+                let (result, carry, overflow) =
+                    Self::add_with_carry(self.cpu.registers[rd], !rs, true);
                 self.cpu.cpsr.set_n(result >> 31 != 0);
                 self.cpu.cpsr.set_z(result == 0);
                 self.cpu.cpsr.set_c(carry);
@@ -705,7 +737,8 @@ impl<B: Bus> thumb::Ops for Interpreter<'_, B> {
         use thumb::RegisterTransferKind::*;
 
         let rd = inst.rd() as usize;
-        let addr = self.cpu.registers[inst.rb() as usize].wrapping_add(self.cpu.registers[inst.ro() as usize]);
+        let addr = self.cpu.registers[inst.rb() as usize]
+            .wrapping_add(self.cpu.registers[inst.ro() as usize]);
         let value = self.cpu.registers[rd];
 
         let width = match op {
@@ -743,11 +776,27 @@ impl<B: Bus> thumb::Ops for Interpreter<'_, B> {
         use thumb::ImmediateTransferKind::*;
 
         let (rd, base, offset) = match op {
-            LdrWordImm | StrWordImm => (inst.rd(), self.cpu.registers[inst.rb() as usize], inst.word_offset()),
-            LdrbByteImm | StrbByteImm => (inst.rd(), self.cpu.registers[inst.rb() as usize], inst.off5() as u32),
-            LdrhHalfImm | StrhHalfImm => (inst.rd(), self.cpu.registers[inst.rb() as usize], inst.half_offset()),
+            LdrWordImm | StrWordImm => (
+                inst.rd(),
+                self.cpu.registers[inst.rb() as usize],
+                inst.word_offset(),
+            ),
+            LdrbByteImm | StrbByteImm => (
+                inst.rd(),
+                self.cpu.registers[inst.rb() as usize],
+                inst.off5() as u32,
+            ),
+            LdrhHalfImm | StrhHalfImm => (
+                inst.rd(),
+                self.cpu.registers[inst.rb() as usize],
+                inst.half_offset(),
+            ),
             LdrSp | StrSp => (inst.dest8(), self.cpu.sp(), inst.scaled_offset() as u32),
-            LdrLiteral => (inst.dest8(), self.cpu.pc() & !0b11, inst.scaled_offset() as u32),
+            LdrLiteral => (
+                inst.dest8(),
+                self.cpu.pc() & !0b11,
+                inst.scaled_offset() as u32,
+            ),
         };
         let rd = rd as usize;
         let addr = base.wrapping_add(offset);
@@ -787,14 +836,19 @@ impl<B: Bus> thumb::Ops for Interpreter<'_, B> {
         let rd = inst.dest8() as usize;
 
         match op {
-            thumb::AddressKind::AddPc => self
-                .cpu
-                .set_register(rd, (self.cpu.pc() & !0b11).wrapping_add(inst.scaled_offset() as u32)),
+            thumb::AddressKind::AddPc => self.cpu.set_register(
+                rd,
+                (self.cpu.pc() & !0b11).wrapping_add(inst.scaled_offset() as u32),
+            ),
             thumb::AddressKind::AddSp => self
                 .cpu
                 .set_register(rd, self.cpu.sp().wrapping_add(inst.scaled_offset() as u32)),
-            thumb::AddressKind::AddSpAdjust => self.cpu.set_sp(self.cpu.sp().wrapping_add(inst.stack_offset() as u32)),
-            thumb::AddressKind::SubSpAdjust => self.cpu.set_sp(self.cpu.sp().wrapping_sub(inst.stack_offset() as u32)),
+            thumb::AddressKind::AddSpAdjust => self
+                .cpu
+                .set_sp(self.cpu.sp().wrapping_add(inst.stack_offset() as u32)),
+            thumb::AddressKind::SubSpAdjust => self
+                .cpu
+                .set_sp(self.cpu.sp().wrapping_sub(inst.stack_offset() as u32)),
         }
     }
 
@@ -869,7 +923,9 @@ impl<B: Bus> thumb::Ops for Interpreter<'_, B> {
                 let offset = inst.offset() as i32;
                 self.cpu.set_pc(self.cpu.pc().wrapping_add_signed(offset));
             }
-            thumb::BranchKind::Bx => self.cpu.branch_exchange(self.cpu.registers[inst.high_src() as usize]),
+            thumb::BranchKind::Bx => self
+                .cpu
+                .branch_exchange(self.cpu.registers[inst.high_src() as usize]),
             thumb::BranchKind::Blx => {
                 let target = self.cpu.registers[inst.high_src() as usize];
                 self.cpu.set_lr(self.cpu.pc().wrapping_sub(2) | 1);

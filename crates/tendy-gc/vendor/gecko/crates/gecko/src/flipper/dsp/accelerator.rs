@@ -138,7 +138,12 @@ fn read_source_byte<const SYSTEM: SystemId>(dsp: &Dsp, ram: &RamView<'_>, byte_a
 }
 
 #[inline(always)]
-fn write_source_byte<const SYSTEM: SystemId>(dsp: &mut Dsp, ram: &mut RamViewMut<'_>, byte_addr: u32, value: u8) {
+fn write_source_byte<const SYSTEM: SystemId>(
+    dsp: &mut Dsp,
+    ram: &mut RamViewMut<'_>,
+    byte_addr: u32,
+    value: u8,
+) {
     if SYSTEM == WII {
         if let Some(bytes) = ram.slice_mut(byte_addr as usize, 1) {
             bytes[0] = value;
@@ -179,13 +184,20 @@ pub fn read_decoded_sample<const SYSTEM: SystemId>(dsp: &mut Dsp, ram: RamView<'
         }
     };
 
-    if dsp.accelerator.current_addr == dsp.accelerator.end_addr.wrapping_add(step_size).wrapping_sub(1) {
+    if dsp.accelerator.current_addr
+        == dsp
+            .accelerator
+            .end_addr
+            .wrapping_add(step_size)
+            .wrapping_sub(1)
+    {
         dsp.accelerator.current_addr = dsp.accelerator.start_addr;
         dsp.accelerator.reads_stopped = true;
         dsp.pending_exceptions |= 1 << 5;
     }
 
-    dsp.accelerator.set_current_addr(dsp.accelerator.current_addr);
+    dsp.accelerator
+        .set_current_addr(dsp.accelerator.current_addr);
     val as u16
 }
 
@@ -203,8 +215,8 @@ fn decode_adpcm<const SYSTEM: SystemId>(
 
     let scale = 1i32 << (dsp.accelerator.pred_scale & 0xF);
 
-    let val32 =
-        scale * nibble + ((0x400 + coef1 * dsp.accelerator.yn1 as i32 + coef2 * dsp.accelerator.yn2 as i32) >> 11);
+    let val32 = scale * nibble
+        + ((0x400 + coef1 * dsp.accelerator.yn1 as i32 + coef2 * dsp.accelerator.yn2 as i32) >> 11);
     let val = val32.clamp(-0x7FFF, 0x7FFF) as i16;
 
     dsp.accelerator.yn2 = dsp.accelerator.yn1;
@@ -212,7 +224,9 @@ fn decode_adpcm<const SYSTEM: SystemId>(
     dsp.accelerator.current_addr = dsp.accelerator.current_addr.wrapping_add(1);
 
     let mut step_size: u32 = 2;
-    if (dsp.accelerator.end_addr & 0xF) == 0x0 && dsp.accelerator.current_addr == dsp.accelerator.end_addr {
+    if (dsp.accelerator.end_addr & 0xF) == 0x0
+        && dsp.accelerator.current_addr == dsp.accelerator.end_addr
+    {
         dsp.accelerator.current_addr = dsp.accelerator.start_addr.wrapping_add(1);
     } else if (dsp.accelerator.end_addr & 0xF) == 0x1
         && dsp.accelerator.current_addr == dsp.accelerator.end_addr.wrapping_sub(1)
@@ -229,13 +243,21 @@ fn decode_adpcm<const SYSTEM: SystemId>(
     (val, step_size)
 }
 
-fn decode_pcm(dsp: &mut Dsp, raw_sample: i32, coef1: i32, coef2: i32, mode: SampleMode) -> (i16, u32) {
+fn decode_pcm(
+    dsp: &mut Dsp,
+    raw_sample: i32,
+    coef1: i32,
+    coef2: i32,
+    mode: SampleMode,
+) -> (i16, u32) {
     let gain_shift = dsp.accelerator.format.gain_shift() as i32;
 
     let gain = dsp.accelerator.gain as i32;
     let yn1 = dsp.accelerator.yn1 as i32;
     let yn2 = dsp.accelerator.yn2 as i32;
-    let val32 = ((gain * raw_sample) >> gain_shift) + ((coef1 * yn1) >> gain_shift) + ((coef2 * yn2) >> gain_shift);
+    let val32 = ((gain * raw_sample) >> gain_shift)
+        + ((coef1 * yn1) >> gain_shift)
+        + ((coef2 * yn2) >> gain_shift);
     let val = val32 as i16;
 
     dsp.accelerator.yn2 = dsp.accelerator.yn1;
@@ -263,7 +285,8 @@ pub fn read_raw<const SYSTEM: SystemId>(dsp: &mut Dsp, ram: RamView<'_>) -> u16 
         // TODO: raise DSP exception
     }
 
-    dsp.accelerator.set_current_addr(dsp.accelerator.current_addr);
+    dsp.accelerator
+        .set_current_addr(dsp.accelerator.current_addr);
 
     val
 }

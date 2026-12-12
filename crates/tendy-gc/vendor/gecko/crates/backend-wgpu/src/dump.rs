@@ -17,7 +17,13 @@ impl GxRenderer {
         }
 
         let mut saved = 0usize;
-        for (cache_id, CachedTexture { fmt, texture: tex, .. }) in self.texture_cache.iter() {
+        for (
+            cache_id,
+            CachedTexture {
+                fmt, texture: tex, ..
+            },
+        ) in self.texture_cache.iter()
+        {
             let size = tex.size();
             let width = size.width;
             let height = size.height;
@@ -98,7 +104,15 @@ impl GxRenderer {
                 variant = cache_id.variant,
             );
             let path: PathBuf = dir.join(filename);
-            capture::save_png_async(path, CapturedFrame { width, height, rgba }, false);
+            capture::save_png_async(
+                path,
+                CapturedFrame {
+                    width,
+                    height,
+                    rgba,
+                },
+                false,
+            );
             saved += 1;
         }
 

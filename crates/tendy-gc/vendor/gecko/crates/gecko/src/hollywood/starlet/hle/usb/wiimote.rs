@@ -115,7 +115,8 @@ const WIIMOTE_EEPROM_CALIBRATION: [u8; 42] = [
     // IR sensor calibration #1 (0x00..0x0B): 4 reference dot positions + checksum
     0x7F, 0x5D, 0x03, 0x80, 0x5D, 0x80, 0xA2, 0xB8, 0x7F, 0xA2, 0x0C,
     // IR sensor calibration #2 (0x0B..0x16): duplicate
-    0x7F, 0x5D, 0x03, 0x80, 0x5D, 0x80, 0xA2, 0xB8, 0x7F, 0xA2, 0x0C, // Accel calibration #1 (0x16..0x20)
+    0x7F, 0x5D, 0x03, 0x80, 0x5D, 0x80, 0xA2, 0xB8, 0x7F, 0xA2,
+    0x0C, // Accel calibration #1 (0x16..0x20)
     0x80, 0x80, 0x80, 0x00, // accel zero G (X, Y, Z, padding)
     0x9A, 0x9A, 0x9A, 0x00, // accel one G (X, Y, Z, padding)
     0x00, 0xA3, // padding, checksum
@@ -257,8 +258,9 @@ impl WiimoteState {
             return false;
         }
 
-        let changed =
-            self.nunchuk_buttons != buttons || self.nunchuk_stick_x != stick_x || self.nunchuk_stick_y != stick_y;
+        let changed = self.nunchuk_buttons != buttons
+            || self.nunchuk_stick_x != stick_x
+            || self.nunchuk_stick_y != stick_y;
         self.nunchuk_buttons = buttons;
         self.nunchuk_stick_x = stick_x;
         self.nunchuk_stick_y = stick_y;
@@ -275,7 +277,13 @@ impl WiimoteState {
     }
 
     pub(super) fn set_accel(&mut self, accel: Option<[f32; 3]>) {
-        self.accel_override = accel.map(|g| [encode_wiimote_g(g[0]), encode_wiimote_g(g[1]), encode_wiimote_g(g[2])]);
+        self.accel_override = accel.map(|g| {
+            [
+                encode_wiimote_g(g[0]),
+                encode_wiimote_g(g[1]),
+                encode_wiimote_g(g[2]),
+            ]
+        });
     }
 
     pub(super) fn tick_motion(&mut self) {
@@ -293,7 +301,11 @@ impl WiimoteState {
         if self.shake_active {
             self.shake_phase = (self.shake_phase + SHAKE_PHASE_STEP) % (2.0 * std::f32::consts::PI);
             let g = SHAKE_AMPLITUDE_G * self.shake_phase.sin();
-            self.accel = [encode_wiimote_g(g), encode_wiimote_g(g), encode_wiimote_g(1.0 + g)];
+            self.accel = [
+                encode_wiimote_g(g),
+                encode_wiimote_g(g),
+                encode_wiimote_g(1.0 + g),
+            ];
             self.dirty = true;
         } else {
             self.shake_phase = 0.0;
@@ -415,7 +427,11 @@ impl WiimoteState {
         }
         .min(IR_CAMERA_HEIGHT - 1);
 
-        let dot = |x: i32| (0..IR_CAMERA_WIDTH as i32).contains(&x).then_some((x as u16, cy));
+        let dot = |x: i32| {
+            (0..IR_CAMERA_WIDTH as i32)
+                .contains(&x)
+                .then_some((x as u16, cy))
+        };
 
         [
             dot(cx as i32 - SENSOR_BAR_HALF),
@@ -442,7 +458,10 @@ impl WiimoteState {
         let body = &packet[2..];
 
         let Some(report_id) = OutputReportId::from_u8(raw_id) else {
-            tracing::warn!(report_id = format!("{raw_id:#04x}"), "ignored Wiimote output report");
+            tracing::warn!(
+                report_id = format!("{raw_id:#04x}"),
+                "ignored Wiimote output report"
+            );
             return Vec::new();
         };
 
@@ -548,7 +567,11 @@ impl WiimoteState {
         while offset < size {
             let chunk = (size - offset).min(16);
             let chunk_addr = address as u16 + offset as u16;
-            out.push(self.read_chunk_report(chunk_addr, &self.eeprom[start + offset..start + offset + chunk], 0));
+            out.push(self.read_chunk_report(
+                chunk_addr,
+                &self.eeprom[start + offset..start + offset + chunk],
+                0,
+            ));
 
             offset += chunk;
         }
@@ -594,7 +617,8 @@ impl WiimoteState {
             let chunk_addr = (address as u16) + offset as u16;
             let mut chunk_data: [u8; 16] = [0; 16];
             chunk_data[..chunk].copy_from_slice(&backing[start..end]);
-            self.nunchuk_cipher.encrypt(&mut chunk_data[..chunk], chunk_addr as u32);
+            self.nunchuk_cipher
+                .encrypt(&mut chunk_data[..chunk], chunk_addr as u32);
 
             out.push(self.read_chunk_report(chunk_addr, &chunk_data[..chunk], 0));
 
@@ -817,7 +841,11 @@ impl WiimoteState {
         self.nunchuk_key_valid = r.u16()?;
         self.nunchuk_cipher = r.pod()?;
 
-        self.ir_pointer = if r.bool()? { Some((r.u16()?, r.u16()?)) } else { None };
+        self.ir_pointer = if r.bool()? {
+            Some((r.u16()?, r.u16()?))
+        } else {
+            None
+        };
 
         self.accel = r.pod()?;
 

@@ -4,13 +4,14 @@ use crate::gekko::spr::{BatLower, BatUpper, Hid0};
 #[cfg(feature = "hooks")]
 use crate::hooks::HookFlags;
 use crate::mmio::constants::{
-    AI_BASE, AI_END, CP_BASE, CP_END, DI_BASE, DI_END, DSP_BASE, DSP_END, EFB_DEPTH_BASE, EFB_DEPTH_END,
-    EXI_ALIAS_BASE, EXI_ALIAS_END, EXI_BASE, EXI_END, GX_FIFO_BASE, GX_FIFO_END, HOLLYWOOD_COMPAT_BASE,
-    HOLLYWOOD_COMPAT_END, HOLLYWOOD_GPIO_ARM_BASE, HOLLYWOOD_GPIO_ARM_END, HOLLYWOOD_GPIO_PPC_BASE,
-    HOLLYWOOD_GPIO_PPC_END, HOLLYWOOD_IRQ_ALIAS_BASE, HOLLYWOOD_IRQ_ALIAS_END, HOLLYWOOD_IRQ_BASE, HOLLYWOOD_IRQ_END,
-    HOLLYWOOD_PLL_AI_BASE, HOLLYWOOD_PLL_AI_END, HW_HOLLYWOOD_BASE, HW_HOLLYWOOD_END, HW_REG_BASE, HW_REG_END,
-    IPC_ALIAS_BASE, IPC_ALIAS_END, IPC_BASE, IPC_END, MEM2_BASE, MEM2_END, MI_BASE, MI_END, PE_BASE, PE_END, PI_BASE,
-    PI_END, RAM_END, SI_BASE, SI_END, UNCACHED_ALIAS, VI_BASE, VI_END,
+    AI_BASE, AI_END, CP_BASE, CP_END, DI_BASE, DI_END, DSP_BASE, DSP_END, EFB_DEPTH_BASE,
+    EFB_DEPTH_END, EXI_ALIAS_BASE, EXI_ALIAS_END, EXI_BASE, EXI_END, GX_FIFO_BASE, GX_FIFO_END,
+    HOLLYWOOD_COMPAT_BASE, HOLLYWOOD_COMPAT_END, HOLLYWOOD_GPIO_ARM_BASE, HOLLYWOOD_GPIO_ARM_END,
+    HOLLYWOOD_GPIO_PPC_BASE, HOLLYWOOD_GPIO_PPC_END, HOLLYWOOD_IRQ_ALIAS_BASE,
+    HOLLYWOOD_IRQ_ALIAS_END, HOLLYWOOD_IRQ_BASE, HOLLYWOOD_IRQ_END, HOLLYWOOD_PLL_AI_BASE,
+    HOLLYWOOD_PLL_AI_END, HW_HOLLYWOOD_BASE, HW_HOLLYWOOD_END, HW_REG_BASE, HW_REG_END,
+    IPC_ALIAS_BASE, IPC_ALIAS_END, IPC_BASE, IPC_END, MEM2_BASE, MEM2_END, MI_BASE, MI_END,
+    PE_BASE, PE_END, PI_BASE, PI_END, RAM_END, SI_BASE, SI_END, UNCACHED_ALIAS, VI_BASE, VI_END,
 };
 use crate::mmio::data_cache::{LINE_BYTES, is_cached_ram};
 use crate::system::{System, SystemId, WII};
@@ -252,7 +253,9 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
 
         match phys {
             IPC_ALIAS_BASE..=IPC_ALIAS_END => phys - IPC_ALIAS_BASE + IPC_BASE,
-            HOLLYWOOD_IRQ_ALIAS_BASE..=HOLLYWOOD_IRQ_ALIAS_END => phys - HOLLYWOOD_IRQ_ALIAS_BASE + HOLLYWOOD_IRQ_BASE,
+            HOLLYWOOD_IRQ_ALIAS_BASE..=HOLLYWOOD_IRQ_ALIAS_END => {
+                phys - HOLLYWOOD_IRQ_ALIAS_BASE + HOLLYWOOD_IRQ_BASE
+            }
             EXI_ALIAS_BASE..=EXI_ALIAS_END => phys - EXI_ALIAS_BASE + EXI_BASE,
             0x0D00_6000..=0x0D00_6FFF => phys - 0x0100_0000,
             _ => phys,
@@ -433,8 +436,10 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
     #[cfg(feature = "jit")]
     pub(crate) fn icbi_line(&mut self, ea: u32) {
         let phys = crate::mmio::virt_to_phys(ea);
-        self.mmio
-            .queue_icbi_for_range(phys & crate::mmio::CODE_LINE_MASK, crate::mmio::CODE_LINE_BYTES);
+        self.mmio.queue_icbi_for_range(
+            phys & crate::mmio::CODE_LINE_MASK,
+            crate::mmio::CODE_LINE_BYTES,
+        );
     }
 
     pub fn dcbz_line(&mut self, ea: u32) {
@@ -506,16 +511,18 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
                 );
                 0
             }) as u8,
-            DSP_BASE..=DSP_END => crate::flipper::dsp::dsp_read(self, phys, 1).unwrap_or_else(|| {
-                tracing::warn!(
-                    device = "DSP",
-                    addr = format!("{addr:08X}"),
-                    phys_addr = format!("{phys:08X}"),
-                    size = 1,
-                    "Unimplemented MMIO read"
-                );
-                0
-            }) as u8,
+            DSP_BASE..=DSP_END => {
+                crate::flipper::dsp::dsp_read(self, phys, 1).unwrap_or_else(|| {
+                    tracing::warn!(
+                        device = "DSP",
+                        addr = format!("{addr:08X}"),
+                        phys_addr = format!("{phys:08X}"),
+                        size = 1,
+                        "Unimplemented MMIO read"
+                    );
+                    0
+                }) as u8
+            }
             DI_BASE..=DI_END => crate::dvd::di_read(self, phys, 1).unwrap_or_else(|| {
                 tracing::warn!(
                     device = "DI",
@@ -536,16 +543,18 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
                 );
                 0
             }) as u8,
-            EXI_BASE..=EXI_END => crate::flipper::exi::exi_read(self, phys, 1).unwrap_or_else(|| {
-                tracing::warn!(
-                    device = "EXI",
-                    addr = format!("{addr:08X}"),
-                    phys_addr = format!("{phys:08X}"),
-                    size = 1,
-                    "Unimplemented MMIO read"
-                );
-                0
-            }) as u8,
+            EXI_BASE..=EXI_END => {
+                crate::flipper::exi::exi_read(self, phys, 1).unwrap_or_else(|| {
+                    tracing::warn!(
+                        device = "EXI",
+                        addr = format!("{addr:08X}"),
+                        phys_addr = format!("{phys:08X}"),
+                        size = 1,
+                        "Unimplemented MMIO read"
+                    );
+                    0
+                }) as u8
+            }
             AI_BASE..=AI_END => crate::flipper::ai::ai_read(self, phys, 1).unwrap_or_else(|| {
                 tracing::warn!(
                     device = "AI",
@@ -556,7 +565,9 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
                 );
                 0
             }) as u8,
-            IPC_BASE..=IPC_END if SYSTEM == WII => crate::hollywood::ipc::ipc_read(self, phys, 1).unwrap_or(0) as u8,
+            IPC_BASE..=IPC_END if SYSTEM == WII => {
+                crate::hollywood::ipc::ipc_read(self, phys, 1).unwrap_or(0) as u8
+            }
             HOLLYWOOD_IRQ_BASE..=HOLLYWOOD_IRQ_END if SYSTEM == WII => {
                 crate::hollywood::irq::irq_read(self, phys, 1).unwrap_or(0) as u8
             }
@@ -566,7 +577,8 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
             HOLLYWOOD_GPIO_ARM_BASE..=HOLLYWOOD_GPIO_ARM_END if SYSTEM == WII => {
                 crate::hollywood::gpio::gpio_read(self, phys, 1).unwrap_or(0) as u8
             }
-            HOLLYWOOD_COMPAT_BASE..=HOLLYWOOD_COMPAT_END | HOLLYWOOD_PLL_AI_BASE..=HOLLYWOOD_PLL_AI_END
+            HOLLYWOOD_COMPAT_BASE..=HOLLYWOOD_COMPAT_END
+            | HOLLYWOOD_PLL_AI_BASE..=HOLLYWOOD_PLL_AI_END
                 if SYSTEM == WII =>
             {
                 crate::hollywood::compat::compat_read(self, phys, 1).unwrap_or(0) as u8
@@ -652,16 +664,18 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
                 );
                 0
             }) as u16,
-            DSP_BASE..=DSP_END => crate::flipper::dsp::dsp_read(self, phys, 2).unwrap_or_else(|| {
-                tracing::warn!(
-                    device = "DSP",
-                    addr = format!("{addr:08X}"),
-                    phys_addr = format!("{phys:08X}"),
-                    size = 2,
-                    "Unimplemented MMIO read"
-                );
-                0
-            }) as u16,
+            DSP_BASE..=DSP_END => {
+                crate::flipper::dsp::dsp_read(self, phys, 2).unwrap_or_else(|| {
+                    tracing::warn!(
+                        device = "DSP",
+                        addr = format!("{addr:08X}"),
+                        phys_addr = format!("{phys:08X}"),
+                        size = 2,
+                        "Unimplemented MMIO read"
+                    );
+                    0
+                }) as u16
+            }
             DI_BASE..=DI_END => crate::dvd::di_read(self, phys, 2).unwrap_or_else(|| {
                 tracing::warn!(
                     device = "DI",
@@ -682,16 +696,18 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
                 );
                 0
             }) as u16,
-            EXI_BASE..=EXI_END => crate::flipper::exi::exi_read(self, phys, 2).unwrap_or_else(|| {
-                tracing::warn!(
-                    device = "EXI",
-                    addr = format!("{addr:08X}"),
-                    phys_addr = format!("{phys:08X}"),
-                    size = 2,
-                    "Unimplemented MMIO read"
-                );
-                0
-            }) as u16,
+            EXI_BASE..=EXI_END => {
+                crate::flipper::exi::exi_read(self, phys, 2).unwrap_or_else(|| {
+                    tracing::warn!(
+                        device = "EXI",
+                        addr = format!("{addr:08X}"),
+                        phys_addr = format!("{phys:08X}"),
+                        size = 2,
+                        "Unimplemented MMIO read"
+                    );
+                    0
+                }) as u16
+            }
             AI_BASE..=AI_END => crate::flipper::ai::ai_read(self, phys, 2).unwrap_or_else(|| {
                 tracing::warn!(
                     device = "AI",
@@ -702,7 +718,9 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
                 );
                 0
             }) as u16,
-            IPC_BASE..=IPC_END if SYSTEM == WII => crate::hollywood::ipc::ipc_read(self, phys, 2).unwrap_or(0) as u16,
+            IPC_BASE..=IPC_END if SYSTEM == WII => {
+                crate::hollywood::ipc::ipc_read(self, phys, 2).unwrap_or(0) as u16
+            }
             HOLLYWOOD_IRQ_BASE..=HOLLYWOOD_IRQ_END if SYSTEM == WII => {
                 crate::hollywood::irq::irq_read(self, phys, 2).unwrap_or(0) as u16
             }
@@ -712,7 +730,8 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
             HOLLYWOOD_GPIO_ARM_BASE..=HOLLYWOOD_GPIO_ARM_END if SYSTEM == WII => {
                 crate::hollywood::gpio::gpio_read(self, phys, 2).unwrap_or(0) as u16
             }
-            HOLLYWOOD_COMPAT_BASE..=HOLLYWOOD_COMPAT_END | HOLLYWOOD_PLL_AI_BASE..=HOLLYWOOD_PLL_AI_END
+            HOLLYWOOD_COMPAT_BASE..=HOLLYWOOD_COMPAT_END
+            | HOLLYWOOD_PLL_AI_BASE..=HOLLYWOOD_PLL_AI_END
                 if SYSTEM == WII =>
             {
                 crate::hollywood::compat::compat_read(self, phys, 2).unwrap_or(0) as u16
@@ -804,16 +823,18 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
                 );
                 0
             }),
-            DSP_BASE..=DSP_END => crate::flipper::dsp::dsp_read(self, phys, 4).unwrap_or_else(|| {
-                tracing::warn!(
-                    device = "DSP",
-                    addr = format!("{addr:08X}"),
-                    phys_addr = format!("{phys:08X}"),
-                    size = 4,
-                    "Unimplemented MMIO read"
-                );
-                0
-            }),
+            DSP_BASE..=DSP_END => {
+                crate::flipper::dsp::dsp_read(self, phys, 4).unwrap_or_else(|| {
+                    tracing::warn!(
+                        device = "DSP",
+                        addr = format!("{addr:08X}"),
+                        phys_addr = format!("{phys:08X}"),
+                        size = 4,
+                        "Unimplemented MMIO read"
+                    );
+                    0
+                })
+            }
             DI_BASE..=DI_END => crate::dvd::di_read(self, phys, 4).unwrap_or_else(|| {
                 tracing::warn!(
                     device = "DI",
@@ -834,16 +855,18 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
                 );
                 0
             }),
-            EXI_BASE..=EXI_END => crate::flipper::exi::exi_read(self, phys, 4).unwrap_or_else(|| {
-                tracing::warn!(
-                    device = "EXI",
-                    addr = format!("{addr:08X}"),
-                    phys_addr = format!("{phys:08X}"),
-                    size = 4,
-                    "Unimplemented MMIO read"
-                );
-                0
-            }),
+            EXI_BASE..=EXI_END => {
+                crate::flipper::exi::exi_read(self, phys, 4).unwrap_or_else(|| {
+                    tracing::warn!(
+                        device = "EXI",
+                        addr = format!("{addr:08X}"),
+                        phys_addr = format!("{phys:08X}"),
+                        size = 4,
+                        "Unimplemented MMIO read"
+                    );
+                    0
+                })
+            }
             AI_BASE..=AI_END => crate::flipper::ai::ai_read(self, phys, 4).unwrap_or_else(|| {
                 tracing::warn!(
                     device = "AI",
@@ -854,7 +877,9 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
                 );
                 0
             }),
-            IPC_BASE..=IPC_END if SYSTEM == WII => crate::hollywood::ipc::ipc_read(self, phys, 4).unwrap_or(0),
+            IPC_BASE..=IPC_END if SYSTEM == WII => {
+                crate::hollywood::ipc::ipc_read(self, phys, 4).unwrap_or(0)
+            }
             HOLLYWOOD_IRQ_BASE..=HOLLYWOOD_IRQ_END if SYSTEM == WII => {
                 crate::hollywood::irq::irq_read(self, phys, 4).unwrap_or(0)
             }
@@ -864,7 +889,8 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
             HOLLYWOOD_GPIO_ARM_BASE..=HOLLYWOOD_GPIO_ARM_END if SYSTEM == WII => {
                 crate::hollywood::gpio::gpio_read(self, phys, 4).unwrap_or(0)
             }
-            HOLLYWOOD_COMPAT_BASE..=HOLLYWOOD_COMPAT_END | HOLLYWOOD_PLL_AI_BASE..=HOLLYWOOD_PLL_AI_END
+            HOLLYWOOD_COMPAT_BASE..=HOLLYWOOD_COMPAT_END
+            | HOLLYWOOD_PLL_AI_BASE..=HOLLYWOOD_PLL_AI_END
                 if SYSTEM == WII =>
             {
                 crate::hollywood::compat::compat_read(self, phys, 4).unwrap_or(0)
@@ -1035,7 +1061,8 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
             HOLLYWOOD_GPIO_ARM_BASE..=HOLLYWOOD_GPIO_ARM_END if SYSTEM == WII => {
                 crate::hollywood::gpio::gpio_write(self, phys, 1, raw);
             }
-            HOLLYWOOD_COMPAT_BASE..=HOLLYWOOD_COMPAT_END | HOLLYWOOD_PLL_AI_BASE..=HOLLYWOOD_PLL_AI_END
+            HOLLYWOOD_COMPAT_BASE..=HOLLYWOOD_COMPAT_END
+            | HOLLYWOOD_PLL_AI_BASE..=HOLLYWOOD_PLL_AI_END
                 if SYSTEM == WII =>
             {
                 crate::hollywood::compat::compat_write(self, phys, 1, raw);
@@ -1209,7 +1236,8 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
             HOLLYWOOD_GPIO_ARM_BASE..=HOLLYWOOD_GPIO_ARM_END if SYSTEM == WII => {
                 crate::hollywood::gpio::gpio_write(self, phys, 2, raw);
             }
-            HOLLYWOOD_COMPAT_BASE..=HOLLYWOOD_COMPAT_END | HOLLYWOOD_PLL_AI_BASE..=HOLLYWOOD_PLL_AI_END
+            HOLLYWOOD_COMPAT_BASE..=HOLLYWOOD_COMPAT_END
+            | HOLLYWOOD_PLL_AI_BASE..=HOLLYWOOD_PLL_AI_END
                 if SYSTEM == WII =>
             {
                 crate::hollywood::compat::compat_write(self, phys, 2, raw);
@@ -1382,7 +1410,8 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
             HOLLYWOOD_GPIO_ARM_BASE..=HOLLYWOOD_GPIO_ARM_END if SYSTEM == WII => {
                 crate::hollywood::gpio::gpio_write(self, phys, 4, val);
             }
-            HOLLYWOOD_COMPAT_BASE..=HOLLYWOOD_COMPAT_END | HOLLYWOOD_PLL_AI_BASE..=HOLLYWOOD_PLL_AI_END
+            HOLLYWOOD_COMPAT_BASE..=HOLLYWOOD_COMPAT_END
+            | HOLLYWOOD_PLL_AI_BASE..=HOLLYWOOD_PLL_AI_END
                 if SYSTEM == WII =>
             {
                 crate::hollywood::compat::compat_write(self, phys, 4, val);

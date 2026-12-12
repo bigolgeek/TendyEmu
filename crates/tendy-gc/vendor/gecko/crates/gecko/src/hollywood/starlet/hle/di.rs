@@ -68,8 +68,21 @@ impl DiskInterface {
 }
 
 impl IosDevice for DiskInterface {
-    fn ioctlv(&mut self, ctx: &mut DeviceContext<'_>, cmd: u32, in_count: u32, io_count: u32, vec_ptr: u32) -> i32 {
-        self.handle_ioctlv(&mut DiscContext::from_device(ctx), cmd, in_count, io_count, vec_ptr)
+    fn ioctlv(
+        &mut self,
+        ctx: &mut DeviceContext<'_>,
+        cmd: u32,
+        in_count: u32,
+        io_count: u32,
+        vec_ptr: u32,
+    ) -> i32 {
+        self.handle_ioctlv(
+            &mut DiscContext::from_device(ctx),
+            cmd,
+            in_count,
+            io_count,
+            vec_ptr,
+        )
     }
 
     fn save_state(&mut self, w: &mut crate::savestate::StateWriter) {
@@ -78,7 +91,10 @@ impl IosDevice for DiskInterface {
         w.u64(self.partition_offset.unwrap_or_default());
     }
 
-    fn load_state(&mut self, r: &mut crate::savestate::StateReader<'_>) -> Result<(), crate::savestate::StateError> {
+    fn load_state(
+        &mut self,
+        r: &mut crate::savestate::StateReader<'_>,
+    ) -> Result<(), crate::savestate::StateError> {
         self.last_error = r.u32()?;
         self.partition_offset = None;
         if r.remaining() != 0 {
@@ -123,7 +139,9 @@ impl DiskInterface {
         vec_ptr: u32,
     ) -> i32 {
         match cmd {
-            IOCTL_DVD_LOW_OPEN_PARTITION => self.dvd_low_open_partition(ctx, in_count, io_count, vec_ptr),
+            IOCTL_DVD_LOW_OPEN_PARTITION => {
+                self.dvd_low_open_partition(ctx, in_count, io_count, vec_ptr)
+            }
             _ => {
                 tracing::warn!(
                     cmd = format!("{cmd:#010X}"),
@@ -150,14 +168,26 @@ impl DiskInterface {
             IOCTL_DVD_INQUIRY => self.dvd_inquiry(ctx, out_ptr, out_len),
             IOCTL_DVD_READ_DISC_ID => self.dvd_read_disc_id(ctx, out_ptr, out_len),
             IOCTL_DVD_LOW_CLOSE_PARTITION => self.dvd_low_close_partition(),
-            IOCTL_DVD_LOW_UNENCRYPTED_READ => self.dvd_low_unencrypted_read(ctx, in_ptr, out_ptr, out_len),
-            IOCTL_DVD_LOW_REQUEST_ERROR => self.dvd_low_request_error(ctx, in_ptr, out_ptr, out_len),
+            IOCTL_DVD_LOW_UNENCRYPTED_READ => {
+                self.dvd_low_unencrypted_read(ctx, in_ptr, out_ptr, out_len)
+            }
+            IOCTL_DVD_LOW_REQUEST_ERROR => {
+                self.dvd_low_request_error(ctx, in_ptr, out_ptr, out_len)
+            }
             IOCTL_DVD_LOW_REPORT_KEY => self.dvd_low_report_key(ctx, in_ptr, out_ptr, out_len),
-            IOCTL_DVD_LOW_CLEAR_COVER_INTERRUPT => self.dvd_low_clear_cover_interrupt(ctx, in_ptr, out_ptr, out_len),
+            IOCTL_DVD_LOW_CLEAR_COVER_INTERRUPT => {
+                self.dvd_low_clear_cover_interrupt(ctx, in_ptr, out_ptr, out_len)
+            }
             IOCTL_DVD_LOW_READ => self.dvd_low_read(ctx, in_ptr, out_ptr, out_len),
-            IOCTL_DVD_LOW_GET_STATUS_REGISTER => self.dvd_low_get_status_register(ctx, out_ptr, out_len),
-            IOCTL_DVD_LOW_GET_COVER_REGISTER => self.dvd_low_get_cover_register(ctx, out_ptr, out_len),
-            IOCTL_DVD_LOW_GET_CONTROL_REGISTER => self.dvd_low_get_control_register(ctx, out_ptr, out_len),
+            IOCTL_DVD_LOW_GET_STATUS_REGISTER => {
+                self.dvd_low_get_status_register(ctx, out_ptr, out_len)
+            }
+            IOCTL_DVD_LOW_GET_COVER_REGISTER => {
+                self.dvd_low_get_cover_register(ctx, out_ptr, out_len)
+            }
+            IOCTL_DVD_LOW_GET_CONTROL_REGISTER => {
+                self.dvd_low_get_control_register(ctx, out_ptr, out_len)
+            }
             IOCTL_DVD_LOW_STOP_MOTOR => self.dvd_low_stop_motor(ctx, in_ptr, out_ptr, out_len),
             IOCTL_DVD_LOW_READ_DISK_BCA => self.dvd_low_read_disk_bca(ctx, out_ptr, out_len),
             _ => {
@@ -184,7 +214,9 @@ impl DiskInterface {
         if in_count != 3 || io_count != 2 {
             return DI_RET_SECURITY_ERROR;
         }
-        if !super::vec_lens_match(ctx.mmio, vec_ptr, &[0x20]) || super::vec_len(ctx.mmio, vec_ptr, 4) < 4 {
+        if !super::vec_lens_match(ctx.mmio, vec_ptr, &[0x20])
+            || super::vec_len(ctx.mmio, vec_ptr, 4) < 4
+        {
             return DI_RET_SECURITY_ERROR;
         }
 
@@ -211,7 +243,10 @@ impl DiskInterface {
             return DI_RET_SECURITY_ERROR;
         }
 
-        dvd.read_raw_disc(tmd_offset, ctx.mmio.phys_slice_mut(tmd_ptr, tmd_size as usize));
+        dvd.read_raw_disc(
+            tmd_offset,
+            ctx.mmio.phys_slice_mut(tmd_ptr, tmd_size as usize),
+        );
         ctx.mmio.phys_write_u32(result_ptr, 0);
 
         #[cfg(feature = "jit")]
@@ -254,7 +289,8 @@ impl DiskInterface {
             .copy_from_slice(&DRIVE_INFO);
 
         #[cfg(feature = "jit")]
-        ctx.mmio.queue_icbi_for_range(out_ptr, DRIVE_INFO.len() as u32);
+        ctx.mmio
+            .queue_icbi_for_range(out_ptr, DRIVE_INFO.len() as u32);
 
         self.last_error = DI_ERROR_OK;
         DI_RET_OK
@@ -427,7 +463,9 @@ impl DiskInterface {
 
         let dst = ctx.mmio.phys_slice_mut(out_ptr, size as usize);
         match self.partition_offset {
-            Some(partition_offset) => dvd.read_partition_into(partition_offset, pos_bytes as usize, dst),
+            Some(partition_offset) => {
+                dvd.read_partition_into(partition_offset, pos_bytes as usize, dst)
+            }
             None => dvd.read_disc_into(pos_bytes as usize, dst),
         }
         #[cfg(feature = "jit")]

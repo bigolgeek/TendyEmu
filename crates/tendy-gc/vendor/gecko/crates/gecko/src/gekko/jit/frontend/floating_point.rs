@@ -2,10 +2,11 @@ use jit_gir::{Condition, FloatCondition, FunctionBuilder, Opcode, Type, Value};
 
 use crate::gekko::condition::field_mask;
 use crate::gekko::floating_point::{
-    ESTIMATE_INDEX_SHIFT, EXPONENT_MASK, EXPONENT_UNIT, EstimateEntry, FRACTION_MASK, QUIET_NAN_BIT,
-    RECIPROCAL_ESTIMATES, RECIPROCAL_EXPONENT_BIAS, RECIPROCAL_MANTISSA_SHIFT, RECIPROCAL_MAXIMUM_EXPONENT,
-    RECIPROCAL_MINIMUM_EXPONENT, RECIPROCAL_SEGMENT_SIZE, SIGN_MASK, SQUARE_ROOT_ESTIMATES, SQUARE_ROOT_EXPONENT_BIAS,
-    SQUARE_ROOT_EXPONENT_CENTER, SQUARE_ROOT_MANTISSA_SHIFT, SQUARE_ROOT_SEGMENT_SIZE,
+    ESTIMATE_INDEX_SHIFT, EXPONENT_MASK, EXPONENT_UNIT, EstimateEntry, FRACTION_MASK,
+    QUIET_NAN_BIT, RECIPROCAL_ESTIMATES, RECIPROCAL_EXPONENT_BIAS, RECIPROCAL_MANTISSA_SHIFT,
+    RECIPROCAL_MAXIMUM_EXPONENT, RECIPROCAL_MINIMUM_EXPONENT, RECIPROCAL_SEGMENT_SIZE, SIGN_MASK,
+    SQUARE_ROOT_ESTIMATES, SQUARE_ROOT_EXPONENT_BIAS, SQUARE_ROOT_EXPONENT_CENTER,
+    SQUARE_ROOT_MANTISSA_SHIFT, SQUARE_ROOT_SEGMENT_SIZE,
 };
 use crate::gekko::fpscr::Fpscr;
 use crate::gekko::instruction::{Instruction, opcode};
@@ -145,7 +146,12 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
         self.write_condition_predicates(builder, field, [lt, gt, eq, unordered]);
     }
 
-    fn floating_status(&self, builder: &mut FunctionBuilder, instruction: Instruction, source: Value) -> bool {
+    fn floating_status(
+        &self,
+        builder: &mut FunctionBuilder,
+        instruction: Instruction,
+        source: Value,
+    ) -> bool {
         let operation = instruction.opcode();
         let current = builder.get_state(self.registers.fpscr);
         let next = match operation {
@@ -195,7 +201,8 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
                 let field = builder.band(field, mask);
                 self.write_condition_field(builder, instruction.crfd(), field);
 
-                let clear = (CONDITION_FIELD_MASK << shift) & (FPSCR_SUMMARY | FPSCR_EXCEPTION_CAUSES);
+                let clear =
+                    (CONDITION_FIELD_MASK << shift) & (FPSCR_SUMMARY | FPSCR_EXCEPTION_CAUSES);
                 let mask = builder.iconst(Type::I32, !clear as u64);
                 builder.band(current, mask)
             }
@@ -208,25 +215,43 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
         true
     }
 
-    pub(super) fn floating_point(&mut self, builder: &mut FunctionBuilder, instruction: Instruction, pc: u32) -> bool {
+    pub(super) fn floating_point(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        instruction: Instruction,
+        pc: u32,
+    ) -> bool {
         let operation = instruction.opcode();
         let paired = instruction.primary_opcode() == 4;
 
-        if !(paired && operation != opcode::DCBZ_L || matches!(instruction.primary_opcode(), 59 | 63)) {
+        if !(paired && operation != opcode::DCBZ_L
+            || matches!(instruction.primary_opcode(), 59 | 63))
+        {
             return false;
         }
 
         self.guard_floating_point(builder);
 
         let registers = &self.registers.floating;
-        let a: [Value; 2] = std::array::from_fn(|lane| builder.get_state(registers[instruction.ra() as usize][lane]));
-        let b: [Value; 2] = std::array::from_fn(|lane| builder.get_state(registers[instruction.rb() as usize][lane]));
-        let c: [Value; 2] = std::array::from_fn(|lane| builder.get_state(registers[instruction.fc() as usize][lane]));
+        let a: [Value; 2] = std::array::from_fn(|lane| {
+            builder.get_state(registers[instruction.ra() as usize][lane])
+        });
+        let b: [Value; 2] = std::array::from_fn(|lane| {
+            builder.get_state(registers[instruction.rb() as usize][lane])
+        });
+        let c: [Value; 2] = std::array::from_fn(|lane| {
+            builder.get_state(registers[instruction.fc() as usize][lane])
+        });
         let destination = registers[instruction.rd() as usize];
         let single = instruction.primary_opcode() == 59 || operation == opcode::FRSPX;
         let comparison = matches!(
             operation,
-            opcode::FCMPU | opcode::FCMPO | opcode::PS_CMPU0 | opcode::PS_CMPO0 | opcode::PS_CMPU1 | opcode::PS_CMPO1
+            opcode::FCMPU
+                | opcode::FCMPO
+                | opcode::PS_CMPU0
+                | opcode::PS_CMPO0
+                | opcode::PS_CMPU1
+                | opcode::PS_CMPO1
         );
 
         if comparison {
@@ -247,8 +272,13 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
                     opcode::FDIVX | opcode::FDIVSX | opcode::PS_DIV => {
                         builder.float_binary(Opcode::Fdiv, a[lane], b[lane])
                     }
-                    opcode::FMULX | opcode::FMULSX | opcode::PS_MUL | opcode::PS_MULS0 | opcode::PS_MULS1 => {
-                        let multiplier = self.multiplier(builder, operation, c, lane, paired || single);
+                    opcode::FMULX
+                    | opcode::FMULSX
+                    | opcode::PS_MUL
+                    | opcode::PS_MULS0
+                    | opcode::PS_MULS1 => {
+                        let multiplier =
+                            self.multiplier(builder, operation, c, lane, paired || single);
 
                         if matches!(operation, opcode::PS_MULS0 | opcode::PS_MULS1) {
                             builder.float_binary(Opcode::Fmul, multiplier, a[lane])
@@ -270,7 +300,8 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
                     | opcode::PS_NMSUB
                     | opcode::PS_MADDS0
                     | opcode::PS_MADDS1 => {
-                        let multiplier = self.multiplier(builder, operation, c, lane, paired || single);
+                        let multiplier =
+                            self.multiplier(builder, operation, c, lane, paired || single);
                         let subtract = matches!(
                             operation,
                             opcode::FMSUBX
@@ -287,7 +318,9 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
                             b[lane],
                         )
                     }
-                    opcode::FSQRTX | opcode::FSQRTSX => builder.float_unary(Opcode::Fsqrt, Type::F64, b[lane]),
+                    opcode::FSQRTX | opcode::FSQRTSX => {
+                        builder.float_unary(Opcode::Fsqrt, Type::F64, b[lane])
+                    }
                     opcode::FRESX | opcode::PS_RES | opcode::FRSQRTEX | opcode::PS_RSQRTE => {
                         let bits = builder.float_unary(Opcode::Bitcast, Type::I64, b[lane]);
                         let result = if matches!(operation, opcode::FRESX | opcode::PS_RES) {
@@ -325,7 +358,10 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
                             c[lane]
                         }
                     }
-                    opcode::PS_MERGE00 | opcode::PS_MERGE01 | opcode::PS_MERGE10 | opcode::PS_MERGE11 => {
+                    opcode::PS_MERGE00
+                    | opcode::PS_MERGE01
+                    | opcode::PS_MERGE10
+                    | opcode::PS_MERGE11 => {
                         let (a_lane, b_lane) = match operation {
                             opcode::PS_MERGE00 => (0, 0),
                             opcode::PS_MERGE01 => (0, 1),
@@ -423,12 +459,18 @@ fn estimate_entry(
 ) -> (Value, Value, Value) {
     let segment_shift = builder.iconst(Type::I64, segment_size.trailing_zeros() as u64);
     let segment = builder.lshr(index, segment_shift);
-    let entry_shift = builder.iconst(Type::I64, size_of::<EstimateEntry>().trailing_zeros() as u64);
+    let entry_shift = builder.iconst(
+        Type::I64,
+        size_of::<EstimateEntry>().trailing_zeros() as u64,
+    );
     let offset = builder.shl(segment, entry_shift);
     let table = builder.iconst(Type::I64, table.as_ptr() as u64);
     let entry = builder.iadd(table, offset);
     let base = builder.load_host(Type::I64, 8, entry);
-    let decrement_offset = builder.iconst(Type::I64, std::mem::offset_of!(EstimateEntry, decrement) as u64);
+    let decrement_offset = builder.iconst(
+        Type::I64,
+        std::mem::offset_of!(EstimateEntry, decrement) as u64,
+    );
     let decrement = builder.iadd(entry, decrement_offset);
     let decrement = builder.load_host(Type::I64, 8, decrement);
 
@@ -447,7 +489,12 @@ fn reciprocal_estimate(builder: &mut FunctionBuilder, bits: Value) -> Value {
 
     let index_shift = builder.iconst(Type::I64, ESTIMATE_INDEX_SHIFT as u64);
     let index = builder.lshr(fraction, index_shift);
-    let (base, decrement, position) = estimate_entry(builder, &RECIPROCAL_ESTIMATES, index, RECIPROCAL_SEGMENT_SIZE);
+    let (base, decrement, position) = estimate_entry(
+        builder,
+        &RECIPROCAL_ESTIMATES,
+        index,
+        RECIPROCAL_SEGMENT_SIZE,
+    );
     let step = builder.imul(decrement, position);
     let one = builder.iconst(Type::I64, 1);
     let step = builder.iadd(step, one);
@@ -460,11 +507,17 @@ fn reciprocal_estimate(builder: &mut FunctionBuilder, bits: Value) -> Value {
     let result = builder.bor(sign, result_exponent);
     let result = builder.bor(result, mantissa);
 
-    let maximum = builder.iconst(Type::I64, RECIPROCAL_MAXIMUM_EXPONENT * EXPONENT_UNIT as u64);
+    let maximum = builder.iconst(
+        Type::I64,
+        RECIPROCAL_MAXIMUM_EXPONENT * EXPONENT_UNIT as u64,
+    );
     let underflows = builder.icmp(Condition::Uge, exponent, maximum);
     let result = builder.select(underflows, sign, result);
 
-    let minimum = builder.iconst(Type::I64, RECIPROCAL_MINIMUM_EXPONENT * EXPONENT_UNIT as u64);
+    let minimum = builder.iconst(
+        Type::I64,
+        RECIPROCAL_MINIMUM_EXPONENT * EXPONENT_UNIT as u64,
+    );
     let overflows = builder.icmp(Condition::Ult, exponent, minimum);
     let largest = builder.iconst(Type::I64, (f32::MAX as f64).to_bits());
     let largest = builder.bor(largest, sign);
@@ -509,17 +562,28 @@ fn reciprocal_square_root_estimate(builder: &mut FunctionBuilder, bits: Value) -
 
     let unit = builder.iconst(Type::I64, EXPONENT_UNIT as u64);
     let parity = builder.band(normal_exponent, unit);
-    let center = builder.iconst(Type::I64, (SQUARE_ROOT_EXPONENT_CENTER * EXPONENT_UNIT) as u64);
+    let center = builder.iconst(
+        Type::I64,
+        (SQUARE_ROOT_EXPONENT_CENTER * EXPONENT_UNIT) as u64,
+    );
     let distance = builder.isub(normal_exponent, center);
     let distance = builder.ashr(distance, one);
-    let bias = builder.iconst(Type::I64, (SQUARE_ROOT_EXPONENT_BIAS * EXPONENT_UNIT) as u64);
+    let bias = builder.iconst(
+        Type::I64,
+        (SQUARE_ROOT_EXPONENT_BIAS * EXPONENT_UNIT) as u64,
+    );
     let result_exponent = builder.isub(bias, distance);
     let result_exponent = builder.band(result_exponent, exponent_mask);
 
     let index = builder.bor(parity, normal_fraction);
     let index_shift = builder.iconst(Type::I64, ESTIMATE_INDEX_SHIFT as u64);
     let index = builder.lshr(index, index_shift);
-    let (base, decrement, position) = estimate_entry(builder, &SQUARE_ROOT_ESTIMATES, index, SQUARE_ROOT_SEGMENT_SIZE);
+    let (base, decrement, position) = estimate_entry(
+        builder,
+        &SQUARE_ROOT_ESTIMATES,
+        index,
+        SQUARE_ROOT_SEGMENT_SIZE,
+    );
     let step = builder.imul(decrement, position);
     let estimate = builder.iadd(base, step);
     let mantissa_shift = builder.iconst(Type::I64, SQUARE_ROOT_MANTISSA_SHIFT as u64);

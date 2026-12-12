@@ -13,13 +13,17 @@ const ARM64_SP: usize = 31;
 pub(super) fn install() -> bool {
     static INSTALLED: OnceLock<bool> = OnceLock::new();
 
-    *INSTALLED.get_or_init(|| unsafe { !AddVectoredExceptionHandler(CALL_FIRST, Some(handler)).is_null() })
+    *INSTALLED.get_or_init(|| unsafe {
+        !AddVectoredExceptionHandler(CALL_FIRST, Some(handler)).is_null()
+    })
 }
 
 unsafe extern "system" fn handler(exception: *mut EXCEPTION_POINTERS) -> i32 {
     let exception = unsafe { &mut *exception };
     let record = unsafe { &*exception.ExceptionRecord };
-    if record.ExceptionCode != EXCEPTION_ACCESS_VIOLATION || record.NumberParameters < ACCESS_VIOLATION_PARAMETERS {
+    if record.ExceptionCode != EXCEPTION_ACCESS_VIOLATION
+        || record.NumberParameters < ACCESS_VIOLATION_PARAMETERS
+    {
         return EXCEPTION_CONTINUE_SEARCH;
     }
 
@@ -59,7 +63,12 @@ unsafe extern "system" fn handler(exception: *mut EXCEPTION_POINTERS) -> i32 {
     #[cfg(target_arch = "aarch64")]
     {
         context.Pc = registers.pc;
-        unsafe { context.Anonymous.X.copy_from_slice(&registers.gpr[..ARM64_SP]) };
+        unsafe {
+            context
+                .Anonymous
+                .X
+                .copy_from_slice(&registers.gpr[..ARM64_SP])
+        };
         context.Sp = registers.gpr[ARM64_SP];
     }
 

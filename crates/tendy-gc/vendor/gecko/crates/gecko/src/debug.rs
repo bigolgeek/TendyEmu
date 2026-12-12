@@ -75,6 +75,9 @@ impl DebugOptions {
 
     #[cfg(feature = "audio-wav-dump")]
     fn wav_dump_sink(&self, emulated_rate: u32) -> Box<dyn AudioSink> {
-        Box::new(crate::audio::WavAudioSink::create(self.wav_dump.clone(), emulated_rate))
+        Box::new(crate::audio::WavAudioSink::create(
+            self.wav_dump.clone(),
+            emulated_rate,
+        ))
     }
 }

@@ -38,7 +38,10 @@ pub trait ExiDevice: Send {
 
     fn save_state(&mut self, _w: &mut crate::savestate::StateWriter) {}
 
-    fn load_state(&mut self, _r: &mut crate::savestate::StateReader<'_>) -> Result<(), crate::savestate::StateError> {
+    fn load_state(
+        &mut self,
+        _r: &mut crate::savestate::StateReader<'_>,
+    ) -> Result<(), crate::savestate::StateError> {
         Ok(())
     }
 }
@@ -74,7 +77,9 @@ pub fn load_backing(path: &std::path::Path, dst: &mut [u8], label: &str) {
             expected = dst.len(),
             "backing file size mismatch, using default"
         ),
-        Err(_) => tracing::info!(path = %path.display(), label, "backing file not found, using default"),
+        Err(_) => {
+            tracing::info!(path = %path.display(), label, "backing file not found, using default")
+        }
     }
 }
 

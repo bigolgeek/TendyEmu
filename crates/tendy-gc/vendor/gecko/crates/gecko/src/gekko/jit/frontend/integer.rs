@@ -6,8 +6,8 @@ use crate::gekko::interpreter::rotate;
 use crate::system::SystemId;
 
 use super::{
-    CONDITION_FIELD_BITS, CONDITION_FIELD_MASK, CONDITION_TOP_FIELD_SHIFT, GekkoFrontend, XER_CARRY,
-    XER_CONDITION_FLAGS,
+    CONDITION_FIELD_BITS, CONDITION_FIELD_MASK, CONDITION_TOP_FIELD_SHIFT, GekkoFrontend,
+    XER_CARRY, XER_CONDITION_FLAGS,
 };
 
 impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
@@ -35,10 +35,16 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
                 record = false;
                 builder.iadd(a, b)
             }
-            opcode::ORI | opcode::ORIS | opcode::XORI | opcode::XORIS | opcode::ANDI_DOT | opcode::ANDIS_DOT => {
+            opcode::ORI
+            | opcode::ORIS
+            | opcode::XORI
+            | opcode::XORIS
+            | opcode::ANDI_DOT
+            | opcode::ANDIS_DOT => {
                 destination = instruction.ra();
                 let a = builder.get_state(general[instruction.rs() as usize]);
-                let shift = if matches!(operation, opcode::ORIS | opcode::XORIS | opcode::ANDIS_DOT) {
+                let shift = if matches!(operation, opcode::ORIS | opcode::XORIS | opcode::ANDIS_DOT)
+                {
                     16
                 } else {
                     0
@@ -67,7 +73,12 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
             | opcode::NEGX => {
                 let subtract = matches!(
                     operation,
-                    opcode::SUBFX | opcode::SUBFCX | opcode::SUBFEX | opcode::SUBFZEX | opcode::SUBFMEX | opcode::NEGX
+                    opcode::SUBFX
+                        | opcode::SUBFCX
+                        | opcode::SUBFEX
+                        | opcode::SUBFZEX
+                        | opcode::SUBFMEX
+                        | opcode::NEGX
                 );
                 let a = builder.get_state(general[instruction.ra() as usize]);
                 let b = match operation {
@@ -351,7 +362,10 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
                 let xer = builder.get_state(self.registers.xer);
                 let shift = builder.iconst(Type::I32, CONDITION_TOP_FIELD_SHIFT as u64);
                 let field = builder.lshr(xer, shift);
-                let mask = builder.iconst(Type::I32, (XER_CONDITION_FLAGS >> CONDITION_TOP_FIELD_SHIFT) as u64);
+                let mask = builder.iconst(
+                    Type::I32,
+                    (XER_CONDITION_FLAGS >> CONDITION_TOP_FIELD_SHIFT) as u64,
+                );
                 let field = builder.band(field, mask);
                 self.write_condition_field(builder, instruction.crfd(), field);
 
@@ -383,11 +397,12 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
                     opcode::CROR | opcode::CRORC | opcode::CRNOR => builder.bor(a, b),
                     _ => builder.bxor(a, b),
                 };
-                let predicate = if matches!(operation, opcode::CREQV | opcode::CRNOR | opcode::CRNAND) {
-                    builder.bxor(result, one)
-                } else {
-                    result
-                };
+                let predicate =
+                    if matches!(operation, opcode::CREQV | opcode::CRNOR | opcode::CRNAND) {
+                        builder.bxor(result, one)
+                    } else {
+                        result
+                    };
 
                 let shift = 31 - instruction.crbd();
                 let flag = builder.iconst(Type::I32, (1u32 << shift) as u64);

@@ -58,9 +58,12 @@ impl Scheduler {
 
     pub(super) fn schedule_in(&mut self, delay: u64, event: Event) {
         let deadline = self.steps + delay;
-        let position = self.events.partition_point(|scheduled| scheduled.deadline <= deadline);
+        let position = self
+            .events
+            .partition_point(|scheduled| scheduled.deadline <= deadline);
 
-        self.events.insert(position, ScheduledEvent { deadline, event });
+        self.events
+            .insert(position, ScheduledEvent { deadline, event });
         self.next_deadline = self.next_deadline.min(deadline);
     }
 
@@ -81,6 +84,9 @@ impl Scheduler {
     }
 
     fn refresh_deadline(&mut self) {
-        self.next_deadline = self.events.front().map_or(u64::MAX, |scheduled| scheduled.deadline);
+        self.next_deadline = self
+            .events
+            .front()
+            .map_or(u64::MAX, |scheduled| scheduled.deadline);
     }
 }

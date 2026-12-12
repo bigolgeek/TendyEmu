@@ -3,7 +3,10 @@ use crate::gekko::instruction::{Instruction, opcode};
 use crate::system::{System, SystemId};
 
 #[inline(always)]
-pub fn ps_ops<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: Instruction) {
+pub fn ps_ops<const OP: usize, const SYSTEM: SystemId>(
+    ctx: &mut System<SYSTEM>,
+    instr: Instruction,
+) {
     ctx.scheduler.cycles += crate::gekko::cycles::cycles_for_op(OP) as u64;
     if !ctx.check_fp_available() {
         return;
@@ -11,23 +14,33 @@ pub fn ps_ops<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>,
 
     match OP {
         opcode::PS_ADD => {
-            let ps0 = (ctx.gekko.read_fpr(instr.ra()) + ctx.gekko.read_fpr(instr.rb())) as f32 as f64;
-            let ps1 = (ctx.gekko.read_ps1(instr.ra()) + ctx.gekko.read_ps1(instr.rb())) as f32 as f64;
+            let ps0 =
+                (ctx.gekko.read_fpr(instr.ra()) + ctx.gekko.read_fpr(instr.rb())) as f32 as f64;
+            let ps1 =
+                (ctx.gekko.read_ps1(instr.ra()) + ctx.gekko.read_ps1(instr.rb())) as f32 as f64;
             ps_write(ctx, &instr, ps0, ps1);
         }
         opcode::PS_SUB => {
-            let ps0 = (ctx.gekko.read_fpr(instr.ra()) - ctx.gekko.read_fpr(instr.rb())) as f32 as f64;
-            let ps1 = (ctx.gekko.read_ps1(instr.ra()) - ctx.gekko.read_ps1(instr.rb())) as f32 as f64;
+            let ps0 =
+                (ctx.gekko.read_fpr(instr.ra()) - ctx.gekko.read_fpr(instr.rb())) as f32 as f64;
+            let ps1 =
+                (ctx.gekko.read_ps1(instr.ra()) - ctx.gekko.read_ps1(instr.rb())) as f32 as f64;
             ps_write(ctx, &instr, ps0, ps1);
         }
         opcode::PS_MUL => {
-            let ps0 = (ctx.gekko.read_fpr(instr.ra()) * super::round_frc(ctx.gekko.read_fpr(instr.fc()))) as f32 as f64;
-            let ps1 = (ctx.gekko.read_ps1(instr.ra()) * super::round_frc(ctx.gekko.read_ps1(instr.fc()))) as f32 as f64;
+            let ps0 = (ctx.gekko.read_fpr(instr.ra())
+                * super::round_frc(ctx.gekko.read_fpr(instr.fc()))) as f32
+                as f64;
+            let ps1 = (ctx.gekko.read_ps1(instr.ra())
+                * super::round_frc(ctx.gekko.read_ps1(instr.fc()))) as f32
+                as f64;
             ps_write(ctx, &instr, ps0, ps1);
         }
         opcode::PS_DIV => {
-            let ps0 = (ctx.gekko.read_fpr(instr.ra()) / ctx.gekko.read_fpr(instr.rb())) as f32 as f64;
-            let ps1 = (ctx.gekko.read_ps1(instr.ra()) / ctx.gekko.read_ps1(instr.rb())) as f32 as f64;
+            let ps0 =
+                (ctx.gekko.read_fpr(instr.ra()) / ctx.gekko.read_fpr(instr.rb())) as f32 as f64;
+            let ps1 =
+                (ctx.gekko.read_ps1(instr.ra()) / ctx.gekko.read_ps1(instr.rb())) as f32 as f64;
             ps_write(ctx, &instr, ps0, ps1);
         }
         opcode::PS_MADD => {
@@ -115,13 +128,15 @@ pub fn ps_ops<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>,
             ps_write(ctx, &instr, ps0, ps1);
         }
         opcode::PS_SUM0 => {
-            let ps0 = (ctx.gekko.read_fpr(instr.ra()) + ctx.gekko.read_ps1(instr.rb())) as f32 as f64;
+            let ps0 =
+                (ctx.gekko.read_fpr(instr.ra()) + ctx.gekko.read_ps1(instr.rb())) as f32 as f64;
             let ps1 = ctx.gekko.read_ps1(instr.fc());
             ps_write(ctx, &instr, ps0, ps1);
         }
         opcode::PS_SUM1 => {
             let ps0 = ctx.gekko.read_fpr(instr.fc());
-            let ps1 = (ctx.gekko.read_fpr(instr.ra()) + ctx.gekko.read_ps1(instr.rb())) as f32 as f64;
+            let ps1 =
+                (ctx.gekko.read_fpr(instr.ra()) + ctx.gekko.read_ps1(instr.rb())) as f32 as f64;
             ps_write(ctx, &instr, ps0, ps1);
         }
         opcode::PS_MR => {
@@ -214,19 +229,23 @@ pub fn ps_ops<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>,
         opcode::PS_RES => {
             let input0 = ctx.gekko.read_fpr(instr.rb());
             let input1 = ctx.gekko.read_ps1(instr.rb());
-            let ps0 = f64::from_bits(crate::gekko::floating_point::reciprocal_estimate(input0.to_bits()));
-            let ps1 = f64::from_bits(crate::gekko::floating_point::reciprocal_estimate(input1.to_bits()));
+            let ps0 = f64::from_bits(crate::gekko::floating_point::reciprocal_estimate(
+                input0.to_bits(),
+            ));
+            let ps1 = f64::from_bits(crate::gekko::floating_point::reciprocal_estimate(
+                input1.to_bits(),
+            ));
             ps_write(ctx, &instr, ps0, ps1);
         }
         opcode::PS_RSQRTE => {
             let input0 = ctx.gekko.read_fpr(instr.rb());
             let input1 = ctx.gekko.read_ps1(instr.rb());
-            let ps0 = f64::from_bits(crate::gekko::floating_point::reciprocal_square_root_estimate(
-                input0.to_bits(),
-            )) as f32 as f64;
-            let ps1 = f64::from_bits(crate::gekko::floating_point::reciprocal_square_root_estimate(
-                input1.to_bits(),
-            )) as f32 as f64;
+            let ps0 = f64::from_bits(
+                crate::gekko::floating_point::reciprocal_square_root_estimate(input0.to_bits()),
+            ) as f32 as f64;
+            let ps1 = f64::from_bits(
+                crate::gekko::floating_point::reciprocal_square_root_estimate(input1.to_bits()),
+            ) as f32 as f64;
             ps_write(ctx, &instr, ps0, ps1);
         }
         _ => todo!("PS instruction with OP = {OP:#x}"),
@@ -236,7 +255,12 @@ pub fn ps_ops<const OP: usize, const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>,
 }
 
 #[inline(always)]
-fn ps_write<const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: &Instruction, ps0: f64, ps1: f64) {
+fn ps_write<const SYSTEM: SystemId>(
+    ctx: &mut System<SYSTEM>,
+    instr: &Instruction,
+    ps0: f64,
+    ps1: f64,
+) {
     ctx.gekko.write_fpr(instr.rd(), ps0);
     ctx.gekko.write_ps1(instr.rd(), ps1);
     if instr.rc() {

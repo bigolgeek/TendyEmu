@@ -1,8 +1,8 @@
 use crate::pipeline::{FullPipelineKey, PipelineKey, UberPipelineKey};
 use crate::shader_specialization::{self, ShaderKey, ShaderSpecializationKey};
 use crate::{
-    BindGroupCacheKey, CachedTexture, DRAW_UNIFORMS_SIZE, DrawUniforms, FRAME_UNIFORMS_SIZE, FrameUniforms, GxRenderer,
-    SamplerKey, helpers,
+    BindGroupCacheKey, CachedTexture, DRAW_UNIFORMS_SIZE, DrawUniforms, FRAME_UNIFORMS_SIZE,
+    FrameUniforms, GxRenderer, SamplerKey, helpers,
 };
 use gecko::flipper::gx::draw::Primitive;
 use gecko::flipper::gx::regs::CullMode;
@@ -36,7 +36,10 @@ fn cull_all_suppresses_draw(cull_mode: CullMode, primitive: Primitive) -> bool {
     cull_mode == CullMode::All
         && matches!(
             primitive,
-            Primitive::Quads | Primitive::Triangles | Primitive::TriangleStrip | Primitive::TriangleFan
+            Primitive::Quads
+                | Primitive::Triangles
+                | Primitive::TriangleStrip
+                | Primitive::TriangleFan
         )
 }
 
@@ -155,9 +158,10 @@ impl GxRenderer {
             #[cfg(feature = "gx-stats")]
             {
                 self.stats.pipelines_created.fetch_add(1, Ordering::Relaxed);
-                self.stats
-                    .pipeline_create_cpu_ns
-                    .fetch_add(pipeline_started.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                self.stats.pipeline_create_cpu_ns.fetch_add(
+                    pipeline_started.elapsed().as_nanos() as u64,
+                    Ordering::Relaxed,
+                );
             }
         }
 
@@ -176,7 +180,8 @@ impl GxRenderer {
     /// `previous`, rebasing the indices onto the merged vertex range.
     fn merge_into_previous(&mut self, previous: usize, draw: &DrawSegment) {
         let vertex_bias = self.scratch_draws[previous].vertex_count;
-        let additional_indices = self::emit_draw_indices(draw, &mut self.scratch_indices, vertex_bias);
+        let additional_indices =
+            self::emit_draw_indices(draw, &mut self.scratch_indices, vertex_bias);
 
         let merged = &mut self.scratch_draws[previous];
         merged.vertex_count += draw.vertex_count;
@@ -219,7 +224,8 @@ impl GxRenderer {
     ) {
         if external_scratch.len() > self.scratch_vertices.len() {
             let start = self.scratch_vertices.len();
-            self.scratch_vertices.extend_from_slice(&external_scratch[start..]);
+            self.scratch_vertices
+                .extend_from_slice(&external_scratch[start..]);
         }
         self.process_action(device, queue, action);
         if self.scratch_vertices.len() < external_scratch.len() {
@@ -230,7 +236,12 @@ impl GxRenderer {
     /// Process a single [`GxAction`]. Called on the render worker by the
     /// backend-wgpu sink. Draws are accumulated and flushed lazily when a
     /// non-draw action arrives.
-    pub fn process_action(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, action: &GxAction) {
+    pub fn process_action(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        action: &GxAction,
+    ) {
         let draw_stride = self.draw_uniform_stride as usize;
         let draw_struct_size = DRAW_UNIFORMS_SIZE.get() as usize;
         let frame_stride = self.frame_stride;
@@ -241,7 +252,10 @@ impl GxRenderer {
         }
 
         match action {
-            GxAction::SetProjection { matrix, is_perspective } => {
+            GxAction::SetProjection {
+                matrix,
+                is_perspective,
+            } => {
                 self.current_projection = Mat4::from_cols_array_2d(matrix);
                 self.current_projection_perspective = *is_perspective;
             }
@@ -291,22 +305,30 @@ impl GxRenderer {
                 );
 
                 if !reference_only
-                    && self
-                        .draw_bg_keys
-                        .iter()
-                        .any(|k| k.tex_keys.iter().flatten().any(|t| t.ram_addr == tid.ram_addr))
+                    && self.draw_bg_keys.iter().any(|k| {
+                        k.tex_keys
+                            .iter()
+                            .flatten()
+                            .any(|t| t.ram_addr == tid.ram_addr)
+                    })
                 {
                     self.flush_draws_keep_vertices(device);
                 }
                 if !keep_cached && let Some(entry) = self.efb_copy_cache.remove(&tid.ram_addr) {
                     self.return_to_pool(entry.texture, entry.view);
-                    self.bind_group_cache
-                        .retain(|key, _| !key.tex_keys.iter().flatten().any(|k| k.ram_addr == tid.ram_addr));
+                    self.bind_group_cache.retain(|key, _| {
+                        !key.tex_keys
+                            .iter()
+                            .flatten()
+                            .any(|k| k.ram_addr == tid.ram_addr)
+                    });
                 }
 
                 #[cfg(not(target_arch = "wasm32"))]
                 let replacement = match data {
-                    Some(data) if !keep_cached => self.texture_pack.lookup(device, queue, *width, *height, *fmt, data),
+                    Some(data) if !keep_cached => self
+                        .texture_pack
+                        .lookup(device, queue, *width, *height, *fmt, data),
                     _ => None,
                 };
                 #[cfg(target_arch = "wasm32")]
@@ -325,7 +347,13 @@ impl GxRenderer {
                                 cached.fmt = *fmt;
                                 if let Some(data) = data {
                                     let cached_tex = cached.texture.clone();
-                                    self.decode_texture_levels(device, queue, &cached_tex, *fmt, data);
+                                    self.decode_texture_levels(
+                                        device,
+                                        queue,
+                                        &cached_tex,
+                                        *fmt,
+                                        data,
+                                    );
                                 }
 
                                 return;
@@ -362,7 +390,11 @@ impl GxRenderer {
                     }
                 };
 
-                if self.texture_cache.get(&tid).is_some_and(|cached| cached.texture == tex) {
+                if self
+                    .texture_cache
+                    .get(&tid)
+                    .is_some_and(|cached| cached.texture == tex)
+                {
                     return;
                 }
 
@@ -391,15 +423,19 @@ impl GxRenderer {
                 height,
                 palette,
             } => {
-                if self
-                    .draw_bg_keys
-                    .iter()
-                    .any(|k| k.tex_keys.iter().flatten().any(|t| t.ram_addr == id.ram_addr))
-                {
+                if self.draw_bg_keys.iter().any(|k| {
+                    k.tex_keys
+                        .iter()
+                        .flatten()
+                        .any(|t| t.ram_addr == id.ram_addr)
+                }) {
                     self.flush_draws_keep_vertices(device);
                 }
 
-                let entry = self.efb_copy_cache.get(&id.ram_addr).expect("missing palette EFB copy");
+                let entry = self
+                    .efb_copy_cache
+                    .get(&id.ram_addr)
+                    .expect("missing palette EFB copy");
                 let source = entry
                     .palette_source
                     .as_ref()
@@ -411,7 +447,10 @@ impl GxRenderer {
                     cached.texture.width() == *width
                         && cached.texture.height() == *height
                         && cached.texture.mip_level_count() == 1
-                        && cached.texture.usage().contains(wgpu::TextureUsages::RENDER_ATTACHMENT)
+                        && cached
+                            .texture
+                            .usage()
+                            .contains(wgpu::TextureUsages::RENDER_ATTACHMENT)
                 });
 
                 let (texture, view) = if let Some(cached) = existing {
@@ -441,8 +480,15 @@ impl GxRenderer {
                 let format = entry.format;
 
                 let mut encoder = self.take_or_create_encoder(device);
-                self.palette_converter
-                    .encode(device, queue, &mut encoder, &source, format, palette, &view);
+                self.palette_converter.encode(
+                    device,
+                    queue,
+                    &mut encoder,
+                    &source,
+                    format,
+                    palette,
+                    &view,
+                );
                 self.current_encoder = Some(encoder);
                 self.texture_cache.insert(
                     *id,
@@ -459,7 +505,11 @@ impl GxRenderer {
                 self.flush_pending_draws(device);
                 let _ = self.submit_pending(queue);
                 self.texture_cache.clear();
-                let drained: Vec<_> = self.efb_copy_cache.drain().map(|(_, e)| (e.texture, e.view)).collect();
+                let drained: Vec<_> = self
+                    .efb_copy_cache
+                    .drain()
+                    .map(|(_, e)| (e.texture, e.view))
+                    .collect();
                 for (tex, view) in drained {
                     self.return_to_pool(tex, view);
                 }
@@ -484,7 +534,8 @@ impl GxRenderer {
             } => {
                 self.current_texture_ids[*slot] = Some(*id);
                 self.current_lod_bias[*slot] = f32::from(lod.bias) / 32.0;
-                let sampler_key: SamplerKey = (*wrap_s, *wrap_t, *mag_filter, *min_filter, lod.min, lod.max);
+                let sampler_key: SamplerKey =
+                    (*wrap_s, *wrap_t, *mag_filter, *min_filter, lod.min, lod.max);
                 self.current_sampler_keys[*slot] = Some(sampler_key);
                 self.ensure_sampler(device, &sampler_key);
             }
@@ -499,8 +550,11 @@ impl GxRenderer {
                     self.current_draw_state.clone_from(state);
                     let shader_key = ShaderKey::from_draw(state, self.current_alpha_compare);
                     self.current_shader_key = Some(shader_key);
-                    self.current_specialization_key =
-                        ShaderSpecializationKey::from_draw(state, self.current_alpha_compare, shader_key);
+                    self.current_specialization_key = ShaderSpecializationKey::from_draw(
+                        state,
+                        self.current_alpha_compare,
+                        shader_key,
+                    );
                     self.current_active_texture_mask = draw_active_slot_mask(state);
                 }
 
@@ -529,7 +583,8 @@ impl GxRenderer {
                         let stride = crate::packed_vertex_stride(shader_key.active_texcoords);
                         let previous_draw = self.scratch_draws[previous];
 
-                        if previous_draw.src_vertex_index + previous_draw.vertex_count == draw.base_vertex
+                        if previous_draw.src_vertex_index + previous_draw.vertex_count
+                            == draw.base_vertex
                             && previous_draw.packed_vertex_stride == stride
                         {
                             self.merge_into_previous(previous, draw);
@@ -546,7 +601,11 @@ impl GxRenderer {
                     let specialization = if self.current_shader_key.is_some() {
                         self.current_specialization_key
                     } else {
-                        ShaderSpecializationKey::from_draw(state, self.current_alpha_compare, shader_key)
+                        ShaderSpecializationKey::from_draw(
+                            state,
+                            self.current_alpha_compare,
+                            shader_key,
+                        )
                     };
                     let per_pixel_depth = state.ztex_op != 0 || state.zfreeze.is_some();
                     let active = if self.current_shader_key.is_some() {
@@ -554,8 +613,10 @@ impl GxRenderer {
                     } else {
                         draw_active_slot_mask(state)
                     };
-                    let next_frame_uniform = (state_changed || self.last_frame_uniform_index.is_none())
-                        .then(|| build_frame_uniform(state, self.current_alpha_compare, self.efb_scale));
+                    let next_frame_uniform =
+                        (state_changed || self.last_frame_uniform_index.is_none()).then(|| {
+                            build_frame_uniform(state, self.current_alpha_compare, self.efb_scale)
+                        });
                     if !self.shader_cache.contains_key(&shader_key) {
                         #[cfg(feature = "gx-stats")]
                         let shader_started = std::time::Instant::now();
@@ -567,10 +628,13 @@ impl GxRenderer {
                         self.shader_cache.insert(shader_key, module);
                         #[cfg(feature = "gx-stats")]
                         {
-                            self.stats.shader_modules_created.fetch_add(1, Ordering::Relaxed);
                             self.stats
-                                .shader_create_cpu_ns
-                                .fetch_add(shader_started.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                                .shader_modules_created
+                                .fetch_add(1, Ordering::Relaxed);
+                            self.stats.shader_create_cpu_ns.fetch_add(
+                                shader_started.elapsed().as_nanos() as u64,
+                                Ordering::Relaxed,
+                            );
                         }
                         tracing::info!(?shader_key, "compiled specialized shader variant");
                     }
@@ -656,7 +720,8 @@ impl GxRenderer {
                                 self.draw_frame_indices[previous],
                                 frame_idx,
                             )
-                            && self.scratch_uniform_bytes[previous_draw_start..previous_draw_start + draw_struct_size]
+                            && self.scratch_uniform_bytes
+                                [previous_draw_start..previous_draw_start + draw_struct_size]
                                 == *draw_uniform_bytes
                     });
 
@@ -672,11 +737,13 @@ impl GxRenderer {
                         self.merge_into_previous(previous, draw);
                     } else {
                         let first_index = self.scratch_indices.len() as u32;
-                        let index_count = self::emit_draw_indices(draw, &mut self.scratch_indices, 0);
+                        let index_count =
+                            self::emit_draw_indices(draw, &mut self.scratch_indices, 0);
 
                         let start = self.scratch_draws.len() * draw_stride;
                         self.scratch_uniform_bytes.resize(start + draw_stride, 0);
-                        self.scratch_uniform_bytes[start..start + draw_struct_size].copy_from_slice(draw_uniform_bytes);
+                        self.scratch_uniform_bytes[start..start + draw_struct_size]
+                            .copy_from_slice(draw_uniform_bytes);
 
                         self.draw_pipeline_keys.push(full_key);
                         self.draw_bg_keys.push(bg_key);
@@ -689,7 +756,10 @@ impl GxRenderer {
                         let packed_byte_offset = self
                             .scratch_draws
                             .last()
-                            .map(|d| d.packed_vertex_byte_offset + d.vertex_count * d.packed_vertex_stride)
+                            .map(|d| {
+                                d.packed_vertex_byte_offset
+                                    + d.vertex_count * d.packed_vertex_stride
+                            })
                             .unwrap_or(0);
                         self.scratch_draws.push(crate::DrawRecord {
                             src_vertex_index: first_vertex,
@@ -701,7 +771,9 @@ impl GxRenderer {
                         });
                     }
 
-                    debug_assert!(!frame_was_pushed || self.last_frame_uniform_index == Some(frame_idx));
+                    debug_assert!(
+                        !frame_was_pushed || self.last_frame_uniform_index == Some(frame_idx)
+                    );
                     self.draw_fast_path_compatible = true;
                 }
             }
@@ -744,12 +816,20 @@ impl GxRenderer {
                 );
             }
 
-            GxAction::PresentXfb { width, height, parts } => {
+            GxAction::PresentXfb {
+                width,
+                height,
+                parts,
+            } => {
                 self.flush_pending_draws(device);
                 self.execute_present_xfb(device, queue, *width, *height, parts);
             }
 
-            GxAction::PresentRawXfb { width, height, pixels } => {
+            GxAction::PresentRawXfb {
+                width,
+                height,
+                pixels,
+            } => {
                 self.flush_pending_draws(device);
                 self.execute_present_raw_xfb(device, queue, *width, *height, pixels);
             }
@@ -893,7 +973,8 @@ impl GxRenderer {
 
             let new_bg = {
                 let mut tex_views: [&wgpu::TextureView; 8] = [&self.fallback_view; 8];
-                let mut tex_samplers: [&wgpu::Sampler; 8] = [&self.sampler_cache[&fallback_sampler_key]; 8];
+                let mut tex_samplers: [&wgpu::Sampler; 8] =
+                    [&self.sampler_cache[&fallback_sampler_key]; 8];
 
                 for slot in 0..8 {
                     if let Some(tid) = &bg_key.tex_keys[slot] {
@@ -910,7 +991,9 @@ impl GxRenderer {
                                 .map(|e| &e.view)
                         });
 
-                        if let Some(view) = efb_match.or_else(|| tex_entry.map(|cached| &cached.view)) {
+                        if let Some(view) =
+                            efb_match.or_else(|| tex_entry.map(|cached| &cached.view))
+                        {
                             tex_views[slot] = view;
                         } else {
                             tracing::warn!(
@@ -962,7 +1045,8 @@ impl GxRenderer {
                     entries: &entries,
                 })
             };
-            self.bind_group_cache.insert(self.draw_bg_keys[i].clone(), new_bg);
+            self.bind_group_cache
+                .insert(self.draw_bg_keys[i].clone(), new_bg);
             #[cfg(feature = "gx-stats")]
             {
                 bind_groups_created += 1;
@@ -1034,7 +1118,9 @@ impl GxRenderer {
                 if crate::EFB_SAMPLE_COUNT == 1 {
                     rpass.insert_debug_marker("EFB target: resolved color, no MSAA resolve");
                 } else {
-                    rpass.insert_debug_marker("EFB target: MSAA color, resolve to efb_color_resolved");
+                    rpass.insert_debug_marker(
+                        "EFB target: MSAA color, resolve to efb_color_resolved",
+                    );
                 }
             }
 
@@ -1077,7 +1163,10 @@ impl GxRenderer {
                 let vertex_slice_start = vertex_section_off + u64::from(packed_vertex_byte_offset);
                 let vertex_slice_end = vertex_slice_start + vertex_bytes;
                 if last_vertex_slice != Some((vertex_slice_start, vertex_slice_end)) {
-                    rpass.set_vertex_buffer(0, self.draw_buffer.slice(vertex_slice_start..vertex_slice_end));
+                    rpass.set_vertex_buffer(
+                        0,
+                        self.draw_buffer.slice(vertex_slice_start..vertex_slice_end),
+                    );
                     last_vertex_slice = Some((vertex_slice_start, vertex_slice_end));
                 }
 
@@ -1123,7 +1212,8 @@ impl GxRenderer {
                 rpass.set_bind_group(0, bind_group, &[frame_offset, draw_offset]);
                 #[cfg(feature = "renderdoc-capture")]
                 {
-                    let bind_marker = format!("Bind group offsets: frame={frame_offset} draw={draw_offset}");
+                    let bind_marker =
+                        format!("Bind group offsets: frame={frame_offset} draw={draw_offset}");
                     rpass.insert_debug_marker(&bind_marker);
                 }
 
@@ -1182,24 +1272,32 @@ impl GxRenderer {
                     let draw_start = index * draw_stride;
                     let frame_start = self.draw_frame_indices[index] as usize * frame_stride;
 
-                    let (pipeline_same, bind_group_same, frame_uniform_same, draw_uniform_same, stride_same) =
-                        if let Some(previous) = last_profile_index {
-                            let previous_draw_start = previous * draw_stride;
-                            let previous_frame_start = self.draw_frame_indices[previous] as usize * frame_stride;
-                            (
-                                pipeline_ptr == last_profile_pipeline_ptr,
-                                self.draw_bg_keys[index] == self.draw_bg_keys[previous],
-                                self.draw_frame_indices[index] == self.draw_frame_indices[previous]
-                                    || self.frame_uniform_bytes[frame_start..frame_start + frame_size]
-                                        == self.frame_uniform_bytes
-                                            [previous_frame_start..previous_frame_start + frame_size],
-                                self.scratch_uniform_bytes[draw_start..draw_start + draw_size]
-                                    == self.scratch_uniform_bytes[previous_draw_start..previous_draw_start + draw_size],
-                                packed_vertex_stride == self.scratch_draws[previous].packed_vertex_stride,
-                            )
-                        } else {
-                            (false, false, false, false, false)
-                        };
+                    let (
+                        pipeline_same,
+                        bind_group_same,
+                        frame_uniform_same,
+                        draw_uniform_same,
+                        stride_same,
+                    ) = if let Some(previous) = last_profile_index {
+                        let previous_draw_start = previous * draw_stride;
+                        let previous_frame_start =
+                            self.draw_frame_indices[previous] as usize * frame_stride;
+                        (
+                            pipeline_ptr == last_profile_pipeline_ptr,
+                            self.draw_bg_keys[index] == self.draw_bg_keys[previous],
+                            self.draw_frame_indices[index] == self.draw_frame_indices[previous]
+                                || self.frame_uniform_bytes[frame_start..frame_start + frame_size]
+                                    == self.frame_uniform_bytes
+                                        [previous_frame_start..previous_frame_start + frame_size],
+                            self.scratch_uniform_bytes[draw_start..draw_start + draw_size]
+                                == self.scratch_uniform_bytes
+                                    [previous_draw_start..previous_draw_start + draw_size],
+                            packed_vertex_stride
+                                == self.scratch_draws[previous].packed_vertex_stride,
+                        )
+                    } else {
+                        (false, false, false, false, false)
+                    };
 
                     if !bind_group_same {
                         bind_group_key_changes += 1;
@@ -1254,7 +1352,11 @@ impl GxRenderer {
                         );
                     }
                 };
-                let count = if index_count == 0 { vertex_count } else { index_count };
+                let count = if index_count == 0 {
+                    vertex_count
+                } else {
+                    index_count
+                };
 
                 if let Some(alpha_key) = full_key.alpha_pass_key() {
                     let alpha_pipeline = self.resolve_pipeline(&alpha_key);
@@ -1290,8 +1392,12 @@ impl GxRenderer {
 
         #[cfg(feature = "gx-stats")]
         {
-            self.stats.draws_encoded.fetch_add(draws_encoded, Ordering::Relaxed);
-            self.stats.draw_render_passes.fetch_add(1, Ordering::Relaxed);
+            self.stats
+                .draws_encoded
+                .fetch_add(draws_encoded, Ordering::Relaxed);
+            self.stats
+                .draw_render_passes
+                .fetch_add(1, Ordering::Relaxed);
             self.stats
                 .pipeline_changes
                 .fetch_add(pipeline_changes, Ordering::Relaxed);
@@ -1319,10 +1425,13 @@ impl GxRenderer {
             self.stats
                 .viewport_changes
                 .fetch_add(viewport_changes, Ordering::Relaxed);
-            self.stats.scissor_changes.fetch_add(scissor_changes, Ordering::Relaxed);
             self.stats
-                .draw_pass_encode_ns
-                .fetch_add(encode_started.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                .scissor_changes
+                .fetch_add(scissor_changes, Ordering::Relaxed);
+            self.stats.draw_pass_encode_ns.fetch_add(
+                encode_started.elapsed().as_nanos() as u64,
+                Ordering::Relaxed,
+            );
         }
     }
 

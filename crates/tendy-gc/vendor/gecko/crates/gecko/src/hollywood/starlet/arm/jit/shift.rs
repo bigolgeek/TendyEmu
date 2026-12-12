@@ -56,7 +56,8 @@ impl StarletFrontend {
             Shift::Rrx => {
                 let cpsr = builder.get_state(self.cpsr);
                 let mask = builder.iconst(Type::I32, Psr::CARRY_MASK.into());
-                let distance = builder.iconst(Type::I32, (Psr::NEGATIVE_SHIFT - Psr::CARRY_SHIFT).into());
+                let distance =
+                    builder.iconst(Type::I32, (Psr::NEGATIVE_SHIFT - Psr::CARRY_SHIFT).into());
                 let one = builder.iconst(Type::I32, 1);
                 let carry = builder.band(cpsr, mask);
                 let carry = builder.shl(carry, distance);

@@ -10,7 +10,9 @@ pub mod usb;
 
 use self::fs::host::HostBackedFile;
 use crate::System;
-use crate::hollywood::ipc::{IOS_CLOSE, IOS_IOCTL, IOS_IOCTLV, IOS_OPEN, IOS_READ, IOS_SEEK, IOS_WRITE};
+use crate::hollywood::ipc::{
+    IOS_CLOSE, IOS_IOCTL, IOS_IOCTLV, IOS_OPEN, IOS_READ, IOS_SEEK, IOS_WRITE,
+};
 use crate::hollywood::regs::ArmMsg;
 use crate::scheduler::microseconds_to_cycles;
 use crate::system::SystemId;
@@ -45,7 +47,10 @@ const SAVED_ACK_RESULT: i32 = i32::MIN + 1;
 /// directly so each fd has its own cursor.
 enum FdEntry {
     Shared(String),
-    Owned { path: String, dev: Box<dyn IosDevice> },
+    Owned {
+        path: String,
+        dev: Box<dyn IosDevice>,
+    },
 }
 
 pub struct StarletHle {
@@ -112,7 +117,10 @@ impl StarletHle {
         };
 
         if let Some(path) = path {
-            return self.devices.get_mut(&path).map(|b| b.as_mut() as &mut dyn IosDevice);
+            return self
+                .devices
+                .get_mut(&path)
+                .map(|b| b.as_mut() as &mut dyn IosDevice);
         }
 
         match self.handles.get_mut(&fd)? {
@@ -207,14 +215,20 @@ impl System<{ crate::WII }> {
         self.scheduler.cancel(crate::scheduler::Handler::IpcDeliver);
 
         let fs_root = self.starlet.hle_mut().host_fs_root.clone();
-        let sysconf = self.starlet.hle_mut().devices.remove("/shared2/sys/SYSCONF");
+        let sysconf = self
+            .starlet
+            .hle_mut()
+            .devices
+            .remove("/shared2/sys/SYSCONF");
         *self.starlet.hle_mut() = StarletHle::new();
         self.starlet.hle_mut().host_fs_root = fs_root;
 
         self.starlet.hle_mut().initialize_devices();
 
         if let Some(sysconf) = sysconf {
-            self.starlet.hle_mut().register("/shared2/sys/SYSCONF", sysconf);
+            self.starlet
+                .hle_mut()
+                .register("/shared2/sys/SYSCONF", sysconf);
         }
 
         tracing::debug!(ios = imv.ios_number, "IOS reloaded");
@@ -239,12 +253,18 @@ impl System<{ crate::WII }> {
 pub(super) fn on_ppc_request<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>) {
     let cmd_paddr = sys.hollywood.ipc.ppcmsg.raw();
     sys.hollywood.ipc.ppcctrl = sys.hollywood.ipc.ppcctrl.with_execute(false);
-    tracing::debug!(cmd_paddr = format!("{cmd_paddr:#010X}"), "PPC launched IPC command");
+    tracing::debug!(
+        cmd_paddr = format!("{cmd_paddr:#010X}"),
+        "PPC launched IPC command"
+    );
     self::dispatch_command(sys, cmd_paddr);
 }
 
 fn dispatch_command<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>, cmd_paddr: u32) {
-    assert!(SYSTEM == crate::WII, "Starlet dispatch reached on non-Wii system");
+    assert!(
+        SYSTEM == crate::WII,
+        "Starlet dispatch reached on non-Wii system"
+    );
 
     let wii: &mut crate::Wii = unsafe { ::core::mem::transmute(sys) };
 
@@ -254,7 +274,10 @@ fn dispatch_command<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>, cmd_paddr:
         wii.reload_ios(imv);
         // libogc's relaunch request waits for two ACKs. Queue the second one separately so the PPC can observe and
         // clear the first.
-        wii.starlet.hle_mut().pending.push_back(PendingResponse::Ack);
+        wii.starlet
+            .hle_mut()
+            .pending
+            .push_back(PendingResponse::Ack);
         self::ensure_delivery_scheduled(wii, ACK_TO_NEXT_DELAY_US);
         return;
     }
@@ -288,7 +311,10 @@ fn ensure_delivery_scheduled<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>, d
     );
 }
 
-fn process_command(wii: &mut crate::Wii, cmd_paddr: u32) -> (i32, Option<&'static crate::wii::ios::MemoryValues>) {
+fn process_command(
+    wii: &mut crate::Wii,
+    cmd_paddr: u32,
+) -> (i32, Option<&'static crate::wii::ios::MemoryValues>) {
     use self::fs::FS_ENOENT;
 
     let cmd = wii.mmio.phys_read_u32(cmd_paddr);
@@ -307,8 +333,13 @@ fn process_command(wii: &mut crate::Wii, cmd_paddr: u32) -> (i32, Option<&'stati
             let fd = if let Some(dev) = starlet.device_for_path(&path) {
                 ctx.device_path = path.clone();
                 let rc = dev.open(&mut ctx, mode);
-                if rc >= 0 { starlet.allocate_fd(&path) } else { rc }
-            } else if let Some(real) = HostBackedFile::try_open(&starlet.host_fs_root, &path, mode) {
+                if rc >= 0 {
+                    starlet.allocate_fd(&path)
+                } else {
+                    rc
+                }
+            } else if let Some(real) = HostBackedFile::try_open(&starlet.host_fs_root, &path, mode)
+            {
                 starlet.allocate_owned_fd(&path, Box::new(real))
             } else {
                 let rc = if path.starts_with("/dev/") {
@@ -370,7 +401,13 @@ fn process_command(wii: &mut crate::Wii, cmd_paddr: u32) -> (i32, Option<&'stati
             let whence = ctx.mmio.phys_read_u32(cmd_paddr + 0x10) as i32;
             let device_path = self::bind_fd_context(starlet, &mut ctx, fd);
 
-            tracing::debug!(fd, device = device_path.as_str(), offset, whence, "IOS_Seek");
+            tracing::debug!(
+                fd,
+                device = device_path.as_str(),
+                offset,
+                whence,
+                "IOS_Seek"
+            );
 
             match starlet.device_for_fd(fd) {
                 Some(dev) => dev.seek(&mut ctx, offset, whence),
@@ -449,7 +486,10 @@ fn sync_ios_buffers(wii: &mut crate::Wii, cmd_paddr: u32, cmd: u32) {
         }
         IOS_IOCTLV => {
             let (in_count, io_count, vec_ptr) = (arg(wii, 0x10), arg(wii, 0x14), arg(wii, 0x18));
-            let Some(vector_bytes) = in_count.checked_add(io_count).and_then(|n| n.checked_mul(8)) else {
+            let Some(vector_bytes) = in_count
+                .checked_add(io_count)
+                .and_then(|n| n.checked_mul(8))
+            else {
                 return;
             };
 
@@ -481,7 +521,9 @@ fn read_c_string(ctx: &mut DeviceContext<'_>, paddr: u32) -> String {
 }
 
 fn bind_fd_context(starlet: &StarletHle, ctx: &mut DeviceContext<'_>, fd: i32) -> String {
-    let device_path = starlet.device_path_for_fd(fd).unwrap_or_else(|| "<invalid>".to_owned());
+    let device_path = starlet
+        .device_path_for_fd(fd)
+        .unwrap_or_else(|| "<invalid>".to_owned());
     ctx.device_path = device_path.clone();
     device_path
 }
@@ -523,7 +565,10 @@ pub(super) fn deliver_pending<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>) 
             self::deliver_response(sys, cmd_paddr, result);
         }
         PendingResponse::Ack => {
-            tracing::trace!(remaining = sys.starlet.hle_mut().pending.len(), "deliver_pending: ack");
+            tracing::trace!(
+                remaining = sys.starlet.hle_mut().pending.len(),
+                "deliver_pending: ack"
+            );
             self::deliver_ack(sys);
         }
     }
@@ -639,7 +684,10 @@ impl StarletHle {
                             );
                         }
                         None => {
-                            tracing::warn!(path, "savestate: failed to reopen NAND file, dropping fd");
+                            tracing::warn!(
+                                path,
+                                "savestate: failed to reopen NAND file, dropping fd"
+                            );
                         }
                     }
                 }
@@ -660,7 +708,10 @@ impl StarletHle {
         self.register("/dev/stm/immediate", Box::new(stm::Immediate));
         self.register("/dev/stm/eventhook", Box::new(stm::EventHook));
         self.register("/dev/fs", Box::new(fs::FileSystem::new(fs_root.clone())));
-        self.register("/shared2/sys/SYSCONF", Box::new(sysconf::SysConf::new(&fs_root)));
+        self.register(
+            "/shared2/sys/SYSCONF",
+            Box::new(sysconf::SysConf::new(&fs_root)),
+        );
         self.register("/dev/di", Box::new(di::DiskInterface::new()));
         self.register("/dev/es", Box::new(es::ETicketServices));
         for path in ["/dev/net/kd/request", "/dev/net/kd/time"] {

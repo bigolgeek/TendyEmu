@@ -94,7 +94,9 @@ impl ExternalInterface {
                     device.on_select();
                 }
             } else if let Some(slot) = Self::cs_to_slot(prev) {
-                return self.devices[CHANNEL][slot].as_mut().and_then(|d| d.on_deselect());
+                return self.devices[CHANNEL][slot]
+                    .as_mut()
+                    .and_then(|d| d.on_deselect());
             }
         }
         None
@@ -132,7 +134,12 @@ impl ExternalInterface {
         exi
     }
 
-    pub fn attach_device(&mut self, channel: usize, slot: usize, device: Box<dyn device::ExiDevice>) {
+    pub fn attach_device(
+        &mut self,
+        channel: usize,
+        slot: usize,
+        device: Box<dyn device::ExiDevice>,
+    ) {
         self.devices[channel][slot] = Some(device);
     }
 
@@ -147,7 +154,9 @@ impl ExternalInterface {
     }
 
     pub fn device_connected(&self, channel: usize) -> bool {
-        self.devices[channel][0].as_ref().is_some_and(|d| d.connected())
+        self.devices[channel][0]
+            .as_ref()
+            .is_some_and(|d| d.connected())
     }
 
     pub fn macronix_mut(&mut self) -> Option<&mut macronix::ExiMacronix> {
@@ -319,7 +328,10 @@ pub fn refresh_interrupts<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>) {
 }
 
 #[inline(always)]
-pub fn on_chip_select_written<const CHANNEL: usize, const SYSTEM: SystemId>(sys: &mut System<SYSTEM>, new_cs: u8) {
+pub fn on_chip_select_written<const CHANNEL: usize, const SYSTEM: SystemId>(
+    sys: &mut System<SYSTEM>,
+    new_cs: u8,
+) {
     if CHANNEL == macronix::ExiMacronix::CHANNEL
         && ExternalInterface::cs_to_slot(new_cs) == Some(macronix::ExiMacronix::DEVICE)
         && sys.exi.prev_cs[CHANNEL] != new_cs
@@ -334,7 +346,9 @@ pub fn on_chip_select_written<const CHANNEL: usize, const SYSTEM: SystemId>(sys:
     }
 }
 
-pub(crate) fn memcard_cmd_done<const CHANNEL: usize, const SYSTEM: SystemId>(sys: &mut System<SYSTEM>) {
+pub(crate) fn memcard_cmd_done<const CHANNEL: usize, const SYSTEM: SystemId>(
+    sys: &mut System<SYSTEM>,
+) {
     let raise = sys.exi.devices[CHANNEL][0]
         .as_mut()
         .is_some_and(|d| d.complete_command());
@@ -384,7 +398,11 @@ pub fn run_dma<const CHANNEL: usize, const SYSTEM: SystemId>(sys: &mut System<SY
     let slot = match ExternalInterface::cs_to_slot(cs) {
         Some(s) => s,
         None => {
-            tracing::warn!(channel = CHANNEL, cs, "EXI DMA transfer with no/invalid chip select");
+            tracing::warn!(
+                channel = CHANNEL,
+                cs,
+                "EXI DMA transfer with no/invalid chip select"
+            );
             sys.exi.finish_transfer::<CHANNEL>();
             return;
         }
@@ -429,7 +447,13 @@ pub fn run_dma<const CHANNEL: usize, const SYSTEM: SystemId>(sys: &mut System<SY
             }
         }
     } else if SYSTEM == crate::system::GC {
-        tracing::warn!(channel = CHANNEL, slot, ?transfer_type, length, "EXI DMA to empty slot");
+        tracing::warn!(
+            channel = CHANNEL,
+            slot,
+            ?transfer_type,
+            length,
+            "EXI DMA to empty slot"
+        );
     }
 
     sys.exi.finish_transfer::<CHANNEL>();
@@ -459,7 +483,8 @@ impl ExternalInterface {
                 Some(device) => {
                     w.bool(true);
 
-                    let mut inner = crate::savestate::StateWriter::with_capacity(DEVICE_STATE_CAPACITY);
+                    let mut inner =
+                        crate::savestate::StateWriter::with_capacity(DEVICE_STATE_CAPACITY);
                     device.save_state(&mut inner);
                     w.bytes(&inner.into_inner());
                 }

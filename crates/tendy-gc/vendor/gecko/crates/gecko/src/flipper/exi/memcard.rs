@@ -212,7 +212,8 @@ impl super::device::ExiDevice for ExiMemoryCard {
 
                 let count = self.position - 5;
                 for i in 0..count {
-                    self.data[(self.address & self.size_mask) as usize] = self.program_buffer[(i & 0x7F) as usize];
+                    self.data[(self.address & self.size_mask) as usize] =
+                        self.program_buffer[(i & 0x7F) as usize];
                     self.advance_address();
                 }
 
@@ -267,7 +268,10 @@ impl super::device::ExiDevice for ExiMemoryCard {
         w.pod(&self.program_buffer);
     }
 
-    fn load_state(&mut self, r: &mut crate::savestate::StateReader<'_>) -> Result<(), crate::savestate::StateError> {
+    fn load_state(
+        &mut self,
+        r: &mut crate::savestate::StateReader<'_>,
+    ) -> Result<(), crate::savestate::StateError> {
         r.bytes_into(&mut self.data)?;
 
         self.command = Command::from_byte(r.u8()?);

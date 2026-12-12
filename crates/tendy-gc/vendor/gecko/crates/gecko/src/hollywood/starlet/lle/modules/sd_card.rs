@@ -228,7 +228,10 @@ impl SdCard {
                 .with_slot0_interrupt(self.irq_pending())
                 .raw(),
             _ => {
-                tracing::error!(offset = format!("{offset:#04X}"), "unhandled SD card register read");
+                tracing::error!(
+                    offset = format!("{offset:#04X}"),
+                    "unhandled SD card register read"
+                );
                 registers.unhandled.get(&offset).copied().unwrap_or(0)
             }
         }
@@ -317,7 +320,10 @@ impl SdCard {
                 self.response[0] = card_status.with_relative_address(RELATIVE_ADDRESS).raw();
             }
             CMD_SELECT_CARD => {
-                self.selected = argument == CardStatus::zeroed().with_relative_address(RELATIVE_ADDRESS).raw();
+                self.selected = argument
+                    == CardStatus::zeroed()
+                        .with_relative_address(RELATIVE_ADDRESS)
+                        .raw();
                 self.response[0] = self.card_status().raw();
             }
             CMD_SEND_IF_COND => self.response[0] = argument,
@@ -330,20 +336,34 @@ impl SdCard {
                 assert!(command.dma() && command.read(), "SD card read requires DMA");
 
                 let blocks = BlockSizeCount::from_raw(self.registers.block_size_count);
-                assert_eq!(blocks.size() as usize, SECTOR_SIZE, "SD card DMA block size");
+                assert_eq!(
+                    blocks.size() as usize,
+                    SECTOR_SIZE,
+                    "SD card DMA block size"
+                );
 
                 let start = argument as usize;
                 let length = blocks.count() as usize * SECTOR_SIZE;
-                memory.write(self.registers.dma_address, &card.image()[start..start + length]);
+                memory.write(
+                    self.registers.dma_address,
+                    &card.image()[start..start + length],
+                );
 
                 status.set_transfer_complete(true);
                 self.response[0] = card_status.raw();
             }
             CMD_WRITE_SINGLE_BLOCK | CMD_WRITE_MULTIPLE_BLOCK => {
-                assert!(command.dma() && !command.read(), "SD card write requires DMA");
+                assert!(
+                    command.dma() && !command.read(),
+                    "SD card write requires DMA"
+                );
 
                 let blocks = BlockSizeCount::from_raw(self.registers.block_size_count);
-                assert_eq!(blocks.size() as usize, SECTOR_SIZE, "SD card DMA block size");
+                assert_eq!(
+                    blocks.size() as usize,
+                    SECTOR_SIZE,
+                    "SD card DMA block size"
+                );
 
                 let start = argument as usize;
                 let length = blocks.count() as usize * SECTOR_SIZE;

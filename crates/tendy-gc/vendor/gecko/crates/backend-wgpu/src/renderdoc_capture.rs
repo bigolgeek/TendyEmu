@@ -59,7 +59,9 @@ impl RenderDocCapture {
 
     pub(crate) fn start_frame_capture(&mut self) {
         let Some(api) = &mut self.api else {
-            tracing::warn!("RenderDoc start_frame_capture requested, but the RenderDoc API is unavailable");
+            tracing::warn!(
+                "RenderDoc start_frame_capture requested, but the RenderDoc API is unavailable"
+            );
             return;
         };
 
@@ -75,7 +77,9 @@ impl RenderDocCapture {
 
     pub(crate) fn end_frame_capture(&mut self) {
         let Some(api) = &mut self.api else {
-            tracing::warn!("RenderDoc end_frame_capture requested, but the RenderDoc API is unavailable");
+            tracing::warn!(
+                "RenderDoc end_frame_capture requested, but the RenderDoc API is unavailable"
+            );
             self.active_frame_capture = false;
             return;
         };
@@ -87,7 +91,9 @@ impl RenderDocCapture {
 
     pub(crate) fn trigger_capture(&mut self) {
         let Some(api) = &mut self.api else {
-            tracing::warn!("RenderDoc trigger_capture requested, but the RenderDoc API is unavailable");
+            tracing::warn!(
+                "RenderDoc trigger_capture requested, but the RenderDoc API is unavailable"
+            );
             return;
         };
 

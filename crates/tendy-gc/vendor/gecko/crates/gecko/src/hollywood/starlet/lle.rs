@@ -62,7 +62,11 @@ pub struct ConsoleFiles {
 
     #[cfg_attr(
         feature = "clap",
-        arg(long, requires = "boot0", help = "Console SEEPROM dump for Starlet LLE")
+        arg(
+            long,
+            requires = "boot0",
+            help = "Console SEEPROM dump for Starlet LLE"
+        )
     )]
     pub seeprom: Option<PathBuf>,
 
@@ -108,7 +112,10 @@ impl ConsoleFiles {
     }
 
     fn read_seeprom(&self) -> seeprom::Seeprom {
-        let data = self.seeprom.as_deref().map_or([0; seeprom::SIZE], read_exact);
+        let data = self
+            .seeprom
+            .as_deref()
+            .map_or([0; seeprom::SIZE], read_exact);
         seeprom::Seeprom::new(&data)
     }
 }
@@ -118,9 +125,9 @@ fn read(path: &Path) -> Vec<u8> {
 }
 
 fn read_exact<const N: usize>(path: &Path) -> [u8; N] {
-    read(path)
-        .try_into()
-        .unwrap_or_else(|data: Vec<u8>| panic!("{} must be {N} bytes, not {}", path.display(), data.len()))
+    read(path).try_into().unwrap_or_else(|data: Vec<u8>| {
+        panic!("{} must be {N} bytes, not {}", path.display(), data.len())
+    })
 }
 
 pub struct StarletLle {
@@ -137,15 +144,24 @@ pub struct StarletLle {
 impl StarletLle {
     pub fn new(files: &ConsoleFiles) -> Self {
         let otp = files.read_otp();
-        let mut hw = Hardware::new(files.read_boot0(), &otp, files.read_seeprom(), files.open_nand());
+        let mut hw = Hardware::new(
+            files.read_boot0(),
+            &otp,
+            files.read_seeprom(),
+            files.open_nand(),
+        );
 
-        let nand_key = otp[NAND_KEY_OFFSET..].first_chunk::<NAND_KEY_SIZE>().unwrap();
+        let nand_key = otp[NAND_KEY_OFFSET..]
+            .first_chunk::<NAND_KEY_SIZE>()
+            .unwrap();
         let sysconf = hw.nand.read_sysconf(nand_key);
-        let wiimote_address = super::hle::sysconf::paired_wiimote_address(&sysconf).unwrap_or_else(|| {
-            tracing::warn!("NAND SYSCONF has no paired Wiimote, using the default address");
-            super::hle::usb::WIIMOTE_ADDR
-        });
-        let sensor_bar = super::hle::sysconf::sensor_bar_position(&sysconf).unwrap_or(SensorBarPosition::Below);
+        let wiimote_address =
+            super::hle::sysconf::paired_wiimote_address(&sysconf).unwrap_or_else(|| {
+                tracing::warn!("NAND SYSCONF has no paired Wiimote, using the default address");
+                super::hle::usb::WIIMOTE_ADDR
+            });
+        let sensor_bar =
+            super::hle::sysconf::sensor_bar_position(&sysconf).unwrap_or(SensorBarPosition::Below);
 
         Self {
             cpu: Cpu::new(),
@@ -237,7 +253,8 @@ impl StarletLle {
         while remaining != 0 {
             self.cpu.update_irq(bus.hw.irq_pending());
 
-            self.bootmii.take_if(|bootmii| bootmii.entering_boot2(&self.cpu, &bus));
+            self.bootmii
+                .take_if(|bootmii| bootmii.entering_boot2(&self.cpu, &bus));
 
             if let Some(bootmii) = &mut self.bootmii {
                 bootmii.dispatch(&mut self.cpu, &mut bus);
@@ -280,9 +297,9 @@ impl StarletLle {
                 let jit = match &mut self.jit {
                     Some((current, jit)) if *current == mapping => jit,
                     slot => {
-                        let fastmem = bus
-                            .mmio
-                            .starlet_fastmem(|space| bus.hw.internal_memory.map_fastmem(space, mapping));
+                        let fastmem = bus.mmio.starlet_fastmem(|space| {
+                            bus.hw.internal_memory.map_fastmem(space, mapping)
+                        });
                         let jit = super::arm::jit::StarletJit::new(
                             |address| {
                                 modules::Bluetooth::dispatch_address(address)
@@ -300,7 +317,10 @@ impl StarletLle {
                 jit.run(&mut self.cpu, &mut bus, instruction_limit)
             };
 
-            #[cfg(not(all(feature = "jit", any(target_arch = "x86_64", target_arch = "aarch64"))))]
+            #[cfg(not(all(
+                feature = "jit",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            )))]
             let executed = {
                 self.cpu.step(&mut bus);
                 1
@@ -322,7 +342,11 @@ impl fmt::Display for Trace<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.cpu.is_thumb() {
             let instr = disasm::starlet_thumb::Instruction(self.word as u16).to_string();
-            write!(f, "{:08X}  {:04X}      {instr:<40}", self.address, self.word)?;
+            write!(
+                f,
+                "{:08X}  {:04X}      {instr:<40}",
+                self.address, self.word
+            )?;
         } else {
             let instr = disasm::starlet_arm::Instruction(self.word).to_string();
             write!(f, "{:08X}  {:08X}  {instr:<40}", self.address, self.word)?;

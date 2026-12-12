@@ -62,7 +62,10 @@ pub trait Dvd: Send {
         // Partition header layout: ticket at +0, TMD descriptor at +0x2A4:
         // size, then offset (>>2).
         let mut tmd_descriptor = [0u8; 8];
-        self.read_raw_disc(partition_offset + dvd::PARTITION_TMD_SIZE_OFFSET, &mut tmd_descriptor);
+        self.read_raw_disc(
+            partition_offset + dvd::PARTITION_TMD_SIZE_OFFSET,
+            &mut tmd_descriptor,
+        );
         let size = u32::from_be_bytes(tmd_descriptor[0..4].try_into().unwrap());
         let tmd_offset_field = u32::from_be_bytes(tmd_descriptor[4..8].try_into().unwrap());
         (size, partition_offset + ((tmd_offset_field as usize) << 2))
@@ -79,15 +82,24 @@ pub trait Dvd: Send {
         );
 
         let mut ios_title_id = [0u8; 8];
-        self.read_raw_disc(self.tmd_body_offset() + dvd::TMD_IOS_TITLE_ID_OFFSET, &mut ios_title_id);
+        self.read_raw_disc(
+            self.tmd_body_offset() + dvd::TMD_IOS_TITLE_ID_OFFSET,
+            &mut ios_title_id,
+        );
         u64::from_be_bytes(ios_title_id)
     }
 
     fn tmd_title_id(&self) -> u64 {
-        assert!(self.header().is_wii(), "TMD title ID is only applicable to Wii discs");
+        assert!(
+            self.header().is_wii(),
+            "TMD title ID is only applicable to Wii discs"
+        );
 
         let mut title_id = [0u8; 8];
-        self.read_raw_disc(self.tmd_body_offset() + dvd::TMD_TITLE_ID_OFFSET, &mut title_id);
+        self.read_raw_disc(
+            self.tmd_body_offset() + dvd::TMD_TITLE_ID_OFFSET,
+            &mut title_id,
+        );
         u64::from_be_bytes(title_id)
     }
 }
@@ -172,7 +184,9 @@ fn extract_from_zip(data: Vec<u8>) -> Vec<u8> {
     let mut entry = archive.by_index(index).unwrap();
 
     let mut buf = Vec::with_capacity(entry.size() as usize);
-    entry.read_to_end(&mut buf).expect("failed to read ZIP entry");
+    entry
+        .read_to_end(&mut buf)
+        .expect("failed to read ZIP entry");
     buf
 }
 

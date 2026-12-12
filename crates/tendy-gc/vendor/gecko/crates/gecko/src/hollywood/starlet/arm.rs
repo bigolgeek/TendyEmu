@@ -305,7 +305,8 @@ impl Mode {
     }
 
     pub fn is_banked(&self, index: usize) -> bool {
-        self.bank_register_range().is_some_and(|range| range.contains(&index))
+        self.bank_register_range()
+            .is_some_and(|range| range.contains(&index))
     }
 }
 

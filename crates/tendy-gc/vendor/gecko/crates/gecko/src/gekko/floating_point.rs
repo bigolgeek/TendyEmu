@@ -295,7 +295,11 @@ pub(crate) fn reciprocal_estimate(bits: u64) -> u64 {
         return sign | EXPONENT_MASK;
     }
     if exponent == EXPONENT_MASK {
-        return if fraction == 0 { sign } else { bits | QUIET_NAN_BIT };
+        return if fraction == 0 {
+            sign
+        } else {
+            bits | QUIET_NAN_BIT
+        };
     }
     if exponent < RECIPROCAL_MINIMUM_EXPONENT * EXPONENT_UNIT as u64 {
         return (f32::MAX as f64).to_bits() | sign;
@@ -307,7 +311,8 @@ pub(crate) fn reciprocal_estimate(bits: u64) -> u64 {
     let exponent = RECIPROCAL_EXPONENT_BIAS * EXPONENT_UNIT as u64 - exponent;
     let index = (fraction >> ESTIMATE_INDEX_SHIFT) as usize;
     let entry = &RECIPROCAL_ESTIMATES[index / RECIPROCAL_SEGMENT_SIZE];
-    let estimate = entry.base - (entry.decrement * (index % RECIPROCAL_SEGMENT_SIZE) as i64 + 1) / 2;
+    let estimate =
+        entry.base - (entry.decrement * (index % RECIPROCAL_SEGMENT_SIZE) as i64 + 1) / 2;
     sign | exponent | ((estimate as u64) << RECIPROCAL_MANTISSA_SHIFT)
 }
 
@@ -323,7 +328,11 @@ pub(crate) fn reciprocal_square_root_estimate(bits: u64) -> u64 {
         if fraction != 0 {
             return bits | QUIET_NAN_BIT;
         }
-        return if sign == 0 { 0 } else { EXPONENT_MASK | QUIET_NAN_BIT };
+        return if sign == 0 {
+            0
+        } else {
+            EXPONENT_MASK | QUIET_NAN_BIT
+        };
     }
     if sign != 0 {
         return EXPONENT_MASK | QUIET_NAN_BIT;

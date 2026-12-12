@@ -27,7 +27,9 @@ impl BranchControl {
 
     pub fn evaluate(&self, dsp: &dsp::Dsp) -> bool {
         match self {
-            Self::GreaterThanOrEqual => dsp.registers.status.overflow() == dsp.registers.status.sign(),
+            Self::GreaterThanOrEqual => {
+                dsp.registers.status.overflow() == dsp.registers.status.sign()
+            }
             Self::LessThan => dsp.registers.status.overflow() != dsp.registers.status.sign(),
             Self::GreaterThan => {
                 (dsp.registers.status.overflow() == dsp.registers.status.sign())

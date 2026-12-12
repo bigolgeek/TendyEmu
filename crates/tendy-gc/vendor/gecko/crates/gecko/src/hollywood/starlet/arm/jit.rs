@@ -9,8 +9,8 @@ use std::{fmt, ptr};
 use crate::jit_backend::{Config, Jit};
 use chapa::BitField;
 use jit_gir::{
-    CodeDependency, Condition, Effects, Endian, Frontend, FunctionBuilder, Guest, GuestLayoutBuilder, GuestMem,
-    GuestMemory, HostFunctions, Location, Slot, SlotSet, Type, Value,
+    CodeDependency, Condition, Effects, Endian, Frontend, FunctionBuilder, Guest,
+    GuestLayoutBuilder, GuestMem, GuestMemory, HostFunctions, Location, Slot, SlotSet, Type, Value,
 };
 use jit_rt::{DataMemory, Direct, Fastmem, MemoryAccess, MemoryAccessCallbacks};
 
@@ -19,7 +19,8 @@ use super::{Bus, Cpu, Mode, Psr, SOFTWARE_INTERRUPT_VECTOR, cp15, decoder};
 use crate::mmio::fastmem::{AddressSpace, RESERVATION_BYTES};
 
 const REGISTER_NAMES: [&str; 16] = [
-    "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12", "sp", "lr", "pc",
+    "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12", "sp", "lr",
+    "pc",
 ];
 const SPSR_NAMES: [&str; BANKS] = ["spsr_fiq", "spsr_irq", "spsr_svc", "spsr_abt", "spsr_und"];
 const BANK_NAMES: [[&str; 2]; BANKS] = [
@@ -234,8 +235,10 @@ impl StarletFrontend {
         let cpsr = layout.add_slot("cpsr", Type::I32, offset_of!(Context, cpsr));
         let remaining = layout.add_slot("remaining", Type::I32, offset_of!(Context, remaining));
         let exit = layout.add_slot("exit", Type::I32, offset_of!(Context, exit));
-        let instruction = layout.add_slot("instruction", Type::I32, offset_of!(Context, instruction));
-        let vector_base = layout.add_slot("vector_base", Type::I32, offset_of!(Context, vector_base));
+        let instruction =
+            layout.add_slot("instruction", Type::I32, offset_of!(Context, instruction));
+        let vector_base =
+            layout.add_slot("vector_base", Type::I32, offset_of!(Context, vector_base));
         let dispatched = layout.add_slot("dispatched", Type::I32, offset_of!(Context, dispatched));
         let spsr = std::array::from_fn(|index| {
             layout.add_slot(
@@ -245,7 +248,9 @@ impl StarletFrontend {
             )
         });
         let bank_offset = |bank: usize| offset_of!(Context, banks) + bank * size_of::<[u32; 16]>();
-        let banks = std::array::from_fn(|index| BankSlots::add(&mut layout, BANK_NAMES[index], bank_offset(index)));
+        let banks = std::array::from_fn(|index| {
+            BankSlots::add(&mut layout, BANK_NAMES[index], bank_offset(index))
+        });
         let user = BankSlots::add(&mut layout, USER_BANK_NAMES, offset_of!(Context, user_bank));
         let fiq_registers = std::array::from_fn(|index| {
             layout.add_slot(
@@ -291,7 +296,12 @@ impl StarletFrontend {
         }
     }
 
-    fn unsupported(&self, builder: &FunctionBuilder, instruction: &Instruction, at: CodeLocation) -> ! {
+    fn unsupported(
+        &self,
+        builder: &FunctionBuilder,
+        instruction: &Instruction,
+        at: CodeLocation,
+    ) -> ! {
         unimplemented!(
             "Starlet JIT cannot translate {instruction} at {:08X}\n{}",
             at.address,
@@ -299,7 +309,13 @@ impl StarletFrontend {
         )
     }
 
-    fn record_exit(&self, builder: &mut FunctionBuilder, instruction: Instruction, at: CodeLocation, exit: Value) {
+    fn record_exit(
+        &self,
+        builder: &mut FunctionBuilder,
+        instruction: Instruction,
+        at: CodeLocation,
+        exit: Value,
+    ) {
         let pc = builder.iconst(Type::I32, at.address.into());
         let instruction = builder.iconst(Type::I32, instruction.raw().into());
 
@@ -308,7 +324,13 @@ impl StarletFrontend {
         builder.set_state(self.exit, exit);
     }
 
-    fn leave(&self, builder: &mut FunctionBuilder, instruction: Instruction, at: CodeLocation, exit: Exit) {
+    fn leave(
+        &self,
+        builder: &mut FunctionBuilder,
+        instruction: Instruction,
+        at: CodeLocation,
+        exit: Exit,
+    ) {
         let exit = builder.iconst(Type::I32, exit as u64);
         self.record_exit(builder, instruction, at, exit);
         builder.exit();
@@ -353,7 +375,9 @@ impl Frontend for StarletFrontend {
 
         let instruction = if at.thumb {
             let [first, second, ..] = bytes;
-            Instruction::Thumb(decoder::thumb::Instruction(u16::from_be_bytes([first, second])))
+            Instruction::Thumb(decoder::thumb::Instruction(u16::from_be_bytes([
+                first, second,
+            ])))
         } else {
             Instruction::Arm(decoder::arm::Instruction(u32::from_be_bytes(bytes)))
         };
@@ -376,12 +400,17 @@ impl Frontend for StarletFrontend {
 
         match instruction {
             Instruction::Arm(instruction) => match instruction.mnemonic() {
-                ArmMnemonic::Invalid | ArmMnemonic::B | ArmMnemonic::Bx | ArmMnemonic::Swi | ArmMnemonic::Msr => true,
+                ArmMnemonic::Invalid
+                | ArmMnemonic::B
+                | ArmMnemonic::Bx
+                | ArmMnemonic::Swi
+                | ArmMnemonic::Msr => true,
                 ArmMnemonic::Mrc => !cp15::cache_test(*instruction, self.mode),
                 ArmMnemonic::Mcr => !cp15::data_cache_operation(*instruction, self.mode),
                 ArmMnemonic::Ldm => instruction.list() & (1 << PC) != 0,
                 ArmMnemonic::Mrs => {
-                    instruction.rd() as usize == PC || instruction.psr() != 0 && self.mode.index().is_none()
+                    instruction.rd() as usize == PC
+                        || instruction.psr() != 0 && self.mode.index().is_none()
                 }
                 ArmMnemonic::Ldr
                 | ArmMnemonic::Ldrh
@@ -398,11 +427,15 @@ impl Frontend for StarletFrontend {
                 _ => false,
             },
             Instruction::Thumb(instruction) => match instruction.mnemonic() {
-                ThumbMnemonic::B | ThumbMnemonic::Bx | ThumbMnemonic::Blx | ThumbMnemonic::Bll | ThumbMnemonic::Swi => {
-                    true
-                }
+                ThumbMnemonic::B
+                | ThumbMnemonic::Bx
+                | ThumbMnemonic::Blx
+                | ThumbMnemonic::Bll
+                | ThumbMnemonic::Swi => true,
                 ThumbMnemonic::Pop => instruction.extra(),
-                ThumbMnemonic::Mov | ThumbMnemonic::Add if instruction.form() == ThumbForm::High => {
+                ThumbMnemonic::Mov | ThumbMnemonic::Add
+                    if instruction.form() == ThumbForm::High =>
+                {
                     instruction.high_dest() as usize == PC
                 }
                 _ => false,
@@ -430,7 +463,12 @@ impl Frontend for StarletFrontend {
         builder.exit_if(exhausted);
     }
 
-    fn translate(&mut self, builder: &mut FunctionBuilder, instruction: &Instruction, at: CodeLocation) {
+    fn translate(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        instruction: &Instruction,
+        at: CodeLocation,
+    ) {
         if at.address == self.entry && (self.dispatch)(at.address) {
             let dispatched = builder.get_state(self.dispatched);
             let zero = builder.iconst(Type::I32, 0);
@@ -627,7 +665,8 @@ impl StarletJit {
 
         let (access, memory) = match &fastmem {
             Some(space) => {
-                let direct = unsafe { Direct::from_raw_parts(space.base() as *mut u8, RESERVATION_BYTES) };
+                let direct =
+                    unsafe { Direct::from_raw_parts(space.base() as *mut u8, RESERVATION_BYTES) };
                 let fastmem = Fastmem {
                     direct,
                     callbacks,
@@ -644,8 +683,8 @@ impl StarletJit {
             pinned: SlotSet::from_iter([frontend.remaining]),
             ..Config::default()
         };
-        let jit =
-            Jit::new(frontend, config, memory).unwrap_or_else(|error| panic!("cannot create the Starlet JIT: {error}"));
+        let jit = Jit::new(frontend, config, memory)
+            .unwrap_or_else(|error| panic!("cannot create the Starlet JIT: {error}"));
 
         Self {
             jit,
@@ -667,9 +706,11 @@ impl StarletJit {
             && self.verified_flushes != Some(flushes)
         {
             self.scratch.clear();
-            let captured = fastmem
-                .ranges()
-                .all(|range| cpu.collect_mapping_tables(range, &mut self.scratch, |ea, len| fastmem.slice(ea, len)));
+            let captured = fastmem.ranges().all(|range| {
+                cpu.collect_mapping_tables(range, &mut self.scratch, |ea, len| {
+                    fastmem.slice(ea, len)
+                })
+            });
 
             if !captured || self.scratch != self.mapping {
                 for range in fastmem.ranges() {
@@ -687,7 +728,9 @@ impl StarletJit {
         if cpu.cp15.translations.flushes() != flushes {
             self.jit
                 .retain_dependencies(|dependency| cpu.code_page_mapped(bus, dependency.0))
-                .unwrap_or_else(|error| panic!("cannot invalidate remapped Starlet JIT blocks: {error}"));
+                .unwrap_or_else(|error| {
+                    panic!("cannot invalidate remapped Starlet JIT blocks: {error}")
+                });
         }
 
         executed
@@ -773,7 +816,11 @@ impl StarletJit {
                 if cpu.semihosting(bus) {
                     cpu.set_pc(return_address);
                 } else {
-                    cpu.enter_exception(Mode::Supervisor, SOFTWARE_INTERRUPT_VECTOR, return_address);
+                    cpu.enter_exception(
+                        Mode::Supervisor,
+                        SOFTWARE_INTERRUPT_VECTOR,
+                        return_address,
+                    );
                 }
             }
             Exit::Unsupported => unsupported(cpu, self.context.instruction),
@@ -792,14 +839,15 @@ impl StarletJit {
                 continue;
             }
 
-            let listing = self
-                .jit
-                .listing(memory, location)
-                .unwrap_or_else(|error| panic!("cannot list Starlet JIT block at {:08X}: {error}", location.address));
-            let code = self
-                .jit
-                .code(location)
-                .unwrap_or_else(|| panic!("Starlet JIT block at {:08X} has no code", location.address));
+            let listing = self.jit.listing(memory, location).unwrap_or_else(|error| {
+                panic!(
+                    "cannot list Starlet JIT block at {:08X}: {error}",
+                    location.address
+                )
+            });
+            let code = self.jit.code(location).unwrap_or_else(|| {
+                panic!("Starlet JIT block at {:08X} has no code", location.address)
+            });
             let code_address = code.as_ptr() as u64;
 
             eprintln!("{}", listing.gir);

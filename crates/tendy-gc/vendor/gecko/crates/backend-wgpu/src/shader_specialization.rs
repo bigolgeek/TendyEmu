@@ -153,12 +153,24 @@ impl ShaderSpecializationKey {
             }
         }
 
-        masked_copy(&mut key.tev_color_env[..tev_stages], &draw.tev_color_env, 0x00ff_ffff);
-        masked_copy(&mut key.tev_alpha_env[..tev_stages], &draw.tev_alpha_env, 0x00ff_ffff);
+        masked_copy(
+            &mut key.tev_color_env[..tev_stages],
+            &draw.tev_color_env,
+            0x00ff_ffff,
+        );
+        masked_copy(
+            &mut key.tev_alpha_env[..tev_stages],
+            &draw.tev_alpha_env,
+            0x00ff_ffff,
+        );
         masked_copy(&mut key.tev_orders[..tev_stages], &draw.tev_orders, 0x03ff);
 
         if indirect_stages != 0 {
-            masked_copy(&mut key.tev_indirect[..tev_stages], &draw.tev_indirect, 0x001f_ffff);
+            masked_copy(
+                &mut key.tev_indirect[..tev_stages],
+                &draw.tev_indirect,
+                0x001f_ffff,
+            );
         }
 
         if shader.alpha_test_enabled {
@@ -318,8 +330,9 @@ impl ShaderKey {
         let comp0 = alpha_cmp.comp0();
         let comp1 = alpha_cmp.comp1();
         let op = alpha_cmp.op();
-        let always_pass =
-            comp0 == CompareFunc::Always && comp1 == CompareFunc::Always && matches!(op, AlphaOp::And | AlphaOp::Or);
+        let always_pass = comp0 == CompareFunc::Always
+            && comp1 == CompareFunc::Always
+            && matches!(op, AlphaOp::And | AlphaOp::Or);
 
         Self {
             num_tev_stages,
@@ -335,10 +348,22 @@ impl ShaderKey {
 fn make_resolver() -> VirtualResolver<'static> {
     let mut r = VirtualResolver::new();
     r.add_module("package::common".parse().unwrap(), COMMON_WESL.into());
-    r.add_module("package::tev_helpers".parse().unwrap(), TEV_HELPERS_WESL.into());
-    r.add_module("package::tev_combiners".parse().unwrap(), TEV_COMBINERS_WESL.into());
-    r.add_module("package::tev_indirect".parse().unwrap(), TEV_INDIRECT_WESL.into());
-    r.add_module("package::alpha_test".parse().unwrap(), ALPHA_TEST_WESL.into());
+    r.add_module(
+        "package::tev_helpers".parse().unwrap(),
+        TEV_HELPERS_WESL.into(),
+    );
+    r.add_module(
+        "package::tev_combiners".parse().unwrap(),
+        TEV_COMBINERS_WESL.into(),
+    );
+    r.add_module(
+        "package::tev_indirect".parse().unwrap(),
+        TEV_INDIRECT_WESL.into(),
+    );
+    r.add_module(
+        "package::alpha_test".parse().unwrap(),
+        ALPHA_TEST_WESL.into(),
+    );
     r.add_module("package::lighting".parse().unwrap(), LIGHTING_WESL.into());
     r.add_module("package::main".parse().unwrap(), MAIN_WESL.into());
     r
@@ -421,7 +446,10 @@ pub(crate) fn compile_variant(key: ShaderKey) -> String {
     }
 
     for i in 0..4u8 {
-        compiler.set_feature(&format!("IND_STAGE_{i}_ENABLED"), i < key.num_indirect_stages);
+        compiler.set_feature(
+            &format!("IND_STAGE_{i}_ENABLED"),
+            i < key.num_indirect_stages,
+        );
     }
 
     compiler.set_feature("HAS_LIGHTING_C0", key.has_lighting_c0);

@@ -93,13 +93,21 @@ pub struct System<const SYSTEM: SystemId> {
 
     #[cfg(all(
         feature = "jit",
-        any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+        any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "wasm32"
+        )
     ))]
     pub jit: Option<Box<crate::gekko::jit::GekkoJit<SYSTEM>>>,
 
     #[cfg(all(
         feature = "jit",
-        any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+        any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "wasm32"
+        )
     ))]
     pub dsp_jit: Option<Box<crate::flipper::dsp::jit::DspJit<SYSTEM>>>,
 
@@ -154,13 +162,21 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
 
             #[cfg(all(
                 feature = "jit",
-                any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+                any(
+                    target_arch = "x86_64",
+                    target_arch = "aarch64",
+                    target_arch = "wasm32"
+                )
             ))]
             jit: None,
 
             #[cfg(all(
                 feature = "jit",
-                any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+                any(
+                    target_arch = "x86_64",
+                    target_arch = "aarch64",
+                    target_arch = "wasm32"
+                )
             ))]
             dsp_jit: None,
 
@@ -210,7 +226,8 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
 
         self.gekko.cia = self.gekko.pc;
         self.gekko.nia = self.gekko.cia.wrapping_add(4);
-        let instr = crate::gekko::instruction::Instruction(self.mmio.fetch_instruction(self.gekko.cia));
+        let instr =
+            crate::gekko::instruction::Instruction(self.mmio.fetch_instruction(self.gekko.cia));
         crate::gekko::dispatch(self, instr);
 
         // CPU post-hook
@@ -238,7 +255,12 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
     /// Attach a GameCube memory card on the given EXI channel (0 = slot A,
     /// 1 = slot B), device slot 0. `total_blocks` sets the card size
     /// (256 blocks = "Memory Card 251" / 2 MB card).
-    pub fn insert_memory_card(&mut self, channel: usize, path: Option<std::path::PathBuf>, total_blocks: u32) {
+    pub fn insert_memory_card(
+        &mut self,
+        channel: usize,
+        path: Option<std::path::PathBuf>,
+        total_blocks: u32,
+    ) {
         let card = crate::flipper::exi::memcard::ExiMemoryCard::new(path, total_blocks);
         self.exi.attach_device(channel, 0, Box::new(card));
     }
@@ -280,20 +302,27 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
             self.scheduler.refresh_deadline();
             let start = self.scheduler.cycles;
             if starlet_lle {
-                self.scheduler.next_deadline = self.scheduler.next_deadline.min(start + STARLET_LLE_SLICE_CYCLES);
+                self.scheduler.next_deadline = self
+                    .scheduler
+                    .next_deadline
+                    .min(start + STARLET_LLE_SLICE_CYCLES);
             }
 
             if self.starlet.broadway_reset_held() {
                 self.scheduler.cycles = self.scheduler.next_deadline;
             } else {
                 #[cfg(feature = "frame-timings")]
-                let _timer = crate::profile::frame_timings::Timer::new(crate::profile::frame_timings::Kind::PpcRun);
+                let _timer = crate::profile::frame_timings::Timer::new(
+                    crate::profile::frame_timings::Kind::PpcRun,
+                );
                 self.run_until_deadline();
             }
 
             {
                 #[cfg(feature = "frame-timings")]
-                let _timer = crate::profile::frame_timings::Timer::new(crate::profile::frame_timings::Kind::StarletRun);
+                let _timer = crate::profile::frame_timings::Timer::new(
+                    crate::profile::frame_timings::Kind::StarletRun,
+                );
                 crate::hollywood::starlet::run(self, self.scheduler.cycles - start);
             }
             if let Some(code) = self.starlet.take_broadway_boot() {
@@ -324,7 +353,11 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
     pub(crate) fn invalidate_code(&mut self) {
         #[cfg(all(
             feature = "jit",
-            any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+            any(
+                target_arch = "x86_64",
+                target_arch = "aarch64",
+                target_arch = "wasm32"
+            )
         ))]
         match self.jit.as_mut() {
             Some(jit) => jit.flush_with_refcount(&mut self.mmio),
@@ -333,7 +366,11 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
 
         #[cfg(not(all(
             feature = "jit",
-            any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+            any(
+                target_arch = "x86_64",
+                target_arch = "aarch64",
+                target_arch = "wasm32"
+            )
         )))]
         self.mmio.clear_code_refcount();
     }
@@ -349,7 +386,11 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         let mut vtx_compiled = 0;
         let vtx_skipped = 0;
 
-        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32"))]
+        #[cfg(any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "wasm32"
+        ))]
         let (ppc_compiled, ppc_skipped) = {
             let ppc_path = crate::jit::cache::ppc_cache_path(game_id);
             if let Ok(blocks) = crate::jit::cache::load_ppc_blocks(&ppc_path) {
@@ -367,11 +408,21 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
                 (0, 0)
             }
         };
-        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")))]
+        #[cfg(not(any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "wasm32"
+        )))]
         let (ppc_compiled, ppc_skipped) = (0, 0);
 
-        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32"))]
-        if let Ok(blocks) = crate::jit::cache::load_dsp_blocks(&crate::jit::cache::dsp_cache_path(game_id)) {
+        #[cfg(any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "wasm32"
+        ))]
+        if let Ok(blocks) =
+            crate::jit::cache::load_dsp_blocks(&crate::jit::cache::dsp_cache_path(game_id))
+        {
             tracing::info!(count = blocks.len(), "loaded DSP JIT block cache");
 
             let jit = self
@@ -380,8 +431,14 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
             (dsp_compiled, dsp_skipped) = jit.precompile_blocks(&mut self.dsp, &blocks);
         }
 
-        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32"))]
-        if let Ok(keys) = crate::jit::cache::load_vtx_keys(&crate::jit::cache::vtx_cache_path(game_id)) {
+        #[cfg(any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "wasm32"
+        ))]
+        if let Ok(keys) =
+            crate::jit::cache::load_vtx_keys(&crate::jit::cache::vtx_cache_path(game_id))
+        {
             tracing::info!(count = keys.len(), "loaded vertex JIT key cache");
             vtx_compiled = self.gx.jit_vtx.precompile_keys(&keys);
         }
@@ -406,31 +463,63 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
 
         let mut dsp_count = 0;
 
-        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32"))]
+        #[cfg(any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "wasm32"
+        ))]
         let ppc_count = if let Some(jit) = self.jit.as_ref() {
             let blocks = jit.cached_blocks();
-            crate::jit::cache::save_ppc_blocks(&crate::jit::cache::ppc_cache_path(game_id), cached_system, &blocks)?;
+            crate::jit::cache::save_ppc_blocks(
+                &crate::jit::cache::ppc_cache_path(game_id),
+                cached_system,
+                &blocks,
+            )?;
             blocks.len()
         } else {
             0
         };
-        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")))]
+        #[cfg(not(any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "wasm32"
+        )))]
         let ppc_count = 0;
 
-        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32"))]
+        #[cfg(any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "wasm32"
+        ))]
         if let Some(jit) = self.dsp_jit.as_ref() {
             let blocks = jit.cached_blocks(&self.dsp);
             dsp_count = blocks.len();
-            crate::jit::cache::save_dsp_blocks(&crate::jit::cache::dsp_cache_path(game_id), cached_system, &blocks)?;
+            crate::jit::cache::save_dsp_blocks(
+                &crate::jit::cache::dsp_cache_path(game_id),
+                cached_system,
+                &blocks,
+            )?;
         }
 
-        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32"))]
+        #[cfg(any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "wasm32"
+        ))]
         let vtx_count = {
             let keys = self.gx.jit_vtx.cached_keys();
-            crate::jit::cache::save_vtx_keys(&crate::jit::cache::vtx_cache_path(game_id), cached_system, &keys)?;
+            crate::jit::cache::save_vtx_keys(
+                &crate::jit::cache::vtx_cache_path(game_id),
+                cached_system,
+                &keys,
+            )?;
             keys.len()
         };
-        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")))]
+        #[cfg(not(any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "wasm32"
+        )))]
         let vtx_count = 0;
 
         Ok((ppc_count, dsp_count, vtx_count))
@@ -475,11 +564,18 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         let interval_presents = delta(s.xfb_presents, previous.gx.xfb_presents);
         let interval_divisor = interval_presents.max(1) as f64;
         let interval_renderer_draws = delta(render.draws_encoded, previous.render.draws_encoded);
-        let interval_potential_draws = delta(render.potential_merged_draws, previous.render.potential_merged_draws);
-        let interval_reduction_pct = interval_renderer_draws.saturating_sub(interval_potential_draws) as f64
+        let interval_potential_draws = delta(
+            render.potential_merged_draws,
+            previous.render.potential_merged_draws,
+        );
+        let interval_reduction_pct = interval_renderer_draws
+            .saturating_sub(interval_potential_draws) as f64
             / interval_renderer_draws.max(1) as f64
             * 100.0;
-        let cumulative_reduction_pct = render.draws_encoded.saturating_sub(render.potential_merged_draws) as f64
+        let cumulative_reduction_pct = render
+            .draws_encoded
+            .saturating_sub(render.potential_merged_draws)
+            as f64
             / render.draws_encoded.max(1) as f64
             * 100.0;
         let result = crate::profile::write_file_atomic(&path, |f| {
@@ -539,43 +635,108 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
                 interval_renderer_draws,
                 delta(render.actions_sent, previous.render.actions_sent),
                 delta(render.batches_sent, previous.render.batches_sent),
-                delta(render.draws_encoded, previous.render.draws_encoded) as f64 / interval_divisor,
+                delta(render.draws_encoded, previous.render.draws_encoded) as f64
+                    / interval_divisor,
                 delta(s.vertices, previous.gx.vertices) as f64 / interval_divisor,
-                delta(render.draw_render_passes, previous.render.draw_render_passes) as f64 / interval_divisor,
-                delta(render.pipeline_changes, previous.render.pipeline_changes) as f64 / interval_divisor,
-                delta(render.pipelines_created, previous.render.pipelines_created) as f64 / interval_divisor,
-                delta(render.pipeline_create_cpu_ns, previous.render.pipeline_create_cpu_ns,) as f64
+                delta(
+                    render.draw_render_passes,
+                    previous.render.draw_render_passes
+                ) as f64
+                    / interval_divisor,
+                delta(render.pipeline_changes, previous.render.pipeline_changes) as f64
+                    / interval_divisor,
+                delta(render.pipelines_created, previous.render.pipelines_created) as f64
+                    / interval_divisor,
+                delta(
+                    render.pipeline_create_cpu_ns,
+                    previous.render.pipeline_create_cpu_ns,
+                ) as f64
                     / interval_divisor
                     / 1_000.0,
-                delta(render.shader_modules_created, previous.render.shader_modules_created,) as f64 / interval_divisor,
-                delta(render.shader_create_cpu_ns, previous.render.shader_create_cpu_ns) as f64
+                delta(
+                    render.shader_modules_created,
+                    previous.render.shader_modules_created,
+                ) as f64
+                    / interval_divisor,
+                delta(
+                    render.shader_create_cpu_ns,
+                    previous.render.shader_create_cpu_ns
+                ) as f64
                     / interval_divisor
                     / 1_000.0,
-                delta(render.bind_group_sets, previous.render.bind_group_sets) as f64 / interval_divisor,
-                delta(render.bind_groups_created, previous.render.bind_groups_created) as f64 / interval_divisor,
-                delta(render.bind_group_key_changes, previous.render.bind_group_key_changes,) as f64 / interval_divisor,
-                delta(render.frame_uniform_changes, previous.render.frame_uniform_changes,) as f64 / interval_divisor,
-                delta(render.draw_uniform_changes, previous.render.draw_uniform_changes,) as f64 / interval_divisor,
-                delta(render.vertex_stride_changes, previous.render.vertex_stride_changes,) as f64 / interval_divisor,
+                delta(render.bind_group_sets, previous.render.bind_group_sets) as f64
+                    / interval_divisor,
+                delta(
+                    render.bind_groups_created,
+                    previous.render.bind_groups_created
+                ) as f64
+                    / interval_divisor,
+                delta(
+                    render.bind_group_key_changes,
+                    previous.render.bind_group_key_changes,
+                ) as f64
+                    / interval_divisor,
+                delta(
+                    render.frame_uniform_changes,
+                    previous.render.frame_uniform_changes,
+                ) as f64
+                    / interval_divisor,
+                delta(
+                    render.draw_uniform_changes,
+                    previous.render.draw_uniform_changes,
+                ) as f64
+                    / interval_divisor,
+                delta(
+                    render.vertex_stride_changes,
+                    previous.render.vertex_stride_changes,
+                ) as f64
+                    / interval_divisor,
                 interval_potential_draws as f64 / interval_divisor,
                 interval_reduction_pct,
-                delta(render.viewport_changes, previous.render.viewport_changes) as f64 / interval_divisor,
-                delta(render.scissor_changes, previous.render.scissor_changes) as f64 / interval_divisor,
-                delta(render.draw_pass_encode_ns, previous.render.draw_pass_encode_ns) as f64
+                delta(render.viewport_changes, previous.render.viewport_changes) as f64
+                    / interval_divisor,
+                delta(render.scissor_changes, previous.render.scissor_changes) as f64
+                    / interval_divisor,
+                delta(
+                    render.draw_pass_encode_ns,
+                    previous.render.draw_pass_encode_ns
+                ) as f64
                     / interval_divisor
                     / 1_000.0,
-                delta(render.worker_batch_cpu_ns, previous.render.worker_batch_cpu_ns) as f64
+                delta(
+                    render.worker_batch_cpu_ns,
+                    previous.render.worker_batch_cpu_ns
+                ) as f64
                     / interval_divisor
                     / 1_000.0,
-                delta(render.queue_wait_ns, previous.render.queue_wait_ns) as f64 / interval_divisor / 1_000.0,
-                delta(render.efb_drain_wait_ns, previous.render.efb_drain_wait_ns) as f64 / interval_divisor / 1_000.0,
-                delta(render.efb_drain_requests, previous.render.efb_drain_requests) as f64 / interval_divisor,
-                delta(render.efb_drain_nonempty, previous.render.efb_drain_nonempty) as f64 / interval_divisor,
-                delta(render.efb_writebacks, previous.render.efb_writebacks) as f64 / interval_divisor,
-                delta(render.efb_writeback_cpu_ns, previous.render.efb_writeback_cpu_ns) as f64
+                delta(render.queue_wait_ns, previous.render.queue_wait_ns) as f64
                     / interval_divisor
                     / 1_000.0,
-                delta(render.queue_submit_cpu_ns, previous.render.queue_submit_cpu_ns) as f64
+                delta(render.efb_drain_wait_ns, previous.render.efb_drain_wait_ns) as f64
+                    / interval_divisor
+                    / 1_000.0,
+                delta(
+                    render.efb_drain_requests,
+                    previous.render.efb_drain_requests
+                ) as f64
+                    / interval_divisor,
+                delta(
+                    render.efb_drain_nonempty,
+                    previous.render.efb_drain_nonempty
+                ) as f64
+                    / interval_divisor,
+                delta(render.efb_writebacks, previous.render.efb_writebacks) as f64
+                    / interval_divisor,
+                delta(
+                    render.efb_writeback_cpu_ns,
+                    previous.render.efb_writeback_cpu_ns
+                ) as f64
+                    / interval_divisor
+                    / 1_000.0,
+                delta(
+                    render.queue_submit_cpu_ns,
+                    previous.render.queue_submit_cpu_ns
+                ) as f64
                     / interval_divisor
                     / 1_000.0,
             )?;
@@ -654,17 +815,27 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
 
         #[cfg(all(
             feature = "jit",
-            any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+            any(
+                target_arch = "x86_64",
+                target_arch = "aarch64",
+                target_arch = "wasm32"
+            )
         ))]
         if let Some(jit) = self.jit.as_ref() {
-            if let Err(err) = jit.dump_hot_blocks_csv(self.heatmap.top_k, &self.heatmap.ppc_csv_path()) {
+            if let Err(err) =
+                jit.dump_hot_blocks_csv(self.heatmap.top_k, &self.heatmap.ppc_csv_path())
+            {
                 tracing::warn!(?err, "ppc heatmap dump failed");
             }
         }
 
         #[cfg(all(
             feature = "jit",
-            any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+            any(
+                target_arch = "x86_64",
+                target_arch = "aarch64",
+                target_arch = "wasm32"
+            )
         ))]
         if let Some(jit) = self.jit.as_mut() {
             let directory = self
@@ -672,7 +843,9 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
                 .out_dir
                 .join(format!("ppc-listings/vsync-{:06}", self.vsync_count));
 
-            if let Err(err) = jit.dump_hot_block_listings(&self.mmio, self.heatmap.top_k, 3, &directory) {
+            if let Err(err) =
+                jit.dump_hot_block_listings(&self.mmio, self.heatmap.top_k, 3, &directory)
+            {
                 tracing::warn!(?err, "ppc listing dump failed");
             }
         }
@@ -686,11 +859,23 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         use std::io::Write;
         use std::sync::atomic::Ordering;
 
-        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32"))]
+        #[cfg(any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "wasm32"
+        ))]
         let (calls, cycles) = self.jit.as_ref().map_or((0, 0), |jit| jit.idle_counts());
-        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")))]
+        #[cfg(not(any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "wasm32"
+        )))]
         let (calls, cycles) = (0, 0);
-        let avg = if calls > 0 { cycles as f64 / calls as f64 } else { 0.0 };
+        let avg = if calls > 0 {
+            cycles as f64 / calls as f64
+        } else {
+            0.0
+        };
         let dsp_suspends = crate::flipper::dsp::DSP_SUSPEND_COUNT.load(Ordering::Relaxed);
         let dsp_wakes = crate::flipper::dsp::DSP_WAKE_COUNT.load(Ordering::Relaxed);
 
@@ -728,9 +913,21 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         };
 
         let event_breakdown = self.event_breakdown_top_n(20);
-        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32"))]
-        let faults = self.jit.as_ref().map(|jit| jit.fault_statistics()).unwrap_or_default();
-        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")))]
+        #[cfg(any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "wasm32"
+        ))]
+        let faults = self
+            .jit
+            .as_ref()
+            .map(|jit| jit.fault_statistics())
+            .unwrap_or_default();
+        #[cfg(not(any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "wasm32"
+        )))]
         let faults = crate::jit_backend::FaultStatistics::default();
         let ram_callbacks = crate::gekko::jit::engine::RAM_CALLBACKS.load(Ordering::Relaxed);
         let other_callbacks = crate::gekko::jit::engine::OTHER_CALLBACKS.load(Ordering::Relaxed);
@@ -806,7 +1003,11 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
     fn run_until_deadline(&mut self) {
         #[cfg(all(
             feature = "jit",
-            any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+            any(
+                target_arch = "x86_64",
+                target_arch = "aarch64",
+                target_arch = "wasm32"
+            )
         ))]
         if self.execution_mode == ExecutionMode::Jit {
             self.run_until_deadline_jit();
@@ -826,7 +1027,11 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
 
     #[cfg(all(
         feature = "jit",
-        any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+        any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "wasm32"
+        )
     ))]
     pub(crate) fn request_jit_exit_if_needed(&mut self) {
         let interrupt = self.gekko.msr.external_interrupt_enable()
@@ -842,7 +1047,11 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
     /// boundaries.
     #[cfg(all(
         feature = "jit",
-        any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+        any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "wasm32"
+        )
     ))]
     #[cfg_attr(feature = "hotpath", hotpath::measure)]
     fn run_until_deadline_jit(&mut self) {
@@ -936,7 +1145,8 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
                 accel,
             } if SYSTEM == WII => {
                 self.si.pad_state[0] = *gamecube_pad;
-                self.starlet.set_wiimote_options(*nunchuk_attached, *sideways);
+                self.starlet
+                    .set_wiimote_options(*nunchuk_attached, *sideways);
                 self.starlet.set_wiimote_buttons(*wiimote_buttons);
                 self.starlet.set_wiimote_shake(*wiimote_shake);
                 self.starlet
@@ -1012,7 +1222,9 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         match host.take_pending_hook_state() {
             Ok(Some(state)) => self.apply_hook_state(state),
             Ok(None) => {}
-            Err(err) => tracing::error!(target: "script", error = %err, "failed to refresh script traps"),
+            Err(err) => {
+                tracing::error!(target: "script", error = %err, "failed to refresh script traps")
+            }
         }
 
         #[cfg(not(feature = "hooks-mut-traps"))]

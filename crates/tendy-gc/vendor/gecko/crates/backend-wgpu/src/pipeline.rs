@@ -193,7 +193,8 @@ impl UberPipelineKey {
     }
 }
 
-pub(crate) const FULL_PIPELINE_KEY_BYTES: usize = SHADER_KEY_BYTES + SPECIALIZATION_KEY_BYTES + PipelineKey::BYTES;
+pub(crate) const FULL_PIPELINE_KEY_BYTES: usize =
+    SHADER_KEY_BYTES + SPECIALIZATION_KEY_BYTES + PipelineKey::BYTES;
 const UBER_PIPELINE_KEY_BYTES: usize = SHADER_KEY_BYTES + PipelineKey::BYTES;
 const PIPELINE_CACHE_MAGIC: [u8; 4] = *b"GPKC";
 const UBER_PIPELINE_CACHE_MAGIC: [u8; 4] = *b"GUKC";
@@ -232,7 +233,8 @@ impl FullPipelineKey {
         shader_bytes.copy_from_slice(&b[..SHADER_KEY_BYTES]);
 
         let mut specialization_bytes = [0u8; SPECIALIZATION_KEY_BYTES];
-        specialization_bytes.copy_from_slice(&b[SHADER_KEY_BYTES..SHADER_KEY_BYTES + SPECIALIZATION_KEY_BYTES]);
+        specialization_bytes
+            .copy_from_slice(&b[SHADER_KEY_BYTES..SHADER_KEY_BYTES + SPECIALIZATION_KEY_BYTES]);
 
         let mut fixed_bytes = [0u8; PipelineKey::BYTES];
         fixed_bytes.copy_from_slice(&b[SHADER_KEY_BYTES + SPECIALIZATION_KEY_BYTES..]);
@@ -286,8 +288,16 @@ pub(crate) fn save_pipeline_keys(path: &Path, keys: &[FullPipelineKey]) -> std::
     save_keys(path, PIPELINE_CACHE_MAGIC, keys, FullPipelineKey::to_bytes)
 }
 
-pub(crate) fn save_uber_pipeline_keys(path: &Path, keys: &[UberPipelineKey]) -> std::io::Result<()> {
-    save_keys(path, UBER_PIPELINE_CACHE_MAGIC, keys, UberPipelineKey::to_bytes)
+pub(crate) fn save_uber_pipeline_keys(
+    path: &Path,
+    keys: &[UberPipelineKey],
+) -> std::io::Result<()> {
+    save_keys(
+        path,
+        UBER_PIPELINE_CACHE_MAGIC,
+        keys,
+        UberPipelineKey::to_bytes,
+    )
 }
 
 fn save_keys<const N: usize, K: Copy>(
@@ -533,7 +543,8 @@ impl PipelineCompiler {
         pipeline_layout: wgpu::PipelineLayout,
         surface_format: wgpu::TextureFormat,
     ) -> Self {
-        let (request_tx, request_rx) = crossbeam_channel::bounded::<PipelineCompileRequest>(Self::QUEUE_LIMIT);
+        let (request_tx, request_rx) =
+            crossbeam_channel::bounded::<PipelineCompileRequest>(Self::QUEUE_LIMIT);
         let (result_tx, result_rx) = crossbeam_channel::unbounded::<PipelineCompileResult>();
         let (shutdown_tx, shutdown_rx) = crossbeam_channel::bounded::<()>(1);
         let thread = std::thread::Builder::new()
@@ -573,7 +584,12 @@ impl PipelineCompiler {
         }
     }
 
-    pub(crate) fn request(&self, generation: u64, key: FullPipelineKey, shader: wgpu::ShaderModule) -> bool {
+    pub(crate) fn request(
+        &self,
+        generation: u64,
+        key: FullPipelineKey,
+        shader: wgpu::ShaderModule,
+    ) -> bool {
         self.request_tx
             .try_send(PipelineCompileRequest {
                 generation,

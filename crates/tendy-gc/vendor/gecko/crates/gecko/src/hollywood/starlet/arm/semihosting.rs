@@ -5,7 +5,11 @@ const SYS_WRITEC: u32 = 0x03;
 const SYS_WRITE0: u32 = 0x04;
 const STRING_LIMIT: u32 = 0x1000;
 
-pub(super) fn output(operation: u32, parameter: u32, mut read8: impl FnMut(u32) -> u8) -> Option<Vec<u8>> {
+pub(super) fn output(
+    operation: u32,
+    parameter: u32,
+    mut read8: impl FnMut(u32) -> u8,
+) -> Option<Vec<u8>> {
     let (length, terminated) = match operation {
         SYS_WRITEC => (1, false),
         SYS_WRITE0 => (STRING_LIMIT, true),

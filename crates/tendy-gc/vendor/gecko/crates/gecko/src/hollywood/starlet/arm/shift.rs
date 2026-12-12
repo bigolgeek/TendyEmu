@@ -31,7 +31,10 @@ impl Shift {
                 value.checked_shl(amount).unwrap_or(0),
                 (value >> (32 - amount)) & 1 != 0,
             ),
-            Self::Lsr(amount @ 1..=32) => (value.checked_shr(amount).unwrap_or(0), (value >> (amount - 1)) & 1 != 0),
+            Self::Lsr(amount @ 1..=32) => (
+                value.checked_shr(amount).unwrap_or(0),
+                (value >> (amount - 1)) & 1 != 0,
+            ),
             Self::Lsl(_) | Self::Lsr(_) => (0, false),
             Self::Asr(amount) => (
                 ((value as i32) >> amount.min(31)) as u32,

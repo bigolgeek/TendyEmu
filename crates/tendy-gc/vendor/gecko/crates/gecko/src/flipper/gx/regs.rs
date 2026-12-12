@@ -1181,7 +1181,11 @@ fn sign_extend_11(val: u32) -> i32 {
 
 impl IndMtx {
     pub fn row0(&self) -> [i32; 3] {
-        [sign_extend_11(self.a), sign_extend_11(self.b), sign_extend_11(self.c)]
+        [
+            sign_extend_11(self.a),
+            sign_extend_11(self.b),
+            sign_extend_11(self.c),
+        ]
     }
 
     pub fn row1(&self) -> [i32; 3] {

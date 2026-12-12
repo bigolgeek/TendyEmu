@@ -1,4 +1,6 @@
-use crate::dvd::regs::{AccessMode, DiControlRegister, DiCoverRegister, DiStatusRegister, TransferMode};
+use crate::dvd::regs::{
+    AccessMode, DiControlRegister, DiCoverRegister, DiStatusRegister, TransferMode,
+};
 use crate::dvd::{Command, DvdInterface, resolve_command};
 use crate::hollywood::starlet::arm::Cpu;
 use crate::hollywood::starlet::hle::di::{self, DiscContext, DiskInterface as DiscDevice};
@@ -246,7 +248,11 @@ impl DiscInterface {
         }
     }
 
-    pub(crate) fn transfer<const SYSTEM: SystemId>(&mut self, mmio: &mut Mmio<SYSTEM>, dvd: &DvdInterface) {
+    pub(crate) fn transfer<const SYSTEM: SystemId>(
+        &mut self,
+        mmio: &mut Mmio<SYSTEM>,
+        dvd: &DvdInterface,
+    ) {
         if !self.control.tstart() {
             return;
         }
@@ -268,7 +274,11 @@ impl DiscInterface {
                 _ => 0,
             };
             if position as u64 + u64::from(self.dma_length) > disc.disc_size() {
-                tracing::debug!(position, length = self.dma_length, "DIP read past end of disc");
+                tracing::debug!(
+                    position,
+                    length = self.dma_length,
+                    "DIP read past end of disc"
+                );
                 self.device.last_error = di::DI_ERROR_LBA_OUT_OF_RANGE;
                 self.status.set_device_error(true);
                 self.control.set_tstart(false);

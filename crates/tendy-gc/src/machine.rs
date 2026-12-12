@@ -15,7 +15,8 @@ use gecko::audio::{AidBlock, AudioSink};
 use gecko::flipper::si::pad;
 use gecko::{ExecutionMode, GameCube};
 use tendy_core::{
-    Buttons, Capabilities, Capability, CartIdentity, Frame, Machine, StateRefusal, Stick, SystemKind,
+    Buttons, Capabilities, Capability, CartIdentity, Frame, Machine, StateRefusal, Stick,
+    SystemKind,
 };
 use wgpu::{Device, Queue};
 
@@ -182,8 +183,7 @@ impl Machine for GcMachine {
             Cpu::Interpreter => {
                 self.core.emu.prepare_frame();
                 let guard = budget * 2;
-                while !self.core.emu.vsync_pending
-                    && self.core.emu.scheduler.cycles - start < guard
+                while !self.core.emu.vsync_pending && self.core.emu.scheduler.cycles - start < guard
                 {
                     self.core.emu.step();
                 }
@@ -674,8 +674,7 @@ mod tests {
             "a truncated state is refused"
         );
         assert_eq!(
-            machine.core.emu.gekko.pc,
-            pc,
+            machine.core.emu.gekko.pc, pc,
             "a refusal leaves the machine as it was"
         );
     }
@@ -716,4 +715,3 @@ mod tests {
         assert_eq!(axis(32767), 255);
     }
 }
-

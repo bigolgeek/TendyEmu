@@ -23,7 +23,11 @@ struct XfDirty {
 }
 
 impl GraphicsProcessor {
-    fn store_xf_regs(&mut self, base: usize, values: impl ExactSizeIterator<Item = u32>) -> XfDirty {
+    fn store_xf_regs(
+        &mut self,
+        base: usize,
+        values: impl ExactSizeIterator<Item = u32>,
+    ) -> XfDirty {
         let end = base + values.len();
 
         let tracked = self::ranges_overlap(base, end, XF_PROJECTION_BASE, XF_PROJECTION_END + 1)
@@ -171,18 +175,27 @@ impl GraphicsProcessor {
 
         #[cfg(all(
             feature = "jit",
-            any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+            any(
+                target_arch = "x86_64",
+                target_arch = "aarch64",
+                target_arch = "wasm32"
+            )
         ))]
         let changed = *register != val;
         *register = val;
 
         #[cfg(all(
             feature = "jit",
-            any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "wasm32")
+            any(
+                target_arch = "x86_64",
+                target_arch = "aarch64",
+                target_arch = "wasm32"
+            )
         ))]
         if changed
             && ((ARRAY_BASE_REG..ARRAY_BASE_REG + super::jit::RESOLVED_ARRAY_COUNT).contains(&idx)
-                || (ARRAY_STRIDE_REG..ARRAY_STRIDE_REG + super::jit::RESOLVED_ARRAY_COUNT).contains(&idx))
+                || (ARRAY_STRIDE_REG..ARRAY_STRIDE_REG + super::jit::RESOLVED_ARRAY_COUNT)
+                    .contains(&idx))
         {
             self.jit_vtx_arrays_key = None;
         }
@@ -242,7 +255,12 @@ impl GraphicsProcessor {
         };
 
         if let Some(rec) = self.recorder.as_deref_mut() {
-            rec.use_memory(ram, src_addr as u32, n * 4, super::recorder::MemoryUpdateType::XfData);
+            rec.use_memory(
+                ram,
+                src_addr as u32,
+                n * 4,
+                super::recorder::MemoryUpdateType::XfData,
+            );
         }
 
         let values = src

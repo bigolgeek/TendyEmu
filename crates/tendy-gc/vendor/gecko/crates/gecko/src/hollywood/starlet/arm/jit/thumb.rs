@@ -10,13 +10,24 @@ use crate::hollywood::starlet::arm::shift::Shift;
 const THUMB_OPERAND_PC_OFFSET: u32 = 4;
 
 impl StarletFrontend {
-    pub(super) fn thumb(&mut self, builder: &mut FunctionBuilder, instruction: thumb::Instruction, at: CodeLocation) {
+    pub(super) fn thumb(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        instruction: thumb::Instruction,
+        at: CodeLocation,
+    ) {
         use thumb::{Form as F, Mnemonic as M};
 
         match (instruction.mnemonic(), instruction.form()) {
-            (M::Lsl | M::Lsr | M::Asr, F::ShiftImm) => self.thumb_shift_immediate(builder, instruction),
-            (M::Lsl | M::Lsr | M::Asr | M::Ror, F::Reg) => self.thumb_shift_register(builder, instruction),
-            (M::And | M::Eor | M::Orr | M::Bic | M::Mvn | M::Tst, F::Reg) => self.thumb_logical(builder, instruction),
+            (M::Lsl | M::Lsr | M::Asr, F::ShiftImm) => {
+                self.thumb_shift_immediate(builder, instruction)
+            }
+            (M::Lsl | M::Lsr | M::Asr | M::Ror, F::Reg) => {
+                self.thumb_shift_register(builder, instruction)
+            }
+            (M::And | M::Eor | M::Orr | M::Bic | M::Mvn | M::Tst, F::Reg) => {
+                self.thumb_logical(builder, instruction)
+            }
             (M::Adc | M::Sbc, F::Reg) => {
                 let rd = instruction.rd() as usize;
                 let lhs = builder.get_state(self.registers[rd]);
@@ -41,7 +52,9 @@ impl StarletFrontend {
                 self.thumb_arithmetic(builder, instruction)
             }
             (M::Add | M::Cmp, F::High) => self.thumb_high_arithmetic(builder, instruction, at),
-            (M::Add | M::Sub, F::Pc | F::Sp | F::SpAdjust) => self.thumb_address(builder, instruction, at),
+            (M::Add | M::Sub, F::Pc | F::Sp | F::SpAdjust) => {
+                self.thumb_address(builder, instruction, at)
+            }
             (M::Mov, F::Imm8) => {
                 let value = builder.iconst(Type::I32, instruction.imm8().into());
                 self.set_nz(builder, value, None);
@@ -55,7 +68,9 @@ impl StarletFrontend {
             (M::Ldr | M::Str | M::Ldrb | M::Strb | M::Ldrh | M::Strh | M::Ldrsb | M::Ldrsh, _) => {
                 self.thumb_transfer(builder, instruction, at)
             }
-            (M::Push | M::Pop | M::Stmia | M::Ldmia, _) => self.thumb_block_transfer(builder, instruction, at),
+            (M::Push | M::Pop | M::Stmia | M::Ldmia, _) => {
+                self.thumb_block_transfer(builder, instruction, at)
+            }
             (M::B, _) => self.thumb_branch(builder, instruction, at),
             (M::Blh, _) => {
                 let address = at.pc().wrapping_add_signed(instruction.prefix() as i32);
@@ -93,7 +108,11 @@ impl StarletFrontend {
         self.indirect_jump(builder, target);
     }
 
-    fn thumb_shift_immediate(&mut self, builder: &mut FunctionBuilder, instruction: thumb::Instruction) {
+    fn thumb_shift_immediate(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        instruction: thumb::Instruction,
+    ) {
         let value = builder.get_state(self.registers[instruction.rs() as usize]);
         let amount: u32 = instruction.shift_imm().into();
         let extended = if amount == 0 { u32::BITS } else { amount };
@@ -109,7 +128,11 @@ impl StarletFrontend {
         builder.set_state(self.registers[instruction.rd() as usize], value);
     }
 
-    fn thumb_shift_register(&mut self, builder: &mut FunctionBuilder, instruction: thumb::Instruction) {
+    fn thumb_shift_register(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        instruction: thumb::Instruction,
+    ) {
         let rd = instruction.rd() as usize;
         let value = builder.get_state(self.registers[rd]);
         let amount = builder.get_state(self.registers[instruction.rs() as usize]);
@@ -159,7 +182,11 @@ impl StarletFrontend {
             F::Imm8 => {
                 let rd = instruction.dest8() as usize;
                 let base = builder.get_state(self.registers[rd]);
-                (rd, base, builder.iconst(Type::I32, instruction.imm8().into()))
+                (
+                    rd,
+                    base,
+                    builder.iconst(Type::I32, instruction.imm8().into()),
+                )
             }
             F::Imm3 => {
                 let base = builder.get_state(self.registers[instruction.rs() as usize]);
@@ -209,7 +236,12 @@ impl StarletFrontend {
         }
     }
 
-    fn thumb_address(&self, builder: &mut FunctionBuilder, instruction: thumb::Instruction, at: CodeLocation) {
+    fn thumb_address(
+        &self,
+        builder: &mut FunctionBuilder,
+        instruction: thumb::Instruction,
+        at: CodeLocation,
+    ) {
         let (rd, base, offset) = match instruction.form() {
             thumb::Form::Pc => (
                 instruction.dest8() as usize,
@@ -221,7 +253,11 @@ impl StarletFrontend {
                 builder.get_state(self.registers[SP]),
                 instruction.scaled_offset(),
             ),
-            _ => (SP, builder.get_state(self.registers[SP]), instruction.stack_offset()),
+            _ => (
+                SP,
+                builder.get_state(self.registers[SP]),
+                instruction.stack_offset(),
+            ),
         };
         let offset = builder.iconst(Type::I32, offset.into());
         let value = if instruction.mnemonic() == thumb::Mnemonic::Sub {
@@ -233,7 +269,12 @@ impl StarletFrontend {
         builder.set_state(self.registers[rd], value);
     }
 
-    fn thumb_transfer(&self, builder: &mut FunctionBuilder, instruction: thumb::Instruction, at: CodeLocation) {
+    fn thumb_transfer(
+        &self,
+        builder: &mut FunctionBuilder,
+        instruction: thumb::Instruction,
+        at: CodeLocation,
+    ) {
         use thumb::{Form as F, Mnemonic as M};
 
         let (size, signed) = match instruction.mnemonic() {
@@ -278,7 +319,12 @@ impl StarletFrontend {
         }
     }
 
-    fn thumb_block_transfer(&self, builder: &mut FunctionBuilder, instruction: thumb::Instruction, at: CodeLocation) {
+    fn thumb_block_transfer(
+        &self,
+        builder: &mut FunctionBuilder,
+        instruction: thumb::Instruction,
+        at: CodeLocation,
+    ) {
         use thumb::Mnemonic as M;
 
         let mnemonic = instruction.mnemonic();
@@ -311,7 +357,12 @@ impl StarletFrontend {
         }
     }
 
-    fn thumb_branch(&self, builder: &mut FunctionBuilder, instruction: thumb::Instruction, at: CodeLocation) {
+    fn thumb_branch(
+        &self,
+        builder: &mut FunctionBuilder,
+        instruction: thumb::Instruction,
+        at: CodeLocation,
+    ) {
         let pc = at.pc();
 
         if instruction.form() != thumb::Form::Cond {
@@ -333,7 +384,12 @@ impl StarletFrontend {
         builder.branch(condition, taken, next);
     }
 
-    fn thumb_long_branch(&self, builder: &mut FunctionBuilder, instruction: thumb::Instruction, at: CodeLocation) {
+    fn thumb_long_branch(
+        &self,
+        builder: &mut FunctionBuilder,
+        instruction: thumb::Instruction,
+        at: CodeLocation,
+    ) {
         let base = builder.get_state(self.registers[LR]);
         let offset = builder.iconst(Type::I32, instruction.suffix().into());
         let target = builder.iadd(base, offset);

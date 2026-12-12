@@ -6,8 +6,7 @@ use std::net::SocketAddrV4;
 pub(super) const HOST: &str = "conntest.nintendowifi.net";
 pub(super) const ADDRESS: SocketAddrV4 = SocketAddrV4::new(SERVER_ADDRESS, 80);
 
-const BODY: &str =
-    r##"<html><head><title>HTML Page</title></head><body bgcolor="#FFFFFF">This is test.html page</body></html>"##;
+const BODY: &str = r##"<html><head><title>HTML Page</title></head><body bgcolor="#FFFFFF">This is test.html page</body></html>"##;
 const HEADER_END: &[u8] = b"\r\n\r\n";
 
 #[derive(Default)]

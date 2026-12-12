@@ -95,7 +95,12 @@ pub fn vtx_cache_path(game_id: &str) -> PathBuf {
     self::cache_dir(game_id).join("vtx.bin")
 }
 
-fn write_header<W: Write>(writer: &mut W, kind: CachedKind, system: CachedSystem, count: u32) -> std::io::Result<()> {
+fn write_header<W: Write>(
+    writer: &mut W,
+    kind: CachedKind,
+    system: CachedSystem,
+    count: u32,
+) -> std::io::Result<()> {
     writer.write_all(&MAGIC)?;
     writer.write_all(&JIT_VERSION.to_le_bytes())?;
     writer.write_all(&[kind as u8, system as u8, 0, 0])?;
@@ -130,13 +135,23 @@ fn read_header<R: Read>(reader: &mut R) -> std::io::Result<(CachedKind, CachedSy
         0 => CachedKind::Ppc,
         1 => CachedKind::Dsp,
         2 => CachedKind::Vtx,
-        _ => return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "bad kind tag")),
+        _ => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "bad kind tag",
+            ));
+        }
     };
 
     let system = match tag[1] {
         0 => CachedSystem::Gc,
         1 => CachedSystem::Wii,
-        _ => return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "bad system tag")),
+        _ => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "bad system tag",
+            ));
+        }
     };
 
     let mut count_bytes = [0u8; 4];
@@ -146,7 +161,11 @@ fn read_header<R: Read>(reader: &mut R) -> std::io::Result<(CachedKind, CachedSy
     Ok((kind, system, count))
 }
 
-pub fn save_ppc_blocks(path: &Path, system: CachedSystem, blocks: &[CachedBlockPpc]) -> std::io::Result<()> {
+pub fn save_ppc_blocks(
+    path: &Path,
+    system: CachedSystem,
+    blocks: &[CachedBlockPpc],
+) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -171,7 +190,10 @@ pub fn load_ppc_blocks(path: &Path) -> std::io::Result<Vec<CachedBlockPpc>> {
     let mut file = std::fs::File::open(path)?;
     let (kind, _system, count) = self::read_header(&mut file)?;
     if !matches!(kind, CachedKind::Ppc) {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "kind mismatch"));
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "kind mismatch",
+        ));
     }
 
     let mut blocks = Vec::with_capacity(count as usize);
@@ -198,7 +220,11 @@ pub fn load_ppc_blocks(path: &Path) -> std::io::Result<Vec<CachedBlockPpc>> {
     Ok(blocks)
 }
 
-pub fn save_dsp_blocks(path: &Path, system: CachedSystem, blocks: &[CachedBlockDsp]) -> std::io::Result<()> {
+pub fn save_dsp_blocks(
+    path: &Path,
+    system: CachedSystem,
+    blocks: &[CachedBlockDsp],
+) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -222,7 +248,10 @@ pub fn load_dsp_blocks(path: &Path) -> std::io::Result<Vec<CachedBlockDsp>> {
     let mut file = std::fs::File::open(path)?;
     let (kind, _system, count) = self::read_header(&mut file)?;
     if !matches!(kind, CachedKind::Dsp) {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "kind mismatch"));
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "kind mismatch",
+        ));
     }
 
     let mut blocks = Vec::with_capacity(count as usize);
@@ -246,7 +275,11 @@ pub fn load_dsp_blocks(path: &Path) -> std::io::Result<Vec<CachedBlockDsp>> {
     Ok(blocks)
 }
 
-pub fn save_vtx_keys(path: &Path, system: CachedSystem, keys: &[CachedVtxKey]) -> std::io::Result<()> {
+pub fn save_vtx_keys(
+    path: &Path,
+    system: CachedSystem,
+    keys: &[CachedVtxKey],
+) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -283,7 +316,10 @@ pub fn load_vtx_keys(path: &Path) -> std::io::Result<Vec<CachedVtxKey>> {
 
     let (kind, _system, count) = self::read_header(&mut file)?;
     if !matches!(kind, CachedKind::Vtx) {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "kind mismatch"));
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "kind mismatch",
+        ));
     }
 
     let mut keys = Vec::with_capacity(count as usize);

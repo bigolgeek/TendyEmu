@@ -99,13 +99,26 @@ fn handle(fault_address: usize, registers: &mut Registers) -> bool {
     }
 
     let instruction_address = registers.pc as usize;
-    let result = (active.dispatch)(active.jit, instruction_address as *const u8, fault_address as *const u8);
+    let result = (active.dispatch)(
+        active.jit,
+        instruction_address as *const u8,
+        fault_address as *const u8,
+    );
     HANDLING.with(|handling| handling.set(false));
-    let result = result.unwrap_or_else(|error| fatal(instruction_address, fault_address, &format!("JIT {error:?}")));
+    let result = result.unwrap_or_else(|error| {
+        fatal(
+            instruction_address,
+            fault_address,
+            &format!("JIT {error:?}"),
+        )
+    });
 
     match result {
         FaultResult::Handled => true,
-        FaultResult::Redirect { target, return_address } => {
+        FaultResult::Redirect {
+            target,
+            return_address,
+        } => {
             #[cfg(target_arch = "x86_64")]
             {
                 registers.gpr[X64_RSP] -= 8;

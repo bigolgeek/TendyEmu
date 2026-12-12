@@ -17,7 +17,9 @@ pub use fp_ops::fp_ops;
 pub use ps_ops::ps_ops;
 pub use psq::store_load_psq;
 pub use rotate::rotate;
-pub use store_load::{eciwx, ecowx, lswi, lswx, lwarx, store_load, store_load_fp, stswi, stswx, stwcx_dot};
+pub use store_load::{
+    eciwx, ecowx, lswi, lswx, lwarx, store_load, store_load_fp, stswi, stswx, stwcx_dot,
+};
 pub(crate) use system::RFI_MSR_MASK;
 pub use system::{dcbz, mfsrin, mftb, msr, mtsrin, nop, sc, segment, spr, tw, twi};
 

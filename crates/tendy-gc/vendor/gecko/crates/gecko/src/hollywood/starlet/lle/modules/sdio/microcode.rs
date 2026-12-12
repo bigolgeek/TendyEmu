@@ -42,7 +42,18 @@ pub(super) fn prepend_receive_header(frame: &[u8], rssi: i8) -> Vec<u8> {
     let phy_status_0 = PhyStatus0::zeroed().with_frame_type(OFDM_FRAME);
     let phy_status_1 = PhyStatus1::zeroed().with_signal((rssi + RSSI_BIAS).cast_unsigned());
 
-    let header = [length, 0, phy_status_0.raw(), phy_status_1.raw(), 0, 0, 0, 0, 0, 0];
+    let header = [
+        length,
+        0,
+        phy_status_0.raw(),
+        phy_status_1.raw(),
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ];
 
     header
         .into_iter()

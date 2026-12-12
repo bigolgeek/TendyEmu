@@ -65,7 +65,11 @@ impl Cp15 {
     }
 
     pub(super) fn vector_base(&self) -> u32 {
-        if self.control.high_vectors() { 0xFFFF_0000 } else { 0 }
+        if self.control.high_vectors() {
+            0xFFFF_0000
+        } else {
+            0
+        }
     }
 
     pub(super) fn misaligned(&self, address: u32, width: u32) -> bool {
@@ -162,7 +166,12 @@ pub(super) fn cache_test(instruction: arm::Instruction, mode: Mode) -> bool {
 }
 
 impl Cpu {
-    pub(super) fn write_coprocessor(&mut self, instruction: arm::Instruction, value: u32, address: u32) {
+    pub(super) fn write_coprocessor(
+        &mut self,
+        instruction: arm::Instruction,
+        value: u32,
+        address: u32,
+    ) {
         let register @ (opc1, crn, crm, opc2) = (
             instruction.opc1(),
             instruction.crn(),
@@ -190,6 +199,11 @@ impl Cpu {
                 instruction.crm(),
                 instruction.opc2(),
             )
-            .unwrap_or_else(|| panic!("unsupported CP15 read {:#010X} at {address:#010X}", instruction.0))
+            .unwrap_or_else(|| {
+                panic!(
+                    "unsupported CP15 read {:#010X} at {address:#010X}",
+                    instruction.0
+                )
+            })
     }
 }

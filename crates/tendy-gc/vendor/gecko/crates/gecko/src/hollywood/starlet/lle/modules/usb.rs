@@ -59,7 +59,10 @@ pub(crate) struct Usb {
 impl Usb {
     pub(crate) fn read(&self, offset: u32) -> u32 {
         if let Some(&value) = self.unhandled_registers.get(&offset) {
-            tracing::error!(offset = format!("{offset:#04X}"), "unhandled OHCI register read");
+            tracing::error!(
+                offset = format!("{offset:#04X}"),
+                "unhandled OHCI register read"
+            );
             return value;
         }
 
@@ -73,7 +76,10 @@ impl Usb {
                 .with_power_good_time(1)
                 .raw(),
             _ => {
-                tracing::error!(offset = format!("{offset:#04X}"), "unhandled OHCI register read");
+                tracing::error!(
+                    offset = format!("{offset:#04X}"),
+                    "unhandled OHCI register read"
+                );
                 0
             }
         }

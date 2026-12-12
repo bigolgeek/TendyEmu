@@ -9,9 +9,9 @@ use crate::system::SystemId;
 pub(crate) use bluetooth::{WIIMOTE_ADDR, WIIMOTE_NAME};
 use std::collections::VecDeque;
 pub use wiimote::{
-    BTN_A, BTN_B, BTN_DOWN, BTN_HOME, BTN_LEFT, BTN_MINUS, BTN_ONE, BTN_PLUS, BTN_RIGHT, BTN_TWO, BTN_UP,
-    IR_CAMERA_HEIGHT, IR_CAMERA_WIDTH, NUNCHUK_BTN_C, NUNCHUK_BTN_Z, NUNCHUK_STICK_CENTER, NUNCHUK_STICK_MAX,
-    NUNCHUK_STICK_MIN, REPORT_HZ, SENSOR_BAR_BELOW_OFFSET, SensorBarPosition,
+    BTN_A, BTN_B, BTN_DOWN, BTN_HOME, BTN_LEFT, BTN_MINUS, BTN_ONE, BTN_PLUS, BTN_RIGHT, BTN_TWO,
+    BTN_UP, IR_CAMERA_HEIGHT, IR_CAMERA_WIDTH, NUNCHUK_BTN_C, NUNCHUK_BTN_Z, NUNCHUK_STICK_CENTER,
+    NUNCHUK_STICK_MAX, NUNCHUK_STICK_MIN, REPORT_HZ, SENSOR_BAR_BELOW_OFFSET, SensorBarPosition,
 };
 
 const USB_CTRL: u32 = 0;
@@ -54,7 +54,14 @@ impl Bluetooth {
 }
 
 impl IosDevice for Bluetooth {
-    fn ioctlv(&mut self, ctx: &mut DeviceContext<'_>, cmd: u32, _in_count: u32, _io_count: u32, vec_ptr: u32) -> i32 {
+    fn ioctlv(
+        &mut self,
+        ctx: &mut DeviceContext<'_>,
+        cmd: u32,
+        _in_count: u32,
+        _io_count: u32,
+        vec_ptr: u32,
+    ) -> i32 {
         self.transfer(ctx.mmio, cmd, vec_ptr).unwrap_or(0)
     }
 
@@ -97,7 +104,10 @@ impl IosDevice for Bluetooth {
         Bluetooth::save_state(self, w)
     }
 
-    fn load_state(&mut self, r: &mut crate::savestate::StateReader<'_>) -> Result<(), crate::savestate::StateError> {
+    fn load_state(
+        &mut self,
+        r: &mut crate::savestate::StateReader<'_>,
+    ) -> Result<(), crate::savestate::StateError> {
         Bluetooth::load_state(self, r)
     }
 }
@@ -117,7 +127,11 @@ impl Bluetooth {
         }
     }
 
-    fn handle_control<const SYSTEM: SystemId>(&mut self, mmio: &mut Mmio<SYSTEM>, vec_ptr: u32) -> i32 {
+    fn handle_control<const SYSTEM: SystemId>(
+        &mut self,
+        mmio: &mut Mmio<SYSTEM>,
+        vec_ptr: u32,
+    ) -> i32 {
         let bm_request = mmio.phys_read_u8(super::vec_data(mmio, vec_ptr, 0));
         let b_request = mmio.phys_read_u8(super::vec_data(mmio, vec_ptr, 1));
         if bm_request != 0x20 || b_request != 0 {
@@ -142,7 +156,11 @@ impl Bluetooth {
         0
     }
 
-    fn handle_bulk<const SYSTEM: SystemId>(&mut self, mmio: &mut Mmio<SYSTEM>, vec_ptr: u32) -> Option<i32> {
+    fn handle_bulk<const SYSTEM: SystemId>(
+        &mut self,
+        mmio: &mut Mmio<SYSTEM>,
+        vec_ptr: u32,
+    ) -> Option<i32> {
         let endpoint = mmio.phys_read_u8(super::vec_data(mmio, vec_ptr, 0));
         let len_p = super::vec_data(mmio, vec_ptr, 1);
         let w_length = mmio.phys_read_u16(len_p);
@@ -180,7 +198,11 @@ impl Bluetooth {
         }
     }
 
-    fn handle_interrupt<const SYSTEM: SystemId>(&mut self, mmio: &mut Mmio<SYSTEM>, vec_ptr: u32) -> Option<i32> {
+    fn handle_interrupt<const SYSTEM: SystemId>(
+        &mut self,
+        mmio: &mut Mmio<SYSTEM>,
+        vec_ptr: u32,
+    ) -> Option<i32> {
         if mmio.phys_read_u8(super::vec_data(mmio, vec_ptr, 0)) != EP_INT_IN {
             return Some(0);
         }
@@ -188,7 +210,8 @@ impl Bluetooth {
         let event = self.next_hci_event()?;
 
         let buf_ptr = super::vec_data(mmio, vec_ptr, 2);
-        mmio.phys_slice_mut(buf_ptr, event.len()).copy_from_slice(&event);
+        mmio.phys_slice_mut(buf_ptr, event.len())
+            .copy_from_slice(&event);
 
         tracing::debug!(
             event = format!("{:02X?}", &event),
@@ -202,7 +225,10 @@ impl Bluetooth {
         let changed = self.wiimote.set_buttons(buttons);
 
         if changed {
-            tracing::debug!(buttons = format!("{buttons:#06x}"), "Wiimote button state changed");
+            tracing::debug!(
+                buttons = format!("{buttons:#06x}"),
+                "Wiimote button state changed"
+            );
         }
 
         changed
@@ -288,7 +314,10 @@ impl Bluetooth {
         w.u8(self.next_l2cap_ident);
     }
 
-    fn load_state(&mut self, r: &mut crate::savestate::StateReader<'_>) -> Result<(), crate::savestate::StateError> {
+    fn load_state(
+        &mut self,
+        r: &mut crate::savestate::StateReader<'_>,
+    ) -> Result<(), crate::savestate::StateError> {
         self.pending_hci.clear();
         let hci_count = r.u32()?;
         for _ in 0..hci_count {

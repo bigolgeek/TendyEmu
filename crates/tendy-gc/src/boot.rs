@@ -23,9 +23,7 @@ pub(crate) const DOL_HEADER_LEN: usize = 0x100;
 pub(crate) fn dol_from_dvd(dvd: &dyn Dvd) -> Result<Vec<u8>, String> {
     let header = dvd.header();
     let dol_offset = header.offset_main_executable.get() as usize;
-    if dol_offset != 0
-        && dol_offset.saturating_add(DOL_HEADER_LEN) <= dvd.disc_size() as usize
-    {
+    if dol_offset != 0 && dol_offset.saturating_add(DOL_HEADER_LEN) <= dvd.disc_size() as usize {
         let mut dol_header = [0u8; DOL_HEADER_LEN];
         dvd.read_disc_into(dol_offset, &mut dol_header);
         if let Some(len) = dol_len(&dol_header) {

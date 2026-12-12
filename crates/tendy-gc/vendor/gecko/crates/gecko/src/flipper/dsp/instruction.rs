@@ -20,7 +20,11 @@ impl Instruction {
     pub fn ext_opcode(&self) -> Option<u8> {
         let nibble = (self.0 >> 28) & 0xF;
         if nibble >= 3 {
-            Some(if nibble == 3 { self.ext7() } else { self.ext8() })
+            Some(if nibble == 3 {
+                self.ext7()
+            } else {
+                self.ext8()
+            })
         } else {
             None
         }

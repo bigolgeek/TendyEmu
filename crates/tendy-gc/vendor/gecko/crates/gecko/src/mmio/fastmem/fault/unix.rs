@@ -37,7 +37,9 @@ pub(super) fn prepare_thread() -> bool {
         stack
             .get_or_init(|| unsafe {
                 let mut previous: libc::stack_t = std::mem::zeroed();
-                if libc::sigaltstack(ptr::null(), &mut previous) != 0 || previous.ss_flags & libc::SS_ONSTACK != 0 {
+                if libc::sigaltstack(ptr::null(), &mut previous) != 0
+                    || previous.ss_flags & libc::SS_ONSTACK != 0
+                {
                     return None;
                 }
 
@@ -64,7 +66,11 @@ pub(super) fn prepare_thread() -> bool {
                     return None;
                 }
 
-                Some(SignalStack { address, len, previous })
+                Some(SignalStack {
+                    address,
+                    len,
+                    previous,
+                })
             })
             .is_some()
     })
@@ -125,7 +131,8 @@ unsafe fn chain(signal: i32, info: *mut libc::siginfo_t, context: *mut c_void) {
         return;
     }
 
-    let reset = old.sa_flags & libc::SA_RESETHAND != 0 && RESET[index].swap(true, Ordering::Relaxed);
+    let reset =
+        old.sa_flags & libc::SA_RESETHAND != 0 && RESET[index].swap(true, Ordering::Relaxed);
     if old.sa_sigaction == libc::SIG_DFL || reset {
         unsafe {
             libc::signal(signal, libc::SIG_DFL);

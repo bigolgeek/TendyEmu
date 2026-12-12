@@ -61,11 +61,19 @@ impl Aes {
             AES_DEST => self.dest = value,
             AES_KEY => push(&mut self.key, value),
             AES_IV => push(&mut self.iv, value),
-            _ => tracing::error!(offset, value = format!("{value:08X}"), "unhandled AES register write"),
+            _ => tracing::error!(
+                offset,
+                value = format!("{value:08X}"),
+                "unhandled AES register write"
+            ),
         }
     }
 
-    fn execute<const SYSTEM: SystemId>(&mut self, memory: &mut Memory<SYSTEM>, interrupts: &mut ArmInterrupts) {
+    fn execute<const SYSTEM: SystemId>(
+        &mut self,
+        memory: &mut Memory<SYSTEM>,
+        interrupts: &mut ArmInterrupts,
+    ) {
         let len = (self.ctrl.blocks() as usize + 1) * BLOCK_SIZE;
         let mut data = memory.read(self.src, len);
 
@@ -86,7 +94,9 @@ impl Aes {
                 });
             }
 
-            let blocks = data.chunks_exact_mut(BLOCK_SIZE).map(Block::<Aes128>::from_mut_slice);
+            let blocks = data
+                .chunks_exact_mut(BLOCK_SIZE)
+                .map(Block::<Aes128>::from_mut_slice);
 
             match self.cbc.as_mut().unwrap() {
                 Cbc::Decrypt(cbc) => blocks.for_each(|block| cbc.decrypt_block_mut(block)),
@@ -104,7 +114,11 @@ impl Aes {
             self.dest,
             self.src,
             len,
-            if self.ctrl.chain() { "chained" } else { "IV register" }
+            if self.ctrl.chain() {
+                "chained"
+            } else {
+                "IV register"
+            }
         );
 
         memory.write(self.dest, &data);

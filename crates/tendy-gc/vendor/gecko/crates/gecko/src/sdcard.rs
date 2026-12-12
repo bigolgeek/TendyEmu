@@ -5,7 +5,10 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, TimeZone};
-use fatfs::{DefaultTimeProvider, FileSystem, FormatVolumeOptions, FsOptions, LossyOemCpConverter, StdIoWrapper};
+use fatfs::{
+    DefaultTimeProvider, FileSystem, FormatVolumeOptions, FsOptions, LossyOemCpConverter,
+    StdIoWrapper,
+};
 use serde::{Deserialize, Serialize};
 
 const CAPACITY_UNIT: usize = 256 * 1024;
@@ -60,7 +63,9 @@ impl SdCard {
     }
 
     pub(crate) fn image(&self) -> &[u8] {
-        self.image.as_deref().expect("SD card command without an inserted card")
+        self.image
+            .as_deref()
+            .expect("SD card command without an inserted card")
     }
 
     pub(crate) fn image_mut(&mut self) -> &mut [u8] {
@@ -94,7 +99,12 @@ impl Drop for SdCard {
     }
 }
 
-fn copy_folder(source: &Path, dir: &SdDirectory<'_, '_>, prefix: &str, timestamps: &Timestamps) -> io::Result<()> {
+fn copy_folder(
+    source: &Path,
+    dir: &SdDirectory<'_, '_>,
+    prefix: &str,
+    timestamps: &Timestamps,
+) -> io::Result<()> {
     for entry in source.read_dir()? {
         let path = entry?.path();
         let name = path.file_name().unwrap().to_str().unwrap();
@@ -103,7 +113,12 @@ fn copy_folder(source: &Path, dir: &SdDirectory<'_, '_>, prefix: &str, timestamp
         }
 
         if path.is_dir() {
-            copy_folder(&path, &dir.create_dir(name)?, &format!("{prefix}{name}/"), timestamps)?;
+            copy_folder(
+                &path,
+                &dir.create_dir(name)?,
+                &format!("{prefix}{name}/"),
+                timestamps,
+            )?;
         } else {
             let mut source = File::open(&path)?;
             let metadata = source.metadata()?;
@@ -124,7 +139,11 @@ fn copy_folder(source: &Path, dir: &SdDirectory<'_, '_>, prefix: &str, timestamp
                 modified,
                 metadata.accessed().unwrap_or(modified),
             ]
-            .map(|time| DateTime::<Local>::from(time).naive_local().clamp(earliest, latest));
+            .map(|time| {
+                DateTime::<Local>::from(time)
+                    .naive_local()
+                    .clamp(earliest, latest)
+            });
 
             let created = match timestamps.get(&format!("{prefix}{name}")) {
                 Some(cached) if cached.modified == modified => cached.created,
@@ -157,7 +176,12 @@ fn extract_folder(
 
         let path = target.join(&name);
         if entry.is_dir() {
-            extract_folder(&entry.to_dir(), &path, &format!("{prefix}{name}/"), timestamps)?;
+            extract_folder(
+                &entry.to_dir(),
+                &path,
+                &format!("{prefix}{name}/"),
+                timestamps,
+            )?;
         } else {
             let mut file = File::create(&path)?;
             io::copy(&mut entry.to_file(), &mut file)?;
@@ -166,11 +190,17 @@ fn extract_folder(
             let modified = fat_time(entry.modified().date, entry.modified().time);
             let accessed = fat_time(entry.accessed(), fatfs::Time::new(0, 0, 0, 0));
             if let (Some(created), Some(modified)) = (created, modified) {
-                timestamps.insert(format!("{prefix}{name}"), FileTimestamps { created, modified });
+                timestamps.insert(
+                    format!("{prefix}{name}"),
+                    FileTimestamps { created, modified },
+                );
             }
 
-            let host_time =
-                |time: Option<NaiveDateTime>| Some(SystemTime::from(Local.from_local_datetime(&time?).earliest()?));
+            let host_time = |time: Option<NaiveDateTime>| {
+                Some(SystemTime::from(
+                    Local.from_local_datetime(&time?).earliest()?,
+                ))
+            };
             let mut times = FileTimes::new();
             if let Some(modified) = host_time(modified) {
                 times = times.set_modified(modified);
@@ -189,10 +219,11 @@ fn extract_folder(
 }
 
 fn fat_time(date: fatfs::Date, time: fatfs::Time) -> Option<NaiveDateTime> {
-    NaiveDate::from_ymd_opt(date.year as i32, date.month as u32, date.day as u32)?.and_hms_milli_opt(
-        time.hour as u32,
-        time.min as u32,
-        time.sec as u32,
-        time.millis as u32,
-    )
+    NaiveDate::from_ymd_opt(date.year as i32, date.month as u32, date.day as u32)?
+        .and_hms_milli_opt(
+            time.hour as u32,
+            time.min as u32,
+            time.sec as u32,
+            time.millis as u32,
+        )
 }

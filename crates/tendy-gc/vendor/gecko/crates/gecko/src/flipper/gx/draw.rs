@@ -100,7 +100,10 @@ pub enum TextureFormat {
 impl TextureFormat {
     #[inline(always)]
     pub fn is_paletted(self) -> bool {
-        matches!(self, TextureFormat::CI4 | TextureFormat::CI8 | TextureFormat::CI14)
+        matches!(
+            self,
+            TextureFormat::CI4 | TextureFormat::CI8 | TextureFormat::CI14
+        )
     }
 
     #[inline(always)]
@@ -215,8 +218,8 @@ impl Matrix4 {
     pub fn to_col_array(&self) -> [f32; 16] {
         let m = &self.0;
         [
-            m[0][0], m[0][1], m[0][2], m[0][3], m[1][0], m[1][1], m[1][2], m[1][3], m[2][0], m[2][1], m[2][2], m[2][3],
-            m[3][0], m[3][1], m[3][2], m[3][3],
+            m[0][0], m[0][1], m[0][2], m[0][3], m[1][0], m[1][1], m[1][2], m[1][3], m[2][0],
+            m[2][1], m[2][2], m[2][3], m[3][0], m[3][1], m[3][2], m[3][3],
         ]
     }
 }
@@ -235,8 +238,10 @@ impl std::ops::Mul for Matrix4 {
         let mut out = [[0.0f32; 4]; 4];
         for col in 0..4 {
             for row in 0..4 {
-                out[col][row] =
-                    a[0][row] * b[col][0] + a[1][row] * b[col][1] + a[2][row] * b[col][2] + a[3][row] * b[col][3];
+                out[col][row] = a[0][row] * b[col][0]
+                    + a[1][row] * b[col][1]
+                    + a[2][row] * b[col][2]
+                    + a[3][row] * b[col][3];
             }
         }
         Matrix4(out)

@@ -145,7 +145,10 @@ impl Seeprom {
 
                 State::Done { command }
             }
-            State::Done { command } => panic!("unsupported SEEPROM clocks after command {:#05X}", command.raw()),
+            State::Done { command } => panic!(
+                "unsupported SEEPROM clocks after command {:#05X}",
+                command.raw()
+            ),
         }
     }
 

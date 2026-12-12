@@ -57,7 +57,8 @@ impl Transmit {
             self.data.len()
         );
 
-        let frame_id = u16::from_le_bytes([self.data[FRAME_ID_OFFSET], self.data[FRAME_ID_OFFSET + 1]]);
+        let frame_id =
+            u16::from_le_bytes([self.data[FRAME_ID_OFFSET], self.data[FRAME_ID_OFFSET + 1]]);
         let frame = self.data.split_off(HEADER_SIZE + PLCP_SIZE);
         self.data.clear();
 

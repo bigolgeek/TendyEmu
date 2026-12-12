@@ -63,7 +63,10 @@ impl IosDevice for SysConf {
         w.u64(self.pos);
     }
 
-    fn load_state(&mut self, r: &mut crate::savestate::StateReader<'_>) -> Result<(), crate::savestate::StateError> {
+    fn load_state(
+        &mut self,
+        r: &mut crate::savestate::StateReader<'_>,
+    ) -> Result<(), crate::savestate::StateError> {
         r.bytes_into(&mut self.blob)?;
         self.pos = r.u64()?;
         Ok(())
@@ -256,7 +259,9 @@ pub(crate) fn sensor_bar_position(blob: &[u8]) -> Option<SensorBarPosition> {
 
 pub(crate) fn counter_bias(blob: &[u8]) -> Option<u32> {
     let offset = self::entry_data_offset(blob, b"IPL.CB")?;
-    Some(u32::from_be_bytes(blob.get(offset..offset + 4)?.try_into().ok()?))
+    Some(u32::from_be_bytes(
+        blob.get(offset..offset + 4)?.try_into().ok()?,
+    ))
 }
 
 fn encode_type_namelen(type_code: u8, name_len: usize) -> u8 {

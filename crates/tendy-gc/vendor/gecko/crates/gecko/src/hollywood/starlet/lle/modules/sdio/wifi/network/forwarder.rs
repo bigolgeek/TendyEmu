@@ -7,8 +7,8 @@ use smoltcp::phy::ChecksumCapabilities;
 use smoltcp::socket::tcp;
 use smoltcp::time::Instant as NetworkInstant;
 use smoltcp::wire::{
-    DnsFlags, DnsPacket, DnsQuestion, EthernetAddress, EthernetProtocol, HardwareAddress, IPV4_HEADER_LEN, IpCidr,
-    Ipv4Packet, Ipv4Repr, TcpControl, TcpPacket, TcpRepr, UDP_HEADER_LEN,
+    DnsFlags, DnsPacket, DnsQuestion, EthernetAddress, EthernetProtocol, HardwareAddress,
+    IPV4_HEADER_LEN, IpCidr, Ipv4Packet, Ipv4Repr, TcpControl, TcpPacket, TcpRepr, UDP_HEADER_LEN,
 };
 use std::collections::HashMap;
 use std::collections::hash_map::{Entry, RandomState};
@@ -71,7 +71,11 @@ fn host_endpoint(destination: SocketAddrV4) -> SocketAddrV4 {
 }
 
 fn guest_endpoint(remote: SocketAddrV4) -> SocketAddrV4 {
-    if remote == UPSTREAM_DNS { GATEWAY_DNS } else { remote }
+    if remote == UPSTREAM_DNS {
+        GATEWAY_DNS
+    } else {
+        remote
+    }
 }
 
 enum Stream {
@@ -216,8 +220,15 @@ impl Forwarder {
         config.random_seed = RandomState::new().hash_one(station.0);
 
         let mut interface = Interface::new(config, &mut device, NetworkInstant::ZERO);
-        interface.update_ip_addrs(|addresses| addresses.push(IpCidr::new(SERVER_ADDRESS.into(), 24)).unwrap());
-        interface.routes_mut().add_default_ipv4_route(SERVER_ADDRESS).unwrap();
+        interface.update_ip_addrs(|addresses| {
+            addresses
+                .push(IpCidr::new(SERVER_ADDRESS.into(), 24))
+                .unwrap()
+        });
+        interface
+            .routes_mut()
+            .add_default_ipv4_route(SERVER_ADDRESS)
+            .unwrap();
         interface.set_any_ip(true);
 
         Self {
@@ -243,9 +254,15 @@ impl Forwarder {
 
     pub(super) fn receive_tcp(&mut self, ip: &Ipv4Repr, packet: &Ipv4Packet<&[u8]>) {
         let checksums = ChecksumCapabilities::default();
-        let tcp_packet = TcpPacket::new_checked(packet.payload()).expect("invalid forwarded TCP packet");
-        let tcp = TcpRepr::parse(&tcp_packet, &ip.src_addr.into(), &ip.dst_addr.into(), &checksums)
-            .expect("invalid forwarded TCP checksum");
+        let tcp_packet =
+            TcpPacket::new_checked(packet.payload()).expect("invalid forwarded TCP packet");
+        let tcp = TcpRepr::parse(
+            &tcp_packet,
+            &ip.src_addr.into(),
+            &ip.dst_addr.into(),
+            &checksums,
+        )
+        .expect("invalid forwarded TCP checksum");
         let flow = Flow::new(ip, tcp.src_port, tcp.dst_port);
 
         if tcp.control == TcpControl::Syn
@@ -271,9 +288,11 @@ impl Forwarder {
         self.poll_host();
 
         let now = NetworkInstant::from(self.started);
-        self.interface.poll(now, &mut self.device, &mut self.sockets);
+        self.interface
+            .poll(now, &mut self.device, &mut self.sockets);
         self.poll_connections();
-        self.interface.poll(now, &mut self.device, &mut self.sockets);
+        self.interface
+            .poll(now, &mut self.device, &mut self.sockets);
 
         self.poll_udp();
 
@@ -296,13 +315,18 @@ impl Forwarder {
         let full = self.udp_sessions.len() >= MAX_FLOWS;
         let session = match self.udp_sessions.entry(flow.source) {
             Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(_) if full => return Err(io::Error::other("Wi-Fi UDP socket limit reached")),
+            Entry::Vacant(_) if full => {
+                return Err(io::Error::other("Wi-Fi UDP socket limit reached"));
+            }
             Entry::Vacant(entry) => entry.insert(UdpSession::bind(flow.source.port())?),
         };
 
         session.last_activity = Instant::now();
 
-        match session.socket.send_to(payload, host_endpoint(flow.destination)) {
+        match session
+            .socket
+            .send_to(payload, host_endpoint(flow.destination))
+        {
             Err(error) if error.kind() != ErrorKind::ConnectionReset => Err(error),
             _ => Ok(()),
         }
@@ -343,9 +367,11 @@ impl Forwarder {
         let token = Token(self.next_token);
         self.next_token += 1;
 
-        self.host_poll
-            .registry()
-            .register(&mut socket, token, Interest::READABLE | Interest::WRITABLE)?;
+        self.host_poll.registry().register(
+            &mut socket,
+            token,
+            Interest::READABLE | Interest::WRITABLE,
+        )?;
 
         Ok(Stream::Host {
             socket,
@@ -356,7 +382,10 @@ impl Forwarder {
     }
 
     fn poll_host(&mut self) {
-        match self.host_poll.poll(&mut self.host_events, Some(Duration::ZERO)) {
+        match self
+            .host_poll
+            .poll(&mut self.host_events, Some(Duration::ZERO))
+        {
             Ok(()) => {}
             Err(error) if error.kind() == ErrorKind::Interrupted => return,
             Err(error) => {
@@ -372,7 +401,9 @@ impl Forwarder {
 
         for event in events {
             for connection in self.connections.values_mut() {
-                if let Stream::Host { token, writable, .. } = &mut connection.stream
+                if let Stream::Host {
+                    token, writable, ..
+                } = &mut connection.stream
                     && *token == event.token()
                 {
                     *writable = true;

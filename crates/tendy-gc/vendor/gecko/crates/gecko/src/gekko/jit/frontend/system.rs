@@ -1,4 +1,7 @@
-use jit_gir::{Condition, Effects, FunctionBuilder, HostFunctionId, HostFunctions, Opcode, SlotSet, Type, Value};
+use jit_gir::{
+    Condition, Effects, FunctionBuilder, HostFunctionId, HostFunctions, Opcode, SlotSet, Type,
+    Value,
+};
 
 use crate::gekko::instruction::{Instruction, opcode};
 use crate::gekko::interpreter::RFI_MSR_MASK;
@@ -7,7 +10,8 @@ use crate::gekko::msr::Msr;
 use crate::gekko::spr::Spr;
 use crate::mmio::constants::{MEM2_BASE, MEM2_END, RAM_END};
 use crate::mmio::{
-    CODE_LINE_BYTES, CODE_LINE_MASK, CODE_LINE_SHIFT, MEM1_DIRTY_PAGES, MEM1_LINES, MEMORY_DIRTY_PAGE_SHIFT, PHYS_MASK,
+    CODE_LINE_BYTES, CODE_LINE_MASK, CODE_LINE_SHIFT, MEM1_DIRTY_PAGES, MEM1_LINES,
+    MEMORY_DIRTY_PAGE_SHIFT, PHYS_MASK,
 };
 use crate::scheduler::TIMEBASE_DIVISOR;
 use crate::system::{System, SystemId, WII};
@@ -23,8 +27,8 @@ const GQR0: u32 = 912;
 const GQR7: u32 = 919;
 
 pub(super) const SEGMENT_NAMES: [&str; 16] = [
-    "sr0", "sr1", "sr2", "sr3", "sr4", "sr5", "sr6", "sr7", "sr8", "sr9", "sr10", "sr11", "sr12", "sr13", "sr14",
-    "sr15",
+    "sr0", "sr1", "sr2", "sr3", "sr4", "sr5", "sr6", "sr7", "sr8", "sr9", "sr10", "sr11", "sr12",
+    "sr13", "sr14", "sr15",
 ];
 
 pub(super) const SPECIAL_NAMES: &[(u16, &str)] = &[
@@ -126,8 +130,12 @@ pub(super) struct RuntimeFunctions {
 }
 
 impl RuntimeFunctions {
-    pub(super) fn register<const SYSTEM: SystemId>(functions: &mut HostFunctions, registers: &Registers) -> Self {
-        let special = |number: u32| registers.special[number as usize].expect("special register slot");
+    pub(super) fn register<const SYSTEM: SystemId>(
+        functions: &mut HostFunctions,
+        registers: &Registers,
+    ) -> Self {
+        let special =
+            |number: u32| registers.special[number as usize].expect("special register slot");
         let translation: SlotSet = SPECIAL_NAMES
             .iter()
             .map(|&(number, _)| number as u32)
@@ -142,7 +150,11 @@ impl RuntimeFunctions {
                 super::memory::store_byte::<SYSTEM> as extern "C" fn(&mut System<SYSTEM>, u32, u32),
                 Effects {
                     reads: SlotSet::all(),
-                    writes: SlotSet::from_iter([registers.interrupt_status, registers.dirty, registers.deadline]),
+                    writes: SlotSet::from_iter([
+                        registers.interrupt_status,
+                        registers.dirty,
+                        registers.deadline,
+                    ]),
                     may_exit: false,
                 },
             ),
@@ -162,7 +174,8 @@ impl RuntimeFunctions {
             ),
             flush_range: functions.register(
                 "flush_range",
-                cache_range::<SYSTEM, true> as extern "C" fn(&mut System<SYSTEM>, u32, u32, u32) -> u32,
+                cache_range::<SYSTEM, true>
+                    as extern "C" fn(&mut System<SYSTEM>, u32, u32, u32) -> u32,
                 Effects {
                     reads: SlotSet::from_iter([registers.cycles, registers.deadline]),
                     ..Effects::NONE
@@ -170,7 +183,8 @@ impl RuntimeFunctions {
             ),
             invalidate_range: functions.register(
                 "invalidate_range",
-                cache_range::<SYSTEM, false> as extern "C" fn(&mut System<SYSTEM>, u32, u32, u32) -> u32,
+                cache_range::<SYSTEM, false>
+                    as extern "C" fn(&mut System<SYSTEM>, u32, u32, u32) -> u32,
                 Effects {
                     reads: SlotSet::from_iter([registers.cycles, registers.deadline]),
                     ..Effects::NONE
@@ -187,7 +201,8 @@ impl RuntimeFunctions {
             ),
             refresh_gqr_ids: functions.register(
                 "refresh_gqr_ids",
-                super::quantized::refresh_gqr_ids::<SYSTEM> as extern "C" fn(&mut System<SYSTEM>, u64),
+                super::quantized::refresh_gqr_ids::<SYSTEM>
+                    as extern "C" fn(&mut System<SYSTEM>, u64),
                 Effects {
                     reads: (GQR0..=GQR7).map(special).collect(),
                     writes: SlotSet::from_iter([registers.gqr_load_ids, registers.gqr_store_ids]),
@@ -202,8 +217,15 @@ fn needs_system_write(number: u32) -> bool {
     matches!(number, 22 | 921 | 923 | 1008) || Spr::is_dbat(number)
 }
 
-extern "C" fn write_special<const SYSTEM: SystemId>(system: &mut System<SYSTEM>, number: u32, value: u32) {
-    assert!(needs_system_write(number), "unexpected side effect SPR {number}");
+extern "C" fn write_special<const SYSTEM: SystemId>(
+    system: &mut System<SYSTEM>,
+    number: u32,
+    value: u32,
+) {
+    assert!(
+        needs_system_write(number),
+        "unexpected side effect SPR {number}"
+    );
     system.write_spr(number, value);
     system.request_jit_exit_if_needed();
 }
@@ -214,7 +236,10 @@ extern "C" fn cache_range<const SYSTEM: SystemId, const FLUSH: bool>(
     remaining: u32,
     cost: u32,
 ) -> u32 {
-    let budget = system.scheduler.next_deadline().saturating_sub(system.scheduler.cycles);
+    let budget = system
+        .scheduler
+        .next_deadline()
+        .saturating_sub(system.scheduler.cycles);
     let iterations = (remaining as u64).min(budget.div_ceil(cost as u64)) as u32;
 
     if !FLUSH || iterations == 0 {
@@ -230,11 +255,17 @@ extern "C" fn cache_range<const SYSTEM: SystemId, const FLUSH: bool>(
         .mark_memory_dirty_lines(address & PHYS_MASK & CODE_LINE_MASK, iterations)
 }
 
-extern "C" fn cache<const SYSTEM: SystemId>(system: &mut System<SYSTEM>, address: u32, operation: u32) {
+extern "C" fn cache<const SYSTEM: SystemId>(
+    system: &mut System<SYSTEM>,
+    address: u32,
+    operation: u32,
+) {
     match operation as usize {
         opcode::DCBZ | opcode::DCBZ_L => system.dcbz_line(address),
         opcode::ICBI => system.icbi_line(address),
-        opcode::DCBF | opcode::DCBI | opcode::DCBST => system.data_cache_instruction(address, operation as usize),
+        opcode::DCBF | opcode::DCBI | opcode::DCBST => {
+            system.data_cache_instruction(address, operation as usize)
+        }
         _ => unreachable!("cache operation {operation}"),
     }
 
@@ -251,7 +282,11 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
         builder.exit_if(taken);
     }
 
-    pub(super) fn cache_instruction(&self, builder: &mut FunctionBuilder, instruction: Instruction) {
+    pub(super) fn cache_instruction(
+        &self,
+        builder: &mut FunctionBuilder,
+        instruction: Instruction,
+    ) {
         let address = self.effective_address(builder, instruction, true);
         let operation = instruction.opcode();
         let code = builder.iconst(Type::I32, operation as u64);
@@ -292,7 +327,10 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
 
             let valid = builder.band(direct, in_memory);
             let state = builder.state_address();
-            let generation_offset = builder.iconst(Type::I64, abi::memory_write_generation_offset::<SYSTEM>() as u64);
+            let generation_offset = builder.iconst(
+                Type::I64,
+                abi::memory_write_generation_offset::<SYSTEM>() as u64,
+            );
             let generation_address = builder.iadd(state, generation_offset);
             let generation = builder.load_host(Type::I64, 8, generation_address);
             let one = builder.iconst(Type::I64, 1);
@@ -368,7 +406,12 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
         builder.iadd(ticks, offset)
     }
 
-    pub(super) fn system(&self, builder: &mut FunctionBuilder, instruction: Instruction, pc: u32) -> bool {
+    pub(super) fn system(
+        &self,
+        builder: &mut FunctionBuilder,
+        instruction: Instruction,
+        pc: u32,
+    ) -> bool {
         let operation = instruction.opcode();
 
         match operation {
@@ -383,7 +426,9 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
             | opcode::TLBSYNC
             | opcode::TLBLD
             | opcode::TLBLI => {}
-            opcode::DCBF | opcode::DCBI | opcode::DCBST | opcode::ICBI => self.cache_instruction(builder, instruction),
+            opcode::DCBF | opcode::DCBI | opcode::DCBST | opcode::ICBI => {
+                self.cache_instruction(builder, instruction)
+            }
             opcode::MFMSR => {
                 let value = builder.get_state(self.registers.msr);
                 builder.set_state(self.registers.general[instruction.rd() as usize], value);
@@ -515,9 +560,12 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
 
                         builder.trunc(Type::I32, shifted)
                     }
-                    924..=926 => builder.iconst(Type::I32, Spr::default().read(number as u32) as u64),
+                    924..=926 => {
+                        builder.iconst(Type::I32, Spr::default().read(number as u32) as u64)
+                    }
                     _ => builder.get_state(
-                        self.registers.special[number].unwrap_or_else(|| panic!("unknown SPR {number} at {pc:#010X}")),
+                        self.registers.special[number]
+                            .unwrap_or_else(|| panic!("unknown SPR {number} at {pc:#010X}")),
                     ),
                 };
 

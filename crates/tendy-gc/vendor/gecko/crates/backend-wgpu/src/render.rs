@@ -79,7 +79,11 @@ pub(crate) struct EfbPackPipelines {
 }
 
 impl EfbPackPipelines {
-    pub(crate) fn for_color(&self, fmt: CopyFormat, intensity: bool) -> Option<&wgpu::RenderPipeline> {
+    pub(crate) fn for_color(
+        &self,
+        fmt: CopyFormat,
+        intensity: bool,
+    ) -> Option<&wgpu::RenderPipeline> {
         Some(match (fmt, intensity) {
             (CopyFormat::RGBA8, false) => &self.rgba8,
             (CopyFormat::RGBA8, true) => &self.rgba8_intensity,
@@ -114,7 +118,10 @@ pub(crate) struct EfbDepthPackPipelines {
 
 #[derive(Clone, Copy)]
 enum EfbCopySource {
-    Color { intensity: bool, alpha_supported: bool },
+    Color {
+        intensity: bool,
+        alpha_supported: bool,
+    },
     Depth,
 }
 
@@ -162,8 +169,13 @@ impl GxRenderer {
             let draw_cap = grow_capacity(layout.draw_capacity, draw_used);
             let vertex_cap = grow_capacity(layout.vertex_capacity, vertex_used);
             let index_cap = grow_capacity(layout.index_capacity, index_used);
-            self.draw_buffer_layout =
-                compute_draw_buffer_layout(self.uniform_alignment, frame_cap, draw_cap, vertex_cap, index_cap);
+            self.draw_buffer_layout = compute_draw_buffer_layout(
+                self.uniform_alignment,
+                frame_cap,
+                draw_cap,
+                vertex_cap,
+                index_cap,
+            );
             self.draw_buffer = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("gx_draw_buffer"),
                 size: self.draw_buffer_layout.total_size,
@@ -263,7 +275,8 @@ impl GxRenderer {
         let scaled_h = self.scaled(height);
         let scaled_dst_h = self.scaled(dst_h);
 
-        let needs_shader_copy = !filter.is_identity() || dst_h != height || (gamma - 1.0).abs() > f32::EPSILON;
+        let needs_shader_copy =
+            !filter.is_identity() || dst_h != height || (gamma - 1.0).abs() > f32::EPSILON;
         let uniforms = XfbCopyUniforms {
             gamma,
             ..self.copy_uniforms(
@@ -429,7 +442,9 @@ impl GxRenderer {
     ) {
         if let EfbCopySource::Color { intensity, .. } = source {
             debug_assert!(
-                self.efb_pack_pipelines.for_color(copy_format, intensity).is_some(),
+                self.efb_pack_pipelines
+                    .for_color(copy_format, intensity)
+                    .is_some(),
                 "cache_efb_copy called with depth-only copy format {copy_format:?}",
             );
         }
@@ -439,11 +454,21 @@ impl GxRenderer {
         let dst_h = (height / divisor).max(1);
         let scaled_dst_w = self.scaled(dst_w);
         let scaled_dst_h = self.scaled(dst_h);
-        let (tex, view) = self.acquire_efb_copy_target(device, dest_addr, scaled_dst_w, scaled_dst_h, copy_format);
+        let (tex, view) = self.acquire_efb_copy_target(
+            device,
+            dest_addr,
+            scaled_dst_w,
+            scaled_dst_h,
+            copy_format,
+        );
 
         let (mode, force_opaque) = match source {
-            EfbCopySource::Color { alpha_supported, .. } if half => (CopySampleMode::Half, !alpha_supported),
-            EfbCopySource::Color { alpha_supported, .. } => (CopySampleMode::Direct, !alpha_supported),
+            EfbCopySource::Color {
+                alpha_supported, ..
+            } if half => (CopySampleMode::Half, !alpha_supported),
+            EfbCopySource::Color {
+                alpha_supported, ..
+            } => (CopySampleMode::Direct, !alpha_supported),
             EfbCopySource::Depth => (CopySampleMode::Direct, false),
         };
 
@@ -497,7 +522,9 @@ impl GxRenderer {
             });
             let (pipeline, bind_group) = match source {
                 EfbCopySource::Color { intensity, .. } => (
-                    self.efb_pack_pipelines.for_color(copy_format, intensity).unwrap(),
+                    self.efb_pack_pipelines
+                        .for_color(copy_format, intensity)
+                        .unwrap(),
                     &self.xfb_copy_bind_group,
                 ),
                 EfbCopySource::Depth => (
@@ -537,14 +564,19 @@ impl GxRenderer {
         if let Some(entry) = self.efb_copy_cache.remove(&dest_addr) {
             self.return_to_pool(entry.texture, entry.view);
         }
-        self.bind_group_cache
-            .retain(|key, _| !key.tex_keys.iter().any(|k| k.map(|t| t.ram_addr) == Some(dest_addr)));
+        self.bind_group_cache.retain(|key, _| {
+            !key.tex_keys
+                .iter()
+                .any(|k| k.map(|t| t.ram_addr) == Some(dest_addr))
+        });
 
         self.efb_copy_pool
             .get_mut(&(width, height))
             .and_then(Vec::pop)
             .unwrap_or_else(|| {
-                let label = format!("efb_copy addr={dest_addr:#010x} size={width}x{height} fmt={copy_format:?}");
+                let label = format!(
+                    "efb_copy addr={dest_addr:#010x} size={width}x{height} fmt={copy_format:?}"
+                );
                 let texture = device.create_texture(&wgpu::TextureDescriptor {
                     label: Some(&label),
                     size: wgpu::Extent3d {
@@ -570,7 +602,10 @@ impl GxRenderer {
     pub(crate) fn return_to_pool(&mut self, tex: wgpu::Texture, view: wgpu::TextureView) {
         const PER_BUCKET_CAP: usize = 8;
         let size = tex.size();
-        let bucket = self.efb_copy_pool.entry((size.width, size.height)).or_default();
+        let bucket = self
+            .efb_copy_pool
+            .entry((size.width, size.height))
+            .or_default();
         if bucket.len() < PER_BUCKET_CAP {
             bucket.push((tex, view));
         }
@@ -598,7 +633,13 @@ impl GxRenderer {
         }
     }
 
-    fn ensure_xfb_texture(&mut self, device: &wgpu::Device, width: u32, height: u32, label_prefix: &str) {
+    fn ensure_xfb_texture(
+        &mut self,
+        device: &wgpu::Device,
+        width: u32,
+        height: u32,
+        label_prefix: &str,
+    ) {
         let cur = self.xfb_texture.size();
         if cur.width == width && cur.height == height {
             return;
@@ -651,7 +692,10 @@ impl GxRenderer {
             let Some((tex, _)) = self.xfb_copies.get(&part.id) else {
                 // Expected when the VI scans a buffer we've never snapshotted
                 // (e.g. before the first copy to it); the previous frame is held.
-                tracing::debug!(id = part.id, "present_xfb: XFB copy not found in cache, skipping part");
+                tracing::debug!(
+                    id = part.id,
+                    "present_xfb: XFB copy not found in cache, skipping part"
+                );
                 let marker = format!("PresentXfb skip: missing part id={}", part.id);
                 encoder.insert_debug_marker(&marker);
                 continue;
@@ -661,9 +705,14 @@ impl GxRenderer {
             let offset_x = self.scaled(part.offset_x);
             let offset_y = self.scaled(part.offset_y);
             let width = src_size.width.min(xfb_size.width.saturating_sub(offset_x));
-            let height = src_size.height.min(xfb_size.height.saturating_sub(offset_y));
+            let height = src_size
+                .height
+                .min(xfb_size.height.saturating_sub(offset_y));
             if width == 0 || height == 0 {
-                tracing::warn!(id = part.id, "present_xfb: zero-area XFB part after clamping, skipping");
+                tracing::warn!(
+                    id = part.id,
+                    "present_xfb: zero-area XFB part after clamping, skipping"
+                );
                 let marker = format!("PresentXfb skip: zero-area part id={}", part.id);
                 encoder.insert_debug_marker(&marker);
                 continue;
@@ -828,7 +877,11 @@ impl GxRenderer {
                 &mut encoder,
                 dest_addr,
                 copy_format_enum,
-                self.efb_depth_writeback_target.as_ref().unwrap().0.as_image_copy(),
+                self.efb_depth_writeback_target
+                    .as_ref()
+                    .unwrap()
+                    .0
+                    .as_image_copy(),
                 readback_width,
                 readback_height,
                 wgpu::TextureFormat::Rgba8Unorm,
@@ -851,7 +904,13 @@ impl GxRenderer {
             return;
         }
 
-        self.discard_superseded_writebacks(dest_addr, readback_width, readback_height, copy_format_enum, stride);
+        self.discard_superseded_writebacks(
+            dest_addr,
+            readback_width,
+            readback_height,
+            copy_format_enum,
+            stride,
+        );
 
         let bytes_per_row = align_up(readback_width as u64 * 4, 256);
         let staging_size = bytes_per_row * readback_height as u64;
@@ -928,7 +987,14 @@ impl GxRenderer {
                     timestamp_writes: None,
                     multiview_mask: None,
                 });
-                rpass.set_viewport(0.0, 0.0, readback_width as f32, readback_height as f32, 0.0, 1.0);
+                rpass.set_viewport(
+                    0.0,
+                    0.0,
+                    readback_width as f32,
+                    readback_height as f32,
+                    0.0,
+                    1.0,
+                );
                 rpass.set_scissor_rect(0, 0, readback_width, readback_height);
                 rpass.set_pipeline(&self.xfb_copy_pipeline);
                 rpass.set_bind_group(0, &self.efb_color_readback_bind_group, &[]);
@@ -1028,8 +1094,12 @@ impl GxRenderer {
         let encode_h = (height / divisor).max(1);
         self.discard_superseded_writebacks(dest_addr, encode_w, encode_h, copy_format_enum, stride);
 
-        let (staging, staging_capacity, bytes_per_row) =
-            self.encode_depth_readback(device, filter, [src_x, src_y, width, height], [encode_w, encode_h]);
+        let (staging, staging_capacity, bytes_per_row) = self.encode_depth_readback(
+            device,
+            filter,
+            [src_x, src_y, width, height],
+            [encode_w, encode_h],
+        );
         let staging_size = bytes_per_row * encode_h as u64;
 
         self.pending_writebacks.push(PendingWriteback {
@@ -1066,7 +1136,9 @@ impl GxRenderer {
             .efb_copy_cache
             .get(&dest_addr)
             .and_then(|entry| entry.palette_source.as_ref())
-            .filter(|texture| texture.width() == width && texture.height() == height && texture.format() == format)
+            .filter(|texture| {
+                texture.width() == width && texture.height() == height && texture.format() == format
+            })
             .cloned()
             .unwrap_or_else(|| {
                 device.create_texture(&wgpu::TextureDescriptor {
@@ -1177,7 +1249,13 @@ impl GxRenderer {
         (staging, staging_capacity, bytes_per_row)
     }
 
-    pub(crate) fn peek_efb_depth(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, x: u32, y: u32) -> u32 {
+    pub(crate) fn peek_efb_depth(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        x: u32,
+        y: u32,
+    ) -> u32 {
         if x >= crate::EFB_WIDTH || y >= crate::EFB_HEIGHT {
             return 0x00FF_FFFF;
         }
@@ -1187,11 +1265,20 @@ impl GxRenderer {
             .unwrap_or(0x00FF_FFFF)
     }
 
-    pub(crate) fn capture_efb_depth(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> Option<Vec<u32>> {
+    pub(crate) fn capture_efb_depth(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> Option<Vec<u32>> {
         self.read_efb_depth(device, queue, [0, 0, crate::EFB_WIDTH, crate::EFB_HEIGHT])
     }
 
-    fn read_efb_depth(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, rect: [u32; 4]) -> Option<Vec<u32>> {
+    fn read_efb_depth(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        rect: [u32; 4],
+    ) -> Option<Vec<u32>> {
         let [_, _, width, height] = rect;
 
         self.flush_pending_draws(device);
@@ -1203,9 +1290,11 @@ impl GxRenderer {
         let size = stride * height as u64;
 
         let (tx, rx) = std::sync::mpsc::channel();
-        staging.slice(..size).map_async(wgpu::MapMode::Read, move |result| {
-            let _ = tx.send(result);
-        });
+        staging
+            .slice(..size)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                let _ = tx.send(result);
+            });
 
         let poll = device.poll(wgpu::PollType::Wait {
             submission_index,
@@ -1270,7 +1359,11 @@ impl GxRenderer {
         *slot = Some((tex, view));
     }
 
-    pub(crate) fn acquire_readback_staging(&mut self, device: &wgpu::Device, staging_size: u64) -> (wgpu::Buffer, u64) {
+    pub(crate) fn acquire_readback_staging(
+        &mut self,
+        device: &wgpu::Device,
+        staging_size: u64,
+    ) -> (wgpu::Buffer, u64) {
         let capacity = staging_size.next_power_of_two().max(4096);
         if let Some(bucket) = self.efb_readback_staging_pool.get_mut(&capacity) {
             if let Some(buf) = bucket.pop() {
@@ -1388,12 +1481,24 @@ impl GxRenderer {
                 }
             }
 
-            let encoded = texture::encode_from_rgba(&rgba, w.width as usize, w.height as usize, w.copy_format);
+            let encoded = texture::encode_from_rgba(
+                &rgba,
+                w.width as usize,
+                w.height as usize,
+                w.copy_format,
+            );
             let row_bytes = texture::encoded_row_bytes(w.width, w.copy_format);
             let row_count = texture::encoded_row_count(w.height, w.copy_format);
             let dest_stride_bytes = w.stride as usize;
 
-            texture::write_strided_copy_to_ram(ram, w.dest_addr, &encoded, row_bytes, row_count, dest_stride_bytes);
+            texture::write_strided_copy_to_ram(
+                ram,
+                w.dest_addr,
+                &encoded,
+                row_bytes,
+                row_count,
+                dest_stride_bytes,
+            );
 
             self.return_readback_staging(w.staging, w.staging_capacity);
         }

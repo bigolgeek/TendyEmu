@@ -102,7 +102,9 @@ pub const fn pi_intmr_offset<const SYSTEM: SystemId>() -> usize {
 
 #[inline(always)]
 pub const fn dec_interrupt_pending_offset<const SYSTEM: SystemId>() -> usize {
-    gekko_offset::<SYSTEM>() + offset_of!(Gekko, dec) + crate::gekko::dec::interrupt_pending_offset()
+    gekko_offset::<SYSTEM>()
+        + offset_of!(Gekko, dec)
+        + crate::gekko::dec::interrupt_pending_offset()
 }
 
 #[inline(always)]

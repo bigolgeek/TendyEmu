@@ -8,7 +8,9 @@ use jit_rt::DataMemory;
 use rustc_hash::FxHashMap;
 
 use crate::flipper::gx::constants::*;
-use crate::flipper::gx::regs::{AttributeType, DualTexGenReg, TexGenReg, VatA, VatB, VatC, VcdHi, VcdLo};
+use crate::flipper::gx::regs::{
+    AttributeType, DualTexGenReg, TexGenReg, VatA, VatB, VatC, VcdHi, VcdLo,
+};
 use crate::host::DrawVertex;
 use crate::jit::cache::CachedVtxKey;
 use crate::mmio::constants::MEM2_BASE;
@@ -17,7 +19,8 @@ use frontend::{ParserState, VertexFrontend};
 pub const RESOLVED_ARRAY_COUNT: usize = 12;
 pub const TEXGEN_COUNT: usize = 8;
 
-const TEXGEN_FIELDS: u32 = TexGenReg::PROJECTION_MASK | TexGenReg::TEXGEN_INPUT_FORM_MASK | TexGenReg::SOURCE_ROW_MASK;
+const TEXGEN_FIELDS: u32 =
+    TexGenReg::PROJECTION_MASK | TexGenReg::TEXGEN_INPUT_FORM_MASK | TexGenReg::SOURCE_ROW_MASK;
 const DUAL_TEXGEN_FIELDS: u32 = DualTexGenReg::POST_MTX_IDX_MASK | DualTexGenReg::NORMALIZE_MASK;
 
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug, Default)]
@@ -172,10 +175,15 @@ impl VertexJit {
     #[inline(never)]
     fn compile(&mut self, key: ParserKey) -> u64 {
         #[cfg(feature = "frame-timings")]
-        let _timer = crate::profile::frame_timings::Timer::new(crate::profile::frame_timings::Kind::VertexCompile);
+        let _timer = crate::profile::frame_timings::Timer::new(
+            crate::profile::frame_timings::Kind::VertexCompile,
+        );
 
         let parser = self.parsers.len() as u64;
-        let code = MemoryRegion { base: 0, bytes: &[] };
+        let code = MemoryRegion {
+            base: 0,
+            bytes: &[],
+        };
         self.jit.frontend().key.set(key);
         self.jit
             .precompile(&code, parser)
@@ -183,7 +191,12 @@ impl VertexJit {
 
         #[cfg(feature = "jit-map")]
         if let Some(code) = self.jit.code(parser) {
-            crate::jit::register_jit_code("vertex", parser as u32, code.as_ptr() as usize, code.len());
+            crate::jit::register_jit_code(
+                "vertex",
+                parser as u32,
+                code.as_ptr() as usize,
+                code.len(),
+            );
         }
 
         self.parsers.insert(key, parser);
@@ -232,8 +245,14 @@ impl VertexJit {
             remaining: count as u32,
         };
 
-        let missing = self.jit.run_cached(parser, &mut state).expect("vertex JIT execution");
-        assert!(missing.is_none(), "vertex JIT parser {parser} is not compiled");
+        let missing = self
+            .jit
+            .run_cached(parser, &mut state)
+            .expect("vertex JIT execution");
+        assert!(
+            missing.is_none(),
+            "vertex JIT parser {parser} is not compiled"
+        );
 
         unsafe { vertices.set_len(base + count) };
     }

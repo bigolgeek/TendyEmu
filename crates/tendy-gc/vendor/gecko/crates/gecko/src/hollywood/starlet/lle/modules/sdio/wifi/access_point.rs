@@ -1,17 +1,19 @@
 use super::network;
 use crate::hollywood::starlet::lle::scheduler::STEPS_PER_MICROSECOND;
 use ieee80211::common::{
-    AssociationID, CapabilitiesInformation, DataFrameSubtype, FrameType, IEEE80211AuthenticationAlgorithmNumber,
-    SequenceControl, TU,
+    AssociationID, CapabilitiesInformation, DataFrameSubtype, FrameType,
+    IEEE80211AuthenticationAlgorithmNumber, SequenceControl, TU,
 };
 use ieee80211::data_frame::DataFrame;
 use ieee80211::data_frame::builder::DataFrameBuilder;
 use ieee80211::elements::{DSSSParameterSetElement, ReadElements};
 use ieee80211::mac_parser::{BROADCAST, MACAddress};
-use ieee80211::mgmt_frame::body::{AssociationResponseBody, AuthenticationBody, BeaconBody, ProbeResponseBody};
+use ieee80211::mgmt_frame::body::{
+    AssociationResponseBody, AuthenticationBody, BeaconBody, ProbeResponseBody,
+};
 use ieee80211::mgmt_frame::{
-    AssociationRequestFrame, AssociationResponseFrame, AuthenticationFrame, BeaconFrame, ManagementFrameHeader,
-    ProbeResponseFrame,
+    AssociationRequestFrame, AssociationResponseFrame, AuthenticationFrame, BeaconFrame,
+    ManagementFrameHeader, ProbeResponseFrame,
 };
 use ieee80211::scroll::Pread;
 use ieee80211::scroll::ctx::{MeasureWith, TryIntoCtx};
@@ -45,7 +47,14 @@ const ASSOCIATION_ID: u16 = 0x67;
 
 const LLC_SNAP_SAP: u8 = 0xAA;
 const LLC_UNNUMBERED_INFORMATION: u8 = 0x03;
-const LLC_SNAP_HEADER: [u8; 6] = [LLC_SNAP_SAP, LLC_SNAP_SAP, LLC_UNNUMBERED_INFORMATION, 0, 0, 0];
+const LLC_SNAP_HEADER: [u8; 6] = [
+    LLC_SNAP_SAP,
+    LLC_SNAP_SAP,
+    LLC_UNNUMBERED_INFORMATION,
+    0,
+    0,
+    0,
+];
 
 macro_rules! beacon_elements {
     () => {
@@ -294,15 +303,27 @@ impl AccessPoint {
 }
 
 fn decapsulate(payload: &[u8]) -> Option<(EthernetProtocol, &[u8])> {
-    let (protocol, packet) = payload.strip_prefix(&LLC_SNAP_HEADER)?.split_first_chunk()?;
-    Some((EthernetProtocol::from(u16::from_be_bytes(*protocol)), packet))
+    let (protocol, packet) = payload
+        .strip_prefix(&LLC_SNAP_HEADER)?
+        .split_first_chunk()?;
+    Some((
+        EthernetProtocol::from(u16::from_be_bytes(*protocol)),
+        packet,
+    ))
 }
 
 fn encapsulate(protocol: EthernetProtocol, packet: &[u8]) -> Vec<u8> {
-    [&LLC_SNAP_HEADER[..], &u16::from(protocol).to_be_bytes(), packet].concat()
+    [
+        &LLC_SNAP_HEADER[..],
+        &u16::from(protocol).to_be_bytes(),
+        packet,
+    ]
+    .concat()
 }
 
-fn serialize(frame: impl MeasureWith<bool> + TryIntoCtx<bool, Error = ieee80211::scroll::Error>) -> Vec<u8> {
+fn serialize(
+    frame: impl MeasureWith<bool> + TryIntoCtx<bool, Error = ieee80211::scroll::Error>,
+) -> Vec<u8> {
     let mut bytes = vec![0; frame.measure_with(&false)];
     frame
         .try_into_ctx(&mut bytes, false)

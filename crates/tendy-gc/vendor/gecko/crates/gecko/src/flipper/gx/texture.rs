@@ -14,7 +14,14 @@ pub struct EncodedTexture {
 
 impl EncodedTexture {
     pub fn decode_base_level(&self, width: u32, height: u32, format: TextureFormat) -> Vec<u8> {
-        self::decode_to_rgba(&self.bytes, width, height, format, &self.palette, self.tlut_format)
+        self::decode_to_rgba(
+            &self.bytes,
+            width,
+            height,
+            format,
+            &self.palette,
+            self.tlut_format,
+        )
     }
 }
 
@@ -57,7 +64,12 @@ pub fn decode_to_rgba(
     rgba
 }
 
-pub fn mip_level_count(width: u32, height: u32, filter: super::regs::MinFilter, max_lod: u8) -> u32 {
+pub fn mip_level_count(
+    width: u32,
+    height: u32,
+    filter: super::regs::MinFilter,
+    max_lod: u8,
+) -> u32 {
     if !filter.uses_mipmaps() {
         return 1;
     }
@@ -153,7 +165,8 @@ fn decode_i4(tex: &[u8], rgba: &mut [u8], w: usize, h: usize) {
                         let nibble = if tx & 1 == 0 { byte >> 4 } else { byte & 0x0F };
                         let i = expand_to_8::<4>(nibble);
                         std::ptr::write(
-                            dst.add(((base_y + ty) * w + base_x + tx) * 4).cast::<[u8; 4]>(),
+                            dst.add(((base_y + ty) * w + base_x + tx) * 4)
+                                .cast::<[u8; 4]>(),
                             [i, i, i, i],
                         );
                     }
@@ -193,7 +206,8 @@ fn decode_i8(tex: &[u8], rgba: &mut [u8], w: usize, h: usize) {
                     unsafe {
                         let i = *src.add(blk + ty * BW + tx);
                         std::ptr::write(
-                            dst.add(((base_y + ty) * w + base_x + tx) * 4).cast::<[u8; 4]>(),
+                            dst.add(((base_y + ty) * w + base_x + tx) * 4)
+                                .cast::<[u8; 4]>(),
                             [i, i, i, i],
                         );
                     }
@@ -235,7 +249,8 @@ fn decode_ia4(tex: &[u8], rgba: &mut [u8], w: usize, h: usize) {
                         let a = expand_to_8::<4>(packed >> 4);
                         let i = expand_to_8::<4>(packed & 0x0F);
                         std::ptr::write(
-                            dst.add(((base_y + ty) * w + base_x + tx) * 4).cast::<[u8; 4]>(),
+                            dst.add(((base_y + ty) * w + base_x + tx) * 4)
+                                .cast::<[u8; 4]>(),
                             [i, i, i, a],
                         );
                     }
@@ -278,7 +293,8 @@ fn decode_ia8(tex: &[u8], rgba: &mut [u8], w: usize, h: usize) {
                         let a = *src.add(off);
                         let i = *src.add(off + 1);
                         std::ptr::write(
-                            dst.add(((base_y + ty) * w + base_x + tx) * 4).cast::<[u8; 4]>(),
+                            dst.add(((base_y + ty) * w + base_x + tx) * 4)
+                                .cast::<[u8; 4]>(),
                             [i, i, i, a],
                         );
                     }
@@ -321,7 +337,11 @@ fn decode_rgb565(tex: &[u8], rgba: &mut [u8], w: usize, h: usize) {
                             *src.add(blk + (ty * BW + tx) * 2 + 1),
                         ]);
                         let pixel = self::rgb565_to_rgba(packed);
-                        std::ptr::write(dst.add(((base_y + ty) * w + base_x + tx) * 4).cast::<[u8; 4]>(), pixel);
+                        std::ptr::write(
+                            dst.add(((base_y + ty) * w + base_x + tx) * 4)
+                                .cast::<[u8; 4]>(),
+                            pixel,
+                        );
                     }
                 }
             }
@@ -373,7 +393,11 @@ fn decode_rgb5a3(tex: &[u8], rgba: &mut [u8], w: usize, h: usize) {
                             let b = expand_to_8::<4>((packed & 0xF) as u8);
                             [r, g, b, a]
                         };
-                        std::ptr::write(dst.add(((base_y + ty) * w + base_x + tx) * 4).cast::<[u8; 4]>(), pixel);
+                        std::ptr::write(
+                            dst.add(((base_y + ty) * w + base_x + tx) * 4)
+                                .cast::<[u8; 4]>(),
+                            pixel,
+                        );
                     }
                 }
             }
@@ -417,7 +441,8 @@ fn decode_rgba8(tex: &[u8], rgba: &mut [u8], w: usize, h: usize) {
                         let g = *src.add(gb);
                         let b = *src.add(gb + 1);
                         std::ptr::write(
-                            dst.add(((base_y + ty) * w + base_x + tx) * 4).cast::<[u8; 4]>(),
+                            dst.add(((base_y + ty) * w + base_x + tx) * 4)
+                                .cast::<[u8; 4]>(),
                             [r, g, b, a],
                         );
                     }
@@ -471,7 +496,8 @@ fn decode_cmpr(tex: &[u8], rgba: &mut [u8], w: usize, h: usize) {
                         for col in 0..tw {
                             let pi = ((idx >> ((3 - col) * 2)) & 0x03) as usize;
                             std::ptr::write(
-                                dst.add(((sub_y + row) * w + sub_x + col) * 4).cast::<[u8; 4]>(),
+                                dst.add(((sub_y + row) * w + sub_x + col) * 4)
+                                    .cast::<[u8; 4]>(),
                                 palette[pi],
                             );
                         }
@@ -516,7 +542,14 @@ pub fn palette_lookup(palette: &[u16], index: usize, format: TlutFormat) -> [u8;
 }
 
 #[multiversion(targets = "simd")]
-fn decode_ci4(tex: &[u8], rgba: &mut [u8], w: usize, h: usize, palette: &[u16], tlut_format: TlutFormat) {
+fn decode_ci4(
+    tex: &[u8],
+    rgba: &mut [u8],
+    w: usize,
+    h: usize,
+    palette: &[u16],
+    tlut_format: TlutFormat,
+) {
     const BW: usize = 8;
     const BH: usize = 8;
     const BB: usize = 32;
@@ -545,7 +578,11 @@ fn decode_ci4(tex: &[u8], rgba: &mut [u8], w: usize, h: usize, palette: &[u16], 
                         let byte = *src.add(blk + (ty * BW + tx) / 2);
                         let nibble = if tx & 1 == 0 { byte >> 4 } else { byte & 0x0F };
                         let pixel = self::palette_lookup(palette, nibble as usize, tlut_format);
-                        std::ptr::write(dst.add(((base_y + ty) * w + base_x + tx) * 4).cast::<[u8; 4]>(), pixel);
+                        std::ptr::write(
+                            dst.add(((base_y + ty) * w + base_x + tx) * 4)
+                                .cast::<[u8; 4]>(),
+                            pixel,
+                        );
                     }
                 }
             }
@@ -554,7 +591,14 @@ fn decode_ci4(tex: &[u8], rgba: &mut [u8], w: usize, h: usize, palette: &[u16], 
 }
 
 #[multiversion(targets = "simd")]
-fn decode_ci8(tex: &[u8], rgba: &mut [u8], w: usize, h: usize, palette: &[u16], tlut_format: TlutFormat) {
+fn decode_ci8(
+    tex: &[u8],
+    rgba: &mut [u8],
+    w: usize,
+    h: usize,
+    palette: &[u16],
+    tlut_format: TlutFormat,
+) {
     const BW: usize = 8;
     const BH: usize = 4;
     const BB: usize = 32;
@@ -582,7 +626,11 @@ fn decode_ci8(tex: &[u8], rgba: &mut [u8], w: usize, h: usize, palette: &[u16], 
                     unsafe {
                         let index = *src.add(blk + ty * BW + tx);
                         let pixel = self::palette_lookup(palette, index as usize, tlut_format);
-                        std::ptr::write(dst.add(((base_y + ty) * w + base_x + tx) * 4).cast::<[u8; 4]>(), pixel);
+                        std::ptr::write(
+                            dst.add(((base_y + ty) * w + base_x + tx) * 4)
+                                .cast::<[u8; 4]>(),
+                            pixel,
+                        );
                     }
                 }
             }
@@ -591,7 +639,14 @@ fn decode_ci8(tex: &[u8], rgba: &mut [u8], w: usize, h: usize, palette: &[u16], 
 }
 
 #[multiversion(targets = "simd")]
-fn decode_ci14(tex: &[u8], rgba: &mut [u8], w: usize, h: usize, palette: &[u16], tlut_format: TlutFormat) {
+fn decode_ci14(
+    tex: &[u8],
+    rgba: &mut [u8],
+    w: usize,
+    h: usize,
+    palette: &[u16],
+    tlut_format: TlutFormat,
+) {
     const BW: usize = 4;
     const BH: usize = 4;
     const BB: usize = 32;
@@ -623,7 +678,11 @@ fn decode_ci14(tex: &[u8], rgba: &mut [u8], w: usize, h: usize, palette: &[u16],
                         // Bottom 14 bits index the palette; top 2 bits unused.
                         let index = (((hi as u16) << 8) | lo as u16) & 0x3FFF;
                         let pixel = self::palette_lookup(palette, index as usize, tlut_format);
-                        std::ptr::write(dst.add(((base_y + ty) * w + base_x + tx) * 4).cast::<[u8; 4]>(), pixel);
+                        std::ptr::write(
+                            dst.add(((base_y + ty) * w + base_x + tx) * 4)
+                                .cast::<[u8; 4]>(),
+                            pixel,
+                        );
                     }
                 }
             }
@@ -686,7 +745,12 @@ fn rgb565_to_rgba(packed: u16) -> [u8; 4] {
     let r = ((packed >> 11) & 0x1F) as u8;
     let g = ((packed >> 5) & 0x3F) as u8;
     let b = (packed & 0x1F) as u8;
-    [expand_to_8::<5>(r), expand_to_8::<6>(g), expand_to_8::<5>(b), 255]
+    [
+        expand_to_8::<5>(r),
+        expand_to_8::<6>(g),
+        expand_to_8::<5>(b),
+        255,
+    ]
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -865,8 +929,11 @@ pub fn downsample_box_2x(src: &[u8], w: u32, h: u32) -> Vec<u8> {
             let s3 = ((sy + 1) * sw + sx + 1) * 4;
             let d = (y * nw + x) * 4;
             for c in 0..4 {
-                out[d + c] =
-                    ((src[s0 + c] as u16 + src[s1 + c] as u16 + src[s2 + c] as u16 + src[s3 + c] as u16) / 4) as u8;
+                out[d + c] = ((src[s0 + c] as u16
+                    + src[s1 + c] as u16
+                    + src[s2 + c] as u16
+                    + src[s3 + c] as u16)
+                    / 4) as u8;
             }
         }
     }
@@ -910,7 +977,9 @@ fn luminance(r: u8, g: u8, b: u8) -> u8 {
     const COPY_LUMA_DIVISOR: u32 = 256;
     const COPY_LUMA_OFFSET: u32 = 16;
 
-    let weighted = r as u32 * COPY_LUMA_WEIGHTS[0] + g as u32 * COPY_LUMA_WEIGHTS[1] + b as u32 * COPY_LUMA_WEIGHTS[2];
+    let weighted = r as u32 * COPY_LUMA_WEIGHTS[0]
+        + g as u32 * COPY_LUMA_WEIGHTS[1]
+        + b as u32 * COPY_LUMA_WEIGHTS[2];
     ((weighted + COPY_LUMA_DIVISOR / 2) / COPY_LUMA_DIVISOR + COPY_LUMA_OFFSET) as u8
 }
 
@@ -1158,7 +1227,10 @@ fn encode_rg8(rgba: &[u8], out: &mut [u8], w: usize, h: usize) {
                     unsafe {
                         let s = ((base_y + ty) * w + base_x + tx) * 4;
                         let off = blk + (ty * BW + tx) * 2;
-                        std::ptr::write(dst.add(off).cast::<[u8; 2]>(), [*src.add(s + 1), *src.add(s)]);
+                        std::ptr::write(
+                            dst.add(off).cast::<[u8; 2]>(),
+                            [*src.add(s + 1), *src.add(s)],
+                        );
                     }
                 }
             }
@@ -1244,7 +1316,10 @@ fn encode_rgb5a3(rgba: &[u8], out: &mut [u8], w: usize, h: usize) {
                         let a = *src.add(s + 3);
                         let pixel: u16 = if a == 255 {
                             // RGB555 with high bit set.
-                            0x8000 | (((r >> 3) as u16) << 10) | (((g >> 3) as u16) << 5) | ((b >> 3) as u16)
+                            0x8000
+                                | (((r >> 3) as u16) << 10)
+                                | (((g >> 3) as u16) << 5)
+                                | ((b >> 3) as u16)
                         } else {
                             // RGBA4443 with high bit clear.
                             (((a >> 5) as u16) << 12)
@@ -1298,8 +1373,14 @@ fn encode_rgba8(rgba: &[u8], out: &mut [u8], w: usize, h: usize) {
                         let ti = ty * BW + tx;
                         let ar = blk + ti * 2;
                         let gb = blk + 32 + ti * 2;
-                        std::ptr::write(dst.add(ar).cast::<[u8; 2]>(), [*src.add(s + 3), *src.add(s)]);
-                        std::ptr::write(dst.add(gb).cast::<[u8; 2]>(), [*src.add(s + 1), *src.add(s + 2)]);
+                        std::ptr::write(
+                            dst.add(ar).cast::<[u8; 2]>(),
+                            [*src.add(s + 3), *src.add(s)],
+                        );
+                        std::ptr::write(
+                            dst.add(gb).cast::<[u8; 2]>(),
+                            [*src.add(s + 1), *src.add(s + 2)],
+                        );
                     }
                 }
             }

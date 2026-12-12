@@ -31,7 +31,10 @@ impl IosDevice for ETicketServices {
     ) -> i32 {
         match cmd {
             IOCTL_LAUNCH => {
-                if in_count != 2 || io_count != 0 || !super::vec_lens_match(ctx.mmio, vec_ptr, &[8, TICKET_VIEW_SIZE]) {
+                if in_count != 2
+                    || io_count != 0
+                    || !super::vec_lens_match(ctx.mmio, vec_ptr, &[8, TICKET_VIEW_SIZE])
+                {
                     return ES_EINVAL;
                 }
 
@@ -43,7 +46,10 @@ impl IosDevice for ETicketServices {
                             return super::fs::FS_ENOENT;
                         };
 
-                        tracing::debug!(title_id = format!("{title_id:016X}"), "ES_LaunchTitle: reload IOS");
+                        tracing::debug!(
+                            title_id = format!("{title_id:016X}"),
+                            "ES_LaunchTitle: reload IOS"
+                        );
                         ctx.reload_ios = Some(imv);
                         0
                     }
@@ -59,24 +65,37 @@ impl IosDevice for ETicketServices {
                 }
             }
             IOCTL_GET_NUM_TICKET_VIEWS => {
-                if in_count != 1 || io_count != 1 || !super::vec_lens_match(ctx.mmio, vec_ptr, &[8, 4]) {
+                if in_count != 1
+                    || io_count != 1
+                    || !super::vec_lens_match(ctx.mmio, vec_ptr, &[8, 4])
+                {
                     return ES_EINVAL;
                 }
 
                 let title_id = self::read_title_id(ctx, vec_ptr);
                 let count = self::hle_ios(title_id).is_some() as u32;
-                ctx.mmio.phys_write_u32(super::vec_data(ctx.mmio, vec_ptr, 1), count);
+                ctx.mmio
+                    .phys_write_u32(super::vec_data(ctx.mmio, vec_ptr, 1), count);
 
-                tracing::debug!(title_id = format!("{title_id:016X}"), count, "ES_GetNumTicketViews");
+                tracing::debug!(
+                    title_id = format!("{title_id:016X}"),
+                    count,
+                    "ES_GetNumTicketViews"
+                );
                 0
             }
             IOCTL_GET_TICKET_VIEWS => {
-                if in_count != 2 || io_count != 1 || !super::vec_lens_match(ctx.mmio, vec_ptr, &[8, 4]) {
+                if in_count != 2
+                    || io_count != 1
+                    || !super::vec_lens_match(ctx.mmio, vec_ptr, &[8, 4])
+                {
                     return ES_EINVAL;
                 }
 
                 let title_id = self::read_title_id(ctx, vec_ptr);
-                let requested_count = ctx.mmio.phys_read_u32(super::vec_data(ctx.mmio, vec_ptr, 1));
+                let requested_count = ctx
+                    .mmio
+                    .phys_read_u32(super::vec_data(ctx.mmio, vec_ptr, 1));
                 let has_view = self::hle_ios(title_id).is_some() && requested_count != 0;
                 if has_view {
                     if super::vec_len(ctx.mmio, vec_ptr, 2) < TICKET_VIEW_SIZE {
@@ -99,7 +118,11 @@ impl IosDevice for ETicketServices {
             }
             IOCTL_GET_TITLE_ID => {
                 if in_count != 0 || io_count != 1 {
-                    tracing::warn!(in_count, io_count, "ES_GetTitleID: unexpected vector counts");
+                    tracing::warn!(
+                        in_count,
+                        io_count,
+                        "ES_GetTitleID: unexpected vector counts"
+                    );
                     return ES_EINVAL;
                 }
 
@@ -128,7 +151,11 @@ impl IosDevice for ETicketServices {
             }
             IOCTL_GET_DATA_DIR => {
                 if in_count != 1 || io_count != 1 {
-                    tracing::warn!(in_count, io_count, "ES_GetDataDir: unexpected vector counts");
+                    tracing::warn!(
+                        in_count,
+                        io_count,
+                        "ES_GetDataDir: unexpected vector counts"
+                    );
                     return ES_EINVAL;
                 }
 
@@ -163,7 +190,8 @@ impl IosDevice for ETicketServices {
                 0
             }
             IOCTL_DI_GET_TMD_SIZE => {
-                if in_count != 0 || io_count != 1 || !super::vec_lens_match(ctx.mmio, vec_ptr, &[4]) {
+                if in_count != 0 || io_count != 1 || !super::vec_lens_match(ctx.mmio, vec_ptr, &[4])
+                {
                     return ES_EINVAL;
                 }
                 let Some(dvd) = ctx.di.dvd.as_ref() else {
@@ -171,17 +199,21 @@ impl IosDevice for ETicketServices {
                 };
 
                 let (size, _) = dvd.tmd_descriptor();
-                ctx.mmio.phys_write_u32(super::vec_data(ctx.mmio, vec_ptr, 0), size);
+                ctx.mmio
+                    .phys_write_u32(super::vec_data(ctx.mmio, vec_ptr, 0), size);
 
                 tracing::debug!(size, "ES_DIGetTmdSize");
                 0
             }
             IOCTL_DI_GET_TMD => {
-                if in_count != 1 || io_count != 1 || !super::vec_lens_match(ctx.mmio, vec_ptr, &[4]) {
+                if in_count != 1 || io_count != 1 || !super::vec_lens_match(ctx.mmio, vec_ptr, &[4])
+                {
                     return ES_EINVAL;
                 }
 
-                let requested_size = ctx.mmio.phys_read_u32(super::vec_data(ctx.mmio, vec_ptr, 0));
+                let requested_size = ctx
+                    .mmio
+                    .phys_read_u32(super::vec_data(ctx.mmio, vec_ptr, 0));
                 let out_buf = super::vec_data(ctx.mmio, vec_ptr, 1);
                 let out_len = super::vec_len(ctx.mmio, vec_ptr, 1);
                 if requested_size != out_len {
@@ -223,7 +255,8 @@ impl IosDevice for ETicketServices {
 }
 
 fn read_title_id(ctx: &super::DeviceContext<'_>, vec_ptr: u32) -> u64 {
-    ctx.mmio.phys_read_u64(super::vec_data(ctx.mmio, vec_ptr, 0))
+    ctx.mmio
+        .phys_read_u64(super::vec_data(ctx.mmio, vec_ptr, 0))
 }
 
 fn hle_ios(title_id: u64) -> Option<&'static MemoryValues> {

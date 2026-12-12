@@ -90,7 +90,11 @@ impl Default for ScreenshotControl {
     }
 }
 
-pub fn capture_texture(device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::Texture) -> Option<CapturedFrame> {
+pub fn capture_texture(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+) -> Option<CapturedFrame> {
     let size = texture.size();
     let width = size.width;
     let height = size.height;
@@ -176,7 +180,11 @@ pub fn capture_texture(device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgp
     }
     staging.unmap();
 
-    Some(CapturedFrame { width, height, rgba })
+    Some(CapturedFrame {
+        width,
+        height,
+        rgba,
+    })
 }
 
 pub fn save_png_async(path: PathBuf, frame: CapturedFrame, force_opaque: bool) {

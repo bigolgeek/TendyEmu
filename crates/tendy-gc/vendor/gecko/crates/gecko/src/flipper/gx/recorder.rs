@@ -101,7 +101,9 @@ impl FifoRecorder {
         let Some(cur) = ram.slice(addr as usize, len) else {
             return;
         };
-        let Some(shadow) = self::shadow_range(&mut self.shadow_mem1, &mut self.shadow_mem2, ram, addr, len) else {
+        let Some(shadow) =
+            self::shadow_range(&mut self.shadow_mem1, &mut self.shadow_mem2, ram, addr, len)
+        else {
             return;
         };
 
@@ -137,13 +139,21 @@ impl FifoRecorder {
                 continue;
             };
 
-            if let Some(shadow) = self::shadow_range(&mut self.shadow_mem1, &mut self.shadow_mem2, ram, addr, len) {
+            if let Some(shadow) =
+                self::shadow_range(&mut self.shadow_mem1, &mut self.shadow_mem2, ram, addr, len)
+            {
                 shadow.copy_from_slice(cur);
             }
         }
     }
 
-    pub fn on_frame_boundary(&mut self, gp: &GraphicsProcessor, fifo_start: u32, fifo_end: u32, is_wii: bool) {
+    pub fn on_frame_boundary(
+        &mut self,
+        gp: &GraphicsProcessor,
+        fifo_start: u32,
+        fifo_end: u32,
+        is_wii: bool,
+    ) {
         match self.state {
             RecorderState::Waiting => {
                 self.snapshot_state(gp, is_wii);
@@ -190,7 +200,9 @@ impl FifoRecorder {
         self.file.is_wii = is_wii;
         self.file.bp_mem[..BP_REG_SIZE].copy_from_slice(&gp.bp_regs[..BP_REG_SIZE]);
         self.file.cp_mem[..CP_REG_SIZE].copy_from_slice(&gp.cp_regs[..CP_REG_SIZE]);
-        self.file.xf_mem.copy_from_slice(&gp.xf_mem[..dff::XF_MEM_SIZE]);
+        self.file
+            .xf_mem
+            .copy_from_slice(&gp.xf_mem[..dff::XF_MEM_SIZE]);
         let regs = &gp.xf_mem[dff::XF_MEM_SIZE..dff::XF_MEM_SIZE + dff::XF_REGS_SIZE];
         self.file.xf_regs.copy_from_slice(regs);
 

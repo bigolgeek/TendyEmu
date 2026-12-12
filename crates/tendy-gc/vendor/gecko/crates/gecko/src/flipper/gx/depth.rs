@@ -46,7 +46,11 @@ impl DepthPlane {
             c: a.z - dx * a.x - dy * a.y,
         };
 
-        plane.to_array().iter().all(|v| v.is_finite()).then_some(plane)
+        plane
+            .to_array()
+            .iter()
+            .all(|v| v.is_finite())
+            .then_some(plane)
     }
 
     pub fn from_clip_triangle(clip: [Vec4; 3], viewport: ViewportTransform) -> Option<Self> {
@@ -65,11 +69,14 @@ impl DepthPlane {
         viewport: ViewportTransform,
         clip: impl Fn(u32) -> Vec4,
     ) -> Option<([u32; 3], Self)> {
-        (0..primitive.triangle_count(vertex_count)).rev().find_map(|i| {
-            let triangle = primitive.triangle(i);
+        (0..primitive.triangle_count(vertex_count))
+            .rev()
+            .find_map(|i| {
+                let triangle = primitive.triangle(i);
 
-            Self::from_clip_triangle(triangle.map(&clip), viewport).map(|plane| (triangle, plane))
-        })
+                Self::from_clip_triangle(triangle.map(&clip), viewport)
+                    .map(|plane| (triangle, plane))
+            })
     }
 
     pub fn eval(self, x: f32, y: f32) -> f32 {
@@ -129,7 +136,9 @@ impl GraphicsProcessor {
 
             let clip = |j: u32| self.clip_position(vertices[start + j as usize].pos_view);
 
-            if let Some((_, plane)) = DepthPlane::last_triangle(primitive, entry.vertex_count as u32, viewport, clip) {
+            if let Some((_, plane)) =
+                DepthPlane::last_triangle(primitive, entry.vertex_count as u32, viewport, clip)
+            {
                 self.zfreeze_plane = plane;
                 return;
             }

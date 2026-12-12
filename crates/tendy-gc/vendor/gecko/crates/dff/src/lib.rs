@@ -102,7 +102,10 @@ impl std::fmt::Display for DffError {
             DffError::Io(e) => write!(f, "io error: {e}"),
             DffError::BadMagic(m) => write!(f, "bad DFF magic {m:#010x}, expected {FILE_ID:#010x}"),
             DffError::UnsupportedVersion(v) => {
-                write!(f, "DFF min loader version {v} exceeds supported {VERSION_NUMBER}")
+                write!(
+                    f,
+                    "DFF min loader version {v} exceeds supported {VERSION_NUMBER}"
+                )
             }
             DffError::Truncated => write!(f, "DFF file truncated"),
         }
@@ -147,7 +150,10 @@ impl DffFile {
             out.extend_from_slice(&frame.fifo_data);
 
             let updates_offset = out.len() as u64;
-            out.resize(out.len() + frame.memory_updates.len() * MEMORY_UPDATE_SIZE, 0);
+            out.resize(
+                out.len() + frame.memory_updates.len() * MEMORY_UPDATE_SIZE,
+                0,
+            );
 
             for (j, update) in frame.memory_updates.iter().enumerate() {
                 let data_offset = out.len() as u64;
@@ -157,17 +163,20 @@ impl DffFile {
                 out[entry..entry + 4].copy_from_slice(&update.fifo_position.to_le_bytes());
                 out[entry + 4..entry + 8].copy_from_slice(&update.address.to_le_bytes());
                 out[entry + 8..entry + 16].copy_from_slice(&data_offset.to_le_bytes());
-                out[entry + 16..entry + 20].copy_from_slice(&(update.data.len() as u32).to_le_bytes());
+                out[entry + 16..entry + 20]
+                    .copy_from_slice(&(update.data.len() as u32).to_le_bytes());
                 out[entry + 20] = update.kind as u8;
             }
 
             let entry = frame_list_offset as usize + i * FRAME_INFO_SIZE;
             out[entry..entry + 8].copy_from_slice(&fifo_data_offset.to_le_bytes());
-            out[entry + 8..entry + 12].copy_from_slice(&(frame.fifo_data.len() as u32).to_le_bytes());
+            out[entry + 8..entry + 12]
+                .copy_from_slice(&(frame.fifo_data.len() as u32).to_le_bytes());
             out[entry + 12..entry + 16].copy_from_slice(&frame.fifo_start.to_le_bytes());
             out[entry + 16..entry + 20].copy_from_slice(&frame.fifo_end.to_le_bytes());
             out[entry + 20..entry + 28].copy_from_slice(&updates_offset.to_le_bytes());
-            out[entry + 28..entry + 32].copy_from_slice(&(frame.memory_updates.len() as u32).to_le_bytes());
+            out[entry + 28..entry + 32]
+                .copy_from_slice(&(frame.memory_updates.len() as u32).to_le_bytes());
         }
 
         let mut h = HeaderWriter::new(&mut out);
@@ -308,7 +317,12 @@ fn append_u32_slice(out: &mut Vec<u8>, values: &[u32], count: usize) -> u64 {
     offset
 }
 
-fn read_u32_section(bytes: &[u8], offset: u64, count: usize, dst: &mut [u32]) -> Result<(), DffError> {
+fn read_u32_section(
+    bytes: &[u8],
+    offset: u64,
+    count: usize,
+    dst: &mut [u32],
+) -> Result<(), DffError> {
     let n = count.min(dst.len());
     let src = self::slice_at(bytes, offset, n * 4)?;
     for (i, chunk) in src.chunks_exact(4).enumerate() {
@@ -362,7 +376,10 @@ struct Reader<'a> {
 
 impl<'a> Reader<'a> {
     fn bytes(&mut self, n: usize) -> Result<&'a [u8], DffError> {
-        let s = self.bytes.get(self.pos..self.pos + n).ok_or(DffError::Truncated)?;
+        let s = self
+            .bytes
+            .get(self.pos..self.pos + n)
+            .ok_or(DffError::Truncated)?;
         self.pos += n;
         Ok(s)
     }

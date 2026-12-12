@@ -60,7 +60,11 @@ fn decode_area(data: &[u8]) -> Option<String> {
 }
 
 pub fn ensure_title_dirs(root: &Path, title_id: u64) {
-    let title_dir = root.join(format!("title/{:08x}/{:08x}", (title_id >> 32) as u32, title_id as u32));
+    let title_dir = root.join(format!(
+        "title/{:08x}/{:08x}",
+        (title_id >> 32) as u32,
+        title_id as u32
+    ));
 
     for sub in ["content", "data"] {
         let path = title_dir.join(sub);
@@ -97,8 +101,12 @@ pub fn ensure_wc24_files(root: &Path) {
             self::be_words(0x3200, &[0x57634673, 2, 0x150])
         }),
         ("nwc24dl.bin", self::wc24_dl),
-        ("mbox/wc24send.ctl", || self::wc24_ctl(0x4000, 127, 0x200000)),
-        ("mbox/wc24recv.ctl", || self::wc24_ctl(0x8000, 255, 0x700000)),
+        ("mbox/wc24send.ctl", || {
+            self::wc24_ctl(0x4000, 127, 0x200000)
+        }),
+        ("mbox/wc24recv.ctl", || {
+            self::wc24_ctl(0x8000, 255, 0x700000)
+        }),
         ("mbox/wc24send.mbx", || self::wc24_mbx(0x200000)),
         ("mbox/wc24recv.mbx", || self::wc24_mbx(0x700000)),
     ];
