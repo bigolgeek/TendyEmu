@@ -1065,6 +1065,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "tendy-vb"
+version = "0.3.0"
+
+[[package]]
 name = "tendyemu"
 version = "0.3.0"
 dependencies = [
