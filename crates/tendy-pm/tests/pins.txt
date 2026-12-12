@@ -1,0 +1,7 @@
+# Pokemon Mini frame pins (`04-pokemon-mini.md` §8.3): `name frames checksum`.
+#
+# FNV-1a 64 over the 768-byte packed LCD bitmap after the given number of 72 Hz refreshes. The
+# scene is `pinned_scene` in tests/prc.rs, built from RAM only: a 12x16 tile map of three
+# patterns and two sprites, one of them y-flipped. A change is a picture change and needs its own
+# issue; the example-ROM pins the spec asks for stay manual tests until their ROMs can ship.
+synthetic_tile_map_and_sprites 600 2c7cd3761abd7611
