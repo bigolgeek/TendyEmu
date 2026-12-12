@@ -1,17 +1,45 @@
-//! The V810 bus, as far as S2 needs it: the Game Pak ROM window and the reset fetch
-//! (`02-virtual-boy.md` §4).
+//! The V810 bus (`02-virtual-boy.md` §2): the top mirror, the ROM window, WRAM and its power-on
+//! sequence, and the on-chip hardware block.
 //!
-//! S3 adds WRAM and its start-up sequence, the VIP, the VSU and the timer, each with its
-//! interrupt. Until then everything outside the ROM window reads as open bus (zero) and
-//! ignores writes, which is enough to boot a cartridge and run hand-assembled programs.
+//! S3 fills in the address map's two working parts: WRAM, 64 KiB at `0x05000000` and mirrored
+//! across its 16 MiB window, with the documented start-up requirement (§4) of 200 µs of settle
+//! time and eight dummy reads before the first store lands; and the timer in the hardware block.
+//! The VIP (`0x00`), VSU (`0x01`), Game Pak RAM (`0x06`) and the pad's serial registers arrive
+//! with S4, S7 and S8, and read as open bus (zero) until then.
+
+use crate::{hardware::Hardware, v810::interrupt::InterruptRequest};
 
 /// The top five address bits are not decoded; the CPU mirrors the 128 MiB bus into them.
 const BUS_MASK: u32 = 0x07FF_FFFF;
+
+/// WRAM's window: 64 KiB at `0x05000000`, mirrored across `0x05000000`-`0x05FFFFFF` by masking
+/// bits 16-23 (§2).
+pub const WRAM_START: u32 = 0x0500_0000;
+const WRAM_BYTES: usize = 0x1_0000;
+const WRAM_WORD_MASK: usize = WRAM_BYTES / 2 - 1;
+
+/// The hardware block at `0x02000000`; its register block repeats every `0x40` bytes (§2).
+const HARDWARE_START: u32 = 0x0200_0000;
+const HARDWARE_MASK: u32 = 0x3F;
+
+/// WRAM's pseudostatic RAM needs 200 µs after power-on before it may be accessed (§4): 4,000
+/// cycles of the 20 MHz clock.
+pub const WRAM_SETTLE_CYCLES: usize = 200 * crate::CYCLES_PER_US;
+/// And the start-up sequence owes eight dummy reads before the first store lands (§4).
+const WRAM_DUMMY_READS: u8 = 8;
 
 pub struct Bus {
     rom: Box<[u8]>,
     /// Word address mask: the image is mirrored across the 16 MiB window by its own size.
     rom_word_mask: usize,
+
+    wram: Box<[u8; WRAM_BYTES]>,
+    /// Cycles of the 200 µs settle still to run; zero once WRAM may be accessed.
+    wram_settle: usize,
+    /// The eight dummy reads the start-up sequence owes before the first store may land.
+    wram_dummy_reads: u8,
+
+    hardware: Hardware,
 }
 
 impl Bus {
@@ -25,6 +53,10 @@ impl Bus {
         Bus {
             rom_word_mask: rom.len() / 2 - 1,
             rom: rom.into_boxed_slice(),
+            wram: Box::new([0; WRAM_BYTES]),
+            wram_settle: WRAM_SETTLE_CYCLES,
+            wram_dummy_reads: WRAM_DUMMY_READS,
+            hardware: Hardware::new(),
         }
     }
 
@@ -35,9 +67,26 @@ impl Bus {
     }
 
     pub fn get_u16(&mut self, address: u32) -> u16 {
-        match address & BUS_MASK {
-            0x0700_0000..=0x07FF_FFFF => self.get_rom((address & BUS_MASK) >> 1),
+        let address = address & BUS_MASK;
+
+        match address {
+            HARDWARE_START..=0x02FF_FFFF => self.hardware.get((address & HARDWARE_MASK) as u8),
+            WRAM_START..=0x05FF_FFFF => self.read_wram_word(address),
+            0x0700_0000..=0x07FF_FFFF => self.get_rom(address >> 1),
             _ => 0,
+        }
+    }
+
+    /// A byte read, the width the hardware block is specified in (§2).
+    pub fn get_u8(&mut self, address: u32) -> u8 {
+        let address = address & BUS_MASK;
+
+        match address {
+            WRAM_START..=0x05FF_FFFF => {
+                self.count_wram_read();
+                self.wram[(address as usize) & (WRAM_BYTES - 1)]
+            }
+            _ => (self.get_u16(address) >> ((address & 1) * 8)) as u8,
         }
     }
 
@@ -48,8 +97,17 @@ impl Bus {
         (upper << 16) | lower
     }
 
-    pub fn set_u16(&mut self, _address: u32, _value: u16) {
-        // ROM writes are ignored; the rest of the map arrives in S3.
+    pub fn set_u16(&mut self, address: u32, value: u16) {
+        let address = address & BUS_MASK;
+
+        match address {
+            HARDWARE_START..=0x02FF_FFFF => {
+                self.hardware.set((address & HARDWARE_MASK) as u8, value);
+            }
+            WRAM_START..=0x05FF_FFFF => self.write_wram_word(address, value),
+            // ROM writes, and the regions that arrive with later slices, are ignored.
+            _ => {}
+        }
     }
 
     pub fn set_u32(&mut self, address: u32, value: u32) {
@@ -61,6 +119,13 @@ impl Bus {
     }
 
     pub fn set_u8(&mut self, address: u32, value: u8) {
+        let address = address & BUS_MASK;
+
+        if matches!(address, WRAM_START..=0x05FF_FFFF) {
+            self.write_wram_byte(address, value);
+            return;
+        }
+
         let existing_word = self.get_u16(address);
 
         let output_word = match address & 0x1 {
@@ -70,6 +135,58 @@ impl Bus {
         };
 
         self.set_u16(address, output_word);
+    }
+
+    /// Advance the clock-driven devices by the cycles an instruction took, and return the
+    /// interrupt one of them raised (`02-virtual-boy.md` §2).
+    ///
+    /// The timer is S3's only source; the VIP's and the pad's lines arrive with their slices.
+    pub fn step(&mut self, cycles: usize) -> Option<InterruptRequest> {
+        self.wram_settle = self.wram_settle.saturating_sub(cycles);
+
+        if self.hardware.step(cycles) {
+            Some(InterruptRequest::TimerZero)
+        } else {
+            None
+        }
+    }
+
+    /// A read before the settle has finished does not count as one of the eight: the RAM is not
+    /// accessible yet (§4).
+    fn count_wram_read(&mut self) {
+        if self.wram_settle == 0 && self.wram_dummy_reads > 0 {
+            self.wram_dummy_reads -= 1;
+        }
+    }
+
+    fn read_wram_word(&mut self, address: u32) -> u16 {
+        self.count_wram_read();
+
+        let at = (address as usize >> 1) & WRAM_WORD_MASK;
+        u16::from_le_bytes([self.wram[at * 2], self.wram[at * 2 + 1]])
+    }
+
+    /// A store that arrives before the 200 µs wait and the eight reads are done is lost, the
+    /// behaviour §4 asks the core to model.
+    fn wram_ready(&self) -> bool {
+        self.wram_settle == 0 && self.wram_dummy_reads == 0
+    }
+
+    fn write_wram_word(&mut self, address: u32, value: u16) {
+        if !self.wram_ready() {
+            return;
+        }
+
+        let at = ((address as usize >> 1) & WRAM_WORD_MASK) * 2;
+        self.wram[at..at + 2].copy_from_slice(&value.to_le_bytes());
+    }
+
+    fn write_wram_byte(&mut self, address: u32, value: u8) {
+        if !self.wram_ready() {
+            return;
+        }
+
+        self.wram[(address as usize) & (WRAM_BYTES - 1)] = value;
     }
 }
 
