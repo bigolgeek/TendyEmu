@@ -4,7 +4,8 @@
 //! V810 interpreter, its 1 KiB instruction cache and the exception model (`02-virtual-boy.md`
 //! §2, §4). S3 fills in the bus: 64 KiB of WRAM with its documented power-on sequence, the
 //! on-chip timer and the interrupt line it raises. S4 adds the VIP: frame buffers, worlds,
-//! background maps and shades. S6 composes the two eye buffers into the boundary frame
+//! background maps and shades. S5 adds the VIP's affine worlds, its objects and the column
+//! tables' per-column brightness. S6 composes the two eye buffers into the boundary frame
 //! ([`stereo`]). S7 adds the VSU, the six-channel sound unit (§2, §5). S8 adds the Double-Grip
 //! pad and the Game Pak's 8 KiB battery RAM. The state module follows in a later slice, once its
 //! port is attributed in `docs/ports.txt` (`02-virtual-boy.md` §11).
