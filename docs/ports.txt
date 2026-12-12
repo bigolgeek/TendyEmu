@@ -103,3 +103,7 @@ crates/tendy-nds/src/gpu/three_d.rs | ported | NooDS | GPL-3.0-or-later | 4cb143
 # The per-game save-chip table, vendored as data rather than code: one row per game code, ROM size
 # and save type, with the MIT notice the table was relicensed under (DS.S4).
 crates/tendy-nds/data | vendored | SkyEmu | MIT | e339dc73ef72f2a941c2d75b288ef90c47ecbcbf | src/nds_rom_database.h
+# The GameCube core, vendored whole at one pinned commit (GC.S2): a Rust GameCube/Wii emulator kept
+# out of the workspace by `exclude`, with its own crates, Dolphin's free DSP ROM and its edits
+# recorded in the tree's README. One directory, one census row.
+crates/tendy-gc/vendor | vendored | gecko | GPL-3.0-only | 7064036155fae1f067a2ead55b57820e4cbfed7f | crates/ submodules/
