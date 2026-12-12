@@ -81,7 +81,11 @@ impl From<StateError> for StateRefusal {
 fn disk_name(id: Option<[u8; 4]>) -> String {
     match id {
         None => "no disk".to_string(),
-        Some(id) if id.iter().all(|byte| byte.is_ascii_graphic() || *byte == b' ') => {
+        Some(id)
+            if id
+                .iter()
+                .all(|byte| byte.is_ascii_graphic() || *byte == b' ') =>
+        {
             format!("\"{}\"", String::from_utf8_lossy(&id))
         }
         Some(id) => format!(

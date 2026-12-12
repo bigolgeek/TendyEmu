@@ -1982,7 +1982,10 @@ impl App {
         let (Some(system), Some(rom)) = (self.system, self.rom.clone()) else {
             return;
         };
-        if let Some(body) = self.machine.as_mut().and_then(|machine| machine.disk_body())
+        if let Some(body) = self
+            .machine
+            .as_mut()
+            .and_then(|machine| machine.disk_body())
             && let Err(why) = battery::write_with_ext(&self.paths, system, &rom, "ndd", &body)
         {
             self.show_notice(format!("disk not written: {why}"), true);

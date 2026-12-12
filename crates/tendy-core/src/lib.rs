@@ -693,7 +693,8 @@ pub trait Machine: Any {
     ///
     /// The disk is external media: a frontend writes this into its save folder and leaves the image
     /// the player opened alone. Taking it clears the core's dirty flag, so a second call in the
-    /// same frame is free.
+    /// same frame is free. A frontend takes it before a save state, so a state restored after the
+    /// saved image is reopened meets the blocks the drive wrote (§4.6).
     fn disk_body(&mut self) -> Option<Vec<u8>> {
         None
     }

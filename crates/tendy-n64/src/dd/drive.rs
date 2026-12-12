@@ -81,9 +81,6 @@ pub const ASIC_ID: u32 = 0x0500_0540;
 /// The drive's own EEPROM, `$1C`/`$1D`'s store: 128 bytes beside the disk (`01-addons.md` §4.2).
 pub const EEPROM_BYTES: usize = 0x80;
 
-/// Where the H8's kilobyte of RAM sits in the address space the debug window (`$30`-`$32`) pokes.
-const DEBUG_RAM_BASE: u16 = 0xFB80;
-
 /// The first track of each physical zone on a head (`trackPhysicalTable`), from the outside in.
 /// ares keeps the same eight entries and loops over the first seven, because the eighth zone has
 /// no successor to bound it; the last entry is what tells that final zone apart.
@@ -475,7 +472,8 @@ pub struct Drive {
     eeprom: [u8; EEPROM_BYTES],
     /// The debug window's address (`$30`), in the H8's own address space.
     mem_addr: u16,
-    /// The H8's kilobyte of RAM, which is all of that space this model keeps.
+    /// The H8's on-chip RAM — a kilobyte on a development drive, half that on retail — which is
+    /// all of that space this model keeps.
     mem: [u8; 0x400],
     now: u64,
     timers: Timers,
@@ -1097,19 +1095,32 @@ impl Drive {
     }
 
     /// One byte of the drive's own address space, as the debug window (`$31`) sees it: the H8's
-    /// kilobyte of RAM answers, and zero stands in for the ROM and registers this model has no
-    /// copy of.
+    /// on-chip RAM answers, and zero stands in for the ROM and registers this model has no copy of.
     fn debug_byte(&self, address: u16) -> u8 {
-        self.mem
-            .get(usize::from(address.wrapping_sub(DEBUG_RAM_BASE)))
-            .copied()
-            .unwrap_or(0)
+        let (base, len) = self.debug_ram();
+        match usize::from(address.wrapping_sub(base)) {
+            offset if offset < len => self.mem[offset],
+            _ => 0,
+        }
     }
 
     /// Writes one byte of that space (`$32`); an address outside the RAM is dropped.
     fn debug_write(&mut self, address: u16, value: u8) {
-        if let Some(byte) = self.mem.get_mut(usize::from(address.wrapping_sub(DEBUG_RAM_BASE))) {
-            *byte = value;
+        let (base, len) = self.debug_ram();
+        let offset = usize::from(address.wrapping_sub(base));
+        if offset < len {
+            self.mem[offset] = value;
+        }
+    }
+
+    /// Where the fitted H8's on-chip RAM sits, the range the debug window pokes: the development
+    /// drive's H8/3294 has a kilobyte at `$FB80`, the retail drive's H8/3292 half one at `$FD80`
+    /// (H8/3297 series hardware manual §13.1). `ASIC_ID_REG` says which chip is fitted.
+    fn debug_ram(&self) -> (u16, usize) {
+        if self.io.id == 4 {
+            (0xFB80, 0x400)
+        } else {
+            (0xFD80, 0x200)
         }
     }
 
@@ -1353,7 +1364,12 @@ impl Drive {
         w.bool(self.irq_bm);
         w.bool(self.seeking);
         w.bytes(&self.rtc.ram);
-        for at in [self.timers.mecha, self.timers.bm, self.timers.motor, self.timers.clock] {
+        for at in [
+            self.timers.mecha,
+            self.timers.bm,
+            self.timers.motor,
+            self.timers.clock,
+        ] {
             w.bool(at.is_some());
             w.u64(at.unwrap_or(0));
         }

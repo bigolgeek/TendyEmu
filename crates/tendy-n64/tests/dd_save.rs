@@ -6,8 +6,8 @@
 //! synthetic images, taken once, so a geometry change that moves a block shows up as a pin failure.
 
 use tendy_n64::dd::drive::{
-    ASIC_BM_CTL_STATUS, ASIC_CMD_STATUS, ASIC_CUR_TK, ASIC_DATA, ASIC_HOST_SECBYTE, Command, Drive,
-    EEPROM_BYTES,
+    ASIC_BM_CTL_STATUS, ASIC_CMD_STATUS, ASIC_CUR_TK, ASIC_DATA, ASIC_HOST_SECBYTE, ASIC_ID,
+    Command, Drive, EEPROM_BYTES,
 };
 use tendy_n64::dd::{
     BLOCKS, MASTER_BYTES, MASTER_HEADER, RAM_START, RETAIL_BYTES, SECTORS_PER_BLOCK, retail_offsets,
@@ -141,19 +141,79 @@ fn write_ram_sector(drive: &mut Drive, track: u16, value: u8) {
 /// SHA-256, in the test file so the pins need no dependency.
 fn sha256(bytes: &[u8]) -> [u8; 32] {
     const K: [u32; 64] = [
-        0x428a_2f98, 0x7137_4491, 0xb5c0_fbcf, 0xe9b5_dba5, 0x3956_c25b, 0x59f1_11f1, 0x923f_82a4,
-        0xab1c_5ed5, 0xd807_aa98, 0x1283_5b01, 0x2431_85be, 0x550c_7dc3, 0x72be_5d74, 0x80de_b1fe,
-        0x9bdc_06a7, 0xc19b_f174, 0xe49b_69c1, 0xefbe_4786, 0x0fc1_9dc6, 0x240c_a1cc, 0x2de9_2c6f,
-        0x4a74_84aa, 0x5cb0_a9dc, 0x76f9_88da, 0x983e_5152, 0xa831_c66d, 0xb003_27c8, 0xbf59_7fc7,
-        0xc6e0_0bf3, 0xd5a7_9147, 0x06ca_6351, 0x1429_2967, 0x27b7_0a85, 0x2e1b_2138, 0x4d2c_6dfc,
-        0x5338_0d13, 0x650a_7354, 0x766a_0abb, 0x81c2_c92e, 0x9272_2c85, 0xa2bf_e8a1, 0xa81a_664b,
-        0xc24b_8b70, 0xc76c_51a3, 0xd192_e819, 0xd699_0624, 0xf40e_3585, 0x106a_a070, 0x19a4_c116,
-        0x1e37_6c08, 0x2748_774c, 0x34b0_bcb5, 0x391c_0cb3, 0x4ed8_aa4a, 0x5b9c_ca4f, 0x682e_6ff3,
-        0x748f_82ee, 0x78a5_636f, 0x84c8_7814, 0x8cc7_0208, 0x90be_fffa, 0xa450_6ceb, 0xbef9_a3f7,
+        0x428a_2f98,
+        0x7137_4491,
+        0xb5c0_fbcf,
+        0xe9b5_dba5,
+        0x3956_c25b,
+        0x59f1_11f1,
+        0x923f_82a4,
+        0xab1c_5ed5,
+        0xd807_aa98,
+        0x1283_5b01,
+        0x2431_85be,
+        0x550c_7dc3,
+        0x72be_5d74,
+        0x80de_b1fe,
+        0x9bdc_06a7,
+        0xc19b_f174,
+        0xe49b_69c1,
+        0xefbe_4786,
+        0x0fc1_9dc6,
+        0x240c_a1cc,
+        0x2de9_2c6f,
+        0x4a74_84aa,
+        0x5cb0_a9dc,
+        0x76f9_88da,
+        0x983e_5152,
+        0xa831_c66d,
+        0xb003_27c8,
+        0xbf59_7fc7,
+        0xc6e0_0bf3,
+        0xd5a7_9147,
+        0x06ca_6351,
+        0x1429_2967,
+        0x27b7_0a85,
+        0x2e1b_2138,
+        0x4d2c_6dfc,
+        0x5338_0d13,
+        0x650a_7354,
+        0x766a_0abb,
+        0x81c2_c92e,
+        0x9272_2c85,
+        0xa2bf_e8a1,
+        0xa81a_664b,
+        0xc24b_8b70,
+        0xc76c_51a3,
+        0xd192_e819,
+        0xd699_0624,
+        0xf40e_3585,
+        0x106a_a070,
+        0x19a4_c116,
+        0x1e37_6c08,
+        0x2748_774c,
+        0x34b0_bcb5,
+        0x391c_0cb3,
+        0x4ed8_aa4a,
+        0x5b9c_ca4f,
+        0x682e_6ff3,
+        0x748f_82ee,
+        0x78a5_636f,
+        0x84c8_7814,
+        0x8cc7_0208,
+        0x90be_fffa,
+        0xa450_6ceb,
+        0xbef9_a3f7,
         0xc671_78f2,
     ];
     let mut state: [u32; 8] = [
-        0x6a09_e667, 0xbb67_ae85, 0x3c6e_f372, 0xa54f_f53a, 0x510e_527f, 0x9b05_688c, 0x1f83_d9ab,
+        0x6a09_e667,
+        0xbb67_ae85,
+        0x3c6e_f372,
+        0xa54f_f53a,
+        0x510e_527f,
+        0x9b05_688c,
+        0x1f83_d9ab,
         0x5be0_cd19,
     ];
     let mut message = bytes.to_vec();
@@ -325,7 +385,8 @@ fn a_ram_area_write_survives_the_save_and_reopen() {
     );
     assert_eq!(
         reopened.block(200).expect("a ROM block")[..2],
-        image()[retail_offsets(0).expect("offsets")[200]..retail_offsets(0).expect("offsets")[200] + 2],
+        image()[retail_offsets(0).expect("offsets")[200]
+            ..retail_offsets(0).expect("offsets")[200] + 2],
         "and the rest of the disk is the original's"
     );
 }
@@ -397,7 +458,11 @@ fn the_drive_eeprom_answers_the_hidden_commands() {
     let body = machine.battery_body().expect("the drive's EEPROM");
     assert_eq!(body.len(), EEPROM_BYTES);
     assert_eq!(body[0x10], 0x33);
-    assert!(machine.load_battery_body(&body, 0).expect("a 128-byte body"));
+    assert!(
+        machine
+            .load_battery_body(&body, 0)
+            .expect("a 128-byte body")
+    );
     assert_eq!(
         machine.bus.dd.expect("a drive").eeprom()[0x10],
         0x33,
@@ -412,14 +477,18 @@ fn the_drive_eeprom_answers_the_hidden_commands() {
     assert!(why.contains("128"), "the refusal names the length: {why}");
 }
 
-/// The memory commands reach the H8's kilobyte of RAM at `$FB80` and nothing else: `$30` points,
-/// `$32` stores, `$31` reads, and an address outside that kilobyte reads zero and drops the write
+/// The memory commands reach the H8's on-chip RAM and nothing else: `$30` points, `$32` stores,
+/// `$31` reads, and an address outside the chip's RAM reads zero and drops the write. The window
+/// follows `ASIC_ID_REG`: `$FD80` + 512 bytes on the retail drive's H8/3292, `$FB80` + 1 KiB on the
+/// development drive's H8/3294 (H8/3297 series manual §13.1).
 /// (`01-addons.md` §4.10, the hidden `$30`-`$32` pair).
 #[test]
 fn the_debug_memory_commands_reach_the_firmware_ram() {
+    // A retail drive fits the H8/3292: half a kilobyte at $FD80.
     let mut drive = drive_of(DdDisk::parse(image()).expect("a synthetic retail disk"));
+    assert_eq!(drive.read_half(ASIC_ID), 3, "a retail drive");
 
-    ask(&mut drive, Command::SetMemoryAddress, 0xFB80);
+    ask(&mut drive, Command::SetMemoryAddress, 0xFD80);
     ask(&mut drive, Command::WriteMemoryByte, 0x005A);
     assert_eq!(
         ask(&mut drive, Command::ReadMemoryByte, 0),
@@ -427,15 +496,37 @@ fn the_debug_memory_commands_reach_the_firmware_ram() {
         "the byte came back"
     );
 
-    ask(&mut drive, Command::SetMemoryAddress, 0xFBFF);
+    ask(&mut drive, Command::SetMemoryAddress, 0xFF7F);
     ask(&mut drive, Command::WriteMemoryByte, 0x00C3);
     assert_eq!(
         ask(&mut drive, Command::ReadMemoryByte, 0),
         0x00C3,
-        "the last byte of the RAM"
+        "the last byte of the retail RAM"
     );
 
-    // Outside it: the read answers zero and the write goes nowhere.
+    // The development drive fits the H8/3294: a kilobyte at $FB80, so the retail window is outside
+    // it and the low addresses answer instead.
+    drive.set_asic_id(4);
+    ask(&mut drive, Command::SetMemoryAddress, 0xFB80);
+    ask(&mut drive, Command::WriteMemoryByte, 0x0011);
+    assert_eq!(
+        ask(&mut drive, Command::ReadMemoryByte, 0),
+        0x0011,
+        "the first byte of the development RAM"
+    );
+    ask(&mut drive, Command::SetMemoryAddress, 0xFF7F);
+    ask(&mut drive, Command::WriteMemoryByte, 0x0022);
+    assert_eq!(
+        ask(&mut drive, Command::ReadMemoryByte, 0),
+        0x0022,
+        "both chips end at $FF7F"
+    );
+
+    // Back on a retail drive, $FB80 is outside the RAM: the read answers zero and the write goes
+    // nowhere, as at any address of the ROM this model has no copy of.
+    drive.set_asic_id(3);
+    ask(&mut drive, Command::SetMemoryAddress, 0xFB80);
+    assert_eq!(ask(&mut drive, Command::ReadMemoryByte, 0), 0);
     ask(&mut drive, Command::SetMemoryAddress, 0x0100);
     ask(&mut drive, Command::WriteMemoryByte, 0x00FF);
     assert_eq!(
@@ -526,13 +617,15 @@ fn a_state_carries_the_drive_and_the_save_carries_the_written_blocks() {
 #[test]
 fn a_state_taken_with_another_disk_is_refused_by_name() {
     let mut one = Machine::blank(tendy_n64::DEFAULT_RDRAM_BYTES);
-    one.bus
-        .attach_drive(Some(DdDisk::parse(image_named(0, b"DEMO")).expect("a disk")));
+    one.bus.attach_drive(Some(
+        DdDisk::parse(image_named(0, b"DEMO")).expect("a disk"),
+    ));
     let blob = one.save_state();
 
     let mut two = Machine::blank(tendy_n64::DEFAULT_RDRAM_BYTES);
-    two.bus
-        .attach_drive(Some(DdDisk::parse(image_named(0, b"OTHR")).expect("a disk")));
+    two.bus.attach_drive(Some(
+        DdDisk::parse(image_named(0, b"OTHR")).expect("a disk"),
+    ));
     let why = two.load_state(&blob).expect_err("another disk");
     let said = why.to_string();
     assert!(said.contains("DEMO"), "the state's disk: {said}");

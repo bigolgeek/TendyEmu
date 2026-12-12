@@ -534,10 +534,10 @@ impl Disk {
     /// the disk is the one piece of media that stays outside it (`§4.4`).
     pub fn signature(&self) -> u64 {
         let mut hash = 0xcbf2_9ce4_8422_2325u64;
-        let bytes = self
-            .id()
-            .into_iter()
-            .chain([self.disk_type(), u8::from(self.system.region.is_development())]);
+        let bytes = self.id().into_iter().chain([
+            self.disk_type(),
+            u8::from(self.system.region.is_development()),
+        ]);
         for byte in bytes {
             hash ^= u64::from(byte);
             hash = hash.wrapping_mul(0x0000_0100_0000_01B3);
