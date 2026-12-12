@@ -1,0 +1,1098 @@
+//! The memory map both CPUs see, the shared WRAM window and the I/O page this slice answers.
+//!
+//! GBATEK, *DS Memory Maps*: one [`Bus`] holds the whole machine and [`Bus::set_side`] picks which
+//! CPU's map the next step runs in. Both CPUs see main RAM (4 MiB at `$02000000`, mirrored through
+//! a 16 MiB window), the shared WRAM window at `$03000000` (whose two 16 KiB halves `WRAMCNT`
+//! hands to the CPUs), the ARM7's own 64 KiB at `$03800000`, their own 4 KiB I/O page at
+//! `$04000000`, palettes at `$05000000`, VRAM at `$06000000`, OAM at `$07000000`, and a BIOS window
+//! ($FFFF0000 on the ARM9, $00000000 on the ARM7) with no bytes in it yet — the BIOS is HLE and a
+//! later slice.
+//!
+//! **An address a map does not name reads zero and ignores writes.** That is what GBATEK says
+//! undefined I/O ports do, and it is the only answer that cannot fault: a game probing a register
+//! this slice has not built yet sees "nothing there" instead of a panic. Valid regions inside a
+//! 16 MiB block are mirrored through the rest of the block (TCM and BIOS excepted), which is why
+//! every region below masks its index.
+//!
+//! **The I/O page is per CPU.** Both CPUs' registers live at the same addresses and are different
+//! registers, so each side has its own 4 KiB page. Shared state — the IPC FIFOs, the shared WRAM,
+//! the ARM9's debug text — is not in a page; it lives once, here.
+//!
+//! **Reads the hardware computes** (a timer's counter, the IPC FIFO's status bits, the other CPU's
+//! `IPCSYNC` nibble) are answered from live state and never from the page. Everything else in the
+//! page is storage, so a register this slice does not interpret at least reads back what was
+//! written.
+
+use tendy_arm::{Bus as ArmBus, Cpu};
+
+use crate::debug_text::{self, DebugText};
+use crate::dma::{self, Dma};
+use crate::ipc::{self, Ipc};
+use crate::irq;
+use crate::timers::Timers;
+
+/// Where main RAM starts in both maps.
+pub const MAIN_RAM_BASE: u32 = 0x0200_0000;
+/// How much main RAM there is.
+pub const MAIN_RAM_BYTES: usize = 4 * 1024 * 1024;
+/// How far the main-RAM window runs: 16 MiB, so the 4 MiB of RAM answers four times.
+pub const MAIN_RAM_WINDOW: u32 = 0x0100_0000;
+/// Where the ARM7's own work RAM starts.
+pub const WRAM7_BASE: u32 = 0x0380_0000;
+/// How much work RAM the ARM7 has.
+pub const WRAM7_BYTES: usize = 64 * 1024;
+/// Where the shared WRAM window starts in both maps.
+pub const SHARED_BASE: u32 = 0x0300_0000;
+/// How much WRAM the two CPUs share.
+pub const SHARED_BYTES: usize = 32 * 1024;
+/// The palette RAM's size; the ARM9 sees it at `$05000000`.
+pub const PALETTE_BYTES: usize = 2 * 1024;
+/// The LCDC VRAM's size; the ARM9 sees it at `$06000000`.
+pub const VRAM_BYTES: usize = 656 * 1024;
+/// The object attribute memory's size; the ARM9 sees it at `$07000000`.
+pub const OAM_BYTES: usize = 2 * 1024;
+/// Where the I/O page's window starts in both maps.
+pub const IO_BASE: u32 = 0x0400_0000;
+/// The mask from an I/O address to its offset in the 4 KiB page.
+pub const IO_MASK: u32 = 0x0FFF;
+/// `IPCFIFORECV`: the ARM7's and the ARM9's receive port, outside the I/O page.
+pub const FIFO_RECV: u32 = 0x0410_0000;
+
+/// `IPCSYNC`'s offset in the I/O page.
+pub const IPCSYNC: usize = 0x180;
+/// `IPCFIFOCNT`'s offset.
+pub const IPCFIFOCNT: usize = 0x184;
+/// `IPCFIFOSEND`'s offset.
+pub const IPCFIFOSEND: usize = 0x188;
+/// `WRAMCNT`'s offset on the ARM9's page.
+pub const WRAMCNT: usize = 0x247;
+/// `HALTCNT`'s offset on the ARM7's page.
+pub const HALTCNT: usize = 0x301;
+/// `IE`'s offset: 32 bits, one per request.
+pub const IE: usize = 0x210;
+/// `IF`'s offset: 32 bits, write a 1 to acknowledge.
+pub const IF: usize = 0x214;
+/// `IME`'s offset: bit 0 is the master enable.
+pub const IME: usize = 0x208;
+
+/// Which CPU's map a step runs in. The two CPUs' registers sit at the same addresses and are
+/// different registers, so this is the switch between two views of one machine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Arm9,
+    Arm7,
+}
+
+impl Side {
+    /// Both CPUs, the ARM9 first — the order frame events happen in.
+    pub const BOTH: [Side; 2] = [Side::Arm9, Side::Arm7];
+
+    /// The index for the two-element arrays that hold one of something per CPU.
+    pub fn index(self) -> usize {
+        match self {
+            Side::Arm9 => 0,
+            Side::Arm7 => 1,
+        }
+    }
+
+    /// The CPU on the other side of the IPC registers.
+    pub fn other(self) -> Side {
+        match self {
+            Side::Arm9 => Side::Arm7,
+            Side::Arm7 => Side::Arm9,
+        }
+    }
+}
+
+/// A little-endian read of `width` bytes from `index` in `buffer`, wrapping at the buffer's end so a
+/// mirrored region answers past its own size.
+fn bytes(buffer: &[u8], index: usize, width: u32) -> u32 {
+    let width = width as usize;
+    let mut value = 0;
+    if index + width <= buffer.len() {
+        for (offset, byte) in buffer[index..index + width].iter().enumerate() {
+            value |= u32::from(*byte) << (8 * offset);
+        }
+        return value;
+    }
+    for offset in 0..width {
+        value |= u32::from(buffer[(index + offset) % buffer.len()]) << (8 * offset);
+    }
+    value
+}
+
+/// A little-endian write of `width` bytes at `index` in `buffer`, wrapping like [`bytes`].
+fn put_bytes(buffer: &mut [u8], index: usize, width: u32, value: u32) {
+    let width = width as usize;
+    let len = buffer.len();
+    for offset in 0..width {
+        buffer[(index + offset) % len] = (value >> (8 * offset)) as u8;
+    }
+}
+
+/// The whole machine as the two CPUs address it: memory, the two I/O pages and the shared state
+/// between them.
+pub struct Bus {
+    /// The map the next read, write or fetch runs in.
+    side: Side,
+    ram: Box<[u8]>,
+    wram7: Box<[u8]>,
+    shared: Box<[u8]>,
+    palette: Box<[u8]>,
+    vram: Box<[u8]>,
+    oam: Box<[u8]>,
+    /// Each CPU's 4 KiB of registers.
+    io: [Box<[u8]>; 2],
+    timers: [Timers; 2],
+    dma: [Dma; 2],
+    ipc: Ipc,
+    text: DebugText,
+    /// Set by a write to the ARM7's `HALTCNT`; cleared when the core takes it.
+    halt_request: bool,
+    /// The ARM9's clock cycles since the machine started, for the debug clock port.
+    cycles: u64,
+    /// True while a DMA transfer is walking, so a transfer that programs another cannot recurse.
+    dma_active: bool,
+}
+
+impl Default for Bus {
+    fn default() -> Self {
+        Bus::new()
+    }
+}
+
+impl Bus {
+    /// A machine with zeroed RAM, no shared WRAM allocated to either CPU (mapping 0) and every
+    /// register at its power-on value.
+    pub fn new() -> Bus {
+        Bus {
+            side: Side::Arm9,
+            ram: vec![0; MAIN_RAM_BYTES].into_boxed_slice(),
+            wram7: vec![0; WRAM7_BYTES].into_boxed_slice(),
+            shared: vec![0; SHARED_BYTES].into_boxed_slice(),
+            palette: vec![0; PALETTE_BYTES].into_boxed_slice(),
+            vram: vec![0; VRAM_BYTES].into_boxed_slice(),
+            oam: vec![0; OAM_BYTES].into_boxed_slice(),
+            io: [
+                vec![0; IO_MASK as usize + 1].into_boxed_slice(),
+                vec![0; IO_MASK as usize + 1].into_boxed_slice(),
+            ],
+            timers: [Timers::new(); 2],
+            dma: [Dma::new(); 2],
+            ipc: Ipc::new(),
+            text: DebugText::new(),
+            halt_request: false,
+            cycles: 0,
+            dma_active: false,
+        }
+    }
+
+    /// Choose the map the next access runs in.
+    pub fn set_side(&mut self, side: Side) {
+        self.side = side;
+    }
+
+    /// The map the next access runs in.
+    pub fn side(&self) -> Side {
+        self.side
+    }
+
+    pub fn main_ram(&self) -> &[u8] {
+        &self.ram
+    }
+
+    pub fn main_ram_mut(&mut self) -> &mut [u8] {
+        &mut self.ram
+    }
+
+    /// The ARM7's own work RAM, then the shared 32 KiB, as one slice for the save container.
+    pub fn wram(&self) -> (&[u8], &[u8]) {
+        (&self.wram7, &self.shared)
+    }
+
+    pub fn wram_mut(&mut self) -> (&mut [u8], &mut [u8]) {
+        (&mut self.wram7, &mut self.shared)
+    }
+
+    /// One CPU's 4 KiB page, for the save container.
+    pub fn io_page(&self, side: Side) -> &[u8] {
+        &self.io[side.index()]
+    }
+
+    fn page(&self, side: Side) -> &[u8] {
+        &self.io[side.index()]
+    }
+
+    fn page_mut(&mut self, side: Side) -> &mut [u8] {
+        &mut self.io[side.index()]
+    }
+
+    fn page_u16(&self, side: Side, offset: usize) -> u16 {
+        u16::from_le_bytes([self.page(side)[offset], self.page(side)[offset + 1]])
+    }
+
+    fn page_u32(&self, side: Side, offset: usize) -> u32 {
+        let page = self.page(side);
+        u32::from_le_bytes([
+            page[offset],
+            page[offset + 1],
+            page[offset + 2],
+            page[offset + 3],
+        ])
+    }
+
+    fn set_page_u16(&mut self, side: Side, offset: usize, value: u16) {
+        self.page_mut(side)[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
+    }
+
+    fn set_page_u32(&mut self, side: Side, offset: usize, value: u32) {
+        self.page_mut(side)[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    }
+
+    /// The shared-WRAM mapping: bits 0-1 of `WRAMCNT`, `0 = 32K/0K`, `1 = 2nd 16K/1st 16K`,
+    /// `2 = 1st 16K/2nd 16K`, `3 = 0K/32K` (ARM9 first, ARM7 second).
+    pub fn wramcnt(&self) -> u8 {
+        self.page(Side::Arm9)[WRAMCNT] & 3
+    }
+
+    /// Where the shared window's address lands in the 32 KiB, or `None` when this CPU has none of
+    /// it — which the ARM7 turns into a mirror of its own work RAM and the ARM9 into nothing.
+    fn shared_index(&self, addr: u32) -> Option<usize> {
+        let offset = (addr - SHARED_BASE) as usize;
+        let half = SHARED_BYTES / 2;
+        let (base, len) = match (self.side, self.wramcnt()) {
+            (Side::Arm9, 0) => (0, SHARED_BYTES),
+            (Side::Arm9, 1) => (half, half),
+            (Side::Arm9, 2) => (0, half),
+            (Side::Arm9, _) => return None,
+            (Side::Arm7, 0) => return None,
+            (Side::Arm7, 1) => (0, half),
+            (Side::Arm7, 2) => (half, half),
+            (Side::Arm7, _) => (0, SHARED_BYTES),
+        };
+        Some(base + offset % len)
+    }
+
+    /// True when `addr` is in the shared window of this CPU's map.
+    fn in_shared_window(&self, addr: u32) -> bool {
+        match self.side {
+            Side::Arm9 => (SHARED_BASE..SHARED_BASE + 0x0100_0000).contains(&addr),
+            Side::Arm7 => (SHARED_BASE..WRAM7_BASE).contains(&addr),
+        }
+    }
+
+    /// A read of `width` bytes that always lands somewhere: `None` means the map names nothing.
+    fn region_read(&mut self, addr: u32, width: u32) -> Option<u32> {
+        if (MAIN_RAM_BASE..MAIN_RAM_BASE + MAIN_RAM_WINDOW).contains(&addr) {
+            let index = (addr - MAIN_RAM_BASE) as usize & (MAIN_RAM_BYTES - 1);
+            return Some(bytes(&self.ram, index, width));
+        }
+        if self.in_shared_window(addr) {
+            if let Some(index) = self.shared_index(addr) {
+                return Some(bytes(&self.shared, index, width));
+            }
+            // "When the ARM7 has 0K, the ARM7's shared window mirrors its own work RAM."
+            if self.side == Side::Arm7 {
+                let index = (addr - SHARED_BASE) as usize & (WRAM7_BYTES - 1);
+                return Some(bytes(&self.wram7, index, width));
+            }
+            return Some(0);
+        }
+        if self.side == Side::Arm7 && (WRAM7_BASE..WRAM7_BASE + 0x0080_0000).contains(&addr) {
+            let index = (addr - WRAM7_BASE) as usize & (WRAM7_BYTES - 1);
+            return Some(bytes(&self.wram7, index, width));
+        }
+        if (FIFO_RECV..FIFO_RECV + 4).contains(&addr) {
+            return Some(self.fifo_recv(addr - FIFO_RECV, width));
+        }
+        if (IO_BASE..IO_BASE + 0x0100_0000).contains(&addr) {
+            return Some(self.io_read(addr, width));
+        }
+        if (0x0500_0000..0x0600_0000).contains(&addr) {
+            let index = (addr - 0x0500_0000) as usize & (PALETTE_BYTES - 1);
+            return Some(bytes(&self.palette, index, width));
+        }
+        if (0x0600_0000..0x0700_0000).contains(&addr) {
+            if self.side == Side::Arm9 {
+                let index = (addr - 0x0600_0000) as usize % VRAM_BYTES;
+                return Some(bytes(&self.vram, index, width));
+            }
+            return Some(0);
+        }
+        if (0x0700_0000..0x0800_0000).contains(&addr) {
+            let index = (addr - 0x0700_0000) as usize & (OAM_BYTES - 1);
+            return Some(bytes(&self.oam, index, width));
+        }
+        None
+    }
+
+    /// A write of `width` bytes; false when the map names nothing at `addr`.
+    fn region_write(&mut self, addr: u32, width: u32, value: u32) -> bool {
+        if (MAIN_RAM_BASE..MAIN_RAM_BASE + MAIN_RAM_WINDOW).contains(&addr) {
+            let index = (addr - MAIN_RAM_BASE) as usize & (MAIN_RAM_BYTES - 1);
+            put_bytes(&mut self.ram, index, width, value);
+            return true;
+        }
+        if self.in_shared_window(addr) {
+            if let Some(index) = self.shared_index(addr) {
+                put_bytes(&mut self.shared, index, width, value);
+            } else if self.side == Side::Arm7 {
+                let index = (addr - SHARED_BASE) as usize & (WRAM7_BYTES - 1);
+                put_bytes(&mut self.wram7, index, width, value);
+            }
+            return true;
+        }
+        if self.side == Side::Arm7 && (WRAM7_BASE..WRAM7_BASE + 0x0080_0000).contains(&addr) {
+            let index = (addr - WRAM7_BASE) as usize & (WRAM7_BYTES - 1);
+            put_bytes(&mut self.wram7, index, width, value);
+            return true;
+        }
+        if (IO_BASE..IO_BASE + 0x0100_0000).contains(&addr) {
+            self.io_write(addr, width, value);
+            return true;
+        }
+        if (0x0500_0000..0x0600_0000).contains(&addr) {
+            let index = (addr - 0x0500_0000) as usize & (PALETTE_BYTES - 1);
+            put_bytes(&mut self.palette, index, width, value);
+            return true;
+        }
+        if (0x0600_0000..0x0700_0000).contains(&addr) {
+            if self.side == Side::Arm9 {
+                let index = (addr - 0x0600_0000) as usize % VRAM_BYTES;
+                put_bytes(&mut self.vram, index, width, value);
+            }
+            return true;
+        }
+        if (0x0700_0000..0x0800_0000).contains(&addr) {
+            let index = (addr - 0x0700_0000) as usize & (OAM_BYTES - 1);
+            put_bytes(&mut self.oam, index, width, value);
+            return true;
+        }
+        false
+    }
+
+    /// A byte of the I/O page at `addr`, with the computed registers answered from live state.
+    fn io_read8(&mut self, addr: u32) -> u8 {
+        if let Some(byte) = self.text.read(addr, self.cycles) {
+            return byte;
+        }
+        let offset = (addr & IO_MASK) as usize;
+        if (IPCSYNC..IPCSYNC + 2).contains(&offset) {
+            let value = self.sync_read(self.side);
+            return (value >> (8 * (offset & 1))) as u8;
+        }
+        if (IPCFIFOCNT..IPCFIFOCNT + 2).contains(&offset) {
+            let value = self.fifo_cnt(self.side);
+            return (value >> (8 * (offset & 1))) as u8;
+        }
+        if Timers::owns(offset) {
+            return self.timers[self.side.index()].read8(offset);
+        }
+        self.page(self.side)[offset]
+    }
+
+    fn io_read(&mut self, addr: u32, width: u32) -> u32 {
+        let mut value = 0;
+        for index in 0..width {
+            value |= u32::from(self.io_read8(addr.wrapping_add(index))) << (8 * index);
+        }
+        value
+    }
+
+    fn io_write(&mut self, addr: u32, width: u32, value: u32) {
+        // The send FIFO is a word register; a narrower store is not one and is dropped.
+        if (addr & IO_MASK) as usize == IPCFIFOSEND {
+            if width == 4 {
+                self.fifo_send(value);
+            }
+            return;
+        }
+        if self.text.write(addr, width, value) {
+            return;
+        }
+        for index in 0..width {
+            self.io_write8(addr.wrapping_add(index), (value >> (8 * index)) as u8);
+        }
+    }
+
+    fn io_write8(&mut self, addr: u32, value: u8) {
+        let offset = (addr & IO_MASK) as usize;
+        if Timers::owns(offset) {
+            self.timers[self.side.index()].write8(offset, value);
+            return;
+        }
+        let side = self.side;
+        if (IPCSYNC..IPCSYNC + 2).contains(&offset) {
+            self.page_mut(side)[offset] = value;
+            self.sync_written();
+        } else if (IPCFIFOCNT..IPCFIFOCNT + 2).contains(&offset) {
+            self.page_mut(side)[offset] = value;
+            self.fifo_cnt_written();
+        // "Writing IF acts as 0=No change, 1=Acknowledge": a set bit is cleared, a clear bit is
+        // left alone.
+        } else if (IF..IF + 4).contains(&offset) {
+            self.page_mut(side)[offset] &= !value;
+        } else if dma::owns(offset) {
+            let channel = dma::channel(offset);
+            let cnt_at = dma::BASE + channel * dma::STRIDE + dma::CNT;
+            let before = self.page_u32(side, cnt_at);
+            self.page_mut(side)[offset] = value;
+            let after = self.page_u32(side, cnt_at);
+            self.dma_start(channel, before, after);
+        } else if offset == HALTCNT {
+            self.page_mut(side)[offset] = value;
+            // "NDS7 HALTCNT ... 2=Halt" in bits 6-7. The ARM9 has no HALTCNT of its own.
+            if side == Side::Arm7 && value & 0xC0 == 0x80 {
+                self.halt_request = true;
+            }
+        } else {
+            self.page_mut(side)[offset] = value;
+        }
+    }
+
+    /// `IPCSYNC` as this CPU reads it: its own output and enable bits, and the other CPU's output
+    /// nibble in bits 0-3.
+    fn sync_read(&self, side: Side) -> u16 {
+        let own = self.page_u16(side, IPCSYNC);
+        let remote = self.page_u16(side.other(), IPCSYNC);
+        ((remote >> 8) & ipc::SYNC_INPUT) | (own & (ipc::SYNC_OUTPUT | ipc::SYNC_IRQ_ENABLE))
+    }
+
+    /// After a store to `IPCSYNC`: bit 13 asks the other CPU for an interrupt and clears itself.
+    fn sync_written(&mut self) {
+        let side = self.side;
+        let value = self.page_u16(side, IPCSYNC);
+        if value & ipc::SYNC_IRQ_SEND == 0 {
+            return;
+        }
+        self.set_page_u16(side, IPCSYNC, value & !ipc::SYNC_IRQ_SEND);
+        let other = side.other();
+        if self.page_u16(other, IPCSYNC) & ipc::SYNC_IRQ_ENABLE != 0 {
+            self.raise(other, irq::IPC_SYNC);
+        }
+    }
+
+    /// `IPCFIFOCNT` as this CPU reads it: the control bits it wrote, plus the FIFO status.
+    fn fifo_cnt(&self, side: Side) -> u16 {
+        let mut value = self.page_u16(side, IPCFIFOCNT) & ipc::CONTROL;
+        let send = self.ipc.len(side.other());
+        let recv = self.ipc.len(side);
+        if send == 0 {
+            value |= ipc::SEND_EMPTY;
+        }
+        if send == ipc::FIFO_WORDS {
+            value |= ipc::SEND_FULL;
+        }
+        if recv == 0 {
+            value |= ipc::RECV_EMPTY;
+        }
+        if recv == ipc::FIFO_WORDS {
+            value |= ipc::RECV_FULL;
+        }
+        value
+    }
+
+    /// After a store to `IPCFIFOCNT`: bit 3 empties this CPU's send FIFO, bit 14 acknowledges the
+    /// error. Both are write-only.
+    fn fifo_cnt_written(&mut self) {
+        let side = self.side;
+        let value = self.page_u16(side, IPCFIFOCNT);
+        if value & ipc::SEND_CLEAR != 0 {
+            self.ipc.clear(side.other());
+        }
+        let cleared = value & !(ipc::SEND_CLEAR | ipc::ERROR);
+        self.set_page_u16(side, IPCFIFOCNT, cleared);
+    }
+
+    /// A word written to `IPCFIFOSEND`: it goes into the other CPU's receive FIFO.
+    fn fifo_send(&mut self, word: u32) {
+        let side = self.side;
+        if self.page_u16(side, IPCFIFOCNT) & ipc::ENABLE == 0 {
+            return;
+        }
+        let to = side.other();
+        let was_empty = self.ipc.is_empty(to);
+        if !self.ipc.push(to, word) {
+            let value = self.page_u16(side, IPCFIFOCNT) | ipc::ERROR;
+            self.set_page_u16(side, IPCFIFOCNT, value);
+        } else if was_empty && self.page_u16(to, IPCFIFOCNT) & ipc::RECV_IRQ != 0 {
+            self.raise(to, irq::IPC_RECV_NOT_EMPTY);
+        }
+    }
+
+    /// A read of `IPCFIFORECV`.
+    fn fifo_recv(&mut self, addr: u32, width: u32) -> u32 {
+        let side = self.side;
+        let enabled = self.page_u16(side, IPCFIFOCNT) & ipc::ENABLE != 0;
+        let word = if enabled {
+            match self.ipc.pop(side) {
+                Some(word) => word,
+                None => {
+                    let value = self.page_u16(side, IPCFIFOCNT) | ipc::ERROR;
+                    self.set_page_u16(side, IPCFIFOCNT, value);
+                    self.ipc.last(side)
+                }
+            }
+        } else {
+            // "With the enable bit clear, reading returns the oldest word without removing it."
+            let word = self.ipc.peek(side);
+            if word.is_none() {
+                let value = self.page_u16(side, IPCFIFOCNT) | ipc::ERROR;
+                self.set_page_u16(side, IPCFIFOCNT, value);
+            }
+            word.unwrap_or_else(|| self.ipc.last(side))
+        };
+        if enabled {
+            // A word left the other CPU's send FIFO: if that emptied it and its IRQ is enabled, its
+            // `IF` bit 17 goes up.
+            let from = side.other();
+            if self.ipc.is_empty(from) && self.page_u16(from, IPCFIFOCNT) & ipc::SEND_IRQ != 0 {
+                self.raise(from, irq::IPC_SEND_EMPTY);
+            }
+        }
+        let mask = if width >= 4 {
+            u32::MAX
+        } else {
+            (1 << (8 * width)) - 1
+        };
+        (word >> (8 * (addr & 3))) & mask
+    }
+
+    /// The request bits asking for attention: `IE & IF`.
+    pub fn irq_mask(&self, side: Side) -> u32 {
+        self.page_u32(side, IE) & self.page_u32(side, IF)
+    }
+
+    /// True when an interrupt is asserted on `side`, whether or not the core will take it.
+    pub fn irq_requested(&self, side: Side) -> bool {
+        self.irq_mask(side) != 0
+    }
+
+    /// True when `side`'s interrupt line is up and would be taken.
+    pub fn irq_pending(&self, side: Side) -> bool {
+        self.page_u16(side, IME) & 1 != 0 && self.irq_requested(side)
+    }
+
+    /// Raise request bits on one CPU, as a peripheral does.
+    pub fn raise(&mut self, side: Side, bits: u32) {
+        let value = self.page_u32(side, IF) | bits;
+        self.set_page_u32(side, IF, value);
+    }
+
+    /// The set request bits, for a test or the debug panel.
+    pub fn irq_flags(&self, side: Side) -> u32 {
+        self.page_u32(side, IF)
+    }
+
+    /// Advance one CPU's timers by `cpu_cycles` of its own clock.
+    pub fn tick(&mut self, side: Side, cpu_cycles: u32) {
+        // Both CPUs' timers count at the ARM7's 33.513982 MHz, so the ARM9's 67 MHz cycles are
+        // halved (GBATEK, *DS Timers*).
+        let ticks = match side {
+            Side::Arm9 => cpu_cycles / 2,
+            Side::Arm7 => cpu_cycles,
+        };
+        if side == Side::Arm9 {
+            self.cycles += u64::from(cpu_cycles);
+        }
+        let flags = self.timers[side.index()].tick(ticks);
+        if flags != 0 {
+            self.raise(side, flags);
+        }
+    }
+
+    /// How many ARM9 clock cycles have run, for the debug clock port.
+    pub fn cycles(&self) -> u64 {
+        self.cycles
+    }
+
+    /// Start every enabled channel of `side` whose start timing is `mode`.
+    pub fn trigger_dma(&mut self, side: Side, mode: u32) {
+        for channel in 0..dma::CHANNELS {
+            let cnt = self.page_u32(side, dma::BASE + channel * dma::STRIDE + dma::CNT);
+            if dma::enabled(cnt) && dma::mode(cnt) == mode {
+                self.run_dma(side, channel);
+            }
+        }
+    }
+
+    /// After a store to a `DMAnCNT`: a channel whose enable bit just rose reloads its walking state
+    /// from the registers, and an immediate one transfers at once. "The enabled bit is cleared after
+    /// only one transfer", so a second store to an enabled channel does nothing.
+    fn dma_start(&mut self, channel: usize, before: u32, after: u32) {
+        if dma::enabled(before) || !dma::enabled(after) {
+            return;
+        }
+        let side = self.side;
+        let (src_mask, dst_mask, count_mask) = dma::masks(side, channel);
+        let base = dma::BASE + channel * dma::STRIDE;
+        self.dma[side.index()].ch[channel] = dma::Channel {
+            src: self.page_u32(side, base) & src_mask,
+            dst: self.page_u32(side, base + 4) & dst_mask,
+            remaining: after & count_mask,
+        };
+        if dma::mode(after) == 0 {
+            self.run_dma(side, channel);
+        }
+    }
+
+    /// Walk one channel's transfer to its end.
+    fn run_dma(&mut self, side: Side, channel: usize) {
+        if self.dma_active {
+            return;
+        }
+        self.dma_active = true;
+        let saved = self.side;
+        self.side = side;
+
+        let base = dma::BASE + channel * dma::STRIDE;
+        let cnt = self.page_u32(side, base + dma::CNT);
+        let (_, dst_mask, count_mask) = dma::masks(side, channel);
+        let unit = dma::unit(cnt);
+        let mut state = self.dma[side.index()].ch[channel];
+        if state.remaining == 0 {
+            // A zero word count means the field's maximum.
+            state.remaining = count_mask + 1;
+        }
+
+        for _ in 0..state.remaining {
+            let value = match unit {
+                4 => self.read32(state.src),
+                _ => u32::from(self.read16(state.src)),
+            };
+            match unit {
+                4 => self.write32(state.dst, value),
+                _ => self.write16(state.dst, value as u16),
+            }
+            state.src = match dma::source_control(cnt) {
+                1 => state.src.wrapping_sub(unit),
+                2 => state.src,
+                _ => state.src.wrapping_add(unit),
+            };
+            state.dst = match dma::dest_control(cnt) {
+                1 => state.dst.wrapping_sub(unit),
+                2 => state.dst,
+                _ => state.dst.wrapping_add(unit),
+            };
+        }
+
+        if dma::repeat(cnt) && dma::mode(cnt) != 0 {
+            // Reload for the next trigger, and the destination when its control says to.
+            state.remaining = cnt & count_mask;
+            if dma::dest_control(cnt) == 3 {
+                state.dst = self.page_u32(side, base + 4) & dst_mask;
+            }
+            self.dma[side.index()].ch[channel] = state;
+        } else {
+            self.dma[side.index()].ch[channel] = state;
+            // The enable bit clears itself when the transfer ends.
+            self.set_page_u32(side, base + dma::CNT, cnt & !dma::ENABLE);
+        }
+        if dma::irq(cnt) {
+            self.raise(side, irq::DMA0 << channel);
+        }
+
+        self.side = saved;
+        self.dma_active = false;
+    }
+
+    /// The text the debug ports and the message opcode produced since the last call.
+    pub fn take_debug_text(&mut self) -> Option<String> {
+        self.text.take()
+    }
+
+    /// The message opcode: `mov r12,r12` followed by a branch over a `'dd'` block of ASCII.
+    fn check_message(&mut self, cpu: &Cpu) {
+        let pc = cpu.r[15];
+        let (opcode, message_at) = if cpu.thumb() {
+            (u32::from(self.read16(pc)), pc + 4)
+        } else {
+            (self.read32(pc), pc + 8)
+        };
+        let marker = if cpu.thumb() { 0x46E4 } else { 0xE1A0_C00C };
+        if opcode != marker {
+            return;
+        }
+        let text = debug_text::message(|at| self.read16(at), message_at);
+        if let Some(text) = text {
+            self.text.push_str(&text);
+        }
+    }
+
+    /// A read that changes nothing: plain memory only, never a register with a side effect.
+    pub fn peek8(&self, addr: u32) -> Option<u8> {
+        if (MAIN_RAM_BASE..MAIN_RAM_BASE + MAIN_RAM_WINDOW).contains(&addr) {
+            return Some(self.ram[(addr - MAIN_RAM_BASE) as usize & (MAIN_RAM_BYTES - 1)]);
+        }
+        if self.in_shared_window(addr) {
+            if let Some(index) = self.shared_index(addr) {
+                return Some(self.shared[index]);
+            }
+            if self.side == Side::Arm7 {
+                return Some(self.wram7[(addr - SHARED_BASE) as usize & (WRAM7_BYTES - 1)]);
+            }
+            return Some(0);
+        }
+        if self.side == Side::Arm7 && (WRAM7_BASE..WRAM7_BASE + 0x0080_0000).contains(&addr) {
+            return Some(self.wram7[(addr - WRAM7_BASE) as usize & (WRAM7_BYTES - 1)]);
+        }
+        if (0x0500_0000..0x0600_0000).contains(&addr) {
+            return Some(self.palette[(addr - 0x0500_0000) as usize & (PALETTE_BYTES - 1)]);
+        }
+        if (0x0600_0000..0x0700_0000).contains(&addr) && self.side == Side::Arm9 {
+            return Some(self.vram[(addr - 0x0600_0000) as usize % VRAM_BYTES]);
+        }
+        if (0x0700_0000..0x0800_0000).contains(&addr) {
+            return Some(self.oam[(addr - 0x0700_0000) as usize & (OAM_BYTES - 1)]);
+        }
+        None
+    }
+
+    /// The device state that lives outside the I/O page's plain storage, in a fixed block: the
+    /// `WRAMCNT` mapping, the two pages' register ranges, the timers, the DMA channels' walking
+    /// state and the IPC FIFOs. `DEVICE_BLOCK_LEN` bytes, zero-padded past what is used.
+    pub fn save_devices(&self, out: &mut Vec<u8>) {
+        let start = out.len();
+        out.push(self.wramcnt());
+        for side in Side::BOTH {
+            let page = self.page(side);
+            for range in SAVED_RANGES {
+                out.extend_from_slice(&page[range.0..range.0 + range.1]);
+            }
+            for timer in &self.timers[side.index()].t {
+                out.extend_from_slice(&timer.reload.to_le_bytes());
+                out.extend_from_slice(&timer.counter.to_le_bytes());
+                out.extend_from_slice(&timer.control.to_le_bytes());
+                out.extend_from_slice(&timer.sub.to_le_bytes());
+            }
+            for channel in &self.dma[side.index()].ch {
+                out.extend_from_slice(&channel.src.to_le_bytes());
+                out.extend_from_slice(&channel.dst.to_le_bytes());
+                out.extend_from_slice(&channel.remaining.to_le_bytes());
+            }
+        }
+        self.ipc.save(out);
+        out.extend_from_slice(&self.cycles.to_le_bytes());
+        out.push(self.halt_request as u8);
+        out.resize(start + DEVICE_BLOCK_LEN, 0);
+    }
+
+    /// Read back what [`Bus::save_devices`] wrote, returning the cursor past the block.
+    pub fn load_devices(&mut self, blob: &[u8], at: usize) -> Option<usize> {
+        let start = at;
+        let mut at = at;
+        let wramcnt = blob[at] & 3;
+        at += 1;
+        self.page_mut(Side::Arm9)[WRAMCNT] = wramcnt;
+        for side in Side::BOTH {
+            for range in SAVED_RANGES {
+                let src = &blob[at..at + range.1];
+                self.page_mut(side)[range.0..range.0 + range.1].copy_from_slice(src);
+                at += range.1;
+            }
+            for index in 0..self.timers[side.index()].t.len() {
+                let timer = &mut self.timers[side.index()].t[index];
+                timer.reload = u16::from_le_bytes(blob[at..at + 2].try_into().unwrap());
+                timer.counter = u16::from_le_bytes(blob[at + 2..at + 4].try_into().unwrap());
+                timer.control = u16::from_le_bytes(blob[at + 4..at + 6].try_into().unwrap());
+                timer.sub = u32::from_le_bytes(blob[at + 6..at + 10].try_into().unwrap());
+                at += 10;
+            }
+            for channel in &mut self.dma[side.index()].ch {
+                channel.src = u32::from_le_bytes(blob[at..at + 4].try_into().unwrap());
+                channel.dst = u32::from_le_bytes(blob[at + 4..at + 8].try_into().unwrap());
+                channel.remaining = u32::from_le_bytes(blob[at + 8..at + 12].try_into().unwrap());
+                at += 12;
+            }
+        }
+        at = self.ipc.load(blob, at)?;
+        self.cycles = u64::from_le_bytes(blob[at..at + 8].try_into().unwrap());
+        at += 8;
+        self.halt_request = blob[at] & 1 != 0;
+        Some(start + DEVICE_BLOCK_LEN)
+    }
+}
+
+/// The page ranges [`Bus::save_devices`] keeps: `IPCSYNC` to `IPCFIFOSEND`, `IME` to `IF`, the
+/// memory-control bytes, a channel's registers and the DMA fill data, then `POSTFLG`/`HALTCNT`.
+const SAVED_RANGES: [(usize, usize); 5] = [
+    (0x180, 0x10),
+    (0x208, 0x10),
+    (0x240, 0x0A),
+    (0xB0, 0x40),
+    (0x300, 0x02),
+];
+
+/// How many bytes [`Bus::save_devices`] writes: the spec's "IPC, DMA, timers, IRQ" block.
+pub const DEVICE_BLOCK_LEN: usize = 1_088;
+
+impl ArmBus for Bus {
+    fn read8(&mut self, addr: u32) -> u8 {
+        self.region_read(addr, 1).unwrap_or(0) as u8
+    }
+
+    fn read16(&mut self, addr: u32) -> u16 {
+        self.region_read(addr, 2).unwrap_or(0) as u16
+    }
+
+    fn read32(&mut self, addr: u32) -> u32 {
+        self.region_read(addr, 4).unwrap_or(0)
+    }
+
+    fn write8(&mut self, addr: u32, value: u8) {
+        self.region_write(addr, 1, u32::from(value));
+    }
+
+    fn write16(&mut self, addr: u32, value: u16) {
+        self.region_write(addr, 2, u32::from(value));
+    }
+
+    fn write32(&mut self, addr: u32, value: u32) {
+        self.region_write(addr, 4, value);
+    }
+
+    fn fetch16(&mut self, addr: u32) -> u16 {
+        self.read16(addr)
+    }
+
+    fn fetch32(&mut self, addr: u32) -> u32 {
+        self.read32(addr)
+    }
+
+    fn irq_pending(&self) -> bool {
+        self.irq_pending(self.side)
+    }
+
+    fn irq_requested(&self) -> bool {
+        self.irq_requested(self.side)
+    }
+
+    fn take_halt_request(&mut self) -> bool {
+        std::mem::take(&mut self.halt_request)
+    }
+
+    fn begin_instruction(&mut self, cpu: &Cpu) {
+        self.check_message(cpu);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A bus whose ARM9 page says `WRAMCNT` is `mapping`.
+    fn bus_with_mapping(mapping: u8) -> Bus {
+        let mut bus = Bus::new();
+        bus.set_side(Side::Arm9);
+        bus.io_write(0x0400_0000 + WRAMCNT as u32, 1, u32::from(mapping));
+        bus
+    }
+
+    #[test]
+    fn main_ram_answers_in_every_mirror_of_its_window() {
+        let mut bus = Bus::new();
+        bus.write32(0x0200_1000, 0xDEAD_BEEF);
+        assert_eq!(bus.read32(0x0200_1000), 0xDEAD_BEEF);
+        for mirror in [0x0240_0000u32, 0x0280_0000, 0x02C0_0000] {
+            assert_eq!(
+                bus.read32(mirror + 0x1000),
+                0xDEAD_BEEF,
+                "main RAM is mirrored through its 16 MiB window"
+            );
+        }
+        assert_eq!(
+            bus.read32(0x0F00_0000),
+            0,
+            "past the map: unmapped, reads zero"
+        );
+    }
+
+    #[test]
+    fn the_wide_registers_keep_their_own_bytes() {
+        let mut bus = Bus::new();
+        bus.set_side(Side::Arm9);
+        bus.write16(0x0400_0210, 0x1234);
+        assert_eq!(bus.read16(0x0400_0210), 0x1234);
+        bus.write8(0x0400_0211, 0x56);
+        assert_eq!(
+            bus.read32(0x0400_0210),
+            0x0000_5634,
+            "a byte store lands in place"
+        );
+    }
+
+    #[test]
+    fn the_arm7s_work_ram_mirrors_and_stops_at_the_shared_window() {
+        let mut bus = Bus::new();
+        bus.set_side(Side::Arm7);
+        bus.write32(0x0380_0000, 0x1122_3344);
+        assert_eq!(bus.read32(0x0380_0000), 0x1122_3344);
+        assert_eq!(
+            bus.read32(0x0381_0000),
+            0x1122_3344,
+            "mirrored every 64 KiB"
+        );
+        // With mapping 0 the ARM7 has no shared WRAM, so its $03000000 window is that same RAM.
+        assert_eq!(bus.read32(0x0300_0000), 0x1122_3344);
+    }
+
+    #[test]
+    fn the_shared_window_follows_wramcnt_on_both_cpus() {
+        // Mapping 0: the ARM9 has all 32 KiB, the ARM7 has none.
+        let mut bus = bus_with_mapping(0);
+        bus.set_side(Side::Arm9);
+        bus.write32(SHARED_BASE, 0xAABB_CCDD);
+        assert_eq!(bus.read32(SHARED_BASE + 0x7FFC), 0, "a different cell");
+        assert_eq!(
+            bus.read32(SHARED_BASE + SHARED_BYTES as u32),
+            0xAABB_CCDD,
+            "mirrored"
+        );
+        bus.set_side(Side::Arm7);
+        assert_ne!(
+            bus.read32(SHARED_BASE),
+            0xAABB_CCDD,
+            "the ARM7 cannot see it"
+        );
+
+        // Mapping 1: the ARM9 gets the second 16 KiB, the ARM7 the first, and neither sees the
+        // other's half.
+        let mut bus = bus_with_mapping(1);
+        bus.set_side(Side::Arm9);
+        bus.write32(SHARED_BASE, 0x9);
+        assert_eq!(
+            bus.read32(SHARED_BASE + 0x4000),
+            0x9,
+            "the ARM9's 16 KiB mirrors"
+        );
+        bus.set_side(Side::Arm7);
+        assert_eq!(
+            bus.read32(SHARED_BASE),
+            0,
+            "the ARM7's half is a different 16 KiB"
+        );
+        bus.write32(SHARED_BASE, 0x8);
+        assert_eq!(
+            bus.read32(SHARED_BASE + 0x4000),
+            0x8,
+            "and its own half mirrors"
+        );
+        bus.set_side(Side::Arm9);
+        assert_eq!(
+            bus.read32(SHARED_BASE),
+            0x9,
+            "the ARM9 does not see the ARM7's half"
+        );
+
+        // Mapping 3: the ARM7 has all 32 KiB and the ARM9's window is undefined.
+        let mut bus = bus_with_mapping(3);
+        bus.set_side(Side::Arm9);
+        bus.write32(SHARED_BASE, 0x5);
+        assert_eq!(bus.read32(SHARED_BASE), 0, "the ARM9 has none of it");
+        bus.set_side(Side::Arm7);
+        bus.write32(SHARED_BASE + 0x4000, 0x6);
+        assert_eq!(
+            bus.read32(SHARED_BASE + 0x4000),
+            0x6,
+            "and the ARM7 has all of it"
+        );
+    }
+
+    #[test]
+    fn a_write_to_if_acknowledges_only_the_bits_it_sets() {
+        let mut bus = Bus::new();
+        bus.set_side(Side::Arm9);
+        bus.raise(Side::Arm9, irq::VBLANK | irq::TIMER0);
+        assert_eq!(bus.irq_flags(Side::Arm9), irq::VBLANK | irq::TIMER0);
+        assert!(
+            !bus.irq_requested(Side::Arm9),
+            "no IE bit selects either request"
+        );
+        bus.write32(0x0400_0000 + IF as u32, irq::VBLANK);
+        assert_eq!(
+            bus.irq_flags(Side::Arm9),
+            irq::TIMER0,
+            "only the written bit went"
+        );
+        bus.write32(0x0400_0000 + IF as u32, 0);
+        assert_eq!(
+            bus.irq_flags(Side::Arm9),
+            irq::TIMER0,
+            "a zero changes nothing"
+        );
+    }
+
+    #[test]
+    fn the_line_needs_ie_if_and_ime() {
+        let mut bus = Bus::new();
+        bus.set_side(Side::Arm9);
+        bus.raise(Side::Arm9, irq::VBLANK);
+        assert!(!bus.irq_pending(Side::Arm9), "IME is clear at power on");
+        assert_eq!(
+            bus.irq_flags(Side::Arm9),
+            irq::VBLANK,
+            "the request is stored in IF"
+        );
+        assert!(!bus.irq_requested(Side::Arm9), "no IE bit selects it yet");
+        bus.write32(0x0400_0000 + IE as u32, irq::VBLANK);
+        assert!(
+            !bus.irq_pending(Side::Arm9),
+            "IE without IME does not reach the core"
+        );
+        assert_eq!(bus.irq_mask(Side::Arm9), irq::VBLANK);
+        bus.write16(0x0400_0000 + IME as u32, 1);
+        assert!(bus.irq_pending(Side::Arm9));
+        bus.raise(Side::Arm9, irq::TIMER0);
+        assert!(
+            bus.irq_pending(Side::Arm9),
+            "an unmasked request does not hide the masked one"
+        );
+        assert_eq!(
+            bus.irq_mask(Side::Arm9),
+            irq::VBLANK,
+            "IE gates the other bit off"
+        );
+    }
+
+    #[test]
+    fn a_device_block_round_trips() {
+        let mut bus = Bus::new();
+        bus.set_side(Side::Arm9);
+        bus.io_write(0x0400_0000 + WRAMCNT as u32, 1, 2);
+        bus.raise(Side::Arm9, irq::VBLANK);
+        bus.raise(Side::Arm7, irq::TIMER0);
+        bus.ipc.push(Side::Arm7, 0xFEED_FACE);
+        bus.timers[0].t[0].reload = 0x1234;
+        bus.timers[0].t[0].counter = 0x5678;
+        bus.dma[1].ch[2].src = 0x0200_0000;
+
+        let mut blob = Vec::new();
+        bus.save_devices(&mut blob);
+        assert_eq!(blob.len(), DEVICE_BLOCK_LEN);
+
+        let mut back = Bus::new();
+        assert_eq!(back.load_devices(&blob, 0), Some(DEVICE_BLOCK_LEN));
+        assert_eq!(back.wramcnt(), 2);
+        assert_eq!(back.irq_flags(Side::Arm9), irq::VBLANK);
+        assert_eq!(back.irq_flags(Side::Arm7), irq::TIMER0);
+        assert_eq!(back.ipc.pop(Side::Arm7), Some(0xFEED_FACE));
+        assert_eq!(back.timers[0].t[0].reload, 0x1234);
+        assert_eq!(back.timers[0].t[0].counter, 0x5678);
+        assert_eq!(back.dma[1].ch[2].src, 0x0200_0000);
+    }
+
+    #[test]
+    fn a_pages_bytes_read_back_except_where_the_hardware_computes_them() {
+        let mut bus = Bus::new();
+        bus.set_side(Side::Arm9);
+        bus.write8(0x0400_0208, 1); // IME
+        assert_eq!(bus.read8(0x0400_0208), 1);
+        // The timer's counter register reads the counter, not the reload a store sets.
+        bus.write16(0x0400_0100, 0x1111);
+        assert_eq!(
+            bus.read16(0x0400_0100),
+            0,
+            "stopped: the counter is still zero"
+        );
+    }
+}

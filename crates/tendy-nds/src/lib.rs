@@ -2,12 +2,12 @@
 //!
 //! This is the skeleton the other DS slices sit on (S2 of `docs/specs/m24/05-ds.md`): [`header`]
 //! reads and checks the cartridge header, [`boot`] copies both segments into main RAM, writes the
-//! loaded header at `$027FFE00`, sets the ARM9 and ARM7 entry points and steps them.
+//! loaded header at `$027FFE00`, sets the ARM9 and ARM7 entry points and steps them, and [`bus`] is
+//! the map they see.
 //!
 //! The machine boots **directly**, with no firmware and no BIOS: the header is all it needs, and
 //! the high-level BIOS calls arrive with the memory map (S3). There is no video yet — `frame()`
-//! hands out a black 256x384 picture — and the only memory that answers is main RAM, 4 MiB
-//! mirrored four times at `$02000000..$02FFFFFF`.
+//! hands out a black 256x384 picture.
 //!
 //! The two CPUs are the shared [`tendy_arm`] interpreter: an ARM946E-S at
 //! 67.027964 MHz with CP15 and its two TCMs, and an ARM7TDMI at 33.513982 MHz. A frame is 263
@@ -15,7 +15,14 @@
 //! ARM7 follows from its own entry.
 
 pub mod boot;
+pub mod bus;
+pub mod debug_text;
+pub mod dma;
 pub mod header;
+pub mod ipc;
+pub mod irq;
+pub mod timers;
 
-pub use boot::{Bus, MAIN_RAM_BASE, MAIN_RAM_BYTES, Nds};
+pub use boot::{LOADED_HEADER, Nds};
+pub use bus::{Bus, MAIN_RAM_BASE, MAIN_RAM_BYTES, MAIN_RAM_WINDOW};
 pub use header::{Header, HeaderError, Segment};

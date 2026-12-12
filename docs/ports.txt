@@ -46,3 +46,8 @@ crates/tendy-pm/src/memory.rs | ported | PokeMini | GPL-3.0-or-later | ac59d1a62
 crates/tendy-gba/src/ereader/dots.rs | ported | mGBA | MPL-2.0 | 6a2c66e6afc999c069edd1a4dd2f22f29ff39d7b | src/gba/cart/
 # 64DD: the drive — ASIC registers, commands, mecha timers, RTC.
 crates/tendy-n64/src/dd/drive.rs | ported | ares | ISC | 99a40a48677075c4b6b120ef69c656fe48fbed98 | ares/n64/dd
+
+# Nintendo DS: the eight DMA channels' control word and transfer, from NooDS's `writeDmaCnt` and
+# `transfer` — the 21-bit count, the four address modes, the eight start timings and the enable
+# edge that arms a channel (M25 DS.S3).
+crates/tendy-nds/src/dma.rs | ported | NooDS | GPL-3.0-or-later | 4cb1439c330248b26cdf5f8dbcfa4e5ac53dcda0 | src/core/memory/
