@@ -5,7 +5,7 @@
 //! across its 16 MiB window, with the documented start-up requirement (§4) of 200 µs of settle
 //! time and eight dummy reads before the first store lands; and the timer in the hardware block.
 //! The VIP (`0x00`), VSU (`0x01`), Game Pak RAM (`0x06`) and the pad's serial registers arrive
-//! with S4, S7, S8 and S8, and read as open bus (zero) until then.
+//! with S4, S7 and S8, and read as open bus (zero) until then.
 
 use crate::{hardware::Hardware, v810::interrupt::InterruptRequest};
 
