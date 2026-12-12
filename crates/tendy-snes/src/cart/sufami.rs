@@ -168,6 +168,10 @@ impl SufamiSocket {
 pub struct SufamiSlot {
     pub header: SufamiHeader,
     pub rom: Vec<u8>,
+    /// The CRC32 of the image *as supplied*, the one [`rom_key`](super::rom_key) gives the same
+    /// bytes. Cached because the base cartridge's program writes its header copies into the
+    /// cartridge (`01-addons.md` §1.6), and a per-game row keyed on live bytes would move under it.
+    pub key: u32,
 }
 
 /// Why an image cannot go in a socket.
@@ -226,8 +230,13 @@ impl Sufami {
         let parsed = header.clone();
         super::pad_to_power_of_two(&mut image);
         let chip = header.sram_bytes().min(SRAM_MAX);
+        let key = super::rom_key(&image).unwrap_or_else(|| crate::checksum::crc32(&image));
         self.sram[socket.index()] = vec![0; chip];
-        self.slots[socket.index()] = Some(SufamiSlot { header, rom: image });
+        self.slots[socket.index()] = Some(SufamiSlot {
+            header,
+            rom: image,
+            key,
+        });
         Ok(parsed)
     }
 

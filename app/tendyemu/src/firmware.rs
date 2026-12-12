@@ -2,10 +2,12 @@
 //! before the core sees a byte (spec `docs/specs/snes/01-dsp1.md` §3.3).
 //!
 //! One pair of files per DSP revision, one pair for the ST010 and one file for the CX4, all in
-//! `<root>/snes/firmware/`. The folder is read-only to the emulator: it is the user's dump, and a
-//! file whose length or SHA-1 is not the table's is refused with both digests in the line rather
-//! than run. A variant with no pinned dump refuses in one line and never falls back to another
-//! revision — the cartridge header cannot say which one it wants, so a guess would be a lie.
+//! `<root>/snes/firmware/`, plus the Sufami Turbo base cartridge (whose bytes are Nintendo's, so its
+//! header is the check rather than a digest). The folder is read-only to the emulator: it is the
+//! user's dump, and a file whose length or SHA-1 is not the table's is refused with both digests in
+//! the line rather than run. A variant with no pinned dump refuses in one line and never falls back
+//! to another revision — the cartridge header cannot say which one it wants, so a guess would be a
+//! lie.
 
 use std::path::{Path, PathBuf};
 
@@ -16,9 +18,21 @@ use crate::paths::Paths;
 /// The word that means "no firmware": the `[snes] firmware` default.
 pub const NONE: &str = "none";
 
+/// The Sufami Turbo base cartridge's word: the firmware a mini cartridge runs under, not a
+/// coprocessor dump (`01-addons.md` §1.2, §1.5).
+pub const SUFAMI_BASE: &str = "sufami_turbo_base";
+
 /// Every word the setting accepts, in menu order.
-pub static WORDS: [&str; 8] = [
-    "none", "dsp1", "dsp1b", "dsp2", "dsp3", "dsp4", "st010", "cx4",
+pub static WORDS: [&str; 9] = [
+    "none",
+    "dsp1",
+    "dsp1b",
+    "dsp2",
+    "dsp3",
+    "dsp4",
+    "st010",
+    "cx4",
+    SUFAMI_BASE,
 ];
 
 /// 6 144 bytes of program ROM: 2 048 opcodes of three bytes. The data ROM is 1 024 words.
@@ -31,11 +45,12 @@ const DSP_DATA: usize = 2_048;
 const FIRMWARE_SETTING: &str = " — set \"Firmware\" for this game in Main menu > Emulation";
 
 /// One file the folder must hold: its name, its exact length, and the SHA-1 of its bytes as
-/// lower-case hex.
+/// lower-case hex — `None` when the bytes are Nintendo's and no digest can be pinned, in which
+/// case the file's own header is the check.
 struct File {
     name: &'static str,
     bytes: usize,
-    sha1: &'static str,
+    sha1: Option<&'static str>,
 }
 
 /// One variant: the setting word and the files joined in this order to make the image.
@@ -55,12 +70,12 @@ const VARIANTS: &[Variant] = &[
             File {
                 name: "dsp1.program.rom",
                 bytes: DSP_PROGRAM,
-                sha1: "c5d283604beebb3d832f15a0b3fc60d10dd4bddc",
+                sha1: Some("c5d283604beebb3d832f15a0b3fc60d10dd4bddc"),
             },
             File {
                 name: "dsp1.data.rom",
                 bytes: DSP_DATA,
-                sha1: "589c158685fe3cf88c7ca77cb6083f0e4de9c7c3",
+                sha1: Some("589c158685fe3cf88c7ca77cb6083f0e4de9c7c3"),
             },
         ],
     },
@@ -70,12 +85,12 @@ const VARIANTS: &[Variant] = &[
             File {
                 name: "dsp1b.program.rom",
                 bytes: DSP_PROGRAM,
-                sha1: "03c6c0bdb40846c42aeff6b716e1ea0e001c3ae3",
+                sha1: Some("03c6c0bdb40846c42aeff6b716e1ea0e001c3ae3"),
             },
             File {
                 name: "dsp1b.data.rom",
                 bytes: DSP_DATA,
-                sha1: "19d5e822fe15ee6942e9921c3d8275a761a969df",
+                sha1: Some("19d5e822fe15ee6942e9921c3d8275a761a969df"),
             },
         ],
     },
@@ -97,12 +112,12 @@ const VARIANTS: &[Variant] = &[
             File {
                 name: "st010.program.rom",
                 bytes: 49_152,
-                sha1: "2d0f34074ed3c6dfd61f767ee8b18e699b9769ac",
+                sha1: Some("2d0f34074ed3c6dfd61f767ee8b18e699b9769ac"),
             },
             File {
                 name: "st010.data.rom",
                 bytes: 4_096,
-                sha1: "bd116501ec41c438fff210fd03233c6c9d15a514",
+                sha1: Some("bd116501ec41c438fff210fd03233c6c9d15a514"),
             },
         ],
     },
@@ -111,7 +126,18 @@ const VARIANTS: &[Variant] = &[
         files: &[File {
             name: "cx4.rom",
             bytes: 3_072,
-            sha1: "a002f4efba42775a31185d443f3ed1790b0e949a",
+            sha1: Some("a002f4efba42775a31185d443f3ed1790b0e949a"),
+        }],
+    },
+    // The Sufami Turbo base cartridge is firmware, not a game (`01-addons.md` §1.2): the program
+    // the mini cartridges run under. Its bytes are Nintendo's and are never committed, so the row
+    // holds no digest; `check` reads the header instead.
+    Variant {
+        word: SUFAMI_BASE,
+        files: &[File {
+            name: "sufami_turbo_base.rom",
+            bytes: tendy_snes::cart::BASE_BYTES,
+            sha1: None,
         }],
     },
 ];
@@ -177,6 +203,10 @@ fn name(path: &Path) -> String {
 
 /// The length and SHA-1 checks for one file. Both refusals carry what was found and what the table
 /// wants, so a wrong dump is diagnosable from the line alone.
+///
+/// A row with no digest is the base cartridge, whose bytes are Nintendo's: its own header is the
+/// evidence, read by the same predicate detection and the loader use, so a file named into the
+/// folder cannot be run as firmware just by having the right length.
 fn check(file: &File, bytes: &[u8]) -> Result<(), String> {
     if bytes.len() != file.bytes {
         return Err(refused(format!(
@@ -186,11 +216,21 @@ fn check(file: &File, bytes: &[u8]) -> Result<(), String> {
             file.bytes
         )));
     }
+    let Some(want) = file.sha1 else {
+        return if tendy_snes::cart::is_base_cartridge(bytes) {
+            Ok(())
+        } else {
+            Err(refused(format!(
+                "firmware {} is not the Sufami Turbo base cartridge (no \"ADD-ON BASE CASSETE\" header)",
+                file.name
+            )))
+        };
+    };
     let digest = hex(&sha1(bytes));
-    if digest != file.sha1 {
+    if digest != want {
         return Err(refused(format!(
-            "firmware {} has sha-1 {digest}, not {}",
-            file.name, file.sha1
+            "firmware {} has sha-1 {digest}, not {want}",
+            file.name
         )));
     }
     Ok(())
@@ -390,13 +430,51 @@ mod tests {
             "{why}"
         );
         assert!(
-            why.contains(file.sha1),
+            why.contains(file.sha1.unwrap()),
             "the expected digest is named: {why}"
         );
         assert!(
             why.contains(&hex(&sha1(&[0u8; DSP_PROGRAM]))),
             "the measured digest is named: {why}"
         );
+    }
+
+    #[test]
+    fn the_base_cartridge_is_checked_by_its_header_not_a_digest() {
+        let root =
+            std::env::temp_dir().join(format!("tendyemu-firmware-base-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = Paths::new(&root);
+        let folder = paths.firmware_dir(SystemKind::Snes);
+        std::fs::create_dir_all(&folder).expect("the firmware folder");
+
+        // Nothing supplied: the refusal names the file and the setting, not the folder.
+        let why = load(&paths, "sufami_turbo_base").expect_err("no image");
+        assert!(
+            why.starts_with("refused: cannot read firmware sufami_turbo_base.rom"),
+            "{why}"
+        );
+        assert!(!why.contains("temp"), "the folder stays out: {why}");
+
+        // The table's length with no base-cartridge header is refused rather than run.
+        let file = folder.join("sufami_turbo_base.rom");
+        std::fs::write(&file, vec![0u8; tendy_snes::cart::BASE_BYTES]).expect("the image");
+        let why = load(&paths, "sufami_turbo_base").expect_err("no header");
+        assert!(
+            why.contains("is not the Sufami Turbo base cartridge"),
+            "{why}"
+        );
+
+        // A real-shaped one loads: 256 KiB, the documented title, the `$30` map byte.
+        let mut base = vec![0u8; tendy_snes::cart::BASE_BYTES];
+        base[0x7FC0..0x7FC0 + 19].copy_from_slice(b"ADD-ON BASE CASSETE");
+        base[0x7FD5] = 0x30;
+        std::fs::write(&file, &base).expect("the image");
+        assert_eq!(
+            load(&paths, "sufami_turbo_base").expect("a base cartridge"),
+            base
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

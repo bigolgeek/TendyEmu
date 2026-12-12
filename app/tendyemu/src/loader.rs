@@ -108,6 +108,11 @@ const GBA_BIOS_SETTING: &str = "set \"GBA BIOS\" in Main menu > Emulation";
 /// The one line every PlayChoice-10 board refusal ends with: the row that states the board (#59).
 const PC10_BOARD_SETTING: &str = "set \"Arcade board\" in Main menu > Emulation";
 
+/// Opening the Sufami Turbo base cartridge as a game: it is the firmware its mini cartridges run
+/// under (`01-addons.md` §1.2, §1.7), so the line names the setting that takes it (#197).
+const SUFAMI_BASE_IS_FIRMWARE: &str = "refused: the Sufami Turbo base cartridge is firmware, not a game — \
+     set it as \"Firmware\" for a mini cartridge in Main menu > Emulation";
+
 /// A refusal from [`open`], and the PlayChoice-10 set it refused when that was the subject.
 ///
 /// The drawer's two arcade rows belong to the set, not to `[nes]` (#59), so a set refused for its
@@ -344,18 +349,40 @@ pub fn build_with(
             )
         }
         SystemKind::Snes => {
-            // A3: a Sufami Turbo mini cartridge's header sits at offset 0, so the board scorer in
-            // `SnesMachine` cannot parse it; A1's parser is its own. The base cartridge that runs
-            // it is a per-game firmware image, and A4 boots it — until then every mini cartridge
-            // is refused with the spec's line rather than run as a headerless board.
-            if detected.format == Format::SufamiTurbo {
-                tendy_detect::signature::sufami_header(&rom).map_err(|why| why.to_string())?;
-                return Err(tendy_detect::Refusal::sufami_needs_base().to_string());
+            // A4, §1.7: the base cartridge is firmware, not a game. Opening the firmware file as a
+            // game names what to do with it instead of booting an empty adaptor.
+            if detected.format == Format::SufamiBase {
+                return Err(SUFAMI_BASE_IS_FIRMWARE.to_string());
             }
-            let firmware = snes_firmware(&rom, sources.paths)?;
-            let board = snes_board(&rom, sources.paths);
-            let mut machine = tendy_snes::SnesMachine::with_board(rom, firmware.as_deref(), board)
-                .map_err(refused)?;
+            // A3/A4: a Sufami Turbo mini cartridge's header sits at offset 0, so the board scorer in
+            // `SnesMachine` cannot parse it; A1's parser is its own. The program that runs it is the
+            // base cartridge — a per-game firmware image (`sufami_turbo_base`) — and the adaptor is
+            // fitted to that cartridge's board. §1.2's line is for a game whose setting has none.
+            let sufami = detected.format == Format::SufamiTurbo;
+            let mut machine = if sufami {
+                tendy_detect::signature::sufami_header(&rom).map_err(|why| why.to_string())?;
+                let base = sufami_base(&rom, sources.paths)?;
+                // The base cartridge's own header is LoROM (`$00:FFC0`, map byte `$30`), and the
+                // adaptor's decode assumes the board serves banks `$00-$1F`: force it so a stray
+                // byte cannot score the firmware as a HiROM board.
+                let mut cart = tendy_snes::cart::Cartridge::with_board(
+                    base,
+                    None,
+                    Some(tendy_snes::Board::LoRom),
+                )
+                .map_err(|why| why.to_string())?;
+                let mut adaptor = tendy_snes::cart::Sufami::new();
+                adaptor
+                    .insert(tendy_snes::cart::SufamiSocket::A, rom)
+                    .map_err(sufami_slot_refusal)?;
+                cart.sufami = Some(adaptor);
+                tendy_snes::SnesMachine::with_cartridge(cart)
+            } else {
+                let firmware = snes_firmware(&rom, sources.paths)?;
+                let board = snes_board(&rom, sources.paths);
+                tendy_snes::SnesMachine::with_board(rom, firmware.as_deref(), board)
+                    .map_err(refused)?
+            };
             // The two ports (spec 10 §3.4): a device clash is the core's one line, shown in place
             // of the plain "opened" notice rather than silently ignored.
             let (port1, port2) = snes_ports(sources.paths);
@@ -363,8 +390,10 @@ pub fn build_with(
                 notice = Some(why.to_string());
             }
             // A `.msu` beside the image is the whole switch ([Abridged]: "The datafile must be
-            // present to enable MSU1"); with none the machine's bus is v1's, byte for byte.
-            if let Some(path) = sources.rom
+            // present to enable MSU1"); with none the machine's bus is v1's, byte for byte. A mini
+            // cartridge is not one of MSU-1's boards, so it never looks for the datafile.
+            if !sufami
+                && let Some(path) = sources.rom
                 && let Some(files) = crate::msu1::open(path)
             {
                 let device = tendy_snes::msu1::Msu1::new(Arc::new(files));
@@ -488,24 +517,71 @@ fn snes_firmware(
     rom: &[u8],
     paths: Option<&crate::paths::Paths>,
 ) -> Result<Option<Vec<u8>>, String> {
-    let Some(paths) = paths else {
+    let word = firmware_word(rom, paths);
+    if word.is_empty() || word == crate::firmware::NONE {
         return Ok(None);
+    }
+    match paths {
+        Some(paths) => crate::firmware::load(paths, &word).map(Some),
+        None => Ok(None),
+    }
+}
+
+/// The firmware word `image`'s settings name: the per-game file wins over `[snes] firmware`.
+///
+/// The game is looked up by the CRC32 the settings screen shows, so the two agree on which row a
+/// change lands in. A Sufami Turbo machine's CRC32 is its slot A mini cartridge's
+/// (see `SnesMachine::cart_identity`), which is also the image passed in here.
+fn firmware_word(rom: &[u8], paths: Option<&crate::paths::Paths>) -> String {
+    let Some(paths) = paths else {
+        return String::new();
     };
     let Some(key) = tendy_snes::cart::rom_key(rom) else {
-        return Ok(None);
+        return String::new();
     };
     let config = crate::config::load(paths).config;
-    let word = crate::games::value(paths, SystemKind::Snes, key, "firmware")
+    crate::games::value(paths, SystemKind::Snes, key, "firmware")
         .or_else(|| {
             config
                 .value(SystemKind::Snes, "firmware")
                 .map(str::to_string)
         })
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+/// The base cartridge a Sufami Turbo mini cartridge runs under (`01-addons.md` §1.2, §1.5): the
+/// `sufami_turbo_base` word in the Firmware setting, read from `<root>/snes/firmware/`.
+///
+/// Without the word the game gets §1.2's line; with another variant's word, or a file that is not
+/// the base cartridge, it gets a line naming both — never a headerless run.
+fn sufami_base(rom: &[u8], paths: Option<&crate::paths::Paths>) -> Result<Vec<u8>, String> {
+    let word = firmware_word(rom, paths);
     if word.is_empty() || word == crate::firmware::NONE {
-        return Ok(None);
+        return Err(tendy_detect::Refusal::sufami_needs_base().to_string());
     }
-    crate::firmware::load(paths, &word).map(Some)
+    if word != crate::firmware::SUFAMI_BASE {
+        return Err(refused(format!(
+            "the Firmware setting is \"{word}\"; a Sufami Turbo mini cartridge needs \"{}\"",
+            crate::firmware::SUFAMI_BASE
+        )));
+    }
+    let Some(paths) = paths else {
+        return Err(tendy_detect::Refusal::sufami_needs_base().to_string());
+    };
+    crate::firmware::load(paths, &word)
+}
+
+/// A socket's two refusals as one line each: a file the header check passed can still be over the
+/// 1 MiB a socket decodes, and a headerless one is §1.2's second line.
+fn sufami_slot_refusal(why: tendy_snes::cart::SufamiSlotError) -> String {
+    match why {
+        tendy_snes::cart::SufamiSlotError::TooLarge { bytes } => refused(format!(
+            "Sufami Turbo mini cartridge is {bytes} bytes; a socket decodes 1048576"
+        )),
+        tendy_snes::cart::SufamiSlotError::NoHeader => {
+            tendy_detect::Refusal::sufami_no_header().to_string()
+        }
+    }
 }
 
 /// The board the settings force for this image, or `None` for the automatic pick (#46).
