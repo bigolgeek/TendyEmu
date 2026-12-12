@@ -588,8 +588,8 @@ pub fn channel_on(app: &App, name: &str) -> bool {
 }
 
 /// The mask the settings file asks for, one bit per channel, bit 0 first.
-fn mask(app: &App, names: &[&'static str]) -> u8 {
-    let mut mask = 0u8;
+fn mask(app: &App, names: &[&'static str]) -> u32 {
+    let mut mask = 0u32;
     for (index, name) in names.iter().enumerate() {
         if channel_on(app, name) {
             mask |= 1 << index;

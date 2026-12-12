@@ -57,6 +57,33 @@ impl Picture {
         width: 320,
         height: 240,
     };
+    /// The Virtual Boy's one-eye picture, 384x224 (00-foundation §4; side by side is 768x224,
+    /// composed by the core when asked).
+    pub const VIRTUAL_BOY: Picture = Picture {
+        width: 384,
+        height: 224,
+    };
+    /// A Game & Watch's single 640x480 two-colour LCD picture; the dual-panel models compose
+    /// 480x720 in F3.
+    pub const GAME_AND_WATCH: Picture = Picture {
+        width: 640,
+        height: 480,
+    };
+    /// The Pokemon Mini's 96x64 at 3x.
+    pub const POKEMON_MINI: Picture = Picture {
+        width: 288,
+        height: 192,
+    };
+    /// The DS's stacked picture: top rows 0-191, bottom 192-383 (00-foundation §4).
+    pub const NDS: Picture = Picture {
+        width: 256,
+        height: 384,
+    };
+    /// The GameCube's NTSC EFB readback; PAL's 640x576 is scaled by the app in F3.
+    pub const GAMECUBE: Picture = Picture {
+        width: 640,
+        height: 528,
+    };
 
     /// A frame's own size, as `Machine::frame` reports it.
     pub const fn from_frame(frame: (u32, u32)) -> Picture {
@@ -91,6 +118,11 @@ pub fn native_size(system: SystemKind, sgb_border: bool) -> Picture {
         (SystemKind::Nes, _) => Picture::NES,
         (SystemKind::Snes, _) => Picture::SUPER_NES,
         (SystemKind::N64, _) => Picture::N64,
+        (SystemKind::VirtualBoy, _) => Picture::VIRTUAL_BOY,
+        (SystemKind::GameAndWatch, _) => Picture::GAME_AND_WATCH,
+        (SystemKind::PokemonMini, _) => Picture::POKEMON_MINI,
+        (SystemKind::Nds, _) => Picture::NDS,
+        (SystemKind::Gc, _) => Picture::GAMECUBE,
     }
 }
 

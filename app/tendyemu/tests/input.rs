@@ -150,6 +150,17 @@ fn core_buttons(system: SystemKind) -> Vec<Buttons> {
             Buttons::C_RIGHT,
             Buttons::Z,
         ]),
+        // The Virtual Boy's pad is two D-pads, A/B, L/R and Start/Select; the other new machines
+        // use the classic pad. None of them has a core to press yet.
+        SystemKind::VirtualBoy => buttons.extend([
+            Buttons::L,
+            Buttons::R,
+            Buttons::R_UP,
+            Buttons::R_DOWN,
+            Buttons::R_LEFT,
+            Buttons::R_RIGHT,
+        ]),
+        SystemKind::GameAndWatch | SystemKind::PokemonMini | SystemKind::Nds | SystemKind::Gc => {}
     }
     buttons
 }
@@ -811,7 +822,7 @@ impl Machine for MockAnalogMachine {
     fn channel_names(&self) -> &'static [&'static str] {
         &[]
     }
-    fn set_channel_mask(&mut self, _mask: u8) {}
+    fn set_channel_mask(&mut self, _mask: u32) {}
     fn set_buttons(&mut self, buttons: Buttons) {
         self.buttons[0] = buttons;
     }

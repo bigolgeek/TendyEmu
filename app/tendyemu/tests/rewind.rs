@@ -502,7 +502,7 @@ impl Machine for StubN64 {
     fn channel_names(&self) -> &'static [&'static str] {
         &[]
     }
-    fn set_channel_mask(&mut self, _mask: u8) {}
+    fn set_channel_mask(&mut self, _mask: u32) {}
     fn set_buttons(&mut self, _buttons: Buttons) {}
     fn battery_body(&self) -> Option<Vec<u8>> {
         None

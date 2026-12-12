@@ -21,7 +21,16 @@ pub fn game_hash(system: SystemKind, bytes: &[u8]) -> [u8; 16] {
         SystemKind::Nes => md5(strip_prefix(bytes, b"NES\x1a", 16)),
         SystemKind::Snes if bytes.len() % 0x2000 == 0x200 => md5(&bytes[0x200..]),
         SystemKind::N64 => md5(&to_big_endian(bytes)),
-        SystemKind::Gb | SystemKind::Gba | SystemKind::Snes => md5(bytes),
+        // The whole file, the rule GB and GBA use. The new systems' header rules arrive with
+        // their cores (F6); none can run before then.
+        SystemKind::Gb
+        | SystemKind::Gba
+        | SystemKind::Snes
+        | SystemKind::VirtualBoy
+        | SystemKind::GameAndWatch
+        | SystemKind::PokemonMini
+        | SystemKind::Nds
+        | SystemKind::Gc => md5(bytes),
     }
 }
 

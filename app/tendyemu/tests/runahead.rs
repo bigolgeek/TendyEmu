@@ -193,6 +193,13 @@ fn machine(system: SystemKind) -> Box<dyn Machine> {
             Box::new(SnesMachine::new(snes_rom()).expect("a LoROM cartridge boots"))
         }
         SystemKind::N64 => Box::new(N64Machine::new(n64_rom()).expect("an N64 cartridge boots")),
+        // The new systems have no core yet (F1 gives them a type and a tag; their slices add the
+        // crate), so a test that asks for one is a test that hasn't been written yet.
+        SystemKind::VirtualBoy
+        | SystemKind::GameAndWatch
+        | SystemKind::PokemonMini
+        | SystemKind::Nds
+        | SystemKind::Gc => panic!("{} has no core yet", system.display_name()),
     }
 }
 
@@ -593,7 +600,7 @@ impl Machine for Refusing {
     fn channel_names(&self) -> &'static [&'static str] {
         &[]
     }
-    fn set_channel_mask(&mut self, _mask: u8) {}
+    fn set_channel_mask(&mut self, _mask: u32) {}
     fn set_buttons(&mut self, _buttons: Buttons) {}
     fn battery_body(&self) -> Option<Vec<u8>> {
         None

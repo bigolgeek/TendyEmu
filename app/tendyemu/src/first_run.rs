@@ -340,7 +340,14 @@ fn old_battery(app: SystemKind, dir: &Path, rom: &Path) -> Option<PathBuf> {
         SystemKind::Gb | SystemKind::Gba => bracketed(&dir.join("saves"), rom),
         SystemKind::Snes => existing(&rom.with_extension("srm")),
         SystemKind::Nes => existing(&rom.with_extension("sav")),
-        SystemKind::N64 => None,
+        // The N64 has no battery file here, and the systems introduced in TendyEmu never had an
+        // earlier app whose saves could be adopted.
+        SystemKind::N64
+        | SystemKind::VirtualBoy
+        | SystemKind::GameAndWatch
+        | SystemKind::PokemonMini
+        | SystemKind::Nds
+        | SystemKind::Gc => None,
     }
 }
 
@@ -422,6 +429,13 @@ fn folder(system: SystemKind) -> &'static str {
         SystemKind::Gba => "gba",
         SystemKind::Nes => "nes",
         SystemKind::N64 => "n64",
+        // No earlier app used a folder for the systems introduced in TendyEmu; the system's own
+        // key is the one place one would ever be named.
+        SystemKind::VirtualBoy
+        | SystemKind::GameAndWatch
+        | SystemKind::PokemonMini
+        | SystemKind::Nds
+        | SystemKind::Gc => system.key(),
     }
 }
 

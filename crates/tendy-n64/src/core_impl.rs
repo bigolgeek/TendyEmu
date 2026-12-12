@@ -202,7 +202,7 @@ impl Machine for N64Machine {
         &[]
     }
 
-    fn set_channel_mask(&mut self, _mask: u8) {}
+    fn set_channel_mask(&mut self, _mask: u32) {}
 
     fn set_buttons(&mut self, buttons: Buttons) {
         self.core.set_buttons(buttons);

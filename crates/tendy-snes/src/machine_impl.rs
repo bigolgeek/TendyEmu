@@ -152,10 +152,10 @@ impl Machine for SnesMachine {
         &CHANNEL_NAMES
     }
 
-    fn set_channel_mask(&mut self, mask: u8) {
+    fn set_channel_mask(&mut self, mask: u32) {
         // The source's DSP register is a mute mask (`dsp.rs:239`: bit n set silences voice n);
         // the boundary contract is the opposite (`tendy-core`: bit n set means channel n plays).
-        self.core.set_channel_mask(!mask);
+        self.core.set_channel_mask(!(mask as u8));
     }
 
     fn set_buttons(&mut self, buttons: Buttons) {

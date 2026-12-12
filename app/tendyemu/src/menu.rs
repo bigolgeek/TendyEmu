@@ -163,7 +163,7 @@ pub enum RowKind {
 /// whenever its capability gate allows, whether or not a game is open. A row for one console or
 /// some of them shows only while one of those runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Systems(u8);
+pub struct Systems(u16);
 
 impl Systems {
     /// Every system: the row is shared. No other system is added without changing this.
@@ -191,13 +191,18 @@ impl Systems {
 }
 
 /// The set's bit for one system.
-const fn bit(system: SystemKind) -> u8 {
+const fn bit(system: SystemKind) -> u16 {
     match system {
         SystemKind::Gb => 1 << 0,
         SystemKind::Gba => 1 << 1,
         SystemKind::Nes => 1 << 2,
         SystemKind::Snes => 1 << 3,
         SystemKind::N64 => 1 << 4,
+        SystemKind::VirtualBoy => 1 << 5,
+        SystemKind::GameAndWatch => 1 << 6,
+        SystemKind::PokemonMini => 1 << 7,
+        SystemKind::Nds => 1 << 8,
+        SystemKind::Gc => 1 << 9,
     }
 }
 

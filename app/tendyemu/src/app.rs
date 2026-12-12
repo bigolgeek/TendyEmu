@@ -2289,16 +2289,29 @@ fn debug_digits(system: SystemKind) -> usize {
     match system {
         SystemKind::Gb | SystemKind::Nes => 4,
         SystemKind::Snes => 6,
-        SystemKind::Gba | SystemKind::N64 => 8,
+        // The Virtual Boy, DS and GameCube CPUs are 32-bit; the two small machines are 16-bit or
+        // less. No new core answers the debugger yet (F6 wires it).
+        SystemKind::GameAndWatch | SystemKind::PokemonMini => 4,
+        SystemKind::Gba
+        | SystemKind::N64
+        | SystemKind::VirtualBoy
+        | SystemKind::Nds
+        | SystemKind::Gc => 8,
     }
 }
 
 /// Every bit of `system`'s address space, so the panel's cursor wraps inside it.
 fn debug_mask(system: SystemKind) -> u32 {
     match system {
-        SystemKind::Gb | SystemKind::Nes => 0xFFFF,
+        SystemKind::Gb | SystemKind::Nes | SystemKind::GameAndWatch | SystemKind::PokemonMini => {
+            0xFFFF
+        }
         SystemKind::Snes => 0xFF_FFFF,
-        SystemKind::Gba | SystemKind::N64 => u32::MAX,
+        SystemKind::Gba
+        | SystemKind::N64
+        | SystemKind::VirtualBoy
+        | SystemKind::Nds
+        | SystemKind::Gc => u32::MAX,
     }
 }
 

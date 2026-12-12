@@ -13,12 +13,16 @@ use tendy_core::SystemKind;
 
 use crate::paths::Paths;
 
-/// The extension each app writes today.
+/// The extension each app writes today; the new systems' rows are their 00-foundation §5.2 formats
+/// (F3 wires the cores that write them).
 pub fn extension(system: SystemKind) -> &'static str {
     match system {
-        SystemKind::Gb | SystemKind::Gba | SystemKind::Nes => "sav",
-        SystemKind::Snes => "srm",
-        SystemKind::N64 => "eep",
+        SystemKind::Gb | SystemKind::Gba | SystemKind::Nes | SystemKind::Nds => "sav",
+        SystemKind::Snes | SystemKind::VirtualBoy => "srm",
+        SystemKind::N64 | SystemKind::PokemonMini => "eep",
+        SystemKind::Gc => "raw",
+        // A Game & Watch dump has no battery save: its core returns no body, so no file is written.
+        SystemKind::GameAndWatch => "sav",
     }
 }
 

@@ -146,7 +146,7 @@ impl BarState {
         format!("{} drop", self.dropped)
     }
 
-    /// The system slot's word: `GB`, `GBA`, `NES`, `SNES`, `N64`.
+    /// The system slot's word: `GB`, `GBA`, `NES`, `SNES`, `N64`, and the new systems' short names.
     pub fn system_label(&self) -> &'static str {
         match self.system {
             Some(SystemKind::Gb) => "GB",
@@ -154,6 +154,11 @@ impl BarState {
             Some(SystemKind::Nes) => "NES",
             Some(SystemKind::Snes) => "SNES",
             Some(SystemKind::N64) => "N64",
+            Some(SystemKind::VirtualBoy) => "VB",
+            Some(SystemKind::GameAndWatch) => "G&W",
+            Some(SystemKind::PokemonMini) => "PM",
+            Some(SystemKind::Nds) => "DS",
+            Some(SystemKind::Gc) => "GC",
             None => "",
         }
     }

@@ -148,24 +148,32 @@ pub fn reserved(key: &str) -> Option<&'static str> {
 }
 
 /// The row label of each button, in [`Buttons::ALL`] order.
-const ROW_LABELS: [&str; 17] = [
+const ROW_LABELS: [&str; 21] = [
     "Up", "Down", "Left", "Right", "A", "B", "X", "Y", "L", "R", "Start", "Select", "C-Up",
-    "C-Down", "C-Left", "C-Right", "Z",
+    "C-Down", "C-Left", "C-Right", "Z", "R-Up", "R-Down", "R-Left", "R-Right",
 ];
 
 /// How many button rows `system` displays on the Input page.
 ///
-/// Only N64 has C-buttons and Z; earlier systems show the 12 classic pad buttons so their Input
-/// page stays free of unused N64 rows.
+/// Only the N64 has C-buttons and Z and only the Virtual Boy has a second D-pad; the other systems
+/// show the 12 classic pad buttons, so their Input page stays free of unused rows.
 const fn visible_button_count(system: SystemKind) -> usize {
     match system {
-        SystemKind::N64 => Buttons::ALL.len(),
-        SystemKind::Gb | SystemKind::Gba | SystemKind::Nes | SystemKind::Snes => 12,
+        SystemKind::N64 => 17,
+        SystemKind::VirtualBoy => Buttons::ALL.len(),
+        SystemKind::Gb
+        | SystemKind::Gba
+        | SystemKind::Nes
+        | SystemKind::Snes
+        | SystemKind::GameAndWatch
+        | SystemKind::PokemonMini
+        | SystemKind::Nds
+        | SystemKind::Gc => 12,
     }
 }
 
 /// A Game Boy layout: the gb app's own, with the Advance's shoulders on its fixed keys.
-const GB_KEYS: [Key; 17] = [
+const GB_KEYS: [Key; 21] = [
     "Up",
     "Down",
     "Left",
@@ -183,10 +191,14 @@ const GB_KEYS: [Key; 17] = [
     "J",
     "L",
     "C",
+    "1",
+    "2",
+    "3",
+    "4",
 ];
 
 /// An NES layout: the nes app's player-1 table (`X` is A, `Z` is B, `RightShift` Select).
-const NES_KEYS: [Key; 17] = [
+const NES_KEYS: [Key; 21] = [
     "Up",
     "Down",
     "Left",
@@ -204,12 +216,17 @@ const NES_KEYS: [Key; 17] = [
     "J",
     "L",
     "C",
+    "1",
+    "2",
+    "3",
+    "4",
 ];
 
 /// Player two's NES layout (#108): keys no player-one button holds, so the two players can press
 /// at once. `C` is A, `V` is B, `B` Start and `N` Select.
-const NES_KEYS2: [Key; 17] = [
-    "I", "K", "J", "L", "C", "V", "Q", "W", "A", "S", "B", "N", "U", "O", "Y", "T", "E",
+const NES_KEYS2: [Key; 21] = [
+    "I", "K", "J", "L", "C", "V", "Q", "W", "A", "S", "B", "N", "U", "O", "Y", "T", "E", "1", "2",
+    "3", "4",
 ];
 
 /// The two auto-fire keys (#108): held, they toggle A and B on alternate frames. `F` and `G` are
@@ -232,7 +249,7 @@ const FAMILY_KEYS: [Key; 10] = [
 ];
 
 /// A Super NES layout: the snes app's, which keeps the physical face diamond.
-const SNES_KEYS: [Key; 17] = [
+const SNES_KEYS: [Key; 21] = [
     "Up",
     "Down",
     "Left",
@@ -250,10 +267,14 @@ const SNES_KEYS: [Key; 17] = [
     "J",
     "L",
     "C",
+    "1",
+    "2",
+    "3",
+    "4",
 ];
 
 /// An N64 layout: D-pad, A/B, L/R, Start, C-buttons, and Z.
-const N64_KEYS: [Key; 17] = [
+const N64_KEYS: [Key; 21] = [
     "Up",
     "Down",
     "Left",
@@ -271,12 +292,16 @@ const N64_KEYS: [Key; 17] = [
     "J",
     "L",
     "C",
+    "1",
+    "2",
+    "3",
+    "4",
 ];
 
-/// The seventeen logical buttons, in [`Buttons::ALL`] order, and the host key each is bound to.
+/// The logical buttons, in [`Buttons::ALL`] order, and the host key each is bound to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Keymap {
-    pub keys: [Key; 17],
+    pub keys: [Key; 21],
 }
 
 impl Default for Keymap {
@@ -302,6 +327,13 @@ impl Keymap {
             SystemKind::Nes => NES_KEYS,
             SystemKind::Snes => SNES_KEYS,
             SystemKind::N64 => N64_KEYS,
+            // No core for the new systems loads a game yet (F1/F2 refuse them); their own layouts
+            // arrive with their app slices, so the Game Boy table is the placeholder.
+            SystemKind::VirtualBoy
+            | SystemKind::GameAndWatch
+            | SystemKind::PokemonMini
+            | SystemKind::Nds
+            | SystemKind::Gc => GB_KEYS,
         };
         Keymap { keys }
     }

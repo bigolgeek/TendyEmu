@@ -33,10 +33,18 @@ use crate::rewind;
 use crate::settings::Direction;
 use crate::thumb;
 
-/// The slots each source app offers today.
+/// The slots each source app offers today; the systems introduced in TendyEmu use the common
+/// nine-slot `{stem}-{slot}.state` scheme (00-foundation §2.3).
 pub fn slot_count(system: SystemKind) -> u8 {
     match system {
-        SystemKind::Gb | SystemKind::Gba | SystemKind::Nes => 9,
+        SystemKind::Gb
+        | SystemKind::Gba
+        | SystemKind::Nes
+        | SystemKind::VirtualBoy
+        | SystemKind::GameAndWatch
+        | SystemKind::PokemonMini
+        | SystemKind::Nds
+        | SystemKind::Gc => 9,
         SystemKind::Snes | SystemKind::N64 => 5,
     }
 }
@@ -84,7 +92,13 @@ pub fn state_path(paths: &Paths, system: SystemKind, rom: &Path, slot: u8) -> Pa
         |stem| stem.to_string_lossy().into_owned(),
     );
     let name = match system {
-        SystemKind::Gb | SystemKind::Gba => format!("{stem}-{slot}.state"),
+        SystemKind::Gb
+        | SystemKind::Gba
+        | SystemKind::VirtualBoy
+        | SystemKind::GameAndWatch
+        | SystemKind::PokemonMini
+        | SystemKind::Nds
+        | SystemKind::Gc => format!("{stem}-{slot}.state"),
         // The old app wrote one NES state as `<stem>.state`, so that name stays slot 1: an
         // existing state keeps loading there instead of being stranded by the new slots.
         SystemKind::Nes if slot == 1 => format!("{stem}.state"),
