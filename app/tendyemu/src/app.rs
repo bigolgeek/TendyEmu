@@ -1588,7 +1588,7 @@ impl App {
         let rate = machine.frame_rate();
         machine.set_sample_rate(self.sample_rate);
         let (saved_take, device_notice) = self.install_machine(machine, system, Some(path), rate);
-        if let Some(list) = recents::record(&self.paths, system, path).ok() {
+        if let Ok(list) = recents::record(&self.paths, system, path) {
             self.recents = list;
         }
         let mut open_line =
