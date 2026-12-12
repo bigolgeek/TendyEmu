@@ -43,6 +43,32 @@ pub fn is_backup_id(image: &[u8]) -> bool {
     image.get(..BACKUP_ID.len()) == Some(BACKUP_ID)
 }
 
+/// The title the base cartridge's own header carries, as printed: `ADD-ON BASE CASSETE`, one T
+/// short (fullsnes "Sufami Turbo ROM Images"; `SHVC TURBO` in the same table is the board name).
+pub const BASE_TITLE: &[u8] = b"ADD-ON BASE CASSETE";
+
+/// The base cartridge's image: exactly 256 KiB, the banks `$00-$1F` at `$8000` (01-addons §1.3).
+pub const BASE_BYTES: usize = 0x4_0000;
+
+/// The base cartridge's header sits where a LoROM image's does, `$00:FFC0` (01-addons §1.2).
+const BASE_HEADER: usize = 0x7FC0;
+
+/// `$FFD5` inside that header: the map byte, `$30` for the base cartridge's fast LoROM.
+const BASE_MAP: usize = 0x15;
+
+/// Whether `image` is the Sufami Turbo *base cartridge* rather than a game: 256 KiB, the title
+/// above at `$00:FFC0`, and `$30` at `$FFD5` (01-addons §1.2's detection row).
+///
+/// The base cartridge opens with the mini cartridges' own 14-byte id, so this test has to run
+/// before [`is_sufami_id`]: the firmware is the user's file, and it must never be opened as a game.
+/// The header's checksum fields are zero on the real image (fullsnes: "without checksum"), so the
+/// title and the map byte are the evidence — not the board scorer's score.
+pub fn is_base_cartridge(image: &[u8]) -> bool {
+    image.len() == BASE_BYTES
+        && image.get(BASE_HEADER..BASE_HEADER + BASE_TITLE.len()) == Some(BASE_TITLE)
+        && image[BASE_HEADER + BASE_MAP] == 0x30
+}
+
 /// The 40 bytes at a mini cartridge's offset 0 (fullsnes "Sufami Turbo Game ROM Header").
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct SufamiHeader {
