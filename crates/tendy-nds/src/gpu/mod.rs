@@ -1,0 +1,502 @@
+// Ported from NooDS (GPL-3.0-or-later), commit 4cb1439c330248b26cdf5f8dbcfa4e5ac53dcda0; upstream path src/core/gpu/.
+//
+// Upstream notice (src/core/gpu/gpu.cpp at that commit):
+//
+//     Copyright 2019-2026 Hydr8gon
+//
+//     This file is part of NooDS.
+//
+//     NooDS is free software: you can redistribute it and/or modify it
+//     under the terms of the GNU General Public License as published by
+//     the Free Software Foundation, either version 3 of the License, or
+//     (at your option) any later version.
+//
+//     NooDS is distributed in the hope that it will be useful, but
+//     WITHOUT ANY WARRANTY; without even the implied warranty of
+//     MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+//     General Public License for more details.
+//
+//     You should have received a copy of the GNU General Public License
+//     along with NooDS. If not, see <https://www.gnu.org/licenses/>.
+//! The video hardware: two 2D engines, the VRAM they draw from, display capture and the two-screen
+//! frame (`05-ds.md` §6).
+//!
+//! The engines draw into their own 256×192 pictures; at the end of a frame those are stacked, top
+//! screen then bottom, into one 256×384 RGBA picture. Which engine is on top is `POWCNT1` bit 15:
+//! set means Engine A draws to the upper screen.
+//!
+//! NooDS runs the engines on a thread and queues finished frames. TendyEmu is single-threaded and
+//! asks for the picture between frames, so the queue is gone: `draw_line` is called as the raster
+//! reaches a line and `compose` when the frame ends.
+
+mod two_d;
+mod vram;
+
+pub use two_d::{TwoD, HEIGHT, WIDTH};
+pub use vram::{Vram, VRAM_LEN};
+
+use crate::bus::Side;
+
+/// `DISPCAPCNT`: the display capture's size, source, destination and blend factors.
+const DISPCAPCNT: usize = 0x064;
+/// `POWCNT1`: bit 0 the LCDs, bit 15 which screen Engine A draws to.
+const POWCNT1: usize = 0x304;
+/// `VRAMCNT_A`: nine registers, one per bank.
+const VRAMCNT: usize = 0x240;
+/// `VCOUNT` on Engine A's page.
+const VCOUNT: usize = 0x006;
+/// `DISPSTAT`, whose low three bits are live flags rather than storage.
+const DISPSTAT: usize = 0x004;
+
+/// One screen, which is what a 2D engine draws.
+pub const SCREEN_WIDTH: usize = 256;
+pub const SCREEN_HEIGHT: usize = 192;
+
+/// Two screens stacked, one 32-bit RGBA pixel each.
+pub const FRAME_WIDTH: usize = 256;
+pub const FRAME_HEIGHT: usize = 384;
+pub const FRAME_BYTES: usize = FRAME_WIDTH * FRAME_HEIGHT * 4;
+
+/// The video hardware of a Nintendo DS.
+pub struct Gpu {
+    pub vram: Vram,
+    /// Engine A, then Engine B.
+    pub two_d: [TwoD; 2],
+    /// Both engines' palettes: Engine A's 512 bytes, then Engine B's.
+    palette: Box<[u8]>,
+    /// Both engines' OAM: 128 objects of eight bytes each, Engine A first.
+    oam: Box<[u8]>,
+    /// `DISPSTAT`'s written half, per engine: the interrupt enables and the match value.
+    disp_stat: [u16; 2],
+    /// The line the raster is on, 0 to 262.
+    vcount: u16,
+    disp_cap_cnt: u32,
+    pow_cnt1: u16,
+    /// Set while a capture is walking down the frame.
+    capturing: bool,
+    /// The frame as the front end sees it: 256×384 RGBA, top screen then bottom.
+    pixels: Box<[u8]>,
+}
+
+impl Gpu {
+    pub fn new() -> Gpu {
+        Gpu {
+            vram: Vram::new(),
+            two_d: [TwoD::new(0), TwoD::new(1)],
+            palette: vec![0; 0x800].into_boxed_slice(),
+            oam: vec![0; 0x800].into_boxed_slice(),
+            disp_stat: [0; 2],
+            vcount: 0,
+            disp_cap_cnt: 0,
+            pow_cnt1: 0,
+            capturing: false,
+            pixels: vec![0; FRAME_BYTES].into_boxed_slice(),
+        }
+    }
+
+    /// The finished 256×384 picture, RGBA with the alpha byte at 255.
+    pub fn pixels(&self) -> &[u8] {
+        &self.pixels
+    }
+
+    /// The raster reaches `line`: the engines draw it, then a capture takes a copy if one is
+    /// running. Lines past 191 are V-Blank and draw nothing.
+    pub fn set_vcount(&mut self, line: u16) {
+        self.vcount = line;
+    }
+
+    /// Draws one visible line of both engines, and captures it when a capture is running.
+    pub fn draw_line(&mut self, line: usize) {
+        // The affine reference points restart at the top of every frame.
+        if line == 0 {
+            self.two_d[0].reload_registers();
+            self.two_d[1].reload_registers();
+        }
+
+        for engine in 0..2 {
+            let Gpu {
+                vram,
+                two_d,
+                palette,
+                oam,
+                ..
+            } = self;
+            let mem = two_d::Mem {
+                engine,
+                vram,
+                palette: &palette[engine * 0x400..engine * 0x400 + 0x400],
+                oam: &oam[engine * 0x400..engine * 0x400 + 0x400],
+            };
+            two_d[engine].draw_scanline(&mem, line);
+        }
+
+        // A capture requested for this frame starts on its first line.
+        if line == 0 && self.disp_cap_cnt & (1 << 31) != 0 {
+            self.capturing = true;
+        }
+        if self.capturing {
+            self.capture_line(line);
+        }
+    }
+
+    /// Takes one line of a display capture into VRAM (`gpu.cpp` 371-457).
+    fn capture_line(&mut self, line: usize) {
+        // Width and height by the size field: 128×128, 256×64, 256×128 or 256×192.
+        const SIZES: [u16; 8] = [128, 128, 256, 64, 256, 128, 256, 192];
+        let size = ((self.disp_cap_cnt >> 19) & 0x6) as usize;
+        let (width, height) = (u32::from(SIZES[size]), u32::from(SIZES[size + 1]));
+
+        // The destination block and its offset inside the block, both in 32 KiB steps.
+        let base = 0x0680_0000 + ((self.disp_cap_cnt & 0x0003_0000) >> 16) * 0x2_0000;
+        let write_at = ((self.disp_cap_cnt & 0x000C_0000) >> 3) + line as u32 * width * 2;
+        let line_bytes = width * 2;
+
+        match (self.disp_cap_cnt & 0x6000_0000) >> 29 {
+            // Source A: the finished 2D line of Engine A. Bit 24 asks for the 3D layer instead,
+            // which S6 brings; until then the 2D line is the honest stand-in.
+            0 => {
+                let source = self.two_d[0].layers[0];
+                for i in 0..width as usize {
+                    let color = rgb6_to_rgb5(source[i]);
+                    let at = base + (write_at + i as u32 * 2) & 0x1FFFF;
+                    self.vram.write8(at, color as u8, false);
+                    self.vram.write8(at + 1, (color >> 8) as u8, false);
+                }
+            }
+            // Source B: a block of VRAM, copied over.
+            1 => {
+                if self.disp_cap_cnt & (1 << 25) == 0 {
+                    let read_at =
+                        ((self.disp_cap_cnt & 0x0C00_0000) >> 11) + line as u32 * line_bytes;
+                    for i in 0..width {
+                        let color =
+                            self.vram.read16(base + (read_at + i * 2) & 0x1FFFF, false);
+                        let at = base + (write_at + i * 2) & 0x1FFFF;
+                        self.vram.write8(at, color as u8, false);
+                        self.vram.write8(at + 1, (color >> 8) as u8, false);
+                    }
+                }
+            }
+            // Blended: source A mixed with VRAM by EVA/16 and EVB/16.
+            _ => {
+                if self.disp_cap_cnt & (1 << 25) == 0 {
+                    let read_at =
+                        ((self.disp_cap_cnt & 0x0C00_0000) >> 11) + line as u32 * line_bytes;
+                    let eva = u32::from(self.disp_cap_cnt & 0x1F).min(16);
+                    let evb = u32::from((self.disp_cap_cnt >> 8) & 0x1F).min(16);
+                    let source = self.two_d[0].layers[0];
+                    for i in 0..width as usize {
+                        let first = rgb6_to_rgb5(source[i]);
+                        let second =
+                            self.vram.read16(base + (read_at + i as u32 * 2) & 0x1FFFF, false);
+                        let channel = |shift: u32| {
+                            ((((u32::from(first) >> shift) & 0x1F) * eva
+                                + ((u32::from(second) >> shift) & 0x1F) * evb)
+                                / 16)
+                                .min(31) as u16
+                        };
+                        let color = 0x8000 | (channel(10) << 10) | (channel(5) << 5) | channel(0);
+                        let at = base + (write_at + i as u32 * 2) & 0x1FFFF;
+                        self.vram.write8(at, color as u8, false);
+                        self.vram.write8(at + 1, (color >> 8) as u8, false);
+                    }
+                }
+            }
+        }
+
+        // The capture stops after the last line it asked for.
+        if line as u32 + 1 == height {
+            self.capturing = false;
+            self.disp_cap_cnt &= !(1 << 31);
+        }
+    }
+
+    /// The frame is over: stack the two engines' pictures into the output. With the LCDs switched
+    /// off the last picture stays, as it does on the hardware.
+    pub fn compose(&mut self) {
+        if self.pow_cnt1 & 1 == 0 {
+            return;
+        }
+        // `POWCNT1` bit 15: set means Engine A draws to the upper screen.
+        let (top, bottom) = if self.pow_cnt1 & (1 << 15) != 0 {
+            (0, 1)
+        } else {
+            (1, 0)
+        };
+        for (screen, engine) in [top, bottom].into_iter().enumerate() {
+            let source = &self.two_d[engine].framebuffer;
+            let at = screen * SCREEN_WIDTH * SCREEN_HEIGHT;
+            for (i, color) in source.iter().enumerate() {
+                let pixel = at + i;
+                self.pixels[pixel * 4] = (((color >> 0) & 0x3F) << 2) as u8;
+                self.pixels[pixel * 4 + 1] = (((color >> 6) & 0x3F) << 2) as u8;
+                self.pixels[pixel * 4 + 2] = (((color >> 12) & 0x3F) << 2) as u8;
+                self.pixels[pixel * 4 + 3] = 0xFF;
+            }
+        }
+    }
+
+    /// A byte of palette RAM, which only 16- and 32-bit writes reach.
+    pub fn palette_read(&self, addr: u32, width: u32) -> u32 {
+        read_bytes(&self.palette, (addr & 0x7FF) as usize, width)
+    }
+
+    pub fn palette_write(&mut self, addr: u32, width: u32, value: u32) {
+        if width >= 2 {
+            put_bytes(&mut self.palette, (addr & 0x7FF) as usize, width, value);
+        }
+    }
+
+    /// A byte of object attribute memory, with the same write rule as the palette.
+    pub fn oam_read(&self, addr: u32, width: u32) -> u32 {
+        read_bytes(&self.oam, (addr & 0x7FF) as usize, width)
+    }
+
+    pub fn oam_write(&mut self, addr: u32, width: u32, value: u32) {
+        if width >= 2 {
+            put_bytes(&mut self.oam, (addr & 0x7FF) as usize, width, value);
+        }
+    }
+
+    /// A write to a GPU register, as one byte. Returns whether the GPU owns the address, so the
+    /// bus can keep storing the byte for read-back.
+    pub fn write_io8(&mut self, side: Side, offset: usize, value: u8) -> bool {
+        if offset == POWCNT1 || offset == POWCNT1 + 1 {
+            if side == Side::Arm9 {
+                let shift = 8 * (offset - POWCNT1) as u16;
+                let mask = 0x820F & (0xFF << shift);
+                self.pow_cnt1 = (self.pow_cnt1 & !mask) | ((u16::from(value) << shift) & mask);
+            }
+            return true;
+        }
+        // The capture register belongs to Engine A and only the ARM9 reaches it.
+        if (DISPACAP_START..DISPACAP_START + 4).contains(&offset) && side == Side::Arm9 {
+            let shift = 8 * (offset - DISPACAP_START) as u32;
+            let mask = 0xEF3F_1F1F & (0xFF << shift);
+            self.disp_cap_cnt = (self.disp_cap_cnt & !mask) | ((u32::from(value) << shift) & mask);
+            return true;
+        }
+        // `VRAMCNT_A` to `VRAMCNT_I`, nine bytes on the ARM9's page. The ARM7's same addresses
+        // are `VRAMSTAT` and `WRAMCNT`, which are not this.
+        if (VRAMCNT..VRAMCNT + 9).contains(&offset) {
+            if side == Side::Arm9 {
+                self.vram.write_cnt(offset - VRAMCNT, value);
+            }
+            return true;
+        }
+        let (engine, base) = match self.engine_for(side, offset) {
+            Some(engine_base) => engine_base,
+            None => return false,
+        };
+        self.engine_write(engine, offset - base, value)
+    }
+
+    /// Which engine's page `offset` belongs to, and where that page starts.
+    fn engine_for(&self, side: Side, offset: usize) -> Option<(usize, usize)> {
+        if offset < 0x100 {
+            Some((0, 0))
+        } else if side == Side::Arm9 && (0x1000..0x1100).contains(&offset) {
+            Some((1, 0x1000))
+        } else {
+            None
+        }
+    }
+
+    /// The engine registers a game writes, one byte at a time.
+    fn engine_write(&mut self, engine: usize, reg: usize, value: u8) -> bool {
+        let two_d = &mut self.two_d[engine];
+
+        // DISPCNT is the one four-byte register here.
+        if reg < 4 {
+            let shift = 8 * reg as u32;
+            two_d.write_disp_cnt(0xFF << shift, u32::from(value) << shift);
+            return true;
+        }
+
+        let shift = 8 * (reg & 1) as u32;
+        let value16 = u16::from(value) << shift;
+        let mask16 = 0xFFu16 << shift;
+        match reg & !1 {
+            // DISPSTAT's writable bits: the interrupt enables and the VCOUNT match value.
+            0x04 => {
+                let mask = mask16 & 0xFFB8;
+                let at = engine;
+                self.disp_stat[at] = (self.disp_stat[at] & !mask) | (value16 & mask);
+            }
+            0x08 => two_d.write_bg_cnt(0, mask16, value16),
+            0x0A => two_d.write_bg_cnt(1, mask16, value16),
+            0x0C => two_d.write_bg_cnt(2, mask16, value16),
+            0x0E => two_d.write_bg_cnt(3, mask16, value16),
+            0x10..=0x16 => two_d.write_bg_h_ofs(((reg - 0x10) >> 1) as usize, mask16, value16),
+            0x18..=0x1E => two_d.write_bg_v_ofs(((reg - 0x18) >> 1) as usize, mask16, value16),
+            0x20 => two_d.write_bg_pa(2, mask16, value16),
+            0x22 => two_d.write_bg_pb(2, mask16, value16),
+            0x24 => two_d.write_bg_pc(2, mask16, value16),
+            0x26 => two_d.write_bg_pd(2, mask16, value16),
+            0x28 | 0x2A => {
+                let shift = 8 * (reg - 0x28) as u32;
+                two_d.write_bg_x(2, 0xFF << shift, u32::from(value) << shift);
+            }
+            0x2C | 0x2E => {
+                let shift = 8 * (reg - 0x2C) as u32;
+                two_d.write_bg_y(2, 0xFF << shift, u32::from(value) << shift);
+            }
+            0x30 => two_d.write_bg_pa(3, mask16, value16),
+            0x32 => two_d.write_bg_pb(3, mask16, value16),
+            0x34 => two_d.write_bg_pc(3, mask16, value16),
+            0x36 => two_d.write_bg_pd(3, mask16, value16),
+            0x38 | 0x3A => {
+                let shift = 8 * (reg - 0x38) as u32;
+                two_d.write_bg_x(3, 0xFF << shift, u32::from(value) << shift);
+            }
+            0x3C | 0x3E => {
+                let shift = 8 * (reg - 0x3C) as u32;
+                two_d.write_bg_y(3, 0xFF << shift, u32::from(value) << shift);
+            }
+            0x40 => two_d.write_win_h(0, mask16, value16),
+            0x42 => two_d.write_win_h(1, mask16, value16),
+            0x44 => two_d.write_win_v(0, mask16, value16),
+            0x46 => two_d.write_win_v(1, mask16, value16),
+            0x48 => two_d.write_win_in(mask16, value16),
+            0x4A => two_d.write_win_out(mask16, value16),
+            0x4C => two_d.write_mosaic(mask16, value16),
+            0x50 => two_d.write_bld_cnt(mask16, value16),
+            0x52 => two_d.write_bld_alpha(mask16, value16),
+            // BLDY is one byte; the second byte of the register is not part of it.
+            0x54 => {
+                if reg == 0x54 {
+                    two_d.write_bld_y(u16::from(value));
+                }
+            }
+            0x6C => two_d.write_master_bright(mask16, value16),
+            _ => return false,
+        }
+        true
+    }
+
+    /// The GPU registers that are computed rather than stored.
+    pub fn read_io8(&self, side: Side, offset: usize) -> Option<u8> {
+        if side == Side::Arm9 {
+            if offset == VCOUNT || offset == VCOUNT + 1 {
+                return Some((self.vcount >> (8 * (offset - VCOUNT))) as u8);
+            }
+            if offset == DISPSTAT || offset == DISPSTAT + 1 {
+                let engine = 0;
+                let stored = self.disp_stat[engine];
+                // Bit 0 is V-Blank, bit 2 says the raster matches the value in the high byte.
+                let vblank = (self.vcount >= SCREEN_HEIGHT as u16) as u16;
+                let match_flag = (self.vcount >> 8 == stored >> 8) as u16;
+                let flags = vblank | match_flag << 2;
+                return Some(((stored & !0x7 | flags) >> (8 * (offset - DISPSTAT))) as u8);
+            }
+            if (0x1004..0x1006).contains(&offset) {
+                let stored = self.disp_stat[1] & !0x7;
+                let vblank = (self.vcount >= SCREEN_HEIGHT as u16) as u16;
+                let match_flag = (self.vcount >> 8 == stored >> 8) as u16;
+                let flags = vblank | match_flag << 2;
+                return Some(((stored | flags) >> (8 * (offset - 0x1004))) as u8);
+            }
+        }
+        // `VRAMSTAT`, which the ARM7 reads where the ARM9 writes `VRAMCNT_A`: bit 0 is bank C
+        // serving the ARM7, bit 1 bank D.
+        if side == Side::Arm7 && offset == VRAMCNT {
+            return Some(self.vram.stat);
+        }
+        None
+    }
+
+    /// The GPU's state: the VRAM banks, the palettes and OAM, then the registers. The `VRAMCNT`
+    /// bytes are not here: they live in the bus's I/O page and are replayed after a load.
+    pub fn state(&self, out: &mut Vec<u8>) {
+        self.vram.state(out);
+        out.extend_from_slice(&self.palette);
+        out.extend_from_slice(&self.oam);
+        for engine in 0..2 {
+            out.extend_from_slice(&self.disp_stat[engine].to_le_bytes());
+        }
+        out.extend_from_slice(&self.vcount.to_le_bytes());
+        out.extend_from_slice(&self.disp_cap_cnt.to_le_bytes());
+        out.extend_from_slice(&self.pow_cnt1.to_le_bytes());
+        out.push(u8::from(self.capturing));
+        for engine in 0..2 {
+            self.two_d[engine].state(out);
+        }
+    }
+
+    /// Reads back [`Gpu::state`] and hands back how many bytes it used.
+    pub fn load_state(&mut self, bytes: &[u8]) -> Option<usize> {
+        let mut at = 0;
+        self.vram.load_state(&bytes[at..at + VRAM_LEN])?;
+        at += VRAM_LEN;
+        self.palette.copy_from_slice(&bytes[at..at + 0x800]);
+        at += 0x800;
+        self.oam.copy_from_slice(&bytes[at..at + 0x800]);
+        at += 0x800;
+        for engine in 0..2 {
+            self.disp_stat[engine] = u16::from_le_bytes(bytes[at..at + 2].try_into().ok()?);
+            at += 2;
+        }
+        self.vcount = u16::from_le_bytes(bytes[at..at + 2].try_into().ok()?);
+        at += 2;
+        self.disp_cap_cnt = u32::from_le_bytes(bytes[at..at + 4].try_into().ok()?);
+        at += 4;
+        self.pow_cnt1 = u16::from_le_bytes(bytes[at..at + 2].try_into().ok()?);
+        at += 2;
+        self.capturing = bytes[at] != 0;
+        at += 1;
+        for engine in 0..2 {
+            at += self.two_d[engine].load_state(&bytes[at..]);
+        }
+        Some(at)
+    }
+
+    /// How many bytes [`Gpu::state`] writes.
+    pub const fn state_len() -> usize {
+        VRAM_LEN + 2 * 0x800 + 2 * 2 + 2 + 4 + 2 + 1 + 2 * TwoD::state_len()
+    }
+
+    /// The `VRAMCNT` bytes, which live in the I/O page rather than in the GPU, are replayed into
+    /// the mapping after a state load.
+    pub fn sync_vram_cnt(&mut self, cnt: &[u8]) {
+        for (index, byte) in cnt.iter().take(9).enumerate() {
+            self.vram.write_cnt(index, *byte);
+        }
+    }
+}
+
+/// Where `DISPCAPCNT` starts; kept apart from the engine register block because it belongs to
+/// Engine A alone.
+const DISPACAP_START: usize = DISPCAPCNT;
+
+impl Default for Gpu {
+    fn default() -> Self {
+        Gpu::new()
+    }
+}
+
+/// A packed 15-bit colour becomes the capture unit's, five bits a channel with bit 15 set.
+fn rgb6_to_rgb5(color: u32) -> u16 {
+    let r = ((color >> 0) & 0x3F) / 2;
+    let g = ((color >> 6) & 0x3F) / 2;
+    let b = ((color >> 12) & 0x3F) / 2;
+    0x8000 | ((b as u16) << 10) | ((g as u16) << 5) | r as u16
+}
+
+/// A little-endian read of `width` bytes, wrapping at the end so a mirrored region answers.
+fn read_bytes(buffer: &[u8], index: usize, width: u32) -> u32 {
+    let width = width as usize;
+    let mut value = 0;
+    for offset in 0..width {
+        value |= u32::from(buffer[(index + offset) % buffer.len()]) << (8 * offset);
+    }
+    value
+}
+
+/// A little-endian write of `width` bytes, wrapping like [`read_bytes`].
+fn put_bytes(buffer: &mut [u8], index: usize, width: u32, value: u32) {
+    let width = width as usize;
+    let len = buffer.len();
+    for offset in 0..width {
+        buffer[(index + offset) % len] = (value >> (8 * offset)) as u8;
+    }
+}
