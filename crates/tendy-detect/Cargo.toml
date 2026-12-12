@@ -8,5 +8,8 @@ license.workspace = true
 tendy-core.workspace = true
 tendy-snes.workspace = true
 tendy-n64.workspace = true
+# The `.gnw` model table lives in its own crate, so detection keeps no second copy of the six
+# CRCs (`03-game-and-watch.md` §3.1).
+tendy-gnw.workspace = true
 sevenz-rust2.workspace = true
 zip.workspace = true

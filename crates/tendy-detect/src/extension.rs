@@ -27,10 +27,10 @@ pub fn resolve(name: &str, bytes: &[u8], by_signature: Option<Match>) -> Result<
             // The three MCU ROM sizes, then the CRC that names the model (`03-game-and-watch.md`
             // §3.2). An unknown CRC still opens: the model picker asks.
             Format::Gnw => {
-                if !GNW_SIZES.contains(&bytes.len()) {
+                if !tendy_gnw::model::ROM_SIZES.contains(&bytes.len()) {
                     return Err(Refusal::gnw_bad_size(name));
                 }
-                gnw_model(bytes)
+                tendy_gnw::model::by_crc(tendy_core::crc32(bytes)).map(|model| model.name)
             }
             Format::Vb => {
                 vb_size_gate(name, bytes)?;
@@ -184,27 +184,6 @@ fn pm_size_gate(name: &str, bytes: &[u8]) -> Result<(), Refusal> {
     } else {
         Ok(())
     }
-}
-
-/// The three Game & Watch dump sizes, in bytes (`03-game-and-watch.md` §3.1).
-const GNW_SIZES: [usize; 3] = [1856, 2048, 4096];
-
-/// The six models in this build, by CRC-32 of the whole dump (`03-game-and-watch.md` §3.2).
-const GNW_MODELS: [(&str, u32); 6] = [
-    ("Ball", 0xAC94_E6E4),
-    ("Flagman", 0xCC7A_99E4),
-    ("Vermin", 0xF849_3177),
-    ("Fire", 0xF4C5_3EF0),
-    ("Judge", 0xF6ED_6F62),
-    ("Donkey Kong", 0x5180_CBF8),
-];
-
-fn gnw_model(bytes: &[u8]) -> Option<&'static str> {
-    let crc = tendy_core::crc32(bytes);
-    GNW_MODELS
-        .iter()
-        .find(|(_, known)| *known == crc)
-        .map(|(model, _)| *model)
 }
 
 /// SPEC §4 step 4's notice: `file named .smc is a Game Boy ROM — opened as Game Boy`.
