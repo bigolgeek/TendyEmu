@@ -604,23 +604,52 @@ fn refuses_a_short_cartridge() {
 }
 
 #[test]
-fn refuses_gamecube_disc_by_magic() {
+fn detects_a_gamecube_disc_and_refuses_a_cut_short_one() {
     use tendy_detect::signature::{SigRefusal, probe};
 
-    let mut disc = vec![0x00; 0x20];
+    // Magic at `$1C`, DOL at `$440` with one 0x100-byte section, file table at `$600`.
+    let mut disc = vec![0x00; 0x800];
     disc[0x1C..0x20].copy_from_slice(&[0xC2, 0x33, 0x9F, 0x3D]);
+    disc[0x420..0x424].copy_from_slice(&0x440u32.to_be_bytes());
+    disc[0x424..0x428].copy_from_slice(&0x600u32.to_be_bytes());
+    disc[0x428..0x42C].copy_from_slice(&0x20u32.to_be_bytes());
+    disc[0x440..0x444].copy_from_slice(&0x100u32.to_be_bytes()); // section offset
+    disc[0x440 + 0x90..0x440 + 0x94].copy_from_slice(&0x100u32.to_be_bytes()); // section size
 
-    assert_eq!(probe(&disc), Err(SigRefusal::GameCubeDisc));
-    assert_eq!(identify(&disc), None);
+    let matched = probe(&disc).unwrap().expect("a GameCube disc matches");
+    assert_eq!(matched.system, SystemKind::Gc);
+    assert_eq!(matched.format, Format::GameCubeDisc);
+    for name in ["game.iso", "game.gcm", "game.rvz", "game.bin"] {
+        let detected = detect(name, &disc).expect("a disc opens GameCube");
+        assert_eq!(detected.system, SystemKind::Gc);
+        assert_eq!(detected.format, Format::GameCubeDisc);
+        assert_eq!(detected.basis, Basis::Signature);
+    }
 
+    // The magic with no header behind it is cut short, not "unsupported".
+    let stub = {
+        let mut stub = vec![0x00; 0x20];
+        stub[0x1C..0x20].copy_from_slice(&[0xC2, 0x33, 0x9F, 0x3D]);
+        stub
+    };
+    assert_eq!(probe(&stub), Err(SigRefusal::GameCubeCutShort));
+    assert_eq!(identify(&stub), None);
     for name in ["disc.iso", "disc.gcm", "disc.bin"] {
-        let refusal = detect(name, &disc).unwrap_err();
-        let text = refusal.to_string();
         assert_eq!(
-            text,
-            format!("refused: {name} is a GameCube disc; GameCube is not supported")
+            detect(name, &stub).unwrap_err().to_string(),
+            format!(
+                "refused: {name} is a GameCube disc cut short (header or file table past the end)"
+            )
         );
     }
+
+    // A section or file table past the end is cut short too.
+    let mut cut = disc.clone();
+    cut[0x440 + 0x90..0x440 + 0x94].copy_from_slice(&0x1000u32.to_be_bytes());
+    assert_eq!(probe(&cut), Err(SigRefusal::GameCubeCutShort));
+    let mut cut = disc;
+    cut[0x424..0x428].copy_from_slice(&0x800u32.to_be_bytes());
+    assert_eq!(probe(&cut), Err(SigRefusal::GameCubeCutShort));
 }
 
 #[test]
@@ -643,6 +672,120 @@ fn refuses_wii_disc_by_magic() {
 }
 
 #[test]
+fn detects_a_ds_cartridge_and_refuses_its_three_cases() {
+    use tendy_detect::signature::{SigRefusal, probe};
+
+    let rom = nds_header(0x400);
+    // The reference CRC pinned to the value Python's CRC-16/XMODEM gives for this header.
+    assert_eq!(crc16_xmodem(&rom[..0x15E]), 0xDCBD);
+    assert_eq!(probe(&rom).unwrap().unwrap().system, SystemKind::Nds);
+    let detected = detect("game.nds", &rom).unwrap();
+    assert_eq!(detected.system, SystemKind::Nds);
+    assert_eq!(detected.format, Format::Nds);
+    assert_eq!(detected.basis, Basis::Signature);
+    assert_eq!(detected.notice, None);
+
+    // The checksums match but the file is under 512 bytes.
+    let short = nds_header(0x1F0);
+    assert_eq!(probe(&short), Err(SigRefusal::NdsTooShort));
+    assert_eq!(
+        detect("game.nds", &short).unwrap_err().to_string(),
+        "refused: game.nds is cut short (DS cartridge under 512 bytes)"
+    );
+
+    // The checksums match but a segment runs past the end.
+    let mut past = nds_header(0x400);
+    past[0x2C..0x30].copy_from_slice(&0x2000u32.to_le_bytes());
+    nds_fix_crc(&mut past);
+    assert_eq!(probe(&past), Err(SigRefusal::NdsSegmentPastEnd));
+    assert_eq!(
+        detect("game.nds", &past).unwrap_err().to_string(),
+        "refused: game.nds is cut short (its header names a segment past the end)"
+    );
+
+    // Unit code $03 is DSi-only.
+    let mut dsi = nds_header(0x400);
+    dsi[0x12] = 0x03;
+    nds_fix_crc(&mut dsi);
+    assert_eq!(probe(&dsi), Err(SigRefusal::NdsDsiOnly));
+    assert_eq!(
+        detect("game.nds", &dsi).unwrap_err().to_string(),
+        "refused: game.nds is a DSi-only title; TendyEmu runs DS-mode games"
+    );
+
+    // A DS cartridge named `.gb` gets the conflict notice, not a Game Boy open.
+    let detected = detect("game.gb", &rom).unwrap();
+    assert_eq!(
+        detected.notice.as_deref(),
+        Some("file named .gb is a Game Boy ROM — opened as Nintendo DS")
+    );
+}
+
+/// A DS header with both checksums right: the logo word at `$15C` and the CRC-16 at `$15E`.
+fn nds_header(len: usize) -> Vec<u8> {
+    let mut rom = vec![0u8; len];
+    rom[0x20..0x24].copy_from_slice(&0x200u32.to_le_bytes()); // ARM9 offset
+    rom[0x2C..0x30].copy_from_slice(&0x100u32.to_le_bytes()); // ARM9 size
+    rom[0x30..0x34].copy_from_slice(&0x300u32.to_le_bytes()); // ARM7 offset
+    rom[0x3C..0x40].copy_from_slice(&0x100u32.to_le_bytes()); // ARM7 size
+    rom[0x15C..0x15E].copy_from_slice(&0xCF56u16.to_le_bytes()); // logo CRC
+    nds_fix_crc(&mut rom);
+    rom
+}
+
+fn nds_fix_crc(rom: &mut [u8]) {
+    let crc = crc16_xmodem(&rom[..0x15E]);
+    rom[0x15E..0x160].copy_from_slice(&crc.to_le_bytes());
+}
+
+/// CRC-16/XMODEM: polynomial `$1021`, initial value `$FFFF` (GBATEK, "NDS Header").
+fn crc16_xmodem(bytes: &[u8]) -> u16 {
+    let mut crc = 0xFFFFu16;
+    for &byte in bytes {
+        crc ^= u16::from(byte) << 8;
+        for _ in 0..8 {
+            crc = if crc & 0x8000 != 0 {
+                (crc << 1) ^ 0x1021
+            } else {
+                crc << 1
+            };
+        }
+    }
+    crc
+}
+
+#[test]
+fn detects_a_bsx_data_pack_and_keeps_a_plain_rom_snes() {
+    // A data pack's header: `base+$1A` = `$33`, `base+$18` in {20,21,30,31} (`01-addons.md` §2.2).
+    let mut pack = snes_rom(0x8000, 0x7FC0, 0);
+    set_header_bytes(&mut pack, 0x7FC0, &[(0x18, 0x20), (0x1A, 0x33)]);
+    let detected = detect("pack.sfc", &pack).unwrap();
+    assert_eq!(detected.system, SystemKind::Snes);
+    assert_eq!(detected.format, Format::Bsx);
+    assert_eq!(detected.basis, Basis::Signature);
+
+    // The same header without `$33` is a plain Super NES ROM.
+    let mut rom = snes_rom(0x8000, 0x7FC0, 0);
+    set_header_bytes(&mut rom, 0x7FC0, &[(0x18, 0x20)]);
+    assert_eq!(detect("game.sfc", &rom).unwrap().format, Format::Snes);
+
+    // `$33` with a `$18` outside the pack's set is not a data pack either.
+    let mut rom = snes_rom(0x8000, 0x7FC0, 0);
+    set_header_bytes(&mut rom, 0x7FC0, &[(0x18, 0x22), (0x1A, 0x33)]);
+    assert_eq!(detect("game.sfc", &rom).unwrap().format, Format::Snes);
+}
+
+/// Writes header bytes at `at`, then repairs the checksum pair so the score still counts it.
+fn set_header_bytes(rom: &mut [u8], at: usize, bytes: &[(usize, u8)]) {
+    for &(offset, value) in bytes {
+        rom[at + offset] = value;
+    }
+    let sum = rom_sum(rom, at);
+    rom[at + 0x1E..at + 0x20].copy_from_slice(&sum.to_le_bytes());
+    rom[at + 0x1C..at + 0x1E].copy_from_slice(&(sum ^ 0xFFFF).to_le_bytes());
+}
+
+#[test]
 fn n64_and_disc_checks_precede_snes_scoring() {
     // Give an N64 image a valid LoROM header at $7FC0; N64 must win before SNES scoring runs.
     let mut rom = snes_rom(0x8000, 0x7FC0, 0);
@@ -651,11 +794,12 @@ fn n64_and_disc_checks_precede_snes_scoring() {
     assert_eq!(detected.system, SystemKind::N64);
     assert_eq!(detected.format, Format::N64Z64);
 
-    // Give a GC disc a valid LoROM header at $7FC0; GC refusal must win before SNES scoring runs.
+    // Give a GC disc a valid LoROM header at $7FC0; the disc refusal must win before SNES scoring
+    // runs (its header is cut short, so the refusal is the same one a stub gets).
     let mut disc = snes_rom(0x8000, 0x7FC0, 0);
     disc[0x1C..0x20].copy_from_slice(&[0xC2, 0x33, 0x9F, 0x3D]);
     assert_eq!(
         detect("disc.bin", &disc).unwrap_err(),
-        Refusal::gamecube_disc("disc.bin")
+        Refusal::gc_cut_short("disc.bin")
     );
 }

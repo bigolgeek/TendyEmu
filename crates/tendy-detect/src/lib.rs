@@ -53,6 +53,22 @@ pub enum Format {
     N64V64,
     /// Nintendo 64 cartridge, 32-bit word-reversed (`.n64`).
     N64N64,
+    /// Virtual Boy cartridge (a power-of-two image with a trailing header).
+    Vb,
+    /// Game & Watch raw MCU ROM (`.gnw`), no header.
+    Gnw,
+    /// Pokemon Mini cartridge.
+    PokemonMini,
+    /// Nintendo DS cartridge.
+    Nds,
+    /// GameCube disc (raw `.iso`/`.gcm`, or the compressed `.rvz` container).
+    GameCubeDisc,
+    /// Nintendo 64 64DD disk image (`.ndd`, MAME, or a `.d64` master).
+    Disk64Dd,
+    /// Super NES Sufami Turbo mini cartridge (a 14-byte `BANDAI SFC-ADX` id).
+    SufamiTurbo,
+    /// Super NES Satellaview data pack (a scoring header with `$1A` = `$33`).
+    Bsx,
 }
 
 /// Game Boy header flags. Information only in v0.1: the model is chosen as today (DESIGN §3.4).
@@ -79,6 +95,9 @@ pub struct Detected {
     pub gb: Option<GbFlags>,
     /// SNES: a 512-byte copier header is present (size mod 1024 = 512). The core strips it, as today.
     pub copier_header: bool,
+    /// Game & Watch model's name, when the `.gnw` CRC names one of the six models in this build.
+    /// `None` for every other system, and for a `.gnw` whose CRC is unknown (the model picker opens).
+    pub gnw_model: Option<&'static str>,
 }
 
 /// A file the loader will not open. `Display` prints the whole line, starting `refused: `.
@@ -111,16 +130,103 @@ impl Refusal {
     }
 
     /// `refused: <file> is a 64DD disk; TendyEmu does not read 64DD` (spec `02-nintendo-64.md` §2.2).
+    /// Under M24 it fires only for a `.ndd`/`.d64` whose own test fails; a valid disk is detected
+    /// (`00-foundation.md` §6.1).
     pub fn dd64(file: &str) -> Refusal {
         Refusal {
             reason: format!("{file} is a 64DD disk; TendyEmu does not read 64DD"),
         }
     }
 
-    /// `refused: <file> is a GameCube disc; GameCube is not supported`.
-    pub fn gamecube_disc(file: &str) -> Refusal {
+    /// `refused: <file> is cut short (DS cartridge under 512 bytes)` (spec `05-ds.md` §3.2).
+    pub fn nds_too_short(file: &str) -> Refusal {
         Refusal {
-            reason: format!("{file} is a GameCube disc; GameCube is not supported"),
+            reason: format!("{file} is cut short (DS cartridge under 512 bytes)"),
+        }
+    }
+
+    /// `refused: <file> is cut short (its header names a segment past the end)` (spec `05-ds.md` §3.2).
+    pub fn nds_segment_past_end(file: &str) -> Refusal {
+        Refusal {
+            reason: format!("{file} is cut short (its header names a segment past the end)"),
+        }
+    }
+
+    /// `refused: <file> is a DSi-only title; TendyEmu runs DS-mode games` (spec `05-ds.md` §3.2).
+    pub fn nds_dsi_only(file: &str) -> Refusal {
+        Refusal {
+            reason: format!("{file} is a DSi-only title; TendyEmu runs DS-mode games"),
+        }
+    }
+
+    /// `refused: <file> is a DSiWare title; TendyEmu does not run DSiWare` (spec `05-ds.md` §6).
+    pub fn dsiware(file: &str) -> Refusal {
+        Refusal {
+            reason: format!("{file} is a DSiWare title; TendyEmu does not run DSiWare"),
+        }
+    }
+
+    /// `refused: <file> is cut short (Pokémon Mini image under 8,449 bytes)` (spec `04-pokemon-mini.md` §3.2).
+    pub fn pm_too_short(file: &str) -> Refusal {
+        Refusal {
+            reason: format!("{file} is cut short (Pokémon Mini image under 8,449 bytes)"),
+        }
+    }
+
+    /// `refused: <file> is too large for a Pokémon Mini cartridge (2 MiB maximum)` (spec `04-pokemon-mini.md` §3.2).
+    pub fn pm_too_large(file: &str) -> Refusal {
+        Refusal {
+            reason: format!("{file} is too large for a Pokémon Mini cartridge (2 MiB maximum)"),
+        }
+    }
+
+    /// `refused: <file> is a Pokémon Mini colour map; colour maps are not supported yet` (spec `04-pokemon-mini.md` §3.2).
+    pub fn pm_colour_map(file: &str) -> Refusal {
+        Refusal {
+            reason: format!(
+                "{file} is a Pokémon Mini colour map; colour maps are not supported yet"
+            ),
+        }
+    }
+
+    /// `refused: <file> is not a Virtual Boy ROM (size must be a power of two, 1 KiB to 16 MiB)` (spec `02-virtual-boy.md` §3).
+    pub fn vb_bad_size(file: &str) -> Refusal {
+        Refusal {
+            reason: format!(
+                "{file} is not a Virtual Boy ROM (size must be a power of two, 1 KiB to 16 MiB)"
+            ),
+        }
+    }
+
+    /// `refused: <file> is not a Game & Watch dump (expected 1,856, 2,048 or 4,096 bytes)` (spec `03-game-and-watch.md` §3.2).
+    pub fn gnw_bad_size(file: &str) -> Refusal {
+        Refusal {
+            reason: format!(
+                "{file} is not a Game & Watch dump (expected 1,856, 2,048 or 4,096 bytes)"
+            ),
+        }
+    }
+
+    /// `refused: <file> is a GameCube disc cut short (header or file table past the end)` (spec `06-gamecube.md` §2).
+    pub fn gc_cut_short(file: &str) -> Refusal {
+        Refusal {
+            reason: format!(
+                "{file} is a GameCube disc cut short (header or file table past the end)"
+            ),
+        }
+    }
+
+    /// `refused: <file> is a .<ext> image; convert it to .rvz or .iso first` (spec `06-gamecube.md` §2).
+    pub fn gc_legacy_image(file: &str, ext: &str) -> Refusal {
+        Refusal {
+            reason: format!("{file} is a .{ext} image; convert it to .rvz or .iso first"),
+        }
+    }
+
+    /// `refused: <archive> holds a disc image; open it from disk, not from an archive` (spec `06-gamecube.md` §2).
+    pub fn disc_in_archive(archive: &str) -> Refusal {
+        Refusal {
+            reason: format!("{archive} holds a disc image; open it from disk, not from an archive"),
         }
     }
 
@@ -144,5 +250,7 @@ impl std::error::Error for Refusal {}
 /// read. Signatures first (DESIGN §3.2), then extension fallback, conflict notice and refusal (DESIGN §3.3).
 pub fn detect(name: &str, bytes: &[u8]) -> Result<Detected, Refusal> {
     let by_signature = signature::probe(bytes).map_err(|refusal| refusal.into_refusal(name))?;
-    extension::resolve(name, by_signature)
+    // A `.d64` master has no magic; its region word at 0 is the test (`00-foundation.md` §6 row 9).
+    let by_signature = by_signature.or_else(|| extension::d64_disk(name, bytes));
+    extension::resolve(name, bytes, by_signature)
 }

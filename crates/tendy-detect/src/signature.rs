@@ -11,8 +11,14 @@ use crate::{Format, GbFlags, Refusal};
 pub enum SigRefusal {
     /// N64 first word matched, but the image is shorter than 4 KiB.
     N64TooShort,
-    /// GameCube disc magic (`$001C`).
-    GameCubeDisc,
+    /// DS header checksums matched, but the image is under 512 bytes.
+    NdsTooShort,
+    /// DS header checksums matched, but a segment it names runs past the end of the file.
+    NdsSegmentPastEnd,
+    /// DS header checksums matched, but the unit code says DSi-only.
+    NdsDsiOnly,
+    /// GameCube disc magic (`$001C`) matched, but the header, DOL or file table is cut short.
+    GameCubeCutShort,
     /// Wii disc magic (`$0018`).
     WiiDisc,
 }
@@ -22,7 +28,10 @@ impl SigRefusal {
     pub fn into_refusal(self, file: &str) -> Refusal {
         match self {
             SigRefusal::N64TooShort => Refusal::n64_too_short(file),
-            SigRefusal::GameCubeDisc => Refusal::gamecube_disc(file),
+            SigRefusal::NdsTooShort => Refusal::nds_too_short(file),
+            SigRefusal::NdsSegmentPastEnd => Refusal::nds_segment_past_end(file),
+            SigRefusal::NdsDsiOnly => Refusal::nds_dsi_only(file),
+            SigRefusal::GameCubeCutShort => Refusal::gc_cut_short(file),
             SigRefusal::WiiDisc => Refusal::wii_disc(file),
         }
     }
@@ -113,21 +122,46 @@ pub fn probe(bytes: &[u8]) -> Result<Option<Match>, SigRefusal> {
             copier_header: false,
         }));
     }
-    // N64 and optical discs run before the SNES scoring heuristic so they never reach it.
+    // Row 5: DS, after Game Boy and before N64: its logo is at `$0C0`, outside the GBA window
+    // (`00-foundation.md` §6).
+    if let Some(result) = nds_probe(bytes) {
+        return result.map(Some);
+    }
+    // Row 6: N64. The optical rows run before the SNES scoring heuristic so they never reach it.
     if let Some(format) = n64_format(bytes) {
         if len < N64_MIN_BYTES {
             return Err(SigRefusal::N64TooShort);
         }
         return Ok(Some(matched(SystemKind::N64, format)));
     }
+    // Row 7: Wii, before GameCube — a Wii disc carries the GameCube magic too.
     if len >= 0x1C && bytes[0x18..0x1C] == WII_MAGIC {
         return Err(SigRefusal::WiiDisc);
     }
-    if len >= 0x20 && bytes[0x1C..0x20] == GC_MAGIC {
-        return Err(SigRefusal::GameCubeDisc);
+    // Row 8: GameCube.
+    if let Some(result) = gc_probe(bytes) {
+        return result.map(Some);
     }
-    // Row 8: SNES, a score rather than a magic number.
-    Ok(snes_match(bytes))
+    // Row 9: 64DD's two exact image sizes; the `.d64` region word is checked by `extension`.
+    if len == NDD_BYTES || len == NDD_MAME_BYTES {
+        return Ok(Some(matched(SystemKind::N64, Format::Disk64Dd)));
+    }
+    // Row 10: Pokemon Mini, its header at file offset `$2100`.
+    if pm_probe(bytes) {
+        return Ok(Some(matched(SystemKind::PokemonMini, Format::PokemonMini)));
+    }
+    // Row 11: Sufami Turbo's 14-byte id at offset 0.
+    if bytes.starts_with(SUFAMI_ID) {
+        return Ok(Some(matched(SystemKind::Snes, Format::SufamiTurbo)));
+    }
+    // Rows 12-13: SNES, a score rather than a magic number; a data pack's `$1A` = `$33` decides
+    // the format inside the same pass.
+    if let Some(found) = snes_match(bytes) {
+        return Ok(Some(found));
+    }
+    // Row 14: Virtual Boy, after the scorer because its evidence is structural and a 1 MiB
+    // Super NES ROM is also a power of two.
+    Ok(vb_match(bytes))
 }
 
 /// Identifies the N64 byte order from the first 4 bytes (n64brew, "ROM Header").
@@ -169,23 +203,194 @@ fn is_gba(bytes: &[u8]) -> bool {
 }
 
 /// DESIGN §3.2 row 8: the best candidate score, with a copier header stripped first.
+///
+/// The winning base is kept: a Satellaview data pack scores like a Super NES ROM, and
+/// `base+$1A` = `$33` is what tells the two apart (`00-foundation.md` §6 rows 12-13).
 fn snes_match(bytes: &[u8]) -> Option<Match> {
     // `len % 1024 == 512` means a 512-byte copier header is present (DESIGN §3.2, snes `src/cart/mod.rs:45`).
     let copier_header = bytes.len() % 1024 == 512;
     let rom = if copier_header { &bytes[512..] } else { bytes };
     let mut best = i32::MIN;
+    let mut best_at = 0;
     // A later candidate replaces the best only on a strictly greater score: a tie keeps the
     // earlier one, as the core's own header parse does (`header.rs:164`).
     for (at, board) in CANDIDATES {
-        best = best.max(score(rom, at, board));
+        let score = score(rom, at, board);
+        if score > best {
+            best = score;
+            best_at = at;
+        }
     }
     if best < SNES_SIGNATURE_MIN_SCORE {
         return None;
     }
+    let format = if is_bsx(rom, best_at) {
+        Format::Bsx
+    } else {
+        Format::Snes
+    };
     Some(Match {
         system: SystemKind::Snes,
-        format: Format::Snes,
+        format,
         gb: None,
         copier_header,
     })
 }
+
+/// A Satellaview data pack's header: `base+$1A` = `$33` and `base+$18` one of the four bytes the
+/// packs use (`00-foundation.md` §6 row 12, `01-addons.md` §2.2).
+fn is_bsx(rom: &[u8], base: usize) -> bool {
+    let Some(tail) = rom.get(base + 0x18..base + 0x1B) else {
+        return false;
+    };
+    matches!(tail[0], 0x20 | 0x21 | 0x30 | 0x31) && tail[2] == 0x33
+}
+
+/// Nintendo DS: logo checksum at `$15C` and header CRC-16 at `$15E` (`05-ds.md` §3.1).
+///
+/// `None` means "not a DS signature"; `Some(Err(_))` means the checksums matched and the image is
+/// a DS cartridge that is cut short or DSi-only.
+fn nds_probe(bytes: &[u8]) -> Option<Result<Match, SigRefusal>> {
+    if bytes.len() < 0x160 {
+        return None;
+    }
+    if u16::from_le_bytes([bytes[0x15C], bytes[0x15D]]) != 0xCF56 {
+        return None;
+    }
+    let header_crc = u16::from_le_bytes([bytes[0x15E], bytes[0x15F]]);
+    if crc16_xmodem(&bytes[..0x15E]) != header_crc {
+        return None;
+    }
+    // From here the file is a DS cartridge; refuse rather than let the scorer look at it.
+    if bytes.len() < 0x200 {
+        return Some(Err(SigRefusal::NdsTooShort));
+    }
+    if bytes[0x12] == 0x03 {
+        return Some(Err(SigRefusal::NdsDsiOnly));
+    }
+    // ARM9 at `$020`/`$02C`, ARM7 at `$030`/`$03C`: the size sits 12 bytes after the offset.
+    for at in [0x20usize, 0x30] {
+        let offset = le_u32(bytes, at);
+        let size = le_u32(bytes, at + 0x0C);
+        if offset < 0x200
+            || size == 0
+            || offset.checked_add(size).is_none_or(|end| end > bytes.len())
+        {
+            return Some(Err(SigRefusal::NdsSegmentPastEnd));
+        }
+    }
+    Some(Ok(matched(SystemKind::Nds, Format::Nds)))
+}
+
+/// CRC-16/XMODEM: polynomial `$1021`, initial value `$FFFF` (`05-ds.md` §3.1).
+fn crc16_xmodem(bytes: &[u8]) -> u16 {
+    let mut crc = 0xFFFFu16;
+    for &byte in bytes {
+        crc ^= u16::from(byte) << 8;
+        for _ in 0..8 {
+            crc = if crc & 0x8000 != 0 {
+                (crc << 1) ^ 0x1021
+            } else {
+                crc << 1
+            };
+        }
+    }
+    crc
+}
+
+fn le_u32(bytes: &[u8], at: usize) -> usize {
+    u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]) as usize
+}
+
+fn be_u32(bytes: &[u8], at: usize) -> usize {
+    u32::from_be_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]) as usize
+}
+
+/// GameCube: the disc magic, then the header's own pointers (`06-gamecube.md` §2).
+fn gc_probe(bytes: &[u8]) -> Option<Result<Match, SigRefusal>> {
+    if bytes.len() < 0x20 || bytes[0x1C..0x20] != GC_MAGIC {
+        return None;
+    }
+    Some(gc_validate(bytes).map(|()| matched(SystemKind::Gc, Format::GameCubeDisc)))
+}
+
+/// The disc header holds through `$0440`; the DOL it names must hold its 18 sections, and the file
+/// table must be inside the image (`06-gamecube.md` §2).
+fn gc_validate(bytes: &[u8]) -> Result<(), SigRefusal> {
+    if bytes.len() < 0x440 {
+        return Err(SigRefusal::GameCubeCutShort);
+    }
+    let dol = be_u32(bytes, 0x420);
+    let file_table = be_u32(bytes, 0x424);
+    let file_table_len = be_u32(bytes, 0x428);
+    if dol == 0
+        || file_table == 0
+        || file_table_len == 0
+        || file_table
+            .checked_add(file_table_len)
+            .is_none_or(|end| end > bytes.len())
+    {
+        return Err(SigRefusal::GameCubeCutShort);
+    }
+    let Some(header) = bytes.get(dol..dol + 0x100) else {
+        return Err(SigRefusal::GameCubeCutShort);
+    };
+    let mut sections = 0;
+    for entry in 0..18 {
+        let offset = be_u32(header, entry * 4);
+        let size = be_u32(header, 0x90 + entry * 4);
+        if size == 0 {
+            continue;
+        }
+        sections += 1;
+        // DOL section offsets are relative to the DOL header, which sits at `dol` on the disc.
+        if offset
+            .checked_add(size)
+            .is_none_or(|end| end > bytes.len() - dol)
+        {
+            return Err(SigRefusal::GameCubeCutShort);
+        }
+    }
+    if sections == 0 {
+        return Err(SigRefusal::GameCubeCutShort);
+    }
+    Ok(())
+}
+
+/// Pokemon Mini: `MN` (or the public `PM`) at `$2100` and the BIOS's reset entry at `$2102`
+/// (`04-pokemon-mini.md` §3.1): `LD NB,#bb` (`CE C4 bb`) then `JMPW #ssss` (`F3 ll hh`).
+fn pm_probe(bytes: &[u8]) -> bool {
+    let Some(header) = bytes.get(0x2100..0x2108) else {
+        return false;
+    };
+    let marker = &header[..2];
+    (marker == b"MN" || marker == b"PM")
+        && header[2] == 0xCE
+        && header[3] == 0xC4
+        && header[5] == 0xF3
+}
+
+/// Virtual Boy: a power-of-two image, 1 KiB to 16 MiB, whose trailing ASCII maker and game codes
+/// are the only content test (`02-virtual-boy.md` §3.1).
+fn vb_match(bytes: &[u8]) -> Option<Match> {
+    let len = bytes.len();
+    if !len.is_power_of_two() || !(0x400..=0x0100_0000).contains(&len) {
+        return None;
+    }
+    let maker = bytes.get(len - 0x207..len - 0x205)?;
+    let game = bytes.get(len - 0x205..len - 0x201)?;
+    if !maker.iter().all(u8::is_ascii_alphanumeric) {
+        return None;
+    }
+    if !game.iter().all(u8::is_ascii_alphanumeric) {
+        return None;
+    }
+    Some(matched(SystemKind::VirtualBoy, Format::Vb))
+}
+
+/// 64DD image sizes: retail `.ndd` and the MAME dump (`01-addons.md` §4.2).
+const NDD_BYTES: usize = 0x3DEC800;
+const NDD_MAME_BYTES: usize = 0x435B0C0;
+
+/// Sufami Turbo's mini-cartridge id at offset 0 (`01-addons.md` §1.2).
+const SUFAMI_ID: &[u8] = b"BANDAI SFC-ADX";

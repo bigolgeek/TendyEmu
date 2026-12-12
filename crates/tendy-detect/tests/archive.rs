@@ -229,25 +229,29 @@ fn zip_and_sevenz_surface_refused_media() {
     let mut short_n64 = vec![0x00; 64];
     short_n64[0..4].copy_from_slice(&[0x80, 0x37, 0x12, 0x40]);
 
-    for (entry_name, bytes, expected) in [
-        (
-            "disc.iso",
-            vec![0x00; 0x20],
-            Refusal::gamecube_disc("disc.iso"),
-        ),
-        ("wii.bin", wii, Refusal::wii_disc("wii.bin")),
-        ("disk.ndd", vec![0x00; 0x1000], Refusal::dd64("disk.ndd")),
-        ("short.rom", short_n64, Refusal::n64_too_short("short.rom")),
-    ] {
+    // Each row's refusal: the disc line names the archive, the media lines name the entry.
+    let rows: [(&str, Vec<u8>, fn(&str, &str) -> Refusal); 4] = [
+        ("disc.iso", vec![0x00; 0x20], |_, archive| {
+            Refusal::disc_in_archive(archive)
+        }),
+        ("wii.bin", wii, |entry, _| Refusal::wii_disc(entry)),
+        ("disk.ndd", vec![0x00; 0x1000], |entry, _| {
+            Refusal::dd64(entry)
+        }),
+        ("short.rom", short_n64, |entry, _| {
+            Refusal::n64_too_short(entry)
+        }),
+    ];
+    for (entry_name, bytes, refusal) in rows {
         let zip = zip_of(&[("readme.txt", b"notes"), (entry_name, &bytes)]);
         assert_eq!(
             extract(ArchiveKind::Zip, "bad.zip", &zip).unwrap_err(),
-            expected
+            refusal(entry_name, "bad.zip")
         );
         let sevenz = sevenz_of(&[("readme.txt", b"notes"), (entry_name, &bytes)]);
         assert_eq!(
             extract(ArchiveKind::SevenZ, "bad.7z", &sevenz).unwrap_err(),
-            expected
+            refusal(entry_name, "bad.7z")
         );
     }
 }
