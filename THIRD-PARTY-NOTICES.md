@@ -6,7 +6,7 @@ Rust crates linked into the binary are generated into
 
 ## Vendored and ported sources
 
-Seventeen ported components ship in this build. Their upstream copyright lines,
+Eighteen ported components ship in this build. Their upstream copyright lines,
 commits, licence texts and file paths are recorded below.
 
 | Component | Upstream | Licence | Upstream files | Changes |
@@ -27,6 +27,7 @@ commits, licence texts and file paths are recorded below.
 | Nintendo DS cartridge slot: the ROM's parallel port, the block read's ready signal and the save chip's serial bus | NooDS, commit `4cb1439c330248b26cdf5f8dbcfa4e5ac53dcda0` | GPL-3.0-or-later | `src/core/memory/cartridge.cpp`, `src/core/memory/cartridge.h` | Ported to Rust in `crates/tendy-nds/src/cart.rs`: `ROMCTRL`'s block machinery and its word-ready event, the `B7` data command and its anti-piracy wrap, and the aux-SPI command decoder for the EEPROM, FLASH and FRAM parts |
 | Nintendo DS serial port: the firmware image, the touchscreen's ADC and the microphone stub | NooDS, commit `4cb1439c330248b26cdf5f8dbcfa4e5ac53dcda0` | GPL-3.0-or-later | `src/core/io/spi.cpp`, `src/core/io/spi.h` | Ported to Rust in `crates/tendy-nds/src/spi.rs`: the device selection, the firmware's synthetic image and its CRCs, and the channel-mapped ADC whose calibration comes from the touchscreen; the microphone answers silence until the sound slice |
 | Nintendo DS clock chip: the command bits, the status registers and the BCD date and time | NooDS, commit `4cb1439c330248b26cdf5f8dbcfa4e5ac53dcda0` | GPL-3.0-or-later | `src/core/io/rtc.cpp`, `src/core/io/rtc.h` | Ported to Rust in `crates/tendy-nds/src/rtc.rs`; the chip is fed UTC rather than the host's local zone, so the date a test reads does not move with the machine's timezone |
+| Nintendo DS 2D engines, VRAM banking and display capture: BG modes 0–6, 128 OAM objects, windows, blending, master brightness, the nine VRAM banks and the `POWCNT1` panel swap | NooDS, commit `4cb1439c330248b26cdf5f8dbcfa4e5ac53dcda0` | GPL-3.0-or-later | `src/core/gpu/gpu.cpp`, `src/core/gpu/gpu_2d.cpp`, `src/core/memory/memory.cpp` | Ported to Rust in `crates/tendy-nds/src/gpu/mod.rs`, `crates/tendy-nds/src/gpu/two_d.rs` and `crates/tendy-nds/src/gpu/vram.rs`; the 3D layer, its capture source and the banks it owns are left to the next slice |
 | Nintendo DS save-chip table: one row per game code, ROM size and save type | SkyEmu, commit `e339dc73ef72f2a941c2d75b288ef90c47ecbcbf`; the file's MIT notice is copyright (c) 2016-2022 melonDS team, whose list it was adapted from | MIT | `src/nds_rom_database.h` | Vendored verbatim as data in `crates/tendy-nds/data/` (6,779 rows) and parsed at first use by `crates/tendy-nds/src/save.rs`; no code was copied |
 
 The full upstream notices are reproduced at the top of
@@ -34,7 +35,9 @@ The full upstream notices are reproduced at the top of
 `crates/tendy-pm/src/memory.rs`, `crates/tendy-pm/src/eeprom.rs`, `crates/tendy-pm/src/keys.rs`,
 `crates/tendy-pm/src/timers.rs`, `crates/tendy-pm/src/irq.rs`, `crates/tendy-pm/src/audio.rs`,
 `crates/tendy-pm/src/prc.rs`, `crates/tendy-pm/src/lcd.rs`, `crates/tendy-nds/src/dma.rs`,
-`crates/tendy-nds/src/cart.rs`, `crates/tendy-nds/src/spi.rs`, `crates/tendy-nds/src/rtc.rs`, and
+`crates/tendy-nds/src/cart.rs`, `crates/tendy-nds/src/spi.rs`, `crates/tendy-nds/src/rtc.rs`,
+`crates/tendy-nds/src/gpu/mod.rs`, `crates/tendy-nds/src/gpu/two_d.rs`,
+`crates/tendy-nds/src/gpu/vram.rs`, and
 in
 `docs/third-party/ares-ISC.txt`, `docs/third-party/pokemini-GPL-3.0-or-later.txt` and
 `docs/third-party/noods-GPL-3.0-or-later.txt`.
