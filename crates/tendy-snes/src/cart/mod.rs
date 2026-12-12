@@ -8,11 +8,13 @@ pub mod chipset;
 pub mod header;
 pub mod map;
 pub mod refusal;
+pub mod sufami;
 
 pub use chip::{CartMem, Chip};
 pub use chipset::Chipset;
 pub use header::Header;
 pub use refusal::{CHECKSUM_NOTICE, PAL_NOTICE, Refusal};
+pub use sufami::{Sufami, SufamiHeader, SufamiSlot, SufamiSlotError, SufamiSocket};
 
 use crate::addr::Addr;
 use crate::state::{StateError, StateReader, StateWriter};
@@ -29,6 +31,9 @@ pub struct Cartridge {
     pub chipset: Chipset,
     /// The coprocessor on the board; `Chip::None` for every plain board.
     pub chip: Chip,
+    /// The Sufami Turbo adaptor fitted to this board, when one is (spec 01 §1.3). It claims the
+    /// banks its sockets and SRAM windows occupy, ahead of the board decode.
+    pub sufami: Option<Sufami>,
     /// Keys the `.srm` and the state.
     pub rom_crc32: u32,
     pub ram_dirty: bool,
@@ -189,6 +194,7 @@ impl Cartridge {
             board,
             chipset,
             chip,
+            sufami: None,
             rom_crc32,
             ram_dirty: false,
             rom_mask,
@@ -197,6 +203,11 @@ impl Cartridge {
     }
 
     pub fn read(&mut self, addr: Addr) -> u8 {
+        // The adaptor answers its own banks first: a mini cartridge's image is not this board's
+        // ROM, so the LoROM decode must not see the sockets (spec 01 §1.3).
+        if let Some(value) = self.sufami.as_ref().and_then(|sufami| sufami.read(addr)) {
+            return value;
+        }
         if let Some(i) = self.board.ram_offset(addr, self.ram.len()) {
             return if self.ram.is_empty() {
                 0xFF
@@ -209,6 +220,12 @@ impl Cartridge {
     }
 
     pub fn write(&mut self, addr: Addr, value: u8) {
+        // A store into a socket or an SRAM window is the adaptor's, not the board's.
+        if let Some(sufami) = self.sufami.as_mut()
+            && sufami.write(addr, value)
+        {
+            return;
+        }
         let Some(i) = self.board.ram_offset(addr, self.ram.len()) else {
             return;
         };
