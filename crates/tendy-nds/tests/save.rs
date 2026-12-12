@@ -149,7 +149,11 @@ fn the_vendored_table_names_the_chips_it_ships_for() {
         None,
         "the 8 MiB NAND part is not one of §5's chips"
     );
-    assert_eq!(save::lookup(0x0000_0000), None, "a code the table does not know");
+    assert_eq!(
+        save::lookup(0x0000_0000),
+        None,
+        "a code the table does not know"
+    );
     assert_eq!(save::row_count(), 6_779, "§5: 6,779 rows of save data");
 }
 
@@ -330,7 +334,11 @@ fn a_press_reaches_the_touchscreen_adc_through_the_serial_port() {
     let mut nds = Nds::new(image(&[SPIN], &[SPIN])).expect("the synthetic image boots");
     nds.set_touch(Some((128, 96)));
     let bus = nds.bus();
-    assert_eq!(bus.spi().touch(), (2064, 1552), "the firmware's calibration");
+    assert_eq!(
+        bus.spi().touch(),
+        (2064, 1552),
+        "the firmware's calibration"
+    );
 
     // Device 2 on the ARM7's serial port: the command's channel is Y, then its high byte.
     bus.set_side(Side::Arm7);

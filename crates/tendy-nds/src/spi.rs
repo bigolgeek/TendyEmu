@@ -314,7 +314,12 @@ fn crc16(mut value: u32, data: &[u8]) -> u16 {
     for byte in data {
         value ^= u32::from(*byte);
         for (index, entry) in TABLE.iter().enumerate() {
-            value = (value >> 1) ^ if value & 1 != 0 { entry << (7 - index) } else { 0 };
+            value = (value >> 1)
+                ^ if value & 1 != 0 {
+                    entry << (7 - index)
+                } else {
+                    0
+                };
         }
     }
     value as u16
@@ -328,9 +333,18 @@ mod tests {
     fn the_firmware_is_the_shape_the_spec_asks_for() {
         let image = firmware();
         assert_eq!(image.len(), FIRMWARE_BYTES);
-        assert_eq!(u32::from(u16::from_le_bytes([image[0x20], image[0x21]])) * 8, 0x1_FE00);
-        assert_eq!(crc16(0, &image[0x2C..0x2C + 0x138]), u16::from_le_bytes([image[0x2A], image[0x2B]]));
-        assert_eq!(crc16(0xFFFF, &image[USER_SETTINGS..USER_SETTINGS + 0x70]), u16::from_le_bytes([image[USER_SETTINGS + 0x72], image[USER_SETTINGS + 0x73]]));
+        assert_eq!(
+            u32::from(u16::from_le_bytes([image[0x20], image[0x21]])) * 8,
+            0x1_FE00
+        );
+        assert_eq!(
+            crc16(0, &image[0x2C..0x2C + 0x138]),
+            u16::from_le_bytes([image[0x2A], image[0x2B]])
+        );
+        assert_eq!(
+            crc16(0xFFFF, &image[USER_SETTINGS..USER_SETTINGS + 0x70]),
+            u16::from_le_bytes([image[USER_SETTINGS + 0x72], image[USER_SETTINGS + 0x73]])
+        );
     }
 
     #[test]

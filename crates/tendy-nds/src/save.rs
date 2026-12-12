@@ -131,7 +131,9 @@ fn table() -> &'static [(u32, u8)] {
             let Ok(code) = u32::from_str_radix(code.trim(), 16) else {
                 continue;
             };
-            let Some(kind) = parse_kind(kind) else { continue };
+            let Some(kind) = parse_kind(kind) else {
+                continue;
+            };
             rows.push((code, kind));
         }
         rows.sort_by_key(|row| row.0);
@@ -245,7 +247,12 @@ mod tests {
 
     #[test]
     fn only_the_flash_parts_use_page_writes() {
-        for chip in [Chip::Flash256K, Chip::Flash512K, Chip::Flash1M, Chip::Flash8M] {
+        for chip in [
+            Chip::Flash256K,
+            Chip::Flash512K,
+            Chip::Flash1M,
+            Chip::Flash8M,
+        ] {
             assert!(chip.is_flash());
         }
         for chip in [Chip::Eeprom512, Chip::Eeprom64K, Chip::Fram32K] {

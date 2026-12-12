@@ -295,8 +295,8 @@ impl Cart {
             0x03 | 0x02 => {
                 let write = command == 0x02;
                 // Writes 2..=addr_bytes carry the address, oldest byte first.
-                if count as u32 <= addr_bytes {
-                    let shift = (addr_bytes - count as u32) * 8;
+                if count <= addr_bytes {
+                    let shift = (addr_bytes - count) * 8;
                     address |= u32::from(value) << shift;
                     self.aux_spi_data[cpu] = 0;
                 } else if write {
@@ -306,11 +306,7 @@ impl Cart {
                     address = address.wrapping_add(1);
                     self.aux_spi_data[cpu] = 0;
                 } else {
-                    self.aux_spi_data[cpu] = self
-                        .save
-                        .get(address as usize)
-                        .copied()
-                        .unwrap_or(0);
+                    self.aux_spi_data[cpu] = self.save.get(address as usize).copied().unwrap_or(0);
                     address = address.wrapping_add(1);
                 }
             }
@@ -320,11 +316,7 @@ impl Cart {
                     address = 0x100 + u32::from(value);
                     self.aux_spi_data[cpu] = 0;
                 } else {
-                    self.aux_spi_data[cpu] = self
-                        .save
-                        .get(address as usize)
-                        .copied()
-                        .unwrap_or(0);
+                    self.aux_spi_data[cpu] = self.save.get(address as usize).copied().unwrap_or(0);
                     address = address.wrapping_add(1);
                 }
             }
@@ -378,8 +370,7 @@ impl Cart {
         let start = self.rom_ctrl[cpu] & BLOCK_READY == 0 && value & BLOCK_READY != 0;
         self.rom_ctrl[cpu] |= value & RELEASE_RESET;
         let writable = 0xDF7F_7FFF;
-        self.rom_ctrl[cpu] =
-            (self.rom_ctrl[cpu] & !writable) | (value & writable);
+        self.rom_ctrl[cpu] = (self.rom_ctrl[cpu] & !writable) | (value & writable);
         self.word_cycles[cpu] = if self.rom_ctrl[cpu] & SLOW != 0 {
             32
         } else {
@@ -460,19 +451,12 @@ impl Cart {
         self.rom_ctrl[cpu] |= WORD_READY;
         // NooDS: "Trigger DS cartridge DMA transfers", mode 5 on the ARM9 and 4 (2 doubled) on
         // the ARM7 — the start-timing field values, which is what the DMA unit compares.
-        Requests {
-            irq: 0,
-            dma: true,
-        }
+        Requests { irq: 0, dma: true }
     }
 
     /// The DMA start-timing field a word-ready event asks for.
     pub fn dma_mode(cpu: usize) -> u32 {
-        if cpu == 0 {
-            5
-        } else {
-            4
-        }
+        if cpu == 0 { 5 } else { 4 }
     }
 
     /// A 32-bit read from `$04100010`: the next word of the block, or zero when none is ready.
@@ -493,7 +477,7 @@ impl Cart {
 
     fn read_count_word(&self, cpu: usize) -> u32 {
         let offset = u32::from(self.read_count[cpu]).wrapping_sub(4);
-        let value = match self.mode[cpu] {
+        match self.mode[cpu] {
             Mode::Header => word_at(&self.image, offset & 0xFFF),
             Mode::Chip => 0x0000_1FC2,
             Mode::Secure => word_at(&self.image, self.rom_addr_virt[cpu].wrapping_add(offset)),
@@ -507,8 +491,7 @@ impl Cart {
                 word_at(&self.image, address)
             }
             Mode::None => 0xFFFF_FFFF,
-        };
-        value
+        }
     }
 
     /// The block-finished interrupt, when `AUXSPICNT` asks for it.
@@ -534,47 +517,43 @@ impl Cart {
             Some(chip) => 1 + CHIPS.iter().position(|kind| *kind == chip).unwrap() as u8,
         });
         out.push(u8::from(self.save_guessed));
-        for cpu in 0..2 {
-            out.extend_from_slice(&self.rom_ctrl[cpu].to_le_bytes());
+        for block in &self.rom_ctrl {
+            out.extend_from_slice(&block.to_le_bytes());
         }
-        for cpu in 0..2 {
-            out.extend_from_slice(&self.rom_cmd_out[cpu].to_le_bytes());
+        for block in &self.rom_cmd_out {
+            out.extend_from_slice(&block.to_le_bytes());
         }
-        for cpu in 0..2 {
-            out.extend_from_slice(&self.rom_addr_real[cpu].to_le_bytes());
+        for block in &self.rom_addr_real {
+            out.extend_from_slice(&block.to_le_bytes());
         }
-        for cpu in 0..2 {
-            out.extend_from_slice(&self.rom_addr_virt[cpu].to_le_bytes());
+        for block in &self.rom_addr_virt {
+            out.extend_from_slice(&block.to_le_bytes());
         }
-        for cpu in 0..2 {
-            out.extend_from_slice(&self.block_size[cpu].to_le_bytes());
+        for block in &self.block_size {
+            out.extend_from_slice(&block.to_le_bytes());
         }
-        for cpu in 0..2 {
-            out.extend_from_slice(&self.read_count[cpu].to_le_bytes());
+        for block in &self.read_count {
+            out.extend_from_slice(&block.to_le_bytes());
         }
-        for cpu in 0..2 {
-            out.extend_from_slice(&self.word_cycles[cpu].to_le_bytes());
+        for block in &self.word_cycles {
+            out.extend_from_slice(&block.to_le_bytes());
         }
-        for cpu in 0..2 {
-            out.extend_from_slice(&self.word_ready_in[cpu].to_le_bytes());
+        for block in &self.word_ready_in {
+            out.extend_from_slice(&block.to_le_bytes());
         }
-        for cpu in 0..2 {
-            out.push(u8::from(self.encrypted[cpu]));
+        for flag in &self.encrypted {
+            out.push(u8::from(*flag));
         }
-        for cpu in 0..2 {
-            out.extend_from_slice(&self.aux_spi_cnt[cpu].to_le_bytes());
+        for block in &self.aux_spi_cnt {
+            out.extend_from_slice(&block.to_le_bytes());
         }
-        for cpu in 0..2 {
-            out.push(self.aux_spi_data[cpu]);
+        out.extend_from_slice(&self.aux_spi_data);
+        out.extend_from_slice(&self.aux_command);
+        for block in &self.aux_address {
+            out.extend_from_slice(&block.to_le_bytes());
         }
-        for cpu in 0..2 {
-            out.push(self.aux_command[cpu]);
-        }
-        for cpu in 0..2 {
-            out.extend_from_slice(&self.aux_address[cpu].to_le_bytes());
-        }
-        for cpu in 0..2 {
-            out.extend_from_slice(&self.aux_write_count[cpu].to_le_bytes());
+        for block in &self.aux_write_count {
+            out.extend_from_slice(&block.to_le_bytes());
         }
     }
 
@@ -602,55 +581,54 @@ impl Cart {
             *at += 4;
             value
         };
-        for cpu in 0..2 {
-            self.rom_ctrl[cpu] = take_u32(&mut at);
+        for block in &mut self.rom_ctrl {
+            *block = take_u32(&mut at);
         }
-        for cpu in 0..2 {
-            self.rom_cmd_out[cpu] =
-                u64::from(take_u32(&mut at)) | u64::from(take_u32(&mut at)) << 32;
+        for block in &mut self.rom_cmd_out {
+            *block = u64::from(take_u32(&mut at)) | u64::from(take_u32(&mut at)) << 32;
         }
-        for cpu in 0..2 {
-            self.rom_addr_real[cpu] = take_u32(&mut at);
+        for block in &mut self.rom_addr_real {
+            *block = take_u32(&mut at);
         }
-        for cpu in 0..2 {
-            self.rom_addr_virt[cpu] = take_u32(&mut at);
+        for block in &mut self.rom_addr_virt {
+            *block = take_u32(&mut at);
         }
-        for cpu in 0..2 {
-            self.block_size[cpu] = take_u32(&mut at) as u16;
+        for block in &mut self.block_size {
+            *block = take_u32(&mut at) as u16;
         }
-        for cpu in 0..2 {
-            self.read_count[cpu] = take_u32(&mut at) as u16;
+        for block in &mut self.read_count {
+            *block = take_u32(&mut at) as u16;
         }
-        for cpu in 0..2 {
-            self.word_cycles[cpu] = take_u32(&mut at);
+        for block in &mut self.word_cycles {
+            *block = take_u32(&mut at);
         }
-        for cpu in 0..2 {
-            self.word_ready_in[cpu] = take_u32(&mut at);
+        for block in &mut self.word_ready_in {
+            *block = take_u32(&mut at);
         }
-        for cpu in 0..2 {
-            self.encrypted[cpu] = match bytes[at] {
+        for flag in &mut self.encrypted {
+            *flag = match bytes[at] {
                 0 => false,
                 1 => true,
                 _ => return false,
             };
             at += 1;
         }
-        for cpu in 0..2 {
-            self.aux_spi_cnt[cpu] = take_u32(&mut at) as u16;
+        for block in &mut self.aux_spi_cnt {
+            *block = take_u32(&mut at) as u16;
         }
-        for cpu in 0..2 {
-            self.aux_spi_data[cpu] = bytes[at];
+        for byte in &mut self.aux_spi_data {
+            *byte = bytes[at];
             at += 1;
         }
-        for cpu in 0..2 {
-            self.aux_command[cpu] = bytes[at];
+        for command in &mut self.aux_command {
+            *command = bytes[at];
             at += 1;
         }
-        for cpu in 0..2 {
-            self.aux_address[cpu] = take_u32(&mut at);
+        for block in &mut self.aux_address {
+            *block = take_u32(&mut at);
         }
-        for cpu in 0..2 {
-            self.aux_write_count[cpu] = take_u32(&mut at);
+        for block in &mut self.aux_write_count {
+            *block = take_u32(&mut at);
         }
         self.mode = [Mode::None; 2];
         self.save_type = save_type;
@@ -755,7 +733,10 @@ mod tests {
         cart.rom_code = u32::from_be_bytes(*b"IRAI");
         cart.set_chip(Chip::Flash512K, false);
         let replies = save_sequence(&mut cart, &[0x08, 0x00, 0x00, 0x00]);
-        assert_eq!(replies[3], 0xAA, "the last character of the code is the IR flag");
+        assert_eq!(
+            replies[3], 0xAA,
+            "the last character of the code is the IR flag"
+        );
     }
 
     #[test]
@@ -764,7 +745,10 @@ mod tests {
         assert_eq!(cart.chip(), None);
         save_sequence(&mut cart, &[0x03, 0x00, 0x00]);
         assert_eq!(cart.chip(), Some(Chip::Eeprom64K));
-        assert_eq!(cart.storage_label().as_deref(), Some("EEPROM 64 KiB (guessed)"));
+        assert_eq!(
+            cart.storage_label().as_deref(),
+            Some("EEPROM 64 KiB (guessed)")
+        );
     }
 
     #[test]
@@ -784,7 +768,10 @@ mod tests {
         assert!(ready.dma, "a ready word starts the card's DMA channel");
         let (word, requests) = cart.read_data_in(0);
         assert_eq!(word, 0x4433_2211);
-        assert_eq!(requests.irq, 0, "one word of four does not finish the block");
+        assert_eq!(
+            requests.irq, 0,
+            "one word of four does not finish the block"
+        );
 
         // Address zero reads through the anti-piracy wrap: the first 32 KiB of the image is
         // redirected into $8000's 512-byte window, and $100 lands on $8100's data.
@@ -793,7 +780,10 @@ mod tests {
         cart.write_rom_ctrl(0, BLOCK_READY | (7 << 24));
         cart.tick(0, 20);
         let (word, _) = cart.read_data_in(0);
-        assert_eq!(word, 0x8877_6655, "the first 32 KiB wraps into the $8000 window");
+        assert_eq!(
+            word, 0x8877_6655,
+            "the first 32 KiB wraps into the $8000 window"
+        );
     }
 
     #[test]
@@ -802,7 +792,7 @@ mod tests {
         cart.write_aux_spi_cnt(0, AUX_ENABLE | IRQ_BLOCK);
         let requests = cart.write_rom_ctrl(0, BLOCK_READY);
         assert_eq!(requests.irq, crate::irq::CARD_TRANSFER);
-        assert_eq!(requests.dma, false);
+        assert!(!requests.dma);
         assert_eq!(cart.read_rom_ctrl(0) & BLOCK_READY, 0);
     }
 }

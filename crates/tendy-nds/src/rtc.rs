@@ -78,7 +78,11 @@ impl Rtc {
         // pulled high, and a level the CPU is driving reads back as itself.
         let chip_drives = self.bits >= 8 && self.command & 1 != 0;
         let idle = self.latch & 0x10 == 0 && !chip_drives;
-        let sck = if self.latch & 0x20 != 0 { false } else { self.sck };
+        let sck = if self.latch & 0x20 != 0 {
+            false
+        } else {
+            self.sck
+        };
         let sio = if idle { true } else { self.sio };
         self.latch | ((self.cs as u8) << 2) | ((sck as u8) << 1) | sio as u8
     }
