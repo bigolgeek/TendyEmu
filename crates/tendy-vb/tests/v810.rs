@@ -273,6 +273,48 @@ fn an_interrupt_enters_its_vector_and_reti_restores_the_level() {
 }
 
 #[test]
+fn the_bus_timer_interrupt_reaches_the_cpu_vector() {
+    let mut image = Image::new();
+
+    image.put(0, &movea(0, 1, 0));
+    image.put(4, &[ldsr(5, 1)]); // PSW = 0: clear NMI pending, mask no interrupts
+    image.put(6, &jr(0)); // wait here
+
+    // Timer 0's vector is 0xFFFFFE10; the handler counts and returns.
+    image.put(Image::vector_at(0xFE10), &[add_imm(2, 1), reti()]);
+
+    let mut bus = image.bus();
+    // Reload 1, the 20 µs interval, timer and its interrupt enabled: TCR bits 0, 3 and 4.
+    bus.set_u16(0x0200_0018, 1);
+    bus.set_u16(0x0200_0020, 0x19);
+
+    let mut cpu = CpuV810::new();
+    cpu.set_pc(LOAD);
+
+    let mut raised = false;
+    for _ in 0..1000 {
+        let cycles = cpu.step(&mut bus);
+        if let Some(request) = bus.step(cycles) {
+            cpu.request_interrupt(request);
+            raised = true;
+            break;
+        }
+    }
+    assert!(raised, "the bus's timer line reached the CPU");
+    assert_eq!(
+        cpu.pc(),
+        0xFFFF_FE10,
+        "the interrupt entered the timer vector"
+    );
+
+    // The handler counts and returns to the wait loop.
+    cpu.step(&mut bus);
+    cpu.step(&mut bus);
+    assert_eq!(cpu.register(2), 1);
+    assert_eq!(cpu.pc(), LOAD + 6, "RETI returned to the loop");
+}
+
+#[test]
 fn the_instruction_cache_runs_a_loop_and_reads_its_control_word() {
     let mut image = Image::new();
 
