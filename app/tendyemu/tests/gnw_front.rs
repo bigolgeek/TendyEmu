@@ -57,16 +57,29 @@ impl Drop for Scratch {
     }
 }
 
-/// A dump of `bytes` holding [`PROGRAM`] at the reset vector.
-fn dump(bytes: usize) -> Vec<u8> {
-    let mut rom = vec![0; bytes];
+/// Lays `program` into `rom` from `base` along the walk order.
+fn lay(rom: &mut [u8], base: u16, program: &[u8]) {
     let start = WALK
         .iter()
-        .position(|&step| step == 0x3c)
-        .expect("0x3c walks");
-    for (step, &op) in PROGRAM.iter().enumerate() {
-        rom[0x3c0 | WALK[(start + step) % WALK.len()] as usize] = op;
+        .position(|&step| u16::from(step) == base & 0x3f)
+        .expect("every base walks");
+    for (step, &op) in program.iter().enumerate() {
+        rom[usize::from(base & !0x3f) | WALK[(start + step) % WALK.len()] as usize] = op;
     }
+}
+
+/// A dump of `bytes` holding [`PROGRAM`] at the reset vector; a 2,048-byte part mirrors 0xdc0 down
+/// to 0x3c0.
+fn dump(bytes: usize) -> Vec<u8> {
+    let mut rom = vec![0; bytes];
+    lay(&mut rom, 0x3c0, &PROGRAM);
+    rom
+}
+
+/// A 4,096-byte dump holding the program at the SM511's own reset vector, 0xdc0.
+fn sm511_dump() -> Vec<u8> {
+    let mut rom = vec![0; 4096];
+    lay(&mut rom, 0xdc0, &PROGRAM);
     rom
 }
 
@@ -269,4 +282,33 @@ fn save_state_round_trips_through_the_app_path() {
         crc32(&dump(1856)),
         "the cart CRC is the bytes on disk"
     );
+}
+
+#[test]
+fn an_sm511_model_opens_from_the_model_row() {
+    // A model the S6 table added, run through the app's own path: the row names it, the dump is a
+    // 4,096-byte synthetic program at the SM511's reset vector, and the picture is the two-glass
+    // panel Pinball keeps (`display.rs`'s SM511 section).
+    let scratch = Scratch::new("sm511");
+    let rom_path = scratch.rom("pinball.gnw", &sm511_dump());
+    config::write_value(&scratch.paths(), "gnw", "model", "pinball").expect("config writes");
+
+    let mut app = App::new(scratch.paths());
+    assert_eq!(
+        app.open(&rom_path).expect("an SM511 dump opens"),
+        SystemKind::GameAndWatch
+    );
+    assert!(app.bar().cart.contains("Pinball"), "{:?}", app.bar());
+    app.tick(1.0 / 60.0);
+    let frame = app.frame().expect("Pinball yields a frame");
+    assert_eq!((frame.width, frame.height), (480, 720), "two glasses");
+    assert!(frame.is_complete());
+
+    // The state the app saves is the SM511's: the core, the melody block and the frame.
+    let saved = app.machine_mut().expect("running game").save_state();
+    assert_eq!(saved.len(), 128, "an SM511 state");
+    app.machine_mut()
+        .expect("running game")
+        .load_state(&saved)
+        .expect("a state this build wrote loads");
 }

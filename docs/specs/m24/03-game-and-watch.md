@@ -83,11 +83,11 @@ picker, because homebrew and re-dumps exist.
 |---|---|
 | `.gnw` outside the three program-ROM sizes | `refused: <file> is not a Game & Watch dump (expected 1,856, 2,048 or 4,096 bytes)` |
 | unknown CRC, user cancels the picker | `refused: <file> is a Game & Watch dump but the model is unknown` |
-| model outside the six | `refused: <model> is not implemented in this build (six models in v1)` |
+| model outside the sixteen | `refused: <model> is not implemented in this build (sixteen models in v1)` |
 | no extension, no signature | `refused: not a recognised ROM (<file>)` |
 | archive with several `.gnw` members | existing archive rules, unchanged |
 
-The picker lists the six implemented models first, then every other model in the table as disabled rows with
+The picker lists the sixteen implemented models first, then every other model in the table as disabled rows with
 "not in this build", so a user with a 1984 dump learns why it will not run without reading a changelog.
 
 ## 4. Input mapping

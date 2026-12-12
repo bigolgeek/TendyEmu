@@ -502,7 +502,7 @@ fn the_picker_refusals_carry_the_spec_wording() {
     );
     assert_eq!(
         Refusal::gnw_model_not_in_build("Mario").to_string(),
-        "refused: Mario is not implemented in this build (six models in v1)"
+        "refused: Mario is not implemented in this build (sixteen models in v1)"
     );
 }
 

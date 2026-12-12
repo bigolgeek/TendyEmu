@@ -98,7 +98,8 @@ pub struct Detected {
     pub gb: Option<GbFlags>,
     /// SNES: a 512-byte copier header is present (size mod 1024 = 512). The core strips it, as today.
     pub copier_header: bool,
-    /// Game & Watch model's name, when the `.gnw` CRC names one of the six models in this build.
+    /// Game & Watch model's name, when the `.gnw` CRC names one of the sixteen models in this
+    /// build.
     /// `None` for every other system, and for a `.gnw` whose CRC is unknown (the model picker opens).
     pub gnw_model: Option<&'static str>,
 }
@@ -218,12 +219,12 @@ impl Refusal {
         }
     }
 
-    /// `refused: <model> is not implemented in this build (six models in v1)`: the picker's answer
-    /// or the `gnw.model` setting names a table model this build does not carry (spec
+    /// `refused: <model> is not implemented in this build (sixteen models in v1)`: the picker's
+    /// answer or the `gnw.model` setting names a table model this build does not carry (spec
     /// `03-game-and-watch.md` §3.2).
     pub fn gnw_model_not_in_build(model: &str) -> Refusal {
         Refusal {
-            reason: format!("{model} is not implemented in this build (six models in v1)"),
+            reason: format!("{model} is not implemented in this build (sixteen models in v1)"),
         }
     }
 

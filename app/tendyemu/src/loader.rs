@@ -118,7 +118,7 @@ const GNW_MODEL_SETTING: &str = "set \"Model\" in Main menu > Emulation";
 
 /// The model a Game & Watch dump runs as (`03-game-and-watch.md` §3.1, §3.2, §7).
 ///
-/// A CRC-32 one of the six models knows runs as that model, whatever the row says: the dump is the
+/// A CRC-32 one of the sixteen models knows runs as that model, whatever the row says: the dump is
 /// better witness, and the row exists for the dumps the table has never seen. An unknown CRC asks
 /// the `gnw.model` row; `auto` is no answer, so the line is detection's own `model is unknown`
 /// sentence plus the row that settles it — never a guess. A name the table does not know is refused
@@ -483,7 +483,7 @@ pub fn build_with(
             Box::new(machine)
         }
         SystemKind::GameAndWatch => {
-            // The dump names its model by CRC-32; when the CRC is not one of the six, the
+            // The dump names its model by CRC-32; when the CRC is not one of the sixteen, the
             // `gnw.model` row says what to run it as, and `auto` there is the refusal that names
             // both facts (`03-game-and-watch.md` §3.1, §7).
             let model = gnw_model(entry, detected.gnw_model, sources.paths)?;
