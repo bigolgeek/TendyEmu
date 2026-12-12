@@ -450,10 +450,12 @@ impl N64Bus {
                 }
             }
             0x0500_0000..=0x07FF_FFFF | 0x1FD0_0000..=0x7FFF_FFFF => {
-                if let Some(ipl) = self.ipl.as_ref() {
-                    if let Some(byte) = ipl.byte(paddr.wrapping_sub(IPL_BASE) as usize) {
-                        return byte;
-                    }
+                if let Some(byte) = self
+                    .ipl
+                    .as_ref()
+                    .and_then(|ipl| ipl.byte(paddr.wrapping_sub(IPL_BASE) as usize))
+                {
+                    return byte;
                 }
                 let word = Pi::open_bus_u32(paddr);
                 ((word >> (24 - 8 * (paddr & 3))) & 0xFF) as u8

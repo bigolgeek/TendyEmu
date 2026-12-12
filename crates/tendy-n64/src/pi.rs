@@ -279,6 +279,9 @@ impl Pi {
 
     /// Advances active PI timers by `cycles` CPU cycles, executing the DMA transfer and raising
     /// the PI interrupt when its cycle budget completes.
+    // Every argument is one of the bus's own fields, handed in because a DMA reads and writes
+    // them all; grouping them into a struct would only rename the same list.
+    #[allow(clippy::too_many_arguments)]
     pub fn tick(
         &mut self,
         cycles: u64,

@@ -150,8 +150,9 @@ fn ipl_image(id: [u8; 4], region: u8, program: &[u32]) -> Vec<u8> {
     bytes[..4].copy_from_slice(&TIMING);
     bytes[0x3B..0x3F].copy_from_slice(&id);
     bytes[0x09_FF00] = region;
-    for (at, word) in bytes[0x40..].chunks_exact_mut(4).zip(program) {
-        at.copy_from_slice(&word.to_be_bytes());
+    for (i, word) in program.iter().enumerate() {
+        let at = 0x40 + i * 4;
+        bytes[at..at + 4].copy_from_slice(&word.to_be_bytes());
     }
     bytes
 }
