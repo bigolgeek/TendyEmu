@@ -45,6 +45,23 @@ pub fn controller_pak_path(paths: &Paths, system: SystemKind, rom: &Path, player
         .join(format!("{stem}.p{}.mpk", u16::from(player) + 1))
 }
 
+/// A GameCube memory card's three sizes (06 §2): 512 KiB, 2 MiB and 8 MiB.
+pub const MEMORY_CARD_SIZES: [usize; 3] = [512 * 1024, 2 * 1024 * 1024, 8 * 1024 * 1024];
+
+/// `<root>/gc/saves/<stem>.card-a.raw` (or `card-b`): one card image per slot, the app's own file
+/// (06 §2). Slot `0` is the console's slot A and anything else is B; a card is 512 KiB, 2 MiB or
+/// 8 MiB, formatted on first use.
+pub fn memory_card_path(paths: &Paths, rom: &Path, slot: u8) -> PathBuf {
+    let stem = rom.file_stem().unwrap_or_default().to_string_lossy();
+    let letter = match slot {
+        0 => 'a',
+        _ => 'b',
+    };
+    paths
+        .saves_dir(SystemKind::Gc)
+        .join(format!("{stem}.card-{letter}.raw"))
+}
+
 /// The save body to load for `rom`: the per-system file, else one of the same stem and extension
 /// beside the ROM (what the old apps wrote, §6.3).
 pub fn read(paths: &Paths, system: SystemKind, rom: &Path) -> Option<Vec<u8>> {
@@ -183,6 +200,37 @@ mod tests {
         assert_eq!(extension(SystemKind::Nes), "sav");
         assert_eq!(extension(SystemKind::Snes), "srm");
         assert_eq!(extension(SystemKind::N64), "eep");
+        // 00-foundation §5.2's five new rows.
+        assert_eq!(extension(SystemKind::VirtualBoy), "srm");
+        assert_eq!(extension(SystemKind::PokemonMini), "eep");
+        assert_eq!(extension(SystemKind::Nds), "sav");
+        assert_eq!(extension(SystemKind::Gc), "raw");
+        // A Game & Watch has no battery save at all: the name is never used, because its core
+        // returns no body (03 §2).
+        assert_eq!(extension(SystemKind::GameAndWatch), "sav");
+    }
+
+    #[test]
+    fn a_gamecube_card_lands_beside_the_saves_one_per_slot() {
+        let root = scratch("gc-card");
+        let paths = Paths::new(&root);
+        let rom = Path::new("games/Melee.iso");
+        assert_eq!(
+            memory_card_path(&paths, rom, 0),
+            root.join("gc").join("saves").join("Melee.card-a.raw")
+        );
+        assert_eq!(
+            memory_card_path(&paths, rom, 1),
+            root.join("gc").join("saves").join("Melee.card-b.raw")
+        );
+        assert_ne!(
+            memory_card_path(&paths, rom, 0),
+            memory_card_path(&paths, rom, 1),
+            "the two slots never share a file"
+        );
+        // A card is one of the three sizes the console's slots take (06 §2).
+        assert_eq!(MEMORY_CARD_SIZES, [524_288, 2_097_152, 8_388_608]);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

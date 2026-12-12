@@ -7,9 +7,9 @@
 //!
 //! | System | State file | Thumbnail |
 //! |---|---|---|
-//! | GB, GBA | `<stem>-<slot>.state`, slots 1–9 | `<stem>-<slot>.thumb.png` |
+//! | GB, GBA, Virtual Boy, Game & Watch, Pokemon Mini, DS | `<stem>-<slot>.state`, slots 1–9 | `<stem>-<slot>.thumb.png` |
 //! | NES | `<stem>.state` for slot 1, `<stem>-<slot>.state` for 2–9 | `<stem>.png`, `<stem>-<slot>.png` |
-//! | SNES | `<stem>.slot<slot>.state`, slots 1–5 | `<stem>.slot<slot>.png` |
+//! | SNES, N64, GameCube | `<stem>.slot<slot>.state`, slots 1–5 | `<stem>.slot<slot>.png` |
 //!
 //! The slot number, the save and the load also reach the window's `F5`/`F7` through
 //! [`selected_slot`], [`save_selected`] and [`load_selected`].
@@ -43,9 +43,10 @@ pub fn slot_count(system: SystemKind) -> u8 {
         | SystemKind::VirtualBoy
         | SystemKind::GameAndWatch
         | SystemKind::PokemonMini
-        | SystemKind::Nds
-        | SystemKind::Gc => 9,
-        SystemKind::Snes | SystemKind::N64 => 5,
+        | SystemKind::Nds => 9,
+        // The GameCube's states are 53 MB or more, so it keeps the five slots the Super NES and
+        // N64 keep (06 §6) rather than nine of them on disk.
+        SystemKind::Snes | SystemKind::N64 | SystemKind::Gc => 5,
     }
 }
 
@@ -97,13 +98,12 @@ pub fn state_path(paths: &Paths, system: SystemKind, rom: &Path, slot: u8) -> Pa
         | SystemKind::VirtualBoy
         | SystemKind::GameAndWatch
         | SystemKind::PokemonMini
-        | SystemKind::Nds
-        | SystemKind::Gc => format!("{stem}-{slot}.state"),
+        | SystemKind::Nds => format!("{stem}-{slot}.state"),
         // The old app wrote one NES state as `<stem>.state`, so that name stays slot 1: an
         // existing state keeps loading there instead of being stranded by the new slots.
         SystemKind::Nes if slot == 1 => format!("{stem}.state"),
         SystemKind::Nes => format!("{stem}-{slot}.state"),
-        SystemKind::Snes | SystemKind::N64 => format!("{stem}.slot{slot}.state"),
+        SystemKind::Snes | SystemKind::N64 | SystemKind::Gc => format!("{stem}.slot{slot}.state"),
     };
     paths.states_dir(system).join(name)
 }
@@ -399,5 +399,46 @@ mod tests {
     fn failed_reserve_returns_plain_refusal() {
         let why = reserve_state_buf(usize::MAX).expect_err("usize::MAX cannot be reserved");
         assert!(why.starts_with("refused: "), "{why}");
+    }
+
+    #[test]
+    fn each_system_keeps_its_own_slot_count_and_names() {
+        let paths = Paths::new("scratch");
+        let rom = Path::new("games/Game.sfc");
+        let name = |system, slot| {
+            state_path(&paths, system, rom, slot)
+                .file_name()
+                .expect("a file name")
+                .to_string_lossy()
+                .into_owned()
+        };
+        // 00-foundation §5.2: the five M24 handhelds keep nine slots; the GameCube keeps the
+        // five the Super NES and N64 keep (06 §6), because its state is 53 MB or more.
+        for system in [
+            SystemKind::VirtualBoy,
+            SystemKind::GameAndWatch,
+            SystemKind::PokemonMini,
+            SystemKind::Nds,
+        ] {
+            assert_eq!(slot_count(system), 9, "{}", system.key());
+            assert_eq!(name(system, 9), "Game-9.state", "{}", system.key());
+        }
+        assert_eq!(slot_count(SystemKind::Gc), 5);
+        assert_eq!(name(SystemKind::Gc, 4), "Game.slot4.state");
+        assert_eq!(
+            state_path(&paths, SystemKind::Gc, rom, 9),
+            state_path(&paths, SystemKind::Gc, rom, 5),
+            "a slot past the last one lands on the last one"
+        );
+        // The five that shipped are unchanged.
+        assert_eq!(slot_count(SystemKind::Gb), 9);
+        assert_eq!(name(SystemKind::Gb, 2), "Game-2.state");
+        assert_eq!(slot_count(SystemKind::Nes), 9);
+        assert_eq!(name(SystemKind::Nes, 1), "Game.state");
+        assert_eq!(name(SystemKind::Nes, 2), "Game-2.state");
+        for system in [SystemKind::Snes, SystemKind::N64] {
+            assert_eq!(slot_count(system), 5);
+            assert_eq!(name(system, 1), "Game.slot1.state");
+        }
     }
 }

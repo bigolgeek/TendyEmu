@@ -153,22 +153,41 @@ const ROW_LABELS: [&str; 21] = [
     "C-Down", "C-Left", "C-Right", "Z", "R-Up", "R-Down", "R-Left", "R-Right",
 ];
 
-/// How many button rows `system` displays on the Input page.
+/// The 12 classic pad buttons, as [`Buttons::ALL`] indices: the D-pad, A, B, X, Y, L, R, Start and
+/// Select. The five systems that shipped before M24 show exactly these rows.
+const CLASSIC: [usize; 12] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+
+/// The N64's rows: the classic 12, then its four C-buttons and Z.
+const N64: [usize; 17] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+
+/// The Virtual Boy's rows: its D-pad, A, B, L, R, Start and Select, then the right D-pad (02 §2).
+const VIRTUAL_BOY: [usize; 14] = [0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 17, 18, 19, 20];
+
+/// The Game & Watch's rows: A, B, left, right and Time, which is `SELECT` (03 §4).
+const GAME_AND_WATCH: [usize; 5] = [4, 5, 2, 3, 11];
+
+/// The Pokemon Mini's rows: its D-pad, A, B, C on `X`, power on `START` and shake on `L` (04 §6).
+const POKEMON_MINI: [usize; 9] = [0, 1, 2, 3, 4, 5, 6, 10, 8];
+
+/// The GameCube's rows: its D-pad, A, B, X, Y, Z and Start; `L`/`R` are the triggers' digital click
+/// and the stick and analog travel are the gamepad's own (06 §6).
+const GAMECUBE: [usize; 10] = [0, 1, 2, 3, 4, 5, 6, 7, 16, 10];
+
+/// The button rows `system` displays on the Input page, as [`Buttons::ALL`] indices.
 ///
-/// Only the N64 has C-buttons and Z and only the Virtual Boy has a second D-pad; the other systems
-/// show the 12 classic pad buttons, so their Input page stays free of unused rows.
-const fn visible_button_count(system: SystemKind) -> usize {
+/// A system shows the buttons its pad actually has, so no Input page carries a row for a button
+/// that machine cannot press: the N64's C-buttons and Z, the Virtual Boy's second D-pad, the
+/// Pokemon Mini's three-button face, and so on. The order is the order the rows appear in.
+fn visible(system: SystemKind) -> &'static [usize] {
     match system {
-        SystemKind::N64 => 17,
-        SystemKind::VirtualBoy => Buttons::ALL.len(),
-        SystemKind::Gb
-        | SystemKind::Gba
-        | SystemKind::Nes
-        | SystemKind::Snes
-        | SystemKind::GameAndWatch
-        | SystemKind::PokemonMini
-        | SystemKind::Nds
-        | SystemKind::Gc => 12,
+        SystemKind::Gb | SystemKind::Gba | SystemKind::Nes | SystemKind::Snes | SystemKind::Nds => {
+            &CLASSIC
+        }
+        SystemKind::N64 => &N64,
+        SystemKind::VirtualBoy => &VIRTUAL_BOY,
+        SystemKind::GameAndWatch => &GAME_AND_WATCH,
+        SystemKind::PokemonMini => &POKEMON_MINI,
+        SystemKind::Gc => &GAMECUBE,
     }
 }
 
@@ -298,6 +317,85 @@ const N64_KEYS: [Key; 21] = [
     "4",
 ];
 
+/// A Virtual Boy layout: the Double-Grip's left D-pad under the arrows, A/B on `Z`/`X`, the
+/// shoulders on `Q`/`W`, and the right D-pad on `I`/`K`/`J`/`L` (the C-buttons' N64 keys).
+const VB_KEYS: [Key; 21] = [
+    "Up",
+    "Down",
+    "Left",
+    "Right",
+    "Z",
+    "X",
+    "A",
+    "S",
+    "Q",
+    "W",
+    "Enter",
+    "Backspace",
+    "U",
+    "O",
+    "Y",
+    "T",
+    "C",
+    "I",
+    "K",
+    "J",
+    "L",
+];
+
+/// A Pokemon Mini layout: A/B/C on the `Z`/`X`/`S` face, power on `Enter`, and the shake sensor on
+/// `L` — the four-face keys a Super NES diamond uses, so the two pads feel alike.
+const PM_KEYS: [Key; 21] = [
+    "Up",
+    "Down",
+    "Left",
+    "Right",
+    "Z",
+    "X",
+    "S",
+    "W",
+    "Q",
+    "A",
+    "Enter",
+    "Backspace",
+    "U",
+    "O",
+    "Y",
+    "T",
+    "C",
+    "1",
+    "2",
+    "3",
+    "4",
+];
+
+/// A four-face-button layout: A/B/X/Y on the `Z`/`X`/`S`/`A` diamond, the shoulders on `Q`/`W`,
+/// Start on `Enter` and Select on `Backspace`. The DS and the GameCube both use it: their pads are
+/// the same shape and a player should not have to learn a second table.
+const FACE4_KEYS: [Key; 21] = [
+    "Up",
+    "Down",
+    "Left",
+    "Right",
+    "Z",
+    "X",
+    "S",
+    "A",
+    "Q",
+    "W",
+    "Enter",
+    "Backspace",
+    "U",
+    "O",
+    "Y",
+    "T",
+    "C",
+    "1",
+    "2",
+    "3",
+    "4",
+];
+
 /// The logical buttons, in [`Buttons::ALL`] order, and the host key each is bound to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Keymap {
@@ -320,20 +418,19 @@ pub struct Loaded {
 
 impl Keymap {
     /// The shipped layout for a system: each source app's own defaults, so a Game Boy and a
-    /// Super NES both feel the way their users left them.
+    /// Super NES both feel the way their users left them. The five M24 systems get the layout
+    /// their pad's shape calls for (00-foundation §3).
     pub fn builtin(system: SystemKind) -> Keymap {
         let keys = match system {
             SystemKind::Gb | SystemKind::Gba => GB_KEYS,
             SystemKind::Nes => NES_KEYS,
             SystemKind::Snes => SNES_KEYS,
             SystemKind::N64 => N64_KEYS,
-            // No core for the new systems loads a game yet (F1/F2 refuse them); their own layouts
-            // arrive with their app slices, so the Game Boy table is the placeholder.
-            SystemKind::VirtualBoy
-            | SystemKind::GameAndWatch
-            | SystemKind::PokemonMini
-            | SystemKind::Nds
-            | SystemKind::Gc => GB_KEYS,
+            SystemKind::VirtualBoy => VB_KEYS,
+            // The Game & Watch's pad is the Game Boy's D-pad and two action keys.
+            SystemKind::GameAndWatch => GB_KEYS,
+            SystemKind::PokemonMini => PM_KEYS,
+            SystemKind::Nds | SystemKind::Gc => FACE4_KEYS,
         };
         Keymap { keys }
     }
@@ -644,12 +741,13 @@ pub fn rows(app: &App) -> Vec<Row> {
     let Some((system, map)) = live_map(app) else {
         return vec![Row::info("No game", "", "Open a ROM to change its keys")];
     };
-    let count = visible_button_count(system);
+    let count = visible(system).len();
     let mut rows = Vec::with_capacity(count + 2);
-    for (index, (button, _)) in Buttons::ALL.iter().take(count).enumerate() {
+    for index in visible(system) {
+        let button = Buttons::ALL[*index].0;
         rows.push(Row {
-            label: ROW_LABELS[index].to_string(),
-            value: map.get(*button).to_string(),
+            label: ROW_LABELS[*index].to_string(),
+            value: map.get(button).to_string(),
             kind: RowKind::Rebind,
             desc: "Enter, then press the new key",
             hotkey: "Enter",
@@ -698,15 +796,13 @@ pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
     let Some(system) = app.system() else {
         return false;
     };
-    let count = visible_button_count(system);
+    let count = visible(system).len();
     match act {
         RowAct::Key(name) => {
-            if index >= count {
-                return false;
-            }
-            let Some(button) = Buttons::ALL.get(index).map(|(bits, _)| *bits) else {
+            let Some(index) = visible(system).get(index).copied() else {
                 return false;
             };
+            let button = Buttons::ALL[index].0;
             let Some(key) = KEY_NAMES.iter().find(|known| **known == name) else {
                 app.show_notice(format!("unknown key `{name}`"), true);
                 return true;
@@ -787,7 +883,7 @@ pub fn on_frame(app: &mut App) {
     // or leaving the page drops the question, so a later Enter can never wipe the table unasked.
     let reset_row = app
         .system()
-        .map_or(Buttons::ALL.len() + 1, |s| visible_button_count(s) + 1);
+        .map_or(Buttons::ALL.len() + 1, |s| visible(s).len() + 1);
     let on_reset_row = matches!(
         app.menu().item(),
         Some(Item {
@@ -1117,5 +1213,114 @@ mod tests {
         map.rebind(Buttons::A, "Z");
         assert_eq!(map.get(Buttons::A), "Z");
         assert_eq!(map.get(Buttons::B), "X");
+    }
+
+    #[test]
+    fn each_new_pad_has_its_own_table() {
+        // 00-foundation §3: the five new pads get a layout, not the Game Boy's placeholder. Each
+        // table is unique and holds none of the window's own keys, so no rebind can lock the
+        // drawer out and no two buttons press together.
+        for system in [
+            SystemKind::VirtualBoy,
+            SystemKind::GameAndWatch,
+            SystemKind::PokemonMini,
+            SystemKind::Nds,
+            SystemKind::Gc,
+        ] {
+            let map = Keymap::builtin(system);
+            map.check_unique()
+                .unwrap_or_else(|why| panic!("{}: {why}", system.key()));
+            for (button, name) in Buttons::ALL {
+                assert_eq!(
+                    reserved(map.get(button)),
+                    None,
+                    "{} binds {name} to the window's own {}",
+                    system.key(),
+                    map.get(button)
+                );
+            }
+        }
+        let vb = Keymap::builtin(SystemKind::VirtualBoy);
+        assert_eq!(vb.get(Buttons::A), "Z");
+        assert_eq!(vb.get(Buttons::B), "X");
+        assert_eq!(vb.get(Buttons::L), "Q");
+        assert_eq!(vb.get(Buttons::R), "W");
+        // The right D-pad is its own four keys, so both pads press independently.
+        assert_eq!(vb.get(Buttons::R_UP), "I");
+        assert_eq!(vb.get(Buttons::R_DOWN), "K");
+        assert_eq!(vb.get(Buttons::R_LEFT), "J");
+        assert_eq!(vb.get(Buttons::R_RIGHT), "L");
+        let pm = Keymap::builtin(SystemKind::PokemonMini);
+        assert_eq!(pm.get(Buttons::X), "S", "C is on X (04 §6)");
+        assert_eq!(pm.get(Buttons::START), "Enter", "power is on START");
+        assert_eq!(pm.get(Buttons::L), "Q", "the shake sensor is on L");
+        for system in [SystemKind::Nds, SystemKind::Gc] {
+            let map = Keymap::builtin(system);
+            assert_eq!(map.get(Buttons::A), "Z");
+            assert_eq!(map.get(Buttons::X), "S");
+            assert_eq!(map.get(Buttons::Y), "A");
+            assert_eq!(map.get(Buttons::L), "Q");
+            assert_eq!(map.get(Buttons::R), "W");
+        }
+        // A Game & Watch is a Game Boy's D-pad with two action keys.
+        assert_eq!(
+            Keymap::builtin(SystemKind::GameAndWatch),
+            Keymap::builtin(SystemKind::Gb)
+        );
+    }
+
+    #[test]
+    fn the_input_page_shows_the_buttons_each_pad_has() {
+        let labels = |system| {
+            visible(system)
+                .iter()
+                .map(|index| ROW_LABELS[*index])
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            labels(SystemKind::VirtualBoy),
+            [
+                "Up", "Down", "Left", "Right", "A", "B", "L", "R", "Start", "Select", "R-Up",
+                "R-Down", "R-Left", "R-Right",
+            ]
+        );
+        assert_eq!(
+            labels(SystemKind::GameAndWatch),
+            ["A", "B", "Left", "Right", "Select"]
+        );
+        assert_eq!(
+            labels(SystemKind::PokemonMini),
+            ["Up", "Down", "Left", "Right", "A", "B", "X", "Start", "L"]
+        );
+        assert_eq!(
+            labels(SystemKind::Gc),
+            [
+                "Up", "Down", "Left", "Right", "A", "B", "X", "Y", "Z", "Start"
+            ]
+        );
+        // The DS's pad is the classic twelve, and the five that shipped keep every row they had.
+        for system in [
+            SystemKind::Gb,
+            SystemKind::Gba,
+            SystemKind::Nes,
+            SystemKind::Snes,
+            SystemKind::Nds,
+        ] {
+            assert_eq!(labels(system), labels(SystemKind::Gb));
+            assert_eq!(visible(system).len(), 12);
+        }
+        assert_eq!(visible(SystemKind::N64).len(), 17);
+        // Every row names a real button, once.
+        for system in SystemKind::ALL {
+            let mut seen = visible(system).to_vec();
+            seen.sort_unstable();
+            seen.dedup();
+            assert_eq!(seen.len(), visible(system).len(), "{}", system.key());
+            assert!(
+                visible(system)
+                    .iter()
+                    .all(|index| *index < Buttons::ALL.len())
+            );
+        }
     }
 }

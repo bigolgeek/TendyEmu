@@ -7,7 +7,7 @@
 //! than run. A variant with no pinned dump refuses in one line and never falls back to another
 //! revision — the cartridge header cannot say which one it wants, so a guess would be a lie.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use tendy_core::SystemKind;
 
@@ -261,6 +261,54 @@ pub fn hex(digest: &[u8; 20]) -> String {
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// The two DSi BIOS files, under `<root>/ds/` (00-foundation §5.1, 05 §4.2).
+pub const DSI_BIOS: [&str; 2] = ["bios7i.bin", "bios9i.bin"];
+/// The three names a user's DSi NAND image may have.
+pub const DSI_NAND: [&str; 3] = ["nand.bin", "nand.mmc", "nand.rom"];
+/// The DSi mode's refusal, word for word from 00-foundation §5.1.
+pub const DSI_REFUSAL: &str =
+    "refused: DSi mode needs a DSi NAND image and BIOS files; add them in Settings > DS";
+/// The GameCube boot menu's IPL file, under `<root>/gc/`.
+pub const IPL_FILE: &str = "ipl.bin";
+/// The boot menu's refusal, word for word from 00-foundation §5.1.
+pub const IPL_REFUSAL: &str = "refused: the boot menu needs an IPL file that Nintendo owns; add your own in Settings > GameCube";
+
+/// The DSi-mode files the user supplied, in BIOS7i, BIOS9i, NAND order, or the one-line refusal.
+///
+/// The files live in the app's own `ds/` folder and none is ever bundled. A DSi game needs all
+/// three; a DS-mode game needs none of them, which is why this is only asked for in DSi mode.
+pub fn dsi(paths: &Paths) -> Result<[PathBuf; 3], String> {
+    let dir = paths.system_dir(SystemKind::Nds);
+    let mut files = [PathBuf::new(), PathBuf::new(), PathBuf::new()];
+    for (slot, name) in DSI_BIOS.iter().enumerate() {
+        let file = dir.join(name);
+        if !file.is_file() {
+            return Err(DSI_REFUSAL.to_string());
+        }
+        files[slot] = file;
+    }
+    let nand = DSI_NAND
+        .iter()
+        .map(|name| dir.join(name))
+        .find(|file| file.is_file())
+        .ok_or_else(|| DSI_REFUSAL.to_string())?;
+    files[2] = nand;
+    Ok(files)
+}
+
+/// The GameCube IPL the user supplied, or the boot menu's refusal.
+///
+/// The IPL only draws the boot menu and its animation; a disc boots from its own DOL, so v1 never
+/// needs this and nothing here is shipped or downloaded.
+pub fn gamecube_ipl(paths: &Paths) -> Result<PathBuf, String> {
+    let file = paths.system_dir(SystemKind::Gc).join(IPL_FILE);
+    if file.is_file() {
+        Ok(file)
+    } else {
+        Err(IPL_REFUSAL.to_string())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -349,5 +397,60 @@ mod tests {
             why.contains(&hex(&sha1(&[0u8; DSP_PROGRAM]))),
             "the measured digest is named: {why}"
         );
+    }
+
+    #[test]
+    fn the_dsi_files_are_the_user_s_three_or_the_spec_s_line() {
+        let root =
+            std::env::temp_dir().join(format!("tendyemu-firmware-dsi-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = Paths::new(&root);
+
+        // Nothing supplied: the spec's line, and no folder path in it.
+        let why = dsi(&paths).expect_err("no files");
+        assert_eq!(why, DSI_REFUSAL);
+        assert!(
+            !why.contains("temp"),
+            "the folder stays out of the line: {why}"
+        );
+
+        // One BIOS is not enough, and a NAND with no BIOS9i changes nothing.
+        std::fs::create_dir_all(root.join("ds")).expect("the ds folder");
+        std::fs::write(root.join("ds").join("bios7i.bin"), [1u8; 4]).expect("bios7i");
+        std::fs::write(root.join("ds").join("nand.bin"), [1u8; 4]).expect("nand");
+        assert_eq!(dsi(&paths).expect_err("half a set"), DSI_REFUSAL);
+
+        // Both BIOS files and any one of the three NAND names are a set.
+        std::fs::write(root.join("ds").join("bios9i.bin"), [1u8; 4]).expect("bios9i");
+        let files = dsi(&paths).expect("all three");
+        assert_eq!(files[0], root.join("ds").join("bios7i.bin"));
+        assert_eq!(files[1], root.join("ds").join("bios9i.bin"));
+        assert_eq!(files[2], root.join("ds").join("nand.bin"));
+        std::fs::rename(
+            root.join("ds").join("nand.bin"),
+            root.join("ds").join("nand.mmc"),
+        )
+        .expect("the .mmc spelling");
+        assert_eq!(
+            dsi(&paths).expect("a .mmc NAND is a NAND")[2],
+            root.join("ds").join("nand.mmc")
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_ipl_is_the_user_s_own_or_the_boot_menu_s_line() {
+        let root =
+            std::env::temp_dir().join(format!("tendyemu-firmware-ipl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = Paths::new(&root);
+        assert_eq!(gamecube_ipl(&paths).expect_err("no IPL"), IPL_REFUSAL);
+        std::fs::create_dir_all(root.join("gc")).expect("the gc folder");
+        std::fs::write(root.join("gc").join(IPL_FILE), [0u8; 8]).expect("the IPL");
+        assert_eq!(
+            gamecube_ipl(&paths).expect("the user's IPL"),
+            root.join("gc").join("ipl.bin")
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
