@@ -1,36 +1,53 @@
 //! The gated real-dump test (`03-game-and-watch.md` §9, slice S5).
 //!
-//! No dump ships with this repository and none is committed, so the test skips unless
-//! `TENDY_TEST_ROMS` points at a folder holding one. The gate is the same one
-//! `crates/tendy-snes/tests/inertness.rs` uses: a missing variable is a failure unless
+//! No dump ships with this repository and none is committed, so the test skips unless the user
+//! points at one: `GNW_ROM` names a single `.gnw`, or `TENDY_TEST_ROMS` a folder to scan. The gate
+//! is the same one `crates/tendy-gb/tests/inertness.rs` uses: a missing variable is a failure unless
 //! `TENDY_SKIP_ROM_TESTS` says the machine has no dumps, and a folder with no Game & Watch dump in
 //! it prints the skip sentence and passes.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use tendy_core::Machine;
 use tendy_gnw::display;
 use tendy_gnw::{Gnw, model};
 
-/// The folder `TENDY_TEST_ROMS` names, or `None` when the skip is allowed.
+/// The dump to run: `GNW_ROM` names one file directly (`03-game-and-watch.md` §9), otherwise the
+/// folder `TENDY_TEST_ROMS` names is scanned. `None` means the skip is allowed.
 fn roms() -> Option<PathBuf> {
+    if let Some(file) = std::env::var_os("GNW_ROM") {
+        let path = PathBuf::from(file);
+        assert!(
+            path.is_file(),
+            "GNW_ROM names {}, which is not a file",
+            path.display()
+        );
+        return Some(path);
+    }
     match std::env::var_os("TENDY_TEST_ROMS") {
         Some(dir) => Some(PathBuf::from(dir)),
         None if std::env::var_os("TENDY_SKIP_ROM_TESTS").is_some() => {
-            println!("skipped: TENDY_TEST_ROMS is not set");
+            println!("skipped: neither GNW_ROM nor TENDY_TEST_ROMS is set");
             None
         }
         None => panic!(
-            "TENDY_TEST_ROMS is not set: point it at the folder holding your .gnw dumps, \
-             or set TENDY_SKIP_ROM_TESTS=1 to run without dumps"
+            "neither GNW_ROM nor TENDY_TEST_ROMS is set: point GNW_ROM at a .gnw dump (or \
+             TENDY_TEST_ROMS at the folder holding your dumps), or set TENDY_SKIP_ROM_TESTS=1 to \
+             run without dumps"
         ),
     }
 }
 
-/// The first dump in `dir` whose CRC-32 is one of the six models this build runs.
-fn a_dump(dir: &PathBuf) -> Option<(PathBuf, Vec<u8>, &'static model::Model)> {
-    let mut paths: Vec<PathBuf> = fs::read_dir(dir)
+/// The dump to run out of `path`: the file itself when `GNW_ROM` named one, else the first `.gnw`
+/// in the folder whose CRC-32 is one of the six models this build runs.
+fn a_dump(path: &Path) -> Option<(PathBuf, Vec<u8>, &'static model::Model)> {
+    if path.is_file() {
+        let bytes = fs::read(path).ok()?;
+        let model = model::by_crc(tendy_core::crc32(&bytes))?;
+        return Some((path.to_path_buf(), bytes, model));
+    }
+    let mut paths: Vec<PathBuf> = fs::read_dir(path)
         .ok()?
         .flatten()
         .map(|entry| entry.path())
@@ -51,14 +68,14 @@ fn a_dump(dir: &PathBuf) -> Option<(PathBuf, Vec<u8>, &'static model::Model)> {
 }
 
 #[test]
-fn a_real_dump_opens_runs_and_round_trips_its_state() {
-    let Some(dir) = roms() else {
+fn user_dump_runs_600_frames() {
+    let Some(source) = roms() else {
         return;
     };
-    let Some((path, bytes, model)) = a_dump(&dir) else {
+    let Some((path, bytes, model)) = a_dump(&source) else {
         println!(
             "skipped: no .gnw dump in {} has a CRC-32 this build's six models know",
-            dir.display()
+            source.display()
         );
         return;
     };
