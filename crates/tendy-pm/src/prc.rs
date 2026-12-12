@@ -1,4 +1,4 @@
-// Ported from PokeMini (GPL-3.0-or-later), commit ac59d1a627b5d4bebf83126a7141259668e5fb09; upstream path source/.
+// Ported from PokeMini (GPL-3.0-or-later), commit ac59d1a627b5d4bebf83126a7141259668e5fb09; upstream path source/MinxPRC.c.
 /*
   PokeMini - Pokémon-Mini Emulator
   Copyright (C) 2009-2015  JustBurn
