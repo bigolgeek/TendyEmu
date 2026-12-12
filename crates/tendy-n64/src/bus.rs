@@ -8,6 +8,7 @@ use crate::cpu::cache::{
 };
 use crate::dd::Disk as DdDisk;
 use crate::dd::drive::Drive;
+use crate::dd::ipl::{IPL_BASE, IPL_END, IplRom};
 use crate::mi::Mi;
 use crate::pi::{CART_DOM2_END, CART_DOM2_START, CART_ROM_END, CART_ROM_START, Pi};
 use crate::pif::{PIF_RAM_SIZE, PIF_ROM_START, Pif};
@@ -133,6 +134,9 @@ pub struct N64Bus {
     /// A 64DD, when one is fitted to the expansion port. Absent — the default — the bus keeps the
     /// N64's own behaviour bit for bit: the drive is the only state the attachment adds.
     pub dd: Option<Drive>,
+    /// The 64DD's IPL ROM, when one is fitted. It answers reads at `0x0600_0000..=0x063F_FFFF`
+    /// and nothing else on the bus changes because of it.
+    pub ipl: Option<IplRom>,
     pub rom: Vec<u8>,
     /// VR4300 primary caches.  They live with the bus because the bus is where the
     /// non-CPU RCP masters that force coherency live (see [`N64Bus::sync_caches`]).
@@ -167,6 +171,7 @@ impl N64Bus {
             pif: Pif::new(),
             save: CartSave::new(),
             dd: None,
+            ipl: None,
             rom,
             caches: Caches::new(),
             refresh: Refresh::new(),
@@ -200,6 +205,17 @@ impl N64Bus {
     /// Removes the 64DD, if one is fitted, and its registers with it.
     pub fn detach_drive(&mut self) {
         self.dd = None;
+    }
+
+    /// Fits the 64DD's IPL ROM, the drive's own boot code: 4 MiB at `0x0600_0000`, read-only.
+    ///
+    /// The ROM's four characters at `$3B` name the drive's `ASIC_ID` (3 retail, 4 development),
+    /// so fit the drive first.
+    pub fn attach_ipl(&mut self, ipl: IplRom) {
+        if let Some(drive) = self.dd.as_mut() {
+            drive.set_asic_id(ipl.asic_id());
+        }
+        self.ipl = Some(ipl);
     }
 
     /// Minimum CPU cycles until any non-RSP peripheral (`VI`, `AI`, `PI`, `SI`, `RDP`) can raise
@@ -240,6 +256,8 @@ impl N64Bus {
             &mut self.rdram,
             &self.rom,
             &mut self.save,
+            self.ipl.as_ref(),
+            self.dd.as_mut(),
             &mut self.mi,
         );
         self.vi.tick(cycles, &mut self.mi);
@@ -385,10 +403,25 @@ impl N64Bus {
         match paddr {
             0x0000_0000..=0x03EF_FFFF => Some(self.rdram.read_u8(paddr)),
             0x0400_0000..=0x0403_FFFF => Some(self.rsp.read_mem_u8(paddr)),
+            IPL_BASE..=IPL_END => self
+                .ipl
+                .as_ref()
+                .and_then(|ipl| ipl.byte((paddr - IPL_BASE) as usize)),
             CART_DOM2_START..=0x0FFF_FFFF => Some(self.save.read_u8(paddr)),
             CART_ROM_START..=0x1FBF_FFFF => Some(Pi::read_cart_rom_byte(&self.rom, paddr)),
             _ => None,
         }
+    }
+
+    /// One CPU halfword read of the drive's register block, which is 16 bits wide: a `lhu` of
+    /// `ASIC_STATUS` clocks the ASIC once, so the buffer-manager ack it carries happens once and
+    /// not once per byte. `None` for any other address, and for the sequencer's byte-addressed RAM.
+    #[inline]
+    fn read_drive_half(&mut self, paddr: u32) -> Option<u16> {
+        if paddr & 1 != 0 || !(0x0500_0500..=0x0500_057F).contains(&paddr) {
+            return None;
+        }
+        self.dd.as_mut().map(|drive| drive.read_half(paddr))
     }
 
     #[inline]
@@ -417,6 +450,13 @@ impl N64Bus {
                 }
             }
             0x0500_0000..=0x07FF_FFFF | 0x1FD0_0000..=0x7FFF_FFFF => {
+                if let Some(byte) = self
+                    .ipl
+                    .as_ref()
+                    .and_then(|ipl| ipl.byte(paddr.wrapping_sub(IPL_BASE) as usize))
+                {
+                    return byte;
+                }
                 let word = Pi::open_bus_u32(paddr);
                 ((word >> (24 - 8 * (paddr & 3))) & 0xFF) as u8
             }
@@ -549,6 +589,9 @@ impl Bus for N64Bus {
         if self.pi.io_busy && Self::is_pi_bus_addr(paddr) {
             return ((self.pi.io_latch >> (16 - 8 * (paddr & 2))) & 0xFFFF) as u16;
         }
+        if let Some(half) = self.read_drive_half(paddr) {
+            return half;
+        }
         self.charge_rcp_mem_stall(paddr);
         self.charge_pi_read_stall(paddr);
         let b0 = self.read_byte_non_rdram(paddr);
@@ -566,6 +609,13 @@ impl Bus for N64Bus {
         }
         if self.pi.io_busy && Self::is_pi_bus_addr(paddr) {
             return self.pi.io_latch;
+        }
+        if let Some(hi) = self.read_drive_half(paddr) {
+            // The block is 16 bits wide: a word read clocks the addressed register, then its pair.
+            let lo = self
+                .read_drive_half(paddr.wrapping_add(2))
+                .unwrap_or_default();
+            return (u32::from(hi) << 16) | u32::from(lo);
         }
         self.charge_rcp_mem_stall(paddr);
         self.charge_pi_read_stall(paddr);

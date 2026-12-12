@@ -66,3 +66,5 @@ crates/tendy-vb/src/vsu.rs | ported | VirtualFriend | MIT | c6e312a929232e21e470
 crates/tendy-vb/src/vip.rs | ported | VirtualFriend | MIT | c6e312a929232e21e470c607071e81d15ef4ac9d | virtualfriend/src/
 # The Double-Grip pad: its serial shift register and control register.
 crates/tendy-vb/src/pad.rs | ported | VirtualFriend | MIT | c6e312a929232e21e470c607071e81d15ef4ac9d | virtualfriend/src/
+# 64DD: the IPL ROM — identification, region, CIC and the ASIC ID it names.
+crates/tendy-n64/src/dd/ipl.rs | ported | ares | ISC | 99a40a48677075c4b6b120ef69c656fe48fbed98 | ares/n64/dd
