@@ -147,7 +147,8 @@ impl Chipset {
     }
 
     /// True for the boards the core runs: the three plain ROM boards, the two Super FX ones, the
-    /// SA-1, the OBC1, the S-DD1, both SPC7110 boards and the DSP-n family, which runs on firmware the user supplies.
+    /// SA-1, the OBC1, the S-DD1, both SPC7110 boards, the DSP-n family, which runs on firmware the
+    /// user supplies, and the Satellaview, whose device is the board (spec 01 §2.5).
     pub fn is_supported(self) -> bool {
         matches!(
             self,
@@ -164,6 +165,7 @@ impl Chipset {
                 | Chipset::Spc7110
                 | Chipset::Spc7110Rtc
                 | Chipset::Cx4
+                | Chipset::Satellaview
         )
     }
 
@@ -190,6 +192,11 @@ impl Chipset {
             // read as 4Kx8, so it arrives whether or not `$FFD6`'s flag or `$FFD8`'s code say so
             // — the title's header carries `$FFD8 = 00` (spec 06 §2.1, §3.2).
             Chipset::St010 | Chipset::St011 => super::chip::st010::RAM_LEN,
+            // A Satellaview board's memory is the device's four parts (spec 01 §2.3): the 32 KiB
+            // SRAM at `$10-$17:5000` included. The plain board decode allocates nothing, so
+            // there is no second copy and no `.srm` written from it (B3 makes the device's SRAM
+            // the save).
+            Chipset::Satellaview => 0,
             _ => super::ram_len_of(code),
         }
     }

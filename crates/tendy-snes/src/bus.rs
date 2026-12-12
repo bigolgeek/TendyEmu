@@ -957,14 +957,28 @@ impl Bus {
             0x4300..=0x437F => self.read_dma_reg(offset),
             0x4220..=0x42FF => self.mdr,
             0x4380..=0x43FF => self.mdr,
-            // The `$4400-$5FFF` row: "open bus". The `_` arm below is the ROM window, and
-            // `Cartridge::read` maps *every* offset of a LoROM/HiROM bank into the image, so letting
-            // this range fall through handed the cartridge ROM bytes at an address the console does
-            // not assert /CART for. Combatribes, The reads a block count at `$00:5000` and got code.
-            0x4400..=0x5FFF => self.chip_read_or_mdr(addr),
+            // The `$4400-$5FFF` row: "open bus" — except for the Satellaview's `$0n:5000` (MCC
+            // ports) and `$10-$1F:5000` (its SRAM), which live inside it. The `_` arm below is
+            // the ROM window, and `Cartridge::read` maps *every* offset of a LoROM/HiROM bank
+            // into the image, so letting this range fall through handed the cartridge ROM bytes
+            // at an address the console does not assert /CART for. Combatribes, The reads a
+            // block count at `$00:5000` and got code.
+            0x4400..=0x5FFF => self.bsx_or_chip_or_mdr(addr),
             0x6000..=0x7FFF => self.cart_read(addr),
             _ => self.cart_read(addr),
         }
+    }
+
+    /// `$4400-$5FFF`: open bus, unless a chip or the Satellaview's device claims the address.
+    ///
+    /// The v1 arms answer `mdr` deliberately (the `$4400-$5FFF` row above records why the board
+    /// must not see it), so the chip and the BS-X device are asked first and the S-CPU's latch is
+    /// the fallback — never the board decode.
+    fn bsx_or_chip_or_mdr(&mut self, addr: Addr) -> u8 {
+        if let Some(value) = self.cart.bsx_read(addr) {
+            return value;
+        }
+        self.chip_read_or_mdr(addr)
     }
 
     /// `$2200-$3FFF` and `$4400-$5FFF`: open bus unless a chip claims the address.
@@ -1137,6 +1151,10 @@ impl Bus {
             // never `self.mdr`.
             0x40..=0x7F => self.apu.read_port(usize::from(reg - 0x40)),
             0x80 => self.io.read_wram_data(&mut self.wram),
+            // `$2188-$2197`: the Satellaview's receiver register file (fullsnes "Satellaview
+            // BIOS Cartridge Memory Map"; spec 01 §2.3). Without a BS-X board the window is open
+            // bus, which is what v1 answered here.
+            0x88..=0x97 => self.cart.bsx_reg_read(reg).unwrap_or(self.mdr),
             _ => self.mdr,
         }
     }
@@ -1151,6 +1169,11 @@ impl Bus {
                 self.io.write_wram_data(&mut self.wram, value);
             }
             0x81..=0x83 => self.io.write_wram_port(0x2100 + u16::from(reg), value),
+            // The Satellaview's receiver registers: the device keeps what is written (spec 01
+            // §2.3); every other board swallows the store as v1 did.
+            0x88..=0x97 => {
+                self.cart.bsx_reg_write(reg, value);
+            }
             _ => {}
         }
     }

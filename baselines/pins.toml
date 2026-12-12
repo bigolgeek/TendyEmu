@@ -317,7 +317,7 @@ ffd6_e1 = refused: unknown, not in v1 ($FFD6 = $E1)
 ffd6_e2 = refused: unknown, not in v1 ($FFD6 = $E2)
 ffd6_e3 = refused: SGB, not in v1 ($FFD6 = $E3)
 ffd6_e4 = refused: unknown, not in v1 ($FFD6 = $E4)
-ffd6_e5 = refused: Satellaview, not in v1 ($FFD6 = $E5)
+ffd6_e5 = ok
 ffd6_e6 = refused: unknown, not in v1 ($FFD6 = $E6)
 ffd6_e7 = refused: unknown, not in v1 ($FFD6 = $E7)
 ffd6_e8 = refused: unknown, not in v1 ($FFD6 = $E8)

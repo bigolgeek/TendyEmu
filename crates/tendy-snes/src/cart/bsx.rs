@@ -6,10 +6,11 @@
 //! "SNES Cart Satellaview SRAM" give the ports, the windows and the reset state.
 //!
 //! What this file owns: the four memories (the BIOS the cartridge carries, 512 KiB PSRAM, the
-//! 1 MiB FLASH pack, 32 KiB SRAM), the MCC bits and the map they switch. The receiver's queues
-//! (B4), the pack's save file (B3) and the `Chip` wiring into [`crate::cart::Cartridge`] (B2) are
-//! not here; the register window is decoded so the map is complete, and reads back what is
-//! written until B4 gives it stream semantics.
+//! 1 MiB FLASH pack, 32 KiB SRAM), the MCC bits and the map they switch, and the receiver's
+//! register file. [`crate::cart::Cartridge`] holds one of these for a `$E5` image and asks it
+//! before the plain board decode (slice B2). The receiver's queues (B4) and the pack's save file
+//! (B3) are not here; the register window is decoded so the map is complete, and reads back what
+//! is written until B4 gives it stream semantics.
 
 use crate::addr::Addr;
 
@@ -85,7 +86,7 @@ impl Bsx {
             return Some(self.read_mcc(port));
         }
         if is_system_bank(addr.bank()) && (0x2188..=0x2197).contains(&addr.offset()) {
-            return Some(self.regs[usize::from(addr.offset() - 0x2188)]);
+            return Some(self.reg_read((addr.offset() & 0xFF) as u8));
         }
         if let Some(i) = sram_index(addr) {
             return Some(self.sram[i]);
@@ -109,7 +110,7 @@ impl Bsx {
             return true;
         }
         if is_system_bank(addr.bank()) && (0x2188..=0x2197).contains(&addr.offset()) {
-            self.regs[usize::from(addr.offset() - 0x2188)] = value;
+            self.reg_write((addr.offset() & 0xFF) as u8, value);
             return true;
         }
         if let Some(i) = sram_index(addr) {
@@ -130,6 +131,19 @@ impl Bsx {
             return true;
         }
         false
+    }
+
+    /// `$21(88-R7)` on the B bus: one byte of the receiver's register file.
+    ///
+    /// The S-CPU reaches the window through the B-bus decode, not the cartridge's A-bus map, so the
+    /// bus asks this pair directly (`Bus::read_b_bus`). `reg` is the B-bus number, `$88-$97`.
+    pub fn reg_read(&self, reg: u8) -> u8 {
+        self.regs[usize::from(reg.wrapping_sub(0x88)) & 0x0F]
+    }
+
+    /// The store side of [`Bsx::reg_read`]; B4 gives these bytes their stream behaviour.
+    pub fn reg_write(&mut self, reg: u8, value: u8) {
+        self.regs[usize::from(reg.wrapping_sub(0x88)) & 0x0F] = value;
     }
 
     /// `$0n:5000`, bit 7: one port per register. Reads return the applied value except for the

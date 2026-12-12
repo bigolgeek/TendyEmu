@@ -272,7 +272,7 @@ fn snes_parity_rows_reachable() {
             let bytes = match kind {
                 "coprocessor" => {
                     let mut rom = snes_rom();
-                    rom[0x7FC0 + 0x16] = 0xE5; // $FFD6 = Satellaview, never built
+                    rom[0x7FC0 + 0x16] = 0xE3; // $FFD6 = SGB, not in v1
                     rom
                 }
                 "unreadable" => vec![0u8; 64],
