@@ -33,6 +33,7 @@
 //! scanline register, and a read that stops short leaves the flag up.
 
 pub mod dots;
+pub mod photo;
 
 use crate::cart::Cartridge;
 use tendy_gb::state::{StateError, StateReader, StateWriter};
