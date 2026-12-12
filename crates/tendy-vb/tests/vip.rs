@@ -15,6 +15,9 @@ const IMAGE: usize = 0x40000;
 const CHARACTER_TABLE_0: u32 = 0x0000_6000;
 const BACKGROUND_MAP_0: u32 = 0x0002_0000;
 const WORLD_ATTRIBUTES: u32 = 0x0003_D800;
+const LEFT_COLUMN_TABLE: u32 = 0x0003_DC00;
+const RIGHT_COLUMN_TABLE: u32 = 0x0003_DE00;
+const OBJECT_ATTRIBUTES: u32 = 0x0003_E000;
 const VIP_REGISTERS: u32 = 0x0005_F800;
 
 /// The register offsets this slice uses.
@@ -27,7 +30,14 @@ const XPCTRL: u32 = 0x042;
 const BRTA: u32 = 0x024;
 const BRTB: u32 = 0x026;
 const BRTC: u32 = 0x028;
+const CTA: u32 = 0x030;
+const SPT0: u32 = 0x048;
+const SPT1: u32 = 0x04A;
+const SPT2: u32 = 0x04C;
+const SPT3: u32 = 0x04E;
 const GPLT0: u32 = 0x060;
+const OBJ_PLT0: u32 = 0x068;
+const OBJ_PLT1: u32 = 0x06A;
 
 /// The interrupt bits of `INTPND`/`INTENB`.
 const LFBEND: u16 = 1 << 1;
@@ -329,6 +339,269 @@ fn vip_raises_its_interrupt_on_the_frame_boundaries() {
     );
 }
 
+/// Where the affine scene keeps its per-row elements: 0x2000 bytes past the maps, so the first
+/// element sits at 0x22000 and 224 rows of sixteen bytes fit without touching map 0.
+const AFFINE_PARAM_BASE: u32 = 0x1000;
+
+/// Writes one row of an affine world's parameters: a 13.3 source x, the row's parallax, a 13.3
+/// source y, and the 7.9 step added to the source for each column of the window.
+fn write_affine_element(bus: &mut Bus, row: u32, [mx, mp, my, dx, dy]: [u16; 5]) {
+    let element = BACKGROUND_MAP_0 + AFFINE_PARAM_BASE * 2 + row * 16;
+    for (offset, value) in [mx, mp, my, dx, dy].iter().enumerate() {
+        bus.set_u16(element + (offset as u32) * 2, *value);
+    }
+}
+
+/// The scene `vip_affine_and_column_table` and its pin draw: a full-window affine background whose
+/// top row lays its source nine pixels to the right in the right eye only, whose top half steps one
+/// pixel of source per column and whose bottom half steps two; behind it, a column table that
+/// brightens the left eye's first sixteen columns one to four times over and the right eye's first
+/// four columns twice.
+fn affine_scene() -> Bus {
+    let mut bus = bus();
+    write_shade_characters(&mut bus);
+    // Tiles cycle through the three lit shades every eight columns, so a source coordinate is
+    // readable from the shade it puts on the image.
+    fill_background_map(&mut bus, |x, _| ((x % 3) + 1) as u16);
+
+    for row in 0..FRAME_HEIGHT as u32 {
+        let (parallax, step) = match row {
+            0 => (9, 512),
+            row if row < 112 => (0, 512),
+            _ => (0, 1024),
+        };
+        write_affine_element(&mut bus, row, [0, parallax, 0, step, 0]);
+    }
+
+    let mut world = [0u16; 11];
+    // Both eyes, an affine background (BGM 2) from map 0.
+    world[0] = 0xE000;
+    world[7] = 383; // W: the full 384 columns
+    world[8] = 223; // H: the full 224 rows
+    world[9] = AFFINE_PARAM_BASE as u16;
+    write_world(&mut bus, TOP_WORLD, world);
+    write_world(&mut bus, END_WORLD, end_world());
+
+    // Repeat is the column's brightness multiplier, and the pointer walks inwards from `CTA`: four
+    // entries give the left eye's first sixteen columns repeat 1, 2, 3 and 4.
+    bus.set_u16(LEFT_COLUMN_TABLE + 8, 0x0000);
+    bus.set_u16(LEFT_COLUMN_TABLE + 6, 0x0100);
+    bus.set_u16(LEFT_COLUMN_TABLE + 4, 0x0200);
+    bus.set_u16(LEFT_COLUMN_TABLE + 2, 0x0300);
+    bus.set_u16(RIGHT_COLUMN_TABLE + 64 * 2, 0x0100);
+    bus.set_u16(VIP_REGISTERS + CTA, (64 << 8) | 4);
+
+    set_shades(&mut bus);
+    start_display(&mut bus);
+    bus
+}
+
+/// The shade the affine scene puts at a pixel, from the source coordinate its row's step and
+/// parallax give and the column table's repeat for that column.
+fn affine_shade(x: usize, y: usize, left_eye: bool) -> u8 {
+    // Only the top row carries parallax, and it moves the right eye's source.
+    let shift = if !left_eye && y == 0 { 9 } else { 0 };
+    let step = if y < 112 { 1 } else { 2 };
+    let source_x = (step * (x + shift)) as u32;
+
+    // A 512-pixel map: the source wraps at the page, and a tile is eight pixels.
+    let tile = ((source_x & 0x1FF) / 8) % 3;
+    let shade = [64u16, 128, 192][tile as usize];
+
+    let repeat = if left_eye {
+        match x / 4 {
+            0 => 1,
+            1 => 2,
+            2 => 3,
+            3 => 4,
+            _ => 1,
+        }
+    } else if x < 4 {
+        2
+    } else {
+        1
+    };
+
+    (shade * repeat).min(255) as u8
+}
+
+#[test]
+fn vip_affine_and_column_table() {
+    let mut bus = affine_scene();
+    run_frames(&mut bus, 2);
+
+    let (left, right) = bus.frames();
+    let at = |frame: &[u8], x: usize, y: usize| frame[y * FRAME_WIDTH + x];
+
+    // An affine world turns and zooms: the leftmost columns of the top half read one source pixel
+    // per column, the bottom half two, and the first row's parallax shifts the right eye.
+    assert_eq!(at(left, 0, 0), 64, "the left eye's first source pixel");
+    assert_eq!(
+        at(right, 0, 0),
+        255,
+        "the right eye's source starts nine pixels in, and its first columns are doubled"
+    );
+    assert_eq!(at(left, 0, 1), 64, "the second row has no parallax");
+    assert_eq!(
+        at(right, 0, 1),
+        128,
+        "but the column table still doubles it"
+    );
+    assert_eq!(
+        at(left, 16, 111),
+        192,
+        "the top half's sixteenth source pixel"
+    );
+    assert_eq!(
+        at(left, 16, 112),
+        128,
+        "the bottom half steps two pixels of source per column"
+    );
+
+    // The column table: repeat 1, 2, 3 and 4 for the left eye's first four groups of columns,
+    // and repeat 2 for the right eye's first group.
+    assert_eq!(at(left, 3, 1), 64, "repeat 1");
+    assert_eq!(at(left, 4, 1), 128, "repeat 2");
+    assert_eq!(at(left, 8, 1), 255, "repeat 3 of 128 saturates");
+    assert_eq!(at(left, 12, 1), 255, "repeat 4 of 128 saturates");
+    assert_eq!(at(left, 16, 1), 192, "the fifth group is back to repeat 1");
+    assert_eq!(
+        at(right, 0, 1),
+        128,
+        "the right eye's table doubles its first columns"
+    );
+    assert_eq!(at(right, 4, 1), 64, "and then drops to repeat 1");
+
+    // The whole picture agrees, not just the sampled pixels.
+    for y in 0..FRAME_HEIGHT {
+        for x in 0..FRAME_WIDTH {
+            assert_eq!(
+                at(left, x, y),
+                affine_shade(x, y, true),
+                "left eye at ({x}, {y})"
+            );
+            assert_eq!(
+                at(right, x, y),
+                affine_shade(x, y, false),
+                "right eye at ({x}, {y})"
+            );
+        }
+    }
+
+    // LOCK holds the leftmost entry across the image instead of walking inwards.
+    bus.set_u16(VIP_REGISTERS + DPCTRL, 0x0602);
+    run_frames(&mut bus, 2);
+    let (left, _) = bus.frames();
+    assert_eq!(at(left, 0, 1), 64, "the locked entry's repeat 1");
+    assert_eq!(
+        at(left, 8, 1),
+        128,
+        "still repeat 1, so the tile's own shade"
+    );
+    assert_eq!(at(left, 12, 1), 128, "and no fourth-column boost");
+}
+
+/// Writes one object: where its character sits, which eyes see it, its parallax, and its
+/// character with flips and palette in the same shape a background map entry uses.
+fn write_object(
+    bus: &mut Bus,
+    index: u32,
+    [jx, jy, jp, character]: [u16; 4],
+    left: bool,
+    right: bool,
+) {
+    let base = OBJECT_ATTRIBUTES + index * 8;
+    let flags = if left { 0x8000 } else { 0 } | if right { 0x4000 } else { 0 } | (jp & 0x3FF);
+    for (offset, value) in [jx, flags, jy, character].iter().enumerate() {
+        bus.set_u16(base + (offset as u32) * 2, *value);
+    }
+}
+
+/// The scene `vip_objects_draw_in_both_eyes` draws: two object worlds at the top of the table,
+/// taking groups 3 and 2 of four groups split at objects 2, 6, 9 and 12, with one object in each.
+fn objects_scene() -> Bus {
+    let mut bus = bus();
+    write_shade_characters(&mut bus);
+    // A character lit only on its rightmost two columns, so a horizontal flip shows.
+    write_character(&mut bus, 4, [0xF000; 8]);
+
+    // Four groups: 0..2, 3..6, 7..9 and 10..12.
+    bus.set_u16(VIP_REGISTERS + SPT0, 2);
+    bus.set_u16(VIP_REGISTERS + SPT1, 6);
+    bus.set_u16(VIP_REGISTERS + SPT2, 9);
+    bus.set_u16(VIP_REGISTERS + SPT3, 12);
+
+    // Group 3: a lit object both eyes see ten pixels apart, and a second one the left eye alone
+    // sees through object palette 1.
+    write_object(&mut bus, 12, [100, 40, 10, 3], true, true);
+    write_object(&mut bus, 10, [200, 60, 0, 2 | (1 << 14)], true, false);
+    // Group 2: a flipped character, four pixels apart.
+    write_object(&mut bus, 8, [300, 100, 4, 4 | (1 << 13)], true, true);
+
+    let mut world = [0u16; 11];
+    // Both eyes, an object world (BGM 3). Its window fields are not used.
+    world[0] = 0xF000;
+    write_world(&mut bus, TOP_WORLD, world);
+    write_world(&mut bus, END_WORLD, world);
+    write_world(&mut bus, END_WORLD - 1, end_world());
+
+    // Object palettes 0 and 1: the first maps colours 1-3 to shades 1-3, the second maps colour 2
+    // to shade 1.
+    bus.set_u16(VIP_REGISTERS + OBJ_PLT0, 0x00E4);
+    bus.set_u16(VIP_REGISTERS + OBJ_PLT1, 0x0010);
+
+    set_shades(&mut bus);
+    start_display(&mut bus);
+    bus
+}
+
+#[test]
+fn vip_objects_draw_in_both_eyes() {
+    let mut bus = objects_scene();
+    run_frames(&mut bus, 2);
+
+    let (left, right) = bus.frames();
+    let at = |frame: &[u8], x: usize, y: usize| frame[y * FRAME_WIDTH + x];
+
+    // Object 12 is in group 3, which the first object world takes: both eyes, parallax 10.
+    for y in 40..48 {
+        for x in 90..98 {
+            assert_eq!(at(left, x, y), 192, "left eye, object 12 at ({x}, {y})");
+        }
+        for x in 110..118 {
+            assert_eq!(at(right, x, y), 192, "right eye, object 12 at ({x}, {y})");
+        }
+    }
+    assert_eq!(at(left, 89, 40), 0, "nothing to the left of object 12");
+    assert_eq!(
+        at(right, 91, 40),
+        0,
+        "the right eye's object 12 starts at 110"
+    );
+
+    // Object 10 is visible to the left eye only, and through its palette's shade 1.
+    for y in 60..68 {
+        for x in 200..208 {
+            assert_eq!(at(left, x, y), 64, "object 10 at ({x}, {y})");
+        }
+    }
+    assert_eq!(
+        at(right, 200, 60),
+        0,
+        "the right eye does not see object 10"
+    );
+
+    // Object 8 comes from the second object world, group 2, and its character is flipped.
+    for y in 100..108 {
+        assert_eq!(at(left, 296, y), 192, "object 8's flipped column");
+        assert_eq!(at(left, 297, y), 192);
+        assert_eq!(at(left, 298, y), 0, "the unflipped columns are transparent");
+        assert_eq!(at(right, 304, y), 192, "the right eye's object 8");
+        assert_eq!(at(right, 305, y), 192);
+        assert_eq!(at(right, 306, y), 0);
+    }
+}
+
 /// FNV-1a 64, the pin's hash (`02-virtual-boy.md` §8.3).
 fn fnv1a64(bytes: &[u8]) -> u64 {
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
@@ -371,10 +644,14 @@ fn vip_pinned_frame_checksums_match_pins_txt() {
     assert!(!pins.is_empty(), "pins.txt must contain a frame pin");
 
     for (name, frames, expected) in pins {
-        assert_eq!(name, "synthetic_world_background", "unknown pin {name}");
+        let scene: fn() -> Bus = match name.as_str() {
+            "synthetic_world_background" => world_zero_scene,
+            "synthetic_affine_and_column_table" => affine_scene,
+            other => panic!("unknown pin {other}"),
+        };
 
         let run = || {
-            let mut bus = world_zero_scene();
+            let mut bus = scene();
             run_frames(&mut bus, frames);
             let (left, right) = bus.frames();
             let mut bytes = Vec::with_capacity(left.len() + right.len());

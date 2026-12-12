@@ -36,19 +36,19 @@
 //! strip sizes at once — 26,208 bytes is fourteen short `.raw` strips or nine long ones, and nothing
 //! in the file says which — [`cards`] refuses it rather than guess.
 
-/// Dots across one row of the grid: 28 long blocks of 35 columns, after 200 dots of lead-in.
-const GRID_STRIDE: usize = 1420;
+/// Dots across one row of the grid: 28 long blocks of 35 columns, after the lead-in.
+pub const GRID_STRIDE: usize = 1420;
 /// Dot rows in the grid: the two sync rows, the data and the addressing.
-const GRID_ROWS: usize = 40;
+pub const GRID_ROWS: usize = 40;
 
 /// Bytes in one block of dot code: two of block header and 102 of data and error info.
 pub const BLOCK_BYTES: usize = 104;
 /// Dots in a block's data region: 104 bytes at ten dots each.
 const BLOCK_DOTS: usize = 1_040;
 /// Dots between one block's left edge and the next block's.
-const BLOCK_WIDTH: usize = 35;
+pub const BLOCK_WIDTH: usize = 35;
 /// The dot column the first block starts at (GBATEK's address bar is the 200 dots before it).
-const FIRST_COLUMN: usize = 200;
+pub const LEAD_IN: usize = 200;
 /// Blocks in a short strip.
 const SHORT_BLOCKS: usize = 18;
 /// Blocks in a long strip.
@@ -284,12 +284,12 @@ impl Grid {
         };
         // The address bar is drawn at the left edge of every block and once more after the last.
         for index in 0..=blocks.len() {
-            let column = FIRST_COLUMN + BLOCK_WIDTH * index;
+            let column = LEAD_IN + BLOCK_WIDTH * index;
             grid.write_anchor(column);
             grid.write_address(column, index);
         }
         for (index, block) in blocks.iter().enumerate() {
-            let column = FIRST_COLUMN + BLOCK_WIDTH * index;
+            let column = LEAD_IN + BLOCK_WIDTH * index;
             grid.write_alignment(column);
             grid.write_data(column, block);
         }
@@ -299,6 +299,20 @@ impl Grid {
     /// The strip these dots were laid out for.
     pub fn strip(&self) -> Strip {
         self.strip
+    }
+
+    /// A grid whose dots came from somewhere other than the writer — the 1,200 DPI importer's
+    /// ([`super::photo`]): `dots` is [`GRID_ROWS`] rows of [`GRID_STRIDE`] bytes, one a dot, the
+    /// layout [`Grid::dot`] reads. `None` when the buffer is not a whole grid's.
+    ///
+    /// The strip's own block count comes with the strip: a scan that holds none of a block's
+    /// marks is a block [`Grid::read_block`] refuses, not a different strip.
+    pub fn from_dots(strip: Strip, dots: &[u8]) -> Option<Grid> {
+        (dots.len() == GRID_STRIDE * GRID_ROWS).then(|| Grid {
+            dots: dots.into(),
+            strip,
+            written: strip.blocks(),
+        })
     }
 
     /// How many blocks the writer filled in.
@@ -320,7 +334,7 @@ impl Grid {
         if index >= self.written {
             return None;
         }
-        let column = FIRST_COLUMN + BLOCK_WIDTH * index;
+        let column = LEAD_IN + BLOCK_WIDTH * index;
         if !self.marks_are_present(index, column) {
             return None;
         }

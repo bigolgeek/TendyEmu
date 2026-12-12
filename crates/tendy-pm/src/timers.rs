@@ -261,6 +261,13 @@ impl Timers {
         self.seconds & 0x00FF_FFFF
     }
 
+    /// Timer 3's 16-bit preset, the period of the pulse the piezo sounds: the high half's byte
+    /// then the low half's, which is how the pivot compare and the PWM's pulse width read them.
+    pub fn t3_preset(&self) -> u16 {
+        let channel = &self.channels[2];
+        (u16::from((channel.pre_b >> 24) as u8) << 8) | u16::from((channel.pre_a >> 24) as u8)
+    }
+
     /// Put the host's wall clock into the second counter; the machine layer's `tick_rtc` calls
     /// this. The fraction of a second restarts, so the next second is a whole one away.
     pub fn set_second_counter(&mut self, seconds: u32) {

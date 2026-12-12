@@ -52,6 +52,9 @@ crates/tendy-pm/src/keys.rs | ported | PokeMini | GPL-3.0-or-later | ac59d1a627b
 # The three timers, the 256 Hz divider, the second counter and the interrupt controller.
 crates/tendy-pm/src/timers.rs | ported | PokeMini | GPL-3.0-or-later | ac59d1a627b5d4bebf83126a7141259668e5fb09 | source/
 crates/tendy-pm/src/irq.rs | ported | PokeMini | GPL-3.0-or-later | ac59d1a627b5d4bebf83126a7141259668e5fb09 | source/
+# The piezo: Timer 3's pulse, the two volume bytes and the 48 kHz mix. The four upstream sound
+# engines collapse to the shipped default, `directpwm`; the piezo filter stays a front-end taste.
+crates/tendy-pm/src/audio.rs | ported | PokeMini | GPL-3.0-or-later | ac59d1a627b5d4bebf83126a7141259668e5fb09 | source/MinxAudio.c
 
 
 # Game Boy Advance: the e-Reader's dot code — sync and alignment marks, address bars, the block
@@ -63,5 +66,11 @@ crates/tendy-n64/src/dd/drive.rs | ported | ares | ISC | 99a40a48677075c4b6b120e
 # and the mixer that resamples the unit's 41.7 kHz to the front end's rate.
 crates/tendy-vb/src/vsu.rs | ported | VirtualFriend | MIT | c6e312a929232e21e470c607071e81d15ef4ac9d | virtualfriend/src/vsu/
 # The VIP: the display clock, the frame buffers, the world table, the background maps, the
-# character tables and the shades their palettes and brightness registers compose.
+# character tables and the shades their palettes and brightness registers compose; the standard,
+# h-bias and affine background paths, the four groups of objects, and the column tables that
+# brighten four columns at a time.
 crates/tendy-vb/src/vip.rs | ported | VirtualFriend | MIT | c6e312a929232e21e470c607071e81d15ef4ac9d | virtualfriend/src/
+# The Double-Grip pad: its serial shift register and control register.
+crates/tendy-vb/src/pad.rs | ported | VirtualFriend | MIT | c6e312a929232e21e470c607071e81d15ef4ac9d | virtualfriend/src/
+# 64DD: the IPL ROM — identification, region, CIC and the ASIC ID it names.
+crates/tendy-n64/src/dd/ipl.rs | ported | ares | ISC | 99a40a48677075c4b6b120ef69c656fe48fbed98 | ares/n64/dd

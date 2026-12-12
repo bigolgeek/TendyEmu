@@ -25,6 +25,9 @@ use crate::state::{
 };
 use crate::vi::Vi;
 
+use crate::dd::Disk as DdDisk;
+use crate::dd::ipl::IplRom;
+
 /// Nintendo 64 machine state owning CPU and physical bus.
 pub struct Machine {
     pub cpu: Cpu,
@@ -57,6 +60,41 @@ impl Machine {
         }
     }
 
+    /// Creates a 64DD machine: `ipl` is the drive's ROM, `disk` sits in its slot, and there is no
+    /// cartridge. The CPU starts at the IPL ROM's own IPL3 entry (`boot_to_dd_ipl3`); everything
+    /// after that is the ROM's code, which is why a disk machine boots no further than this.
+    pub fn with_disk(ipl: IplRom, disk: Option<DdDisk>) -> Self {
+        Self::disk_with_rdram_size(ipl, disk, DEFAULT_RDRAM_BYTES)
+    }
+
+    /// Creates a 64DD machine with `rdram_bytes` (`4 MiB` or `8 MiB`).
+    pub fn disk_with_rdram_size(ipl: IplRom, disk: Option<DdDisk>, rdram_bytes: usize) -> Self {
+        let mut bus = N64Bus::new(rdram_bytes);
+        bus.attach_drive(disk);
+        bus.attach_ipl(ipl);
+        let mut machine = Self {
+            cpu: Cpu::new(0),
+            bus,
+            cart: None,
+            // A disk machine has no CIC: the IPL ROM does not checksum anything, so the field
+            // only keeps the front end's default.
+            cic: Cic::Cic6102,
+        };
+        machine.boot_disk();
+        machine
+    }
+
+    /// Re-runs the IPL ROM's own boot from the PIF-exit boundary. The ROM's bytes are moved out
+    /// and back so the boot can borrow them while the bus is borrowed mutably.
+    fn boot_disk(&mut self) {
+        let Some(ipl) = self.bus.ipl.take() else {
+            return;
+        };
+        crate::boot::boot_to_dd_ipl3(&mut self.cpu, &mut self.bus, &ipl);
+        self.bus.ipl = Some(ipl);
+        let _ = self.bus.take_stall_cycles();
+    }
+
     /// Creates an unbooted blank N64 machine with `rdram_bytes` (`4 MiB` or `8 MiB`) for bus and
     /// register-level tests.
     pub fn blank(rdram_bytes: usize) -> Self {
@@ -85,6 +123,8 @@ impl Machine {
         if let Some(ref cart) = self.cart {
             boot_to_ipl3(&mut self.cpu, &mut self.bus, cart, self.cic);
             let _ = self.bus.take_stall_cycles();
+        } else if self.bus.ipl.is_some() {
+            self.boot_disk();
         }
     }
 

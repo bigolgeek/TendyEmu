@@ -1041,6 +1041,9 @@ dependencies = [
 [[package]]
 name = "tendy-gnw"
 version = "0.3.0"
+dependencies = [
+ "tendy-core",
+]
 
 [[package]]
 name = "tendy-n64"
@@ -1094,6 +1097,9 @@ dependencies = [
 [[package]]
 name = "tendy-vb"
 version = "0.3.0"
+dependencies = [
+ "tendy-core",
+]
 
 [[package]]
 name = "tendyemu"
@@ -1107,12 +1113,14 @@ dependencies = [
  "tendy-detect",
  "tendy-gb",
  "tendy-gba",
+ "tendy-gnw",
  "tendy-n64",
  "tendy-nds",
  "tendy-nes",
  "tendy-pm",
  "tendy-snes",
  "tendy-spc",
+ "tendy-vb",
  "zip",
 ]
 

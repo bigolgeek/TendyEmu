@@ -26,6 +26,7 @@
 use crate::CLOCKS_PER_CYCLE;
 use crate::display::Segments;
 use crate::sm511::Melody;
+use crate::state;
 
 /// Program-ROM sizes an SM510 dump may be, in bytes (`03-game-and-watch.md` §3.1).
 pub const ROM_SIZES: [usize; 2] = [2048, 4096];
@@ -905,5 +906,90 @@ impl Sm510 {
         self.ba = ba;
         self.b = b;
         self.ext_wakeup = self.k != 0 || ba || b;
+    }
+
+    // -- state --------------------------------------------------------------------------------
+
+    /// The core's own bytes in a save state: the shared register block, then the 128 RAM nibbles
+    /// packed two a byte (`03-game-and-watch.md` §8; the block's table is in `state`).
+    ///
+    /// The latch needs no bytes of its own: the SM510's picture is LCD RAM at 0x60-0x7f, which is
+    /// inside the RAM the block already carries. The ROM, its size mask and the illegal-opcode
+    /// count are not part of it.
+    pub const STATE_BYTES: usize = state::REGISTER_BYTES + state::packed(RAM_CELLS);
+
+    /// Writes the core's state, [`Sm510::STATE_BYTES`] long.
+    pub fn save_state(&self) -> Vec<u8> {
+        let mut out = vec![0u8; Self::STATE_BYTES];
+        let reg = &mut out[..state::REGISTER_BYTES];
+        reg[0..2].copy_from_slice(&self.pc.to_le_bytes());
+        reg[2..4].copy_from_slice(&self.prev_pc.to_le_bytes());
+        reg[4..6].copy_from_slice(&self.op.to_le_bytes());
+        reg[6..8].copy_from_slice(&self.prev_op.to_le_bytes());
+        reg[8] = self.param;
+        reg[9] = self.acc;
+        reg[10] = self.bl;
+        reg[11] = self.bm;
+        reg[12] = self.bmask;
+        reg[13] = self.c | u8::from(self.skip) << 1;
+        reg[14] = self.r;
+        reg[15] = self.r_out;
+        reg[16] = self.bp;
+        reg[17] = self.w;
+        reg[18] = u8::from(self.bc);
+        reg[20..22].copy_from_slice(&self.stack[0].to_le_bytes());
+        reg[22..24].copy_from_slice(&self.stack[1].to_le_bytes());
+        reg[24..26].copy_from_slice(&self.div.to_le_bytes());
+        reg[26] = self.gamma;
+        reg[27] = self.k;
+        reg[28] = u8::from(self.ba)
+            | u8::from(self.b) << 1
+            | u8::from(self.ext_wakeup) << 2
+            | u8::from(self.halt) << 3;
+        state::pack(&self.ram, &mut out[state::REGISTER_BYTES..]);
+        out
+    }
+
+    /// Restores what [`Sm510::save_state`] wrote, or says why the bytes are not that.
+    ///
+    /// Every field is masked to the width the part has, so a blob written by another tool cannot
+    /// index a table out of its bounds. The ROM, its size mask and the illegal-opcode count are
+    /// the machine's or a diagnostic, not the state.
+    pub fn load_state(&mut self, bytes: &[u8]) -> Result<(), String> {
+        if bytes.len() != Self::STATE_BYTES {
+            return Err(format!(
+                "an SM510 state is {} bytes, this one is {}",
+                Self::STATE_BYTES,
+                bytes.len()
+            ));
+        }
+        let reg = &bytes[..state::REGISTER_BYTES];
+        self.pc = u16::from_le_bytes([reg[0], reg[1]]) & 0xfff;
+        self.prev_pc = u16::from_le_bytes([reg[2], reg[3]]) & 0xfff;
+        self.op = u16::from_le_bytes([reg[4], reg[5]]);
+        self.prev_op = u16::from_le_bytes([reg[6], reg[7]]);
+        self.param = reg[8];
+        self.acc = reg[9] & 0xf;
+        self.bl = reg[10] & 0xf;
+        self.bm = reg[11] & 0x7;
+        self.bmask = reg[12] & 0x7f;
+        self.c = reg[13] & 1;
+        self.skip = reg[13] & 2 != 0;
+        self.r = reg[14] & 0xf;
+        self.r_out = reg[15] & 0xf;
+        self.bp = reg[16] & 0xf;
+        self.w = reg[17] & 0xf;
+        self.bc = reg[18] & 1 != 0;
+        self.stack[0] = u16::from_le_bytes([reg[20], reg[21]]) & 0xfff;
+        self.stack[1] = u16::from_le_bytes([reg[22], reg[23]]) & 0xfff;
+        self.div = u16::from_le_bytes([reg[24], reg[25]]) & 0x7fff;
+        self.gamma = reg[26] & 1;
+        self.k = reg[27] & 0xf;
+        self.ba = reg[28] & 1 != 0;
+        self.b = reg[28] & 2 != 0;
+        self.ext_wakeup = reg[28] & 4 != 0;
+        self.halt = reg[28] & 8 != 0;
+        state::unpack(&bytes[state::REGISTER_BYTES..], &mut self.ram);
+        Ok(())
     }
 }
