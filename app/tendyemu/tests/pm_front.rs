@@ -205,6 +205,43 @@ fn the_bios_row_takes_a_dump_and_refuses_a_bad_one() {
 }
 
 #[test]
+fn the_battery_lands_in_a_dot_eep() {
+    // #233: the 8 KiB EEPROM body is the app's `.eep` battery. The app path writes it on close
+    // through `battery::write_with_ext`, the same way every other console's battery is written.
+    let scratch = Scratch::new("battery");
+    let paths = scratch.paths();
+    let rom = scratch.rom("Homebrew.min", &cartridge());
+
+    let mut app = App::new(paths.clone());
+    app.open(&rom).expect("Pokemon Mini opens");
+    for _ in 0..3 {
+        app.tick(1.0 / 60.0);
+    }
+    app.close();
+
+    let file = paths.saves_dir(SystemKind::PokemonMini).join("Homebrew.eep");
+    assert!(file.is_file(), "the battery file lands next to the dump");
+    assert_eq!(
+        fs::read(&file).expect("battery reads").len(),
+        8_192,
+        "the console's EEPROM is eight kilobytes"
+    );
+
+    // A fresh open reads it back into the console.
+    let mut fresh = App::new(paths);
+    fresh.open(&rom).expect("dump reopens");
+    assert_eq!(
+        fresh
+            .machine()
+            .expect("running game")
+            .battery_body()
+            .expect("Pokemon Mini has a battery")
+            .len(),
+        8_192
+    );
+}
+
+#[test]
 fn save_state_round_trips_through_the_app_path() {
     let scratch = Scratch::new("states");
     let paths = scratch.paths();
