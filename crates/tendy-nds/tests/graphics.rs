@@ -1,18 +1,20 @@
-//! The 2D engines, VRAM banking, display capture and the screen swap (`05-ds.md` §6.1 and §6.2;
-//! slice S5). Everything here is synthetic: a background built from one tile, a palette written
-//! through the bus, and no BIOS, firmware or commercial ROM.
+//! The 2D engines, the 3D layer on Engine A's BG0, VRAM banking, display capture and the screen
+//! swap (`05-ds.md` §6.1 and §6.2; slices S5 and S7). Everything here is synthetic: a background
+//! built from one tile, a palette written through the bus, a triangle through the geometry
+//! engine's FIFO, and no BIOS, firmware or commercial ROM.
 //!
 //! The registers are driven through [`tendy_nds::Nds::bus`], so each test also proves the bus
-//! routes `$05000000`, `$06000000`, `$07000000` and the engine pages to the video hardware.
+//! routes `$04000400`, `$05000000`, `$06000000`, `$07000000` and the engine pages to the video
+//! hardware.
 
 mod common;
 
 use common::{SPIN, image};
 use tendy_arm::Bus as _;
 use tendy_core::Machine;
-use tendy_nds::Nds;
 use tendy_nds::boot::STATE_LEN;
 use tendy_nds::bus::Side;
+use tendy_nds::{Bus, Nds};
 
 const DISPCNT_A: u32 = 0x0400_0000;
 const BG0CNT_A: u32 = 0x0400_0008;
@@ -49,6 +51,15 @@ const CAPTURE_256X192: u32 = (1 << 31) | (3 << 20);
 const SCREENS_ON_A_TOP: u16 = (1 << 15) | 1;
 const RED: u16 = 0x001F;
 const GREEN: u16 = 0x03E0;
+/// The geometry engine's command FIFO: a command word, then that command's parameters.
+const GEOMETRY_FIFO: u32 = 0x0400_0400;
+/// Display mode 1, BG0 on, and `DISPCNT` bit 3: BG0 shows the 3D layer rather than its tile map.
+const MODE1_BG0_3D: u32 = (1 << 16) | (1 << 8) | (1 << 3);
+/// `MTX_LOAD_4x4`: the identity projection with x scaled by two, so a vertex on the viewport's
+/// right edge has half the x it would otherwise need.
+const WIDE: [u32; 16] = [
+    0x2000, 0, 0, 0, 0, 0x1000, 0, 0, 0, 0, 0x1000, 0, 0, 0, 0, 0x1000,
+];
 
 /// Engine A's BG0: tile 0's first row is palette index 1, the rest is transparent, and the whole
 /// screen shows it. `palette` is the 15-bit colour written to index 1.
@@ -78,6 +89,14 @@ fn paint_engine_b(machine: &mut Nds, palette: u16) {
 /// A 15-bit palette colour expanded to six bits per channel, then to the frame's eight.
 fn pixel(red6: u8, green6: u8, blue6: u8) -> [u8; 4] {
     [red6 << 2, green6 << 2, blue6 << 2, 0xFF]
+}
+
+/// Pushes one command and its parameters into the geometry FIFO, the way a game writes them.
+fn geometry(bus: &mut Bus, command: u8, params: &[u32]) {
+    bus.write32(GEOMETRY_FIFO, u32::from(command));
+    for &param in params {
+        bus.write32(GEOMETRY_FIFO, param);
+    }
 }
 
 #[test]
@@ -221,5 +240,69 @@ fn a_save_state_keeps_the_video_banks_and_the_engines() {
         &frame.rgba[0..4],
         &pixel(0x3E, 0, 0),
         "the saved picture is back"
+    );
+}
+
+/// `DISPCNT` bit 3 makes Engine A's BG0 the 3D layer: the rasterizer's line reaches the screen
+/// through the 2D engine, and clearing the bit gives BG0's tile map back.
+///
+/// The numbers are worked out by hand. The projection doubles x, so the three vertices land on
+/// the viewport points `(0, 0)`, `(255, 0)` and `(0, 144)` — `x = (x + w)·256/2w` is `0, 255, 0`
+/// and `y = (−y + w)·192/2w` is `0, 0, 144` — and pixel `(128, 48)` sits inside the 0..169 span
+/// that line covers. `VTX_COLOR` white (`0x7FFF`) is six bits a channel at 31, double it and add
+/// one for 63, and the frame's eight bits are that shifted up two: `0xFC`.
+#[test]
+fn dispcnt_bit_3_puts_the_3d_layer_on_engine_a_bg0() {
+    let mut machine = Nds::new(image(&[SPIN], &[SPIN])).unwrap();
+    {
+        let bus = machine.bus();
+        bus.set_side(Side::Arm9);
+
+        // A white triangle. `POLYGON_ATTR` 0xC0 draws both faces and lights nothing; its alpha
+        // field (bits 16-20) is 31, six-bit 63, because an alpha of 0 would be a wireframe.
+        geometry(bus, 0x10, &[0]); // MTX_MODE: projection
+        geometry(bus, 0x16, &WIDE); // MTX_LOAD_4x4
+        geometry(bus, 0x20, &[0x7FFF]); // VTX_COLOR: white
+        geometry(bus, 0x29, &[0x001F_00C0]); // POLYGON_ATTR
+        geometry(bus, 0x40, &[0]); // BEGIN_VTXS: triangles
+        for (x, y) in [(-0x800, 0x1000), (0x7F0, 0x1000), (-0x800, -0x800)] {
+            let low = (x as u32) & 0xFFFF | ((y as u32) & 0xFFFF) << 16;
+            geometry(bus, 0x23, &[low, 0]); // VTX_16: x and y, then z
+        }
+        geometry(bus, 0x50, &[0]); // SWAP_BUFFERS
+
+        bus.write32(DISPCNT_A, MODE1_BG0_3D);
+        bus.write16(POWCNT1, SCREENS_ON_A_TOP);
+    }
+
+    // V-Blank publishes the geometry engine's frame, and the next frame's first line draws it.
+    machine.run_frame();
+    machine.run_frame();
+
+    let at = (48 * 256 + 128) * 4;
+    let frame = machine.frame();
+    assert_eq!(&frame.rgba[at..at + 4], &pixel(0x3F, 0x3F, 0x3F));
+
+    // Off the triangle the 3D picture is the clear colour, whose alpha of 0 leaves the pixel to
+    // the backdrop: palette entry 0, black.
+    let outside = (48 * 256 + 200) * 4;
+    assert_eq!(
+        &frame.rgba[outside..outside + 4],
+        &pixel(0, 0, 0),
+        "the layer is transparent where no polygon drew"
+    );
+
+    // Clearing bit 3 hands BG0 back to its tile map; no bank is mapped to Engine A's backgrounds,
+    // so the map reads zero, which is transparent, and the backdrop shows instead.
+    let bus = machine.bus();
+    bus.set_side(Side::Arm9);
+    bus.write32(DISPCNT_A, MODE1_BG0_3D & !(1 << 3));
+    machine.run_frame();
+
+    let frame = machine.frame();
+    assert_eq!(
+        &frame.rgba[at..at + 4],
+        &pixel(0, 0, 0),
+        "BG0 is a text background without bit 3"
     );
 }
