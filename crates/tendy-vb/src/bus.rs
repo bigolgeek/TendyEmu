@@ -1,16 +1,19 @@
 //! The V810 bus (`02-virtual-boy.md` §2): the top mirror, the ROM window, WRAM and its power-on
-//! sequence, and the on-chip hardware block.
+//! sequence, the on-chip hardware block and the VSU.
 //!
 //! S3 fills in the address map's two working parts: WRAM, 64 KiB at `0x05000000` and mirrored
 //! across its 16 MiB window, with the documented start-up requirement (§4) of 200 µs of settle
 //! time and eight dummy reads before the first store lands; and the timer in the hardware block.
-//! The VIP (`0x00`), VSU (`0x01`), Game Pak RAM (`0x06`) and the pad's serial registers arrive
-//! with S4, S7 and S8, and read as open bus (zero) until then.
+//! S7 adds the VSU's 1 MiB window at `0x01000000`: write-only registers, so reads stay open bus.
+//! The VIP (`0x00`), Game Pak RAM (`0x06`) and the pad's serial registers arrive with S4 and S8.
 
-use crate::{hardware::Hardware, v810::interrupt::InterruptRequest};
+use crate::{hardware::Hardware, v810::interrupt::InterruptRequest, vsu::Vsu};
 
 /// The top five address bits are not decoded; the CPU mirrors the 128 MiB bus into them.
 const BUS_MASK: u32 = 0x07FF_FFFF;
+
+/// The VSU's window: its registers, and nothing else, at `0x01000000` (§2).
+pub const VSU_START: u32 = 0x0100_0000;
 
 /// WRAM's window: 64 KiB at `0x05000000`, mirrored across `0x05000000`-`0x05FFFFFF` by masking
 /// bits 16-23 (§2).
@@ -40,6 +43,8 @@ pub struct Bus {
     wram_dummy_reads: u8,
 
     hardware: Hardware,
+    /// The sound unit, behind `0x01000000`'s write-only registers.
+    vsu: Vsu,
 }
 
 impl Bus {
@@ -57,6 +62,7 @@ impl Bus {
             wram_settle: WRAM_SETTLE_CYCLES,
             wram_dummy_reads: WRAM_DUMMY_READS,
             hardware: Hardware::new(),
+            vsu: Vsu::new(),
         }
     }
 
@@ -101,6 +107,12 @@ impl Bus {
         let address = address & BUS_MASK;
 
         match address {
+            VSU_START..=0x01FF_FFFF => {
+                // The unit's registers are one byte each, four bytes apart, and a halfword store
+                // carries its low byte into that register — upstream's model, and what the
+                // register map's four-byte spacing makes of an aligned halfword write.
+                self.vsu.set_u8((address & 0xFF_FFFF) as usize, value as u8);
+            }
             HARDWARE_START..=0x02FF_FFFF => {
                 self.hardware.set((address & HARDWARE_MASK) as u8, value);
             }
@@ -143,12 +155,22 @@ impl Bus {
     /// The timer is S3's only source; the VIP's and the pad's lines arrive with their slices.
     pub fn step(&mut self, cycles: usize) -> Option<InterruptRequest> {
         self.wram_settle = self.wram_settle.saturating_sub(cycles);
+        self.vsu.step(cycles);
 
         if self.hardware.step(cycles) {
             Some(InterruptRequest::TimerZero)
         } else {
             None
         }
+    }
+
+    /// The sound unit, for its registers and its drained audio.
+    pub fn vsu(&self) -> &Vsu {
+        &self.vsu
+    }
+
+    pub fn vsu_mut(&mut self) -> &mut Vsu {
+        &mut self.vsu
     }
 
     /// A read before the settle has finished does not count as one of the eight: the RAM is not

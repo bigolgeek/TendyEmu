@@ -49,3 +49,6 @@ crates/tendy-pm/src/eeprom.rs | ported | PokeMini | GPL-3.0-or-later | ac59d1a62
 crates/tendy-gba/src/ereader/dots.rs | ported | mGBA | MPL-2.0 | 6a2c66e6afc999c069edd1a4dd2f22f29ff39d7b | src/gba/cart/
 # 64DD: the drive — ASIC registers, commands, mecha timers, RTC.
 crates/tendy-n64/src/dd/drive.rs | ported | ares | ISC | 99a40a48677075c4b6b120ef69c656fe48fbed98 | ares/n64/dd
+# The VSU: the six channels, the waveform and modulation RAM, the envelope, the sweep and noise,
+# and the mixer that resamples the unit's 41.7 kHz to the front end's rate.
+crates/tendy-vb/src/vsu.rs | ported | VirtualFriend | MIT | c6e312a929232e21e470c607071e81d15ef4ac9d | virtualfriend/src/vsu/
