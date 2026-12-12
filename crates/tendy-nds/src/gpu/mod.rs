@@ -35,11 +35,11 @@ mod vram;
 mod raster;
 
 pub use three_d::{Polygon, Request, ThreeD, Vertex};
+pub use raster::Raster;
 pub use two_d::{HEIGHT, TwoD, WIDTH};
 pub use vram::{VRAM_LEN, Vram};
 
 use crate::bus::Side;
-use raster::Raster;
 
 /// `DISPCAPCNT`: the display capture's size, source, destination and blend factors.
 const DISPCAPCNT: usize = 0x064;
