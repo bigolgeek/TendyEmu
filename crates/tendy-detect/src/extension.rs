@@ -155,12 +155,13 @@ pub(crate) fn d64_disk(name: &str, bytes: &[u8]) -> Option<Match> {
         [0x00, 0x00, 0x00, 0x00] => bytes.get(4) == Some(&0x10),
         _ => false,
     };
-    region.then(|| Match {
+    let disk = Match {
         system: SystemKind::N64,
         format: Format::Disk64Dd,
         gb: None,
         copier_header: false,
-    })
+    };
+    region.then_some(disk)
 }
 
 /// Virtual Boy image size: a power of two from 1 KiB to 16 MiB (`02-virtual-boy.md` §3.2).
