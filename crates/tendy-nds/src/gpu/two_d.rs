@@ -772,7 +772,7 @@ impl TwoD {
         ];
 
         for i in 0..128 {
-            let byte = mem.oam[i * 8 + 1] as u8;
+            let byte = mem.oam[i * 8 + 1];
             let kind = (byte >> 2) & 0x3;
             // Bit 0 clears an object; a rotoscale object whose disable bit is set is gone too.
             if byte & 0x3 == 2 || (kind == 2) != window {
@@ -1188,14 +1188,14 @@ impl TwoD {
     /// not go in.
     pub fn state(&self, out: &mut Vec<u8>) {
         out.extend_from_slice(&self.disp_cnt.to_le_bytes());
-        for bg in 0..4 {
-            out.extend_from_slice(&self.bg_cnt[bg].to_le_bytes());
+        for cnt in &self.bg_cnt {
+            out.extend_from_slice(&cnt.to_le_bytes());
         }
-        for bg in 0..4 {
-            out.extend_from_slice(&self.bg_h_ofs[bg].to_le_bytes());
+        for ofs in &self.bg_h_ofs {
+            out.extend_from_slice(&ofs.to_le_bytes());
         }
-        for bg in 0..4 {
-            out.extend_from_slice(&self.bg_v_ofs[bg].to_le_bytes());
+        for ofs in &self.bg_v_ofs {
+            out.extend_from_slice(&ofs.to_le_bytes());
         }
         for at in 0..2 {
             out.extend_from_slice(&self.bg_pa[at].to_le_bytes());
@@ -1236,14 +1236,14 @@ impl TwoD {
             }};
         }
         self.disp_cnt = take!(4, u32);
-        for bg in 0..4 {
-            self.bg_cnt[bg] = take!(2, u16);
+        for slot in &mut self.bg_cnt {
+            *slot = take!(2, u16);
         }
-        for bg in 0..4 {
-            self.bg_h_ofs[bg] = take!(2, u16);
+        for slot in &mut self.bg_h_ofs {
+            *slot = take!(2, u16);
         }
-        for bg in 0..4 {
-            self.bg_v_ofs[bg] = take!(2, u16);
+        for slot in &mut self.bg_v_ofs {
+            *slot = take!(2, u16);
         }
         for slot in 0..2 {
             self.bg_pa[slot] = take!(2, i16);
@@ -1299,9 +1299,25 @@ fn rotoscale(
     width: u32,
     height: u32,
 ) -> (i32, i32) {
-    let x = (params[0] * (j - width2 as i32 / 2) + params[1] * (sprite_y - height2 as i32 / 2))
-        >> 8 + width as i32 / 2;
-    let y = (params[2] * (j - width2 as i32 / 2) + params[3] * (sprite_y - height2 as i32 / 2))
-        >> 8 + height as i32 / 2;
+    let x = ((params[0] * (j - width2 as i32 / 2) + params[1] * (sprite_y - height2 as i32 / 2))
+        >> 8)
+        + width as i32 / 2;
+    let y = ((params[2] * (j - width2 as i32 / 2) + params[3] * (sprite_y - height2 as i32 / 2))
+        >> 8)
+        + height as i32 / 2;
     (x, y)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rotoscale;
+
+    /// An identity rotoscale object maps its own pixel grid one to one. `256` is 1.0 in the
+    /// DS's 8.8 parameters, the `>> 8` comes before the half-size centring, and a shift by
+    /// `8 + width / 2` instead would send every pixel outside the object.
+    #[test]
+    fn a_rotoscale_object_with_the_identity_matrix_draws_its_own_pixels() {
+        assert_eq!(rotoscale([256, 0, 0, 256], 5, 8, 8, 3, 8, 8), (5, 3));
+        assert_eq!(rotoscale([256, 0, 0, 256], 0, 8, 8, 7, 8, 8), (0, 7));
+    }
 }

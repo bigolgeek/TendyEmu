@@ -360,10 +360,10 @@ impl Cart {
                     self.aux_spi_data[cpu] = 0;
                 } else if write {
                     // A FLASH program only lands while the write-enable latch is set.
-                    if !chip.is_flash() || self.flash_status & FLASH_WEL != 0 {
-                        if (address as usize) < self.save.len() {
-                            self.save[address as usize] = value;
-                        }
+                    if (!chip.is_flash() || self.flash_status & FLASH_WEL != 0)
+                        && (address as usize) < self.save.len()
+                    {
+                        self.save[address as usize] = value;
                     }
                     address = address.wrapping_add(1);
                     self.aux_spi_data[cpu] = 0;
@@ -401,10 +401,10 @@ impl Cart {
                     self.aux_spi_data[cpu] = 0;
                 } else {
                     // A FLASH program only lands while the write-enable latch is set.
-                    if !chip.is_flash() || self.flash_status & FLASH_WEL != 0 {
-                        if (address as usize) < self.save.len() {
-                            self.save[address as usize] = value;
-                        }
+                    if (!chip.is_flash() || self.flash_status & FLASH_WEL != 0)
+                        && (address as usize) < self.save.len()
+                    {
+                        self.save[address as usize] = value;
                     }
                     address = address.wrapping_add(1);
                     self.aux_spi_data[cpu] = 0;

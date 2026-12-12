@@ -163,8 +163,8 @@ impl Gpu {
                 // instead, which S6 brings; until then the 2D line is the honest stand-in.
                 0 => {
                     let source = self.two_d[0].layers[0];
-                    for i in 0..width as usize {
-                        let color = rgb6_to_rgb5(source[i]);
+                    for (i, color) in source.iter().enumerate().take(width as usize) {
+                        let color = rgb6_to_rgb5(*color);
                         let at = base + ((write_at + i as u32 * 2) & 0x1FFFF);
                         self.vram.write8(at, color as u8, false);
                         self.vram.write8(at + 1, (color >> 8) as u8, false);
@@ -190,11 +190,11 @@ impl Gpu {
                     if self.disp_cap_cnt & (1 << 25) == 0 {
                         let read_at =
                             ((self.disp_cap_cnt & 0x0C00_0000) >> 11) + line as u32 * line_bytes;
-                        let eva = u32::from(self.disp_cap_cnt & 0x1F).min(16);
-                        let evb = u32::from((self.disp_cap_cnt >> 8) & 0x1F).min(16);
+                        let eva = (self.disp_cap_cnt & 0x1F).min(16);
+                        let evb = ((self.disp_cap_cnt >> 8) & 0x1F).min(16);
                         let source = self.two_d[0].layers[0];
-                        for i in 0..width as usize {
-                            let first = rgb6_to_rgb5(source[i]);
+                        for (i, first) in source.iter().enumerate().take(width as usize) {
+                            let first = rgb6_to_rgb5(*first);
                             let second = self
                                 .vram
                                 .read16(base + ((read_at + i as u32 * 2) & 0x1FFFF), false);
@@ -239,7 +239,7 @@ impl Gpu {
             let at = screen * SCREEN_WIDTH * SCREEN_HEIGHT;
             for (i, color) in source.iter().enumerate() {
                 let pixel = at + i;
-                self.pixels[pixel * 4] = (((color >> 0) & 0x3F) << 2) as u8;
+                self.pixels[pixel * 4] = ((color & 0x3F) << 2) as u8;
                 self.pixels[pixel * 4 + 1] = (((color >> 6) & 0x3F) << 2) as u8;
                 self.pixels[pixel * 4 + 2] = (((color >> 12) & 0x3F) << 2) as u8;
                 self.pixels[pixel * 4 + 3] = 0xFF;
@@ -345,8 +345,8 @@ impl Gpu {
             0x0A => two_d.write_bg_cnt(1, mask16, value16),
             0x0C => two_d.write_bg_cnt(2, mask16, value16),
             0x0E => two_d.write_bg_cnt(3, mask16, value16),
-            0x10..=0x16 => two_d.write_bg_h_ofs(((reg - 0x10) >> 1) as usize, mask16, value16),
-            0x18..=0x1E => two_d.write_bg_v_ofs(((reg - 0x18) >> 1) as usize, mask16, value16),
+            0x10..=0x16 => two_d.write_bg_h_ofs((reg - 0x10) >> 1, mask16, value16),
+            0x18..=0x1E => two_d.write_bg_v_ofs((reg - 0x18) >> 1, mask16, value16),
             0x20 => two_d.write_bg_pa(2, mask16, value16),
             0x22 => two_d.write_bg_pb(2, mask16, value16),
             0x24 => two_d.write_bg_pc(2, mask16, value16),
@@ -450,15 +450,15 @@ impl Gpu {
         self.vram.state(out);
         out.extend_from_slice(&self.palette);
         out.extend_from_slice(&self.oam);
-        for engine in 0..2 {
-            out.extend_from_slice(&self.disp_stat[engine].to_le_bytes());
+        for stat in &self.disp_stat {
+            out.extend_from_slice(&stat.to_le_bytes());
         }
         out.extend_from_slice(&self.vcount.to_le_bytes());
         out.extend_from_slice(&self.disp_cap_cnt.to_le_bytes());
         out.extend_from_slice(&self.pow_cnt1.to_le_bytes());
         out.push(u8::from(self.capturing));
-        for engine in 0..2 {
-            self.two_d[engine].state(out);
+        for engine in &self.two_d {
+            engine.state(out);
         }
     }
 
@@ -473,8 +473,8 @@ impl Gpu {
         at += 0x800;
         self.oam.copy_from_slice(&bytes[at..at + 0x800]);
         at += 0x800;
-        for engine in 0..2 {
-            self.disp_stat[engine] = u16::from_le_bytes(bytes[at..at + 2].try_into().ok()?);
+        for stat in &mut self.disp_stat {
+            *stat = u16::from_le_bytes(bytes[at..at + 2].try_into().ok()?);
             at += 2;
         }
         self.vcount = u16::from_le_bytes(bytes[at..at + 2].try_into().ok()?);
@@ -485,8 +485,8 @@ impl Gpu {
         at += 2;
         self.capturing = bytes[at] != 0;
         at += 1;
-        for engine in 0..2 {
-            at += self.two_d[engine].load_state(&bytes[at..]);
+        for engine in &mut self.two_d {
+            at += engine.load_state(&bytes[at..]);
         }
         Some(at)
     }
@@ -519,7 +519,7 @@ impl Default for Gpu {
 
 /// A packed 15-bit colour becomes the capture unit's, five bits a channel with bit 15 set.
 fn rgb6_to_rgb5(color: u32) -> u16 {
-    let r = ((color >> 0) & 0x3F) / 2;
+    let r = (color & 0x3F) / 2;
     let g = ((color >> 6) & 0x3F) / 2;
     let b = ((color >> 12) & 0x3F) / 2;
     0x8000 | ((b as u16) << 10) | ((g as u16) << 5) | r as u16

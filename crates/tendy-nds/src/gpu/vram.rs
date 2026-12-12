@@ -277,8 +277,8 @@ impl Vram {
                             } else {
                                 &mut eng_b_obj
                             };
-                            for i in 0..8 {
-                                obj_slots[i].add(base + (i << 14), 0x4000);
+                            for (i, slot) in obj_slots.iter_mut().enumerate() {
+                                slot.add(base + (i << 14), 0x4000);
                             }
                         }
                         _ => {
@@ -294,18 +294,18 @@ impl Vram {
                         }
                     }
                     1 => {
-                        for i in 0..4 {
-                            eng_a_bg[i].add(base + (i << 14), 0x4000);
+                        for (i, slot) in eng_a_bg.iter_mut().enumerate() {
+                            slot.add(base + (i << 14), 0x4000);
                         }
                     }
                     2 => {
-                        for i in 0..4 {
-                            eng_a_obj[i].add(base + (i << 14), 0x4000);
+                        for (i, slot) in eng_a_obj.iter_mut().enumerate() {
+                            slot.add(base + (i << 14), 0x4000);
                         }
                     }
                     4 => {
-                        for i in 0..4 {
-                            eng_a_ext[i] = Some((base + (i << 13)) as u32);
+                        for (i, slot) in eng_a_ext.iter_mut().enumerate() {
+                            *slot = Some((base + (i << 13)) as u32);
                         }
                     }
                     _ => {}
@@ -349,8 +349,8 @@ impl Vram {
                         }
                     }
                     2 => {
-                        for i in 0..4 {
-                            eng_b_ext[i] = Some((base + (i << 13)) as u32);
+                        for (i, slot) in eng_b_ext.iter_mut().enumerate() {
+                            *slot = Some((base + (i << 13)) as u32);
                         }
                     }
                     _ => {}
