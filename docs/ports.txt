@@ -86,10 +86,14 @@ crates/tendy-nds/src/dma.rs | ported | NooDS | GPL-3.0-or-later | 4cb1439c330248
 # The cartridge slot: the ROM's parallel port and the save chip's serial one, from NooDS's aux-SPI
 # registers, ROM command decoder and data port (M25 DS.S4).
 crates/tendy-nds/src/cart.rs | ported | NooDS | GPL-3.0-or-later | 4cb1439c330248b26cdf5f8dbcfa4e5ac53dcda0 | src/core/memory/
-# The serial port: the firmware image, the touchscreen's ADC and the microphone stub (DS.S4).
+# The serial port: the firmware image, the touchscreen's ADC and the microphone's codec channel,
+# whose level S8's `set_microphone` feeds (DS.S4, DS.S8).
 crates/tendy-nds/src/spi.rs | ported | NooDS | GPL-3.0-or-later | 4cb1439c330248b26cdf5f8dbcfa4e5ac53dcda0 | src/core/io/
 # The clock chip: its command bits, the status registers and the BCD date and time (DS.S4).
 crates/tendy-nds/src/rtc.rs | ported | NooDS | GPL-3.0-or-later | 4cb1439c330248b26cdf5f8dbcfa4e5ac53dcda0 | src/core/io/
+# The sound unit: sixteen channels in four formats, the mixer's divider/volume/pan chain, the two
+# capture units and the 32.768 kHz mix itself, resampled to the app's rate (M25 DS.S8).
+crates/tendy-nds/src/spu.rs | ported | NooDS | GPL-3.0-or-later | 4cb1439c330248b26cdf5f8dbcfa4e5ac53dcda0 | src/core/io/
 # The two 2D engines: BG modes 0-6, 128 OAM objects, windows, blending, master brightness and the
 # three display modes (M25 DS.S5).
 crates/tendy-nds/src/gpu/two_d.rs | ported | NooDS | GPL-3.0-or-later | 4cb1439c330248b26cdf5f8dbcfa4e5ac53dcda0 | src/core/gpu/

@@ -32,7 +32,9 @@
 //! into the two 12-bit values a read returns. Device 0, the power-management chip, is not
 //! emulated: the battery is always full and no game gets an answer.
 //!
-//! The microphone's channel (6) answers silence — both bytes zero — until S8 feeds samples.
+//! The microphone's channel (6) returns the level `set_microphone` holds, in the top eight bits of
+//! the 12-bit reading; it rests at zero, so a title that gates on a blow hears silence until the app
+//! feeds a level.
 
 use std::sync::OnceLock;
 
@@ -75,6 +77,8 @@ pub struct Spi {
     /// The ADC values a read reports; `(0x000, 0xFFF)` while nothing is pressed.
     touch_x: u16,
     touch_y: u16,
+    /// The microphone's 12-bit ADC value, from `set_microphone`'s 0-255 level.
+    microphone: u16,
 }
 
 impl Default for Spi {
@@ -94,6 +98,7 @@ impl Spi {
             spi_data: 0,
             touch_x: 0x000,
             touch_y: 0xFFF,
+            microphone: 0,
         }
     }
 
@@ -157,8 +162,8 @@ impl Spi {
         }
     }
 
-    /// One byte of a touchscreen transfer. Channel 1 is Y, 5 is X, 6 is the microphone (silent
-    /// until S8). Each 12-bit value goes out MSB first, three dummy bits ahead of it.
+    /// One byte of a touchscreen transfer. Channel 1 is Y, 5 is X, 6 is the microphone. Each 12-bit
+    /// value goes out MSB first, three dummy bits ahead of it.
     fn touch_byte(&mut self) {
         let channel = (self.command & 0x70) >> 4;
         let odd = self.write_count & 1 != 0;
@@ -167,11 +172,16 @@ impl Spi {
             1 => (self.touch_y << 3) as u8,
             5 if odd => (self.touch_x >> 5) as u8,
             5 => (self.touch_x << 3) as u8,
-            // The microphone would shift with the console's clock; with no samples yet the
-            // sample is zero, which both bytes of the pair report.
-            6 => 0,
+            6 if odd => (self.microphone >> 5) as u8,
+            6 => (self.microphone << 3) as u8,
             _ => 0,
         };
+    }
+
+    /// The microphone's level, 0 (silence) to 255 (full scale). The ADC's eight-bit reading sits in
+    /// the top of the twelve-bit value the codec hands out, so `level << 4` is what a game sees.
+    pub fn set_microphone(&mut self, level: u8) {
+        self.microphone = u16::from(level) << 4;
     }
 
     /// A press on the lower screen at `(x, y)`, in its 256x192 pixels. The firmware's calibration
