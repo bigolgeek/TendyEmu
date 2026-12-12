@@ -32,7 +32,9 @@
 //! into the two 12-bit values a read returns. Device 0, the power-management chip, is not
 //! emulated: the battery is always full and no game gets an answer.
 //!
-//! The microphone's channel (6) answers silence — both bytes zero — until S8 feeds samples.
+//! The microphone's channel (6) returns the level `set_microphone` holds, in the top eight bits of
+//! the 12-bit reading; it rests at zero, so a title that gates on a blow hears silence until the app
+//! feeds a level.
 
 use std::sync::OnceLock;
 
