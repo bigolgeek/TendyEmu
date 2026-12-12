@@ -37,3 +37,7 @@ crates/tendy-vb/src/timer.rs | ported | VirtualFriend | MIT | c6e312a929232e21e4
 crates/tendy-vb/src/hardware.rs | ported | VirtualFriend | MIT | c6e312a929232e21e470c607071e81d15ef4ac9d | virtualfriend/src/
 crates/tendy-pm/src/cpu | ported | PokeMini | GPL-3.0-or-later | ac59d1a627b5d4bebf83126a7141259668e5fb09 | source/
 
+
+# Game Boy Advance: the e-Reader's dot code — sync and alignment marks, address bars, the block
+# header and the Reed-Solomon error info a `.bin` fragment needs before it can be printed (M24 C2).
+crates/tendy-gba/src/ereader/dots.rs | ported | mGBA | MPL-2.0 | 6a2c66e6afc999c069edd1a4dd2f22f29ff39d7b | src/gba/cart/
