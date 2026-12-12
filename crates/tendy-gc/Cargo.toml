@@ -1,0 +1,16 @@
+[package]
+name = "tendy-gc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "GameCube: the vendored gecko core behind `Machine`"
+
+[dependencies]
+tendy-core.workspace = true
+# The vendored core (`vendor/README.md`). `wiimmfi` is off: Wii is refused before a core exists,
+# so its DNS redirection has no caller (06-gamecube.md §4).
+gecko = { path = "vendor/gecko/crates/gecko", default-features = false, features = ["jit"] }
+gck-image = { package = "image", path = "vendor/gecko/crates/image", default-features = false, features = ["rvz"] }
+backend-wgpu = { path = "vendor/gecko/crates/backend-wgpu" }
+wgpu = "29.0.3"
+pollster = "0.4"

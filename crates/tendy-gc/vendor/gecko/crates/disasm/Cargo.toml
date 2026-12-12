@@ -1,0 +1,11 @@
+[package]
+name = "disasm"
+version = "0.1.0"
+edition = "2024"
+
+[features]
+default = ["disasm"]
+disasm = []
+
+[dependencies]
+chipi-macros = "1.1.0"

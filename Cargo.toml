@@ -2,8 +2,9 @@
 resolver = "3"
 members = ["crates/*", "app/tendyemu"]
 # The pin probe builds against the source cores as path dependencies, so it is a crate of its
-# own rather than a workspace member (DESIGN §5.6).
-exclude = ["tools/pin"]
+# own rather than a workspace member (DESIGN §5.6). The GameCube core's vendored tree is a set of
+# path dependencies with their own manifests, not workspace members (06-gamecube.md §4).
+exclude = ["tools/pin", "crates/tendy-gc/vendor"]
 
 [workspace.package]
 version = "0.3.0"
@@ -24,6 +25,7 @@ tendy-n64 = { path = "crates/tendy-n64" }
 tendy-gnw = { path = "crates/tendy-gnw" }
 tendy-pm = { path = "crates/tendy-pm" }
 tendy-vb = { path = "crates/tendy-vb" }
+tendy-gc = { path = "crates/tendy-gc" }
 cpal = "0.18"
 libm = "0.2"
 macroquad = "0.4"
@@ -36,3 +38,19 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 opt-level = 3
 lto = "thin"
 codegen-units = 1
+
+# gecko patches crates.io wgpu to its own fork on a branch; a branch is not a version, so the
+# commit upstream's `Cargo.lock` records is pinned here (06-gamecube.md §4, "the forked wgpu git
+# dependency"). The registry keeps serving every other consumer, macroquad's miniquad included.
+[patch.crates-io]
+wgpu = { git = "https://github.com/ioncodes/wgpu", rev = "e995382966810ef0e62b96631e28aed38076a245" }
+wgpu-core = { git = "https://github.com/ioncodes/wgpu", rev = "e995382966810ef0e62b96631e28aed38076a245" }
+wgpu-hal = { git = "https://github.com/ioncodes/wgpu", rev = "e995382966810ef0e62b96631e28aed38076a245" }
+wgpu-types = { git = "https://github.com/ioncodes/wgpu", rev = "e995382966810ef0e62b96631e28aed38076a245" }
+wgpu-naga-bridge = { git = "https://github.com/ioncodes/wgpu", rev = "e995382966810ef0e62b96631e28aed38076a245" }
+naga = { git = "https://github.com/ioncodes/wgpu", rev = "e995382966810ef0e62b96631e28aed38076a245" }
+wgpu-core-deps-apple = { git = "https://github.com/ioncodes/wgpu", rev = "e995382966810ef0e62b96631e28aed38076a245" }
+wgpu-core-deps-emscripten = { git = "https://github.com/ioncodes/wgpu", rev = "e995382966810ef0e62b96631e28aed38076a245" }
+wgpu-core-deps-wasm = { git = "https://github.com/ioncodes/wgpu", rev = "e995382966810ef0e62b96631e28aed38076a245" }
+wgpu-core-deps-windows-linux-android = { git = "https://github.com/ioncodes/wgpu", rev = "e995382966810ef0e62b96631e28aed38076a245" }
+
