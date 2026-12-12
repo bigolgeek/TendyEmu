@@ -56,6 +56,12 @@ const BATCH_CYCLES: u32 = 32;
 const EXECUTING: u32 = 1 << 27;
 const EMPTY: u32 = 1 << 26;
 const HALF_FULL: u32 = 1 << 25;
+/// `GXSTAT` bit 13: the projection stack's single slot is occupied.
+const PROJECTION_STACK: u32 = 1 << 13;
+/// `GXSTAT` bits 8–12: the position/vector stack's pointer.
+const STACK_POINTER: u32 = 0x1F << 8;
+/// `GXSTAT` bit 15: a matrix stack overflow or underflow was reported.
+const STACK_ERROR: u32 = 1 << 15;
 
 /// One queued command: its byte and one parameter.
 #[derive(Clone, Copy, Default)]
@@ -876,10 +882,26 @@ impl ThreeD {
     /// `MTX_PUSH` steps the mode's stack and copies the current matrix onto it.
     fn matrix_push(&mut self) {
         match self.matrix_mode {
-            0 => self.projection_stack = self.projection,
+            0 => {
+                // The projection stack is a single slot; `GXSTAT` bit 13 says it is taken.
+                if self.gx_stat & PROJECTION_STACK == 0 {
+                    self.projection_stack = self.projection;
+                    self.gx_stat |= PROJECTION_STACK;
+                } else {
+                    self.gx_stat |= STACK_ERROR;
+                }
+            }
             1 | 2 => {
-                self.coordinate_stack.copy_within(0..31, 1);
-                self.coordinate_stack[0] = self.coordinate;
+                let pointer = (self.gx_stat >> 8) & 0x1F;
+                // The last slot exists but pushing it still reports an overflow, as upstream does.
+                if pointer >= 30 {
+                    self.gx_stat |= STACK_ERROR;
+                }
+                if pointer < 31 {
+                    self.coordinate_stack[pointer as usize] = self.coordinate;
+                    self.direction_stack[pointer as usize] = self.direction;
+                    self.gx_stat += 1 << 8;
+                }
             }
             _ => self.texture_stack = self.texture,
         }
@@ -889,24 +911,33 @@ impl ThreeD {
         }
     }
 
-    /// `MTX_POP` steps the stack back and takes the matrix from it.
+    /// `MTX_POP` steps the mode's stack back by `count` — a signed six-bit field — and takes the
+    /// matrix from the slot it lands on.
     fn matrix_pop(&mut self, count: u32) {
-        let count = if count as i8 > 0 {
-            count as i8 as u32
-        } else {
-            1
-        };
+        let count = i32::from((((count << 2) as u8) as i8) >> 2);
         match self.matrix_mode {
-            0 => self.projection = self.projection_stack,
-            1 | 2 => {
-                self.coordinate_stack
-                    .copy_within(1..(1 + count as usize), 0);
-                self.coordinate = self.coordinate_stack[0];
-                if self.matrix_mode == 2 {
-                    self.direction_stack.copy_within(1..(1 + count as usize), 0);
-                    self.direction = self.direction_stack[0];
+            0 => {
+                if self.gx_stat & PROJECTION_STACK != 0 {
+                    self.gx_stat &= !PROJECTION_STACK;
+                    self.projection = self.projection_stack;
+                    self.update_clip();
+                } else {
+                    // Popping an empty projection stack is an underflow.
+                    self.gx_stat |= STACK_ERROR;
                 }
-                self.update_clip();
+            }
+            1 | 2 => {
+                // The pointer wraps in eight bits, as upstream's `uint8_t` does.
+                let pointer = (((self.gx_stat >> 8) & 0x1F) as i32 - count) as u8;
+                if pointer >= 30 {
+                    self.gx_stat |= STACK_ERROR;
+                }
+                if pointer < 31 {
+                    self.gx_stat = (self.gx_stat & !STACK_POINTER) | (u32::from(pointer) << 8);
+                    self.coordinate = self.coordinate_stack[pointer as usize];
+                    self.direction = self.direction_stack[pointer as usize];
+                    self.update_clip();
+                }
             }
             _ => self.texture = self.texture_stack,
         }
@@ -920,7 +951,14 @@ impl ThreeD {
     fn matrix_store(&mut self, index: u32) {
         match self.matrix_mode {
             0 => self.projection_stack = self.projection,
-            1 | 2 => self.coordinate_stack[(index & 31) as usize] = self.coordinate,
+            1 | 2 => {
+                let address = (index & 0x1F) as usize;
+                if address == 31 {
+                    self.gx_stat |= STACK_ERROR;
+                }
+                self.coordinate_stack[address] = self.coordinate;
+                self.direction_stack[address] = self.direction;
+            }
             _ => self.texture_stack = self.texture,
         }
     }
@@ -929,7 +967,14 @@ impl ThreeD {
     fn matrix_restore(&mut self, index: u32) {
         match self.matrix_mode {
             0 => self.projection = self.projection_stack,
-            1 | 2 => self.coordinate = self.coordinate_stack[(index & 31) as usize],
+            1 | 2 => {
+                let address = (index & 0x1F) as usize;
+                if address == 31 {
+                    self.gx_stat |= STACK_ERROR;
+                }
+                self.coordinate = self.coordinate_stack[address];
+                self.direction = self.direction_stack[address];
+            }
             _ => self.texture = self.texture_stack,
         }
         self.update_clip();
@@ -1003,9 +1048,9 @@ impl ThreeD {
                     * ((light >> shift) & 0x3F) as i32
                     * diffuse_level)
                     >> 18;
-                *channel += ((((self.ambient_color >> shift) & 0x3F) as i32
+                *channel += (((self.ambient_color >> shift) & 0x3F) as i32
                     * ((light >> shift) & 0x3F) as i32)
-                    >> 6);
+                    >> 6;
             }
 
             let r = r.clamp(0, 0x3F) as u32;
@@ -1641,31 +1686,31 @@ impl ThreeD {
         self.specular_color = reader.u32();
         self.emission_color = reader.u32();
         self.shininess_enabled = reader.u8() != 0;
-        for index in 0..4 {
-            self.light_vector[index] = reader.vector();
+        for vector in &mut self.light_vector {
+            *vector = reader.vector();
         }
-        for index in 0..4 {
-            self.half_vector[index] = reader.vector();
+        for vector in &mut self.half_vector {
+            *vector = reader.vector();
         }
-        for index in 0..4 {
-            self.light_color[index] = reader.u32();
+        for color in &mut self.light_color {
+            *color = reader.u32();
         }
         self.shininess
             .copy_from_slice(&blob[reader.at..reader.at + 128]);
         reader.at += 128;
-        for index in 0..4 {
-            self.viewport[index] = reader.u16();
+        for value in &mut self.viewport {
+            *value = reader.u16();
         }
-        for index in 0..4 {
-            self.viewport_next[index] = reader.u16();
+        for value in &mut self.viewport_next {
+            *value = reader.u16();
         }
         self.gx_fifo = reader.u32();
         self.gx_stat = reader.u32();
-        for index in 0..4 {
-            self.pos_result[index] = reader.i32();
+        for value in &mut self.pos_result {
+            *value = reader.i32();
         }
-        for index in 0..3 {
-            self.vec_result[index] = reader.i16();
+        for value in &mut self.vec_result {
+            *value = reader.i16();
         }
         self.gx_fifo_count = reader.u8();
 
