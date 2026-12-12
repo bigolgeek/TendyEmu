@@ -40,6 +40,8 @@ pub const HEIGHT: usize = 64;
 pub const PIXELS: usize = WIDTH * HEIGHT;
 /// The packed form: 96 columns by 64 rows, one bit per pixel, eight rows to a byte.
 pub const BITMAP_LEN: usize = PIXELS / 8;
+/// What [`Lcd::state`] carries: display memory, the panel and sixteen bytes of position and flags.
+pub const STATE_LEN: usize = DATA_LEN + PIXELS + 16;
 
 /// The controller's display memory: 256 columns of nine pages, of which 132 by nine are addressed.
 const DATA_LEN: usize = 256 * 9;
@@ -219,6 +221,66 @@ impl Lcd {
                 self.pixels[y * WIDTH + x] = (pixel ^ self.invert_all as u8) | self.set_all as u8;
             }
         }
+    }
+
+    /// The whole controller for a save state: display memory, the rendered panel, and the sixteen
+    /// bytes of position and flags (`04-pokemon-mini.md` §7 crops this to the 768-byte bitmap; a
+    /// game may write display memory directly, so the memory and the panel it last produced ride
+    /// along and a resume is exact).
+    pub fn state(&self) -> [u8; STATE_LEN] {
+        let mut out = [0u8; STATE_LEN];
+        out[..DATA_LEN].copy_from_slice(&self.data);
+        out[DATA_LEN..DATA_LEN + PIXELS].copy_from_slice(&self.pixels);
+        let at = DATA_LEN + PIXELS;
+        out[at] = self.column;
+        out[at + 1] = self.page;
+        out[at + 2] = self.start_line;
+        out[at + 3] = self.contrast;
+        out[at + 4] = u8::from(self.set_contrast)
+            | u8::from(self.max_contrast) << 1
+            | u8::from(self.segment_dir) << 2
+            | u8::from(self.set_all) << 3
+            | u8::from(self.invert_all) << 4
+            | u8::from(self.display_on) << 5
+            | u8::from(self.row_order) << 6
+            | u8::from(self.read_modify) << 7;
+        out[at + 5] = self.rmw_column;
+        out[at + 6] = u8::from(self.require_dummy);
+        out[at + 7] = self.read_data;
+        out[at + 8] = u8::from(self.dirty);
+        out
+    }
+
+    /// Restores what [`Lcd::state`] wrote, or `false` when a flag byte is not a flag.
+    pub fn load_state(&mut self, state: &[u8]) -> bool {
+        let Some(state) = state.get(..STATE_LEN) else {
+            return false;
+        };
+        let at = DATA_LEN + PIXELS;
+        if state[at + 6] > 1 || state[at + 8] > 1 {
+            return false;
+        }
+        self.data.copy_from_slice(&state[..DATA_LEN]);
+        self.pixels
+            .copy_from_slice(&state[DATA_LEN..DATA_LEN + PIXELS]);
+        let flags = state[at + 4];
+        self.column = state[at];
+        self.page = state[at + 1];
+        self.start_line = state[at + 2];
+        self.contrast = state[at + 3] & 0x3F;
+        self.set_contrast = flags & 0x01 != 0;
+        self.max_contrast = flags & 0x02 != 0;
+        self.segment_dir = flags & 0x04 != 0;
+        self.set_all = flags & 0x08 != 0;
+        self.invert_all = flags & 0x10 != 0;
+        self.display_on = flags & 0x20 != 0;
+        self.row_order = flags & 0x40 != 0;
+        self.read_modify = flags & 0x80 != 0;
+        self.rmw_column = state[at + 5];
+        self.require_dummy = state[at + 6] != 0;
+        self.read_data = state[at + 7];
+        self.dirty = state[at + 8] != 0;
+        true
     }
 
     /// The panel as rendered: one byte per pixel, 0 or 1.

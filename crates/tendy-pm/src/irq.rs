@@ -32,6 +32,9 @@
 //! clock tick, `$13`-`$14` the cartridge, `$15`-`$1C` the keys. The vector is the interrupt
 //! *number* doubled, because the table is an array of addresses.
 
+/// What [`Irq::state`] carries (`04-pokemon-mini.md` §7): the three register files.
+pub const STATE_LEN: usize = 3 + 4 + 4;
+
 /// One group of sources, checked in the order the reference checks them: the priority nibble that
 /// arms the group, which register pair the bits live in, and the interrupt numbers in bit order.
 struct Group {
@@ -222,5 +225,26 @@ impl Irq {
             .iter()
             .find(|&&(bit, _)| self.enable[enable] & bit != 0 && self.active[active] & bit != 0)
             .map(|&(_, intr)| intr)
+    }
+
+    /// The three register files for a save state (`04-pokemon-mini.md` §7): priority, enable and
+    /// the interrupts waiting to be taken.
+    pub fn state(&self) -> [u8; STATE_LEN] {
+        let mut out = [0u8; STATE_LEN];
+        out[..3].copy_from_slice(&self.priority);
+        out[3..7].copy_from_slice(&self.enable);
+        out[7..11].copy_from_slice(&self.active);
+        out
+    }
+
+    /// Restores what [`Irq::state`] wrote.
+    pub fn load_state(&mut self, state: &[u8]) -> bool {
+        let Some(state) = state.get(..STATE_LEN) else {
+            return false;
+        };
+        self.priority.copy_from_slice(&state[..3]);
+        self.enable.copy_from_slice(&state[3..7]);
+        self.active.copy_from_slice(&state[7..11]);
+        true
     }
 }

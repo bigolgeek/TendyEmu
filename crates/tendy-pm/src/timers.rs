@@ -45,6 +45,10 @@ use crate::irq::Irq;
 /// highest register it owns is `$4F`.
 const REGS: usize = 0x50;
 
+/// What [`Timers::state`] carries: the register file, three timers of six 8.24 words, the 256 Hz
+/// counter, the RTC second and the mode flags (`04-pokemon-mini.md` §7).
+pub const STATE_LEN: usize = REGS + 3 * 24 + 16 + 2;
+
 /// Where each timer's six-register block starts: control, preset, pivot and count, two bytes each.
 const CTRL: [usize; 3] = [0x30, 0x38, 0x48];
 
@@ -520,6 +524,89 @@ impl Timers {
 
     fn set_byte(&mut self, reg: u8, value: u8) {
         self.regs[usize::from(reg)] = value;
+    }
+
+    /// The whole block for a save state (`04-pokemon-mini.md` §7): every register byte, the six
+    /// 8.24 counters of each timer, the 256 Hz counter and the RTC second.
+    pub fn state(&self) -> [u8; STATE_LEN] {
+        let mut out = [0u8; STATE_LEN];
+        out[..REGS].copy_from_slice(&self.regs);
+        for (i, channel) in self.channels.iter().enumerate() {
+            let at = REGS + i * 24;
+            for (j, value) in [
+                channel.cnt_a,
+                channel.cnt_b,
+                channel.pre_a,
+                channel.pre_b,
+                channel.dec_a,
+                channel.dec_b,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                out[at + j * 4..at + j * 4 + 4].copy_from_slice(&value.to_le_bytes());
+            }
+        }
+        let at = REGS + 3 * 24;
+        out[at..at + 4].copy_from_slice(&self.tmr8.to_le_bytes());
+        out[at + 4..at + 8].copy_from_slice(&self.seconds.to_le_bytes());
+        out[at + 8..at + 12].copy_from_slice(&self.second_cycles.to_le_bytes());
+        out[at + 12..at + 14].copy_from_slice(&self.t3_word.to_le_bytes());
+        out[at + 14..at + 16].copy_from_slice(&self.t3_pivot.to_le_bytes());
+        let mut flags = 0u16;
+        for i in 0..3 {
+            flags |= u16::from(self.wmode[i]) << i;
+            flags |= u16::from(self.lena[i]) << (3 + i);
+            flags |= u16::from(self.hena[i]) << (6 + i);
+        }
+        flags |= u16::from(self.osc1_on) << 9;
+        flags |= u16::from(self.osc2_on) << 10;
+        out[at + 16..at + 18].copy_from_slice(&flags.to_le_bytes());
+        out
+    }
+
+    /// Restores what [`Timers::state`] wrote. The counters go back whole rather than through
+    /// [`Timers::write_reg`], whose reload side effects have already happened.
+    pub fn load_state(&mut self, state: &[u8]) -> bool {
+        let Some(state) = state.get(..STATE_LEN) else {
+            return false;
+        };
+        self.regs.copy_from_slice(&state[..REGS]);
+        for (i, channel) in self.channels.iter_mut().enumerate() {
+            let at = REGS + i * 24;
+            let mut words = [0u32; 6];
+            for (j, word) in words.iter_mut().enumerate() {
+                *word = u32::from_le_bytes([
+                    state[at + j * 4],
+                    state[at + j * 4 + 1],
+                    state[at + j * 4 + 2],
+                    state[at + j * 4 + 3],
+                ]);
+            }
+            channel.cnt_a = words[0];
+            channel.cnt_b = words[1];
+            channel.pre_a = words[2];
+            channel.pre_b = words[3];
+            channel.dec_a = words[4];
+            channel.dec_b = words[5];
+        }
+        let at = REGS + 3 * 24;
+        self.tmr8 = u32::from_le_bytes([state[at], state[at + 1], state[at + 2], state[at + 3]]);
+        self.seconds =
+            u32::from_le_bytes([state[at + 4], state[at + 5], state[at + 6], state[at + 7]]);
+        self.second_cycles =
+            u32::from_le_bytes([state[at + 8], state[at + 9], state[at + 10], state[at + 11]]);
+        self.t3_word = u16::from_le_bytes([state[at + 12], state[at + 13]]);
+        self.t3_pivot = u16::from_le_bytes([state[at + 14], state[at + 15]]);
+        let flags = u16::from_le_bytes([state[at + 16], state[at + 17]]);
+        for i in 0..3 {
+            self.wmode[i] = flags >> i & 1 != 0;
+            self.lena[i] = flags >> (3 + i) & 1 != 0;
+            self.hena[i] = flags >> (6 + i) & 1 != 0;
+        }
+        self.osc1_on = flags >> 9 & 1 != 0;
+        self.osc2_on = flags >> 10 & 1 != 0;
+        true
     }
 }
 

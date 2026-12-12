@@ -7,7 +7,8 @@
 //! real-time counter ([`timers`]), the interrupt controller those raise into ([`irq`]), the
 //! picture the PRC composes ([`prc`]), the LCD controller that shows it ([`lcd`]) and the
 //! piezo, its volume register and the 48 kHz mix that carries them ([`audio`])
-//! (`04-pokemon-mini.md` §3, §11).
+//! (`04-pokemon-mini.md` §3, §11). [`machine`] is the board that wires those parts into one
+//! `tendy_core::Machine`, with the save state (`§7`, S9).
 
 pub mod audio;
 pub mod bios;
@@ -16,6 +17,7 @@ pub mod cpu;
 pub mod eeprom;
 pub mod header;
 pub mod lcd;
+pub mod machine;
 pub mod memory;
 pub mod keys;
 pub mod irq;
@@ -31,6 +33,7 @@ pub use header::{HEADER_LEN, HEADER_OFFSET, Header};
 pub use irq::Irq;
 pub use keys::Keys;
 pub use lcd::Lcd;
+pub use machine::{FRAME_HEIGHT, FRAME_RATE, FRAME_WIDTH, Pm};
 pub use memory::Memory;
 pub use prc::Prc;
 pub use timers::Timers;

@@ -27,10 +27,10 @@ use crate::paths::Paths;
 pub const APP: &str = "app";
 
 /// The system sections, in write order.
-pub const SYSTEMS: [&str; 7] = ["gb", "gba", "nes", "snes", "n64", "gnw", "vb"];
+pub const SYSTEMS: [&str; 8] = ["gb", "gba", "nes", "snes", "n64", "gnw", "vb", "pm"];
 
 /// Every section name the file may hold.
-pub const SECTIONS: [&str; 8] = [APP, "gb", "gba", "nes", "snes", "n64", "gnw", "vb"];
+pub const SECTIONS: [&str; 9] = [APP, "gb", "gba", "nes", "snes", "n64", "gnw", "vb", "pm"];
 
 /// How a value is read and written back.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -310,6 +310,16 @@ const VB_KEYS: &[Spec] = &[
     spec("state_slot", Kind::Int, "1"),
 ];
 
+/// `[pm]`: the Pokemon Mini rows (`04-pokemon-mini.md` §6, §7). `bios` names a user BIOS dump;
+/// empty is the bundled FreeBIOS, the console's default boot ROM. The rest are the rows every
+/// handheld shares.
+const PM_KEYS: &[Spec] = &[
+    spec("bios", Kind::Text, ""),
+    spec("keys_file", Kind::Text, ""),
+    spec("gamepad", Kind::Bool, "true"),
+    spec("state_slot", Kind::Int, "1"),
+];
+
 /// The pass-through families of the nes mixer and CRT settings: numbers, names or pairs this layer
 /// does not interpret, kept as written for the nes rows (#26).
 const NES_RAW_PREFIXES: [&str; 3] = ["gain_", "pan_", "eq_"];
@@ -338,6 +348,7 @@ fn system_keys(section: &str) -> &'static [Spec] {
         "n64" => N64_KEYS,
         "gnw" => GNW_KEYS,
         "vb" => VB_KEYS,
+        "pm" => PM_KEYS,
         _ => &[],
     }
 }

@@ -16,6 +16,7 @@ tendy-snes.workspace = true
 tendy-n64.workspace = true
 tendy-gnw.workspace = true
 tendy-vb.workspace = true
+tendy-pm.workspace = true
 cpal.workspace = true
 macroquad.workspace = true
 rfd.workspace = true

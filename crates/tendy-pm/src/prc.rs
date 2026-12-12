@@ -66,6 +66,10 @@ const IRQ_COPY: u8 = 0x03;
 /// The PRC's frame-divider interrupt.
 const IRQ_DIVIDER: u8 = 0x04;
 
+/// What [`Prc::state`] carries: the eleven registers, the frame counter, the typematic divider and
+/// the derived addresses and map shape (`04-pokemon-mini.md` §7).
+pub const STATE_LEN: usize = 32;
+
 /// What the PRC reports about a frame that just ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Refresh {
@@ -247,6 +251,66 @@ impl Prc {
             // `$8A` is the counter's top byte, and the counter is read-only.
             _ => {}
         }
+    }
+
+    /// The whole controller as bytes for a save state (`04-pokemon-mini.md` §7 allots it 128;
+    /// the eleven registers, the frame counter and the derived state need 32).
+    pub fn state(&self) -> [u8; STATE_LEN] {
+        let mut out = [0u8; STATE_LEN];
+        out[0] = self.stage;
+        out[1] = self.rate;
+        out[2] = self.map_lo;
+        out[3] = self.map_mid;
+        out[4] = self.map_hi;
+        out[5] = self.scroll_y;
+        out[6] = self.scroll_x;
+        out[7] = self.spr_lo;
+        out[8] = self.spr_mid;
+        out[9] = self.spr_hi;
+        out[10] = self.mode;
+        out[11] = self.rate_match;
+        out[12] = self.map_px;
+        out[13] = self.map_py;
+        out[14] = self.map_tw;
+        out[15] = self.map_th;
+        out[16] = self.state;
+        out[17..21].copy_from_slice(&self.count.to_le_bytes());
+        out[21..25].copy_from_slice(&self.bg_base.to_le_bytes());
+        out[25..29].copy_from_slice(&self.spr_base.to_le_bytes());
+        out
+    }
+
+    /// Restores what [`Prc::state`] wrote, or `false` when a byte names something the controller
+    /// cannot be. The fields are put back whole rather than replayed through [`Prc::write_reg`],
+    /// because a register write has side effects the saved values already carry.
+    pub fn load_state(&mut self, state: &[u8]) -> bool {
+        let Some(state) = state.get(..STATE_LEN) else {
+            return false;
+        };
+        if state[10] > 2 || state[16] > 2 {
+            return false;
+        }
+        self.stage = state[0] & 0x3F;
+        self.rate = state[1];
+        self.map_lo = state[2];
+        self.map_mid = state[3];
+        self.map_hi = state[4];
+        self.scroll_y = state[5];
+        self.scroll_x = state[6];
+        self.spr_lo = state[7];
+        self.spr_mid = state[8];
+        self.spr_hi = state[9];
+        self.mode = state[10];
+        self.rate_match = state[11];
+        self.map_px = state[12];
+        self.map_py = state[13];
+        self.map_tw = state[14];
+        self.map_th = state[15];
+        self.state = state[16];
+        self.count = i32::from_le_bytes([state[17], state[18], state[19], state[20]]);
+        self.bg_base = u32::from_le_bytes([state[21], state[22], state[23], state[24]]);
+        self.spr_base = u32::from_le_bytes([state[25], state[26], state[27], state[28]]);
+        true
     }
 
     /// Advances the frame counter by the cycles the CPU just ran, and does whatever mark it passes.

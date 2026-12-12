@@ -70,6 +70,10 @@ pub const PWM_RANGE: u16 = 0x1FFF;
 /// The hardware clock the sample accumulator counts against: 4 MHz.
 const CLOCK_HZ: u32 = 4_000_000;
 
+/// What [`Audio::state`] carries: the two register bytes and the accumulator (spec §7 allots the
+/// block two bytes; the phase is the part's, so it rides along).
+pub const STATE_LEN: usize = 16;
+
 /// The rate the mix runs at unless the front end asks for another (§5, §6).
 pub const DEFAULT_SAMPLE_RATE: u32 = 48_000;
 
@@ -149,6 +153,37 @@ impl Audio {
     /// The rate samples come out at.
     pub fn sample_rate(&self) -> u32 {
         self.sample_rate
+    }
+
+    /// The block's own state for a save state: the two register bytes and the sub-sample phase
+    /// (`04-pokemon-mini.md` §7). The queued samples are the front end's and are not saved; the
+    /// mix's rate is the console's, restored by whoever opens the machine.
+    pub fn state(&self) -> [u8; STATE_LEN] {
+        let mut out = [0u8; STATE_LEN];
+        out[0] = self.ctrl;
+        out[1] = self.vol;
+        out[2..10].copy_from_slice(&self.phase.to_le_bytes());
+        out
+    }
+
+    /// Restores what [`Audio::state`] wrote; the level follows from the two register bytes exactly
+    /// as a write leaves it. Returns `false` for a phase that cannot exist.
+    pub fn load_state(&mut self, state: &[u8]) -> bool {
+        let Some(state) = state.get(..STATE_LEN) else {
+            return false;
+        };
+        let phase = u64::from_le_bytes([
+            state[2], state[3], state[4], state[5], state[6], state[7], state[8], state[9],
+        ]);
+        if phase >= u64::from(CLOCK_HZ) {
+            return false;
+        }
+        self.ctrl = state[0] & 0x07;
+        self.vol = state[1] & 0x07;
+        self.phase = phase;
+        self.samples.clear();
+        self.refresh();
+        true
     }
 
     /// Run `cycles` of 4 MHz hardware time and append the samples they make, reading the pulse

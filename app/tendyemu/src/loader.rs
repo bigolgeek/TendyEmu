@@ -82,6 +82,9 @@ pub struct Sources<'a> {
     pub gb_palette: tendy_gb::palette::PaletteName,
     /// The `[gba] bios` file the Emulation page names: run in place of the built-in BIOS.
     pub gba_bios: Option<&'a Path>,
+    /// The `[pm] bios` file the Emulation page names: run in place of the bundled FreeBIOS
+    /// (`04-pokemon-mini.md` §6, §7). Empty is the FreeBIOS, the console's default.
+    pub pm_bios: Option<&'a Path>,
     /// The config root, when the caller has one: it is where the `[snes] firmware` word and the
     /// per-game file are read from (spec 01 §3.3). Without it a chip cartridge is refused for its
     /// missing firmware, as the core says.
@@ -115,6 +118,9 @@ const SUFAMI_BASE_IS_FIRMWARE: &str = "refused: the Sufami Turbo base cartridge 
 
 /// The one line every unknown-CRC Game & Watch refusal ends with: the row that names the model.
 const GNW_MODEL_SETTING: &str = "set \"Model\" in Main menu > Emulation";
+
+/// The one line every Pokémon Mini BIOS refusal ends with: the row that names the file.
+const PM_BIOS_SETTING: &str = "set \"BIOS\" in Main menu > Emulation";
 
 /// The model a Game & Watch dump runs as (`03-game-and-watch.md` §3.1, §3.2, §7).
 ///
@@ -499,9 +505,26 @@ pub fn build_with(
             }
             Box::new(tendy_vb::Vb::new(rom).map_err(refused)?)
         }
+        SystemKind::PokemonMini => {
+            // §7: FreeBIOS is the console's boot ROM; the `[pm] bios` row replaces it with the
+            // user's own dump when one is set. The cartridge's two size gates are the core's
+            // words, carried into the same one-line refusal.
+            let bios = pm_bios(sources.pm_bios)?;
+            let pm = tendy_pm::machine::Pm::with_bios(bios, &rom).map_err(|why| match why {
+                tendy_pm::cart::CartError::Short => refused(format!(
+                    "{} is too short to be a Pokémon Mini cartridge",
+                    entry.name
+                )),
+                tendy_pm::cart::CartError::TooLarge => refused(format!(
+                    "{} is larger than the Pokémon Mini's 2 MiB cartridge window",
+                    entry.name
+                )),
+            })?;
+            Box::new(pm)
+        }
         // The new systems are recognised by F2's detection but have no core yet; this is the
         // clean "not built yet" line the brief asks for, not a crash.
-        SystemKind::PokemonMini | SystemKind::Gc => {
+        SystemKind::Gc => {
             return Err(refused(format!(
                 "{} is not built yet",
                 detected.system.display_name()
@@ -824,6 +847,28 @@ fn refused(why: String) -> String {
     }
 }
 
+/// The Pokémon Mini's BIOS: the file the `[pm] bios` row names, or the bundled FreeBIOS. The
+/// core checks the length (exactly 4,096); this adds the file name and the row that fixes it.
+fn pm_bios(setting: Option<&Path>) -> Result<tendy_pm::bios::Bios, String> {
+    let Some(path) = setting.filter(|path| !path.as_os_str().is_empty()) else {
+        return Ok(tendy_pm::bios::Bios::free());
+    };
+    let bytes = std::fs::read(path).map_err(|why| {
+        refused(format!(
+            "cannot read the Pokémon Mini BIOS {}: {why} — {PM_BIOS_SETTING}",
+            path.display()
+        ))
+    })?;
+    tendy_pm::bios::Bios::from_bytes(&bytes).ok_or_else(|| {
+        refused(format!(
+            "the Pokémon Mini BIOS {} is {} bytes; the console's BIOS is {} — {PM_BIOS_SETTING}",
+            path.display(),
+            bytes.len(),
+            tendy_pm::bios::BIOS_LEN
+        ))
+    })
+}
+
 /// The GBA BIOS image the `[gba] bios` setting names, read here so a bad file refuses with its
 /// name in the line. The core owns the two checks (length and the published checksum); this adds
 /// the file and the row that fixes it.
@@ -1142,13 +1187,13 @@ mod tests {
     fn an_unbuilt_system_is_a_refusal_line_not_a_crash() {
         // #189: detection recognises the new systems before any core exists. Building one is the
         // one clean line, never a panic or a match arm that forgot the variant.
-        let (entry, detected) = tendy_detect::open("game.min", vec![0u8; 0x2101])
-            .expect("a .min image detects by size");
+        let (entry, detected) = tendy_detect::open("game.iso", vec![0u8; 0x20])
+            .expect("a disc extension opens GameCube");
         let why = match build(&entry, &detected) {
-            Ok(_) => panic!("no Pokemon Mini core exists yet"),
+            Ok(_) => panic!("no GameCube core exists yet"),
             Err(why) => why,
         };
-        assert_eq!(why, "refused: Pokemon Mini is not built yet");
+        assert_eq!(why, "refused: GameCube is not built yet");
 
         // A 64DD disk is recognised too; the N64 arm must not hand it to the cartridge parser
         // (`01-addons.md` §4.3), so the core's own media line is what the owner reads.
