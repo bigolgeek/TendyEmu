@@ -58,6 +58,11 @@ Each change carries a `TendyEmu spike edit:` comment at the site.
    repository's gate. 173 files change layout; comments, licence headers, string literals and
    behaviour are untouched. No `TendyEmu` marker: it is mechanical, and `cargo fmt --all --check`
    fails without it.
+7. `crates/image/src/{chunked,lib,iso,rvz}.rs` — the disc reader streams a file instead of
+   holding it: `ChunkedData` gains a file backing read block by block, and `Dvd` gains
+   `bytes_read()` (counted per read, `0` for an in-memory image) so the streaming test can prove
+   a boot reads a fraction of a 1.4 GB image. `06-gamecube.md` §2, §9: S1's RSS failure was the
+   resident image, and S4 streams it.
 
 ## Licence obligations
 

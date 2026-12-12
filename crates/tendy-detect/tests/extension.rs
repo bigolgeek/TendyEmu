@@ -365,6 +365,7 @@ fn gamecube_disc_extensions_open_and_legacy_images_are_refused() {
         ("wia", "disc.wia"),
         ("ciso", "disc.ciso"),
         ("gcz", "disc.gcz"),
+        ("tgc", "disc.tgc"),
     ] {
         assert_eq!(system_of(ext), None, ".{ext} is refused, not a system");
         assert_eq!(

@@ -288,25 +288,41 @@ pub fn run_file_picture(
         verdict: Verdict::Blank,
     };
 
-    let bytes = match std::fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(why) => {
-            outcome.verdict = Verdict::Refused(format!("refused: cannot read {file}: {why}"));
-            return (outcome, None);
-        }
-    };
+    // A disc image streams from its own file here too, so a sweep of a disc library never holds
+    // 1.4 GB: the file's own magic is the detection (`06-gamecube.md` §2, §9).
+    let streamed = crate::loader::streamed(path);
     // The sweep reads the same config root the window does, so the firmware setting and the
     // per-game files apply to it unchanged (`scripts/sweep.sh` needs no new flag) — and so a
     // header-less PlayChoice-10 set is read with the board its own file states (#59).
     let paths = crate::paths::Paths::default();
-    let (entry, detected) = match crate::loader::open(&file, bytes, Some(&paths)) {
-        Ok(opened) => opened,
-        Err(refused) => {
-            outcome.verdict = Verdict::Refused(refused.why);
-            return (outcome, None);
+    let mut entry = None;
+    let mut detected: Option<tendy_detect::Detected> = None;
+    let system = match streamed {
+        Some(system) => system,
+        None => {
+            let bytes = match std::fs::read(path) {
+                Ok(bytes) => bytes,
+                Err(why) => {
+                    outcome.verdict =
+                        Verdict::Refused(format!("refused: cannot read {file}: {why}"));
+                    return (outcome, None);
+                }
+            };
+            match crate::loader::open(&file, bytes, Some(&paths)) {
+                Ok((opened, found)) => {
+                    entry = Some(opened);
+                    let system = found.system;
+                    detected = Some(found);
+                    system
+                }
+                Err(refused) => {
+                    outcome.verdict = Verdict::Refused(refused.why);
+                    return (outcome, None);
+                }
+            }
         }
     };
-    outcome.system = Some(detected.system);
+    outcome.system = Some(system);
     let mut picture = None;
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         // #120: the GBA BIOS row's file, so a sweep of the Advance library can run a real image
@@ -317,16 +333,21 @@ pub fn run_file_picture(
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .map(std::path::PathBuf::from);
-        let mut machine = crate::loader::build_with(
-            &entry,
-            &detected,
-            crate::loader::Sources {
-                paths: Some(&paths),
-                gba_bios: gba_bios.as_deref(),
-                ..Default::default()
-            },
-        )?
-        .machine;
+        let mut machine = match streamed {
+            Some(system) => crate::loader::build_streamed(system, path)?,
+            None => {
+                crate::loader::build_with(
+                    entry.as_ref().expect("a read file has an entry"),
+                    detected.as_ref().expect("a read file was detected"),
+                    crate::loader::Sources {
+                        paths: Some(&paths),
+                        gba_bios: gba_bios.as_deref(),
+                        ..Default::default()
+                    },
+                )?
+                .machine
+            }
+        };
         Ok::<RunData, String>(run(&mut *machine, options, capture))
     })) {
         Ok(Ok(data)) => {

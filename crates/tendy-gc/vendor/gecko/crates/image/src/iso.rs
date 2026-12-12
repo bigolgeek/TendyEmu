@@ -69,4 +69,8 @@ impl crate::Dvd for Iso {
     fn read_raw_disc(&self, offset: usize, buf: &mut [u8]) {
         self.data.read(offset, buf);
     }
+
+    fn bytes_read(&self) -> u64 {
+        self.data.bytes_read()
+    }
 }

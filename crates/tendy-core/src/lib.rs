@@ -805,6 +805,36 @@ pub fn crc32(bytes: &[u8]) -> u32 {
     !crc
 }
 
+/// The same CRC-32, fed a block at a time, so a 1.4 GB disc is hashed without being held
+/// (`06-gamecube.md` §2, §9: GameCube's `cart_identity` is the file's CRC-32).
+#[derive(Clone, Copy, Debug)]
+pub struct Crc32 {
+    crc: u32,
+}
+
+impl Crc32 {
+    pub fn new() -> Self {
+        Self { crc: 0xffff_ffff }
+    }
+
+    pub fn update(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            let idx = ((self.crc ^ u32::from(b)) & 0xff) as usize;
+            self.crc = CRC32_TABLE[idx] ^ (self.crc >> 8);
+        }
+    }
+
+    pub fn finish(self) -> u32 {
+        !self.crc
+    }
+}
+
+impl Default for Crc32 {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// FNV-1a 64 over `bytes`: the hash the inertness pins use. It is the same function as gb
 /// `src/state.rs`, nes `src/state.rs:39` and snes `src/state.rs:28`.
 pub fn fnv1a64(bytes: &[u8]) -> u64 {
@@ -814,4 +844,19 @@ pub fn fnv1a64(bytes: &[u8]) -> u64 {
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
     hash
+}
+
+#[cfg(test)]
+mod tests {
+    /// `Crc32` fed a block at a time is the same value as the one-shot function: the streamed disc
+    /// identity must not differ from a resident image's (`06-gamecube.md` §2, §9).
+    #[test]
+    fn crc32_streams() {
+        let bytes: Vec<u8> = (0..1000u32).map(|i| (i * 37 % 251) as u8).collect();
+        let mut block = crate::Crc32::new();
+        for chunk in bytes.chunks(7) {
+            block.update(chunk);
+        }
+        assert_eq!(block.finish(), crate::crc32(&bytes));
+    }
 }

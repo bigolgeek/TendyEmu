@@ -211,6 +211,39 @@ pub fn open(
     }
 }
 
+/// The system whose core streams `path` from its own file, decided from the file's first bytes
+/// (`06-gamecube.md` §2, §9).
+///
+/// `None` means "read the file and let detection decide", which is every image that fits in memory.
+/// A disc does not: 1.4 GB read whole is the failure S4 removes, so the disc's magic is read from
+/// the file itself and the core is handed the path.
+pub fn streamed(path: &Path) -> Option<SystemKind> {
+    let mut head = [0u8; tendy_detect::DISC_HEAD_BYTES];
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut got = 0;
+    while got < head.len() {
+        let read = std::io::Read::read(&mut file, &mut head[got..]).ok()?;
+        if read == 0 {
+            break;
+        }
+        got += read;
+    }
+    tendy_detect::streamed_disc(&head[..got])
+}
+
+/// Builds the machine for a system whose core reads its own file. Today that is the GameCube core
+/// on a disc image: the core's reader takes the file block by block, so the image is never resident.
+pub fn build_streamed(system: SystemKind, path: &Path) -> Result<Box<dyn Machine>, String> {
+    match system {
+        SystemKind::Gc => Ok(Box::new(tendy_gc::GcMachine::open(path).map_err(refused)?)),
+        // `streamed` names only systems whose core can read a file; a new one adds its arm here.
+        other => Err(refused(format!(
+            "{} cannot be opened from disk",
+            other.display_name()
+        ))),
+    }
+}
+
 /// The PlayChoice-10 path (`tendy_nes::pc10`): the archive's members, the chip split, the player's
 /// two rows, and an iNES image the rest of the app already knows how to open.
 ///
@@ -1277,6 +1310,36 @@ mod tests {
         assert_eq!(machine.cart_identity().title, "GSPE01");
         assert_eq!(machine.cart_storage(), "Disc, no card");
         assert_eq!(machine.frame().width, 640);
+    }
+
+    /// #249: a disc image is opened from its file, not from bytes. The core streams it, so a 16 MiB
+    /// image costs the boot a few kilobytes, and the identity is the whole file's CRC-32 all the
+    /// same (`06-gamecube.md` §2, §9).
+    #[test]
+    fn a_disc_image_streams_from_its_file() {
+        let mut disc = synthetic_disc();
+        disc.resize(16 << 20, 0);
+        let path = std::env::temp_dir().join(format!("tendyemu-disc-{}.iso", std::process::id()));
+        std::fs::write(&path, &disc).expect("the disc file");
+
+        assert_eq!(streamed(&path), Some(SystemKind::Gc));
+        let mut machine = build_streamed(SystemKind::Gc, &path).expect("the disc opens");
+        assert_eq!(machine.kind(), SystemKind::Gc);
+        assert_eq!(machine.cart_identity().title, "GSPE01");
+        assert_eq!(machine.cart_identity().crc32, tendy_core::crc32(&disc));
+        assert_eq!(machine.frame().width, 640);
+
+        drop(machine);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// A cartridge is read and detected, not streamed: the file's first bytes are not a disc's.
+    #[test]
+    fn a_cartridge_is_not_streamed() {
+        let path = std::env::temp_dir().join(format!("tendyemu-cart-{}.gb", std::process::id()));
+        std::fs::write(&path, gb_rom()).expect("the cart file");
+        assert_eq!(streamed(&path), None);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

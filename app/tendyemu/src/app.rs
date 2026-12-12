@@ -1585,12 +1585,52 @@ impl App {
         // allocated (`06-gamecube.md` §2). A file whose length cannot be read goes on to the read,
         // which reports its own reason.
         let size = std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
+        // A disc image streams from its own file: the core reads it block by block, so the guard
+        // below does not apply and the image is never read whole (`06-gamecube.md` §2, §9).
+        if let Some(system) = loader::streamed(path) {
+            return self.open_streamed(system, path);
+        }
         if let Some(refusal) = tendy_detect::single_file_refusal(&name, size) {
             return self.refuse_before_read(refusal.to_string());
         }
         let bytes =
             std::fs::read(path).map_err(|why| format!("refused: cannot read {name}: {why}"))?;
         self.open_bytes_song(&name, bytes, Some(path), song)
+    }
+
+    /// Opens a file whose core streams it, the way [`Self::try_open`] finishes an open: the machine,
+    /// the sample rate, the recents row and the bar. There is no battery to load — a disc has none —
+    /// and no refusal to keep, because the core has already made its own.
+    fn open_streamed(&mut self, system: SystemKind, path: &Path) -> Result<SystemKind, String> {
+        self.pc10_refused = None;
+        let mut machine = match loader::build_streamed(system, path) {
+            Ok(machine) => machine,
+            Err(why) => return self.refuse_before_read(why),
+        };
+        let rate = machine.frame_rate();
+        machine.set_sample_rate(self.sample_rate);
+        let (saved_take, device_notice) = self.install_machine(machine, system, Some(path), rate);
+        if let Ok(list) = recents::record(&self.paths, system, path) {
+            self.recents = list;
+        }
+        let mut open_line =
+            device_notice.unwrap_or_else(|| format!("{} opened", system.display_name()));
+        // #52, brief item 5: the mode is announced when a game starts, not only when it is
+        // switched on mid-session; the bar's `HC` mark then carries it for the whole session.
+        if self.hardcore() {
+            open_line.push_str("; hardcore mode is on");
+        }
+        // #51: a take this open ended was written, and its own line survives in this one.
+        self.show_notice(
+            match saved_take {
+                Some(saved) => format!("{open_line}; {saved}"),
+                None => open_line,
+            },
+            false,
+        );
+        self.refusal = None;
+        self.refresh();
+        Ok(system)
     }
 
     /// A refusal raised before a byte is read still reaches the refusal screen and the bar, which
@@ -2595,6 +2635,33 @@ mod tests {
         assert!(app.bar().notice_error);
         assert!(app.machine().is_none());
         let _ = std::fs::remove_dir_all(scratch("huge").root());
+    }
+
+    /// #249: a disc image is opened through its file, not through the 1.5 GiB read guard. A sparse
+    /// image past the limit reaches the core's own refusal, so nothing ever allocated the 2 GiB
+    /// (`06-gamecube.md` §2, §9: the image streams).
+    #[test]
+    fn a_disc_past_the_single_file_limit_is_opened_from_its_file() {
+        let paths = scratch("huge-disc");
+        std::fs::create_dir_all(paths.root()).expect("the scratch folder");
+        let path = paths.root().join("huge-disc.iso");
+        let mut head = vec![0u8; 0x100];
+        head[0x1C..0x20].copy_from_slice(&[0xC2, 0x33, 0x9F, 0x3D]);
+        let mut file = std::fs::File::create(&path).expect("the sparse file");
+        std::io::Write::write_all(&mut file, &head).expect("the disc magic");
+        file.set_len(2 * 1024 * 1024 * 1024).expect("its length");
+        drop(file);
+
+        let mut app = App::new(paths);
+        let why = app
+            .open(&path)
+            .expect_err("a magic with no disc behind it is refused");
+        assert!(
+            why.contains("cut short"),
+            "the core saw the file, not the size guard: {why}"
+        );
+        assert!(!why.contains("single-file limit"), "{why}");
+        let _ = std::fs::remove_dir_all(scratch("huge-disc").root());
     }
 
     #[test]

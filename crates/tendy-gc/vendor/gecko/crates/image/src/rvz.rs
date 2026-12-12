@@ -861,6 +861,10 @@ impl crate::Dvd for Rvz {
             buf,
         );
     }
+
+    fn bytes_read(&self) -> u64 {
+        self.file_data.bytes_read()
+    }
 }
 
 #[inline(always)]

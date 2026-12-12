@@ -104,6 +104,31 @@ pub struct Detected {
     pub gnw_model: Option<&'static str>,
 }
 
+/// The bytes a disc image is identified from without reading it (`06-gamecube.md` §2).
+///
+/// A raw image carries its GameCube magic at `$001C`, a Wii image its own at `$0018`, and an RVZ
+/// container its magic at 0; nothing else is needed to say "this is a disc the core streams".
+pub const DISC_HEAD_BYTES: usize = 0x20;
+
+/// The RVZ container's magic (`06-gamecube.md` §2: the container's own header decides the codec).
+const RVZ_MAGIC: [u8; 4] = [b'R', b'V', b'Z', 0x01];
+
+/// The system whose core streams `head` from its file instead of being handed the bytes: a
+/// GameCube disc image, by the GameCube magic at `$001C` or the RVZ container's at 0.
+///
+/// A 1.4 GB image must not be read to find that out, so this is the test [`open`] makes, taken on
+/// the first [`DISC_HEAD_BYTES`] bytes: a Wii disc is not a GameCube disc, and a file too short to
+/// hold the magic is not one either (§2, §9).
+pub fn streamed_disc(head: &[u8]) -> Option<SystemKind> {
+    if head.len() < DISC_HEAD_BYTES || head[0x18..0x1C] == signature::WII_MAGIC {
+        return None;
+    }
+    if head.starts_with(&RVZ_MAGIC) || head[0x1C..0x20] == signature::GC_MAGIC {
+        return Some(SystemKind::Gc);
+    }
+    None
+}
+
 /// The largest single file the loader reads into memory: 1.5 GiB.
 ///
 /// A GameCube disc is 1.36 GiB and no other image the app opens is over a few hundred MiB, so

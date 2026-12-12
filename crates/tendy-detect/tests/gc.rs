@@ -64,6 +64,29 @@ fn refuses_the_wii_magic() {
     assert_eq!(probe(&wii), Err(SigRefusal::WiiDisc));
 }
 
+/// `06-gamecube.md` §2, §9: a disc is recognised from its first 32 bytes, so the app can hand the
+/// core a path instead of reading 1.4 GB.
+#[test]
+fn a_disc_head_is_recognised_without_the_file() {
+    let mut head = [0u8; 0x20];
+    head[0x1C..0x20].copy_from_slice(&[0xC2, 0x33, 0x9F, 0x3D]);
+    assert_eq!(tendy_detect::streamed_disc(&head), Some(SystemKind::Gc));
+
+    // An RVZ container carries its magic at 0, where a raw image has its game code.
+    let mut rvz = [0u8; 0x20];
+    rvz[..4].copy_from_slice(b"RVZ\x01");
+    assert_eq!(tendy_detect::streamed_disc(&rvz), Some(SystemKind::Gc));
+
+    // A Wii disc's magic at `$18` wins over the GameCube one at `$1C`, as detection reads it.
+    let mut wii = head;
+    wii[0x18..0x1C].copy_from_slice(&[0x5D, 0x1C, 0x9E, 0xA3]);
+    assert_eq!(tendy_detect::streamed_disc(&wii), None);
+
+    // Too short to hold the magic, and a cartridge's opening bytes: neither is a disc.
+    assert_eq!(tendy_detect::streamed_disc(&head[..0x1C]), None);
+    assert_eq!(tendy_detect::streamed_disc(&[0u8; 0x20]), None);
+}
+
 #[test]
 fn refuses_a_truncated_disc() {
     let line = |name: &str| {

@@ -5,6 +5,9 @@
 //! plumbing, and the state container.
 
 use std::collections::VecDeque;
+use std::fs::File;
+use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use backend_wgpu::GxRenderer;
@@ -36,6 +39,12 @@ const PAL_CYCLES_PER_FRAME: u32 = 9_720_000;
 /// How many stereo frames the audio queue holds before the oldest is dropped: one second.
 const AUDIO_QUEUE_FRAMES: usize = 48_000;
 
+/// The bytes a disc file is identified from: the container's magic at 0, the Wii magic at `$0018`
+/// and the GameCube magic at `$001C` (`06-gamecube.md` §2).
+const HEAD_BYTES: usize = 0x20;
+/// Where a Wii disc carries its magic, before the GameCube one.
+const WII_MAGIC_AT: usize = 0x18;
+
 /// Which CPU backend a machine runs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Cpu {
@@ -62,6 +71,14 @@ struct Core {
     audio: Arc<Mutex<AudioFifo>>,
 }
 
+/// Where the machine's image lives.
+enum Source {
+    /// Bytes the caller already held: the image stays resident, as it did before S4.
+    Memory,
+    /// The disc file the reader takes block by block (`06-gamecube.md` §2, §9).
+    File(PathBuf),
+}
+
 /// The machine: one core, one picture buffer, one frame counter.
 pub struct GcMachine {
     core: Core,
@@ -80,10 +97,12 @@ pub struct GcMachine {
     checksum: u64,
     disc: DiscInfo,
     crc32: u32,
+    source: Source,
 }
 
 impl GcMachine {
-    /// Boots a disc image (raw `.iso`/`.gcm` or `.rvz`) through its own main executable.
+    /// Boots a disc image (raw `.iso`/`.gcm` or `.rvz`) through its own main executable. The image
+    /// stays resident; [`Self::open`] streams it from the file instead.
     pub fn new(image: Vec<u8>) -> Result<Self, String> {
         Self::with_cpu(image, Cpu::Jit)
     }
@@ -93,12 +112,58 @@ impl GcMachine {
         let (device, queue) = acquire()?;
         let crc32 = tendy_core::crc32(&image);
         let (core, disc) = boot_core(image, cpu, &device, &queue)?;
+        Ok(Self::assemble(
+            core,
+            disc,
+            crc32,
+            device,
+            queue,
+            cpu,
+            Source::Memory,
+        ))
+    }
+
+    /// Boots a disc file, reading the image block by block: a 1.4 GB disc never becomes resident
+    /// (`06-gamecube.md` §2, §9).
+    ///
+    /// Detection does not run on this route — the file's own header is the detection — so the
+    /// refusals here are `§2`'s lines with the file's name on them, and the bounds detection would
+    /// have checked are checked here before the reader slices the file.
+    pub fn open(path: &Path) -> Result<Self, String> {
+        Self::open_with_cpu(path, Cpu::Jit)
+    }
+
+    /// [`Self::open`] with a chosen CPU backend.
+    pub fn open_with_cpu(path: &Path, cpu: Cpu) -> Result<Self, String> {
+        let (device, queue) = acquire()?;
+        let (core, disc) = boot_file(path, cpu, &device, &queue)?;
+        let crc32 = crc32_file(path)?;
+        Ok(Self::assemble(
+            core,
+            disc,
+            crc32,
+            device,
+            queue,
+            cpu,
+            Source::File(path.to_path_buf()),
+        ))
+    }
+
+    fn assemble(
+        core: Core,
+        disc: DiscInfo,
+        crc32: u32,
+        device: Device,
+        queue: Queue,
+        cpu: Cpu,
+        source: Source,
+    ) -> Self {
         let (cycles_per_frame, frame_rate) = if disc.pal {
             (PAL_CYCLES_PER_FRAME, 50.0)
         } else {
             (NTSC_CYCLES_PER_FRAME, 59.94)
         };
-        Ok(Self {
+        Self {
             core,
             device,
             queue,
@@ -111,7 +176,16 @@ impl GcMachine {
             checksum: 0,
             disc,
             crc32,
-        })
+            source,
+        }
+    }
+
+    /// The disc as one buffer, for a machine whose image is its own source.
+    fn raw_image(&self) -> Option<Vec<u8>> {
+        let dvd = self.core.emu.di.dvd.as_ref()?;
+        let mut raw = vec![0u8; dvd.disc_size() as usize];
+        dvd.read_raw_disc(0, &mut raw);
+        Some(raw)
     }
 
     /// Reads the last finished picture back off the GPU and fits it into the 640x528 canvas.
@@ -201,16 +275,19 @@ impl Machine for GcMachine {
     }
 
     fn reset(&mut self) {
-        // Power-cycle: read the disc back out of the drive and boot it again. The GPU device is
-        // kept — only the core and its renderer are rebuilt.
-        let Some(dvd) = self.core.emu.di.dvd.as_ref() else {
-            return;
+        // Power-cycle: the image is read again and the executable boots from scratch. The GPU
+        // device is kept — only the core and its renderer are rebuilt.
+        let fresh = match &self.source {
+            // A streamed image is read from its file again, so nothing is ever held.
+            Source::File(path) => {
+                let path = path.clone();
+                boot_file(&path, self.cpu, &self.device, &self.queue).ok()
+            }
+            Source::Memory => self
+                .raw_image()
+                .and_then(|raw| boot_core(raw, self.cpu, &self.device, &self.queue).ok()),
         };
-        let size = dvd.disc_size() as usize;
-        let mut raw = vec![0u8; size];
-        dvd.read_raw_disc(0, &mut raw);
-
-        if let Ok((core, disc)) = boot_core(raw, self.cpu, &self.device, &self.queue) {
+        if let Some((core, disc)) = fresh {
             self.core = core;
             self.frames = 0;
             self.checksum = 0;
@@ -352,7 +429,81 @@ fn boot_core(
         // line of that defence, for a caller that reached the core directly.
         return Err("refused: this is a Wii disc, not a GameCube disc".to_owned());
     }
+    let disc = disc_info(dvd.as_ref());
+    let dol = gck_image::Dol::parse(boot::dol_from_dvd(dvd.as_ref())?);
+    Ok((build_core(dvd, &dol, cpu, device, queue), disc))
+}
 
+/// Boots a disc file, streaming it: `§2`'s refusals, with the file's name, because nothing else
+/// has seen these bytes.
+fn boot_file(
+    path: &Path,
+    cpu: Cpu,
+    device: &Device,
+    queue: &Queue,
+) -> Result<(Core, DiscInfo), String> {
+    let name = path.file_name().map_or_else(
+        || path.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    let file = File::open(path).map_err(|why| format!("refused: cannot read {name}: {why}"))?;
+    let data = gck_image::ChunkedData::from_file(file)
+        .map_err(|why| format!("refused: cannot read {name}: {why}"))?;
+
+    // `$0018` is the Wii magic and takes precedence over `$001C`, exactly as detection reads it.
+    let mut head = [0u8; HEAD_BYTES];
+    if data.len() < HEAD_BYTES {
+        return Err(cut_short(&name));
+    }
+    data.read(0, &mut head);
+    if head[WII_MAGIC_AT..WII_MAGIC_AT + 4] == gck_image::WII_MAGIC[..] {
+        return Err(format!(
+            "refused: {name} is a Wii disc; TendyEmu does not play Wii"
+        ));
+    }
+    let container = head.starts_with(&gck_image::rvz::RVZ_MAGIC);
+    if !container && head[0x1C..0x20] != gck_image::GC_MAGIC[..] {
+        return Err(format!("refused: {name} is not a GameCube disc image"));
+    }
+    if !container {
+        // A raw image is its own disc, so its bounds are checked before the reader slices it.
+        check_raw(&data, &name)?;
+    }
+
+    let (dvd, dol, disc) = parse_disc(data, &name)?;
+    Ok((build_core(dvd, &dol, cpu, device, queue), disc))
+}
+
+/// Reads what a core needs out of a disc: its identity and the DOL it boots.
+///
+/// shortcut: gecko's readers panic on a file table they cannot parse, and a streamed container
+/// cannot be validated in full without reading it. The parse is contained, so a corrupt file is
+/// `§2`'s cut-short refusal instead of a crash; a bug in the parse would wear the same line, which
+/// is why the wording stays generic.
+fn parse_disc(
+    data: gck_image::ChunkedData,
+    name: &str,
+) -> Result<(Box<dyn Dvd>, gck_image::Dol, DiscInfo), String> {
+    let parsed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        let dvd = gck_image::load_dvd(data);
+        if dvd.header().is_wii() {
+            return Err(format!(
+                "refused: {name} is a Wii disc; TendyEmu does not play Wii"
+            ));
+        }
+        let disc = disc_info(dvd.as_ref());
+        let dol = gck_image::Dol::parse(boot::dol_from_dvd(dvd.as_ref())?);
+        Ok((dvd, dol, disc))
+    }));
+
+    match parsed {
+        Ok(found) => found,
+        Err(_) => Err(cut_short(name)),
+    }
+}
+
+/// The disc's identity, read from its own header: six ASCII bytes and the region.
+fn disc_info(dvd: &dyn Dvd) -> DiscInfo {
     let mut id = [0u8; 6];
     id[..4].copy_from_slice(&dvd.header().game_code);
     id[4..].copy_from_slice(&dvd.header().maker_code);
@@ -361,18 +512,107 @@ fn boot_core(
         dvd.header().game_code[3],
         b'D' | b'F' | b'I' | b'P' | b'S' | b'X'
     );
-    let disc = DiscInfo { id, pal };
+    DiscInfo { id, pal }
+}
 
-    let dol = boot::dol_from_dvd(dvd.as_ref())?;
-    let dol = gck_image::Dol::parse(dol);
+/// `§2`'s bounds for a raw image, checked from the header alone so the reader never slices past the
+/// end of the file: the DOL it names with its 18 sections, and the file table, all inside the file.
+///
+/// Same rules as detection's `gc_validate`, because a file this route boots must be a file
+/// detection would have called a GameCube disc.
+fn check_raw(data: &gck_image::ChunkedData, name: &str) -> Result<(), String> {
+    const HEADER: usize = 0x440;
+    // The apploader ends here; the reader slices it whole, so a shorter file would panic.
+    const MIN_LEN: usize = 0x4440;
+    let len = data.len();
+    if len < MIN_LEN {
+        return Err(cut_short(name));
+    }
 
+    let header = data.slice(0..HEADER);
+    let word = |at: usize| u32::from_be_bytes(header[at..at + 4].try_into().unwrap()) as usize;
+    let dol = word(0x420);
+    let file_table = word(0x424);
+    let file_table_len = word(0x428);
+
+    if dol == 0
+        || file_table == 0
+        || file_table_len == 0
+        || file_table
+            .checked_add(file_table_len)
+            .is_none_or(|end| end > len)
+        || dol.checked_add(0x100).is_none_or(|end| end > len)
+    {
+        return Err(cut_short(name));
+    }
+
+    let dol_header = data.slice(dol..dol + 0x100);
+    let word = |at: usize| u32::from_be_bytes(dol_header[at..at + 4].try_into().unwrap()) as usize;
+    let mut sections = 0;
+    for entry in 0..18 {
+        let offset = word(entry * 4);
+        let size = word(0x90 + entry * 4);
+        if size == 0 {
+            continue;
+        }
+        sections += 1;
+        // Section offsets are relative to the DOL header, which sits at `dol` on the disc.
+        if dol
+            .checked_add(offset)
+            .and_then(|at| at.checked_add(size))
+            .is_none_or(|end| end > len)
+        {
+            return Err(cut_short(name));
+        }
+    }
+    if sections == 0 {
+        return Err(cut_short(name));
+    }
+
+    Ok(())
+}
+
+/// `§2`'s truncated-disc line.
+fn cut_short(name: &str) -> String {
+    format!("refused: {name} is a GameCube disc cut short (header or file table past the end)")
+}
+
+/// CRC-32 of the whole file in 8 MiB blocks: the identity key (`§6` row 13) without holding a
+/// 1.4 GB image to hash it.
+fn crc32_file(path: &Path) -> Result<u32, String> {
+    let name = path.file_name().map_or_else(
+        || path.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    let mut file = File::open(path).map_err(|why| format!("refused: cannot read {name}: {why}"))?;
+    let mut crc = tendy_core::Crc32::new();
+    let mut block = vec![0u8; 8 << 20];
+    loop {
+        let read = file
+            .read(&mut block)
+            .map_err(|why| format!("refused: cannot read {name}: {why}"))?;
+        if read == 0 {
+            return Ok(crc.finish());
+        }
+        crc.update(&block[..read]);
+    }
+}
+
+/// The core around a parsed disc: the GPU, the pad, the audio queue and the drive.
+fn build_core(
+    dvd: Box<dyn Dvd>,
+    dol: &gck_image::Dol,
+    cpu: Cpu,
+    device: &Device,
+    queue: &Queue,
+) -> Core {
     let audio = Arc::new(Mutex::new(AudioFifo::default()));
     let (gx, sink) = InlineSink::new(
         device.clone(),
         queue.clone(),
         wgpu::TextureFormat::Rgba8Unorm,
     );
-    let mut emu = GameCube::with_image(&dol);
+    let mut emu = GameCube::with_image(dol);
     emu.set_execution_mode(match cpu {
         Cpu::Jit => ExecutionMode::Jit,
         Cpu::Interpreter => ExecutionMode::Interpreter,
@@ -385,7 +625,7 @@ fn boot_core(
     }
     emu.insert_dvd(dvd);
 
-    Ok((Core { emu, gx, audio }, disc))
+    Core { emu, gx, audio }
 }
 
 /// The logical pad mapped onto the GameCube controller's own button bits.
@@ -707,5 +947,210 @@ mod tests {
         assert_eq!(axis(0), 128);
         assert_eq!(axis(-32768), 1);
         assert_eq!(axis(32767), 255);
+    }
+}
+
+#[cfg(test)]
+mod streamed {
+    use super::*;
+    use crate::synth;
+
+    /// Writes `bytes` to a fresh file in the system temp directory. The caller removes it: Windows will
+    /// not delete a file the machine still has open.
+    fn temp_disc(tag: &str, bytes: &[u8]) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!("tendy-gc-{tag}-{}.bin", std::process::id()));
+        std::fs::write(&path, bytes).expect("write the synthetic image");
+        path
+    }
+
+    /// Bytes the machine's disc reader has taken from its file.
+    fn bytes_read(machine: &GcMachine) -> u64 {
+        machine
+            .core
+            .emu
+            .di
+            .dvd
+            .as_ref()
+            .expect("a disc is in the drive")
+            .bytes_read()
+    }
+
+    /// `06-gamecube.md` §8, S4: a raw image is read through its file, never held. The reader counts
+    /// every byte it takes, so booting a 16 MiB disc must take a small fraction of it, and the identity
+    /// must be the whole file's CRC-32 even though the file was never in one buffer.
+    #[test]
+    fn a_raw_image_streams_from_its_file() {
+        let mut disc = synth::build_disc(&synth::build_dol(&synth::boot_program(), &[]));
+        disc.resize(16 << 20, 0);
+        let path = temp_disc("stream", &disc);
+
+        let mut machine = GcMachine::open_with_cpu(&path, Cpu::Interpreter)
+            .expect("the disc opens from its file");
+        let booted = bytes_read(&machine);
+        assert!(booted > 0, "the boot read the disc through the file");
+        assert!(
+            booted < 64 * 1024,
+            "the boot read {booted} bytes of a {} byte image",
+            disc.len()
+        );
+        assert_eq!(
+            machine.crc32,
+            tendy_core::crc32(&disc),
+            "the streamed CRC-32 is the resident image's"
+        );
+
+        for _ in 0..64 {
+            machine.core.emu.step();
+        }
+        assert_eq!(machine.core.emu.gekko.gprs[3], synth::EXPECTED_R3);
+        let ran = bytes_read(&machine);
+        assert!(
+            ran < 1 << 20,
+            "64 instructions read {ran} bytes of a {} byte image",
+            disc.len()
+        );
+
+        // A power cycle re-reads the file: it must come back up with no image held.
+        Machine::reset(&mut machine);
+        for _ in 0..64 {
+            machine.core.emu.step();
+        }
+        assert_eq!(machine.core.emu.gekko.gprs[3], synth::EXPECTED_R3);
+
+        drop(machine);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// `06-gamecube.md` §8, S4: a disc at retail size opens from its file. The file is sparse — only
+    /// the disc's own prefix is written — so this costs no disk, and the boot still reads a few
+    /// kilobytes of it.
+    #[test]
+    fn a_retail_size_image_opens_without_being_read() {
+        const RETAIL: u64 = 1_459_978_240; // a 1.4 GB GameCube disc
+        let disc = synth::build_disc(&synth::build_dol(&synth::boot_program(), &[]));
+        let path = temp_disc("retail", &disc);
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .expect("the disc file is writable");
+        file.set_len(RETAIL).expect("the image's length");
+        drop(file);
+
+        let mut machine = GcMachine::open_with_cpu(&path, Cpu::Interpreter)
+            .expect("the disc opens from its file");
+        let booted = bytes_read(&machine);
+        assert!(
+            booted < 64 * 1024,
+            "the boot read {booted} bytes of a {RETAIL} byte image"
+        );
+        assert_eq!(machine.disc.id, *b"GSPE01");
+
+        for _ in 0..64 {
+            machine.core.emu.step();
+        }
+        assert_eq!(machine.core.emu.gekko.gprs[3], synth::EXPECTED_R3);
+
+        drop(machine);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// `06-gamecube.md` §8, S4: the file table of a streamed image is read, and a boot whose
+    /// main-executable field names nothing usable finds its DOL there. The header points at a DOL
+    /// header with no entry point, so only the table's `boot.dol` can run.
+    #[test]
+    fn reads_the_file_table() {
+        let dol = synth::build_dol(&synth::boot_program(), &[]);
+        let disc = synth::build_disc_behind_the_table(&dol);
+        let path = temp_disc("table", &disc);
+
+        let mut machine = GcMachine::open_with_cpu(&path, Cpu::Interpreter)
+            .expect("the disc opens from its file");
+        for _ in 0..64 {
+            machine.core.emu.step();
+        }
+        assert_eq!(
+            machine.core.emu.gekko.gprs[3],
+            synth::EXPECTED_R3,
+            "the DOL the file table names ran"
+        );
+
+        drop(machine);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// `06-gamecube.md` §8, S4: a synthetic `.rvz` boots through the container's reader. The container
+    /// is built here, byte by byte: its own header decides the codec, block size and partition table.
+    #[test]
+    fn reads_a_synthetic_rvz() {
+        let disc = synth::build_disc(&synth::build_dol(&synth::boot_program(), &[]));
+        let rvz = synth::build_rvz(&disc);
+        let path = temp_disc("rvz", &rvz);
+
+        let mut machine =
+            GcMachine::open_with_cpu(&path, Cpu::Interpreter).expect("the RVZ opens from its file");
+        assert_eq!(
+            machine.disc.id, *b"GSPE01",
+            "the identity comes from the image"
+        );
+        assert_eq!(
+            machine.crc32,
+            tendy_core::crc32(&rvz),
+            "the identity keys on the container file"
+        );
+
+        for _ in 0..64 {
+            machine.core.emu.step();
+        }
+        assert_eq!(machine.core.emu.gekko.gprs[3], synth::EXPECTED_R3);
+
+        drop(machine);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// `06-gamecube.md` §2: a file that is not a disc image is refused by name, before any core exists.
+    #[test]
+    fn a_file_that_is_not_a_disc_is_refused() {
+        let path = temp_disc("not-a-disc", &[0u8; 0x1000]);
+        let why = GcMachine::open(&path)
+            .err()
+            .expect("a blank file is refused");
+        assert!(
+            why.contains("is not a GameCube disc image"),
+            "refusal: {why}"
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// `06-gamecube.md` §2: a disc cut short is refused with the spec's line, carrying the file name.
+    #[test]
+    fn a_disc_cut_short_is_refused_from_its_file() {
+        let disc = synth::build_disc(&synth::build_dol(&synth::boot_program(), &[]));
+        let path = temp_disc("short", &disc[..0x800]);
+        let why = GcMachine::open(&path)
+            .err()
+            .expect("a short disc is refused");
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(
+            why,
+            format!(
+                "refused: {name} is a GameCube disc cut short (header or file table past the end)"
+            )
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// `06-gamecube.md` §2: a Wii disc is refused by name before any core exists.
+    #[test]
+    fn a_wii_disc_is_refused_from_its_file() {
+        let mut wii = vec![0u8; 0x1000];
+        wii[0x18..0x1C].copy_from_slice(&gck_image::WII_MAGIC);
+        let path = temp_disc("wii", &wii);
+        let why = GcMachine::open(&path).err().expect("a Wii disc is refused");
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(
+            why,
+            format!("refused: {name} is a Wii disc; TendyEmu does not play Wii")
+        );
+        let _ = std::fs::remove_file(&path);
     }
 }

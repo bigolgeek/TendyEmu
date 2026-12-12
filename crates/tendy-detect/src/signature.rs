@@ -42,10 +42,10 @@ impl SigRefusal {
 pub const N64_MIN_BYTES: usize = MIN_CART_BYTES;
 
 /// Wii disc header magic at `$0018` (WiiBrew, "Wii Disc").
-const WII_MAGIC: [u8; 4] = [0x5D, 0x1C, 0x9E, 0xA3];
+pub(crate) const WII_MAGIC: [u8; 4] = [0x5D, 0x1C, 0x9E, 0xA3];
 
 /// GameCube disc header magic at `$001C` (WiiBrew, "Wii Disc").
-const GC_MAGIC: [u8; 4] = [0xC2, 0x33, 0x9F, 0x3D];
+pub(crate) const GC_MAGIC: [u8; 4] = [0xC2, 0x33, 0x9F, 0x3D];
 
 /// A signature match.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
