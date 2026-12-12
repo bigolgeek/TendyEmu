@@ -4,31 +4,30 @@
 //! both segments to the RAM address the header names, writes the header itself to `$027FFE00`,
 //! sets the ARM9 and ARM7 entry points and hands back a machine whose ARM9 runs first.
 //!
-//! The memory the skeleton answers is main RAM: 4 MiB at `$02000000`, mirrored four times through
-//! `$02FFFFFF`. Everything else, and both CPUs' I/O, waits for the memory map (S3). A frame is 263
-//! scanlines of 4,260 ARM9 cycles and 2,130 ARM7 cycles, 59.8261 Hz; there is no video yet, so
-//! `frame()` is a black 256x384 picture.
+//! The memory the machine answers is [`crate::bus`]'s: main RAM, the shared WRAM window, the ARM7's
+//! own 64 KiB, both CPUs' I/O pages with the timers, DMA, interrupt controllers and IPC, and the
+//! no$gba debug ports. A frame is 263 scanlines of 4,260 ARM9 cycles and 2,130 ARM7 cycles,
+//! 59.8261 Hz; there is no video yet, so `frame()` is a black 256x384 picture.
 //!
-//! The state container is the fixed part's first blocks in the spec's order: the mode byte and the
-//! core-version byte, the frame count, main RAM, the two TCMs, and one 1,024-byte block per CPU.
-//! Later slices insert their blocks in spec order and bump [`STATE_VERSION`].
+//! The state container is the fixed part's blocks in the spec's order: the mode byte and the
+//! core-version byte, the frame count, main RAM, the two WRAMs, the two TCMs, one 1,024-byte block
+//! per CPU, and the 1,088-byte device block. Later slices insert their blocks in spec order and
+//! bump [`STATE_VERSION`].
 
+use tendy_arm::Cpu;
 use tendy_arm::cp15::{DTCM_BYTES, ITCM_BYTES};
-use tendy_arm::{Bus as ArmBus, Cpu};
 use tendy_core::state::CoreStateError;
 use tendy_core::{
     Buttons, Capabilities, Capability, CartIdentity, DebugCpu, DebugReg, DebugView, Frame, Machine,
     StateRefusal, SystemKind, fnv1a64,
 };
 
+use crate::bus::{self, Bus, SHARED_BYTES, Side, WRAM7_BYTES};
 use crate::header::{HEADER_LEN, Header};
+use crate::irq;
 
-/// Main RAM's base.
-pub const MAIN_RAM_BASE: u32 = 0x0200_0000;
-/// Main RAM's size: 4 MiB, mirrored every 4 MiB up to `$02FFFFFF`.
-pub const MAIN_RAM_BYTES: usize = 4 * 1024 * 1024;
-/// The window main RAM is mirrored across, so `$027FFE00` and `$023FFE00` are the same bytes.
-pub const MAIN_RAM_WINDOW: u32 = 0x0100_0000;
+pub use crate::bus::{MAIN_RAM_BASE, MAIN_RAM_BYTES, MAIN_RAM_WINDOW};
+
 /// The loaded header: 512 bytes at the top of the first RAM mirror (GBATEK, *DS Memory Map*).
 pub const LOADED_HEADER: u32 = 0x027F_FE00;
 
@@ -47,84 +46,16 @@ pub const FRAME_RATE: f64 = 67_027_964.0 / (ARM9_CYCLES_PER_LINE * LINES_PER_FRA
 /// The first byte of a state blob is the mode it was saved in: `ds` (S11 adds `dsi`).
 const STATE_MODE_DS: u8 = 0;
 /// The second byte is this layout's version. The blocks are the spec's order; later slices append.
-pub const STATE_VERSION: u8 = 1;
+pub const STATE_VERSION: u8 = 2;
 /// One CPU's registers, zero-padded to the spec's block size.
 const CPU_BLOCK_LEN: usize = 1_024;
 /// The two TCM arrays, instruction then data.
 const TCM_LEN: usize = ITCM_BYTES + DTCM_BYTES;
-/// The whole blob: mode, version, frames, RAM, TCMs, both CPU blocks.
-pub const STATE_LEN: usize = 2 + 8 + MAIN_RAM_BYTES + TCM_LEN + 2 * CPU_BLOCK_LEN;
-
-/// The memory behind both CPUs. Only main RAM answers in the skeleton; an unclaimed address reads
-/// zero and ignores writes until the memory map names it.
-pub struct Bus {
-    ram: Box<[u8]>,
-}
-
-impl Bus {
-    /// The index of a main-RAM address, wrapping through the four mirrors.
-    fn index(addr: u32) -> Option<usize> {
-        if (MAIN_RAM_BASE..MAIN_RAM_BASE + MAIN_RAM_WINDOW).contains(&addr) {
-            Some(((addr - MAIN_RAM_BASE) as usize) & (MAIN_RAM_BYTES - 1))
-        } else {
-            None
-        }
-    }
-}
-
-impl ArmBus for Bus {
-    fn read8(&mut self, addr: u32) -> u8 {
-        Self::index(addr).map_or(0, |index| self.ram[index])
-    }
-
-    fn read16(&mut self, addr: u32) -> u16 {
-        u16::from_le_bytes([self.read8(addr), self.read8(addr.wrapping_add(1))])
-    }
-
-    fn read32(&mut self, addr: u32) -> u32 {
-        u32::from_le_bytes([
-            self.read8(addr),
-            self.read8(addr.wrapping_add(1)),
-            self.read8(addr.wrapping_add(2)),
-            self.read8(addr.wrapping_add(3)),
-        ])
-    }
-
-    fn write8(&mut self, addr: u32, value: u8) {
-        if let Some(index) = Self::index(addr) {
-            self.ram[index] = value;
-        }
-    }
-
-    fn write16(&mut self, addr: u32, value: u16) {
-        let bytes = value.to_le_bytes();
-        self.write8(addr, bytes[0]);
-        self.write8(addr.wrapping_add(1), bytes[1]);
-    }
-
-    fn write32(&mut self, addr: u32, value: u32) {
-        let bytes = value.to_le_bytes();
-        for (offset, byte) in bytes.into_iter().enumerate() {
-            self.write8(addr.wrapping_add(offset as u32), byte);
-        }
-    }
-
-    fn fetch16(&mut self, addr: u32) -> u16 {
-        self.read16(addr)
-    }
-
-    fn fetch32(&mut self, addr: u32) -> u32 {
-        self.read32(addr)
-    }
-
-    fn irq_pending(&self) -> bool {
-        false
-    }
-
-    fn irq_requested(&self) -> bool {
-        false
-    }
-}
+/// The ARM7's work RAM and the shared 32 KiB, in that order (spec's §10 block list).
+const WRAM_LEN: usize = WRAM7_BYTES + SHARED_BYTES;
+/// The whole blob: mode, version, frames, RAM, the two WRAMs, TCMs, both CPU blocks, the devices.
+pub const STATE_LEN: usize =
+    2 + 8 + MAIN_RAM_BYTES + WRAM_LEN + TCM_LEN + 2 * CPU_BLOCK_LEN + bus::DEVICE_BLOCK_LEN;
 
 /// A direct-booted Nintendo DS.
 pub struct Nds {
@@ -134,17 +65,25 @@ pub struct Nds {
     bus: Bus,
     cpu9: Cpu,
     cpu7: Cpu,
+    /// Which scanline of the frame the machine is on.
+    line: u32,
+    /// ARM9 cycles charged to the scanline in `line`.
+    line_cycles: u32,
     pixels: Vec<u8>,
     frames: u64,
     sample_rate: u32,
 }
+
+/// The last scanline before V-Blank: 192 visible lines, then V-Blank (GBATEK, *DS Video*).
+const VISIBLE_LINES: u32 = 192;
 
 impl Nds {
     /// Boot the cartridge directly: no BIOS, no firmware, both segments where the header says.
     pub fn new(image: Vec<u8>) -> Result<Nds, String> {
         let header = Header::parse(&image).map_err(|why| why.to_string())?;
 
-        let mut ram = vec![0u8; MAIN_RAM_BYTES].into_boxed_slice();
+        let mut bus = Bus::new();
+        let ram = bus.main_ram_mut();
         for segment in [header.arm9(), header.arm7()] {
             let at = ram_offset(segment.ram_address, segment.size)
                 .ok_or_else(|| "the DS header names a segment outside main RAM".to_owned())?;
@@ -172,9 +111,11 @@ impl Nds {
         Ok(Nds {
             image,
             header,
-            bus: Bus { ram },
+            bus,
             cpu9,
             cpu7,
+            line: 0,
+            line_cycles: 0,
             pixels,
             frames: 0,
             sample_rate: 48_000,
@@ -198,7 +139,57 @@ impl Nds {
 
     /// Main RAM as it stands, 4 MiB with the header at `$027FFE00` reachable through the mirror.
     pub fn main_ram(&self) -> &[u8] {
-        &self.bus.ram
+        self.bus.main_ram()
+    }
+
+    /// The bus, for tests that drive the memory map directly.
+    pub fn bus(&mut self) -> &mut Bus {
+        &mut self.bus
+    }
+
+    /// One instruction on the ARM9 and the same time on the ARM7, charging both clocks and firing
+    /// the events a scanline boundary carries. Returns the ARM9 cycles the step used.
+    fn step_instruction(&mut self) -> u32 {
+        self.bus.set_side(Side::Arm9);
+        let arm9 = self.cpu9.step(&mut self.bus);
+        self.bus.tick(Side::Arm9, arm9);
+
+        // The ARM7 runs the same wall clock at half the rate.
+        self.bus.set_side(Side::Arm7);
+        let mut arm7 = 0;
+        while arm7 < arm9 / 2 {
+            arm7 += self.cpu7.step(&mut self.bus);
+        }
+        self.bus.tick(Side::Arm7, arm7);
+
+        self.line_cycles += arm9;
+        while self.line_cycles >= ARM9_CYCLES_PER_LINE {
+            self.line_cycles -= ARM9_CYCLES_PER_LINE;
+            self.next_line();
+        }
+        arm9
+    }
+
+    /// Cross a scanline boundary: H-Blank's DMA for a visible line, V-Blank's interrupt and DMA
+    /// for the line after the last one, and a frame count when the last line ends.
+    fn next_line(&mut self) {
+        let ended = self.line;
+        self.line += 1;
+        if ended < VISIBLE_LINES {
+            for side in Side::BOTH {
+                self.bus.trigger_dma(side, 2);
+            }
+        }
+        if self.line == VISIBLE_LINES {
+            for side in Side::BOTH {
+                self.bus.raise(side, irq::VBLANK);
+                self.bus.trigger_dma(side, 1);
+            }
+        }
+        if self.line == LINES_PER_FRAME {
+            self.line = 0;
+            self.frames += 1;
+        }
     }
 }
 
@@ -231,21 +222,13 @@ impl Machine for Nds {
     }
 
     fn run_frame(&mut self) -> u32 {
-        // One scanline at a time, ARM9 then ARM7, so a handshake inside a line is possible once
-        // IPC lands (S3). Neither CPU has an I/O map to stall on yet.
+        // Instruction by instruction, the ARM9 then the ARM7 for the same time, so an IPC handshake
+        // inside a scanline lands where the hardware would put it.
+        let target = self.frames + 1;
         let mut arm9 = 0;
-        for _ in 0..LINES_PER_FRAME {
-            let mut arm9_line = 0;
-            while arm9_line < ARM9_CYCLES_PER_LINE {
-                arm9_line += self.cpu9.step(&mut self.bus);
-            }
-            arm9 += arm9_line;
-            let mut arm7_line = 0;
-            while arm7_line < ARM7_CYCLES_PER_LINE {
-                arm7_line += self.cpu7.step(&mut self.bus);
-            }
+        while self.frames < target {
+            arm9 += self.step_instruction();
         }
-        self.frames += 1;
         arm9
     }
 
@@ -303,7 +286,10 @@ impl Machine for Nds {
         blob.push(STATE_MODE_DS);
         blob.push(STATE_VERSION);
         blob.extend_from_slice(&self.frames.to_le_bytes());
-        blob.extend_from_slice(&self.bus.ram);
+        blob.extend_from_slice(self.bus.main_ram());
+        let (wram7, shared) = self.bus.wram();
+        blob.extend_from_slice(wram7);
+        blob.extend_from_slice(shared);
         let cp15 = self
             .cpu9
             .cp15
@@ -317,6 +303,7 @@ impl Machine for Nds {
         block.fill(0);
         encode_cpu(&self.cpu7, &mut block);
         blob.extend_from_slice(&block);
+        self.bus.save_devices(&mut blob);
         debug_assert_eq!(blob.len(), STATE_LEN);
         blob
     }
@@ -348,6 +335,10 @@ impl Machine for Nds {
         at += 8;
         let ram = &blob[at..at + MAIN_RAM_BYTES];
         at += MAIN_RAM_BYTES;
+        let wram7 = &blob[at..at + WRAM7_BYTES];
+        at += WRAM7_BYTES;
+        let shared = &blob[at..at + SHARED_BYTES];
+        at += SHARED_BYTES;
         let itcm = &blob[at..at + ITCM_BYTES];
         at += ITCM_BYTES;
         let dtcm = &blob[at..at + DTCM_BYTES];
@@ -355,12 +346,21 @@ impl Machine for Nds {
         let mut cpu9 = decode_cpu::arm9(&blob[at..at + CPU_BLOCK_LEN])?;
         at += CPU_BLOCK_LEN;
         let cpu7 = decode_cpu::arm7(&blob[at..at + CPU_BLOCK_LEN])?;
+        at += CPU_BLOCK_LEN;
 
         let cp15 = cpu9.cp15.as_mut().expect("the ARM9 has CP15 and both TCMs");
         cp15.itcm.copy_from_slice(itcm);
         cp15.dtcm.copy_from_slice(dtcm);
         self.frames = frames;
-        self.bus.ram.copy_from_slice(ram);
+        self.bus.main_ram_mut().copy_from_slice(ram);
+        let (own, shared_bytes) = self.bus.wram_mut();
+        own.copy_from_slice(wram7);
+        shared_bytes.copy_from_slice(shared);
+        if self.bus.load_devices(blob, at).is_none() {
+            return Err(StateRefusal::Core(
+                "the save state's IPC FIFO lengths are impossible".to_owned(),
+            ));
+        }
         self.cpu9 = cpu9;
         self.cpu7 = cpu7;
         Ok(())
@@ -407,14 +407,29 @@ impl Machine for Nds {
     }
 
     fn debug_peek(&mut self, addr: u32) -> Option<u8> {
-        Bus::index(addr).map(|index| self.bus.ram[index])
+        let saved = self.bus.side();
+        self.bus.set_side(Side::Arm9);
+        let byte = self.bus.peek8(addr);
+        self.bus.set_side(saved);
+        byte
     }
 
     fn debug_views(&mut self) -> Vec<DebugView<'_>> {
-        let mut views = vec![DebugView {
-            name: "Main RAM",
-            bytes: &self.bus.ram,
-        }];
+        let (wram7, shared) = self.bus.wram();
+        let mut views = vec![
+            DebugView {
+                name: "Main RAM",
+                bytes: self.bus.main_ram(),
+            },
+            DebugView {
+                name: "ARM7 WRAM",
+                bytes: wram7,
+            },
+            DebugView {
+                name: "Shared WRAM",
+                bytes: shared,
+            },
+        ];
         if let Some(cp15) = &self.cpu9.cp15 {
             views.push(DebugView {
                 name: "ITCM",
@@ -429,12 +444,13 @@ impl Machine for Nds {
     }
 
     fn debug_step(&mut self) -> bool {
-        // The skeleton has no cycle clock to close a frame with; S3's memory map adds it.
-        false
+        let frames = self.frames;
+        self.step_instruction();
+        self.frames > frames
     }
 
     fn debug_text(&mut self) -> Option<String> {
-        None
+        self.bus.take_debug_text()
     }
 }
 

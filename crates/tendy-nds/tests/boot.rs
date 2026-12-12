@@ -242,5 +242,14 @@ fn the_loaded_header_sits_at_the_top_of_every_ram_mirror() {
         Some(image[0]),
         "the four RAM mirrors alias"
     );
-    assert_eq!(machine.debug_peek(0x0300_0000), None, "past the window");
+    assert_eq!(
+        machine.debug_peek(0x0300_0000),
+        Some(0),
+        "the shared WRAM window answers since S3"
+    );
+    assert_eq!(
+        machine.debug_peek(0x0F00_0000),
+        None,
+        "nothing is mapped there"
+    );
 }

@@ -74,3 +74,8 @@ crates/tendy-vb/src/vip.rs | ported | VirtualFriend | MIT | c6e312a929232e21e470
 crates/tendy-vb/src/pad.rs | ported | VirtualFriend | MIT | c6e312a929232e21e470c607071e81d15ef4ac9d | virtualfriend/src/
 # 64DD: the IPL ROM — identification, region, CIC and the ASIC ID it names.
 crates/tendy-n64/src/dd/ipl.rs | ported | ares | ISC | 99a40a48677075c4b6b120ef69c656fe48fbed98 | ares/n64/dd
+
+# Nintendo DS: the eight DMA channels' control word and transfer, from NooDS's `writeDmaCnt` and
+# `transfer` — the 21-bit count, the four address modes, the eight start timings and the enable
+# edge that arms a channel (M25 DS.S3).
+crates/tendy-nds/src/dma.rs | ported | NooDS | GPL-3.0-or-later | 4cb1439c330248b26cdf5f8dbcfa4e5ac53dcda0 | src/core/memory/
