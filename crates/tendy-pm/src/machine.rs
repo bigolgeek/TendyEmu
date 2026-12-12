@@ -6,9 +6,8 @@
 //! `$2060`-`$2062` - and the battery bit at `$2010`.
 //!
 //! A frame is the PRC's, not a fixed cycle count: the frame divider ends it when its counter
-//! reaches the refresh mark. The stepping order is upstream's (`PokeMini.c`,
-//! `PokeMini_EmulateFrame`): step the CPU, then the timers, the PRC and the audio block, each
-//! charged the cycles the instruction took.
+//! reaches the refresh mark. Inside a frame the CPU steps first and the timers, the PRC and the
+//! audio block follow, each charged the cycles the instruction took.
 //!
 //! The save state is the whole console: CPU, RAM, the I/O file, the LCD (display memory and the
 //! panel it last produced), the PRC, the timers and the RTC second, the EEPROM controller, the keys
@@ -51,7 +50,7 @@ const PAPER: [u8; 4] = [0xE4, 0xE7, 0xE2, 0xFF];
 /// The cartridge port's pull-ups (`MINX_IO_PULL_UPS`): bit 6 is the EEPROM's data line, so an
 /// input pin reads high unless the chip pulls it down. `$2060` bit 2 is direction, `$2061` data.
 const PORT_PULL_UPS: u8 = 0x40;
-/// `$2060` power-on value (`Memory`'s `IO_RESET`, upstream's `MinxIO_Reset`).
+/// `$2060` power-on value (`Memory`'s `IO_RESET`).
 const PORT_DIR_RESET: u8 = 0x32;
 /// `$2061` power-on value.
 const PORT_DATA_RESET: u8 = 0x64;
