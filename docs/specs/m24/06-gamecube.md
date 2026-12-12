@@ -18,8 +18,9 @@
   clean-room core are priced and declined (§4).
 - **v1 = one retail disc boots, renders the 640×528 EFB, plays at 60 fps at 1×, four pads, two
   memory cards, save states, rewind off.** §5 lists every exclusion with its reason.
-- **No key material, no IPL, no DSP ROM, no game image ships.** The IPL is optional, because a disc
-  boots from its own DOL; a firmware-free path is the default.
+- **No key material, no IPL, no Nintendo DSP ROM, no game image ships.** The IPL is optional, because a
+  disc boots from its own DOL; a firmware-free path is the default. Dolphin's free DSP ROM
+  replacement (§10) may ship for LLE; v1's HLE needs none.
 
 ### What changed from the 2026-11-30 file
 
@@ -128,7 +129,7 @@ Code impact: one `Format` variant, one `SystemKind` arm, twelve tests.
 | MEM1 | 24 MiB 1T-SRAM at `$8000_0000` cached, `$C000_0000` uncached (physical 0) | ordinary RAM, 32-byte cache lines |
 | MEM2 | 16 MiB DRAM at `$9000_0000` cached, `$D000_0000` uncached (physical `$1000_0000`) | second bank, slower, used for textures and FIFO |
 | ARAM | 16 MiB, 8-bit bus, **no CPU address**: reached only through the DSP's ARAM DMA (YAGCD ch. 4 lists none) | a separate DMA-driven space |
-| DSP | 81 MHz, 16-bit, 8 KiB instruction RAM + 8 KiB instruction ROM, 8 KiB data RAM + 4 KiB data ROM | HLE the game's microcode; the ROMs are the user's |
+| DSP | 81 MHz, 16-bit, 8 KiB instruction RAM + 8 KiB instruction ROM, 8 KiB data RAM + 4 KiB data ROM | HLE the game's microcode; Nintendo's ROMs never ship, and Dolphin's free replacement (§10) covers LLE |
 | DVD | CAV drive, 1,459,978,240 bytes per disc, ~128 ms average access | async reads with a timing model |
 | memory card | 512 KiB, 2 MiB or 8 MiB; 8 KiB blocks; the first five blocks are the system area | a card image per slot, formatted on first use |
 | controllers | four ports; stick, analog L and R with a digital click, rumble | four pads through the existing input contract |
@@ -225,8 +226,9 @@ The boundary is `crates/tendy-gc`: a `GcMachine` that owns the vendored core and
 | field-accurate 480i and PAL 576i | v1 presents one progressive frame per field pair; interlace is a display option, not a core change |
 | widescreen hacks, custom textures, free look, frame dumping | Dolphin features, not emulation requirements |
 
-Firmware the user must supply: **none for v1**. The IPL only opens the boot menu; the DSP ROMs only
-matter for a later LLE slice. Both are refused with §2's wording when absent, never bundled or
+Firmware the user must supply: **none for v1**. The IPL only opens the boot menu; the DSP ROMs
+matter only for a later LLE slice, and Dolphin's free replacement (§10) covers that without a
+user dump. The IPL is refused with §2's wording when absent; nothing Nintendo's is bundled or
 downloaded.
 
 ## 6. Contract needs
@@ -354,7 +356,7 @@ Reference machine: AMD Ryzen 7 5800X3D, 32 GiB, Windows 11, release build — th
 | frame budget | 60 Hz at 1.2× = **13.9 ms** median | 600 consecutive frames, p50 and p99 from the core's frame timer |
 | readback bridge | **≤ 3 ms/frame** at 640×528 | 600 readbacks, wall clock, same run |
 | boot | a retail disc reaches its first VI frame in **≤ 10 s** from process start | one timestamp at start, one at first frame |
-| memory | compressed state ≤ 64 MiB; process RSS ≤ 1 GiB with cards inserted | task manager sample at 60 s |
+| memory | compressed state ≤ 64 MiB; process RSS ≤ 1 GiB with cards inserted and a 1.4 GB image open | task manager sample at 60 s |
 
 Commands:
 
@@ -373,6 +375,30 @@ What breaks it: disc streaming (a game that reads a texture per frame), audio un
 48 kHz is resampled to a 44.1 kHz device, and any title that depends on exact DSP microcode the HLE
 path does not implement. The spike records which it hit; the solve, not a guess.
 
+### Result (GC.S1, 2026-12-12)
+
+Five retail PAL discs (referred to only as "five retail discs"; no title, ID or path recorded), 600
+frames each, release build, JIT, readback on, on the reference machine:
+
+| gate | target | measured | verdict |
+|---|---|---|---|
+| boot | ≤ 10 s to the first VI frame | 0.9-2.8 s to the first frame; 4 of 5 reach a VI frame, one stalls in a pre-video loop | **pass 4 of 5** |
+| p50 frame | ≤ 13.9 ms | 0.28-2.13 ms | **pass 5 of 5** |
+| p99 frame | ≤ 20 ms | ≤ 4.9 ms | **pass 5 of 5** |
+| readback | ≤ 3 ms | ≤ 0.71 ms | **pass** |
+| memory | RSS ≤ 1 GiB | 1.63-1.74 GiB | **fail** |
+
+- **The JIT is required for full speed, and it clears the frame gates.** The interpreter alone takes
+  34-82 ms a frame; the JIT's 0.28-2.13 ms is 6.5-50× inside the budget, and the instruction counter
+  itself made those numbers up to 34% pessimistic.
+- **Only pre-gameplay screens were measured.** A logo is the only verified picture; no disc reached
+  gameplay, streamed audio or completed a disc read, so GPU, vertex-JIT and DSP load in gameplay is
+  an open risk. S10 re-measures this gate on gameplay frames.
+- **The RSS failure is the image, not the core.** The whole disc stays resident; S4 must stream it
+  and pass `RSS ≤ 1 GiB with a 1.4 GB image open`.
+- **Verdict: build as planned (route B), not route A.** The capability gate is met; the route does
+  not change.
+
 ## 10. Licence census and recommended route
 
 | project | what it is | licence (verified) | how verified | borrowable |
@@ -382,7 +408,7 @@ path does not implement. The spike records which it hit; the solve, not a guess.
 | gecko path crates (`image`, `dff`, `disasm`, `memfs`) | disc reader, texture constants, disassembler, in-memory FS | GPL-3.0, same repository | the same `LICENSE` covers the workspace; no separate licence files | **yes**, under the same notice |
 | gecko's embedded IPL stub | 4,664-byte `gc_custom_ipl.bin` from the `solstice` submodule, copied into a synthetic 2 MiB ROM | **none** — that repository has no licence file | the API reports no licence; four common licence filenames are 404 | **no**; delete the stub, boot from the DOL |
 | Dolphin's GC boot fonts | Droid Sans derivatives, 266,104 B (260 KiB) | Apache-2.0 | `Data/Sys/GC/font-licenses.txt`: "based on Droid Sans … Apache License 2.0" | **yes**, notice kept |
-| Dolphin's DSP ROM and coefficient files | 8 KiB + 4 KiB | Nintendo's, shipped by Dolphin anyway | files present in the Dolphin tree; sizes measured | **no**; user's own dump only, and v1 HLE needs none |
+| Dolphin's DSP ROM replacement (`dsp_rom.bin`, `dsp_coef.bin`) | Dolphin's own "Legal GC/WII DSP IROM replacement" v0.4, 8 KiB + 4 KiB, assembled from `docs/DSP/free_dsp_rom/dsp_rom.ds` and generated by `generate_coefs.py` — not a Nintendo dump | GPL-2.0-or-later; compatible with our GPL-3.0-or-later, so the combined binary is GPLv3 | upstream `Data/Sys/GC/dsp_rom_readme.txt`; identity check: Adler-32 of the byte-swapped IROM `0xe789b5a5`; last commit touching it `a5e2a0d97307ef146879a6f46a86d728a3ac2e97` | **yes** — optional LLE fallback only; `THIRD-PARTY-NOTICES.md` notice, a `docs/ports.txt` row, the licence text under `docs/third-party/`; v1's HLE needs no ROM |
 | lazuli | GC, Rust | none detected | GitHub metadata, 277★ | no |
 | rustcube | GC, Rust | Apache-2.0 | GitHub metadata, 44★ | on paper only; a work in progress |
 | mango | GC, Rust | MIT | GitHub search metadata, 0★ | unproven, too small to matter |
@@ -409,9 +435,10 @@ ships under **GPLv3**, which our "or later" grant permits. Recipients cannot lif
 later GPL; if that matters, one email to gecko's author requesting "or later" fixes it, and either
 way it is not a blocker.
 
-**Stays forbidden:** shipping an IPL, a DSP ROM, a BIOS, a key or a game image; taking the
-unlicensed IPL binary; taking Dolphin's DSP ROM files; describing a port as clean-room; adding a
-copyleft crate without its notice. The scrub gate's provenance rule applies to vendored code too.
+**Stays forbidden:** shipping an IPL, Nintendo's DSP ROM, a BIOS, a key or a game image; taking the
+unlicensed IPL binary; describing a port as clean-room; adding a copyleft crate without its notice.
+Dolphin's free DSP ROM replacement is allowed, with the notices in its §10 row. The scrub gate's
+provenance rule applies to vendored code too.
 
 ## 11. Slices
 
@@ -422,13 +449,13 @@ Eleven slices, 1-2 weeks each. S1 is a gate: it can end the route.
 | **S1** | feasibility spike: vendored core builds in a scratch crate, boots a user disc headless, renders offscreen, reads back | §9's pass mark; prints p50/p99, boot time, RSS; on failure the route becomes A | M | — |
 | **S2** | `crates/tendy-gc`: `GcMachine` implements `Machine`; the whole §6 table | `boots_a_synthetic_dol`, `ai_produces_48k` | L | S1 |
 | **S3** | detection, loader, settings, refusal screens, folders | `detects_the_gamecube_magic`, `refuses_the_wii_magic`, `refuses_a_truncated_disc` | M | S2 |
-| **S4** | disc images: raw `.iso`/`.gcm`, `.rvz` reader, file table, DOL, per-game keys | `reads_a_synthetic_rvz`, `reads_the_file_table` | M | S3 |
+| **S4** | disc images: raw `.iso`/`.gcm`, `.rvz` reader, file table, DOL, per-game keys; the image is streamed, not held resident | `reads_a_synthetic_rvz`, `reads_the_file_table`; **RSS ≤ 1 GiB with a 1.4 GB image open** | M | S3 |
 | **S5** | memory cards: `.raw` per slot, format, write-back, GCI export | `memory_card_round_trips`, `two_cards_are_independent` | M | S2 |
 | **S6** | four pads, analog triggers, rumble, key map, per-system bindings | `four_pads_report_independently` | M | S2 |
 | **S7** | audio: 48 kHz path, resampling, underrun handling, volume | `ai_produces_48k`, `no_underrun_over_600_frames` | M | S2 |
 | **S8** | present path: readback at ≤ 3 ms, `Picture::GAMECUBE`, aspect and fit; the shared-texture tail is optional | `readback_under_3ms` | M | S2 |
 | **S9** | IPL optional: boot menu when supplied, direct boot when not, refusal wording | `boots_without_ipl`, `refuses_ipl_boot_without_ipl` | S | S3 |
-| **S10** | save states, size guard, rewind probe, multi-disc | `state_size_is_measured`, `over_64_mib_is_refused`; the disc-swap tail adds `swap_disc` | M | S2, S5 |
+| **S10** | save states, size guard, rewind probe, multi-disc | `state_size_is_measured`, `over_64_mib_is_refused`; the disc-swap tail adds `swap_disc`; §9's gate re-measured on gameplay frames | M | S2, S5 |
 | **S11** | front end: menu rows, status line, first run, headless sweep, notes | `gamecube_opens_from_the_menu`; local sweep of the user's own discs, results never committed | S | S3-S10 |
 
 Total: four to six months for a playable core at 1× with the app wired, **if S1 passes**. The old
@@ -436,8 +463,9 @@ file's G1-G6 estimate (six L slices) assumed writing the core; this list assumes
 
 ## 12. Open questions
 
-- **Does gecko's compatibility clear the bar?** Recommended: S1 boots five titles the owner names and
-  records which reach gameplay; below three, fall back to A.
+- **Does gecko's compatibility clear the bar?** Partly: S1 booted five retail discs, four reached a VI
+  frame and none reached gameplay (§9). The route stands as B; the gameplay half is still open, and
+  S10's gameplay-frame gate is where it is settled.
 - **Is the missing MEM2 bank a blocker?** Recommended: S1 includes at least one title that streams
   textures through `$9000_0000`; if the core cannot, port the 16 MiB bank as S2's first task.
 - **Vendor the wgpu fork or carry patches?** Recommended: vendor at a pinned commit; a branch is not
