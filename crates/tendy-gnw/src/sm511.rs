@@ -99,13 +99,12 @@ impl Melody {
         self.rd & 1 != 0
     }
 
-    /// PRE x: restart the sequencer at byte x. The note's own counters start over too, which is
-    /// what lets a program retrigger the same note.
+    /// PRE x: restart the sequencer at byte x. MAME resets the sequencer's place and its step
+    /// counter but leaves the duty phase alone (`sm510op.cpp`'s `op_pre`), so a retriggered note
+    /// keeps the tone running instead of clicking.
     pub(crate) fn preset(&mut self, address: u8) {
         self.address = address;
         self.step_count = 0;
-        self.duty_count = 0;
-        self.duty_index = 0;
     }
 
     /// SME: output on.
