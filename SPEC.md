@@ -8,9 +8,14 @@ correction governs; this file is amended only when the owner asks for it.
 
 ## 1. What TendyEmu is
 
-One desktop application that plays Game Boy, Game Boy Color, Super Game Boy, Game Boy Advance,
-NES, Super NES and Nintendo 64 games. The user opens a file; TendyEmu reads it, picks the right
-emulator core, and runs it. There is no "choose your system" step.
+One desktop application that plays the five systems it ships today, plus Virtual Boy, Game & Watch,
+Pokemon Mini, Nintendo DS and GameCube, and the Sufami Turbo, Satellaview, e-Reader and 64DD
+add-ons on their host cores. The user opens a file; TendyEmu reads it, picks the right emulator
+core, and runs it. There is no "choose your system" step.
+
+The additions above ship in two releases: Virtual Boy, Game & Watch, Pokemon Mini and the four
+add-ons first, then Nintendo DS and GameCube. GameCube is gated on its GC.S1 speed spike; if it
+fails, the other eight systems ship.
 
 TendyEmu is built by merging three existing Rust emulators that already share one front-end design
 (same windowing, audio, file-picker and archive libraries, same menu shape):
@@ -54,7 +59,13 @@ history**: code is imported into it file by file, cleaned of local paths and int
 | NES / Famicom | `.nes` `.unf` `.unif` `.fds` `.qd` `.nsf` | NSF opens the music player |
 | Super NES | `.sfc` `.smc` `.swc` `.fig` | coprocessor boards are refused by name, as today |
 | Nintendo 64 | `.z64` `.v64` `.n64` `.rom` | byte order normalised on load; 4 or 8 MiB RDRAM |
-| any of the above | `.zip` `.7z` | the first entry that detects as a ROM is opened |
+| Virtual Boy | `.vb` `.vboy` | stereo presentation, no firmware |
+| Game & Watch | `.gnw` | raw MCU dump, user supplied; six models in v1 |
+| Pokemon Mini | `.min` | FreeBIOS ships; `.minc` refused |
+| Nintendo DS | `.nds` `.srl` | DS mode; DSi is a later phase |
+| GameCube | `.iso` `.gcm` `.rvz` | Wii refused by name; IPL optional |
+| add-ons | — | Sufami Turbo and Satellaview on Super NES, e-Reader on GBA, 64DD on N64 (`.ndd` `.d64` disks); base cartridge, BS-X BIOS and 64DD IPL are user supplied |
+| any of the above | `.zip` `.7z` | the first entry that detects as a ROM is opened; entry cap is per extension (§4) |
 
 Soft patches (`.ips`, `.bps`, `.ups`) next to the ROM keep working for the cores that support them
 today, and become shared across cores in a later issue.
@@ -68,7 +79,9 @@ answer or a refusal out. It is the most-tested piece of the app.
 
 1. **Archive.** `.zip` / `.7z`: walk entries in archive order; take the first entry whose extension
    is a known ROM type; if none, the first entry whose header (step 2) matches. Directories and
-   non-ROM files are skipped. No match → refusal "no ROM inside <archive>".
+   non-ROM files are skipped. Entry cap by extension: `.nds` / `.srl` 512 MiB, `.ndd` / `.d64`
+   72 MiB, every other ROM type 64 MiB; `.iso` / `.gcm` / `.rvz` are refused inside an archive —
+   open the file directly. No match → refusal "no ROM inside <archive>".
 2. **Header signature (decides when present).**
 
    | check | offset | value | result |
@@ -80,17 +93,36 @@ answer or a refusal out. It is the most-tested piece of the app.
    | NSF | `$0000` | "NESM" `1A` | NES music player |
    | GBA | `$0004`-`$009F` + `$00B2` | Nintendo logo + fixed `96h` | GBA |
    | Game Boy | `$0104`-`$0133` | Nintendo logo | GB; `$0143` bit 7 → Colour-capable, `$0146` = `03h` → SGB-capable |
+   | DS | `$015C` | `CF 56` at `$015C`, CRC-16/XMODEM of `$000`-`$15D` at `$015E` | DS |
    | N64 big-endian | `$0000` | `80 37 12 40` | N64, native order |
    | N64 byteswapped | `$0000` | `37 80 40 12` | N64, swap 16-bit pairs |
    | N64 little-endian | `$0000` | `40 12 37 80` | N64, reverse each word |
+   | Wii | `$0018` | `5D 1C 9E A3` | **refused**, named as Wii |
+   | GameCube | `$001C` | `C2 33 9F 3D` | GameCube |
+   | 64DD | `$0000` | exactly 0x3DEC800 or 0x435B0C0 bytes; or a `.d64` region word | 64DD disk (`.ndd` `.d64`) |
+   | Pokemon Mini | `$2100` | `MN` or `PM`, plausible reset entry, size above `$2100` | Pokemon Mini |
+   | Sufami Turbo | `$0000` | bytes 0-13 = `BANDAI SFC-ADX` | Super NES, mini cartridge |
+   | Satellaview | SNES header | scoring SNES header with `$1A` = `$33` | Super NES, data pack |
    | SNES | `$7FC0` / `$FFC0` / `$40FFC0` (+`$200` when size mod 1024 = 512, a copier header) | internal header scores above the threshold the current SNES loader uses | SNES (LoROM / HiROM / ExHiROM) |
+   | Virtual Boy | trailing header | power-of-two size, 1 KiB-16 MiB, ASCII maker and game codes | Virtual Boy |
 
    The N64 matcher compares the first three bytes: byte `$00` is a reserved constant and bytes
    `$01`–`$03` carry the PI BSD DOM1 configuration with latency in `$03`, which varies between dumps.
-   The SNES row has no magic number, so it runs **after** every magic-number row and only accepts a
-   header that scores, using the SNES core's existing scoring code unchanged.
+   The Satellaview row uses the same SNES scoring code and accepts only when the header scores and
+   `$1A` is `33h`; the SNES row has no magic number either, so both run **after** every magic-number
+   row, and the SNES row accepts only a header that scores.
+
+   The DS row sits after Game Boy and before N64 because its logo is at `$0C0`, outside the GBA
+   window. The Virtual Boy row sits after the SNES scorer because its evidence is structural: a
+   1 MiB SNES ROM is also a power of two, but a real Virtual Boy image cannot score as SNES; a `.vb`
+   file that fails the probe still opens by extension as "Virtual Boy (header not recognised)".
+   Wii is the one refusal by signature: `refused: <file> is a Wii disc; TendyEmu does not play Wii`.
 3. **Extension fallback** — only when no signature matched (some Game Boy homebrew and test ROMs
-   omit the logo; raw `.qd` images). The table in §3 maps extensions to cores.
+   omit the logo; raw `.qd` images; Game & Watch, whose raw dumps have no header). The table in §3
+   maps extensions to cores; `.gnw` opens at 1,856, 2,048 or 4,096 bytes, its CRC names the model,
+   and an unknown CRC opens the model picker. Five extensions are refused with a one-line reason:
+   `.minc` (a Pokemon Mini colour map), `.app` (a DSiWare title), and `.wia` `.ciso` `.gcz` (older
+   GameCube containers — convert to `.iso` or `.rvz`).
 4. **Conflict.** If the signature says one system and the extension another, the **signature wins**
    and the status bar says so once ("file named .smc is a Game Boy ROM — opened as Game Boy").
 5. **Nothing matched** → refusal screen: `refused: not a recognised ROM (<file>)`. Never guessed.
@@ -184,9 +216,9 @@ is post-v0.1 work, one issue per feature.
 
 ## 10. Out of scope for v0.1
 
-New systems; netplay; libretro core; web (WASM) and mobile builds; Lua scripting; localisation; SNES
-coprocessors (DSP-n, SA-1, Super FX, S-DD1, CX4, ST01x, OBC1, SPC7110) and MSU-1. Each is an issue
-in the Backlog milestone so it is not forgotten.
+DSi, Wii and later consoles; netplay; libretro core; web (WASM) and mobile builds; Lua scripting;
+localisation; SNES coprocessors (DSP-n, SA-1, Super FX, S-DD1, CX4, ST01x, OBC1, SPC7110) and
+MSU-1. Each is an issue in the Backlog milestone so it is not forgotten.
 
 ## 11. Decisions taken in this spec (change any before approving)
 
