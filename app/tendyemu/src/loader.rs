@@ -381,12 +381,15 @@ pub fn build_with(
             }
             Box::new(machine)
         }
+        SystemKind::Nds => {
+            let machine = tendy_nds::Nds::new(rom).map_err(refused)?;
+            Box::new(machine)
+        }
         // The new systems are recognised by F2's detection but have no core yet; this is the
         // clean "not built yet" line the brief asks for, not a crash.
         SystemKind::VirtualBoy
         | SystemKind::GameAndWatch
         | SystemKind::PokemonMini
-        | SystemKind::Nds
         | SystemKind::Gc => {
             return Err(refused(format!(
                 "{} is not built yet",

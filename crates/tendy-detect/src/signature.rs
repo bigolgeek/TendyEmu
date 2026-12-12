@@ -256,11 +256,11 @@ fn nds_probe(bytes: &[u8]) -> Option<Result<Match, SigRefusal>> {
     if bytes.len() < 0x160 {
         return None;
     }
-    if u16::from_le_bytes([bytes[0x15C], bytes[0x15D]]) != 0xCF56 {
+    if u16::from_le_bytes([bytes[0x15C], bytes[0x15D]]) != tendy_nds::header::LOGO_CHECKSUM {
         return None;
     }
     let header_crc = u16::from_le_bytes([bytes[0x15E], bytes[0x15F]]);
-    if crc16_xmodem(&bytes[..0x15E]) != header_crc {
+    if tendy_nds::header::crc16(&bytes[..0x15E]) != header_crc {
         return None;
     }
     // From here the file is a DS cartridge; refuse rather than let the scorer look at it.
@@ -282,22 +282,6 @@ fn nds_probe(bytes: &[u8]) -> Option<Result<Match, SigRefusal>> {
         }
     }
     Some(Ok(matched(SystemKind::Nds, Format::Nds)))
-}
-
-/// CRC-16/XMODEM: polynomial `$1021`, initial value `$FFFF` (`05-ds.md` §3.1).
-fn crc16_xmodem(bytes: &[u8]) -> u16 {
-    let mut crc = 0xFFFFu16;
-    for &byte in bytes {
-        crc ^= u16::from(byte) << 8;
-        for _ in 0..8 {
-            crc = if crc & 0x8000 != 0 {
-                (crc << 1) ^ 0x1021
-            } else {
-                crc << 1
-            };
-        }
-    }
-    crc
 }
 
 fn le_u32(bytes: &[u8], at: usize) -> usize {
