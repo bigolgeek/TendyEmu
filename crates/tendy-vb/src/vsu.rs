@@ -823,6 +823,14 @@ mod tests {
         }
     }
 
+    /// Whether channel 5's sweep or modulation is still on, inside its private variant.
+    fn sweep_enabled(channel: &super::ChannelType) -> bool {
+        match channel {
+            super::ChannelType::PcmCh5 { sweep, .. } => sweep.enable,
+            _ => unreachable!("channel 5 is the sweeping one"),
+        }
+    }
+
     /// A channel's block, at its offset in the window: `0x400` for channel 1, `0x40` apart.
     fn channel_block(index: usize) -> usize {
         0x400 + index * 0x40
@@ -943,6 +951,61 @@ mod tests {
 
         vsu.step(SWEEP_SLOW_CYCLES);
         assert_eq!(vsu.channels[4].frequency(), 0x204);
+    }
+
+    #[test]
+    fn a_sweep_past_2047_stops_the_channel() {
+        let mut vsu = Vsu::new();
+        let block = channel_block(4);
+
+        // Playing at 0x400 and sweeping up by its own half: 0x600 is still 11 bits, and the step
+        // after it is 0x900, which is not.
+        vsu.set_u8(block, 0x80);
+        vsu.set_u8(block + 0x8, 0x00);
+        vsu.set_u8(block + 0xC, 0x04);
+        vsu.set_u8(block + 0x14, 0x40);
+        vsu.set_u8(block + 0x1C, 0x99);
+
+        vsu.step(SWEEP_SLOW_CYCLES);
+
+        assert!(vsu.channels[4].channel().enable_playback);
+        assert_eq!(vsu.channels[4].frequency(), 0x400);
+
+        // The next interval latches 0x600 and sweeps by its own half past 0x7FF: the channel
+        // stops at 0x600, and the frequency does not wrap.
+        vsu.step(SWEEP_SLOW_CYCLES);
+
+        assert!(!vsu.channels[4].channel().enable_playback);
+        assert_eq!(vsu.channels[4].frequency(), 0x600);
+    }
+
+    #[test]
+    fn modulation_without_the_loop_stops_at_the_end_of_the_ram() {
+        let mut vsu = Vsu::new();
+        let block = channel_block(4);
+
+        for index in 0..32 {
+            vsu.set_u8(0x280 + index * 4, 1);
+        }
+
+        vsu.set_u8(block, 0x80);
+        vsu.set_u8(block + 0x8, 0x00);
+        vsu.set_u8(block + 0xC, 0x00);
+        // Modulate, no loop, enabled.
+        vsu.set_u8(block + 0x14, 0x50);
+        vsu.set_u8(block + 0x1C, 0x91);
+
+        // One interval per byte of the RAM, then the sweep switches itself off.
+        for _ in 0..32 {
+            vsu.step(SWEEP_SLOW_CYCLES);
+        }
+
+        assert!(!sweep_enabled(&vsu.channels[4]));
+
+        let frequency = vsu.channels[4].frequency();
+        vsu.step(SWEEP_SLOW_CYCLES);
+
+        assert_eq!(vsu.channels[4].frequency(), frequency);
     }
 
     #[test]

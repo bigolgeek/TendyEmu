@@ -35,3 +35,6 @@ crates/tendy-gnw/src/sm5a.rs | ported | MAME | BSD-3-Clause | f34f02505e32c1993c
 # The V810's on-chip timer and the hardware register block's timer decode.
 crates/tendy-vb/src/timer.rs | ported | VirtualFriend | MIT | c6e312a929232e21e470c607071e81d15ef4ac9d | virtualfriend/src/
 crates/tendy-vb/src/hardware.rs | ported | VirtualFriend | MIT | c6e312a929232e21e470c607071e81d15ef4ac9d | virtualfriend/src/
+# The VSU: the six channels, the waveform and modulation RAM, the envelope, the sweep and noise,
+# and the mixer that resamples the unit's 41.7 kHz to the front end's rate.
+crates/tendy-vb/src/vsu.rs | ported | VirtualFriend | MIT | c6e312a929232e21e470c607071e81d15ef4ac9d | virtualfriend/src/vsu/
