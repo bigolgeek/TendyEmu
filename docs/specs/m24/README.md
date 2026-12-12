@@ -53,75 +53,75 @@ unit: weeks for VB/G&W/PM/DS, M/L for the GameCube, S for the add-ons.
 
 | id | slice | depends on | size | issue |
 |---|---|---|---|---|
-| F1 | core contract | — | 1 | TBD |
-| F2 | detect skeleton | F1 | 1 | TBD |
-| F3 | pictures, input, storage | F1 | 1 | TBD |
-| F4 | scrub gate: `PORTED` | F1 | 1 | TBD |
-| F5 | licence script, notices | F4 | 1 | TBD |
-| F6 | app sweep, docs | all | 2 | TBD |
-| A1 | Sufami header, bank map | — | S | TBD |
-| A2 | Sufami SRAM, saves | A1 | S | TBD |
-| A3 | Sufami detection, refusals | A1 | S | TBD |
-| A4 | Sufami base cartridge | A1, A3 | S | TBD |
-| B1 | Satellaview MCC, memories | — | S | TBD |
-| B2 | Satellaview BIOS boot | B1 | S | TBD |
-| B3 | Satellaview pack, saves | B1 | S | TBD |
-| B4 | Satellaview registers, detection | B2 | S | TBD |
-| C1 | e-Reader sensor, DMA | — | S | TBD |
-| C2 | e-Reader dot grid | C1 | S | TBD |
-| C3 | e-Reader flash, `scan_card` | C1 | S | TBD |
-| C4 | e-Reader 1200 DPI spike | C2 | S | TBD |
-| D1 | 64DD geometry, formats | — | S | TBD |
-| D2 | 64DD ASIC, mecha | D1 | S | TBD |
-| D3 | 64DD IPL boot | D2 | S | TBD |
-| D4 | 64DD write-back, saves | D1, D3 | S | TBD |
-| VB.S1 | detection, header | — | 1 | TBD |
-| VB.S2 | V810 interpreter | VB.S1 | 2 | TBD |
-| VB.S3 | bus, WRAM, timer | VB.S2 | 1-2 | TBD |
-| VB.S4 | VIP buffers, maps | VB.S3 | 2 | TBD |
-| VB.S5 | objects, column table | VB.S4 | 1-2 | TBD |
-| VB.S6 | stereo presentation | VB.S4 | 1 | TBD |
-| VB.S7 | VSU, resampling | VB.S3 | 1-2 | TBD |
-| VB.S8 | pad, cart RAM | VB.S2 | 1 | TBD |
-| VB.S9 | states, rewind | VB.S6, VB.S8 | 1 | TBD |
-| VB.S10 | app integration | VB.S9 | 1 | TBD |
-| GW.S1 | `.gnw` detection, CRC | — | 1 | TBD |
-| GW.S2 | SM5A core, LCD | GW.S1 | 2 | TBD |
-| GW.S3 | segment renderer | GW.S2 | 1-2 | TBD |
-| GW.S4 | SM510, Donkey Kong | GW.S3 | 2 | TBD |
-| GW.S5 | states, app | GW.S4 | 1 | TBD |
-| GW.S6 | SM511 melody | GW.S4 | 1-2 | TBD |
-| PM.S1 | `.min` detection | — | 1 | TBD |
-| PM.S2 | S1C88 interpreter | PM.S1 | 2 | TBD |
-| PM.S3 | memory map, FreeBIOS | PM.S2 | 1-2 | TBD |
-| PM.S4 | PRC, LCD | PM.S3 | 2 | TBD |
-| PM.S5 | timers, RTC | PM.S2 | 1-2 | TBD |
-| PM.S6 | keys, shake | PM.S2 | 1 | TBD |
-| PM.S7 | PWM audio | PM.S3 | 1 | TBD |
-| PM.S8 | EEPROM, saves | PM.S2 | 1 | TBD |
-| PM.S9 | states, app | PM.S4, PM.S8 | 1 | TBD |
-| DS.S1 | `tendy-arm` core | — | 2 | TBD |
-| DS.S2 | skeleton, direct boot | DS.S1 | 1.5 | TBD |
-| DS.S3 | memory, DMA, IRQ | DS.S2 | 2 | TBD |
-| DS.S4 | cart, SPI, touch | DS.S3 | 1.5 | TBD |
-| DS.S5 | 2D engines | DS.S3 | 1.5 | TBD |
-| DS.S6 | 3D geometry | DS.S5 | 1.5 | TBD |
-| DS.S7 | 3D rasterizer | DS.S6 | 1.5 | TBD |
-| DS.S8 | sound, microphone | DS.S3 | 1 | TBD |
-| DS.S9 | split, layouts, states | DS.S4, DS.S5, DS.S8 | 1.5 | TBD |
-| DS.S10 | accuracy, perf gate | DS.S7, DS.S9 | 1.5 | TBD |
-| DS.S11 | DSi mode | DS.S10 | 2 | TBD |
-| GC.S1 | feasibility spike | — | M | TBD |
-| GC.S2 | `GcMachine` | GC.S1 | L | TBD |
-| GC.S3 | detection, loader | GC.S2 | M | TBD |
-| GC.S4 | disc images | GC.S3 | M | TBD |
-| GC.S5 | memory cards | GC.S2 | M | TBD |
-| GC.S6 | four pads | GC.S2 | M | TBD |
-| GC.S7 | audio | GC.S2 | M | TBD |
-| GC.S8 | present path | GC.S2 | M | TBD |
-| GC.S9 | IPL, boot menu | GC.S3 | S | TBD |
-| GC.S10 | states, multi-disc | GC.S2, GC.S5 | M | TBD |
-| GC.S11 | front end | GC.S3-GC.S10 | S | TBD |
+| F1 | core contract | — | 1 | #188 |
+| F2 | detect skeleton | F1 | 1 | #189 |
+| F3 | pictures, input, storage | F1 | 1 | #190 |
+| F4 | scrub gate: `PORTED` | F1 | 1 | #191 |
+| F5 | licence script, notices | F4 | 1 | #192 |
+| F6 | app sweep, docs | all | 2 | #193 |
+| A1 | Sufami header, bank map | — | S | #194 |
+| A2 | Sufami SRAM, saves | A1 | S | #195 |
+| A3 | Sufami detection, refusals | A1 | S | #196 |
+| A4 | Sufami base cartridge | A1, A3 | S | #197 |
+| B1 | Satellaview MCC, memories | — | S | #198 |
+| B2 | Satellaview BIOS boot | B1 | S | #199 |
+| B3 | Satellaview pack, saves | B1 | S | #200 |
+| B4 | Satellaview registers, detection | B2 | S | #201 |
+| C1 | e-Reader sensor, DMA | — | S | #202 |
+| C2 | e-Reader dot grid | C1 | S | #203 |
+| C3 | e-Reader flash, `scan_card` | C1 | S | #204 |
+| C4 | e-Reader 1200 DPI spike | C2 | S | #205 |
+| D1 | 64DD geometry, formats | — | S | #206 |
+| D2 | 64DD ASIC, mecha | D1 | S | #207 |
+| D3 | 64DD IPL boot | D2 | S | #208 |
+| D4 | 64DD write-back, saves | D1, D3 | S | #209 |
+| VB.S1 | detection, header | — | 1 | #210 |
+| VB.S2 | V810 interpreter | VB.S1 | 2 | #211 |
+| VB.S3 | bus, WRAM, timer | VB.S2 | 1-2 | #212 |
+| VB.S4 | VIP buffers, maps | VB.S3 | 2 | #213 |
+| VB.S5 | objects, column table | VB.S4 | 1-2 | #214 |
+| VB.S6 | stereo presentation | VB.S4 | 1 | #215 |
+| VB.S7 | VSU, resampling | VB.S3 | 1-2 | #216 |
+| VB.S8 | pad, cart RAM | VB.S2 | 1 | #217 |
+| VB.S9 | states, rewind | VB.S6, VB.S8 | 1 | #218 |
+| VB.S10 | app integration | VB.S9 | 1 | #219 |
+| GW.S1 | `.gnw` detection, CRC | — | 1 | #220 |
+| GW.S2 | SM5A core, LCD | GW.S1 | 2 | #221 |
+| GW.S3 | segment renderer | GW.S2 | 1-2 | #222 |
+| GW.S4 | SM510, Donkey Kong | GW.S3 | 2 | #223 |
+| GW.S5 | states, app | GW.S4 | 1 | #224 |
+| GW.S6 | SM511 melody | GW.S4 | 1-2 | #225 |
+| PM.S1 | `.min` detection | — | 1 | #226 |
+| PM.S2 | S1C88 interpreter | PM.S1 | 2 | #227 |
+| PM.S3 | memory map, FreeBIOS | PM.S2 | 1-2 | #228 |
+| PM.S4 | PRC, LCD | PM.S3 | 2 | #229 |
+| PM.S5 | timers, RTC | PM.S2 | 1-2 | #230 |
+| PM.S6 | keys, shake | PM.S2 | 1 | #231 |
+| PM.S7 | PWM audio | PM.S3 | 1 | #232 |
+| PM.S8 | EEPROM, saves | PM.S2 | 1 | #233 |
+| PM.S9 | states, app | PM.S4, PM.S8 | 1 | #234 |
+| DS.S1 | `tendy-arm` core | — | 2 | #235 |
+| DS.S2 | skeleton, direct boot | DS.S1 | 1.5 | #236 |
+| DS.S3 | memory, DMA, IRQ | DS.S2 | 2 | #237 |
+| DS.S4 | cart, SPI, touch | DS.S3 | 1.5 | #238 |
+| DS.S5 | 2D engines | DS.S3 | 1.5 | #239 |
+| DS.S6 | 3D geometry | DS.S5 | 1.5 | #240 |
+| DS.S7 | 3D rasterizer | DS.S6 | 1.5 | #241 |
+| DS.S8 | sound, microphone | DS.S3 | 1 | #242 |
+| DS.S9 | split, layouts, states | DS.S4, DS.S5, DS.S8 | 1.5 | #243 |
+| DS.S10 | accuracy, perf gate | DS.S7, DS.S9 | 1.5 | #244 |
+| DS.S11 | DSi mode | DS.S10 | 2 | #245 |
+| GC.S1 | feasibility spike | — | M | #246 |
+| GC.S2 | `GcMachine` | GC.S1 | L | #247 |
+| GC.S3 | detection, loader | GC.S2 | M | #248 |
+| GC.S4 | disc images | GC.S3 | M | #249 |
+| GC.S5 | memory cards | GC.S2 | M | #250 |
+| GC.S6 | four pads | GC.S2 | M | #251 |
+| GC.S7 | audio | GC.S2 | M | #252 |
+| GC.S8 | present path | GC.S2 | M | #253 |
+| GC.S9 | IPL, boot menu | GC.S3 | S | #254 |
+| GC.S10 | states, multi-disc | GC.S2, GC.S5 | M | #255 |
+| GC.S11 | front end | GC.S3-GC.S10 | S | #256 |
 
 Totals as the files price them: add-ons 16 slices, all S; VB 12-15 weeks; G&W 8-10; Pokemon
 Mini 11-13; DS 15.5 (17.5 with DSi); GameCube four to six months if GC.S1 passes. Eight to
