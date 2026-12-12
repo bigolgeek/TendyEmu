@@ -1021,6 +1021,39 @@ mod streamed {
         let _ = std::fs::remove_file(&path);
     }
 
+    /// `06-gamecube.md` §8, S4: a disc at retail size opens from its file. The file is sparse — only
+    /// the disc's own prefix is written — so this costs no disk, and the boot still reads a few
+    /// kilobytes of it.
+    #[test]
+    fn a_retail_size_image_opens_without_being_read() {
+        const RETAIL: u64 = 1_459_978_240; // a 1.4 GB GameCube disc
+        let disc = synth::build_disc(&synth::build_dol(&synth::boot_program(), &[]));
+        let path = temp_disc("retail", &disc);
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .expect("the disc file is writable");
+        file.set_len(RETAIL).expect("the image's length");
+        drop(file);
+
+        let mut machine = GcMachine::open_with_cpu(&path, Cpu::Interpreter)
+            .expect("the disc opens from its file");
+        let booted = bytes_read(&machine);
+        assert!(
+            booted < 64 * 1024,
+            "the boot read {booted} bytes of a {RETAIL} byte image"
+        );
+        assert_eq!(machine.disc.id, *b"GSPE01");
+
+        for _ in 0..64 {
+            machine.core.emu.step();
+        }
+        assert_eq!(machine.core.emu.gekko.gprs[3], synth::EXPECTED_R3);
+
+        drop(machine);
+        let _ = std::fs::remove_file(&path);
+    }
+
     /// `06-gamecube.md` §8, S4: the file table of a streamed image is read, and a boot whose
     /// main-executable field names nothing usable finds its DOL there. The header points at a DOL
     /// header with no entry point, so only the table's `boot.dol` can run.
