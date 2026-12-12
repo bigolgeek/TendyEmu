@@ -222,6 +222,10 @@ fn zip_and_sevenz_detect_n64_by_extension_and_signature() {
     }
 }
 
+/// One row of the refused-media test: entry name, bytes, and the refusal it must produce from
+/// (entry name, archive name).
+type RefusedRow = (&'static str, Vec<u8>, fn(&str, &str) -> Refusal);
+
 #[test]
 fn zip_and_sevenz_surface_refused_media() {
     let mut wii = vec![0x00; 0x20];
@@ -230,7 +234,7 @@ fn zip_and_sevenz_surface_refused_media() {
     short_n64[0..4].copy_from_slice(&[0x80, 0x37, 0x12, 0x40]);
 
     // Each row's refusal: the disc line names the archive, the media lines name the entry.
-    let rows: [(&str, Vec<u8>, fn(&str, &str) -> Refusal); 4] = [
+    let rows: [RefusedRow; 4] = [
         ("disc.iso", vec![0x00; 0x20], |_, archive| {
             Refusal::disc_in_archive(archive)
         }),
