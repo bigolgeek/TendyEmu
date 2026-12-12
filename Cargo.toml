@@ -21,6 +21,7 @@ tendy-nes = { path = "crates/tendy-nes" }
 tendy-snes = { path = "crates/tendy-snes" }
 tendy-n64 = { path = "crates/tendy-n64" }
 tendy-gnw = { path = "crates/tendy-gnw" }
+tendy-pm = { path = "crates/tendy-pm" }
 cpal = "0.18"
 libm = "0.2"
 macroquad = "0.4"

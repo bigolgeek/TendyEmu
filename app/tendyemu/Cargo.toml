@@ -21,3 +21,5 @@ png.workspace = true
 # #59: the PlayChoice-10 tests build a set's zip in memory, the way a dump arrives.
 [dev-dependencies]
 zip.workspace = true
+# #233: the Pokemon Mini EEPROM's battery goes through this crate's own save path.
+tendy-pm.workspace = true

@@ -1100,6 +1100,7 @@ dependencies = [
  "tendy-gba",
  "tendy-n64",
  "tendy-nes",
+ "tendy-pm",
  "tendy-snes",
  "tendy-spc",
  "zip",
