@@ -19,12 +19,14 @@
 
 //! The PRC, the programmable refresh controller, and the picture it composes.
 //!
-//! The PRC is a small video chip with its own clock: a 24-bit counter in 8.24 fixed point runs at
-//! 855 ticks per sample, 16,777,216 ticks per frame, and is fed the cycles the CPU just ran. Each
-//! frame it crosses three marks. At `$18` it composes an image into RAM (the tile map, then the
-//! sprites); at `$39` it copies that image into the LCD controller; at `$42` the frame ends, it
+//! The PRC is a small video chip with its own clock: a 32-bit counter in 8.24 fixed point
+//! advances 16,777,216 ticks per sample, a sample is 855 CPU cycles (so the counter adds 19,622
+//! per cycle), and a frame is 65 samples — about 55,576 cycles, or 71.97 Hz on the 4 MHz clock.
+//! Each frame it crosses three marks. At `$18` it composes an image into RAM (the tile map, then
+//! the sprites); at `$39` it copies that image into the LCD controller; at `$42` the frame ends, it
 //! raises the frame interrupt and the screen refreshes. A rate divider (`$81`) lets a game compose
-//! every second, third, ... frame and show the same picture in between.
+//! every second, third, fourth, sixth, eighth, ninth or twelfth frame and show the same picture in
+//! between.
 //!
 //! The composed image is not a private buffer: it is the first 768 bytes of RAM, eight pages of 96
 //! columns with one bit per pixel, bit `y & 7` of byte `(y >> 3) * 96 + x`. A game that wants to
@@ -47,13 +49,14 @@ pub const SPRITE_TABLE: u32 = 0x1300;
 /// The sprite table ends, and the tile map begins, here.
 pub const TILE_MAP: u32 = SPRITE_TABLE + 24 * 4;
 
-/// Ticks of the frame counter per CPU cycle: 16,777,216 / 855, as upstream truncates it.
+/// Ticks of the frame counter per CPU cycle: upstream computes `(16,777,216 + 427) / 855`, which
+/// is 19,622 — one sample period per 855 cycles.
 const TIMER_INC: u32 = 16_777_216 / 855;
 /// The counter's top byte at which the tile map and sprites are composed.
 const MARK_RENDER: u32 = 0x1800_0000;
 /// The counter's top byte at which the frame is copied into the LCD.
 const MARK_COPY: u32 = 0x3900_0000;
-/// The counter at which the frame ends, the screen refreshes and the CPU is let go.
+/// The counter at which the frame ends, the screen refreshes and the divider interrupt fires.
 const MARK_END: i32 = 0x4200_0000;
 /// Where the counter restarts: one tick above zero, so a frame is always longer than zero.
 const COUNT_START: i32 = 0x0100_0000;
