@@ -293,12 +293,9 @@ impl Machine for GcMachine {
     }
 
     fn save_state(&mut self) -> Vec<u8> {
-        match self.core.emu.save_state() {
-            Ok(blob) => blob,
-            // The core packs with zstd into memory; a failure here is an allocation error, and an
-            // empty blob is what the app already treats as "no state was written".
-            Err(_) => Vec::new(),
-        }
+        // The core packs with zstd into memory; a failure here is an allocation error, and an
+        // empty blob is what the app already treats as "no state was written".
+        self.core.emu.save_state().unwrap_or_default()
     }
 
     fn load_state(&mut self, blob: &[u8]) -> Result<(), StateRefusal> {
