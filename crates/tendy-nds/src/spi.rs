@@ -341,6 +341,8 @@ mod tests {
         for byte in [0x00, 0x00, 0x20] {
             spi.write_data(byte);
         }
+        // The fourth write is the one that clocks the byte at the address out.
+        spi.write_data(0);
         assert_eq!(spi.read_data(), 0xC0, "byte $20 of the header");
         spi.write_data(0);
         assert_eq!(spi.read_data(), 0x3F);

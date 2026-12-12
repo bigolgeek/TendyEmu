@@ -141,11 +141,13 @@ fn table() -> &'static [(u32, u8)] {
 }
 
 /// The third column, which is either a number or one of the `NDS_BACKUP_*` names (the file uses
-/// the name for one row).
+/// the name for one row). `$FFFFFFFF` is the table's "no entry" marker and reads as an unknown
+/// kind; so does any kind above the ones [`Chip::from_table`] knows.
 fn parse_kind(field: &str) -> Option<u8> {
     let field = field.trim().trim_end_matches('}').trim();
     if let Some(hex) = field.strip_prefix("0x") {
-        return u8::from_str_radix(hex, 16).ok();
+        let kind = u32::from_str_radix(hex, 16).ok()?;
+        return Some(u8::try_from(kind).unwrap_or(u8::MAX));
     }
     Some(match field {
         "NDS_BACKUP_NONE" => 0,
@@ -223,9 +225,15 @@ mod tests {
             Chip::Fram32K,
         ];
         for chip in chips {
+            // The two 8 KiB parts answer the same commands and a battery file is just its
+            // length, so both read back as the EEPROM (§5).
+            let round_trip = match chip {
+                Chip::Fram8K => Chip::Eeprom8K,
+                chip => chip,
+            };
             assert_eq!(
                 Chip::from_bytes(chip.bytes()),
-                Some(chip),
+                Some(round_trip),
                 "{} round-trips through its battery length",
                 chip.label()
             );

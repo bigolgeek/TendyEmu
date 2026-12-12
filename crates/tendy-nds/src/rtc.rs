@@ -72,11 +72,14 @@ impl Rtc {
         Rtc::default()
     }
 
-    /// Read the byte at `$04000138`: the latched bits, plus the wires the caller can see. A wire
-    /// the CPU is driving (bits 4-6 set) reads back as 0 — it is an output, not an input.
+    /// Read the byte at `$04000138`: the latched bits, plus the wires the caller can see.
     pub fn read(&self) -> u8 {
+        // The chip drives SIO only while a read's data bits are clocked; otherwise the line is
+        // pulled high, and a level the CPU is driving reads back as itself.
+        let chip_drives = self.bits >= 8 && self.command & 1 != 0;
+        let idle = self.latch & 0x10 == 0 && !chip_drives;
         let sck = if self.latch & 0x20 != 0 { false } else { self.sck };
-        let sio = if self.latch & 0x10 != 0 { false } else { self.sio };
+        let sio = if idle { true } else { self.sio };
         self.latch | ((self.cs as u8) << 2) | ((sck as u8) << 1) | sio as u8
     }
 
@@ -288,17 +291,23 @@ fn civil_from_days(days: i64) -> (u32, u32, u32) {
 mod tests {
     use super::*;
 
-    /// Drive the three wires: chip select high, the clock at `sck`, and data at `sio` when it is
-    /// an output. Releasing SIO (`None`) is what lets a caller read a bit back.
-    fn drive(rtc: &mut Rtc, sck: bool, sio: Option<bool>) {
+    /// Drive the three wires: chip select high, the clock at `high`, and data at `sio` when it is
+    /// an output. Releasing SIO (`None`) is what lets a caller read a bit back. SCK is inverted
+    /// between the register bit and the wire, which is why a high clock is a clear bit.
+    fn drive(rtc: &mut Rtc, high: bool, sio: Option<bool>) {
         let mut value = 0x40 | 0x20 | 0x04; // CS and SCK are outputs, CS is high
-        if sck {
+        if !high {
             value |= 0x02;
         }
         if let Some(sio) = sio {
             value |= 0x10 | u8::from(sio);
         }
         rtc.write(value);
+    }
+
+    /// Drop the chip select, which ends the transfer and forgets the command.
+    fn deselect(rtc: &mut Rtc) {
+        rtc.write(0x40);
     }
 
     /// Clock one byte in, collecting the byte the chip hands back. The command byte goes out most
@@ -330,8 +339,8 @@ mod tests {
         drive(&mut rtc, false, Some(true)); // chip select, idle clock
         assert_eq!(
             transfer(&mut rtc, 0x65, true),
-            0,
-            "the command byte is write-only"
+            0xFF,
+            "the chip leaves SIO released while the command is clocked"
         );
         let mut bytes = [0u8; 7];
         for byte in &mut bytes {
@@ -352,7 +361,7 @@ mod tests {
         transfer(&mut rtc, 0x61, true); // read status 1
         transfer(&mut rtc, 0xFF, false);
         // Write status: reset (0) and 24-hour (bit 1).
-        drive(&mut rtc, false, Some(false)); // chip select low ends the read
+        deselect(&mut rtc);
         drive(&mut rtc, false, Some(true));
         transfer(&mut rtc, 0x60, true); // write status 1
         transfer(&mut rtc, 0x02, false);
@@ -364,10 +373,9 @@ mod tests {
         let mut rtc = Rtc::new();
         drive(&mut rtc, false, Some(true));
         transfer(&mut rtc, 0x65, true);
-        drive(&mut rtc, false, Some(false)); // chip select low
-        drive(&mut rtc, false, Some(true));
-        rtc.write(0x60); // CS high, all wires inputs
-        assert_eq!(rtc.bits, 0, "a new transaction starts at bit zero");
+        assert_eq!(rtc.command, 0x65);
+        deselect(&mut rtc);
+        assert_eq!(rtc.bits, 0, "a low chip select abandons the transfer");
         assert_eq!(rtc.command, 0);
     }
 }

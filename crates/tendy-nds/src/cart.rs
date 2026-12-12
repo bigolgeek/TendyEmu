@@ -724,57 +724,45 @@ fn next_mask(size: u32) -> u32 {
 mod tests {
     use super::*;
 
-    /// Put a byte on the save bus as one transfer with the chip select held.
-    fn save_write(cart: &mut Cart, byte: u8) {
-        cart.write_aux_spi_data(0, byte);
-    }
-
-    fn save_begin(cart: &mut Cart) {
-        cart.write_aux_spi_cnt(0, AUX_ENABLE | HOLD);
+    /// One AUX SPI sequence: the chip select is held for every byte but the last, as a game does,
+    /// and each write's reply is collected — for a read, the data comes back on the trailing bytes.
+    fn save_sequence(cart: &mut Cart, bytes: &[u8]) -> Vec<u8> {
+        let mut replies = Vec::with_capacity(bytes.len());
+        for (index, byte) in bytes.iter().enumerate() {
+            let hold = if index + 1 < bytes.len() { HOLD } else { 0 };
+            cart.write_aux_spi_cnt(0, AUX_ENABLE | hold);
+            cart.write_aux_spi_data(0, *byte);
+            replies.push(cart.read_aux_spi_data(0));
+        }
+        replies
     }
 
     #[test]
     fn an_eeprom_sequence_writes_then_reads_the_same_bytes() {
         let mut cart = Cart::empty();
         cart.set_chip(Chip::Eeprom64K, false);
-        save_begin(&mut cart);
         // Write $5A to $1234: command, address high, address low, data.
-        for byte in [0x02, 0x12, 0x34, 0x5A] {
-            save_write(&mut cart, byte);
-        }
+        save_sequence(&mut cart, &[0x02, 0x12, 0x34, 0x5A]);
         assert_eq!(cart.save[0x1234], 0x5A);
-        save_begin(&mut cart);
-        let mut read = Vec::new();
-        for byte in [0x03, 0x12, 0x34] {
-            save_write(&mut cart, byte);
-        }
-        for _ in 0..3 {
-            save_write(&mut cart, 0);
-            read.push(cart.read_aux_spi_data(0));
-        }
-        assert_eq!(read, [0x5A, 0xFF, 0xFF]);
+        // The read hands back bytes from $1234; the two after it were never written.
+        let replies = save_sequence(&mut cart, &[0x03, 0x12, 0x34, 0, 0, 0]);
+        assert_eq!(&replies[3..], &[0x5A, 0xFF, 0xFF]);
     }
 
     #[test]
     fn a_flash_probe_answers_for_an_infrared_cartridge() {
         let mut cart = Cart::empty();
-        cart.rom_code = u32::from_be_bytes(*b"IRAE");
+        cart.rom_code = u32::from_be_bytes(*b"IRAI");
         cart.set_chip(Chip::Flash512K, false);
-        save_begin(&mut cart);
-        for byte in [0x08, 0x00, 0x00, 0x00, 0x00] {
-            save_write(&mut cart, byte);
-        }
-        assert_eq!(cart.read_aux_spi_data(0), 0xAA);
+        let replies = save_sequence(&mut cart, &[0x08, 0x00, 0x00, 0x00]);
+        assert_eq!(replies[3], 0xAA, "the last character of the code is the IR flag");
     }
 
     #[test]
     fn an_unknown_cartridge_falls_back_to_a_guessed_eeprom() {
         let mut cart = Cart::empty();
         assert_eq!(cart.chip(), None);
-        save_begin(&mut cart);
-        save_write(&mut cart, 0x03);
-        save_write(&mut cart, 0x00);
-        save_write(&mut cart, 0x00);
+        save_sequence(&mut cart, &[0x03, 0x00, 0x00]);
         assert_eq!(cart.chip(), Some(Chip::Eeprom64K));
         assert_eq!(cart.storage_label().as_deref(), Some("EEPROM 64 KiB (guessed)"));
     }
@@ -783,10 +771,10 @@ mod tests {
     fn a_b7_block_serves_the_image_and_wraps_the_first_32k() {
         let mut image = vec![0u8; 0x1_0000];
         image[0x8000..0x8004].copy_from_slice(&[0x11, 0x22, 0x33, 0x44]);
+        image[0x8100..0x8104].copy_from_slice(&[0x55, 0x66, 0x77, 0x88]);
         let mut cart = Cart::new(image);
-        // B7 at address $8000, block size 4 (field 7): the first readable address. The command
-        // bytes sit reversed in ROMCMDOUT (`B7 00 00 80 00 00 00 00` big-endian), so the low word
-        // is $800000B7.
+        // B7 at address $8000, block size 4 (field 7): the first readable address. The low word
+        // holds the command byte then the address, big-endian, so $8000 is `800000B7`.
         cart.write_rom_cmd_out(0, false, 0x8000_00B7);
         cart.write_rom_cmd_out(0, true, 0);
         let started = cart.write_rom_ctrl(0, BLOCK_READY | (7 << 24));
@@ -798,14 +786,14 @@ mod tests {
         assert_eq!(word, 0x4433_2211);
         assert_eq!(requests.irq, 0, "one word of four does not finish the block");
 
-        // Address zero is redirected into the first 512 bytes of the main area, which this image
-        // does not have — the anti-piracy behaviour, in other words.
-        cart.write_rom_cmd_out(0, false, 0xB7);
+        // Address zero reads through the anti-piracy wrap: the first 32 KiB of the image is
+        // redirected into $8000's 512-byte window, and $100 lands on $8100's data.
+        cart.write_rom_cmd_out(0, false, 0x100_00B7);
         cart.write_rom_cmd_out(0, true, 0);
         cart.write_rom_ctrl(0, BLOCK_READY | (7 << 24));
         cart.tick(0, 20);
         let (word, _) = cart.read_data_in(0);
-        assert_eq!(word, 0xFFFF_FFFF);
+        assert_eq!(word, 0x8877_6655, "the first 32 KiB wraps into the $8000 window");
     }
 
     #[test]
