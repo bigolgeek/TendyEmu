@@ -352,6 +352,29 @@ pub fn build_with(
                 tendy_detect::signature::sufami_header(&rom).map_err(|why| why.to_string())?;
                 return Err(tendy_detect::Refusal::sufami_needs_base().to_string());
             }
+            // B4: a data pack is FLASH content, not a cartridge — it runs on the board the BS-X
+            // BIOS brings up, so the pack goes into that board's 1 MiB FLASH and the BIOS is the
+            // machine's ROM (01-addons §2.2, §2.4). Without a BIOS there is no board to run it
+            // on, and the line is the spec's.
+            if detected.format == Format::Bsx {
+                let bios = bsx_bios(&rom, sources.paths)?;
+                let mut cart = tendy_snes::cart::Cartridge::new(bios)
+                    .map_err(|why| refused(why.to_string()))?;
+                // A `$E5` image is the Satellaview board by construction (slice B2), so the pack
+                // always has a home; the load replaces the board's blank `$FF` pack.
+                if let Some(bsx) = cart.bsx.as_mut() {
+                    bsx.load_pack(&rom);
+                }
+                let mut machine = tendy_snes::SnesMachine::with_cartridge(cart);
+                let (port1, port2) = snes_ports(sources.paths);
+                if let Err(why) = machine.core.set_ports(port1, port2) {
+                    notice = Some(why.to_string());
+                }
+                return Ok(Built {
+                    machine: Box::new(machine),
+                    notice,
+                });
+            }
             let firmware = snes_firmware(&rom, sources.paths)?;
             let board = snes_board(&rom, sources.paths);
             let mut machine = tendy_snes::SnesMachine::with_board(rom, firmware.as_deref(), board)
@@ -509,6 +532,35 @@ fn snes_firmware(
         return Ok(None);
     }
     crate::firmware::load(paths, &word).map(Some)
+}
+
+/// The BS-X BIOS for a data pack, from the pack's own `firmware` setting (spec `01-addons.md` §2.2,
+/// §2.5).
+///
+/// A pack is FLASH content, not a cartridge: it runs on the board the BIOS brings up, so the BIOS
+/// is looked up per game exactly as a coprocessor's firmware is, and the emulator never ships one.
+/// Nothing set, `none`, or another image's word all leave the pack with no board to run on, so each
+/// answers with the spec's line — the one that names the setting to fix.
+fn bsx_bios(rom: &[u8], paths: Option<&crate::paths::Paths>) -> Result<Vec<u8>, String> {
+    let unavailable = || tendy_detect::Refusal::bsx_needs_bios().to_string();
+    let Some(paths) = paths else {
+        return Err(unavailable());
+    };
+    let Some(key) = tendy_snes::cart::rom_key(rom) else {
+        return Err(unavailable());
+    };
+    let config = crate::config::load(paths).config;
+    let word = crate::games::value(paths, SystemKind::Snes, key, "firmware")
+        .or_else(|| {
+            config
+                .value(SystemKind::Snes, "firmware")
+                .map(str::to_string)
+        })
+        .unwrap_or_default();
+    if word != crate::firmware::BSX_BIOS {
+        return Err(unavailable());
+    }
+    crate::firmware::load(paths, &word)
 }
 
 /// The board the settings force for this image, or `None` for the automatic pick (#46).
@@ -1053,6 +1105,106 @@ mod tests {
             Err(why) => why,
         };
         assert!(why.starts_with("refused: cannot apply "), "{why}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The BS-X BIOS, as the user supplies it: 1 MiB, a `$E5` header byte at `$7FD6`, and our own
+    /// 65816 stub — `LDA #$AA`, `STA $70:0000`, `BRA *` — so a frame proves the BIOS was the
+    /// machine's ROM. No Nintendo bytes anywhere.
+    fn bsx_bios() -> Vec<u8> {
+        let mut bios = vec![0xEAu8; 1 << 20];
+        bios[0x7FC0..0x7FD5].fill(b' ');
+        bios[0x7FC0..0x7FC9].copy_from_slice(b"TEST BIOS");
+        bios[0x7FD5] = 0x20; // the map byte: LoROM, slow
+        bios[0x7FD6] = 0xE5; // the board's own test
+        bios[0x7FFC..0x7FFE].copy_from_slice(&0x8000u16.to_le_bytes());
+        bios[..8].copy_from_slice(&[0xA9, 0xAA, 0x8F, 0x00, 0x00, 0x70, 0x80, 0xFE]);
+        bios
+    }
+
+    /// A 128 KiB data pack: a HiROM-shaped FLASH file whose header is at `$FFC0`, `$FFD8` = `$21`,
+    /// `$FFDA` = `$33`, and the pack's checksum over `$0000-$FFAF` at `$FFDC`/`$FFDE`
+    /// (spec `01-addons.md` §2.2, §2.7). Synthetic bytes only.
+    fn data_pack() -> Vec<u8> {
+        const AT: usize = 0xFFC0;
+        let mut pack: Vec<u8> = (0..0x2_0000)
+            .map(|i| (i as u8).wrapping_mul(7).wrapping_add(3))
+            .collect();
+        pack[AT..AT + 0x10].fill(b' ');
+        pack[AT..AT + 0x0A].copy_from_slice(b"TEST PACK ");
+        pack[AT + 0x10..AT + 0x14].fill(0xFF); // block allocation: a retail file
+        pack[AT + 0x16] = 0x12; // a date, where a cartridge would have its chipset
+        pack[AT + 0x18] = 0x21; // the map byte: HiROM
+        pack[AT + 0x1A] = 0x33; // fixed
+        let sum = tendy_snes::cart::bsx::pack_checksum(&pack, AT);
+        pack[AT + 0x1E..AT + 0x20].copy_from_slice(&sum.to_le_bytes());
+        pack[AT + 0x1C..AT + 0x1E].copy_from_slice(&(sum ^ 0xFFFF).to_le_bytes());
+        pack
+    }
+
+    /// Spec `01-addons.md` §2.2/§2.4/§2.7: a data pack with no BS-X BIOS is refused with the
+    /// spec's own line, and with `firmware = "bsx_bios"` the BIOS is the machine's ROM with the
+    /// pack in the board's FLASH.
+    #[test]
+    fn a_data_pack_needs_the_bsx_bios_and_then_runs_on_it() {
+        let dir = scratch("bsx-pack");
+        let paths = crate::paths::Paths::new(dir.clone());
+        let firmware = paths.firmware_dir(SystemKind::Snes);
+        std::fs::create_dir_all(&firmware).expect("the firmware folder is writable");
+        std::fs::write(firmware.join("bsx_bios.bin"), bsx_bios()).expect("the BIOS is written");
+
+        let pack = data_pack();
+        let (entry, detected) = tendy_detect::open("pack.sfc", pack.clone()).expect("it detects");
+        assert_eq!(detected.format, Format::Bsx, "a data pack, not a cartridge");
+
+        // Nothing set: the spec's line, which names the setting to fix.
+        let why = build_with(
+            &entry,
+            &detected,
+            Sources {
+                paths: Some(&paths),
+                ..Sources::default()
+            },
+        )
+        .err()
+        .expect("a data pack without the BIOS is refused");
+        let spec_line = tendy_detect::Refusal::bsx_needs_bios().to_string();
+        assert_eq!(why, spec_line);
+        assert!(
+            why.starts_with("refused: ") && why.ends_with("Main menu > Emulation"),
+            "{why}"
+        );
+
+        // `firmware = "bsx_bios"`, the BIOS beside the settings: the pack runs on it.
+        std::fs::write(dir.join("config.toml"), "[snes]\nfirmware = \"bsx_bios\"\n")
+            .expect("the settings file is written");
+        let mut built = build_with(
+            &entry,
+            &detected,
+            Sources {
+                paths: Some(&paths),
+                ..Sources::default()
+            },
+        )
+        .expect("the BIOS is the board the pack runs on");
+        let snes = built
+            .machine
+            .as_any_mut()
+            .downcast_mut::<tendy_snes::SnesMachine>()
+            .expect("a data pack builds the Super NES");
+        // The pack is the board's FLASH, not its ROM: the BIOS is what boots.
+        let board = snes.core.bus.cart.bsx.as_ref().expect("a `$E5` board");
+        assert_eq!(&board.pack()[..0x40], &pack[..0x40]);
+        assert_eq!(board.pack()[0xFFC0..0xFFD0], pack[0xFFC0..0xFFD0]);
+        assert_eq!(snes.core.bus.cart.header.title, "TEST BIOS");
+        // A frame proves the BIOS ran: its stub parks `$AA` in PSRAM.
+        snes.core.run_frame();
+        assert_eq!(
+            snes.core
+                .bus
+                .peek(tendy_snes::addr::Addr::new(0x70, 0x0000)),
+            0xAA
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

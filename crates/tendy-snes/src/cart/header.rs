@@ -3,6 +3,7 @@
 //! and refusing them would refuse the test images too.
 
 use crate::cart::Board;
+use crate::cart::bsx::{pack_base, pack_checksum_ok};
 use crate::cart::chipset::Chipset;
 use crate::cart::refusal::Refusal;
 
@@ -76,6 +77,12 @@ impl Header {
     /// 32 KiB file satisfies `$FFD5`'s map nibble and nothing else, and running it as LoROM is a
     /// blank screen with a board name invented for it.
     pub fn parse(rom: &[u8]) -> Result<(Header, Board), Refusal> {
+        // A Satellaview data pack carries its FLASH file header where a cartridge header would
+        // be, but its fields are a pack's and its checksum stops before the header block, so the
+        // cartridge score would reject it and the cartridge sum would call it bad (spec 01 §2.2).
+        if let Some(at) = pack_base(rom) {
+            return Ok((pack_header(rom, at), pack_board(rom, at)));
+        }
         let mut best: Option<(i32, usize, Board)> = None;
         for (at, board) in CANDIDATES {
             let score = score(rom, at, board);
@@ -97,7 +104,7 @@ impl Header {
         let complement = read_u16(h, 0x1C);
         Ok((
             Header {
-                title: title_of(rom, at),
+                title: title_of(rom, at, 0x15),
                 map_mode: byte(h, 0x15) & 0x0F,
                 fast: byte(h, 0x15) & 0x10 != 0,
                 chipset_byte: byte(h, 0x16),
@@ -130,9 +137,46 @@ fn read_u16(h: &[u8], i: usize) -> u16 {
     u16::from_le_bytes([byte(h, i), byte(h, i + 1)])
 }
 
-/// `$FFC0`-`$FFD4`, trailing spaces and NULs trimmed.
-fn title_of(rom: &[u8], at: usize) -> String {
-    let raw = rom.get(at..at + 0x15).unwrap_or(&[]);
+/// A data pack's header: only the fields a pack has are read (fullsnes "SNES Cart Satellaview
+/// FLASH File Header"). Its title is 16 bytes, `$FFD8` is the map byte and `$FFD9` the file type,
+/// so the cartridge-only fields are neutral rather than read off a date or a block allocation, and
+/// the checksum is the pack's (§2.2 of `01-addons.md`), never the cartridge's.
+fn pack_header(rom: &[u8], at: usize) -> Header {
+    let h = rom.get(at..at + 0x30).unwrap_or(&[]);
+    let checksum = read_u16(h, 0x1E);
+    let complement = read_u16(h, 0x1C);
+    Header {
+        title: title_of(rom, at, 0x10),
+        map_mode: byte(h, 0x18) & 0x0F,
+        fast: false,
+        chipset_byte: 0,
+        chipset_subtype: 0,
+        rom_size_code: 0,
+        ram_size_code: 0,
+        country: 0,
+        version: 0,
+        checksum,
+        checksum_complement: complement,
+        checksum_ok: pack_checksum_ok(rom, at),
+        header_offset: at,
+        has_copier_header: false,
+        // `$FFDA` is the pack's fixed `$33`, not the extended header's marker.
+        expansion_ram_code: None,
+    }
+}
+
+/// `$FFD8`: `20h`/`30h` are a LoROM-mapped pack, `21h`/`31h` a HiROM-mapped one.
+fn pack_board(rom: &[u8], at: usize) -> Board {
+    if rom[at + 0x18] & 1 == 0 {
+        Board::LoRom
+    } else {
+        Board::HiRom
+    }
+}
+
+/// `$FFC0`-`$FFD4`, trailing spaces and NULs trimmed. A pack's title is its first 16 bytes.
+fn title_of(rom: &[u8], at: usize, len: usize) -> String {
+    let raw = rom.get(at..at + len).unwrap_or(&[]);
     let text = String::from_utf8_lossy(raw);
     text.trim_end_matches([' ', '\0']).to_string()
 }

@@ -8,10 +8,14 @@
 //! What this file owns: the four memories (the BIOS the cartridge carries, 512 KiB PSRAM, the
 //! 1 MiB FLASH pack, 32 KiB SRAM), the MCC bits and the map they switch, the pack and SRAM as the
 //! two save files the front end writes (`<game>.bsm`, `<game>.srm`, slice B3), the receiver's
-//! register file, and the board's state rows. [`crate::cart::Cartridge`] holds one of these for a
-//! `$E5` image and asks it before the plain board decode (slice B2). The receiver's queues (B4)
-//! are not here; the register window is decoded so the map is complete, and reads back what
-//! is written until B4 gives it stream semantics.
+//! register file with its empty queues (slice B4), the data pack's FLASH file header and its
+//! checksum (slice B4), and the board's state rows. [`crate::cart::Cartridge`] holds one of these
+//! for a `$E5` image and asks it before the plain board decode (slice B2).
+//!
+//! The receiver is the honest half of the hardware: there is no broadcast to receive (spec 01
+//! §2.4), so the queues are empty and `$2196` reports the missing tuner as a malfunction. Nothing
+//! here invents a programme stream; the registers are decoded and `$00`-valued because that is
+//! what a board with no signal answers.
 
 use crate::addr::Addr;
 use crate::state::{StateError, StateReader, StateWriter};
@@ -44,6 +48,21 @@ const MCC_FLASH_WRITE: u16 = 1 << 13;
 /// HiROM, PSRAM enabled in the slow area at location 3 (`$70-$77`), both BIOS windows.
 const MCC_RESET: u16 = 0x0BEC;
 
+/// `$2196` bit 1: the receiver is unwell. The BIOS is the only reader of this byte and the only
+/// bit it tests is this one (fullsnes "SNES Cart Satellaview I/O Map", port `2196h`); with no
+/// satellite tuner attached there is nothing to receive, so the bit is set (spec 01 §2.4, §2.11
+/// — "empty queues and a status bit", never a pretend signal).
+const RECEIVER_MALFUNCTION: u8 = 0x02;
+
+/// `$FFD8` at a data pack's FLASH file header: the map byte, `20h`/`30h` LoROM and `21h`/`31h`
+/// HiROM (fullsnes "SNES Cart Satellaview FLASH File Header").
+const PACK_MAP_BYTES: [u8; 4] = [0x20, 0x21, 0x30, 0x31];
+/// `$FFDA` at a data pack's header: fixed, and the only reliable marker a pack carries.
+const PACK_MARKER: u8 = 0x33;
+/// The two places in the file a pack's header sits: `$7Fxx` for a LoROM-mapped pack and `$FFxx`
+/// for a HiROM-mapped one (fullsnes, same table; spec 01 §2.2 lists both bases).
+const PACK_BASES: [usize; 2] = [0x7FC0, 0xFFC0];
+
 /// The Satellaview device: four memories, the MCC latches and the map.
 #[derive(Clone)]
 pub struct Bsx {
@@ -53,8 +72,9 @@ pub struct Bsx {
     flash: Vec<u8>,
     /// 32 KiB of battery SRAM at `$10-$17:$5000-$5FFF`.
     sram: Vec<u8>,
-    /// `$2188-$2197`: the receiver's register file. B1 decodes the window and lets it read back;
-    /// B4 adds the channel, queue and status behaviour on top.
+    /// `$2188-$2197`: the receiver's register file. Only the bytes software can write are held
+    /// (the two channels, the LED and the control byte); the queue-size, queue-data, summary and
+    /// status ports are computed by [`Bsx::reg_read`], because the queues never fill.
     regs: [u8; 16],
     /// `lastwrite`: what each port's last write put in bit 7.
     mcc: u16,
@@ -108,8 +128,9 @@ impl Bsx {
     }
 
     /// The board's state rows (spec 01 §2.6): the pack, the SRAM, the MCC's latched and applied
-    /// bits, and the receiver's register file. The two queues are B4's and empty until then. The
-    /// pack is mostly `$FF`, so the state container compresses it well.
+    /// bits, and the receiver's register file. There is no queue state to save: the two queues are
+    /// modelled empty, always (spec 01 §2.4, §2.11). The pack is mostly `$FF`, so the state
+    /// container compresses it well.
     pub fn save_state(&self, w: &mut StateWriter) {
         w.bytes(&self.flash);
         w.bytes(&self.sram);
@@ -191,13 +212,36 @@ impl Bsx {
     ///
     /// The S-CPU reaches the window through the B-bus decode, not the cartridge's A-bus map, so the
     /// bus asks this pair directly (`Bus::read_b_bus`). `reg` is the B-bus number, `$88-$97`.
+    ///
+    /// The two streams are modelled as a receiver with nothing to receive: the channel registers
+    /// and the LED/control bytes read back what software wrote, the queue-size ports answer `0`
+    /// (their bit 7 overrun included), the status and data queue ports answer `0` (no unit to
+    /// hand out), the two summaries answer `0` (no packet in flight) and `$2195` answers `0`. The
+    /// one non-zero byte is `$2196`, whose bit 1 reports the missing tuner — the only bit the BIOS
+    /// tests (fullsnes port table; spec 01 §2.4, §2.11).
     pub fn reg_read(&self, reg: u8) -> u8 {
-        self.regs[usize::from(reg.wrapping_sub(0x88)) & 0x0F]
+        match reg.wrapping_sub(0x88) & 0x0F {
+            // `$2188`/`$2189`, `$218E`/`$218F`: both channels, R/W.
+            // `$2194`: the POWER/ACCESS LED control, R/W.
+            // `$2197`: the control byte, R/W; the BIOS changes bit 7 and leaves the rest.
+            i @ (0 | 1 | 6 | 7 | 0xC | 0xF) => self.regs[usize::from(i)],
+            0xE => RECEIVER_MALFUNCTION,
+            // `$218A`/`$2190` queue size, `$218B`/`$2191` status units, `$218C`/`$2192` data
+            // units, `$218D`/`$2193` summaries and `$2195`: nothing has arrived.
+            _ => 0,
+        }
     }
 
-    /// The store side of [`Bsx::reg_read`]; B4 gives these bytes their stream behaviour.
+    /// The store side of [`Bsx::reg_read`].
+    ///
+    /// The channel, LED and control bytes hold the store. `$218B`/`$218C` and their stream-2
+    /// pair reset and acknowledge queue units, and `$218A`/`$218D` are read-only to software
+    /// (fullsnes port table); with no stream to reset or drain, taking the store and forgetting it
+    /// is the whole behaviour.
     pub fn reg_write(&mut self, reg: u8, value: u8) {
-        self.regs[usize::from(reg.wrapping_sub(0x88)) & 0x0F] = value;
+        if let i @ (0 | 1 | 6 | 7 | 0xC | 0xF) = reg.wrapping_sub(0x88) & 0x0F {
+            self.regs[usize::from(i)] = value;
+        }
     }
 
     /// `$0n:5000`, bit 7: one port per register. Reads return the applied value except for the
@@ -332,6 +376,47 @@ impl Bsx {
         }
         Some(flash_index(addr))
     }
+}
+
+/// Where a Satellaview data pack's FLASH file header is, when `rom` is one (spec 01 §2.2).
+///
+/// A data pack is not a cartridge and its header is not a cartridge header: it sits at `$7FC0` or
+/// `$FFC0` in the file and identifies itself with `$33` at `+$1A` plus one of the four map bytes
+/// at `+$18` (fullsnes "SNES Cart Satellaview FLASH File Header"). `None` means "an ordinary
+/// image". The check is the spec's two-byte rule and nothing more, so a Super FX cartridge — which
+/// also carries `$33` at `$FFDA` — does not match unless its RAM size code is a map byte.
+pub fn pack_base(rom: &[u8]) -> Option<usize> {
+    PACK_BASES.into_iter().find(|&base| {
+        rom.len() >= base + 0x30
+            && PACK_MAP_BYTES.contains(&rom[base + 0x18])
+            && rom[base + 0x1A] == PACK_MARKER
+    })
+}
+
+/// A data pack's checksum: the sum of the bytes before its header block (spec 01 §2.2, §2.7).
+///
+/// The pack's header is not a cartridge header. The BIOS's downloader rewrites `$FFD0-$FFDA`
+/// (fullsnes, same table), so the sum stops at the sixteen bytes before the header — `$0000-$FFAF`
+/// for the `$FFC0` base — and treats the header block itself as zero-filled. That is why the
+/// generic sum cannot be reused: it counts every byte of the image and would call every pack bad.
+pub fn pack_checksum(rom: &[u8], base: usize) -> u16 {
+    let end = base.saturating_sub(0x10).min(rom.len());
+    let mut sum: u32 = 0;
+    for byte in &rom[..end] {
+        sum += u32::from(*byte);
+    }
+    sum as u16
+}
+
+/// The pack's own complement and sum agree and [`pack_checksum`] matches the stored word.
+pub fn pack_checksum_ok(rom: &[u8], base: usize) -> bool {
+    if rom.len() < base + 0x30 {
+        return false;
+    }
+    let h = &rom[base..base + 0x30];
+    let checksum = u16::from_le_bytes([h[0x1E], h[0x1F]]);
+    let complement = u16::from_le_bytes([h[0x1C], h[0x1D]]);
+    (complement ^ checksum) == 0xFFFF && pack_checksum(rom, base) == checksum
 }
 
 /// The pack's index for a `$C0-$FF` address: 16 banks of 64 KiB, so the whole 1 MiB is reachable,

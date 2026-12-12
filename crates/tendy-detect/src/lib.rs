@@ -67,7 +67,7 @@ pub enum Format {
     Disk64Dd,
     /// Super NES Sufami Turbo mini cartridge (a 14-byte `BANDAI SFC-ADX` id).
     SufamiTurbo,
-    /// Super NES Satellaview data pack (a scoring header with `$1A` = `$33`).
+    /// Super NES Satellaview data pack (a FLASH file header: `$1A` = `$33`, `$18` a map byte).
     Bsx,
 }
 
@@ -259,6 +259,16 @@ impl Refusal {
     pub fn sufami_needs_base() -> Refusal {
         Refusal {
             reason: "Sufami Turbo mini cartridge needs the base cartridge — set \"Firmware\" for this game in Main menu > Emulation".to_string(),
+        }
+    }
+
+    /// `refused: Satellaview data pack needs the BS-X BIOS — set "Firmware" for this game in Main
+    /// menu > Emulation` (spec `01-addons.md` §2.2, `00-foundation.md` §5.1). The pack is FLASH
+    /// content for the board the BIOS brings up, and the BIOS is Nintendo's, so the user supplies
+    /// it; without one there is no board to run the pack on.
+    pub fn bsx_needs_bios() -> Refusal {
+        Refusal {
+            reason: "Satellaview data pack needs the BS-X BIOS — set \"Firmware\" for this game in Main menu > Emulation".to_string(),
         }
     }
 
