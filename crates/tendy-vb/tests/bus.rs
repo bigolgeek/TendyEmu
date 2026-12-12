@@ -82,6 +82,20 @@ fn wram_holds_64k_and_mirrors_by_its_size() {
 }
 
 #[test]
+fn unmapped_windows_read_zero_and_write_nothing() {
+    let mut bus = bus();
+
+    // `0x03000000`-`0x03FFFFFF` is unmapped: zero reads, no store effect (§2).
+    assert_eq!(bus.get_u16(0x0300_0000), 0);
+    bus.set_u16(0x0300_0000, 0xFFFF);
+    assert_eq!(bus.get_u16(0x0300_0000), 0);
+
+    // ROM is read-only.
+    bus.set_u16(0x0700_0000, 0xFFFF);
+    assert_eq!(bus.get_u16(0x0700_0000), 0);
+}
+
+#[test]
 fn the_timer_counts_down_and_raises_its_interrupt() {
     let mut bus = bus();
 
