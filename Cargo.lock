@@ -1049,6 +1049,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "tendy-pm"
+version = "0.3.0"
+dependencies = [
+ "tendy-core",
+ "tendy-detect",
+]
+
+[[package]]
 name = "tendy-snes"
 version = "0.3.0"
 dependencies = [

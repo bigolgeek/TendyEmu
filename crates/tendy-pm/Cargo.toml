@@ -1,0 +1,9 @@
+[package]
+name = "tendy-pm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dev-dependencies]
+tendy-core.workspace = true
+tendy-detect.workspace = true
