@@ -181,11 +181,12 @@ impl Lcd {
     pub fn write_frame(&mut self, frame: &[u8; BITMAP_LEN]) {
         for page in 0..8usize {
             for column in 0..WIDTH {
-                let address = (page << 8) + if self.segment_dir {
-                    (LAST_COLUMN as usize) - column
-                } else {
-                    column
-                };
+                let address = (page << 8)
+                    + if self.segment_dir {
+                        (LAST_COLUMN as usize) - column
+                    } else {
+                        column
+                    };
                 self.data[address] = frame[page * WIDTH + column];
             }
         }

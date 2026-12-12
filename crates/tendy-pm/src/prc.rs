@@ -379,7 +379,7 @@ impl Prc {
         draw_tile: u32,
         mask_tile: u32,
     ) {
-        if x < -7 || x >= 96 || y < -7 || y >= 64 {
+        if !(-7..96).contains(&x) || !(-7..64).contains(&y) {
             return;
         }
 
@@ -390,9 +390,16 @@ impl Prc {
         // The rows of the page the sprite starts in.
         if y >= 0 {
             for column in 0..8i32 {
-                if x >= 0 && x < 96 {
+                if (0..96).contains(&x) {
                     self.blit_for_row(
-                        bus, config, vaddr + column, y, column, draw_tile, mask_tile, false,
+                        bus,
+                        config,
+                        vaddr + column,
+                        y,
+                        column,
+                        draw_tile,
+                        mask_tile,
+                        false,
                     );
                 }
                 x += 1;
@@ -405,9 +412,16 @@ impl Prc {
         vaddr += 96;
         if y < 56 && (y & 7) != 0 {
             for column in 0..8i32 {
-                if x >= 0 && x < 96 {
+                if (0..96).contains(&x) {
                     self.blit_for_row(
-                        bus, config, vaddr + column, y, column, draw_tile, mask_tile, true,
+                        bus,
+                        config,
+                        vaddr + column,
+                        y,
+                        column,
+                        draw_tile,
+                        mask_tile,
+                        true,
                     );
                 }
                 x += 1;

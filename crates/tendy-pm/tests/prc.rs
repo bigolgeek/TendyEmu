@@ -7,11 +7,11 @@
 use std::fs;
 use std::path::PathBuf;
 
+use tendy_pm::Bus;
 use tendy_pm::irq::Irq;
 use tendy_pm::lcd::{BITMAP_LEN, HEIGHT, Lcd, PIXELS, WIDTH};
 use tendy_pm::memory::Memory;
 use tendy_pm::prc::{Prc, Refresh, SPRITE_TABLE, TILE_MAP};
-use tendy_pm::Bus;
 
 /// The step the counter is fed: small enough that it cannot jump over a mark's 256-count window.
 const STEP: u32 = 64;
@@ -72,13 +72,6 @@ impl Board {
         self.memory.write(address, value);
     }
 
-    /// Writes a block of bytes into RAM.
-    fn load(&mut self, address: u32, bytes: &[u8]) {
-        for (offset, byte) in bytes.iter().enumerate() {
-            self.write(address + offset as u32, *byte);
-        }
-    }
-
     /// Runs one step of the PRC, and reports the refresh if the step ended a frame.
     fn step(&mut self, cycles: u32) -> Option<Refresh> {
         self.prc
@@ -129,7 +122,10 @@ fn prc_stage(board: &mut Board, stage: u8, rate: u8, tiles: u32) {
 /// One 8-byte tile whose column `c` lights row `(c + turn) & 7`.
 fn diagonal_tile(board: &mut Board, base: u32, index: u8, turn: u8) {
     for column in 0..8u32 {
-        board.write(base + index as u32 * 8 + column, 1 << ((column as u8 + turn) & 7));
+        board.write(
+            base + index as u32 * 8 + column,
+            1 << ((column as u8 + turn) & 7),
+        );
     }
 }
 
@@ -172,7 +168,11 @@ fn prc_draws_96x64() {
     // The first frame the divider sees is skipped, the second is drawn.
     board.write(0x20FE, 0xAF);
     assert!(!board.frame().rendered, "the first frame is a skipped one");
-    assert_eq!(board.irq.active[0] & 0xC0, 0, "a skipped frame raises nothing");
+    assert_eq!(
+        board.irq.active[0] & 0xC0,
+        0,
+        "a skipped frame raises nothing"
+    );
     let refresh = board.drawn_frame();
     assert!(refresh.rendered, "the second frame is drawn");
     assert_eq!(
@@ -266,7 +266,7 @@ fn prc_refreshes_at_72hz() {
     // The divider defaults to one skipped frame in two, and the counter starts part-way through
     // the first frame, so the two counts differ by at most one.
     assert!(
-        (rendered as i32 - (refreshes - rendered) as i32).abs() <= 1,
+        rendered.abs_diff(refreshes - rendered) <= 1,
         "{rendered} of {refreshes} frames were drawn"
     );
 }
@@ -295,7 +295,10 @@ fn lcd_takes_direct_writes() {
         }
     }
     assert_eq!(
-        board.lcd.pixels()[..PIXELS].iter().filter(|&&p| p != 0).count(),
+        board.lcd.pixels()[..PIXELS]
+            .iter()
+            .filter(|&&p| p != 0)
+            .count(),
         64
     );
 
@@ -316,7 +319,11 @@ fn lcd_takes_direct_writes() {
     // Start line one pushes every row up by one and wraps the top row to the bottom.
     board.write(0x20FE, 0x41);
     board.lcd.refresh();
-    assert_eq!(board.lcd.pixels()[7 * WIDTH], 0, "row 7 now shows the old row 8");
+    assert_eq!(
+        board.lcd.pixels()[7 * WIDTH],
+        0,
+        "row 7 now shows the old row 8"
+    );
     assert_eq!(
         board.lcd.pixels()[(HEIGHT - 1) * WIDTH],
         1,
@@ -348,7 +355,10 @@ fn pinned_scene() -> Board {
     diagonal_tile(&mut board, 0x1800, 0, 0);
     diagonal_tile(&mut board, 0x1800, 1, 3);
     for column in 0..8u32 {
-        board.write(0x1800 + 2 * 8 + column, if column & 1 == 0 { 0xAA } else { 0x55 });
+        board.write(
+            0x1800 + 2 * 8 + column,
+            if column & 1 == 0 { 0xAA } else { 0x55 },
+        );
     }
     fill_map(&mut board, 12, 16, |tx, ty| ((tx / 4 + ty / 4) % 3) as u8);
     prc_stage(&mut board, 0x0E, 0x08, 0x1800);
@@ -372,7 +382,10 @@ fn pinned_scene() -> Board {
     }
     // A sprite's tile number times eight is a byte offset, and each quadrant's tile is eight
     // more bytes again: the mask at +0/+8/+32/+40, the picture at +16/+24/+48/+56.
-    for (number, quadrants) in [(16u8, [0xFFu8, 0x0F, 0x00, 0xF0]), (24, [0x33, 0xCC, 0x0F, 0x3C])] {
+    for (number, quadrants) in [
+        (16u8, [0xFFu8, 0x0F, 0x00, 0xF0]),
+        (24, [0x33, 0xCC, 0x0F, 0x3C]),
+    ] {
         let at = 0x1900 + number as u32 * 64;
         for offset in 0..64u32 {
             board.write(at + offset, 0);

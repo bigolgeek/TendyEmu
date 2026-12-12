@@ -6,7 +6,7 @@ Rust crates linked into the binary are generated into
 
 ## Vendored and ported sources
 
-Ten ported components ship in this build. Their upstream copyright lines,
+Eleven ported components ship in this build. Their upstream copyright lines,
 commits, licence texts and file paths are recorded below.
 
 | Component | Upstream | Licence | Upstream files | Changes |
@@ -16,6 +16,7 @@ commits, licence texts and file paths are recorded below.
 | PokeMini save EEPROM | PokeMini, commit `ac59d1a627b5d4bebf83126a7141259668e5fb09` | GPL-3.0-or-later | `source/MinxIO.c`, `source/MinxIO.h` | Ported to Rust in `crates/tendy-pm/src/eeprom.rs`: the 8 KiB save EEPROM's serial controller; its body is the app's `.eep` battery file |
 | PokeMini keypad and shake sensor | PokeMini, commit `ac59d1a627b5d4bebf83126a7141259668e5fb09` | GPL-3.0-or-later | `source/IOMap.h`, `source/MinxIO.c`, `source/MinxIRQ.c` | Ported to Rust in `crates/tendy-pm/src/keys.rs`: the active-low pad at `$2052`, and one latched interrupt per key and for the sensor, raised on the press or shake edge only |
 | PokeMini timers, clock and interrupt controller | PokeMini, commit `ac59d1a627b5d4bebf83126a7141259668e5fb09` | GPL-3.0-or-later | `source/MinxTimers.c`, `source/MinxTimers.h`, `source/MinxIRQ.c` | Ported to Rust in `crates/tendy-pm/src/timers.rs` and `crates/tendy-pm/src/irq.rs`; the 8.24 down-counters, prescaler tables, 256 Hz divider, second counter and the priority-ordered interrupt scan keep upstream's arithmetic, with the host clock driving the second counter through `tick_rtc` |
+| PokeMini PRC and LCD controller | PokeMini, commit `ac59d1a627b5d4bebf83126a7141259668e5fb09` | GPL-3.0-or-later | `source/MinxPRC.c`, `source/MinxPRC.h`, `source/MinxLCD.c`, `source/MinxLCD.h`, `source/Hardware.c` | Ported to Rust in `crates/tendy-pm/src/prc.rs` and `crates/tendy-pm/src/lcd.rs`: the 8.24 frame counter and its compose/copy/end marks, the tile map with its page composition and scroll, the 24-entry sprite table with masks and both flips, and the rate divider; the LCD's `$20FE`/`$20FF` command interface, display memory, start line and the packed 96x64 picture. The colour PRC (`source/MinxColorPRC.c`) is not ported: `.minc` cartridges are refused in v1 |
 | Virtual Boy NEC V810 CPU, timer, hardware register decode, VIP display and VSU sound | VirtualFriend, commit `c6e312a929232e21e470c607071e81d15ef4ac9d` | MIT | `virtualfriend/src/` | Ported to Rust in `crates/tendy-vb/src/v810/`, `crates/tendy-vb/src/timer.rs`, `crates/tendy-vb/src/hardware.rs`, `crates/tendy-vb/src/vip.rs` and `crates/tendy-vb/src/vsu.rs` |
 | GBA e-Reader dot code (sync and alignment marks, address bars, block header, Reed-Solomon) | mGBA, commit `6a2c66e6afc999c069edd1a4dd2f22f29ff39d7b`, Copyright (c) 2013-2020 Jeffrey Pfau | MPL-2.0 | `src/gba/cart/` | Ported to Rust in `crates/tendy-gba/src/ereader/dots.rs` |
 | 64DD drive: ASIC registers, command set, mecha timers and RTC | ares, commit `99a40a48677075c4b6b120ef69c656fe48fbed98` | ISC | `ares/n64/dd/` | Ported to Rust in `crates/tendy-n64/src/dd/drive.rs` |
@@ -25,7 +26,8 @@ commits, licence texts and file paths are recorded below.
 The full upstream notices are reproduced at the top of
 `crates/tendy-n64/src/rsp/lle/rcp_lut.rs`, `crates/tendy-pm/src/cpu/execute.rs`,
 `crates/tendy-pm/src/memory.rs`, `crates/tendy-pm/src/eeprom.rs`, `crates/tendy-pm/src/keys.rs`,
-`crates/tendy-pm/src/timers.rs`, `crates/tendy-pm/src/irq.rs`, and in
+`crates/tendy-pm/src/timers.rs`, `crates/tendy-pm/src/irq.rs`, `crates/tendy-pm/src/prc.rs`,
+`crates/tendy-pm/src/lcd.rs`, and in
 `docs/third-party/ares-ISC.txt` and `docs/third-party/pokemini-GPL-3.0-or-later.txt`.
 The MAME notice sits at the top of `crates/tendy-gnw/src/sm5a.rs` and
 `crates/tendy-gnw/src/sm510.rs`, with the
@@ -44,10 +46,13 @@ SHA-256:
 | Asset | Upstream | Licence | Bytes | SHA-256 |
 |---|---|---|---|---|
 | FreeBIOS 1.3 | PokeMini `freebios/`, commit `ac59d1a627b5d4bebf83126a7141259668e5fb09` | GPL-3.0-or-later | 4,096 | `9d7d49945993fa3d085a3056ac583c970890b8c384f6c275fec77a01026e06f2` |
+| FreeBIOS 1.3 graphics | PokeMini `freebios/`, commit `ac59d1a627b5d4bebf83126a7141259668e5fb09` | GPL-3.0-or-later | 128 | `21c1901392b414341111ae89def15ca95f02755f8f336835ba0bb4b7fd230305` |
 
 `crates/tendy-pm/bios/freebios.bin` is the prebuilt image the core loads by default;
 `crates/tendy-pm/bios/freebios.asm` is the assembly it was built from, kept verbatim with its
-own "Freeware Pokemon-Mini BIOS Ver 1.3" header. The copyright line is PokeMini's ("PokeMini -
+own "Freeware Pokemon-Mini BIOS Ver 1.3" header, and `crates/tendy-pm/bios/gfx.bin` is the
+graphics blob that assembly includes with `.incbin gfx.bin` (line 1103), so the shipped image
+can be assembled again from what the repository holds. The copyright line is PokeMini's ("PokeMini -
 Pokémon-Mini Emulator, Copyright (C) 2009-2015 JustBurn") and the licence text is
 `docs/third-party/pokemini-GPL-3.0-or-later.txt`. A user who owns a dump of the original
 Nintendo BIOS may point the BootRom setting at it instead; that dump is never committed.
