@@ -3,9 +3,10 @@
 //! S1 lands the crate and the Game Pak header parser (`02-virtual-boy.md` §3.1). S2 adds the
 //! V810 interpreter, its 1 KiB instruction cache and the exception model (`02-virtual-boy.md`
 //! §2, §4). S3 fills in the bus: 64 KiB of WRAM with its documented power-on sequence, the
-//! on-chip timer and the interrupt line it raises. S7 adds the VSU, the six-channel sound unit
-//! (§2, §5). The VIP, pad and state modules follow in later slices, once their port is
-//! attributed in `docs/ports.txt` (`02-virtual-boy.md` §11).
+//! on-chip timer and the interrupt line it raises. S4 adds the VIP: frame buffers, worlds,
+//! background maps and shades. S7 adds the VSU, the six-channel sound unit (§2, §5). The pad and
+//! state modules follow in later slices, once their port is attributed in `docs/ports.txt`
+//! (`02-virtual-boy.md` §11).
 
 pub mod bus;
 pub mod cart;
@@ -13,11 +14,13 @@ pub mod hardware;
 pub mod timer;
 pub mod v810;
 mod v810_cache;
+pub mod vip;
 pub mod vsu;
 
 pub use bus::Bus;
 pub use cart::Header;
 pub use v810::CpuV810;
+pub use vip::Vip;
 pub use vsu::Vsu;
 
 /// The V810's clock (`02-virtual-boy.md` §2): 20 MHz, so a microsecond is twenty cycles. WRAM's
