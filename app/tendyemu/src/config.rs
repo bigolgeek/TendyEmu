@@ -27,10 +27,10 @@ use crate::paths::Paths;
 pub const APP: &str = "app";
 
 /// The system sections, in write order.
-pub const SYSTEMS: [&str; 5] = ["gb", "gba", "nes", "snes", "n64"];
+pub const SYSTEMS: [&str; 6] = ["gb", "gba", "nes", "snes", "n64", "gnw"];
 
 /// Every section name the file may hold.
-pub const SECTIONS: [&str; 6] = [APP, "gb", "gba", "nes", "snes", "n64"];
+pub const SECTIONS: [&str; 7] = [APP, "gb", "gba", "nes", "snes", "n64", "gnw"];
 
 /// How a value is read and written back.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -264,6 +264,27 @@ const N64_KEYS: &[Spec] = &[
     spec("state_slot", Kind::Int, "1"),
 ];
 
+/// `[gnw]`: the Game & Watch rows (`03-game-and-watch.md` §7). `model` names the model an
+/// unlisted dump runs as; `auto` lets the CRC decide, which is what a known dump uses anyway.
+const GNW_KEYS: &[Spec] = &[
+    spec(
+        "model",
+        Kind::Choice(&[
+            "auto",
+            "ball",
+            "flagman",
+            "vermin",
+            "fire",
+            "judge",
+            "donkey-kong",
+        ]),
+        "auto",
+    ),
+    spec("keys_file", Kind::Text, ""),
+    spec("gamepad", Kind::Bool, "true"),
+    spec("state_slot", Kind::Int, "1"),
+];
+
 /// The pass-through families of the nes mixer and CRT settings: numbers, names or pairs this layer
 /// does not interpret, kept as written for the nes rows (#26).
 const NES_RAW_PREFIXES: [&str; 3] = ["gain_", "pan_", "eq_"];
@@ -290,6 +311,7 @@ fn system_keys(section: &str) -> &'static [Spec] {
         "nes" => NES_KEYS,
         "snes" => SNES_KEYS,
         "n64" => N64_KEYS,
+        "gnw" => GNW_KEYS,
         _ => &[],
     }
 }
