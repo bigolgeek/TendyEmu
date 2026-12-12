@@ -79,3 +79,13 @@ crates/tendy-n64/src/dd/ipl.rs | ported | ares | ISC | 99a40a48677075c4b6b120ef6
 # `transfer` — the 21-bit count, the four address modes, the eight start timings and the enable
 # edge that arms a channel (M25 DS.S3).
 crates/tendy-nds/src/dma.rs | ported | NooDS | GPL-3.0-or-later | 4cb1439c330248b26cdf5f8dbcfa4e5ac53dcda0 | src/core/memory/
+# The cartridge slot: the ROM's parallel port and the save chip's serial one, from NooDS's aux-SPI
+# registers, ROM command decoder and data port (M25 DS.S4).
+crates/tendy-nds/src/cart.rs | ported | NooDS | GPL-3.0-or-later | 4cb1439c330248b26cdf5f8dbcfa4e5ac53dcda0 | src/core/memory/
+# The serial port: the firmware image, the touchscreen's ADC and the microphone stub (DS.S4).
+crates/tendy-nds/src/spi.rs | ported | NooDS | GPL-3.0-or-later | 4cb1439c330248b26cdf5f8dbcfa4e5ac53dcda0 | src/core/io/
+# The clock chip: its command bits, the status registers and the BCD date and time (DS.S4).
+crates/tendy-nds/src/rtc.rs | ported | NooDS | GPL-3.0-or-later | 4cb1439c330248b26cdf5f8dbcfa4e5ac53dcda0 | src/core/io/
+# The per-game save-chip table, vendored as data rather than code: SkyEmu's list of game codes,
+# ROM sizes and save types, with the MIT notice it was relicensed under (DS.S4).
+crates/tendy-nds/data | vendored | SkyEmu | MIT | e339dc73ef72f2a941c2d75b288ef90c47ecbcbf | src/nds_rom_database.h

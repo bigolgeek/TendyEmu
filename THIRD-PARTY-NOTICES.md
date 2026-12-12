@@ -6,7 +6,7 @@ Rust crates linked into the binary are generated into
 
 ## Vendored and ported sources
 
-Thirteen ported components ship in this build. Their upstream copyright lines,
+Seventeen ported components ship in this build. Their upstream copyright lines,
 commits, licence texts and file paths are recorded below.
 
 | Component | Upstream | Licence | Upstream files | Changes |
@@ -23,15 +23,24 @@ commits, licence texts and file paths are recorded below.
 | 64DD drive and IPL ROM: ASIC registers, command set, mecha timers, RTC; the IPL's window, region and ASIC ID | ares, commit `99a40a48677075c4b6b120ef69c656fe48fbed98` | ISC | `ares/n64/dd/` | Ported to Rust in `crates/tendy-n64/src/dd/drive.rs` and `crates/tendy-n64/src/dd/ipl.rs` |
 | ares RSP reciprocal / inverse-square-root unit | ares, commit `99a40a48677075c4b6b120ef69c656fe48fbed98` | ISC | `ares/n64/rsp/rsp.cpp`, `ares/n64/rsp/interpreter-vpu.cpp` | Ported to Rust over `RspCore` in `crates/tendy-n64/src/rsp/lle/rcp_lut.rs`; integer-only types, ROM tables and divide normalisation only, no behavioural change |
 | Nintendo DS DMA channels: control word, transfer, address modes, start timings | NooDS, commit `4cb1439c330248b26cdf5f8dbcfa4e5ac53dcda0` | GPL-3.0-or-later | `src/core/memory/dma.cpp`, `src/core/memory/dma.h` | Ported to Rust in `crates/tendy-nds/src/dma.rs`; only immediate (mode 0) transfers run, the other start timings arm and wait for later slices |
+| Nintendo DS cartridge slot: the ROM's parallel port, the block read's ready signal and the save chip's serial bus | NooDS, commit `4cb1439c330248b26cdf5f8dbcfa4e5ac53dcda0` | GPL-3.0-or-later | `src/core/memory/cartridge.cpp`, `src/core/memory/cartridge.h` | Ported to Rust in `crates/tendy-nds/src/cart.rs`: `ROMCTRL`'s block machinery and its word-ready event, the `B7` data command and its anti-piracy wrap, and the aux-SPI command decoder for the EEPROM, FLASH and FRAM parts |
+| Nintendo DS serial port: the firmware image, the touchscreen's ADC and the microphone stub | NooDS, commit `4cb1439c330248b26cdf5f8dbcfa4e5ac53dcda0` | GPL-3.0-or-later | `src/core/io/spi.cpp`, `src/core/io/spi.h` | Ported to Rust in `crates/tendy-nds/src/spi.rs`: the device selection, the firmware's synthetic image and its CRCs, and the channel-mapped ADC whose calibration comes from the touchscreen; the microphone answers silence until the sound slice |
+| Nintendo DS clock chip: the command bits, the status registers and the BCD date and time | NooDS, commit `4cb1439c330248b26cdf5f8dbcfa4e5ac53dcda0` | GPL-3.0-or-later | `src/core/io/rtc.cpp`, `src/core/io/rtc.h` | Ported to Rust in `crates/tendy-nds/src/rtc.rs`; the chip is fed UTC rather than the host's local zone, so the date a test reads does not move with the machine's timezone |
+| Nintendo DS save-chip table: one row per game code, ROM size and save type | SkyEmu, commit `e339dc73ef72f2a941c2d75b288ef90c47ecbcbf`; the file's MIT notice is copyright (c) 2016-2022 melonDS team, whose list it was adapted from | MIT | `src/nds_rom_database.h` | Vendored verbatim as data in `crates/tendy-nds/data/` (6,779 rows) and parsed at first use by `crates/tendy-nds/src/save.rs`; no code was copied |
 | Sharp SM5xx MCU cores: SM5A, and the SM500 and SM510 base they build on | MAME, commit `f34f02505e32c1993c6a782b6814232cbfc74e36` | BSD-3-Clause | `src/devices/cpu/sm510/` | Translated to Rust in `crates/tendy-gnw/src/sm5a.rs` and `crates/tendy-gnw/src/sm510.rs`; the instruction tables, counter shift registers, RAM decoding and LCD latch registers are kept, and the timer-driven LCD refresh and divider become calls these cores make as they run |
 
 The full upstream notices are reproduced at the top of
 `crates/tendy-n64/src/rsp/lle/rcp_lut.rs`, `crates/tendy-pm/src/cpu/execute.rs`,
 `crates/tendy-pm/src/memory.rs`, `crates/tendy-pm/src/eeprom.rs`, `crates/tendy-pm/src/keys.rs`,
 `crates/tendy-pm/src/timers.rs`, `crates/tendy-pm/src/irq.rs`, `crates/tendy-pm/src/audio.rs`,
-`crates/tendy-pm/src/prc.rs`, `crates/tendy-pm/src/lcd.rs`, `crates/tendy-nds/src/dma.rs`, and in
+`crates/tendy-pm/src/prc.rs`, `crates/tendy-pm/src/lcd.rs`, `crates/tendy-nds/src/dma.rs`,
+`crates/tendy-nds/src/cart.rs`, `crates/tendy-nds/src/spi.rs`, `crates/tendy-nds/src/rtc.rs`, and
+in
 `docs/third-party/ares-ISC.txt`, `docs/third-party/pokemini-GPL-3.0-or-later.txt` and
 `docs/third-party/noods-GPL-3.0-or-later.txt`.
+The save table is vendored data rather than a port, so its notice stays with it in
+`crates/tendy-nds/data/nds_rom_database.h` and `crates/tendy-nds/data/LICENSE`, with SkyEmu's own
+licence text in `docs/third-party/skyemu-MIT.txt`.
 The MAME notice sits at the top of `crates/tendy-gnw/src/sm5a.rs` and
 `crates/tendy-gnw/src/sm510.rs`, with the
 licence text kept in `docs/third-party/mame-BSD-3-Clause.txt`.
