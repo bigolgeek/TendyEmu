@@ -39,6 +39,9 @@ crates/tendy-pm/src/cpu | ported | PokeMini | GPL-3.0-or-later | ac59d1a627b5d4b
 # The Pokemon Mini's address decode: the BIOS, RAM and I/O windows and the mirrored cartridge
 # window, from PokeMini's read/write decode and its power-on register values.
 crates/tendy-pm/src/memory.rs | ported | PokeMini | GPL-3.0-or-later | ac59d1a627b5d4bebf83126a7141259668e5fb09 | source/
+# The EEPROM and its serial controller: the I2C state machine, the ack clock and the address
+# stepping. The I/O port's decode, keys and rumble stay ours (S3, S6).
+crates/tendy-pm/src/eeprom.rs | ported | PokeMini | GPL-3.0-or-later | ac59d1a627b5d4bebf83126a7141259668e5fb09 | source/MinxIO.c
 
 
 # Game Boy Advance: the e-Reader's dot code — sync and alignment marks, address bars, the block
