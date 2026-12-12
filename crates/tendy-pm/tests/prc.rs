@@ -233,8 +233,8 @@ fn prc_refreshes_at_72hz() {
     let mut previous = 0u32;
     let mut gaps = Vec::new();
     let mut cycles = 0u32;
-    let mut refreshes = 0;
-    let mut rendered = 0;
+    let mut refreshes = 0i32;
+    let mut rendered = 0i32;
 
     // A second of console time, in 64-cycle steps, counting the frames the PRC ends.
     while cycles < 4_000_000 {
