@@ -51,8 +51,6 @@ pub enum Cpu {
 struct DiscInfo {
     /// Six ASCII bytes: game code and maker code.
     id: [u8; 6],
-    /// The game name at 0x20, trimmed; the id when the name is empty.
-    title: String,
     /// Whether the region byte asks for 50 Hz.
     pal: bool,
 }
@@ -148,18 +146,18 @@ impl Machine for GcMachine {
     }
 
     fn cart_identity(&self) -> CartIdentity {
+        // `§6` row 13: the disc ID is the six ASCII bytes (game code + maker code), and the
+        // CRC-32 is the file's. The printed name at 0x20 is the front end's business, not the
+        // core's: recents and per-game settings key off the ID.
         CartIdentity {
-            title: self.disc.title.clone(),
+            title: String::from_utf8_lossy(&self.disc.id).into_owned(),
             crc32: self.crc32,
         }
     }
 
     fn cart_storage(&self) -> String {
-        // Memory cards are S5's; until one is attached the label says so (`§6` row 14).
-        format!(
-            "Disc {} | Disc, no card",
-            String::from_utf8_lossy(&self.disc.id)
-        )
+        // `§6` row 14: one disc, no card until S5 attaches one and this learns to count to two.
+        "Disc, no card".to_string()
     }
 
     fn capabilities(&self) -> Capabilities {
@@ -358,19 +356,12 @@ fn boot_core(
     let mut id = [0u8; 6];
     id[..4].copy_from_slice(&dvd.header().game_code);
     id[4..].copy_from_slice(&dvd.header().maker_code);
-    let name = String::from_utf8_lossy(&dvd.header().game_name);
-    let name = name.trim_end_matches('\0').trim();
-    let title = if name.is_empty() {
-        String::from_utf8_lossy(&id).into_owned()
-    } else {
-        name.to_owned()
-    };
     // The region byte: the PAL territories. Everything else is NTSC and runs at 60.
     let pal = matches!(
         dvd.header().game_code[3],
         b'D' | b'F' | b'I' | b'P' | b'S' | b'X'
     );
-    let disc = DiscInfo { id, title, pal };
+    let disc = DiscInfo { id, pal };
 
     let dol = boot::dol_from_dvd(dvd.as_ref())?;
     let dol = gck_image::Dol::parse(dol);
@@ -686,13 +677,19 @@ mod tests {
         assert!(machine.state_refusal(&over[..1024]).is_none());
     }
 
-    /// The disc's identity comes out of its header: game code, maker code and name.
+    /// The disc's identity comes out of its header: the six-byte ID and its own CRC-32.
     #[test]
     fn the_disc_identity_is_read_from_the_header() {
         let mut machine = synthetic(&synth::boot_program(), &[]);
         assert_eq!(machine.kind(), SystemKind::Gc);
         assert_eq!(machine.disc.id, *b"GSPE01");
-        assert_eq!(machine.cart_identity().title, "SYNTH");
+        assert_eq!(
+            machine.cart_identity().title,
+            "GSPE01",
+            "`§6` row 13: the ID is the six ASCII bytes"
+        );
+        assert_ne!(machine.cart_identity().crc32, 0);
+        assert_eq!(machine.cart_storage(), "Disc, no card");
         assert!(!machine.disc.pal, "region E is NTSC");
         assert_eq!(machine.frame_rate(), 59.94);
         assert_eq!(machine.run_frame(), NTSC_CYCLES_PER_FRAME);
