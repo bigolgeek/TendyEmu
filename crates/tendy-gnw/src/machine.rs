@@ -45,10 +45,11 @@ impl Segments for Latch {
     }
 }
 
-/// Which core a dump runs on.
+/// Which core a dump runs on. Both are boxed: the SM510 alone is over four kilobytes of registers
+/// and RAM, and the machine itself is a handful of pointers either way.
 enum Cpu {
-    Sm5a(Sm5a),
-    Sm510(Sm510),
+    Sm5a(Box<Sm5a>),
+    Sm510(Box<Sm510>),
 }
 
 impl Cpu {
@@ -148,8 +149,8 @@ impl Gnw {
         let panel = display::panel(model.id)
             .ok_or_else(|| format!("this build has no panel for {}", model.name))?;
         let cpu = match model.mcu {
-            Mcu::Sm5a => Cpu::Sm5a(Sm5a::new(rom)?),
-            Mcu::Sm510 => Cpu::Sm510(Sm510::new(rom)?),
+            Mcu::Sm5a => Cpu::Sm5a(Box::new(Sm5a::new(rom)?)),
+            Mcu::Sm510 => Cpu::Sm510(Box::new(Sm510::new(rom)?)),
         };
         let mut machine = Gnw {
             model,

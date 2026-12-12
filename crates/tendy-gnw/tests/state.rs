@@ -20,13 +20,12 @@ const WALK: [u8; 63] = [
 /// A dump of `bytes` holding `program` from the reset vector, laid down along the walk order.
 fn dump(bytes: usize, program: &[u8]) -> Vec<u8> {
     let mut rom = vec![0; bytes];
-    let mut at = WALK
+    let start = WALK
         .iter()
         .position(|&step| step == 0x3c)
         .expect("0x3c walks");
-    for &op in program {
-        rom[0x3c0 | WALK[at % WALK.len()] as usize] = op;
-        at += 1;
+    for (step, &op) in program.iter().enumerate() {
+        rom[0x3c0 | WALK[(start + step) % WALK.len()] as usize] = op;
     }
     rom
 }

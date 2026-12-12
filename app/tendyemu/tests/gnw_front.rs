@@ -60,13 +60,12 @@ impl Drop for Scratch {
 /// A dump of `bytes` holding [`PROGRAM`] at the reset vector.
 fn dump(bytes: usize) -> Vec<u8> {
     let mut rom = vec![0; bytes];
-    let mut at = WALK
+    let start = WALK
         .iter()
         .position(|&step| step == 0x3c)
         .expect("0x3c walks");
-    for &op in &PROGRAM {
-        rom[0x3c0 | WALK[at % WALK.len()] as usize] = op;
-        at += 1;
+    for (step, &op) in PROGRAM.iter().enumerate() {
+        rom[0x3c0 | WALK[(start + step) % WALK.len()] as usize] = op;
     }
     rom
 }
