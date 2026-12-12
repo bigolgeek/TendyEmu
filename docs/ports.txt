@@ -1,0 +1,21 @@
+# Ports manifest — 00-foundation.md §8. One row per borrowed tree, and no row until the port
+# lands: a blank field fails app/tendyemu/tests/scrub.rs, so a port cannot arrive unattributed.
+#
+#   <path prefix> | ported   | <project> | <SPDX licence> | <40-hex commit> | <upstream path>
+#   <path prefix> | vendored | <project> | <SPDX licence> | <40-hex commit> | <upstream path>
+#
+# `ported` — every tracked file under the prefix carries, in its first eight lines:
+#
+#   // Ported from <project> (<licence>), commit <40 hex>; upstream path <directory>.
+#
+# (`#` or `>` may stand in for `//`, so TOML and Markdown files take the same line.)
+#
+# `vendored` — the tree's own headers stay, and its README.md carries that line plus the name of
+# the licence file at the tree's root.
+#
+# Ported and vendored paths are exempt from the behavioural-claim gate, which is the point of the
+# header: an honest port may cite the file it came from. Private-material gates still cover them.
+#
+# Refused whatever the row says: GPL-2.0-only (cannot combine with our GPL-3.0-or-later), a
+# non-commercial or absent licence, and the sources the census measured as not borrowable
+# (snes9x, Red Viper, No$gba, lazuli). The licence list lives in the test's BORROWABLE_LICENCES.
