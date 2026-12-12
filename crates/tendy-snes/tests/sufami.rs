@@ -5,6 +5,7 @@ mod common;
 use tendy_snes::addr::Addr;
 use tendy_snes::cart::{
     Cartridge, Sufami, SufamiHeader, SufamiSaveError, SufamiSlotError, SufamiSocket,
+    is_base_cartridge,
 };
 use tendy_snes::machine::Machine;
 use tendy_snes::state::StateError;
@@ -102,6 +103,45 @@ fn sufami_header_needs_the_whole_id() {
         SufamiHeader::parse(&short[..0x3F]).is_none(),
         "a truncated header is not one"
     );
+}
+
+#[test]
+fn the_base_cartridge_is_told_apart_from_a_game_by_its_header() {
+    // 01-addons §1.2's base-cartridge row and §1.7's acceptance test: 256 KiB with the documented
+    // title is firmware, not a game. The real image opens with the mini cartridges' own 14-byte id
+    // (fullsnes "Sufami Turbo ROM Images"), so the header has to win.
+    let mut base = common::synth_lorom(0x4_0000, &[]);
+    base[..14].copy_from_slice(b"BANDAI SFC-ADX");
+    base[0x10..0x1E].copy_from_slice(b"SFC-ADX BACKUP"); // the base's file-entry title
+    base[0x7FC0..0x7FC0 + 19].copy_from_slice(b"ADD-ON BASE CASSETE");
+    assert_eq!(base[0x7FD5], 0x30, "the synthesized LoROM's map byte");
+    assert!(is_base_cartridge(&base));
+    assert!(
+        SufamiHeader::parse(&base).is_some(),
+        "and it still parses as a mini cartridge, which is why the order matters"
+    );
+
+    // Off by one in the title, the map byte, or the length is no base cartridge.
+    let mut near_miss = base.clone();
+    near_miss[0x7FC0 + 18] = b'S'; // "ADD-ON BASE CASSETTS"
+    assert!(!is_base_cartridge(&near_miss));
+    let mut slow = base.clone();
+    slow[0x7FD5] = 0x20; // slow LoROM, not the base's fast map
+    assert!(!is_base_cartridge(&slow));
+    for length in [0x3_FFFF, 0x4_0001, 0x8_0000] {
+        let mut sized = base.clone();
+        sized.resize(length, 0);
+        assert!(
+            !is_base_cartridge(&sized),
+            "{length} bytes is not the image"
+        );
+    }
+
+    // A 256 KiB mini cartridge of another title is not the base cartridge: the id alone is not
+    // the evidence, the LoROM header is.
+    let mut game = base.clone();
+    game[0x7FC0..0x7FC0 + 19].copy_from_slice(b"GAME A             ");
+    assert!(!is_base_cartridge(&game));
 }
 
 #[test]

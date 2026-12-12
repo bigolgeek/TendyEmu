@@ -842,6 +842,52 @@ fn sufami_detection() {
     assert_eq!(detected.basis, Basis::Extension);
 }
 
+/// 01-addons §1.7's `base-cartridge test`: 256 KiB with the documented title is firmware, not a
+/// game — even though the image opens with the mini cartridges' own 14-byte id.
+#[test]
+fn the_sufami_base_cartridge_is_firmware_not_a_game() {
+    let base = sufami_base_image();
+    let detected = detect("STBIOS.sfc", &base).expect("the base cartridge is a signature");
+    assert_eq!(detected.system, SystemKind::Snes);
+    assert_eq!(detected.format, Format::SufamiBase);
+    assert_eq!(detected.basis, Basis::Signature);
+
+    // The same 256 KiB with another title is a mini cartridge: the id is all row 11 asks for.
+    let mut game = base.clone();
+    game[0x7FC0..0x7FC0 + 21].fill(b' ');
+    game[0x7FC0..0x7FC0 + 6].copy_from_slice(b"GAME A");
+    assert_eq!(
+        detect("game.sfc", &game).unwrap().format,
+        Format::SufamiTurbo
+    );
+
+    // The row reads the header, not the name: a 256 KiB image with the mini cartridge's id and no
+    // base-cartridge header is still a game, and a plain Super NES ROM is still plain.
+    let mut headerless = base.clone();
+    headerless[0x7FC0..0x7FC0 + 19].fill(0);
+    assert_eq!(
+        detect("game.sfc", &headerless).unwrap().format,
+        Format::SufamiTurbo
+    );
+    let plain = snes_rom(0x4_0000, 0x7FC0, 0);
+    assert_eq!(detect("game.sfc", &plain).unwrap().format, Format::Snes);
+}
+
+/// The base cartridge as fullsnes "Sufami Turbo ROM Images" describes it: 256 KiB, the mini
+/// cartridges' id at offset 0, `SFC-ADX BACKUP` at `$10`, and the LoROM header at `$00:FFC0` with
+/// `ADD-ON BASE CASSETE` and the `$30` map byte. The checksum fields stay zero, as on the real
+/// image ("without checksum"), so nothing here rests on the board scorer's score.
+fn sufami_base_image() -> Vec<u8> {
+    let mut base = snes_rom(0x4_0000, 0x7FC0, 0);
+    base[..14].copy_from_slice(b"BANDAI SFC-ADX");
+    base[0x10..0x1E].copy_from_slice(b"SFC-ADX BACKUP");
+    base[0x7FC0..0x7FC0 + 21].fill(b' ');
+    base[0x7FC0..0x7FC0 + 19].copy_from_slice(b"ADD-ON BASE CASSETE");
+    base[0x7FD5] = 0x30;
+    base[0x7FDC..0x7FE0].fill(0);
+    base
+}
+
 /// Writes header bytes at `at`, then repairs the checksum pair so the score still counts it.
 fn set_header_bytes(rom: &mut [u8], at: usize, bytes: &[(usize, u8)]) {
     for &(offset, value) in bytes {

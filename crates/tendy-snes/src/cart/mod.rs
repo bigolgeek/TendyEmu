@@ -17,7 +17,8 @@ pub use chipset::Chipset;
 pub use header::Header;
 pub use refusal::{CHECKSUM_NOTICE, PAL_NOTICE, Refusal};
 pub use sufami::{
-    Sufami, SufamiHeader, SufamiSaveError, SufamiSlot, SufamiSlotError, SufamiSocket,
+    BASE_BYTES, BASE_TITLE, Sufami, SufamiHeader, SufamiSaveError, SufamiSlot, SufamiSlotError,
+    SufamiSocket, is_base_cartridge,
 };
 
 use crate::addr::Addr;

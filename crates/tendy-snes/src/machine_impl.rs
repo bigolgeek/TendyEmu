@@ -95,6 +95,23 @@ impl Machine for SnesMachine {
     }
 
     fn cart_identity(&self) -> CartIdentity {
+        // A Sufami Turbo machine is its slot A mini cartridge (`01-addons.md` §1.5): the base
+        // cartridge is firmware, and two games sharing one base image must not share a per-game
+        // settings row, a movie's CRC or a title. The CRC32 is the one `cart::rom_key` gives the
+        // same bytes, so the settings screen and the loader look up the same row.
+        if let Some(slot) = self
+            .core
+            .bus
+            .cart
+            .sufami
+            .as_ref()
+            .and_then(|sufami| sufami.slots[0].as_ref())
+        {
+            return CartIdentity {
+                title: slot.header.title.clone(),
+                crc32: slot.key,
+            };
+        }
         let identity = Source::cart_identity(&self.core);
         CartIdentity {
             title: identity.title,

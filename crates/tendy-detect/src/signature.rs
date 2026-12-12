@@ -153,6 +153,12 @@ pub fn probe(bytes: &[u8]) -> Result<Option<Match>, SigRefusal> {
     if pm_probe(bytes) {
         return Ok(Some(matched(SystemKind::PokemonMini, Format::PokemonMini)));
     }
+    // Row 11, the base cartridge first: it carries the mini cartridges' 14-byte id at offset 0, so
+    // the next row would take the firmware for a game. 256 KiB and the documented header decide it
+    // (01-addons §1.2); the header is the evidence because the real dump has no checksum.
+    if tendy_snes::cart::is_base_cartridge(bytes) {
+        return Ok(Some(matched(SystemKind::Snes, Format::SufamiBase)));
+    }
     // Row 11: Sufami Turbo's 14-byte id at offset 0.
     if bytes.starts_with(SUFAMI_ID) {
         return Ok(Some(matched(SystemKind::Snes, Format::SufamiTurbo)));
