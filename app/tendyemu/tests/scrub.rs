@@ -371,6 +371,17 @@ const EMULATORS: &[&str] = &[
     "gecko",
     "lazuli",
     "rustcube",
+    // M24's census (00-foundation.md §8.2).
+    "MAME",
+    "NooDS",
+    "melonDS",
+    "DeSmuME",
+    "VirtualFriend",
+    "rustual-boy",
+    "PokeMini",
+    "Red Viper",
+    "Azahar",
+    "SkyEmu",
 ];
 
 /// A format whose reader is another program's source, or a plain-language "as" that names a
@@ -395,6 +406,9 @@ const PROVENANCE_ALLOWED: &[(&str, &str)] = &[
         "same queries as B2, on Dolphin",
     ),
     ("docs/specs/n64-gc/REVIEW.md", "EXI_DeviceIPL.h"),
+    // The M24 census names the files it read for facts; it makes no claim that our behaviour
+    // copies them (00-foundation.md §8.1.3).
+    ("docs/specs/m24/REVIEW.md", "MAME pokemini.cpp"),
     ("THIRD-PARTY-NOTICES.md", "ares, commit `99a40a48"),
 ];
 
@@ -518,7 +532,13 @@ fn no_emulator_provenance_claims() {
     ));
 
     let mut hits = Vec::new();
+    let ports = read_ports(&repo_root());
     for file in tracked_files() {
+        // 00-foundation.md §8.1.3: a ported or vendored path may cite the file it came from;
+        // every other tracked file keeps the rule. The `Ported from` line carries that citation.
+        if ports.iter().any(|port| under(&file.path, &port.prefix)) {
+            continue;
+        }
         for (number, line) in file.text.lines().enumerate() {
             let allowed = PROVENANCE_ALLOWED
                 .iter()
@@ -535,4 +555,323 @@ fn no_emulator_provenance_claims() {
         "comments claim behaviour follows another emulator's code",
         &hits,
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// #191 (00-foundation.md §8): ports. Copyleft code may be ported now, so the gate changes from
+// "no provenance" to attributed provenance: `docs/ports.txt` names every borrowed tree, every
+// file under a ported prefix carries the upstream header, a vendored tree carries one README, and
+// the sources the census refused stay refused by name.
+// ---------------------------------------------------------------------------------------------
+
+/// One row of `docs/ports.txt`.
+struct Port {
+    /// Repo-relative path that holds the borrowed code.
+    prefix: String,
+    /// A whole tree copied as-is: one README at its root instead of a header per file.
+    vendored: bool,
+    project: String,
+    /// SPDX identifier, checked against the borrowable list.
+    licence: String,
+    /// The upstream commit the port started from.
+    commit: String,
+    /// The upstream directory the files came from.
+    upstream: String,
+}
+
+/// SPDX identifiers that may ship inside this GPL-3.0-or-later binary. `GPL-2.0-only` cannot
+/// combine with v3; a non-commercial or absent licence is not free at all. A port under a new
+/// licence is a deliberate edit here, never a silent pass.
+const BORROWABLE_LICENCES: &[&str] = &[
+    "0BSD",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "GPL-2.0-or-later",
+    "GPL-3.0-only",
+    "GPL-3.0-or-later",
+    "ISC",
+    "MIT",
+    "MPL-2.0",
+    "Unlicense",
+    "Zlib",
+];
+
+/// Sources the M24 census measured as not borrowable (`00-foundation.md` §8.3 and the legs'
+/// licence censuses): no licence, all rights reserved, or non-commercial. A row naming one is
+/// refused whatever licence it claims.
+const NON_BORROWABLE: &[&str] = &["snes9x", "Red Viper", "No$gba", "lazuli"];
+
+/// `prefix | ported|vendored | project | licence | commit | upstream path`, then the policy:
+/// a blank field, a refused licence, a non-borrowable source or a blank commit is an error.
+fn parse_port_row(line: &str) -> Result<Port, String> {
+    let fields: Vec<&str> = line.split('|').map(str::trim).collect();
+    if fields.len() != 6 {
+        return Err(format!("{} field(s), want 6", fields.len()));
+    }
+    let vendored = match fields[1] {
+        "ported" => false,
+        "vendored" => true,
+        other => return Err(format!("kind `{other}` is neither `ported` nor `vendored`")),
+    };
+    let port = Port {
+        prefix: fields[0].to_string(),
+        vendored,
+        project: fields[2].to_string(),
+        licence: fields[3].to_string(),
+        commit: fields[4].to_string(),
+        upstream: fields[5].to_string(),
+    };
+    if port.prefix.is_empty() || port.prefix.ends_with('/') {
+        return Err("path prefix is blank or ends with `/`".to_string());
+    }
+    if port.project.is_empty() {
+        return Err("project is blank".to_string());
+    }
+    if NON_BORROWABLE
+        .iter()
+        .any(|name| name.eq_ignore_ascii_case(&port.project))
+    {
+        return Err(format!("`{}` is not a borrowable source", port.project));
+    }
+    if !BORROWABLE_LICENCES.contains(&port.licence.as_str()) {
+        return Err(format!(
+            "licence `{}` is not a borrowable SPDX identifier",
+            port.licence
+        ));
+    }
+    let hex = port.commit.len() == 40 && port.commit.bytes().all(|byte| byte.is_ascii_hexdigit());
+    if !hex {
+        return Err(format!(
+            "commit `{}` is not 40 hex digits; fill it when the port starts",
+            port.commit
+        ));
+    }
+    if port.upstream.is_empty() {
+        return Err("upstream path is blank".to_string());
+    }
+    Ok(port)
+}
+
+/// The parsed manifest, or a panic naming every bad row: a port cannot land unattributed.
+fn read_ports(root: &Path) -> Vec<Port> {
+    let path = root.join("docs/ports.txt");
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()));
+    let mut ports = Vec::new();
+    let mut problems = Vec::new();
+    for (number, raw) in text.lines().enumerate() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        match parse_port_row(line) {
+            Ok(port) => ports.push(port),
+            Err(problem) => problems.push(format!("  docs/ports.txt:{}: {problem}", number + 1)),
+        }
+    }
+    assert!(
+        problems.is_empty(),
+        "the ports manifest has {} bad row(s):\n{}",
+        problems.len(),
+        problems.join("\n")
+    );
+    ports
+}
+
+/// `Ported from <project> (<licence>), commit <40 hex>; upstream path <directory>` — the header
+/// every ported file carries and a vendored README repeats. A leading `//`, `#` or `>` is taken
+/// so Rust, TOML and Markdown files carry the same line.
+fn parse_attribution(line: &str) -> Option<[&str; 4]> {
+    let line = line.trim_start();
+    let line = line
+        .strip_prefix("//")
+        .or_else(|| line.strip_prefix('#'))
+        .or_else(|| line.strip_prefix('>'))
+        .unwrap_or(line)
+        .trim_start();
+    let rest = line.strip_prefix("Ported from ")?;
+    let (project, rest) = rest.split_once(" (")?;
+    let (licence, rest) = rest.split_once("), commit ")?;
+    let (commit, rest) = rest.split_once("; upstream path ")?;
+    let upstream = rest.strip_suffix('.').unwrap_or(rest).trim_end();
+    let hex = commit.len() == 40 && commit.bytes().all(|byte| byte.is_ascii_hexdigit());
+    if project.is_empty() || licence.is_empty() || !hex || upstream.is_empty() {
+        return None;
+    }
+    Some([project, licence, commit, upstream])
+}
+
+/// True when one of the first eight lines carries `port`'s four facts.
+fn has_attribution(text: &str, port: &Port) -> bool {
+    text.lines().take(8).any(|line| {
+        parse_attribution(line).is_some_and(|[project, licence, commit, upstream]| {
+            project.eq_ignore_ascii_case(&port.project)
+                && licence == port.licence
+                && commit.eq_ignore_ascii_case(&port.commit)
+                && upstream == port.upstream
+        })
+    })
+}
+
+/// True when `path` is `prefix` or sits inside it.
+fn under(path: &str, prefix: &str) -> bool {
+    path.strip_prefix(prefix)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// The vendored rule: one `README.md` at the tree root carrying the row's facts, and a licence
+/// file at that root which the README names.
+fn vendored_problem(names: &[String], readme: Option<&str>, port: &Port) -> Option<String> {
+    let Some(readme) = readme else {
+        return Some("has no README.md at its root".to_string());
+    };
+    if !has_attribution(readme, port) {
+        return Some("README.md does not carry the attribution line".to_string());
+    }
+    let licence = names.iter().find(|name| {
+        let upper = name.to_ascii_uppercase();
+        upper.starts_with("LICENSE") || upper.starts_with("COPYING")
+    });
+    let Some(licence) = licence else {
+        return Some("has no LICENSE or COPYING file at its root".to_string());
+    };
+    if !readme.contains(licence.as_str()) {
+        return Some(format!(
+            "README.md does not name its licence file `{licence}`"
+        ));
+    }
+    None
+}
+
+/// A row that passes every rule, for the planted checks below.
+fn planted_port() -> Port {
+    Port {
+        prefix: "crates/tendy-vb".to_string(),
+        vendored: false,
+        project: "VirtualFriend".to_string(),
+        licence: "MIT".to_string(),
+        commit: "0123456789abcdef0123456789abcdef01234567".to_string(),
+        upstream: "src/".to_string(),
+    }
+}
+
+#[test]
+fn ported_files_carry_attribution() {
+    // The gate bites: each malformed row is refused, the header is only good on the first eight
+    // lines, and a file without one is caught by the tree walk below.
+    let port = planted_port();
+    let good = "crates/tendy-vb | ported | VirtualFriend | MIT | \
+                0123456789abcdef0123456789abcdef01234567 | src/";
+    assert!(parse_port_row(good).is_ok());
+    assert!(
+        parse_port_row(
+            "crates/tendy-vb | ported | VirtualFriend | GPL-2.0-only | \
+         0123456789abcdef0123456789abcdef01234567 | src/"
+        )
+        .is_err()
+    );
+    assert!(
+        parse_port_row(
+            "crates/tendy-vb | ported | Red Viper | MIT | \
+         0123456789abcdef0123456789abcdef01234567 | src/"
+        )
+        .is_err()
+    );
+    assert!(parse_port_row("crates/tendy-vb | ported | VirtualFriend | MIT |  | src/").is_err());
+    assert!(
+        parse_port_row(
+            "crates/tendy-vb | ported | VirtualFriend | MIT | \
+         0123456789abcdef0123456789abcdef0123456 | src/"
+        )
+        .is_err()
+    );
+    assert!(
+        parse_port_row(
+            "crates/tendy-vb | ported | VirtualFriend | MIT | \
+         0123456789abcdef0123456789abcdef01234567 |  "
+        )
+        .is_err()
+    );
+    assert!(
+        parse_port_row(
+            "crates/tendy-vb | borrowed | VirtualFriend | MIT | \
+         0123456789abcdef0123456789abcdef01234567 | src/"
+        )
+        .is_err()
+    );
+
+    let line = "Ported from VirtualFriend (MIT), commit 0123456789abcdef0123456789abcdef01234567; \
+                upstream path src/.";
+    assert!(has_attribution(&format!("// {line}\n"), &port));
+    assert!(has_attribution(&format!("# {line}\n"), &port));
+    assert!(!has_attribution("fn main() {}\n", &port));
+    assert!(!has_attribution(
+        &format!("{}\n{line}\n", "\n".repeat(8)),
+        &port
+    ));
+    assert!(!has_attribution(
+        &format!(
+            "// {}",
+            line.replace("0123456789abcdef", "fedcba9876543210")
+        ),
+        &port
+    ));
+
+    let ports = read_ports(&repo_root());
+    let mut hits = Vec::new();
+    for file in tracked_files() {
+        let Some(port) = ports
+            .iter()
+            .find(|port| !port.vendored && under(&file.path, &port.prefix))
+        else {
+            continue;
+        };
+        if !has_attribution(&file.text, port) {
+            hits.push(format!(
+                "  {}: no `Ported from {} ({})` line in the first eight lines",
+                file.path, port.project, port.licence
+            ));
+        }
+    }
+    assert_no_hits("files under a ported path lack the attribution line", &hits);
+}
+
+#[test]
+fn vendored_trees_carry_a_notice() {
+    // The gate bites: a tree with no README, a README without the line, no licence file and a
+    // README that does not name it all fail; the complete tree passes.
+    let port = Port {
+        prefix: "crates/tendy-gc/vendor".to_string(),
+        vendored: true,
+        project: "gecko".to_string(),
+        licence: "GPL-3.0-only".to_string(),
+        ..planted_port()
+    };
+    let names = vec!["LICENSE".to_string(), "README.md".to_string()];
+    let line = "Ported from gecko (GPL-3.0-only), commit \
+                0123456789abcdef0123456789abcdef01234567; upstream path src/.";
+    assert!(vendored_problem(&names, None, &port).is_some());
+    assert!(vendored_problem(&names, Some("# gecko\n"), &port).is_some());
+    assert!(vendored_problem(&names, Some(line), &port).is_some());
+    assert!(vendored_problem(&[], Some(line), &port).is_some());
+    let readme = format!("# gecko\n\n# {line}\n\nLicence: `LICENSE` (GPLv3).\n");
+    assert!(vendored_problem(&names, Some(&readme), &port).is_none());
+
+    let root = repo_root();
+    let mut hits = Vec::new();
+    for port in read_ports(&root).iter().filter(|port| port.vendored) {
+        let dir = root.join(&port.prefix);
+        let mut names = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                names.push(entry.file_name().to_string_lossy().into_owned());
+            }
+        }
+        let readme = std::fs::read_to_string(dir.join("README.md")).ok();
+        if let Some(problem) = vendored_problem(&names, readme.as_deref(), port) {
+            hits.push(format!("  {}: {problem}", port.prefix));
+        }
+    }
+    assert_no_hits("vendored trees lack their notice", &hits);
 }
