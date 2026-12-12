@@ -489,9 +489,19 @@ pub fn build_with(
             let model = gnw_model(entry, detected.gnw_model, sources.paths)?;
             Box::new(tendy_gnw::Gnw::new(&rom, model).map_err(refused)?)
         }
+        SystemKind::VirtualBoy => {
+            // §3.2: size is the only hard gate, so a `.vb` that opened by extension opens whether
+            // or not its header is one; when the header is not, the open's line says so in the
+            // core's own words rather than showing a title nobody wrote.
+            let named = tendy_vb::Header::parse(&rom).is_some_and(|header| header.is_plausible());
+            if !named {
+                notice = Some("Virtual Boy (header not recognised)".to_string());
+            }
+            Box::new(tendy_vb::Vb::new(rom).map_err(refused)?)
+        }
         // The new systems are recognised by F2's detection but have no core yet; this is the
         // clean "not built yet" line the brief asks for, not a crash.
-        SystemKind::VirtualBoy | SystemKind::PokemonMini | SystemKind::Gc => {
+        SystemKind::PokemonMini | SystemKind::Gc => {
             return Err(refused(format!(
                 "{} is not built yet",
                 detected.system.display_name()
@@ -1132,13 +1142,13 @@ mod tests {
     fn an_unbuilt_system_is_a_refusal_line_not_a_crash() {
         // #189: detection recognises the new systems before any core exists. Building one is the
         // one clean line, never a panic or a match arm that forgot the variant.
-        let (entry, detected) =
-            tendy_detect::open("game.vb", vec![0u8; 0x400]).expect("a .vb image detects by size");
+        let (entry, detected) = tendy_detect::open("game.min", vec![0u8; 0x2101])
+            .expect("a .min image detects by size");
         let why = match build(&entry, &detected) {
-            Ok(_) => panic!("no Virtual Boy core exists yet"),
+            Ok(_) => panic!("no Pokemon Mini core exists yet"),
             Err(why) => why,
         };
-        assert_eq!(why, "refused: Virtual Boy is not built yet");
+        assert_eq!(why, "refused: Pokemon Mini is not built yet");
 
         // A 64DD disk is recognised too; the N64 arm must not hand it to the cartridge parser
         // (`01-addons.md` §4.3), so the core's own media line is what the owner reads.

@@ -15,6 +15,7 @@ tendy-nes.workspace = true
 tendy-snes.workspace = true
 tendy-n64.workspace = true
 tendy-gnw.workspace = true
+tendy-vb.workspace = true
 cpal.workspace = true
 macroquad.workspace = true
 rfd.workspace = true
@@ -25,5 +26,3 @@ png.workspace = true
 zip.workspace = true
 # #233: the Pokemon Mini EEPROM's battery goes through this crate's own save path.
 tendy-pm.workspace = true
-# #217: the Virtual Boy battery test drives the core's 8 KiB body through the app's save path.
-tendy-vb = { path = "../../crates/tendy-vb" }
