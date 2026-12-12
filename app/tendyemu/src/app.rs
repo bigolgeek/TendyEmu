@@ -1637,6 +1637,9 @@ impl App {
         if let (Some(body), Some(machine)) = (body, self.machine.as_mut()) {
             let _ = machine.load_battery_body(&body, battery::now_ms());
         }
+        // The Sufami Turbo adaptor's own two chips, when this machine has one: one save per
+        // socket, so they do not go through the single `battery_body` above (01-addons §1.5).
+        self.load_sufami_batteries();
         if let (Some(path), Some(machine)) = (path, self.machine.as_mut())
             && machine.capabilities().has(Capability::ControllerPak)
         {
@@ -1905,6 +1908,46 @@ impl App {
         (!said.is_empty()).then(|| said.join("; "))
     }
 
+    /// Loads the open game's Sufami Turbo saves: our `<stem>-a.srm`/`<stem>-b.srm`, and a `.st`
+    /// dump adopted by its header only when a socket has no save of its own (01-addons §1.2,
+    /// §1.5, §1.11). No-op for every machine without the adaptor.
+    pub fn load_sufami_batteries(&mut self) {
+        let (Some(system), Some(rom)) = (self.system, self.rom.clone()) else {
+            return;
+        };
+        if system != SystemKind::Snes {
+            return;
+        }
+        let Some(machine) = self.machine.as_mut() else {
+            return;
+        };
+        let Some(snes) = machine
+            .as_any_mut()
+            .downcast_mut::<tendy_snes::SnesMachine>()
+        else {
+            return;
+        };
+        let Some(sufami) = snes.core.bus.cart.sufami.as_mut() else {
+            return;
+        };
+        let mut loaded = [false; 2];
+        for socket in tendy_snes::cart::SufamiSocket::ALL {
+            if let Some(body) = battery::read_sufami(&self.paths, &rom, socket.index() as u8)
+                && sufami.load_sram_body(socket, &body).is_ok()
+            {
+                loaded[socket.index()] = true;
+            }
+        }
+        // A `.st` dump beside the image or in `saves/` is imported only when its own header names
+        // a cartridge in a socket (`01-addons.md` §1.11); our two files always win over it.
+        if let Some(dump) = battery::read_sufami_dump(&self.paths, &rom)
+            && let Ok(socket) = sufami.save_socket(&dump)
+            && !loaded[socket.index()]
+        {
+            let _ = sufami.adopt(&dump);
+        }
+    }
+
     /// Writes the running game's battery (and Controller Paks, when present), and stops and writes
     /// any running log: this is the last point at which the machine still exists, so it serves a
     /// close, a quit and the window loop's own exit (#114).
@@ -1925,6 +1968,28 @@ impl App {
             && let Err(why) = battery::write_with_ext(&self.paths, system, &rom, ext, &body)
         {
             self.show_notice(format!("battery not written: {why}"), true);
+        }
+        // The Sufami Turbo chips: the base cartridge is the BIOS, so its `battery_body` is not
+        // where these live; one file per socket (01-addons §1.5).
+        let sufami: Vec<(u8, Vec<u8>)> = self
+            .machine
+            .as_ref()
+            .and_then(|machine| machine.as_any().downcast_ref::<tendy_snes::SnesMachine>())
+            .and_then(|snes| snes.core.bus.cart.sufami.as_ref())
+            .map(|sufami| {
+                tendy_snes::cart::SufamiSocket::ALL
+                    .into_iter()
+                    .filter_map(|socket| {
+                        let body = sufami.sram_body(socket);
+                        (!body.is_empty()).then(|| (socket.index() as u8, body.to_vec()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        for (socket, body) in sufami {
+            if let Err(why) = battery::write_sufami(&self.paths, &rom, socket, &body) {
+                self.show_notice(format!("Sufami save not written: {why}"), true);
+            }
         }
         let paks: Vec<(u8, Vec<u8>)> = self
             .machine
