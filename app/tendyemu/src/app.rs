@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-use tendy_core::{Buttons, Capabilities, Capability, Frame, Machine, SystemKind};
+use tendy_core::{Buttons, Capabilities, Capability, Frame, Machine, ScanError, SystemKind};
 
 use crate::battery;
 use crate::debugger::{self, Action, Key, Panel};
@@ -75,6 +75,9 @@ pub struct App {
     notice: Option<Notice>,
     /// The last refusal, kept whole for the refusal screen.
     refusal: Option<String>,
+    /// A card is in front of the e-Reader's sensor (#204): the bar says `CARD` until a new game
+    /// opens. Session state only — the card is an input, never a save.
+    card: bool,
     /// The PlayChoice-10 set the last open refused for its board (#59): its name and cart key, so
     /// the drawer's arcade rows can write that set's own file while nothing runs.
     pc10_refused: Option<(String, u32)>,
@@ -145,6 +148,7 @@ impl App {
             clock: 0.0,
             notice: None,
             refusal: None,
+            card: false,
             pc10_refused: None,
             cheat_list: cheats::List::default(),
             sample_rate: audio::SAMPLE_RATE,
@@ -1382,6 +1386,7 @@ impl App {
             recording: record::recording(),
             recording_avi: avi::recording(),
             cheats: self.cheat_list.enabled(),
+            card: self.card,
             held: self.held() || rewinding,
             debug: self.debugger.is_open(),
             breakpoints: self.debugger.watch_count(),
@@ -1767,6 +1772,8 @@ impl App {
         self.paused = false;
         self.fast_forward = false;
         self.picture = None;
+        // #204: a card belongs to the sensor of the game that was open, not to the next one.
+        self.card = false;
         // #111: a new game starts a new reset sequence for `reset_align = random`.
         self.nes_resets = 0;
         self.menu.close();
@@ -2241,6 +2248,33 @@ impl App {
                     }
                     None => false,
                 }
+            }
+            Request::InsertCardScan => {
+                let dir = crate::file_pick::start_dir(self.rom.as_deref());
+                let Some(path) = crate::file_pick::card_scan(&dir) else {
+                    return false;
+                };
+                let bytes = match std::fs::read(&path) {
+                    Ok(bytes) => bytes,
+                    Err(error) => {
+                        self.show_notice(format!("card scan: {error}"), true);
+                        return true;
+                    }
+                };
+                // #204: the machine owns the scan — the app hands over the file's bytes and shows
+                // the verdict. No game, or a cartridge without a sensor, answers `Unsupported`.
+                let scan = match self.machine.as_mut() {
+                    Some(machine) => machine.scan_card(&bytes),
+                    None => Err(ScanError::Unsupported),
+                };
+                match scan {
+                    Ok(report) => {
+                        self.card = true;
+                        self.show_notice(format!("card scanned: {} bytes", report.bytes), false);
+                    }
+                    Err(error) => self.show_notice(error.to_string(), true),
+                }
+                true
             }
             Request::OpenRecent(index) => match self.recents.get(index).cloned() {
                 Some(recent) => {

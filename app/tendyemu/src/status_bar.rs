@@ -57,6 +57,8 @@ pub struct BarState {
     pub movie: Option<String>,
     /// How many cheat codes are switched on; `CHEATS n` is drawn while it is not zero (#47).
     pub cheats: usize,
+    /// A card is in front of the e-Reader's sensor: the bar says `CARD` (#204).
+    pub card: bool,
     /// Held for any reason (a pause, the drawer, no game). The fps slot dashes for every held
     /// state; `PAUSED` does not.
     pub held: bool,
@@ -99,6 +101,7 @@ impl Default for BarState {
             recording_avi: false,
             movie: None,
             cheats: 0,
+            card: false,
             held: true,
             debug: false,
             breakpoints: 0,
@@ -295,6 +298,13 @@ pub fn status_words(state: &BarState) -> Vec<Word> {
             kind: WordKind::Word,
         });
     }
+    // #204: a card in the e-Reader's slot is a thing a player can forget is there.
+    if state.card {
+        words.push(Word {
+            text: "CARD".to_string(),
+            kind: WordKind::Word,
+        });
+    }
     if let Some(system) = state.system {
         words.push(Word {
             text: system.display_name().to_string(),
@@ -395,6 +405,7 @@ mod tests {
             recording_avi: false,
             movie: None,
             cheats: 0,
+            card: false,
             held: false,
             debug: false,
             breakpoints: 0,
@@ -574,6 +585,22 @@ mod tests {
         let (kept, dropped) = fitted(&words, 2.0, 7.0);
         assert_eq!(dropped, 5, "the five stat fields, slot B among them");
         assert!(kept.is_empty());
+    }
+
+    #[test]
+    fn a_card_in_the_sensor_is_named_on_the_bar_and_never_dropped() {
+        // #204: a card left in the e-Reader is easy to forget, so its word is a `Word`, not a stat.
+        let mut state = state();
+        assert!(!status_words(&state).iter().any(|word| word.text == "CARD"));
+        state.card = true;
+        let words = status_words(&state);
+        let at = words
+            .iter()
+            .position(|word| word.text == "CARD")
+            .expect("the card is on the bar");
+        assert_eq!(words[at].kind, WordKind::Word);
+        let (kept, _) = fitted(&words, 0.0, 7.0);
+        assert!(kept.iter().any(|word| word.text == "CARD"));
     }
 
     #[test]

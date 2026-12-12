@@ -508,6 +508,17 @@ fn own_rows(app: &App, level: Level) -> Vec<Row> {
                 "Enter",
                 Request::OpenRom,
             )];
+            // #204: the e-Reader's own row, the only machine with a card scanner. Every other
+            // cartridge reports no `CardScan`, so its Main menu keeps the rows it had.
+            rows.push(
+                Row::action(
+                    "Insert card scan...",
+                    "Load a decoded card for the e-Reader's sensor to scan",
+                    "",
+                    Request::InsertCardScan,
+                )
+                .requiring(tendy_core::Capability::CardScan),
+            );
             let recent = app.recents().len();
             rows.push(Row::action(
                 "Recent ROMs",
@@ -713,6 +724,8 @@ pub struct Ref {
 pub enum Request {
     /// The file dialog, then `App::open`.
     OpenRom,
+    /// The card-scan dialog, then the machine's `scan_card` (#204).
+    InsertCardScan,
     /// Reopen the `n`th recent ROM.
     OpenRecent(usize),
     ClearRecents,
@@ -1457,6 +1470,41 @@ mod tests {
         assert!(
             top_rows(&app).iter().any(|label| label == "Link"),
             "a Game Boy session keeps its Link page"
+        );
+    }
+
+    #[test]
+    fn the_card_scan_row_is_offered_by_an_e_reader_and_nobody_else() {
+        // #204: the one cartridge with a sensor gets the row; a plain GBA keeps the menu it had.
+        let mut app = App::new(scratch("card-scan-row"));
+        app.open_bytes("plain.gba", gba_rom(), None)
+            .expect("the GBA core accepts a header-only cart");
+        assert!(
+            !top_rows(&app)
+                .iter()
+                .any(|label| label.starts_with("Insert card scan")),
+            "a cartridge with no sensor was offered a card scan"
+        );
+        // The same cart under the e-Reader's title, its header complement redone.
+        let mut rom = gba_rom();
+        rom[0xA0..0xA7].copy_from_slice(b"EREADER");
+        let mut x: u8 = 0;
+        for byte in &rom[0xA0..=0xBC] {
+            x = x.wrapping_sub(*byte);
+        }
+        rom[0xBD] = x.wrapping_sub(0x19);
+        app.open_bytes("reader.gba", rom, None)
+            .expect("the GBA core accepts an e-Reader cart");
+        assert!(
+            app.capabilities().has(tendy_core::Capability::CardScan),
+            "the e-Reader reports its scanner"
+        );
+        assert!(
+            top_rows(&app)
+                .iter()
+                .any(|label| label == "Insert card scan..."),
+            "the Main menu offers the card scan: {:#?}",
+            top_rows(&app)
         );
     }
 

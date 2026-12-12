@@ -36,6 +36,9 @@ pub const PALETTE_FILTER: (&str, &[&str]) = ("Palette", &["pal"]);
 /// The movie filter: one recorded input movie (#51).
 pub const MOVIE_FILTER: (&str, &[&str]) = ("Input movie", &[super::movie::EXTENSION]);
 
+/// The card-scan filter: the strip dumps an e-Reader's sensor reads (#204).
+pub const CARD_FILTER: (&str, &[&str]) = ("Card scan", &["raw", "bin"]);
+
 /// Whether a dialog may open. The window loop sets this at startup.
 static INTERACTIVE: AtomicBool = AtomicBool::new(false);
 
@@ -87,6 +90,11 @@ pub fn palette(start_dir: &Path) -> Option<PathBuf> {
 /// The movie dialog: one `.tmv` take (#51).
 pub fn movie(start_dir: &Path) -> Option<PathBuf> {
     dialog(start_dir, std::slice::from_ref(&MOVIE_FILTER))
+}
+
+/// The card-scan dialog: one `.raw` or `.bin` strip dump (#204).
+pub fn card_scan(start_dir: &Path) -> Option<PathBuf> {
+    dialog(start_dir, std::slice::from_ref(&CARD_FILTER))
 }
 
 /// The folder a dialog should start in: the running ROM's own, or the working directory.

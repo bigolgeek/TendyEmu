@@ -237,6 +237,14 @@ pub fn build(rom: &[u8]) -> Save {
     }
 }
 
+/// The e-Reader's own save: the cartridge carries a 128 KiB flash chip itself, whatever strings
+/// its ROM does or does not name (§3.3, "8 MiB of software, 128 KiB of flash"). A plain [`build`]
+/// would read the e-Reader's software as a cartridge with no save and give it SRAM on the first
+/// store, losing the calibration and saved applications the firmware keeps there.
+pub fn build_ereader() -> Save {
+    Save::Flash(Flash::new(FlashSize::K128))
+}
+
 /// The byte a chip returns for one lane of a wide read: the start address's byte, replicated. Both
 /// `sram.gba` and `flash.gba` assert it (`t004`: `strb 1` then `ldrh` is `$0101`; `t005`: `ldr` is
 /// `$01010101`).
