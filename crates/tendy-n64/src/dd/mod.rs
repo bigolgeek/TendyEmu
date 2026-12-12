@@ -365,6 +365,8 @@ pub struct Disk {
     image: Vec<u8>,
     format: DiskFormat,
     system: SystemArea,
+    /// The drive wrote a block since the image was read or last taken.
+    dirty: bool,
 }
 
 impl Disk {
@@ -384,6 +386,7 @@ impl Disk {
             image,
             format: DiskFormat::Ndd,
             system,
+            dirty: false,
         })
     }
 
@@ -407,6 +410,7 @@ impl Disk {
             image: retail,
             format: DiskFormat::Mame,
             system,
+            dirty: false,
         })
     }
 
@@ -459,6 +463,7 @@ impl Disk {
             image: retail,
             format: DiskFormat::D64,
             system,
+            dirty: false,
         })
     }
 
@@ -501,11 +506,43 @@ impl Disk {
     }
 
     /// One block's bytes, to write into. The drive is what refuses a ROM-area write (`§4.4`);
-    /// this is the RAM area's store.
+    /// this is the RAM area's store, and every call is a write the save path has to keep.
     pub fn block_mut(&mut self, lba: usize) -> Option<&mut [u8]> {
         let len = block_len(self.system.disk_type, lba)?;
         let at = retail_offset(self.system.disk_type, lba)?;
+        self.dirty = true;
         self.image.get_mut(at..at + len)
+    }
+
+    /// Whether the drive wrote a block since the image was read or last taken.
+    pub fn dirty(&self) -> bool {
+        self.dirty
+    }
+
+    /// The image to save, if the drive wrote since the last call. Taking it clears the flag, so a
+    /// second call is free; `None` when there is nothing to write.
+    pub fn take_body(&mut self) -> Option<Vec<u8>> {
+        if !self.dirty {
+            return None;
+        }
+        self.dirty = false;
+        Some(self.image.clone())
+    }
+
+    /// A cheap name for the disk: its region, type and ID. The drive's state records it so a state
+    /// taken with another disk is refused by name; the disk's bytes are not in the state, because
+    /// the disk is the one piece of media that stays outside it (`§4.4`).
+    pub fn signature(&self) -> u64 {
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        let bytes = self
+            .id()
+            .into_iter()
+            .chain([self.disk_type(), u8::from(self.system.region.is_development())]);
+        for byte in bytes {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01B3);
+        }
+        hash
     }
 
     /// The disk in a MAME image's layout: physical order, defect and spare tracks zero.

@@ -1,7 +1,7 @@
 //! Nintendo 64 `Machine`: owns the VR4300 CPU, full physical `N64Bus`, and cartridge, stepping
 //! them together by CPU cycles.
 
-use tendy_core::state::{CoreStateError, try_wrap, unwrap, wrap};
+use tendy_core::state::{try_wrap, unwrap, wrap};
 use tendy_core::{StateRefusal, SystemKind};
 
 use crate::ai::Ai;
@@ -263,14 +263,33 @@ impl Machine {
     }
 
     /// Full battery save body bytes (never truncated), or `None` when no save chip is present.
+    ///
+    /// A 64DD has no cartridge, so its drive's 128-byte EEPROM takes the battery's place: it is
+    /// the one thing a 64DD keeps across power-off (`01-addons.md` §4.2).
     pub fn battery_body(&self) -> Option<Vec<u8>> {
-        self.bus.save.battery_body()
+        match self.bus.save.battery_body() {
+            Some(body) => Some(body),
+            None => self.bus.dd.as_ref().map(|drive| drive.eeprom().to_vec()),
+        }
     }
 
     /// Loads `bytes` into the cartridge save chip; empty or short slices leave unwritten tail
-    /// bytes erased (`0xFF`).
+    /// bytes erased (`0xFF`). On a 64DD the drive's EEPROM takes the body instead, 128 bytes.
     pub fn load_battery_body(&mut self, bytes: &[u8], _now_ms: u64) -> Result<bool, String> {
-        self.bus.save.load_battery_body(bytes)
+        if self.bus.save.battery_body().is_some() {
+            return self.bus.save.load_battery_body(bytes);
+        }
+        match self.bus.dd.as_mut() {
+            Some(drive) => drive.load_eeprom(bytes),
+            None => self.bus.save.load_battery_body(bytes),
+        }
+    }
+
+    /// The 64DD disk with every block the drive has written since the last call, or `None` when
+    /// there is no disk or nothing was written. Taking it clears the dirty flag, so the save path
+    /// can call once per flush and write nothing when the disk is untouched.
+    pub fn disk_body(&mut self) -> Option<Vec<u8>> {
+        self.bus.dd.as_mut()?.take_disk_body()
     }
 
     /// Processes the Joybus frame currently in PIF RAM across controller ports `0..=3` and
@@ -532,6 +551,7 @@ impl Machine {
         w.usize(self.bus.rom.len());
         w.u8(self.cic.to_tag());
         w.u64(self.bus.stall_cycles());
+        w.bool(self.bus.dd.is_some());
         section!("header");
 
         self.cpu.save_core_state(&mut w);
@@ -571,6 +591,12 @@ impl Machine {
         section!("rdp");
         self.bus.save.save_state(&mut w);
         section!("save");
+        // The 64DD drive: its registers, mecha timers, RTC, EEPROM and the signature of the disk
+        // in the slot. The disk's bytes stay out (`01-addons.md` §4.4).
+        if let Some(drive) = &self.bus.dd {
+            drive.save_state(&mut w);
+        }
+        section!("dd");
         for port in &self.bus.si.controllers {
             port.save_state(&mut w);
         }
@@ -607,6 +633,11 @@ impl Machine {
         }
         let cic = Cic::from_tag(r.u8()?).ok_or(StateError::BadValue)?;
         let stall_cycles = r.u64()?;
+        // A 64DD state belongs to a machine with a drive, and a cartridge state to one without;
+        // the two are not interchangeable.
+        if r.bool()? != self.bus.dd.is_some() {
+            return Err(StateError::RomMismatch);
+        }
 
         let mut cpu = Cpu::new(0);
         cpu.load_core_state(&mut r)?;
@@ -629,6 +660,16 @@ impl Machine {
         let rsp = Rsp::load_state(&mut r)?;
         let rdp = Rdp::load_state(&mut r)?;
         let save = CartSave::load_state(&mut r)?;
+        // The drive keeps no disk bytes: it validates the state's disk signature against the disk
+        // in the slot, and refuses by name when they differ.
+        let dd = match self.bus.dd.as_ref() {
+            Some(drive) => {
+                let mut drive = drive.clone();
+                drive.load_state(&mut r)?;
+                Some(drive)
+            }
+            None => None,
+        };
 
         let mut controllers = [
             ControllerPort::disconnected(),
@@ -673,6 +714,7 @@ impl Machine {
         self.bus.rsp = rsp;
         self.bus.rdp = rdp;
         self.bus.save = save;
+        self.bus.dd = dd;
         self.bus.set_stall_cycles(stall_cycles);
         self.cic = cic;
 
@@ -696,8 +738,7 @@ impl Machine {
     /// modifying the running machine).
     pub fn load_state(&mut self, bytes: &[u8]) -> Result<(), StateRefusal> {
         let blob = unwrap(bytes, SystemKind::N64)?;
-        self.decode_state(blob)
-            .map_err(|err| CoreStateError::from(err).into_refusal())
+        self.decode_state(blob).map_err(StateRefusal::from)
     }
 }
 

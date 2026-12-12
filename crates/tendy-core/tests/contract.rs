@@ -371,6 +371,7 @@ fn new_provided_methods_default_to_silent() {
     assert_eq!(stub.scan_card(&[0u8; 1872]), Err(ScanError::Unsupported));
     assert_eq!(stub.insert_disk(vec![0u8; 16]), Err(DiskError::Unsupported));
     assert_eq!(stub.disk(), None);
+    assert_eq!(stub.disk_body(), None);
     assert_eq!(stub.debug_text(), None);
     assert!(
         ScanError::BadSize(2_000)

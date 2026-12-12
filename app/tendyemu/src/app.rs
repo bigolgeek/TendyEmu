@@ -1995,6 +1995,13 @@ impl App {
         {
             self.show_notice(format!("battery not written: {why}"), true);
         }
+        // The 64DD disk: the drive's writes go into a copy in the save folder, a retail dump, and
+        // never back into the image the player opened (`01-addons.md` §4.4).
+        if let Some(body) = self.machine.as_mut().and_then(|machine| machine.disk_body())
+            && let Err(why) = battery::write_with_ext(&self.paths, system, &rom, "ndd", &body)
+        {
+            self.show_notice(format!("disk not written: {why}"), true);
+        }
         // The Sufami Turbo chips: the base cartridge is the BIOS, so its `battery_body` is not
         // where these live; one file per socket (01-addons §1.5).
         let sufami: Vec<(u8, Vec<u8>)> = self

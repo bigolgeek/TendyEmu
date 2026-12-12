@@ -225,7 +225,8 @@ fn a_seek_outside_the_disk_is_refused() {
 }
 
 /// A write seek into the disk's ROM area latches the write protect; the read seek does not, and a
-/// head-1 track is never the ROM area, whatever the disk type.
+/// head-1 track of the ROM area does, because the protection follows the block's LBA and not the
+/// track number alone.
 #[test]
 fn a_write_seek_into_the_rom_area_latches_the_protection() {
     let mut drive = drive();
@@ -242,9 +243,9 @@ fn a_write_seek_into_the_rom_area_latches_the_protection() {
     assert_eq!(status(&mut drive) & WPROTECT, 0);
     drive.tick(300_000_000);
 
-    // Head 1 is beyond the ROM area's eight zones, and ares' own check would call it ROM.
+    // Head 1 of track $64 is block 201, and the ROM area runs to block 1442.
     send(&mut drive, Command::WriteSeek, 0x1064);
-    assert_eq!(status(&mut drive) & WPROTECT, 0);
+    assert_ne!(status(&mut drive) & WPROTECT, 0);
     drive.tick(300_000_000);
 
     // The read seek never reports the protection; it only moves the head.
@@ -506,7 +507,7 @@ fn the_hard_reset_word_restarts_the_drive() {
 fn an_unknown_command_is_an_error_the_status_command_reports() {
     let mut drive = drive();
     drive.write_half(ASIC_DATA, 0);
-    drive.write_half(ASIC_CMD_STATUS, 0x30);
+    drive.write_half(ASIC_CMD_STATUS, 0x40);
     assert_eq!(drive.mecha_response_due(), Some(drive.now() + 8_000));
     drive.tick(8_000);
     assert_ne!(status(&mut drive) & MECHA_ERROR, 0);

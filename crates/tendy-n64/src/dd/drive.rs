@@ -31,7 +31,10 @@
 //! Register names, bit positions and command numbers are n64brew's ("64DD/Interface",
 //! "64DD/Commands"); ares' halfword view of that block is what this file is built from.
 
-use super::{Disk, RESERVED_TRACKS, SECTORS_PER_BLOCK, ZONE_END, ZONE_TO_PHYS, ZONE_TRACKS};
+use super::{
+    Disk, RAM_START, RESERVED_TRACKS, SECTORS_PER_BLOCK, ZONE_END, ZONE_TO_PHYS, ZONE_TRACKS,
+};
+use crate::state::{StateError, StateReader, StateWriter};
 
 /// The clock ares' wait counts are in: the N64 CPU's 93.75 MHz.
 pub const CPU_HZ: u64 = 93_750_000;
@@ -74,6 +77,12 @@ pub const ASIC_C1_S2: u32 = 0x0500_052C;
 pub const ASIC_SEC_BYTE: u32 = 0x0500_0530;
 /// `ASIC_ID_REG`: `$03` on a retail drive, `$04` on a development one (ares' `io.id`).
 pub const ASIC_ID: u32 = 0x0500_0540;
+
+/// The drive's own EEPROM, `$1C`/`$1D`'s store: 128 bytes beside the disk (`01-addons.md` §4.2).
+pub const EEPROM_BYTES: usize = 0x80;
+
+/// Where the H8's kilobyte of RAM sits in the address space the debug window (`$30`-`$32`) pokes.
+const DEBUG_RAM_BASE: u16 = 0xFB80;
 
 /// The first track of each physical zone on a head (`trackPhysicalTable`), from the outside in.
 /// ares keeps the same eight entries and loops over the first seven, because the eighth zone has
@@ -133,14 +142,27 @@ pub enum Command {
     SetLedBlinkRate = 0x15,
     /// `$1B`: read the program version: `$0003`.
     ReadProgramVersion = 0x1B,
+    /// `$1C`: read one byte of the drive's own EEPROM: the address is the argument's high byte,
+    /// and the answer lands in the low byte.
+    EepromRead = 0x1C,
+    /// `$1D`: write one byte of the drive's EEPROM: address high, value low.
+    EepromWrite = 0x1D,
+    /// `$30`: point the debug memory commands at an address.
+    SetMemoryAddress = 0x30,
+    /// `$31`: read the byte at the debug address into the argument's low byte.
+    ReadMemoryByte = 0x31,
+    /// `$32`: write the argument's low byte to the debug address.
+    WriteMemoryByte = 0x32,
 }
 
 impl Command {
-    /// The command a written word names, or `None` for one this drive has no handler for: the
-    /// instruction set goes on past `$1B`, and the ones that matter are the EEPROM pair (`$1C`,
-    /// `$1D`) and the memory commands (`$30`-`$32`), which land with the save slice (D4) and
-    /// answer `undefined command` until then.  The rest are a writer's or a development drive's
-    /// (n64brew, "64DD/Commands").
+    /// The command a written word names, or `None` for one this drive has no handler for.
+    ///
+    /// `$1C`/`$1D` are the retail drive's EEPROM pair and `$30`-`$32` a development drive's debug
+    /// memory window (n64brew, "64DD/Commands"; the H8 firmware's own command table calls them
+    /// `DEBUG_SETADDR`, `DEBUG_READMEM` and `DEBUG_WRITEMEM`). The wiki marks everything above
+    /// `$20` hidden behind `$50`, which this drive does not model: the debug window answers at any
+    /// time, as a development drive's does once unlocked.
     fn from_word(word: u16) -> Option<Self> {
         Some(match word {
             0x00 => Self::Nop,
@@ -166,6 +188,11 @@ impl Command {
             0x14 => Self::GetRtcMinuteSecond,
             0x15 => Self::SetLedBlinkRate,
             0x1B => Self::ReadProgramVersion,
+            0x1C => Self::EepromRead,
+            0x1D => Self::EepromWrite,
+            0x30 => Self::SetMemoryAddress,
+            0x31 => Self::ReadMemoryByte,
+            0x32 => Self::WriteMemoryByte,
             _ => return None,
         })
     }
@@ -443,6 +470,13 @@ pub struct Drive {
     c2s: [u8; 0x400],
     ds: [u8; 0x100],
     mseq: [u8; 0x40],
+    /// The drive's own EEPROM (`$1C`/`$1D`), erased to `$FF` and kept across a drive reset: it is
+    /// the 64DD's save chip, one per drive and never per disk.
+    eeprom: [u8; EEPROM_BYTES],
+    /// The debug window's address (`$30`), in the H8's own address space.
+    mem_addr: u16,
+    /// The H8's kilobyte of RAM, which is all of that space this model keeps.
+    mem: [u8; 0x400],
     now: u64,
     timers: Timers,
 }
@@ -479,10 +513,19 @@ impl Drive {
             c2s: [0xFF; 0x400],
             ds: [0xFF; 0x100],
             mseq: [0xFF; 0x40],
+            eeprom: [0xFF; EEPROM_BYTES],
+            mem_addr: 0,
+            mem: [0x00; 0x400],
             now: 0,
             timers: Timers::default(),
         };
         drive.power_on();
+        if let Some(disk) = &drive.disk {
+            // The drive senses the medium's type: the host's `$0B` mirrors it, and a host that
+            // never sends that command still gets the disk's own geometry — which is what decides
+            // where the ROM area ends (`01-addons.md` §4.4).
+            drive.ctl.disk_type = disk.disk_type();
+        }
         drive
     }
 
@@ -546,6 +589,29 @@ impl Drive {
     /// The sector buffer: the 256 bytes the buffer manager fills and the host drains.
     pub fn sector_buffer(&self) -> &[u8] {
         &self.ds
+    }
+
+    /// The drive's EEPROM, `$1C`/`$1D`'s store and the 64DD's battery save.
+    pub fn eeprom(&self) -> &[u8; EEPROM_BYTES] {
+        &self.eeprom
+    }
+
+    /// Loads a saved EEPROM, 128 bytes exactly; `false` when the body is not one.
+    pub fn load_eeprom(&mut self, bytes: &[u8]) -> Result<bool, String> {
+        if bytes.len() != EEPROM_BYTES {
+            return Err(format!(
+                "a 64DD drive's EEPROM is {EEPROM_BYTES} bytes; this save is {}",
+                bytes.len()
+            ));
+        }
+        self.eeprom.copy_from_slice(bytes);
+        Ok(true)
+    }
+
+    /// The disk image to save, when the drive wrote to it since the last call. Taking it clears
+    /// the disk's dirty flag, so a second call in the same frame is free.
+    pub fn take_disk_body(&mut self) -> Option<Vec<u8>> {
+        self.disk.as_mut()?.take_body()
     }
 
     /// The read halfword of the ASIC's register block; an address outside the block is masked in
@@ -944,6 +1010,21 @@ impl Drive {
                 }
             }
             Command::ReadProgramVersion => self.io.data = 0x0003,
+            Command::EepromRead => {
+                // The address is the argument's high byte; the answer replaces the low byte only.
+                let at = usize::from(self.io.data >> 8) & (EEPROM_BYTES - 1);
+                self.io.data = (self.io.data & 0xFF00) | u16::from(self.eeprom[at]);
+            }
+            Command::EepromWrite => {
+                let at = usize::from(self.io.data >> 8) & (EEPROM_BYTES - 1);
+                self.eeprom[at] = self.io.data as u8;
+            }
+            Command::SetMemoryAddress => self.mem_addr = self.io.data,
+            Command::ReadMemoryByte => {
+                let value = self.debug_byte(self.mem_addr);
+                self.io.data = (self.io.data & 0xFF00) | u16::from(value);
+            }
+            Command::WriteMemoryByte => self.debug_write(self.mem_addr, self.io.data as u8),
         }
 
         self.finish_command(count);
@@ -996,15 +1077,40 @@ impl Drive {
     }
 
     /// Whether the track the head is on is in the disk's ROM area, which nothing may write: the
-    /// physical zone decides it, and the disk type says how many zones the ROM area has
-    /// (`01-addons.md` §4.3, "type 0: ROM zones 0-2").
+    /// drive's disk type fixes the block the RAM area starts at (`RAM_START`), and a type 6 disk
+    /// has no RAM area at all, so every track of it is ROM.
     ///
-    /// ares adds the head bit to the zone number instead of moving it to its own band of eight,
-    /// which reports every head-1 track as ROM for a type 0 disk; the physical zone is used here.
+    /// ares counts ROM zones instead, which leaves a head-1 track of a type 6 disk in neither
+    /// area; the LBA boundary n64brew and the SDK manual both give is used here.
     fn track_protected(&self) -> bool {
-        let track = usize::from(self.io.current_track & 0x0FFF);
-        let zone = physical_zone(track) + 8 * usize::from(self.head());
-        zone <= usize::from(self.ctl.disk_type) + 2
+        let track = self.io.current_track & 0x0FFF;
+        match self.lba_of_block(track, self.head(), 0) {
+            Some(lba) => self.lba_protected(lba),
+            None => true,
+        }
+    }
+
+    /// Whether the block at `lba` is in the ROM area. Writing it is refused, not turned into a
+    /// write somewhere else (`01-addons.md` §4.4).
+    fn lba_protected(&self, lba: usize) -> bool {
+        lba < usize::from(RAM_START[usize::from(self.ctl.disk_type).min(6)])
+    }
+
+    /// One byte of the drive's own address space, as the debug window (`$31`) sees it: the H8's
+    /// kilobyte of RAM answers, and zero stands in for the ROM and registers this model has no
+    /// copy of.
+    fn debug_byte(&self, address: u16) -> u8 {
+        self.mem
+            .get(usize::from(address.wrapping_sub(DEBUG_RAM_BASE)))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Writes one byte of that space (`$32`); an address outside the RAM is dropped.
+    fn debug_write(&mut self, address: u16, value: u8) {
+        if let Some(byte) = self.mem.get_mut(usize::from(address.wrapping_sub(DEBUG_RAM_BASE))) {
+            *byte = value;
+        }
     }
 
     /// The buffer manager's sector (`DD::bmRequest`): it fills the sector buffer from the disk in
@@ -1103,20 +1209,21 @@ impl Drive {
 
     /// Writes the sector buffer into the disk at `sector`. The ROM area never takes a write: a
     /// write aimed at it latches the buffer manager's error and leaves the image alone
-    /// (`01-addons.md` §4.4).
+    /// (`01-addons.md` §4.4). The drive's own protect latch counts too — the IPL latches it with a
+    /// write seek aimed at the ROM area, and a transfer that starts without a fresh seek refuses.
     fn write_sector(&mut self, sector: u8) {
         let block = usize::from(sector >= TRACK_SECTORS);
         let within = usize::from(sector - block as u8 * TRACK_SECTORS);
         let track = self.io.current_track & 0x0FFF;
         let head = self.head();
-        if self.track_protected() {
-            self.io.bm.error = true;
-            return;
-        }
         let Some(lba) = self.lba_of_block(track, head, block) else {
             self.io.bm.error = true;
             return;
         };
+        if self.io.status.write_protect || self.lba_protected(lba) {
+            self.io.bm.error = true;
+            return;
+        }
         let start = within * self.sector_len();
         let size = self.sector_len();
         let bytes = self.ds;
@@ -1206,6 +1313,235 @@ impl Drive {
     /// Stops the motor's pending delay without touching the head.
     fn cancel_motor(&mut self) {
         self.timers.motor = None;
+    }
+}
+
+/// The drive's own copy of a save state: every register, latch, timer and memory it has, and—of
+/// the disk—only its signature. The disk is external media that stays outside the state
+/// (`01-addons.md` §4.4); the signature is what lets a state taken with another disk be refused by
+/// name instead of quietly continuing on the wrong one.
+impl Drive {
+    /// Writes the drive's registers, latches, memories, EEPROM, RTC and timers.
+    pub fn save_state(&self, w: &mut StateWriter) {
+        w.bool(self.disk.is_some());
+        w.u64(self.disk.as_ref().map_or(0, Disk::signature));
+        if let Some(disk) = &self.disk {
+            w.bytes(&disk.id());
+        }
+        w.u16(self.io.data);
+        w.u16(self.io.status.bits());
+        w.u16(self.io.current_track);
+        w.u8(self.io.current_sector);
+        w.u8(self.io.sector_size_buf);
+        w.u8(self.io.sector_size);
+        w.u8(self.io.sector_block);
+        w.u16(self.io.id);
+        w.u16(self.io.bm.bits());
+        w.u16(self.io.error.bits());
+        w.u8(self.io.error.sector);
+        w.bool(self.io.micro_error);
+        w.bool(self.io.micro_enable);
+        w.u8(self.ctl.disk_type);
+        w.u16(self.ctl.error.bits());
+        w.bool(self.ctl.standby_delay_disable);
+        w.u16(self.ctl.standby_delay);
+        w.bool(self.ctl.sleep_delay_disable);
+        w.u16(self.ctl.sleep_delay);
+        w.u8(self.ctl.led_on_time);
+        w.u8(self.ctl.led_off_time);
+        w.bool(self.irq_mecha);
+        w.bool(self.irq_bm);
+        w.bool(self.seeking);
+        w.bytes(&self.rtc.ram);
+        for at in [self.timers.mecha, self.timers.bm, self.timers.motor, self.timers.clock] {
+            w.bool(at.is_some());
+            w.u64(at.unwrap_or(0));
+        }
+        w.u64(self.now);
+        w.bytes(&self.c2s);
+        w.bytes(&self.ds);
+        w.bytes(&self.mseq);
+        w.bytes(&self.eeprom);
+        w.u16(self.mem_addr);
+        w.bytes(&self.mem);
+    }
+
+    /// Reads one back. The disk is not restored: a state whose disk signature is not the disk in
+    /// the slot is refused, and nothing else is compared.
+    pub fn load_state(&mut self, r: &mut StateReader) -> Result<(), StateError> {
+        let present = r.bool()?;
+        let signature = r.u64()?;
+        let mut id = [0u8; 4];
+        if present {
+            r.bytes_into(&mut id)?;
+        }
+        let disk = self.disk.as_ref();
+        let same = match disk {
+            Some(disk) => present && disk.signature() == signature,
+            None => !present,
+        };
+        if !same {
+            return Err(StateError::DiskMismatch {
+                saved: present.then_some(id),
+                present: disk.map(Disk::id),
+            });
+        }
+
+        self.io.data = r.u16()?;
+        self.io.status = Status::from_bits(r.u16()?);
+        self.io.current_track = r.u16()?;
+        self.io.current_sector = r.u8()?;
+        self.io.sector_size_buf = r.u8()?;
+        self.io.sector_size = r.u8()?;
+        self.io.sector_block = r.u8()?;
+        self.io.id = r.u16()?;
+        self.io.bm = BlockTransfer::from_bits(r.u16()?);
+        self.io.error = SectorErrors::from_bits(r.u16()?);
+        self.io.error.sector = r.u8()?;
+        self.io.micro_error = r.bool()?;
+        self.io.micro_enable = r.bool()?;
+        self.ctl.disk_type = r.u8()?;
+        self.ctl.error = Errors::from_bits(r.u16()?);
+        self.ctl.standby_delay_disable = r.bool()?;
+        self.ctl.standby_delay = r.u16()?;
+        self.ctl.sleep_delay_disable = r.bool()?;
+        self.ctl.sleep_delay = r.u16()?;
+        self.ctl.led_on_time = r.u8()?;
+        self.ctl.led_off_time = r.u8()?;
+        self.irq_mecha = r.bool()?;
+        self.irq_bm = r.bool()?;
+        self.seeking = r.bool()?;
+        r.bytes_into(&mut self.rtc.ram)?;
+        let mut timers = Timers::default();
+        for field in [
+            &mut timers.mecha,
+            &mut timers.bm,
+            &mut timers.motor,
+            &mut timers.clock,
+        ] {
+            let due = r.bool()?;
+            let at = r.u64()?;
+            *field = due.then_some(at);
+        }
+        self.timers = timers;
+        self.now = r.u64()?;
+        r.bytes_into(&mut self.c2s)?;
+        r.bytes_into(&mut self.ds)?;
+        r.bytes_into(&mut self.mseq)?;
+        r.bytes_into(&mut self.eeprom)?;
+        self.mem_addr = r.u16()?;
+        r.bytes_into(&mut self.mem)?;
+        Ok(())
+    }
+}
+
+/// A latch set as a word: bit *n* is the field declared *n*th in its struct.
+impl Status {
+    fn bits(self) -> u16 {
+        u16::from(self.disk_changed)
+            | u16::from(self.mecha_error) << 1
+            | u16::from(self.write_protect) << 2
+            | u16::from(self.head_retracted) << 3
+            | u16::from(self.spindle_stopped) << 4
+            | u16::from(self.reset) << 5
+            | u16::from(self.busy) << 6
+            | u16::from(self.disk_present) << 7
+            | u16::from(self.request_c2_sector) << 8
+            | u16::from(self.request_user_sector) << 9
+    }
+
+    fn from_bits(word: u16) -> Self {
+        Self {
+            disk_changed: word & 1 << 0 != 0,
+            mecha_error: word & 1 << 1 != 0,
+            write_protect: word & 1 << 2 != 0,
+            head_retracted: word & 1 << 3 != 0,
+            spindle_stopped: word & 1 << 4 != 0,
+            reset: word & 1 << 5 != 0,
+            busy: word & 1 << 6 != 0,
+            disk_present: word & 1 << 7 != 0,
+            request_c2_sector: word & 1 << 8 != 0,
+            request_user_sector: word & 1 << 9 != 0,
+        }
+    }
+}
+
+impl BlockTransfer {
+    fn bits(self) -> u16 {
+        u16::from(self.start)
+            | u16::from(self.reset) << 1
+            | u16::from(self.error) << 2
+            | u16::from(self.block_transfer) << 3
+            | u16::from(self.c1_correct) << 4
+            | u16::from(self.c1_double) << 5
+            | u16::from(self.c1_single) << 6
+            | u16::from(self.c1_error) << 7
+            | u16::from(self.read_mode) << 8
+            | u16::from(self.disable_or_check) << 9
+            | u16::from(self.disable_c1_correction) << 10
+    }
+
+    fn from_bits(word: u16) -> Self {
+        Self {
+            start: word & 1 << 0 != 0,
+            reset: word & 1 << 1 != 0,
+            error: word & 1 << 2 != 0,
+            block_transfer: word & 1 << 3 != 0,
+            c1_correct: word & 1 << 4 != 0,
+            c1_double: word & 1 << 5 != 0,
+            c1_single: word & 1 << 6 != 0,
+            c1_error: word & 1 << 7 != 0,
+            read_mode: word & 1 << 8 != 0,
+            disable_or_check: word & 1 << 9 != 0,
+            disable_c1_correction: word & 1 << 10 != 0,
+        }
+    }
+}
+
+impl SectorErrors {
+    fn bits(self) -> u16 {
+        u16::from(self.am)
+            | u16::from(self.spindle) << 1
+            | u16::from(self.overrun) << 2
+            | u16::from(self.off_track) << 3
+            | u16::from(self.clock_unlock) << 4
+            | u16::from(self.self_stop) << 5
+    }
+
+    fn from_bits(word: u16) -> Self {
+        Self {
+            am: word & 1 << 0 != 0,
+            spindle: word & 1 << 1 != 0,
+            overrun: word & 1 << 2 != 0,
+            off_track: word & 1 << 3 != 0,
+            clock_unlock: word & 1 << 4 != 0,
+            self_stop: word & 1 << 5 != 0,
+            sector: 0,
+        }
+    }
+}
+
+impl Errors {
+    fn bits(self) -> u16 {
+        u16::from(self.self_diagnostic)
+            | u16::from(self.servo) << 1
+            | u16::from(self.index_gap) << 2
+            | u16::from(self.timeout) << 3
+            | u16::from(self.undefined_command) << 4
+            | u16::from(self.invalid_param) << 5
+            | u16::from(self.unknown) << 6
+    }
+
+    fn from_bits(word: u16) -> Self {
+        Self {
+            self_diagnostic: word & 1 << 0 != 0,
+            servo: word & 1 << 1 != 0,
+            index_gap: word & 1 << 2 != 0,
+            timeout: word & 1 << 3 != 0,
+            undefined_command: word & 1 << 4 != 0,
+            invalid_param: word & 1 << 5 != 0,
+            unknown: word & 1 << 6 != 0,
+        }
     }
 }
 
