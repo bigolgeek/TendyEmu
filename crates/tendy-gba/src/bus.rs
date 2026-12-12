@@ -440,11 +440,16 @@ impl Bus {
         // GBATEK, *4000204h - WAITCNT*: the value the boot sequence leaves for the cartridge.
         io[WAITCNT] = WAITCNT_POST_BOOT as u8;
         io[WAITCNT + 1] = (WAITCNT_POST_BOOT >> 8) as u8;
-        // The save chip and the clock come from the ROM's ID strings, before the ROM is moved into
-        // the cartridge field below.
-        let save = save::build(&cart.rom);
-        let rtc = save::has_rtc(&cart.rom).then(Rtc::new);
+        // The sensor and the save chip both come from what the cartridge is, before the ROM is
+        // moved into the cartridge field below. An e-Reader's flash is part of the cartridge, not
+        // a string in its software (§3.3), so it does not go through `build`.
         let ereader = Ereader::detect(&cart);
+        let save = if ereader.is_some() {
+            save::build_ereader()
+        } else {
+            save::build(&cart.rom)
+        };
+        let rtc = save::has_rtc(&cart.rom).then(Rtc::new);
         Bus {
             cart,
             ewram: Box::new([0; EWRAM_SIZE]),

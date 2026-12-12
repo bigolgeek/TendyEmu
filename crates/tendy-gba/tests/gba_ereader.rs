@@ -5,15 +5,22 @@
 //! lost. Every register fact here is GBATEK's, *e-Reader ROM Cartridge*; the spec's register table
 //! fixes the addresses the sensor answers and the two cartridge windows it hides in.
 //!
+//! Slice C3 (#204) adds the cartridge's own 128 KiB flash and the scan: a decoded card picture goes
+//! in front of the sensor, and what the firmware writes to the flash comes back after a power cycle.
+//!
 //! The cartridges are synthesized in code, as everywhere else in this crate: no ROM file is needed
-//! for the sensor, and the header's title is the whole of the detection (§3.2).
+//! for the sensor, and the header's title is the whole of the detection (§3.2). No card's own data
+//! is used either — every picture and every calibration byte below is made up.
 
+use tendy_core::{Capability, Machine, ScanError};
 use tendy_gb::System;
 use tendy_gba::Gba;
+use tendy_gba::GbaMachine;
 use tendy_gba::cart::Cartridge;
 use tendy_gba::dma;
 use tendy_gba::ereader;
 use tendy_gba::irq;
+use tendy_gba::save;
 
 /// `$0DF80000`: the useless register, repeated over its 128 KiB block.
 const USELESS: u32 = 0x0DF8_0000;
@@ -382,5 +389,158 @@ fn a_cartridge_that_is_not_an_e_reader_has_no_sensor_and_folds_its_rom() {
         gba.bus.read8(CONTROL1),
         0xFF,
         "no cartridge has a sensor here"
+    );
+}
+
+// --------------------------------------------------------------- C3: flash and the scan (#204)
+
+/// `$0E000000`: the flash window the e-Reader's own chip answers in.
+const FLASH: u32 = 0x0E00_0000;
+
+/// The unlock sequence and a program command, then the data byte (GBATEK, *Backup Flash ROM*:
+/// `AAh` to `5555h`, `55h` to `2AAAh`, `A0h` to `5555h`, then the byte).
+fn program(gba: &mut Gba, offset: u32, byte: u8) {
+    gba.bus.write8(FLASH + 0x5555, 0xAA);
+    gba.bus.write8(FLASH + 0x2AAA, 0x55);
+    gba.bus.write8(FLASH + 0x5555, 0xA0);
+    gba.bus.write8(FLASH + offset, byte);
+}
+
+/// The bank command — `B0h`, then the bank number — so the second 64 KiB answers in the window.
+fn bank(gba: &mut Gba, which: u8) {
+    gba.bus.write8(FLASH + 0x5555, 0xAA);
+    gba.bus.write8(FLASH + 0x2AAA, 0x55);
+    gba.bus.write8(FLASH + 0x5555, 0xB0);
+    gba.bus.write8(FLASH, which);
+}
+
+/// The bytes the save file would hold, through the same path the app's saves take.
+fn battery(gba: &Gba) -> Vec<u8> {
+    save::encode_battery(&gba.bus.save, gba.bus.rtc.as_ref()).expect("an e-Reader saves")
+}
+
+/// A machine with a cartridge whose title is `title`, through the workspace contract.
+fn contract_machine(title: &[u8]) -> GbaMachine {
+    GbaMachine::new(synth(title), None).expect("a synthesized cartridge")
+}
+
+#[test]
+fn the_e_readers_own_flash_keeps_what_the_firmware_writes_across_a_power_cycle() {
+    let mut gba = machine(b"EREADER");
+    // The cartridge carries the chip, not the software: no ID string names it (§3.3).
+    assert_eq!(
+        gba.bus.save.kind().label(),
+        "Flash 1 Mbit",
+        "the e-Reader's 128 KiB flash is part of the cartridge"
+    );
+    // What the firmware leaves behind: its calibration block, a saved application, and a byte in
+    // the chip's second bank.
+    program(&mut gba, 0xE000, 0x5A);
+    program(&mut gba, 0x0000, 0xC3);
+    bank(&mut gba, 1);
+    program(&mut gba, 0x0123, 0x3C);
+    let saved = battery(&gba);
+    assert_eq!(saved.len(), 0x2_0000, "the save file is the whole chip");
+    // The power cycle: a new machine with the same cartridge, handed the save file.
+    let mut next = machine(b"EREADER");
+    save::load_battery(&mut next.bus.save, &mut next.bus.rtc, &saved)
+        .expect("a 128 KiB file for a 128 KiB chip");
+    assert_eq!(
+        next.bus.read8(FLASH + 0xE000),
+        0x5A,
+        "the calibration survives, so the reader need not be recalibrated"
+    );
+    assert_eq!(next.bus.read8(FLASH), 0xC3, "and the saved application");
+    bank(&mut next, 1);
+    assert_eq!(
+        next.bus.read8(FLASH + 0x0123),
+        0x3C,
+        "the second bank came back too"
+    );
+    assert_eq!(
+        next.bus.read8(FLASH + 0x0124),
+        0xFF,
+        "the rest is still erased"
+    );
+}
+
+#[test]
+fn a_save_state_carries_the_flash_as_well_as_the_sensor() {
+    let mut gba = machine(b"EREADER");
+    program(&mut gba, 0xE000, 0x5A);
+    // Take the state, then rewrite the same byte through the chip's own program command.
+    let saved = gba.save_state();
+    program(&mut gba, 0xE000, 0x00);
+    assert_eq!(
+        gba.bus.read8(FLASH + 0xE000),
+        0x00,
+        "the chip took the write"
+    );
+    gba.load_state(&saved).expect("a state this machine wrote");
+    assert_eq!(
+        gba.bus.read8(FLASH + 0xE000),
+        0x5A,
+        "the flash is in the state, so a rewind keeps the firmware's writes (spec §3.6)"
+    );
+}
+
+#[test]
+fn a_decoded_card_goes_in_front_of_the_sensor_and_starts_at_the_first_line() {
+    let mut gba = machine(b"EREADER");
+    let mut picture = vec![0u8; ereader::IMAGE_BYTES];
+    picture[..ereader::LINE_BYTES].fill(0x42);
+    picture[ereader::LINE_BYTES..2 * ereader::LINE_BYTES].fill(0x24);
+    let sensor = gba.bus.ereader.as_mut().expect("an e-Reader");
+    // A sensor part-way through its old card, with a line still on offer.
+    sensor.head = 7;
+    sensor.control1 |= ereader::LINE_READY;
+    assert!(sensor.scan(&picture), "the picture is the sensor's size");
+    assert_eq!(sensor.head, 0, "a new card starts at the first line");
+    assert_eq!(
+        sensor.control1 & ereader::LINE_READY,
+        0,
+        "and no line is on offer until the head steps"
+    );
+    tick(&mut gba);
+    let buffer = 0x0300_0000;
+    dma3(&mut gba, DATA, buffer, 20);
+    assert_eq!(
+        copied(&mut gba, buffer),
+        [0x42; ereader::LINE_BYTES],
+        "the BIOS sees the card's first line"
+    );
+    // A picture that is not 320x246 is refused whole, and the card in front of the sensor stays.
+    let sensor = gba.bus.ereader.as_mut().expect("an e-Reader");
+    assert!(!sensor.scan(&picture[..ereader::LINE_BYTES]));
+    assert_eq!(
+        &sensor.image[..ereader::LINE_BYTES],
+        &[0x42u8; ereader::LINE_BYTES][..]
+    );
+}
+
+#[test]
+fn the_machine_offers_a_card_scan_only_where_a_sensor_is_and_refuses_the_rest() {
+    let mut reader = contract_machine(b"EREADER");
+    assert!(
+        reader.capabilities().has(Capability::CardScan),
+        "the menu row's gate (§3.5)"
+    );
+    let picture = vec![0xFF; ereader::IMAGE_BYTES];
+    let report = reader
+        .scan_card(&picture)
+        .expect("a decoded card the sensor takes");
+    assert_eq!(report.bytes, ereader::IMAGE_BYTES, "what the scan carried");
+    assert_eq!(
+        reader.scan_card(&[0u8; 10]),
+        Err(ScanError::BadSize(10)),
+        "a picture that is not the sensor's size is named by its size"
+    );
+    // Every other cartridge has no scanner to offer.
+    let mut plain = contract_machine(b"TENDY");
+    assert!(!plain.capabilities().has(Capability::CardScan));
+    assert_eq!(
+        plain.scan_card(&picture),
+        Err(ScanError::Unsupported),
+        "and says so rather than pretending"
     );
 }

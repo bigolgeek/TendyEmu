@@ -8,7 +8,8 @@
 //! workspace's refusal type.
 
 use tendy_core::{
-    Buttons as Logical, Capabilities, Capability, CartIdentity, Frame, StateRefusal, SystemKind,
+    Buttons as Logical, Capabilities, Capability, CartIdentity, Frame, ScanError, ScanReport,
+    StateRefusal, SystemKind,
 };
 use tendy_gb::joypad::{Buttons, Shoulders};
 use tendy_gb::palette;
@@ -128,7 +129,7 @@ impl tendy_core::Machine for GbaMachine {
     }
 
     fn capabilities(&self) -> Capabilities {
-        Capabilities::NONE
+        let caps = Capabilities::NONE
             .with(Capability::ChannelMask)
             .with(Capability::Cheats)
             .with(Capability::Link)
@@ -137,7 +138,32 @@ impl tendy_core::Machine for GbaMachine {
             // #49/#50: run-ahead, and the shared CRT pass and shader over every system's picture.
             .with(Capability::RunAhead)
             .with(Capability::CrtNtsc)
-            .with(Capability::Shaders)
+            .with(Capability::Shaders);
+        // #204: a card scan is offered only where there is a sensor to scan with.
+        if self.core.bus.ereader.is_some() {
+            caps.with(Capability::CardScan)
+        } else {
+            caps
+        }
+    }
+
+    /// #204: a card put in front of the e-Reader's sensor. The bytes are the decoded picture —
+    /// [`crate::ereader::LINES`] scanlines of [`crate::ereader::LINE_BYTES`] bytes in the scanline
+    /// register's order, the shape [`crate::ereader::Ereader::scan`] takes — never a camera frame
+    /// (01 §3.5). A dump's strip count and title belong to the decoder that read the dump; this
+    /// half of the contract is the picture the sensor then scans.
+    fn scan_card(&mut self, image: &[u8]) -> Result<ScanReport, ScanError> {
+        let Some(sensor) = self.core.bus.ereader.as_mut() else {
+            return Err(ScanError::Unsupported);
+        };
+        if !sensor.scan(image) {
+            return Err(ScanError::BadSize(image.len()));
+        }
+        Ok(ScanReport {
+            strips: 1,
+            bytes: image.len(),
+            title: None,
+        })
     }
 
     fn run_frame(&mut self) -> u32 {

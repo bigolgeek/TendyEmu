@@ -150,6 +150,23 @@ impl Ereader {
         }
     }
 
+    /// Put a decoded card in front of the sensor: `scanlines` is [`LINES`] scanlines of
+    /// [`LINE_BYTES`] bytes in the scanline register's own order — the picture a card dump decodes
+    /// to (§3.5's decoded strip dump, never a camera frame). `false` when the picture is not that
+    /// size, and then the running card is left alone.
+    ///
+    /// The head goes back to the first line and the new-line flag drops, as after the reset bit:
+    /// the BIOS's scan starts at the top of a new card. The calibration registers are untouched —
+    /// a card does not recalibrate the sensor.
+    pub fn scan(&mut self, scanlines: &[u8]) -> bool {
+        if scanlines.len() != IMAGE_BYTES {
+            return false;
+        }
+        self.image.copy_from_slice(scanlines);
+        self.restart();
+        true
+    }
+
     /// Whether `addr` is one of the sensor's own bytes.
     ///
     /// The two halfword registers repeat over their 128 KiB blocks, the byte file repeats every 256
