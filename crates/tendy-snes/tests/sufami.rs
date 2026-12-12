@@ -131,7 +131,10 @@ fn the_base_cartridge_is_told_apart_from_a_game_by_its_header() {
     for length in [0x3_FFFF, 0x4_0001, 0x8_0000] {
         let mut sized = base.clone();
         sized.resize(length, 0);
-        assert!(!is_base_cartridge(&sized), "{length} bytes is not the image");
+        assert!(
+            !is_base_cartridge(&sized),
+            "{length} bytes is not the image"
+        );
     }
 
     // A 256 KiB mini cartridge of another title is not the base cartridge: the id alone is not

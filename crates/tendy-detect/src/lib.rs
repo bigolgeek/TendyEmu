@@ -67,6 +67,9 @@ pub enum Format {
     Disk64Dd,
     /// Super NES Sufami Turbo mini cartridge (a 14-byte `BANDAI SFC-ADX` id).
     SufamiTurbo,
+    /// Super NES Sufami Turbo base cartridge: 256 KiB, `ADD-ON BASE CASSETE` at `$00:FFC0`. It is
+    /// the firmware the mini cartridges run under, not a game (`01-addons.md` §1.2, §1.7).
+    SufamiBase,
     /// Super NES Satellaview data pack (a scoring header with `$1A` = `$33`).
     Bsx,
 }
