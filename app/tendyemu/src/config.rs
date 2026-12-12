@@ -27,10 +27,12 @@ use crate::paths::Paths;
 pub const APP: &str = "app";
 
 /// The system sections, in write order.
-pub const SYSTEMS: [&str; 8] = ["gb", "gba", "nes", "snes", "n64", "gnw", "vb", "pm"];
+pub const SYSTEMS: [&str; 9] = ["gb", "gba", "nes", "snes", "n64", "gnw", "vb", "pm", "gc"];
 
 /// Every section name the file may hold.
-pub const SECTIONS: [&str; 9] = [APP, "gb", "gba", "nes", "snes", "n64", "gnw", "vb", "pm"];
+pub const SECTIONS: [&str; 10] = [
+    APP, "gb", "gba", "nes", "snes", "n64", "gnw", "vb", "pm", "gc",
+];
 
 /// How a value is read and written back.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1111,6 +1113,18 @@ mod tests {
             loaded.config.value(SystemKind::Gb, "rewind_seconds"),
             Some("10")
         );
+    }
+
+    #[test]
+    fn a_gc_section_is_a_system_section_and_wins_for_the_gamecube() {
+        // #248: the GameCube joins the system list, so `[gc]` is a real per-system override
+        // rather than an unknown section. The rows it can carry come later (S9's IPL), but the
+        // settings file already stores one (§6 row 1).
+        let loaded = parse("[app]\nscale = 3\n[gc]\nscale = 5\n").unwrap();
+        assert!(loaded.notices.is_empty(), "{:?}", loaded.notices);
+        assert_eq!(loaded.config.value(SystemKind::Gc, "scale"), Some("5"));
+        assert_eq!(loaded.config.value(SystemKind::Gb, "scale"), Some("3"));
+        assert!(to_text(&loaded.config).contains("[gc]\nscale = 5"));
     }
 
     #[test]
