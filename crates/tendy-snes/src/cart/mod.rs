@@ -38,6 +38,10 @@ pub struct Cartridge {
     /// The Sufami Turbo adaptor fitted to this board, when one is (spec 01 §1.3). It claims the
     /// banks its sockets and SRAM windows occupy, ahead of the board decode.
     pub sufami: Option<Sufami>,
+    /// The Satellaview device, when the board is one (`$FFD6` = `$E5`, spec 01 §2.5): the MCC,
+    /// the four memories and the receiver's register file. It owns the whole A-bus map, so the
+    /// cartridge asks it before the board decode — the pack sits where a HiROM image's ROM would.
+    pub bsx: Option<Bsx>,
     /// Keys the `.srm` and the state.
     pub rom_crc32: u32,
     pub ram_dirty: bool,
@@ -191,6 +195,12 @@ impl Cartridge {
         };
         let rom_mask = rom.len() - 1;
         let rom_crc32 = crate::checksum::crc32(&rom);
+        let bsx = match chipset {
+            // The Satellaview board: one device over its four memories and the MCC, at the
+            // reset state fullsnes gives the controller.
+            Chipset::Satellaview => Some(Bsx::new()),
+            _ => None,
+        };
         Ok(Cartridge {
             rom,
             ram: vec![0; ram_len],
@@ -199,6 +209,7 @@ impl Cartridge {
             chipset,
             chip,
             sufami: None,
+            bsx,
             rom_crc32,
             ram_dirty: false,
             rom_mask,
@@ -210,6 +221,12 @@ impl Cartridge {
         // The adaptor answers its own banks first: a mini cartridge's image is not this board's
         // ROM, so the LoROM decode must not see the sockets (spec 01 §1.3).
         if let Some(value) = self.sufami.as_ref().and_then(|sufami| sufami.read(addr)) {
+            return value;
+        }
+        // The Satellaview device owns the whole map of a `$E5` image: its PSRAM and pack sit in
+        // banks the plain decode would hand to the ROM, and its BIOS windows are its own bits.
+        // An address it does not drive is open bus, as an out-of-image cartridge read is.
+        if let Some(value) = self.bsx_read(addr) {
             return value;
         }
         if let Some(i) = self.board.ram_offset(addr, self.ram.len()) {
@@ -230,6 +247,12 @@ impl Cartridge {
         {
             return;
         }
+        // A Satellaview board has no other writable memory: if its device does not take the
+        // store, nothing on the board does (a ROM write is dropped).
+        if self.bsx.is_some() {
+            self.bsx_write(addr, value);
+            return;
+        }
         let Some(i) = self.board.ram_offset(addr, self.ram.len()) else {
             return;
         };
@@ -238,6 +261,38 @@ impl Cartridge {
         }
         self.ram[i] = value;
         self.ram_dirty = true;
+    }
+
+    /// A read the Satellaview device drives, or `None` on every other board.
+    ///
+    /// `Bus::read_system_or_rom` calls this for `$4400-$5FFF`, where `$0n:5000` (the MCC ports)
+    /// and `$10-$1F:5000` (the board's SRAM) sit: the console does not assert /CART there, so the
+    /// plain board decode must not see the range, but this device's windows are inside it.
+    pub fn bsx_read(&mut self, addr: Addr) -> Option<u8> {
+        let Cartridge { rom, bsx, .. } = self;
+        bsx.as_mut().and_then(|bsx| bsx.read(rom, addr))
+    }
+
+    /// A store the Satellaview device takes; `false` on every other board or outside its map.
+    pub fn bsx_write(&mut self, addr: Addr, value: u8) -> bool {
+        self.bsx.as_mut().is_some_and(|bsx| bsx.write(addr, value))
+    }
+
+    /// `$2188-$2197` on the B bus: the receiver's register file, `None` on every other board so
+    /// the bus answers open bus.
+    pub fn bsx_reg_read(&self, reg: u8) -> Option<u8> {
+        self.bsx.as_ref().map(|bsx| bsx.reg_read(reg))
+    }
+
+    /// The store side of [`Cartridge::bsx_reg_read`].
+    pub fn bsx_reg_write(&mut self, reg: u8, value: u8) -> bool {
+        match self.bsx.as_mut() {
+            Some(bsx) => {
+                bsx.reg_write(reg, value);
+                true
+            }
+            None => false,
+        }
     }
 
     /// Whether the board's RAM is backed by a battery.

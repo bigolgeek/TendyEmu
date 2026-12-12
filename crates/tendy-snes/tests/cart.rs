@@ -179,12 +179,9 @@ fn bad_checksum_still_loads() {
 fn refuses_a_coprocessor_with_its_name() {
     // fullsnes "Chipset (FFD6h)": the high nibble names the family and `x3h`..`x6h` are
     // co-processor boards; `$00`/`$01`/`$02` and the shapes this build runs (the Super FX
-    // boards, the SA-1, the OBC1, the S-DD1, the DSP-n family, the ST010) are checked by their
-    // own tests.
-    let cases: &[(usize, u8, u8, &str)] = &[
-        (0x8000, 0xE3, 0x00, "SGB"),
-        (0x8000, 0xE5, 0x00, "Satellaview"),
-    ];
+    // boards, the SA-1, the OBC1, the S-DD1, the DSP-n family, the ST010, the Satellaview) are
+    // checked by their own tests.
+    let cases: &[(usize, u8, u8, &str)] = &[(0x8000, 0xE3, 0x00, "SGB")];
     for &(size, byte, subtype, name) in cases {
         let mut rom = common::synth_cart(Board::LoRom, size, byte, 0, &[0xEA]);
         rom[0x7FC0 - 1] = subtype; // $FFBF, the chipset sub-type
@@ -236,7 +233,7 @@ fn every_refusal_class_starts_with_the_sweep_tag() {
     let sentences = [
         refusal(vec![0u8; 0x8000]),
         refusal(vec![0u8; 0x1000]),
-        refusal(common::synth_cart(Board::LoRom, 0x8000, 0xE5, 0, &[0xEA])),
+        refusal(common::synth_cart(Board::LoRom, 0x8000, 0xE3, 0, &[0xEA])),
     ];
     for sentence in &sentences {
         assert!(
