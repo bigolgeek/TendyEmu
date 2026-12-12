@@ -90,11 +90,45 @@ the generated notices name the declared licence and the exception for each.
 
 ## Vendored and ported source
 
-One third-party source is ported into the build:
+`docs/ports.txt` is the one manifest of borrowed trees (00-foundation.md §8): one row for every
+ported or vendored path, filled when the port starts. `scripts/third-party-licenses.py` reads
+that manifest and turns every row into a notice in `THIRD-PARTY-LICENSES.txt`, so a port cannot
+ship unattributed. The upstream licence text for a row lives at
+
+    docs/third-party/<project>-<licence>.txt
+
+with the project lowercased and every run of characters other than letters and digits collapsed
+to one `-` (`ares 64DD | ISC` reads `docs/third-party/ares-64dd-ISC.txt`). A row without that
+file fails the notice gate, so the text lands with the port, never after it.
+
+One third-party source predates the manifest and stays a reviewed literal entry in the script
+because its file carries the upstream notice verbatim instead of the §8.1 header:
 
 | Name | Upstream commit | Licence | Path | What changed |
 |---|---|---|---|---|
 | ares RSP reciprocal unit | `99a40a4` | ISC | `crates/tendy-n64/src/rsp/lle/rcp_lut.rs` | Integer-only Rust port over `RspCore`; ROM tables and divide normalisation only |
+
+M24's ports and assets, each licence verified from its upstream licence file and a spot-check of
+the moving files' SPDX headers (the censuses in `docs/specs/m24/`):
+
+| project | licence | how verified | lands with |
+|---|---|---|---|
+| VirtualFriend | MIT | `LICENSE` text, © 2024 Adam Gastineau; GitHub licence API; per-file notices | `tendy-vb` port |
+| MAME SM5xx | BSD-3-Clause | `license:BSD-3-Clause` header in every ported device file | `tendy-gnw` port |
+| PokeMini | GPL-3.0-or-later | `LICENSE` plus the "either version 3 … or later" clause in the source headers | `tendy-pm` port |
+| NooDS | GPL-3.0-or-later | GitHub API `GPL-3.0`; file headers say "version 3 or later" | `tendy-nds` port |
+| gecko | GPL-3.0-only | `LICENSE` is the GPLv3 text with no "or later" statement; one file keeps its GPL-2.0-or-later Dolphin header | `tendy-gc/vendor` tree |
+| mGBA e-Reader | MPL-2.0 | GitHub licence API; the port keeps the file-level MPL notice | `tendy-gba` port |
+| ares 64DD | ISC | upstream files read; no per-file SPDX, one notice at the module root | `tendy-n64` port |
+| SkyEmu table | MIT | `LICENSE`, © 2021 Skyler Saleh; the data file carries its own melonDS-team MIT header | `tendy-nds/data` |
+| FreeBIOS 1.3 | GPL-3.0-or-later | `freebios` header and repository licence | `tendy-pm` asset |
+| PokeMini examples (five `.min`) | GPL-3.0-or-later | PokeMini repository licence; the README beside the ROMs names the source | `tendy-pm` assets |
+
+No row exists before its tree lands: a ports row, its licence text and, for an asset, the file
+and its SHA-256 arrive together with the port. Binaries and data that are not Rust source get an
+`ASSETS` row — name, licence, licence file, path, SHA-256 — and the gate fails on a missing file,
+an incompatible licence or a hash mismatch. The rendered notices gain a "Third-party assets"
+section for them.
 
 ## Regenerating
 
@@ -102,6 +136,8 @@ One third-party source is ported into the build:
 
 writes `THIRD-PARTY-LICENSES.txt` in the repository root. The file is generated and gitignored.
 The script exits non-zero on a licence GPL-3.0-or-later cannot absorb (GPL-2.0-only, AGPL, SSPL,
-CDDL, EPL), a missing licence, a crate with no licence file (outside the reviewed allow-list), or a
-tree entry that metadata cannot resolve.
-`python scripts/third-party-licenses.py --self-test` tests the gate itself.
+CDDL, EPL), a missing licence, a crate with no licence file (outside the reviewed allow-list), a
+tree entry that metadata cannot resolve, a ports row whose licence file is missing, or an asset
+whose file is missing, licence incompatible or SHA-256 wrong.
+`python scripts/third-party-licenses.py --self-test` tests the gate itself, including that a new
+`docs/ports.txt` row appears in the notices and that each asset check bites.

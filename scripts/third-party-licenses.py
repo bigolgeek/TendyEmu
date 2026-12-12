@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -29,6 +30,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 OUTPUT = ROOT / "THIRD-PARTY-LICENSES.txt"
+PORTS = ROOT / "docs" / "ports.txt"
+LICENCE_DIR = "docs/third-party"
 
 # Licences a GPL-3.0-or-later binary may ship: permissive ones, plus the copyleft
 # ones GPL-3.0-or-later can absorb. GPL-2.0-only (and bare GPL-2.0), AGPL, SSPL,
@@ -167,7 +170,12 @@ EMBEDDED = [
     ("ProggyClean.ttf, embedded by macroquad (src/text.rs, src/ui.rs)", PROGGY_CLEAN_MIT),
 ]
 
-# Vendored or ported third-party C/C++/Rust sources included directly in the tree.
+# Vendored or ported third-party sources included directly in the tree. Ports and vendored
+# trees land in `docs/ports.txt` and are read from there by from_ports(), one notice per row
+# (00-foundation.md §8.4.1). This list keeps the reviewed entries that predate the manifest:
+# ares's RSP reciprocal unit carries its upstream notice verbatim rather than the §8.1
+# `Ported from` header, so it has no manifest row.
+#
 # Each entry is a mapping with keys: "name", "license", "license_file", and
 # optional "commit" and "path". Entries are checked by gate() with no allow-list:
 # every vendored component must declare a licence compatible with GPL-3.0-or-later
@@ -181,6 +189,51 @@ VENDORED: list[dict[str, str]] = [
         "path": "crates/tendy-n64/src/rsp/lle/rcp_lut.rs",
     },
 ]
+
+
+def slug(text):
+    """A filename-safe project name: lowercase, every other run collapsed to one `-`."""
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+
+
+def from_ports(path=PORTS):
+    """One notice per `docs/ports.txt` row, the manifest §8.1 already makes the gate enforce.
+
+    The licence file is `docs/third-party/<project>-<licence>.txt` below the repository that
+    holds the manifest, the convention ports.txt documents, so a row and its licence text land
+    together and a missing file fails the gate instead of printing a bare name.
+    """
+    entries, problems = [], []
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as error:
+        return [], [f"cannot read {path}: {error}"]
+    root = path.resolve().parent.parent
+    for number, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        fields = [field.strip() for field in line.split("|")]
+        if len(fields) != 6 or not all(fields):
+            problems.append(f"docs/ports.txt:{number}: want six non-blank fields, got {len(fields)}")
+            continue
+        prefix, _, project, licence, commit, _ = fields
+        entries.append(
+            {
+                "name": project,
+                "commit": commit,
+                "license": licence,
+                "license_file": str(root / LICENCE_DIR / f"{slug(project)}-{licence}.txt"),
+                "path": prefix,
+            }
+        )
+    return entries, problems
+
+
+# Binaries and data that are not Rust source (§8.4.2): name, licence, licence file, path and
+# SHA-256. FreeBIOS and the five PokeMini example ROMs land with the Pokemon Mini port; a row
+# arrives with its bytes, so the gate's missing-file and hash checks can never pass air.
+ASSETS: list[dict[str, str]] = []
 
 HEADER = """THIRD-PARTY LICENCES
 ====================
@@ -271,29 +324,60 @@ def from_cargo():
     return join(tree, metadata)
 
 
+def resolve(path_text):
+    """A manifest or asset path, taken as relative to the repository when it is not absolute."""
+    path = Path(path_text)
+    return path if path.is_absolute() else ROOT / path
+
+
+def gate_licence(kind, entry):
+    """The licence a borrowed tree or asset declares: compatible, with its text on disk."""
+    name = entry.get("name") or f"<unnamed {kind}>"
+    problems = []
+    licence = entry.get("license")
+    if not licence:
+        problems.append(f"{kind} {name}: no licence declared")
+    elif not compatible(licence):
+        problems.append(f"{kind} {name}: licence not compatible with GPL-3.0-or-later ({licence})")
+    licence_file = entry.get("license_file")
+    if not licence_file:
+        problems.append(f"{kind} {name}: no licence file path declared")
+    elif not resolve(licence_file).is_file():
+        problems.append(f"{kind} {name}: missing licence file {licence_file}")
+    return problems
+
+
 def gate_vendored(vendored):
     """Check vendored/ported source entries: GPL-3.0-or-later compatible, and a licence file must exist."""
     problems = []
     for entry in vendored:
-        name = entry.get("name") or "<unnamed vendored source>"
-        licence = entry.get("license")
-        licence_file = entry.get("license_file")
-        if not licence:
-            problems.append(f"vendored {name}: no licence declared")
-        elif not compatible(licence):
-            problems.append(f"vendored {name}: licence not compatible with GPL-3.0-or-later ({licence})")
-        if not licence_file:
-            problems.append(f"vendored {name}: no licence file path declared")
-        else:
-            path = Path(licence_file)
-            if not path.is_absolute():
-                path = ROOT / path
-            if not path.is_file():
-                problems.append(f"vendored {name}: missing licence file {licence_file}")
+        problems.extend(gate_licence("vendored", entry))
     return problems
 
 
-def gate(packages, vendored=None):
+def gate_assets(assets):
+    """Every asset exists, carries a compatible licence and hashes to its recorded digest (§8.4.2)."""
+    problems = []
+    for entry in assets:
+        name = entry.get("name") or "<unnamed asset>"
+        problems.extend(gate_licence("asset", entry))
+        path_text = entry.get("path")
+        if not path_text:
+            problems.append(f"asset {name}: no path declared")
+            continue
+        path = resolve(path_text)
+        if not path.is_file():
+            problems.append(f"asset {name}: missing file {path_text}")
+            continue
+        digest = (entry.get("sha256") or "").lower()
+        if not re.fullmatch(r"[0-9a-f]{64}", digest):
+            problems.append(f"asset {name}: sha256 `{digest}` is not 64 hex digits")
+        elif hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            problems.append(f"asset {name}: SHA-256 does not match {path_text}")
+    return problems
+
+
+def gate(packages, vendored=None, assets=None):
     """Every reason the tree may not ship as a free public binary."""
     problems = []
     for package in packages:
@@ -309,11 +393,13 @@ def gate(packages, vendored=None):
         if not licence_files(package):
             problems.append(f"{label}: package ships no LICENSE*/COPYING*/NOTICE* file")
     problems.extend(gate_vendored(VENDORED if vendored is None else vendored))
+    problems.extend(gate_assets(ASSETS if assets is None else assets))
     return problems
 
 
-def render(packages, vendored=None):
+def render(packages, vendored=None, assets=None):
     vendored = VENDORED if vendored is None else vendored
+    assets = ASSETS if assets is None else assets
     lines = [HEADER.rstrip()]
     counts = Counter(package["license"] for package in packages)
     for licence, count in sorted(counts.items(), key=lambda item: (-item[1], item[0])):
@@ -333,9 +419,18 @@ def render(packages, vendored=None):
                 lines.append(f"commit: {entry['commit']}")
             if entry.get("path"):
                 lines.append(f"path: {entry['path']}")
-            path = Path(entry["license_file"])
-            if not path.is_absolute():
-                path = ROOT / path
+            path = resolve(entry["license_file"])
+            lines += ["", f"--- {path.name} ---", "", read_text(path)]
+    if assets:
+        lines += ["", "=" * 78, "Third-party assets", "=" * 78]
+        for entry in sorted(assets, key=lambda e: e["name"].lower()):
+            lines += [
+                "",
+                f"{entry['name']} ({entry['license']})",
+                f"path: {entry['path']}",
+                f"sha256: {entry['sha256']}",
+            ]
+            path = resolve(entry["license_file"])
             lines += ["", f"--- {path.name} ---", "", read_text(path)]
     if EMBEDDED:
         lines += ["", "=" * 78, "Embedded assets", "=" * 78]
@@ -344,13 +439,13 @@ def render(packages, vendored=None):
     return "\n".join(lines) + "\n"
 
 
-def run(packages, problems, output, vendored=None):
+def run(packages, problems, output, vendored=None, assets=None):
     for problem in problems:
         print(f"error: {problem}", file=sys.stderr)
     if problems:
         print(f"licence gate failed: {len(problems)} problem(s); nothing written", file=sys.stderr)
         return 1
-    output.write_text(render(packages, vendored), encoding="utf-8", newline="\n")
+    output.write_text(render(packages, vendored, assets), encoding="utf-8", newline="\n")
     files = sum(len(licence_files(package)) for package in packages)
     print(f"wrote {output.name}: {len(packages)} third-party crates, {files} licence files")
     return 0
@@ -378,7 +473,7 @@ def self_test():
     """The gate must pass licences GPL-3.0-or-later can absorb and catch the ones it cannot."""
     cases = 0
 
-    def attempt(directory, tag, packages, tree_lines, vendored=None):
+    def attempt(directory, tag, packages, tree_lines, vendored=None, ports=None, assets=None):
         metadata = directory / f"{tag}.json"
         tree = directory / f"{tag}.tree"
         output = directory / f"{tag}.txt"
@@ -389,6 +484,12 @@ def self_test():
             vendored_path = directory / f"{tag}.vendored.json"
             vendored_path.write_text(json.dumps(vendored), encoding="utf-8")
             cmd.extend(["--vendored", str(vendored_path)])
+        if ports is not None:
+            cmd.extend(["--ports", str(ports)])
+        if assets is not None:
+            assets_path = directory / f"{tag}.assets.json"
+            assets_path.write_text(json.dumps(assets), encoding="utf-8")
+            cmd.extend(["--assets", str(assets_path)])
         stderr = io.StringIO()
         with contextlib.redirect_stderr(stderr):
             code = main(cmd)
@@ -518,6 +619,90 @@ def self_test():
         expect("isc-port (ISC)" in text and "ISC Permission to use, copy, modify." in text, "the vendored notice must be reproduced")
         cases += 1
 
+        # §8.4.1: every docs/ports.txt row becomes a licence notice, and its text is the file
+        # the convention names; a row without that file fails instead of printing a bare name.
+        repo = directory / "repo"
+        (repo / "docs" / "third-party").mkdir(parents=True)
+        manifest = repo / "docs" / "ports.txt"
+        row = (
+            "crates/tendy-pm | ported | PokeMini | GPL-3.0-or-later | "
+            "0123456789abcdef0123456789abcdef01234567 | src/"
+        )
+        manifest.write_text("# temp manifest\n" + row + "\n", encoding="utf-8")
+        licence = repo / "docs" / "third-party" / "pokemini-GPL-3.0-or-later.txt"
+        licence.write_text("PokeMini licence text.\n", encoding="utf-8")
+        code, stderr, output = attempt(
+            directory, "ports-row", [mit], ["mit-dep v1.0.0"], ports=manifest
+        )
+        expect(code == 0, f"a ports.txt row must produce a notice: {stderr}")
+        text = output.read_text(encoding="utf-8")
+        expect(
+            "PokeMini (GPL-3.0-or-later)" in text
+            and "crates/tendy-pm" in text
+            and "0123456789abcdef0123456789abcdef01234567" in text
+            and "PokeMini licence text." in text,
+            "a new ports.txt row must appear in the notices with its licence text",
+        )
+        cases += 1
+
+        licence.unlink()
+        code, stderr, _ = attempt(
+            directory, "ports-nolicense", [mit], ["mit-dep v1.0.0"], ports=manifest
+        )
+        expect(
+            code == 1 and "missing licence file" in stderr,
+            "a ports.txt row without its licence text must exit 1",
+        )
+        cases += 1
+
+        manifest.write_text(
+            "crates/tendy-pm | ported | PokeMini | GPL-3.0-or-later\n", encoding="utf-8"
+        )
+        code, stderr, _ = attempt(
+            directory, "ports-bad", [mit], ["mit-dep v1.0.0"], ports=manifest
+        )
+        expect(
+            code == 1 and "six non-blank fields" in stderr,
+            "a malformed ports.txt row must exit 1",
+        )
+        cases += 1
+
+        # §8.4.2: assets must exist, carry a compatible licence and hash to their record.
+        payload = directory / "freebios.bin"
+        payload.write_bytes(b"FreeBIOS 1.3\n")
+        digest = hashlib.sha256(payload.read_bytes()).hexdigest()
+        asset_licence = directory / "freebios-GPL-3.0-or-later.txt"
+        asset_licence.write_text("FreeBIOS licence text.\n", encoding="utf-8")
+        asset = {
+            "name": "FreeBIOS 1.3",
+            "license": "GPL-3.0-or-later",
+            "license_file": str(asset_licence),
+            "path": str(payload),
+            "sha256": digest,
+        }
+        code, stderr, output = attempt(
+            directory, "asset", [mit], ["mit-dep v1.0.0"], assets=[asset]
+        )
+        expect(code == 0, f"a hashed asset must exit 0: {stderr}")
+        text = output.read_text(encoding="utf-8")
+        expect(
+            "Third-party assets" in text
+            and "FreeBIOS 1.3 (GPL-3.0-or-later)" in text
+            and digest in text
+            and "FreeBIOS licence text." in text,
+            "the asset section must name the file, its hash and its licence text",
+        )
+        cases += 1
+
+        for tag, broken, message in [
+            ("asset-missing", dict(asset, path=str(directory / "absent.bin")), "missing file"),
+            ("asset-licence", dict(asset, license="GPL-2.0-only"), "not compatible with GPL-3.0-or-later"),
+            ("asset-hash", dict(asset, sha256="0" * 64), "SHA-256 does not match"),
+        ]:
+            code, stderr, _ = attempt(directory, tag, [mit], ["mit-dep v1.0.0"], assets=[broken])
+            expect(code == 1 and message in stderr, f"a {tag} asset must exit 1: {stderr}")
+            cases += 1
+
     print(f"self-test: ok ({cases} gate cases)")
     return 0
 
@@ -528,6 +713,8 @@ def main(argv=None):
     parser.add_argument("--metadata", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--tree", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--vendored", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--ports", type=Path, default=PORTS, help=argparse.SUPPRESS)
+    parser.add_argument("--assets", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--self-test", action="store_true", help="test the licence gate and exit")
     args = parser.parse_args(argv)
 
@@ -536,9 +723,16 @@ def main(argv=None):
     if bool(args.metadata) != bool(args.tree):
         parser.error("--metadata and --tree must be given together")
 
-    vendored = VENDORED
+    assets = ASSETS
+    if args.assets:
+        assets = json.loads(args.assets.read_text(encoding="utf-8"))
+
+    port_problems = []
     if args.vendored:
         vendored = json.loads(args.vendored.read_text(encoding="utf-8"))
+    else:
+        ports, port_problems = from_ports(args.ports)
+        vendored = VENDORED + ports
 
     if args.metadata:
         metadata = json.loads(args.metadata.read_text(encoding="utf-8"))
@@ -550,7 +744,8 @@ def main(argv=None):
             print(f"error: cargo failed: {error}", file=sys.stderr)
             return 1
 
-    return run(packages, problems + gate(packages, vendored), args.output, vendored)
+    problems = problems + port_problems
+    return run(packages, problems + gate(packages, vendored, assets), args.output, vendored, assets)
 
 
 if __name__ == "__main__":

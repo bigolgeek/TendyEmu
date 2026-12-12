@@ -60,6 +60,10 @@ jobs:
           key: test-roms-${{ runner.os }}-${{ hashFiles('scripts/test-roms.txt', 'tools/fetch_test_roms.py') }}
       - name: Fetch public test ROMs
         run: python tools/fetch_test_roms.py
+      # 00-foundation.md §8.4: the licence gate's own tests — a new docs/ports.txt row must
+      # appear in the notices, and the asset checks (missing file, licence, SHA-256) must bite.
+      - name: Third-party licence gate self-test
+        run: python scripts/third-party-licenses.py --self-test
       - run: cargo clippy --workspace --all-targets -- -D warnings
       # ROM-backed suites run here too: the fetch above writes the whole public set into `roms/`,
       # and both variables name it, so nothing depends on a suite skipping itself. Anything still
