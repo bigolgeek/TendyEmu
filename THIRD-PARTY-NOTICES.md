@@ -54,7 +54,9 @@ own "Freeware Pokemon-Mini BIOS Ver 1.3" header. `crates/tendy-pm/bios/gfx.bin` 
 blob that assembly includes with `.incbin gfx.bin` (line 1103) — it is upstream's own source
 asset, checked in beside the assembly, and upstream's `freebios/makefile` only runs `pmas` over
 the assembly and `bin2c` over the result; nothing generates the blob. Both files are vendored, so
-the shipped image can be assembled again from what the repository holds. The copyright line is
+the shipped image can be assembled again from what the repository holds, and the shipped image is
+byte-identical to upstream's own `freebios/freebios.min` at the same commit (sha256
+`9d7d49945993fa3d085a3056ac583c970890b8c384f6c275fec77a01026e06f2`). The copyright line is
 PokeMini's ("PokeMini - Pokémon-Mini Emulator, Copyright (C) 2009-2015 JustBurn") and the licence
 text is `docs/third-party/pokemini-GPL-3.0-or-later.txt`. A user who owns a dump of the original
 Nintendo BIOS may point the BootRom setting at it instead; that dump is never committed.
