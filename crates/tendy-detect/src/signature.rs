@@ -78,10 +78,12 @@ pub fn identify(bytes: &[u8]) -> Option<Match> {
 }
 
 /// Runs the signature table in order: returns a match, a signature-level refusal, or `Ok(None)`.
+///
+/// Row numbers below are `00-foundation.md` §6's; row 1 (an archive) is [`crate::archive`]'s.
 pub fn probe(bytes: &[u8]) -> Result<Option<Match>, SigRefusal> {
     let len = bytes.len();
 
-    // Row 1: iNES / NES 2.0. Bit 3 set and bit 2 clear is NES 2.0 (DESIGN §3.6 C4).
+    // Row 2 (NES family): iNES / NES 2.0. Bit 3 set and bit 2 clear is NES 2.0 (DESIGN §3.6 C4).
     if len >= 16 && bytes.starts_with(b"NES\x1A") {
         let format = if bytes[7] & 0x0C == 0x08 {
             Format::Nes20
@@ -90,27 +92,27 @@ pub fn probe(bytes: &[u8]) -> Result<Option<Match>, SigRefusal> {
         };
         return Ok(Some(matched(SystemKind::Nes, format)));
     }
-    // Row 2: UNIF, a 32-byte header.
+    // Row 2 (NES family): UNIF, a 32-byte header.
     if len >= 32 && bytes.starts_with(b"UNIF") {
         return Ok(Some(matched(SystemKind::Nes, Format::Unif)));
     }
-    // Row 3: FDS with the 16-byte fwNES header.
+    // Row 2 (NES family): FDS with the 16-byte fwNES header.
     if len >= 16 && bytes.starts_with(b"FDS\x1A") {
         return Ok(Some(matched(SystemKind::Nes, Format::FdsHeadered)));
     }
-    // Row 4: an FDS/QD disk's block 1, with no header.
+    // Row 2 (NES family): an FDS/QD disk's block 1, with no header.
     if len >= 15 && bytes[0] == 0x01 && bytes[1..15] == *b"*NINTENDO-HVC*" {
         return Ok(Some(matched(SystemKind::Nes, Format::FdsRaw)));
     }
-    // Row 5: NSF, a 128-byte header.
+    // Row 2 (NES family): NSF, a 128-byte header.
     if len >= 0x80 && bytes.starts_with(b"NESM\x1A") {
         return Ok(Some(matched(SystemKind::Nes, Format::Nsf)));
     }
-    // Row 6: GBA.
+    // Row 3: GBA.
     if is_gba(bytes) {
         return Ok(Some(matched(SystemKind::Gba, Format::Gba)));
     }
-    // Row 7: GB / CGB / SGB, by the Nintendo logo.
+    // Row 4: GB / CGB / SGB, by the Nintendo logo.
     if len >= 0x150 && bytes[0x104..0x134] == GB_LOGO {
         return Ok(Some(Match {
             system: SystemKind::Gb,
