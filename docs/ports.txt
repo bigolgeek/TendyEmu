@@ -43,3 +43,5 @@ crates/tendy-pm/src/cpu | ported | PokeMini | GPL-3.0-or-later | ac59d1a627b5d4b
 crates/tendy-gba/src/ereader/dots.rs | ported | mGBA | MPL-2.0 | 6a2c66e6afc999c069edd1a4dd2f22f29ff39d7b | src/gba/cart/
 # 64DD: the drive — ASIC registers, commands, mecha timers, RTC.
 crates/tendy-n64/src/dd/drive.rs | ported | ares | ISC | 99a40a48677075c4b6b120ef69c656fe48fbed98 | ares/n64/dd
+# 64DD: the IPL ROM — identification, region, CIC and the ASIC ID it names.
+crates/tendy-n64/src/dd/ipl.rs | ported | ares | ISC | 99a40a48677075c4b6b120ef69c656fe48fbed98 | ares/n64/dd

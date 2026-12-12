@@ -18,6 +18,7 @@
 //! Format (SDK)); the three containers are written here from that documentation.
 
 pub mod drive;
+pub mod ipl;
 
 use tendy_core::DiskFormat;
 

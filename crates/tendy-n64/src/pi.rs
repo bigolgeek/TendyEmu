@@ -1,6 +1,8 @@
 //! Nintendo 64 Peripheral Interface (PI) registers, DMA engine, and BSD domain timing
 //! (`0x0460_0000..=0x046F_FFFF`) (n64brew, "Peripheral Interface").
 
+use crate::dd::drive::Drive;
+use crate::dd::ipl::{IPL_BASE, IplRom};
 use crate::mi::{Mi, MiInterrupt};
 use crate::rdram::Rdram;
 use crate::save::CartSave;
@@ -283,6 +285,8 @@ impl Pi {
         rdram: &mut Rdram,
         rom: &[u8],
         save: &mut CartSave,
+        ipl: Option<&IplRom>,
+        dd: Option<&mut Drive>,
         mi: &mut Mi,
     ) {
         if self.io_busy {
@@ -303,10 +307,35 @@ impl Pi {
         }
 
         self.dma_cycles_remaining = 0;
-        self.complete_dma(rdram, rom, save, mi);
+        self.complete_dma(rdram, rom, save, ipl, dd, mi);
     }
 
-    fn complete_dma(&mut self, rdram: &mut Rdram, rom: &[u8], save: &mut CartSave, mi: &mut Mi) {
+    /// A byte of the drive's window: a buffer byte, or the byte of the halfword a register reads
+    /// as. `None` outside `$0500_0000..=$0500_05BF`, so domain 2 and open bus keep their own bytes.
+    fn drive_byte(drive: &mut Drive, c_addr: u32) -> Option<u8> {
+        if let Some(byte) = drive.read_buffer_byte(c_addr) {
+            return Some(byte);
+        }
+        if (0x0500_0500..=0x0500_057F).contains(&c_addr) {
+            let half = drive.read_half(c_addr & !1);
+            return Some(if c_addr & 1 == 0 {
+                (half >> 8) as u8
+            } else {
+                half as u8
+            });
+        }
+        None
+    }
+
+    fn complete_dma(
+        &mut self,
+        rdram: &mut Rdram,
+        rom: &[u8],
+        save: &mut CartSave,
+        ipl: Option<&IplRom>,
+        mut dd: Option<&mut Drive>,
+        mi: &mut Mi,
+    ) {
         let len = self.dma_len;
         match self.dma_dir {
             DmaDirection::CartToRdram => {
@@ -315,6 +344,16 @@ impl Pi {
                     let d_addr = self.dram_addr.wrapping_add(i);
                     let byte = if (CART_ROM_START..CART_ROM_END).contains(&c_addr) {
                         Self::read_cart_rom_byte(rom, c_addr)
+                    } else if let Some(byte) = ipl.and_then(|ipl| {
+                        ipl.byte(c_addr.wrapping_sub(IPL_BASE) as usize)
+                    }) {
+                        // The 64DD's IPL ROM: read-only firmware in the cartridge domain's space.
+                        byte
+                    } else if let Some(byte) = dd
+                        .as_deref_mut()
+                        .and_then(|drive| Self::drive_byte(drive, c_addr))
+                    {
+                        byte
                     } else if (CART_DOM2_START..CART_DOM2_END).contains(&c_addr) {
                         save.read_u8(c_addr)
                     } else {
@@ -331,8 +370,10 @@ impl Pi {
                     let byte = rdram.dma_read_u8(d_addr);
                     if (CART_DOM2_START..CART_DOM2_END).contains(&c_addr) {
                         save.write_u8(c_addr, byte);
+                    } else if let Some(drive) = dd.as_deref_mut() {
+                        drive.write_buffer_byte(c_addr, byte);
                     }
-                    // Domain 1 Cartridge ROM is read-only; writes are ignored.
+                    // Domain 1 Cartridge ROM and the IPL ROM are read-only; writes are ignored.
                 }
             }
         }

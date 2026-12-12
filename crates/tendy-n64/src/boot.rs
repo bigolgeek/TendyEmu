@@ -1,9 +1,10 @@
 //! N64 PIF / IPL3 boot path (`02-nintendo-64.md` §3; n64brew, "IPL3" and "PIF-NUS").
 
-use crate::bus::Bus;
+use crate::bus::{Bus, N64Bus};
 use crate::cart::Cartridge;
 use crate::cic::Cic;
 use crate::cpu::Cpu;
+use crate::dd::ipl::IplRom;
 use crate::cpu::cop0::{DEFAULT_CONFIG, DEFAULT_STATUS, VR4300_PRID};
 use crate::pi::DomainTiming;
 
@@ -48,6 +49,54 @@ pub fn ipl2_read_cpu_cycles(cart: &Cartridge) -> u64 {
         rls: cart.header.pi_rls,
     };
     dom1.single_access_cpu_cycles() * (IPL2_READ_BYTES as u64 / 4)
+}
+
+/// Prepares `cpu` and `bus` at the 64DD's PIF-exit boundary (`PC = 0xFFFF_FFFF_A400_0040`): the
+/// same entry the cartridge path takes, but the block in DMEM is the IPL ROM's own IPL3 and the PI
+/// domain 1 timing comes from the ROM's header (`$00..$04`) instead of a cartridge's.
+///
+/// PIF reports the boot device as the drive (`s3 = 1`) and sets the 64DD bit in the boot status
+/// word (bit 3, ares' `pif/hle.cpp`: `osinfo.bit(3) = hello.bit(3); //64dd`). The disk boot carries
+/// no CIC seed: the IPL ROM does not checksum anything.
+pub fn boot_to_dd_ipl3(cpu: &mut Cpu, bus: &mut N64Bus, ipl: &IplRom) {
+    let timing = ipl.pi_timing();
+    bus.write_u32(0x0460_0014, u32::from(timing.lat));
+    bus.write_u32(0x0460_0018, u32::from(timing.pwd));
+    bus.write_u32(0x0460_001C, u32::from(timing.pgs));
+    bus.write_u32(0x0460_0020, u32::from(timing.rls));
+
+    // PIF copies the IPL ROM's first block into SP DMEM, as it does a cartridge's header and IPL3.
+    for (i, &byte) in ipl.bytes()[..IPL3_BLOCK_BYTES].iter().enumerate() {
+        bus.write_u8(SP_DMEM_PADDR + (i as u32), byte);
+    }
+
+    // The stage this HLE boundary skips: IPL2 reads that block one 32-bit word at a time.
+    let ipl2_cycles = timing.single_access_cpu_cycles() * (IPL2_READ_BYTES as u64 / 4);
+    cpu.cycles = cpu.cycles.wrapping_add(ipl2_cycles);
+    for _ in 0..ipl2_cycles {
+        cpu.cop0.tick_cycle();
+    }
+
+    // PIF status word: no seed (`$8` is the 64DD-present bit), at PIF-RAM `$24`.
+    bus.write_u32(PIF_BOOT_INFO_PADDR, 1 << 3);
+
+    cpu.gpr = [0u64; 32];
+    cpu.hi = 0;
+    cpu.lo = 0;
+    cpu.ll_bit = false;
+    cpu.gpr[11] = IPL3_ENTRY_VADDR; // t3
+    cpu.gpr[19] = 1; // s3: the boot device is the 64DD, not a cartridge
+    cpu.gpr[20] = u64::from(TV_TYPE_NTSC); // s4
+    cpu.gpr[21] = 0; // s5 (cold reset)
+    cpu.gpr[22] = 0; // s6 (the disk boot carries no CIC seed)
+    cpu.gpr[23] = 0; // s7 (version)
+    cpu.gpr[29] = 0xFFFF_FFFF_A400_1FF0; // sp
+    cpu.gpr[31] = 0xFFFF_FFFF_A400_1550; // ra
+
+    cpu.cop0.status = DEFAULT_STATUS;
+    cpu.cop0.config = DEFAULT_CONFIG;
+    cpu.cop0.prid = VR4300_PRID;
+    cpu.set_pc(IPL3_ENTRY_VADDR);
 }
 
 /// Prepares `cpu` and `bus` at the PIF-exit boundary (`PC = 0xFFFF_FFFF_A400_0040`) so the
