@@ -1,0 +1,67 @@
+# Vendored: gecko
+
+Ported from gecko (GPL-3.0-only), commit 7064036155fae1f067a2ead55b57820e4cbfed7f; upstream path crates/ submodules/.
+
+That is `crates/` and `submodules/` of the gecko repository — the line above is kept on one
+line to match `docs/ports.txt` exactly.
+
+`crates/tendy-gc` is a `Machine` around **gecko**, a GameCube/Wii emulator in Rust
+(<https://github.com/ioncodes/gecko>), pinned at the commit above — the one `06-gamecube.md` §1
+measured. Nothing under this directory is ours; every file keeps its upstream header verbatim,
+including the one file that carries a mixed notice (`crates/gecko/src/gekko/floating_point.rs`:
+a Dolphin copyright line and a GPL-2.0-or-later SPDX tag — kept, because upstream ships it). The
+only mechanical change is the workspace's rustfmt over the layout (change 6 below).
+
+| field | value |
+|---|---|
+| upstream | `https://github.com/ioncodes/gecko` |
+| commit | `7064036155fae1f067a2ead55b57820e4cbfed7f` (2026-12-11, `Merge pull request #38 from ioncodes/dev`) |
+| licence | GPL-3.0 (the repository's `LICENSE`, copied verbatim to `vendor/LICENSE`) |
+| upstream path | `crates/{gecko,backend-wgpu,image,dff,disasm,memfs}` and `submodules/{chipi-spec,dolphin}` |
+
+## What is here
+
+| path | upstream | why |
+|---|---|---|
+| `vendor/gecko/crates/gecko` | `crates/gecko` | the core: Gekko CPU (interpreter + JIT), Flipper (GX, TEV, VI, AI, DSP LLE), DVD, EXI, SI, savestates |
+| `vendor/gecko/crates/backend-wgpu` | `crates/backend-wgpu` | the GX render sink this crate reads frames from |
+| `vendor/gecko/crates/image` | `crates/image` | DOL/ELF/DVD/RVZ reader |
+| `vendor/gecko/crates/dff` | `crates/dff` | texture constants the backend needs |
+| `vendor/gecko/crates/disasm` | `crates/disasm` | the decoders' disassembler |
+| `vendor/gecko/crates/memfs` | `crates/memfs` | the core's in-memory FS |
+| `vendor/gecko/submodules/chipi-spec` | `submodules/chipi-spec` (gitlink `b424d46c`) | build-time instruction tables; **MPL-2.0**, see `submodules/chipi-spec/LICENSE` |
+| `vendor/gecko/submodules/dolphin/Data/Sys/GC` | Dolphin `Data/Sys/GC` (`a5e2a0d`) | the free DSP IROM + coefficients, GPL-2.0-or-later |
+
+Not vendored: the fifteen front-end, debugger, scripting and FIFO crates, upstream's workspace
+manifest and `rust-toolchain.toml`, images and docs.
+
+## What changed (exhaustive)
+
+Each change carries a `TendyEmu spike edit:` comment at the site.
+
+1. `crates/gecko/src/ipl.rs` — the `IPL_HLE` `include_bytes!` of upstream's 4,664-byte IPL stub,
+   the two Dolphin font blobs it alone used, and `hle_rom()` are deleted (`06-gamecube.md` §10:
+   that stub's repository has no licence, so it cannot ship). `SkipPatch` and `apply_skip_patch`
+   — the owner's own IPL — are untouched.
+2. `crates/gecko/src/gamecube.rs` — `with_ipl_hle` deleted with its only consumer. `with_ipl` is
+   untouched; this crate boots from the disc's own executable.
+3. `crates/gecko/src/system.rs` — `load_image` zeroes BSS **before** copying sections. Upstream
+   zeroed afterwards, which wipes a data section that sits inside the BSS span; three of the five
+   discs the S1 spike ran have one, and their first indirect call went to 0.
+4. `crates/gecko/src/gekko/jit/{frontend,engine}.rs` — the JIT counts retired instructions (one
+   host add per block entry) so a JIT frame can report guest instructions; upstream's counter is
+   zero without it (`REPORT-part4.md`).
+5. `submodules/dolphin/Data/Sys/GC` — upstream ships zero-filled placeholders; the real free
+   replacement is here instead, with its own `README.md` and changelog.
+6. The whole tree — `cargo fmt --all`, with the workspace's `rustfmt.toml`. `cargo fmt --all`
+   formats every local path dependency, so a verbatim tree cannot stay verbatim under this
+   repository's gate. 173 files change layout; comments, licence headers, string literals and
+   behaviour are untouched. No `TendyEmu` marker: it is mechanical, and `cargo fmt --all --check`
+   fails without it.
+
+## Licence obligations
+
+`docs/ports.txt` carries this tree's row, `docs/third-party/gecko-GPL-3.0-only.txt` and
+`docs/third-party/chipi-spec-MPL-2.0.txt` its licence texts, `THIRD-PARTY-NOTICES.md` the
+copyright line and commit, and `scripts/third-party-licenses.py` the `VENDORED` entry. Our
+combined binary is GPLv3 and stays `GPL-3.0-or-later`.
