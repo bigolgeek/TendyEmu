@@ -259,6 +259,9 @@ const SNES_KEYS: &[Spec] = &[
 
 /// `[n64]`: stub keys until the N64 core lands.
 const N64_KEYS: &[Spec] = &[
+    // `dd_ipl`: the 64DD drive's 4 MiB IPL ROM, a path the "Firmware" row picks
+    // (`01-addons.md` §4.2, §4.5). Empty means no disk opens.
+    spec("dd_ipl", Kind::Text, ""),
     spec("keys_file", Kind::Text, ""),
     spec("gamepad", Kind::Bool, "true"),
     spec("state_slot", Kind::Int, "1"),

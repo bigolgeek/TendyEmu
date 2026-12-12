@@ -7,12 +7,13 @@
 use std::any::Any;
 
 use tendy_core::{
-    Buttons, Capabilities, Capability, CartIdentity, Frame, Machine, StateRefusal, Stick,
-    SystemKind,
+    Buttons, Capabilities, Capability, CartIdentity, DiskError, DiskFormat, DiskInfo, DiskReport,
+    Frame, Machine, StateRefusal, Stick, SystemKind,
 };
 
 use crate::cart::{ByteOrder, Cartridge, SaveType};
 use crate::controller::{NUM_PORTS, PakKind};
+use crate::dd::Disk as DdDisk;
 use crate::machine::Machine as Core;
 use crate::vi::TvStandard;
 
@@ -58,6 +59,29 @@ fn country_label(country: u8) -> String {
         b'X' | b'Y' => format!("Europe ({})", country as char),
         b if b.is_ascii_graphic() => format!("{}", b as char),
         _ => "--".to_owned(),
+    }
+}
+
+/// What the front end reads out of the drive (01 §4.5): the disk's four ID bytes stand in as its
+/// title, and the size is the container's, so a `.d64` reports the master it came from.
+fn disk_info(disk: &DdDisk, protected: bool) -> DiskInfo {
+    let id = disk.id();
+    let title = if id.iter().all(u8::is_ascii_graphic) {
+        String::from_utf8_lossy(&id).into_owned()
+    } else {
+        "64DD disk".to_owned()
+    };
+    let size = match disk.format() {
+        DiskFormat::Ndd => crate::dd::RETAIL_BYTES,
+        DiskFormat::Mame => crate::dd::DUMP_BYTES,
+        DiskFormat::D64 => crate::dd::MASTER_BYTES,
+    };
+    DiskInfo {
+        title,
+        id,
+        format: disk.format(),
+        size: size as u64,
+        protected,
     }
 }
 
@@ -158,6 +182,11 @@ impl Machine for N64Machine {
         {
             caps = caps.with(Capability::ControllerPak);
         }
+        // 01 §4.5: the menu's disk row is gated on the drive being fitted, the way the Controller
+        // Pak row needs a pak in a port.
+        if self.core.bus.dd.is_some() {
+            caps = caps.with(Capability::DiskImage);
+        }
         caps
     }
 
@@ -236,11 +265,52 @@ impl Machine for N64Machine {
         self.core.disk_body()
     }
 
+    /// Puts `image` in the drive (01 §4.5). A disk change is a reset (§4.4), so the drive comes up
+    /// as it does at power-on, with the fitted IPL ROM's identity.
+    fn insert_disk(&mut self, image: Vec<u8>) -> Result<DiskReport, DiskError> {
+        if self.core.bus.dd.is_none() {
+            return Err(DiskError::Unsupported);
+        }
+        let bytes = image.len();
+        let disk = DdDisk::parse(image).map_err(|_| DiskError::BadSize(bytes))?;
+        let report = DiskReport {
+            disk: disk_info(&disk, false),
+            replaced: self
+                .core
+                .bus
+                .dd
+                .as_ref()
+                .is_some_and(|drive| drive.disk().is_some()),
+        };
+        let asic_id = self
+            .core
+            .bus
+            .ipl
+            .as_ref()
+            .map(crate::dd::ipl::IplRom::asic_id);
+        self.core.bus.attach_drive(Some(disk));
+        if let (Some(asic_id), Some(drive)) = (asic_id, self.core.bus.dd.as_mut()) {
+            drive.set_asic_id(asic_id);
+        }
+        Ok(report)
+    }
+
+    fn disk(&self) -> Option<DiskInfo> {
+        let drive = self.core.bus.dd.as_ref()?;
+        let disk = drive.disk()?;
+        Some(disk_info(disk, drive.write_protected()))
+    }
+
     fn load_battery_body(&mut self, bytes: &[u8], now_ms: u64) -> Result<bool, String> {
         self.core.load_battery_body(bytes, now_ms)
     }
 
     fn battery_extension(&self) -> Option<&'static str> {
+        // 01 §4.2: a 64DD has no cartridge, so the drive's 128-byte EEPROM takes the battery's
+        // place and is stored beside the disk as `<disk>.eep`.
+        if self.core.bus.dd.is_some() {
+            return Some("eep");
+        }
         self.core.battery_extension()
     }
 

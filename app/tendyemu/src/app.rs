@@ -1379,6 +1379,11 @@ impl App {
             speed: self.effective_speed(),
             system: self.system,
             sufami_b: self.sufami_title(tendy_snes::cart::SufamiSocket::B),
+            disk: self
+                .machine
+                .as_ref()
+                .and_then(|machine| machine.disk())
+                .map(|disk| disk.title),
             cart: self
                 .machine
                 .as_ref()
