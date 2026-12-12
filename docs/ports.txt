@@ -19,3 +19,6 @@
 # Refused whatever the row says: GPL-2.0-only (cannot combine with our GPL-3.0-or-later), a
 # non-commercial or absent licence, and the sources the census measured as not borrowable
 # (snes9x, Red Viper, No$gba, lazuli). The licence list lives in the test's BORROWABLE_LICENCES.
+
+crates/tendy-pm/src/cpu | ported | PokeMini | GPL-3.0-or-later | ac59d1a627b5d4bebf83126a7141259668e5fb09 | source/
+
