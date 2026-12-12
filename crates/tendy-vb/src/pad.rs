@@ -13,6 +13,8 @@
 
 use tendy_core::Buttons;
 
+use crate::state::{StateError, StateReader, StateWriter};
+
 /// One button shifted per 640 cycles: the pad's 31.25 kHz read rate at the V810's 20 MHz.
 pub const READ_CYCLE_COUNT: usize = 640;
 
@@ -55,6 +57,41 @@ impl Pad {
     /// Replaces the state the next shifted button is read from.
     pub fn set_buttons(&mut self, buttons: Buttons) {
         self.buttons = buttons;
+    }
+
+    /// Appends the pad (`02-virtual-boy.md` §7's pad-latch row): the buttons held, the shift
+    /// register and the three control latches, then a read in progress and how far it has run.
+    pub(crate) fn save_state(&self, w: &mut StateWriter) {
+        w.u32(self.buttons.0);
+        w.u16(self.button_state);
+        w.bool(self.interrupt_enable);
+        w.bool(self.reset);
+        w.bool(self.soft_clk);
+        w.bool(self.is_hardware_reading);
+        w.usize(self.hardware_read_counter);
+        w.usize(self.hardware_read_button_index);
+    }
+
+    /// Restores what [`Self::save_state`] wrote.
+    pub(crate) fn load_state(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
+        let buttons = r.u32()?;
+        let button_state = r.u16()?;
+        let interrupt_enable = r.bool()?;
+        let reset = r.bool()?;
+        let soft_clk = r.bool()?;
+        let is_hardware_reading = r.bool()?;
+        let hardware_read_counter = r.usize()?;
+        let hardware_read_button_index = r.usize()?;
+
+        self.buttons = Buttons(buttons);
+        self.button_state = button_state;
+        self.interrupt_enable = interrupt_enable;
+        self.reset = reset;
+        self.soft_clk = soft_clk;
+        self.is_hardware_reading = is_hardware_reading;
+        self.hardware_read_counter = hardware_read_counter;
+        self.hardware_read_button_index = hardware_read_button_index;
+        Ok(())
     }
 
     /// Advances the read clock by `cycles`; a button is latched every [`READ_CYCLE_COUNT`].

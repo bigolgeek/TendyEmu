@@ -17,6 +17,8 @@
 
 use std::collections::VecDeque;
 
+use crate::state::{StateError, StateReader, StateWriter};
+
 /// The unit's own sample clock: one stereo frame every 480 V810 cycles (§2).
 pub const CYCLES_PER_SAMPLE: usize = 480;
 
@@ -72,6 +74,18 @@ impl Waveform {
         self.ram[index]
     }
 
+    /// One bank of the waveform RAM, five bytes at a time in the state (`02-virtual-boy.md` §7's
+    /// VSU row).
+    fn save_state(&self, w: &mut StateWriter) {
+        w.raw(&self.ram);
+    }
+
+    fn load_state(r: &mut StateReader<'_>) -> Result<Self, StateError> {
+        let mut ram = [0u8; 0x20];
+        r.raw_into(&mut ram)?;
+        Ok(Waveform { ram })
+    }
+
     /// A write anywhere in the bank's `0x80` bytes: the registers are four bytes apart and each
     /// sample keeps its low six bits (§2).
     fn set_u8(&mut self, address: usize, value: u8) {
@@ -112,6 +126,50 @@ struct Channel {
 }
 
 impl Channel {
+    /// The registers and counters every channel shares (§7's VSU row).
+    fn save_state(&self, w: &mut StateWriter) {
+        w.u8(self.live_interval);
+        w.u8(self.live_interval_counter);
+        w.usize(self.live_interval_tick_counter);
+        w.bool(self.auto_deactivate);
+        w.bool(self.enable_playback);
+        w.u8(self.left_volume);
+        w.u8(self.right_volume);
+        w.u8(self.envelope_level);
+        w.u16(self.sampling_frequency);
+        w.u16(self.sampling_frequency_counter);
+        w.usize(self.sampling_frequency_tick_counter);
+        w.u8(self.envelope_interval);
+        w.bool(self.envelope_direction);
+        w.u8(self.envelope_reload_value);
+        w.bool(self.enable_envelope_modification);
+        w.bool(self.loop_envelope);
+        w.usize(self.envelope_tick_counter);
+        w.u8(self.envelope_step_counter);
+    }
+
+    fn load_state(r: &mut StateReader<'_>) -> Result<Self, StateError> {
+        Ok(Channel {
+            live_interval: r.u8()?,
+            live_interval_counter: r.u8()?,
+            live_interval_tick_counter: r.usize()?,
+            auto_deactivate: r.bool()?,
+            enable_playback: r.bool()?,
+            left_volume: r.u8()?,
+            right_volume: r.u8()?,
+            envelope_level: r.u8()?,
+            sampling_frequency: r.u16()?,
+            sampling_frequency_counter: r.u16()?,
+            sampling_frequency_tick_counter: r.usize()?,
+            envelope_interval: r.u8()?,
+            envelope_direction: r.bool()?,
+            envelope_reload_value: r.u8()?,
+            enable_envelope_modification: r.bool()?,
+            loop_envelope: r.bool()?,
+            envelope_tick_counter: r.usize()?,
+            envelope_step_counter: r.u8()?,
+        })
+    }
     pub fn set_u8(&mut self, address: usize, value: u8) {
         match address {
             0x0 => {
@@ -207,6 +265,41 @@ struct SweepModulate {
 }
 
 impl SweepModulate {
+    /// Channel 5's sweep and modulation registers and their counters (§7's VSU row).
+    fn save_state(&self, w: &mut StateWriter) {
+        w.bool(self.enable);
+        w.bool(self.loop_modulation);
+        w.bool(self.should_modulate);
+        w.bool(self.should_use_slow_clock);
+        w.u8(self.modification_interval);
+        w.bool(self.sweep_direction);
+        w.u8(self.sweep_shift);
+        w.usize(self.step_counter);
+        w.u8(self.interval_counter);
+        w.usize(self.modulation_index);
+        w.u16(self.last_written_frequency);
+        w.u16(self.current_frequency);
+        w.u16(self.next_frequency);
+    }
+
+    fn load_state(r: &mut StateReader<'_>) -> Result<Self, StateError> {
+        Ok(SweepModulate {
+            enable: r.bool()?,
+            loop_modulation: r.bool()?,
+            should_modulate: r.bool()?,
+            should_use_slow_clock: r.bool()?,
+            modification_interval: r.u8()?,
+            sweep_direction: r.bool()?,
+            sweep_shift: r.u8()?,
+            step_counter: r.usize()?,
+            interval_counter: r.u8()?,
+            modulation_index: r.usize()?,
+            last_written_frequency: r.u16()?,
+            current_frequency: r.u16()?,
+            next_frequency: r.u16()?,
+        })
+    }
+
     fn set_u8(&mut self, address: usize, value: u8) {
         match address {
             0x0 => {
@@ -343,6 +436,70 @@ enum ChannelType {
 }
 
 impl ChannelType {
+    /// One channel, tagged by its type so a load cannot read a sweep as a shift register.
+    fn save_state(&self, w: &mut StateWriter) {
+        match self {
+            ChannelType::Pcm {
+                channel,
+                waveform_bank,
+                sample_index,
+            } => {
+                w.u8(0);
+                channel.save_state(w);
+                w.u8(*waveform_bank);
+                w.usize(*sample_index);
+            }
+            ChannelType::PcmCh5 {
+                channel,
+                sweep,
+                waveform_bank,
+                sample_index,
+            } => {
+                w.u8(1);
+                channel.save_state(w);
+                sweep.save_state(w);
+                w.u8(*waveform_bank);
+                w.usize(*sample_index);
+            }
+            ChannelType::Noise {
+                channel,
+                shift,
+                tap_bit,
+                output,
+            } => {
+                w.u8(2);
+                channel.save_state(w);
+                w.u16(*shift);
+                w.usize(*tap_bit);
+                w.bool(*output);
+            }
+        }
+    }
+
+    fn load_state(r: &mut StateReader<'_>) -> Result<Self, StateError> {
+        let channel = match r.u8()? {
+            0 => ChannelType::Pcm {
+                channel: Channel::load_state(r)?,
+                waveform_bank: r.u8()?,
+                sample_index: r.usize()?,
+            },
+            1 => ChannelType::PcmCh5 {
+                channel: Channel::load_state(r)?,
+                sweep: SweepModulate::load_state(r)?,
+                waveform_bank: r.u8()?,
+                sample_index: r.usize()?,
+            },
+            2 => ChannelType::Noise {
+                channel: Channel::load_state(r)?,
+                shift: r.u16()?,
+                tap_bit: r.usize()?,
+                output: r.bool()?,
+            },
+            _ => return Err(StateError::BadValue),
+        };
+        Ok(channel)
+    }
+
     fn new_pcm() -> Self {
         ChannelType::Pcm {
             channel: Channel::default(),
@@ -624,6 +781,60 @@ impl Vsu {
             resample: 0.0,
             queued: VecDeque::new(),
         }
+    }
+
+    /// Appends the unit (`02-virtual-boy.md` §7's VSU row): the five waveform banks, the 32
+    /// modulation bytes, then each channel's registers and counters, then the sample clock and
+    /// the resampler's fraction.
+    ///
+    /// Left out: the front end's rate and mute mask (settings, not console state — a load leaves
+    /// them as they are, the way the other cores treat them) and the output queue, whose samples
+    /// belong to the timeline a load is replacing; a load starts it empty.
+    pub(crate) fn save_state(&self, w: &mut StateWriter) {
+        for waveform in &self.waveforms {
+            waveform.save_state(w);
+        }
+        for step in self.modulation {
+            w.u8(step as u8);
+        }
+        for channel in &self.channels {
+            channel.save_state(w);
+        }
+        w.usize(self.sample_counter);
+        w.f64(self.resample);
+    }
+
+    /// Restores what [`Self::save_state`] wrote.
+    pub(crate) fn load_state(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
+        let mut waveforms = [Waveform::new(); 5];
+        for waveform in &mut waveforms {
+            *waveform = Waveform::load_state(r)?;
+        }
+        let mut modulation = [0i8; 32];
+        for step in &mut modulation {
+            *step = r.u8()? as i8;
+        }
+        let mut channels = [
+            ChannelType::new_pcm(),
+            ChannelType::new_pcm(),
+            ChannelType::new_pcm(),
+            ChannelType::new_pcm(),
+            ChannelType::new_pcm_ch5(),
+            ChannelType::new_noise(),
+        ];
+        for channel in &mut channels {
+            *channel = ChannelType::load_state(r)?;
+        }
+        let sample_counter = r.usize()?;
+        let resample = r.f64()?;
+
+        self.waveforms = waveforms;
+        self.modulation = modulation;
+        self.channels = channels;
+        self.sample_counter = sample_counter;
+        self.resample = resample;
+        self.queued.clear();
+        Ok(())
     }
 
     /// One byte of the unit's 1 MiB window, at its offset from `0x01000000`.

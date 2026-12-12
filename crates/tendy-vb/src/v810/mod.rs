@@ -12,6 +12,7 @@ pub mod util;
 
 use crate::{
     bus::Bus,
+    state::{StateError, StateReader, StateWriter},
     v810::{interrupt::InterruptRequest, psw::ProgramStatusWord, util::sign_extend},
     v810_cache::InstructionCache,
 };
@@ -1697,6 +1698,87 @@ impl CpuV810 {
 
     pub fn cache_enabled(&self) -> bool {
         self.cache.enabled()
+    }
+
+    /// Appends the CPU and its cache to a state blob (`02-virtual-boy.md` §7's first two rows).
+    pub(crate) fn save_state(&self, w: &mut StateWriter) {
+        w.u32(self.pc);
+        w.bool(self.is_halted);
+        for register in &self.general_purpose_reg {
+            w.u32(*register);
+        }
+        w.u32(self.eipc);
+        w.u32(self.eipsw);
+        w.u32(self.fepc);
+        w.u32(self.fepsw);
+        w.u32(self.ecr);
+        w.u32(self.psw.get());
+        w.u32(self.tkcw);
+        w.u32(self.adtre);
+        w.u32(self.unknown_29);
+        w.u32(self.unknown_30);
+        w.u32(self.unknown_31);
+        w.u8(match &self.last_bus_activity {
+            BusActivity::Standard => 0,
+            BusActivity::Long => 1,
+            BusActivity::Load => 2,
+            BusActivity::StoreInitial => 3,
+            BusActivity::StoreAfter => 4,
+        });
+        w.bool(self.processing_bitstring);
+        self.cache.save_state(w);
+    }
+
+    /// Restores what [`Self::save_state`] wrote. Every field is read before any is assigned.
+    pub(crate) fn load_state(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
+        let pc = r.u32()?;
+        let is_halted = r.bool()?;
+        let mut registers = [0u32; 32];
+        for register in &mut registers {
+            *register = r.u32()?;
+        }
+        let eipc = r.u32()?;
+        let eipsw = r.u32()?;
+        let fepc = r.u32()?;
+        let fepsw = r.u32()?;
+        let ecr = r.u32()?;
+        let mut psw = ProgramStatusWord::new();
+        psw.set(r.u32()?);
+        let tkcw = r.u32()?;
+        let adtre = r.u32()?;
+        let unknown_29 = r.u32()?;
+        let unknown_30 = r.u32()?;
+        let unknown_31 = r.u32()?;
+        let last_bus_activity = match r.u8()? {
+            0 => BusActivity::Standard,
+            1 => BusActivity::Long,
+            2 => BusActivity::Load,
+            3 => BusActivity::StoreInitial,
+            4 => BusActivity::StoreAfter,
+            _ => return Err(StateError::BadValue),
+        };
+        let processing_bitstring = r.bool()?;
+        let mut cache = InstructionCache::new();
+        cache.load_state(r)?;
+
+        self.pc = pc;
+        self.is_halted = is_halted;
+        self.general_purpose_reg = registers;
+        self.eipc = eipc;
+        self.eipsw = eipsw;
+        self.fepc = fepc;
+        self.fepsw = fepsw;
+        self.ecr = ecr;
+        self.psw = psw;
+        self.tkcw = tkcw;
+        self.adtre = adtre;
+        self.unknown_29 = unknown_29;
+        self.unknown_30 = unknown_30;
+        self.unknown_31 = unknown_31;
+        self.last_bus_activity = last_bus_activity;
+        self.processing_bitstring = processing_bitstring;
+        self.cache = cache;
+        Ok(())
     }
 }
 

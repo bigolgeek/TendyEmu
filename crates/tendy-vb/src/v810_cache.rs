@@ -6,6 +6,7 @@
 //! invalidates it, which starts to matter when code runs from WRAM (S3).
 
 use crate::bus::Bus;
+use crate::state::{StateError, StateReader, StateWriter};
 
 const LINES: usize = 128;
 const LINE_BYTES: u32 = 8;
@@ -73,6 +74,55 @@ impl InstructionCache {
 
     fn index(address: u32) -> usize {
         ((address >> 3) & 0x7F) as usize
+    }
+
+    /// Appends the cache (`02-virtual-boy.md` §7's cache row): the enable, the 128 tags, the
+    /// valid bits packed eight to a byte, then the 128 lines of four halfwords.
+    pub(crate) fn save_state(&self, w: &mut StateWriter) {
+        w.bool(self.enabled);
+        for tag in self.tags {
+            w.u32(tag);
+        }
+        for chunk in self.valid.chunks(8) {
+            let mut bits = 0u8;
+            for (bit, &valid) in chunk.iter().enumerate() {
+                bits |= u8::from(valid) << bit;
+            }
+            w.u8(bits);
+        }
+        for line in &self.lines {
+            for &halfword in line {
+                w.u16(halfword);
+            }
+        }
+    }
+
+    /// Restores what [`Self::save_state`] wrote.
+    pub(crate) fn load_state(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
+        let enabled = r.bool()?;
+        let mut tags = [0u32; LINES];
+        for tag in &mut tags {
+            *tag = r.u32()?;
+        }
+        let mut valid = [false; LINES];
+        for chunk in valid.chunks_mut(8) {
+            let bits = r.u8()?;
+            for (bit, slot) in chunk.iter_mut().enumerate() {
+                *slot = bits & (1 << bit) != 0;
+            }
+        }
+        let mut lines = [[0u16; 4]; LINES];
+        for line in &mut lines {
+            for halfword in line {
+                *halfword = r.u16()?;
+            }
+        }
+
+        self.enabled = enabled;
+        self.tags = tags;
+        self.valid = valid;
+        self.lines = lines;
+        Ok(())
     }
 }
 

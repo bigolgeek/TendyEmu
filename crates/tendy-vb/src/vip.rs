@@ -18,6 +18,7 @@
 //! are the lit shades from `BRTA`-`BRTC`. They are what a frame pin hashes, never a composed RGBA
 //! image, so a pin does not move when the presentation does.
 
+use crate::state::{StateError, StateReader, StateWriter};
 use crate::v810::util::sign_extend_16;
 
 /// The panel is 384×224 (§2).
@@ -362,6 +363,13 @@ pub struct Vip {
     left_frame: Box<[u8; FRAME_PIXELS]>,
     right_frame: Box<[u8; FRAME_PIXELS]>,
 
+    /// The brightness registers and the frame buffer pair of the last readout, and whether there
+    /// has been one: the native buffers are a projection of memory through these, so the state
+    /// stores the trio instead of 168 KiB of pixels and [`Vip::project_frames`] rebuilds them.
+    shown: bool,
+    shown_framebuffer_1: bool,
+    shown_brightness: [u8; 3],
+
     interrupt_pending: u16,
     interrupt_enabled: u16,
 
@@ -406,6 +414,9 @@ impl Vip {
             vram: Vram::new(),
             left_frame: Box::new([0; FRAME_PIXELS]),
             right_frame: Box::new([0; FRAME_PIXELS]),
+            shown: false,
+            shown_framebuffer_1: false,
+            shown_brightness: [0; 3],
             interrupt_pending: 0,
             interrupt_enabled: 0,
             render: RenderState::new(),
@@ -800,16 +811,29 @@ impl Vip {
             return;
         }
 
-        let (left_address, right_address) =
-            framebuffer_addresses(!self.render.drawing_framebuffer_1);
+        self.shown = true;
+        self.shown_framebuffer_1 = !self.render.drawing_framebuffer_1;
+        self.shown_brightness = [
+            self.render.brightness_a,
+            self.render.brightness_b,
+            self.render.brightness_c,
+        ];
+        self.project_frames();
+    }
+
+    /// Maps the frame buffer pair through the brightness of the last readout into the native
+    /// buffers. `show_framebuffer` latches that trio and calls this; `load_state` restores the
+    /// latch and calls it to rebuild the same pixels, which is why the state does not carry them.
+    fn project_frames(&mut self) {
+        let (left_address, right_address) = framebuffer_addresses(self.shown_framebuffer_1);
 
         // Pixels range 0-127 in brightness on the panel, so double them to use 0-255; the third
         // shade may exceed it and is clamped.
-        let brightness_a = (u16::from(self.render.brightness_a) * 2).min(255) as u8;
-        let brightness_b = (u16::from(self.render.brightness_b) * 2).min(255) as u8;
-        let brightness_c = ((u16::from(self.render.brightness_a)
-            + u16::from(self.render.brightness_b)
-            + u16::from(self.render.brightness_c))
+        let brightness_a = (u16::from(self.shown_brightness[0]) * 2).min(255) as u8;
+        let brightness_b = (u16::from(self.shown_brightness[1]) * 2).min(255) as u8;
+        let brightness_c = ((u16::from(self.shown_brightness[0])
+            + u16::from(self.shown_brightness[1])
+            + u16::from(self.shown_brightness[2]))
             * 2)
         .min(255) as u8;
         let brightness = [0, brightness_a, brightness_b, brightness_c];
@@ -848,6 +872,176 @@ impl Vip {
 
         self.last_left_column_table_index = left_index;
         self.last_right_column_table_index = right_index;
+    }
+
+    /// Appends the VIP to a state blob: §7's VIP row, as its 256 KiB memory map and then a
+    /// length-prefixed register block.
+    ///
+    /// S5 (affine worlds, objects, the column table) reads its parameters and tables out of
+    /// memory, which is the first part, so only new *registers* or counters need a field here:
+    /// append them to `registers` and extend `load_state`'s reader in step, bumping
+    /// [`crate::state::STATE_VERSION`]. A block longer than this build knows is refused rather
+    /// than half-read.
+    pub(crate) fn save_state(&self, w: &mut StateWriter) {
+        // The memory map: frame buffers, character tables, maps, world attributes, object table
+        // and column table.
+        w.raw(&*self.vram.bytes);
+
+        let mut registers = StateWriter::new();
+        registers.u16(self.interrupt_pending);
+        registers.u16(self.interrupt_enabled);
+        registers.bool(self.display_enabled);
+        registers.bool(self.refresh_ram);
+        registers.bool(self.fclk);
+        registers.bool(self.sync_enabled);
+        registers.bool(self.lock_column_table);
+        registers.bool(self.drawing_enabled);
+        registers.u8(self.frmcyc);
+        registers.u8(self.last_left_column_table_index);
+        registers.u8(self.last_right_column_table_index);
+        registers.usize(self.clock);
+        registers.usize(self.sbout_high_cycles);
+        registers.bool(self.in_drawing);
+        registers.usize(self.drawing_cycle_count);
+        registers.u8(self.frame_count);
+        registers.u8(match self.displaying {
+            Displaying::None => 0,
+            Displaying::Left => 1,
+            Displaying::Right => 2,
+        });
+        registers.u8(self.render.bkcol);
+        registers.u8(self.render.last_bkcol);
+        registers.u8(self.render.sbcount);
+        registers.u8(self.render.sbcmp);
+        registers.bool(self.render.sbout);
+        registers.u16(self.render.object_group_end0);
+        registers.u16(self.render.object_group_end1);
+        registers.u16(self.render.object_group_end2);
+        registers.u16(self.render.object_group_end3);
+        registers.u8(self.render.brightness_a);
+        registers.u8(self.render.brightness_b);
+        registers.u8(self.render.brightness_c);
+        registers.u8(self.render.led_rest_duration);
+        for palette in [
+            self.render.background_palette_control0,
+            self.render.background_palette_control1,
+            self.render.background_palette_control2,
+            self.render.background_palette_control3,
+            self.render.object_palette_control0,
+            self.render.object_palette_control1,
+            self.render.object_palette_control2,
+            self.render.object_palette_control3,
+        ] {
+            registers.u8(palette.character1);
+            registers.u8(palette.character2);
+            registers.u8(palette.character3);
+        }
+        registers.bool(self.render.drawing_framebuffer_1);
+        registers.bool(self.shown);
+        registers.bool(self.shown_framebuffer_1);
+        registers.raw(&self.shown_brightness);
+        w.bytes(&registers.finish());
+    }
+
+    /// Restores what [`Self::save_state`] wrote, then rebuilds the native buffers.
+    pub(crate) fn load_state(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
+        let mut vram = Vram::new();
+        r.raw_into(&mut vram.bytes[..])?;
+
+        let block = r.bytes_vec()?;
+        let mut r = StateReader::new(&block);
+        let interrupt_pending = r.u16()?;
+        let interrupt_enabled = r.u16()?;
+        let display_enabled = r.bool()?;
+        let refresh_ram = r.bool()?;
+        let fclk = r.bool()?;
+        let sync_enabled = r.bool()?;
+        let lock_column_table = r.bool()?;
+        let drawing_enabled = r.bool()?;
+        let frmcyc = r.u8()?;
+        let last_left_column_table_index = r.u8()?;
+        let last_right_column_table_index = r.u8()?;
+        let clock = r.usize()?;
+        let sbout_high_cycles = r.usize()?;
+        let in_drawing = r.bool()?;
+        let drawing_cycle_count = r.usize()?;
+        let frame_count = r.u8()?;
+        let displaying = match r.u8()? {
+            0 => Displaying::None,
+            1 => Displaying::Left,
+            2 => Displaying::Right,
+            _ => return Err(StateError::BadValue),
+        };
+
+        let mut render = RenderState::new();
+        render.bkcol = r.u8()?;
+        render.last_bkcol = r.u8()?;
+        render.sbcount = r.u8()?;
+        render.sbcmp = r.u8()?;
+        render.sbout = r.bool()?;
+        render.object_group_end0 = r.u16()?;
+        render.object_group_end1 = r.u16()?;
+        render.object_group_end2 = r.u16()?;
+        render.object_group_end3 = r.u16()?;
+        render.brightness_a = r.u8()?;
+        render.brightness_b = r.u8()?;
+        render.brightness_c = r.u8()?;
+        render.led_rest_duration = r.u8()?;
+        for palette in [
+            &mut render.background_palette_control0,
+            &mut render.background_palette_control1,
+            &mut render.background_palette_control2,
+            &mut render.background_palette_control3,
+            &mut render.object_palette_control0,
+            &mut render.object_palette_control1,
+            &mut render.object_palette_control2,
+            &mut render.object_palette_control3,
+        ] {
+            palette.character1 = r.u8()?;
+            palette.character2 = r.u8()?;
+            palette.character3 = r.u8()?;
+        }
+        render.drawing_framebuffer_1 = r.bool()?;
+
+        let shown = r.bool()?;
+        let shown_framebuffer_1 = r.bool()?;
+        let mut shown_brightness = [0u8; 3];
+        r.raw_into(&mut shown_brightness)?;
+
+        if r.remaining() != 0 {
+            return Err(StateError::BadValue);
+        }
+
+        self.vram = vram;
+        self.interrupt_pending = interrupt_pending;
+        self.interrupt_enabled = interrupt_enabled;
+        self.display_enabled = display_enabled;
+        self.refresh_ram = refresh_ram;
+        self.fclk = fclk;
+        self.sync_enabled = sync_enabled;
+        self.lock_column_table = lock_column_table;
+        self.drawing_enabled = drawing_enabled;
+        self.frmcyc = frmcyc;
+        self.last_left_column_table_index = last_left_column_table_index;
+        self.last_right_column_table_index = last_right_column_table_index;
+        self.clock = clock;
+        self.sbout_high_cycles = sbout_high_cycles;
+        self.in_drawing = in_drawing;
+        self.drawing_cycle_count = drawing_cycle_count;
+        self.frame_count = frame_count;
+        self.displaying = displaying;
+        self.render = render;
+        self.shown = shown;
+        self.shown_framebuffer_1 = shown_framebuffer_1;
+        self.shown_brightness = shown_brightness;
+
+        if shown {
+            self.project_frames();
+        } else {
+            self.left_frame.fill(0);
+            self.right_frame.fill(0);
+        }
+        Ok(())
     }
 }
 
