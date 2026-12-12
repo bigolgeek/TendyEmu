@@ -57,7 +57,7 @@ fn pins_on_the_part(panel: &Panel) -> usize {
         .unwrap_or_else(|| panic!("{} is not a model", panel.id));
     match model.mcu {
         Mcu::Sm5a => PINS,
-        Mcu::Sm510 => tendy_gnw::sm510::PINS,
+        Mcu::Sm510 | Mcu::Sm511 => tendy_gnw::sm510::PINS,
     }
 }
 
@@ -72,6 +72,9 @@ fn every_model_has_its_panel() {
         let (width, height) = match model.mcu {
             Mcu::Sm5a => (SCREEN_WIDTH, SCREEN_HEIGHT),
             Mcu::Sm510 => (DUAL_WIDTH, DUAL_HEIGHT),
+            // This loop walks §3.1's six; the SM511's ten have their own canvases, checked by
+            // `tests/sm511_models.rs`.
+            Mcu::Sm511 => unreachable!("a v1 model on an SM511"),
         };
         assert_eq!(
             (panel.width, panel.height),

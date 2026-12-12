@@ -13,7 +13,7 @@
 use std::time::{Duration, Instant};
 
 use tendy_gnw::sm511::{MELODY_BYTES, ROM_BYTES, Sm511};
-use tendy_gnw::{CLOCKS_PER_CYCLE, CLOCK_HZ};
+use tendy_gnw::{CLOCK_HZ, CLOCKS_PER_CYCLE};
 
 /// The program counter's low six bits are a shift register, so a program is not laid out in
 /// address order (see `sm510.rs` for the same table and the derivation).
@@ -156,7 +156,10 @@ fn the_melody_plays_the_datasheet_tone() {
     let image = tone_then_stop(0x18);
     let mut core = asm.core(Some(&image));
     let spent = run_to_cend(&mut core, 16);
-    assert_eq!(core.divider() as u32, spent * u32::from(core.clocks_per_cycle()));
+    assert_eq!(
+        core.divider() as u32,
+        spent * u32::from(core.clocks_per_cycle())
+    );
 
     // Skip to the first pin change, so the window below starts on a duty step's edge.
     let mut last = core.beeper();
@@ -223,7 +226,11 @@ fn a_missing_melody_image_leaves_the_part_silent() {
         core.run_cycles(1);
         assert!(!core.beeper(), "no image, no tone");
     }
-    assert_eq!(core.divider() as u32, spent * 4 + 800, "the divider still runs");
+    assert_eq!(
+        core.divider() as u32,
+        spent * 4 + 800,
+        "the divider still runs"
+    );
 }
 
 #[test]
@@ -239,7 +246,9 @@ fn the_parts_of_an_image_are_checked() {
         Sm511::new(&program, Some(&[0u8; 255])).is_err(),
         "a melody image is 256 bytes"
     );
-    let error = Sm511::new(&program, Some(&[0u8; 257])).err().expect("refused");
+    let error = Sm511::new(&program, Some(&[0u8; 257]))
+        .err()
+        .expect("refused");
     assert!(error.contains("256"), "{error}");
     assert!(Sm511::new(&program, Some(&[0u8; MELODY_BYTES])).is_ok());
 }
@@ -274,7 +283,11 @@ fn the_instruction_table_is_the_sm511s() {
     div.ops(&[0x2f, 0x01, 0x5d]); // LAX 15, DTA, CEND
     let mut core = div.core(None);
     run_to_cend(&mut core, 16);
-    assert_eq!(core.acc(), 0, "the divider's bits 11-14 are clear this early");
+    assert_eq!(
+        core.acc(),
+        0,
+        "the divider's bits 11-14 are clear this early"
+    );
 
     // 0x6d: PTW on this part, BDC on the SM510. With the carry set, BDC would switch the display
     // off; PTW leaves it on.
