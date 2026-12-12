@@ -21,11 +21,11 @@
 //!
 //! **How a line is delivered.** [`Ereader::step`] copies the head's line from the picture into
 //! [`Ereader::scanline`] and raises the flag: bit 1 of `$0E00FFB1`, mirrored as the Game Pak request
-//! at `$04000202` bit 13. Two stores step the sensor, because the hardware gives two: a write to
-//! `$0DFA0000` that leaves its reset bit clear (the spec's "reset and stepper", §3.3, and what the
-//! C1 handshake test ticks), and the write that clears bit 1 of `$0E00FFB1` — the acknowledge the
-//! BIOS performs after copying a line, which is how mGBA's `src/gba/cart/ereader.c` advances a
-//! scan. Bit 1 of `$0DFA0000` resets: the head returns to the first line and the flag drops.
+//! at `$04000202` bit 13. Two stores step the sensor, because the scan runs off the BIOS's own
+//! writes: a write to `$0DFA0000` that leaves its reset bit clear (the spec's "reset and stepper",
+//! §3.3, and what the C1 handshake test ticks), and the acknowledge that clears bit 1 of
+//! `$0E00FFB1` after the DMA has read a line. Bit 1 of `$0DFA0000` resets: the head returns to the
+//! first line and the flag drops.
 //!
 //! **The flag drops after the DMA.** GBATEK: the flag "can be SET by hardware only, software can
 //! only RESET that bit". The spec asks for the clear to follow the copy — "cleared after the DMA"

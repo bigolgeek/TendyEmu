@@ -203,8 +203,8 @@ fn the_acknowledge_that_clears_the_flag_loads_the_next_line() {
     identify_lines(&mut gba, 4);
     tick(&mut gba);
     assert_eq!(gba.bus.read8(DATA), 0, "line 0 is on offer");
-    // The BIOS's per-line store clears bit 1; while a scan is running that is the acknowledge, and
-    // the sensor loads the next line (mGBA's `_eReaderWriteControl1` models the same step).
+    // The BIOS's per-line store clears bit 1 — the acknowledge — and with a scan running the
+    // sensor loads the next line.
     gba.bus.write8(CONTROL0, 0x70);
     gba.bus.write8(CONTROL1, 0x20);
     assert_eq!(
