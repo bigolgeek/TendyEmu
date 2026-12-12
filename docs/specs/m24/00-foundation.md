@@ -155,7 +155,7 @@ GPL-3.0-or-later — are in the asset census (§8.4).
 | system | battery save | state (raw) | rewind |
 |---|---|---|---|
 | Virtual Boy | `.srm` 8 KiB | 339,008 B | on |
-| Game & Watch | none | 96 B | on |
+| Game & Watch | none | 96 B (SM5A), 120 B (SM510), 128 B (SM511) | on |
 | Pokemon Mini | `.eep` 8,192 B | 5,432 B | on |
 | DS | `.sav`, exactly the chip size | 5,328,000 B + save body | on; the load probe decides depth |
 | GameCube | `.raw` card per slot | 53,522,432 B bare; 70,299,648 B with two 8 MiB cards, zstd before the container | off |
@@ -327,7 +327,7 @@ per-extension cap replacing the single 64 MiB figure.
 | system | file types | notes |
 |---|---|---|
 | Virtual Boy | `.vb` `.vboy` | stereo presentation, no firmware |
-| Game & Watch | `.gnw` | raw MCU dump, user supplied; six models in v1 |
+| Game & Watch | `.gnw` | raw MCU dump, user supplied; sixteen models in v1 (six SM5A/SM510, ten SM511) |
 | Pokemon Mini | `.min` | FreeBIOS ships; `.minc` refused |
 | Nintendo DS | `.nds` `.srl` | DS mode; DSi is a later phase |
 | GameCube | `.iso` `.gcm` `.rvz` | Wii refused by name; IPL optional |

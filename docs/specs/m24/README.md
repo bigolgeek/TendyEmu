@@ -18,7 +18,7 @@ lands, and the six shipped binaries — FreeBIOS and five example ROMs — are l
 | Game Boy, Game Boy Advance, NES, Super NES | ship | ship, add-ons attached | — | unchanged |
 | Nintendo 64 | ships | plus 64DD | — | unchanged |
 | Virtual Boy | no | yes | 6,008 lines, S | port VirtualFriend (MIT) |
-| Game & Watch | no | six devices | 7,598 + 1,856, S | port MAME SM5xx (BSD-3) |
+| Game & Watch | no | sixteen devices | 7,598 + 1,856, S; ten more in S6, +2-3 weeks | port MAME SM5xx (BSD-3) |
 | Pokemon Mini | no | yes | 10,964, M | port PokeMini (GPL-3.0+) |
 | Nintendo DS | no | DS mode; DSi later | 13,921, M | port NooDS (GPL-3.0+) |
 | GameCube | no (D1 = A) | yes, one disc | XL, vendored | vendor gecko (GPL-3.0) |
@@ -34,6 +34,10 @@ lands, and the six shipped binaries — FreeBIOS and five example ROMs — are l
 | 4 | DS JIT in v1? | interpreter, 15.5 weeks; JIT, +4-6 weeks and code-gen surface | **interpreter**; 120.65 M instr/s is the pass mark |
 | 5 | Virtual Boy default | anaglyph, side by side, one eye | **anaglyph**; side by side for capture |
 | 6 | Game & Watch breadth | six devices, 8-10 weeks; ten, +2-3 weeks | **six**, Donkey Kong included for the dual panel |
+
+Decision 6 was taken as six devices; `03-game-and-watch.md` §12's S6 slice already carried ten more
+SM511 models, and #225 shipped them, so the build and the scope docs are sixteen (see
+`docs/DECISIONS.md`, 2026-12-12).
 
 ## Build order
 
