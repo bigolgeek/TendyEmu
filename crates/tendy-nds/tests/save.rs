@@ -190,6 +190,10 @@ fn every_chip_size_takes_a_generated_command_stream() {
 
         let target = 0x10;
         let bytes = address_bytes(size);
+        // GBATEK: a FLASH program only lands with the write-enable latch set, so WREN comes first.
+        if chip.is_flash() {
+            aux_send(&mut bus, &[0x06]);
+        }
         let mut write = vec![if chip.is_flash() { 0x0A } else { 0x02 }];
         write.extend(address(target, bytes));
         write.push(0x5A);
@@ -218,6 +222,95 @@ fn every_chip_size_takes_a_generated_command_stream() {
             chip.label()
         );
     }
+}
+
+#[test]
+fn a_flash_save_needs_the_write_enable_latch() {
+    let mut bus = Bus::new();
+    bus.set_side(Side::Arm7);
+    bus.install_cart(image(&[SPIN], &[SPIN]));
+    assert!(bus.cart_mut().load_save(&vec![0x00; 0x8_0000]));
+    assert_eq!(bus.cart().chip(), Some(Chip::Flash512K));
+
+    // One program sequence: 0x0A, the three address bytes, then the byte to burn.
+    let program = |bus: &mut Bus, target: u32, byte: u8| {
+        let mut write = vec![0x0A];
+        write.extend(address(target, 3));
+        write.push(byte);
+        aux_send(bus, &write);
+    };
+
+    // GBATEK: without WREN the latch is clear, so the chip ignores the program.
+    program(&mut bus, 0x10, 0x5A);
+    assert_eq!(
+        bus.cart().save_body().expect("the chip has a body")[0x10],
+        0x00,
+        "a write without WREN is ignored"
+    );
+
+    // RDSR reads the status register: WEL set by WREN and WIP clear, because the latch is the
+    // only bit this chip can be busy in.
+    assert_eq!(aux_send(&mut bus, &[0x06])[0], 0x00, "WREN answers nothing");
+    assert_eq!(
+        aux_send(&mut bus, &[0x05])[0],
+        0x02,
+        "RDSR shows WEL, not WIP"
+    );
+    program(&mut bus, 0x10, 0x5A);
+    assert_eq!(
+        bus.cart().save_body().expect("the chip has a body")[0x10],
+        0x5A,
+        "with WREN the write lands"
+    );
+
+    // The 0x02 program command takes the same latch.
+    aux_send(&mut bus, &[0x06]);
+    let mut write = vec![0x02];
+    write.extend(address(0x11, 3));
+    write.push(0x33);
+    aux_send(&mut bus, &write);
+    assert_eq!(
+        bus.cart().save_body().expect("the chip has a body")[0x11],
+        0x33,
+        "0x02 programs too"
+    );
+
+    // An erase without WREN does nothing.
+    let mut erase = vec![0x20];
+    erase.extend(address(0x0000, 3));
+    aux_send(&mut bus, &erase);
+    assert_eq!(
+        bus.cart().save_body().expect("the chip has a body")[0x10],
+        0x5A,
+        "an erase without WREN is ignored"
+    );
+
+    // 0x20 clears the 4 KiB sector that holds the address: $2000 bytes away is untouched.
+    aux_send(&mut bus, &[0x06]);
+    let mut erase = vec![0x20];
+    erase.extend(address(0x0010, 3));
+    aux_send(&mut bus, &erase);
+    let body = bus.cart().save_body().expect("the chip has a body");
+    assert_eq!(body[0x10], 0xFF, "0x20 erases its sector to ones");
+    assert_eq!(body[0x1000], 0x00, "0x20 leaves the next sector alone");
+    assert_eq!(aux_send(&mut bus, &[0x05])[0], 0x00, "the erase clears WEL");
+
+    // 0xD8 clears the 64 KiB sector, addressing inside it rounds down to its start.
+    program(&mut bus, 0x8000, 0x77);
+    aux_send(&mut bus, &[0x06]);
+    let mut erase = vec![0xD8];
+    erase.extend(address(0x8000, 3));
+    aux_send(&mut bus, &erase);
+    let body = bus.cart().save_body().expect("the chip has a body");
+    assert_eq!(body[0x8000], 0xFF, "0xD8 erases 64 KiB");
+    assert_eq!(body[0x2_0000], 0x00, "0xD8 leaves the next block alone");
+
+    // RDID: GBATEK says the parts answer nothing, so the ID is all ones.
+    assert_eq!(
+        aux_send(&mut bus, &[0x9F, 0x00, 0x00]),
+        vec![0xFF, 0xFF, 0xFF],
+        "RDID answers ones"
+    );
 }
 
 #[test]
