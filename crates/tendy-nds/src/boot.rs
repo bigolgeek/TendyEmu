@@ -7,12 +7,14 @@
 //! The memory the machine answers is [`crate::bus`]'s: main RAM, the shared WRAM window, the ARM7's
 //! own 64 KiB, both CPUs' I/O pages with the timers, DMA, interrupt controllers and IPC, and the
 //! no$gba debug ports. A frame is 263 scanlines of 4,260 ARM9 cycles and 2,130 ARM7 cycles,
-//! 59.8261 Hz; there is no video yet, so `frame()` is a black 256x384 picture.
+//! 59.8261 Hz; the 2D engines draw the visible ones and `frame()` is their two 256x192 pictures
+//! stacked.
 //!
 //! The state container is the fixed part's blocks in the spec's order: the mode byte and the
-//! core-version byte, the frame count, main RAM, the two WRAMs, the two TCMs, one 1,024-byte block
-//! per CPU, and the 1,088-byte device block. Later slices insert their blocks in spec order and
-//! bump [`STATE_VERSION`].
+//! core-version byte, the frame count, main RAM, the two WRAMs, the two TCMs, the video block
+//! (VRAM, both palettes and OAM, the engines' registers), one 1,024-byte block per CPU, and the
+//! 1,088-byte device block. Later slices insert their blocks in spec order and bump
+//! [`STATE_VERSION`].
 
 use tendy_arm::Cpu;
 use tendy_arm::cp15::{DTCM_BYTES, ITCM_BYTES};
@@ -23,6 +25,7 @@ use tendy_core::{
 };
 
 use crate::bus::{self, Bus, SHARED_BYTES, Side, WRAM7_BYTES};
+use crate::gpu::Gpu;
 use crate::header::{HEADER_LEN, Header};
 use crate::irq;
 
@@ -46,16 +49,26 @@ pub const FRAME_RATE: f64 = 67_027_964.0 / (ARM9_CYCLES_PER_LINE * LINES_PER_FRA
 /// The first byte of a state blob is the mode it was saved in: `ds` (S11 adds `dsi`).
 const STATE_MODE_DS: u8 = 0;
 /// The second byte is this layout's version. The blocks are the spec's order; later slices append.
-pub const STATE_VERSION: u8 = 2;
+pub const STATE_VERSION: u8 = 3;
 /// One CPU's registers, zero-padded to the spec's block size.
 const CPU_BLOCK_LEN: usize = 1_024;
 /// The two TCM arrays, instruction then data.
 const TCM_LEN: usize = ITCM_BYTES + DTCM_BYTES;
 /// The ARM7's work RAM and the shared 32 KiB, in that order (spec's §10 block list).
 const WRAM_LEN: usize = WRAM7_BYTES + SHARED_BYTES;
-/// The whole blob: mode, version, frames, RAM, the two WRAMs, TCMs, both CPU blocks, the devices.
-pub const STATE_LEN: usize =
-    2 + 8 + MAIN_RAM_BYTES + WRAM_LEN + TCM_LEN + 2 * CPU_BLOCK_LEN + bus::DEVICE_BLOCK_LEN;
+/// VRAM, the two palettes and OAM, and the engines' registers (spec's §10 rows, plus §6.1's
+/// registers, which the table does not list).
+const VIDEO_LEN: usize = Gpu::state_len();
+/// The whole blob: mode, version, frames, RAM, the two WRAMs, TCMs, video, both CPU blocks, the
+/// devices.
+pub const STATE_LEN: usize = 2
+    + 8
+    + MAIN_RAM_BYTES
+    + WRAM_LEN
+    + TCM_LEN
+    + VIDEO_LEN
+    + 2 * CPU_BLOCK_LEN
+    + bus::DEVICE_BLOCK_LEN;
 
 /// A direct-booted Nintendo DS.
 pub struct Nds {
@@ -67,7 +80,6 @@ pub struct Nds {
     line: u32,
     /// ARM9 cycles charged to the scanline in `line`.
     line_cycles: u32,
-    pixels: Vec<u8>,
     frames: u64,
     sample_rate: u32,
 }
@@ -102,11 +114,6 @@ impl Nds {
         cpu7.r[15] = header.arm7().entry & !1;
         cpu7.set_thumb(header.arm7().entry & 1 != 0);
 
-        let mut pixels = vec![0u8; (SCREEN_WIDTH * SCREEN_HEIGHT * 4) as usize];
-        for pixel in pixels.as_chunks_mut::<4>().0 {
-            pixel[3] = 0xFF;
-        }
-
         Ok(Nds {
             header,
             bus,
@@ -114,7 +121,6 @@ impl Nds {
             cpu7,
             line: 0,
             line_cycles: 0,
-            pixels,
             frames: 0,
             sample_rate: 48_000,
         })
@@ -168,12 +174,15 @@ impl Nds {
         arm9
     }
 
-    /// Cross a scanline boundary: H-Blank's DMA for a visible line, V-Blank's interrupt and DMA
-    /// for the line after the last one, and a frame count when the last line ends.
+    /// Cross a scanline boundary: the engines draw the line that just ended, then H-Blank's DMA
+    /// for a visible line, V-Blank's interrupt and DMA for the line after the last one, and at the
+    /// end of the frame a composition of the two pictures.
     fn next_line(&mut self) {
         let ended = self.line;
         self.line += 1;
+        self.bus.gpu_mut().set_vcount(self.line as u16);
         if ended < VISIBLE_LINES {
+            self.bus.gpu_mut().draw_line(ended as usize);
             for side in Side::BOTH {
                 self.bus.trigger_dma(side, 2);
             }
@@ -186,6 +195,8 @@ impl Nds {
         }
         if self.line == LINES_PER_FRAME {
             self.line = 0;
+            self.bus.gpu_mut().set_vcount(0);
+            self.bus.gpu_mut().compose();
             self.frames += 1;
         }
     }
@@ -236,11 +247,11 @@ impl Machine for Nds {
     }
 
     fn frame(&mut self) -> Frame<'_> {
-        Frame::new(SCREEN_WIDTH, SCREEN_HEIGHT, &self.pixels)
+        Frame::new(SCREEN_WIDTH, SCREEN_HEIGHT, self.bus.gpu().pixels())
     }
 
     fn frame_checksum(&self) -> u64 {
-        fnv1a64(&self.pixels)
+        fnv1a64(self.bus.gpu().pixels())
     }
 
     fn set_sample_rate(&mut self, hz: u32) {
@@ -315,6 +326,7 @@ impl Machine for Nds {
             .expect("the ARM9 has CP15 and both TCMs");
         blob.extend_from_slice(&cp15.itcm);
         blob.extend_from_slice(&cp15.dtcm);
+        self.bus.gpu().state(&mut blob);
         let mut block = [0u8; CPU_BLOCK_LEN];
         encode_cpu(&self.cpu9, &mut block);
         blob.extend_from_slice(&block);
@@ -361,6 +373,8 @@ impl Machine for Nds {
         at += ITCM_BYTES;
         let dtcm = &blob[at..at + DTCM_BYTES];
         at += DTCM_BYTES;
+        let video = &blob[at..at + VIDEO_LEN];
+        at += VIDEO_LEN;
         let mut cpu9 = decode_cpu::arm9(&blob[at..at + CPU_BLOCK_LEN])?;
         at += CPU_BLOCK_LEN;
         let cpu7 = decode_cpu::arm7(&blob[at..at + CPU_BLOCK_LEN])?;
@@ -374,6 +388,11 @@ impl Machine for Nds {
         let (own, shared_bytes) = self.bus.wram_mut();
         own.copy_from_slice(wram7);
         shared_bytes.copy_from_slice(shared);
+        if self.bus.gpu_mut().load_state(video).is_none() {
+            return Err(StateRefusal::Core(
+                "the save state's video block is short".to_owned(),
+            ));
+        }
         if self.bus.load_devices(blob, at).is_none() {
             return Err(StateRefusal::Core(
                 "the save state's IPC FIFO lengths are impossible".to_owned(),

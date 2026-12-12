@@ -32,8 +32,8 @@
 mod two_d;
 mod vram;
 
-pub use two_d::{TwoD, HEIGHT, WIDTH};
-pub use vram::{Vram, VRAM_LEN};
+pub use two_d::{HEIGHT, TwoD, WIDTH};
+pub use vram::{VRAM_LEN, Vram};
 
 use crate::bus::Side;
 
@@ -80,6 +80,11 @@ pub struct Gpu {
 
 impl Gpu {
     pub fn new() -> Gpu {
+        let mut pixels = vec![0; FRAME_BYTES].into_boxed_slice();
+        // The picture starts black but opaque, as a frame with no video yet would be.
+        for pixel in pixels.as_chunks_mut::<4>().0 {
+            pixel[3] = 0xFF;
+        }
         Gpu {
             vram: Vram::new(),
             two_d: [TwoD::new(0), TwoD::new(1)],
@@ -90,7 +95,7 @@ impl Gpu {
             disp_cap_cnt: 0,
             pow_cnt1: 0,
             capturing: false,
-            pixels: vec![0; FRAME_BYTES].into_boxed_slice(),
+            pixels,
         }
     }
 
@@ -169,8 +174,7 @@ impl Gpu {
                     let read_at =
                         ((self.disp_cap_cnt & 0x0C00_0000) >> 11) + line as u32 * line_bytes;
                     for i in 0..width {
-                        let color =
-                            self.vram.read16(base + (read_at + i * 2) & 0x1FFFF, false);
+                        let color = self.vram.read16(base + (read_at + i * 2) & 0x1FFFF, false);
                         let at = base + (write_at + i * 2) & 0x1FFFF;
                         self.vram.write8(at, color as u8, false);
                         self.vram.write8(at + 1, (color >> 8) as u8, false);
@@ -187,8 +191,9 @@ impl Gpu {
                     let source = self.two_d[0].layers[0];
                     for i in 0..width as usize {
                         let first = rgb6_to_rgb5(source[i]);
-                        let second =
-                            self.vram.read16(base + (read_at + i as u32 * 2) & 0x1FFFF, false);
+                        let second = self
+                            .vram
+                            .read16(base + (read_at + i as u32 * 2) & 0x1FFFF, false);
                         let channel = |shift: u32| {
                             ((((u32::from(first) >> shift) & 0x1F) * eva
                                 + ((u32::from(second) >> shift) & 0x1F) * evb)
@@ -276,11 +281,17 @@ impl Gpu {
             self.disp_cap_cnt = (self.disp_cap_cnt & !mask) | ((u32::from(value) << shift) & mask);
             return true;
         }
-        // `VRAMCNT_A` to `VRAMCNT_I`, nine bytes on the ARM9's page. The ARM7's same addresses
-        // are `VRAMSTAT` and `WRAMCNT`, which are not this.
-        if (VRAMCNT..VRAMCNT + 9).contains(&offset) {
+        // `VRAMCNT_A` to `VRAMCNT_I`: nine bytes on the ARM9's page. They are not consecutive:
+        // `WRAMCNT` sits at `$04000247` between G and H, so H and I are one byte later.
+        if (VRAMCNT..VRAMCNT + 10).contains(&offset) {
             if side == Side::Arm9 {
-                self.vram.write_cnt(offset - VRAMCNT, value);
+                let index = match offset - VRAMCNT {
+                    0..=6 => offset - VRAMCNT,
+                    7 => return false,
+                    8 => 7,
+                    _ => 8,
+                };
+                self.vram.write_cnt(index, value);
             }
             return true;
         }
@@ -291,9 +302,10 @@ impl Gpu {
         self.engine_write(engine, offset - base, value)
     }
 
-    /// Which engine's page `offset` belongs to, and where that page starts.
+    /// Which engine's page `offset` belongs to, and where that page starts. Engine A is the
+    /// ARM9's `$04000000` page; the ARM7's `$04000000` page holds its own registers instead.
     fn engine_for(&self, side: Side, offset: usize) -> Option<(usize, usize)> {
-        if offset < 0x100 {
+        if side == Side::Arm9 && offset < 0x100 {
             Some((0, 0))
         } else if side == Side::Arm9 && (0x1000..0x1100).contains(&offset) {
             Some((1, 0x1000))
@@ -385,14 +397,14 @@ impl Gpu {
                 let stored = self.disp_stat[engine];
                 // Bit 0 is V-Blank, bit 2 says the raster matches the value in the high byte.
                 let vblank = (self.vcount >= SCREEN_HEIGHT as u16) as u16;
-                let match_flag = (self.vcount >> 8 == stored >> 8) as u16;
+                let match_flag = ((self.vcount & 0xFF) == (stored >> 8)) as u16;
                 let flags = vblank | match_flag << 2;
                 return Some(((stored & !0x7 | flags) >> (8 * (offset - DISPSTAT))) as u8);
             }
             if (0x1004..0x1006).contains(&offset) {
                 let stored = self.disp_stat[1] & !0x7;
                 let vblank = (self.vcount >= SCREEN_HEIGHT as u16) as u16;
-                let match_flag = (self.vcount >> 8 == stored >> 8) as u16;
+                let match_flag = ((self.vcount & 0xFF) == (stored >> 8)) as u16;
                 let flags = vblank | match_flag << 2;
                 return Some(((stored | flags) >> (8 * (offset - 0x1004))) as u8);
             }
@@ -426,7 +438,9 @@ impl Gpu {
     /// Reads back [`Gpu::state`] and hands back how many bytes it used.
     pub fn load_state(&mut self, bytes: &[u8]) -> Option<usize> {
         let mut at = 0;
-        self.vram.load_state(&bytes[at..at + VRAM_LEN])?;
+        if !self.vram.load_state(&bytes[at..at + VRAM_LEN]) {
+            return None;
+        }
         at += VRAM_LEN;
         self.palette.copy_from_slice(&bytes[at..at + 0x800]);
         at += 0x800;
@@ -456,10 +470,12 @@ impl Gpu {
     }
 
     /// The `VRAMCNT` bytes, which live in the I/O page rather than in the GPU, are replayed into
-    /// the mapping after a state load.
+    /// the mapping after a state load. The slice is the ten bytes `$04000240` to `$04000249`;
+    /// `$04000247` is `WRAMCNT` and belongs to the bus.
     pub fn sync_vram_cnt(&mut self, cnt: &[u8]) {
-        for (index, byte) in cnt.iter().take(9).enumerate() {
-            self.vram.write_cnt(index, *byte);
+        for index in 0..9 {
+            let at = if index < 7 { index } else { index + 1 };
+            self.vram.write_cnt(index, cnt[at]);
         }
     }
 }

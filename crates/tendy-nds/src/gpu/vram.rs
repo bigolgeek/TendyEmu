@@ -151,7 +151,11 @@ impl Vram {
 
     /// An extended palette region: `slot` 0-3 is a background, 4 the objects.
     pub fn ext_palette(&self, engine: usize, slot: usize) -> Option<&[u8]> {
-        let ext = if engine == 0 { &self.eng_a_ext } else { &self.eng_b_ext };
+        let ext = if engine == 0 {
+            &self.eng_a_ext
+        } else {
+            &self.eng_b_ext
+        };
         ext[slot].map(|base| &self.banks[base as usize..base as usize + 0x2000])
     }
 
@@ -182,11 +186,26 @@ impl Vram {
             return;
         }
         let (map, at) = match addr & 0xFFE0_0000 {
-            0x0600_0000 => (&mut self.eng_a_bg[((addr & 0x7_FFFF) >> 14) as usize], (addr & 0x3FFF) as usize),
-            0x0620_0000 => (&mut self.eng_b_bg[((addr & 0x1_FFFF) >> 14) as usize], (addr & 0x3FFF) as usize),
-            0x0640_0000 => (&mut self.eng_a_obj[((addr & 0x3_FFFF) >> 14) as usize], (addr & 0x3FFF) as usize),
-            0x0660_0000 => (&mut self.eng_b_obj[((addr & 0x1_FFFF) >> 14) as usize], (addr & 0x3FFF) as usize),
-            _ => (&mut self.lcdc[((addr & 0xF_FFFF) >> 14) as usize], (addr & 0x3FFF) as usize),
+            0x0600_0000 => (
+                &mut self.eng_a_bg[((addr & 0x7_FFFF) >> 14) as usize],
+                (addr & 0x3FFF) as usize,
+            ),
+            0x0620_0000 => (
+                &mut self.eng_b_bg[((addr & 0x1_FFFF) >> 14) as usize],
+                (addr & 0x3FFF) as usize,
+            ),
+            0x0640_0000 => (
+                &mut self.eng_a_obj[((addr & 0x3_FFFF) >> 14) as usize],
+                (addr & 0x3FFF) as usize,
+            ),
+            0x0660_0000 => (
+                &mut self.eng_b_obj[((addr & 0x1_FFFF) >> 14) as usize],
+                (addr & 0x3FFF) as usize,
+            ),
+            _ => (
+                &mut self.lcdc[((addr & 0xF_FFFF) >> 14) as usize],
+                (addr & 0x3FFF) as usize,
+            ),
         };
         map.write(&mut self.banks, at, value);
     }
@@ -251,7 +270,11 @@ impl Vram {
                             self.stat |= 1 << (bank - 2);
                         }
                         4 if bank >= 2 => {
-                            let obj_slots = if bank == 2 { &mut eng_b_bg } else { &mut eng_b_obj };
+                            let obj_slots = if bank == 2 {
+                                &mut eng_b_bg
+                            } else {
+                                &mut eng_b_obj
+                            };
                             for i in 0..8 {
                                 obj_slots[i].add(base + (i << 14), 0x4000);
                             }

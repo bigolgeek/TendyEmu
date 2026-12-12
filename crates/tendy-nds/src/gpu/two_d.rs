@@ -350,7 +350,8 @@ impl TwoD {
             }
             2 => {
                 // VRAM display: a 15-bit bitmap read out of the LCDC window.
-                let base = 0x0680_0000 + ((self.disp_cnt >> 1) & 0x6_0000) + (line * WIDTH * 2) as u32;
+                let base =
+                    0x0680_0000 + ((self.disp_cnt >> 1) & 0x6_0000) + (line * WIDTH * 2) as u32;
                 for i in 0..WIDTH {
                     let pixel = u32::from(mem.read16(base + (i * 2) as u32));
                     self.framebuffer[line * WIDTH + i] = rgb5_to_rgb6(pixel);
@@ -448,7 +449,8 @@ impl TwoD {
 
         let bg_vram = self.bg_vram_addr();
         let bg_cnt = u32::from(self.bg_cnt[bg]);
-        let mut tile_base = bg_vram + ((self.disp_cnt >> 11) & 0x7_0000) + ((bg_cnt << 3) & 0xF_800);
+        let mut tile_base =
+            bg_vram + ((self.disp_cnt >> 11) & 0x7_0000) + ((bg_cnt << 3) & 0xF_800);
         let index_base = bg_vram + ((self.disp_cnt >> 8) & 0x7_0000) + ((bg_cnt << 12) & 0x3_C000);
 
         // Vertical mosaic repeats the top line of each block of lines.
@@ -460,7 +462,11 @@ impl TwoD {
             & 0x1FF) as u32;
         tile_base += (y_offset & 0xF8) << 3;
         if y_offset >= 256 && self.bg_cnt[bg] & (1 << 15) != 0 {
-            tile_base += if self.bg_cnt[bg] & (1 << 14) != 0 { 0x1000 } else { 0x800 };
+            tile_base += if self.bg_cnt[bg] & (1 << 14) != 0 {
+                0x1000
+            } else {
+                0x800
+            };
         }
 
         // A tile row at a time; the last tile can hang off the right edge.
@@ -491,8 +497,8 @@ impl TwoD {
                     }) * 8;
                 let mut indices =
                     u64::from(mem.read32(index_addr)) | u64::from(mem.read32(index_addr + 4)) << 32;
-                let mut x = i as i32 - (x_offset & 7) as i32
-                    + if tile & (1 << 10) != 0 { 7 } else { 0 };
+                let mut x =
+                    i as i32 - (x_offset & 7) as i32 + if tile & (1 << 10) != 0 { 7 } else { 0 };
                 while indices != 0 {
                     let index = (indices & 0xFF) as usize;
                     if (0..WIDTH as i32).contains(&x) && index != 0 {
@@ -521,8 +527,8 @@ impl TwoD {
                         y_offset & 7
                     }) * 4;
                 let mut indices = mem.read32(index_addr);
-                let mut x = i as i32 - (x_offset & 7) as i32
-                    + if tile & (1 << 10) != 0 { 7 } else { 0 };
+                let mut x =
+                    i as i32 - (x_offset & 7) as i32 + if tile & (1 << 10) != 0 { 7 } else { 0 };
                 while indices != 0 {
                     let index = (indices & 0xF) as usize;
                     if (0..WIDTH as i32).contains(&x) && index != 0 {
@@ -537,13 +543,12 @@ impl TwoD {
     }
 
     /// A rotated and scaled tile background: mode 1's BG3, mode 2's BG2 and BG3.
-    fn draw_affine(&mut self, mem: &Mem, bg: usize, line: usize) {
+    fn draw_affine(&mut self, mem: &Mem, bg: usize, _line: usize) {
         let affine = bg - 2;
         let bg_vram = self.bg_vram_addr();
         let bg_cnt = u32::from(self.bg_cnt[bg]);
         let tile_base = bg_vram + ((bg_cnt << 3) & 0xF_800) + ((self.disp_cnt >> 11) & 0x7_0000);
-        let index_base =
-            bg_vram + ((bg_cnt << 12) & 0x3_C000) + ((self.disp_cnt >> 8) & 0x7_0000);
+        let index_base = bg_vram + ((bg_cnt << 12) & 0x3_C000) + ((self.disp_cnt >> 8) & 0x7_0000);
 
         // NooDS keeps the fraction of the coordinates in the low eight bits.
         let mut rotscale_x = self.internal_x[affine].wrapping_sub(delta(self.bg_pa[affine]));
@@ -579,7 +584,7 @@ impl TwoD {
     }
 
     /// A bitmap or extended-affine background: modes 3, 4 and 5's BG2 and BG3.
-    fn draw_extended(&mut self, mem: &Mem, bg: usize, line: usize) {
+    fn draw_extended(&mut self, mem: &Mem, bg: usize, _line: usize) {
         let affine = bg - 2;
         let mut rotscale_x = self.internal_x[affine].wrapping_sub(delta(self.bg_pa[affine]));
         let mut rotscale_y = self.internal_y[affine].wrapping_sub(delta(self.bg_pc[affine]));
@@ -589,7 +594,10 @@ impl TwoD {
             // field that sizes an affine background.
             let data_base = self.bg_vram_addr() + ((u32::from(self.bg_cnt[bg]) << 6) & 0x7_C000);
             const SIZES: [[u32; 2]; 4] = [[128, 128], [256, 256], [512, 256], [512, 512]];
-            let (size_x, size_y) = SIZES[((self.bg_cnt[bg] >> 13) & 0x3) as usize];
+            let (size_x, size_y) = (
+                SIZES[((self.bg_cnt[bg] >> 14) & 0x3) as usize][0],
+                SIZES[((self.bg_cnt[bg] >> 14) & 0x3) as usize][1],
+            );
 
             for i in 0..WIDTH {
                 rotscale_x = rotscale_x.wrapping_add(delta(self.bg_pa[affine]));
@@ -624,7 +632,8 @@ impl TwoD {
             // An extended affine background: tiles that can pick a palette per tile.
             let bg_vram = self.bg_vram_addr();
             let bg_cnt = u32::from(self.bg_cnt[bg]);
-            let tile_base = bg_vram + ((bg_cnt << 3) & 0xF_800) + ((self.disp_cnt >> 11) & 0x7_0000);
+            let tile_base =
+                bg_vram + ((bg_cnt << 3) & 0xF_800) + ((self.disp_cnt >> 11) & 0x7_0000);
             let index_base =
                 bg_vram + ((bg_cnt << 12) & 0x3_C000) + ((self.disp_cnt >> 8) & 0x7_0000);
             let size = 128u32 << ((self.bg_cnt[bg] >> 14) & 0x3);
@@ -662,9 +671,8 @@ impl TwoD {
                 } else {
                     x as i32
                 } as u32;
-                let index = mem.read8(
-                    index_base + (tile & 0x3FF) * 64 + (flip_y & 7) * 8 + (flip_x & 7),
-                );
+                let index =
+                    mem.read8(index_base + (tile & 0x3FF) * 64 + (flip_y & 7) * 8 + (flip_x & 7));
                 if index != 0 {
                     let pixel = read16(pal, base + usize::from(index) * 2) | OPAQUE;
                     self.draw_bg_pixel(bg, i, pixel);
@@ -677,12 +685,20 @@ impl TwoD {
     }
 
     /// The one very large bitmap of mode 6.
-    fn draw_large(&mut self, mem: &Mem, bg: usize, line: usize) {
+    fn draw_large(&mut self, mem: &Mem, bg: usize, _line: usize) {
         let affine = bg - 2;
         let mut rotscale_x = self.internal_x[affine].wrapping_sub(delta(self.bg_pa[affine]));
         let mut rotscale_y = self.internal_y[affine].wrapping_sub(delta(self.bg_pc[affine]));
-        let size_x = if (self.bg_cnt[bg] >> 14) & 0x3 != 0 { 1024 } else { 512 };
-        let size_y = if (self.bg_cnt[bg] >> 14) & 0x3 != 0 { 512 } else { 1024 };
+        let size_x = if (self.bg_cnt[bg] >> 14) & 0x3 != 0 {
+            1024
+        } else {
+            512
+        };
+        let size_y = if (self.bg_cnt[bg] >> 14) & 0x3 != 0 {
+            512
+        } else {
+            1024
+        };
         let bg_vram = self.bg_vram_addr();
 
         for i in 0..WIDTH {
@@ -701,7 +717,11 @@ impl TwoD {
 
             // A full-size bitmap needs 512 KiB and Engine B has 128 KiB, so it repeats its map
             // four times down the area.
-            let y = if self.engine == 1 { y & (size_y / 4 - 1) } else { y };
+            let y = if self.engine == 1 {
+                y & (size_y / 4 - 1)
+            } else {
+                y
+            };
             let index = mem.read8(bg_vram + y * size_x + x);
             if index != 0 {
                 let pixel = mem.pal(usize::from(index) * 2) | OPAQUE;
@@ -788,18 +808,30 @@ impl TwoD {
             // Bitmap objects use object VRAM as a picture rather than as tiles.
             if kind == 3 {
                 let (data_base, bitmap_width) = if self.disp_cnt & (1 << 6) != 0 {
-                    let width = if self.disp_cnt & (1 << 22) != 0 { 256 } else { 128 };
+                    let width = if self.disp_cnt & (1 << 22) != 0 {
+                        256
+                    } else {
+                        128
+                    };
                     (
                         self.obj_vram_addr() + u32::from(object[2] & 0x3FF) * width,
                         width,
                     )
                 } else {
-                    let x_mask: u16 = if self.disp_cnt & (1 << 5) != 0 { 0x1F } else { 0x0F };
+                    let x_mask: u16 = if self.disp_cnt & (1 << 5) != 0 {
+                        0x1F
+                    } else {
+                        0x0F
+                    };
                     (
                         self.obj_vram_addr()
                             + u32::from(object[2] & x_mask) * 0x10
                             + u32::from(object[2] & 0x3FF & !x_mask) * 0x80,
-                        if self.disp_cnt & (1 << 5) != 0 { 256 } else { 128 },
+                        if self.disp_cnt & (1 << 5) != 0 {
+                            256
+                        } else {
+                            128
+                        },
                     )
                 };
 
@@ -812,16 +844,14 @@ impl TwoD {
                         }
                         let (rot_x, rot_y) =
                             rotoscale(params, j as i32, width2, height2, sprite_y, width, height);
-                        if rot_x < 0
-                            || rot_x >= width as i32
-                            || rot_y < 0
-                            || rot_y >= height as i32
+                        if rot_x < 0 || rot_x >= width as i32 || rot_y < 0 || rot_y >= height as i32
                         {
                             continue;
                         }
-                        let pixel = u32::from(mem.read16(
-                            data_base + (rot_y as u32 * bitmap_width + rot_x as u32) * 2,
-                        ));
+                        let pixel =
+                            u32::from(mem.read16(
+                                data_base + (rot_y as u32 * bitmap_width + rot_x as u32) * 2,
+                            ));
                         if pixel & OPAQUE != 0 {
                             self.draw_obj_pixel(offset as usize, pixel, priority);
                         }
@@ -882,11 +912,7 @@ impl TwoD {
                     }
                     let (rot_x, rot_y) =
                         rotoscale(params, j as i32, width2, height2, sprite_y, width, height);
-                    if rot_x < 0
-                        || rot_x >= width as i32
-                        || rot_y < 0
-                        || rot_y >= height as i32
-                    {
+                    if rot_x < 0 || rot_x >= width as i32 || rot_y < 0 || rot_y >= height as i32 {
                         continue;
                     }
                     let (rot_x, rot_y) = (rot_x as u32, rot_y as u32);
@@ -991,7 +1017,7 @@ impl TwoD {
     /// semi-transparent object sets the flag, and any other colour lands in the top layer.
     fn obj_pixel(
         &mut self,
-        kind: u16,
+        kind: u8,
         x: usize,
         index: u8,
         pal: &[u8],
@@ -1026,7 +1052,12 @@ impl TwoD {
     pub fn write_disp_cnt(&mut self, mask: u32, value: u32) {
         // Engine B cannot do everything Engine A can: no extended palettes, no bitmap objects,
         // nothing above bit 13.
-        let mask = mask & if self.engine == 0 { u32::MAX } else { 0xC0B1_FFF7 };
+        let mask = mask
+            & if self.engine == 0 {
+                u32::MAX
+            } else {
+                0xC0B1_FFF7
+            };
         self.disp_cnt = (self.disp_cnt & !mask) | (value & mask);
     }
 
@@ -1269,10 +1300,8 @@ fn rotoscale(
     height: u32,
 ) -> (i32, i32) {
     let x = (params[0] * (j - width2 as i32 / 2) + params[1] * (sprite_y - height2 as i32 / 2))
-        >> 8
-        + width as i32 / 2;
+        >> 8 + width as i32 / 2;
     let y = (params[2] * (j - width2 as i32 / 2) + params[3] * (sprite_y - height2 as i32 / 2))
-        >> 8
-        + height as i32 / 2;
+        >> 8 + height as i32 / 2;
     (x, y)
 }
