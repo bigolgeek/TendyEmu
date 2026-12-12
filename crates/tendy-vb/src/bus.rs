@@ -4,10 +4,10 @@
 //! S3 fills in the address map's two working parts: WRAM, 64 KiB at `0x05000000` and mirrored
 //! across its 16 MiB window, with the documented start-up requirement (§4) of 200 µs of settle
 //! time and eight dummy reads before the first store lands; and the timer in the hardware block.
-//! The VIP (`0x00`), VSU (`0x01`), Game Pak RAM (`0x06`) and the pad's serial registers arrive
-//! with S4, S7 and S8, and read as open bus (zero) until then.
+//! S4 adds the VIP in its 16 MiB window at `0x00000000`. The VSU (`0x01`), Game Pak RAM (`0x06`)
+//! and the pad's serial registers arrive with S7 and S8, and read as open bus (zero) until then.
 
-use crate::{hardware::Hardware, v810::interrupt::InterruptRequest};
+use crate::{hardware::Hardware, v810::interrupt::InterruptRequest, vip::Vip};
 
 /// The top five address bits are not decoded; the CPU mirrors the 128 MiB bus into them.
 const BUS_MASK: u32 = 0x07FF_FFFF;
@@ -21,6 +21,9 @@ const WRAM_WORD_MASK: usize = WRAM_BYTES / 2 - 1;
 /// The hardware block at `0x02000000`; its register block repeats every `0x40` bytes (§2).
 const HARDWARE_START: u32 = 0x0200_0000;
 const HARDWARE_MASK: u32 = 0x3F;
+
+/// The VIP's window: its memory, registers and character table remap all live below this (§2).
+const VIP_END: u32 = 0x00FF_FFFF;
 
 /// WRAM's pseudostatic RAM needs 200 µs after power-on before it may be accessed (§4): 4,000
 /// cycles of the 20 MHz clock.
@@ -40,6 +43,8 @@ pub struct Bus {
     wram_dummy_reads: u8,
 
     hardware: Hardware,
+
+    vip: Vip,
 }
 
 impl Bus {
@@ -57,7 +62,13 @@ impl Bus {
             wram_settle: WRAM_SETTLE_CYCLES,
             wram_dummy_reads: WRAM_DUMMY_READS,
             hardware: Hardware::new(),
+            vip: Vip::new(),
         }
+    }
+
+    /// The two native buffers the VIP has drawn, left and right (§5).
+    pub fn frames(&self) -> (&[u8], &[u8]) {
+        self.vip.frames()
     }
 
     /// A halfword of ROM at a *word* address, mirrored by image size.
@@ -70,6 +81,7 @@ impl Bus {
         let address = address & BUS_MASK;
 
         match address {
+            0x0000_0000..=VIP_END => self.vip.read(address),
             HARDWARE_START..=0x02FF_FFFF => self.hardware.get((address & HARDWARE_MASK) as u8),
             WRAM_START..=0x05FF_FFFF => self.read_wram_word(address),
             0x0700_0000..=0x07FF_FFFF => self.get_rom(address >> 1),
@@ -101,11 +113,12 @@ impl Bus {
         let address = address & BUS_MASK;
 
         match address {
+            0x0000_0000..=VIP_END => self.vip.write(address, value),
             HARDWARE_START..=0x02FF_FFFF => {
                 self.hardware.set((address & HARDWARE_MASK) as u8, value);
             }
             WRAM_START..=0x05FF_FFFF => self.write_wram_word(address, value),
-            // ROM writes, and the regions that arrive with later slices, are ignored.
+            // ROM writes are ignored.
             _ => {}
         }
     }
@@ -140,11 +153,17 @@ impl Bus {
     /// Advance the clock-driven devices by the cycles an instruction took, and return the
     /// interrupt one of them raised (`02-virtual-boy.md` §2).
     ///
-    /// The timer is S3's only source; the VIP's and the pad's lines arrive with their slices.
+    /// The timer and the VIP are S4's two sources; the pad's line arrives with its slice. The VIP
+    /// has the higher priority, so it wins when both fire in the same step.
     pub fn step(&mut self, cycles: usize) -> Option<InterruptRequest> {
         self.wram_settle = self.wram_settle.saturating_sub(cycles);
 
-        if self.hardware.step(cycles) {
+        let vip = self.vip.step(cycles);
+        let timer = self.hardware.step(cycles);
+
+        if vip {
+            Some(InterruptRequest::VIP)
+        } else if timer {
             Some(InterruptRequest::TimerZero)
         } else {
             None

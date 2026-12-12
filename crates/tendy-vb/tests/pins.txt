@@ -1,0 +1,6 @@
+# Virtual Boy frame pins (`02-virtual-boy.md` §8.3): `name frames checksum`.
+#
+# FNV-1a 64 over the two native 384x224 shade buffers, left then right, after the given number
+# of 20 ms frames. The scene is `world_zero_scene` in tests/vip.rs. A change is a picture change
+# and needs its own issue; commercial-ROM pins stay a user's manual test.
+synthetic_world_background 600 990218a19646a325
