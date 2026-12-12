@@ -163,10 +163,10 @@ fn sha256(bytes: &[u8]) -> [u8; 32] {
         message.push(0);
     }
     message.extend_from_slice(&bits.to_be_bytes());
-    for chunk in message.chunks_exact(64) {
+    for chunk in message.as_chunks::<64>().0 {
         let mut w = [0u32; 64];
-        for (index, word) in chunk.chunks_exact(4).enumerate() {
-            w[index] = u32::from_be_bytes([word[0], word[1], word[2], word[3]]);
+        for (index, word) in chunk.as_chunks::<4>().0.iter().enumerate() {
+            w[index] = u32::from_be_bytes(*word);
         }
         for index in 16..64 {
             let s0 = w[index - 15].rotate_right(7)
@@ -445,12 +445,12 @@ fn the_debug_memory_commands_reach_the_firmware_ram() {
     );
 }
 
-/// The state carries the drive — registers, head, timers, RTC, EEPROM — and not the disk, which is
-/// external media (`01-addons.md` §4.4). Two disks that differ only in a block the drive never
-/// touched produce the same state, and a state loaded into a fresh machine continues the drive
-/// identically.
+/// The state carries the drive — registers, head, timers, RTC, EEPROM — and the disk's name, not
+/// its bytes (`01-addons.md` §4.6). The written blocks reach a resumed session through the save
+/// path, which flushes them before the snapshot: reopening the saved image gives back the sector,
+/// and the drive goes on from the state exactly where it stopped.
 #[test]
-fn a_state_carries_the_drive_and_not_the_disk() {
+fn a_state_carries_the_drive_and_the_save_carries_the_written_blocks() {
     // The second disk differs in block 2,000, which no command below reads: the drive sees the
     // same bytes, so only the state can tell the two apart.
     let mut varied = image();
@@ -489,14 +489,16 @@ fn a_state_carries_the_drive_and_not_the_disk() {
     let now = drive.now();
     let track = drive.read_half(ASIC_CUR_TK);
     let rtc = drive.rtc_time();
+    let saved = one.save_state();
 
-    // Loading it into a fresh machine with the same disk gives back the same state, and the drive
-    // goes on identically: the same timer, the same position, the same status.
+    // §4.6: the written blocks flush before a snapshot, so a resumed session that reopens the
+    // saved image finds them. The state's own copy of the disk is its name.
+    let body = one.disk_body().expect("the write to save");
     let mut three = Machine::blank(tendy_n64::DEFAULT_RDRAM_BYTES);
     three.bus.attach_drive(Some(
-        DdDisk::parse(image()).expect("the disk the state was taken with"),
+        DdDisk::parse(body).expect("the saved image the state was taken with"),
     ));
-    three.load_state(&one.save_state()).expect("the state loads");
+    three.load_state(&saved).expect("the state loads");
     assert_eq!(three.encode_state(), blob, "the state round-trips");
     let drive = three.bus.dd.as_mut().expect("a drive");
     assert_eq!(drive.now(), now);
@@ -504,6 +506,14 @@ fn a_state_carries_the_drive_and_not_the_disk() {
     assert_eq!(drive.read_half(ASIC_CUR_TK), track);
     assert_eq!(drive.rtc_time(), rtc, "the clock the state was taken at");
     assert_eq!(drive.eeprom()[0x20], 0x31);
+    assert_eq!(
+        drive
+            .disk()
+            .and_then(|disk| disk.block(1513))
+            .expect("the block")[0],
+        0x5A,
+        "the written sector is in the reopened image"
+    );
     // Ticking the remaining time answers the command here exactly as it would have there.
     let due = pending.expect("a timer") - now;
     drive.tick(due);

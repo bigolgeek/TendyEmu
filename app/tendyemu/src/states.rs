@@ -132,6 +132,9 @@ pub fn save_slot(app: &mut App, slot: u8) -> Result<String, String> {
     let slot = slot.clamp(1, slot_count(system));
     // #52: the hit counts ride after the core's blob; an empty section when no set is loaded.
     let trailer = app.ra_state_bytes();
+    // §4.4: the disk's dirty RAM blocks flush before a snapshot, so a state that is restored
+    // after the image is reopened meets the written sectors.
+    app.flush_disk();
     let Some(machine) = app.machine_mut() else {
         return Err("refused: no game is running".to_string());
     };
