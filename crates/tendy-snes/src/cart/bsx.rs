@@ -6,12 +6,14 @@
 //! "SNES Cart Satellaview SRAM" give the ports, the windows and the reset state.
 //!
 //! What this file owns: the four memories (the BIOS the cartridge carries, 512 KiB PSRAM, the
-//! 1 MiB FLASH pack, 32 KiB SRAM), the MCC bits and the map they switch. The receiver's queues
-//! (B4), the pack's save file (B3) and the `Chip` wiring into [`crate::cart::Cartridge`] (B2) are
-//! not here; the register window is decoded so the map is complete, and reads back what is
-//! written until B4 gives it stream semantics.
+//! 1 MiB FLASH pack, 32 KiB SRAM), the MCC bits and the map they switch, the pack and SRAM as the
+//! two save files the front end writes (`<game>.bsm`, `<game>.srm`, slice B3), and the board's
+//! state rows. The receiver's queues (B4) and the `Chip` wiring into [`crate::cart::Cartridge`]
+//! (B2) are not here; the register window is decoded so the map is complete, and reads back what
+//! is written until B4 gives it stream semantics.
 
 use crate::addr::Addr;
+use crate::state::{StateError, StateReader, StateWriter};
 
 /// The BIOS image's size: 1 MiB, LoROM, 32 KiB banks (fullsnes "Satellaview BIOS Cartridge
 /// Memory Map"). The device reads the image the cartridge already holds, so this only names the
@@ -19,10 +21,13 @@ use crate::addr::Addr;
 pub const BIOS_LEN: usize = 1 << 20;
 /// PSRAM: 512 KiB, mapped as LoROM 32 KiB banks or HiROM 64 KiB banks.
 pub const PSRAM_LEN: usize = 512 * 1024;
-/// The memory pack: 1 MiB, blank (`$FF`) until B3 loads or creates its file.
+/// The memory pack: 1 MiB, blank (`$FF`) until the front end loads or creates its `.bsm`.
 pub const FLASH_LEN: usize = 1 << 20;
 /// The battery-backed SRAM: 32 KiB in eight 4 KiB chunks.
 pub const SRAM_LEN: usize = 32 * 1024;
+/// What an erased pack cell reads: the pack is flash, and a factory pack is blank (spec 01 §2.2,
+/// "1 MiB, all `$FF`").
+pub const PACK_BLANK: u8 = 0xFF;
 
 /// MCC port `$02`: 0 = LoROM, 1 = HiROM (PSRAM and pack mapping).
 const MCC_HIROM: u16 = 1 << 2;
@@ -67,12 +72,61 @@ impl Bsx {
     pub fn new() -> Bsx {
         Bsx {
             psram: vec![0; PSRAM_LEN],
-            flash: vec![0xFF; FLASH_LEN],
+            flash: vec![PACK_BLANK; FLASH_LEN],
             sram: vec![0; SRAM_LEN],
             regs: [0; 16],
             mcc: MCC_RESET,
             applied: MCC_RESET,
         }
+    }
+
+    /// Adopts the pack image, a `.bsm` body as it is (spec 01 §2.5, §2.11: a foreign pack is kept
+    /// byte for byte, never converted). Up to 1 MiB goes in and the rest stays blank, so a short
+    /// dump loses nothing.
+    pub fn load_pack(&mut self, body: &[u8]) {
+        self.flash.fill(PACK_BLANK);
+        let len = body.len().min(FLASH_LEN);
+        self.flash[..len].copy_from_slice(&body[..len]);
+    }
+
+    /// The pack as the `.bsm` file holds it: 1 MiB, blank `$FF` on a pack nobody has written.
+    pub fn pack(&self) -> &[u8] {
+        &self.flash
+    }
+
+    /// Adopts a `.srm` body: up to 32 KiB, the rest zero (the board's unwritten SRAM reads zero).
+    pub fn load_sram(&mut self, body: &[u8]) {
+        self.sram.fill(0);
+        let len = body.len().min(SRAM_LEN);
+        self.sram[..len].copy_from_slice(&body[..len]);
+    }
+
+    /// The battery SRAM as the `.srm` file holds it: 32 KiB.
+    pub fn sram(&self) -> &[u8] {
+        &self.sram
+    }
+
+    /// The board's state rows (spec 01 §2.6): the pack, the SRAM, the MCC's latched and applied
+    /// bits, and the receiver's register file. The two queues are B4's and empty until then. The
+    /// pack is mostly `$FF`, so the state container compresses it well.
+    pub fn save_state(&self, w: &mut StateWriter) {
+        w.bytes(&self.flash);
+        w.bytes(&self.sram);
+        w.u16(self.mcc);
+        w.u16(self.applied);
+        w.bytes(&self.regs);
+    }
+
+    /// Reads those rows back; a body that ends early is `Truncated`. The machine's container
+    /// checksum refuses a damaged state before this runs, so a partial board is never reachable
+    /// from a file.
+    pub fn load_state(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
+        r.bytes_into(&mut self.flash)?;
+        r.bytes_into(&mut self.sram)?;
+        self.mcc = r.u16()?;
+        self.applied = r.u16()?;
+        r.bytes_into(&mut self.regs)?;
+        Ok(())
     }
 
     /// The read side of the board's map.
@@ -126,7 +180,7 @@ impl Bsx {
             return true;
         }
         if (0xC0..=0xFF).contains(&addr.bank()) && self.applied & MCC_FLASH_WRITE != 0 {
-            self.flash[usize::from(addr.offset()) & (FLASH_LEN - 1)] = value;
+            self.flash[flash_index(addr)] = value;
             return true;
         }
         false
@@ -262,8 +316,14 @@ impl Bsx {
         if !(0xC0..=0xFF).contains(&addr.bank()) || self.applied & MCC_FLASH_READ == 0 {
             return None;
         }
-        Some(usize::from(addr.offset()) & (FLASH_LEN - 1))
+        Some(flash_index(addr))
     }
+}
+
+/// The pack's index for a `$C0-$FF` address: 16 banks of 64 KiB, so the whole 1 MiB is reachable,
+/// and `$D0-$FF` repeating `$C0-$CF` as a 1 MiB chip does on the 4 MiB window.
+fn flash_index(addr: Addr) -> usize {
+    (((usize::from(addr.bank()) & 0x0F) << 16) | usize::from(addr.offset())) & (FLASH_LEN - 1)
 }
 
 /// `$0n:5000-$5FFF`: port `n`'s byte, addressed through the low nibble of the bank.

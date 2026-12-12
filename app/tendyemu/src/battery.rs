@@ -149,6 +149,47 @@ pub fn write_with_ext(
     Ok(file)
 }
 
+/// The Satellaview memory pack's extension: `<game>.bsm`, 1 MiB, beside the game's `.srm`
+/// (spec 01 §2.5; 00-foundation §5.2). Unlike the `.srm`, it is never the system's own extension.
+pub const BSX_PACK_EXT: &str = "bsm";
+
+/// `<root>/snes/saves/<stem>.bsm`: the Satellaview memory pack.
+pub fn bsx_pack_path(paths: &Paths, rom: &Path) -> PathBuf {
+    save_path_with_ext(paths, SystemKind::Snes, rom, BSX_PACK_EXT)
+}
+
+/// The pack body to load for `rom`: the saves folder first, else a `.bsm` beside the ROM — a pack
+/// the user already had, adopted as it is (spec 01 §2.11). `None` starts the board on a blank pack.
+pub fn read_bsx_pack(paths: &Paths, rom: &Path) -> Option<Vec<u8>> {
+    read_with_ext(paths, SystemKind::Snes, rom, BSX_PACK_EXT)
+}
+
+/// Writes the pack to the saves folder and returns its path.
+///
+/// The image that was there is copied beside it as `<file>.bak` before the first write that
+/// replaces it, and only then: a foreign pack is kept byte for byte (spec 01 §2.11), so the
+/// original the user brought survives every later save. A crash mid-write is the atomic writer's
+/// problem and levels nothing.
+pub fn write_bsx_pack(paths: &Paths, rom: &Path, body: &[u8]) -> io::Result<PathBuf> {
+    let file = bsx_pack_path(paths, rom);
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let backup = pack_backup_path(&file);
+    if file.is_file() && !backup.exists() {
+        write_atomic(&backup, &std::fs::read(&file)?)?;
+    }
+    write_atomic(&file, body)?;
+    Ok(file)
+}
+
+/// `<file>.bak`, the pack's one kept copy.
+fn pack_backup_path(file: &Path) -> PathBuf {
+    let mut name = file.as_os_str().to_os_string();
+    name.push(".bak");
+    PathBuf::from(name)
+}
+
 /// Reads a persisted Controller Pak image for `player` (`0..=3`), if present.
 pub fn read_controller_pak(
     paths: &Paths,
