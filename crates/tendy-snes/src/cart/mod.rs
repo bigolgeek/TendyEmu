@@ -3,12 +3,14 @@
 //! The three maps are pure address arithmetic in [`map`]; this file owns only the three-way
 //! `match` on the bank and the refusal messages, so no mapper holds state in v1.
 
+pub mod bsx;
 pub mod chip;
 pub mod chipset;
 pub mod header;
 pub mod map;
 pub mod refusal;
 
+pub use bsx::Bsx;
 pub use chip::{CartMem, Chip};
 pub use chipset::Chipset;
 pub use header::Header;
