@@ -32,12 +32,14 @@
 mod three_d;
 mod two_d;
 mod vram;
+mod raster;
 
 pub use three_d::{Polygon, Request, ThreeD, Vertex};
 pub use two_d::{HEIGHT, TwoD, WIDTH};
 pub use vram::{VRAM_LEN, Vram};
 
 use crate::bus::Side;
+use raster::Raster;
 
 /// `DISPCAPCNT`: the display capture's size, source, destination and blend factors.
 const DISPCAPCNT: usize = 0x064;
@@ -60,6 +62,12 @@ const COMMAND_END: usize = 0x5CC;
 /// `GXSTAT`, the geometry engine's status word at `$04000600`, and the result registers it reports.
 const GXSTAT: usize = 0x600;
 const GXSTAT_END: usize = 0x604;
+/// `DISP3DCNT`: the 3D layer's textures, shading, alpha, anti-aliasing, edge marking and fog.
+const DISP3DCNT: usize = 0x060;
+/// The 3D engine's other display registers: `EDGE_COLOR` at `$04000330`, then the clear, fog and
+/// toon registers up to `$040003BF`. The last word is `TOON_TABLE[31]`.
+const THREE_D_START: usize = 0x330;
+const THREE_D_END: usize = 0x3C0;
 
 /// One screen, which is what a 2D engine draws.
 pub const SCREEN_WIDTH: usize = 256;
@@ -69,6 +77,9 @@ pub const SCREEN_HEIGHT: usize = 192;
 pub const FRAME_WIDTH: usize = 256;
 pub const FRAME_HEIGHT: usize = 384;
 pub const FRAME_BYTES: usize = FRAME_WIDTH * FRAME_HEIGHT * 4;
+
+/// Set on a 3D pixel: an 18-bit colour with a real alpha channel rather than a 15-bit colour.
+pub(crate) const IS_3D: u32 = 1 << 26;
 
 /// The video hardware of a Nintendo DS.
 pub struct Gpu {
@@ -89,8 +100,10 @@ pub struct Gpu {
     capturing: bool,
     /// The frame as the front end sees it: 256×384 RGBA, top screen then bottom.
     pixels: Box<[u8]>,
-    /// The geometry engine, whose polygon list the rasterizer will draw from S7 on.
+    /// The geometry engine, whose polygon list the rasterizer draws from.
     three_d: ThreeD,
+    /// The rasterizer: the polygon list turned into pixels.
+    raster: Raster,
     /// Bytes of a 32-bit write to one of the geometry engine's word ports, being gathered.
     word: [u8; 4],
 }
@@ -114,6 +127,7 @@ impl Gpu {
             capturing: false,
             pixels,
             three_d: ThreeD::new(),
+            raster: Raster::new(),
             word: [0; 4],
         }
     }
@@ -137,12 +151,25 @@ impl Gpu {
             self.two_d[1].reload_registers();
         }
 
+        // The 3D picture is drawn whole at the top of a frame that changed, then read a line at a
+        // time by Engine A, the way NooDS draws it ahead of the raster.
+        if line == 0 && self.raster.dirty() && self.two_d[0].disp_cnt() & (1 << 3) != 0 {
+            let Gpu {
+                raster,
+                three_d,
+                vram,
+                ..
+            } = self;
+            raster.draw_frame(three_d.polygons(), three_d.vertices(), vram);
+        }
+
         for engine in 0..2 {
             let Gpu {
                 vram,
                 two_d,
                 palette,
                 oam,
+                raster,
                 ..
             } = self;
             let mem = two_d::Mem {
@@ -150,6 +177,11 @@ impl Gpu {
                 vram,
                 palette: &palette[engine * 0x400..engine * 0x400 + 0x400],
                 oam: &oam[engine * 0x400..engine * 0x400 + 0x400],
+                three_d: if engine == 0 {
+                    Some(raster.line(line))
+                } else {
+                    None
+                },
             };
             two_d[engine].draw_scanline(&mem, line);
         }
@@ -178,10 +210,13 @@ impl Gpu {
 
         if writes_here {
             match (self.disp_cap_cnt & 0x6000_0000) >> 29 {
-                // Source A: the finished 2D line of Engine A. Bit 24 asks for the 3D layer
-                // instead, which S6 brings; until then the 2D line is the honest stand-in.
+                // Source A: the finished 2D line of Engine A, or the 3D line when bit 24 asks
+                // for it.
                 0 => {
-                    let source = self.two_d[0].layers[0];
+                    let mut source = self.two_d[0].layers[0];
+                    if self.disp_cap_cnt & (1 << 24) != 0 {
+                        source.copy_from_slice(self.raster.line(line));
+                    }
                     for (i, color) in source.iter().enumerate().take(width as usize) {
                         let color = rgb6_to_rgb5(*color);
                         let at = base + ((write_at + i as u32 * 2) & 0x1FFFF);
@@ -320,11 +355,56 @@ impl Gpu {
             }
             return true;
         }
+        // The 3D engine's display registers: DISP3DCNT at `$04000060`, and the clear, fog, edge
+        // and toon registers at `$04000330` to `$040003BF`.
+        if side == Side::Arm9 {
+            if (DISP3DCNT..DISP3DCNT + 2).contains(&offset) {
+                let shift = 8 * (offset - DISP3DCNT) as u32;
+                self.raster
+                    .write_disp3dcnt(0xFF << shift, u16::from(value) << shift);
+                return true;
+            }
+            if (THREE_D_START..THREE_D_END).contains(&offset) {
+                self.write_3d_reg(offset, value);
+                return true;
+            }
+        }
         let (engine, base) = match self.engine_for(side, offset) {
             Some(engine_base) => engine_base,
             None => return self.write_geometry(side, offset, value),
         };
         self.engine_write(engine, offset - base, value)
+    }
+
+    /// One byte of the 3D engine's display registers, `$04000330` to `$040003BF`.
+    fn write_3d_reg(&mut self, reg: usize, value: u8) {
+        let shift = 8 * (reg & 1) as u32;
+        let value16 = u16::from(value) << shift;
+        let mask16 = 0xFFu16 << shift;
+        match reg & !1 {
+            0x330..=0x33E => self
+                .raster
+                .write_edge_color((reg - 0x330) >> 1, mask16, value16),
+            0x350..=0x352 => {
+                // CLEAR_COLOR is four bytes wide.
+                let shift = 8 * (reg - 0x350) as u32;
+                self.raster
+                    .write_clear_color(0xFF << shift, u32::from(value) << shift);
+            }
+            0x354 => self.raster.write_clear_depth(mask16, value16),
+            0x358..=0x35A => {
+                // FOG_COLOR is four bytes wide.
+                let shift = 8 * (reg - 0x358) as u32;
+                self.raster
+                    .write_fog_color(0xFF << shift, u32::from(value) << shift);
+            }
+            0x35C => self.raster.write_fog_offset(mask16, value16),
+            0x360..=0x37E => self.raster.write_fog_table(reg - 0x360, value),
+            0x380..=0x3BE => self
+                .raster
+                .write_toon_table((reg - 0x380) >> 1, mask16, value16),
+            _ => {}
+        }
     }
 
     /// The geometry engine's ports, all 32-bit: the command FIFO, the direct command ports and
@@ -454,6 +534,10 @@ impl Gpu {
             if offset == VCOUNT || offset == VCOUNT + 1 {
                 return Some((self.vcount >> (8 * (offset - VCOUNT))) as u8);
             }
+            // `DISP3DCNT` reads back what the renderer kept, its error bits already cleared.
+            if (DISP3DCNT..DISP3DCNT + 2).contains(&offset) {
+                return Some((self.raster.disp3d_cnt() >> (8 * (offset - DISP3DCNT))) as u8);
+            }
             if offset == DISPSTAT || offset == DISPSTAT + 1 {
                 let engine = 0;
                 let stored = self.disp_stat[engine];
@@ -517,6 +601,7 @@ impl Gpu {
             engine.state(out);
         }
         self.three_d.state(out);
+        self.raster.state(out);
     }
 
     /// Reads back [`Gpu::state`] and hands back how many bytes it used.
@@ -546,12 +631,22 @@ impl Gpu {
             at += engine.load_state(&bytes[at..]);
         }
         at = self.three_d.load_state(bytes, at)?;
+        at += self.raster.load_state(&bytes[at..])?;
         Some(at)
     }
 
     /// How many bytes [`Gpu::state`] writes.
     pub const fn state_len() -> usize {
-        VRAM_LEN + 2 * 0x800 + 2 * 2 + 2 + 4 + 2 + 1 + 2 * TwoD::state_len() + ThreeD::state_len()
+        VRAM_LEN
+            + 2 * 0x800
+            + 2 * 2
+            + 2
+            + 4
+            + 2
+            + 1
+            + 2 * TwoD::state_len()
+            + ThreeD::state_len()
+            + Raster::state_len()
     }
 
     /// The geometry engine works through its command queue between instructions.
@@ -562,6 +657,7 @@ impl Gpu {
     /// V-Blank: the geometry engine's finished frame becomes the one the rasterizer draws.
     pub fn swap_3d(&mut self) {
         self.three_d.swap_buffers();
+        self.raster.invalidate();
     }
 
     /// The polygon list the 3D layer draws, and the vertices it indexes.

@@ -109,6 +109,10 @@ pub struct Vram {
     /// region of one bank, or nothing when the bank is elsewhere.
     eng_a_ext: [Option<u32>; 5],
     eng_b_ext: [Option<u32>; 5],
+    /// The 3D engine's texture memory: one whole bank a slot, banks A to D, 128 KiB each.
+    tex3d: [Option<u32>; 4],
+    /// The 3D engine's palette memory: 16 KiB slots from bank E's four, then F and G.
+    pal3d: [Option<u32>; 6],
     /// `VRAMSTAT`: bit 0 says bank C serves the ARM7, bit 1 bank D.
     pub stat: u8,
 }
@@ -126,6 +130,8 @@ impl Vram {
             vram7: [Mapping::default(); 2],
             eng_a_ext: [None; 5],
             eng_b_ext: [None; 5],
+            tex3d: [None; 4],
+            pal3d: [None; 6],
             stat: 0,
         }
     }
@@ -231,6 +237,8 @@ impl Vram {
         let mut vram7 = [Mapping::default(); 2];
         let mut eng_a_ext = [None; 5];
         let mut eng_b_ext = [None; 5];
+        let mut tex3d = [None; 4];
+        let mut pal3d = [None; 6];
         self.stat = 0;
 
         for bank in 0..9 {
@@ -282,7 +290,8 @@ impl Vram {
                             }
                         }
                         _ => {
-                            // 3 (textures on A-D) is the 3D engine's; S6 wires it.
+                            // 3 (textures on A-D) maps the whole bank as one 128 KiB slot.
+                            tex3d[bank] = Some(base as u32);
                         }
                     }
                 }
@@ -306,6 +315,12 @@ impl Vram {
                     4 => {
                         for (i, slot) in eng_a_ext.iter_mut().enumerate() {
                             *slot = Some((base + (i << 13)) as u32);
+                        }
+                    }
+                    3 => {
+                        // 3D palette: four 16 KiB slots.
+                        for i in 0..4 {
+                            pal3d[i] = Some((base + (i << 14)) as u32);
                         }
                     }
                     _ => {}
@@ -332,6 +347,7 @@ impl Vram {
                             }
                         }
                         5 => eng_a_ext[4] = Some(base as u32),
+                        3 => pal3d[((ofs & 2) << 1) + (ofs & 1)] = Some(base as u32),
                         _ => {}
                     }
                 }
@@ -382,6 +398,21 @@ impl Vram {
         self.vram7 = vram7;
         self.eng_a_ext = eng_a_ext;
         self.eng_b_ext = eng_b_ext;
+        self.tex3d = tex3d;
+        self.pal3d = pal3d;
+    }
+
+    /// The 128 KiB of texture memory a 3D texture address points into, or nothing when the bank
+    /// it wants serves something else.
+    pub fn texture(&self, address: u32) -> Option<&[u8]> {
+        let base = self.tex3d[((address >> 17) & 3) as usize]?;
+        Some(&self.banks[base as usize..base as usize + 0x2_0000])
+    }
+
+    /// The 16 KiB of palette memory a 3D palette address points into, or nothing when unmapped.
+    pub fn palette3d(&self, address: u32) -> Option<&[u8]> {
+        let base = self.pal3d[((address >> 14) as usize).min(5)]?;
+        Some(&self.banks[base as usize..base as usize + 0x4000])
     }
 
     /// The nine banks, which is exactly the spec's VRAM block. The `VRAMCNT` bytes are not here:
