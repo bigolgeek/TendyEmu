@@ -14,8 +14,10 @@ pub const STATE_MAGIC: [u8; 4] = *b"N64S";
 ///
 /// Version 3 adds the VR4300 primary caches (`cache` section) and the pending load-use
 /// interlock register in the CPU section. Version 4 adds the RI auto-refresh phase
-/// (`refresh` section). Version 5 adds the pending floating-point result register.
-pub const STATE_VERSION: u16 = 5;
+/// (`refresh` section). Version 5 adds the pending floating-point result register. Version 6
+/// adds the 64DD drive (`dd` section): its registers, mecha timers, RTC, EEPROM and the
+/// signature of the disk in the slot, never the disk itself.
+pub const STATE_VERSION: u16 = 6;
 
 /// Why a `tendy-n64` state blob was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,6 +30,13 @@ pub enum StateError {
     BadVersion(u16),
     /// The state belongs to a different cartridge image.
     RomMismatch,
+    /// The state was taken with a disk the drive no longer holds, or the other way round. The
+    /// disk's bytes are not in a state (`01-addons.md` §4.4), so its identity is compared and a
+    /// state that does not match is refused by name rather than continued on the wrong disk.
+    DiskMismatch {
+        saved: Option<[u8; 4]>,
+        present: Option<[u8; 4]>,
+    },
     /// A section or trailing byte count did not match what the core expected.
     LengthMismatch { expected: usize, found: usize },
     /// A field holds an out-of-range or invalid value.
@@ -45,6 +54,7 @@ impl From<StateError> for CoreStateError {
                 system: tendy_core::SystemKind::N64,
             },
             StateError::RomMismatch => Self::RomMismatch,
+            StateError::DiskMismatch { .. } => Self::BadValue,
             StateError::LengthMismatch { expected, found } => {
                 Self::LengthMismatch { expected, found }
             }
@@ -55,7 +65,33 @@ impl From<StateError> for CoreStateError {
 
 impl From<StateError> for StateRefusal {
     fn from(err: StateError) -> Self {
-        CoreStateError::from(err).into_refusal()
+        match err {
+            StateError::DiskMismatch { saved, present } => StateRefusal::Core(format!(
+                "this state was saved with {} in the drive, and this drive holds {} — insert the \
+                 matching disk",
+                disk_name(saved),
+                disk_name(present)
+            )),
+            other => CoreStateError::from(other).into_refusal(),
+        }
+    }
+}
+
+/// A disk's four ID bytes as a refusal names them: quoted when they are printable, hex otherwise.
+fn disk_name(id: Option<[u8; 4]>) -> String {
+    match id {
+        None => "no disk".to_string(),
+        Some(id)
+            if id
+                .iter()
+                .all(|byte| byte.is_ascii_graphic() || *byte == b' ') =>
+        {
+            format!("\"{}\"", String::from_utf8_lossy(&id))
+        }
+        Some(id) => format!(
+            "the disk ${:02X}{:02X}{:02X}{:02X}",
+            id[0], id[1], id[2], id[3]
+        ),
     }
 }
 

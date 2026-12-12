@@ -6,7 +6,6 @@
 
 use std::any::Any;
 
-use tendy_core::state::CoreStateError;
 use tendy_core::{
     Buttons, Capabilities, Capability, CartIdentity, Frame, Machine, StateRefusal, Stick,
     SystemKind,
@@ -233,6 +232,10 @@ impl Machine for N64Machine {
         self.core.battery_body()
     }
 
+    fn disk_body(&mut self) -> Option<Vec<u8>> {
+        self.core.disk_body()
+    }
+
     fn load_battery_body(&mut self, bytes: &[u8], now_ms: u64) -> Result<bool, String> {
         self.core.load_battery_body(bytes, now_ms)
     }
@@ -254,9 +257,7 @@ impl Machine for N64Machine {
     }
 
     fn load_state(&mut self, blob: &[u8]) -> Result<(), StateRefusal> {
-        self.core
-            .decode_state(blob)
-            .map_err(|why| CoreStateError::from(why).into_refusal())
+        self.core.decode_state(blob).map_err(StateRefusal::from)
     }
 
     fn as_any(&self) -> &dyn Any {

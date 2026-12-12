@@ -279,7 +279,7 @@ fn state_round_trips_8mb_rdram() {
     machine.bus.rdram.set_hidden_bit(0x0000_0005, true);
     machine.bus.rdram.set_hidden_bit(0x007F_FFF1, true);
 
-    // RI / MI / PI / SI / VI / AI / PIF / RSP / RDP / Controller Pak.
+    // RI / MI / PI / SI / VI / AI / PIF / RSP / RDP / Controller Pak / 64DD.
     machine.bus.ri.set_post_ipl3_defaults();
     machine.bus.mi.raise(MiInterrupt::Vi);
     machine.bus.mi.write_u32(0x0430_000C, 1 << 7); // unmask VI
@@ -318,9 +318,10 @@ fn state_round_trips_8mb_rdram() {
     machine.set_controller_pak(0, PakKind::ControllerPak);
     machine.set_controller_pak(1, PakKind::RumblePak);
 
-    // Check section breakdown sums to encode_state().len().
+    // Check section breakdown sums to encode_state().len(). The 64DD section is empty on a
+    // cartridge machine and present all the same, like every section a layout version names.
     let sections = machine.state_sections();
-    assert_eq!(sections.len(), 20);
+    assert_eq!(sections.len(), 21);
     let raw_blob = machine.encode_state();
     let section_sum: usize = sections.iter().map(|s| s.bytes).sum();
     assert_eq!(section_sum, raw_blob.len());

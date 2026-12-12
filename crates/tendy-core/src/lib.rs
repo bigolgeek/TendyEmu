@@ -688,6 +688,16 @@ pub trait Machine: Any {
     fn disk(&self) -> Option<DiskInfo> {
         None
     }
+    /// The 64DD disk as an image to save, with every block the drive has written since the last
+    /// call, or `None` when nothing was written or the system has no disk.
+    ///
+    /// The disk is external media: a frontend writes this into its save folder and leaves the image
+    /// the player opened alone. Taking it clears the core's dirty flag, so a second call in the
+    /// same frame is free. A frontend takes it before a save state, so a state restored after the
+    /// saved image is reopened meets the blocks the drive wrote (§4.6).
+    fn disk_body(&mut self) -> Option<Vec<u8>> {
+        None
+    }
     /// The one-based NSF song the player was started with, for a tune's song row (#117). `None` for
     /// every other image, so a frontend can tell a tune from a game.
     fn nsf_song(&self) -> Option<u8> {

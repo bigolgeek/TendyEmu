@@ -1974,6 +1974,24 @@ impl App {
         }
     }
 
+    /// Writes the 64DD disk's dirty RAM-area blocks into the save folder, and nothing when the
+    /// drive wrote nothing. The copy is a retail dump; the image the player opened is never
+    /// touched (`01-addons.md` §4.4). Called at exit and before a save state, so a snapshot and
+    /// the image it names agree.
+    pub fn flush_disk(&mut self) {
+        let (Some(system), Some(rom)) = (self.system, self.rom.clone()) else {
+            return;
+        };
+        if let Some(body) = self
+            .machine
+            .as_mut()
+            .and_then(|machine| machine.disk_body())
+            && let Err(why) = battery::write_with_ext(&self.paths, system, &rom, "ndd", &body)
+        {
+            self.show_notice(format!("disk not written: {why}"), true);
+        }
+    }
+
     /// Writes the running game's battery (and Controller Paks, when present), and stops and writes
     /// any running log: this is the last point at which the machine still exists, so it serves a
     /// close, a quit and the window loop's own exit (#114).
@@ -1995,6 +2013,9 @@ impl App {
         {
             self.show_notice(format!("battery not written: {why}"), true);
         }
+        // The 64DD disk: the drive's writes go into a copy in the save folder, a retail dump, and
+        // never back into the image the player opened (`01-addons.md` §4.4).
+        self.flush_disk();
         // The Sufami Turbo chips: the base cartridge is the BIOS, so its `battery_body` is not
         // where these live; one file per socket (01-addons §1.5).
         let sufami: Vec<(u8, Vec<u8>)> = self
