@@ -8,7 +8,7 @@ use tendy_core::DiskFormat;
 use tendy_n64::DdDisk;
 use tendy_n64::dd::{
     self, BLOCKS, DUMP_BYTES, DUMP_ZONE_START, Error, MASTER_BYTES, RAM_START, RESERVED_TRACKS,
-    RETAIL_BYTES, SECTORS_PER_BLOCK, SYSTEM_BLOCKS, ZONE_BLOCKS, ZONE_END, ZONE_SECTORS,
+    RETAIL_BYTES, Region, SECTORS_PER_BLOCK, SYSTEM_BLOCKS, ZONE_BLOCKS, ZONE_END, ZONE_SECTORS,
     ZONE_TO_PHYS, ZONE_TRACKS, block_len, retail_offset, retail_offsets,
 };
 
@@ -256,15 +256,67 @@ fn the_first_and_last_blocks_have_their_zone_lengths() {
 }
 
 /// A system record with a valid region, type and defect table, followed by zero sectors.
-fn record(disk_type: u8) -> Vec<u8> {
+fn record(disk_type: u8, region: u32) -> Vec<u8> {
     let mut record = vec![0u8; 0xE8];
-    record[..4].copy_from_slice(&0xE848_D316u32.to_be_bytes()); // Japan
+    record[..4].copy_from_slice(&region.to_be_bytes());
     record[4] = 0x10;
     record[5] = 0x10 | disk_type;
     record[6..8].copy_from_slice(&1u16.to_be_bytes()); // one IPL block
     record[0x1C..0x20].copy_from_slice(&0x8000_0400u32.to_be_bytes());
     record[0xE6..0xE8].copy_from_slice(&0xFFFFu16.to_be_bytes()); // no RAM blocks
     record
+}
+
+/// A development system record: the region word is zero, and the record is 192 bytes.
+fn dev_record(disk_type: u8) -> Vec<u8> {
+    let mut record = vec![0u8; 0xC0];
+    record[4] = 0x10;
+    record[5] = 0x10 | disk_type;
+    record[6..8].copy_from_slice(&1u16.to_be_bytes());
+    record[0x1C..0x20].copy_from_slice(&0x8000_0400u32.to_be_bytes());
+    record
+}
+
+/// A retail dump holding nothing but one record repeated over the given system blocks, and an
+/// ID of `DEVL`.
+fn retail_with(record: &[u8], slots: &[usize]) -> Vec<u8> {
+    let mut image = vec![0u8; RETAIL_BYTES];
+    let offsets = retail_offsets(0).expect("a disk type");
+    for &slot in slots {
+        let at = offsets[slot];
+        for sector in 0..SECTORS_PER_BLOCK {
+            let from = at + sector * record.len();
+            image[from..from + record.len()].copy_from_slice(record);
+        }
+    }
+    let mut id = [0u8; 0xE8];
+    id[..4].copy_from_slice(b"DEVL");
+    for slot in [14usize, 15] {
+        let at = offsets[slot];
+        for sector in 0..SECTORS_PER_BLOCK {
+            let from = at + sector * 0xE8;
+            image[from..from + 0xE8].copy_from_slice(&id);
+        }
+    }
+    image
+}
+
+/// The region word names the market: retail system data sits in blocks 0, 1, 8 and 9, a
+/// development disk's in blocks 2, 3, 10 and 11, and any other word is no disk (§4.2).
+#[test]
+fn the_region_word_names_the_market() {
+    let japan = DdDisk::parse(retail_with(&record(0, 0xE848_D316), &[0, 1, 8, 9]));
+    assert_eq!(japan.expect("a Japan dump").system().region, Region::Japan);
+    let usa = DdDisk::parse(retail_with(&record(0, 0x2263_EE56), &[0, 1, 8, 9]));
+    assert_eq!(usa.expect("a USA dump").system().region, Region::Usa);
+    let dev = DdDisk::parse(retail_with(&dev_record(0), &[2, 3, 10, 11]));
+    let dev = dev.expect("a development dump");
+    assert_eq!(dev.system().region, Region::Development);
+    assert_eq!(dev.id(), *b"DEVL");
+    assert_eq!(
+        DdDisk::parse(retail_with(&record(0, 0x1234_5678), &[0, 1, 8, 9])).err(),
+        Some(Error::NoSystemData)
+    );
 }
 
 /// A retail dump of a synthetic disk: every block carries its LBA, the system data and disk ID
@@ -278,7 +330,7 @@ fn synthetic_retail(disk_type: u8) -> Vec<u8> {
         block[1] = (lba >> 8) as u8;
         block[2] = 0x5A;
     }
-    let system = record(disk_type);
+    let system = record(disk_type, 0xE848_D316); // Japan
     for slot in [0usize, 1, 8, 9] {
         let at = offsets[slot];
         for sector in 0..SECTORS_PER_BLOCK {
