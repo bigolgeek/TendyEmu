@@ -344,9 +344,9 @@ impl Pi {
                     let d_addr = self.dram_addr.wrapping_add(i);
                     let byte = if (CART_ROM_START..CART_ROM_END).contains(&c_addr) {
                         Self::read_cart_rom_byte(rom, c_addr)
-                    } else if let Some(byte) = ipl.and_then(|ipl| {
-                        ipl.byte(c_addr.wrapping_sub(IPL_BASE) as usize)
-                    }) {
+                    } else if let Some(byte) =
+                        ipl.and_then(|ipl| ipl.byte(c_addr.wrapping_sub(IPL_BASE) as usize))
+                    {
                         // The 64DD's IPL ROM: read-only firmware in the cartridge domain's space.
                         byte
                     } else if let Some(byte) = dd

@@ -4,8 +4,8 @@ use crate::bus::{Bus, N64Bus};
 use crate::cart::Cartridge;
 use crate::cic::Cic;
 use crate::cpu::Cpu;
-use crate::dd::ipl::IplRom;
 use crate::cpu::cop0::{DEFAULT_CONFIG, DEFAULT_STATUS, VR4300_PRID};
+use crate::dd::ipl::IplRom;
 use crate::pi::DomainTiming;
 
 /// Physical address of SP DMEM where PIF copies the first 4 KiB of the cartridge.

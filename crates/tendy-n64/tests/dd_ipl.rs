@@ -8,11 +8,11 @@
 //! the game the sector carries at `$8026_0000`.
 
 use tendy_n64::boot::IPL3_ENTRY_VADDR;
-use tendy_n64::dd::drive::{ASIC_ID, ASIC_CMD_STATUS};
+use tendy_n64::dd::drive::{ASIC_CMD_STATUS, ASIC_ID};
 use tendy_n64::dd::ipl::{IPL_BASE, IPL_BYTES, IplRom};
-use tendy_n64::dd::{retail_offsets, RETAIL_BYTES, SECTORS_PER_BLOCK};
+use tendy_n64::dd::{RETAIL_BYTES, SECTORS_PER_BLOCK, retail_offsets};
 use tendy_n64::pi::Pi;
-use tendy_n64::{Bus, DdDisk, Machine, N64Bus, DEFAULT_RDRAM_BYTES};
+use tendy_n64::{Bus, DEFAULT_RDRAM_BYTES, DdDisk, Machine, N64Bus};
 
 /// The PI domain 1 timing the stub's header carries (`$00..$04`): the ROM's own IPL3 timing.
 const TIMING: [u8; 4] = [0x80, 0x37, 0x12, 0x40];
@@ -79,8 +79,9 @@ fn stub_program() -> Vec<u32> {
     // The mecha answers when the head is on the track: ASIC_STATUS bit 7 (BUSY) clears.
     // A 32-bit read puts the register in the high halfword (the block is 16 bits wide).
     p.push(i_type(0x23, 16, 9, 0x0508)); // lw   t1, 0x508(s0)  ASIC_STATUS
-    p.push(u_type(0x0C, 9, 9, 0x0080)); // andi t1, t1, 0x0080_0000  BUSY
-    p.push(i_type(0x05, 9, 0, -3)); // bne  t1, zero, -3
+    p.push(r_type(9, 9, 9, 16, 0x02)); // srl  t1, t1, 16
+    p.push(u_type(0x0C, 9, 9, 0x0080)); // andi t1, t1, 0x80    BUSY
+    p.push(i_type(0x05, 9, 0, -4)); // bne  t1, zero, -4
     p.push(0); // nop
 
     // Start the buffer manager in read mode and acknowledge the mecha interrupt.
@@ -89,8 +90,9 @@ fn stub_program() -> Vec<u32> {
     // It fills the sector buffer and raises BM_INT (ASIC_STATUS bit 10), which the read that
     // sees it also acknowledges.
     p.push(i_type(0x23, 16, 9, 0x0508)); // lw   t1, 0x508(s0)  ASIC_STATUS
-    p.push(u_type(0x0C, 9, 9, 0x0400)); // andi t1, t1, 0x0400_0000  BM_INT
-    p.push(i_type(0x04, 9, 0, -3)); // beq  t1, zero, -3
+    p.push(r_type(9, 9, 9, 16, 0x02)); // srl  t1, t1, 16
+    p.push(u_type(0x0C, 9, 9, 0x0400)); // andi t1, t1, 0x400   BM_INT
+    p.push(i_type(0x04, 9, 0, -4)); // beq  t1, zero, -4
     p.push(0); // nop
 
     // Program PI domain 2 — the drive's window — before draining the sector. The power-on
@@ -194,7 +196,10 @@ fn the_ipl_window_and_asic_id_follow_the_fitted_rom() {
         // PIF leaves the CPU in the IPL's own IPL3, booting the drive rather than a cartridge.
         assert_eq!(machine.cpu.pc, IPL3_ENTRY_VADDR);
         assert_eq!(machine.cpu.gpr[19], 1, "s3: the boot device is the drive");
-        assert_eq!(machine.cpu.gpr[22], 0, "s6: a disk boot carries no CIC seed");
+        assert_eq!(
+            machine.cpu.gpr[22], 0,
+            "s6: a disk boot carries no CIC seed"
+        );
         // The window is the ROM's own bytes: header, characters, region byte and size.
         assert_eq!(machine.bus.read_u8(IPL_BASE), TIMING[0]);
         assert_eq!(machine.bus.read_u8(IPL_BASE + 0x3B), b'N');
@@ -250,18 +255,6 @@ fn a_stub_ipl_boots_the_rom_area_game() {
     while machine.bus.read_u32(0x0200) != GAME_MARKER {
         machine.run_cycles(20_000);
         cycles += 20_000;
-        if cycles >= 2_000_000 {
-            let ds = machine.bus.dd.as_ref().unwrap().sector_buffer()[..8].to_vec();
-            eprintln!(
-                "pc={:#x} cycles={} drive_now={} ds={:02x?} pi={:#x} status={:#x}",
-                machine.cpu.pc,
-                machine.cpu.cycles,
-                machine.bus.dd.as_ref().unwrap().now(),
-                ds,
-                machine.bus.pi.read_u32(0x0460_0010),
-                machine.bus.read_u32(ASIC_CMD_STATUS),
-            );
-        }
         assert!(cycles < 2_000_000, "the booted game never ran");
     }
 
