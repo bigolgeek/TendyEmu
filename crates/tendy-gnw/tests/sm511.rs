@@ -12,8 +12,8 @@
 
 use std::time::{Duration, Instant};
 
-use tendy_gnw::sm511::{MELODY_BYTES, ROM_BYTES, Sm511};
 use tendy_gnw::CLOCK_HZ;
+use tendy_gnw::sm511::{MELODY_BYTES, ROM_BYTES, Sm511};
 
 /// The program counter's low six bits are a shift register, so a program is not laid out in
 /// address order (see `sm510.rs` for the same table and the derivation).
