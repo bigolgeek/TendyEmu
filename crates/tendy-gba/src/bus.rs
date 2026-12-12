@@ -17,6 +17,14 @@
 //! | Game Pak ROM, wait state 2 | `$0C000000` | 32 MiB (mirror) | 16-bit |
 //! | Game Pak SRAM | `$0E000000` | 64 KiB window | 8-bit |
 //!
+//! **The e-Reader's two windows.** An e-Reader is a cartridge like any other until its registers are
+//! asked for: its 8 MiB ROM ends at `$0C7FFFFF` and the rest of the wait-state-2 window is open bus,
+//! with the sensor's register blocks at `$0DF80000`, `$0DFA0000` and `$0DFC0000`; and the top of the
+//! flash window, `$0E00FF80-$0E00FFBF`, holds its boundaries and control bytes rather than the save
+//! chip ([`crate::ereader`], GBATEK *e-Reader ROM Cartridge*). Both are answered before the ROM and
+//! the save chip are consulted, and only when the cartridge is an e-Reader: every other cartridge
+//! decodes exactly as the table and the notes below say.
+//!
 //! **Mirrors.** The internal memories are mirrored across their whole 16 MiB region, because the
 //! decoder only looks at the bits below the region's own size: EWRAM repeats every 256 KiB
 //! (`$02040000` reads `$02000000`), IWRAM every 32 KiB (`$03008000` reads `$03000000`, and GBATEK's
@@ -96,6 +104,7 @@
 use crate::bios::Bios;
 use crate::cart::Cartridge;
 use crate::dma::{self, Dma, Timing};
+use crate::ereader::{self, Ereader, Event};
 use crate::irq;
 use crate::save::{self, GPIO_BASE, Rtc, Save};
 use crate::serial::{self, Serial};
@@ -344,6 +353,9 @@ pub struct Bus {
     pub save: Save,
     /// The RTC cart's clock, `None` for a cartridge without one (the `SIIRTC_V` string).
     pub rtc: Option<Rtc>,
+    /// The e-Reader's optical sensor, `None` for every other cartridge. It answers its own bytes in
+    /// the ROM window's top and the flash window's top before the ROM and the save chip do ([`crate::ereader`]).
+    pub ereader: Option<Ereader>,
     /// The frame clock.
     pub lcd: Lcd,
     /// `4000800h`, the Internal Memory Control register: the only thing that decides what the 256K
@@ -432,6 +444,7 @@ impl Bus {
         // the cartridge field below.
         let save = save::build(&cart.rom);
         let rtc = save::has_rtc(&cart.rom).then(Rtc::new);
+        let ereader = Ereader::detect(&cart);
         Bus {
             cart,
             ewram: Box::new([0; EWRAM_SIZE]),
@@ -442,6 +455,7 @@ impl Bus {
             oam: [0; OAM_SIZE],
             save,
             rtc,
+            ereader,
             lcd: Lcd::new(),
             memctrl: MEMCTRL_POST_BOOT,
             timers: Timers::new(),
@@ -756,6 +770,7 @@ impl Bus {
         // still the count the cartridge wrote — this masks the address, not the length.
         let mut sad = original.cursor_sad & !(unit - 1);
         let mut dad = original.cursor_dad & !(unit - 1);
+        let mut scanline = 0u32;
         let internal = if rom_window(sad).is_some() && rom_window(dad).is_some() {
             4
         } else {
@@ -776,6 +791,12 @@ impl Bus {
             for lane in 0..unit {
                 word |= u32::from(self.lane8(sad.wrapping_add(lane))) << (8 * lane);
             }
+            // The e-Reader's handshake is one DMA3 transfer per scanline: count what of this
+            // transfer's source range is the sensor's scanline register, so the flag can drop once
+            // all 40 bytes have gone (§3.3, "cleared after the DMA").
+            if index == 3 && self.ereader.is_some() {
+                scanline += ereader::scanline_overlap(sad, unit);
+            }
             for lane in 0..unit {
                 self.store8(dad.wrapping_add(lane), (word >> (8 * lane)) as u8);
             }
@@ -783,6 +804,11 @@ impl Bus {
             dad = dad.wrapping_add(original.destination_step());
         }
         self.dma.finish(index, original, sad, dad);
+        if scanline >= ereader::LINE_BYTES as u32
+            && let Some(ereader) = self.ereader.as_mut()
+        {
+            ereader.dma_done();
+        }
         if original.wants_irq() {
             self.raise(irq::DMA0 + index);
         }
@@ -1470,6 +1496,14 @@ impl Bus {
     /// is here, with its mirroring; the decoding itself lives in one place so a read and a write can
     /// never disagree about what a region's size is.
     fn mapped8(&mut self, addr: u32) -> Option<u8> {
+        // The e-Reader's registers live inside the two cartridge windows — past the ROM's end in
+        // the wait-state-2 window, and in the flash window's top — so they answer before the ROM
+        // and the save chip that would otherwise claim those bytes.
+        if let Some(ereader) = self.ereader.as_ref()
+            && Ereader::owns(addr)
+        {
+            return Some(ereader.read8(addr));
+        }
         Some(match addr >> 24 {
             // BIOS: 16 KiB of system ROM. Reads of it are answered in `lane8` from the opcode
             // latch, which is what the hardware's read protection leaves a cartridge; the region
@@ -1499,7 +1533,7 @@ impl Bus {
             // half of the third is the EEPROM's own window on a cartridge that has one.
             0x08 | 0x09 => return self.rom_byte((addr - ROM_BASE) as usize),
             0x0A | 0x0B => return self.rom_byte((addr - ROM_WS1_BASE) as usize),
-            0x0C => return self.rom_byte((addr - ROM_WS2_BASE) as usize),
+            0x0C => return self.cart_byte(addr),
             // The EEPROM drives bit 0 of the bus and nothing else, so only the even byte of a
             // halfword carries it: a halfword read clocks exactly one bit out of the chip, and the
             // upper byte a halfword read also asks for is the don't-care half GBATEK describes.
@@ -1510,7 +1544,7 @@ impl Bus {
                     0
                 });
             }
-            0x0D => return self.rom_byte((addr - ROM_WS2_BASE) as usize),
+            0x0D => return self.cart_byte(addr),
             // Game Pak SRAM: an 8-bit chip that sees the low byte of the address, mirrored across
             // `$0E000000-$0FFFFFFF` (GBATEK: "The 64K SRAM area is mirrored across the whole 32MB
             // area"). The chip behind it is `save`'s.
@@ -1572,6 +1606,9 @@ impl Bus {
 
     /// The store `write8` performs when the region takes a byte.
     fn store8(&mut self, addr: u32, value: u8) {
+        if self.ereader_write8(addr, value) {
+            return;
+        }
         match addr >> 24 {
             0x02 => self.ewram[(addr as usize) & (EWRAM_SIZE - 1)] = value,
             0x03 => self.iwram[(addr as usize) & (IWRAM_SIZE - 1)] = value,
@@ -1611,6 +1648,9 @@ impl Bus {
 
     /// A halfword store, which every region accepts.
     fn store16(&mut self, addr: u32, value: u16) {
+        if self.ereader_write16(addr, value) {
+            return;
+        }
         let [lo, hi] = value.to_le_bytes();
         if (addr >> 24) == 0x04 && (addr & 0xFF_FFFF) as usize == KEYCNT {
             // `KEYCNT` is one register, so a halfword store to it is one access: both bytes land
@@ -1638,7 +1678,7 @@ impl Bus {
     /// One halfword at `addr`. The save window returns its single byte replicated on both halves
     /// (the 8-bit chip on the 16-bit bus), and the RTC's GPIO ports answer in the ROM area.
     pub fn read16(&mut self, addr: u32) -> u16 {
-        let value = if Self::save_window(addr) {
+        let value = if Self::save_window(addr) && !self.ereader_owns(addr) {
             let value = self.save.read16(addr, self.cycles);
             let byte = value as u8;
             self.latch(addr, byte);
@@ -1659,7 +1699,7 @@ impl Bus {
 
     /// One word at `addr`. The save window replicates its byte across all four lanes.
     pub fn read32(&mut self, addr: u32) -> u32 {
-        let value = if Self::save_window(addr) {
+        let value = if Self::save_window(addr) && !self.ereader_owns(addr) {
             let value = self.save.read32(addr, self.cycles);
             let byte = value as u8;
             for lane in 0..4 {
@@ -1693,7 +1733,7 @@ impl Bus {
     /// the CPU hands over is masked here — not in the CPU, which must keep the low bit for the save
     /// window's byte lane.
     pub fn write16(&mut self, addr: u32, value: u16) {
-        if Self::save_window(addr) {
+        if Self::save_window(addr) && !self.ereader_owns(addr) {
             self.save.write16(addr, value, self.cycles);
         } else if !self.gpio_write(addr, value) {
             self.store16(addr & !1, value);
@@ -1710,7 +1750,7 @@ impl Bus {
         let bytes = value.to_le_bytes();
         // Two halfword stores: GBATEK's instruction timing treats a word store as one bus access,
         // and every region this slice has takes a halfword wherever it takes a word.
-        if Self::save_window(addr) {
+        if Self::save_window(addr) && !self.ereader_owns(addr) {
             self.save.write32(addr, value, self.cycles);
         } else if self.gpio_write(addr, u16::from_le_bytes([bytes[0], bytes[1]])) {
             self.gpio_write(
@@ -1732,6 +1772,57 @@ impl Bus {
         // `$04000000`-starts-a-channel rule is the DS's, not this machine's (GBATEK, *40000BAh*:
         // timing 3 is the sound FIFOs on DMA1/2 and video capture on DMA3).
         self.charge_store(addr, 4);
+    }
+
+    /// A byte of the wait-state-2 cartridge window, addressed from `$0C000000`. A normal cartridge
+    /// folds an offset past its end back into the ROM; an e-Reader's ROM is the window's first
+    /// 8 MiB and the rest of it is open bus (GBATEK, *e-Reader ROM Cartridge*), the register blocks
+    /// in that gap being `mapped8`'s to answer first.
+    fn cart_byte(&self, addr: u32) -> Option<u8> {
+        let offset = (addr - ROM_WS2_BASE) as usize;
+        if self.ereader.is_some() {
+            return (offset < self.cart.len()).then(|| self.cart.read(offset));
+        }
+        self.rom_byte(offset)
+    }
+
+    /// Whether `addr` is one of the e-Reader's own bytes, when one is in the slot.
+    fn ereader_owns(&self, addr: u32) -> bool {
+        self.ereader.is_some() && Ereader::owns(addr)
+    }
+
+    /// Store a byte to the e-Reader, when `addr` is its; `true` when the sensor consumed it.
+    ///
+    /// A store that raises the new-line flag also raises the cartridge's own request, which `IF`
+    /// mirrors: GBATEK, *e-Reader ROM Cartridge*, *Scanline Data* — "The Gamepak IRQ flag (of Port
+    /// 4000202h.Bit13) becomes set on 0-to-1 transitions of that bit".
+    fn ereader_write8(&mut self, addr: u32, value: u8) -> bool {
+        let Some(ereader) = self.ereader.as_mut() else {
+            return false;
+        };
+        if !Ereader::owns(addr) {
+            return false;
+        }
+        let rose = ereader.write8(addr, value) == Event::LineReady;
+        if rose {
+            self.raise(irq::GAME_PAK);
+        }
+        true
+    }
+
+    /// The halfword form, for the two registers that take their 16 bits whole.
+    fn ereader_write16(&mut self, addr: u32, value: u16) -> bool {
+        let Some(ereader) = self.ereader.as_mut() else {
+            return false;
+        };
+        if !Ereader::owns(addr) {
+            return false;
+        }
+        let rose = ereader.write16(addr & !1, value) == Event::LineReady;
+        if rose {
+            self.raise(irq::GAME_PAK);
+        }
+        true
     }
 
     /// A byte of ROM at a cartridge offset, folding an offset past the end back into the ROM. The

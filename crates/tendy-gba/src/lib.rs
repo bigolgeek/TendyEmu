@@ -28,6 +28,7 @@ pub mod cheats;
 pub mod cpu;
 pub mod debugger;
 pub mod dma;
+pub mod ereader;
 pub mod irq;
 pub mod notes;
 pub mod ppu;
@@ -108,8 +109,17 @@ const STATE_MAGIC: [u8; 4] = *b"GBAG";
 /// appends the checksum of the BIOS image the machine runs (0 for the built-in BIOS): a state that
 /// needs an image is refused on a machine without it, and the reverse, because every BIOS-visible
 /// thing in the payload (the calls, the latch, the reset I/O values) belongs to one BIOS or the
-/// other.
+/// other. Every cartridge — with or without a sensor — writes this version, so an ordinary
+/// cartridge's payload, and the pin that hashes it, stay exactly what version 14 shipped.
 pub(crate) const STATE_VERSION: u16 = 14;
+
+/// Wire version of an **e-Reader's** payload: version 14 plus the sensor's own section, written
+/// only for a cartridge that carries one. It has its own number rather than a bump of
+/// [`STATE_VERSION`] so every other GBA cartridge keeps writing (and pinning) version 14 byte for
+/// byte. The sensor section is what a state taken mid-scan needs: the picture, the head, the line
+/// on offer, the brightness and boundary tables and the two control bytes, because otherwise the
+/// scan would resume with the head back on the first line (§3.6).
+pub(crate) const STATE_VERSION_EREADER: u16 = 15;
 
 /// One section of a state payload: the label a byte breakdown reports and the bytes it wrote.
 ///
@@ -322,6 +332,16 @@ impl Gba {
         self.encode_recorded(false).0
     }
 
+    /// The wire version this machine's payload follows: [`STATE_VERSION_EREADER`] exactly when a
+    /// sensor's section is on the end of it.
+    pub(crate) fn state_version(&self) -> u16 {
+        if self.bus.ereader.is_some() {
+            STATE_VERSION_EREADER
+        } else {
+            STATE_VERSION
+        }
+    }
+
     /// [`Gba::encode`], optionally recording where each section starts and ends.
     // The last `marked = w.len()` is the payload's end, which nothing reads again.
     #[allow(unused_assignments)]
@@ -345,7 +365,7 @@ impl Gba {
         for &byte in &STATE_MAGIC {
             w.u8(byte);
         }
-        w.u16(STATE_VERSION);
+        w.u16(self.state_version());
         section!("header");
         w.u64(self.frames);
         w.u64(self.checksum);
@@ -420,6 +440,12 @@ impl Gba {
         // G7: the DMA channels' internal cursors, which are what a transfer in progress walks.
         w.bytes(&self.bus.dma.encode());
         section!("dma cursors");
+        // C1: the e-Reader's sensor, and only then: an ordinary cartridge writes no byte at all, so
+        // its payload stays version 14's byte for byte and a plain cartridge's state never grows.
+        if let Some(ereader) = &self.bus.ereader {
+            ereader.encode(&mut w);
+            section!("e-reader sensor");
+        }
         (w.finish(), sections)
     }
 
@@ -435,8 +461,22 @@ impl Gba {
             return Err(StateError::BadMagic);
         }
         let version = r.u16()?;
-        if version != STATE_VERSION {
+        // The version names the payload's shape: 14 is every cartridge, 15 is version 14 plus the
+        // sensor's section and only an e-Reader writes it. A version and a machine that disagree
+        // describe a machine of the other identity, so the state is refused rather than resumed
+        // with a sensor the saved machine did not have (or without one it did).
+        let ereader_state = match version {
+            STATE_VERSION => false,
+            STATE_VERSION_EREADER => true,
+            other => return Err(StateError::BadVersion(other)),
+        };
+        if ereader_state && self.bus.ereader.is_none() {
+            // A version this build writes, but for a cartridge with a sensor this one is not.
             return Err(StateError::BadVersion(version));
+        }
+        if !ereader_state && self.bus.ereader.is_some() {
+            // A pre-sensor state of the same cartridge: it describes a machine without the sensor.
+            return Err(StateError::BadValue);
         }
         let frames = r.u64()?;
         let checksum = r.u64()?;
@@ -522,6 +562,13 @@ impl Gba {
         sound.decode(&mut r)?;
         let mut dma_cursors = [0u8; 4 * 8];
         r.bytes_into(&mut dma_cursors)?;
+        let ereader = if ereader_state {
+            let mut ereader = crate::ereader::Ereader::new();
+            ereader.decode(&mut r)?;
+            Some(ereader)
+        } else {
+            None
+        };
         if r.remaining() != 0 {
             return Err(StateError::BadValue);
         }
@@ -561,6 +608,7 @@ impl Gba {
         self.bus.halt_request = halt_request;
         self.bus.sound = sound;
         self.bus.dma.decode(&dma_cursors);
+        self.bus.ereader = ereader;
         Ok(())
     }
 }

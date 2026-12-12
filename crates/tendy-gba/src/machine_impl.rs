@@ -208,8 +208,9 @@ impl tendy_core::Machine for GbaMachine {
     }
 
     fn load_state(&mut self, blob: &[u8]) -> Result<(), StateRefusal> {
+        let expected = self.core.state_version();
         self.core.load_state(blob).map_err(|why| {
-            why.into_core_error(crate::STATE_VERSION, tendy_core::SystemKind::Gba)
+            why.into_core_error(expected, tendy_core::SystemKind::Gba)
                 .into_refusal()
         })
     }

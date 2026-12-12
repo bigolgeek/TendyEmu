@@ -16,8 +16,9 @@
 //!
 //! The requests this machine raises are the display's in [`crate::bus`] (VBlank, HBlank and the
 //! V-Counter match), the four timers in [`crate::timer`], the end of a DMA transfer in
-//! [`crate::bus`], and the keypad's `KEYCNT` condition (G7). Serial and the cartridge's own IRQ
-//! line have no source here yet (G9).
+//! [`crate::bus`], and the keypad's `KEYCNT` condition (G7). Serial and the clock's own request have
+//! no source here yet (G9). The cartridge's line belongs to the e-Reader's sensor: its new-line
+//! flag raises this bit on every 0-to-1 transition ([`crate::ereader`]).
 //!
 //! **On priority.** GBATEK's GBA chapter lists the bits in numeric order and publishes no
 //! priority table; the ARM7TDMI has one IRQ vector, so the order cannot be observed by software
@@ -46,7 +47,7 @@ pub const DMA0: usize = 8;
 /// Bit 12: the keypad matched `KEYCNT` (G7: [`crate::bus::Bus::keycnt`] and the condition its
 /// bits 14-15 select).
 pub const KEYPAD: usize = 12;
-/// Bit 13: the cartridge's own IRQ line (no source yet).
+/// Bit 13: the cartridge's own IRQ line — the e-Reader's new-line flag ([`crate::ereader`]).
 pub const GAME_PAK: usize = 13;
 
 /// Every request bit this machine implements: bits 0-13 (GBATEK: "14-15 Not used").
