@@ -38,6 +38,13 @@ pub trait Dvd: Send {
 
     fn read_raw_disc(&self, offset: usize, buf: &mut [u8]);
 
+    /// TendyEmu spike edit: bytes this disc's reader has taken from its backing store, `0` for an
+    /// image held in memory. The streaming test in `tendy-gc` asserts a boot reads a fraction of
+    /// a file rather than all of it (`06-gamecube.md` §2, S4).
+    fn bytes_read(&self) -> u64 {
+        0
+    }
+
     fn has_partition(&self, partition_offset: u64) -> bool {
         partition_offset == self.data_partition_offset()
     }
@@ -135,6 +142,10 @@ impl<T: Dvd + ?Sized> Dvd for Box<T> {
 
     fn read_raw_disc(&self, offset: usize, buf: &mut [u8]) {
         (**self).read_raw_disc(offset, buf)
+    }
+
+    fn bytes_read(&self) -> u64 {
+        (**self).bytes_read()
     }
 
     fn tmd_ios_title_id(&self) -> u64 {

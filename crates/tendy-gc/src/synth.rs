@@ -126,10 +126,23 @@ pub(crate) fn build_dol(text: &[u32], data: &[u32]) -> Vec<u8> {
 /// then the DOL. The header fields the core's reader needs: the GC magic at 0x1C,
 /// `offset_main_executable` at 0x420, `offset_filesystem` at 0x424, `filesystem_size` at 0x428.
 pub(crate) fn build_disc(dol: &[u8]) -> Vec<u8> {
+    build_disc_with(dol, false)
+}
+
+/// A disc whose main-executable field names a DOL header with a section and no entry point: the
+/// boot cannot use it, so it has to read the file table and find `boot.dol` there.
+pub(crate) fn build_disc_behind_the_table(dol: &[u8]) -> Vec<u8> {
+    build_disc_with(dol, true)
+}
+
+fn build_disc_with(dol: &[u8], decoy: bool) -> Vec<u8> {
     const FST_OFFSET: usize = 0x440 + 0x2000 + 0x2000;
     const FST_LEN: usize = 34; // two 12-byte entries + "\0boot.dol\0"
+    // The decoy DOL header: 0x100 bytes and its four-byte section.
+    const DECOY_LEN: usize = 0x104;
 
-    let dol_offset = FST_OFFSET + FST_LEN;
+    let decoy_offset = FST_OFFSET + FST_LEN;
+    let dol_offset = decoy_offset + if decoy { DECOY_LEN } else { 0 };
     let mut fst = [0u8; FST_LEN];
     // Entry 0: root directory, name offset 0, its last entry is entry 2.
     fst[0] = 1;
@@ -146,10 +159,57 @@ pub(crate) fn build_disc(dol: &[u8]) -> Vec<u8> {
     disc[0x04..0x06].copy_from_slice(b"01"); // maker code
     disc[0x1C..0x20].copy_from_slice(&GC_MAGIC);
     disc[0x20..0x26].copy_from_slice(b"SYNTH\0"); // game name
-    disc[0x420..0x424].copy_from_slice(&(dol_offset as u32).to_be_bytes());
+    let main = if decoy { decoy_offset } else { dol_offset };
+    disc[0x420..0x424].copy_from_slice(&(main as u32).to_be_bytes());
     disc[0x424..0x428].copy_from_slice(&(FST_OFFSET as u32).to_be_bytes());
     disc[0x428..0x42C].copy_from_slice(&(FST_LEN as u32).to_be_bytes());
     disc[FST_OFFSET..FST_OFFSET + FST_LEN].copy_from_slice(&fst);
+    if decoy {
+        // One text section at 0x100 relative to this header, and no entry point at 0xE0.
+        disc[decoy_offset..decoy_offset + 4].copy_from_slice(&0x100u32.to_be_bytes());
+        disc[decoy_offset + 0x90..decoy_offset + 0x94].copy_from_slice(&4u32.to_be_bytes());
+    }
     disc.extend_from_slice(dol);
     disc
+}
+
+/// A minimal RVZ v1 container around `disc`: one raw-data entry covering the whole image and one
+/// group storing it verbatim, with no compression and no partitions (`06-gamecube.md` §2: the
+/// container's own header decides the codec, block size and partition table). The first `$80`
+/// bytes sit both in the image and in H2's disc-header copy, which is where Dolphin puts them.
+pub(crate) fn build_rvz(disc: &[u8]) -> Vec<u8> {
+    const H2: usize = 0x48;
+    const HEADER_LEN: usize = 0x48 + 0xD0 + 4;
+    const RAW_ENTRY: usize = 0x18;
+    const GROUP_ENTRY: usize = 0x0C;
+
+    let raw_off = HEADER_LEN;
+    let groups_off = raw_off + RAW_ENTRY;
+    let data_off = groups_off + GROUP_ENTRY;
+    let size = disc.len() as u32;
+
+    let mut rvz = vec![0u8; data_off];
+    rvz[0..4].copy_from_slice(&[b'R', b'V', b'Z', 0x01]);
+    // H1: the image's own size, which is what the reader reports as the disc's.
+    rvz[0x24..0x2C].copy_from_slice(&(disc.len() as u64).to_be_bytes());
+    // H2.
+    rvz[H2..H2 + 4].copy_from_slice(&1u32.to_be_bytes()); // disc type: GameCube
+    rvz[H2 + 0x04..H2 + 0x08].copy_from_slice(&0u32.to_be_bytes()); // compression: none
+    rvz[H2 + 0x0C..H2 + 0x10].copy_from_slice(&0x20_0000u32.to_be_bytes()); // 2 MiB, Dolphin's default
+    rvz[H2 + 0x10..H2 + 0x10 + 0x80].copy_from_slice(&disc[..0x80]);
+    rvz[H2 + 0x90..H2 + 0x94].copy_from_slice(&0u32.to_be_bytes()); // no partitions
+    rvz[H2 + 0xB4..H2 + 0xB8].copy_from_slice(&1u32.to_be_bytes()); // one raw-data entry
+    rvz[H2 + 0xB8..H2 + 0xC0].copy_from_slice(&(raw_off as u64).to_be_bytes());
+    rvz[H2 + 0xC0..H2 + 0xC4].copy_from_slice(&(RAW_ENTRY as u32).to_be_bytes());
+    rvz[H2 + 0xC4..H2 + 0xC8].copy_from_slice(&1u32.to_be_bytes()); // one group
+    rvz[H2 + 0xC8..H2 + 0xD0].copy_from_slice(&(groups_off as u64).to_be_bytes());
+    rvz[H2 + 0xD0..H2 + 0xD4].copy_from_slice(&(GROUP_ENTRY as u32).to_be_bytes());
+    // The raw-data entry: nominal offset 0, the whole image, group 0 of 1.
+    rvz[raw_off + 0x08..raw_off + 0x10].copy_from_slice(&(disc.len() as u64).to_be_bytes());
+    rvz[raw_off + 0x14..raw_off + 0x18].copy_from_slice(&1u32.to_be_bytes());
+    // The group: stored offset >> 2, stored size, no RVZ packing.
+    rvz[groups_off..groups_off + 4].copy_from_slice(&((data_off as u32) >> 2).to_be_bytes());
+    rvz[groups_off + 4..groups_off + 8].copy_from_slice(&size.to_be_bytes());
+    rvz.extend_from_slice(disc);
+    rvz
 }
