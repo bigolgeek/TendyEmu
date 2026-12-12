@@ -538,13 +538,11 @@ pub fn build_with(
             })?;
             Box::new(pm)
         }
-        // The new systems are recognised by F2's detection but have no core yet; this is the
-        // clean "not built yet" line the brief asks for, not a crash.
         SystemKind::Gc => {
-            return Err(refused(format!(
-                "{} is not built yet",
-                detected.system.display_name()
-            )));
+            // §2: a raw image and an RVZ container both parse in the core's reader; anything it
+            // cannot open is one refusal line in the core's own words. S4 streams the disc and S5
+            // adds the memory cards; neither changes this arm.
+            Box::new(tendy_gc::GcMachine::new(rom).map_err(refused)?)
         }
     };
     Ok(Built { machine, notice })
@@ -1232,18 +1230,57 @@ mod tests {
         assert!(why.starts_with("refused: "), "{why}");
     }
 
-    #[test]
-    fn an_unbuilt_system_is_a_refusal_line_not_a_crash() {
-        // #189: detection recognises the new systems before any core exists. Building one is the
-        // one clean line, never a panic or a match arm that forgot the variant.
-        let (entry, detected) = tendy_detect::open("game.iso", vec![0u8; 0x20])
-            .expect("a disc extension opens GameCube");
-        let why = match build(&entry, &detected) {
-            Ok(_) => panic!("no GameCube core exists yet"),
-            Err(why) => why,
-        };
-        assert_eq!(why, "refused: GameCube is not built yet");
+    /// A minimal raw disc, built here: a 0x440-byte header, 0x2000 bytes of header info, a
+    /// 0x2000-byte apploader, a two-entry file table and a one-word DOL. Nothing comes from a
+    /// game; the shape is what the core's reader requires, not a retail layout.
+    fn synthetic_disc() -> Vec<u8> {
+        const FST_OFFSET: usize = 0x440 + 0x2000 + 0x2000;
+        const FST_LEN: usize = 34;
+        const ENTRY: u32 = 0x8000_3100;
 
+        // A DOL with one text section: `b .` at `ENTRY`.
+        let mut dol = vec![0u8; 0x100];
+        dol[0x00..0x04].copy_from_slice(&0x100u32.to_be_bytes()); // section 0 file offset
+        dol[0x48..0x4C].copy_from_slice(&ENTRY.to_be_bytes()); // section 0 vaddr
+        dol[0x90..0x94].copy_from_slice(&4u32.to_be_bytes()); // section 0 size
+        dol[0xE0..0xE4].copy_from_slice(&ENTRY.to_be_bytes()); // entry point
+        dol.extend_from_slice(&0x4800_0000u32.to_be_bytes()); // b .
+
+        let dol_offset = FST_OFFSET + FST_LEN;
+        let mut fst = [0u8; FST_LEN];
+        fst[0] = 1; // entry 0: the root directory
+        fst[8..12].copy_from_slice(&2u32.to_be_bytes()); // the root's last entry
+        fst[13..16].copy_from_slice(&[0, 0, 1]); // entry 1: a file named from offset 1
+        fst[16..20].copy_from_slice(&(dol_offset as u32).to_be_bytes());
+        fst[20..24].copy_from_slice(&(dol.len() as u32).to_be_bytes());
+        fst[24..34].copy_from_slice(b"\0boot.dol\0");
+
+        let mut disc = vec![0u8; dol_offset];
+        disc[0x00..0x04].copy_from_slice(b"GSPE"); // region E; not a game's ID
+        disc[0x04..0x06].copy_from_slice(b"01");
+        disc[0x1C..0x20].copy_from_slice(&[0xC2, 0x33, 0x9F, 0x3D]);
+        disc[0x20..0x26].copy_from_slice(b"SYNTH\0");
+        disc[0x420..0x424].copy_from_slice(&(dol_offset as u32).to_be_bytes());
+        disc[0x424..0x428].copy_from_slice(&(FST_OFFSET as u32).to_be_bytes());
+        disc[0x428..0x42C].copy_from_slice(&(FST_LEN as u32).to_be_bytes());
+        disc[FST_OFFSET..FST_OFFSET + FST_LEN].copy_from_slice(&fst);
+        disc.extend_from_slice(&dol);
+        disc
+    }
+
+    #[test]
+    fn a_disc_image_becomes_a_machine() {
+        let bytes = synthetic_disc();
+        let (entry, detected) = tendy_detect::open("test.iso", bytes).expect("a disc detects");
+        let mut machine = build(&entry, &detected).expect("the core accepts the disc");
+        assert_eq!(machine.kind(), SystemKind::Gc);
+        assert_eq!(machine.cart_identity().title, "GSPE01");
+        assert_eq!(machine.cart_storage(), "Disc, no card");
+        assert_eq!(machine.frame().width, 640);
+    }
+
+    #[test]
+    fn a_64dd_disk_without_its_ipl_is_a_refusal_line() {
         // A 64DD disk is recognised too, and opens through the drive rather than the cartridge
         // parser (`01-addons.md` §4.5). With no settings folder there is no IPL ROM, so the open
         // is §4.2's one line — the same line the owner sees without the Firmware row set.

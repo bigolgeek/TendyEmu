@@ -1559,9 +1559,24 @@ impl App {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| path.to_string_lossy().into_owned());
+        // The guard is on the length before the read: a file past 1.5 GiB is refused without being
+        // allocated (`06-gamecube.md` §2). A file whose length cannot be read goes on to the read,
+        // which reports its own reason.
+        let size = std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
+        if let Some(refusal) = tendy_detect::single_file_refusal(&name, size) {
+            return self.refuse_before_read(refusal.to_string());
+        }
         let bytes =
             std::fs::read(path).map_err(|why| format!("refused: cannot read {name}: {why}"))?;
         self.open_bytes_song(&name, bytes, Some(path), song)
+    }
+
+    /// A refusal raised before a byte is read still reaches the refusal screen and the bar, which
+    /// is where [`Self::open_bytes_song`]'s own refusals go.
+    fn refuse_before_read(&mut self, why: String) -> Result<SystemKind, String> {
+        self.show_notice(why.clone(), true);
+        self.refusal = Some(why.clone());
+        Err(why)
     }
 
     /// Opens bytes that came from somewhere other than a file of their own: an archive entry, or a
@@ -2534,6 +2549,30 @@ mod tests {
         assert!(why.starts_with("refused: "), "{why}");
         assert_eq!(app.system(), before);
         assert!(app.machine().is_some());
+    }
+
+    /// #248: a single file past 1.5 GiB is refused from its length, before it is read, and the
+    /// refusal lands on the screen and in the bar like any other. The file is sparse, so the test
+    /// proves the length is taken without the image being allocated.
+    #[test]
+    fn a_file_past_the_single_file_limit_is_refused_before_it_is_read() {
+        let paths = scratch("huge");
+        std::fs::create_dir_all(paths.root()).expect("the scratch folder");
+        let path = paths.root().join("huge.iso");
+        let file = std::fs::File::create(&path).expect("the sparse file");
+        file.set_len(2 * 1024 * 1024 * 1024).expect("its length");
+        drop(file);
+
+        let mut app = App::new(paths);
+        let why = app.open(&path).expect_err("2 GiB is over the limit");
+        assert_eq!(
+            why,
+            "refused: huge.iso is 2.00 GB, over the 1.5 GB single-file limit"
+        );
+        assert_eq!(app.refusal(), Some(why.as_str()));
+        assert!(app.bar().notice_error);
+        assert!(app.machine().is_none());
+        let _ = std::fs::remove_dir_all(scratch("huge").root());
     }
 
     #[test]

@@ -104,6 +104,20 @@ pub struct Detected {
     pub gnw_model: Option<&'static str>,
 }
 
+/// The largest single file the loader reads into memory: 1.5 GiB.
+///
+/// A GameCube disc is 1.36 GiB and no other image the app opens is over a few hundred MiB, so
+/// anything past this is not a disc the app can run (`06-gamecube.md` §2).
+pub const SINGLE_FILE_LIMIT: u64 = 3 * 1024 * 1024 * 1024 / 2;
+
+/// The refusal for a single file over [`SINGLE_FILE_LIMIT`], or `None` when it may be read.
+///
+/// The check is on the file's length before it is read, so a file that would exhaust memory is
+/// refused without being opened.
+pub fn single_file_refusal(name: &str, bytes: u64) -> Option<Refusal> {
+    (bytes > SINGLE_FILE_LIMIT).then(|| Refusal::single_file_limit(name, bytes))
+}
+
 /// A file the loader will not open. `Display` prints the whole line, starting `refused: `.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Refusal {
@@ -112,6 +126,16 @@ pub struct Refusal {
 }
 
 impl Refusal {
+    /// `refused: <file> is <n> GB, over the 1.5 GB single-file limit` (`06-gamecube.md` §2).
+    ///
+    /// `<n>` is in the same GiB the spec calls a disc's 1.36 GB, to two decimals.
+    pub fn single_file_limit(file: &str, bytes: u64) -> Refusal {
+        let gb = bytes as f64 / (1024.0 * 1024.0 * 1024.0);
+        Refusal {
+            reason: format!("{file} is {gb:.2} GB, over the 1.5 GB single-file limit"),
+        }
+    }
+
     /// `refused: not a recognised ROM (<file>)` (SPEC §4 step 5).
     pub fn not_a_rom(file: &str) -> Refusal {
         Refusal {
