@@ -28,6 +28,7 @@
 //! NooDS draws both engines with one class parameterised by `engine` and `gbaMode`. GBA mode is
 //! another machine, so those branches are gone; the DS branches are ported as they are.
 
+use super::IS_3D;
 use super::vram::Vram;
 
 pub const WIDTH: usize = 256;
@@ -49,6 +50,8 @@ pub struct Mem<'a> {
     pub palette: &'a [u8],
     /// 128 objects of eight bytes.
     pub oam: &'a [u8],
+    /// Engine A's line of 3D pixels, 18-bit colour with bit 26 set, when the 3D layer is on.
+    pub three_d: Option<&'a [u32]>,
 }
 
 impl Mem<'_> {
@@ -194,7 +197,12 @@ impl TwoD {
         }
     }
 
-    /// Draws one visible line. NooDS calls this as the raster reaches it.
+    /// `DISPCNT`, for the GPU's own decisions rather than a game's reads.
+    pub fn disp_cnt(&self) -> u32 {
+        self.disp_cnt
+    }
+
+    /// Draws one scanline: every background, then the objects, then the blend.
     pub fn draw_scanline(&mut self, mem: &Mem, line: usize) {
         self.update_windows(line);
 
@@ -286,19 +294,45 @@ impl TwoD {
         // object always blends, anything else only when BLDCNT names its layer for the effect.
         let mode = (self.bld_cnt >> 6) & 0x3;
         for i in 0..WIDTH {
-            // S6 puts the 3D layer here: a pixel with bit 26 has no 15-bit colour to expand.
-            self.layers[0][i] = rgb5_to_rgb6(self.layers[0][i]);
             let below_blends = self.bld_cnt & (1 << (8 + self.blend_bits[1][i])) != 0;
             let top_blends = self.bld_cnt & (1 << self.blend_bits[0][i]) != 0;
             let mut alpha = false;
-            if self.layers[0][i] & SEMI != 0 {
+
+            // A 3D pixel is already 18-bit and carries its own alpha, so it blends by that alpha
+            // against the layer below and only falls back to a brightness effect.
+            if self.layers[0][i] & IS_3D != 0 {
                 if below_blends {
-                    alpha = true;
-                } else if mode < 2 || !top_blends {
+                    let eva = ((self.layers[0][i] >> 18) & 0x3F) + 1;
+                    if eva == 64 {
+                        continue;
+                    }
+                    let below = rgb5_to_rgb6(self.layers[1][i]);
+                    let evb = 64 - eva;
+                    let channel = |shift: u32| {
+                        ((((self.layers[0][i] >> shift) & 0x3F) * eva
+                            + ((below >> shift) & 0x3F) * evb)
+                            / 64)
+                            .min(63)
+                    };
+                    self.layers[0][i] = channel(0) | (channel(6) << 6) | (channel(12) << 12);
                     continue;
                 }
-            } else if mode == 0 || !top_blends || (mode == 1 && !below_blends) {
-                continue;
+                if mode < 2 || !top_blends {
+                    continue;
+                }
+            } else {
+                // Everything else is a 15-bit colour that becomes 18-bit here.
+                self.layers[0][i] = rgb5_to_rgb6(self.layers[0][i]);
+
+                if self.layers[0][i] & SEMI != 0 {
+                    if below_blends {
+                        alpha = true;
+                    } else if mode < 2 || !top_blends {
+                        continue;
+                    }
+                } else if mode == 0 || !top_blends || (mode == 1 && !below_blends) {
+                    continue;
+                }
             }
 
             // An effect with no window enable bit leaves the pixel alone.
@@ -309,7 +343,11 @@ impl TwoD {
             if alpha || mode == 1 {
                 // Alpha: two colours mixed by EVA/16 and EVB/16, then clamped. A
                 // semi-transparent object blends this way whatever BLDCNT says.
-                let below = rgb5_to_rgb6(self.layers[1][i]);
+                let below = if self.layers[1][i] & IS_3D != 0 {
+                    self.layers[1][i]
+                } else {
+                    rgb5_to_rgb6(self.layers[1][i])
+                };
                 let eva = u32::from(self.bld_alpha & 0x1F).min(16);
                 let evb = u32::from((self.bld_alpha >> 8) & 0x1F).min(16);
                 let channel = |shift: u32| {
@@ -443,7 +481,16 @@ impl TwoD {
     /// A text background: tiles and a palette, four or eight bits a pixel.
     fn draw_text(&mut self, mem: &Mem, bg: usize, line: usize) {
         if bg == 0 && self.disp_cnt & (1 << 3) != 0 {
-            // BG0 carries the 3D layer, which S6 draws.
+            // BG0 carries the 3D layer: its pixels come from the rasterizer, and only the ones
+            // with some colour left in them are drawn.
+            let Some(three_d) = mem.three_d else {
+                return;
+            };
+            for (x, pixel) in three_d.iter().enumerate().take(WIDTH) {
+                if pixel & 0xFC_0000 != 0 {
+                    self.draw_bg_pixel(bg, x, *pixel);
+                }
+            }
             return;
         }
 
