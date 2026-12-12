@@ -19,6 +19,7 @@ pub mod bus;
 pub mod cart;
 pub mod debug_text;
 pub mod dma;
+pub mod gpu;
 pub mod header;
 pub mod ipc;
 pub mod irq;

@@ -39,7 +39,9 @@ fn every_region_of_the_map_answers_and_only_its_own_bytes() {
     assert_eq!(bus.read32(0x0240_2000), 0x1122_3344);
     assert_eq!(bus.read32(0x02C0_2000), 0x1122_3344);
 
-    // The palette, VRAM and OAM regions the display slices will fill are plain memory already.
+    // The palette, VRAM and OAM regions. VRAM only answers where a bank is mapped, so bank A is
+    // pointed at Engine A's background slots first; palette and OAM are always there.
+    bus.write8(0x0400_0240, 0x81); // VRAMCNT_A: enabled, Engine A backgrounds, offset 0
     for (base, value) in [
         (0x0500_0000u32, 0xAAAA_5555u32),
         (0x0600_0000, 0x1357_9BDF),

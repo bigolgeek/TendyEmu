@@ -90,6 +90,15 @@ crates/tendy-nds/src/cart.rs | ported | NooDS | GPL-3.0-or-later | 4cb1439c33024
 crates/tendy-nds/src/spi.rs | ported | NooDS | GPL-3.0-or-later | 4cb1439c330248b26cdf5f8dbcfa4e5ac53dcda0 | src/core/io/
 # The clock chip: its command bits, the status registers and the BCD date and time (DS.S4).
 crates/tendy-nds/src/rtc.rs | ported | NooDS | GPL-3.0-or-later | 4cb1439c330248b26cdf5f8dbcfa4e5ac53dcda0 | src/core/io/
+# The two 2D engines: BG modes 0-6, 128 OAM objects, windows, blending, master brightness and the
+# three display modes (M25 DS.S5).
+crates/tendy-nds/src/gpu/two_d.rs | ported | NooDS | GPL-3.0-or-later | 4cb1439c330248b26cdf5f8dbcfa4e5ac53dcda0 | src/core/gpu/
+# The VRAM controller: nine banks and the `VRAMCNT` remap, including the H/I overlap quirks
+# (DS.S5).
+crates/tendy-nds/src/gpu/vram.rs | ported | NooDS | GPL-3.0-or-later | 4cb1439c330248b26cdf5f8dbcfa4e5ac53dcda0 | src/core/memory/
+# The engines' shared frame: the per-line draw, the capture into VRAM and the `POWCNT1` panel
+# swap (DS.S5).
+crates/tendy-nds/src/gpu/mod.rs | ported | NooDS | GPL-3.0-or-later | 4cb1439c330248b26cdf5f8dbcfa4e5ac53dcda0 | src/core/gpu/
 # The per-game save-chip table, vendored as data rather than code: one row per game code, ROM size
 # and save type, with the MIT notice the table was relicensed under (DS.S4).
 crates/tendy-nds/data | vendored | SkyEmu | MIT | e339dc73ef72f2a941c2d75b288ef90c47ecbcbf | src/nds_rom_database.h

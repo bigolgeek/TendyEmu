@@ -28,6 +28,7 @@ use tendy_arm::{Bus as ArmBus, Cpu};
 use crate::cart::{self, Cart};
 use crate::debug_text::{self, DebugText};
 use crate::dma::{self, Dma};
+use crate::gpu::Gpu;
 use crate::ipc::{self, Ipc};
 use crate::irq;
 use crate::rtc::{self, Rtc};
@@ -56,8 +57,11 @@ pub const VRAM_BYTES: usize = 656 * 1024;
 pub const OAM_BYTES: usize = 2 * 1024;
 /// Where the I/O page's window starts in both maps.
 pub const IO_BASE: u32 = 0x0400_0000;
-/// The mask from an I/O address to its offset in the 4 KiB page.
-pub const IO_MASK: u32 = 0x0FFF;
+/// How big one CPU's I/O page is. The ARM9's page has two halves: the shared first 4 KiB and,
+/// at `$04001000`, 2D Engine B's registers.
+pub const IO_PAGE_BYTES: usize = 0x2000;
+/// The mask from an I/O address to its offset in the page.
+pub const IO_MASK: u32 = IO_PAGE_BYTES as u32 - 1;
 /// `IPCFIFORECV`: the ARM7's and the ARM9's receive port, outside the I/O page.
 pub const FIFO_RECV: u32 = 0x0410_0000;
 
@@ -133,6 +137,16 @@ fn put_bytes(buffer: &mut [u8], index: usize, width: u32, value: u32) {
     }
 }
 
+/// A VRAM read of `width` bytes through the bank mapping: two mappings can overlap one address,
+/// in which case their bytes are ORed together.
+fn vram_read(gpu: &Gpu, addr: u32, width: u32) -> u32 {
+    let mut value = 0;
+    for offset in 0..width {
+        value |= u32::from(gpu.vram.read8(addr.wrapping_add(offset), false)) << (8 * offset);
+    }
+    value
+}
+
 /// The whole machine as the two CPUs address it: memory, the two I/O pages and the shared state
 /// between them.
 pub struct Bus {
@@ -141,10 +155,9 @@ pub struct Bus {
     ram: Box<[u8]>,
     wram7: Box<[u8]>,
     shared: Box<[u8]>,
-    palette: Box<[u8]>,
-    vram: Box<[u8]>,
-    oam: Box<[u8]>,
-    /// Each CPU's 4 KiB of registers.
+    /// The video hardware: VRAM banking, both engines, capture and the composed picture.
+    gpu: Gpu,
+    /// Each CPU's I/O page.
     io: [Box<[u8]>; 2],
     timers: [Timers; 2],
     dma: [Dma; 2],
@@ -176,12 +189,10 @@ impl Bus {
             ram: vec![0; MAIN_RAM_BYTES].into_boxed_slice(),
             wram7: vec![0; WRAM7_BYTES].into_boxed_slice(),
             shared: vec![0; SHARED_BYTES].into_boxed_slice(),
-            palette: vec![0; PALETTE_BYTES].into_boxed_slice(),
-            vram: vec![0; VRAM_BYTES].into_boxed_slice(),
-            oam: vec![0; OAM_BYTES].into_boxed_slice(),
+            gpu: Gpu::new(),
             io: [
-                vec![0; IO_MASK as usize + 1].into_boxed_slice(),
-                vec![0; IO_MASK as usize + 1].into_boxed_slice(),
+                vec![0; IO_PAGE_BYTES].into_boxed_slice(),
+                vec![0; IO_PAGE_BYTES].into_boxed_slice(),
             ],
             timers: [Timers::new(); 2],
             dma: [Dma::new(); 2],
@@ -233,6 +244,15 @@ impl Bus {
 
     pub fn rtc(&self) -> &Rtc {
         &self.rtc
+    }
+
+    /// The video hardware, for the line loop and the finished picture.
+    pub fn gpu(&self) -> &Gpu {
+        &self.gpu
+    }
+
+    pub fn gpu_mut(&mut self) -> &mut Gpu {
+        &mut self.gpu
     }
 
     /// The map the next access runs in.
@@ -355,19 +375,20 @@ impl Bus {
             return Some(self.io_read(addr, width));
         }
         if (0x0500_0000..0x0600_0000).contains(&addr) {
-            let index = (addr - 0x0500_0000) as usize & (PALETTE_BYTES - 1);
-            return Some(bytes(&self.palette, index, width));
+            return Some(self.gpu.palette_read(addr - 0x0500_0000, width));
         }
         if (0x0600_0000..0x0700_0000).contains(&addr) {
             if self.side == Side::Arm9 {
-                let index = (addr - 0x0600_0000) as usize % VRAM_BYTES;
-                return Some(bytes(&self.vram, index, width));
+                return Some(vram_read(&self.gpu, addr, width));
+            }
+            // The ARM7's own window is the first 256 KiB; the rest of the region is not its.
+            if addr < 0x0604_0000 {
+                return Some(u32::from(self.gpu.vram.read8(addr, true)));
             }
             return Some(0);
         }
         if (0x0700_0000..0x0800_0000).contains(&addr) {
-            let index = (addr - 0x0700_0000) as usize & (OAM_BYTES - 1);
-            return Some(bytes(&self.oam, index, width));
+            return Some(self.gpu.oam_read(addr - 0x0700_0000, width));
         }
         None
     }
@@ -398,20 +419,40 @@ impl Bus {
             return true;
         }
         if (0x0500_0000..0x0600_0000).contains(&addr) {
-            let index = (addr - 0x0500_0000) as usize & (PALETTE_BYTES - 1);
-            put_bytes(&mut self.palette, index, width, value);
+            self.gpu.palette_write(addr - 0x0500_0000, width, value);
             return true;
         }
         if (0x0600_0000..0x0700_0000).contains(&addr) {
-            if self.side == Side::Arm9 {
-                let index = (addr - 0x0600_0000) as usize % VRAM_BYTES;
-                put_bytes(&mut self.vram, index, width, value);
+            match self.side {
+                // The ARM9's VRAM ignores byte stores; wider ones are split into the bytes the
+                // bank mapping carries.
+                Side::Arm9 => {
+                    if width >= 2 {
+                        for offset in 0..width {
+                            self.gpu.vram.write8(
+                                addr.wrapping_add(offset),
+                                (value >> (8 * offset)) as u8,
+                                false,
+                            );
+                        }
+                    }
+                }
+                // The ARM7 sees two 128 KiB banks of its own, and its byte stores do land.
+                Side::Arm7 => {
+                    for offset in 0..width {
+                        let at = addr.wrapping_add(offset);
+                        if at < 0x0604_0000 {
+                            self.gpu
+                                .vram
+                                .write8(at, (value >> (8 * offset)) as u8, true);
+                        }
+                    }
+                }
             }
             return true;
         }
         if (0x0700_0000..0x0800_0000).contains(&addr) {
-            let index = (addr - 0x0700_0000) as usize & (OAM_BYTES - 1);
-            put_bytes(&mut self.oam, index, width, value);
+            self.gpu.oam_write(addr - 0x0700_0000, width, value);
             return true;
         }
         false
@@ -424,6 +465,9 @@ impl Bus {
         }
         let offset = (addr & IO_MASK) as usize;
         if let Some(byte) = self.device_read8(offset) {
+            return byte;
+        }
+        if let Some(byte) = self.gpu.read_io8(self.side, offset) {
             return byte;
         }
         if (IPCSYNC..IPCSYNC + 2).contains(&offset) {
@@ -532,6 +576,9 @@ impl Bus {
             return;
         }
         let side = self.side;
+        // The video registers are theirs before the page is: the engine keeps them, and the byte
+        // still lands in the page below for read-back.
+        self.gpu.write_io8(side, offset, value);
         if (IPCSYNC..IPCSYNC + 2).contains(&offset) {
             self.page_mut(side)[offset] = value;
             self.sync_written();
@@ -875,13 +922,19 @@ impl Bus {
             return Some(self.wram7[(addr - WRAM7_BASE) as usize & (WRAM7_BYTES - 1)]);
         }
         if (0x0500_0000..0x0600_0000).contains(&addr) {
-            return Some(self.palette[(addr - 0x0500_0000) as usize & (PALETTE_BYTES - 1)]);
+            return Some(self.gpu.palette_read(addr - 0x0500_0000, 1) as u8);
         }
-        if (0x0600_0000..0x0700_0000).contains(&addr) && self.side == Side::Arm9 {
-            return Some(self.vram[(addr - 0x0600_0000) as usize % VRAM_BYTES]);
+        if (0x0600_0000..0x0700_0000).contains(&addr) {
+            if self.side == Side::Arm9 {
+                return Some(self.gpu.vram.read8(addr, false));
+            }
+            if addr < 0x0604_0000 {
+                return Some(self.gpu.vram.read8(addr, true));
+            }
+            return None;
         }
         if (0x0700_0000..0x0800_0000).contains(&addr) {
-            return Some(self.oam[(addr - 0x0700_0000) as usize & (OAM_BYTES - 1)]);
+            return Some(self.gpu.oam_read(addr - 0x0700_0000, 1) as u8);
         }
         None
     }
@@ -947,6 +1000,11 @@ impl Bus {
         self.cycles = u64::from_le_bytes(blob[at..at + 8].try_into().unwrap());
         at += 8;
         self.halt_request = blob[at] & 1 != 0;
+        // The page held the `VRAMCNT` bytes; the mapping is rebuilt from them, with `WRAMCNT`
+        // (at `$04000247`, between G and H) skipped.
+        let mut cnt = [0u8; 10];
+        cnt.copy_from_slice(&self.page(Side::Arm9)[0x240..0x24A]);
+        self.gpu.sync_vram_cnt(&cnt);
         Some(start + DEVICE_BLOCK_LEN)
     }
 }

@@ -67,6 +67,11 @@ const IRQ_BLOCK: u16 = 1 << 14;
 /// `AUXSPICNT` bits a store may change.
 const AUX_WRITABLE: u16 = 0xE043;
 
+/// The FLASH part's status register (GBATEK): bit 0 is a write in progress, bit 1 the
+/// write-enable latch that WREN sets. Writes and erases here finish before the next byte, so
+/// bit 0 is always clear.
+const FLASH_WEL: u8 = 1 << 1;
+
 /// The request bits a cart event asks the machine to raise, and whether it starts the card's DMA.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Requests {
@@ -105,6 +110,9 @@ pub struct Cart {
     word_cycles: [u32; 2],
     /// Cycles until the next word is ready; zero when no transfer is in flight.
     word_ready_in: [u32; 2],
+    /// The FLASH part's status register: bit 0 is a write in progress, bit 1 the write-enable
+    /// latch that WREN sets and an erase or WRDI clears (GBATEK: FLASH status register).
+    flash_status: u8,
     aux_spi_cnt: [u16; 2],
     aux_spi_data: [u8; 2],
     aux_command: [u8; 2],
@@ -151,6 +159,7 @@ impl Cart {
             read_count: [0; 2],
             word_cycles: [0; 2],
             word_ready_in: [0; 2],
+            flash_status: 0,
             aux_spi_cnt: [0; 2],
             aux_spi_data: [0; 2],
             aux_command: [0; 2],
@@ -249,6 +258,28 @@ impl Cart {
             self.aux_command[cpu] = value;
             self.aux_address[cpu] = 0;
             self.aux_spi_data[cpu] = 0;
+            // FLASH write-enable and write-disable: one byte, no address, and the sequence ends.
+            // The latch is honoured even before a chip is identified, so a game that enables
+            // writes before it probes is not ignored.
+            if matches!(value, 0x04 | 0x06)
+                && !matches!(self.save_type, Some(chip) if !chip.is_flash())
+            {
+                if value == 0x06 {
+                    self.flash_status |= FLASH_WEL;
+                } else {
+                    self.flash_status &= !FLASH_WEL;
+                }
+                self.aux_write_count[cpu] = 0;
+                return;
+            }
+            // FLASH single-byte commands answer as soon as the command byte is clocked in.
+            if self.save_type.is_some_and(|chip| chip.is_flash()) {
+                match value {
+                    0x05 => self.aux_spi_data[cpu] = self.flash_status,
+                    0x9F => self.aux_spi_data[cpu] = 0xFF,
+                    _ => {}
+                }
+            }
             if self.save_type.is_none() {
                 match sniff(value) {
                     Some((chip, guessed)) => self.set_chip(chip, guessed),
@@ -273,6 +304,13 @@ impl Cart {
         if self.aux_spi_cnt[cpu] & HOLD != 0 {
             self.aux_write_count[cpu] += 1;
         } else {
+            // A program finishes when the chip is deselected, and its latch clears with it
+            // (GBATEK: the write-enable latch resets after the cycle completes).
+            if self.save_type.is_some_and(|chip| chip.is_flash())
+                && matches!(self.aux_command[cpu], 0x02 | 0x0A)
+            {
+                self.flash_status &= !FLASH_WEL;
+            }
             self.aux_write_count[cpu] = 0;
         }
     }
@@ -292,6 +330,27 @@ impl Cart {
             2
         };
         match command {
+            // FLASH status and JEDEC ID, read back on the same bus. GBATEK: the parts answer
+            // nothing for RDID, so every byte is ones.
+            0x05 if chip.is_flash() => self.aux_spi_data[cpu] = self.flash_status,
+            0x9F if chip.is_flash() => self.aux_spi_data[cpu] = 0xFF,
+            // FLASH sector erase: $20 clears a 4 KiB sector, $D8 a 64 KiB one (GBATEK: SE 10000h).
+            0x20 | 0xD8 if chip.is_flash() => {
+                if count <= 3 {
+                    address |= u32::from(value) << ((3 - count) * 8);
+                    self.aux_spi_data[cpu] = 0;
+                }
+                if count == 3 && self.flash_status & FLASH_WEL != 0 {
+                    let sector = if command == 0x20 { 0x1000 } else { 0x1_0000 };
+                    let start = (address as usize) & !(sector - 1);
+                    let end = (start + sector).min(self.save.len());
+                    if start < end {
+                        self.save[start..end].fill(0xFF);
+                    }
+                    // The latch clears once the erase has run.
+                    self.flash_status &= !FLASH_WEL;
+                }
+            }
             0x03 | 0x02 => {
                 let write = command == 0x02;
                 // Writes 2..=addr_bytes carry the address, oldest byte first.
@@ -300,7 +359,10 @@ impl Cart {
                     address |= u32::from(value) << shift;
                     self.aux_spi_data[cpu] = 0;
                 } else if write {
-                    if (address as usize) < self.save.len() {
+                    // A FLASH program only lands while the write-enable latch is set.
+                    if (!chip.is_flash() || self.flash_status & FLASH_WEL != 0)
+                        && (address as usize) < self.save.len()
+                    {
                         self.save[address as usize] = value;
                     }
                     address = address.wrapping_add(1);
@@ -332,13 +394,16 @@ impl Cart {
                     self.aux_spi_data[cpu] = 0;
                 }
             }
-            // FLASH page write.
+            // FLASH page write: program bytes once the three address bytes are in.
             0x0A => {
                 if count < 4 {
                     address |= u32::from(value) << ((3 - count) * 8);
                     self.aux_spi_data[cpu] = 0;
                 } else {
-                    if (address as usize) < self.save.len() {
+                    // A FLASH program only lands while the write-enable latch is set.
+                    if (!chip.is_flash() || self.flash_status & FLASH_WEL != 0)
+                        && (address as usize) < self.save.len()
+                    {
                         self.save[address as usize] = value;
                     }
                     address = address.wrapping_add(1);
@@ -508,7 +573,7 @@ impl Cart {
 
     /// The bytes a state block keeps before the save body: the registers of both CPUs.
     pub fn fixed_len() -> usize {
-        92
+        93
     }
 
     pub fn state(&self, out: &mut Vec<u8>) {
@@ -544,6 +609,7 @@ impl Cart {
         for flag in &self.encrypted {
             out.push(u8::from(*flag));
         }
+        out.push(self.flash_status);
         for block in &self.aux_spi_cnt {
             out.extend_from_slice(&block.to_le_bytes());
         }
@@ -613,6 +679,8 @@ impl Cart {
             };
             at += 1;
         }
+        self.flash_status = bytes[at];
+        at += 1;
         for block in &mut self.aux_spi_cnt {
             *block = take_u32(&mut at) as u16;
         }
