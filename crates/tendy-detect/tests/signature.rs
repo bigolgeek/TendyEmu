@@ -11,6 +11,7 @@ use tendy_core::SystemKind;
 use tendy_detect::signature::{SNES_SIGNATURE_MIN_SCORE, identify, sufami_header};
 use tendy_detect::{Basis, Format, GbFlags, Refusal, detect};
 use tendy_snes::cart::Board;
+use tendy_snes::cart::bsx::pack_checksum;
 use tendy_snes::cart::header::{CANDIDATES, score};
 
 /// Row 1: an iNES header whose byte 7 is `flag7`, with the rest zero.
@@ -773,6 +774,43 @@ fn detects_a_bsx_data_pack_and_keeps_a_plain_rom_snes() {
     let mut rom = snes_rom(0x8000, 0x7FC0, 0);
     set_header_bytes(&mut rom, 0x7FC0, &[(0x18, 0x22), (0x1A, 0x33)]);
     assert_eq!(detect("game.sfc", &rom).unwrap().format, Format::Snes);
+}
+
+/// `01-addons.md` §2.2 and §2.7's acceptance row: a 128 KiB data pack whose FLASH file header is
+/// at `$FFC0` is a pack even though the cartridge score finds nothing there — `$1A` is the pack's
+/// `$33` and `$18` its map byte. The same bytes without `$33` are only the extension's word.
+#[test]
+fn a_data_pack_is_recognised_before_the_cartridge_score() {
+    let mut pack = vec![0u8; 0x2_0000];
+    pack[0xFFC0..0xFFD0].fill(b' ');
+    pack[0xFFC0..0xFFC9].copy_from_slice(b"TEST PACK");
+    pack[0xFFD0..0xFFD4].fill(0xFF); // `$FFD0-$FFD3` block allocation, a retail file
+    pack[0xFFD6] = 0x12; // a date, where a cartridge byte would be the chipset
+    pack[0xFFD7] = 0x15; // a day, where a cartridge byte would be the ROM size
+    pack[0xFFD8] = 0x21; // the map byte: HiROM
+    pack[0xFFDA] = 0x33; // fixed
+    let sum = pack_checksum(&pack, 0xFFC0);
+    pack[0xFFDE..0xFFE0].copy_from_slice(&sum.to_le_bytes());
+    pack[0xFFDC..0xFFDE].copy_from_slice(&(sum ^ 0xFFFF).to_le_bytes());
+
+    let detected = detect("pack.sfc", &pack).expect("a data pack is a signature match");
+    assert_eq!(detected.system, SystemKind::Snes);
+    assert_eq!(detected.format, Format::Bsx);
+    assert_eq!(
+        detected.basis,
+        Basis::Signature,
+        "`$33` is a signature, not the `.sfc` extension"
+    );
+
+    let mut plain = pack;
+    plain[0xFFDA] = 0x00;
+    let detected = detect("pack.sfc", &plain).expect("the extension still names Super NES");
+    assert_eq!(detected.format, Format::Snes);
+    assert_eq!(
+        detected.basis,
+        Basis::Extension,
+        "without `$33` the bytes are no signature at all"
+    );
 }
 
 /// Row 11 and spec `01-addons.md` §1.7's `detection` row: the whole 14-byte id is the test, and a

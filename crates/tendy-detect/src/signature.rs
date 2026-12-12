@@ -2,6 +2,7 @@
 
 use tendy_core::SystemKind;
 use tendy_n64::cart::{ByteOrder, MIN_CART_BYTES};
+use tendy_snes::cart::bsx::pack_base;
 use tendy_snes::cart::header::{CANDIDATES, score};
 
 use crate::{Format, GbFlags, Refusal};
@@ -214,48 +215,37 @@ fn is_gba(bytes: &[u8]) -> bool {
     bytes[0xBD] == check.wrapping_sub(0x19)
 }
 
-/// DESIGN §3.2 row 8: the best candidate score, with a copier header stripped first.
-///
-/// The winning base is kept: a Satellaview data pack scores like a Super NES ROM, and
-/// `base+$1A` = `$33` is what tells the two apart (`00-foundation.md` §6 rows 12-13).
+/// DESIGN §3.2 row 12, before row 13's score: a Satellaview data pack is a FLASH file, not a
+/// cartridge, and its header is the pack's own (`$33` at `+$1A`, a map byte at `+$18`) — the
+/// fields the cartridge score reads are a date and a map byte there, so a pack that does not
+/// score at all must still be recognised (`00-foundation.md` §6 row 12, `01-addons.md` §2.2).
 fn snes_match(bytes: &[u8]) -> Option<Match> {
     // `len % 1024 == 512` means a 512-byte copier header is present (DESIGN §3.2, snes `src/cart/mod.rs:45`).
     let copier_header = bytes.len() % 1024 == 512;
     let rom = if copier_header { &bytes[512..] } else { bytes };
+    if pack_base(rom).is_some() {
+        return Some(Match {
+            system: SystemKind::Snes,
+            format: Format::Bsx,
+            gb: None,
+            copier_header,
+        });
+    }
     let mut best = i32::MIN;
-    let mut best_at = 0;
     // A later candidate replaces the best only on a strictly greater score: a tie keeps the
     // earlier one, as the core's own header parse does (`header.rs:164`).
     for (at, board) in CANDIDATES {
-        let score = score(rom, at, board);
-        if score > best {
-            best = score;
-            best_at = at;
-        }
+        best = best.max(score(rom, at, board));
     }
     if best < SNES_SIGNATURE_MIN_SCORE {
         return None;
     }
-    let format = if is_bsx(rom, best_at) {
-        Format::Bsx
-    } else {
-        Format::Snes
-    };
     Some(Match {
         system: SystemKind::Snes,
-        format,
+        format: Format::Snes,
         gb: None,
         copier_header,
     })
-}
-
-/// A Satellaview data pack's header: `base+$1A` = `$33` and `base+$18` one of the four bytes the
-/// packs use (`00-foundation.md` §6 row 12, `01-addons.md` §2.2).
-fn is_bsx(rom: &[u8], base: usize) -> bool {
-    let Some(tail) = rom.get(base + 0x18..base + 0x1B) else {
-        return false;
-    };
-    matches!(tail[0], 0x20 | 0x21 | 0x30 | 0x31) && tail[2] == 0x33
 }
 
 /// Nintendo DS: logo checksum at `$15C` and header CRC-16 at `$15E` (`05-ds.md` §3.1).
