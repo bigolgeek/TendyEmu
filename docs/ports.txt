@@ -100,6 +100,10 @@ crates/tendy-nds/src/gpu/vram.rs | ported | NooDS | GPL-3.0-or-later | 4cb1439c3
 # swap (DS.S5).
 crates/tendy-nds/src/gpu/mod.rs | ported | NooDS | GPL-3.0-or-later | 4cb1439c330248b26cdf5f8dbcfa4e5ac53dcda0 | src/core/gpu/
 crates/tendy-nds/src/gpu/three_d.rs | ported | NooDS | GPL-3.0-or-later | 4cb1439c330248b26cdf5f8dbcfa4e5ac53dcda0 | src/core/gpu/
+# The software rasterizer: the scanline fill, both depth buffers, all seven texture formats with
+# their palettes, alpha blending and test, fog, edge marking, toon and highlight shading, and the
+# clear colour and depth (M25 DS.S7).
+crates/tendy-nds/src/gpu/raster.rs | ported | NooDS | GPL-3.0-or-later | 4cb1439c330248b26cdf5f8dbcfa4e5ac53dcda0 | src/core/gpu/
 # The per-game save-chip table, vendored as data rather than code: one row per game code, ROM size
 # and save type, with the MIT notice the table was relicensed under (DS.S4).
 crates/tendy-nds/data | vendored | SkyEmu | MIT | e339dc73ef72f2a941c2d75b288ef90c47ecbcbf | src/nds_rom_database.h
