@@ -111,7 +111,7 @@ pub(crate) fn refused_extension(name: &str, ext: Option<&str>) -> Option<Refusal
     match ext?.to_ascii_lowercase().as_str() {
         "minc" => Some(Refusal::pm_colour_map(name)),
         "app" => Some(Refusal::dsiware(name)),
-        "wia" | "ciso" | "gcz" => Some(Refusal::gc_legacy_image(name, ext?)),
+        "wia" | "ciso" | "gcz" | "tgc" => Some(Refusal::gc_legacy_image(name, ext?)),
         _ => None,
     }
 }

@@ -19,7 +19,10 @@ enum Backing {
     ///
     /// shortcut: an I/O error mid-disc panics, like every other failure in this reader; a file
     /// that cannot be read at all is refused before a core exists.
-    File { file: File, read: AtomicU64 },
+    File {
+        file: File,
+        read: AtomicU64,
+    },
 }
 
 impl ChunkedData {
