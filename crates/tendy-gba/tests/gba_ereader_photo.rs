@@ -7,7 +7,7 @@
 //! Nothing here is a picture of a real card, and no card art is in the repo: the camera renders
 //! the dots C2 wrote, so what comes back can be compared with what went in.
 
-use tendy_gba::ereader::dots::{self, GRID_ROWS, GRID_STRIDE, Grid, LEAD_IN, Strip};
+use tendy_gba::ereader::dots::{self, GRID_ROWS, GRID_STRIDE, Grid, Strip};
 use tendy_gba::ereader::photo::{Scan, import};
 
 /// The printed pitch, dots to the inch (GBATEK, *e-Reader Dotcode Format*; `dots.rs`).
@@ -147,9 +147,9 @@ fn bin(strip: Strip) -> Vec<u8> {
 /// The spec's row: three strips, and a 1,200 DPI scan of each gives back every block.
 /// Not run: the lattice fit reads 99.98% of a strip's dots correctly, but the e-Reader's per-block
 /// marks carry no error correction, so the one or two dots a 1,200 DPI scan still misreads cost
-/// whole blocks and `import` refuses. See `docs/specs/m24/REPORT.md`. Run it with
+/// whole blocks and `import` refuses. That finding is written up on issue #205. Run it with
 /// `cargo test --release -p tendy-gba --test gba_ereader_photo -- --ignored` to see how close.
-#[ignore = "1,200 DPI import needs per-block error tolerance: see REPORT.md"]
+#[ignore = "1,200 DPI import needs per-block error tolerance: see issue #205"]
 #[test]
 fn three_of_three_synthetic_strips_come_back_from_a_1200_dpi_scan() {
     let short = raw(18);
@@ -207,42 +207,8 @@ fn three_of_three_synthetic_strips_come_back_from_a_1200_dpi_scan() {
             grey: &grey,
             dpi: camera.dpi,
         };
-        let found = import(&scan, strip.strip()).unwrap_or_else(|| {
-            let mut report = String::new();
-            if let Some(dots) = tendy_gba::ereader::photo::debug_dots(&scan, strip.strip()) {
-                let mut blocks = String::new();
-                for block in 0..strip.blocks() {
-                    let mut wrong = 0;
-                    let mut rows = [0usize; 8];
-                    for row in 0..GRID_ROWS {
-                        for column in LEAD_IN + 35 * block..LEAD_IN + 35 * block + 35 {
-                            let got = dots[row * GRID_STRIDE + column] != 0;
-                            if got != strip.dot(row, column) {
-                                wrong += 1;
-                                rows[row * 8 / GRID_ROWS] += 1;
-                            }
-                        }
-                    }
-                    blocks.push_str(&format!(" {block}:{wrong}{rows:?}"));
-                }
-                report = format!(" — wrong per block{blocks}");
-                for (row, characters) in [(0, 8), (1, 9), (2, 10), (4, 12), (20, 12), (38, 12)] {
-                    let line: String = (0..75)
-                        .map(|column| {
-                            let at = LEAD_IN + column;
-                            let got = dots[row * GRID_STRIDE + at] != 0;
-                            match (got, strip.dot(row, at)) {
-                                (true, true) => '#',
-                                (false, false) => '.',
-                                _ => 'X',
-                            }
-                        })
-                        .collect();
-                    report.push_str(&format!("\n  r{row}<{characters} {line}"));
-                }
-            }
-            panic!("{name}: no strip found{report}")
-        });
+        let found = import(&scan, strip.strip())
+            .unwrap_or_else(|| panic!("{name}: no strip found — see issue #205"));
         assert_eq!(found.blocks(), strip.blocks(), "{name}: a whole strip");
         for index in 0..strip.blocks() {
             assert_eq!(

@@ -156,13 +156,6 @@ fn plan(scan: &Scan) -> Option<Plan> {
     if (p / nominal - 1.0).abs() > 0.05 || (q / nominal - 1.0).abs() > 0.05 {
         return None;
     }
-    if std::env::var_os("TENDY_PHOTO_TRACE").is_some() {
-        eprintln!(
-            "plan ink {} angle {:.3} a {a:.3} p {p:.4} b {b:.3} q {q:.4} nominal {nominal:.4} columns {columns}",
-            ink.len(),
-            angle.to_degrees()
-        );
-    }
     Some(Plan {
         lattice: Lattice {
             sin,
@@ -525,42 +518,14 @@ fn read_dots(scan: &Scan, lattice: &Lattice, columns: usize) -> Map {
     let (rows, columns) = (GRID_ROWS + 2, columns + 2);
     let mut values = Vec::with_capacity(rows * columns);
     let mut histogram = [0u32; 256];
-    let mut darkest = (0u8, 0i64, 0i64);
     for row in -1..rows as i64 - 1 {
         for column in -1..columns as i64 - 1 {
             let grey = window_grey(scan, lattice, column as f64, row as f64);
-            if grey > darkest.0 {
-                darkest = (grey, column, row);
-            }
             histogram[usize::from(grey)] += 1;
             values.push(grey);
         }
     }
     let split = otsu(&histogram);
-    if std::env::var_os("TENDY_PHOTO_TRACE").is_some() {
-        let above = values.iter().filter(|&&value| value > split).count();
-        let low = values.iter().copied().min().unwrap_or(0);
-        let high = values.iter().copied().max().unwrap_or(0);
-        eprintln!(
-            "darkest dot at column {column} row {row} level {high}",
-            column = darkest.1,
-            row = darkest.2
-        );
-        let mut around = String::new();
-        for row in 14..=18 {
-            for column in 0..=4 {
-                around.push_str(&format!(
-                    "{:3} ",
-                    window_grey(scan, lattice, column as f64, row as f64)
-                ));
-            }
-            around.push('\n');
-        }
-        eprintln!(
-            "read split {split} above {above} of {} grey {low}..{high}\naround the first bar:\n{around}",
-            values.len()
-        );
-    }
     Map {
         columns,
         rows,
@@ -634,29 +599,6 @@ fn register(map: &Map, strip: Strip) -> Option<Grid> {
         }
     }
     Grid::from_dots(strip, &dots)
-}
-
-/// TEMPORARY: the recovered grid, for the test's diagnostics. Deleted before this lands.
-#[doc(hidden)]
-pub fn debug_dots(scan: &Scan, strip: Strip) -> Option<Vec<u8>> {
-    let plan = plan(scan)?;
-    let map = read_dots(scan, &plan.lattice, plan.columns);
-    let mut best: Option<(usize, Vec<u8>)> = None;
-    for row_shift in -1..=1 {
-        for column_shift in -1..=1 {
-            let dots = dots_for(&map, row_shift, column_shift);
-            let Some(grid) = Grid::from_dots(strip, &dots) else {
-                continue;
-            };
-            let blocks = (0..strip.blocks())
-                .filter(|&index| grid.read_block(index).is_some())
-                .count();
-            if best.as_ref().is_none_or(|(count, _)| blocks > *count) {
-                best = Some((blocks, dots));
-            }
-        }
-    }
-    best.map(|(_, dots)| dots)
 }
 
 #[cfg(test)]
