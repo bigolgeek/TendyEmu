@@ -358,3 +358,10 @@ audio_peak = 0.444458
 samples = 32000
 apu_state = 22333f406bf7adce
 apu_state_len = 66066
+
+[nds/polyrastertest]
+# skipped: polyrastertest.nds is not in TENDY_TEST_ROMS, and there is no prebuilt binary for the
+# pinned commit 6fd29def45f5: the repository carries source only, its v1.0.2-b release asset is
+# built from 550c208e (eleven commits earlier), and it publishes no CI artifacts. Building it
+# needs the BlocksDS toolchain, which this lane does not install. Until a ROM exists, the
+# synthetic contract in crates/tendy-nds/tests/raster.rs is what covers the rasterizer.
