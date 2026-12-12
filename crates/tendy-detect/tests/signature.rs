@@ -8,7 +8,7 @@ use std::io::Read;
 use std::path::Path;
 
 use tendy_core::SystemKind;
-use tendy_detect::signature::{SNES_SIGNATURE_MIN_SCORE, identify};
+use tendy_detect::signature::{SNES_SIGNATURE_MIN_SCORE, identify, sufami_header};
 use tendy_detect::{Basis, Format, GbFlags, Refusal, detect};
 use tendy_snes::cart::Board;
 use tendy_snes::cart::header::{CANDIDATES, score};
@@ -773,6 +773,35 @@ fn detects_a_bsx_data_pack_and_keeps_a_plain_rom_snes() {
     let mut rom = snes_rom(0x8000, 0x7FC0, 0);
     set_header_bytes(&mut rom, 0x7FC0, &[(0x18, 0x22), (0x1A, 0x33)]);
     assert_eq!(detect("game.sfc", &rom).unwrap().format, Format::Snes);
+}
+
+/// Row 11 and spec `01-addons.md` §1.7's `detection` row: the whole 14-byte id is the test, and a
+/// file put in a Sufami Turbo socket without it is refused with the spec's line.
+#[test]
+fn sufami_detection() {
+    // A 128 KiB mini cartridge: the id, a title, and junk the board scorer could never parse.
+    let mut mini = vec![0xEAu8; 0x2_0000];
+    mini[..14].copy_from_slice(b"BANDAI SFC-ADX");
+    mini[0x10..0x1E].copy_from_slice(b"GAME A        ");
+    let detected = detect("game.sfc", &mini).expect("the id is a signature");
+    assert_eq!(detected.system, SystemKind::Snes);
+    assert_eq!(detected.format, Format::SufamiTurbo);
+    assert_eq!(detected.basis, Basis::Signature);
+    let header = sufami_header(&mini).expect("the mini cartridge's own header parses");
+    assert_eq!(header.title, "GAME A");
+
+    // One byte of the id changed is no longer a mini cartridge, and a file opened as one is
+    // refused by the second line of §1.2.
+    let mut near_miss = mini.clone();
+    near_miss[13] = b'Y';
+    assert_eq!(
+        sufami_header(&near_miss).unwrap_err().to_string(),
+        "refused: not a Sufami Turbo cartridge (no SFC-ADX header)"
+    );
+    // The detection table does not claim it either: `.sfc` keeps the existing Super NES loader.
+    let detected = detect("game.sfc", &near_miss).expect(".sfc still names Super NES");
+    assert_eq!(detected.format, Format::Snes);
+    assert_eq!(detected.basis, Basis::Extension);
 }
 
 /// Writes header bytes at `at`, then repairs the checksum pair so the score still counts it.

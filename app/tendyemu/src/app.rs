@@ -1324,14 +1324,32 @@ impl App {
         Some(line)
     }
 
-    /// The running game's name for the drawer and the bar: the file's name, else the console's.
+    /// The running game's name for the drawer and the bar: the Sufami Turbo mini cartridge's own
+    /// header title when the adaptor is fitted (`01-addons.md` §1.5), else the file's name, else
+    /// the console's.
     pub fn cart_title(&self) -> String {
+        if let Some(title) = self.sufami_title(tendy_snes::cart::SufamiSocket::A)
+            && !title.is_empty()
+        {
+            return title;
+        }
         if let Some(name) = self.rom.as_deref().and_then(Path::file_name) {
             return name.to_string_lossy().into_owned();
         }
         self.machine
             .as_ref()
             .map_or_else(String::new, |machine| machine.console_name().to_string())
+    }
+
+    /// A title a Sufami Turbo socket holds, when the running core is a Super NES with the adaptor
+    /// fitted and that socket is full.
+    fn sufami_title(&self, socket: tendy_snes::cart::SufamiSocket) -> Option<String> {
+        let snes = self
+            .machine
+            .as_ref()?
+            .as_any()
+            .downcast_ref::<tendy_snes::SnesMachine>()?;
+        snes.core.sufami_title(socket)
     }
 
     /// The bar's state for this frame.
@@ -1344,6 +1362,7 @@ impl App {
             target_fps: self.pacer.fps(),
             speed: self.effective_speed(),
             system: self.system,
+            sufami_b: self.sufami_title(tendy_snes::cart::SufamiSocket::B),
             cart: self
                 .machine
                 .as_ref()
@@ -2500,6 +2519,74 @@ mod tests {
         assert!((59.0..=61.0).contains(&at_60), "{at_60} fps at 60 Hz");
         let twice = fps_after("fps-2x", 3 * 144, 1.0 / 144.0, 2.0);
         assert!((118.0..=121.0).contains(&twice), "{twice} fps at 2x");
+    }
+
+    /// A 32 KiB LoROM cartridge the Super NES core accepts: header at `$7FC0`, no coprocessor.
+    fn snes_rom() -> Vec<u8> {
+        let mut rom = vec![0u8; 0x8000];
+        rom[0x7FC0..0x7FC0 + 21].copy_from_slice(b"PARITY SNES TEST ROM ");
+        rom[0x7FD5] = 0x20;
+        rom[0x7FD7] = 0x05;
+        rom
+    }
+
+    /// A Sufami Turbo mini cartridge with `title` at `$10`, space-padded to the 14-byte field.
+    fn sufami_mini(title: &str) -> Vec<u8> {
+        let mut image = vec![0xEAu8; 0x1_0000];
+        image[..14].copy_from_slice(b"BANDAI SFC-ADX");
+        let mut field = *b"              ";
+        field[..title.len()].copy_from_slice(title.as_bytes());
+        image[0x10..0x1E].copy_from_slice(&field);
+        image
+    }
+
+    #[test]
+    fn a_sufami_machine_names_both_cartridges_on_the_bar() {
+        // Spec 01 §1.5: the title comes from the mini cartridge's header, and slot B shows in the
+        // status bar only. A4 fits the adaptor when it boots the base cartridge; here it is
+        // fitted by hand so the bar's two names can be read without the firmware path.
+        let mut app = App::new(scratch("sufami-bar"));
+        let mut machine = tendy_snes::SnesMachine::new(snes_rom()).expect("a LoROM image");
+        let mut sufami = tendy_snes::cart::Sufami::new();
+        sufami
+            .insert(tendy_snes::cart::SufamiSocket::A, sufami_mini("GAME A"))
+            .expect("socket A takes a mini cartridge");
+        machine.core.bus.cart.sufami = Some(sufami);
+        app.machine = Some(Box::new(machine));
+        app.rom = Some(PathBuf::from("mini.sfc"));
+        app.system = Some(SystemKind::Snes);
+
+        let bar = app.bar();
+        assert_eq!(
+            bar.title, "GAME A",
+            "the mini cartridge's header names the game, not the file"
+        );
+        assert_eq!(bar.sufami_b, None, "an empty slot B says nothing");
+
+        // A second mini cartridge in slot B is named on the bar.
+        let snes = app
+            .machine
+            .as_mut()
+            .expect("the machine runs")
+            .as_any_mut()
+            .downcast_mut::<tendy_snes::SnesMachine>()
+            .expect("a Super NES machine");
+        snes.core
+            .bus
+            .cart
+            .sufami
+            .as_mut()
+            .expect("the adaptor is fitted")
+            .insert(tendy_snes::cart::SufamiSocket::B, sufami_mini("GAME B"))
+            .expect("socket B takes a mini cartridge");
+        let bar = app.bar();
+        assert_eq!(bar.sufami_b.as_deref(), Some("GAME B"));
+        assert!(
+            status_bar::status_words(&bar)
+                .iter()
+                .any(|word| word.text == "B: GAME B"),
+            "the bar words carry slot B"
+        );
     }
 
     #[test]

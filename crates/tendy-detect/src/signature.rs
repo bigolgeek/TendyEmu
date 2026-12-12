@@ -166,6 +166,16 @@ pub fn probe(bytes: &[u8]) -> Result<Option<Match>, SigRefusal> {
     Ok(vb_match(bytes))
 }
 
+/// Opens `bytes` as a Sufami Turbo mini cartridge: the header, or the refusal a file that was put
+/// in a socket gets (`01-addons.md` §1.2). The id is compared whole by the parser, so a near-miss
+/// is refused here rather than taken for a cartridge.
+///
+/// This is the one entry point for a file opened *as* a mini cartridge; the detection table's row
+/// 11 only says such a file exists, and ordinary Super NES images never come through here.
+pub fn sufami_header(bytes: &[u8]) -> Result<tendy_snes::cart::SufamiHeader, Refusal> {
+    tendy_snes::cart::SufamiHeader::parse(bytes).ok_or_else(Refusal::sufami_no_header)
+}
+
 /// Identifies the N64 byte order from the first 4 bytes (n64brew, "ROM Header").
 fn n64_format(bytes: &[u8]) -> Option<Format> {
     ByteOrder::detect(bytes).map(|order| match order {

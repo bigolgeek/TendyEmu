@@ -253,6 +253,22 @@ impl Refusal {
             reason: format!("{file} is a Wii disc; TendyEmu does not play Wii"),
         }
     }
+
+    /// `refused: Sufami Turbo mini cartridge needs the base cartridge — set "Firmware" for this
+    /// game in Main menu > Emulation` (spec `01-addons.md` §1.2, `00-foundation.md` §5.1).
+    pub fn sufami_needs_base() -> Refusal {
+        Refusal {
+            reason: "Sufami Turbo mini cartridge needs the base cartridge — set \"Firmware\" for this game in Main menu > Emulation".to_string(),
+        }
+    }
+
+    /// `refused: not a Sufami Turbo cartridge (no SFC-ADX header)` (spec `01-addons.md` §1.2):
+    /// a file put in a socket that does not open with the whole 14-byte id.
+    pub fn sufami_no_header() -> Refusal {
+        Refusal {
+            reason: "not a Sufami Turbo cartridge (no SFC-ADX header)".to_string(),
+        }
+    }
 }
 
 impl fmt::Display for Refusal {
