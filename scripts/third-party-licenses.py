@@ -182,6 +182,13 @@ EMBEDDED = [
 # and ship a file.
 VENDORED: list[dict[str, str]] = [
     {
+        "name": "PokeMini S1C88 CPU core",
+        "commit": "ac59d1a627b5d4bebf83126a7141259668e5fb09",
+        "license": "GPL-3.0-or-later",
+        "license_file": "docs/third-party/pokemini-GPL-3.0-or-later.txt",
+        "path": "crates/tendy-pm/src/cpu",
+    },
+    {
         "name": "ares RSP reciprocal unit",
         "commit": "99a40a48677075c4b6b120ef69c656fe48fbed98",
         "license": "ISC",

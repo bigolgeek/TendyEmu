@@ -1,8 +1,11 @@
 //! tendy-pm: the Pokemon Mini core.
 //!
-//! This first slice is the cartridge header at `$2100` and the status line a thin one gets
-//! (`04-pokemon-mini.md` §3). The S1C88, the PRC and the rest arrive in the slices after this.
+//! Two pieces so far: the cartridge header at `$2100` ([`header`]) and the S1C88 itself
+//! ([`cpu`]). The PRC, the timers and the rest arrive in the slices after this one
+//! (`04-pokemon-mini.md` §3).
 
+pub mod cpu;
 pub mod header;
 
+pub use cpu::{Bus, Cpu, Exception, Status};
 pub use header::{HEADER_LEN, HEADER_OFFSET, Header};

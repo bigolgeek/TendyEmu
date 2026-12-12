@@ -35,3 +35,5 @@ crates/tendy-gnw/src/sm5a.rs | ported | MAME | BSD-3-Clause | f34f02505e32c1993c
 # The V810's on-chip timer and the hardware register block's timer decode.
 crates/tendy-vb/src/timer.rs | ported | VirtualFriend | MIT | c6e312a929232e21e470c607071e81d15ef4ac9d | virtualfriend/src/
 crates/tendy-vb/src/hardware.rs | ported | VirtualFriend | MIT | c6e312a929232e21e470c607071e81d15ef4ac9d | virtualfriend/src/
+crates/tendy-pm/src/cpu | ported | PokeMini | GPL-3.0-or-later | ac59d1a627b5d4bebf83126a7141259668e5fb09 | source/
+

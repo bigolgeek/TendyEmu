@@ -6,16 +6,18 @@ Rust crates linked into the binary are generated into
 
 ## Vendored and ported sources
 
-Two ported components ship in this build. Their upstream copyright lines,
+Three ported components ship in this build. Their upstream copyright lines,
 commits, licence texts and file paths are recorded below.
 
 | Component | Upstream | Licence | Upstream files | Changes |
 |---|---|---|---|---|
+| PokeMini S1C88 CPU core | PokeMini, commit `ac59d1a627b5d4bebf83126a7141259668e5fb09` | GPL-3.0-or-later | `source/MinxCPU.c`, `source/MinxCPU_XX.c`, `source/MinxCPU_CE.c`, `source/MinxCPU_CF.c`, `source/MinxCPU_SP.c`, `source/MinxCPU.h` | Ported to Rust in `crates/tendy-pm/src/cpu/`, one module per opcode page; branch, flag and cycle behaviour kept as upstream, including its documented unstable opcodes and the unimplemented `$CE $CE` page |
 | ares RSP reciprocal / inverse-square-root unit | ares, commit `99a40a48677075c4b6b120ef69c656fe48fbed98` | ISC | `ares/n64/rsp/rsp.cpp`, `ares/n64/rsp/interpreter-vpu.cpp` | Ported to Rust over `RspCore` in `crates/tendy-n64/src/rsp/lle/rcp_lut.rs`; integer-only types, ROM tables and divide normalisation only, no behavioural change |
 | Sharp SM5xx MCU cores: SM5A, and the SM500 and SM510 base they build on | MAME, commit `f34f02505e32c1993c6a782b6814232cbfc74e36` | BSD-3-Clause | `src/devices/cpu/sm510/` | Translated to Rust in `crates/tendy-gnw/src/sm5a.rs`; the instruction table, counter shift register, RAM decoding and LCD latch registers are kept, and the timer-driven LCD refresh and divider become calls this core makes as it runs |
 
-The full upstream notice is reproduced at the top of
-`crates/tendy-n64/src/rsp/lle/rcp_lut.rs` and in `docs/third-party/ares-ISC.txt`.
+The full upstream notices are reproduced at the top of
+`crates/tendy-n64/src/rsp/lle/rcp_lut.rs` and `crates/tendy-pm/src/cpu/execute.rs`,
+and in `docs/third-party/ares-ISC.txt` and `docs/third-party/pokemini-GPL-3.0-or-later.txt`.
 The MAME notice sits at the top of `crates/tendy-gnw/src/sm5a.rs`, with the
 licence text kept in `docs/third-party/mame-BSD-3-Clause.txt`.
 
