@@ -1,7 +1,8 @@
-//! VB.S8: the Game Pak's 8 KiB battery RAM (`02-virtual-boy.md` §2, §5.2), the `.srm` body the
-//! app persists, and its mirroring across the `0x06000000` window.
+//! VB.S8: the Game Pak's 8 KiB battery RAM (`02-virtual-boy.md` §2, §5), the `.srm` body the
+//! core hands the app, and its mirroring across the `0x06000000` window.
 //!
-//! The image is synthetic; no Nintendo bytes.
+//! The app-path round trip (write/read `<stem>.srm`) is `app/tendyemu/tests/vb_saves.rs`; this
+//! file covers the chip itself. The image is synthetic; no Nintendo bytes.
 
 use tendy_vb::Bus;
 use tendy_vb::bus::CART_RAM_START;
@@ -15,7 +16,7 @@ fn machine() -> Bus {
 }
 
 #[test]
-fn cart_ram_round_trips_8k() {
+fn cart_ram_mirrors_its_window_and_keeps_its_body() {
     let mut bus = machine();
 
     // The chip powers on zeroed and a store lands as a halfword.

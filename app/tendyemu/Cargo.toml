@@ -21,3 +21,5 @@ png.workspace = true
 # #59: the PlayChoice-10 tests build a set's zip in memory, the way a dump arrives.
 [dev-dependencies]
 zip.workspace = true
+# #217: the Virtual Boy battery test drives the core's 8 KiB body through the app's save path.
+tendy-vb = { path = "../../crates/tendy-vb" }
