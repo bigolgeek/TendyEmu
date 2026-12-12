@@ -29,9 +29,11 @@
 //! asks for the picture between frames, so the queue is gone: `draw_line` is called as the raster
 //! reaches a line and `compose` when the frame ends.
 
+mod three_d;
 mod two_d;
 mod vram;
 
+pub use three_d::{Polygon, Request, ThreeD, Vertex};
 pub use two_d::{HEIGHT, TwoD, WIDTH};
 pub use vram::{VRAM_LEN, Vram};
 
@@ -47,6 +49,17 @@ const VRAMCNT: usize = 0x240;
 const VCOUNT: usize = 0x006;
 /// `DISPSTAT`, whose low three bits are live flags rather than storage.
 const DISPSTAT: usize = 0x004;
+/// The geometry engine's command FIFO: sixteen words at `$04000400`, which the ARM7's page uses
+/// for its sound registers instead.
+const GXFIFO: usize = 0x400;
+const GXFIFO_END: usize = 0x440;
+/// The geometry engine's direct command ports, `$04000440` to `$040005CB`: one command per port,
+/// four bytes apart.
+const COMMAND_START: usize = 0x440;
+const COMMAND_END: usize = 0x5CC;
+/// `GXSTAT`, the geometry engine's status word at `$04000600`, and the result registers it reports.
+const GXSTAT: usize = 0x600;
+const GXSTAT_END: usize = 0x604;
 
 /// One screen, which is what a 2D engine draws.
 pub const SCREEN_WIDTH: usize = 256;
@@ -76,6 +89,10 @@ pub struct Gpu {
     capturing: bool,
     /// The frame as the front end sees it: 256×384 RGBA, top screen then bottom.
     pixels: Box<[u8]>,
+    /// The geometry engine, whose polygon list the rasterizer will draw from S7 on.
+    three_d: ThreeD,
+    /// Bytes of a 32-bit write to one of the geometry engine's word ports, being gathered.
+    word: [u8; 4],
 }
 
 impl Gpu {
@@ -96,6 +113,8 @@ impl Gpu {
             pow_cnt1: 0,
             capturing: false,
             pixels,
+            three_d: ThreeD::new(),
+            word: [0; 4],
         }
     }
 
@@ -303,9 +322,42 @@ impl Gpu {
         }
         let (engine, base) = match self.engine_for(side, offset) {
             Some(engine_base) => engine_base,
-            None => return false,
+            None => return self.write_geometry(side, offset, value),
         };
         self.engine_write(engine, offset - base, value)
+    }
+
+    /// The geometry engine's ports, all 32-bit: the command FIFO, the direct command ports and
+    /// `GXSTAT`. A word write arrives as four byte writes, so the bytes are gathered here and
+    /// handed over on the last one.
+    fn write_geometry(&mut self, side: Side, offset: usize, value: u8) -> bool {
+        let port = if side != Side::Arm9 {
+            None
+        } else if (GXFIFO..GXFIFO_END).contains(&offset) {
+            Some(0)
+        } else if (COMMAND_START..COMMAND_END).contains(&offset) {
+            Some(1)
+        } else if (GXSTAT..GXSTAT_END).contains(&offset) {
+            Some(2)
+        } else {
+            None
+        };
+        let Some(port) = port else {
+            return false;
+        };
+
+        self.word[offset & 3] = value;
+        if offset & 3 == 3 {
+            let word = u32::from_le_bytes(self.word);
+            match port {
+                0 => self.three_d.write_fifo(word),
+                1 => self
+                    .three_d
+                    .write_direct(0x10 + ((offset - COMMAND_START) / 4) as u8, word),
+                _ => self.three_d.write_gx_stat(word),
+            }
+        }
+        true
     }
 
     /// Which engine's page `offset` belongs to, and where that page starts. Engine A is the
@@ -395,6 +447,10 @@ impl Gpu {
     /// The GPU registers that are computed rather than stored.
     pub fn read_io8(&self, side: Side, offset: usize) -> Option<u8> {
         if side == Side::Arm9 {
+            // The geometry engine's status and results, which change as commands run.
+            if let Some(value) = self.three_d.read_byte(offset) {
+                return Some(value);
+            }
             if offset == VCOUNT || offset == VCOUNT + 1 {
                 return Some((self.vcount >> (8 * (offset - VCOUNT))) as u8);
             }
@@ -460,6 +516,7 @@ impl Gpu {
         for engine in &self.two_d {
             engine.state(out);
         }
+        self.three_d.state(out);
     }
 
     /// Reads back [`Gpu::state`] and hands back how many bytes it used.
@@ -488,12 +545,32 @@ impl Gpu {
         for engine in &mut self.two_d {
             at += engine.load_state(&bytes[at..]);
         }
+        at = self.three_d.load_state(bytes, at)?;
         Some(at)
     }
 
     /// How many bytes [`Gpu::state`] writes.
     pub const fn state_len() -> usize {
-        VRAM_LEN + 2 * 0x800 + 2 * 2 + 2 + 4 + 2 + 1 + 2 * TwoD::state_len()
+        VRAM_LEN + 2 * 0x800 + 2 * 2 + 2 + 4 + 2 + 1 + 2 * TwoD::state_len() + ThreeD::state_len()
+    }
+
+    /// The geometry engine works through its command queue between instructions.
+    pub fn pump_3d(&mut self) -> Request {
+        self.three_d.pump()
+    }
+
+    /// V-Blank: the geometry engine's finished frame becomes the one the rasterizer draws.
+    pub fn swap_3d(&mut self) {
+        self.three_d.swap_buffers();
+    }
+
+    /// The polygon list the 3D layer draws, and the vertices it indexes.
+    pub fn polygons(&self) -> &[Polygon] {
+        self.three_d.polygons()
+    }
+
+    pub fn polygon_vertices(&self) -> &[Vertex] {
+        self.three_d.vertices()
     }
 
     /// The `VRAMCNT` bytes, which live in the I/O page rather than in the GPU, are replayed into

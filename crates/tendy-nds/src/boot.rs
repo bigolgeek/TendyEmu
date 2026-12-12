@@ -49,7 +49,7 @@ pub const FRAME_RATE: f64 = 67_027_964.0 / (ARM9_CYCLES_PER_LINE * LINES_PER_FRA
 /// The first byte of a state blob is the mode it was saved in: `ds` (S11 adds `dsi`).
 const STATE_MODE_DS: u8 = 0;
 /// The second byte is this layout's version. The blocks are the spec's order; later slices append.
-pub const STATE_VERSION: u8 = 3;
+pub const STATE_VERSION: u8 = 4;
 /// One CPU's registers, zero-padded to the spec's block size.
 const CPU_BLOCK_LEN: usize = 1_024;
 /// The two TCM arrays, instruction then data.
@@ -158,6 +158,16 @@ impl Nds {
         let arm9 = self.cpu9.step(&mut self.bus);
         self.bus.tick(Side::Arm9, arm9);
 
+        // The geometry engine works through its queue between instructions. When that changes its
+        // status it asks for a GXFIFO DMA fill or an interrupt.
+        let geometry = self.bus.gpu_mut().pump_3d();
+        if geometry.irq {
+            self.bus.raise(Side::Arm9, irq::GEOMETRY);
+        }
+        if geometry.dma {
+            self.bus.trigger_dma(Side::Arm9, 7);
+        }
+
         // The ARM7 runs the same wall clock at half the rate.
         self.bus.set_side(Side::Arm7);
         let mut arm7 = 0;
@@ -188,6 +198,8 @@ impl Nds {
             }
         }
         if self.line == VISIBLE_LINES {
+            // V-Blank: the geometry engine's finished frame takes over from the last one.
+            self.bus.gpu_mut().swap_3d();
             for side in Side::BOTH {
                 self.bus.raise(side, irq::VBLANK);
                 self.bus.trigger_dma(side, 1);
