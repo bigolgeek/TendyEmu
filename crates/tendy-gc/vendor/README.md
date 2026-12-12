@@ -9,7 +9,8 @@ line to match `docs/ports.txt` exactly.
 (<https://github.com/ioncodes/gecko>), pinned at the commit above — the one `06-gamecube.md` §1
 measured. Nothing under this directory is ours; every file keeps its upstream header verbatim,
 including the one file that carries a mixed notice (`crates/gecko/src/gekko/floating_point.rs`:
-a Dolphin copyright line and a GPL-2.0-or-later SPDX tag — kept, because upstream ships it).
+a Dolphin copyright line and a GPL-2.0-or-later SPDX tag — kept, because upstream ships it). The
+only mechanical change is the workspace's rustfmt over the layout (change 6 below).
 
 | field | value |
 |---|---|
@@ -52,6 +53,11 @@ Each change carries a `TendyEmu spike edit:` comment at the site.
    zero without it (`REPORT-part4.md`).
 5. `submodules/dolphin/Data/Sys/GC` — upstream ships zero-filled placeholders; the real free
    replacement is here instead, with its own `README.md` and changelog.
+6. The whole tree — `cargo fmt --all`, with the workspace's `rustfmt.toml`. `cargo fmt --all`
+   formats every local path dependency, so a verbatim tree cannot stay verbatim under this
+   repository's gate. 173 files change layout; comments, licence headers, string literals and
+   behaviour are untouched. No `TendyEmu` marker: it is mechanical, and `cargo fmt --all --check`
+   fails without it.
 
 ## Licence obligations
 
