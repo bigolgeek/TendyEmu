@@ -1,32 +1,41 @@
 //! The segment renderer: the picture is the latch, painted through a per-model segment map
 //! (`03-game-and-watch.md` §5).
 //!
-//! The part drives 72 segment pins: nine output groups of four, on two backplane rows, H1 and H2
-//! (the [`Latch`]'s two nibble arrays). A printed segment is one pin — a rectangle on the canvas
-//! that is lit while its pin is — so a model's panel is a list of rectangles with a pin each, and
-//! the renderer is a fill per rectangle.
+//! Each part's latch is a run of nibbles and every printed segment is one bit of it, so a pin is
+//! an index into that latch: the SM5A numbers H1's 36 pins then H2's, the SM510 numbers column
+//! 0's four commons then column 1's, and a map only ever holds indices. The painter reads the
+//! latch through [`Segments`] — one question per pin — and paints one rectangle per element, so
+//! a model's panel is data and nothing about it lives in the painter.
 //!
 //! **The maps are ours and approximate.** No Game & Watch artwork ships and no dump is
 //! shippable, so each map is a clean-room sketch of the printed panel: the elements a player
 //! sees, at roughly the places the panel prints them. The pin each element is wired to is this
-//! map's own ordering — group 0's four bits, then group 1's, and so on — not a trace of the
-//! board; a dump that disagrees is fixed by editing the map, never the renderer. Until a
-//! teardown says otherwise, the app calls this a clean-room panel.
+//! map's own ordering, not a trace of the board; a dump that disagrees is fixed by editing the
+//! map, never the renderer. Until a teardown says otherwise, the app calls this a clean-room
+//! panel.
 //!
 //! `frame_checksum()` is not here on purpose: it hashes the latch bytes, so repainting — a map
 //! edit, a palette change — never moves a pin.
 
-use crate::sm5a::Latch;
+/// A part's segment latch: the bytes the program writes, which are the picture.
+///
+/// The painter asks one question per pin and nothing else, so the SM5A's two backplane rows and
+/// the SM510's thirty-two LCD-RAM nibbles look the same from here (`03-game-and-watch.md` §5).
+pub trait Segments {
+    /// Whether `pin` is lit. A pin the part does not have, or a display the program switched
+    /// off, is never lit.
+    fn lit(&self, pin: u8) -> bool;
+}
 
 /// The canvas every single-screen model paints: 640×480 RGBA (`03-game-and-watch.md` §5).
 pub const SCREEN_WIDTH: u16 = 640;
 /// Rows on [`SCREEN_WIDTH`]'s canvas.
 pub const SCREEN_HEIGHT: u16 = 480;
-
-/// Segment groups on the part: nine nibbles per backplane row.
-pub const GROUPS: usize = 9;
-/// Segment pins on the part: nine groups of four, on each of two rows.
-pub const PINS: usize = GROUPS * 4 * 2;
+/// The canvas a dual-screen model paints: 480×720, the top glass above the bottom
+/// (`03-game-and-watch.md` §5).
+pub const DUAL_WIDTH: u16 = 480;
+/// Rows on [`DUAL_WIDTH`]'s canvas: two 480×360 glasses.
+pub const DUAL_HEIGHT: u16 = 720;
 
 /// The panel's palette: a dark red-black LCD, with a faint ghost where a segment is off.
 pub const BACKGROUND: [u8; 4] = [12, 10, 10, 0xff];
@@ -35,40 +44,22 @@ pub const OFF: [u8; 4] = [34, 24, 24, 0xff];
 /// A lit segment.
 pub const ON: [u8; 4] = [198, 42, 34, 0xff];
 
-/// One segment pin: a bit of one latch nibble, on one backplane row.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// One segment pin: one bit of the part's latch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Pin {
-    /// Output group, 0-8: which nibble of the row holds the bit.
-    pub group: u8,
-    /// Bit within that nibble, 0-3.
-    pub bit: u8,
-    /// Backplane row: 0 is H1 (the W latch), 1 is H2 (the W′ shift register).
-    pub common: u8,
+    /// The pin's index on the part, in the map's own order.
+    pub index: u8,
 }
 
 impl Pin {
-    /// The pin at `index` in the order the maps below use: group 0's four bits, then group 1's,
-    /// up to group 8, and the same again on H2.
+    /// The pin at `index` in the map order.
     pub const fn at(index: u8) -> Pin {
-        let per_row = (GROUPS * 4) as u8;
-        Pin {
-            group: (index % per_row) / 4,
-            bit: index % 4,
-            common: index / per_row,
-        }
+        Pin { index }
     }
 
-    /// Whether `latch` has this pin lit. A display the program switched off lights nothing.
-    pub fn lit(self, latch: &Latch) -> bool {
-        if !latch.on {
-            return false;
-        }
-        let row = if self.common == 0 {
-            &latch.h1
-        } else {
-            &latch.h2
-        };
-        row[self.group as usize] & (1 << self.bit) != 0
+    /// Whether `latch` has this pin lit.
+    pub fn lit(self, latch: &impl Segments) -> bool {
+        latch.lit(self.index)
     }
 }
 
@@ -200,7 +191,7 @@ impl Panel {
 ///
 /// Every segment is painted, lit or ghosted, so the canvas never depends on what was in `out`;
 /// two renders of the same latch are byte-identical.
-pub fn render(latch: &Latch, panel: &Panel, out: &mut [u8]) {
+pub fn render(latch: &impl Segments, panel: &Panel, out: &mut [u8]) {
     assert_eq!(
         out.len(),
         panel.rgba_bytes(),
@@ -259,7 +250,7 @@ fn fill_rect(out: &mut [u8], width: u16, height: u16, rect: Rect, colour: [u8; 4
 }
 
 /// Every panel this build draws, in the model table's order (`model::MODELS`).
-static PANELS: [&Panel; 5] = [&BALL, &FLAGMAN, &VERMIN, &FIRE, &JUDGE];
+static PANELS: [&Panel; 6] = [&BALL, &FLAGMAN, &VERMIN, &FIRE, &JUDGE, &DONKEY_KONG];
 
 /// The panel for a `gnw.model` settings id, if this build draws it.
 pub fn panel(id: &str) -> Option<&'static Panel> {
@@ -402,5 +393,63 @@ static JUDGE: Panel = Panel {
         Element::seg(120, 340, 26, 26, 32),
         Element::seg(120, 380, 26, 26, 33),
         Element::seg(120, 420, 26, 26, 34),
+    ],
+};
+
+/// Donkey Kong (DK-52): two glasses on one canvas, 480×720 — the upper screen across the top 360
+/// rows, the lower across the bottom 360 (`03-game-and-watch.md` §5, §9).
+///
+/// The two glasses are the reason this map is laid out the way it is: the top glass is wired to
+/// pins 0-63, the SM510's a-side columns, and the bottom glass to pins 64-127, the b-side. Nothing
+/// the top glass prints is on a pin the bottom glass shares, so the halves cannot smear into each
+/// other and each can be checked on its own — which is what `dk_two_panels_compose` does.
+static DONKEY_KONG: Panel = Panel {
+    id: "donkey-kong",
+    width: DUAL_WIDTH,
+    height: DUAL_HEIGHT,
+    elements: &[
+        // -- the top glass: score, Pauline, Donkey Kong, the barrels and three girders ---------
+        Element::digit(24, 20, 36, 56, 0),
+        Element::digit(68, 20, 36, 56, 7),
+        Element::digit(112, 20, 36, 56, 14),
+        Element::seg(196, 24, 36, 64, 21),  // Pauline
+        Element::seg(240, 24, 16, 16, 22),  // the heart she calls for
+        Element::seg(356, 28, 52, 40, 23),  // Donkey Kong's head
+        Element::seg(344, 76, 76, 52, 24),  // his chest
+        Element::seg(300, 84, 36, 16, 25),  // one arm
+        Element::seg(420, 84, 36, 16, 26),  // the other
+        Element::seg(100, 120, 24, 24, 27), // barrels on the top girder
+        Element::seg(150, 120, 24, 24, 28),
+        Element::seg(200, 120, 24, 24, 29),
+        Element::seg(250, 120, 24, 24, 30),
+        Element::seg(40, 150, 400, 14, 31), // girder one
+        Element::seg(140, 164, 18, 66, 32), // its ladders
+        Element::seg(300, 164, 18, 66, 33),
+        Element::seg(60, 230, 360, 14, 34), // girder two
+        Element::seg(200, 244, 18, 66, 35),
+        Element::seg(380, 244, 18, 66, 36),
+        Element::seg(40, 310, 400, 14, 37), // girder three
+        Element::seg(60, 330, 28, 24, 38),  // Mario, on the bottom of the top glass
+        Element::seg(420, 332, 40, 12, 39), // the hammer
+        // -- the bottom glass: level, the rivets, Mario and the fireballs ----------------------
+        Element::digit(24, 392, 36, 56, 64),
+        Element::seg(420, 392, 44, 28, 71), // Donkey Kong's hand, reaching down
+        Element::seg(420, 424, 28, 40, 72), // Mario, climbing
+        Element::seg(60, 430, 24, 24, 73),  // springs
+        Element::seg(180, 430, 24, 24, 74),
+        Element::seg(100, 458, 12, 12, 75), // the rivets to pull
+        Element::seg(200, 458, 12, 12, 76),
+        Element::seg(300, 458, 12, 12, 77),
+        Element::seg(400, 458, 12, 12, 78),
+        Element::seg(60, 470, 360, 12, 79), // the three bottom platforms
+        Element::seg(140, 482, 18, 78, 80),
+        Element::seg(300, 482, 18, 78, 81),
+        Element::seg(80, 560, 320, 12, 82),
+        Element::seg(200, 572, 18, 78, 83),
+        Element::seg(100, 520, 24, 24, 84), // a fireball on each platform
+        Element::seg(250, 610, 24, 24, 85),
+        Element::seg(60, 650, 360, 12, 86),
+        Element::seg(420, 660, 44, 24, 87), // his foot
+        Element::seg(60, 676, 48, 28, 88),  // the oil drum at the bottom left
     ],
 };

@@ -1,0 +1,686 @@
+// Ported from MAME (BSD-3-Clause), commit f34f02505e32c1993c6a782b6814232cbfc74e36; upstream path src/devices/cpu/sm510.
+// license:BSD-3-Clause
+// copyright-holders:hap
+//! The Sharp SM510: a 4-bit MCU with 2,048 or 4,096 bytes of program ROM, 128 nibbles of RAM, a
+//! two-level stack, a 12-bit program counter and a one-bit beeper pin (`03-game-and-watch.md` §2).
+//!
+//! This is a hand port of MAME's SM510 core — `sm510.cpp` with the base and opcode files it is
+//! built on — keeping the instruction table, the program-counter LFSR, the RAM addressing (BM/BL
+//! and the one-instruction BM high bit SBM sets), the long jump and call encodings and the LCD
+//! driver's row arithmetic. Three things differ, for the same reasons as the SM5A core:
+//!
+//! - There is no LCD timer and no divider timer. The divider advances with the machine cycles
+//!   this core runs (`tick`), not on a wall clock of its own.
+//! - The picture is not pushed out pin by pin: [`Sm510::latch`] copies the 32 LCD-RAM nibbles
+//!   (addresses 0x60-0x7f) and the display enable, and the renderer reads that.
+//! - The bs output — the bleeder/blink pins the L and FC registers drive — is not wired to any
+//!   panel in this build, so ATL and ATFC decode, cost their cycle and change nothing.
+//!
+//! Time: the same 32.768 kHz crystal as the SM5A, two crystal clocks to a machine cycle and 273
+//! cycles to a 60 Hz frame (`03-game-and-watch.md` §5).
+
+use crate::CLOCKS_PER_CYCLE;
+use crate::display::Segments;
+
+/// Program-ROM sizes an SM510 dump may be, in bytes (`03-game-and-watch.md` §3.1).
+pub const ROM_SIZES: [usize; 2] = [2048, 4096];
+/// The widest program ROM an SM510 dump may be: Donkey Kong is one of these.
+pub const ROM_BYTES: usize = 4096;
+/// RAM nibbles: eight banks of sixteen.
+pub const RAM_CELLS: usize = 128;
+/// Segment columns: 0x60-0x6f are the a-side sixteen, 0x70-0x7f the b-side sixteen.
+pub const COLUMNS: usize = 32;
+/// Segment pins on the part: every column's four commons.
+pub const PINS: usize = COLUMNS * 4;
+/// First LCD-RAM address; the sixteen nibbles from here are the a-side columns.
+pub const LCD_RAM: u8 = 0x60;
+/// Return addresses the stack holds.
+const STACK_LEVELS: usize = 2;
+
+/// The SM510's picture: its LCD RAM, one nibble per segment column with bit c the c-th common,
+/// and the display enable — BP bit 0, which BDC clears while the bleeder current is on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Latch {
+    /// One nibble per segment column: the a-side's sixteen, then the b-side's.
+    pub columns: [u8; COLUMNS],
+    /// False while the program has the display switched off; nothing lights.
+    pub on: bool,
+}
+
+impl Segments for Latch {
+    /// A pin is one bit of one column: column 0's four commons first, then column 1's.
+    fn lit(&self, pin: u8) -> bool {
+        if !self.on {
+            return false;
+        }
+        let column = pin as usize / 4;
+        let common = pin % 4;
+        column < COLUMNS && self.columns[column] >> common & 1 != 0
+    }
+}
+
+/// An SM510 and its program ROM.
+pub struct Sm510 {
+    rom: [u8; ROM_BYTES],
+    /// The image's size mask: a 2,048-byte dump is two pages, so its upper pages mirror them.
+    rom_mask: usize,
+    ram: [u8; RAM_CELLS],
+    pc: u16,
+    prev_pc: u16,
+    op: u16,
+    prev_op: u16,
+    param: u8,
+    acc: u8,
+    bl: u8,
+    bm: u8,
+    bmask: u8,
+    c: u8,
+    skip: bool,
+    w: u8,
+    r: u8,
+    r_out: u8,
+    bp: u8,
+    bc: bool,
+    stack: [u16; STACK_LEVELS],
+    div: u16,
+    gamma: u8,
+    k: u8,
+    ba: bool,
+    b: bool,
+    ext_wakeup: bool,
+    halt: bool,
+    illegal: u32,
+}
+
+impl Sm510 {
+    /// A powered-on SM510 running `rom`, which must be one 2,048- or 4,096-byte dump.
+    pub fn new(rom: &[u8]) -> Result<Sm510, String> {
+        if !ROM_SIZES.contains(&rom.len()) {
+            return Err(format!(
+                "an SM510 dump is 2,048 or 4,096 bytes, this one is {}",
+                rom.len()
+            ));
+        }
+        let mut core = Sm510 {
+            rom: [0; ROM_BYTES],
+            rom_mask: rom.len() - 1,
+            ram: [0; RAM_CELLS],
+            pc: 0,
+            prev_pc: 0,
+            op: 0,
+            prev_op: 0,
+            param: 0,
+            acc: 0,
+            bl: 0,
+            bm: 0,
+            bmask: 0,
+            c: 0,
+            skip: false,
+            w: 0,
+            r: 0,
+            r_out: 0,
+            bp: 0,
+            bc: false,
+            stack: [0; STACK_LEVELS],
+            div: 0,
+            gamma: 0,
+            k: 0,
+            ba: false,
+            b: false,
+            ext_wakeup: false,
+            halt: false,
+            illegal: 0,
+        };
+        core.rom[..rom.len()].copy_from_slice(rom);
+        core.reset();
+        Ok(core)
+    }
+
+    /// The ACL pin (`03-game-and-watch.md` §4): the reset button, not a pad key. The program
+    /// counter starts at the part's reset vector, 0xdc0, and the LCD comes up switched on.
+    pub fn reset(&mut self) {
+        self.skip = false;
+        self.halt = false;
+        self.bmask = 0;
+        self.op = 0;
+        self.prev_op = 0;
+        self.reset_vector();
+        self.prev_pc = self.pc;
+        // The LCD starts on: BP = 1, the bleeder off, the R pins low.
+        self.bp = 1;
+        self.bc = false;
+        self.r = 0;
+        self.r_out = 0;
+    }
+
+    /// Runs until at least `cycles` machine cycles are spent and returns how many it spent: the
+    /// last instruction is never cut in half, so it can run one cycle past the budget.
+    pub fn run_cycles(&mut self, cycles: u32) -> u32 {
+        let mut spent = 0;
+        while spent < cycles {
+            if self.halt {
+                // Halted, the crystal still runs: the divider keeps counting, and the 1 Hz 1S
+                // edge or a key press wakes the MCU.
+                self.tick(1);
+                spent += 1;
+                if self.ext_wakeup || self.gamma != 0 {
+                    self.interrupt();
+                }
+                continue;
+            }
+            let cost = self.step();
+            self.tick(cost);
+            spent += cost;
+        }
+        spent
+    }
+
+    /// Fetches and runs one instruction, returning the machine cycles it cost.
+    fn step(&mut self) -> u32 {
+        self.prev_op = self.op;
+        self.prev_pc = self.pc;
+        self.op = self.rom_read(self.pc) as u16;
+        self.increment_pc();
+        let mut cost = 1;
+        // LBL and every 0x7x long jump or call carry a second byte.
+        if self.op == 0x5f || (self.op & 0xf0) == 0x70 {
+            cost += 1;
+            self.param = self.rom_read(self.pc);
+            self.increment_pc();
+        }
+        if self.skip {
+            self.skip = false;
+            self.op = 0; // a skipped opcode executes as SKIP
+        } else {
+            cost += self.execute_one();
+        }
+        cost
+    }
+
+    /// The SM510's instruction table, flattened: every opcode decodes, and the ones the part
+    /// does not have count as illegal. Returns the extra cycles the instruction costs beyond
+    /// its fetch: only TM, which reads a pointer byte from page 0.
+    fn execute_one(&mut self) -> u32 {
+        let mut cost = 0;
+        match self.op as u8 {
+            0x00 => {} // SKIP
+            0x01 => self.op_atbp(),
+            0x02 => {} // SBM: the BM high bit is applied below, for this instruction only
+            0x03 => self.op_atpl(),
+            0x04..=0x07 => self.op_rm(),
+            0x08 => self.op_add(),
+            0x09 => self.op_add11(),
+            0x0a => self.op_coma(),
+            0x0b => self.op_exbla(),
+            0x0c..=0x0f => self.op_sm(),
+            0x10..=0x13 => self.op_exc(),
+            0x14..=0x17 => self.op_exci(),
+            0x18..=0x1b => self.op_lda(),
+            0x1c..=0x1f => self.op_excd(),
+            0x20..=0x2f => self.op_lax(),
+            0x30..=0x3f => self.op_adx(),
+            0x40..=0x4f => self.op_lb(),
+            0x51 => self.op_tb(),
+            0x52 => self.op_tc(),
+            0x53 => self.op_tam(),
+            0x54..=0x57 => self.op_tmi(),
+            0x58 => self.op_tis(),
+            0x59 => {} // ATL: the bs output, which no panel in this build wires
+            0x5a => self.op_ta0(),
+            0x5b => self.op_tabl(),
+            0x5d => self.op_cend(),
+            0x5e => self.op_tal(),
+            0x5f => self.op_lbl(),
+            0x60 => {} // ATFC: the bs output's second register, likewise unwired
+            0x61 => self.op_atr(),
+            0x62 => self.op_wr(),
+            0x63 => self.op_ws(),
+            0x64 => self.op_incb(),
+            0x65 => self.op_idiv(),
+            0x66 => self.op_rc(),
+            0x67 => self.op_sc(),
+            0x68 => self.op_tf1(),
+            0x69 => self.op_tf4(),
+            0x6a => self.op_kta(),
+            0x6b => self.op_rot(),
+            0x6c => self.op_decb(),
+            0x6d => self.op_bdc(),
+            0x6e => self.op_rtn0(),
+            0x6f => self.op_rtn1(),
+            0x70..=0x7b => self.op_tl(),
+            0x7c..=0x7f => self.op_tml(),
+            0x80..=0xbf => self.op_t(),
+            0xc0..=0xff => {
+                cost += 1;
+                self.op_tm();
+            }
+            // 0x50, 0x59, 0x5c, 0x60: the part has no such instruction.
+            _ => self.op_illegal(),
+        }
+        // BM's high bit is only valid for one instruction, and SBM is the instruction that arms
+        // it (`03-game-and-watch.md` §2: eight RAM banks).
+        self.bmask = if self.op == 0x02 { 0x40 } else { 0 };
+        cost
+    }
+
+    // -- buses and time ---------------------------------------------------------------------
+
+    /// A program byte as the image holds it; reads past its end wrap to its start.
+    fn rom_read(&self, addr: u16) -> u8 {
+        self.rom[addr as usize & self.rom_mask]
+    }
+
+    /// A program byte as the CPU reads it, mirrors included.
+    pub fn rom(&self, addr: u16) -> u8 {
+        self.rom_read(addr)
+    }
+
+    /// The RAM cell the address register selects: BM's three bits are the bank, BL the row.
+    fn ram_index(&self) -> usize {
+        (self.bmask | (self.bm << 4) | self.bl) as usize & (RAM_CELLS - 1)
+    }
+
+    /// The four bits of RAM an address selects.
+    pub fn ram(&self, addr: u8) -> u8 {
+        self.ram[addr as usize & (RAM_CELLS - 1)]
+    }
+
+    /// Writes four bits of RAM, for a state load or a test setup.
+    pub fn write_ram(&mut self, addr: u8, value: u8) {
+        self.ram[addr as usize & (RAM_CELLS - 1)] = value & 0xf;
+    }
+
+    fn tick(&mut self, cycles: u32) {
+        // The divider counts crystal clocks, two per machine cycle, and wraps once a second.
+        for _ in 0..cycles * CLOCKS_PER_CYCLE {
+            self.div = (self.div + 1) & 0x7fff;
+            if self.div == 0 {
+                self.gamma |= 1;
+            }
+        }
+    }
+
+    fn interrupt(&mut self) {
+        self.halt = false;
+        self.wakeup_vector();
+    }
+
+    fn reset_vector(&mut self) {
+        self.do_branch(3, 7, 0);
+    }
+
+    fn wakeup_vector(&mut self) {
+        self.do_branch(1, 0, 0);
+    }
+
+    // -- registers --------------------------------------------------------------------------
+
+    fn increment_pc(&mut self) {
+        // PL, the low six bits, is the same linear-feedback shift register the SM5A uses; PU and
+        // PM are the two high fields and are untouched here, so 0x3f is never visited.
+        const PAGE: u16 = 0x3f;
+        let feed = if ((self.pc >> 1) ^ self.pc) & 1 != 0 {
+            0
+        } else {
+            (PAGE >> 1) ^ PAGE
+        };
+        self.pc = feed | ((self.pc >> 1) & (PAGE >> 1)) | (self.pc & !PAGE);
+    }
+
+    /// A 12-bit address from a page (PU), a 0x40 slot (PM) and the within-slot bits (PL).
+    fn do_branch(&mut self, pu: u8, pm: u8, pl: u8) {
+        self.pc = ((pu as u16) << 10 | ((pm as u16) << 6 & 0x3c0) | (pl as u16 & 0x3f)) & 0xfff;
+    }
+
+    fn push_stack(&mut self) {
+        for level in (1..STACK_LEVELS).rev() {
+            self.stack[level] = self.stack[level - 1];
+        }
+        self.stack[0] = self.pc;
+    }
+
+    fn pop_stack(&mut self) {
+        self.pc = self.stack[0] & 0xfff;
+        for level in 0..STACK_LEVELS - 1 {
+            self.stack[level] = self.stack[level + 1];
+        }
+    }
+
+    fn ram_r(&self) -> u8 {
+        self.ram[self.ram_index()] & 0xf
+    }
+
+    fn ram_w(&mut self, data: u8) {
+        let at = self.ram_index();
+        self.ram[at] = data & 0xf;
+    }
+
+    fn bitmask(&self) -> u8 {
+        1 << (self.op as u8 & 3)
+    }
+
+    /// The R pins are direct outputs on this part: R1 and R2 follow ACC, not the divider.
+    fn clock_melody(&mut self) {
+        self.r_out = self.r & 3;
+    }
+
+    // -- RAM address instructions -----------------------------------------------------------
+
+    fn op_lb(&mut self) {
+        // LB x: load part of the RAM address register, keeping BM's high bit.
+        let op = self.op as u8;
+        self.bm = (self.bm & 4) | (op & 3);
+        self.bl = (op >> 2 & 3) | if op & 0xc != 0 { 0xc } else { 0 };
+    }
+
+    fn op_lbl(&mut self) {
+        // LBL xy: load the whole RAM address register from the immediate byte.
+        self.bl = self.param & 0xf;
+        self.bm = (self.param & 0x7f) >> 4;
+    }
+
+    fn op_exbla(&mut self) {
+        std::mem::swap(&mut self.acc, &mut self.bl);
+    }
+
+    fn op_incb(&mut self) {
+        // INCB: the SM510 skips when BL wraps past 0xf, not past 7 as the SM5A does.
+        self.bl = (self.bl + 1) & 0xf;
+        self.skip = self.bl == 0;
+    }
+
+    fn op_decb(&mut self) {
+        self.bl = (self.bl.wrapping_sub(1)) & 0xf;
+        self.skip = self.bl == 0xf;
+    }
+
+    // -- ROM address instructions -----------------------------------------------------------
+
+    fn op_atpl(&mut self) {
+        // ATPL: load the low nibble of the program counter from ACC.
+        self.pc = (self.prev_pc & !0xf) | self.acc as u16;
+    }
+
+    fn op_t(&mut self) {
+        // T x: jump within the current 0x40 slot — the SM5A's TR, without a page register.
+        self.pc = (self.pc & !0x3f) | (self.op & 0x3f);
+    }
+
+    fn op_tl(&mut self) {
+        // TL xyz: long jump; the page is the parameter's top two bits.
+        self.do_branch(self.param >> 6 & 3, self.op as u8 & 0xf, self.param & 0x3f);
+    }
+
+    fn op_tml(&mut self) {
+        // TML xyz: long call, with only two page bits from the opcode.
+        self.push_stack();
+        self.do_branch(self.param >> 6 & 3, self.op as u8 & 3, self.param & 0x3f);
+    }
+
+    fn op_tm(&mut self) {
+        // TM x: indirect call; the pointer is a byte in page 0, at the opcode's low six bits.
+        self.push_stack();
+        let pointer = self.rom_read(self.op & 0x3f);
+        self.do_branch(pointer >> 6 & 3, 4, pointer & 0x3f);
+    }
+
+    fn op_rtn0(&mut self) {
+        self.pop_stack();
+    }
+
+    fn op_rtn1(&mut self) {
+        self.pop_stack();
+        self.skip = true;
+    }
+
+    // -- data transfer ----------------------------------------------------------------------
+
+    fn op_exc(&mut self) {
+        let acc = self.acc;
+        self.acc = self.ram_r();
+        self.ram_w(acc);
+        self.bm ^= self.op as u8 & 3;
+    }
+
+    fn op_exci(&mut self) {
+        self.op_exc();
+        self.op_incb();
+    }
+
+    fn op_excd(&mut self) {
+        self.op_exc();
+        self.op_decb();
+    }
+
+    fn op_lda(&mut self) {
+        self.acc = self.ram_r();
+        self.bm ^= self.op as u8 & 3;
+    }
+
+    fn op_lax(&mut self) {
+        // Two LAX in a row are one: the second of a pair is a no-op.
+        if (self.op & !0xf) != (self.prev_op & !0xf) {
+            self.acc = self.op as u8 & 0xf;
+        }
+    }
+
+    // -- LCD registers ----------------------------------------------------------------------
+
+    fn op_atbp(&mut self) {
+        self.bp = self.acc;
+    }
+
+    fn op_bdc(&mut self) {
+        // BDC: the bleeder current follows the carry.
+        self.bc = self.c != 0;
+    }
+
+    fn op_wr(&mut self) {
+        // WR: shift a zero into the S latch.
+        self.w <<= 1;
+    }
+
+    fn op_ws(&mut self) {
+        // WS: shift a one into the S latch.
+        self.w = self.w << 1 | 1;
+    }
+
+    // -- I/O --------------------------------------------------------------------------------
+
+    fn op_kta(&mut self) {
+        self.acc = self.k & 0xf;
+    }
+
+    fn op_atr(&mut self) {
+        self.r = self.acc;
+        self.clock_melody();
+    }
+
+    fn op_tb(&mut self) {
+        self.skip = self.b;
+    }
+
+    fn op_tal(&mut self) {
+        self.skip = self.ba;
+    }
+
+    // -- arithmetic -------------------------------------------------------------------------
+
+    fn op_add(&mut self) {
+        self.acc = (self.acc + self.ram_r()) & 0xf;
+    }
+
+    fn op_add11(&mut self) {
+        // ADD11: add RAM and the carry in, carry out, skip on carry.
+        self.acc += self.ram_r() + self.c;
+        self.c = (self.acc >> 4) & 1;
+        self.skip = self.c == 1;
+        self.acc &= 0xf;
+    }
+
+    fn op_adx(&mut self) {
+        // ADX x: add an immediate; x = 10 never skips, even when it carries.
+        let x = self.op as u8 & 0xf;
+        self.acc += x;
+        self.skip = x != 10 && (self.acc & 0x10) != 0;
+        self.acc &= 0xf;
+    }
+
+    fn op_coma(&mut self) {
+        self.acc ^= 0xf;
+    }
+
+    fn op_rot(&mut self) {
+        // ROT: rotate ACC right through the carry; the SM5A has no equivalent.
+        let out = self.acc & 1;
+        self.acc = (self.acc >> 1) | (self.c << 3);
+        self.c = out;
+    }
+
+    fn op_rc(&mut self) {
+        self.c = 0;
+    }
+
+    fn op_sc(&mut self) {
+        self.c = 1;
+    }
+
+    // -- tests and bit manipulation ---------------------------------------------------------
+
+    fn op_tc(&mut self) {
+        self.skip = self.c == 0;
+    }
+
+    fn op_tam(&mut self) {
+        self.skip = self.acc == self.ram_r();
+    }
+
+    fn op_tmi(&mut self) {
+        self.skip = (self.ram_r() & self.bitmask()) != 0;
+    }
+
+    fn op_ta0(&mut self) {
+        self.skip = self.acc == 0;
+    }
+
+    fn op_tabl(&mut self) {
+        self.skip = self.acc == self.bl;
+    }
+
+    fn op_tis(&mut self) {
+        self.skip = self.gamma == 0;
+        self.gamma = 0;
+    }
+
+    fn op_tf1(&mut self) {
+        // TF1: skip while the divider's bit 14 is set.
+        self.skip = (self.div & 0x4000) != 0;
+    }
+
+    fn op_tf4(&mut self) {
+        // TF4: skip while the divider's bit 11 is set.
+        self.skip = (self.div & 0x0800) != 0;
+    }
+
+    fn op_rm(&mut self) {
+        let bit = self.bitmask();
+        self.ram_w(self.ram_r() & !bit);
+    }
+
+    fn op_sm(&mut self) {
+        let bit = self.bitmask();
+        self.ram_w(self.ram_r() | bit);
+    }
+
+    // -- time -------------------------------------------------------------------------------
+
+    fn op_idiv(&mut self) {
+        self.div = 0;
+    }
+
+    fn op_cend(&mut self) {
+        self.halt = true;
+    }
+
+    fn op_illegal(&mut self) {
+        // MAME logs and carries on; we count, so a bad dump shows up in the status line.
+        self.illegal += 1;
+    }
+
+    // -- what the rest of the crate reads ---------------------------------------------------
+
+    /// The program counter.
+    pub fn pc(&self) -> u16 {
+        self.pc
+    }
+
+    /// The accumulator.
+    pub fn acc(&self) -> u8 {
+        self.acc
+    }
+
+    /// The carry flag.
+    pub fn carry(&self) -> u8 {
+        self.c
+    }
+
+    /// The RAM address register's low nibble.
+    pub fn bl(&self) -> u8 {
+        self.bl
+    }
+
+    /// The RAM address register's bank bits.
+    pub fn bm(&self) -> u8 {
+        self.bm
+    }
+
+    /// The S latch, the last four strobes the program shifted out.
+    pub fn w(&self) -> u8 {
+        self.w
+    }
+
+    /// True after CEND, until a key press or the 1 Hz edge wakes the MCU.
+    pub fn halted(&self) -> bool {
+        self.halt
+    }
+
+    /// The divider's low fifteen bits.
+    pub fn divider(&self) -> u16 {
+        self.div
+    }
+
+    /// The R pins, as the part drives them.
+    pub fn r_out(&self) -> u8 {
+        self.r_out
+    }
+
+    /// The piezo line: R1, high when the pin is high.
+    pub fn beeper(&self) -> bool {
+        self.r_out & 1 != 0
+    }
+
+    /// The number of opcodes the core did not recognise; zero for a good dump.
+    pub fn illegal_ops(&self) -> u32 {
+        self.illegal
+    }
+
+    /// The LCD latch as it stands, which is the picture: the 32 LCD-RAM nibbles and the display
+    /// enable.
+    pub fn latch(&self) -> Latch {
+        let mut columns = [0u8; COLUMNS];
+        columns.copy_from_slice(&self.ram[LCD_RAM as usize..LCD_RAM as usize + COLUMNS]);
+        Latch {
+            columns,
+            on: !self.bc && self.bp & 1 != 0,
+        }
+    }
+
+    /// Sets the raw input pins: K1-K4 as a nibble, and the Alpha and Beta lines. Any pressed key
+    /// wakes the MCU from halt, the way the part's K inputs do (`03-game-and-watch.md` §4).
+    pub fn set_inputs(&mut self, k: u8, ba: bool, b: bool) {
+        self.k = k & 0xf;
+        self.ba = ba;
+        self.b = b;
+        self.ext_wakeup = self.k != 0 || ba || b;
+    }
+}

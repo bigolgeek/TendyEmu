@@ -12,8 +12,10 @@
 
 use std::time::{Duration, Instant};
 
-use tendy_gnw::display::{self, GROUPS};
-use tendy_gnw::sm5a::{CLOCK_HZ, CLOCKS_PER_CYCLE, CYCLES_PER_FRAME, ROM_BYTES, Sm5a};
+use tendy_gnw::display::{self, DUAL_HEIGHT, DUAL_WIDTH};
+use tendy_gnw::sm5a::{GROUPS, ROM_BYTES, Sm5a};
+use tendy_gnw::sm510;
+use tendy_gnw::{CLOCK_HZ, CLOCKS_PER_CYCLE, CYCLES_PER_FRAME};
 
 /// 60 Hz frames in ten seconds of console time.
 const TEN_SECONDS: u32 = 600;
@@ -92,5 +94,66 @@ fn the_painter_draws_a_canvas_in_a_millisecond() {
     assert!(
         per_frame < Duration::from_millis(1),
         "a canvas took {per_frame:?}, over the millisecond the spec allows"
+    );
+}
+
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "§10's figures are release-profile; the gate runs --release"
+)]
+fn the_sm510_runs_a_hundred_times_real_time() {
+    // The same hundred seconds of MCU time as the SM5A test above, on the other part, from a
+    // 4 KiB dump of SKIP: the keyboard decoder is twice as wide, the stack one level deeper.
+    let mut core = sm510::Sm510::new(&[0u8; sm510::ROM_BYTES]).expect("a 4,096-byte dump");
+    let cycles = 100 * CLOCK_HZ / CLOCKS_PER_CYCLE;
+    let started = Instant::now();
+    let ran = core.run_cycles(cycles);
+    let elapsed = started.elapsed();
+    println!("CPU (SM510): {ran} cycles in {elapsed:?}, target under 1 s");
+    assert_eq!(ran, cycles);
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "3.3 M clocks took {elapsed:?}, over the second the spec allows"
+    );
+}
+
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "§10's figures are release-profile; the gate runs --release"
+)]
+fn the_dual_panel_draws_a_canvas_in_a_millisecond() {
+    // Donkey Kong's glass is 480×720, 1.7 times the single-screen canvas, and every segment lit
+    // is the worst case. The millisecond is §10's figure for the smaller canvas; if this ever
+    // trips, the painter, not the machine, is the problem.
+    let panel = display::panel("donkey-kong").expect("Donkey Kong's panel");
+    let latch = sm510::Latch {
+        columns: [0xf; sm510::COLUMNS],
+        on: true,
+    };
+    let mut canvas = vec![0u8; panel.rgba_bytes()];
+
+    for _ in 0..10 {
+        display::render(&latch, panel, &mut canvas);
+    }
+
+    // The gate runs the perf tests side by side, so a mean over one batch is partly the CPU
+    // tests' cost. Contention only ever adds time, so the fastest of several batches is the
+    // painter's own cost.
+    const BATCH: u32 = 20;
+    let mut fastest = Duration::MAX;
+    for _ in 0..5 {
+        let started = Instant::now();
+        for _ in 0..BATCH {
+            display::render(&latch, panel, &mut canvas);
+        }
+        fastest = fastest.min(started.elapsed());
+    }
+    let per_frame = fastest / BATCH;
+    println!("renderer: {DUAL_WIDTH}×{DUAL_HEIGHT} in {per_frame:?} a frame, target under 1 ms");
+    assert!(
+        per_frame < Duration::from_millis(1),
+        "the dual canvas took {per_frame:?}, over the millisecond the spec allows"
     );
 }

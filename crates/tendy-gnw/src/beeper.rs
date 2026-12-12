@@ -1,7 +1,7 @@
 //! The one-bit beeper (`03-game-and-watch.md` §5). The SM5A's R1 pin drives a piezo, and the
 //! program makes each tone by toggling that pin; there is nothing else to mix.
 
-use crate::sm5a::CLOCK_HZ;
+use crate::CLOCK_HZ;
 
 /// The pin held for a stretch of crystal clocks, sampled at the output rate. Samples are mono and
 /// centred on zero, so a square wave has no DC offset to thump the speaker with.
