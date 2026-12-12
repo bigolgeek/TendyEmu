@@ -1,0 +1,8 @@
+[package]
+name = "tendy-gnw"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# No dependencies yet: S1 is the device table. The SM5A core (S2) adds `tendy-core` for `Frame`,
+# `Buttons` and `Machine` (`03-game-and-watch.md` §2).

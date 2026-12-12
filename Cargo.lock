@@ -1010,6 +1010,7 @@ version = "0.3.0"
 dependencies = [
  "sevenz-rust2",
  "tendy-core",
+ "tendy-gnw",
  "tendy-n64",
  "tendy-snes",
  "zip",
@@ -1030,6 +1031,10 @@ dependencies = [
  "tendy-core",
  "tendy-gb",
 ]
+
+[[package]]
+name = "tendy-gnw"
+version = "0.3.0"
 
 [[package]]
 name = "tendy-n64"
