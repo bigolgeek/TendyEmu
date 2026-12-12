@@ -4,6 +4,9 @@
 //! measured (`vendor/README.md` records it, its licence and every edit). This crate is the
 //! boundary: nothing outside may name a gecko type, and the app sees only `GcMachine`.
 
+mod boot;
 pub mod machine;
+#[cfg(test)]
+mod synth;
 
-pub use machine::{Cpu, PICTURE_HEIGHT, PICTURE_WIDTH};
+pub use machine::{Cpu, GcMachine, PICTURE_HEIGHT, PICTURE_WIDTH};
