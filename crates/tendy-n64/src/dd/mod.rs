@@ -17,6 +17,8 @@
 //! The geometry and the system area are the 64DD wiki's (Disk Specification, System Area, Disk
 //! Format (SDK)); the three containers are written here from that documentation.
 
+pub mod drive;
+
 use tendy_core::DiskFormat;
 
 /// How many blocks the drive addresses: 2,158 tracks of two.
@@ -357,6 +359,7 @@ pub fn retail_offsets(disk_type: u8) -> Option<Vec<usize>> {
 }
 
 /// A 64DD disk, held as a retail dump whatever container it came in.
+#[derive(Clone)]
 pub struct Disk {
     image: Vec<u8>,
     format: DiskFormat,
@@ -494,6 +497,14 @@ impl Disk {
     /// One block's length.
     pub fn block_len(&self, lba: usize) -> Option<usize> {
         block_len(self.system.disk_type, lba)
+    }
+
+    /// One block's bytes, to write into. The drive is what refuses a ROM-area write (`§4.4`);
+    /// this is the RAM area's store.
+    pub fn block_mut(&mut self, lba: usize) -> Option<&mut [u8]> {
+        let len = block_len(self.system.disk_type, lba)?;
+        let at = retail_offset(self.system.disk_type, lba)?;
+        self.image.get_mut(at..at + len)
     }
 
     /// The disk in a MAME image's layout: physical order, defect and spare tracks zero.

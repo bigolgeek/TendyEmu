@@ -6,6 +6,8 @@ use crate::cpu::Caches;
 use crate::cpu::cache::{
     D_FILL, D_LINE_SHIFT, I_FILL, I_LINE_SHIFT, RDRAM_CACHEABLE_END, RDRAM_LATENCY,
 };
+use crate::dd::Disk as DdDisk;
+use crate::dd::drive::Drive;
 use crate::mi::Mi;
 use crate::pi::{CART_DOM2_END, CART_DOM2_START, CART_ROM_END, CART_ROM_START, Pi};
 use crate::pif::{PIF_RAM_SIZE, PIF_ROM_START, Pif};
@@ -21,6 +23,12 @@ use crate::vi::{TvStandard, Vi};
 const SP_DMEM_START: u32 = 0x0400_0000;
 const SP_IMEM_START: u32 = 0x0400_1000;
 const PIF_RAM_START: u32 = 0x1FC0_07C0;
+
+/// The 64DD ASIC's address space (`01-addons.md` §4.3): its C2 buffer, its sector buffer, its
+/// register block and the sequencer RAM, in that order.  The IPL ROM window above it is the boot
+/// slice's, not the drive's.
+const DD_START: u32 = 0x0500_0000;
+const DD_END: u32 = 0x0500_05BF;
 
 /// PClocks one CPU access to an RCP register takes, the instruction's own clock included
 /// (N64brew, "Memory map", § Range `0x0400'0000 - 0x04FF'FFFF`: "in general for standard
@@ -122,6 +130,9 @@ pub struct N64Bus {
     pub si: Si,
     pub pif: Pif,
     pub save: CartSave,
+    /// A 64DD, when one is fitted to the expansion port. Absent — the default — the bus keeps the
+    /// N64's own behaviour bit for bit: the drive is the only state the attachment adds.
+    pub dd: Option<Drive>,
     pub rom: Vec<u8>,
     /// VR4300 primary caches.  They live with the bus because the bus is where the
     /// non-CPU RCP masters that force coherency live (see [`N64Bus::sync_caches`]).
@@ -155,6 +166,7 @@ impl N64Bus {
             si: Si::new(),
             pif: Pif::new(),
             save: CartSave::new(),
+            dd: None,
             rom,
             caches: Caches::new(),
             refresh: Refresh::new(),
@@ -176,6 +188,18 @@ impl N64Bus {
         for (i, &w) in words.iter().enumerate() {
             self.write_u32(paddr.wrapping_add((i as u32) * 4), w);
         }
+    }
+
+    /// Fits a 64DD to the expansion port, with `disk` in its slot (`None` is a drive with no disk).
+    /// The drive answers `0x0500_0000..=0x0500_05BF` and keeps its own clock; a bus without one is
+    /// untouched, so every N64 game runs exactly as it did before the drive existed.
+    pub fn attach_drive(&mut self, disk: Option<DdDisk>) {
+        self.dd = Some(Drive::new(disk));
+    }
+
+    /// Removes the 64DD, if one is fitted, and its registers with it.
+    pub fn detach_drive(&mut self) {
+        self.dd = None;
     }
 
     /// Minimum CPU cycles until any non-RSP peripheral (`VI`, `AI`, `PI`, `SI`, `RDP`) can raise
@@ -231,6 +255,9 @@ impl N64Bus {
         self.rsp
             .tick(cycles, &mut self.rdram, &mut self.rdp, &mut self.mi);
         self.rdp.tick(cycles, &mut self.mi);
+        if let Some(drive) = self.dd.as_mut() {
+            drive.tick(cycles);
+        }
     }
 
     /// Advances the RI auto-refresh phase alone. The phase decides whether a cache fill is
@@ -373,6 +400,22 @@ impl N64Bus {
                 let word = self.read_mmio_u32(paddr);
                 ((word >> (24 - 8 * (paddr & 3))) & 0xFF) as u8
             }
+            0x0500_0000..=0x0500_05BF if self.dd.is_some() => {
+                // The drive's own memories and registers: a byte of a buffer, or a byte of the
+                // halfword a register reads as.
+                let drive = self.dd.as_mut().expect("the arm's guard");
+                match drive.read_buffer_byte(paddr) {
+                    Some(value) => value,
+                    None => {
+                        let half = drive.read_half(paddr & !1);
+                        if paddr & 1 == 0 {
+                            (half >> 8) as u8
+                        } else {
+                            half as u8
+                        }
+                    }
+                }
+            }
             0x0500_0000..=0x07FF_FFFF | 0x1FD0_0000..=0x7FFF_FFFF => {
                 let word = Pi::open_bus_u32(paddr);
                 ((word >> (24 - 8 * (paddr & 3))) & 0xFF) as u8
@@ -446,6 +489,32 @@ impl N64Bus {
         self.pi.io_busy = true;
         self.pi.io_cycles_remaining = dom.single_access_cpu_cycles();
         true
+    }
+
+    /// A byte written to the drive's address space: one of the two buffers takes it, and a
+    /// register does not — the host writes a register as a halfword or a word, and a single byte
+    /// of one has no meaning the ASIC decodes.
+    fn write_dd_byte(&mut self, paddr: u32, val: u8) {
+        if let Some(drive) = self.dd.as_mut() {
+            drive.write_buffer_byte(paddr, val);
+        }
+    }
+
+    /// A word written to the drive's address space: four bytes into a buffer, or the word's halves
+    /// into the 16-bit registers they name.  Each register sits in the high halfword of a 32-bit
+    /// word and the low halfword is not decoded (`n64brew`, "64DD/Interface").
+    fn write_dd_word(&mut self, paddr: u32, val: u32) {
+        let Some(drive) = self.dd.as_mut() else {
+            return;
+        };
+        if drive.write_buffer_byte(paddr, (val >> 24) as u8) {
+            for (i, &byte) in val.to_be_bytes()[1..].iter().enumerate() {
+                drive.write_buffer_byte(paddr.wrapping_add(1 + i as u32), byte);
+            }
+            return;
+        }
+        drive.write_half(paddr, (val >> 16) as u16);
+        drive.write_half(paddr.wrapping_add(2), val as u16);
     }
 
     #[inline]
@@ -551,6 +620,10 @@ impl Bus for N64Bus {
         if !self.begin_pi_write(paddr, word) {
             return;
         }
+        if self.dd.is_some() && (DD_START..=DD_END).contains(&paddr) {
+            self.write_dd_byte(paddr, val);
+            return;
+        }
         self.charge_rcp_mem_stall(paddr);
         self.write_byte_non_rdram(paddr, val);
     }
@@ -568,6 +641,17 @@ impl Bus for N64Bus {
             return;
         }
         if !self.begin_pi_write(paddr, word) {
+            return;
+        }
+        if self.dd.is_some() && (DD_START..=DD_END).contains(&paddr) {
+            if let Some(drive) = self.dd.as_mut() {
+                if drive.write_buffer_byte(paddr, (val >> 8) as u8) {
+                    drive.write_buffer_byte(paddr.wrapping_add(1), val as u8);
+                } else {
+                    // A halfword write at a register's address is the register's own value.
+                    drive.write_half(paddr, val);
+                }
+            }
             return;
         }
         self.charge_rcp_mem_stall(paddr);
@@ -589,6 +673,10 @@ impl Bus for N64Bus {
         if !self.begin_pi_write(paddr, val) {
             return;
         }
+        if self.dd.is_some() && (DD_START..=DD_END).contains(&paddr) {
+            self.write_dd_word(paddr, val);
+            return;
+        }
         self.charge_rcp_mem_stall(paddr);
         for (i, &b) in val.to_be_bytes().iter().enumerate() {
             self.write_byte_non_rdram(paddr.wrapping_add(i as u32), b);
@@ -607,6 +695,11 @@ impl Bus for N64Bus {
             return;
         }
         if !self.begin_pi_write(paddr, hi) {
+            return;
+        }
+        if self.dd.is_some() && (DD_START..=DD_END).contains(&paddr) {
+            self.write_dd_word(paddr, hi);
+            self.write_dd_word(paddr.wrapping_add(4), val as u32);
             return;
         }
         self.charge_rcp_mem_stall(paddr);
