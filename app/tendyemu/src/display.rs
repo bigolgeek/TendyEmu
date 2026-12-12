@@ -11,7 +11,7 @@
 //! pixels so the bars are whatever the remainder is. The `4:3` aspect is the NES front end's
 //! rule — the console was made for a television, and the NES offered the choice.
 
-use tendy_core::SystemKind;
+use tendy_core::{Stereo, SystemKind};
 
 use crate::app::App;
 use crate::config;
@@ -64,10 +64,15 @@ impl Picture {
         height: 224,
     };
     /// A Game & Watch's single 640x480 two-colour LCD picture; the dual-panel models compose
-    /// 480x720 in F3.
+    /// 480x720, top panel above bottom (03 §5).
     pub const GAME_AND_WATCH: Picture = Picture {
         width: 640,
         height: 480,
+    };
+    /// A dual-panel Game & Watch's picture: Donkey Kong's two 240x360 panels, one above the other.
+    pub const GAME_AND_WATCH_DUAL: Picture = Picture {
+        width: 480,
+        height: 720,
     };
     /// The Pokemon Mini's 96x64 at 3x.
     pub const POKEMON_MINI: Picture = Picture {
@@ -78,6 +83,11 @@ impl Picture {
     pub const NDS: Picture = Picture {
         width: 256,
         height: 384,
+    };
+    /// One DS panel: the top and the bottom are both 256x192, 4:3, square pixels (05 §6.2).
+    pub const DS_PANEL: Picture = Picture {
+        width: 256,
+        height: 192,
     };
     /// The GameCube's NTSC EFB readback; PAL's 640x576 is scaled by the app in F3.
     pub const GAMECUBE: Picture = Picture {
@@ -126,6 +136,213 @@ pub fn native_size(system: SystemKind, sgb_border: bool) -> Picture {
     }
 }
 
+/// The Virtual Boy's picture for a stereo presentation (02 §5): each eye is 384x224, anaglyph and
+/// a single eye are that one picture, and side by side is 768x224.
+///
+/// The core composes the picture it was asked for, so the machine's own `frame()` is what sizes
+/// the window; this is the size for callers and tests with no frame in hand.
+pub fn stereo_size(mode: Stereo) -> Picture {
+    match mode {
+        Stereo::SideBySide => Picture {
+            width: 768,
+            height: 224,
+        },
+        Stereo::Anaglyph | Stereo::LeftEye | Stereo::RightEye => Picture::VIRTUAL_BOY,
+    }
+}
+
+/// The words `[vb] stereo` takes, in row order, with the row's label.
+const STEREO_WORDS: [(&str, &str); 4] = [
+    ("anaglyph", "Anaglyph"),
+    ("side-by-side", "Side by side"),
+    ("left", "Left eye"),
+    ("right", "Right eye"),
+];
+
+/// The word `config.toml` writes for `mode`.
+fn stereo_word(mode: Stereo) -> &'static str {
+    match mode {
+        Stereo::Anaglyph => "anaglyph",
+        Stereo::SideBySide => "side-by-side",
+        Stereo::LeftEye => "left",
+        Stereo::RightEye => "right",
+    }
+}
+
+/// The row's value column for `mode`.
+fn stereo_label(mode: Stereo) -> &'static str {
+    match mode {
+        Stereo::Anaglyph => "Anaglyph",
+        Stereo::SideBySide => "Side by side",
+        Stereo::LeftEye => "Left eye",
+        Stereo::RightEye => "Right eye",
+    }
+}
+
+/// The mode a stored word names, or the default (anaglyph) for anything else.
+fn stereo_from_name(word: &str) -> Stereo {
+    match word {
+        "side-by-side" | "side_by_side" => Stereo::SideBySide,
+        "left" => Stereo::LeftEye,
+        "right" => Stereo::RightEye,
+        _ => Stereo::Anaglyph,
+    }
+}
+
+/// The next presentation, wrapping at both ends.
+fn stereo_step(mode: Stereo, forward: bool) -> Stereo {
+    let at = STEREO_WORDS
+        .iter()
+        .position(|(word, _)| *word == stereo_word(mode))
+        .unwrap_or(0);
+    let next = match forward {
+        true => (at + 1) % STEREO_WORDS.len(),
+        false => (at + STEREO_WORDS.len() - 1) % STEREO_WORDS.len(),
+    };
+    stereo_from_name(STEREO_WORDS[next].0)
+}
+
+/// The Virtual Boy's presentation (`[vb] stereo`), anaglyph when the key is unset or unknown.
+pub fn stereo(app: &App) -> Stereo {
+    app.setting(SystemKind::VirtualBoy, "stereo")
+        .as_deref()
+        .map_or(Stereo::Anaglyph, stereo_from_name)
+}
+
+/// The four ways the app presents the DS's two panels (05 §6.2).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DsLayout {
+    /// Top rows over bottom rows, 256x384: the default and the closest to the hardware.
+    #[default]
+    Stacked,
+    /// Both panels side by side, 512x192: a wide window.
+    Horizontal,
+    /// The top panel alone, 256x192: the lower panel is hidden and touch is unavailable.
+    Top,
+    /// The bottom panel alone, 256x192: the upper panel is hidden.
+    Bottom,
+}
+
+impl DsLayout {
+    /// The word `[ds] layout` writes.
+    pub fn name(self) -> &'static str {
+        match self {
+            DsLayout::Stacked => "stacked",
+            DsLayout::Horizontal => "horizontal",
+            DsLayout::Top => "top",
+            DsLayout::Bottom => "bottom",
+        }
+    }
+
+    /// The row's value column.
+    pub fn label(self) -> &'static str {
+        match self {
+            DsLayout::Stacked => "Stacked",
+            DsLayout::Horizontal => "Side by side",
+            DsLayout::Top => "Top only",
+            DsLayout::Bottom => "Bottom only",
+        }
+    }
+
+    /// The layout a stored word names, or `None` for anything else.
+    pub fn from_name(word: &str) -> Option<DsLayout> {
+        match word {
+            "stacked" => Some(DsLayout::Stacked),
+            "horizontal" => Some(DsLayout::Horizontal),
+            "top" => Some(DsLayout::Top),
+            "bottom" => Some(DsLayout::Bottom),
+            _ => None,
+        }
+    }
+
+    /// The next layout, wrapping at both ends.
+    pub fn step(self, forward: bool) -> DsLayout {
+        const ORDER: [DsLayout; 4] = [
+            DsLayout::Stacked,
+            DsLayout::Horizontal,
+            DsLayout::Top,
+            DsLayout::Bottom,
+        ];
+        let at = ORDER.iter().position(|layout| *layout == self).unwrap_or(0);
+        let next = match forward {
+            true => (at + 1) % ORDER.len(),
+            false => (at + ORDER.len() - 1) % ORDER.len(),
+        };
+        ORDER[next]
+    }
+
+    /// The picture this layout composes: the stacked 256x384, the side-by-side 512x192, or one
+    /// 256x192 panel.
+    pub fn picture(self) -> Picture {
+        match self {
+            DsLayout::Stacked => Picture::NDS,
+            DsLayout::Horizontal => Picture {
+                width: Picture::DS_PANEL.width * 2,
+                height: Picture::DS_PANEL.height,
+            },
+            DsLayout::Top | DsLayout::Bottom => Picture::DS_PANEL,
+        }
+    }
+
+    /// Composes this layout from the core's stacked 256x384 RGBA buffer into `out`.
+    ///
+    /// A buffer shorter than a stacked frame composes nothing rather than reading past its end:
+    /// the core's frame is the only source, and a wrong length is a core bug, not a picture.
+    pub fn compose(self, stacked: &[u8], out: &mut Vec<u8>) {
+        let stride = Picture::DS_PANEL.width as usize * 4;
+        let rows = Picture::DS_PANEL.height as usize;
+        out.clear();
+        if stacked.len() < stride * rows * 2 {
+            return;
+        }
+        match self {
+            DsLayout::Stacked => out.extend_from_slice(&stacked[..stride * rows * 2]),
+            DsLayout::Top => out.extend_from_slice(&stacked[..stride * rows]),
+            DsLayout::Bottom => out.extend_from_slice(&stacked[stride * rows..stride * rows * 2]),
+            DsLayout::Horizontal => {
+                for row in 0..rows {
+                    let top = row * stride;
+                    let bottom = (rows + row) * stride;
+                    out.extend_from_slice(&stacked[top..top + stride]);
+                    out.extend_from_slice(&stacked[bottom..bottom + stride]);
+                }
+            }
+        }
+    }
+
+    /// The lower panel's pixel under a composed picture's pixel, or `None` where there is no
+    /// touch: the upper panel, a hidden lower panel, or a point outside the picture.
+    ///
+    /// The core takes panel pixels, never window pixels (05 §6.2), so this is the only map the
+    /// pointer needs.
+    pub fn touch(self, x: u32, y: u32) -> Option<(u16, u16)> {
+        let picture = self.picture();
+        if x >= picture.width || y >= picture.height {
+            return None;
+        }
+        let panel_h = Picture::DS_PANEL.height;
+        let (panel_x, panel_y) = match self {
+            DsLayout::Stacked if y >= panel_h => (x, y - panel_h),
+            DsLayout::Stacked => return None,
+            DsLayout::Horizontal if x >= Picture::DS_PANEL.width => {
+                (x - Picture::DS_PANEL.width, y)
+            }
+            DsLayout::Horizontal => return None,
+            DsLayout::Top => return None,
+            DsLayout::Bottom => (x, y),
+        };
+        Some((panel_x as u16, panel_y as u16))
+    }
+}
+
+/// The DS layout the user chose (`[ds] layout`), stacked when the key is unset or unknown.
+pub fn ds_layout(app: &App) -> DsLayout {
+    app.setting(SystemKind::Nds, "layout")
+        .as_deref()
+        .and_then(DsLayout::from_name)
+        .unwrap_or_default()
+}
+
 /// How the picture is fitted to the area: the console's square pixels or the 4:3 shape of the
 /// television set it was made for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -147,6 +364,27 @@ pub const MIN_SCALE: u32 = 1;
 pub const MAX_SCALE: u32 = 6;
 /// The window scale a fresh session starts at (§6.2's `scale = 3`).
 pub const DEFAULT_SCALE: u32 = 3;
+/// The largest scale the DS's rows offer: its stacked picture doubled is already 512x768, and
+/// tripled 768x1152 (05 §6.2), so 3 is the top step.
+pub const DS_MAX_SCALE: u32 = 3;
+/// The scale a DS opens at: 2x, the stacked 512x768 window.
+pub const DS_DEFAULT_SCALE: u32 = 2;
+
+/// The largest scale `system`'s rows offer: 3 for the DS, [`MAX_SCALE`] for everything else.
+pub fn max_scale(system: Option<SystemKind>) -> u32 {
+    match system {
+        Some(SystemKind::Nds) => DS_MAX_SCALE,
+        _ => MAX_SCALE,
+    }
+}
+
+/// The scale `system` opens at: 2 for the DS, [`DEFAULT_SCALE`] for everything else.
+pub fn default_scale(system: Option<SystemKind>) -> u32 {
+    match system {
+        Some(SystemKind::Nds) => DS_DEFAULT_SCALE,
+        _ => DEFAULT_SCALE,
+    }
+}
 
 /// The Game Boy LCD filter: a display-only pass over the finished picture.
 ///
@@ -241,6 +479,10 @@ pub struct DisplayOptions {
     pub palette: tendy_gb::palette::PaletteName,
     /// The LCD filter the picture is drawn through.
     pub filter: LcdFilter,
+    /// The Virtual Boy's presentation; every other system's picture ignores it.
+    pub stereo: Stereo,
+    /// How the DS's two panels are composed; every other system's picture ignores it.
+    pub ds_layout: DsLayout,
 }
 
 impl DisplayOptions {
@@ -258,11 +500,19 @@ impl DisplayOptions {
         bar: true,
         palette: tendy_gb::palette::PaletteName::DmgGreen,
         filter: LcdFilter::None,
+        stereo: Stereo::Anaglyph,
+        ds_layout: DsLayout::Stacked,
     };
 
     /// The same options with the scale inside the range the rows offer.
-    pub fn clamped(mut self) -> DisplayOptions {
-        self.scale = self.scale.clamp(MIN_SCALE, MAX_SCALE);
+    pub fn clamped(self) -> DisplayOptions {
+        self.clamped_for(None)
+    }
+
+    /// The same options with the scale inside the range `system`'s rows offer: the DS stops at
+    /// [`DS_MAX_SCALE`], every other system at [`MAX_SCALE`].
+    pub fn clamped_for(mut self, system: Option<SystemKind>) -> DisplayOptions {
+        self.scale = self.scale.clamp(MIN_SCALE, max_scale(system));
         self
     }
 }
@@ -287,11 +537,15 @@ pub fn options(app: &App) -> DisplayOptions {
     DisplayOptions {
         scale: value("scale")
             .and_then(|word| word.parse().ok())
-            .unwrap_or(DEFAULT_SCALE),
+            .unwrap_or(default_scale(Some(system))),
         fullscreen: on("fullscreen", false),
         integer_scale: on("integer_scale", true),
         aspect: match value("aspect").as_deref() {
             Some("4:3") => Aspect::Four3,
+            Some("square") => Aspect::Square,
+            // The GameCube's EFB is read back as the television 4:3 shape it was drawn for; every
+            // other system's pixels are square (06 §6).
+            _ if system == SystemKind::Gc => Aspect::Four3,
             _ => Aspect::Square,
         },
         crop_top: number(value("crop_top")),
@@ -308,8 +562,10 @@ pub fn options(app: &App) -> DisplayOptions {
             .as_deref()
             .and_then(LcdFilter::from_name)
             .unwrap_or_default(),
+        stereo: stereo(app),
+        ds_layout: ds_layout(app),
     }
-    .clamped()
+    .clamped_for(Some(system))
 }
 
 /// The overscan rows a value names: the `crop_*` keys, and a missing or unreadable one as 0.
@@ -598,6 +854,10 @@ pub enum DisplayRow {
     /// The swap interval: wait for the display's own retrace, or present as soon as a frame is
     /// ready (#150).
     Vsync,
+    /// The Virtual Boy's presentation (02 §5): anaglyph, side by side, or one eye.
+    Stereo,
+    /// How the DS's two panels are composed (05 §6.2).
+    DsLayout,
 }
 
 /// The rows this picture gets, in drawer order.
@@ -626,6 +886,13 @@ pub fn row_list(system: Option<SystemKind>) -> Vec<DisplayRow> {
             DisplayRow::SpriteLimit,
         ]);
     }
+    // The two systems whose picture can be composed more than one way get their own row: the
+    // Virtual Boy's eyes and the DS's two panels.
+    match system {
+        Some(SystemKind::VirtualBoy) => rows.push(DisplayRow::Stereo),
+        Some(SystemKind::Nds) => rows.push(DisplayRow::DsLayout),
+        _ => {}
+    }
     // #150: one swap interval for every system and every driver.
     rows.push(DisplayRow::Vsync);
     rows
@@ -634,7 +901,8 @@ pub fn row_list(system: Option<SystemKind>) -> Vec<DisplayRow> {
 /// The DISPLAY group of the drawer.
 pub fn rows(app: &App) -> Vec<Row> {
     let options = options(app);
-    row_list(app.system())
+    let running = app.system();
+    row_list(running)
         .into_iter()
         .map(|row| {
             let (label, value, kind, desc) = match row {
@@ -642,7 +910,11 @@ pub fn rows(app: &App) -> Vec<Row> {
                     "Scale",
                     format!("{}x", options.scale),
                     RowKind::Choice,
-                    "Window size: whole multiples of the picture, 1x to 6x.",
+                    if running == Some(SystemKind::Nds) {
+                        "Window size: whole multiples of the picture, 1x to 3x."
+                    } else {
+                        "Window size: whole multiples of the picture, 1x to 6x."
+                    },
                 ),
                 DisplayRow::Fullscreen => (
                     "Fullscreen",
@@ -724,6 +996,18 @@ pub fn rows(app: &App) -> Vec<Row> {
                     on_off(options.vsync).to_string(),
                     RowKind::Toggle,
                     "Wait for the display's retrace before the next frame; off, present at once.",
+                ),
+                DisplayRow::Stereo => (
+                    "Stereo",
+                    stereo_label(options.stereo).to_string(),
+                    RowKind::Choice,
+                    "How the two eyes are drawn: anaglyph, side by side, or one eye.",
+                ),
+                DisplayRow::DsLayout => (
+                    "Layout",
+                    options.ds_layout.label().to_string(),
+                    RowKind::Choice,
+                    "How the two screens are shown: stacked, side by side, or one at a time.",
                 ),
             };
             Row {
@@ -816,7 +1100,12 @@ fn palette_step(
 /// What one row action does to the options, or `None` when nothing changes.
 ///
 /// Pure, so the stepping rule is tested without touching the module's single session value.
-pub fn stepped(options: DisplayOptions, row: DisplayRow, act: &RowAct) -> Option<DisplayOptions> {
+pub fn stepped(
+    options: DisplayOptions,
+    system: Option<SystemKind>,
+    row: DisplayRow,
+    act: &RowAct,
+) -> Option<DisplayOptions> {
     let direction = match act {
         RowAct::Step(direction) => *direction,
         RowAct::Activate => Direction::Right,
@@ -850,8 +1139,10 @@ pub fn stepped(options: DisplayOptions, row: DisplayRow, act: &RowAct) -> Option
         DisplayRow::Palette => next.palette = palette_step(options.palette, forward(direction)),
         DisplayRow::Filter => next.filter = options.filter.step(forward(direction)),
         DisplayRow::Vsync => next.vsync = !options.vsync,
+        DisplayRow::Stereo => next.stereo = stereo_step(options.stereo, forward(direction)),
+        DisplayRow::DsLayout => next.ds_layout = options.ds_layout.step(forward(direction)),
     }
-    let next = next.clamped();
+    let next = next.clamped_for(system);
     (next != options).then_some(next)
 }
 
@@ -926,7 +1217,7 @@ pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
             }
         };
     }
-    let Some(next) = stepped(options(app), row, &act) else {
+    let Some(next) = stepped(options(app), app.system(), row, &act) else {
         return false;
     };
     let system = app.system().unwrap_or(SystemKind::Gb);
@@ -974,6 +1265,16 @@ pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
             next.filter.name().to_string(),
         ),
         DisplayRow::Vsync => (config::APP, "vsync", next.vsync.to_string()),
+        DisplayRow::Stereo => (
+            SystemKind::VirtualBoy.key(),
+            "stereo",
+            stereo_word(next.stereo).to_string(),
+        ),
+        DisplayRow::DsLayout => (
+            SystemKind::Nds.key(),
+            "layout",
+            next.ds_layout.name().to_string(),
+        ),
         // Handled above, with its own key and its next-open rule.
         DisplayRow::Region => unreachable!("the Region row writes before the stepped table"),
     };
@@ -986,6 +1287,13 @@ pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
                 && let Some(gb) = machine.as_any_mut().downcast_mut::<tendy_gb::GbMachine>()
             {
                 gb.set_palette(next.palette);
+            }
+            // The Virtual Boy's presentation is the running machine's own: hand the new mode over
+            // so the next frame is composed the way the row now reads (02 §5).
+            if row == DisplayRow::Stereo
+                && let Some(machine) = app.machine_mut()
+            {
+                machine.set_stereo_mode(next.stereo);
             }
             // The crop and sprite-limit rows are the NES machine's own window and draw rule; the
             // running core has to hear about a change, and the next frame shows it.
@@ -1256,7 +1564,12 @@ mod tests {
             ..DisplayOptions::DEFAULT
         };
         assert_eq!(
-            stepped(top, DisplayRow::Scale, &RowAct::Step(Direction::Right)),
+            stepped(
+                top,
+                None,
+                DisplayRow::Scale,
+                &RowAct::Step(Direction::Right)
+            ),
             None
         );
         let bottom = DisplayOptions {
@@ -1264,14 +1577,25 @@ mod tests {
             ..DisplayOptions::DEFAULT
         };
         assert_eq!(
-            stepped(bottom, DisplayRow::Scale, &RowAct::Step(Direction::Left)),
+            stepped(
+                bottom,
+                None,
+                DisplayRow::Scale,
+                &RowAct::Step(Direction::Left)
+            ),
             None
         );
-        let up = stepped(bottom, DisplayRow::Scale, &RowAct::Step(Direction::Right))
-            .expect("a step inside the range changes the scale");
+        let up = stepped(
+            bottom,
+            None,
+            DisplayRow::Scale,
+            &RowAct::Step(Direction::Right),
+        )
+        .expect("a step inside the range changes the scale");
         assert_eq!(up.scale, MIN_SCALE + 1);
         let flipped = stepped(
             DisplayOptions::DEFAULT,
+            None,
             DisplayRow::IntegerScale,
             &RowAct::Activate,
         )
@@ -1279,6 +1603,7 @@ mod tests {
         assert!(!flipped.integer_scale);
         let aspect = stepped(
             DisplayOptions::DEFAULT,
+            None,
             DisplayRow::Aspect,
             &RowAct::Step(Direction::Right),
         )
@@ -1337,5 +1662,214 @@ mod tests {
             (Picture::SUPER_NES.width, Picture::SUPER_NES.height),
             (256, 224)
         );
+    }
+
+    #[test]
+    fn every_system_has_its_declared_picture_and_byte_count() {
+        // 00-foundation §4's ten pictures; the app's own size for each is the spec's own number.
+        for (system, picture) in [
+            (SystemKind::Gb, Picture::GAME_BOY),
+            (SystemKind::Gba, Picture::ADVANCE),
+            (SystemKind::Nes, Picture::NES),
+            (SystemKind::Snes, Picture::SUPER_NES),
+            (SystemKind::N64, Picture::N64),
+            (SystemKind::VirtualBoy, Picture::VIRTUAL_BOY),
+            (SystemKind::GameAndWatch, Picture::GAME_AND_WATCH),
+            (SystemKind::PokemonMini, Picture::POKEMON_MINI),
+            (SystemKind::Nds, Picture::NDS),
+            (SystemKind::Gc, Picture::GAMECUBE),
+        ] {
+            assert_eq!(native_size(system, false), picture, "{}", system.key());
+        }
+        assert_eq!(native_size(SystemKind::Gb, true), Picture::SGB);
+        let bytes = |picture: Picture| picture.width as usize * picture.height as usize * 4;
+        assert_eq!(
+            (
+                Picture::VIRTUAL_BOY.width,
+                Picture::VIRTUAL_BOY.height,
+                bytes(Picture::VIRTUAL_BOY),
+            ),
+            (384, 224, 344_064)
+        );
+        assert_eq!(
+            (
+                Picture::GAME_AND_WATCH.width,
+                Picture::GAME_AND_WATCH.height
+            ),
+            (640, 480)
+        );
+        // The dual-panel Game & Watch composes its two panels one above the other.
+        assert_eq!(
+            (
+                Picture::GAME_AND_WATCH_DUAL.width,
+                Picture::GAME_AND_WATCH_DUAL.height
+            ),
+            (480, 720)
+        );
+        assert_eq!(
+            (
+                Picture::POKEMON_MINI.width,
+                Picture::POKEMON_MINI.height,
+                bytes(Picture::POKEMON_MINI),
+            ),
+            (288, 192, 221_184)
+        );
+        assert_eq!(bytes(Picture::NDS), 393_216, "05 §6.2's own byte count");
+        assert_eq!(
+            (Picture::GAMECUBE.width, Picture::GAMECUBE.height),
+            (640, 528)
+        );
+        assert_eq!(bytes(Picture::GAMECUBE), 1_351_680, "06's EFB readback");
+        // Every DS layout composes the same two panels, rearranged.
+        assert_eq!(DsLayout::Stacked.picture(), Picture::NDS);
+        assert_eq!(bytes(DsLayout::Horizontal.picture()), bytes(Picture::NDS));
+        assert_eq!(bytes(DsLayout::Top.picture()), 256 * 192 * 4);
+        assert_eq!(DsLayout::Bottom.picture(), Picture::DS_PANEL);
+    }
+
+    #[test]
+    fn the_ds_stops_at_three_and_opens_at_two() {
+        assert_eq!(max_scale(Some(SystemKind::Nds)), DS_MAX_SCALE);
+        assert_eq!(max_scale(Some(SystemKind::Gc)), MAX_SCALE);
+        assert_eq!(max_scale(None), MAX_SCALE);
+        assert_eq!(default_scale(Some(SystemKind::Nds)), DS_DEFAULT_SCALE);
+        assert_eq!(default_scale(Some(SystemKind::Gb)), DEFAULT_SCALE);
+        // 3x is the top step, so a further step right changes nothing; a file asking for 4 runs
+        // at 3 and the first step left lands on 3.
+        let top = DisplayOptions {
+            scale: DS_MAX_SCALE,
+            ..DisplayOptions::DEFAULT
+        };
+        assert_eq!(
+            stepped(
+                top,
+                Some(SystemKind::Nds),
+                DisplayRow::Scale,
+                &RowAct::Step(Direction::Right)
+            ),
+            None
+        );
+        let over = DisplayOptions {
+            scale: DS_MAX_SCALE + 1,
+            ..DisplayOptions::DEFAULT
+        };
+        assert_eq!(
+            stepped(
+                over,
+                Some(SystemKind::Nds),
+                DisplayRow::Scale,
+                &RowAct::Step(Direction::Left)
+            )
+            .map(|options| options.scale),
+            Some(DS_MAX_SCALE)
+        );
+        // Every other system keeps the six steps it had.
+        assert_eq!(
+            stepped(
+                top,
+                Some(SystemKind::Gb),
+                DisplayRow::Scale,
+                &RowAct::Step(Direction::Right)
+            )
+            .map(|options| options.scale),
+            Some(DS_MAX_SCALE + 1)
+        );
+    }
+
+    #[test]
+    fn the_virtual_boy_has_two_pictures_and_four_words() {
+        assert_eq!(stereo_size(Stereo::Anaglyph), Picture::VIRTUAL_BOY);
+        assert_eq!(stereo_size(Stereo::LeftEye), Picture::VIRTUAL_BOY);
+        assert_eq!(stereo_size(Stereo::RightEye), Picture::VIRTUAL_BOY);
+        let both = stereo_size(Stereo::SideBySide);
+        assert_eq!((both.width, both.height), (768, 224));
+        for mode in [
+            Stereo::Anaglyph,
+            Stereo::SideBySide,
+            Stereo::LeftEye,
+            Stereo::RightEye,
+        ] {
+            assert_eq!(stereo_from_name(stereo_word(mode)), mode);
+            assert_eq!(stereo_step(stereo_step(mode, true), false), mode);
+            assert!(!stereo_label(mode).is_empty());
+        }
+        assert_eq!(stereo_from_name("nonsense"), Stereo::Anaglyph);
+        assert_eq!(stereo_from_name("side_by_side"), Stereo::SideBySide);
+    }
+
+    #[test]
+    fn the_ds_layout_composes_the_panels_and_maps_the_lower_one() {
+        // A stacked buffer with a red top panel over a blue bottom panel.
+        let mut stacked = Vec::with_capacity(256 * 384 * 4);
+        for row in 0..384 {
+            let pixel = if row < 192 {
+                [255, 0, 0, 255]
+            } else {
+                [0, 0, 255, 255]
+            };
+            for _ in 0..256 {
+                stacked.extend_from_slice(&pixel);
+            }
+        }
+        let mut out = Vec::new();
+        DsLayout::Stacked.compose(&stacked, &mut out);
+        assert_eq!(out, stacked, "the stacked layout is the core's own buffer");
+        DsLayout::Horizontal.compose(&stacked, &mut out);
+        assert_eq!(out.len(), 512 * 192 * 4);
+        assert_eq!(&out[..4], &[255, 0, 0, 255], "the top panel's first row");
+        assert_eq!(
+            &out[256 * 4..256 * 4 + 4],
+            &[0, 0, 255, 255],
+            "then the bottom panel's first row"
+        );
+        assert_eq!(
+            &out[512 * 4..512 * 4 + 4],
+            &[255, 0, 0, 255],
+            "row two is the top panel's row two"
+        );
+        DsLayout::Top.compose(&stacked, &mut out);
+        assert_eq!(out.len(), 256 * 192 * 4);
+        let fill = |pixel: [u8; 4]| {
+            let mut want = Vec::with_capacity(256 * 192 * 4);
+            for _ in 0..256 * 192 {
+                want.extend_from_slice(&pixel);
+            }
+            want
+        };
+        assert_eq!(out, fill([255, 0, 0, 255]), "the top panel, alone");
+        DsLayout::Bottom.compose(&stacked, &mut out);
+        assert_eq!(out, fill([0, 0, 255, 255]), "the bottom panel, alone");
+        // A buffer that is not a stacked frame composes nothing, never a panic.
+        DsLayout::Stacked.compose(&stacked[..100], &mut out);
+        assert!(out.is_empty());
+
+        // Touch answers in panel pixels, for the lower panel only (05 §6.2).
+        assert_eq!(DsLayout::Stacked.touch(10, 192), Some((10, 0)));
+        assert_eq!(DsLayout::Stacked.touch(10, 383), Some((10, 191)));
+        assert_eq!(DsLayout::Stacked.touch(10, 191), None);
+        assert_eq!(DsLayout::Stacked.touch(256, 200), None);
+        assert_eq!(DsLayout::Horizontal.touch(256, 5), Some((0, 5)));
+        assert_eq!(DsLayout::Horizontal.touch(255, 5), None);
+        assert_eq!(
+            DsLayout::Top.touch(0, 0),
+            None,
+            "a hidden panel has no touch"
+        );
+        assert_eq!(DsLayout::Bottom.touch(255, 191), Some((255, 191)));
+        assert_eq!(DsLayout::Bottom.touch(256, 0), None);
+
+        // The four layouts step in a ring, and each word round-trips.
+        assert_eq!(DsLayout::Stacked.step(true), DsLayout::Horizontal);
+        assert_eq!(DsLayout::Stacked.step(false), DsLayout::Bottom);
+        for layout in [
+            DsLayout::Stacked,
+            DsLayout::Horizontal,
+            DsLayout::Top,
+            DsLayout::Bottom,
+        ] {
+            assert_eq!(DsLayout::from_name(layout.name()), Some(layout));
+            assert_eq!(layout.step(true).step(false), layout);
+        }
+        assert_eq!(DsLayout::from_name("nonsense"), None);
     }
 }

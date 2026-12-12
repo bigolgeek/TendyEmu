@@ -213,7 +213,12 @@ pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
         })
         .unwrap_or_default();
     let next = match key {
-        "scale" => stepped(&current, step, 1, 6),
+        "scale" => stepped(
+            &current,
+            step,
+            1,
+            i64::from(crate::display::max_scale(Some(system))),
+        ),
         "firmware" => {
             let words = crate::firmware::WORDS;
             let at = words.iter().position(|word| *word == current).unwrap_or(0);
