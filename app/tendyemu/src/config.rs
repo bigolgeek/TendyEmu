@@ -27,11 +27,13 @@ use crate::paths::Paths;
 pub const APP: &str = "app";
 
 /// The system sections, in write order.
-pub const SYSTEMS: [&str; 9] = ["gb", "gba", "nes", "snes", "n64", "gnw", "vb", "pm", "gc"];
+pub const SYSTEMS: [&str; 10] = [
+    "gb", "gba", "nes", "snes", "n64", "gnw", "vb", "pm", "ds", "gc",
+];
 
 /// Every section name the file may hold.
-pub const SECTIONS: [&str; 10] = [
-    APP, "gb", "gba", "nes", "snes", "n64", "gnw", "vb", "pm", "gc",
+pub const SECTIONS: [&str; 11] = [
+    APP, "gb", "gba", "nes", "snes", "n64", "gnw", "vb", "pm", "ds", "gc",
 ];
 
 /// How a value is read and written back.
@@ -325,6 +327,44 @@ const PM_KEYS: &[Spec] = &[
     spec("state_slot", Kind::Int, "1"),
 ];
 
+/// `[ds]`: the Nintendo DS's settings (`05-ds.md` §9.3). `layout` is how the two panels are
+/// composed; `mode` is the machine the core runs in — `ds` until S11 builds the DSi's extra RAM
+/// and cameras; the other three name the files only a DSi image uses, and are read in S11.
+const DS_KEYS: &[Spec] = &[
+    spec(
+        "layout",
+        Kind::Choice(&["stacked", "horizontal", "top", "bottom"]),
+        "stacked",
+    ),
+    spec("mode", Kind::Choice(&["ds", "dsi"]), "ds"),
+    spec("save", Kind::Text, ""),
+    spec("bios7i", Kind::Text, ""),
+    spec("bios9i", Kind::Text, ""),
+    spec("nand", Kind::Text, ""),
+    // The microphone is a held key (05 §8) and has no default; the Input page's row writes it.
+    spec("key_microphone", Kind::Text, ""),
+    // The sixteen sound channels' mutes (05 §7), named as the core names them.
+    spec("channel_ch1", Kind::Bool, "true"),
+    spec("channel_ch2", Kind::Bool, "true"),
+    spec("channel_ch3", Kind::Bool, "true"),
+    spec("channel_ch4", Kind::Bool, "true"),
+    spec("channel_ch5", Kind::Bool, "true"),
+    spec("channel_ch6", Kind::Bool, "true"),
+    spec("channel_ch7", Kind::Bool, "true"),
+    spec("channel_ch8", Kind::Bool, "true"),
+    spec("channel_ch9", Kind::Bool, "true"),
+    spec("channel_ch10", Kind::Bool, "true"),
+    spec("channel_ch11", Kind::Bool, "true"),
+    spec("channel_ch12", Kind::Bool, "true"),
+    spec("channel_ch13", Kind::Bool, "true"),
+    spec("channel_ch14", Kind::Bool, "true"),
+    spec("channel_ch15", Kind::Bool, "true"),
+    spec("channel_ch16", Kind::Bool, "true"),
+    spec("keys_file", Kind::Text, ""),
+    spec("gamepad", Kind::Bool, "true"),
+    spec("state_slot", Kind::Int, "1"),
+];
+
 /// The pass-through families of the nes mixer and CRT settings: numbers, names or pairs this layer
 /// does not interpret, kept as written for the nes rows (#26).
 const NES_RAW_PREFIXES: [&str; 3] = ["gain_", "pan_", "eq_"];
@@ -354,6 +394,7 @@ fn system_keys(section: &str) -> &'static [Spec] {
         "gnw" => GNW_KEYS,
         "vb" => VB_KEYS,
         "pm" => PM_KEYS,
+        "ds" => DS_KEYS,
         _ => &[],
     }
 }
@@ -1125,6 +1166,37 @@ mod tests {
         assert_eq!(loaded.config.value(SystemKind::Gc, "scale"), Some("5"));
         assert_eq!(loaded.config.value(SystemKind::Gb, "scale"), Some("3"));
         assert!(to_text(&loaded.config).contains("[gc]\nscale = 5"));
+    }
+
+    #[test]
+    fn the_ds_section_holds_the_layout_the_mode_and_the_sixteen_mutes() {
+        // 05 §9.3: `[ds]` is a system section with the panel layout, the machine mode and the
+        // DSi files S11 reads. The sixteen mute keys are the core's channel names (05 §7).
+        let loaded = parse(
+            "[app]\nscale = 3\n[ds]\nlayout = \"horizontal\"\nmode = \"dsi\"\nchannel_ch16 = false\nbios7i = \"ds/bios7.bin\"\n",
+        )
+        .unwrap();
+        assert!(loaded.notices.is_empty(), "{:?}", loaded.notices);
+        assert_eq!(
+            loaded.config.value(SystemKind::Nds, "layout"),
+            Some("horizontal")
+        );
+        assert_eq!(loaded.config.value(SystemKind::Nds, "mode"), Some("dsi"));
+        assert_eq!(
+            loaded.config.value(SystemKind::Nds, "channel_ch16"),
+            Some("false")
+        );
+        assert_eq!(
+            loaded.config.value(SystemKind::Nds, "bios7i"),
+            Some("ds/bios7.bin")
+        );
+        // A word the row does not offer falls back to the default, stacked.
+        let loaded = parse("[ds]\nlayout = \"sideways\"\n").unwrap();
+        assert_eq!(
+            loaded.config.value(SystemKind::Nds, "layout"),
+            Some("stacked")
+        );
+        assert!(to_text(&loaded.config).contains("[ds]\nlayout = \"stacked\""));
     }
 
     #[test]

@@ -421,6 +421,11 @@ fn run(machine: &mut dyn Machine, options: &Options, capture: bool) -> RunData {
     } else {
         None
     };
+    // 05 §9.2: a DS program's no$gba debug messages are text, and a sweep prints them to stdout so
+    // the terminal that started it sees them. Every other core has no such port.
+    if let Some(text) = machine.debug_text() {
+        print!("{text}");
+    }
     RunData {
         title: machine.cart_identity().title,
         frames,

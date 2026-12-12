@@ -335,6 +335,31 @@ impl DsLayout {
     }
 }
 
+/// The panel point under the window pointer, for a `[ds] layout` picture drawn in `rect`.
+///
+/// `rect` is where the composed picture landed and `size` its own pixels (`layout.picture()`), so
+/// the same map serves any window scale and any scale option; a point beside the picture is no
+/// touch, and neither is one over a panel the layout hides (05 §6.2: stacked shows the pen under
+/// the lower half, side by side under the right half, top-only has none).
+pub fn touch_at(
+    layout: DsLayout,
+    mx: f32,
+    my: f32,
+    rect: (f32, f32, f32, f32),
+    size: (u32, u32),
+) -> Option<(u16, u16)> {
+    let (x, y, w, h) = rect;
+    if w <= 0.0 || h <= 0.0 || mx < x || mx >= x + w || my < y || my >= y + h {
+        return None;
+    }
+    let px = ((mx - x) / w * size.0 as f32).floor();
+    let py = ((my - y) / h * size.1 as f32).floor();
+    layout.touch(
+        px.clamp(0.0, size.0 as f32 - 1.0) as u32,
+        py.clamp(0.0, size.1 as f32 - 1.0) as u32,
+    )
+}
+
 /// The DS layout the user chose (`[ds] layout`), stacked when the key is unset or unknown.
 pub fn ds_layout(app: &App) -> DsLayout {
     app.setting(SystemKind::Nds, "layout")
@@ -1871,5 +1896,95 @@ mod tests {
             assert_eq!(layout.step(true).step(false), layout);
         }
         assert_eq!(DsLayout::from_name("nonsense"), None);
+    }
+
+    #[test]
+    fn a_window_pointer_is_the_ds_pen_at_every_layout_and_scale() {
+        // 05 §6.2: the pointer lands on the composed picture, and the picture is drawn at any
+        // scale the window fits, so the map divides by the drawn rect, not by a fixed 1x.
+        for (layout, size, scale) in [
+            (DsLayout::Stacked, (256u32, 384u32), 1.0f32),
+            (DsLayout::Stacked, (256, 384), 2.0),
+            (DsLayout::Horizontal, (512, 192), 3.0),
+            (DsLayout::Bottom, (256, 192), 1.5),
+        ] {
+            let rect = (10.0, 20.0, size.0 as f32 * scale, size.1 as f32 * scale);
+            // The lower panel's first pixel, at the layout's own place in the composed picture.
+            let (px, py) = match layout {
+                DsLayout::Stacked => (0.0, size.1 as f32 / 2.0),
+                DsLayout::Horizontal => (size.0 as f32 / 2.0, 0.0),
+                DsLayout::Bottom => (0.0, 0.0),
+                DsLayout::Top => unreachable!(),
+            };
+            let mx = rect.0 + (px + 0.5) * scale;
+            let my = rect.1 + (py + 0.5) * scale;
+            assert_eq!(
+                touch_at(layout, mx, my, rect, size),
+                Some((0, 0)),
+                "{layout:?} at {scale}x: the lower panel's first pixel"
+            );
+            // The panel's last pixel, and the pixel just past it is outside the panel.
+            let last = (size.0 as f32 - 1.0, size.1 as f32 - 1.0);
+            let mx = rect.0 + (last.0 + 0.5) * scale;
+            let my = rect.1 + (last.1 + 0.5) * scale;
+            assert_eq!(
+                touch_at(layout, mx, my, rect, size),
+                Some((255, 191)),
+                "{layout:?} at {scale}x: the panel's last pixel"
+            );
+        }
+        // The upper panel is no touch: stacked, side by side and top-only alike.
+        assert_eq!(
+            touch_at(
+                DsLayout::Stacked,
+                20.0,
+                20.0,
+                (0.0, 0.0, 256.0, 384.0),
+                (256, 384)
+            ),
+            None,
+            "the upper panel has no pen"
+        );
+        assert_eq!(
+            touch_at(
+                DsLayout::Horizontal,
+                20.0,
+                20.0,
+                (0.0, 0.0, 512.0, 192.0),
+                (512, 192)
+            ),
+            None
+        );
+        assert_eq!(
+            touch_at(
+                DsLayout::Top,
+                20.0,
+                20.0,
+                (0.0, 0.0, 256.0, 192.0),
+                (256, 192)
+            ),
+            None
+        );
+        // Beside the picture, and on a rect with no area, is no touch either.
+        assert_eq!(
+            touch_at(
+                DsLayout::Bottom,
+                260.0,
+                10.0,
+                (0.0, 0.0, 256.0, 192.0),
+                (256, 192)
+            ),
+            None
+        );
+        assert_eq!(
+            touch_at(
+                DsLayout::Bottom,
+                10.0,
+                10.0,
+                (0.0, 0.0, 0.0, 192.0),
+                (256, 192)
+            ),
+            None
+        );
     }
 }

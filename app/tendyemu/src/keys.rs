@@ -787,7 +787,30 @@ pub fn rows(app: &App) -> Vec<Row> {
         requires: None,
         act: None,
     });
+    // 05 §8: the DS's microphone is a held key and has no default, so the row starts at "None".
+    // It sits after the two file rows so every button's row keeps its index.
+    if system == SystemKind::Nds {
+        rows.push(Row {
+            label: "Microphone".to_string(),
+            value: microphone_key(app).unwrap_or_else(|| "None".to_string()),
+            kind: RowKind::Rebind,
+            desc: "Enter, then press the key to hold while you speak",
+            hotkey: "Enter",
+            systems: crate::menu::Systems::ALL,
+            requires: None,
+            act: None,
+        });
+    }
     rows
+}
+
+/// The DS microphone's held key (05 §8), or `None` until the Input page's row names one.
+fn microphone_key(app: &App) -> Option<String> {
+    if app.system() != Some(SystemKind::Nds) {
+        return None;
+    }
+    app.setting(SystemKind::Nds, "key_microphone")
+        .filter(|key| !key.is_empty())
 }
 
 /// A captured key rebinds the row's button and is written to the system's file at once. The
@@ -798,6 +821,23 @@ pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
     };
     let count = visible(system).len();
     match act {
+        // 05 §8: the microphone's row keeps its key in `[ds] key_microphone`, not in keys.txt —
+        // it is not one of the pad's buttons, so the file's `button = key` lines cannot hold it.
+        RowAct::Key(name) if index == count + 2 && system == SystemKind::Nds => {
+            let Some(key) = KEY_NAMES.iter().find(|known| **known == name) else {
+                app.show_notice(format!("unknown key `{name}`"), true);
+                return true;
+            };
+            if let Some(what) = reserved(key) {
+                app.show_notice(format!("microphone keeps its key: {key} {what}"), true);
+                return true;
+            }
+            match crate::config::write_value(app.paths(), "ds", "key_microphone", key) {
+                Ok(()) => app.show_notice(format!("Microphone = {key}"), false),
+                Err(why) => app.show_notice(format!("microphone key not written: {why}"), true),
+            }
+            true
+        }
         RowAct::Key(name) => {
             let Some(index) = visible(system).get(index).copied() else {
                 return false;
@@ -927,6 +967,15 @@ pub fn on_frame(app: &mut App) {
         }
         // #51: the pad a movie records is the one the machine was just given.
         app.set_live_pad(pad);
+    }
+
+    // 05 §8: the microphone is a held key. It is fed every frame while a key is bound, so letting
+    // go is heard as silence rather than as the last level held.
+    if let Some(key) = microphone_key(app) {
+        let level = if down(&key) { 0xFF } else { 0 };
+        if let Some(machine) = app.machine_mut() {
+            machine.set_microphone(level);
+        }
     }
 }
 

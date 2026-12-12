@@ -105,6 +105,31 @@ fn n64_rom() -> Vec<u8> {
     rom
 }
 
+/// A Nintendo DS cartridge: a 512-byte header with both signature checksums, and the two four-byte
+/// ARM segments it names. The segments are zeros, `andeq r0, r0, r0`, so each CPU walks forward
+/// through its own segment while the picture is made (`05-ds.md` §3.1, §3.2).
+fn nds_rom() -> Vec<u8> {
+    let mut rom = vec![0u8; 0x208];
+    rom[0x00..0x0C].copy_from_slice(b"HEAD DS TEST");
+    rom[0x0C..0x10].copy_from_slice(b"HDDS");
+    // $012 unit code $00: a DS title, not the DSi-only $03 the core refuses.
+    rom[0x84..0x86].copy_from_slice(&0x200u16.to_le_bytes());
+    // The ARM9 segment at $020: four bytes at $200, run from and copied to $02000000.
+    rom[0x20..0x24].copy_from_slice(&0x200u32.to_le_bytes());
+    rom[0x24..0x28].copy_from_slice(&0x0200_0000u32.to_le_bytes());
+    rom[0x28..0x2C].copy_from_slice(&0x0200_0000u32.to_le_bytes());
+    rom[0x2C..0x30].copy_from_slice(&4u32.to_le_bytes());
+    // The ARM7 segment at $030: four bytes at $204, run from and copied to $02380000.
+    rom[0x30..0x34].copy_from_slice(&0x204u32.to_le_bytes());
+    rom[0x34..0x38].copy_from_slice(&0x0238_0000u32.to_le_bytes());
+    rom[0x38..0x3C].copy_from_slice(&0x0238_0000u32.to_le_bytes());
+    rom[0x3C..0x40].copy_from_slice(&4u32.to_le_bytes());
+    rom[0x15C..0x15E].copy_from_slice(&tendy_nds::header::LOGO_CHECKSUM.to_le_bytes());
+    let crc = tendy_nds::header::crc16(&rom[..0x15E]);
+    rom[0x15E..0x160].copy_from_slice(&crc.to_le_bytes());
+    rom
+}
+
 #[test]
 fn headless_runs_frames_each_system() {
     let scratch = Scratch::new("frames");
@@ -114,6 +139,9 @@ fn headless_runs_frames_each_system() {
         ("headless.nes", nes_rom(), SystemKind::Nes, (256, 240)),
         ("headless.sfc", snes_rom(), SystemKind::Snes, (256, 224)),
         ("headless.z64", n64_rom(), SystemKind::N64, (320, 240)),
+        // 05 §6.2: the DS's own frame is the two panels stacked, 256x384, whatever layout the
+        // window composes from it.
+        ("headless.nds", nds_rom(), SystemKind::Nds, (256, 384)),
     ];
     let options = Options {
         frames: 3,
@@ -151,9 +179,9 @@ fn headless_runs_frames_each_system() {
         );
     }
 
-    // The same five files as a folder: the walk finds each one and each system gets its row.
+    // The same files as a folder: the walk finds each one and each system gets its row.
     let report = headless::sweep(&scratch.root, &options).expect("the scratch folder is readable");
-    assert_eq!(report.outcomes.len(), 5, "{}", report);
+    assert_eq!(report.outcomes.len(), 6, "{report}");
     assert_eq!(
         report.tally(None).total(),
         0,
@@ -165,6 +193,7 @@ fn headless_runs_frames_each_system() {
         SystemKind::Nes,
         SystemKind::Snes,
         SystemKind::N64,
+        SystemKind::Nds,
     ] {
         assert_eq!(
             report.tally(Some(system)).total(),

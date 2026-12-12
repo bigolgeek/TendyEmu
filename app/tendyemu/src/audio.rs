@@ -553,11 +553,13 @@ fn toggle_fix(app: &mut App, key: &str) -> bool {
     true
 }
 
-/// The channel names the running core answers: four on the Game Boy, eight on the Super NES. The
-/// NES answers its own six, but its per-channel mixer rows are a later lane (#94 names the two).
+/// The channel names the running core answers: four on the Game Boy, eight on the Super NES,
+/// sixteen on the DS (05 §7). The NES answers its own six, but its per-channel mixer rows are a
+/// later lane (#94 names the two).
 pub fn channel_names(app: &App) -> &'static [&'static str] {
     match app.system() {
-        Some(SystemKind::Gb | SystemKind::Snes) => {
+        // The three systems whose mixer offers a row a channel (05 §7 names the DS's sixteen).
+        Some(SystemKind::Gb | SystemKind::Snes | SystemKind::Nds) => {
             app.machine().map_or(&[], |machine| machine.channel_names())
         }
         _ => &[],
@@ -603,7 +605,10 @@ fn mask(app: &App, names: &[&'static str]) -> u32 {
 /// applied here too (#106, #107).
 pub fn open(app: &App, machine: &mut dyn Machine) {
     apply_nes(app, machine);
-    if !matches!(machine.kind(), SystemKind::Gb | SystemKind::Snes) {
+    if !matches!(
+        machine.kind(),
+        SystemKind::Gb | SystemKind::Snes | SystemKind::Nds
+    ) {
         return;
     }
     let names = machine.channel_names();
