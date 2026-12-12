@@ -250,6 +250,15 @@ ASSETS: list[dict[str, str]] = [
         "path": "crates/tendy-pm/bios/freebios.bin",
         "sha256": "9d7d49945993fa3d085a3056ac583c970890b8c384f6c275fec77a01026e06f2",
     },
+    # The graphics the assembly above includes with `.incbin gfx.bin`; without it the shipped
+    # firmware cannot be rebuilt from the sources kept next to it.
+    {
+        "name": "FreeBIOS 1.3 graphics (PokeMini)",
+        "license": "GPL-3.0-or-later",
+        "license_file": "docs/third-party/pokemini-GPL-3.0-or-later.txt",
+        "path": "crates/tendy-pm/bios/gfx.bin",
+        "sha256": "21c1901392b414341111ae89def15ca95f02755f8f336835ba0bb4b7fd230305",
+    },
 ]
 
 HEADER = """THIRD-PARTY LICENCES

@@ -51,6 +51,10 @@ crates/tendy-pm/src/irq.rs | ported | PokeMini | GPL-3.0-or-later | ac59d1a627b5
 # The piezo: Timer 3's pulse, the two volume bytes and the 48 kHz mix. The four upstream sound
 # engines collapse to the shipped default, `directpwm`; the piezo filter stays a front-end taste.
 crates/tendy-pm/src/audio.rs | ported | PokeMini | GPL-3.0-or-later | ac59d1a627b5d4bebf83126a7141259668e5fb09 | source/MinxAudio.c
+# The PRC and the LCD: the frame counter, the tile map, the sprite table and the display
+# controller (S4).
+crates/tendy-pm/src/prc.rs | ported | PokeMini | GPL-3.0-or-later | ac59d1a627b5d4bebf83126a7141259668e5fb09 | source/MinxPRC.c
+crates/tendy-pm/src/lcd.rs | ported | PokeMini | GPL-3.0-or-later | ac59d1a627b5d4bebf83126a7141259668e5fb09 | source/MinxLCD.c
 
 
 # Game Boy Advance: the e-Reader's dot code — sync and alignment marks, address bars, the block
