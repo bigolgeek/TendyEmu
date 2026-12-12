@@ -191,15 +191,16 @@ fn prc_draws_96x64() {
     assert_picture(&board, scrolled, "the tile map scrolled right by a tile");
 
     // A second scene: the tile index comes from the tile row, so eight rows of scroll is a whole
-    // tile row and every page shows the next tile's row.
+    // tile row and every page shows the next tile's row. This stage byte selects the 16x12 map,
+    // so the map rows are sixteen tiles wide.
     let mut board = Board::new();
     for index in 0..3u8 {
         for column in 0..8u32 {
             board.write(0x1800 + index as u32 * 8 + column, 1 << index);
         }
     }
-    fill_map(&mut board, 12, 24, |_, ty| (ty % 3) as u8);
-    // 24 tiles tall, so a whole tile row of vertical scroll is allowed.
+    fill_map(&mut board, 16, 24, |_, ty| (ty % 3) as u8);
+    // 16x12 is twelve tiles tall, so 32 rows of vertical scroll are allowed.
     prc_stage(&mut board, 0x1A, 0x08, 0x1800);
     board.write(0x20FE, 0xAF);
     board.frame();
@@ -225,6 +226,19 @@ fn prc_draws_96x64() {
     assert_eq!(shifted, (HEIGHT - 8) * WIDTH, "the whole frame moved up");
     let expected = |_: usize, y: usize| y % 8 == (y / 8 + 1) % 3;
     assert_picture(&board, expected, "the tile rows scrolled down by a tile");
+}
+
+#[test]
+fn prc_map_sizes_follow_the_stage_byte() {
+    // The stage byte's top two bits pick one of four map shapes; each is exactly the panel's
+    // 96x64 pixels, and the mixer's register write takes its shape from this table.
+    assert_eq!(Prc::map_size(0x00), (12, 16));
+    assert_eq!(Prc::map_size(0x10), (16, 12));
+    assert_eq!(Prc::map_size(0x20), (24, 8));
+    assert_eq!(Prc::map_size(0x30), (24, 16));
+    // Only bits 4 and 5 are the shape; the rest of the byte is the stage's own flags.
+    assert_eq!(Prc::map_size(0xCF), (12, 16));
+    assert_eq!(Prc::map_size(0x1F), (16, 12));
 }
 
 #[test]

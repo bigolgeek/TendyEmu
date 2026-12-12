@@ -141,6 +141,17 @@ impl Prc {
         reg >= 0x80 && reg <= 0x8A
     }
 
+    /// The tile map's shape, in tiles, from the stage byte's top two bits. Upstream's table
+    /// offers four shapes, each exactly the panel's 96x64 pixels: 12x16, 16x12, 24x8 and 24x16.
+    pub const fn map_size(stage: u8) -> (u8, u8) {
+        match stage & 0x30 {
+            0x00 => (12, 16),
+            0x10 => (16, 12),
+            0x20 => (24, 8),
+            _ => (24, 16),
+        }
+    }
+
     /// Reads one of the PRC's registers.
     pub fn read_reg(&self, reg: u8) -> u8 {
         match reg {
@@ -169,8 +180,9 @@ impl Prc {
                 } else {
                     0
                 };
-                self.map_tw = if value & 0x20 != 0 { 24 } else { 12 };
-                self.map_th = if value & 0x10 != 0 { 24 } else { 16 };
+                let (map_tw, map_th) = Self::map_size(value);
+                self.map_tw = map_tw;
+                self.map_th = map_th;
             }
             0x81 => {
                 // Only the low nibble is the divider; the high nibble is the frame count, which a
