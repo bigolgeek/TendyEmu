@@ -1,13 +1,15 @@
 //! The V810 bus (`02-virtual-boy.md` §2): the top mirror, the ROM window, WRAM and its power-on
-//! sequence, and the on-chip hardware block.
+//! sequence, the Game Pak's battery RAM, the pad and the on-chip hardware block.
 //!
 //! S3 fills in the address map's two working parts: WRAM, 64 KiB at `0x05000000` and mirrored
 //! across its 16 MiB window, with the documented start-up requirement (§4) of 200 µs of settle
 //! time and eight dummy reads before the first store lands; and the timer in the hardware block.
-//! The VIP (`0x00`), VSU (`0x01`), Game Pak RAM (`0x06`) and the pad's serial registers arrive
-//! with S4, S7 and S8, and read as open bus (zero) until then.
+//! S8 adds the Game Pak RAM at `0x06000000` and the pad's serial registers. The VIP (`0x00`) and
+//! VSU (`0x01`) arrive with S4 and S7, and read as open bus (zero) until then.
 
-use crate::{hardware::Hardware, v810::interrupt::InterruptRequest};
+use tendy_core::Buttons;
+
+use crate::{cart::CartRam, hardware::Hardware, v810::interrupt::InterruptRequest};
 
 /// The top five address bits are not decoded; the CPU mirrors the 128 MiB bus into them.
 const BUS_MASK: u32 = 0x07FF_FFFF;
@@ -17,6 +19,11 @@ const BUS_MASK: u32 = 0x07FF_FFFF;
 pub const WRAM_START: u32 = 0x0500_0000;
 const WRAM_BYTES: usize = 0x1_0000;
 const WRAM_WORD_MASK: usize = WRAM_BYTES / 2 - 1;
+
+/// The Game Pak RAM window: 8 KiB at `0x06000000`, mirrored across `0x06000000`-`0x06FFFFFF` by
+/// the RAM's own size (§2).
+pub const CART_RAM_START: u32 = 0x0600_0000;
+const CART_RAM_END: u32 = 0x06FF_FFFF;
 
 /// The hardware block at `0x02000000`; its register block repeats every `0x40` bytes (§2).
 const HARDWARE_START: u32 = 0x0200_0000;
@@ -39,6 +46,9 @@ pub struct Bus {
     /// The eight dummy reads the start-up sequence owes before the first store may land.
     wram_dummy_reads: u8,
 
+    /// The Game Pak's 8 KiB battery: the game's own save memory, not the console's WRAM.
+    cart_ram: CartRam,
+
     hardware: Hardware,
 }
 
@@ -56,6 +66,7 @@ impl Bus {
             wram: Box::new([0; WRAM_BYTES]),
             wram_settle: WRAM_SETTLE_CYCLES,
             wram_dummy_reads: WRAM_DUMMY_READS,
+            cart_ram: CartRam::new(),
             hardware: Hardware::new(),
         }
     }
@@ -72,6 +83,7 @@ impl Bus {
         match address {
             HARDWARE_START..=0x02FF_FFFF => self.hardware.get((address & HARDWARE_MASK) as u8),
             WRAM_START..=0x05FF_FFFF => self.read_wram_word(address),
+            CART_RAM_START..=CART_RAM_END => self.cart_ram.get_word(address),
             0x0700_0000..=0x07FF_FFFF => self.get_rom(address >> 1),
             _ => 0,
         }
@@ -105,6 +117,7 @@ impl Bus {
                 self.hardware.set((address & HARDWARE_MASK) as u8, value);
             }
             WRAM_START..=0x05FF_FFFF => self.write_wram_word(address, value),
+            CART_RAM_START..=CART_RAM_END => self.cart_ram.set_word(address, value),
             // ROM writes, and the regions that arrive with later slices, are ignored.
             _ => {}
         }
@@ -149,6 +162,23 @@ impl Bus {
         } else {
             None
         }
+    }
+
+    /// Sets the pad state the next read shifts out, as the front end's logical buttons
+    /// (`02-virtual-boy.md` §2). The right D-pad is the four `R_*` bits, so both pads press
+    /// independently.
+    pub fn set_buttons(&mut self, buttons: Buttons) {
+        self.hardware.set_buttons(buttons);
+    }
+
+    /// The Game Pak's 8 KiB battery body, the `.srm` the app writes (`00-foundation.md` §5.2).
+    pub fn battery_body(&self) -> Option<Vec<u8>> {
+        Some(self.cart_ram.body())
+    }
+
+    /// Loads a battery body; `Ok(true)` once the RAM holds it (`00-foundation.md` §5.2).
+    pub fn load_battery_body(&mut self, bytes: &[u8]) -> Result<bool, String> {
+        self.cart_ram.load(bytes)
     }
 
     /// A read before the settle has finished does not count as one of the eight: the RAM is not

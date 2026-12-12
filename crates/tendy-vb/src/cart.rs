@@ -8,6 +8,13 @@
 /// Bytes at the end of every image: the 32-byte header plus the 512-byte exception vector table.
 pub const TAIL_BYTES: usize = 0x220;
 
+/// The Game Pak's battery-backed RAM (`02-virtual-boy.md` §2): 8 KiB on commercial paks, mapped
+/// at `0x06000000` and mirrored across its 16 MiB window by the RAM's own size.
+pub const CART_RAM_BYTES: usize = 8 * 1024;
+
+/// Word address mask for the 8 KiB RAM: the window mirrors it every 8 KiB.
+const CART_RAM_WORD_MASK: usize = CART_RAM_BYTES / 2 - 1;
+
 /// The header itself, without the exception vector table.
 pub const HEADER_BYTES: usize = 0x20;
 
@@ -82,4 +89,59 @@ impl Header {
 /// two double-byte lead ranges. NUL, space and the control ranges do not count.
 fn is_printable_non_space(byte: u8) -> bool {
     matches!(byte, 0x21..=0x7E | 0x81..=0x9F | 0xA1..=0xDF | 0xE0..=0xEF)
+}
+
+/// The Game Pak's 8 KiB battery RAM (`02-virtual-boy.md` §2, §5.2).
+///
+/// Every pak gets one: an absent chip reads as zero and harms nothing, and the spec's open
+/// question picks 8 KiB as the default. A store is never refused, the way the battery-backed
+/// chip behaves on the console.
+pub struct CartRam {
+    bytes: Box<[u8; CART_RAM_BYTES]>,
+}
+
+impl CartRam {
+    pub fn new() -> Self {
+        CartRam {
+            bytes: Box::new([0; CART_RAM_BYTES]),
+        }
+    }
+
+    /// A halfword at a word address in the `0x06000000` window, mirrored by the RAM's size.
+    pub fn get_word(&self, address: u32) -> u16 {
+        let at = ((address as usize >> 1) & CART_RAM_WORD_MASK) * 2;
+        u16::from_le_bytes([self.bytes[at], self.bytes[at + 1]])
+    }
+
+    pub fn set_word(&mut self, address: u32, value: u16) {
+        let at = ((address as usize >> 1) & CART_RAM_WORD_MASK) * 2;
+        self.bytes[at..at + 2].copy_from_slice(&value.to_le_bytes());
+    }
+
+    /// The 8 KiB battery body the app writes as `<stem>.srm` (`00-foundation.md` §5.2).
+    pub fn body(&self) -> Vec<u8> {
+        self.bytes.to_vec()
+    }
+
+    /// Loads a battery body. A short or empty body zero-fills the tail (an old or truncated dump
+    /// still opens); a body larger than the chip is refused rather than truncated, so no save
+    /// data is silently lost.
+    pub fn load(&mut self, bytes: &[u8]) -> Result<bool, String> {
+        if bytes.len() > CART_RAM_BYTES {
+            return Err(format!(
+                "a Virtual Boy battery save is {CART_RAM_BYTES} bytes; this one is {}",
+                bytes.len()
+            ));
+        }
+
+        self.bytes.fill(0);
+        self.bytes[..bytes.len()].copy_from_slice(bytes);
+        Ok(true)
+    }
+}
+
+impl Default for CartRam {
+    fn default() -> Self {
+        Self::new()
+    }
 }
