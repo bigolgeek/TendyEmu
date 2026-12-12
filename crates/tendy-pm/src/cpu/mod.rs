@@ -87,6 +87,8 @@ pub enum Exception {
     Crash,
     /// An opcode the S1C88 does not have; the value is the opcode byte.
     Unknown,
+    /// An opcode the silicon does not execute reliably (PokeMini's `$CF` page has several).
+    Unstable,
     /// `DIV` with a zero divisor.
     DivideByZero,
 }
@@ -318,6 +320,40 @@ impl Cpu {
         let value = bus.read(u32::from(self.sp));
         self.sp = self.sp.wrapping_add(1);
         value
+    }
+
+    // 16-bit access. A 16-bit datum in the reference is two byte reads where the low byte's
+    // `uint16_t` increment wraps at `$FFFF` instead of carrying into the next bank, so the high
+    // byte can land back on `$0000` of the same page.
+
+    /// A 16-bit read inside `I`'s page.
+    fn read16_banked(&mut self, bus: &mut impl Bus, offset: u16) -> u16 {
+        let low = bus.read(self.addr_abs(offset));
+        let high = bus.read(self.addr_abs(offset.wrapping_add(1)));
+        u16::from_le_bytes([low, high])
+    }
+
+    /// A 16-bit write inside `I`'s page.
+    fn write16_banked(&mut self, bus: &mut impl Bus, offset: u16, value: u16) {
+        let bytes = value.to_le_bytes();
+        bus.write(self.addr_abs(offset), bytes[0]);
+        bus.write(self.addr_abs(offset.wrapping_add(1)), bytes[1]);
+    }
+
+    /// A 16-bit read with the bank byte supplied by the caller.
+    fn read16_in(&mut self, bus: &mut impl Bus, bank: u8, offset: u16) -> u16 {
+        let base = u32::from(bank) << 16;
+        let low = bus.read(base | u32::from(offset));
+        let high = bus.read(base | u32::from(offset.wrapping_add(1)));
+        u16::from_le_bytes([low, high])
+    }
+
+    /// A 16-bit write with the bank byte supplied by the caller.
+    fn write16_in(&mut self, bus: &mut impl Bus, bank: u8, offset: u16, value: u16) {
+        let base = u32::from(bank) << 16;
+        let bytes = value.to_le_bytes();
+        bus.write(base | u32::from(offset), bytes[0]);
+        bus.write(base | u32::from(offset.wrapping_add(1)), bytes[1]);
     }
 
     // Fetch. `PC` is a window address in the upper half: the 15 bits below the window bit pick
@@ -935,7 +971,7 @@ impl Cpu {
         if value & 0x80 != 0 {
             self.f |= FLAG_C;
         }
-        let result = (value << 1) | (value >> 7);
+        let result = value.rotate_left(1);
         if result == 0 {
             self.f |= FLAG_Z;
         }
@@ -966,7 +1002,7 @@ impl Cpu {
         if value & 0x01 != 0 {
             self.f |= FLAG_C;
         }
-        let result = (value >> 1) | (value << 7);
+        let result = value.rotate_right(1);
         if result == 0 {
             self.f |= FLAG_Z;
         }
