@@ -6,23 +6,42 @@ Rust crates linked into the binary are generated into
 
 ## Vendored and ported sources
 
-Four ported components ship in this build. Their upstream copyright lines,
+Five ported components ship in this build. Their upstream copyright lines,
 commits, licence texts and file paths are recorded below.
 
 | Component | Upstream | Licence | Upstream files | Changes |
 |---|---|---|---|---|
-| PokeMini S1C88 CPU core | PokeMini, commit `ac59d1a627b5d4bebf83126a7141259668e5fb09` | GPL-3.0-or-later | `source/MinxCPU.c`, `source/MinxCPU_XX.c`, `source/MinxCPU_CE.c`, `source/MinxCPU_CF.c`, `source/MinxCPU_SP.c`, `source/MinxCPU.h` | Ported to Rust in `crates/tendy-pm/src/cpu/`, one module per opcode page; branch, flag and cycle behaviour kept as upstream, including its documented unstable opcodes and the unimplemented `$CE $CE` page |
+| PokeMini S1C88 CPU core | PokeMini, commit `ac59d1a627b5d4bebf83126a7141259668e5fb09` | GPL-3.0-or-later | `source/MinxCPU.c`, `source/MinxCPU_XX.c`, `source/MinxCPU_CE.c`, `source/MinxCPU_CF.c`, `source/MinxCPU_SP.c`, `source/MinxCPU.h` | Ported to Rust in `crates/tendy-pm/src/cpu/`, one module per opcode page; branch, flag and cycle behaviour kept as upstream, including its documented unstable opcodes and the unimplemented `$CE $DA`/`$DB`/`$DE`/`$DF` opcodes |
+| PokeMini memory map | PokeMini, commit `ac59d1a627b5d4bebf83126a7141259668e5fb09` | GPL-3.0-or-later | `source/Hardware.c` | Ported to Rust in `crates/tendy-pm/src/memory.rs`: the BIOS, RAM and I/O windows, the mirrored cartridge window with its power-of-two mask, and the vendor reset values for the I/O registers; reads return the register file until the devices land in their own slices |
 | Virtual Boy NEC V810 CPU, timer and hardware register decode | VirtualFriend, commit `c6e312a929232e21e470c607071e81d15ef4ac9d` | MIT | `virtualfriend/src/` | Ported to Rust in `crates/tendy-vb/src/v810/`, `crates/tendy-vb/src/timer.rs` and `crates/tendy-vb/src/hardware.rs` |
 | ares RSP reciprocal / inverse-square-root unit | ares, commit `99a40a48677075c4b6b120ef69c656fe48fbed98` | ISC | `ares/n64/rsp/rsp.cpp`, `ares/n64/rsp/interpreter-vpu.cpp` | Ported to Rust over `RspCore` in `crates/tendy-n64/src/rsp/lle/rcp_lut.rs`; integer-only types, ROM tables and divide normalisation only, no behavioural change |
 | Sharp SM5xx MCU cores: SM5A, and the SM500 and SM510 base they build on | MAME, commit `f34f02505e32c1993c6a782b6814232cbfc74e36` | BSD-3-Clause | `src/devices/cpu/sm510/` | Translated to Rust in `crates/tendy-gnw/src/sm5a.rs`; the instruction table, counter shift register, RAM decoding and LCD latch registers are kept, and the timer-driven LCD refresh and divider become calls this core makes as it runs |
 
 The full upstream notices are reproduced at the top of
-`crates/tendy-n64/src/rsp/lle/rcp_lut.rs` and `crates/tendy-pm/src/cpu/execute.rs`,
-and in `docs/third-party/ares-ISC.txt` and `docs/third-party/pokemini-GPL-3.0-or-later.txt`.
+`crates/tendy-n64/src/rsp/lle/rcp_lut.rs`, `crates/tendy-pm/src/cpu/execute.rs` and
+`crates/tendy-pm/src/memory.rs`, and in `docs/third-party/ares-ISC.txt` and
+`docs/third-party/pokemini-GPL-3.0-or-later.txt`.
 The MAME notice sits at the top of `crates/tendy-gnw/src/sm5a.rs`, with the
 licence text kept in `docs/third-party/mame-BSD-3-Clause.txt`.
 The VirtualFriend notice sits at the top of each ported Virtual Boy file, with the
 licence text kept in `docs/third-party/virtualfriend-MIT.txt`.
+
+## Bundled firmware
+
+The Pokemon Mini build carries a firmware image so the machine boots with no user-supplied
+BIOS. It is an asset, not emulator code, and the licence script's asset gate holds it to its
+SHA-256:
+
+| Asset | Upstream | Licence | Bytes | SHA-256 |
+|---|---|---|---|---|
+| FreeBIOS 1.3 | PokeMini `freebios/`, commit `ac59d1a627b5d4bebf83126a7141259668e5fb09` | GPL-3.0-or-later | 4,096 | `9d7d49945993fa3d085a3056ac583c970890b8c384f6c275fec77a01026e06f2` |
+
+`crates/tendy-pm/bios/freebios.bin` is the prebuilt image the core loads by default;
+`crates/tendy-pm/bios/freebios.asm` is the assembly it was built from, kept verbatim with its
+own "Freeware Pokemon-Mini BIOS Ver 1.3" header. The copyright line is PokeMini's ("PokeMini -
+Pokémon-Mini Emulator, Copyright (C) 2009-2015 JustBurn") and the licence text is
+`docs/third-party/pokemini-GPL-3.0-or-later.txt`. A user who owns a dump of the original
+Nintendo BIOS may point the BootRom setting at it instead; that dump is never committed.
 
 ### Reference licence texts
 

@@ -240,7 +240,17 @@ def from_ports(path=PORTS):
 # Binaries and data that are not Rust source (§8.4.2): name, licence, licence file, path and
 # SHA-256. FreeBIOS and the five PokeMini example ROMs land with the Pokemon Mini port; a row
 # arrives with its bytes, so the gate's missing-file and hash checks can never pass air.
-ASSETS: list[dict[str, str]] = []
+ASSETS: list[dict[str, str]] = [
+    # The Pokemon Mini port ships a free firmware so no user BIOS is needed; the assembly and
+    # the prebuilt image land together in PM.S3 (§4, §8.4.2).
+    {
+        "name": "FreeBIOS 1.3 (PokeMini)",
+        "license": "GPL-3.0-or-later",
+        "license_file": "docs/third-party/pokemini-GPL-3.0-or-later.txt",
+        "path": "crates/tendy-pm/bios/freebios.bin",
+        "sha256": "9d7d49945993fa3d085a3056ac583c970890b8c384f6c275fec77a01026e06f2",
+    },
+]
 
 HEADER = """THIRD-PARTY LICENCES
 ====================
