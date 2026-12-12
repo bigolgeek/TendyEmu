@@ -69,10 +69,19 @@ impl SnesMachine {
         board: Option<crate::cart::Board>,
     ) -> Result<SnesMachine, String> {
         let cart = Cartridge::with_board(rom, firmware, board).map_err(|why| why.to_string())?;
-        Ok(SnesMachine {
+        Ok(SnesMachine::with_cartridge(cart))
+    }
+
+    /// Wraps an already-built [`Cartridge`].
+    ///
+    /// The header-driven constructors cannot build an add-on machine: a Sufami Turbo adaptor is
+    /// fitted to a base cartridge after the base cartridge has been parsed (01-addons §1.4), so
+    /// its loader assembles the [`Cartridge`] and hands it here.
+    pub fn with_cartridge(cart: Cartridge) -> SnesMachine {
+        SnesMachine {
             core: Core::new(cart),
             rgba: vec![0; MAX_FRAME_BYTES],
-        })
+        }
     }
 }
 

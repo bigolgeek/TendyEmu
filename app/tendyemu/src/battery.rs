@@ -62,6 +62,57 @@ pub fn memory_card_path(paths: &Paths, rom: &Path, slot: u8) -> PathBuf {
         .join(format!("{stem}.card-{letter}.raw"))
 }
 
+/// `<root>/snes/saves/<stem>-a.srm` (or `-b.srm`): one file per Sufami Turbo socket, because the
+/// adaptor's two SRAM chips are separate batteries (01-addons §1.5, 00-foundation §5.2). Socket
+/// `0` is A (the game being played), `1` is B.
+pub fn sufami_save_path(paths: &Paths, rom: &Path, socket: u8) -> PathBuf {
+    let stem = rom.file_stem().unwrap_or_default().to_string_lossy();
+    let letter = match socket {
+        0 => 'a',
+        _ => 'b',
+    };
+    paths
+        .saves_dir(SystemKind::Snes)
+        .join(format!("{stem}-{letter}.srm"))
+}
+
+/// Reads one Sufami socket's save: our `-a.srm`/`-b.srm` in `snes/saves/`, else the same name
+/// beside the ROM.
+pub fn read_sufami(paths: &Paths, rom: &Path, socket: u8) -> Option<Vec<u8>> {
+    let stem = rom.file_stem().unwrap_or_default().to_string_lossy();
+    let letter = match socket {
+        0 => 'a',
+        _ => 'b',
+    };
+    let candidates = [
+        sufami_save_path(paths, rom, socket),
+        rom.with_file_name(format!("{stem}-{letter}.srm")),
+    ];
+    candidates.iter().find_map(|path| std::fs::read(path).ok())
+}
+
+/// Writes one Sufami socket's chip atomically into `snes/saves/`.
+pub fn write_sufami(paths: &Paths, rom: &Path, socket: u8, body: &[u8]) -> io::Result<PathBuf> {
+    let file = sufami_save_path(paths, rom, socket);
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    write_atomic(&file, body)?;
+    Ok(file)
+}
+
+/// A `.st` dump to adopt for `rom`: `<stem>.st` in `snes/saves/`, else beside the ROM. Which
+/// socket it belongs to is the header's call (`Sufami::save_socket`), not the file's name
+/// (01-addons §1.11).
+pub fn read_sufami_dump(paths: &Paths, rom: &Path) -> Option<Vec<u8>> {
+    let stem = rom.file_stem().unwrap_or_default().to_string_lossy();
+    let candidates = [
+        paths.saves_dir(SystemKind::Snes).join(format!("{stem}.st")),
+        rom.with_extension("st"),
+    ];
+    candidates.iter().find_map(|path| std::fs::read(path).ok())
+}
+
 /// The save body to load for `rom`: the per-system file, else one of the same stem and extension
 /// beside the ROM (what the old apps wrote, §6.3).
 pub fn read(paths: &Paths, system: SystemKind, rom: &Path) -> Option<Vec<u8>> {
@@ -230,6 +281,27 @@ mod tests {
         );
         // A card is one of the three sizes the console's slots take (06 §2).
         assert_eq!(MEMORY_CARD_SIZES, [524_288, 2_097_152, 8_388_608]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_two_sufami_sockets_never_share_a_save_file() {
+        let root = scratch("sufami");
+        let paths = Paths::new(&root);
+        let rom = Path::new("games/SD Gundam.sfc");
+        assert_eq!(
+            sufami_save_path(&paths, rom, 0),
+            root.join("snes").join("saves").join("SD Gundam-a.srm")
+        );
+        assert_eq!(
+            sufami_save_path(&paths, rom, 1),
+            root.join("snes").join("saves").join("SD Gundam-b.srm")
+        );
+        assert_eq!(
+            read_sufami_dump(&paths, rom).map(|_| ()),
+            None,
+            "no dump, nothing to adopt"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

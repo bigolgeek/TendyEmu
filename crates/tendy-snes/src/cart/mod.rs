@@ -16,7 +16,9 @@ pub use chip::{CartMem, Chip};
 pub use chipset::Chipset;
 pub use header::Header;
 pub use refusal::{CHECKSUM_NOTICE, PAL_NOTICE, Refusal};
-pub use sufami::{Sufami, SufamiHeader, SufamiSlot, SufamiSlotError, SufamiSocket};
+pub use sufami::{
+    Sufami, SufamiHeader, SufamiSaveError, SufamiSlot, SufamiSlotError, SufamiSocket,
+};
 
 use crate::addr::Addr;
 use crate::state::{StateError, StateReader, StateWriter};
@@ -470,6 +472,11 @@ impl Cartridge {
         w.bool(false);
         // The chip-kind tag, then the chip's own rows.
         self.chip.save_state(w);
+        // The adaptor's two SRAM chips and the game each belongs to (01-addons §1.6). Written
+        // only when one is fitted, so a plain board's state stays the bytes it always was.
+        if let Some(sufami) = &self.sufami {
+            sufami.save_state(w);
+        }
     }
 
     /// Reads the cartridge rows back.
@@ -499,6 +506,9 @@ impl Cartridge {
         r.bytes_into(&mut self.ram)?;
         let _dirty = r.bool()?;
         self.chip.load_state(r)?;
+        if let Some(sufami) = self.sufami.as_mut() {
+            sufami.load_state(r)?;
+        }
         Ok(())
     }
 }

@@ -11,6 +11,7 @@
 //! game ROM header and the socket ceiling — and `docs/specs/m24/01-addons.md` §1.
 
 use crate::addr::Addr;
+use crate::state::{StateError, StateReader, StateWriter};
 
 /// The 14-byte id every mini cartridge begins with (fullsnes "Sufami Turbo Game ROM Header").
 pub const SUFAMI_ID: &[u8] = b"BANDAI SFC-ADX";
@@ -18,9 +19,28 @@ pub const SUFAMI_ID: &[u8] = b"BANDAI SFC-ADX";
 /// The largest image a socket decodes: banks `$20-$3F` are 32 × 32 KiB (fullsnes "Memory Map").
 pub const SOCKET_MAX: usize = 1 << 20;
 
+/// The largest SRAM chip a socket decodes: banks `$60-$63`/`$70-$73` are four 32 KiB banks
+/// (fullsnes "Memory Map"; the BIOS detects at most 64 pages of 2 KiB).
+pub const SRAM_MAX: usize = 0x2_0000;
+
+/// The 15-byte id every `.st` dump opens with: `SFC-ADX BACKUP` and its NUL (fullsnes "Sufami
+/// Turbo SRAM File Header", `0000h`: 15 bytes, "Other = begin of free memory").
+pub const BACKUP_ID: &[u8] = b"SFC-ADX BACKUP\0";
+
+/// The four bytes [`Sufami::save_state`] opens with, so a state that lost its adaptor block is
+/// refused rather than misread (`SUFS`, little-endian).
+const STATE_MAGIC: u32 = 0x5346_5553;
+
 /// Whether `image` opens with the whole 14-byte id; a near-miss is not a match (01-addons §1.2).
 pub fn is_sufami_id(image: &[u8]) -> bool {
     image.get(..SUFAMI_ID.len()) == Some(SUFAMI_ID)
+}
+
+/// Whether `image` is a `.st` dump: the 15-byte id a Sufami SRAM chip's first file entry opens
+/// with (fullsnes "SRAM File Header"; 01-addons §1.2). Adoption still checks the game id at
+/// `$20` against the fitted cartridge; the name alone is not evidence.
+pub fn is_backup_id(image: &[u8]) -> bool {
+    image.get(..BACKUP_ID.len()) == Some(BACKUP_ID)
 }
 
 /// The 40 bytes at a mini cartridge's offset 0 (fullsnes "Sufami Turbo Game ROM Header").
@@ -133,6 +153,17 @@ pub enum SufamiSlotError {
     TooLarge { bytes: usize },
 }
 
+/// Why a save cannot be loaded or adopted into a socket.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SufamiSaveError {
+    /// Not a `.st` dump: shorter than the file header, or no `SFC-ADX BACKUP` id at offset 0.
+    NotBackup,
+    /// The dump names a game neither fitted cartridge matches (the id at `$20` against `$30`).
+    NoMatch,
+    /// The socket the dump names holds no SRAM chip.
+    NoChip { socket: SufamiSocket },
+}
+
 /// The adaptor: two sockets, and the two SRAM chips A2 fits into the windows they already own.
 ///
 /// The BIOS is the base cartridge, so the board decode answers banks `$00-$1F` by itself and
@@ -141,8 +172,9 @@ pub enum SufamiSlotError {
 pub struct Sufami {
     /// Slot A and slot B, in [`SufamiSocket::index`] order; `None` is an empty socket.
     pub slots: [Option<SufamiSlot>; 2],
-    /// The two 128 KiB SRAM windows, each a power of two. Empty until A2 fits a chip; an empty
-    /// chip answers `$FF` and drops stores, as an unpopulated socket does on the board decode.
+    /// The two SRAM chips, sized from each cartridge's `$37` and capped at [`SRAM_MAX`]. Empty
+    /// when the cartridge declares none; an empty chip answers `$FF` and drops stores, as an
+    /// unpopulated socket does on the board decode.
     pub sram: [Vec<u8>; 2],
 }
 
@@ -151,10 +183,11 @@ impl Sufami {
         Sufami::default()
     }
 
-    /// Fits `image` in `socket`, parsing its header.
+    /// Fits `image` in `socket`, parsing its header and fitting the chip the header declares.
     ///
     /// The image is padded to a power of two the way [`Cartridge`](super::Cartridge) pads a board
-    /// image, because the mask is what mirrors a small cartridge through its window.
+    /// image, because the mask is what mirrors a small cartridge through its window. A fresh chip
+    /// reads `0`, the same blank state the board's own SRAM starts in; a save replaces that.
     pub fn insert(
         &mut self,
         socket: SufamiSocket,
@@ -166,6 +199,8 @@ impl Sufami {
         let header = SufamiHeader::parse(&image).ok_or(SufamiSlotError::NoHeader)?;
         let parsed = header.clone();
         super::pad_to_power_of_two(&mut image);
+        let chip = header.sram_bytes().min(SRAM_MAX);
+        self.sram[socket.index()] = vec![0; chip];
         self.slots[socket.index()] = Some(SufamiSlot { header, rom: image });
         Ok(parsed)
     }
@@ -183,7 +218,7 @@ impl Sufami {
                 if chip.is_empty() {
                     0xFF
                 } else {
-                    chip[i & (chip.len() - 1)]
+                    chip[chip_index(i, chip.len())]
                 }
             }
         })
@@ -207,12 +242,110 @@ impl Sufami {
             Window::Sram(socket, i) => {
                 let chip = &mut self.sram[socket.index()];
                 if !chip.is_empty() {
-                    let at = i & (chip.len() - 1);
+                    let at = chip_index(i, chip.len());
                     chip[at] = value;
                 }
             }
         }
         true
+    }
+
+    /// The socket's SRAM chip, raw: the body a `-a.srm`/`-b.srm` holds (01-addons §1.5). Empty
+    /// when the cartridge declared no SRAM.
+    pub fn sram_body(&self, socket: SufamiSocket) -> &[u8] {
+        &self.sram[socket.index()]
+    }
+
+    /// Loads a save body into the socket's chip: a longer body is truncated, a shorter one fills
+    /// the front, the rule [`Cartridge::load_battery`](super::Cartridge::load_battery) uses. The
+    /// chip's size is the cartridge's `$37`, so a body cannot resize it.
+    pub fn load_sram_body(
+        &mut self,
+        socket: SufamiSocket,
+        body: &[u8],
+    ) -> Result<(), SufamiSaveError> {
+        let chip = &mut self.sram[socket.index()];
+        if chip.is_empty() {
+            return Err(SufamiSaveError::NoChip { socket });
+        }
+        let len = chip.len().min(body.len());
+        chip[..len].copy_from_slice(&body[..len]);
+        Ok(())
+    }
+
+    /// The socket a `.st` dump belongs to: its game id at `$20` (24-bit id plus index) is
+    /// compared with each fitted cartridge's `$30-$33` (fullsnes "SRAM File Header"; 01-addons
+    /// §1.11 — "importing only via the header"). Slot A wins when both sockets hold the same
+    /// game, because A is the one being played.
+    pub fn save_socket(&self, image: &[u8]) -> Result<SufamiSocket, SufamiSaveError> {
+        if !is_backup_id(image) {
+            return Err(SufamiSaveError::NotBackup);
+        }
+        let Some(id) = image.get(0x20..0x24) else {
+            return Err(SufamiSaveError::NotBackup);
+        };
+        for socket in SufamiSocket::ALL {
+            let Some(slot) = &self.slots[socket.index()] else {
+                continue;
+            };
+            if slot.header.id == [id[0], id[1], id[2]] && slot.header.index == id[3] {
+                if self.sram[socket.index()].is_empty() {
+                    return Err(SufamiSaveError::NoChip { socket });
+                }
+                return Ok(socket);
+            }
+        }
+        Err(SufamiSaveError::NoMatch)
+    }
+
+    /// Adopts a `.st` dump into the socket its header names; the chip keeps the file's bytes,
+    /// the `SFC-ADX BACKUP` header included, so the round trip is byte for byte (01-addons §1.7).
+    pub fn adopt(&mut self, image: &[u8]) -> Result<SufamiSocket, SufamiSaveError> {
+        let socket = self.save_socket(image)?;
+        self.load_sram_body(socket, image)?;
+        Ok(socket)
+    }
+
+    /// The adaptor's rows of the machine state: each cartridge's identity and each chip.
+    ///
+    /// The `$80-$FF` mirror is combinational (bank bit 7, see [`Sufami::window`]), so it holds no
+    /// state, and the BIOS's header copies live in WRAM, which the machine state already carries
+    /// (01-addons §1.6). What is left is the two chips, and the game each belongs to, so a state
+    /// is refused when it meets a different mini cartridge (01-addons §1.6).
+    pub(crate) fn save_state(&self, w: &mut StateWriter) {
+        w.u32(STATE_MAGIC);
+        for socket in SufamiSocket::ALL {
+            let i = socket.index();
+            w.u8(u8::from(self.slots[i].is_some()));
+            w.u32(
+                self.slots[i]
+                    .as_ref()
+                    .map_or(0, |slot| crate::checksum::crc32(&slot.rom)),
+            );
+            w.u32(self.sram[i].len() as u32);
+            w.bytes(&self.sram[i]);
+        }
+    }
+
+    /// Reads the adaptor's rows back, refusing a state written for other cartridges.
+    pub(crate) fn load_state(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
+        if r.u32()? != STATE_MAGIC {
+            return Err(StateError::BadValue);
+        }
+        for socket in SufamiSocket::ALL {
+            let i = socket.index();
+            let fitted = r.u8()? != 0;
+            let crc = r.u32()?;
+            let len = r.u32()? as usize;
+            let here = self.slots[i]
+                .as_ref()
+                .map_or(0, |slot| crate::checksum::crc32(&slot.rom));
+            if fitted != self.slots[i].is_some() || crc != here || len != self.sram[i].len() {
+                return Err(StateError::BadValue);
+            }
+            r.bytes_into(&mut self.sram[i])?;
+        }
+        Ok(())
     }
 
     /// The bank decode, in one place: which socket and offset `addr` names.
@@ -241,4 +374,14 @@ impl Sufami {
 enum Window {
     Slot(SufamiSocket, usize),
     Sram(SufamiSocket, usize),
+}
+
+/// An index into a chip of `len` bytes: a smaller chip mirrors through its window, and a
+/// declaration that is not a power of two (`$37` is 2 KiB units) wraps rather than panics.
+fn chip_index(i: usize, len: usize) -> usize {
+    if len.is_power_of_two() {
+        i & (len - 1)
+    } else {
+        i % len
+    }
 }
