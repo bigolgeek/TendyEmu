@@ -47,8 +47,9 @@
 //!
 //! The other three upstream engines (`direct`, `emulated`, `generated`) and the piezo high-pass
 //! filter are not ported: the first two are alternatives to the shipped default, `generated` is
-//! the debugger's silent build, and the filter is a front-end preference whose coefficients are
-//! applied to the ring, not to the machine.
+//! the debugger's silent build, and the filter is a platform setting upstream defaults on to take
+//! the DC offset off the ring. v1 plays the pin's raw level, so a game that sweeps the duty sweeps
+//! the baseline too; de-clicking is the front end's to add when the sound lands in the app.
 
 use crate::timers::Timers;
 

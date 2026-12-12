@@ -58,7 +58,7 @@ const HIGH_LEVEL: f32 = 24_574.0 / 32_768.0;
 
 /// A machine the size of the slice: flat RAM, the timer block, the interrupt controller and the
 /// audio block mapped into the I/O page at `$2000`, stepped one instruction at a time with both
-/// blocks synced in between - the loop `04-pokemon-mini.md` §3 describes for the real machine.
+/// blocks synced in between - the loop the real machine runs.
 struct Board {
     mem: Vec<u8>,
     timers: Timers,
