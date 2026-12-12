@@ -344,6 +344,14 @@ pub fn build_with(
             )
         }
         SystemKind::Snes => {
+            // A3: a Sufami Turbo mini cartridge's header sits at offset 0, so the board scorer in
+            // `SnesMachine` cannot parse it; A1's parser is its own. The base cartridge that runs
+            // it is a per-game firmware image, and A4 boots it — until then every mini cartridge
+            // is refused with the spec's line rather than run as a headerless board.
+            if detected.format == Format::SufamiTurbo {
+                tendy_detect::signature::sufami_header(&rom).map_err(|why| why.to_string())?;
+                return Err(tendy_detect::Refusal::sufami_needs_base().to_string());
+            }
             let firmware = snes_firmware(&rom, sources.paths)?;
             let board = snes_board(&rom, sources.paths);
             let mut machine = tendy_snes::SnesMachine::with_board(rom, firmware.as_deref(), board)

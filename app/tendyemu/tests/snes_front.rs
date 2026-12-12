@@ -132,6 +132,49 @@ fn long_file_is_truncated() {
     );
 }
 
+/// A mini cartridge: the whole id, a space-padded title, and nothing the Super NES board scorer
+/// could want.
+fn sufami_mini(title: &str) -> Vec<u8> {
+    let mut image = vec![0xEAu8; 0x1_0000];
+    image[..14].copy_from_slice(b"BANDAI SFC-ADX");
+    let mut field = *b"              ";
+    field[..title.len()].copy_from_slice(title.as_bytes());
+    image[0x10..0x1E].copy_from_slice(&field);
+    image
+}
+
+#[test]
+fn a_sufami_mini_cartridge_asks_for_the_base_cartridge() {
+    // Spec 01 §1.2's first refusal: a mini cartridge is run by the base cartridge's BIOS, which
+    // is a per-game firmware image; with none selected the file is refused, not run as a
+    // headerless board.
+    let scratch = Scratch::new("sufami-base");
+    let mut app = App::new(scratch.paths());
+    let rom = scratch.rom("mini.sfc", &sufami_mini("GAME A"));
+    let why = app.open(&rom).expect_err("no base cartridge is selected");
+    assert_eq!(
+        why,
+        "refused: Sufami Turbo mini cartridge needs the base cartridge — set \"Firmware\" for this game in Main menu > Emulation"
+    );
+    assert!(app.machine().is_none(), "nothing half-built runs");
+    assert_eq!(app.bar().notice, Some(why), "the bar repeats the line");
+}
+
+#[test]
+fn a_file_opened_as_a_mini_cartridge_without_its_header_is_refused() {
+    // Only the 14-byte id: detection's row 11 sees a Sufami file, the socket's parser needs the
+    // 40-byte header, and §1.2's second line is what the player sees.
+    let scratch = Scratch::new("sufami-id-only");
+    let mut app = App::new(scratch.paths());
+    let rom = scratch.rom("id-only.sfc", b"BANDAI SFC-ADX");
+    let why = app.open(&rom).expect_err("there is no header to parse");
+    assert_eq!(
+        why,
+        "refused: not a Sufami Turbo cartridge (no SFC-ADX header)"
+    );
+    assert!(app.machine().is_none());
+}
+
 #[test]
 fn scale_is_clamped() {
     let scratch = Scratch::new("scale");
