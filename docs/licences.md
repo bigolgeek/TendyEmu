@@ -124,11 +124,11 @@ the moving files' SPDX headers (the censuses in `docs/specs/m24/`):
 | FreeBIOS 1.3 | GPL-3.0-or-later | `freebios` header and repository licence | `tendy-pm` asset |
 | PokeMini examples (five `.min`) | GPL-3.0-or-later | PokeMini repository licence; the README beside the ROMs names the source | `tendy-pm` assets |
 
-No port has landed yet, so `docs/ports.txt` holds no rows and the script's `ASSETS` table is
-empty; a row and its bytes arrive together with the tree. Binaries and data that are not Rust
-source get an `ASSETS` row — name, licence, licence file, path, SHA-256 — and the gate fails on a
-missing file, an incompatible licence or a hash mismatch. The rendered notices gain a
-"Third-party assets" section for them.
+No row exists before its tree lands: a ports row, its licence text and, for an asset, the file
+and its SHA-256 arrive together with the port. Binaries and data that are not Rust source get an
+`ASSETS` row — name, licence, licence file, path, SHA-256 — and the gate fails on a missing file,
+an incompatible licence or a hash mismatch. The rendered notices gain a "Third-party assets"
+section for them.
 
 ## Regenerating
 
