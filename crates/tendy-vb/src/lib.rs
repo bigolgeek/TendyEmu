@@ -9,10 +9,13 @@
 //! ([`stereo`]). S7 adds the VSU, the six-channel sound unit (§2, §5). S8 adds the Double-Grip
 //! pad and the Game Pak's 8 KiB battery RAM. S9 adds [`state`], the 339,008-byte save state of
 //! §7, which is this crate's own layout rather than a port, so `docs/ports.txt` gains no row.
+//! S10 puts the core behind [`tendy_core::Machine`] ([`machine`]) so the app can open a `.vb`
+//! from its menu, draw the status line and run the picture through the drawer's Stereo row.
 
 pub mod bus;
 pub mod cart;
 pub mod hardware;
+pub mod machine;
 pub mod pad;
 pub mod state;
 pub mod stereo;
@@ -24,6 +27,7 @@ pub mod vsu;
 
 pub use bus::Bus;
 pub use cart::Header;
+pub use machine::Vb;
 pub use state::{BLOB_BYTES, StateError};
 pub use v810::CpuV810;
 pub use vip::Vip;
