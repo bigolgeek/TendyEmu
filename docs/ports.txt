@@ -61,3 +61,5 @@ crates/tendy-vb/src/vsu.rs | ported | VirtualFriend | MIT | c6e312a929232e21e470
 # The VIP: the display clock, the frame buffers, the world table, the background maps, the
 # character tables and the shades their palettes and brightness registers compose.
 crates/tendy-vb/src/vip.rs | ported | VirtualFriend | MIT | c6e312a929232e21e470c607071e81d15ef4ac9d | virtualfriend/src/
+# The Double-Grip pad: its serial shift register and control register.
+crates/tendy-vb/src/pad.rs | ported | VirtualFriend | MIT | c6e312a929232e21e470c607071e81d15ef4ac9d | virtualfriend/src/

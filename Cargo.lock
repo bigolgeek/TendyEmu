@@ -1094,6 +1094,9 @@ dependencies = [
 [[package]]
 name = "tendy-vb"
 version = "0.3.0"
+dependencies = [
+ "tendy-core",
+]
 
 [[package]]
 name = "tendyemu"
@@ -1113,6 +1116,7 @@ dependencies = [
  "tendy-pm",
  "tendy-snes",
  "tendy-spc",
+ "tendy-vb",
  "zip",
 ]
 
