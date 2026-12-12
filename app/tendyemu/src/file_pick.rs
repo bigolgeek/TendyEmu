@@ -13,7 +13,11 @@ pub const ROM_FILTERS: [(&str, &[&str]); 3] = [
         "ROM image",
         &[
             "gb", "gbc", "sgb", "gba", "agb", "nes", "unf", "unif", "fds", "qd", "nsf", "sfc",
-            "smc", "swc", "fig", "z64", "v64", "n64", "rom",
+            "smc", "swc", "fig", "z64", "v64", "n64", "rom", "vb", "vboy", "gnw", "min", "nds",
+            "srl", "iso", "gcm", "rvz", "ndd", "d64",
+            // Refused by name with their own line (`00-foundation.md` §6.1): the picker still
+            // offers them, so the conversion or DSiWare hint is reachable.
+            "minc", "app", "wia", "ciso", "gcz",
         ],
     ),
     ("Zip archive", &["zip"]),
@@ -110,7 +114,8 @@ mod tests {
         let roms = ROM_FILTERS[0].1;
         for ext in [
             "gb", "gbc", "sgb", "gba", "agb", "nes", "unf", "unif", "fds", "qd", "nsf", "sfc",
-            "smc", "swc", "fig", "z64", "v64", "n64", "rom",
+            "smc", "swc", "fig", "z64", "v64", "n64", "rom", "vb", "vboy", "gnw", "min", "nds",
+            "srl", "iso", "gcm", "rvz", "ndd", "d64", "minc", "app", "wia", "ciso", "gcz",
         ] {
             assert!(roms.contains(&ext), "the ROM filter is missing {ext}");
         }
