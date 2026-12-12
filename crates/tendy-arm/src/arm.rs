@@ -74,9 +74,10 @@ impl Cpu {
             self.branch_to(target);
             return 3;
         }
-        // `BKPT <imm16>`: cond 1110, bits 27-24 = 0001, 23-20 = 0010, 7-4 = 0111. It enters Abort
-        // mode through the Prefetch Abort vector; there is no debugger behind it here.
-        if self.isa.is_v5() && op & 0x0FFF_FFF0 == 0x0120_0070 {
+        // `BKPT <imm16>`: cond 1110, bits 27-20 = 0001 0010, bits 7-4 = 0111, with the immediate
+        // in bits 19-8 and 3-0. It enters Abort mode through the Prefetch Abort vector; there is
+        // no debugger behind it here.
+        if self.isa.is_v5() && op & 0x0FF0_00F0 == 0x0120_0070 {
             let return_address = self.r[15];
             self.enter_exception(MODE_ABT, VECTOR_ABT, return_address);
             return 3;
@@ -180,8 +181,9 @@ impl Cpu {
     }
 
     /// `QADD`/`QSUB`/`QDADD`/`QDSUB` (ARMv5TE): signed add or subtract, with the second source
-    /// doubled first for the `QD` forms. An overflow saturates to the signed range and sets the
-    /// sticky `Q` flag; NZCV are untouched.
+    /// doubled first for the `QD` forms. Each step saturates — the doubling first, then the
+    /// addition (`QDADD` is `SAT(Rm + SAT(Rn*2))`) — and anything that saturates sets the sticky
+    /// `Q` flag. NZCV are untouched.
     ///
     /// GBATEK, *Special ARM9 Instructions*: bits 23-20 select the opcode (`0000` QADD, `0010`
     /// QSUB, `0100` QDADD, `0110` QDSUB), the second source is `Rn`, the first `Rm`, and "Rn*2 is
@@ -192,12 +194,18 @@ impl Cpu {
         let rd = ((op >> 12) & 0xF) as usize;
         let rm = self.reg((op & 0xF) as usize);
         let (a, b) = if operation >= 2 {
-            // The doubled operand truncates at 32 bits; an overflow there is itself a saturation.
+            // The doubling saturates on its own, before the addition sees it.
             let wide = i64::from(rn as i32) * 2;
-            if wide > i64::from(i32::MAX) || wide < i64::from(i32::MIN) {
+            let doubled = if wide > i64::from(i32::MAX) {
                 self.cpsr |= crate::cpu::FLAG_Q;
-            }
-            (rm, rn.wrapping_mul(2))
+                i32::MAX as u32
+            } else if wide < i64::from(i32::MIN) {
+                self.cpsr |= crate::cpu::FLAG_Q;
+                i32::MIN as u32
+            } else {
+                wide as i32 as u32
+            };
+            (rm, doubled)
         } else {
             (rm, rn)
         };
@@ -554,8 +562,12 @@ impl Cpu {
         let rd = ((op >> 12) & 0xF) as usize;
         let kind = (op >> 5) & 3;
         // `LDRD`/`STRD` (ARMv5TE): L=0 with SH=2 or 3. They transfer the even/odd register pair.
-        if self.isa.is_v5() && !load && kind >= 2 {
-            return self.doubleword_transfer(op, bus);
+        // On ARMv4 the same encodings are reserved and take the Undefined trap.
+        if !load && kind >= 2 {
+            if self.isa.is_v5() {
+                return self.doubleword_transfer(op, bus);
+            }
+            return self.undefined_instruction();
         }
         let base = self.reg(rn);
         let offset = if immediate {

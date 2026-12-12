@@ -1867,6 +1867,157 @@ fn rom_fragment_cost(first: u32, second: u32, fragment: usize, sequential: bool)
     }
 }
 
+// ---------------------------------------------------------------- the shared ARM core's bus
+
+/// The four words a BIOS call saves on the Supervisor stack, and what their stores cost.
+///
+/// The order is the one an `STMFD` of GBATEK's list produces — the lowest-numbered register at
+/// the lowest address, `SPSR` at the top. `R14` is the return address the exception puts in
+/// `LR_svc`, which is the instruction after the `SWI` and so the value `R15` already holds here;
+/// the saved status register is the caller's `CPSR`. The stores go through [`Bus::write32`], whose
+/// `charge_store` prices whatever region the Supervisor stack is in from GBATEK's table — a
+/// cartridge may move that stack, and then the frame costs that region's row, not IWRAM's.
+fn save_supervisor_frame(cpu: &mut tendy_arm::Cpu, bus: &mut Bus) -> u32 {
+    let sp = if cpu.mode() == tendy_arm::cpu::MODE_SVC {
+        cpu.r[13]
+    } else {
+        cpu.bank_sp_lr[tendy_arm::cpu::BANK_SVC][0]
+    };
+    let frame = [cpu.r[11], cpu.r[12], cpu.r[15], cpu.cpsr];
+    let base = sp.wrapping_sub(16);
+    for (index, value) in frame.into_iter().enumerate() {
+        bus.write32(base.wrapping_add(index as u32 * 4), value);
+    }
+    4 * 2 // four stores, `STR 2N` each
+}
+
+impl tendy_arm::Bus for Bus {
+    fn read8(&mut self, addr: u32) -> u8 {
+        Bus::read8(self, addr)
+    }
+
+    fn read16(&mut self, addr: u32) -> u16 {
+        Bus::read16(self, addr)
+    }
+
+    fn read32(&mut self, addr: u32) -> u32 {
+        Bus::read32(self, addr)
+    }
+
+    fn write8(&mut self, addr: u32, value: u8) {
+        Bus::write8(self, addr, value);
+    }
+
+    fn write16(&mut self, addr: u32, value: u16) {
+        Bus::write16(self, addr, value);
+    }
+
+    fn write32(&mut self, addr: u32, value: u32) {
+        Bus::write32(self, addr, value);
+    }
+
+    fn fetch16(&mut self, addr: u32) -> u16 {
+        Bus::fetch16(self, addr)
+    }
+
+    fn fetch32(&mut self, addr: u32) -> u32 {
+        Bus::fetch32(self, addr)
+    }
+
+    /// The Game Pak prefetch only helps opcode fetches, which is why the core has a fetch path
+    /// separate from its data reads. The self-modifying-code look-ahead is only worth paying for
+    /// in the three RAM regions a cartridge can write; elsewhere the two opcodes the pipeline
+    /// already holds cannot change.
+    fn peek_pipeline(&self, addr: u32) -> Option<u32> {
+        matches!(addr >> 24, 2 | 3 | 6).then(|| self.peek_code(addr))
+    }
+
+    fn begin_instruction(&mut self, cpu: &tendy_arm::Cpu) {
+        self.waits = 0;
+        // Read protection asks where the *program counter* is, so the region's answer is set from
+        // it once per instruction (GBATEK, *Reading from BIOS Memory*).
+        self.bios.pc_inside = crate::bios::in_bios(cpu.r[15]);
+    }
+
+    fn waits(&self) -> u32 {
+        self.waits
+    }
+
+    fn take_halt_request(&mut self) -> bool {
+        std::mem::take(&mut self.halt_request)
+    }
+
+    fn poll_before_interrupt(&mut self, cpu: &mut tendy_arm::Cpu) {
+        crate::bios::poll_wait(cpu, self);
+    }
+
+    fn poll_after_interrupt(&mut self, cpu: &mut tendy_arm::Cpu) {
+        // A `RegisterRamReset` the interrupt took: the regions it had not cleared yet are cleared
+        // here, before the caller's instruction after the `SWI` runs.
+        crate::bios::poll_reset(cpu, self);
+        // A block copy the interrupt took: the rest of the transfer runs here.
+        crate::bios::poll_copy(cpu, self);
+    }
+
+    fn irq_pending(&self) -> bool {
+        self.ime() && self.requested() != 0
+    }
+
+    fn irq_requested(&self) -> bool {
+        self.requested() != 0
+    }
+
+    fn stays_halted(&self, cpu: &tendy_arm::Cpu) -> bool {
+        // A halted core waits for any *enabled* interrupt, whether or not the CPSR lets it in and
+        // whether or not `IME` is set. A BIOS wait is not `Halt`, though: only the flag its
+        // `poll_wait` reads releases the caller, and the caller is the instruction parked at
+        // `bios.wait_pc` — a handler running other code is not.
+        (self.bios.wait_pc != 0 && cpu.r[15] == self.bios.wait_pc) || !self.irq_requested()
+    }
+
+    fn in_bios(&self, addr: u32) -> bool {
+        crate::bios::in_bios(addr) && !self.bios.has_image()
+    }
+
+    fn bios_step(&mut self, cpu: &mut tendy_arm::Cpu) -> Option<u32> {
+        // The BIOS is code we implement, not an image: nothing here executes `18h`'s bytes. With an
+        // image the region is simply code the CPU decodes, like any other memory.
+        (crate::bios::in_bios(cpu.r[15]) && !self.bios.has_image())
+            .then(|| crate::bios::step(cpu, self))
+    }
+
+    fn swi(&mut self, cpu: &mut tendy_arm::Cpu, comment: u32) -> u32 {
+        if self.bios.has_image() {
+            // The image's own handler runs: the exception saves the caller's status in `SPSR_svc`,
+            // puts the instruction after the `SWI` in `LR_svc` and jumps to the vector at
+            // `$00000008`. The instruction itself costs `2S+1N`.
+            cpu.enter_exception(
+                tendy_arm::cpu::MODE_SVC,
+                tendy_arm::cpu::VECTOR_SWI,
+                cpu.r[15],
+            );
+            return 3;
+        }
+        let number = if cpu.thumb() {
+            comment & 0xFF
+        } else {
+            (comment >> 16) & 0xFF
+        };
+        // GBATEK, *Software Interrupt (SWI/BKPT)*: "Execution Time: 2S+1N", before the handler's
+        // own work. *How BIOS Processes SWIs*: "Each time when calling a BIOS function 4 words
+        // (SPSR, R11, R12, R14) are saved on Supervisor stack (_svc)".
+        let mut cycles = 3 + save_supervisor_frame(cpu, self);
+        cycles += crate::bios::call(cpu, self, number);
+        if self.bios.unimplemented == Some(number) {
+            // A call nobody implemented: record it on the core as well, so a gate can name it, and
+            // stop the machine rather than let it run on as if the call had worked.
+            cpu.swi = Some(comment);
+            cpu.halted = true;
+        }
+        cycles
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2740,156 +2891,5 @@ mod tests {
             0,
             "the flag rises, but no request is made without bit 3"
         );
-    }
-}
-
-// ---------------------------------------------------------------- the shared ARM core's bus
-
-/// The four words a BIOS call saves on the Supervisor stack, and what their stores cost.
-///
-/// The order is the one an `STMFD` of GBATEK's list produces — the lowest-numbered register at
-/// the lowest address, `SPSR` at the top. `R14` is the return address the exception puts in
-/// `LR_svc`, which is the instruction after the `SWI` and so the value `R15` already holds here;
-/// the saved status register is the caller's `CPSR`. The stores go through [`Bus::write32`], whose
-/// `charge_store` prices whatever region the Supervisor stack is in from GBATEK's table — a
-/// cartridge may move that stack, and then the frame costs that region's row, not IWRAM's.
-fn save_supervisor_frame(cpu: &mut tendy_arm::Cpu, bus: &mut Bus) -> u32 {
-    let sp = if cpu.mode() == tendy_arm::cpu::MODE_SVC {
-        cpu.r[13]
-    } else {
-        cpu.bank_sp_lr[tendy_arm::cpu::BANK_SVC][0]
-    };
-    let frame = [cpu.r[11], cpu.r[12], cpu.r[15], cpu.cpsr];
-    let base = sp.wrapping_sub(16);
-    for (index, value) in frame.into_iter().enumerate() {
-        bus.write32(base.wrapping_add(index as u32 * 4), value);
-    }
-    4 * 2 // four stores, `STR 2N` each
-}
-
-impl tendy_arm::Bus for Bus {
-    fn read8(&mut self, addr: u32) -> u8 {
-        Bus::read8(self, addr)
-    }
-
-    fn read16(&mut self, addr: u32) -> u16 {
-        Bus::read16(self, addr)
-    }
-
-    fn read32(&mut self, addr: u32) -> u32 {
-        Bus::read32(self, addr)
-    }
-
-    fn write8(&mut self, addr: u32, value: u8) {
-        Bus::write8(self, addr, value);
-    }
-
-    fn write16(&mut self, addr: u32, value: u16) {
-        Bus::write16(self, addr, value);
-    }
-
-    fn write32(&mut self, addr: u32, value: u32) {
-        Bus::write32(self, addr, value);
-    }
-
-    fn fetch16(&mut self, addr: u32) -> u16 {
-        Bus::fetch16(self, addr)
-    }
-
-    fn fetch32(&mut self, addr: u32) -> u32 {
-        Bus::fetch32(self, addr)
-    }
-
-    /// The Game Pak prefetch only helps opcode fetches, which is why the core has a fetch path
-    /// separate from its data reads. The self-modifying-code look-ahead is only worth paying for
-    /// in the three RAM regions a cartridge can write; elsewhere the two opcodes the pipeline
-    /// already holds cannot change.
-    fn peek_pipeline(&self, addr: u32) -> Option<u32> {
-        matches!(addr >> 24, 2 | 3 | 6).then(|| self.peek_code(addr))
-    }
-
-    fn begin_instruction(&mut self, cpu: &tendy_arm::Cpu) {
-        self.waits = 0;
-        // Read protection asks where the *program counter* is, so the region's answer is set from
-        // it once per instruction (GBATEK, *Reading from BIOS Memory*).
-        self.bios.pc_inside = crate::bios::in_bios(cpu.r[15]);
-    }
-
-    fn waits(&self) -> u32 {
-        self.waits
-    }
-
-    fn take_halt_request(&mut self) -> bool {
-        std::mem::take(&mut self.halt_request)
-    }
-
-    fn poll_before_interrupt(&mut self, cpu: &mut tendy_arm::Cpu) {
-        crate::bios::poll_wait(cpu, self);
-    }
-
-    fn poll_after_interrupt(&mut self, cpu: &mut tendy_arm::Cpu) {
-        // A `RegisterRamReset` the interrupt took: the regions it had not cleared yet are cleared
-        // here, before the caller's instruction after the `SWI` runs.
-        crate::bios::poll_reset(cpu, self);
-        // A block copy the interrupt took: the rest of the transfer runs here.
-        crate::bios::poll_copy(cpu, self);
-    }
-
-    fn irq_pending(&self) -> bool {
-        self.ime() && self.requested() != 0
-    }
-
-    fn irq_requested(&self) -> bool {
-        self.requested() != 0
-    }
-
-    fn stays_halted(&self, cpu: &tendy_arm::Cpu) -> bool {
-        // A halted core waits for any *enabled* interrupt, whether or not the CPSR lets it in and
-        // whether or not `IME` is set. A BIOS wait is not `Halt`, though: only the flag its
-        // `poll_wait` reads releases the caller, and the caller is the instruction parked at
-        // `bios.wait_pc` — a handler running other code is not.
-        (self.bios.wait_pc != 0 && cpu.r[15] == self.bios.wait_pc) || !self.irq_requested()
-    }
-
-    fn in_bios(&self, addr: u32) -> bool {
-        crate::bios::in_bios(addr) && !self.bios.has_image()
-    }
-
-    fn bios_step(&mut self, cpu: &mut tendy_arm::Cpu) -> Option<u32> {
-        // The BIOS is code we implement, not an image: nothing here executes `18h`'s bytes. With an
-        // image the region is simply code the CPU decodes, like any other memory.
-        (crate::bios::in_bios(cpu.r[15]) && !self.bios.has_image())
-            .then(|| crate::bios::step(cpu, self))
-    }
-
-    fn swi(&mut self, cpu: &mut tendy_arm::Cpu, comment: u32) -> u32 {
-        if self.bios.has_image() {
-            // The image's own handler runs: the exception saves the caller's status in `SPSR_svc`,
-            // puts the instruction after the `SWI` in `LR_svc` and jumps to the vector at
-            // `$00000008`. The instruction itself costs `2S+1N`.
-            cpu.enter_exception(
-                tendy_arm::cpu::MODE_SVC,
-                tendy_arm::cpu::VECTOR_SWI,
-                cpu.r[15],
-            );
-            return 3;
-        }
-        let number = if cpu.thumb() {
-            comment & 0xFF
-        } else {
-            (comment >> 16) & 0xFF
-        };
-        // GBATEK, *Software Interrupt (SWI/BKPT)*: "Execution Time: 2S+1N", before the handler's
-        // own work. *How BIOS Processes SWIs*: "Each time when calling a BIOS function 4 words
-        // (SPSR, R11, R12, R14) are saved on Supervisor stack (_svc)".
-        let mut cycles = 3 + save_supervisor_frame(cpu, self);
-        cycles += crate::bios::call(cpu, self, number);
-        if self.bios.unimplemented == Some(number) {
-            // A call nobody implemented: record it on the core as well, so a gate can name it, and
-            // stop the machine rather than let it run on as if the call had worked.
-            cpu.swi = Some(comment);
-            cpu.halted = true;
-        }
-        cycles
     }
 }

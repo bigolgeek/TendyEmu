@@ -613,8 +613,9 @@ impl Cpu {
         3
     }
 
-    /// Format 19, second instruction with the ARMv9 `BLX` opcode (ARMv5): the same pair, but the
-    /// call switches to ARM state. `T` is cleared after the branch target is formed.
+    /// Format 19, second instruction with the `BLX` opcode (`1110 1`, ARMv5): the same pair, but the
+    /// call switches to ARM state. `T` is cleared before the target is aligned, because an ARM
+    /// target is word-aligned; GBATEK, *THUMB.19*: "the second opcode is 11101b for BLX".
     fn blx_suffix(&mut self, op: u32) -> u32 {
         let target = self.r[14].wrapping_add((op & 0x7FF) << 1);
         self.r[14] = self.r[15] | 1;

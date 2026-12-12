@@ -108,14 +108,15 @@ impl Cp15 {
         self.control & (1 << 13) != 0
     }
 
-    /// `C9,C1,0/1` as software reads it back: base in bits 31-12, `n` in bits 5-1.
+    /// `C9,C1,0/1` as software reads it back: base in bits 31-12, `n` in bits 5-1, where the
+    /// region is `512 << n` bytes.
     fn encoding(base: u32, size: u64) -> u32 {
-        let n = if size == 0 {
+        let n = if size < 512 {
             0
         } else {
-            (63 - size.trailing_zeros() as u64) as u32 // log2(size)
+            63 - u64::from(size.leading_zeros()) // log2(size)
         };
-        (base & 0xFFFF_F000) | ((n.saturating_sub(9)) << 1)
+        (base & 0xFFFF_F000) | (((n as u32) - 9) << 1)
     }
 
     /// Read one CP15 register. `op1` is the opcode_1 field (zero for every register here).
@@ -166,10 +167,10 @@ impl Cp15 {
         }
     }
 
-    /// `512 << n` bytes from the size field, or zero for `n = 0` (disabled).
+    /// `512 << n` bytes from the size field.
     fn decode_size(value: u32) -> u64 {
         let n = (value >> 1) & 0x1F;
-        if n == 0 { 0 } else { 512u64 << n }
+        512u64 << n
     }
 
     /// The physical index a data access at `addr` maps to in the instruction TCM, if it is enabled,

@@ -3,18 +3,21 @@
 //!
 //! Every program here is hand-assembled from GBATEK's encodings; no firmware or ROM is involved.
 
-use tendy_arm::cpu::{MODE_UND, VECTOR_UND};
+use tendy_arm::cpu::{FLAG_Q, FLAG_Z, MODE_ABT, MODE_UND, MODE_USR, VECTOR_ABT, VECTOR_UND};
 use tendy_arm::{Bus, Cpu};
 
 /// 64 KiB of flat RAM, enough for code and data in every test below.
 struct Ram {
     bytes: Vec<u8>,
+    /// Data reads through the bus, so a test can prove a `PLD` hint reads nothing.
+    data_reads: u32,
 }
 
 impl Ram {
     fn new() -> Ram {
         Ram {
             bytes: vec![0; 0x1_0000],
+            data_reads: 0,
         }
     }
 
@@ -26,15 +29,18 @@ impl Ram {
 
 impl Bus for Ram {
     fn read8(&mut self, addr: u32) -> u8 {
+        self.data_reads += 1;
         self.bytes[(addr as usize) & 0xFFFF]
     }
 
     fn read16(&mut self, addr: u32) -> u16 {
+        self.data_reads += 1;
         let at = (addr as usize) & 0xFFFF;
         u16::from_le_bytes([self.bytes[at], self.bytes[(at + 1) & 0xFFFF]])
     }
 
     fn read32(&mut self, addr: u32) -> u32 {
+        self.data_reads += 1;
         let at = (addr as usize) & 0xFFFF;
         u32::from_le_bytes([
             self.bytes[at],
@@ -59,12 +65,20 @@ impl Bus for Ram {
         self.bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
     }
 
+    /// Instruction fetches do not go through the data path a `PLD` would touch.
     fn fetch16(&mut self, addr: u32) -> u16 {
-        self.read16(addr)
+        let at = (addr as usize) & 0xFFFF;
+        u16::from_le_bytes([self.bytes[at], self.bytes[(at + 1) & 0xFFFF]])
     }
 
     fn fetch32(&mut self, addr: u32) -> u32 {
-        self.read32(addr)
+        let at = (addr as usize) & 0xFFFF;
+        u32::from_le_bytes([
+            self.bytes[at],
+            self.bytes[(at + 1) & 0xFFFF],
+            self.bytes[(at + 2) & 0xFFFF],
+            self.bytes[(at + 3) & 0xFFFF],
+        ])
     }
 
     fn irq_pending(&self) -> bool {
@@ -87,16 +101,28 @@ fn arm9_at(op: u32) -> (Cpu, Ram) {
 
 #[test]
 fn armv5te_only_instructions_are_undefined_on_the_arm7tdmi() {
-    // `BLX <immediate>`: a v5 instruction in the `cond=1111` space, which is reserved on a v4T
-    // core and takes the Undefined trap.
-    let mut bus = Ram::new();
-    bus.write32(0x1000, 0xFA00_0002);
-    let mut cpu = Cpu::new();
-    cpu.r[15] = 0x1000;
-    cpu.step(&mut bus);
-    assert_eq!(cpu.mode(), MODE_UND, "the trap enters Undefined mode");
-    assert_eq!(cpu.r[15], VECTOR_UND, "PC is the Undefined vector");
-    assert_eq!(cpu.r[14], 0x1004, "nothing executed");
+    // The ARMv5TE opcodes whose encodings the ARM7TDMI does not define. CLZ and the QADD family
+    // share their patterns with ordinary data processing (`CMN`, `AND`, …), so a v4T core runs
+    // those instead; BLX immediate and PLD are in the reserved `cond=1111` space and LDRD is the
+    // extra-transfer pattern v4 leaves undefined, so all three must trap.
+    for (name, op) in [
+        ("BLX", 0xFA00_0002),
+        ("LDRD", 0xE180_20D4),
+        ("PLD", 0xF5D0_F004),
+    ] {
+        let mut bus = Ram::new();
+        bus.write32(0x1000, op);
+        let mut cpu = Cpu::new();
+        cpu.r[15] = 0x1000;
+        cpu.step(&mut bus);
+        assert_eq!(
+            cpu.mode(),
+            MODE_UND,
+            "{name}: the trap enters Undefined mode"
+        );
+        assert_eq!(cpu.r[15], VECTOR_UND, "{name}: PC is the Undefined vector");
+        assert_eq!(cpu.r[14], 0x1004, "{name}: nothing executed");
+    }
 }
 
 #[test]
@@ -138,13 +164,42 @@ fn qadd_saturates_and_sets_the_sticky_q_flag() {
 }
 
 #[test]
+fn qdadd_and_qdsub_saturate_the_doubling_first() {
+    // ARM's own quick reference: `QDADD = SAT(Rm + SAT(Rn*2))`, `QDSUB = SAT(Rm - SAT(Rn*2))`.
+    // The doubling saturates on its own, so `SAT(i32::MAX * 2)` is `i32::MAX` — not the wrapped
+    // -2 an unwary implementation would add.
+    let (mut cpu, mut bus) = arm9_at(0xE141_0052); // QDADD r0, r1, r2
+    cpu.r[1] = i32::MAX as u32;
+    cpu.r[2] = 0;
+    cpu.step(&mut bus);
+    assert_eq!(cpu.r[0], i32::MAX as u32, "SAT(0 + SAT(MAX*2))");
+    assert_ne!(cpu.cpsr & FLAG_Q, 0, "the doubling overflowed, so Q is set");
+
+    // `QDSUB r0, r1, r2` (bits 23-20 = 0110): `Rd = Rm - SAT(Rn*2)`.
+    let (mut cpu, mut bus) = arm9_at(0xE161_0052);
+    cpu.r[1] = i32::MAX as u32;
+    cpu.r[2] = 0;
+    cpu.step(&mut bus);
+    assert_eq!(cpu.r[0], (-i32::MAX) as u32, "0 - SAT(MAX*2)");
+    assert_ne!(cpu.cpsr & FLAG_Q, 0, "Q stays set");
+
+    // Both fit without touching Q.
+    let (mut cpu, mut bus) = arm9_at(0xE141_0052);
+    cpu.r[1] = 5;
+    cpu.r[2] = 3;
+    cpu.step(&mut bus);
+    assert_eq!(cpu.r[0], 13, "3 + 5*2");
+    assert_eq!(cpu.cpsr & FLAG_Q, 0);
+}
+
+#[test]
 fn blx_immediate_switches_to_thumb() {
     // `BLX $+10`: cond 1111, 27-25 = 101, H = 0, imm24 = 2 → target = PC+8+8, and T = 1.
     let (mut cpu, mut bus) = arm9_at(0xFA00_0002);
     cpu.step(&mut bus);
     assert_eq!(cpu.r[15], 0x1010, "PC+8+nn*4, halfword aligned");
     assert_eq!(cpu.r[14], 0x1004, "LR is the instruction after the BLX");
-    assert_eq!(cpu.thumb(), true, "BLX always enters Thumb");
+    assert!(cpu.thumb(), "BLX always enters Thumb");
 }
 
 #[test]
@@ -158,7 +213,7 @@ fn thumb_blx_register_returns_to_arm() {
     cpu.r[3] = 0x3001;
     cpu.step(&mut bus);
     assert_eq!(cpu.r[15], 0x3000, "the target's bit 0 is the state bit");
-    assert_eq!(cpu.thumb(), false, "BLX reg enters ARM state");
+    assert!(!cpu.thumb(), "BLX reg enters ARM state");
     assert_eq!(cpu.r[14], 0x2003, "LR = R15+1, with the Thumb bit");
 }
 
@@ -217,6 +272,10 @@ fn the_data_tcm_answers_instead_of_the_bus() {
         assert_eq!(cp15.dtcm_size, 16 * 1024, "16 KiB, n=5");
         assert!(cp15.dtcm_enabled(), "control bit 16 enables the DTCM");
     }
+    // The region register reads back what was written: `MRC p15,0,r1,c9,c1,0`.
+    bus.write32(0x1008, 0xEE19_1F11);
+    cpu.step(&mut bus);
+    assert_eq!(cpu.r[1], 0x0100_000A, "base in 31-12, n=5 in 5-1");
     // A store through the core lands in the TCM array, not in the bus behind it.
     cpu.store32(&mut bus, 0x0100_0010, 0xDEAD_BEEF);
     assert_eq!(cpu.load32(&mut bus, 0x0100_0010), 0xDEAD_BEEF);
@@ -252,4 +311,84 @@ fn the_instruction_tcm_is_fetched_through() {
     cpu.step(&mut bus);
     assert_eq!(cpu.r[0], 7, "the instruction came out of the ITCM");
     assert_eq!(cpu.r[15], 0x0100_0004);
+}
+
+#[test]
+fn thumb_blx_immediate_enters_arm_state() {
+    // Format 19: `1111 0` (offset high) then `1110 1` (offset low, BLX). The pair at $2000 with
+    // high = 0 and low = 2 goes to `$2004 + 4`.
+    let mut bus = Ram::new();
+    bus.write16(0x2000, 0xF000);
+    bus.write16(0x2002, 0xE802);
+    let mut cpu = Cpu::arm946e();
+    cpu.set_thumb(true);
+    cpu.r[15] = 0x2000;
+    cpu.step(&mut bus);
+    assert_eq!(cpu.r[14], 0x2004, "the first half loads PC+4");
+    assert!(cpu.thumb(), "the first half does not switch state");
+    cpu.step(&mut bus);
+    assert_eq!(cpu.r[15], 0x2008, "LR + off11*2");
+    assert_eq!(cpu.r[14], 0x2005, "the return address keeps the Thumb bit");
+    assert!(!cpu.thumb(), "BLX immediate enters ARM state");
+}
+
+#[test]
+fn pld_is_a_hint_and_reads_nothing() {
+    // `PLD [r0, #4]`: cond 1111, a single data transfer with Rd = R15, L=1, B=1, P=1, W=0.
+    let (mut cpu, mut bus) = arm9_at(0xF5D0_F004);
+    cpu.r[0] = 0x2000;
+    let reads = bus.data_reads;
+    assert_eq!(cpu.step(&mut bus), 1, "one cycle, no memory access");
+    assert_eq!(bus.data_reads, reads, "the hint did not read the bus");
+    assert_eq!(cpu.r[0], 0x2000, "the base register is untouched");
+}
+
+#[test]
+fn bkpt_takes_the_prefetch_abort_vector() {
+    // `BKPT #$1234`: imm12 = $123 in bits 19-8, imm4 = 4 in bits 3-0.
+    let (mut cpu, mut bus) = arm9_at(0xE121_2374);
+    cpu.step(&mut bus);
+    assert_eq!(
+        cpu.mode(),
+        MODE_ABT,
+        "Abort mode, through the prefetch vector"
+    );
+    assert_eq!(cpu.r[15], VECTOR_ABT);
+    assert_eq!(
+        cpu.r[14], 0x1004,
+        "the next instruction is the return address"
+    );
+}
+
+#[test]
+fn cp15_control_bit_13_moves_the_vectors_high() {
+    // `MCR p15,0,r0,c1,c0,0` with bit 13 moves the vector table to $FFFF0000.
+    let mut bus = Ram::new();
+    bus.write32(0x1000, 0xEE01_0F10);
+    bus.write32(0x1004, 0xEE00_0000); // LDC with no coprocessor behind it: undefined
+    let mut cpu = Cpu::arm946e();
+    cpu.r[15] = 0x1000;
+    cpu.r[0] = 1 << 13;
+    cpu.step(&mut bus);
+    assert_eq!(cpu.vector_base(), 0xFFFF_0000, "high vectors are on");
+    cpu.step(&mut bus);
+    assert_eq!(cpu.mode(), MODE_UND);
+    assert_eq!(cpu.r[15], 0xFFFF_0004, "the Undefined vector, relocated");
+}
+
+#[test]
+fn user_mode_msr_can_clear_the_q_flag() {
+    // `MSR CPSR_f, r0`; in User mode the flags byte includes the sticky Q bit on ARMv5TE.
+    let (mut cpu, mut bus) = arm9_at(0xE128_F000);
+    cpu.write_cpsr_fields(MODE_USR, 0x1F);
+    cpu.cpsr |= FLAG_Q | FLAG_Z;
+    cpu.r[0] = 0;
+    cpu.step(&mut bus);
+    assert_eq!(
+        cpu.mode(),
+        MODE_USR,
+        "the mode field is not writable from User mode"
+    );
+    assert_eq!(cpu.cpsr & FLAG_Q, 0, "Q is cleared through the flags byte");
+    assert_eq!(cpu.cpsr & FLAG_Z, 0, "Z too");
 }

@@ -315,11 +315,12 @@ impl Cpu {
     /// `MSR`: write the fields the instruction selected, and carry out a change of mode.
     ///
     /// The `T` bit is not writable through `MSR` (GBATEK: "The T-bit may not be changed; for
-    /// THUMB/ARM switching use BX instruction"), and in User mode only the flags byte may change.
+    /// THUMB/ARM switching use BX instruction"), and in User mode only the flags byte may change —
+    /// on ARMv5TE that byte includes the sticky `Q` bit, which software clears with `MSR`.
     pub fn write_cpsr_fields(&mut self, value: u32, mask: u32) {
         let mut mask = mask & !FLAG_T;
         if self.mode() == MODE_USR {
-            mask &= FLAGS;
+            mask &= FLAGS | if self.isa.is_v5() { FLAG_Q } else { 0 };
         }
         let value = (self.cpsr & !mask) | (value & mask);
         self.set_cpsr(value);
