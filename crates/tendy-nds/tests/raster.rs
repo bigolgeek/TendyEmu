@@ -117,7 +117,12 @@ fn a_nearer_polygon_beats_a_further_one_whatever_the_draw_order() {
     assert_eq!(line[128], white);
 
     // The near one first: the far one is rejected, so the pixel is unchanged.
-    let first = draw(&[near, far], &[near_vertices, far_vertices].concat(), &vram, 96);
+    let first = draw(
+        &[near, far],
+        &[near_vertices, far_vertices].concat(),
+        &vram,
+        96,
+    );
     assert_eq!(first, line);
 }
 

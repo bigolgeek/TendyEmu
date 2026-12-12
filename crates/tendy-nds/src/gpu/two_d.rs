@@ -28,8 +28,8 @@
 //! NooDS draws both engines with one class parameterised by `engine` and `gbaMode`. GBA mode is
 //! another machine, so those branches are gone; the DS branches are ported as they are.
 
-use super::vram::Vram;
 use super::IS_3D;
+use super::vram::Vram;
 
 pub const WIDTH: usize = 256;
 pub const HEIGHT: usize = 192;

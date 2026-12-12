@@ -36,9 +36,9 @@
 //! - The buffers are 256 pixels a line rather than NooDS's 512-entry lines that only fill half of
 //!   each, so its `- 512` and `+ 512` neighbour reads become `- 256` and `+ 256`.
 
-use super::three_d::{Polygon, Vertex, POLYGONS};
-use super::vram::Vram;
 use super::IS_3D;
+use super::three_d::{POLYGONS, Polygon, Vertex};
+use super::vram::Vram;
 
 /// The 3D layer: native resolution, one pixel a dot.
 pub const WIDTH: usize = 256;
@@ -219,7 +219,13 @@ impl Raster {
             }
         }
         for slot in 0..count {
-            self.draw_polygon(line, self.translucent[slot] as usize, polygons, vertices, vram);
+            self.draw_polygon(
+                line,
+                self.translucent[slot] as usize,
+                polygons,
+                vertices,
+                vram,
+            );
         }
     }
 
@@ -321,13 +327,8 @@ impl Raster {
             if aa {
                 let (x0, x1_, y0, y1_) = edge_x_y(&verts, &v, 0);
                 x1a = interpolate_linear(y0 << 6, y1_ << 6, x0 << 1, x1, x1_ << 1) & 0x3F;
-                x2a = interpolate_linear(
-                    y0 << 6,
-                    y1_ << 6,
-                    x0 << 1,
-                    x2.wrapping_sub(2),
-                    x1_ << 1,
-                ) & 0x3F;
+                x2a = interpolate_linear(y0 << 6, y1_ << 6, x0 << 1, x2.wrapping_sub(2), x1_ << 1)
+                    & 0x3F;
                 if negative {
                     x1a = 0x3F - x1a;
                     x2a = 0x3F - x2a;
@@ -387,13 +388,8 @@ impl Raster {
             if aa {
                 let (x2_, x3_, y2, y3) = edge_x_y(&verts, &v, 2);
                 x3a = interpolate_linear(y2 << 6, y3 << 6, x2_ << 1, x3, x3_ << 1) & 0x3F;
-                x4a = interpolate_linear(
-                    y2 << 6,
-                    y3 << 6,
-                    x2_ << 1,
-                    x4.wrapping_sub(2),
-                    x3_ << 1,
-                ) & 0x3F;
+                x4a = interpolate_linear(y2 << 6, y3 << 6, x2_ << 1, x4.wrapping_sub(2), x3_ << 1)
+                    & 0x3F;
                 if !negative {
                     x3a = 0x3F - x3a;
                     x4a = 0x3F - x4a;
@@ -461,34 +457,32 @@ impl Raster {
         let mut xe1 = [0u32; 2];
         let mut xe = [0u32; 2];
         let mut xe2 = [0u32; 2];
-        let hide_left;
-        let hide_right;
-        if (verts[v[1]].x - verts[v[0]].x).unsigned_abs()
+        let hide_left = if (verts[v[1]].x - verts[v[0]].x).unsigned_abs()
             > (verts[v[1]].y - verts[v[0]].y).unsigned_abs()
         {
             xe1[0] = verts[v[0]].x as u32;
             xe[0] = x1;
             xe2[0] = verts[v[1]].x as u32;
-            hide_left = verts[v[0]].y < verts[v[1]].y;
+            verts[v[0]].y < verts[v[1]].y
         } else {
             xe1[0] = verts[v[0]].y as u32;
             xe[0] = line_u;
             xe2[0] = verts[v[1]].y as u32;
-            hide_left = false;
-        }
-        if (verts[v[3]].x - verts[v[2]].x).unsigned_abs()
+            false
+        };
+        let hide_right = if (verts[v[3]].x - verts[v[2]].x).unsigned_abs()
             > (verts[v[3]].y - verts[v[2]].y).unsigned_abs()
         {
             xe1[1] = verts[v[2]].x as u32;
             xe[1] = x4;
             xe2[1] = verts[v[3]].x as u32;
-            hide_right = verts[v[2]].y > verts[v[3]].y;
+            verts[v[2]].y > verts[v[3]].y
         } else {
             xe1[1] = verts[v[2]].y as u32;
             xe[1] = line_u;
             xe2[1] = verts[v[3]].y as u32;
-            hide_right = verts[v[2]].x != verts[v[3]].x;
-        }
+            verts[v[2]].x != verts[v[3]].x
+        };
 
         // Apply the W-shift that reduces (or expands) W values to 16 bits.
         let mut ws = [0u32; 4];
@@ -566,20 +560,11 @@ impl Raster {
                     let numerator = u64::from((ws[i2] >> 1).wrapping_mul(xe[i] - xe1[i])) << 9;
                     let denominator = u64::from((ws[i2 + 1] >> 1).wrapping_mul(xe2[i] - xe[i]))
                         + u64::from(wa.wrapping_mul(xe[i] - xe1[i]));
-                    if denominator == 0 {
-                        0
-                    } else {
-                        (numerator / denominator) as u32
-                    }
+                    numerator.checked_div(denominator).unwrap_or(0) as u32
                 };
 
                 we[i] = interpolate_factor(factor, 9, ws[i2], ws[i2 + 1]);
-                re[i] = interpolate_factor(
-                    factor,
-                    9,
-                    (a.color & 0x3F) << 3,
-                    (b.color & 0x3F) << 3,
-                );
+                re[i] = interpolate_factor(factor, 9, (a.color & 0x3F) << 3, (b.color & 0x3F) << 3);
                 ge[i] = interpolate_factor(
                     factor,
                     9,
@@ -670,11 +655,7 @@ impl Raster {
                 let denominator = we[1]
                     .wrapping_mul(x4 - x)
                     .wrapping_add(we[0].wrapping_mul(x - x1));
-                if denominator == 0 {
-                    0
-                } else {
-                    (numerator / denominator) as i64
-                }
+                numerator.checked_div(denominator).unwrap_or(0) as i64
             };
 
             // Work out the pixel's depth, from W when the polygon wants a W-buffer.
@@ -706,9 +687,8 @@ impl Raster {
                     && self.depth[1][i] <= depth + margin;
             } else {
                 depth_pass[0] = self.depth[0][i] > depth;
-                depth_pass[1] = aa
-                    && self.attrib[0][i] & (1 << 14) != 0
-                    && self.depth[1][i] > depth;
+                depth_pass[1] =
+                    aa && self.attrib[0][i] & (1 << 14) != 0 && self.depth[1][i] > depth;
             }
 
             // Check if the pixel should be drawn.
@@ -822,7 +802,13 @@ impl Raster {
                     texel = self.read_texture(polygon, s, t, vram);
                 }
 
-                color = blend_texel(texel, color, polygon.mode, &self.toon_table, self.disp3d_cnt);
+                color = blend_texel(
+                    texel,
+                    color,
+                    polygon.mode,
+                    &self.toon_table,
+                    self.disp3d_cnt,
+                );
             } else if polygon.mode == 2 {
                 color = shade_toon(color, &self.toon_table, self.disp3d_cnt);
             }
@@ -967,7 +953,9 @@ impl Raster {
                 for slot in 0..4 {
                     if id != ids[slot] && self.depth[0][i] < depths[slot] {
                         self.framebuffer[0][i] = IS_3D
-                            | rgba5_to_rgba6((0x1F << 15) | u32::from(self.edge_color[(id >> 3) as usize]));
+                            | rgba5_to_rgba6(
+                                (0x1F << 15) | u32::from(self.edge_color[(id >> 3) as usize]),
+                            );
                         self.attrib[0][i] = (self.attrib[0][i] & !(0x3F << 15)) | (0x20 << 15);
                         break;
                     }
@@ -981,7 +969,11 @@ impl Raster {
                 ((self.fog_color & 0x001F_0000) >> 1) | (self.fog_color & 0x0000_7FFF),
             );
             let fog_step = 0x400 >> ((self.disp3d_cnt & 0x0F00) >> 8);
-            let layers = if self.disp3d_cnt & (1 << 4) != 0 { 2 } else { 1 };
+            let layers = if self.disp3d_cnt & (1 << 4) != 0 {
+                2
+            } else {
+                1
+            };
             for layer in 0..layers {
                 for x in 0..WIDTH {
                     let i = line * WIDTH + x;
@@ -1013,11 +1005,7 @@ impl Raster {
                         }
                     };
                     // 127 is nudged up so it is opaque rather than a divide by 128 that loses it.
-                    let density = if density == 127 {
-                        density + 1
-                    } else {
-                        density
-                    };
+                    let density = if density == 127 { density + 1 } else { density };
                     let base = self.framebuffer[layer][i];
                     let blend = |shift: u32| {
                         (((fog >> shift) & 0x3F) * u32::from(density)
@@ -1028,8 +1016,11 @@ impl Raster {
                         // Alpha-only fog leaves the colour alone.
                         self.framebuffer[layer][i] = (base & !(0x3F << 18)) | (blend(18) << 18);
                     } else {
-                        self.framebuffer[layer][i] =
-                            IS_3D | (blend(18) << 18) | (blend(12) << 12) | (blend(6) << 6) | blend(0);
+                        self.framebuffer[layer][i] = IS_3D
+                            | (blend(18) << 18)
+                            | (blend(12) << 12)
+                            | (blend(6) << 6)
+                            | blend(0);
                     }
                 }
             }
@@ -1249,7 +1240,8 @@ impl Raster {
 
     /// One byte of the texture memory a 3D address points into, or nothing when unmapped.
     fn texel(&self, vram: &Vram, address: u32) -> Option<u8> {
-        vram.texture(address).map(|bank| bank[(address & 0x1FFFF) as usize])
+        vram.texture(address)
+            .map(|bank| bank[(address & 0x1FFFF) as usize])
     }
 
     /// One 16-bit palette entry of the 3D palette memory, or nothing when unmapped.
@@ -1427,10 +1419,7 @@ fn blend_texel(texel: u32, color: u32, mode: u8, toon: &[u16; 32], disp3d_cnt: u
             let channel = |shift: u32| {
                 (((texel >> shift) & 0x3F) * alpha + ((color >> shift) & 0x3F) * (63 - alpha)) / 64
             };
-            (((color >> 18) & 0x3F) << 18)
-                | (channel(12) << 12)
-                | (channel(6) << 6)
-                | channel(0)
+            (((color >> 18) & 0x3F) << 18) | (channel(12) << 12) | (channel(6) << 6) | channel(0)
         }
         // Toon or highlight, from the ramp entry the red channel picks.
         _ => {
@@ -1438,7 +1427,8 @@ fn blend_texel(texel: u32, color: u32, mode: u8, toon: &[u16; 32], disp3d_cnt: u
             let channel = |shift: u32| {
                 if disp3d_cnt & (1 << 1) != 0 {
                     // Highlight: a modulated texel, brightened by the ramp.
-                    let value = ((((texel >> shift) & 0x3F) + 1) * (((color >> shift) & 0x3F) + 1) - 1)
+                    let value = ((((texel >> shift) & 0x3F) + 1) * (((color >> shift) & 0x3F) + 1)
+                        - 1)
                         / 64
                         + ((ramp >> shift) & 0x3F);
                     value.min(63)

@@ -319,8 +319,8 @@ impl Vram {
                     }
                     3 => {
                         // 3D palette: four 16 KiB slots.
-                        for i in 0..4 {
-                            pal3d[i] = Some((base + (i << 14)) as u32);
+                        for (i, slot) in pal3d.iter_mut().enumerate() {
+                            *slot = Some((base + (i << 14)) as u32);
                         }
                     }
                     _ => {}

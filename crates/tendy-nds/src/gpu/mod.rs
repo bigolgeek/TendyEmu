@@ -34,8 +34,8 @@ mod two_d;
 mod vram;
 mod raster;
 
-pub use three_d::{Polygon, Request, ThreeD, Vertex};
 pub use raster::Raster;
+pub use three_d::{Polygon, Request, ThreeD, Vertex};
 pub use two_d::{HEIGHT, TwoD, WIDTH};
 pub use vram::{VRAM_LEN, Vram};
 
