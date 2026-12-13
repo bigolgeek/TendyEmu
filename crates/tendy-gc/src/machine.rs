@@ -864,7 +864,12 @@ fn build_core(
     // so the menu has something to boot.
     let mut emu = match ipl {
         Some(ipl) => GameCube::with_ipl(ipl, false),
-        None => GameCube::with_image(dol),
+        None => {
+            // No boot ROM and no apploader ran, so the OS's low memory is theirs to fill.
+            let mut emu = GameCube::with_image(dol);
+            boot::write_boot_info(&mut emu, dvd.as_ref(), disc_info(dvd.as_ref()).pal);
+            emu
+        }
     };
     emu.set_execution_mode(match cpu {
         #[cfg(feature = "gc-jit")]
@@ -972,6 +977,88 @@ mod tests {
             machine.core.emu.step();
         }
         assert_eq!(machine.core.emu.gekko.gprs[3], synth::EXPECTED_R3);
+    }
+
+    /// A disc started from its own DOL gets what the boot ROM and the apploader would have left in
+    /// the OS's low memory (YAGCD ch. 4): the game ID, the clocks every OS delay is computed
+    /// from, and the file table the DVD library opens files through. Without them `OSInit` reads a
+    /// zero bus clock and `DVDInit` a null table.
+    #[test]
+    fn a_direct_boot_leaves_the_os_its_low_memory() {
+        let dol = synth::build_dol(&synth::boot_program(), &[]);
+        let disc = synth::build_disc_with_id(&dol, b"GSPP01"); // region P: PAL
+        let fst_at = u32::from_be_bytes(disc[0x424..0x428].try_into().unwrap()) as usize;
+        let fst_len = u32::from_be_bytes(disc[0x428..0x42C].try_into().unwrap()) as usize;
+        let machine =
+            GcMachine::with_cpu(disc.clone(), Cpu::Interpreter).expect("a synthetic disc boots");
+        let mmio = &machine.core.emu.mmio;
+        let word = |address: u32| mmio.virt_read_u32(address);
+
+        assert_eq!(
+            word(0x8000_0000),
+            u32::from_be_bytes(*b"GSPP"),
+            "the game code"
+        );
+        assert_eq!(
+            word(0x8000_001C),
+            u32::from_be_bytes(boot::GC_MAGIC),
+            "the disc magic"
+        );
+        assert_eq!(word(0x8000_0020), 0x0D15_EA5E, "the boot magic");
+        assert_eq!(word(0x8000_0028), 24 << 20, "MEM1 is 24 MiB");
+        assert_eq!(word(0x8000_00CC), 1, "a region-P disc is PAL");
+        assert_eq!(word(0x8000_00F8), 162_000_000, "bus clock");
+        assert_eq!(word(0x8000_00FC), 486_000_000, "CPU clock");
+
+        let table = word(0x8000_0038);
+        assert_eq!(
+            word(0x8000_0034),
+            table,
+            "the arena stops where the table starts"
+        );
+        assert_eq!(table % 32, 0, "the table is cache-line aligned");
+        assert!(
+            table > 0x8100_0000 && table + 34 <= 0x8180_0000,
+            "the table is in MEM1's top"
+        );
+        assert!(word(0x8000_003C) as usize >= fst_len);
+        for (i, expected) in disc[fst_at..fst_at + fst_len].iter().enumerate() {
+            assert_eq!(
+                mmio.virt_read_u8(table + i as u32),
+                *expected,
+                "table byte {i} is the disc's"
+            );
+        }
+    }
+
+    /// The boot menu route leaves low memory to the IPL, which is what fills it on a console, and a
+    /// disc whose header claims a file table larger than MEM1 can hold is booted without one.
+    #[test]
+    fn low_memory_is_the_firmwares_on_the_ipl_route_and_a_bad_table_is_skipped() {
+        let dol = synth::build_dol(&synth::boot_program(), &[]);
+        let disc = synth::build_disc(&dol);
+        let ipl = synth::build_ipl(&synth::ipl_program());
+        let menu = GcMachine::with_ipl(disc.clone(), &ipl, Cpu::Interpreter).expect("menu builds");
+        assert_eq!(
+            menu.core.emu.mmio.virt_read_u32(0x8000_00F8),
+            0,
+            "the IPL fills it"
+        );
+
+        let mut huge = disc;
+        huge[0x42C..0x430].copy_from_slice(&0x4000_0000u32.to_be_bytes());
+        let machine = GcMachine::with_cpu(huge, Cpu::Interpreter).expect("still boots");
+        let mmio = &machine.core.emu.mmio;
+        assert_eq!(
+            mmio.virt_read_u32(0x8000_0038),
+            0,
+            "no table pointer rather than a wild one"
+        );
+        assert_eq!(
+            mmio.virt_read_u32(0x8000_00F8),
+            162_000_000,
+            "the rest is still written"
+        );
     }
 
     /// `06-gamecube.md` §11 S9: with an IPL supplied and the boot menu asked for, the CPU starts at

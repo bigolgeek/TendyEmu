@@ -11,6 +11,7 @@
 
 use gck_image::Dvd;
 use gck_image::dvd::FstNode;
+use gecko::GameCube;
 
 /// Every GameCube disc carries this at 0x1C; a Wii disc's magic sits at 0x18 instead.
 #[cfg(test)]
@@ -114,6 +115,69 @@ fn first_file(node: &FstNode) -> Option<&FstNode> {
         FstNode::File { .. } => Some(node),
         FstNode::Directory { children, .. } => children.iter().find_map(first_file),
     }
+}
+
+/// The top of the 24 MiB of MEM1; the OS's "low memory" block sits at its bottom.
+const MEM1_TOP: u32 = 0x8180_0000;
+const MEM1_SIZE: u32 = MEM1_TOP - 0x8000_0000;
+/// A file table past this is a corrupt header, not a table: it would cover the game's own memory.
+const FST_LIMIT: usize = 0x0010_0000;
+/// Stored at `0x80000020` by the boot ROM: the marker the OS reads to tell a retail boot from a
+/// debugger-started one.
+const BOOT_MAGIC: u32 = 0x0D15_EA5E;
+
+/// The OS globals the console's boot ROM and apploader leave in the first 256 bytes of MEM1
+/// before a game's first instruction. Booting a DOL directly runs neither, so without this
+/// the game's `OSInit` and `DVDInit` read zeroes: a zero bus clock, which every OS delay and
+/// alarm is computed from, and a null file-table pointer, with which no file opens.
+///
+/// What goes where (YAGCD ch. 4 "Memory map", the low-memory table; Dolphin's `SetupGCMemory`
+/// documents the same values):
+///
+/// | address      | what                                                                  |
+/// |--------------|-----------------------------------------------------------------------|
+/// | `0x80000000` | the first `0x20` bytes of the disc header (game ID, version, flags)   |
+/// | `0x80000020` | boot magic `0x0D15EA5E`; `+4` version 1; `+8` memory size             |
+/// | `0x8000002C` | console type (retail)                                                 |
+/// | `0x80000034` | arena high, `0x80000038` file-table address, `0x8000003C` its size    |
+/// | `0x800000CC` | TV format: 0 NTSC, 1 PAL                                              |
+/// | `0x800000F8` | bus clock, `0x800000FC` CPU clock, in Hz                              |
+///
+/// The file table is copied to the top of MEM1, which is where the OS's arena stops.
+pub(crate) fn write_boot_info(emu: &mut GameCube, dvd: &dyn Dvd, pal: bool) {
+    let header = dvd.header();
+    let mut disc_header = [0u8; 0x20];
+    dvd.read_disc_into(0, &mut disc_header);
+    for (i, byte) in disc_header.iter().enumerate() {
+        emu.mmio.virt_write_u8(0x8000_0000 + i as u32, *byte);
+    }
+
+    let cpu_clock = gecko::scheduler::cpu_clock(gecko::system::GC) as u32;
+    let mut put = |address: u32, value: u32| emu.mmio.virt_write_u32(address, value);
+    put(0x8000_0020, BOOT_MAGIC);
+    put(0x8000_0024, 1);
+    put(0x8000_0028, MEM1_SIZE);
+    put(0x8000_002C, 3);
+    put(0x8000_00CC, u32::from(pal));
+    // The GameCube's bus runs at a third of the CPU clock.
+    put(0x8000_00F8, cpu_clock / 3);
+    put(0x8000_00FC, cpu_clock);
+
+    let start = header.offset_filesystem.get() as usize;
+    let size = header.filesystem_size.get() as usize;
+    let reserved = size.max(header.filesystem_max_size.get() as usize);
+    if size == 0 || reserved > FST_LIMIT || start.saturating_add(size) > dvd.disc_size() as usize {
+        return;
+    }
+    let at = (MEM1_TOP - reserved as u32) & !31;
+    let mut table = vec![0u8; size];
+    dvd.read_disc_into(start, &mut table);
+    for (i, byte) in table.iter().enumerate() {
+        emu.mmio.virt_write_u8(at + i as u32, *byte);
+    }
+    emu.mmio.virt_write_u32(0x8000_0034, at);
+    emu.mmio.virt_write_u32(0x8000_0038, at);
+    emu.mmio.virt_write_u32(0x8000_003C, reserved as u32);
 }
 
 #[cfg(test)]
