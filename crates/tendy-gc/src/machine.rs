@@ -10,7 +10,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use backend_wgpu::GxRenderer;
-use backend_wgpu::capture::{self, CapturedFrame};
 use backend_wgpu::sink::InlineSink;
 use gck_image::Dvd;
 use gecko::flipper::si::pad;
@@ -23,9 +22,10 @@ use wgpu::{Device, Queue};
 
 use crate::audio::{AudioOut, SharedAudio};
 use crate::boot;
+use crate::present::Presenter;
 
 /// The EFB's maximum: 640x528 (`06-gamecube.md` §3). `frame()` is always this size; the VI's
-/// 480 active lines sit inside it. The fit and aspect (`Picture::GAMECUBE`) belong to S8.
+/// 480 active lines sit inside it, and the app draws it in a 4:3 box (`Picture::GAMECUBE`).
 pub const PICTURE_WIDTH: u32 = 640;
 pub const PICTURE_HEIGHT: u32 = 528;
 
@@ -83,6 +83,8 @@ pub struct GcMachine {
     core: Core,
     device: Device,
     queue: Queue,
+    /// The readback path: the staging buffer and the fit, kept across frames (`present.rs`).
+    presenter: Presenter,
     /// Always [`PICTURE_WIDTH`]x[`PICTURE_HEIGHT`] RGBA: the EFB read back, fitted.
     picture: Vec<u8>,
     cpu: Cpu,
@@ -166,6 +168,7 @@ impl GcMachine {
             core,
             device,
             queue,
+            presenter: Presenter::new(),
             picture: vec![0; PICTURE_WIDTH as usize * PICTURE_HEIGHT as usize * 4],
             cpu,
             frames: 0,
@@ -189,23 +192,20 @@ impl GcMachine {
 
     /// Reads the last finished picture back off the GPU and fits it into the 640x528 canvas.
     ///
-    /// The fit is nearest-neighbour and centred, so a 480-line NTSC picture sits with black bars
-    /// and a 530-line one shrinks by one percent rather than being cut. S8 owns the real fit and
-    /// aspect (`Picture::GAMECUBE`); this is the minimum that keeps `frame()` honest.
+    /// `present.rs` owns the path and its 3 ms budget (`06-gamecube.md` §9): a staging buffer it
+    /// keeps from frame to frame, one map and one pass into the canvas, and a fold of the picture
+    /// the core drew — never of the fitted canvas, so the inertness pin moves with the core's
+    /// output and not with the fit.
     fn present(&mut self) {
-        let _ = self.device.poll(wgpu::PollType::Wait {
-            submission_index: None,
-            timeout: None,
-        });
-        let captured = {
-            let gx = self.core.gx.lock().unwrap();
-            capture::capture_texture(&self.device, &self.queue, &gx.xfb_texture)
-        };
-        let Some(captured) = captured else {
-            return;
-        };
-        self.checksum = tendy_core::fnv1a64(&captured.rgba);
-        fit_into(&captured, &mut self.picture);
+        let gx = self.core.gx.lock().unwrap();
+        if let Some(fold) = self.presenter.present(
+            &self.device,
+            &self.queue,
+            &gx.xfb_texture,
+            &mut self.picture,
+        ) {
+            self.checksum = fold;
+        }
     }
 }
 
@@ -400,8 +400,9 @@ impl Machine for GcMachine {
 }
 
 /// Creates a headless wgpu device: an adapter with no surface, as the core's own screenshotter
-/// does. Fails on a machine with no usable adapter, which is a real refusal (S8 owns the message).
-fn acquire() -> Result<(Device, Queue), String> {
+/// does. Fails on a machine with no usable adapter, which is a real refusal: without a GPU device
+/// there is no readback, so a GameCube picture can never be shown.
+pub(crate) fn acquire() -> Result<(Device, Queue), String> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends: wgpu::Backends::all(),
         ..wgpu::InstanceDescriptor::new_without_display_handle()
@@ -657,33 +658,6 @@ fn gc_buttons(buttons: Buttons) -> u16 {
 fn axis(value: i16) -> u8 {
     let scaled = (f32::from(value) / 32768.0) * 127.0;
     (scaled.round() as i32 + 128).clamp(0, 255) as u8
-}
-
-/// Copies the picture the core presented into the fixed 640x528 canvas, preserving its aspect.
-fn fit_into(src: &CapturedFrame, dst: &mut [u8]) {
-    dst.fill(0);
-    let needed = src.width as usize * src.height as usize * 4;
-    if src.width == 0 || src.height == 0 || src.rgba.len() < needed {
-        return;
-    }
-    let scale = f64::min(
-        f64::from(PICTURE_WIDTH) / f64::from(src.width),
-        f64::from(PICTURE_HEIGHT) / f64::from(src.height),
-    );
-    let draw_w = (f64::from(src.width) * scale).round() as u32;
-    let draw_h = (f64::from(src.height) * scale).round() as u32;
-    let left = (PICTURE_WIDTH - draw_w) / 2;
-    let top = (PICTURE_HEIGHT - draw_h) / 2;
-
-    for y in 0..draw_h {
-        let sy = (((f64::from(y) + 0.5) / scale) as u32).min(src.height - 1);
-        for x in 0..draw_w {
-            let sx = (((f64::from(x) + 0.5) / scale) as u32).min(src.width - 1);
-            let from = (sy as usize * src.width as usize + sx as usize) * 4;
-            let to = ((top + y) as usize * PICTURE_WIDTH as usize + (left + x) as usize) * 4;
-            dst[to..to + 4].copy_from_slice(&src.rgba[from..from + 4]);
-        }
-    }
 }
 
 #[cfg(test)]

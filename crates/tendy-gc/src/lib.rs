@@ -7,6 +7,7 @@
 mod audio;
 mod boot;
 pub mod machine;
+mod present;
 #[cfg(test)]
 mod synth;
 
