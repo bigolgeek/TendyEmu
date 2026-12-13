@@ -374,16 +374,16 @@ impl Dsi {
                 && self.rom & ROM_CONSOLE_ID == 0 =>
             {
                 let at = offset - CONSOLE_ID;
-                for lane in 0..width {
-                    if let Some(byte) = self.console.get_mut(at + lane) {
-                        *byte = bytes[lane];
+                for (lane, byte) in bytes.into_iter().take(width).enumerate() {
+                    if let Some(slot) = self.console.get_mut(at + lane) {
+                        *slot = byte;
                     }
                 }
             }
             _ => {
-                for lane in 0..width {
-                    if let Some(byte) = self.page.get_mut(offset + lane) {
-                        *byte = bytes[lane];
+                for (lane, byte) in bytes.into_iter().take(width).enumerate() {
+                    if let Some(slot) = self.page.get_mut(offset + lane) {
+                        *slot = byte;
                     }
                 }
             }

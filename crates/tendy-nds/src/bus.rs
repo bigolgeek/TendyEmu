@@ -648,10 +648,10 @@ impl Bus {
         // The DSi's own page is not the DS's page with different offsets: `$04004400` is the
         // AES window here, while the DS's page would fold it onto `$04000400` (the ARM7's sound
         // registers). It is answered before anything looks at an offset.
-        if let Some(dsi) = &self.dsi {
-            if Dsi::owns(addr) {
-                return dsi.read((addr - dsi::BASE) as usize, width as usize, self.side);
-            }
+        if let Some(dsi) = &self.dsi
+            && Dsi::owns(addr)
+        {
+            return dsi.read((addr - dsi::BASE) as usize, width as usize, self.side);
         }
         let mut value = 0;
         for index in 0..width {
@@ -661,16 +661,16 @@ impl Bus {
     }
 
     fn io_write(&mut self, addr: u32, width: u32, value: u32) {
-        if let Some(dsi) = &mut self.dsi {
-            if Dsi::owns(addr) {
-                dsi.write(
-                    (addr - dsi::BASE) as usize,
-                    width as usize,
-                    value,
-                    self.side,
-                );
-                return;
-            }
+        if let Some(dsi) = &mut self.dsi
+            && Dsi::owns(addr)
+        {
+            dsi.write(
+                (addr - dsi::BASE) as usize,
+                width as usize,
+                value,
+                self.side,
+            );
+            return;
         }
         // The send FIFO is a word register; a narrower store is not one and is dropped.
         if (addr & IO_MASK) as usize == IPCFIFOSEND {
