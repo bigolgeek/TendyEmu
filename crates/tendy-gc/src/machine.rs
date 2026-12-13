@@ -101,20 +101,35 @@ pub struct GcMachine {
     disc: DiscInfo,
     crc32: u32,
     source: Source,
+    /// The IPL the boot menu asked for, kept so a reset boots it again; `None` is a direct boot.
+    ipl: Option<Vec<u8>>,
 }
 
 impl GcMachine {
     /// Boots a disc image (raw `.iso`/`.gcm` or `.rvz`) through its own main executable. The image
     /// stays resident; [`Self::open`] streams it from the file instead.
     pub fn new(image: Vec<u8>) -> Result<Self, String> {
-        Self::with_cpu(image, Cpu::default())
+        Self::with_boot(image, None, Cpu::default())
     }
 
     /// Boots with a chosen CPU backend. `Cpu::Interpreter` is what the tests use.
     pub fn with_cpu(image: Vec<u8>, cpu: Cpu) -> Result<Self, String> {
+        Self::with_boot(image, None, cpu)
+    }
+
+    /// Boots the console's own IPL instead of the disc's executable: the boot menu, with the disc
+    /// left in the drive for the menu to start (`06-gamecube.md` §11 S9).
+    ///
+    /// The bytes are the user's own dump; nothing supplies one, and the IPL is never patched to
+    /// skip the menu — the menu is the one thing the caller asked for.
+    pub fn with_ipl(image: Vec<u8>, ipl: &[u8], cpu: Cpu) -> Result<Self, String> {
+        Self::with_boot(image, Some(ipl.to_vec()), cpu)
+    }
+
+    fn with_boot(image: Vec<u8>, ipl: Option<Vec<u8>>, cpu: Cpu) -> Result<Self, String> {
         let (device, queue) = acquire()?;
         let crc32 = tendy_core::crc32(&image);
-        let (core, disc) = boot_core(image, cpu, &device, &queue)?;
+        let (core, disc) = boot_core(image, cpu, ipl.as_deref(), &device, &queue)?;
         Ok(Self::assemble(
             core,
             disc,
@@ -122,6 +137,7 @@ impl GcMachine {
             device,
             queue,
             cpu,
+            ipl,
             Source::Memory,
         ))
     }
@@ -133,13 +149,27 @@ impl GcMachine {
     /// refusals here are `§2`'s lines with the file's name on them, and the bounds detection would
     /// have checked are checked here before the reader slices the file.
     pub fn open(path: &Path) -> Result<Self, String> {
-        Self::open_with_cpu(path, Cpu::default())
+        Self::open_with_boot(path, None, Cpu::default())
     }
 
     /// [`Self::open`] with a chosen CPU backend.
     pub fn open_with_cpu(path: &Path, cpu: Cpu) -> Result<Self, String> {
+        Self::open_with_boot(path, None, cpu)
+    }
+
+    /// [`Self::open`], booting the user's IPL instead of the disc's executable: the boot menu
+    /// (`06-gamecube.md` §11 S9).
+    pub fn open_with_ipl(path: &Path, ipl: &[u8]) -> Result<Self, String> {
+        Self::open_with_boot(path, Some(ipl.to_vec()), Cpu::default())
+    }
+
+    fn open_with_boot(
+        path: &Path,
+        ipl: Option<Vec<u8>>,
+        cpu: Cpu,
+    ) -> Result<Self, String> {
         let (device, queue) = acquire()?;
-        let (core, disc) = boot_file(path, cpu, &device, &queue)?;
+        let (core, disc) = boot_file(path, cpu, ipl.as_deref(), &device, &queue)?;
         let crc32 = crc32_file(path)?;
         Ok(Self::assemble(
             core,
@@ -148,6 +178,7 @@ impl GcMachine {
             device,
             queue,
             cpu,
+            ipl,
             Source::File(path.to_path_buf()),
         ))
     }
@@ -159,6 +190,7 @@ impl GcMachine {
         device: Device,
         queue: Queue,
         cpu: Cpu,
+        ipl: Option<Vec<u8>>,
         source: Source,
     ) -> Self {
         let (cycles_per_frame, frame_rate) = if disc.pal {
@@ -180,6 +212,7 @@ impl GcMachine {
             disc,
             crc32,
             source,
+            ipl,
         }
     }
 
@@ -285,11 +318,25 @@ impl Machine for GcMachine {
             // A streamed image is read from its file again, so nothing is ever held.
             Source::File(path) => {
                 let path = path.clone();
-                boot_file(&path, self.cpu, &self.device, &self.queue).ok()
+                boot_file(
+                    &path,
+                    self.cpu,
+                    self.ipl.as_deref(),
+                    &self.device,
+                    &self.queue,
+                )
+                .ok()
             }
-            Source::Memory => self
-                .raw_image()
-                .and_then(|raw| boot_core(raw, self.cpu, &self.device, &self.queue).ok()),
+            Source::Memory => self.raw_image().and_then(|raw| {
+                boot_core(
+                    raw,
+                    self.cpu,
+                    self.ipl.as_deref(),
+                    &self.device,
+                    &self.queue,
+                )
+                .ok()
+            }),
         };
         if let Some((core, disc)) = fresh {
             self.core = core;
@@ -420,10 +467,12 @@ fn acquire() -> Result<(Device, Queue), String> {
         .map_err(|err| format!("failed to acquire a wgpu device: {err}"))
 }
 
-/// Reads the disc's identity, extracts its main executable and boots the core on it.
+/// Reads the disc's identity, extracts its main executable and boots the core on it — or on the
+/// user's IPL, when the boot menu was asked for and `ipl` carries it.
 fn boot_core(
     image: Vec<u8>,
     cpu: Cpu,
+    ipl: Option<&[u8]>,
     device: &Device,
     queue: &Queue,
 ) -> Result<(Core, DiscInfo), String> {
@@ -435,7 +484,7 @@ fn boot_core(
     }
     let disc = disc_info(dvd.as_ref());
     let dol = gck_image::Dol::parse(boot::dol_from_dvd(dvd.as_ref())?);
-    Ok((build_core(dvd, &dol, cpu, device, queue), disc))
+    Ok((build_core(dvd, &dol, cpu, ipl, device, queue), disc))
 }
 
 /// Boots a disc file, streaming it: `§2`'s refusals, with the file's name, because nothing else
@@ -443,6 +492,7 @@ fn boot_core(
 fn boot_file(
     path: &Path,
     cpu: Cpu,
+    ipl: Option<&[u8]>,
     device: &Device,
     queue: &Queue,
 ) -> Result<(Core, DiscInfo), String> {
@@ -475,7 +525,7 @@ fn boot_file(
     }
 
     let (dvd, dol, disc) = parse_disc(data, &name)?;
-    Ok((build_core(dvd, &dol, cpu, device, queue), disc))
+    Ok((build_core(dvd, &dol, cpu, ipl, device, queue), disc))
 }
 
 /// Reads what a core needs out of a disc: its identity and the DOL it boots.
@@ -607,6 +657,7 @@ fn build_core(
     dvd: Box<dyn Dvd>,
     dol: &gck_image::Dol,
     cpu: Cpu,
+    ipl: Option<&[u8]>,
     device: &Device,
     queue: &Queue,
 ) -> Core {
@@ -616,7 +667,13 @@ fn build_core(
         queue.clone(),
         wgpu::TextureFormat::Rgba8Unorm,
     );
-    let mut emu = GameCube::with_image(dol);
+    // `06-gamecube.md` §11 S9: the IPL route starts at the IPL's own reset vector and is never
+    // patched to skip the menu — the menu is what was asked for. The disc is inserted either way,
+    // so the menu has something to boot.
+    let mut emu = match ipl {
+        Some(ipl) => GameCube::with_ipl(ipl, false),
+        None => GameCube::with_image(dol),
+    };
     emu.set_execution_mode(match cpu {
         #[cfg(feature = "gc-jit")]
         Cpu::Jit => ExecutionMode::Jit,
@@ -806,6 +863,90 @@ mod tests {
             synth::EXPECTED_R3.wrapping_add(1),
             "the reloaded value was incremented"
         );
+    }
+
+    /// `06-gamecube.md` §11 S9: with no IPL supplied the disc boots from its own executable. That
+    /// is the default, and the firmware-free path the spec makes the norm: nothing in the machine
+    /// is an IPL, and the CPU starts at the DOL's entry point.
+    #[test]
+    fn boots_without_ipl() {
+        let mut machine = synthetic(&synth::boot_program(), &[]);
+        assert!(
+            machine.core.emu.mmio.ipl.is_empty(),
+            "no IPL was supplied, so no IPL bytes are in the machine"
+        );
+        assert_eq!(
+            machine.core.emu.gekko.pc,
+            synth::ENTRY,
+            "the CPU starts at the disc's own entry point"
+        );
+
+        for _ in 0..64 {
+            machine.core.emu.step();
+        }
+        assert_eq!(machine.core.emu.gekko.gprs[3], synth::EXPECTED_R3);
+    }
+
+    /// `06-gamecube.md` §11 S9: with an IPL supplied and the boot menu asked for, the CPU starts at
+    /// the IPL's reset vector and runs the IPL, not the disc's executable — and the disc is left in
+    /// the drive for the menu to start it. The IPL is hand-built bytes: no Nintendo file is needed.
+    #[test]
+    fn the_boot_menu_runs_the_supplied_ipl() {
+        let disc = synth::build_disc(&synth::build_dol(&synth::boot_program(), &[]));
+        let ipl = synth::build_ipl(&synth::ipl_program());
+        let mut machine = GcMachine::with_ipl(disc, &ipl, Cpu::Interpreter)
+            .expect("the boot menu builds on synthetic bytes");
+
+        assert_eq!(
+            machine.core.emu.gekko.pc,
+            0xFFF0_0100,
+            "the IPL's reset vector, not the DOL's entry point"
+        );
+        assert_eq!(
+            machine.core.emu.mmio.ipl, ipl,
+            "the supplied bytes are the ROM the CPU fetches"
+        );
+        assert!(
+            machine.core.emu.di.dvd.is_some(),
+            "the disc stays in the drive for the menu to boot"
+        );
+
+        // Six instructions, and the marker says which program wrote it: the IPL's, not the DOL's.
+        for _ in 0..synth::ipl_program().len() {
+            machine.core.emu.step();
+        }
+        assert_eq!(machine.core.emu.gekko.gprs[3], synth::IPL_MARKER);
+        assert_eq!(
+            machine
+                .core
+                .emu
+                .mmio
+                .phys_read_u32(synth::SCRATCH_VADDR & 0x3FFF_FFFF),
+            synth::IPL_MARKER,
+            "the IPL's store reached MEM1; the DOL's marker is absent"
+        );
+    }
+
+    /// The IPL is kept for a reset: the reset button returns to the IPL's own reset vector, not the
+    /// disc's entry point, so a boot-menu session survives a power cycle.
+    #[test]
+    fn a_reset_boots_the_supplied_ipl_again() {
+        let disc = synth::build_disc(&synth::build_dol(&synth::boot_program(), &[]));
+        let ipl = synth::build_ipl(&synth::ipl_program());
+        let mut machine =
+            GcMachine::with_ipl(disc, &ipl, Cpu::Interpreter).expect("the boot menu builds");
+
+        for _ in 0..3 {
+            machine.core.emu.step();
+        }
+        machine.reset();
+
+        assert_eq!(
+            machine.core.emu.gekko.pc,
+            0xFFF0_0100,
+            "the reset lands on the IPL's reset vector"
+        );
+        assert_eq!(machine.core.emu.mmio.ipl, ipl, "the user's IPL is booted again");
     }
 
     /// `06-gamecube.md` §8: a synthetic audio DMA drains 48,000 stereo frames per second of

@@ -41,6 +41,45 @@ pub(crate) fn boot_program() -> [u32; 8] {
     ]
 }
 
+/// Where a hand-built IPL ROM's code starts: the console's reset vector is `0xFFF0_0100`, whose
+/// physical address is `0x3FF0_0100` — `0x100` into the 2 MiB IPL window.
+pub(crate) const IPL_CODE_OFFSET: usize = 0x100;
+/// The marker the synthetic IPL stores. Different from [`EXPECTED_R3`] so a test can tell which
+/// program ran: the disc's executable or the IPL.
+pub(crate) const IPL_MARKER: u32 = 0x8000_4321;
+
+/// An IPL ROM with `text` at the reset vector and zeroes before it, the shape the core fetches
+/// from: nothing here is Nintendo's; every byte is produced by this file.
+pub(crate) fn build_ipl(text: &[u32]) -> Vec<u8> {
+    let mut ipl = vec![0u8; IPL_CODE_OFFSET];
+    for word in text {
+        ipl.extend_from_slice(&word.to_be_bytes());
+    }
+    ipl
+}
+
+/// The IPL program: the same shape as [`boot_program`] with its own marker, so the boot-menu test
+/// sees the IPL's store rather than the disc's.
+///
+/// ```text
+/// 0xFFF00100  lis  r3, 0x8000
+/// 0xFFF00104  ori  r3, r3, 0x4321  ; r3 = 0x80004321, the IPL's marker
+/// 0xFFF00108  lis  r4, 0x8000
+/// 0xFFF0010C  ori  r4, r4, 0x2000  ; r4 = 0x80002000
+/// 0xFFF00110  stw  r3, 0(r4)       ; store the marker
+/// 0xFFF00114  b    .               ; spin forever
+/// ```
+pub(crate) fn ipl_program() -> [u32; 6] {
+    [
+        0x3C60_8000, // lis r3, 0x8000
+        0x6063_4321, // ori r3, r3, 0x4321
+        0x3C80_8000, // lis r4, 0x8000
+        0x6084_2000, // ori r4, r4, 0x2000
+        0x9064_0000, // stw r3, 0(r4)
+        0x4800_0000, // b .
+    ]
+}
+
 /// The AID program: put the audio interface at its default 48 kHz, point the audio DMA at a block
 /// in MEM1, then start it and spin. Every register it touches is a real MMIO register the CPU may
 /// write (`06-gamecube.md` §6: the adapter owns no emulated hardware).
