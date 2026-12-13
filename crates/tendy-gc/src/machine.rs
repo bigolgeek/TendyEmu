@@ -199,11 +199,7 @@ impl GcMachine {
         cpu: Cpu,
         source: Source,
     ) -> Self {
-        let (cycles_per_frame, frame_rate) = if disc.pal {
-            (PAL_CYCLES_PER_FRAME, 50.0)
-        } else {
-            (NTSC_CYCLES_PER_FRAME, 59.94)
-        };
+        let (cycles_per_frame, frame_rate) = frame_timing(&disc);
         Self {
             core,
             device,
@@ -266,6 +262,21 @@ impl GcMachine {
             .rumble_motor
             .get(usize::from(player))
             .is_some_and(|&motor| motor == 1)
+    }
+
+    /// The two sizes `06-gamecube.md` §7 measures, for a blob this core wrote: the raw payload it
+    /// compressed, and the compressed blob `Machine::save_state` hands back (header included, the
+    /// form the 64 MiB cap is checked on). The core's own container carries the raw length in its
+    /// header, so both numbers are read without decompressing anything; `None` is a blob this core
+    /// did not write.
+    pub fn state_sizes(blob: &[u8]) -> Option<(usize, usize)> {
+        // `savestate::pack`: `GKST`, a `u32` version, the system byte, then the payload length.
+        const CORE_HEADER: usize = 4 + 4 + 1 + 8;
+        if blob.get(..4)? != gecko::savestate::STATE_MAGIC {
+            return None;
+        }
+        let raw = u64::from_le_bytes(blob.get(9..CORE_HEADER)?.try_into().ok()?);
+        usize::try_from(raw).ok().map(|raw| (raw, blob.len()))
     }
 
     /// Reads the last finished picture back off the GPU and fits it into the 640x528 canvas.
@@ -521,6 +532,26 @@ impl Machine for GcMachine {
         self.attach_card(slot, bytes)
     }
 
+    fn set_disc(&mut self, _index: u8, bytes: Vec<u8>) -> Result<bool, String> {
+        // A disc swap is the drive's business (`06-gamecube.md` §6's deferred `set_disc` row): the
+        // console keeps running — same CPU, same RAM, same frame counter — and only the disc in the
+        // drive changes. The front end's `index` is its own numbering of the title's discs; the
+        // drive takes the bytes, and a state never records either.
+        let crc32 = tendy_core::crc32(&bytes);
+        let (dvd, disc) = mount(bytes)?;
+        let changed = disc.id != self.disc.id || crc32 != self.crc32;
+        self.core.emu.insert_dvd(dvd);
+        let (cycles_per_frame, frame_rate) = frame_timing(&disc);
+        self.cycles_per_frame = cycles_per_frame;
+        self.frame_rate = frame_rate;
+        self.disc = disc;
+        self.crc32 = crc32;
+        // The new image is the core's now; a reset re-reads it from the drive, not from the old
+        // file (there is no file: a swap is handed bytes).
+        self.source = Source::Memory;
+        Ok(changed)
+    }
+
     fn save_state(&mut self) -> Vec<u8> {
         // The core packs with zstd into memory; a failure here is an allocation error, and an
         // empty blob is what the app already treats as "no state was written".
@@ -528,10 +559,24 @@ impl Machine for GcMachine {
     }
 
     fn load_state(&mut self, blob: &[u8]) -> Result<(), StateRefusal> {
+        // The memory cards are the app's files, not the state (S5). The core's serializer carries
+        // each card's flash, but a state must not roll a card back to the moment it was taken: the
+        // live images go back in afterwards, so the bytes the app reads at power-off are always
+        // the ones it gave the machine, never the state's copy.
+        let cards = [self.memory_card(0), self.memory_card(1)];
         self.core
             .emu
             .load_state(blob)
-            .map_err(|why| StateRefusal::Core(why.to_string()))
+            .map_err(|why| StateRefusal::Core(why.to_string()))?;
+        for (slot, image) in cards.into_iter().enumerate() {
+            if let Some(image) = image {
+                // A card this machine attached, so it fits its slot: the load cannot have changed
+                // what the slot accepts.
+                self.attach_card(u8::try_from(slot).expect("two slots"), &image)
+                    .ok();
+            }
+        }
+        Ok(())
     }
 
     fn state_refusal(&self, blob: &[u8]) -> Option<String> {
@@ -580,15 +625,49 @@ fn boot_core(
     device: &Device,
     queue: &Queue,
 ) -> Result<(Core, DiscInfo), String> {
-    let dvd = gck_image::load_dvd(image);
-    if dvd.header().is_wii() {
-        // A Wii disc is refused by name before any core exists (`§0`); this arm is the second
-        // line of that defence, for a caller that reached the core directly.
-        return Err("refused: this is a Wii disc, not a GameCube disc".to_owned());
-    }
-    let disc = disc_info(dvd.as_ref());
+    let (dvd, disc) = mount(image)?;
     let dol = gck_image::Dol::parse(boot::dol_from_dvd(dvd.as_ref())?);
     Ok((build_core(dvd, &dol, cpu, ipl, device, queue), disc))
+}
+
+/// Puts one disc image in the core's drive: the reader over those bytes and the identity the front
+/// end keys on (`§6` row 13). Boot ([`boot_core`]) and a multi-disc swap ([`GcMachine::set_disc`])
+/// both come through here, so a Wii image and a corrupt one are refused by the same two lines.
+///
+/// `§2`'s order is read from the bytes first — the Wii magic at `$0018` before the GameCube magic at
+/// `$001C`, and no GameCube magic means not a disc — the way [`boot_file`] reads it from a file. An
+/// `.rvz` carries both inside its own container, so it is left to the reader.
+///
+/// The parse is contained the way [`parse_disc`] contains the file-table walk: gecko's reader
+/// panics on an image it cannot parse, and a foreign or corrupt image must be a refusal, not a
+/// crash.
+fn mount(image: Vec<u8>) -> Result<(Box<dyn Dvd>, DiscInfo), String> {
+    if !image.starts_with(&gck_image::rvz::RVZ_MAGIC) {
+        if image.get(WII_MAGIC_AT..WII_MAGIC_AT + 4) == Some(&gck_image::WII_MAGIC[..]) {
+            return Err("refused: this image is a Wii disc; TendyEmu does not play Wii".to_owned());
+        }
+        if image.get(0x1C..0x20) != Some(&gck_image::GC_MAGIC[..]) {
+            return Err("refused: this is not a GameCube disc image".to_owned());
+        }
+    }
+
+    let parsed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        let dvd = gck_image::load_dvd(image);
+        if dvd.header().is_wii() {
+            // The Wii magic wins over the GameCube one (`§2`), and Wii never gets a core.
+            return Err("refused: this image is a Wii disc; TendyEmu does not play Wii".to_owned());
+        }
+        if !dvd.header().is_gc() {
+            return Err("refused: this is not a GameCube disc image".to_owned());
+        }
+        let disc = disc_info(dvd.as_ref());
+        Ok((dvd, disc))
+    }));
+
+    match parsed {
+        Ok(found) => found,
+        Err(_) => Err("refused: this is not a GameCube disc image".to_owned()),
+    }
 }
 
 /// Boots a disc file, streaming it: `§2`'s refusals, with the file's name, because nothing else
@@ -671,6 +750,15 @@ fn disc_info(dvd: &dyn Dvd) -> DiscInfo {
         b'D' | b'F' | b'I' | b'P' | b'S' | b'X'
     );
     DiscInfo { id, pal }
+}
+
+/// The clock a disc runs at: 486 MHz ÷ 59.94 on NTSC, ÷ 50 on PAL (`§6` row 8).
+fn frame_timing(disc: &DiscInfo) -> (u32, f64) {
+    if disc.pal {
+        (PAL_CYCLES_PER_FRAME, 50.0)
+    } else {
+        (NTSC_CYCLES_PER_FRAME, 59.94)
+    }
 }
 
 /// `§2`'s bounds for a raw image, checked from the header alone so the reader never slices past the
@@ -1087,10 +1175,13 @@ mod tests {
     }
 
     /// A state round-trips through the core's own container, and a refusal leaves the running
-    /// machine as it was.
+    /// machine as it was. The cards are the app's files, not the state (`S5`, `S10`): a load puts
+    /// the live image back, so restoring a state never rolls a card back to the snapshot.
     #[test]
     fn state_round_trips() {
         let mut machine = synthetic(&synth::boot_program(), &[]);
+        assert!(machine.load_memory_card(0, &[]).expect("first use formats"));
+        let at_save = machine.memory_card(0).expect("slot A holds a card");
         for _ in 0..8 {
             machine.core.emu.step();
         }
@@ -1105,9 +1196,30 @@ mod tests {
         }
         assert_ne!(machine.core.emu.scheduler.cycles, cycles);
 
+        // A save the game laid down after the state was taken. The core's blob carries its own
+        // copy of the card; that copy must not come back in place of this one.
+        let mut later = at_save.clone();
+        memcard::add_save(
+            &mut later,
+            *b"GS10",
+            *b"02",
+            "after_the_state",
+            &[0x5A; memcard::BLOCK],
+        );
+        assert!(
+            machine
+                .load_memory_card(0, &later)
+                .expect("the card takes the later save")
+        );
+
         machine.load_state(&blob).expect("its own state loads");
         assert_eq!(machine.core.emu.gekko.pc, pc);
         assert_eq!(machine.core.emu.scheduler.cycles, cycles);
+        assert_eq!(
+            machine.memory_card(0).as_deref(),
+            Some(&later[..]),
+            "a state does not rewrite a card"
+        );
 
         // The core's own container: `GKST` magic first, then a zstd frame. A wrong magic and a
         // truncated frame are both refused, and neither touches the running machine.
@@ -1270,14 +1382,70 @@ mod tests {
         assert_ne!(after, before, "the card changed");
     }
 
-    /// `§6` row 12: a blob over 64 MiB is refused before it is allocated.
+    /// `06-gamecube.md` §7, §8: a running core reports the raw payload it compressed and the
+    /// compressed blob `Machine::save_state` hands back, and the blob stays inside the 64 MiB cap
+    /// with the app's two cards attached.
     #[test]
-    fn a_state_over_the_cap_is_refused() {
+    fn state_size_is_measured() {
+        let mut machine = synthetic(&synth::boot_program(), &[]);
+        assert!(machine.load_memory_card(0, &[]).expect("slot A formats"));
+        assert!(machine.load_memory_card(1, &[]).expect("slot B formats"));
+        machine.run_frame();
+
+        let blob = machine.save_state();
+        let (raw, compressed) =
+            GcMachine::state_sizes(&blob).expect("the core's header carries both sizes");
+
+        // §7's table is the floor the serializer starts from: MEM1, the EFB, the register window,
+        // TMEM, the DSP's memories and ARAM, the locked cache, and the two cards the app attached.
+        // The core's own register structs only add to it, so the raw payload can never be smaller.
+        const BARE: usize = 53_522_432;
+        let cards = 2 * 512 * 1024;
+        assert!(
+            raw >= BARE + cards,
+            "raw {raw} B is under §7's {BARE} + {cards} B of buffers"
+        );
+        assert!(
+            compressed < tendy_core::state::MAX_STATE_BYTES,
+            "the blob is {compressed} B, over the 64 MiB cap"
+        );
+        assert!(
+            compressed < raw,
+            "the blob is compressed: {compressed} B of {raw} B"
+        );
+        assert_eq!(GcMachine::state_sizes(b"not a state"), None);
+
+        println!(
+            "state: raw {raw} B ({:.1} MiB), compressed {compressed} B ({:.2} MiB, {:.1}% of raw)",
+            raw as f64 / 1_048_576.0,
+            compressed as f64 / 1_048_576.0,
+            100.0 * compressed as f64 / raw as f64,
+        );
+    }
+
+    /// `06-gamecube.md` §8: the 64 MiB cap is checked on compressed bytes before anything is
+    /// allocated. A blob one byte over is refused by length; a container header that merely claims
+    /// to carry 4 GiB is refused from its eighteen bytes, without a body to read.
+    #[test]
+    fn over_64_mib_is_refused() {
+        use tendy_core::state::{self, MAX_STATE_BYTES};
+
         let machine = synthetic(&synth::boot_program(), &[]);
-        let over = vec![0u8; tendy_core::state::MAX_STATE_BYTES + 1];
+        let over = vec![0u8; MAX_STATE_BYTES + 1];
         let refusal = machine.state_refusal(&over).expect("over the cap");
         assert!(refusal.contains("64 MB"), "{refusal}");
         assert!(machine.state_refusal(&over[..1024]).is_none());
+
+        // A doctored container: a real header, a declared blob of four gibibytes.
+        let mut header = [0u8; state::HEADER_LEN];
+        header[..4].copy_from_slice(&state::MAGIC);
+        header[4..6].copy_from_slice(&state::VERSION.to_le_bytes());
+        header[6..10].copy_from_slice(&SystemKind::Gc.tag());
+        header[10..14].copy_from_slice(&u32::MAX.to_le_bytes());
+        match state::check_header(&header, SystemKind::Gc) {
+            Err(StateRefusal::TooLarge(bytes)) => assert_eq!(bytes, u64::from(u32::MAX)),
+            other => panic!("a doctored container is refused by its declared length: {other:?}"),
+        }
     }
 
     /// The disc's identity comes out of its header: the six-byte ID and its own CRC-32.
@@ -1296,6 +1464,81 @@ mod tests {
         assert!(!machine.disc.pal, "region E is NTSC");
         assert_eq!(machine.frame_rate(), 59.94);
         assert_eq!(machine.run_frame(), NTSC_CYCLES_PER_FRAME);
+    }
+
+    /// `06-gamecube.md` §8, S10's disc-swap tail: a second disc goes into the drive and the console
+    /// keeps running — same PC, same cycle, same frame — and the drive serves the new disc's own
+    /// header. A foreign image is refused and the drive keeps the disc it had.
+    #[test]
+    fn swap_disc() {
+        let mut machine = synthetic(&synth::boot_program(), &[]);
+        let first = machine.cart_identity();
+        assert_eq!(first.title, "GSPE01");
+
+        for _ in 0..8 {
+            machine.core.emu.step();
+        }
+        let pc = machine.core.emu.gekko.pc;
+        let cycles = machine.core.emu.scheduler.cycles;
+        let frames = machine.frames();
+
+        let dol = synth::build_dol(&synth::boot_program(), &[]);
+        let second = synth::build_disc_with_id(&dol, b"GSPE02");
+        let second_crc = tendy_core::crc32(&second);
+        assert_ne!(second_crc, first.crc32, "two different images");
+
+        assert!(
+            machine
+                .set_disc(2, second.clone())
+                .expect("the second disc mounts"),
+            "a different disc is a change"
+        );
+        assert_eq!(machine.cart_identity().title, "GSPE02");
+        assert_eq!(machine.cart_identity().crc32, second_crc);
+        assert_eq!(machine.core.emu.gekko.pc, pc, "the console kept running");
+        assert_eq!(machine.core.emu.scheduler.cycles, cycles);
+        assert_eq!(machine.frames(), frames);
+        // The swap did not reset the machine: the program that was running still runs.
+        machine.run_frame();
+
+        // The drive serves the new disc, not the old one.
+        let dvd = machine
+            .core
+            .emu
+            .di
+            .dvd
+            .as_ref()
+            .expect("a disc is in the drive");
+        let mut head = [0u8; 6];
+        dvd.read_raw_disc(0, &mut head);
+        assert_eq!(&head[..6], b"GSPE02", "the drive reads disc 2");
+
+        // The same image again is not a change: the drive already holds it.
+        assert!(
+            !machine
+                .set_disc(2, second)
+                .expect("re-mounting the same disc is fine"),
+            "the same disc is a no-op"
+        );
+
+        // A Wii image is refused by name, and the drive keeps disc 2.
+        let mut foreign = synth::build_disc(&dol);
+        foreign[0x18..0x1C].copy_from_slice(&gck_image::WII_MAGIC);
+        let why = machine
+            .set_disc(3, foreign)
+            .expect_err("a Wii image is not a GameCube disc");
+        assert_eq!(
+            why,
+            "refused: this image is a Wii disc; TendyEmu does not play Wii"
+        );
+        assert_eq!(machine.cart_identity().title, "GSPE02");
+
+        // Bytes with no disc header at all are refused too.
+        let why = machine
+            .set_disc(3, vec![0u8; 0x800])
+            .expect_err("not a disc");
+        assert_eq!(why, "refused: this is not a GameCube disc image");
+        assert_eq!(machine.cart_identity().title, "GSPE02");
     }
 
     /// The pad bits are the controller's own, not the logical order.
@@ -1641,5 +1884,122 @@ mod streamed {
             format!("refused: {name} is a Wii disc; TendyEmu does not play Wii")
         );
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// `06-gamecube.md` §9's gate on a retail disc's later frames, and §7's ratio on a real disc.
+    ///
+    /// Ignored, because it needs a disc the licence forbids committing: the path comes from
+    /// `TENDY_GC_DISC`, and only numbers are printed — never a title or a path. `TENDY_GC_FRAMES`
+    /// sets the run length (default 3600, a minute of emulated time); a `--features gc-jit` build
+    /// is what `§9` measures. The disc read per window says whether the game is doing anything
+    /// beyond the boot: a disc that never reads again is on its title screen, not in gameplay.
+    #[test]
+    #[ignore = "needs TENDY_GC_DISC, a retail disc, and a release build"]
+    fn gameplay_gate_on_a_retail_disc() {
+        use std::time::Instant;
+
+        let Some(path) = std::env::var_os("TENDY_GC_DISC") else {
+            println!("TENDY_GC_DISC is unset: nothing to measure");
+            return;
+        };
+        let frames: usize = std::env::var("TENDY_GC_FRAMES")
+            .ok()
+            .and_then(|count| count.parse().ok())
+            .unwrap_or(3600);
+
+        let opened = Instant::now();
+        let mut machine = GcMachine::open(Path::new(&path)).expect("the disc opens");
+        let boot = opened.elapsed();
+        // The app opens with both slots filled (a blank card formats on first use); a title that
+        // insists on a card must see the same machine the app gives it.
+        machine.load_memory_card(0, &[]).expect("slot A formats");
+        machine.load_memory_card(1, &[]).expect("slot B formats");
+        // No input is available headless. `TENDY_GC_MASH` presses START for half a second every ten
+        // seconds with an A a second later: enough to leave a title screen, and generic enough not
+        // to encode any one title's menus.
+        let mash = std::env::var_os("TENDY_GC_MASH").is_some();
+        let mut first_frame = None;
+        let mut times = Vec::with_capacity(frames);
+        let mut checksums = std::collections::HashSet::new();
+        let mut read_before = 0u64;
+        for index in 0..frames {
+            if mash {
+                machine.set_buttons(if index % 600 < 30 {
+                    Buttons::START
+                } else if index % 600 == 60 {
+                    Buttons::A
+                } else {
+                    Buttons::NONE
+                });
+            }
+            let started = Instant::now();
+            machine.run_frame();
+            times.push(started.elapsed().as_secs_f64() * 1e3);
+            if first_frame.is_none() {
+                first_frame = Some(opened.elapsed());
+            }
+            checksums.insert(machine.frame_checksum());
+            if index % 600 == 599 {
+                let read = machine
+                    .core
+                    .emu
+                    .di
+                    .dvd
+                    .as_ref()
+                    .map_or(0, |dvd| dvd.bytes_read());
+                println!(
+                    "frames {}..{}: disc read {:.1} MiB, {} distinct pictures",
+                    index - 598,
+                    index + 1,
+                    (read - read_before) as f64 / (1024.0 * 1024.0),
+                    checksums.len()
+                );
+                read_before = read;
+            }
+        }
+
+        let mut sorted = times.clone();
+        sorted.sort_by(f64::total_cmp);
+        let at = |part: usize| sorted[(sorted.len() - 1) * part / 100];
+        println!(
+            "frames {frames}: boot {:.2} s, first frame {:.2} s, p50 {:.2} ms, p99 {:.2} ms, max {:.2} ms, {} distinct pictures, disc read {} MiB",
+            boot.as_secs_f64(),
+            first_frame.unwrap_or_default().as_secs_f64(),
+            at(50),
+            at(99),
+            sorted[sorted.len() - 1],
+            checksums.len(),
+            machine
+                .core
+                .emu
+                .di
+                .dvd
+                .as_ref()
+                .map_or(0, |dvd| dvd.bytes_read())
+                / (1024 * 1024),
+        );
+        println!(
+            "§9 gate: boot {} (10 s), p50 {} (13.9 ms), p99 {} (20 ms)",
+            if boot.as_secs_f64() <= 10.0 {
+                "PASS"
+            } else {
+                "FAIL"
+            },
+            if at(50) <= 13.9 { "PASS" } else { "FAIL" },
+            if at(99) <= 20.0 { "PASS" } else { "FAIL" },
+        );
+
+        let blob = machine.save_state();
+        if let Some((raw, compressed)) = GcMachine::state_sizes(&blob) {
+            println!(
+                "§7 state on this disc: raw {raw} B, compressed {compressed} B ({:.1}% of raw), {} (64 MiB)",
+                100.0 * compressed as f64 / raw as f64,
+                if compressed < tendy_core::state::MAX_STATE_BYTES {
+                    "under"
+                } else {
+                    "OVER"
+                },
+            );
+        }
     }
 }

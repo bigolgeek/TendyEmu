@@ -684,6 +684,18 @@ pub trait Machine: Any {
     fn insert_disk(&mut self, _image: Vec<u8>) -> Result<DiskReport, DiskError> {
         Err(DiskError::Unsupported)
     }
+    /// Swaps the disc in the drive for another of the same title (multi-disc games, `06-gamecube.md`
+    /// §6's deferred `set_disc` row).
+    ///
+    /// `index` is the disc's number in the title as the front end counts it; `bytes` is the whole
+    /// image. The console keeps running: a disc swap is a drive change, not a power cycle. Returns
+    /// whether the drive now holds a different image (a swap that asks for the disc already in the
+    /// drive is a no-op and returns `false`). The default answers "not supported": only the
+    /// `tendy-gc` drive takes discs, and a state never records which disc was inserted — the disc
+    /// is external media, like the 64DD's.
+    fn set_disc(&mut self, _index: u8, _bytes: Vec<u8>) -> Result<bool, String> {
+        Err("refused: this system has no disc drive".to_owned())
+    }
     /// The 64DD disk in the drive, if any.
     fn disk(&self) -> Option<DiskInfo> {
         None
