@@ -91,6 +91,9 @@ Each change carries a `TendyEmu spike edit:` comment at the site.
     restore of that pair around a recorded display list put back a stale pair, the processor read
     the same 96 bytes again half a command out of step, and the draw-done wait behind it never
     ran (YAGCD, "Command Processor").
+13. `crates/gecko/src/flipper/exi/macronix.rs` — a read of the IPL ROM past its end, or of an empty
+    ROM, returns zero instead of indexing out of bounds. A direct boot attaches this chip (the
+    SRAM and clock) with no IPL behind it, and the SDK's font loader reads the IPL's font area.
 
 ## Licence obligations
 

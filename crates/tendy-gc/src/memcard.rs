@@ -78,22 +78,32 @@ impl CardSize {
 /// A formatted card of `size`, as the console's formatter leaves it. `time` is the console's clock
 /// in OSTime ticks (40.5 million a second from 2000-01-01); it seeds the card's serial and is
 /// recorded as the format time, so two cards made a moment apart differ.
+///
+/// This is the card of a console whose SRAM holds a zero flash id; [`format_for`] takes the id.
 pub fn format(size: CardSize, time: u64) -> Vec<u8> {
+    format_for(size, time, &[0; 12])
+}
+
+/// [`format`] for the console whose SRAM holds `flash_id` for this slot. The SDK adds that id to
+/// every serial byte it writes and checks the sum when it mounts, so a card made for another id
+/// mounts as "damaged, format it?".
+pub fn format_for(size: CardSize, time: u64, flash_id: &[u8; 12]) -> Vec<u8> {
     let mut image = vec![0xFF; size.bytes()];
 
     // Header: the 12-byte serial is the SDK's generator over the console's flash id and the format
-    // time. This emulator has no flash id of its own, so the seed is zero and the time does the
-    // spreading; what matters is that the bytes look like a card's and stay the same once written.
+    // time: each byte is the generator's low byte plus the flash id's byte.
     let mut rand = time;
-    for byte in &mut image[..12] {
+    for (byte, id) in image[..12].iter_mut().zip(flash_id) {
         rand = rand.wrapping_mul(0x41c6_4e6d).wrapping_add(0x3039) >> 16;
-        *byte = rand as u8;
+        *byte = (rand as u8).wrapping_add(*id);
         rand = rand.wrapping_mul(0x41c6_4e6d).wrapping_add(0x3039) >> 16;
         rand &= 0x7FFF;
     }
     image[0x0C..0x14].copy_from_slice(&time.to_be_bytes());
-    // 0x14 SRAM bias, 0x18 SRAM language, 0x1C DTV status and 0x20 device id stay zero; 0x22 is
-    // the card's size in Mbits and 0x24 its encoding, and this format is ASCII.
+    // 0x14 SRAM bias, 0x18 SRAM language, 0x1C DTV status and 0x20 device id are zero for the
+    // default console (erased flash is 0xFF, so they are written); 0x22 is the card's size in
+    // Mbits and 0x24 its encoding, and this format is ASCII.
+    image[0x14..0x22].fill(0);
     image[0x22..0x24].copy_from_slice(&size.mbits().to_be_bytes());
     image[0x24..0x26].fill(0);
     stamp(&mut image[..BLOCK], 0, 0x1FC, 0x1FC);
@@ -435,6 +445,24 @@ mod tests {
             );
             assert!(saves(&image).unwrap().is_empty(), "no saves yet");
         }
+    }
+
+    /// The SDK refuses a card whose header names a device other than 0 (`VerifyID`), and the words
+    /// before it are the console's SRAM bias, language and DTV flag, which the default console has
+    /// as zero. Erased flash is 0xFF, so those words have to be written, not left.
+    #[test]
+    fn the_header_words_before_the_size_are_zero() {
+        let image = format_for(CardSize::Blocks59, 42, &[0x11; 12]);
+        assert_eq!(
+            &image[0x14..0x22],
+            &[0; 14],
+            "bias, language, DTV, device id"
+        );
+        assert_eq!(
+            &image[0x22..0x24],
+            &CardSize::Blocks59.mbits().to_be_bytes()
+        );
+        assert!(is_formatted(&image));
     }
 
     /// A save written the way the console writes one reads back with its name and its data, and
