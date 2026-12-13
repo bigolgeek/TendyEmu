@@ -1603,7 +1603,7 @@ impl App {
     /// and no refusal to keep, because the core has already made its own.
     fn open_streamed(&mut self, system: SystemKind, path: &Path) -> Result<SystemKind, String> {
         self.pc10_refused = None;
-        let mut machine = match loader::build_streamed(system, path) {
+        let mut machine = match loader::build_streamed(system, path, Some(self.paths())) {
             Ok(machine) => machine,
             Err(why) => return self.refuse_before_read(why),
         };

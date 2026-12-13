@@ -334,7 +334,7 @@ pub fn run_file_picture(
             .filter(|value| !value.is_empty())
             .map(std::path::PathBuf::from);
         let mut machine = match streamed {
-            Some(system) => crate::loader::build_streamed(system, path)?,
+            Some(system) => crate::loader::build_streamed(system, path, Some(&paths))?,
             None => {
                 crate::loader::build_with(
                     entry.as_ref().expect("a read file has an entry"),
