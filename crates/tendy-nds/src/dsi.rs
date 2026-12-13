@@ -82,8 +82,6 @@ pub const ARM9I: usize = 0x1C0;
 /// The ARM7i segment at `$01D0`.
 pub const ARM7I: usize = 0x1D0;
 
-/// Bits 16-21 of `AES_BLKCNT`: the payload length in 16-byte blocks, copied at transfer start.
-
 /// Why the owner-supplied DSi files cannot be used.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileError {

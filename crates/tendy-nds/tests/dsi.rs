@@ -157,7 +157,7 @@ fn a_dsi_header_boots_to_a_program_that_reports_pass() {
 #[test]
 fn the_header_lands_at_the_dsi_address_and_ram_is_16_mib() {
     let image = dsi_image(&ARM9_TO_ARM9I, &ARM9I_PASS, &[SPIN], &[SPIN], 0);
-    let mut machine = Nds::new_dsi(image, files()).unwrap();
+    let machine = Nds::new_dsi(image, files()).unwrap();
     assert_eq!(machine.main_ram().len(), dsi::MAIN_RAM_LEN);
     assert_eq!(machine.state_len(), STATE_LEN + 12 * 1024 * 1024 + Dsi::STATE_LEN);
     let at = (LOADED_HEADER - 0x0200_0000) as usize;
