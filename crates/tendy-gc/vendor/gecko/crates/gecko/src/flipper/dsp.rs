@@ -406,8 +406,15 @@ impl Dsp {
             "DSP stub uploaded from RAM to IRAM, executing IRAM"
         );
 
+        // TendyEmu spike edit: this had no caller. It is now run by the CSR
+        // write that clears the reset-vector bit (see `regs.rs`). The DSP
+        // starts the stub at address 0, as a reset does; the stub's own code
+        // raises whatever interrupt it wants, so the unconditional DSP
+        // interrupt that used to be set here is gone.
+        self.registers.pc = 0;
+        self.registers.wr.fill(u16::MAX);
+        self.pending_exceptions = 0;
         self.csr.set_dma_status(false);
-        self.csr.set_dsp_interrupt(true);
 
         self.rebuild_wait_table();
     }

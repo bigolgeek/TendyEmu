@@ -69,6 +69,12 @@ Each change carries a `TendyEmu spike edit:` comment at the site.
    lets the host adapter own the app's `.raw` file as the live card instead of a copy: the app's
    bytes go in at power-on and come out of the flash the game wrote (`06-gamecube.md` §6 row 5,
    S5). No behaviour changes; the card still only writes through its own commands.
+9. `crates/gecko/src/flipper/dsp/regs.rs` and `flipper/dsp.rs` — clearing DSP_CONTROL_STATUS
+   bit 11 (reset vector back to RAM) now calls `process_ucode_upload`, which had no caller; it
+   copies the program the SDK leaves at `0x8100_0000` into IRAM. `process_ucode_upload` starts
+   the DSP at address 0 and no longer raises a DSP interrupt of its own. Without it the DSP ran
+   its boot ROM when the SDK's start-up expected its own program (GameCube DSP User's Manual,
+   bit 11).
 
 ## Licence obligations
 

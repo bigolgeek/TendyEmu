@@ -1064,6 +1064,56 @@ mod tests {
         }
     }
 
+    /// The DSP's init bit (GameCube DSP User's Manual, DSP_CONTROL_STATUS bit 11): the SDK leaves
+    /// a small program at 0x8100_0000, resets the DSP with the bit set and clears it, and the DSP
+    /// then runs that program from IRAM address 0. With no such program run the DSP stays on its
+    /// boot ROM, which greets the CPU with a mail of its own.
+    #[test]
+    fn clearing_the_dsp_init_bit_runs_the_stub_from_main_memory() {
+        const CSR: u32 = 0xCC00_500A;
+        const MAIL_FROM_DSP_HI: u32 = 0xCC00_5004;
+        const MAIL_FROM_DSP_LO: u32 = 0xCC00_5006;
+        // SI @0xFFFC,#0x0054 ; SI @0xFFFD,#0x4348 ; HALT.
+        const STUB: [u16; 5] = [0x16FC, 0x0054, 0x16FD, 0x4348, 0x0021];
+
+        let run = |clear_init_bit: bool| {
+            let mut machine = synthetic(&synth::boot_program(), &[]);
+            let emu = &mut machine.core.emu;
+            for (i, word) in STUB.iter().enumerate() {
+                emu.mmio.virt_write_u16(0x8100_0000 + 2 * i as u32, *word);
+            }
+            // The SDK's order: halted with the bit set, a reset, then (here) the bit cleared and
+            // the halt released.
+            emu.write_u16(CSR, 0x08AC);
+            emu.write_u16(CSR, 0x0805);
+            if clear_init_bit {
+                emu.write_u16(CSR, 0x0004);
+                emu.write_u16(CSR, 0x0000);
+            } else {
+                emu.write_u16(CSR, 0x0800);
+            }
+            for _ in 0..4 {
+                machine.run_frame();
+            }
+            let emu = &mut machine.core.emu;
+            (
+                emu.read_u16(MAIL_FROM_DSP_HI),
+                emu.read_u16(MAIL_FROM_DSP_LO),
+            )
+        };
+
+        assert_eq!(
+            run(true),
+            (0x8054, 0x4348),
+            "the stub ran: its mail, with the busy bit"
+        );
+        assert_eq!(
+            run(false),
+            (0x8071, 0xFEED),
+            "the bit left set: the boot ROM's own greeting"
+        );
+    }
+
     /// The boot menu route leaves low memory to the IPL, which is what fills it on a console, and a
     /// disc whose header claims a file table larger than MEM1 can hold is booted without one.
     #[test]
