@@ -4,7 +4,6 @@
 //! device with no surface (frames are read back offscreen, `06-gamecube.md` §3), the pad and audio
 //! plumbing, and the state container.
 
-use std::collections::VecDeque;
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -14,7 +13,6 @@ use backend_wgpu::GxRenderer;
 use backend_wgpu::capture::{self, CapturedFrame};
 use backend_wgpu::sink::InlineSink;
 use gck_image::Dvd;
-use gecko::audio::{AidBlock, AudioSink};
 use gecko::flipper::si::pad;
 use gecko::{ExecutionMode, GameCube};
 use tendy_core::{
@@ -23,6 +21,7 @@ use tendy_core::{
 };
 use wgpu::{Device, Queue};
 
+use crate::audio::{AudioOut, SharedAudio};
 use crate::boot;
 
 /// The EFB's maximum: 640x528 (`06-gamecube.md` §3). `frame()` is always this size; the VI's
@@ -35,9 +34,6 @@ pub const PICTURE_HEIGHT: u32 = 528;
 const NTSC_CYCLES_PER_FRAME: u32 = 8_100_000;
 /// A PAL frame is 1/50 s: 9,720,000 cycles.
 const PAL_CYCLES_PER_FRAME: u32 = 9_720_000;
-
-/// How many stereo frames the audio queue holds before the oldest is dropped: one second.
-const AUDIO_QUEUE_FRAMES: usize = 48_000;
 
 /// The bytes a disc file is identified from: the container's magic at 0, the Wii magic at `$0018`
 /// and the GameCube magic at `$001C` (`06-gamecube.md` §2).
@@ -71,7 +67,7 @@ struct DiscInfo {
 struct Core {
     emu: GameCube,
     gx: Arc<Mutex<GxRenderer>>,
-    audio: Arc<Mutex<AudioFifo>>,
+    audio: Arc<Mutex<AudioOut>>,
 }
 
 /// Where the machine's image lives.
@@ -610,7 +606,7 @@ fn build_core(
     device: &Device,
     queue: &Queue,
 ) -> Core {
-    let audio = Arc::new(Mutex::new(AudioFifo::default()));
+    let audio = Arc::new(Mutex::new(AudioOut::default()));
     let (gx, sink) = InlineSink::new(
         device.clone(),
         queue.clone(),
@@ -686,84 +682,6 @@ fn fit_into(src: &CapturedFrame, dst: &mut [u8]) {
             let from = (sy as usize * src.width as usize + sx as usize) * 4;
             let to = ((top + y) as usize * PICTURE_WIDTH as usize + (left + x) as usize) * 4;
             dst[to..to + 4].copy_from_slice(&src.rgba[from..from + 4]);
-        }
-    }
-}
-
-/// The audio queue between the core's AID DMA and `drain_audio`.
-#[derive(Default)]
-struct AudioFifo {
-    frames: VecDeque<(i16, i16)>,
-    /// Where the resampler is between two source frames, in `0.0..1.0`.
-    phase: f64,
-}
-
-impl AudioFifo {
-    fn push_block(&mut self, block: &AidBlock) {
-        self.frames.extend(block.iter().copied());
-        // A machine whose audio is never drained must not grow without limit: drop the oldest
-        // second. S7 owns underrun handling proper.
-        while self.frames.len() > AUDIO_QUEUE_FRAMES {
-            self.frames.pop_front();
-        }
-    }
-
-    /// Moves up to `out.len() / 2` stereo frames out, resampling `source` Hz to `target` Hz.
-    fn drain(&mut self, out: &mut [f32], source: u32, target: u32) -> usize {
-        let want = out.len() / 2;
-        if want == 0 || source == 0 || target == 0 {
-            return 0;
-        }
-
-        let mut written = 0;
-        if source == target {
-            while written < want {
-                let Some((left, right)) = self.frames.pop_front() else {
-                    break;
-                };
-                out[written * 2] = f32::from(left) / 32768.0;
-                out[written * 2 + 1] = f32::from(right) / 32768.0;
-                written += 1;
-            }
-            return written;
-        }
-
-        // Linear interpolation, with the phase carried across calls so a buffer boundary is not a
-        // click. Two source frames are needed for a step.
-        let step = f64::from(source) / f64::from(target);
-        while written < want && self.frames.len() >= 2 {
-            let (left0, right0) = self.frames[0];
-            let (left1, right1) = self.frames[1];
-            let phase = self.phase as f32;
-            let mix = |a: i16, b: i16| {
-                let a = f32::from(a) / 32768.0;
-                let b = f32::from(b) / 32768.0;
-                a + (b - a) * phase
-            };
-            out[written * 2] = mix(left0, left1);
-            out[written * 2 + 1] = mix(right0, right1);
-            written += 1;
-            self.phase += step;
-            while self.phase >= 1.0 {
-                self.phase -= 1.0;
-                self.frames.pop_front();
-            }
-        }
-        written
-    }
-}
-
-/// The core's sink, holding nothing but the shared queue.
-struct SharedAudio(Arc<Mutex<AudioFifo>>);
-
-impl AudioSink for SharedAudio {
-    fn push_stereo_i16(&mut self, left: i16, right: i16) {
-        self.push_stereo_block(&[(left, right); 8]);
-    }
-
-    fn push_stereo_block(&mut self, frames: &AidBlock) {
-        if let Ok(mut fifo) = self.0.lock() {
-            fifo.push_block(frames);
         }
     }
 }
@@ -853,6 +771,80 @@ mod tests {
             })
             .collect();
         assert_eq!(first, expected, "the first eight frames are the block");
+    }
+
+    /// `06-gamecube.md` §8, S7: ten seconds of emulated time never starve the device.
+    ///
+    /// The loop is the app's (`app/tendyemu/src/audio.rs`): each frame drains the console
+    /// completely into a ring, and the card takes one frame's worth out of that ring as often as a
+    /// frame lasts. The ring starts at the app's 3,072-frame prefill, so a thin first frame is
+    /// absorbed instead of heard. Both live rates are run: 48 kHz, the console's own, and 44.1 kHz,
+    /// the one §9 names as the underrun risk.
+    #[test]
+    fn no_underrun_over_600_frames() {
+        const FRAMES: usize = 600;
+        // The app's prefill and drain buffer, so this is the path a window runs.
+        const PREFILL: usize = 3 * 1024;
+
+        for (device_hz, per_frame) in [(48_000u32, 800usize), (44_100, 735)] {
+            let mut machine = synthetic(&synth::audio_program(), &synth::audio_data());
+            machine.set_sample_rate(device_hz);
+            assert_eq!(machine.sample_rate(), device_hz);
+
+            let mut ring: std::collections::VecDeque<f32> =
+                std::iter::repeat_n(0.0, PREFILL * 2).collect();
+            let mut out = vec![0.0f32; 4_096];
+            let mut starved = 0;
+            let mut low = usize::MAX;
+            let mut high = 0;
+            let mut total = 0;
+
+            for _ in 0..FRAMES {
+                machine.run_frame();
+                loop {
+                    let frames = machine.drain_audio(&mut out);
+                    if frames == 0 {
+                        break;
+                    }
+                    total += frames;
+                    ring.extend(&out[..frames * 2]);
+                }
+                high = high.max(ring.len() / 2);
+                if ring.len() < per_frame * 2 {
+                    starved += 1;
+                    ring.resize(per_frame * 2, 0.0);
+                }
+                ring.drain(..per_frame * 2);
+                low = low.min(ring.len() / 2);
+            }
+
+            println!(
+                "{device_hz} Hz: starved {starved}, ring {low}..{high} frames, drained {total}"
+            );
+            assert_eq!(
+                starved, 0,
+                "{starved} of {FRAMES} frames starved a {device_hz} Hz device"
+            );
+            // Ten seconds of emulated time is ten seconds of audio: one frame's worth of slack for
+            // the frame the DMA started in.
+            let wanted = FRAMES * per_frame;
+            assert!(
+                total.abs_diff(wanted) <= 2 * per_frame,
+                "{FRAMES} frames at {device_hz} Hz drained {total}, not {wanted}"
+            );
+            // The queue is a frame or two deep, never a second of lag: the console produces at
+            // the rate the card drains, so 600 frames move the fill by frames, not by seconds.
+            assert!(
+                high <= PREFILL + 3 * per_frame,
+                "the ring grew to {high} frames at {device_hz} Hz"
+            );
+            // And what filled it is the disc's own block, not silence padded out to the count.
+            assert!(
+                ring.iter().any(|&sample| sample != 0.0),
+                "the ring holds no audio at {device_hz} Hz"
+            );
+            assert_eq!(machine.frames(), FRAMES as u64);
+        }
     }
 
     /// The whole host side of the contract on one machine: a frame is the full 640x528 canvas, the

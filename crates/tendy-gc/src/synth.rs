@@ -80,12 +80,15 @@ pub(crate) fn audio_program() -> [u32; 14] {
     ]
 }
 
-/// One AID block: eight stereo frames of `(left, right)`, right halfword first, as the core's
-/// `decode_aid_block` reads them. Frame `i` carries `(0x2000 + i, 0x1000 + i)`, so a drained
-/// buffer shows both the values and their order.
-pub(crate) fn audio_data() -> [u32; 8] {
-    let word = |i: u32| (0x1000 + i) << 16 | (0x2000 + i);
-    std::array::from_fn(|i| word(i as u32))
+/// The AID data: one full latch cycle — the 6,000 blocks `audio_program` starts the DMA with —
+/// with every block carrying the same eight stereo frames `(0x2000 + i, 0x1000 + i)`, so a drained
+/// buffer shows the values and their order wherever in the cycle it lands.
+///
+/// The section is a whole cycle on purpose: a 32-byte one would stream MEM1's zeros for all but the
+/// first block, and a test could not tell the disc's audio from silence.
+pub(crate) fn audio_data() -> Vec<u32> {
+    let block: [u32; 8] = std::array::from_fn(|i| (0x1000 + i as u32) << 16 | (0x2000 + i as u32));
+    (0..6_000).flat_map(|_| block).collect()
 }
 
 /// A DOL with one text section at [`ENTRY`] and, when `data` is non-empty, one data section at
