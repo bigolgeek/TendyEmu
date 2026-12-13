@@ -7,8 +7,9 @@
 //!
 //! One pad drives the same logical buttons as the keyboard, and the two merge: the left stick and
 //! D-pad add directions, `A B X Y` are the face buttons, the shoulders are `L R`, `Back` is
-//! Select and `Start` is Start. A system that lacks a button ignores it downstream (§2.5), so the
-//! same pad works for every core.
+//! Select and `Start` is Start. The analog triggers travel as their own byte pair, and a core that
+//! has them (`06-gamecube.md` §6) turns the end of that travel into the `L`/`R` click itself. A
+//! system that lacks a button ignores it downstream (§2.5), so the same pad works for every core.
 //!
 //! Everything above [`poll`] is pure and testable headless. [`on_frame`] never touches a device
 //! until the window loop is running, and never presses anything while the drawer is open.
@@ -104,6 +105,11 @@ pub struct GamepadState {
     pub left_x: f32,
     /// Left stick vertical, `-1.0` (down) to `1.0` (up): XInput's own sign for `sThumbLY`.
     pub left_y: f32,
+    /// Left trigger travel, `0..=255`: XInput's own byte, `0` at rest.
+    pub left_trigger: u8,
+    /// Right trigger travel, `0..=255`. A trigger is a travel, not a centred axis, so rest is 0
+    /// and not 128.
+    pub right_trigger: u8,
 }
 
 /// XInput `wButtons` bit -> the button it means. The stick clicks (`0x0040`, `0x0080`) are left
@@ -137,12 +143,24 @@ impl GamepadState {
             buttons: bits,
             left_x: axis(left_x),
             left_y: axis(left_y),
+            // The two triggers are the same struct's fields; `with_triggers` adds them, so a state
+            // built from buttons and stick alone is the honest "nothing pulled" one.
+            left_trigger: 0,
+            right_trigger: 0,
         }
     }
 
     /// Is `button` held this frame?
     pub fn is_down(&self, button: GamepadButton) -> bool {
         self.buttons & button.bit() != 0
+    }
+
+    /// The same state with its analog trigger travel set (`0..=255` per side), which the
+    /// backends read from their own record: XInput carries them in the same gamepad struct.
+    pub fn with_triggers(mut self, left: u8, right: u8) -> GamepadState {
+        self.left_trigger = left;
+        self.right_trigger = right;
+        self
     }
 
     /// The left stick as D-pad bits, after [`DEADZONE`]. Each axis is judged on its own, so a
@@ -311,6 +329,8 @@ pub fn merge(keyboard: Buttons, state: Option<&GamepadState>) -> Buttons {
 /// - Cores without [`Capability::AnalogStick`] keep the `stick_dpad` merge.
 /// - Cores with [`Capability::FourPlayers`] receive all four slots (`0..=3`), with the keyboard's
 ///   two layouts merged onto players one and two (#108).
+/// - Every player's trigger travel goes out as `set_triggers`; a core without analog triggers
+///   keeps the trait's no-op (`06-gamecube.md` §6).
 pub fn apply_input(machine: &mut dyn Machine, keyboard: Buttons, pads: &[Option<GamepadState>; 4]) {
     apply_input_with(machine, keyboard, Buttons::NONE, &DEFAULT_BINDINGS, pads);
 }
@@ -353,6 +373,12 @@ pub fn apply_input_with(
         if has_analog {
             machine.set_stick(player, stick(pad.as_ref()));
         }
+        // Analog travel is a byte pair on the contract, not a bit: a core without triggers keeps
+        // the trait's no-op, so it is safe to send for every player.
+        let (left, right) = pad
+            .as_ref()
+            .map_or((0, 0), |state| (state.left_trigger, state.right_trigger));
+        machine.set_triggers(player, left, right);
     }
     player_one
 }
@@ -439,6 +465,8 @@ pub mod js {
                 JS_EVENT_AXIS => match event.number {
                     0 => self.left_x = event.value,
                     1 => self.left_y = event.value.saturating_neg(),
+                    // shortcut: trigger axes are not decoded on Linux; their axis numbers differ
+                    // between pads, so this needs a tested device. Travel reports 0 until then.
                     _ => {}
                 },
                 _ => {}
@@ -451,6 +479,11 @@ pub mod js {
 /// no backend on this platform; either way the keyboard runs alone.
 pub fn poll(slot: u8) -> Option<GamepadState> {
     backend::poll(slot)
+}
+
+/// Sets one pad's rumble motors on or off. A no-op on a platform or slot with no motor.
+pub fn set_rumble(slot: u8, on: bool) {
+    backend::set_rumble(slot, on)
 }
 
 /// How many window frames an empty slot is left alone before it is asked again.
@@ -509,22 +542,57 @@ fn poll_all() -> [Option<GamepadState>; 4] {
     [poll.poll(0), poll.poll(1), poll.poll(2), poll.poll(3)]
 }
 
+/// The motor each port is asking for, as the core latched it.
+///
+/// A GameCube pad's motor is the game's to drive: SI carries the request and the core latches it,
+/// so the host reads it back instead of writing a bit into the core (`06-gamecube.md` §6). A core
+/// with no rumble asks for nothing.
+fn rumble_requests(machine: &dyn Machine) -> [bool; 4] {
+    match machine.as_any().downcast_ref::<tendy_gc::GcMachine>() {
+        Some(gc) => std::array::from_fn(|port| gc.rumble(port as u8)),
+        None => [false; 4],
+    }
+}
+
+/// Last frame's motor state per slot: the driver call is made only when one changes.
+static RUMBLING: Mutex<[bool; 4]> = Mutex::new([false; 4]);
+
+/// Drives the pads' motors from the machine's request. `running` false — a paused game, or the
+/// drawer open — stops them, so no pad buzzes at a still picture.
+fn drive_rumble(app: &App, running: bool) {
+    let requests = match app.machine() {
+        Some(machine) if running => rumble_requests(machine),
+        _ => [false; 4],
+    };
+    let mut last = RUMBLING.lock().unwrap_or_else(|poison| poison.into_inner());
+    for (slot, on) in requests.into_iter().enumerate() {
+        if last[slot] != on {
+            last[slot] = on;
+            set_rumble(slot as u8, on);
+        }
+    }
+}
+
 /// Runs every frame: while a game is running and the window loop is up, polls the pad(s) and
 /// hands the machine the keyboard's pad merged with the gamepad buttons (and analog stick when the
 /// core declares [`Capability::AnalogStick`]).
 pub fn on_frame(app: &mut App) {
-    // Paused, no game, or drawer open: nothing should reach a paused machine, and a pad button
-    // held while the drawer closes must not press the game.
-    if app.held() {
-        return;
-    }
     // Headless runs and unit tests never touch a device; the same flag says the window loop —
     // which is also what opens the file dialogs — is running.
     if !crate::file_pick::is_interactive() {
         return;
     }
+    // Paused, or the drawer open: nothing should reach a paused machine, a pad button held while
+    // the drawer closes must not press the game, and the motors stop with the input.
+    if app.held() {
+        drive_rumble(app, false);
+        return;
+    }
     let caps = app.capabilities();
     let bindings = bindings(app);
+    // The motors follow the game whether or not the pad's buttons are read: the `gamepad` switch
+    // is an input one.
+    drive_rumble(app, true);
     // #96: the row is the switch. Off, the keyboard still plays; the pad is not read at all.
     if !enabled(app) {
         let keyboard = crate::keys::current_pad(app).unwrap_or(Buttons::NONE);
@@ -639,7 +707,16 @@ mod backend {
         gamepad: XinputGamepad,
     }
 
+    /// `XINPUT_VIBRATION`: the two motor speeds, `0..=65535` each.
+    #[repr(C)]
+    #[derive(Default)]
+    pub(super) struct XinputVibration {
+        left_motor: u16,
+        right_motor: u16,
+    }
+
     type GetStateFn = unsafe extern "system" fn(u32, *mut XinputState) -> u32;
+    type SetStateFn = unsafe extern "system" fn(u32, *const XinputVibration) -> u32;
 
     unsafe extern "system" {
         fn LoadLibraryExA(name: *const u8, file: *mut c_void, flags: u32) -> *mut c_void;
@@ -653,37 +730,53 @@ mod backend {
     /// `xinput1_4.dll` (Windows 8 and newer), then `xinput9_1_0.dll`, which older Windows ships.
     const DLLS: [&[u8]; 2] = [b"xinput1_4.dll\0", b"xinput9_1_0.dll\0"];
     const GET_STATE: &[u8] = b"XInputGetState\0";
+    const SET_STATE: &[u8] = b"XInputSetState\0";
+
+    /// One xinput export's address, or `None` when this machine has no XInput at all.
+    fn export(name: &[u8]) -> Option<*mut c_void> {
+        for dll in DLLS {
+            // SAFETY: the name is NUL-terminated, the file argument is null (the flag names one
+            // DLL, not a file to open), and the handle is only used for one GetProcAddress.
+            let module = unsafe {
+                LoadLibraryExA(
+                    dll.as_ptr(),
+                    std::ptr::null_mut(),
+                    LOAD_LIBRARY_SEARCH_SYSTEM32,
+                )
+            };
+            if module.is_null() {
+                continue;
+            }
+            // SAFETY: the module handle came from LoadLibraryExA and the export name is
+            // NUL-terminated. A null result just means this DLL does not export the symbol.
+            let proc = unsafe { GetProcAddress(module, name.as_ptr()) };
+            if !proc.is_null() {
+                return Some(proc);
+            }
+        }
+        None
+    }
 
     /// Resolves `XInputGetState` once per process. The whole `Option` is cached, so a machine
     /// without XInput pays for one failed `LoadLibraryExA` and nothing after that.
     fn get_state() -> Option<GetStateFn> {
         static RESOLVED: OnceLock<Option<GetStateFn>> = OnceLock::new();
         *RESOLVED.get_or_init(|| {
-            for dll in DLLS {
-                // SAFETY: the name is the NUL-terminated string above, the file argument is null
-                // (the flag names one DLL, not a file to open), and the handle is only used for
-                // one GetProcAddress.
-                let module = unsafe {
-                    LoadLibraryExA(
-                        dll.as_ptr(),
-                        std::ptr::null_mut(),
-                        LOAD_LIBRARY_SEARCH_SYSTEM32,
-                    )
-                };
-                if module.is_null() {
-                    continue;
-                }
-                // SAFETY: the module handle came from LoadLibraryExA and the name is
-                // NUL-terminated. A null result just means this DLL does not export the symbol; a
-                // non-null one is XInputGetState's address, whose signature is `GetStateFn`.
-                let proc = unsafe { GetProcAddress(module, GET_STATE.as_ptr()) };
-                if proc.is_null() {
-                    continue;
-                }
-                // SAFETY: see above; the signature is the documented one.
-                return Some(unsafe { std::mem::transmute::<*mut c_void, GetStateFn>(proc) });
-            }
-            None
+            // SAFETY: `export` returned a symbol from an xinput DLL, and `GetStateFn` is
+            // `XInputGetState`'s documented signature.
+            export(GET_STATE)
+                .map(|proc| unsafe { std::mem::transmute::<*mut c_void, GetStateFn>(proc) })
+        })
+    }
+
+    /// Resolves `XInputSetState` the same way. It is a second cache rather than a second walk:
+    /// the motors are written only when they change, so a live pad pays for no lookup at all.
+    fn set_state() -> Option<SetStateFn> {
+        static RESOLVED: OnceLock<Option<SetStateFn>> = OnceLock::new();
+        *RESOLVED.get_or_init(|| {
+            // SAFETY: as `get_state`; `SetStateFn` is `XInputSetState`'s documented signature.
+            export(SET_STATE)
+                .map(|proc| unsafe { std::mem::transmute::<*mut c_void, SetStateFn>(proc) })
         })
     }
 
@@ -700,11 +793,32 @@ mod backend {
         if unsafe { get_state(u32::from(slot), &mut state) } != 0 {
             return None;
         }
-        Some(GamepadState::from_xinput(
-            state.gamepad.buttons,
-            state.gamepad.left_x,
-            state.gamepad.left_y,
-        ))
+        Some(
+            GamepadState::from_xinput(
+                state.gamepad.buttons,
+                state.gamepad.left_x,
+                state.gamepad.left_y,
+            )
+            .with_triggers(state.gamepad.left_trigger, state.gamepad.right_trigger),
+        )
+    }
+
+    /// Sets one pad's two motors together: full speed on, or off. A slot with no pad is a driver
+    /// error the caller has no use for, so the status is dropped.
+    pub(super) fn set_rumble(slot: u8, on: bool) {
+        let Some(set_state) = set_state() else {
+            return;
+        };
+        if slot > 3 {
+            return;
+        }
+        let speed = if on { u16::MAX } else { 0 };
+        let vibration = XinputVibration {
+            left_motor: speed,
+            right_motor: speed,
+        };
+        // SAFETY: `vibration` is a live XINPUT_VIBRATION and the slot is in 0..=3.
+        unsafe { set_state(u32::from(slot), &vibration) };
     }
 }
 
@@ -788,6 +902,10 @@ mod backend {
             state.left_y,
         ))
     }
+
+    /// No force feedback yet: the kernel's interface is `EV_FF` and `ff_effect` ioctls, which
+    /// need a tested pad this lane has none of, so rumble is silent on Linux.
+    pub(super) fn set_rumble(_slot: u8, _on: bool) {}
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "linux")))]
@@ -801,6 +919,9 @@ mod backend {
     pub(super) fn poll(_slot: u8) -> Option<GamepadState> {
         None
     }
+
+    /// No gamepad backend on this platform, so there is no motor to write.
+    pub(super) fn set_rumble(_slot: u8, _on: bool) {}
 }
 
 #[cfg(test)]
@@ -1005,6 +1126,18 @@ mod tests {
     }
 
     #[test]
+    fn the_trigger_travel_is_xinputs_own_byte() {
+        // A trigger is a travel, not a centred axis: rest is 0 and a full pull is 255, which is
+        // exactly the range the core contract is given (`06-gamecube.md` §6).
+        let rest = GamepadState::from_xinput(0, 0, 0);
+        assert_eq!((rest.left_trigger, rest.right_trigger), (0, 0));
+        let pulled = rest.with_triggers(255, 128);
+        assert_eq!((pulled.left_trigger, pulled.right_trigger), (255, 128));
+        assert_eq!(pulled.left_x, 0.0, "travel never moves the stick");
+        assert_eq!(pulled.buttons, 0, "and it is not a button");
+    }
+
+    #[test]
     fn button_names_round_trip_and_reject_typos() {
         for button in [
             GamepadButton::A,
@@ -1106,6 +1239,9 @@ mod tests {
         assert_eq!(std::mem::size_of::<backend::XinputGamepad>(), 12);
         assert_eq!(std::mem::size_of::<backend::XinputState>(), 16);
         assert_eq!(std::mem::align_of::<backend::XinputState>(), 4);
+        // `XINPUT_VIBRATION` is two WORDs; XInputSetState reads the second one at offset 2.
+        assert_eq!(std::mem::size_of::<backend::XinputVibration>(), 4);
+        assert_eq!(std::mem::align_of::<backend::XinputVibration>(), 2);
     }
 
     #[test]
