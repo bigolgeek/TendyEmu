@@ -89,6 +89,9 @@ pub struct Sources<'a> {
     /// per-game file are read from (spec 01 §3.3). Without it a chip cartridge is refused for its
     /// missing firmware, as the core says.
     pub paths: Option<&'a crate::paths::Paths>,
+    /// The `[ds] mode` setting: `dsi` boots the cartridge on the DSi's hardware, which needs the
+    /// user's own BIOS7i, BIOS9i and NAND image (`05-ds.md` §4.2, §9.3).
+    pub ds_mode: bool,
     /// The one-based NSF song to start with (#117); `0` is the file's own starting song.
     pub nsf_song: u8,
 }
@@ -121,6 +124,9 @@ const GNW_MODEL_SETTING: &str = "set \"Model\" in Main menu > Emulation";
 
 /// The one line every Pokémon Mini BIOS refusal ends with: the row that names the file.
 const PM_BIOS_SETTING: &str = "set \"BIOS\" in Main menu > Emulation";
+/// Where the DSi's own files go: `<root>/ds/`, beside the game folder, because no drawer row names
+/// them (`05-ds.md` §9.3).
+const DSI_FILES_SETTING: &str = "drop your own BIOS7i and BIOS9i files in the ds folder";
 
 /// The whole line a 64DD disk open without its IPL ROM ends with (`01-addons.md` §4.2), which is
 /// why it carries its own `refused:` rather than a setting suffix.
@@ -566,7 +572,7 @@ pub fn build_with(
             }
         }
         SystemKind::Nds => {
-            let machine = tendy_nds::Nds::new(rom).map_err(refused)?;
+            let machine = nds(rom, &sources)?;
             Box::new(machine)
         }
         SystemKind::GameAndWatch => {
@@ -963,6 +969,34 @@ fn refused(why: String) -> String {
     } else {
         format!("refused: {why}")
     }
+}
+
+/// The DS machine, in DS mode or — when `[ds] mode = "dsi"` — as a DSi.
+///
+/// DSi mode runs the cartridge on the DSi's hardware, which needs the user's own BIOS7i, BIOS9i
+/// and NAND image (`05-ds.md` §4.2, §9.3); none is ever bundled, and a missing one is the spec's
+/// one line. The core does not read the NAND yet — the NAND filesystem and the SD/MMC controller
+/// are the rest of S11 — so its presence is checked, not used.
+fn nds(rom: Vec<u8>, sources: &Sources<'_>) -> Result<tendy_nds::Nds, String> {
+    if !sources.ds_mode {
+        return tendy_nds::Nds::new(rom).map_err(refused);
+    }
+    let paths = sources
+        .paths
+        .ok_or_else(|| crate::firmware::DSI_REFUSAL.to_string())?;
+    let [bios7i, bios9i, _nand] = crate::firmware::dsi(paths)?;
+    let read = |path: &Path| {
+        std::fs::read(path).map_err(|why| {
+            refused(format!(
+                "cannot read the DSi BIOS {}: {why} — {}",
+                path.display(),
+                DSI_FILES_SETTING
+            ))
+        })
+    };
+    let files = tendy_nds::dsi::Files::new(read(&bios7i)?, read(&bios9i)?)
+        .map_err(|why| refused(why.to_string()))?;
+    tendy_nds::Nds::new_dsi(rom, files).map_err(refused)
 }
 
 /// The Pokémon Mini's BIOS: the file the `[pm] bios` row names, or the bundled FreeBIOS. The
@@ -1609,6 +1643,106 @@ mod tests {
                 .bus
                 .peek(tendy_snes::addr::Addr::new(0x70, 0x0000)),
             0xAA
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A DS cartridge whose unit code says DSi-capable (`$02`): two four-byte segments, each a
+    /// branch to itself, and the two header checksums detection reads.
+    fn nds_image() -> Vec<u8> {
+        let mut rom = vec![0u8; 0x300];
+        rom[..12].copy_from_slice(b"TENDY TEST  ");
+        rom[0x0C..0x10].copy_from_slice(b"TDTE");
+        rom[0x10..0x12].copy_from_slice(b"01");
+        rom[0x012] = 0x02;
+        rom[0x020..0x024].copy_from_slice(&0x200u32.to_le_bytes());
+        rom[0x024..0x028].copy_from_slice(&0x0200_0000u32.to_le_bytes());
+        rom[0x028..0x02C].copy_from_slice(&0x0200_0000u32.to_le_bytes());
+        rom[0x02C..0x030].copy_from_slice(&4u32.to_le_bytes());
+        rom[0x030..0x034].copy_from_slice(&0x210u32.to_le_bytes());
+        rom[0x034..0x038].copy_from_slice(&0x0238_0000u32.to_le_bytes());
+        rom[0x038..0x03C].copy_from_slice(&0x0238_0000u32.to_le_bytes());
+        rom[0x03C..0x040].copy_from_slice(&4u32.to_le_bytes());
+        rom[0x084..0x086].copy_from_slice(&0x200u16.to_le_bytes());
+        for at in [0x200, 0x210] {
+            rom[at..at + 4].copy_from_slice(&0xEAFF_FFFEu32.to_le_bytes());
+        }
+        rom[0x15C..0x15E].copy_from_slice(&tendy_nds::header::LOGO_CHECKSUM.to_le_bytes());
+        let crc = tendy_nds::header::crc16(&rom[..0x15E]);
+        rom[0x15E..0x160].copy_from_slice(&crc.to_le_bytes());
+        rom
+    }
+
+    /// Writes the three files DSi mode asks for under `<root>/ds/`.
+    fn dsi_files(dir: &Path) {
+        let ds = dir.join("ds");
+        std::fs::create_dir_all(&ds).expect("the ds folder is writable");
+        std::fs::write(ds.join("bios7i.bin"), vec![0x22u8; 0x1_0000]).expect("BIOS7i");
+        std::fs::write(ds.join("bios9i.bin"), vec![0x95u8; 0x1_0000]).expect("BIOS9i");
+        std::fs::write(ds.join("nand.bin"), [0u8; 16]).expect("the NAND image");
+    }
+
+    #[test]
+    fn dsi_mode_boots_the_cartridge_on_the_dsi_when_the_files_are_there() {
+        let dir = scratch("dsi-mode");
+        dsi_files(&dir);
+        let paths = crate::paths::Paths::new(dir.clone());
+        let (entry, detected) = tendy_detect::open("game.nds", nds_image()).expect("a DS cart");
+        let machine = build_with(
+            &entry,
+            &detected,
+            Sources {
+                paths: Some(&paths),
+                ds_mode: true,
+                ..Sources::default()
+            },
+        )
+        .expect("the DSi files are there")
+        .machine;
+        let nds = machine
+            .as_any()
+            .downcast_ref::<tendy_nds::Nds>()
+            .expect("a DS machine");
+        assert!(
+            nds.is_dsi(),
+            "the `[ds] mode = dsi` setting reached the core"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dsi_mode_without_its_files_is_refused_in_the_specs_one_line() {
+        let dir = scratch("dsi-no-files");
+        let paths = crate::paths::Paths::new(dir.clone());
+        let (entry, detected) = tendy_detect::open("game.nds", nds_image()).expect("a DS cart");
+        let why = build_with(
+            &entry,
+            &detected,
+            Sources {
+                paths: Some(&paths),
+                ds_mode: true,
+                ..Sources::default()
+            },
+        )
+        .err()
+        .expect("DSi mode without its files must be refused");
+        assert_eq!(
+            why,
+            crate::firmware::DSI_REFUSAL,
+            "the spec's line, word for word"
+        );
+        // DS mode never asks: the same image boots on a DS.
+        assert!(
+            build_with(
+                &entry,
+                &detected,
+                Sources {
+                    paths: Some(&paths),
+                    ..Sources::default()
+                }
+            )
+            .is_ok(),
+            "DS mode needs no DSi files"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

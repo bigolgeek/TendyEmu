@@ -9,6 +9,11 @@
 //! the high-level BIOS calls arrive with the memory map (S3). There is no video yet — `frame()`
 //! hands out a black 256x384 picture.
 //!
+//! DSi mode (S11, [`dsi`]): [`Nds::new_dsi`] takes the owner's `bios7i`/`bios9i` images, maps them
+//! in the two BIOS windows, uses the 16 MiB of main RAM and boots the extended header's ARM9i and
+//! ARM7i segments. The register page at `$04004000` carries the AES unit; the NAND image and the
+//! SD/MMC controller it feeds are the rest of the slice.
+//!
 //! The two CPUs are the shared [`tendy_arm`] interpreter: an ARM946E-S at
 //! 67.027964 MHz with CP15 and its two TCMs, and an ARM7TDMI at 33.513982 MHz. A frame is 263
 //! scanlines of 4,260 ARM9 cycles (2,130 on the ARM7), 59.8261 Hz; the ARM9 runs first and the
@@ -19,6 +24,7 @@ pub mod bus;
 pub mod cart;
 pub mod debug_text;
 pub mod dma;
+pub mod dsi;
 pub mod gpu;
 pub mod header;
 pub mod ipc;
@@ -32,5 +38,6 @@ pub mod timers;
 pub use boot::{LOADED_HEADER, Nds};
 pub use bus::{Bus, MAIN_RAM_BASE, MAIN_RAM_BYTES, MAIN_RAM_WINDOW};
 pub use cart::Cart;
+pub use dsi::{Dsi, Files as DsiFiles};
 pub use header::{Header, HeaderError, Segment};
 pub use save::Chip;

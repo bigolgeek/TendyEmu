@@ -55,7 +55,7 @@ pub fn signature(image: &[u8]) -> bool {
 
 /// One of the two segments the header names: where it sits in the file, where the CPU starts, where
 /// it goes in main RAM, and how long it is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Segment {
     /// Byte offset in the cartridge image.
     pub rom_offset: u32,
@@ -78,6 +78,14 @@ pub enum HeaderError {
     SegmentPastEnd,
     /// Unit code `$03`: a DSi-only title.
     DsiOnly,
+    /// `header_size` names an extended header the file is too short to hold.
+    DsiHeaderCutShort,
+    /// A DSi segment starts inside the header or runs past the end of the file.
+    DsiSegmentPastEnd,
+    /// A DSi segment loads outside the console's 16 MiB of main RAM.
+    DsiSegmentOutsideRam,
+    /// The secure area is modcrypted, so its DSi segments need the console's own keys.
+    Modcrypted,
 }
 
 impl fmt::Display for HeaderError {
@@ -93,6 +101,18 @@ impl fmt::Display for HeaderError {
             HeaderError::DsiOnly => {
                 f.write_str("this is a DSi-only title; TendyEmu runs DS-mode games")
             }
+            HeaderError::DsiHeaderCutShort => {
+                f.write_str("the DSi header is cut short (the file ends inside it)")
+            }
+            HeaderError::DsiSegmentPastEnd => {
+                f.write_str("the DSi header names a segment past the end")
+            }
+            HeaderError::DsiSegmentOutsideRam => {
+                f.write_str("the DSi header loads a segment outside the console's 16 MiB of RAM")
+            }
+            HeaderError::Modcrypted => f.write_str(
+                "this DSi title's secure area is modcrypted; TendyEmu cannot decrypt it yet",
+            ),
         }
     }
 }
@@ -109,6 +129,16 @@ pub struct Header {
 impl Header {
     /// Read the header, refusing only what cannot boot. The checksums are recorded, not required.
     pub fn parse(image: &[u8]) -> Result<Header, HeaderError> {
+        Header::parse_with(image, false)
+    }
+
+    /// The same parse in DSi mode, where a DSi-only unit code is a title that boots rather than
+    /// one to refuse (`05-ds.md` S11).
+    pub fn parse_dsi(image: &[u8]) -> Result<Header, HeaderError> {
+        Header::parse_with(image, true)
+    }
+
+    fn parse_with(image: &[u8], dsi: bool) -> Result<Header, HeaderError> {
         let Some(raw) = image.get(..HEADER_LEN) else {
             return Err(HeaderError::CutShort);
         };
@@ -120,7 +150,7 @@ impl Header {
         if !(MIN_HEADER_SIZE..=MAX_HEADER_SIZE).contains(&size) {
             return Err(HeaderError::HeaderSize(size));
         }
-        if header.unit_code() == DSI_ONLY_UNIT_CODE {
+        if !dsi && header.unit_code() == DSI_ONLY_UNIT_CODE {
             return Err(HeaderError::DsiOnly);
         }
         for segment in [header.arm9(), header.arm7()] {

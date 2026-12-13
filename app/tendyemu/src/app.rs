@@ -1719,6 +1719,7 @@ impl App {
                 gba_bios: gba_bios.as_deref(),
                 pm_bios: pm_bios.as_deref(),
                 paths: Some(self.paths()),
+                ds_mode: self.setting(SystemKind::Nds, "mode").as_deref() == Some("dsi"),
                 nsf_song: song,
             },
         )?;

@@ -28,6 +28,7 @@ use tendy_arm::Bus as ArmBus;
 use crate::cart::{self, Cart};
 use crate::debug_text::{self, DebugText};
 use crate::dma::{self, Dma};
+use crate::dsi::{self, Dsi};
 use crate::gpu::Gpu;
 use crate::ipc::{self, Ipc};
 use crate::irq;
@@ -178,6 +179,9 @@ pub struct Bus {
     sound_odd: u32,
     /// True while a DMA transfer is walking, so a transfer that programs another cannot recurse.
     dma_active: bool,
+    /// `Some` in DSi mode: the two BIOS images, the DSi register page and the AES unit. `None` is
+    /// a DS, which pays one predictable test for the field and nothing else.
+    dsi: Option<Box<Dsi>>,
 }
 
 impl Default for Bus {
@@ -190,9 +194,21 @@ impl Bus {
     /// A machine with zeroed RAM, no shared WRAM allocated to either CPU (mapping 0) and every
     /// register at its power-on value.
     pub fn new() -> Bus {
+        Bus::with_ram(MAIN_RAM_BYTES)
+    }
+
+    /// A DSi: 16 MiB of main RAM instead of 4, and the DSi's own register page in place of the
+    /// nothing that answers `$04004000` on a DS.
+    pub fn new_dsi(files: dsi::Files) -> Bus {
+        let mut bus = Bus::with_ram(dsi::MAIN_RAM_LEN);
+        bus.dsi = Some(Box::new(Dsi::new(files)));
+        bus
+    }
+
+    fn with_ram(ram_bytes: usize) -> Bus {
         Bus {
             side: Side::Arm9,
-            ram: vec![0; MAIN_RAM_BYTES].into_boxed_slice(),
+            ram: vec![0; ram_bytes].into_boxed_slice(),
             wram7: vec![0; WRAM7_BYTES].into_boxed_slice(),
             shared: vec![0; SHARED_BYTES].into_boxed_slice(),
             gpu: Gpu::new(),
@@ -212,7 +228,18 @@ impl Bus {
             cycles: 0,
             sound_odd: 0,
             dma_active: false,
+            dsi: None,
         }
+    }
+
+    /// The DSi hardware, in DSi mode only.
+    pub fn dsi(&self) -> Option<&Dsi> {
+        self.dsi.as_deref()
+    }
+
+    /// The DSi hardware, for the boot and for tests.
+    pub fn dsi_mut(&mut self) -> Option<&mut Dsi> {
+        self.dsi.as_deref_mut()
     }
 
     /// Choose the map the next access runs in.
@@ -403,7 +430,9 @@ impl Bus {
     /// A read of `width` bytes that always lands somewhere: `None` means the map names nothing.
     fn region_read(&mut self, addr: u32, width: u32) -> Option<u32> {
         if (MAIN_RAM_BASE..MAIN_RAM_BASE + MAIN_RAM_WINDOW).contains(&addr) {
-            let index = (addr - MAIN_RAM_BASE) as usize & (MAIN_RAM_BYTES - 1);
+            // 4 MiB of RAM answers four times through the window on a DS; on a DSi the same
+            // expression is the identity, because the RAM is the window.
+            let index = (addr - MAIN_RAM_BASE) as usize & (self.ram.len() - 1);
             return Some(bytes(&self.ram, index, width));
         }
         if self.in_shared_window(addr) {
@@ -446,13 +475,38 @@ impl Bus {
         if (0x0700_0000..0x0800_0000).contains(&addr) {
             return Some(self.gpu.oam_read(addr - 0x0700_0000, width));
         }
+        // The three addresses only a DSi answers. Each is one range test behind the `Option`,
+        // reached only by an address no DS device claimed, so a DS pays a predictable branch
+        // here and never on the RAM, I/O or VRAM paths above.
+        if let Some(dsi) = &self.dsi {
+            if (dsi::MIRROR_BASE..dsi::MIRROR_BASE + dsi::MAIN_RAM_LEN as u32).contains(&addr) {
+                let index = (addr - dsi::MIRROR_BASE) as usize;
+                return Some(bytes(&self.ram, index, width));
+            }
+            if self.side == Side::Arm9 && addr >= 0xFFFF_0000 {
+                let mut value = 0;
+                for offset in 0..width {
+                    let byte = dsi.bios9(addr - 0xFFFF_0000 + offset);
+                    value |= u32::from(byte) << (8 * offset);
+                }
+                return Some(value);
+            }
+            if self.side == Side::Arm7 && addr < dsi::BIOS_LEN as u32 {
+                let mut value = 0;
+                for offset in 0..width {
+                    let byte = dsi.bios7(addr + offset);
+                    value |= u32::from(byte) << (8 * offset);
+                }
+                return Some(value);
+            }
+        }
         None
     }
 
     /// A write of `width` bytes; false when the map names nothing at `addr`.
     fn region_write(&mut self, addr: u32, width: u32, value: u32) -> bool {
         if (MAIN_RAM_BASE..MAIN_RAM_BASE + MAIN_RAM_WINDOW).contains(&addr) {
-            let index = (addr - MAIN_RAM_BASE) as usize & (MAIN_RAM_BYTES - 1);
+            let index = (addr - MAIN_RAM_BASE) as usize & (self.ram.len() - 1);
             put_bytes(&mut self.ram, index, width, value);
             return true;
         }
@@ -510,6 +564,20 @@ impl Bus {
         if (0x0700_0000..0x0800_0000).contains(&addr) {
             self.gpu.oam_write(addr - 0x0700_0000, width, value);
             return true;
+        }
+        if self.dsi.is_some() {
+            if (dsi::MIRROR_BASE..dsi::MIRROR_BASE + dsi::MAIN_RAM_LEN as u32).contains(&addr) {
+                let index = (addr - dsi::MIRROR_BASE) as usize;
+                put_bytes(&mut self.ram, index, width, value);
+                return true;
+            }
+            // Both BIOS windows are read-only on the hardware; the store is swallowed, not
+            // pushed on to a device further down the map.
+            if (self.side == Side::Arm9 && addr >= 0xFFFF_0000)
+                || (self.side == Side::Arm7 && addr < dsi::BIOS_LEN as u32)
+            {
+                return true;
+            }
         }
         false
     }
@@ -577,6 +645,14 @@ impl Bus {
     }
 
     fn io_read(&mut self, addr: u32, width: u32) -> u32 {
+        // The DSi's own page is not the DS's page with different offsets: `$04004400` is the
+        // AES window here, while the DS's page would fold it onto `$04000400` (the ARM7's sound
+        // registers). It is answered before anything looks at an offset.
+        if let Some(dsi) = &self.dsi
+            && Dsi::owns(addr)
+        {
+            return dsi.read((addr - dsi::BASE) as usize, width as usize, self.side);
+        }
         let mut value = 0;
         for index in 0..width {
             value |= u32::from(self.io_read8(addr.wrapping_add(index))) << (8 * index);
@@ -585,6 +661,17 @@ impl Bus {
     }
 
     fn io_write(&mut self, addr: u32, width: u32, value: u32) {
+        if let Some(dsi) = &mut self.dsi
+            && Dsi::owns(addr)
+        {
+            dsi.write(
+                (addr - dsi::BASE) as usize,
+                width as usize,
+                value,
+                self.side,
+            );
+            return;
+        }
         // The send FIFO is a word register; a narrower store is not one and is dropped.
         if (addr & IO_MASK) as usize == IPCFIFOSEND {
             if width == 4 {
@@ -984,7 +1071,7 @@ impl Bus {
     /// A read that changes nothing: plain memory only, never a register with a side effect.
     pub fn peek8(&self, addr: u32) -> Option<u8> {
         if (MAIN_RAM_BASE..MAIN_RAM_BASE + MAIN_RAM_WINDOW).contains(&addr) {
-            return Some(self.ram[(addr - MAIN_RAM_BASE) as usize & (MAIN_RAM_BYTES - 1)]);
+            return Some(self.ram[(addr - MAIN_RAM_BASE) as usize & (self.ram.len() - 1)]);
         }
         if self.in_shared_window(addr) {
             if let Some(index) = self.shared_index(addr) {
@@ -1129,9 +1216,9 @@ impl ArmBus for Bus {
         // region chain (`shortcut: anything outside main RAM falls back to `region_read``).
         let offset = addr.wrapping_sub(MAIN_RAM_BASE);
         let value = if offset < MAIN_RAM_WINDOW {
-            let index = offset as usize & (MAIN_RAM_BYTES - 1);
+            let index = offset as usize & (self.ram.len() - 1);
             let low = self.ram[index];
-            let high = self.ram[(index + 1) & (MAIN_RAM_BYTES - 1)];
+            let high = self.ram[(index + 1) & (self.ram.len() - 1)];
             u16::from_le_bytes([low, high])
         } else {
             self.region_read(addr, 2).unwrap_or(0) as u16
@@ -1146,8 +1233,8 @@ impl ArmBus for Bus {
     fn fetch32(&mut self, addr: u32) -> u32 {
         let offset = addr.wrapping_sub(MAIN_RAM_BASE);
         let value = if offset < MAIN_RAM_WINDOW {
-            let index = offset as usize & (MAIN_RAM_BYTES - 1);
-            let mask = MAIN_RAM_BYTES - 1;
+            let index = offset as usize & (self.ram.len() - 1);
+            let mask = self.ram.len() - 1;
             u32::from_le_bytes([
                 self.ram[index],
                 self.ram[(index + 1) & mask],

@@ -327,12 +327,14 @@ pub fn run_file_picture(
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         // #120: the GBA BIOS row's file, so a sweep of the Advance library can run a real image
         // through the same setting the window reads.
-        let gba_bios = crate::config::load(&paths)
-            .config
+        let config = crate::config::load(&paths).config;
+        let gba_bios = config
             .value(tendy_core::SystemKind::Gba, "bios")
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .map(std::path::PathBuf::from);
+        // 05 §9.3: the same `[ds] mode` the window reads, so a sweep and a window agree on DSi.
+        let ds_mode = config.value(tendy_core::SystemKind::Nds, "mode") == Some("dsi");
         let mut machine = match streamed {
             Some(system) => crate::loader::build_streamed(system, path, Some(&paths))?,
             None => {
@@ -342,6 +344,7 @@ pub fn run_file_picture(
                     crate::loader::Sources {
                         paths: Some(&paths),
                         gba_bios: gba_bios.as_deref(),
+                        ds_mode,
                         ..Default::default()
                     },
                 )?
