@@ -4,6 +4,7 @@
 //! measured (`vendor/README.md` records it, its licence and every edit). This crate is the
 //! boundary: nothing outside may name a gecko type, and the app sees only `GcMachine`.
 
+mod audio;
 mod boot;
 pub mod machine;
 #[cfg(test)]
