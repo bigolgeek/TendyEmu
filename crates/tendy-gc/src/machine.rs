@@ -1169,7 +1169,11 @@ mod tests {
         let mut first = Vec::new();
 
         // One second of emulated time: 60 NTSC frames. Drain everything each frame — a 1,024-float
-        // buffer is half a frame's worth of audio.
+        // buffer is half a frame's worth of audio. The second is counted on the scheduler's own
+        // clock, not as 60 calls: the video interface is running from the boot (a disc that never
+        // programs it still gets the boot ROM's timing), and a frame ends at its picture, so a
+        // call is no longer exactly 1/60 s.
+        let start = machine.core.emu.scheduler.cycles;
         for _ in 0..60 {
             machine.run_frame();
             loop {
@@ -1183,13 +1187,15 @@ mod tests {
                 total += frames;
             }
         }
+        let elapsed = machine.core.emu.scheduler.cycles - start;
+        let expected_total = (elapsed * 48_000 / 486_000_000) as usize;
 
         // One 8-frame block per 81,000 cycles is 48,000 frames a second; a frame boundary can land
         // mid-block, so the count is exact to within the blocks a boundary can straddle. Anything
         // but 48 kHz (32 kHz would be 32,000) misses this window by thousands.
         assert!(
-            (47_960..=48_040).contains(&total),
-            "one emulated second produced {total} stereo frames, not 48,000"
+            (expected_total - 40..=expected_total + 40).contains(&total),
+            "{elapsed} cycles of emulated time produced {total} stereo frames, not {expected_total}"
         );
 
         // And the samples are the ones the disc put in MEM1, left and right the right way round.
