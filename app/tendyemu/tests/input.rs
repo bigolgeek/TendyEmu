@@ -751,6 +751,7 @@ struct MockAnalogMachine {
     caps: Capabilities,
     buttons: [Buttons; 4],
     sticks: [Stick; 4],
+    triggers: [(u8, u8); 4],
     pak: Option<Vec<u8>>,
     frame_buf: [u8; 4],
 }
@@ -764,6 +765,7 @@ impl MockAnalogMachine {
                 .with(Capability::ControllerPak),
             buttons: [Buttons::NONE; 4],
             sticks: [Stick::default(); 4],
+            triggers: [(0, 0); 4],
             pak: Some(vec![0xA5; 32_768]),
             frame_buf: [0, 0, 0, 0xFF],
         }
@@ -774,6 +776,7 @@ impl MockAnalogMachine {
             caps: Capabilities::NONE,
             buttons: [Buttons::NONE; 4],
             sticks: [Stick::default(); 4],
+            triggers: [(0, 0); 4],
             pak: None,
             frame_buf: [0, 0, 0, 0xFF],
         }
@@ -854,6 +857,11 @@ impl Machine for MockAnalogMachine {
             *slot = stick;
         }
     }
+    fn set_triggers(&mut self, player: u8, left: u8, right: u8) {
+        if let Some(slot) = self.triggers.get_mut(usize::from(player)) {
+            *slot = (left, right);
+        }
+    }
     fn controller_pak(&self, player: u8) -> Option<Vec<u8>> {
         if player == 0 { self.pak.clone() } else { None }
     }
@@ -911,6 +919,25 @@ fn pad_axis_reaches_analog_stick_contract() {
         digital.buttons[0],
         Buttons::A.with(Buttons::RIGHT).with(Buttons::DOWN)
     );
+}
+
+#[test]
+fn trigger_travel_reaches_its_own_port() {
+    // `06-gamecube.md` §6, S6: the analog travel is per player like the stick, and an unplugged
+    // slot sends nothing rather than someone else's pull.
+    let mut analog = MockAnalogMachine::analog_four_player();
+    let pad = |left, right| Some(gamepad::GamepadState::default().with_triggers(left, right));
+    gamepad::apply_input(
+        &mut analog,
+        Buttons::NONE,
+        &[pad(10, 20), pad(30, 40), pad(200, 220), None],
+    );
+    assert_eq!(analog.triggers, [(10, 20), (30, 40), (200, 220), (0, 0)]);
+
+    // The keyboard-only frame sends rest, not a stale pull: a pad unplugged mid-frame stops
+    // travelling on the very next one.
+    gamepad::apply_input(&mut analog, Buttons::START, &[None, None, None, None]);
+    assert_eq!(analog.triggers, [(0, 0); 4]);
 }
 
 #[test]

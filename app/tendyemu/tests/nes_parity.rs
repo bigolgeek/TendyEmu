@@ -314,6 +314,7 @@ fn assert_gamepad(app: &App) {
         buttons: 1,
         left_x: 0.0,
         left_y: 0.0,
+        ..GamepadState::default()
     };
     let merged = gamepad::merge(Buttons::NONE, Some(&pad));
     assert_ne!(
