@@ -171,6 +171,12 @@ pub(crate) fn build_disc(dol: &[u8]) -> Vec<u8> {
     build_disc_with(dol, false)
 }
 
+/// [`build_disc`] under a chosen six-byte disc ID: a multi-disc title's second disc, which must be
+/// a different disc to the one already in the drive (`06-gamecube.md` §11 S10's `swap_disc`).
+pub(crate) fn build_disc_with_id(dol: &[u8], id: &[u8; 6]) -> Vec<u8> {
+    build_disc_id(dol, false, id)
+}
+
 /// A disc whose main-executable field names a DOL header with a section and no entry point: the
 /// boot cannot use it, so it has to read the file table and find `boot.dol` there.
 pub(crate) fn build_disc_behind_the_table(dol: &[u8]) -> Vec<u8> {
@@ -178,6 +184,10 @@ pub(crate) fn build_disc_behind_the_table(dol: &[u8]) -> Vec<u8> {
 }
 
 fn build_disc_with(dol: &[u8], decoy: bool) -> Vec<u8> {
+    build_disc_id(dol, decoy, b"GSPE01")
+}
+
+fn build_disc_id(dol: &[u8], decoy: bool, id: &[u8; 6]) -> Vec<u8> {
     const FST_OFFSET: usize = 0x440 + 0x2000 + 0x2000;
     const FST_LEN: usize = 34; // two 12-byte entries + "\0boot.dol\0"
     // The decoy DOL header: 0x100 bytes and its four-byte section.
@@ -197,8 +207,7 @@ fn build_disc_with(dol: &[u8], decoy: bool) -> Vec<u8> {
     fst[24..34].copy_from_slice(b"\0boot.dol\0");
 
     let mut disc = vec![0u8; dol_offset];
-    disc[0x00..0x04].copy_from_slice(b"GSPE"); // game code: GameCube, region E (NTSC)
-    disc[0x04..0x06].copy_from_slice(b"01"); // maker code
+    disc[0x00..0x06].copy_from_slice(id); // game code + maker code
     disc[0x1C..0x20].copy_from_slice(&GC_MAGIC);
     disc[0x20..0x26].copy_from_slice(b"SYNTH\0"); // game name
     let main = if decoy { decoy_offset } else { dol_offset };
