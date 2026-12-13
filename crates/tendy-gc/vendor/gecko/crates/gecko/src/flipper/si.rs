@@ -55,10 +55,26 @@ impl SerialInterface {
         self.rumble_motor[channel] == 1
     }
 
+    /// TendyEmu spike edit: COMCSR RDSTINT (bit 28) is not a latch of its own: it is the OR of the
+    /// four SISR RDST bits, so it falls the moment the game reads the last unread channel input
+    /// (YAGCD, "SI Communication Control Status Register"). Storing it separately left the line
+    /// asserted for ever once the reads had emptied SISR, and the SDK's handler, which only
+    /// services channels whose RDST bit is set, entered again at once with nothing to clear.
+    #[inline(always)]
+    pub fn rdst_pending(&self) -> bool {
+        self.status.rdst0() || self.status.rdst1() || self.status.rdst2() || self.status.rdst3()
+    }
+
+    /// COMCSR as the game reads it: the stored bits plus the derived RDSTINT.
+    #[inline(always)]
+    pub fn comcsr_read(&self) -> regs::SiComcsr {
+        self.comcsr.with_rdst_interrupt(self.rdst_pending())
+    }
+
     #[inline(always)]
     pub fn interrupt_active(&self) -> bool {
         (self.comcsr.tc_interrupt() && self.comcsr.tc_interrupt_mask())
-            || (self.comcsr.rdst_interrupt() && self.comcsr.rdst_interrupt_mask())
+            || (self.rdst_pending() && self.comcsr.rdst_interrupt_mask())
     }
 
     #[inline(always)]
@@ -138,13 +154,6 @@ impl SerialInterface {
                 self.set_rdst(ch);
             }
         }
-
-        // Update RDST interrupt in COMCSR
-        let any_rdst = self.status.rdst0()
-            || self.status.rdst1()
-            || self.status.rdst2()
-            || self.status.rdst3();
-        self.comcsr = self.comcsr.with_rdst_interrupt(any_rdst);
     }
 
     pub fn run_si_buffer(&mut self) {
@@ -256,7 +265,13 @@ pub fn si_read<const SYSTEM: SystemId>(
     if (0x00..=0x2F).contains(&offset) || (0x3C..=0x3F).contains(&offset) {
         let aligned = offset & !3;
         let word = match aligned {
-            0x00..=0x2C => sys.si.read_channel_reg(aligned),
+            0x00..=0x2C => {
+                let word = sys.si.read_channel_reg(aligned);
+                // TendyEmu spike edit: reading the input registers clears that channel's RDST,
+                // and RDSTINT, which is derived from RDST, falls with it: the PI line must too.
+                self::refresh_interrupts(sys);
+                word
+            }
             0x3C => sys.si.exi_clock_count,
             _ => return None,
         };

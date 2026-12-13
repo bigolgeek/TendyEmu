@@ -80,6 +80,11 @@ Each change carries a `TendyEmu spike edit:` comment at the site.
     is never called on a GameCube). A retail loader's last loop zeroes its own memory with
     `dcbz` and leaves through a line it had already fetched; a CPU that fetches from memory
     meets a zero word.
+11. `crates/gecko/src/flipper/si.rs` and `si/regs.rs` — SICOMCSR RDSTINT (bit 28) is derived: the
+    OR of the four SISR RDST bits (`rdst_pending`, `comcsr_read`), not a latch only a COMCSR write
+    could clear. A read of the channel input registers refreshes the PI line. Before, the line
+    stayed up with every RDST bit clear, and a disc's SI handler re-entered at once for ever
+    (YAGCD, "SI Communication Control Status Register").
 
 ## Licence obligations
 

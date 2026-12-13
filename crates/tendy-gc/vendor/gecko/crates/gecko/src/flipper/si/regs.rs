@@ -80,7 +80,8 @@ crate::mmio_reg!(SiComcsr: u32 @ 0xCC006434);
 
 impl<const SYSTEM: SystemId> MmioAccess<System<SYSTEM>> for SiComcsr {
     fn read(sys: &mut System<SYSTEM>) -> Self {
-        sys.si.comcsr
+        // TendyEmu spike edit: RDSTINT is derived from SISR, not stored (see `Si::rdst_pending`).
+        sys.si.comcsr_read()
     }
 
     fn write(self, sys: &mut System<SYSTEM>, _: WriteMask) {
@@ -88,9 +89,6 @@ impl<const SYSTEM: SystemId> MmioAccess<System<SYSTEM>> for SiComcsr {
 
         if self.tc_interrupt() {
             csr = csr.with_tc_interrupt(false);
-        }
-        if self.rdst_interrupt() {
-            csr = csr.with_rdst_interrupt(false);
         }
 
         csr = csr

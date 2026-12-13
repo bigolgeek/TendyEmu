@@ -1115,6 +1115,52 @@ mod tests {
         );
     }
 
+    /// YAGCD, "SI Communication Control Status Register": RDSTINT (bit 28) is the OR of the four
+    /// SISR RDST bits, not a latch. The SDK's SI handler answers it by reading the channel's input
+    /// registers, which clears that channel's RDST; the line must fall with it. It used to stay
+    /// asserted with every RDST bit clear, so the handler re-entered at once, serviced nothing and
+    /// starved the game.
+    #[test]
+    fn reading_the_pad_input_drops_the_read_status_interrupt() {
+        use gecko::flipper::si::regs::SiPoll;
+
+        const SI_INTERRUPT: u32 = 1 << 3;
+        const SICOMCSR: u32 = 0xCC00_6434;
+        const SIC0INBUFH: u32 = 0xCC00_6404;
+        const RDSTINT: u32 = 1 << 28;
+
+        let mut machine = synthetic(&synth::boot_program(), &[]);
+        let emu = &mut machine.core.emu;
+        emu.si.pad_state[0].connected = true;
+        emu.si.poll = SiPoll::from_raw(0).with_enable(0b1000); // channel 0 only
+        emu.si.comcsr = emu.si.comcsr.with_rdst_interrupt_mask(true);
+
+        emu.si.update_polling();
+        gecko::flipper::si::refresh_interrupts(emu);
+        assert_ne!(
+            emu.read_u32(SICOMCSR) & RDSTINT,
+            0,
+            "a poll result is waiting"
+        );
+        assert_ne!(
+            emu.pi.intsr.raw() & SI_INTERRUPT,
+            0,
+            "and the console's line is up"
+        );
+
+        emu.read_u32(SIC0INBUFH);
+        assert_eq!(
+            emu.read_u32(SICOMCSR) & RDSTINT,
+            0,
+            "reading the input empties the channel's RDST, and RDSTINT with it"
+        );
+        assert_eq!(
+            emu.pi.intsr.raw() & SI_INTERRUPT,
+            0,
+            "the line falls at the read"
+        );
+    }
+
     /// A boot loader's last loop clears its own memory and leaves through the line it is
     /// running: the CPU keeps fetching from the instruction cache, which a store does not touch
     /// (only `icbi` and the HID0 flash-invalidate do). Line 1 here zeroes itself with `dcbz` and
