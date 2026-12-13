@@ -1776,6 +1776,17 @@ impl App {
         {
             self.recents = list;
         }
+        // The two memory-card slots: the app owns the files, so each slot's `.raw` is the card
+        // (`06-gamecube.md` §6 row 5). A slot with no file formats on first use and is written at
+        // the next save, which is what "created on first write" means (§6 row 20).
+        if let (Some(path), Some(machine)) = (path, self.machine.as_mut())
+            && machine.capabilities().has(Capability::MemoryCard)
+        {
+            for slot in 0..2u8 {
+                let image = battery::read_memory_card(&self.paths, path, slot).unwrap_or_default();
+                let _ = machine.load_memory_card(slot, &image);
+            }
+        }
         let open_notice = if detected.system == SystemKind::N64 {
             sgb_notice
                 .or(built_notice)
@@ -2155,6 +2166,23 @@ impl App {
             if let Err(why) = battery::write_controller_pak(&self.paths, system, &rom, player, &pak)
             {
                 self.show_notice(format!("controller pak not written: {why}"), true);
+            }
+        }
+        // The two memory cards: one file per slot, the flash the game wrote (`06-gamecube.md` §6
+        // row 5). A slot with no card in it returns nothing and writes nothing.
+        let cards: Vec<(u8, Vec<u8>)> = self
+            .machine
+            .as_ref()
+            .filter(|machine| machine.capabilities().has(Capability::MemoryCard))
+            .map(|machine| {
+                (0..2u8)
+                    .filter_map(|slot| machine.memory_card(slot).map(|image| (slot, image)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        for (slot, image) in cards {
+            if let Err(why) = battery::write_memory_card(&self.paths, &rom, slot, &image) {
+                self.show_notice(format!("memory card not written: {why}"), true);
             }
         }
     }

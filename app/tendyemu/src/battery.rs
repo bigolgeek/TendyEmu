@@ -62,6 +62,23 @@ pub fn memory_card_path(paths: &Paths, rom: &Path, slot: u8) -> PathBuf {
         .join(format!("{stem}.card-{letter}.raw"))
 }
 
+/// One memory card's image, or `None` when the slot has no file yet: the machine formats on first
+/// use and the file appears on its first write (`06-gamecube.md` §2, §6 row 20).
+pub fn read_memory_card(paths: &Paths, rom: &Path, slot: u8) -> Option<Vec<u8>> {
+    std::fs::read(memory_card_path(paths, rom, slot)).ok()
+}
+
+/// Writes one memory card's image to its slot's file, atomically like every other save, and returns
+/// the path.
+pub fn write_memory_card(paths: &Paths, rom: &Path, slot: u8, image: &[u8]) -> io::Result<PathBuf> {
+    let file = memory_card_path(paths, rom, slot);
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    write_atomic(&file, image)?;
+    Ok(file)
+}
+
 /// `<root>/snes/saves/<stem>-a.srm` (or `-b.srm`): one file per Sufami Turbo socket, because the
 /// adaptor's two SRAM chips are separate batteries (01-addons §1.5, 00-foundation §5.2). Socket
 /// `0` is A (the game being played), `1` is B.
@@ -322,6 +339,16 @@ mod tests {
         );
         // A card is one of the three sizes the console's slots take (06 §2).
         assert_eq!(MEMORY_CARD_SIZES, [524_288, 2_097_152, 8_388_608]);
+        // The file is the card: what is written comes back byte for byte, and the other slot's
+        // file is not touched — a card in A is not a card in B.
+        let card = vec![0xA5u8; 512 * 1024];
+        let file = write_memory_card(&paths, rom, 0, &card).expect("slot A writes");
+        assert_eq!(file, memory_card_path(&paths, rom, 0));
+        assert_eq!(read_memory_card(&paths, rom, 0).as_deref(), Some(&card[..]));
+        assert!(
+            read_memory_card(&paths, rom, 1).is_none(),
+            "slot B is empty"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
