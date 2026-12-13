@@ -63,6 +63,12 @@ Each change carries a `TendyEmu spike edit:` comment at the site.
    `bytes_read()` (counted per read, `0` for an in-memory image) so the streaming test can prove
    a boot reads a fraction of a 1.4 GB image. `06-gamecube.md` §2, §9: S1's RSS failure was the
    resident image, and S4 streams it.
+8. `crates/gecko/src/flipper/exi/{device,memcard}.rs` and `exi.rs` — `ExiDevice` gains `as_any`
+   (its mutable twin already existed), `ExiMemoryCard` gains `image()`/`load_image()`, and
+   `ExternalInterface` gains `memcard()`/`memcard_mut()` for channel 0 or 1 device 0. That is what
+   lets the host adapter own the app's `.raw` file as the live card instead of a copy: the app's
+   bytes go in at power-on and come out of the flash the game wrote (`06-gamecube.md` §6 row 5,
+   S5). No behaviour changes; the card still only writes through its own commands.
 
 ## Licence obligations
 

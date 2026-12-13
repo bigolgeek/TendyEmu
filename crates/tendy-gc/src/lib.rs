@@ -8,6 +8,7 @@ mod audio;
 mod boot;
 pub mod machine;
 mod present;
+pub mod memcard;
 #[cfg(test)]
 mod synth;
 

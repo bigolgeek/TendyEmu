@@ -97,6 +97,23 @@ impl ExiMemoryCard {
         }
     }
 
+    /// The whole image, so a host that keeps the app's card as a file reads the live card instead
+    /// of a copy it would have to keep in step (`06-gamecube.md` §6 row 5: cores get bytes).
+    // TendyEmu spike edit: the host adapter reads and loads a card image in memory.
+    pub fn image(&self) -> &[u8] {
+        &self.data
+    }
+
+    /// Loads an image into a card whose `total_blocks` already match. Any other length is
+    /// refused, leaving the flash as it was, so a caller cannot reshape the chip.
+    pub fn load_image(&mut self, bytes: &[u8]) -> bool {
+        if bytes.len() != self.data.len() {
+            return false;
+        }
+        self.data.copy_from_slice(bytes);
+        true
+    }
+
     fn flush(&self) {
         if let Some(path) = &self.path {
             super::device::persist_backing(path, &self.data, "memory card");
@@ -121,6 +138,14 @@ impl ExiMemoryCard {
 impl super::device::ExiDevice for ExiMemoryCard {
     fn on_select(&mut self) {
         self.position = 0;
+    }
+
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        Some(self)
+    }
+
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
     }
 
     fn transfer_byte(&mut self, byte: &mut u8) {

@@ -32,9 +32,15 @@ pub trait ExiDevice: Send {
         false
     }
 
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        None
+    }
+
     fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
         None
     }
+
+    // TendyEmu spike edit: `as_any` above is ours; upstream had only the mutable downcast.
 
     fn save_state(&mut self, _w: &mut crate::savestate::StateWriter) {}
 
