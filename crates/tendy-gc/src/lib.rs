@@ -6,6 +6,7 @@
 
 mod boot;
 pub mod machine;
+pub mod memcard;
 #[cfg(test)]
 mod synth;
 

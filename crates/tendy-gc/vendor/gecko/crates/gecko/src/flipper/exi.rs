@@ -166,6 +166,27 @@ impl ExternalInterface {
             .and_then(|any| any.downcast_mut::<macronix::ExiMacronix>())
     }
 
+    /// The card on `channel` (0 = slot A, 1 = slot B, device slot 0), for a host that keeps the
+    /// app's card file as the card itself (`06-gamecube.md` §6 row 5).
+    // TendyEmu spike edit: the card's image, for the host adapter that owns the app's file.
+    pub fn memcard(&self, channel: usize) -> Option<&memcard::ExiMemoryCard> {
+        self.devices
+            .get(channel)?
+            .first()?
+            .as_ref()
+            .and_then(|d| d.as_any())
+            .and_then(|any| any.downcast_ref::<memcard::ExiMemoryCard>())
+    }
+
+    pub fn memcard_mut(&mut self, channel: usize) -> Option<&mut memcard::ExiMemoryCard> {
+        self.devices
+            .get_mut(channel)?
+            .first_mut()?
+            .as_mut()
+            .and_then(|d| d.as_any_mut())
+            .and_then(|any| any.downcast_mut::<memcard::ExiMemoryCard>())
+    }
+
     #[inline(always)]
     pub fn interrupt_active(&self) -> bool {
         Self::channel_interrupt_active(&self.ch0_csr)
