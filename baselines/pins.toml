@@ -5,8 +5,9 @@
 #
 # The spc/ runs are the synthetic sound pins for issue #6: no ROM, the same hand-written SPC700
 # program run through each host's own entry point (the IPL handshake on the SNES, a direct block
-# copy on the SGB). The public sound pins, snes/test-rom and gb/sgb-sound, are silence and skipped
-# respectively, so without these the shared crate has nothing measuring its voices or its echo.
+# copy on the SGB). The public sound pin snes/test-rom is silence, so without these the shared
+# crate would have nothing measuring its voices or its echo; gb/sgb-sound sounds for real and
+# needs the owner's SGB cartridge in TENDY_TEST_ROMS.
 
 
 [gb/dmg-acid2]
@@ -38,7 +39,13 @@ frame_border@600 = c6313a1bbb339413
 state@600 = 13f7f41c9b6641aa
 state_len@600 = 91340
 roundtrip@600 = ok
-# skipped: sgb-cartridge.bin not in TENDY_TEST_ROMS
+
+[gb/sgb-sound]
+audio@1200 = 046245725529093d
+audio_peak@1200 = 0.250000
+state@1200 = 2698cc2f0952b46e
+state_len@1200 = 157420
+roundtrip@1200 = ok
 
 [gba/minimal]
 frame@60 = 7ca592d6a073967f
@@ -65,7 +72,14 @@ roundtrip@3000 = ok
 audio@600 = 21217e202618d9bc
 audio_peak@600 = 0.234876
 roundtrip@600 = ok
-# skipped: fds-bios.rom not in TENDY_TEST_ROMS
+
+[nes/fds]
+frame@600 = 6d1d4fbaef9d8fa1
+# moved on purpose: STATE_VERSION 13, the unreachable chained OAM page removed (#135);
+# the source (efc1e3c) produced state@600 = ff70bc3b298daa9d / state_len@600 = 171333
+state@600 = c31df90472faf5cc
+state_len@600 = 171332
+roundtrip@600 = ok
 
 [snes/test-rom]
 frame@60 = 4af65a9ec7357051
