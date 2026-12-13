@@ -105,7 +105,13 @@ impl Nds {
     /// Boot the cartridge directly: no BIOS, no firmware, both segments where the header says.
     pub fn new(image: Vec<u8>) -> Result<Nds, String> {
         let header = Header::parse(&image).map_err(|why| why.to_string())?;
-        Nds::assemble(header, dsi::Extension::default(), Bus::new(), image, LOADED_HEADER)
+        Nds::assemble(
+            header,
+            dsi::Extension::default(),
+            Bus::new(),
+            image,
+            LOADED_HEADER,
+        )
     }
 
     /// Boot a DSi: the same copy with 16 MiB of RAM, the owner's two BIOS images mapped, the
@@ -115,8 +121,7 @@ impl Nds {
     /// derives from its own hardware, and that derivation is the NAND half of the slice.
     pub fn new_dsi(image: Vec<u8>, files: dsi::Files) -> Result<Nds, String> {
         let header = Header::parse_dsi(&image).map_err(|why| why.to_string())?;
-        let extension =
-            dsi::Extension::parse(&image, &header).map_err(|why| why.to_string())?;
+        let extension = dsi::Extension::parse(&image, &header).map_err(|why| why.to_string())?;
         if extension.modcrypted() {
             return Err(crate::header::HeaderError::Modcrypted.to_string());
         }
@@ -138,13 +143,20 @@ impl Nds {
         {
             let ram = bus.main_ram_mut();
             let ram_len = ram.len();
-            for segment in [header.arm9(), header.arm7(), extension.arm9i, extension.arm7i] {
+            for segment in [
+                header.arm9(),
+                header.arm7(),
+                extension.arm9i,
+                extension.arm7i,
+            ] {
                 if segment.size == 0 {
                     // A DS cartridge has no ARM9i/ARM7i segments; a DSi one may have either.
                     continue;
                 }
-                let at = ram_offset_in(ram_len, segment.ram_address, segment.size)
-                    .ok_or_else(|| "the cartridge header names a segment outside main RAM".to_owned())?;
+                let at =
+                    ram_offset_in(ram_len, segment.ram_address, segment.size).ok_or_else(|| {
+                        "the cartridge header names a segment outside main RAM".to_owned()
+                    })?;
                 let rom = segment.rom_offset as usize;
                 let size = segment.size as usize;
                 ram[at..at + size].copy_from_slice(&image[rom..rom + size]);

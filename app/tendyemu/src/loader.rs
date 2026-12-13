@@ -1619,7 +1619,10 @@ mod tests {
             .as_any()
             .downcast_ref::<tendy_nds::Nds>()
             .expect("a DS machine");
-        assert!(nds.is_dsi(), "the `[ds] mode = dsi` setting reached the core");
+        assert!(
+            nds.is_dsi(),
+            "the `[ds] mode = dsi` setting reached the core"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -108,9 +108,7 @@ const SBOX: [u8; 256] = [
 ];
 
 /// The round constants `RCON[1..10]`, FIPS-197 §5.2.
-const RCON: [u8; 10] = [
-    0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1B, 0x36,
-];
+const RCON: [u8; 10] = [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1B, 0x36];
 
 /// `xtime`: multiply by `x` in `GF(2^8)` modulo `x^8 + x^4 + x^3 + x + 1`.
 fn xtime(byte: u8) -> u8 {
@@ -649,12 +647,10 @@ mod tests {
         );
         assert_eq!(
             out,
-            hex(
-                "874d6191b620e3261bef6864990db6ce\
+            hex("874d6191b620e3261bef6864990db6ce\
                  9806f66b7970fdff8617187bb9fffdff\
                  5ae4df3edbd5d35e5b4f09020db03eab\
-                 1e031dda2fbe03d1792170a0f3009cee"
-            )
+                 1e031dda2fbe03d1792170a0f3009cee")
         );
     }
 
@@ -731,6 +727,9 @@ mod tests {
         assert_eq!(back.blkcnt, aes.blkcnt);
         assert_eq!(back.wr_len, 1);
         assert_eq!(back.wr[0], 0xDEAD_BEEF);
-        assert!(!back.load(&bytes[..Aes::STATE_LEN - 1]), "short state refused");
+        assert!(
+            !back.load(&bytes[..Aes::STATE_LEN - 1]),
+            "short state refused"
+        );
     }
 }

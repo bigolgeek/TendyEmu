@@ -95,10 +95,16 @@ impl fmt::Display for FileError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             FileError::Bios7i(found) => {
-                write!(f, "the DSi BIOS7i image is {found} bytes; it must be {BIOS_LEN}")
+                write!(
+                    f,
+                    "the DSi BIOS7i image is {found} bytes; it must be {BIOS_LEN}"
+                )
             }
             FileError::Bios9i(found) => {
-                write!(f, "the DSi BIOS9i image is {found} bytes; it must be {BIOS_LEN}")
+                write!(
+                    f,
+                    "the DSi BIOS9i image is {found} bytes; it must be {BIOS_LEN}"
+                )
             }
         }
     }
@@ -152,9 +158,7 @@ impl Extension {
             }
             return Ok(ext);
         }
-        let word = |at: usize| -> u32 {
-            u32::from_le_bytes(image[at..at + 4].try_into().unwrap())
-        };
+        let word = |at: usize| -> u32 { u32::from_le_bytes(image[at..at + 4].try_into().unwrap()) };
         ext.flags = image[FLAGS];
         for (at, segment) in [(ARM9I, &mut ext.arm9i), (ARM7I, &mut ext.arm7i)] {
             *segment = Segment {
@@ -291,7 +295,9 @@ impl Dsi {
             SCFG_CLK => u32::from(self.clk[index]),
             SCFG_RST => u32::from(self.rst[index]),
             SCFG_EXT => self.ext[index],
-            _ if (CONSOLE_ID..CONSOLE_ID + 8).contains(&offset) && self.rom & ROM_CONSOLE_ID == 0 => {
+            _ if (CONSOLE_ID..CONSOLE_ID + 8).contains(&offset)
+                && self.rom & ROM_CONSOLE_ID == 0 =>
+            {
                 let at = offset - CONSOLE_ID;
                 let mut bytes = [0u8; 4];
                 for (lane, byte) in bytes.iter_mut().enumerate() {
@@ -364,7 +370,9 @@ impl Dsi {
                     *word = (*word & !(mask << shift)) | ((value & mask) << shift);
                 }
             }
-            _ if (CONSOLE_ID..CONSOLE_ID + 8).contains(&offset) && self.rom & ROM_CONSOLE_ID == 0 => {
+            _ if (CONSOLE_ID..CONSOLE_ID + 8).contains(&offset)
+                && self.rom & ROM_CONSOLE_ID == 0 =>
+            {
                 let at = offset - CONSOLE_ID;
                 for lane in 0..width {
                     if let Some(byte) = self.console.get_mut(at + lane) {
@@ -521,7 +529,11 @@ mod tests {
         let mut dsi = Dsi::new(files);
         dsi.bios9i[0x9000] = 0x33;
         assert_eq!(dsi.bios9(0), 0x90, "the lower half is readable");
-        assert_eq!(dsi.bios9(0x9000), 0x33, "and so is the upper half, before boot narrows it");
+        assert_eq!(
+            dsi.bios9(0x9000),
+            0x33,
+            "and so is the upper half, before boot narrows it"
+        );
         dsi.prepare_for_title();
         assert_eq!(dsi.scfg_rom(), 0x0101);
         assert_eq!(dsi.bios9(0x9000), 0, "bit 0 hides the upper half");

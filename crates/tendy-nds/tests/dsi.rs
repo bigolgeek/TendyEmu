@@ -13,7 +13,7 @@ use tendy_arm::Bus as _;
 use tendy_core::Machine;
 use tendy_nds::boot::{STATE_LEN, STATE_VERSION};
 use tendy_nds::bus::Side;
-use tendy_nds::dsi::{self, BIOS_LEN, Files, Dsi, FLAG_MODCRYPTED, HEADER_LEN, LOADED_HEADER};
+use tendy_nds::dsi::{self, BIOS_LEN, Dsi, FLAG_MODCRYPTED, Files, HEADER_LEN, LOADED_HEADER};
 use tendy_nds::{Nds, header};
 
 /// Where the ARM9i segment lands.
@@ -159,7 +159,10 @@ fn the_header_lands_at_the_dsi_address_and_ram_is_16_mib() {
     let image = dsi_image(&ARM9_TO_ARM9I, &ARM9I_PASS, &[SPIN], &[SPIN], 0);
     let machine = Nds::new_dsi(image, files()).unwrap();
     assert_eq!(machine.main_ram().len(), dsi::MAIN_RAM_LEN);
-    assert_eq!(machine.state_len(), STATE_LEN + 12 * 1024 * 1024 + Dsi::STATE_LEN);
+    assert_eq!(
+        machine.state_len(),
+        STATE_LEN + 12 * 1024 * 1024 + Dsi::STATE_LEN
+    );
     let at = (LOADED_HEADER - 0x0200_0000) as usize;
     assert_eq!(&machine.main_ram()[at..at + 12], b"TENDY TEST  ");
     // The DS's own copy location is not used in DSi mode: nothing writes 8 MiB below the DSi's.
@@ -185,7 +188,11 @@ fn the_bios_windows_are_read_only_and_hide_their_upper_half_after_boot() {
     let cart = dsi_image(&ARM9_TO_ARM9I, &ARM9I_PASS, &[SPIN], &[SPIN], 0);
     let mut machine = Nds::new_dsi(cart, files()).unwrap();
     machine.bus().set_side(Side::Arm9);
-    assert_eq!(machine.bus().read8(0xFFFF_0000), 0x95, "the ARM9's BIOS byte");
+    assert_eq!(
+        machine.bus().read8(0xFFFF_0000),
+        0x95,
+        "the ARM9's BIOS byte"
+    );
     assert_eq!(
         machine.bus().read8(0xFFFF_8000),
         0,
@@ -198,8 +205,16 @@ fn the_bios_windows_are_read_only_and_hide_their_upper_half_after_boot() {
         "the BIOS window ignores stores"
     );
     machine.bus().set_side(Side::Arm7);
-    assert_eq!(machine.bus().read8(0x0000_0000), 0x22, "the ARM7's BIOS byte");
-    assert_eq!(machine.bus().read8(0x0000_8000), 0, "hidden by SCFG_ROM bit 8");
+    assert_eq!(
+        machine.bus().read8(0x0000_0000),
+        0x22,
+        "the ARM7's BIOS byte"
+    );
+    assert_eq!(
+        machine.bus().read8(0x0000_8000),
+        0,
+        "hidden by SCFG_ROM bit 8"
+    );
     // A DS has no BIOS window at all: the same address reads zero on both CPUs.
     let mut ds = Nds::new(image(&[SPIN], &[SPIN])).unwrap();
     ds.bus().set_side(Side::Arm9);
@@ -226,11 +241,19 @@ fn the_aes_unit_is_reachable_from_both_cpus_through_the_dsi_page() {
 fn a_dsi_only_title_is_refused_in_ds_mode_and_a_modcrypted_one_in_dsi_mode() {
     let mut image = dsi_image(&ARM9_TO_ARM9I, &ARM9I_PASS, &[SPIN], &[SPIN], 0);
     image[0x012] = header::DSI_ONLY_UNIT_CODE;
-    let why = Nds::new(image.clone()).err().expect("a DSi-only title is refused");
+    let why = Nds::new(image.clone())
+        .err()
+        .expect("a DSi-only title is refused");
     assert!(why.contains("DSi-only"), "{why}");
 
     let why = Nds::new_dsi(
-        dsi_image(&ARM9_TO_ARM9I, &ARM9I_PASS, &[SPIN], &[SPIN], FLAG_MODCRYPTED),
+        dsi_image(
+            &ARM9_TO_ARM9I,
+            &ARM9I_PASS,
+            &[SPIN],
+            &[SPIN],
+            FLAG_MODCRYPTED,
+        ),
         files(),
     )
     .err()
@@ -240,10 +263,14 @@ fn a_dsi_only_title_is_refused_in_ds_mode_and_a_modcrypted_one_in_dsi_mode() {
 
 #[test]
 fn a_bios_image_of_the_wrong_size_is_refused() {
-    let why = Files::new(vec![0; 1024], vec![0; BIOS_LEN]).unwrap_err().to_string();
+    let why = Files::new(vec![0; 1024], vec![0; BIOS_LEN])
+        .unwrap_err()
+        .to_string();
     assert!(why.contains("BIOS7i"), "{why}");
     assert!(why.contains("65536"), "{why}");
-    let why = Files::new(vec![0; BIOS_LEN], vec![0; 100]).unwrap_err().to_string();
+    let why = Files::new(vec![0; BIOS_LEN], vec![0; 100])
+        .unwrap_err()
+        .to_string();
     assert!(why.contains("BIOS9i"), "{why}");
 }
 
@@ -260,13 +287,20 @@ fn a_dsi_state_round_trips_and_a_ds_state_is_refused() {
     // Load it into a second DSi: the register page, the extra RAM and the AES unit all come back.
     let mut other = Nds::new_dsi(image, files()).unwrap();
     other.load_state(&saved).unwrap();
-    assert_eq!(other.save_state(), saved, "a loaded state saves identically");
-    assert_eq!(other.main_ram()[0], 0x5A, "the mirror write survived the state");
+    assert_eq!(
+        other.save_state(),
+        saved,
+        "a loaded state saves identically"
+    );
+    assert_eq!(
+        other.main_ram()[0],
+        0x5A,
+        "the mirror write survived the state"
+    );
 
     // A DS state has neither the extra RAM nor the DSi block.
-    let mut ds = Nds::new(dsi_image(&ARM9_PASS, &[], &[SPIN], &[], 0).clone()).unwrap_or_else(|why| {
-        panic!("the DS-mode boot of a DSi-capable image failed: {why}")
-    });
+    let mut ds = Nds::new(dsi_image(&ARM9_PASS, &[], &[SPIN], &[], 0).clone())
+        .unwrap_or_else(|why| panic!("the DS-mode boot of a DSi-capable image failed: {why}"));
     let why = ds.load_state(&saved).unwrap_err().to_string();
     assert!(why.contains("size doesn't match"), "{why}");
     let why = other.load_state(&ds.save_state()).unwrap_err().to_string();

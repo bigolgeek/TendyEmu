@@ -663,7 +663,12 @@ impl Bus {
     fn io_write(&mut self, addr: u32, width: u32, value: u32) {
         if let Some(dsi) = &mut self.dsi {
             if Dsi::owns(addr) {
-                dsi.write((addr - dsi::BASE) as usize, width as usize, value, self.side);
+                dsi.write(
+                    (addr - dsi::BASE) as usize,
+                    width as usize,
+                    value,
+                    self.side,
+                );
                 return;
             }
         }
