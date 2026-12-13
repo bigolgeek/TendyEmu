@@ -8,6 +8,9 @@ use crate::system::SystemId;
 #[derive(Default)]
 pub(crate) struct InstructionCache {
     pub(crate) enabled: bool,
+    /// TendyEmu spike edit: model the instruction cache without the data cache model. Set by
+    /// `Mmio::model_instruction_cache`; the data cache being present still turns it on too.
+    modelled: bool,
     lines: RefCell<FxHashMap<u32, [u8; CODE_LINE_BYTES as usize]>>,
 }
 
@@ -36,8 +39,17 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
         u32::from_be_bytes(line[offset..offset + 4].try_into().unwrap())
     }
 
+    /// TendyEmu spike edit: the instruction cache, without the data cache model it was tied to
+    /// (`enable_data_cache` is never called on a GameCube). Retail boot code runs out of the
+    /// instruction cache while it overwrites itself: a loader's last loop zeroes its own memory
+    /// and leaves through a line it fetched before the first store. Fetching from memory instead
+    /// meets a zero word.
+    pub fn model_instruction_cache(&mut self) {
+        self.instruction_cache.modelled = true;
+    }
+
     pub(crate) fn configure_instruction_cache(&mut self, enabled: bool, invalidate: bool) {
-        if self.data_cache.is_none() {
+        if self.data_cache.is_none() && !self.instruction_cache.modelled {
             return;
         }
 

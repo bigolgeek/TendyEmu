@@ -871,6 +871,7 @@ fn build_core(
             emu
         }
     };
+    emu.mmio.model_instruction_cache();
     emu.set_execution_mode(match cpu {
         #[cfg(feature = "gc-jit")]
         Cpu::Jit => ExecutionMode::Jit,
@@ -1062,6 +1063,54 @@ mod tests {
                 "{format:?}: two frames bring a retrace"
             );
         }
+    }
+
+    /// A boot loader's last loop clears its own memory and leaves through the line it is
+    /// running: the CPU keeps fetching from the instruction cache, which a store does not touch
+    /// (only `icbi` and the HID0 flash-invalidate do). Line 1 here zeroes itself with `dcbz` and
+    /// carries on; fetching it from memory instead would meet a zero word.
+    #[test]
+    fn code_in_the_instruction_cache_outlives_the_memory_it_came_from() {
+        const NOP: u32 = 0x6000_0000;
+        let mut text = [NOP; 16];
+        text[..7].copy_from_slice(&[
+            0x7C70_FAA6, // mfspr r3, hid0
+            0x6063_8800, // ori r3, r3, 0x8800   ; enable the instruction cache, flash-invalidate it
+            0x7C70_FBA6, // mtspr hid0, r3
+            0x4C00_012C, // isync
+            0x3C80_8000, // lis r4, 0x8000
+            0x6084_3120, // ori r4, r4, 0x3120   ; r4 = line 1, the second 32 bytes of the program
+            0x4800_0008, // b +8                 ; into line 1
+        ]);
+        text[8..11].copy_from_slice(&[
+            0x7C00_27EC, // dcbz r0, r4          ; zero line 1, this line
+            0x38C0_1234, // li r6, 0x1234        ; still fetched
+            0x4800_0000, // b .
+        ]);
+
+        let mut machine = synthetic(&text, &[]);
+        for _ in 0..20 {
+            machine.core.emu.step();
+        }
+
+        assert_eq!(
+            machine.core.emu.gekko.gprs[6], 0x1234,
+            "the line ran to its end"
+        );
+        assert_eq!(
+            machine.core.emu.gekko.pc,
+            synth::ENTRY + 0x28,
+            "and spins on its last word"
+        );
+        assert_eq!(
+            machine
+                .core
+                .emu
+                .mmio
+                .phys_read_u32((synth::ENTRY & 0x3FFF_FFFF) + 0x20),
+            0,
+            "while memory holds the zeros"
+        );
     }
 
     /// The DSP's init bit (GameCube DSP User's Manual, DSP_CONTROL_STATUS bit 11): the SDK leaves

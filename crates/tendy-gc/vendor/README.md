@@ -75,6 +75,11 @@ Each change carries a `TendyEmu spike edit:` comment at the site.
    the DSP at address 0 and no longer raises a DSP interrupt of its own. Without it the DSP ran
    its boot ROM when the SDK's start-up expected its own program (GameCube DSP User's Manual,
    bit 11).
+10. `crates/gecko/src/mmio/instruction_cache.rs` — `Mmio::model_instruction_cache()` turns the
+    instruction cache model on without the data cache model it was tied to (`enable_data_cache`
+    is never called on a GameCube). A retail loader's last loop zeroes its own memory with
+    `dcbz` and leaves through a line it had already fetched; a CPU that fetches from memory
+    meets a zero word.
 
 ## Licence obligations
 

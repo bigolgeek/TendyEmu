@@ -1,0 +1,1 @@
+GameCube: the CPU now fetches instructions through its instruction cache, as the console does once a game turns it on, so a loader that zeroes its own memory and leaves through the line it is running no longer meets a zero word. A disc that stopped there now boots on into its game.
