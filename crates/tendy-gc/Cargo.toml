@@ -5,11 +5,17 @@ edition.workspace = true
 license.workspace = true
 description = "GameCube: the vendored gecko core behind `Machine`"
 
+[features]
+default = []
+# The recompiler. Off by default: jitastic's eight crates at rev 54aeba4 declare no licence at
+# all, so a default build must not link them (#258). With this on, the JIT path is unchanged.
+gc-jit = ["gecko/jit"]
+
 [dependencies]
 tendy-core.workspace = true
 # The vendored core (`vendor/README.md`). `wiimmfi` is off: Wii is refused before a core exists,
-# so its DNS redirection has no caller (06-gamecube.md §4).
-gecko = { path = "vendor/gecko/crates/gecko", default-features = false, features = ["jit"] }
+# so its DNS redirection has no caller (06-gamecube.md §4). `jit` is off: see `gc-jit`.
+gecko = { path = "vendor/gecko/crates/gecko", default-features = false }
 gck-image = { package = "image", path = "vendor/gecko/crates/image", default-features = false, features = ["rvz"] }
 backend-wgpu = { path = "vendor/gecko/crates/backend-wgpu" }
 wgpu = "29.0.3"

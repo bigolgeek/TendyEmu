@@ -10,49 +10,75 @@ dependencies:
 
     cargo tree -e normal --target all --prefix none -p tendyemu
 
-joined to `cargo metadata --format-version 1` on (name, version). The tree has 310 entries,
-147 unique packages; 8 are first-party workspace crates and are covered by the two repository
-licences above, leaving **139 third-party crates**. Every tree entry joined to its metadata
-package.
+joined to `cargo metadata --format-version 1` on (name, version). The tree has 793 entries,
+331 unique packages; 21 are path crates — 15 first-party workspace crates, covered by the two
+repository licences above, and the six vendored gecko crates, covered by `docs/ports.txt` and the
+*Vendored and ported source* section below — leaving **310 third-party crates**. Every tree entry
+joined to its metadata package.
 
 | Licence (as declared) | Crates |
 |---|---:|
-| MIT OR Apache-2.0 | 71 |
-| MIT | 26 |
-| MIT/Apache-2.0 | 8 |
-| Zlib OR Apache-2.0 OR MIT | 8 |
-| Apache-2.0 | 4 |
-| Apache-2.0 OR MIT | 4 |
-| Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | 2 |
-| Apache-2.0/MIT | 2 |
+| MIT OR Apache-2.0 | 175 |
+| MIT | 48 |
+| MIT/Apache-2.0 | 16 |
+| Zlib OR Apache-2.0 OR MIT | 11 |
+| Apache-2.0 OR MIT | 10 |
+| Apache-2.0 | 7 |
+| Unlicense OR MIT | 5 |
+| Zlib | 5 |
+| Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | 3 |
+| Apache-2.0/MIT | 3 |
+| MIT OR Apache-2.0 OR Zlib | 3 |
+| 0BSD | 2 |
+| BSD-2-Clause OR Apache-2.0 OR MIT | 2 |
+| BSD-3-Clause | 2 |
+| BSD-3-Clause OR Apache-2.0 | 2 |
 | BSD-3-Clause OR MIT OR Apache-2.0 | 2 |
-| MIT OR Apache-2.0 OR Zlib | 2 |
 | MIT OR Zlib OR Apache-2.0 | 2 |
-| Unlicense OR MIT | 2 |
+| Unlicense/MIT | 2 |
 | (MIT OR Apache-2.0) AND Unicode-3.0 | 1 |
 | 0BSD OR MIT OR Apache-2.0 | 1 |
+| Apache-2.0 / MIT | 1 |
 | BSD-2-Clause OR MIT OR Apache-2.0 | 1 |
+| BSD-3-Clause AND BSD-2-Clause | 1 |
+| CC0-1.0 | 1 |
 | CC0-1.0 OR MIT-0 | 1 |
 | ISC | 1 |
-| Zlib | 1 |
+| MIT OR Apache-2.0 OR LGPL-2.1-or-later | 1 |
+| Zlib OR MIT OR Apache-2.0 | 1 |
 
-Verdict: every dependency is compatible with GPL-3.0-or-later. All 139 crates declare a permissive
-licence (MIT, Apache-2.0, ISC, BSD, Zlib, Unlicense, CC0 or Unicode-3.0); none declares GPL-2.0-only,
-AGPL, SSPL, CDDL or EPL; no crate is missing a licence string; and no crate relies on `license-file`
-without a `license` string. A GPL-3.0-or-later binary release is not blocked by a licence term.
+Verdict: every dependency is compatible with GPL-3.0-or-later. All 310 crates declare a permissive
+licence (MIT, Apache-2.0, ISC, BSD, Zlib, 0BSD, Unlicense, CC0 or Unicode-3.0), or an `OR` choice
+that includes one — `r-efi` is the only expression naming a copyleft licence (LGPL-2.1-or-later),
+and MIT or Apache-2.0 is available in the same choice. None declares GPL-2.0-only, AGPL, SSPL,
+CDDL or EPL; no crate is missing a licence string; and no crate relies on `license-file` without a
+`license` string. A GPL-3.0-or-later binary release is not blocked by a licence term.
 
 ## Reviewed exceptions
 
-23 crates' published packages ship no `LICENSE*`, `COPYING*` or `NOTICE*` file. Each was checked
-by opening its package directory in the cargo registry; all declare a permissive licence in
-`Cargo.toml`. They are allow-listed, one entry per crate, in `scripts/third-party-licenses.py`;
-the generated notices name the declared licence and the exception for each.
+45 crates' published packages ship no `LICENSE*`, `COPYING*` or `NOTICE*` file. Each was checked
+by opening its package directory in the cargo registry; each declares its licence in `Cargo.toml`.
+38 are in the default (interpreter) tree; the other seven — `dynasm`, `dynasmrt`, `iced-x86`,
+`yaxpeax-arm`, `wasm-encoder`, `wasmparser`, `wasmprinter` — are linked only when the opt-in
+`gc-jit` feature is on, and their rows stay reviewed for that build. They are allow-listed, one
+entry per crate, in `scripts/third-party-licenses.py`; the generated notices name the declared
+licence and the exception for each. `dynasm`/`dynasmrt` are MPL-2.0 (file-level copyleft, GPL
+compatible) and every other row is permissive or an `OR` choice with a permissive arm.
 
 | Crate | Version | Declared licence | Verdict |
 |---|---|---|---|
 | block2 | 0.6.2 | MIT | cleared: permissive; no licence file in the package |
+| chapa | 0.11.0 | MIT | cleared: permissive; no licence file in the package |
+| chapa-macros | 0.11.0 | MIT | cleared: permissive; no licence file in the package |
 | dasp_sample | 0.11.0 | MIT OR Apache-2.0 | cleared: permissive; no licence file in the package |
+| defile-proc_macros | 0.2.1 | Zlib | cleared: permissive; no licence file in the package |
 | dispatch2 | 0.3.1 | Zlib OR Apache-2.0 OR MIT | cleared: permissive; no licence file in the package |
+| dynasm | 5.1.0 | MPL-2.0 | cleared: MPL-2.0, file-level copyleft; no licence file in the package |
+| dynasmrt | 5.1.0 | MPL-2.0 | cleared: MPL-2.0, file-level copyleft; no licence file in the package |
+| gpu-descriptor | 0.3.2 | MIT OR Apache-2.0 | cleared: permissive; no licence file in the package |
+| gpu-descriptor-types | 0.2.0 | MIT OR Apache-2.0 | cleared: permissive; no licence file in the package |
+| hexf-parse | 0.2.1 | CC0-1.0 | cleared: permissive; no licence file in the package |
+| iced-x86 | 1.22.0 | MIT | cleared: permissive; no licence file in the package |
 | jni | 0.22.4 | MIT OR Apache-2.0 | cleared: permissive; no licence file in the package |
 | jni-macros | 0.22.4 | MIT OR Apache-2.0 | cleared: permissive; no licence file in the package |
 | jni-sys-macros | 0.4.1 | MIT OR Apache-2.0 | cleared: permissive; no licence file in the package |
@@ -70,9 +96,22 @@ the generated notices name the declared licence and the exception for each.
 | objc2-core-foundation | 0.3.2 | Zlib OR Apache-2.0 OR MIT | cleared: permissive; no licence file in the package |
 | objc2-encode | 4.1.0 | MIT | cleared: permissive; no licence file in the package |
 | objc2-foundation | 0.3.2 | MIT | cleared: permissive; no licence file in the package |
+| objc2-metal | 0.3.2 | Zlib OR Apache-2.0 OR MIT | cleared: permissive; no licence file in the package |
+| objc2-quartz-core | 0.3.2 | Zlib OR Apache-2.0 OR MIT | cleared: permissive; no licence file in the package |
+| profiling | 1.0.18 | MIT OR Apache-2.0 | cleared: permissive; no licence file in the package |
 | quad-rand | 0.2.3 | MIT | cleared: permissive; no licence file in the package |
+| r-efi | 7.2.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later | cleared: MIT or Apache-2.0 available; no licence file in the package |
+| spirv | 0.4.0+sdk-1.4.341.0 | Apache-2.0 | cleared: permissive; no licence file in the package |
+| wasm-encoder | 0.245.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | cleared: permissive; no licence file in the package |
+| wasmparser | 0.245.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | cleared: permissive; no licence file in the package |
+| wasmprinter | 0.245.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | cleared: permissive; no licence file in the package |
+| wesl | 0.3.2 | MIT OR Apache-2.0 | cleared: permissive; no licence file in the package |
+| wesl-macros | 0.3.2 | MIT OR Apache-2.0 | cleared: permissive; no licence file in the package |
+| wgsl-parse | 0.3.2 | MIT OR Apache-2.0 | cleared: permissive; no licence file in the package |
+| wgsl-types | 0.3.2 | MIT OR Apache-2.0 | cleared: permissive; no licence file in the package |
 | winapi-i686-pc-windows-gnu | 0.4.0 | MIT/Apache-2.0 | cleared: permissive; no licence file in the package |
 | winapi-x86_64-pc-windows-gnu | 0.4.0 | MIT/Apache-2.0 | cleared: permissive; no licence file in the package |
+| yaxpeax-arm | 0.5.0 | 0BSD | cleared: permissive; no licence file in the package |
 
 ## Embedded assets
 

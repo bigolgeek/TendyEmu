@@ -123,6 +123,8 @@ ALLOW = {
     ("objc2-core-foundation", "0.3.2"): _NO_FILE + "Zlib OR Apache-2.0 OR MIT",
     ("objc2-encode", "4.1.0"): _NO_FILE + "MIT",
     ("objc2-foundation", "0.3.2"): _NO_FILE + "MIT",
+    ("objc2-metal", "0.3.2"): _NO_FILE + "Zlib OR Apache-2.0 OR MIT",
+    ("objc2-quartz-core", "0.3.2"): _NO_FILE + "Zlib OR Apache-2.0 OR MIT",
     # Android NDK bindings.
     ("ndk", "0.9.0"): _NO_FILE + "MIT OR Apache-2.0",
     ("ndk-context", "0.1.1"): _NO_FILE + "MIT OR Apache-2.0",
@@ -139,6 +141,32 @@ ALLOW = {
     ("malloc_buf", "0.0.6"): _NO_FILE + "MIT",
     ("winapi-i686-pc-windows-gnu", "0.4.0"): _NO_FILE + "MIT/Apache-2.0",
     ("winapi-x86_64-pc-windows-gnu", "0.4.0"): _NO_FILE + "MIT/Apache-2.0",
+    # gecko's texture decoder and its WiFi stack: chapa reads GX texture formats, and defile
+    # reaches the tree through macro-bits and ether-type.
+    ("chapa", "0.11.0"): _NO_FILE + "MIT",
+    ("chapa-macros", "0.11.0"): _NO_FILE + "MIT",
+    ("defile-proc_macros", "0.2.1"): _NO_FILE + "Zlib",
+    # jitastic's code generators: dynasm for AArch64, iced-x86 for x64, yaxpeax-arm its decoder,
+    # and the wasm backend's assembler and parser.
+    ("dynasm", "5.1.0"): _NO_FILE + "MPL-2.0",
+    ("dynasmrt", "5.1.0"): _NO_FILE + "MPL-2.0",
+    ("iced-x86", "1.22.0"): _NO_FILE + "MIT",
+    ("yaxpeax-arm", "0.5.0"): _NO_FILE + "0BSD",
+    ("wasm-encoder", "0.245.1"): _NO_FILE + "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT",
+    ("wasmparser", "0.245.1"): _NO_FILE + "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT",
+    ("wasmprinter", "0.245.1"): _NO_FILE + "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT",
+    # wgpu 29's WGSL front end and shader compiler (wesl, wgsl-parse, wgsl-types and naga's
+    # spirv/hexf-parse), wgpu-hal's descriptor plumbing, and r-efi through getrandom <- rand.
+    ("wesl", "0.3.2"): _NO_FILE + "MIT OR Apache-2.0",
+    ("wesl-macros", "0.3.2"): _NO_FILE + "MIT OR Apache-2.0",
+    ("wgsl-parse", "0.3.2"): _NO_FILE + "MIT OR Apache-2.0",
+    ("wgsl-types", "0.3.2"): _NO_FILE + "MIT OR Apache-2.0",
+    ("profiling", "1.0.18"): _NO_FILE + "MIT OR Apache-2.0",
+    ("hexf-parse", "0.2.1"): _NO_FILE + "CC0-1.0",
+    ("spirv", "0.4.0+sdk-1.4.341.0"): _NO_FILE + "Apache-2.0",
+    ("gpu-descriptor", "0.3.2"): _NO_FILE + "MIT OR Apache-2.0",
+    ("gpu-descriptor-types", "0.2.0"): _NO_FILE + "MIT OR Apache-2.0",
+    ("r-efi", "7.2.0"): _NO_FILE + "MIT OR Apache-2.0 OR LGPL-2.1-or-later",
 }
 
 # macroquad links this font into every binary (src/text.rs, src/ui.rs); the crate

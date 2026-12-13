@@ -391,6 +391,10 @@ frames each, release build, JIT, readback on, on the reference machine:
 - **The JIT is required for full speed, and it clears the frame gates.** The interpreter alone takes
   34-82 ms a frame; the JIT's 0.28-2.13 ms is 6.5-50× inside the budget, and the instruction counter
   itself made those numbers up to 34% pessimistic.
+- **Default builds are interpreter-only until jitastic has a licence.** The JIT's git crates
+  (jitastic and seven others, rev `54aeba4`) declare no licence, so `gc-jit` is off by default in
+  `crates/tendy-gc/Cargo.toml`; a release without that feature does not link them and runs at
+  34-82 ms a frame, 12-29 fps. The numbers above were measured with `--features gc-jit`.
 - **Only pre-gameplay screens were measured.** A logo is the only verified picture; no disc reached
   gameplay, streamed audio or completed a disc read, so GPU, vertex-JIT and DSP load in gameplay is
   an open risk. S10 re-measures this gate on gameplay frames.
