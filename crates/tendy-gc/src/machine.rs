@@ -1065,6 +1065,102 @@ mod tests {
         }
     }
 
+    /// The SDK's alarms (`OSSetAlarm`) and its thread time slice both run off the decrementer:
+    /// it counts down at the timebase rate (the bus clock over four, 40.5 MHz) and, passing
+    /// zero, raises the exception at 0x900 when MSR[EE] is set (Gekko User's Manual,
+    /// "Decrementer interrupt"). A handler that re-arms it with 100 ticks (1,200 CPU cycles)
+    /// must run once per period: 12 million cycles, a little under 10,000 handlers.
+    #[test]
+    fn the_decrementer_interrupt_repeats_at_the_timebase_rate() {
+        let mut machine = synthetic(
+            &[
+                0x3860_0064, // li r3, 100
+                0x7C76_03A6, // mtdec r3
+                0x7C80_00A6, // mfmsr r4
+                0x6084_8000, // ori r4, r4, 0x8000   ; EE on
+                0x7C80_0124, // mtmsr r4
+                0x4800_0000, // b .
+            ],
+            &[],
+        );
+        // The handler runs with translation off, so it addresses the counter physically.
+        for (i, word) in [
+            0x3860_2000u32, // li r3, 0x2000
+            0x8083_0000,    // lwz r4, 0(r3)
+            0x3884_0001,    // addi r4, r4, 1
+            0x9083_0000,    // stw r4, 0(r3)
+            0x38A0_0064,    // li r5, 100
+            0x7CB6_03A6,    // mtdec r5
+            0x4C00_0064,    // rfi
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            machine
+                .core
+                .emu
+                .mmio
+                .phys_write_u32(0x900 + 4 * i as u32, word);
+        }
+
+        let start = machine.core.emu.scheduler.cycles;
+        while machine.core.emu.scheduler.cycles - start < 12_000_000 {
+            machine.core.emu.step();
+        }
+
+        let handlers = machine.core.emu.mmio.phys_read_u32(0x2000);
+        assert!(
+            (9_800..=10_000).contains(&handlers),
+            "{handlers} decrementer interrupts in 12M cycles, expected 10,000 less the handler's own time"
+        );
+    }
+
+    /// YAGCD, "SI Communication Control Status Register": RDSTINT (bit 28) is the OR of the four
+    /// SISR RDST bits, not a latch. The SDK's SI handler answers it by reading the channel's input
+    /// registers, which clears that channel's RDST; the line must fall with it. It used to stay
+    /// asserted with every RDST bit clear, so the handler re-entered at once, serviced nothing and
+    /// starved the game.
+    #[test]
+    fn reading_the_pad_input_drops_the_read_status_interrupt() {
+        use gecko::flipper::si::regs::SiPoll;
+
+        const SI_INTERRUPT: u32 = 1 << 3;
+        const SICOMCSR: u32 = 0xCC00_6434;
+        const SIC0INBUFH: u32 = 0xCC00_6404;
+        const RDSTINT: u32 = 1 << 28;
+
+        let mut machine = synthetic(&synth::boot_program(), &[]);
+        let emu = &mut machine.core.emu;
+        emu.si.pad_state[0].connected = true;
+        emu.si.poll = SiPoll::from_raw(0).with_enable(0b1000); // channel 0 only
+        emu.si.comcsr = emu.si.comcsr.with_rdst_interrupt_mask(true);
+
+        emu.si.update_polling();
+        gecko::flipper::si::refresh_interrupts(emu);
+        assert_ne!(
+            emu.read_u32(SICOMCSR) & RDSTINT,
+            0,
+            "a poll result is waiting"
+        );
+        assert_ne!(
+            emu.pi.intsr.raw() & SI_INTERRUPT,
+            0,
+            "and the console's line is up"
+        );
+
+        emu.read_u32(SIC0INBUFH);
+        assert_eq!(
+            emu.read_u32(SICOMCSR) & RDSTINT,
+            0,
+            "reading the input empties the channel's RDST, and RDSTINT with it"
+        );
+        assert_eq!(
+            emu.pi.intsr.raw() & SI_INTERRUPT,
+            0,
+            "the line falls at the read"
+        );
+    }
+
     /// A boot loader's last loop clears its own memory and leaves through the line it is
     /// running: the CPU keeps fetching from the instruction cache, which a store does not touch
     /// (only `icbi` and the HID0 flash-invalidate do). Line 1 here zeroes itself with `dcbz` and

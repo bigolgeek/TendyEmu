@@ -1,0 +1,1 @@
+GameCube: the controller "read status" interrupt now falls when the game reads the pad, as on the console, instead of staying up; a disc that sat in an endless interrupt loop with a black screen now carries on.
