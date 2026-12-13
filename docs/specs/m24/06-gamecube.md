@@ -409,7 +409,7 @@ frames each, release build, JIT, readback on, on the reference machine:
   34-82 ms a frame, 12-29 fps. The numbers above were measured with `--features gc-jit`.
 - **Only pre-gameplay screens were measured.** A logo is the only verified picture; no disc reached
   gameplay, streamed audio or completed a disc read, so GPU, vertex-JIT and DSP load in gameplay is
-  an open risk. S10 re-measures this gate on gameplay frames.
+  an open risk. S10 re-measured it (below) and still could not reach gameplay.
 - **The RSS failure is the image, not the core.** The whole disc stays resident; S4 must stream it
   and pass `RSS ≤ 1 GiB with a 1.4 GB image open`.
 - **Verdict: build as planned (route B), not route A.** The capability gate is met; the route does
