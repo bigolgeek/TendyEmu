@@ -73,7 +73,14 @@ roundtrip@3000 = ok
 audio@600 = 21217e202618d9bc
 audio_peak@600 = 0.234876
 roundtrip@600 = ok
-# skipped: fds-bios.rom not in TENDY_TEST_ROMS
+
+[nes/fds]
+frame@600 = 6d1d4fbaef9d8fa1
+# moved on purpose: STATE_VERSION 13, the unreachable chained OAM page removed (#135);
+# the source (efc1e3c) produced state@600 = ff70bc3b298daa9d / state_len@600 = 171333
+state@600 = c31df90472faf5cc
+state_len@600 = 171332
+roundtrip@600 = ok
 
 [snes/test-rom]
 frame@60 = 4af65a9ec7357051
