@@ -17,6 +17,7 @@ pub mod file_pick;
 pub mod firmware;
 pub mod first_run;
 pub mod gamepad;
+pub mod gc;
 pub mod games;
 pub mod hardcore;
 pub mod headless;

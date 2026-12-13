@@ -445,6 +445,14 @@ the app's two 512 KiB cards in the slots and readback on. The harness is the ign
 - **States on a real disc**: raw 54,598,661-54,598,703 B with the app's two cards, compressed
   70 KB-2.07 MB, all far inside the 64 MiB cap (§7). They are pre-gameplay states, so they do not
   prove a loaded title's ratio.
+- **The front end (S11)**: the drawer's GameCube page holds both card slots with their size, the
+  GCI export, the disc in the drive by number and the four ports; the bar's `D:` slot names a
+  GameCube disc by its six-byte ID (§6 row 13). The `gc` folder and a 512 KiB card per slot appear
+  on a first run, and the card files are read on every open: the load now sits in
+  `install_machine`, because a disc streams past the resident open path and a GameCube used to
+  come up on two blank slots. The headless sweep of the owner's own five discs — read only, rows
+  named A-E in the job's report and never committed here — reads 2 draws, 3 blank, 0 refused,
+  0 crashed over 600 frames each: the same early-boot stall §9 and §12 already record.
 
 ## 10. Licence census and recommended route
 

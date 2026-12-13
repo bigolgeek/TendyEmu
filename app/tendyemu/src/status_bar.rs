@@ -34,7 +34,8 @@ pub struct BarState {
     /// The title of the Sufami Turbo mini cartridge in slot B, when the adaptor's second socket is
     /// full. Slot B shows in the status bar only (`01-addons.md` §1.5).
     pub sufami_b: Option<String>,
-    /// The disk in the 64DD's drive, titled by its four ID bytes (`01-addons.md` §4.2, §4.5).
+    /// The disc in the drive: a 64DD disk titled by its four ID bytes (`01-addons.md` §4.2, §4.5),
+    /// or a GameCube disc by its six-byte disc ID (`06-gamecube.md` §6 row 13).
     pub disk: Option<String>,
     /// The cartridge's storage as the machine names it (`SRAM`, `none`, `mapper 4`).
     pub cart: String,
