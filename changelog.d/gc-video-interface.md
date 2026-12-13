@@ -1,0 +1,1 @@
+GameCube: a disc started directly now finds the video interface running, as the boot ROM leaves it (timing set, retrace armed, in the disc's region), so a PAL game's start-up no longer ends in a video-mode panic and the first retrace arrives on time.

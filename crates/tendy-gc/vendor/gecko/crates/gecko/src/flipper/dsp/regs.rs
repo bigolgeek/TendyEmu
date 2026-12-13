@@ -81,6 +81,7 @@ impl<const SYSTEM: SystemId> MmioAccess<System<SYSTEM>> for ControlStatus {
         );
 
         let was_active = !sys.dsp.csr.halt() && !sys.dsp.csr.reset();
+        let was_rom_vector = sys.dsp.csr.reset_vector() == ResetVector::High;
         let mut csr = sys.dsp.csr;
 
         if self.ai_interrupt() {
@@ -115,6 +116,20 @@ impl<const SYSTEM: SystemId> MmioAccess<System<SYSTEM>> for ControlStatus {
         csr = csr.with_reset(false);
 
         sys.dsp.csr = csr;
+
+        // TendyEmu spike edit: bit 11 is the DSP's init bit. The SDK leaves a
+        // small program at 0x8100_0000 and initialises the DSP through this
+        // bit; the hardware copies the first 1 KiB of that program into IRAM
+        // and the DSP runs it from address 0 (GameCube DSP User's Manual,
+        // DSP_CONTROL_STATUS bit 11). The copy existed
+        // (`process_ucode_upload`) but nothing called it, so the DSP kept
+        // running its boot ROM and the SDK's start-up waited for its own
+        // program's first mail for ever. The copy is made when the SDK clears
+        // the bit, which is the edge this core already treats as a reset
+        // vector change; the program is still in memory by then.
+        if was_rom_vector && self.reset_vector() == ResetVector::Low {
+            sys.dsp.process_ucode_upload(&mut sys.mmio);
+        }
 
         let now_active = !sys.dsp.csr.halt() && !sys.dsp.csr.reset();
         match (was_active, now_active) {

@@ -69,6 +69,17 @@ Each change carries a `TendyEmu spike edit:` comment at the site.
    lets the host adapter own the app's `.raw` file as the live card instead of a copy: the app's
    bytes go in at power-on and come out of the flash the game wrote (`06-gamecube.md` §6 row 5,
    S5). No behaviour changes; the card still only writes through its own commands.
+9. `crates/gecko/src/flipper/dsp/regs.rs` and `flipper/dsp.rs` — clearing DSP_CONTROL_STATUS
+   bit 11 (reset vector back to RAM) now calls `process_ucode_upload`, which had no caller; it
+   copies the program the SDK leaves at `0x8100_0000` into IRAM. `process_ucode_upload` starts
+   the DSP at address 0 and no longer raises a DSP interrupt of its own. Without it the DSP ran
+   its boot ROM when the SDK's start-up expected its own program (GameCube DSP User's Manual,
+   bit 11).
+10. `crates/gecko/src/mmio/instruction_cache.rs` — `Mmio::model_instruction_cache()` turns the
+    instruction cache model on without the data cache model it was tied to (`enable_data_cache`
+    is never called on a GameCube). A retail loader's last loop zeroes its own memory with
+    `dcbz` and leaves through a line it had already fetched; a CPU that fetches from memory
+    meets a zero word.
 
 ## Licence obligations
 

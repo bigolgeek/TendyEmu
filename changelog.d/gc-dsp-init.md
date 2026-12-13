@@ -1,0 +1,1 @@
+GameCube: a disc's audio start-up now finds the program it left for the DSP running, as the console does when the SDK initialises the DSP, instead of the DSP's boot ROM; a disc that waited for that program's first mail no longer stops there.

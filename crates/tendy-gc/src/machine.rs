@@ -871,6 +871,7 @@ fn build_core(
             emu
         }
     };
+    emu.mmio.model_instruction_cache();
     emu.set_execution_mode(match cpu {
         #[cfg(feature = "gc-jit")]
         Cpu::Jit => ExecutionMode::Jit,
@@ -1031,6 +1032,137 @@ mod tests {
         }
     }
 
+    /// The boot ROM leaves the video interface on, in the console's region, with the retrace
+    /// armed (YAGCD ch. 4: VI; the SDK's `VIInit` keys on that enable bit). A game's start-up is
+    /// driven from the retrace, so a direct boot that leaves the interface dead never gets one:
+    /// here no program ever touches a VI register, and the retrace is still raised.
+    #[test]
+    fn a_direct_boot_leaves_the_video_interface_running() {
+        use gecko::flipper::vi::regs::VideoFormat;
+
+        const VI_INTERRUPT: u32 = 1 << 8;
+        for (id, format) in [
+            (b"GSPE01", VideoFormat::Ntsc),
+            (b"GSPP01", VideoFormat::Pal),
+        ] {
+            let dol = synth::build_dol(&synth::boot_program(), &[]);
+            let disc = synth::build_disc_with_id(&dol, id);
+            let mut machine = GcMachine::with_cpu(disc, Cpu::Interpreter).expect("boots");
+            let vi = &machine.core.emu.vi;
+            assert!(vi.dcr.enable(), "{format:?}: the display is on");
+            assert_eq!(vi.dcr.video_format(), format, "the disc's region");
+            assert_eq!(machine.core.emu.pi.intsr.raw() & VI_INTERRUPT, 0);
+
+            // A frame ends at the picture, a little before the retrace line: the retrace is the
+            // second frame's first interrupt.
+            machine.run_frame();
+            machine.run_frame();
+            assert_ne!(
+                machine.core.emu.pi.intsr.raw() & VI_INTERRUPT,
+                0,
+                "{format:?}: two frames bring a retrace"
+            );
+        }
+    }
+
+    /// A boot loader's last loop clears its own memory and leaves through the line it is
+    /// running: the CPU keeps fetching from the instruction cache, which a store does not touch
+    /// (only `icbi` and the HID0 flash-invalidate do). Line 1 here zeroes itself with `dcbz` and
+    /// carries on; fetching it from memory instead would meet a zero word.
+    #[test]
+    fn code_in_the_instruction_cache_outlives_the_memory_it_came_from() {
+        const NOP: u32 = 0x6000_0000;
+        let mut text = [NOP; 16];
+        text[..7].copy_from_slice(&[
+            0x7C70_FAA6, // mfspr r3, hid0
+            0x6063_8800, // ori r3, r3, 0x8800   ; enable the instruction cache, flash-invalidate it
+            0x7C70_FBA6, // mtspr hid0, r3
+            0x4C00_012C, // isync
+            0x3C80_8000, // lis r4, 0x8000
+            0x6084_3120, // ori r4, r4, 0x3120   ; r4 = line 1, the second 32 bytes of the program
+            0x4800_0008, // b +8                 ; into line 1
+        ]);
+        text[8..11].copy_from_slice(&[
+            0x7C00_27EC, // dcbz r0, r4          ; zero line 1, this line
+            0x38C0_1234, // li r6, 0x1234        ; still fetched
+            0x4800_0000, // b .
+        ]);
+
+        let mut machine = synthetic(&text, &[]);
+        for _ in 0..20 {
+            machine.core.emu.step();
+        }
+
+        assert_eq!(
+            machine.core.emu.gekko.gprs[6], 0x1234,
+            "the line ran to its end"
+        );
+        assert_eq!(
+            machine.core.emu.gekko.pc,
+            synth::ENTRY + 0x28,
+            "and spins on its last word"
+        );
+        assert_eq!(
+            machine
+                .core
+                .emu
+                .mmio
+                .phys_read_u32((synth::ENTRY & 0x3FFF_FFFF) + 0x20),
+            0,
+            "while memory holds the zeros"
+        );
+    }
+
+    /// The DSP's init bit (GameCube DSP User's Manual, DSP_CONTROL_STATUS bit 11): the SDK leaves
+    /// a small program at 0x8100_0000, resets the DSP with the bit set and clears it, and the DSP
+    /// then runs that program from IRAM address 0. With no such program run the DSP stays on its
+    /// boot ROM, which greets the CPU with a mail of its own.
+    #[test]
+    fn clearing_the_dsp_init_bit_runs_the_stub_from_main_memory() {
+        const CSR: u32 = 0xCC00_500A;
+        const MAIL_FROM_DSP_HI: u32 = 0xCC00_5004;
+        const MAIL_FROM_DSP_LO: u32 = 0xCC00_5006;
+        // SI @0xFFFC,#0x0054 ; SI @0xFFFD,#0x4348 ; HALT.
+        const STUB: [u16; 5] = [0x16FC, 0x0054, 0x16FD, 0x4348, 0x0021];
+
+        let run = |clear_init_bit: bool| {
+            let mut machine = synthetic(&synth::boot_program(), &[]);
+            let emu = &mut machine.core.emu;
+            for (i, word) in STUB.iter().enumerate() {
+                emu.mmio.virt_write_u16(0x8100_0000 + 2 * i as u32, *word);
+            }
+            // The SDK's order: halted with the bit set, a reset, then (here) the bit cleared and
+            // the halt released.
+            emu.write_u16(CSR, 0x08AC);
+            emu.write_u16(CSR, 0x0805);
+            if clear_init_bit {
+                emu.write_u16(CSR, 0x0004);
+                emu.write_u16(CSR, 0x0000);
+            } else {
+                emu.write_u16(CSR, 0x0800);
+            }
+            for _ in 0..4 {
+                machine.run_frame();
+            }
+            let emu = &mut machine.core.emu;
+            (
+                emu.read_u16(MAIL_FROM_DSP_HI),
+                emu.read_u16(MAIL_FROM_DSP_LO),
+            )
+        };
+
+        assert_eq!(
+            run(true),
+            (0x8054, 0x4348),
+            "the stub ran: its mail, with the busy bit"
+        );
+        assert_eq!(
+            run(false),
+            (0x8071, 0xFEED),
+            "the bit left set: the boot ROM's own greeting"
+        );
+    }
+
     /// The boot menu route leaves low memory to the IPL, which is what fills it on a console, and a
     /// disc whose header claims a file table larger than MEM1 can hold is booted without one.
     #[test]
@@ -1136,7 +1268,11 @@ mod tests {
         let mut first = Vec::new();
 
         // One second of emulated time: 60 NTSC frames. Drain everything each frame — a 1,024-float
-        // buffer is half a frame's worth of audio.
+        // buffer is half a frame's worth of audio. The second is counted on the scheduler's own
+        // clock, not as 60 calls: the video interface is running from the boot (a disc that never
+        // programs it still gets the boot ROM's timing), and a frame ends at its picture, so a
+        // call is no longer exactly 1/60 s.
+        let start = machine.core.emu.scheduler.cycles;
         for _ in 0..60 {
             machine.run_frame();
             loop {
@@ -1150,13 +1286,15 @@ mod tests {
                 total += frames;
             }
         }
+        let elapsed = machine.core.emu.scheduler.cycles - start;
+        let expected_total = (elapsed * 48_000 / 486_000_000) as usize;
 
         // One 8-frame block per 81,000 cycles is 48,000 frames a second; a frame boundary can land
         // mid-block, so the count is exact to within the blocks a boundary can straddle. Anything
         // but 48 kHz (32 kHz would be 32,000) misses this window by thousands.
         assert!(
-            (47_960..=48_040).contains(&total),
-            "one emulated second produced {total} stereo frames, not 48,000"
+            (expected_total - 40..=expected_total + 40).contains(&total),
+            "{elapsed} cycles of emulated time produced {total} stereo frames, not {expected_total}"
         );
 
         // And the samples are the ones the disc put in MEM1, left and right the right way round.
