@@ -8,7 +8,7 @@
 //!   written as silence and the return value says how many real frames there were, so a caller
 //!   that plays the whole buffer plays a gap, never the tail of the previous drain.
 //! - **overrun**: nothing drains the queue — a headless run, a paused window. The oldest second
-//!   is dropped, so an hour-long run cannot grow 192 KiB a second.
+//!   is dropped, so a run that lasts an hour still holds 192 KiB rather than 192 KiB a second.
 //! - **a source rate the device did not open at**: the AID DMA rate is whatever the game last
 //!   wrote to `AICR` (32 kHz or 48 kHz) and the host rate is what `set_sample_rate` was told.
 //!   Linear interpolation converts between them, with the phase carried across calls; the carried
@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex};
 use gecko::audio::{AidBlock, AudioSink};
 
 /// Stereo frames the queue holds before the oldest is dropped: one second at 48 kHz. A live run
-/// sits a frame or two deep; the cap only bounds a run that never drains.
+/// empties it every frame; the cap only bounds a run that never drains.
 pub(crate) const QUEUE_FRAMES: usize = 48_000;
 
 /// `i16` to the contract's `f32`: the console's own level, sign preserved.
