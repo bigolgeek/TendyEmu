@@ -162,12 +162,14 @@ impl Nds {
 
         // The geometry engine works through its queue between instructions. When that changes its
         // status it asks for a GXFIFO DMA fill or an interrupt.
-        let geometry = self.bus.gpu_mut().pump_3d();
-        if geometry.irq {
-            self.bus.raise(Side::Arm9, irq::GEOMETRY);
-        }
-        if geometry.dma {
-            self.bus.trigger_dma(Side::Arm9, 7);
+        if self.bus.gpu_mut().geometry_pending() {
+            let geometry = self.bus.gpu_mut().pump_3d();
+            if geometry.irq {
+                self.bus.raise(Side::Arm9, irq::GEOMETRY);
+            }
+            if geometry.dma {
+                self.bus.trigger_dma(Side::Arm9, 7);
+            }
         }
 
         // The ARM7 runs the same wall clock at half the rate.
@@ -176,7 +178,9 @@ impl Nds {
         while arm7 < arm9 / 2 {
             arm7 += self.cpu7.step(&mut self.bus);
         }
-        self.bus.tick(Side::Arm7, arm7);
+        if arm7 > 0 {
+            self.bus.tick(Side::Arm7, arm7);
+        }
 
         self.line_cycles += arm9;
         while self.line_cycles >= ARM9_CYCLES_PER_LINE {
