@@ -4,6 +4,12 @@
 //! both segments to the RAM address the header names, writes the header itself to `$027FFE00`,
 //! sets the ARM9 and ARM7 entry points and hands back a machine whose ARM9 runs first.
 //!
+//! [`Nds::new_dsi`] is the same boot on a DSi (S11): the owner's BIOS7i and BIOS9i are mapped in
+//! the two BIOS windows, main RAM is 16 MiB, the extended header's ARM9i and ARM7i segments are
+//! copied to their own addresses, and the header's RAM copy lands at `$02FFFE00` — the DSi's
+//! location, 8 MiB above the DS's. Nothing is decrypted: a modcrypted title is refused before a
+//! byte is copied, because the console keys arrive with the NAND image.
+//!
 //! The memory the machine answers is [`crate::bus`]'s: main RAM, the shared WRAM window, the ARM7's
 //! own 64 KiB, both CPUs' I/O pages with the timers, DMA, interrupt controllers and IPC, and the
 //! no$gba debug ports. A frame is 263 scanlines of 4,260 ARM9 cycles and 2,130 ARM7 cycles,
@@ -25,6 +31,7 @@ use tendy_core::{
 };
 
 use crate::bus::{self, Bus, SHARED_BYTES, Side, WRAM7_BYTES};
+use crate::dsi::{self, Dsi};
 use crate::gpu::Gpu;
 use crate::header::{HEADER_LEN, Header};
 use crate::irq;
@@ -49,6 +56,9 @@ pub const FRAME_RATE: f64 = 67_027_964.0 / (ARM9_CYCLES_PER_LINE * LINES_PER_FRA
 
 /// The first byte of a state blob is the mode it was saved in: `ds` (S11 adds `dsi`).
 const STATE_MODE_DS: u8 = 0;
+/// The same byte in DSi mode. A blob's mode and its length both have to match the machine it is
+/// loaded into, so a DS state cannot half-land in a DSi and the other way round.
+const STATE_MODE_DSI: u8 = 1;
 /// The second byte is this layout's version. The blocks are the spec's order; later slices append.
 pub const STATE_VERSION: u8 = 6;
 /// One CPU's registers, zero-padded to the spec's block size.
@@ -72,9 +82,11 @@ pub const STATE_LEN: usize = 2
     + bus::DEVICE_BLOCK_LEN
     + Spu::state_len();
 
-/// A direct-booted Nintendo DS.
+/// A direct-booted Nintendo DS, or a DSi when `bus.dsi()` is `Some`.
 pub struct Nds {
     header: Header,
+    /// The extended header's segments and flags; all zero on a DS.
+    extension: dsi::Extension,
     bus: Bus,
     cpu9: Cpu,
     cpu7: Cpu,
@@ -93,20 +105,54 @@ impl Nds {
     /// Boot the cartridge directly: no BIOS, no firmware, both segments where the header says.
     pub fn new(image: Vec<u8>) -> Result<Nds, String> {
         let header = Header::parse(&image).map_err(|why| why.to_string())?;
+        Nds::assemble(header, dsi::Extension::default(), Bus::new(), image, LOADED_HEADER)
+    }
 
-        let mut bus = Bus::new();
-        let ram = bus.main_ram_mut();
-        for segment in [header.arm9(), header.arm7()] {
-            let at = ram_offset(segment.ram_address, segment.size)
-                .ok_or_else(|| "the DS header names a segment outside main RAM".to_owned())?;
-            let rom = segment.rom_offset as usize;
-            let size = segment.size as usize;
-            ram[at..at + size].copy_from_slice(&image[rom..rom + size]);
+    /// Boot a DSi: the same copy with 16 MiB of RAM, the owner's two BIOS images mapped, the
+    /// extended header's ARM9i and ARM7i segments copied as well, and the header at `$02FFFE00`.
+    ///
+    /// A modcrypted title is refused: its secure area is AES-encrypted with a key the console
+    /// derives from its own hardware, and that derivation is the NAND half of the slice.
+    pub fn new_dsi(image: Vec<u8>, files: dsi::Files) -> Result<Nds, String> {
+        let header = Header::parse_dsi(&image).map_err(|why| why.to_string())?;
+        let extension =
+            dsi::Extension::parse(&image, &header).map_err(|why| why.to_string())?;
+        if extension.modcrypted() {
+            return Err(crate::header::HeaderError::Modcrypted.to_string());
         }
+        let mut bus = Bus::new_dsi(files);
+        bus.dsi_mut()
+            .expect("a DSi bus has the DSi hardware")
+            .prepare_for_title();
+        Nds::assemble(header, extension, bus, image, dsi::LOADED_HEADER)
+    }
 
-        let at = ram_offset(LOADED_HEADER, HEADER_LEN as u32)
-            .expect("512 bytes at the top of the first RAM mirror fit in main RAM");
-        ram[at..at + HEADER_LEN].copy_from_slice(header.bytes());
+    /// Copy the segments and the header into `bus`, then point both CPUs at their entries.
+    fn assemble(
+        header: Header,
+        extension: dsi::Extension,
+        mut bus: Bus,
+        image: Vec<u8>,
+        loaded_header: u32,
+    ) -> Result<Nds, String> {
+        {
+            let ram = bus.main_ram_mut();
+            let ram_len = ram.len();
+            for segment in [header.arm9(), header.arm7(), extension.arm9i, extension.arm7i] {
+                if segment.size == 0 {
+                    // A DS cartridge has no ARM9i/ARM7i segments; a DSi one may have either.
+                    continue;
+                }
+                let at = ram_offset_in(ram_len, segment.ram_address, segment.size)
+                    .ok_or_else(|| "the cartridge header names a segment outside main RAM".to_owned())?;
+                let rom = segment.rom_offset as usize;
+                let size = segment.size as usize;
+                ram[at..at + size].copy_from_slice(&image[rom..rom + size]);
+            }
+            let at = ram_offset_in(ram_len, loaded_header, HEADER_LEN as u32)
+                .expect("512 header bytes at the top of RAM fit in main RAM");
+            ram[at..at + HEADER_LEN].copy_from_slice(header.bytes());
+        }
         bus.install_cart(image);
 
         let mut cpu9 = Cpu::arm946e();
@@ -118,6 +164,7 @@ impl Nds {
 
         Ok(Nds {
             header,
+            extension,
             bus,
             cpu9,
             cpu7,
@@ -126,6 +173,29 @@ impl Nds {
             frames: 0,
             sample_rate: 48_000,
         })
+    }
+
+    /// The extended header (DSi only; empty on a DS).
+    pub fn extension(&self) -> &dsi::Extension {
+        &self.extension
+    }
+
+    /// True when this machine is a DSi.
+    pub fn is_dsi(&self) -> bool {
+        self.bus.dsi().is_some()
+    }
+
+    /// The blob this machine's state fills: the DS layout, plus the DSi's extra 12 MiB of RAM and
+    /// its register page when the machine is a DSi. A DS blob is exactly [`STATE_LEN`] bytes, so
+    /// the five existing systems' states do not move.
+    pub fn state_len(&self) -> usize {
+        STATE_LEN - MAIN_RAM_BYTES
+            + self.bus.main_ram().len()
+            + if self.bus.dsi().is_some() {
+                Dsi::STATE_LEN
+            } else {
+                0
+            }
     }
 
     /// The parsed cartridge header.
@@ -337,8 +407,12 @@ impl Machine for Nds {
     }
 
     fn save_state(&mut self) -> Vec<u8> {
-        let mut blob = Vec::with_capacity(STATE_LEN);
-        blob.push(STATE_MODE_DS);
+        let mut blob = Vec::with_capacity(self.state_len());
+        blob.push(if self.bus.dsi().is_some() {
+            STATE_MODE_DSI
+        } else {
+            STATE_MODE_DS
+        });
         blob.push(STATE_VERSION);
         blob.extend_from_slice(&self.frames.to_le_bytes());
         blob.extend_from_slice(self.bus.main_ram());
@@ -361,22 +435,33 @@ impl Machine for Nds {
         blob.extend_from_slice(&block);
         self.bus.save_devices(&mut blob);
         self.bus.sound_state(&mut blob);
-        debug_assert_eq!(blob.len(), STATE_LEN);
+        if let Some(dsi) = self.bus.dsi() {
+            dsi.save(&mut blob);
+        }
+        debug_assert_eq!(blob.len(), self.state_len());
         blob
     }
 
     fn load_state(&mut self, blob: &[u8]) -> Result<(), StateRefusal> {
-        if blob.len() != STATE_LEN {
+        let expected = self.state_len();
+        if blob.len() != expected {
             return Err(CoreStateError::LengthMismatch {
-                expected: STATE_LEN,
+                expected,
                 found: blob.len(),
             }
             .into());
         }
-        if blob[0] != STATE_MODE_DS {
-            return Err(StateRefusal::Core(
-                "this save state is from DSi mode; TendyEmu is running DS mode".to_owned(),
-            ));
+        let mode = if self.bus.dsi().is_some() {
+            STATE_MODE_DSI
+        } else {
+            STATE_MODE_DS
+        };
+        if blob[0] != mode {
+            return Err(StateRefusal::Core(if mode == STATE_MODE_DSI {
+                "this save state is from DS mode; TendyEmu is running DSi mode".to_owned()
+            } else {
+                "this save state is from DSi mode; TendyEmu is running DS mode".to_owned()
+            }));
         }
         if blob[1] != STATE_VERSION {
             return Err(CoreStateError::BadVersion {
@@ -390,8 +475,9 @@ impl Machine for Nds {
         let mut at = 2;
         let frames = u64::from_le_bytes(blob[at..at + 8].try_into().unwrap());
         at += 8;
-        let ram = &blob[at..at + MAIN_RAM_BYTES];
-        at += MAIN_RAM_BYTES;
+        let ram_len = self.bus.main_ram().len();
+        let ram = &blob[at..at + ram_len];
+        at += ram_len;
         let wram7 = &blob[at..at + WRAM7_BYTES];
         at += WRAM7_BYTES;
         let shared = &blob[at..at + SHARED_BYTES];
@@ -429,6 +515,14 @@ impl Machine for Nds {
             return Err(StateRefusal::Core(
                 "the save state's sound block is short".to_owned(),
             ));
+        };
+        if let Some(dsi) = self.bus.dsi_mut() {
+            let start = at + Spu::state_len();
+            if !dsi.load(&blob[start..start + Dsi::STATE_LEN]) {
+                return Err(StateRefusal::Core(
+                    "the save state's DSi block is short".to_owned(),
+                ));
+            }
         }
         self.cpu9 = cpu9;
         self.cpu7 = cpu7;
@@ -528,15 +622,14 @@ const REG_NAMES: [&str; 13] = [
     "R0", "R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12",
 ];
 
-/// The byte index in main RAM that `addr` names, for a segment of `len` bytes entirely inside one
-/// mirror.
-fn ram_offset(addr: u32, len: u32) -> Option<usize> {
+/// Where `addr` lands in `ram_len` bytes of main RAM, if the whole of it fits.
+fn ram_offset_in(ram_len: usize, addr: u32, len: u32) -> Option<usize> {
     let end = addr.checked_add(len)?;
     if addr < MAIN_RAM_BASE || end > MAIN_RAM_BASE + MAIN_RAM_WINDOW {
         return None;
     }
-    let offset = (addr - MAIN_RAM_BASE) as usize & (MAIN_RAM_BYTES - 1);
-    (offset + len as usize <= MAIN_RAM_BYTES).then_some(offset)
+    let offset = (addr - MAIN_RAM_BASE) as usize & (ram_len - 1);
+    (offset + len as usize <= ram_len).then_some(offset)
 }
 
 /// A cursor over a state block. Blocks are fixed at [`CPU_BLOCK_LEN`], so a short read is a bug in

@@ -1,0 +1,274 @@
+//! DSi mode (`05-ds.md` S11): the two BIOS windows, 16 MiB of main RAM, the DSi register page at
+//! `$04004000`, and a hand-built DSi-header image that boots and reports PASS through the debug
+//! ports.
+//!
+//! Every byte here is synthetic: a header the test writes field by field, and programs assembled
+//! word by word. No DSi BIOS, NAND image, key or commercial title is read or committed; the BIOS
+//! images are a repeated byte, and the machine only has to hand them back.
+
+mod common;
+
+use common::{SPIN, e_ldr, e_str, image, ldr_pc, mov};
+use tendy_arm::Bus as _;
+use tendy_core::Machine;
+use tendy_nds::boot::{STATE_LEN, STATE_VERSION};
+use tendy_nds::bus::Side;
+use tendy_nds::dsi::{self, BIOS_LEN, Files, Dsi, FLAG_MODCRYPTED, HEADER_LEN, LOADED_HEADER};
+use tendy_nds::{Nds, header};
+
+/// Where the ARM9i segment lands.
+const ARM9I_ENTRY: u32 = 0x0240_0000;
+/// Where the ARM7i segment lands.
+const ARM7I_ENTRY: u32 = 0x02E8_0000;
+/// A second scratch word, inside the DSi's extra RAM beyond the DS's first 4 MiB.
+const SCRATCH_I: u32 = 0x0240_1000;
+
+/// A DSi cartridge: a 4 KiB header and four segments, each placed by the test.
+#[rustfmt::skip]
+fn dsi_image(arm9: &[u32], arm9i: &[u32], arm7: &[u32], arm7i: &[u32], flags: u8) -> Vec<u8> {
+    let mut rom = vec![0u8; 0x2000];
+    rom[..12].copy_from_slice(b"TENDY TEST  ");
+    rom[0x0C..0x10].copy_from_slice(b"TDTE");
+    rom[0x10..0x12].copy_from_slice(b"01");
+    rom[0x012] = 0x02;                 // DSi-capable
+    rom[0x01C] = flags;
+    // ARM9: file $1000, load and enter $02000000.
+    rom[0x020..0x024].copy_from_slice(&0x1000u32.to_le_bytes());
+    rom[0x024..0x028].copy_from_slice(&0x0200_0000u32.to_le_bytes());
+    rom[0x028..0x02C].copy_from_slice(&0x0200_0000u32.to_le_bytes());
+    rom[0x02C..0x030].copy_from_slice(&(arm9.len() as u32 * 4).to_le_bytes());
+    // ARM7: file $1400, load and enter $02380000.
+    rom[0x030..0x034].copy_from_slice(&0x1400u32.to_le_bytes());
+    rom[0x034..0x038].copy_from_slice(&0x0238_0000u32.to_le_bytes());
+    rom[0x038..0x03C].copy_from_slice(&0x0238_0000u32.to_le_bytes());
+    rom[0x03C..0x040].copy_from_slice(&(arm7.len() as u32 * 4).to_le_bytes());
+    rom[0x084..0x086].copy_from_slice(&(HEADER_LEN as u16).to_le_bytes());
+    // ARM9i: file $1800, load $02400000. The second word is reserved in the DSi table.
+    rom[dsi::ARM9I..dsi::ARM9I + 4].copy_from_slice(&0x1800u32.to_le_bytes());
+    rom[dsi::ARM9I + 8..dsi::ARM9I + 12].copy_from_slice(&ARM9I_ENTRY.to_le_bytes());
+    rom[dsi::ARM9I + 12..dsi::ARM9I + 16].copy_from_slice(&(arm9i.len() as u32 * 4).to_le_bytes());
+    // ARM7i: file $1C00, load $02E80000.
+    rom[dsi::ARM7I..dsi::ARM7I + 4].copy_from_slice(&0x1C00u32.to_le_bytes());
+    rom[dsi::ARM7I + 8..dsi::ARM7I + 12].copy_from_slice(&ARM7I_ENTRY.to_le_bytes());
+    rom[dsi::ARM7I + 12..dsi::ARM7I + 16].copy_from_slice(&(arm7i.len() as u32 * 4).to_le_bytes());
+    for (at, words) in [(0x1000, arm9), (0x1400, arm7), (0x1800, arm9i), (0x1C00, arm7i)] {
+        for (index, word) in words.iter().enumerate() {
+            rom[at + index * 4..at + index * 4 + 4].copy_from_slice(&word.to_le_bytes());
+        }
+    }
+    rom[0x15C..0x15E].copy_from_slice(&header::LOGO_CHECKSUM.to_le_bytes());
+    let crc = header::crc16(&rom[..0x15E]);
+    rom[0x15E..0x160].copy_from_slice(&crc.to_le_bytes());
+    rom
+}
+
+/// ARM9 (DS entry): jump to the ARM9i entry, where the DSi-only code starts.
+#[rustfmt::skip]
+const ARM9_TO_ARM9I: [u32; 3] = [
+    ldr_pc(0, 0, 2),           // r0 = the ARM9i entry
+    0xE12F_FF10,               // bx r0
+    ARM9I_ENTRY,
+];
+
+/// ARM9i: report PASS, read `SCFG_A9ROM`, and write through the `$0C000000` RAM mirror.
+///
+/// Words 15..21 are the literal pool. Every pointer is a check on a piece of DSi hardware: the
+/// debug port through the same window a DS uses, the DSi register page, the extra RAM above 4 MiB,
+/// and the mirror at `$0C000000` that only a DSi answers.
+#[rustfmt::skip]
+const ARM9I_PASS: [u32; 22] = [
+    ldr_pc(1, 0, 15),          // r1 = $04FFFA10, the string port
+    ldr_pc(0, 1, 16),          // r0 = "PA"
+    e_str(0, 1, 0),
+    ldr_pc(0, 3, 17),          // r0 = "SS"
+    e_str(0, 1, 0),
+    ldr_pc(0, 5, 18),          // r0 = "\n"
+    e_str(0, 1, 0),
+    ldr_pc(2, 7, 19),          // r2 = $04004000, SCFG_A9ROM
+    e_ldr(0, 2, 0),
+    ldr_pc(3, 9, 20),          // r3 = $02401000
+    e_str(0, 3, 0),            // the boot's SCFG_ROM lands here
+    ldr_pc(2, 11, 21),         // r2 = $0C000000, the DSi RAM mirror
+    mov(0, 0x5A),
+    e_str(0, 2, 0),
+    SPIN,
+    0x04FF_FA10,
+    0x0000_4150,                // "PA"
+    0x0000_5353,                // "SS"
+    0x0000_000A,                // "\n"
+    0x0400_4000,
+    SCRATCH_I,
+    0x0C00_0000,
+];
+
+/// A DS-mode program with the same PASS report, for a DS image booted in DSi mode.
+#[rustfmt::skip]
+const ARM9_PASS: [u32; 12] = [
+    ldr_pc(1, 0, 8),
+    ldr_pc(0, 1, 9),
+    e_str(0, 1, 0),
+    ldr_pc(0, 3, 10),
+    e_str(0, 1, 0),
+    ldr_pc(0, 5, 11),
+    e_str(0, 1, 0),
+    SPIN,
+    0x04FF_FA10,
+    0x0000_4150,
+    0x0000_5353,
+    0x0000_000A,
+];
+
+/// Two 64 KiB BIOS images that are a repeated byte: enough to tell the windows apart.
+fn files() -> Files {
+    Files::new(vec![0x22; BIOS_LEN], vec![0x95; BIOS_LEN]).expect("two 64 KiB images")
+}
+
+fn word(machine: &mut Nds, addr: u32) -> u32 {
+    let ram = machine.main_ram();
+    let at = (addr - 0x0200_0000) as usize;
+    u32::from_le_bytes(ram[at..at + 4].try_into().unwrap())
+}
+
+#[test]
+fn a_dsi_header_boots_to_a_program_that_reports_pass() {
+    let image = dsi_image(&ARM9_TO_ARM9I, &ARM9I_PASS, &[SPIN], &[SPIN], 0);
+    let mut machine = Nds::new_dsi(image, files()).expect("a synthetic DSi cartridge boots");
+
+    assert!(machine.is_dsi());
+    machine.run_frame();
+
+    assert_eq!(machine.debug_text().as_deref(), Some("PASS\n"));
+    assert_eq!(
+        word(&mut machine, SCRATCH_I),
+        0x0101,
+        "SCFG_A9ROM has both BIOS upper halves hidden, the DSi-mode signature"
+    );
+    assert_eq!(
+        machine.main_ram()[0],
+        0x5A,
+        "a store through the $0C000000 mirror lands in main RAM"
+    );
+    let ext = machine.extension();
+    assert_eq!(ext.arm9i.ram_address, ARM9I_ENTRY);
+    assert_eq!(ext.arm7i.ram_address, ARM7I_ENTRY);
+    assert!(!ext.modcrypted());
+}
+
+#[test]
+fn the_header_lands_at_the_dsi_address_and_ram_is_16_mib() {
+    let image = dsi_image(&ARM9_TO_ARM9I, &ARM9I_PASS, &[SPIN], &[SPIN], 0);
+    let mut machine = Nds::new_dsi(image, files()).unwrap();
+    assert_eq!(machine.main_ram().len(), dsi::MAIN_RAM_LEN);
+    assert_eq!(machine.state_len(), STATE_LEN + 12 * 1024 * 1024 + Dsi::STATE_LEN);
+    let at = (LOADED_HEADER - 0x0200_0000) as usize;
+    assert_eq!(&machine.main_ram()[at..at + 12], b"TENDY TEST  ");
+    // The DS's own copy location is not used in DSi mode: nothing writes 8 MiB below the DSi's.
+    let ds_at = (0x027F_FE00 - 0x0200_0000) as usize;
+    assert_eq!(machine.main_ram()[ds_at], 0);
+}
+
+#[test]
+fn a_ds_image_runs_in_dsi_mode_with_the_dsi_hardware_present() {
+    // Unit code $02 with a 512-byte header: an ordinary DS cartridge in a DSi.
+    let mut image = image(&ARM9_PASS, &[SPIN]);
+    image[0x012] = 0x02;
+    let mut machine = Nds::new_dsi(image, files()).expect("a DS image boots on a DSi");
+    assert!(machine.is_dsi());
+    machine.run_frame();
+    assert_eq!(machine.debug_text().as_deref(), Some("PASS\n"));
+    // The extension is empty, so no segment was invented.
+    assert_eq!(machine.extension().arm9i.size, 0);
+}
+
+#[test]
+fn the_bios_windows_are_read_only_and_hide_their_upper_half_after_boot() {
+    let cart = dsi_image(&ARM9_TO_ARM9I, &ARM9I_PASS, &[SPIN], &[SPIN], 0);
+    let mut machine = Nds::new_dsi(cart, files()).unwrap();
+    machine.bus().set_side(Side::Arm9);
+    assert_eq!(machine.bus().read8(0xFFFF_0000), 0x95, "the ARM9's BIOS byte");
+    assert_eq!(
+        machine.bus().read8(0xFFFF_8000),
+        0,
+        "the upper 32 KiB is hidden: SCFG_ROM bit 0"
+    );
+    machine.bus().write8(0xFFFF_0000, 0x00);
+    assert_eq!(
+        machine.bus().read8(0xFFFF_0000),
+        0x95,
+        "the BIOS window ignores stores"
+    );
+    machine.bus().set_side(Side::Arm7);
+    assert_eq!(machine.bus().read8(0x0000_0000), 0x22, "the ARM7's BIOS byte");
+    assert_eq!(machine.bus().read8(0x0000_8000), 0, "hidden by SCFG_ROM bit 8");
+    // A DS has no BIOS window at all: the same address reads zero on both CPUs.
+    let mut ds = Nds::new(image(&[SPIN], &[SPIN])).unwrap();
+    ds.bus().set_side(Side::Arm9);
+    assert_eq!(ds.bus().read8(0xFFFF_0000), 0);
+}
+
+#[test]
+fn the_aes_unit_is_reachable_from_both_cpus_through_the_dsi_page() {
+    let image = dsi_image(&ARM9_TO_ARM9I, &ARM9I_PASS, &[SPIN], &[SPIN], 0);
+    let mut machine = Nds::new_dsi(image, files()).unwrap();
+    // A word store to AES_IV from the ARM7, read back as bytes from the ARM9: one register block,
+    // at $04004420, not the sound registers the DS's page folds $04004400 onto.
+    machine.bus().set_side(Side::Arm7);
+    machine.bus().write32(0x0400_4420, 0x1122_3344);
+    machine.bus().set_side(Side::Arm9);
+    assert_eq!(machine.bus().read32(0x0400_4420), 0x1122_3344);
+    // And the AES_CNT read is the live register, not page storage.
+    assert_eq!(machine.bus().read32(0x0400_4400), 0);
+    machine.bus().write32(0x0400_4400, dsi::aes::START);
+    assert_ne!(machine.bus().read32(0x0400_4400) & dsi::aes::START, 0);
+}
+
+#[test]
+fn a_dsi_only_title_is_refused_in_ds_mode_and_a_modcrypted_one_in_dsi_mode() {
+    let mut image = dsi_image(&ARM9_TO_ARM9I, &ARM9I_PASS, &[SPIN], &[SPIN], 0);
+    image[0x012] = header::DSI_ONLY_UNIT_CODE;
+    let why = Nds::new(image.clone()).err().expect("a DSi-only title is refused");
+    assert!(why.contains("DSi-only"), "{why}");
+
+    let why = Nds::new_dsi(
+        dsi_image(&ARM9_TO_ARM9I, &ARM9I_PASS, &[SPIN], &[SPIN], FLAG_MODCRYPTED),
+        files(),
+    )
+    .err()
+    .expect("a modcrypted title is refused");
+    assert!(why.contains("modcrypted"), "{why}");
+}
+
+#[test]
+fn a_bios_image_of_the_wrong_size_is_refused() {
+    let why = Files::new(vec![0; 1024], vec![0; BIOS_LEN]).unwrap_err().to_string();
+    assert!(why.contains("BIOS7i"), "{why}");
+    assert!(why.contains("65536"), "{why}");
+    let why = Files::new(vec![0; BIOS_LEN], vec![0; 100]).unwrap_err().to_string();
+    assert!(why.contains("BIOS9i"), "{why}");
+}
+
+#[test]
+fn a_dsi_state_round_trips_and_a_ds_state_is_refused() {
+    let image = dsi_image(&ARM9_TO_ARM9I, &ARM9I_PASS, &[SPIN], &[SPIN], 0);
+    let mut machine = Nds::new_dsi(image.clone(), files()).unwrap();
+    machine.run_frame();
+    let saved = machine.save_state();
+    assert_eq!(saved.len(), machine.state_len());
+    assert_eq!(saved[0], 1, "the mode byte says dsi");
+    assert_eq!(saved[1], STATE_VERSION);
+
+    // Load it into a second DSi: the register page, the extra RAM and the AES unit all come back.
+    let mut other = Nds::new_dsi(image, files()).unwrap();
+    other.load_state(&saved).unwrap();
+    assert_eq!(other.save_state(), saved, "a loaded state saves identically");
+    assert_eq!(other.main_ram()[0], 0x5A, "the mirror write survived the state");
+
+    // A DS state has neither the extra RAM nor the DSi block.
+    let mut ds = Nds::new(dsi_image(&ARM9_PASS, &[], &[SPIN], &[], 0).clone()).unwrap_or_else(|why| {
+        panic!("the DS-mode boot of a DSi-capable image failed: {why}")
+    });
+    let why = ds.load_state(&saved).unwrap_err().to_string();
+    assert!(why.contains("size doesn't match"), "{why}");
+    let why = other.load_state(&ds.save_state()).unwrap_err().to_string();
+    assert!(why.contains("size doesn't match"), "{why}");
+}
