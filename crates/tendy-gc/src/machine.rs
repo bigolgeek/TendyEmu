@@ -394,6 +394,12 @@ impl Machine for GcMachine {
         None
     }
 
+    fn set_rumble(&mut self, _player: u8, _on: bool) {
+        // Deliberately inert: a GameCube pad's motor is sealed inside it and the *game* drives it
+        // through SI, so there is no host-side switch to set (`06-gamecube.md` §6's rumble row).
+        // The host learns what the game asked for from `GcMachine::rumble`.
+    }
+
     fn load_battery_body(&mut self, _bytes: &[u8], _now_ms: u64) -> Result<bool, String> {
         Ok(false)
     }
@@ -1061,8 +1067,7 @@ mod tests {
             "the end of the travel clicks both"
         );
         assert_eq!(
-            machine.core.emu.si.pad_state[0].buttons,
-            0,
+            machine.core.emu.si.pad_state[0].buttons, 0,
             "port 2's triggers are port 2's"
         );
 

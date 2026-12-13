@@ -764,7 +764,8 @@ mod backend {
         *RESOLVED.get_or_init(|| {
             // SAFETY: `export` returned a symbol from an xinput DLL, and `GetStateFn` is
             // `XInputGetState`'s documented signature.
-            export(GET_STATE).map(|proc| unsafe { std::mem::transmute::<*mut c_void, GetStateFn>(proc) })
+            export(GET_STATE)
+                .map(|proc| unsafe { std::mem::transmute::<*mut c_void, GetStateFn>(proc) })
         })
     }
 
@@ -774,7 +775,8 @@ mod backend {
         static RESOLVED: OnceLock<Option<SetStateFn>> = OnceLock::new();
         *RESOLVED.get_or_init(|| {
             // SAFETY: as `get_state`; `SetStateFn` is `XInputSetState`'s documented signature.
-            export(SET_STATE).map(|proc| unsafe { std::mem::transmute::<*mut c_void, SetStateFn>(proc) })
+            export(SET_STATE)
+                .map(|proc| unsafe { std::mem::transmute::<*mut c_void, SetStateFn>(proc) })
         })
     }
 
