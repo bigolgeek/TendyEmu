@@ -23,7 +23,7 @@
 //! page is storage, so a register this slice does not interpret at least reads back what was
 //! written.
 
-use tendy_arm::{Bus as ArmBus, Cpu};
+use tendy_arm::Bus as ArmBus;
 
 use crate::cart::{self, Cart};
 use crate::debug_text::{self, DebugText};
@@ -814,6 +814,11 @@ impl Bus {
     /// Advance one CPU's timers by `cpu_cycles` of its own clock, and the cartridge's word-ready
     /// timer with it: a word landing at `$04100010` is what starts the card's DMA channel.
     pub fn tick(&mut self, side: Side, cpu_cycles: u32) {
+        if cpu_cycles == 0 {
+            // Nothing to count: every part below is an accumulator, so a zero tick is a no-op.
+            // A step whose ARM7 target rounded to nothing otherwise paid for this call.
+            return;
+        }
         // Both CPUs' timers count at the ARM7's 33.513982 MHz, so the ARM9's 67 MHz cycles are
         // halved (GBATEK, *DS Timers*).
         let ticks = match side {
@@ -827,8 +832,12 @@ impl Bus {
             // otherwise lose half its time and the unit would run almost a third slow.
             let total = cpu_cycles + self.sound_odd;
             self.sound_odd = total & 1;
-            let sound_ticks = total / 2;
-            self.with_sound(|spu, mem| spu.tick(mem, sound_ticks));
+            // One add per instruction; the mix runs only when a sample is due (every 512 clocks),
+            // which keeps the whole sound unit off the per-instruction path.
+            self.spu.add(total / 2);
+            if self.spu.due() {
+                self.with_sound(|spu, mem| spu.mix(mem));
+            }
         }
         let flags = self.timers[side.index()].tick(ticks);
         if flags != 0 {
@@ -963,20 +972,11 @@ impl Bus {
         self.text.take()
     }
 
-    /// The message opcode: `mov r12,r12` followed by a branch over a `'dd'` block of ASCII.
-    fn check_message(&mut self, cpu: &Cpu) {
-        let pc = cpu.r[15];
-        let (opcode, message_at) = if cpu.thumb() {
-            (u32::from(self.read16(pc)), pc + 4)
-        } else {
-            (self.read32(pc), pc + 8)
-        };
-        let marker = if cpu.thumb() { 0x46E4 } else { 0xE1A0_C00C };
-        if opcode != marker {
-            return;
-        }
-        let text = debug_text::message(|at| self.read16(at), message_at);
-        if let Some(text) = text {
+    /// The message opcode: `mov r12,r12` followed by a branch over a `'dd'` block of ASCII. The
+    /// fetch notices the marker (one compare on the word it already read) and calls this with the
+    /// address of the branch: no second read of the instruction.
+    fn message(&mut self, message_at: u32) {
+        if let Some(text) = debug_text::message(|at| self.read16(at), message_at) {
             self.text.push_str(&text);
         }
     }
@@ -1125,11 +1125,43 @@ impl ArmBus for Bus {
     }
 
     fn fetch16(&mut self, addr: u32) -> u16 {
-        self.read16(addr)
+        // Instruction fetch: main RAM is nine tenths of it, so it is answered here without the
+        // region chain (`shortcut: anything outside main RAM falls back to `region_read``).
+        let offset = addr.wrapping_sub(MAIN_RAM_BASE);
+        let value = if offset < MAIN_RAM_WINDOW {
+            let index = offset as usize & (MAIN_RAM_BYTES - 1);
+            let low = self.ram[index];
+            let high = self.ram[(index + 1) & (MAIN_RAM_BYTES - 1)];
+            u16::from_le_bytes([low, high])
+        } else {
+            self.region_read(addr, 2).unwrap_or(0) as u16
+        };
+        // `mov r12,r12`: Thumb's message opcode, which the decoder would execute as a no-op.
+        if value == 0x46E4 {
+            self.message(addr + 4);
+        }
+        value
     }
 
     fn fetch32(&mut self, addr: u32) -> u32 {
-        self.read32(addr)
+        let offset = addr.wrapping_sub(MAIN_RAM_BASE);
+        let value = if offset < MAIN_RAM_WINDOW {
+            let index = offset as usize & (MAIN_RAM_BYTES - 1);
+            let mask = MAIN_RAM_BYTES - 1;
+            u32::from_le_bytes([
+                self.ram[index],
+                self.ram[(index + 1) & mask],
+                self.ram[(index + 2) & mask],
+                self.ram[(index + 3) & mask],
+            ])
+        } else {
+            self.region_read(addr, 4).unwrap_or(0)
+        };
+        // `mov r12,r12`: ARM's message opcode, the same instruction as a word.
+        if value == 0xE1A0_C00C {
+            self.message(addr + 8);
+        }
+        value
     }
 
     fn irq_pending(&self) -> bool {
@@ -1142,10 +1174,6 @@ impl ArmBus for Bus {
 
     fn take_halt_request(&mut self) -> bool {
         std::mem::take(&mut self.halt_request)
-    }
-
-    fn begin_instruction(&mut self, cpu: &Cpu) {
-        self.check_message(cpu);
     }
 }
 

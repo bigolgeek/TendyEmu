@@ -523,7 +523,26 @@ impl Spu {
     /// Move the sound unit by `clocks` system clocks, mixing an output sample every
     /// [`SAMPLE_CLOCKS`].
     pub fn tick(&mut self, mem: &mut SoundMem, clocks: u32) {
+        self.add(clocks);
+        self.mix(mem);
+    }
+
+    /// Add `clocks` system clocks to the counter, without mixing. The machine's per-instruction
+    /// path adds here and only calls [`Spu::mix`] once [`Spu::due`], so a whole frame of
+    /// instructions costs one add and one compare per step.
+    #[inline]
+    pub fn add(&mut self, clocks: u32) {
         self.clock = self.clock.wrapping_add(clocks);
+    }
+
+    /// True when a sample's worth of clocks has accumulated.
+    #[inline]
+    pub fn due(&self) -> bool {
+        self.clock >= SAMPLE_CLOCKS
+    }
+
+    /// Mix every sample the counter owes.
+    pub fn mix(&mut self, mem: &mut SoundMem) {
         while self.clock >= SAMPLE_CLOCKS {
             self.clock -= SAMPLE_CLOCKS;
             self.run_sample(mem);

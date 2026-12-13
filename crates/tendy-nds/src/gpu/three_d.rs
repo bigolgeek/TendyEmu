@@ -446,6 +446,9 @@ impl ThreeD {
     /// batch of up to sixteen commands runs per call, as NooDS schedules them; the loop keeps
     /// batching while more is ready, because one instruction is many cycles.
     pub fn pump(&mut self) -> Request {
+        if !self.pending() {
+            return Request::default();
+        }
         let mut ran = false;
         while !self.halted && self.runnable() {
             self.run_batch();
@@ -622,6 +625,13 @@ impl ThreeD {
             Some(entry) => self.fifo.len() >= param_count(entry.command).max(1),
             None => false,
         }
+    }
+
+    /// True when [`ThreeD::pump`] has a batch it could run: the caller's per-instruction fast
+    /// path, so a machine that queued no geometry pays one compare rather than a call.
+    #[inline]
+    pub fn pending(&self) -> bool {
+        !self.halted && self.runnable()
     }
 
     /// One batch: sixteen commands at most, stopping early when the next one is incomplete.

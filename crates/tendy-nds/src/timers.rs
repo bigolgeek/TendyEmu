@@ -147,7 +147,15 @@ impl Timers {
 
     /// Advance every running timer `ticks` clock cycles, returning the `IF` bits of the overflows
     /// that asked for an interrupt.
+    #[inline]
     pub fn tick(&mut self, ticks: u32) -> u32 {
+        if (self.t[0].control | self.t[1].control | self.t[2].control | self.t[3].control) & START
+            == 0
+        {
+            // shortcut: every timer stopped, which is most of a frame's instructions; the loop
+            // below costs a call's worth of prologue for a machine that has nothing to count.
+            return 0;
+        }
         // How many times each timer is told to count this tick. A cascaded timer is told the
         // number of times the one below it overflowed, which is why this is computed in order.
         let mut increments = [0u32; TIMER_COUNT];

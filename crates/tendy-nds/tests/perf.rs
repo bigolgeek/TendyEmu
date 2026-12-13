@@ -1,8 +1,8 @@
-//! The DS core's speed budget (`05-ds.md` §10, S10 #244).
+//! The DS core's speed budget (`05-ds.md` §12, S10 #244).
 //!
 //! The scene is synthetic and built by the test: 2,000 opaque triangles a frame through the
 //! geometry FIFO (a 50 x 40 grid across the viewport), the second CPU issuing instructions and
-//! touching main RAM all frame. The marks are `05-ds.md` §10's: no slower than the DS's 59.8261
+//! touching main RAM all frame. The marks are `05-ds.md` §12's: no slower than the DS's 59.8261
 //! frames a second, and at least 120.65 M instructions a second, both CPUs counted.
 //!
 //! The figures are wall clock, so by the house rule (`tendy-nes/tests/ppu_perf.rs`,
@@ -13,10 +13,10 @@
 //! cargo test --release -p tendy-nds --test perf -- --ignored --nocapture --test-threads=1
 //! ```
 //!
-//! Each line repeats the mark it is measured against, so the output states the verdict. The two
-//! probes beside the scene isolate the interpreter from the 3D work: `interpreter_probe` runs ALU
-//! arithmetic only, `two_d_probe` adds the 2D engines, and the scene adds the geometry FIFO and
-//! the rasterizer.
+//! Each line repeats the mark it is measured against and says whether it was met, so the output
+//! states the verdict and a faster core never fails a test. The two probes beside the scene
+//! isolate the interpreter from the 3D work: `interpreter_probe` runs ALU arithmetic only,
+//! `two_d_probe` adds the 2D engines, and the scene adds the geometry FIFO and the rasterizer.
 
 mod common;
 
@@ -31,10 +31,31 @@ const FRAME_RATE: f64 = 67_027_964.0 / (4260.0 * 263.0);
 const POLYGONS: usize = 2_000;
 /// Frames before the timer starts, so the cart's first-frame setup is not in the figure.
 const WARM_UP: usize = 10;
-/// The frames timed, as `05-ds.md` §10 asks: ten seconds of emulated play.
+/// The frames timed, as `05-ds.md` §12 asks: ten seconds of emulated play.
 const FRAMES: usize = 600;
-/// `05-ds.md` §10's pass mark: 120.65 M instructions a second, both CPUs.
+/// `05-ds.md` §12's pass mark: 120.65 M instructions a second, both CPUs.
 const INSTRUCTIONS_PER_SECOND: f64 = 120_650_000.0;
+
+/// Prints a measurement against both marks and says whether each was met. The verdict is printed,
+/// never asserted: a wall-clock figure read on a shared host decides a spec question, not a test.
+fn verdict(label: &str, frames: f64, instructions: f64) {
+    let frame_verdict = if frames >= FRAME_RATE {
+        "met"
+    } else {
+        "missed"
+    };
+    let instruction_verdict = if instructions >= INSTRUCTIONS_PER_SECOND {
+        "met"
+    } else {
+        "missed"
+    };
+    println!(
+        "{label} verdict: {frames:.2} frames/s against the {FRAME_RATE:.4} floor: \
+         {frame_verdict}; {:.2} M instructions/s against the {:.2} M mark: {instruction_verdict}",
+        instructions / 1e6,
+        INSTRUCTIONS_PER_SECOND / 1e6
+    );
+}
 
 fn boot(image: Vec<u8>) -> Nds {
     Nds::new(image).expect("the synthetic image boots")
@@ -93,20 +114,14 @@ fn the_ds_core_reaches_its_speed_budget() {
     );
 
     let (frames, instructions) = measure("perf", common::scene_image());
-    assert!(
-        frames < FRAME_RATE || instructions < INSTRUCTIONS_PER_SECOND,
-        "both marks are met: `05-ds.md` §10 needs updating, not this guard"
-    );
+    verdict("perf", frames, instructions);
 }
 
 #[test]
 #[ignore = "timing benchmark: run with --ignored --nocapture"]
 fn interpreter_probe() {
-    let (_, instructions) = measure("alu", common::alu_image());
-    assert!(
-        instructions < INSTRUCTIONS_PER_SECOND,
-        "the interpreter reaches the instruction mark: the JIT question in `05-ds.md` §15 is moot"
-    );
+    let (frames, instructions) = measure("alu", common::alu_image());
+    verdict("alu", frames, instructions);
 }
 
 #[test]

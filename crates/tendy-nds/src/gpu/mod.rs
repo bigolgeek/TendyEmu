@@ -654,6 +654,13 @@ impl Gpu {
         self.three_d.pump()
     }
 
+    /// True when the geometry engine has a batch ready: the machine's per-instruction test, so a
+    /// frame that queued no geometry skips the pump call.
+    #[inline]
+    pub fn geometry_pending(&self) -> bool {
+        self.three_d.pending()
+    }
+
     /// V-Blank: the geometry engine's finished frame becomes the one the rasterizer draws.
     pub fn swap_3d(&mut self) {
         self.three_d.swap_buffers();
