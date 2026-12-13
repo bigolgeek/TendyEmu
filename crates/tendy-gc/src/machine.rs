@@ -24,6 +24,19 @@ use tendy_core::{
 use wgpu::{Device, Queue};
 
 use crate::boot;
+use crate::memcard::{self, CardSize};
+
+/// The console's clock in OSTime ticks: 40.5 million a second from 2000-01-01. A card formatted on
+/// first use carries it as its format time, so two cards made apart differ; a host clock before
+/// 2000 reads as zero rather than wrapping.
+fn now_ostime() -> u64 {
+    const TICKS_PER_SECOND: u64 = 40_500_000;
+    const UNIX_2000: u64 = 946_684_800;
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|since| since.as_secs().saturating_sub(UNIX_2000) * TICKS_PER_SECOND)
+        .unwrap_or(0)
+}
 
 /// The EFB's maximum: 640x528 (`06-gamecube.md` §3). `frame()` is always this size; the VI's
 /// 480 active lines sit inside it. The fit and aspect (`Picture::GAMECUBE`) belong to S8.
@@ -191,6 +204,30 @@ impl GcMachine {
         Some(raw)
     }
 
+    /// Puts a card image in a slot exactly as given: the flash is the card, so a power cycle puts
+    /// the game's own bytes back rather than re-formatting them over the player's saves.
+    fn attach_card(&mut self, slot: u8, image: &[u8]) -> Result<bool, String> {
+        let Some(size) = CardSize::from_bytes(image.len()) else {
+            return Err(format!(
+                "refused: a memory card is 512 KiB, 2 MiB or 8 MiB, not {} bytes",
+                image.len()
+            ));
+        };
+        if slot > 1 {
+            return Err("refused: the GameCube has two card slots, A and B".to_string());
+        }
+        let channel = usize::from(slot);
+        self.core
+            .emu
+            .insert_memory_card(channel, None, u32::try_from(size.blocks()).unwrap());
+        Ok(self
+            .core
+            .emu
+            .exi
+            .memcard_mut(channel)
+            .is_some_and(|card| card.load_image(image)))
+    }
+
     /// Reads the last finished picture back off the GPU and fits it into the 640x528 canvas.
     ///
     /// The fit is nearest-neighbour and centred, so a 480-line NTSC picture sits with black bars
@@ -233,16 +270,25 @@ impl Machine for GcMachine {
     }
 
     fn cart_storage(&self) -> String {
-        // `§6` row 14: one disc, no card until S5 attaches one and this learns to count to two.
-        "Disc, no card".to_string()
+        // `§6` row 14: the disc and how many card slots hold one. A slot with no image is an open
+        // slot, which is what a machine starts with until the app loads its file.
+        match [0u8, 1]
+            .into_iter()
+            .filter(|&slot| self.core.emu.exi.memcard(usize::from(slot)).is_some())
+            .count()
+        {
+            0 => "Disc, no card".to_string(),
+            1 => "Disc + one card".to_string(),
+            _ => "Disc + two cards".to_string(),
+        }
     }
 
     fn capabilities(&self) -> Capabilities {
-        // Rumble and memory cards join with S6 and S5; reporting them now would light up menu
-        // rows that do nothing.
+        // Rumble joins with S6; reporting it now would light up a menu row that does nothing.
         Capabilities::NONE
             .with(Capability::AnalogStick)
             .with(Capability::FourPlayers)
+            .with(Capability::MemoryCard)
     }
 
     fn run_frame(&mut self) -> u32 {
@@ -279,6 +325,8 @@ impl Machine for GcMachine {
     }
 
     fn reset(&mut self) {
+        // The cards are flash, not RAM: a power cycle keeps whatever the game saved.
+        let cards = [self.memory_card(0), self.memory_card(1)];
         // Power-cycle: the image is read again and the executable boots from scratch. The GPU
         // device is kept — only the core and its renderer are rebuilt.
         let fresh = match &self.source {
@@ -293,6 +341,11 @@ impl Machine for GcMachine {
         };
         if let Some((core, disc)) = fresh {
             self.core = core;
+            for (index, image) in cards.into_iter().enumerate() {
+                if let Some(image) = image {
+                    self.attach_card(u8::try_from(index).unwrap(), &image).ok();
+                }
+            }
             self.frames = 0;
             self.checksum = 0;
             self.picture.fill(0);
@@ -363,12 +416,54 @@ impl Machine for GcMachine {
     }
 
     fn battery_body(&self) -> Option<Vec<u8>> {
-        // No battery-backed cartridge; the console's SRAM is S5's.
+        // No battery-backed cartridge. The saves are the cards: `memory_card`/`load_memory_card`,
+        // one `.raw` file per slot, and the console's own SRAM is not part of v1's save set.
         None
     }
 
     fn load_battery_body(&mut self, _bytes: &[u8], _now_ms: u64) -> Result<bool, String> {
         Ok(false)
+    }
+
+    fn memory_card(&self, slot: u8) -> Option<Vec<u8>> {
+        // `§6` row 5: the app owns the files, so what it reads at power-off is the flash the game
+        // has been writing through EXI — never a copy kept alongside it.
+        Some(
+            self.core
+                .emu
+                .exi
+                .memcard(usize::from(slot))?
+                .image()
+                .to_vec(),
+        )
+    }
+
+    fn load_memory_card(&mut self, slot: u8, bytes: &[u8]) -> Result<bool, String> {
+        if slot > 1 {
+            return Err("refused: the GameCube has two card slots, A and B".to_string());
+        }
+        // First use: the app has no file yet, so the card is formatted here and the image it saves
+        // is the formatted one. A blank file is the same case — room was made, nothing written.
+        if bytes.is_empty() {
+            let image = memcard::format(CardSize::FIRST_USE, now_ostime());
+            return self.attach_card(slot, &image);
+        }
+        let Some(size) = CardSize::from_bytes(bytes.len()) else {
+            return Err(format!(
+                "refused: a memory card is 512 KiB, 2 MiB or 8 MiB, not {} bytes",
+                bytes.len()
+            ));
+        };
+        if memcard::is_blank(bytes) {
+            let image = memcard::format(size, now_ostime());
+            return self.attach_card(slot, &image);
+        }
+        if !memcard::is_formatted(bytes) {
+            return Err(
+                "refused: these bytes are not a formatted GameCube memory card".to_string(),
+            );
+        }
+        self.attach_card(slot, bytes)
     }
 
     fn save_state(&mut self) -> Vec<u8> {
@@ -910,6 +1005,149 @@ mod tests {
             machine.core.emu.gekko.pc, pc,
             "a refusal leaves the machine as it was"
         );
+    }
+
+    /// `06-gamecube.md` §8, S5: a blank 512 KiB card formats on first use, takes a save, and the
+    /// same bytes come back from a machine that loads them — and from one that power-cycles.
+    #[test]
+    fn memory_card_round_trips() {
+        let mut machine = synthetic(&synth::boot_program(), &[]);
+        assert!(
+            machine.memory_card(0).is_none(),
+            "a machine starts with no card"
+        );
+        assert_eq!(machine.cart_storage(), "Disc, no card");
+
+        // First use: the app has no file, so the core formats the smallest card and hands the
+        // formatted image back — that image is the file the app writes.
+        assert!(machine.load_memory_card(0, &[]).expect("first use formats"));
+        let image = machine.memory_card(0).expect("slot A holds a card");
+        assert_eq!(image.len(), 512 * 1024);
+        assert!(
+            memcard::is_formatted(&image),
+            "the image is a formatted card"
+        );
+        assert_eq!(machine.cart_storage(), "Disc + one card");
+        assert!(machine.capabilities().has(Capability::MemoryCard));
+
+        // The card takes a save: the entry, the chain and the blocks a game's own save routine
+        // writes. This is the one test-only step — the console lays it down through EXI.
+        let mut saved = image.clone();
+        let payload: Vec<u8> = (0..3 * memcard::BLOCK).map(|i| (i % 251) as u8).collect();
+        memcard::add_save(&mut saved, *b"GS5E", *b"01", "tendy_save", &payload);
+        assert!(
+            machine
+                .load_memory_card(0, &saved)
+                .expect("a formatted card loads")
+        );
+
+        // A new machine, the app handing it the file: the same bytes, byte for byte.
+        let mut reloaded = synthetic(&synth::boot_program(), &[]);
+        assert!(reloaded.load_memory_card(0, &saved).expect("reload"));
+        assert_eq!(
+            reloaded.memory_card(0).as_deref(),
+            Some(&saved[..]),
+            "the same bytes came back"
+        );
+        let saves = memcard::saves(&reloaded.memory_card(0).unwrap()).expect("the directory reads");
+        assert_eq!(saves.len(), 1);
+        assert_eq!(saves[0].name(), "tendy_save");
+        assert_eq!(saves[0].data(), &payload[..], "the save's data came back");
+
+        // A power cycle is not a power loss: the card is flash, so it survives the reset.
+        reloaded.reset();
+        assert_eq!(reloaded.memory_card(0).as_deref(), Some(&saved[..]));
+    }
+
+    /// `06-gamecube.md` §8, S5: slot A and slot B hold different images — different sizes,
+    /// different saves — and writing one leaves the other alone.
+    #[test]
+    fn two_cards_are_independent() {
+        let mut machine = synthetic(&synth::boot_program(), &[]);
+        let mut slot_a = memcard::format(memcard::CardSize::Blocks59, 0);
+        memcard::add_save(
+            &mut slot_a,
+            *b"GS5A",
+            *b"01",
+            "save_a",
+            &[0x11; memcard::BLOCK],
+        );
+        let mut slot_b = memcard::format(memcard::CardSize::Blocks251, 0);
+        memcard::add_save(
+            &mut slot_b,
+            *b"GS5B",
+            *b"02",
+            "save_b",
+            &[0x22; 2 * memcard::BLOCK],
+        );
+
+        assert!(machine.load_memory_card(0, &slot_a).expect("slot A"));
+        assert!(machine.load_memory_card(1, &slot_b).expect("slot B"));
+        assert_eq!(machine.memory_card(0).as_deref(), Some(&slot_a[..]));
+        assert_eq!(machine.memory_card(1).as_deref(), Some(&slot_b[..]));
+        assert_eq!(machine.cart_storage(), "Disc + two cards");
+
+        let names = |image: Vec<u8>| memcard::saves(&image).unwrap()[0].name();
+        assert_eq!(names(machine.memory_card(0).unwrap()), "save_a");
+        assert_eq!(names(machine.memory_card(1).unwrap()), "save_b");
+        assert_ne!(machine.memory_card(0), machine.memory_card(1));
+
+        // Replacing slot A's image is not a write to slot B.
+        let fresh = memcard::format(memcard::CardSize::Blocks59, 1);
+        assert!(machine.load_memory_card(0, &fresh).expect("slot A again"));
+        assert_eq!(machine.memory_card(0).as_deref(), Some(&fresh[..]));
+        assert_eq!(
+            machine.memory_card(1).as_deref(),
+            Some(&slot_b[..]),
+            "slot B untouched"
+        );
+    }
+
+    /// The card the machine reports is the card the core is running: a page programmed through the
+    /// flash protocol comes straight back from `memory_card`, which is what makes the app's file a
+    /// save rather than a snapshot of a card the game never touched.
+    #[test]
+    fn a_page_written_through_exi_is_in_the_image() {
+        use gecko::flipper::exi::device::ExiDevice;
+
+        let mut machine = synthetic(&synth::boot_program(), &[]);
+        assert!(machine.load_memory_card(0, &[]).expect("first use formats"));
+        let before = machine.memory_card(0).unwrap();
+
+        // PageProgram: the five command bytes a card driver sends, a page of data, then deselect —
+        // which is when the chip writes. The address is the first byte of block 5, where data
+        // starts.
+        let at = memcard::SYSTEM_BLOCKS * memcard::BLOCK;
+        let page: Vec<u8> = (0..0x80u8).map(|i| i ^ 0x5A).collect();
+        let mut stream = vec![
+            0xF2,
+            (at >> 17) as u8,
+            (at >> 9) as u8,
+            ((at >> 7) & 3) as u8,
+            (at & 0x7F) as u8,
+        ];
+        stream.extend_from_slice(&page);
+        {
+            let card = machine
+                .core
+                .emu
+                .exi
+                .memcard_mut(0)
+                .expect("the card is attached");
+            card.on_select();
+            for byte in &mut stream {
+                card.transfer_byte(byte);
+            }
+            card.on_deselect();
+        }
+
+        let after = machine.memory_card(0).unwrap();
+        assert_eq!(
+            &after[at..at + page.len()],
+            &page[..],
+            "the page is in the image"
+        );
+        assert_ne!(after, before, "the card changed");
     }
 
     /// `§6` row 12: a blob over 64 MiB is refused before it is allocated.
