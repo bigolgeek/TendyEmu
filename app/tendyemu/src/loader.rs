@@ -231,11 +231,43 @@ pub fn streamed(path: &Path) -> Option<SystemKind> {
     tendy_detect::streamed_disc(&head[..got])
 }
 
+/// The IPL the `[gc] boot_menu` row asks for, or `None` for a direct boot (`06-gamecube.md` §11 S9).
+///
+/// The file is the user's own dump in the app's `gc/` folder; nothing here supplies one, and asking
+/// for the menu without it is `§2`'s line, word for word (`firmware::IPL_REFUSAL`). `None` paths
+/// means no settings file was given — a caller outside the app — so no menu is asked for.
+fn gamecube_boot_ipl(paths: Option<&crate::paths::Paths>) -> Result<Option<Vec<u8>>, String> {
+    let Some(paths) = paths else {
+        return Ok(None);
+    };
+    let config = crate::config::load(paths).config;
+    if config.value(SystemKind::Gc, "boot_menu") != Some("true") {
+        return Ok(None);
+    }
+    let file = crate::firmware::gamecube_ipl(paths)?;
+    let bytes = std::fs::read(&file)
+        .map_err(|why| refused(format!("cannot read the GameCube IPL file: {why}")))?;
+    Ok(Some(bytes))
+}
+
 /// Builds the machine for a system whose core reads its own file. Today that is the GameCube core
 /// on a disc image: the core's reader takes the file block by block, so the image is never resident.
-pub fn build_streamed(system: SystemKind, path: &Path) -> Result<Box<dyn Machine>, String> {
+///
+/// `paths` is where the `[gc] boot_menu` row and the IPL it wants are read from (`§11 S9`); the
+/// disc is otherwise booted directly, from its own executable.
+pub fn build_streamed(
+    system: SystemKind,
+    path: &Path,
+    paths: Option<&crate::paths::Paths>,
+) -> Result<Box<dyn Machine>, String> {
     match system {
-        SystemKind::Gc => Ok(Box::new(tendy_gc::GcMachine::open(path).map_err(refused)?)),
+        SystemKind::Gc => {
+            let machine = match gamecube_boot_ipl(paths)? {
+                Some(ipl) => tendy_gc::GcMachine::open_with_ipl(path, &ipl),
+                None => tendy_gc::GcMachine::open(path),
+            };
+            Ok(Box::new(machine.map_err(refused)?))
+        }
         // `streamed` names only systems whose core can read a file; a new one adds its arm here.
         other => Err(refused(format!(
             "{} cannot be opened from disk",
@@ -574,8 +606,14 @@ pub fn build_with(
         SystemKind::Gc => {
             // §2: a raw image and an RVZ container both parse in the core's reader; anything it
             // cannot open is one refusal line in the core's own words. S4 streams the disc and S5
-            // adds the memory cards; neither changes this arm.
-            Box::new(tendy_gc::GcMachine::new(rom).map_err(refused)?)
+            // adds the memory cards; neither changes this arm. The `[gc] boot_menu` row boots the
+            // user's IPL instead of the disc's executable (`§11 S9`), and the ask without a file is
+            // §2's refusal.
+            let machine = match gamecube_boot_ipl(sources.paths)? {
+                Some(ipl) => tendy_gc::GcMachine::with_ipl(rom, &ipl, tendy_gc::Cpu::default()),
+                None => tendy_gc::GcMachine::new(rom),
+            };
+            Box::new(machine.map_err(refused)?)
         }
     };
     Ok(Built { machine, notice })
@@ -1323,11 +1361,57 @@ mod tests {
         std::fs::write(&path, &disc).expect("the disc file");
 
         assert_eq!(streamed(&path), Some(SystemKind::Gc));
-        let mut machine = build_streamed(SystemKind::Gc, &path).expect("the disc opens");
+        let mut machine = build_streamed(SystemKind::Gc, &path, None).expect("the disc opens");
         assert_eq!(machine.kind(), SystemKind::Gc);
         assert_eq!(machine.cart_identity().title, "GSPE01");
         assert_eq!(machine.cart_identity().crc32, tendy_core::crc32(&disc));
         assert_eq!(machine.frame().width, 640);
+
+        drop(machine);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// `06-gamecube.md` §11 S9, §2: the boot menu asked for without the IPL file is one refusal
+    /// line — the one `firmware.rs` and `00-foundation.md` §5.1 print, word for word.
+    #[test]
+    fn refuses_ipl_boot_without_ipl() {
+        let paths = nes_paths("gc-boot-menu-refused", "[gc]\nboot_menu = true\n");
+        let path = std::env::temp_dir().join(format!(
+            "tendyemu-gc-ipl-refused-{}.iso",
+            std::process::id()
+        ));
+        std::fs::write(&path, synthetic_disc()).expect("the disc file");
+
+        let why = build_streamed(SystemKind::Gc, &path, Some(&paths))
+            .err()
+            .expect("the boot menu without an IPL is refused");
+        assert_eq!(why, crate::firmware::IPL_REFUSAL);
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// `06-gamecube.md` §11 S9: with the user's own IPL in `gc/ipl.bin` and the row on, the disc
+    /// opens into the boot menu rather than its own executable. The IPL here is hand-built bytes.
+    #[test]
+    fn the_boot_menu_opens_with_the_supplied_ipl() {
+        let paths = nes_paths("gc-boot-menu-open", "[gc]\nboot_menu = true\n");
+        let ipl = paths
+            .system_dir(SystemKind::Gc)
+            .join(crate::firmware::IPL_FILE);
+        std::fs::create_dir_all(ipl.parent().expect("the gc folder")).expect("the gc folder");
+        // A reset vector, then `b .`: enough for the core to start and stay put.
+        let mut bytes = vec![0u8; 0x100];
+        bytes.extend_from_slice(&0x4800_0000u32.to_be_bytes());
+        std::fs::write(&ipl, bytes).expect("the IPL file");
+
+        let path =
+            std::env::temp_dir().join(format!("tendyemu-gc-ipl-open-{}.iso", std::process::id()));
+        std::fs::write(&path, synthetic_disc()).expect("the disc file");
+
+        let machine =
+            build_streamed(SystemKind::Gc, &path, Some(&paths)).expect("the IPL opens the disc");
+        assert_eq!(machine.kind(), SystemKind::Gc);
+        assert_eq!(machine.cart_identity().title, "GSPE01");
 
         drop(machine);
         let _ = std::fs::remove_file(&path);

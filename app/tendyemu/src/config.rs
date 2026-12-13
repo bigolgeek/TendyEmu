@@ -365,6 +365,11 @@ const DS_KEYS: &[Spec] = &[
     spec("state_slot", Kind::Int, "1"),
 ];
 
+/// `[gc]`: the GameCube's settings (`06-gamecube.md` §11). `boot_menu` is the ask `§2`'s IPL row
+/// refuses without a file: on, the console boots the IPL the user dropped in `gc/ipl.bin`; off,
+/// the disc boots from its own executable.
+const GC_KEYS: &[Spec] = &[spec("boot_menu", Kind::Bool, "false")];
+
 /// The pass-through families of the nes mixer and CRT settings: numbers, names or pairs this layer
 /// does not interpret, kept as written for the nes rows (#26).
 const NES_RAW_PREFIXES: [&str; 3] = ["gain_", "pan_", "eq_"];
@@ -395,6 +400,7 @@ fn system_keys(section: &str) -> &'static [Spec] {
         "vb" => VB_KEYS,
         "pm" => PM_KEYS,
         "ds" => DS_KEYS,
+        "gc" => GC_KEYS,
         _ => &[],
     }
 }

@@ -49,6 +49,10 @@ pub enum Row {
     NesSeed,
     NesOverclock,
     Firmware,
+    /// The GameCube's boot menu (`06-gamecube.md` §11 S9): on, the console boots the IPL the user
+    /// dropped in `gc/ipl.bin`; off, the disc boots from its own executable. Asking for it without
+    /// that file is `§2`'s refusal, word for word.
+    GcBootMenu,
     /// The one switch for every per-game override (#100).
     PerGame,
     /// The bar's optional frame time and drop count (#152).
@@ -72,7 +76,7 @@ pub enum Row {
 }
 
 /// The rows in drawer order.
-pub const ALL: [Row; 35] = [
+pub const ALL: [Row; 36] = [
     Row::StatusBar,
     Row::Rewind,
     Row::Console,
@@ -93,6 +97,7 @@ pub const ALL: [Row; 35] = [
     Row::NesPc10Board,
     Row::NesPc10Mirroring,
     Row::Firmware,
+    Row::GcBootMenu,
     Row::PerGame,
     Row::FrameTime,
     Row::NesFourScore,
@@ -133,6 +138,7 @@ pub fn key(row: Row) -> &'static str {
         Row::NesPc10Board => "pc10_board",
         Row::NesPc10Mirroring => "pc10_mirroring",
         Row::Firmware => "firmware",
+        Row::GcBootMenu => "boot_menu",
         Row::PerGame => "per_game",
         Row::FrameTime => "bar_frame_time",
         Row::NesFourScore => "four_score",
@@ -167,6 +173,7 @@ pub fn label(row: Row) -> &'static str {
         Row::NesPc10Board => "Arcade board",
         Row::NesPc10Mirroring => "Arcade nametables",
         Row::Firmware => "Firmware",
+        Row::GcBootMenu => "Boot menu",
         Row::PerGame => "Per-game settings",
         Row::FrameTime => "Frame time",
         Row::NesFourScore => "Four Score",
@@ -209,6 +216,7 @@ fn desc(row: Row) -> &'static str {
         Row::NesPc10Board => "The board of a header-less PlayChoice-10 set",
         Row::NesPc10Mirroring => "The nametable mirroring of a header-less PlayChoice-10 set",
         Row::Firmware => "The coprocessor dump a chip cartridge runs",
+        Row::GcBootMenu => "The IPL boot menu, from the ipl.bin in your GameCube folder",
         Row::PerGame => "Use each game's own settings file",
         Row::FrameTime => "Milliseconds a frame took and frames dropped, on the bar",
         Row::NesFourScore => "Read four pads on the console's two ports",
@@ -228,6 +236,7 @@ fn kind(row: Row) -> RowKind {
         | Row::NesRandomMapper
         | Row::NesDip(_)
         | Row::NesFourScore
+        | Row::GcBootMenu
         | Row::NesHistory => RowKind::Toggle,
         Row::Rewind
         | Row::Console
@@ -271,6 +280,7 @@ fn section(row: Row) -> &'static str {
         | Row::NesExpansion
         | Row::NesHistory => "nes",
         Row::Firmware => "snes",
+        Row::GcBootMenu => "gc",
     }
 }
 
@@ -298,6 +308,7 @@ fn system(row: Row) -> Option<SystemKind> {
         | Row::NesExpansion
         | Row::NesHistory => Some(SystemKind::Nes),
         Row::Firmware => Some(SystemKind::Snes),
+        Row::GcBootMenu => Some(SystemKind::Gc),
     }
 }
 
@@ -448,6 +459,10 @@ pub fn text(config: &Config, running: Option<SystemKind>, row: Row) -> String {
             _ => "Off".to_string(),
         },
         Row::NesHistory => match value.as_str() {
+            "true" => "On".to_string(),
+            _ => "Off".to_string(),
+        },
+        Row::GcBootMenu => match value.as_str() {
             "true" => "On".to_string(),
             _ => "Off".to_string(),
         },
@@ -632,6 +647,7 @@ pub fn apply(config: &mut Config, running: Option<SystemKind>, row: Row, act: Ro
         Row::NesPort(_) => next(&crate::nes::PORT_CHOICES, &current, "pad", direction),
         Row::NesExpansion => next(&crate::nes::EXPANSION_CHOICES, &current, "none", direction),
         Row::NesHistory => flipped(&current).to_string(),
+        Row::GcBootMenu => flipped(&current).to_string(),
         _ => return false,
     };
     let section = match row {
@@ -661,6 +677,7 @@ fn announced(row: Row) -> Option<&'static str> {
         Row::GnwModel => Some("the model applies when the dump is opened again"),
         Row::PmBios => Some("the BIOS applies when a game is opened again"),
         Row::DdIpl => Some("the IPL applies when a disk is opened again"),
+        Row::GcBootMenu => Some("the boot menu applies when a disc is opened again"),
         _ => None,
     }
 }
@@ -1080,5 +1097,24 @@ mod tests {
             )
             .collect();
         assert_eq!(seen, expected);
+    }
+
+    /// `06-gamecube.md` §11 S9: the boot menu is the GameCube's own row, it writes `[gc] boot_menu`,
+    /// and it reads back as on or off. Other systems never see it.
+    #[test]
+    fn the_boot_menu_row_is_the_gamecubes_and_writes_its_section() {
+        let mut config = Config::new();
+        let gc = Some(SystemKind::Gc);
+        assert!(visible(Row::GcBootMenu, gc, &config));
+        assert!(!visible(Row::GcBootMenu, Some(SystemKind::Gb), &config));
+        assert_eq!(text(&config, gc, Row::GcBootMenu), "Off");
+
+        assert!(apply(&mut config, gc, Row::GcBootMenu, RowAct::Activate));
+        assert_eq!(config.get("gc", "boot_menu"), Some("true"));
+        assert_eq!(text(&config, gc, Row::GcBootMenu), "On");
+
+        assert!(apply(&mut config, gc, Row::GcBootMenu, RowAct::Activate));
+        assert_eq!(config.get("gc", "boot_menu"), Some("false"));
+        assert_eq!(text(&config, gc, Row::GcBootMenu), "Off");
     }
 }

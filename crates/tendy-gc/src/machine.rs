@@ -101,8 +101,6 @@ pub struct GcMachine {
     disc: DiscInfo,
     crc32: u32,
     source: Source,
-    /// The IPL the boot menu asked for, kept so a reset boots it again; `None` is a direct boot.
-    ipl: Option<Vec<u8>>,
 }
 
 impl GcMachine {
@@ -123,13 +121,13 @@ impl GcMachine {
     /// The bytes are the user's own dump; nothing supplies one, and the IPL is never patched to
     /// skip the menu — the menu is the one thing the caller asked for.
     pub fn with_ipl(image: Vec<u8>, ipl: &[u8], cpu: Cpu) -> Result<Self, String> {
-        Self::with_boot(image, Some(ipl.to_vec()), cpu)
+        Self::with_boot(image, Some(ipl), cpu)
     }
 
-    fn with_boot(image: Vec<u8>, ipl: Option<Vec<u8>>, cpu: Cpu) -> Result<Self, String> {
+    fn with_boot(image: Vec<u8>, ipl: Option<&[u8]>, cpu: Cpu) -> Result<Self, String> {
         let (device, queue) = acquire()?;
         let crc32 = tendy_core::crc32(&image);
-        let (core, disc) = boot_core(image, cpu, ipl.as_deref(), &device, &queue)?;
+        let (core, disc) = boot_core(image, cpu, ipl, &device, &queue)?;
         Ok(Self::assemble(
             core,
             disc,
@@ -137,7 +135,6 @@ impl GcMachine {
             device,
             queue,
             cpu,
-            ipl,
             Source::Memory,
         ))
     }
@@ -160,16 +157,12 @@ impl GcMachine {
     /// [`Self::open`], booting the user's IPL instead of the disc's executable: the boot menu
     /// (`06-gamecube.md` §11 S9).
     pub fn open_with_ipl(path: &Path, ipl: &[u8]) -> Result<Self, String> {
-        Self::open_with_boot(path, Some(ipl.to_vec()), Cpu::default())
+        Self::open_with_boot(path, Some(ipl), Cpu::default())
     }
 
-    fn open_with_boot(
-        path: &Path,
-        ipl: Option<Vec<u8>>,
-        cpu: Cpu,
-    ) -> Result<Self, String> {
+    fn open_with_boot(path: &Path, ipl: Option<&[u8]>, cpu: Cpu) -> Result<Self, String> {
         let (device, queue) = acquire()?;
-        let (core, disc) = boot_file(path, cpu, ipl.as_deref(), &device, &queue)?;
+        let (core, disc) = boot_file(path, cpu, ipl, &device, &queue)?;
         let crc32 = crc32_file(path)?;
         Ok(Self::assemble(
             core,
@@ -178,7 +171,6 @@ impl GcMachine {
             device,
             queue,
             cpu,
-            ipl,
             Source::File(path.to_path_buf()),
         ))
     }
@@ -190,7 +182,6 @@ impl GcMachine {
         device: Device,
         queue: Queue,
         cpu: Cpu,
-        ipl: Option<Vec<u8>>,
         source: Source,
     ) -> Self {
         let (cycles_per_frame, frame_rate) = if disc.pal {
@@ -212,7 +203,6 @@ impl GcMachine {
             disc,
             crc32,
             source,
-            ipl,
         }
     }
 
@@ -313,29 +303,18 @@ impl Machine for GcMachine {
 
     fn reset(&mut self) {
         // Power-cycle: the image is read again and the executable boots from scratch. The GPU
-        // device is kept — only the core and its renderer are rebuilt.
+        // device is kept — only the core and its renderer are rebuilt. The IPL is whatever the ROM
+        // window holds: a boot-menu machine resets to it, a direct boot has none to boot.
+        let ipl = self.core.emu.mmio.ipl.clone();
+        let ipl = (!ipl.is_empty()).then_some(ipl);
         let fresh = match &self.source {
             // A streamed image is read from its file again, so nothing is ever held.
             Source::File(path) => {
                 let path = path.clone();
-                boot_file(
-                    &path,
-                    self.cpu,
-                    self.ipl.as_deref(),
-                    &self.device,
-                    &self.queue,
-                )
-                .ok()
+                boot_file(&path, self.cpu, ipl.as_deref(), &self.device, &self.queue).ok()
             }
             Source::Memory => self.raw_image().and_then(|raw| {
-                boot_core(
-                    raw,
-                    self.cpu,
-                    self.ipl.as_deref(),
-                    &self.device,
-                    &self.queue,
-                )
-                .ok()
+                boot_core(raw, self.cpu, ipl.as_deref(), &self.device, &self.queue).ok()
             }),
         };
         if let Some((core, disc)) = fresh {
@@ -898,8 +877,7 @@ mod tests {
             .expect("the boot menu builds on synthetic bytes");
 
         assert_eq!(
-            machine.core.emu.gekko.pc,
-            0xFFF0_0100,
+            machine.core.emu.gekko.pc, 0xFFF0_0100,
             "the IPL's reset vector, not the DOL's entry point"
         );
         assert_eq!(
@@ -942,11 +920,13 @@ mod tests {
         machine.reset();
 
         assert_eq!(
-            machine.core.emu.gekko.pc,
-            0xFFF0_0100,
+            machine.core.emu.gekko.pc, 0xFFF0_0100,
             "the reset lands on the IPL's reset vector"
         );
-        assert_eq!(machine.core.emu.mmio.ipl, ipl, "the user's IPL is booted again");
+        assert_eq!(
+            machine.core.emu.mmio.ipl, ipl,
+            "the user's IPL is booted again"
+        );
     }
 
     /// `06-gamecube.md` §8: a synthetic audio DMA drains 48,000 stereo frames per second of
