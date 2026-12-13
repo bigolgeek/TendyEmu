@@ -31,7 +31,7 @@ lands, and the six shipped binaries — FreeBIOS and five example ROMs — are l
 | 1 | Build the GameCube? | in, 4-6 months after a spike; out, saves the largest block | **in**, spike first; if S1 misses, ship eight systems |
 | 2 | One release or two? | one, 8-11 months; two, small systems in ~3 months, DS/GC after | **two**: the contract is proven early |
 | 3 | Port or clean-room? | port where a compatible core exists; clean-room for Sufami Turbo, Satellaview and 64DD containers | **port**, per SPEC principle 3, with notices |
-| 4 | DS JIT in v1? | interpreter, 15.5 weeks; JIT, +4-6 weeks and code-gen surface | **interpreter**; 120.65 M instr/s is the pass mark |
+| 4 | DS JIT in v1? | interpreter plus the S1c per-instruction path, 16.5 weeks; ARM9 JIT (S1b), +2 weeks and a code-gen surface, for at most ~1.3x on today's path | **interpreter plus S1c**; 120.65 M instr/s stays the pass mark, and S1b is re-decided on S1c's measured figure |
 | 5 | Virtual Boy default | anaglyph, side by side, one eye | **anaglyph**; side by side for capture |
 | 6 | Game & Watch breadth | six devices, 8-10 weeks; ten, +2-3 weeks | **six**, Donkey Kong included for the dual panel |
 
@@ -128,7 +128,7 @@ unit: weeks for VB/G&W/PM/DS, M/L for the GameCube, S for the add-ons.
 | GC.S11 | front end | GC.S3-GC.S10 | S | #256 |
 
 Totals as the files price them: add-ons 16 slices, all S; VB 12-15 weeks; G&W 8-10; Pokemon
-Mini 11-13; DS 15.5 (17.5 with DSi); GameCube four to six months if GC.S1 passes. Eight to
+Mini 11-13; DS 16.5 (18.5 with DSi); GameCube four to six months if GC.S1 passes. Eight to
 eleven months in one release, or about three and six in two.
 
 ## What the owner must approve
