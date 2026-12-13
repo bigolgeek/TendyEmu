@@ -1,0 +1,1 @@
+GameCube: a disc started directly now finds the console's boot information (disc ID, clocks, TV mode and file table) in low memory, so more of each game's start-up runs; the games still stop before gameplay.
