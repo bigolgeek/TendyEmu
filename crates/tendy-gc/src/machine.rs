@@ -48,11 +48,14 @@ const WII_MAGIC_AT: usize = 0x18;
 /// Which CPU backend a machine runs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Cpu {
-    /// The recompiler: the default, and the only path that reaches full speed (`§9`).
+    /// The recompiler: only built with the `gc-jit` feature, and the only path that reaches full
+    /// speed (`§9`).
+    #[cfg(feature = "gc-jit")]
     #[default]
     Jit,
-    /// The interpreter: the fallback, and what the synthetic tests use, because only it can be
-    /// stopped mid-frame.
+    /// The interpreter: the default while the recompiler's jitastic crates declare no licence
+    /// (`#258`), and what the synthetic tests use, because only it can be stopped mid-frame.
+    #[cfg_attr(not(feature = "gc-jit"), default)]
     Interpreter,
 }
 
@@ -104,7 +107,7 @@ impl GcMachine {
     /// Boots a disc image (raw `.iso`/`.gcm` or `.rvz`) through its own main executable. The image
     /// stays resident; [`Self::open`] streams it from the file instead.
     pub fn new(image: Vec<u8>) -> Result<Self, String> {
-        Self::with_cpu(image, Cpu::Jit)
+        Self::with_cpu(image, Cpu::default())
     }
 
     /// Boots with a chosen CPU backend. `Cpu::Interpreter` is what the tests use.
@@ -130,7 +133,7 @@ impl GcMachine {
     /// refusals here are `§2`'s lines with the file's name on them, and the bounds detection would
     /// have checked are checked here before the reader slices the file.
     pub fn open(path: &Path) -> Result<Self, String> {
-        Self::open_with_cpu(path, Cpu::Jit)
+        Self::open_with_cpu(path, Cpu::default())
     }
 
     /// [`Self::open`] with a chosen CPU backend.
@@ -248,6 +251,7 @@ impl Machine for GcMachine {
         match self.cpu {
             // A JIT frame runs to the core's own vsync: the recompiler has no per-instruction
             // hook, so the video interrupt is the only stop it offers.
+            #[cfg(feature = "gc-jit")]
             Cpu::Jit => self.core.emu.run_until_vsync(),
             // The same boundary the JIT uses: the core's own video interrupt. A disc that never
             // lets the video interface run would spin forever, so twice the frame budget is a
@@ -614,6 +618,7 @@ fn build_core(
     );
     let mut emu = GameCube::with_image(dol);
     emu.set_execution_mode(match cpu {
+        #[cfg(feature = "gc-jit")]
         Cpu::Jit => ExecutionMode::Jit,
         Cpu::Interpreter => ExecutionMode::Interpreter,
     });
