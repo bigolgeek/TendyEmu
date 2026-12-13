@@ -1161,6 +1161,64 @@ mod tests {
         );
     }
 
+    /// YAGCD, "Command Processor": the command processor reads the FIFO on its own, as fast as
+    /// the CPU fills it; the CPU's view of it is the read pointer and the read/write distance
+    /// registers. This core drains the FIFO on a timer, so a CPU that looked between two timer
+    /// ticks saw a read pointer and a distance that were up to a tick stale. The SDK saves those
+    /// two and writes them back after it records a display list (`GXSaveCPUFifo`, then
+    /// `GXSetCPUFifo`): a stale pair made the processor read the same 96 bytes again, half a
+    /// command out of step, and the draw-done wait behind it never ran.
+    #[test]
+    fn the_command_processor_has_caught_up_when_the_cpu_asks_how_much_is_left() {
+        const CP: u32 = 0xCC00_0000;
+        const GATHER_PIPE: u32 = 0xCC00_8000;
+        const PI_FIFO_BASE: u32 = 0xCC00_300C;
+        const PI_FIFO_END: u32 = 0xCC00_3010;
+        const PI_FIFO_WRITE_PTR: u32 = 0xCC00_3014;
+        const BASE: u32 = 0x0100_0000;
+        const END: u32 = BASE + 0x1_0000 - 32;
+
+        let mut machine = synthetic(&synth::boot_program(), &[]);
+        let emu = &mut machine.core.emu;
+        // Registers as the SDK's `GXInit` leaves them: a linked FIFO that the processor reads.
+        let pair = |emu: &mut gecko::gamecube::GameCube, low: u32, value: u32| {
+            emu.write_u16(CP + low, value as u16);
+            emu.write_u16(CP + low + 2, (value >> 16) as u16);
+        };
+        emu.write_u32(PI_FIFO_BASE, BASE);
+        emu.write_u32(PI_FIFO_END, END);
+        emu.write_u32(PI_FIFO_WRITE_PTR, BASE);
+        pair(emu, 0x20, BASE); // base
+        pair(emu, 0x24, END); // end
+        pair(emu, 0x30, 0); // read/write distance
+        pair(emu, 0x34, BASE); // write pointer
+        pair(emu, 0x38, BASE); // read pointer
+        emu.write_u16(CP + 2, 0b01_0001); // CP_CTRL: FIFO read enable, GP link enable
+
+        // Six "set the indirect mask" commands (BP register 0x0F, value 0) and two no-ops: one
+        // 32-byte burst, every word a complete command.
+        for _ in 0..6 {
+            emu.write_u8(GATHER_PIPE, 0x61);
+            emu.write_u32(GATHER_PIPE, 0x0F00_0000);
+        }
+        emu.write_u16(GATHER_PIPE, 0);
+
+        let read = |emu: &mut gecko::gamecube::GameCube, low: u32| {
+            u32::from(emu.read_u16(CP + low)) | (u32::from(emu.read_u16(CP + low + 2)) << 16)
+        };
+        assert_eq!(read(emu, 0x34), BASE + 32, "the burst reached the FIFO");
+        assert_eq!(
+            read(emu, 0x30),
+            0,
+            "nothing is left for the processor to read"
+        );
+        assert_eq!(
+            read(emu, 0x38),
+            BASE + 32,
+            "it has read up to the write pointer"
+        );
+    }
+
     /// A boot loader's last loop clears its own memory and leaves through the line it is
     /// running: the CPU keeps fetching from the instruction cache, which a store does not touch
     /// (only `icbi` and the HID0 flash-invalidate do). Line 1 here zeroes itself with `dcbz` and

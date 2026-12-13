@@ -1,0 +1,1 @@
+GameCube: the graphics command processor now catches up with what the game wrote before the game reads its pointers, as on the console; a disc that sat black at its first draw-done wait now carries on loading.
