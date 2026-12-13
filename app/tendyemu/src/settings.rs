@@ -315,8 +315,10 @@ fn system(row: Row) -> Option<SystemKind> {
 /// The systems that see the row: a shared row is on every menu, a system's row only on its own.
 fn systems(row: Row) -> crate::menu::Systems {
     // The 64DD's IPL is set before any disk can open, so its row is offered with no game running:
-    // `offered` keeps it to the 64DD and to an empty drawer (see `visible_with`).
-    if row == Row::DdIpl {
+    // `offered` keeps it to the 64DD and to an empty drawer (see `visible_with`). The GameCube's
+    // boot-menu row is here for the same reason: §2's refusal leaves nothing running, and the row
+    // is the only way back out of it.
+    if row == Row::DdIpl || row == Row::GcBootMenu {
         return crate::menu::Systems::ALL;
     }
     match system(row) {
@@ -371,6 +373,11 @@ fn visible_with(row: Row, running: Option<SystemKind>, config: &Config, cabinet:
     // is offered with no game running. Every other system's drawer still hides it, and a running
     // N64 game shows it like any N64 row.
     if row == Row::DdIpl && running.is_none() {
+        return true;
+    }
+    // §2's IPL refusal leaves nothing running, so the boot-menu row is offered with an empty
+    // drawer: without it the way out of the refusal would be a hand-edited `config.toml`.
+    if row == Row::GcBootMenu && running.is_none() {
         return true;
     }
     if !system(row).is_none_or(|system| running == Some(system)) {
@@ -1106,6 +1113,10 @@ mod tests {
         let mut config = Config::new();
         let gc = Some(SystemKind::Gc);
         assert!(visible(Row::GcBootMenu, gc, &config));
+        assert!(
+            visible(Row::GcBootMenu, None, &config),
+            "the way out of §2's refusal is reachable with nothing running"
+        );
         assert!(!visible(Row::GcBootMenu, Some(SystemKind::Gb), &config));
         assert_eq!(text(&config, gc, Row::GcBootMenu), "Off");
 
