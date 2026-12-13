@@ -36,6 +36,13 @@ pub const KEYS_FILTER: (&str, &[&str]) = ("Keys file", &["txt", "toml"]);
 /// The palette filter: a `.pal` table for the NES picture.
 pub const PALETTE_FILTER: (&str, &[&str]) = ("Palette", &["pal"]);
 
+/// The memory-card filter: one `.raw` card image, the format the app writes itself
+/// (`06-gamecube.md` §6 row 5).
+pub const MEMORY_CARD_FILTER: (&str, &[&str]) = ("Memory card", &["raw"]);
+
+/// The GameCube disc filter: the three extensions an image may carry (`00-foundation.md` §4).
+pub const DISC_FILTER: (&str, &[&str]) = ("GameCube disc", &["iso", "gcm", "rvz"]);
+
 /// The movie filter: one recorded input movie (#51).
 pub const MOVIE_FILTER: (&str, &[&str]) = ("Input movie", &[super::movie::EXTENSION]);
 
@@ -93,6 +100,16 @@ pub fn keys(start_dir: &Path) -> Option<PathBuf> {
 /// The palette dialog: a `.pal` colour table.
 pub fn palette(start_dir: &Path) -> Option<PathBuf> {
     dialog(start_dir, std::slice::from_ref(&PALETTE_FILTER))
+}
+
+/// The memory-card dialog: one `.raw` image, to be put in a slot (#256).
+pub fn memory_card(start_dir: &Path) -> Option<PathBuf> {
+    dialog(start_dir, std::slice::from_ref(&MEMORY_CARD_FILTER))
+}
+
+/// The disc dialog: one GameCube image, for the running console's drive (#256).
+pub fn disc(start_dir: &Path) -> Option<PathBuf> {
+    dialog(start_dir, std::slice::from_ref(&DISC_FILTER))
 }
 
 /// The movie dialog: one `.tmv` take (#51).

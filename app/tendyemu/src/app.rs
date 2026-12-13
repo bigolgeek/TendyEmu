@@ -87,6 +87,9 @@ pub struct App {
     /// Reset-button presses since the game opened (#111): the index `[nes] reset_align = random`
     /// draws its phase from, so a seed replays the same sequence of resets.
     nes_resets: u32,
+    /// The disc in the drive, as this session counts the title's discs (#256): 1 on every open,
+    /// one more for each swap the drawer's row lands. `set_disc` takes this number as its index.
+    disc: u8,
     /// The NES code/data, lag and profiler logs, empty until one is started (#114).
     pub(crate) logs: crate::nes_log::Logs,
     /// The session's pad-input history (#110), while `[nes] history` is on.
@@ -153,6 +156,7 @@ impl App {
             cheat_list: cheats::List::default(),
             sample_rate: audio::SAMPLE_RATE,
             nes_resets: 0,
+            disc: 1,
             logs: crate::nes_log::Logs::default(),
             history: None,
             scrub: None,
@@ -1368,6 +1372,29 @@ impl App {
         snes.core.sufami_title(socket)
     }
 
+    /// The disc in the drive, named the way the bar shows it: a 64DD disk by its ID
+    /// (`01-addons.md` §4.5), a GameCube disc by its six-byte disc ID (`06-gamecube.md` §6 row 13).
+    /// One word, so the bar's single `D:` slot carries either.
+    fn disc_title(&self) -> Option<String> {
+        let machine = self.machine.as_ref()?;
+        if let Some(disk) = machine.disk() {
+            return Some(disk.title);
+        }
+        let id = machine.cart_identity().title;
+        (machine.kind() == SystemKind::Gc && !id.is_empty()).then_some(id)
+    }
+
+    /// The number this session counts the running title's disc as (#256): one until a swap lands.
+    pub fn disc_number(&self) -> u8 {
+        self.disc
+    }
+
+    /// Counts the next disc into the drive and returns its number: the index `set_disc` takes.
+    pub fn next_disc(&mut self) -> u8 {
+        self.disc = self.disc.saturating_add(1);
+        self.disc
+    }
+
     /// The bar's state for this frame.
     pub fn bar(&self) -> BarState {
         // With rewind off the key does nothing, so the bar must not say `REW` either (#128).
@@ -1379,11 +1406,7 @@ impl App {
             speed: self.effective_speed(),
             system: self.system,
             sufami_b: self.sufami_title(tendy_snes::cart::SufamiSocket::B),
-            disk: self
-                .machine
-                .as_ref()
-                .and_then(|machine| machine.disk())
-                .map(|disk| disk.title),
+            disk: self.disc_title(),
             cart: self
                 .machine
                 .as_ref()
@@ -1777,17 +1800,6 @@ impl App {
         {
             self.recents = list;
         }
-        // The two memory-card slots: the app owns the files, so each slot's `.raw` is the card
-        // (`06-gamecube.md` §6 row 5). A slot with no file formats on first use and is written at
-        // the next save, which is what "created on first write" means (§6 row 20).
-        if let (Some(path), Some(machine)) = (path, self.machine.as_mut())
-            && machine.capabilities().has(Capability::MemoryCard)
-        {
-            for slot in 0..2u8 {
-                let image = battery::read_memory_card(&self.paths, path, slot).unwrap_or_default();
-                let _ = machine.load_memory_card(slot, &image);
-            }
-        }
         let open_notice = if detected.system == SystemKind::N64 {
             sgb_notice
                 .or(built_notice)
@@ -1874,6 +1886,18 @@ impl App {
         self.search = ram_search::Search::new(0, debug_mask(system));
         self.watch.clear();
         self.rom = path.map(Path::to_path_buf);
+        // The two memory-card slots: the app owns the files, so each slot's `.raw` is the card
+        // (`06-gamecube.md` §6 row 5). A slot with no file formats on first use and is written at
+        // the next save, which is what "created on first write" means (§6 row 20). Every open path
+        // comes through here, so a disc that streams gets its cards too (#256).
+        if let (Some(path), Some(machine)) = (path, self.machine.as_mut())
+            && machine.capabilities().has(Capability::MemoryCard)
+        {
+            for slot in 0..2u8 {
+                let image = battery::read_memory_card(&self.paths, path, slot).unwrap_or_default();
+                let _ = machine.load_memory_card(slot, &image);
+            }
+        }
         // #52: the game's own achievement set and unlock file, read before its first frame.
         self.start_achievements(system);
         // A new game starts a new rewind timeline at once, not on the first tick (#128).
@@ -1891,6 +1915,8 @@ impl App {
         self.card = false;
         // #111: a new game starts a new reset sequence for `reset_align = random`.
         self.nes_resets = 0;
+        // #256: the disc in the drive is the first one this session counted for the title.
+        self.disc = 1;
         self.menu.close();
         self.apply_video();
         // #98: a Game Boy opens on the cable the settings name.
@@ -2497,6 +2523,7 @@ impl App {
             Module::Config => config::on_row(self, at.index, act),
             Module::Settings => settings::on_row(self, at.index, act),
             Module::Disk => disk::on_row(self, at.index, act),
+            Module::Gc => crate::gc::on_row(self, at.index, act),
             Module::Nsf => nsf::on_row(self, at.index, act),
             Module::Link => crate::link::on_row(self, at.index, act),
             Module::Logs => crate::nes_log::on_row(self, at.index, act),
