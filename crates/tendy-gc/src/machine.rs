@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 use backend_wgpu::GxRenderer;
 use backend_wgpu::sink::InlineSink;
 use gck_image::Dvd;
+use gecko::flipper::exi::macronix::{ExiMacronix, Sram};
 use gecko::flipper::si::pad;
 use gecko::{ExecutionMode, GameCube};
 use tendy_core::{
@@ -511,7 +512,7 @@ impl Machine for GcMachine {
         // First use: the app has no file yet, so the card is formatted here and the image it saves
         // is the formatted one. A blank file is the same case — room was made, nothing written.
         if bytes.is_empty() {
-            let image = memcard::format(CardSize::FIRST_USE, now_ostime());
+            let image = memcard::format_for(CardSize::FIRST_USE, now_ostime(), &flash_id(slot));
             return self.attach_card(slot, &image);
         }
         let Some(size) = CardSize::from_bytes(bytes.len()) else {
@@ -521,7 +522,7 @@ impl Machine for GcMachine {
             ));
         };
         if memcard::is_blank(bytes) {
-            let image = memcard::format(size, now_ostime());
+            let image = memcard::format_for(size, now_ostime(), &flash_id(slot));
             return self.attach_card(slot, &image);
         }
         if !memcard::is_formatted(bytes) {
@@ -868,6 +869,13 @@ fn build_core(
             // No boot ROM and no apploader ran, so the OS's low memory is theirs to fill.
             let mut emu = GameCube::with_image(dol);
             boot::write_boot_info(&mut emu, dvd.as_ref(), disc_info(dvd.as_ref()).pal);
+            // The SRAM and clock chip sits on EXI channel 0, device 1, IPL or not; the OS reads it
+            // while it starts. There is no IPL ROM here, so the chip's ROM reads as zeros.
+            emu.exi.attach_device(
+                ExiMacronix::CHANNEL,
+                ExiMacronix::DEVICE,
+                Box::new(ExiMacronix::new(Vec::new())),
+            );
             emu
         }
     };
@@ -886,6 +894,14 @@ fn build_core(
     emu.insert_dvd(dvd);
 
     Core { emu, gx, audio }
+}
+
+/// The flash id the console's SRAM holds for the card in `slot` (12 bytes at 0x14 and 0x20). The
+/// SRAM is the default one and is never saved, so this never changes between runs.
+fn flash_id(slot: u8) -> [u8; 12] {
+    let sram = Sram::ntsc_default().data;
+    let at = 0x14 + 12 * usize::from(slot);
+    sram[at..at + 12].try_into().expect("twelve bytes")
 }
 
 /// The logical pad mapped onto the GameCube controller's own button bits.
@@ -1158,6 +1174,64 @@ mod tests {
             emu.pi.intsr.raw() & SI_INTERRUPT,
             0,
             "the line falls at the read"
+        );
+    }
+
+    /// YAGCD, "Command Processor": the command processor reads the FIFO on its own, as fast as
+    /// the CPU fills it; the CPU's view of it is the read pointer and the read/write distance
+    /// registers. This core drains the FIFO on a timer, so a CPU that looked between two timer
+    /// ticks saw a read pointer and a distance that were up to a tick stale. The SDK saves those
+    /// two and writes them back after it records a display list (`GXSaveCPUFifo`, then
+    /// `GXSetCPUFifo`): a stale pair made the processor read the same 96 bytes again, half a
+    /// command out of step, and the draw-done wait behind it never ran.
+    #[test]
+    fn the_command_processor_has_caught_up_when_the_cpu_asks_how_much_is_left() {
+        const CP: u32 = 0xCC00_0000;
+        const GATHER_PIPE: u32 = 0xCC00_8000;
+        const PI_FIFO_BASE: u32 = 0xCC00_300C;
+        const PI_FIFO_END: u32 = 0xCC00_3010;
+        const PI_FIFO_WRITE_PTR: u32 = 0xCC00_3014;
+        const BASE: u32 = 0x0100_0000;
+        const END: u32 = BASE + 0x1_0000 - 32;
+
+        let mut machine = synthetic(&synth::boot_program(), &[]);
+        let emu = &mut machine.core.emu;
+        // Registers as the SDK's `GXInit` leaves them: a linked FIFO that the processor reads.
+        let pair = |emu: &mut gecko::gamecube::GameCube, low: u32, value: u32| {
+            emu.write_u16(CP + low, value as u16);
+            emu.write_u16(CP + low + 2, (value >> 16) as u16);
+        };
+        emu.write_u32(PI_FIFO_BASE, BASE);
+        emu.write_u32(PI_FIFO_END, END);
+        emu.write_u32(PI_FIFO_WRITE_PTR, BASE);
+        pair(emu, 0x20, BASE); // base
+        pair(emu, 0x24, END); // end
+        pair(emu, 0x30, 0); // read/write distance
+        pair(emu, 0x34, BASE); // write pointer
+        pair(emu, 0x38, BASE); // read pointer
+        emu.write_u16(CP + 2, 0b01_0001); // CP_CTRL: FIFO read enable, GP link enable
+
+        // Six "set the indirect mask" commands (BP register 0x0F, value 0) and two no-ops: one
+        // 32-byte burst, every word a complete command.
+        for _ in 0..6 {
+            emu.write_u8(GATHER_PIPE, 0x61);
+            emu.write_u32(GATHER_PIPE, 0x0F00_0000);
+        }
+        emu.write_u16(GATHER_PIPE, 0);
+
+        let read = |emu: &mut gecko::gamecube::GameCube, low: u32| {
+            u32::from(emu.read_u16(CP + low)) | (u32::from(emu.read_u16(CP + low + 2)) << 16)
+        };
+        assert_eq!(read(emu, 0x34), BASE + 32, "the burst reached the FIFO");
+        assert_eq!(
+            read(emu, 0x30),
+            0,
+            "nothing is left for the processor to read"
+        );
+        assert_eq!(
+            read(emu, 0x38),
+            BASE + 32,
+            "it has read up to the write pointer"
         );
     }
 
@@ -1701,6 +1775,63 @@ mod tests {
             "the page is in the image"
         );
         assert_ne!(after, before, "the card changed");
+    }
+
+    /// The SDK mounts a card only if its serial is the generator's output plus the flash id the
+    /// console's SRAM holds for that slot (`CARDCheck`, `VerifyID`). A card the machine formats
+    /// has to pass that, or the game offers to format it and never reads a save.
+    #[test]
+    fn a_card_the_machine_formats_passes_the_sdks_serial_check_for_its_slot() {
+        let mut machine = synthetic(&synth::boot_program(), &[]);
+        let sram = Sram::ntsc_default().data;
+        for slot in 0..2u8 {
+            assert!(
+                machine
+                    .load_memory_card(slot, &[])
+                    .expect("first use formats")
+            );
+            let image = machine.memory_card(slot).unwrap();
+            let flash_id = &sram[0x14 + 12 * usize::from(slot)..][..12];
+
+            let mut rand = i64::from_be_bytes(image[0x0C..0x14].try_into().unwrap());
+            for (i, id) in flash_id.iter().enumerate() {
+                rand = rand.wrapping_mul(1_103_515_245).wrapping_add(12_345) >> 16;
+                assert_eq!(
+                    image[i],
+                    id.wrapping_add(rand as u8),
+                    "slot {slot}, byte {i}"
+                );
+                rand = (rand.wrapping_mul(1_103_515_245).wrapping_add(12_345) >> 16) & 0x7FFF;
+            }
+        }
+    }
+
+    /// A console keeps its SRAM and clock on EXI channel 0, device 1, and the OS reads them while
+    /// it starts. A direct boot attached nothing there, so every read came back empty, and the
+    /// SDK's memory-card mount (which needs the SRAM's flash id) stopped after its first probe.
+    #[test]
+    fn the_console_sram_answers_when_a_game_boots_without_the_ipl() {
+        const EXI: u32 = 0xCC00_6800;
+        let mut machine = synthetic(&synth::boot_program(), &[]);
+        let emu = &mut machine.core.emu;
+
+        emu.write_u32(EXI, 0x110); // CSR0: device 1 selected, 8 MHz
+        emu.write_u32(EXI + 0x10, 0x2000_0100); // command: read SRAM from its start
+        emu.write_u32(EXI + 0x0C, 0x35); // CR: immediate write, 4 bytes
+        emu.write_u32(EXI + 0x0C, 0x31); // CR: immediate read, 4 bytes
+        let first_word = emu.read_u32(EXI + 0x10);
+        emu.write_u32(EXI, 0);
+
+        // The NTSC SRAM the console ships with starts 01 04 FE FB (its checksum pair).
+        assert_eq!(first_word, 0x0104_FEFB);
+
+        // The IPL's font area is empty without an IPL: it reads as zeros, it does not panic.
+        emu.write_u32(EXI, 0x110);
+        emu.write_u32(EXI + 0x10, 0x07F3_C000); // command: read 0x1FCF00 of the IPL ROM
+        emu.write_u32(EXI + 0x0C, 0x35);
+        emu.write_u32(EXI + 0x0C, 0x31);
+        assert_eq!(emu.read_u32(EXI + 0x10), 0);
+        emu.write_u32(EXI, 0);
     }
 
     /// `06-gamecube.md` §7, §8: a running core reports the raw payload it compressed and the

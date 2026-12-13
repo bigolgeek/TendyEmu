@@ -26,6 +26,8 @@ crate::mmio_reg!(CpStatus: u16 @ 0xCC000000);
 
 impl<const SYSTEM: SystemId> MmioAccess<System<SYSTEM>> for CpStatus {
     fn read(sys: &mut System<SYSTEM>) -> Self {
+        // TendyEmu spike edit: the processor has read what the CPU wrote before the CPU looks.
+        cp::pump_fifo(sys);
         sys.cp.refresh_status(!sys.gx.fifo.is_empty());
         sys.cp.status
     }
@@ -101,6 +103,25 @@ impl<const SYSTEM: SystemId> MmioAccess<System<SYSTEM>> for CpClear {
 }
 
 // 0xCC000020..=0xCC00003F: FIFO pointer registers. All plain 16 bit storage.
+//
+// TendyEmu spike edit: the read pointer and the read/write distance are the processor's, and the
+// processor reads the FIFO as fast as the CPU fills it (YAGCD, "Command Processor"). This core
+// drains it on a timer, so a CPU read first lets the processor catch up. The SDK saves this
+// pair, records a display list, then writes the pair back (`GXSaveCPUFifo`, `GXSetCPUFifo`): a
+// stale pair has the processor read the same bytes twice.
+macro_rules! cp_caught_up_access {
+    ($reg:ty => System . cp . $field:ident) => {
+        impl<const SYSTEM: SystemId> MmioAccess<System<SYSTEM>> for $reg {
+            fn read(sys: &mut System<SYSTEM>) -> Self {
+                cp::pump_fifo(sys);
+                sys.cp.$field
+            }
+            fn write(self, sys: &mut System<SYSTEM>, _: WriteMask) {
+                sys.cp.$field = self;
+            }
+        }
+    };
+}
 
 #[chapa::bitfield(u16, order = lsb0)]
 #[derive(Copy, Clone, Debug)]
@@ -154,13 +175,13 @@ crate::mmio_default_access!(FifoLoWatermarkHi => System.cp.fifo_lo_watermark_hi)
 #[derive(Copy, Clone, Debug)]
 pub struct FifoRwDistanceLo {}
 crate::mmio_reg!(FifoRwDistanceLo: u16 @ 0xCC000030);
-crate::mmio_default_access!(FifoRwDistanceLo => System.cp.fifo_rw_distance_lo);
+cp_caught_up_access!(FifoRwDistanceLo => System.cp.fifo_rw_distance_lo);
 
 #[chapa::bitfield(u16, order = lsb0)]
 #[derive(Copy, Clone, Debug)]
 pub struct FifoRwDistanceHi {}
 crate::mmio_reg!(FifoRwDistanceHi: u16 @ 0xCC000032);
-crate::mmio_default_access!(FifoRwDistanceHi => System.cp.fifo_rw_distance_hi);
+cp_caught_up_access!(FifoRwDistanceHi => System.cp.fifo_rw_distance_hi);
 
 #[chapa::bitfield(u16, order = lsb0)]
 #[derive(Copy, Clone, Debug)]
@@ -178,13 +199,13 @@ crate::mmio_default_access!(FifoWritePtrHi => System.cp.fifo_write_ptr_hi);
 #[derive(Copy, Clone, Debug)]
 pub struct FifoReadPtrLo {}
 crate::mmio_reg!(FifoReadPtrLo: u16 @ 0xCC000038);
-crate::mmio_default_access!(FifoReadPtrLo => System.cp.fifo_read_ptr_lo);
+cp_caught_up_access!(FifoReadPtrLo => System.cp.fifo_read_ptr_lo);
 
 #[chapa::bitfield(u16, order = lsb0)]
 #[derive(Copy, Clone, Debug)]
 pub struct FifoReadPtrHi {}
 crate::mmio_reg!(FifoReadPtrHi: u16 @ 0xCC00003A);
-crate::mmio_default_access!(FifoReadPtrHi => System.cp.fifo_read_ptr_hi);
+cp_caught_up_access!(FifoReadPtrHi => System.cp.fifo_read_ptr_hi);
 
 #[chapa::bitfield(u16, order = lsb0)]
 #[derive(Copy, Clone, Debug)]

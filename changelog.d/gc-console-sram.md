@@ -1,0 +1,1 @@
+GameCube: a game started without the boot ROM now has the console's SRAM and clock on the second EXI device, and the memory cards the app formats carry the console's flash id and a clean header, so the game's memory-card mount can get past its first probe instead of stopping at "insert a Memory Card".

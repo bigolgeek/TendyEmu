@@ -85,6 +85,15 @@ Each change carries a `TendyEmu spike edit:` comment at the site.
     could clear. A read of the channel input registers refreshes the PI line. Before, the line
     stayed up with every RDST bit clear, and a disc's SI handler re-entered at once for ever
     (YAGCD, "SI Communication Control Status Register").
+12. `crates/gecko/src/flipper/cp/regs.rs` — a CPU read of CP_STATUS, the FIFO read pointer or the
+    FIFO read/write distance first runs `cp::pump_fifo`, so the processor has read what the CPU
+    wrote before the CPU looks. The core only drained the FIFO on a timer, so the SDK's save and
+    restore of that pair around a recorded display list put back a stale pair, the processor read
+    the same 96 bytes again half a command out of step, and the draw-done wait behind it never
+    ran (YAGCD, "Command Processor").
+13. `crates/gecko/src/flipper/exi/macronix.rs` — a read of the IPL ROM past its end, or of an empty
+    ROM, returns zero instead of indexing out of bounds. A direct boot attaches this chip (the
+    SRAM and clock) with no IPL behind it, and the SDK's font loader reads the IPL's font area.
 
 ## Licence obligations
 

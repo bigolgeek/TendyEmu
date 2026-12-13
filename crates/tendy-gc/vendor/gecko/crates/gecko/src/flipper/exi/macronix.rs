@@ -105,7 +105,8 @@ impl super::device::ExiDevice for ExiMacronix {
             IPL_START..=IPL_END => {
                 if !self.is_write() {
                     let offset = (addr as usize + self.cursor) % self.rom.len().max(1);
-                    *byte = self.rom[offset];
+                    // No IPL ships with a direct boot: its ROM is empty and reads as zeros.
+                    *byte = self.rom.get(offset).copied().unwrap_or(0);
                     tracing::debug!(
                         addr = format!("{:06X}", addr),
                         cursor = self.cursor,
@@ -164,7 +165,7 @@ impl super::device::ExiDevice for ExiMacronix {
             IPL_START..=IPL_END => {
                 let start = addr as usize;
                 for (i, b) in buf.iter_mut().enumerate() {
-                    *b = self.rom[start + i];
+                    *b = self.rom.get(start + i).copied().unwrap_or(0);
                 }
                 tracing::debug!(
                     addr = format!("{:06X}", addr),
