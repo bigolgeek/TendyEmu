@@ -257,6 +257,7 @@ Every change this system forces, by site.
 | 18 | `app/tendyemu/src/loader.rs` | a `Gc` arm that builds `GcMachine` | the one place a core is constructed |
 | 19 | `app/tendyemu/src/audio.rs` | no new rate class: keep the 48 kHz default | `set_sample_rate` and the rate setting already exist |
 | 20 | `app/tendyemu/src/paths.rs` (`ensure_layout`) | the `gc` folder appears automatically; card files are created on first write | `ensure_layout` already walks `SystemKind::ALL` |
+| 21 | `Machine::set_disc` | a new provided method `set_disc(index: u8, bytes: Vec<u8>) -> Result<bool, String>`; the default refuses by name, `tendy-gc` puts the image in the drive and keeps the console running | a multi-disc title's second disc (S10) |
 
 Input mapping (player n, `0..=3`):
 
@@ -278,7 +279,6 @@ boundary. The app keeps one frame thread.
 
 | addition | needed for | when |
 |---|---|---|
-| `set_disc(index: u8, bytes: Vec<u8>) -> Result<bool, String>` | multi-disc titles | after v1 (S10 tail) |
 | `Capability::GpuPicture` + a present handle | a shared-texture path instead of readback | after the app moves to wgpu (S8 tail) |
 
 ## 7. Save states and rewind
@@ -302,8 +302,19 @@ card images. MEM2 is absent because the GC path never allocates it (§3), so a t
 `$9000_0000` cannot round-trip through a state either.
 
 The core compresses the payload with zstd level 1 before `Machine::save_state` returns it, so the
-**64 MiB** cap is checked on compressed bytes; S10 records the ratio on a real disc, and a title that
-defeats it gets a per-system limit, not a truncation.
+**64 MiB** cap is checked on compressed bytes. S10 measured it on five retail discs with the app's
+two 512 KiB cards attached: **54,598,661-54,598,703 B raw** and **70 KB-2.07 MB compressed**
+(0.1-3.8 % of raw, the low end on a screen whose memory is still mostly empty). Every one is a
+pre-gameplay state (§9), and a title that defeats the cap still gets a per-system limit, not a
+truncation.
+
+**The cards are the app's files, not the state.** The core's serializer carries each card's flash,
+because it serializes the EXI device; the adapter does not rely on that copy. `load_state` puts the
+live card images back after the core has loaded, so a state never rolls a card back to the moment it
+was taken and never rewrites the `.raw` the app owns (S5, S10). The cost is honest and bounded: a
+state taken with a card inserted carries that card's bytes, and a state whose card has since changed
+size is refused by the core with its topology line rather than silently swapping a card underneath
+the game.
 
 **Rewind: off.** A 128 MiB ring holds one 51-67 MiB raw snapshot; zstd at level 1 buys a handful,
 still under a second, far below the three-second floor in `00-foundation.md` §4.4. The row stays
@@ -329,6 +340,7 @@ so there is nothing to name.
 | `four_pads_report_independently` | each of the four ports sees only its own input | nothing |
 | `state_size_is_measured` | a running core reports raw and compressed sizes; the compressed blob is under 64 MiB | a built core |
 | `over_64_mib_is_refused` | a doctored container is refused without allocating | nothing |
+| `swap_disc` | a second disc goes into the drive and the console keeps running — same PC, same cycle, same frame — and the drive serves the new disc's header; a foreign image is refused | two synthetic images |
 
 The synthetic disc builder is the important one: a 0x440-byte header, one 0xC-byte file-table entry
 pointing at itself, and a 0x140-byte DOL whose text section is a dozen PowerPC instructions
@@ -403,6 +415,37 @@ frames each, release build, JIT, readback on, on the reference machine:
 - **Verdict: build as planned (route B), not route A.** The capability gate is met; the route does
   not change.
 
+### Result (GC.S10 re-measure, 2026-12-13)
+
+The same five retail PAL discs (no title, ID or path recorded), release build with
+`--features gc-jit`, 1,800 frames each — 30 s of emulated time, one run stretched to 7,200 — with
+the app's two 512 KiB cards in the slots and readback on. The harness is the ignored test
+`gameplay_gate_on_a_retail_disc` (`TENDY_GC_DISC`); it prints numbers only.
+
+| gate | target | measured | verdict |
+|---|---|---|---|
+| boot | ≤ 10 s to the first frame | 3.4-3.5 s | **pass 5 of 5** |
+| p50 frame | ≤ 13.9 ms | 1.12-2.60 ms | **pass 5 of 5** |
+| p99 frame | ≤ 20 ms | 1.80-17.23 ms | **pass 5 of 5** |
+| readback | ≤ 3 ms | inside the frame time (0.45 ms measured in S8) | **pass** |
+| memory | RSS ≤ 1 GiB | ~255 MB peak working set, sampled every 200 ms | **pass** |
+
+- **Still pre-gameplay, so this is not the row's gameplay measurement.** Each disc shows 1-4
+  pictures and reads 1-3 MiB of its image, then stops: the same picture and no further disc read for
+  the rest of the run, including the two-minute one. A generic START/A input pattern does not move
+  it, so the core is stalled in early boot rather than waiting on a title screen. Gameplay, the
+  GPU/vertex-JIT path and DSP load stay open (§12); the row's gameplay clause is **unmet and
+  reported**, not quietly satisfied by these numbers.
+- **The frame gates hold with room, and p99 is the one to watch.** The interpreter alone is 34-82 ms
+  a frame (S1); the JIT's p50 is 1.1-2.6 ms and its worst p99 17.2 ms — inside 20 ms, with less
+  headroom than S1's logo screens. Every run also holds one 150-383 ms frame (JIT warm-up or the
+  first large disc read).
+- **RSS is 255 MB, not 1.63 GiB.** S4's streaming closed S1's one failed gate: the image is read as
+  the drive asks for it, not held resident.
+- **States on a real disc**: raw 54,598,661-54,598,703 B with the app's two cards, compressed
+  70 KB-2.07 MB, all far inside the 64 MiB cap (§7). They are pre-gameplay states, so they do not
+  prove a loaded title's ratio.
+
 ## 10. Licence census and recommended route
 
 | project | what it is | licence (verified) | how verified | borrowable |
@@ -459,7 +502,7 @@ Eleven slices, 1-2 weeks each. S1 is a gate: it can end the route.
 | **S7** | audio: 48 kHz path, resampling, underrun handling, volume | `ai_produces_48k`, `no_underrun_over_600_frames` | M | S2 |
 | **S8** | present path: readback at ≤ 3 ms, `Picture::GAMECUBE`, aspect and fit; the shared-texture tail is optional | `readback_under_3ms` | M | S2 |
 | **S9** | IPL optional: boot menu when supplied, direct boot when not, refusal wording | `boots_without_ipl`, `refuses_ipl_boot_without_ipl` | S | S3 |
-| **S10** | save states, size guard, rewind probe, multi-disc | `state_size_is_measured`, `over_64_mib_is_refused`; the disc-swap tail adds `swap_disc`; §9's gate re-measured on gameplay frames | M | S2, S5 |
+| **S10** | save states, size guard, rewind probe, multi-disc | `state_size_is_measured`, `over_64_mib_is_refused`; the disc-swap tail adds `swap_disc`; §9's gate re-measured (S10: pre-gameplay; gameplay still unreachable, §9) | M | S2, S5 |
 | **S11** | front end: menu rows, status line, first run, headless sweep, notes | `gamecube_opens_from_the_menu`; local sweep of the user's own discs, results never committed | S | S3-S10 |
 
 Total: four to six months for a playable core at 1× with the app wired, **if S1 passes**. The old
@@ -468,8 +511,10 @@ file's G1-G6 estimate (six L slices) assumed writing the core; this list assumes
 ## 12. Open questions
 
 - **Does gecko's compatibility clear the bar?** Partly: S1 booted five retail discs, four reached a VI
-  frame and none reached gameplay (§9). The route stands as B; the gameplay half is still open, and
-  S10's gameplay-frame gate is where it is settled.
+  frame and none reached gameplay (§9). S10 re-measured on the same five: the frame gate holds with
+  room and RSS is fixed by streaming, but every disc still stalls in early boot after 1-3 MiB of
+  reads, so gameplay itself is unreached and the question stays open. It is settled by the boot
+  stall, not by a state slice.
 - **Is the missing MEM2 bank a blocker?** Recommended: S1 includes at least one title that streams
   textures through `$9000_0000`; if the core cannot, port the 16 MiB bank as S2's first task.
 - **Vendor the wgpu fork or carry patches?** Recommended: vendor at a pinned commit; a branch is not
