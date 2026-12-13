@@ -257,10 +257,10 @@ fn nes_pins_nsf() {
     assert_run("nes/nsf", &nsf_measurements());
 }
 
-/// The FDS run was skipped when the pins were taken (`fds-bios.rom` was not in `TENDY_TEST_ROMS`),
-/// so there is nothing to compare unless a `[nes/fds]` run appears in the pin file. With the
-/// BIOS and disk present it still checks the roundtrip rule, which has no ROM-specific
-/// value, and prints the measurements a future pin run would record.
+/// The FDS run needs the BIOS and disk in `TENDY_TEST_ROMS`; without them it skips. Its pins are
+/// the source core's (efc1e3c) for the picture and the round trip; the state values are the
+/// wrapper's, because #135 removed a byte from the blob - the same delta the pin file records
+/// for `nes/cart`.
 #[test]
 fn nes_pins_fds() {
     let (Some(bios), Some(disk)) = (rom_opt("fds-bios.rom"), rom_opt("fds-game.fds")) else {

@@ -39,7 +39,6 @@ frame_border@600 = c6313a1bbb339413
 state@600 = 13f7f41c9b6641aa
 state_len@600 = 91340
 roundtrip@600 = ok
-# skipped: sgb-cartridge.bin not in TENDY_TEST_ROMS
 
 [gb/sgb-sound]
 audio@1200 = 046245725529093d
