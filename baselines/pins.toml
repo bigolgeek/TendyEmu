@@ -5,8 +5,9 @@
 #
 # The spc/ runs are the synthetic sound pins for issue #6: no ROM, the same hand-written SPC700
 # program run through each host's own entry point (the IPL handshake on the SNES, a direct block
-# copy on the SGB). The public sound pins, snes/test-rom and gb/sgb-sound, are silence and skipped
-# respectively, so without these the shared crate has nothing measuring its voices or its echo.
+# copy on the SGB). The public sound pin snes/test-rom is silence, so without these the shared
+# crate would have nothing measuring its voices or its echo; gb/sgb-sound sounds for real and
+# needs the owner's SGB cartridge in TENDY_TEST_ROMS.
 
 
 [gb/dmg-acid2]
@@ -39,6 +40,13 @@ state@600 = 13f7f41c9b6641aa
 state_len@600 = 91340
 roundtrip@600 = ok
 # skipped: sgb-cartridge.bin not in TENDY_TEST_ROMS
+
+[gb/sgb-sound]
+audio@1200 = 046245725529093d
+audio_peak@1200 = 0.250000
+state@1200 = 2698cc2f0952b46e
+state_len@1200 = 157420
+roundtrip@1200 = ok
 
 [gba/minimal]
 frame@60 = 7ca592d6a073967f
