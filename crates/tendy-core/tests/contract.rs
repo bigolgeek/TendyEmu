@@ -370,6 +370,11 @@ fn new_provided_methods_default_to_silent() {
     stub.set_microphone(255);
     assert_eq!(stub.scan_card(&[0u8; 1872]), Err(ScanError::Unsupported));
     assert_eq!(stub.insert_disk(vec![0u8; 16]), Err(DiskError::Unsupported));
+    assert_eq!(
+        stub.set_disc(2, vec![0u8; 16]),
+        Err("refused: this system has no disc drive".to_owned()),
+        "a system without a drive refuses a disc swap by name"
+    );
     assert_eq!(stub.disk(), None);
     assert_eq!(stub.disk_body(), None);
     assert_eq!(stub.debug_text(), None);
