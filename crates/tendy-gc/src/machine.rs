@@ -39,6 +39,10 @@ const PAL_CYCLES_PER_FRAME: u32 = 9_720_000;
 /// How many stereo frames the audio queue holds before the oldest is dropped: one second.
 const AUDIO_QUEUE_FRAMES: usize = 48_000;
 
+/// Where the pad's L/R digital click sits in the analog travel. `06-gamecube.md` §6 puts it at
+/// ~90 % of the host trigger, and 90 % of 255 is 229.5, so 230 and up click.
+const TRIGGER_CLICK: u8 = 230;
+
 /// The bytes a disc file is identified from: the container's magic at 0, the Wii magic at `$0018`
 /// and the GameCube magic at `$001C` (`06-gamecube.md` §2).
 const HEAD_BYTES: usize = 0x20;
@@ -191,6 +195,20 @@ impl GcMachine {
         Some(raw)
     }
 
+    /// The motor the game asked for on port `player`, latched from the SI output buffer
+    /// (`06-gamecube.md` §6's rumble row). A port past the fourth has no pad and no motor.
+    ///
+    /// `Machine::set_rumble` stays the trait's no-op on purpose: a GameCube pad's motor is the
+    /// game's to drive through SI, so the host *reads* the request here instead of writing one.
+    pub fn rumble(&self, player: u8) -> bool {
+        self.core
+            .emu
+            .si
+            .rumble_motor
+            .get(usize::from(player))
+            .is_some_and(|&motor| motor == 1)
+    }
+
     /// Reads the last finished picture back off the GPU and fits it into the 640x528 canvas.
     ///
     /// The fit is nearest-neighbour and centred, so a 480-line NTSC picture sits with black bars
@@ -238,11 +256,11 @@ impl Machine for GcMachine {
     }
 
     fn capabilities(&self) -> Capabilities {
-        // Rumble and memory cards join with S6 and S5; reporting them now would light up menu
-        // rows that do nothing.
+        // Memory cards join with S5; reporting one now would light up a menu row that does nothing.
         Capabilities::NONE
             .with(Capability::AnalogStick)
             .with(Capability::FourPlayers)
+            .with(Capability::Rumble)
     }
 
     fn run_frame(&mut self) -> u32 {
@@ -359,6 +377,15 @@ impl Machine for GcMachine {
         if let Some(state) = self.core.emu.si.pad_state.get_mut(usize::from(player)) {
             state.trigger_left = left;
             state.trigger_right = right;
+            // The digital click is the end of the same travel, not a host button of its own
+            // (`§6`). `set_buttons_for` has already written this frame's word, so a click only
+            // ever adds a bit: a shoulder still holding L is never cleared by a resting trigger.
+            if left >= TRIGGER_CLICK {
+                state.buttons |= pad::L;
+            }
+            if right >= TRIGGER_CLICK {
+                state.buttons |= pad::R;
+            }
         }
     }
 
@@ -952,6 +979,133 @@ mod tests {
         assert_eq!(axis(0), 128);
         assert_eq!(axis(-32768), 1);
         assert_eq!(axis(32767), 255);
+    }
+
+    /// `06-gamecube.md` §8: each of the four ports sees only its own input. SI polls every
+    /// connected channel into its own report, so four different pads on the four players must
+    /// produce the four different 8-byte reports the console's controllers would send.
+    #[test]
+    fn four_pads_report_independently() {
+        let mut machine = synthetic(&synth::boot_program(), &[]);
+        // A game turns the automatic poll on; with SIPOLL's enable field at zero SI reads nothing.
+        machine.core.emu.si.poll = machine.core.emu.si.poll.with_enable(0b1111);
+
+        let buttons = [Buttons::A, Buttons::B, Buttons::X, Buttons::Y];
+        let sticks = [
+            Stick { x: -32768, y: 0 },
+            Stick { x: 0, y: 32767 },
+            Stick { x: 32767, y: 0 },
+            Stick { x: 0, y: -32768 },
+        ];
+        // All four below the click threshold, so the report is the port's input and only that.
+        let triggers = [(10, 20), (30, 40), (200, 220), (229, 229)];
+        let mut expected = [pad::PadStatus::default(); 4];
+        for player in 0..4 {
+            let at = usize::from(player);
+            machine.set_buttons_for(player, buttons[at]);
+            machine.set_stick(player, sticks[at]);
+            machine.set_triggers(player, triggers[at].0, triggers[at].1);
+            expected[at] = pad::PadStatus {
+                buttons: gc_buttons(buttons[at]),
+                stick_x: axis(sticks[at].x),
+                stick_y: axis(sticks[at].y),
+                trigger_left: triggers[at].0,
+                trigger_right: triggers[at].1,
+                connected: true,
+                ..pad::PadStatus::default()
+            };
+        }
+
+        // One frame's start is where the console polls its four channels.
+        machine.core.emu.prepare_frame();
+
+        for (port, expected) in expected.iter().enumerate() {
+            let channel = machine.core.emu.si.channels[port];
+            assert_eq!(
+                channel.in_hi,
+                expected.encode_hi(),
+                "port {port} reported {:#010x}",
+                channel.in_hi
+            );
+            assert_eq!(channel.in_lo, expected.encode_lo(), "port {port}");
+            // And the isolation, stated the way the test name says it: the report carries this
+            // port's one button and none of the other three.
+            let word = (channel.in_hi >> 16) as u16 & !pad::USE_ORIGIN;
+            assert_eq!(
+                word,
+                gc_buttons(buttons[port]),
+                "port {port} saw a neighbour's button"
+            );
+            assert_eq!(word.count_ones(), 1, "port {port} reported one button");
+        }
+    }
+
+    /// `06-gamecube.md` §6: L/R are the triggers' digital click, set when the host travel passes
+    /// 90 % (230 of 255). A click only adds to the frame's word, so a shoulder still reaching the
+    /// same bit is never cleared by a resting trigger.
+    #[test]
+    fn the_trigger_click_is_at_ninety_percent() {
+        let mut machine = synthetic(&synth::boot_program(), &[]);
+
+        machine.set_triggers(2, TRIGGER_CLICK - 1, TRIGGER_CLICK - 1);
+        assert_eq!(
+            machine.core.emu.si.pad_state[2].buttons & (pad::L | pad::R),
+            0,
+            "a travel just under the click is not a press"
+        );
+
+        machine.set_triggers(2, TRIGGER_CLICK, 255);
+        assert_eq!(
+            machine.core.emu.si.pad_state[2].buttons,
+            pad::L | pad::R,
+            "the end of the travel clicks both"
+        );
+        assert_eq!(
+            machine.core.emu.si.pad_state[0].buttons,
+            0,
+            "port 2's triggers are port 2's"
+        );
+
+        // `set_buttons_for` writes the whole word first; the click must not erase a shoulder.
+        machine.set_buttons_for(2, Buttons::A);
+        machine.set_triggers(2, TRIGGER_CLICK, 0);
+        assert_eq!(
+            machine.core.emu.si.pad_state[2].buttons,
+            pad::A | pad::L,
+            "the shoulder's R survives a resting right trigger"
+        );
+    }
+
+    /// `06-gamecube.md` §6: the game drives the pad's motor through SI and the host reads the
+    /// request per port. Command `0x40` is the pad read; its output byte's low bits are the motor.
+    #[test]
+    fn rumble_is_the_ports_own_request() {
+        use gecko::flipper::si::regs::Channel;
+
+        fn read_pad(machine: &mut GcMachine, port: u8, motor: u8) {
+            let channel = match port {
+                0 => Channel::Channel0,
+                1 => Channel::Channel1,
+                2 => Channel::Channel2,
+                _ => Channel::Channel3,
+            };
+            machine.core.emu.si.comcsr = machine.core.emu.si.comcsr.with_channel(channel);
+            machine.core.emu.si.io_buffer[0] = 0x40;
+            machine.core.emu.si.io_buffer[2] = motor;
+            machine.core.emu.si.run_si_buffer();
+        }
+
+        let mut machine = synthetic(&synth::boot_program(), &[]);
+        read_pad(&mut machine, 2, 0x01);
+        assert!(machine.rumble(2), "port 2's motor is on");
+        assert!(
+            !machine.rumble(0) && !machine.rumble(1) && !machine.rumble(3),
+            "and no other port's"
+        );
+        assert!(!machine.rumble(9), "there is no fifth port");
+
+        read_pad(&mut machine, 2, 0x00);
+        assert!(!machine.rumble(2), "the game's next read stops it");
     }
 }
 
