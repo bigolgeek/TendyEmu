@@ -1752,6 +1752,35 @@ mod tests {
         assert_eq!(DsLayout::Bottom.picture(), Picture::DS_PANEL);
     }
 
+    /// The GameCube's readback is drawn as the 4:3 television shape it was made for (`06 §6`):
+    /// 528 lines tall and 704 across at 1x, and the fit is on its height.
+    #[test]
+    fn the_gamecube_picture_is_drawn_in_a_four_three_box() {
+        let options = DisplayOptions {
+            aspect: Aspect::Four3,
+            scale: 1,
+            bar: false,
+            ..DisplayOptions::DEFAULT
+        };
+        assert_eq!(window_size(Picture::GAMECUBE, &options), (704, 528));
+        // The window is the box, so the picture fills it: no letterbox, no side bars.
+        assert_eq!(
+            display_rect(Picture::GAMECUBE, &options, 704.0, 528.0, 1.0),
+            (0.0, 0.0, 704.0, 528.0)
+        );
+        // A window twice as tall doubles it: the multiple is of the picture's height.
+        assert_eq!(
+            fit_scale(Picture::GAMECUBE, &options, 1408.0, 1056.0, 1.0),
+            2
+        );
+        // Square pixels are the readback's own 640x528, so the choice is visible to the user.
+        let square = DisplayOptions {
+            aspect: Aspect::Square,
+            ..options
+        };
+        assert_eq!(window_size(Picture::GAMECUBE, &square), (640, 528));
+    }
+
     #[test]
     fn the_ds_stops_at_three_and_opens_at_two() {
         assert_eq!(max_scale(Some(SystemKind::Nds)), DS_MAX_SCALE);
