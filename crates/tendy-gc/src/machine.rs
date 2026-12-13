@@ -1031,6 +1031,39 @@ mod tests {
         }
     }
 
+    /// The boot ROM leaves the video interface on, in the console's region, with the retrace
+    /// armed (YAGCD ch. 4: VI; the SDK's `VIInit` keys on that enable bit). A game's start-up is
+    /// driven from the retrace, so a direct boot that leaves the interface dead never gets one:
+    /// here no program ever touches a VI register, and the retrace is still raised.
+    #[test]
+    fn a_direct_boot_leaves_the_video_interface_running() {
+        use gecko::flipper::vi::regs::VideoFormat;
+
+        const VI_INTERRUPT: u32 = 1 << 8;
+        for (id, format) in [
+            (b"GSPE01", VideoFormat::Ntsc),
+            (b"GSPP01", VideoFormat::Pal),
+        ] {
+            let dol = synth::build_dol(&synth::boot_program(), &[]);
+            let disc = synth::build_disc_with_id(&dol, id);
+            let mut machine = GcMachine::with_cpu(disc, Cpu::Interpreter).expect("boots");
+            let vi = &machine.core.emu.vi;
+            assert!(vi.dcr.enable(), "{format:?}: the display is on");
+            assert_eq!(vi.dcr.video_format(), format, "the disc's region");
+            assert_eq!(machine.core.emu.pi.intsr.raw() & VI_INTERRUPT, 0);
+
+            // A frame ends at the picture, a little before the retrace line: the retrace is the
+            // second frame's first interrupt.
+            machine.run_frame();
+            machine.run_frame();
+            assert_ne!(
+                machine.core.emu.pi.intsr.raw() & VI_INTERRUPT,
+                0,
+                "{format:?}: two frames bring a retrace"
+            );
+        }
+    }
+
     /// The boot menu route leaves low memory to the IPL, which is what fills it on a console, and a
     /// disc whose header claims a file table larger than MEM1 can hold is booted without one.
     #[test]

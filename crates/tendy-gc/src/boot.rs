@@ -12,6 +12,9 @@
 use gck_image::Dvd;
 use gck_image::dvd::FstNode;
 use gecko::GameCube;
+use gecko::flipper::vi::ensure_half_line_scheduled;
+use gecko::flipper::vi::regs::VideoFormat;
+use gecko::scheduler::reseed_vsync;
 
 /// Every GameCube disc carries this at 0x1C; a Wii disc's magic sits at 0x18 instead.
 #[cfg(test)]
@@ -142,6 +145,7 @@ const BOOT_MAGIC: u32 = 0x0D15_EA5E;
 /// | `0x80000034` | arena high, `0x80000038` file-table address, `0x8000003C` its size    |
 /// | `0x800000CC` | TV format: 0 NTSC, 1 PAL                                              |
 /// | `0x800000F8` | bus clock, `0x800000FC` CPU clock, in Hz                              |
+/// | `0xCC002000` | video interface: timing set, retrace armed, on, in the disc's region  |
 ///
 /// The file table is copied to the top of MEM1, which is where the OS's arena stops.
 pub(crate) fn write_boot_info(emu: &mut GameCube, dvd: &dyn Dvd, pal: bool) {
@@ -162,6 +166,24 @@ pub(crate) fn write_boot_info(emu: &mut GameCube, dvd: &dyn Dvd, pal: bool) {
     // The GameCube's bus runs at a third of the CPU clock.
     put(0x8000_00F8, cpu_clock / 3);
     put(0x8000_00FC, cpu_clock);
+
+    // The boot ROM leaves the video interface running: timing programmed, the retrace interrupt
+    // armed, the display on and in the console's region mode. The SDK's `VIInit` tests that
+    // enable bit. Set, it keeps the mode and the TV-format word above and leaves the timing
+    // alone; clear, it resets the interface as NTSC and writes 0 over the word, after which a
+    // PAL game's own `VIConfigure` finds the two disagree and panics. Without timing or the
+    // armed interrupt no retrace is ever raised, and the game's retrace-driven start-up (the
+    // first `VIFlush` runs inside it) waits for ever. A disc's region is the console's.
+    let format = if pal {
+        VideoFormat::Pal
+    } else {
+        VideoFormat::Ntsc
+    };
+    emu.vi.preset_ipl_display(format);
+    // Nothing wrote a VI register, so nothing queued the half-line event, and the first vertical
+    // sync was queued at the NTSC rate before the format was known.
+    ensure_half_line_scheduled(emu);
+    reseed_vsync(emu);
 
     let start = header.offset_filesystem.get() as usize;
     let size = header.filesystem_size.get() as usize;
