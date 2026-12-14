@@ -169,6 +169,32 @@ impl Nds {
             let at = ram_offset_in(ram_len, loaded_header, HEADER_LEN as u32)
                 .expect("512 header bytes at the top of RAM fit in main RAM");
             ram[at..at + HEADER_LEN].copy_from_slice(header.bytes());
+            // Direct boot stands in for the firmware, which fills the shared area below the
+            // loaded header (GBATEK, *NDS BIOS RAM Usage*): `$027FF800` in DS mode, `$02FFF800`
+            // on a DSi. Titles read the cartridge's chip ID, the header CRCs, the BIOS CRC and
+            // the boot indicator back from it; a zeroed area reads as the wrong cartridge and
+            // the title takes its error path instead of booting.
+            const SHARED_LEN: usize = 0x444;
+            let at = ram_offset_in(ram_len, loaded_header - 0x600, SHARED_LEN as u32)
+                .expect("the firmware's shared area lies in main RAM");
+            let area = &mut ram[at..at + SHARED_LEN];
+            let mut put = |offset: usize, bytes: &[u8]| {
+                area[offset..offset + bytes.len()].copy_from_slice(bytes)
+            };
+            let chip_id = crate::cart::CHIP_ID.to_le_bytes();
+            let header_crc = header.header_checksum().to_le_bytes();
+            let secure_crc = [header.bytes()[0x6C], header.bytes()[0x6D]];
+            let bios_crc = 0x5835u16.to_le_bytes();
+            for base in [0x000, 0x400] {
+                put(base, &chip_id); // Chip ID 1
+                put(base + 4, &chip_id); // Chip ID 2
+                put(base + 8, &header_crc); // Cart header CRC
+                put(base + 0xA, &secure_crc); // Cart secure area CRC
+            }
+            put(0x050, &bios_crc); // NDS7 BIOS CRC
+            put(0x410, &bios_crc); // its copy
+            put(0x430, &0xFFFFu16.to_le_bytes()); // GBA cart header[BEh]: no GBA cart
+            put(0x440, &1u16.to_le_bytes()); // boot indicator: normal cartridge boot
         }
         bus.install_cart(image);
         // Direct boot stands in for the BIOS's boot code, which leaves all 32 KiB of shared WRAM

@@ -699,8 +699,9 @@ impl Bus {
         }
     }
 
-    /// Stores to the cartridge and serial-port registers. They are only meaningful at their own
-    /// widths, so a mismatched store is dropped rather than smeared over the page.
+    /// Stores to the cartridge and serial-port registers at their own widths. A narrower store to
+    /// the cartridge's byte lanes is not dropped: `io_write8` merges it through
+    /// [`Bus::cart_byte_write`].
     fn device_write(&mut self, addr: u32, width: u32, value: u32) -> bool {
         let offset = (addr & IO_MASK) as usize;
         let cpu = self.side.index();
@@ -735,10 +736,45 @@ impl Bus {
         true
     }
 
+    /// A narrow store that lands inside a cartridge register: `AUXSPICNT` and `ROMCTRL` take byte
+    /// lanes, and card drivers feed `ROMCMDOUT` one byte at a time (big-endian, high byte first).
+    /// Hardware merges the lane into the register; so does this.
+    fn cart_byte_write(&mut self, offset: usize, value: u8) -> bool {
+        let cpu = self.side.index();
+        if (cart::AUXSPICNT..cart::AUXSPICNT + 2).contains(&offset) {
+            let shift = 8 * (offset - cart::AUXSPICNT);
+            let old = u32::from(self.cart.read_aux_spi_cnt(cpu));
+            let merged = (old & !(0xFF << shift)) | (u32::from(value) << shift);
+            self.cart.write_aux_spi_cnt(cpu, merged as u16);
+            return true;
+        }
+        if offset == cart::AUXSPIDATA {
+            self.cart.write_aux_spi_data(cpu, value);
+            return true;
+        }
+        if (cart::ROMCTRL..cart::ROMCTRL + 4).contains(&offset) {
+            let shift = 8 * (offset - cart::ROMCTRL);
+            let old = self.cart.read_rom_ctrl(cpu);
+            let merged = (old & !(0xFF << shift)) | (u32::from(value) << shift);
+            let requests = self.cart.write_rom_ctrl(cpu, merged);
+            self.apply(self.side, requests);
+            return true;
+        }
+        if (cart::ROMCMDOUT_L..cart::ROMCMDOUT_L + 8).contains(&offset) {
+            self.cart
+                .write_rom_cmd_out_byte(cpu, offset - cart::ROMCMDOUT_L, value);
+            return true;
+        }
+        false
+    }
+
     fn io_write8(&mut self, addr: u32, value: u8) {
         let offset = (addr & IO_MASK) as usize;
         if Timers::owns(offset) {
             self.timers[self.side.index()].write8(offset, value);
+            return;
+        }
+        if self.cart_byte_write(offset, value) {
             return;
         }
         let side = self.side;
