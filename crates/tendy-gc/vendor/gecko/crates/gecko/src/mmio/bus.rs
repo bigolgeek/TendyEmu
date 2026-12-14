@@ -238,8 +238,42 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
             }
         }
 
-        // No BAT match, fall back to simple mask
-        ea & 0x3FFFFFFF
+        // No BAT match: the page table, then the plain mask.
+        self.page_table_translate(ea).unwrap_or(ea & 0x3FFFFFFF)
+    }
+
+    /// Hashed page table walk (Gekko manual, "Page address translation"): the segment register's
+    /// VSID and the page index select a PTE group in the table SDR1 points at; the primary group
+    /// is tried, then the secondary one (complemented hash, H = 1).
+    ///
+    /// Only for data accesses with MSR[DR] set and a table installed (SDR1 != 0), which keeps a
+    /// program that never builds one off this path. Not modelled: the DSI a missing PTE raises
+    /// (the caller keeps the masked address), PP protection, the R and C bits, N and T segments.
+    #[cold]
+    fn page_table_translate(&self, ea: u32) -> Option<u32> {
+        let sdr1 = self.gekko.spr.sdr1;
+        let sr = self.gekko.sr[(ea >> 28) as usize];
+        if !self.gekko.msr.dr() || sdr1 == 0 || sr.t() {
+            return None;
+        }
+
+        let vsid = sr.vsid();
+        let api = (ea >> 22) & 0x3F;
+        let hash = (vsid & 0x7FFFF) ^ ((ea >> 12) & 0xFFFF);
+        for (h, secondary) in [(hash, 0), (!hash & 0x7FFFF, 1)] {
+            let group = (sdr1 & 0xFFFF_0000) | ((((sdr1 & 0x1FF) << 16) | 0xFFFF) & (h << 6));
+            if group > RAM_END - 63 {
+                continue;
+            }
+            for pte in (0..8).map(|slot| group + slot * 8) {
+                let word0 = self.mmio.phys_read_u32(pte);
+                if word0 == 1 << 31 | vsid << 7 | secondary << 6 | api {
+                    let rpn = self.mmio.phys_read_u32(pte + 4) & 0xFFFF_F000;
+                    return Some(rpn | (ea & 0xFFF));
+                }
+            }
+        }
+        None
     }
 
     /// Holly wood mirrors DI/SI/EXI/AI at 0x0D006000..0x0D006FFF
