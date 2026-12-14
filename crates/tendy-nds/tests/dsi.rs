@@ -322,8 +322,8 @@ fn the_nand_footer_gives_the_console_id_and_the_emmc_cid() {
     machine.bus().write16(0x0400_4802, 1); // select the eMMC
     machine.bus().write32(0x0400_4804, 0);
     machine.bus().write16(0x0400_4800, 2);
-    for (index, word) in cid.chunks_exact(4).enumerate() {
-        let expected = u32::from_le_bytes(word.try_into().unwrap());
+    for (index, word) in cid.as_chunks::<4>().0.iter().enumerate() {
+        let expected = u32::from_le_bytes(*word);
         assert_eq!(
             machine.bus().read32(0x0400_480C + index as u32 * 4),
             expected

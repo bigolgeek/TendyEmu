@@ -210,7 +210,7 @@ impl Nand {
             let fats = u32::from(boot[16]);
             let root_entries = u32::from(u16::from_le_bytes(boot[17..19].try_into().unwrap()));
             let sectors_per_fat = match u16::from_le_bytes(boot[22..24].try_into().unwrap()) {
-                0 => u32::from(u32::from_le_bytes(boot[36..40].try_into().unwrap())),
+                0 => u32::from_le_bytes(boot[36..40].try_into().unwrap()),
                 size => u32::from(size),
             };
             if bps != 512 || spc == 0 || fats == 0 || sectors_per_fat == 0 {
@@ -271,7 +271,7 @@ impl Nand {
             }
         }
         let mut entries = Vec::new();
-        for chunk in raw.chunks_exact(32) {
+        for chunk in raw.as_chunks::<32>().0 {
             if chunk[0] == 0 {
                 break;
             }
@@ -376,7 +376,7 @@ fn sha1(data: &[u8]) -> [u8; 20] {
         message.push(0);
     }
     message.extend_from_slice(&bits.to_be_bytes());
-    for block in message.chunks_exact(64) {
+    for block in message.as_chunks::<64>().0 {
         let mut words = [0u32; 80];
         for at in 0..16 {
             words[at] = u32::from_be_bytes(block[at * 4..at * 4 + 4].try_into().unwrap());

@@ -300,8 +300,8 @@ impl Sd {
                 }
             }
         }
-        for index in 0..words as usize {
-            self.push_fifo(data[index]);
+        for &word in data.iter().take(words as usize) {
+            self.push_fifo(word);
         }
         self.blocks_left = self.blocks_left.saturating_sub(1);
         let state: u32 = if self.blocks_left > 0 { 5 } else { 4 };
@@ -796,7 +796,7 @@ mod tests {
             "CMD8 echoes the check pattern"
         );
         sd.write(CMD_PARAM, 4, 0x40FF_8000, &m);
-        sd.write(CMD, 2, 55 | (0 << 6), &m);
+        sd.write(CMD, 2, 55, &m);
         sd.write(CMD, 2, 41 | (1 << 6), &m);
         let response = sd.read(RESPONSE, 4, &m);
         assert_eq!(response & 0x00FF_FFFF, 0x00FF_8000, "the card's OCR window");
