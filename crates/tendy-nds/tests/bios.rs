@@ -90,7 +90,10 @@ fn irq_program_then(
     asm.word(msr_cpsr_c(0x13)); // Supervisor, interrupts open
     body(&mut asm);
     let mut words = asm.finish();
-    assert!(words.len() <= HANDLER_WORD, "set-up code overruns the handler");
+    assert!(
+        words.len() <= HANDLER_WORD,
+        "set-up code overruns the handler"
+    );
     words.resize(HANDLER_WORD, SPIN);
     words.extend(handler);
     words
@@ -228,7 +231,10 @@ fn div_sqrt_and_crc_answer_as_gbatek_says() {
     assert_eq!(ram(&machine, 0x160C), 1000);
     assert_eq!(ram(&machine, 0x1610), 0xFFFF);
     let bytes = [0x44, 0x33, 0x22, 0x11, 0x88, 0x77, 0x66, 0x55];
-    assert_eq!(ram(&machine, 0x1614), u32::from(gbatek_crc16(0xFFFF, &bytes)));
+    assert_eq!(
+        ram(&machine, 0x1614),
+        u32::from(gbatek_crc16(0xFFFF, &bytes))
+    );
     assert_eq!(ram(&machine, 0x1618), 0x5566, "r3: the last halfword read");
 }
 
@@ -253,7 +259,13 @@ fn cpu_set_and_cpu_fast_set_copy_fill_and_refuse_the_bios() {
         asm.word(swi(number));
     };
     call(&mut asm, SCRATCH + 0x100, SCRATCH + 0x200, 4, 0x0B); // four halfwords
-    call(&mut asm, SCRATCH + 0x100, SCRATCH + 0x300, 3 | 1 << 24 | 1 << 26, 0x0B); // fill, words
+    call(
+        &mut asm,
+        SCRATCH + 0x100,
+        SCRATCH + 0x300,
+        3 | 1 << 24 | 1 << 26,
+        0x0B,
+    ); // fill, words
     call(&mut asm, SCRATCH + 0x100, SCRATCH + 0x400, 2, 0x0C); // fast: two words
     call(&mut asm, 0x0000_0100, SCRATCH + 0x500, 1 | 1 << 26, 0x0B); // source in the BIOS
     asm.label("spin");
@@ -263,11 +275,19 @@ fn cpu_set_and_cpu_fast_set_copy_fill_and_refuse_the_bios() {
     assert_eq!(ram(&machine, 0x1200), 0x1122_3344, "halfword copy, low");
     assert_eq!(ram(&machine, 0x1204), 0x5566_7788, "halfword copy, high");
     for word in 0..3 {
-        assert_eq!(ram(&machine, 0x1300 + 4 * word), 0x1122_3344, "fill word {word}");
+        assert_eq!(
+            ram(&machine, 0x1300 + 4 * word),
+            0x1122_3344,
+            "fill word {word}"
+        );
     }
     assert_eq!(ram(&machine, 0x1400), 0x1122_3344, "fast copy, first");
     assert_eq!(ram(&machine, 0x1404), 0x5566_7788, "fast copy, second");
-    assert_eq!(ram(&machine, 0x1500), 0xAAAA_AAAA, "a BIOS source copies nothing");
+    assert_eq!(
+        ram(&machine, 0x1500),
+        0xAAAA_AAAA,
+        "a BIOS source copies nothing"
+    );
 }
 
 /// WaitByLoop counts `r0` down to zero ("SUB R0,1 / BGT") and takes about four cycles a turn, and a
@@ -290,7 +310,11 @@ fn wait_by_loop_counts_r0_down_and_takes_its_time() {
     let machine = run_arm7(asm.finish());
 
     assert_eq!(ram(&machine, 0x1700), 0, "0xFA turns leave r0 at 0");
-    assert_eq!(ram(&machine, 0x1704), 0xFFFF_FFFF, "r0 = 0 still runs one turn");
+    assert_eq!(
+        ram(&machine, 0x1704),
+        0xFFFF_FFFF,
+        "r0 = 0 still runs one turn"
+    );
     assert_eq!(ram(&machine, 0x1708), 0, "a long wait ends at 0 too");
 }
 
@@ -341,7 +365,13 @@ fn the_waiting_calls_return_once_per_interrupt_on_both_cpus() {
     for (name, number, r0, r1, expected) in [
         ("VBlankIntrWait", 0x05, None, None, [1, 2, 3, 4]),
         ("IntrWait(1, 1)", 0x04, Some(1), Some(1), [1, 2, 3, 4]),
-        ("IntrWait(1, 2): an interrupt nobody raises", 0x04, Some(1), Some(2), [0, 0, 0, 0]),
+        (
+            "IntrWait(1, 2): an interrupt nobody raises",
+            0x04,
+            Some(1),
+            Some(2),
+            [0, 0, 0, 0],
+        ),
         ("Halt", 0x06, None, None, [1, 2, 3, 4]),
     ] {
         let call = swi(number);

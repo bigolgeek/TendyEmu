@@ -83,9 +83,9 @@ const INTERNAL_WAIT: u32 = 0xFE;
 /// The wait routine: IRQs open and Supervisor mode as the BIOS runs it (so the title's handler can
 /// set the flag), the internal call, and the return to the title.
 const WAIT: [u32; 3] = [
-    0xE321_F013,                  // msr cpsr_c, #$13
+    0xE321_F013,                       // msr cpsr_c, #$13
     0xEF00_0000 | INTERNAL_WAIT << 16, // swi INTERNAL_WAIT
-    0xE1B0_F00E,                  // movs pc, lr
+    0xE1B0_F00E,                       // movs pc, lr
 ];
 
 /// The word at `offset` bytes into `side`'s window: the IRQ entry, the wait routine, else zero.
