@@ -100,3 +100,26 @@ fn the_shared_wram_is_handed_between_the_cpus_by_wramcnt() {
         "the bytes the ARM9 wrote are in the ARM7's window once WRAMCNT hands them over"
     );
 }
+
+/// Direct boot stands in for the BIOS's boot code, which leaves all 32 KiB of shared WRAM with the
+/// ARM7 (`WRAMCNT = 3`). Retail ARM7 start-up code relocates itself to the `$037F8000` mirror of
+/// that window (GBATEK, "Shared-RAM"); with the split at 0 it would land on top of its own stack.
+#[test]
+fn direct_boot_gives_the_arm7_all_of_the_shared_wram() {
+    let mut machine = Nds::new(image(&[SPIN], &[SPIN])).unwrap();
+    assert_eq!(machine.bus().wramcnt(), 3);
+
+    let bus = machine.bus();
+    bus.set_side(Side::Arm7);
+    bus.write32(SHARED_BASE + 0x10, 0xC0FF_EE11);
+    assert_eq!(
+        bus.read32(0x037F_8010),
+        0xC0FF_EE11,
+        "the ARM7's `$037F8000` is the window's own 32 KiB mirror"
+    );
+    assert_ne!(
+        bus.read32(WRAM7_BASE + 0x10),
+        0xC0FF_EE11,
+        "and not its private 64 KiB"
+    );
+}

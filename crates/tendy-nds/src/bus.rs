@@ -401,6 +401,11 @@ impl Bus {
         self.page(Side::Arm9)[WRAMCNT] & 3
     }
 
+    /// Set the shared-WRAM split the way the BIOS's boot code leaves it, with no CPU write.
+    pub fn set_wramcnt(&mut self, split: u8) {
+        self.page_mut(Side::Arm9)[WRAMCNT] = split & 3;
+    }
+
     /// Where the shared window's address lands in the 32 KiB, or `None` when this CPU has none of
     /// it — which the ARM7 turns into a mirror of its own work RAM and the ARM9 into nothing.
     fn shared_index(&self, addr: u32) -> Option<usize> {

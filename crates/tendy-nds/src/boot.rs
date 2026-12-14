@@ -171,6 +171,10 @@ impl Nds {
             ram[at..at + HEADER_LEN].copy_from_slice(header.bytes());
         }
         bus.install_cart(image);
+        // Direct boot stands in for the BIOS's boot code, which leaves all 32 KiB of shared WRAM
+        // with the ARM7 (`WRAMCNT = 3`). Retail ARM7 start-up code relocates itself to the
+        // `$037F8000` mirror of it (GBATEK "Shared-RAM"); with split 0 that lands on its own stack.
+        bus.set_wramcnt(3);
 
         let mut cpu9 = Cpu::arm946e();
         cpu9.r[15] = header.arm9().entry & !1;
