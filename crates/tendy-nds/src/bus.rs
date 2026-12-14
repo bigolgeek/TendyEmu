@@ -505,6 +505,10 @@ impl Bus {
                 return Some(value);
             }
         }
+        // A DS has no BIOS image: its two windows answer with the HLE entry stubs.
+        if self.dsi.is_none() {
+            return crate::bios::window(self.side, addr, width);
+        }
         None
     }
 
@@ -1266,6 +1270,21 @@ impl ArmBus for Bus {
 
     fn take_halt_request(&mut self) -> bool {
         std::mem::take(&mut self.halt_request)
+    }
+
+    /// A DS has no BIOS image, so its software interrupts are done in Rust ([`crate::bios`]). A
+    /// DSi has the owner's image mapped, so it takes the architectural SVC exception into it.
+    fn swi(&mut self, cpu: &mut tendy_arm::Cpu, comment: u32) -> u32 {
+        if self.dsi.is_some() {
+            let return_address = cpu.r[15];
+            cpu.enter_exception(
+                tendy_arm::cpu::MODE_SVC,
+                tendy_arm::cpu::VECTOR_SWI,
+                return_address,
+            );
+            return 3;
+        }
+        crate::bios::call(self, cpu, comment)
     }
 }
 
