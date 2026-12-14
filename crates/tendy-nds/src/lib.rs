@@ -19,6 +19,7 @@
 //! scanlines of 4,260 ARM9 cycles (2,130 on the ARM7), 59.8261 Hz; the ARM9 runs first and the
 //! ARM7 follows from its own entry.
 
+pub mod bios;
 pub mod boot;
 pub mod bus;
 pub mod cart;
