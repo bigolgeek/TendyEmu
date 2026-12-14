@@ -60,7 +60,7 @@ const STATE_MODE_DS: u8 = 0;
 /// loaded into, so a DS state cannot half-land in a DSi and the other way round.
 const STATE_MODE_DSI: u8 = 1;
 /// The second byte is this layout's version. The blocks are the spec's order; later slices append.
-pub const STATE_VERSION: u8 = 6;
+pub const STATE_VERSION: u8 = 7;
 /// One CPU's registers, zero-padded to the spec's block size.
 const CPU_BLOCK_LEN: usize = 1_024;
 /// The two TCM arrays, instruction then data.

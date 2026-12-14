@@ -275,6 +275,63 @@ fn a_bios_image_of_the_wrong_size_is_refused() {
 }
 
 #[test]
+fn a_modcrypted_title_has_its_areas_decrypted_before_segments_are_copied() {
+    // A retail-key title: KEY_X is "Nintendo" + game code + reversed game code, KEY_Y is header
+    // $350, the normal key comes from the scrambler. The area covers the ARM9i segment, so the
+    // program that prints PASS only arrives intact if the launcher decrypts it.
+    let arm9i = ARM9I_PASS;
+    let mut rom = dsi_image(&ARM9_TO_ARM9I, &arm9i, &[SPIN], &[SPIN], FLAG_MODCRYPTED);
+    let mut key_x = [0u8; 16];
+    key_x[0..8].copy_from_slice(b"Nintendo");
+    key_x[8..12].copy_from_slice(&rom[0x0C..0x10]);
+    for at in 0..4 {
+        key_x[12 + at] = rom[0x0F - at];
+    }
+    let key_y = [0u8; 16];
+    let key = dsi::aes::derive_normal_key(&key_x, &key_y);
+    let iv: [u8; 16] = core::array::from_fn(|at| 0x10 + at as u8);
+    rom[0x300..0x310].copy_from_slice(&iv);
+    let start = 0x1800usize;
+    let len = arm9i.len() * 4;
+    rom[0x220..0x224].copy_from_slice(&(start as u32).to_le_bytes());
+    rom[0x224..0x228].copy_from_slice(&(len as u32).to_le_bytes());
+    dsi::aes::ctr_xcrypt(&key, &iv, &mut rom[start..start + len]);
+
+    let mut machine = Nds::new_dsi(rom, files()).expect("the surface is decrypted at load");
+    machine.run_frame();
+    assert_eq!(machine.debug_text().as_deref(), Some("PASS\n"));
+}
+
+#[test]
+fn the_nand_footer_gives_the_console_id_and_the_emmc_cid() {
+    let console = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88];
+    let cid: [u8; 16] = core::array::from_fn(|at| 0xA0 + at as u8);
+    let mut nand = vec![0u8; 0x600];
+    nand[0..512].fill(0x7E); // sector 0: not an MBR, so no filesystem
+    let footer = nand.len() - 0x40;
+    nand[footer..footer + 16].copy_from_slice(b"DSi eMMC CID/CPU");
+    nand[footer + 16..footer + 32].copy_from_slice(&cid);
+    nand[footer + 32..footer + 40].copy_from_slice(&console);
+    let files = files().with_nand(nand);
+    let image = dsi_image(&ARM9_TO_ARM9I, &ARM9I_PASS, &[SPIN], &[SPIN], 0);
+    let mut machine = Nds::new_dsi(image, files).expect("a footered NAND boots");
+    machine.bus().set_side(Side::Arm7);
+    assert_eq!(machine.bus().read32(0x0400_4D00), 0x4433_2211);
+    assert_eq!(machine.bus().read32(0x0400_4D04), 0x8877_6655);
+    // The eMMC answers CMD2 with the CID from the same footer, through the SD/MMC window.
+    machine.bus().write16(0x0400_4802, 1); // select the eMMC
+    machine.bus().write32(0x0400_4804, 0);
+    machine.bus().write16(0x0400_4800, 2);
+    for (index, word) in cid.chunks_exact(4).enumerate() {
+        let expected = u32::from_le_bytes(word.try_into().unwrap());
+        assert_eq!(
+            machine.bus().read32(0x0400_480C + index as u32 * 4),
+            expected
+        );
+    }
+}
+
+#[test]
 fn a_dsi_state_round_trips_and_a_ds_state_is_refused() {
     let image = dsi_image(&ARM9_TO_ARM9I, &ARM9I_PASS, &[SPIN], &[SPIN], 0);
     let mut machine = Nds::new_dsi(image.clone(), files()).unwrap();

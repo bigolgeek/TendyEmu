@@ -9,13 +9,15 @@
 //! the cameras — which is not aliased onto the DS's own page.
 //!
 //! Nothing copyrighted is here: [`Files`] carries whatever the owner loaded, and the tests build
-//! synthetic images. The NAND image and the SD/MMC controller that reads it are the rest of the
-//! slice; until they land, the unit is present as a register block and the key-scramble that
-//! would turn `AES_KEYn`'s X/Y halves into a normal key is stored, not applied.
+//! synthetic images. The NAND image supplies the console ID and key ([`nand`]), the AES unit
+//! does CCM as well as CTR and derives normal keys from `KEY_X`/`KEY_Y`, a modcrypted title has
+//! its areas decrypted at load ([`modcrypt`]), and [`sd`] is the SD/MMC controller in front of
+//! the eMMC and the card slot.
 
 pub mod aes;
 pub mod modcrypt;
 pub mod nand;
+pub mod sd;
 
 use std::fmt;
 
@@ -23,6 +25,7 @@ use crate::bus::Side;
 use crate::header::{Header as NtrHeader, HeaderError, Segment};
 use aes::Aes;
 use nand::Nand;
+use sd::Sd;
 
 /// A DSi BIOS image is 64 KiB: GBATEK *DSi Memory Maps*, 64 Kbyte at `$0000000` and `$FFFF0000`.
 pub const BIOS_LEN: usize = 0x1_0000;
@@ -125,6 +128,9 @@ pub struct Files {
     /// The owner's NAND image, when the loader found one: the console ID, its key and the
     /// block device behind the SD/MMC controller.
     pub nand: Option<Vec<u8>>,
+    /// An SD card image for the slot, when the owner has one. Optional: without it the slot
+    /// answers as an empty card. Never shipped, never written to.
+    pub sd: Option<Vec<u8>>,
 }
 
 impl Files {
@@ -140,12 +146,19 @@ impl Files {
             bios7i,
             bios9i,
             nand: None,
+            sd: None,
         })
     }
 
     /// Attach the NAND image the console boots from.
     pub fn with_nand(mut self, nand: Vec<u8>) -> Files {
         self.nand = Some(nand);
+        self
+    }
+
+    /// Attach an SD card image for the SD/MMC controller's slot.
+    pub fn with_sd(mut self, sd: Vec<u8>) -> Files {
+        self.sd = Some(sd);
         self
     }
 }
@@ -231,6 +244,10 @@ pub struct Dsi {
     console: [u8; 8],
     /// The owner's NAND image and its console footer, when one was supplied.
     nand: Option<Nand>,
+    /// The SD card image behind the controller's slot, when one was supplied.
+    sd_card: Option<Vec<u8>>,
+    /// The SD/MMC controller (the slot and the onboard eMMC).
+    sd: Sd,
     /// The AES unit.
     pub aes: Aes,
 }
@@ -243,6 +260,7 @@ impl Dsi {
     pub fn new(files: Files) -> Dsi {
         let nand = files.nand.map(Nand::new);
         let console = nand.as_ref().and_then(Nand::console_id).unwrap_or([0; 8]);
+        let sd = Sd::new(files.sd.as_ref().map(|image| image.len() as u64));
         Dsi {
             bios7i: files.bios7i,
             bios9i: files.bios9i,
@@ -253,6 +271,8 @@ impl Dsi {
             rom: 0,
             console,
             nand,
+            sd_card: files.sd,
+            sd,
             aes: Aes::new(),
         }
     }
@@ -307,8 +327,17 @@ impl Dsi {
     }
 
     /// One read of the register page; `width` is 1, 2 or 4 and `offset` is inside the page.
-    pub fn read(&self, offset: usize, width: usize, side: Side) -> u32 {
+    pub fn read(&mut self, offset: usize, width: usize, side: Side) -> u32 {
         let index = side.index();
+        if (sd::WINDOW..sd::END).contains(&offset) {
+            let cid = self.nand.as_ref().and_then(Nand::cid);
+            let media = sd::Media {
+                nand: self.nand.as_ref().map(Nand::image),
+                cid,
+                sd: self.sd_card.as_deref(),
+            };
+            return self.sd.read(offset - sd::WINDOW, width, &media);
+        }
         if (aes::WINDOW..aes::END).contains(&offset) {
             return match width {
                 4 => self.aes.read_word(offset),
@@ -350,6 +379,16 @@ impl Dsi {
     /// One store to the register page. `width` is 1, 2 or 4.
     pub fn write(&mut self, offset: usize, width: usize, value: u32, side: Side) {
         let index = side.index();
+        if (sd::WINDOW..sd::END).contains(&offset) {
+            let cid = self.nand.as_ref().and_then(Nand::cid);
+            let media = sd::Media {
+                nand: self.nand.as_ref().map(Nand::image),
+                cid,
+                sd: self.sd_card.as_deref(),
+            };
+            self.sd.write(offset - sd::WINDOW, width, value, &media);
+            return;
+        }
         if (aes::WINDOW..aes::END).contains(&offset) {
             match width {
                 4 => self.aes.write_word(offset, value),
@@ -433,7 +472,7 @@ impl Dsi {
     }
 
     /// How many bytes [`Dsi::save`] writes.
-    pub const STATE_LEN: usize = PAGE_LEN + 2 + 4 + 4 + 8 + 8 + Aes::STATE_LEN;
+    pub const STATE_LEN: usize = PAGE_LEN + 2 + 4 + 4 + 8 + 8 + Aes::STATE_LEN + Sd::STATE_LEN;
 
     /// Append the register state.
     pub fn save(&self, out: &mut Vec<u8>) {
@@ -450,6 +489,7 @@ impl Dsi {
         }
         out.extend_from_slice(&self.console);
         self.aes.save(out);
+        self.sd.save(out);
     }
 
     /// Read a state back, or `false` when the bytes are short.
@@ -475,7 +515,13 @@ impl Dsi {
         }
         self.console.copy_from_slice(&rest[at..at + 8]);
         at += 8;
-        self.aes.load(&rest[at..])
+        let Some(aes_end) = at.checked_add(Aes::STATE_LEN) else {
+            return false;
+        };
+        if !self.aes.load(&rest[at..aes_end]) {
+            return false;
+        }
+        self.sd.load(&rest[aes_end..])
     }
 }
 

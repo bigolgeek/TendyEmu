@@ -1,3 +1,5 @@
+// Ported from NooDS (GPL-3.0-or-later), commit 4cb1439c330248b26cdf5f8dbcfa4e5ac53dcda0; upstream path src/core/io/.
+
 //! The DSi's AES unit: the `AES-128` core, its four key slots, the two FIFOs, CTR and CCM.
 //!
 //! GBATEK, *DSi AES Encryption*: the unit sits at `$04004400` on both CPUs and moves 16-byte
@@ -262,7 +264,7 @@ pub fn derive_normal_key(key_x: &Block, key_y: &Block) -> Block {
 /// AES-CTR in the unit's byte order directly on a buffer, for the parts of the core that read
 /// the console's own images (NAND sectors, modcrypt). `iv` is the first counter block; the
 /// counter counts little-endian from byte 0 after each block, as the hardware does.
-pub(crate) fn ctr_xcrypt(key: &Block, iv: &Block, data: &mut [u8]) {
+pub fn ctr_xcrypt(key: &Block, iv: &Block, data: &mut [u8]) {
     let schedule = hw_schedule(key);
     let mut counter = *iv;
     for chunk in data.chunks_mut(16) {

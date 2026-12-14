@@ -108,6 +108,12 @@ crates/tendy-nds/src/gpu/three_d.rs | ported | NooDS | GPL-3.0-or-later | 4cb143
 # their palettes, alpha blending and test, fog, edge marking, toon and highlight shading, and the
 # clear colour and depth (M25 DS.S7).
 crates/tendy-nds/src/gpu/raster.rs | ported | NooDS | GPL-3.0-or-later | 4cb1439c330248b26cdf5f8dbcfa4e5ac53dcda0 | src/core/gpu/
+# The DSi AES unit (DS.S11): four key slots, two FIFOs, CTR and CCM with the MAC check, key
+# X/Y scramble and the hardware byte order.
+crates/tendy-nds/src/dsi/aes.rs | ported | NooDS | GPL-3.0-or-later | 4cb1439c330248b26cdf5f8dbcfa4e5ac53dcda0 | src/core/io/
+# The DSi SD/MMC controller (DS.S11): the card slot and the onboard eMMC, 16- and 32-bit FIFOs,
+# command/response engine over the NAND image and an optional SD card image.
+crates/tendy-nds/src/dsi/sd.rs | ported | NooDS | GPL-3.0-or-later | 4cb1439c330248b26cdf5f8dbcfa4e5ac53dcda0 | src/core/memory/
 # The per-game save-chip table, vendored as data rather than code: one row per game code, ROM size
 # and save type, with the MIT notice the table was relicensed under (DS.S4).
 crates/tendy-nds/data | vendored | SkyEmu | MIT | e339dc73ef72f2a941c2d75b288ef90c47ecbcbf | src/nds_rom_database.h
