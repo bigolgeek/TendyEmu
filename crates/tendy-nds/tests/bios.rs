@@ -318,6 +318,36 @@ fn wait_by_loop_counts_r0_down_and_takes_its_time() {
     assert_eq!(ram(&machine, 0x1708), 0, "a long wait ends at 0 too");
 }
 
+/// SoundBias (ARM7): `r0` zero brings `SOUNDBIAS` to level 0, anything else to `$200`. The
+/// register's reset value is `$200`, so the first call moves it and the second moves it back.
+#[test]
+fn sound_bias_moves_the_level_to_zero_or_200() {
+    let mut asm = ArmAsm::new();
+    asm.ldr_lit(4, 0x0400_0504);
+    asm.ldr_lit(5, SCRATCH + 0x700);
+    asm.word(mov(0, 0));
+    asm.word(mov(1, 2));
+    asm.word(swi(0x08));
+    asm.ldr(0, 4, 0);
+    asm.str(0, 5, 0);
+    asm.word(mov(0, 5));
+    asm.word(mov(1, 2));
+    asm.word(swi(0x08));
+    asm.ldr(0, 4, 0);
+    asm.str(0, 5, 4);
+    asm.label("spin");
+    asm.b("spin");
+    let machine = run_arm7(asm.finish());
+
+    assert_eq!(ram(&machine, 0x1700) & 0x3FF, 0, "r0 = 0: level 0");
+    assert_eq!(ram(&machine, 0x1704) & 0x3FF, 0x200, "r0 != 0: level $200");
+    assert_eq!(
+        machine.arm7().swi,
+        None,
+        "SoundBias is a written call: nothing stalled"
+    );
+}
+
 /// The IRQ handler a libnds title installs for the waiting calls: OR request bit 0 into the BIOS
 /// interrupt flags at `flags`, acknowledge it in `IF`, return.
 fn flag_handler(flags: u32) -> Vec<u32> {

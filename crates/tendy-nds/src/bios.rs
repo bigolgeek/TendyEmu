@@ -160,6 +160,7 @@ pub fn call(bus: &mut Bus, cpu: &mut Cpu, comment: u32) -> u32 {
             cpu.halted = true;
             20
         }
+        0x08 if bus.side() == Side::Arm7 => sound_bias(bus, cpu),
         0x09 => div(cpu),
         0x0B => cpu_set(bus, cpu, false),
         0x0C => cpu_set(bus, cpu, true),
@@ -372,4 +373,24 @@ fn crc16(bus: &mut Bus, cpu: &mut Cpu) -> u32 {
         cpu.r[3] = u32::from(cpu.load16(bus, address.wrapping_add(length - 2)));
     }
     20 + 40 * length
+}
+
+/// `08h` SoundBias (ARM7 only): step the `SOUNDBIAS` level to 0 (`r0` zero) or `$200` (anything
+/// else), keeping the register's upper bits. `r1` is the delay count between steps (GBATEK, *BIOS
+/// Sound Functions*).
+///
+/// `shortcut:` the hardware steps the level one unit at a time with a delay loop between steps, so
+/// the level ramps over time; here it lands at once and the call is charged what the ramp would
+/// cost. Nothing in the DS reads the bias back in between, and the silence-to-bias ramp that
+/// avoids a click is not something the emulated DAC reproduces.
+fn sound_bias(bus: &mut Bus, cpu: &mut Cpu) -> u32 {
+    const SOUNDBIAS: u32 = IO_BASE + 0x504;
+    const LEVEL_MASK: u16 = 0x3FF;
+    let target = if cpu.r[0] == 0 { 0 } else { 0x200 };
+    let register = bus.read16(SOUNDBIAS);
+    let steps = u32::from((register & LEVEL_MASK).abs_diff(target));
+    bus.write16(SOUNDBIAS, (register & !LEVEL_MASK) | target);
+    // Each step is a delay loop of `r1` turns (four cycles, as in `WaitByLoop`) plus a little work.
+    let per_step = 4u64 * u64::from(cpu.r[1]) + 10;
+    (u64::from(steps) * per_step).min(0x10_0000) as u32 + 20
 }
