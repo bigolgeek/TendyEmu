@@ -206,6 +206,17 @@ fn blx_immediate_switches_to_thumb() {
 }
 
 #[test]
+fn arm_blx_register_links_and_switches_by_the_target_bit() {
+    // `blx r0` = 1110 0001 0010 1111 1111 1111 0011 0000 → 0xE12FFF30.
+    let (mut cpu, mut bus) = arm9_at(0xE12F_FF30);
+    cpu.r[0] = 0x3001;
+    cpu.step(&mut bus);
+    assert_eq!(cpu.r[15], 0x3000, "PC = Rm with bit 0 cleared");
+    assert_eq!(cpu.r[14], 0x1004, "LR is the instruction after the BLX");
+    assert!(cpu.thumb(), "bit 0 of Rm set selects Thumb");
+}
+
+#[test]
 fn thumb_blx_register_returns_to_arm() {
     // `blx r3` = 010001 11 1 011 000 → $4798.
     let mut bus = Ram::new();
