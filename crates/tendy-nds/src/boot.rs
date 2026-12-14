@@ -179,7 +179,7 @@ impl Nds {
             // on a DSi. Titles read the cartridge's chip ID, the header CRCs, the BIOS CRC and
             // the boot indicator back from it; a zeroed area reads as the wrong cartridge and
             // the title takes its error path instead of booting.
-            const SHARED_LEN: usize = 0x444;
+            const SHARED_LEN: usize = 0x4F0;
             let at = ram_offset_in(ram_len, loaded_header - 0x600, SHARED_LEN as u32)
                 .expect("the firmware's shared area lies in main RAM");
             let area = &mut ram[at..at + SHARED_LEN];
@@ -190,16 +190,37 @@ impl Nds {
             let header_crc = header.header_checksum().to_le_bytes();
             let secure_crc = [header.bytes()[0x6C], header.bytes()[0x6D]];
             let bios_crc = 0x5835u16.to_le_bytes();
+            // GBATEK, *NDS BIOS RAM Usage*: secure disable is 1 for a cart carrying the NmMdOnly
+            // secure-area disable in header[078h..07Fh], 0 for a normal cart.
+            let secure_disable =
+                (header.bytes()[0x78..0x80].iter().any(|&byte| byte != 0) as u16).to_le_bytes();
+            let fmw = crate::spi::firmware();
+            // GBATEK, *DS Firmware*: header[20h] is the newest user settings block, as an offset
+            // in units of 8 bytes.
+            let user_settings = usize::from(u16::from_le_bytes([fmw[0x20], fmw[0x21]])) * 8;
+            let part5_crc = u16::from_le_bytes([fmw[0x26], fmw[0x27]]).to_le_bytes();
             for base in [0x000, 0x400] {
                 put(base, &chip_id); // Chip ID 1
                 put(base + 4, &chip_id); // Chip ID 2
                 put(base + 8, &header_crc); // Cart header CRC
                 put(base + 0xA, &secure_crc); // Cart secure area CRC
             }
+            put(0x010, &0xFFFFu16.to_le_bytes()); // boot handler task number
+            put(0x012, &secure_disable); // secure disable
             put(0x050, &bios_crc); // NDS7 BIOS CRC
+            put(0x068, &(user_settings as u32).to_le_bytes()); // user settings flash address
+            put(0x074, &part5_crc); // Wi-Fi firmware part5 CRC16, from the generated firmware
+            put(0x080, &7u32.to_le_bytes()); // message NDS9 -> NDS7 at cart boot
+            put(0x084, &6u32.to_le_bytes()); // NDS7 boot task, checked by the NDS9
+            put(0x090, &0xB000_2A22u32.to_le_bytes()); // boot flags at cart boot
             put(0x410, &bios_crc); // its copy
+            put(0x412, &secure_disable); // secure disable copy
             put(0x430, &0xFFFFu16.to_le_bytes()); // GBA cart header[BEh]: no GBA cart
+            put(0x43C, &0x332u32.to_le_bytes()); // frame counter, GBATEK's cart-boot example
             put(0x440, &1u16.to_le_bytes()); // boot indicator: normal cartridge boot
+            // The firmware copies the newest user settings block, with the RTC and touch
+            // calibration, here for titles that do not read it back over SPI.
+            put(0x480, &fmw[user_settings..user_settings + 0x70]);
         }
         bus.install_cart(image);
         // Direct boot stands in for the BIOS's boot code, which leaves all 32 KiB of shared WRAM
