@@ -2,7 +2,7 @@ use crate::system::{System, SystemId, WII};
 use std::path::PathBuf;
 
 pub const STATE_MAGIC: [u8; 4] = *b"GKST";
-pub const STATE_VERSION: u32 = 6;
+pub const STATE_VERSION: u32 = 7;
 
 const COMPRESSION_LEVEL: i32 = 1;
 
@@ -323,7 +323,7 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         self.scheduler.load_state(&mut r)?;
 
         self.gekko = r.pod()?;
-        self.mmio.load_state(&mut r)?;
+        self.mmio.load_state(&mut r, version)?;
         self.refresh_lcache_fastmem();
 
         self.vi = r.pod()?;

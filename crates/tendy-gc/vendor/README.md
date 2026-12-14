@@ -106,6 +106,12 @@ Each change carries a `TendyEmu spike edit:` comment at the site.
     `STATE_VERSION` goes 5 → 6 (a version-5 state takes the old raw read; `GraphicsProcessor::load_state`
     takes the version). `ExiMacronix::pin_clock` sets the clock a machine starts with instead of
     the host's wall clock, for tests that compare two machines' saves.
+15. `crates/gecko/src/mmio/instruction_cache.rs`, `mmio.rs` (`Mmio::save_state`/`load_state`) and
+    `savestate.rs` — the modelled instruction cache (its enabled flag and every cached line, in
+    address order) is now part of the state, `STATE_VERSION` 6 → 7. A store does not reach that
+    cache, so a guest that rewrites code it has run keeps running the old copy; a state without
+    the lines let a fresh machine fetch the new word instead and run other code (#262).
+    `Mmio::load_state` takes the version; a version-6 state or older empties the cache.
 
 ## Licence obligations
 

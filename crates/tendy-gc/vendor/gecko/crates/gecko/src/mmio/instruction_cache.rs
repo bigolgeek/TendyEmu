@@ -22,6 +22,38 @@ impl InstructionCache {
     pub(crate) fn invalidate_line(&mut self, phys: u32) {
         self.lines.get_mut().remove(&(phys & CODE_LINE_MASK));
     }
+
+    /// TendyEmu spike edit: the cache is machine state. A store does not reach it, so a guest that
+    /// rewrites code it has run keeps running the old copy; a state without the lines lets a
+    /// loaded machine fetch the new word instead and run different code (#262). Lines go in
+    /// address order, so two machines holding the same lines write the same bytes.
+    pub(crate) fn save_state(&self, w: &mut crate::savestate::StateWriter) {
+        w.bool(self.enabled);
+        let lines = self.lines.borrow();
+        let mut addrs: Vec<u32> = lines.keys().copied().collect();
+        addrs.sort_unstable();
+        w.u32(addrs.len() as u32);
+        for addr in addrs {
+            w.u32(addr);
+            w.bytes(&lines[&addr]);
+        }
+    }
+
+    pub(crate) fn load_state(
+        &mut self,
+        r: &mut crate::savestate::StateReader<'_>,
+    ) -> Result<(), crate::savestate::StateError> {
+        self.enabled = r.bool()?;
+        let lines = self.lines.get_mut();
+        lines.clear();
+        for _ in 0..r.u32()? {
+            let addr = r.u32()?;
+            let mut line = [0u8; CODE_LINE_BYTES as usize];
+            r.bytes_into(&mut line)?;
+            lines.insert(addr, line);
+        }
+        Ok(())
+    }
 }
 
 impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
