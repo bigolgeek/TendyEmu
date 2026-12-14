@@ -129,3 +129,153 @@ fn an_arm9_irq_reaches_the_user_handler_through_the_bios_stub() {
         "the ARM9's handler ran: `$FFFF0018` led to it"
     );
 }
+
+// ------------------------------------------------------------------------------------------------
+// The software interrupts.
+
+/// `swi #number`, ARM state: the number sits in bits 16-23 of the comment field.
+const fn swi(number: u32) -> u32 {
+    0xEF00_0000 | (number << 16)
+}
+
+/// The word at `offset` bytes into main RAM.
+fn ram(machine: &Nds, offset: usize) -> u32 {
+    let ram = machine.main_ram();
+    u32::from_le_bytes(ram[offset..offset + 4].try_into().unwrap())
+}
+
+/// An ARM7 program, run for one frame.
+fn run_arm7(program: Vec<u32>) -> Nds {
+    let mut machine = Nds::new(image(&[SPIN], &program)).unwrap();
+    machine.run_frame();
+    machine
+}
+
+/// GBATEK's `GetCRC16`, written the way the page writes it (a table of eight constants), which is
+/// not the way the core does it. The running value is 32 bits wide and cut to 16 at the end: the
+/// shift of `$F001` by seven spills past bit 15 and that spill is part of the result (the same
+/// width the firmware-checksum code in `spi.rs` uses, which real firmware verifies).
+fn gbatek_crc16(mut crc: u32, bytes: &[u8]) -> u16 {
+    const VAL: [u32; 8] = [
+        0xC0C1, 0xC181, 0xC301, 0xC601, 0xCC01, 0xD801, 0xF001, 0xA001,
+    ];
+    for byte in bytes {
+        crc ^= u32::from(*byte);
+        for (j, value) in VAL.iter().enumerate() {
+            let carry = crc & 1 != 0;
+            crc >>= 1;
+            if carry {
+                crc ^= value << (7 - j);
+            }
+        }
+    }
+    crc as u16
+}
+
+/// Every maths call, on both the ARM7's and the ARM9's side of the one routine: GBATEK's own worked
+/// division, the square root's two ends, and the CRC against the page's table form.
+#[test]
+fn div_sqrt_and_crc_answer_as_gbatek_says() {
+    let mut asm = ArmAsm::new();
+    asm.ldr_lit(4, SCRATCH + 0x100);
+    asm.ldr_lit(0, 0x1122_3344);
+    asm.str(0, 4, 0);
+    asm.ldr_lit(0, 0x5566_7788);
+    asm.str(0, 4, 4);
+    asm.ldr_lit(5, SCRATCH + 0x600);
+    // Div: "-1234, 10 should return -123, -4, +123".
+    asm.ldr_lit(0, (-1234i32) as u32);
+    asm.word(mov(1, 10));
+    asm.word(swi(0x09));
+    asm.str(0, 5, 0);
+    asm.str(1, 5, 4);
+    asm.str(3, 5, 8);
+    // Sqrt of 1,000,000 and of the largest 32-bit value.
+    asm.ldr_lit(0, 1_000_000);
+    asm.word(swi(0x0D));
+    asm.str(0, 5, 12);
+    asm.ldr_lit(0, 0xFFFF_FFFF);
+    asm.word(swi(0x0D));
+    asm.str(0, 5, 16);
+    // GetCRC16 of the eight bytes stored above.
+    asm.ldr_lit(0, 0xFFFF);
+    asm.mov_reg(1, 4);
+    asm.word(mov(2, 8));
+    asm.word(swi(0x0E));
+    asm.str(0, 5, 20);
+    asm.str(3, 5, 24);
+    asm.label("spin");
+    asm.b("spin");
+    let machine = run_arm7(asm.finish());
+
+    assert_eq!(ram(&machine, 0x1600) as i32, -123, "quotient");
+    assert_eq!(ram(&machine, 0x1604) as i32, -4, "remainder");
+    assert_eq!(ram(&machine, 0x1608), 123, "absolute quotient");
+    assert_eq!(ram(&machine, 0x160C), 1000);
+    assert_eq!(ram(&machine, 0x1610), 0xFFFF);
+    let bytes = [0x44, 0x33, 0x22, 0x11, 0x88, 0x77, 0x66, 0x55];
+    assert_eq!(ram(&machine, 0x1614), u32::from(gbatek_crc16(0xFFFF, &bytes)));
+    assert_eq!(ram(&machine, 0x1618), 0x5566, "r3: the last halfword read");
+}
+
+/// CpuSet's copy and fill in both widths, CpuFastSet's copy, and the ARM7's refusal to read its own
+/// BIOS (GBATEK, *BIOS Memory Copy*: "silently reject").
+#[test]
+fn cpu_set_and_cpu_fast_set_copy_fill_and_refuse_the_bios() {
+    let mut asm = ArmAsm::new();
+    asm.ldr_lit(4, SCRATCH + 0x100);
+    asm.ldr_lit(0, 0x1122_3344);
+    asm.str(0, 4, 0);
+    asm.ldr_lit(0, 0x5566_7788);
+    asm.str(0, 4, 4);
+    // A marker the refused copy must leave alone.
+    asm.ldr_lit(6, SCRATCH + 0x500);
+    asm.ldr_lit(0, 0xAAAA_AAAA);
+    asm.str(0, 6, 0);
+    let call = |asm: &mut ArmAsm, source: u32, destination: u32, mode: u32, number: u32| {
+        asm.ldr_lit(0, source);
+        asm.ldr_lit(1, destination);
+        asm.ldr_lit(2, mode);
+        asm.word(swi(number));
+    };
+    call(&mut asm, SCRATCH + 0x100, SCRATCH + 0x200, 4, 0x0B); // four halfwords
+    call(&mut asm, SCRATCH + 0x100, SCRATCH + 0x300, 3 | 1 << 24 | 1 << 26, 0x0B); // fill, words
+    call(&mut asm, SCRATCH + 0x100, SCRATCH + 0x400, 2, 0x0C); // fast: two words
+    call(&mut asm, 0x0000_0100, SCRATCH + 0x500, 1 | 1 << 26, 0x0B); // source in the BIOS
+    asm.label("spin");
+    asm.b("spin");
+    let machine = run_arm7(asm.finish());
+
+    assert_eq!(ram(&machine, 0x1200), 0x1122_3344, "halfword copy, low");
+    assert_eq!(ram(&machine, 0x1204), 0x5566_7788, "halfword copy, high");
+    for word in 0..3 {
+        assert_eq!(ram(&machine, 0x1300 + 4 * word), 0x1122_3344, "fill word {word}");
+    }
+    assert_eq!(ram(&machine, 0x1400), 0x1122_3344, "fast copy, first");
+    assert_eq!(ram(&machine, 0x1404), 0x5566_7788, "fast copy, second");
+    assert_eq!(ram(&machine, 0x1500), 0xAAAA_AAAA, "a BIOS source copies nothing");
+}
+
+/// WaitByLoop counts `r0` down to zero ("SUB R0,1 / BGT") and takes about four cycles a turn, and a
+/// wait longer than one slice still ends with the same answer.
+#[test]
+fn wait_by_loop_counts_r0_down_and_takes_its_time() {
+    let mut asm = ArmAsm::new();
+    asm.ldr_lit(5, SCRATCH + 0x700);
+    asm.word(mov(0, 0xFA));
+    asm.word(swi(0x03));
+    asm.str(0, 5, 0);
+    asm.word(mov(0, 0));
+    asm.word(swi(0x03));
+    asm.str(0, 5, 4);
+    asm.ldr_lit(0, 0x2BA7); // a long wait: more than one slice
+    asm.word(swi(0x03));
+    asm.str(0, 5, 8);
+    asm.label("spin");
+    asm.b("spin");
+    let machine = run_arm7(asm.finish());
+
+    assert_eq!(ram(&machine, 0x1700), 0, "0xFA turns leave r0 at 0");
+    assert_eq!(ram(&machine, 0x1704), 0xFFFF_FFFF, "r0 = 0 still runs one turn");
+    assert_eq!(ram(&machine, 0x1708), 0, "a long wait ends at 0 too");
+}
