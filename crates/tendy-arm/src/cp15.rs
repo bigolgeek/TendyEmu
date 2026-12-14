@@ -143,9 +143,12 @@ impl Cp15 {
 
     /// Write one CP15 register. Writes to unimplemented registers are accepted and ignored, except
     /// that the control register's read-only bits are masked off.
-    pub fn write(&mut self, op1: u32, crn: u32, crm: u32, op2: u32, value: u32) {
+    ///
+    /// Returns true for Wait For Interrupt (`C7,C0,4`, or `C7,C8,2` which GBATEK gives as its
+    /// alternate): the core halts until an enabled interrupt is requested.
+    pub fn write(&mut self, op1: u32, crn: u32, crm: u32, op2: u32, value: u32) -> bool {
         if op1 != 0 {
-            return;
+            return false;
         }
         match (crn, crm, op2) {
             (1, 0, 0) => self.control = (value & CONTROL_WRITABLE) | CONTROL_ALWAYS,
@@ -153,6 +156,7 @@ impl Cp15 {
             (3, 0, 0) => self.dacr = value,
             (5, 0, 0) | (5, 0, 1) => self.fault_status = value,
             (6, 0, 0) | (6, 0, 1) => self.fault_address = value,
+            (7, 0, 4) | (7, 8, 2) => return true,
             (9, 1, 0) => {
                 self.dtcm_base = value & 0xFFFF_F000;
                 self.dtcm_size = Self::decode_size(value);
@@ -162,9 +166,11 @@ impl Cp15 {
                 self.itcm_size = Self::decode_size(value);
             }
             (13, 0, _) => self.pid = value,
-            // C7 (cache commands) and C15 (test/debug) are no-ops: coherent caches, no lockdown.
+            // The other C7 (cache commands) and C15 (test/debug) are no-ops: coherent caches, no
+            // lockdown.
             _ => {}
         }
+        false
     }
 
     /// `512 << n` bytes from the size field.

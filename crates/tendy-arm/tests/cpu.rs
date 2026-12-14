@@ -11,6 +11,8 @@ struct Ram {
     bytes: Vec<u8>,
     /// Data reads through the bus, so a test can prove a `PLD` hint reads nothing.
     data_reads: u32,
+    /// Whether an interrupt is being requested, for the wait-for-interrupt test.
+    irq_requested: bool,
 }
 
 impl Ram {
@@ -18,6 +20,7 @@ impl Ram {
         Ram {
             bytes: vec![0; 0x1_0000],
             data_reads: 0,
+            irq_requested: false,
         }
     }
 
@@ -86,7 +89,7 @@ impl Bus for Ram {
     }
 
     fn irq_requested(&self) -> bool {
-        false
+        self.irq_requested
     }
 }
 
@@ -374,6 +377,28 @@ fn cp15_control_bit_13_moves_the_vectors_high() {
     cpu.step(&mut bus);
     assert_eq!(cpu.mode(), MODE_UND);
     assert_eq!(cpu.r[15], 0xFFFF_0004, "the Undefined vector, relocated");
+}
+
+#[test]
+fn cp15_wait_for_interrupt_halts_until_a_request_is_enabled() {
+    // `MCR p15, 0, r0, c7, c0, 4` — Wait For Interrupt (GBATEK, ARM CP15 cache commands).
+    // It retires and halts the core; the next instruction does not run until an interrupt is
+    // requested. `C7,C8,2` is the same command.
+    for op in [0xEE07_0F90, 0xEE07_0F58] {
+        let (mut cpu, mut bus) = arm9_at(op);
+        bus.write32(0x1004, 0xE3A0_0007); // `mov r0, #7`: must not run while halted
+        cpu.step(&mut bus);
+        assert!(cpu.halted, "{op:#010x}: the write halts the core");
+        assert_eq!(cpu.r[15], 0x1004, "{op:#010x}: the write itself retired");
+        assert_eq!(cpu.step(&mut bus), 1, "{op:#010x}: a halted step costs one cycle");
+        assert_eq!(cpu.r[0], 0, "{op:#010x}: nothing ran while halted");
+        assert_eq!(cpu.r[15], 0x1004);
+        // An enabled request wakes it: it runs the instruction after the WFI.
+        bus.irq_requested = true;
+        cpu.step(&mut bus);
+        assert!(!cpu.halted, "{op:#010x}: the request wakes the core");
+        assert_eq!(cpu.r[0], 7, "{op:#010x}: the next instruction ran");
+    }
 }
 
 #[test]
