@@ -445,7 +445,11 @@ fn cp15_wait_for_interrupt_halts_until_a_request_is_enabled() {
         cpu.step(&mut bus);
         assert!(cpu.halted, "{op:#010x}: the write halts the core");
         assert_eq!(cpu.r[15], 0x1004, "{op:#010x}: the write itself retired");
-        assert_eq!(cpu.step(&mut bus), 1, "{op:#010x}: a halted step costs one cycle");
+        assert_eq!(
+            cpu.step(&mut bus),
+            1,
+            "{op:#010x}: a halted step costs one cycle"
+        );
         assert_eq!(cpu.r[0], 0, "{op:#010x}: nothing ran while halted");
         assert_eq!(cpu.r[15], 0x1004);
         // An enabled request wakes it: it runs the instruction after the WFI.
