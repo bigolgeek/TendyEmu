@@ -160,6 +160,18 @@ pub fn fp_ops<const OP: usize, const SYSTEM: SystemId>(
                 ConditionField::zeroed().with_eq(true)
             };
             ctx.gekko.cr.set_field(instr.crfd(), cf);
+            // FPSCR[FPCC] (FL FG FE FU) gets the same result; FPRF[C] is unchanged (PEM, fcmpu).
+            let fpcc = if fa.is_nan() || fb.is_nan() {
+                0b0001
+            } else if fa < fb {
+                0b1000
+            } else if fa > fb {
+                0b0100
+            } else {
+                0b0010
+            };
+            let c = ctx.gekko.fpscr.fprf() & 0b10000;
+            ctx.gekko.fpscr = ctx.gekko.fpscr.with_fprf(c | fpcc);
         }
         opcode::FADDX => fp_write(
             ctx,
@@ -283,7 +295,12 @@ pub fn fp_ops<const OP: usize, const SYSTEM: SystemId>(
             let fa = ctx.gekko.read_fpr(instr.ra());
             let fb = ctx.gekko.read_fpr(instr.rb());
             let fc = ctx.gekko.read_fpr(instr.fc());
-            fp_write(ctx, &instr, if fa >= 0.0 { fc } else { fb });
+            // fsel does not touch FPSCR[FPRF]
+            ctx.gekko
+                .write_fpr(instr.rd(), if fa >= 0.0 { fc } else { fb });
+            if instr.rc() {
+                ctx.gekko.update_cr1();
+            }
         }
 
         _ => todo!("FP instruction with OP = {OP:#x}"),
@@ -292,10 +309,34 @@ pub fn fp_ops<const OP: usize, const SYSTEM: SystemId>(
     ctx.check_fp_program_exception();
 }
 
-/// Write FP result to fD and optionally update CR1
+/// FPSCR[FPRF] code (C FL FG FE FU) for a result: PowerPC Programming Environments Manual,
+/// table 3-10. `single` classifies the value as the single-precision number it was rounded to.
+fn fprf_class(val: f64, single: bool) -> u8 {
+    use std::num::FpCategory::{Infinite, Nan, Normal, Subnormal, Zero};
+    let (class, negative) = if single {
+        let v = val as f32;
+        (v.classify(), v.is_sign_negative())
+    } else {
+        (val.classify(), val.is_sign_negative())
+    };
+    match (class, negative) {
+        (Nan, _) => 0b10001,
+        (Infinite, true) => 0b01001,
+        (Normal, true) => 0b01000,
+        (Subnormal, true) => 0b11000,
+        (Zero, true) => 0b10010,
+        (Zero, false) => 0b00010,
+        (Subnormal, false) => 0b10100,
+        (Normal, false) => 0b00100,
+        (Infinite, false) => 0b00101,
+    }
+}
+
+/// Write FP result to fD, set FPSCR[FPRF] from it and optionally update CR1
 #[inline(always)]
 fn fp_write<const SYSTEM: SystemId>(ctx: &mut System<SYSTEM>, instr: &Instruction, val: f64) {
     ctx.gekko.write_fpr(instr.rd(), val);
+    ctx.gekko.fpscr = ctx.gekko.fpscr.with_fprf(fprf_class(val, false));
     if instr.rc() {
         ctx.gekko.update_cr1();
     }
@@ -311,6 +352,7 @@ fn fp_write_single<const SYSTEM: SystemId>(
 ) {
     ctx.gekko.write_fpr(instr.rd(), val);
     ctx.gekko.write_ps1(instr.rd(), val);
+    ctx.gekko.fpscr = ctx.gekko.fpscr.with_fprf(fprf_class(val, true));
     if instr.rc() {
         ctx.gekko.update_cr1();
     }

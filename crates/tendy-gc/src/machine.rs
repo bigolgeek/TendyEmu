@@ -2293,6 +2293,79 @@ mod tests {
         read_pad(&mut machine, 2, 0x00);
         assert!(!machine.rumble(2), "the game's next read stops it");
     }
+
+    /// The floating-point result class (FPRF) a hand-assembled instruction leaves behind.
+    fn fprf_after(word: u32, fprs: &[(usize, f64)], before: u8) -> u8 {
+        let mut machine = synthetic(&[word, 0x6000_0000], &[]);
+        let gekko = &mut machine.core.emu.gekko;
+        gekko.msr = gekko.msr.with_fp(true);
+        gekko.fpscr = gekko.fpscr.with_fprf(before);
+        for &(i, v) in fprs {
+            gekko.fprs.0[i] = [v, v];
+        }
+        machine.core.emu.step();
+        machine.core.emu.gekko.fpscr.fprf()
+    }
+
+    /// #260: FPSCR[FPRF] is the class and sign of an arithmetic result (PowerPC PEM table 3-10);
+    /// fcmpu sets FPSCR[FPCC] and leaves C alone; fmr and fsel do not touch FPRF.
+    #[test]
+    fn floating_point_results_set_fprf() {
+        // opcode, frD, frA, frB, frC, extended opcode
+        let x = |op: u32, d: u32, a: u32, b: u32, c: u32, xo: u32| {
+            op << 26 | d << 21 | a << 16 | b << 11 | c << 6 | xo << 1
+        };
+        let fadd = x(63, 3, 1, 2, 0, 21);
+        let fadds = x(59, 3, 1, 2, 0, 21);
+        let fmul = x(63, 3, 1, 0, 2, 25);
+        let fdiv = x(63, 3, 1, 2, 0, 18);
+        let frsp = x(63, 3, 0, 1, 0, 12);
+        let fcmpu = x(63, 0, 1, 2, 0, 0);
+        let fmr = x(63, 3, 0, 1, 0, 72);
+        let fsel = x(63, 3, 1, 2, 1, 23);
+        let tiny = f64::from_bits(1); // the smallest double denormal
+        let f = |w, a, b, before| fprf_after(w, &[(1, a), (2, b)], before);
+
+        assert_eq!(f(fadd, 1.0, 1.0, 0), 0b00100, "+normal");
+        assert_eq!(f(fadd, -1.0, -1.0, 0), 0b01000, "-normal");
+        assert_eq!(f(fadd, 1.0, -1.0, 0), 0b00010, "+zero");
+        assert_eq!(f(fadd, -0.0, -0.0, 0), 0b10010, "-zero");
+        assert_eq!(f(fdiv, 1.0, 0.0, 0), 0b00101, "+infinity");
+        assert_eq!(f(fdiv, -1.0, 0.0, 0), 0b01001, "-infinity");
+        assert_eq!(f(fmul, f64::INFINITY, 0.0, 0), 0b10001, "quiet NaN");
+        assert_eq!(f(fmul, tiny, 1.0, 0), 0b10100, "+denormal");
+        assert_eq!(f(fmul, -tiny, 1.0, 0), 0b11000, "-denormal");
+        assert_eq!(f(fadds, 1.0, 2.0, 0), 0b00100, "single precision");
+        assert_eq!(f(frsp, 4.0, 0.0, 0), 0b00100, "frsp");
+        // fcmpu: FPCC = FL FG FE FU, C stays as it was
+        assert_eq!(f(fcmpu, 1.0, 2.0, 0b10000), 0b11000, "less, C kept");
+        assert_eq!(f(fcmpu, 2.0, 1.0, 0), 0b00100, "greater");
+        assert_eq!(f(fcmpu, 2.0, 2.0, 0), 0b00010, "equal");
+        assert_eq!(f(fcmpu, f64::NAN, 2.0, 0), 0b00001, "unordered");
+        // fmr and fsel leave the class of the last arithmetic result
+        assert_eq!(f(fmr, 5.0, 0.0, 0b01000), 0b01000, "fmr");
+        assert_eq!(f(fsel, 5.0, 0.0, 0b01000), 0b01000, "fsel");
+    }
+
+    /// #260: the SDK square root classifies its input by copying FPSCR fields into CR with `mcrfs`
+    /// after an `frsp`; with FPRF never set it saw "not positive" and returned 0 for every input.
+    #[test]
+    fn mcrfs_reads_back_the_class_of_the_last_result() {
+        let program = [
+            0xFC00_0818, // frsp  f0, f1
+            0xFC90_0080, // mcrfs cr1, 4   (FPSCR bits 16-19: FL FG FE FU)
+            0xFC0C_0080, // mcrfs cr0, 3   (FPSCR bits 12-15: VXVC FR FI C)
+        ];
+        let mut machine = synthetic(&program, &[]);
+        let gekko = &mut machine.core.emu.gekko;
+        gekko.msr = gekko.msr.with_fp(true);
+        gekko.fprs.0[1] = [4.0, 4.0];
+        for _ in 0..3 {
+            machine.core.emu.step();
+        }
+        // cr0 = 0 (not denormal / zero / NaN), cr1 = GT (positive)
+        assert_eq!(machine.core.emu.gekko.cr.raw() >> 24, 0b0000_0100);
+    }
 }
 
 #[cfg(test)]
