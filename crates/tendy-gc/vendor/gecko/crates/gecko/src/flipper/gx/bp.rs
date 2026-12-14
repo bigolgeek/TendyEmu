@@ -442,6 +442,7 @@ impl GraphicsProcessor {
             wrap_t: mode0.wrap_t(),
             mag_filter: mode0.mag_filter(),
             min_filter: mode0.min_filter(),
+            _pad: [0; 3],
         });
 
         renderer.exec(GxAction::SetTexture {

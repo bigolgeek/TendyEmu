@@ -17,7 +17,20 @@ pub struct AudioInterface {
     pub sample_counter_base_cycle: u64,
     pub audio_dma_remaining_blocks: u16,
     pub audio_dma_current_addr: u32,
+    /// TendyEmu spike edit: explicit padding, always zero (`assert_no_padding`).
+    _pad: [u8; 2],
 }
+
+crate::savestate::assert_no_padding!(AudioInterface {
+    control,
+    volume,
+    sample_counter,
+    interrupt_timing,
+    sample_counter_base_cycle,
+    audio_dma_remaining_blocks,
+    audio_dma_current_addr,
+    _pad,
+});
 
 impl AudioInterface {
     pub fn new() -> Self {
@@ -29,6 +42,7 @@ impl AudioInterface {
             sample_counter_base_cycle: 0,
             audio_dma_remaining_blocks: 0,
             audio_dma_current_addr: 0,
+            _pad: [0; 2],
         }
     }
 

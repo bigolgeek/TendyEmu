@@ -32,7 +32,34 @@ pub struct CommandProcessor {
 
     pub gather_pipe: [u8; GP_PIPE_CAPACITY],
     pub gather_pos: u32,
+    /// TendyEmu spike edit: explicit padding, always zero (`assert_no_padding`).
+    _pad: [u8; 2],
 }
+
+crate::savestate::assert_no_padding!(CommandProcessor {
+    status,
+    control,
+    fifo_base_lo,
+    fifo_base_hi,
+    fifo_end_lo,
+    fifo_end_hi,
+    fifo_hi_watermark_lo,
+    fifo_hi_watermark_hi,
+    fifo_lo_watermark_lo,
+    fifo_lo_watermark_hi,
+    fifo_rw_distance_lo,
+    fifo_rw_distance_hi,
+    fifo_write_ptr_lo,
+    fifo_write_ptr_hi,
+    fifo_read_ptr_lo,
+    fifo_read_ptr_hi,
+    fifo_bp_lo,
+    fifo_bp_hi,
+    clear,
+    gather_pipe,
+    gather_pos,
+    _pad,
+});
 
 impl CommandProcessor {
     pub fn new() -> Self {
@@ -58,6 +85,7 @@ impl CommandProcessor {
             clear: regs::CpClear::from_raw(0),
             gather_pipe: [0; GP_PIPE_CAPACITY],
             gather_pos: 0,
+            _pad: [0; 2],
         }
     }
 

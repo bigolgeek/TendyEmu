@@ -2,13 +2,18 @@
 pub struct DspStack<const N: usize> {
     data: [u16; N],
     ptr: u8,
+    /// TendyEmu spike edit: explicit padding, always zero (`assert_no_padding`).
+    _pad: u8,
 }
+
+crate::savestate::assert_no_padding!(DspStack<32> { data, ptr, _pad });
 
 impl<const N: usize> Default for DspStack<N> {
     fn default() -> Self {
         Self {
             data: [0; N],
             ptr: 0,
+            _pad: 0,
         }
     }
 }

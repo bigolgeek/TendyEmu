@@ -979,11 +979,14 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
         w.bytes(&self.hwr);
         w.bytes(&self.lcache);
         w.bytes(&self.ipl);
+        // TendyEmu spike edit: state version 7 carries the instruction cache (#262).
+        self.instruction_cache.save_state(w);
     }
 
     pub fn load_state(
         &mut self,
         r: &mut crate::savestate::StateReader<'_>,
+        version: u32,
     ) -> Result<(), crate::savestate::StateError> {
         r.bytes_into(&mut self.ram)?;
         r.bytes_into(&mut self.mem2)?;
@@ -991,7 +994,12 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
         r.bytes_into(&mut self.hwr)?;
         r.bytes_into(&mut self.lcache)?;
         r.bytes_into(&mut self.ipl)?;
-
+        if version >= 7 {
+            self.instruction_cache.load_state(r)?;
+        } else {
+            // An older state has no cache: start empty rather than keep another run's lines.
+            self.instruction_cache.invalidate_all();
+        }
         self.memory_write_generation = 0;
         self.memory_page_generations.fill(0);
 

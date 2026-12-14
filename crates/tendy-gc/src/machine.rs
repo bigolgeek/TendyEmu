@@ -948,7 +948,18 @@ mod tests {
     /// one a retail disc uses, not a stub.
     fn synthetic(text: &[u32], data: &[u32]) -> GcMachine {
         let disc = synth::build_disc(&synth::build_dol(text, data));
-        GcMachine::with_cpu(disc, Cpu::Interpreter).expect("a synthetic disc boots")
+        let mut machine =
+            GcMachine::with_cpu(disc, Cpu::Interpreter).expect("a synthetic disc boots");
+        // The console clock is state: machines built in different seconds save different bytes.
+        // Pin it so tests can compare saves from two machines (#262).
+        machine
+            .core
+            .emu
+            .exi
+            .macronix_mut()
+            .expect("the clock chip is attached")
+            .pin_clock(0x2000_0000);
+        machine
     }
 
     /// `06-gamecube.md` §8: the first 64 instructions of hand-assembled PowerPC run and leave a
@@ -1650,13 +1661,75 @@ mod tests {
         (sums, machine.save_state())
     }
 
-    /// #263 / #262: two machines running the same frames save the same bytes, and reading the
-    /// picture changes nothing. RED, kept ignored so the gate stays green: the difference is not
-    /// the read, it is `save_state` writing the raw padding bytes of its structs (`w.pod`), which
-    /// differ from one machine to the next (blind vs blind differs as often as read vs blind).
-    /// Remove the ignore with the padding fix.
+    /// #262 / disc B: the instruction cache is machine state. This guest turns it on, runs one
+    /// line, rewrites that line in memory with no `icbi` and keeps looping, so it keeps running
+    /// the stale cached copy (a store does not reach the cache; boot code relies on it). A state
+    /// taken in the loop must resume the same way on the machine that saved it and on a fresh one;
+    /// with the cache left out of the state the fresh machine fetches the new word instead and
+    /// runs other code, while the saver keeps its own lines.
     #[test]
-    #[ignore = "RED: #262 save_state writes uninitialised struct padding"]
+    fn a_fresh_machine_loading_a_state_runs_as_the_one_that_saved_it() {
+        let program = [
+            0x3C60_0000, // lis   r3, 0
+            0x6063_8000, // ori   r3, r3, 0x8000   ; HID0 ICE
+            0x7C70_FBA6, // mtspr HID0, r3
+            0x3C80_8000, // lis   r4, 0x8000
+            0x6084_3120, // ori   r4, r4, 0x3120   ; r4 = the loop line
+            0x3CA0_38C6, // lis   r5, 0x38C6
+            0x60A5_0064, // ori   r5, r5, 0x0064   ; r5 = addi r6, r6, 100
+            0x4800_0004, // b     L
+            0x38C6_0001, // L: addi r6, r6, 1      ; the cached copy
+            0x90A4_0000, //    stw  r5, 0(r4)      ; rewrite L in memory, no icbi
+            0x4BFF_FFF8, //    b    L
+        ];
+        let mut saver = synthetic(&program, &[]);
+        for _ in 0..3 {
+            saver.run_frame();
+        }
+        assert_eq!(
+            saver
+                .core
+                .emu
+                .mmio
+                .phys_read_u32(synth::ENTRY & 0x3FFF_FFFF | 0x20),
+            0x38C6_0064,
+            "the guest rewrote its loop line"
+        );
+        let blob = saver.save_state();
+
+        // The straight run, then the same machine loading its own state, then a fresh one.
+        let (sums_straight, _) = run_and_save(&mut saver, 3);
+        let straight = saver.core.emu.gekko.gprs[6];
+        saver.load_state(&blob).expect("its own state loads");
+        let (sums_same, state_same) = run_and_save(&mut saver, 3);
+        let mut fresh = synthetic(&program, &[]);
+        fresh.load_state(&blob).expect("its own state loads");
+        let (sums_fresh, state_fresh) = run_and_save(&mut fresh, 3);
+
+        assert_eq!(
+            straight, fresh.core.emu.gekko.gprs[6],
+            "the loop counter: the fresh machine ran other code than the straight run"
+        );
+        assert_eq!(saver.core.emu.gekko.gprs[6], straight, "the same machine");
+        assert_eq!(
+            sums_straight, sums_same,
+            "the pictures after a same-machine load"
+        );
+        assert_eq!(
+            sums_straight, sums_fresh,
+            "the pictures after a fresh-machine load"
+        );
+        assert!(
+            state_same == state_fresh,
+            "a same-machine load and a fresh-machine load end in different states"
+        );
+    }
+
+    /// #263 / #262: two machines running the same frames save the same bytes, and reading the
+    /// picture changes nothing. It was RED because `save_state` wrote the raw padding bytes of
+    /// its structs (`w.pod`), which differ from one machine to the next (blind vs blind differed
+    /// as often as read vs blind); the structs are padding-free now (vendor `assert_no_padding!`).
+    #[test]
     fn reading_the_picture_never_changes_the_state() {
         let mut reading = synthetic(&synth::boot_program(), &[]);
         let mut blind = synthetic(&synth::boot_program(), &[]);

@@ -720,7 +720,12 @@ impl GraphicsProcessor {
         w.bytes(bytemuck::cast_slice(&self.tmem[..TLUT_MEM_ENTRIES]));
         w.bytes(&self.fifo);
 
-        w.pod(&self.cur_textures);
+        // TendyEmu spike edit: per slot a presence flag plus a padding-free descriptor (state
+        // version 6); a raw `[Option<_>; 8]` wrote uninitialised bytes for every empty slot.
+        for slot in &self.cur_textures {
+            w.bool(slot.is_some());
+            w.pod(&slot.unwrap_or(draw::TextureDescriptor::EMPTY));
+        }
         w.pod(&self.cur_tluts);
         w.pod(&self.cur_tev_color_env);
         w.pod(&self.cur_tev_alpha_env);
@@ -776,6 +781,7 @@ impl GraphicsProcessor {
     pub fn load_state(
         &mut self,
         r: &mut crate::savestate::StateReader<'_>,
+        version: u32,
     ) -> Result<(), crate::savestate::StateError> {
         self.raise_interrupt = r.bool()?;
         self.raise_token_interrupt = r.bool()?;
@@ -792,7 +798,16 @@ impl GraphicsProcessor {
         self.fifo.clear();
         self.fifo.extend_from_slice(r.bytes()?);
 
-        self.cur_textures = r.pod()?;
+        // TendyEmu spike edit: version 6 writes a presence flag plus a descriptor per slot.
+        if version >= 6 {
+            for slot in &mut self.cur_textures {
+                let present = r.bool()?;
+                let desc: draw::TextureDescriptor = r.pod()?;
+                *slot = present.then_some(desc);
+            }
+        } else {
+            self.cur_textures = r.pod()?;
+        }
         self.cur_tluts = r.pod()?;
         self.cur_tev_color_env = r.pod()?;
         self.cur_tev_alpha_env = r.pod()?;

@@ -2,7 +2,7 @@ use crate::system::{System, SystemId, WII};
 use std::path::PathBuf;
 
 pub const STATE_MAGIC: [u8; 4] = *b"GKST";
-pub const STATE_VERSION: u32 = 5;
+pub const STATE_VERSION: u32 = 7;
 
 const COMPRESSION_LEVEL: i32 = 1;
 
@@ -35,6 +35,25 @@ impl From<std::io::Error> for StateError {
         StateError::Io(err)
     }
 }
+
+/// TendyEmu spike edit: a struct that `StateWriter::pod` writes byte for byte must have no padding.
+/// Padding holds whatever the stack or heap held when the value was built, so two machines in the
+/// same state would save different bytes (#262). This fails the build when the listed fields do not
+/// add up to the struct's size; an explicit `_pad` field, always zero, fills the gap.
+macro_rules! assert_no_padding {
+    ($ty:ty { $($field:ident),+ $(,)? }) => {
+        const _: () = {
+            const fn size_of_field<T, F>(_: fn(&T) -> &F) -> usize {
+                size_of::<F>()
+            }
+            assert!(
+                size_of::<$ty>() == 0 $(+ size_of_field(|t: &$ty| &t.$field))+,
+                "a struct the save state writes raw has padding bytes"
+            );
+        };
+    };
+}
+pub(crate) use assert_no_padding;
 
 pub struct StateWriter {
     buf: Vec<u8>,
@@ -304,7 +323,7 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         self.scheduler.load_state(&mut r)?;
 
         self.gekko = r.pod()?;
-        self.mmio.load_state(&mut r)?;
+        self.mmio.load_state(&mut r, version)?;
         self.refresh_lcache_fastmem();
 
         self.vi = r.pod()?;
@@ -317,7 +336,7 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
 
         self.di.load_state(&mut r)?;
         self.dsp.load_state(&mut r)?;
-        self.gx.load_state(&mut r)?;
+        self.gx.load_state(&mut r, version)?;
         self.exi.load_state(&mut r)?;
 
         if SYSTEM == WII {

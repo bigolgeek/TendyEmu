@@ -94,6 +94,24 @@ Each change carries a `TendyEmu spike edit:` comment at the site.
 13. `crates/gecko/src/flipper/exi/macronix.rs` — a read of the IPL ROM past its end, or of an empty
     ROM, returns zero instead of indexing out of bounds. A direct boot attaches this chip (the
     SRAM and clock) with no IPL behind it, and the SDK's font loader reads the IPL's font area.
+14. `crates/gecko/src/savestate.rs` and the structs it writes raw with `StateWriter::pod`
+    (`gekko.rs`, `gekko/dec.rs`, `flipper/{vi,cp,ai}.rs`, `flipper/si/pad.rs`,
+    `flipper/dsp/accelerator.rs`, `flipper/dsp/core/stack.rs`, `flipper/gx/{draw,bp}.rs`,
+    `flipper/gx.rs`) — a raw write copies the compiler's padding bytes, which hold whatever the
+    stack held, so two machines in one state saved different bytes (#262). Each of those structs
+    gains an explicit, always-zero `_pad` field and a build-time `assert_no_padding!` that fails if
+    its fields stop adding up to its size; the layout on disk is unchanged. The one exception is
+    the texture slots, `[Option<TextureDescriptor>; 8]`: a `None` leaves its payload
+    uninitialised, so they are written as a presence byte and a padding-free descriptor each, and
+    `STATE_VERSION` goes 5 → 6 (a version-5 state takes the old raw read; `GraphicsProcessor::load_state`
+    takes the version). `ExiMacronix::pin_clock` sets the clock a machine starts with instead of
+    the host's wall clock, for tests that compare two machines' saves.
+15. `crates/gecko/src/mmio/instruction_cache.rs`, `mmio.rs` (`Mmio::save_state`/`load_state`) and
+    `savestate.rs` — the modelled instruction cache (its enabled flag and every cached line, in
+    address order) is now part of the state, `STATE_VERSION` 6 → 7. A store does not reach that
+    cache, so a guest that rewrites code it has run keeps running the old copy; a state without
+    the lines let a fresh machine fetch the new word instead and run other code (#262).
+    `Mmio::load_state` takes the version; a version-6 state or older empties the cache.
 
 ## Licence obligations
 
