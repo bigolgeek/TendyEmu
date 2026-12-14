@@ -3,10 +3,10 @@ use jit_gir::{Condition, FloatCondition, FunctionBuilder, Opcode, Type, Value};
 use crate::gekko::condition::field_mask;
 use crate::gekko::floating_point::{
     ESTIMATE_INDEX_SHIFT, EXPONENT_MASK, EXPONENT_UNIT, EstimateEntry, FRACTION_MASK,
-    QUIET_NAN_BIT, RECIPROCAL_ESTIMATES, RECIPROCAL_EXPONENT_BIAS, RECIPROCAL_MANTISSA_SHIFT,
-    RECIPROCAL_MAXIMUM_EXPONENT, RECIPROCAL_MINIMUM_EXPONENT, RECIPROCAL_SEGMENT_SIZE, SIGN_MASK,
-    SQUARE_ROOT_ESTIMATES, SQUARE_ROOT_EXPONENT_BIAS, SQUARE_ROOT_EXPONENT_CENTER,
-    SQUARE_ROOT_MANTISSA_SHIFT, SQUARE_ROOT_SEGMENT_SIZE,
+    GENERATED_NAN, QUIET_NAN_BIT, RECIPROCAL_ESTIMATES, RECIPROCAL_EXPONENT_BIAS,
+    RECIPROCAL_MANTISSA_SHIFT, RECIPROCAL_MAXIMUM_EXPONENT, RECIPROCAL_MINIMUM_EXPONENT,
+    RECIPROCAL_SEGMENT_SIZE, SIGN_MASK, SQUARE_ROOT_ESTIMATES, SQUARE_ROOT_EXPONENT_BIAS,
+    SQUARE_ROOT_EXPONENT_CENTER, SQUARE_ROOT_MANTISSA_SHIFT, SQUARE_ROOT_SEGMENT_SIZE,
 };
 use crate::gekko::fpscr::Fpscr;
 use crate::gekko::instruction::{Instruction, opcode};
@@ -49,10 +49,137 @@ const FPSCR_ENABLE_MASK: u32 = Fpscr::zeroed()
 const FPSCR_EXCEPTION_ENABLE_SHIFT: u32 = 22;
 const FPSCR_READ_PREFIX: u64 = 0xFFF8_0000_0000_0000;
 const MSR_FLOAT_AVAILABLE: u32 = Msr::zeroed().with_fp(true).raw();
+const FPRF_MASK: u32 = Fpscr::zeroed().with_fprf(0b11111).raw();
+const FPCC_MASK: u32 = Fpscr::zeroed().with_fprf(0b01111).raw();
+const FPRF_SHIFT: u32 = FPRF_MASK.trailing_zeros();
+/// Magnitude bits of the smallest normal single, as a double (a smaller non-zero one is denormal
+/// once rounded to single).
+const SINGLE_SMALLEST_NORMAL: u64 = 0x3810_0000_0000_0000;
 
 fn round_single(builder: &mut FunctionBuilder, value: Value) -> Value {
     let single = builder.float_unary(Opcode::Fconvert, Type::F32, value);
     builder.float_unary(Opcode::Fconvert, Type::F64, single)
+}
+
+/// A NaN `result` becomes what PowerPC writes: the first NaN among `operands` (frA, frB, frC
+/// order), quieted, sign kept, or the generated QNaN `0x7FF8_0000_0000_0000`; the host writes
+/// `0xFFF8_...` and picks the operand by its own order. Same as `interpreter::nan_result`
+/// (PowerPC Programming Environments Manual 3.3.1.7).
+fn powerpc_nan(builder: &mut FunctionBuilder, result: Value, operands: &[Value]) -> Value {
+    let quiet = builder.iconst(Type::I64, QUIET_NAN_BIT);
+    let mut nan = builder.iconst(Type::I64, GENERATED_NAN);
+
+    for &operand in operands.iter().rev() {
+        let bits = builder.float_unary(Opcode::Bitcast, Type::I64, operand);
+        let quieted = builder.bor(bits, quiet);
+        let is_nan = builder.fcmp(FloatCondition::Unordered, operand, operand);
+        nan = builder.select(is_nan, quieted, nan);
+    }
+
+    let nan = builder.float_unary(Opcode::Bitcast, Type::F64, nan);
+    let is_nan = builder.fcmp(FloatCondition::Unordered, result, result);
+    builder.select(is_nan, nan, result)
+}
+
+/// The operands whose NaN an arithmetic instruction passes on, in frA, frB, frC order; empty when
+/// it has none (or is not arithmetic).
+fn nan_operands(
+    operation: usize,
+    a: [Value; 2],
+    b: [Value; 2],
+    c: [Value; 2],
+    lane: usize,
+) -> Vec<Value> {
+    let multiplier = c[multiplier_lane(operation, lane)];
+
+    match operation {
+        opcode::FADDX
+        | opcode::FADDSX
+        | opcode::FSUBX
+        | opcode::FSUBSX
+        | opcode::FDIVX
+        | opcode::FDIVSX
+        | opcode::PS_ADD
+        | opcode::PS_SUB
+        | opcode::PS_DIV => vec![a[lane], b[lane]],
+        opcode::FMULX | opcode::FMULSX | opcode::PS_MUL | opcode::PS_MULS0 | opcode::PS_MULS1 => {
+            vec![a[lane], multiplier]
+        }
+        opcode::FMADDX
+        | opcode::FMADDSX
+        | opcode::FMSUBX
+        | opcode::FMSUBSX
+        | opcode::FNMADDX
+        | opcode::FNMADDSX
+        | opcode::FNMSUBX
+        | opcode::FNMSUBSX
+        | opcode::PS_MADD
+        | opcode::PS_MSUB
+        | opcode::PS_NMADD
+        | opcode::PS_NMSUB
+        | opcode::PS_MADDS0
+        | opcode::PS_MADDS1 => vec![a[lane], b[lane], multiplier],
+        opcode::FSQRTX | opcode::FSQRTSX => vec![b[lane]],
+        opcode::PS_SUM0 if lane == 0 => vec![a[0], b[1]],
+        opcode::PS_SUM1 if lane == 1 => vec![a[0], b[1]],
+        _ => Vec::new(),
+    }
+}
+
+fn multiplier_lane(operation: usize, lane: usize) -> usize {
+    match operation {
+        opcode::PS_MULS0 | opcode::PS_MADDS0 => 0,
+        opcode::PS_MULS1 | opcode::PS_MADDS1 => 1,
+        _ => lane,
+    }
+}
+
+/// `bits` of an FPSCR field, already in place.
+fn fpscr_flag(builder: &mut FunctionBuilder, bits: u32) -> Value {
+    builder.iconst(Type::I32, (bits << FPRF_SHIFT) as u64)
+}
+
+/// The FPSCR[FPRF] code of a result (C FL FG FE FU, in place), as `fprf_class` in the
+/// interpreter: a NaN, an infinity, a zero, a denormal or a normal number, by sign. `single`
+/// classifies it as the single it was rounded to. (PowerPC Programming Environments Manual
+/// table 3-10.)
+fn fprf_code(builder: &mut FunctionBuilder, value: Value, single: bool) -> Value {
+    let bits = builder.float_unary(Opcode::Bitcast, Type::I64, value);
+    let zero = builder.iconst(Type::I64, 0);
+    let sign = builder.iconst(Type::I64, FLOAT_SIGN);
+    let sign = builder.band(bits, sign);
+    let negative = builder.icmp(Condition::Ne, sign, zero);
+    let magnitude = builder.iconst(Type::I64, !FLOAT_SIGN);
+    let magnitude = builder.band(bits, magnitude);
+
+    let infinity = builder.iconst(Type::I64, EXPONENT_MASK);
+    let is_infinite = builder.icmp(Condition::Eq, magnitude, infinity);
+    let is_zero = builder.icmp(Condition::Eq, magnitude, zero);
+    let smallest = if single {
+        SINGLE_SMALLEST_NORMAL
+    } else {
+        EXPONENT_UNIT as u64
+    };
+    let smallest = builder.iconst(Type::I64, smallest);
+    let is_small = builder.icmp(Condition::Ult, magnitude, smallest);
+    let is_nan = builder.fcmp(FloatCondition::Unordered, value, value);
+
+    // by sign: (negative, positive)
+    let class = |builder: &mut FunctionBuilder, minus: u32, plus: u32| {
+        let minus = fpscr_flag(builder, minus);
+        let plus = fpscr_flag(builder, plus);
+        builder.select(negative, minus, plus)
+    };
+    // lowest priority first; each later class overrides the earlier ones
+    let normal = class(builder, 0b01000, 0b00100);
+    let denormal = class(builder, 0b11000, 0b10100);
+    let code = builder.select(is_small, denormal, normal);
+    let zero_class = class(builder, 0b10010, 0b00010);
+    let code = builder.select(is_zero, zero_class, code);
+    let infinite = class(builder, 0b01001, 0b00101);
+    let code = builder.select(is_infinite, infinite, code);
+    let nan = fpscr_flag(builder, 0b10001);
+    builder.select(is_nan, nan, code)
 }
 
 fn negate(builder: &mut FunctionBuilder, value: Value, preserve_nan: bool) -> Value {
@@ -88,11 +215,7 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
         lane: usize,
         rounds: bool,
     ) -> Value {
-        let multiplier_lane = match operation {
-            opcode::PS_MULS0 | opcode::PS_MADDS0 => 0,
-            opcode::PS_MULS1 | opcode::PS_MADDS1 => 1,
-            _ => lane,
-        };
+        let multiplier_lane = multiplier_lane(operation, lane);
 
         if rounds {
             self.round_multiplier(builder, c[multiplier_lane])
@@ -138,12 +261,42 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
         builder.set_state(self.registers.fpscr, result);
     }
 
-    fn compare_float(&self, builder: &mut FunctionBuilder, field: u8, a: Value, b: Value) {
+    /// Writes the CR field and returns the four predicates (less, greater, equal, unordered).
+    fn compare_float(
+        &self,
+        builder: &mut FunctionBuilder,
+        field: u8,
+        a: Value,
+        b: Value,
+    ) -> [Value; 4] {
         let lt = builder.fcmp(FloatCondition::Lt, a, b);
         let gt = builder.fcmp(FloatCondition::Gt, a, b);
         let eq = builder.fcmp(FloatCondition::Eq, a, b);
         let unordered = builder.fcmp(FloatCondition::Unordered, a, b);
         self.write_condition_predicates(builder, field, [lt, gt, eq, unordered]);
+        [lt, gt, eq, unordered]
+    }
+
+    /// Replaces the FPSCR bits under `mask` with `code` (already in place).
+    fn write_fpscr_class(&self, builder: &mut FunctionBuilder, mask: u32, code: Value) {
+        let fpscr = builder.get_state(self.registers.fpscr);
+        let keep = builder.iconst(Type::I32, !mask as u64);
+        let kept = builder.band(fpscr, keep);
+        let next = builder.bor(kept, code);
+        builder.set_state(self.registers.fpscr, next);
+    }
+
+    /// fcmpu/fcmpo leave the compare result in FPSCR[FPCC] and keep FPSCR[C]. Unordered is the
+    /// fall-through: no other predicate holds then.
+    fn write_fpcc(&self, builder: &mut FunctionBuilder, [lt, gt, eq, _]: [Value; 4]) {
+        let less = fpscr_flag(builder, 0b1000);
+        let greater = fpscr_flag(builder, 0b0100);
+        let equal = fpscr_flag(builder, 0b0010);
+        let unordered = fpscr_flag(builder, 0b0001);
+        let code = builder.select(eq, equal, unordered);
+        let code = builder.select(gt, greater, code);
+        let code = builder.select(lt, less, code);
+        self.write_fpscr_class(builder, FPCC_MASK, code);
     }
 
     fn floating_status(
@@ -256,7 +409,12 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
 
         if comparison {
             let lane = matches!(operation, opcode::PS_CMPU1 | opcode::PS_CMPO1) as usize;
-            self.compare_float(builder, instruction.crfd(), a[lane], b[lane]);
+            let predicates = self.compare_float(builder, instruction.crfd(), a[lane], b[lane]);
+
+            // shortcut: the paired-single compares leave FPCC alone, as the interpreter's do
+            if matches!(operation, opcode::FCMPU | opcode::FCMPO) {
+                self.write_fpcc(builder, predicates);
+            }
         } else if !self.floating_status(builder, instruction, b[0]) {
             let lanes = if paired { 2 } else { 1 };
             let mut results = [None; 2];
@@ -372,7 +530,11 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
                         if lane == 0 { a[a_lane] } else { b[b_lane] }
                     }
                     opcode::FCTIWX | opcode::FCTIWZX => {
+                        // a NaN converts like a negative overflow, not to zero
                         let integer = builder.float_unary(Opcode::FtoSintSat, Type::I32, b[lane]);
+                        let is_nan = builder.fcmp(FloatCondition::Unordered, b[lane], b[lane]);
+                        let most_negative = builder.iconst(Type::I32, i32::MIN as u32 as u64);
+                        let integer = builder.select(is_nan, most_negative, integer);
                         let bits = builder.zext(Type::I64, integer);
                         builder.float_unary(Opcode::Bitcast, Type::F64, bits)
                     }
@@ -387,6 +549,12 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
                         "PowerPC jitastic floating point instruction {:#010X} at {pc:#010X}",
                         instruction.0
                     ),
+                };
+                let operands = nan_operands(operation, a, b, c, lane);
+                let value = if operands.is_empty() {
+                    value
+                } else {
+                    powerpc_nan(builder, value, &operands)
                 };
                 let round_pair = matches!(
                     operation,
@@ -430,6 +598,38 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
 
             if single {
                 results[1] = results[0];
+            }
+
+            // the scalar results the interpreter classifies; the paired-single ones and the
+            // sign/move forms leave FPRF alone
+            if !paired
+                && matches!(
+                    operation,
+                    opcode::FADDX
+                        | opcode::FADDSX
+                        | opcode::FSUBX
+                        | opcode::FSUBSX
+                        | opcode::FMULX
+                        | opcode::FMULSX
+                        | opcode::FDIVX
+                        | opcode::FDIVSX
+                        | opcode::FMADDX
+                        | opcode::FMADDSX
+                        | opcode::FMSUBX
+                        | opcode::FMSUBSX
+                        | opcode::FNMADDX
+                        | opcode::FNMADDSX
+                        | opcode::FNMSUBX
+                        | opcode::FNMSUBSX
+                        | opcode::FSQRTX
+                        | opcode::FSQRTSX
+                        | opcode::FRESX
+                        | opcode::FRSQRTEX
+                        | opcode::FRSPX
+                )
+            {
+                let code = fprf_code(builder, results[0].unwrap(), single);
+                self.write_fpscr_class(builder, FPRF_MASK, code);
             }
 
             for (slot, result) in destination.into_iter().zip(results) {
