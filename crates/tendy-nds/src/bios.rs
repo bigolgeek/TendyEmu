@@ -11,10 +11,16 @@
 //! - **The software interrupts** are done in Rust by [`call`], reached from `Bus::swi` — only when
 //!   there is no DSi BIOS, so DSi mode keeps taking the real SVC exception into the owner's image.
 //!
-//! Nothing here is saved state. `IntrWait`/`WaitByLoop`, which a real BIOS runs as a loop that an
-//! interrupt can cut into, are re-run instead: when the call is not finished it rewinds `PC` onto
-//! its own `SWI`, rewrites the registers so the re-run means "carry on", and halts or returns. An
-//! interrupt handler's return lands on the `SWI` again, which looks again.
+//! Nothing here is saved state; every call's progress lives in the CPU's own registers.
+//!
+//! - `WaitByLoop` and the calls that cannot finish (`unimplemented_call`) are *re-run*: the call
+//!   rewinds `PC` onto its own `SWI`, rewrites the registers so the re-run means "carry on", and
+//!   halts or returns. An interrupt handler's return lands on the `SWI` again, which looks again.
+//! - `IntrWait` and `VBlankIntrWait` enter the BIOS the way hardware does: a real SVC exception,
+//!   into a small generated routine at [`WAIT_ROUTINE`] in the BIOS window, whose one internal
+//!   call checks the flag and halts until the next interrupt, and whose last word is `movs pc, lr`.
+//!   (Re-running the `SWI` cannot do this: `VBlankIntrWait` takes no arguments, so a re-run is
+//!   not told apart from a first call.)
 //!
 //! Cycle figures are rough: GBATEK gives none for the DS BIOS. `UNVERIFIED:` against a real BIOS
 //! timing probe, which no test here can make.
@@ -22,6 +28,7 @@
 use crate::bus::{Bus, IME, IO_BASE, Side};
 use tendy_arm::Bus as _;
 use tendy_arm::Cpu;
+use tendy_arm::cpu::MODE_SVC;
 
 /// Bytes of the ARM7's BIOS window (GBATEK, *NDS7 Memory Map*: "00000000h ARM7-BIOS (16KB)").
 pub const WINDOW7_LEN: u32 = 0x4000;
@@ -66,26 +73,50 @@ const STUB9: [u32; 9] = [
     RETURN,
 ];
 
-/// `width` bytes of `side`'s BIOS window at `addr`, or `None` outside it.
+/// The wait routine's offset in either window: past the vectors, clear of the IRQ stub.
+const WAIT_ROUTINE: u32 = 0x100;
+
+/// The number of the routine's internal call. No DS BIOS function has it (GBATEK's list ends at
+/// `2Ah`), and [`intr_wait_step`] refuses a `SWI` made from anywhere but the routine.
+const INTERNAL_WAIT: u32 = 0xFE;
+
+/// The wait routine: IRQs open and Supervisor mode as the BIOS runs it (so the title's handler can
+/// set the flag), the internal call, and the return to the title.
+const WAIT: [u32; 3] = [
+    0xE321_F013,                  // msr cpsr_c, #$13
+    0xEF00_0000 | INTERNAL_WAIT << 16, // swi INTERNAL_WAIT
+    0xE1B0_F00E,                  // movs pc, lr
+];
+
+/// The word at `offset` bytes into `side`'s window: the IRQ entry, the wait routine, else zero.
 ///
-/// Everything but the IRQ entry reads as zero: `shortcut:` the hardware BIOS has code at the other
-/// vectors and a long tail of routines; nothing in slice A reads or runs them (SWIs are done in
-/// Rust), so zero until a title is seen to need more.
+/// `shortcut:` the hardware BIOS has code at the other vectors and a long tail of routines;
+/// nothing in slice A reads or runs them (SWIs are done in Rust), so zero until a title is seen
+/// to need more.
+fn word_at(side: Side, offset: u32) -> u32 {
+    let entry: &[u32] = if side == Side::Arm9 { &STUB9 } else { &STUB7 };
+    for (start, words) in [(IRQ_VECTOR, entry), (WAIT_ROUTINE, &WAIT[..])] {
+        let word = offset
+            .checked_sub(start)
+            .and_then(|from| words.get((from / 4) as usize));
+        if let Some(word) = word {
+            return *word;
+        }
+    }
+    0
+}
+
+/// `width` bytes of `side`'s BIOS window at `addr`, or `None` outside it.
 pub fn window(side: Side, addr: u32, width: u32) -> Option<u32> {
-    let (offset, stub): (u32, &[u32]) = match side {
-        Side::Arm9 if addr >= WINDOW9_BASE => (addr - WINDOW9_BASE, &STUB9),
-        Side::Arm7 if addr < WINDOW7_LEN => (addr, &STUB7),
+    let offset = match side {
+        Side::Arm9 if addr >= WINDOW9_BASE => addr - WINDOW9_BASE,
+        Side::Arm7 if addr < WINDOW7_LEN => addr,
         _ => return None,
     };
     let mut value = 0;
     for byte in 0..width {
         let at = offset.wrapping_add(byte);
-        let word = at
-            .checked_sub(IRQ_VECTOR)
-            .and_then(|from| stub.get((from / 4) as usize));
-        if let Some(word) = word {
-            value |= ((word >> (8 * (at & 3))) & 0xFF) << (8 * byte);
-        }
+        value |= ((word_at(side, at & !3) >> (8 * (at & 3))) & 0xFF) << (8 * byte);
     }
     Some(value)
 }
@@ -140,6 +171,7 @@ pub fn call(bus: &mut Bus, cpu: &mut Cpu, comment: u32) -> u32 {
             cpu.r[0] = 0;
             30
         }
+        INTERNAL_WAIT => intr_wait_step(bus, cpu, comment),
         _ => unimplemented_call(cpu, comment),
     };
     3 + cost
@@ -191,6 +223,11 @@ const WAIT_SLICE: u32 = 0x1000;
 /// "The function forcefully sets IME=1." The user's handler must OR what it acknowledges into the
 /// flags word; that is the title's half of the contract (GBATEK, *BIOS Halt Functions*).
 ///
+/// If the flag is already there the call is over. If not, the CPU enters the BIOS the way the
+/// hardware does, an SVC exception, but into [`WAIT_ROUTINE`] rather than the SWI vector, and the
+/// routine's internal call does the waiting. `r0` and `r1` are left as the title's `r1` mask
+/// needs them on the routine's side: only `r1` is read there.
+///
 /// `shortcut:` GBATEK's "NDS9: BUG: No Discard (r0=0) doesn't work" — the ARM9 always waits for
 /// one interrupt first — is not reproduced; the ARM9 behaves like the ARM7 here. It can only make
 /// a title wait one interrupt less than on hardware. `UNVERIFIED:` whether a discard clears only
@@ -207,14 +244,39 @@ fn intr_wait(bus: &mut Bus, cpu: &mut Cpu, discard: bool, watched: u32) -> u32 {
         cpu.store32(bus, flags, seen & !watched);
         return 30;
     }
-    // Not yet: run this `SWI` again when something wakes the core, as "keep what is already
-    // there" (`r0 = 0`) rather than "discard what is there" — the handler will have set the flag
-    // by then, and a discard would throw it away.
-    cpu.r[0] = 0;
     cpu.r[1] = watched;
+    let return_address = cpu.r[15];
+    cpu.enter_exception(MODE_SVC, 0, return_address);
+    cpu.r[15] = window_base(bus.side()) + WAIT_ROUTINE;
+    30
+}
+
+/// The routine's internal call: the flag has arrived, so carry on to `movs pc, lr`; or not, so
+/// halt on this call again until the next interrupt has run its handler.
+///
+/// Only the routine's own `SWI` may make it; from anywhere else it is a call nobody has written.
+fn intr_wait_step(bus: &mut Bus, cpu: &mut Cpu, comment: u32) -> u32 {
+    let routine_swi = window_base(bus.side()) + WAIT_ROUTINE + 4;
+    if cpu.r[15].wrapping_sub(4) != routine_swi {
+        return unimplemented_call(cpu, comment);
+    }
+    let (flags, watched) = (flags_address(bus.side(), cpu), cpu.r[1]);
+    let seen = cpu.load32(bus, flags);
+    if seen & watched != 0 {
+        cpu.store32(bus, flags, seen & !watched);
+        return 10;
+    }
     rewind(cpu);
     cpu.halted = true;
-    30
+    10
+}
+
+/// Where `side`'s BIOS window starts.
+fn window_base(side: Side) -> u32 {
+    match side {
+        Side::Arm9 => WINDOW9_BASE,
+        Side::Arm7 => 0,
+    }
 }
 
 /// `09h` Div: signed `r0 / r1`. Returns the quotient in `r0`, the remainder in `r1` and the

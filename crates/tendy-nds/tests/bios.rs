@@ -58,6 +58,21 @@ fn irq_program(
     sp_irq: u32,
     handler: &[u32],
 ) -> Vec<u32> {
+    irq_program_then(setup, pointer, handler_at, sp_irq, handler, |asm| {
+        asm.label("spin");
+        asm.b("spin");
+    })
+}
+
+/// [`irq_program`] with `body` in place of the spin: what the title does with its IRQs open.
+fn irq_program_then(
+    setup: &[u32],
+    pointer: u32,
+    handler_at: u32,
+    sp_irq: u32,
+    handler: &[u32],
+    body: impl FnOnce(&mut ArmAsm),
+) -> Vec<u32> {
     let mut asm = ArmAsm::new();
     for word in setup {
         asm.word(*word);
@@ -73,8 +88,7 @@ fn irq_program(
     asm.word(msr_cpsr_c(0xD2)); // IRQ mode, interrupts masked
     asm.ldr_lit(13, sp_irq);
     asm.word(msr_cpsr_c(0x13)); // Supervisor, interrupts open
-    asm.label("spin");
-    asm.b("spin");
+    body(&mut asm);
     let mut words = asm.finish();
     assert!(words.len() <= HANDLER_WORD, "set-up code overruns the handler");
     words.resize(HANDLER_WORD, SPIN);
@@ -278,4 +292,90 @@ fn wait_by_loop_counts_r0_down_and_takes_its_time() {
     assert_eq!(ram(&machine, 0x1700), 0, "0xFA turns leave r0 at 0");
     assert_eq!(ram(&machine, 0x1704), 0xFFFF_FFFF, "r0 = 0 still runs one turn");
     assert_eq!(ram(&machine, 0x1708), 0, "a long wait ends at 0 too");
+}
+
+/// The IRQ handler a libnds title installs for the waiting calls: OR request bit 0 into the BIOS
+/// interrupt flags at `flags`, acknowledge it in `IF`, return.
+fn flag_handler(flags: u32) -> Vec<u32> {
+    let mut asm = ArmAsm::new();
+    asm.ldr_lit(0, flags);
+    asm.ldr(1, 0, 0);
+    asm.word(0xE381_1001); // orr r1, r1, #1
+    asm.str(1, 0, 0);
+    asm.ldr_lit(2, 0x0400_0214);
+    asm.word(mov(1, 1));
+    asm.str(1, 2, 0);
+    asm.word(0xE12F_FF1E); // bx lr
+    asm.finish()
+}
+
+/// A main loop that makes the call `swi` then counts one in main RAM at `counter`.
+fn count_after_each(call: u32, counter: u32) -> impl FnOnce(&mut ArmAsm) {
+    move |asm| {
+        asm.ldr_lit(5, counter);
+        asm.label("again");
+        asm.word(call);
+        asm.ldr(0, 5, 0);
+        asm.word(0xE280_0001); // add r0, r0, #1
+        asm.str(0, 5, 0);
+        asm.b("again");
+    }
+}
+
+/// Run four frames and read the counter at `SCRATCH + 8` after each. The machine raises V-Blank
+/// (request bit 0) on both CPUs once a frame by itself.
+fn counts_per_frame(machine: &mut Nds) -> Vec<u8> {
+    (0..4)
+        .map(|_| {
+            machine.run_frame();
+            machine.main_ram()[0x1008]
+        })
+        .collect()
+}
+
+/// The three waiting calls, on both CPUs: each returns to the title once per interrupt and not
+/// before. This runs the whole path a retail title takes — halt, wake, the BIOS IRQ entry, the
+/// title's handler setting the BIOS flag, the return onto the `SWI`, the flag check.
+#[test]
+fn the_waiting_calls_return_once_per_interrupt_on_both_cpus() {
+    for (name, number, r0, r1, expected) in [
+        ("VBlankIntrWait", 0x05, None, None, [1, 2, 3, 4]),
+        ("IntrWait(1, 1)", 0x04, Some(1), Some(1), [1, 2, 3, 4]),
+        ("IntrWait(1, 2): an interrupt nobody raises", 0x04, Some(1), Some(2), [0, 0, 0, 0]),
+        ("Halt", 0x06, None, None, [1, 2, 3, 4]),
+    ] {
+        let call = swi(number);
+        for side in [Side::Arm7, Side::Arm9] {
+            let (flags, pointer, sp_irq, handler_at) = match side {
+                Side::Arm7 => (0x0380_FFF8, 0x0380_FFFC, 0x0380_FF00, 0x0238_0000),
+                Side::Arm9 => (0x0B00_3FF8, 0x0B00_3FFC, 0x0B00_3F00, 0x0200_0000),
+            };
+            let setup: &[u32] = if side == Side::Arm9 { &SET_DTCM } else { &[] };
+            let handler_at = handler_at + 4 * HANDLER_WORD as u32;
+            let program = irq_program_then(
+                setup,
+                pointer,
+                handler_at,
+                sp_irq,
+                &flag_handler(flags),
+                |asm| {
+                    if let (Some(r0), Some(r1)) = (r0, r1) {
+                        asm.word(mov(0, r0));
+                        asm.word(mov(1, r1));
+                    }
+                    count_after_each(call, SCRATCH + 8)(asm);
+                },
+            );
+            let mut machine = match side {
+                Side::Arm7 => Nds::new(image(&[SPIN], &program)),
+                Side::Arm9 => Nds::new(image(&program, &[SPIN])),
+            }
+            .unwrap();
+            assert_eq!(
+                counts_per_frame(&mut machine),
+                expected,
+                "{name} on the {side:?}"
+            );
+        }
+    }
 }
