@@ -7,7 +7,7 @@ use common::{SCRATCH, SPIN, image, ldr_pc, lsl_self, mov};
 use tendy_arm::Bus as _;
 use tendy_core::Machine;
 use tendy_nds::Nds;
-use tendy_nds::bus::{FIFO_RECV, IPCFIFOCNT, IPCFIFOSEND, IPCSYNC, Side};
+use tendy_nds::bus::{FIFO_RECV, IF, IPCFIFOCNT, IPCFIFOSEND, IPCSYNC, Side};
 use tendy_nds::irq;
 
 /// `ldrh rd, [rn]`.
@@ -213,6 +213,46 @@ fn the_fifo_status_bits_and_irq_edges_follow_the_queues() {
     bus.set_side(Side::Arm9);
     let cnt = bus.read16(0x0400_0000 + IPCFIFOCNT as u32);
     assert_eq!(cnt & 0x0001, 0x0001, "and now the send FIFO is empty again");
+}
+
+/// GBATEK, *IPCFIFO Notes*: the two FIFO IRQs are the rising edge of `IPCFIFOCNT.10 AND NOT .8`
+/// (receive not empty) and `.2 AND .0` (send empty). Writing the control word can create that edge
+/// when the condition already holds, and a read of an already empty FIFO is not a new one.
+#[test]
+fn enabling_an_ipc_irq_while_its_condition_holds_raises_it_once() {
+    let mut machine = Nds::new(image(&[SPIN], &[SPIN])).unwrap();
+    let bus = machine.bus();
+
+    // ARM9 queues a word for the ARM7 while the ARM7's receive IRQ is still off.
+    bus.set_side(Side::Arm9);
+    bus.write16(0x0400_0000 + IPCFIFOCNT as u32, 0x8000);
+    bus.write32(0x0400_0000 + IPCFIFOSEND as u32, 0x1234);
+    bus.set_side(Side::Arm7);
+    assert_eq!(bus.irq_flags(Side::Arm7) & irq::IPC_RECV_NOT_EMPTY, 0);
+    bus.write16(0x0400_0000 + IPCFIFOCNT as u32, 0x8000 | 0x0400);
+    assert_ne!(
+        bus.irq_flags(Side::Arm7) & irq::IPC_RECV_NOT_EMPTY,
+        0,
+        "enabling the receive IRQ with a word already queued puts IF bit 18 up"
+    );
+
+    // The ARM7 takes the word, which empties the ARM9's send FIFO.
+    assert_eq!(bus.read32(FIFO_RECV), 0x1234);
+    bus.set_side(Side::Arm9);
+    assert_eq!(bus.irq_flags(Side::Arm9) & irq::IPC_SEND_EMPTY, 0);
+    bus.write16(0x0400_0000 + IPCFIFOCNT as u32, 0x8000 | 0x0004);
+    assert_ne!(
+        bus.irq_flags(Side::Arm9) & irq::IPC_SEND_EMPTY,
+        0,
+        "enabling the send-empty IRQ with the FIFO already empty puts IF bit 17 up"
+    );
+
+    // An empty read gives the last word back, but it is not a second empty edge.
+    bus.write32(0x0400_0000 + IF as u32, irq::IPC_SEND_EMPTY);
+    bus.set_side(Side::Arm7);
+    assert_eq!(bus.read32(FIFO_RECV), 0x1234);
+    bus.set_side(Side::Arm9);
+    assert_eq!(bus.irq_flags(Side::Arm9) & irq::IPC_SEND_EMPTY, 0);
 }
 
 #[test]
