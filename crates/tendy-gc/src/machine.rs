@@ -2736,6 +2736,90 @@ mod tests {
             );
         }
     }
+
+    /// What the three loads and the store of `page_table_run` left behind.
+    struct MmuRun {
+        first: u32,
+        second: u32,
+        miss: u32,
+        stored: u32,
+    }
+
+    /// #260: a program that builds its own hashed page table (SDR1, a segment register, PTEs) and
+    /// then reads and writes through it. SDR1 = 0x0178_0003 puts a 256 KiB table at 0x0178_0000
+    /// (HTABMASK 3). Segment 2 has VSID 0xA00. Two pages of segment 2:
+    ///   EA 0x2380_0000: page index 0x3800, hash 0x3200, primary group 0x0178_8000, slot 3, -> 0x0150_0000
+    ///   EA 0x2380_1000: page index 0x3801, hash 0x3201, secondary hash 0x7CDFE, group 0x017B_7F80
+    ///   (H = 1), slot 0, -> 0x0150_5000 (not next to the first page)
+    /// Both have API 0x0E (EA bits 4-9). EA 0x2380_2000 has no PTE.
+    fn page_table_run(cpu: Cpu, data_translation: bool) -> MmuRun {
+        const FIRST: u32 = 0x0150_0000;
+        const SECOND: u32 = 0x0150_5000;
+        const PTE: u32 = 0x8000_0000 | 0x0A00 << 7 | 0x0E; // V, VSID 0xA00, H = 0, API 0x0E
+        let text = [
+            0x80A4_0000, // lwz r5, 0(r4)
+            0x80C4_1000, // lwz r6, 0x1000(r4)
+            0x80E4_2000, // lwz r7, 0x2000(r4)
+            0x9104_0008, // stw r8, 8(r4)
+            0x4800_0000, // b .
+        ];
+        let disc = synth::build_disc(&synth::build_dol(&text, &[]));
+        let mut machine = GcMachine::with_cpu(disc, cpu).expect("a synthetic disc boots");
+        let mmio = &mut machine.core.emu.mmio;
+        mmio.phys_write_u32(FIRST, 0x1122_3344);
+        mmio.phys_write_u32(SECOND, 0x5566_7788);
+        mmio.phys_write_u32(0x0178_8000 + 3 * 8, PTE);
+        mmio.phys_write_u32(0x0178_8000 + 3 * 8 + 4, FIRST | 0x2); // RPN, PP = 2
+        mmio.phys_write_u32(0x017B_7F80, PTE | 1 << 6);
+        mmio.phys_write_u32(0x017B_7F80 + 4, SECOND | 0x2);
+        let gekko = &mut machine.core.emu.gekko;
+        gekko.spr.sdr1 = 0x0178_0003;
+        gekko.sr[2] = gekko.sr[2].with_vsid(0x0A00);
+        gekko.msr = gekko.msr.with_dr(data_translation);
+        gekko.gprs[4] = 0x2380_0000;
+        gekko.gprs[8] = 0xFEED_F00D;
+        match cpu {
+            Cpu::Interpreter => (0..text.len() - 1).for_each(|_| machine.core.emu.step()),
+            #[cfg(feature = "gc-jit")]
+            Cpu::Jit => {
+                machine.run_frame();
+            }
+        }
+        let gekko = &machine.core.emu.gekko;
+        MmuRun {
+            first: gekko.gprs[5],
+            second: gekko.gprs[6],
+            miss: gekko.gprs[7],
+            stored: machine.core.emu.mmio.phys_read_u32(FIRST + 8),
+        }
+    }
+
+    fn page_table_checks(cpu: Cpu) {
+        let run = page_table_run(cpu, true);
+        assert_eq!(run.first, 0x1122_3344, "primary hash, slot 3");
+        assert_eq!(run.second, 0x5566_7788, "secondary hash (H = 1)");
+        assert_eq!(run.stored, 0xFEED_F00D, "a store goes through the page too");
+        // No PTE: the old behaviour (the address masked to 30 bits, nothing there) stays.
+        assert_ne!(run.miss, 0x1122_3344);
+
+        // With data translation off the table is not consulted.
+        let off = page_table_run(cpu, false);
+        assert_ne!(off.first, 0x1122_3344, "MSR[DR] = 0");
+        assert_ne!(off.stored, 0xFEED_F00D, "MSR[DR] = 0");
+    }
+
+    /// Gekko manual, "Page address translation" (PEM 7.5.2): with MSR[DR] set and no BAT hit, a
+    /// hashed page table found through SDR1 and the segment register's VSID gives the physical page.
+    #[test]
+    fn data_accesses_walk_the_hashed_page_table() {
+        page_table_checks(Cpu::Interpreter);
+    }
+
+    #[cfg(feature = "gc-jit")]
+    #[test]
+    fn data_accesses_walk_the_hashed_page_table_on_the_jit() {
+        page_table_checks(Cpu::Jit);
+    }
 }
 
 #[cfg(test)]
