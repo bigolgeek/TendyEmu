@@ -948,7 +948,18 @@ mod tests {
     /// one a retail disc uses, not a stub.
     fn synthetic(text: &[u32], data: &[u32]) -> GcMachine {
         let disc = synth::build_disc(&synth::build_dol(text, data));
-        GcMachine::with_cpu(disc, Cpu::Interpreter).expect("a synthetic disc boots")
+        let mut machine =
+            GcMachine::with_cpu(disc, Cpu::Interpreter).expect("a synthetic disc boots");
+        // The console clock is state: machines built in different seconds save different bytes.
+        // Pin it so tests can compare saves from two machines (#262).
+        machine
+            .core
+            .emu
+            .exi
+            .macronix_mut()
+            .expect("the clock chip is attached")
+            .pin_clock(0x2000_0000);
+        machine
     }
 
     /// `06-gamecube.md` §8: the first 64 instructions of hand-assembled PowerPC run and leave a
@@ -1651,12 +1662,10 @@ mod tests {
     }
 
     /// #263 / #262: two machines running the same frames save the same bytes, and reading the
-    /// picture changes nothing. RED, kept ignored so the gate stays green: the difference is not
-    /// the read, it is `save_state` writing the raw padding bytes of its structs (`w.pod`), which
-    /// differ from one machine to the next (blind vs blind differs as often as read vs blind).
-    /// Remove the ignore with the padding fix.
+    /// picture changes nothing. It was RED because `save_state` wrote the raw padding bytes of
+    /// its structs (`w.pod`), which differ from one machine to the next (blind vs blind differed
+    /// as often as read vs blind); the structs are padding-free now (vendor `assert_no_padding!`).
     #[test]
-    #[ignore = "RED: #262 save_state writes uninitialised struct padding"]
     fn reading_the_picture_never_changes_the_state() {
         let mut reading = synthetic(&synth::boot_program(), &[]);
         let mut blind = synthetic(&synth::boot_program(), &[]);

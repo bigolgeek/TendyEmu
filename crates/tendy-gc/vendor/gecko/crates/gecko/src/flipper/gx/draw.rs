@@ -144,7 +144,15 @@ impl TlutFormat {
 pub struct TlutRef {
     pub tmem_offset: u16,
     pub format: TlutFormat,
+    /// TendyEmu spike edit: explicit padding, always zero (`assert_no_padding`).
+    pub _pad: u8,
 }
+
+crate::savestate::assert_no_padding!(TlutRef {
+    tmem_offset,
+    format,
+    _pad
+});
 
 impl TlutRef {
     #[inline(always)]
@@ -152,6 +160,7 @@ impl TlutRef {
         Self {
             tmem_offset: (val & 0x3FF) as u16,
             format: TlutFormat::from_raw(val >> 10),
+            _pad: 0,
         }
     }
 }
@@ -166,6 +175,36 @@ pub struct TextureDescriptor {
     pub wrap_t: WrapMode,
     pub mag_filter: MagFilter,
     pub min_filter: MinFilter,
+    /// TendyEmu spike edit: explicit padding, always zero (`assert_no_padding`).
+    pub _pad: [u8; 3],
+}
+
+crate::savestate::assert_no_padding!(TextureDescriptor {
+    ram_addr,
+    width,
+    height,
+    format,
+    wrap_s,
+    wrap_t,
+    mag_filter,
+    min_filter,
+    _pad,
+});
+
+impl TextureDescriptor {
+    /// TendyEmu spike edit: what the save state writes for an empty texture slot, so the bytes of
+    /// a `None` (an `Option` leaves its payload uninitialised) never reach the blob.
+    pub const EMPTY: Self = Self {
+        ram_addr: 0,
+        width: 0,
+        height: 0,
+        format: TextureFormat::I4,
+        wrap_s: WrapMode::Clamp,
+        wrap_t: WrapMode::Clamp,
+        mag_filter: MagFilter::Nearest,
+        min_filter: MinFilter::Nearest,
+        _pad: [0; 3],
+    };
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

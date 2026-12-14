@@ -85,7 +85,28 @@ pub struct Gekko {
     pub jit_exception: u32,
     pub gqr_load_ids: u64,
     pub gqr_store_ids: u64,
+    /// TendyEmu spike edit: explicit padding, always zero (`assert_no_padding`).
+    pub _pad: [u8; 4],
 }
+
+crate::savestate::assert_no_padding!(Gekko {
+    gprs,
+    fprs,
+    pc,
+    cr,
+    fpscr,
+    dec,
+    spr,
+    msr,
+    sr,
+    cia,
+    nia,
+    reserve_addr,
+    jit_exception,
+    gqr_load_ids,
+    gqr_store_ids,
+    _pad,
+});
 
 impl Gekko {
     /// Sentinel used by `lwarx` / `stwcx.`
@@ -111,6 +132,7 @@ impl Gekko {
             jit_exception: 0,
             gqr_load_ids: 0,
             gqr_store_ids: 0,
+            _pad: [0; 4],
         }
     }
 

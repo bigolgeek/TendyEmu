@@ -64,7 +64,23 @@ pub struct Accelerator {
     pub pred_scale: u16,
     pub input: u16,
     pub reads_stopped: bool,
+    /// TendyEmu spike edit: explicit padding, always zero (`assert_no_padding`).
+    _pad: [u8; 3],
 }
+
+crate::savestate::assert_no_padding!(Accelerator {
+    start_addr,
+    end_addr,
+    current_addr,
+    format,
+    gain,
+    yn1,
+    yn2,
+    pred_scale,
+    input,
+    reads_stopped,
+    _pad,
+});
 
 impl Accelerator {
     pub fn new() -> Self {
@@ -79,6 +95,7 @@ impl Accelerator {
             pred_scale: 0,
             input: 0,
             reads_stopped: false,
+            _pad: [0; 3],
         }
     }
 

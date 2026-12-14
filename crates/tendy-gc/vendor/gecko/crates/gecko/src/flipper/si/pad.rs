@@ -29,7 +29,22 @@ pub struct PadStatus {
     pub trigger_left: u8,
     pub trigger_right: u8,
     pub connected: bool,
+    /// TendyEmu spike edit: explicit padding, always zero (`assert_no_padding`). Public so a
+    /// struct update (`..PadStatus::default()`) still works from the host crate.
+    pub _pad: u8,
 }
+
+crate::savestate::assert_no_padding!(PadStatus {
+    buttons,
+    stick_x,
+    stick_y,
+    substick_x,
+    substick_y,
+    trigger_left,
+    trigger_right,
+    connected,
+    _pad,
+});
 
 impl Default for PadStatus {
     fn default() -> Self {
@@ -42,6 +57,7 @@ impl Default for PadStatus {
             trigger_left: 0,
             trigger_right: 0,
             connected: false,
+            _pad: 0,
         }
     }
 }

@@ -49,6 +49,14 @@ impl ExiMacronix {
         self.rtc = self.rtc_base;
     }
 
+    /// TendyEmu spike edit: set the clock to `seconds` since 2000-01-01 instead of the host's wall
+    /// clock read in `new`. The clock is part of the saved state, so two machines built in
+    /// different seconds save different bytes; a test that compares saves pins it first.
+    pub fn pin_clock(&mut self, seconds: u32) {
+        self.rtc_base = seconds;
+        self.rtc = seconds;
+    }
+
     pub(super) fn update_clock(&mut self, elapsed_seconds: u64) {
         self.rtc = self.rtc_base.wrapping_add(elapsed_seconds as u32);
     }

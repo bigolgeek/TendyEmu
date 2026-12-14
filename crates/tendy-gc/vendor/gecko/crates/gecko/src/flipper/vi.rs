@@ -49,7 +49,52 @@ pub struct VideoInterface {
 
     pub latched_xfb_base: u32,
     pub latched_even_field: bool,
+    /// TendyEmu spike edit: explicit padding, always zero (`assert_no_padding`).
+    _pad: [u8; 4],
 }
+
+crate::savestate::assert_no_padding!(VideoInterface {
+    vtr,
+    htr0,
+    htr1,
+    vto,
+    vte,
+    dcr,
+    bbei,
+    bboi,
+    tfbl,
+    tfbr,
+    bfbl,
+    bfbr,
+    dpv,
+    dph,
+    di0,
+    di1,
+    di2,
+    di3,
+    dl0,
+    dl1,
+    hsw,
+    hsr,
+    fct0,
+    fct1,
+    fct2,
+    fct3,
+    fct4,
+    fct5,
+    fct6,
+    viclk,
+    visel,
+    unknown_70,
+    border_hbe,
+    border_hbs,
+    half_line_count,
+    ticks_last_line_start,
+    half_line_scheduled,
+    latched_xfb_base,
+    latched_even_field,
+    _pad,
+});
 
 impl VideoInterface {
     pub fn new() -> Self {
@@ -93,6 +138,7 @@ impl VideoInterface {
             half_line_scheduled: false,
             latched_xfb_base: 0,
             latched_even_field: false,
+            _pad: [0; 4],
         }
     }
 

@@ -8,7 +8,16 @@ pub struct Decrementer {
     start_cycle: u64,
     start_value: u32,
     interrupt_pending: bool,
+    /// TendyEmu spike edit: explicit padding, always zero (`assert_no_padding`).
+    _pad: [u8; 3],
 }
+
+crate::savestate::assert_no_padding!(Decrementer {
+    start_cycle,
+    start_value,
+    interrupt_pending,
+    _pad
+});
 
 #[inline(always)]
 pub const fn start_cycle_offset() -> usize {
@@ -31,6 +40,7 @@ impl Default for Decrementer {
             start_cycle: 0,
             start_value: u32::MAX,
             interrupt_pending: false,
+            _pad: [0; 3],
         }
     }
 }
