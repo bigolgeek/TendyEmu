@@ -256,7 +256,7 @@ impl Spi {
 
 /// The generated firmware image, made once and shared: no Nintendo byte is in it and it does not
 /// change, so every machine can point at the same buffer.
-fn firmware() -> &'static [u8] {
+pub fn firmware() -> &'static [u8] {
     static IMAGE: OnceLock<Box<[u8]>> = OnceLock::new();
     IMAGE.get_or_init(|| build_firmware().into_boxed_slice())
 }

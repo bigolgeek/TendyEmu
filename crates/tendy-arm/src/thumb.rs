@@ -301,9 +301,9 @@ impl Cpu {
                 if self.isa.is_v5() && op & 0x80 != 0 && rs != 15 {
                     let target = self.reg(rs);
                     // GBATEK, *THUMB.5*: "BLX saves the return address as LR=PC+3 (with thumb
-                    // bit)" — `R15` is the instruction after this one, plus one.
+                    // bit)". ARM ARM A7.1.18: `CPSR T bit = target[0]`, `PC = target AND ~1`.
                     self.r[14] = self.r[15].wrapping_add(1);
-                    self.set_thumb(false);
+                    self.set_thumb(target & 1 != 0);
                     self.branch_to(target);
                     return 3;
                 }
@@ -479,9 +479,9 @@ impl Cpu {
         1
     }
 
-    /// Format 14: `PUSH {Rlist, LR}` and `POP {Rlist, PC}`. The stack pointer is not aligned, and a
-    /// `POP` of `PC` stays in Thumb whatever the bit 0 of the value says (GBATEK: "POP {PC} ignores
-    /// the least significant bit of the return address").
+    /// Format 14: `PUSH {Rlist, LR}` and `POP {Rlist, PC}`. The stack pointer is not aligned. A
+    /// `POP` of `PC` stays in Thumb on the ARM7 whatever bit 0 says (GBATEK: "POP {PC} ignores the
+    /// least significant bit of the return address"); on the ARM9 it copies bit 0 to `T`.
     #[allow(clippy::needless_range_loop)] // the index IS the register number; `self.r` is also read by `bus` calls between writes
     fn push_pop(&mut self, op: u32, bus: &mut impl Bus) -> u32 {
         let pop = op & 0x0800 != 0;
@@ -505,6 +505,11 @@ impl Cpu {
                 let return_address = self.load32(bus, address & !3);
                 address = address.wrapping_add(4);
                 self.r[13] = address;
+                if self.isa.is_v5() {
+                    // GBATEK, *THUMB.14*: "ARM9: POP {PC} copies the LSB to thumb bit (switches
+                    // to ARM if bit0=0)."
+                    self.set_thumb(return_address & 1 != 0);
+                }
                 self.branch_to(return_address);
                 // GBATEK, *THUMB.14*: "Execution Time: nS+1N+1I (POP), (n+1)S+2N+1I (POP PC)", and
                 // *Jumps and Calls* prints `POP {Rlist,}PC (n+1)S+2N+1I`. `words` already counts

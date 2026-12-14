@@ -65,12 +65,13 @@ impl Cpu {
             self.branch_to(target);
             return 3; // GBATEK, *ARM CPU Instruction Cycle Times*: `BX{cond} Rn 2S+1N`
         }
-        // `BLX Rn`: bits 7-4 = 0011. `LR` is the instruction after this one; the target's bit 0
-        // selects ARM.
+        // `BLX Rn`: bits 7-4 = 0011. `LR` is the instruction after this one; GBATEK, *Branch and
+        // Exchange*: `PC=Rn, T=Rn.0, LR=PC+4` — the same state switch as `BX`, plus the link
+        // (ARM ARM A4.1.9: `T Flag = Rm[0]`).
         if self.isa.is_v5() && op & 0x0FFF_FFF0 == 0x012F_FF30 {
             let target = self.reg((op & 0xF) as usize);
             self.r[14] = self.r[15];
-            self.set_thumb(false);
+            self.set_thumb(target & 1 != 0);
             self.branch_to(target);
             return 3;
         }

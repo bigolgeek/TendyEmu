@@ -67,8 +67,59 @@ fn direct_boot_fills_the_firmware_shared_area() {
         assert_eq!(peek16(bus, base + 8), header_crc, "header CRC");
         assert_eq!(peek16(bus, base + 0xA), secure_crc, "secure area CRC");
     }
+    assert_eq!(peek16(bus, 0x027F_F810), 0xFFFF, "boot task number");
+    assert_eq!(peek16(bus, 0x027F_F812), 0, "secure disable: normal");
+    assert_eq!(peek16(bus, 0x027F_FC12), 0, "its copy");
     assert_eq!(peek16(bus, 0x027F_F850), 0x5835, "NDS7 BIOS CRC");
+    let fmw = tendy_nds::spi::firmware();
+    let user_settings = usize::from(u16::from_le_bytes([fmw[0x20], fmw[0x21]])) * 8;
+    assert_eq!(
+        peek32(bus, 0x027F_F868),
+        user_settings as u32,
+        "the user settings flash address is the generated firmware's"
+    );
+    assert_eq!(
+        peek16(bus, 0x027F_F874),
+        u16::from_le_bytes([fmw[0x26], fmw[0x27]]),
+        "the part5 CRC16 is the generated firmware's"
+    );
+    assert_eq!(
+        peek16(bus, 0x027F_F864),
+        0,
+        "the generated user settings are valid"
+    );
+    assert_eq!(peek32(bus, 0x027F_F880), 7, "message NDS9 -> NDS7");
+    assert_eq!(peek32(bus, 0x027F_F884), 6, "NDS7 boot task");
+    assert_eq!(peek32(bus, 0x027F_F890), 0xB000_2A22, "boot flags");
     assert_eq!(peek16(bus, 0x027F_FC10), 0x5835, "its copy");
     assert_eq!(peek16(bus, 0x027F_FC30), 0xFFFF, "no GBA cart");
+    assert_eq!(peek32(bus, 0x027F_FC3C), 0x332, "frame counter");
     assert_eq!(peek16(bus, 0x027F_FC40), 1, "boot indicator");
+    let mut copy = Vec::new();
+    for offset in 0..0x70 {
+        copy.push(bus.peek8(0x027F_FC80 + offset as u32).unwrap());
+    }
+    assert_eq!(
+        copy,
+        fmw[user_settings..user_settings + 0x70],
+        "the user settings copy, touch calibration included"
+    );
+    assert_eq!(
+        peek16(bus, 0x027F_FCDE),
+        0x0FF0,
+        "touch calibration x at its documented place in the copy"
+    );
+}
+
+/// A cart whose header carries the NmMdOnly secure-area disable is flagged in the shared area and
+/// its copy (GBATEK, *NDS BIOS RAM Usage*).
+#[test]
+fn a_secure_disable_cart_is_flagged_in_the_shared_area() {
+    let mut rom = image(&[SPIN], &[SPIN]);
+    rom[0x78] = 0x01;
+    let mut machine = Nds::new(rom).unwrap();
+    let bus = machine.bus();
+    bus.set_side(Side::Arm9);
+    assert_eq!(peek16(bus, 0x027F_F812), 1);
+    assert_eq!(peek16(bus, 0x027F_FC12), 1);
 }

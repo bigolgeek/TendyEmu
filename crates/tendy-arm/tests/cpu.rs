@@ -11,6 +11,8 @@ struct Ram {
     bytes: Vec<u8>,
     /// Data reads through the bus, so a test can prove a `PLD` hint reads nothing.
     data_reads: u32,
+    /// Whether an interrupt is being requested, for the wait-for-interrupt test.
+    irq_requested: bool,
 }
 
 impl Ram {
@@ -18,6 +20,7 @@ impl Ram {
         Ram {
             bytes: vec![0; 0x1_0000],
             data_reads: 0,
+            irq_requested: false,
         }
     }
 
@@ -86,7 +89,7 @@ impl Bus for Ram {
     }
 
     fn irq_requested(&self) -> bool {
-        false
+        self.irq_requested
     }
 }
 
@@ -203,18 +206,73 @@ fn blx_immediate_switches_to_thumb() {
 }
 
 #[test]
-fn thumb_blx_register_returns_to_arm() {
+fn arm_blx_register_links_and_switches_by_the_target_bit() {
+    // `blx r0` = 1110 0001 0010 1111 1111 1111 0011 0000 → 0xE12FFF30.
+    let (mut cpu, mut bus) = arm9_at(0xE12F_FF30);
+    cpu.r[0] = 0x3001;
+    cpu.step(&mut bus);
+    assert_eq!(cpu.r[15], 0x3000, "PC = Rm with bit 0 cleared");
+    assert_eq!(cpu.r[14], 0x1004, "LR is the instruction after the BLX");
+    assert!(cpu.thumb(), "bit 0 of Rm set selects Thumb");
+}
+
+#[test]
+fn thumb_blx_register_switches_by_bit_0_and_links_with_the_thumb_bit() {
     // `blx r3` = 010001 11 1 011 000 → $4798.
     let mut bus = Ram::new();
     bus.write16(0x2000, 0x4798);
     let mut cpu = Cpu::arm946e();
     cpu.set_thumb(true);
     cpu.r[15] = 0x2000;
-    cpu.r[3] = 0x3001;
+    cpu.r[3] = 0x3000;
     cpu.step(&mut bus);
     assert_eq!(cpu.r[15], 0x3000, "the target's bit 0 is the state bit");
-    assert!(!cpu.thumb(), "BLX reg enters ARM state");
+    assert!(!cpu.thumb(), "bit 0 clear: BLX reg enters ARM state");
     assert_eq!(cpu.r[14], 0x2003, "LR = R15+1, with the Thumb bit");
+
+    // ARM ARM A7.1.18: T = target[0]; a Thumb target stays in Thumb.
+    let mut cpu = Cpu::arm946e();
+    cpu.set_thumb(true);
+    cpu.r[15] = 0x2000;
+    cpu.r[3] = 0x3001;
+    cpu.step(&mut bus);
+    assert_eq!(cpu.r[15], 0x3000);
+    assert!(cpu.thumb(), "bit 0 set: BLX reg stays in Thumb");
+}
+
+#[test]
+fn thumb_pop_pc_switches_state_by_bit_0_on_the_arm9() {
+    // `pop {r4, pc}` = 1011 1101 0001 0000 → 0xBD10.
+    let mut bus = Ram::new();
+    bus.write16(0x2000, 0xBD10);
+    bus.write32(0x3000, 0x1234);
+    bus.write32(0x3004, 0x4000);
+    let mut cpu = Cpu::arm946e();
+    cpu.set_thumb(true);
+    cpu.r[15] = 0x2000;
+    cpu.r[13] = 0x3000;
+    cpu.step(&mut bus);
+    assert_eq!(cpu.r[4], 0x1234);
+    assert_eq!(cpu.r[15], 0x4000);
+    assert!(!cpu.thumb(), "bit 0 clear on the ARM9: back to ARM state");
+
+    bus.write32(0x3004, 0x4001);
+    let mut cpu = Cpu::arm946e();
+    cpu.set_thumb(true);
+    cpu.r[15] = 0x2000;
+    cpu.r[13] = 0x3000;
+    cpu.step(&mut bus);
+    assert_eq!(cpu.r[15], 0x4000);
+    assert!(cpu.thumb(), "bit 0 set on the ARM9: stays in Thumb");
+
+    // The ARM7 keeps its pre-ARMv5 behaviour: POP {PC} stays in Thumb.
+    let mut cpu = Cpu::new();
+    cpu.set_thumb(true);
+    cpu.r[15] = 0x2000;
+    cpu.r[13] = 0x3000;
+    cpu.step(&mut bus);
+    assert_eq!(cpu.r[15], 0x4000);
+    assert!(cpu.thumb(), "the ARM7 ignores bit 0");
 }
 
 #[test]
@@ -374,6 +432,32 @@ fn cp15_control_bit_13_moves_the_vectors_high() {
     cpu.step(&mut bus);
     assert_eq!(cpu.mode(), MODE_UND);
     assert_eq!(cpu.r[15], 0xFFFF_0004, "the Undefined vector, relocated");
+}
+
+#[test]
+fn cp15_wait_for_interrupt_halts_until_a_request_is_enabled() {
+    // `MCR p15, 0, r0, c7, c0, 4` — Wait For Interrupt (GBATEK, ARM CP15 cache commands).
+    // It retires and halts the core; the next instruction does not run until an interrupt is
+    // requested. `C7,C8,2` is the same command.
+    for op in [0xEE07_0F90, 0xEE07_0F58] {
+        let (mut cpu, mut bus) = arm9_at(op);
+        bus.write32(0x1004, 0xE3A0_0007); // `mov r0, #7`: must not run while halted
+        cpu.step(&mut bus);
+        assert!(cpu.halted, "{op:#010x}: the write halts the core");
+        assert_eq!(cpu.r[15], 0x1004, "{op:#010x}: the write itself retired");
+        assert_eq!(
+            cpu.step(&mut bus),
+            1,
+            "{op:#010x}: a halted step costs one cycle"
+        );
+        assert_eq!(cpu.r[0], 0, "{op:#010x}: nothing ran while halted");
+        assert_eq!(cpu.r[15], 0x1004);
+        // An enabled request wakes it: it runs the instruction after the WFI.
+        bus.irq_requested = true;
+        cpu.step(&mut bus);
+        assert!(!cpu.halted, "{op:#010x}: the request wakes the core");
+        assert_eq!(cpu.r[0], 7, "{op:#010x}: the next instruction ran");
+    }
 }
 
 #[test]

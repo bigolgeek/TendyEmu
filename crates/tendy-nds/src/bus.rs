@@ -785,8 +785,9 @@ impl Bus {
             self.page_mut(side)[offset] = value;
             self.sync_written();
         } else if (IPCFIFOCNT..IPCFIFOCNT + 2).contains(&offset) {
+            let before = self.page_u16(side, IPCFIFOCNT);
             self.page_mut(side)[offset] = value;
-            self.fifo_cnt_written();
+            self.fifo_cnt_written(before);
         // "Writing IF acts as 0=No change, 1=Acknowledge": a set bit is cleared, a clear bit is
         // left alone.
         } else if (IF..IF + 4).contains(&offset) {
@@ -852,15 +853,30 @@ impl Bus {
     }
 
     /// After a store to `IPCFIFOCNT`: bit 3 empties this CPU's send FIFO, bit 14 acknowledges the
-    /// error. Both are write-only.
-    fn fifo_cnt_written(&mut self) {
+    /// error. Both are write-only. The FIFO IRQs are edge triggered (GBATEK, *IPCFIFO Notes*):
+    /// IF.18 rises with "IPCFIFOCNT.10 AND NOT IPCFIFOCNT.8" and IF.17 with "bit 2 AND bit 0",
+    /// so a write that sets the enable while the FIFO is already in that state requests it too,
+    /// and so does flushing the send FIFO with its IRQ enabled. `before` is the previous value.
+    fn fifo_cnt_written(&mut self, before: u16) {
         let side = self.side;
         let value = self.page_u16(side, IPCFIFOCNT);
+        let recv_was_empty = self.ipc.is_empty(side);
+        let send_was_empty = self.ipc.is_empty(side.other());
         if value & ipc::SEND_CLEAR != 0 {
             self.ipc.clear(side.other());
         }
         let cleared = value & !(ipc::SEND_CLEAR | ipc::ERROR);
         self.set_page_u16(side, IPCFIFOCNT, cleared);
+        let recv_was = before & ipc::RECV_IRQ != 0 && !recv_was_empty;
+        let recv_now = cleared & ipc::RECV_IRQ != 0 && !self.ipc.is_empty(side);
+        if recv_now && !recv_was {
+            self.raise(side, irq::IPC_RECV_NOT_EMPTY);
+        }
+        let send_was = before & ipc::SEND_IRQ != 0 && send_was_empty;
+        let send_now = cleared & ipc::SEND_IRQ != 0 && self.ipc.is_empty(side.other());
+        if send_now && !send_was {
+            self.raise(side, irq::IPC_SEND_EMPTY);
+        }
     }
 
     /// A word written to `IPCFIFOSEND`: it goes into the other CPU's receive FIFO.
@@ -883,6 +899,7 @@ impl Bus {
     fn fifo_recv(&mut self, addr: u32, width: u32) -> u32 {
         let side = self.side;
         let enabled = self.page_u16(side, IPCFIFOCNT) & ipc::ENABLE != 0;
+        let send_was_empty = self.ipc.is_empty(side.other());
         let word = if enabled {
             match self.ipc.pop(side) {
                 Some(word) => word,
@@ -901,9 +918,9 @@ impl Bus {
             }
             word.unwrap_or_else(|| self.ipc.last(side))
         };
-        if enabled {
-            // A word left the other CPU's send FIFO: if that emptied it and its IRQ is enabled, its
-            // `IF` bit 17 goes up.
+        if enabled && !send_was_empty {
+            // The last word left the other CPU's send FIFO: if its IRQ is enabled, its `IF` bit 17
+            // goes up (an empty read is not a new empty edge).
             let from = side.other();
             if self.ipc.is_empty(from) && self.page_u16(from, IPCFIFOCNT) & ipc::SEND_IRQ != 0 {
                 self.raise(from, irq::IPC_SEND_EMPTY);

@@ -644,8 +644,14 @@ impl Cpu {
             self.write_reg(rd, value);
         } else {
             let value = self.reg(rd);
+            let mut wait_for_interrupt = false;
             if let Some(cp15) = &mut self.cp15 {
-                cp15.write(op1, crn, crm, op2, value);
+                wait_for_interrupt = cp15.write(op1, crn, crm, op2, value);
+            }
+            if wait_for_interrupt {
+                // Wait For Interrupt halts the core until an enabled interrupt is requested — the
+                // same halt `HALTCNT` and the BIOS `Halt` use (GBATEK, ARM CP15 cache commands).
+                self.halted = true;
             }
         }
         3
