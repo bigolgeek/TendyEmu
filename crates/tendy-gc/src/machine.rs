@@ -2294,23 +2294,64 @@ mod tests {
         assert!(!machine.rumble(2), "the game's next read stops it");
     }
 
-    /// The floating-point result class (FPRF) a hand-assembled instruction leaves behind.
-    fn fprf_after(word: u32, fprs: &[(usize, f64)], before: u8) -> u8 {
-        let mut machine = synthetic(&[word, 0x6000_0000], &[]);
+    /// What a hand-assembled floating-point program left behind.
+    struct FpRun {
+        /// Both lanes of every FPR, as bits.
+        fpr: [[u64; 2]; 32],
+        fpscr: u32,
+        cr: u32,
+    }
+
+    /// Runs `program` on `cpu` with the given FPRs (both lanes; the rest stay at reset) and the
+    /// FPRF field set to `before`. The interpreter steps the instructions; the recompiler can only
+    /// stop at a frame's end, so it gets a branch-to-self after them and runs one frame.
+    fn run_fp(cpu: Cpu, program: &[u32], fprs: &[(usize, [u64; 2])], before: u8) -> FpRun {
+        let mut text = program.to_vec();
+        text.push(0x4800_0000); // b .
+        let disc = synth::build_disc(&synth::build_dol(&text, &[]));
+        let mut machine = GcMachine::with_cpu(disc, cpu).expect("a synthetic disc boots");
         let gekko = &mut machine.core.emu.gekko;
         gekko.msr = gekko.msr.with_fp(true);
         gekko.fpscr = gekko.fpscr.with_fprf(before);
-        for &(i, v) in fprs {
-            gekko.fprs.0[i] = [v, v];
+        for &(i, bits) in fprs {
+            gekko.fprs.0[i] = bits.map(f64::from_bits);
         }
-        machine.core.emu.step();
-        machine.core.emu.gekko.fpscr.fprf()
+        match cpu {
+            Cpu::Interpreter => (0..program.len()).for_each(|_| machine.core.emu.step()),
+            #[cfg(feature = "gc-jit")]
+            Cpu::Jit => {
+                machine.run_frame();
+            }
+        }
+        let gekko = &machine.core.emu.gekko;
+        FpRun {
+            fpr: gekko.fprs.0.map(|lanes| lanes.map(f64::to_bits)),
+            fpscr: gekko.fpscr.raw(),
+            cr: gekko.cr.raw(),
+        }
+    }
+
+    /// The floating-point result class (FPRF) a hand-assembled instruction leaves behind.
+    fn fprf_after(cpu: Cpu, word: u32, fprs: &[(usize, f64)], before: u8) -> u8 {
+        let fprs: Vec<_> = fprs.iter().map(|&(i, v)| (i, [v.to_bits(); 2])).collect();
+        let run = run_fp(cpu, &[word], &fprs, before);
+        (run.fpscr >> 12 & 0x1F) as u8 // FPSCR bits 15-19 (msb 0): FPRF
     }
 
     /// #260: FPSCR[FPRF] is the class and sign of an arithmetic result (PowerPC PEM table 3-10);
     /// fcmpu sets FPSCR[FPCC] and leaves C alone; fmr and fsel do not touch FPRF.
     #[test]
     fn floating_point_results_set_fprf() {
+        fprf_results(Cpu::Interpreter);
+    }
+
+    #[cfg(feature = "gc-jit")]
+    #[test]
+    fn floating_point_results_set_fprf_on_the_jit() {
+        fprf_results(Cpu::Jit);
+    }
+
+    fn fprf_results(cpu: Cpu) {
         // opcode, frD, frA, frB, frC, extended opcode
         let x = |op: u32, d: u32, a: u32, b: u32, c: u32, xo: u32| {
             op << 26 | d << 21 | a << 16 | b << 11 | c << 6 | xo << 1
@@ -2324,7 +2365,7 @@ mod tests {
         let fmr = x(63, 3, 0, 1, 0, 72);
         let fsel = x(63, 3, 1, 2, 1, 23);
         let tiny = f64::from_bits(1); // the smallest double denormal
-        let f = |w, a, b, before| fprf_after(w, &[(1, a), (2, b)], before);
+        let f = |w, a, b, before| fprf_after(cpu, w, &[(1, a), (2, b)], before);
 
         assert_eq!(f(fadd, 1.0, 1.0, 0), 0b00100, "+normal");
         assert_eq!(f(fadd, -1.0, -1.0, 0), 0b01000, "-normal");
@@ -2356,15 +2397,343 @@ mod tests {
             0xFC90_0080, // mcrfs cr1, 4   (FPSCR bits 16-19: FL FG FE FU)
             0xFC0C_0080, // mcrfs cr0, 3   (FPSCR bits 12-15: VXVC FR FI C)
         ];
-        let mut machine = synthetic(&program, &[]);
-        let gekko = &mut machine.core.emu.gekko;
-        gekko.msr = gekko.msr.with_fp(true);
-        gekko.fprs.0[1] = [4.0, 4.0];
-        for _ in 0..3 {
-            machine.core.emu.step();
-        }
+        let run = run_fp(Cpu::Interpreter, &program, &[(1, [4.0f64.to_bits(); 2])], 0);
         // cr0 = 0 (not denormal / zero / NaN), cr1 = GT (positive)
-        assert_eq!(machine.core.emu.gekko.cr.raw() >> 24, 0b0000_0100);
+        assert_eq!(run.cr >> 24, 0b0000_0100);
+    }
+
+    #[cfg(feature = "gc-jit")]
+    #[test]
+    fn mcrfs_reads_back_the_class_of_the_last_result_on_the_jit() {
+        let program = [0xFC00_0818, 0xFC90_0080, 0xFC0C_0080];
+        let run = run_fp(Cpu::Jit, &program, &[(1, [4.0f64.to_bits(); 2])], 0);
+        assert_eq!(run.cr >> 24, 0b0000_0100);
+    }
+
+    /// #260, PEM 3.3.1.7 and table 3-12: with FPSCR[VE] = 0 an invalid operation writes the
+    /// generated QNaN `0x7FF8_0000_0000_0000` (sign clear), not the host's `0xFFF8..`; a NaN operand
+    /// is the result instead, first of frA, frB, frC, quieted, sign kept.
+    #[test]
+    fn invalid_operations_make_the_powerpc_nan() {
+        nan_results(Cpu::Interpreter);
+    }
+
+    #[cfg(feature = "gc-jit")]
+    #[test]
+    fn invalid_operations_make_the_powerpc_nan_on_the_jit() {
+        nan_results(Cpu::Jit);
+    }
+
+    fn nan_results(cpu: Cpu) {
+        const GENERATED: u64 = 0x7FF8_0000_0000_0000;
+        const INF: u64 = 0x7FF0_0000_0000_0000;
+        const NEG_INF: u64 = 0xFFF0_0000_0000_0000;
+        const NEG_ONE: u64 = 0xBFF0_0000_0000_0000;
+        const ZERO: u64 = 0;
+        const ONE: u64 = 0x3FF0_0000_0000_0000;
+        // Quiet NaNs whose payload survives a round to single (the low 29 bits are clear).
+        const NAN_A: u64 = 0x7FF9_0000_0000_0000;
+        const NAN_B: u64 = 0x7FFA_0000_0000_0000;
+        const NAN_C: u64 = 0x7FFC_0000_0000_0000;
+        const NEG_NAN: u64 = 0xFFF9_0000_0000_0000;
+        const SNAN: u64 = 0x7FF1_0000_0000_0000;
+        // opcode, frD, frA, frB, frC, extended opcode: frD is f4, frA f1, frB f2, frC f3. A field
+        // the instruction does not use must be zero, or the decoder rejects the word.
+        let x = |op: u32, xo: u32| {
+            let a = if matches!(xo, 14 | 15 | 22 | 26) {
+                0
+            } else {
+                1
+            };
+            let b = if xo == 25 { 0 } else { 2 };
+            let c = if matches!(xo, 25 | 28..=31) { 3 } else { 0 };
+            op << 26 | 4 << 21 | a << 16 | b << 11 | c << 6 | xo << 1
+        };
+
+        // (name, instruction, frA, frB, frC, the result in frD)
+        let cases: &[(&str, u32, u64, u64, u64, u64)] = &[
+            ("fadd inf + -inf", x(63, 21), INF, NEG_INF, ZERO, GENERATED),
+            ("fsub inf - inf", x(63, 20), INF, INF, ZERO, GENERATED),
+            ("fmul inf * 0", x(63, 25), INF, ZERO, ZERO, GENERATED),
+            ("fdiv 0 / 0", x(63, 18), ZERO, ZERO, ZERO, GENERATED),
+            ("fdiv inf / inf", x(63, 18), INF, INF, ZERO, GENERATED),
+            ("fmadd inf * 0 + 1", x(63, 29), INF, ONE, ZERO, GENERATED),
+            ("fmsub inf * 0 - 1", x(63, 28), INF, ONE, ZERO, GENERATED),
+            (
+                "fnmadd is not negated",
+                x(63, 31),
+                INF,
+                ONE,
+                ZERO,
+                GENERATED,
+            ),
+            (
+                "fnmsub is not negated",
+                x(63, 30),
+                INF,
+                ONE,
+                ZERO,
+                GENERATED,
+            ),
+            ("fsqrt -1", x(63, 22), ZERO, NEG_ONE, ZERO, GENERATED),
+            ("fadds inf + -inf", x(59, 21), INF, NEG_INF, ZERO, GENERATED),
+            ("fsubs inf - inf", x(59, 20), INF, INF, ZERO, GENERATED),
+            ("fmuls inf * 0", x(59, 25), INF, ZERO, ZERO, GENERATED),
+            ("fdivs 0 / 0", x(59, 18), ZERO, ZERO, ZERO, GENERATED),
+            ("fmadds inf * 0 + 1", x(59, 29), INF, ONE, ZERO, GENERATED),
+            ("fsqrts -1", x(59, 22), ZERO, NEG_ONE, ZERO, GENERATED),
+            (
+                "frsqrte -1 (already right)",
+                x(63, 26),
+                ZERO,
+                NEG_ONE,
+                ZERO,
+                GENERATED,
+            ),
+            // A NaN operand is the result, and an invalid operation does not replace it.
+            ("fadd nan, 1", x(63, 21), NAN_A, ONE, ZERO, NAN_A),
+            ("fadd 1, nan", x(63, 21), ONE, NAN_B, ZERO, NAN_B),
+            (
+                "fadd -nan, 1 keeps the sign",
+                x(63, 21),
+                NEG_NAN,
+                ONE,
+                ZERO,
+                NEG_NAN,
+            ),
+            (
+                "fadd snan, 1 is quieted",
+                x(63, 21),
+                SNAN,
+                ONE,
+                ZERO,
+                SNAN | 1 << 51,
+            ),
+            (
+                "fadd nan_a, nan_b is frA",
+                x(63, 21),
+                NAN_A,
+                NAN_B,
+                ZERO,
+                NAN_A,
+            ),
+            (
+                "fsub nan_a, nan_b is frA",
+                x(63, 20),
+                NAN_A,
+                NAN_B,
+                ZERO,
+                NAN_A,
+            ),
+            ("fmul 1, nan_c", x(63, 25), ONE, ZERO, NAN_C, NAN_C),
+            (
+                "fmul nan_a, nan_c is frA",
+                x(63, 25),
+                NAN_A,
+                ZERO,
+                NAN_C,
+                NAN_A,
+            ),
+            (
+                "fmadd nan in frB and frC is frB",
+                x(63, 29),
+                ONE,
+                NAN_B,
+                NAN_C,
+                NAN_B,
+            ),
+            (
+                "fmadd nan in frA and frB is frA",
+                x(63, 29),
+                NAN_A,
+                NAN_B,
+                ONE,
+                NAN_A,
+            ),
+            (
+                "fmadd inf * 0 + nan_b is frB",
+                x(63, 29),
+                INF,
+                NAN_B,
+                ZERO,
+                NAN_B,
+            ),
+            (
+                "fnmadd nan_a is not negated",
+                x(63, 31),
+                NAN_A,
+                ONE,
+                ONE,
+                NAN_A,
+            ),
+            ("fsqrt nan", x(63, 22), ZERO, NAN_B, ZERO, NAN_B),
+            (
+                "fdivs nan_a, nan_b is frA",
+                x(59, 18),
+                NAN_A,
+                NAN_B,
+                ZERO,
+                NAN_A,
+            ),
+            // fctiw and fctiwz: the low word of a NaN, or of an overflow, is the extreme integer.
+            ("fctiw nan", x(63, 14), ZERO, GENERATED, ZERO, 0x8000_0000),
+            ("fctiw -nan", x(63, 14), ZERO, NEG_NAN, ZERO, 0x8000_0000),
+            ("fctiwz nan", x(63, 15), ZERO, NAN_B, ZERO, 0x8000_0000),
+            ("fctiwz +inf", x(63, 15), ZERO, INF, ZERO, 0x7FFF_FFFF),
+            ("fctiwz -inf", x(63, 15), ZERO, NEG_INF, ZERO, 0x8000_0000),
+        ];
+        for &(name, word, a, b, c, want) in cases {
+            let run = run_fp(cpu, &[word], &[(1, [a; 2]), (2, [b; 2]), (3, [c; 2])], 0);
+            let got = run.fpr[4][0];
+            // fctiw leaves the high word undefined (PEM table 3-12); the rest are whole registers.
+            let got = if name.starts_with("fctiw") {
+                got & 0xFFFF_FFFF
+            } else {
+                got
+            };
+            assert_eq!(got, want, "{name}: {got:#018X}, wanted {want:#018X}");
+            if word >> 26 == 59 {
+                assert_eq!(
+                    run.fpr[4][1], want,
+                    "{name}: single results fill both lanes"
+                );
+            }
+        }
+    }
+
+    /// #260: the paired-single forms follow the same rules, one lane at a time.
+    #[test]
+    fn paired_single_invalid_operations_make_the_powerpc_nan() {
+        paired_nan_results(Cpu::Interpreter);
+    }
+
+    #[cfg(feature = "gc-jit")]
+    #[test]
+    fn paired_single_invalid_operations_make_the_powerpc_nan_on_the_jit() {
+        paired_nan_results(Cpu::Jit);
+    }
+
+    fn paired_nan_results(cpu: Cpu) {
+        const GENERATED: u64 = 0x7FF8_0000_0000_0000;
+        const INF: u64 = 0x7FF0_0000_0000_0000;
+        const NEG_INF: u64 = 0xFFF0_0000_0000_0000;
+        const ZERO: u64 = 0;
+        const ONE: u64 = 0x3FF0_0000_0000_0000;
+        const TWO: u64 = 0x4000_0000_0000_0000;
+        const THREE: u64 = 0x4008_0000_0000_0000;
+        const FIVE: u64 = 0x4014_0000_0000_0000;
+        const SIX: u64 = 0x4018_0000_0000_0000;
+        const EIGHT: u64 = 0x4020_0000_0000_0000;
+        const NAN_A: u64 = 0x7FF9_0000_0000_0000;
+        const NAN_B: u64 = 0x7FFA_0000_0000_0000;
+        // frD is f4, frA f1, frB f2, frC f3; each is [ps0, ps1]. A field the instruction does not
+        // use must be zero, or the decoder rejects the word.
+        let x = |xo: u32| {
+            let b = if matches!(xo, 12 | 13 | 25) { 0 } else { 2 };
+            let c = if matches!(xo, 18 | 20 | 21) { 0 } else { 3 };
+            4 << 26 | 4 << 21 | 1 << 16 | b << 11 | c << 6 | xo << 1
+        };
+
+        // (name, instruction, frA, frB, frC, the result in frD)
+        let cases: &[(&str, u32, [u64; 2], [u64; 2], [u64; 2], [u64; 2])] = &[
+            (
+                "ps_sub",
+                x(20),
+                [INF, FIVE],
+                [INF, THREE],
+                [ZERO; 2],
+                [GENERATED, TWO],
+            ),
+            (
+                "ps_add",
+                x(21),
+                [ONE, INF],
+                [ONE, NEG_INF],
+                [ZERO; 2],
+                [TWO, GENERATED],
+            ),
+            (
+                "ps_mul",
+                x(25),
+                [INF, TWO],
+                [ZERO; 2],
+                [ZERO, THREE],
+                [GENERATED, SIX],
+            ),
+            (
+                "ps_div",
+                x(18),
+                [ZERO, SIX],
+                [ZERO, THREE],
+                [ZERO; 2],
+                [GENERATED, TWO],
+            ),
+            (
+                "ps_madd",
+                x(29),
+                [INF, ONE],
+                [ONE; 2],
+                [ZERO, TWO],
+                [GENERATED, THREE],
+            ),
+            (
+                "ps_nmadd",
+                x(31),
+                [INF, ONE],
+                [ONE; 2],
+                [ZERO, TWO],
+                [GENERATED, 0xC008_0000_0000_0000],
+            ),
+            (
+                "ps_muls0",
+                x(12),
+                [INF, TWO],
+                [ZERO; 2],
+                [ZERO, ONE],
+                [GENERATED, ZERO],
+            ),
+            (
+                "ps_sum0 makes ps0, moves frC's ps1",
+                x(10),
+                [INF, ONE],
+                [ONE, NEG_INF],
+                [ONE, EIGHT],
+                [GENERATED, EIGHT],
+            ),
+            (
+                "ps_sum1 makes ps1, moves frC's ps0",
+                x(11),
+                [INF, ONE],
+                [ONE, NEG_INF],
+                [EIGHT, ONE],
+                [EIGHT, GENERATED],
+            ),
+            // a NaN operand in one lane is that lane's result
+            (
+                "ps_add nan in ps1",
+                x(21),
+                [ONE, NAN_A],
+                [ONE; 2],
+                [ZERO; 2],
+                [TWO, NAN_A],
+            ),
+            (
+                "ps_add nan_a, nan_b is frA",
+                x(21),
+                [NAN_A; 2],
+                [NAN_B; 2],
+                [ZERO; 2],
+                [NAN_A; 2],
+            ),
+        ];
+        for &(name, word, a, b, c, want) in cases {
+            let run = run_fp(cpu, &[word], &[(1, a), (2, b), (3, c)], 0);
+            assert_eq!(
+                run.fpr[4].map(|bits| format!("{bits:#018X}")),
+                want.map(|bits| format!("{bits:#018X}")),
+                "{name}"
+            );
+        }
     }
 }
 

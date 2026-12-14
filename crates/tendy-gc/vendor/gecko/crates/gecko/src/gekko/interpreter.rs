@@ -37,6 +37,31 @@ pub fn neg_unless_nan(d: f64) -> f64 {
     if d.is_nan() { d } else { -d }
 }
 
+/// The value an arithmetic instruction writes when the host computed `result`. A NaN result is
+/// the first NaN among `operands` (frA, frB, frC order; the ones the instruction has), quieted,
+/// sign kept; with none, the generated QNaN `0x7FF8_0000_0000_0000` (PowerPC Programming
+/// Environments Manual 3.3.1.7). The host differs: x86 generates `0xFFF8_...` and picks the
+/// operand by how the compiler ordered the instruction. (TendyEmu spike edit.)
+#[inline(always)]
+pub fn nan_result(result: f64, operands: &[f64]) -> f64 {
+    use crate::gekko::floating_point::{GENERATED_NAN, QUIET_NAN_BIT};
+    if !result.is_nan() {
+        return result;
+    }
+    let bits = operands
+        .iter()
+        .find(|operand| operand.is_nan())
+        .map_or(GENERATED_NAN, |operand| operand.to_bits() | QUIET_NAN_BIT);
+    f64::from_bits(bits)
+}
+
+/// fctiw/fctiwz result word: a NaN converts to the most negative integer, like a negative
+/// overflow (Programming Environments Manual table 3-12); infinities saturate. (TendyEmu spike edit.)
+#[inline(always)]
+pub fn to_word(d: f64) -> u64 {
+    (if d.is_nan() { i32::MIN } else { d as i32 }) as u32 as u64
+}
+
 #[cold]
 #[inline(never)]
 pub fn invalid<const SYSTEM: crate::system::SystemId>(

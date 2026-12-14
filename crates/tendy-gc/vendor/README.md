@@ -112,6 +112,14 @@ Each change carries a `TendyEmu spike edit:` comment at the site.
     cache, so a guest that rewrites code it has run keeps running the old copy; a state without
     the lines let a fresh machine fetch the new word instead and run other code (#262).
     `Mmio::load_state` takes the version; a version-6 state or older empties the cache.
+16. `crates/gecko/src/gekko/interpreter/fp_ops.rs`, `ps_ops.rs`, `interpreter.rs` and
+    `floating_point.rs` — floating-point results follow PowerPC where the host does not (#260).
+    FPSCR[FPRF] is set from every arithmetic result, and fcmpu/fcmpo set FPCC (the SDK square
+    root reads them back). A NaN result is the first NaN among frA, frB, frC, quieted, sign kept,
+    or the generated QNaN `0x7FF8_0000_0000_0000` where x86 writes `0xFFF8_...`
+    (`interpreter::nan_result`); fnmadd/fnmsub do not negate it. fctiw/fctiwz of a NaN is
+    `0x8000_0000` (`interpreter::to_word`). `ps_ops::ps_each` runs one closure per lane.
+    Source: PowerPC Programming Environments Manual, 3.3.1.7 and tables 3-10 and 3-12.
 
 ## Licence obligations
 

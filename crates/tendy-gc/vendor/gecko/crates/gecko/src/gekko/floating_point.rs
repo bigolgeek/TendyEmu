@@ -6,6 +6,8 @@ pub(crate) const SIGN_MASK: u64 = 0x8000_0000_0000_0000;
 pub(crate) const EXPONENT_MASK: u64 = 0x7FF0_0000_0000_0000;
 pub(crate) const FRACTION_MASK: u64 = 0x000F_FFFF_FFFF_FFFF;
 pub(crate) const QUIET_NAN_BIT: u64 = 0x0008_0000_0000_0000;
+/// The QNaN an invalid operation writes when no operand is a NaN (PEM 3.3.1.7, figure 3-17).
+pub(crate) const GENERATED_NAN: u64 = EXPONENT_MASK | QUIET_NAN_BIT;
 pub(crate) const EXPONENT_UNIT: i64 = 1 << 52;
 pub(crate) const ESTIMATE_INDEX_SHIFT: u32 = 37;
 pub(crate) const RECIPROCAL_SEGMENT_SIZE: usize = 1024;

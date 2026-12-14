@@ -1,6 +1,35 @@
 use crate::gekko::condition::ConditionField;
 use crate::gekko::instruction::{Instruction, opcode};
+use crate::gekko::interpreter::nan_result;
 use crate::system::{System, SystemId};
+
+/// Applies `op` to [frA, frB, frC] of each lane and writes the pair to frD. `c_lane` takes frC
+/// from one lane for both (ps_muls0/1, ps_madds0/1); `None` is lane by lane. (TendyEmu spike edit.)
+#[inline(always)]
+fn ps_each<const SYSTEM: SystemId>(
+    ctx: &mut System<SYSTEM>,
+    instr: &Instruction,
+    c_lane: Option<usize>,
+    op: impl Fn([f64; 3]) -> f64,
+) {
+    let lane = |ctx: &System<SYSTEM>, lane: usize| {
+        let read = |reg| {
+            if lane == 0 {
+                ctx.gekko.read_fpr(reg)
+            } else {
+                ctx.gekko.read_ps1(reg)
+            }
+        };
+        let c = match c_lane {
+            Some(0) => ctx.gekko.read_fpr(instr.fc()),
+            Some(_) => ctx.gekko.read_ps1(instr.fc()),
+            None => read(instr.fc()),
+        };
+        [read(instr.ra()), read(instr.rb()), c]
+    };
+    let (ps0, ps1) = (op(lane(ctx, 0)), op(lane(ctx, 1)));
+    ps_write(ctx, instr, ps0, ps1);
+}
 
 #[inline(always)]
 pub fn ps_ops<const OP: usize, const SYSTEM: SystemId>(
@@ -13,130 +42,60 @@ pub fn ps_ops<const OP: usize, const SYSTEM: SystemId>(
     }
 
     match OP {
-        opcode::PS_ADD => {
-            let ps0 =
-                (ctx.gekko.read_fpr(instr.ra()) + ctx.gekko.read_fpr(instr.rb())) as f32 as f64;
-            let ps1 =
-                (ctx.gekko.read_ps1(instr.ra()) + ctx.gekko.read_ps1(instr.rb())) as f32 as f64;
-            ps_write(ctx, &instr, ps0, ps1);
-        }
-        opcode::PS_SUB => {
-            let ps0 =
-                (ctx.gekko.read_fpr(instr.ra()) - ctx.gekko.read_fpr(instr.rb())) as f32 as f64;
-            let ps1 =
-                (ctx.gekko.read_ps1(instr.ra()) - ctx.gekko.read_ps1(instr.rb())) as f32 as f64;
-            ps_write(ctx, &instr, ps0, ps1);
-        }
-        opcode::PS_MUL => {
-            let ps0 = (ctx.gekko.read_fpr(instr.ra())
-                * super::round_frc(ctx.gekko.read_fpr(instr.fc()))) as f32
-                as f64;
-            let ps1 = (ctx.gekko.read_ps1(instr.ra())
-                * super::round_frc(ctx.gekko.read_ps1(instr.fc()))) as f32
-                as f64;
-            ps_write(ctx, &instr, ps0, ps1);
-        }
-        opcode::PS_DIV => {
-            let ps0 =
-                (ctx.gekko.read_fpr(instr.ra()) / ctx.gekko.read_fpr(instr.rb())) as f32 as f64;
-            let ps1 =
-                (ctx.gekko.read_ps1(instr.ra()) / ctx.gekko.read_ps1(instr.rb())) as f32 as f64;
-            ps_write(ctx, &instr, ps0, ps1);
-        }
-        opcode::PS_MADD => {
-            let ps0 = ctx.gekko.read_fpr(instr.ra()).mul_add(
-                super::round_frc(ctx.gekko.read_fpr(instr.fc())),
-                ctx.gekko.read_fpr(instr.rb()),
-            ) as f32 as f64;
-            let ps1 = ctx.gekko.read_ps1(instr.ra()).mul_add(
-                super::round_frc(ctx.gekko.read_ps1(instr.fc())),
-                ctx.gekko.read_ps1(instr.rb()),
-            ) as f32 as f64;
-            ps_write(ctx, &instr, ps0, ps1);
-        }
-        opcode::PS_MSUB => {
-            let ps0 = ctx.gekko.read_fpr(instr.ra()).mul_add(
-                super::round_frc(ctx.gekko.read_fpr(instr.fc())),
-                -ctx.gekko.read_fpr(instr.rb()),
-            ) as f32 as f64;
-            let ps1 = ctx.gekko.read_ps1(instr.ra()).mul_add(
-                super::round_frc(ctx.gekko.read_ps1(instr.fc())),
-                -ctx.gekko.read_ps1(instr.rb()),
-            ) as f32 as f64;
-            ps_write(ctx, &instr, ps0, ps1);
-        }
-        opcode::PS_NMADD => {
-            let t0 = ctx.gekko.read_fpr(instr.ra()).mul_add(
-                super::round_frc(ctx.gekko.read_fpr(instr.fc())),
-                ctx.gekko.read_fpr(instr.rb()),
-            ) as f32 as f64;
-            let t1 = ctx.gekko.read_ps1(instr.ra()).mul_add(
-                super::round_frc(ctx.gekko.read_ps1(instr.fc())),
-                ctx.gekko.read_ps1(instr.rb()),
-            ) as f32 as f64;
-            let ps0 = super::neg_unless_nan(t0);
-            let ps1 = super::neg_unless_nan(t1);
-            ps_write(ctx, &instr, ps0, ps1);
-        }
-        opcode::PS_NMSUB => {
-            let t0 = ctx.gekko.read_fpr(instr.ra()).mul_add(
-                super::round_frc(ctx.gekko.read_fpr(instr.fc())),
-                -ctx.gekko.read_fpr(instr.rb()),
-            ) as f32 as f64;
-            let t1 = ctx.gekko.read_ps1(instr.ra()).mul_add(
-                super::round_frc(ctx.gekko.read_ps1(instr.fc())),
-                -ctx.gekko.read_ps1(instr.rb()),
-            ) as f32 as f64;
-            let ps0 = super::neg_unless_nan(t0);
-            let ps1 = super::neg_unless_nan(t1);
-            ps_write(ctx, &instr, ps0, ps1);
-        }
-        opcode::PS_MULS0 => {
-            let c0 = super::round_frc(ctx.gekko.read_fpr(instr.fc()));
-            let ps0 = (ctx.gekko.read_fpr(instr.ra()) * c0) as f32 as f64;
-            let ps1 = (ctx.gekko.read_ps1(instr.ra()) * c0) as f32 as f64;
-            ps_write(ctx, &instr, ps0, ps1);
-        }
-        opcode::PS_MULS1 => {
-            let c1 = super::round_frc(ctx.gekko.read_ps1(instr.fc()));
-            let ps0 = (ctx.gekko.read_fpr(instr.ra()) * c1) as f32 as f64;
-            let ps1 = (ctx.gekko.read_ps1(instr.ra()) * c1) as f32 as f64;
-            ps_write(ctx, &instr, ps0, ps1);
-        }
-        opcode::PS_MADDS0 => {
-            let c0 = super::round_frc(ctx.gekko.read_fpr(instr.fc()));
-            let ps0 = ctx
-                .gekko
-                .read_fpr(instr.ra())
-                .mul_add(c0, ctx.gekko.read_fpr(instr.rb())) as f32 as f64;
-            let ps1 = ctx
-                .gekko
-                .read_ps1(instr.ra())
-                .mul_add(c0, ctx.gekko.read_ps1(instr.rb())) as f32 as f64;
-            ps_write(ctx, &instr, ps0, ps1);
-        }
-        opcode::PS_MADDS1 => {
-            let c1 = super::round_frc(ctx.gekko.read_ps1(instr.fc()));
-            let ps0 = ctx
-                .gekko
-                .read_fpr(instr.ra())
-                .mul_add(c1, ctx.gekko.read_fpr(instr.rb())) as f32 as f64;
-            let ps1 = ctx
-                .gekko
-                .read_ps1(instr.ra())
-                .mul_add(c1, ctx.gekko.read_ps1(instr.rb())) as f32 as f64;
-            ps_write(ctx, &instr, ps0, ps1);
-        }
+        opcode::PS_ADD => ps_each(ctx, &instr, None, |[a, b, _]| {
+            nan_result(a + b, &[a, b]) as f32 as f64
+        }),
+        opcode::PS_SUB => ps_each(ctx, &instr, None, |[a, b, _]| {
+            nan_result(a - b, &[a, b]) as f32 as f64
+        }),
+        opcode::PS_MUL => ps_each(ctx, &instr, None, |[a, _, c]| {
+            nan_result(a * super::round_frc(c), &[a, c]) as f32 as f64
+        }),
+        opcode::PS_DIV => ps_each(ctx, &instr, None, |[a, b, _]| {
+            nan_result(a / b, &[a, b]) as f32 as f64
+        }),
+        opcode::PS_MADD => ps_each(ctx, &instr, None, |[a, b, c]| {
+            nan_result(a.mul_add(super::round_frc(c), b), &[a, b, c]) as f32 as f64
+        }),
+        opcode::PS_MSUB => ps_each(ctx, &instr, None, |[a, b, c]| {
+            nan_result(a.mul_add(super::round_frc(c), -b), &[a, b, c]) as f32 as f64
+        }),
+        opcode::PS_NMADD => ps_each(ctx, &instr, None, |[a, b, c]| {
+            let t = nan_result(a.mul_add(super::round_frc(c), b), &[a, b, c]) as f32 as f64;
+            super::neg_unless_nan(t)
+        }),
+        opcode::PS_NMSUB => ps_each(ctx, &instr, None, |[a, b, c]| {
+            let t = nan_result(a.mul_add(super::round_frc(c), -b), &[a, b, c]) as f32 as f64;
+            super::neg_unless_nan(t)
+        }),
+        opcode::PS_MULS0 => ps_each(ctx, &instr, Some(0), |[a, _, c]| {
+            nan_result(a * super::round_frc(c), &[a, c]) as f32 as f64
+        }),
+        opcode::PS_MULS1 => ps_each(ctx, &instr, Some(1), |[a, _, c]| {
+            nan_result(a * super::round_frc(c), &[a, c]) as f32 as f64
+        }),
+        opcode::PS_MADDS0 => ps_each(ctx, &instr, Some(0), |[a, b, c]| {
+            nan_result(a.mul_add(super::round_frc(c), b), &[a, b, c]) as f32 as f64
+        }),
+        opcode::PS_MADDS1 => ps_each(ctx, &instr, Some(1), |[a, b, c]| {
+            nan_result(a.mul_add(super::round_frc(c), b), &[a, b, c]) as f32 as f64
+        }),
         opcode::PS_SUM0 => {
-            let ps0 =
-                (ctx.gekko.read_fpr(instr.ra()) + ctx.gekko.read_ps1(instr.rb())) as f32 as f64;
+            let (a, b) = (
+                ctx.gekko.read_fpr(instr.ra()),
+                ctx.gekko.read_ps1(instr.rb()),
+            );
+            let ps0 = nan_result(a + b, &[a, b]) as f32 as f64;
             let ps1 = ctx.gekko.read_ps1(instr.fc());
             ps_write(ctx, &instr, ps0, ps1);
         }
         opcode::PS_SUM1 => {
+            let (a, b) = (
+                ctx.gekko.read_fpr(instr.ra()),
+                ctx.gekko.read_ps1(instr.rb()),
+            );
             let ps0 = ctx.gekko.read_fpr(instr.fc());
-            let ps1 =
-                (ctx.gekko.read_fpr(instr.ra()) + ctx.gekko.read_ps1(instr.rb())) as f32 as f64;
+            let ps1 = nan_result(a + b, &[a, b]) as f32 as f64;
             ps_write(ctx, &instr, ps0, ps1);
         }
         opcode::PS_MR => {
