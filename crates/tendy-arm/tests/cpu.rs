@@ -232,6 +232,41 @@ fn thumb_blx_register_returns_to_arm() {
 }
 
 #[test]
+fn thumb_pop_pc_switches_state_by_bit_0_on_the_arm9() {
+    // `pop {r4, pc}` = 1011 1101 0001 0000 → 0xBD10.
+    let mut bus = Ram::new();
+    bus.write16(0x2000, 0xBD10);
+    bus.write32(0x3000, 0x1234);
+    bus.write32(0x3004, 0x4000);
+    let mut cpu = Cpu::arm946e();
+    cpu.set_thumb(true);
+    cpu.r[15] = 0x2000;
+    cpu.r[13] = 0x3000;
+    cpu.step(&mut bus);
+    assert_eq!(cpu.r[4], 0x1234);
+    assert_eq!(cpu.r[15], 0x4000);
+    assert!(!cpu.thumb(), "bit 0 clear on the ARM9: back to ARM state");
+
+    bus.write32(0x3004, 0x4001);
+    let mut cpu = Cpu::arm946e();
+    cpu.set_thumb(true);
+    cpu.r[15] = 0x2000;
+    cpu.r[13] = 0x3000;
+    cpu.step(&mut bus);
+    assert_eq!(cpu.r[15], 0x4000);
+    assert!(cpu.thumb(), "bit 0 set on the ARM9: stays in Thumb");
+
+    // The ARM7 keeps its pre-ARMv5 behaviour: POP {PC} stays in Thumb.
+    let mut cpu = Cpu::new();
+    cpu.set_thumb(true);
+    cpu.r[15] = 0x2000;
+    cpu.r[13] = 0x3000;
+    cpu.step(&mut bus);
+    assert_eq!(cpu.r[15], 0x4000);
+    assert!(cpu.thumb(), "the ARM7 ignores bit 0");
+}
+
+#[test]
 fn ldrd_and_strd_move_an_aligned_pair() {
     // `STRD r2, [r0], r4`: STRD with a register offset, pre-indexed, no write-back. Bits 7-4 are
     // `1SH1` = 1111 for STRD.
