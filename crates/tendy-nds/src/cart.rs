@@ -67,6 +67,10 @@ const IRQ_BLOCK: u16 = 1 << 14;
 /// `AUXSPICNT` bits a store may change.
 const AUX_WRITABLE: u16 = 0xE043;
 
+/// What the chip-ID commands (`$90000000`, `$B8000000`) answer; the firmware stores the same
+/// word in its shared area as the cartridge's chip ID (GBATEK, *NDS BIOS RAM Usage*).
+pub const CHIP_ID: u32 = 0x0000_1FC2;
+
 /// The FLASH part's status register (GBATEK): bit 0 is a write in progress, bit 1 the
 /// write-enable latch that WREN sets. Writes and erases here finish before the next byte, so
 /// bit 0 is always clear.
@@ -501,6 +505,15 @@ impl Cart {
         }
     }
 
+    /// One byte of `ROMCMDOUT` (the eight bytes at `$040001A8`), at bits `8 * index`. Card drivers
+    /// send the command a byte at a time, most significant byte first, so the lanes are merged
+    /// here rather than the command being replaced by each store.
+    pub fn write_rom_cmd_out_byte(&mut self, cpu: usize, index: usize, value: u8) {
+        let shift = 8 * index as u32;
+        self.rom_cmd_out[cpu] =
+            (self.rom_cmd_out[cpu] & !(0xFFu64 << shift)) | (u64::from(value) << shift);
+    }
+
     /// Advance the word-ready timer by `cycles` of this CPU's clock. Returns a DMA request when a
     /// word lands, which is what starts the card's channel.
     pub fn tick(&mut self, cpu: usize, cycles: u32) -> Requests {
@@ -544,7 +557,7 @@ impl Cart {
         let offset = u32::from(self.read_count[cpu]).wrapping_sub(4);
         match self.mode[cpu] {
             Mode::Header => word_at(&self.image, offset & 0xFFF),
-            Mode::Chip => 0x0000_1FC2,
+            Mode::Chip => CHIP_ID,
             Mode::Secure => word_at(&self.image, self.rom_addr_virt[cpu].wrapping_add(offset)),
             Mode::Data => {
                 let mut address = self.rom_addr_virt[cpu].wrapping_add(offset);
