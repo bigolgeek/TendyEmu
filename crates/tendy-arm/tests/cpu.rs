@@ -217,18 +217,27 @@ fn arm_blx_register_links_and_switches_by_the_target_bit() {
 }
 
 #[test]
-fn thumb_blx_register_returns_to_arm() {
+fn thumb_blx_register_switches_by_bit_0_and_links_with_the_thumb_bit() {
     // `blx r3` = 010001 11 1 011 000 → $4798.
     let mut bus = Ram::new();
     bus.write16(0x2000, 0x4798);
     let mut cpu = Cpu::arm946e();
     cpu.set_thumb(true);
     cpu.r[15] = 0x2000;
-    cpu.r[3] = 0x3001;
+    cpu.r[3] = 0x3000;
     cpu.step(&mut bus);
     assert_eq!(cpu.r[15], 0x3000, "the target's bit 0 is the state bit");
-    assert!(!cpu.thumb(), "BLX reg enters ARM state");
+    assert!(!cpu.thumb(), "bit 0 clear: BLX reg enters ARM state");
     assert_eq!(cpu.r[14], 0x2003, "LR = R15+1, with the Thumb bit");
+
+    // ARM ARM A7.1.18: T = target[0]; a Thumb target stays in Thumb.
+    let mut cpu = Cpu::arm946e();
+    cpu.set_thumb(true);
+    cpu.r[15] = 0x2000;
+    cpu.r[3] = 0x3001;
+    cpu.step(&mut bus);
+    assert_eq!(cpu.r[15], 0x3000);
+    assert!(cpu.thumb(), "bit 0 set: BLX reg stays in Thumb");
 }
 
 #[test]

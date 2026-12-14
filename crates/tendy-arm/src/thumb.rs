@@ -301,9 +301,9 @@ impl Cpu {
                 if self.isa.is_v5() && op & 0x80 != 0 && rs != 15 {
                     let target = self.reg(rs);
                     // GBATEK, *THUMB.5*: "BLX saves the return address as LR=PC+3 (with thumb
-                    // bit)" — `R15` is the instruction after this one, plus one.
+                    // bit)". ARM ARM A7.1.18: `CPSR T bit = target[0]`, `PC = target AND ~1`.
                     self.r[14] = self.r[15].wrapping_add(1);
-                    self.set_thumb(false);
+                    self.set_thumb(target & 1 != 0);
                     self.branch_to(target);
                     return 3;
                 }
