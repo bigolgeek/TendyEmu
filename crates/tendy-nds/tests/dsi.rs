@@ -238,26 +238,39 @@ fn the_aes_unit_is_reachable_from_both_cpus_through_the_dsi_page() {
 }
 
 #[test]
-fn a_dsi_only_title_is_refused_in_ds_mode_and_a_modcrypted_one_in_dsi_mode() {
+fn a_dsi_only_title_is_refused_in_ds_mode() {
     let mut image = dsi_image(&ARM9_TO_ARM9I, &ARM9I_PASS, &[SPIN], &[SPIN], 0);
     image[0x012] = header::DSI_ONLY_UNIT_CODE;
-    let why = Nds::new(image.clone())
-        .err()
-        .expect("a DSi-only title is refused");
+    let why = Nds::new(image).err().expect("a DSi-only title is refused");
     assert!(why.contains("DSi-only"), "{why}");
+}
 
-    let why = Nds::new_dsi(
-        dsi_image(
-            &ARM9_TO_ARM9I,
-            &ARM9I_PASS,
-            &[SPIN],
-            &[SPIN],
-            FLAG_MODCRYPTED,
-        ),
-        files(),
-    )
-    .err()
-    .expect("a modcrypted title is refused");
+#[test]
+fn a_modcrypted_flag_with_no_areas_boots_and_a_truncated_area_is_refused() {
+    // GBATEK: modcrypt area sizes of 0 mean "None"; retail headers with the bit set and both sizes
+    // 0 exist, so they boot unchanged.
+    let image = dsi_image(
+        &ARM9_TO_ARM9I,
+        &ARM9I_PASS,
+        &[SPIN],
+        &[SPIN],
+        FLAG_MODCRYPTED,
+    );
+    Nds::new_dsi(image, files()).expect("no areas means nothing to decrypt");
+
+    let mut image = dsi_image(
+        &ARM9_TO_ARM9I,
+        &ARM9I_PASS,
+        &[SPIN],
+        &[SPIN],
+        FLAG_MODCRYPTED,
+    );
+    let start = image.len() as u32 - 8;
+    image[0x220..0x224].copy_from_slice(&start.to_le_bytes());
+    image[0x224..0x228].copy_from_slice(&0x100u32.to_le_bytes());
+    let why = Nds::new_dsi(image, files())
+        .err()
+        .expect("an area past the end of the file is refused");
     assert!(why.contains("modcrypted"), "{why}");
 }
 

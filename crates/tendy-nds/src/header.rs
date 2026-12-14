@@ -84,7 +84,7 @@ pub enum HeaderError {
     DsiSegmentPastEnd,
     /// A DSi segment loads outside the console's 16 MiB of main RAM.
     DsiSegmentOutsideRam,
-    /// The secure area is modcrypted, so its DSi segments need the console's own keys.
+    /// A modcrypt area the header lists does not fit the image.
     Modcrypted,
 }
 

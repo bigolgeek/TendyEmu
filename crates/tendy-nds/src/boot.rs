@@ -6,9 +6,9 @@
 //!
 //! [`Nds::new_dsi`] is the same boot on a DSi (S11): the owner's BIOS7i and BIOS9i are mapped in
 //! the two BIOS windows, main RAM is 16 MiB, the extended header's ARM9i and ARM7i segments are
-//! copied to their own addresses, and the header's RAM copy lands at `$02FFFE00` — the DSi's
-//! location, 8 MiB above the DS's. Nothing is decrypted: a modcrypted title is refused before a
-//! byte is copied, because the console keys arrive with the NAND image.
+//! copied to their own addresses, the header's RAM copy lands at `$02FFFE00` — the DSi's
+//! location, 8 MiB above the DS's — and a modcrypted title's areas are decrypted in the image
+//! first with the key the header itself carries (S11b).
 //!
 //! The memory the machine answers is [`crate::bus`]'s: main RAM, the shared WRAM window, the ARM7's
 //! own 64 KiB, both CPUs' I/O pages with the timers, DMA, interrupt controllers and IPC, and the
@@ -119,16 +119,16 @@ impl Nds {
     ///
     /// A modcrypted title has its areas decrypted first, with the key the header itself
     /// carries (GBATEK *Modcrypt*); the areas are rewritten in the image before any segment is
-    /// copied. A title whose areas do not fit its own file is still refused.
+    /// copied. A header with the modcrypt bit set and both area sizes 0 has nothing to decrypt
+    /// (GBATEK: 0 = None) and boots unchanged; a listed area that does not fit the file is refused.
     pub fn new_dsi(mut image: Vec<u8>, files: dsi::Files) -> Result<Nds, String> {
         let header = Header::parse_dsi(&image).map_err(|why| why.to_string())?;
         let extension = dsi::Extension::parse(&image, &header).map_err(|why| why.to_string())?;
-        if extension.modcrypted() {
-            let plan = dsi::modcrypt::Plan::parse(&image)
-                .ok_or_else(|| crate::header::HeaderError::Modcrypted.to_string())?;
-            if !plan.decrypt(&mut image) {
-                return Err(crate::header::HeaderError::Modcrypted.to_string());
-            }
+        if extension.modcrypted()
+            && let Some(plan) = dsi::modcrypt::Plan::parse(&image)
+            && !plan.decrypt(&mut image)
+        {
+            return Err(crate::header::HeaderError::Modcrypted.to_string());
         }
         let mut bus = Bus::new_dsi(files);
         bus.dsi_mut()
