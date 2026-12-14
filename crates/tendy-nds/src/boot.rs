@@ -54,6 +54,11 @@ pub const ARM7_CYCLES_PER_LINE: u32 = 2_130;
 /// Frames per second: 67.027964 MHz over a frame's cycle count.
 pub const FRAME_RATE: f64 = 67_027_964.0 / (ARM9_CYCLES_PER_LINE * LINES_PER_FRAME) as f64;
 
+/// ARM9 cycles a halted core is left to sleep in one pass: 32 ARM7 cycles of work for the other
+/// CPU and at most this many cycles of wake-up lag (0.96 us), while the frame loop still steps
+/// about 8,700 times a frame rather than once per cycle.
+const HALT_SLICE: u32 = 64;
+
 /// The first byte of a state blob is the mode it was saved in: `ds` (S11 adds `dsi`).
 const STATE_MODE_DS: u8 = 0;
 /// The same byte in DSi mode. A blob's mode and its length both have to match the machine it is
@@ -274,7 +279,15 @@ impl Nds {
     /// the events a scanline boundary carries. Returns the ARM9 cycles the step used.
     fn step_instruction(&mut self) -> u32 {
         self.bus.set_side(Side::Arm9);
-        let arm9 = self.cpu9.step(&mut self.bus);
+        let mut arm9 = self.cpu9.step(&mut self.bus);
+        // A halted core charges one cycle a step (GBATEK, *BIOS Halt Functions*: it stays
+        // stopped until an enabled interrupt). Left at that, a sleeping ARM9 would need a step
+        // per cycle of a whole frame and the ARM7's `arm9 / 2` budget below would round to
+        // zero, freezing it. Run the halt in slices instead: each cycle is still a step, so
+        // the core watches for its interrupt every cycle, and the ARM7 gets its half.
+        while arm9 < HALT_SLICE && self.cpu9.halted {
+            arm9 += self.cpu9.step(&mut self.bus);
+        }
         self.bus.tick(Side::Arm9, arm9);
 
         // The geometry engine works through its queue between instructions. When that changes its
