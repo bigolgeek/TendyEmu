@@ -2635,7 +2635,8 @@ mod tests {
         };
 
         // (name, instruction, frA, frB, frC, the result in frD)
-        let cases: &[(&str, u32, [u64; 2], [u64; 2], [u64; 2], [u64; 2])] = &[
+        type Case = (&'static str, u32, [u64; 2], [u64; 2], [u64; 2], [u64; 2]);
+        let cases: &[Case] = &[
             (
                 "ps_sub",
                 x(20),
