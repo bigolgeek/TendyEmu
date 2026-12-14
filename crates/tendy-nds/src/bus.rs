@@ -648,7 +648,7 @@ impl Bus {
         // The DSi's own page is not the DS's page with different offsets: `$04004400` is the
         // AES window here, while the DS's page would fold it onto `$04000400` (the ARM7's sound
         // registers). It is answered before anything looks at an offset.
-        if let Some(dsi) = &self.dsi
+        if let Some(dsi) = &mut self.dsi
             && Dsi::owns(addr)
         {
             return dsi.read((addr - dsi::BASE) as usize, width as usize, self.side);

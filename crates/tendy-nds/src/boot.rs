@@ -6,9 +6,9 @@
 //!
 //! [`Nds::new_dsi`] is the same boot on a DSi (S11): the owner's BIOS7i and BIOS9i are mapped in
 //! the two BIOS windows, main RAM is 16 MiB, the extended header's ARM9i and ARM7i segments are
-//! copied to their own addresses, and the header's RAM copy lands at `$02FFFE00` — the DSi's
-//! location, 8 MiB above the DS's. Nothing is decrypted: a modcrypted title is refused before a
-//! byte is copied, because the console keys arrive with the NAND image.
+//! copied to their own addresses, the header's RAM copy lands at `$02FFFE00` — the DSi's
+//! location, 8 MiB above the DS's — and a modcrypted title's areas are decrypted in the image
+//! first with the key the header itself carries (S11b).
 //!
 //! The memory the machine answers is [`crate::bus`]'s: main RAM, the shared WRAM window, the ARM7's
 //! own 64 KiB, both CPUs' I/O pages with the timers, DMA, interrupt controllers and IPC, and the
@@ -60,7 +60,7 @@ const STATE_MODE_DS: u8 = 0;
 /// loaded into, so a DS state cannot half-land in a DSi and the other way round.
 const STATE_MODE_DSI: u8 = 1;
 /// The second byte is this layout's version. The blocks are the spec's order; later slices append.
-pub const STATE_VERSION: u8 = 6;
+pub const STATE_VERSION: u8 = 7;
 /// One CPU's registers, zero-padded to the spec's block size.
 const CPU_BLOCK_LEN: usize = 1_024;
 /// The two TCM arrays, instruction then data.
@@ -117,12 +117,17 @@ impl Nds {
     /// Boot a DSi: the same copy with 16 MiB of RAM, the owner's two BIOS images mapped, the
     /// extended header's ARM9i and ARM7i segments copied as well, and the header at `$02FFFE00`.
     ///
-    /// A modcrypted title is refused: its secure area is AES-encrypted with a key the console
-    /// derives from its own hardware, and that derivation is the NAND half of the slice.
-    pub fn new_dsi(image: Vec<u8>, files: dsi::Files) -> Result<Nds, String> {
+    /// A modcrypted title has its areas decrypted first, with the key the header itself
+    /// carries (GBATEK *Modcrypt*); the areas are rewritten in the image before any segment is
+    /// copied. A header with the modcrypt bit set and both area sizes 0 has nothing to decrypt
+    /// (GBATEK: 0 = None) and boots unchanged; a listed area that does not fit the file is refused.
+    pub fn new_dsi(mut image: Vec<u8>, files: dsi::Files) -> Result<Nds, String> {
         let header = Header::parse_dsi(&image).map_err(|why| why.to_string())?;
         let extension = dsi::Extension::parse(&image, &header).map_err(|why| why.to_string())?;
-        if extension.modcrypted() {
+        if extension.modcrypted()
+            && let Some(plan) = dsi::modcrypt::Plan::parse(&image)
+            && !plan.decrypt(&mut image)
+        {
             return Err(crate::header::HeaderError::Modcrypted.to_string());
         }
         let mut bus = Bus::new_dsi(files);

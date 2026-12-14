@@ -1,17 +1,25 @@
-//! The DSi's AES unit: the `AES-128` core, its four key slots, the two FIFOs and CTR mode.
+// Ported from NooDS (GPL-3.0-or-later), commit 4cb1439c330248b26cdf5f8dbcfa4e5ac53dcda0; upstream path src/core/io/.
+
+//! The DSi's AES unit: the `AES-128` core, its four key slots, the two FIFOs, CTR and CCM.
 //!
 //! GBATEK, *DSi AES Encryption*: the unit sits at `$04004400` on both CPUs and moves 16-byte
 //! blocks between `AES_WRFIFO` and `AES_RDFIFO`. Writing the transfer length to `AES_BLKCNT`
-//! says how many payload blocks follow; setting `AES_CNT`'s start bit begins the transfer; the
-//! unit clears that bit again once the last block has been written, and asks for an interrupt
-//! when bit 30 is set. Two modes exist: `2`/`3` is CTR — each block is XORed with
-//! `AES(key, counter)`, the counter starting at `AES_IV` and incrementing big-endian — and
-//! `0`/`1` is CCM, which is the NAND and DSiWare half of the slice and is not implemented yet.
+//! says how many payload blocks follow (and, in CCM, how many 16-byte associated-data blocks
+//! come first); setting `AES_CNT`'s start bit begins the transfer; the unit clears that bit
+//! again once the last block has been written, and asks for an interrupt when bit 30 is set.
+//! Modes `2`/`3` are CTR; `0`/`1` are CCM decrypt and encrypt, with the MAC in `AES_MAC` (or,
+//! when bit 20 is clear, the four words after the payload) and the verify result in bit 21.
 //!
-//! Only the forward cipher is here: CTR never uses the inverse, and CCM does not either. The
-//! key-scramble that turns `KEY_X`/`KEY_Y` into a normal key is *stored* — the bytes arrive
-//! from the console's own NAND — but not applied, because the constants and the console-key
-//! derivation are the same piece of work as the NAND unit.
+//! The hardware values are endian-reversed relative to FIPS-197: the key, the blocks and the
+//! counter are 128-bit little-endian values, so a block or key written to the registers goes
+//! into the FIPS cipher byte-reversed and the counter increments from byte 0 upwards. That was
+//! confirmed against a real NAND: only this order turns its first sector into a valid MBR.
+//! "Little-endian" here is GBATEK's label, not a different cipher: the same bytes in the same
+//! order come out either way once the reversal is accounted for.
+//!
+//! Writing the last byte of a slot's `KEY_Y` derives its normal key from `KEY_X` and `KEY_Y`
+//! with GBATEK's documented formula (`derive_normal_key`); no constant from a console or title
+//! lives in this file, only GBATEK's own public `FFFE...3E79` seed.
 //!
 //! Everything in this file is `pub(crate)`: the unit is reached through [`Aes::read8`] and
 //! [`Aes::write8`] from the DSi register page.
@@ -61,6 +69,15 @@ pub const FLUSH_WRITE: u32 = 0b11 << 10;
 pub const FLUSH_READ: u32 = 0b11 << 12;
 /// Bits 16-21: the CCM parameters, stored so a read gives them back.
 pub const CCM_MASK: u32 = 0x3F << 16;
+/// Bits 16-18 of `AES_CNT`: CCM MAC length selector `N`; the MAC is `max(4, 2N+2)` bytes.
+pub const CCM_MAC: u32 = 0b111 << 16;
+/// Bit 19: CCM associated-data blocks are echoed to the read FIFO as well as MACed.
+pub const CCM_EXTRA_ECHO: u32 = 1 << 19;
+/// Bit 20: CCM decryption takes the expected MAC from `AES_MAC`; clear means the four words
+/// after the payload in the write FIFO.
+pub const CCM_MAC_REGISTER: u32 = 1 << 20;
+/// Bit 21: CCM decryption verified the MAC.
+pub const CCM_VERIFY: u32 = 1 << 21;
 
 /// A four-word block.
 pub type Block = [u8; 16];
@@ -200,8 +217,78 @@ impl Schedule {
     }
 }
 
+/// A 16-byte value with its byte order reversed.
+fn reversed(bytes: &Block) -> Block {
+    array::from_fn(|at| bytes[15 - at])
+}
+
+/// One block through the DSi's forward cipher: the hardware's 128-bit values are little-endian,
+/// which is FIPS-197 applied to the byte-reversed key and block.
+fn hw_encrypt(schedule: &Schedule, block: &Block) -> Block {
+    let mut work = reversed(block);
+    schedule.encrypt(&mut work);
+    reversed(&work)
+}
+
+/// The key schedule the unit uses for a slot's normal key, in the hardware's byte order.
+fn hw_schedule(key: &Block) -> Schedule {
+    Schedule::new(&reversed(key))
+}
+
+/// GBATEK, *DSi AES Keys*: `Key = ((KEY_X XOR KEY_Y) + FFFEFB4E295902582A680F5F1A4F3E79h)
+/// ROL 42`, the 128-bit values held little-endian (byte 0 is the least significant).
+pub fn derive_normal_key(key_x: &Block, key_y: &Block) -> Block {
+    // The seed in memory order, least significant byte first: the reverse of GBATEK's hex.
+    #[rustfmt::skip]
+    const SEED: Block = [
+        0x79, 0x3E, 0x4F, 0x1A, 0x5F, 0x0F, 0x68, 0x2A,
+        0x58, 0x02, 0x59, 0x29, 0x4E, 0xFB, 0xFE, 0xFF,
+    ];
+    let mut key: Block = array::from_fn(|at| key_x[at] ^ key_y[at]);
+    let mut carry = 0u16;
+    for at in 0..16 {
+        let sum = u16::from(key[at]) + u16::from(SEED[at]) + carry;
+        key[at] = sum as u8;
+        carry = sum >> 8;
+    }
+    let mut out = [0u8; 16];
+    for bit in 0..128 {
+        if (key[bit / 8] >> (bit % 8)) & 1 != 0 {
+            let to = (bit + 42) % 128;
+            out[to / 8] |= 1 << (to % 8);
+        }
+    }
+    out
+}
+
+/// AES-CTR in the unit's byte order directly on a buffer, for the parts of the core that read
+/// the console's own images (NAND sectors, modcrypt). `iv` is the first counter block; the
+/// counter counts little-endian from byte 0 after each block, as the hardware does.
+pub fn ctr_xcrypt(key: &Block, iv: &Block, data: &mut [u8]) {
+    let schedule = hw_schedule(key);
+    let mut counter = *iv;
+    for chunk in data.chunks_mut(16) {
+        let stream = hw_encrypt(&schedule, &counter);
+        for (byte, pad) in chunk.iter_mut().zip(stream) {
+            *byte ^= pad;
+        }
+        increment_le(&mut counter);
+    }
+}
+
+/// Add one to a 128-bit little-endian counter: byte 0 is the least significant, as GBATEK's
+/// `littleendian(ctr) = littleendian(ctr) + 1`.
+fn increment_le(counter: &mut Block) {
+    for byte in counter.iter_mut() {
+        *byte = byte.wrapping_add(1);
+        if *byte != 0 {
+            break;
+        }
+    }
+}
+
 /// One of the four 48-byte key slots: the normal key, and the two halves the console's
-/// key-scramble would combine into it.
+/// key-scramble combines into it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Key {
     /// Bytes 0-15: the key CTR uses.
@@ -240,7 +327,15 @@ pub struct Aes {
     active: Block,
     /// Payload blocks still to come, counted down from `AES_BLKCNT`'s high half.
     left: u32,
-    /// The counter block for the next CTR block.
+    /// CCM associated-data blocks still to come, counted down from `AES_BLKCNT`'s low half.
+    extra_left: u32,
+    /// CCM running CBC-MAC state.
+    cbc: Block,
+    /// Words of a FIFO-supplied CCM MAC still to collect (0 when not waiting).
+    mac_need: u8,
+    /// The FIFO-supplied CCM MAC being collected.
+    mac_in: Block,
+    /// The counter block for the next CTR/CCM block.
     counter: Block,
     /// True after a transfer ended with `IRQ_ENABLE` set.
     irq: bool,
@@ -267,6 +362,10 @@ impl Aes {
             keys: [Key::default(); 4],
             active: [0; 16],
             left: 0,
+            extra_left: 0,
+            cbc: [0; 16],
+            mac_need: 0,
+            mac_in: [0; 16],
             counter: [0; 16],
             irq: false,
         }
@@ -378,6 +477,12 @@ impl Aes {
                 key.x[within - 16] = value;
             } else {
                 key.y[within - 32] = value;
+                // "The key X/Y registers are used to generate a key when the last word of
+                // AES_KEYn_Y is written." Word stores arrive low byte first, so byte 15 of Y
+                // is the trigger.
+                if within == KEY_STRIDE - 1 {
+                    key.normal = derive_normal_key(&key.x, &key.y);
+                }
             }
         }
     }
@@ -433,6 +538,34 @@ impl Aes {
             self.left = self.blkcnt >> 16;
             self.counter = self.iv;
             self.irq = false;
+            self.mac_need = 0;
+            self.cnt &= !CCM_VERIFY;
+            if self.cnt & MODE_MASK == MODE_CTR {
+                self.extra_left = 0;
+            } else {
+                self.extra_left = self.blkcnt & 0xFFFF;
+                // The CCM counter block is three zero bytes, the first 12 bytes of AES_IV,
+                // then 02h (GBATEK *DSi AES High Level Functions*, little-endian).
+                let mut ctr = [0u8; 16];
+                ctr[3..15].copy_from_slice(&self.iv[..12]);
+                ctr[15] = 0x02;
+                self.counter = ctr;
+                // The first CBC block is the payload length in three bytes, the IV, and the
+                // flags byte (Adata, M', L'=2).
+                let mut cbc = [0u8; 16];
+                let bytes = self.left * 16;
+                cbc[0] = bytes as u8;
+                cbc[1] = (bytes >> 8) as u8;
+                cbc[2] = (bytes >> 16) as u8;
+                cbc[3..15].copy_from_slice(&self.iv[..12]);
+                let mac_field = (self.cnt & CCM_MAC) >> 16;
+                cbc[15] =
+                    0x02 | ((mac_field as u8) << 3) | if self.extra_left > 0 { 0x40 } else { 0 };
+                self.cbc = hw_encrypt(&hw_schedule(&self.active), &cbc);
+            }
+            if self.left == 0 && self.extra_left == 0 {
+                self.finish_ccm(None);
+            }
         }
     }
 
@@ -445,48 +578,128 @@ impl Aes {
         self.consume();
     }
 
-    /// Consume every complete block the FIFO holds, while the transfer has blocks left.
+    /// Consume every complete block the FIFO holds while the transfer has work left.
     fn consume(&mut self) {
-        while self.busy() && self.wr_len >= 4 && self.left > 0 {
-            let words: [u32; 4] = [self.wr[0], self.wr[1], self.wr[2], self.wr[3]];
-            self.wr.copy_within(4..self.wr_len, 0);
-            self.wr_len -= 4;
-            self.left -= 1;
-            let mut block = words_to_block(&words);
-            match self.cnt & MODE_MASK {
-                // CTR: XOR with AES(key, counter), then increment the counter big-endian.
-                mode if mode == MODE_CTR => {
-                    let schedule = Schedule::new(&self.active);
-                    let mut stream = self.counter;
-                    schedule.encrypt(&mut stream);
-                    for (byte, pad) in block.iter_mut().zip(stream) {
-                        *byte ^= pad;
-                    }
-                    for byte in self.counter.iter_mut().rev() {
-                        let (next, carry) = byte.overflowing_add(1);
-                        *byte = next;
-                        if !carry {
-                            break;
-                        }
-                    }
-                    for word in block_to_words(&block) {
+        while self.busy() && (self.wr_len >= 4 || (self.mac_need > 0 && self.wr_len >= 1)) {
+            // A FIFO-supplied CCM MAC follows the payload: four words, no read-FIFO output.
+            if self.mac_need > 0 {
+                let word = self.wr[0];
+                self.wr.copy_within(1..self.wr_len, 0);
+                self.wr_len -= 1;
+                let at = (4 - usize::from(self.mac_need)) * 4;
+                self.mac_in[at..at + 4].copy_from_slice(&word.to_le_bytes());
+                self.mac_need -= 1;
+                if self.mac_need == 0 {
+                    let expected = self.mac_in;
+                    self.finish_ccm(Some(&expected));
+                }
+                continue;
+            }
+            if self.extra_left > 0 {
+                let words: [u32; 4] = [self.wr[0], self.wr[1], self.wr[2], self.wr[3]];
+                self.wr.copy_within(4..self.wr_len, 0);
+                self.wr_len -= 4;
+                let block = words_to_block(&words);
+                for (into, byte) in self.cbc.iter_mut().zip(block) {
+                    *into ^= byte;
+                }
+                let schedule = hw_schedule(&self.active);
+                self.cbc = hw_encrypt(&schedule, &self.cbc);
+                if self.cnt & CCM_EXTRA_ECHO != 0 {
+                    for word in words {
                         self.push_read(word);
                     }
                 }
-                // CCM is the NAND half's work: the block is held, not transformed, so a title
-                // that needs it stops here instead of running on garbage.
-                _ => {
-                    self.left += 1;
-                    self.wr_len = 0;
-                    return;
+                self.extra_left -= 1;
+                if self.extra_left == 0 && self.left == 0 {
+                    self.finish_ccm(None);
                 }
+                continue;
             }
-            if self.left == 0 {
-                // "Bit31 gets cleared automatically shortly after all data is written."
-                self.cnt &= !START;
-                if self.cnt & IRQ_ENABLE != 0 {
-                    self.irq = true;
+            if self.left > 0 {
+                let words: [u32; 4] = [self.wr[0], self.wr[1], self.wr[2], self.wr[3]];
+                self.wr.copy_within(4..self.wr_len, 0);
+                self.wr_len -= 4;
+                self.left -= 1;
+                let mut block = words_to_block(&words);
+                let mode = self.cnt & MODE_MASK;
+                let schedule = hw_schedule(&self.active);
+                if mode == MODE_CTR {
+                    // Each block is XORed with AES(key, counter), then the counter counts on.
+                    let stream = hw_encrypt(&schedule, &self.counter);
+                    for (byte, pad) in block.iter_mut().zip(stream) {
+                        *byte ^= pad;
+                    }
+                    increment_le(&mut self.counter);
+                } else {
+                    // CCM: the counter counts on first, then the block is XORed with the
+                    // stream; the CBC-MAC is fed the plaintext.
+                    increment_le(&mut self.counter);
+                    let stream = hw_encrypt(&schedule, &self.counter);
+                    let plain: Block = array::from_fn(|at| block[at] ^ stream[at]);
+                    let mac_in = if mode == 0 { plain } else { block };
+                    for (into, byte) in self.cbc.iter_mut().zip(mac_in) {
+                        *into ^= byte;
+                    }
+                    self.cbc = hw_encrypt(&schedule, &self.cbc);
+                    block = plain;
                 }
+                for word in block_to_words(&block) {
+                    self.push_read(word);
+                }
+                if self.left == 0 && self.extra_left == 0 {
+                    self.finish_ccm(None);
+                }
+                continue;
+            }
+            break;
+        }
+    }
+
+    /// End a transfer: clear start, raise the interrupt if asked, and for CCM compute the MAC.
+    /// `expected` is a MAC already collected from the write FIFO; `None` means use `AES_MAC`
+    /// (decrypt) or wait for the four FIFO words when bit 20 is clear.
+    fn finish_ccm(&mut self, expected: Option<&Block>) {
+        if self.cnt & MODE_MASK == MODE_CTR {
+            self.cnt &= !START;
+            if self.cnt & IRQ_ENABLE != 0 {
+                self.irq = true;
+            }
+            return;
+        }
+        let decrypt = self.cnt & MODE_MASK == 0;
+        if decrypt && expected.is_none() && self.cnt & CCM_MAC_REGISTER == 0 {
+            self.mac_need = 4;
+            return;
+        }
+        self.cnt &= !START;
+        if self.cnt & IRQ_ENABLE != 0 {
+            self.irq = true;
+        }
+        // The MAC is the CBC state XORed with AES(key, counter block zeroed).
+        let schedule = hw_schedule(&self.active);
+        let mut zero_ctr = self.counter;
+        zero_ctr[0] = 0;
+        zero_ctr[1] = 0;
+        zero_ctr[2] = 0;
+        let s0 = hw_encrypt(&schedule, &zero_ctr);
+        let tag: Block = array::from_fn(|at| self.cbc[at] ^ s0[at]);
+        // The MAC length is max(4, 2N+2) bytes; in memory order they are the last bytes of
+        // the 16-byte block and the rest is zero padding.
+        let field = ((self.cnt & CCM_MAC) >> 16) as usize;
+        let len = (field * 2 + 2).clamp(4, 16);
+        let mut masked = [0u8; 16];
+        masked[16 - len..].copy_from_slice(&tag[16 - len..]);
+        if decrypt {
+            let expected = expected.unwrap_or(&self.mac);
+            if masked == *expected {
+                self.cnt |= CCM_VERIFY;
+            } else {
+                self.cnt &= !CCM_VERIFY;
+            }
+        } else {
+            for word in block_to_words(&masked) {
+                self.push_read(word);
             }
         }
     }
@@ -500,8 +713,21 @@ impl Aes {
     }
 
     /// How many bytes [`Aes::save`] writes.
-    pub const STATE_LEN: usize =
-        8 + 16 + 16 + 16 + 16 + 4 + 4 + 4 + 4 + (FIFO_WORDS * 4) * 2 + (3 * 16) * 4;
+    pub const STATE_LEN: usize = 8
+        + 16
+        + 16
+        + 16
+        + 16
+        + 4
+        + 4
+        + 4
+        + 4
+        + (FIFO_WORDS * 4) * 2
+        + (3 * 16) * 4
+        + 4
+        + 16
+        + 4
+        + 16;
 
     /// Append the unit's state.
     pub fn save(&self, out: &mut Vec<u8>) {
@@ -526,6 +752,10 @@ impl Aes {
             out.extend_from_slice(&key.x);
             out.extend_from_slice(&key.y);
         }
+        out.extend_from_slice(&self.extra_left.to_le_bytes());
+        out.extend_from_slice(&self.cbc);
+        out.extend_from_slice(&u32::from(self.mac_need).to_le_bytes());
+        out.extend_from_slice(&self.mac_in);
     }
 
     /// Read a state back, or `false` when the bytes are short.
@@ -574,6 +804,16 @@ impl Aes {
             key.x.copy_from_slice(&keys[base + 16..base + 32]);
             key.y.copy_from_slice(&keys[base + 32..base + 48]);
         }
+        let Some(extra) = take(40) else {
+            return false;
+        };
+        self.extra_left = u32::from_le_bytes(extra[0..4].try_into().unwrap());
+        self.cbc.copy_from_slice(&extra[4..20]);
+        self.mac_need = u32::from_le_bytes(extra[20..24].try_into().unwrap()) as u8;
+        if self.mac_need > 4 {
+            return false;
+        }
+        self.mac_in.copy_from_slice(&extra[24..40]);
         true
     }
 }
@@ -634,19 +874,35 @@ mod tests {
 
     #[test]
     fn ctr_mode_matches_nist_sp_800_38a() {
-        // F.5.1, four blocks; the IV is the initial counter block.
-        let out = ctr(
-            "2b7e151628aed2a6abf7158809cf4f3c",
-            "f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff",
-            &[
-                "6bc1bee22e409f96e93d7e117393172a",
-                "ae2d8a571e03ac9c9eb76fac45af8e51",
-                "30c81c46a35ce411e5fbc1191a0a52ef",
-                "f69f2445df4f9b17ad2b417be66c3710",
-            ],
-        );
+        // F.5.1, four blocks. The hardware stores its 128-bit values little-endian, so the
+        // same vector is fed byte-reversed into the registers and read back reversed.
+        let key = hex("2b7e151628aed2a6abf7158809cf4f3c");
+        let iv = hex("f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff");
+        let plain: Vec<Vec<u8>> = [
+            "6bc1bee22e409f96e93d7e117393172a",
+            "ae2d8a571e03ac9c9eb76fac45af8e51",
+            "30c81c46a35ce411e5fbc1191a0a52ef",
+            "f69f2445df4f9b17ad2b417be66c3710",
+        ]
+        .iter()
+        .map(|block| hex(block))
+        .collect();
+        let rev = |bytes: &[u8]| -> String {
+            bytes
+                .iter()
+                .rev()
+                .map(|byte| format!("{byte:02x}"))
+                .collect()
+        };
+        let blocks: Vec<String> = plain.iter().map(|block| rev(block)).collect();
+        let refs: Vec<&str> = blocks.iter().map(String::as_str).collect();
+        let out = ctr(&rev(&key), &rev(&iv), &refs);
+        let mut back = Vec::new();
+        for chunk in out.chunks(16) {
+            back.extend(chunk.iter().rev().copied());
+        }
         assert_eq!(
-            out,
+            back,
             hex("874d6191b620e3261bef6864990db6ce\
                  9806f66b7970fdff8617187bb9fffdff\
                  5ae4df3edbd5d35e5b4f09020db03eab\
@@ -656,7 +912,8 @@ mod tests {
 
     #[test]
     fn the_counter_carries_through_all_sixteen_bytes() {
-        // An all-$FF counter increments to zero; a transfer of two blocks therefore wraps once.
+        // An all-$FF counter increments to zero; a transfer of two blocks therefore wraps
+        // once. Byte 0 is the least significant, so the counter counts on to 1 in byte 0.
         let mut aes = Aes::new();
         aes.write_word(CNT, KEY_SELECT | (3 << 26));
         for at in 0..16 {
@@ -672,7 +929,7 @@ mod tests {
         }
         assert_eq!(
             aes.counter,
-            [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
+            [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
             "the counter wrapped to zero and then counted on"
         );
         assert!(!aes.busy(), "two blocks were done");
@@ -688,9 +945,177 @@ mod tests {
             .collect();
         assert_ne!(first, second, "counters $FF.. and $00.. differ");
         // The wrapped counter is the all-zero block, whose keystream is AES(key, 0).
-        let mut zero = [0u8; 16];
-        Schedule::new(&aes.active).encrypt(&mut zero);
+        let zero = hw_encrypt(&hw_schedule(&aes.active), &[0u8; 16]);
         assert_eq!(second, zero.to_vec());
+    }
+
+    /// One CCM transfer through the registers, in hardware byte order: `key`, `iv`, the
+    /// associated-data block, the payload blocks and the expected MAC are already reversed
+    /// from their FIPS-197 / NIST order.
+    fn ccm(
+        key: &str,
+        iv: &str,
+        aad: Option<&str>,
+        blocks: &[&str],
+        encrypt: bool,
+        mac_field: u32,
+        mac: Option<&str>,
+    ) -> (Vec<u8>, bool) {
+        let mut aes = Aes::new();
+        for (at, byte) in hex(key).into_iter().enumerate() {
+            aes.write8(KEY0 + at, byte);
+        }
+        aes.write_word(CNT, KEY_SELECT);
+        for (at, byte) in hex(iv).into_iter().enumerate() {
+            aes.write8(IV + at, byte);
+        }
+        if let Some(mac) = mac {
+            for (at, byte) in hex(mac).into_iter().enumerate() {
+                aes.write8(MAC + at, byte);
+            }
+        }
+        let extra = u32::from(aad.is_some());
+        aes.write_word(BLKCNT, ((blocks.len() as u32) << 16) | extra);
+        let mode = if encrypt { 1 << 28 } else { 0 };
+        aes.write_word(CNT, START | mode | CCM_MAC_REGISTER | (mac_field << 16));
+        if let Some(aad) = aad {
+            for word in block_to_words(&hex(aad).try_into().unwrap()) {
+                aes.push_write(word);
+            }
+        }
+        for block in blocks {
+            for word in block_to_words(&hex(block).try_into().unwrap()) {
+                aes.push_write(word);
+            }
+        }
+        let mut out = Vec::new();
+        while aes.rd_len >= 4 {
+            for _ in 0..4 {
+                out.extend_from_slice(&aes.pop_read().to_le_bytes());
+            }
+        }
+        (out, aes.cnt() & CCM_VERIFY != 0)
+    }
+
+    const CCM_KEY: &str = "0f0e0d0c0b0a09080706050403020100";
+    const CCM_IV: &str = "abaaa9a8a7a6a5a4a3a2a1a000000000";
+    const CCM_AAD: &str = "00000000000007060504030201000800";
+    const CCM_P0: &str = "2f2e2d2c2b2a29282726252423222120";
+    const CCM_P1: &str = "3f3e3d3c3b3a39383736353433323130";
+    const CCM_C0: &str = "ccf71db6d62aeffaa6ec1a81f24a928e";
+    const CCM_C1: &str = "fad61199370aeeb737ecbe85fa1dc67b";
+    const CCM_MAC8: &str = "0000000000000000a053ea2df38f25d9";
+    const CCM_MAC4: &str = "00000000000000000000000068039029";
+
+    #[test]
+    fn ccm_encrypt_matches_the_standard_ccm_vector() {
+        // The vector is NIST SP 800-38C's construction with a 12-byte nonce, mapped into
+        // the DSi's little-endian register order: standard key/IV/blocks byte-reversed.
+        for (field, mac) in [(3u32, CCM_MAC8), (1u32, CCM_MAC4)] {
+            let (out, verified) = ccm(
+                CCM_KEY,
+                CCM_IV,
+                Some(CCM_AAD),
+                &[CCM_P0, CCM_P1],
+                true,
+                field,
+                None,
+            );
+            let mut expected = hex(CCM_C0);
+            expected.extend(hex(CCM_C1));
+            expected.extend(hex(mac));
+            assert_eq!(out, expected, "MAC length field {field}");
+            assert!(!verified, "encrypt does not verify");
+        }
+    }
+
+    #[test]
+    fn ccm_decrypt_returns_the_plaintext_and_checks_the_mac() {
+        for (field, mac) in [(3u32, CCM_MAC8), (1u32, CCM_MAC4)] {
+            let (out, verified) = ccm(
+                CCM_KEY,
+                CCM_IV,
+                Some(CCM_AAD),
+                &[CCM_C0, CCM_C1],
+                false,
+                field,
+                Some(mac),
+            );
+            let mut expected = hex(CCM_P0);
+            expected.extend(hex(CCM_P1));
+            assert_eq!(out, expected, "MAC length field {field}");
+            assert!(verified, "the MAC matched");
+        }
+        // One flipped MAC byte clears the verify bit.
+        let bad = "0000000000000001a053ea2df38f25d9";
+        let (_, verified) = ccm(
+            CCM_KEY,
+            CCM_IV,
+            Some(CCM_AAD),
+            &[CCM_C0, CCM_C1],
+            false,
+            3,
+            Some(bad),
+        );
+        assert!(!verified, "a wrong MAC is refused");
+    }
+
+    #[test]
+    fn ccm_decrypt_can_take_the_mac_from_the_write_fifo() {
+        // Bit 20 clear: the four words after the payload are the expected MAC.
+        let mut aes = Aes::new();
+        for (at, byte) in hex(CCM_KEY).into_iter().enumerate() {
+            aes.write8(KEY0 + at, byte);
+        }
+        aes.write_word(CNT, KEY_SELECT);
+        for (at, byte) in hex(CCM_IV).into_iter().enumerate() {
+            aes.write8(IV + at, byte);
+        }
+        aes.write_word(BLKCNT, (2 << 16) | 1);
+        aes.write_word(CNT, START | (3 << 16));
+        for word in block_to_words(&hex(CCM_AAD).try_into().unwrap()) {
+            aes.push_write(word);
+        }
+        for block in [CCM_C0, CCM_C1] {
+            for word in block_to_words(&hex(block).try_into().unwrap()) {
+                aes.push_write(word);
+            }
+        }
+        assert!(aes.busy(), "waiting for the MAC words");
+        for word in block_to_words(&hex(CCM_MAC8).try_into().unwrap()) {
+            aes.push_write(word);
+        }
+        assert!(!aes.busy(), "the MAC completed the transfer");
+        assert!(aes.cnt() & CCM_VERIFY != 0, "the MAC verified");
+        let mut out = Vec::new();
+        while aes.rd_len >= 4 {
+            for _ in 0..4 {
+                out.extend_from_slice(&aes.pop_read().to_le_bytes());
+            }
+        }
+        let mut expected = hex(CCM_P0);
+        expected.extend(hex(CCM_P1));
+        assert_eq!(out, expected);
+    }
+
+    #[test]
+    fn writing_key_y_derives_the_normal_key() {
+        let mut aes = Aes::new();
+        for (at, byte) in (0u8..16).enumerate() {
+            aes.write8(KEY0 + 16 + at, byte);
+        }
+        for (at, byte) in (0x10u8..0x20).enumerate() {
+            aes.write8(KEY0 + 32 + at, byte);
+        }
+        assert_eq!(
+            aes.keys[0].normal.to_vec(),
+            hex("e5782d3c40243a7da9bc7de0e9a049a4"),
+            "GBATEK's ((KEY_X XOR KEY_Y) + seed) ROL 42 on a synthetic pair"
+        );
+        assert_eq!(
+            derive_normal_key(&[0; 16], &[0; 16]).to_vec(),
+            hex("a538edfbffe7f93c697c3da0a9600964")
+        );
     }
 
     #[test]

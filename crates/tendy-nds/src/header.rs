@@ -84,7 +84,7 @@ pub enum HeaderError {
     DsiSegmentPastEnd,
     /// A DSi segment loads outside the console's 16 MiB of main RAM.
     DsiSegmentOutsideRam,
-    /// The secure area is modcrypted, so its DSi segments need the console's own keys.
+    /// A modcrypt area the header lists does not fit the image.
     Modcrypted,
 }
 
@@ -111,7 +111,7 @@ impl fmt::Display for HeaderError {
                 f.write_str("the DSi header loads a segment outside the console's 16 MiB of RAM")
             }
             HeaderError::Modcrypted => f.write_str(
-                "this DSi title's secure area is modcrypted; TendyEmu cannot decrypt it yet",
+                "this DSi title's secure area is modcrypted, and its modcrypt areas cannot be decrypted",
             ),
         }
     }
