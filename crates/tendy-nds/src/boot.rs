@@ -117,13 +117,18 @@ impl Nds {
     /// Boot a DSi: the same copy with 16 MiB of RAM, the owner's two BIOS images mapped, the
     /// extended header's ARM9i and ARM7i segments copied as well, and the header at `$02FFFE00`.
     ///
-    /// A modcrypted title is refused: its secure area is AES-encrypted with a key the console
-    /// derives from its own hardware, and that derivation is the NAND half of the slice.
-    pub fn new_dsi(image: Vec<u8>, files: dsi::Files) -> Result<Nds, String> {
+    /// A modcrypted title has its areas decrypted first, with the key the header itself
+    /// carries (GBATEK *Modcrypt*); the areas are rewritten in the image before any segment is
+    /// copied. A title whose areas do not fit its own file is still refused.
+    pub fn new_dsi(mut image: Vec<u8>, files: dsi::Files) -> Result<Nds, String> {
         let header = Header::parse_dsi(&image).map_err(|why| why.to_string())?;
         let extension = dsi::Extension::parse(&image, &header).map_err(|why| why.to_string())?;
         if extension.modcrypted() {
-            return Err(crate::header::HeaderError::Modcrypted.to_string());
+            let plan = dsi::modcrypt::Plan::parse(&image)
+                .ok_or_else(|| crate::header::HeaderError::Modcrypted.to_string())?;
+            if !plan.decrypt(&mut image) {
+                return Err(crate::header::HeaderError::Modcrypted.to_string());
+            }
         }
         let mut bus = Bus::new_dsi(files);
         bus.dsi_mut()

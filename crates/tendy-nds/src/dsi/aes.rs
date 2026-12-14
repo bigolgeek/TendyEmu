@@ -259,6 +259,21 @@ pub fn derive_normal_key(key_x: &Block, key_y: &Block) -> Block {
     out
 }
 
+/// AES-CTR in the unit's byte order directly on a buffer, for the parts of the core that read
+/// the console's own images (NAND sectors, modcrypt). `iv` is the first counter block; the
+/// counter counts little-endian from byte 0 after each block, as the hardware does.
+pub(crate) fn ctr_xcrypt(key: &Block, iv: &Block, data: &mut [u8]) {
+    let schedule = hw_schedule(key);
+    let mut counter = *iv;
+    for chunk in data.chunks_mut(16) {
+        let stream = hw_encrypt(&schedule, &counter);
+        for (byte, pad) in chunk.iter_mut().zip(stream) {
+            *byte ^= pad;
+        }
+        increment_le(&mut counter);
+    }
+}
+
 /// Add one to a 128-bit little-endian counter: byte 0 is the least significant, as GBATEK's
 /// `littleendian(ctr) = littleendian(ctr) + 1`.
 fn increment_le(counter: &mut Block) {

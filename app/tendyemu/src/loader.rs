@@ -975,8 +975,8 @@ fn refused(why: String) -> String {
 ///
 /// DSi mode runs the cartridge on the DSi's hardware, which needs the user's own BIOS7i, BIOS9i
 /// and NAND image (`05-ds.md` §4.2, §9.3); none is ever bundled, and a missing one is the spec's
-/// one line. The core does not read the NAND yet — the NAND filesystem and the SD/MMC controller
-/// are the rest of S11 — so its presence is checked, not used.
+/// one line. The NAND supplies the console ID and key, the filesystem is read-only and the
+/// image is the block device behind the SD/MMC controller.
 fn nds(rom: Vec<u8>, sources: &Sources<'_>) -> Result<tendy_nds::Nds, String> {
     if !sources.ds_mode {
         return tendy_nds::Nds::new(rom).map_err(refused);
@@ -984,7 +984,7 @@ fn nds(rom: Vec<u8>, sources: &Sources<'_>) -> Result<tendy_nds::Nds, String> {
     let paths = sources
         .paths
         .ok_or_else(|| crate::firmware::DSI_REFUSAL.to_string())?;
-    let [bios7i, bios9i, _nand] = crate::firmware::dsi(paths)?;
+    let [bios7i, bios9i, nand] = crate::firmware::dsi(paths)?;
     let read = |path: &Path| {
         std::fs::read(path).map_err(|why| {
             refused(format!(
@@ -994,8 +994,18 @@ fn nds(rom: Vec<u8>, sources: &Sources<'_>) -> Result<tendy_nds::Nds, String> {
             ))
         })
     };
+    let read_nand = |path: &Path| {
+        std::fs::read(path).map_err(|why| {
+            refused(format!(
+                "cannot read the DSi NAND {}: {why} — {}",
+                path.display(),
+                DSI_FILES_SETTING
+            ))
+        })
+    };
     let files = tendy_nds::dsi::Files::new(read(&bios7i)?, read(&bios9i)?)
-        .map_err(|why| refused(why.to_string()))?;
+        .map_err(|why| refused(why.to_string()))?
+        .with_nand(read_nand(&nand)?);
     tendy_nds::Nds::new_dsi(rom, files).map_err(refused)
 }
 
