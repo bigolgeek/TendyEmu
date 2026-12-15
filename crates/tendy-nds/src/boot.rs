@@ -103,6 +103,10 @@ pub struct Nds {
     line_cycles: u32,
     frames: u64,
     sample_rate: u32,
+    /// CRC-32 of the cartridge image, hashed once at boot: [`Machine::cart_identity`] is asked
+    /// several times a frame (per-game settings are keyed by it), and a 128 MiB image hashed per
+    /// call cost a second of every frame.
+    crc32: u32,
 }
 
 /// The last scanline before V-Blank: 192 visible lines, then V-Blank (GBATEK, *DS Video*).
@@ -224,6 +228,7 @@ impl Nds {
             // calibration, here for titles that do not read it back over SPI.
             put(0x480, &fmw[user_settings..user_settings + 0x70]);
         }
+        let crc32 = tendy_core::crc32(&image);
         bus.install_cart(image);
         // Direct boot stands in for the BIOS's boot code, which leaves all 32 KiB of shared WRAM
         // with the ARM7 (`WRAMCNT = 3`). Retail ARM7 start-up code relocates itself to the
@@ -247,6 +252,7 @@ impl Nds {
             line_cycles: 0,
             frames: 0,
             sample_rate: 48_000,
+            crc32,
         })
     }
 
@@ -416,7 +422,7 @@ impl Machine for Nds {
     fn cart_identity(&self) -> CartIdentity {
         CartIdentity {
             title: self.header.title(),
-            crc32: tendy_core::crc32(self.bus.cart().image()),
+            crc32: self.crc32,
         }
     }
 
