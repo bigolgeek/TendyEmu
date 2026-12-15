@@ -35,6 +35,7 @@ use crate::dsi::{self, Dsi};
 use crate::gpu::Gpu;
 use crate::header::{HEADER_LEN, Header};
 use crate::irq;
+use crate::math::Math;
 use crate::spu::{self, Spu};
 
 pub use crate::bus::{MAIN_RAM_BASE, MAIN_RAM_BYTES, MAIN_RAM_WINDOW};
@@ -65,7 +66,7 @@ const STATE_MODE_DS: u8 = 0;
 /// loaded into, so a DS state cannot half-land in a DSi and the other way round.
 const STATE_MODE_DSI: u8 = 1;
 /// The second byte is this layout's version. The blocks are the spec's order; later slices append.
-pub const STATE_VERSION: u8 = 7;
+pub const STATE_VERSION: u8 = 8;
 /// One CPU's registers, zero-padded to the spec's block size.
 const CPU_BLOCK_LEN: usize = 1_024;
 /// The two TCM arrays, instruction then data.
@@ -76,7 +77,7 @@ const WRAM_LEN: usize = WRAM7_BYTES + SHARED_BYTES;
 /// registers, which the table does not list).
 const VIDEO_LEN: usize = Gpu::state_len();
 /// The whole blob: mode, version, frames, RAM, the two WRAMs, TCMs, video, both CPU blocks, the
-/// devices, then the sound unit's block.
+/// devices, the sound unit's block, then the divide unit's block.
 pub const STATE_LEN: usize = 2
     + 8
     + MAIN_RAM_BYTES
@@ -85,7 +86,8 @@ pub const STATE_LEN: usize = 2
     + VIDEO_LEN
     + 2 * CPU_BLOCK_LEN
     + bus::DEVICE_BLOCK_LEN
-    + Spu::state_len();
+    + Spu::state_len()
+    + Math::state_len();
 
 /// A direct-booted Nintendo DS, or a DSi when `bus.dsi()` is `Some`.
 pub struct Nds {
@@ -545,6 +547,7 @@ impl Machine for Nds {
         blob.extend_from_slice(&block);
         self.bus.save_devices(&mut blob);
         self.bus.sound_state(&mut blob);
+        self.bus.math_state(&mut blob);
         if let Some(dsi) = self.bus.dsi() {
             dsi.save(&mut blob);
         }
@@ -625,9 +628,15 @@ impl Machine for Nds {
             return Err(StateRefusal::Core(
                 "the save state's sound block is short".to_owned(),
             ));
-        };
+        }
+        let at = at + Spu::state_len();
+        if !self.bus.load_math_state(&blob[at..at + Math::state_len()]) {
+            return Err(StateRefusal::Core(
+                "the save state's divide unit block is short".to_owned(),
+            ));
+        }
         if let Some(dsi) = self.bus.dsi_mut() {
-            let start = at + Spu::state_len();
+            let start = at + Math::state_len();
             if !dsi.load(&blob[start..start + Dsi::STATE_LEN]) {
                 return Err(StateRefusal::Core(
                     "the save state's DSi block is short".to_owned(),

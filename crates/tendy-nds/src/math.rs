@@ -170,6 +170,36 @@ impl Math {
         0
     }
 
+    /// The block's size: `cnt`, `numer`, `denom`, `sqrt_cnt`, `sqrt_param`, little-endian, fixed
+    /// width. The results are computed from `numer`/`denom`/`sqrt_param` on read and the busy
+    /// bits are always zero, so there is nothing else to keep.
+    pub const fn state_len() -> usize {
+        1 + 8 + 8 + 1 + 8
+    }
+
+    /// Append the unit's registers to a state blob.
+    pub fn state(&self, out: &mut Vec<u8>) {
+        out.push(self.cnt);
+        out.extend_from_slice(&self.numer.to_le_bytes());
+        out.extend_from_slice(&self.denom.to_le_bytes());
+        out.push(self.sqrt_cnt);
+        out.extend_from_slice(&self.sqrt_param.to_le_bytes());
+    }
+
+    /// Read back [`Math::state`]; `false` when the slice is short. Mode bits are masked to the
+    /// values the registers can hold.
+    pub fn load_state(&mut self, bytes: &[u8]) -> bool {
+        if bytes.len() < Self::state_len() {
+            return false;
+        }
+        self.cnt = bytes[0] & 3;
+        self.numer = u64::from_le_bytes(bytes[1..9].try_into().unwrap());
+        self.denom = u64::from_le_bytes(bytes[9..17].try_into().unwrap());
+        self.sqrt_cnt = bytes[17] & 1;
+        self.sqrt_param = u64::from_le_bytes(bytes[18..26].try_into().unwrap());
+        true
+    }
+
     /// One store to `DIVCNT`-`SQRT_PARAM`; the read-only results ignore it.
     pub fn write8(&mut self, offset: usize, value: u8) {
         if offset == DIVCNT {

@@ -303,23 +303,26 @@ impl Vram {
                         }
                     }
                     1 => {
-                        for (i, slot) in eng_a_bg.iter_mut().enumerate() {
+                        // 64 KiB: slots 0-3 of Engine A's backgrounds, at `$06000000`.
+                        for (i, slot) in eng_a_bg.iter_mut().enumerate().take(4) {
                             slot.add(base + (i << 14), 0x4000);
                         }
                     }
                     2 => {
-                        for (i, slot) in eng_a_obj.iter_mut().enumerate() {
+                        // 64 KiB: slots 0-3 of Engine A's objects, at `$06400000`.
+                        for (i, slot) in eng_a_obj.iter_mut().enumerate().take(4) {
                             slot.add(base + (i << 14), 0x4000);
                         }
                     }
                     4 => {
-                        for (i, slot) in eng_a_ext.iter_mut().enumerate() {
+                        // Background extended palette: slots 0-3, lower 32 KiB only.
+                        for (i, slot) in eng_a_ext.iter_mut().enumerate().take(4) {
                             *slot = Some((base + (i << 13)) as u32);
                         }
                     }
                     3 => {
-                        // 3D palette: four 16 KiB slots.
-                        for (i, slot) in pal3d.iter_mut().enumerate() {
+                        // 3D palette: four 16 KiB slots; slots 4-5 belong to banks F and G.
+                        for (i, slot) in pal3d.iter_mut().enumerate().take(4) {
                             *slot = Some((base + (i << 14)) as u32);
                         }
                     }
@@ -365,7 +368,8 @@ impl Vram {
                         }
                     }
                     2 => {
-                        for (i, slot) in eng_b_ext.iter_mut().enumerate() {
+                        // Background extended palette: 32 KiB is slots 0-3, not the OBJ slot.
+                        for (i, slot) in eng_b_ext.iter_mut().enumerate().take(4) {
                             *slot = Some((base + (i << 13)) as u32);
                         }
                     }

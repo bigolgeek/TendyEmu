@@ -103,3 +103,68 @@ fn the_arm9_takes_the_v_blank_interrupt_at_its_vector() {
         "V-Blank at line 192 took it to IRQ mode at the handler vector"
     );
 }
+
+/// ARM9: `100 / 7` in 32/32 mode and `sqrt(81)` in 32-bit mode, then spin.
+#[rustfmt::skip]
+const ARM9_DIV: [u32; 21] = [
+    ldr_pc(1, 0, 17),       // r1 = DIVCNT
+    mov(0, 0),              // 32/32
+    str(0, 1),
+    ldr_pc(1, 3, 18),       // r1 = DIV_NUMER
+    mov(0, 100),
+    str(0, 1),              // low word
+    mov(0, 0),
+    0xE581_0004,            // high word
+    ldr_pc(1, 8, 19),       // r1 = DIV_DENOM
+    mov(0, 7),
+    str(0, 1),              // low word
+    0xE581_0004,            // high word
+    ldr_pc(1, 12, 20),      // r1 = SQRT_PARAM
+    mov(0, 81),
+    str(0, 1),              // low word
+    0xE581_0004,            // high word
+    SPIN,
+    0x0400_0280,
+    0x0400_0290,
+    0x0400_0298,
+    0x0400_02B8,
+];
+
+#[test]
+fn a_divide_survives_a_save_state_into_a_fresh_machine() {
+    let image = image(&ARM9_DIV, &[SPIN]);
+    let mut machine = Nds::new(image.clone()).unwrap();
+    machine.run_frame();
+    machine.bus().set_side(Side::Arm9);
+
+    let quotient = 0x0400_02A0;
+    let remainder = 0x0400_02A8;
+    let sqrt_result = 0x0400_02B4;
+    assert_eq!(machine.bus().read32(quotient), 14);
+    assert_eq!(
+        machine.bus().read32(quotient + 4),
+        0,
+        "sign-extended upper half"
+    );
+    assert_eq!(machine.bus().read32(remainder), 2);
+    assert_eq!(machine.bus().read32(sqrt_result), 9);
+    let saved = machine.save_state();
+
+    let mut fresh = Nds::new(image).unwrap();
+    fresh.bus().set_side(Side::Arm9);
+    assert_eq!(fresh.bus().read32(quotient), 0xFFFF_FFFF, "nothing ran yet");
+    assert_eq!(fresh.bus().read32(sqrt_result), 0);
+    fresh.load_state(&saved).unwrap();
+
+    assert_eq!(fresh.bus().read32(quotient), 14);
+    assert_eq!(fresh.bus().read32(quotient + 4), 0);
+    assert_eq!(fresh.bus().read32(remainder), 2);
+    assert_eq!(fresh.bus().read32(sqrt_result), 9);
+    assert_eq!(fresh.bus().read32(0x0400_02B8), 81, "SQRT_PARAM came back");
+    assert_eq!(fresh.bus().read32(0x0400_0290), 100, "DIV_NUMER came back");
+    assert_eq!(
+        fresh.save_state(),
+        saved,
+        "a loaded state saves identically"
+    );
+}

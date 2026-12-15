@@ -415,6 +415,16 @@ impl Bus {
         self.spu.load_state(bytes)
     }
 
+    /// Append the ARM9 divide/square-root unit's block to a state blob.
+    pub fn math_state(&self, out: &mut Vec<u8>) {
+        self.math.state(out);
+    }
+
+    /// Restore the divide/square-root block; `false` when the slice is short.
+    pub fn load_math_state(&mut self, bytes: &[u8]) -> bool {
+        self.math.load_state(bytes)
+    }
+
     /// The video hardware, for the line loop and the finished picture.
     pub fn gpu(&self) -> &Gpu {
         &self.gpu
