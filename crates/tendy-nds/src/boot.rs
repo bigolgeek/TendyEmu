@@ -463,7 +463,9 @@ impl Machine for Nds {
         self.bus.set_channel_mask(mask);
     }
 
-    fn set_buttons(&mut self, _buttons: Buttons) {}
+    fn set_buttons(&mut self, buttons: Buttons) {
+        self.bus.set_buttons(buttons);
+    }
 
     fn set_microphone(&mut self, level: u8) {
         self.bus.spi_mut().set_microphone(level);
