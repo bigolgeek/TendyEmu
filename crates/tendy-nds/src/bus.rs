@@ -83,6 +83,10 @@ pub const IE: usize = 0x210;
 pub const IF: usize = 0x214;
 /// `IME`'s offset: bit 0 is the master enable.
 pub const IME: usize = 0x208;
+/// `KEYINPUT`'s offset: the ten buttons, bits 0-9, 0 = held down (GBATEK, *DS Keypad*).
+pub const KEYINPUT: usize = 0x130;
+/// `EXTKEYIN`'s offset: X/Y, the pen and the hinge, wired to the ARM7 alone.
+pub const EXTKEYIN: usize = 0x136;
 
 /// Which CPU's map a step runs in. The two CPUs' registers sit at the same addresses and are
 /// different registers, so this is the switch between two views of one machine.
@@ -613,6 +617,14 @@ impl Bus {
         }
         if Timers::owns(offset) {
             return self.timers[self.side.index()].read8(offset);
+        }
+        // The keypad is never held down: bits set are released. A page zero would say every
+        // button is down, and the titles' L+R+Start+Select soft-reset check acts on it.
+        if (KEYINPUT..KEYINPUT + 2).contains(&offset) {
+            return (0x03FFu16 >> (8 * (offset & 1))) as u8;
+        }
+        if self.side == Side::Arm7 && (EXTKEYIN..EXTKEYIN + 2).contains(&offset) {
+            return (0x007Fu16 >> (8 * (offset & 1))) as u8;
         }
         self.page(self.side)[offset]
     }
