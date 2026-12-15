@@ -322,6 +322,14 @@ impl Nds {
                 self.bus.trigger_dma(Side::Arm9, 7);
             }
         }
+        // `GXSTAT`'s IRQ condition is a level, not an event. GBATEK, "DS 3D Status": "When GXFIFO
+        // IRQ is enabled (setting 1 or 2), the IRQ flag (IF.Bit21) is set while and as long as the
+        // IRQ condition is true (and attempts to acknowledge the IRQ by writing to IF.Bit21 have
+        // no effect)." The SDK's submit routine acknowledges `IF` after the queue drains and still
+        // needs the request on the next instruction while the condition holds.
+        if self.bus.gpu_mut().geometry_irq() {
+            self.bus.raise(Side::Arm9, irq::GEOMETRY);
+        }
 
         // The ARM7 runs the same wall clock at half the rate.
         self.bus.set_side(Side::Arm7);

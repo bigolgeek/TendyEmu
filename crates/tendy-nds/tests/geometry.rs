@@ -7,7 +7,14 @@
 //! `(x + w) × width / 2w + left` with the projection's 1.12 fixed point divided out, and the light
 //! term is `(diffuse × light × level) >> 18` with the level clamped to 0–4096.
 
+mod common;
+
+use tendy_arm::Bus as _;
+use tendy_core::Machine;
+use tendy_nds::Nds;
+use tendy_nds::bus::Side;
 use tendy_nds::gpu::ThreeD;
+use tendy_nds::irq;
 
 /// Queues a command with its single parameter (or none) and runs the queue.
 fn command(engine: &mut ThreeD, command: u8, param: u32) {
@@ -312,4 +319,33 @@ fn the_fifo_interrupt_fires_when_the_queue_drops_below_half() {
     assert!(request.dma);
     assert!(request.irq);
     assert!(engine.irq());
+}
+
+/// `GXSTAT`'s interrupt is a level, not an event (GBATEK, "DS 3D Status": "the IRQ flag (IF.Bit21)
+/// is set while and as long as the IRQ condition is true (and attempts to acknowledge the IRQ by
+/// writing to IF.Bit21 have no effect)"). The SDK's submit routine acknowledges `IF` after the
+/// queue has drained, and the request must still be there on the next instruction while the
+/// condition holds. Losing it leaves a title in its submit loop forever.
+#[test]
+fn the_geometry_irq_is_requested_again_after_an_acknowledge_while_the_condition_holds() {
+    const IO: u32 = 0x0400_0000;
+    let mut nds = Nds::new(common::image(&[common::SPIN], &[common::SPIN])).unwrap();
+    nds.bus().set_side(Side::Arm9); // the bus writes to the current side's page: IF is per-CPU
+    nds.bus().write32(IO + 0x600, 1 << 30); // IRQ while the FIFO is less than half full
+    for _ in 0..200 {
+        nds.bus().write32(IO + 0x400, 0x41); // packed END_VTXS: enough entries for a batch
+    }
+    nds.debug_step();
+    assert_eq!(
+        nds.bus().irq_flags(Side::Arm9) & irq::GEOMETRY,
+        irq::GEOMETRY
+    );
+    nds.bus().set_side(Side::Arm9);
+    nds.bus().write32(IO + 0x214, irq::GEOMETRY); // acknowledge IF
+    assert_eq!(nds.bus().irq_flags(Side::Arm9) & irq::GEOMETRY, 0);
+    nds.debug_step();
+    assert_eq!(
+        nds.bus().irq_flags(Side::Arm9) & irq::GEOMETRY,
+        irq::GEOMETRY
+    );
 }
