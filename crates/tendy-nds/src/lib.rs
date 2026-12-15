@@ -20,6 +20,7 @@
 //! ARM7 follows from its own entry.
 
 pub mod bios;
+mod bios_tables;
 pub mod boot;
 pub mod bus;
 pub mod cart;
