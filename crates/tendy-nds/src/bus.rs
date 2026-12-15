@@ -68,6 +68,20 @@ pub const IO_PAGE_BYTES: usize = 0x2000;
 pub const IO_MASK: u32 = IO_PAGE_BYTES as u32 - 1;
 /// `IPCFIFORECV`: the ARM7's and the ARM9's receive port, outside the I/O page.
 pub const FIFO_RECV: u32 = 0x0410_0000;
+/// The ARM7's wireless window: ports, and 8 KiB of Wifi RAM at `+0x4000`. The 32 KiB WS0
+/// (`$04800000`) and WS1 (`$04808000`) regions answer the same, and `$04810000` up is nothing
+/// (GBATEK, *DS Memory Maps* and *DS I/O Maps*).
+pub const WIFI_BASE: u32 = 0x0480_0000;
+/// How much Wifi RAM there is.
+pub const WIFI_RAM_BYTES: usize = 8 * 1024;
+
+/// Where `addr` lands in the Wifi RAM, or `None` for the ports and the unused rest of the window.
+fn wifi_ram_index(addr: u32) -> Option<usize> {
+    let offset = (addr - WIFI_BASE) & 0x7FFF;
+    (0x4000..0x6000)
+        .contains(&offset)
+        .then(|| (offset - 0x4000) as usize)
+}
 
 /// `IPCSYNC`'s offset in the I/O page.
 pub const IPCSYNC: usize = 0x180;
@@ -149,10 +163,10 @@ fn put_bytes(buffer: &mut [u8], index: usize, width: u32, value: u32) {
 
 /// A VRAM read of `width` bytes through the bank mapping: two mappings can overlap one address,
 /// in which case their bytes are ORed together.
-fn vram_read(gpu: &Gpu, addr: u32, width: u32) -> u32 {
+fn vram_read(gpu: &Gpu, addr: u32, width: u32, arm7: bool) -> u32 {
     let mut value = 0;
     for offset in 0..width {
-        value |= u32::from(gpu.vram.read8(addr.wrapping_add(offset), false)) << (8 * offset);
+        value |= u32::from(gpu.vram.read8(addr.wrapping_add(offset), arm7)) << (8 * offset);
     }
     value
 }
@@ -165,6 +179,8 @@ pub struct Bus {
     ram: Box<[u8]>,
     wram7: Box<[u8]>,
     shared: Box<[u8]>,
+    /// The ARM7's 8 KiB Wifi RAM at `$04804000`.
+    wifi: Box<[u8]>,
     /// The video hardware: VRAM banking, both engines, capture and the composed picture.
     gpu: Gpu,
     /// Each CPU's I/O page.
@@ -224,6 +240,7 @@ impl Bus {
             ram: vec![0; ram_bytes].into_boxed_slice(),
             wram7: vec![0; WRAM7_BYTES].into_boxed_slice(),
             shared: vec![0; SHARED_BYTES].into_boxed_slice(),
+            wifi: vec![0; WIFI_RAM_BYTES].into_boxed_slice(),
             gpu: Gpu::new(),
             io: [
                 vec![0; IO_PAGE_BYTES].into_boxed_slice(),
@@ -557,6 +574,14 @@ impl Bus {
         if (cart::ROMDATAIN..cart::ROMDATAIN + 4).contains(&addr) {
             return Some(self.read_rom_data(addr, width));
         }
+        if self.side == Side::Arm7
+            && (WIFI_BASE..IO_BASE + 0x0100_0000).contains(&addr)
+            && !(debug_text::BASE..debug_text::END).contains(&addr)
+        {
+            // The wireless window is not I/O; the page mask would fold `$04804000` onto
+            // `$04000000` and a RAM test there would switch the LCD off (index 4).
+            return Some(wifi_ram_index(addr).map_or(0, |index| bytes(&self.wifi, index, width)));
+        }
         if (IO_BASE..IO_BASE + 0x0100_0000).contains(&addr) {
             return Some(self.io_read(addr, width));
         }
@@ -565,11 +590,11 @@ impl Bus {
         }
         if (0x0600_0000..0x0700_0000).contains(&addr) {
             if self.side == Side::Arm9 {
-                return Some(vram_read(&self.gpu, addr, width));
+                return Some(vram_read(&self.gpu, addr, width, false));
             }
             // The ARM7's own window is the first 256 KiB; the rest of the region is not its.
             if addr < 0x0604_0000 {
-                return Some(u32::from(self.gpu.vram.read8(addr, true)));
+                return Some(vram_read(&self.gpu, addr, width, true));
             }
             return Some(0);
         }
@@ -627,6 +652,15 @@ impl Bus {
         if self.side == Side::Arm7 && (WRAM7_BASE..WRAM7_BASE + 0x0080_0000).contains(&addr) {
             let index = (addr - WRAM7_BASE) as usize & (WRAM7_BYTES - 1);
             put_bytes(&mut self.wram7, index, width, value);
+            return true;
+        }
+        if self.side == Side::Arm7
+            && (WIFI_BASE..IO_BASE + 0x0100_0000).contains(&addr)
+            && !(debug_text::BASE..debug_text::END).contains(&addr)
+        {
+            if let Some(index) = wifi_ram_index(addr) {
+                put_bytes(&mut self.wifi, index, width, value);
+            }
             return true;
         }
         if (IO_BASE..IO_BASE + 0x0100_0000).contains(&addr) {
@@ -835,7 +869,9 @@ impl Bus {
             (cart::ROMCMDOUT_L, 4) => self.cart.write_rom_cmd_out(cpu, false, value),
             (cart::ROMCMDOUT_H, 4) => self.cart.write_rom_cmd_out(cpu, true, value),
             (spi::SPICNT, 2) if self.side == Side::Arm7 => self.spi.write_cnt(value as u16),
-            (spi::SPIDATA, 1) if self.side == Side::Arm7 => {
+            // `SPIDATA` is an eight-bit register, but the ARM7's flash driver clocks bytes with
+            // 16-bit stores (halfword, the byte in the low lane): one transfer per store.
+            (spi::SPIDATA, 1 | 2) if self.side == Side::Arm7 => {
                 let irq = self.spi.write_data(value as u8);
                 if irq != 0 {
                     self.raise(self.side, irq);
@@ -1155,26 +1191,34 @@ impl Bus {
     }
 
     /// After a store to a `DMAnCNT`: a channel whose enable bit just rose reloads its walking state
-    /// from the registers, and an immediate one transfers at once. "The enabled bit is cleared after
-    /// only one transfer", so a second store to an enabled channel does nothing.
+    /// from the registers, an immediate one transfers at once, and a geometry-FIFO one moves while
+    /// the FIFO shows its request. "The enabled bit is cleared after only one transfer", so a
+    /// second store to an enabled channel of any other timing does nothing.
     fn dma_start(&mut self, channel: usize, before: u32, after: u32) {
-        if dma::enabled(before) || !dma::enabled(after) {
+        let side = self.side;
+        let rising = !dma::enabled(before) && dma::enabled(after);
+        if rising {
+            let (src_mask, dst_mask, count_mask) = dma::masks(side, channel);
+            let base = dma::BASE + channel * dma::STRIDE;
+            self.dma[side.index()].ch[channel] = dma::Channel {
+                src: self.page_u32(side, base) & src_mask,
+                dst: self.page_u32(side, base + 4) & dst_mask,
+                remaining: after & count_mask,
+            };
+        }
+        if !dma::enabled(after) {
             return;
         }
-        let side = self.side;
-        let (src_mask, dst_mask, count_mask) = dma::masks(side, channel);
-        let base = dma::BASE + channel * dma::STRIDE;
-        self.dma[side.index()].ch[channel] = dma::Channel {
-            src: self.page_u32(side, base) & src_mask,
-            dst: self.page_u32(side, base + 4) & dst_mask,
-            remaining: after & count_mask,
-        };
-        if dma::mode(after) == 0 {
-            self.run_dma(side, channel);
+        match dma::mode(after) {
+            0 if rising => self.run_dma(side, channel),
+            dma::GEOMETRY_MODE if self.gpu.gxfifo_half_full() => self.run_dma(side, channel),
+            _ => {}
         }
     }
 
-    /// Walk one channel's transfer to its end.
+    /// Walk one channel's transfer as far as its timing lets it: to the end, or for the geometry
+    /// FIFO one 112-unit burst while the FIFO still shows its request. A burst that leaves units
+    /// behind keeps them in the channel with the enable bit set; the next request resumes there.
     fn run_dma(&mut self, side: Side, channel: usize) {
         if self.dma_active {
             return;
@@ -1184,50 +1228,76 @@ impl Bus {
         self.side = side;
 
         let base = dma::BASE + channel * dma::STRIDE;
-        let cnt = self.page_u32(side, base + dma::CNT);
         let (_, dst_mask, count_mask) = dma::masks(side, channel);
-        let unit = dma::unit(cnt);
-        let mut state = self.dma[side.index()].ch[channel];
-        if state.remaining == 0 {
-            // A zero word count means the field's maximum.
-            state.remaining = count_mask + 1;
-        }
-
-        for _ in 0..state.remaining {
-            let value = match unit {
-                4 => self.read32(state.src),
-                _ => u32::from(self.read16(state.src)),
-            };
-            match unit {
-                4 => self.write32(state.dst, value),
-                _ => self.write16(state.dst, value as u16),
+        loop {
+            let cnt = self.page_u32(side, base + dma::CNT);
+            let unit = dma::unit(cnt);
+            let mode = dma::mode(cnt);
+            let mut state = self.dma[side.index()].ch[channel];
+            if state.remaining == 0 {
+                // A zero word count means the field's maximum.
+                state.remaining = count_mask + 1;
             }
-            state.src = match dma::source_control(cnt) {
-                1 => state.src.wrapping_sub(unit),
-                2 => state.src,
-                _ => state.src.wrapping_add(unit),
-            };
-            state.dst = match dma::dest_control(cnt) {
-                1 => state.dst.wrapping_sub(unit),
-                2 => state.dst,
-                _ => state.dst.wrapping_add(unit),
-            };
-        }
 
-        if dma::repeat(cnt) && dma::mode(cnt) != 0 {
-            // Reload for the next trigger, and the destination when its control says to.
-            state.remaining = cnt & count_mask;
-            if dma::dest_control(cnt) == 3 {
-                state.dst = self.page_u32(side, base + 4) & dst_mask;
+            let burst = if mode == dma::GEOMETRY_MODE {
+                state.remaining.min(dma::GEOMETRY_BURST)
+            } else {
+                state.remaining
+            };
+            for _ in 0..burst {
+                let value = match unit {
+                    4 => self.read32(state.src),
+                    _ => u32::from(self.read16(state.src)),
+                };
+                match unit {
+                    4 => self.write32(state.dst, value),
+                    _ => self.write16(state.dst, value as u16),
+                }
+                state.src = match dma::source_control(cnt) {
+                    1 => state.src.wrapping_sub(unit),
+                    2 => state.src,
+                    _ => state.src.wrapping_add(unit),
+                };
+                state.dst = match dma::dest_control(cnt) {
+                    1 => state.dst.wrapping_sub(unit),
+                    2 => state.dst,
+                    _ => state.dst.wrapping_add(unit),
+                };
             }
-            self.dma[side.index()].ch[channel] = state;
-        } else {
-            self.dma[side.index()].ch[channel] = state;
-            // The enable bit clears itself when the transfer ends.
-            self.set_page_u32(side, base + dma::CNT, cnt & !dma::ENABLE);
-        }
-        if dma::irq(cnt) {
-            self.raise(side, irq::DMA0 << channel);
+            state.remaining -= burst;
+
+            if state.remaining > 0 {
+                // Only a geometry-FIFO channel stops part way. The rest waits for the next
+                // request; while the FIFO still has room that request is already up.
+                self.dma[side.index()].ch[channel] = state;
+                if self.gpu.gxfifo_half_full() {
+                    continue;
+                }
+                self.side = saved;
+                self.dma_active = false;
+                return;
+            }
+
+            if dma::repeat(cnt) && mode != 0 {
+                // Reload for the next trigger, and the destination when its control says to.
+                state.remaining = cnt & count_mask;
+                if dma::dest_control(cnt) == 3 {
+                    state.dst = self.page_u32(side, base + 4) & dst_mask;
+                }
+                self.dma[side.index()].ch[channel] = state;
+                if mode == dma::GEOMETRY_MODE && state.remaining != 0 && self.gpu.gxfifo_half_full()
+                {
+                    continue;
+                }
+            } else {
+                self.dma[side.index()].ch[channel] = state;
+                // The enable bit clears itself when the transfer ends.
+                self.set_page_u32(side, base + dma::CNT, cnt & !dma::ENABLE);
+            }
+            if dma::irq(cnt) {
+                self.raise(side, irq::DMA0 << channel);
+            }
+            break;
         }
 
         self.side = saved;
@@ -1264,6 +1334,9 @@ impl Bus {
         }
         if self.side == Side::Arm7 && (WRAM7_BASE..WRAM7_BASE + 0x0080_0000).contains(&addr) {
             return Some(self.wram7[(addr - WRAM7_BASE) as usize & (WRAM7_BYTES - 1)]);
+        }
+        if self.side == Side::Arm7 && (WIFI_BASE..IO_BASE + 0x0100_0000).contains(&addr) {
+            return wifi_ram_index(addr).map(|index| self.wifi[index]);
         }
         if (0x0500_0000..0x0600_0000).contains(&addr) {
             return Some(self.gpu.palette_read(addr - 0x0500_0000, 1) as u8);
@@ -1517,6 +1590,40 @@ mod tests {
         );
         // With mapping 0 the ARM7 has no shared WRAM, so its $03000000 window is that same RAM.
         assert_eq!(bus.read32(0x0300_0000), 0x1122_3344);
+    }
+
+    #[test]
+    fn the_arm7_wifi_ram_is_ram_and_not_the_io_page() {
+        let mut bus = Bus::new();
+        bus.set_side(Side::Arm7);
+        bus.write16(0x0400_0210, 0x1234);
+        bus.write16(0x0480_4000, 0xABCD);
+        bus.write16(0x0480_4208, 0x5A5A);
+        assert_eq!(bus.read16(0x0480_4000), 0xABCD, "Wifi RAM holds its bytes");
+        assert_eq!(bus.read16(0x0480_C000), 0xABCD, "WS1 mirrors WS0");
+        assert_eq!(bus.read16(0x0480_4208), 0x5A5A);
+        assert_eq!(bus.read16(0x0400_0210), 0x1234, "IE is untouched");
+        assert_eq!(
+            bus.read16(0x0400_0208),
+            0,
+            "a write to $04804208 must not land on IME"
+        );
+        assert_eq!(bus.read16(0x0481_0000), 0, "past the window: reads zero");
+    }
+
+    #[test]
+    fn the_arm7_reads_wide_words_from_its_vram_banks() {
+        let mut bus = Bus::new();
+        bus.set_side(Side::Arm9);
+        // Bank D handed to the ARM7 (`VRAMCNT_D` = $04000243, mode 2), as the game does before
+        // copying its sound driver into $06000000.
+        bus.write8(0x0400_0243, 0x82);
+        bus.set_side(Side::Arm7);
+        bus.write32(0x0600_0000, 0xE92D_4010);
+        assert_eq!(bus.read32(0x0600_0000), 0xE92D_4010);
+        bus.write16(0x0600_2002, 0xBEEF);
+        assert_eq!(bus.read16(0x0600_2002), 0xBEEF);
+        assert_eq!(bus.read8(0x0600_2003), 0xBE);
     }
 
     #[test]

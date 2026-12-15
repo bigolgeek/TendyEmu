@@ -478,3 +478,33 @@ fn a_press_reaches_the_touchscreen_adc_through_the_serial_port() {
     nds.set_touch(None);
     assert_eq!(nds.bus().spi().touch(), (0x000, 0xFFF), "the pen lifted");
 }
+
+/// One byte on the ARM7's serial port the way its flash driver sends it: a 16-bit store to
+/// `SPIDATA`, the byte in the low half. `hold` keeps the chip selected for the next byte.
+fn firmware_store(bus: &mut Bus, byte: u8, hold: bool) {
+    bus.write16(SPICNT, 1 << 15 | if hold { 1 << 11 } else { 0 } | 1 << 8);
+    bus.write16(SPIDATA, u16::from(byte));
+}
+
+#[test]
+fn a_halfword_store_to_spidata_clocks_one_firmware_byte() {
+    let mut bus = Bus::new();
+    bus.set_side(Side::Arm7);
+
+    // READ (0x03) at $20, the header's user-settings pointer: 0xC0 then 0x3F.
+    firmware_store(&mut bus, 0x03, true);
+    for byte in [0x00, 0x00, 0x20] {
+        firmware_store(&mut bus, byte, true);
+    }
+    firmware_store(&mut bus, 0, true);
+    assert_eq!(bus.read8(SPIDATA), 0xC0, "the byte at $20");
+    firmware_store(&mut bus, 0, false);
+    assert_eq!(bus.read8(SPIDATA), 0x3F, "the byte at $21, then deselect");
+
+    // WREN (0x06) sets the latch; RDSR (0x05) then answers 0x02 (WEL).
+    firmware_store(&mut bus, 0x06, true);
+    firmware_store(&mut bus, 0, false);
+    firmware_store(&mut bus, 0x05, true);
+    firmware_store(&mut bus, 0, false);
+    assert_eq!(bus.read8(SPIDATA), 0x02, "RDSR after WREN reports WEL");
+}

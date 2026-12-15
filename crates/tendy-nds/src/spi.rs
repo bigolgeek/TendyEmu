@@ -65,10 +65,15 @@ const IRQ_ENABLE: u16 = 1 << 14;
 const ENABLE: u16 = 1 << 15;
 /// The bits a store may change.
 const WRITABLE: u16 = 0xCF03;
+/// The flash status register's write-enable latch (GBATEK: FLASH status register).
+const FLASH_WEL: u8 = 1 << 1;
 
 /// The SPI bus, its registers and the touch ADC.
 pub struct Spi {
-    firmware: &'static [u8],
+    firmware: Vec<u8>,
+    /// The firmware flash's status register: bit 0 is a write in progress (always clear, writes
+    /// finish at once), bit 1 the write-enable latch WREN sets (GBATEK: M45PE20 status register).
+    flash_status: u8,
     write_count: u32,
     address: u32,
     command: u8,
@@ -90,7 +95,8 @@ impl Default for Spi {
 impl Spi {
     pub fn new() -> Spi {
         Spi {
-            firmware: firmware(),
+            firmware: firmware().to_vec(),
+            flash_status: 0,
             write_count: 0,
             address: 0,
             command: 0,
@@ -128,23 +134,18 @@ impl Spi {
             self.command = value;
             self.address = 0;
             self.spi_data = 0;
+            // WREN sets and WRDI clears the firmware flash's write-enable latch.
+            if (self.spi_cnt & DEVICE_MASK) >> 8 == 1 {
+                match value {
+                    0x06 => self.flash_status |= FLASH_WEL,
+                    0x04 => self.flash_status &= !FLASH_WEL,
+                    _ => {}
+                }
+            }
         } else {
             match (self.spi_cnt & DEVICE_MASK) >> 8 {
                 // Device 1: the firmware image.
-                1 if self.command == 0x03 => {
-                    if self.write_count < 4 {
-                        self.address |= u32::from(value) << ((3 - self.write_count) * 8);
-                    } else {
-                        self.spi_data = self
-                            .firmware
-                            .get(self.address as usize)
-                            .copied()
-                            .unwrap_or(0);
-                        // "16-bit mode is bugged": the address steps by two but one byte comes
-                        // back.
-                        self.address += if self.spi_cnt & WIDE != 0 { 2 } else { 1 };
-                    }
-                }
+                1 => self.firmware_byte(value),
                 // Device 2: the touchscreen's ADC, in channels 1, 5 and 6.
                 2 => self.touch_byte(),
                 _ => self.spi_data = 0,
@@ -153,12 +154,70 @@ impl Spi {
         if self.spi_cnt & HOLD != 0 {
             self.write_count += 1;
         } else {
+            // A program or page write finishes when the chip is deselected, and its latch clears
+            // with it (GBATEK: the write-enable latch resets after the cycle completes).
+            if (self.spi_cnt & DEVICE_MASK) >> 8 == 1 && matches!(self.command, 0x02 | 0x0A) {
+                self.flash_status &= !FLASH_WEL;
+            }
             self.write_count = 0;
         }
         if self.spi_cnt & IRQ_ENABLE != 0 {
             irq::SPI
         } else {
             0
+        }
+    }
+
+    /// One byte of a firmware-image sequence, once the command is known (GBATEK, *DS Firmware
+    /// Serial Flash Memory*: the M45PE20 and its command set). The chip decodes the low address
+    /// bits only, so a 24-bit address wraps inside the image.
+    fn firmware_byte(&mut self, value: u8) {
+        let mask = FIRMWARE_BYTES - 1;
+        match self.command {
+            0x03 => {
+                if self.write_count < 4 {
+                    self.address |= u32::from(value) << ((3 - self.write_count) * 8);
+                } else {
+                    self.spi_data = self.firmware[(self.address as usize) & mask];
+                    // "16-bit mode is bugged": the address steps by two but one byte comes
+                    // back.
+                    self.address += if self.spi_cnt & WIDE != 0 { 2 } else { 1 };
+                }
+            }
+            // RDSR: the status register, repeated for every byte the chip clocks.
+            0x05 => self.spi_data = self.flash_status,
+            // PW ($0A, page erase and write) and PP ($02, program): three address bytes, oldest
+            // first, then the data, which lands only while the write-enable latch is set.
+            0x0A | 0x02 => {
+                if self.write_count < 4 {
+                    self.address |= u32::from(value) << ((3 - self.write_count) * 8);
+                } else {
+                    if self.flash_status & FLASH_WEL != 0 {
+                        self.firmware[(self.address as usize) & mask] = value;
+                    }
+                    self.address = self.address.wrapping_add(1);
+                }
+                self.spi_data = 0;
+            }
+            // Erases: PE ($DB) one page, SE ($20) a 4 KiB sector and SE ($D8) a 64 KiB one.
+            0xDB | 0x20 | 0xD8 => {
+                if self.write_count < 4 {
+                    self.address |= u32::from(value) << ((3 - self.write_count) * 8);
+                }
+                if self.write_count == 3 && self.flash_status & FLASH_WEL != 0 {
+                    let sector = match self.command {
+                        0xDB => 0x100,
+                        0x20 => 0x1000,
+                        _ => 0x1_0000,
+                    };
+                    let start = ((self.address as usize) & mask) & !(sector - 1);
+                    let end = (start + sector).min(FIRMWARE_BYTES);
+                    self.firmware[start..end].fill(0xFF);
+                    self.flash_status &= !FLASH_WEL;
+                }
+                self.spi_data = 0;
+            }
+            _ => self.spi_data = 0,
         }
     }
 
@@ -370,6 +429,92 @@ mod tests {
         assert_eq!(spi.read_data(), 0xC0, "byte $20 of the header");
         spi.write_data(0);
         assert_eq!(spi.read_data(), 0x3F);
+    }
+
+    /// A sequence on the firmware device: every byte but the last holds the chip select, as the
+    /// ARM7's flash driver does, and each byte's answer is returned.
+    fn flash_seq(spi: &mut Spi, bytes: &[u8]) -> Vec<u8> {
+        let mut replies = Vec::with_capacity(bytes.len());
+        for (index, byte) in bytes.iter().enumerate() {
+            let hold = if index + 1 < bytes.len() { HOLD } else { 0 };
+            spi.write_cnt(ENABLE | hold | (1 << 8));
+            spi.write_data(*byte);
+            replies.push(spi.read_data());
+        }
+        replies
+    }
+
+    /// The status register through RDSR (0x05).
+    fn flash_status(spi: &mut Spi) -> u8 {
+        *flash_seq(spi, &[0x05, 0]).last().unwrap()
+    }
+
+    /// The byte at a 24-bit flash address through READ (0x03).
+    fn flash_read(spi: &mut Spi, address: u32) -> u8 {
+        let seq = [
+            0x03,
+            (address >> 16) as u8,
+            (address >> 8) as u8,
+            address as u8,
+            0,
+        ];
+        *flash_seq(spi, &seq).last().unwrap()
+    }
+
+    #[test]
+    fn a_firmware_flash_write_needs_the_latch_and_reads_back() {
+        let mut spi = Spi::new();
+        assert_eq!(
+            flash_status(&mut spi),
+            0x00,
+            "the chip starts with WEL clear"
+        );
+
+        // GBATEK: without WREN the latch is clear, so the chip ignores the page write.
+        flash_seq(&mut spi, &[0x0A, 0x00, 0x00, 0x10, 0x5A]);
+        assert_eq!(
+            flash_read(&mut spi, 0x10),
+            0x00,
+            "a write without WREN is ignored"
+        );
+
+        // WREN sets the latch and RDSR shows it: WEL (bit 1) set, WIP (bit 0) clear.
+        flash_seq(&mut spi, &[0x06]);
+        assert_eq!(flash_status(&mut spi), 0x02, "WREN sets WEL");
+        flash_seq(&mut spi, &[0x0A, 0x00, 0x00, 0x10, 0x5A]);
+        assert_eq!(
+            flash_read(&mut spi, 0x10),
+            0x5A,
+            "with WREN the page write lands"
+        );
+        assert_eq!(
+            flash_status(&mut spi),
+            0x00,
+            "the deselect after the write clears WEL"
+        );
+
+        // The 24-bit address wraps inside the image: the DS flash decodes A0-A16 only.
+        flash_seq(&mut spi, &[0x06]);
+        flash_seq(&mut spi, &[0x0A, 0xFF, 0xFC, 0x10, 0x77]);
+        assert_eq!(
+            flash_read(&mut spi, 0x1_FC10),
+            0x77,
+            "0xFFFC10 lands at 0x1FC10"
+        );
+
+        // 0x02 programs and 0x20 erases its 4 KiB sector; both need and clear the latch.
+        flash_seq(&mut spi, &[0x06]);
+        flash_seq(&mut spi, &[0x02, 0x00, 0x00, 0x11, 0x33]);
+        assert_eq!(flash_read(&mut spi, 0x11), 0x33, "0x02 programs too");
+        flash_seq(&mut spi, &[0x06]);
+        flash_seq(&mut spi, &[0x20, 0x00, 0x00, 0x10]);
+        assert_eq!(flash_read(&mut spi, 0x10), 0xFF, "0x20 erases its sector");
+        assert_eq!(flash_status(&mut spi), 0x00, "the erase clears WEL");
+
+        // WRDI clears the latch too.
+        flash_seq(&mut spi, &[0x06]);
+        flash_seq(&mut spi, &[0x04]);
+        assert_eq!(flash_status(&mut spi), 0x00, "WRDI clears WEL");
     }
 
     #[test]
