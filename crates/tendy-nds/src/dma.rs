@@ -46,8 +46,10 @@
 //! reload from the registers when the enable bit rises from 0 to 1 — "the hardware does NOT change
 //! the content of these registers during or after the transfer".
 //!
-//! Channels this slice does not have an event for (the display, the cartridge slots, the geometry
-//! FIFO) are decoded but never started: their triggers belong to S4 and S5.
+//! Start timings that are events (the display's and the cartridge slots') call
+//! [`crate::bus::Bus::trigger_dma`]. The geometry FIFO's timing is different: `GXSTAT` bit 25 is a
+//! request *level*, so a channel in [`GEOMETRY_MODE`] also moves from its control store while the
+//! FIFO has room, in bursts of at most [`GEOMETRY_BURST`] units (GBATEK, "GXFIFO Access via DMA").
 
 use crate::bus::Side;
 
@@ -79,6 +81,12 @@ pub const MODE_SHIFT: u32 = 27;
 pub const IRQ: u32 = 1 << 30;
 /// Bit 31: enabled.
 pub const ENABLE: u32 = 1 << 31;
+/// The NDS9 start timing that serves the geometry FIFO's "less than half full" request (GBATEK,
+/// "GXFIFO Access via DMA").
+pub const GEOMETRY_MODE: u32 = 7;
+/// How many units one geometry-FIFO request moves at most: GBATEK, "the DMA does then write 112
+/// words to the GXFIFO register (or less, if the remaining transfer length gets zero)".
+pub const GEOMETRY_BURST: u32 = 112;
 
 /// True for an I/O offset inside a channel's register block.
 pub fn owns(offset: usize) -> bool {

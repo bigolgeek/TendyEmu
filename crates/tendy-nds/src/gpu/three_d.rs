@@ -538,6 +538,12 @@ impl ThreeD {
         }
     }
 
+    /// `GXSTAT` bit 25: the FIFO is less than half full. It is a request level, not an event:
+    /// the GXFIFO DMA channel moves while it is set (GBATEK, "GXFIFO Access via DMA").
+    pub fn half_full(&self) -> bool {
+        self.gx_stat & HALF_FULL != 0
+    }
+
     /// A word to `$04000400`: the first is a packed command, the rest are its parameters.
     pub fn write_fifo(&mut self, value: u32) {
         if self.gx_fifo == 0 {

@@ -709,7 +709,11 @@ impl Spu {
     }
 
     fn psg_sample(&self, channel: usize) -> i64 {
-        if channel < NOISE_FIRST {
+        // PSG exists on channels 8-13 (duty) and 14-15 (noise) only; the format bits on a PCM
+        // channel mix zero (NooDS `runSample`'s format-3 arm has no case for i < 8).
+        if channel < DUTY_FIRST {
+            0
+        } else if channel < NOISE_FIRST {
             let duty = 7 - ((self.sound_cnt[channel] >> DUTY_SHIFT) & 7);
             if u32::from(self.duty_cycles[channel - DUTY_FIRST]) < duty {
                 -0x7FFF
@@ -726,6 +730,9 @@ impl Spu {
     /// One step of a PSG channel: the duty counter wraps at eight, the noise shifts its 15-bit
     /// LFSR with the carry saved in bit 15.
     fn advance_psg(&mut self, channel: usize) {
+        if channel < DUTY_FIRST {
+            return;
+        }
         if channel < NOISE_FIRST {
             let next = (self.duty_cycles[channel - DUTY_FIRST] + 1) % 8;
             self.duty_cycles[channel - DUTY_FIRST] = next;
