@@ -33,6 +33,7 @@ use crate::dsi::{self, Dsi};
 use crate::gpu::Gpu;
 use crate::ipc::{self, Ipc};
 use crate::irq;
+use crate::math::Math;
 use crate::rtc::{self, Rtc};
 use crate::spi::{self, Spi};
 use crate::spu::{SoundMem, Spu};
@@ -169,6 +170,8 @@ pub struct Bus {
     /// Each CPU's I/O page.
     io: [Box<[u8]>; 2],
     timers: [Timers; 2],
+    /// The ARM9's hardware divide and square-root unit.
+    math: Math,
     dma: [Dma; 2],
     ipc: Ipc,
     text: DebugText,
@@ -227,6 +230,7 @@ impl Bus {
                 vec![0; IO_PAGE_BYTES].into_boxed_slice(),
             ],
             timers: [Timers::new(); 2],
+            math: Math::new(),
             dma: [Dma::new(); 2],
             ipc: Ipc::new(),
             text: DebugText::new(),
@@ -696,6 +700,9 @@ impl Bus {
         if Timers::owns(offset) {
             return self.timers[self.side.index()].read8(offset);
         }
+        if self.side == Side::Arm9 && Math::owns(offset) {
+            return self.math.read8(offset);
+        }
         // The keypad: released keys read as 1, so a zeroed page would say every button is down
         // and a title's L+R+Start+Select soft-reset check acts on it.
         if (KEYCNT..KEYCNT + 2).contains(&offset) {
@@ -866,6 +873,10 @@ impl Bus {
         let offset = (addr & IO_MASK) as usize;
         if Timers::owns(offset) {
             self.timers[self.side.index()].write8(offset, value);
+            return;
+        }
+        if self.side == Side::Arm9 && Math::owns(offset) {
+            self.math.write8(offset, value);
             return;
         }
         if self.cart_byte_write(offset, value) {
