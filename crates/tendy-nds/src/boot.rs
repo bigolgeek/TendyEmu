@@ -347,6 +347,9 @@ impl Nds {
     fn next_line(&mut self) {
         let ended = self.line;
         self.line += 1;
+        if self.line == LINES_PER_FRAME {
+            self.line = 0;
+        }
         self.bus.gpu_mut().set_vcount(self.line as u16);
         if ended < VISIBLE_LINES {
             self.bus.gpu_mut().draw_line(ended as usize);
@@ -357,14 +360,30 @@ impl Nds {
         if self.line == VISIBLE_LINES {
             // V-Blank: the geometry engine's finished frame takes over from the last one.
             self.bus.gpu_mut().swap_3d();
-            for side in Side::BOTH {
+        }
+        // Each CPU's display interrupts are its own: a request reaches a CPU's IF only when that
+        // CPU's DISPSTAT enables it — bit 3 V-Blank, bit 4 H-Blank, bit 5 V-Counter match
+        // (GBATEK, *DS Video*). The line just left is entering H-Blank; the new line is compared
+        // against the V-Counter's match value.
+        for side in Side::BOTH {
+            let status = self.bus.gpu().disp_stat(side);
+            if status & (1 << 4) != 0 {
+                self.bus.raise(side, irq::HBLANK);
+            }
+            if status & (1 << 3) != 0 && self.line == VISIBLE_LINES {
                 self.bus.raise(side, irq::VBLANK);
+            }
+            let lyc = u32::from((status >> 8) | ((status & 0x80) << 1));
+            if status & (1 << 5) != 0 && self.line == lyc {
+                self.bus.raise(side, irq::VCOUNT);
+            }
+        }
+        if self.line == VISIBLE_LINES {
+            for side in Side::BOTH {
                 self.bus.trigger_dma(side, 1);
             }
         }
-        if self.line == LINES_PER_FRAME {
-            self.line = 0;
-            self.bus.gpu_mut().set_vcount(0);
+        if ended + 1 == LINES_PER_FRAME {
             self.bus.gpu_mut().compose();
             self.frames += 1;
         }
