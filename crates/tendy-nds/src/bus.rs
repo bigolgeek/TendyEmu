@@ -68,6 +68,20 @@ pub const IO_PAGE_BYTES: usize = 0x2000;
 pub const IO_MASK: u32 = IO_PAGE_BYTES as u32 - 1;
 /// `IPCFIFORECV`: the ARM7's and the ARM9's receive port, outside the I/O page.
 pub const FIFO_RECV: u32 = 0x0410_0000;
+/// The ARM7's wireless window: ports, and 8 KiB of Wifi RAM at `+0x4000`. The 32 KiB WS0
+/// (`$04800000`) and WS1 (`$04808000`) regions answer the same, and `$04810000` up is nothing
+/// (GBATEK, *DS Memory Maps* and *DS I/O Maps*).
+pub const WIFI_BASE: u32 = 0x0480_0000;
+/// How much Wifi RAM there is.
+pub const WIFI_RAM_BYTES: usize = 8 * 1024;
+
+/// Where `addr` lands in the Wifi RAM, or `None` for the ports and the unused rest of the window.
+fn wifi_ram_index(addr: u32) -> Option<usize> {
+    let offset = (addr - WIFI_BASE) & 0x7FFF;
+    (0x4000..0x6000)
+        .contains(&offset)
+        .then(|| (offset - 0x4000) as usize)
+}
 
 /// `IPCSYNC`'s offset in the I/O page.
 pub const IPCSYNC: usize = 0x180;
@@ -165,6 +179,8 @@ pub struct Bus {
     ram: Box<[u8]>,
     wram7: Box<[u8]>,
     shared: Box<[u8]>,
+    /// The ARM7's 8 KiB Wifi RAM at `$04804000`.
+    wifi: Box<[u8]>,
     /// The video hardware: VRAM banking, both engines, capture and the composed picture.
     gpu: Gpu,
     /// Each CPU's I/O page.
@@ -224,6 +240,7 @@ impl Bus {
             ram: vec![0; ram_bytes].into_boxed_slice(),
             wram7: vec![0; WRAM7_BYTES].into_boxed_slice(),
             shared: vec![0; SHARED_BYTES].into_boxed_slice(),
+            wifi: vec![0; WIFI_RAM_BYTES].into_boxed_slice(),
             gpu: Gpu::new(),
             io: [
                 vec![0; IO_PAGE_BYTES].into_boxed_slice(),
@@ -557,6 +574,14 @@ impl Bus {
         if (cart::ROMDATAIN..cart::ROMDATAIN + 4).contains(&addr) {
             return Some(self.read_rom_data(addr, width));
         }
+        if self.side == Side::Arm7
+            && (WIFI_BASE..IO_BASE + 0x0100_0000).contains(&addr)
+            && !(debug_text::BASE..debug_text::END).contains(&addr)
+        {
+            // The wireless window is not I/O; the page mask would fold `$04804000` onto
+            // `$04000000` and a RAM test there would switch the LCD off (index 4).
+            return Some(wifi_ram_index(addr).map_or(0, |index| bytes(&self.wifi, index, width)));
+        }
         if (IO_BASE..IO_BASE + 0x0100_0000).contains(&addr) {
             return Some(self.io_read(addr, width));
         }
@@ -627,6 +652,15 @@ impl Bus {
         if self.side == Side::Arm7 && (WRAM7_BASE..WRAM7_BASE + 0x0080_0000).contains(&addr) {
             let index = (addr - WRAM7_BASE) as usize & (WRAM7_BYTES - 1);
             put_bytes(&mut self.wram7, index, width, value);
+            return true;
+        }
+        if self.side == Side::Arm7
+            && (WIFI_BASE..IO_BASE + 0x0100_0000).contains(&addr)
+            && !(debug_text::BASE..debug_text::END).contains(&addr)
+        {
+            if let Some(index) = wifi_ram_index(addr) {
+                put_bytes(&mut self.wifi, index, width, value);
+            }
             return true;
         }
         if (IO_BASE..IO_BASE + 0x0100_0000).contains(&addr) {
@@ -1301,6 +1335,9 @@ impl Bus {
         if self.side == Side::Arm7 && (WRAM7_BASE..WRAM7_BASE + 0x0080_0000).contains(&addr) {
             return Some(self.wram7[(addr - WRAM7_BASE) as usize & (WRAM7_BYTES - 1)]);
         }
+        if self.side == Side::Arm7 && (WIFI_BASE..IO_BASE + 0x0100_0000).contains(&addr) {
+            return wifi_ram_index(addr).map(|index| self.wifi[index]);
+        }
         if (0x0500_0000..0x0600_0000).contains(&addr) {
             return Some(self.gpu.palette_read(addr - 0x0500_0000, 1) as u8);
         }
@@ -1553,6 +1590,25 @@ mod tests {
         );
         // With mapping 0 the ARM7 has no shared WRAM, so its $03000000 window is that same RAM.
         assert_eq!(bus.read32(0x0300_0000), 0x1122_3344);
+    }
+
+    #[test]
+    fn the_arm7_wifi_ram_is_ram_and_not_the_io_page() {
+        let mut bus = Bus::new();
+        bus.set_side(Side::Arm7);
+        bus.write16(0x0400_0210, 0x1234);
+        bus.write16(0x0480_4000, 0xABCD);
+        bus.write16(0x0480_4208, 0x5A5A);
+        assert_eq!(bus.read16(0x0480_4000), 0xABCD, "Wifi RAM holds its bytes");
+        assert_eq!(bus.read16(0x0480_C000), 0xABCD, "WS1 mirrors WS0");
+        assert_eq!(bus.read16(0x0480_4208), 0x5A5A);
+        assert_eq!(bus.read16(0x0400_0210), 0x1234, "IE is untouched");
+        assert_eq!(
+            bus.read16(0x0400_0208),
+            0,
+            "a write to $04804208 must not land on IME"
+        );
+        assert_eq!(bus.read16(0x0481_0000), 0, "past the window: reads zero");
     }
 
     #[test]
