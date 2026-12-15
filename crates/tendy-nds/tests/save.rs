@@ -160,11 +160,46 @@ fn the_vendored_table_names_the_chips_it_ships_for() {
 #[test]
 fn a_cartridge_takes_its_save_chip_from_the_table() {
     let mut rom = image(&[SPIN], &[SPIN]);
-    rom[0x0C..0x10].copy_from_slice(&0x5A51_3642u32.to_be_bytes());
+    // The header holds the four characters in ASCII; the table keys that word little-endian.
+    rom[0x0C..0x10].copy_from_slice(&0x5A51_3642u32.to_le_bytes());
     let cart = Cart::new(rom);
     assert_eq!(cart.chip(), Some(Chip::Eeprom512));
     assert_eq!(cart.save_body().map(<[u8]>::len), Some(0x200));
     assert_eq!(cart.storage_label().as_deref(), Some("EEPROM 512 B"));
+}
+
+#[test]
+fn an_eeprom_512_writes_then_reads_back_through_aux_spi() {
+    let mut bus = Bus::new();
+    bus.set_side(Side::Arm7);
+    bus.install_cart(image(&[SPIN], &[SPIN]));
+    assert!(bus.cart_mut().load_save(&vec![0xFF; 0x200]));
+    assert_eq!(bus.cart().chip(), Some(Chip::Eeprom512));
+
+    // Lower half: one address byte, then data (0x02 write, 0x03 read).
+    aux_send(&mut bus, &[0x02, 0x12, 0xA5]);
+    assert_eq!(bus.cart().save_body().unwrap()[0x12], 0xA5);
+    let replies = aux_send(&mut bus, &[0x03, 0x12, 0x00, 0x00]);
+    assert_eq!(
+        &replies[2..],
+        &[0xA5, 0xFF],
+        "the read returns the byte written and leaves the next alone"
+    );
+
+    // Upper half: 0x0A write and 0x0B read, addressed from $100.
+    aux_send(&mut bus, &[0x0A, 0x34, 0x5A]);
+    assert_eq!(bus.cart().save_body().unwrap()[0x134], 0x5A);
+    let replies = aux_send(&mut bus, &[0x0B, 0x34, 0x00, 0x00]);
+    assert_eq!(
+        &replies[2..],
+        &[0x5A, 0xFF],
+        "the upper-half read reaches $100 and beyond"
+    );
+    assert_eq!(
+        bus.cart().save_body().unwrap()[0x34],
+        0xFF,
+        "the upper half never aliases the lower half"
+    );
 }
 
 #[test]
