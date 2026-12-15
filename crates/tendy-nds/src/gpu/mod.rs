@@ -679,6 +679,12 @@ impl Gpu {
         self.three_d.irq()
     }
 
+    /// True while the geometry FIFO is less than half full: the GXFIFO DMA channel's request.
+    #[inline]
+    pub fn gxfifo_half_full(&self) -> bool {
+        self.three_d.half_full()
+    }
+
     /// V-Blank: the geometry engine's finished frame becomes the one the rasterizer draws.
     pub fn swap_3d(&mut self) {
         self.three_d.swap_buffers();

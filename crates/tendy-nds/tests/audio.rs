@@ -163,6 +163,19 @@ fn the_psg_duty_wave_is_one_high_step_in_eight() {
 }
 
 #[test]
+fn the_psg_format_on_channels_zero_to_seven_stays_silent() {
+    // PSG pulse waves exist on channels 8-13 and noise on 14-15 (GBATEK, DS Sound): a PSG
+    // format on a PCM channel selects nothing and mixes zero. It must not index past the duty
+    // table.
+    let mut nds = sound_machine();
+    for channel in 0..8 {
+        arm(&mut nds, channel, cnt(3, 127, 64), 0, EVERY_SAMPLE, 4);
+    }
+    let out = samples(&mut nds, 4);
+    assert!(out.iter().all(|&v| v == 0.0), "silent, got {out:?}");
+}
+
+#[test]
 fn the_noise_channel_runs_the_documented_lfsr() {
     // The noise starts at 0x7FFF (bit 15 clear: +0x7FFF), then each step clears bit 15 and, when
     // bit 0 is set, takes `0x8000 | ((value >> 1) ^ 0x6000)`:

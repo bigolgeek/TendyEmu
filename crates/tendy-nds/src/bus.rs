@@ -835,7 +835,9 @@ impl Bus {
             (cart::ROMCMDOUT_L, 4) => self.cart.write_rom_cmd_out(cpu, false, value),
             (cart::ROMCMDOUT_H, 4) => self.cart.write_rom_cmd_out(cpu, true, value),
             (spi::SPICNT, 2) if self.side == Side::Arm7 => self.spi.write_cnt(value as u16),
-            (spi::SPIDATA, 1) if self.side == Side::Arm7 => {
+            // `SPIDATA` is an eight-bit register, but the ARM7's flash driver clocks bytes with
+            // 16-bit stores (halfword, the byte in the low lane): one transfer per store.
+            (spi::SPIDATA, 1 | 2) if self.side == Side::Arm7 => {
                 let irq = self.spi.write_data(value as u8);
                 if irq != 0 {
                     self.raise(self.side, irq);
@@ -1155,26 +1157,34 @@ impl Bus {
     }
 
     /// After a store to a `DMAnCNT`: a channel whose enable bit just rose reloads its walking state
-    /// from the registers, and an immediate one transfers at once. "The enabled bit is cleared after
-    /// only one transfer", so a second store to an enabled channel does nothing.
+    /// from the registers, an immediate one transfers at once, and a geometry-FIFO one moves while
+    /// the FIFO shows its request. "The enabled bit is cleared after only one transfer", so a
+    /// second store to an enabled channel of any other timing does nothing.
     fn dma_start(&mut self, channel: usize, before: u32, after: u32) {
-        if dma::enabled(before) || !dma::enabled(after) {
+        let side = self.side;
+        let rising = !dma::enabled(before) && dma::enabled(after);
+        if rising {
+            let (src_mask, dst_mask, count_mask) = dma::masks(side, channel);
+            let base = dma::BASE + channel * dma::STRIDE;
+            self.dma[side.index()].ch[channel] = dma::Channel {
+                src: self.page_u32(side, base) & src_mask,
+                dst: self.page_u32(side, base + 4) & dst_mask,
+                remaining: after & count_mask,
+            };
+        }
+        if !dma::enabled(after) {
             return;
         }
-        let side = self.side;
-        let (src_mask, dst_mask, count_mask) = dma::masks(side, channel);
-        let base = dma::BASE + channel * dma::STRIDE;
-        self.dma[side.index()].ch[channel] = dma::Channel {
-            src: self.page_u32(side, base) & src_mask,
-            dst: self.page_u32(side, base + 4) & dst_mask,
-            remaining: after & count_mask,
-        };
-        if dma::mode(after) == 0 {
-            self.run_dma(side, channel);
+        match dma::mode(after) {
+            0 if rising => self.run_dma(side, channel),
+            dma::GEOMETRY_MODE if self.gpu.gxfifo_half_full() => self.run_dma(side, channel),
+            _ => {}
         }
     }
 
-    /// Walk one channel's transfer to its end.
+    /// Walk one channel's transfer as far as its timing lets it: to the end, or for the geometry
+    /// FIFO one 112-unit burst while the FIFO still shows its request. A burst that leaves units
+    /// behind keeps them in the channel with the enable bit set; the next request resumes there.
     fn run_dma(&mut self, side: Side, channel: usize) {
         if self.dma_active {
             return;
@@ -1184,50 +1194,76 @@ impl Bus {
         self.side = side;
 
         let base = dma::BASE + channel * dma::STRIDE;
-        let cnt = self.page_u32(side, base + dma::CNT);
         let (_, dst_mask, count_mask) = dma::masks(side, channel);
-        let unit = dma::unit(cnt);
-        let mut state = self.dma[side.index()].ch[channel];
-        if state.remaining == 0 {
-            // A zero word count means the field's maximum.
-            state.remaining = count_mask + 1;
-        }
-
-        for _ in 0..state.remaining {
-            let value = match unit {
-                4 => self.read32(state.src),
-                _ => u32::from(self.read16(state.src)),
-            };
-            match unit {
-                4 => self.write32(state.dst, value),
-                _ => self.write16(state.dst, value as u16),
+        loop {
+            let cnt = self.page_u32(side, base + dma::CNT);
+            let unit = dma::unit(cnt);
+            let mode = dma::mode(cnt);
+            let mut state = self.dma[side.index()].ch[channel];
+            if state.remaining == 0 {
+                // A zero word count means the field's maximum.
+                state.remaining = count_mask + 1;
             }
-            state.src = match dma::source_control(cnt) {
-                1 => state.src.wrapping_sub(unit),
-                2 => state.src,
-                _ => state.src.wrapping_add(unit),
-            };
-            state.dst = match dma::dest_control(cnt) {
-                1 => state.dst.wrapping_sub(unit),
-                2 => state.dst,
-                _ => state.dst.wrapping_add(unit),
-            };
-        }
 
-        if dma::repeat(cnt) && dma::mode(cnt) != 0 {
-            // Reload for the next trigger, and the destination when its control says to.
-            state.remaining = cnt & count_mask;
-            if dma::dest_control(cnt) == 3 {
-                state.dst = self.page_u32(side, base + 4) & dst_mask;
+            let burst = if mode == dma::GEOMETRY_MODE {
+                state.remaining.min(dma::GEOMETRY_BURST)
+            } else {
+                state.remaining
+            };
+            for _ in 0..burst {
+                let value = match unit {
+                    4 => self.read32(state.src),
+                    _ => u32::from(self.read16(state.src)),
+                };
+                match unit {
+                    4 => self.write32(state.dst, value),
+                    _ => self.write16(state.dst, value as u16),
+                }
+                state.src = match dma::source_control(cnt) {
+                    1 => state.src.wrapping_sub(unit),
+                    2 => state.src,
+                    _ => state.src.wrapping_add(unit),
+                };
+                state.dst = match dma::dest_control(cnt) {
+                    1 => state.dst.wrapping_sub(unit),
+                    2 => state.dst,
+                    _ => state.dst.wrapping_add(unit),
+                };
             }
-            self.dma[side.index()].ch[channel] = state;
-        } else {
-            self.dma[side.index()].ch[channel] = state;
-            // The enable bit clears itself when the transfer ends.
-            self.set_page_u32(side, base + dma::CNT, cnt & !dma::ENABLE);
-        }
-        if dma::irq(cnt) {
-            self.raise(side, irq::DMA0 << channel);
+            state.remaining -= burst;
+
+            if state.remaining > 0 {
+                // Only a geometry-FIFO channel stops part way. The rest waits for the next
+                // request; while the FIFO still has room that request is already up.
+                self.dma[side.index()].ch[channel] = state;
+                if self.gpu.gxfifo_half_full() {
+                    continue;
+                }
+                self.side = saved;
+                self.dma_active = false;
+                return;
+            }
+
+            if dma::repeat(cnt) && mode != 0 {
+                // Reload for the next trigger, and the destination when its control says to.
+                state.remaining = cnt & count_mask;
+                if dma::dest_control(cnt) == 3 {
+                    state.dst = self.page_u32(side, base + 4) & dst_mask;
+                }
+                self.dma[side.index()].ch[channel] = state;
+                if mode == dma::GEOMETRY_MODE && state.remaining != 0 && self.gpu.gxfifo_half_full()
+                {
+                    continue;
+                }
+            } else {
+                self.dma[side.index()].ch[channel] = state;
+                // The enable bit clears itself when the transfer ends.
+                self.set_page_u32(side, base + dma::CNT, cnt & !dma::ENABLE);
+            }
+            if dma::irq(cnt) {
+                self.raise(side, irq::DMA0 << channel);
+            }
+            break;
         }
 
         self.side = saved;

@@ -13,6 +13,7 @@ use tendy_arm::Bus as _;
 use tendy_core::Machine;
 use tendy_nds::Nds;
 use tendy_nds::bus::Side;
+use tendy_nds::dma;
 use tendy_nds::gpu::ThreeD;
 use tendy_nds::irq;
 
@@ -360,4 +361,88 @@ fn the_geometry_irq_is_requested_again_after_an_acknowledge_while_the_condition_
         nds.bus().irq_flags(Side::Arm9) & irq::GEOMETRY,
         irq::GEOMETRY
     );
+}
+
+/// A DMA channel in geometry-FIFO mode (`mode 7`): `GXSTAT` bit 25 is a request, not an event, so
+/// a channel enabled while the FIFO has room moves at once and finishes with its interrupt. The
+/// FRAMEWORK's submit loop relies on it: it queues a block to the FIFO and waits for DMA3's IRQ.
+#[test]
+fn a_geometry_fifo_dma_starts_when_the_fifo_has_room() {
+    const IO: u32 = 0x0400_0000;
+    let mut nds = Nds::new(common::image(&[common::SPIN], &[common::SPIN])).unwrap();
+    nds.bus().set_side(Side::Arm9);
+    // One word to the FIFO, pumped, so the FIFO's "less than half full" request is up as it is
+    // after the first frame.
+    nds.bus().write32(IO + 0x400, 0x41);
+    nds.bus().write32(IO + 0x400, 0x41);
+    nds.bus().gpu_mut().pump_3d();
+    assert_ne!(nds.bus().read32(IO + 0x600) & (1 << 25), 0);
+    for i in 0..4 {
+        nds.bus().write32(0x0200_0000 + i * 4, 0x41); // packed END_VTXS
+    }
+    nds.bus().write32(IO + 0xD4, 0x0200_0000); // DMA3SAD
+    nds.bus().write32(IO + 0xD8, IO + 0x400); // DMA3DAD: the geometry FIFO
+    let cnt = dma::ENABLE
+        | (7 << dma::MODE_SHIFT)
+        | (2 << dma::DEST_SHIFT)
+        | dma::WORD_UNITS
+        | dma::IRQ
+        | 4;
+    nds.bus().write32(IO + 0xDC, cnt);
+    assert_eq!(
+        nds.bus().irq_flags(Side::Arm9) & (irq::DMA0 << 3),
+        irq::DMA0 << 3,
+        "the channel finished and asked for its interrupt"
+    );
+    assert_eq!(
+        nds.bus().read32(IO + 0xDC) & dma::ENABLE,
+        0,
+        "and cleared its enable bit"
+    );
+}
+
+/// One geometry-FIFO request moves 112 words, no more: the rest stays in the channel (enable still
+/// set, no interrupt) until the FIFO asks again as it drains.
+#[test]
+fn a_geometry_fifo_dma_moves_112_words_per_request() {
+    const IO: u32 = 0x0400_0000;
+    let mut nds = Nds::new(common::image(&[common::SPIN], &[common::SPIN])).unwrap();
+    nds.bus().set_side(Side::Arm9);
+    nds.bus().write32(IO + 0x400, 0x41);
+    nds.bus().write32(IO + 0x400, 0x41);
+    nds.bus().gpu_mut().pump_3d();
+    for i in 0..300 {
+        nds.bus().write32(0x0200_0000 + i * 4, 0x41);
+    }
+    nds.bus().write32(IO + 0xD4, 0x0200_0000);
+    nds.bus().write32(IO + 0xD8, IO + 0x400);
+    let cnt = dma::ENABLE
+        | (7 << dma::MODE_SHIFT)
+        | (2 << dma::DEST_SHIFT)
+        | dma::WORD_UNITS
+        | dma::IRQ
+        | 300;
+    nds.bus().write32(IO + 0xDC, cnt);
+    assert_eq!(
+        nds.bus().irq_flags(Side::Arm9) & (irq::DMA0 << 3),
+        0,
+        "300 words are more than one request carries"
+    );
+    assert_eq!(
+        nds.bus().read32(IO + 0xDC) & dma::ENABLE,
+        dma::ENABLE,
+        "the channel keeps its remaining words"
+    );
+
+    // The FIFO drains as the machine runs; once under half full the channel is asked again and
+    // the trailing words go too.
+    for _ in 0..64 {
+        nds.debug_step();
+    }
+    assert_eq!(
+        nds.bus().irq_flags(Side::Arm9) & (irq::DMA0 << 3),
+        irq::DMA0 << 3,
+        "the remaining words finished"
+    );
+    assert_eq!(nds.bus().read32(IO + 0xDC) & dma::ENABLE, 0);
 }

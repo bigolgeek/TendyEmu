@@ -464,23 +464,43 @@ mod tests {
     #[test]
     fn a_firmware_flash_write_needs_the_latch_and_reads_back() {
         let mut spi = Spi::new();
-        assert_eq!(flash_status(&mut spi), 0x00, "the chip starts with WEL clear");
+        assert_eq!(
+            flash_status(&mut spi),
+            0x00,
+            "the chip starts with WEL clear"
+        );
 
         // GBATEK: without WREN the latch is clear, so the chip ignores the page write.
         flash_seq(&mut spi, &[0x0A, 0x00, 0x00, 0x10, 0x5A]);
-        assert_eq!(flash_read(&mut spi, 0x10), 0x00, "a write without WREN is ignored");
+        assert_eq!(
+            flash_read(&mut spi, 0x10),
+            0x00,
+            "a write without WREN is ignored"
+        );
 
         // WREN sets the latch and RDSR shows it: WEL (bit 1) set, WIP (bit 0) clear.
         flash_seq(&mut spi, &[0x06]);
         assert_eq!(flash_status(&mut spi), 0x02, "WREN sets WEL");
         flash_seq(&mut spi, &[0x0A, 0x00, 0x00, 0x10, 0x5A]);
-        assert_eq!(flash_read(&mut spi, 0x10), 0x5A, "with WREN the page write lands");
-        assert_eq!(flash_status(&mut spi), 0x00, "the deselect after the write clears WEL");
+        assert_eq!(
+            flash_read(&mut spi, 0x10),
+            0x5A,
+            "with WREN the page write lands"
+        );
+        assert_eq!(
+            flash_status(&mut spi),
+            0x00,
+            "the deselect after the write clears WEL"
+        );
 
         // The 24-bit address wraps inside the image: the DS flash decodes A0-A16 only.
         flash_seq(&mut spi, &[0x06]);
         flash_seq(&mut spi, &[0x0A, 0xFF, 0xFC, 0x10, 0x77]);
-        assert_eq!(flash_read(&mut spi, 0x1_FC10), 0x77, "0xFFFC10 lands at 0x1FC10");
+        assert_eq!(
+            flash_read(&mut spi, 0x1_FC10),
+            0x77,
+            "0xFFFC10 lands at 0x1FC10"
+        );
 
         // 0x02 programs and 0x20 erases its 4 KiB sector; both need and clear the latch.
         flash_seq(&mut spi, &[0x06]);
