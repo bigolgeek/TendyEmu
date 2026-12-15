@@ -34,6 +34,7 @@ pub mod rtc;
 pub mod save;
 pub mod spi;
 pub mod spu;
+pub mod math;
 pub mod timers;
 
 pub use boot::{LOADED_HEADER, Nds};
