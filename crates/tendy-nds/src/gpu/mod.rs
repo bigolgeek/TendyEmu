@@ -672,6 +672,13 @@ impl Gpu {
         self.three_d.pending()
     }
 
+    /// True while `GXSTAT`'s IRQ condition holds. It is a level, not an event: the request stays
+    /// asserted until the game changes `GXSTAT` or the queue state, across an `IF` acknowledge.
+    #[inline]
+    pub fn geometry_irq(&self) -> bool {
+        self.three_d.irq()
+    }
+
     /// V-Blank: the geometry engine's finished frame becomes the one the rasterizer draws.
     pub fn swap_3d(&mut self) {
         self.three_d.swap_buffers();
