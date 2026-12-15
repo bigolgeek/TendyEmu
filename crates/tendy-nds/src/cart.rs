@@ -131,7 +131,9 @@ impl Cart {
     /// A cartridge holding `image`, with its save chip taken from the table: the four bytes at
     /// `$0C` are the game code.
     pub fn new(image: Vec<u8>) -> Cart {
-        let rom_code = u32::from_be_bytes([
+        // Little-endian, as the vendored table keys game codes: the four header bytes become
+        // the low byte first (`save::lookup`).
+        let rom_code = u32::from_le_bytes([
             image.get(0x0C).copied().unwrap_or(0),
             image.get(0x0D).copied().unwrap_or(0),
             image.get(0x0E).copied().unwrap_or(0),
@@ -811,12 +813,12 @@ mod tests {
     #[test]
     fn a_flash_probe_answers_for_an_infrared_cartridge() {
         let mut cart = Cart::empty();
-        cart.rom_code = u32::from_be_bytes(*b"IRAI");
+        cart.rom_code = u32::from_le_bytes(*b"IRAI");
         cart.set_chip(Chip::Flash512K, false);
         let replies = save_sequence(&mut cart, &[0x08, 0x00, 0x00, 0x00]);
         assert_eq!(
             replies[3], 0xAA,
-            "the last character of the code is the IR flag"
+            "the first character of the code is the IR flag"
         );
     }
 
