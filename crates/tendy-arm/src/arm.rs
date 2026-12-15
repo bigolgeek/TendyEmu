@@ -737,10 +737,12 @@ impl Cpu {
                 if list & (1 << register) == 0 {
                     continue;
                 }
-                let value = if register == rn {
-                    base_value
-                } else if user {
+                // The user bank selects the register for every name in the list, the base register too:
+                // `STMDB sp, {sp, lr}^` is how an exception handler parks the interrupted SP.
+                let value = if user {
                     self.read_user_reg(register)
+                } else if register == rn {
+                    base_value
                 } else {
                     self.reg_late(register)
                 };

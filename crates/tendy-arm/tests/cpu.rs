@@ -3,7 +3,9 @@
 //!
 //! Every program here is hand-assembled from GBATEK's encodings; no firmware or ROM is involved.
 
-use tendy_arm::cpu::{FLAG_Q, FLAG_Z, MODE_ABT, MODE_UND, MODE_USR, VECTOR_ABT, VECTOR_UND};
+use tendy_arm::cpu::{
+    FLAG_Q, FLAG_Z, MODE_ABT, MODE_IRQ, MODE_SYS, MODE_UND, MODE_USR, VECTOR_ABT, VECTOR_UND,
+};
 use tendy_arm::{Bus, Cpu};
 
 /// 64 KiB of flat RAM, enough for code and data in every test below.
@@ -475,4 +477,26 @@ fn user_mode_msr_can_clear_the_q_flag() {
     );
     assert_eq!(cpu.cpsr & FLAG_Q, 0, "Q is cleared through the flags byte");
     assert_eq!(cpu.cpsr & FLAG_Z, 0, "Z too");
+}
+
+#[test]
+fn an_stm_with_the_user_bank_bit_stores_the_user_stack_pointer() {
+    // `STMDB sp, {sp, lr}^` in IRQ mode: the whole register list names the user bank, base register
+    // included (GBATEK `LDM/STM`: "If S=1 and R15 is not in the list, the User bank registers are
+    // transferred"). An exception handler uses this to park the interrupted SP and LR.
+    let mut bus = Ram::new();
+    bus.write32(0x1000, 0xE94D_6000);
+    let mut cpu = Cpu::arm946e();
+    cpu.r[15] = 0x1000;
+    cpu.write_cpsr_fields(MODE_IRQ | 0x80 | 0x40, 0x1F | 0x80 | 0x40);
+    cpu.bank_sp_lr[Cpu::bank_of(MODE_SYS)] = [0x1800, 0x1234];
+    cpu.r[13] = 0x2000;
+    cpu.step(&mut bus);
+    assert_eq!(
+        bus.read32(0x1FF8),
+        0x1800,
+        "the user SP is stored, not the IRQ mode's own SP"
+    );
+    assert_eq!(bus.read32(0x1FFC), 0x1234, "and the user LR");
+    assert_eq!(cpu.r[13], 0x2000, "W=0: the IRQ SP is not written back");
 }
