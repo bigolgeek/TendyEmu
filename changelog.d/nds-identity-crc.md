@@ -1,0 +1,1 @@
+Nintendo DS: a game runs at full speed in the app again. Every settings read was hashing the whole cartridge image to find the game's own overrides, and four settings are read each frame, so a full-size 32 MiB cartridge spent about a quarter of a second per frame on it; the checksum is now taken once when the cartridge is loaded.
