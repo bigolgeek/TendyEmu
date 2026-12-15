@@ -97,6 +97,31 @@ fn a_cartridge_identity_and_an_unverified_header_come_from_the_file() {
     assert!(!machine.header().signature());
 }
 
+/// The app looks a machine's identity up several times a frame (per-game settings are keyed by
+/// its CRC), so a cartridge must not be hashed again on every call: one pass at boot, then the
+/// answer from memory. Hashing a 128 MiB image per call made the app run at 0.4 frames a second.
+#[test]
+fn a_cartridge_identity_is_not_rehashed_on_every_call() {
+    use std::time::{Duration, Instant};
+    const PAD: usize = 64 * 1024 * 1024;
+    const CALLS: usize = 64;
+    let mut image = image(&ARM9_MARKER, &ARM7_MARKER);
+    image.resize(PAD, 0);
+    let machine = Nds::new(image.clone()).unwrap();
+    let expected = crc32(&image);
+    let started = Instant::now();
+    let mut last = 0;
+    for _ in 0..CALLS {
+        last = machine.cart_identity().crc32;
+    }
+    let elapsed = started.elapsed();
+    assert_eq!(last, expected);
+    assert!(
+        elapsed < Duration::from_millis(500),
+        "{CALLS} identity calls over a 64 MiB image took {elapsed:?}: the image is hashed again"
+    );
+}
+
 #[test]
 fn reset_reboots_from_the_cartridge() {
     let image = image(&ARM9_MARKER, &ARM7_MARKER);
