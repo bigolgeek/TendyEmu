@@ -1,4 +1,5 @@
-//! The DS's HLE BIOS, slice A: the IRQ entry, the waiting calls and the maths and copy calls.
+//! The DS's HLE BIOS, slice A: the IRQ entry, the waiting calls, the maths and copy calls and the
+//! ARM7's sound tables.
 //!
 //! A DS in this core has no BIOS ROM — the owner's images are only ever read in DSi mode — so what
 //! the hardware BIOS does for a title has to come from here:
@@ -25,6 +26,7 @@
 //! Cycle figures are rough: GBATEK gives none for the DS BIOS. `UNVERIFIED:` against a real BIOS
 //! timing probe, which no test here can make.
 
+use crate::bios_tables;
 use crate::bus::{Bus, IME, IO_BASE, Side};
 use tendy_arm::Bus as _;
 use tendy_arm::Cpu;
@@ -172,6 +174,11 @@ pub fn call(bus: &mut Bus, cpu: &mut Cpu, comment: u32) -> u32 {
             cpu.r[0] = 0;
             30
         }
+        // The ARM7's sound lookup tables: an indexed unsigned load from the BIOS's own data
+        // (GBATEK, *BIOS Misc Functions*). The ARM9 has no such calls.
+        0x1A if bus.side() == Side::Arm7 => table_call(cpu, &bios_tables::SINE),
+        0x1B if bus.side() == Side::Arm7 => table_call(cpu, &bios_tables::PITCH),
+        0x1C if bus.side() == Side::Arm7 => table_call(cpu, &bios_tables::VOLUME),
         INTERNAL_WAIT => intr_wait_step(bus, cpu, comment),
         _ => unimplemented_call(cpu, comment),
     };
@@ -393,4 +400,16 @@ fn sound_bias(bus: &mut Bus, cpu: &mut Cpu) -> u32 {
     // Each step is a delay loop of `r1` turns (four cycles, as in `WaitByLoop`) plus a little work.
     let per_step = 4u64 * u64::from(cpu.r[1]) + 10;
     (u64::from(steps) * per_step).min(0x10_0000) as u32 + 20
+}
+
+/// `1Ah` GetSineTable, `1Bh` GetPitchTable, `1Ch` GetVolumeTable (ARM7 only): the index in `r0`
+/// picks an unsigned entry of the sound table and the entry is the result, zero-extended; the
+/// hardware does a plain indexed load from its own data (GBATEK, *BIOS Misc Functions*). An index
+/// past the table answers zero.
+fn table_call<T: Copy + Into<u32>>(cpu: &mut Cpu, table: &[T]) -> u32 {
+    cpu.r[0] = table
+        .get(cpu.r[0] as usize)
+        .copied()
+        .map_or(0u32, Into::into);
+    20
 }

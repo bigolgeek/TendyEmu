@@ -356,6 +356,53 @@ fn sound_bias_moves_the_level_to_zero_or_200() {
     );
 }
 
+/// GetSineTable, GetPitchTable and GetVolumeTable (ARM7 only): the entry each table starts with,
+/// the entry at the end of its range that GBATEK gives (0000h..7FF5h, 0000h..FF8Ah, 00h..7Fh), and
+/// an index one past a table answering zero.
+#[test]
+fn the_arm7_sound_tables_answer_their_first_and_last_entries() {
+    let mut asm = ArmAsm::new();
+    asm.ldr_lit(5, SCRATCH + 0x800);
+    let ask = |asm: &mut ArmAsm, number: u32, index: u32, slot: u32| {
+        asm.ldr_lit(0, index);
+        asm.word(swi(number));
+        asm.str(0, 5, slot);
+    };
+    ask(&mut asm, 0x1A, 0, 0);
+    ask(&mut asm, 0x1A, 0x3F, 4);
+    ask(&mut asm, 0x1A, 0x40, 8);
+    ask(&mut asm, 0x1B, 0, 12);
+    ask(&mut asm, 0x1B, 0x2FF, 16);
+    ask(&mut asm, 0x1C, 0, 20);
+    ask(&mut asm, 0x1C, 0x2D3, 24);
+    ask(&mut asm, 0x1C, 0x2D4, 28);
+    asm.label("spin");
+    asm.b("spin");
+    let machine = run_arm7(asm.finish());
+
+    assert_eq!(ram(&machine, 0x1800), 0x0000, "GetSineTable(0)");
+    assert_eq!(ram(&machine, 0x1804), 0x7FF5, "GetSineTable($3F)");
+    assert_eq!(
+        ram(&machine, 0x1808),
+        0,
+        "GetSineTable($40): past the table"
+    );
+    assert_eq!(ram(&machine, 0x180C), 0x0000, "GetPitchTable(0)");
+    assert_eq!(ram(&machine, 0x1810), 0xFF8A, "GetPitchTable($2FF)");
+    assert_eq!(ram(&machine, 0x1814), 0x0000, "GetVolumeTable(0)");
+    assert_eq!(ram(&machine, 0x1818), 0x7F, "GetVolumeTable($2D3)");
+    assert_eq!(
+        ram(&machine, 0x181C),
+        0,
+        "GetVolumeTable($2D4): past the table"
+    );
+    assert_eq!(
+        machine.arm7().swi,
+        None,
+        "the sound tables are written calls: nothing stalled"
+    );
+}
+
 /// The IRQ handler a libnds title installs for the waiting calls: OR request bit 0 into the BIOS
 /// interrupt flags at `flags`, acknowledge it in `IF`, return.
 fn flag_handler(flags: u32) -> Vec<u32> {
