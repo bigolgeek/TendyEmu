@@ -90,7 +90,8 @@ pub struct Gpu {
     palette: Box<[u8]>,
     /// Both engines' OAM: 128 objects of eight bytes each, Engine A first.
     oam: Box<[u8]>,
-    /// `DISPSTAT`'s written half, per engine: the interrupt enables and the match value.
+    /// `DISPSTAT`'s written half, per CPU (the ARM9's, then the ARM7's): the interrupt enables
+    /// and the match value. Each CPU reads and writes its own at `$04000004`.
     disp_stat: [u16; 2],
     /// The line the raster is on, 0 to 262.
     vcount: u16,
@@ -141,6 +142,22 @@ impl Gpu {
     /// running. Lines past 191 are V-Blank and draw nothing.
     pub fn set_vcount(&mut self, line: u16) {
         self.vcount = line;
+    }
+
+    /// One CPU's `DISPSTAT`: the interrupt enables (bits 3 to 5) and the V-Counter match value
+    /// (bits 8 to 15 and bit 7 as the ninth bit).
+    pub fn disp_stat(&self, side: Side) -> u16 {
+        self.disp_stat[side.index()]
+    }
+
+    /// `DISPSTAT`'s live flag bits for one CPU's written half: bit 0 is V-Blank's level, bit 2
+    /// the V-Counter match. LYC is nine bits, the high byte and bit 7 as bit 8 (GBATEK, *DS
+    /// Video*).
+    fn disp_stat_flags(&self, stored: u16) -> u16 {
+        let vblank = (self.vcount >= SCREEN_HEIGHT as u16) as u16;
+        let lyc = (stored >> 8) | ((stored & 0x80) << 1);
+        let match_flag = (self.vcount == lyc) as u16;
+        vblank | match_flag << 2
     }
 
     /// Draws one visible line of both engines, and captures it when a capture is running.
@@ -334,6 +351,17 @@ impl Gpu {
             }
             return true;
         }
+        // `DISPSTAT`: one register per CPU, at `$04000004` in its own page. Engine B has none of
+        // its own (GBATEK, *DS Video*: "without separate Engine B Ports"). Writable bits: the
+        // interrupt enables and the V-Counter match value.
+        if offset == DISPSTAT || offset == DISPSTAT + 1 {
+            let shift = 8 * (offset - DISPSTAT) as u16;
+            let mask = (0xFFu16 << shift) & 0xFFB8;
+            let at = side.index();
+            self.disp_stat[at] =
+                (self.disp_stat[at] & !mask) | ((u16::from(value) << shift) & mask);
+            return true;
+        }
         // The capture register belongs to Engine A and only the ARM9 reaches it.
         if (DISPACAP_START..DISPACAP_START + 4).contains(&offset) && side == Side::Arm9 {
             let shift = 8 * (offset - DISPACAP_START) as u32;
@@ -467,12 +495,6 @@ impl Gpu {
         let value16 = u16::from(value) << shift;
         let mask16 = 0xFFu16 << shift;
         match reg & !1 {
-            // DISPSTAT's writable bits: the interrupt enables and the VCOUNT match value.
-            0x04 => {
-                let mask = mask16 & 0xFFB8;
-                let at = engine;
-                self.disp_stat[at] = (self.disp_stat[at] & !mask) | (value16 & mask);
-            }
             0x08 => two_d.write_bg_cnt(0, mask16, value16),
             0x0A => two_d.write_bg_cnt(1, mask16, value16),
             0x0C => two_d.write_bg_cnt(2, mask16, value16),
@@ -526,33 +548,22 @@ impl Gpu {
 
     /// The GPU registers that are computed rather than stored.
     pub fn read_io8(&self, side: Side, offset: usize) -> Option<u8> {
+        if offset == VCOUNT || offset == VCOUNT + 1 {
+            return Some((self.vcount >> (8 * (offset - VCOUNT))) as u8);
+        }
+        if offset == DISPSTAT || offset == DISPSTAT + 1 {
+            let stored = self.disp_stat[side.index()];
+            let flags = self.disp_stat_flags(stored);
+            return Some(((stored & !0x7 | flags) >> (8 * (offset - DISPSTAT))) as u8);
+        }
         if side == Side::Arm9 {
             // The geometry engine's status and results, which change as commands run.
             if let Some(value) = self.three_d.read_byte(offset) {
                 return Some(value);
             }
-            if offset == VCOUNT || offset == VCOUNT + 1 {
-                return Some((self.vcount >> (8 * (offset - VCOUNT))) as u8);
-            }
             // `DISP3DCNT` reads back what the renderer kept, its error bits already cleared.
             if (DISP3DCNT..DISP3DCNT + 2).contains(&offset) {
                 return Some((self.raster.disp3d_cnt() >> (8 * (offset - DISP3DCNT))) as u8);
-            }
-            if offset == DISPSTAT || offset == DISPSTAT + 1 {
-                let engine = 0;
-                let stored = self.disp_stat[engine];
-                // Bit 0 is V-Blank, bit 2 says the raster matches the value in the high byte.
-                let vblank = (self.vcount >= SCREEN_HEIGHT as u16) as u16;
-                let match_flag = ((self.vcount & 0xFF) == (stored >> 8)) as u16;
-                let flags = vblank | match_flag << 2;
-                return Some(((stored & !0x7 | flags) >> (8 * (offset - DISPSTAT))) as u8);
-            }
-            if (0x1004..0x1006).contains(&offset) {
-                let stored = self.disp_stat[1] & !0x7;
-                let vblank = (self.vcount >= SCREEN_HEIGHT as u16) as u16;
-                let match_flag = ((self.vcount & 0xFF) == (stored >> 8)) as u16;
-                let flags = vblank | match_flag << 2;
-                return Some(((stored | flags) >> (8 * (offset - 0x1004))) as u8);
             }
         }
         // `VRAMSTAT`, which the ARM7 reads where the ARM9 writes `VRAMCNT_A`: bit 0 is bank C

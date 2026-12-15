@@ -38,17 +38,21 @@ const ARM9_DMA: [u32; 15] = [
 
 /// ARM9: clear the interrupt mask, enable the V-Blank interrupt and wait for it.
 #[rustfmt::skip]
-const ARM9_IRQ: [u32; 10] = [
+const ARM9_IRQ: [u32; 14] = [
     0xE321_F013,            // msr cpsr_c, #$13: supervisor mode, IRQs open
-    ldr_pc(1, 1, 8),        // r1 = IME
+    ldr_pc(1, 1, 11),       // r1 = IME
     mov(0, 1),
     0xE1C1_00B0,            // strh r0, [r1]
-    ldr_pc(2, 4, 9),        // r2 = IE
+    ldr_pc(2, 4, 12),       // r2 = IE
     mov(0, 1),              // bit 0: V-Blank
     str(0, 2),
+    ldr_pc(2, 7, 13),       // r2 = DISPSTAT
+    mov(0, 8),              // bit 3: the V-Blank request enabled
+    0xE1C2_00B0,            // strh r0, [r2]
     SPIN,
     0x0400_0208,
     0x0400_0210,
+    0x0400_0004,
 ];
 
 /// ARM9: start timer 0 with a reload of `$FF00`, its overflow interrupt on, and spin.

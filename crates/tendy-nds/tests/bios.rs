@@ -17,6 +17,11 @@ const fn msr_cpsr_c(imm: u32) -> u32 {
     0xE321_F000 | imm
 }
 
+/// `strh rt, [rn]`.
+const fn strh(rt: u32, rn: u32) -> u32 {
+    0xE1C0_00B0 | (rn << 16) | (rt << 12)
+}
+
 /// The ARM9's set-up: high vectors on (control register bit 13, which is what puts the IRQ vector
 /// at `$FFFF0018`; libnds does the same), then `r0 = $0B000000 | $0A` (DTCM base `$0B000000`, size
 /// field 5, so 16 KiB) written to the DTCM region register.
@@ -85,6 +90,9 @@ fn irq_program_then(
     asm.str(1, 2, 0); // IME = 1
     asm.ldr_lit(2, 0x0400_0210);
     asm.str(1, 2, 0); // IE = request bit 0
+    asm.ldr_lit(2, 0x0400_0004);
+    asm.ldr_lit(1, 0x0008);
+    asm.word(strh(1, 2)); // DISPSTAT: V-Blank IRQ enabled, as a title enables it
     asm.word(msr_cpsr_c(0xD2)); // IRQ mode, interrupts masked
     asm.ldr_lit(13, sp_irq);
     asm.word(msr_cpsr_c(0x13)); // Supervisor, interrupts open
