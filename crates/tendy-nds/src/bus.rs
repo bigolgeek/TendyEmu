@@ -24,6 +24,7 @@
 //! written.
 
 use tendy_arm::Bus as ArmBus;
+use tendy_core::Buttons;
 
 use crate::cart::{self, Cart};
 use crate::debug_text::{self, DebugText};
@@ -85,6 +86,8 @@ pub const IF: usize = 0x214;
 pub const IME: usize = 0x208;
 /// `KEYINPUT`'s offset: the ten buttons, bits 0-9, 0 = held down (GBATEK, *DS Keypad*).
 pub const KEYINPUT: usize = 0x130;
+/// `KEYCNT`'s offset: the keypad interrupt mask and enable, on each CPU's own page.
+pub const KEYCNT: usize = 0x132;
 /// `EXTKEYIN`'s offset: X/Y, the pen and the hinge, wired to the ARM7 alone.
 pub const EXTKEYIN: usize = 0x136;
 
@@ -174,6 +177,9 @@ pub struct Bus {
     rtc: Rtc,
     /// The sound unit: sixteen channels, the mixers and the two capture units.
     spu: Spu,
+    /// The pad the front end last sent: `KEYINPUT` on both CPUs and the ARM7's `EXTKEYIN` are
+    /// computed from it and the touch state (GBATEK, *DS Keypad*).
+    buttons: Buttons,
     /// Set by a write to the ARM7's `HALTCNT`; cleared when the core takes it.
     halt_request: bool,
     /// The ARM9's clock cycles since the machine started, for the debug clock port.
@@ -228,6 +234,7 @@ impl Bus {
             spi: Spi::new(),
             rtc: Rtc::new(),
             spu: Spu::new(),
+            buttons: Buttons::NONE,
             halt_request: false,
             cycles: 0,
             sound_odd: 0,
@@ -274,6 +281,77 @@ impl Bus {
 
     pub fn spi(&self) -> &Spi {
         &self.spi
+    }
+
+    /// Set the pad the way the front end does. The ten buttons feed both CPUs' `KEYINPUT` and
+    /// the ARM7's `EXTKEYIN`; X and Y appear in `EXTKEYIN` alone. Each CPU's enabled `KEYCNT`
+    /// is compared against the new state.
+    pub fn set_buttons(&mut self, buttons: Buttons) {
+        self.buttons = buttons;
+        for side in Side::BOTH {
+            self.keypad_irq(side);
+        }
+    }
+
+    /// `KEYINPUT`: the ten buttons in bits 0-9, 0 = held down, and the six bits above them read 1
+    /// (GBATEK, *DS Keypad*: A, B, Select, Start, Right, Left, Up, Down, R, L).
+    fn keyinput(&self) -> u16 {
+        let mut value = 0x03FFu16;
+        for (bit, button) in [
+            (0, Buttons::A),
+            (1, Buttons::B),
+            (2, Buttons::SELECT),
+            (3, Buttons::START),
+            (4, Buttons::RIGHT),
+            (5, Buttons::LEFT),
+            (6, Buttons::UP),
+            (7, Buttons::DOWN),
+            (8, Buttons::R),
+            (9, Buttons::L),
+        ] {
+            if self.buttons.0 & button.0 != 0 {
+                value &= !(1 << bit);
+            }
+        }
+        value
+    }
+
+    /// `EXTKEYIN`: X in bit 0 and Y in bit 1, the debug button always 1 in bit 3, the pen in bit 6
+    /// (0 while the screen is touched) and the hinge in bit 7 (0 while open) — GBATEK, *DS Keypad*.
+    fn extkeyin(&self) -> u16 {
+        let mut value = 0x007Fu16;
+        if self.buttons.0 & Buttons::X.0 != 0 {
+            value &= !1;
+        }
+        if self.buttons.0 & Buttons::Y.0 != 0 {
+            value &= !2;
+        }
+        // The touch ADC's idle pair is `(0x000, 0xFFF)`; any other pair is a pen on the screen.
+        if self.spi.touch() != (0x000, 0xFFF) {
+            value &= !(1 << 6);
+        }
+        value
+    }
+
+    /// Raise `side`'s keypad request when its `KEYCNT` condition is met: bits 0-9 select the keys,
+    /// bit 14 enables the request and bit 15 picks all-of over any-of (GBATEK, *DS Keypad*). The
+    /// compare is against the pressed state, since `KEYINPUT` is active low; an empty mask selects
+    /// nothing.
+    fn keypad_irq(&mut self, side: Side) {
+        let control = self.page_u16(side, KEYCNT) & 0xC3FF;
+        let selected = control & 0x03FF;
+        if control & 0x4000 == 0 || selected == 0 {
+            return;
+        }
+        let pressed = !self.keyinput() & 0x03FF;
+        let matched = if control & 0x8000 != 0 {
+            selected & pressed == selected
+        } else {
+            selected & pressed != 0
+        };
+        if matched {
+            self.raise(side, irq::KEYPAD);
+        }
     }
 
     /// The clock chip, whose time comes from the host.
@@ -618,13 +696,17 @@ impl Bus {
         if Timers::owns(offset) {
             return self.timers[self.side.index()].read8(offset);
         }
-        // The keypad is never held down: bits set are released. A page zero would say every
-        // button is down, and the titles' L+R+Start+Select soft-reset check acts on it.
+        // The keypad: released keys read as 1, so a zeroed page would say every button is down
+        // and a title's L+R+Start+Select soft-reset check acts on it.
+        if (KEYCNT..KEYCNT + 2).contains(&offset) {
+            let value = self.page_u16(self.side, KEYCNT) & 0xC3FF;
+            return (value >> (8 * (offset & 1))) as u8;
+        }
         if (KEYINPUT..KEYINPUT + 2).contains(&offset) {
-            return (0x03FFu16 >> (8 * (offset & 1))) as u8;
+            return (self.keyinput() >> (8 * (offset & 1))) as u8;
         }
         if self.side == Side::Arm7 && (EXTKEYIN..EXTKEYIN + 2).contains(&offset) {
-            return (0x007Fu16 >> (8 * (offset & 1))) as u8;
+            return (self.extkeyin() >> (8 * (offset & 1))) as u8;
         }
         self.page(self.side)[offset]
     }
@@ -804,6 +886,9 @@ impl Bus {
         // left alone.
         } else if (IF..IF + 4).contains(&offset) {
             self.page_mut(side)[offset] &= !value;
+        } else if (KEYCNT..KEYCNT + 2).contains(&offset) {
+            self.page_mut(side)[offset] = value;
+            self.keypad_irq(side);
         } else if dma::owns(offset) {
             let channel = dma::channel(offset);
             let cnt_at = dma::BASE + channel * dma::STRIDE + dma::CNT;
