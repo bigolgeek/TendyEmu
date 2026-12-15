@@ -314,8 +314,18 @@ impl Nds {
         // per cycle of a whole frame and the ARM7's `arm9 / 2` budget below would round to
         // zero, freezing it. Run the halt in slices instead: each cycle is still a step, so
         // the core watches for its interrupt every cycle, and the ARM7 gets its half.
-        while arm9 < HALT_SLICE && self.cpu9.halted {
-            arm9 += self.cpu9.step(&mut self.bus);
+        //
+        // Nothing the core can see changes inside a slice: the bus is not ticked and no other
+        // CPU runs between these steps. A halted core that is staying halted (no request in
+        // `IE & IF`) therefore takes the same one-cycle step for the rest of the slice; charge
+        // the slice at once. A request already up falls through to the real steps, which
+        // unhalt the core and take the interrupt.
+        if arm9 < HALT_SLICE && self.cpu9.halted && !self.bus.irq_requested(Side::Arm9) {
+            arm9 = HALT_SLICE;
+        } else {
+            while arm9 < HALT_SLICE && self.cpu9.halted {
+                arm9 += self.cpu9.step(&mut self.bus);
+            }
         }
         self.bus.tick(Side::Arm9, arm9);
 
@@ -342,7 +352,15 @@ impl Nds {
         // The ARM7 runs the same wall clock at half the rate.
         self.bus.set_side(Side::Arm7);
         let mut arm7 = 0;
-        while arm7 < arm9 / 2 {
+        let arm7_cycles = arm9 / 2;
+        while arm7 < arm7_cycles {
+            // The same idle step as the ARM9 above: a halted ARM7 that is staying halted
+            // charges one cycle a step, and nothing changes inside this loop, so the rest of
+            // its cycles are that step repeated.
+            if self.cpu7.halted && !self.bus.irq_requested(Side::Arm7) {
+                arm7 = arm7_cycles;
+                break;
+            }
             arm7 += self.cpu7.step(&mut self.bus);
         }
         if arm7 > 0 {
