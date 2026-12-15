@@ -1,3 +1,7 @@
+// Ported from melonDS (BSD-2-Clause), commit 068ef39083b4983819ee4ee25c748ff4be59f049; upstream path freebios/src/.
+//
+// Upstream notice (freebios/src/bios_common.s and freebios/drastic_bios_readme.txt at that commit):
+//
 // Copyright (c) 2013, Gilead Kutnick
 //
 // Redistribution and use in source and binary forms, with or without modification, are

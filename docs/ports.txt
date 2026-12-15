@@ -114,6 +114,9 @@ crates/tendy-nds/src/dsi/aes.rs | ported | NooDS | GPL-3.0-or-later | 4cb1439c33
 # The DSi SD/MMC controller (DS.S11): the card slot and the onboard eMMC, 16- and 32-bit FIFOs,
 # command/response engine over the NAND image and an optional SD card image.
 crates/tendy-nds/src/dsi/sd.rs | ported | NooDS | GPL-3.0-or-later | 4cb1439c330248b26cdf5f8dbcfa4e5ac53dcda0 | src/core/memory/
+# The ARM7 BIOS's three sound lookup tables (SWI 1Ah/1Bh/1Ch) from melonDS's standalone freebios,
+# a separate BSD-2-Clause work of its own (M25 DS).
+crates/tendy-nds/src/bios_tables.rs | ported | melonDS | BSD-2-Clause | 068ef39083b4983819ee4ee25c748ff4be59f049 | freebios/src/
 # The per-game save-chip table, vendored as data rather than code: one row per game code, ROM size
 # and save type, with the MIT notice the table was relicensed under (DS.S4).
 crates/tendy-nds/data | vendored | SkyEmu | MIT | e339dc73ef72f2a941c2d75b288ef90c47ecbcbf | src/nds_rom_database.h
