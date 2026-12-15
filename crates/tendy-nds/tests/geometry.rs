@@ -142,6 +142,18 @@ fn packed_commands_run_from_one_word() {
     assert_eq!(gx_stat(&engine) & (1 << 13), 1 << 13);
 }
 
+/// `END_VTXS` has no parameters (GBATEK, *DS 3D Geometry Commands*: `4000504h 41h - 1 END_VTXS`).
+/// Packed into one FIFO word before another command, it must not swallow that command as its
+/// parameter: a swallowed `MTX_PUSH` leaves the projection stack bit clear, and a swallowed
+/// `SWAP_BUFFERS` or a swallowed vertex parameter desyncs the whole queue.
+#[test]
+fn end_vtxs_takes_no_parameter_in_a_packed_fifo_word() {
+    let mut engine = ThreeD::new();
+    engine.write_fifo(0x0000_1141); // END_VTXS, then MTX_PUSH
+    engine.pump();
+    assert_eq!(gx_stat(&engine) & (1 << 13), 1 << 13);
+}
+
 /// A triangle through a projection that doubles x lands on hand-computed viewport points, and only
 /// `SWAP_BUFFERS` publishes it.
 #[test]
