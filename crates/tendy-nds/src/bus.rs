@@ -149,10 +149,10 @@ fn put_bytes(buffer: &mut [u8], index: usize, width: u32, value: u32) {
 
 /// A VRAM read of `width` bytes through the bank mapping: two mappings can overlap one address,
 /// in which case their bytes are ORed together.
-fn vram_read(gpu: &Gpu, addr: u32, width: u32) -> u32 {
+fn vram_read(gpu: &Gpu, addr: u32, width: u32, arm7: bool) -> u32 {
     let mut value = 0;
     for offset in 0..width {
-        value |= u32::from(gpu.vram.read8(addr.wrapping_add(offset), false)) << (8 * offset);
+        value |= u32::from(gpu.vram.read8(addr.wrapping_add(offset), arm7)) << (8 * offset);
     }
     value
 }
@@ -565,11 +565,11 @@ impl Bus {
         }
         if (0x0600_0000..0x0700_0000).contains(&addr) {
             if self.side == Side::Arm9 {
-                return Some(vram_read(&self.gpu, addr, width));
+                return Some(vram_read(&self.gpu, addr, width, false));
             }
             // The ARM7's own window is the first 256 KiB; the rest of the region is not its.
             if addr < 0x0604_0000 {
-                return Some(u32::from(self.gpu.vram.read8(addr, true)));
+                return Some(vram_read(&self.gpu, addr, width, true));
             }
             return Some(0);
         }
@@ -1517,6 +1517,21 @@ mod tests {
         );
         // With mapping 0 the ARM7 has no shared WRAM, so its $03000000 window is that same RAM.
         assert_eq!(bus.read32(0x0300_0000), 0x1122_3344);
+    }
+
+    #[test]
+    fn the_arm7_reads_wide_words_from_its_vram_banks() {
+        let mut bus = Bus::new();
+        bus.set_side(Side::Arm9);
+        // Bank D handed to the ARM7 (`VRAMCNT_D` = $04000243, mode 2), as the game does before
+        // copying its sound driver into $06000000.
+        bus.write8(0x0400_0243, 0x82);
+        bus.set_side(Side::Arm7);
+        bus.write32(0x0600_0000, 0xE92D_4010);
+        assert_eq!(bus.read32(0x0600_0000), 0xE92D_4010);
+        bus.write16(0x0600_2002, 0xBEEF);
+        assert_eq!(bus.read16(0x0600_2002), 0xBEEF);
+        assert_eq!(bus.read8(0x0600_2003), 0xBE);
     }
 
     #[test]
