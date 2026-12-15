@@ -190,6 +190,66 @@ fn vram_banks_move_between_windows_and_arm9_byte_stores_are_ignored() {
 }
 
 #[test]
+fn a_bank_fills_only_the_slots_its_size_covers() {
+    // GBATEK "DS Memory Control - VRAM": bank E (64 KiB) maps to slots 0-3 of one use; bank H
+    // (32 KiB) to slots 0-3 of Engine B's extended palette. Walking a whole table instead of the
+    // bank's own slots maps addresses past the bank and indexes VRAM out of bounds.
+    let mut vram = tendy_nds::gpu::Vram::new();
+
+    vram.write_cnt(4, 0x81); // bank E: Engine A backgrounds, slots 0-3
+    vram.write8(0x0600_0000, 0x5A, false);
+    assert_eq!(
+        vram.read8(0x0600_0000, false),
+        0x5A,
+        "bank E lands in slot 0"
+    );
+    vram.write8(0x0602_4000, 0x5A, false); // slot 9, past the bank
+    assert_eq!(
+        vram.read8(0x0602_4000, false),
+        0,
+        "bank E does not fill slot 9"
+    );
+
+    vram.write_cnt(4, 0x82); // bank E: Engine A objects, slots 0-3
+    vram.write8(0x0640_0000, 0x33, false);
+    assert_eq!(
+        vram.read8(0x0640_0000, false),
+        0x33,
+        "bank E lands in slot 0"
+    );
+    assert_eq!(vram.read8(0x0641_0000, false), 0, "bank E stops at slot 3");
+
+    vram.write_cnt(4, 0x83); // bank E: 3D palette, slots 0-3 (not F/G's slots 4-5)
+    assert!(vram.palette3d(0).is_some(), "slot 0 from bank E");
+    assert!(vram.palette3d(3 << 14).is_some(), "slot 3 from bank E");
+    assert!(vram.palette3d(4 << 14).is_none(), "slot 4 is bank F/G's");
+
+    vram.write_cnt(4, 0x84); // bank E: background extended palette, slots 0-3
+    for slot in 0..4 {
+        assert!(
+            vram.ext_palette(0, slot).is_some(),
+            "slot {slot} from bank E"
+        );
+    }
+    assert!(
+        vram.ext_palette(0, 4).is_none(),
+        "E does not fill the OBJ slot"
+    );
+
+    vram.write_cnt(7, 0x82); // bank H: Engine B background extended palette, slots 0-3
+    for slot in 0..4 {
+        assert!(
+            vram.ext_palette(1, slot).is_some(),
+            "slot {slot} from bank H"
+        );
+    }
+    assert!(
+        vram.ext_palette(1, 4).is_none(),
+        "H does not fill the OBJ slot"
+    );
+}
+
+#[test]
 fn a_display_capture_writes_the_line_into_vram() {
     let mut machine = Nds::new(image(&[SPIN], &[SPIN])).unwrap();
     paint_engine_a(&mut machine, RED);
