@@ -186,6 +186,53 @@ fn a_hand_built_triangle_lands_on_its_viewport_points() {
     assert!(engine.vertices().iter().all(|v| v.w == 0x1000));
 }
 
+/// A triangle strip stores every second triangle wound the other way round. The engine keeps a
+/// parity bit to turn the culling dot product around, and leaves the raw winding untouched for
+/// the rasterizer's edge walk. If the parity lands in the winding instead, the rasterizer treats
+/// the strip's steep edges as crossed and collapses their span to one pixel: seams between the
+/// triangles, and one face of the strip culled away.
+#[test]
+fn a_triangle_strip_keeps_both_triangles_whole() {
+    use tendy_nds::gpu::{Raster, Vram};
+    // Four strip vertices on screen at (40,18), (200,30), (30,150) and (220,156): the shared
+    // edge B-C falls 120 rows while spreading 170 columns, so it is x-major.
+    let corners = [(-1408, 3328), (1152, 2816), (-1568, -2304), (1472, -2560)];
+    let strip = |attr: u32| {
+        let mut engine = ThreeD::new();
+        command(&mut engine, 0x10, 0);
+        commands(&mut engine, 0x16, &WIDE);
+        command(&mut engine, 0x29, attr);
+        command(&mut engine, 0x40, 2); // BEGIN_VTXS: triangle strip
+        for (x, y) in corners {
+            vertex(&mut engine, x, y, 0);
+        }
+        engine.pump();
+        command(&mut engine, 0x50, 0);
+        engine.swap_buffers();
+        engine
+    };
+
+    // Both faces drawn: the strip fills row 100 from edge to edge with no hole along B-C.
+    let engine = strip(UNLIT);
+    assert_eq!(engine.polygons().len(), 2);
+    let mut raster = Raster::new();
+    raster.draw_frame(engine.polygons(), engine.vertices(), &Vram::new());
+    let line = raster.line(100);
+    let is_3d = |x: usize| line[x] & (1 << 26) != 0;
+    let first = (0..256).find(|&x| is_3d(x)).expect("strip on row 100");
+    let last = (0..256).rfind(|&x| is_3d(x)).unwrap();
+    let holes = (first..=last).filter(|&x| !is_3d(x)).count();
+    assert_eq!(
+        holes, 0,
+        "gap between the strip's triangles: {first}..{last}"
+    );
+
+    // Back faces only: both strip triangles wind the same way once the parity is applied, so
+    // both survive the cull.
+    let engine = strip(0x40);
+    assert_eq!(engine.polygons().len(), 2, "both strip triangles face back");
+}
+
 /// A triangle whose last vertex is behind the near plane comes out as a quad, with the two new
 /// vertices on `z = −w` at the points the edge crosses.
 #[test]

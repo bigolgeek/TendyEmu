@@ -1314,11 +1314,13 @@ impl ThreeD {
             + wc * i64::from(unclipped[0].w);
         self.saved_polygon.clockwise = dot < 0;
         if self.polygon_type == 2 {
-            // A strip's winding alternates, so every other triangle is turned around.
-            if self.saved_polygon.clockwise {
+            // A strip's winding alternates, so every other triangle is turned around. The
+            // parity lives in `clockwise`; `saved_polygon.clockwise` stays the raw winding
+            // the rasterizer needs for its edge walk.
+            if self.clockwise {
                 dot = -dot;
             }
-            self.saved_polygon.clockwise = !self.saved_polygon.clockwise;
+            self.clockwise = !self.clockwise;
         }
 
         // A polygon that faces away from the viewer, or whose face the game does not draw, loses
