@@ -115,6 +115,65 @@ fn a_text_background_draws_its_palette_colour() {
     assert_eq!(&frame.rgba[row..row + 4], &pixel(0, 0, 0));
 }
 
+/// Each background has its own scroll pair in the register page: BG1HOFS is `$04000014` and
+/// BG1VOFS `$04000016`, not the neighbours of BG0's. A scroll written to the wrong register
+/// moves a different background, or nothing at all.
+#[test]
+fn a_background_follows_its_own_scroll_registers() {
+    let mut machine = Nds::new(image(&[SPIN], &[SPIN])).unwrap();
+    paint_scrolled_bg1(&mut machine);
+    machine.run_frame();
+    let frame = machine.frame();
+    assert_eq!(&frame.rgba[0..4], &pixel(0x3E, 0, 0), "column 0 is tile 0");
+    assert_eq!(
+        &frame.rgba[32..36],
+        &pixel(0, 0x3E, 0),
+        "column 8 is tile 1"
+    );
+
+    let bus = machine.bus();
+    bus.set_side(Side::Arm9);
+    bus.write16(0x0400_0014, 8); // BG1HOFS
+    machine.run_frame();
+    let frame = machine.frame();
+    assert_eq!(
+        &frame.rgba[0..4],
+        &pixel(0, 0x3E, 0),
+        "BG1HOFS moved BG1 one tile left"
+    );
+
+    let bus = machine.bus();
+    bus.set_side(Side::Arm9);
+    bus.write16(0x0400_0016, 8); // BG1VOFS
+    machine.run_frame();
+    let frame = machine.frame();
+    assert_eq!(
+        &frame.rgba[0..4],
+        &pixel(0, 0, 0),
+        "BG1VOFS moved BG1 down to its empty rows"
+    );
+}
+
+/// Engine A on the top screen, BG1 showing a map of two tiles: tile 0 is red, tile 1 green, and
+/// every tile row below the first is transparent.
+fn paint_scrolled_bg1(machine: &mut Nds) {
+    let bus = machine.bus();
+    bus.set_side(Side::Arm9);
+    bus.write8(VRAMCNT_B, 0x81); // bank B to Engine A's backgrounds
+    bus.write32(DISPCNT_A, (1 << 24) | (1 << 16) | (1 << 9)); // 2D on, mode 0, BG1 on, tiles at +$10000
+    bus.write16(0x0400_000A, 4 << 8); // BG1CNT: map at screen base 4 (+$2000)
+    bus.write32(TILES_A, 0x1111_1111); // tile 0, row 0: palette index 1
+    bus.write32(TILES_A + 32, 0x2222_2222); // tile 1, row 0: palette index 2
+    bus.write16(0x0600_2000, 0);
+    bus.write16(0x0600_2002, 1);
+    for column in 0..32 {
+        bus.write16(0x0600_2040 + column * 2, 2); // row 1: tile 2, all transparent
+    }
+    bus.write16(PALETTE_A + 2, RED);
+    bus.write16(PALETTE_A + 4, GREEN);
+    bus.write16(POWCNT1, SCREENS_ON_A_TOP);
+}
+
 #[test]
 fn engine_b_draws_the_other_screen_and_powcnt1_swaps_them() {
     let mut machine = Nds::new(image(&[SPIN], &[SPIN])).unwrap();

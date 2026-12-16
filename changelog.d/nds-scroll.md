@@ -1,0 +1,3 @@
+Nintendo DS: a background follows its own scroll registers. GBATEK interleaves the horizontal and vertical scroll words per background (BG0HOFS, BG0VOFS, BG1HOFS, BG1VOFS, ...); the engine read the page as all four horizontal scrolls followed by all four vertical ones, so a scroll written to one background moved another layer sideways and wrapped it around the screen.
+
+Nintendo DS: a triangle strip draws both triangles of every pair. The strip's alternating winding was folded into the polygon's own orientation flag, so every second triangle was filled from the wrong edge, leaving thin seam lines along shared edges.
