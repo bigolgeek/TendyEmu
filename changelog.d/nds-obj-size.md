@@ -1,0 +1,1 @@
+Nintendo DS: objects draw at the width and height their shape and size bits name. The lookup read the size table as a flat byte list, so every shape came out one row off and, for example, a 64×64 tile or bitmap object drew as its top-left 32×16.
