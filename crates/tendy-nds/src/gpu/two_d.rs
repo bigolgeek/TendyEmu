@@ -782,24 +782,8 @@ impl TwoD {
 
     /// The 128 objects of OAM, or only the ones that mark the object window.
     fn draw_objects(&mut self, mem: &Mem, line: usize, window: bool) {
-        /// Width and height by shape and size.
-        const SIZES: [[u8; 2]; 32] = [
-            [8, 8],
-            [16, 16],
-            [32, 32],
-            [64, 64],
-            [16, 8],
-            [32, 8],
-            [32, 16],
-            [64, 32],
-            [8, 16],
-            [8, 32],
-            [16, 32],
-            [32, 64],
-            [0, 0],
-            [0, 0],
-            [0, 0],
-            [0, 0],
+        /// Width and height by shape and size: `shape * 4 + size`, grouped by shape.
+        const SIZES: [[u8; 2]; 16] = [
             [8, 8],
             [16, 16],
             [32, 32],
@@ -827,7 +811,9 @@ impl TwoD {
             }
 
             let object = [mem.oam(i * 8), mem.oam(i * 8 + 2), mem.oam(i * 8 + 4)];
-            let size = SIZES[(((object[0] >> 11) & 0x18) | ((object[1] >> 13) & 0x6)) as usize];
+            let shape = usize::from((object[0] >> 14) & 0x3);
+            let size = usize::from((object[1] >> 14) & 0x3);
+            let size = SIZES[shape * 4 + size];
             let (width, height) = (u32::from(size[0]), u32::from(size[1]));
 
             // A rotoscale object with the double-size bit set gets twice the bounds to draw in.

@@ -308,6 +308,72 @@ fn a_bank_fills_only_the_slots_its_size_covers() {
     );
 }
 
+/// GBATEK "DS OBJ Attribute": shape (two bits in `ATTR0`) and size (two bits in `ATTR1`) pick
+/// one of twelve sprites, each a different width and height. Painting an 8-bit one tile at a
+/// time cannot tell them apart, so this fills the object's tiles and checks the far corner and
+/// the pixel just past each edge.
+#[test]
+fn objects_draw_the_size_their_shape_and_size_fields_name() {
+    const OAM_A: u32 = 0x0700_0000;
+    let cases = [
+        (0, 0, 8, 8),
+        (0, 1, 16, 16),
+        (0, 2, 32, 32),
+        (0, 3, 64, 64),
+        (1, 0, 16, 8),
+        (1, 1, 32, 8),
+        (1, 2, 32, 16),
+        (1, 3, 64, 32),
+        (2, 0, 8, 16),
+        (2, 1, 8, 32),
+        (2, 2, 16, 32),
+        (2, 3, 32, 64),
+    ];
+    for (shape, size, w, h) in cases {
+        let mut machine = Nds::new(image(&[SPIN], &[SPIN])).unwrap();
+        {
+            let bus = machine.bus();
+            bus.set_side(Side::Arm9);
+            bus.write8(VRAMCNT_A, 0x82); // bank A to Engine A's objects
+            bus.write32(DISPCNT_A, (1 << 16) | (1 << 12)); // graphics display, objects on
+            for at in (0..0x1_0000u32).step_by(4) {
+                bus.write32(0x0640_0000 + at, 0x0101_0101); // every 8-bit pixel is index 1
+            }
+            bus.write16(PALETTE_A + 0x202, RED);
+            for i in 1..128u32 {
+                bus.write16(OAM_A + i * 8, 0x0200); // rotation 2: sprite off
+            }
+            // 8-bit, at (8, 8), normal (non-affine) draw, this shape and size.
+            bus.write16(OAM_A, 8 | 0x2000 | (shape << 14));
+            bus.write16(OAM_A + 2, 8 | (size << 14));
+            bus.write16(OAM_A + 4, 0);
+            bus.write16(POWCNT1, SCREENS_ON_A_TOP);
+        }
+        machine.run_frame();
+        let frame = machine.frame();
+        let w = w as usize;
+        let h = h as usize;
+        let inside = ((8 + h - 1) * 256 + 8 + w - 1) * 4;
+        assert_eq!(
+            &frame.rgba[inside..inside + 4],
+            &pixel(0x3E, 0, 0),
+            "shape {shape} size {size}: {w}×{h} must reach its bottom-right corner"
+        );
+        let past_right = ((8 + h / 2) * 256 + 8 + w) * 4;
+        assert_eq!(
+            &frame.rgba[past_right..past_right + 4],
+            &pixel(0, 0, 0),
+            "shape {shape} size {size}: nothing {w} pixels wide past the left edge"
+        );
+        let past_bottom = ((8 + h) * 256 + 8 + w / 2) * 4;
+        assert_eq!(
+            &frame.rgba[past_bottom..past_bottom + 4],
+            &pixel(0, 0, 0),
+            "shape {shape} size {size}: nothing {h} pixels down from the top edge"
+        );
+    }
+}
+
 #[test]
 fn a_display_capture_writes_the_line_into_vram() {
     let mut machine = Nds::new(image(&[SPIN], &[SPIN])).unwrap();
