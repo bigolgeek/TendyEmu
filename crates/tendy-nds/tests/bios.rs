@@ -8,7 +8,10 @@
 mod common;
 
 use common::{ArmAsm, SCRATCH, SPIN, image, mov};
+use tendy_arm::Bus as _;
+use tendy_arm::Cpu;
 use tendy_core::Machine;
+use tendy_nds::Bus;
 use tendy_nds::Nds;
 use tendy_nds::bus::Side;
 
@@ -490,6 +493,558 @@ fn the_waiting_calls_return_once_per_interrupt_on_both_cpus() {
                 counts_per_frame(&mut machine),
                 expected,
                 "{name} on the {side:?}"
+            );
+        }
+    }
+}
+
+// ------------------------------------------------------------------------------------------------
+// Slice B: the decompressors, the data filters, SoftReset and the NDS-only entry points.
+
+/// An ARM/Mode-3 call to `number` with `r0 = SCRATCH + $100`, `r1 = SCRATCH + $200`,
+/// `r2 = SCRATCH + $300`, seeded through the bus before the frame runs. The program spins after
+/// the call. `seed` writes bytes into main RAM at the given absolute addresses.
+fn run_data_call(side: Side, number: u32, seed: &[(u32, &[u8])]) -> Nds {
+    let mut asm = ArmAsm::new();
+    asm.ldr_lit(0, SCRATCH + 0x100);
+    asm.ldr_lit(1, SCRATCH + 0x200);
+    asm.ldr_lit(2, SCRATCH + 0x300);
+    asm.word(swi(number));
+    asm.label("spin");
+    asm.b("spin");
+    let program = asm.finish();
+    let mut machine = match side {
+        Side::Arm7 => Nds::new(image(&[SPIN], &program)).unwrap(),
+        Side::Arm9 => Nds::new(image(&program, &[SPIN])).unwrap(),
+    };
+    for (address, bytes) in seed {
+        for (offset, byte) in bytes.iter().enumerate() {
+            machine
+                .bus()
+                .write8(address.wrapping_add(offset as u32), *byte);
+        }
+    }
+    machine.run_frame();
+    machine
+}
+
+fn ram_bytes(machine: &Nds, offset: usize, len: usize) -> Vec<u8> {
+    machine.main_ram()[offset..offset + len].to_vec()
+}
+
+/// `10h` BitUnPack, on both CPUs: the info block is `u16 source_len, u8 source_bits,
+/// u8 dest_bits, u32 offset`, bit 31 of `offset` is the zero-replacement flag (GBATEK). Source
+/// nibbles `1, 2, 0, 3` become four 8-bit units; the offset is added to non-zero units always and
+/// to zero units only when the flag is set. The call writes whole 32-bit units only: a partial
+/// trailing word is not written (hardware-checked GBA BIOS Reference, SWI 10h: a non-multiple-of-4
+/// call "loses its trailing partial word").
+#[test]
+fn bit_unpack_expands_units_with_offset_and_zero_flag_on_both_cpus() {
+    let source = [0x21, 0x30];
+    let info = |options: u32| {
+        let mut bytes = [0u8; 8];
+        bytes[0..2].copy_from_slice(&2u16.to_le_bytes());
+        bytes[2] = 4;
+        bytes[3] = 8;
+        bytes[4..8].copy_from_slice(&options.to_le_bytes());
+        bytes
+    };
+    let flagged = info(0x10 | 0x8000_0000);
+    let plain = info(0x10);
+    for side in [Side::Arm7, Side::Arm9] {
+        let machine = run_data_call(
+            side,
+            0x10,
+            &[
+                (SCRATCH + 0x100, &source),
+                (SCRATCH + 0x200, &[0xEE; 8]),
+                (SCRATCH + 0x300, &flagged),
+            ],
+        );
+        assert_eq!(
+            ram(&machine, 0x1200),
+            0x1310_1211,
+            "zero-replacement flag on, {side:?}"
+        );
+        assert_eq!(
+            ram(&machine, 0x1204),
+            0xEEEE_EEEE,
+            "only the declared word is written, {side:?}"
+        );
+        let machine = run_data_call(
+            side,
+            0x10,
+            &[
+                (SCRATCH + 0x100, &source),
+                (SCRATCH + 0x200, &[0xEE; 8]),
+                (SCRATCH + 0x300, &plain),
+            ],
+        );
+        assert_eq!(
+            ram(&machine, 0x1200),
+            0x1300_1211,
+            "zero left as zero when the flag is clear, {side:?}"
+        );
+
+        // One 8-bit unit into a 16-bit destination is a partial word (16 of 32 bits). The
+        // hardware-checked GBA BIOS Reference (SWI 10h) records that a non-multiple-of-4 call
+        // "loses its trailing partial word": the accumulator is stored only when it reaches 32
+        // bits, so nothing is written here.
+        let tail_info = [1u8, 0, 8, 16, 0, 0, 0, 0];
+        let machine = run_data_call(
+            side,
+            0x10,
+            &[
+                (SCRATCH + 0x100, &[0x07]),
+                (SCRATCH + 0x200, &[0xEE; 8]),
+                (SCRATCH + 0x300, &tail_info),
+            ],
+        );
+        assert_eq!(
+            ram(&machine, 0x1200),
+            0xEEEE_EEEE,
+            "a partial trailing word is not written, {side:?}"
+        );
+    }
+}
+
+/// `10h` BitUnPack with the 1-bit and 2-bit source units, on both CPUs: units are read
+/// least-significant-bit first from each source byte and expanded into 8-bit destination units,
+/// filling whole 32-bit words.
+#[test]
+fn bit_unpack_reads_one_and_two_bit_source_units() {
+    let one_bit = [0b1011_0100u8, 0b0000_0011];
+    let one_info = [2u8, 0, 1, 8, 0, 0, 0, 0];
+    let two_bit = [0xE4u8];
+    let two_info = [1u8, 0, 2, 8, 0, 0, 0, 0];
+    for side in [Side::Arm7, Side::Arm9] {
+        let machine = run_data_call(
+            side,
+            0x10,
+            &[
+                (SCRATCH + 0x100, &one_bit),
+                (SCRATCH + 0x200, &[0xEE; 24]),
+                (SCRATCH + 0x300, &one_info),
+            ],
+        );
+        let mut expected: Vec<u8> = Vec::new();
+        for byte in one_bit {
+            for bit in 0..8 {
+                expected.push((byte >> bit) & 1);
+            }
+        }
+        assert_eq!(
+            ram_bytes(&machine, 0x1200, expected.len()),
+            expected,
+            "1-bit source units, {side:?}"
+        );
+        assert_eq!(
+            ram_bytes(&machine, 0x1200 + expected.len(), 1),
+            [0xEE],
+            "only whole words are written, {side:?}"
+        );
+
+        let machine = run_data_call(
+            side,
+            0x10,
+            &[
+                (SCRATCH + 0x100, &two_bit),
+                (SCRATCH + 0x200, &[0xEE; 24]),
+                (SCRATCH + 0x300, &two_info),
+            ],
+        );
+        assert_eq!(
+            ram_bytes(&machine, 0x1200, 5),
+            [0x00, 0x01, 0x02, 0x03, 0xEE],
+            "2-bit source units, {side:?}"
+        );
+    }
+}
+
+/// `11h` and `12h` LZ77, on both CPUs and with the VRAM halfword rule: a five-byte stream of
+/// literals goes out as five bytes on the WRAM call, while the VRAM call stores only its two
+/// complete halfword pairs. The hardware-checked GBA BIOS Reference (SWI 12h) records that "an
+/// odd final byte is left pending in the accumulator and is never written", so the fifth
+/// destination byte keeps its sentinel. The back-reference stream repeats `A` and `B` through a
+/// displacement-1 copy, with the VRAM call's odd fifth byte likewise dropped.
+#[test]
+fn lz77_decompresses_wram_and_vram_with_their_end_rules_on_both_cpus() {
+    let mut literals = Vec::new();
+    literals.extend_from_slice(&((5u32 << 8) | 0x10).to_le_bytes());
+    literals.push(0x00); // all five flag bits: literal
+    literals.extend_from_slice(b"ABCDE");
+    literals.extend_from_slice(&[0, 0, 0]);
+
+    let mut repeated = Vec::new();
+    repeated.extend_from_slice(&((5u32 << 8) | 0x10).to_le_bytes());
+    repeated.push(0b0010_0000); // two literals, then a back-reference, then padding bits
+    repeated.extend_from_slice(b"AB");
+    repeated.extend_from_slice(&[0x00, 0x01]); // copy 3 bytes from displacement 1 (the A and B)
+    repeated.extend_from_slice(&[0, 0, 0]);
+
+    for side in [Side::Arm7, Side::Arm9] {
+        for (number, _) in [(0x11, false), (0x12, true)] {
+            let machine = run_data_call(
+                side,
+                number,
+                &[(SCRATCH + 0x100, &literals), (SCRATCH + 0x200, &[0xEE; 16])],
+            );
+            let expected: &[u8] = if number == 0x11 {
+                b"ABCDE\xEE"
+            } else {
+                b"ABCD\xEE\xEE"
+            };
+            assert_eq!(
+                ram_bytes(&machine, 0x1200, 6),
+                expected,
+                "LZ77 literal stream, SWI {number:02X} on {side:?}"
+            );
+
+            let machine = run_data_call(
+                side,
+                number,
+                &[(SCRATCH + 0x100, &repeated), (SCRATCH + 0x200, &[0xEE; 16])],
+            );
+            let expected: &[u8] = if number == 0x11 {
+                b"ABABA\xEE"
+            } else {
+                b"ABAB\xEE\xEE"
+            };
+            assert_eq!(
+                ram_bytes(&machine, 0x1200, 6),
+                expected,
+                "LZ77 back-reference, SWI {number:02X} on {side:?}"
+            );
+        }
+    }
+}
+
+/// `11h` and `12h` LZ77 with a displacement-000h back-reference. GBATEK says the Vram call
+/// "works only with disp=001h..FFFh, but not with disp=000h". The hardware-checked GBA BIOS
+/// Reference captured the result: into a pre-zeroed destination, one literal `0x10` then a
+/// len=7, distance-1 reference gives `10 00 00 00 00 00 00 00` on the Vram form — every
+/// referenced byte reads old memory, because the literal is still pending in the accumulator.
+/// The Wram form writes bytes, so the same reference reads the literal back and repeats it.
+#[test]
+fn lz77_zero_displacement_reads_old_memory_on_the_vram_form() {
+    let mut stream = Vec::new();
+    stream.extend_from_slice(&((8u32 << 8) | 0x10).to_le_bytes());
+    stream.push(0b0100_0000); // one literal, then one back-reference, then padding bits
+    stream.push(0x10);
+    stream.extend_from_slice(&[0x40, 0x00]); // len = 4 + 3 = 7, disp = 0
+    stream.extend_from_slice(&[0, 0, 0, 0]);
+    let mut seed = [0x00u8; 16];
+    seed[8..].fill(0xEE);
+
+    for side in [Side::Arm7, Side::Arm9] {
+        for number in [0x11u32, 0x12] {
+            let machine = run_data_call(
+                side,
+                number,
+                &[(SCRATCH + 0x100, &stream), (SCRATCH + 0x200, &seed)],
+            );
+            let expected: &[u8] = if number == 0x11 {
+                &[0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0xEE]
+            } else {
+                &[0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xEE]
+            };
+            assert_eq!(
+                ram_bytes(&machine, 0x1200, 9),
+                expected,
+                "disp=000h back-reference, SWI {number:02X} on {side:?}"
+            );
+        }
+    }
+}
+
+/// `14h` and `15h` RLUnComp, on both CPUs: the header's 24-bit field is the decompressed size in
+/// bytes, a flag's low seven bits are `N-1` (literal block) or `N-3` (run block), and the VRAM
+/// call writes only complete halfword pairs: its odd fifth byte is never written (hardware-
+/// checked GBA BIOS Reference, SWI 15h), so the fifth destination byte keeps its sentinel.
+#[test]
+fn run_length_decompresses_wram_and_vram_with_their_end_rules_on_both_cpus() {
+    let mut stream = Vec::new();
+    stream.extend_from_slice(&((5u32 << 8) | 0x30).to_le_bytes());
+    stream.push(0x01); // two literals
+    stream.extend_from_slice(&[0x11, 0x22]);
+    stream.push(0x80); // one repeated byte, three copies
+    stream.push(0x33);
+    stream.extend_from_slice(&[0, 0, 0]);
+
+    for side in [Side::Arm7, Side::Arm9] {
+        for (number, _) in [(0x14, false), (0x15, true)] {
+            let machine = run_data_call(
+                side,
+                number,
+                &[(SCRATCH + 0x100, &stream), (SCRATCH + 0x200, &[0xEE; 16])],
+            );
+            let expected: &[u8] = if number == 0x14 {
+                &[0x11, 0x22, 0x33, 0x33, 0x33, 0xEE]
+            } else {
+                &[0x11, 0x22, 0x33, 0x33, 0xEE, 0xEE]
+            };
+            assert_eq!(
+                ram_bytes(&machine, 0x1200, 6),
+                expected,
+                "RL stream, SWI {number:02X} on {side:?}"
+            );
+        }
+    }
+}
+
+/// `13h` HuffUnComp, on both CPUs: a two-symbol tree (4-bit data size, symbols 1 and 2) reading
+/// alternating bits produces `0x21` bytes. The call writes whole 32-bit words, so a declared size
+/// of two bytes still fills four: the decoder keeps going to the word boundary. The tree and
+/// bitstream offsets follow GBATEK's byte layout.
+#[test]
+fn huffman_writes_whole_words_at_the_documented_tree_offsets_on_both_cpus() {
+    let mut stream = Vec::new();
+    stream.extend_from_slice(&((2u32 << 8) | 0x24).to_le_bytes());
+    stream.push(1); // tree table/2 - 1: three node bytes plus padding make two words
+    stream.extend_from_slice(&[0xC0, 0x01, 0x02]); // root: both branches end; data nodes 1 and 2
+    stream.push(0);
+    stream.extend_from_slice(&0x5555_5555u32.to_le_bytes());
+    stream.extend_from_slice(&0u32.to_le_bytes());
+
+    for side in [Side::Arm7, Side::Arm9] {
+        let machine = run_data_call(
+            side,
+            0x13,
+            &[(SCRATCH + 0x100, &stream), (SCRATCH + 0x200, &[0xEE; 16])],
+        );
+        assert_eq!(
+            ram(&machine, 0x1200),
+            0x2121_2121,
+            "Huff 4-bit symbols fill one whole word, {side:?}"
+        );
+        assert_eq!(
+            ram(&machine, 0x1204),
+            0xEEEE_EEEE,
+            "the word after the output is untouched, {side:?}"
+        );
+    }
+
+    // 8-bit data size: one byte per decoded symbol.
+    let mut wide = Vec::new();
+    wide.extend_from_slice(&((4u32 << 8) | 0x28).to_le_bytes());
+    wide.push(1);
+    wide.extend_from_slice(&[0xC0, 0x01, 0x02]);
+    wide.push(0);
+    wide.extend_from_slice(&0x5555_5555u32.to_le_bytes());
+    wide.extend_from_slice(&0u32.to_le_bytes());
+    for side in [Side::Arm7, Side::Arm9] {
+        let machine = run_data_call(
+            side,
+            0x13,
+            &[(SCRATCH + 0x100, &wide), (SCRATCH + 0x200, &[0xEE; 16])],
+        );
+        assert_eq!(
+            ram(&machine, 0x1200),
+            0x0201_0201,
+            "Huff 8-bit symbols write one byte each, {side:?}"
+        );
+        assert_eq!(
+            ram(&machine, 0x1204),
+            0xEEEE_EEEE,
+            "the word after the output is untouched, {side:?}"
+        );
+    }
+}
+
+/// `16h` Diff8bitUnFilterWram and `18h` Diff16bitUnFilter, the two filter calls the NDS9 has
+/// (GBATEK's table leaves `17h` to the GBA). Each unit is the running sum of signed source
+/// differences; the 8-bit call writes the declared bytes, while the 16-bit call rounds an odd
+/// size up to a whole halfword.
+#[test]
+fn diff_filters_unwrap_running_sums_on_the_arm9() {
+    let mut diff8 = Vec::new();
+    diff8.extend_from_slice(&((4u32 << 8) | 0x81).to_le_bytes());
+    diff8.extend_from_slice(&[0xFE, 0x05, 0x03, 0xFD]);
+    diff8.extend_from_slice(&[0, 0, 0]);
+    let machine = run_data_call(
+        Side::Arm9,
+        0x16,
+        &[(SCRATCH + 0x100, &diff8), (SCRATCH + 0x200, &[0xEE; 16])],
+    );
+    assert_eq!(
+        ram_bytes(&machine, 0x1200, 5),
+        [0xFE, 0x03, 0x06, 0x03, 0xEE],
+        "Diff8bitUnFilterWram keeps the declared byte count"
+    );
+
+    let mut diff16 = Vec::new();
+    diff16.extend_from_slice(&((5u32 << 8) | 0x82).to_le_bytes());
+    for delta in [-2i16, 1, 2] {
+        diff16.extend_from_slice(&delta.to_le_bytes());
+    }
+    diff16.extend_from_slice(&[0, 0]);
+    let machine = run_data_call(
+        Side::Arm9,
+        0x18,
+        &[(SCRATCH + 0x100, &diff16), (SCRATCH + 0x200, &[0xEE; 16])],
+    );
+    assert_eq!(
+        ram_bytes(&machine, 0x1200, 7),
+        [0xFE, 0xFF, 0xFF, 0xFF, 0x01, 0x00, 0xEE],
+        "Diff16bitUnFilter rounds an odd size up to a whole halfword"
+    );
+}
+
+/// `00h` SoftReset, on both CPUs: every architectural register, including the banked stacks and
+/// registers and both SPSR banks, is cleared; `CPSR` becomes Supervisor mode with IRQ and FIQ
+/// masked, ARM state, and `PC` is zero. The reset state is the CPU's power-on state.
+#[test]
+fn soft_reset_returns_both_cpus_to_the_power_on_state() {
+    for side in [Side::Arm7, Side::Arm9] {
+        let mut bus = Bus::new();
+        bus.set_side(side);
+        let mut cpu = if side == Side::Arm9 {
+            Cpu::arm946e()
+        } else {
+            Cpu::new()
+        };
+        cpu.r = [0x1111_1111; 16];
+        cpu.cpsr = 0x3F; // System mode, Thumb bit set: reset must clear both
+        cpu.spsr = [0x2222_2222; 6];
+        cpu.bank_sp_lr = [[0x3333_3333; 2]; 6];
+        cpu.fiq_r8_r12 = [0x4444_4444; 5];
+        cpu.user_r8_r12 = [0x5555_5555; 5];
+        cpu.halted = true;
+        cpu.swi = Some(0xEF12_0000);
+
+        let _ = bus.swi(&mut cpu, swi(0x00));
+
+        assert_eq!(cpu.r, [0u32; 16], "every register including PC, {side:?}");
+        assert_eq!(
+            cpu.cpsr, 0x0000_00D3,
+            "Supervisor, I and F set, ARM, {side:?}"
+        );
+        assert!(cpu.spsr.iter().all(|&v| v == 0), "SPSR banks, {side:?}");
+        assert!(
+            cpu.bank_sp_lr
+                .iter()
+                .all(|bank| bank.iter().all(|&v| v == 0)),
+            "banked SP/LR, {side:?}"
+        );
+        assert!(
+            cpu.fiq_r8_r12.iter().all(|&v| v == 0),
+            "FIQ R8-R12, {side:?}"
+        );
+        assert!(
+            cpu.user_r8_r12.iter().all(|&v| v == 0),
+            "user R8-R12, {side:?}"
+        );
+        assert!(!cpu.halted, "a reset CPU is runnable, {side:?}");
+        assert_eq!(cpu.swi, None, "no stalled call survives, {side:?}");
+    }
+}
+
+/// The NDS-only entry points: `1Dh` GetBootProcs on the ARM7 returns the two BIOS addresses for
+/// the firmware's Gamecart boot procedure and interrupt handler (GBATEK names the two procs, not
+/// their numbers; the values checked here are UNVERIFIED HLE constants), and `1Fh` CustomPost on
+/// the ARM9 writes `r0` to POSTFLG. CustomHalt is the ARM7's `1Fh`: Halt (`$80`) and Sleep
+/// (`$C0`) values halt, zero does nothing.
+#[test]
+fn the_nds_only_entry_points_do_what_gbatek_documents() {
+    let mut bus = Bus::new();
+    bus.set_side(Side::Arm7);
+    let mut cpu = Cpu::new();
+    cpu.r[15] = 0x0200_1000;
+    let _ = bus.swi(&mut cpu, swi(0x1D));
+    assert_eq!(cpu.r[0], 0x0000_0A2E, "Gamecart boot procedure");
+    assert_eq!(cpu.r[1], 0x0000_2C3C, "Gamecart interrupt handler");
+    assert_eq!(cpu.swi, None, "GetBootProcs is implemented");
+
+    let mut bus = Bus::new();
+    bus.set_side(Side::Arm9);
+    let mut cpu = Cpu::arm946e();
+    cpu.r[0] = 1;
+    cpu.r[15] = 0x0200_1000;
+    let _ = bus.swi(&mut cpu, swi(0x1F));
+    assert_eq!(bus.io_page(Side::Arm9)[0x300], 1, "POSTFLG written");
+    assert_eq!(cpu.swi, None, "CustomPost is implemented");
+
+    let mut bus = Bus::new();
+    bus.set_side(Side::Arm7);
+    let mut cpu = Cpu::new();
+    cpu.r[2] = 0x80;
+    cpu.r[15] = 0x0200_1000;
+    let _ = bus.swi(&mut cpu, swi(0x1F));
+    assert!(cpu.halted, "CustomHalt with $80 halts");
+    assert_eq!(cpu.swi, None, "CustomHalt is implemented");
+    let mut bus = Bus::new();
+    bus.set_side(Side::Arm7);
+    let mut cpu = Cpu::new();
+    cpu.r[2] = 0xC0;
+    cpu.r[15] = 0x0200_1000;
+    let _ = bus.swi(&mut cpu, swi(0x1F));
+    assert!(cpu.halted, "CustomHalt with $C0 (Sleep) halts");
+    assert_eq!(cpu.swi, None, "CustomHalt is implemented");
+    let mut bus = Bus::new();
+    bus.set_side(Side::Arm7);
+    let mut cpu = Cpu::new();
+    cpu.r[2] = 0x00;
+    cpu.r[15] = 0x0200_1000;
+    let _ = bus.swi(&mut cpu, swi(0x1F));
+    assert!(!cpu.halted, "CustomHalt with zero is the no-function value");
+}
+
+/// Every SWI number in GBATEK's NDS7 and NDS9 tables is a call this HLE answers, so none can fall
+/// through to `unimplemented_call`; every number outside a side's table still stalls and records
+/// itself (the default is never a silent return). `ALLOWED_TO_HALT` names any GBATEK entry a later
+/// slice deliberately leaves to the halting default; it is empty today.
+#[test]
+fn every_gbatek_nds7_nds9_swi_is_implemented_or_explicitly_allowed_to_halt() {
+    // GBATEK, *BIOS Function Summary*: combined "Basic Functions", "Decompression Functions" and
+    // "New NDS Functions" tables, for the NDS7 and NDS9 columns.
+    const NDS7: &[u32] = &[
+        0x00, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11,
+        0x12, 0x13, 0x14, 0x15, 0x1A, 0x1B, 0x1C, 0x1D, 0x1F,
+    ];
+    const NDS9: &[u32] = &[
+        0x00, 0x03, 0x04, 0x05, 0x06, 0x09, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11, 0x12, 0x13,
+        0x14, 0x15, 0x16, 0x18, 0x1F,
+    ];
+    const ALLOWED_TO_HALT: &[(Side, u32)] = &[];
+
+    for (side, table) in [(Side::Arm7, NDS7), (Side::Arm9, NDS9)] {
+        for &number in table {
+            let mut bus = Bus::new();
+            bus.set_side(side);
+            let mut cpu = if side == Side::Arm9 {
+                Cpu::arm946e()
+            } else {
+                Cpu::new()
+            };
+            cpu.r[15] = 0x0200_1000;
+            let _ = bus.swi(&mut cpu, swi(number));
+            let allowed = ALLOWED_TO_HALT.contains(&(side, number));
+            assert!(
+                cpu.swi.is_none() || (allowed && cpu.halted),
+                "GBATEK SWI {number:02X} on {side:?} fell through to unimplemented_call"
+            );
+        }
+        for number in 0..=0xFFu32 {
+            if table.contains(&number) {
+                continue;
+            }
+            let mut bus = Bus::new();
+            bus.set_side(side);
+            let mut cpu = if side == Side::Arm9 {
+                Cpu::arm946e()
+            } else {
+                Cpu::new()
+            };
+            cpu.r[15] = 0x0200_1000;
+            let _ = bus.swi(&mut cpu, swi(number));
+            assert_eq!(
+                cpu.swi,
+                Some(swi(number)),
+                "unlisted SWI {number:02X} on {side:?} must record itself"
+            );
+            assert!(
+                cpu.halted,
+                "unlisted SWI {number:02X} on {side:?} must stop"
             );
         }
     }
