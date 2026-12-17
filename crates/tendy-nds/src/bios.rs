@@ -27,6 +27,11 @@
 //!
 //! Cycle figures are rough: GBATEK gives none for the DS BIOS. `UNVERIFIED:` against a real BIOS
 //! timing probe, which no test here can make.
+//!
+//! `shortcut:` list for the decompression and filter calls:
+//! - NDS callback forms (`12h`, `13h`, `15h`): `r2`/`r3` callbacks are ignored and the source is
+//!   read directly from memory through the GBATEK header/tree layout. A title passing a
+//!   non-standard callback table would silently get memory-derived output.
 
 use crate::bios_tables;
 use crate::bus::{Bus, IME, IO_BASE, Side};
@@ -574,7 +579,11 @@ fn decompressed_len(cpu: &mut Cpu, bus: &mut Bus, source: u32) -> u32 {
 /// reference (`first >> 4` is `copy count - 3`, `first & 0xF` and `second` are the displacement)
 /// (GBATEK, *BIOS Decompression Functions*). The WRAM form writes every byte; the VRAM form
 /// writes 16-bit pairs only, and the hardware-checked GBA BIOS Reference (SWI 12h) records that
-/// "an odd final byte is left pending in the accumulator and is never written".
+/// "an odd final byte is left pending in the accumulator and is never written". Reads are
+/// byte loads from memory, so a reference into the not-yet-flushed halfword reads old memory.
+///
+/// `shortcut:` the NDS callback form (`12h` on NDS7/NDS9, "with Callback") is not run: `r2`/`r3`
+/// are ignored and the source is read directly from memory.
 fn lz77(bus: &mut Bus, cpu: &mut Cpu, half: bool) -> u32 {
     let (src, dest) = (cpu.r[0], cpu.r[1]);
     let length = decompressed_len(cpu, bus, src);
@@ -618,6 +627,9 @@ fn lz77(bus: &mut Bus, cpu: &mut Cpu, half: bool) -> u32 {
 /// (GBATEK, *BIOS Decompression Functions*). The 24-bit size in the header is in bytes; the VRAM
 /// form writes 16-bit pairs only and, per the hardware-checked GBA BIOS Reference (SWI 15h), "an
 /// odd final byte is left pending in the accumulator and is never written".
+///
+/// `shortcut:` the NDS callback form (`15h` on NDS7/NDS9, "with Callback") is not run: `r2`/`r3`
+/// are ignored and the source is read directly from memory.
 fn run_length(bus: &mut Bus, cpu: &mut Cpu, half: bool) -> u32 {
     let (src, dest) = (cpu.r[0], cpu.r[1]);
     let length = decompressed_len(cpu, bus, src);
@@ -654,14 +666,18 @@ fn run_length(bus: &mut Bus, cpu: &mut Cpu, half: bool) -> u32 {
     12 + length
 }
 
-/// `13h` HuffUnComp (on the NDS the hardware calls a callback, but the HLE path has no callbacks
-/// and the GBATEK layout is the same): header type nibble 2, data size nibble 4 or 8, 24-bit
-/// output size in bytes; then an 8-bit tree-size field (`table/2 - 1`), the node table whose root
-/// is the byte at `src + 5`, and a 32-bit-aligned bitstream at `src + 4 + (size + 1) * 2` whose
-/// bit 31 is the first branch (0 = node0, 1 = node1) (GBATEK, *BIOS Decompression Functions*).
-/// A node's bits 0-5 are the child offset, `(addr & !1) + offset*2 + 2`, and bits 6/7 mark the
-/// node1/node0 branch as a data byte. Output is emitted in whole 32-bit words: a size that is not
-/// a word multiple keeps decoding symbols to fill the final word, as the hardware does.
+/// `13h` HuffUnComp: header type nibble 2, data size nibble 4 or 8, 24-bit output size in bytes;
+/// then an 8-bit tree-size field (`table/2 - 1`), the node table whose root is the byte at
+/// `src + 5`, and a 32-bit-aligned bitstream at `src + 4 + (size + 1) * 2` whose bit 31 is the
+/// first branch (0 = node0, 1 = node1) (GBATEK, *BIOS Decompression Functions*). A node's bits
+/// 0-5 are the child offset, `(addr & !1) + offset*2 + 2`, and bits 6/7 mark the node1/node0
+/// branch as a data byte. Output is emitted in whole 32-bit words: a size that is not a word
+/// multiple keeps decoding symbols to fill the final word; the hardware-checked GBA BIOS
+/// Reference (SWI 13h) confirms the extra 1-3 bytes are the next correctly decoded symbols and
+/// that the final word is always written in full.
+///
+/// `shortcut:` the NDS callback form (`13h` on NDS7/NDS9, "with Callback") is not run: `r2`/`r3`
+/// are ignored and the source is read directly from memory (GBATEK's layout is the same).
 fn huffman(bus: &mut Bus, cpu: &mut Cpu) -> u32 {
     let (src, dest) = (cpu.r[0], cpu.r[1]);
     let header = cpu.load32(bus, src);
