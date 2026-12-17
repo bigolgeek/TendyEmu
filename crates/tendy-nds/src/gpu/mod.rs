@@ -666,6 +666,20 @@ impl Gpu {
             + Raster::state_len()
     }
 
+    /// True when the machine should poll the geometry engine: a write, swap or state load may
+    /// have given its per-instruction check something to act on, or a level condition is up.
+    #[inline]
+    pub fn geometry_needs_poll(&self) -> bool {
+        self.three_d.needs_poll()
+    }
+
+    /// The machine polled the geometry engine: drop the dirty bit unless the check must still
+    /// run next instruction.
+    #[inline]
+    pub fn geometry_polled(&mut self) {
+        self.three_d.polled();
+    }
+
     /// The geometry engine works through its command queue between instructions.
     pub fn pump_3d(&mut self) -> Request {
         self.three_d.pump()

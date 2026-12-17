@@ -493,3 +493,38 @@ fn a_geometry_fifo_dma_moves_112_words_per_request() {
     );
     assert_eq!(nds.bus().read32(IO + 0xDC) & dma::ENABLE, 0);
 }
+
+/// The machine's per-instruction geometry poll is skipped while the flag is clean; writes that
+/// can change the queue or `GXSTAT` arm it, and a held IRQ level keeps it armed.
+#[test]
+fn the_poll_flag_is_armed_by_changes_and_held_by_the_irq_level() {
+    let mut engine = ThreeD::new();
+    assert!(engine.needs_poll(), "a fresh engine is polled once");
+    engine.polled();
+    assert!(!engine.needs_poll(), "an idle engine is not polled again");
+
+    engine.write_gx_stat(1 << 30);
+    assert!(engine.needs_poll(), "a GXSTAT write arms the poll");
+    engine.polled();
+    assert!(
+        !engine.needs_poll(),
+        "mode 1 with the FIFO full has no condition to hold the poll"
+    );
+
+    engine.write_direct(0x10, 0);
+    assert!(engine.needs_poll(), "a queued command arms the poll");
+    engine.pump();
+    assert!(engine.irq(), "the empty FIFO is half-full under mode 1");
+    engine.polled();
+    assert!(
+        engine.needs_poll(),
+        "the IRQ level keeps the poll armed for the next instruction"
+    );
+
+    engine.write_gx_stat(0);
+    engine.polled();
+    assert!(
+        !engine.needs_poll(),
+        "clearing the IRQ mode lets the poll settle"
+    );
+}

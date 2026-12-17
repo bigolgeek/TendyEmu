@@ -295,6 +295,9 @@ pub struct ThreeD {
     gx_fifo: u32,
     gx_fifo_count: u8,
     gx_stat: u32,
+    /// Set whenever a queue or `GXSTAT` change can give the machine's per-instruction poll
+    /// something to do; cleared by [`ThreeD::polled`] once neither a batch nor the IRQ is up.
+    poll_dirty: bool,
 
     /// 0 projection, 1 position, 2 position and direction, 3 texture.
     matrix_mode: u8,
@@ -376,6 +379,7 @@ impl ThreeD {
             gx_fifo: 0,
             gx_fifo_count: 0,
             gx_stat: 0x0400_0000,
+            poll_dirty: true,
 
             matrix_mode: 0,
             projection: Matrix::default(),
@@ -456,6 +460,7 @@ impl ThreeD {
         if !ran {
             return Request::default();
         }
+        self.poll_dirty = true;
 
         // The status the batch leaves behind decides the DMA request and the interrupt.
         let dma = self.update_status();
@@ -527,6 +532,21 @@ impl ThreeD {
 
         // Unhalt the engine: whatever queued behind SWAP_BUFFERS runs from the next pump.
         self.halted = false;
+        self.poll_dirty = true;
+    }
+
+    /// True when the machine should poll the engine this instruction: something changed its
+    /// queue or `GXSTAT` since the last poll, a batch is runnable, or its IRQ level is up.
+    #[inline]
+    pub fn needs_poll(&self) -> bool {
+        self.poll_dirty
+    }
+
+    /// The machine has just polled: stay dirty only while a batch is runnable or the `GXSTAT`
+    /// IRQ condition holds, since either needs acting on again next instruction.
+    #[inline]
+    pub fn polled(&mut self) {
+        self.poll_dirty = self.pending() || self.irq();
     }
 
     /// `GXSTAT`'s interrupt condition, IRQ 21.
@@ -581,6 +601,7 @@ impl ThreeD {
     /// `GXSTAT`: bit 15 clears the error flags and the projection stack pointer, bits 30-31 the
     /// interrupt mode.
     pub fn write_gx_stat(&mut self, value: u32) {
+        self.poll_dirty = true;
         if value & (1 << 15) != 0 {
             self.gx_stat &= !0xA000;
         }
@@ -688,6 +709,7 @@ impl ThreeD {
     /// Queues a command. `shortcut:` the hardware halts the CPU when 256 are waiting; this core
     /// cannot, so the queue is allowed to grow past it.
     fn add_entry(&mut self, entry: Entry) {
+        self.poll_dirty = true;
         let entries = self.fifo.len().saturating_sub(self.pipe_size as usize);
         if entries == 0 && self.pipe_size < 4 {
             // Straight into the pipe, as hardware does while the queue is empty.
@@ -1740,6 +1762,7 @@ impl ThreeD {
                 self.fifo.push_back(Entry { command, param });
             }
         }
+        self.poll_dirty = true;
         Some(reader.at)
     }
 }

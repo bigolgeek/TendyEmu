@@ -341,23 +341,29 @@ impl Nds {
         self.bus.tick(Side::Arm9, arm9);
 
         // The geometry engine works through its queue between instructions. When that changes its
-        // status it asks for a GXFIFO DMA fill or an interrupt.
-        if self.bus.gpu_mut().geometry_pending() {
-            let geometry = self.bus.gpu_mut().pump_3d();
-            if geometry.irq {
+        // status it asks for a GXFIFO DMA fill or an interrupt. The engine keeps a dirty bit set
+        // by every write, swap and state load that can change its queue or `GXSTAT`, so a frame
+        // that queues no geometry pays one flag test instead of the pending/IRQ reads.
+        if self.bus.gpu_mut().geometry_needs_poll() {
+            if self.bus.gpu_mut().geometry_pending() {
+                let geometry = self.bus.gpu_mut().pump_3d();
+                if geometry.irq {
+                    self.bus.raise(Side::Arm9, irq::GEOMETRY);
+                }
+                if geometry.dma {
+                    self.bus.trigger_dma(Side::Arm9, 7);
+                }
+            }
+            // `GXSTAT`'s IRQ condition is a level, not an event. GBATEK, "DS 3D Status": "When
+            // GXFIFO IRQ is enabled (setting 1 or 2), the IRQ flag (IF.Bit21) is set while and as
+            // long as the IRQ condition is true (and attempts to acknowledge the IRQ by writing to
+            // IF.Bit21 have no effect)." The SDK's submit routine acknowledges `IF` after the
+            // queue drains and still needs the request on the next instruction while the condition
+            // holds, which is why the poll stays dirty while the condition is up.
+            if self.bus.gpu_mut().geometry_irq() {
                 self.bus.raise(Side::Arm9, irq::GEOMETRY);
             }
-            if geometry.dma {
-                self.bus.trigger_dma(Side::Arm9, 7);
-            }
-        }
-        // `GXSTAT`'s IRQ condition is a level, not an event. GBATEK, "DS 3D Status": "When GXFIFO
-        // IRQ is enabled (setting 1 or 2), the IRQ flag (IF.Bit21) is set while and as long as the
-        // IRQ condition is true (and attempts to acknowledge the IRQ by writing to IF.Bit21 have
-        // no effect)." The SDK's submit routine acknowledges `IF` after the queue drains and still
-        // needs the request on the next instruction while the condition holds.
-        if self.bus.gpu_mut().geometry_irq() {
-            self.bus.raise(Side::Arm9, irq::GEOMETRY);
+            self.bus.gpu_mut().geometry_polled();
         }
 
         // The ARM7 runs the same wall clock at half the rate. The odd half is carried to the next
