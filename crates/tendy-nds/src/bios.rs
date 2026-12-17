@@ -508,11 +508,10 @@ fn bit_unpack(bus: &mut Bus, cpu: &mut Cpu) -> u32 {
 }
 
 /// `12h` Halfword-writing sink shared by the VRAM forms of LZ77 and RLUnComp: bytes gather in
-/// 16-bit pairs; if the declared size is odd, the last byte is written as the low half of a
-/// halfword at its own address, preserving the neighbor above it, exactly as GBATEK's 16-bit
-/// write rule requires. A pending low byte is not yet in memory, so a back-reference whose
-/// displacement lands on it reads the pending byte back (displacement zero is undefined by
-/// GBATEK for the halfword calls).
+/// 16-bit pairs and are stored as one halfword when the pair is complete. The hardware-checked
+/// GBA BIOS Reference (SWI 12h/15h) records that "an odd final byte is left pending in the
+/// accumulator and is never written": a leftover `pending` byte at the end is discarded, not
+/// stored.
 struct Sink {
     next: u32,
     half: bool,
@@ -568,14 +567,6 @@ impl Sink {
         }
         cpu.load8(bus, at)
     }
-
-    fn finish(&mut self, cpu: &mut Cpu, bus: &mut Bus) {
-        if let Some(byte) = self.pending.take() {
-            let at = self.next;
-            let high = cpu.load8(bus, at.wrapping_add(1));
-            cpu.store16(bus, at, u16::from_le_bytes([byte, high]));
-        }
-    }
 }
 
 /// The decompression header shared by `11h`-`18h`: bits 8-31 are the decompressed size in bytes;
@@ -588,8 +579,8 @@ fn decompressed_len(cpu: &mut Cpu, bus: &mut Bus, source: u32) -> u32 {
 /// zero bit is one literal byte, a one bit is two bytes whose high 12 bits select a back
 /// reference (`first >> 4` is `copy count - 3`, `first & 0xF` and `second` are the displacement)
 /// (GBATEK, *BIOS Decompression Functions*). The WRAM form writes every byte; the VRAM form
-/// writes 16-bit pairs, and an odd final byte is written as the low half of a halfword at its
-/// own address leaving the byte above it alone (GBATEK's 16-bit write rule).
+/// writes 16-bit pairs only, and the hardware-checked GBA BIOS Reference (SWI 12h) records that
+/// "an odd final byte is left pending in the accumulator and is never written".
 fn lz77(bus: &mut Bus, cpu: &mut Cpu, half: bool) -> u32 {
     let (src, dest) = (cpu.r[0], cpu.r[1]);
     let length = decompressed_len(cpu, bus, src);
@@ -625,15 +616,14 @@ fn lz77(bus: &mut Bus, cpu: &mut Cpu, half: bool) -> u32 {
             }
         }
     }
-    sink.finish(cpu, bus);
     12 + length
 }
 
 /// `14h` RLUnCompWram and `15h` RLUnCompVram: each block starts with a flag byte; bit 7 says
 /// whether the block is a run of one byte (`low 7 bits + 3` copies) or `low 7 bits + 1` literals
-/// (GBATEK, *BIOS Decompression Functions*). The 24-bit size in the header is in bytes, and the
-/// VRAM form writes an odd final byte as the low half of a halfword at its own address, exactly
-/// like `12h`.
+/// (GBATEK, *BIOS Decompression Functions*). The 24-bit size in the header is in bytes; the VRAM
+/// form writes 16-bit pairs only and, per the hardware-checked GBA BIOS Reference (SWI 15h), "an
+/// odd final byte is left pending in the accumulator and is never written".
 fn run_length(bus: &mut Bus, cpu: &mut Cpu, half: bool) -> u32 {
     let (src, dest) = (cpu.r[0], cpu.r[1]);
     let length = decompressed_len(cpu, bus, src);
@@ -667,7 +657,6 @@ fn run_length(bus: &mut Bus, cpu: &mut Cpu, half: bool) -> u32 {
             }
         }
     }
-    sink.finish(cpu, bus);
     12 + length
 }
 
