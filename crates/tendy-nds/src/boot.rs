@@ -101,6 +101,15 @@ pub struct Nds {
     line: u32,
     /// ARM9 cycles charged to the scanline in `line`.
     line_cycles: u32,
+    /// The odd ARM9 cycle the ARM7's half-rate clock still owes: `arm9 / 2` truncates per
+    /// instruction, and about half of this machine's instructions are an odd number of cycles.
+    arm7_odd: u32,
+    /// ARM7 cycles it may run before its clock is next owed: the odd half-cycle carried above
+    /// plus what is left of this instruction's whole cycles after an instruction that crossed the
+    /// boundary overran them. An instruction cannot be cut in half, so the couple of cycles it
+    /// ran past the clock are debited from the next steps instead of being granted again each
+    /// step (GBATEK, *DS Timers*: the ARM7 runs at 33.513982 MHz, exactly half the ARM9).
+    arm7_credit: i32,
     frames: u64,
     sample_rate: u32,
     /// CRC-32 of the cartridge image, hashed once at boot: [`Machine::cart_identity`] is asked
@@ -250,6 +259,8 @@ impl Nds {
             cpu7,
             line: 0,
             line_cycles: 0,
+            arm7_odd: 0,
+            arm7_credit: 0,
             frames: 0,
             sample_rate: 48_000,
             crc32,
@@ -330,41 +341,57 @@ impl Nds {
         self.bus.tick(Side::Arm9, arm9);
 
         // The geometry engine works through its queue between instructions. When that changes its
-        // status it asks for a GXFIFO DMA fill or an interrupt.
-        if self.bus.gpu_mut().geometry_pending() {
-            let geometry = self.bus.gpu_mut().pump_3d();
-            if geometry.irq {
+        // status it asks for a GXFIFO DMA fill or an interrupt. The engine keeps a dirty bit set
+        // by every write, swap and state load that can change its queue or `GXSTAT`, so a frame
+        // that queues no geometry pays one flag test instead of the pending/IRQ reads.
+        if self.bus.gpu_mut().geometry_needs_poll() {
+            if self.bus.gpu_mut().geometry_pending() {
+                let geometry = self.bus.gpu_mut().pump_3d();
+                if geometry.irq {
+                    self.bus.raise(Side::Arm9, irq::GEOMETRY);
+                }
+                if geometry.dma {
+                    self.bus.trigger_dma(Side::Arm9, 7);
+                }
+            }
+            // `GXSTAT`'s IRQ condition is a level, not an event. GBATEK, "DS 3D Status": "When
+            // GXFIFO IRQ is enabled (setting 1 or 2), the IRQ flag (IF.Bit21) is set while and as
+            // long as the IRQ condition is true (and attempts to acknowledge the IRQ by writing to
+            // IF.Bit21 have no effect)." The SDK's submit routine acknowledges `IF` after the
+            // queue drains and still needs the request on the next instruction while the condition
+            // holds, which is why the poll stays dirty while the condition is up.
+            if self.bus.gpu_mut().geometry_irq() {
                 self.bus.raise(Side::Arm9, irq::GEOMETRY);
             }
-            if geometry.dma {
-                self.bus.trigger_dma(Side::Arm9, 7);
-            }
-        }
-        // `GXSTAT`'s IRQ condition is a level, not an event. GBATEK, "DS 3D Status": "When GXFIFO
-        // IRQ is enabled (setting 1 or 2), the IRQ flag (IF.Bit21) is set while and as long as the
-        // IRQ condition is true (and attempts to acknowledge the IRQ by writing to IF.Bit21 have
-        // no effect)." The SDK's submit routine acknowledges `IF` after the queue drains and still
-        // needs the request on the next instruction while the condition holds.
-        if self.bus.gpu_mut().geometry_irq() {
-            self.bus.raise(Side::Arm9, irq::GEOMETRY);
+            self.bus.gpu_mut().geometry_polled();
         }
 
-        // The ARM7 runs the same wall clock at half the rate.
+        // The ARM7 runs the same wall clock at half the rate. The odd half is carried to the next
+        // instruction rather than dropped, so over any mix the ARM7 gets exactly half the ARM9's
+        // cycles (GBATEK, *DS Timers*: both timers count at the ARM7's 33.513982 MHz). Its
+        // instructions are whole steps of one to three cycles, so the couple of cycles a step
+        // overruns the clock by are debited from the next step rather than run again (a halt
+        // drops any debt left, below).
         self.bus.set_side(Side::Arm7);
-        let mut arm7 = 0;
-        let arm7_cycles = arm9 / 2;
-        while arm7 < arm7_cycles {
+        let total = arm9 + self.arm7_odd;
+        self.arm7_odd = total & 1;
+        let due = total / 2;
+        self.arm7_credit += due as i32;
+        while self.arm7_credit > 0 {
             // The same idle step as the ARM9 above: a halted ARM7 that is staying halted
             // charges one cycle a step, and nothing changes inside this loop, so the rest of
             // its cycles are that step repeated.
             if self.cpu7.halted && !self.bus.irq_requested(Side::Arm7) {
-                arm7 = arm7_cycles;
+                self.arm7_credit = 0;
                 break;
             }
-            arm7 += self.cpu7.step(&mut self.bus);
+            let spent = self.cpu7.step(&mut self.bus);
+            self.arm7_credit -= spent as i32;
         }
-        if arm7 > 0 {
-            self.bus.tick(Side::Arm7, arm7);
+        // The peripherals on the ARM7's side count the wall clock, not how far into its next
+        // instruction the core got: exactly `due` cycles, odd halves included.
+        if due > 0 {
+            self.bus.tick(Side::Arm7, due);
         }
 
         self.line_cycles += arm9;
@@ -669,6 +696,12 @@ impl Machine for Nds {
         }
         self.cpu9 = cpu9;
         self.cpu7 = cpu7;
+        // The carried odd half-cycles and the ARM7's cycle debt are not part of the state layout;
+        // start them clean so a loaded machine does not inherit the previous one's skew (at most
+        // 2 ARM7 cycles and half an ARM9 cycle).
+        self.arm7_odd = 0;
+        self.arm7_credit = 0;
+        self.bus.clear_half_odd();
         Ok(())
     }
 

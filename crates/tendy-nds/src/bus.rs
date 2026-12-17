@@ -203,9 +203,10 @@ pub struct Bus {
     halt_request: bool,
     /// The ARM9's clock cycles since the machine started, for the debug clock port.
     cycles: u64,
-    /// The odd ARM9 half-cycle the sound unit still owes: `cycles / 2` truncates per instruction,
-    /// and a third of this machine's instructions are an odd number of cycles.
-    sound_odd: u32,
+    /// The odd ARM9 half-cycle the sound unit and the timers still owe: `cycles / 2` truncates per
+    /// instruction, and about half of this machine's instructions are an odd number of cycles.
+    /// Both count at the ARM7's 33.513982 MHz, so they share the one carried bit.
+    half_odd: u32,
     /// True while a DMA transfer is walking, so a transfer that programs another cannot recurse.
     dma_active: bool,
     /// `Some` in DSi mode: the two BIOS images, the DSi register page and the AES unit. `None` is
@@ -258,7 +259,7 @@ impl Bus {
             buttons: Buttons::NONE,
             halt_request: false,
             cycles: 0,
-            sound_odd: 0,
+            half_odd: 0,
             dma_active: false,
             dsi: None,
         }
@@ -1123,25 +1124,26 @@ impl Bus {
             return;
         }
         // Both CPUs' timers count at the ARM7's 33.513982 MHz, so the ARM9's 67 MHz cycles are
-        // halved (GBATEK, *DS Timers*).
+        // halved (GBATEK, *DS Timers*); the odd half is carried to the next tick, never dropped.
         let ticks = match side {
-            Side::Arm9 => cpu_cycles / 2,
+            Side::Arm9 => {
+                self.cycles += u64::from(cpu_cycles);
+                // The sound unit counts at the same 33.513982 MHz, so it takes the same halved
+                // clock: a one-cycle store would otherwise lose half its time and the unit would
+                // run almost a third slow.
+                let total = cpu_cycles + self.half_odd;
+                self.half_odd = total & 1;
+                let half = total / 2;
+                // One add per instruction; the mix runs only when a sample is due (every 512
+                // clocks), which keeps the whole sound unit off the per-instruction path.
+                self.spu.add(half);
+                if self.spu.due() {
+                    self.with_sound(|spu, mem| spu.mix(mem));
+                }
+                half
+            }
             Side::Arm7 => cpu_cycles,
         };
-        if side == Side::Arm9 {
-            self.cycles += u64::from(cpu_cycles);
-            // The sound unit counts at the ARM7's 33.513982 MHz too, so the ARM9's 67 MHz clocks
-            // are halved here. The odd half is carried rather than dropped: a one-cycle store would
-            // otherwise lose half its time and the unit would run almost a third slow.
-            let total = cpu_cycles + self.sound_odd;
-            self.sound_odd = total & 1;
-            // One add per instruction; the mix runs only when a sample is due (every 512 clocks),
-            // which keeps the whole sound unit off the per-instruction path.
-            self.spu.add(total / 2);
-            if self.spu.due() {
-                self.with_sound(|spu, mem| spu.mix(mem));
-            }
-        }
         let flags = self.timers[side.index()].tick(ticks);
         if flags != 0 {
             self.raise(side, flags);
@@ -1383,6 +1385,12 @@ impl Bus {
         out.extend_from_slice(&self.cycles.to_le_bytes());
         out.push(self.halt_request as u8);
         out.resize(start + DEVICE_BLOCK_LEN, 0);
+    }
+
+    /// Clears the carried odd half-cycle after a state load: it is not part of the state layout,
+    /// so a loaded machine starts at zero instead of inheriting the previous one's skew.
+    pub(crate) fn clear_half_odd(&mut self) {
+        self.half_odd = 0;
     }
 
     /// Read back what [`Bus::save_devices`] wrote, returning the cursor past the block.

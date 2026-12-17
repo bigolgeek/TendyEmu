@@ -112,6 +112,9 @@ pub struct Cpu {
     /// Opcodes a store overwrote after the pipeline had already fetched them: `(address, the old
     /// opcode, the `instructions` count of the step that runs it)`. See [`Cpu::step`].
     stale: [(u32, u32, u64); 2],
+    /// The last `instructions` count any [`Cpu::stale`] entry is due at: `pipelined` skips the
+    /// two-entry scan while the counter is past it.
+    stale_due: u64,
 }
 
 impl Cpu {
@@ -135,6 +138,7 @@ impl Cpu {
             isa: Isa::Armv4T,
             cp15: None,
             stale: [(0, 0, 0); 2],
+            stale_due: 0,
         }
     }
 
@@ -471,7 +475,9 @@ impl Cpu {
                 for slot in 0..2 {
                     if before[slot] != after[slot] {
                         let at = pc.wrapping_add(size * (slot as u32 + 1));
-                        self.stale[slot] = (at, before[slot], self.instructions + 1 + slot as u64);
+                        let due = self.instructions + 1 + slot as u64;
+                        self.stale[slot] = (at, before[slot], due);
+                        self.stale_due = self.stale_due.max(due);
                     }
                 }
             }
@@ -480,7 +486,11 @@ impl Cpu {
     }
 
     /// `fetched`, unless the pipeline held an older opcode for `pc` that a store has since replaced.
+    #[inline]
     pub fn pipelined(&self, pc: u32, fetched: u32) -> u32 {
+        if self.instructions > self.stale_due {
+            return fetched;
+        }
         self.stale
             .iter()
             .find(|&&(at, _, due)| at == pc && due == self.instructions)

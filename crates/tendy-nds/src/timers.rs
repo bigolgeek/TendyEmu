@@ -32,6 +32,8 @@ pub const CONTROL_MASK: u16 = PRESCALER_MASK | CASCADE | IRQ | START;
 
 /// The prescaler divisors, in control bits 0-1 order: "0=F/1, 1=F/64, 2=F/256, 3=F/1024".
 pub const PRESCALERS: [u32; TIMER_COUNT] = [1, 64, 256, 1024];
+/// The same divisors as shifts, so the hot path divides by shifting and masks the remainder.
+const PRESCALER_SHIFTS: [u32; TIMER_COUNT] = [0, 6, 8, 10];
 
 /// One timer: the two registers a store can set, the counter a read returns, and the cycles it has
 /// accumulated towards its next prescaled tick.
@@ -164,9 +166,9 @@ impl Timers {
                 continue;
             }
             timer.sub += ticks;
-            let prescaler = timer.prescaler();
-            increments[index] = timer.sub / prescaler;
-            timer.sub %= prescaler;
+            let shift = PRESCALER_SHIFTS[usize::from(timer.control & PRESCALER_MASK)];
+            increments[index] = timer.sub >> shift;
+            timer.sub &= (1 << shift) - 1;
         }
         let mut flags = 0u32;
         for index in 0..TIMER_COUNT {
@@ -233,6 +235,39 @@ mod tests {
         assert_eq!(timers.t[1].counter, 1);
         timers.tick(64);
         assert_eq!(timers.t[1].counter, 2);
+    }
+
+    #[test]
+    fn each_prescaler_takes_its_remainder_and_a_start_edge_clears_it() {
+        for (bits, divisor) in PRESCALERS.into_iter().enumerate() {
+            let control = TIMER_BASE + 2;
+            // /1, /64, /256, /1024 in bits 0-1 order.
+            let shift = [0u32, 6, 8, 10][bits];
+            assert_eq!(
+                1 << shift,
+                divisor,
+                "the shift table matches the prescalers"
+            );
+            let mut timers = Timers::new();
+            timers.write8(TIMER_BASE, 0);
+            timers.write8(TIMER_BASE + 1, 0);
+            timers.write8(control, (START | bits as u16) as u8);
+
+            timers.tick(divisor - 1);
+            assert_eq!(timers.t[0].counter, 0, "{divisor}: under one tick");
+            assert_eq!(timers.t[0].sub, divisor - 1, "{divisor}: remainder kept");
+            timers.tick(1);
+            assert_eq!(timers.t[0].counter, 1, "{divisor}: first tick lands");
+            assert_eq!(timers.t[0].sub, 0, "{divisor}: remainder cleared");
+            timers.tick(divisor * 3);
+            assert_eq!(timers.t[0].counter, 4, "{divisor}: three ticks");
+            assert_eq!(timers.t[0].sub, 0, "{divisor}: nothing left over");
+
+            timers.write8(control, 0);
+            timers.write8(control, (START | bits as u16) as u8);
+            assert_eq!(timers.t[0].counter, 0, "{divisor}: reload on restart");
+            assert_eq!(timers.t[0].sub, 0, "{divisor}: prescaler remainder cleared");
+        }
     }
 
     #[test]
