@@ -338,7 +338,7 @@ impl Nds {
                 arm9 += self.cpu9.step(&mut self.bus);
             }
         }
-        self.bus.tick(Side::Arm9, arm9);
+        self.bus.charge(Side::Arm9, arm9);
 
         // The geometry engine works through its queue between instructions. When that changes its
         // status it asks for a GXFIFO DMA fill or an interrupt. The engine keeps a dirty bit set
@@ -390,7 +390,7 @@ impl Nds {
         // The peripherals on the ARM7's side count the wall clock, not how far into its next
         // instruction the core got: exactly `due` cycles, odd halves included.
         if due > 0 {
-            self.bus.tick(Side::Arm7, due);
+            self.bus.charge(Side::Arm7, due);
         }
 
         self.line_cycles += arm9;
@@ -478,6 +478,10 @@ impl Machine for Nds {
         while self.frames < target {
             arm9 += self.step_instruction();
         }
+        // The clock is deferred to the next event inside a frame; a frame boundary is where a
+        // caller reads the timers or the clock, so bring both devices up to the present here.
+        self.bus.flush_pending(Side::Arm9);
+        self.bus.flush_pending(Side::Arm7);
         arm9
     }
 
@@ -569,6 +573,10 @@ impl Machine for Nds {
     }
 
     fn save_state(&mut self) -> Vec<u8> {
+        // A state is taken between instructions; apply any deferred cycles first so the saved
+        // timers, sound clock and cycle count are exactly those of the per-instruction clock.
+        self.bus.flush_pending(Side::Arm9);
+        self.bus.flush_pending(Side::Arm7);
         let mut blob = Vec::with_capacity(self.state_len());
         blob.push(if self.bus.dsi().is_some() {
             STATE_MODE_DSI
@@ -778,6 +786,8 @@ impl Machine for Nds {
     fn debug_step(&mut self) -> bool {
         let frames = self.frames;
         self.step_instruction();
+        self.bus.flush_pending(Side::Arm9);
+        self.bus.flush_pending(Side::Arm7);
         self.frames > frames
     }
 

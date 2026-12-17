@@ -198,6 +198,55 @@ impl Timers {
         }
         flags
     }
+
+    /// Clock ticks until a running timer would raise an overflow interrupt, or `u32::MAX` when
+    /// no running chain has an interrupt enabled. A watcher above a cascade is followed down to
+    /// the timer that clocks it, since only the overflow that reaches an IRQ-enabled timer
+    /// changes `IF`.
+    pub fn ticks_until_irq(&self) -> u32 {
+        let mut soonest = u64::from(u32::MAX);
+        for index in 0..TIMER_COUNT {
+            let base = self.t[index];
+            if !base.running() || base.cascaded() {
+                continue;
+            }
+            let shift = PRESCALER_SHIFTS[usize::from(base.control & PRESCALER_MASK)];
+            let mut level = index;
+            loop {
+                if self.t[level].wants_irq() {
+                    // Invert the chain: how many overflows of each lower timer make this one
+                    // overflow once, ending at the base timer's prescaled clock ticks.
+                    let mut need = 1u64;
+                    let mut l = level;
+                    let increments = loop {
+                        let t = self.t[l];
+                        let room = u64::from(u16::MAX) - u64::from(t.counter);
+                        let period = 0x1_0000 - u64::from(t.reload);
+                        let inputs = room + 1 + (need - 1).saturating_mul(period);
+                        if l == index {
+                            break inputs;
+                        }
+                        need = inputs;
+                        l -= 1;
+                    };
+                    let ticks = increments
+                        .saturating_mul(1u64 << shift)
+                        .saturating_sub(u64::from(base.sub));
+                    soonest = soonest.min(ticks);
+                }
+                let next = level + 1;
+                if next >= TIMER_COUNT {
+                    break;
+                }
+                let above = self.t[next];
+                if !above.running() || !above.cascaded() {
+                    break;
+                }
+                level = next;
+            }
+        }
+        soonest.min(u64::from(u32::MAX)) as u32
+    }
 }
 
 #[cfg(test)]
@@ -299,5 +348,39 @@ mod tests {
         );
         timers.write8(TIMER_BASE + 2, 0xFF);
         assert_eq!(timers.t[0].control, CONTROL_MASK);
+    }
+
+    #[test]
+    fn the_distance_to_an_irq_matches_the_tick_that_raises_it() {
+        // Timer 0: /64, IRQ on, start, reload $FFFD: the start edge loads $FFFD, so three
+        // prescaled ticks overflow it: one to reach $FFFE, one to $FFFF, one over.
+        let mut timers = Timers::new();
+        timers.write8(TIMER_BASE, 0xFD);
+        timers.write8(TIMER_BASE + 1, 0xFF);
+        timers.write8(TIMER_BASE + 2, (START | IRQ | 1) as u8);
+        assert_eq!(
+            timers.ticks_until_irq(),
+            3 * 64,
+            "three prescaled ticks at /64"
+        );
+        assert_eq!(timers.tick(3 * 64 - 1), 0, "one clock short");
+        assert_eq!(timers.tick(1), 1 << 3, "the predicted clock overflows");
+        // A base timer without IRQ feeding a cascaded watcher is followed down the chain:
+        // timer 0 /1 from $FFFF overflows every tick; timer 1 cascaded from reload $FFFE needs
+        // two overflows below to overflow once.
+        let mut timers = Timers::new();
+        timers.write8(TIMER_BASE, 0xFF);
+        timers.write8(TIMER_BASE + 1, 0xFF);
+        timers.write8(TIMER_BASE + 2, START as u8);
+        timers.write8(TIMER_BASE + 4, 0xFE);
+        timers.write8(TIMER_BASE + 5, 0xFF);
+        timers.write8(TIMER_BASE + 6, (START | CASCADE | IRQ) as u8);
+        assert_eq!(timers.ticks_until_irq(), 2, "two overflows below");
+        assert_eq!(timers.tick(1), 0);
+        assert_eq!(timers.tick(1), 1 << 4, "timer 1's request");
+        // No IRQ bit anywhere: no interrupt event to predict.
+        let mut timers = Timers::new();
+        timers.write8(TIMER_BASE + 2, START as u8);
+        assert_eq!(timers.ticks_until_irq(), u32::MAX);
     }
 }
