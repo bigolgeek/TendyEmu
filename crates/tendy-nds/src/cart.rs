@@ -534,13 +534,6 @@ impl Cart {
         Requests { irq: 0, dma: true }
     }
 
-    /// Cycles of `cpu`'s clock until its pending word-ready event, or `u32::MAX` when none is
-    /// counting down (a store into the data port starts the next countdown).
-    pub fn ticks_until_event(&self, cpu: usize) -> u32 {
-        let left = self.word_ready_in[cpu];
-        if left == 0 { u32::MAX } else { left }
-    }
-
     /// The DMA start-timing field a word-ready event asks for.
     pub fn dma_mode(cpu: usize) -> u32 {
         if cpu == 0 { 5 } else { 4 }

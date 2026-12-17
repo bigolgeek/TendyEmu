@@ -207,10 +207,6 @@ pub struct Bus {
     /// instruction, and a third of this machine's instructions are an odd number of cycles. Both
     /// count at the ARM7's 33.513982 MHz, so they share the one carried bit.
     half_odd: u32,
-    /// Cycles charged by each CPU that its peripherals have not been ticked by yet. The clock is
-    /// applied at the next visible event (or an I/O access), which keeps the per-instruction
-    /// cost one add; must stay zero at the end of a frame and in a saved state.
-    pending: [u32; 2],
     /// True while a DMA transfer is walking, so a transfer that programs another cannot recurse.
     dma_active: bool,
     /// `Some` in DSi mode: the two BIOS images, the DSi register page and the AES unit. `None` is
@@ -264,7 +260,6 @@ impl Bus {
             halt_request: false,
             cycles: 0,
             half_odd: 0,
-            pending: [0; 2],
             dma_active: false,
             dsi: None,
         }
@@ -729,7 +724,6 @@ impl Bus {
 
     /// A byte of the I/O page at `addr`, with the computed registers answered from live state.
     fn io_read8(&mut self, addr: u32) -> u8 {
-        self.flush_before_io();
         if let Some(byte) = self.text.read(addr, self.cycles) {
             return byte;
         }
@@ -806,7 +800,6 @@ impl Bus {
     }
 
     fn io_read(&mut self, addr: u32, width: u32) -> u32 {
-        self.flush_before_io();
         // The DSi's own page is not the DS's page with different offsets: `$04004400` is the
         // AES window here, while the DS's page would fold it onto `$04000400` (the ARM7's sound
         // registers). It is answered before anything looks at an offset.
@@ -823,7 +816,6 @@ impl Bus {
     }
 
     fn io_write(&mut self, addr: u32, width: u32, value: u32) {
-        self.flush_before_io();
         if let Some(dsi) = &mut self.dsi
             && Dsi::owns(addr)
         {
@@ -1160,71 +1152,6 @@ impl Bus {
         self.apply(side, requests);
     }
 
-    /// Add one instruction's cycles to `side`'s clock. The devices are ticked only when the
-    /// accumulated cycles reach the next event either CPU's code could observe (a timer overflow
-    /// interrupt, a sound sample, a cartridge word-ready event), so the common instruction pays
-    /// one add and one compare instead of ticking every peripheral.
-    pub fn charge(&mut self, side: Side, cpu_cycles: u32) {
-        if cpu_cycles == 0 {
-            return;
-        }
-        let index = side.index();
-        if self.pending[index] > u32::MAX - cpu_cycles {
-            self.flush_pending(side);
-        }
-        let pending = self.pending[index] + cpu_cycles;
-        self.pending[index] = pending;
-        if pending >= self.until_event(side) {
-            self.flush_pending(side);
-        }
-    }
-
-    /// Tick `side`'s devices by the cycles it has accumulated but not yet charged.
-    pub fn flush_pending(&mut self, side: Side) {
-        let index = side.index();
-        let pending = std::mem::take(&mut self.pending[index]);
-        if pending != 0 {
-            self.tick(side, pending);
-        }
-    }
-
-    /// Cycles of `side`'s clock until the next time-driven event, or `u32::MAX` when the only
-    /// event is the sound sample clock (ARM9) and none is in a state that is read or written.
-    fn until_event(&self, side: Side) -> u32 {
-        let index = side.index();
-        let mut event = self.cart.ticks_until_event(index);
-        let ticks = self.timers[index].ticks_until_irq();
-        match side {
-            Side::Arm9 => {
-                if ticks != u32::MAX {
-                    let cycles = u64::from(ticks) * 2 - u64::from(self.half_odd);
-                    event = event.min(cycles.min(u64::from(u32::MAX)) as u32);
-                }
-                let clocks = self.spu.clocks_until_sample();
-                let cycles = (u64::from(clocks) * 2).saturating_sub(u64::from(self.half_odd));
-                event = event.min(cycles.min(u64::from(u32::MAX)) as u32);
-            }
-            Side::Arm7 => {
-                if ticks != u32::MAX {
-                    event = event.min(ticks);
-                }
-            }
-        }
-        event
-    }
-
-    /// An I/O access can see state that elapsed cycles advance (timer counters, sound channels,
-    /// the cartridge's countdown, the debug clock), so bring both devices' clocks up to the
-    /// present first — exactly where the per-instruction tick would have applied them.
-    fn flush_before_io(&mut self) {
-        if self.pending[0] != 0 {
-            self.flush_pending(Side::Arm9);
-        }
-        if self.pending[1] != 0 {
-            self.flush_pending(Side::Arm7);
-        }
-    }
-
     /// Carry out what a device asked for: raise its interrupt bits and start the DMA channels
     /// whose start timing names it.
     fn apply(&mut self, side: Side, requests: crate::cart::Requests) {
@@ -1239,7 +1166,6 @@ impl Bus {
     /// `$04100010`, the cartridge's data port: one read takes the next word of the block, so a
     /// narrower read shifts out a slice of that same word.
     fn read_rom_data(&mut self, addr: u32, width: u32) -> u32 {
-        self.flush_before_io();
         let (word, requests) = self.cart.read_data_in(self.side.index());
         self.apply(self.side, requests);
         let shift = 8 * (addr - cart::ROMDATAIN);
@@ -1493,7 +1419,6 @@ impl Bus {
         self.cycles = u64::from_le_bytes(blob[at..at + 8].try_into().unwrap());
         at += 8;
         self.halt_request = blob[at] & 1 != 0;
-        self.pending = [0; 2];
         // The page held the `VRAMCNT` bytes; the mapping is rebuilt from them, with `WRAMCNT`
         // (at `$04000247`, between G and H) skipped.
         let mut cnt = [0u8; 10];
@@ -1619,39 +1544,6 @@ mod tests {
         bus.set_side(Side::Arm9);
         bus.io_write(0x0400_0000 + WRAMCNT as u32, 1, u32::from(mapping));
         bus
-    }
-
-    #[test]
-    fn a_charged_clock_is_applied_at_its_event_or_an_io_access() {
-        let mut bus = Bus::new();
-        bus.set_side(Side::Arm9);
-        // Timer 0: /1, IRQ on, start, reload $FFFE: two timer clocks (four ARM9 cycles) to overflow.
-        bus.write16(0x0400_0100, 0xFFFE);
-        bus.write16(0x0400_0102, 0x00C0);
-        bus.charge(Side::Arm9, 3);
-        assert_eq!(bus.cycles(), 0, "three of four cycles are still deferred");
-        assert_eq!(bus.irq_flags(Side::Arm9), 0, "the overflow is not reached");
-        bus.charge(Side::Arm9, 1);
-        assert_eq!(bus.cycles(), 4, "the event flushes the clock");
-        assert_eq!(
-            bus.irq_flags(Side::Arm9) & (1 << 3),
-            1 << 3,
-            "timer 0's request lands at the predicted boundary"
-        );
-
-        // Without an interrupt armed, a read of the timer register itself flushes the clock.
-        let mut bus = Bus::new();
-        bus.set_side(Side::Arm9);
-        bus.write16(0x0400_0100, 0xFFFE);
-        bus.write16(0x0400_0102, 0x0080);
-        bus.charge(Side::Arm9, 2);
-        assert_eq!(bus.cycles(), 0);
-        assert_eq!(
-            bus.read16(0x0400_0100),
-            0xFFFF,
-            "the counter is read with the deferred half-cycle applied"
-        );
-        assert_eq!(bus.cycles(), 2);
     }
 
     #[test]

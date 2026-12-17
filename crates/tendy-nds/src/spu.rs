@@ -535,12 +535,6 @@ impl Spu {
         self.clock = self.clock.wrapping_add(clocks);
     }
 
-    /// System clocks until the next output sample is due; zero when one is already overdue.
-    #[inline]
-    pub fn clocks_until_sample(&self) -> u32 {
-        SAMPLE_CLOCKS.saturating_sub(self.clock)
-    }
-
     /// True when a sample's worth of clocks has accumulated.
     #[inline]
     pub fn due(&self) -> bool {
