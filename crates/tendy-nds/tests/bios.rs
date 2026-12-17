@@ -608,6 +608,59 @@ fn bit_unpack_expands_units_with_offset_and_zero_flag_on_both_cpus() {
     }
 }
 
+/// `10h` BitUnPack with the 1-bit and 2-bit source units, on both CPUs: units are read
+/// least-significant-bit first from each source byte and expanded into 8-bit destination units,
+/// filling whole 32-bit words.
+#[test]
+fn bit_unpack_reads_one_and_two_bit_source_units() {
+    let one_bit = [0b1011_0100u8, 0b0000_0011];
+    let one_info = [2u8, 0, 1, 8, 0, 0, 0, 0];
+    let two_bit = [0xE4u8];
+    let two_info = [1u8, 0, 2, 8, 0, 0, 0, 0];
+    for side in [Side::Arm7, Side::Arm9] {
+        let machine = run_data_call(
+            side,
+            0x10,
+            &[
+                (SCRATCH + 0x100, &one_bit),
+                (SCRATCH + 0x200, &[0xEE; 24]),
+                (SCRATCH + 0x300, &one_info),
+            ],
+        );
+        let mut expected: Vec<u8> = Vec::new();
+        for byte in one_bit {
+            for bit in 0..8 {
+                expected.push((byte >> bit) & 1);
+            }
+        }
+        assert_eq!(
+            ram_bytes(&machine, 0x1200, expected.len()),
+            expected,
+            "1-bit source units, {side:?}"
+        );
+        assert_eq!(
+            ram_bytes(&machine, 0x1200 + expected.len(), 1),
+            [0xEE],
+            "only whole words are written, {side:?}"
+        );
+
+        let machine = run_data_call(
+            side,
+            0x10,
+            &[
+                (SCRATCH + 0x100, &two_bit),
+                (SCRATCH + 0x200, &[0xEE; 24]),
+                (SCRATCH + 0x300, &two_info),
+            ],
+        );
+        assert_eq!(
+            ram_bytes(&machine, 0x1200, 5),
+            [0x00, 0x01, 0x02, 0x03, 0xEE],
+            "2-bit source units, {side:?}"
+        );
+    }
+}
+
 /// `11h` and `12h` LZ77, on both CPUs and with the VRAM halfword rule: a five-byte stream of
 /// literals goes out as five bytes on the WRAM call, while the VRAM call stores only its two
 /// complete halfword pairs. The hardware-checked GBA BIOS Reference (SWI 12h) records that "an
@@ -770,6 +823,32 @@ fn huffman_writes_whole_words_at_the_documented_tree_offsets_on_both_cpus() {
             "the word after the output is untouched, {side:?}"
         );
     }
+
+    // 8-bit data size: one byte per decoded symbol.
+    let mut wide = Vec::new();
+    wide.extend_from_slice(&((4u32 << 8) | 0x28).to_le_bytes());
+    wide.push(1);
+    wide.extend_from_slice(&[0xC0, 0x01, 0x02]);
+    wide.push(0);
+    wide.extend_from_slice(&0x5555_5555u32.to_le_bytes());
+    wide.extend_from_slice(&0u32.to_le_bytes());
+    for side in [Side::Arm7, Side::Arm9] {
+        let machine = run_data_call(
+            side,
+            0x13,
+            &[(SCRATCH + 0x100, &wide), (SCRATCH + 0x200, &[0xEE; 16])],
+        );
+        assert_eq!(
+            ram(&machine, 0x1200),
+            0x0201_0201,
+            "Huff 8-bit symbols write one byte each, {side:?}"
+        );
+        assert_eq!(
+            ram(&machine, 0x1204),
+            0xEEEE_EEEE,
+            "the word after the output is untouched, {side:?}"
+        );
+    }
 }
 
 /// `16h` Diff8bitUnFilterWram and `18h` Diff16bitUnFilter, the two filter calls the NDS9 has
@@ -892,6 +971,14 @@ fn the_nds_only_entry_points_do_what_gbatek_documents() {
     cpu.r[15] = 0x0200_1000;
     let _ = bus.swi(&mut cpu, swi(0x1F));
     assert!(cpu.halted, "CustomHalt with $80 halts");
+    assert_eq!(cpu.swi, None, "CustomHalt is implemented");
+    let mut bus = Bus::new();
+    bus.set_side(Side::Arm7);
+    let mut cpu = Cpu::new();
+    cpu.r[2] = 0xC0;
+    cpu.r[15] = 0x0200_1000;
+    let _ = bus.swi(&mut cpu, swi(0x1F));
+    assert!(cpu.halted, "CustomHalt with $C0 (Sleep) halts");
     assert_eq!(cpu.swi, None, "CustomHalt is implemented");
     let mut bus = Bus::new();
     bus.set_side(Side::Arm7);

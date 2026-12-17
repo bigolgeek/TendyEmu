@@ -449,6 +449,8 @@ fn table_call<T: Copy + Into<u32>>(cpu: &mut Cpu, table: &[T]) -> u32 {
 /// opcode" (NDS7 `[27FFE34h]`, NDS9 `[27FFE24h]`). Those bytes and that vector are firmware
 /// state, and the DS core has no firmware ROM: titles boot straight from their entry point.
 /// Resetting the CPU here is what a program that invokes `SoftReset` expects from `PC = 0`.
+/// `CP15`/ITCM/DTCM state and the private stale-opcode cache are left as they were: no cache
+/// model exists.
 fn soft_reset(cpu: &mut Cpu) -> u32 {
     cpu.r = [0; 16];
     cpu.cpsr = MODE_SVC | FLAG_I | FLAG_F;
@@ -495,10 +497,7 @@ fn bit_unpack(bus: &mut Bus, cpu: &mut Cpu) -> u32 {
         let bit = unit * u32::from(source_bits);
         let byte = bit / 8;
         let shift = bit % 8;
-        let mut raw = u32::from(cpu.load8(bus, src.wrapping_add(byte))) >> shift;
-        if shift + u32::from(source_bits) > 8 {
-            raw |= u32::from(cpu.load8(bus, src.wrapping_add(byte + 1))) << (8 - shift);
-        }
+        let raw = u32::from(cpu.load8(bus, src.wrapping_add(byte))) >> shift;
         let value = raw & source_mask;
         let expanded = if value == 0 && !zero_filled {
             0
