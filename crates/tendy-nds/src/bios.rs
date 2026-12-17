@@ -770,11 +770,13 @@ fn diff_filter(bus: &mut Bus, cpu: &mut Cpu, wide: bool) -> u32 {
 }
 
 /// `1Dh` GetBootProcs (ARM7 only): the two addresses of the firmware's Gamecart boot procedure
-/// and its interrupt handler (GBATEK, *BIOS Misc Functions*).
+/// and its interrupt handler (GBATEK, *BIOS Misc Functions*: "Returns the addresses of the two
+/// boot procs", without numbers).
 ///
-/// `shortcut:` GBATEK names the two procs but not their numeric addresses. These are the two
-/// constants HLEs use (DeSmuME's NDS7 BIOS HLE), and the incoming `r2` is not folded in: no
-/// firmware is loaded here, so a title that only stores the pointers and calls them cannot tell.
+/// `shortcut:` / `UNVERIFIED:` the two values are observed BIOS addresses (`0x0000_0A2E`,
+/// `0x0000_2C3C`) taken from another emulator's NDS7 HLE (DeSmuME); GBATEK gives no numbers and
+/// they are not confirmed against DS firmware. `r3` is not written. A title that only stores the
+/// pointers cannot tell; one that calls them lands at `0x0A2E`/`0x2C3C` in the empty BIOS window.
 fn get_boot_procs(cpu: &mut Cpu) -> u32 {
     cpu.r[0] = 0x0000_0A2E;
     cpu.r[1] = 0x0000_2C3C;
