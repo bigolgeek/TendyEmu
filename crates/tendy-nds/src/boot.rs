@@ -370,7 +370,8 @@ impl Nds {
         // instruction rather than dropped, so over any mix the ARM7 gets exactly half the ARM9's
         // cycles (GBATEK, *DS Timers*: both timers count at the ARM7's 33.513982 MHz). Its
         // instructions are whole steps of one to three cycles, so the couple of cycles a step
-        // overruns the clock by are debited from the next step rather than run again.
+        // overruns the clock by are debited from the next step rather than run again (a halt
+        // drops any debt left, below).
         self.bus.set_side(Side::Arm7);
         let total = arm9 + self.arm7_odd;
         self.arm7_odd = total & 1;
@@ -695,6 +696,12 @@ impl Machine for Nds {
         }
         self.cpu9 = cpu9;
         self.cpu7 = cpu7;
+        // The carried odd half-cycles and the ARM7's cycle debt are not part of the state layout;
+        // start them clean so a loaded machine does not inherit the previous one's skew (at most
+        // 2 ARM7 cycles and half an ARM9 cycle).
+        self.arm7_odd = 0;
+        self.arm7_credit = 0;
+        self.bus.clear_half_odd();
         Ok(())
     }
 

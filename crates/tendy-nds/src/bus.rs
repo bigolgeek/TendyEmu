@@ -204,8 +204,8 @@ pub struct Bus {
     /// The ARM9's clock cycles since the machine started, for the debug clock port.
     cycles: u64,
     /// The odd ARM9 half-cycle the sound unit and the timers still owe: `cycles / 2` truncates per
-    /// instruction, and a third of this machine's instructions are an odd number of cycles. Both
-    /// count at the ARM7's 33.513982 MHz, so they share the one carried bit.
+    /// instruction, and about half of this machine's instructions are an odd number of cycles.
+    /// Both count at the ARM7's 33.513982 MHz, so they share the one carried bit.
     half_odd: u32,
     /// True while a DMA transfer is walking, so a transfer that programs another cannot recurse.
     dma_active: bool,
@@ -1385,6 +1385,12 @@ impl Bus {
         out.extend_from_slice(&self.cycles.to_le_bytes());
         out.push(self.halt_request as u8);
         out.resize(start + DEVICE_BLOCK_LEN, 0);
+    }
+
+    /// Clears the carried odd half-cycle after a state load: it is not part of the state layout,
+    /// so a loaded machine starts at zero instead of inheriting the previous one's skew.
+    pub(crate) fn clear_half_odd(&mut self) {
+        self.half_odd = 0;
     }
 
     /// Read back what [`Bus::save_devices`] wrote, returning the cursor past the block.
