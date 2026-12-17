@@ -440,9 +440,7 @@ fn soft_reset(cpu: &mut Cpu) -> u32 {
     cpu.r = [0; 16];
     cpu.cpsr = MODE_SVC | FLAG_I | FLAG_F;
     cpu.spsr.fill(0);
-    for bank in &mut cpu.bank_sp_lr {
-        *bank = [0; 2];
-    }
+    cpu.bank_sp_lr.fill([0; 2]);
     cpu.fiq_r8_r12.fill(0);
     cpu.user_r8_r12.fill(0);
     cpu.halted = false;
@@ -495,20 +493,25 @@ fn bit_unpack(bus: &mut Bus, cpu: &mut Cpu) -> u32 {
         };
         word |= expanded << bits_used;
         bits_used += u32::from(dest_bits);
-        if bits_used == 32 {
+        if bits_used >= 32 {
             cpu.store32(bus, at, word);
             at = at.wrapping_add(4);
             word = 0;
             bits_used = 0;
         }
     }
+    if bits_used > 0 {
+        cpu.store32(bus, at, word);
+    }
     8 + units
 }
 
-/// Accumulates decompressed bytes and writes them through the CPU either one byte at a time or in
-/// 16-bit pairs (the VRAM variants, which can only take halfword writes). With `half`, the first
-/// byte of each pair waits in `pending`; an odd final byte is still waiting at the end and the
-/// finish drops it, exactly as the hardware BIOS does: no store happens until a pair is complete.
+/// `12h` Halfword-writing sink shared by the VRAM forms of LZ77 and RLUnComp: bytes gather in
+/// 16-bit pairs; if the declared size is odd, the last byte is written as the low half of a
+/// halfword at its own address, preserving the neighbor above it, exactly as GBATEK's 16-bit
+/// write rule requires. A pending low byte is not yet in memory, so a back-reference whose
+/// displacement lands on it reads the pending byte back (displacement zero is undefined by
+/// GBATEK for the halfword calls).
 struct Sink {
     next: u32,
     half: bool,
@@ -554,11 +557,21 @@ impl Sink {
     /// the hardware's stale-read behaviour (GBATEK: displacement zero is undefined for the
     /// halfword-writing calls).
     fn read_back(&self, cpu: &mut Cpu, bus: &mut Bus, disp: u32) -> u8 {
-        cpu.load8(bus, self.dest().wrapping_sub(disp.wrapping_add(1)))
+        let at = self.dest().wrapping_sub(disp.wrapping_add(1));
+        if self.half && at == self.next {
+            if let Some(byte) = self.pending {
+                return byte;
+            }
+        }
+        cpu.load8(bus, at)
     }
 
-    fn finish(&mut self) {
-        self.pending = None;
+    fn finish(&mut self, cpu: &mut Cpu, bus: &mut Bus) {
+        if let Some(byte) = self.pending.take() {
+            let at = self.next;
+            let high = cpu.load8(bus, at.wrapping_add(1));
+            cpu.store16(bus, at, u16::from_le_bytes([byte, high]));
+        }
     }
 }
 
@@ -608,7 +621,7 @@ fn lz77(bus: &mut Bus, cpu: &mut Cpu, half: bool) -> u32 {
             }
         }
     }
-    sink.finish();
+    sink.finish(cpu, bus);
     12 + length
 }
 
@@ -649,7 +662,7 @@ fn run_length(bus: &mut Bus, cpu: &mut Cpu, half: bool) -> u32 {
             }
         }
     }
-    sink.finish();
+    sink.finish(cpu, bus);
     12 + length
 }
 

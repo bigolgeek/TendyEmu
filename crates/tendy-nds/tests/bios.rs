@@ -583,13 +583,35 @@ fn bit_unpack_expands_units_with_offset_and_zero_flag_on_both_cpus() {
             0x1300_1211,
             "zero left as zero when the flag is clear, {side:?}"
         );
+
+        let tail_info = [1u8, 0, 8, 16, 0, 0, 0, 0];
+        let machine = run_data_call(
+            side,
+            0x10,
+            &[
+                (SCRATCH + 0x100, &[0x07]),
+                (SCRATCH + 0x200, &[0xEE; 8]),
+                (SCRATCH + 0x300, &tail_info),
+            ],
+        );
+        assert_eq!(
+            ram(&machine, 0x1200),
+            7,
+            "a partial trailing word is still written with zero padding, {side:?}"
+        );
+        assert_eq!(
+            ram(&machine, 0x1204),
+            0xEEEE_EEEE,
+            "only the one padded word is written, {side:?}"
+        );
     }
 }
 
 /// `11h` and `12h` LZ77, on both CPUs and with the VRAM halfword rule: a five-byte stream of
-/// literals goes out as five bytes on the WRAM call and four on the VRAM call (the odd last byte
-/// is never written). The back-reference stream repeats `A` through a displacement-0 copy, which
-/// also exercises the halfword sink's buffered byte.
+/// literals goes out as five bytes on both calls, the WRAM call with byte writes and the VRAM
+/// call with halfword writes (the odd last byte is written in the halfword at its own address,
+/// leaving the byte above it alone). The back-reference stream repeats `A` and `B` through a
+/// displacement-1 copy.
 #[test]
 fn lz77_decompresses_wram_and_vram_with_their_end_rules_on_both_cpus() {
     let mut literals = Vec::new();
@@ -606,20 +628,18 @@ fn lz77_decompresses_wram_and_vram_with_their_end_rules_on_both_cpus() {
     repeated.extend_from_slice(&[0, 0, 0]);
 
     for side in [Side::Arm7, Side::Arm9] {
-        for (number, halfword) in [(0x11, false), (0x12, true)] {
+        for (number, _) in [(0x11, false), (0x12, true)] {
             let machine = run_data_call(
                 side,
                 number,
                 &[(SCRATCH + 0x100, &literals), (SCRATCH + 0x200, &[0xEE; 16])],
             );
-            let want: &[u8] = if halfword { b"ABCD" } else { b"ABCDE" };
+            let want: &[u8] = b"ABCDE";
+            let mut expected = want.to_vec();
+            expected.push(0xEE);
             assert_eq!(
-                ram_bytes(&machine, 0x1200, 5),
-                {
-                    let mut v = want.to_vec();
-                    v.resize(5, 0xEE);
-                    v
-                },
+                ram_bytes(&machine, 0x1200, 6),
+                expected,
                 "LZ77 literal stream, SWI {number:02X} on {side:?}"
             );
 
@@ -628,13 +648,11 @@ fn lz77_decompresses_wram_and_vram_with_their_end_rules_on_both_cpus() {
                 number,
                 &[(SCRATCH + 0x100, &repeated), (SCRATCH + 0x200, &[0xEE; 16])],
             );
+            let mut expected = b"ABABA".to_vec();
+            expected.push(0xEE);
             assert_eq!(
-                ram_bytes(&machine, 0x1200, 5),
-                {
-                    let mut v = b"ABABA"[..if halfword { 4 } else { 5 }].to_vec();
-                    v.resize(5, 0xEE);
-                    v
-                },
+                ram_bytes(&machine, 0x1200, 6),
+                expected,
                 "LZ77 back-reference, SWI {number:02X} on {side:?}"
             );
         }
@@ -643,7 +661,7 @@ fn lz77_decompresses_wram_and_vram_with_their_end_rules_on_both_cpus() {
 
 /// `14h` and `15h` RLUnComp, on both CPUs: the header's 24-bit field is the decompressed size in
 /// bytes, a flag's low seven bits are `N-1` (literal block) or `N-3` (run block), and the VRAM
-/// call drops the odd fifth byte exactly like `12h`.
+/// call writes its odd fifth byte in a halfword leaving the next byte alone, exactly like `12h`.
 #[test]
 fn run_length_decompresses_wram_and_vram_with_their_end_rules_on_both_cpus() {
     let mut stream = Vec::new();
@@ -655,21 +673,15 @@ fn run_length_decompresses_wram_and_vram_with_their_end_rules_on_both_cpus() {
     stream.extend_from_slice(&[0, 0, 0]);
 
     for side in [Side::Arm7, Side::Arm9] {
-        for (number, halfword) in [(0x14, false), (0x15, true)] {
+        for (number, _) in [(0x14, false), (0x15, true)] {
             let machine = run_data_call(
                 side,
                 number,
                 &[(SCRATCH + 0x100, &stream), (SCRATCH + 0x200, &[0xEE; 16])],
             );
-            let want: &[u8] = if halfword {
-                &[0x11, 0x22, 0x33, 0x33]
-            } else {
-                &[0x11, 0x22, 0x33, 0x33, 0x33]
-            };
-            let mut expected = want.to_vec();
-            expected.resize(5, 0xEE);
+            let expected = vec![0x11, 0x22, 0x33, 0x33, 0x33, 0xEE];
             assert_eq!(
-                ram_bytes(&machine, 0x1200, 5),
+                ram_bytes(&machine, 0x1200, 6),
                 expected,
                 "RL stream, SWI {number:02X} on {side:?}"
             );
