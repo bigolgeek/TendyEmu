@@ -665,32 +665,39 @@ fn lz77_decompresses_wram_and_vram_with_their_end_rules_on_both_cpus() {
     }
 }
 
-/// `11h` and `12h` LZ77 with a displacement-0 back-reference: a literal followed by three-byte
-/// copies of the byte just written repeats it eight times on both calls. On `12h` the second copy
-/// reads the pending low byte that is not in memory yet, and the seeded `EE` above the output
-/// proves it came from the pending byte rather than from stale memory.
+/// `11h` and `12h` LZ77 with a displacement-000h back-reference. GBATEK says the Vram call
+/// "works only with disp=001h..FFFh, but not with disp=000h". The hardware-checked GBA BIOS
+/// Reference captured the result: into a pre-zeroed destination, one literal `0x10` then a
+/// len=7, distance-1 reference gives `10 00 00 00 00 00 00 00` on the Vram form — every
+/// referenced byte reads old memory, because the literal is still pending in the accumulator.
+/// The Wram form writes bytes, so the same reference reads the literal back and repeats it.
 #[test]
-fn lz77_reads_back_the_pending_halfword_byte_on_a_zero_displacement() {
+fn lz77_zero_displacement_reads_old_memory_on_the_vram_form() {
     let mut stream = Vec::new();
     stream.extend_from_slice(&((8u32 << 8) | 0x10).to_le_bytes());
-    stream.push(0b0111_0000); // one literal, then three compressed blocks
-    stream.push(b'A');
-    stream.extend_from_slice(&[0x00, 0x00, 0x00, 0x00, 0x00, 0x00]); // copy 3 bytes each, disp 0
+    stream.push(0b0100_0000); // one literal, then one back-reference, then padding bits
+    stream.push(0x10);
+    stream.extend_from_slice(&[0x40, 0x00]); // len = 4 + 3 = 7, disp = 0
     stream.extend_from_slice(&[0, 0, 0, 0]);
+    let mut seed = [0x00u8; 16];
+    seed[8..].fill(0xEE);
 
     for side in [Side::Arm7, Side::Arm9] {
         for number in [0x11u32, 0x12] {
             let machine = run_data_call(
                 side,
                 number,
-                &[(SCRATCH + 0x100, &stream), (SCRATCH + 0x200, &[0xEE; 16])],
+                &[(SCRATCH + 0x100, &stream), (SCRATCH + 0x200, &seed)],
             );
-            let mut expected = vec![b'A'; 8];
-            expected.push(0xEE);
+            let expected: &[u8] = if number == 0x11 {
+                &[0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0xEE]
+            } else {
+                &[0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xEE]
+            };
             assert_eq!(
                 ram_bytes(&machine, 0x1200, 9),
                 expected,
-                "zero-displacement back-reference, SWI {number:02X} on {side:?}"
+                "disp=000h back-reference, SWI {number:02X} on {side:?}"
             );
         }
     }

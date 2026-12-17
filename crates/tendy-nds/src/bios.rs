@@ -552,19 +552,12 @@ impl Sink {
         }
     }
 
-    /// Copy the byte `disp + 1` places back in the output. A pending low byte is not in memory
-    /// yet, so a displacement that lands on it (`disp = 0` while that byte waits) returns the
-    /// pending byte, the same answer the 8-bit sink gives for the byte it just wrote. GBATEK
-    /// leaves displacement zero undefined for the halfword-writing calls; keeping the two sinks
-    /// consistent is deliberate and matches the hardware-tested GBA implementation.
+    /// Copy the byte `disp + 1` places back in the output. Reads come from memory, as on
+    /// hardware: the pending low byte is not stored until its pair completes, so a reference
+    /// whose target is that unflushed byte reads old memory. GBATEK: the Vram call "works only
+    /// with disp=001h..FFFh, but not with disp=000h" (a disp=000h reference reads such a byte).
     fn read_back(&self, cpu: &mut Cpu, bus: &mut Bus, disp: u32) -> u8 {
         let at = self.dest().wrapping_sub(disp.wrapping_add(1));
-        if self.half
-            && at == self.next
-            && let Some(byte) = self.pending
-        {
-            return byte;
-        }
         cpu.load8(bus, at)
     }
 }
