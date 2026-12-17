@@ -239,7 +239,6 @@ mod tests {
 
     #[test]
     fn each_prescaler_takes_its_remainder_and_a_start_edge_clears_it() {
-        let mut timers = Timers::new();
         for (bits, divisor) in PRESCALERS.into_iter().enumerate() {
             let control = TIMER_BASE + 2;
             // /1, /64, /256, /1024 in bits 0-1 order.
@@ -249,7 +248,7 @@ mod tests {
                 divisor,
                 "the shift table matches the prescalers"
             );
-            timers = Timers::new();
+            let mut timers = Timers::new();
             timers.write8(TIMER_BASE, 0);
             timers.write8(TIMER_BASE + 1, 0);
             timers.write8(control, (START | bits as u16) as u8);
