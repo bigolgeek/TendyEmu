@@ -535,7 +535,9 @@ fn ram_bytes(machine: &Nds, offset: usize, len: usize) -> Vec<u8> {
 /// `10h` BitUnPack, on both CPUs: the info block is `u16 source_len, u8 source_bits,
 /// u8 dest_bits, u32 offset`, bit 31 of `offset` is the zero-replacement flag (GBATEK). Source
 /// nibbles `1, 2, 0, 3` become four 8-bit units; the offset is added to non-zero units always and
-/// to zero units only when the flag is set. The call writes whole 32-bit units.
+/// to zero units only when the flag is set. The call writes whole 32-bit units only: a partial
+/// trailing word is not written (hardware-checked GBA BIOS Reference, SWI 10h: a non-multiple-of-4
+/// call "loses its trailing partial word").
 #[test]
 fn bit_unpack_expands_units_with_offset_and_zero_flag_on_both_cpus() {
     let source = [0x21, 0x30];
@@ -584,6 +586,10 @@ fn bit_unpack_expands_units_with_offset_and_zero_flag_on_both_cpus() {
             "zero left as zero when the flag is clear, {side:?}"
         );
 
+        // One 8-bit unit into a 16-bit destination is a partial word (16 of 32 bits). The
+        // hardware-checked GBA BIOS Reference (SWI 10h) records that a non-multiple-of-4 call
+        // "loses its trailing partial word": the accumulator is stored only when it reaches 32
+        // bits, so nothing is written here.
         let tail_info = [1u8, 0, 8, 16, 0, 0, 0, 0];
         let machine = run_data_call(
             side,
@@ -596,13 +602,8 @@ fn bit_unpack_expands_units_with_offset_and_zero_flag_on_both_cpus() {
         );
         assert_eq!(
             ram(&machine, 0x1200),
-            7,
-            "a partial trailing word is still written with zero padding, {side:?}"
-        );
-        assert_eq!(
-            ram(&machine, 0x1204),
             0xEEEE_EEEE,
-            "only the one padded word is written, {side:?}"
+            "a partial trailing word is not written, {side:?}"
         );
     }
 }

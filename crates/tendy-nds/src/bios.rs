@@ -453,19 +453,19 @@ fn soft_reset(cpu: &mut Cpu) -> u32 {
 /// bit 31 replaces zero source units with the offset (GBATEK, *BIOS Decompression Functions*).
 /// Source units are read least-significant-bit first; the offset is added to every non-zero unit.
 ///
-/// Output is written through the CPU in whole 32-bit units: GBATEK requires the unpacked size to
-/// be a multiple of four bytes, and a short tail is still written as one whole word with its
-/// unused bits zero (matching the hardware-tested GBA implementation).
+/// Output is written through the CPU in whole 32-bit units. GBATEK requires the unpacked size to
+/// be a multiple of four bytes ("The size of unpacked data must be a multiple of 4 bytes") and
+/// says the source width plus offset "should not exceed the destination width" — caller
+/// contracts, not hardware refusals. The hardware-checked GBA BIOS Reference (SWI 10h) records
+/// that a non-multiple-of-4 call "loses its trailing partial word": the accumulator is stored
+/// only when it reaches 32 bits, so a trailing partial word is not written here either.
 fn bit_unpack(bus: &mut Bus, cpu: &mut Cpu) -> u32 {
     let (src, dest, info) = (cpu.r[0], cpu.r[1], cpu.r[2]);
     let source_len = u32::from(cpu.load16(bus, info));
     let source_bits = cpu.load8(bus, info.wrapping_add(2));
     let dest_bits = cpu.load8(bus, info.wrapping_add(3));
     let options = cpu.load32(bus, info.wrapping_add(4));
-    if !matches!(source_bits, 1 | 2 | 4 | 8)
-        || !matches!(dest_bits, 1 | 2 | 4 | 8 | 16 | 32)
-        || source_bits > dest_bits
-    {
+    if !matches!(source_bits, 1 | 2 | 4 | 8) || !matches!(dest_bits, 1 | 2 | 4 | 8 | 16 | 32) {
         return 8;
     }
     let offset = options & 0x7FFF_FFFF;
@@ -500,9 +500,6 @@ fn bit_unpack(bus: &mut Bus, cpu: &mut Cpu) -> u32 {
             word = 0;
             bits_used = 0;
         }
-    }
-    if bits_used > 0 {
-        cpu.store32(bus, at, word);
     }
     8 + units
 }
