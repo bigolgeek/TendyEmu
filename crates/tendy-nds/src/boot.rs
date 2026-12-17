@@ -104,6 +104,12 @@ pub struct Nds {
     /// The odd ARM9 cycle the ARM7's half-rate clock still owes: `arm9 / 2` truncates per
     /// instruction, and about half of this machine's instructions are an odd number of cycles.
     arm7_odd: u32,
+    /// ARM7 cycles it may run before its clock is next owed: the odd half-cycle carried above
+    /// plus what is left of this instruction's whole cycles after an instruction that crossed the
+    /// boundary overran them. An instruction cannot be cut in half, so the couple of cycles it
+    /// ran past the clock are debited from the next steps instead of being granted again each
+    /// step (GBATEK, *DS Timers*: the ARM7 runs at 33.513982 MHz, exactly half the ARM9).
+    arm7_credit: i32,
     frames: u64,
     sample_rate: u32,
     /// CRC-32 of the cartridge image, hashed once at boot: [`Machine::cart_identity`] is asked
@@ -254,6 +260,7 @@ impl Nds {
             line: 0,
             line_cycles: 0,
             arm7_odd: 0,
+            arm7_credit: 0,
             frames: 0,
             sample_rate: 48_000,
             crc32,
@@ -355,24 +362,29 @@ impl Nds {
 
         // The ARM7 runs the same wall clock at half the rate. The odd half is carried to the next
         // instruction rather than dropped, so over any mix the ARM7 gets exactly half the ARM9's
-        // cycles (GBATEK, *DS Timers*: both timers count at the ARM7's 33.513982 MHz).
+        // cycles (GBATEK, *DS Timers*: both timers count at the ARM7's 33.513982 MHz). Its
+        // instructions are whole steps of one to three cycles, so the couple of cycles a step
+        // overruns the clock by are debited from the next step rather than run again.
         self.bus.set_side(Side::Arm7);
-        let mut arm7 = 0;
         let total = arm9 + self.arm7_odd;
         self.arm7_odd = total & 1;
-        let arm7_cycles = total / 2;
-        while arm7 < arm7_cycles {
+        let due = total / 2;
+        self.arm7_credit += due as i32;
+        while self.arm7_credit > 0 {
             // The same idle step as the ARM9 above: a halted ARM7 that is staying halted
             // charges one cycle a step, and nothing changes inside this loop, so the rest of
             // its cycles are that step repeated.
             if self.cpu7.halted && !self.bus.irq_requested(Side::Arm7) {
-                arm7 = arm7_cycles;
+                self.arm7_credit = 0;
                 break;
             }
-            arm7 += self.cpu7.step(&mut self.bus);
+            let spent = self.cpu7.step(&mut self.bus);
+            self.arm7_credit -= spent as i32;
         }
-        if arm7 > 0 {
-            self.bus.tick(Side::Arm7, arm7);
+        // The peripherals on the ARM7's side count the wall clock, not how far into its next
+        // instruction the core got: exactly `due` cycles, odd halves included.
+        if due > 0 {
+            self.bus.tick(Side::Arm7, due);
         }
 
         self.line_cycles += arm9;

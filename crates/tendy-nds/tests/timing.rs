@@ -59,6 +59,11 @@ fn both_half_rate_clocks_carry_the_odd_arm9_cycle_over_a_mixed_workload() {
         half,
         "the ARM7 is handed exactly half the ARM9 cycles"
     );
+    assert_eq!(
+        machine.arm7().instructions,
+        arm9_cycles / 2,
+        "every one-cycle ARM7 instruction executed lands in the half-rate budget with no drift"
+    );
 }
 
 #[test]
