@@ -860,10 +860,11 @@ fn soft_reset_returns_both_cpus_to_the_power_on_state() {
     }
 }
 
-/// The NDS-only entry points: `1Dh` GetBootProcs on the ARM7 returns the two BIOS addresses
-/// GBATEK names (the firmware's Gamecart boot procedure and interrupt handler), and `1Fh`
-/// CustomPost on the ARM9 writes `r0` to POSTFLG. CustomHalt is the ARM7's `1Fh`: a Halt mode
-/// value halts, zero does nothing.
+/// The NDS-only entry points: `1Dh` GetBootProcs on the ARM7 returns the two BIOS addresses for
+/// the firmware's Gamecart boot procedure and interrupt handler (GBATEK names the two procs, not
+/// their numbers; the values checked here are UNVERIFIED HLE constants), and `1Fh` CustomPost on
+/// the ARM9 writes `r0` to POSTFLG. CustomHalt is the ARM7's `1Fh`: Halt (`$80`) and Sleep
+/// (`$C0`) values halt, zero does nothing.
 #[test]
 fn the_nds_only_entry_points_do_what_gbatek_documents() {
     let mut bus = Bus::new();

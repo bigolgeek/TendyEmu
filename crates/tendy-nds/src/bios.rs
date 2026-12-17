@@ -432,10 +432,14 @@ fn table_call<T: Copy + Into<u32>>(cpu: &mut Cpu, table: &[T]) -> u32 {
 /// including `PC` and the banked stacks/registers, is zero; `CPSR` is Supervisor mode with IRQ and
 /// FIQ masked and ARM state selected; every `SPSR` bank is zero; no stalled call or halt remains.
 ///
-/// `shortcut:` the hardware BIOS also clears `$200` bytes of stack RAM and calls the firmware's
-/// reset continuation at `[$27FFE24]` (GBATEK, *SoftReset*). Those bytes and that vector are
-/// firmware state, and the DS core has no firmware ROM: titles boot straight from their entry
-/// point. Resetting the CPU here is what a program that invokes `SoftReset` expects from `PC = 0`.
+/// `shortcut:` GBATEK, *BIOS Reset Functions*: the hardware "Clears 200h bytes of RAM (containing
+/// stacks, and BIOS IRQ vector/flags), initializes system, supervisor, and irq stack pointers,
+/// sets R0-R12, LR_svc, SPSR_svc, LR_irq, and SPSR_irq to zero, and enters system mode" (this
+/// core follows the brief's reset state, Supervisor mode with `0xD3`, not system mode), then
+/// "loads the above return address into R14, and then jumps to that address by a \"BX R14\"
+/// opcode" (NDS7 `[27FFE34h]`, NDS9 `[27FFE24h]`). Those bytes and that vector are firmware
+/// state, and the DS core has no firmware ROM: titles boot straight from their entry point.
+/// Resetting the CPU here is what a program that invokes `SoftReset` expects from `PC = 0`.
 fn soft_reset(cpu: &mut Cpu) -> u32 {
     cpu.r = [0; 16];
     cpu.cpsr = MODE_SVC | FLAG_I | FLAG_F;
