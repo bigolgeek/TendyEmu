@@ -57,36 +57,49 @@ impl Cpu {
         if !self.condition(condition) {
             return 1; // "cond=false 1S" — GBATEK's instruction summary.
         }
-        // `BX Rn`: 0001 0010 1111 1111 1111 0001 Rn. `BLX` is ARMv5 and does not exist on the
-        // ARM7TDMI; `BXJ` (bits 7-4 = 0010) is not implemented on the ARM946E-S either.
-        if op & 0x0FFF_FFF0 == 0x012F_FF10 {
-            let target = self.reg((op & 0xF) as usize);
-            self.set_thumb(target & 1 != 0);
-            self.branch_to(target);
-            return 3; // GBATEK, *ARM CPU Instruction Cycle Times*: `BX{cond} Rn 2S+1N`
-        }
-        // `BLX Rn`: bits 7-4 = 0011. `LR` is the instruction after this one; GBATEK, *Branch and
-        // Exchange*: `PC=Rn, T=Rn.0, LR=PC+4` — the same state switch as `BX`, plus the link
-        // (ARM ARM A4.1.9: `T Flag = Rm[0]`).
-        if self.isa.is_v5() && op & 0x0FFF_FFF0 == 0x012F_FF30 {
-            let target = self.reg((op & 0xF) as usize);
-            self.r[14] = self.r[15];
-            self.set_thumb(target & 1 != 0);
-            self.branch_to(target);
-            return 3;
-        }
-        // `BKPT <imm16>`: cond 1110, bits 27-20 = 0001 0010, bits 7-4 = 0111, with the immediate
-        // in bits 19-8 and 3-0. It enters Abort mode through the Prefetch Abort vector; there is
-        // no debugger behind it here.
-        if self.isa.is_v5() && op & 0x0FF0_00F0 == 0x0120_0070 {
-            let return_address = self.r[15];
-            self.enter_exception(MODE_ABT, VECTOR_ABT, return_address);
-            return 3;
-        }
         match (op >> 25) & 0b111 {
-            // 27-26 = 00: data processing, multiply, swap, halfword transfer, MRS/MSR. Bit 25 splits
-            // the immediate form of the data-processing operand off from the rest.
+            // 27-26 = 00: data processing, multiply, swap, halfword transfer, MRS/MSR, plus the
+            // ARMv5TE additions and the exchange/branch patterns. Bit 25 splits the immediate
+            // form of the data-processing operand off from the rest.
             0b000 | 0b001 => {
+                if op & (1 << 25) != 0 {
+                    // `MSR` immediate sits where a data-processing instruction with an unrotated
+                    // immediate would be; the PSR encodings all have bit 20 clear (GBATEK: "Must be
+                    // 0b for this instruction (otherwise TST,TEQ,CMP,CMN)"). None of the other
+                    // patterns in this group (BX/BLX/BKPT, CLZ, Q*, DSP multiplies, PSR/swap,
+                    // multiply, halfword transfer) has bit 25 set, so the immediate form needs no
+                    // further tests.
+                    if op & (1 << 20) == 0 && (op >> 23) & 3 == 2 && op & (1 << 21) != 0 {
+                        return self.msr(op, true);
+                    }
+                    return self.data_processing(op);
+                }
+                // `BX Rn`: 0001 0010 1111 1111 1111 0001 Rn. `BLX` is ARMv5 and does not exist on
+                // the ARM7TDMI; `BXJ` (bits 7-4 = 0010) is not implemented on the ARM946E-S either.
+                if op & 0x0FFF_FFF0 == 0x012F_FF10 {
+                    let target = self.reg((op & 0xF) as usize);
+                    self.set_thumb(target & 1 != 0);
+                    self.branch_to(target);
+                    return 3; // GBATEK, *ARM CPU Instruction Cycle Times*: `BX{cond} Rn 2S+1N`
+                }
+                // `BLX Rn`: bits 7-4 = 0011. `LR` is the instruction after this one; GBATEK, *Branch
+                // and Exchange*: `PC=Rn, T=Rn.0, LR=PC+4` — the same state switch as `BX`, plus the
+                // link (ARM ARM A4.1.9: `T Flag = Rm[0]`).
+                if self.isa.is_v5() && op & 0x0FFF_FFF0 == 0x012F_FF30 {
+                    let target = self.reg((op & 0xF) as usize);
+                    self.r[14] = self.r[15];
+                    self.set_thumb(target & 1 != 0);
+                    self.branch_to(target);
+                    return 3;
+                }
+                // `BKPT <imm16>`: cond 1110, bits 27-20 = 0001 0010, bits 7-4 = 0111, with the
+                // immediate in bits 19-8 and 3-0. It enters Abort mode through the Prefetch Abort
+                // vector; there is no debugger behind it here.
+                if self.isa.is_v5() && op & 0x0FF0_00F0 == 0x0120_0070 {
+                    let return_address = self.r[15];
+                    self.enter_exception(MODE_ABT, VECTOR_ABT, return_address);
+                    return 3;
+                }
                 // The ARMv5TE additions that share this group: `CLZ`, and the saturating
                 // `QADD`/`QSUB`/`QDADD`/`QDSUB`.
                 if self.isa.is_v5() {
@@ -100,22 +113,12 @@ impl Cpu {
                     // with bit 20 clear, bits 7-4 = 1 y x 0. They share their upper bits with
                     // TST/TEQ/CMP/CMN (whose S bit, bit 20, is always set) and with MSR when
                     // P = 1, so both must be excluded (GBATEK, *Multiply and Multiply-Accumulate*).
-                    if op & (1 << 25) == 0
-                        && op & (1 << 20) == 0
+                    if op & (1 << 20) == 0
                         && matches!((op >> 21) & 0xF, 0b1000..=0b1011)
                         && op & 0x90 == 0x80
                     {
                         return self.dsp_multiply(op);
                     }
-                }
-                if op & (1 << 25) != 0 {
-                    // `MSR` immediate sits where a data-processing instruction with an unrotated
-                    // immediate would be; the PSR encodings all have bit 20 clear (GBATEK: "Must be
-                    // 0b for this instruction (otherwise TST,TEQ,CMP,CMN)").
-                    if op & (1 << 20) == 0 && (op >> 23) & 3 == 2 && op & (1 << 21) != 0 {
-                        return self.msr(op, true);
-                    }
-                    return self.data_processing(op);
                 }
                 // 0001 0 with bit 20 clear: the PSR transfer and swap family, which sits where
                 // TST/TEQ/CMP/CMN would be. Those three always have the S bit set, which is what
