@@ -101,6 +101,9 @@ pub struct Nds {
     line: u32,
     /// ARM9 cycles charged to the scanline in `line`.
     line_cycles: u32,
+    /// The odd ARM9 cycle the ARM7's half-rate clock still owes: `arm9 / 2` truncates per
+    /// instruction, and about half of this machine's instructions are an odd number of cycles.
+    arm7_odd: u32,
     frames: u64,
     sample_rate: u32,
     /// CRC-32 of the cartridge image, hashed once at boot: [`Machine::cart_identity`] is asked
@@ -250,6 +253,7 @@ impl Nds {
             cpu7,
             line: 0,
             line_cycles: 0,
+            arm7_odd: 0,
             frames: 0,
             sample_rate: 48_000,
             crc32,
@@ -349,10 +353,14 @@ impl Nds {
             self.bus.raise(Side::Arm9, irq::GEOMETRY);
         }
 
-        // The ARM7 runs the same wall clock at half the rate.
+        // The ARM7 runs the same wall clock at half the rate. The odd half is carried to the next
+        // instruction rather than dropped, so over any mix the ARM7 gets exactly half the ARM9's
+        // cycles (GBATEK, *DS Timers*: both timers count at the ARM7's 33.513982 MHz).
         self.bus.set_side(Side::Arm7);
         let mut arm7 = 0;
-        let arm7_cycles = arm9 / 2;
+        let total = arm9 + self.arm7_odd;
+        self.arm7_odd = total & 1;
+        let arm7_cycles = total / 2;
         while arm7 < arm7_cycles {
             // The same idle step as the ARM9 above: a halted ARM7 that is staying halted
             // charges one cycle a step, and nothing changes inside this loop, so the rest of
