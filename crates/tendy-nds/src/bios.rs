@@ -773,8 +773,8 @@ fn diff_filter(bus: &mut Bus, cpu: &mut Cpu, wide: bool) -> u32 {
 }
 
 /// `1Dh` GetBootProcs (ARM7 only): the two addresses of the firmware's Gamecart boot procedure
-/// and its interrupt handler (GBATEK, *BIOS Misc Functions*: "Returns the addresses of the two
-/// boot procs", without numbers).
+/// and its interrupt handler (GBATEK, *BIOS Misc Functions*: "Returns addresses of Gamecart boot
+/// procedure/interrupt handler, probably for use by Firmware boot procedure.").
 ///
 /// `shortcut:` / `UNVERIFIED:` the two values are observed BIOS addresses (`0x0000_0A2E`,
 /// `0x0000_2C3C`) taken from another emulator's NDS7 HLE (DeSmuME); GBATEK gives no numbers and
@@ -786,9 +786,10 @@ fn get_boot_procs(cpu: &mut Cpu) -> u32 {
     20
 }
 
-/// `1Fh` CustomPost (ARM9 only, GBATEK's "not called by the BIOS" entry): write `r0` to the
-/// `POSTFLG` register at port `$04000300`. `POSTFLG` is an 8-bit register, so the low byte is
-/// the write; no workaround is added for what the procs would normally run.
+/// `1Fh` CustomPost (ARM9 only, GBATEK: "Writes to the POSTFLG register, probably for use by
+/// Firmware boot procedure."): write `r0` to the `POSTFLG` register at port `$04000300`.
+/// `POSTFLG` is an 8-bit register, so the low byte is the write; no workaround is added for
+/// what the procs would normally run.
 fn custom_post(bus: &mut Bus, cpu: &mut Cpu) -> u32 {
     let value = cpu.r[0] as u8;
     cpu.store8(bus, IO_BASE + 0x300, value);
