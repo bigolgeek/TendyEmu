@@ -500,3 +500,125 @@ fn an_stm_with_the_user_bank_bit_stores_the_user_stack_pointer() {
     assert_eq!(bus.read32(0x1FFC), 0x1234, "and the user LR");
     assert_eq!(cpu.r[13], 0x2000, "W=0: the IRQ SP is not written back");
 }
+
+#[test]
+fn armv5te_halfword_multiplies_use_the_four_halfword_combinations() {
+    // SMULxy Rd, Rm, Rs: bits 27-20 = 0001 0110, bits 7-4 = 1 y x 0 (GBATEK, Multiply and
+    // Multiply-Accumulate). Rm = 0xFFFF_0007 and Rs = 0x0003_0009: bottom halves 7 and 9, top
+    // halves -1 and 3.
+    for (name, op, expected) in [
+        ("SMULBB", 0xE165_0388, 7i32 * 9),
+        ("SMULBT", 0xE165_03C8, 7 * 3),
+        ("SMULTB", 0xE165_03A8, -9), // the top half of Rm is 0xFFFF, i.e. -1
+        ("SMULTT", 0xE165_03E8, -3),
+    ] {
+        let (mut cpu, mut bus) = arm9_at(op);
+        cpu.r[8] = 0xFFFF_0007;
+        cpu.r[3] = 0x0003_0009;
+        cpu.r[5] = 0xDEAD_BEEF;
+        cpu.step(&mut bus);
+        assert_eq!(cpu.r[5], expected as u32, "{name}: r5");
+    }
+}
+
+#[test]
+fn armv5te_smla_accumulates_and_sets_q_only_on_overflow() {
+    // `SMLABB r1, r3, r4, r5` (0xE101_5483): bits 27-20 = 0001 0000.
+    let (mut cpu, mut bus) = arm9_at(0xE101_5483);
+    cpu.r[3] = 0x0002_0003;
+    cpu.r[4] = 0x0004_0005;
+    cpu.r[5] = 0x100;
+    cpu.cpsr |= FLAG_Z;
+    cpu.step(&mut bus);
+    assert_eq!(cpu.r[1], 0x100 + 15);
+    assert_eq!(
+        cpu.cpsr & (0xF000_0000 | FLAG_Q),
+        FLAG_Z,
+        "NZCV and Q untouched when the add fits"
+    );
+
+    // 0x4000 * 0x4000 + 0x7000_0000 overflows 32 bits: the sum wraps and Q is set.
+    let (mut cpu, mut bus) = arm9_at(0xE101_5483);
+    cpu.r[3] = 0x4000;
+    cpu.r[4] = 0x4000;
+    cpu.r[5] = 0x7000_0000;
+    cpu.step(&mut bus);
+    assert_eq!(cpu.r[1], 0x8000_0000, "the wrapped sum is stored");
+    assert_ne!(cpu.cpsr & FLAG_Q, 0, "Q is set by the overflowing add");
+}
+
+#[test]
+fn armv5te_smlaw_and_smulw_take_the_high_half_of_the_48_bit_product() {
+    // SMULWy/SMLAWy: bits 27-20 = 0001 0010; bit 5 selects SMULWy (1) from SMLAWy (0).
+    // `SMULWB r0, r2, r1` (0xE120_01A2): (0x10000 * 0x4000) >> 16 = 0x4000.
+    let (mut cpu, mut bus) = arm9_at(0xE120_01A2);
+    cpu.r[2] = 0x0001_0000;
+    cpu.r[1] = 0x0000_4000;
+    cpu.step(&mut bus);
+    assert_eq!(cpu.r[0], 0x4000);
+
+    // `SMULWT r0, r2, r1` (0xE120_01E2): the top half 0x8000 is -32768, and the shift sign-extends.
+    let (mut cpu, mut bus) = arm9_at(0xE120_01E2);
+    cpu.r[2] = 0x0001_0000;
+    cpu.r[1] = 0x8000_4000;
+    cpu.step(&mut bus);
+    assert_eq!(cpu.r[0], (-0x8000i32) as u32);
+
+    // `SMLAWb r0, r2, r1, r4` (0xE120_4182): 0x4000 + 0x100 = 0x4100.
+    let (mut cpu, mut bus) = arm9_at(0xE120_4182);
+    cpu.r[2] = 0x0001_0000;
+    cpu.r[1] = 0x0000_4000;
+    cpu.r[4] = 0x100;
+    cpu.step(&mut bus);
+    assert_eq!(cpu.r[0], 0x4100);
+
+    // (0x7FFF * 0x7FFF) >> 16 = 0x3FFF, and 0x7FFF_F000 + 0x3FFF overflows: wrap plus Q.
+    let (mut cpu, mut bus) = arm9_at(0xE120_4182);
+    cpu.r[2] = 0x7FFF;
+    cpu.r[1] = 0x7FFF;
+    cpu.r[4] = 0x7FFF_F000;
+    cpu.step(&mut bus);
+    assert_eq!(cpu.r[0], 0x8000_2FFF);
+    assert_ne!(cpu.cpsr & FLAG_Q, 0);
+}
+
+#[test]
+fn armv5te_smlalxy_accumulates_a_signed_halfword_product_into_a_register_pair() {
+    // `SMLALBB r5, r6, r3, r4` (0xE146_5483): bits 27-20 = 0001 0100; RdLo = r5, RdHi = r6.
+    for (lo, hi, r3, r4, want_lo, want_hi) in [
+        (
+            1u32,
+            0u32,
+            0x0000_FFFEu32,
+            3u32,
+            0xFFFF_FFFBu32,
+            0xFFFF_FFFFu32,
+        ),
+        (0xFFFF_FFF0, 1, 0x0000_FFFE, 3, 0xFFFF_FFEA, 1),
+    ] {
+        let (mut cpu, mut bus) = arm9_at(0xE146_5483);
+        cpu.r[5] = lo;
+        cpu.r[6] = hi;
+        cpu.r[3] = r3; // -2 as a halfword
+        cpu.r[4] = r4;
+        cpu.step(&mut bus);
+        assert_eq!(cpu.r[5], want_lo, "RdLo");
+        assert_eq!(cpu.r[6], want_hi, "RdHi");
+        assert_eq!(cpu.cpsr & FLAG_Q, 0, "64-bit accumulation never sets Q");
+    }
+}
+
+#[test]
+fn armv4t_does_not_decode_the_armv5te_halfword_multiplies() {
+    // 0xE165_0388 is SMULBB on the ARM9. The ARM7TDMI has no such instruction, so the v4T path
+    // must stay byte-identical for the GBA: no product is written to r5.
+    let mut bus = Ram::new();
+    bus.write32(0x1000, 0xE165_0388);
+    let mut cpu = Cpu::new();
+    cpu.r[15] = 0x1000;
+    cpu.r[5] = 0xDEAD_BEEF;
+    cpu.r[8] = 7;
+    cpu.r[3] = 9;
+    cpu.step(&mut bus);
+    assert_eq!(cpu.r[5], 0xDEAD_BEEF, "no DSP multiply on ARMv4T");
+}
