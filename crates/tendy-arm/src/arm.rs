@@ -96,6 +96,17 @@ impl Cpu {
                     if op & 0x0F90_0FF0 == 0x0100_0050 {
                         return self.qadd(op);
                     }
+                    // The signed halfword multiplies: bits 27-25 = 000, bits 24-21 = 1000..1011
+                    // with bit 20 clear, bits 7-4 = 1 y x 0. They share their upper bits with
+                    // TST/TEQ/CMP/CMN (whose S bit, bit 20, is always set) and with MSR when
+                    // P = 1, so both must be excluded (GBATEK, *Multiply and Multiply-Accumulate*).
+                    if op & (1 << 25) == 0
+                        && op & (1 << 20) == 0
+                        && matches!((op >> 21) & 0xF, 0b1000..=0b1011)
+                        && op & 0x90 == 0x80
+                    {
+                        return self.dsp_multiply(op);
+                    }
                 }
                 if op & (1 << 25) != 0 {
                     // `MSR` immediate sits where a data-processing instruction with an unrotated
@@ -226,6 +237,76 @@ impl Cpu {
         };
         self.r[rd] = result;
         1 // 1S + interlock
+    }
+
+    /// `SMULxy`, `SMLAxy`, `SMULWy`, `SMLAWy` and `SMLALxy` (ARMv5TE): the ARM9's signed
+    /// halfword multiplies. Bits 24-21 pick the form; bit 6 picks the top (T) or bottom (B) half
+    /// of `Rs`, and bit 5 the half of `Rm` — except for the `W` forms, where bit 5 is 1 for
+    /// `SMULWy` and 0 for `SMLAWy`. Each half is sign-extended to 32 bits. The 32-bit sums of
+    /// `SMLAxy`/`SMLAWy` wrap and set the sticky `Q` flag on signed overflow; nothing else
+    /// touches the flags (GBATEK, *Signed Halfword Multiply*).
+    fn dsp_multiply(&mut self, op: u32) -> u32 {
+        let kind = (op >> 21) & 0xF;
+        let rd = ((op >> 16) & 0xF) as usize;
+        let rn = ((op >> 12) & 0xF) as usize;
+        let rs = ((op >> 8) & 0xF) as usize;
+        let y = (op >> 6) & 1 != 0;
+        let x = (op >> 5) & 1 != 0;
+        let rm = (op & 0xF) as usize;
+        let rm_value = self.reg(rm);
+        let rs_value = self.reg(rs);
+        let half = |value: u32, top: bool| -> i64 {
+            if top {
+                i64::from((value >> 16) as i16)
+            } else {
+                i64::from(value as i16)
+            }
+        };
+        match kind {
+            0b1011 => {
+                // `SMULxy Rd, Rm, Rs`: the 32-bit product of two signed halfwords.
+                self.r[rd] = (half(rm_value, x) * half(rs_value, y)) as u32;
+                1
+            }
+            0b1000 => {
+                // `SMLAxy Rd, Rm, Rs, Rn`: the product plus `Rn`, wrapped, Q on overflow.
+                let sum = half(rm_value, x) * half(rs_value, y) + i64::from(self.reg(rn) as i32);
+                self.store_smla(rd, sum);
+                1
+            }
+            0b1001 if x => {
+                // `SMULWy Rd, Rm, Rs`: the top 32 bits of the signed 32-by-16 product.
+                let product = (i64::from(rm_value as i32) * half(rs_value, y)) >> 16;
+                self.r[rd] = product as u32;
+                1
+            }
+            0b1001 => {
+                // `SMLAWy Rd, Rm, Rs, Rn`: that high product plus `Rn`, wrapped, Q on overflow.
+                let product = (i64::from(rm_value as i32) * half(rs_value, y)) >> 16;
+                let sum = product + i64::from(self.reg(rn) as i32);
+                self.store_smla(rd, sum);
+                1
+            }
+            _ => {
+                // `SMLALxy RdLo, RdHi, Rm, Rs`: the signed halfword product added to the
+                // 64-bit `RdHi:RdLo` pair (bits 19-16 = RdHi, bits 15-12 = RdLo). Q is untouched.
+                let product = (half(rm_value, x) * half(rs_value, y)) as u64;
+                let held = (u64::from(self.r[rd]) << 32) | u64::from(self.r[rn]);
+                let total = held.wrapping_add(product);
+                self.r[rn] = total as u32;
+                self.r[rd] = (total >> 32) as u32;
+                2
+            }
+        }
+    }
+
+    /// Stores a wrapped `SMLAxy`/`SMLAWy` sum, setting the sticky `Q` flag when the signed sum
+    /// does not fit in 32 bits.
+    fn store_smla(&mut self, rd: usize, sum: i64) {
+        if sum > i64::from(i32::MAX) || sum < i64::from(i32::MIN) {
+            self.cpsr |= crate::cpu::FLAG_Q;
+        }
+        self.r[rd] = sum as u32;
     }
 
     /// `B` and `BL`: `PC = PC + 8 + nn*4`, and for `BL`, `LR = PC + 4`, which is `R15` after the
