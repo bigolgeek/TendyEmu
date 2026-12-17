@@ -453,8 +453,9 @@ fn soft_reset(cpu: &mut Cpu) -> u32 {
 /// bit 31 replaces zero source units with the offset (GBATEK, *BIOS Decompression Functions*).
 /// Source units are read least-significant-bit first; the offset is added to every non-zero unit.
 ///
-/// Output is written through the CPU in whole 32-bit units, as GBATEK and the hardware do: a
-/// trailing partial word is never flushed (valid callers declare a multiple of four bytes).
+/// Output is written through the CPU in whole 32-bit units: GBATEK requires the unpacked size to
+/// be a multiple of four bytes, and a short tail is still written as one whole word with its
+/// unused bits zero (matching the hardware-tested GBA implementation).
 fn bit_unpack(bus: &mut Bus, cpu: &mut Cpu) -> u32 {
     let (src, dest, info) = (cpu.r[0], cpu.r[1], cpu.r[2]);
     let source_len = u32::from(cpu.load16(bus, info));
@@ -552,10 +553,11 @@ impl Sink {
         }
     }
 
-    /// Copy the byte `disp + 1` places back in the output. A pending low byte is not in memory,
-    /// so a displacement that lands on it reads whatever the destination held before, matching
-    /// the hardware's stale-read behaviour (GBATEK: displacement zero is undefined for the
-    /// halfword-writing calls).
+    /// Copy the byte `disp + 1` places back in the output. A pending low byte is not in memory
+    /// yet, so a displacement that lands on it (`disp = 0` while that byte waits) returns the
+    /// pending byte, the same answer the 8-bit sink gives for the byte it just wrote. GBATEK
+    /// leaves displacement zero undefined for the halfword-writing calls; keeping the two sinks
+    /// consistent is deliberate and matches the hardware-tested GBA implementation.
     fn read_back(&self, cpu: &mut Cpu, bus: &mut Bus, disp: u32) -> u8 {
         let at = self.dest().wrapping_sub(disp.wrapping_add(1));
         if self.half
@@ -586,7 +588,8 @@ fn decompressed_len(cpu: &mut Cpu, bus: &mut Bus, source: u32) -> u32 {
 /// zero bit is one literal byte, a one bit is two bytes whose high 12 bits select a back
 /// reference (`first >> 4` is `copy count - 3`, `first & 0xF` and `second` are the displacement)
 /// (GBATEK, *BIOS Decompression Functions*). The WRAM form writes every byte; the VRAM form
-/// writes complete 16-bit pairs and leaves an odd final byte unwritten.
+/// writes 16-bit pairs, and an odd final byte is written as the low half of a halfword at its
+/// own address leaving the byte above it alone (GBATEK's 16-bit write rule).
 fn lz77(bus: &mut Bus, cpu: &mut Cpu, half: bool) -> u32 {
     let (src, dest) = (cpu.r[0], cpu.r[1]);
     let length = decompressed_len(cpu, bus, src);
@@ -629,7 +632,8 @@ fn lz77(bus: &mut Bus, cpu: &mut Cpu, half: bool) -> u32 {
 /// `14h` RLUnCompWram and `15h` RLUnCompVram: each block starts with a flag byte; bit 7 says
 /// whether the block is a run of one byte (`low 7 bits + 3` copies) or `low 7 bits + 1` literals
 /// (GBATEK, *BIOS Decompression Functions*). The 24-bit size in the header is in bytes, and the
-/// VRAM form leaves an odd final byte unwritten for the same reason as `12h`.
+/// VRAM form writes an odd final byte as the low half of a halfword at its own address, exactly
+/// like `12h`.
 fn run_length(bus: &mut Bus, cpu: &mut Cpu, half: bool) -> u32 {
     let (src, dest) = (cpu.r[0], cpu.r[1]);
     let length = decompressed_len(cpu, bus, src);

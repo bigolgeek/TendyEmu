@@ -659,6 +659,37 @@ fn lz77_decompresses_wram_and_vram_with_their_end_rules_on_both_cpus() {
     }
 }
 
+/// `11h` and `12h` LZ77 with a displacement-0 back-reference: a literal followed by three-byte
+/// copies of the byte just written repeats it eight times on both calls. On `12h` the second copy
+/// reads the pending low byte that is not in memory yet, and the seeded `EE` above the output
+/// proves it came from the pending byte rather than from stale memory.
+#[test]
+fn lz77_reads_back_the_pending_halfword_byte_on_a_zero_displacement() {
+    let mut stream = Vec::new();
+    stream.extend_from_slice(&((8u32 << 8) | 0x10).to_le_bytes());
+    stream.push(0b0111_0000); // one literal, then three compressed blocks
+    stream.push(b'A');
+    stream.extend_from_slice(&[0x00, 0x00, 0x00, 0x00, 0x00, 0x00]); // copy 3 bytes each, disp 0
+    stream.extend_from_slice(&[0, 0, 0, 0]);
+
+    for side in [Side::Arm7, Side::Arm9] {
+        for number in [0x11u32, 0x12] {
+            let machine = run_data_call(
+                side,
+                number,
+                &[(SCRATCH + 0x100, &stream), (SCRATCH + 0x200, &[0xEE; 16])],
+            );
+            let mut expected = vec![b'A'; 8];
+            expected.push(0xEE);
+            assert_eq!(
+                ram_bytes(&machine, 0x1200, 9),
+                expected,
+                "zero-displacement back-reference, SWI {number:02X} on {side:?}"
+            );
+        }
+    }
+}
+
 /// `14h` and `15h` RLUnComp, on both CPUs: the header's 24-bit field is the decompressed size in
 /// bytes, a flag's low seven bits are `N-1` (literal block) or `N-3` (run block), and the VRAM
 /// call writes its odd fifth byte in a halfword leaving the next byte alone, exactly like `12h`.
