@@ -1,5 +1,7 @@
-//! The DS's HLE BIOS, slice A: the IRQ entry, the waiting calls, the maths and copy calls and the
-//! ARM7's sound tables.
+//! The DS's HLE BIOS. Slice A covers the IRQ entry, the waiting calls, the maths and copy calls
+//! and the ARM7's sound tables. Slice B adds SoftReset, the decompression and filter calls, the
+//! two NDS-only entry points, and the rule that every SWI in GBATEK's NDS7/NDS9 tables is
+//! answered here (only unlisted numbers reach the halting default).
 //!
 //! A DS in this core has no BIOS ROM — the owner's images are only ever read in DSi mode — so what
 //! the hardware BIOS does for a title has to come from here:
@@ -30,7 +32,7 @@ use crate::bios_tables;
 use crate::bus::{Bus, IME, IO_BASE, Side};
 use tendy_arm::Bus as _;
 use tendy_arm::Cpu;
-use tendy_arm::cpu::MODE_SVC;
+use tendy_arm::cpu::{FLAG_F, FLAG_I, MODE_SVC};
 
 /// Bytes of the ARM7's BIOS window (GBATEK, *NDS7 Memory Map*: "00000000h ARM7-BIOS (16KB)").
 pub const WINDOW7_LEN: u32 = 0x4000;
@@ -144,6 +146,7 @@ pub fn call(bus: &mut Bus, cpu: &mut Cpu, comment: u32) -> u32 {
         (comment >> 16) & 0xFF
     };
     let cost = match number {
+        0x00 => soft_reset(cpu),
         0x03 => wait_by_loop(cpu),
         0x04 => {
             let (discard, watched) = (cpu.r[0] != 0, cpu.r[1]);
@@ -174,11 +177,22 @@ pub fn call(bus: &mut Bus, cpu: &mut Cpu, comment: u32) -> u32 {
             cpu.r[0] = 0;
             30
         }
+        0x10 => bit_unpack(bus, cpu),
+        0x11 => lz77(bus, cpu, false),
+        0x12 => lz77(bus, cpu, true),
+        0x13 => huffman(bus, cpu),
+        0x14 => run_length(bus, cpu, false),
+        0x15 => run_length(bus, cpu, true),
+        0x16 if bus.side() == Side::Arm9 => diff_filter(bus, cpu, false),
+        0x18 if bus.side() == Side::Arm9 => diff_filter(bus, cpu, true),
         // The ARM7's sound lookup tables: an indexed unsigned load from the BIOS's own data
         // (GBATEK, *BIOS Misc Functions*). The ARM9 has no such calls.
         0x1A if bus.side() == Side::Arm7 => table_call(cpu, &bios_tables::SINE),
         0x1B if bus.side() == Side::Arm7 => table_call(cpu, &bios_tables::PITCH),
         0x1C if bus.side() == Side::Arm7 => table_call(cpu, &bios_tables::VOLUME),
+        0x1D if bus.side() == Side::Arm7 => get_boot_procs(cpu),
+        0x1F if bus.side() == Side::Arm7 => custom_halt(cpu),
+        0x1F if bus.side() == Side::Arm9 => custom_post(bus, cpu),
         INTERNAL_WAIT => intr_wait_step(bus, cpu, comment),
         _ => unimplemented_call(cpu, comment),
     };
@@ -411,5 +425,360 @@ fn table_call<T: Copy + Into<u32>>(cpu: &mut Cpu, table: &[T]) -> u32 {
         .get(cpu.r[0] as usize)
         .copied()
         .map_or(0u32, Into::into);
+    20
+}
+
+/// `00h` SoftReset: put the core back into its power-on CPU state. Every general register,
+/// including `PC` and the banked stacks/registers, is zero; `CPSR` is Supervisor mode with IRQ and
+/// FIQ masked and ARM state selected; every `SPSR` bank is zero; no stalled call or halt remains.
+///
+/// `shortcut:` the hardware BIOS also clears `$200` bytes of stack RAM and calls the firmware's
+/// reset continuation at `[$27FFE24]` (GBATEK, *SoftReset*). Those bytes and that vector are
+/// firmware state, and the DS core has no firmware ROM: titles boot straight from their entry
+/// point. Resetting the CPU here is what a program that invokes `SoftReset` expects from `PC = 0`.
+fn soft_reset(cpu: &mut Cpu) -> u32 {
+    cpu.r = [0; 16];
+    cpu.cpsr = MODE_SVC | FLAG_I | FLAG_F;
+    cpu.spsr.fill(0);
+    for bank in &mut cpu.bank_sp_lr {
+        *bank = [0; 2];
+    }
+    cpu.fiq_r8_r12.fill(0);
+    cpu.user_r8_r12.fill(0);
+    cpu.halted = false;
+    cpu.swi = None;
+    20
+}
+
+/// The `10h` BitUnPack info block: `u16` source length in bytes, `u8` source unit size in bits,
+/// `u8` destination unit size in bits, then a `u32` whose bits 0-30 are the data offset and whose
+/// bit 31 replaces zero source units with the offset (GBATEK, *BIOS Decompression Functions*).
+/// Source units are read least-significant-bit first; the offset is added to every non-zero unit.
+///
+/// Output is written through the CPU in whole 32-bit units, as GBATEK and the hardware do: a
+/// trailing partial word is never flushed (valid callers declare a multiple of four bytes).
+fn bit_unpack(bus: &mut Bus, cpu: &mut Cpu) -> u32 {
+    let (src, dest, info) = (cpu.r[0], cpu.r[1], cpu.r[2]);
+    let source_len = u32::from(cpu.load16(bus, info));
+    let source_bits = cpu.load8(bus, info.wrapping_add(2));
+    let dest_bits = cpu.load8(bus, info.wrapping_add(3));
+    let options = cpu.load32(bus, info.wrapping_add(4));
+    if !matches!(source_bits, 1 | 2 | 4 | 8)
+        || !matches!(dest_bits, 1 | 2 | 4 | 8 | 16 | 32)
+        || source_bits > dest_bits
+    {
+        return 8;
+    }
+    let offset = options & 0x7FFF_FFFF;
+    let zero_filled = options & 0x8000_0000 != 0;
+    let source_mask = (1u32 << source_bits) - 1;
+    let dest_mask = if dest_bits == 32 {
+        u32::MAX
+    } else {
+        (1u32 << dest_bits) - 1
+    };
+    let units = (source_len * 8) / u32::from(source_bits);
+    let (mut word, mut bits_used, mut at) = (0u32, 0u32, dest);
+    for unit in 0..units {
+        let bit = unit * u32::from(source_bits);
+        let byte = bit / 8;
+        let shift = bit % 8;
+        let mut raw = u32::from(cpu.load8(bus, src.wrapping_add(byte))) >> shift;
+        if shift + u32::from(source_bits) > 8 {
+            raw |= u32::from(cpu.load8(bus, src.wrapping_add(byte + 1))) << (8 - shift);
+        }
+        let value = raw & source_mask;
+        let expanded = if value == 0 && !zero_filled {
+            0
+        } else {
+            (value + offset) & dest_mask
+        };
+        word |= expanded << bits_used;
+        bits_used += u32::from(dest_bits);
+        if bits_used == 32 {
+            cpu.store32(bus, at, word);
+            at = at.wrapping_add(4);
+            word = 0;
+            bits_used = 0;
+        }
+    }
+    8 + units
+}
+
+/// Accumulates decompressed bytes and writes them through the CPU either one byte at a time or in
+/// 16-bit pairs (the VRAM variants, which can only take halfword writes). With `half`, the first
+/// byte of each pair waits in `pending`; an odd final byte is still waiting at the end and the
+/// finish drops it, exactly as the hardware BIOS does: no store happens until a pair is complete.
+struct Sink {
+    next: u32,
+    half: bool,
+    pending: Option<u8>,
+}
+
+impl Sink {
+    fn new(address: u32, half: bool) -> Self {
+        Self {
+            next: address,
+            half,
+            pending: None,
+        }
+    }
+
+    /// One plus the last byte logically produced: with a pending low byte the pair's second
+    /// address is `next + 1`.
+    fn dest(&self) -> u32 {
+        if self.half && self.pending.is_some() {
+            self.next.wrapping_add(1)
+        } else {
+            self.next
+        }
+    }
+
+    fn put(&mut self, cpu: &mut Cpu, bus: &mut Bus, byte: u8) {
+        if !self.half {
+            cpu.store8(bus, self.next, byte);
+            self.next = self.next.wrapping_add(1);
+            return;
+        }
+        match self.pending.take() {
+            None => self.pending = Some(byte),
+            Some(low) => {
+                cpu.store16(bus, self.next, u16::from_le_bytes([low, byte]));
+                self.next = self.next.wrapping_add(2);
+            }
+        }
+    }
+
+    /// Copy the byte `disp + 1` places back in the output. A pending low byte is not in memory,
+    /// so a displacement that lands on it reads whatever the destination held before, matching
+    /// the hardware's stale-read behaviour (GBATEK: displacement zero is undefined for the
+    /// halfword-writing calls).
+    fn read_back(&self, cpu: &mut Cpu, bus: &mut Bus, disp: u32) -> u8 {
+        cpu.load8(bus, self.dest().wrapping_sub(disp.wrapping_add(1)))
+    }
+
+    fn finish(&mut self) {
+        self.pending = None;
+    }
+}
+
+/// The decompression header shared by `11h`-`18h`: bits 8-31 are the decompressed size in bytes;
+/// the low byte's compression type and data-size nibbles are not checked by the hardware.
+fn decompressed_len(cpu: &mut Cpu, bus: &mut Bus, source: u32) -> u32 {
+    cpu.load32(bus, source) >> 8
+}
+
+/// `11h` LZ77UnCompWram and `12h` LZ77UnCompVram: a flag byte gives eight tokens, bit 7 first; a
+/// zero bit is one literal byte, a one bit is two bytes whose high 12 bits select a back
+/// reference (`first >> 4` is `copy count - 3`, `first & 0xF` and `second` are the displacement)
+/// (GBATEK, *BIOS Decompression Functions*). The WRAM form writes every byte; the VRAM form
+/// writes complete 16-bit pairs and leaves an odd final byte unwritten.
+fn lz77(bus: &mut Bus, cpu: &mut Cpu, half: bool) -> u32 {
+    let (src, dest) = (cpu.r[0], cpu.r[1]);
+    let length = decompressed_len(cpu, bus, src);
+    let mut from = src.wrapping_add(4);
+    let mut sink = Sink::new(dest, half);
+    let mut written = 0u32;
+    while written < length {
+        let flags = cpu.load8(bus, from);
+        from = from.wrapping_add(1);
+        for bit in 0..8 {
+            if written >= length {
+                break;
+            }
+            if flags & (0x80 >> bit) == 0 {
+                let byte = cpu.load8(bus, from);
+                from = from.wrapping_add(1);
+                sink.put(cpu, bus, byte);
+                written += 1;
+            } else {
+                let first = cpu.load8(bus, from);
+                let second = cpu.load8(bus, from.wrapping_add(1));
+                from = from.wrapping_add(2);
+                let count = u32::from(first >> 4) + 3;
+                let disp = (u32::from(first & 0x0F) << 8) | u32::from(second);
+                for _ in 0..count {
+                    if written >= length {
+                        break;
+                    }
+                    let byte = sink.read_back(cpu, bus, disp);
+                    sink.put(cpu, bus, byte);
+                    written += 1;
+                }
+            }
+        }
+    }
+    sink.finish();
+    12 + length
+}
+
+/// `14h` RLUnCompWram and `15h` RLUnCompVram: each block starts with a flag byte; bit 7 says
+/// whether the block is a run of one byte (`low 7 bits + 3` copies) or `low 7 bits + 1` literals
+/// (GBATEK, *BIOS Decompression Functions*). The 24-bit size in the header is in bytes, and the
+/// VRAM form leaves an odd final byte unwritten for the same reason as `12h`.
+fn run_length(bus: &mut Bus, cpu: &mut Cpu, half: bool) -> u32 {
+    let (src, dest) = (cpu.r[0], cpu.r[1]);
+    let length = decompressed_len(cpu, bus, src);
+    let mut from = src.wrapping_add(4);
+    let mut sink = Sink::new(dest, half);
+    let mut written = 0u32;
+    while written < length {
+        let flag = cpu.load8(bus, from);
+        from = from.wrapping_add(1);
+        if flag & 0x80 != 0 {
+            let byte = cpu.load8(bus, from);
+            from = from.wrapping_add(1);
+            let count = u32::from(flag & 0x7F) + 3;
+            for _ in 0..count {
+                if written >= length {
+                    break;
+                }
+                sink.put(cpu, bus, byte);
+                written += 1;
+            }
+        } else {
+            let count = u32::from(flag & 0x7F) + 1;
+            for _ in 0..count {
+                if written >= length {
+                    break;
+                }
+                let byte = cpu.load8(bus, from);
+                from = from.wrapping_add(1);
+                sink.put(cpu, bus, byte);
+                written += 1;
+            }
+        }
+    }
+    sink.finish();
+    12 + length
+}
+
+/// `13h` HuffUnComp (on the NDS the hardware calls a callback, but the HLE path has no callbacks
+/// and the GBATEK layout is the same): header type nibble 2, data size nibble 4 or 8, 24-bit
+/// output size in bytes; then an 8-bit tree-size field (`table/2 - 1`), the node table whose root
+/// is the byte at `src + 5`, and a 32-bit-aligned bitstream at `src + 4 + (size + 1) * 2` whose
+/// bit 31 is the first branch (0 = node0, 1 = node1) (GBATEK, *BIOS Decompression Functions*).
+/// A node's bits 0-5 are the child offset, `(addr & !1) + offset*2 + 2`, and bits 6/7 mark the
+/// node1/node0 branch as a data byte. Output is emitted in whole 32-bit words: a size that is not
+/// a word multiple keeps decoding symbols to fill the final word, as the hardware does.
+fn huffman(bus: &mut Bus, cpu: &mut Cpu) -> u32 {
+    let (src, dest) = (cpu.r[0], cpu.r[1]);
+    let header = cpu.load32(bus, src);
+    let length = header >> 8;
+    let unit = header & 0xF;
+    let tree = src.wrapping_add(5);
+    let tree_size = u32::from(cpu.load8(bus, src.wrapping_add(4)));
+    let mut cursor = src.wrapping_add(4).wrapping_add((tree_size + 1) * 2);
+    let target = (length + 3) & !3;
+    let (mut at, mut word, mut word_bytes) = (dest, 0u32, 0u32);
+    let (mut written, mut bits_word, mut bits_left) = (0u32, 0u32, 0u32);
+    let mut node = tree;
+    let mut nibble: Option<u8> = None;
+    while written < target {
+        if bits_left == 0 {
+            bits_word = cpu.load32(bus, cursor);
+            cursor = cursor.wrapping_add(4);
+            bits_left = 32;
+        }
+        let bit = bits_word >> 31;
+        bits_word <<= 1;
+        bits_left -= 1;
+        let flags = cpu.load8(bus, node);
+        let offset = u32::from(flags & 0x3F);
+        let child = (node & !1).wrapping_add(offset * 2 + 2 + bit);
+        let end_flag = if bit == 0 { 0x80 } else { 0x40 };
+        let ends = flags & end_flag != 0;
+        if !ends {
+            node = child;
+            continue;
+        }
+        let data = cpu.load8(bus, child);
+        node = tree;
+        if unit == 4 {
+            match nibble.take() {
+                None => nibble = Some(data & 0x0F),
+                Some(low) => {
+                    let byte = low | ((data & 0x0F) << 4);
+                    word |= u32::from(byte) << (8 * word_bytes);
+                    word_bytes += 1;
+                    written += 1;
+                }
+            }
+        } else {
+            word |= u32::from(data) << (8 * word_bytes);
+            word_bytes += 1;
+            written += 1;
+        }
+        if word_bytes == 4 {
+            cpu.store32(bus, at, word);
+            at = at.wrapping_add(4);
+            word = 0;
+            word_bytes = 0;
+        }
+    }
+    12 + length
+}
+
+/// `16h` Diff8bitUnFilterWram and `18h` Diff16bitUnFilter (ARM9 only: GBATEK lists `17h`'s
+/// 8-bit-write VRAM variant only for the GBA): the 24-bit header size is in bytes, the body is
+/// signed differences added to a running sum, and each sum is written as one output unit.
+/// The 8-bit call writes exactly the declared bytes; the 16-bit call processes whole halfwords,
+/// so an odd declared size still writes its full final halfword (the counter passes zero).
+fn diff_filter(bus: &mut Bus, cpu: &mut Cpu, wide: bool) -> u32 {
+    let (src, dest) = (cpu.r[0], cpu.r[1]);
+    let length = decompressed_len(cpu, bus, src);
+    let mut from = src.wrapping_add(4);
+    let mut at = dest;
+    let mut written = 0u32;
+    if wide {
+        let mut value = 0u16;
+        while written < length {
+            value = value.wrapping_add(cpu.load16(bus, from));
+            cpu.store16(bus, at, value);
+            from = from.wrapping_add(2);
+            at = at.wrapping_add(2);
+            written += 2;
+        }
+    } else {
+        let mut value = 0u8;
+        while written < length {
+            value = value.wrapping_add(cpu.load8(bus, from));
+            cpu.store8(bus, at, value);
+            from = from.wrapping_add(1);
+            at = at.wrapping_add(1);
+            written += 1;
+        }
+    }
+    12 + length
+}
+
+/// `1Dh` GetBootProcs (ARM7 only): the two addresses of the firmware's Gamecart boot procedure
+/// and its interrupt handler (GBATEK, *BIOS Misc Functions*).
+///
+/// `shortcut:` GBATEK names the two procs but not their numeric addresses. These are the two
+/// constants HLEs use (DeSmuME's NDS7 BIOS HLE), and the incoming `r2` is not folded in: no
+/// firmware is loaded here, so a title that only stores the pointers and calls them cannot tell.
+fn get_boot_procs(cpu: &mut Cpu) -> u32 {
+    cpu.r[0] = 0x0000_0A2E;
+    cpu.r[1] = 0x0000_2C3C;
+    20
+}
+
+/// `1Fh` CustomPost (ARM9 only, GBATEK's "not called by the BIOS" entry): write `r0` to the
+/// `POSTFLG` register at port `$04000300`. `POSTFLG` is an 8-bit register, so the low byte is
+/// the write; no workaround is added for what the procs would normally run.
+fn custom_post(bus: &mut Bus, cpu: &mut Cpu) -> u32 {
+    let value = cpu.r[0] as u8;
+    cpu.store8(bus, IO_BASE + 0x300, value);
+    20
+}
+
+/// `1Fh` CustomHalt (ARM7 only): `r2` is the value written to `HALTCNT`; mode bit 7 selects
+/// Halt (`$80`) or Sleep (`$C0`), while `$00` and the GBA-mode value are no-ops (GBATEK,
+/// *BIOS Halt Functions*). The core's `halted` flag is the same stop that `Halt` and `Sleep` use.
+fn custom_halt(cpu: &mut Cpu) -> u32 {
+    if cpu.r[2] & 0x80 != 0 {
+        cpu.halted = true;
+    }
     20
 }
