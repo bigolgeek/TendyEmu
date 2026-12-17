@@ -558,10 +558,11 @@ impl Sink {
     /// halfword-writing calls).
     fn read_back(&self, cpu: &mut Cpu, bus: &mut Bus, disp: u32) -> u8 {
         let at = self.dest().wrapping_sub(disp.wrapping_add(1));
-        if self.half && at == self.next {
-            if let Some(byte) = self.pending {
-                return byte;
-            }
+        if self.half
+            && at == self.next
+            && let Some(byte) = self.pending
+        {
+            return byte;
         }
         cpu.load8(bus, at)
     }
