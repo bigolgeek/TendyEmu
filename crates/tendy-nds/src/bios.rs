@@ -32,6 +32,10 @@
 //! - NDS callback forms (`12h`, `13h`, `15h`): `r2`/`r3` callbacks are ignored and the source is
 //!   read directly from memory through the GBATEK header/tree layout. A title passing a
 //!   non-standard callback table would silently get memory-derived output.
+//! - Costs are length-based (`12 + length`, `8 + units`) and undercount hardware: the
+//!   hardware-checked GBA BIOS Reference measures HuffUnComp at about 82 cycles a byte and
+//!   LZ77/RLUnComp at about 20-23 cycles a byte. A long decompression is not sliced, so it delays
+//!   interrupts for its whole length. Follow-up: measured per-byte costs and/or slicing.
 
 use crate::bios_tables;
 use crate::bus::{Bus, IME, IO_BASE, Side};
