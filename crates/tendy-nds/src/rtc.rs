@@ -207,7 +207,7 @@ impl Rtc {
                 if self.bits == 8 {
                     self.refresh();
                 }
-                (self.date_time[(self.bits / 8) as usize - 5] >> (self.bits & 7)) & 1 != 0
+                (self.date_time[(self.bits / 8) as usize + 3] >> (self.bits & 7)) & 1 != 0
             }
             // Command 4: alarm 1 (day, hour, minute) when status 2 bit 2 is set, otherwise the
             // single selected-frequency byte, which is physically the alarm 1 minute register.
@@ -315,7 +315,8 @@ impl Rtc {
     }
 
     /// Reset the control byte, status 2, both alarms and the flags, and abandon any transfer, as
-    /// the status register's reset bit does.
+    /// the status register's reset bit does. GBATEK only says Reset clears the status-2 test-mode
+    /// bit; clearing the rest is an assumption.
     pub fn reset(&mut self) {
         self.transfer(false, false, false);
         self.control = 0;
@@ -427,7 +428,8 @@ impl Rtc {
             || (self.status2 & INT2_ENABLE != 0 && self.flags & INT2_FLAG != 0)
     }
 
-    /// The bytes a state block keeps: the wires, the shift register, the control byte and the date.
+    /// The bytes a state block keeps: the wires, the shift register, the control byte and the
+    /// date. Status 2, both alarms, the interrupt flags and the local offset stay outside it.
     pub fn state(&self) -> [u8; 18] {
         let mut out = [0u8; 18];
         out[0] = u8::from(self.cs);
@@ -562,6 +564,18 @@ mod tests {
             bytes,
             [0x24, 0x02, 0x29, 0x04, 0x41, 0x45, 0x07],
             "year, month, day, Thursday, 1 PM, minute, second"
+        );
+    }
+
+    #[test]
+    fn a_time_read_returns_the_last_three_bcd_bytes() {
+        // 2024-02-29 13:45:07 UTC, Thursday: the time-only command returns hour, minute, second.
+        let mut rtc = Rtc::new();
+        rtc.set_time(1_709_214_307);
+        assert_eq!(
+            read_bytes(&mut rtc, 0x67, 3),
+            [0x41, 0x45, 0x07],
+            "12-hour hour with PM bit, minute and second"
         );
     }
 
@@ -758,6 +772,13 @@ mod tests {
             read_bytes(&mut rtc, 0x65, 7),
             [0x24, 0x02, 0x29, 0x04, 0x53, 0x45, 0x07],
             "set_time resets the fixed clock to UTC"
+        );
+
+        // The host's +05:45 offset moves that same moment to 19:30:07, pinned literally.
+        assert_eq!(
+            rtc.civil_at(1_709_214_307 + 20_700),
+            (2024, 2, 29, 19, 30, 7, 4),
+            "13:45:07 UTC plus 05:45 is 19:30:07, a Thursday"
         );
 
         // With no fixed time the host clock's local offset applies to the date and time.

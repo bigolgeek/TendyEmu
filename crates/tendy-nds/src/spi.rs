@@ -36,8 +36,9 @@
 //! write and bits 0-6 the register, and the bytes after it read or write that register.
 //! Registers 0-3 exist — control, read-only battery status, microphone amplifier enable and
 //! microphone gain — and on the original DS registers 4..7Fh mirror 0..3. Battery status reads 0
-//! (power good, battery full); the other registers read back what a title wrote, masked to the
-//! documented bits.
+//! (power good); the other registers read back what a title wrote, masked to the documented bits.
+//! The control bits are stored for read-back only — no effect on microphone gain, backlight or
+//! power yet.
 //!
 //! The microphone's channel (6) returns the level `set_microphone` holds, in the top eight bits of
 //! the 12-bit reading; it rests at zero, so a title that gates on a blow hears silence until the app
@@ -78,7 +79,7 @@ const FLASH_WEL: u8 = 1 << 1;
 /// always 0), read-only battery status, microphone amplifier enable, and microphone gain.
 const PMIC_MASKS: [u8; 4] = [0x7F, 0x00, 0x01, 0x03];
 /// Touchscreen channel 0, Temperature 0. GBATEK gives no absolute reading (it "requires
-/// calibration"); a mid-scale value is parked at about 25 C.
+/// calibration"); a mid-scale value is parked at about 26 C.
 const TEMP0: u16 = 0x800;
 /// Touchscreen channel 7, Temperature 1: `TEMP0` plus 143 steps, so GBATEK's uncalibrated
 /// formula `K = (ADC.TP1-ADC.TP0) * 8568 / 4096` yields 299 K (about 26 C).
@@ -200,7 +201,7 @@ impl Spi {
     /// One byte of a power-management transfer, once the index is known (GBATEK, *DS Power
     /// Management Device*). The index's bit 7 is the direction (0 write, 1 read) and bits 0-6 the
     /// register; registers 4..7Fh mirror 0..3 on the original DS. The read-only battery status
-    /// (register 1) reports bit 0 clear: power good, battery full.
+    /// (register 1) reports bit 0 clear: power good.
     fn power_byte(&mut self, value: u8) {
         let index = ((self.command & 0x7F) & 3) as usize;
         if self.command & 0x80 != 0 {
@@ -344,7 +345,8 @@ impl Spi {
         u16::from_le_bytes([self.firmware[at], self.firmware[at + 1]])
     }
 
-    /// The state block's bytes: the shift register and the two registers.
+    /// The state block's bytes: the shift register and the two registers. The PMIC registers and
+    /// the touch state stay outside it.
     pub fn state(&self) -> [u8; 12] {
         let mut out = [0u8; 12];
         out[0..4].copy_from_slice(&self.write_count.to_le_bytes());
