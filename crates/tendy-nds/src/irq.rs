@@ -12,13 +12,18 @@
 //! bus and Wi-Fi. The bits raised today, and where:
 //!
 //! - `VBLANK`, `HBLANK`, `VCOUNT`: the scanline loop (`boot.rs`);
-//! - `TIMER0`-`TIMER3`: timer overflow (`timers.rs`), delivered by the bus (`bus.rs`);
+//! - `TIMER0`-`TIMER3`: timer overflow, the flags from `timers.rs` raised in `bus.rs`;
 //! - `DMA0`-`DMA3`: a channel's transfer ended (`bus.rs`);
 //! - `KEYPAD`: `KEYCNT` matched (`bus.rs`);
 //! - `IPC_SYNC`, `IPC_SEND_EMPTY`, `IPC_RECV_NOT_EMPTY`: the IPC registers (`bus.rs`);
-//! - `CARD_TRANSFER`: the cartridge's transfer-complete signal (`cart.rs`);
+//! - `CARD_TRANSFER`: the cartridge's transfer-complete signal, requested by `cart.rs` and raised
+//!   in `bus.rs`;
 //! - `GEOMETRY`: the ARM9's geometry command FIFO (`boot.rs`);
-//! - `SPI`: the ARM7's `SPIDATA` write with the SPI IRQ enabled (`spi.rs`).
+//! - `SPI`: the ARM7's `SPIDATA` write with the SPI IRQ enabled, the bit from `spi.rs` raised in
+//!   `bus.rs`.
+//!
+//! Every `raise` call is in `boot.rs` or `bus.rs`; `timers.rs`, `cart.rs` and `spi.rs` only return
+//! the bits.
 //!
 //! `SERIAL` (7), `GBA_SLOT` (13), `CARD_IREQ` (20), `LID` (22) and `WIFI` (24) are named so later
 //! slices add to one table; nothing raises them yet.

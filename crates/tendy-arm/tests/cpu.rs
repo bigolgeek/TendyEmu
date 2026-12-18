@@ -562,15 +562,23 @@ fn cp15_stored_registers_round_trip_per_gbatek() {
     let mut at = 0x1000u32;
     for &(crn, crm, op2, _) in &cases {
         bus.write32(at, cp15_op(0xE, false, 0, crn, crm, op2));
-        bus.write32(at + 4, cp15_op(0xE, true, 1, crn, crm, op2));
-        at += 8;
+        at += 4;
+    }
+    for &(crn, crm, op2, _) in &cases {
+        bus.write32(at, cp15_op(0xE, true, 1, crn, crm, op2));
+        at += 4;
     }
     let mut cpu = Cpu::arm946e();
     cpu.r[15] = 0x1000;
-    for &(crn, crm, op2, value) in &cases {
+    // Pass one writes every register before any is read, so registers that share one word
+    // (C2,C0,0/1 or the four C5 words) cannot pass by reading the last value written.
+    for &(_, _, _, value) in &cases {
         cpu.r[0] = value;
-        cpu.r[1] = 0;
         cpu.step(&mut bus); // MCR
+    }
+    // Pass two reads each register back.
+    for &(crn, crm, op2, value) in &cases {
+        cpu.r[1] = 0;
         cpu.step(&mut bus); // MRC
         assert_eq!(
             cpu.r[1], value,

@@ -173,6 +173,118 @@ fn a_state_round_trip_restores_ram_and_both_cpus() {
 }
 
 #[test]
+fn a_state_round_trip_restores_the_cp15_registers() {
+    // Every stored CP15 register holds a distinct non-zero value, so a field dropped or swapped
+    // by the encoder and decoder cannot hide behind the reset state.
+    let writes: [(u32, u32, u32, u32); 21] = [
+        (1, 0, 0, 0x0000_0005), // control: MPU and D-cache enable bits, masked as documented
+        (2, 0, 0, 0x0102_0304),
+        (2, 0, 1, 0x0506_0708),
+        (3, 0, 0, 0x090A_0B0C),
+        (5, 0, 0, 0x1111_1111),
+        (5, 0, 1, 0x2222_2222),
+        (5, 0, 2, 0x3333_3333),
+        (5, 0, 3, 0x4444_4444),
+        (6, 0, 0, 0x0A0B_0000),
+        (6, 1, 0, 0x0A0B_0001),
+        (6, 2, 0, 0x0A0B_0002),
+        (6, 3, 0, 0x0A0B_0003),
+        (6, 4, 0, 0x0A0B_0004),
+        (6, 5, 0, 0x0A0B_0005),
+        (6, 6, 0, 0x0A0B_0006),
+        (6, 7, 0, 0x0A0B_0007),
+        (9, 0, 0, 0xAAAA_BBBB),
+        (9, 0, 1, 0xCCCC_DDDD),
+        (9, 1, 0, 0x0200_0014), // data TCM base 0x02000000, size 512 << 10 = 512 KiB
+        (9, 1, 1, 0x0400_000C), // instruction TCM base 0x04000000, size 512 << 6 = 32 KiB
+        (13, 0, 1, 0x1234_5678), // trace PID
+    ];
+    let mut arm9 = Vec::new();
+    for &(crn, crm, op2, value) in &writes {
+        arm9.extend(cp15_write(crn, crm, op2, value));
+    }
+    arm9.push(0xEAFF_FFFE); // spin
+    let image = image(&arm9, &ARM7_SPIN);
+    let mut machine = Nds::new(image.clone()).unwrap();
+    machine.run_frame();
+
+    let mut expected = vec![0x0000_007D, 0x0102_0304, 0x0506_0708, 0x090A_0B0C];
+    expected.extend([0x1111_1111, 0x2222_2222, 0x3333_3333, 0x4444_4444]);
+    for region in 0..8 {
+        expected.extend([0x0A0B_0000 + region, 0]); // slot 1 is reserved-zero
+    }
+    expected.extend([
+        0xAAAA_BBBB,
+        0xCCCC_DDDD,
+        0x1234_5678,
+        0x0200_0000,
+        0x0400_0000,
+        512 << 10,
+        0,
+        512 << 6,
+        0,
+    ]);
+    assert_eq!(
+        cp15_fields(&machine),
+        expected,
+        "the ARM9 program wrote every field"
+    );
+    let saved = machine.save_state();
+
+    let mut fresh = Nds::new(image).unwrap();
+    assert_ne!(
+        cp15_fields(&fresh),
+        expected,
+        "a fresh machine starts at reset"
+    );
+    fresh.load_state(&saved).unwrap();
+
+    assert_eq!(
+        cp15_fields(&fresh),
+        expected,
+        "every CP15 field came back from the state"
+    );
+    assert_eq!(
+        fresh.save_state(),
+        saved,
+        "a loaded state saves byte-identically"
+    );
+}
+
+/// Every field of the ARM9's CP15, in a fixed order for a whole-struct comparison.
+fn cp15_fields(machine: &Nds) -> Vec<u32> {
+    let cp15 = machine.arm9().cp15.as_ref().expect("the ARM9 has CP15");
+    let mut words = vec![cp15.control];
+    words.extend_from_slice(&cp15.pu_cachability);
+    words.push(cp15.pu_write_buffer);
+    words.extend_from_slice(&cp15.pu_access);
+    for region in cp15.pu_regions {
+        words.extend_from_slice(&region);
+    }
+    words.extend([
+        cp15.dcache_lockdown,
+        cp15.icache_lockdown,
+        cp15.trace_pid,
+        cp15.dtcm_base,
+        cp15.itcm_base,
+        cp15.dtcm_size as u32,
+        (cp15.dtcm_size >> 32) as u32,
+        cp15.itcm_size as u32,
+        (cp15.itcm_size >> 32) as u32,
+    ]);
+    words
+}
+
+/// `ldr r0, [pc, #0]`; `mcr p15, 0, r0, crn, crm, op2`; the literal sits in the next word.
+fn cp15_write(crn: u32, crm: u32, op2: u32, value: u32) -> [u32; 3] {
+    [
+        0xE59F_0000,
+        0xEE00_0F10 | (crn << 16) | (op2 << 5) | crm,
+        value,
+    ]
+}
+
+#[test]
 fn a_state_from_another_mode_or_version_is_refused() {
     let image = image(&ARM9_MARKER, &ARM7_MARKER);
     let mut machine = Nds::new(image).unwrap();

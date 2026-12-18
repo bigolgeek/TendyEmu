@@ -20,9 +20,10 @@
 //!
 //! The recorded check is `perf_check_against_the_recorded_baseline`: it runs each probe three
 //! times, prints the medians, writes them to `TENDY_NDS_PERF_OUT` (default
-//! `target/nds-perf-record.txt`) and fails only when a median falls below half the values in
-//! `tests/perf_baseline.txt`. Refresh that file deliberately after re-measuring on a quiet
-//! machine; the normal `cargo test` gate never runs any of this.
+//! `target/nds-perf-record.txt`) and fails only when a median falls below a fifth
+//! (`FLOOR_OF_BASELINE = 0.20`) of the values in `tests/perf_baseline.txt`. Refresh that file
+//! deliberately after re-measuring on a quiet machine; the normal `cargo test` gate never runs any
+//! of this.
 //!
 //! The slowest-frame figure the probes print is host scheduling noise, not emulator work: in
 //! traced scene runs the slow frames executed the same ~716,600 ARM9 and ~305,600 ARM7
@@ -124,10 +125,19 @@ fn measure(label: &str, image: Vec<u8>) -> (f64, f64) {
     (frames_per_second, instructions_per_second)
 }
 
-/// The median of the measurements (an odd count, so it is the middle sorted value).
-fn median(values: &mut [f64]) -> f64 {
-    values.sort_by(|a, b| a.partial_cmp(b).expect("timings are finite"));
-    values[values.len() / 2]
+/// The median of the measurements (an odd count, so it is the middle sorted value). Sorts a copy,
+/// so the caller's slice stays in run order.
+fn median(values: &[f64]) -> f64 {
+    let mut sorted = values.to_vec();
+    sorted.sort_by(|a, b| a.partial_cmp(b).expect("timings are finite"));
+    sorted[sorted.len() / 2]
+}
+
+#[test]
+fn median_does_not_reorder_the_runs() {
+    let runs = [3.0, 1.0, 2.0];
+    assert_eq!(median(&runs), 2.0);
+    assert_eq!(runs, [3.0, 1.0, 2.0], "the record keeps run order");
 }
 
 /// One number from the checked-in baseline text (`key = value` per line).
@@ -208,8 +218,8 @@ fn perf_check_against_the_recorded_baseline() {
             frames.push(frame_rate);
             instructions.push(instruction_rate);
         }
-        let frames_median = median(&mut frames);
-        let instructions_median = median(&mut instructions);
+        let frames_median = median(&frames);
+        let instructions_median = median(&instructions);
         let base_frames = baseline_value(baseline, &format!("{label}_fps"));
         // The baseline stores millions of instructions a second, like the verdict's mark.
         let base_instructions = baseline_value(baseline, &format!("{label}_mips")) * 1e6;

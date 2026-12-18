@@ -897,6 +897,7 @@ fn encode_cpu(cpu: &Cpu, block: &mut [u8; CPU_BLOCK_LEN]) {
         }
         for region in cp15.pu_regions {
             writer.u32(region[0]);
+            // Slot 1 is reserved-zero: C6,Cm,1 is a read/write mirror of C6,Cm,0.
             writer.u32(region[1]);
         }
         writer.u32(cp15.dcache_lockdown);
@@ -958,6 +959,7 @@ fn read_cpu(cpu: &mut Cpu, block: &[u8]) -> Result<(), CoreStateError> {
         }
         for region in &mut cp15.pu_regions {
             region[0] = reader.u32();
+            // Slot 1 is reserved-zero: C6,Cm,1 is a read/write mirror of C6,Cm,0.
             region[1] = reader.u32();
         }
         cp15.dcache_lockdown = reader.u32();
