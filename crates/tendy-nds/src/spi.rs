@@ -175,7 +175,7 @@ impl Spi {
                 0 => self.power_byte(value),
                 // Device 1: the firmware image.
                 1 => self.firmware_byte(value),
-                // Device 2: the touchscreen's ADC, in channels 1, 5 and 6.
+                // Device 2: the touchscreen's ADC, on all eight channels.
                 2 => self.touch_byte(),
                 _ => self.spi_data = 0,
             }
