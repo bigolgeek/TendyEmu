@@ -185,7 +185,8 @@ fn two_d_probe() {
 #[ignore = "timing benchmark: run with --ignored --nocapture"]
 fn perf_check_against_the_recorded_baseline() {
     let baseline = include_str!("perf_baseline.txt");
-    let probes: [(&str, fn() -> Vec<u8>); 3] = [
+    type Probe = (&'static str, fn() -> Vec<u8>);
+    let probes: [Probe; 3] = [
         ("scene", common::scene_image),
         ("alu", common::alu_image),
         ("two_d", common::flat_image),
