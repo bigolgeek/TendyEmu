@@ -26,16 +26,18 @@ use crate::boot;
 use crate::memcard::{self, CardSize};
 use crate::present::Presenter;
 
-/// The console's clock in OSTime ticks: 40.5 million a second from 2000-01-01. A card formatted on
-/// first use carries it as its format time, so two cards made apart differ; a host clock before
-/// 2000 reads as zero rather than wrapping.
-fn now_ostime() -> u64 {
+/// The console's clock in OSTime ticks: 40.5 million a second from 2000-01-01, from the SRAM/RTC
+/// chip's saved clock and emulated uptime. A card formatted on first use carries it as its format
+/// time; reading the PC's wall clock here made the card, and so the game's time-of-day input, a
+/// different value in every run (#262).
+fn console_ostime(emu: &mut GameCube) -> u64 {
     const TICKS_PER_SECOND: u64 = 40_500_000;
-    const UNIX_2000: u64 = 946_684_800;
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|since| since.as_secs().saturating_sub(UNIX_2000) * TICKS_PER_SECOND)
-        .unwrap_or(0)
+    let elapsed = emu.scheduler.cycles / gecko::scheduler::cpu_clock(gecko::system::GC);
+    let seconds = emu
+        .exi
+        .macronix_mut()
+        .map_or(0, |chip| chip.rtc_at(elapsed));
+    u64::from(seconds) * TICKS_PER_SECOND
 }
 
 /// The EFB's maximum: 640x528 (`06-gamecube.md` §3). `frame()` is always this size; the VI's
@@ -512,7 +514,8 @@ impl Machine for GcMachine {
         // First use: the app has no file yet, so the card is formatted here and the image it saves
         // is the formatted one. A blank file is the same case — room was made, nothing written.
         if bytes.is_empty() {
-            let image = memcard::format_for(CardSize::FIRST_USE, now_ostime(), &flash_id(slot));
+            let time = console_ostime(&mut self.core.emu);
+            let image = memcard::format_for(CardSize::FIRST_USE, time, &flash_id(slot));
             return self.attach_card(slot, &image);
         }
         let Some(size) = CardSize::from_bytes(bytes.len()) else {
@@ -522,7 +525,8 @@ impl Machine for GcMachine {
             ));
         };
         if memcard::is_blank(bytes) {
-            let image = memcard::format_for(size, now_ostime(), &flash_id(slot));
+            let time = console_ostime(&mut self.core.emu);
+            let image = memcard::format_for(size, time, &flash_id(slot));
             return self.attach_card(slot, &image);
         }
         if !memcard::is_formatted(bytes) {
