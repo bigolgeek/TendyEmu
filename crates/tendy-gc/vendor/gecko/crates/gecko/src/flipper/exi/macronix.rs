@@ -61,6 +61,15 @@ impl ExiMacronix {
         self.rtc = self.rtc_base.wrapping_add(elapsed_seconds as u32);
     }
 
+    /// TendyEmu spike edit: the chip's clock in seconds since 2000-01-01 after `elapsed_seconds`
+    /// of emulated uptime, whether or not the guest has selected the chip since (which is when
+    /// `update_clock` writes the same value into `rtc`). The host reads this for work it does for
+    /// the console, such as formatting a new memory card, so that work takes the console's saved
+    /// clock rather than the PC's wall clock (#262).
+    pub fn rtc_at(&self, elapsed_seconds: u64) -> u32 {
+        self.rtc_base.wrapping_add(elapsed_seconds as u32)
+    }
+
     /// Back the SRAM with a file: load it now if present and persist any
     /// guest writes so console settings, clock bias and the memory card's
     /// flash id survive across runs.

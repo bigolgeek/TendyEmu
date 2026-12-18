@@ -26,16 +26,23 @@ use crate::boot;
 use crate::memcard::{self, CardSize};
 use crate::present::Presenter;
 
-/// The console's clock in OSTime ticks: 40.5 million a second from 2000-01-01. A card formatted on
-/// first use carries it as its format time, so two cards made apart differ; a host clock before
-/// 2000 reads as zero rather than wrapping.
-fn now_ostime() -> u64 {
+/// The console's clock in OSTime ticks: 40.5 million a second from 2000-01-01, from the SRAM/RTC
+/// chip's saved clock and emulated uptime. A card formatted on first use carries it as its format
+/// time; reading the PC's wall clock here made the card, and so the game's time-of-day input, a
+/// different value in every run (#262).
+fn console_ostime(emu: &mut GameCube) -> u64 {
     const TICKS_PER_SECOND: u64 = 40_500_000;
-    const UNIX_2000: u64 = 946_684_800;
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|since| since.as_secs().saturating_sub(UNIX_2000) * TICKS_PER_SECOND)
-        .unwrap_or(0)
+    let elapsed = emu.scheduler.cycles / gecko::scheduler::cpu_clock(gecko::system::GC);
+    let seconds = emu.exi.macronix_mut().map_or_else(
+        || {
+            // Both GameCube constructors attach the SRAM/RTC chip, so this is unreachable today;
+            // loud in debug builds so a future chip-less path cannot silently read 2000-01-01.
+            debug_assert!(false, "the console clock needs the SRAM/RTC chip");
+            0
+        },
+        |chip| chip.rtc_at(elapsed),
+    );
+    u64::from(seconds) * TICKS_PER_SECOND
 }
 
 /// The EFB's maximum: 640x528 (`06-gamecube.md` §3). `frame()` is always this size; the VI's
@@ -512,7 +519,8 @@ impl Machine for GcMachine {
         // First use: the app has no file yet, so the card is formatted here and the image it saves
         // is the formatted one. A blank file is the same case — room was made, nothing written.
         if bytes.is_empty() {
-            let image = memcard::format_for(CardSize::FIRST_USE, now_ostime(), &flash_id(slot));
+            let time = console_ostime(&mut self.core.emu);
+            let image = memcard::format_for(CardSize::FIRST_USE, time, &flash_id(slot));
             return self.attach_card(slot, &image);
         }
         let Some(size) = CardSize::from_bytes(bytes.len()) else {
@@ -522,7 +530,8 @@ impl Machine for GcMachine {
             ));
         };
         if memcard::is_blank(bytes) {
-            let image = memcard::format_for(size, now_ostime(), &flash_id(slot));
+            let time = console_ostime(&mut self.core.emu);
+            let image = memcard::format_for(size, time, &flash_id(slot));
             return self.attach_card(slot, &image);
         }
         if !memcard::is_formatted(bytes) {
@@ -576,10 +585,14 @@ impl Machine for GcMachine {
         self.picture.fill(0);
         for (slot, image) in cards.into_iter().enumerate() {
             if let Some(image) = image {
-                // A card this machine attached, so it fits its slot: the load cannot have changed
-                // what the slot accepts.
-                self.attach_card(u8::try_from(slot).expect("two slots"), &image)
-                    .ok();
+                // The load has put the card the state saved back in the slot, with the command,
+                // position, address and buffer it was in the middle of. Only its flash is the
+                // app's live card (S5): replacing the whole device here reset the command to
+                // NintendoId and the address to zero, so the first card read after a load (and
+                // the 4 KiB DMA block it lands in) came from the wrong place (#262).
+                if let Some(card) = self.core.emu.exi.memcard_mut(slot) {
+                    card.load_image(&image);
+                }
             }
         }
         Ok(())
@@ -1763,21 +1776,21 @@ mod tests {
         let at = machine.save_state();
         assert!(at == machine.save_state(), "two saves of one state differ");
 
-        let (straight_sums, _) = run_and_save(&mut machine, 4);
+        let (straight_sums, straight_end) = run_and_save(&mut machine, 4);
         assert_ne!(machine.frame_checksum(), 0, "the straight run drew nothing");
 
         let blank =
             |m: &mut GcMachine| m.frame_checksum() == 0 && m.frame().rgba.iter().all(|&b| b == 0);
         machine.load_state(&at).expect("its own state loads");
         let frame0 = blank(&mut machine);
-        let (again_sums, _) = run_and_save(&mut machine, 4);
+        let (again_sums, again_end) = run_and_save(&mut machine, 4);
 
         let mut fresh = synthetic(&synth::boot_program(), &[]);
         fresh
             .load_state(&at)
             .expect("a fresh machine takes the state");
         let fresh_frame0 = blank(&mut fresh);
-        let (fresh_sums, _) = run_and_save(&mut fresh, 4);
+        let (fresh_sums, fresh_end) = run_and_save(&mut fresh, 4);
 
         assert!(
             frame0 && fresh_frame0,
@@ -1791,8 +1804,207 @@ mod tests {
             straight_sums == fresh_sums,
             "fresh machine: pictures differ from the straight run"
         );
-        // The end states are not compared: two machines save different padding bytes (#262, see
-        // the ignored test above), and a load resets the straight run's xfb counters.
+        assert_eq!(
+            straight_end, again_end,
+            "same machine: the state after a load differs from the straight run"
+        );
+        assert_eq!(
+            straight_end, fresh_end,
+            "fresh machine: the state after a load differs from the straight run"
+        );
+    }
+
+    /// #262: the same state loaded twice into one machine runs the next 120 frames with no input
+    /// to the same pictures (each a fold of the whole read-back frame) and ends in the same
+    /// bytes. The card is attached and left in the middle of a command, so the load has to put
+    /// back the card's command, position and address as well as its flash.
+    ///
+    /// Regression guard, not RED on base: the synthetic guest never touches EXI or GX through
+    /// MMIO, so the card command and the GX bookkeeping set up here are never read back by the
+    /// guest; this test also passes before the fix. The other three #262 tests are the RED
+    /// evidence for the leaked state.
+    #[test]
+    fn a_state_loaded_twice_runs_the_same_120_frames() {
+        use gecko::flipper::exi::device::ExiDevice;
+
+        let mut machine = synthetic(&synth::boot_program(), &[]);
+        assert!(machine.load_memory_card(0, &[]).expect("first use formats"));
+        {
+            let card = machine
+                .core
+                .emu
+                .exi
+                .memcard_mut(0)
+                .expect("the card is attached");
+            card.on_select();
+            let mut command = [0x52u8, 0x00, 0x01];
+            for byte in &mut command {
+                card.transfer_byte(byte);
+            }
+        }
+        for _ in 0..3 {
+            machine.run_frame();
+        }
+        let at = machine.save_state();
+
+        let mut runs = Vec::new();
+        for _ in 0..2 {
+            machine.load_state(&at).expect("its own state loads");
+            let (frames, end) = run_and_save(&mut machine, 120);
+            runs.push((frames, end));
+        }
+        assert_eq!(
+            runs[0].0, runs[1].0,
+            "the 120 frames after two loads differ"
+        );
+        assert_eq!(
+            runs[0].1, runs[1].1,
+            "the state after the 120 frames differs"
+        );
+    }
+
+    /// #262: a save, a load and a save again write the same bytes. The card is attached with a
+    /// command in flight so its device state is part of what must come back; the GX presentation
+    /// bookkeeping is what the load used to silently zero. The synthetic guest never issues a
+    /// BP XFB copy, so the XFB region table is empty here;
+    /// `xfb_regions_round_trip_sorted_and_keep_their_fields` pins that table.
+    #[test]
+    fn a_loaded_state_is_the_state_that_was_saved() {
+        use gecko::flipper::exi::device::ExiDevice;
+
+        let mut machine = synthetic(&synth::boot_program(), &[]);
+        assert!(machine.load_memory_card(0, &[]).expect("first use formats"));
+        {
+            let card = machine
+                .core
+                .emu
+                .exi
+                .memcard_mut(0)
+                .expect("the card is attached");
+            card.on_select();
+            let mut command = [0x52u8, 0x00, 0x01];
+            for byte in &mut command {
+                card.transfer_byte(byte);
+            }
+        }
+        for _ in 0..3 {
+            machine.run_frame();
+        }
+        let at = machine.save_state();
+        machine.load_state(&at).expect("its own state loads");
+        assert_eq!(
+            machine.save_state(),
+            at,
+            "a load did not restore the state that was saved"
+        );
+    }
+
+    /// #262: the XFB region table round-trips through a save, and two machines with the same
+    /// regions inserted in opposite orders save the same bytes (the save writes them sorted by
+    /// base). The synthetic guest never issues a BP XFB copy, so the table is filled directly;
+    /// the region bounds and RAM hash added in version 8 must survive a load.
+    #[test]
+    fn xfb_regions_round_trip_sorted_and_keep_their_fields() {
+        use gecko::flipper::gx::XfbRegion;
+
+        // These two bases land in the same hash bucket, so without the sort their iteration
+        // order follows insertion order and the two saves differ.
+        let regions = [
+            (
+                0x0020_0000u32,
+                XfbRegion {
+                    stride: 640,
+                    first_seq: 1,
+                    copy_seq: 2,
+                    seen_present_seq: 3,
+                    ram_hash: Some(0x1111_2222_3333_4444),
+                    width: 320,
+                    height: 240,
+                },
+            ),
+            (
+                0x0030_0000u32,
+                XfbRegion {
+                    stride: 1280,
+                    first_seq: 4,
+                    copy_seq: 5,
+                    seen_present_seq: 6,
+                    ram_hash: None,
+                    width: 640,
+                    height: 480,
+                },
+            ),
+        ];
+        let mut forward = synthetic(&synth::boot_program(), &[]);
+        let mut reverse = synthetic(&synth::boot_program(), &[]);
+        for (base, region) in &regions {
+            forward.core.emu.gx.xfb_regions.insert(*base, *region);
+        }
+        for (base, region) in regions.iter().rev() {
+            reverse.core.emu.gx.xfb_regions.insert(*base, *region);
+        }
+        let saved = forward.save_state();
+        assert!(
+            saved == reverse.save_state(),
+            "two machines with the same regions in different insertion order save different bytes"
+        );
+
+        let mut loaded = synthetic(&synth::boot_program(), &[]);
+        loaded.load_state(&saved).expect("the state loads");
+        assert!(
+            loaded.save_state() == saved,
+            "a save, load and save again wrote other bytes"
+        );
+        assert_eq!(loaded.core.emu.gx.xfb_regions.len(), regions.len());
+        for (base, want) in &regions {
+            let got = loaded
+                .core
+                .emu
+                .gx
+                .xfb_regions
+                .get(base)
+                .expect("the region came back");
+            assert_eq!(
+                (got.width, got.height, got.ram_hash),
+                (want.width, want.height, want.ram_hash),
+                "region {base:#x} lost its width, height or RAM hash"
+            );
+        }
+    }
+
+    /// #262: a card formatted on first use is stamped with the console's own clock — the SRAM/RTC
+    /// chip's saved seconds plus emulated uptime — not the PC's wall clock. A fresh machine whose
+    /// clock was set to a different time loads the state, then formats a card: the card carries
+    /// the state's clock, and the same state on any machine stamps the same bytes.
+    ///
+    /// 60 frames of this synthetic machine is 470,208,025 scheduler cycles (0.967 s at 486 MHz),
+    /// not one scheduler second, so that reads as zero seconds of uptime. 120 frames is measured at
+    /// 956,694,025 cycles = 1.968 s, so the saved clock is base + 1 s.
+    #[test]
+    fn a_first_use_card_is_stamped_with_the_consoles_saved_clock() {
+        let mut machine = synthetic(&synth::boot_program(), &[]);
+        for _ in 0..120 {
+            machine.run_frame();
+        }
+        let blob = machine.save_state();
+
+        let mut fresh = synthetic(&synth::boot_program(), &[]);
+        fresh
+            .core
+            .emu
+            .exi
+            .macronix_mut()
+            .expect("the clock chip is attached")
+            .pin_clock(0x4000_0000);
+        fresh.load_state(&blob).expect("the state loads");
+        assert!(fresh.load_memory_card(0, &[]).expect("first use formats"));
+        let image = fresh.memory_card(0).expect("slot A holds a card");
+        let stamped = u64::from_be_bytes(image[0x0C..0x14].try_into().unwrap());
+        assert_eq!(
+            stamped,
+            (u64::from(0x2000_0000u32) + 1) * 40_500_000,
+            "the format time is not the console's saved clock (base + 1 s) on a fresh machine"
+        );
     }
 
     /// `06-gamecube.md` §8, S5: a blank 512 KiB card formats on first use, takes a save, and the

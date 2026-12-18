@@ -752,12 +752,34 @@ impl GraphicsProcessor {
         w.i32(self.cur_scissor_offset_y);
 
         w.u32(self.xfb_regions.len() as u32);
-        for (&base, region) in &self.xfb_regions {
+        // TendyEmu spike edit: sorted by address so equal maps save equal bytes, whatever order
+        // they grew in.
+        let mut regions: Vec<(u32, &XfbRegion)> = self
+            .xfb_regions
+            .iter()
+            .map(|(&base, region)| (base, region))
+            .collect();
+        regions.sort_by_key(|&(base, _)| base);
+        for (base, region) in regions {
             w.u32(base);
             w.u32(region.stride);
             w.u64(region.first_seq);
             w.u64(region.copy_seq);
             w.u64(region.seen_present_seq);
+            // TendyEmu spike edit: version 8 adds these three, so a loaded region still knows its
+            // bounds and the RAM contents it was copied from (the state-versus-RAM check and
+            // overlap test read them).
+            w.u32(region.width);
+            w.u32(region.height);
+            match region.ram_hash {
+                Some(hash) => {
+                    w.bool(true);
+                    w.u64(hash);
+                }
+                None => {
+                    w.bool(false);
+                }
+            }
         }
 
         w.bool(self.xfb_dirty);
@@ -837,13 +859,23 @@ impl GraphicsProcessor {
         let region_count = r.u32()?;
         for _ in 0..region_count {
             let base = r.u32()?;
-            let region = XfbRegion {
+            let mut region = XfbRegion {
                 stride: r.u32()?,
                 first_seq: r.u64()?,
                 copy_seq: r.u64()?,
                 seen_present_seq: r.u64()?,
                 ..Default::default()
             };
+            // TendyEmu spike edit: version 8 writes width, height and RAM hash per region. The one
+            // visible difference for a version-7 state: a v7 region whose base sits strictly
+            // inside the scan range defaults to width/height 0 and ram_hash None (`ram_len` 0),
+            // so it still overlaps and takes the GPU-copy path; the old build cleared the table
+            // on load and took the raw path.
+            if version >= 8 {
+                region.width = r.u32()?;
+                region.height = r.u32()?;
+                region.ram_hash = r.bool()?.then(|| r.u64()).transpose()?;
+            }
             self.xfb_regions.insert(base, region);
         }
 
@@ -858,17 +890,12 @@ impl GraphicsProcessor {
         self.xfb_fields_since_emit = r.u32()?;
         self.xfb_last_emit_gen = r.u64()?;
 
-        self.xfb_regions.clear();
-        self.xfb_dirty = false;
-        self.xfb_copy_seq = 0;
-        self.xfb_present_seq = 0;
-        self.xfb_last_present_base = 0;
-        self.xfb_last_seen_base = 0;
-        self.xfb_prev_base = 0;
-        self.xfb_fields_since_flip = 0;
-        self.xfb_flip_interval = 1;
-        self.xfb_fields_since_emit = 0;
-        self.xfb_last_emit_gen = 0;
+        // TendyEmu spike edit: the presentation bookkeeping (`xfb_dirty`, `xfb_copy_seq`,
+        // `xfb_present_seq`, last presented buffer, flip interval and so on) is no longer zeroed
+        // after being read. It came out of the state before, so a loaded machine presented the
+        // next frame as if it had never shown one: a load and a straight run, or two loaded
+        // machines that had run different frames before the load, showed different frames (#262).
+        // Keep what the state says.
 
         self.cached_color_ctrl = r.pod()?;
         self.cached_alpha_ctrl = r.pod()?;
