@@ -2,7 +2,7 @@
 # frames/s and millions of instructions/s). Measured 2026-12-18 during the M26 lane while other
 # worktree builds were running: the scene figure is our run, the ALU and 2D figures are the M25
 # review's quiet medians because our concurrent run was contended (ALU 18.37, 2D 13.48). The
-# coordinator re-measures on a quiet machine and updates this file; the check fails only below
+# the baseline is re-measured on a quiet machine and this file updated; the check fails only below
 # FLOOR_OF_BASELINE = 0.20 of these values because sibling-lane load alone moved the same binary
 # up to 3.8x (ALU 55.17 -> 17.40 fps, 2D 51.39 -> 13.63 fps).
 scene_fps = 29.25
