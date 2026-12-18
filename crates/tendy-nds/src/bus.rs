@@ -156,6 +156,10 @@ fn bytes(buffer: &[u8], index: usize, width: u32) -> u32 {
 fn put_bytes(buffer: &mut [u8], index: usize, width: u32, value: u32) {
     let width = width as usize;
     let len = buffer.len();
+    if index + width <= len {
+        buffer[index..index + width].copy_from_slice(&value.to_le_bytes()[..width]);
+        return;
+    }
     for offset in 0..width {
         buffer[(index + offset) % len] = (value >> (8 * offset)) as u8;
     }
@@ -525,17 +529,17 @@ impl Bus {
     fn shared_index(&self, addr: u32) -> Option<usize> {
         let offset = (addr - SHARED_BASE) as usize;
         let half = SHARED_BYTES / 2;
-        let (base, len) = match (self.side, self.wramcnt()) {
-            (Side::Arm9, 0) => (0, SHARED_BYTES),
-            (Side::Arm9, 1) => (half, half),
-            (Side::Arm9, 2) => (0, half),
+        let (base, mask) = match (self.side, self.wramcnt()) {
+            (Side::Arm9, 0) => (0, SHARED_BYTES - 1),
+            (Side::Arm9, 1) => (half, half - 1),
+            (Side::Arm9, 2) => (0, half - 1),
             (Side::Arm9, _) => return None,
             (Side::Arm7, 0) => return None,
-            (Side::Arm7, 1) => (0, half),
-            (Side::Arm7, 2) => (half, half),
-            (Side::Arm7, _) => (0, SHARED_BYTES),
+            (Side::Arm7, 1) => (0, half - 1),
+            (Side::Arm7, 2) => (half, half - 1),
+            (Side::Arm7, _) => (0, SHARED_BYTES - 1),
         };
-        Some(base + offset % len)
+        Some(base + (offset & mask))
     }
 
     /// True when `addr` is in the shared window of this CPU's map.
@@ -548,178 +552,192 @@ impl Bus {
 
     /// A read of `width` bytes that always lands somewhere: `None` means the map names nothing.
     fn region_read(&mut self, addr: u32, width: u32) -> Option<u32> {
-        if (MAIN_RAM_BASE..MAIN_RAM_BASE + MAIN_RAM_WINDOW).contains(&addr) {
-            // 4 MiB of RAM answers four times through the window on a DS; on a DSi the same
-            // expression is the identity, because the RAM is the window.
-            let index = (addr - MAIN_RAM_BASE) as usize & (self.ram.len() - 1);
-            return Some(bytes(&self.ram, index, width));
-        }
-        if self.in_shared_window(addr) {
-            if let Some(index) = self.shared_index(addr) {
-                return Some(bytes(&self.shared, index, width));
+        // Every mapped block below `$0800_0000` is one 16 MiB block, so the top byte selects the
+        // region once instead of walking a chain of range comparisons.
+        match addr >> 24 {
+            0x02 => {
+                // 4 MiB of RAM answers four times through the window on a DS; on a DSi the same
+                // expression is the identity, because the RAM is the window.
+                let index = (addr - MAIN_RAM_BASE) as usize & (self.ram.len() - 1);
+                Some(bytes(&self.ram, index, width))
             }
-            // "When the ARM7 has 0K, the ARM7's shared window mirrors its own work RAM."
-            if self.side == Side::Arm7 {
-                let index = (addr - SHARED_BASE) as usize & (WRAM7_BYTES - 1);
-                return Some(bytes(&self.wram7, index, width));
-            }
-            return Some(0);
-        }
-        if self.side == Side::Arm7 && (WRAM7_BASE..WRAM7_BASE + 0x0080_0000).contains(&addr) {
-            let index = (addr - WRAM7_BASE) as usize & (WRAM7_BYTES - 1);
-            return Some(bytes(&self.wram7, index, width));
-        }
-        if (FIFO_RECV..FIFO_RECV + 4).contains(&addr) {
-            return Some(self.fifo_recv(addr - FIFO_RECV, width));
-        }
-        if (cart::ROMDATAIN..cart::ROMDATAIN + 4).contains(&addr) {
-            return Some(self.read_rom_data(addr, width));
-        }
-        if self.side == Side::Arm7
-            && (WIFI_BASE..IO_BASE + 0x0100_0000).contains(&addr)
-            && !(debug_text::BASE..debug_text::END).contains(&addr)
-        {
-            // The wireless window is not I/O; the page mask would fold `$04804000` onto
-            // `$04000000` and a RAM test there would switch the LCD off (index 4).
-            return Some(wifi_ram_index(addr).map_or(0, |index| bytes(&self.wifi, index, width)));
-        }
-        if (IO_BASE..IO_BASE + 0x0100_0000).contains(&addr) {
-            return Some(self.io_read(addr, width));
-        }
-        if (0x0500_0000..0x0600_0000).contains(&addr) {
-            return Some(self.gpu.palette_read(addr - 0x0500_0000, width));
-        }
-        if (0x0600_0000..0x0700_0000).contains(&addr) {
-            if self.side == Side::Arm9 {
-                return Some(vram_read(&self.gpu, addr, width, false));
-            }
-            // The ARM7's own window is the first 256 KiB; the rest of the region is not its.
-            if addr < 0x0604_0000 {
-                return Some(vram_read(&self.gpu, addr, width, true));
-            }
-            return Some(0);
-        }
-        if (0x0700_0000..0x0800_0000).contains(&addr) {
-            return Some(self.gpu.oam_read(addr - 0x0700_0000, width));
-        }
-        // The three addresses only a DSi answers. Each is one range test behind the `Option`,
-        // reached only by an address no DS device claimed, so a DS pays a predictable branch
-        // here and never on the RAM, I/O or VRAM paths above.
-        if let Some(dsi) = &self.dsi {
-            if (dsi::MIRROR_BASE..dsi::MIRROR_BASE + dsi::MAIN_RAM_LEN as u32).contains(&addr) {
-                let index = (addr - dsi::MIRROR_BASE) as usize;
-                return Some(bytes(&self.ram, index, width));
-            }
-            if self.side == Side::Arm9 && addr >= 0xFFFF_0000 {
-                let mut value = 0;
-                for offset in 0..width {
-                    let byte = dsi.bios9(addr - 0xFFFF_0000 + offset);
-                    value |= u32::from(byte) << (8 * offset);
+            0x03 => {
+                if self.side == Side::Arm9 || addr < WRAM7_BASE {
+                    if let Some(index) = self.shared_index(addr) {
+                        return Some(bytes(&self.shared, index, width));
+                    }
+                    // "When the ARM7 has 0K, the ARM7's shared window mirrors its own work RAM."
+                    if self.side == Side::Arm7 {
+                        let index = (addr - SHARED_BASE) as usize & (WRAM7_BYTES - 1);
+                        return Some(bytes(&self.wram7, index, width));
+                    }
+                    return Some(0);
                 }
-                return Some(value);
+                let index = (addr - WRAM7_BASE) as usize & (WRAM7_BYTES - 1);
+                Some(bytes(&self.wram7, index, width))
             }
-            if self.side == Side::Arm7 && addr < dsi::BIOS_LEN as u32 {
-                let mut value = 0;
-                for offset in 0..width {
-                    let byte = dsi.bios7(addr + offset);
-                    value |= u32::from(byte) << (8 * offset);
+            0x04 => {
+                let offset = addr.wrapping_sub(FIFO_RECV);
+                if offset < 4 {
+                    return Some(self.fifo_recv(offset, width));
                 }
-                return Some(value);
+                let rom = addr.wrapping_sub(cart::ROMDATAIN);
+                if rom < 4 {
+                    return Some(self.read_rom_data(addr, width));
+                }
+                if self.side == Side::Arm7
+                    && addr >= WIFI_BASE
+                    && !(debug_text::BASE..debug_text::END).contains(&addr)
+                {
+                    // The wireless window is not I/O; the page mask would fold `$04804000` onto
+                    // `$04000000` and a RAM test there would switch the LCD off (index 4).
+                    return Some(
+                        wifi_ram_index(addr).map_or(0, |index| bytes(&self.wifi, index, width)),
+                    );
+                }
+                Some(self.io_read(addr, width))
+            }
+            0x05 => Some(self.gpu.palette_read(addr - 0x0500_0000, width)),
+            0x06 => {
+                if self.side == Side::Arm9 {
+                    return Some(vram_read(&self.gpu, addr, width, false));
+                }
+                // The ARM7's own window is the first 256 KiB; the rest of the region is not its.
+                if addr < 0x0604_0000 {
+                    return Some(vram_read(&self.gpu, addr, width, true));
+                }
+                Some(0)
+            }
+            0x07 => Some(self.gpu.oam_read(addr - 0x0700_0000, width)),
+            _ => {
+                // The three addresses only a DSi answers. Each is one range test behind the
+                // `Option`, reached only by an address no DS device claimed, so a DS pays a
+                // predictable branch here and never on the RAM, I/O or VRAM paths above.
+                if let Some(dsi) = &self.dsi {
+                    if (dsi::MIRROR_BASE..dsi::MIRROR_BASE + dsi::MAIN_RAM_LEN as u32)
+                        .contains(&addr)
+                    {
+                        let index = (addr - dsi::MIRROR_BASE) as usize;
+                        return Some(bytes(&self.ram, index, width));
+                    }
+                    if self.side == Side::Arm9 && addr >= 0xFFFF_0000 {
+                        let mut value = 0;
+                        for offset in 0..width {
+                            let byte = dsi.bios9(addr - 0xFFFF_0000 + offset);
+                            value |= u32::from(byte) << (8 * offset);
+                        }
+                        return Some(value);
+                    }
+                    if self.side == Side::Arm7 && addr < dsi::BIOS_LEN as u32 {
+                        let mut value = 0;
+                        for offset in 0..width {
+                            let byte = dsi.bios7(addr + offset);
+                            value |= u32::from(byte) << (8 * offset);
+                        }
+                        return Some(value);
+                    }
+                }
+                // A DS has no BIOS image: its two windows answer with the HLE entry stubs.
+                if self.dsi.is_none() {
+                    return crate::bios::window(self.side, addr, width);
+                }
+                None
             }
         }
-        // A DS has no BIOS image: its two windows answer with the HLE entry stubs.
-        if self.dsi.is_none() {
-            return crate::bios::window(self.side, addr, width);
-        }
-        None
     }
 
     /// A write of `width` bytes; false when the map names nothing at `addr`.
     fn region_write(&mut self, addr: u32, width: u32, value: u32) -> bool {
-        if (MAIN_RAM_BASE..MAIN_RAM_BASE + MAIN_RAM_WINDOW).contains(&addr) {
-            let index = (addr - MAIN_RAM_BASE) as usize & (self.ram.len() - 1);
-            put_bytes(&mut self.ram, index, width, value);
-            return true;
-        }
-        if self.in_shared_window(addr) {
-            if let Some(index) = self.shared_index(addr) {
-                put_bytes(&mut self.shared, index, width, value);
-            } else if self.side == Side::Arm7 {
-                let index = (addr - SHARED_BASE) as usize & (WRAM7_BYTES - 1);
-                put_bytes(&mut self.wram7, index, width, value);
-            }
-            return true;
-        }
-        if self.side == Side::Arm7 && (WRAM7_BASE..WRAM7_BASE + 0x0080_0000).contains(&addr) {
-            let index = (addr - WRAM7_BASE) as usize & (WRAM7_BYTES - 1);
-            put_bytes(&mut self.wram7, index, width, value);
-            return true;
-        }
-        if self.side == Side::Arm7
-            && (WIFI_BASE..IO_BASE + 0x0100_0000).contains(&addr)
-            && !(debug_text::BASE..debug_text::END).contains(&addr)
-        {
-            if let Some(index) = wifi_ram_index(addr) {
-                put_bytes(&mut self.wifi, index, width, value);
-            }
-            return true;
-        }
-        if (IO_BASE..IO_BASE + 0x0100_0000).contains(&addr) {
-            self.io_write(addr, width, value);
-            return true;
-        }
-        if (0x0500_0000..0x0600_0000).contains(&addr) {
-            self.gpu.palette_write(addr - 0x0500_0000, width, value);
-            return true;
-        }
-        if (0x0600_0000..0x0700_0000).contains(&addr) {
-            match self.side {
-                // The ARM9's VRAM ignores byte stores; wider ones are split into the bytes the
-                // bank mapping carries.
-                Side::Arm9 => {
-                    if width >= 2 {
-                        for offset in 0..width {
-                            self.gpu.vram.write8(
-                                addr.wrapping_add(offset),
-                                (value >> (8 * offset)) as u8,
-                                false,
-                            );
-                        }
-                    }
-                }
-                // The ARM7 sees two 128 KiB banks of its own, and its byte stores do land.
-                Side::Arm7 => {
-                    for offset in 0..width {
-                        let at = addr.wrapping_add(offset);
-                        if at < 0x0604_0000 {
-                            self.gpu
-                                .vram
-                                .write8(at, (value >> (8 * offset)) as u8, true);
-                        }
-                    }
-                }
-            }
-            return true;
-        }
-        if (0x0700_0000..0x0800_0000).contains(&addr) {
-            self.gpu.oam_write(addr - 0x0700_0000, width, value);
-            return true;
-        }
-        if self.dsi.is_some() {
-            if (dsi::MIRROR_BASE..dsi::MIRROR_BASE + dsi::MAIN_RAM_LEN as u32).contains(&addr) {
-                let index = (addr - dsi::MIRROR_BASE) as usize;
+        match addr >> 24 {
+            0x02 => {
+                let index = (addr - MAIN_RAM_BASE) as usize & (self.ram.len() - 1);
                 put_bytes(&mut self.ram, index, width, value);
-                return true;
+                true
             }
-            // Both BIOS windows are read-only on the hardware; the store is swallowed, not
-            // pushed on to a device further down the map.
-            if (self.side == Side::Arm9 && addr >= 0xFFFF_0000)
-                || (self.side == Side::Arm7 && addr < dsi::BIOS_LEN as u32)
-            {
-                return true;
+            0x03 => {
+                if self.side == Side::Arm9 || addr < WRAM7_BASE {
+                    if let Some(index) = self.shared_index(addr) {
+                        put_bytes(&mut self.shared, index, width, value);
+                    } else if self.side == Side::Arm7 {
+                        let index = (addr - SHARED_BASE) as usize & (WRAM7_BYTES - 1);
+                        put_bytes(&mut self.wram7, index, width, value);
+                    }
+                    return true;
+                }
+                let index = (addr - WRAM7_BASE) as usize & (WRAM7_BYTES - 1);
+                put_bytes(&mut self.wram7, index, width, value);
+                true
+            }
+            0x04 => {
+                if self.side == Side::Arm7
+                    && addr >= WIFI_BASE
+                    && !(debug_text::BASE..debug_text::END).contains(&addr)
+                {
+                    if let Some(index) = wifi_ram_index(addr) {
+                        put_bytes(&mut self.wifi, index, width, value);
+                    }
+                    return true;
+                }
+                self.io_write(addr, width, value);
+                true
+            }
+            0x05 => {
+                self.gpu.palette_write(addr - 0x0500_0000, width, value);
+                true
+            }
+            0x06 => {
+                match self.side {
+                    // The ARM9's VRAM ignores byte stores; wider ones are split into the bytes
+                    // the bank mapping carries.
+                    Side::Arm9 => {
+                        if width >= 2 {
+                            for offset in 0..width {
+                                self.gpu.vram.write8(
+                                    addr.wrapping_add(offset),
+                                    (value >> (8 * offset)) as u8,
+                                    false,
+                                );
+                            }
+                        }
+                    }
+                    // The ARM7 sees two 128 KiB banks of its own, and its byte stores do land.
+                    Side::Arm7 => {
+                        for offset in 0..width {
+                            let at = addr.wrapping_add(offset);
+                            if at < 0x0604_0000 {
+                                self.gpu
+                                    .vram
+                                    .write8(at, (value >> (8 * offset)) as u8, true);
+                            }
+                        }
+                    }
+                }
+                true
+            }
+            0x07 => {
+                self.gpu.oam_write(addr - 0x0700_0000, width, value);
+                true
+            }
+            _ => {
+                if self.dsi.is_some() {
+                    if (dsi::MIRROR_BASE..dsi::MIRROR_BASE + dsi::MAIN_RAM_LEN as u32)
+                        .contains(&addr)
+                    {
+                        let index = (addr - dsi::MIRROR_BASE) as usize;
+                        put_bytes(&mut self.ram, index, width, value);
+                        return true;
+                    }
+                    // Both BIOS windows are read-only on the hardware; the store is swallowed,
+                    // not pushed on to a device further down the map.
+                    if (self.side == Side::Arm9 && addr >= 0xFFFF_0000)
+                        || (self.side == Side::Arm7 && addr < dsi::BIOS_LEN as u32)
+                    {
+                        return true;
+                    }
+                }
+                false
             }
         }
-        false
     }
 
     /// A byte of the I/O page at `addr`, with the computed registers answered from live state.
@@ -1792,5 +1810,39 @@ mod tests {
             0,
             "stopped: the counter is still zero"
         );
+    }
+
+    #[test]
+    fn the_top_byte_picks_the_same_block_as_the_old_range_chain() {
+        let mut bus = Bus::new();
+        bus.set_side(Side::Arm9);
+
+        // Main RAM's 4 MiB mirror at both ends of its 16 MiB window.
+        bus.write32(0x0200_0000, 0x1122_3344);
+        assert_eq!(bus.read32(0x0240_0000), 0x1122_3344);
+        bus.write32(0x023F_FFFC, 0x5566_7788);
+        assert_eq!(bus.read32(0x02FF_FFFC), 0x5566_7788);
+
+        // Shared RAM on the ARM9: the window covers all of `$03xxxxxx`, including past
+        // `$03800000`, where the ARM7's private work RAM begins.
+        bus.write32(0x0300_7FFC, 0xCAFE_F00D);
+        assert_eq!(bus.read32(0x037F_FFFC), 0xCAFE_F00D);
+        assert_eq!(bus.read32(0x0380_7FFC), 0xCAFE_F00D);
+
+        // With WRAMCNT = 0 the ARM7's shared window mirrors its own 64 KiB of work RAM.
+        bus.io_write(0x0400_0000 + WRAMCNT as u32, 1, 0);
+        bus.set_side(Side::Arm7);
+        bus.write32(0x0380_FFFC, 0x0102_0304);
+        assert_eq!(bus.read32(0x0381_FFFC), 0x0102_0304);
+        assert_eq!(bus.read32(0x037F_FFFC), 0x0102_0304);
+
+        // I/O, palette and OAM each start at their own top byte.
+        bus.set_side(Side::Arm9);
+        bus.write32(0x0400_0000, 0x0001_0000);
+        assert_eq!(bus.gpu().two_d[0].disp_cnt(), 0x0001_0000);
+        bus.write16(0x0500_07FC, 0x1234);
+        assert_eq!(bus.read16(0x0500_07FC), 0x1234);
+        bus.write16(0x0700_07FC, 0x5678);
+        assert_eq!(bus.read16(0x0700_07FC), 0x5678);
     }
 }
