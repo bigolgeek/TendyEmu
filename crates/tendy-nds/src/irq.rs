@@ -19,7 +19,9 @@ pub const HBLANK: u32 = 1 << 1;
 pub const VCOUNT: u32 = 1 << 2;
 /// Bits 3-6: timers 0-3 overflowed.
 pub const TIMER0: u32 = 1 << 3;
-/// Bit 7: the ARM7's serial/clock request (no source yet).
+/// Bit 7: the ARM7's serial/clock request. The RTC's shared active-low `/INT` line feeds the
+/// SIO unit's SI input (GBATEK, *DS Real Time Clock* / *Interrupt*); RCNT and the SI pin are
+/// not modelled yet, so nothing raises this from the RTC's alarms.
 pub const SERIAL: u32 = 1 << 7;
 /// Bits 8-11: DMA channels 0-3 finished a transfer.
 pub const DMA0: u32 = 1 << 8;

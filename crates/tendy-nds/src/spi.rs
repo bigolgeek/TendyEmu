@@ -28,9 +28,17 @@
 //! Three devices answer here. Device 1 is the 256 KiB firmware. The machine has no firmware file
 //! and no Nintendo boot code, so [`firmware`] generates one at power-on — the shape §5 asks for:
 //! defaults for the touch calibration, a fixed nickname, English, and an empty Wi-Fi
-//! configuration with its CRCs filled in. Device 2 is the touchscreen's ADC; a press is turned
-//! into the two 12-bit values a read returns. Device 0, the power-management chip, is not
-//! emulated: the battery is always full and no game gets an answer.
+//! configuration with its CRCs filled in. Device 2 is the touchscreen's ADC (TSC2046; GBATEK,
+//! *DS Touch Screen Controller*): all eight channels answer — X and Y from the press, battery on
+//! GND always 000h, the microphone on AUX, and fixed temperature and pressure readings documented
+//! at their constants. Device 0 is the power-management chip (GBATEK,
+//! *DS Power Management Device*): the first byte is an index register whose bit 7 picks read or
+//! write and bits 0-6 the register, and the bytes after it read or write that register.
+//! Registers 0-3 exist — control, read-only battery status, microphone amplifier enable and
+//! microphone gain — and on the original DS registers 4..7Fh mirror 0..3. Battery status reads 0
+//! (power good); the other registers read back what a title wrote, masked to the documented bits.
+//! The control bits are stored for read-back only — no effect on microphone gain, backlight or
+//! power yet.
 //!
 //! The microphone's channel (6) returns the level `set_microphone` holds, in the top eight bits of
 //! the 12-bit reading; it rests at zero, so a title that gates on a blow hears silence until the app
@@ -67,6 +75,20 @@ const ENABLE: u16 = 1 << 15;
 const WRITABLE: u16 = 0xCF03;
 /// The flash status register's write-enable latch (GBATEK: FLASH status register).
 const FLASH_WEL: u8 = 1 << 1;
+/// The power-management chip's four registers, masked to the bits GBATEK gives: control (bit 7
+/// always 0), read-only battery status, microphone amplifier enable, and microphone gain.
+const PMIC_MASKS: [u8; 4] = [0x7F, 0x00, 0x01, 0x03];
+/// Touchscreen channel 0, Temperature 0. GBATEK gives no absolute reading (it "requires
+/// calibration"); a mid-scale value is parked at about 26 C.
+const TEMP0: u16 = 0x800;
+/// Touchscreen channel 7, Temperature 1: `TEMP0` plus 143 steps, so GBATEK's uncalibrated
+/// formula `K = (ADC.TP1-ADC.TP0) * 8568 / 4096` yields 299 K (about 26 C).
+const TEMP1: u16 = 0x88F;
+/// Touchscreen channels 3 and 4 (Z1, Z2): GBATEK documents them only as the diagonal pressure
+/// pair, with `Rtouch = (Rx_plate*Xpos*(Z2/Z1-1))/4096`. A fixed pressed pair gives a positive
+/// resistance; released they read 000h (Z1) and FFFh (Z2).
+const Z1_PRESSED: u16 = 0x400;
+const Z2_PRESSED: u16 = 0x800;
 
 /// The SPI bus, its registers and the touch ADC.
 pub struct Spi {
@@ -82,8 +104,12 @@ pub struct Spi {
     /// The ADC values a read reports; `(0x000, 0xFFF)` while nothing is pressed.
     touch_x: u16,
     touch_y: u16,
+    /// Whether the pen is on the lower screen, so the pressure channels follow the press.
+    touched: bool,
     /// The microphone's 12-bit ADC value, from `set_microphone`'s 0-255 level.
     microphone: u16,
+    /// The power-management chip's registers 0-3 (GBATEK, *DS Power Management Device*).
+    pmic: [u8; 4],
 }
 
 impl Default for Spi {
@@ -104,7 +130,9 @@ impl Spi {
             spi_data: 0,
             touch_x: 0x000,
             touch_y: 0xFFF,
+            touched: false,
             microphone: 0,
+            pmic: [0; 4],
         }
     }
 
@@ -144,9 +172,11 @@ impl Spi {
             }
         } else {
             match (self.spi_cnt & DEVICE_MASK) >> 8 {
+                // Device 0: the power-management chip (Mitsumi 3152A).
+                0 => self.power_byte(value),
                 // Device 1: the firmware image.
                 1 => self.firmware_byte(value),
-                // Device 2: the touchscreen's ADC, in channels 1, 5 and 6.
+                // Device 2: the touchscreen's ADC, on all eight channels.
                 2 => self.touch_byte(),
                 _ => self.spi_data = 0,
             }
@@ -165,6 +195,21 @@ impl Spi {
             irq::SPI
         } else {
             0
+        }
+    }
+
+    /// One byte of a power-management transfer, once the index is known (GBATEK, *DS Power
+    /// Management Device*). The index's bit 7 is the direction (0 write, 1 read) and bits 0-6 the
+    /// register; registers 4..7Fh mirror 0..3 on the original DS. The read-only battery status
+    /// (register 1) reports bit 0 clear: power good.
+    fn power_byte(&mut self, value: u8) {
+        let index = ((self.command & 0x7F) & 3) as usize;
+        if self.command & 0x80 != 0 {
+            self.spi_data = self.pmic[index] & PMIC_MASKS[index];
+        } else {
+            self.pmic[index] =
+                (self.pmic[index] & !PMIC_MASKS[index]) | (value & PMIC_MASKS[index]);
+            self.spi_data = 0;
         }
     }
 
@@ -221,19 +266,29 @@ impl Spi {
         }
     }
 
-    /// One byte of a touchscreen transfer. Channel 1 is Y, 5 is X, 6 is the microphone. Each 12-bit
-    /// value goes out MSB first, three dummy bits ahead of it.
+    /// One byte of a touchscreen transfer. GBATEK's channel table: 0 Temperature 0, 1 Y, 2
+    /// Battery Voltage (on GND in the NDS, always 000h), 3 Z1, 4 Z2, 5 X, 6 AUX/microphone, 7
+    /// Temperature 1. Each 12-bit value goes out MSB first, three dummy bits ahead of it.
     fn touch_byte(&mut self) {
         let channel = (self.command & 0x70) >> 4;
         let odd = self.write_count & 1 != 0;
-        self.spi_data = match channel {
-            1 if odd => (self.touch_y >> 5) as u8,
-            1 => (self.touch_y << 3) as u8,
-            5 if odd => (self.touch_x >> 5) as u8,
-            5 => (self.touch_x << 3) as u8,
-            6 if odd => (self.microphone >> 5) as u8,
-            6 => (self.microphone << 3) as u8,
+        let value = match channel {
+            0 => TEMP0,
+            1 => self.touch_y,
+            2 => 0x000,
+            3 if self.touched => Z1_PRESSED,
+            3 => 0x000,
+            4 if self.touched => Z2_PRESSED,
+            4 => 0xFFF,
+            5 => self.touch_x,
+            6 => self.microphone,
+            7 => TEMP1,
             _ => 0,
+        };
+        self.spi_data = if odd {
+            (value >> 5) as u8
+        } else {
+            (value << 3) as u8
         };
     }
 
@@ -271,12 +326,14 @@ impl Spi {
                 + i32::from(adc_y1)) as u16
                 & 0xFFF;
         }
+        self.touched = true;
     }
 
-    /// The pen lifted: the ADC reports its idle pair.
+    /// The pen lifted: the ADC reports its idle pair, and the pressure pair its released values.
     pub fn clear_touch(&mut self) {
         self.touch_x = 0x000;
         self.touch_y = 0xFFF;
+        self.touched = false;
     }
 
     /// The ADC pair a press reads, for a test.
@@ -288,7 +345,8 @@ impl Spi {
         u16::from_le_bytes([self.firmware[at], self.firmware[at + 1]])
     }
 
-    /// The state block's bytes: the shift register and the two registers.
+    /// The state block's bytes: the shift register and the two registers. The PMIC registers and
+    /// the touch state stay outside it.
     pub fn state(&self) -> [u8; 12] {
         let mut out = [0u8; 12];
         out[0..4].copy_from_slice(&self.write_count.to_le_bytes());
@@ -444,6 +502,47 @@ mod tests {
         replies
     }
 
+    /// A sequence on power device 0: the first byte is the index, the rest read or write the
+    /// selected register (GBATEK, *DS Power Management Device*).
+    fn power_seq(spi: &mut Spi, bytes: &[u8]) -> Vec<u8> {
+        let mut replies = Vec::with_capacity(bytes.len());
+        for (index, byte) in bytes.iter().enumerate() {
+            let hold = if index + 1 < bytes.len() { HOLD } else { 0 };
+            spi.write_cnt(ENABLE | hold);
+            spi.write_data(*byte);
+            replies.push(spi.read_data());
+        }
+        replies
+    }
+
+    #[test]
+    fn the_power_chip_answers_its_registers() {
+        let mut spi = Spi::new();
+        // GBATEK: index bit 7 selects the direction (0 write, 1 read), bits 0-6 the register.
+        assert_eq!(
+            power_seq(&mut spi, &[0x80, 0]),
+            [0, 0x00],
+            "register 0 starts clear"
+        );
+        // Register 0: sound amplifier, mute, both backlights, LED blink, system power; bit 7 zero.
+        assert_eq!(power_seq(&mut spi, &[0x00, 0xFF]), [0, 0]);
+        assert_eq!(power_seq(&mut spi, &[0x80, 0]), [0, 0x7F]);
+        // Register 1: battery status is read-only; bit 0 clear means power good.
+        assert_eq!(power_seq(&mut spi, &[0x01, 0xFF]), [0, 0]);
+        assert_eq!(power_seq(&mut spi, &[0x81, 0]), [0, 0x00]);
+        // Register 2: microphone amplifier enable, bit 0 only.
+        assert_eq!(power_seq(&mut spi, &[0x02, 0xFF]), [0, 0]);
+        assert_eq!(power_seq(&mut spi, &[0x82, 0]), [0, 0x01]);
+        // Register 3: microphone gain, bits 0-1 only.
+        assert_eq!(power_seq(&mut spi, &[0x03, 0xFF]), [0, 0]);
+        assert_eq!(power_seq(&mut spi, &[0x83, 0]), [0, 0x03]);
+        // On the original DS, registers 4..7Fh mirror registers 0..3.
+        assert_eq!(power_seq(&mut spi, &[0x84, 0]), [0, 0x7F]);
+        assert_eq!(power_seq(&mut spi, &[0x86, 0]), [0, 0x01]);
+        assert_eq!(power_seq(&mut spi, &[0x87, 0]), [0, 0x03]);
+        assert_eq!(power_seq(&mut spi, &[0xBF, 0]), [0, 0x03], "3Fh & 3 = 3");
+    }
+
     /// The status register through RDSR (0x05).
     fn flash_status(spi: &mut Spi) -> u8 {
         *flash_seq(spi, &[0x05, 0]).last().unwrap()
@@ -525,5 +624,55 @@ mod tests {
         assert_eq!(spi.touch(), (2064, 1552));
         spi.clear_touch();
         assert_eq!(spi.touch(), (0x000, 0xFFF));
+    }
+
+    /// One 12-bit TSC conversion in single-ended mode: control byte start bit, channel,
+    /// single-ended and 12-bit power-down mode 1 (GBATEK, *DS Touch Screen Controller*).
+    fn tsc_reading(spi: &mut Spi, channel: u8) -> u16 {
+        // Finish any previous transfer so its held chip select is released.
+        spi.write_cnt(ENABLE | (2 << 8));
+        spi.write_data(0);
+        spi.write_cnt(ENABLE | HOLD | (2 << 8));
+        spi.write_data(0x80 | (channel << 4) | 0x05);
+        spi.write_data(0);
+        let high = spi.read_data();
+        spi.write_data(0);
+        let low = spi.read_data();
+        u16::from(high) << 5 | u16::from(low) >> 3
+    }
+
+    #[test]
+    fn every_touchscreen_channel_answers_with_its_documented_value() {
+        let mut spi = Spi::new();
+        // GBATEK's channel table: 0 Temperature 0, 1 Y, 2 Battery Voltage "connected to GND in
+        // NDS, always 000h", 3 Z1, 4 Z2, 5 X, 6 AUX "connected to Microphone in the NDS", 7
+        // Temperature 1. Released X reads 000h and released Y FFFh (GBATEK).
+        assert_eq!(tsc_reading(&mut spi, 0), 0x800, "temperature 0");
+        assert_eq!(tsc_reading(&mut spi, 1), 0xFFF, "Y released");
+        assert_eq!(tsc_reading(&mut spi, 2), 0x000, "battery on GND");
+        assert_eq!(tsc_reading(&mut spi, 3), 0x000, "Z1 released");
+        assert_eq!(tsc_reading(&mut spi, 4), 0xFFF, "Z2 released");
+        assert_eq!(tsc_reading(&mut spi, 5), 0x000, "X released");
+        assert_eq!(tsc_reading(&mut spi, 6), 0x000, "mic at silence");
+        // GBATEK: K = (ADC.TP1-ADC.TP0) * 8568 / 4096; 0x800 + 143 gives 299 K.
+        assert_eq!(tsc_reading(&mut spi, 7), 0x88F, "temperature 1");
+
+        // A press moves X and Y and puts the pressure pair into its pressed reading.
+        spi.set_touch(128, 96);
+        assert_eq!(tsc_reading(&mut spi, 1), 1552, "Y pressed");
+        assert_eq!(tsc_reading(&mut spi, 5), 2064, "X pressed");
+        assert_eq!(tsc_reading(&mut spi, 3), 0x400, "Z1 pressed");
+        assert_eq!(tsc_reading(&mut spi, 4), 0x800, "Z2 pressed");
+        assert_eq!(tsc_reading(&mut spi, 0), 0x800, "temperature unchanged");
+
+        // The microphone channel returns the last level set, in the top of its twelve bits.
+        for level in [0u8, 1, 128, 200, 255, 0] {
+            spi.set_microphone(level);
+            assert_eq!(
+                tsc_reading(&mut spi, 6),
+                u16::from(level) << 4,
+                "microphone level {level}"
+            );
+        }
     }
 }

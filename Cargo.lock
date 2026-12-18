@@ -2848,6 +2848,7 @@ dependencies = [
 name = "tendy-nds"
 version = "0.3.0"
 dependencies = [
+ "chrono",
  "tendy-arm",
  "tendy-core",
 ]

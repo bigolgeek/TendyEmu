@@ -279,6 +279,39 @@ fn the_microphone_level_reaches_the_codecs_sixth_channel() {
     assert_eq!(nds.bus().read8(IO + 0x1C2), 0);
 }
 
+/// Clock one fresh channel-6 conversion through the SPI registers and return its 12-bit value.
+fn microphone_sample(nds: &mut Nds) -> u16 {
+    // Release any held chip select and clock a byte so the transfer's byte counter returns to 0.
+    write16(nds, 0x1C0, 0x8000 | 2 << 8);
+    write8(nds, 0x1C2, 0);
+    // Channel 6, start bit, single-ended, 12-bit, power-down mode 1; hold chip select for the
+    // command and the two reply bytes (GBATEK, *DS Touch Screen Controller*).
+    write16(nds, 0x1C0, 0x8000 | 0x0800 | 2 << 8);
+    write8(nds, 0x1C2, 0x80 | 6 << 4 | 0x05);
+    write8(nds, 0x1C2, 0);
+    nds.bus().set_side(Side::Arm7);
+    let high = nds.bus().read8(IO + 0x1C2);
+    write8(nds, 0x1C2, 0);
+    nds.bus().set_side(Side::Arm7);
+    let low = nds.bus().read8(IO + 0x1C2);
+    u16::from(high) << 5 | u16::from(low) >> 3
+}
+
+#[test]
+fn every_cpu_transfer_returns_the_last_microphone_sample() {
+    // The front end feeds set_microphone once per frame (05 §7); the codec holds that level
+    // until the next frame, so a conversion in any frame returns the last-fed sample.
+    let mut nds = machine();
+    for level in [0u8, 1, 0x40, 200, 0xFF, 0x80, 0] {
+        nds.set_microphone(level);
+        assert_eq!(
+            microphone_sample(&mut nds),
+            u16::from(level) << 4,
+            "level {level}"
+        );
+    }
+}
+
 #[test]
 fn the_registers_read_back_only_what_the_hardware_keeps() {
     let mut nds = machine();
