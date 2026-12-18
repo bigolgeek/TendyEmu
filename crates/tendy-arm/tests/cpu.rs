@@ -4,7 +4,8 @@
 //! Every program here is hand-assembled from GBATEK's encodings; no firmware or ROM is involved.
 
 use tendy_arm::cpu::{
-    FLAG_Q, FLAG_Z, MODE_ABT, MODE_IRQ, MODE_SYS, MODE_UND, MODE_USR, VECTOR_ABT, VECTOR_UND,
+    FLAG_C, FLAG_N, FLAG_Q, FLAG_V, FLAG_Z, MODE_ABT, MODE_IRQ, MODE_SYS, MODE_UND, MODE_USR,
+    VECTOR_ABT, VECTOR_UND,
 };
 use tendy_arm::{Bus, Cpu};
 
@@ -460,6 +461,197 @@ fn cp15_wait_for_interrupt_halts_until_a_request_is_enabled() {
         assert!(!cpu.halted, "{op:#010x}: the request wakes the core");
         assert_eq!(cpu.r[0], 7, "{op:#010x}: the next instruction ran");
     }
+}
+
+/// `MCR`/`MRC p15, 0, Rd, CRn, CRm, op2` with the given condition field.
+fn cp15_op(cond: u32, read: bool, rd: u32, crn: u32, crm: u32, op2: u32) -> u32 {
+    (cond << 28)
+        | 0x0E00_0000
+        | (u32::from(read) << 20)
+        | (crn << 16)
+        | (rd << 12)
+        | 0x0F10
+        | (op2 << 5)
+        | crm
+}
+
+#[test]
+fn cp15_mrc_to_r15_updates_the_condition_flags() {
+    // ARM ARM, *MRC*: "If R15 is specified for <Rd>, the condition code flags are updated instead
+    // of a general-purpose register"; N = data[31], Z = data[30], C = data[29], V = data[28], the
+    // other 28 bits ignored.
+    for (value, expected) in [
+        (0x0000_0000, 0),
+        (0xA000_0000, FLAG_N | FLAG_C),
+        (0x5000_0000, FLAG_Z | FLAG_V),
+        (0xF000_0000, FLAG_N | FLAG_Z | FLAG_C | FLAG_V),
+    ] {
+        let (mut cpu, mut bus) = arm9_at(cp15_op(0xE, true, 15, 13, 0, 1));
+        cpu.cpsr |= FLAG_N | FLAG_Z | FLAG_C | FLAG_V;
+        cpu.cp15.as_mut().expect("an ARM9 has CP15").trace_pid = value;
+        cpu.step(&mut bus);
+        assert_eq!(
+            cpu.cpsr & (FLAG_N | FLAG_Z | FLAG_C | FLAG_V),
+            expected,
+            "{value:#010x}: top nibble into NZCV"
+        );
+        assert_eq!(
+            cpu.r[15], 0x1004,
+            "R15 advances, it is not loaded with the value"
+        );
+    }
+}
+
+#[test]
+fn cp15_conditional_instructions_are_honoured() {
+    // ARM ARM, *The condition field*: almost all ARM instructions, coprocessor instructions
+    // included, are conditional; cond=false acts as a NOP. `MCR EQ` must not store when Z is
+    // clear, and `MRC NE` must not read when Z is set.
+    let mut bus = Ram::new();
+    bus.write32(0x1000, cp15_op(0x0, false, 0, 9, 0, 0)); // MCR EQ p15,0,r0,c9,c0,0
+    bus.write32(0x1004, cp15_op(0x1, true, 1, 9, 0, 0)); // MRC NE p15,0,r1,c9,c0,0
+    let mut cpu = Cpu::arm946e();
+    cpu.r[15] = 0x1000;
+    cpu.r[0] = 0xCAFE_F00D;
+    cpu.cpsr &= !FLAG_Z;
+    assert_eq!(cpu.step(&mut bus), 1, "cond=false is a one-cycle NOP");
+    assert_eq!(
+        cpu.cp15.as_ref().expect("an ARM9 has CP15").dcache_lockdown,
+        0,
+        "the MCR did not execute with Z clear"
+    );
+    cpu.r[1] = 0xDEAD_BEEF;
+    cpu.step(&mut bus);
+    assert_eq!(cpu.r[1], 0, "the MRC executed with NE true");
+    cpu.cpsr |= FLAG_Z;
+    cpu.r[15] = 0x1000;
+    cpu.step(&mut bus);
+    assert_eq!(
+        cpu.cp15.as_ref().expect("an ARM9 has CP15").dcache_lockdown,
+        0xCAFE_F00D,
+        "the MCR executed with EQ true"
+    );
+    cpu.r[15] = 0x1004;
+    cpu.r[1] = 0xDEAD_BEEF;
+    cpu.step(&mut bus);
+    assert_eq!(cpu.r[1], 0xDEAD_BEEF, "the MRC did not execute with Z set");
+}
+
+#[test]
+fn cp15_stored_registers_round_trip_per_gbatek() {
+    // GBATEK, *ARM CP15 Register List*: the protection-unit words (C2, C3, C5, C6), the cache
+    // lockdown registers (C9,C0,0/1) and the trace process ID (C13,C0,1) are R/W on the ARM946E-S.
+    // The C2 cachability and C5 permission registers are separate for code and data; the C6 region
+    // registers are unified (mirror checked below).
+    let cases: [(u32, u32, u32, u32); 13] = [
+        (2, 0, 0, 0x0000_0001),
+        (2, 0, 1, 0x0000_0002),
+        (3, 0, 0, 0x0000_0003),
+        (5, 0, 0, 0x1111_1111),
+        (5, 0, 1, 0x2222_2222),
+        (5, 0, 2, 0x3333_3333),
+        (5, 0, 3, 0x4444_4444),
+        (6, 0, 0, 0x5555_5555),
+        (6, 1, 0, 0x6666_6666),
+        (6, 7, 0, 0x7777_7777),
+        (9, 0, 0, 0xAAAA_0000),
+        (9, 0, 1, 0xBBBB_0000),
+        (13, 0, 1, 0x1234_5678),
+    ];
+    let mut bus = Ram::new();
+    let mut at = 0x1000u32;
+    for &(crn, crm, op2, _) in &cases {
+        bus.write32(at, cp15_op(0xE, false, 0, crn, crm, op2));
+        at += 4;
+    }
+    for &(crn, crm, op2, _) in &cases {
+        bus.write32(at, cp15_op(0xE, true, 1, crn, crm, op2));
+        at += 4;
+    }
+    let mut cpu = Cpu::arm946e();
+    cpu.r[15] = 0x1000;
+    // Pass one writes every register before any is read, so registers that share one word
+    // (C2,C0,0/1 or the four C5 words) cannot pass by reading the last value written.
+    for &(_, _, _, value) in &cases {
+        cpu.r[0] = value;
+        cpu.step(&mut bus); // MCR
+    }
+    // Pass two reads each register back.
+    for &(crn, crm, op2, value) in &cases {
+        cpu.r[1] = 0;
+        cpu.step(&mut bus); // MRC
+        assert_eq!(
+            cpu.r[1], value,
+            "C{crn},C{crm},{op2} reads back what was written"
+        );
+    }
+
+    // On the NDS the region registers are unified: C6,Cm,1 is a read/write mirror of C6,Cm,0
+    // (GBATEK, *ARM CP15 Protection Unit (PU)*: "On the NDS, the Region registers are unified
+    // (C6,C0..C7,1 are read/write-able mirrors of C6,C0..C7,0). Nethertheless, the Cachabilty and
+    // Permission registers are NOT unified (separate registers exists for code and data
+    // settings)").
+    let cp15 = cpu.cp15.as_mut().expect("an ARM9 has CP15");
+    cp15.write(0, 6, 3, 0, 0x1357_9BDF);
+    assert_eq!(
+        cp15.read(0, 6, 3, 1),
+        0x1357_9BDF,
+        "C6,C3,1 mirrors C6,C3,0"
+    );
+    cp15.write(0, 6, 3, 1, 0x2468_ACE0);
+    assert_eq!(
+        cp15.read(0, 6, 3, 0),
+        0x2468_ACE0,
+        "the mirror writes through to C6,C3,0"
+    );
+    assert_eq!(cp15.read(0, 6, 0, 0), 0x5555_5555, "region 0 is untouched");
+
+    // The C13,C1,1 mirror reads and writes the same trace PID; C13,C0,0 is fixed zero on the NDS
+    // (GBATEK, ARM CP15 Misc: "The NDS doesn't have a FCSE (the FCSE register is read-only,
+    // always zero)").
+    assert_eq!(cpu.cp15.as_ref().unwrap().trace_pid, 0x1234_5678);
+    let mut bus = Ram::new();
+    bus.write32(0x1000, cp15_op(0xE, false, 0, 13, 1, 1)); // MCR p15,0,r0,c13,c1,1
+    bus.write32(0x1004, cp15_op(0xE, true, 1, 13, 0, 1)); // MRC p15,0,r1,c13,c0,1
+    let mut cpu = Cpu::arm946e();
+    cpu.r[15] = 0x1000;
+    cpu.r[0] = 0x8765_4321;
+    cpu.step(&mut bus);
+    cpu.step(&mut bus);
+    assert_eq!(cpu.r[1], 0x8765_4321, "C13,C1,1 mirrors C13,C0,1");
+    let mut bus = Ram::new();
+    bus.write32(0x1000, cp15_op(0xE, false, 0, 13, 0, 0)); // MCR p15,0,r0,c13,c0,0
+    bus.write32(0x1004, cp15_op(0xE, true, 1, 13, 0, 0)); // MRC p15,0,r1,c13,c0,0
+    let mut cpu = Cpu::arm946e();
+    cpu.r[15] = 0x1000;
+    cpu.r[0] = 0xFFFF_FFFF;
+    cpu.cp15.as_mut().unwrap().trace_pid = 0x8765_4321;
+    cpu.step(&mut bus);
+    cpu.step(&mut bus);
+    assert_eq!(
+        cpu.r[1], 0,
+        "the FCSE register is read-only zero on the NDS"
+    );
+    assert_eq!(
+        cpu.cp15.as_ref().unwrap().trace_pid,
+        0x8765_4321,
+        "writing C13,C0,0 did not touch the trace PID"
+    );
+}
+
+#[test]
+fn cp15_tcm_and_control_registers_read_zero_at_reset() {
+    // GBATEK, *ARM CP15 Register List*: the TCM region registers `C9,C1,0/1` reset to zero, and
+    // the control register resets to 00050078h on the ARM946E-S.
+    let (mut cpu, mut bus) = arm9_at(cp15_op(0xE, true, 0, 9, 1, 0));
+    cpu.step(&mut bus);
+    assert_eq!(cpu.r[0], 0, "DTCM region register reads zero at reset");
+    let (mut cpu, mut bus) = arm9_at(cp15_op(0xE, true, 0, 9, 1, 1));
+    cpu.step(&mut bus);
+    assert_eq!(cpu.r[0], 0, "ITCM region register reads zero at reset");
+    let (mut cpu, mut bus) = arm9_at(cp15_op(0xE, true, 0, 1, 0, 0));
+    cpu.step(&mut bus);
+    assert_eq!(cpu.r[0], 0x0005_0078, "control register reset value");
 }
 
 #[test]

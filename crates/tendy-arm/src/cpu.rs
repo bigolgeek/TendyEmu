@@ -631,6 +631,11 @@ impl Cpu {
 
     /// `MCR`/`MRC` to CP15, and the Undefined trap for every other coprocessor access — an ARM7TDMI
     /// has no coprocessor at all, and an ARM946E-S has only CP15.
+    ///
+    /// The condition in bits 31-28 was already honoured by the caller (ARM ARM, *The condition
+    /// field*: almost all ARM instructions, coprocessor instructions included, are conditional;
+    /// only cond=1111 is the unconditional space, which never reaches here). Bits 27-24 = 1110
+    /// with bit 4 set select `MCR`/`MRC` (ARM ARM, *MCR*/*MRC* instruction encodings).
     pub fn coprocessor(&mut self, op: u32) -> u32 {
         let cp = (op >> 8) & 0xF;
         let is_mcr_mrc = (op >> 24) & 0xF == 0xE && op & 0x10 != 0;
@@ -643,15 +648,22 @@ impl Cpu {
         let op2 = (op >> 5) & 7;
         let crm = op & 0xF;
         if op & (1 << 20) != 0 {
-            // MRC: Rd = CP15 register. Rd=15 is the flag-setting form and is not implemented.
-            if rd == 15 {
-                return self.undefined_instruction();
-            }
+            // MRC: Rd = CP15 register. If Rd is R15 the condition flags are updated from bits
+            // 31-28 of the value and the other 28 bits are ignored (ARM ARM, *MRC*: "If R15 is
+            // specified for <Rd>, the condition code flags are updated instead of a general-purpose
+            // register"; N=data[31], Z=data[30], C=data[29], V=data[28]).
             let value = match &self.cp15 {
                 Some(cp15) => cp15.read(op1, crn, crm, op2),
                 None => 0,
             };
-            self.write_reg(rd, value);
+            if rd == 15 {
+                self.set_flag(FLAG_N, value & FLAG_N != 0);
+                self.set_flag(FLAG_Z, value & FLAG_Z != 0);
+                self.set_flag(FLAG_C, value & FLAG_C != 0);
+                self.set_flag(FLAG_V, value & FLAG_V != 0);
+            } else {
+                self.write_reg(rd, value);
+            }
         } else {
             let value = self.reg(rd);
             let mut wait_for_interrupt = false;

@@ -1,16 +1,38 @@
 //! Coprocessor 15 and the ARM946E-S's tightly-coupled memories.
 //!
-//! The DS's ARM9 has CP15 (MMU/MPU control, cache maintenance, TCM configuration) and two TCMs:
-//! 32 KiB of instruction TCM and 16 KiB of data TCM, both fast and both outside the main bus. The
-//! spec's scope for M25 is *caches coherent, TCM mapped, MPU ignored*: cache maintenance writes are
-//! accepted and do nothing, the protection unit is not emulated, and the TCMs are real arrays that
-//! memory accesses are routed through.
+//! The DS's ARM9 has CP15 (control, protection unit, cache control, TCM configuration) and two
+//! TCMs: 32 KiB of instruction TCM and 16 KiB of data TCM, both fast and both outside the main bus.
 //!
-//! GBATEK, *ARM CP15 Coprocessor*: on the NDS ARM9 only control-register bits 0, 2, 7 and 12-19 are
-//! writable; bits 3-6 read as one and everything else reads as zero. The ID registers are the
-//! ARM946E-S's (main ID `41059461h`). TCM configuration is register 9, `C1`: bits 31-12 are the
+//! What is modelled:
+//!
+//! - the control register (`C1,C0,0`) with its NDS-writable bits, the ID, cache-type and TCM-size
+//!   constants (`C0,C0,0..2`), and the TCM base/size registers `C9,C1,0/1` with the two TCM arrays
+//!   behind them (memory accesses route through the TCMs in `cpu.rs`);
+//! - storage and read-back of every register the ARM946E-S hardware stores: the protection-unit
+//!   registers (`C2,C0,0/1`, `C3,C0,0`, `C5,C0,0..3`, the eight `C6,Cm,0` region registers with
+//!   `C6,Cm,1` as their NDS read/write mirror), the cache lockdown registers `C9,C0,0/1`, and the
+//!   trace process ID `C13,C0,1` with its mirror `C13,C1,1`;
+//! - Wait For Interrupt (`C7,C0,4` / `C7,C8,2`), which halts the core until a request is enabled.
+//!
+//! What is deliberately a no-op (the scope is *caches coherent, TCM mapped, MPU ignored*):
+//!
+//! - the protection unit is not enforced: no region lookup, no access faults, no cacheability or
+//!   write-bufferability effects — its registers only round-trip;
+//! - caches are not modelled: the `C7` cache maintenance commands are accepted and ignored, and the
+//!   cache lockdown values are stored but constrain nothing;
+//! - FCSE is absent on the NDS, so `C13,C0,0` reads zero and ignores writes (GBATEK, *ARM CP15
+//!   Misc*: "The NDS doesn't have a FCSE (the FCSE register is read-only, always zero)");
+//! - `C15` test/debug registers, `C0,C0,8` and other unknown register numbers read zero and ignore
+//!   writes; `op1 != 0` reads zero and ignores writes (GBATEK, *CP15 Opcodes*: "CP15 can be accessed
+//!   via MCR and MRC opcodes, with Pn=P15, and `<cpopc>=0`").
+//!
+//! GBATEK, *ARM CP15 Control Register*: on the NDS ARM9 only control-register bits 0, 2, 7 and
+//! 12-19 are writable; bits 3-6 read as one and everything else reads as zero. The ID registers are
+//! the ARM946E-S's (main ID `41059461h`). TCM configuration is register 9, `C1`: bits 31-12 are the
 //! virtual base and bits 5-1 hold *n* where the virtual size is `512 << n` bytes, so a 16 KiB DTCM
-//! is `n = 5` and a 32 KiB ITCM is `n = 6` — which is what the DS firmware writes.
+//! is `n = 5` and a 32 KiB ITCM is `n = 6` — which is what the DS firmware writes. (GBATEK notes
+//! the NDS's ITCM base is fixed at zero; this model stores and maps the written base, which the
+//! TCM tests rely on.)
 
 /// ARM946E-S main ID register (`C0,C0,0`).
 pub const MAIN_ID: u32 = 0x4105_9461;
@@ -35,24 +57,32 @@ const CONTROL_ALWAYS: u32 = 0x78;
 pub struct Cp15 {
     /// Control register (`C1,C0,0`), already masked to the writable bits.
     pub control: u32,
-    /// Translation table base (`C2,C0,0`). The MPU is not emulated; the register still round-trips.
-    pub ttbr: u32,
-    /// Domain access control (`C3,C0,0`).
-    pub dacr: u32,
-    /// Data fault status (`C5,C0,0`).
-    pub fault_status: u32,
-    /// Fault address (`C6,C0,0`).
-    pub fault_address: u32,
-    /// Process ID (`C13`).
-    pub pid: u32,
-    /// Data TCM virtual base and size (`C9,C1,0`).
+    /// Protection-unit cachability bits: `C2,C0,0` (data/unified) and `C2,C0,1` (instruction).
+    pub pu_cachability: [u32; 2],
+    /// Protection-unit write-bufferability bits, `C3,C0,0`.
+    pub pu_write_buffer: u32,
+    /// Protection-unit access permissions: `C5,C0,0..3` (data, instruction, extended data,
+    /// extended instruction).
+    pub pu_access: [u32; 4],
+    /// Protection-unit regions 0..7 (`C6,Cm,0`). On the NDS `C6,Cm,1` is a read/write mirror of
+    /// `C6,Cm,0` (GBATEK, *ARM CP15 Protection Unit (PU)*: "On the NDS, the Region registers are
+    /// unified (C6,C0..C7,1 are read/write-able mirrors of C6,C0..C7,0)"), so the second slot is
+    /// kept for the state layout and stays zero.
+    pub pu_regions: [[u32; 2]; 8],
+    /// Data cache lockdown, `C9,C0,0` (stored only; the cache is not modelled).
+    pub dcache_lockdown: u32,
+    /// Instruction cache lockdown, `C9,C0,1` (stored only; the cache is not modelled).
+    pub icache_lockdown: u32,
+    /// Data TCM virtual base (`C9,C1,0`, bits 31-12).
     pub dtcm_base: u32,
     /// Data TCM virtual size in bytes (`512 << n`).
     pub dtcm_size: u64,
-    /// Instruction TCM virtual base and size (`C9,C1,1`).
+    /// Instruction TCM virtual base (`C9,C1,1`, bits 31-12).
     pub itcm_base: u32,
     /// Instruction TCM virtual size in bytes (`512 << n`).
     pub itcm_size: u64,
+    /// Trace Process ID (`C13,C0,1`), mirrored at `C13,C1,1`.
+    pub trace_pid: u32,
     /// The 32 KiB of instruction TCM, at its physical size.
     pub itcm: Box<[u8]>,
     /// The 16 KiB of data TCM, at its physical size.
@@ -64,15 +94,17 @@ impl Cp15 {
     pub fn new() -> Cp15 {
         Cp15 {
             control: 0x0005_0078,
-            ttbr: 0,
-            dacr: 0,
-            fault_status: 0,
-            fault_address: 0,
-            pid: 0,
+            pu_cachability: [0; 2],
+            pu_write_buffer: 0,
+            pu_access: [0; 4],
+            pu_regions: [[0; 2]; 8],
+            dcache_lockdown: 0,
+            icache_lockdown: 0,
             dtcm_base: 0,
             dtcm_size: 0,
             itcm_base: 0,
             itcm_size: 0,
+            trace_pid: 0,
             itcm: vec![0; ITCM_BYTES].into_boxed_slice(),
             dtcm: vec![0; DTCM_BYTES].into_boxed_slice(),
         }
@@ -109,13 +141,12 @@ impl Cp15 {
     }
 
     /// `C9,C1,0/1` as software reads it back: base in bits 31-12, `n` in bits 5-1, where the
-    /// region is `512 << n` bytes.
+    /// region is `512 << n` bytes. The reset state (size zero) reads back zero.
     fn encoding(base: u32, size: u64) -> u32 {
-        let n = if size < 512 {
-            0
-        } else {
-            63 - u64::from(size.leading_zeros()) // log2(size)
-        };
+        if size < 512 {
+            return base & 0xFFFF_F000;
+        }
+        let n = 63 - u64::from(size.leading_zeros()); // log2(size)
         (base & 0xFFFF_F000) | (((n as u32) - 9) << 1)
     }
 
@@ -125,18 +156,22 @@ impl Cp15 {
             return 0;
         }
         match (crn, crm, op2) {
-            (0, 0, 0) => MAIN_ID,
+            (0, 0, 0) | (0, 0, 3..=7) => MAIN_ID,
             (0, 0, 1) => CACHE_TYPE,
             (0, 0, 2) => TCM_SIZE,
             (1, 0, 0) => self.control_read(),
-            (2, 0, 0) | (2, 0, 1) => self.ttbr,
-            (3, 0, 0) => self.dacr,
-            (5, 0, 0) | (5, 0, 1) => self.fault_status,
-            (6, 0, 0) | (6, 0, 1) => self.fault_address,
+            (2, 0, 0 | 1) => self.pu_cachability[op2 as usize],
+            (3, 0, 0) => self.pu_write_buffer,
+            (5, 0, 0..=3) => self.pu_access[op2 as usize],
+            (6, crm, 0 | 1) if crm < 8 => self.pu_regions[crm as usize][0],
+            (9, 0, 0) => self.dcache_lockdown,
+            (9, 0, 1) => self.icache_lockdown,
             (9, 1, 0) => Self::encoding(self.dtcm_base, self.dtcm_size),
             (9, 1, 1) => Self::encoding(self.itcm_base, self.itcm_size),
-            (13, 0, _) => self.pid,
-            // Cache maintenance, lockdown and test registers read as zero.
+            // The NDS has no FCSE: C13,C0,0 is fixed zero. C13,C0,1 and its C13,C1,1 mirror
+            // hold the trace process ID.
+            (13, 0, 1) | (13, 1, 1) => self.trace_pid,
+            // Cache maintenance (C7), test/debug (C15) and unknown registers read as zero.
             _ => 0,
         }
     }
@@ -152,11 +187,13 @@ impl Cp15 {
         }
         match (crn, crm, op2) {
             (1, 0, 0) => self.control = (value & CONTROL_WRITABLE) | CONTROL_ALWAYS,
-            (2, 0, 0) | (2, 0, 1) => self.ttbr = value,
-            (3, 0, 0) => self.dacr = value,
-            (5, 0, 0) | (5, 0, 1) => self.fault_status = value,
-            (6, 0, 0) | (6, 0, 1) => self.fault_address = value,
+            (2, 0, 0 | 1) => self.pu_cachability[op2 as usize] = value,
+            (3, 0, 0) => self.pu_write_buffer = value,
+            (5, 0, 0..=3) => self.pu_access[op2 as usize] = value,
+            (6, crm, 0 | 1) if crm < 8 => self.pu_regions[crm as usize][0] = value,
             (7, 0, 4) | (7, 8, 2) => return true,
+            (9, 0, 0) => self.dcache_lockdown = value,
+            (9, 0, 1) => self.icache_lockdown = value,
             (9, 1, 0) => {
                 self.dtcm_base = value & 0xFFFF_F000;
                 self.dtcm_size = Self::decode_size(value);
@@ -165,9 +202,11 @@ impl Cp15 {
                 self.itcm_base = value & 0xFFFF_F000;
                 self.itcm_size = Self::decode_size(value);
             }
-            (13, 0, _) => self.pid = value,
-            // The other C7 (cache commands) and C15 (test/debug) are no-ops: coherent caches, no
-            // lockdown.
+            // The NDS's FCSE register (C13,C0,0) is read-only zero; the trace process ID and its
+            // mirror are read/write (GBATEK, ARM CP15 Misc).
+            (13, 0, 1) | (13, 1, 1) => self.trace_pid = value,
+            // The other C7 (cache commands), C15 (test/debug) and unknown registers are no-ops:
+            // coherent caches, no cache model.
             _ => {}
         }
         false

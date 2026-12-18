@@ -8,8 +8,25 @@
 //! ("Writing IF acts as 0=No change, 1=Acknowledge").
 //!
 //! Bits 0-6 are the display and the four timers, 8-11 the DMA channels, 12 the keypad, 16-18 the
-//! three IPC requests, 19-20 the cartridge. This slice raises VBlank, the timer overflows, the DMA
-//! ends and the IPC requests; the rest are named here so later slices add to one table.
+//! three IPC requests, 19-20 the cartridge, 21 the geometry FIFO and 22-24 the ARM7's hinge, SPI
+//! bus and Wi-Fi. The bits raised today, and where:
+//!
+//! - `VBLANK`, `HBLANK`, `VCOUNT`: the scanline loop (`boot.rs`);
+//! - `TIMER0`-`TIMER3`: timer overflow, the flags from `timers.rs` raised in `bus.rs`;
+//! - `DMA0`-`DMA3`: a channel's transfer ended (`bus.rs`);
+//! - `KEYPAD`: `KEYCNT` matched (`bus.rs`);
+//! - `IPC_SYNC`, `IPC_SEND_EMPTY`, `IPC_RECV_NOT_EMPTY`: the IPC registers (`bus.rs`);
+//! - `CARD_TRANSFER`: the cartridge's transfer-complete signal, requested by `cart.rs` and raised
+//!   in `bus.rs`;
+//! - `GEOMETRY`: the ARM9's geometry command FIFO (`boot.rs`);
+//! - `SPI`: the ARM7's `SPIDATA` write with the SPI IRQ enabled, the bit from `spi.rs` raised in
+//!   `bus.rs`.
+//!
+//! Every `raise` call is in `boot.rs` or `bus.rs`; `timers.rs`, `cart.rs` and `spi.rs` only return
+//! the bits.
+//!
+//! `SERIAL` (7), `GBA_SLOT` (13), `CARD_IREQ` (20), `LID` (22) and `WIFI` (24) are named so later
+//! slices add to one table; nothing raises them yet.
 
 /// Bit 0: the display's vertical blank.
 pub const VBLANK: u32 = 1 << 0;
