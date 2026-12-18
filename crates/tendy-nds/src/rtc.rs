@@ -37,10 +37,10 @@
 //! chip's shared active-low `/INT` line; the ARM7's `RCNT`/SIO input that it is wired to on the
 //! board is not modelled here, so no CPU interrupt is raised from it yet.
 //!
-//! Deviation from upstream: the date is taken in UTC plus the explicit local offset, never the
-//! host's time zone. Upstream calls `localtime`, which would make every test that reads a date
-//! depend on the machine's time zone; the DS itself only sees whatever the host hands it, so an
-//! explicit offset is the honest and portable choice.
+//! Local time: with the host clock the date and time registers carry the host's time zone
+//! (as upstream's `localtime` does, including quarter-hour zones); [`Rtc::set_time`] fixes the
+//! clock at UTC fields before any explicit [`Rtc::set_local_offset`], so tests do not depend on
+//! the machine's time zone.
 
 /// The status register's reset bit.
 const RESET: u8 = 0x01;
@@ -93,8 +93,12 @@ pub struct Rtc {
     flags: u8,
     /// The effective minute last compared against the alarms, so a match fires once.
     last_minute: Option<i64>,
-    /// Signed half-hour steps from UTC applied to the date and time registers.
-    local_offset: i8,
+    /// Signed local-time offset in seconds from UTC, or `None`: a fixed clock reads UTC, the
+    /// host clock reads the host's zone.
+    local_offset: Option<i32>,
+    /// A fixed host zone offset in seconds for tests, replacing the OS zone.
+    #[cfg(test)]
+    host_offset: Option<i32>,
     /// The seven BCD bytes a read hands out: year, month, day, weekday, hour, minute, second.
     date_time: [u8; 7],
     /// The register's latched bits 3-7, which are written back out on a read.
@@ -353,7 +357,7 @@ impl Rtc {
         ];
     }
 
-    /// The clock's Unix time shifted by the explicit local-time offset.
+    /// The clock's Unix time shifted by the local-time offset.
     fn effective_time(&self) -> i64 {
         let base = match self.fixed {
             Some(seconds) => seconds,
@@ -362,7 +366,26 @@ impl Rtc {
                 .map(|since| since.as_secs() as i64)
                 .unwrap_or(0),
         };
-        base + i64::from(self.local_offset) * 1_800
+        base + self.offset_seconds()
+    }
+
+    /// The offset applied to the clock in seconds: an explicit offset wins; a fixed clock
+    /// without one reads UTC; the host clock without one follows the host's zone.
+    fn offset_seconds(&self) -> i64 {
+        match self.local_offset {
+            Some(seconds) => i64::from(seconds),
+            None if self.fixed.is_some() => 0,
+            None => i64::from(self.host_offset_seconds()),
+        }
+    }
+
+    /// The host's UTC offset in seconds, from the OS time zone.
+    fn host_offset_seconds(&self) -> i32 {
+        #[cfg(test)]
+        if let Some(seconds) = self.host_offset {
+            return seconds;
+        }
+        chrono::Local::now().offset().local_minus_utc()
     }
 
     /// The date and time at a Unix time.
@@ -383,15 +406,18 @@ impl Rtc {
         (year, month, day, hour, minute, second, weekday)
     }
 
-    /// Fix the clock at a Unix time, for a test that has to name an expected date.
+    /// Fix the clock at a Unix time, for a test that has to name an expected date. The fixed
+    /// clock reads UTC until [`Rtc::set_local_offset`] shifts it explicitly.
     pub fn set_time(&mut self, unix_seconds: i64) {
         self.fixed = Some(unix_seconds);
+        self.local_offset = None;
     }
 
     /// Shift the date and time registers by a signed count of half-hours from UTC: `-5` is
-    /// UTC-02:30 and `+2` is UTC+01:00. The offset is applied to the registers as they are read.
+    /// UTC-02:30 and `+2` is UTC+01:00. The offset is applied to the registers as they are read;
+    /// without it a fixed clock reads UTC and the host clock reads the host's local time.
     pub fn set_local_offset(&mut self, half_hours: i8) {
-        self.local_offset = half_hours;
+        self.local_offset = Some(i32::from(half_hours) * 1_800);
     }
 
     /// Whether the chip's shared active-low `/INT` line is asserted (GBATEK, *DS Real Time
@@ -707,5 +733,78 @@ mod tests {
         assert_eq!(read_bytes(&mut rtc, 0x61, 1)[0], 0x22);
         assert!(!rtc.irq_pending());
         assert_eq!(read_bytes(&mut rtc, 0x61, 1)[0], 0x02);
+    }
+
+    #[test]
+    fn a_fixed_clock_ignores_the_host_zone_and_the_host_clock_uses_it() {
+        let mut rtc = Rtc::new();
+        rtc.host_offset = Some(20_700); // +05:45, a quarter-hour zone
+        rtc.set_time(1_709_214_307); // 2024-02-29 13:45:07 UTC, Thursday
+        write_bytes(&mut rtc, 0x60, &[0x02]); // 24-hour mode
+        assert_eq!(
+            read_bytes(&mut rtc, 0x65, 7),
+            [0x24, 0x02, 0x29, 0x04, 0x53, 0x45, 0x07],
+            "set_time pins the fields to UTC regardless of the host zone"
+        );
+        // An explicit offset still works after set_time, and a new set_time clears it.
+        rtc.set_local_offset(2);
+        assert_eq!(
+            read_bytes(&mut rtc, 0x65, 7),
+            [0x24, 0x02, 0x29, 0x04, 0x54, 0x45, 0x07],
+            "explicit offset after a fixed time: 14:45:07"
+        );
+        rtc.set_time(1_709_214_307);
+        assert_eq!(
+            read_bytes(&mut rtc, 0x65, 7),
+            [0x24, 0x02, 0x29, 0x04, 0x53, 0x45, 0x07],
+            "set_time resets the fixed clock to UTC"
+        );
+
+        // With no fixed time the host clock's local offset applies to the date and time.
+        let mut rtc = Rtc::new();
+        rtc.host_offset = Some(20_700);
+        write_bytes(&mut rtc, 0x60, &[0x02]);
+        let before = unix_seconds();
+        let fields = read_bytes(&mut rtc, 0x65, 7);
+        let after = unix_seconds();
+        let matches = |offset: i64| {
+            (before..=after).any(|now| {
+                let (year, month, day, hour, minute, second, weekday) = rtc.civil_at(now + offset);
+                let two_digit = |value: u32| ((value / 10) as u8) << 4 | (value % 10) as u8;
+                fields
+                    == [
+                        two_digit(year % 100),
+                        two_digit(month),
+                        two_digit(day),
+                        weekday,
+                        rtc.hour_byte(hour),
+                        two_digit(minute),
+                        two_digit(second),
+                    ]
+            })
+        };
+        assert!(
+            matches(20_700),
+            "the host clock fields carry the host offset"
+        );
+        assert!(!matches(0), "the +05:45 test zone differs from UTC fields");
+
+        // With no test override the host offset comes from the OS time zone.
+        let rtc = Rtc::new();
+        let host = i64::from(chrono::Local::now().offset().local_minus_utc());
+        let before = unix_seconds();
+        let effective = rtc.effective_time();
+        let after = unix_seconds();
+        assert!(
+            effective >= before + host && effective <= after + host,
+            "the default host clock applies the OS zone offset"
+        );
+    }
+
+    fn unix_seconds() -> i64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64
     }
 }
