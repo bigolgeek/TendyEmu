@@ -66,7 +66,7 @@ const STATE_MODE_DS: u8 = 0;
 /// loaded into, so a DS state cannot half-land in a DSi and the other way round.
 const STATE_MODE_DSI: u8 = 1;
 /// The second byte is this layout's version. The blocks are the spec's order; later slices append.
-pub const STATE_VERSION: u8 = 8;
+pub const STATE_VERSION: u8 = 9;
 /// One CPU's registers, zero-padded to the spec's block size.
 const CPU_BLOCK_LEN: usize = 1_024;
 /// The two TCM arrays, instruction then data.
@@ -887,18 +887,23 @@ fn encode_cpu(cpu: &Cpu, block: &mut [u8; CPU_BLOCK_LEN]) {
     writer.u64(cpu.instructions);
     writer.u64(cpu.swi_calls);
     if let Some(cp15) = &cpu.cp15 {
-        for value in [
-            cp15.control,
-            cp15.ttbr,
-            cp15.dacr,
-            cp15.fault_status,
-            cp15.fault_address,
-            cp15.pid,
-            cp15.dtcm_base,
-            cp15.itcm_base,
-        ] {
+        writer.u32(cp15.control);
+        for value in cp15.pu_cachability {
             writer.u32(value);
         }
+        writer.u32(cp15.pu_write_buffer);
+        for value in cp15.pu_access {
+            writer.u32(value);
+        }
+        for region in cp15.pu_regions {
+            writer.u32(region[0]);
+            writer.u32(region[1]);
+        }
+        writer.u32(cp15.dcache_lockdown);
+        writer.u32(cp15.icache_lockdown);
+        writer.u32(cp15.trace_pid);
+        writer.u32(cp15.dtcm_base);
+        writer.u32(cp15.itcm_base);
         writer.u64(cp15.dtcm_size);
         writer.u64(cp15.itcm_size);
     }
@@ -944,11 +949,20 @@ fn read_cpu(cpu: &mut Cpu, block: &[u8]) -> Result<(), CoreStateError> {
     cpu.swi_calls = reader.u64();
     if let Some(cp15) = cpu.cp15.as_mut() {
         cp15.control = reader.u32();
-        cp15.ttbr = reader.u32();
-        cp15.dacr = reader.u32();
-        cp15.fault_status = reader.u32();
-        cp15.fault_address = reader.u32();
-        cp15.pid = reader.u32();
+        for value in &mut cp15.pu_cachability {
+            *value = reader.u32();
+        }
+        cp15.pu_write_buffer = reader.u32();
+        for value in &mut cp15.pu_access {
+            *value = reader.u32();
+        }
+        for region in &mut cp15.pu_regions {
+            region[0] = reader.u32();
+            region[1] = reader.u32();
+        }
+        cp15.dcache_lockdown = reader.u32();
+        cp15.icache_lockdown = reader.u32();
+        cp15.trace_pid = reader.u32();
         cp15.dtcm_base = reader.u32();
         cp15.itcm_base = reader.u32();
         cp15.dtcm_size = reader.u64();

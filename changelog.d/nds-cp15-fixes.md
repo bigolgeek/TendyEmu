@@ -1,0 +1,1 @@
+Nintendo DS: CP15 honours the condition field on `MRC`/`MCR`, `MRC` with `Rd=R15` updates the condition flags from the returned value's top nibble, and the registers the ARM9 stores (protection-unit words, cache lockdown, trace process ID) read back independently. Unknown registers still read zero. Save states moved to layout version 9.
