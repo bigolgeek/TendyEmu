@@ -28,8 +28,10 @@
 //! Three devices answer here. Device 1 is the 256 KiB firmware. The machine has no firmware file
 //! and no Nintendo boot code, so [`firmware`] generates one at power-on — the shape §5 asks for:
 //! defaults for the touch calibration, a fixed nickname, English, and an empty Wi-Fi
-//! configuration with its CRCs filled in. Device 2 is the touchscreen's ADC; a press is turned
-//! into the two 12-bit values a read returns. Device 0 is the power-management chip (GBATEK,
+//! configuration with its CRCs filled in. Device 2 is the touchscreen's ADC (TSC2046; GBATEK,
+//! *DS Touch Screen Controller*): all eight channels answer — X and Y from the press, battery on
+//! GND always 000h, the microphone on AUX, and fixed temperature and pressure readings documented
+//! at their constants. Device 0 is the power-management chip (GBATEK,
 //! *DS Power Management Device*): the first byte is an index register whose bit 7 picks read or
 //! write and bits 0-6 the register, and the bytes after it read or write that register.
 //! Registers 0-3 exist — control, read-only battery status, microphone amplifier enable and
@@ -75,6 +77,17 @@ const FLASH_WEL: u8 = 1 << 1;
 /// The power-management chip's four registers, masked to the bits GBATEK gives: control (bit 7
 /// always 0), read-only battery status, microphone amplifier enable, and microphone gain.
 const PMIC_MASKS: [u8; 4] = [0x7F, 0x00, 0x01, 0x03];
+/// Touchscreen channel 0, Temperature 0. GBATEK gives no absolute reading (it "requires
+/// calibration"); a mid-scale value is parked at about 25 C.
+const TEMP0: u16 = 0x800;
+/// Touchscreen channel 7, Temperature 1: `TEMP0` plus 143 steps, so GBATEK's uncalibrated
+/// formula `K = (ADC.TP1-ADC.TP0) * 8568 / 4096` yields 299 K (about 26 C).
+const TEMP1: u16 = 0x88F;
+/// Touchscreen channels 3 and 4 (Z1, Z2): GBATEK documents them only as the diagonal pressure
+/// pair, with `Rtouch = (Rx_plate*Xpos*(Z2/Z1-1))/4096`. A fixed pressed pair gives a positive
+/// resistance; released they read 000h (Z1) and FFFh (Z2).
+const Z1_PRESSED: u16 = 0x400;
+const Z2_PRESSED: u16 = 0x800;
 
 /// The SPI bus, its registers and the touch ADC.
 pub struct Spi {
@@ -90,6 +103,8 @@ pub struct Spi {
     /// The ADC values a read reports; `(0x000, 0xFFF)` while nothing is pressed.
     touch_x: u16,
     touch_y: u16,
+    /// Whether the pen is on the lower screen, so the pressure channels follow the press.
+    touched: bool,
     /// The microphone's 12-bit ADC value, from `set_microphone`'s 0-255 level.
     microphone: u16,
     /// The power-management chip's registers 0-3 (GBATEK, *DS Power Management Device*).
@@ -114,6 +129,7 @@ impl Spi {
             spi_data: 0,
             touch_x: 0x000,
             touch_y: 0xFFF,
+            touched: false,
             microphone: 0,
             pmic: [0; 4],
         }
@@ -249,19 +265,29 @@ impl Spi {
         }
     }
 
-    /// One byte of a touchscreen transfer. Channel 1 is Y, 5 is X, 6 is the microphone. Each 12-bit
-    /// value goes out MSB first, three dummy bits ahead of it.
+    /// One byte of a touchscreen transfer. GBATEK's channel table: 0 Temperature 0, 1 Y, 2
+    /// Battery Voltage (on GND in the NDS, always 000h), 3 Z1, 4 Z2, 5 X, 6 AUX/microphone, 7
+    /// Temperature 1. Each 12-bit value goes out MSB first, three dummy bits ahead of it.
     fn touch_byte(&mut self) {
         let channel = (self.command & 0x70) >> 4;
         let odd = self.write_count & 1 != 0;
-        self.spi_data = match channel {
-            1 if odd => (self.touch_y >> 5) as u8,
-            1 => (self.touch_y << 3) as u8,
-            5 if odd => (self.touch_x >> 5) as u8,
-            5 => (self.touch_x << 3) as u8,
-            6 if odd => (self.microphone >> 5) as u8,
-            6 => (self.microphone << 3) as u8,
+        let value = match channel {
+            0 => TEMP0,
+            1 => self.touch_y,
+            2 => 0x000,
+            3 if self.touched => Z1_PRESSED,
+            3 => 0x000,
+            4 if self.touched => Z2_PRESSED,
+            4 => 0xFFF,
+            5 => self.touch_x,
+            6 => self.microphone,
+            7 => TEMP1,
             _ => 0,
+        };
+        self.spi_data = if odd {
+            (value >> 5) as u8
+        } else {
+            (value << 3) as u8
         };
     }
 
@@ -299,12 +325,14 @@ impl Spi {
                 + i32::from(adc_y1)) as u16
                 & 0xFFF;
         }
+        self.touched = true;
     }
 
-    /// The pen lifted: the ADC reports its idle pair.
+    /// The pen lifted: the ADC reports its idle pair, and the pressure pair its released values.
     pub fn clear_touch(&mut self) {
         self.touch_x = 0x000;
         self.touch_y = 0xFFF;
+        self.touched = false;
     }
 
     /// The ADC pair a press reads, for a test.
@@ -594,5 +622,55 @@ mod tests {
         assert_eq!(spi.touch(), (2064, 1552));
         spi.clear_touch();
         assert_eq!(spi.touch(), (0x000, 0xFFF));
+    }
+
+    /// One 12-bit TSC conversion in single-ended mode: control byte start bit, channel,
+    /// single-ended and 12-bit power-down mode 1 (GBATEK, *DS Touch Screen Controller*).
+    fn tsc_reading(spi: &mut Spi, channel: u8) -> u16 {
+        // Finish any previous transfer so its held chip select is released.
+        spi.write_cnt(ENABLE | (2 << 8));
+        spi.write_data(0);
+        spi.write_cnt(ENABLE | HOLD | (2 << 8));
+        spi.write_data(0x80 | (channel << 4) | 0x05);
+        spi.write_data(0);
+        let high = spi.read_data();
+        spi.write_data(0);
+        let low = spi.read_data();
+        u16::from(high) << 5 | u16::from(low) >> 3
+    }
+
+    #[test]
+    fn every_touchscreen_channel_answers_with_its_documented_value() {
+        let mut spi = Spi::new();
+        // GBATEK's channel table: 0 Temperature 0, 1 Y, 2 Battery Voltage "connected to GND in
+        // NDS, always 000h", 3 Z1, 4 Z2, 5 X, 6 AUX "connected to Microphone in the NDS", 7
+        // Temperature 1. Released X reads 000h and released Y FFFh (GBATEK).
+        assert_eq!(tsc_reading(&mut spi, 0), 0x800, "temperature 0");
+        assert_eq!(tsc_reading(&mut spi, 1), 0xFFF, "Y released");
+        assert_eq!(tsc_reading(&mut spi, 2), 0x000, "battery on GND");
+        assert_eq!(tsc_reading(&mut spi, 3), 0x000, "Z1 released");
+        assert_eq!(tsc_reading(&mut spi, 4), 0xFFF, "Z2 released");
+        assert_eq!(tsc_reading(&mut spi, 5), 0x000, "X released");
+        assert_eq!(tsc_reading(&mut spi, 6), 0x000, "mic at silence");
+        // GBATEK: K = (ADC.TP1-ADC.TP0) * 8568 / 4096; 0x800 + 143 gives 299 K.
+        assert_eq!(tsc_reading(&mut spi, 7), 0x88F, "temperature 1");
+
+        // A press moves X and Y and puts the pressure pair into its pressed reading.
+        spi.set_touch(128, 96);
+        assert_eq!(tsc_reading(&mut spi, 1), 1552, "Y pressed");
+        assert_eq!(tsc_reading(&mut spi, 5), 2064, "X pressed");
+        assert_eq!(tsc_reading(&mut spi, 3), 0x400, "Z1 pressed");
+        assert_eq!(tsc_reading(&mut spi, 4), 0x800, "Z2 pressed");
+        assert_eq!(tsc_reading(&mut spi, 0), 0x800, "temperature unchanged");
+
+        // The microphone channel returns the last level set, in the top of its twelve bits.
+        for level in [0u8, 1, 128, 200, 255, 0] {
+            spi.set_microphone(level);
+            assert_eq!(
+                tsc_reading(&mut spi, 6),
+                u16::from(level) << 4,
+                "microphone level {level}"
+            );
+        }
     }
 }
