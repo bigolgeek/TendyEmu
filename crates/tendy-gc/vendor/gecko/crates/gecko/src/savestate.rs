@@ -2,6 +2,8 @@ use crate::system::{System, SystemId, WII};
 use std::path::PathBuf;
 
 pub const STATE_MAGIC: [u8; 4] = *b"GKST";
+// TendyEmu spike edit: state version 8 carries the GX XFB region width, height and RAM hash and
+// stops the load zeroing the presentation bookkeeping (#262).
 pub const STATE_VERSION: u32 = 8;
 
 const COMPRESSION_LEVEL: i32 = 1;

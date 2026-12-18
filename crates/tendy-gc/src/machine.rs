@@ -33,10 +33,15 @@ use crate::present::Presenter;
 fn console_ostime(emu: &mut GameCube) -> u64 {
     const TICKS_PER_SECOND: u64 = 40_500_000;
     let elapsed = emu.scheduler.cycles / gecko::scheduler::cpu_clock(gecko::system::GC);
-    let seconds = emu
-        .exi
-        .macronix_mut()
-        .map_or(0, |chip| chip.rtc_at(elapsed));
+    let seconds = emu.exi.macronix_mut().map_or_else(
+        || {
+            // Both GameCube constructors attach the SRAM/RTC chip, so this is unreachable today;
+            // loud in debug builds so a future chip-less path cannot silently read 2000-01-01.
+            debug_assert!(false, "the console clock needs the SRAM/RTC chip");
+            0
+        },
+        |chip| chip.rtc_at(elapsed),
+    );
     u64::from(seconds) * TICKS_PER_SECOND
 }
 
@@ -1813,6 +1818,11 @@ mod tests {
     /// to the same pictures (each a fold of the whole read-back frame) and ends in the same
     /// bytes. The card is attached and left in the middle of a command, so the load has to put
     /// back the card's command, position and address as well as its flash.
+    ///
+    /// Regression guard, not RED on base: the synthetic guest never touches EXI or GX through
+    /// MMIO, so the card command and the GX bookkeeping set up here are never read back by the
+    /// guest; this test also passes before the fix. The other three #262 tests are the RED
+    /// evidence for the leaked state.
     #[test]
     fn a_state_loaded_twice_runs_the_same_120_frames() {
         use gecko::flipper::exi::device::ExiDevice;
@@ -1855,7 +1865,9 @@ mod tests {
 
     /// #262: a save, a load and a save again write the same bytes. The card is attached with a
     /// command in flight so its device state is part of what must come back; the GX presentation
-    /// bookkeeping and XFB region table are what was silently zeroed by the load before.
+    /// bookkeeping is what the load used to silently zero. The synthetic guest never issues a
+    /// BP XFB copy, so the XFB region table is empty here;
+    /// `xfb_regions_round_trip_sorted_and_keep_their_fields` pins that table.
     #[test]
     fn a_loaded_state_is_the_state_that_was_saved() {
         use gecko::flipper::exi::device::ExiDevice;
@@ -1885,6 +1897,79 @@ mod tests {
             at,
             "a load did not restore the state that was saved"
         );
+    }
+
+    /// #262: the XFB region table round-trips through a save, and two machines with the same
+    /// regions inserted in opposite orders save the same bytes (the save writes them sorted by
+    /// base). The synthetic guest never issues a BP XFB copy, so the table is filled directly;
+    /// the region bounds and RAM hash added in version 8 must survive a load.
+    #[test]
+    fn xfb_regions_round_trip_sorted_and_keep_their_fields() {
+        use gecko::flipper::gx::XfbRegion;
+
+        // These two bases land in the same hash bucket, so without the sort their iteration
+        // order follows insertion order and the two saves differ.
+        let regions = [
+            (
+                0x0020_0000u32,
+                XfbRegion {
+                    stride: 640,
+                    first_seq: 1,
+                    copy_seq: 2,
+                    seen_present_seq: 3,
+                    ram_hash: Some(0x1111_2222_3333_4444),
+                    width: 320,
+                    height: 240,
+                },
+            ),
+            (
+                0x0030_0000u32,
+                XfbRegion {
+                    stride: 1280,
+                    first_seq: 4,
+                    copy_seq: 5,
+                    seen_present_seq: 6,
+                    ram_hash: None,
+                    width: 640,
+                    height: 480,
+                },
+            ),
+        ];
+        let mut forward = synthetic(&synth::boot_program(), &[]);
+        let mut reverse = synthetic(&synth::boot_program(), &[]);
+        for (base, region) in &regions {
+            forward.core.emu.gx.xfb_regions.insert(*base, *region);
+        }
+        for (base, region) in regions.iter().rev() {
+            reverse.core.emu.gx.xfb_regions.insert(*base, *region);
+        }
+        let saved = forward.save_state();
+        assert!(
+            saved == reverse.save_state(),
+            "two machines with the same regions in different insertion order save different bytes"
+        );
+
+        let mut loaded = synthetic(&synth::boot_program(), &[]);
+        loaded.load_state(&saved).expect("the state loads");
+        assert!(
+            loaded.save_state() == saved,
+            "a save, load and save again wrote other bytes"
+        );
+        assert_eq!(loaded.core.emu.gx.xfb_regions.len(), regions.len());
+        for (base, want) in &regions {
+            let got = loaded
+                .core
+                .emu
+                .gx
+                .xfb_regions
+                .get(base)
+                .expect("the region came back");
+            assert_eq!(
+                (got.width, got.height, got.ram_hash),
+                (want.width, want.height, want.ram_hash),
+                "region {base:#x} lost its width, height or RAM hash"
+            );
+        }
     }
 
     /// #262: a card formatted on first use is stamped with the console's own clock — the SRAM/RTC

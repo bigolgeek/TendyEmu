@@ -128,11 +128,12 @@ Each change carries a `TendyEmu spike edit:` comment at the site.
     save states now round-trip the GX and clock state completely (`STATE_VERSION` 7 → 8).
     The XFB region table stores width, height and RAM hash per region and writes regions sorted
     by address; `GraphicsProcessor::load_state` no longer clears the regions it just read or
-    zeroes the presentation bookkeeping (`xfb_copy_seq`, `xfb_present_seq`, last presented/seen
-    base, fields-since-flip, flip interval, fields-since-emit, last emit generation), so a loaded
-    machine presents as the saved one (#262). `ExiMacronix::rtc_at(elapsed_seconds)` exposes the
-    chip's saved clock plus emulated uptime for host work done for the console (formatting a new
-    card uses it instead of the PC's wall clock). Old states load with version-gated defaults.
+    zeroes the presentation bookkeeping (`xfb_dirty`, `xfb_copy_seq`, `xfb_present_seq`, last
+    presented/seen base, fields-since-flip, flip interval, fields-since-emit, last emit
+    generation), so a loaded machine presents as the saved one (#262).
+    `ExiMacronix::rtc_at(elapsed_seconds)` exposes the chip's saved clock plus emulated uptime
+    for host work done for the console (formatting a new card uses it instead of the PC's wall
+    clock). Old states load with version-gated defaults.
 
 ## Licence obligations
 
