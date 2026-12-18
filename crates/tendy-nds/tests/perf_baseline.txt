@@ -1,13 +1,13 @@
 # Recorded medians for crates/tendy-nds/tests/perf.rs (frames/s and millions of instructions/s).
-# Measured 2026-12-18 during the M26 lane while other worktree builds were running: scene:
-# median of 3 runs here; alu/two_d: M25 review quiet medians, because our concurrent run was
-# contended (ALU 18.37, 2D 13.48). The baseline is re-measured on a quiet machine and this file
-# is updated; the check fails only below FLOOR_OF_BASELINE = 0.20 of these values because
-# sibling-lane load alone moved the same binary up to 3.8x (ALU 55.17 -> 17.40 fps, 2D 51.39 ->
-# 13.63 fps).
-scene_fps = 29.25
-scene_mips = 29.90
-alu_fps = 55.17
-alu_mips = 53.00
-two_d_fps = 51.39
-two_d_mips = 50.43
+# Measured 2026-12-18 on the merged M26 main (1489879) on a quiet machine, one sitting, median
+# of 3 runs per probe: alu 47.31 / 48.14 / 46.02, two_d 46.54 / 51.62 / 51.67,
+# scene 30.40 / 25.71 / 30.41 frames/s (one run in each probe took an ambient pause).
+# The check fails only below FLOOR_OF_BASELINE = 0.20 of these values: sibling-lane builds
+# running alongside once held the same binary down to 26% of baseline (ALU 18.37, 2D 13.48
+# fps), so 0.20 catches a collapse (5x slower or worse) without failing on a busy PC.
+scene_fps = 30.40
+scene_mips = 31.07
+alu_fps = 47.31
+alu_mips = 52.32
+two_d_fps = 51.62
+two_d_mips = 52.01
