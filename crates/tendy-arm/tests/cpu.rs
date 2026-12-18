@@ -538,10 +538,12 @@ fn cp15_conditional_instructions_are_honoured() {
 }
 
 #[test]
-fn cp15_stored_registers_round_trip_independently() {
+fn cp15_stored_registers_round_trip_per_gbatek() {
     // GBATEK, *ARM CP15 Register List*: the protection-unit words (C2, C3, C5, C6), the cache
     // lockdown registers (C9,C0,0/1) and the trace process ID (C13,C0,1) are R/W on the ARM946E-S.
-    let cases: [(u32, u32, u32, u32); 14] = [
+    // The C2 cachability and C5 permission registers are separate for code and data; the C6 region
+    // registers are unified (mirror checked below).
+    let cases: [(u32, u32, u32, u32); 13] = [
         (2, 0, 0, 0x0000_0001),
         (2, 0, 1, 0x0000_0002),
         (3, 0, 0, 0x0000_0003),
@@ -550,9 +552,8 @@ fn cp15_stored_registers_round_trip_independently() {
         (5, 0, 2, 0x3333_3333),
         (5, 0, 3, 0x4444_4444),
         (6, 0, 0, 0x5555_5555),
-        (6, 0, 1, 0x6666_6666),
+        (6, 1, 0, 0x6666_6666),
         (6, 7, 0, 0x7777_7777),
-        (6, 7, 1, 0x8888_8888),
         (9, 0, 0, 0xAAAA_0000),
         (9, 0, 1, 0xBBBB_0000),
         (13, 0, 1, 0x1234_5678),
@@ -576,6 +577,26 @@ fn cp15_stored_registers_round_trip_independently() {
             "C{crn},C{crm},{op2} reads back what was written"
         );
     }
+
+    // On the NDS the region registers are unified: C6,Cm,1 is a read/write mirror of C6,Cm,0
+    // (GBATEK, *ARM CP15 Protection Unit (PU)*: "On the NDS, the Region registers are unified
+    // (C6,C0..C7,1 are read/write-able mirrors of C6,C0..C7,0). Nethertheless, the Cachabilty and
+    // Permission registers are NOT unified (separate registers exists for code and data
+    // settings)").
+    let cp15 = cpu.cp15.as_mut().expect("an ARM9 has CP15");
+    cp15.write(0, 6, 3, 0, 0x1357_9BDF);
+    assert_eq!(
+        cp15.read(0, 6, 3, 1),
+        0x1357_9BDF,
+        "C6,C3,1 mirrors C6,C3,0"
+    );
+    cp15.write(0, 6, 3, 1, 0x2468_ACE0);
+    assert_eq!(
+        cp15.read(0, 6, 3, 0),
+        0x2468_ACE0,
+        "the mirror writes through to C6,C3,0"
+    );
+    assert_eq!(cp15.read(0, 6, 0, 0), 0x5555_5555, "region 0 is untouched");
 
     // The C13,C1,1 mirror reads and writes the same trace PID; C13,C0,0 is fixed zero on the NDS
     // (GBATEK, ARM CP15 Misc: "The NDS doesn't have a FCSE (the FCSE register is read-only,

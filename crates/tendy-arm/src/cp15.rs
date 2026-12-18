@@ -9,8 +9,9 @@
 //!   constants (`C0,C0,0..2`), and the TCM base/size registers `C9,C1,0/1` with the two TCM arrays
 //!   behind them (memory accesses route through the TCMs in `cpu.rs`);
 //! - storage and read-back of every register the ARM946E-S hardware stores: the protection-unit
-//!   registers (`C2,C0,0/1`, `C3,C0,0`, `C5,C0,0..3`, the eight `C6` region pairs), the cache
-//!   lockdown registers `C9,C0,0/1`, and the trace process ID `C13,C0,1` with its mirror `C13,C1,1`;
+//!   registers (`C2,C0,0/1`, `C3,C0,0`, `C5,C0,0..3`, the eight `C6,Cm,0` region registers with
+//!   `C6,Cm,1` as their NDS read/write mirror), the cache lockdown registers `C9,C0,0/1`, and the
+//!   trace process ID `C13,C0,1` with its mirror `C13,C1,1`;
 //! - Wait For Interrupt (`C7,C0,4` / `C7,C8,2`), which halts the core until a request is enabled.
 //!
 //! What is deliberately a no-op (the scope is *caches coherent, TCM mapped, MPU ignored*):
@@ -63,7 +64,10 @@ pub struct Cp15 {
     /// Protection-unit access permissions: `C5,C0,0..3` (data, instruction, extended data,
     /// extended instruction).
     pub pu_access: [u32; 4],
-    /// Protection-unit regions 0..7: `C6,Cm,0` (data/unified) and `C6,Cm,1` (instruction).
+    /// Protection-unit regions 0..7 (`C6,Cm,0`). On the NDS `C6,Cm,1` is a read/write mirror of
+    /// `C6,Cm,0` (GBATEK, *ARM CP15 Protection Unit (PU)*: "On the NDS, the Region registers are
+    /// unified (C6,C0..C7,1 are read/write-able mirrors of C6,C0..C7,0)"), so the second slot is
+    /// kept for the state layout and stays zero.
     pub pu_regions: [[u32; 2]; 8],
     /// Data cache lockdown, `C9,C0,0` (stored only; the cache is not modelled).
     pub dcache_lockdown: u32,
@@ -159,7 +163,7 @@ impl Cp15 {
             (2, 0, 0 | 1) => self.pu_cachability[op2 as usize],
             (3, 0, 0) => self.pu_write_buffer,
             (5, 0, 0..=3) => self.pu_access[op2 as usize],
-            (6, crm, 0 | 1) if crm < 8 => self.pu_regions[crm as usize][op2 as usize],
+            (6, crm, 0 | 1) if crm < 8 => self.pu_regions[crm as usize][0],
             (9, 0, 0) => self.dcache_lockdown,
             (9, 0, 1) => self.icache_lockdown,
             (9, 1, 0) => Self::encoding(self.dtcm_base, self.dtcm_size),
@@ -186,7 +190,7 @@ impl Cp15 {
             (2, 0, 0 | 1) => self.pu_cachability[op2 as usize] = value,
             (3, 0, 0) => self.pu_write_buffer = value,
             (5, 0, 0..=3) => self.pu_access[op2 as usize] = value,
-            (6, crm, 0 | 1) if crm < 8 => self.pu_regions[crm as usize][op2 as usize] = value,
+            (6, crm, 0 | 1) if crm < 8 => self.pu_regions[crm as usize][0] = value,
             (7, 0, 4) | (7, 8, 2) => return true,
             (9, 0, 0) => self.dcache_lockdown = value,
             (9, 0, 1) => self.icache_lockdown = value,
