@@ -29,8 +29,13 @@
 //! and no Nintendo boot code, so [`firmware`] generates one at power-on — the shape §5 asks for:
 //! defaults for the touch calibration, a fixed nickname, English, and an empty Wi-Fi
 //! configuration with its CRCs filled in. Device 2 is the touchscreen's ADC; a press is turned
-//! into the two 12-bit values a read returns. Device 0, the power-management chip, is not
-//! emulated: the battery is always full and no game gets an answer.
+//! into the two 12-bit values a read returns. Device 0 is the power-management chip (GBATEK,
+//! *DS Power Management Device*): the first byte is an index register whose bit 7 picks read or
+//! write and bits 0-6 the register, and the bytes after it read or write that register.
+//! Registers 0-3 exist — control, read-only battery status, microphone amplifier enable and
+//! microphone gain — and on the original DS registers 4..7Fh mirror 0..3. Battery status reads 0
+//! (power good, battery full); the other registers read back what a title wrote, masked to the
+//! documented bits.
 //!
 //! The microphone's channel (6) returns the level `set_microphone` holds, in the top eight bits of
 //! the 12-bit reading; it rests at zero, so a title that gates on a blow hears silence until the app
@@ -67,6 +72,9 @@ const ENABLE: u16 = 1 << 15;
 const WRITABLE: u16 = 0xCF03;
 /// The flash status register's write-enable latch (GBATEK: FLASH status register).
 const FLASH_WEL: u8 = 1 << 1;
+/// The power-management chip's four registers, masked to the bits GBATEK gives: control (bit 7
+/// always 0), read-only battery status, microphone amplifier enable, and microphone gain.
+const PMIC_MASKS: [u8; 4] = [0x7F, 0x00, 0x01, 0x03];
 
 /// The SPI bus, its registers and the touch ADC.
 pub struct Spi {
@@ -84,6 +92,8 @@ pub struct Spi {
     touch_y: u16,
     /// The microphone's 12-bit ADC value, from `set_microphone`'s 0-255 level.
     microphone: u16,
+    /// The power-management chip's registers 0-3 (GBATEK, *DS Power Management Device*).
+    pmic: [u8; 4],
 }
 
 impl Default for Spi {
@@ -105,6 +115,7 @@ impl Spi {
             touch_x: 0x000,
             touch_y: 0xFFF,
             microphone: 0,
+            pmic: [0; 4],
         }
     }
 
@@ -144,6 +155,8 @@ impl Spi {
             }
         } else {
             match (self.spi_cnt & DEVICE_MASK) >> 8 {
+                // Device 0: the power-management chip (Mitsumi 3152A).
+                0 => self.power_byte(value),
                 // Device 1: the firmware image.
                 1 => self.firmware_byte(value),
                 // Device 2: the touchscreen's ADC, in channels 1, 5 and 6.
@@ -165,6 +178,21 @@ impl Spi {
             irq::SPI
         } else {
             0
+        }
+    }
+
+    /// One byte of a power-management transfer, once the index is known (GBATEK, *DS Power
+    /// Management Device*). The index's bit 7 is the direction (0 write, 1 read) and bits 0-6 the
+    /// register; registers 4..7Fh mirror 0..3 on the original DS. The read-only battery status
+    /// (register 1) reports bit 0 clear: power good, battery full.
+    fn power_byte(&mut self, value: u8) {
+        let index = ((self.command & 0x7F) & 3) as usize;
+        if self.command & 0x80 != 0 {
+            self.spi_data = self.pmic[index] & PMIC_MASKS[index];
+        } else {
+            self.pmic[index] =
+                (self.pmic[index] & !PMIC_MASKS[index]) | (value & PMIC_MASKS[index]);
+            self.spi_data = 0;
         }
     }
 
@@ -442,6 +470,47 @@ mod tests {
             replies.push(spi.read_data());
         }
         replies
+    }
+
+    /// A sequence on power device 0: the first byte is the index, the rest read or write the
+    /// selected register (GBATEK, *DS Power Management Device*).
+    fn power_seq(spi: &mut Spi, bytes: &[u8]) -> Vec<u8> {
+        let mut replies = Vec::with_capacity(bytes.len());
+        for (index, byte) in bytes.iter().enumerate() {
+            let hold = if index + 1 < bytes.len() { HOLD } else { 0 };
+            spi.write_cnt(ENABLE | hold);
+            spi.write_data(*byte);
+            replies.push(spi.read_data());
+        }
+        replies
+    }
+
+    #[test]
+    fn the_power_chip_answers_its_registers() {
+        let mut spi = Spi::new();
+        // GBATEK: index bit 7 selects the direction (0 write, 1 read), bits 0-6 the register.
+        assert_eq!(
+            power_seq(&mut spi, &[0x80, 0]),
+            [0, 0x00],
+            "register 0 starts clear"
+        );
+        // Register 0: sound amplifier, mute, both backlights, LED blink, system power; bit 7 zero.
+        assert_eq!(power_seq(&mut spi, &[0x00, 0xFF]), [0, 0]);
+        assert_eq!(power_seq(&mut spi, &[0x80, 0]), [0, 0x7F]);
+        // Register 1: battery status is read-only; bit 0 clear means power good.
+        assert_eq!(power_seq(&mut spi, &[0x01, 0xFF]), [0, 0]);
+        assert_eq!(power_seq(&mut spi, &[0x81, 0]), [0, 0x00]);
+        // Register 2: microphone amplifier enable, bit 0 only.
+        assert_eq!(power_seq(&mut spi, &[0x02, 0xFF]), [0, 0]);
+        assert_eq!(power_seq(&mut spi, &[0x82, 0]), [0, 0x01]);
+        // Register 3: microphone gain, bits 0-1 only.
+        assert_eq!(power_seq(&mut spi, &[0x03, 0xFF]), [0, 0]);
+        assert_eq!(power_seq(&mut spi, &[0x83, 0]), [0, 0x03]);
+        // On the original DS, registers 4..7Fh mirror registers 0..3.
+        assert_eq!(power_seq(&mut spi, &[0x84, 0]), [0, 0x7F]);
+        assert_eq!(power_seq(&mut spi, &[0x86, 0]), [0, 0x01]);
+        assert_eq!(power_seq(&mut spi, &[0x87, 0]), [0, 0x03]);
+        assert_eq!(power_seq(&mut spi, &[0xBF, 0]), [0, 0x03], "3Fh & 3 = 3");
     }
 
     /// The status register through RDSR (0x05).
