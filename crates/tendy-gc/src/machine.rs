@@ -580,10 +580,14 @@ impl Machine for GcMachine {
         self.picture.fill(0);
         for (slot, image) in cards.into_iter().enumerate() {
             if let Some(image) = image {
-                // A card this machine attached, so it fits its slot: the load cannot have changed
-                // what the slot accepts.
-                self.attach_card(u8::try_from(slot).expect("two slots"), &image)
-                    .ok();
+                // The load has put the card the state saved back in the slot, with the command,
+                // position, address and buffer it was in the middle of. Only its flash is the
+                // app's live card (S5): replacing the whole device here reset the command to
+                // NintendoId and the address to zero, so the first card read after a load (and
+                // the 4 KiB DMA block it lands in) came from the wrong place (#262).
+                if let Some(card) = self.core.emu.exi.memcard_mut(slot) {
+                    card.load_image(&image);
+                }
             }
         }
         Ok(())
