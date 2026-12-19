@@ -401,68 +401,115 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
         self.efb_writeback_pages.clear();
     }
 
+    // TendyEmu spike edit: resolve physical addresses without aliasing unmapped
+    // addresses to RAM offset 0; multi-byte accesses split at mapped region ends,
+    // so the in-range lanes keep their byte positions and out-of-range lanes read
+    // zero / ignore writes instead of overrunning the backing slice.
+    #[inline(always)]
+    fn map_phys(&self, phys: u32) -> Option<(&[u8], usize)> {
+        match phys {
+            RAM_BASE..=RAM_END => Some((&self.ram, phys as usize)),
+            EFB_BASE..=EFB_END => Some((&self.efb, (phys - EFB_BASE) as usize)),
+            HW_REG_BASE..=HW_REG_END => Some((&self.hwr, (phys - HW_REG_BASE) as usize)),
+            IPL_BASE..=IPL_END if ((phys - IPL_BASE) as usize) < self.ipl.len() => {
+                Some((&self.ipl, (phys - IPL_BASE) as usize))
+            }
+            LCACHE_BASE..=LCACHE_END => Some((&self.lcache, (phys - LCACHE_BASE) as usize)),
+            MEM2_BASE..=MEM2_END if SYSTEM == WII => {
+                Some((&self.mem2, (phys - MEM2_BASE) as usize))
+            }
+            _ => None,
+        }
+    }
+
+    #[inline(always)]
+    fn map_phys_mut(&mut self, phys: u32) -> Option<(&mut [u8], usize)> {
+        match phys {
+            RAM_BASE..=RAM_END => Some((&mut self.ram, phys as usize)),
+            EFB_BASE..=EFB_END => Some((&mut self.efb, (phys - EFB_BASE) as usize)),
+            HW_REG_BASE..=HW_REG_END => Some((&mut self.hwr, (phys - HW_REG_BASE) as usize)),
+            IPL_BASE..=IPL_END if ((phys - IPL_BASE) as usize) < self.ipl.len() => {
+                Some((&mut self.ipl, (phys - IPL_BASE) as usize))
+            }
+            LCACHE_BASE..=LCACHE_END => Some((&mut self.lcache, (phys - LCACHE_BASE) as usize)),
+            MEM2_BASE..=MEM2_END if SYSTEM == WII => {
+                Some((&mut self.mem2, (phys - MEM2_BASE) as usize))
+            }
+            _ => None,
+        }
+    }
+
     /// Resolve a physical address to a `(backing_slice, offset)` pair
     /// This is the one place that maps physical addresses to memory regions
     #[inline(always)]
-    fn resolve(&self, phys: u32) -> (&[u8], usize) {
-        match phys {
-            RAM_BASE..=RAM_END => (&self.ram, phys as usize),
-            EFB_BASE..=EFB_END => (&self.efb, (phys - EFB_BASE) as usize),
-            HW_REG_BASE..=HW_REG_END => (&self.hwr, (phys - HW_REG_BASE) as usize),
-            IPL_BASE..=IPL_END if ((phys - IPL_BASE) as usize) < self.ipl.len() => {
-                (&self.ipl, (phys - IPL_BASE) as usize)
-            }
-            LCACHE_BASE..=LCACHE_END => (&self.lcache, (phys - LCACHE_BASE) as usize),
-            MEM2_BASE..=MEM2_END if SYSTEM == WII => (&self.mem2, (phys - MEM2_BASE) as usize),
-            _ => {
-                tracing::error!(
-                    phys_addr = format!("{:08X}", phys),
-                    "unmapped physical read"
-                );
-                (&self.ram, 0)
-            }
+    fn resolve(&self, phys: u32) -> Option<(&[u8], usize)> {
+        let resolved = self.map_phys(phys);
+        if resolved.is_none() {
+            tracing::error!(
+                phys_addr = format!("{:08X}", phys),
+                "unmapped physical read"
+            );
         }
+        resolved
     }
 
     /// Resolve a physical address to a `(backing_slice, offset)` pair
     /// This is the one place that maps physical addresses to memory regions
     /// Returns a mutable slice for write operations
     #[inline(always)]
-    fn resolve_mut(&mut self, phys: u32) -> (&mut [u8], usize) {
-        match phys {
-            RAM_BASE..=RAM_END => (&mut self.ram, phys as usize),
-            EFB_BASE..=EFB_END => (&mut self.efb, (phys - EFB_BASE) as usize),
-            HW_REG_BASE..=HW_REG_END => (&mut self.hwr, (phys - HW_REG_BASE) as usize),
-            IPL_BASE..=IPL_END if ((phys - IPL_BASE) as usize) < self.ipl.len() => {
-                (&mut self.ipl, (phys - IPL_BASE) as usize)
-            }
-            LCACHE_BASE..=LCACHE_END => (&mut self.lcache, (phys - LCACHE_BASE) as usize),
-            MEM2_BASE..=MEM2_END if SYSTEM == WII => (&mut self.mem2, (phys - MEM2_BASE) as usize),
-            _ => {
-                tracing::error!(
-                    phys_addr = format!("{:08X}", phys),
-                    "unmapped physical write"
-                );
-                (&mut self.ram, 0)
+    fn resolve_mut(&mut self, phys: u32) -> Option<(&mut [u8], usize)> {
+        let resolved = self.map_phys_mut(phys);
+        if resolved.is_none() {
+            tracing::error!(
+                phys_addr = format!("{:08X}", phys),
+                "unmapped physical write"
+            );
+        }
+        resolved
+    }
+
+    #[inline(always)]
+    fn read_byte_lane(&self, phys: u32) -> u8 {
+        match self.map_phys(phys) {
+            Some((slice, offset)) => slice.get(offset).copied().unwrap_or(0),
+            None => 0,
+        }
+    }
+
+    #[inline(always)]
+    fn write_byte_lane(&mut self, phys: u32, value: u8) {
+        if let Some((slice, offset)) = self.map_phys_mut(phys) {
+            if let Some(slot) = slice.get_mut(offset) {
+                *slot = value;
             }
         }
     }
 
     #[inline(always)]
     pub fn phys_read_u8(&self, addr: u32) -> u8 {
-        let (slice, offset) = self.resolve(addr);
+        let value = match self.resolve(addr) {
+            Some((slice, offset)) => slice.get(offset).copied().unwrap_or(0),
+            None => 0,
+        };
         tracing::trace!(
             phys_addr = format!("{:08X}", addr),
-            value = format!("{:02X}", slice[offset]),
+            value = format!("{:02X}", value),
             "read_u8"
         );
-        slice[offset]
+        value
     }
 
     #[inline(always)]
     pub fn phys_read_u16(&self, addr: u32) -> u16 {
-        let (slice, offset) = self.resolve(addr);
-        let value = unsafe { read_be_u16_unchecked(slice.as_ptr().add(offset)) };
+        let value = match self.resolve(addr) {
+            Some((slice, offset))
+                if offset.checked_add(2).is_some_and(|end| end <= slice.len()) =>
+            unsafe { read_be_u16_unchecked(slice.as_ptr().add(offset)) },
+            _ => u16::from_be_bytes([
+                self.read_byte_lane(addr),
+                self.read_byte_lane(addr.wrapping_add(1)),
+            ]),
+        };
         tracing::trace!(
             phys_addr = format!("{:08X}", addr),
             value = format!("{:04X}", value),
@@ -473,8 +520,17 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
 
     #[inline(always)]
     pub fn phys_read_u32(&self, addr: u32) -> u32 {
-        let (slice, offset) = self.resolve(addr);
-        let value = unsafe { read_be_u32_unchecked(slice.as_ptr().add(offset)) };
+        let value = match self.resolve(addr) {
+            Some((slice, offset))
+                if offset.checked_add(4).is_some_and(|end| end <= slice.len()) =>
+            unsafe { read_be_u32_unchecked(slice.as_ptr().add(offset)) },
+            _ => u32::from_be_bytes([
+                self.read_byte_lane(addr),
+                self.read_byte_lane(addr.wrapping_add(1)),
+                self.read_byte_lane(addr.wrapping_add(2)),
+                self.read_byte_lane(addr.wrapping_add(3)),
+            ]),
+        };
         tracing::trace!(
             phys_addr = format!("{:08X}", addr),
             value = format!("{:08X}", value),
@@ -485,46 +541,73 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
 
     #[inline(always)]
     pub fn phys_read_u64(&self, addr: u32) -> u64 {
-        ((self.phys_read_u32(addr) as u64) << 32) | self.phys_read_u32(addr + 4) as u64
+        ((self.phys_read_u32(addr) as u64) << 32) | self.phys_read_u32(addr.wrapping_add(4)) as u64
     }
 
     #[inline(always)]
     pub fn phys_write_u64(&mut self, addr: u32, value: u64) {
         self.phys_write_u32(addr, (value >> 32) as u32);
-        self.phys_write_u32(addr + 4, value as u32);
+        self.phys_write_u32(addr.wrapping_add(4), value as u32);
     }
 
     #[inline(always)]
     pub fn phys_write_u8(&mut self, addr: u32, value: u8) {
-        let (slice, offset) = self.resolve_mut(addr);
         tracing::trace!(
             phys_addr = format!("{:08X}", addr),
             value = format!("{:02X}", value),
             "write_u8"
         );
-        slice[offset] = value;
+        if let Some((slice, offset)) = self.resolve_mut(addr) {
+            if let Some(slot) = slice.get_mut(offset) {
+                *slot = value;
+            }
+        }
     }
 
     #[inline(always)]
     pub fn phys_write_u16(&mut self, addr: u32, value: u16) {
-        let (slice, offset) = self.resolve_mut(addr);
+        let contained = match self.resolve_mut(addr) {
+            Some((slice, offset))
+                if offset.checked_add(2).is_some_and(|end| end <= slice.len()) =>
+            {
+                unsafe { write_be_u16_unchecked(slice.as_mut_ptr().add(offset), value) };
+                true
+            }
+            _ => false,
+        };
+        if !contained {
+            for (i, byte) in value.to_be_bytes().into_iter().enumerate() {
+                self.write_byte_lane(addr.wrapping_add(i as u32), byte);
+            }
+        }
         tracing::trace!(
             phys_addr = format!("{:08X}", addr),
             value = format!("{:04X}", value),
             "write_u16"
         );
-        unsafe { write_be_u16_unchecked(slice.as_mut_ptr().add(offset), value) };
     }
 
     #[inline(always)]
     pub fn phys_write_u32(&mut self, addr: u32, value: u32) {
-        let (slice, offset) = self.resolve_mut(addr);
+        let contained = match self.resolve_mut(addr) {
+            Some((slice, offset))
+                if offset.checked_add(4).is_some_and(|end| end <= slice.len()) =>
+            {
+                unsafe { write_be_u32_unchecked(slice.as_mut_ptr().add(offset), value) };
+                true
+            }
+            _ => false,
+        };
+        if !contained {
+            for (i, byte) in value.to_be_bytes().into_iter().enumerate() {
+                self.write_byte_lane(addr.wrapping_add(i as u32), byte);
+            }
+        }
         tracing::trace!(
             phys_addr = format!("{:08X}", addr),
             value = format!("{:08X}", value),
             "write_u32"
         );
-        unsafe { write_be_u32_unchecked(slice.as_mut_ptr().add(offset), value) };
     }
 
     #[inline(always)]
@@ -561,14 +644,27 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
     /// Useful for bulk reads (e.g. disassembler)
     #[inline(always)]
     pub fn phys_slice(&self, addr: u32, len: usize) -> &[u8] {
-        let (slice, offset) = self.resolve(addr);
-        &slice[offset..offset + len]
+        let Some((slice, offset)) = self.resolve(addr) else {
+            return &[];
+        };
+        let Some(end) = offset.checked_add(len) else {
+            return &[];
+        };
+        slice.get(offset..end).unwrap_or(&[])
     }
 
     #[inline(always)]
     pub fn phys_slice_mut(&mut self, addr: u32, len: usize) -> &mut [u8] {
-        let (slice, offset) = self.resolve_mut(addr);
-        &mut slice[offset..offset + len]
+        let Some((slice, offset)) = self.resolve_mut(addr) else {
+            return &mut [];
+        };
+        let Some(end) = offset.checked_add(len) else {
+            return &mut [];
+        };
+        match slice.get_mut(offset..end) {
+            Some(bytes) => bytes,
+            None => &mut [],
+        }
     }
 
     #[inline(always)]
@@ -851,8 +947,9 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
             return Some(self.cached_instruction(phys));
         }
 
-        let (slice, offset) = self.resolve(phys);
-        let bytes = slice.get(offset..offset + 4)?;
+        let (slice, offset) = self.resolve(phys)?;
+        let end = offset.checked_add(4)?;
+        let bytes = slice.get(offset..end)?;
         Some(u32::from_be_bytes(bytes.try_into().unwrap()))
     }
 
@@ -1010,5 +1107,235 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::GameCube;
+    use crate::mmio::constants::{CACHED_ALIAS, RAM_END, RAM_SIZE};
+
+    const WINDOW_LEN: usize = 64;
+    const WINDOW_START: usize = RAM_SIZE - WINDOW_LEN;
+    const LOW_SENTINEL: u8 = 0x5A;
+    const STRADDLE_PHYS: [u32; 7] = [
+        0x017F_FFF9,
+        0x017F_FFFA,
+        0x017F_FFFB,
+        0x017F_FFFC,
+        0x017F_FFFD,
+        0x017F_FFFE,
+        0x017F_FFFF,
+    ];
+
+    fn fresh_machine() -> GameCube {
+        let mut emu = GameCube::new(0x8000_0000);
+        let ram: &mut [u8] = &mut emu.mmio.ram;
+        ram[..WINDOW_LEN].fill(LOW_SENTINEL);
+        for (i, byte) in ram[WINDOW_START..].iter_mut().enumerate() {
+            *byte = (i as u8).wrapping_mul(3).wrapping_add(0x40);
+        }
+        emu
+    }
+
+    fn reset_window(emu: &mut GameCube) -> Vec<u8> {
+        let ram: &mut [u8] = &mut emu.mmio.ram;
+        ram[..WINDOW_LEN].fill(LOW_SENTINEL);
+        for (i, byte) in ram[WINDOW_START..].iter_mut().enumerate() {
+            *byte = (i as u8).wrapping_mul(3).wrapping_add(0x40);
+        }
+        ram[WINDOW_START..].to_vec()
+    }
+
+    fn expected_after_write(before: &[u8], phys: u32, bytes: &[u8]) -> Vec<u8> {
+        let mut expected = before.to_vec();
+        for (i, &byte) in bytes.iter().enumerate() {
+            let addr = phys as usize + i;
+            if addr <= RAM_END as usize {
+                expected[addr - WINDOW_START] = byte;
+            }
+        }
+        expected
+    }
+
+    fn expected_read(tail: &[u8], phys: u32, width: usize) -> u64 {
+        let mut value = 0u64;
+        for i in 0..width {
+            let addr = phys as usize + i;
+            let byte = if addr <= RAM_END as usize {
+                tail[addr - WINDOW_START]
+            } else {
+                0
+            };
+            value = (value << 8) | byte as u64;
+        }
+        value
+    }
+
+    fn assert_low_sentinel(emu: &GameCube) {
+        let ram: &[u8] = &emu.mmio.ram;
+        assert!(ram[..WINDOW_LEN].iter().all(|&b| b == LOW_SENTINEL));
+    }
+
+    #[test]
+    fn phys_read_write_straddles_at_ram_end() {
+        let mut emu = fresh_machine();
+
+        for phys in STRADDLE_PHYS {
+            // u8 baseline: exact byte inside MEM1, near the end.
+            let before = reset_window(&mut emu);
+            assert_eq!(
+                emu.mmio.phys_read_u8(phys),
+                expected_read(&before, phys, 1) as u8
+            );
+            emu.mmio.phys_write_u8(phys, 0xA5);
+            let expected = expected_after_write(&before, phys, &[0xA5]);
+            let ram: &[u8] = &emu.mmio.ram;
+            assert_eq!(&ram[WINDOW_START..], expected.as_slice());
+            assert_low_sentinel(&emu);
+            assert_eq!(
+                emu.mmio.phys_read_u8(phys),
+                expected_read(&expected, phys, 1) as u8
+            );
+
+            // u16
+            let before = reset_window(&mut emu);
+            assert_eq!(
+                emu.mmio.phys_read_u16(phys),
+                expected_read(&before, phys, 2) as u16
+            );
+            emu.mmio.phys_write_u16(phys, 0xABCD);
+            let expected = expected_after_write(&before, phys, &0xABCDu16.to_be_bytes());
+            let ram: &[u8] = &emu.mmio.ram;
+            assert_eq!(&ram[WINDOW_START..], expected.as_slice());
+            assert_low_sentinel(&emu);
+            assert_eq!(
+                emu.mmio.phys_read_u16(phys),
+                expected_read(&expected, phys, 2) as u16
+            );
+
+            // u32
+            let before = reset_window(&mut emu);
+            assert_eq!(
+                emu.mmio.phys_read_u32(phys),
+                expected_read(&before, phys, 4) as u32
+            );
+            emu.mmio.phys_write_u32(phys, 0x89AB_CDEF);
+            let expected = expected_after_write(&before, phys, &0x89AB_CDEFu32.to_be_bytes());
+            let ram: &[u8] = &emu.mmio.ram;
+            assert_eq!(&ram[WINDOW_START..], expected.as_slice());
+            assert_low_sentinel(&emu);
+            assert_eq!(
+                emu.mmio.phys_read_u32(phys),
+                expected_read(&expected, phys, 4) as u32
+            );
+
+            // u64 slow path (two u32 halves).
+            let before = reset_window(&mut emu);
+            assert_eq!(
+                emu.mmio.phys_read_u64(phys),
+                expected_read(&before, phys, 8)
+            );
+            emu.mmio.phys_write_u64(phys, 0x0123_4567_89AB_CDEF);
+            let expected =
+                expected_after_write(&before, phys, &0x0123_4567_89AB_CDEFu64.to_be_bytes());
+            let ram: &[u8] = &emu.mmio.ram;
+            assert_eq!(&ram[WINDOW_START..], expected.as_slice());
+            assert_low_sentinel(&emu);
+            assert_eq!(
+                emu.mmio.phys_read_u64(phys),
+                expected_read(&expected, phys, 8)
+            );
+        }
+    }
+
+    #[test]
+    fn bus_and_fp_read_write_straddles_at_ram_end() {
+        let mut emu = fresh_machine();
+
+        for phys in STRADDLE_PHYS {
+            let va = CACHED_ALIAS | phys;
+
+            // u8
+            let before = reset_window(&mut emu);
+            assert_eq!(emu.read_u8(va), expected_read(&before, phys, 1) as u8);
+            emu.write_u8(va, 0xA5);
+            let expected = expected_after_write(&before, phys, &[0xA5]);
+            let ram: &[u8] = &emu.mmio.ram;
+            assert_eq!(&ram[WINDOW_START..], expected.as_slice());
+            assert_low_sentinel(&emu);
+            assert_eq!(emu.read_u8(va), expected_read(&expected, phys, 1) as u8);
+
+            // u16 through the bus slow path.
+            let before = reset_window(&mut emu);
+            assert_eq!(emu.read_u16(va), expected_read(&before, phys, 2) as u16);
+            emu.write_u16(va, 0xABCD);
+            let expected = expected_after_write(&before, phys, &0xABCDu16.to_be_bytes());
+            let ram: &[u8] = &emu.mmio.ram;
+            assert_eq!(&ram[WINDOW_START..], expected.as_slice());
+            assert_low_sentinel(&emu);
+            assert_eq!(emu.read_u16(va), expected_read(&expected, phys, 2) as u16);
+
+            // u32 through the bus slow path (also f32).
+            let before = reset_window(&mut emu);
+            assert_eq!(emu.read_u32(va), expected_read(&before, phys, 4) as u32);
+            emu.write_u32(va, 0x89AB_CDEF);
+            let expected = expected_after_write(&before, phys, &0x89AB_CDEFu32.to_be_bytes());
+            let ram: &[u8] = &emu.mmio.ram;
+            assert_eq!(&ram[WINDOW_START..], expected.as_slice());
+            assert_low_sentinel(&emu);
+            assert_eq!(emu.read_u32(va), expected_read(&expected, phys, 4) as u32);
+
+            let before = reset_window(&mut emu);
+            let expected_f32_bits = expected_read(&before, phys, 4) as u32;
+            assert_eq!(
+                emu.read_f32(va).to_bits(),
+                (f32::from_bits(expected_f32_bits) as f64).to_bits()
+            );
+            let f32_input = f32::from_bits(0x402D_F854) as f64;
+            emu.write_f32(va, f32_input);
+            let expected =
+                expected_after_write(&before, phys, &(f32_input as f32).to_bits().to_be_bytes());
+            let ram: &[u8] = &emu.mmio.ram;
+            assert_eq!(&ram[WINDOW_START..], expected.as_slice());
+            assert_low_sentinel(&emu);
+            let expected_f32_bits = expected_read(&expected, phys, 4) as u32;
+            assert_eq!(
+                emu.read_f32(va).to_bits(),
+                (f32::from_bits(expected_f32_bits) as f64).to_bits()
+            );
+
+            // f64 slow split (the observed stfd repro path).
+            let before = reset_window(&mut emu);
+            assert_eq!(emu.read_f64(va).to_bits(), expected_read(&before, phys, 8));
+            let bits = 0x3FF1_2345_6789_ABCD;
+            emu.write_f64(va, f64::from_bits(bits));
+            let expected = expected_after_write(&before, phys, &bits.to_be_bytes());
+            let ram: &[u8] = &emu.mmio.ram;
+            assert_eq!(&ram[WINDOW_START..], expected.as_slice());
+            assert_low_sentinel(&emu);
+            assert_eq!(
+                emu.read_f64(va).to_bits(),
+                expected_read(&expected, phys, 8)
+            );
+        }
+    }
+
+    #[test]
+    fn unmapped_accesses_do_not_alias_ram_start() {
+        let mut emu = fresh_machine();
+        let before = reset_window(&mut emu);
+
+        assert_eq!(emu.mmio.phys_read_u16(0x0180_0000), 0);
+        assert_eq!(emu.mmio.phys_read_u32(0x0180_0000), 0);
+        assert_eq!(emu.mmio.phys_read_u64(0x0180_0000), 0);
+
+        emu.mmio.phys_write_u16(0x0180_0000, 0xABCD);
+        emu.mmio.phys_write_u32(0x0180_0000, 0x89AB_CDEF);
+        emu.mmio.phys_write_u64(0x0180_0000, 0x0123_4567_89AB_CDEF);
+
+        let ram: &[u8] = &emu.mmio.ram;
+        assert_eq!(&ram[WINDOW_START..], before.as_slice());
+        assert_low_sentinel(&emu);
     }
 }

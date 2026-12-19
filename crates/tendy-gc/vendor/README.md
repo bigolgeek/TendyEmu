@@ -134,6 +134,14 @@ Each change carries a `TendyEmu spike edit:` comment at the site.
     `ExiMacronix::rtc_at(elapsed_seconds)` exposes the chip's saved clock plus emulated uptime
     for host work done for the console (formatting a new card uses it instead of the PC's wall
     clock). Old states load with version-gated defaults.
+18. `crates/gecko/src/mmio.rs` (`Mmio::map_phys`/`map_phys_mut`/`resolve`/`resolve_mut`, all
+    `phys_read_*`/`phys_write_*`, `phys_slice*`, `try_fetch_instruction`) and
+    `mmio/{bus,fp}.rs` (`uses_data_cache`) — a guest load or store that starts in RAM and crosses
+    `RAM_END` no longer indexes or writes past the end of the backing slice. Region resolution is
+    width-checked; a partial access writes/reads each in-range byte lane at its original offset and
+    treats out-of-range lanes as unmapped (zero for reads, ignored for writes). Unmapped addresses
+    no longer fall back to RAM offset 0. `uses_data_cache` refuses a cached access wider than the
+    remaining RAM/MEM2 so the Wii data-cache path takes the same lane-splitting slow path.
 
 ## Licence obligations
 
