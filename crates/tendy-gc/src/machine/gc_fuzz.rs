@@ -139,6 +139,11 @@ fn bc_forward(bo: u32, bi: u32, words: u32) -> u32 {
     16 << 26 | bo << 21 | bi << 16 | (words * 4) & 0xFFFC
 }
 
+/// `b` to `words` instructions behind.
+fn b_backward(words: u32) -> u32 {
+    18 << 26 | ((-(4 * words as i32)) as u32 & 0x03FF_FFFC)
+}
+
 fn cmp_d(op: u32, crfd: u32, ra: u32, imm: u16) -> u32 {
     op << 26 | crfd << 23 | ra << 16 | u32::from(imm)
 }
@@ -955,7 +960,10 @@ fn patched_word(rng: &mut Rng) -> u32 {
 /// Self-modifying-code programs, assembled by hand; `variant` picks the shape:
 /// 0 = store over the next instruction in the same 32-byte line (same block),
 /// 1 = store over an instruction in the next block (across a branch),
-/// 2 = an 8-byte `stfd` patching the last word of one line and the first word of the next.
+/// 2 = an 8-byte `stfd` patching the last word of one line and the first word of the next,
+/// 3 = patch an already-compiled block: the block at 0x40 runs once (so it is compiled), a
+///     branch comes back to a patch block that overwrites its first word and flushes the line,
+///     then the patched block is entered again by a backward branch.
 fn smc_program(seed: u64, variant: u32) -> Program {
     let mut rng = Rng::new(seed);
     let patch_a = patched_word(&mut rng);
@@ -965,8 +973,8 @@ fn smc_program(seed: u64, variant: u32) -> Program {
     load_const(&mut text, DUMP_PTR, DUMP);
     load_const(&mut text, 1, 0x2000); // MSR[FP]: the epilogue dumps FPRs and FPSCR
     text.push(mtmsr(1));
-    let slot_words; // words before the epilogue
-    match variant {
+    // Words before the epilogue.
+    let slot_words = match variant {
         0 => {
             // The store, icbi, isync and the patched slot share one 32-byte line, so the line is
             // already fetched (interpreter icache) and in the same block (recompiler) when the
@@ -981,7 +989,7 @@ fn smc_program(seed: u64, variant: u32) -> Program {
             text.push(icbi(0, 4)); // w9 (0x24)
             text.push(ISYNC); // w10 (0x28)
             text.push(addi(5, 5, 1)); // w11 (0x2C): the slot
-            slot_words = 12;
+            12
         }
         1 => {
             // The patched slot is the first instruction of a block reached by a branch.
@@ -996,9 +1004,9 @@ fn smc_program(seed: u64, variant: u32) -> Program {
                 text.push(NOP);
             }
             text.push(addi(5, 5, 1)); // w16 (0x40): the slot, in the next block
-            slot_words = 17;
+            17
         }
-        _ => {
+        2 => {
             // An 8-byte stfd patches the last word of one line and the first word of the next.
             let slot = synth::ENTRY + 0x3C;
             load_const(&mut text, 4, slot);
@@ -1016,9 +1024,39 @@ fn smc_program(seed: u64, variant: u32) -> Program {
             text.push(addi(6, 6, 1)); // w16 (0x40): slot B
             data.push(patch_a);
             data.push(patch_b);
-            slot_words = 17;
+            17
         }
-    }
+        _ => {
+            // The block at 0x40 (words 16..=19) is compiled on the first pass. That pass takes
+            // the beq at word 19 into the patch block at 0x60 (words 24..=27), which overwrites
+            // word 16 and flushes its line; word 27 branches back to 0x40, so the second pass
+            // enters a block the recompiler has already compiled. r10 counts passes and r5 is
+            // the value the slot adds to.
+            let slot = synth::ENTRY + 0x40;
+            load_const(&mut text, 4, slot);
+            load_const(&mut text, 3, patch_a);
+            text.push(addi(5, 0, 0)); // w9: r5 = 0
+            text.push(addi(10, 0, 0)); // w10: r10 = 0
+            text.push(b_forward(4)); // w11 (0x2C): target 0x40
+            while text.len() < 16 {
+                text.push(NOP);
+            }
+            text.push(addi(5, 5, 1)); // w16 (0x40): the slot, first pass
+            text.push(addi(10, 10, 1)); // w17 (0x44): r10 = passes
+            text.push(cmp_d(11, 0, 10, 1)); // w18 (0x48): cmpi cr0, r10, 1
+            text.push(bc_forward(12, 2, 4)); // w19 (0x4C): beq -> 0x60 on the first pass
+            text.push(b_forward(8)); // w20 (0x50): b -> epilogue (0x74)
+            while text.len() < 24 {
+                text.push(NOP);
+            }
+            text.push(stw(3, 4, 0)); // w24 (0x60): patch the slot
+            text.push(icbi(0, 4)); // w25 (0x64)
+            text.push(ISYNC); // w26 (0x68)
+            text.push(b_backward(12)); // w27 (0x6C): back to 0x40
+            text.push(NOP); // w28 (0x70)
+            29
+        }
+    };
     let sentinel = synth::ENTRY + 4 * (slot_words + EPILOGUE_WORDS) as u32;
     epilogue(&mut text, sentinel);
     assert_eq!(text.len(), slot_words + EPILOGUE_WORDS + 1);
@@ -1095,10 +1133,12 @@ fn run_smc(seed: u64, variant: u32, label: &str) {
     );
 }
 
-/// Runs the matching SMC shape (variant 1, patched slot in the next block). Variants 0 and 2 are
-/// the recorded same-block divergence and stay in the ignored finding test.
+/// Runs the matching SMC shapes: variant 1 (patched slot in a block compiled after the patch) and
+/// variant 3 (patched slot in a block the recompiler already compiled). Variants 0 and 2 are the
+/// recorded same-block divergence and stay in the ignored finding test.
 fn check_smc(seed: u64, label: &str) {
     run_smc(seed, 1, label);
+    run_smc(seed, 3, label);
 }
 
 fn check_reservations(seed: u64) {
@@ -1435,7 +1475,7 @@ fn gqr_program(seed: u64, qtype: u32, scales: std::ops::Range<u32>) -> Program {
         load_const(&mut text, 3, gqr_word(qtype, scale, qtype, scale));
         text.push(mtspr(912, 3));
         text.push(56 << 26 | (slot % 32) << 21 | 4 << 16); // psq_l f, 0(r4), 0, 0
-        text.push(60 << 26 | (slot % 32) << 21 | 5 << 16 | slot * 8); // psq_st f, 8*slot(r5)
+        text.push(60 << 26 | (slot % 32) << 21 | 5 << 16 | (slot * 8)); // psq_st f, 8*slot(r5)
     }
     let sentinel = synth::ENTRY + 4 * (text.len() + EPILOGUE_WORDS) as u32;
     epilogue(&mut text, sentinel);
@@ -1478,7 +1518,7 @@ fn dequant_reference_values_match_the_interpreter() {
     let data = vec![0x807F_0100u32];
     for (qtype, lane0, lane1) in [
         (4u32, 0x80u32 as f32, 0x7Fu32 as f32),
-        (6, 0x80u8 as i8 as f32, 0x7F as i8 as f32),
+        (6, 0x80u8 as i8 as f32, 0x7Fi8 as f32),
         (5, 0x807Fu32 as f32, 0x0100u32 as f32),
         (7, 0x807Fu16 as i16 as f32, 0x0100u16 as i16 as f32),
     ] {
@@ -1520,4 +1560,244 @@ fn dequant_reference_values_match_the_interpreter() {
         }
     }
     println!("gc-fuzz dequant reference: 4 types x 9 scales x 2 lanes: ok");
+}
+/// Phase 2: BAT- and HTAB-mapped bodies. MSR[DR] is on for the whole case:
+///   r4 = 0x2000_2000: DBAT0 maps EA 0x2000_0000..0x2001_FFFF (128 KiB) onto physical 0, so this
+///        pointer is SCRATCH and every access through it goes through the BAT;
+///   r5 = 0x2380_0000: segment 2 (VSID 0xA00), hashed page table, primary hash -> SCRATCH;
+///   r6 = 0x2380_1000: same segment, secondary hash (H = 1) -> TAIL;
+///   r7 = 0x2380_2000: same segment, no PTE: masked fallback.
+/// Values live in r8..r19; the FPRs are loaded from the data section before DR is turned on.
+fn mapped_setup(machine: &mut GcMachine) {
+    let mmio = &mut machine.core.emu.mmio;
+    let pte = 0x8000_0000 | 0x0A00 << 7 | 0x0E; // V, VSID 0xA00, H = 0, API 0x0E
+    // Page index 0x3800, hash 0x3200, primary group 0x0178_8000, slot 3.
+    mmio.phys_write_u32(0x0178_8000 + 3 * 8, pte);
+    mmio.phys_write_u32(0x0178_8000 + 3 * 8 + 4, 0x0000_2000 | 0x2); // RPN = SCRATCH page, PP 2
+    // Page index 0x3801, hash 0x3201, secondary group 0x017B_7F80 (H = 1), slot 0.
+    mmio.phys_write_u32(0x017B_7F80, pte | 1 << 6);
+    mmio.phys_write_u32(0x017B_7F80 + 4, 0x0017_F000 | 0x2); // RPN = TAIL page, PP 2
+    let gekko = &mut machine.core.emu.gekko;
+    gekko.spr.dbat0u = 0x2000_0003; // BEPI 0x2000_0000, BL 0 (128 KiB), Vs + Vp
+    gekko.spr.dbat0l = 0x0000_0002; // BRPN 0, PP 2
+    gekko.spr.sdr1 = 0x0178_0003; // 256 KiB table at 0x0178_0000, HTABMASK 3
+    gekko.sr[2] = gekko.sr[2].with_vsid(0x0A00);
+}
+
+const MAPPED_POINTERS: [u32; 4] = [4, 5, 6, 7];
+
+fn build_mapped_case(seed: u64) -> Program {
+    let mut rng = Rng::new(seed);
+    let data: Vec<u32> = (0..64).map(|_| rng.next() as u32).collect();
+    let mut text = Vec::new();
+    load_const(&mut text, DUMP_PTR, DUMP);
+    load_const(&mut text, 1, 0x2010); // MSR[FP] | MSR[DR]
+    text.push(mtmsr(1));
+    load_const(&mut text, 3, synth::DATA_VADDR);
+    for f in 0..32u32 {
+        text.push(lfd(f, 3, (f * 8) as u16));
+    }
+    load_const(&mut text, 4, 0x2000_2000);
+    load_const(&mut text, 5, 0x2380_0000);
+    load_const(&mut text, 6, 0x2380_1000);
+    load_const(&mut text, 7, 0x2380_2000);
+    for r in 8..20u32 {
+        load_const(&mut text, r, rng.next() as u32);
+    }
+    let count = 64 + rng.below(64) as usize;
+    let mut body = Vec::with_capacity(count);
+    for _ in 0..count {
+        let base = MAPPED_POINTERS[rng.below(4) as usize];
+        let rt = 8 + rng.below(12);
+        let word = ((rng.below(1024) as u16) * 4) & 0xFFC;
+        let half = ((rng.below(2048) as u16) * 2) & 0xFFE;
+        let byte = rng.below(4096) as u16;
+        body.push(match rng.below(100) {
+            0..=17 => lwz(rt, base, word),
+            18..=31 => stw(rt, base, word),
+            32..=39 => lhz(rt, base, half),
+            40..=47 => sth(rt, base, half),
+            48..=55 => lbz(rt, base, byte),
+            56..=63 => stb(rt, base, byte),
+            64..=71 => lfd(fpr(&mut rng), base, word & !7),
+            72..=79 => stfd(fpr(&mut rng), base, word & !7),
+            80..=85 => lfs(fpr(&mut rng), base, word & !7),
+            86..=91 => stfs(fpr(&mut rng), base, word & !7),
+            _ => addi(rt, rt, (rng.below(0x3FF) as i16) - 0x200),
+        });
+    }
+    text.extend(&body);
+    let sentinel = synth::ENTRY + 4 * (text.len() + EPILOGUE_WORDS) as u32;
+    epilogue(&mut text, sentinel);
+    Program {
+        text,
+        body,
+        data,
+        sentinel,
+    }
+}
+
+/// Phase 2: random bodies whose pointers are all BAT- or HTAB-mapped. Bounded by
+/// `FUZZ_MAPPED_N` (default 4, capped at 32), seeds from 1.
+#[test]
+fn interpreter_and_recompiler_agree_on_mapped_bodies() {
+    let cases = env_cases("FUZZ_MAPPED_N", 4, 32);
+    for seed in 1..=cases as u64 {
+        let program = build_mapped_case(seed);
+        run_program(
+            &program,
+            &mapped_setup,
+            &format!("mapped seed {seed}"),
+            &program.text,
+        );
+        println!(
+            "gc-fuzz mapped: seed {seed} body {} instructions: ok",
+            program.body.len()
+        );
+    }
+}
+
+/// Phase 3: estimate tables (`fres`, `frsqrte`, `ps_res`, `ps_rsqrte`), differential. The inputs
+/// cover both signs, nine exponents (denormal, near 1.0, near the reciprocal limits, the top of
+/// the normal range), all 32 top-five-bit fraction patterns (every table entry) and the special
+/// values (zeros, infinities, NaNs, min/max normal and subnormal).
+fn estimate_inputs() -> Vec<u64> {
+    let mut inputs: Vec<u64> = vec![
+        0,
+        1,
+        0x000F_FFFF_FFFF_FFFF,
+        0x0010_0000_0000_0000,
+        0x3FF0_0000_0000_0000,
+        0x4000_0000_0000_0000,
+        0x7FEF_FFFF_FFFF_FFFF,
+        0x7FF0_0000_0000_0000,
+        0x7FF0_0000_0000_0001,
+        0x7FF8_0000_0000_0001,
+        0x8000_0000_0000_0000,
+        0x8000_0000_0000_0001,
+        0x800F_FFFF_FFFF_FFFF,
+        0x8010_0000_0000_0000,
+        0xBFF0_0000_0000_0000,
+        0xC000_0000_0000_0000,
+        0xFFEF_FFFF_FFFF_FFFF,
+        0xFFF0_0000_0000_0000,
+        0xFFF8_0000_0000_0001,
+    ];
+    for sign in [0u64, 1 << 63] {
+        for exponent in [
+            0x001u64, 0x002, 0x3FD, 0x3FE, 0x3FF, 0x400, 0x401, 0x7FD, 0x7FE,
+        ] {
+            for top in 0..32u64 {
+                // Top five fraction bits select the table entry; the rest vary per entry.
+                let low = top.wrapping_mul(0x12345) & 0x07FF_FFFF_FFFF;
+                inputs.push(sign | exponent << 52 | top << 47 | low);
+            }
+        }
+    }
+    inputs
+}
+
+const ESTIMATE_INPUTS_PER_CASE: usize = 32;
+
+fn estimate_program(inputs: &[u64]) -> Program {
+    let mut data = Vec::new();
+    for &bits in inputs {
+        data.push((bits >> 32) as u32);
+        data.push(bits as u32);
+    }
+    let mut text = Vec::new();
+    load_const(&mut text, DUMP_PTR, DUMP);
+    load_const(&mut text, 1, 0x2000);
+    text.push(mtmsr(1));
+    load_const(&mut text, 4, synth::DATA_VADDR);
+    load_const(&mut text, 5, SCRATCH);
+    for (slot, _) in inputs.iter().enumerate() {
+        let slot = slot as u16;
+        text.push(lfd(1, 4, slot * 8));
+        text.push(a_form(59, 3, 0, 1, 0, 24, false)); // fres f3, f1
+        text.push(a_form(63, 4, 0, 1, 0, 26, false)); // frsqrte f4, f1
+        text.push(a_form(4, 5, 0, 1, 0, 24, false)); // ps_res f5, f1
+        text.push(a_form(4, 6, 0, 1, 0, 26, false)); // ps_rsqrte f6, f1
+        for (index, fd) in [3u32, 4, 5, 6].into_iter().enumerate() {
+            text.push(stfd(fd, 5, slot * 32 + index as u16 * 8));
+        }
+    }
+    let sentinel = synth::ENTRY + 4 * (text.len() + EPILOGUE_WORDS) as u32;
+    epilogue(&mut text, sentinel);
+    Program {
+        text,
+        body: Vec::new(),
+        data,
+        sentinel,
+    }
+}
+
+/// Phase 3: every table entry of the four estimate instructions through both backends. This is a
+/// differential check: the estimate values themselves have no reference copy here.
+#[test]
+fn interpreter_and_recompiler_agree_on_estimate_tables() {
+    let inputs = estimate_inputs();
+    let mut covered_reciprocal = [false; 32];
+    let mut covered_sqrt = [false; 32];
+    for &bits in &inputs {
+        let exponent = bits & 0x7FF0_0000_0000_0000;
+        let fraction = bits & 0x000F_FFFF_FFFF_FFFF;
+        if exponent != 0 && exponent != 0x7FF0_0000_0000_0000 && bits >> 63 == 0 {
+            covered_reciprocal[(fraction >> 47) as usize] = true;
+            covered_sqrt[(fraction >> 47) as usize] = true;
+        }
+    }
+    assert!(
+        covered_reciprocal.iter().all(|seen| *seen),
+        "reciprocal entries"
+    );
+    assert!(covered_sqrt.iter().all(|seen| *seen), "square-root entries");
+
+    let mut total = 0usize;
+    for (case, chunk) in inputs.chunks(ESTIMATE_INPUTS_PER_CASE).enumerate() {
+        let program = estimate_program(chunk);
+        run_program(
+            &program,
+            &|_| {},
+            &format!("estimates case {case}"),
+            &program.text,
+        );
+        total += chunk.len();
+    }
+    assert_eq!(total, inputs.len());
+    println!(
+        "gc-fuzz estimates: {total} inputs x 4 instructions, {} programs, 32/32 table entries: ok",
+        inputs.len().div_ceil(ESTIMATE_INPUTS_PER_CASE)
+    );
+}
+/// Proof that the mapped case is not vacuous: three stores through the three mapped pointers
+/// land in SCRATCH[0] (DBAT), SCRATCH[1] (primary hash) and TAIL[2] (secondary hash, H = 1); the
+/// store through the pointer with no PTE is dropped by the masked fallback on both backends.
+#[test]
+fn mapped_setup_resolves_the_bat_and_both_hashes() {
+    let mut text = Vec::new();
+    load_const(&mut text, DUMP_PTR, DUMP);
+    load_const(&mut text, 1, 0x2010);
+    text.push(mtmsr(1));
+    load_const(&mut text, 3, 0xCAFE_F00D);
+    load_const(&mut text, 4, 0x2000_2000);
+    load_const(&mut text, 5, 0x2380_0000);
+    load_const(&mut text, 6, 0x2380_1000);
+    load_const(&mut text, 7, 0x2380_2000);
+    text.push(stw(3, 4, 0)); // DBAT block -> SCRATCH[0]
+    text.push(stw(3, 5, 4)); // primary hash -> SCRATCH[1]
+    text.push(stw(3, 6, 8)); // secondary hash -> TAIL[2]
+    text.push(stw(3, 7, 12)); // no PTE -> masked fallback, dropped
+    let sentinel = synth::ENTRY + 4 * (text.len() + EPILOGUE_WORDS) as u32;
+    epilogue(&mut text, sentinel);
+    let program = Program {
+        text: text.clone(),
+        body: Vec::new(),
+        data: Vec::new(),
+        sentinel,
+    };
+    let dump = run_program(&program, &mapped_setup, "mapped probe", &program.text);
+    assert_eq!(dump.scratch[0], 0xCAFE_F00D, "DBAT store -> SCRATCH[0]");
+    assert_eq!(dump.scratch[1], 0xCAFE_F00D, "primary hash -> SCRATCH[1]");
+    assert_eq!(dump.tail[2], 0xCAFE_F00D, "secondary hash -> TAIL[2]");
 }
