@@ -1,0 +1,1 @@
+nds: the `[ds] bios7i`, `bios9i` and `nand` settings now reach the loader and win over the `ds/` drop-ins, and Settings > DS has the DSi file rows plus the optional DS firmware/BIOS file rows through the same picker; an ignored smoke test boots a synthetic DSi cartridge on the owner's own DSi files (#245).

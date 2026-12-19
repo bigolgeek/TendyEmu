@@ -396,12 +396,8 @@ fn a_dsi_state_round_trips_and_a_ds_state_is_refused() {
 #[test]
 #[ignore = "needs owner-supplied DSi BIOS7i, BIOS9i and NAND files in TENDY_DSI_BIOS7I, TENDY_DSI_BIOS9I and TENDY_DSI_NAND"]
 fn owner_supplied_dsi_files_boot_a_dsi_cartridge() {
-    let [Ok(bios7i), Ok(bios9i), Ok(nand)] = [
-        "TENDY_DSI_BIOS7I",
-        "TENDY_DSI_BIOS9I",
-        "TENDY_DSI_NAND",
-    ]
-    .map(std::env::var)
+    let [Ok(bios7i), Ok(bios9i), Ok(nand)] =
+        ["TENDY_DSI_BIOS7I", "TENDY_DSI_BIOS9I", "TENDY_DSI_NAND"].map(std::env::var)
     else {
         eprintln!(
             "skipped: set TENDY_DSI_BIOS7I, TENDY_DSI_BIOS9I and TENDY_DSI_NAND to owner-supplied files"
@@ -433,8 +429,5 @@ fn owner_supplied_dsi_files_boot_a_dsi_cartridge() {
     );
     let nand = dsi.nand().expect("the NAND image is attached");
     assert!(nand.cid().is_some(), "the footer carries an eMMC CID");
-    assert!(
-        nand.has_filesystem(),
-        "the NAND's FAT16 partition parses"
-    );
+    assert!(nand.has_filesystem(), "the NAND's FAT16 partition parses");
 }

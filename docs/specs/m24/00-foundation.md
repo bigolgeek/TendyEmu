@@ -133,10 +133,10 @@ No Nintendo BIOS, IPL, MCU dump, key or game image ships. Two placement rules co
 - **Media-adjacent images** are picked per game from **Main menu > Emulation > Firmware**:
   Sufami Turbo base cartridge, BS-X BIOS, 64DD IPL. Games and regions differ, so the row is
   per game.
-- **Console-wide, optional images** live in **Settings > the system's section** where a drawer
-  row exists (GameCube IPL); the DSi BIOS/NAND and DS-mode firmware/BIOS are files under `ds/`
-  or named in config/CLI (`[ds]` keys, `--ds-firmware`/`--ds-bios7`/`--ds-bios9`, drop-ins), with
-  no Settings drawer rows for the DS-mode images yet. None is needed to start a v1 game.
+- **Console-wide, optional images** live in **Settings > the system's section**: the GameCube
+  IPL, the DS-mode optional firmware/BIOS images and the three DSi files each have a drawer row
+  (Settings > DS for DS/DSi), or can be named in `[ds]` (`--ds-firmware`/`--ds-bios7`/`--ds-bios9`
+  on the headless command line remember the DS-mode keys). None is needed to start a v1 game.
 
 | system | user supplies | refusal when missing |
 |---|---|---|
@@ -144,7 +144,7 @@ No Nintendo BIOS, IPL, MCU dump, key or game image ships. Two placement rules co
 | Satellaview | BS-X BIOS | `refused: Satellaview data pack needs the BS-X BIOS — set "Firmware" for this game in Main menu > Emulation` |
 | 64DD | IPL ROM | `refused: 64DD disk needs the IPL ROM — set "Firmware" for this game in Main menu > Emulation` |
 | Game & Watch | the MCU dump is the game image | — |
-| DSi mode (S11) | `bios7i.bin`, `bios9i.bin`, `nand.bin` under `ds/` | `refused: DSi mode needs a DSi NAND image and BIOS files; add them in Settings > DS` |
+| DSi mode (S11) | `bios7i.bin`, `bios9i.bin`, `nand.bin` under `ds/` or `[ds] bios7i`, `bios9i`, `nand` (Settings > DS rows) | `refused: DSi mode needs a DSi NAND image and BIOS files; add them in Settings > DS` |
 | GameCube | nothing for v1; IPL only for the boot menu | `refused: the boot menu needs an IPL file that Nintendo owns; add your own in Settings > GameCube` |
 | DS mode (optional) | `firmware.bin` (256 KiB), `bios7.bin` (16 KiB), `bios9.bin` (4 or 32 KiB) under `ds/`, or `[ds] firmware`, `bios7`, `bios9` | — ; each omitted piece keeps the generated firmware or HLE BIOS |
 | Virtual Boy, Pokemon Mini | nothing | — |

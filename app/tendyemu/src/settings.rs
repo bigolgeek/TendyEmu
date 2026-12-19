@@ -53,6 +53,18 @@ pub enum Row {
     /// dropped in `gc/ipl.bin`; off, the disc boots from its own executable. Asking for it without
     /// that file is `§2`'s refusal, word for word.
     GcBootMenu,
+    /// The optional DS-mode images (`05-ds.md` §4.2, §9.3): a 256 KiB firmware, a 16 KiB ARM7
+    /// BIOS and a 4 or 32 KiB ARM9 BIOS. Empty leaves the generated firmware or HLE BIOS in place;
+    /// a named file wins over the `ds/` drop-in, and a bad one is refused by path.
+    DsFirmware,
+    DsBios7,
+    DsBios9,
+    /// The three files DSi mode requires (`05-ds.md` §4.2, §9.3): a 64 KiB BIOS7i, a 64 KiB
+    /// BIOS9i and the NAND image. They are rows because the refusal says "add them in Settings >
+    /// DS"; missing ones are the spec's one-line refusal when the game is opened again.
+    DsiBios7i,
+    DsiBios9i,
+    DsiNand,
     /// The one switch for every per-game override (#100).
     PerGame,
     /// The bar's optional frame time and drop count (#152).
@@ -76,7 +88,7 @@ pub enum Row {
 }
 
 /// The rows in drawer order.
-pub const ALL: [Row; 36] = [
+pub const ALL: [Row; 42] = [
     Row::StatusBar,
     Row::Rewind,
     Row::Console,
@@ -98,6 +110,12 @@ pub const ALL: [Row; 36] = [
     Row::NesPc10Mirroring,
     Row::Firmware,
     Row::GcBootMenu,
+    Row::DsFirmware,
+    Row::DsBios7,
+    Row::DsBios9,
+    Row::DsiBios7i,
+    Row::DsiBios9i,
+    Row::DsiNand,
     Row::PerGame,
     Row::FrameTime,
     Row::NesFourScore,
@@ -139,6 +157,12 @@ pub fn key(row: Row) -> &'static str {
         Row::NesPc10Mirroring => "pc10_mirroring",
         Row::Firmware => "firmware",
         Row::GcBootMenu => "boot_menu",
+        Row::DsFirmware => "firmware",
+        Row::DsBios7 => "bios7",
+        Row::DsBios9 => "bios9",
+        Row::DsiBios7i => "bios7i",
+        Row::DsiBios9i => "bios9i",
+        Row::DsiNand => "nand",
         Row::PerGame => "per_game",
         Row::FrameTime => "bar_frame_time",
         Row::NesFourScore => "four_score",
@@ -174,6 +198,12 @@ pub fn label(row: Row) -> &'static str {
         Row::NesPc10Mirroring => "Arcade nametables",
         Row::Firmware => "Firmware",
         Row::GcBootMenu => "Boot menu",
+        Row::DsFirmware => "DS firmware",
+        Row::DsBios7 => "DS ARM7 BIOS",
+        Row::DsBios9 => "DS ARM9 BIOS",
+        Row::DsiBios7i => "DSi BIOS7i",
+        Row::DsiBios9i => "DSi BIOS9i",
+        Row::DsiNand => "DSi NAND",
         Row::PerGame => "Per-game settings",
         Row::FrameTime => "Frame time",
         Row::NesFourScore => "Four Score",
@@ -217,6 +247,12 @@ fn desc(row: Row) -> &'static str {
         Row::NesPc10Mirroring => "The nametable mirroring of a header-less PlayChoice-10 set",
         Row::Firmware => "The coprocessor dump a chip cartridge runs",
         Row::GcBootMenu => "The IPL boot menu, from the ipl.bin in your GameCube folder",
+        Row::DsFirmware => "A 256 KiB DS firmware file to use instead of the built-in one",
+        Row::DsBios7 => "A 16 KiB DS ARM7 BIOS file to use instead of the built-in one",
+        Row::DsBios9 => "A 4 or 32 KiB DS ARM9 BIOS file to use instead of the built-in one",
+        Row::DsiBios7i => "A 64 KiB DSi ARM7 BIOS file you supply",
+        Row::DsiBios9i => "A 64 KiB DSi ARM9 BIOS file you supply",
+        Row::DsiNand => "The DSi NAND image the console reads",
         Row::PerGame => "Use each game's own settings file",
         Row::FrameTime => "Milliseconds a frame took and frames dropped, on the bar",
         Row::NesFourScore => "Read four pads on the console's two ports",
@@ -281,6 +317,12 @@ fn section(row: Row) -> &'static str {
         | Row::NesHistory => "nes",
         Row::Firmware => "snes",
         Row::GcBootMenu => "gc",
+        Row::DsFirmware
+        | Row::DsBios7
+        | Row::DsBios9
+        | Row::DsiBios7i
+        | Row::DsiBios9i
+        | Row::DsiNand => "ds",
     }
 }
 
@@ -309,16 +351,35 @@ fn system(row: Row) -> Option<SystemKind> {
         | Row::NesHistory => Some(SystemKind::Nes),
         Row::Firmware => Some(SystemKind::Snes),
         Row::GcBootMenu => Some(SystemKind::Gc),
+        Row::DsFirmware
+        | Row::DsBios7
+        | Row::DsBios9
+        | Row::DsiBios7i
+        | Row::DsiBios9i
+        | Row::DsiNand => Some(SystemKind::Nds),
     }
+}
+
+/// Whether the row is one of the DS/DSi image files (`05-ds.md` §4.2, §9.3).
+fn is_ds_file(row: Row) -> bool {
+    matches!(
+        row,
+        Row::DsFirmware
+            | Row::DsBios7
+            | Row::DsBios9
+            | Row::DsiBios7i
+            | Row::DsiBios9i
+            | Row::DsiNand
+    )
 }
 
 /// The systems that see the row: a shared row is on every menu, a system's row only on its own.
 fn systems(row: Row) -> crate::menu::Systems {
     // The 64DD's IPL is set before any disk can open, so its row is offered with no game running:
     // `offered` keeps it to the 64DD and to an empty drawer (see `visible_with`). The GameCube's
-    // boot-menu row is here for the same reason: §2's refusal leaves nothing running, and the row
-    // is the only way back out of it.
-    if row == Row::DdIpl || row == Row::GcBootMenu {
+    // boot-menu row and the DS/DSi file rows are here for the same reason: a refusal leaves
+    // nothing running, and these rows are the only way back out of it without editing config.toml.
+    if row == Row::DdIpl || row == Row::GcBootMenu || is_ds_file(row) {
         return crate::menu::Systems::ALL;
     }
     match system(row) {
@@ -369,15 +430,12 @@ fn offered(
 /// [`visible`], with whether the running game has a Vs. cabinet attached: the eight DIP rows mean
 /// nothing on a plain NES, so they are offered only beside a Vs. board (#112).
 fn visible_with(row: Row, running: Option<SystemKind>, config: &Config, cabinet: bool) -> bool {
-    // §4.2's refusal names the "Firmware" row, and a disk cannot open until it is set, so the row
-    // is offered with no game running. Every other system's drawer still hides it, and a running
-    // N64 game shows it like any N64 row.
-    if row == Row::DdIpl && running.is_none() {
-        return true;
-    }
-    // §2's IPL refusal leaves nothing running, so the boot-menu row is offered with an empty
-    // drawer: without it the way out of the refusal would be a hand-edited `config.toml`.
-    if row == Row::GcBootMenu && running.is_none() {
+    // A refusal that leaves nothing running must still leave a way out in an empty drawer: the
+    // 64DD's IPL (§4.2) names the "Firmware" row, the GameCube's boot menu is §2's only way back,
+    // and the DS/DSi file rows fix a wrong-sized DS file or DSi mode's one-line refusal without
+    // hand-editing `config.toml`. Every other system's drawer still hides them, and a running DS
+    // game shows them like any DS row.
+    if running.is_none() && (row == Row::DdIpl || row == Row::GcBootMenu || is_ds_file(row)) {
         return true;
     }
     if !system(row).is_none_or(|system| running == Some(system)) {
@@ -685,6 +743,7 @@ fn announced(row: Row) -> Option<&'static str> {
         Row::PmBios => Some("the BIOS applies when a game is opened again"),
         Row::DdIpl => Some("the IPL applies when a disk is opened again"),
         Row::GcBootMenu => Some("the boot menu applies when a disc is opened again"),
+        _ if is_ds_file(row) => Some("the DS files apply when the game is opened again"),
         _ => None,
     }
 }
@@ -845,6 +904,27 @@ pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
             if row == Row::BootRomFile {
                 config.set("gb", key(Row::BootRom), "file");
             }
+            true
+        }
+        Row::DsFirmware
+        | Row::DsBios7
+        | Row::DsBios9
+        | Row::DsiBios7i
+        | Row::DsiBios9i
+        | Row::DsiNand => {
+            if !matches!(act, RowAct::Activate) {
+                return false;
+            }
+            let dir = crate::file_pick::start_dir(app.rom());
+            let picked = if row == Row::DsiNand {
+                crate::file_pick::nand_image(&dir)
+            } else {
+                crate::file_pick::boot_rom(&dir)
+            };
+            let Some(path) = picked else {
+                return false;
+            };
+            config.set(section(row), key(row), path.to_string_lossy());
             true
         }
         _ => apply(&mut config, running, row, act),
@@ -1127,5 +1207,45 @@ mod tests {
         assert!(apply(&mut config, gc, Row::GcBootMenu, RowAct::Activate));
         assert_eq!(config.get("gc", "boot_menu"), Some("false"));
         assert_eq!(text(&config, gc, Row::GcBootMenu), "Off");
+    }
+
+    /// `05-ds.md` §4.2, §9.2, §9.3: the DS and DSi image files are rows of the NDS drawer that
+    /// write the `[ds]` keys the loader reads. They are reachable with nothing running so a
+    /// refusal (a wrong-sized DS file, or DSi mode's one-line refusal) can be fixed in the drawer,
+    /// and no other system's drawer shows them.
+    #[test]
+    fn the_ds_file_rows_are_the_nds_systems_and_write_the_ds_section() {
+        let mut config = Config::new();
+        let nds = Some(SystemKind::Nds);
+        for (row, word, shown) in [
+            (Row::DsFirmware, "firmware", "DS firmware"),
+            (Row::DsBios7, "bios7", "DS ARM7 BIOS"),
+            (Row::DsBios9, "bios9", "DS ARM9 BIOS"),
+            (Row::DsiBios7i, "bios7i", "DSi BIOS7i"),
+            (Row::DsiBios9i, "bios9i", "DSi BIOS9i"),
+            (Row::DsiNand, "nand", "DSi NAND"),
+        ] {
+            assert_eq!(section(row), "ds", "{row:?}");
+            assert_eq!(key(row), word, "{row:?}");
+            assert_eq!(label(row), shown, "{row:?}");
+            assert!(visible(row, nds, &config), "{row:?} shows on the NDS");
+            assert!(
+                visible(row, None, &config),
+                "{row:?} stays reachable with nothing running"
+            );
+            assert!(
+                !visible(row, Some(SystemKind::Gb), &config),
+                "{row:?} stays out of another system's drawer"
+            );
+            assert_eq!(text(&config, nds, row), "(none)");
+            config.set("ds", word, "files/picked.img");
+            assert_eq!(text(&config, nds, row), "picked.img");
+            assert_eq!(
+                announced(row),
+                Some("the DS files apply when the game is opened again"),
+                "{row:?}"
+            );
+            config.set("ds", word, "");
+        }
     }
 }
