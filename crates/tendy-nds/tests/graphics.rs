@@ -803,3 +803,74 @@ fn dispcnt_bit_3_puts_the_3d_layer_on_engine_a_bg0() {
         "BG0 is a text background without bit 3"
     );
 }
+
+/// Builds a small 3D frame: the same hand-computed triangle as above, moved and recoloured by
+/// `step` so each frame differs in both the published geometry and the pixels the rasterizer
+/// draws from it.
+fn push_3d_scene(machine: &mut Nds, step: u32) {
+    let bus = machine.bus();
+    bus.set_side(Side::Arm9);
+    let x0 = -0x800 + (step as i32) * 0x100;
+    let y0 = 0x1000 - (step as i32) * 0x100;
+    let color = 0x7FFF - step * 0x0421;
+    geometry(bus, 0x10, &[0]); // MTX_MODE: projection
+    geometry(bus, 0x16, &WIDE); // MTX_LOAD_4x4
+    geometry(bus, 0x20, &[color]); // VTX_COLOR
+    geometry(bus, 0x29, &[0x001F_00C0]); // POLYGON_ATTR
+    geometry(bus, 0x40, &[0]); // BEGIN_VTXS: triangles
+    for (x, y) in [(x0, y0), (x0 + 0xFF0, y0), (x0, y0 - 0x1800)] {
+        let low = (x as u32) & 0xFFFF | ((y as u32) & 0xFFFF) << 16;
+        geometry(bus, 0x23, &[low, 0]); // VTX_16
+    }
+    geometry(bus, 0x50, &[0]); // SWAP_BUFFERS
+}
+
+/// A restored 3D state replays exactly: the saved state holds the geometry engine's working and
+/// published lists (the raster buffers are not in the state; `Raster::load_state` marks them
+/// dirty and the next frame redraws every line from the published lists). Feeding the same
+/// frames after a load must give the same pixels for each frame and the same state at the end,
+/// byte for byte.
+#[test]
+fn a_restored_3d_state_replays_identical_frames() {
+    let mut machine = Nds::new(image(&[SPIN], &[SPIN])).unwrap();
+    {
+        let bus = machine.bus();
+        bus.set_side(Side::Arm9);
+        bus.write32(DISPCNT_A, MODE1_BG0_3D);
+        bus.write16(POWCNT1, SCREENS_ON_A_TOP);
+    }
+    for step in 0..4 {
+        push_3d_scene(&mut machine, step);
+        machine.run_frame();
+    }
+    let saved = machine.save_state();
+
+    let mut live_frames = Vec::new();
+    for step in 4..10 {
+        push_3d_scene(&mut machine, step);
+        machine.run_frame();
+        let pixels = machine.frame().rgba.to_vec();
+        live_frames.push(pixels);
+    }
+    let live_end = machine.save_state();
+    assert!(
+        live_frames.first() != live_frames.last(),
+        "the scene changes over the replay window"
+    );
+
+    machine.load_state(&saved).unwrap();
+    for (i, step) in (4..10).enumerate() {
+        push_3d_scene(&mut machine, step);
+        machine.run_frame();
+        let pixels = machine.frame().rgba.to_vec();
+        assert_eq!(
+            pixels, live_frames[i],
+            "restored frame {i} differs from uninterrupted play"
+        );
+    }
+    assert_eq!(
+        machine.save_state(),
+        live_end,
+        "the state after the replay is byte-identical"
+    );
+}

@@ -634,8 +634,9 @@ impl Cpu {
     ///
     /// The condition in bits 31-28 was already honoured by the caller (ARM ARM, *The condition
     /// field*: almost all ARM instructions, coprocessor instructions included, are conditional;
-    /// only cond=1111 is the unconditional space, which never reaches here). Bits 27-24 = 1110
-    /// with bit 4 set select `MCR`/`MRC` (ARM ARM, *MCR*/*MRC* instruction encodings).
+    /// only cond=1111 is the unconditional space, which reaches here as `MCR2`/`MRC2` — ARM ARM,
+    /// *Unconditional instruction extension space*, Table A3-7). Bits 27-24 = 1110 with bit 4 set
+    /// select `MCR`/`MRC` (ARM ARM, *MCR*/*MRC* instruction encodings).
     pub fn coprocessor(&mut self, op: u32) -> u32 {
         let cp = (op >> 8) & 0xF;
         let is_mcr_mrc = (op >> 24) & 0xF == 0xE && op & 0x10 != 0;

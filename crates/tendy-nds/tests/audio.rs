@@ -257,9 +257,16 @@ fn the_capture_unit_writes_the_mixer_into_main_ram() {
 fn the_microphone_level_reaches_the_codecs_sixth_channel() {
     // Level 200 is the ADC's eight-bit reading in the top of twelve bits: 200 << 4 = 3,200. The
     // codec sends those twelve bits MSB first, so 3,200 >> 5 = 100 (0x64) and (3,200 << 3) & 0xFF
-    // = 0x00.
+    // = 0x00. GBATEK: the PMIC microphone amplifier is off after power-up (register 2 bit 0), so
+    // the reading is silence until a title enables it at gain 20 (register 3 bits 0-1 = 0).
     let mut nds = machine();
     nds.set_microphone(200);
+    assert_eq!(
+        microphone_sample(&mut nds),
+        0,
+        "amplifier off after power-up"
+    );
+    pmic_write(&mut nds, 0x02, 0x01);
 
     // Device 2, then the channel-6 command and two clocks.
     write16(&mut nds, 0x1C0, 0x8000 | 0x0800 | 2 << 8);
@@ -273,10 +280,16 @@ fn the_microphone_level_reaches_the_codecs_sixth_channel() {
 
     // Silence is a zero reading.
     nds.set_microphone(0);
-    write8(&mut nds, 0x1C2, 0x60);
-    write8(&mut nds, 0x1C2, 0);
-    nds.bus().set_side(Side::Arm7);
-    assert_eq!(nds.bus().read8(IO + 0x1C2), 0);
+    assert_eq!(microphone_sample(&mut nds), 0);
+}
+
+/// Write one PMIC register through device 0 (GBATEK, *DS Power Management Device*): the index
+/// byte with bit 7 clear, then the value; the second byte is the last of the transfer.
+fn pmic_write(nds: &mut Nds, register: u8, value: u8) {
+    write16(nds, 0x1C0, 0x8000 | 0x0800); // device 0, chip select held
+    write8(nds, 0x1C2, register);
+    write16(nds, 0x1C0, 0x8000); // device 0, release after this byte
+    write8(nds, 0x1C2, value);
 }
 
 /// Clock one fresh channel-6 conversion through the SPI registers and return its 12-bit value.
@@ -294,14 +307,25 @@ fn microphone_sample(nds: &mut Nds) -> u16 {
     write8(nds, 0x1C2, 0);
     nds.bus().set_side(Side::Arm7);
     let low = nds.bus().read8(IO + 0x1C2);
+    // Release the held chip select so the next transfer starts with a clean byte counter.
+    write16(nds, 0x1C0, 0x8000 | 2 << 8);
+    write8(nds, 0x1C2, 0);
     u16::from(high) << 5 | u16::from(low) >> 3
 }
 
 #[test]
 fn every_cpu_transfer_returns_the_last_microphone_sample() {
     // The front end feeds set_microphone once per frame (05 §7); the codec holds that level
-    // until the next frame, so a conversion in any frame returns the last-fed sample.
+    // until the next frame, so a conversion in any frame returns the last-fed sample. GBATEK:
+    // the PMIC microphone amplifier is off after power-up (register 2 bit 0), so enable it first.
     let mut nds = machine();
+    nds.set_microphone(200);
+    assert_eq!(
+        microphone_sample(&mut nds),
+        0,
+        "amplifier off after power-up"
+    );
+    pmic_write(&mut nds, 0x02, 0x01); // amplifier enable, gain 20
     for level in [0u8, 1, 0x40, 200, 0xFF, 0x80, 0] {
         nds.set_microphone(level);
         assert_eq!(
@@ -310,6 +334,15 @@ fn every_cpu_transfer_returns_the_last_microphone_sample() {
             "level {level}"
         );
     }
+    // Register 3 gains are 20/40/80/160 -> relative x1/x2/x4/x8 on the fed level, saturating.
+    nds.set_microphone(100);
+    pmic_write(&mut nds, 0x03, 0x01);
+    assert_eq!(microphone_sample(&mut nds), 200 << 4);
+    pmic_write(&mut nds, 0x03, 0x03);
+    assert_eq!(microphone_sample(&mut nds), 255 << 4);
+    // Disabling the amplifier returns channel 6 to silence.
+    pmic_write(&mut nds, 0x02, 0x00);
+    assert_eq!(microphone_sample(&mut nds), 0);
 }
 
 #[test]

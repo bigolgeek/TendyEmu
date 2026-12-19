@@ -345,33 +345,92 @@ fn the_data_tcm_answers_instead_of_the_bus() {
 
 #[test]
 fn the_instruction_tcm_is_fetched_through() {
-    // ITCM at $01000000, 32 KiB (n=6), control bit 18.
+    // ITCM fixed at base $00000000 on the NDS (GBATEK, *DS Memory Control - Cache and TCM*:
+    // "ITCM 32K, base=00000000h (fixed, not move-able)"), 32 KiB (n=6), control bit 18. The
+    // driver runs from $9000 so its own fetches stay outside the ITCM window.
     let mut bus = Ram::new();
-    bus.write32(0x1000, 0xEE09_0F31); // MCR p15,0,r0,c9,c1,1 — the ITCM's base and size
-    bus.write32(0x1004, 0xEE01_0F10);
+    bus.write32(0x9000, 0xEE09_0F31); // MCR p15,0,r0,c9,c1,1 — the ITCM's base and size
+    bus.write32(0x9004, 0xEE01_0F10);
+    bus.write32(0x9008, 0xEE19_1F31); // MRC p15,0,r1,c9,c1,1 — read it back
     let mut cpu = Cpu::arm946e();
-    cpu.r[15] = 0x1000;
-    cpu.r[0] = 0x0100_000C;
+    cpu.r[15] = 0x9000;
+    cpu.r[0] = 0x0100_000C; // non-zero base bits are ignored; n=6
     cpu.step(&mut bus);
     cpu.r[0] = 0x0005_0078 | (1 << 18);
     cpu.step(&mut bus);
     {
         let cp15 = cpu.cp15.as_ref().expect("an ARM9 has CP15");
+        assert_eq!(cp15.itcm_base, 0, "the NDS ITCM base is fixed at zero");
         assert_eq!(cp15.itcm_size, 32 * 1024, "32 KiB, n=6");
         assert!(cp15.itcm_enabled(), "control bit 18 enables the ITCM");
     }
-    // `mov r0, #7` at the TCM base: the core fetches it from the TCM, not from flat RAM.
-    cpu.store32(&mut bus, 0x0100_0000, 0xE3A0_0007);
-    cpu.store32(&mut bus, 0x0100_0004, 0xEAFF_FFFE); // `b .`
+    cpu.step(&mut bus);
     assert_eq!(
-        bus.read32(0x0100_0000),
+        cpu.r[1], 0x0000_000C,
+        "C9,C1,1 reads back base zero and n=6"
+    );
+    // `mov r0, #7` at offset $100: the core fetches it from the TCM, not from flat RAM.
+    cpu.store32(&mut bus, 0x0000_0100, 0xE3A0_0007);
+    cpu.store32(&mut bus, 0x0000_0104, 0xEAFF_FFFE); // `b .`
+    assert_eq!(
+        bus.read32(0x0000_0100),
         0,
         "the code went into the TCM, not the bus"
     );
-    cpu.r[15] = 0x0100_0000;
+    cpu.r[15] = 0x0000_0100;
     cpu.step(&mut bus);
     assert_eq!(cpu.r[0], 7, "the instruction came out of the ITCM");
-    assert_eq!(cpu.r[15], 0x0100_0004);
+    assert_eq!(cpu.r[15], 0x0000_0104);
+}
+
+#[test]
+fn cp15_itcm_base_is_fixed_at_zero() {
+    // GBATEK, *ARM CP15 Tightly Coupled Memory (TCM)*: "The ITCM region base may be fixed
+    // (read-only), for example, on the NDS, ITCM base is always 00000000h, nethertheless the
+    // virtual size may be changed (allowing to mirror ITCM to higher addresses)."
+    let mut bus = Ram::new();
+    // The driver runs from $9000, outside the ITCM window the first write opens.
+    bus.write32(0x9000, cp15_op(0xE, false, 0, 9, 1, 1)); // MCR p15,0,r0,c9,c1,1
+    bus.write32(0x9004, cp15_op(0xE, true, 1, 9, 1, 1)); // MRC p15,0,r1,c9,c1,1
+    let mut cpu = Cpu::arm946e();
+    cpu.r[15] = 0x9000;
+    cpu.r[0] = 0xFFFF_F00C; // every base bit set, n=6 (32 KiB)
+    cpu.step(&mut bus);
+    {
+        let cp15 = cpu.cp15.as_ref().expect("an ARM9 has CP15");
+        assert_eq!(cp15.itcm_base, 0, "the ITCM base ignores writes");
+        assert_eq!(cp15.itcm_size, 32 * 1024, "the virtual size still took");
+    }
+    cpu.step(&mut bus);
+    assert_eq!(
+        cpu.r[1], 0x0000_000C,
+        "C9,C1,1 reads base zero with the size field kept"
+    );
+    // A virtual size larger than the 32 KiB physical TCM mirrors it at the physical size:
+    // "bigger sizes (TCM area is then filled with mirrors of physical TCM)". n=10 is 512 KiB.
+    {
+        let cp15 = cpu.cp15.as_mut().expect("an ARM9 has CP15");
+        cp15.write(0, 9, 1, 1, 0x0000_0014);
+        cp15.write(0, 1, 0, 0, 0x0005_0078 | (1 << 18));
+        // A state blob from before the fix could carry a value in the dead base slot; the
+        // read-back and the mapping must ignore it.
+        cp15.itcm_base = 0x0100_0000;
+    }
+    assert_eq!(
+        cpu.cp15
+            .as_ref()
+            .expect("an ARM9 has CP15")
+            .read(0, 9, 1, 1),
+        0x0000_0014,
+        "C9,C1,1 reads base zero even when the state slot holds one"
+    );
+    cpu.store32(&mut bus, 0x0004_0004, 0x1122_3344);
+    assert_eq!(
+        cpu.load32(&mut bus, 0x0000_0004),
+        0x1122_3344,
+        "address $40004 mirrors physical ITCM offset 4"
+    );
+    assert_eq!(bus.read32(0x0004_0004), 0, "the bus never saw the store");
 }
 
 #[test]
@@ -652,6 +711,88 @@ fn cp15_tcm_and_control_registers_read_zero_at_reset() {
     let (mut cpu, mut bus) = arm9_at(cp15_op(0xE, true, 0, 1, 0, 0));
     cpu.step(&mut bus);
     assert_eq!(cpu.r[0], 0x0005_0078, "control register reset value");
+}
+
+#[test]
+fn cp15_mcr2_and_mrc2_run_unconditionally() {
+    // ARM ARM, *Unconditional instruction extension space* (Table A3-7): in ARMv5 and above
+    // `opcode[31:28] == 0b1111` is the unconditional space, with `MCR2 1110xxx0` and
+    // `MRC2 1110xxx1`. *MCR2*/*MRC2*: "Causes the condition field of the instruction to be set
+    // to 0b1111 ... The resulting instructions can only be executed unconditionally."
+    let mut bus = Ram::new();
+    bus.write32(0x1000, cp15_op(0xF, false, 0, 9, 0, 0)); // MCR2 p15,0,r0,c9,c0,0
+    bus.write32(0x1004, cp15_op(0xF, true, 1, 9, 0, 0)); // MRC2 p15,0,r1,c9,c0,0
+    // MRC2 Rd=R15 still uses the MRC result form: the top nibble goes to NZCV (ARM ARM,
+    // *MRC2*: "If R15 is specified for <Rd>, the condition code flags are updated instead of a
+    // general-purpose register").
+    bus.write32(0x1008, cp15_op(0xF, true, 15, 13, 0, 1)); // MRC2 p15,0,r15,c13,c0,1
+    let mut cpu = Cpu::arm946e();
+    cpu.r[15] = 0x1000;
+    cpu.r[0] = 0xCAFE_F00D;
+    cpu.cpsr |= FLAG_N | FLAG_Z | FLAG_C | FLAG_V;
+    cpu.step(&mut bus);
+    assert_eq!(
+        cpu.cp15.as_ref().expect("an ARM9 has CP15").dcache_lockdown,
+        0xCAFE_F00D,
+        "MCR2 wrote CP15 with every flag set"
+    );
+    assert_eq!(
+        cpu.cpsr & (FLAG_N | FLAG_Z | FLAG_C | FLAG_V),
+        FLAG_N | FLAG_Z | FLAG_C | FLAG_V,
+        "MCR2 did not touch the condition flags"
+    );
+    cpu.r[1] = 0;
+    cpu.step(&mut bus);
+    assert_eq!(cpu.r[1], 0xCAFE_F00D, "MRC2 read CP15 back");
+    assert_eq!(
+        cpu.cpsr & (FLAG_N | FLAG_Z | FLAG_C | FLAG_V),
+        FLAG_N | FLAG_Z | FLAG_C | FLAG_V,
+        "MRC2 to a general register did not touch the condition flags"
+    );
+    cpu.cp15.as_mut().expect("an ARM9 has CP15").trace_pid = 0xA000_0000;
+    cpu.cpsr &= !(FLAG_N | FLAG_Z | FLAG_C | FLAG_V);
+    cpu.step(&mut bus);
+    assert_eq!(
+        cpu.cpsr & (FLAG_N | FLAG_Z | FLAG_C | FLAG_V),
+        FLAG_N | FLAG_C,
+        "MRC2 to R15 takes the MRC flag form"
+    );
+    assert_eq!(cpu.r[15], 0x100C, "R15 advances, it is not loaded");
+}
+
+#[test]
+fn unconditional_coprocessor_space_stays_undefined_otherwise() {
+    // ARM ARM, Table A3-7 also lists CDP2, LDC2, STC2, MCRR2 and MRRC2 in the cond=1111
+    // space; this core has only CP15 MCR2/MRC2, so the rest (and cp != 15) trap Undefined.
+    for (name, op) in [
+        (
+            "cp=14 MRC2",
+            cp15_op(0xF, true, 1, 0, 0, 0) & !(0xF << 8) | (14 << 8),
+        ),
+        (
+            "CDP2 (bit 4 clear)",
+            cp15_op(0xF, false, 0, 0, 0, 0) & !0x10,
+        ),
+        ("LDC2/STC2 space", 0xFC00_0F10),
+    ] {
+        let (mut cpu, mut bus) = arm9_at(op);
+        cpu.step(&mut bus);
+        assert_eq!(cpu.mode(), MODE_UND, "{name}: Undefined mode");
+        assert_eq!(cpu.r[15], VECTOR_UND, "{name}: the Undefined vector");
+        assert_eq!(cpu.r[14], 0x1004, "{name}: the next instruction");
+    }
+    // ARMv5 only: an ARM7TDMI has no unconditional coprocessor space.
+    let mut bus = Ram::new();
+    bus.write32(0x1000, cp15_op(0xF, true, 1, 9, 0, 0));
+    let mut cpu = Cpu::new();
+    cpu.r[15] = 0x1000;
+    cpu.step(&mut bus);
+    assert_eq!(
+        cpu.mode(),
+        MODE_UND,
+        "cond=1111 coprocessor space is v5 only"
+    );
+    assert_eq!(cpu.r[15], VECTOR_UND);
 }
 
 #[test]

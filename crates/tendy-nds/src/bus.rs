@@ -74,6 +74,10 @@ pub const FIFO_RECV: u32 = 0x0410_0000;
 pub const WIFI_BASE: u32 = 0x0480_0000;
 /// How much Wifi RAM there is.
 pub const WIFI_RAM_BYTES: usize = 8 * 1024;
+/// ARM7 cycles between tick-driven RTC polls while `RCNT` is armed: about 1/64 s at 33.513982 MHz,
+/// far finer than the one-second minute edge the poll exists to notice. Command writes and status
+/// or RCNT reads still poll immediately.
+pub const RTC_POLL_CYCLES: u32 = 523_656;
 
 /// Where `addr` lands in the Wifi RAM, or `None` for the ports and the unused rest of the window.
 fn wifi_ram_index(addr: u32) -> Option<usize> {
@@ -211,8 +215,15 @@ pub struct Bus {
     /// instruction, and about half of this machine's instructions are an odd number of cycles.
     /// Both count at the ARM7's 33.513982 MHz, so they share the one carried bit.
     half_odd: u32,
+    /// ARM7 cycles accumulated toward the next tick-driven RTC poll (`RTC_POLL_CYCLES`).
+    rtc_poll_cycles: u32,
     /// True while a DMA transfer is walking, so a transfer that programs another cannot recurse.
     dma_active: bool,
+    /// A geometry-FIFO DMA channel paused because the FIFO filled mid-burst. Transient while the
+    /// machine is frozen, like the GPU's held command words.
+    dma_blocked: Option<(Side, usize)>,
+    /// DMA timing triggers that arrived while the bus was frozen on a full geometry FIFO.
+    deferred_dma: [[bool; 8]; 2],
     /// `Some` in DSi mode: the two BIOS images, the DSi register page and the AES unit. `None` is
     /// a DS, which pays one predictable test for the field and nothing else.
     dsi: Option<Box<Dsi>>,
@@ -264,7 +275,10 @@ impl Bus {
             halt_request: false,
             cycles: 0,
             half_odd: 0,
+            rtc_poll_cycles: 0,
             dma_active: false,
+            dma_blocked: None,
+            deferred_dma: [[false; 8]; 2],
             dsi: None,
         }
     }
@@ -380,6 +394,15 @@ impl Bus {
         }
     }
 
+    /// Raise the ARM7's `SERIAL` request (bit 7) for an RTC `/INT` high-to-low edge on the SIO
+    /// SI line, when `RCNT` has general-purpose mode and its SI interrupt enabled (GBATEK,
+    /// *DS Real Time Clock* / *4000134h - RCNT*: RCNT=8144h, high-to-low SI transitions).
+    fn service_rtc_irq(&mut self) {
+        if self.rtc.take_serial_irq() {
+            self.raise(Side::Arm7, irq::SERIAL);
+        }
+    }
+
     /// The clock chip, whose time comes from the host.
     pub fn rtc_mut(&mut self) -> &mut Rtc {
         &mut self.rtc
@@ -454,6 +477,45 @@ impl Bus {
 
     pub fn gpu_mut(&mut self) -> &mut Gpu {
         &mut self.gpu
+    }
+
+    /// True while the geometry FIFO's full back-pressure holds the machine: a command word waits
+    /// for room, or a DMA paused mid-burst. GBATEK, *DS 3D Geometry Commands*: "If the FIFO is
+    /// full, then a wait is generated until data is removed from the FIFO, ie. the STR opcode gets
+    /// freezed, during the wait, the bus cannot be used even by DMA, interrupts, or by the NDS7
+    /// CPU."
+    pub fn gxfifo_stalled(&self) -> bool {
+        self.gpu.geometry_stalled() || self.dma_blocked.is_some()
+    }
+
+    /// Commit held geometry words and resume a paused geometry DMA as the FIFO makes room.
+    /// Returns true while the stall still holds.
+    pub fn gxfifo_service(&mut self) -> bool {
+        self.gpu.geometry_service();
+        if !self.gpu.geometry_stalled()
+            && let Some((side, channel)) = self.dma_blocked.take()
+        {
+            self.run_dma(side, channel);
+        }
+        self.gxfifo_stalled()
+    }
+
+    /// Start any DMA timing triggers that arrived while the bus was frozen.
+    pub fn flush_deferred_dma(&mut self) {
+        if self.gxfifo_stalled() {
+            return;
+        }
+        for side in Side::BOTH {
+            for mode in 0..self.deferred_dma[side.index()].len() {
+                if self.deferred_dma[side.index()][mode] {
+                    self.deferred_dma[side.index()][mode] = false;
+                    self.trigger_dma(side, mode as u32);
+                    if self.gxfifo_stalled() {
+                        return;
+                    }
+                }
+            }
+        }
     }
 
     /// The map the next access runs in.
@@ -810,6 +872,10 @@ impl Bus {
             if offset == spi::SPIDATA {
                 return Some(self.spi.read_data());
             }
+            if (rtc::RCNT..rtc::RCNT + 2).contains(&offset) {
+                let shift = 8 * (offset - rtc::RCNT);
+                return Some((self.rtc.read_cnt() >> shift) as u8);
+            }
             if offset == rtc::RTC {
                 return Some(self.rtc.read());
             }
@@ -878,6 +944,17 @@ impl Bus {
             }
             return true;
         }
+        // `RCNT` is the ARM7's SIO control register at `$04000134`; the RTC's `/INT` is wired to
+        // its SI pin (GBATEK, *4000134h - RCNT*). Byte lanes merge into the one 16-bit register.
+        if self.side == Side::Arm7 && (rtc::RCNT..rtc::RCNT + 2).contains(&offset) {
+            if width == 1 {
+                self.rtc.write_cnt_byte(offset & 1 != 0, value as u8);
+            } else {
+                self.rtc.write_cnt(value as u16);
+            }
+            self.service_rtc_irq();
+            return true;
+        }
         match (offset, width) {
             (cart::AUXSPICNT, 2) => self.cart.write_aux_spi_cnt(cpu, value as u16),
             (cart::AUXSPIDATA, 1) => self.cart.write_aux_spi_data(cpu, value as u8),
@@ -896,7 +973,10 @@ impl Bus {
                     self.raise(self.side, irq);
                 }
             }
-            (rtc::RTC, 1) if self.side == Side::Arm7 => self.rtc.write(value as u8),
+            (rtc::RTC, 1) if self.side == Side::Arm7 => {
+                self.rtc.write(value as u8);
+                self.service_rtc_irq();
+            }
             // GBATEK, *DS Video Capture and Main Memory Display Mode*: main memory display feeds
             // "DISP_MMEM_FIFO (4 words = 8 pixels at once, 32bit data width)" on the ARM9. Only
             // 32-bit stores push pixels; 8/16-bit writes do not, and reads return generic storage.
@@ -1172,6 +1252,23 @@ impl Bus {
         if flags != 0 {
             self.raise(side, flags);
         }
+        // With `RCNT` armed, poll the RTC's alarm comparison and SI line so a host-clock minute
+        // boundary reaches IF between RTC register reads. The poll reads the host clock, so it is
+        // throttled to once per `RTC_POLL_CYCLES` (~1/64 s) of ARM7 time rather than every tick;
+        // command writes, status reads and RCNT stores still poll immediately. Disarming resets
+        // the accumulator so the next arming starts a fresh interval.
+        if side == Side::Arm7 {
+            if self.rtc.si_irq_enabled() {
+                self.rtc_poll_cycles = self.rtc_poll_cycles.saturating_add(cpu_cycles);
+                if self.rtc_poll_cycles >= RTC_POLL_CYCLES {
+                    self.rtc_poll_cycles %= RTC_POLL_CYCLES;
+                    self.rtc.poll();
+                    self.service_rtc_irq();
+                }
+            } else {
+                self.rtc_poll_cycles = 0;
+            }
+        }
         let requests = self.cart.tick(side.index(), cpu_cycles);
         self.apply(side, requests);
     }
@@ -1206,8 +1303,15 @@ impl Bus {
         self.cycles
     }
 
-    /// Start every enabled channel of `side` whose start timing is `mode`.
+    /// Start every enabled channel of `side` whose start timing is `mode`. A trigger that arrives
+    /// while the bus is frozen on a full geometry FIFO is held for [`Bus::flush_deferred_dma`].
     pub fn trigger_dma(&mut self, side: Side, mode: u32) {
+        if self.gxfifo_stalled() {
+            if let Some(slot) = self.deferred_dma[side.index()].get_mut(mode as usize) {
+                *slot = true;
+            }
+            return;
+        }
         for channel in 0..dma::CHANNELS {
             let cnt = self.page_u32(side, dma::BASE + channel * dma::STRIDE + dma::CNT);
             if dma::enabled(cnt) && dma::mode(cnt) == mode {
@@ -1270,11 +1374,23 @@ impl Bus {
             } else {
                 state.remaining
             };
+            let mut moved = 0;
             for _ in 0..burst {
                 let value = match unit {
                     4 => self.read32(state.src),
                     _ => u32::from(self.read16(state.src)),
                 };
+                // GBATEK, *DS 3D Geometry Commands*, "GXFIFO Access via DMA": the 112-word burst
+                // pauses while the FIFO is full. Stop before the word that does not fit; the
+                // channel keeps its place and resumes when the engine removes entries.
+                if unit == 4 && side == Side::Arm9 && state.dst >> 24 == 0x04 {
+                    let offset = (state.dst & IO_MASK) as usize;
+                    if let Some(needed) = self.gpu.geometry_entries(offset, value)
+                        && !self.gpu.geometry_has_room(needed)
+                    {
+                        break;
+                    }
+                }
                 match unit {
                     4 => self.write32(state.dst, value),
                     _ => self.write16(state.dst, value as u16),
@@ -1289,8 +1405,16 @@ impl Bus {
                     2 => state.dst,
                     _ => state.dst.wrapping_add(unit),
                 };
+                moved += 1;
             }
-            state.remaining -= burst;
+            state.remaining -= moved;
+            if moved < burst {
+                self.dma[side.index()].ch[channel] = state;
+                self.dma_blocked = Some((side, channel));
+                self.side = saved;
+                self.dma_active = false;
+                return;
+            }
 
             if state.remaining > 0 {
                 // Only a geometry-FIFO channel stops part way. The rest waits for the next
@@ -1454,6 +1578,11 @@ impl Bus {
         let mut cnt = [0u8; 10];
         cnt.copy_from_slice(&self.page(Side::Arm9)[0x240..0x24A]);
         self.gpu.sync_vram_cnt(&cnt);
+        // A paused geometry-DMA burst and deferred timing triggers are transient stall state,
+        // not in the saved layout: a loaded machine starts with no paused channel or held
+        // trigger, so the previous machine's stall cannot leak into it.
+        self.dma_blocked = None;
+        self.deferred_dma = [[false; 8]; 2];
         Some(start + DEVICE_BLOCK_LEN)
     }
 }

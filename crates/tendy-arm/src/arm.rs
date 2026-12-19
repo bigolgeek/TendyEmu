@@ -48,6 +48,14 @@ impl Cpu {
                 if op & 0x0FF0_F000 == 0x0550_F000 || op & 0x0FF0_F000 == 0x05D0_F000 {
                     return 1;
                 }
+                // `MCR2`/`MRC2`: cond=1111 with bits 27-24 = 1110 (ARM ARM, *Unconditional
+                // instruction extension space*, Table A3-7: `MCR2 1110xxx0`, `MRC2 1110xxx1`;
+                // *MCR2*/*MRC2*: "the resulting instructions can only be executed
+                // unconditionally"). Only CP15 MCR2/MRC2 is implemented; `coprocessor` traps
+                // CDP2 and every other coprocessor as Undefined.
+                if (op >> 24) & 0xF == 0xE {
+                    return self.coprocessor(op);
+                }
             }
             if (op >> 24) & 0xF == 0xF {
                 return self.software_interrupt(op & 0x00FF_FFFF, bus);

@@ -319,6 +319,9 @@ impl Nds {
     /// the events a scanline boundary carries. Returns the ARM9 cycles the step used.
     fn step_instruction(&mut self) -> u32 {
         self.bus.set_side(Side::Arm9);
+        if self.bus.gxfifo_stalled() {
+            return self.step_gxfifo_stall();
+        }
         let mut arm9 = self.cpu9.step(&mut self.bus);
         // A halted core charges one cycle a step (GBATEK, *BIOS Halt Functions*: it stays
         // stopped until an enabled interrupt). Left at that, a sleeping ARM9 would need a step
@@ -369,9 +372,11 @@ impl Nds {
         // The ARM7 runs the same wall clock at half the rate. The odd half is carried to the next
         // instruction rather than dropped, so over any mix the ARM7 gets exactly half the ARM9's
         // cycles (GBATEK, *DS Timers*: both timers count at the ARM7's 33.513982 MHz). Its
-        // instructions are whole steps of one to three cycles, so the couple of cycles a step
-        // overruns the clock by are debited from the next step rather than run again (a halt
-        // drops any debt left, below).
+        // instructions are whole steps (usually 1-3 cycles; more for block transfers and interrupt
+        // entry), so any cycles a step overruns the clock by are debited from the next steps
+        // rather than run again. Both odd carries (`arm7_odd` and `Bus::half_odd`) persist across
+        // scanlines, frames and the even 64-cycle HALT_SLICE; only reset and state load zero them.
+        // The ARM7's credit is a signed debt, not an odd bit: a halt also clears it (below).
         self.bus.set_side(Side::Arm7);
         let total = arm9 + self.arm7_odd;
         self.arm7_odd = total & 1;
@@ -394,6 +399,48 @@ impl Nds {
             self.bus.tick(Side::Arm7, due);
         }
 
+        self.line_cycles += arm9;
+        while self.line_cycles >= ARM9_CYCLES_PER_LINE {
+            self.line_cycles -= ARM9_CYCLES_PER_LINE;
+            self.next_line();
+        }
+        arm9
+    }
+
+    /// A step taken while the geometry FIFO's full back-pressure holds the machine. GBATEK, *DS 3D
+    /// Geometry Commands*: "If the FIFO is full, then a wait is generated until data is removed
+    /// from the FIFO, ie. the STR opcode gets freezed, during the wait, the bus cannot be used
+    /// even by DMA, interrupts, or by the NDS7 CPU." Neither CPU runs and the bus is not ticked;
+    /// one queued command runs at its documented cost (33.51MHz units, doubled for the 67.03MHz
+    /// ARM9) when the engine is not halted on `SWAP_BUFFERS`, and otherwise a short slice passes
+    /// so scanlines and V-Blank can release the swap. Line events still advance; DMA starts they
+    /// raise are held in the bus until the stall clears.
+    fn step_gxfifo_stall(&mut self) -> u32 {
+        let arm9 = match self.bus.gpu_mut().geometry_run_timed() {
+            0 => HALT_SLICE,
+            spent => spent,
+        };
+        // `GXSTAT`'s count and flags and its IRQ condition are levels: refresh after the command
+        // that just ran so bits 16-24 and the interrupt request stay current while the stall
+        // drains, and again after any held word or paused DMA moves.
+        let geometry = self.bus.gpu_mut().geometry_refresh();
+        if geometry.irq {
+            self.bus.raise(Side::Arm9, irq::GEOMETRY);
+        }
+        if geometry.dma {
+            self.bus.trigger_dma(Side::Arm9, 7);
+        }
+        if !self.bus.gxfifo_service() {
+            self.bus.flush_deferred_dma();
+        }
+        let geometry = self.bus.gpu_mut().geometry_refresh();
+        if geometry.irq {
+            self.bus.raise(Side::Arm9, irq::GEOMETRY);
+        }
+        if geometry.dma {
+            self.bus.trigger_dma(Side::Arm9, 7);
+        }
+        self.bus.gpu_mut().geometry_polled();
         self.line_cycles += arm9;
         while self.line_cycles >= ARM9_CYCLES_PER_LINE {
             self.line_cycles -= ARM9_CYCLES_PER_LINE;
