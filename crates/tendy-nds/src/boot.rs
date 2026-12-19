@@ -244,6 +244,12 @@ impl Nds {
         // with the ARM7 (`WRAMCNT = 3`). Retail ARM7 start-up code relocates itself to the
         // `$037F8000` mirror of it (GBATEK "Shared-RAM"); with split 0 that lands on its own stack.
         bus.set_wramcnt(3);
+        // The firmware also leaves `POWCNT1` with the LCDs and both engines enabled and Engine A
+        // on the upper screen (GBATEK, *DS Video*: bit 0 both LCDs, bit 1 2D Engine A, bit 2 3D
+        // rendering, bit 3 3D geometry, bit 9 2D Engine B, bit 15 Engine A on top = `820Fh`).
+        // Titles read-modify-write the register preserving those bits; power-on's zero would
+        // keep their LCDs and engine enables clear.
+        bus.gpu_mut().set_pow_cnt1(0x820F);
 
         let mut cpu9 = Cpu::arm946e();
         cpu9.r[15] = header.arm9().entry & !1;
