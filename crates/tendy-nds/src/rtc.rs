@@ -202,7 +202,7 @@ impl Rtc {
                 // line. Status 2 changes the mode/compare enables themselves; they are
                 // evaluated at the next poll (RTC read or bus tick), not in the middle of an
                 // alarm setup that writes mode before its registers.
-                if self.bits >= 16 && self.bits % 8 == 0 && (self.command >> 1) & 7 != 1 {
+                if self.bits >= 16 && self.bits.is_multiple_of(8) && (self.command >> 1) & 7 != 1 {
                     self.poll();
                 }
             }
