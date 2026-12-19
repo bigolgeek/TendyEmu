@@ -31,7 +31,7 @@ pub const SECURE_AREA_END: usize = 0x8000;
 pub const ENCRYPTED_NEEDS_KEY: &str = "this cartridge looks encrypted (no encryObj marker), and TendyEmu needs the NDS KEY1 key table from your own BIOS dump";
 /// Message for DSi mode, whose key schedule is not implemented here (GBATEK's 3Dh path uses the
 /// DSi ARM7/ARM9 table, not the NDS one).
-pub const ENCRYPTED_DSI_MODE: &str = "this cartridge looks encrypted (no encryObj marker); encrypted DS cartridges are not supported yet";
+pub const ENCRYPTED_DSI_MODE: &str = "this cartridge looks encrypted (no encryObj marker); encrypted DS cartridges are not supported in DSi mode";
 
 // E7FFDEFFh,E7FFDEFFh (GBATEK *DS Cartridge Secure Area*) as little-endian bytes.
 const DESTROYED: [u8; 8] = [0xFF, 0xDE, 0xFF, 0xE7, 0xFF, 0xDE, 0xFF, 0xE7];
@@ -77,6 +77,21 @@ impl fmt::Debug for Key1 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Key1([redacted])")
     }
+}
+
+impl Drop for Key1 {
+    fn drop(&mut self) {
+        wipe(&mut self.table);
+    }
+}
+
+/// Overwrite key material with volatile zero stores so the compiler cannot elide the wipe.
+fn wipe<T: Copy + Default>(words: &mut [T]) {
+    for word in words {
+        // SAFETY: `word` is a valid, aligned, exclusive reference for this store.
+        unsafe { std::ptr::write_volatile(word, T::default()) };
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
 }
 
 impl Key1 {
@@ -141,6 +156,10 @@ impl Key1 {
     /// bytes of `4000h..47FFh` carry only level 3. On a match the ID is overwritten with
     /// `E7FFDEFFh,E7FFDEFFh` (GBATEK *DS Cartridge Secure Area*). On a mismatch nothing is
     /// written and [`Key1Error::WrongKey`] is returned.
+    ///
+    /// The 2-byte CRC at offset `00Eh` and the remaining bytes decrypt with the rest; GBATEK
+    /// *DS Cartridge Secure Area* says neither the BIOS nor firmware verifies them, so they are
+    /// not checked here either.
     pub fn decrypt_secure_area(&self, idcode: u32, image: &mut [u8]) -> Result<(), Key1Error> {
         let area = image
             .get_mut(SECURE_AREA..SECURE_AREA + ENCRYPTED_SECURE_AREA_LEN)
@@ -169,6 +188,12 @@ impl Key1 {
 /// One derived KEY1 key schedule: the 1048h-byte table after GBATEK's `apply_keycode` rounds.
 pub struct Key1Schedule {
     keybuf: [u32; 0x412],
+}
+
+impl Drop for Key1Schedule {
+    fn drop(&mut self) {
+        wipe(&mut self.keybuf);
+    }
 }
 
 impl Key1Schedule {
@@ -474,5 +499,7 @@ mod tests {
         let message = Key1::from_bytes(&[0; 10]).unwrap_err().to_string();
         assert!(message.contains("10") && message.contains("0x1048"));
         assert_eq!(format!("{:?}", synthetic_table()), "Key1([redacted])");
+        assert!(std::mem::needs_drop::<Key1>());
+        assert!(std::mem::needs_drop::<Key1Schedule>());
     }
 }

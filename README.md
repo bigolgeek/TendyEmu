@@ -106,12 +106,14 @@ Inside it:
 - `config.toml` — the settings, written by the app.
 - `recents.txt` — the Recent ROMs list.
 - `ds/key1.bin` — your own NDS ARM7 BIOS KEY1 key table (`0x1048` bytes, from BIOS offset
-  `0x30`). Encrypted DS cartridges are detected and refused in one line; when this file is
-  present its length and its decryption of the secure area's `encryObj` ID are validated, but
-  encrypted retail cartridge boot is not supported yet until KEY2 and command-response
-  encryption land. Plain cartridges never read it. Detection is a layout heuristic: an image
-  whose ARM9 segment starts in `0x4000`..`0x7FFF` and whose secure area does not start with
-  `encryObj`, the destroyed marker or zeros is treated as encrypted and refused.
+  `0x30`). Encrypted DS cartridges boot in DS mode when this file is present: the loader
+  decrypts the 2 KiB secure area, fills the decrypted ARM9 segment into main RAM, and keeps the
+  key on the cartridge for the KEY1/KEY2 command phases (`3Ch`, `4llll`, `1llll`, `2bbbb`,
+  `6llll`, `Allll`, `B7`, `B8`). Without the file or with a table that does not decrypt the
+  secure area's `encryObj` ID, loading stops in one line naming `ds/key1.bin`. DSi mode still
+  refuses encrypted DS cartridges. Plain cartridges never read it. Detection is a layout
+  heuristic: an image whose ARM9 segment starts in `0x4000`..`0x7FFF` and whose secure area does
+  not start with `encryObj`, the destroyed marker or zeros is treated as encrypted.
 - `gb/`, `gba/`, `nes/`, `snes/` — one folder per machine, each with `saves/`, `states/`,
   `screenshots/` and `recordings/` (`keys.txt` appears once you change a key, and `snes/`
   also holds `firmware/`). Saves, states and screenshots are named after the ROM.

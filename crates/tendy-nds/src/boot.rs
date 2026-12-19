@@ -1162,8 +1162,142 @@ mod decode_cpu {
 
 #[cfg(test)]
 mod tests {
-    use super::{STATE_MODE_DS, STATE_MODE_DSI, STATE_VERSION, check_state_header};
+    use super::{Nds, STATE_MODE_DS, STATE_MODE_DSI, STATE_VERSION, check_state_header};
+    use crate::dsi;
+    use crate::key1::{self, KEY1_LEN, Key1};
+    use tendy_core::Machine;
     use tendy_core::StateRefusal;
+
+    const BLOCK_READY: u32 = 1 << 31;
+
+    /// Obviously synthetic KEY1 table: byte `i` is `i ^ 5Ah`.
+    fn synthetic_key() -> Key1 {
+        let table: Vec<u8> = (0..KEY1_LEN).map(|i| (i as u8) ^ 0x5A).collect();
+        Key1::from_bytes(&table).expect("synthetic table")
+    }
+
+    /// A DS cartridge whose 2 KiB secure area at 4000h is encrypted with the synthetic table:
+    /// the ARM9 segment fills the whole secure area, its first 8 bytes are "encryObj", and the
+    /// secure-area CRC at 00Eh covers [010h..7FFh] (GBATEK *DS Cartridge Secure Area*).
+    fn encrypted_image(key: &Key1) -> (Vec<u8>, [u8; 0x800]) {
+        let mut rom = vec![0u8; 0x9000];
+        rom[..12].copy_from_slice(b"TENDY TEST  ");
+        rom[0x0C..0x10].copy_from_slice(b"TEST");
+        rom[0x10..0x12].copy_from_slice(b"01");
+        rom[0x013] = 0x02;
+        rom[0x020..0x024].copy_from_slice(&0x4000u32.to_le_bytes());
+        rom[0x024..0x028].copy_from_slice(&0x0200_0000u32.to_le_bytes());
+        rom[0x028..0x02C].copy_from_slice(&0x0200_0000u32.to_le_bytes());
+        rom[0x02C..0x030].copy_from_slice(&0x800u32.to_le_bytes());
+        rom[0x030..0x034].copy_from_slice(&0x8000u32.to_le_bytes());
+        rom[0x034..0x038].copy_from_slice(&0x0238_0000u32.to_le_bytes());
+        rom[0x038..0x03C].copy_from_slice(&0x0238_0000u32.to_le_bytes());
+        rom[0x03C..0x040].copy_from_slice(&4u32.to_le_bytes());
+        rom[0x084..0x086].copy_from_slice(&0x200u16.to_le_bytes());
+
+        let mut plain = [0u8; 0x800];
+        plain[..8].copy_from_slice(b"encryObj");
+        for (i, byte) in plain[8..].iter_mut().enumerate() {
+            *byte = (i as u8).wrapping_mul(13).wrapping_add(7);
+        }
+        let golden = b"ARM9 DECRYPTED!";
+        plain[0x10..0x10 + golden.len()].copy_from_slice(golden);
+        let crc = crate::header::crc16(&plain[0x10..0x800]);
+        plain[0x0E..0x10].copy_from_slice(&crc.to_le_bytes());
+
+        let idcode = u32::from_le_bytes(*b"TEST");
+        let level2 = key.schedule(idcode, 2);
+        let level3 = key.schedule(idcode, 3);
+        for (index, chunk) in plain.as_chunks::<8>().0.iter().enumerate() {
+            let value = u64::from_le_bytes(*chunk);
+            let stored = if index == 0 {
+                level2.encrypt(level3.encrypt(value))
+            } else {
+                level3.encrypt(value)
+            };
+            let at = 0x4000 + index * 8;
+            rom[at..at + 8].copy_from_slice(&stored.to_le_bytes());
+        }
+        let instruction = 0xEAFF_FFFEu32.to_le_bytes();
+        rom[0x8000..0x8004].copy_from_slice(&instruction);
+        rom[0x15C..0x15E].copy_from_slice(&crate::header::LOGO_CHECKSUM.to_le_bytes());
+        let crc = crate::header::crc16(&rom[..0x15E]);
+        rom[0x15E..0x160].copy_from_slice(&crc.to_le_bytes());
+        (rom, plain)
+    }
+
+    fn send_command(cart: &mut crate::cart::Cart, command: u64) {
+        let raw = command.swap_bytes();
+        cart.write_rom_cmd_out(0, false, raw as u32);
+        cart.write_rom_cmd_out(0, true, (raw >> 32) as u32);
+    }
+
+    #[test]
+    fn an_encrypted_cartridge_boots_with_the_owner_key_and_keeps_it_across_reset() {
+        let key = synthetic_key();
+        let (image, plain) = encrypted_image(&key);
+        let idcode = u32::from_le_bytes(*b"TEST");
+        let destroyed = [0xFF, 0xDE, 0xFF, 0xE7, 0xFF, 0xDE, 0xFF, 0xE7];
+        let mut expected = plain;
+        expected[..8].copy_from_slice(&destroyed);
+        assert_eq!(
+            crate::header::crc16(&expected[0x10..0x800]),
+            u16::from_le_bytes([expected[0x0E], expected[0x0F]]),
+            "the decrypted secure-area CRC round-trips though GBATEK says it is not verified"
+        );
+
+        // Without the owner's table the encrypted image is refused with the documented text.
+        let err = match Nds::new(image.clone()) {
+            Err(why) => why,
+            Ok(_) => panic!("an encrypted image must not boot without the table"),
+        };
+        assert!(err.contains(key1::ENCRYPTED_NEEDS_KEY), "{err}");
+
+        // With it, boot decrypts the secure area, verifies the ID, and copies ARM9 those bytes.
+        let mut machine =
+            Nds::new_with_key1(image.clone(), Some(&key)).expect("synthetic encrypted image");
+        assert!(machine.key1.is_some());
+        assert_eq!(&machine.main_ram()[..0x800], &expected[..]);
+        assert_eq!(&machine.main_ram()[0x10..0x1F], b"ARM9 DECRYPTED!");
+        let in_cart = machine.bus().cart().image();
+        assert_eq!(
+            &in_cart[0x4000..0x4008],
+            &[0xFF, 0xDE, 0xFF, 0xE7, 0xFF, 0xDE, 0xFF, 0xE7],
+            "the decrypted secure area carries the little-endian destroyed ID"
+        );
+        assert_eq!(&in_cart[0x4008..0x4800], &expected[8..]);
+
+        // reset() reboots from the already-decrypted cart image but must keep the key installed:
+        // the cart still answers encrypted KEY1 commands after the reset.
+        machine.reset();
+        assert!(machine.key1.is_some());
+        assert_eq!(&machine.main_ram()[..0x800], &expected[..]);
+        assert_eq!(
+            &machine.bus().cart().image()[0x4000..0x4008],
+            &[0xFF, 0xDE, 0xFF, 0xE7, 0xFF, 0xDE, 0xFF, 0xE7]
+        );
+        let cart = machine.bus().cart_mut();
+        send_command(cart, 0x3C00_0000_0000_0000);
+        cart.write_rom_ctrl(0, BLOCK_READY);
+        let plain_command = 0xB700_0080_0000_0000u64;
+        let cipher = key.schedule(idcode, 2).encrypt(plain_command);
+        send_command(cart, cipher);
+        cart.write_rom_ctrl(0, BLOCK_READY | (7 << 24));
+        cart.tick(0, 20);
+        let (word, _) = cart.read_data_in(0);
+        assert_eq!(
+            word, 0xEAFF_FFFE,
+            "the first ARM7 word at 8000h is served from the cart after reset"
+        );
+
+        // DSi mode refuses an encrypted DS cartridge before touching the key.
+        let files = dsi::Files::new(vec![0u8; 0x1_0000], vec![0u8; 0x1_0000]).expect("lengths");
+        let err = match Nds::new_dsi(image, files) {
+            Err(why) => why,
+            Ok(_) => panic!("DSi mode must refuse an encrypted DS cartridge"),
+        };
+        assert!(err.contains(key1::ENCRYPTED_DSI_MODE), "{err}");
+    }
 
     #[test]
     fn a_state_header_reports_its_version_before_its_length() {
