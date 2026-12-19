@@ -106,8 +106,8 @@ fn mffs(fd: u32) -> u32 {
     x_form(63, fd, 0, 0, 583, false)
 }
 
-fn lfd(fd: u32, ra: u32, disp: i16) -> u32 {
-    d_form(50, fd, ra, disp as u16)
+fn lfd(fd: u32, ra: u32, disp: u16) -> u32 {
+    d_form(50, fd, ra, disp)
 }
 
 fn stfd(fs: u32, ra: u32, disp: u16) -> u32 {
@@ -184,7 +184,7 @@ fn prologue(text: &mut Vec<u32>, rng: &mut Rng) {
     // FPRs: the data section's random doubles, both lanes verbatim through lfd.
     load_const(text, 1, synth::DATA_VADDR);
     for fpr in 0..32 {
-        text.push(lfd(fpr, 1, (fpr * 8) as i16));
+        text.push(lfd(fpr, 1, (fpr * 8) as u16));
     }
     for reg in 0..VALUE_REGS {
         load_const(text, reg, rng.next() as u32);
@@ -221,20 +221,104 @@ fn epilogue(text: &mut Vec<u32>, sentinel: u32) {
     text.push(b_forward(0));
 }
 
-/// The body's phase-1 allow-list: simple integer, compare, rotate, load/store and branch forms
-/// whose register and operand fields cannot produce a reserved or illegal encoding.
-fn body_instruction(rng: &mut Rng, remaining: usize) -> u32 {
-    let rd = rng.below(VALUE_REGS);
-    let ra = rng.below(VALUE_REGS);
-    let rb = rng.below(VALUE_REGS);
+fn reg(rng: &mut Rng) -> u32 {
+    rng.below(VALUE_REGS)
+}
+
+fn fpr(rng: &mut Rng) -> u32 {
+    rng.below(32)
+}
+
+fn base(rng: &mut Rng) -> u32 {
+    BASES[rng.below(3) as usize]
+}
+
+/// A-form FP/paired-single encoding: fd, fa, fb, fc and the 5-bit xo with Rc.
+fn a_form(op: u32, fd: u32, fa: u32, fb: u32, fc: u32, xo: u32, rc: bool) -> u32 {
+    op << 26 | fd << 21 | fa << 16 | fb << 11 | fc << 6 | xo << 1 | u32::from(rc)
+}
+
+fn lhz(rt: u32, ra: u32, disp: u16) -> u32 {
+    d_form(40, rt, ra, disp)
+}
+
+fn lha(rt: u32, ra: u32, disp: u16) -> u32 {
+    d_form(42, rt, ra, disp)
+}
+
+fn sth(rs: u32, ra: u32, disp: u16) -> u32 {
+    d_form(44, rs, ra, disp)
+}
+
+fn lfs(fd: u32, ra: u32, disp: u16) -> u32 {
+    d_form(48, fd, ra, disp)
+}
+
+fn stfs(fs: u32, ra: u32, disp: u16) -> u32 {
+    d_form(52, fs, ra, disp)
+}
+
+/// A word offset in [-256, 252] from a scratch pointer, so the EA stays inside the window.
+fn word_offset(rng: &mut Rng) -> u16 {
+    (((rng.below(128) as i32) - 64) * 4) as u16
+}
+
+/// A halfword offset in [-256, 254] from a scratch pointer.
+fn half_offset(rng: &mut Rng) -> u16 {
+    ((rng.below(256) as i32 - 128) * 2) as u16
+}
+
+/// A byte offset in [-256, 255] from a scratch pointer.
+fn byte_offset(rng: &mut Rng) -> u16 {
+    (rng.below(512) as i32 - 256) as u16
+}
+
+/// The body's weight classes, in the order the fuzzer picks them.
+const BODY_CLASSES: [&str; 7] = [
+    "integer/logic/compare",
+    "load/store",
+    "floating-point",
+    "paired-single",
+    "SPR/CR move",
+    "branch",
+    "cache/no-op",
+];
+
+/// One body instruction: class by §13.3 weight, then a form inside the class that cannot encode
+/// a reserved or illegal instruction.
+fn body_instruction(rng: &mut Rng, remaining: usize) -> (usize, u32) {
+    let class = match rng.below(100) {
+        0..42 => 0,
+        42..56 => 1,
+        56..70 => 2,
+        70..82 => 3,
+        82..92 => 4,
+        92..96 => 5,
+        _ => 6,
+    };
+    let word = match class {
+        0 => integer_instruction(rng),
+        1 => memory_instruction(rng),
+        2 => fp_instruction(rng),
+        3 => paired_single_instruction(rng),
+        4 => spr_instruction(rng),
+        5 => branch_instruction(rng, remaining),
+        _ => cache_instruction(rng),
+    };
+    (class, word)
+}
+
+/// Integer arithmetic, logical, rotate, compare and carry/XER forms.
+fn integer_instruction(rng: &mut Rng) -> u32 {
+    let rd = reg(rng);
+    let ra = reg(rng);
+    let rb = reg(rng);
     let rc = rng.below(3) == 0;
-    let base = BASES[rng.below(3) as usize];
-    let word_offset = (((rng.below(128) as i32) - 64) * 4) as u16;
-    let byte_offset = (rng.below(512) as i32 - 256) as u16;
     let imm16 = rng.below(65_536) as u16;
+    let rotate = |rng: &mut Rng| (rng.below(32), rng.below(32), rng.below(32));
     match rng.below(100) {
-        0..=6 => addi(rd, ra, imm16 as i16),
-        7..=8 => d_form(15, rd, ra, imm16), // addis
+        0..=6 => addi(rd, ra, imm16 as i16), // li
+        7..=8 => d_form(15, rd, ra, imm16),  // addis
         9..=11 => ori(rd, ra, imm16),
         12..=14 => d_form(25, rd, ra, imm16),       // oris
         15..=16 => d_form(28, ra, rd, imm16),       // andi.
@@ -242,48 +326,208 @@ fn body_instruction(rng: &mut Rng, remaining: usize) -> u32 {
         19..=20 => d_form(26, ra, rd, imm16),       // xori
         21..=22 => d_form(27, ra, rd, imm16),       // xoris
         23..=27 => x_form(31, rd, ra, rb, 266, rc), // add
-        28..=32 => x_form(31, rd, ra, rb, 40, rc),  // subf
-        33..=34 => x_form(31, ra, rd, rb, 28, rc),  // and
-        35..=36 => x_form(31, ra, rd, rb, 444, rc), // or
-        37..=38 => x_form(31, ra, rd, rb, 316, rc), // xor
-        39 => x_form(31, ra, rd, rb, 476, rc),      // nand
-        40 => x_form(31, ra, rd, rb, 124, rc),      // nor
-        41..=43 => x_form(31, ra, rd, rb, 24, rc),  // slw
-        44..=46 => x_form(31, ra, rd, rb, 536, rc), // srw
-        47..=48 => x_form(31, ra, rd, rb, 792, rc), // sraw
-        49..=50 => x_form(31, ra, rd, rng.below(32), 824, rc), // srawi
-        51 => x_form(31, ra, rd, 0, 954, rc),       // extsb
-        52 => x_form(31, ra, rd, 0, 922, rc),       // extsh
-        53 => x_form(31, ra, rd, 0, 26, rc),        // cntlzw
-        54..=56 => cmp_d(11, rng.below(8), ra, imm16), // cmpwi
-        57..=59 => cmp_d(10, rng.below(8), ra, imm16), // cmplwi
-        60..=61 => x_form(31, rng.below(8) << 2, ra, rb, 0, false), // cmpw
-        62..=63 => x_form(31, rng.below(8) << 2, ra, rb, 32, false), // cmplw
-        64..=66 => {
-            // rlwinm
-            let sh = rng.below(32);
-            let mb = rng.below(32);
-            let me = rng.below(32);
-            21 << 26 | ra << 21 | rd << 16 | sh << 11 | mb << 6 | me << 1 | u32::from(rc)
+        28..=31 => x_form(31, rd, ra, rb, 40, rc),  // subf
+        32..=33 => x_form(31, ra, rd, rb, 28, rc),  // and
+        34..=35 => x_form(31, ra, rd, rb, 444, rc), // or
+        36..=37 => x_form(31, ra, rd, rb, 316, rc), // xor
+        38 => x_form(31, ra, rd, rb, 476, rc),      // nand
+        39 => x_form(31, ra, rd, rb, 124, rc),      // nor
+        40..=42 => x_form(31, ra, rd, rb, 24, rc),  // slw
+        43..=45 => x_form(31, ra, rd, rb, 536, rc), // srw
+        46..=47 => x_form(31, ra, rd, rb, 792, rc), // sraw
+        48..=49 => x_form(31, ra, rd, rng.below(32), 824, rc), // srawi
+        50 => x_form(31, ra, rd, 0, 954, rc),       // extsb
+        51 => x_form(31, ra, rd, 0, 922, rc),       // extsh
+        52 => x_form(31, ra, rd, 0, 26, rc),        // cntlzw
+        53..=55 => cmp_d(11, rng.below(8), ra, imm16), // cmpwi
+        56..=58 => cmp_d(10, rng.below(8), ra, imm16), // cmplwi
+        59..=60 => x_form(31, rng.below(8) << 2, ra, rb, 0, false), // cmpw
+        61..=62 => x_form(31, rng.below(8) << 2, ra, rb, 32, false), // cmplw
+        63..=65 => {
+            let (sh, mb, me) = rotate(rng);
+            21 << 26 | ra << 21 | rd << 16 | sh << 11 | mb << 6 | me << 1 | u32::from(rc) // rlwinm
         }
-        67..=71 => lwz(rd, base, word_offset),
-        72..=76 => stw(ra, base, word_offset),
-        77..=79 => lbz(rd, base, byte_offset),
-        80..=82 => stb(ra, base, byte_offset),
-        83..=84 => mfspr(rd, [1, 8, 9][rng.below(3) as usize]),
-        85 => mtspr([8, 9][rng.below(2) as usize], ra),
-        86..=87 => b_forward(branch_words_at(rng, remaining)),
-        88..=90 => bc_forward(
-            if rng.below(2) == 0 { 12 } else { 4 },
-            rng.below(32),
-            branch_words_at(rng, remaining),
-        ),
-        91..=92 => d_form(8, rd, ra, imm16),        // subfic
-        93..=94 => d_form(13, rd, ra, imm16),       // addic.
-        95..=96 => x_form(31, rd, ra, 0, 104, rc),  // neg
-        97..=98 => x_form(31, rd, ra, rb, 235, rc), // mullw
-        99 => x_form(31, rd, ra, rb, 75, rc),       // mulhw
+        66..=67 => {
+            let (sh, mb, me) = rotate(rng);
+            20 << 26 | ra << 21 | rd << 16 | sh << 11 | mb << 6 | me << 1 | u32::from(rc) // rlwimi
+        }
+        68 => {
+            let (_, mb, me) = rotate(rng);
+            23 << 26 | ra << 21 | rd << 16 | rng.below(32) << 11 | mb << 6 | me << 1 | u32::from(rc) // rlwnm
+        }
+        69..=71 => x_form(31, rd, ra, rb, 459, rc), // divwu
+        72..=74 => x_form(31, rd, ra, rb, 235, rc), // mullw
+        75 => x_form(31, rd, ra, rb, 75, rc),       // mulhw
+        76 => x_form(31, rd, ra, rb, 11, rc),       // mulhwu
+        77 => x_form(31, rd, ra, 0, 104, rc),       // neg
+        78..=79 => d_form(8, rd, ra, imm16),        // subfic
+        80..=81 => d_form(13, rd, ra, imm16),       // addic.
+        82..=83 => x_form(31, rd, ra, rb, 10, rc),  // addc
+        84..=85 => x_form(31, rd, ra, rb, 8, rc),   // subfc
+        86..=87 => x_form(31, rd, ra, rb, 138, rc), // adde
+        88..=89 => x_form(31, rd, ra, rb, 136, rc), // subfe
+        90..=91 => x_form(31, rd, ra, 0, 202, rc),  // addze
+        92..=93 => x_form(31, rd, ra, 0, 200, rc),  // subfze
+        94..=95 => x_form(31, rd, ra, 0, 234, rc),  // addme
+        96..=97 => x_form(31, rd, ra, 0, 232, rc),  // subfme
+        98..=99 => d_form(7, rd, ra, imm16),        // mulli
         _ => x_form(31, rd, ra, rb, 491, rc),       // divw
+    }
+}
+
+/// Scalar loads and stores inside the scratch window: word, halfword, byte and FP forms.
+fn memory_instruction(rng: &mut Rng) -> u32 {
+    let rt = reg(rng);
+    let base = base(rng);
+    match rng.below(100) {
+        0..=14 => lwz(rt, base, word_offset(rng)),
+        15..=27 => stw(reg(rng), base, word_offset(rng)),
+        28..=35 => lbz(rt, base, byte_offset(rng)),
+        36..=43 => stb(reg(rng), base, byte_offset(rng)),
+        44..=50 => lhz(rt, base, half_offset(rng)),
+        51..=57 => lha(rt, base, half_offset(rng)),
+        58..=64 => sth(reg(rng), base, half_offset(rng)),
+        65..=71 => lfs(fpr(rng), base, word_offset(rng)),
+        72..=78 => stfs(fpr(rng), base, word_offset(rng)),
+        79..=89 => lfd(fpr(rng), base, word_offset(rng)),
+        _ => stfd(fpr(rng), base, word_offset(rng)),
+    }
+}
+
+/// Floating-point arithmetic, compare, conversion, estimate and FPSCR moves.
+fn fp_instruction(rng: &mut Rng) -> u32 {
+    let fd = fpr(rng);
+    let fa = fpr(rng);
+    let fb = fpr(rng);
+    let fc = fpr(rng);
+    let rc = rng.below(3) == 0;
+    match rng.below(100) {
+        0..=5 => a_form(63, fd, fa, fb, 0, 21, rc),    // fadd
+        6..=10 => a_form(63, fd, fa, fb, 0, 20, rc),   // fsub
+        11..=16 => a_form(63, fd, fa, 0, fc, 25, rc),  // fmul
+        17..=21 => a_form(63, fd, fa, fb, 0, 18, rc),  // fdiv
+        22..=24 => a_form(63, fd, 0, fb, 0, 22, rc),   // fsqrt
+        25..=28 => a_form(63, fd, fa, fb, fc, 23, rc), // fsel
+        29..=33 => a_form(63, fd, fa, fb, fc, 29, rc), // fmadd
+        34..=37 => a_form(63, fd, fa, fb, fc, 28, rc), // fmsub
+        38..=40 => a_form(63, fd, fa, fb, fc, 31, rc), // fnmadd
+        41..=43 => a_form(63, fd, fa, fb, fc, 30, rc), // fnmsub
+        44..=46 => a_form(63, fd, 0, fb, 0, 72, rc),   // fmr
+        47 => a_form(63, fd, 0, fb, 0, 40, rc),        // fneg
+        48 => a_form(63, fd, 0, fb, 0, 264, rc),       // fabs
+        49 => a_form(63, fd, 0, fb, 0, 136, rc),       // fnabs
+        50..=53 => a_form(63, fd, 0, fb, 0, 12, rc),   // frsp
+        54..=55 => a_form(63, fd, 0, fb, 0, 14, rc),   // fctiw
+        56..=57 => a_form(63, fd, 0, fb, 0, 15, rc),   // fctiwz
+        58..=60 => a_form(63, fd, 0, fb, 0, 26, rc),   // frsqrte
+        61..=64 => a_form(63, rng.below(8) << 2, fa, fb, 0, 32, false), // fcmpo
+        65..=68 => a_form(63, rng.below(8) << 2, fa, fb, 0, 0, false), // fcmpu
+        69..=73 => a_form(59, fd, fa, fb, 0, 21, rc),  // fadds
+        74..=77 => a_form(59, fd, fa, fb, 0, 20, rc),  // fsubs
+        78..=81 => a_form(59, fd, fa, 0, fc, 25, rc),  // fmuls
+        82..=84 => a_form(59, fd, fa, fb, 0, 18, rc),  // fdivs
+        85..=86 => a_form(59, fd, 0, fb, 0, 22, rc),   // fsqrts
+        87 => a_form(59, fd, fa, fb, fc, 29, rc),      // fmadds
+        88 => a_form(59, fd, fa, fb, fc, 28, rc),      // fmsubs
+        89 => a_form(59, fd, fa, fb, fc, 31, rc),      // fnmadds
+        90 => a_form(59, fd, fa, fb, fc, 30, rc),      // fnmsubs
+        91..=94 => a_form(59, fd, 0, fb, 0, 24, rc),   // fres
+        95 => 63 << 26 | rng.below(32) << 21 | 70 << 1, // mtfsb0
+        96 => 63 << 26 | rng.below(32) << 21 | 38 << 1, // mtfsb1
+        _ => 63 << 26 | rng.below(256) << 17 | fb << 11 | 711 << 1, // mtfsf
+    }
+}
+
+/// Paired-single arithmetic, compare, merge, estimate and quantised load/store (GQR 0).
+fn paired_single_instruction(rng: &mut Rng) -> u32 {
+    let fd = fpr(rng);
+    let fa = fpr(rng);
+    let fb = fpr(rng);
+    let fc = fpr(rng);
+    let rc = rng.below(3) == 0;
+    match rng.below(100) {
+        0..=7 => a_form(4, fd, fa, fb, fc, 29, rc),   // ps_madd
+        8..=12 => a_form(4, fd, fa, fb, fc, 28, rc),  // ps_msub
+        13..=16 => a_form(4, fd, fa, fb, fc, 30, rc), // ps_nmsub
+        17..=20 => a_form(4, fd, fa, fb, fc, 31, rc), // ps_nmadd
+        21..=28 => a_form(4, fd, fa, fb, 0, 21, rc),  // ps_add
+        29..=35 => a_form(4, fd, fa, fb, 0, 20, rc),  // ps_sub
+        36..=42 => a_form(4, fd, fa, 0, fc, 25, rc),  // ps_mul
+        43..=47 => a_form(4, fd, fa, fb, 0, 18, rc),  // ps_div
+        48..=51 => a_form(4, fd, fa, 0, fc, 12, rc),  // ps_muls0
+        52..=54 => a_form(4, fd, fa, 0, fc, 13, rc),  // ps_muls1
+        55..=57 => a_form(4, fd, fa, fb, fc, 14, rc), // ps_madds0
+        58..=60 => a_form(4, fd, fa, fb, fc, 15, rc), // ps_madds1
+        61..=62 => a_form(4, fd, fa, fb, fc, 10, rc), // ps_sum0
+        63..=64 => a_form(4, fd, fa, fb, fc, 11, rc), // ps_sum1
+        65..=68 => a_form(4, fd, fa, fb, fc, 23, rc), // ps_sel
+        69..=71 => a_form(4, fd, 0, fb, 0, 72, rc),   // ps_mr
+        72..=73 => a_form(4, fd, 0, fb, 0, 40, rc),   // ps_neg
+        74 => a_form(4, fd, 0, fb, 0, 264, rc),       // ps_abs
+        75 => a_form(4, fd, 0, fb, 0, 136, rc),       // ps_nabs
+        76..=77 => a_form(4, fd, 0, fb, 0, 24, rc),   // ps_res
+        78..=79 => a_form(4, fd, 0, fb, 0, 26, rc),   // ps_rsqrte
+        80..=83 => {
+            let xo = [0u32, 32, 64, 96][rng.below(4) as usize];
+            4 << 26 | rng.below(8) << 23 | fa << 16 | fb << 11 | xo << 1 // ps_cmpu0/0/1/1
+        }
+        84..=87 => {
+            let xo = [528u32, 560, 592, 624][rng.below(4) as usize];
+            4 << 26 | fd << 21 | fa << 16 | fb << 11 | xo << 1 // ps_merge**
+        }
+        88..=93 => {
+            56 << 26 | fpr(rng) << 21 | base(rng) << 16 | u32::from(word_offset(rng)) & 0xFFF
+        } // psq_l
+        _ => 60 << 26 | fpr(rng) << 21 | base(rng) << 16 | u32::from(word_offset(rng)) & 0xFFF, // psq_st
+    }
+}
+
+/// SPR, CR and CR-logical moves: LR, CTR, XER, SRR0/1, SPRG0-3 and the CR bit fields.
+fn spr_instruction(rng: &mut Rng) -> u32 {
+    let rd = reg(rng);
+    let ra = reg(rng);
+    match rng.below(100) {
+        0..=19 => mfspr(rd, [1, 8, 9, 26, 27][rng.below(5) as usize]),
+        20..=34 => mfspr(rd, [272, 273, 274, 275][rng.below(4) as usize]),
+        35..=49 => mtspr([8, 9, 26, 27][rng.below(4) as usize], ra),
+        50..=59 => mtspr([272, 273, 274, 275][rng.below(4) as usize], ra),
+        60..=69 => mfcr(rd),
+        70..=79 => mtcrf(rng.below(256), ra),
+        80..=83 => 31 << 26 | rng.below(8) << 23 | 512 << 1, // mcrxr
+        84..=87 => 19 << 26 | rng.below(8) << 23 | rng.below(8) << 18, // mcrf
+        88..=98 => {
+            let xo = [33u32, 129, 193, 225, 257, 289, 417, 449][rng.below(8) as usize];
+            19 << 26 | rng.below(32) << 21 | rng.below(32) << 16 | rng.below(32) << 11 | xo << 1
+        }
+        _ => mfspr(rd, 9),
+    }
+}
+
+/// Forward branches only: every form lands inside the body or on the sentinel, so it terminates.
+fn branch_instruction(rng: &mut Rng, remaining: usize) -> u32 {
+    let words = branch_words_at(rng, remaining);
+    let bo = if rng.below(2) == 0 { 12 } else { 4 };
+    match rng.below(100) {
+        0..=39 => b_forward(words),
+        40..=59 => b_forward(words) | 1, // bl: records LR, falls through at the target
+        60..=89 => bc_forward(bo, rng.below(32), words),
+        _ => bc_forward(bo, rng.below(32), words) | 1, // bcl
+    }
+}
+
+/// Cache and memory-ordering instructions; the EA is unconstrained and their effect is the
+/// model's (no data values change).
+fn cache_instruction(rng: &mut Rng) -> u32 {
+    let ra = base(rng);
+    let rb = reg(rng);
+    match rng.below(100) {
+        0..=24 => 31 << 26 | ra << 16 | rb << 11 | 86 << 1, // dcbf
+        25..=49 => 31 << 26 | ra << 16 | rb << 11 | 54 << 1, // dcbst
+        50..=69 => 31 << 26 | ra << 16 | rb << 11 | 246 << 1, // dcbi
+        70..=89 => 31 << 26 | ra << 16 | rb << 11 | 982 << 1, // icbi
+        90..=93 => 31 << 26 | 598 << 1,                     // sync
+        94..=96 => 19 << 26 | 150 << 1,                     // isync
+        _ => 31 << 26 | 854 << 1,                           // eieio
     }
 }
 
@@ -302,7 +546,8 @@ fn build_case(seed: u64) -> Program {
         let mut body = Vec::with_capacity(body_len);
         while body.len() < body_len {
             let remaining = body_len - body.len() - 1;
-            body.push(body_instruction(&mut rng, remaining));
+            let (_, word) = body_instruction(&mut rng, remaining);
+            body.push(word);
         }
         body
     };
@@ -576,9 +821,25 @@ fn comparator_reports_the_first_differing_field() {
     );
 }
 
+/// Generator-only check: the weights really produce every class, so a silent empty class cannot
+/// hide behind a passing comparison.
+#[test]
+fn generator_covers_every_weight_class() {
+    let mut rng = Rng::new(1);
+    let mut counts = [0usize; 7];
+    for _ in 0..4000 {
+        let (class, _) = body_instruction(&mut rng, 64);
+        counts[class] += 1;
+    }
+    for (name, count) in BODY_CLASSES.iter().zip(counts) {
+        assert!(count > 0, "the generator never produced {name}");
+        println!("gc-fuzz generator: {name}: {count}/4000");
+    }
+}
+
 /// Bounded default: `FUZZ_N` cases (default 8, capped at 256), seeds from `FUZZ_SEED` (default 1).
 #[test]
-fn interpreter_and_recompiler_agree_on_random_integer_bodies() {
+fn interpreter_and_recompiler_agree_on_random_bodies() {
     let cases = env_cases("FUZZ_N", 8, 256);
     assert_eq!(run_cases(cases, env_seed(), "gc-fuzz"), cases);
 }
