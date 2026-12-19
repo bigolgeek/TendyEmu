@@ -587,7 +587,9 @@ impl Rtc {
     }
 
     /// The bytes a state block keeps: the wires, the shift register, the control byte and the
-    /// date. Status 2, both alarms, the interrupt flags and the local offset stay outside it.
+    /// date. Outside it: status 2 (INT1 mode, general-purpose bits, INT2 enable, test mode), both
+    /// alarms, the interrupt flags, the clock adjustment and free registers, the fixed/host/local
+    /// offset, `RCNT`, and the sampled SI/low and serial-edge state.
     pub fn state(&self) -> [u8; 18] {
         let mut out = [0u8; 18];
         out[0] = u8::from(self.cs);

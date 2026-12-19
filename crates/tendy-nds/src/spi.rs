@@ -30,8 +30,9 @@
 //! defaults for the touch calibration, a fixed nickname, English, and an empty Wi-Fi
 //! configuration with its CRCs filled in. Device 2 is the touchscreen's ADC (TSC2046; GBATEK,
 //! *DS Touch Screen Controller*): all eight channels answer — X and Y from the press, battery on
-//! GND always 000h, the microphone on AUX, and fixed temperature and pressure readings documented
-//! at their constants. Device 0 is the power-management chip (GBATEK,
+//! GND always 000h, the microphone on AUX, fixed temperature readings documented at their
+//! constants, and the position-dependent Z1/Z2 pressure pair documented at its constants. Device 0
+//! is the power-management chip (GBATEK,
 //! *DS Power Management Device*): the first byte is an index register whose bit 7 picks read or
 //! write and bits 0-6 the register, and the bytes after it read or write that register.
 //! Registers 0-3 exist — control, read-only battery status, microphone amplifier enable and
@@ -375,8 +376,9 @@ impl Spi {
         u16::from_le_bytes([self.firmware[at], self.firmware[at + 1]])
     }
 
-    /// The state block's bytes: the shift register and the two registers. The PMIC registers and
-    /// the touch state stay outside it.
+    /// The state block's bytes: `write_count`, `address`, `command`, `spi_data` and `spi_cnt`.
+    /// Outside it: the firmware image, the PMIC registers 0-3, the touch X/Y pair and the `touched`
+    /// flag, and the microphone level.
     pub fn state(&self) -> [u8; 12] {
         let mut out = [0u8; 12];
         out[0..4].copy_from_slice(&self.write_count.to_le_bytes());
