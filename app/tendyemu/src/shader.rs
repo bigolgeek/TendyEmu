@@ -52,7 +52,7 @@ varying lowp vec4 color;
 void main() {
     gl_Position = Projection * Model * vec4(position, 1.0);
     uv = texcoord;
-    color = color0;
+    color = color0 / 255.0;
 }
 "#;
 
@@ -242,6 +242,21 @@ mod tests {
             "the picture is sampled"
         );
         assert_eq!(UNAVAILABLE, "CRT shader unavailable");
+    }
+
+    /// macroquad hands `color0` as raw 0..255 bytes, so the vertex shader must normalise it
+    /// before the fragment shader multiplies the picture by `color.a`; without the divide,
+    /// alpha is 255 and every shaded term clips to white.
+    #[test]
+    fn vertex_shader_normalises_the_vertex_colour() {
+        assert!(
+            VERTEX.contains("color = color0 / 255.0;"),
+            "vertex colour is normalised to 0..1"
+        );
+        assert!(
+            FRAGMENT.contains("color.a"),
+            "the fragment shader consumes the normalised alpha"
+        );
     }
 
     /// The three styles map to distinct modes, and none of them is the aperture.
