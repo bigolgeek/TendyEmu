@@ -1618,11 +1618,17 @@ impl ArmBus for Bus {
     }
 
     fn write16(&mut self, addr: u32, value: u16) {
-        self.region_write(addr, 2, u32::from(value));
+        // GBATEK, *Mis-aligned STR,STRH,STM,LDM,LDRD,STRD,PUSH,POP*: "The mis-aligned low bit(s)
+        // are ignored, the memory access goes to a forcibly aligned (rounded-down) memory
+        // address". The ARM core hands over the full address so machines with an 8-bit save
+        // window (the GBA) can pick its byte lane; every DS region is 16/32-bit, so the mask
+        // belongs here.
+        self.region_write(addr & !1, 2, u32::from(value));
     }
 
     fn write32(&mut self, addr: u32, value: u32) {
-        self.region_write(addr, 4, value);
+        // Same forced alignment as `write16`.
+        self.region_write(addr & !3, 4, value);
     }
 
     fn fetch16(&mut self, addr: u32) -> u16 {
@@ -1979,5 +1985,48 @@ mod tests {
         assert_eq!(bus.read16(0x0500_07FC), 0x1234);
         bus.write16(0x0700_07FC, 0x5678);
         assert_eq!(bus.read16(0x0700_07FC), 0x5678);
+    }
+
+    #[test]
+    fn misaligned_wide_stores_force_align() {
+        // GBATEK, *Mis-aligned STR,STRH,STM,LDM,LDRD,STRD,PUSH,POP (forced align)*: "The
+        // mis-aligned low bit(s) are ignored, the memory access goes to a forcibly aligned
+        // (rounded-down) memory address".
+        let mut bus = Bus::new();
+        bus.set_side(Side::Arm9);
+        for offset in 1..=3 {
+            bus.write32(0x0200_0010, 0x1111_1111);
+            bus.write32(0x0200_0014, 0x2222_2222);
+            bus.write32(0x0200_0010 + offset, 0xAABB_CCDD);
+            assert_eq!(
+                bus.read32(0x0200_0010),
+                0xAABB_CCDD,
+                "write32 at +{offset} lands on the aligned word"
+            );
+            assert_eq!(
+                bus.read32(0x0200_0014),
+                0x2222_2222,
+                "the next word is untouched"
+            );
+        }
+
+        bus.write16(0x0200_0020, 0x1111);
+        bus.write16(0x0200_0022, 0x2222);
+        bus.write16(0x0200_0021, 0x3344);
+        assert_eq!(
+            bus.read16(0x0200_0020),
+            0x3344,
+            "write16 at +1 lands on the aligned halfword"
+        );
+        assert_eq!(
+            bus.read16(0x0200_0022),
+            0x2222,
+            "the next halfword is untouched"
+        );
+
+        // Palette RAM is a 16-bit region as well; the same alignment applies there.
+        bus.write32(0x0500_0000, 0x1111_1111);
+        bus.write32(0x0500_0001, 0xAABB_CCDD);
+        assert_eq!(bus.read32(0x0500_0000), 0xAABB_CCDD);
     }
 }
