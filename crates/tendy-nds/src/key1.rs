@@ -27,14 +27,14 @@ pub const SECURE_AREA: usize = 0x4000;
 pub const ENCRYPTED_SECURE_AREA_LEN: usize = 0x800;
 /// End of the secure area (GBATEK: `8000h`).
 pub const SECURE_AREA_END: usize = 0x8000;
-/// Message used when an encrypted cartridge reaches a boot path with no KEY1 table.
-pub const ENCRYPTED_NEEDS_KEY: &str = "this cartridge's secure area is encrypted, and TendyEmu needs the NDS KEY1 key table from your own BIOS dump";
+/// Message used when an encrypted-looking cartridge reaches a boot path with no KEY1 table.
+pub const ENCRYPTED_NEEDS_KEY: &str = "this cartridge looks encrypted (no encryObj marker), and TendyEmu needs the NDS KEY1 key table from your own BIOS dump";
 /// Message for DSi mode, whose key schedule is not implemented here (GBATEK's 3Dh path uses the
 /// DSi ARM7/ARM9 table, not the NDS one).
-pub const ENCRYPTED_DSI_MODE: &str =
-    "this cartridge's secure area is encrypted; boot it in DS mode with the NDS KEY1 key table";
+pub const ENCRYPTED_DSI_MODE: &str = "this cartridge looks encrypted (no encryObj marker); encrypted DS cartridges are not supported yet";
 
-const DESTROYED: [u8; 8] = [0xE7, 0xFF, 0xDE, 0xFF, 0xE7, 0xFF, 0xDE, 0xFF];
+// E7FFDEFFh,E7FFDEFFh (GBATEK *DS Cartridge Secure Area*) as little-endian bytes.
+const DESTROYED: [u8; 8] = [0xFF, 0xDE, 0xFF, 0xE7, 0xFF, 0xDE, 0xFF, 0xE7];
 const SECURE_ID: [u8; 8] = *b"encryObj";
 
 /// Why a KEY1 table could not be used. Never carries key bytes, only lengths.
@@ -93,6 +93,7 @@ impl Key1 {
     /// `level` is 1, 2 or 3; values below 1 behave as 1 and values above 3 as 3, as in GBATEK's
     /// cumulative `If Level=1/2/3` steps.
     pub fn schedule(&self, idcode: u32, level: u8) -> Key1Schedule {
+        let level = level.clamp(1, 3);
         let mut keybuf = [0u32; 0x412];
         for (slot, chunk) in keybuf.iter_mut().zip(self.table.as_chunks::<4>().0) {
             *slot = u32::from_le_bytes(*chunk);
@@ -337,6 +338,15 @@ mod tests {
         let same = key.schedule(idcode, 2);
         let block = 0x0123_4567_89AB_CDEF;
         assert_ne!(same.encrypt(block), other.encrypt(block));
+        // Levels below 1 and above 3 clamp to 1 and 3 (GBATEK's cumulative steps).
+        assert_eq!(
+            key.schedule(idcode, 0).encrypt(block),
+            key.schedule(idcode, 1).encrypt(block)
+        );
+        assert_eq!(
+            key.schedule(idcode, 4).encrypt(block),
+            key.schedule(idcode, 3).encrypt(block)
+        );
         // The level-2 command helpers use that schedule.
         let cmd = 0xB700_0080_0000_0000;
         assert_eq!(
@@ -404,7 +414,11 @@ mod tests {
         assert_eq!(untouched, image);
 
         key.decrypt_secure_area(idcode, &mut image).unwrap();
-        assert_eq!(&image[SECURE_AREA..SECURE_AREA + 8], &DESTROYED);
+        assert_eq!(
+            &image[SECURE_AREA..SECURE_AREA + 8],
+            &[0xFF, 0xDE, 0xFF, 0xE7, 0xFF, 0xDE, 0xFF, 0xE7],
+            "E7FFDEFFh,E7FFDEFFh stored little-endian"
+        );
         assert_eq!(
             &image[SECURE_AREA + 8..SECURE_AREA + ENCRYPTED_SECURE_AREA_LEN],
             &plain[8..]
@@ -420,12 +434,34 @@ mod tests {
         image[SECURE_AREA..SECURE_AREA + 8].copy_from_slice(&SECURE_ID);
         assert!(!secure_area_encrypted(&image));
         image[SECURE_AREA..SECURE_AREA + 8].copy_from_slice(&DESTROYED);
+        assert_eq!(
+            &image[SECURE_AREA..SECURE_AREA + 8],
+            &[0xFF, 0xDE, 0xFF, 0xE7, 0xFF, 0xDE, 0xFF, 0xE7]
+        );
         assert!(!secure_area_encrypted(&image));
         image[SECURE_AREA..SECURE_AREA + 8].fill(0);
         assert!(!secure_area_encrypted(&image));
         image[SECURE_AREA..SECURE_AREA + 8].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
         assert!(secure_area_encrypted(&image));
         image[0x20..0x24].copy_from_slice(&0x8000u32.to_le_bytes());
+        assert!(!secure_area_encrypted(&image));
+    }
+
+    #[test]
+    fn ndstool_dummy_secure_area_is_not_encrypted() {
+        let mut image = vec![0u8; 0x8000];
+        image[0x20..0x24].copy_from_slice(&(SECURE_AREA as u32).to_le_bytes());
+        let dummy = 0xE7FF_DEFFu32.to_le_bytes();
+        for chunk in image[SECURE_AREA..SECURE_AREA + ENCRYPTED_SECURE_AREA_LEN]
+            .as_chunks_mut::<4>()
+            .0
+        {
+            chunk.copy_from_slice(&dummy);
+        }
+        assert_eq!(
+            &image[SECURE_AREA..SECURE_AREA + 8],
+            &[0xFF, 0xDE, 0xFF, 0xE7, 0xFF, 0xDE, 0xFF, 0xE7]
+        );
         assert!(!secure_area_encrypted(&image));
     }
 
