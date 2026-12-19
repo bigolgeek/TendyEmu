@@ -29,10 +29,11 @@
 //! What differs from NooDS, and why:
 //! - No high-res (`resShift`) and no worker threads: v1 is native resolution on one thread.
 //! - NooDS draws the 3D lines 48 ahead of the 2D engine and only while its `dirty3D` flag is set.
-//!   Here [`Raster::draw_frame`] draws all 192 lines at the start of the frame, when the dirty
-//!   flag is set by `SWAP_BUFFERS` or a register write; a frame with nothing new keeps the last
-//!   picture, which is the same cache rule. A 3D register written mid-frame takes effect on the
-//!   next frame rather than part-way through, since no line is drawn twice.
+//!   Here a dirty frame is drawn one visible line at a time as the 2D engine reaches each line
+//!   (GBATEK, *DS 3D Overview*: "Rendering is done scanline-by-scanline"; the rendering control
+//!   registers "are not swapped", so each line reads the registers as they stand). A frame with
+//!   nothing new keeps the last picture, which is the same cache rule. The lead is one line
+//!   rather than 48 because the buffers hold the whole 192-line picture.
 //! - The buffers are 256 pixels a line rather than NooDS's 512-entry lines that only fill half of
 //!   each, so its `- 512` and `+ 512` neighbour reads become `- 256` and `+ 256`.
 //! - `clear_depth` powers on at `0x7FFF`, most distant, as GBATEK and desmume have it; NooDS
@@ -82,6 +83,9 @@ pub struct Raster {
     toon_table: [u16; 32],
     /// Set when a register or the polygon list changed: the next frame must be drawn.
     dirty: bool,
+    /// How many visible lines of the current frame are rasterized: 0 when the frame was skipped
+    /// or has not begun, up to `HEIGHT` once every raw line is drawn.
+    drawn: u8,
 }
 
 impl Raster {
@@ -108,6 +112,7 @@ impl Raster {
             fog_table: [0; 32],
             toon_table: [0; 32],
             dirty: false,
+            drawn: 0,
         }
     }
 
@@ -118,6 +123,11 @@ impl Raster {
 
     pub fn dirty(&self) -> bool {
         self.dirty
+    }
+
+    /// Whether a frame's drawing has begun and is not finished.
+    pub fn drawing(&self) -> bool {
+        self.drawn != 0
     }
 
     /// `DISP3DCNT` as it stands.
@@ -131,10 +141,31 @@ impl Raster {
         &self.framebuffer[0][at..at + WIDTH]
     }
 
-    /// Draws the whole picture from the polygon list the geometry engine published: the scanline
-    /// bounds first, then each line in turn, finishing the one above it so edge marking and fog
-    /// can read the finished pixels.
+    /// Draws the whole picture through the per-line steps, from the polygon list the geometry
+    /// engine published: the scanline bounds first, then each line in turn, finishing the one
+    /// above it so edge marking and fog can read the finished pixels.
     pub fn draw_frame(&mut self, polygons: &[Polygon], vertices: &[Vertex], vram: &Vram) {
+        self.start_frame(polygons, vertices);
+        for line in 0..HEIGHT {
+            self.render_line(line, polygons, vertices, vram);
+        }
+    }
+
+    /// Starts a frame: recomputes the polygon bounds, clears the draw cursor and the dirty flag.
+    pub fn start_frame(&mut self, polygons: &[Polygon], vertices: &[Vertex]) {
+        self.compute_bounds(polygons, vertices);
+        self.drawn = 0;
+        self.dirty = false;
+    }
+
+    /// Leaves the frame cached: nothing is rasterized until a later frame starts dirty with the
+    /// 3D layer or raw-3D capture asking for it.
+    pub fn skip_frame(&mut self) {
+        self.drawn = 0;
+    }
+
+    /// The first and last-plus-one line each polygon covers.
+    pub fn compute_bounds(&mut self, polygons: &[Polygon], vertices: &[Vertex]) {
         for (index, polygon) in polygons.iter().enumerate().take(self.polygon_top.len()) {
             // Start past the last line, so any vertex at all beats the sentinel.
             let mut top = (2 * HEIGHT) as i16;
@@ -162,15 +193,40 @@ impl Raster {
             self.polygon_top[index] = top;
             self.polygon_bot[index] = bot;
         }
+    }
 
-        for line in 0..HEIGHT {
-            self.draw_scanline(line, polygons, vertices, vram);
-            if line > 0 {
-                self.finish_scanline(line - 1);
+    /// One step of a frame's drawing, before the 2D engine reads `line`: draws the raw lines
+    /// `line` needs — line 0 brings raw 0 and 1 because its finish reads the line below, each
+    /// later line brings the raw line below it — and finishes `line`. NooDS's renderer does the
+    /// same (`gpu_3d_renderer.cpp`: `drawScanline1(line); if (line > 0) finishScanline(line - 1);
+    /// if (line == 191) finishScanline(191);`), one line at a time as the raster advances.
+    pub fn render_line(
+        &mut self,
+        line: usize,
+        polygons: &[Polygon],
+        vertices: &[Vertex],
+        vram: &Vram,
+    ) {
+        match line {
+            0 if self.drawn == 0 => {
+                self.draw_scanline(0, polygons, vertices, vram);
+                if HEIGHT > 1 {
+                    self.draw_scanline(1, polygons, vertices, vram);
+                    self.drawn = 2;
+                } else {
+                    self.drawn = 1;
+                }
+                self.finish_scanline(0);
             }
+            1..HEIGHT if usize::from(self.drawn) == line + 1 => {
+                if line + 1 < HEIGHT {
+                    self.draw_scanline(line + 1, polygons, vertices, vram);
+                    self.drawn += 1;
+                }
+                self.finish_scanline(line);
+            }
+            _ => {}
         }
-        self.finish_scanline(HEIGHT - 1);
-        self.dirty = false;
     }
 
     /// Clears one line and draws the polygons over it: the solid ones first, then the translucent
@@ -1257,7 +1313,8 @@ impl Raster {
         Some((lo | hi << 8) as u16)
     }
 
-    /// The state the renderer keeps between frames: the registers, not the picture.
+    /// The state the renderer keeps between frames: the registers and the draw cursor (the dirty
+    /// flag and how many lines of the current frame are drawn), not the picture.
     pub fn state(&self, out: &mut Vec<u8>) {
         out.extend_from_slice(&self.disp3d_cnt.to_le_bytes());
         for color in &self.edge_color {
@@ -1271,14 +1328,20 @@ impl Raster {
         for entry in &self.toon_table {
             out.extend_from_slice(&entry.to_le_bytes());
         }
+        out.push(u8::from(self.dirty));
+        out.push(self.drawn);
     }
 
     pub const fn state_len() -> usize {
-        2 + 8 * 2 + 4 + 2 + 4 + 2 + 32 + 32 * 2
+        2 + 8 * 2 + 4 + 2 + 4 + 2 + 32 + 32 * 2 + 2
     }
 
     pub fn load_state(&mut self, bytes: &[u8]) -> Option<usize> {
         if bytes.len() < Self::state_len() {
+            return None;
+        }
+        let cursor = Self::state_len() - 1;
+        if usize::from(bytes[cursor]) > HEIGHT {
             return None;
         }
         let mut at = 0;
@@ -1304,8 +1367,9 @@ impl Raster {
         for entry in &mut self.toon_table {
             *entry = word(&mut at);
         }
-        // The picture itself is redrawn, so nothing stale survives a load.
-        self.dirty = true;
+        self.dirty = bytes[cursor - 1] != 0;
+        self.drawn = bytes[cursor];
+        at += 2;
         Some(at)
     }
 
@@ -1525,4 +1589,63 @@ fn interpolate_color(c1: u32, c2: u32, x1: u32, x: u32, x2: u32) -> u32 {
     let b = interpolate_linear((c1 >> 12) & 0x3F, (c2 >> 12) & 0x3F, x1, x, x2);
     let a = ((c1 >> 18) & 0x3F).max((c2 >> 18) & 0x3F);
     (a << 18) | (b << 12) | (g << 6) | r
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{HEIGHT, Raster, Vram};
+
+    /// The draw cursor and dirty flag are in the state, the cursor steps with `render_line`, and
+    /// a cursor past the picture is refused without touching the raster.
+    #[test]
+    fn the_raster_draw_cursor_round_trips_and_refuses_a_cursor_past_the_picture() {
+        let mut raster = Raster::new();
+        raster.start_frame(&[], &[]);
+        assert!(!raster.drawing(), "a fresh frame has drawn nothing");
+        raster.render_line(0, &[], &[], &Vram::new());
+        assert!(raster.drawing());
+        assert_eq!(usize::from(raster.drawn), 2, "line 0 brings raw 0 and 1");
+        raster.render_line(100, &[], &[], &Vram::new());
+        assert_eq!(
+            usize::from(raster.drawn),
+            2,
+            "a line out of order is ignored"
+        );
+        for line in 1..=HEIGHT - 1 {
+            raster.render_line(line, &[], &[], &Vram::new());
+        }
+        assert_eq!(usize::from(raster.drawn), HEIGHT);
+
+        let mut state = Vec::new();
+        raster.state(&mut state);
+        assert_eq!(state.len(), Raster::state_len());
+
+        let mut back = Raster::new();
+        assert_eq!(back.load_state(&state), Some(state.len()));
+        assert_eq!(usize::from(back.drawn), HEIGHT);
+        assert!(!back.dirty());
+        let mut again = Vec::new();
+        back.state(&mut again);
+        assert_eq!(again, state, "cursor and dirty flag survive a round trip");
+
+        raster.invalidate();
+        raster.drawn = 101;
+        let mut marked = Vec::new();
+        raster.state(&mut marked);
+        let mut restored = Raster::new();
+        assert_eq!(restored.load_state(&marked), Some(marked.len()));
+        assert!(restored.dirty());
+        assert_eq!(restored.drawn, 101);
+
+        let mut malformed = marked.clone();
+        let last = malformed.len() - 1;
+        malformed[last] = HEIGHT as u8 + 1;
+        let mut untouched = Raster::new();
+        assert_eq!(untouched.load_state(&malformed), None);
+        let mut after = Vec::new();
+        untouched.state(&mut after);
+        let mut fresh = Vec::new();
+        Raster::new().state(&mut fresh);
+        assert_eq!(after, fresh, "a refused state leaves the raster unchanged");
+    }
 }
