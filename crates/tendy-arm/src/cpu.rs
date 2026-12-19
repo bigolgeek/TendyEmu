@@ -580,6 +580,11 @@ impl Cpu {
             cp15.itcm_write_index(addr).is_some() || cp15.dtcm_write_index(addr).is_some()
         });
         if mapped {
+            // GBATEK, *Mis-aligned STR,STRH,STM,LDM,LDRD,STRD,PUSH,POP*: "The mis-aligned low
+            // bit(s) are ignored, the memory access goes to a forcibly aligned (rounded-down)
+            // memory address". The TCMs are internal to the core, so the alignment happens here;
+            // the bus keeps the full address so an 8-bit save window can pick its byte lane.
+            let addr = addr & !1;
             let bytes = value.to_le_bytes();
             self.store8(bus, addr, bytes[0]);
             self.store8(bus, addr.wrapping_add(1), bytes[1]);
@@ -593,6 +598,8 @@ impl Cpu {
             cp15.itcm_write_index(addr).is_some() || cp15.dtcm_write_index(addr).is_some()
         });
         if mapped {
+            // Same forced alignment as `store16`.
+            let addr = addr & !3;
             let bytes = value.to_le_bytes();
             for (offset, byte) in bytes.into_iter().enumerate() {
                 self.store8(bus, addr.wrapping_add(offset as u32), byte);
