@@ -523,7 +523,7 @@ fn cache_instruction(rng: &mut Rng) -> u32 {
     match rng.below(100) {
         0..=24 => 31 << 26 | ra << 16 | rb << 11 | 86 << 1, // dcbf
         25..=49 => 31 << 26 | ra << 16 | rb << 11 | 54 << 1, // dcbst
-        50..=69 => 31 << 26 | ra << 16 | rb << 11 | 246 << 1, // dcbi
+        50..=69 => 31 << 26 | ra << 16 | rb << 11 | 470 << 1, // dcbi
         70..=89 => 31 << 26 | ra << 16 | rb << 11 | 982 << 1, // icbi
         90..=93 => 31 << 26 | 598 << 1,                     // sync
         94..=96 => 19 << 26 | 150 << 1,                     // isync
@@ -608,6 +608,7 @@ impl Program {
 #[derive(PartialEq, Eq, Debug, Clone)]
 struct Dump {
     gpr: [u32; 32],
+    fpr: [[u64; 2]; 32],
     pc: u32,
     dar: u32,
     dsisr: u32,
@@ -627,6 +628,7 @@ fn capture(machine: &GcMachine) -> Dump {
     };
     Dump {
         gpr: gekko.gprs,
+        fpr: gekko.fprs.0.map(|lanes| lanes.map(f64::to_bits)),
         pc: gekko.pc,
         dar: gekko.spr.dar,
         dsisr: gekko.spr.dsisr,
@@ -641,7 +643,7 @@ fn capture(machine: &GcMachine) -> Dump {
 fn dump_name(index: usize) -> String {
     match index {
         0..=31 => format!("gpr{index}"),
-        32..=95 => format!("fpr{}, lane {}", (index - 32) / 2, (index - 32) % 2),
+        32..=95 => format!("fpr{} stfd word {}", (index - 32) / 2, (index - 32) % 2),
         96 => "cr".to_owned(),
         97 => "xer".to_owned(),
         98 => "lr".to_owned(),
@@ -678,6 +680,18 @@ fn diff(expected: &Dump, actual: &Dump) -> Option<String> {
             return Some(format!(
                 "{name}: interpreter {a:#010x} recompiler {b:#010x}"
             ));
+        }
+    }
+    if expected.fpr != actual.fpr {
+        for (index, (a, b)) in expected.fpr.iter().zip(&actual.fpr).enumerate() {
+            for lane in 0..2 {
+                if a[lane] != b[lane] {
+                    return Some(format!(
+                        "fpr{index}, paired lane {lane}: interpreter {:#018x} recompiler {:#018x}",
+                        a[lane], b[lane]
+                    ));
+                }
+            }
         }
     }
     if expected.dump != actual.dump {
@@ -731,7 +745,12 @@ fn hex_words(words: &[u32]) -> String {
 
 /// Runs `program` on both backends, asserts both stop on the sentinel and agree on every compared
 /// field, and prints seed, instruction words and both dumps on a mismatch.
-fn run_program(program: &Program, setup: &dyn Fn(&mut GcMachine), label: &str, show: &[u32]) {
+fn run_program(
+    program: &Program,
+    setup: &dyn Fn(&mut GcMachine),
+    label: &str,
+    show: &[u32],
+) -> Dump {
     // Interpreter: step until the sentinel pc, bounded by the program's length (every branch is
     // forward, so no instruction runs twice).
     let mut interpreter = program.machine(Cpu::Interpreter, setup);
@@ -775,6 +794,7 @@ fn run_program(program: &Program, setup: &dyn Fn(&mut GcMachine), label: &str, s
         (0, 0),
         "{label}: the run wrote DAR/DSISR without an exception"
     );
+    left
 }
 
 /// Runs one random-body case on both backends and asserts they agree.
@@ -1102,6 +1122,7 @@ fn check_reservations(seed: u64) {
 fn comparator_reports_the_first_differing_field() {
     let base = Dump {
         gpr: [0; 32],
+        fpr: [[0; 2]; 32],
         pc: 0x8000_3100,
         dar: 0,
         dsisr: 0,
@@ -1128,7 +1149,14 @@ fn comparator_reports_the_first_differing_field() {
     assert!(
         diff(&base, &other)
             .unwrap()
-            .contains("dump[+0x0009c] fpr3, lane 1:")
+            .contains("dump[+0x0009c] fpr3 stfd word 1:")
+    );
+    let mut other = base.clone();
+    other.fpr[7][1] = 0x3FF0_0000_0000_0000;
+    assert!(
+        diff(&base, &other)
+            .unwrap()
+            .starts_with("fpr7, paired lane 1:")
     );
     let mut other = base.clone();
     other.scratch[10] = 7;
@@ -1257,4 +1285,235 @@ fn interpreter_and_recompiler_agree_on_a_soak() {
         cases * 9,
         started.elapsed().as_secs_f64()
     );
+}
+
+// ---- Phase 3: FP unavailable, handler at physical 0x800 ------------------------------------
+
+const RFI: u32 = 19 << 26 | 50 << 1;
+
+/// The deterministic FP-unavailable handler installed at physical 0x800: copies SRR0/SRR1 into
+/// r20/r21, counts the exception in r23, sets MSR[FP] in SRR1 and returns with `rfi` to SRR0.
+fn fp_handler_words() -> Vec<u32> {
+    vec![
+        mfspr(20, 26), // SRR0
+        mfspr(21, 27), // SRR1
+        addi(23, 23, 1),
+        mfspr(22, 27),
+        ori(22, 22, 0x2000), // MSR[FP]
+        mtspr(27, 22),
+        RFI,
+    ]
+}
+
+/// Installs `handler` at physical `vector` with the remaining words left as zero.
+fn install_handler(vector: u32, handler: &[u32]) -> impl Fn(&mut GcMachine) + '_ {
+    move |machine: &mut GcMachine| {
+        for (i, word) in handler.iter().enumerate() {
+            machine
+                .core
+                .emu
+                .mmio
+                .phys_write_u32(vector + 4 * i as u32, *word);
+        }
+    }
+}
+
+/// Mid-stream MSR[FP] toggles: an FP instruction with FP enabled, then FP cleared so an `fadd`
+/// takes the FP-unavailable exception and the handler's `rfi` returns to it, then a `psq_l` with
+/// FP enabled, cleared, and a second `psq_l` taking the exception.
+fn toggle_case(seed: u64) -> Program {
+    let mut rng = Rng::new(seed);
+    let data: Vec<u32> = (0..16).map(|_| rng.next() as u32).collect();
+    let mut text = Vec::new();
+    let clear_fp = |text: &mut Vec<u32>| {
+        text.push(mfmsr(1));
+        text.push(d_form(26, 1, 1, 0x2000)); // xori r1, r1, 0x2000
+        text.push(mtmsr(1));
+    };
+    load_const(&mut text, DUMP_PTR, DUMP);
+    load_const(&mut text, 1, 0x2000);
+    text.push(mtmsr(1)); // FP on
+    load_const(&mut text, 4, synth::DATA_VADDR);
+    load_const(&mut text, 23, 0);
+    text.push(lfd(1, 4, 0));
+    text.push(a_form(63, 2, 1, 1, 0, 21, false)); // fadd f2, f1, f1 with FP on
+    clear_fp(&mut text);
+    text.push(a_form(63, 3, 1, 2, 0, 21, false)); // fadd f3, f1, f2 -> FP unavailable #1
+    text.push(56 << 26 | 4 << 21 | 4 << 16); // psq_l f4, 0(r4), 0, 0 with FP on
+    clear_fp(&mut text);
+    text.push(56 << 26 | 5 << 21 | 4 << 16 | 8); // psq_l f5, 8(r4), 0, 0 -> FP unavailable #2
+    text.push(mffs(6)); // FP on again after the handler's rfi
+    let sentinel = synth::ENTRY + 4 * (text.len() + EPILOGUE_WORDS) as u32;
+    epilogue(&mut text, sentinel);
+    Program {
+        text,
+        body: Vec::new(),
+        data,
+        sentinel,
+    }
+}
+
+#[test]
+fn interpreter_and_recompiler_agree_on_fp_unavailable_toggles() {
+    let seed = env_seed();
+    let program = toggle_case(seed);
+    let handler = fp_handler_words();
+    let dump = run_program(
+        &program,
+        &install_handler(0x800, &handler),
+        &format!("fp toggle seed {seed} (reproduce: FUZZ_SEED={seed})"),
+        &program.text,
+    );
+    assert_eq!(
+        dump.gpr[23], 2,
+        "expected two FP-unavailable exceptions, the handler counted {}",
+        dump.gpr[23]
+    );
+    // r20/r21 are the SRR0/SRR1 the handler saw for the second exception: the second psq_l.
+    let second = program
+        .text
+        .iter()
+        .position(|word| *word == 56 << 26 | 5 << 21 | 4 << 16 | 8)
+        .expect("the second psq_l is in the text");
+    assert_eq!(dump.gpr[20], synth::ENTRY + 4 * second as u32);
+    assert_eq!(
+        dump.gpr[21] & 0x2000,
+        0,
+        "SRR1 should hold the MSR with FP still clear"
+    );
+    assert_ne!(
+        dump.dump[100] & 0x2000,
+        0,
+        "the epilogue should run with MSR[FP] set by the handler's rfi"
+    );
+    println!("gc-fuzz fp toggle: 2 exceptions, seed {seed}: ok");
+}
+
+/// Dequantize scale table (interpreter `psq.rs`): 0..31 are 1/2^s, 32..63 are 2^(64-s).
+fn dequant_scale(scale: u32) -> f32 {
+    if scale < 32 {
+        1.0 / (1u64 << scale) as f32
+    } else {
+        (1u64 << (64 - scale)) as f32
+    }
+}
+
+/// Quantize scale table: the inverse of `dequant_scale`.
+fn quant_scale(scale: u32) -> f32 {
+    if scale < 32 {
+        (1u64 << scale) as f32
+    } else {
+        1.0 / (1u64 << (64 - scale)) as f32
+    }
+}
+
+/// A GQR word for pair 0: load type/scale in bits 16..18/24..29, store type/scale in 0..2/8..13.
+fn gqr_word(load_type: u32, load_scale: u32, store_type: u32, store_scale: u32) -> u32 {
+    load_type << 16 | load_scale << 24 | store_type | store_scale << 8
+}
+
+/// One quantized type over a range of scales: `mtspr` GQR0 (forcing the recompiler to refresh its
+/// cached GQR), `psq_l` dequantizes two elements from the data section, `psq_st` quantizes them
+/// back into the scratch window at a per-scale offset.
+fn gqr_program(seed: u64, qtype: u32, scales: std::ops::Range<u32>) -> Program {
+    let mut rng = Rng::new(seed);
+    let data: Vec<u32> = (0..64)
+        .map(|_| (rng.next() as u32 & 0x807F_FFFF) | 0x3F00_0000)
+        .collect();
+    let mut text = Vec::new();
+    load_const(&mut text, DUMP_PTR, DUMP);
+    load_const(&mut text, 1, 0x2000);
+    text.push(mtmsr(1));
+    load_const(&mut text, 4, synth::DATA_VADDR);
+    load_const(&mut text, 5, SCRATCH);
+    for (slot, scale) in scales.enumerate() {
+        let slot = slot as u32;
+        load_const(&mut text, 3, gqr_word(qtype, scale, qtype, scale));
+        text.push(mtspr(912, 3));
+        text.push(56 << 26 | (slot % 32) << 21 | 4 << 16); // psq_l f, 0(r4), 0, 0
+        text.push(60 << 26 | (slot % 32) << 21 | 5 << 16 | slot * 8); // psq_st f, 8*slot(r5)
+    }
+    let sentinel = synth::ENTRY + 4 * (text.len() + EPILOGUE_WORDS) as u32;
+    epilogue(&mut text, sentinel);
+    assert!(sentinel + 4 <= DUMP);
+    Program {
+        text,
+        body: Vec::new(),
+        data,
+        sentinel,
+    }
+}
+
+/// Phase 3: every legal quant/dequant type {0, 4, 5, 6, 7} at every scale 0..64, differential.
+#[test]
+fn interpreter_and_recompiler_agree_on_gqr_quant_tables() {
+    let seed = env_seed();
+    for qtype in [0u32, 4, 5, 6, 7] {
+        for half in 0..2u32 {
+            let scales = half * 32..half * 32 + 32;
+            let program = gqr_program(
+                seed.wrapping_add(u64::from(qtype) * 100 + u64::from(half)),
+                qtype,
+                scales.clone(),
+            );
+            run_program(
+                &program,
+                &|_| {},
+                &format!("gqr type {qtype} scales {scales:?} seed {seed}"),
+                &program.text,
+            );
+        }
+        println!("gc-fuzz gqr: type {qtype} x 64 scales: ok");
+    }
+}
+
+/// Phase 3 reference check (not just differential): known raw elements dequantized at
+/// representative scales must equal `element as f32 * dequant_scale(scale)`, in both lanes.
+#[test]
+fn dequant_reference_values_match_the_interpreter() {
+    let data = vec![0x807F_0100u32];
+    for (qtype, lane0, lane1) in [
+        (4u32, 0x80u32 as f32, 0x7Fu32 as f32),
+        (6, 0x80u8 as i8 as f32, 0x7F as i8 as f32),
+        (5, 0x807Fu32 as f32, 0x0100u32 as f32),
+        (7, 0x807Fu16 as i16 as f32, 0x0100u16 as i16 as f32),
+    ] {
+        for scale in [0u32, 1, 7, 15, 31, 32, 33, 47, 63] {
+            let mut text = Vec::new();
+            load_const(&mut text, DUMP_PTR, DUMP);
+            load_const(&mut text, 1, 0x2000);
+            text.push(mtmsr(1));
+            load_const(&mut text, 4, synth::DATA_VADDR);
+            load_const(&mut text, 3, gqr_word(qtype, scale, qtype, scale));
+            text.push(mtspr(912, 3));
+            text.push(56 << 26 | 1 << 21 | 4 << 16); // psq_l f1, 0(r4), 0, 0
+            let sentinel = synth::ENTRY + 4 * (text.len() + EPILOGUE_WORDS) as u32;
+            epilogue(&mut text, sentinel);
+            let program = Program {
+                text: text.clone(),
+                body: Vec::new(),
+                data: data.clone(),
+                sentinel,
+            };
+            let dump = run_program(
+                &program,
+                &|_| {},
+                &format!("dequant reference type {qtype} scale {scale}"),
+                &program.text,
+            );
+            let table = dequant_scale(scale);
+            assert_eq!(
+                dump.fpr[1][0],
+                ((lane0 * table) as f64).to_bits(),
+                "type {qtype} scale {scale} lane 0"
+            );
+            assert_eq!(
+                dump.fpr[1][1],
+                ((lane1 * table) as f64).to_bits(),
+                "type {qtype} scale {scale} lane 1"
+            );
+            assert_ne!(quant_scale(scale), 0.0);
+        }
+    }
+    println!("gc-fuzz dequant reference: 4 types x 9 scales x 2 lanes: ok");
 }
