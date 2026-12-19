@@ -26,6 +26,8 @@ pub enum Type {
     I64,
     F32,
     F64,
+    /// Four-lane 32-bit vector (GX vertex parser).
+    F32X4,
 }
 
 impl Type {
@@ -37,6 +39,7 @@ impl Type {
             Type::I16 => 16,
             Type::I32 | Type::F32 => 32,
             Type::I64 | Type::F64 => 64,
+            Type::F32X4 => 128,
         }
     }
 
@@ -47,6 +50,7 @@ impl Type {
             Type::I16 => 2,
             Type::I32 | Type::F32 => 4,
             Type::I64 | Type::F64 => 8,
+            Type::F32X4 => 16,
         }
     }
 
@@ -54,8 +58,12 @@ impl Type {
         matches!(self, Type::F32 | Type::F64)
     }
 
+    pub const fn is_vector(self) -> bool {
+        matches!(self, Type::F32X4)
+    }
+
     pub(crate) const fn is_integer(self) -> bool {
-        !self.is_float()
+        !self.is_float() && !self.is_vector()
     }
 
     pub(crate) const fn mask(self) -> u64 {
@@ -156,9 +164,14 @@ pub enum Opcode {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Value(pub(crate) u32);
 
-/// The packed flags handle returned by the `*_flags` builder methods.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct Flags(pub(crate) Value);
+impl Value {
+    /// Placeholder for an absent value in front-end generated IR.
+    pub const NONE: Value = Value(u32::MAX);
+}
+
+/// Packed flags returned by the `*_flags` builder methods are ordinary
+/// integer values; the alias keeps those call sites readable.
+pub type Flags = Value;
 
 /// A state slot: a typed byte range inside the front end's state struct.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -351,9 +364,7 @@ impl GuestLayoutBuilder {
     }
 
     pub fn build(self) -> GuestLayout {
-        GuestLayout {
-            slots: self.slots,
-        }
+        GuestLayout { slots: self.slots }
     }
 }
 
@@ -361,7 +372,7 @@ impl GuestLayoutBuilder {
 #[derive(Clone, Debug)]
 pub struct GuestMemory {
     pub endian: Endian,
-    pub address_bits: u32,
+    pub address_bits: u8,
 }
 
 /// Static description of one front end's guest.
@@ -385,13 +396,6 @@ pub struct HostFunction {
     pub(crate) address: usize,
     pub effects: Effects,
     pub return_type: Option<Type>,
-}
-
-impl HostFunction {
-    #[cfg(test)]
-    pub(crate) fn address(&self) -> usize {
-        self.address
-    }
 }
 
 /// Identification handle for a registered host function.
@@ -741,7 +745,7 @@ pub(crate) enum Op {
     AlignDown {
         dst: Value,
         src: Value,
-        alignment: u32,
+        alignment: u64,
     },
     /// `op` is `Iadd` or `Isub`; `flags` receives the packed flag bits.
     Flags2 {
@@ -771,8 +775,46 @@ pub(crate) enum Op {
     },
     TestFlag {
         dst: Value,
-        flags: Flags,
+        flags: Value,
         which: FlagCondition,
+    },
+    /// Floating-point and vector IR: accepted from the front ends so they
+    /// compile, but not lowered by this slice of the back end.
+    FloatUnary {
+        dst: Value,
+        op: Opcode,
+        ty: Type,
+        src: Value,
+    },
+    FloatBinary {
+        dst: Value,
+        op: Opcode,
+        a: Value,
+        b: Value,
+    },
+    Fcmp {
+        dst: Value,
+        cond: FloatCondition,
+        a: Value,
+        b: Value,
+    },
+    Shuffle {
+        dst: Value,
+        a: Value,
+        b: Value,
+        mask: u8,
+    },
+    ExtractLane {
+        dst: Value,
+        value: Value,
+        lane: u32,
+    },
+    MultiplyAdd {
+        dst: Value,
+        op: Opcode,
+        a: Value,
+        b: Value,
+        c: Value,
     },
     GuestLoad {
         dst: Value,
@@ -878,13 +920,26 @@ impl Function {
         for (index, op) in self.ops.iter().enumerate() {
             let text = match op {
                 Op::Const { dst, value } => {
-                    format!("v{} = const {value:#x} : {}", dst.0, self.values[dst.0 as usize].name())
+                    format!(
+                        "v{} = const {value:#x} : {}",
+                        dst.0,
+                        self.values[dst.0 as usize].name()
+                    )
                 }
                 Op::GetState { dst, slot } => {
-                    format!("v{} = get_state slot{} (off {}, {})", dst.0, slot.index, slot.offset, self.values[dst.0 as usize].name())
+                    format!(
+                        "v{} = get_state slot{} (off {}, {})",
+                        dst.0,
+                        slot.index,
+                        slot.offset,
+                        self.values[dst.0 as usize].name()
+                    )
                 }
                 Op::SetState { slot, value } => {
-                    format!("set_state slot{} (off {}), v{}", slot.index, slot.offset, value.0)
+                    format!(
+                        "set_state slot{} (off {}), v{}",
+                        slot.index, slot.offset, value.0
+                    )
                 }
                 Op::StateAddress { dst } => format!("v{} = state_address", dst.0),
                 Op::Bin { dst, op, a, b } => {
@@ -907,43 +962,108 @@ impl Function {
                 Op::SignExtendInReg { dst, src, bits } => {
                     format!("v{} = sign_extend_inreg v{}, {bits}", dst.0, src.0)
                 }
-                Op::InsertBits { dst, old, new, mask } => {
+                Op::InsertBits {
+                    dst,
+                    old,
+                    new,
+                    mask,
+                } => {
                     format!("v{} = insert_bits v{}, v{}, {mask:#x}", dst.0, old.0, new.0)
                 }
                 Op::Bswap { dst, src, size } => {
                     format!("v{} = bswap v{}, {size}", dst.0, src.0)
                 }
                 Op::Clz { dst, src } => format!("v{} = clz v{}", dst.0, src.0),
-                Op::AlignDown { dst, src, alignment } => {
+                Op::AlignDown {
+                    dst,
+                    src,
+                    alignment,
+                } => {
                     format!("v{} = align_down v{}, {alignment}", dst.0, src.0)
                 }
-                Op::Flags2 { dst, flags, op, a, b } => {
+                Op::Flags2 {
+                    dst,
+                    flags,
+                    op,
+                    a,
+                    b,
+                } => {
                     format!("v{}, f{} = {op:?}_flags v{}, v{}", dst.0, flags.0, a.0, b.0)
                 }
-                Op::Flags3 { dst, flags, op, a, b, c } => {
-                    format!("v{}, f{} = {op:?}_flags v{}, v{}, v{}", dst.0, flags.0, a.0, b.0, c.0)
+                Op::Flags3 {
+                    dst,
+                    flags,
+                    op,
+                    a,
+                    b,
+                    c,
+                } => {
+                    format!(
+                        "v{}, f{} = {op:?}_flags v{}, v{}, v{}",
+                        dst.0, flags.0, a.0, b.0, c.0
+                    )
                 }
                 Op::Ternary { dst, op, a, b, c } => {
                     format!("v{} = {op:?} v{}, v{}, v{}", dst.0, a.0, b.0, c.0)
                 }
                 Op::TestFlag { dst, flags, which } => {
-                    format!("v{} = test_flag f{}, {which:?}", dst.0, flags.0 .0)
+                    format!("v{} = test_flag v{}, {which:?}", dst.0, flags.0)
                 }
-                Op::GuestLoad { dst, ty, size, address } => {
+                Op::FloatUnary { dst, op, ty, src } => {
+                    format!("v{} = {op:?} {ty:?} v{}", dst.0, src.0)
+                }
+                Op::FloatBinary { dst, op, a, b } => {
+                    format!("v{} = {op:?} v{}, v{}", dst.0, a.0, b.0)
+                }
+                Op::Fcmp { dst, cond, a, b } => {
+                    format!("v{} = fcmp {cond:?} v{}, v{}", dst.0, a.0, b.0)
+                }
+                Op::Shuffle { dst, a, b, mask } => {
+                    format!("v{} = shuffle v{}, v{}, {mask:#04x}", dst.0, a.0, b.0)
+                }
+                Op::ExtractLane { dst, value, lane } => {
+                    format!("v{} = extract_lane v{}, {lane}", dst.0, value.0)
+                }
+                Op::MultiplyAdd { dst, op, a, b, c } => {
+                    format!("v{} = {op:?} v{}, v{}, v{}", dst.0, a.0, b.0, c.0)
+                }
+                Op::GuestLoad {
+                    dst,
+                    ty,
+                    size,
+                    address,
+                } => {
                     format!("v{} = load {ty:?}/{size} [v{}]", dst.0, address.0)
                 }
-                Op::GuestStore { size, address, value } => {
+                Op::GuestStore {
+                    size,
+                    address,
+                    value,
+                } => {
                     format!("store {size} [v{}], v{}", address.0, value.0)
                 }
-                Op::HostLoad { dst, ty, size, address } => {
+                Op::HostLoad {
+                    dst,
+                    ty,
+                    size,
+                    address,
+                } => {
                     format!("v{} = load_host {ty:?}/{size} [v{}]", dst.0, address.0)
                 }
-                Op::HostStore { size, address, value } => {
+                Op::HostStore {
+                    size,
+                    address,
+                    value,
+                } => {
                     format!("store_host {size} [v{}], v{}", address.0, value.0)
                 }
                 Op::Call { dst, func, args } => {
                     let name = host_functions.get(*func).map_or("?", |f| f.name.as_str());
-                    let joined = args.iter().map(|a| format!("v{}", a.0)).collect::<Vec<_>>().join(", ");
+                    let joined = args
+                        .iter()
+                        .map(|a| format!("v{}", a.0))
+                        .collect::<Vec<_>>()
+                        .join(", ");
                     match dst {
                         Some(dst) => format!("v{} = call {name}({joined})", dst.0),
                         None => format!("call {name}({joined})"),
@@ -951,7 +1071,11 @@ impl Function {
                 }
                 Op::CallIf { cond, func, args } => {
                     let name = host_functions.get(*func).map_or("?", |f| f.name.as_str());
-                    let joined = args.iter().map(|a| format!("v{}", a.0)).collect::<Vec<_>>().join(", ");
+                    let joined = args
+                        .iter()
+                        .map(|a| format!("v{}", a.0))
+                        .collect::<Vec<_>>()
+                        .join(", ");
                     format!("call_if v{}, {name}({joined})", cond.0)
                 }
                 Op::ExitIf { cond } => format!("exit_if v{}", cond.0),
@@ -977,6 +1101,7 @@ impl Type {
             Type::I64 => "i64",
             Type::F32 => "f32",
             Type::F64 => "f64",
+            Type::F32X4 => "f32x4",
         }
     }
 }
@@ -1183,7 +1308,11 @@ impl FunctionBuilder {
             matches!(ty, Type::I32 | Type::I64),
             "tendy-jit: clz supports I32 and I64, got {ty:?}"
         );
-        let out_ty = if ty == Type::I64 { Type::I64 } else { Type::I32 };
+        let out_ty = if ty == Type::I64 {
+            Type::I64
+        } else {
+            Type::I32
+        };
         let dst = self.new_value(out_ty, None);
         self.func.ops.push(Op::Clz { dst, src: value });
         dst
@@ -1197,7 +1326,11 @@ impl FunctionBuilder {
             "tendy-jit: bswap size must be 2, 4 or 8, got {size}"
         );
         let dst = self.new_value(ty, None);
-        self.func.ops.push(Op::Bswap { dst, src: value, size });
+        self.func.ops.push(Op::Bswap {
+            dst,
+            src: value,
+            size,
+        });
         dst
     }
 
@@ -1213,7 +1346,11 @@ impl FunctionBuilder {
             "tendy-jit: sign_extend_inreg result width must be 32 or 64 bits, got {ty:?}"
         );
         let dst = self.new_value(ty, None);
-        self.func.ops.push(Op::SignExtendInReg { dst, src: value, bits });
+        self.func.ops.push(Op::SignExtendInReg {
+            dst,
+            src: value,
+            bits,
+        });
         dst
     }
 
@@ -1224,7 +1361,12 @@ impl FunctionBuilder {
             "tendy-jit: cast to float type {ty:?} is not supported"
         );
         let dst = self.new_value(ty, None);
-        self.func.ops.push(Op::Cast { dst, kind, ty, src: value });
+        self.func.ops.push(Op::Cast {
+            dst,
+            kind,
+            ty,
+            src: value,
+        });
         dst
     }
 
@@ -1251,11 +1393,16 @@ impl FunctionBuilder {
         let ty = self.same_ty(old, new);
         self.integer(old);
         let dst = self.new_value(ty, None);
-        self.func.ops.push(Op::InsertBits { dst, old, new, mask });
+        self.func.ops.push(Op::InsertBits {
+            dst,
+            old,
+            new,
+            mask,
+        });
         dst
     }
 
-    pub fn align_down(&mut self, value: Value, alignment: u32) -> Value {
+    pub fn align_down(&mut self, value: Value, alignment: u64) -> Value {
         self.open();
         let ty = self.integer(value);
         assert!(
@@ -1263,7 +1410,11 @@ impl FunctionBuilder {
             "tendy-jit: align_down alignment must be a power of two"
         );
         let dst = self.new_value(ty, None);
-        self.func.ops.push(Op::AlignDown { dst, src: value, alignment });
+        self.func.ops.push(Op::AlignDown {
+            dst,
+            src: value,
+            alignment,
+        });
         dst
     }
 
@@ -1332,8 +1483,14 @@ impl FunctionBuilder {
         );
         let dst = self.new_value(ty, None);
         let flags = self.new_value(Type::I32, None);
-        self.func.ops.push(Op::Flags2 { dst, flags, op, a, b });
-        (dst, Flags(flags))
+        self.func.ops.push(Op::Flags2 {
+            dst,
+            flags,
+            op,
+            a,
+            b,
+        });
+        (dst, flags)
     }
 
     fn carry_plan(op: Opcode) -> Opcode {
@@ -1355,13 +1512,7 @@ impl FunctionBuilder {
         dst
     }
 
-    pub fn ternary_flags(
-        &mut self,
-        op: Opcode,
-        a: Value,
-        b: Value,
-        c: Value,
-    ) -> (Value, Flags) {
+    pub fn ternary_flags(&mut self, op: Opcode, a: Value, b: Value, c: Value) -> (Value, Flags) {
         self.open();
         let op = Self::carry_plan(op);
         let ty = self.same_ty(a, b);
@@ -1373,14 +1524,72 @@ impl FunctionBuilder {
         );
         let dst = self.new_value(ty, None);
         let flags = self.new_value(Type::I32, None);
-        self.func.ops.push(Op::Flags3 { dst, flags, op, a, b, c });
-        (dst, Flags(flags))
+        self.func.ops.push(Op::Flags3 {
+            dst,
+            flags,
+            op,
+            a,
+            b,
+            c,
+        });
+        (dst, flags)
     }
 
-    pub fn test_flags(&mut self, flags: Flags, which: FlagCondition) -> Value {
+    pub fn test_flags(&mut self, flags: Value, which: FlagCondition) -> Value {
         self.open();
         let dst = self.new_value(Type::Bool, None);
         self.func.ops.push(Op::TestFlag { dst, flags, which });
+        dst
+    }
+
+    /// Floating-point unary/convert/bitcast: accepted, not lowered.
+    pub fn float_unary(&mut self, op: Opcode, ty: Type, value: Value) -> Value {
+        self.open();
+        let dst = self.new_value(ty, None);
+        self.func.ops.push(Op::FloatUnary {
+            dst,
+            op,
+            ty,
+            src: value,
+        });
+        dst
+    }
+
+    /// Floating-point binary: accepted, not lowered.
+    pub fn float_binary(&mut self, op: Opcode, a: Value, b: Value) -> Value {
+        self.open();
+        let ty = self.same_ty(a, b);
+        let dst = self.new_value(ty, None);
+        self.func.ops.push(Op::FloatBinary { dst, op, a, b });
+        dst
+    }
+
+    pub fn fcmp(&mut self, cond: FloatCondition, a: Value, b: Value) -> Value {
+        self.open();
+        let dst = self.new_value(Type::Bool, None);
+        self.func.ops.push(Op::Fcmp { dst, cond, a, b });
+        dst
+    }
+
+    pub fn shuffle(&mut self, a: Value, b: Value, mask: u8) -> Value {
+        self.open();
+        let dst = self.new_value(Type::F32X4, None);
+        self.func.ops.push(Op::Shuffle { dst, a, b, mask });
+        dst
+    }
+
+    pub fn extract_lane(&mut self, value: Value, lane: u32) -> Value {
+        self.open();
+        let dst = self.new_value(Type::F32, None);
+        self.func.ops.push(Op::ExtractLane { dst, value, lane });
+        dst
+    }
+
+    pub fn multiply_add(&mut self, op: Opcode, a: Value, b: Value, c: Value) -> Value {
+        self.open();
+        let ty = self.same_ty(a, b);
+        let dst = self.new_value(ty, None);
+        self.func.ops.push(Op::MultiplyAdd { dst, op, a, b, c });
         dst
     }
 
@@ -1400,7 +1609,10 @@ impl FunctionBuilder {
         self.open();
         let size = Self::mem_size(size);
         let addr_ty = self.ty(address);
-        assert!(addr_ty.is_integer(), "tendy-jit: load address must be integer");
+        assert!(
+            addr_ty.is_integer(),
+            "tendy-jit: load address must be integer"
+        );
         let dst = self.new_value(ty, None);
         self.func.ops.push(Op::GuestLoad {
             dst,
@@ -1435,7 +1647,10 @@ impl FunctionBuilder {
     /// (zero-extended).
     pub fn load_host(&mut self, ty: Type, size: u32, address: Value) -> Value {
         self.open();
-        let size = Self::mem_size(size);
+        assert!(
+            matches!(size, 1 | 2 | 4 | 8 | 16),
+            "tendy-jit: load_host size must be 1, 2, 4, 8 or 16, got {size}"
+        );
         assert!(
             self.ty(address).is_integer(),
             "tendy-jit: load_host address must be integer"
@@ -1453,14 +1668,13 @@ impl FunctionBuilder {
     /// Store the low `size` bytes of `value` to host address `address`.
     pub fn store_host(&mut self, size: u32, address: Value, value: Value) {
         self.open();
-        let size = Self::mem_size(size);
+        assert!(
+            matches!(size, 1 | 2 | 4 | 8 | 16),
+            "tendy-jit: store_host size must be 1, 2, 4, 8 or 16, got {size}"
+        );
         assert!(
             self.ty(address).is_integer(),
             "tendy-jit: store_host address must be integer"
-        );
-        assert!(
-            self.ty(value).is_integer(),
-            "tendy-jit: store_host value must be integer"
         );
         self.func.ops.push(Op::HostStore {
             size,

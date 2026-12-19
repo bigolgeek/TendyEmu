@@ -436,8 +436,7 @@ impl<'a> Lower<'a> {
     }
 
     fn store(&mut self, value: Value, reg: u8) {
-        self.asm
-            .mov_mem_r(RBP, Self::slot_disp(value), reg, 64);
+        self.asm.mov_mem_r(RBP, Self::slot_disp(value), reg, 64);
     }
 
     /// Canonicalise the low bits of `reg` for type `ty`: zero-extend narrow
@@ -449,7 +448,7 @@ impl<'a> Lower<'a> {
             Type::I16 => self.asm.movzx_w(reg, reg),
             Type::I32 => self.asm.mov_rr(reg, reg, false),
             Type::I64 => {}
-            Type::F32 | Type::F64 => {}
+            Type::F32 | Type::F64 | Type::F32X4 => {}
         }
     }
 
@@ -480,11 +479,17 @@ impl<'a> Lower<'a> {
                 self.store(*dst, RAX);
             }
             Op::GetState { dst, slot } => {
+                if slot.size > 8 {
+                    return Err(JitError::Unsupported("vector state slot load"));
+                }
                 self.load_state(*slot, RAX);
                 self.mask(RAX, self.ty(*dst));
                 self.store(*dst, RAX);
             }
             Op::SetState { slot, value } => {
+                if slot.size > 8 {
+                    return Err(JitError::Unsupported("vector state slot store"));
+                }
                 self.load(RAX, *value);
                 self.store_state(*slot, RAX);
             }
@@ -527,6 +532,9 @@ impl<'a> Lower<'a> {
             }
             Op::Select { dst, cond, a, b } => {
                 let ty = self.ty(*dst);
+                if ty.is_vector() {
+                    return Err(JitError::Unsupported("vector select"));
+                }
                 let else_label = self.asm.label();
                 let end_label = self.asm.label();
                 self.load(RAX, *cond);
@@ -608,8 +616,7 @@ impl<'a> Lower<'a> {
                     self.asm.alu_rr(ALU_AND, RAX, RDX, true);
                 } else {
                     self.asm.alu_r_imm32(EXT_AND, RCX, m as u32, false);
-                    self.asm
-                        .alu_r_imm32(EXT_AND, RAX, !m as u32, false);
+                    self.asm.alu_r_imm32(EXT_AND, RAX, !m as u32, false);
                 }
                 self.asm.alu_rr(ALU_OR, RAX, RCX, w64);
                 self.mask(RAX, ty);
@@ -652,7 +659,7 @@ impl<'a> Lower<'a> {
             } => {
                 let ty = self.ty(*dst);
                 let w64 = ty == Type::I64;
-                let m = !(u64::from(*alignment) - 1) & ty.mask();
+                let m = !(*alignment - 1) & ty.mask();
                 self.load(RAX, *src);
                 if w64 {
                     self.asm.mov_r_imm(RDX, m);
@@ -703,7 +710,7 @@ impl<'a> Lower<'a> {
                 self.store(*dst, RAX);
             }
             Op::TestFlag { dst, flags, which } => {
-                self.load(RAX, flags.0);
+                self.load(RAX, *flags);
                 self.asm
                     .alu_r_imm32(EXT_AND, RAX, 1u32 << which.bit(), false);
                 self.asm.setcc(CC_NE, R8);
@@ -794,6 +801,16 @@ impl<'a> Lower<'a> {
                     self.mask(RAX, self.ty(*dst));
                     self.store(*dst, RAX);
                 }
+            }
+            Op::FloatUnary { .. }
+            | Op::FloatBinary { .. }
+            | Op::Fcmp { .. }
+            | Op::Shuffle { .. }
+            | Op::ExtractLane { .. }
+            | Op::MultiplyAdd { .. } => {
+                return Err(JitError::Unsupported(
+                    "floating-point and vector IR is not lowered by this slice",
+                ));
             }
             Op::CallIf { cond, func, args } => {
                 let skip = self.asm.label();
@@ -971,8 +988,7 @@ impl<'a> Lower<'a> {
                 self.asm.shift_imm(SHIFT_SHR, R11, 32, true);
                 // Overflow = signed sum outside i32 range (r10 = copy of r8).
                 self.asm.mov_rr(R10, R8, true);
-                self.asm
-                    .alu_r_imm32(EXT_CMP, R10, 0x7FFF_FFFF, true);
+                self.asm.alu_r_imm32(EXT_CMP, R10, 0x7FFF_FFFF, true);
                 self.asm.setcc(CC_G, R8);
                 self.asm.alu_r_imm32(EXT_CMP, R10, 0x8000_0000, true);
                 self.asm.setcc(CC_L, R9);
@@ -1041,12 +1057,18 @@ impl<'a> Lower<'a> {
     }
 
     /// Emit a call to host function `func`, result in `rax` (if it returns).
-    fn emit_call(&mut self, func: crate::gir::HostFunctionId, args: &[Value]) -> Result<(), JitError> {
+    fn emit_call(
+        &mut self,
+        func: crate::gir::HostFunctionId,
+        args: &[Value],
+    ) -> Result<(), JitError> {
         let Some(host) = self.host.get(func) else {
             return Err(JitError::InvalidConfig("unknown host function id in IR"));
         };
         if args.len() > 3 {
-            return Err(JitError::Unsupported("host functions take at most 3 arguments"));
+            return Err(JitError::Unsupported(
+                "host functions take at most 3 arguments",
+            ));
         }
         let address = host.address;
         // Keep the address out of the argument registers (r11 is scratch).

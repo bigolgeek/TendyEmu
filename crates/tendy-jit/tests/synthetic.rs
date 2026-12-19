@@ -10,8 +10,8 @@ use std::collections::HashMap;
 use std::ptr;
 use tendy_jit::backend::{Config, FaultResult, FaultStatistics, Jit, JitError, disassemble_at};
 use tendy_jit::gir::{
-    CodeDependency, Condition, Effects, Flags, Frontend, FunctionBuilder, Guest, GuestLayoutBuilder,
-    GuestMem, HostFunctions, HostFunctionId, Opcode, Slot, Type, Value,
+    CodeDependency, Condition, Effects, Flags, Frontend, FunctionBuilder, Guest,
+    GuestLayoutBuilder, GuestMem, HostFunctionId, HostFunctions, Opcode, Slot, Type, Value,
 };
 use tendy_jit::rt::{DataMemory, Direct, Fastmem, MemoryAccess, MemoryAccessCallbacks};
 
@@ -42,11 +42,7 @@ unsafe extern "C" fn data_read(ctx: *mut u8, address: u64, size: u32) -> u64 {
     let data = unsafe { &*(ctx as *const GuestData) };
     let mut value = 0u64;
     for i in 0..size as usize {
-        let byte = data
-            .bytes
-            .get(address as usize + i)
-            .copied()
-            .unwrap_or(0);
+        let byte = data.bytes.get(address as usize + i).copied().unwrap_or(0);
         value |= (byte as u64) << (8 * i);
     }
     value
@@ -119,6 +115,7 @@ struct Hosts {
 }
 
 #[derive(Clone, Copy)]
+#[allow(dead_code)]
 struct Slots {
     r: [Slot; 4],
     r64: [Slot; 2],
@@ -212,11 +209,7 @@ fn make_frontend(steps: &[(u64, EmitFn, bool)]) -> TestFrontend {
         h_note as extern "C" fn(&mut State, u32),
         Effects::ALL,
     );
-    let void = host_functions.register(
-        "h_void",
-        h_void as extern "C" fn(&mut State),
-        Effects::ALL,
-    );
+    let void = host_functions.register("h_void", h_void as extern "C" fn(&mut State), Effects::ALL);
 
     let mut map = HashMap::new();
     for &(at, emit, end) in steps {
@@ -711,20 +704,14 @@ fn add_flags32(x: u32, y: u32) -> (u32, u32) {
     let sum = x.wrapping_add(y);
     let carry = (x as u64 + y as u64) > u32::MAX as u64;
     let overflow = ((x ^ sum) & (y ^ sum) & 0x8000_0000) != 0;
-    (
-        sum,
-        pack(sum == 0, (sum as i32) < 0, carry, overflow),
-    )
+    (sum, pack(sum == 0, (sum as i32) < 0, carry, overflow))
 }
 
 fn sub_flags32(x: u32, y: u32) -> (u32, u32) {
     let diff = x.wrapping_sub(y);
     let carry = x >= y;
     let overflow = ((x ^ y) & (x ^ diff) & 0x8000_0000) != 0;
-    (
-        diff,
-        pack(diff == 0, (diff as i32) < 0, carry, overflow),
-    )
+    (diff, pack(diff == 0, (diff as i32) < 0, carry, overflow))
 }
 
 fn add_flags64(x: u64, y: u64) -> (u64, u32) {
@@ -806,7 +793,11 @@ fn arithmetic_and_logic_32() {
     }
 
     let mut h = Harness::new(&[(0x100, emit_mul_logic, true)]);
-    for &(x, y) in &[(0x1234_5678u32, 0x9ABC_DEF0u32), (0xFFFF_FFFF, 0xFFFF_FFFF), (7, 0)] {
+    for &(x, y) in &[
+        (0x1234_5678u32, 0x9ABC_DEF0u32),
+        (0xFFFF_FFFF, 0xFFFF_FFFF),
+        (7, 0),
+    ] {
         h.state = State::default();
         h.state.r[0] = x;
         h.state.r[1] = y;
@@ -936,11 +927,7 @@ fn casts_and_narrow_slots() {
 fn bswap_insert_and_align() {
     let mut h = Harness::new(&[(0x100, emit_bswap_insert, true)]);
     for &(x, y, w) in &[
-        (
-            0x1234_5678u32,
-            0xAABB_CCDDu32,
-            0x0102_0304_0506_0708u64,
-        ),
+        (0x1234_5678u32, 0xAABB_CCDDu32, 0x0102_0304_0506_0708u64),
         (0xFFFF_0001, 0x0, 0xDEAD_BEEF_CAFE_F00Du64),
     ] {
         h.state = State::default();
@@ -1190,16 +1177,10 @@ fn run_cached_reports_missing_and_compiles_on_demand() {
     assert_eq!(h.state.pc, 0x1000);
     assert!(h.jit.code(0x1000).is_none());
 
-    let compilation = h
-        .jit
-        .precompile(&h.mem, 0x1000)
-        .expect("precompile 0x1000");
+    let compilation = h.jit.precompile(&h.mem, 0x1000).expect("precompile 0x1000");
     assert!(compilation.compiled);
     assert!(h.jit.code(0x1000).is_some());
-    let again = h
-        .jit
-        .precompile(&h.mem, 0x1000)
-        .expect("precompile again");
+    let again = h.jit.precompile(&h.mem, 0x1000).expect("precompile again");
     assert!(again.compiled);
     assert!(again.activated_dependencies.is_empty());
 
@@ -1259,7 +1240,9 @@ fn branch_and_exit_if() {
     h.state = State::default();
     h.state.r[0] = 0x1120;
     h.jit.clear().expect("clear");
-    h.jit.precompile(&h.mem, 0x1200).expect("compile jump_indirect");
+    h.jit
+        .precompile(&h.mem, 0x1200)
+        .expect("compile jump_indirect");
     let missing = h.jit.run_cached(0x1200, &mut h.state).expect("run");
     assert_eq!(missing, Some(0x1120));
     assert_eq!(h.state.pc, 0x1120);
@@ -1301,7 +1284,11 @@ fn multi_step_block_dependencies_and_invalidation() {
         .invalidate_dependency(CodeDependency(0x2040))
         .expect("invalidate");
     assert_eq!(removed.locations, vec![0x2038]);
-    assert!(removed.released_dependencies.contains(&CodeDependency(0x2040)));
+    assert!(
+        removed
+            .released_dependencies
+            .contains(&CodeDependency(0x2040))
+    );
     assert!(h.jit.code(0x2038).is_none());
     let missing = h.jit.run_cached(0x2038, &mut h.state).expect("run");
     assert_eq!(missing, Some(0x2038));
@@ -1314,7 +1301,11 @@ fn multi_step_block_dependencies_and_invalidation() {
         .retain_dependencies(|dependency| dependency.0 == 0x2000)
         .expect("retain");
     assert_eq!(removed.locations, vec![0x2038]);
-    assert!(removed.released_dependencies.contains(&CodeDependency(0x2040)));
+    assert!(
+        removed
+            .released_dependencies
+            .contains(&CodeDependency(0x2040))
+    );
     assert!(h.jit.code(0x2038).is_none());
     // Invalidating an unknown dependency is a no-op.
     let removed = h
@@ -1388,8 +1379,15 @@ fn failures_and_protocol_types() {
         Err(error) => panic!("unexpected: {error}"),
     };
     let result = jit.precompile(&CodeMem, 0x100);
-    assert!(matches!(result, Err(JitError::Unsupported(_))), "{result:?}");
-    assert_eq!(jit.locations().count(), 0, "a failed compile must not cache");
+    assert!(
+        matches!(result, Err(JitError::Unsupported(_))),
+        "{result:?}"
+    );
+    assert_eq!(
+        jit.locations().count(),
+        0,
+        "a failed compile must not cache"
+    );
     assert!(jit.frontend().write_calls.get() == 0);
 
     // Callbacks config with fastmem memory is inconsistent.
@@ -1412,7 +1410,10 @@ fn failures_and_protocol_types() {
         fastmem,
     )
     .map(|_| ());
-    assert!(matches!(result, Err(JitError::InvalidConfig(_))), "{result:?}");
+    assert!(
+        matches!(result, Err(JitError::InvalidConfig(_))),
+        "{result:?}"
+    );
 
     // Fastmem access is not implemented yet.
     let result = Jit::new(
@@ -1424,7 +1425,10 @@ fn failures_and_protocol_types() {
         fastmem,
     )
     .map(|_| ());
-    assert!(matches!(result, Err(JitError::Unsupported(_))), "{result:?}");
+    assert!(
+        matches!(result, Err(JitError::Unsupported(_))),
+        "{result:?}"
+    );
 
     let result = Jit::new(
         make_frontend(&[]),
@@ -1435,7 +1439,10 @@ fn failures_and_protocol_types() {
         DataMemory::None,
     )
     .map(|_| ());
-    assert!(matches!(result, Err(JitError::InvalidConfig(_))), "{result:?}");
+    assert!(
+        matches!(result, Err(JitError::InvalidConfig(_))),
+        "{result:?}"
+    );
 
     let result = Jit::new(
         make_frontend(&[]),
@@ -1446,10 +1453,18 @@ fn failures_and_protocol_types() {
         DataMemory::None,
     )
     .map(|_| ());
-    assert!(matches!(result, Err(JitError::InvalidConfig(_))), "{result:?}");
+    assert!(
+        matches!(result, Err(JitError::InvalidConfig(_))),
+        "{result:?}"
+    );
 
     // Fault protocol: nothing is fastmem, so every fault is not ours.
-    let mut h = Harness::new(&[(0x100, emit_inc_exit_r0 as EmitFn, true)]);
+    let h = Harness::new(&[(0x100, emit_inc_exit_r0 as EmitFn, true)]);
     assert_eq!(h.jit.fault_statistics(), FaultStatistics::default());
-    assert_eq!(h.jit.handle_fault(0x100, 0xDEAD_BEEF).unwrap(), FaultResult::NotOurs);
+    assert_eq!(
+        h.jit
+            .handle_fault(std::ptr::null(), std::ptr::null())
+            .unwrap(),
+        FaultResult::NotOurs
+    );
 }

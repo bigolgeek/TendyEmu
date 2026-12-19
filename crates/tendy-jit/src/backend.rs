@@ -248,9 +248,7 @@ impl ExecMem {
         unsafe { ptr::copy_nonoverlapping(code.as_ptr(), ptr, code.len()) };
         if unsafe { os::protect_rx(ptr, len) }.is_err() {
             unsafe { os::free(ptr, len) };
-            return Err(JitError::Allocation(
-                "cannot mark code memory read-execute",
-            ));
+            return Err(JitError::Allocation("cannot mark code memory read-execute"));
         }
         Ok(Self {
             ptr,
@@ -592,12 +590,7 @@ impl<'a, F: Frontend> Jit<'a, F> {
             self.frontend.write_location(state, location);
             self.context.pending_key = 0;
             let entry = block.code.entry();
-            let status = unsafe {
-                entry(
-                    &mut self.context,
-                    (state as *mut F::State).cast::<u8>(),
-                )
-            };
+            let status = unsafe { entry(&mut self.context, (state as *mut F::State).cast::<u8>()) };
             match status {
                 0 => return Ok(None),
                 1 => location = F::Location::from_key(self.context.pending_key),
@@ -699,9 +692,9 @@ impl<'a, F: Frontend> Jit<'a, F> {
     /// Without fastmem translation no generated access can fault in a way the
     /// back end could fix, so every fault is reported as not ours.
     pub fn handle_fault(
-        &mut self,
-        _instruction_address: u64,
-        _fault_address: u64,
+        &self,
+        _instruction_address: *const u8,
+        _fault_address: *const u8,
     ) -> Result<FaultResult, FaultError> {
         Ok(FaultResult::NotOurs)
     }
