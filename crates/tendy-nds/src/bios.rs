@@ -6,11 +6,12 @@
 //! A DS in this core has no BIOS ROM — the owner's images are only ever read in DSi mode — so what
 //! the hardware BIOS does for a title has to come from here:
 //!
-//! - **The IRQ entry** is real ARM code, generated, and read through the BIOS window of each CPU
-//!   (ARM7 `$00000018`, ARM9 `$FFFF0018`). It is the nine and six words the hardware BIOS runs: push
-//!   `{r0-r3,r12,lr}`, find the user handler's pointer, call it, pop, `subs pc,lr,#4`. The pointer is
-//!   `[$0380FFFC]` on the ARM7 and `[DTCM+$3FFC]` on the ARM9 (GBATEK, *DS Memory Maps*: "The IRQ
-//!   handler redirects to [3FFFFFCh aka 380FFFCh]" / "[DTCM+3FFCh]").
+//! - **The IRQ entry** is real ARM code, generated, and read through the BIOS window of each CPU:
+//!   the IRQ vector (`ARM7 $00000018`, `ARM9 $FFFF0018`) branches to it at `$60`. It is the nine
+//!   and six words the hardware BIOS runs: push `{r0-r3,r12,lr}`, find the user handler's pointer,
+//!   call it, pop, `subs pc,lr,#4`. The pointer is `[$0380FFFC]` on the ARM7 and `[DTCM+$3FFC]` on
+//!   the ARM9 (GBATEK, *DS Memory Maps*: "The IRQ handler redirects to [3FFFFFCh aka 380FFFCh]" /
+//!   "[DTCM+3FFCh]").
 //! - **The software interrupts** are done in Rust by [`call`], reached from `Bus::swi` — only when
 //!   there is no DSi BIOS, so DSi mode keeps taking the real SVC exception into the owner's image.
 //!
@@ -89,6 +90,31 @@ const STUB9: [u32; 9] = [
 /// The wait routine's offset in either window: past the vectors, clear of the IRQ stub.
 const WAIT_ROUTINE: u32 = 0x100;
 
+/// Where the non-IRQ exception vectors send the CPU: past both IRQ entries (`STUB9`'s last word
+/// is at `$80`). GBATEK's traced BIOS table gives every vector except IRQ the same handler at
+/// `$24`; the HLE handler differs only in its offset.
+const EXCEPTION_HANDLER: u32 = 0x40;
+/// Where the IRQ vector branches: the generated IRQ entry starts here (GBATEK's traced table
+/// branches IRQ to `$6C`; the HLE entry is longer than the hardware's handler prologue).
+const IRQ_ENTRY: u32 = 0x60;
+/// The Debug Handler pointers (GBATEK, *DS Memory Maps*: "27FFD9Ch 4 NDS9 Debug Exception
+/// Vector (0=None)" and "380FFDCh .. NDS7 Debug Stacktop / Debug Vector (0=None)").
+const DEBUG_VECTOR_9: u32 = 0x027F_FD9C;
+const DEBUG_VECTOR_7: u32 = 0x0380_FFDC;
+
+/// The non-IRQ exception handler: `ldr r0, [pc, #12]` (the literal is the sixth word);
+/// `ldr r0, [r0]`; `cmp r0, #0`; `bxne r0`; `b .` — the documented debug pointer if a title set
+/// one, otherwise a defined stop. GBATEK, *BIOS Interrupts*: "These addresses contain a 32bit
+/// pointer to the Debug Handler ... The debug handler is called on undefined instruction
+/// exceptions, on data/prefetch aborts ... also called by accidental software-jumps to the reset
+/// vector".
+const LDR_R0_PC_12: u32 = 0xE59F_000C;
+const LDR_R0_R0: u32 = 0xE590_0000;
+const CMP_R0_0: u32 = 0xE350_0000;
+const BXNE_R0: u32 = 0x112F_FF10;
+/// `b .` — the branch to itself GBATEK traced in the reserved vector, `EAFFFFFE`.
+const SELF_BRANCH: u32 = 0xEAFF_FFFE;
+
 /// The number of the routine's internal call. No DS BIOS function has it (GBATEK's list ends at
 /// `2Ah`), and [`intr_wait_step`] refuses a `SWI` made from anywhere but the routine.
 const INTERNAL_WAIT: u32 = 0xFE;
@@ -101,14 +127,50 @@ const WAIT: [u32; 3] = [
     0xE1B0_F00E,                       // movs pc, lr
 ];
 
-/// The word at `offset` bytes into `side`'s window: the IRQ entry, the wait routine, else zero.
+/// The word at `offset` bytes into `side`'s window: the exception vector table, the non-IRQ
+/// exception handler, the IRQ entry, the wait routine, else zero.
 ///
-/// `shortcut:` the hardware BIOS has code at the other vectors and a long tail of routines;
-/// nothing in slice A reads or runs them (SWIs are done in Rust), so zero until a title is seen
-/// to need more.
+/// The vector table has a branch in every slot, as GBATEK's traced BIOS table does (`b 20h`,
+/// `b 24h`, `b 8Ch`, `b 24h`, `b 24h`, `b 14h`, `b 6Ch`, `b 24h`): reset, undefined, SWI,
+/// prefetch abort, data abort and FIQ branch to the HLE non-IRQ handler, IRQ branches to the HLE
+/// IRQ entry, and the reserved slot 14h branches to itself (`EAFFFFFE`). GBATEK, *Exception
+/// Vectors*: "there's only space for one ARM opcode at each of the above addresses, it'd be
+/// usually recommended to deposit a Branch opcode into each vector".
+///
+/// `shortcut:` the hardware BIOS has its own reset boot code and SWI dispatcher at those
+/// targets; HLE starts a title at its entry point and answers SWIs in Rust, so they are only
+/// reached by a jump into the vector. The handler clobbers r0 and the flags.
 fn word_at(side: Side, offset: u32) -> u32 {
+    match offset {
+        // BASE+00h reset, +04h undefined, +08h SWI, +0Ch prefetch abort, +10h data abort,
+        // +1Ch FIQ (GBATEK, *Exception Vectors*).
+        0x00 | 0x04 | 0x08 | 0x0C | 0x10 | 0x1C => {
+            return 0xEA00_0000 | ((EXCEPTION_HANDLER - offset - 8) >> 2);
+        }
+        // BASE+14h, the reserved slot: GBATEK's traced table has `EAFFFFFE b 14h`.
+        0x14 => return SELF_BRANCH,
+        IRQ_VECTOR => return 0xEA00_0000 | ((IRQ_ENTRY - IRQ_VECTOR - 8) >> 2),
+        _ => {}
+    }
     let entry: &[u32] = if side == Side::Arm9 { &STUB9 } else { &STUB7 };
-    for (start, words) in [(IRQ_VECTOR, entry), (WAIT_ROUTINE, &WAIT[..])] {
+    let debug_vector = if side == Side::Arm9 {
+        DEBUG_VECTOR_9
+    } else {
+        DEBUG_VECTOR_7
+    };
+    let handler = [
+        LDR_R0_PC_12,
+        LDR_R0_R0,
+        CMP_R0_0,
+        BXNE_R0,
+        SELF_BRANCH,
+        debug_vector,
+    ];
+    for (start, words) in [
+        (IRQ_ENTRY, entry),
+        (WAIT_ROUTINE, &WAIT[..]),
+        (EXCEPTION_HANDLER, &handler[..]),
+    ] {
         let word = offset
             .checked_sub(start)
             .and_then(|from| words.get((from / 4) as usize));

@@ -9,7 +9,7 @@
 //! one they are.
 
 use crate::bus::Bus;
-use crate::cpu::{Cpu, FLAG_C, FLAG_V};
+use crate::cpu::{Cpu, FLAG_C, FLAG_V, MODE_ABT, VECTOR_ABT};
 
 impl Cpu {
     /// One Thumb instruction. `R15` has already been advanced past it by the caller.
@@ -93,6 +93,17 @@ impl Cpu {
         }
         if op & 0xF800 == 0xF800 {
             return self.bl_suffix(op);
+        }
+        // Format 17, the other half: `BKPT nn` (GBATEK, THUMB.17: "10111110b: BKPT nn ;software
+        // breakpoint (ARMv5 and up)"; "BKPT intended for debugging - enters Abort mode in ARM
+        // state via Prefetch Abort vector"). GBATEK's execution block gives `R14_abt=PC+4`,
+        // `SPSR_abt=CPSR`, `PC=VVVV000Ch` and ARM state with IRQs disabled. With the BKPT at A,
+        // R15 is A+2 here, so PC+4 is R15+2 and the documented prefetch-abort return
+        // `SUBS PC, R14, #4` retries A. Pre-v5 cores fall through to undefined_instruction.
+        if self.isa.is_v5() && op & 0xFF00 == 0xBE00 {
+            let return_address = self.r[15].wrapping_add(2);
+            self.enter_exception(MODE_ABT, VECTOR_ABT, return_address);
+            return 3; // GBATEK, THUMB.17: 2S+1N
         }
         self.undefined_instruction()
     }
