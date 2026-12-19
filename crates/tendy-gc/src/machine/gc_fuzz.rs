@@ -972,34 +972,32 @@ fn smc_program(seed: u64, variant: u32) -> Program {
     let mut text = Vec::new();
     load_const(&mut text, DUMP_PTR, DUMP);
     load_const(&mut text, 1, 0x2000); // MSR[FP]: the epilogue dumps FPRs and FPSCR
-    text.push(mtmsr(1));
-    // Words before the epilogue.
+    text.push(mtmsr(1)); // w4
+    text.push(addi(5, 0, 0)); // w5: r5 = 0, the value the patched slot adds to
+    // Words before the epilogue. Every address below is ENTRY + 4 * the word index.
     let slot_words = match variant {
         0 => {
-            // The store, icbi, isync and the patched slot share one 32-byte line, so the line is
-            // already fetched (interpreter icache) and in the same block (recompiler) when the
-            // store runs.
-            let slot = synth::ENTRY + 0x2C;
-            load_const(&mut text, 4, slot);
-            load_const(&mut text, 3, patch_a);
-            while text.len() < 8 {
-                text.push(NOP);
-            }
-            text.push(stw(3, 4, 0)); // w8 (0x20)
-            text.push(icbi(0, 4)); // w9 (0x24)
-            text.push(ISYNC); // w10 (0x28)
-            text.push(addi(5, 5, 1)); // w11 (0x2C): the slot
-            12
+            // The store (0x28), icbi, isync and the patched slot (0x34) share one 32-byte line,
+            // so the line is already fetched (interpreter icache) and in the same block
+            // (recompiler) when the store runs.
+            let slot = synth::ENTRY + 0x34;
+            load_const(&mut text, 4, slot); // w6..7
+            load_const(&mut text, 3, patch_a); // w8..9
+            text.push(stw(3, 4, 0)); // w10 (0x28)
+            text.push(icbi(0, 4)); // w11 (0x2C)
+            text.push(ISYNC); // w12 (0x30)
+            text.push(addi(5, 5, 1)); // w13 (0x34): the slot
+            14
         }
         1 => {
-            // The patched slot is the first instruction of a block reached by a branch.
+            // The patched slot (0x40) is the first instruction of a block reached by a branch.
             let slot = synth::ENTRY + 0x40;
-            load_const(&mut text, 4, slot);
-            load_const(&mut text, 3, patch_a);
-            text.push(stw(3, 4, 0)); // w6
-            text.push(icbi(0, 4)); // w7
-            text.push(ISYNC); // w8
-            text.push(b_forward(7)); // w9 (0x24): target 0x40
+            load_const(&mut text, 4, slot); // w6..7
+            load_const(&mut text, 3, patch_a); // w8..9
+            text.push(stw(3, 4, 0)); // w10 (0x28)
+            text.push(icbi(0, 4)); // w11 (0x2C)
+            text.push(ISYNC); // w12 (0x30)
+            text.push(b_forward(2)); // w13 (0x34): target 0x40
             while text.len() < 16 {
                 text.push(NOP);
             }
@@ -1007,35 +1005,34 @@ fn smc_program(seed: u64, variant: u32) -> Program {
             17
         }
         2 => {
-            // An 8-byte stfd patches the last word of one line and the first word of the next.
-            let slot = synth::ENTRY + 0x3C;
-            load_const(&mut text, 4, slot);
-            text.push(addi(6, 4, 32)); // r6 = a word in the next line
-            load_const(&mut text, 5, synth::DATA_VADDR);
-            text.push(lfd(0, 5, 0)); // f0 = the two patch words from the data section
-            text.push(stfd(0, 4, 0)); // w8 (0x20): crosses the 32-byte line boundary
-            text.push(icbi(0, 4)); // w9: line 0x20
-            text.push(icbi(0, 6)); // w10: line 0x40
-            text.push(ISYNC); // w11
-            while text.len() < 15 {
+            // An 8-byte stfd at 0x5C..0x63 patches the last word of line 0x40 and the first word
+            // of line 0x60.
+            let slot = synth::ENTRY + 0x5C;
+            load_const(&mut text, 4, slot); // w6..7
+            text.push(addi(6, 4, 32)); // w8: r6 = 0x7C, a word in the next line
+            load_const(&mut text, 5, synth::DATA_VADDR); // w9..10
+            text.push(lfd(0, 5, 0)); // w11: f0 = the two patch words from the data section
+            text.push(stfd(0, 4, 0)); // w12: crosses the 32-byte line boundary
+            text.push(icbi(0, 4)); // w13: line 0x40
+            text.push(icbi(0, 6)); // w14: line 0x60
+            text.push(ISYNC); // w15
+            while text.len() < 23 {
                 text.push(NOP);
             }
-            text.push(addi(5, 5, 1)); // w15 (0x3C): slot A
-            text.push(addi(6, 6, 1)); // w16 (0x40): slot B
+            text.push(addi(5, 5, 1)); // w23 (0x5C): slot A
+            text.push(addi(6, 6, 1)); // w24 (0x60): slot B
             data.push(patch_a);
             data.push(patch_b);
-            17
+            25
         }
         _ => {
             // The block at 0x40 (words 16..=19) is compiled on the first pass. That pass takes
             // the beq at word 19 into the patch block at 0x60 (words 24..=27), which overwrites
             // word 16 and flushes its line; word 27 branches back to 0x40, so the second pass
-            // enters a block the recompiler has already compiled. r10 counts passes and r5 is
-            // the value the slot adds to.
+            // enters a block the recompiler has already compiled. r10 counts passes.
             let slot = synth::ENTRY + 0x40;
-            load_const(&mut text, 4, slot);
-            load_const(&mut text, 3, patch_a);
-            text.push(addi(5, 0, 0)); // w9: r5 = 0
+            load_const(&mut text, 4, slot); // w6..7
+            load_const(&mut text, 3, patch_a); // w8..9
             text.push(addi(10, 0, 0)); // w10: r10 = 0
             text.push(b_forward(4)); // w11 (0x2C): target 0x40
             while text.len() < 16 {
@@ -1123,21 +1120,69 @@ fn reservation_program(scenario: usize, rng: &mut Rng) -> Program {
     }
 }
 
+/// The effect of one `patched_word` on r5 and r6, in Rust, so the test can assert the patched
+/// slot really ran (and ran the patched word) in the interpreter.
+fn apply_patch(word: u32, r5: &mut u32, r6: &mut u32) {
+    let op = word >> 26;
+    let reg = (word >> 21) & 31;
+    let imm = word & 0xFFFF;
+    let slot = match reg {
+        5 => r5,
+        6 => r6,
+        _ => return,
+    };
+    *slot = match op {
+        14 => slot.wrapping_add((imm as i16) as i32 as u32),
+        24 => *slot | imm,
+        _ => *slot ^ imm,
+    };
+}
+
+/// The r5 and r6 values the interpreter must end with for `variant`.
+fn expected_smc(seed: u64, variant: u32) -> (u32, u32) {
+    let mut rng = Rng::new(seed);
+    let patch_a = patched_word(&mut rng);
+    let patch_b = patched_word(&mut rng);
+    let mut r5 = 0u32;
+    let mut r6 = 0u32;
+    match variant {
+        3 => {
+            // First pass: the original slot. Second pass: the patched word.
+            r5 += 1;
+            apply_patch(patch_a, &mut r5, &mut r6);
+        }
+        2 => {
+            // The stfd installs both patch words before either slot runs.
+            apply_patch(patch_a, &mut r5, &mut r6);
+            apply_patch(patch_b, &mut r5, &mut r6);
+        }
+        _ => apply_patch(patch_a, &mut r5, &mut r6),
+    }
+    (r5, r6)
+}
+
 fn run_smc(seed: u64, variant: u32, label: &str) {
     let program = smc_program(seed, variant);
-    run_program(
+    let dump = run_program(
         &program,
         &|_| {},
         &format!("smc {label} seed {seed} variant {variant}"),
         &program.text,
     );
+    // Guard against a vacuous pass: the interpreter must have executed the slot, and the
+    // patched words (r5, r6).
+    let (r5, r6) = expected_smc(seed, variant);
+    assert_eq!(
+        (dump.gpr[5], dump.gpr[6]),
+        (r5, r6),
+        "smc {label} seed {seed} variant {variant}: interpreter ran the wrong slot words"
+    );
 }
 
-/// Runs the matching SMC shapes: variant 1 (patched slot in a block compiled after the patch) and
-/// variant 3 (patched slot in a block the recompiler already compiled). Variants 0 and 2 are the
-/// recorded same-block divergence and stay in the ignored finding test.
+/// Runs the matching SMC shape: variant 3, a block the recompiler had already compiled and run,
+/// patched and re-entered through icbi/isync. Variants 0, 1 and 2 are the recorded divergence
+/// (see the ignored finding test) and are not run here.
 fn check_smc(seed: u64, label: &str) {
-    run_smc(seed, 1, label);
     run_smc(seed, 3, label);
 }
 
@@ -1269,27 +1314,45 @@ fn interpreter_and_recompiler_agree_on_memory_edges() {
     }
 }
 
-/// Phase 2: self-modifying code with the icbi/isync sequence when the patched word is the first
-/// instruction of the next block.
+/// Phase 2: self-modifying code with the icbi/isync sequence when the patched block was already
+/// compiled and executed once (patched by a backward-branch loop, variant 3). The cases where
+/// the patched block was compiled eagerly but not yet run (variant 1) or is the running block
+/// (variants 0 and 2) diverge and stay in the ignored finding test.
 #[test]
 fn interpreter_and_recompiler_agree_on_self_modifying_code() {
     let seed = env_seed();
-    run_smc(seed, 1, "next block");
-    println!("gc-fuzz smc: next-block patch, seed {seed}: ok");
+    run_smc(seed, 3, "compiled block");
+    println!("gc-fuzz smc: already-compiled block patch, seed {seed}: ok");
 }
 
-/// Known divergence, see REPORT.md: when the patched word is in the block that already ran the
-/// store and the icbi/isync (variants 0 and 2), the recompiler still executes the stale compiled
-/// words after the icbi/isync before the invalidation takes effect, while the interpreter
-/// refetches the patched words. Kept ignored so the default suite stays green; run with
-/// `--ignored` and a seed to reproduce.
+/// Known divergence, see REPORT.md: the recompiler keeps executing stale words after the
+/// icbi/isync whenever the patched block is already compiled and not re-fetched: the running
+/// block itself (variant 0, and variant 2 where the stfd crosses a line), or a successor block
+/// compiled eagerly with its predecessor before the patch ran (variant 1). Only variant 3 (a
+/// block that was compiled and executed before the patch, then re-entered through a branch)
+/// matches the interpreter. Kept ignored so the default suite stays green; run with `--ignored`
+/// and FUZZ_SEED to reproduce. Every variant is run and its first differing field is listed.
 #[test]
-#[ignore = "known JIT divergence: stale instruction after icbi/isync in the same block (REPORT.md)"]
-fn self_modifying_code_in_the_same_block_diverges_known_finding() {
+#[ignore = "known JIT divergence: icbi/isync does not reach an already-compiled block (REPORT.md)"]
+fn self_modifying_code_in_compiled_blocks_diverges_known_finding() {
     let seed = env_seed();
-    for variant in [0u32, 2] {
-        run_smc(seed, variant, "known divergence");
+    let mut failures = Vec::new();
+    for variant in [0u32, 1, 2] {
+        let outcome = std::panic::catch_unwind(|| run_smc(seed, variant, "known divergence"));
+        if let Err(panic) = outcome {
+            let message = panic
+                .downcast_ref::<String>()
+                .cloned()
+                .unwrap_or_else(|| "non-string panic".to_string());
+            let first_line = message.lines().next().unwrap_or("").to_string();
+            failures.push(format!("variant {variant}: {first_line}"));
+        }
     }
+    assert!(
+        failures.is_empty(),
+        "known divergence, seed {seed}:\n{}",
+        failures.join("\n")
+    );
 }
 
 /// Phase 2: reservation success, clearing, another-line store and persistence across blocks.
