@@ -31,6 +31,8 @@ pub mod gpu;
 pub mod header;
 pub mod ipc;
 pub mod irq;
+pub mod key1;
+pub mod key2;
 pub mod rtc;
 pub mod save;
 pub mod spi;

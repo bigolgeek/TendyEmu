@@ -32,12 +32,14 @@
 //! table and this file falls back to sniffing the command bytes, then to EEPROM 64 KiB. The save
 //! body is a plain byte array of the chip's size.
 //!
-//! Deferred to later slices: KEY1/KEY2 encryption and the secure-area commands need the console's
-//! key table, which is Nintendo data and cannot be committed; an encrypted ROM therefore reads
-//! back as stored bytes and will not boot. The ROM is served at its own size, so the "first 32 KiB
-//! is unreadable" anti-piracy behaviour of `B7` is modelled, but the encrypted-region checks are
-//! not.
+//! KEY1 (`3Ch`) command encryption is decrypted when the owner's key table is installed via
+//! [`Cart::set_key1`] (GBATEK *DS Encryption by Gamecode/Idcode (KEY1)*); the table is Nintendo
+//! data and never committed or serialized. The secure area is decrypted by the boot path before
+//! the image reaches the cart. KEY2 command/data encryption is not wired into the bus yet; only
+//! its stream primitive exists in [`crate::key2`]. The ROM is served at its own size, so the
+//! "first 32 KiB is unreadable" anti-piracy behaviour of `B7` is modelled.
 
+use crate::key1::Key1;
 use crate::save::{self, Chip};
 
 /// `AUXSPICNT`'s offset in the I/O page, `AUXSPIDATA` one byte later, `ROMCTRL` two after that.
@@ -125,6 +127,9 @@ pub struct Cart {
     rom_ctrl: [u32; 2],
     rom_cmd_out: [u64; 2],
     encrypted: [bool; 2],
+    /// The owner's KEY1 table, when their DS BIOS dump supplied one. Not part of the save
+    /// state: it is configuration, not cartridge state.
+    key1: Option<Key1>,
 }
 
 impl Cart {
@@ -174,7 +179,13 @@ impl Cart {
             rom_ctrl: [0; 2],
             rom_cmd_out: [0; 2],
             encrypted: [false; 2],
+            key1: None,
         }
+    }
+
+    /// Install the validated KEY1 key table for commands that arrive after `3Ch`.
+    pub fn set_key1(&mut self, key1: Key1) {
+        self.key1 = Some(key1);
     }
 
     /// Hand the image back so the machine can rebuild itself from it.
@@ -471,9 +482,14 @@ impl Cart {
         Requests::default()
     }
 
-    /// What a command's top byte asks for. Encrypted commands cannot be decrypted without the
-    /// console's key table, so encryption only flips the flag here.
+    /// What a command's top byte asks for. After `3Ch` every command is KEY1-encrypted with the
+    /// level-2 schedule; with the owner's table installed it is decrypted first (GBATEK *DS
+    /// Encryption by Gamecode/Idcode (KEY1)*). Without a table the bytes are left as stored.
     fn decode_command(&mut self, cpu: usize, command: u64) {
+        let command = match &self.key1 {
+            Some(key) if self.encrypted[cpu] => key.decrypt_command(self.rom_code, command),
+            _ => command,
+        };
         if command == 0 {
             self.mode[cpu] = Mode::Header;
         } else if command == 0x9000_0000_0000_0000
@@ -867,6 +883,39 @@ mod tests {
             word, 0x8877_6655,
             "the first 32 KiB wraps into the $8000 window"
         );
+    }
+
+    #[test]
+    fn key1_commands_after_3c_are_decrypted_when_a_table_is_installed() {
+        let table: Vec<u8> = (0..crate::key1::KEY1_LEN)
+            .map(|i| (i as u8) ^ 0x5A)
+            .collect();
+        let key = crate::key1::Key1::from_bytes(&table).expect("synthetic table");
+        let idcode = u32::from_le_bytes(*b"SYN1");
+        let mut image = vec![0u8; 0x1_0000];
+        image[0x0C..0x10].copy_from_slice(b"SYN1");
+        image[0x8000..0x8004].copy_from_slice(&[0x11, 0x22, 0x33, 0x44]);
+        let mut cart = Cart::new(image);
+        cart.set_key1(key.clone());
+        let send_command = |cart: &mut Cart, command: u64| {
+            // ROMCMDOUT holds the command bytes reversed; decode_command swaps them back.
+            let raw = command.swap_bytes();
+            cart.write_rom_cmd_out(0, false, raw as u32);
+            cart.write_rom_cmd_out(0, true, (raw >> 32) as u32);
+        };
+        // 3Ch arrives in the clear and switches later commands to KEY1 encryption.
+        send_command(&mut cart, 0x3C00_0000_0000_0000);
+        cart.write_rom_ctrl(0, BLOCK_READY);
+        assert!(cart.encrypted[0]);
+
+        // A B7 read of $8000 is encrypted with the level-2 schedule (GBATEK: all KEY1 commands).
+        let plain = 0xB700_0080_0000_0000u64;
+        let cipher = key.schedule(idcode, 2).encrypt(plain);
+        send_command(&mut cart, cipher);
+        cart.write_rom_ctrl(0, BLOCK_READY | (7 << 24));
+        cart.tick(0, 20);
+        let (word, _) = cart.read_data_in(0);
+        assert_eq!(word, 0x4433_2211);
     }
 
     #[test]

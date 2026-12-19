@@ -127,6 +127,13 @@ const PM_BIOS_SETTING: &str = "set \"BIOS\" in Main menu > Emulation";
 /// Where the DSi's own files go: `<root>/ds/`, beside the game folder, because no drawer row names
 /// them (`05-ds.md` §9.3).
 const DSI_FILES_SETTING: &str = "drop your own BIOS7i and BIOS9i files in the ds folder";
+/// Where an encrypted DS cartridge's KEY1 table goes: `<root>/ds/key1.bin`, beside the DSi files.
+/// GBATEK *DS Encryption by Gamecode/Idcode (KEY1)*: the 1048h-byte table is the NDS ARM7 BIOS
+/// range `00000030h..00001077h`, which is Nintendo data and is never bundled. GBATEK's KEY2 uses
+/// fixed seeds and the header seed byte, so it needs no key file.
+const DS_KEY1_FILE: &str = "key1.bin";
+const DS_KEY1_SETTING: &str =
+    "drop your own NDS ARM7 BIOS key table (0x1048 bytes) in the ds folder as key1.bin";
 
 /// The whole line a 64DD disk open without its IPL ROM ends with (`01-addons.md` §4.2), which is
 /// why it carries its own `refused:` rather than a setting suffix.
@@ -978,8 +985,18 @@ fn refused(why: String) -> String {
 /// one line. The NAND supplies the console ID and key, the filesystem is read-only and the
 /// image is the block device behind the SD/MMC controller.
 fn nds(rom: Vec<u8>, sources: &Sources<'_>) -> Result<tendy_nds::Nds, String> {
+    let encrypted = tendy_nds::key1::secure_area_encrypted(&rom);
     if !sources.ds_mode {
-        return tendy_nds::Nds::new(rom).map_err(refused);
+        if !encrypted {
+            return tendy_nds::Nds::new(rom).map_err(refused);
+        }
+        return nds_encrypted(rom, sources.paths);
+    }
+    if encrypted {
+        return Err(refused(format!(
+            "this DS cartridge is encrypted and needs its KEY1 key table in DS mode — \
+             set mode to ds and {DS_KEY1_SETTING}"
+        )));
     }
     let paths = sources
         .paths
@@ -1007,6 +1024,33 @@ fn nds(rom: Vec<u8>, sources: &Sources<'_>) -> Result<tendy_nds::Nds, String> {
         .map_err(|why| refused(why.to_string()))?
         .with_nand(read_nand(&nand)?);
     tendy_nds::Nds::new_dsi(rom, files).map_err(refused)
+}
+
+/// An encrypted DS cartridge in DS mode: load the owner's validated KEY1 table from
+/// `<root>/ds/key1.bin` and let the core verify it against the secure area's `"encryObj"` ID.
+/// Plain cartridges never reach here, so a missing or bad key file cannot affect them.
+fn nds_encrypted(
+    rom: Vec<u8>,
+    paths: Option<&crate::paths::Paths>,
+) -> Result<tendy_nds::Nds, String> {
+    let missing = || {
+        refused(format!(
+            "this DS cartridge is encrypted and needs its KEY1 key table (KEY2 is a fixed stream \
+             and needs no key file) — {DS_KEY1_SETTING}"
+        ))
+    };
+    let Some(paths) = paths else {
+        return Err(missing());
+    };
+    let key_path = paths.system_dir(SystemKind::Nds).join(DS_KEY1_FILE);
+    let bytes = std::fs::read(&key_path).map_err(|_| missing())?;
+    let key = tendy_nds::key1::Key1::from_bytes(&bytes).map_err(|why| {
+        refused(format!(
+            "cannot use ds/{DS_KEY1_FILE}: {why} — {DS_KEY1_SETTING}"
+        ))
+    })?;
+    tendy_nds::Nds::new_with_key1(rom, Some(&key))
+        .map_err(|why| refused(format!("{why} — {DS_KEY1_SETTING}")))
 }
 
 /// The Pokémon Mini's BIOS: the file the `[pm] bios` row names, or the bundled FreeBIOS. The
@@ -1690,6 +1734,201 @@ mod tests {
         std::fs::write(ds.join("bios7i.bin"), vec![0x22u8; 0x1_0000]).expect("BIOS7i");
         std::fs::write(ds.join("bios9i.bin"), vec![0x95u8; 0x1_0000]).expect("BIOS9i");
         std::fs::write(ds.join("nand.bin"), [0u8; 16]).expect("the NAND image");
+    }
+
+    /// Obviously synthetic KEY1 table: byte `i` is `i ^ 5Ah`. Never a real Nintendo table.
+    fn synthetic_ds_key() -> Vec<u8> {
+        (0..tendy_nds::key1::KEY1_LEN)
+            .map(|i| (i as u8) ^ 0x5A)
+            .collect()
+    }
+
+    /// A DS cartridge with an encrypted 2 KiB secure area at `4000h`: the ARM9 segment starts at
+    /// `4010h` inside it, so a successful boot copies decrypted bytes into main RAM. The secure
+    /// area's bytes are made with the synthetic table above (GBATEK `gamecart_decryption` order).
+    fn encrypted_nds_image() -> Vec<u8> {
+        let mut rom = vec![0u8; 0x9000];
+        rom[..12].copy_from_slice(b"TENDY TEST  ");
+        rom[0x0C..0x10].copy_from_slice(b"TEST");
+        rom[0x10..0x12].copy_from_slice(b"01");
+        rom[0x012] = 0x00;
+        rom[0x013] = 0x00;
+        rom[0x020..0x024].copy_from_slice(&0x4010u32.to_le_bytes());
+        rom[0x024..0x028].copy_from_slice(&0x0200_0000u32.to_le_bytes());
+        rom[0x028..0x02C].copy_from_slice(&0x0200_0000u32.to_le_bytes());
+        rom[0x02C..0x030].copy_from_slice(&4u32.to_le_bytes());
+        rom[0x030..0x034].copy_from_slice(&0x8000u32.to_le_bytes());
+        rom[0x034..0x038].copy_from_slice(&0x0238_0000u32.to_le_bytes());
+        rom[0x038..0x03C].copy_from_slice(&0x0238_0000u32.to_le_bytes());
+        rom[0x03C..0x040].copy_from_slice(&4u32.to_le_bytes());
+        rom[0x084..0x086].copy_from_slice(&0x200u16.to_le_bytes());
+
+        let mut plain = [0u8; 0x800];
+        plain[..8].copy_from_slice(b"encryObj");
+        for (i, byte) in plain[8..].iter_mut().enumerate() {
+            *byte = (i as u8).wrapping_mul(13).wrapping_add(7);
+        }
+        let instruction = 0xEAFF_FFFEu32.to_le_bytes();
+        plain[0x10..0x14].copy_from_slice(&instruction);
+        let key_bytes = synthetic_ds_key();
+        let key = tendy_nds::key1::Key1::from_bytes(&key_bytes).expect("synthetic table");
+        let idcode = u32::from_le_bytes(*b"TEST");
+        let level2 = key.schedule(idcode, 2);
+        let level3 = key.schedule(idcode, 3);
+        for (index, chunk) in plain.as_chunks::<8>().0.iter().enumerate() {
+            let value = u64::from_le_bytes(*chunk);
+            let stored = if index == 0 {
+                level2.encrypt(level3.encrypt(value))
+            } else {
+                level3.encrypt(value)
+            };
+            let at = 0x4000 + index * 8;
+            rom[at..at + 8].copy_from_slice(&stored.to_le_bytes());
+        }
+        rom[0x8000..0x8004].copy_from_slice(&instruction);
+        rom[0x15C..0x15E].copy_from_slice(&tendy_nds::header::LOGO_CHECKSUM.to_le_bytes());
+        let crc = tendy_nds::header::crc16(&rom[..0x15E]);
+        rom[0x15E..0x160].copy_from_slice(&crc.to_le_bytes());
+        rom
+    }
+
+    #[test]
+    fn an_encrypted_ds_cart_without_its_key_is_refused_with_the_folder_hint() {
+        let dir = scratch("ds-encrypted-no-key");
+        let paths = crate::paths::Paths::new(dir.clone());
+        let (entry, detected) =
+            tendy_detect::open("game.nds", encrypted_nds_image()).expect("a DS cart");
+        let why = build_with(
+            &entry,
+            &detected,
+            Sources {
+                paths: Some(&paths),
+                ..Sources::default()
+            },
+        )
+        .err()
+        .expect("an encrypted cart without key data must be refused");
+        assert!(why.starts_with("refused: "), "one refusal line: {why}");
+        assert!(why.contains("encrypted"), "{why}");
+        assert!(why.contains("KEY1"), "{why}");
+        assert!(
+            why.contains("ds folder") && why.contains("key1.bin"),
+            "{why}"
+        );
+        // The core refuses the same image when it is called without a table.
+        let core = tendy_nds::Nds::new(encrypted_nds_image())
+            .err()
+            .expect("the core must not silently boot an encrypted image");
+        assert_eq!(core, tendy_nds::key1::ENCRYPTED_NEEDS_KEY);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_encrypted_ds_cart_boots_with_a_valid_synthetic_key_table() {
+        let dir = scratch("ds-encrypted-key");
+        let ds = dir.join("ds");
+        std::fs::create_dir_all(&ds).expect("the ds folder is writable");
+        std::fs::write(ds.join("key1.bin"), synthetic_ds_key()).expect("the key table");
+        let paths = crate::paths::Paths::new(dir.clone());
+        let (entry, detected) =
+            tendy_detect::open("game.nds", encrypted_nds_image()).expect("a DS cart");
+        let mut machine = build_with(
+            &entry,
+            &detected,
+            Sources {
+                paths: Some(&paths),
+                ..Sources::default()
+            },
+        )
+        .expect("a validated synthetic table decrypts the cartridge")
+        .machine;
+        let nds = machine
+            .as_any_mut()
+            .downcast_mut::<tendy_nds::Nds>()
+            .expect("a DS machine");
+        assert_eq!(
+            u32::from_le_bytes(nds.main_ram()[..4].try_into().unwrap()),
+            0xEAFF_FFFE,
+            "the ARM9 segment at 4010h was copied from the decrypted secure area"
+        );
+        assert_eq!(
+            &nds.bus().cart().image()[0x4000..0x4008],
+            &[0xE7, 0xFF, 0xDE, 0xFF, 0xE7, 0xFF, 0xDE, 0xFF],
+            "the matched secure-area ID is replaced with E7FFDEFFh"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_bad_ds_key_file_is_refused_without_echoing_its_bytes() {
+        let dir = scratch("ds-encrypted-bad-key");
+        let ds = dir.join("ds");
+        std::fs::create_dir_all(&ds).expect("the ds folder is writable");
+        let paths = crate::paths::Paths::new(dir.clone());
+        let (entry, detected) =
+            tendy_detect::open("game.nds", encrypted_nds_image()).expect("a DS cart");
+        std::fs::write(ds.join("key1.bin"), vec![0u8; 10]).expect("a short key file");
+        let why = build_with(
+            &entry,
+            &detected,
+            Sources {
+                paths: Some(&paths),
+                ..Sources::default()
+            },
+        )
+        .err()
+        .expect("a short key table must be refused");
+        assert!(
+            why.contains("10 bytes") && why.contains("key1.bin"),
+            "{why}"
+        );
+
+        // Right length, wrong contents: the secure area does not decrypt to "encryObj".
+        let mut wrong = synthetic_ds_key();
+        wrong[0] ^= 0x01;
+        std::fs::write(ds.join("key1.bin"), wrong).expect("a wrong key file");
+        let why = build_with(
+            &entry,
+            &detected,
+            Sources {
+                paths: Some(&paths),
+                ..Sources::default()
+            },
+        )
+        .err()
+        .expect("a wrong key table must be refused");
+        assert!(
+            why.contains("did not decrypt") && why.contains("ds folder"),
+            "{why}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_plain_ds_cart_ignores_any_key_file_and_stays_byte_identical() {
+        let dir = scratch("ds-plain-with-bad-key");
+        let ds = dir.join("ds");
+        std::fs::create_dir_all(&ds).expect("the ds folder is writable");
+        std::fs::write(ds.join("key1.bin"), b"not a key table").expect("a bogus key file");
+        let paths = crate::paths::Paths::new(dir.clone());
+        let plain = nds_image();
+        let (entry, detected) = tendy_detect::open("game.nds", plain.clone()).expect("a DS cart");
+        let mut machine = build_with(
+            &entry,
+            &detected,
+            Sources {
+                paths: Some(&paths),
+                ..Sources::default()
+            },
+        )
+        .expect("a plain cartridge never reads the key file")
+        .machine;
+        let nds = machine
+            .as_any_mut()
+            .downcast_mut::<tendy_nds::Nds>()
+            .expect("a DS machine");
+        assert_eq!(nds.bus().cart().image(), &plain[..]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -105,6 +105,10 @@ Inside it:
 
 - `config.toml` — the settings, written by the app.
 - `recents.txt` — the Recent ROMs list.
+- `ds/key1.bin` — your own NDS ARM7 BIOS KEY1 key table (`0x1048` bytes, from BIOS offset
+  `0x30`), needed only for encrypted DS cartridges. Without it an encrypted DS cartridge is
+  refused in one line that names this file; a plain cartridge never reads it. KEY2 uses fixed
+  seeds and needs no key file.
 - `gb/`, `gba/`, `nes/`, `snes/` — one folder per machine, each with `saves/`, `states/`,
   `screenshots/` and `recordings/` (`keys.txt` appears once you change a key, and `snes/`
   also holds `firmware/`). Saves, states and screenshots are named after the ROM.
