@@ -191,9 +191,24 @@ Before allocating, the app checks `blob_len` against a **64 MiB** per-state cap 
 ### 4.4 Rewind policy
 
 The ring is `BYTE_BUDGET = 128 MiB`, a snapshot every 6 frames (ten a second), plus the picture.
-A snapshot is stored as the 256-byte pages that differ from the one after it, carrying a CRC-32 per
-page; a full keyframe is written every 64 snapshots so no stored delta chain is longer than 64. The
-newest snapshot is always whole.
+The ring is shared by every core (`app/tendyemu/src/rewind.rs`) and is in memory only.
+
+A snapshot older than the newest is stored as a run delta from the one after it when that is
+smaller, otherwise whole:
+
+- **Header**: `u32` snapshot length, then `u32` CRC-32 (IEEE) of the body.
+- **Body**: runs of skipped unchanged bytes and literal older bytes; trailing unchanged bytes are
+  implied. A run with skip `0..=14` and literal length `1..=14` takes one header byte (high nibble
+  skip, low nibble literal length). Longer runs take `0xFF` followed by two unsigned LEB128 varints
+  (skip, literal length), then the literal bytes.
+- **Whole-snapshot fallback**: a delta is used only when both snapshots have the same length (that
+  length fits `u32`) and the delta is strictly smaller than the whole snapshot; otherwise the older
+  snapshot is stored whole.
+- **Pop**: the newest snapshot is always held whole; `pop()` hands out the newest and rebuilds the
+  one before it from the popped entry against it. A corrupt header, CRC or run bounds, or a length
+  mismatch, clears the ring rather than returning a snapshot.
+- **Keyframes**: a full keyframe is written every 64 snapshots (`KEYFRAMES_EVERY`) so no delta
+  chain is longer than 64.
 
 | system | whole state + 640×480 picture | snapshots in 128 MiB (whole) | seconds (whole) |
 |---|---|---|---|
@@ -202,14 +217,25 @@ newest snapshot is always whole.
 | N64, 8 MiB | 8.53 + 0.31 MB | ~14 | 1.4 |
 | GC | 45.1 + 1.23 MB | ~2 | 0.2 |
 
-The whole-state column is a floor. Measured with page deltas, an N64 full-screen redraw changes
-0.46 MiB per snapshot, which keeps 24.1 s of history at 4 MiB RDRAM and 21.3 s at 8 MiB; the worst
-measured workload (full redraw plus 256 KiB of churn a frame) keeps 18.0 s.
+The whole-state column is a floor. Measured on the DS probe (`crates/tendy-nds/tests/perf.rs`,
+`rewind_probe`; whole state 5,453,341 B), the raw run delta is 138 B for a flat-image 2D scene
+(base page delta 2,640 B) and 87,951 B for the 2,000-polygon 3D scene (base page delta 332,640 B).
+Keyframes dominate a steady-state average: every 64 pushes stores a whole snapshot, so the average
+cost per snapshot is `(63*delta + whole)/64`. That gives 87,807 B (~1,528 snapshots, ~152.8 s at
+128 MiB) -> 85,344 B (~1,572 snapshots, ~157.2 s) for 2D, and 412,651 B (~325 snapshots, ~32.5 s)
+-> 171,785 B (~781 snapshots, ~78.1 s) for 3D with the probe's 87,951 B delta (or 152,239 B, ~881
+snapshots, ~88.1 s, with the 68,095 B average measured over 128 snapshots spaced 6 frames apart).
+So the 2D delta win is keyframe-bound (~1.03x steady-state) and 3D history becomes ~1.3-1.5
+minutes at 128 MiB.
+
+An earlier measurement under the page encoding put an N64 full-screen redraw at 0.46 MiB per
+snapshot, keeping 24.1 s of history at 4 MiB RDRAM and 21.3 s at 8 MiB (18.0 s for full redraw plus
+256 KiB of churn a frame); those N64 figures were not re-measured with the run encoding.
 
 **Policy:** every implemented system offers rewind with a 10-second default, clamped by
-`BYTE_BUDGET`. N64's measured delta history clears the three-second floor; the classic systems store
-kilobytes per snapshot and have always cleared it. GC never offers rewind while its state buys under
-a second of history at the budget.
+`BYTE_BUDGET`. N64's recorded delta history (page encoding) clears the three-second floor; the
+classic systems store kilobytes per snapshot and have always cleared it. GC never offers rewind
+while its state buys under a second of history at the budget.
 
 ## 5. Performance
 

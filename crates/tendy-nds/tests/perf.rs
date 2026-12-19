@@ -331,15 +331,45 @@ const SNAPSHOTS_PER_SEC: f64 = 10.0;
 /// The ring's byte budget, as `app/tendyemu/src/rewind.rs` defines it.
 const BYTE_BUDGET: usize = 128 * 1024 * 1024;
 
-/// Bytes a delta costs the ring: every page that differs, plus the eight-byte header the ring
-/// spends on it, capped at a whole snapshot (`app/tendyemu/src/rewind.rs`, a 256-byte page).
+/// Bytes a delta costs the ring: the eight-byte header (snapshot length and body CRC) plus one
+/// header byte per run of up to 14 unchanged and 14 changed bytes, or for longer runs an escape
+/// byte plus two LEB128 varints (`1 + varint(skip) + varint(literal)` bytes: 3 while both lengths
+/// are under 128, one more per 7 bits of each length), and the changed bytes themselves; capped at
+/// a whole snapshot (`app/tendyemu/src/rewind.rs`, `run_diff`/`Entry::Runs`).
 fn delta_bytes(previous: &[u8], next: &[u8]) -> usize {
-    const PAGE: usize = 256;
-    let mut stored = 0;
-    for (a, b) in previous.chunks(PAGE).zip(next.chunks(PAGE)) {
-        if a != b {
-            stored += b.len() + 8;
+    // The ring refuses unequal-length deltas and stores the snapshot whole instead.
+    if previous.len() != next.len() {
+        return next.len();
+    }
+    let varint = |mut n: usize| -> usize {
+        let mut bytes = 1;
+        while n >= 128 {
+            n >>= 7;
+            bytes += 1;
         }
+        bytes
+    };
+    let mut stored = 8;
+    let mut i = 0usize;
+    while i < previous.len() {
+        let start = i;
+        while i < previous.len() && previous[i] == next[i] {
+            i += 1;
+        }
+        let skip = i - start;
+        if i == previous.len() {
+            break;
+        }
+        let lit_start = i;
+        while i < previous.len() && previous[i] != next[i] {
+            i += 1;
+        }
+        let literal = i - lit_start;
+        stored += if skip < 15 && literal < 15 {
+            1
+        } else {
+            1 + varint(skip) + varint(literal)
+        } + literal;
     }
     stored.min(next.len())
 }
