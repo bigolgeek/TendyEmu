@@ -37,12 +37,15 @@
 //! Registers 0-3 exist — control, read-only battery status, microphone amplifier enable and
 //! microphone gain — and on the original DS registers 4..7Fh mirror 0..3. Battery status reads 0
 //! (power good); the other registers read back what a title wrote, masked to the documented bits.
-//! The control bits are stored for read-back only — no effect on microphone gain, backlight or
-//! power yet.
+//! Register 2 bit 0 gates the microphone amplifier (GBATEK: off after power-up) and register 3
+//! bits 0-1 select its gain; those two are modelled on channel 6. The other control bits are
+//! stored for read-back only — no effect on backlight or power yet. The DS-Lite's register 4 is
+//! not modelled separately because the core does not distinguish a DS-Lite board.
 //!
-//! The microphone's channel (6) returns the level `set_microphone` holds, in the top eight bits of
-//! the 12-bit reading; it rests at zero, so a title that gates on a blow hears silence until the app
-//! feeds a level.
+//! The microphone's channel (6) returns silence (000h) while the amplifier is disabled. When
+//! enabled it returns `set_microphone`'s 0-255 level scaled by the gain setting, in the top eight
+//! bits of the 12-bit reading; it rests at zero, so a title that gates on a blow hears silence
+//! until the app feeds a level.
 
 use std::sync::OnceLock;
 
@@ -106,8 +109,9 @@ pub struct Spi {
     touch_y: u16,
     /// Whether the pen is on the lower screen, so the pressure channels follow the press.
     touched: bool,
-    /// The microphone's 12-bit ADC value, from `set_microphone`'s 0-255 level.
-    microphone: u16,
+    /// The microphone's 0-255 level, from `set_microphone`; PMIC registers 2 and 3 gate and scale
+    /// it into the channel-6 reading.
+    microphone: u8,
     /// The power-management chip's registers 0-3 (GBATEK, *DS Power Management Device*).
     pmic: [u8; 4],
 }
@@ -281,7 +285,7 @@ impl Spi {
             4 if self.touched => Z2_PRESSED,
             4 => 0xFFF,
             5 => self.touch_x,
-            6 => self.microphone,
+            6 => self.microphone_reading(),
             7 => TEMP1,
             _ => 0,
         };
@@ -292,10 +296,25 @@ impl Spi {
         };
     }
 
-    /// The microphone's level, 0 (silence) to 255 (full scale). The ADC's eight-bit reading sits in
-    /// the top of the twelve-bit value the codec hands out, so `level << 4` is what a game sees.
+    /// The microphone's level, 0 (silence) to 255 (full scale at the lowest gain). Channel 6 puts
+    /// it in the top of the twelve-bit value the codec hands out; the gain and amplifier enable
+    /// are applied when channel 6 is read (GBATEK, *DS Power Management Device* registers 2-3).
     pub fn set_microphone(&mut self, level: u8) {
-        self.microphone = u16::from(level) << 4;
+        self.microphone = level;
+    }
+
+    /// Channel 6 (AUX, wired to the microphone in the NDS). GBATEK's PMIC register 2 bit 0 is the
+    /// microphone amplifier enable, and the amplifier is switched off after power-up; disabled,
+    /// the channel reads silence (000h). Register 3 bits 0-1 select gain 20, 40, 80 or 160.
+    /// GBATEK gives no unit for those four numbers, so the documented assumption here is relative
+    /// x1/x2/x4/x8 applied to the 0-255 fed level, with 255 full scale and saturation at 255.
+    fn microphone_reading(&self) -> u16 {
+        if self.pmic[2] & 0x01 == 0 {
+            return 0;
+        }
+        let factor = 1u16 << (self.pmic[3] & 0x03);
+        let scaled = u16::from(self.microphone).saturating_mul(factor).min(0xFF);
+        scaled << 4
     }
 
     /// A press on the lower screen at `(x, y)`, in its 256x192 pixels. The firmware's calibration
@@ -638,6 +657,9 @@ mod tests {
         let high = spi.read_data();
         spi.write_data(0);
         let low = spi.read_data();
+        // Release the held chip select: a non-held transfer resets the byte counter.
+        spi.write_cnt(ENABLE | (2 << 8));
+        spi.write_data(0);
         u16::from(high) << 5 | u16::from(low) >> 3
     }
 
@@ -665,7 +687,11 @@ mod tests {
         assert_eq!(tsc_reading(&mut spi, 4), 0x800, "Z2 pressed");
         assert_eq!(tsc_reading(&mut spi, 0), 0x800, "temperature unchanged");
 
-        // The microphone channel returns the last level set, in the top of its twelve bits.
+        // Channel 6 is silent while the PMIC microphone amplifier is off (GBATEK: off after
+        // power-up); enabling register 2 bit 0 at gain 20 returns the fed level.
+        spi.set_microphone(200);
+        assert_eq!(tsc_reading(&mut spi, 6), 0x000, "amplifier off after power-up");
+        assert_eq!(power_seq(&mut spi, &[0x02, 0x01]), [0, 0]);
         for level in [0u8, 1, 128, 200, 255, 0] {
             spi.set_microphone(level);
             assert_eq!(
@@ -674,5 +700,28 @@ mod tests {
                 "microphone level {level}"
             );
         }
+    }
+
+    #[test]
+    fn the_pmic_microphone_enable_and_gain_scale_channel_six() {
+        let mut spi = Spi::new();
+        spi.set_microphone(60);
+
+        // GBATEK: the amplifier is switched off after power-up; register 3 gain is 20=0, 40=1,
+        // 80=2, 160=3. Modelled as relative x1/x2/x4/x8 of the 0-255 level, saturating at 255.
+        assert_eq!(tsc_reading(&mut spi, 6), 0x000, "disabled reads silence");
+        power_seq(&mut spi, &[0x02, 0x01]); // amplifier enable, gain 20 (default 0)
+        assert_eq!(tsc_reading(&mut spi, 6), 60 << 4);
+        for (gain, expected) in [(1u8, 120u16), (2, 240), (3, 255)] {
+            power_seq(&mut spi, &[0x03, gain]);
+            assert_eq!(
+                tsc_reading(&mut spi, 6),
+                expected << 4,
+                "gain setting {gain} on level 60"
+            );
+        }
+        // The amplifier enable gates the gain: disabling it silences channel 6 again.
+        power_seq(&mut spi, &[0x02, 0x00]);
+        assert_eq!(tsc_reading(&mut spi, 6), 0x000);
     }
 }
