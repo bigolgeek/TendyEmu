@@ -3392,6 +3392,210 @@ mod streamed {
         let _ = std::fs::remove_file(&path);
     }
 
+    /// #262 residual check on a real disc: save a state after boot, then compare the next frames
+    /// of the straight run, two same-machine loads, a fresh-machine load (cards attached) and the
+    /// same state loaded again after two different pre-load histories. Frame by frame and 4 KiB
+    /// RAM block by 4 KiB block; prints counts and offsets only, never a title, ID, path or hash.
+    /// Ignored; needs `TENDY_GC_DISC` (optionally `TENDY_GC_FRAMES`, `TENDY_GC_COMPARE_FRAMES`,
+    /// `TENDY_GC_MASH`).
+    #[test]
+    #[ignore = "needs TENDY_GC_DISC, a retail disc, and a release build"]
+    fn duplicate_load_probe_on_a_retail_disc() {
+        fn block_hashes(ram: &[u8]) -> Vec<u64> {
+            ram.chunks(4096)
+                .map(|chunk| {
+                    let mut h = 0xcbf2_9ce4_8422_2325u64;
+                    for &b in chunk {
+                        h = (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3);
+                    }
+                    h
+                })
+                .collect()
+        }
+        fn trace(machine: &mut GcMachine, frames: u32) -> (Vec<u64>, Vec<Vec<u64>>, Vec<u8>) {
+            let mut sums = Vec::new();
+            let mut blocks = Vec::new();
+            for _ in 0..frames {
+                machine.run_frame();
+                sums.push(machine.frame_checksum());
+                blocks.push(block_hashes(&machine.core.emu.mmio.ram));
+            }
+            (sums, blocks, machine.save_state())
+        }
+        fn report(
+            tag: &str,
+            a: &[u64],
+            ab: &[Vec<u64>],
+            b: &[u64],
+            bb: &[Vec<u64>],
+        ) -> (usize, usize) {
+            let pic_diffs: Vec<usize> = a
+                .iter()
+                .zip(b)
+                .enumerate()
+                .filter(|(_, (x, y))| x != y)
+                .map(|(i, _)| i)
+                .collect();
+            let mut ram_frames = 0usize;
+            let mut first_block: Option<(usize, usize)> = None;
+            for (i, (x, y)) in ab.iter().zip(bb).enumerate() {
+                if let Some((j, _)) = x.iter().zip(y).enumerate().find(|(_, (p, q))| p != q) {
+                    ram_frames += 1;
+                    first_block.get_or_insert((i, j * 4096));
+                }
+            }
+            println!(
+                "{tag}: picture diffs {}/{} {:?}; RAM diffs {ram_frames}/{} first block offset {:?}",
+                pic_diffs.len(),
+                a.len(),
+                &pic_diffs[..pic_diffs.len().min(8)],
+                ab.len(),
+                first_block
+            );
+            (pic_diffs.len(), ram_frames)
+        }
+
+        let Some(path) = std::env::var_os("TENDY_GC_DISC") else {
+            println!("TENDY_GC_DISC is unset: nothing to probe");
+            return;
+        };
+        let start_frames: u32 = std::env::var("TENDY_GC_FRAMES")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(300);
+        let compare_frames: u32 = std::env::var("TENDY_GC_COMPARE_FRAMES")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(120);
+        let mash = std::env::var_os("TENDY_GC_MASH").is_some();
+
+        let mut machine = GcMachine::open(Path::new(&path)).expect("the disc opens");
+        machine.load_memory_card(0, &[]).expect("slot A formats");
+        machine.load_memory_card(1, &[]).expect("slot B formats");
+        for index in 0..start_frames {
+            if mash {
+                machine.set_buttons(if index % 600 < 30 {
+                    Buttons::START
+                } else if index % 600 == 60 {
+                    Buttons::A
+                } else {
+                    Buttons::NONE
+                });
+            }
+            machine.run_frame();
+        }
+        let blob = machine.save_state();
+        let cards = [machine.memory_card(0), machine.memory_card(1)];
+        println!("saved at frame {start_frames}: {} bytes", blob.len());
+
+        let (straight_sums, straight_blocks, straight_end) = trace(&mut machine, compare_frames);
+        machine.load_state(&blob).expect("its own state loads");
+        let round_trip = machine.save_state() == blob;
+        let (load1_sums, load1_blocks, load1_end) = trace(&mut machine, compare_frames);
+        machine.load_state(&blob).expect("its own state loads");
+        let (load2_sums, load2_blocks, load2_end) = trace(&mut machine, compare_frames);
+
+        // The app loads a state at whatever moment the player asks: the picture the machine
+        // showed before the load must not change what the loaded state runs.
+        machine.load_state(&blob).expect("its own state loads");
+        for _ in 0..30 {
+            machine.run_frame();
+        }
+        machine.load_state(&blob).expect("its own state loads");
+        let (hist_a_sums, hist_a_blocks, _) = trace(&mut machine, compare_frames);
+        machine.load_state(&blob).expect("its own state loads");
+        for _ in 0..90 {
+            machine.run_frame();
+        }
+        machine.load_state(&blob).expect("its own state loads");
+        let (hist_b_sums, hist_b_blocks, _) = trace(&mut machine, compare_frames);
+
+        let mut fresh = GcMachine::open(Path::new(&path)).expect("the disc opens");
+        for (slot, image) in cards.iter().enumerate() {
+            if let Some(image) = image {
+                fresh
+                    .load_memory_card(slot as u8, image)
+                    .expect("the card attaches");
+            }
+        }
+        fresh
+            .load_state(&blob)
+            .expect("a fresh machine takes the state");
+        let (fresh_sums, fresh_blocks, fresh_end) = trace(&mut fresh, compare_frames);
+
+        println!(
+            "round trip identical: {round_trip}; end state equal: straight/load1 {} load1/load2 {} straight/fresh {}",
+            straight_end == load1_end,
+            load1_end == load2_end,
+            straight_end == fresh_end
+        );
+        let (_, same_ram) = report(
+            "straight vs same-machine load",
+            &straight_sums,
+            &straight_blocks,
+            &load1_sums,
+            &load1_blocks,
+        );
+        let (_, dup_ram) = report(
+            "load twice (same history)",
+            &load1_sums,
+            &load1_blocks,
+            &load2_sums,
+            &load2_blocks,
+        );
+        let (_, fresh_ram) = report(
+            "straight vs fresh-machine load",
+            &straight_sums,
+            &straight_blocks,
+            &fresh_sums,
+            &fresh_blocks,
+        );
+        let (_, hist_ram) = report(
+            "load twice (different histories)",
+            &hist_a_sums,
+            &hist_a_blocks,
+            &hist_b_sums,
+            &hist_b_blocks,
+        );
+
+        assert!(
+            round_trip,
+            "save, load and save again must write the same bytes"
+        );
+        assert_eq!(
+            straight_end, load1_end,
+            "the same machine resumed a different state"
+        );
+        assert_eq!(
+            load1_end, load2_end,
+            "two loads of one state ran to different states"
+        );
+        assert_eq!(
+            straight_end, fresh_end,
+            "a fresh machine ran to a different state"
+        );
+        assert_eq!(
+            load1_sums, load2_sums,
+            "two loads of one state drew different pictures"
+        );
+        assert_eq!(
+            dup_ram, 0,
+            "two loads of one state changed RAM on {dup_ram} frames"
+        );
+        assert_eq!(
+            same_ram, 0,
+            "a load changed the straight run's RAM on {same_ram} frames"
+        );
+        assert_eq!(
+            fresh_ram, 0,
+            "a fresh-machine load changed the straight run's RAM on {fresh_ram} frames"
+        );
+        assert_eq!(
+            hist_ram, 0,
+            "the pre-load history changed the loaded state's RAM on {hist_ram} frames"
+        );
+    }
+
     /// `06-gamecube.md` §9's gate on a retail disc's later frames, and §7's ratio on a real disc.
     ///
     /// Ignored, because it needs a disc the licence forbids committing: the path comes from
