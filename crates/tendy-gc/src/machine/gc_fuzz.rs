@@ -582,8 +582,9 @@ fn build_case(seed: u64) -> Program {
     }
 }
 
-/// The tail of MEM1, compared so a store that should have been dropped or cut short shows up.
-const TAIL: u32 = 0x8017_F000;
+/// The last 4 KiB of MEM1 (0x8000_0000..0x8180_0000), compared so a store that should have been
+/// dropped or cut short at the end of RAM shows up.
+const TAIL: u32 = 0x817F_F000;
 const TAIL_LEN: u32 = 0x1000;
 
 impl Program {
@@ -756,10 +757,12 @@ fn run_program(
     label: &str,
     show: &[u32],
 ) -> Dump {
-    // Interpreter: step until the sentinel pc, bounded by the program's length (every branch is
-    // forward, so no instruction runs twice).
+    // Interpreter: step until the sentinel pc. The budget is a fixed upper bound, not a
+    // single-pass argument: the random bodies are forward-only, but the SMC programs run a
+    // second pass through a backward branch. Two program lengths plus 16 covers the extra
+    // pass and still fails fast on a runaway.
     let mut interpreter = program.machine(Cpu::Interpreter, setup);
-    let budget = program.text.len() + 16;
+    let budget = 2 * program.text.len() + 16;
     let mut steps = 0;
     while interpreter.core.emu.gekko.pc != program.sentinel {
         assert!(
@@ -858,20 +861,23 @@ fn run_cases(cases: usize, first_seed: u64, label: &str) -> usize {
 /// aliases), the data pointer in r29, the zero offset register in r30 (so `dcbz`/`dcbf` address
 /// exactly the base, never an arbitrary random address) and the dump pointer in r31.
 const MEM_VALUE_REGS: u32 = 20;
+/// First byte past MEM1 (24 MiB at 0x8000_0000..0x8180_0000): unmapped physical memory.
+const MEM1_TOP: u32 = 0x8180_0000;
+const MEM_BASES: [u32; 8] = [
+    SCRATCH,
+    SCRATCH + SCRATCH_LEN - 4,
+    SCRATCH + 0x800,
+    TAIL,                 // last 4 KiB of MEM1
+    TAIL + TAIL_LEN - 16, // 0x817F_FFF0: the last 16 bytes of MEM1
+    MEM1_TOP,             // the first byte past MEM1
+    0x0200_0000,          // unmapped in the middle of the physical map
+    0x7FFF_FFFC,          // EA & 0x3FFF_FFFF = 0x3FFF_FFFC: unmapped
+];
 
 fn mem_prologue(text: &mut Vec<u32>, rng: &mut Rng) {
     load_const(text, DUMP_PTR, DUMP);
-    for (reg, value) in [
-        (21u32, SCRATCH),
-        (22, SCRATCH + SCRATCH_LEN - 4),
-        (23, SCRATCH + 0x800),
-        (24, TAIL),
-        (25, TAIL + TAIL_LEN - 16),
-        (26, 0x8018_0000), // the first page after MEM1: unmapped physical memory
-        (27, 0x0200_0000), // unmapped in the middle of the physical map
-        (28, 0x7FFF_FFFC), // EA & 0x3FFF_FFFF = 0x3FFF_FFFC: unmapped
-    ] {
-        load_const(text, reg, value);
+    for (index, value) in MEM_BASES.into_iter().enumerate() {
+        load_const(text, 21 + index as u32, value);
     }
     load_const(text, 1, 0x2000);
     text.push(mtmsr(1));
@@ -887,12 +893,37 @@ fn mem_prologue(text: &mut Vec<u32>, rng: &mut Rng) {
 
 /// One memory-phase instruction: misaligned, page-crossing, in-RAM-at-the-edge and unmapped
 /// accesses, plus `dcbz`/`dcbf`. Offsets are chosen so the base decides which case is exercised.
+/// Accesses that start inside MEM1 but would end past 0x8180_0000 are re-rolled: the bus
+/// fallback for a partial access at the end of RAM reaches `phys_read/write_u32` with an address
+/// whose width crosses RAM_END, and `Mmio::resolve(_mut)` only checks the start address, so that
+/// shape overruns the RAM backing slice by up to three bytes (REPORT.md, vendor finding). Exact
+/// end-aligned accesses (`...FFF8` lfd, `...FFFC` lwz, `...FFFF` lbz) and accesses starting at
+/// 0x8180_0000 or beyond (unmapped) are kept.
 fn mem_body_instruction(rng: &mut Rng) -> u32 {
     let rt = rng.below(MEM_VALUE_REGS);
     let base = 21 + rng.below(8);
-    let disp =
-        [-8i16, -4, -2, -1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 12, 15, 16][rng.below(16) as usize] as u16;
-    match rng.below(100) {
+    let kind = rng.below(100);
+    let width: u32 = match kind {
+        0..=18 => 4,  // lwz, stw
+        19..=34 => 1, // lbz, stb
+        35..=48 => 2, // lhz, lha, sth
+        49..=72 => 4, // lfs, stfs
+        73..=90 => 8, // lfd, stfd
+        _ => 0,       // dcbz, dcbf: line op on the base itself
+    };
+    let disps = [-8i16, -4, -2, -1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 12, 15, 16];
+    let disp = if width == 0 {
+        disps[rng.below(16) as usize] as u16
+    } else {
+        loop {
+            let candidate = disps[rng.below(16) as usize];
+            let ea = MEM_BASES[(base - 21) as usize].wrapping_add(candidate as i32 as u32);
+            if ea >= MEM1_TOP || ea + width <= MEM1_TOP {
+                break candidate as u16;
+            }
+        }
+    };
+    match kind {
         0..=9 => lwz(rt, base, disp),
         10..=18 => stw(rt, base, disp),
         19..=26 => lbz(rt, base, disp),
@@ -958,12 +989,14 @@ fn patched_word(rng: &mut Rng) -> u32 {
 }
 
 /// Self-modifying-code programs, assembled by hand; `variant` picks the shape:
-/// 0 = store over the next instruction in the same 32-byte line (same block),
-/// 1 = store over an instruction in the next block (across a branch),
-/// 2 = an 8-byte `stfd` patching the last word of one line and the first word of the next,
-/// 3 = patch an already-compiled block: the block at 0x40 runs once (so it is compiled), a
-///     branch comes back to a patch block that overwrites its first word and flushes the line,
-///     then the patched block is entered again by a backward branch.
+/// 0 = store over a later word in the same 32-byte line (same block, no branch),
+/// 1 = store, then an inlined forward branch (`li` 12 <= MAX_INLINE_BRANCH_DISTANCE 32) to the
+///     patched word: still the same compiled block, not a successor block,
+/// 2 = an 8-byte `stfd` patching the last word of one line and the first word of the next, both
+///     slots inline in the same block,
+/// 3 = patch a block that was compiled and run before the patch: block P at 0x60 runs once, its
+///     beq reaches patch block Q at 0x80 which overwrites P's first word, flushes its line with
+///     icbi/isync, and branches back to 0x60, so pass 2 re-enters block P.
 fn smc_program(seed: u64, variant: u32) -> Program {
     let mut rng = Rng::new(seed);
     let patch_a = patched_word(&mut rng);
@@ -977,9 +1010,8 @@ fn smc_program(seed: u64, variant: u32) -> Program {
     // Words before the epilogue. Every address below is ENTRY + 4 * the word index.
     let slot_words = match variant {
         0 => {
-            // The store (0x28), icbi, isync and the patched slot (0x34) share one 32-byte line,
-            // so the line is already fetched (interpreter icache) and in the same block
-            // (recompiler) when the store runs.
+            // No branch: the store (0x28), icbi, isync and the patched slot (0x34) are in the
+            // same 32-byte line and the same running block when the store executes.
             let slot = synth::ENTRY + 0x34;
             load_const(&mut text, 4, slot); // w6..7
             load_const(&mut text, 3, patch_a); // w8..9
@@ -990,35 +1022,39 @@ fn smc_program(seed: u64, variant: u32) -> Program {
             14
         }
         1 => {
-            // The patched slot (0x40) is the first instruction of a block reached by a branch.
+            // The patched slot (word 16, 0x40) follows a branch, but li = 12 bytes is within
+            // MAX_INLINE_BRANCH_DISTANCE (32 bytes), so the frontend inlines the branch and the
+            // slot remains in the same compiled block (there is no separate successor block).
             let slot = synth::ENTRY + 0x40;
             load_const(&mut text, 4, slot); // w6..7
             load_const(&mut text, 3, patch_a); // w8..9
             text.push(stw(3, 4, 0)); // w10 (0x28)
             text.push(icbi(0, 4)); // w11 (0x2C)
             text.push(ISYNC); // w12 (0x30)
-            text.push(b_forward(2)); // w13 (0x34): target 0x40
-            while text.len() < 16 {
-                text.push(NOP);
-            }
-            text.push(addi(5, 5, 1)); // w16 (0x40): the slot, in the next block
+            text.push(b_forward(3)); // w13 (0x34): target w16 (0x40), li = 12 <= 32: inlined
+            text.push(NOP); // w14 (0x38)
+            text.push(NOP); // w15 (0x3C)
+            assert_eq!(text.len(), 16);
+            text.push(addi(5, 5, 1)); // w16 (0x40): the slot, in the same block
             17
         }
         2 => {
-            // An 8-byte stfd at 0x5C..0x63 patches the last word of line 0x40 and the first word
-            // of line 0x60.
+            // An 8-byte stfd with EA 0x5C patches 0x5C..0x63: the last word of line 0x40
+            // (slot A, word 23) and the first word of line 0x60 (slot B, word 24). Both slots
+            // follow the patch inline, with no branch, in the same running block.
             let slot = synth::ENTRY + 0x5C;
             load_const(&mut text, 4, slot); // w6..7
             text.push(addi(6, 4, 32)); // w8: r6 = 0x7C, a word in the next line
             load_const(&mut text, 5, synth::DATA_VADDR); // w9..10
             text.push(lfd(0, 5, 0)); // w11: f0 = the two patch words from the data section
-            text.push(stfd(0, 4, 0)); // w12: crosses the 32-byte line boundary
+            text.push(stfd(0, 4, 0)); // w12 (0x30): EA 0x5C, crosses the line boundary
             text.push(icbi(0, 4)); // w13: line 0x40
             text.push(icbi(0, 6)); // w14: line 0x60
             text.push(ISYNC); // w15
             while text.len() < 23 {
                 text.push(NOP);
             }
+            assert_eq!(text.len(), 23);
             text.push(addi(5, 5, 1)); // w23 (0x5C): slot A
             text.push(addi(6, 6, 1)); // w24 (0x60): slot B
             data.push(patch_a);
@@ -1026,32 +1062,36 @@ fn smc_program(seed: u64, variant: u32) -> Program {
             25
         }
         _ => {
-            // The block at 0x40 (words 16..=19) is compiled on the first pass. That pass takes
-            // the beq at word 19 into the patch block at 0x60 (words 24..=27), which overwrites
-            // word 16 and flushes its line; word 27 branches back to 0x40, so the second pass
-            // enters a block the recompiler has already compiled. r10 counts passes.
-            let slot = synth::ENTRY + 0x40;
+            // Block P starts at word 24 (0x60, a 32-byte line start) and runs on pass 1:
+            // slot (w24), r10 = passes (w25), cmpi cr0,r10,1 (w26), inlined beq cr0 -> w32
+            // (w27, bo=12 so the frontend inlines it and the fallthrough belongs to P), then
+            // an unconditional bc (w28, bo=20: ends_block) to the epilogue. Pass 1 takes the
+            // beq into patch block Q at word 32 (0x80): stw over w24, icbi line 0x60, isync,
+            // b_backward to w24. Pass 2 re-enters P, which the recompiler compiled and ran
+            // before the patch; r10 = 2 makes the beq fall through to w28 and the epilogue.
+            let slot = synth::ENTRY + 0x60;
             load_const(&mut text, 4, slot); // w6..7
             load_const(&mut text, 3, patch_a); // w8..9
             text.push(addi(10, 0, 0)); // w10: r10 = 0
-            text.push(b_forward(4)); // w11 (0x2C): target 0x40
-            while text.len() < 16 {
-                text.push(NOP);
-            }
-            text.push(addi(5, 5, 1)); // w16 (0x40): the slot, first pass
-            text.push(addi(10, 10, 1)); // w17 (0x44): r10 = passes
-            text.push(cmp_d(11, 0, 10, 1)); // w18 (0x48): cmpi cr0, r10, 1
-            text.push(bc_forward(12, 2, 4)); // w19 (0x4C): beq -> 0x60 on the first pass
-            text.push(b_forward(8)); // w20 (0x50): b -> epilogue (0x74)
+            text.push(b_forward(13)); // w11 (0x2C): target w24 (0x60); li = 52 > 32 ends block
             while text.len() < 24 {
                 text.push(NOP);
             }
-            text.push(stw(3, 4, 0)); // w24 (0x60): patch the slot
-            text.push(icbi(0, 4)); // w25 (0x64)
-            text.push(ISYNC); // w26 (0x68)
-            text.push(b_backward(12)); // w27 (0x6C): back to 0x40
-            text.push(NOP); // w28 (0x70)
-            29
+            assert_eq!(text.len(), 24);
+            text.push(addi(5, 5, 1)); // w24 (0x60): the slot; block P starts here
+            text.push(addi(10, 10, 1)); // w25 (0x64): r10 = passes
+            text.push(cmp_d(11, 0, 10, 1)); // w26 (0x68): cmpi cr0, r10, 1
+            text.push(bc_forward(12, 2, 5)); // w27 (0x6C): inlined beq -> w32 (0x80), Q
+            text.push(bc_forward(20, 0, 8)); // w28 (0x70): unconditional bc (ends P) -> w36
+            while text.len() < 32 {
+                text.push(NOP);
+            }
+            assert_eq!(text.len(), 32);
+            text.push(stw(3, 4, 0)); // w32 (0x80): patch the slot
+            text.push(icbi(0, 4)); // w33 (0x84): flush line 0x60
+            text.push(ISYNC); // w34 (0x88)
+            text.push(b_backward(11)); // w35 (0x8C): back to w24 (0x60), ends Q
+            36
         }
     };
     let sentinel = synth::ENTRY + 4 * (slot_words + EPILOGUE_WORDS) as u32;
@@ -1101,12 +1141,19 @@ fn reservation_program(scenario: usize, rng: &mut Rng) -> Program {
             text.push(stwcx(7, 0, 4));
         }
         _ => {
-            // the reservation must persist from one block into the next
-            text.push(lwarx(5, 0, 4));
-            text.push(addi(5, 5, 1));
-            text.push(b_forward(1)); // skip a nop: ends the block
-            text.push(NOP);
-            text.push(stwcx(5, 0, 4));
+            // The reservation must persist from block A (lwarx, w7) into block B (stwcx.,
+            // w21 = 0x54). The branch at w9 has li = 48 bytes > MAX_INLINE_BRANCH_DISTANCE
+            // (32), so it ends block A; the target is a separate compiled block B. A branch
+            // does not clear the reservation: stwcx. succeeds, stores r5 (= 1) and sets
+            // CR0.EQ.
+            text.push(lwarx(5, 0, 4)); // w7
+            text.push(addi(5, 5, 1)); // w8
+            text.push(b_forward(12)); // w9 (0x24): target w21 (0x54), li = 48 > 32 ends block A
+            while text.len() < 21 {
+                text.push(NOP);
+            }
+            assert_eq!(text.len(), 21);
+            text.push(stwcx(5, 0, 4)); // w21 (0x54): block B starts here
         }
     }
     let words = text.len();
@@ -1190,20 +1237,37 @@ fn check_reservations(seed: u64) {
     let mut rng = Rng::new(seed);
     for (scenario, name) in [
         "lwarx then stwcx. succeeds",
-        "a store to the reserved word clears the reservation",
-        "a store to another line",
+        "plain store to the reserved word, then stwcx.",
+        "plain store to another line, then stwcx.",
         "lwarx and stwcx. in different blocks",
     ]
     .into_iter()
     .enumerate()
     {
         let program = reservation_program(scenario, &mut rng);
-        run_program(
+        let dump = run_program(
             &program,
             &|_| {},
             &format!("reservation {name} seed {seed}"),
             &program.text,
         );
+        if scenario == 3 {
+            // The cross-block case is only real if both blocks ran and the reservation
+            // survived the branch: r5 = old + 1 = 1, SCRATCH[0] = 1 and CR0.EQ is set.
+            assert_eq!(
+                dump.gpr[5], 1,
+                "reservation seed {seed}: block A did not run"
+            );
+            assert_eq!(
+                dump.scratch[0], 1,
+                "reservation seed {seed}: block B stwcx. did not store"
+            );
+            assert_ne!(
+                dump.dump[0x180 / 4] & 0x2000_0000,
+                0,
+                "reservation seed {seed}: stwcx. did not set CR0.EQ"
+            );
+        }
     }
 }
 
@@ -1314,10 +1378,11 @@ fn interpreter_and_recompiler_agree_on_memory_edges() {
     }
 }
 
-/// Phase 2: self-modifying code with the icbi/isync sequence when the patched block was already
-/// compiled and executed once (patched by a backward-branch loop, variant 3). The cases where
-/// the patched block was compiled eagerly but not yet run (variant 1) or is the running block
-/// (variants 0 and 2) diverge and stay in the ignored finding test.
+/// Phase 2: self-modifying code with the icbi/isync sequence when the patched block was compiled
+/// and executed before the patch (variant 3): block P at 0x60 runs on pass 1, patch block Q at
+/// 0x80 overwrites its first word and flushes line 0x60, and the backward branch re-enters P.
+/// The same-block stale-slot cases (variants 0 and 1) and the line-crossing case (variant 2)
+/// diverge and stay in the ignored finding test.
 #[test]
 fn interpreter_and_recompiler_agree_on_self_modifying_code() {
     let seed = env_seed();
@@ -1326,14 +1391,15 @@ fn interpreter_and_recompiler_agree_on_self_modifying_code() {
 }
 
 /// Known divergence, see REPORT.md: the recompiler keeps executing stale words after the
-/// icbi/isync whenever the patched block is already compiled and not re-fetched: the running
-/// block itself (variant 0, and variant 2 where the stfd crosses a line), or a successor block
-/// compiled eagerly with its predecessor before the patch ran (variant 1). Only variant 3 (a
-/// block that was compiled and executed before the patch, then re-entered through a branch)
-/// matches the interpreter. Kept ignored so the default suite stays green; run with `--ignored`
-/// and FUZZ_SEED to reproduce. Every variant is run and its first differing field is listed.
+/// icbi/isync when the patched slot is in the block that is already running: the running block
+/// itself (variants 0 and 1, where variant 1's forward branch is inlined within
+/// MAX_INLINE_BRANCH_DISTANCE so it does not start a new block), or a line-crossing stfd whose
+/// two slots are inline in the running block (variant 2). Variant 3, a block that was compiled
+/// and executed before the patch and then re-entered through a branch, matches the interpreter.
+/// Kept ignored so the default suite stays green; run with `--ignored` and FUZZ_SEED to
+/// reproduce. Every variant is run and its first differing field is listed.
 #[test]
-#[ignore = "known JIT divergence: icbi/isync does not reach an already-compiled block (REPORT.md)"]
+#[ignore = "known JIT divergence: icbi/isync does not reach the running block's later slots (REPORT.md)"]
 fn self_modifying_code_in_compiled_blocks_diverges_known_finding() {
     let seed = env_seed();
     let mut failures = Vec::new();
@@ -1355,7 +1421,9 @@ fn self_modifying_code_in_compiled_blocks_diverges_known_finding() {
     );
 }
 
-/// Phase 2: reservation success, clearing, another-line store and persistence across blocks.
+/// Phase 2: reservation success, plain-store cases (same word and another line) and persistence
+/// from block A (lwarx) into block B (stwcx., across an ending branch) with the expected
+/// cross-block outcome asserted.
 #[test]
 fn interpreter_and_recompiler_agree_on_reservations() {
     let seed = env_seed();
@@ -1574,10 +1642,13 @@ fn interpreter_and_recompiler_agree_on_gqr_quant_tables() {
     }
 }
 
-/// Phase 3 reference check (not just differential): known raw elements dequantized at
+/// Phase 3 formula check (not just differential): known raw elements dequantized at
 /// representative scales must equal `element as f32 * dequant_scale(scale)`, in both lanes.
+/// The scale formula is transcribed from the interpreter (`psq.rs`), so this is an
+/// interpreter-anchored check, not an independently sourced hardware reference; the GQR
+/// reference gap is listed in REPORT.md.
 #[test]
-fn dequant_reference_values_match_the_interpreter() {
+fn dequant_formula_matches_the_interpreter_and_recompiler() {
     let data = vec![0x807F_0100u32];
     for (qtype, lane0, lane1) in [
         (4u32, 0x80u32 as f32, 0x7Fu32 as f32),
@@ -1622,13 +1693,14 @@ fn dequant_reference_values_match_the_interpreter() {
             assert_ne!(quant_scale(scale), 0.0);
         }
     }
-    println!("gc-fuzz dequant reference: 4 types x 9 scales x 2 lanes: ok");
+    println!("gc-fuzz dequant formula: 4 types x 9 scales x 2 lanes: ok");
 }
+
 /// Phase 2: BAT- and HTAB-mapped bodies. MSR[DR] is on for the whole case:
 ///   r4 = 0x2000_2000: DBAT0 maps EA 0x2000_0000..0x2001_FFFF (128 KiB) onto physical 0, so this
 ///        pointer is SCRATCH and every access through it goes through the BAT;
 ///   r5 = 0x2380_0000: segment 2 (VSID 0xA00), hashed page table, primary hash -> SCRATCH;
-///   r6 = 0x2380_1000: same segment, secondary hash (H = 1) -> TAIL;
+///   r6 = 0x2380_1000: same segment, secondary hash (H = 1) -> TAIL (0x817F_F000);
 ///   r7 = 0x2380_2000: same segment, no PTE: masked fallback.
 /// Values live in r8..r19; the FPRs are loaded from the data section before DR is turned on.
 fn mapped_setup(machine: &mut GcMachine) {
@@ -1639,7 +1711,7 @@ fn mapped_setup(machine: &mut GcMachine) {
     mmio.phys_write_u32(0x0178_8000 + 3 * 8 + 4, 0x0000_2000 | 0x2); // RPN = SCRATCH page, PP 2
     // Page index 0x3801, hash 0x3201, secondary group 0x017B_7F80 (H = 1), slot 0.
     mmio.phys_write_u32(0x017B_7F80, pte | 1 << 6);
-    mmio.phys_write_u32(0x017B_7F80 + 4, 0x0017_F000 | 0x2); // RPN = TAIL page, PP 2
+    mmio.phys_write_u32(0x017B_7F80 + 4, 0x017F_F000 | 0x2); // RPN = TAIL page (0x817F_F000), PP 2
     let gekko = &mut machine.core.emu.gekko;
     gekko.spr.dbat0u = 0x2000_0003; // BEPI 0x2000_0000, BL 0 (128 KiB), Vs + Vp
     gekko.spr.dbat0l = 0x0000_0002; // BRPN 0, PP 2
