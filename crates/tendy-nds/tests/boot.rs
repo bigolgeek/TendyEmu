@@ -196,7 +196,7 @@ fn a_state_round_trip_restores_the_cp15_registers() {
         (9, 0, 0, 0xAAAA_BBBB),
         (9, 0, 1, 0xCCCC_DDDD),
         (9, 1, 0, 0x0200_0014), // data TCM base 0x02000000, size 512 << 10 = 512 KiB
-        (9, 1, 1, 0x0400_000C), // instruction TCM base 0x04000000, size 512 << 6 = 32 KiB
+        (9, 1, 1, 0x0400_000C), // ITCM base is fixed zero on the NDS; size 512 << 6 = 32 KiB
         (13, 0, 1, 0x1234_5678), // trace PID
     ];
     let mut arm9 = Vec::new();
@@ -218,7 +218,7 @@ fn a_state_round_trip_restores_the_cp15_registers() {
         0xCCCC_DDDD,
         0x1234_5678,
         0x0200_0000,
-        0x0400_0000,
+        0x0000_0000, // ITCM base fixed at zero on the NDS
         512 << 10,
         0,
         512 << 6,

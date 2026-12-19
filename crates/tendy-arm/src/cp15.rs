@@ -30,9 +30,12 @@
 //! 12-19 are writable; bits 3-6 read as one and everything else reads as zero. The ID registers are
 //! the ARM946E-S's (main ID `41059461h`). TCM configuration is register 9, `C1`: bits 31-12 are the
 //! virtual base and bits 5-1 hold *n* where the virtual size is `512 << n` bytes, so a 16 KiB DTCM
-//! is `n = 5` and a 32 KiB ITCM is `n = 6` — which is what the DS firmware writes. (GBATEK notes
-//! the NDS's ITCM base is fixed at zero; this model stores and maps the written base, which the
-//! TCM tests rely on.)
+//! is `n = 5` and a 32 KiB ITCM is `n = 6` — which is what the DS firmware writes. On the NDS the
+//! instruction TCM base is fixed at zero: GBATEK, *DS Memory Control - Cache and TCM*: "ITCM 32K,
+//! base=00000000h (fixed, not move-able)", and *ARM CP15 Tightly Coupled Memory (TCM)*: "The ITCM
+//! region base may be fixed (read-only), for example, on the NDS, ITCM base is always 00000000h,
+//! nethertheless the virtual size may be changed (allowing to mirror ITCM to higher addresses)".
+//! Writes to `C9,C1,1` therefore take only the size field and the base always reads zero.
 
 /// ARM946E-S main ID register (`C0,C0,0`).
 pub const MAIN_ID: u32 = 0x4105_9461;
@@ -77,7 +80,9 @@ pub struct Cp15 {
     pub dtcm_base: u32,
     /// Data TCM virtual size in bytes (`512 << n`).
     pub dtcm_size: u64,
-    /// Instruction TCM virtual base (`C9,C1,1`, bits 31-12).
+    /// Instruction TCM virtual base (`C9,C1,1`, bits 31-12): fixed zero on the NDS (GBATEK,
+    /// *ARM CP15 Tightly Coupled Memory (TCM)*: "ITCM base is always 00000000h"). Kept as a field
+    /// for the state layout.
     pub itcm_base: u32,
     /// Instruction TCM virtual size in bytes (`512 << n`).
     pub itcm_size: u64,
@@ -199,7 +204,9 @@ impl Cp15 {
                 self.dtcm_size = Self::decode_size(value);
             }
             (9, 1, 1) => {
-                self.itcm_base = value & 0xFFFF_F000;
+                // The NDS fixes the ITCM base at zero; only the virtual size is writable
+                // (GBATEK, ARM CP15 Tightly Coupled Memory (TCM)).
+                self.itcm_base = 0;
                 self.itcm_size = Self::decode_size(value);
             }
             // The NDS's FCSE register (C13,C0,0) is read-only zero; the trace process ID and its

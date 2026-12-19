@@ -345,33 +345,81 @@ fn the_data_tcm_answers_instead_of_the_bus() {
 
 #[test]
 fn the_instruction_tcm_is_fetched_through() {
-    // ITCM at $01000000, 32 KiB (n=6), control bit 18.
+    // ITCM fixed at base $00000000 on the NDS (GBATEK, *DS Memory Control - Cache and TCM*:
+    // "ITCM 32K, base=00000000h (fixed, not move-able)"), 32 KiB (n=6), control bit 18. The
+    // driver runs from $9000 so its own fetches stay outside the ITCM window.
     let mut bus = Ram::new();
-    bus.write32(0x1000, 0xEE09_0F31); // MCR p15,0,r0,c9,c1,1 — the ITCM's base and size
-    bus.write32(0x1004, 0xEE01_0F10);
+    bus.write32(0x9000, 0xEE09_0F31); // MCR p15,0,r0,c9,c1,1 — the ITCM's base and size
+    bus.write32(0x9004, 0xEE01_0F10);
+    bus.write32(0x9008, 0xEE19_1F31); // MRC p15,0,r1,c9,c1,1 — read it back
     let mut cpu = Cpu::arm946e();
-    cpu.r[15] = 0x1000;
-    cpu.r[0] = 0x0100_000C;
+    cpu.r[15] = 0x9000;
+    cpu.r[0] = 0x0100_000C; // non-zero base bits are ignored; n=6
     cpu.step(&mut bus);
     cpu.r[0] = 0x0005_0078 | (1 << 18);
     cpu.step(&mut bus);
     {
         let cp15 = cpu.cp15.as_ref().expect("an ARM9 has CP15");
+        assert_eq!(cp15.itcm_base, 0, "the NDS ITCM base is fixed at zero");
         assert_eq!(cp15.itcm_size, 32 * 1024, "32 KiB, n=6");
         assert!(cp15.itcm_enabled(), "control bit 18 enables the ITCM");
     }
-    // `mov r0, #7` at the TCM base: the core fetches it from the TCM, not from flat RAM.
-    cpu.store32(&mut bus, 0x0100_0000, 0xE3A0_0007);
-    cpu.store32(&mut bus, 0x0100_0004, 0xEAFF_FFFE); // `b .`
+    cpu.step(&mut bus);
     assert_eq!(
-        bus.read32(0x0100_0000),
+        cpu.r[1], 0x0000_000C,
+        "C9,C1,1 reads back base zero and n=6"
+    );
+    // `mov r0, #7` at offset $100: the core fetches it from the TCM, not from flat RAM.
+    cpu.store32(&mut bus, 0x0000_0100, 0xE3A0_0007);
+    cpu.store32(&mut bus, 0x0000_0104, 0xEAFF_FFFE); // `b .`
+    assert_eq!(
+        bus.read32(0x0000_0100),
         0,
         "the code went into the TCM, not the bus"
     );
-    cpu.r[15] = 0x0100_0000;
+    cpu.r[15] = 0x0000_0100;
     cpu.step(&mut bus);
     assert_eq!(cpu.r[0], 7, "the instruction came out of the ITCM");
-    assert_eq!(cpu.r[15], 0x0100_0004);
+    assert_eq!(cpu.r[15], 0x0000_0104);
+}
+
+#[test]
+fn cp15_itcm_base_is_fixed_at_zero() {
+    // GBATEK, *ARM CP15 Tightly Coupled Memory (TCM)*: "The ITCM region base may be fixed
+    // (read-only), for example, on the NDS, ITCM base is always 00000000h, nethertheless the
+    // virtual size may be changed (allowing to mirror ITCM to higher addresses)."
+    let mut bus = Ram::new();
+    // The driver runs from $9000, outside the ITCM window the first write opens.
+    bus.write32(0x9000, cp15_op(0xE, false, 0, 9, 1, 1)); // MCR p15,0,r0,c9,c1,1
+    bus.write32(0x9004, cp15_op(0xE, true, 1, 9, 1, 1)); // MRC p15,0,r1,c9,c1,1
+    let mut cpu = Cpu::arm946e();
+    cpu.r[15] = 0x9000;
+    cpu.r[0] = 0xFFFF_F00C; // every base bit set, n=6 (32 KiB)
+    cpu.step(&mut bus);
+    {
+        let cp15 = cpu.cp15.as_ref().expect("an ARM9 has CP15");
+        assert_eq!(cp15.itcm_base, 0, "the ITCM base ignores writes");
+        assert_eq!(cp15.itcm_size, 32 * 1024, "the virtual size still took");
+    }
+    cpu.step(&mut bus);
+    assert_eq!(
+        cpu.r[1], 0x0000_000C,
+        "C9,C1,1 reads base zero with the size field kept"
+    );
+    // A virtual size larger than the 32 KiB physical TCM mirrors it at the physical size:
+    // "bigger sizes (TCM area is then filled with mirrors of physical TCM)". n=10 is 512 KiB.
+    {
+        let cp15 = cpu.cp15.as_mut().expect("an ARM9 has CP15");
+        cp15.write(0, 9, 1, 1, 0x0000_0014);
+        cp15.write(0, 1, 0, 0, 0x0005_0078 | (1 << 18));
+    }
+    cpu.store32(&mut bus, 0x0004_0004, 0x1122_3344);
+    assert_eq!(
+        cpu.load32(&mut bus, 0x0000_0004),
+        0x1122_3344,
+        "address $40004 mirrors physical ITCM offset 4"
+    );
+    assert_eq!(bus.read32(0x0004_0004), 0, "the bus never saw the store");
 }
 
 #[test]
