@@ -101,6 +101,27 @@ fn rgb5_to_rgb6(color: u32) -> u32 {
         | (((color >> 9) & 0x3E) << 12)
 }
 
+/// One 6-bit intensity brightened towards white (`up`) or black by `factor/16`, in 18-bit
+/// colour: `I = I + (63 - I) * factor / 16` or `I = I - I * factor / 16`, truncated (GBATEK,
+/// *DS Video Stuff*: 400006Ch MASTER_BRIGHT; *LCD I/O Color Special Effects*: 4000054h BLDY,
+/// with the 5-bit GBA formula widened to the DS's 6-bit channels). `factor` is 0..16; callers
+/// clamp 17..31 to 16, as the hardware does.
+fn brighten_channel(value: u32, factor: u32, up: bool) -> u32 {
+    if up {
+        (value + (63 - value) * factor / 16).min(63)
+    } else {
+        value - value * factor / 16
+    }
+}
+
+/// An 18-bit RGB6 colour brightened channel by channel; bits above bit 17 (the layer flags)
+/// are dropped, as the 18-bit blend/master-brightness output always did. One formula for the
+/// blend effect's mode 2/3 and master brightness, so their rounding cannot diverge.
+fn brighten(color: u32, factor: u32, up: bool) -> u32 {
+    let channel = |shift: u32| brighten_channel((color >> shift) & 0x3F, factor, up);
+    channel(0) | (channel(6) << 6) | (channel(12) << 12)
+}
+
 /// A signed rotation parameter as the bit pattern it adds to a coordinate.
 fn delta(value: i16) -> u32 {
     i32::from(value) as u32
@@ -360,18 +381,9 @@ impl TwoD {
                 };
                 self.layers[0][i] = channel(0) | (channel(6) << 6) | (channel(12) << 12);
             } else if mode == 2 || mode == 3 {
-                // Brightness, towards white or towards black by BLDY/16.
-                let evy = u32::from(self.bld_y);
-                let up = mode == 2;
-                let channel = |shift: u32| {
-                    let value = (self.layers[0][i] >> shift) & 0x3F;
-                    if up {
-                        (value + (63 - value) * evy / 16).min(63)
-                    } else {
-                        value - value * evy / 16
-                    }
-                };
-                self.layers[0][i] = channel(0) | (channel(6) << 6) | (channel(12) << 12);
+                // Brightness, towards white or towards black by BLDY/16 (GBATEK, *LCD I/O Color
+                // Special Effects*: BLDCNT bits 6-7, mode 2 up and 3 down).
+                self.layers[0][i] = brighten(self.layers[0][i], u32::from(self.bld_y), mode == 2);
             }
         }
 
@@ -417,24 +429,16 @@ impl TwoD {
     }
 
     /// Master brightness, in 18-bit colour, last of all: it still applies in VRAM display and
-    /// main memory display (GBATEK, *DS Display Modes*).
+    /// main memory display (GBATEK, *DS Display Modes*). Formula and rounding are the shared
+    /// [`brighten`] helper; mode 1 is up and 2 is down (GBATEK, *DS Video Stuff*: 400006Ch
+    /// MASTER_BRIGHT bits 14-15).
     fn apply_master_brightness(&mut self, line: usize) {
         let factor = u32::from(self.master_bright & 0x1F).min(16);
         let mode = (self.master_bright >> 14) & 0x3;
         if factor != 0 && mode != 0 {
             let up = mode == 1;
-            for i in 0..WIDTH {
-                let pixel = self.framebuffer[line * WIDTH + i];
-                let channel = |shift: u32| {
-                    let value = (pixel >> shift) & 0x3F;
-                    if up {
-                        (value + (63 - value) * factor / 16).min(63)
-                    } else {
-                        value - value * factor / 16
-                    }
-                };
-                self.framebuffer[line * WIDTH + i] =
-                    channel(0) | (channel(6) << 6) | (channel(12) << 12);
+            for pixel in &mut self.framebuffer[line * WIDTH..(line + 1) * WIDTH] {
+                *pixel = brighten(*pixel, factor, up);
             }
         }
     }
@@ -1361,7 +1365,7 @@ fn rotoscale(
 
 #[cfg(test)]
 mod tests {
-    use super::rotoscale;
+    use super::{brighten, brighten_channel, rotoscale};
 
     /// An identity rotoscale object maps its own pixel grid one to one. `256` is 1.0 in the
     /// DS's 8.8 parameters, the `>> 8` comes before the half-size centring, and a shift by
@@ -1370,5 +1374,49 @@ mod tests {
     fn a_rotoscale_object_with_the_identity_matrix_draws_its_own_pixels() {
         assert_eq!(rotoscale([256, 0, 0, 256], 5, 8, 8, 3, 8, 8), (5, 3));
         assert_eq!(rotoscale([256, 0, 0, 256], 0, 8, 8, 7, 8, 8), (0, 7));
+    }
+
+    /// The shared brightness helper is GBATEK's exact integer formula in 18-bit colour:
+    /// up `I + (63 - I) * factor / 16`, down `I - I * factor / 16`, integer division
+    /// truncated. GBATEK, *DS Video Stuff*: MASTER_BRIGHT (400006Ch); *LCD I/O Color Special
+    /// Effects*: BLDY (4000054h). Both the blend mode 2/3 path and master brightness call it, so
+    /// the 2D output stays byte-identical to the old inline arithmetic.
+    #[test]
+    fn brightness_is_the_gbatek_formula_with_truncating_division() {
+        // 62/16 = 3.875 truncates to 3, so 1 brightens to 4 rather than 5.
+        assert_eq!(brighten_channel(1, 1, true), 4);
+        // 1/16 truncates to 0, so 1 darkens to 1; 16/16 = 1, so 16 darkens to 15.
+        assert_eq!(brighten_channel(1, 1, false), 1);
+        assert_eq!(brighten_channel(16, 1, false), 15);
+        // factor 0 is the identity both ways; factor 16 saturates to white/black.
+        assert_eq!(brighten_channel(37, 0, true), 37);
+        assert_eq!(brighten_channel(37, 0, false), 37);
+        assert_eq!(brighten_channel(63, 16, true), 63);
+        assert_eq!(brighten_channel(63, 16, false), 0);
+        assert_eq!(brighten_channel(0, 16, true), 63);
+        // Halfway: up on 32 is 32 + 31/16 = 33; down on 32 is 32 - 32/16 = 30.
+        assert_eq!(brighten_channel(32, 1, true), 33);
+        assert_eq!(brighten_channel(32, 1, false), 30);
+        // The full colour puts the same truncation in each channel and drops the flag bits above
+        // bit 17, exactly as the old per-channel `channel(0) | ...` rebuild did.
+        let color = 1 | (32 << 6) | (63 << 12);
+        let up = 4 | (33 << 6) | (63 << 12);
+        assert_eq!(
+            brighten(color, 1, true),
+            up,
+            "up: R 1->4, G 32->33, B 63->63"
+        );
+        assert_eq!(
+            brighten(color, 1, false),
+            1 | (30 << 6) | (60 << 12),
+            "down: R 1->1, G 32->30, B 63->60"
+        );
+        assert_eq!(
+            brighten(color | 0xFFFC_0000, 1, true),
+            up,
+            "flag bits above bit 17 never reach the result"
+        );
+        assert_eq!(brighten(0xFFFF_FFFF, 0, true), 0x3FFFF);
+        assert_eq!(brighten(0xFFFF_FFFF, 16, false), 0);
     }
 }

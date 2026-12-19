@@ -169,6 +169,11 @@ impl Gpu {
         &self.pixels
     }
 
+    /// Sets `POWCNT1` to the value the boot path leaves after power-on.
+    pub fn set_pow_cnt1(&mut self, value: u16) {
+        self.pow_cnt1 = value;
+    }
+
     /// The raster reaches `line`: the engines draw it, then a capture takes a copy if one is
     /// running. Lines past 191 are V-Blank and draw nothing.
     pub fn set_vcount(&mut self, line: u16) {
@@ -230,22 +235,35 @@ impl Gpu {
             self.two_d[1].reload_registers();
         }
 
-        // The 3D picture is drawn whole at the top of a frame that changed, then read a line at a
-        // time by Engine A, the way NooDS draws it ahead of the raster. Raw-3D capture (bit 24)
-        // needs it even while BG0 3D is not displayed.
+        // The 3D picture is drawn one visible line at a time as the 2D engine reaches each line,
+        // under the 3D display registers as they stand: SWAP_BUFFERS does not swap them (GBATEK,
+        // *DS 3D Overview*: "Rendering is done scanline-by-scanline"; the rendering control
+        // registers "are not swapped (so that values must be kept intact during rendering,
+        // too)"). Raw-3D capture (bit 24) needs the picture even while BG0 3D is not displayed.
         let raw_3d_capture =
             self.disp_cap_cnt & (1 << 31) != 0 && self.disp_cap_cnt & (1 << 24) != 0;
-        if line == 0
-            && self.raster.dirty()
-            && (self.two_d[0].disp_cnt() & (1 << 3) != 0 || raw_3d_capture)
-        {
+        let want_3d = self.two_d[0].disp_cnt() & (1 << 3) != 0 || raw_3d_capture;
+        if line == 0 {
+            if self.raster.dirty() && want_3d {
+                let Gpu {
+                    raster,
+                    three_d,
+                    vram,
+                    ..
+                } = self;
+                raster.start_frame(three_d.polygons(), three_d.vertices());
+                raster.render_line(0, three_d.polygons(), three_d.vertices(), vram);
+            } else {
+                self.raster.skip_frame();
+            }
+        } else if self.raster.drawing() {
             let Gpu {
                 raster,
                 three_d,
                 vram,
                 ..
             } = self;
-            raster.draw_frame(three_d.polygons(), three_d.vertices(), vram);
+            raster.render_line(line, three_d.polygons(), three_d.vertices(), vram);
         }
 
         for engine in 0..2 {
@@ -755,6 +773,14 @@ impl Gpu {
         }
         at = self.three_d.load_state(bytes, at)?;
         at += self.raster.load_state(&bytes[at..])?;
+        // The polygon bounds are derived from the published polygon list; rebuild them so a
+        // state loaded mid-frame carries on with the saved list's bounds.
+        {
+            let Gpu {
+                raster, three_d, ..
+            } = self;
+            raster.compute_bounds(three_d.polygons(), three_d.vertices());
+        }
         for pixel in &mut self.disp_fifo {
             *pixel = u16::from_le_bytes(bytes[at..at + 2].try_into().ok()?);
             at += 2;

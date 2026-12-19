@@ -133,8 +133,10 @@ No Nintendo BIOS, IPL, MCU dump, key or game image ships. Two placement rules co
 - **Media-adjacent images** are picked per game from **Main menu > Emulation > Firmware**:
   Sufami Turbo base cartridge, BS-X BIOS, 64DD IPL. Games and regions differ, so the row is
   per game.
-- **Console-wide, optional images** live in **Settings > the system's section**: GameCube IPL,
-  DSi BIOS and NAND, and the DS-mode firmware and BIOS images. None is needed to start a v1 game.
+- **Console-wide, optional images** live in **Settings > the system's section** where a drawer
+  row exists (GameCube IPL); the DSi BIOS/NAND and DS-mode firmware/BIOS are files under `ds/`
+  or named in config/CLI (`[ds]` keys, `--ds-firmware`/`--ds-bios7`/`--ds-bios9`, drop-ins), with
+  no Settings drawer rows for the DS-mode images yet. None is needed to start a v1 game.
 
 | system | user supplies | refusal when missing |
 |---|---|---|

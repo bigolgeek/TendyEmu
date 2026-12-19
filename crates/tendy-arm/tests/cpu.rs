@@ -4,8 +4,8 @@
 //! Every program here is hand-assembled from GBATEK's encodings; no firmware or ROM is involved.
 
 use tendy_arm::cpu::{
-    FLAG_C, FLAG_N, FLAG_Q, FLAG_V, FLAG_Z, MODE_ABT, MODE_IRQ, MODE_SYS, MODE_UND, MODE_USR,
-    VECTOR_ABT, VECTOR_UND,
+    BANK_ABT, FLAG_C, FLAG_I, FLAG_N, FLAG_Q, FLAG_V, FLAG_Z, MODE_ABT, MODE_IRQ, MODE_SYS,
+    MODE_UND, MODE_USR, VECTOR_ABT, VECTOR_UND,
 };
 use tendy_arm::{Bus, Cpu};
 
@@ -344,6 +344,115 @@ fn the_data_tcm_answers_instead_of_the_bus() {
 }
 
 #[test]
+fn misaligned_word_and_halfword_stores_force_align_in_dtcm() {
+    // GBATEK, *Mis-aligned STR,STRH,STM,LDM,LDRD,STRD,PUSH,POP (forced align)*: "The mis-aligned
+    // low bit(s) are ignored, the memory access goes to a forcibly aligned (rounded-down) memory
+    // address".
+    let mut bus = Ram::new();
+    bus.write32(0x1000, 0xEE09_0F11); // MCR p15,0,r0,c9,c1,0 — the DTCM's base and size
+    bus.write32(0x1004, 0xEE01_0F10); // MCR p15,0,r0,c1,c0,0 — the control register
+    let mut cpu = Cpu::arm946e();
+    cpu.r[15] = 0x1000;
+    cpu.r[0] = 0x0100_000A; // base $01000000, n=5 (16 KiB)
+    cpu.step(&mut bus);
+    cpu.r[0] = 0x0005_0078 | (1 << 16);
+    cpu.step(&mut bus);
+
+    // `str r2, [r1]` at +1, +2 and +3: the aligned word takes the value whole.
+    for offset in 1..=3 {
+        cpu.store32(&mut bus, 0x0100_0010, 0xAAAA_AAAA);
+        cpu.store32(&mut bus, 0x0100_0014, 0xBBBB_BBBB);
+        bus.write32(0x1000, 0xE581_2000);
+        cpu.r[15] = 0x1000;
+        cpu.r[1] = 0x0100_0010 + offset;
+        cpu.r[2] = 0x1122_3344;
+        cpu.step(&mut bus);
+        assert_eq!(
+            cpu.load32(&mut bus, 0x0100_0010),
+            0x1122_3344,
+            "STR to +{offset} lands on the aligned word"
+        );
+        assert_eq!(
+            cpu.load32(&mut bus, 0x0100_0014),
+            0xBBBB_BBBB,
+            "the next word is untouched"
+        );
+    }
+
+    // `strh r2, [r1]` at +1: the aligned halfword takes the value whole.
+    cpu.store16(&mut bus, 0x0100_0020, 0xAAAA);
+    cpu.store16(&mut bus, 0x0100_0022, 0xBBBB);
+    bus.write32(0x1000, 0xE1C1_20B0);
+    cpu.r[15] = 0x1000;
+    cpu.r[1] = 0x0100_0021;
+    cpu.r[2] = 0x3344;
+    cpu.step(&mut bus);
+    assert_eq!(
+        cpu.load16(&mut bus, 0x0100_0020),
+        0x3344,
+        "STRH to +1 lands on the aligned halfword"
+    );
+    assert_eq!(
+        cpu.load16(&mut bus, 0x0100_0022),
+        0xBBBB,
+        "the next halfword is untouched"
+    );
+}
+
+#[test]
+fn misaligned_word_and_halfword_stores_force_align_in_itcm() {
+    // The ITCM has no configurable base on the NDS; 32 KiB (n=6), control bit 18. The driver
+    // runs from $9000, outside the window the write opens.
+    let mut bus = Ram::new();
+    bus.write32(0x9000, 0xEE09_0F31); // MCR p15,0,r0,c9,c1,1 — the ITCM's base and size
+    bus.write32(0x9004, 0xEE01_0F10);
+    let mut cpu = Cpu::arm946e();
+    cpu.r[15] = 0x9000;
+    cpu.r[0] = 0x0100_000C; // base bits ignored, n=6
+    cpu.step(&mut bus);
+    cpu.r[0] = 0x0005_0078 | (1 << 18);
+    cpu.step(&mut bus);
+
+    for offset in 1..=3 {
+        cpu.store32(&mut bus, 0x0000_0010, 0xAAAA_AAAA);
+        cpu.store32(&mut bus, 0x0000_0014, 0xBBBB_BBBB);
+        bus.write32(0x9010, 0xE581_2000); // `str r2, [r1]`
+        cpu.r[15] = 0x9010;
+        cpu.r[1] = 0x0000_0010 + offset;
+        cpu.r[2] = 0x1122_3344;
+        cpu.step(&mut bus);
+        assert_eq!(
+            cpu.load32(&mut bus, 0x0000_0010),
+            0x1122_3344,
+            "STR to +{offset} lands on the aligned word"
+        );
+        assert_eq!(
+            cpu.load32(&mut bus, 0x0000_0014),
+            0xBBBB_BBBB,
+            "the next word is untouched"
+        );
+    }
+
+    cpu.store16(&mut bus, 0x0000_0020, 0xAAAA);
+    cpu.store16(&mut bus, 0x0000_0022, 0xBBBB);
+    bus.write32(0x9010, 0xE1C1_20B0); // `strh r2, [r1]`
+    cpu.r[15] = 0x9010;
+    cpu.r[1] = 0x0000_0021;
+    cpu.r[2] = 0x3344;
+    cpu.step(&mut bus);
+    assert_eq!(
+        cpu.load16(&mut bus, 0x0000_0020),
+        0x3344,
+        "STRH to +1 lands on the aligned halfword"
+    );
+    assert_eq!(
+        cpu.load16(&mut bus, 0x0000_0022),
+        0xBBBB,
+        "the next halfword is untouched"
+    );
+}
+
+#[test]
 fn the_instruction_tcm_is_fetched_through() {
     // ITCM fixed at base $00000000 on the NDS (GBATEK, *DS Memory Control - Cache and TCM*:
     // "ITCM 32K, base=00000000h (fixed, not move-able)"), 32 KiB (n=6), control bit 18. The
@@ -478,6 +587,41 @@ fn bkpt_takes_the_prefetch_abort_vector() {
         cpu.r[14], 0x1004,
         "the next instruction is the return address"
     );
+}
+
+#[test]
+fn thumb_bkpt_takes_the_prefetch_abort_vector_with_pc_plus_four() {
+    // GBATEK, THUMB.17: "BKPT intended for debugging - enters Abort mode in ARM state via
+    // Prefetch Abort vector"; "10111110b: BKPT nn ;software breakpoint (ARMv5 and up)";
+    // "R14_abt=PC+4" and "PC=VVVV000Ch". With the BKPT at $2000 the return address is $2004,
+    // so the documented prefetch-abort return `SUBS PC, R14, #4` retries the BKPT.
+    let mut bus = Ram::new();
+    bus.write16(0x2000, 0xBEC3);
+    let mut cpu = Cpu::arm946e();
+    cpu.set_thumb(true);
+    cpu.r[15] = 0x2000;
+    let before = cpu.cpsr;
+    cpu.step(&mut bus);
+    assert_eq!(cpu.mode(), MODE_ABT, "Abort mode");
+    assert!(!cpu.thumb(), "an exception enters ARM state");
+    assert_eq!(cpu.r[15], VECTOR_ABT, "Prefetch Abort vector");
+    assert_eq!(cpu.r[14], 0x2004, "R14_abt = PC + 4 for the BKPT at $2000");
+    assert_eq!(cpu.spsr[BANK_ABT], before, "SPSR_abt = CPSR");
+    assert_ne!(cpu.cpsr & FLAG_I, 0, "IRQs disabled on entry");
+}
+
+#[test]
+fn thumb_bkpt_is_undefined_on_the_arm7tdmi() {
+    // GBATEK, THUMB.17 marks BKPT "(ARMv5 and up)"; on the ARMv4T ARM7TDMI the format-17
+    // encoding is unallocated and takes the Undefined Instruction vector.
+    let mut bus = Ram::new();
+    bus.write16(0x2000, 0xBEC3);
+    let mut cpu = Cpu::new();
+    cpu.set_thumb(true);
+    cpu.r[15] = 0x2000;
+    cpu.step(&mut bus);
+    assert_eq!(cpu.mode(), MODE_UND, "Undefined mode on ARMv4T");
+    assert_eq!(cpu.r[15], VECTOR_UND, "Undefined vector");
 }
 
 #[test]

@@ -25,6 +25,13 @@ const DMA0: u32 = 0x0400_00B0;
 /// A main-memory bitmap for the display FIFO, outside the test programs' segment.
 const FIFO_DATA: u32 = 0x0204_0000;
 const POWCNT1: u32 = 0x0400_0304;
+/// The CPU's own line counter in its `$04000000` page (GBATEK, *DS Video*).
+const VCOUNT: u32 = 0x0400_0006;
+/// The 3D clear-colour register (GBATEK, 4000350h): red 0-4, green 5-9, blue 10-14, alpha 16-20.
+const CLEAR_COLOR: u32 = 0x0400_0350;
+/// Saturated red/green with alpha 31, so the rear plane is opaque and reaches the screen.
+const CLEAR_RED: u32 = 0x001F_001F;
+const CLEAR_GREEN: u32 = 0x001F_03E0;
 const DISPCNT_B: u32 = 0x0400_1000;
 const BG0CNT_B: u32 = 0x0400_1008;
 const VRAMCNT_A: u32 = 0x0400_0240;
@@ -94,6 +101,11 @@ fn paint_engine_b(machine: &mut Nds, palette: u16) {
 /// A 15-bit palette colour expanded to six bits per channel, then to the frame's eight.
 fn pixel(red6: u8, green6: u8, blue6: u8) -> [u8; 4] {
     [red6 << 2, green6 << 2, blue6 << 2, 0xFF]
+}
+
+/// `ldrh rd, [rn]`.
+const fn ldrh(rd: u32, rn: u32) -> u32 {
+    0xE1D0_00B0 | (rn << 16) | (rd << 12)
 }
 
 /// Pushes one command and its parameters into the geometry FIFO, the way a game writes them.
@@ -213,6 +225,31 @@ fn engine_b_draws_the_other_screen_and_powcnt1_swaps_them() {
         &frame.rgba[bottom..bottom + 4],
         &pixel(0x3E, 0, 0),
         "Engine A below"
+    );
+}
+
+#[test]
+fn direct_boot_powers_the_lcds_and_engines_as_the_firmware_leaves_them() {
+    let mut machine = Nds::new(image(&[SPIN], &[SPIN])).unwrap();
+    let bus = machine.bus();
+    bus.set_side(Side::Arm9);
+    // GBATEK, *DS Video*: `POWCNT1` bit 0 both LCDs, bit 1 2D Engine A, bit 2 3D rendering,
+    // bit 3 3D geometry, bit 9 2D Engine B, bit 15 Engine A on the upper screen. Direct boot
+    // stands in for the firmware, which leaves all of those enabled (`0x820F`); titles
+    // read-modify-write the register preserving them.
+    assert_eq!(
+        bus.read16(POWCNT1),
+        0x820F,
+        "direct boot leaves the LCDs and engines powered, Engine A on top"
+    );
+
+    paint_engine_a(&mut machine, RED);
+    machine.run_frame();
+    let frame = machine.frame();
+    assert_eq!(
+        &frame.rgba[0..4],
+        &pixel(0x3E, 0, 0),
+        "the frame composes without the title writing POWCNT1"
     );
 }
 
@@ -826,10 +863,10 @@ fn push_3d_scene(machine: &mut Nds, step: u32) {
 }
 
 /// A restored 3D state replays exactly: the saved state holds the geometry engine's working and
-/// published lists (the raster buffers are not in the state; `Raster::load_state` marks them
-/// dirty and the next frame redraws every line from the published lists). Feeding the same
-/// frames after a load must give the same pixels for each frame and the same state at the end,
-/// byte for byte.
+/// published lists and the rasterizer's draw cursor, not the raster buffers. The save is at a
+/// frame boundary, where V-Blank has set the dirty flag, so the next frame redraws every line
+/// from the published lists. Feeding the same frames after a load must give the same pixels for
+/// each frame and the same state at the end, byte for byte.
 #[test]
 fn a_restored_3d_state_replays_identical_frames() {
     let mut machine = Nds::new(image(&[SPIN], &[SPIN])).unwrap();
@@ -872,5 +909,127 @@ fn a_restored_3d_state_replays_identical_frames() {
         machine.save_state(),
         live_end,
         "the state after the replay is byte-identical"
+    );
+}
+
+/// A 3D display register written at a mid-frame line changes the clear colour of the scanlines
+/// below it in the same frame: the rasterizer draws one line at a time under the live rendering
+/// registers, which `SWAP_BUFFERS` does not swap (GBATEK, *DS 3D Overview*: "Rendering is done
+/// scanline-by-scanline"; "the rendering control registers ... are not swapped"). The program
+/// writes green when `VCOUNT` reaches line 100 and red again at line 0, so raw line 100 (drawn
+/// as line 99 ends) is still red and line 101 (drawn as line 100 ends) is green.
+#[test]
+fn a_mid_frame_clear_colour_write_changes_the_rest_of_the_same_frame() {
+    const SWITCH_LINE: u32 = 100;
+    let mut asm = ArmAsm::new();
+    asm.ldr_lit(7, VCOUNT);
+    asm.ldr_lit(8, CLEAR_COLOR);
+    asm.ldr_lit(9, CLEAR_RED);
+    asm.ldr_lit(10, CLEAR_GREEN);
+    asm.label("wait_line");
+    asm.word(ldrh(0, 7));
+    asm.subs(1, 0, SWITCH_LINE);
+    asm.bne("wait_line");
+    asm.str(10, 8, 0); // green from the line after 100
+    asm.label("wait_top");
+    asm.word(ldrh(0, 7));
+    asm.subs(1, 0, 0);
+    asm.bne("wait_top");
+    asm.str(9, 8, 0); // red again at the start of the next frame
+    asm.b("wait_line");
+    let program = asm.finish();
+
+    let mut machine = Nds::new(image(&program, &[SPIN])).unwrap();
+    {
+        let bus = machine.bus();
+        bus.set_side(Side::Arm9);
+        bus.write32(DISPCNT_A, MODE1_BG0_3D);
+        bus.write16(POWCNT1, SCREENS_ON_A_TOP);
+        bus.write32(CLEAR_COLOR, CLEAR_RED);
+    }
+    // Frame 0 runs before V-Blank marks the 3D picture dirty; frame 1 is the first one drawn
+    // with the 3D layer on and is the frame checked here.
+    machine.run_frame();
+    machine.run_frame();
+
+    let frame = machine.frame();
+    for y in [0, 50, 100] {
+        let at = y * 256 * 4;
+        assert_eq!(
+            &frame.rgba[at..at + 4],
+            &pixel(0x3F, 0, 0),
+            "row {y} is still the old clear colour"
+        );
+    }
+    for y in [101, 150, 191] {
+        let at = y * 256 * 4;
+        assert_eq!(
+            &frame.rgba[at..at + 4],
+            &pixel(0, 0x3F, 0),
+            "row {y} took the new clear colour in the same frame"
+        );
+    }
+}
+
+/// A machine showing only the opaque red 3D clear colour, advanced to `line` of the first frame
+/// that draws the 3D layer.
+fn clear_only_to_line(line: u16) -> Nds {
+    let mut machine = Nds::new(image(&[SPIN], &[SPIN])).unwrap();
+    {
+        let bus = machine.bus();
+        bus.set_side(Side::Arm9);
+        bus.write32(DISPCNT_A, MODE1_BG0_3D);
+        bus.write16(POWCNT1, SCREENS_ON_A_TOP);
+        bus.write32(CLEAR_COLOR, CLEAR_RED);
+    }
+    machine.run_frame(); // V-Blank sets the dirty flag for the next frame
+    for _ in 0..2_000_000 {
+        machine.debug_step();
+        let bus = machine.bus();
+        bus.set_side(Side::Arm9);
+        if bus.read16(VCOUNT) == line {
+            return machine;
+        }
+    }
+    panic!("never reached line {line}");
+}
+
+/// A state saved at a mid-frame line continues to the same frame output as uninterrupted play:
+/// the state carries the draw cursor and the 3D registers, so the lines below the save point are
+/// drawn from the restored register state, not from a tampered live one.
+#[test]
+fn a_state_saved_mid_frame_continues_to_the_same_frame_pixels() {
+    const MID_LINE: u16 = 100;
+    let mut uninterrupted = clear_only_to_line(MID_LINE);
+    let saved = uninterrupted.save_state();
+    uninterrupted.run_frame();
+    let expected_frame = uninterrupted.frame().rgba.to_vec();
+    let expected_state = uninterrupted.save_state();
+
+    for y in [0, 100, 101, 191] {
+        let at = y * 256 * 4;
+        assert_eq!(
+            &expected_frame[at..at + 4],
+            &pixel(0x3F, 0, 0),
+            "uninterrupted row {y} is the clear red"
+        );
+    }
+
+    let mut restored = clear_only_to_line(MID_LINE);
+    let bus = restored.bus();
+    bus.set_side(Side::Arm9);
+    bus.write32(CLEAR_COLOR, CLEAR_GREEN); // tamper with the live renderer before the load
+    restored.load_state(&saved).unwrap();
+    restored.run_frame();
+
+    assert_eq!(
+        restored.frame().rgba.to_vec(),
+        expected_frame,
+        "the restored frame matches uninterrupted play pixel for pixel"
+    );
+    assert_eq!(
+        restored.save_state(),
+        expected_state,
+        "the state after the frame is byte-identical"
     );
 }

@@ -215,10 +215,21 @@ fn the_bios_windows_are_read_only_and_hide_their_upper_half_after_boot() {
         0,
         "hidden by SCFG_ROM bit 8"
     );
-    // A DS has no BIOS window at all: the same address reads zero on both CPUs.
+    // A DS has no BIOS ROM, but the HLE window still answers the exception vectors: the reset
+    // vector at the high-vector base (ARM9) and at 0 (ARM7) is the defined HLE branch, not zero.
     let mut ds = Nds::new(image(&[SPIN], &[SPIN])).unwrap();
     ds.bus().set_side(Side::Arm9);
-    assert_eq!(ds.bus().read8(0xFFFF_0000), 0);
+    assert_eq!(
+        ds.bus().read32(0xFFFF_0000),
+        0xEA00_000E,
+        "the HLE reset vector on the ARM9"
+    );
+    ds.bus().set_side(Side::Arm7);
+    assert_eq!(
+        ds.bus().read32(0x0000_0000),
+        0xEA00_000E,
+        "the HLE reset vector on the ARM7"
+    );
 }
 
 #[test]

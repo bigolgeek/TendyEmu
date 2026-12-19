@@ -25,8 +25,9 @@
 //! 23 when a transfer finishes. The first byte written after the bus is enabled is the command,
 //! and the device decides what the next bytes mean.
 //!
-//! Three devices answer here. Device 1 is the 256 KiB firmware. The machine has no firmware file
-//! and no Nintendo boot code, so [`firmware`] generates one at power-on — the shape §5 asks for:
+//! Three devices answer here. Device 1 is the firmware flash: 256 KiB when the owner supplies
+//! `firmware.bin`, otherwise [`firmware`] generates a 128 KiB fallback at power-on because the
+//! machine has no firmware file and no Nintendo boot code — the shape §5 asks for:
 //! defaults for the touch calibration, a fixed nickname, English, and an empty Wi-Fi
 //! configuration with its CRCs filled in. Device 2 is the touchscreen's ADC (TSC2046; GBATEK,
 //! *DS Touch Screen Controller*): all eight channels answer — X and Y from the press, battery on

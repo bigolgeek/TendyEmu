@@ -1,8 +1,9 @@
 //! Direct boot (`05-ds.md` §4.1) and the machine that runs after it.
 //!
-//! The boot has no BIOS and no firmware to run: [`Nds::new`] parses the cartridge header, copies
-//! both segments to the RAM address the header names, writes the header itself to `$027FFE00`,
-//! sets the ARM9 and ARM7 entry points and hands back a machine whose ARM9 runs first.
+//! By default the boot has no owner-supplied BIOS or firmware images: [`Nds::new`] parses the
+//! cartridge header, copies both segments to the RAM address the header names, writes the header
+//! itself to `$027FFE00`, sets the ARM9 and ARM7 entry points and hands back a machine whose
+//! ARM9 runs first.
 //!
 //! [`Nds::new_ds`] is the same boot with any of the owner's DS-mode files (`05-ds.md` §4.2): a
 //! 256 KiB `firmware.bin` backs the SPI flash, a 16 KiB `bios7.bin` maps at `$00000000` on the
@@ -42,6 +43,7 @@ use crate::dsi::{self, Dsi};
 use crate::gpu::Gpu;
 use crate::header::{HEADER_LEN, Header};
 use crate::irq;
+use crate::key1;
 use crate::math::Math;
 use crate::spu::{self, Spu};
 
@@ -73,7 +75,8 @@ const STATE_MODE_DS: u8 = 0;
 /// loaded into, so a DS state cannot half-land in a DSi and the other way round.
 const STATE_MODE_DSI: u8 = 1;
 /// The second byte is this layout's version. The blocks are the spec's order; later slices append.
-pub const STATE_VERSION: u8 = 10;
+/// Version 11 added the 3D rasterizer's draw cursor (dirty flag and drawn-line count, 2 bytes).
+pub const STATE_VERSION: u8 = 11;
 /// One CPU's registers, zero-padded to the spec's block size.
 const CPU_BLOCK_LEN: usize = 1_024;
 /// The two TCM arrays, instruction then data.
@@ -126,28 +129,65 @@ pub struct Nds {
     /// several times a frame (per-game settings are keyed by it), and a 128 MiB image hashed per
     /// call cost a second of every frame.
     crc32: u32,
+    /// The owner's KEY1 table, when supplied. Kept outside the save state (it is configuration)
+    /// so a reset or state load still decrypts KEY1 commands.
+    key1: Option<key1::Key1>,
 }
 
 /// The last scanline before V-Blank: 192 visible lines, then V-Blank (GBATEK, *DS Video*).
 const VISIBLE_LINES: u32 = 192;
 
 impl Nds {
-    /// Boot the cartridge directly: no BIOS, no firmware, both segments where the header says.
+    /// Boot the cartridge directly with no owner-supplied files: the generated firmware and the
+    /// HLE BIOS are used. An encrypted cartridge is refused; use [`Nds::new_with_key1`] with the
+    /// owner's table.
     pub fn new(image: Vec<u8>) -> Result<Nds, String> {
-        Nds::new_ds(image, ds::Files::new())
+        Nds::new_with_key1(image, None)
+    }
+
+    /// Boot the cartridge directly, decrypting an encrypted secure area with the owner's KEY1
+    /// table (GBATEK *DS Encryption by Gamecode/Idcode (KEY1)*, `gamecart_decryption`).
+    ///
+    /// An image whose secure area looks encrypted without a table is refused with
+    /// [`key1::ENCRYPTED_NEEDS_KEY`]. A decrypted image is handed to the cartridge bus already
+    /// decrypted, so reset re-reads the decrypted bytes. Plain images never read the table and
+    /// stay byte-identical.
+    pub fn new_with_key1(image: Vec<u8>, key1: Option<&key1::Key1>) -> Result<Nds, String> {
+        Nds::boot_with(image, ds::Files::new(), key1)
     }
 
     /// Boot the cartridge directly with any subset of the owner's DS-mode files (`05-ds.md`
     /// §4.2): each supplied file replaces its generated or HLE fallback, and the files were
-    /// validated by [`ds::Files`] before they got here.
+    /// validated by [`ds::Files`] before they got here. An encrypted cartridge is refused as by
+    /// [`Nds::new_with_key1`] without a table.
     pub fn new_ds(image: Vec<u8>, files: ds::Files) -> Result<Nds, String> {
+        Nds::boot_with(image, files, None)
+    }
+
+    /// The shared direct boot: parse the header, decrypt an encrypted secure area with `key1`
+    /// when one is supplied (refusing when none is), assemble the machine and keep the owner's
+    /// DS-mode files for `reset`.
+    fn boot_with(
+        mut image: Vec<u8>,
+        files: ds::Files,
+        key1: Option<&key1::Key1>,
+    ) -> Result<Nds, String> {
         let header = Header::parse(&image).map_err(|why| why.to_string())?;
+        if key1::secure_area_encrypted(&image) {
+            let Some(key) = key1 else {
+                return Err(key1::ENCRYPTED_NEEDS_KEY.to_owned());
+            };
+            let idcode = u32::from_le_bytes(header.game_code());
+            key.decrypt_secure_area(idcode, &mut image)
+                .map_err(|why| why.to_string())?;
+        }
         let mut machine = Nds::assemble(
             header,
             dsi::Extension::default(),
             Bus::new_ds(files.clone()),
             image,
             LOADED_HEADER,
+            key1.cloned(),
         )?;
         machine.ds_files = files;
         Ok(machine)
@@ -162,6 +202,9 @@ impl Nds {
     /// (GBATEK: 0 = None) and boots unchanged; a listed area that does not fit the file is refused.
     pub fn new_dsi(mut image: Vec<u8>, files: dsi::Files) -> Result<Nds, String> {
         let header = Header::parse_dsi(&image).map_err(|why| why.to_string())?;
+        if key1::secure_area_encrypted(&image) {
+            return Err(key1::ENCRYPTED_DSI_MODE.to_owned());
+        }
         let extension = dsi::Extension::parse(&image, &header).map_err(|why| why.to_string())?;
         if extension.modcrypted()
             && let Some(plan) = dsi::modcrypt::Plan::parse(&image)
@@ -173,7 +216,7 @@ impl Nds {
         bus.dsi_mut()
             .expect("a DSi bus has the DSi hardware")
             .prepare_for_title();
-        Nds::assemble(header, extension, bus, image, dsi::LOADED_HEADER)
+        Nds::assemble(header, extension, bus, image, dsi::LOADED_HEADER, None)
     }
 
     /// Copy the segments and the header into `bus`, then point both CPUs at their entries.
@@ -183,6 +226,7 @@ impl Nds {
         mut bus: Bus,
         image: Vec<u8>,
         loaded_header: u32,
+        key1: Option<key1::Key1>,
     ) -> Result<Nds, String> {
         let (user_settings, settings_at, part5_crc) = {
             let fmw = bus.spi().firmware_bytes();
@@ -269,10 +313,19 @@ impl Nds {
         }
         let crc32 = tendy_core::crc32(&image);
         bus.install_cart(image);
+        if let Some(key) = key1.clone() {
+            bus.cart_mut().set_key1(key);
+        }
         // Direct boot stands in for the BIOS's boot code, which leaves all 32 KiB of shared WRAM
         // with the ARM7 (`WRAMCNT = 3`). Retail ARM7 start-up code relocates itself to the
         // `$037F8000` mirror of it (GBATEK "Shared-RAM"); with split 0 that lands on its own stack.
         bus.set_wramcnt(3);
+        // The firmware also leaves `POWCNT1` with the LCDs and both engines enabled and Engine A
+        // on the upper screen (GBATEK, *DS Video*: bit 0 both LCDs, bit 1 2D Engine A, bit 2 3D
+        // rendering, bit 3 3D geometry, bit 9 2D Engine B, bit 15 Engine A on top = `820Fh`).
+        // Titles read-modify-write the register preserving those bits; power-on's zero would
+        // keep their LCDs and engine enables clear.
+        bus.gpu_mut().set_pow_cnt1(0x820F);
 
         let mut cpu9 = Cpu::arm946e();
         if high_vectors {
@@ -303,6 +356,7 @@ impl Nds {
             frames: 0,
             sample_rate: 48_000,
             crc32,
+            key1,
         })
     }
 
@@ -622,7 +676,9 @@ impl Machine for Nds {
     }
 
     fn reset(&mut self) {
-        *self = Nds::new_ds(self.bus.cart().image().to_vec(), self.ds_files.clone())
+        let image = self.bus.cart().image().to_vec();
+        let key1 = self.key1.clone();
+        *self = Nds::boot_with(image, self.ds_files.clone(), key1.as_ref())
             .expect("the machine was booted from this image");
     }
 
