@@ -896,7 +896,7 @@ fn mem_prologue(text: &mut Vec<u32>, rng: &mut Rng) {
 /// Accesses that start inside MEM1 but would end past 0x8180_0000 are re-rolled: the bus
 /// fallback for a partial access at the end of RAM reaches `phys_read/write_u32` with an address
 /// whose width crosses RAM_END, and `Mmio::resolve(_mut)` only checks the start address, so that
-/// shape overruns the RAM backing slice by up to three bytes (REPORT.md, vendor finding). Exact
+/// shape overruns the RAM backing slice by up to three bytes (a known vendor resolver bug). Exact
 /// end-aligned accesses (`...FFF8` lfd, `...FFFC` lwz, `...FFFF` lbz) and accesses starting at
 /// 0x8180_0000 or beyond (unmapped) are kept.
 fn mem_body_instruction(rng: &mut Rng) -> u32 {
@@ -1390,7 +1390,7 @@ fn interpreter_and_recompiler_agree_on_self_modifying_code() {
     println!("gc-fuzz smc: already-compiled block patch, seed {seed}: ok");
 }
 
-/// Known divergence, see REPORT.md: the recompiler keeps executing stale words after the
+/// Known divergence: the recompiler keeps executing stale words after the
 /// icbi/isync when the patched slot is in the block that is already running: the running block
 /// itself (variants 0 and 1, where variant 1's forward branch is inlined within
 /// MAX_INLINE_BRANCH_DISTANCE so it does not start a new block), or a line-crossing stfd whose
@@ -1399,7 +1399,7 @@ fn interpreter_and_recompiler_agree_on_self_modifying_code() {
 /// Kept ignored so the default suite stays green; run with `--ignored` and FUZZ_SEED to
 /// reproduce. Every variant is run and its first differing field is listed.
 #[test]
-#[ignore = "known JIT divergence: icbi/isync does not reach the running block's later slots (REPORT.md)"]
+#[ignore = "known JIT divergence: icbi/isync does not reach the running block's later slots"]
 fn self_modifying_code_in_compiled_blocks_diverges_known_finding() {
     let seed = env_seed();
     let mut failures = Vec::new();
@@ -1646,7 +1646,7 @@ fn interpreter_and_recompiler_agree_on_gqr_quant_tables() {
 /// representative scales must equal `element as f32 * dequant_scale(scale)`, in both lanes.
 /// The scale formula is transcribed from the interpreter (`psq.rs`), so this is an
 /// interpreter-anchored check, not an independently sourced hardware reference; the GQR
-/// reference gap is listed in REPORT.md.
+/// reference gap is documented in the lane's report.
 #[test]
 fn dequant_formula_matches_the_interpreter_and_recompiler() {
     let data = vec![0x807F_0100u32];
