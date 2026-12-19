@@ -106,6 +106,32 @@ fn rtc_transfer(bus: &mut Bus, byte: u8, msb_first: bool) -> u8 {
     out
 }
 
+/// Drop the RTC's chip select, the way the test's bit-banging does.
+fn rtc_deselect(bus: &mut Bus) {
+    bus.write8(RTC, 0x40);
+}
+
+/// Write one register through the RTC's serial port: command byte, then data bytes.
+fn rtc_write(bus: &mut Bus, command: u8, bytes: &[u8]) {
+    rtc_deselect(bus);
+    rtc_drive(bus, false, Some(true));
+    rtc_transfer(bus, command, true);
+    for &byte in bytes {
+        rtc_transfer(bus, byte, false);
+    }
+    rtc_deselect(bus);
+}
+
+/// Read one register through the RTC's serial port.
+fn rtc_read(bus: &mut Bus, command: u8) -> u8 {
+    rtc_deselect(bus);
+    rtc_drive(bus, false, Some(true));
+    rtc_transfer(bus, command, true);
+    let byte = rtc_transfer(bus, 0xFF, false);
+    rtc_deselect(bus);
+    byte
+}
+
 #[test]
 fn every_chip_size_is_one_the_spec_names() {
     for (chip, size) in CHIPS {
@@ -455,6 +481,58 @@ fn the_rtc_answers_a_date_read_through_the_arm7s_io_page() {
     );
     bus.set_side(Side::Arm9);
     assert_eq!(bus.read8(RTC), 0, "the clock is wired to the ARM7 only");
+}
+
+#[test]
+fn an_rtc_alarm_reaches_the_arm7s_serial_interrupt_only_when_rcnt_is_armed() {
+    const RCNT: u32 = 0x0400_0134;
+    const IME: u32 = 0x0400_0208;
+    const IE: u32 = 0x0400_0210;
+    const IF: u32 = 0x0400_0214;
+    const SERIAL: u32 = 1 << 7;
+
+    let mut bus = Bus::new();
+    bus.set_side(Side::Arm7);
+    bus.write32(IE, SERIAL);
+    bus.write32(IME, 1);
+    bus.rtc_mut().set_time(1_709_214_307); // Thursday 2024-02-29 13:45:07 UTC
+    rtc_write(&mut bus, 0x60, &[0x02]); // 24-hour mode
+
+    // Alarm 1: Fridays only, 13:45 (compare enable bit 7 plus the field, GBATEK).
+    rtc_write(&mut bus, 0x62, &[0x04]); // INT1 = alarm 1
+    rtc_write(&mut bus, 0x68, &[0x85, 0xD3, 0xC5]);
+    assert_eq!(rtc_read(&mut bus, 0x61) & 0x10, 0, "Thursday does not match");
+    assert_eq!(bus.read32(IF) & SERIAL, 0);
+
+    // A matching Friday sets the RTC flag, but RCNT is still zero: no CPU request.
+    bus.rtc_mut().set_time(1_709_214_307 + 86_400); // Friday 13:45:07
+    assert_eq!(rtc_read(&mut bus, 0x61) & 0x10, 0x10, "Friday matches");
+    bus.tick(Side::Arm7, 1);
+    assert_eq!(bus.read32(IF) & SERIAL, 0, "RCNT is not armed");
+    assert!(!bus.irq_pending(Side::Arm7));
+
+    // RCNT general-purpose mode with SI interrupt enabled, SI input (GBATEK: RCNT=8144h sets
+    // the same modes; it does not generate an IRQ merely by being enabled).
+    bus.write16(RCNT, 0x8100);
+    assert_eq!(bus.read16(RCNT) & 0x0004, 0x0004, "SI is high after the read cleared the flag");
+    assert_eq!(bus.read32(IF) & SERIAL, 0);
+    // Next Friday's matching minute pulls /INT low; the SI falling edge raises bit 7.
+    bus.rtc_mut().set_time(1_709_214_307 + 8 * 86_400); // Friday 2024-03-08 13:45:07
+    bus.tick(Side::Arm7, 1);
+    assert_eq!(bus.read32(IF) & SERIAL, SERIAL);
+    assert!(bus.irq_pending(Side::Arm7));
+
+    // Acknowledge: writing 1 to the IF bit clears it; the still-low line is not a new edge.
+    bus.write32(IF, SERIAL);
+    bus.tick(Side::Arm7, 1);
+    assert_eq!(bus.read32(IF) & SERIAL, 0, "the edge is one-shot");
+    assert!(!bus.irq_pending(Side::Arm7));
+
+    // Reading status 1 clears the flag and releases /INT; another Friday raises again.
+    assert_eq!(rtc_read(&mut bus, 0x61) & 0x10, 0x10);
+    bus.rtc_mut().set_time(1_709_214_307 + 15 * 86_400); // Friday 2024-03-15 13:45:07
+    bus.tick(Side::Arm7, 1);
+    assert_eq!(bus.read32(IF) & SERIAL, SERIAL);
 }
 
 #[test]

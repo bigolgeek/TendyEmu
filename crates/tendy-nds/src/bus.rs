@@ -380,6 +380,15 @@ impl Bus {
         }
     }
 
+    /// Raise the ARM7's `SERIAL` request (bit 7) for an RTC `/INT` high-to-low edge on the SIO
+    /// SI line, when `RCNT` has general-purpose mode and its SI interrupt enabled (GBATEK,
+    /// *DS Real Time Clock* / *4000134h - RCNT*: RCNT=8144h, high-to-low SI transitions).
+    fn service_rtc_irq(&mut self) {
+        if self.rtc.take_serial_irq() {
+            self.raise(Side::Arm7, irq::SERIAL);
+        }
+    }
+
     /// The clock chip, whose time comes from the host.
     pub fn rtc_mut(&mut self) -> &mut Rtc {
         &mut self.rtc
@@ -810,6 +819,10 @@ impl Bus {
             if offset == spi::SPIDATA {
                 return Some(self.spi.read_data());
             }
+            if (rtc::RCNT..rtc::RCNT + 2).contains(&offset) {
+                let shift = 8 * (offset - rtc::RCNT);
+                return Some((self.rtc.read_cnt() >> shift) as u8);
+            }
             if offset == rtc::RTC {
                 return Some(self.rtc.read());
             }
@@ -878,6 +891,17 @@ impl Bus {
             }
             return true;
         }
+        // `RCNT` is the ARM7's SIO control register at `$04000134`; the RTC's `/INT` is wired to
+        // its SI pin (GBATEK, *4000134h - RCNT*). Byte lanes merge into the one 16-bit register.
+        if self.side == Side::Arm7 && (rtc::RCNT..rtc::RCNT + 2).contains(&offset) {
+            if width == 1 {
+                self.rtc.write_cnt_byte(offset & 1 != 0, value as u8);
+            } else {
+                self.rtc.write_cnt(value as u16);
+            }
+            self.service_rtc_irq();
+            return true;
+        }
         match (offset, width) {
             (cart::AUXSPICNT, 2) => self.cart.write_aux_spi_cnt(cpu, value as u16),
             (cart::AUXSPIDATA, 1) => self.cart.write_aux_spi_data(cpu, value as u8),
@@ -896,7 +920,10 @@ impl Bus {
                     self.raise(self.side, irq);
                 }
             }
-            (rtc::RTC, 1) if self.side == Side::Arm7 => self.rtc.write(value as u8),
+            (rtc::RTC, 1) if self.side == Side::Arm7 => {
+                self.rtc.write(value as u8);
+                self.service_rtc_irq();
+            }
             _ => return false,
         }
         true
@@ -1165,6 +1192,12 @@ impl Bus {
         let flags = self.timers[side.index()].tick(ticks);
         if flags != 0 {
             self.raise(side, flags);
+        }
+        // With `RCNT` armed, poll the RTC's alarm comparison and SI line so a host-clock minute
+        // boundary reaches IF between RTC register reads (it costs one field test otherwise).
+        if side == Side::Arm7 && self.rtc.si_irq_enabled() {
+            self.rtc.poll();
+            self.service_rtc_irq();
         }
         let requests = self.cart.tick(side.index(), cpu_cycles);
         self.apply(side, requests);
