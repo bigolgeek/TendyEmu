@@ -36,9 +36,11 @@
 //! [`Cart::set_key1`] (GBATEK *DS Encryption by Gamecode/Idcode (KEY1)*); the table is Nintendo
 //! data and never committed or serialized. The secure area is decrypted by the boot path before
 //! the image reaches the cart. The command-response phases (`3Ch`, `4llll`, `1llll`, `2bbbb`,
-//! `6llll`, `Allll`, `B7`, `B8`) and KEY2 data encryption follow GBATEK *DS Cartridge Protocol*,
-//! *DS Encryption by Random Seed (KEY2)* and *DSi Cartridge Encryption*. The ROM is served at its
-//! own size, so the "first 32 KiB is unreadable" anti-piracy behaviour of `B7` is modelled.
+//! `6llll`, `Allll`, `B7`, `B8`) and KEY2 data encryption follow GBATEK *DS Cartridge Protocol*
+//! (command table and per-command descriptions) and *DS Encryption by Random Seed (KEY2)*; the
+//! 910h dummy-byte rules are in the *DS Cartridge Protocol* notes, "KEY1 Command Encryption /
+//! 910h Dummy Bytes". The ROM is served at its own size, so the "first 32 KiB is unreadable"
+//! anti-piracy behaviour of `B7` is modelled.
 
 use crate::key1::Key1;
 use crate::key2::Key2;
@@ -556,8 +558,8 @@ impl Cart {
     /// What a command asks for. `3Ch` switches raw commands to KEY1 (GBATEK *DS Cartridge
     /// Protocol*); after it every command is decrypted with the level-2 schedule when the owner's
     /// table is installed, and its reply carries the 910h-byte dummy phase. `Allll` enters main
-    /// data mode, where commands and data use the KEY2 stream (GBATEK *DSi Cartridge
-    /// Encryption*).
+    /// data mode, where commands and data use the KEY2 stream (GBATEK *DS Cartridge Protocol*,
+    /// `Alllliiijjjkkkkkh`).
     fn decode_command(&mut self, cpu: usize, command: u64) {
         match self.phase[cpu] {
             Phase::Raw => {
@@ -728,8 +730,8 @@ impl Cart {
             let pos = self.stream_pos[cpu];
             self.stream_pos[cpu] = pos + 1;
             if pos == 0 {
-                // The single HIGH-Z byte still clocks the KEY2 stream (GBATEK *DSi Cartridge
-                // Encryption*: the stream is advanced for all 910h dummy bytes, HIGH-Z included).
+                // The single HIGH-Z byte still clocks the KEY2 stream (GBATEK *DS Cartridge
+                // Protocol* notes, "KEY1 Command Encryption / 910h Dummy Bytes").
                 if self.key2_enabled[cpu] {
                     self.key2[cpu].advance();
                 }
@@ -745,7 +747,8 @@ impl Cart {
                     // GBATEK 4llll: the new seeds apply after the old-state dummy stream. The
                     // first KEY2 byte is precomputed and then repeated endlessly; the stream
                     // itself stays at the seeded state, so the next command's HIGH-Z dummy byte
-                    // clocks out that same byte underneath (GBATEK *DSi Cartridge Encryption*).
+                    // clocks out that same byte underneath (GBATEK *DS Cartridge Protocol*,
+                    // `4llllmmmnnnkkkkkh`).
                     let header_seed = self.image.get(0x13).copied().unwrap_or(0);
                     self.key2[cpu] = Key2::seeded(header_seed, mmmnnn);
                     let repeated = if self.key2_enabled[cpu] {
@@ -1210,8 +1213,9 @@ mod tests {
         out
     }
 
-    /// The 910h-byte dummy phase of a KEY1 command under GBATEK *DSi Cartridge Encryption*: one
-    /// HIGH-Z byte, then 90Fh KEY2-encrypted 00h bytes; the stream advances for all of them.
+    /// The 910h-byte dummy phase of a KEY1 command (GBATEK *DS Cartridge Protocol* notes, "KEY1
+    /// Command Encryption / 910h Dummy Bytes"): one HIGH-Z byte, then 90Fh KEY2-encrypted 00h
+    /// bytes; the stream advances for all of them.
     fn dummy_expected(key2: &mut Key2) -> Vec<u8> {
         let mut out = Vec::with_capacity(crate::key2::DUMMY_BYTES);
         key2.advance();
