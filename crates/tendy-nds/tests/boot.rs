@@ -1,9 +1,11 @@
 //! Direct boot (`05-ds.md` §4.1): both segments in main RAM, the loaded header at `$027FFE00`,
 //! both entry points, and a state container.
 
+use tendy_arm::Bus as _;
 use tendy_core::{Machine, crc32};
 use tendy_nds::Nds;
 use tendy_nds::boot::{LOADED_HEADER, STATE_LEN, STATE_VERSION};
+use tendy_nds::bus::Side;
 
 const ARM9_ENTRY: u32 = 0x0200_0000;
 const ARM7_ENTRY: u32 = 0x0238_0000;
@@ -77,6 +79,31 @@ fn both_programs_run_from_their_copied_segments() {
     assert_eq!(machine.frames(), 1);
     assert_eq!(machine.main_ram()[0x1000], 0x39, "the ARM9 program ran");
     assert_eq!(machine.main_ram()[0x38_1000], 0x5A, "the ARM7 program ran");
+}
+
+/// GBATEK, *4000300h - NDS7/NDS9 - POSTFLG*: the post boot flag is set when BIOS/firmware boot
+/// completes (bit 0 = 1), bit 0 cannot be cleared once set, the NDS7 register takes writes only
+/// from code executed in BIOS, NDS7 bit 1 is always zero and NDS9 bit 1 is read-writeable.
+/// Direct boot stands in for the BIOS and firmware, so both pages start boot-completed.
+#[test]
+fn direct_boot_leaves_postflg_set_the_way_the_bios_does() {
+    let image = image(&ARM9_MARKER, &ARM7_MARKER);
+    let mut machine = Nds::new(image).unwrap();
+    let bus = machine.bus();
+    for side in [Side::Arm9, Side::Arm7] {
+        bus.set_side(side);
+        assert_eq!(bus.read8(0x0400_0300), 1, "{side:?} POSTFLG after boot");
+    }
+    bus.set_side(Side::Arm9);
+    bus.write8(0x0400_0300, 0x02);
+    assert_eq!(bus.read8(0x0400_0300), 0x03, "NDS9 bit 1 writable");
+    bus.write8(0x0400_0300, 0x00);
+    assert_eq!(bus.read8(0x0400_0300), 0x01, "NDS9 bit 0 sticky");
+    bus.set_side(Side::Arm7);
+    bus.write8(0x0400_0300, 0x00);
+    assert_eq!(bus.read8(0x0400_0300), 0x01, "NDS7 store ignored");
+    bus.write8(0x0400_0300, 0x03);
+    assert_eq!(bus.read8(0x0400_0300), 0x01, "NDS7 bits 1-7 zero");
 }
 
 #[test]
