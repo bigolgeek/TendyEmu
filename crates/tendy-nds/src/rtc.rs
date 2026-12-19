@@ -34,8 +34,16 @@
 //! that read back; the selected-frequency byte and alarm 1's minute are the one shared register
 //! GBATEK warns about. An enabled alarm sets its status-register-1 flag when the effective
 //! minute first matches, and reading that flag clears it. [`Rtc::irq_pending`] reports the
-//! chip's shared active-low `/INT` line; the ARM7's `RCNT`/SIO input that it is wired to on the
-//! board is not modelled here, so no CPU interrupt is raised from it yet.
+//! chip's shared active-low `/INT` line. The ARM7's `RCNT` (`$04000134`) is modelled here too,
+//! because the board wires `/INT` to its SI input: GBATEK's status-register-2 modes `0100b`
+//! (alarm 1) and INT2 (bit 6) raise the flag, `0x02`/`0x06` (the `0x10b` per-minute edge pattern)
+//! set it at each minute, and `0011b` is a steady low for the first 30 seconds of a minute. The
+//! sub-second modes (`0x01b` selected frequency, `0111b` 0.0079 s duty) and the `1xxxb` 32 kHz
+//! output need finer than the one-second clock and stay unmodelled. A high-to-low edge on SI
+//! with general-purpose mode and `RCNT` bit 8 set sets the latch that [`Rtc::take_serial_irq`]
+//! drains for the ARM7's `SERIAL` request (GBATEK: RCNT=8144h, IRQ on high-to-low SI
+//! transitions). Counting a CPU-driven low on an output SI pin as that falling edge is a model
+//! assumption; normal SIO transfers and the other `RCNT` bits are read-back only.
 //!
 //! Local time: with the host clock the date and time registers carry the host's time zone
 //! (as upstream's `localtime` does, including quarter-hour zones); [`Rtc::set_time`] fixes the
@@ -46,6 +54,19 @@
 const RESET: u8 = 0x01;
 /// The clock port in the ARM7's I/O page: `$04000138`, one bit per wire.
 pub const RTC: usize = 0x138;
+/// The ARM7's `RCNT` register: `$04000134`, the SIO mode and the SI line `/INT` feeds.
+pub const RCNT: usize = 0x134;
+/// `RCNT`'s bits that exist and are writable: 0-8 and 14-15.
+const RCNT_WRITABLE: u16 = 0xC1FF;
+/// `RCNT`'s SI data bit.
+const RCNT_SI_DATA: u16 = 0x0004;
+/// `RCNT`'s SI direction bit: 0 input, 1 output.
+const RCNT_SI_DIR: u16 = 0x0040;
+/// `RCNT`'s SI interrupt enable bit.
+const RCNT_SI_IRQ: u16 = 0x0100;
+/// `RCNT`'s general-purpose mode bits 15-14 = `10b`.
+const RCNT_GP: u16 = 0xC000;
+const RCNT_GP_VALUE: u16 = 0x8000;
 /// The status register's 24-hour bit.
 const HOUR_24: u8 = 0x02;
 /// The status register's bits a caller may write: reset and the R/W bits 1-3.
@@ -58,6 +79,12 @@ const INT2_FLAG: u8 = 0x20;
 const INT1_MODE: u8 = 0x0F;
 /// Status register 2's INT1 mode value for the alarm 1 interrupt.
 const INT1_ALARM1: u8 = 0x04;
+/// Status register 2's INT1 mode patterns for the per-minute edge interrupt: GBATEK writes
+/// `0x10b`, whose `x` leaves bit 2 either value (`0010b` or `0110b`).
+const INT1_EDGE: u8 = 0x02;
+const INT1_EDGE_ALT: u8 = 0x06;
+/// Status register 2's INT1 mode for the 30.0-second per-minute steady interrupt.
+const INT1_STEADY1: u8 = 0x03;
 /// Status register 2's INT2 enable bit: alarm 2 interrupt.
 const INT2_ENABLE: u8 = 0x40;
 /// Alarm register bits that exist: day of week (bits 0-2) and compare enable (bit 7); hour and
@@ -105,6 +132,13 @@ pub struct Rtc {
     latch: u8,
     /// A fixed Unix time in seconds, for tests; `None` reads the host clock.
     fixed: Option<i64>,
+    /// The ARM7's `RCNT`: general-purpose mode, SI interrupt enable, direction and data.
+    rcnt: u16,
+    /// The last sampled SI line level: true while low. `/INT` pulls it low; a CPU-driven low on
+    /// an output SI pin does too.
+    si_low: bool,
+    /// A high-to-low SI edge occurred while the RCNT interrupt was enabled; drained by the bus.
+    serial_irq: bool,
 }
 
 impl Rtc {
@@ -166,6 +200,15 @@ impl Rtc {
                     self.write_register((self.command >> 1) & 7, sio);
                 }
                 self.bits += 1;
+                // A data byte is complete: let the new register values reach /INT and the SI
+                // line. Status 2 changes the mode/compare enables themselves, and an alarm write
+                // is not complete until its last byte lands, so commands 1, 4 and 5 are evaluated
+                // at the next poll (RTC read or bus tick) rather than comparing a half-written
+                // register.
+                let index = (self.command >> 1) & 7;
+                if self.bits >= 16 && self.bits.is_multiple_of(8) && !matches!(index, 1 | 4 | 5) {
+                    self.poll();
+                }
             }
         } else {
             self.bits = 0;
@@ -178,9 +221,9 @@ impl Rtc {
 
     /// One bit of a register, as `$04000138` hands it out.
     fn read_register(&mut self, index: u8) -> bool {
-        self.check_alarms();
+        self.poll();
         let bit = self.bits & 7;
-        match index {
+        let result = match index {
             // Status 1: the control byte, bit by bit. Bits 4-5 are the interrupt flags, which
             // read as 1 once and then clear themselves (GBATEK: auto-cleared on read).
             0 => {
@@ -219,7 +262,14 @@ impl Rtc {
             // Free register.
             7 => (self.free >> bit) & 1 != 0,
             _ => false,
+        };
+        // Reading a status-1 flag clears it, which can release /INT; keep the SI line's sampled
+        // level in step so the next falling edge is seen as an edge.
+        if index == 0 && bit >= 4 {
+            let now = self.effective_time();
+            self.sample_si_at(now);
         }
+        result
     }
 
     /// One bit of an alarm register (or the shared selected-frequency byte): the byte index is
@@ -263,6 +313,12 @@ impl Rtc {
             1 => {
                 put(&mut self.status2, mask);
                 self.last_minute = None;
+                // The per-minute edge mode counts from the minute it is enabled; enabling it
+                // mid-minute must not fire at once. Data is shifted LSB first, so bit 7 ends
+                // the byte.
+                if bit == 7 && matches!(self.status2 & INT1_MODE, INT1_EDGE | INT1_EDGE_ALT) {
+                    self.last_minute = Some(self.effective_time().div_euclid(60));
+                }
             }
             4 => {
                 if self.status2 & 0x04 != 0 {
@@ -289,29 +345,127 @@ impl Rtc {
 
     /// Compare the alarms against the effective clock on each new minute; a match sets the flag
     /// for whichever alarm is enabled (GBATEK: status 1 bits 4-5, status 2 INT1 mode 0100b and
-    /// INT2 enable bit 6). A minute is compared once, so a flag cleared by a read does not come
-    /// straight back until the next matching minute.
-    fn check_alarms(&mut self) {
-        let now = self.effective_time();
+    /// INT2 enable bit 6). The per-minute edge mode (`0x10b`, bit 2 wildcard) sets INT1's flag
+    /// at each new minute, and the 30.0-second steady mode (`0011b`) sets it as its low phase
+    /// begins. A minute is compared once, so a flag cleared by a read does not come straight
+    /// back until the next matching minute.
+    fn check_alarms_at(&mut self, now: i64) {
         let minute = now.div_euclid(60);
         if self.last_minute == Some(minute) {
             return;
         }
         self.last_minute = Some(minute);
-        let (_, _, _, hour, minute, _, weekday) = self.civil_at(now);
+        let (_, _, _, hour, minute, second, weekday) = self.civil_at(now);
         let two_digit = |value: u32| ((value / 10) as u8) << 4 | (value % 10) as u8;
         let hour_byte = self.hour_byte(hour);
         let minute_bcd = two_digit(minute);
-        if self.status2 & INT1_MODE == INT1_ALARM1
-            && alarm_matches(&self.alarm1, hour_byte, minute_bcd, weekday)
-        {
-            self.flags |= INT1_FLAG;
+        match self.status2 & INT1_MODE {
+            INT1_ALARM1 if alarm_matches(&self.alarm1, hour_byte, minute_bcd, weekday) => {
+                self.flags |= INT1_FLAG;
+            }
+            INT1_EDGE | INT1_EDGE_ALT => self.flags |= INT1_FLAG,
+            INT1_STEADY1 if second < 30 => self.flags |= INT1_FLAG,
+            _ => {}
         }
         if self.status2 & INT2_ENABLE != 0
             && alarm_matches(&self.alarm2, hour_byte, minute_bcd, weekday)
         {
             self.flags |= INT2_FLAG;
         }
+    }
+
+    /// The `$04000134` `RCNT` register as the ARM7 reads it: bits 0-8 and 14-15; bit 2 is the SI
+    /// line's level while the pin is an input and the driven bit while it is an output.
+    pub fn read_cnt(&self) -> u16 {
+        let mut value = self.rcnt & RCNT_WRITABLE;
+        value &= !RCNT_SI_DATA;
+        if !self.si_line_low() {
+            value |= RCNT_SI_DATA;
+        }
+        value
+    }
+
+    /// A store to `RCNT` (GBATEK, *4000134h - RCNT*): general-purpose mode (bits 15-14 = `10b`),
+    /// bit 8 the SI interrupt enable, bit 6 the SI direction and bit 2 its data bit. Re-sample
+    /// the SI line with the old control first so that enabling the interrupt while `/INT` is
+    /// already low is not mistaken for a new falling edge (GBATEK: changing RCNT.8 from off to
+    /// on does not generate an IRQ).
+    pub fn write_cnt(&mut self, value: u16) {
+        let now = self.effective_time();
+        self.poll_at(now);
+        self.rcnt = value & RCNT_WRITABLE;
+        self.sample_si_at(now);
+    }
+
+    /// A byte lane of `RCNT`, merged into the register; `high` selects bits 8-15.
+    pub fn write_cnt_byte(&mut self, high: bool, value: u8) {
+        let old = self.rcnt & RCNT_WRITABLE;
+        let merged = if high {
+            (old & 0x00FF) | (u16::from(value) << 8)
+        } else {
+            (old & 0xFF00) | u16::from(value)
+        };
+        self.write_cnt(merged);
+    }
+
+    /// True while `RCNT` can ask for an SI interrupt: general-purpose mode with bit 8 set.
+    pub fn si_irq_enabled(&self) -> bool {
+        self.rcnt & RCNT_GP == RCNT_GP_VALUE && self.rcnt & RCNT_SI_IRQ != 0
+    }
+
+    /// Take the latched high-to-low SI edge, if one happened with the interrupt enabled.
+    pub fn take_serial_irq(&mut self) -> bool {
+        std::mem::take(&mut self.serial_irq)
+    }
+
+    /// Advance the alarm comparison and re-sample the SI line. The bus calls this while the
+    /// RCNT interrupt is armed so a host-clock alarm edge is not missed between RTC reads.
+    pub(crate) fn poll(&mut self) {
+        let now = self.effective_time();
+        self.poll_at(now);
+    }
+
+    fn poll_at(&mut self, now: i64) {
+        self.check_alarms_at(now);
+        self.sample_si_at(now);
+    }
+
+    /// True while the SI pin is low: the RTC's active-low `/INT`, or a low the CPU drives on an
+    /// output SI pin (`RCNT` bit 6 = output, bit 2 = 0). GBATEK calls output/high a pull-up.
+    fn si_line_low(&self) -> bool {
+        let cpu_low = self.rcnt & RCNT_SI_DIR != 0 && self.rcnt & RCNT_SI_DATA == 0;
+        cpu_low || self.rtc_int_asserted()
+    }
+
+    fn si_line_low_at(&self, now: i64) -> bool {
+        let cpu_low = self.rcnt & RCNT_SI_DIR != 0 && self.rcnt & RCNT_SI_DATA == 0;
+        cpu_low || self.rtc_int_asserted_at(now)
+    }
+
+    /// Remember the line's new level, and on a high-to-low edge with the interrupt enabled latch
+    /// the request for the bus to raise as `irq::SERIAL`.
+    fn sample_si_at(&mut self, now: i64) {
+        let low = self.si_line_low_at(now);
+        if !self.si_low && low && self.si_irq_enabled() {
+            self.serial_irq = true;
+        }
+        self.si_low = low;
+    }
+
+    /// The shared `/INT`: INT1's enabled mode or INT2's alarm flag can pull it low.
+    fn rtc_int_asserted(&self) -> bool {
+        self.rtc_int_asserted_at(self.effective_time())
+    }
+
+    fn rtc_int_asserted_at(&self, now: i64) -> bool {
+        let int1 = match self.status2 & INT1_MODE {
+            INT1_ALARM1 => self.flags & INT1_FLAG != 0,
+            INT1_EDGE | INT1_EDGE_ALT => self.flags & INT1_FLAG != 0,
+            INT1_STEADY1 => now.rem_euclid(60) < 30,
+            _ => false,
+        };
+        let int2 = self.status2 & INT2_ENABLE != 0 && self.flags & INT2_FLAG != 0;
+        int1 || int2
     }
 
     /// Reset the control byte, status 2, both alarms and the flags, and abandon any transfer, as
@@ -328,6 +482,9 @@ impl Rtc {
         self.adjustment = 0;
         self.free = 0;
         self.last_minute = None;
+        self.serial_irq = false;
+        let now = self.effective_time();
+        self.sample_si_at(now);
     }
 
     /// The hour byte: BCD hours, 00-11 in 12-hour mode and 00-23 in 24-hour mode, with bit 6 the
@@ -422,14 +579,16 @@ impl Rtc {
     }
 
     /// Whether the chip's shared active-low `/INT` line is asserted (GBATEK, *DS Real Time
-    /// Clock* / *Interrupt*): only an enabled alarm whose flag is still set asserts it.
+    /// Clock* / *Interrupt*): an enabled alarm whose flag is set, the per-minute edge flag, or
+    /// the low phase of the 30.0-second steady mode.
     pub fn irq_pending(&self) -> bool {
-        (self.status2 & INT1_MODE == INT1_ALARM1 && self.flags & INT1_FLAG != 0)
-            || (self.status2 & INT2_ENABLE != 0 && self.flags & INT2_FLAG != 0)
+        self.rtc_int_asserted()
     }
 
     /// The bytes a state block keeps: the wires, the shift register, the control byte and the
-    /// date. Status 2, both alarms, the interrupt flags and the local offset stay outside it.
+    /// date. Outside it: status 2 (INT1 mode, general-purpose bits, INT2 enable, test mode), both
+    /// alarms, the interrupt flags, `last_minute`, the clock adjustment and free registers, the
+    /// fixed/host/local offset, `RCNT`, and the sampled SI/low and serial-edge state.
     pub fn state(&self) -> [u8; 18] {
         let mut out = [0u8; 18];
         out[0] = u8::from(self.cs);
@@ -750,6 +909,85 @@ mod tests {
     }
 
     #[test]
+    fn an_alarm_write_is_not_compared_until_its_last_byte_lands() {
+        let mut rtc = Rtc::new();
+        // Thursday 2024-02-29 13:45:07 UTC.
+        rtc.set_time(1_709_214_307);
+        write_bytes(&mut rtc, 0x60, &[0x02]); // 24-hour mode
+        write_bytes(&mut rtc, 0x62, &[0x04]); // INT1 = alarm 1
+        write_bytes(&mut rtc, 0x68, &[0x85, 0xD3, 0xC5]); // Fridays only, 13:45
+        rtc.poll();
+        assert_eq!(rtc.flags & INT1_FLAG, 0, "Thursday does not match");
+        rtc.write_cnt(0x8100); // general-purpose mode, SI IRQ enabled, SI input
+        assert!(!rtc.take_serial_irq());
+
+        // Rewrite it as a daily alarm (day ignored) inside the matching minute: the day byte
+        // alone used to leave [day ignored, old matching hour, old matching minute] and fire.
+        begin(&mut rtc, 0x68);
+        transfer(&mut rtc, 0x00, false);
+        assert_eq!(rtc.flags & INT1_FLAG, 0, "no flag after the day byte");
+        assert!(!rtc.take_serial_irq(), "no SERIAL latch after the day byte");
+        transfer(&mut rtc, 0xD3, false);
+        assert_eq!(rtc.flags & INT1_FLAG, 0, "no flag after the hour byte");
+        assert!(
+            !rtc.take_serial_irq(),
+            "no SERIAL latch after the hour byte"
+        );
+        transfer(&mut rtc, 0xC5, false);
+        assert_eq!(
+            rtc.flags & INT1_FLAG,
+            0,
+            "the last byte defers to the next poll"
+        );
+        assert!(!rtc.take_serial_irq());
+        deselect(&mut rtc);
+        rtc.poll();
+        assert_eq!(
+            rtc.flags & INT1_FLAG,
+            INT1_FLAG,
+            "the completed daily alarm matches"
+        );
+        assert!(rtc.irq_pending());
+        assert!(rtc.take_serial_irq(), "the matching alarm pulls /INT low");
+
+        // A weekday-matching alarm written fresh: the day byte matches Thursday, but the hour
+        // and minute are still their zeroed defaults until they land.
+        let mut rtc = Rtc::new();
+        rtc.set_time(1_709_214_307);
+        write_bytes(&mut rtc, 0x60, &[0x02]);
+        rtc.write_cnt(0x8100);
+        write_bytes(&mut rtc, 0x62, &[0x04]);
+        assert!(!rtc.take_serial_irq());
+        begin(&mut rtc, 0x68);
+        transfer(&mut rtc, 0x84, false); // Thursday, compare enabled
+        assert_eq!(
+            rtc.flags & INT1_FLAG,
+            0,
+            "no flag after the matching day byte"
+        );
+        assert!(!rtc.take_serial_irq(), "no SERIAL latch after the day byte");
+        transfer(&mut rtc, 0xD3, false);
+        assert_eq!(rtc.flags & INT1_FLAG, 0, "no flag after the hour byte");
+        assert!(!rtc.take_serial_irq());
+        transfer(&mut rtc, 0xC5, false);
+        assert_eq!(
+            rtc.flags & INT1_FLAG,
+            0,
+            "the last byte defers to the next poll"
+        );
+        assert!(!rtc.take_serial_irq());
+        deselect(&mut rtc);
+        rtc.poll();
+        assert_eq!(
+            rtc.flags & INT1_FLAG,
+            INT1_FLAG,
+            "the completed weekday alarm matches"
+        );
+        assert!(rtc.irq_pending());
+        assert!(rtc.take_serial_irq());
+    }
+
+    #[test]
     fn a_fixed_clock_ignores_the_host_zone_and_the_host_clock_uses_it() {
         let mut rtc = Rtc::new();
         rtc.host_offset = Some(20_700); // +05:45, a quarter-hour zone
@@ -820,6 +1058,82 @@ mod tests {
             effective >= before + host && effective <= after + host,
             "the default host clock applies the OS zone offset"
         );
+    }
+
+    #[test]
+    fn per_minute_edge_and_steady_modes_drive_int1_and_the_si_line() {
+        let mut rtc = Rtc::new();
+        // Thursday 2024-02-29 13:45:07 UTC.
+        rtc.set_time(1_709_214_307);
+        write_bytes(&mut rtc, 0x60, &[0x02]); // 24-hour mode
+        // GBATEK status register 2: per-minute edge interrupt is 0x10b = 0010b/0110b.
+        write_bytes(&mut rtc, 0x62, &[0x02]);
+        rtc.poll();
+        assert_eq!(
+            read_bytes(&mut rtc, 0x61, 1)[0],
+            0x02,
+            "enabling the mode mid-minute does not fire at once"
+        );
+        // 13:46:00 is 53 seconds later: a new minute sets INT1's flag.
+        rtc.set_time(1_709_214_307 + 53);
+        rtc.poll();
+        assert!(rtc.irq_pending());
+        assert_eq!(read_bytes(&mut rtc, 0x61, 1)[0], 0x12);
+        assert!(!rtc.irq_pending());
+        // The other pattern with bit 2 set (0110b) behaves the same way.
+        write_bytes(&mut rtc, 0x62, &[0x06]);
+        rtc.set_time(1_709_214_307 + 113); // 13:47:00
+        rtc.poll();
+        assert_eq!(read_bytes(&mut rtc, 0x61, 1)[0], 0x12);
+        assert!(!rtc.irq_pending());
+
+        // 0011b: per-minute steady low for the 30.0-second duty; GBATEK gives 30.0 seconds.
+        write_bytes(&mut rtc, 0x62, &[0x03]);
+        rtc.set_time(1_709_214_307); // second 7, inside the low half
+        rtc.poll();
+        assert!(rtc.irq_pending());
+        assert_eq!(read_bytes(&mut rtc, 0x61, 1)[0], 0x12);
+        rtc.set_time(1_709_214_307 + 40); // second 47, second half
+        rtc.poll();
+        assert!(!rtc.irq_pending());
+        assert_eq!(read_bytes(&mut rtc, 0x61, 1)[0], 0x02);
+        rtc.set_time(1_709_214_307 + 53); // next minute, second 0
+        rtc.poll();
+        assert!(rtc.irq_pending());
+        assert_eq!(read_bytes(&mut rtc, 0x61, 1)[0], 0x12);
+    }
+
+    #[test]
+    fn rcnt_raises_serial_irq_on_a_falling_si_edge_only_when_armed() {
+        let mut rtc = Rtc::new();
+        rtc.set_time(1_709_214_307); // second 7
+        write_bytes(&mut rtc, 0x60, &[0x02]);
+        // Steady mode pulls /INT (the SI line) low during the first 30 seconds.
+        write_bytes(&mut rtc, 0x62, &[0x03]);
+        rtc.poll();
+        assert!(rtc.irq_pending());
+        assert!(
+            !rtc.take_serial_irq(),
+            "RCNT is not in general-purpose mode with bit 8 set"
+        );
+        // Turning the interrupt on while SI is already low must not generate one (GBATEK).
+        rtc.write_cnt(0x8100);
+        assert_eq!(rtc.read_cnt() & 0x0004, 0, "SI reads low");
+        assert!(!rtc.take_serial_irq());
+        // Going high then low again is a real edge and latches once.
+        rtc.set_time(1_709_214_307 + 40);
+        rtc.poll();
+        assert_eq!(rtc.read_cnt() & 0x0004, 0x0004, "SI reads high");
+        assert!(!rtc.take_serial_irq());
+        rtc.set_time(1_709_214_307 + 53); // next minute, low phase begins
+        rtc.poll();
+        assert!(rtc.take_serial_irq());
+        assert!(!rtc.take_serial_irq(), "the latch clears when taken");
+        // A CPU-driven low on an output SI pin is also a high-to-low edge.
+        rtc.set_time(1_709_214_307 + 40);
+        rtc.poll(); // line high
+        rtc.write_cnt(0x8140); // general-purpose, IRQ enabled, SI output driving 0
+        assert!(rtc.take_serial_irq());
     }
 
     fn unix_seconds() -> i64 {

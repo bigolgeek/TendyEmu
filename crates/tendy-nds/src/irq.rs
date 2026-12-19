@@ -20,13 +20,16 @@
 //!   in `bus.rs`;
 //! - `GEOMETRY`: the ARM9's geometry command FIFO (`boot.rs`);
 //! - `SPI`: the ARM7's `SPIDATA` write with the SPI IRQ enabled, the bit from `spi.rs` raised in
+//!   `bus.rs`;
+//! - `SERIAL`: the RTC's shared active-low `/INT` on the SIO unit's SI input while `RCNT` has
+//!   general-purpose mode and its SI interrupt enabled, detected by `rtc.rs` and raised in
 //!   `bus.rs`.
 //!
-//! Every `raise` call is in `boot.rs` or `bus.rs`; `timers.rs`, `cart.rs` and `spi.rs` only return
-//! the bits.
+//! Every `raise` call is in `boot.rs` or `bus.rs`; `timers.rs`, `cart.rs`, `spi.rs` and `rtc.rs`
+//! only report their requests.
 //!
-//! `SERIAL` (7), `GBA_SLOT` (13), `CARD_IREQ` (20), `LID` (22) and `WIFI` (24) are named so later
-//! slices add to one table; nothing raises them yet.
+//! `GBA_SLOT` (13), `CARD_IREQ` (20), `LID` (22) and `WIFI` (24) are named so later slices add
+//! to one table; nothing raises them yet.
 
 /// Bit 0: the display's vertical blank.
 pub const VBLANK: u32 = 1 << 0;
@@ -36,9 +39,10 @@ pub const HBLANK: u32 = 1 << 1;
 pub const VCOUNT: u32 = 1 << 2;
 /// Bits 3-6: timers 0-3 overflowed.
 pub const TIMER0: u32 = 1 << 3;
-/// Bit 7: the ARM7's serial/clock request. The RTC's shared active-low `/INT` line feeds the
-/// SIO unit's SI input (GBATEK, *DS Real Time Clock* / *Interrupt*); RCNT and the SI pin are
-/// not modelled yet, so nothing raises this from the RTC's alarms.
+/// Bit 7: the ARM7's SIO/RCNT serial interrupt. The RTC's shared active-low `/INT` line feeds the
+/// SIO unit's SI input (GBATEK, *DS Real Time Clock* / *Interrupt*); `rtc.rs` tracks `RCNT`
+/// general-purpose mode, its bit 8 enable and the SI line, and `bus.rs` raises this on a
+/// high-to-low SI edge.
 pub const SERIAL: u32 = 1 << 7;
 /// Bits 8-11: DMA channels 0-3 finished a transfer.
 pub const DMA0: u32 = 1 << 8;
