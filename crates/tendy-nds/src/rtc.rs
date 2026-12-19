@@ -40,8 +40,10 @@
 //! set it at each minute, and `0011b` is a steady low for the first 30 seconds of a minute. The
 //! sub-second modes (`0x01b` selected frequency, `0111b` 0.0079 s duty) and the `1xxxb` 32 kHz
 //! output need finer than the one-second clock and stay unmodelled. A high-to-low edge on SI
-//! with general-purpose mode and `RCNT` bit 8 set latches [`Rtc::take_serial_irq`] for the
-//! ARM7's `SERIAL` request (GBATEK: RCNT=8144h, IRQ on high-to-low SI transitions).
+//! with general-purpose mode and `RCNT` bit 8 set sets the latch that [`Rtc::take_serial_irq`]
+//! drains for the ARM7's `SERIAL` request (GBATEK: RCNT=8144h, IRQ on high-to-low SI
+//! transitions). Counting a CPU-driven low on an output SI pin as that falling edge is a model
+//! assumption; normal SIO transfers and the other `RCNT` bits are read-back only.
 //!
 //! Local time: with the host clock the date and time registers carry the host's time zone
 //! (as upstream's `localtime` does, including quarter-hour zones); [`Rtc::set_time`] fixes the
@@ -199,10 +201,12 @@ impl Rtc {
                 }
                 self.bits += 1;
                 // A data byte is complete: let the new register values reach /INT and the SI
-                // line. Status 2 changes the mode/compare enables themselves; they are
-                // evaluated at the next poll (RTC read or bus tick), not in the middle of an
-                // alarm setup that writes mode before its registers.
-                if self.bits >= 16 && self.bits.is_multiple_of(8) && (self.command >> 1) & 7 != 1 {
+                // line. Status 2 changes the mode/compare enables themselves, and an alarm write
+                // is not complete until its last byte lands, so commands 1, 4 and 5 are evaluated
+                // at the next poll (RTC read or bus tick) rather than comparing a half-written
+                // register.
+                let index = (self.command >> 1) & 7;
+                if self.bits >= 16 && self.bits.is_multiple_of(8) && !matches!(index, 1 | 4 | 5) {
                     self.poll();
                 }
             }
@@ -583,8 +587,8 @@ impl Rtc {
 
     /// The bytes a state block keeps: the wires, the shift register, the control byte and the
     /// date. Outside it: status 2 (INT1 mode, general-purpose bits, INT2 enable, test mode), both
-    /// alarms, the interrupt flags, the clock adjustment and free registers, the fixed/host/local
-    /// offset, `RCNT`, and the sampled SI/low and serial-edge state.
+    /// alarms, the interrupt flags, `last_minute`, the clock adjustment and free registers, the
+    /// fixed/host/local offset, `RCNT`, and the sampled SI/low and serial-edge state.
     pub fn state(&self) -> [u8; 18] {
         let mut out = [0u8; 18];
         out[0] = u8::from(self.cs);
@@ -902,6 +906,85 @@ mod tests {
         assert_eq!(read_bytes(&mut rtc, 0x61, 1)[0], 0x22);
         assert!(!rtc.irq_pending());
         assert_eq!(read_bytes(&mut rtc, 0x61, 1)[0], 0x02);
+    }
+
+    #[test]
+    fn an_alarm_write_is_not_compared_until_its_last_byte_lands() {
+        let mut rtc = Rtc::new();
+        // Thursday 2024-02-29 13:45:07 UTC.
+        rtc.set_time(1_709_214_307);
+        write_bytes(&mut rtc, 0x60, &[0x02]); // 24-hour mode
+        write_bytes(&mut rtc, 0x62, &[0x04]); // INT1 = alarm 1
+        write_bytes(&mut rtc, 0x68, &[0x85, 0xD3, 0xC5]); // Fridays only, 13:45
+        rtc.poll();
+        assert_eq!(rtc.flags & INT1_FLAG, 0, "Thursday does not match");
+        rtc.write_cnt(0x8100); // general-purpose mode, SI IRQ enabled, SI input
+        assert!(!rtc.take_serial_irq());
+
+        // Rewrite it as a daily alarm (day ignored) inside the matching minute: the day byte
+        // alone used to leave [day ignored, old matching hour, old matching minute] and fire.
+        begin(&mut rtc, 0x68);
+        transfer(&mut rtc, 0x00, false);
+        assert_eq!(rtc.flags & INT1_FLAG, 0, "no flag after the day byte");
+        assert!(!rtc.take_serial_irq(), "no SERIAL latch after the day byte");
+        transfer(&mut rtc, 0xD3, false);
+        assert_eq!(rtc.flags & INT1_FLAG, 0, "no flag after the hour byte");
+        assert!(
+            !rtc.take_serial_irq(),
+            "no SERIAL latch after the hour byte"
+        );
+        transfer(&mut rtc, 0xC5, false);
+        assert_eq!(
+            rtc.flags & INT1_FLAG,
+            0,
+            "the last byte defers to the next poll"
+        );
+        assert!(!rtc.take_serial_irq());
+        deselect(&mut rtc);
+        rtc.poll();
+        assert_eq!(
+            rtc.flags & INT1_FLAG,
+            INT1_FLAG,
+            "the completed daily alarm matches"
+        );
+        assert!(rtc.irq_pending());
+        assert!(rtc.take_serial_irq(), "the matching alarm pulls /INT low");
+
+        // A weekday-matching alarm written fresh: the day byte matches Thursday, but the hour
+        // and minute are still their zeroed defaults until they land.
+        let mut rtc = Rtc::new();
+        rtc.set_time(1_709_214_307);
+        write_bytes(&mut rtc, 0x60, &[0x02]);
+        rtc.write_cnt(0x8100);
+        write_bytes(&mut rtc, 0x62, &[0x04]);
+        assert!(!rtc.take_serial_irq());
+        begin(&mut rtc, 0x68);
+        transfer(&mut rtc, 0x84, false); // Thursday, compare enabled
+        assert_eq!(
+            rtc.flags & INT1_FLAG,
+            0,
+            "no flag after the matching day byte"
+        );
+        assert!(!rtc.take_serial_irq(), "no SERIAL latch after the day byte");
+        transfer(&mut rtc, 0xD3, false);
+        assert_eq!(rtc.flags & INT1_FLAG, 0, "no flag after the hour byte");
+        assert!(!rtc.take_serial_irq());
+        transfer(&mut rtc, 0xC5, false);
+        assert_eq!(
+            rtc.flags & INT1_FLAG,
+            0,
+            "the last byte defers to the next poll"
+        );
+        assert!(!rtc.take_serial_irq());
+        deselect(&mut rtc);
+        rtc.poll();
+        assert_eq!(
+            rtc.flags & INT1_FLAG,
+            INT1_FLAG,
+            "the completed weekday alarm matches"
+        );
+        assert!(rtc.irq_pending());
+        assert!(rtc.take_serial_irq());
     }
 
     #[test]

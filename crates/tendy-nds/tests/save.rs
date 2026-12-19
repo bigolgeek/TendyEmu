@@ -12,7 +12,7 @@ mod common;
 use common::{SPIN, image};
 use tendy_arm::Bus as _;
 use tendy_core::Machine;
-use tendy_nds::bus::Side;
+use tendy_nds::bus::{RTC_POLL_CYCLES, Side};
 use tendy_nds::dma;
 use tendy_nds::{Bus, Cart, Chip, Nds, save};
 
@@ -511,7 +511,7 @@ fn an_rtc_alarm_reaches_the_arm7s_serial_interrupt_only_when_rcnt_is_armed() {
     // A matching Friday sets the RTC flag, but RCNT is still zero: no CPU request.
     bus.rtc_mut().set_time(1_709_214_307 + 86_400); // Friday 13:45:07
     assert_eq!(rtc_read(&mut bus, 0x61) & 0x10, 0x10, "Friday matches");
-    bus.tick(Side::Arm7, 1);
+    bus.tick(Side::Arm7, RTC_POLL_CYCLES);
     assert_eq!(bus.read32(IF) & SERIAL, 0, "RCNT is not armed");
     assert!(!bus.irq_pending(Side::Arm7));
 
@@ -524,23 +524,68 @@ fn an_rtc_alarm_reaches_the_arm7s_serial_interrupt_only_when_rcnt_is_armed() {
         "SI is high after the read cleared the flag"
     );
     assert_eq!(bus.read32(IF) & SERIAL, 0);
-    // Next Friday's matching minute pulls /INT low; the SI falling edge raises bit 7.
+    // Next Friday's matching minute pulls /INT low; the SI falling edge raises bit 7. A tick
+    // shorter than the poll interval defers the poll; reaching the interval runs it.
     bus.rtc_mut().set_time(1_709_214_307 + 8 * 86_400); // Friday 2024-03-08 13:45:07
+    bus.tick(Side::Arm7, RTC_POLL_CYCLES - 1);
+    assert_eq!(
+        bus.read32(IF) & SERIAL,
+        0,
+        "a sub-interval tick does not poll the RTC"
+    );
     bus.tick(Side::Arm7, 1);
     assert_eq!(bus.read32(IF) & SERIAL, SERIAL);
     assert!(bus.irq_pending(Side::Arm7));
 
     // Acknowledge: writing 1 to the IF bit clears it; the still-low line is not a new edge.
     bus.write32(IF, SERIAL);
-    bus.tick(Side::Arm7, 1);
+    bus.tick(Side::Arm7, RTC_POLL_CYCLES);
     assert_eq!(bus.read32(IF) & SERIAL, 0, "the edge is one-shot");
     assert!(!bus.irq_pending(Side::Arm7));
 
     // Reading status 1 clears the flag and releases /INT; another Friday raises again.
     assert_eq!(rtc_read(&mut bus, 0x61) & 0x10, 0x10);
     bus.rtc_mut().set_time(1_709_214_307 + 15 * 86_400); // Friday 2024-03-15 13:45:07
-    bus.tick(Side::Arm7, 1);
+    bus.tick(Side::Arm7, RTC_POLL_CYCLES);
     assert_eq!(bus.read32(IF) & SERIAL, SERIAL);
+}
+
+#[test]
+fn rcnt_byte_lanes_merge_and_non_gp_bit_eight_does_not_arm_the_serial_interrupt() {
+    const RCNT: u32 = 0x0400_0134;
+    const IF: u32 = 0x0400_0214;
+    const SERIAL: u32 = 1 << 7;
+
+    let mut bus = Bus::new();
+    bus.set_side(Side::Arm7);
+    bus.rtc_mut().set_time(1_709_214_307); // /INT high
+    // 0x8144h (general-purpose mode, bit 8, SI high) built from two byte writes.
+    bus.write8(RCNT, 0x44);
+    bus.write8(RCNT + 1, 0x81);
+    assert_eq!(bus.read8(RCNT), 0x44, "low byte lane");
+    assert_eq!(bus.read8(RCNT + 1), 0x81, "high byte lane");
+    assert_eq!(
+        bus.read16(RCNT),
+        0x8144,
+        "the two lanes merge into one register"
+    );
+
+    // Bit 8 set in non-general-purpose mode does not arm the SI interrupt: a low SI phase
+    // latches no edge and raises no SERIAL request.
+    bus.write16(RCNT, 0x0100);
+    rtc_write(&mut bus, 0x60, &[0x02]);
+    rtc_write(&mut bus, 0x62, &[0x03]); // steady mode pulls /INT low in seconds 0-29
+    let _ = rtc_read(&mut bus, 0x61); // polls the low SI phase
+    assert!(
+        !bus.rtc_mut().take_serial_irq(),
+        "non-GP mode never arms the SI interrupt"
+    );
+    bus.tick(Side::Arm7, RTC_POLL_CYCLES);
+    assert_eq!(
+        bus.read32(IF) & SERIAL,
+        0,
+        "no SERIAL request outside general-purpose mode"
+    );
 }
 
 #[test]
