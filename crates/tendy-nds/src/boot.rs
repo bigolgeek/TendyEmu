@@ -35,6 +35,7 @@ use crate::dsi::{self, Dsi};
 use crate::gpu::Gpu;
 use crate::header::{HEADER_LEN, Header};
 use crate::irq;
+use crate::key1;
 use crate::math::Math;
 use crate::spu::{self, Spu};
 
@@ -117,6 +118,9 @@ pub struct Nds {
     /// several times a frame (per-game settings are keyed by it), and a 128 MiB image hashed per
     /// call cost a second of every frame.
     crc32: u32,
+    /// The owner's KEY1 table, when supplied. Kept outside the save state (it is configuration)
+    /// so a reset or state load still decrypts KEY1 commands.
+    key1: Option<key1::Key1>,
 }
 
 /// The last scanline before V-Blank: 192 visible lines, then V-Blank (GBATEK, *DS Video*).
@@ -124,14 +128,35 @@ const VISIBLE_LINES: u32 = 192;
 
 impl Nds {
     /// Boot the cartridge directly: no BIOS, no firmware, both segments where the header says.
+    /// An encrypted cartridge is refused; use [`Nds::new_with_key1`] with the owner's table.
     pub fn new(image: Vec<u8>) -> Result<Nds, String> {
+        Nds::new_with_key1(image, None)
+    }
+
+    /// Boot the cartridge directly, decrypting an encrypted secure area with the owner's KEY1
+    /// table (GBATEK *DS Encryption by Gamecode/Idcode (KEY1)*, `gamecart_decryption`).
+    ///
+    /// An image whose secure area looks encrypted without a table is refused with
+    /// [`key1::ENCRYPTED_NEEDS_KEY`]. A decrypted image is handed to the cartridge bus already
+    /// decrypted, so reset re-reads the decrypted bytes. Plain images never read the table and
+    /// stay byte-identical.
+    pub fn new_with_key1(mut image: Vec<u8>, key1: Option<&key1::Key1>) -> Result<Nds, String> {
         let header = Header::parse(&image).map_err(|why| why.to_string())?;
+        if key1::secure_area_encrypted(&image) {
+            let Some(key) = key1 else {
+                return Err(key1::ENCRYPTED_NEEDS_KEY.to_owned());
+            };
+            let idcode = u32::from_le_bytes(header.game_code());
+            key.decrypt_secure_area(idcode, &mut image)
+                .map_err(|why| why.to_string())?;
+        }
         Nds::assemble(
             header,
             dsi::Extension::default(),
             Bus::new(),
             image,
             LOADED_HEADER,
+            key1.cloned(),
         )
     }
 
@@ -144,6 +169,9 @@ impl Nds {
     /// (GBATEK: 0 = None) and boots unchanged; a listed area that does not fit the file is refused.
     pub fn new_dsi(mut image: Vec<u8>, files: dsi::Files) -> Result<Nds, String> {
         let header = Header::parse_dsi(&image).map_err(|why| why.to_string())?;
+        if key1::secure_area_encrypted(&image) {
+            return Err(key1::ENCRYPTED_DSI_MODE.to_owned());
+        }
         let extension = dsi::Extension::parse(&image, &header).map_err(|why| why.to_string())?;
         if extension.modcrypted()
             && let Some(plan) = dsi::modcrypt::Plan::parse(&image)
@@ -155,7 +183,7 @@ impl Nds {
         bus.dsi_mut()
             .expect("a DSi bus has the DSi hardware")
             .prepare_for_title();
-        Nds::assemble(header, extension, bus, image, dsi::LOADED_HEADER)
+        Nds::assemble(header, extension, bus, image, dsi::LOADED_HEADER, None)
     }
 
     /// Copy the segments and the header into `bus`, then point both CPUs at their entries.
@@ -165,6 +193,7 @@ impl Nds {
         mut bus: Bus,
         image: Vec<u8>,
         loaded_header: u32,
+        key1: Option<key1::Key1>,
     ) -> Result<Nds, String> {
         {
             let ram = bus.main_ram_mut();
@@ -240,6 +269,9 @@ impl Nds {
         }
         let crc32 = tendy_core::crc32(&image);
         bus.install_cart(image);
+        if let Some(key) = key1.clone() {
+            bus.cart_mut().set_key1(key);
+        }
         // Direct boot stands in for the BIOS's boot code, which leaves all 32 KiB of shared WRAM
         // with the ARM7 (`WRAMCNT = 3`). Retail ARM7 start-up code relocates itself to the
         // `$037F8000` mirror of it (GBATEK "Shared-RAM"); with split 0 that lands on its own stack.
@@ -271,6 +303,7 @@ impl Nds {
             frames: 0,
             sample_rate: 48_000,
             crc32,
+            key1,
         })
     }
 
@@ -590,7 +623,9 @@ impl Machine for Nds {
     }
 
     fn reset(&mut self) {
-        *self = Nds::new(self.bus.cart().image().to_vec())
+        let image = self.bus.cart().image().to_vec();
+        let key1 = self.key1.clone();
+        *self = Nds::new_with_key1(image, key1.as_ref())
             .expect("the machine was booted from this image");
     }
 
