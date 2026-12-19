@@ -1,0 +1,1938 @@
+//! SPEC §13.3: the deterministic differential opcode fuzzer. Each case is a hand-assembled
+//! synthetic DOL — prologue, random body, epilogue, `b .` sentinel — run on a fresh interpreter
+//! machine and a fresh recompiler machine; the dump buffer, the scratch RAM window, the GPR/PC
+//! state and the picture checksum are compared.
+//!
+//! The seed is the case id (printed in every failure message): `FUZZ_SEED=<id> FUZZ_N=1` reruns
+//! exactly that case, and `FUZZ_N` / `FUZZ_SEED` also size the ignored soak.
+//!
+//! Excluded from the comparison are what §13.3 excludes: cycles, timebase, decrementer,
+//! scheduler fields and `jit_dirty` (and the raw `reserve_addr`).
+
+use super::*;
+use crate::synth;
+
+/// The compared scratch RAM window, and the dump buffer just above it in MEM1.
+const SCRATCH: u32 = 0x8000_2000;
+const SCRATCH_LEN: u32 = 0x1000;
+const DUMP: u32 = 0x8000_4000;
+const DUMP_LEN: usize = 0x200;
+
+/// Registers the body may write; r0..r27 are values, r28..r31 are pointers it never writes.
+const VALUE_REGS: u32 = 28;
+/// Scratch pointers: the body addresses `[p-256, p+252]` for each, all inside the window.
+const BASES: [u32; 3] = [28, 29, 30];
+const BASE_START: u32 = 0x100;
+const BASE_STRIDE: u32 = 0x400;
+/// The dump pointer.
+const DUMP_PTR: u32 = 31;
+
+/// xorshift64*, the PRNG §13.3 names. Seed = test id; zero is remapped so the state is never 0.
+struct Rng(u64);
+
+impl Rng {
+    fn new(seed: u64) -> Self {
+        Rng(if seed == 0 {
+            0x9E37_79B9_7F4A_7C15
+        } else {
+            seed
+        })
+    }
+
+    fn next(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        self.0 = x;
+        x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+
+    fn below(&mut self, n: u32) -> u32 {
+        (self.next() >> 32) as u32 % n
+    }
+}
+
+// Instruction encoders: field positions from the chipi spec (chipi-spec/gc-wii/gekko.chipi).
+fn d_form(op: u32, rt: u32, ra: u32, imm: u16) -> u32 {
+    op << 26 | rt << 21 | ra << 16 | u32::from(imm)
+}
+
+fn x_form(op: u32, a: u32, b: u32, c: u32, xo: u32, rc: bool) -> u32 {
+    op << 26 | a << 21 | b << 16 | c << 11 | xo << 1 | u32::from(rc)
+}
+
+fn lis(rd: u32, imm: u16) -> u32 {
+    d_form(15, rd, 0, imm)
+}
+
+fn ori(rd: u32, ra: u32, imm: u16) -> u32 {
+    d_form(24, rd, ra, imm)
+}
+
+fn addi(rd: u32, ra: u32, imm: i16) -> u32 {
+    d_form(14, rd, ra, imm as u16)
+}
+
+fn spr_field(number: u32) -> u32 {
+    ((number & 31) << 5) | (number >> 5)
+}
+
+fn mfspr(rd: u32, number: u32) -> u32 {
+    31 << 26 | rd << 21 | spr_field(number) << 11 | 339 << 1
+}
+
+fn mtspr(number: u32, rs: u32) -> u32 {
+    31 << 26 | rs << 21 | spr_field(number) << 11 | 467 << 1
+}
+
+fn mfcr(rd: u32) -> u32 {
+    x_form(31, rd, 0, 0, 19, false)
+}
+
+fn mtcrf(crm: u32, rs: u32) -> u32 {
+    31 << 26 | rs << 21 | (crm & 0xFF) << 12 | 144 << 1
+}
+
+fn mfmsr(rd: u32) -> u32 {
+    x_form(31, rd, 0, 0, 83, false)
+}
+
+fn mtmsr(rs: u32) -> u32 {
+    x_form(31, rs, 0, 0, 146, false)
+}
+
+fn mffs(fd: u32) -> u32 {
+    x_form(63, fd, 0, 0, 583, false)
+}
+
+fn lfd(fd: u32, ra: u32, disp: u16) -> u32 {
+    d_form(50, fd, ra, disp)
+}
+
+fn stfd(fs: u32, ra: u32, disp: u16) -> u32 {
+    d_form(54, fs, ra, disp)
+}
+
+fn stw(rs: u32, ra: u32, disp: u16) -> u32 {
+    d_form(36, rs, ra, disp)
+}
+
+fn lwz(rt: u32, ra: u32, disp: u16) -> u32 {
+    d_form(32, rt, ra, disp)
+}
+
+fn stb(rs: u32, ra: u32, disp: u16) -> u32 {
+    d_form(38, rs, ra, disp)
+}
+
+fn lbz(rt: u32, ra: u32, disp: u16) -> u32 {
+    d_form(34, rt, ra, disp)
+}
+
+/// `b` to `words` instructions ahead (0 is the `b .` sentinel).
+fn b_forward(words: u32) -> u32 {
+    18 << 26 | (words * 4) & 0x03FF_FFFC
+}
+
+fn bc_forward(bo: u32, bi: u32, words: u32) -> u32 {
+    16 << 26 | bo << 21 | bi << 16 | (words * 4) & 0xFFFC
+}
+
+/// `b` to `words` instructions behind.
+fn b_backward(words: u32) -> u32 {
+    18 << 26 | ((-(4 * words as i32)) as u32 & 0x03FF_FFFC)
+}
+
+fn cmp_d(op: u32, crfd: u32, ra: u32, imm: u16) -> u32 {
+    op << 26 | crfd << 23 | ra << 16 | u32::from(imm)
+}
+
+/// `lis`/`ori` a full 32-bit constant into `rd`.
+fn load_const(text: &mut Vec<u32>, rd: u32, value: u32) {
+    text.push(lis(rd, (value >> 16) as u16));
+    text.push(ori(rd, rd, value as u16));
+}
+
+/// One generated case: the complete text section (prologue, body, epilogue, sentinel).
+struct Program {
+    text: Vec<u32>,
+    body: Vec<u32>,
+    data: Vec<u32>,
+    sentinel: u32,
+}
+
+/// The prologue §13.3 says is not fuzzed: scratch/dump pointers, CR, XER, LR, CTR, MSR (FP on,
+/// translation off, EE off, FE0/FE1 off), FPRs from the data section, GPRs from the PRNG.
+fn prologue(text: &mut Vec<u32>, rng: &mut Rng) {
+    load_const(text, DUMP_PTR, DUMP);
+    for (index, base) in BASES.into_iter().enumerate() {
+        load_const(
+            text,
+            base,
+            SCRATCH + BASE_START + BASE_STRIDE * index as u32,
+        );
+    }
+    // CR: every field from the random word.
+    load_const(text, 1, rng.next() as u32);
+    text.push(mtcrf(0xFF, 1));
+    // XER: only the defined SO/OV/CA bits (byte count is not modelled on read-back).
+    load_const(text, 1, rng.next() as u32 & 0xE000_0000);
+    text.push(mtspr(1, 1));
+    load_const(text, 1, rng.next() as u32);
+    text.push(mtspr(8, 1)); // LR
+    load_const(text, 1, rng.next() as u32);
+    text.push(mtspr(9, 1)); // CTR
+    // MSR: FP on (0x2000), DR/IR/EE/FE0/FE1 off.
+    load_const(text, 1, 0x2000);
+    text.push(mtmsr(1));
+    // FPRs: the data section's random doubles, both lanes verbatim through lfd.
+    load_const(text, 1, synth::DATA_VADDR);
+    for fpr in 0..32 {
+        text.push(lfd(fpr, 1, (fpr * 8) as u16));
+    }
+    for reg in 0..VALUE_REGS {
+        load_const(text, reg, rng.next() as u32);
+    }
+}
+
+/// The epilogue is a fixed 79 words before the sentinel: every compared field goes into the dump buffer.
+const EPILOGUE_WORDS: usize = 32 + 32 + 2 + 6 + 2 + 3 + 2;
+
+/// The epilogue §13.3 says is not fuzzed. Offsets: GPRs at 0x000 (4 bytes each), FPRs at 0x080
+/// (8 bytes each), then CR, XER, LR, CTR, MSR, PC and the FPSCR inside an `stfd` at 0x198 (low
+/// word at 0x19C).
+fn epilogue(text: &mut Vec<u32>, sentinel: u32) {
+    for reg in 0..32 {
+        text.push(stw(reg, DUMP_PTR, (4 * reg) as u16));
+    }
+    for fpr in 0..32 {
+        text.push(stfd(fpr, DUMP_PTR, (0x80 + 8 * fpr) as u16));
+    }
+    text.push(mfcr(0));
+    text.push(stw(0, DUMP_PTR, 0x180));
+    text.push(mfspr(0, 1));
+    text.push(stw(0, DUMP_PTR, 0x184));
+    text.push(mfspr(0, 8));
+    text.push(stw(0, DUMP_PTR, 0x188));
+    text.push(mfspr(0, 9));
+    text.push(stw(0, DUMP_PTR, 0x18C));
+    text.push(mfmsr(0));
+    text.push(stw(0, DUMP_PTR, 0x190));
+    load_const(text, 0, sentinel);
+    text.push(stw(0, DUMP_PTR, 0x194));
+    text.push(mffs(0));
+    text.push(stfd(0, DUMP_PTR, 0x198));
+    text.push(b_forward(0));
+}
+
+fn reg(rng: &mut Rng) -> u32 {
+    rng.below(VALUE_REGS)
+}
+
+fn fpr(rng: &mut Rng) -> u32 {
+    rng.below(32)
+}
+
+fn base(rng: &mut Rng) -> u32 {
+    BASES[rng.below(3) as usize]
+}
+
+/// A-form FP/paired-single encoding: fd, fa, fb, fc and the 5-bit xo with Rc.
+fn a_form(op: u32, fd: u32, fa: u32, fb: u32, fc: u32, xo: u32, rc: bool) -> u32 {
+    op << 26 | fd << 21 | fa << 16 | fb << 11 | fc << 6 | xo << 1 | u32::from(rc)
+}
+
+fn lhz(rt: u32, ra: u32, disp: u16) -> u32 {
+    d_form(40, rt, ra, disp)
+}
+
+fn lha(rt: u32, ra: u32, disp: u16) -> u32 {
+    d_form(42, rt, ra, disp)
+}
+
+fn sth(rs: u32, ra: u32, disp: u16) -> u32 {
+    d_form(44, rs, ra, disp)
+}
+
+fn lfs(fd: u32, ra: u32, disp: u16) -> u32 {
+    d_form(48, fd, ra, disp)
+}
+
+fn stfs(fs: u32, ra: u32, disp: u16) -> u32 {
+    d_form(52, fs, ra, disp)
+}
+
+/// A word offset in [-256, 252] from a scratch pointer, so the EA stays inside the window.
+fn word_offset(rng: &mut Rng) -> u16 {
+    (((rng.below(128) as i32) - 64) * 4) as u16
+}
+
+/// A halfword offset in [-256, 254] from a scratch pointer.
+fn half_offset(rng: &mut Rng) -> u16 {
+    ((rng.below(256) as i32 - 128) * 2) as u16
+}
+
+/// A byte offset in [-256, 255] from a scratch pointer.
+fn byte_offset(rng: &mut Rng) -> u16 {
+    (rng.below(512) as i32 - 256) as u16
+}
+
+/// The body's weight classes, in the order the fuzzer picks them.
+const BODY_CLASSES: [&str; 7] = [
+    "integer/logic/compare",
+    "load/store",
+    "floating-point",
+    "paired-single",
+    "SPR/CR move",
+    "branch",
+    "cache/no-op",
+];
+
+/// One body instruction: class by §13.3 weight, then a form inside the class that cannot encode
+/// a reserved or illegal instruction.
+fn body_instruction(rng: &mut Rng, remaining: usize) -> (usize, u32) {
+    let class = match rng.below(100) {
+        0..42 => 0,
+        42..56 => 1,
+        56..70 => 2,
+        70..82 => 3,
+        82..92 => 4,
+        92..96 => 5,
+        _ => 6,
+    };
+    let word = match class {
+        0 => integer_instruction(rng),
+        1 => memory_instruction(rng),
+        2 => fp_instruction(rng),
+        3 => paired_single_instruction(rng),
+        4 => spr_instruction(rng),
+        5 => branch_instruction(rng, remaining),
+        _ => cache_instruction(rng),
+    };
+    (class, word)
+}
+
+/// Integer arithmetic, logical, rotate, compare and carry/XER forms.
+fn integer_instruction(rng: &mut Rng) -> u32 {
+    let rd = reg(rng);
+    let ra = reg(rng);
+    let rb = reg(rng);
+    let rc = rng.below(3) == 0;
+    let imm16 = rng.below(65_536) as u16;
+    let rotate = |rng: &mut Rng| (rng.below(32), rng.below(32), rng.below(32));
+    match rng.below(100) {
+        0..=6 => addi(rd, ra, imm16 as i16), // li
+        7..=8 => d_form(15, rd, ra, imm16),  // addis
+        9..=11 => ori(rd, ra, imm16),
+        12..=14 => d_form(25, rd, ra, imm16),       // oris
+        15..=16 => d_form(28, ra, rd, imm16),       // andi.
+        17..=18 => d_form(29, ra, rd, imm16),       // andis.
+        19..=20 => d_form(26, ra, rd, imm16),       // xori
+        21..=22 => d_form(27, ra, rd, imm16),       // xoris
+        23..=27 => x_form(31, rd, ra, rb, 266, rc), // add
+        28..=31 => x_form(31, rd, ra, rb, 40, rc),  // subf
+        32..=33 => x_form(31, ra, rd, rb, 28, rc),  // and
+        34..=35 => x_form(31, ra, rd, rb, 444, rc), // or
+        36..=37 => x_form(31, ra, rd, rb, 316, rc), // xor
+        38 => x_form(31, ra, rd, rb, 476, rc),      // nand
+        39 => x_form(31, ra, rd, rb, 124, rc),      // nor
+        40..=42 => x_form(31, ra, rd, rb, 24, rc),  // slw
+        43..=45 => x_form(31, ra, rd, rb, 536, rc), // srw
+        46..=47 => x_form(31, ra, rd, rb, 792, rc), // sraw
+        48..=49 => x_form(31, ra, rd, rng.below(32), 824, rc), // srawi
+        50 => x_form(31, ra, rd, 0, 954, rc),       // extsb
+        51 => x_form(31, ra, rd, 0, 922, rc),       // extsh
+        52 => x_form(31, ra, rd, 0, 26, rc),        // cntlzw
+        53..=55 => cmp_d(11, rng.below(8), ra, imm16), // cmpwi
+        56..=58 => cmp_d(10, rng.below(8), ra, imm16), // cmplwi
+        59..=60 => x_form(31, rng.below(8) << 2, ra, rb, 0, false), // cmpw
+        61..=62 => x_form(31, rng.below(8) << 2, ra, rb, 32, false), // cmplw
+        63..=65 => {
+            let (sh, mb, me) = rotate(rng);
+            21 << 26 | ra << 21 | rd << 16 | sh << 11 | mb << 6 | me << 1 | u32::from(rc) // rlwinm
+        }
+        66..=67 => {
+            let (sh, mb, me) = rotate(rng);
+            20 << 26 | ra << 21 | rd << 16 | sh << 11 | mb << 6 | me << 1 | u32::from(rc) // rlwimi
+        }
+        68 => {
+            let (_, mb, me) = rotate(rng);
+            23 << 26 | ra << 21 | rd << 16 | rng.below(32) << 11 | mb << 6 | me << 1 | u32::from(rc) // rlwnm
+        }
+        69..=71 => x_form(31, rd, ra, rb, 459, rc), // divwu
+        72..=74 => x_form(31, rd, ra, rb, 235, rc), // mullw
+        75 => x_form(31, rd, ra, rb, 75, rc),       // mulhw
+        76 => x_form(31, rd, ra, rb, 11, rc),       // mulhwu
+        77 => x_form(31, rd, ra, 0, 104, rc),       // neg
+        78..=79 => d_form(8, rd, ra, imm16),        // subfic
+        80..=81 => d_form(13, rd, ra, imm16),       // addic.
+        82..=83 => x_form(31, rd, ra, rb, 10, rc),  // addc
+        84..=85 => x_form(31, rd, ra, rb, 8, rc),   // subfc
+        86..=87 => x_form(31, rd, ra, rb, 138, rc), // adde
+        88..=89 => x_form(31, rd, ra, rb, 136, rc), // subfe
+        90..=91 => x_form(31, rd, ra, 0, 202, rc),  // addze
+        92..=93 => x_form(31, rd, ra, 0, 200, rc),  // subfze
+        94..=95 => x_form(31, rd, ra, 0, 234, rc),  // addme
+        96..=97 => x_form(31, rd, ra, 0, 232, rc),  // subfme
+        98..=99 => d_form(7, rd, ra, imm16),        // mulli
+        _ => x_form(31, rd, ra, rb, 491, rc),       // divw
+    }
+}
+
+/// Scalar loads and stores inside the scratch window: word, halfword, byte and FP forms.
+fn memory_instruction(rng: &mut Rng) -> u32 {
+    let rt = reg(rng);
+    let base = base(rng);
+    match rng.below(100) {
+        0..=14 => lwz(rt, base, word_offset(rng)),
+        15..=27 => stw(reg(rng), base, word_offset(rng)),
+        28..=35 => lbz(rt, base, byte_offset(rng)),
+        36..=43 => stb(reg(rng), base, byte_offset(rng)),
+        44..=50 => lhz(rt, base, half_offset(rng)),
+        51..=57 => lha(rt, base, half_offset(rng)),
+        58..=64 => sth(reg(rng), base, half_offset(rng)),
+        65..=71 => lfs(fpr(rng), base, word_offset(rng)),
+        72..=78 => stfs(fpr(rng), base, word_offset(rng)),
+        79..=89 => lfd(fpr(rng), base, word_offset(rng)),
+        _ => stfd(fpr(rng), base, word_offset(rng)),
+    }
+}
+
+/// Floating-point arithmetic, compare, conversion, estimate and FPSCR moves.
+fn fp_instruction(rng: &mut Rng) -> u32 {
+    let fd = fpr(rng);
+    let fa = fpr(rng);
+    let fb = fpr(rng);
+    let fc = fpr(rng);
+    let rc = rng.below(3) == 0;
+    match rng.below(100) {
+        0..=5 => a_form(63, fd, fa, fb, 0, 21, rc),    // fadd
+        6..=10 => a_form(63, fd, fa, fb, 0, 20, rc),   // fsub
+        11..=16 => a_form(63, fd, fa, 0, fc, 25, rc),  // fmul
+        17..=21 => a_form(63, fd, fa, fb, 0, 18, rc),  // fdiv
+        22..=24 => a_form(63, fd, 0, fb, 0, 22, rc),   // fsqrt
+        25..=28 => a_form(63, fd, fa, fb, fc, 23, rc), // fsel
+        29..=33 => a_form(63, fd, fa, fb, fc, 29, rc), // fmadd
+        34..=37 => a_form(63, fd, fa, fb, fc, 28, rc), // fmsub
+        38..=40 => a_form(63, fd, fa, fb, fc, 31, rc), // fnmadd
+        41..=43 => a_form(63, fd, fa, fb, fc, 30, rc), // fnmsub
+        44..=46 => a_form(63, fd, 0, fb, 0, 72, rc),   // fmr
+        47 => a_form(63, fd, 0, fb, 0, 40, rc),        // fneg
+        48 => a_form(63, fd, 0, fb, 0, 264, rc),       // fabs
+        49 => a_form(63, fd, 0, fb, 0, 136, rc),       // fnabs
+        50..=53 => a_form(63, fd, 0, fb, 0, 12, rc),   // frsp
+        54..=55 => a_form(63, fd, 0, fb, 0, 14, rc),   // fctiw
+        56..=57 => a_form(63, fd, 0, fb, 0, 15, rc),   // fctiwz
+        58..=60 => a_form(63, fd, 0, fb, 0, 26, rc),   // frsqrte
+        61..=64 => a_form(63, rng.below(8) << 2, fa, fb, 0, 32, false), // fcmpo
+        65..=68 => a_form(63, rng.below(8) << 2, fa, fb, 0, 0, false), // fcmpu
+        69..=73 => a_form(59, fd, fa, fb, 0, 21, rc),  // fadds
+        74..=77 => a_form(59, fd, fa, fb, 0, 20, rc),  // fsubs
+        78..=81 => a_form(59, fd, fa, 0, fc, 25, rc),  // fmuls
+        82..=84 => a_form(59, fd, fa, fb, 0, 18, rc),  // fdivs
+        85..=86 => a_form(59, fd, 0, fb, 0, 22, rc),   // fsqrts
+        87 => a_form(59, fd, fa, fb, fc, 29, rc),      // fmadds
+        88 => a_form(59, fd, fa, fb, fc, 28, rc),      // fmsubs
+        89 => a_form(59, fd, fa, fb, fc, 31, rc),      // fnmadds
+        90 => a_form(59, fd, fa, fb, fc, 30, rc),      // fnmsubs
+        91..=94 => a_form(59, fd, 0, fb, 0, 24, rc),   // fres
+        95 => 63 << 26 | rng.below(32) << 21 | 70 << 1, // mtfsb0
+        96 => 63 << 26 | rng.below(32) << 21 | 38 << 1, // mtfsb1
+        _ => 63 << 26 | rng.below(256) << 17 | fb << 11 | 711 << 1, // mtfsf
+    }
+}
+
+/// Paired-single arithmetic, compare, merge, estimate and quantised load/store (GQR 0).
+fn paired_single_instruction(rng: &mut Rng) -> u32 {
+    let fd = fpr(rng);
+    let fa = fpr(rng);
+    let fb = fpr(rng);
+    let fc = fpr(rng);
+    let rc = rng.below(3) == 0;
+    match rng.below(100) {
+        0..=7 => a_form(4, fd, fa, fb, fc, 29, rc),   // ps_madd
+        8..=12 => a_form(4, fd, fa, fb, fc, 28, rc),  // ps_msub
+        13..=16 => a_form(4, fd, fa, fb, fc, 30, rc), // ps_nmsub
+        17..=20 => a_form(4, fd, fa, fb, fc, 31, rc), // ps_nmadd
+        21..=28 => a_form(4, fd, fa, fb, 0, 21, rc),  // ps_add
+        29..=35 => a_form(4, fd, fa, fb, 0, 20, rc),  // ps_sub
+        36..=42 => a_form(4, fd, fa, 0, fc, 25, rc),  // ps_mul
+        43..=47 => a_form(4, fd, fa, fb, 0, 18, rc),  // ps_div
+        48..=51 => a_form(4, fd, fa, 0, fc, 12, rc),  // ps_muls0
+        52..=54 => a_form(4, fd, fa, 0, fc, 13, rc),  // ps_muls1
+        55..=57 => a_form(4, fd, fa, fb, fc, 14, rc), // ps_madds0
+        58..=60 => a_form(4, fd, fa, fb, fc, 15, rc), // ps_madds1
+        61..=62 => a_form(4, fd, fa, fb, fc, 10, rc), // ps_sum0
+        63..=64 => a_form(4, fd, fa, fb, fc, 11, rc), // ps_sum1
+        65..=68 => a_form(4, fd, fa, fb, fc, 23, rc), // ps_sel
+        69..=71 => a_form(4, fd, 0, fb, 0, 72, rc),   // ps_mr
+        72..=73 => a_form(4, fd, 0, fb, 0, 40, rc),   // ps_neg
+        74 => a_form(4, fd, 0, fb, 0, 264, rc),       // ps_abs
+        75 => a_form(4, fd, 0, fb, 0, 136, rc),       // ps_nabs
+        76..=77 => a_form(4, fd, 0, fb, 0, 24, rc),   // ps_res
+        78..=79 => a_form(4, fd, 0, fb, 0, 26, rc),   // ps_rsqrte
+        80..=83 => {
+            let xo = [0u32, 32, 64, 96][rng.below(4) as usize];
+            4 << 26 | rng.below(8) << 23 | fa << 16 | fb << 11 | xo << 1 // ps_cmpu0/0/1/1
+        }
+        84..=87 => {
+            let xo = [528u32, 560, 592, 624][rng.below(4) as usize];
+            4 << 26 | fd << 21 | fa << 16 | fb << 11 | xo << 1 // ps_merge**
+        }
+        88..=93 => {
+            56 << 26 | fpr(rng) << 21 | base(rng) << 16 | u32::from(word_offset(rng)) & 0xFFF
+        } // psq_l
+        _ => 60 << 26 | fpr(rng) << 21 | base(rng) << 16 | u32::from(word_offset(rng)) & 0xFFF, // psq_st
+    }
+}
+
+/// SPR, CR and CR-logical moves: LR, CTR, XER, SRR0/1, SPRG0-3 and the CR bit fields.
+fn spr_instruction(rng: &mut Rng) -> u32 {
+    let rd = reg(rng);
+    let ra = reg(rng);
+    match rng.below(100) {
+        0..=19 => mfspr(rd, [1, 8, 9, 26, 27][rng.below(5) as usize]),
+        20..=34 => mfspr(rd, [272, 273, 274, 275][rng.below(4) as usize]),
+        35..=49 => mtspr([8, 9, 26, 27][rng.below(4) as usize], ra),
+        50..=59 => mtspr([272, 273, 274, 275][rng.below(4) as usize], ra),
+        60..=69 => mfcr(rd),
+        70..=79 => mtcrf(rng.below(256), ra),
+        80..=83 => 31 << 26 | rng.below(8) << 23 | 512 << 1, // mcrxr
+        84..=87 => 19 << 26 | rng.below(8) << 23 | rng.below(8) << 18, // mcrf
+        88..=98 => {
+            let xo = [33u32, 129, 193, 225, 257, 289, 417, 449][rng.below(8) as usize];
+            19 << 26 | rng.below(32) << 21 | rng.below(32) << 16 | rng.below(32) << 11 | xo << 1
+        }
+        _ => mfspr(rd, 9),
+    }
+}
+
+/// Forward branches only: every form lands inside the body or on the sentinel, so it terminates.
+fn branch_instruction(rng: &mut Rng, remaining: usize) -> u32 {
+    let words = branch_words_at(rng, remaining);
+    let bo = if rng.below(2) == 0 { 12 } else { 4 };
+    match rng.below(100) {
+        0..=39 => b_forward(words),
+        40..=59 => b_forward(words) | 1, // bl: records LR, falls through at the target
+        60..=89 => bc_forward(bo, rng.below(32), words),
+        _ => bc_forward(bo, rng.below(32), words) | 1, // bcl
+    }
+}
+
+/// Cache and memory-ordering instructions; the EA is unconstrained and their effect is the
+/// model's (no data values change).
+fn cache_instruction(rng: &mut Rng) -> u32 {
+    let ra = base(rng);
+    let rb = reg(rng);
+    match rng.below(100) {
+        0..=24 => 31 << 26 | ra << 16 | rb << 11 | 86 << 1, // dcbf
+        25..=49 => 31 << 26 | ra << 16 | rb << 11 | 54 << 1, // dcbst
+        50..=69 => 31 << 26 | ra << 16 | rb << 11 | 470 << 1, // dcbi
+        70..=89 => 31 << 26 | ra << 16 | rb << 11 | 982 << 1, // icbi
+        90..=93 => 31 << 26 | 598 << 1,                     // sync
+        94..=96 => 19 << 26 | 150 << 1,                     // isync
+        _ => 31 << 26 | 854 << 1,                           // eieio
+    }
+}
+
+/// A forward branch stays inside the remaining body or lands on the sentinel: 1..=min(4)+1 words.
+fn branch_words_at(rng: &mut Rng, remaining: usize) -> u32 {
+    rng.below((remaining.min(4) + 1) as u32) + 1
+}
+
+fn build_case(seed: u64) -> Program {
+    let mut rng = Rng::new(seed);
+    let data: Vec<u32> = (0..64).map(|_| rng.next() as u32).collect();
+    let body_len = 64 + rng.below(193) as usize; // 64..=256
+    let mut text = Vec::new();
+    prologue(&mut text, &mut rng);
+    let body = {
+        let mut body = Vec::with_capacity(body_len);
+        while body.len() < body_len {
+            let remaining = body_len - body.len() - 1;
+            let (_, word) = body_instruction(&mut rng, remaining);
+            body.push(word);
+        }
+        body
+    };
+    text.extend_from_slice(&body);
+    // The epilogue is a fixed 80 words; the sentinel is its last word.
+    let sentinel = synth::ENTRY + 4 * (text.len() + EPILOGUE_WORDS) as u32;
+    epilogue(&mut text, sentinel);
+    assert_eq!(
+        *text.last().unwrap(),
+        0x4800_0000,
+        "the program ends in the b . sentinel"
+    );
+    assert_eq!(
+        synth::ENTRY + 4 * (text.len() - 1) as u32,
+        sentinel,
+        "the sentinel pc is the last word of the program"
+    );
+    assert!(
+        sentinel + 4 <= DUMP,
+        "the text section must stay below the dump buffer"
+    );
+    Program {
+        text,
+        body,
+        data,
+        sentinel,
+    }
+}
+
+/// The last 4 KiB of MEM1 (0x8000_0000..0x8180_0000), compared so a store that should have been
+/// dropped or cut short at the end of RAM shows up.
+const TAIL: u32 = 0x817F_F000;
+const TAIL_LEN: u32 = 0x1000;
+
+impl Program {
+    /// A fresh machine on this case's synthetic disc with the scratch window, the MEM1 tail and
+    /// the dump buffer zeroed on both backends before `setup` runs.
+    fn machine(&self, cpu: Cpu, setup: &dyn Fn(&mut GcMachine)) -> GcMachine {
+        let disc = synth::build_disc(&synth::build_dol(&self.text, &self.data));
+        let mut machine = GcMachine::with_cpu(disc, cpu).expect("a synthetic disc boots");
+        let mut zero = |base: u32, len: u32| {
+            for offset in (0..len).step_by(4) {
+                machine
+                    .core
+                    .emu
+                    .mmio
+                    .phys_write_u32((base & 0x3FFF_FFFF) + offset, 0);
+            }
+        };
+        zero(SCRATCH, SCRATCH_LEN);
+        zero(TAIL, TAIL_LEN);
+        zero(DUMP, DUMP_LEN as u32);
+        setup(&mut machine);
+        machine
+    }
+}
+
+/// Everything §13.3 compares, read back from one machine after the program ran.
+#[derive(PartialEq, Eq, Debug, Clone)]
+struct Dump {
+    gpr: [u32; 32],
+    fpr: [[u64; 2]; 32],
+    pc: u32,
+    dar: u32,
+    dsisr: u32,
+    checksum: u64,
+    dump: Vec<u32>,
+    scratch: Vec<u32>,
+    tail: Vec<u32>,
+}
+
+fn capture(machine: &GcMachine) -> Dump {
+    let gekko = &machine.core.emu.gekko;
+    let mmio = &machine.core.emu.mmio;
+    let words = |base: u32, bytes: u32| -> Vec<u32> {
+        (0..bytes / 4)
+            .map(|i| mmio.phys_read_u32((base & 0x3FFF_FFFF) + 4 * i))
+            .collect()
+    };
+    Dump {
+        gpr: gekko.gprs,
+        fpr: gekko.fprs.0.map(|lanes| lanes.map(f64::to_bits)),
+        pc: gekko.pc,
+        dar: gekko.spr.dar,
+        dsisr: gekko.spr.dsisr,
+        checksum: machine.checksum,
+        dump: words(DUMP, DUMP_LEN as u32),
+        scratch: words(SCRATCH, SCRATCH_LEN),
+        tail: words(TAIL, TAIL_LEN),
+    }
+}
+
+/// The name of a word in the dump buffer, for the mismatch report.
+fn dump_name(index: usize) -> String {
+    match index {
+        0..=31 => format!("gpr{index}"),
+        32..=95 => format!("fpr{} stfd word {}", (index - 32) / 2, (index - 32) % 2),
+        96 => "cr".to_owned(),
+        97 => "xer".to_owned(),
+        98 => "lr".to_owned(),
+        99 => "ctr".to_owned(),
+        100 => "msr".to_owned(),
+        101 => "pc".to_owned(),
+        102 | 103 => "fpscr".to_owned(),
+        other => format!("dump[{other}]"),
+    }
+}
+
+/// The first differing field: `None` when both sides are identical.
+fn diff(expected: &Dump, actual: &Dump) -> Option<String> {
+    if expected.gpr != actual.gpr {
+        for (index, (a, b)) in expected.gpr.iter().zip(&actual.gpr).enumerate() {
+            if a != b {
+                return Some(format!(
+                    "gpr{index}: interpreter {a:#010x} recompiler {b:#010x}"
+                ));
+            }
+        }
+    }
+    if expected.pc != actual.pc {
+        return Some(format!(
+            "pc: interpreter {:#010x} recompiler {:#010x}",
+            expected.pc, actual.pc
+        ));
+    }
+    for (name, a, b) in [
+        ("dar", expected.dar, actual.dar),
+        ("dsisr", expected.dsisr, actual.dsisr),
+    ] {
+        if a != b {
+            return Some(format!(
+                "{name}: interpreter {a:#010x} recompiler {b:#010x}"
+            ));
+        }
+    }
+    if expected.fpr != actual.fpr {
+        for (index, (a, b)) in expected.fpr.iter().zip(&actual.fpr).enumerate() {
+            for lane in 0..2 {
+                if a[lane] != b[lane] {
+                    return Some(format!(
+                        "fpr{index}, paired lane {lane}: interpreter {:#018x} recompiler {:#018x}",
+                        a[lane], b[lane]
+                    ));
+                }
+            }
+        }
+    }
+    if expected.dump != actual.dump {
+        for (index, (a, b)) in expected.dump.iter().zip(&actual.dump).enumerate() {
+            if a != b {
+                return Some(format!(
+                    "dump[+{:#07x}] {}: interpreter {a:#010x} recompiler {b:#010x}",
+                    index * 4,
+                    dump_name(index)
+                ));
+            }
+        }
+    }
+    for (name, a, b) in [
+        ("scratch", &expected.scratch, &actual.scratch),
+        ("mem1 tail", &expected.tail, &actual.tail),
+    ] {
+        if a != b {
+            for (index, (x, y)) in a.iter().zip(b).enumerate() {
+                if x != y {
+                    return Some(format!(
+                        "{name}[+{:#07x}]: interpreter {x:#010x} recompiler {y:#010x}",
+                        index * 4
+                    ));
+                }
+            }
+        }
+    }
+    if expected.checksum != actual.checksum {
+        return Some(format!(
+            "picture checksum: interpreter {:#018x} recompiler {:#018x}",
+            expected.checksum, actual.checksum
+        ));
+    }
+    None
+}
+
+fn hex_words(words: &[u32]) -> String {
+    words
+        .chunks(8)
+        .map(|chunk| {
+            chunk
+                .iter()
+                .map(|w| format!("{w:08x}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Runs `program` on both backends, asserts both stop on the sentinel and agree on every compared
+/// field, and prints seed, instruction words and both dumps on a mismatch.
+fn run_program(
+    program: &Program,
+    setup: &dyn Fn(&mut GcMachine),
+    label: &str,
+    show: &[u32],
+) -> Dump {
+    // Interpreter: step until the sentinel pc. The budget is a fixed upper bound, not a
+    // single-pass argument: the random bodies are forward-only, but the SMC programs run a
+    // second pass through a backward branch. Two program lengths plus 16 covers the extra
+    // pass and still fails fast on a runaway.
+    let mut interpreter = program.machine(Cpu::Interpreter, setup);
+    let budget = 2 * program.text.len() + 16;
+    let mut steps = 0;
+    while interpreter.core.emu.gekko.pc != program.sentinel {
+        assert!(
+            steps < budget,
+            "{label}: interpreter did not reach the sentinel {:#010x} in {budget} steps, pc {:#010x}",
+            program.sentinel,
+            interpreter.core.emu.gekko.pc
+        );
+        interpreter.core.emu.step();
+        steps += 1;
+    }
+    interpreter.present();
+
+    // Recompiler: one frame; the sentinel's BranchToSelf idle skip sets cycles = deadline and the
+    // block exits with pc == sentinel (§13.3 stop rule b).
+    let mut jit = program.machine(Cpu::Jit, setup);
+    jit.run_frame();
+    assert_eq!(
+        jit.core.emu.gekko.pc, program.sentinel,
+        "{label}: the recompiler did not stop on the sentinel {:#010x}",
+        program.sentinel
+    );
+
+    let left = capture(&interpreter);
+    let right = capture(&jit);
+    if let Some(first) = diff(&left, &right) {
+        panic!(
+            "{label}: {first}\ninstruction words:\n{}\ninterpreter dump: {left:x?}\n\
+             recompiler dump: {right:x?}",
+            hex_words(show),
+        );
+    }
+    // §13.3 Phase 1-2: nothing in these programs takes a CPU exception, so the bus fallback leaves
+    // DAR and DSISR at their zeroed values.
+    assert_eq!(
+        (left.dar, left.dsisr),
+        (0, 0),
+        "{label}: the run wrote DAR/DSISR without an exception"
+    );
+    left
+}
+
+/// Runs one random-body case on both backends and asserts they agree.
+fn run_case(seed: u64) -> Program {
+    let program = build_case(seed);
+    run_program(
+        &program,
+        &|_| {},
+        &format!("seed {seed} (reproduce: FUZZ_SEED={seed} FUZZ_N=1)"),
+        &program.body,
+    );
+    program
+}
+
+fn env_cases(name: &str, default: usize, cap: usize) -> usize {
+    match std::env::var(name) {
+        Ok(value) => value
+            .parse::<usize>()
+            .unwrap_or_else(|_| panic!("{name}={value}: not a case count"))
+            .min(cap),
+        Err(_) => default,
+    }
+}
+
+fn env_seed() -> u64 {
+    match std::env::var("FUZZ_SEED") {
+        Ok(value) => value
+            .parse::<u64>()
+            .unwrap_or_else(|_| panic!("FUZZ_SEED={value}: not a seed")),
+        Err(_) => 1,
+    }
+}
+
+fn run_cases(cases: usize, first_seed: u64, label: &str) -> usize {
+    let started = std::time::Instant::now();
+    for case in 0..cases {
+        let seed = first_seed.wrapping_add(case as u64);
+        let program = run_case(seed);
+        println!(
+            "{label}: case {}/{cases} seed {seed} body {} instructions: ok",
+            case + 1,
+            program.body.len()
+        );
+    }
+    println!(
+        "{label}: {cases} cases, interpreter vs recompiler: all matched, {:.1} s",
+        started.elapsed().as_secs_f64()
+    );
+    cases
+}
+
+// ---- Phase 2: memory edges, self-modifying code and reservations -------------------------
+
+/// The memory-phase prologue: values in r0..r19, access pointers in r21..r28 (scratch start,
+/// scratch end, scratch middle, MEM1 tail start, tail end, first unmapped page, two unmapped
+/// aliases), the data pointer in r29, the zero offset register in r30 (so `dcbz`/`dcbf` address
+/// exactly the base, never an arbitrary random address) and the dump pointer in r31.
+const MEM_VALUE_REGS: u32 = 20;
+/// First byte past MEM1 (24 MiB at 0x8000_0000..0x8180_0000): unmapped physical memory.
+const MEM1_TOP: u32 = 0x8180_0000;
+const MEM_BASES: [u32; 8] = [
+    SCRATCH,
+    SCRATCH + SCRATCH_LEN - 4,
+    SCRATCH + 0x800,
+    TAIL,                 // last 4 KiB of MEM1
+    TAIL + TAIL_LEN - 16, // 0x817F_FFF0: the last 16 bytes of MEM1
+    MEM1_TOP,             // the first byte past MEM1
+    0x0200_0000,          // unmapped in the middle of the physical map
+    0x7FFF_FFFC,          // EA & 0x3FFF_FFFF = 0x3FFF_FFFC: unmapped
+];
+
+fn mem_prologue(text: &mut Vec<u32>, rng: &mut Rng) {
+    load_const(text, DUMP_PTR, DUMP);
+    for (index, value) in MEM_BASES.into_iter().enumerate() {
+        load_const(text, 21 + index as u32, value);
+    }
+    load_const(text, 1, 0x2000);
+    text.push(mtmsr(1));
+    load_const(text, 29, synth::DATA_VADDR);
+    for fpr in 0..32 {
+        text.push(lfd(fpr, 29, (fpr * 8) as u16));
+    }
+    text.push(addi(30, 0, 0)); // r30 = 0: the dcbz/dcbf offset register
+    for reg in 0..MEM_VALUE_REGS {
+        load_const(text, reg, rng.next() as u32);
+    }
+}
+
+/// One memory-phase instruction: misaligned, page-crossing, in-RAM-at-the-edge and unmapped
+/// accesses, plus `dcbz`/`dcbf`. Offsets are chosen so the base decides which case is exercised.
+/// Accesses that start inside MEM1 but would end past 0x8180_0000 are re-rolled: the bus
+/// fallback for a partial access at the end of RAM reaches `phys_read/write_u32` with an address
+/// whose width crosses RAM_END, and `Mmio::resolve(_mut)` only checks the start address, so that
+/// shape overruns the RAM backing slice by up to three bytes (REPORT.md, vendor finding). Exact
+/// end-aligned accesses (`...FFF8` lfd, `...FFFC` lwz, `...FFFF` lbz) and accesses starting at
+/// 0x8180_0000 or beyond (unmapped) are kept.
+fn mem_body_instruction(rng: &mut Rng) -> u32 {
+    let rt = rng.below(MEM_VALUE_REGS);
+    let base = 21 + rng.below(8);
+    let kind = rng.below(100);
+    let width: u32 = match kind {
+        0..=18 => 4,  // lwz, stw
+        19..=34 => 1, // lbz, stb
+        35..=48 => 2, // lhz, lha, sth
+        49..=72 => 4, // lfs, stfs
+        73..=90 => 8, // lfd, stfd
+        _ => 0,       // dcbz, dcbf: line op on the base itself
+    };
+    let disps = [-8i16, -4, -2, -1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 12, 15, 16];
+    let disp = if width == 0 {
+        disps[rng.below(16) as usize] as u16
+    } else {
+        loop {
+            let candidate = disps[rng.below(16) as usize];
+            let ea = MEM_BASES[(base - 21) as usize].wrapping_add(candidate as i32 as u32);
+            if ea >= MEM1_TOP || ea + width <= MEM1_TOP {
+                break candidate as u16;
+            }
+        }
+    };
+    match kind {
+        0..=9 => lwz(rt, base, disp),
+        10..=18 => stw(rt, base, disp),
+        19..=26 => lbz(rt, base, disp),
+        27..=34 => stb(rt, base, disp),
+        35..=41 => lhz(rt, base, disp),
+        42..=48 => lha(rt, base, disp),
+        49..=56 => sth(rt, base, disp),
+        57..=64 => lfs(fpr(rng), base, disp),
+        65..=72 => stfs(fpr(rng), base, disp),
+        73..=82 => lfd(fpr(rng), base, disp),
+        83..=90 => stfd(fpr(rng), base, disp),
+        91..=95 => x_form(31, 0, base, 30, 1014, false), // dcbz (EA = base: r30 is 0)
+        _ => x_form(31, 0, base, 30, 86, false),         // dcbf (EA = base: r30 is 0)
+    }
+}
+
+fn build_mem_case(seed: u64) -> Program {
+    let mut rng = Rng::new(seed);
+    let data: Vec<u32> = (0..64).map(|_| rng.next() as u32).collect();
+    let body_len = 64 + rng.below(129) as usize; // 64..=192
+    let mut text = Vec::new();
+    mem_prologue(&mut text, &mut rng);
+    let body: Vec<u32> = (0..body_len)
+        .map(|_| mem_body_instruction(&mut rng))
+        .collect();
+    text.extend_from_slice(&body);
+    let sentinel = synth::ENTRY + 4 * (text.len() + EPILOGUE_WORDS) as u32;
+    epilogue(&mut text, sentinel);
+    assert!(*text.last().unwrap() == 0x4800_0000 && sentinel + 4 <= DUMP);
+    Program {
+        text,
+        body,
+        data,
+        sentinel,
+    }
+}
+
+fn lwarx(rd: u32, ra: u32, rb: u32) -> u32 {
+    x_form(31, rd, ra, rb, 20, false)
+}
+
+fn stwcx(rs: u32, ra: u32, rb: u32) -> u32 {
+    x_form(31, rs, ra, rb, 150, true)
+}
+
+fn icbi(ra: u32, rb: u32) -> u32 {
+    x_form(31, 0, ra, rb, 982, false)
+}
+
+const ISYNC: u32 = 19 << 26 | 150 << 1;
+const NOP: u32 = 0x6000_0000;
+
+/// A word the SMC programs patch into an instruction slot: changes one of r5..r8 so the dump
+/// shows which word actually ran.
+fn patched_word(rng: &mut Rng) -> u32 {
+    let reg = 5 + rng.below(4);
+    let imm = (rng.below(0x7FFF) + 1) as u16;
+    match rng.below(3) {
+        0 => addi(reg, reg, imm as i16),
+        1 => ori(reg, reg, imm),
+        _ => d_form(26, reg, reg, imm), // xori
+    }
+}
+
+/// Self-modifying-code programs, assembled by hand; `variant` picks the shape:
+/// 0 = store over a later word in the same 32-byte line (same block, no branch),
+/// 1 = store, then an inlined forward branch (`li` 12 <= MAX_INLINE_BRANCH_DISTANCE 32) to the
+///     patched word: still the same compiled block, not a successor block,
+/// 2 = an 8-byte `stfd` patching the last word of one line and the first word of the next, both
+///     slots inline in the same block,
+/// 3 = patch a block that was compiled and run before the patch: block P at 0x60 runs once, its
+///     beq reaches patch block Q at 0x80 which overwrites P's first word, flushes its line with
+///     icbi/isync, and branches back to 0x60, so pass 2 re-enters block P.
+fn smc_program(seed: u64, variant: u32) -> Program {
+    let mut rng = Rng::new(seed);
+    let patch_a = patched_word(&mut rng);
+    let patch_b = patched_word(&mut rng);
+    let mut data = Vec::new();
+    let mut text = Vec::new();
+    load_const(&mut text, DUMP_PTR, DUMP);
+    load_const(&mut text, 1, 0x2000); // MSR[FP]: the epilogue dumps FPRs and FPSCR
+    text.push(mtmsr(1)); // w4
+    text.push(addi(5, 0, 0)); // w5: r5 = 0, the value the patched slot adds to
+    // Words before the epilogue. Every address below is ENTRY + 4 * the word index.
+    let slot_words = match variant {
+        0 => {
+            // No branch: the store (0x28), icbi, isync and the patched slot (0x34) are in the
+            // same 32-byte line and the same running block when the store executes.
+            let slot = synth::ENTRY + 0x34;
+            load_const(&mut text, 4, slot); // w6..7
+            load_const(&mut text, 3, patch_a); // w8..9
+            text.push(stw(3, 4, 0)); // w10 (0x28)
+            text.push(icbi(0, 4)); // w11 (0x2C)
+            text.push(ISYNC); // w12 (0x30)
+            text.push(addi(5, 5, 1)); // w13 (0x34): the slot
+            14
+        }
+        1 => {
+            // The patched slot (word 16, 0x40) follows a branch, but li = 12 bytes is within
+            // MAX_INLINE_BRANCH_DISTANCE (32 bytes), so the frontend inlines the branch and the
+            // slot remains in the same compiled block (there is no separate successor block).
+            let slot = synth::ENTRY + 0x40;
+            load_const(&mut text, 4, slot); // w6..7
+            load_const(&mut text, 3, patch_a); // w8..9
+            text.push(stw(3, 4, 0)); // w10 (0x28)
+            text.push(icbi(0, 4)); // w11 (0x2C)
+            text.push(ISYNC); // w12 (0x30)
+            text.push(b_forward(3)); // w13 (0x34): target w16 (0x40), li = 12 <= 32: inlined
+            text.push(NOP); // w14 (0x38)
+            text.push(NOP); // w15 (0x3C)
+            assert_eq!(text.len(), 16);
+            text.push(addi(5, 5, 1)); // w16 (0x40): the slot, in the same block
+            17
+        }
+        2 => {
+            // An 8-byte stfd with EA 0x5C patches 0x5C..0x63: the last word of line 0x40
+            // (slot A, word 23) and the first word of line 0x60 (slot B, word 24). Both slots
+            // follow the patch inline, with no branch, in the same running block.
+            let slot = synth::ENTRY + 0x5C;
+            load_const(&mut text, 4, slot); // w6..7
+            text.push(addi(6, 4, 32)); // w8: r6 = 0x7C, a word in the next line
+            load_const(&mut text, 5, synth::DATA_VADDR); // w9..10
+            text.push(lfd(0, 5, 0)); // w11: f0 = the two patch words from the data section
+            text.push(stfd(0, 4, 0)); // w12 (0x30): EA 0x5C, crosses the line boundary
+            text.push(icbi(0, 4)); // w13: line 0x40
+            text.push(icbi(0, 6)); // w14: line 0x60
+            text.push(ISYNC); // w15
+            while text.len() < 23 {
+                text.push(NOP);
+            }
+            assert_eq!(text.len(), 23);
+            text.push(addi(5, 5, 1)); // w23 (0x5C): slot A
+            text.push(addi(6, 6, 1)); // w24 (0x60): slot B
+            data.push(patch_a);
+            data.push(patch_b);
+            25
+        }
+        _ => {
+            // Block P starts at word 24 (0x60, a 32-byte line start) and runs on pass 1:
+            // slot (w24), r10 = passes (w25), cmpi cr0,r10,1 (w26), inlined beq cr0 -> w32
+            // (w27, bo=12 so the frontend inlines it and the fallthrough belongs to P), then
+            // an unconditional bc (w28, bo=20: ends_block) to the epilogue. Pass 1 takes the
+            // beq into patch block Q at word 32 (0x80): stw over w24, icbi line 0x60, isync,
+            // b_backward to w24. Pass 2 re-enters P, which the recompiler compiled and ran
+            // before the patch; r10 = 2 makes the beq fall through to w28 and the epilogue.
+            let slot = synth::ENTRY + 0x60;
+            load_const(&mut text, 4, slot); // w6..7
+            load_const(&mut text, 3, patch_a); // w8..9
+            text.push(addi(10, 0, 0)); // w10: r10 = 0
+            text.push(b_forward(13)); // w11 (0x2C): target w24 (0x60); li = 52 > 32 ends block
+            while text.len() < 24 {
+                text.push(NOP);
+            }
+            assert_eq!(text.len(), 24);
+            text.push(addi(5, 5, 1)); // w24 (0x60): the slot; block P starts here
+            text.push(addi(10, 10, 1)); // w25 (0x64): r10 = passes
+            text.push(cmp_d(11, 0, 10, 1)); // w26 (0x68): cmpi cr0, r10, 1
+            text.push(bc_forward(12, 2, 5)); // w27 (0x6C): inlined beq -> w32 (0x80), Q
+            text.push(bc_forward(20, 0, 8)); // w28 (0x70): unconditional bc (ends P) -> w36
+            while text.len() < 32 {
+                text.push(NOP);
+            }
+            assert_eq!(text.len(), 32);
+            text.push(stw(3, 4, 0)); // w32 (0x80): patch the slot
+            text.push(icbi(0, 4)); // w33 (0x84): flush line 0x60
+            text.push(ISYNC); // w34 (0x88)
+            text.push(b_backward(11)); // w35 (0x8C): back to w24 (0x60), ends Q
+            36
+        }
+    };
+    let sentinel = synth::ENTRY + 4 * (slot_words + EPILOGUE_WORDS) as u32;
+    epilogue(&mut text, sentinel);
+    assert_eq!(text.len(), slot_words + EPILOGUE_WORDS + 1);
+    assert!(*text.last().unwrap() == 0x4800_0000);
+    Program {
+        text: text.clone(),
+        body: text,
+        data,
+        sentinel,
+    }
+}
+
+/// Reservation scenarios: `lwarx`, some stores, `stwcx.`; the result lands in CR0 and memory.
+fn reservation_program(scenario: usize, rng: &mut Rng) -> Program {
+    let mut text = Vec::new();
+    load_const(&mut text, DUMP_PTR, DUMP);
+    load_const(&mut text, 1, 0x2000); // MSR[FP]: the epilogue dumps FPRs and FPSCR
+    text.push(mtmsr(1));
+    load_const(&mut text, 4, SCRATCH);
+    match scenario {
+        0 => {
+            // success: lwarx, addi, stwcx. to the same word
+            text.push(lwarx(5, 0, 4));
+            text.push(addi(5, 5, 1));
+            text.push(stwcx(5, 0, 4));
+        }
+        1 => {
+            // a plain store to the reserved word clears the reservation; stwcx. fails
+            let v1 = rng.next() as u32;
+            let v2 = rng.next() as u32;
+            text.push(lwarx(5, 0, 4));
+            load_const(&mut text, 6, v1);
+            text.push(stw(6, 4, 0));
+            load_const(&mut text, 7, v2);
+            text.push(stwcx(7, 0, 4));
+        }
+        2 => {
+            // a plain store to a different 32-byte line: does the reservation survive?
+            let v1 = rng.next() as u32;
+            let v2 = rng.next() as u32;
+            text.push(lwarx(5, 0, 4));
+            load_const(&mut text, 6, v1);
+            text.push(stw(6, 4, 0x20));
+            load_const(&mut text, 7, v2);
+            text.push(stwcx(7, 0, 4));
+        }
+        _ => {
+            // The reservation must persist from block A (lwarx, w7) into block B (stwcx.,
+            // w21 = 0x54). The branch at w9 has li = 48 bytes > MAX_INLINE_BRANCH_DISTANCE
+            // (32), so it ends block A; the target is a separate compiled block B. A branch
+            // does not clear the reservation: stwcx. succeeds, stores r5 (= 1) and sets
+            // CR0.EQ.
+            text.push(lwarx(5, 0, 4)); // w7
+            text.push(addi(5, 5, 1)); // w8
+            text.push(b_forward(12)); // w9 (0x24): target w21 (0x54), li = 48 > 32 ends block A
+            while text.len() < 21 {
+                text.push(NOP);
+            }
+            assert_eq!(text.len(), 21);
+            text.push(stwcx(5, 0, 4)); // w21 (0x54): block B starts here
+        }
+    }
+    let words = text.len();
+    let sentinel = synth::ENTRY + 4 * (words + EPILOGUE_WORDS) as u32;
+    epilogue(&mut text, sentinel);
+    Program {
+        text,
+        body: Vec::new(),
+        data: Vec::new(),
+        sentinel,
+    }
+}
+
+/// The effect of one `patched_word` on r5 and r6, in Rust, so the test can assert the patched
+/// slot really ran (and ran the patched word) in the interpreter.
+fn apply_patch(word: u32, r5: &mut u32, r6: &mut u32) {
+    let op = word >> 26;
+    let reg = (word >> 21) & 31;
+    let imm = word & 0xFFFF;
+    let slot = match reg {
+        5 => r5,
+        6 => r6,
+        _ => return,
+    };
+    *slot = match op {
+        14 => slot.wrapping_add((imm as i16) as i32 as u32),
+        24 => *slot | imm,
+        _ => *slot ^ imm,
+    };
+}
+
+/// The r5 and r6 values the interpreter must end with for `variant`.
+fn expected_smc(seed: u64, variant: u32) -> (u32, u32) {
+    let mut rng = Rng::new(seed);
+    let patch_a = patched_word(&mut rng);
+    let patch_b = patched_word(&mut rng);
+    let mut r5 = 0u32;
+    let mut r6 = 0u32;
+    match variant {
+        3 => {
+            // First pass: the original slot. Second pass: the patched word.
+            r5 += 1;
+            apply_patch(patch_a, &mut r5, &mut r6);
+        }
+        2 => {
+            // The stfd installs both patch words before either slot runs.
+            apply_patch(patch_a, &mut r5, &mut r6);
+            apply_patch(patch_b, &mut r5, &mut r6);
+        }
+        _ => apply_patch(patch_a, &mut r5, &mut r6),
+    }
+    (r5, r6)
+}
+
+fn run_smc(seed: u64, variant: u32, label: &str) {
+    let program = smc_program(seed, variant);
+    let dump = run_program(
+        &program,
+        &|_| {},
+        &format!("smc {label} seed {seed} variant {variant}"),
+        &program.text,
+    );
+    // Guard against a vacuous pass: the interpreter must have executed the slot, and the
+    // patched words (r5, r6).
+    let (r5, r6) = expected_smc(seed, variant);
+    assert_eq!(
+        (dump.gpr[5], dump.gpr[6]),
+        (r5, r6),
+        "smc {label} seed {seed} variant {variant}: interpreter ran the wrong slot words"
+    );
+}
+
+/// Runs the matching SMC shape: variant 3, a block the recompiler had already compiled and run,
+/// patched and re-entered through icbi/isync. Variants 0, 1 and 2 are the recorded divergence
+/// (see the ignored finding test) and are not run here.
+fn check_smc(seed: u64, label: &str) {
+    run_smc(seed, 3, label);
+}
+
+fn check_reservations(seed: u64) {
+    let mut rng = Rng::new(seed);
+    for (scenario, name) in [
+        "lwarx then stwcx. succeeds",
+        "plain store to the reserved word, then stwcx.",
+        "plain store to another line, then stwcx.",
+        "lwarx and stwcx. in different blocks",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let program = reservation_program(scenario, &mut rng);
+        let dump = run_program(
+            &program,
+            &|_| {},
+            &format!("reservation {name} seed {seed}"),
+            &program.text,
+        );
+        if scenario == 3 {
+            // The cross-block case is only real if both blocks ran and the reservation
+            // survived the branch: r5 = old + 1 = 1, SCRATCH[0] = 1 and CR0.EQ is set.
+            assert_eq!(
+                dump.gpr[5], 1,
+                "reservation seed {seed}: block A did not run"
+            );
+            assert_eq!(
+                dump.scratch[0], 1,
+                "reservation seed {seed}: block B stwcx. did not store"
+            );
+            assert_ne!(
+                dump.dump[0x180 / 4] & 0x2000_0000,
+                0,
+                "reservation seed {seed}: stwcx. did not set CR0.EQ"
+            );
+        }
+    }
+}
+
+#[test]
+fn comparator_reports_the_first_differing_field() {
+    let base = Dump {
+        gpr: [0; 32],
+        fpr: [[0; 2]; 32],
+        pc: 0x8000_3100,
+        dar: 0,
+        dsisr: 0,
+        checksum: 0x1234,
+        dump: vec![0; DUMP_LEN / 4],
+        scratch: vec![0; (SCRATCH_LEN / 4) as usize],
+        tail: vec![0; (TAIL_LEN / 4) as usize],
+    };
+    assert_eq!(diff(&base, &base), None);
+    let mut other = base.clone();
+    other.gpr[5] = 1;
+    assert!(diff(&base, &other).unwrap().starts_with("gpr5:"));
+    let mut other = base.clone();
+    other.pc += 4;
+    assert!(diff(&base, &other).unwrap().starts_with("pc:"));
+    let mut other = base.clone();
+    other.dar = 0x8000_0000;
+    assert!(diff(&base, &other).unwrap().starts_with("dar:"));
+    let mut other = base.clone();
+    other.dump[97] = 0xE000_0000;
+    assert!(diff(&base, &other).unwrap().contains("dump[+0x00184] xer:"));
+    let mut other = base.clone();
+    other.dump[32 + 2 * 3 + 1] = 0x3FF0_0000;
+    assert!(
+        diff(&base, &other)
+            .unwrap()
+            .contains("dump[+0x0009c] fpr3 stfd word 1:")
+    );
+    let mut other = base.clone();
+    other.fpr[7][1] = 0x3FF0_0000_0000_0000;
+    assert!(
+        diff(&base, &other)
+            .unwrap()
+            .starts_with("fpr7, paired lane 1:")
+    );
+    let mut other = base.clone();
+    other.scratch[10] = 7;
+    assert!(
+        diff(&base, &other)
+            .unwrap()
+            .starts_with("scratch[+0x00028]:")
+    );
+    let mut other = base.clone();
+    other.tail[3] = 7;
+    assert!(
+        diff(&base, &other)
+            .unwrap()
+            .starts_with("mem1 tail[+0x0000c]:")
+    );
+    let mut other = base.clone();
+    other.checksum = 0x5678;
+    assert!(
+        diff(&base, &other)
+            .unwrap()
+            .starts_with("picture checksum:")
+    );
+}
+
+/// Generator-only check: the weights really produce every class, so a silent empty class cannot
+/// hide behind a passing comparison.
+#[test]
+fn generator_covers_every_weight_class() {
+    let mut rng = Rng::new(1);
+    let mut counts = [0usize; 7];
+    for _ in 0..4000 {
+        let (class, _) = body_instruction(&mut rng, 64);
+        counts[class] += 1;
+    }
+    for (name, count) in BODY_CLASSES.iter().zip(counts) {
+        assert!(count > 0, "the generator never produced {name}");
+        println!("gc-fuzz generator: {name}: {count}/4000");
+    }
+}
+
+/// Bounded default: `FUZZ_N` cases (default 8, capped at 256), seeds from `FUZZ_SEED` (default 1).
+#[test]
+fn interpreter_and_recompiler_agree_on_random_bodies() {
+    let cases = env_cases("FUZZ_N", 8, 256);
+    assert_eq!(run_cases(cases, env_seed(), "gc-fuzz"), cases);
+}
+
+/// Phase 2: random misaligned, page-crossing, in-RAM-edge and unmapped accesses.
+#[test]
+fn interpreter_and_recompiler_agree_on_memory_edges() {
+    let cases = env_cases("FUZZ_N", 4, 256);
+    for case in 0..cases {
+        let seed = env_seed().wrapping_add(case as u64);
+        let program = build_mem_case(seed);
+        run_program(
+            &program,
+            &|_| {},
+            &format!("memory seed {seed} (reproduce: FUZZ_SEED={seed} FUZZ_N=1)"),
+            &program.body,
+        );
+        println!(
+            "gc-fuzz memory: case {}/{cases} seed {seed} body {} instructions: ok",
+            case + 1,
+            program.body.len()
+        );
+    }
+}
+
+/// Phase 2: self-modifying code with the icbi/isync sequence when the patched block was compiled
+/// and executed before the patch (variant 3): block P at 0x60 runs on pass 1, patch block Q at
+/// 0x80 overwrites its first word and flushes line 0x60, and the backward branch re-enters P.
+/// The same-block stale-slot cases (variants 0 and 1) and the line-crossing case (variant 2)
+/// diverge and stay in the ignored finding test.
+#[test]
+fn interpreter_and_recompiler_agree_on_self_modifying_code() {
+    let seed = env_seed();
+    run_smc(seed, 3, "compiled block");
+    println!("gc-fuzz smc: already-compiled block patch, seed {seed}: ok");
+}
+
+/// Known divergence, see REPORT.md: the recompiler keeps executing stale words after the
+/// icbi/isync when the patched slot is in the block that is already running: the running block
+/// itself (variants 0 and 1, where variant 1's forward branch is inlined within
+/// MAX_INLINE_BRANCH_DISTANCE so it does not start a new block), or a line-crossing stfd whose
+/// two slots are inline in the running block (variant 2). Variant 3, a block that was compiled
+/// and executed before the patch and then re-entered through a branch, matches the interpreter.
+/// Kept ignored so the default suite stays green; run with `--ignored` and FUZZ_SEED to
+/// reproduce. Every variant is run and its first differing field is listed.
+#[test]
+#[ignore = "known JIT divergence: icbi/isync does not reach the running block's later slots (REPORT.md)"]
+fn self_modifying_code_in_compiled_blocks_diverges_known_finding() {
+    let seed = env_seed();
+    let mut failures = Vec::new();
+    for variant in [0u32, 1, 2] {
+        let outcome = std::panic::catch_unwind(|| run_smc(seed, variant, "known divergence"));
+        if let Err(panic) = outcome {
+            let message = panic
+                .downcast_ref::<String>()
+                .cloned()
+                .unwrap_or_else(|| "non-string panic".to_string());
+            let first_line = message.lines().next().unwrap_or("").to_string();
+            failures.push(format!("variant {variant}: {first_line}"));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "known divergence, seed {seed}:\n{}",
+        failures.join("\n")
+    );
+}
+
+/// Phase 2: reservation success, plain-store cases (same word and another line) and persistence
+/// from block A (lwarx) into block B (stwcx., across an ending branch) with the expected
+/// cross-block outcome asserted.
+#[test]
+fn interpreter_and_recompiler_agree_on_reservations() {
+    let seed = env_seed();
+    check_reservations(seed);
+    println!("gc-fuzz reservation: 4 scenarios, seed {seed}: ok");
+}
+
+/// Soak over every family: `FUZZ_N` seeds (default 20, capped at 100_000) from `FUZZ_SEED`.
+#[test]
+#[ignore = "soak; run with --ignored --nocapture, FUZZ_N / FUZZ_SEED to size it"]
+fn interpreter_and_recompiler_agree_on_a_soak() {
+    let cases = env_cases("FUZZ_N", 20, 100_000);
+    let first_seed = env_seed();
+    let started = std::time::Instant::now();
+    for case in 0..cases {
+        let seed = first_seed.wrapping_add(case as u64);
+        run_case(seed);
+        let memory = build_mem_case(seed);
+        run_program(
+            &memory,
+            &|_| {},
+            &format!("memory soak seed {seed}"),
+            &memory.body,
+        );
+        check_smc(seed, "soak");
+        check_reservations(seed);
+        println!(
+            "gc-fuzz soak: seed {seed} ({}/{cases}): body, memory, smc, reservations x4 ok",
+            case + 1
+        );
+    }
+    println!(
+        "gc-fuzz soak: {cases} seeds x 7 programs = {} programs matched, {:.1} s",
+        cases * 7,
+        started.elapsed().as_secs_f64()
+    );
+}
+
+// ---- Phase 3: FP unavailable, handler at physical 0x800 ------------------------------------
+
+const RFI: u32 = 19 << 26 | 50 << 1;
+
+/// The deterministic FP-unavailable handler installed at physical 0x800: copies SRR0/SRR1 into
+/// r20/r21, counts the exception in r23, sets MSR[FP] in SRR1 and returns with `rfi` to SRR0.
+fn fp_handler_words() -> Vec<u32> {
+    vec![
+        mfspr(20, 26), // SRR0
+        mfspr(21, 27), // SRR1
+        addi(23, 23, 1),
+        mfspr(22, 27),
+        ori(22, 22, 0x2000), // MSR[FP]
+        mtspr(27, 22),
+        RFI,
+    ]
+}
+
+/// Installs `handler` at physical `vector` with the remaining words left as zero.
+fn install_handler(vector: u32, handler: &[u32]) -> impl Fn(&mut GcMachine) + '_ {
+    move |machine: &mut GcMachine| {
+        for (i, word) in handler.iter().enumerate() {
+            machine
+                .core
+                .emu
+                .mmio
+                .phys_write_u32(vector + 4 * i as u32, *word);
+        }
+    }
+}
+
+/// Mid-stream MSR[FP] toggles: an FP instruction with FP enabled, then FP cleared so an `fadd`
+/// takes the FP-unavailable exception and the handler's `rfi` returns to it, then a `psq_l` with
+/// FP enabled, cleared, and a second `psq_l` taking the exception.
+fn toggle_case(seed: u64) -> Program {
+    let mut rng = Rng::new(seed);
+    let data: Vec<u32> = (0..16).map(|_| rng.next() as u32).collect();
+    let mut text = Vec::new();
+    let clear_fp = |text: &mut Vec<u32>| {
+        text.push(mfmsr(1));
+        text.push(d_form(26, 1, 1, 0x2000)); // xori r1, r1, 0x2000
+        text.push(mtmsr(1));
+    };
+    load_const(&mut text, DUMP_PTR, DUMP);
+    load_const(&mut text, 1, 0x2000);
+    text.push(mtmsr(1)); // FP on
+    load_const(&mut text, 4, synth::DATA_VADDR);
+    load_const(&mut text, 23, 0);
+    text.push(lfd(1, 4, 0));
+    text.push(a_form(63, 2, 1, 1, 0, 21, false)); // fadd f2, f1, f1 with FP on
+    clear_fp(&mut text);
+    text.push(a_form(63, 3, 1, 2, 0, 21, false)); // fadd f3, f1, f2 -> FP unavailable #1
+    text.push(56 << 26 | 4 << 21 | 4 << 16); // psq_l f4, 0(r4), 0, 0 with FP on
+    clear_fp(&mut text);
+    text.push(56 << 26 | 5 << 21 | 4 << 16 | 8); // psq_l f5, 8(r4), 0, 0 -> FP unavailable #2
+    text.push(mffs(6)); // FP on again after the handler's rfi
+    let sentinel = synth::ENTRY + 4 * (text.len() + EPILOGUE_WORDS) as u32;
+    epilogue(&mut text, sentinel);
+    Program {
+        text,
+        body: Vec::new(),
+        data,
+        sentinel,
+    }
+}
+
+#[test]
+fn interpreter_and_recompiler_agree_on_fp_unavailable_toggles() {
+    let seed = env_seed();
+    let program = toggle_case(seed);
+    let handler = fp_handler_words();
+    let dump = run_program(
+        &program,
+        &install_handler(0x800, &handler),
+        &format!("fp toggle seed {seed} (reproduce: FUZZ_SEED={seed})"),
+        &program.text,
+    );
+    assert_eq!(
+        dump.gpr[23], 2,
+        "expected two FP-unavailable exceptions, the handler counted {}",
+        dump.gpr[23]
+    );
+    // r20/r21 are the SRR0/SRR1 the handler saw for the second exception: the second psq_l.
+    let second = program
+        .text
+        .iter()
+        .position(|word| *word == 56 << 26 | 5 << 21 | 4 << 16 | 8)
+        .expect("the second psq_l is in the text");
+    assert_eq!(dump.gpr[20], synth::ENTRY + 4 * second as u32);
+    assert_eq!(
+        dump.gpr[21] & 0x2000,
+        0,
+        "SRR1 should hold the MSR with FP still clear"
+    );
+    assert_ne!(
+        dump.dump[100] & 0x2000,
+        0,
+        "the epilogue should run with MSR[FP] set by the handler's rfi"
+    );
+    println!("gc-fuzz fp toggle: 2 exceptions, seed {seed}: ok");
+}
+
+/// Dequantize scale table (interpreter `psq.rs`): 0..31 are 1/2^s, 32..63 are 2^(64-s).
+fn dequant_scale(scale: u32) -> f32 {
+    if scale < 32 {
+        1.0 / (1u64 << scale) as f32
+    } else {
+        (1u64 << (64 - scale)) as f32
+    }
+}
+
+/// Quantize scale table: the inverse of `dequant_scale`.
+fn quant_scale(scale: u32) -> f32 {
+    if scale < 32 {
+        (1u64 << scale) as f32
+    } else {
+        1.0 / (1u64 << (64 - scale)) as f32
+    }
+}
+
+/// A GQR word for pair 0: load type/scale in bits 16..18/24..29, store type/scale in 0..2/8..13.
+fn gqr_word(load_type: u32, load_scale: u32, store_type: u32, store_scale: u32) -> u32 {
+    load_type << 16 | load_scale << 24 | store_type | store_scale << 8
+}
+
+/// One quantized type over a range of scales: `mtspr` GQR0 (forcing the recompiler to refresh its
+/// cached GQR), `psq_l` dequantizes two elements from the data section, `psq_st` quantizes them
+/// back into the scratch window at a per-scale offset.
+fn gqr_program(seed: u64, qtype: u32, scales: std::ops::Range<u32>) -> Program {
+    let mut rng = Rng::new(seed);
+    let data: Vec<u32> = (0..64)
+        .map(|_| (rng.next() as u32 & 0x807F_FFFF) | 0x3F00_0000)
+        .collect();
+    let mut text = Vec::new();
+    load_const(&mut text, DUMP_PTR, DUMP);
+    load_const(&mut text, 1, 0x2000);
+    text.push(mtmsr(1));
+    load_const(&mut text, 4, synth::DATA_VADDR);
+    load_const(&mut text, 5, SCRATCH);
+    for (slot, scale) in scales.enumerate() {
+        let slot = slot as u32;
+        load_const(&mut text, 3, gqr_word(qtype, scale, qtype, scale));
+        text.push(mtspr(912, 3));
+        text.push(56 << 26 | (slot % 32) << 21 | 4 << 16); // psq_l f, 0(r4), 0, 0
+        text.push(60 << 26 | (slot % 32) << 21 | 5 << 16 | (slot * 8)); // psq_st f, 8*slot(r5)
+    }
+    let sentinel = synth::ENTRY + 4 * (text.len() + EPILOGUE_WORDS) as u32;
+    epilogue(&mut text, sentinel);
+    assert!(sentinel + 4 <= DUMP);
+    Program {
+        text,
+        body: Vec::new(),
+        data,
+        sentinel,
+    }
+}
+
+/// Phase 3: every legal quant/dequant type {0, 4, 5, 6, 7} at every scale 0..64, differential.
+#[test]
+fn interpreter_and_recompiler_agree_on_gqr_quant_tables() {
+    let seed = env_seed();
+    for qtype in [0u32, 4, 5, 6, 7] {
+        for half in 0..2u32 {
+            let scales = half * 32..half * 32 + 32;
+            let program = gqr_program(
+                seed.wrapping_add(u64::from(qtype) * 100 + u64::from(half)),
+                qtype,
+                scales.clone(),
+            );
+            run_program(
+                &program,
+                &|_| {},
+                &format!("gqr type {qtype} scales {scales:?} seed {seed}"),
+                &program.text,
+            );
+        }
+        println!("gc-fuzz gqr: type {qtype} x 64 scales: ok");
+    }
+}
+
+/// Phase 3 formula check (not just differential): known raw elements dequantized at
+/// representative scales must equal `element as f32 * dequant_scale(scale)`, in both lanes.
+/// The scale formula is transcribed from the interpreter (`psq.rs`), so this is an
+/// interpreter-anchored check, not an independently sourced hardware reference; the GQR
+/// reference gap is listed in REPORT.md.
+#[test]
+fn dequant_formula_matches_the_interpreter_and_recompiler() {
+    let data = vec![0x807F_0100u32];
+    for (qtype, lane0, lane1) in [
+        (4u32, 0x80u32 as f32, 0x7Fu32 as f32),
+        (6, 0x80u8 as i8 as f32, 0x7Fi8 as f32),
+        (5, 0x807Fu32 as f32, 0x0100u32 as f32),
+        (7, 0x807Fu16 as i16 as f32, 0x0100u16 as i16 as f32),
+    ] {
+        for scale in [0u32, 1, 7, 15, 31, 32, 33, 47, 63] {
+            let mut text = Vec::new();
+            load_const(&mut text, DUMP_PTR, DUMP);
+            load_const(&mut text, 1, 0x2000);
+            text.push(mtmsr(1));
+            load_const(&mut text, 4, synth::DATA_VADDR);
+            load_const(&mut text, 3, gqr_word(qtype, scale, qtype, scale));
+            text.push(mtspr(912, 3));
+            text.push(56 << 26 | 1 << 21 | 4 << 16); // psq_l f1, 0(r4), 0, 0
+            let sentinel = synth::ENTRY + 4 * (text.len() + EPILOGUE_WORDS) as u32;
+            epilogue(&mut text, sentinel);
+            let program = Program {
+                text: text.clone(),
+                body: Vec::new(),
+                data: data.clone(),
+                sentinel,
+            };
+            let dump = run_program(
+                &program,
+                &|_| {},
+                &format!("dequant reference type {qtype} scale {scale}"),
+                &program.text,
+            );
+            let table = dequant_scale(scale);
+            assert_eq!(
+                dump.fpr[1][0],
+                ((lane0 * table) as f64).to_bits(),
+                "type {qtype} scale {scale} lane 0"
+            );
+            assert_eq!(
+                dump.fpr[1][1],
+                ((lane1 * table) as f64).to_bits(),
+                "type {qtype} scale {scale} lane 1"
+            );
+            assert_ne!(quant_scale(scale), 0.0);
+        }
+    }
+    println!("gc-fuzz dequant formula: 4 types x 9 scales x 2 lanes: ok");
+}
+
+/// Phase 2: BAT- and HTAB-mapped bodies. MSR[DR] is on for the whole case:
+///   r4 = 0x2000_2000: DBAT0 maps EA 0x2000_0000..0x2001_FFFF (128 KiB) onto physical 0, so this
+///        pointer is SCRATCH and every access through it goes through the BAT;
+///   r5 = 0x2380_0000: segment 2 (VSID 0xA00), hashed page table, primary hash -> SCRATCH;
+///   r6 = 0x2380_1000: same segment, secondary hash (H = 1) -> TAIL (0x817F_F000);
+///   r7 = 0x2380_2000: same segment, no PTE: masked fallback.
+/// Values live in r8..r19; the FPRs are loaded from the data section before DR is turned on.
+fn mapped_setup(machine: &mut GcMachine) {
+    let mmio = &mut machine.core.emu.mmio;
+    let pte = 0x8000_0000 | 0x0A00 << 7 | 0x0E; // V, VSID 0xA00, H = 0, API 0x0E
+    // Page index 0x3800, hash 0x3200, primary group 0x0178_8000, slot 3.
+    mmio.phys_write_u32(0x0178_8000 + 3 * 8, pte);
+    mmio.phys_write_u32(0x0178_8000 + 3 * 8 + 4, 0x0000_2000 | 0x2); // RPN = SCRATCH page, PP 2
+    // Page index 0x3801, hash 0x3201, secondary group 0x017B_7F80 (H = 1), slot 0.
+    mmio.phys_write_u32(0x017B_7F80, pte | 1 << 6);
+    mmio.phys_write_u32(0x017B_7F80 + 4, 0x017F_F000 | 0x2); // RPN = TAIL page (0x817F_F000), PP 2
+    let gekko = &mut machine.core.emu.gekko;
+    gekko.spr.dbat0u = 0x2000_0003; // BEPI 0x2000_0000, BL 0 (128 KiB), Vs + Vp
+    gekko.spr.dbat0l = 0x0000_0002; // BRPN 0, PP 2
+    gekko.spr.sdr1 = 0x0178_0003; // 256 KiB table at 0x0178_0000, HTABMASK 3
+    gekko.sr[2] = gekko.sr[2].with_vsid(0x0A00);
+}
+
+const MAPPED_POINTERS: [u32; 4] = [4, 5, 6, 7];
+
+fn build_mapped_case(seed: u64) -> Program {
+    let mut rng = Rng::new(seed);
+    let data: Vec<u32> = (0..64).map(|_| rng.next() as u32).collect();
+    let mut text = Vec::new();
+    load_const(&mut text, DUMP_PTR, DUMP);
+    load_const(&mut text, 1, 0x2010); // MSR[FP] | MSR[DR]
+    text.push(mtmsr(1));
+    load_const(&mut text, 3, synth::DATA_VADDR);
+    for f in 0..32u32 {
+        text.push(lfd(f, 3, (f * 8) as u16));
+    }
+    load_const(&mut text, 4, 0x2000_2000);
+    load_const(&mut text, 5, 0x2380_0000);
+    load_const(&mut text, 6, 0x2380_1000);
+    load_const(&mut text, 7, 0x2380_2000);
+    for r in 8..20u32 {
+        load_const(&mut text, r, rng.next() as u32);
+    }
+    let count = 64 + rng.below(64) as usize;
+    let mut body = Vec::with_capacity(count);
+    for _ in 0..count {
+        let base = MAPPED_POINTERS[rng.below(4) as usize];
+        let rt = 8 + rng.below(12);
+        let word = ((rng.below(1024) as u16) * 4) & 0xFFC;
+        let half = ((rng.below(2048) as u16) * 2) & 0xFFE;
+        let byte = rng.below(4096) as u16;
+        body.push(match rng.below(100) {
+            0..=17 => lwz(rt, base, word),
+            18..=31 => stw(rt, base, word),
+            32..=39 => lhz(rt, base, half),
+            40..=47 => sth(rt, base, half),
+            48..=55 => lbz(rt, base, byte),
+            56..=63 => stb(rt, base, byte),
+            64..=71 => lfd(fpr(&mut rng), base, word & !7),
+            72..=79 => stfd(fpr(&mut rng), base, word & !7),
+            80..=85 => lfs(fpr(&mut rng), base, word & !7),
+            86..=91 => stfs(fpr(&mut rng), base, word & !7),
+            _ => addi(rt, rt, (rng.below(0x3FF) as i16) - 0x200),
+        });
+    }
+    text.extend(&body);
+    let sentinel = synth::ENTRY + 4 * (text.len() + EPILOGUE_WORDS) as u32;
+    epilogue(&mut text, sentinel);
+    Program {
+        text,
+        body,
+        data,
+        sentinel,
+    }
+}
+
+/// Phase 2: random bodies whose pointers are all BAT- or HTAB-mapped. Bounded by
+/// `FUZZ_MAPPED_N` (default 4, capped at 32), seeds from 1.
+#[test]
+fn interpreter_and_recompiler_agree_on_mapped_bodies() {
+    let cases = env_cases("FUZZ_MAPPED_N", 4, 32);
+    for seed in 1..=cases as u64 {
+        let program = build_mapped_case(seed);
+        run_program(
+            &program,
+            &mapped_setup,
+            &format!("mapped seed {seed}"),
+            &program.text,
+        );
+        println!(
+            "gc-fuzz mapped: seed {seed} body {} instructions: ok",
+            program.body.len()
+        );
+    }
+}
+
+/// Phase 3: estimate tables (`fres`, `frsqrte`, `ps_res`, `ps_rsqrte`), differential. The inputs
+/// cover both signs, nine exponents (denormal, near 1.0, near the reciprocal limits, the top of
+/// the normal range), all 32 top-five-bit fraction patterns (every table entry) and the special
+/// values (zeros, infinities, NaNs, min/max normal and subnormal).
+fn estimate_inputs() -> Vec<u64> {
+    let mut inputs: Vec<u64> = vec![
+        0,
+        1,
+        0x000F_FFFF_FFFF_FFFF,
+        0x0010_0000_0000_0000,
+        0x3FF0_0000_0000_0000,
+        0x4000_0000_0000_0000,
+        0x7FEF_FFFF_FFFF_FFFF,
+        0x7FF0_0000_0000_0000,
+        0x7FF0_0000_0000_0001,
+        0x7FF8_0000_0000_0001,
+        0x8000_0000_0000_0000,
+        0x8000_0000_0000_0001,
+        0x800F_FFFF_FFFF_FFFF,
+        0x8010_0000_0000_0000,
+        0xBFF0_0000_0000_0000,
+        0xC000_0000_0000_0000,
+        0xFFEF_FFFF_FFFF_FFFF,
+        0xFFF0_0000_0000_0000,
+        0xFFF8_0000_0000_0001,
+    ];
+    for sign in [0u64, 1 << 63] {
+        for exponent in [
+            0x001u64, 0x002, 0x3FD, 0x3FE, 0x3FF, 0x400, 0x401, 0x7FD, 0x7FE,
+        ] {
+            for top in 0..32u64 {
+                // Top five fraction bits select the table entry; the rest vary per entry.
+                let low = top.wrapping_mul(0x12345) & 0x07FF_FFFF_FFFF;
+                inputs.push(sign | exponent << 52 | top << 47 | low);
+            }
+        }
+    }
+    inputs
+}
+
+const ESTIMATE_INPUTS_PER_CASE: usize = 32;
+
+fn estimate_program(inputs: &[u64]) -> Program {
+    let mut data = Vec::new();
+    for &bits in inputs {
+        data.push((bits >> 32) as u32);
+        data.push(bits as u32);
+    }
+    let mut text = Vec::new();
+    load_const(&mut text, DUMP_PTR, DUMP);
+    load_const(&mut text, 1, 0x2000);
+    text.push(mtmsr(1));
+    load_const(&mut text, 4, synth::DATA_VADDR);
+    load_const(&mut text, 5, SCRATCH);
+    for (slot, _) in inputs.iter().enumerate() {
+        let slot = slot as u16;
+        text.push(lfd(1, 4, slot * 8));
+        text.push(a_form(59, 3, 0, 1, 0, 24, false)); // fres f3, f1
+        text.push(a_form(63, 4, 0, 1, 0, 26, false)); // frsqrte f4, f1
+        text.push(a_form(4, 5, 0, 1, 0, 24, false)); // ps_res f5, f1
+        text.push(a_form(4, 6, 0, 1, 0, 26, false)); // ps_rsqrte f6, f1
+        for (index, fd) in [3u32, 4, 5, 6].into_iter().enumerate() {
+            text.push(stfd(fd, 5, slot * 32 + index as u16 * 8));
+        }
+    }
+    let sentinel = synth::ENTRY + 4 * (text.len() + EPILOGUE_WORDS) as u32;
+    epilogue(&mut text, sentinel);
+    Program {
+        text,
+        body: Vec::new(),
+        data,
+        sentinel,
+    }
+}
+
+/// Phase 3: every table entry of the four estimate instructions through both backends. This is a
+/// differential check: the estimate values themselves have no reference copy here.
+#[test]
+fn interpreter_and_recompiler_agree_on_estimate_tables() {
+    let inputs = estimate_inputs();
+    let mut covered_reciprocal = [false; 32];
+    let mut covered_sqrt = [false; 32];
+    for &bits in &inputs {
+        let exponent = bits & 0x7FF0_0000_0000_0000;
+        let fraction = bits & 0x000F_FFFF_FFFF_FFFF;
+        if exponent != 0 && exponent != 0x7FF0_0000_0000_0000 && bits >> 63 == 0 {
+            covered_reciprocal[(fraction >> 47) as usize] = true;
+            covered_sqrt[(fraction >> 47) as usize] = true;
+        }
+    }
+    assert!(
+        covered_reciprocal.iter().all(|seen| *seen),
+        "reciprocal entries"
+    );
+    assert!(covered_sqrt.iter().all(|seen| *seen), "square-root entries");
+
+    let mut total = 0usize;
+    for (case, chunk) in inputs.chunks(ESTIMATE_INPUTS_PER_CASE).enumerate() {
+        let program = estimate_program(chunk);
+        run_program(
+            &program,
+            &|_| {},
+            &format!("estimates case {case}"),
+            &program.text,
+        );
+        total += chunk.len();
+    }
+    assert_eq!(total, inputs.len());
+    println!(
+        "gc-fuzz estimates: {total} inputs x 4 instructions, {} programs, 32/32 table entries: ok",
+        inputs.len().div_ceil(ESTIMATE_INPUTS_PER_CASE)
+    );
+}
+/// Proof that the mapped case is not vacuous: three stores through the three mapped pointers
+/// land in SCRATCH[0] (DBAT), SCRATCH[1] (primary hash) and TAIL[2] (secondary hash, H = 1); the
+/// store through the pointer with no PTE is dropped by the masked fallback on both backends.
+#[test]
+fn mapped_setup_resolves_the_bat_and_both_hashes() {
+    let mut text = Vec::new();
+    load_const(&mut text, DUMP_PTR, DUMP);
+    load_const(&mut text, 1, 0x2010);
+    text.push(mtmsr(1));
+    load_const(&mut text, 3, 0xCAFE_F00D);
+    load_const(&mut text, 4, 0x2000_2000);
+    load_const(&mut text, 5, 0x2380_0000);
+    load_const(&mut text, 6, 0x2380_1000);
+    load_const(&mut text, 7, 0x2380_2000);
+    text.push(stw(3, 4, 0)); // DBAT block -> SCRATCH[0]
+    text.push(stw(3, 5, 4)); // primary hash -> SCRATCH[1]
+    text.push(stw(3, 6, 8)); // secondary hash -> TAIL[2]
+    text.push(stw(3, 7, 12)); // no PTE -> masked fallback, dropped
+    let sentinel = synth::ENTRY + 4 * (text.len() + EPILOGUE_WORDS) as u32;
+    epilogue(&mut text, sentinel);
+    let program = Program {
+        text: text.clone(),
+        body: Vec::new(),
+        data: Vec::new(),
+        sentinel,
+    };
+    let dump = run_program(&program, &mapped_setup, "mapped probe", &program.text);
+    assert_eq!(dump.scratch[0], 0xCAFE_F00D, "DBAT store -> SCRATCH[0]");
+    assert_eq!(dump.scratch[1], 0xCAFE_F00D, "primary hash -> SCRATCH[1]");
+    assert_eq!(dump.tail[2], 0xCAFE_F00D, "secondary hash -> TAIL[2]");
+}

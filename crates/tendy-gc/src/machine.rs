@@ -952,6 +952,10 @@ fn axis(value: i16) -> u8 {
     (scaled.round() as i32 + 128).clamp(0, 255) as u8
 }
 
+/// SPEC §13.3: the deterministic differential opcode fuzzer (test-only, needs the recompiler).
+#[cfg(all(test, feature = "gc-jit"))]
+mod gc_fuzz;
+
 #[cfg(test)]
 mod tests {
     use super::*;
