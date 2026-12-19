@@ -277,9 +277,14 @@ fn param_count(command: u8) -> usize {
 }
 
 /// The documented execution time of a command in 33.51MHz cycles (GBATEK, *DS 3D Geometry
-/// Commands*, "All cycle timings are counted in 33.51MHz units").
-fn command_cycles(command: u8) -> u32 {
-    match command {
+/// Commands*, "All cycle timings are counted in 33.51MHz units"), with `matrix_mode` the mode
+/// in effect when the command runs: GBATEK, same page, "In MTX_MODE=2 (Simultanous Set),
+/// MTX_MULT/TRANS take additional 30 cycles." NORMAL (0x21) is tabulated as 9* and the page
+/// adds "NORMAL commands takes 9..12 cycles, depending on the number of enabled lights in
+/// PolyAttr (Huh, 9..12 (four timings) cycles for 0..4 (five settings) lights?)" — the
+/// footnote itself is unsure of the mapping, so the tabulated base 9 is used.
+fn command_cycles(command: u8, matrix_mode: u8) -> u32 {
+    let base = match command {
         0x10 | 0x20 | 0x22 | 0x29..=0x2B | 0x33 | 0x40 | 0x41 | 0x60 => 1,
         0x11 | 0x13 => 17,
         0x12 | 0x14 => 36,
@@ -299,7 +304,13 @@ fn command_cycles(command: u8) -> u32 {
         0x70 => 103,
         0x72 => 5,
         _ => 1,
-    }
+    };
+    let extra = if matrix_mode == 2 && matches!(command, 0x18 | 0x19 | 0x1A | 0x1C) {
+        30
+    } else {
+        0
+    };
+    base + extra
 }
 
 /// What the engine wants done outside itself after a batch, for the bus to act on.
@@ -609,10 +620,11 @@ impl ThreeD {
             return None;
         }
         let command = self.fifo.front()?.command;
+        let matrix_mode = self.matrix_mode;
         if !self.run_front() {
             return None;
         }
-        Some(command_cycles(command) * 2)
+        Some(command_cycles(command, matrix_mode) * 2)
     }
 
     /// Recomputes `GXSTAT` and returns the machine's requests, for a stalled step that ran

@@ -1521,6 +1521,11 @@ impl Bus {
         let mut cnt = [0u8; 10];
         cnt.copy_from_slice(&self.page(Side::Arm9)[0x240..0x24A]);
         self.gpu.sync_vram_cnt(&cnt);
+        // A paused geometry-DMA burst and deferred timing triggers are transient stall state,
+        // not in the saved layout: a loaded machine starts with no paused channel or held
+        // trigger, so the previous machine's stall cannot leak into it.
+        self.dma_blocked = None;
+        self.deferred_dma = [[false; 8]; 2];
         Some(start + DEVICE_BLOCK_LEN)
     }
 }

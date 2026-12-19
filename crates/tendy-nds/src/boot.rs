@@ -418,17 +418,27 @@ impl Nds {
             0 => HALT_SLICE,
             spent => spent,
         };
+        // `GXSTAT`'s count and flags and its IRQ condition are levels: refresh after the command
+        // that just ran so bits 16-24 and the interrupt request stay current while the stall
+        // drains, and again after any held word or paused DMA moves.
+        let geometry = self.bus.gpu_mut().geometry_refresh();
+        if geometry.irq {
+            self.bus.raise(Side::Arm9, irq::GEOMETRY);
+        }
+        if geometry.dma {
+            self.bus.trigger_dma(Side::Arm9, 7);
+        }
         if !self.bus.gxfifo_service() {
             self.bus.flush_deferred_dma();
-            let geometry = self.bus.gpu_mut().geometry_refresh();
-            if geometry.irq {
-                self.bus.raise(Side::Arm9, irq::GEOMETRY);
-            }
-            if geometry.dma {
-                self.bus.trigger_dma(Side::Arm9, 7);
-            }
-            self.bus.gpu_mut().geometry_polled();
         }
+        let geometry = self.bus.gpu_mut().geometry_refresh();
+        if geometry.irq {
+            self.bus.raise(Side::Arm9, irq::GEOMETRY);
+        }
+        if geometry.dma {
+            self.bus.trigger_dma(Side::Arm9, 7);
+        }
+        self.bus.gpu_mut().geometry_polled();
         self.line_cycles += arm9;
         while self.line_cycles >= ARM9_CYCLES_PER_LINE {
             self.line_cycles -= ARM9_CYCLES_PER_LINE;

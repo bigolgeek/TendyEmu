@@ -682,6 +682,12 @@ impl Gpu {
         }
         at = self.three_d.load_state(bytes, at)?;
         at += self.raster.load_state(&bytes[at..])?;
+        // The partial command word and any word held on a full FIFO are transient while the
+        // machine is frozen, not part of the state layout: the FIFO's entries and `GXSTAT` are
+        // restored above, so drop the previous machine's held bytes instead of committing them
+        // into the loaded queue.
+        self.word = [0; 4];
+        self.pending_geometry.clear();
         Some(at)
     }
 
