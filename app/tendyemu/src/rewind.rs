@@ -12,12 +12,16 @@
 //! back moves the screen with the game on every core, not just the ones whose state happens to
 //! include the pixels.
 //!
-//! Snapshots are stored as the pages that differ from the one after them when that is smaller,
-//! which is usually true for a console that redraws most of its memory once a frame. A page is
-//! 256 bytes, so a scattered write wastes at most a page and a long redraw costs one eight-byte
-//! header per page. Every [`KEYFRAMES_EVERY`] snapshots a whole frame is kept as a keyframe, so a
-//! stored delta chain is never longer than that many snapshots. The newest snapshot is always
-//! whole, because a step back hands it out first and the chain has to start somewhere.
+//! Snapshots are stored as the bytes that differ from the one after them when that is smaller,
+//! which is usually true for a console that redraws most of its memory once a frame. A delta is
+//! a run list: `u32` snapshot length, `u32` CRC-32 of the body, then runs of skipped unchanged
+//! bytes and literal older bytes. A run of up to 14 unchanged and 14 changed bytes takes one
+//! header byte; longer runs use an escape byte and two LEB128 lengths. That keeps scattered
+//! one-byte changes (3D vertex fields, polygon flags) near their byte cost instead of paying a
+//! 256-byte page each, while a full-screen redraw still costs about its own size plus two bytes
+//! per contiguous run. Every [`KEYFRAMES_EVERY`] snapshots a whole frame is kept as a keyframe,
+//! so a stored delta chain is never longer than that many snapshots. The newest snapshot is
+//! always whole, because a step back hands it out first and the chain has to start somewhere.
 //!
 //! The ring lives in a thread-local session rather than an `App` field: the app's struct belongs to
 //! the shell, and every module keeps its own state this way. The session forgets itself when the
@@ -55,17 +59,12 @@ pub fn budget_for(seconds: u64) -> usize {
 /// The span §6.2 asks for when the settings file says nothing (`rewind_seconds`).
 pub const DEFAULT_SECONDS: u64 = 10;
 
-/// Bytes covered by one page of a delta. The measured N64 workload changes a 0.46 MiB snapshot per
-/// 100 ms, mostly a contiguous framebuffer; 256 bytes keeps the header (eight bytes) under 4 % of
-/// the changed bytes and a scattered write under a quarter of a KiB. A larger page would waste a
-/// whole page per small run on the smaller systems that share this ring.
-const PAGE: usize = 256;
-
-/// Bytes a delta spends in front of its pages: `u32` snapshot length and `u32` page count.
+/// Bytes a delta spends in front of its runs: `u32` snapshot length and `u32` CRC-32 of the body.
 const DELTA_HEADER: usize = 8;
 
-/// Bytes a changed page spends in front of its data: `u32` page index and `u32` CRC-32.
-const PAGE_HEADER: usize = 8;
+/// A run header byte that escapes to two LEB128 lengths, used when either skip or literal length
+/// does not fit the high and low nibbles `0..=14`.
+const RUN_ESCAPE: u8 = 0xFF;
 
 /// Snapshots between full keyframes. The measured heavy N64 snapshot is 0.46 MiB and a whole one
 /// 5.07 MiB, so a keyframe every 64 snapshots adds 79 KiB (17 %) to a heavy snapshot and caps a
@@ -205,86 +204,136 @@ pub enum RingError {
 enum Entry {
     /// The snapshot's own bytes, and a keyframe the chain can rebuild from.
     Full(Vec<u8>),
-    /// The pages that differ from the snapshot after it, carrying the older snapshot's bytes.
-    /// In wire order: `u32` snapshot length, `u32` page count, then for each page a `u32` index, a
-    /// `u32` CRC-32 of the page and the page's bytes (the last page may be shorter).
-    Pages(Vec<u8>),
+    /// The runs that differ from the snapshot after it, carrying the older snapshot's bytes.
+    /// In wire order: `u32` snapshot length, `u32` CRC-32 of the run body, then the body: for
+    /// each run a header byte (high nibble skip, low nibble literal length; `0xFF` escapes to two
+    /// LEB128 varints) followed by the literal bytes. Trailing unchanged bytes are implied.
+    Runs(Vec<u8>),
 }
 
 impl Entry {
     /// Bytes this entry occupies.
     fn len(&self) -> usize {
         match self {
-            Entry::Full(bytes) | Entry::Pages(bytes) => bytes.len(),
+            Entry::Full(bytes) | Entry::Runs(bytes) => bytes.len(),
         }
     }
 
     /// The snapshot this entry came from, rebuilt from the one after it.
     fn into_snapshot(self, newer: &[u8]) -> Result<Vec<u8>, RingError> {
-        let pages = match self {
+        let runs = match self {
             Entry::Full(bytes) => return Ok(bytes),
-            Entry::Pages(pages) => pages,
+            Entry::Runs(runs) => runs,
         };
-        if pages.len() < DELTA_HEADER {
+        let Some(head) = runs.get(..DELTA_HEADER) else {
             return Err(RingError::CorruptPage);
-        }
-        let total = u32::from_le_bytes([pages[0], pages[1], pages[2], pages[3]]) as usize;
+        };
+        let total = u32::from_le_bytes([head[0], head[1], head[2], head[3]]) as usize;
         if total != newer.len() {
             return Err(RingError::LengthMismatch);
         }
-        let count = u32::from_le_bytes([pages[4], pages[5], pages[6], pages[7]]) as usize;
-        let mut older = newer.to_vec();
-        let mut at = DELTA_HEADER;
-        for _ in 0..count {
-            let head = at
-                .checked_add(PAGE_HEADER)
-                .and_then(|end| pages.get(at..end))
-                .ok_or(RingError::CorruptPage)?;
-            let index = u32::from_le_bytes([head[0], head[1], head[2], head[3]]) as usize;
-            let sum = u32::from_le_bytes([head[4], head[5], head[6], head[7]]);
-            let start = index.checked_mul(PAGE).ok_or(RingError::CorruptPage)?;
-            let end = start.checked_add(PAGE).map_or(total, |end| end.min(total));
-            if start >= total {
-                return Err(RingError::CorruptPage);
-            }
-            let len = end - start;
-            let data = pages
-                .get(at + PAGE_HEADER..at + PAGE_HEADER + len)
-                .ok_or(RingError::CorruptPage)?;
-            if crc32(data) != sum {
-                return Err(RingError::CorruptPage);
-            }
-            older[start..end].copy_from_slice(data);
-            at += PAGE_HEADER + len;
-        }
-        // A truncated or scribbled-on delta leaves bytes the writer never meant to be there.
-        if at != pages.len() {
+        let sum = u32::from_le_bytes([head[4], head[5], head[6], head[7]]);
+        let body = &runs[DELTA_HEADER..];
+        if crc32(body) != sum {
             return Err(RingError::CorruptPage);
+        }
+        let mut older = newer.to_vec();
+        let mut at = 0usize;
+        let mut cursor = 0usize;
+        while at < body.len() {
+            let tag = body[at];
+            at += 1;
+            let (skip, len) = if tag == RUN_ESCAPE {
+                let skip = read_varint(body, &mut at).ok_or(RingError::CorruptPage)?;
+                let len = read_varint(body, &mut at).ok_or(RingError::CorruptPage)?;
+                (skip, len)
+            } else {
+                ((tag >> 4) as usize, (tag & 0x0F) as usize)
+            };
+            if len == 0 {
+                return Err(RingError::CorruptPage);
+            }
+            cursor = cursor.checked_add(skip).ok_or(RingError::CorruptPage)?;
+            let end = cursor.checked_add(len).ok_or(RingError::CorruptPage)?;
+            if end > total {
+                return Err(RingError::CorruptPage);
+            }
+            let data = body.get(at..at + len).ok_or(RingError::CorruptPage)?;
+            older[cursor..end].copy_from_slice(data);
+            cursor = end;
+            at += len;
         }
         Ok(older)
     }
 }
 
-/// The pages where `older` differs from `newer`, carrying `older`'s bytes.
-///
-/// Every page is compared whole, so the last page of a snapshot shorter than [`PAGE`] is written
-/// at its own length. A page that did not change costs nothing.
-fn page_diff(older: &[u8], newer: &[u8]) -> Vec<u8> {
-    debug_assert_eq!(older.len(), newer.len());
-    let mut diff = Vec::new();
-    diff.extend_from_slice(&(older.len() as u32).to_le_bytes());
-    diff.extend_from_slice(&0u32.to_le_bytes());
-    let mut count = 0u32;
-    for (index, (old, new)) in older.chunks(PAGE).zip(newer.chunks(PAGE)).enumerate() {
-        if old == new {
-            continue;
+/// One LEB128 unsigned length from `body`, advancing `at`.
+fn read_varint(body: &[u8], at: &mut usize) -> Option<usize> {
+    let mut value = 0usize;
+    let mut shift = 0u32;
+    loop {
+        let byte = *body.get(*at)?;
+        *at += 1;
+        value |= ((byte & 0x7F) as usize).checked_shl(shift)?;
+        if byte & 0x80 == 0 {
+            return Some(value);
         }
-        diff.extend_from_slice(&(index as u32).to_le_bytes());
-        diff.extend_from_slice(&crc32(old).to_le_bytes());
-        diff.extend_from_slice(old);
-        count += 1;
+        shift += 7;
+        if shift > 28 {
+            return None;
+        }
     }
-    diff[4..8].copy_from_slice(&count.to_le_bytes());
+}
+
+/// One LEB128 unsigned length appended to `body`.
+fn write_varint(body: &mut Vec<u8>, mut value: usize) {
+    loop {
+        let byte = (value & 0x7F) as u8;
+        value >>= 7;
+        if value == 0 {
+            body.push(byte);
+            return;
+        }
+        body.push(byte | 0x80);
+    }
+}
+
+/// The runs where `older` differs from `newer`, carrying `older`'s bytes.
+///
+/// Unchanged bytes are skipped; a run of at most 14 skipped and 14 literal bytes takes one
+/// header byte, and longer runs use [`RUN_ESCAPE`] with two varints. Trailing unchanged bytes
+/// cost nothing.
+fn run_diff(older: &[u8], newer: &[u8]) -> Vec<u8> {
+    debug_assert_eq!(older.len(), newer.len());
+    let mut body = Vec::new();
+    let mut i = 0usize;
+    while i < older.len() {
+        let start = i;
+        while i < older.len() && older[i] == newer[i] {
+            i += 1;
+        }
+        let skip = i - start;
+        if i == older.len() {
+            break;
+        }
+        let lit_start = i;
+        while i < older.len() && older[i] != newer[i] {
+            i += 1;
+        }
+        let literal = &older[lit_start..i];
+        if skip < 15 && literal.len() < 15 {
+            body.push(((skip as u8) << 4) | literal.len() as u8);
+        } else {
+            body.push(RUN_ESCAPE);
+            write_varint(&mut body, skip);
+            write_varint(&mut body, literal.len());
+        }
+        body.extend_from_slice(literal);
+    }
+    let mut diff = Vec::with_capacity(DELTA_HEADER + body.len());
+    diff.extend_from_slice(&(older.len() as u32).to_le_bytes());
+    diff.extend_from_slice(&crc32(&body).to_le_bytes());
+    diff.extend_from_slice(&body);
     diff
 }
 
@@ -391,9 +440,9 @@ impl Ring {
     /// otherwise the older frame is kept whole.
     fn entry_for(&self, older: &[u8], newer: &[u8]) -> Entry {
         if self.delta && older.len() == newer.len() {
-            let diff = page_diff(older, newer);
+            let diff = run_diff(older, newer);
             if diff.len() < older.len() {
-                return Entry::Pages(diff);
+                return Entry::Runs(diff);
             }
         }
         Entry::Full(older.to_vec())
@@ -855,7 +904,7 @@ mod tests {
     }
 
     #[test]
-    fn a_page_diff_rebuilds_the_older_frame_whatever_changed() {
+    fn a_run_diff_rebuilds_the_older_frame_whatever_changed() {
         let mut seed = 0x5EED_1234_5678_9ABC;
         for len in [0usize, 1, 7, 8, 255, 256, 257, 300, 70_000] {
             let older = noise(&mut seed, len);
@@ -865,9 +914,9 @@ mod tests {
                     let at = (edit * 7_919) % len.max(1);
                     newer[at] ^= 0xFF;
                 }
-                let diff = page_diff(&older, &newer);
+                let diff = run_diff(&older, &newer);
                 assert_eq!(
-                    Entry::Pages(diff).into_snapshot(&newer),
+                    Entry::Runs(diff).into_snapshot(&newer),
                     Ok(older.clone()),
                     "len {len}, {edits} edits"
                 );
@@ -875,37 +924,40 @@ mod tests {
             // A frame that moved on entirely: the diff is the whole frame, which the ring refuses
             // in favour of storing it whole, but it still has to rebuild it.
             let newer = noise(&mut seed, len);
-            let diff = page_diff(&older, &newer);
-            assert_eq!(Entry::Pages(diff).into_snapshot(&newer), Ok(older));
+            let diff = run_diff(&older, &newer);
+            assert_eq!(Entry::Runs(diff).into_snapshot(&newer), Ok(older));
         }
     }
 
     #[test]
-    fn a_corrupt_or_truncated_page_refuses_the_snapshot() {
+    fn a_corrupt_or_truncated_diff_refuses_the_snapshot() {
         let older = vec![0u8; 512];
         let newer = vec![0xFFu8; 512];
-        let diff = page_diff(&older, &newer);
+        let diff = run_diff(&older, &newer);
 
         let mut cut = diff.clone();
         cut.truncate(cut.len() - 3);
         assert_eq!(
-            Entry::Pages(cut).into_snapshot(&newer),
+            Entry::Runs(cut).into_snapshot(&newer),
             Err(RingError::CorruptPage)
         );
 
-        // One changed data byte: the page's CRC no longer matches.
+        // One changed data byte: the body's CRC no longer matches.
         let mut scribbled = diff.clone();
-        scribbled[DELTA_HEADER + PAGE_HEADER + 3] ^= 0x01;
+        *scribbled.last_mut().unwrap() ^= 0x01;
         assert_eq!(
-            Entry::Pages(scribbled).into_snapshot(&newer),
+            Entry::Runs(scribbled).into_snapshot(&newer),
             Err(RingError::CorruptPage)
         );
 
-        // A page index that cannot exist.
-        let mut outside = diff.clone();
-        outside[DELTA_HEADER..DELTA_HEADER + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+        // A run that cannot exist, with a valid CRC so only the bounds check can refuse it.
+        let mut body = vec![RUN_ESCAPE, 10, 1, 0];
+        let mut outside = Vec::new();
+        outside.extend_from_slice(&4u32.to_le_bytes());
+        outside.extend_from_slice(&crc32(&body).to_le_bytes());
+        outside.append(&mut body);
         assert_eq!(
-            Entry::Pages(outside).into_snapshot(&newer),
+            Entry::Runs(outside).into_snapshot(&[0u8; 4]),
             Err(RingError::CorruptPage)
         );
 
@@ -913,7 +965,7 @@ mod tests {
         let mut short = diff.clone();
         short[0..4].copy_from_slice(&256u32.to_le_bytes());
         assert_eq!(
-            Entry::Pages(short).into_snapshot(&newer),
+            Entry::Runs(short).into_snapshot(&newer),
             Err(RingError::LengthMismatch)
         );
     }
@@ -1012,13 +1064,36 @@ mod tests {
         ring.push(older);
         ring.push(newer);
         match ring.entries.back_mut().expect("one delta held") {
-            Entry::Pages(diff) => diff[DELTA_HEADER + PAGE_HEADER + 3] ^= 0x01,
-            Entry::Full(_) => panic!("a changed 512-byte frame is stored as pages"),
+            Entry::Runs(diff) => *diff.last_mut().unwrap() ^= 0x01,
+            Entry::Full(_) => panic!("a changed 512-byte frame is stored as runs"),
         }
         assert_eq!(ring.pop(), Err(RingError::CorruptPage));
         assert!(
             ring.is_empty(),
             "a corrupt chain is dropped, not handed out"
         );
+    }
+
+    #[test]
+    fn a_scattered_change_costs_about_its_bytes_not_a_page_each() {
+        // The 3D state changes a few bytes every 24-byte vertex and every 31-byte polygon. Under
+        // the old 256-byte page diff every page changed, so the diff was larger than the frame.
+        // A run delta pays one header byte per contiguous change plus the bytes themselves.
+        let older = vec![0u8; 1_024];
+        let mut newer = older.clone();
+        for at in (0..newer.len()).step_by(24) {
+            newer[at] ^= 0x55;
+        }
+        let mut ring = Ring::new(10, 1 << 20);
+        ring.set_delta(true);
+        ring.push(older.clone());
+        ring.push(newer.clone());
+        assert!(
+            ring.bytes() < 1_024 + 256,
+            "43 single-byte edits cost {} bytes of ring memory, not a page each",
+            ring.bytes() - 1_024
+        );
+        assert_eq!(ring.pop(), Ok(Some(newer)));
+        assert_eq!(ring.pop(), Ok(Some(older)));
     }
 }
