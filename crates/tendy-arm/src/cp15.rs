@@ -18,8 +18,12 @@
 //!
 //! - the protection unit is not enforced: no region lookup, no access faults, no cacheability or
 //!   write-bufferability effects — its registers only round-trip;
-//! - caches are not modelled: the `C7` cache maintenance commands are accepted and ignored, and the
-//!   cache lockdown values are stored but constrain nothing;
+//! - caches are not modelled: the `C7` cache maintenance commands are accepted and ignored, the
+//!   cache lockdown values are stored but constrain nothing, and the control register's cache
+//!   enable and cache-replacement bits (bits 2, 12, 14) only round-trip;
+//! - the control register's PU enable (bit 0), endianness (bit 7) and pre-ARMv5 mode (bit 15)
+//!   also only round-trip; the bits that change behaviour are exception vectors (bit 13, see
+//!   `high_vectors`) and the TCM enable/load-mode bits 16-19;
 //! - FCSE is absent on the NDS, so `C13,C0,0` reads zero and ignores writes (GBATEK, *ARM CP15
 //!   Misc*: "The NDS doesn't have a FCSE (the FCSE register is read-only, always zero)");
 //! - `C15` test/debug registers, `C0,C0,8` and other unknown register numbers read zero and ignore
@@ -30,9 +34,12 @@
 //! 12-19 are writable; bits 3-6 read as one and everything else reads as zero. The ID registers are
 //! the ARM946E-S's (main ID `41059461h`). TCM configuration is register 9, `C1`: bits 31-12 are the
 //! virtual base and bits 5-1 hold *n* where the virtual size is `512 << n` bytes, so a 16 KiB DTCM
-//! is `n = 5` and a 32 KiB ITCM is `n = 6` — which is what the DS firmware writes. (GBATEK notes
-//! the NDS's ITCM base is fixed at zero; this model stores and maps the written base, which the
-//! TCM tests rely on.)
+//! is `n = 5` and a 32 KiB ITCM is `n = 6` — which is what the DS firmware writes. On the NDS the
+//! instruction TCM base is fixed at zero: GBATEK, *DS Memory Control - Cache and TCM*: "ITCM 32K,
+//! base=00000000h (fixed, not move-able)", and *ARM CP15 Tightly Coupled Memory (TCM)*: "The ITCM
+//! region base may be fixed (read-only), for example, on the NDS, ITCM base is always 00000000h,
+//! nethertheless the virtual size may be changed (allowing to mirror ITCM to higher addresses)".
+//! Writes to `C9,C1,1` therefore take only the size field and the base always reads zero.
 
 /// ARM946E-S main ID register (`C0,C0,0`).
 pub const MAIN_ID: u32 = 0x4105_9461;
@@ -46,8 +53,11 @@ pub const ITCM_BYTES: usize = 32 * 1024;
 /// The physical size of the data TCM.
 pub const DTCM_BYTES: usize = 16 * 1024;
 
-/// Control-register bits the NDS ARM9 lets software write (GBATEK, `C1,C0,0`): the MPU enable, the
-/// D-cache enable, big-endian, and the two TCM enable/load-mode pairs at bits 16-19.
+/// Control-register bits the NDS ARM9 lets software write (GBATEK, `C1,C0,0`: "On NDS ARM9, bit
+/// 0,2,7,12..19 are R/W"): bit 0 PU enable, bit 2 data/unified cache enable, bit 7 endian, bits
+/// 12-15 instruction cache enable / exception vectors / cache replacement / pre-ARMv5 mode, and
+/// bits 16-19 the two TCM enable/load-mode pairs. Only bit 13 and bits 16-19 change behaviour
+/// here; the rest are stored and read back only.
 const CONTROL_WRITABLE: u32 = (1 << 0) | (1 << 2) | (1 << 7) | (0xFF << 12);
 /// Bits 3-6 are always one on this core.
 const CONTROL_ALWAYS: u32 = 0x78;
@@ -77,7 +87,9 @@ pub struct Cp15 {
     pub dtcm_base: u32,
     /// Data TCM virtual size in bytes (`512 << n`).
     pub dtcm_size: u64,
-    /// Instruction TCM virtual base (`C9,C1,1`, bits 31-12).
+    /// Instruction TCM virtual base slot (`C9,C1,1`, bits 31-12): fixed zero on the NDS (GBATEK,
+    /// *ARM CP15 Tightly Coupled Memory (TCM)*: "ITCM base is always 00000000h"). Kept only for the
+    /// state layout: reads and the TCM mapping use zero, never this field.
     pub itcm_base: u32,
     /// Instruction TCM virtual size in bytes (`512 << n`).
     pub itcm_size: u64,
@@ -167,7 +179,7 @@ impl Cp15 {
             (9, 0, 0) => self.dcache_lockdown,
             (9, 0, 1) => self.icache_lockdown,
             (9, 1, 0) => Self::encoding(self.dtcm_base, self.dtcm_size),
-            (9, 1, 1) => Self::encoding(self.itcm_base, self.itcm_size),
+            (9, 1, 1) => Self::encoding(0, self.itcm_size),
             // The NDS has no FCSE: C13,C0,0 is fixed zero. C13,C0,1 and its C13,C1,1 mirror
             // hold the trace process ID.
             (13, 0, 1) | (13, 1, 1) => self.trace_pid,
@@ -199,7 +211,9 @@ impl Cp15 {
                 self.dtcm_size = Self::decode_size(value);
             }
             (9, 1, 1) => {
-                self.itcm_base = value & 0xFFFF_F000;
+                // The NDS fixes the ITCM base at zero; only the virtual size is writable
+                // (GBATEK, ARM CP15 Tightly Coupled Memory (TCM)).
+                self.itcm_base = 0;
                 self.itcm_size = Self::decode_size(value);
             }
             // The NDS's FCSE register (C13,C0,0) is read-only zero; the trace process ID and its
@@ -224,7 +238,7 @@ impl Cp15 {
         if !self.itcm_enabled() || self.itcm_load_mode() {
             return None;
         }
-        self.region_index(addr, self.itcm_base, self.itcm_size, ITCM_BYTES)
+        self.region_index(addr, 0, self.itcm_size, ITCM_BYTES)
     }
 
     /// The physical index an opcode fetch at `addr` maps to in the instruction TCM.
@@ -232,7 +246,7 @@ impl Cp15 {
         if !self.itcm_enabled() {
             return None;
         }
-        self.region_index(addr, self.itcm_base, self.itcm_size, ITCM_BYTES)
+        self.region_index(addr, 0, self.itcm_size, ITCM_BYTES)
     }
 
     /// The physical index a data access at `addr` maps to in the data TCM.
@@ -256,7 +270,7 @@ impl Cp15 {
         if !self.itcm_enabled() {
             return None;
         }
-        self.region_index(addr, self.itcm_base, self.itcm_size, ITCM_BYTES)
+        self.region_index(addr, 0, self.itcm_size, ITCM_BYTES)
     }
 
     fn region_index(&self, addr: u32, base: u32, size: u64, physical: usize) -> Option<usize> {
