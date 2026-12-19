@@ -329,7 +329,8 @@ const PM_KEYS: &[Spec] = &[
 
 /// `[ds]`: the Nintendo DS's settings (`05-ds.md` §9.3). `layout` is how the two panels are
 /// composed; `mode` is the machine the core runs in — `ds` until S11 builds the DSi's extra RAM
-/// and cameras; the other three name the files only a DSi image uses, and are read in S11.
+/// and cameras; `firmware`, `bios7` and `bios9` name optional DS-mode files (absent: generated
+/// firmware + HLE BIOS), and the other three name the files only a DSi image uses, read in S11.
 const DS_KEYS: &[Spec] = &[
     spec(
         "layout",
@@ -338,6 +339,9 @@ const DS_KEYS: &[Spec] = &[
     ),
     spec("mode", Kind::Choice(&["ds", "dsi"]), "ds"),
     spec("save", Kind::Text, ""),
+    spec("firmware", Kind::Text, ""),
+    spec("bios7", Kind::Text, ""),
+    spec("bios9", Kind::Text, ""),
     spec("bios7i", Kind::Text, ""),
     spec("bios9i", Kind::Text, ""),
     spec("nand", Kind::Text, ""),
@@ -1179,7 +1183,7 @@ mod tests {
         // 05 §9.3: `[ds]` is a system section with the panel layout, the machine mode and the
         // DSi files S11 reads. The sixteen mute keys are the core's channel names (05 §7).
         let loaded = parse(
-            "[app]\nscale = 3\n[ds]\nlayout = \"horizontal\"\nmode = \"dsi\"\nchannel_ch16 = false\nbios7i = \"ds/bios7.bin\"\n",
+            "[app]\nscale = 3\n[ds]\nlayout = \"horizontal\"\nmode = \"dsi\"\nchannel_ch16 = false\nbios7i = \"ds/bios7.bin\"\nfirmware = \"ds/firmware.bin\"\nbios7 = \"ds/bios7s.bin\"\nbios9 = \"ds/bios9s.bin\"\n",
         )
         .unwrap();
         assert!(loaded.notices.is_empty(), "{:?}", loaded.notices);
@@ -1195,6 +1199,18 @@ mod tests {
         assert_eq!(
             loaded.config.value(SystemKind::Nds, "bios7i"),
             Some("ds/bios7.bin")
+        );
+        assert_eq!(
+            loaded.config.value(SystemKind::Nds, "firmware"),
+            Some("ds/firmware.bin")
+        );
+        assert_eq!(
+            loaded.config.value(SystemKind::Nds, "bios7"),
+            Some("ds/bios7s.bin")
+        );
+        assert_eq!(
+            loaded.config.value(SystemKind::Nds, "bios9"),
+            Some("ds/bios9s.bin")
         );
         // A word the row does not offer falls back to the default, stacked.
         let loaded = parse("[ds]\nlayout = \"sideways\"\n").unwrap();

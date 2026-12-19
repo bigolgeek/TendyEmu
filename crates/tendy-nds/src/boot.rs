@@ -1,8 +1,15 @@
 //! Direct boot (`05-ds.md` §4.1) and the machine that runs after it.
 //!
-//! The boot has no BIOS and no firmware to run: [`Nds::new`] parses the cartridge header, copies
-//! both segments to the RAM address the header names, writes the header itself to `$027FFE00`,
-//! sets the ARM9 and ARM7 entry points and hands back a machine whose ARM9 runs first.
+//! By default the boot has no owner-supplied BIOS or firmware images: [`Nds::new`] parses the
+//! cartridge header, copies both segments to the RAM address the header names, writes the header
+//! itself to `$027FFE00`, sets the ARM9 and ARM7 entry points and hands back a machine whose
+//! ARM9 runs first.
+//!
+//! [`Nds::new_ds`] is the same boot with any of the owner's DS-mode files (`05-ds.md` §4.2): a
+//! 256 KiB `firmware.bin` backs the SPI flash, a 16 KiB `bios7.bin` maps at `$00000000` on the
+//! ARM7, and a 4 KiB or 32 KiB `bios9.bin` maps at `$FFFF0000` on the ARM9 (and leaves CP15's
+//! high-vector bit set, as the firmware does). Any piece left out keeps its generated or HLE
+//! fallback.
 //!
 //! [`Nds::new_dsi`] is the same boot on a DSi (S11): the owner's BIOS7i and BIOS9i are mapped in
 //! the two BIOS windows, main RAM is 16 MiB, the extended header's ARM9i and ARM7i segments are
@@ -31,6 +38,7 @@ use tendy_core::{
 };
 
 use crate::bus::{self, Bus, SHARED_BYTES, Side, WRAM7_BYTES};
+use crate::ds;
 use crate::dsi::{self, Dsi};
 use crate::gpu::Gpu;
 use crate::header::{HEADER_LEN, Header};
@@ -99,6 +107,9 @@ pub struct Nds {
     bus: Bus,
     cpu9: Cpu,
     cpu7: Cpu,
+    /// The owner's DS-mode files this machine was booted with, kept so `reset` reboots with
+    /// them; empty for a machine built without any.
+    ds_files: ds::Files,
     /// Which scanline of the frame the machine is on.
     line: u32,
     /// ARM9 cycles charged to the scanline in `line`.
@@ -127,8 +138,9 @@ pub struct Nds {
 const VISIBLE_LINES: u32 = 192;
 
 impl Nds {
-    /// Boot the cartridge directly: no BIOS, no firmware, both segments where the header says.
-    /// An encrypted cartridge is refused; use [`Nds::new_with_key1`] with the owner's table.
+    /// Boot the cartridge directly with no owner-supplied files: the generated firmware and the
+    /// HLE BIOS are used. An encrypted cartridge is refused; use [`Nds::new_with_key1`] with the
+    /// owner's table.
     pub fn new(image: Vec<u8>) -> Result<Nds, String> {
         Nds::new_with_key1(image, None)
     }
@@ -140,7 +152,26 @@ impl Nds {
     /// [`key1::ENCRYPTED_NEEDS_KEY`]. A decrypted image is handed to the cartridge bus already
     /// decrypted, so reset re-reads the decrypted bytes. Plain images never read the table and
     /// stay byte-identical.
-    pub fn new_with_key1(mut image: Vec<u8>, key1: Option<&key1::Key1>) -> Result<Nds, String> {
+    pub fn new_with_key1(image: Vec<u8>, key1: Option<&key1::Key1>) -> Result<Nds, String> {
+        Nds::boot_with(image, ds::Files::new(), key1)
+    }
+
+    /// Boot the cartridge directly with any subset of the owner's DS-mode files (`05-ds.md`
+    /// §4.2): each supplied file replaces its generated or HLE fallback, and the files were
+    /// validated by [`ds::Files`] before they got here. An encrypted cartridge is refused as by
+    /// [`Nds::new_with_key1`] without a table.
+    pub fn new_ds(image: Vec<u8>, files: ds::Files) -> Result<Nds, String> {
+        Nds::boot_with(image, files, None)
+    }
+
+    /// The shared direct boot: parse the header, decrypt an encrypted secure area with `key1`
+    /// when one is supplied (refusing when none is), assemble the machine and keep the owner's
+    /// DS-mode files for `reset`.
+    fn boot_with(
+        mut image: Vec<u8>,
+        files: ds::Files,
+        key1: Option<&key1::Key1>,
+    ) -> Result<Nds, String> {
         let header = Header::parse(&image).map_err(|why| why.to_string())?;
         if key1::secure_area_encrypted(&image) {
             let Some(key) = key1 else {
@@ -150,14 +181,16 @@ impl Nds {
             key.decrypt_secure_area(idcode, &mut image)
                 .map_err(|why| why.to_string())?;
         }
-        Nds::assemble(
+        let mut machine = Nds::assemble(
             header,
             dsi::Extension::default(),
-            Bus::new(),
+            Bus::new_ds(files.clone()),
             image,
             LOADED_HEADER,
             key1.cloned(),
-        )
+        )?;
+        machine.ds_files = files;
+        Ok(machine)
     }
 
     /// Boot a DSi: the same copy with 16 MiB of RAM, the owner's two BIOS images mapped, the
@@ -195,6 +228,19 @@ impl Nds {
         loaded_header: u32,
         key1: Option<key1::Key1>,
     ) -> Result<Nds, String> {
+        let (user_settings, settings_at, part5_crc) = {
+            let fmw = bus.spi().firmware_bytes();
+            (
+                crate::spi::user_settings_address(fmw),
+                crate::spi::user_settings_offset(fmw),
+                u16::from_le_bytes([fmw[0x26], fmw[0x27]]).to_le_bytes(),
+            )
+        };
+        let settings = {
+            let fmw = bus.spi().firmware_bytes();
+            fmw[settings_at..settings_at + 0x70].to_vec()
+        };
+        let high_vectors = bus.has_bios9();
         {
             let ram = bus.main_ram_mut();
             let ram_len = ram.len();
@@ -239,11 +285,6 @@ impl Nds {
             // secure-area disable in header[078h..07Fh], 0 for a normal cart.
             let secure_disable =
                 (header.bytes()[0x78..0x80].iter().any(|&byte| byte != 0) as u16).to_le_bytes();
-            let fmw = crate::spi::firmware();
-            // GBATEK, *DS Firmware*: header[20h] is the newest user settings block, as an offset
-            // in units of 8 bytes.
-            let user_settings = usize::from(u16::from_le_bytes([fmw[0x20], fmw[0x21]])) * 8;
-            let part5_crc = u16::from_le_bytes([fmw[0x26], fmw[0x27]]).to_le_bytes();
             for base in [0x000, 0x400] {
                 put(base, &chip_id); // Chip ID 1
                 put(base + 4, &chip_id); // Chip ID 2
@@ -253,8 +294,10 @@ impl Nds {
             put(0x010, &0xFFFFu16.to_le_bytes()); // boot handler task number
             put(0x012, &secure_disable); // secure disable
             put(0x050, &bios_crc); // NDS7 BIOS CRC
-            put(0x068, &(user_settings as u32).to_le_bytes()); // user settings flash address
-            put(0x074, &part5_crc); // Wi-Fi firmware part5 CRC16, from the generated firmware
+            // GBATEK, *DS Firmware* and *NDS BIOS RAM Usage*: `$068` is header[20h] times 8,
+            // the user settings flash address, whichever firmware supplied the flash.
+            put(0x068, &(user_settings as u32).to_le_bytes());
+            put(0x074, &part5_crc); // Wi-Fi firmware part5 CRC16, from the firmware in use
             put(0x080, &7u32.to_le_bytes()); // message NDS9 -> NDS7 at cart boot
             put(0x084, &6u32.to_le_bytes()); // NDS7 boot task, checked by the NDS9
             put(0x090, &0xB000_2A22u32.to_le_bytes()); // boot flags at cart boot
@@ -263,9 +306,10 @@ impl Nds {
             put(0x430, &0xFFFFu16.to_le_bytes()); // GBA cart header[BEh]: no GBA cart
             put(0x43C, &0x332u32.to_le_bytes()); // frame counter, GBATEK's cart-boot example
             put(0x440, &1u16.to_le_bytes()); // boot indicator: normal cartridge boot
-            // The firmware copies the newest user settings block, with the RTC and touch
-            // calibration, here for titles that do not read it back over SPI.
-            put(0x480, &fmw[user_settings..user_settings + 0x70]);
+            // The firmware copies the newest user settings block (its CRC and update counter
+            // pick between the two copies), with the RTC and touch calibration, here for titles
+            // that do not read it back over SPI.
+            put(0x480, &settings);
         }
         let crc32 = tendy_core::crc32(&image);
         bus.install_cart(image);
@@ -284,6 +328,14 @@ impl Nds {
         bus.gpu_mut().set_pow_cnt1(0x820F);
 
         let mut cpu9 = Cpu::arm946e();
+        if high_vectors {
+            // GBATEK, *ARM CP15 Control Register* / *DS Memory Maps*: with an ARM9 BIOS image
+            // mapped, the direct boot leaves CP15's exception-vector bit (bit 13) set at
+            // `$FFFF0000`, as the real firmware does, so SWIs and IRQs vector into the image.
+            if let Some(cp15) = cpu9.cp15.as_mut() {
+                cp15.control |= 1 << 13;
+            }
+        }
         cpu9.r[15] = header.arm9().entry & !1;
         cpu9.set_thumb(header.arm9().entry & 1 != 0);
         let mut cpu7 = Cpu::new();
@@ -296,6 +348,7 @@ impl Nds {
             bus,
             cpu9,
             cpu7,
+            ds_files: ds::Files::new(),
             line: 0,
             line_cycles: 0,
             arm7_odd: 0,
@@ -625,7 +678,7 @@ impl Machine for Nds {
     fn reset(&mut self) {
         let image = self.bus.cart().image().to_vec();
         let key1 = self.key1.clone();
-        *self = Nds::new_with_key1(image, key1.as_ref())
+        *self = Nds::boot_with(image, self.ds_files.clone(), key1.as_ref())
             .expect("the machine was booted from this image");
     }
 

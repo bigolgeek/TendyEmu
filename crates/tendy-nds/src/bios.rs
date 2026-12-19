@@ -3,8 +3,8 @@
 //! two NDS-only entry points, and the rule that every SWI in GBATEK's NDS7/NDS9 tables is
 //! answered here (only unlisted numbers reach the halting default).
 //!
-//! A DS in this core has no BIOS ROM — the owner's images are only ever read in DSi mode — so what
-//! the hardware BIOS does for a title has to come from here:
+//! A DS in this core has no bundled BIOS ROM: owner-supplied images are optional, and by default
+//! no image is mapped, so what the hardware BIOS does for a title has to come from here:
 //!
 //! - **The IRQ entry** is real ARM code, generated, and read through the BIOS window of each CPU:
 //!   the IRQ vector (`ARM7 $00000018`, `ARM9 $FFFF0018`) branches to it at `$60`. It is the nine
@@ -509,7 +509,8 @@ fn table_call<T: Copy + Into<u32>>(cpu: &mut Cpu, table: &[T]) -> u32 {
 /// core follows the brief's reset state, Supervisor mode with `0xD3`, not system mode), then
 /// "loads the above return address into R14, and then jumps to that address by a \"BX R14\"
 /// opcode" (NDS7 `[27FFE34h]`, NDS9 `[27FFE24h]`). Those bytes and that vector are firmware
-/// state, and the DS core has no firmware ROM: titles boot straight from their entry point.
+/// state, and by default the DS core has no owner-supplied firmware image: titles boot straight
+/// from their entry point.
 /// Resetting the CPU here is what a program that invokes `SoftReset` expects from `PC = 0`.
 /// `CP15`/ITCM/DTCM state and the private stale-opcode cache are left as they were: no cache
 /// model exists.

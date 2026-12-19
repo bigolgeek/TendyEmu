@@ -5,8 +5,8 @@
 //! a 16 MiB window), the shared WRAM window at `$03000000` (whose two 16 KiB halves `WRAMCNT`
 //! hands to the CPUs), the ARM7's own 64 KiB at `$03800000`, their own 4 KiB I/O page at
 //! `$04000000`, palettes at `$05000000`, VRAM at `$06000000`, OAM at `$07000000`, and a BIOS window
-//! ($FFFF0000 on the ARM9, $00000000 on the ARM7) with no bytes in it yet — the BIOS is HLE and a
-//! later slice.
+//! ($FFFF0000 on the ARM9, $00000000 on the ARM7): the owner's image when one was supplied, the HLE
+//! stubs otherwise.
 //!
 //! **An address a map does not name reads zero and ignores writes.** That is what GBATEK says
 //! undefined I/O ports do, and it is the only answer that cannot fault: a game probing a register
@@ -29,6 +29,7 @@ use tendy_core::Buttons;
 use crate::cart::{self, Cart};
 use crate::debug_text::{self, DebugText};
 use crate::dma::{self, Dma};
+use crate::ds;
 use crate::dsi::{self, Dsi};
 use crate::gpu::{DISP_MMEM_FIFO, Gpu};
 use crate::ipc::{self, Ipc};
@@ -240,6 +241,11 @@ pub struct Bus {
     text: DebugText,
     cart: Cart,
     spi: Spi,
+    /// Owner-supplied DS-mode BIOS ROMs (`05-ds.md` §4.2): the ARM7's 16 KiB and the ARM9's 4 KiB
+    /// (or 32 KiB zero-padded). `None` keeps the HLE stub in that CPU's BIOS window; DSi mode
+    /// keeps its own images in `dsi`.
+    bios7: Option<Box<[u8]>>,
+    bios9: Option<Box<[u8]>>,
     rtc: Rtc,
     /// The sound unit: sixteen channels, the mixers and the two capture units.
     spu: Spu,
@@ -281,6 +287,23 @@ impl Bus {
         Bus::with_ram(MAIN_RAM_BYTES)
     }
 
+    /// A DS with the owner's DS-mode images: a supplied firmware backs the SPI flash and a
+    /// supplied BIOS is mapped in its CPU's window; any absent piece keeps its fallback.
+    pub fn new_ds(files: ds::Files) -> Bus {
+        let mut bus = Bus::new();
+        if let Some(firmware) = files.firmware {
+            bus.spi = Spi::with_firmware(firmware);
+        }
+        bus.bios7 = files.bios7.map(Vec::into_boxed_slice);
+        bus.bios9 = files.bios9.map(Vec::into_boxed_slice);
+        bus
+    }
+
+    /// True when an owner-supplied ARM9 BIOS is mapped (so the ARM9 keeps high vectors on).
+    pub(crate) fn has_bios9(&self) -> bool {
+        self.bios9.is_some()
+    }
+
     /// A DSi: 16 MiB of main RAM instead of 4, and the DSi's own register page in place of the
     /// nothing that answers `$04004000` on a DS.
     pub fn new_dsi(files: dsi::Files) -> Bus {
@@ -308,6 +331,8 @@ impl Bus {
             text: DebugText::new(),
             cart: Cart::empty(),
             spi: Spi::new(),
+            bios7: None,
+            bios9: None,
             rtc: Rtc::new(),
             spu: Spu::new(),
             buttons: Buttons::NONE,
@@ -749,8 +774,35 @@ impl Bus {
                         return Some(value);
                     }
                 }
-                // A DS has no BIOS image: its two windows answer with the HLE entry stubs.
+                // A DS answers its BIOS windows with the owner's image when one was supplied,
+                // else with the HLE entry stubs. GBATEK *DS Memory Maps*: `FFFF0000h` is the
+                // ARM9's 32 KiB window (the 4 KiB dump is zero-extended) and `00000000h` the
+                // ARM7's 16 KiB one.
                 if self.dsi.is_none() {
+                    if self.side == Side::Arm9
+                        && addr >= 0xFFFF_0000
+                        && let Some(image) = &self.bios9
+                    {
+                        let start = (addr - 0xFFFF_0000) as usize;
+                        let mut value = 0;
+                        for offset in 0..width as usize {
+                            let byte = image.get(start + offset).copied().unwrap_or(0);
+                            value |= u32::from(byte) << (8 * offset);
+                        }
+                        return Some(value);
+                    }
+                    if self.side == Side::Arm7
+                        && addr < ds::BIOS7_LEN as u32
+                        && let Some(image) = &self.bios7
+                    {
+                        let start = addr as usize;
+                        let mut value = 0;
+                        for offset in 0..width as usize {
+                            let byte = image.get(start + offset).copied().unwrap_or(0);
+                            value |= u32::from(byte) << (8 * offset);
+                        }
+                        return Some(value);
+                    }
                     return crate::bios::window(self.side, addr, width);
                 }
                 None
@@ -837,6 +889,12 @@ impl Bus {
                     {
                         return true;
                     }
+                } else if (self.side == Side::Arm9 && addr >= 0xFFFF_0000)
+                    || (self.side == Side::Arm7 && addr < ds::BIOS7_LEN as u32)
+                {
+                    // The DS BIOS windows are read-only too, whether the bytes are the owner's
+                    // image (GBATEK, *DS Memory Maps*) or the HLE stubs.
+                    return true;
                 }
                 false
             }
@@ -1714,10 +1772,17 @@ impl ArmBus for Bus {
         std::mem::take(&mut self.halt_request)
     }
 
-    /// A DS has no BIOS image, so its software interrupts are done in Rust ([`crate::bios`]). A
-    /// DSi has the owner's image mapped, so it takes the architectural SVC exception into it.
+    /// Software interrupts: done in Rust ([`crate::bios`]) on a side with no BIOS image. A DSi, or
+    /// either DS CPU given its own BIOS image, takes the architectural SVC exception into it.
     fn swi(&mut self, cpu: &mut tendy_arm::Cpu, comment: u32) -> u32 {
-        if self.dsi.is_some() {
+        // A DSi, or either DS CPU given its own BIOS image, takes the architectural SVC exception
+        // so the loaded BIOS's vector runs (GBATEK *DS Memory Maps*: ARM9 vectors at FFFF0000h,
+        // ARM7 at 00000000h). A side without an image keeps the HLE call.
+        let real_bios = match self.side {
+            Side::Arm9 => self.bios9.is_some(),
+            Side::Arm7 => self.bios7.is_some(),
+        };
+        if self.dsi.is_some() || real_bios {
             let return_address = cpu.r[15];
             cpu.enter_exception(
                 tendy_arm::cpu::MODE_SVC,
