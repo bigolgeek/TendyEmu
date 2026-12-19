@@ -1816,41 +1816,191 @@ mod tests {
 
     /// #262: the same state loaded twice into one machine runs the next 120 frames with no input
     /// to the same pictures (each a fold of the whole read-back frame) and ends in the same
-    /// bytes. The card is attached and left in the middle of a command, so the load has to put
-    /// back the card's command, position and address as well as its flash.
-    ///
-    /// Regression guard, not RED on base: the synthetic guest never touches EXI or GX through
-    /// MMIO, so the card command and the GX bookkeeping set up here are never read back by the
-    /// guest; this test also passes before the fix. The other three #262 tests are the RED
-    /// evidence for the leaked state.
+    /// bytes. A hand-assembled guest drives EXI channel 0 and the GX gather pipe through MMIO:
+    /// before the state boundary it selects the card in slot A, sends the first four bytes of a
+    /// ReadArray command (address 0x200, so the command is mid-flight with a non-zero address),
+    /// and triggers a BP EFB copy into XFB A; after the boundary it finishes the address, reads
+    /// the flash byte at 0x200 into MEM1 and triggers a second BP copy into XFB B. A load that
+    /// reset the card or dropped the XFB region table and counters therefore runs a different
+    /// guest and fails the checks after each load.
     #[test]
     fn a_state_loaded_twice_runs_the_same_120_frames() {
-        use gecko::flipper::exi::device::ExiDevice;
+        let lis = |rd: u32, imm: u16| 0x3C00_0000 | (rd << 21) | u32::from(imm);
+        let ori =
+            |rd: u32, rs: u32, imm: u16| 0x6000_0000 | (rs << 21) | (rd << 16) | u32::from(imm);
+        let stw = |rs: u32, ra: u32, d: u16| 0x9000_0000 | (rs << 21) | (ra << 16) | u32::from(d);
+        let sth = |rs: u32, ra: u32, d: u16| 0xB000_0000 | (rs << 21) | (ra << 16) | u32::from(d);
+        let lwz = |rd: u32, ra: u32, d: u16| 0x8000_0000 | (rd << 21) | (ra << 16) | u32::from(d);
+        let lhz = |rd: u32, ra: u32, d: u16| 0xA000_0000 | (rd << 21) | (ra << 16) | u32::from(d);
 
-        let mut machine = synthetic(&synth::boot_program(), &[]);
+        const XFB_A: u32 = 0x0010_0000;
+        const XFB_B: u32 = 0x0018_0000;
+        const SCRATCH: u32 = 0x8000_1000;
+
+        let mut program: Vec<u32> = Vec::new();
+        // VI TFBL = XFB A so the presentation path scans the region the guest copies into.
+        program.extend([
+            lis(5, 0xCC00),
+            ori(5, 5, 0x201C),
+            lis(4, 0x0010),
+            stw(4, 5, 0),
+        ]);
+        // PI and CP FIFO ring at 0x0100_0000, linked to the GX gather pipe, both directions on.
+        program.extend([
+            lis(3, 0xCC00),
+            ori(8, 0, 0),
+            lis(10, 0x0100),
+            lis(11, 0xCC00),
+            ori(11, 11, 0x3000),
+            stw(10, 11, 0x0C),
+            lis(4, 0x0100),
+            ori(4, 4, 0xFFE0),
+            stw(4, 11, 0x10),
+            stw(10, 11, 0x14),
+            sth(8, 3, 0x20),
+            ori(4, 0, 0x0100),
+            sth(4, 3, 0x22),
+            ori(4, 0, 0xFFE0),
+            sth(4, 3, 0x24),
+            ori(4, 0, 0x0100),
+            sth(4, 3, 0x26),
+            sth(8, 3, 0x30),
+            sth(8, 3, 0x32),
+            sth(8, 3, 0x34),
+            ori(4, 0, 0x0100),
+            sth(4, 3, 0x36),
+            sth(8, 3, 0x38),
+            ori(4, 0, 0x0100),
+            sth(4, 3, 0x3A),
+            ori(4, 0, 0x0011),
+            sth(4, 3, 0x02),
+        ]);
+        // EXI channel 0 (slot A), device slot 0 at 8 MHz: cs = 0b001, clk = 1 -> 0x90.
+        // DATA0 = 0x52 00 01 00: ReadArray, address 0x200, four of five address bytes sent.
+        program.extend([
+            lis(5, 0xCC00),
+            ori(5, 5, 0x6800),
+            ori(4, 0, 0x0090),
+            stw(4, 5, 0x00),
+            lis(4, 0x5200),
+            ori(4, 4, 0x0100),
+            stw(4, 5, 0x10),
+            ori(4, 0, 0x0035),
+            stw(4, 5, 0x0C),
+        ]);
+        // Trigger the first BP EFB copy (destination XFB A) through the gather pipe and a CP
+        // status read that pumps the FIFO into the GX.
+        program.extend([lis(7, 0xCC00), ori(7, 7, 0x8000), lis(9, 0x8020)]);
+        for i in 0..8 {
+            program.extend([lwz(4, 9, (i * 4) as u16), stw(4, 7, 0)]);
+        }
+        program.push(lhz(4, 3, 0));
+
+        let boundary = synth::ENTRY + 4 * program.len() as u32;
+
+        // After the boundary: finish the address byte, read one data byte at the card's
+        // address into MEM1, then trigger the second BP EFB copy (destination XFB B), and spin.
+        program.extend([
+            lis(5, 0xCC00),
+            ori(5, 5, 0x6800),
+            ori(4, 0, 0),
+            stw(4, 5, 0x10),
+            ori(4, 0, 0x0005),
+            stw(4, 5, 0x0C),
+            ori(4, 0, 0x0001),
+            stw(4, 5, 0x0C),
+            lwz(4, 5, 0x10),
+            lis(6, 0x8000),
+            stw(4, 6, 0x1000),
+        ]);
+        program.extend([
+            lis(3, 0xCC00),
+            lis(7, 0xCC00),
+            ori(7, 7, 0x8000),
+            lis(9, 0x8020),
+        ]);
+        for i in 0..8 {
+            program.extend([lwz(4, 9, (32 + i * 4) as u16), stw(4, 7, 0)]);
+        }
+        program.extend([lhz(4, 3, 0), 0x4800_0000]);
+
+        // One 32-byte gather burst per copy: BP 0x49 src, 0x4A 16x16 dims, 0x4B dst, 0x4D
+        // stride 640, 0x4E yscale 1.0, 0x52 copy-to-XFB trigger; the two bytes left over are NOPs.
+        let copy = |dst_base: u32| {
+            let dst = dst_base >> 5;
+            [
+                0x6149_0000,
+                0x0061_4A00,
+                0x3C0F_614B,
+                0x0000_0061 | (dst << 8),
+                0x4D00_0014,
+                0x614E_0001,
+                0x0061_5200,
+                0x4000_0000,
+            ]
+        };
+        let data: Vec<u32> = copy(XFB_A).into_iter().chain(copy(XFB_B)).collect();
+
+        let mut machine = synthetic(&program, &data);
+        // Format a card, put a known byte at flash address 0x200, and attach it.
         assert!(machine.load_memory_card(0, &[]).expect("first use formats"));
-        {
-            let card = machine
-                .core
-                .emu
-                .exi
-                .memcard_mut(0)
-                .expect("the card is attached");
-            card.on_select();
-            let mut command = [0x52u8, 0x00, 0x01];
-            for byte in &mut command {
-                card.transfer_byte(byte);
-            }
+        let mut image = machine.memory_card(0).expect("slot A holds a card");
+        image[0x200] = 0x42;
+        assert!(
+            machine
+                .load_memory_card(0, &image)
+                .expect("a formatted card loads")
+        );
+
+        let mut steps = 0;
+        while machine.core.emu.gekko.pc != boundary {
+            machine.core.emu.step();
+            steps += 1;
+            assert!(
+                steps <= 200,
+                "the guest did not reach the state boundary (pc {:#010X})",
+                machine.core.emu.gekko.pc
+            );
         }
-        for _ in 0..3 {
-            machine.run_frame();
-        }
+        assert!(
+            machine.core.emu.gx.xfb_regions.contains_key(&XFB_A),
+            "the guest's BP XFB copy did not reach the region table"
+        );
+        assert_eq!(
+            machine.core.emu.gx.xfb_copy_seq, 1,
+            "one XFB copy before the state boundary"
+        );
         let at = machine.save_state();
 
         let mut runs = Vec::new();
         for _ in 0..2 {
             machine.load_state(&at).expect("its own state loads");
+            assert!(
+                machine.core.emu.gx.xfb_regions.contains_key(&XFB_A),
+                "a load dropped the saved XFB region"
+            );
+            assert_eq!(
+                machine.core.emu.gx.xfb_copy_seq, 1,
+                "a load did not restore the XFB copy counter"
+            );
             let (frames, end) = run_and_save(&mut machine, 120);
+            assert_eq!(
+                machine.core.emu.mmio.phys_read_u32(SCRATCH & 0x3FFF_FFFF),
+                0x4200_0000,
+                "the loaded run did not continue the card read at address 0x200"
+            );
+            assert!(
+                machine.core.emu.gx.xfb_regions.contains_key(&XFB_A),
+                "the loaded run lost the saved XFB region"
+            );
+            assert!(
+                machine.core.emu.gx.xfb_regions.contains_key(&XFB_B),
+                "the loaded run lost the second XFB copy"
+            );
+            assert_eq!(
+                machine.core.emu.gx.xfb_copy_seq, 2,
+                "the loaded run did not count the second XFB copy"
+            );
             runs.push((frames, end));
         }
         assert_eq!(
