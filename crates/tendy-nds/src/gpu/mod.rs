@@ -43,6 +43,8 @@ use crate::bus::Side;
 
 /// `DISPCAPCNT`: the display capture's size, source, destination and blend factors.
 const DISPCAPCNT: usize = 0x064;
+/// `DISP_MMEM_FIFO`: Engine A's main-memory display FIFO, written a 32-bit word at a time.
+pub const DISP_MMEM_FIFO: usize = 0x068;
 /// `POWCNT1`: bit 0 the LCDs, bit 15 which screen Engine A draws to.
 const POWCNT1: usize = 0x304;
 /// `VRAMCNT_A`: nine registers, one per bank.
@@ -99,6 +101,15 @@ pub struct Gpu {
     pow_cnt1: u16,
     /// Set while a capture is walking down the frame.
     capturing: bool,
+    /// The main-memory display FIFO (`DISP_MMEM_FIFO`): a 16-pixel ring, two pixels per 32-bit
+    /// write, sampled eight pixels at a time for the line being drawn (melonDS's model of the
+    /// display side; GBATEK names the register, the 4-word DMA burst and the 256×192 bitmap).
+    disp_fifo: [u16; 16],
+    disp_fifo_write: u8,
+    disp_fifo_read: u8,
+    /// The 256 pixels the FIFO supplied to the current line, read by main-memory display and by
+    /// capture source B alike.
+    disp_fifo_line: [u16; WIDTH],
     /// The frame as the front end sees it: 256×384 RGBA, top screen then bottom.
     pixels: Box<[u8]>,
     /// The geometry engine, whose polygon list the rasterizer draws from.
@@ -126,6 +137,10 @@ impl Gpu {
             disp_cap_cnt: 0,
             pow_cnt1: 0,
             capturing: false,
+            disp_fifo: [0; 16],
+            disp_fifo_write: 0,
+            disp_fifo_read: 0,
+            disp_fifo_line: [0; WIDTH],
             pixels,
             three_d: ThreeD::new(),
             raster: Raster::new(),
@@ -142,6 +157,36 @@ impl Gpu {
     /// running. Lines past 191 are V-Blank and draw nothing.
     pub fn set_vcount(&mut self, line: u16) {
         self.vcount = line;
+    }
+
+    /// Pushes one 32-bit store to `DISP_MMEM_FIFO`: low halfword then high halfword, two pixels
+    /// into the FIFO ring. GBATEK, *DS Video Capture and Main Memory Display Mode*: the FIFO
+    /// takes "4 words (8 pixels) at a time, each pixel is a 15bit RGB value (the upper bit, bit15,
+    /// is unused)".
+    pub fn write_disp_fifo(&mut self, value: u32) {
+        let at = usize::from(self.disp_fifo_write);
+        self.disp_fifo[at] = value as u16;
+        self.disp_fifo[(at + 1) % self.disp_fifo.len()] = (value >> 16) as u16;
+        self.disp_fifo_write = ((at + 2) % self.disp_fifo.len()) as u8;
+    }
+
+    /// Samples eight pixels from the FIFO ring into the current line: one display step, paired
+    /// with one DMA request in `boot` (GBATEK: the FIFO delivers 4 words, 8 pixels).
+    pub fn sample_disp_fifo(&mut self, x: usize) {
+        debug_assert!(x + 8 <= WIDTH);
+        let len = self.disp_fifo.len();
+        let mut at = usize::from(self.disp_fifo_read);
+        for pixel in &mut self.disp_fifo_line[x..x + 8] {
+            *pixel = self.disp_fifo[at];
+            at = (at + 1) % len;
+        }
+        self.disp_fifo_read = at as u8;
+    }
+
+    /// The FIFO's read and write pointers restart at V-Blank, line 192.
+    pub fn reset_disp_fifo(&mut self) {
+        self.disp_fifo_read = 0;
+        self.disp_fifo_write = 0;
     }
 
     /// One CPU's `DISPSTAT`: the interrupt enables (bits 3 to 5) and the V-Counter match value
@@ -187,6 +232,7 @@ impl Gpu {
                 palette,
                 oam,
                 raster,
+                disp_fifo_line,
                 ..
             } = self;
             let mem = two_d::Mem {
@@ -196,6 +242,11 @@ impl Gpu {
                 oam: &oam[engine * 0x400..engine * 0x400 + 0x400],
                 three_d: if engine == 0 {
                     Some(raster.line(line))
+                } else {
+                    None
+                },
+                disp_fifo: if engine == 0 {
+                    Some(&disp_fifo_line[..])
                 } else {
                     None
                 },
@@ -209,87 +260,94 @@ impl Gpu {
         }
         if self.capturing {
             self.capture_line(line);
+            // GBATEK, *DS Video Capture*: "the capture enable/busy bit is then automatically
+            // cleared (in line 192, regardless of the capture size)".
+            if line + 1 == SCREEN_HEIGHT {
+                self.capturing = false;
+                self.disp_cap_cnt &= !(1 << 31);
+            }
         }
     }
 
-    /// Takes one line of a display capture into VRAM (`gpu.cpp` 371-457).
+    /// Takes one line of a display capture into VRAM (GBATEK, *DS Video Capture*).
     fn capture_line(&mut self, line: usize) {
-        // Width and height by the size field: 128×128, 256×64, 256×128 or 256×192.
+        // Width and height by the size field: 128×128, 256×64, 256×128 or 256×192. Smaller sizes
+        // "capture the upper-left portion of the screen", so both sources keep a 256-pixel screen
+        // stride while the destination packs `width` pixels a line.
         const SIZES: [u16; 8] = [128, 128, 256, 64, 256, 128, 256, 192];
         let size = ((self.disp_cap_cnt >> 19) & 0x6) as usize;
         let (width, height) = (u32::from(SIZES[size]), u32::from(SIZES[size + 1]));
+        if line as u32 >= height {
+            return;
+        }
 
         // The destination block and its offset inside the block, both in 32 KiB steps.
         let base = 0x0680_0000 + ((self.disp_cap_cnt & 0x0003_0000) >> 16) * 0x2_0000;
         let write_at = ((self.disp_cap_cnt & 0x000C_0000) >> 3) + line as u32 * width * 2;
-        let line_bytes = width * 2;
-        let writes_here = (line as u32) < height;
 
-        if writes_here {
-            match (self.disp_cap_cnt & 0x6000_0000) >> 29 {
-                // Source A: the finished 2D line of Engine A, or the 3D line when bit 24 asks
-                // for it.
-                0 => {
-                    let mut source = self.two_d[0].layers[0];
-                    if self.disp_cap_cnt & (1 << 24) != 0 {
-                        source.copy_from_slice(self.raster.line(line));
-                    }
-                    for (i, color) in source.iter().enumerate().take(width as usize) {
-                        let color = rgb6_to_rgb5(*color);
-                        let at = base + ((write_at + i as u32 * 2) & 0x1FFFF);
-                        self.vram.write8(at, color as u8, false);
-                        self.vram.write8(at + 1, (color >> 8) as u8, false);
-                    }
-                }
-                // Source B: a block of VRAM, copied over.
-                1 => {
-                    if self.disp_cap_cnt & (1 << 25) == 0 {
-                        let read_at =
-                            ((self.disp_cap_cnt & 0x0C00_0000) >> 11) + line as u32 * line_bytes;
-                        for i in 0..width {
-                            let color = self
-                                .vram
-                                .read16(base + ((read_at + i * 2) & 0x1FFFF), false);
-                            let at = base + ((write_at + i * 2) & 0x1FFFF);
-                            self.vram.write8(at, color as u8, false);
-                            self.vram.write8(at + 1, (color >> 8) as u8, false);
-                        }
-                    }
-                }
-                // Blended: source A mixed with VRAM by EVA/16 and EVB/16.
-                _ => {
-                    if self.disp_cap_cnt & (1 << 25) == 0 {
-                        let read_at =
-                            ((self.disp_cap_cnt & 0x0C00_0000) >> 11) + line as u32 * line_bytes;
-                        let eva = (self.disp_cap_cnt & 0x1F).min(16);
-                        let evb = ((self.disp_cap_cnt >> 8) & 0x1F).min(16);
-                        let source = self.two_d[0].layers[0];
-                        for (i, first) in source.iter().enumerate().take(width as usize) {
-                            let first = rgb6_to_rgb5(*first);
-                            let second = self
-                                .vram
-                                .read16(base + ((read_at + i as u32 * 2) & 0x1FFFF), false);
-                            let channel = |shift: u32| {
-                                ((((u32::from(first) >> shift) & 0x1F) * eva
-                                    + ((u32::from(second) >> shift) & 0x1F) * evb)
-                                    / 16)
-                                    .min(31) as u16
-                            };
-                            let color =
-                                0x8000 | (channel(10) << 10) | (channel(5) << 5) | channel(0);
-                            let at = base + ((write_at + i as u32 * 2) & 0x1FFFF);
-                            self.vram.write8(at, color as u8, false);
-                            self.vram.write8(at + 1, (color >> 8) as u8, false);
-                        }
-                    }
-                }
-            }
+        // VRAM source B: "VRAM Read Block ... is selected in DISPCNT Bits 18-19"; "In VRAM
+        // Display Mode, the VRAM Read Offset is ignored (zero)". Offsets are 32 KiB steps;
+        // rows come from the 256-pixel screen line.
+        let disp_cnt = self.two_d[0].disp_cnt();
+        let read_base = 0x0680_0000 + ((disp_cnt >> 18) & 0x3) * 0x2_0000;
+        let read_offset = if (disp_cnt >> 16) & 0x3 == 2 {
+            0
+        } else {
+            (self.disp_cap_cnt & 0x0C00_0000) >> 11
+        };
+        let read_at = read_offset + line as u32 * WIDTH as u32 * 2;
+
+        // Source A: the graphics screen's finished line (bit 24 = 0) or the 3D screen's own
+        // line (bit 24 = 1), the same selection for source-only and blended captures.
+        let mut source_a = [0u32; WIDTH];
+        if self.disp_cap_cnt & (1 << 24) != 0 {
+            source_a.copy_from_slice(self.raster.line(line));
+        } else {
+            source_a.copy_from_slice(&self.two_d[0].layers[0]);
         }
+        // Source B: VRAM, or the main-memory display FIFO when bit 25 is set.
+        let use_fifo = self.disp_cap_cnt & (1 << 25) != 0;
 
-        // The busy bit clears after the capture's last line, as NooDS does (`gpu.cpp` 455).
-        if line as u32 + 1 == height {
-            self.capturing = false;
-            self.disp_cap_cnt &= !(1 << 31);
+        for i in 0..width {
+            let at = base + ((write_at + i * 2) & 0x1FFFF);
+            let color = match (self.disp_cap_cnt & 0x6000_0000) >> 29 {
+                // Source A.
+                0 => rgb6_to_rgb5(source_a[i as usize]),
+                // Source B.
+                1 => {
+                    if use_fifo {
+                        self.disp_fifo_line[i as usize]
+                    } else {
+                        self.vram
+                            .read16(read_base + ((read_at + i * 2) & 0x1FFFF), false)
+                    }
+                }
+                // Blended: Dest_Intensity = ((SrcA_Intensity*SrcA_Alpha*EVA) +
+                // (SrcB_Intensity*SrcB_Alpha*EVB)) / 16, with each source's bit 15 as its
+                // alpha; Dest_Alpha = (SrcA_Alpha AND EVA>0) OR (SrcB_Alpha AND EVB>0).
+                _ => {
+                    let first = rgb6_to_rgb5(source_a[i as usize]);
+                    let second = if use_fifo {
+                        self.disp_fifo_line[i as usize]
+                    } else {
+                        self.vram
+                            .read16(read_base + ((read_at + i * 2) & 0x1FFFF), false)
+                    };
+                    let eva = (self.disp_cap_cnt & 0x1F).min(16);
+                    let evb = ((self.disp_cap_cnt >> 8) & 0x1F).min(16);
+                    let a_alpha = u32::from(first >> 15) & 1;
+                    let b_alpha = u32::from(second >> 15) & 1;
+                    let channel = |shift: u32| {
+                        let a = u32::from((first >> shift) & 0x1F);
+                        let b = u32::from((second >> shift) & 0x1F);
+                        ((a * a_alpha * eva + b * b_alpha * evb) / 16).min(31) as u16
+                    };
+                    let alpha = u16::from((a_alpha != 0 && eva > 0) || (b_alpha != 0 && evb > 0));
+                    (alpha << 15) | (channel(10) << 10) | (channel(5) << 5) | channel(0)
+                }
+            };
+            self.vram.write8(at, color as u8, false);
+            self.vram.write8(at + 1, (color >> 8) as u8, false);
         }
     }
 
@@ -619,6 +677,11 @@ impl Gpu {
         }
         self.three_d.state(out);
         self.raster.state(out);
+        for pixel in &self.disp_fifo {
+            out.extend_from_slice(&pixel.to_le_bytes());
+        }
+        out.push(self.disp_fifo_write);
+        out.push(self.disp_fifo_read);
     }
 
     /// Reads back [`Gpu::state`] and hands back how many bytes it used.
@@ -649,6 +712,13 @@ impl Gpu {
         }
         at = self.three_d.load_state(bytes, at)?;
         at += self.raster.load_state(&bytes[at..])?;
+        for pixel in &mut self.disp_fifo {
+            *pixel = u16::from_le_bytes(bytes[at..at + 2].try_into().ok()?);
+            at += 2;
+        }
+        self.disp_fifo_write = bytes[at];
+        self.disp_fifo_read = bytes[at + 1];
+        at += 2;
         Some(at)
     }
 
@@ -664,6 +734,8 @@ impl Gpu {
             + 2 * TwoD::state_len()
             + ThreeD::state_len()
             + Raster::state_len()
+            + 16 * 2
+            + 2
     }
 
     /// True when the machine should poll the geometry engine: a write, swap or state load may

@@ -52,6 +52,8 @@ pub struct Mem<'a> {
     pub oam: &'a [u8],
     /// Engine A's line of 3D pixels, 18-bit colour with bit 26 set, when the 3D layer is on.
     pub three_d: Option<&'a [u32]>,
+    /// Engine A's 256 pixels from the display FIFO, for main-memory display (mode 3).
+    pub disp_fifo: Option<&'a [u16]>,
 }
 
 impl Mem<'_> {
@@ -373,7 +375,9 @@ impl TwoD {
             }
         }
 
-        // The display mode decides what reaches the screen line.
+        // The display mode decides what reaches the screen line. GBATEK, *DS Display Modes*:
+        // VRAM display and main memory display replace the 2D/3D picture with the bitmap and
+        // ignore the effects; master brightness still applies to them.
         match (self.disp_cnt >> 16) & 0x3 {
             0 => {
                 // Display off: the DS shows white, not black.
@@ -388,19 +392,30 @@ impl TwoD {
             }
             2 => {
                 // VRAM display: a 15-bit bitmap read out of the LCDC window.
-                let base =
-                    0x0680_0000 + ((self.disp_cnt >> 1) & 0x6_0000) + (line * WIDTH * 2) as u32;
+                let base = 0x0680_0000
+                    + ((self.disp_cnt >> 18) & 0x3) * 0x2_0000
+                    + (line * WIDTH * 2) as u32;
                 for i in 0..WIDTH {
                     let pixel = u32::from(mem.read16(base + (i * 2) as u32));
                     self.framebuffer[line * WIDTH + i] = rgb5_to_rgb6(pixel);
                 }
             }
             _ => {
-                // Main memory display is the display FIFO, which nothing in reach of S5 uses.
+                // Main memory display: the line the FIFO delivered, in 15-bit colour.
+                if let Some(fifo) = mem.disp_fifo {
+                    for i in 0..WIDTH {
+                        self.framebuffer[line * WIDTH + i] = rgb5_to_rgb6(u32::from(fifo[i]));
+                    }
+                }
             }
         }
 
-        // Master brightness, in 18-bit colour, last of all.
+        self.apply_master_brightness(line);
+    }
+
+    /// Master brightness, in 18-bit colour, last of all: it still applies in VRAM display and
+    /// main memory display (GBATEK, *DS Display Modes*).
+    fn apply_master_brightness(&mut self, line: usize) {
         let factor = u32::from(self.master_bright & 0x1F).min(16);
         let mode = (self.master_bright >> 14) & 0x3;
         if factor != 0 && mode != 0 {

@@ -30,7 +30,7 @@ use crate::cart::{self, Cart};
 use crate::debug_text::{self, DebugText};
 use crate::dma::{self, Dma};
 use crate::dsi::{self, Dsi};
-use crate::gpu::Gpu;
+use crate::gpu::{DISP_MMEM_FIFO, Gpu};
 use crate::ipc::{self, Ipc};
 use crate::irq;
 use crate::math::Math;
@@ -897,6 +897,11 @@ impl Bus {
                 }
             }
             (rtc::RTC, 1) if self.side == Side::Arm7 => self.rtc.write(value as u8),
+            // GBATEK, *DS Video Capture and Main Memory Display Mode*: main memory display feeds
+            // "DISP_MMEM_FIFO (4 words = 8 pixels at once, 32bit data width)" on the ARM9.
+            (DISP_MMEM_FIFO, 4) if self.side == Side::Arm9 => {
+                self.gpu.write_disp_fifo(value);
+            }
             _ => return false,
         }
         true

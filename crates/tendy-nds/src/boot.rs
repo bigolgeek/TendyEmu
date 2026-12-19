@@ -66,7 +66,7 @@ const STATE_MODE_DS: u8 = 0;
 /// loaded into, so a DS state cannot half-land in a DSi and the other way round.
 const STATE_MODE_DSI: u8 = 1;
 /// The second byte is this layout's version. The blocks are the spec's order; later slices append.
-pub const STATE_VERSION: u8 = 9;
+pub const STATE_VERSION: u8 = 10;
 /// One CPU's registers, zero-padded to the spec's block size.
 const CPU_BLOCK_LEN: usize = 1_024;
 /// The two TCM arrays, instruction then data.
@@ -413,14 +413,22 @@ impl Nds {
         }
         self.bus.gpu_mut().set_vcount(self.line as u16);
         if ended < VISIBLE_LINES {
+            // Main-memory display feeds DISP_MMEM_FIFO in 4-word (8-pixel) DMA requests, every
+            // eight pixels of the line (GBATEK, *DS Video Capture and Main Memory Display Mode*).
+            for chunk in 0..(SCREEN_WIDTH as usize / 8) {
+                self.bus.trigger_dma(Side::Arm9, 4);
+                self.bus.gpu_mut().sample_disp_fifo(chunk * 8);
+            }
             self.bus.gpu_mut().draw_line(ended as usize);
             for side in Side::BOTH {
                 self.bus.trigger_dma(side, 2);
             }
         }
         if self.line == VISIBLE_LINES {
-            // V-Blank: the geometry engine's finished frame takes over from the last one.
+            // V-Blank: the geometry engine's finished frame takes over from the last one, and
+            // the display FIFO's pointers restart.
             self.bus.gpu_mut().swap_3d();
+            self.bus.gpu_mut().reset_disp_fifo();
         }
         // Each CPU's display interrupts are its own: a request reaches a CPU's IF only when that
         // CPU's DISPSTAT enables it — bit 3 V-Blank, bit 4 H-Blank, bit 5 V-Counter match

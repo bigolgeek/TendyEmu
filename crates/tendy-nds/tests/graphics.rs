@@ -9,16 +9,21 @@
 
 mod common;
 
-use common::{SPIN, image};
+use common::{ArmAsm, SCRATCH, SPIN, image};
 use tendy_arm::Bus as _;
 use tendy_core::Machine;
 use tendy_nds::boot::STATE_LEN;
 use tendy_nds::bus::Side;
-use tendy_nds::{Bus, Nds};
+use tendy_nds::{Bus, Nds, dma};
 
 const DISPCNT_A: u32 = 0x0400_0000;
 const BG0CNT_A: u32 = 0x0400_0008;
+const BG1CNT_A: u32 = 0x0400_000A;
 const DISPCAPCNT: u32 = 0x0400_0064;
+const DISP_MMEM_FIFO: u32 = 0x0400_0068;
+const DMA0: u32 = 0x0400_00B0;
+/// A main-memory bitmap for the display FIFO, outside the test programs' segment.
+const FIFO_DATA: u32 = 0x0204_0000;
 const POWCNT1: u32 = 0x0400_0304;
 const DISPCNT_B: u32 = 0x0400_1000;
 const BG0CNT_B: u32 = 0x0400_1008;
@@ -372,6 +377,207 @@ fn objects_draw_the_size_their_shape_and_size_fields_name() {
             "shape {shape} size {size}: nothing {h} pixels down from the top edge"
         );
     }
+}
+
+/// A 15-bit colour as the frame's RGBA pixels after the 5-to-6-bit expansion and the final
+/// 6-to-8-bit shift.
+fn displayed(color: u16) -> [u8; 4] {
+    let channel = |shift: u32| ((u32::from(color) >> shift) & 0x1F) as u8 * 8;
+    [channel(0), channel(5), channel(10), 0xFF]
+}
+
+/// One FIFO bitmap pixel at `(line, x)`: 15-bit, distinct enough that a shifted or swapped line
+/// cannot match.
+fn fifo_color(pixel: usize) -> u16 {
+    let p = pixel as u32;
+    (((p * 7) & 0x1F) | (((p * 3) & 0x1F) << 5) | (((p * 5) & 0x1F) << 10)) as u16
+}
+
+/// Fills main RAM with a whole 256×192 FIFO bitmap and starts ARM9 DMA0 in Main Memory Display
+/// mode: 4 words (8 pixels) per request, 32-bit units, fixed destination.
+fn arm_fifo_dma(bus: &mut Bus) {
+    for i in 0..(256 * 192 / 2) as u32 {
+        let low = fifo_color((i * 2) as usize);
+        let high = fifo_color((i * 2 + 1) as usize);
+        bus.write32(FIFO_DATA + i * 4, u32::from(low) | u32::from(high) << 16);
+    }
+    bus.write32(DMA0, FIFO_DATA);
+    bus.write32(DMA0 + 4, DISP_MMEM_FIFO);
+    bus.write32(
+        DMA0 + 8,
+        dma::ENABLE
+            | (4 << dma::MODE_SHIFT)
+            | dma::REPEAT
+            | dma::WORD_UNITS
+            | (2 << dma::DEST_SHIFT)
+            | 4,
+    );
+}
+
+/// GBATEK, *DS Video Capture and Main Memory Display Mode*: `DISP_MMEM_FIFO` receives a
+/// 256×192 15-bit bitmap by DMA, four words (eight pixels) at a time, and
+/// `DISPCNT` bits 16-17 = 3 displays it on Screen A.
+#[test]
+fn main_memory_display_shows_the_fifo_bitmap() {
+    let mut machine = Nds::new(image(&[SPIN], &[SPIN])).unwrap();
+    {
+        let bus = machine.bus();
+        bus.set_side(Side::Arm9);
+        bus.write32(DISPCNT_A, 3 << 16); // main memory display, Engine A
+        bus.write16(POWCNT1, SCREENS_ON_A_TOP);
+        arm_fifo_dma(bus);
+    }
+    machine.run_frame();
+
+    let frame = machine.frame();
+    for (line, x) in [(0, 0), (0, 8), (0, 255), (1, 0), (95, 123), (191, 255)] {
+        let at = (line * 256 + x) * 4;
+        assert_eq!(
+            &frame.rgba[at..at + 4],
+            &displayed(fifo_color(line * 256 + x)),
+            "line {line} pixel {x} comes from the FIFO at its own position"
+        );
+    }
+}
+
+/// GBATEK, *DS Video Capture*: source B with bit 25 set is the main-memory display FIFO; source B
+/// alone copies its 15-bit pixels straight into the capture destination.
+#[test]
+fn capture_source_b_copies_the_main_memory_fifo() {
+    const SOURCE_B_FIFO: u32 = (1 << 31) | (1 << 29) | (1 << 25) | (3 << 20);
+    let mut machine = Nds::new(image(&[SPIN], &[SPIN])).unwrap();
+    {
+        let bus = machine.bus();
+        bus.set_side(Side::Arm9);
+        bus.write32(DISPCNT_A, 1 << 16); // graphics display, Engine A; source A unused
+        bus.write16(POWCNT1, SCREENS_ON_A_TOP);
+        bus.write8(VRAMCNT_A, 0x80); // bank A to the LCDC window, the capture destination
+        bus.write32(DISPCAPCNT, SOURCE_B_FIFO);
+        arm_fifo_dma(bus);
+    }
+    machine.run_frame();
+
+    let bus = machine.bus();
+    bus.set_side(Side::Arm9);
+    for (line, x) in [(0, 0), (0, 255), (5, 3), (191, 255)] {
+        let at = LCDC + (line * 256 + x) as u32 * 2;
+        assert_eq!(
+            bus.read16(at),
+            fifo_color(line * 256 + x),
+            "line {line} pixel {x} is the FIFO's 15-bit pixel"
+        );
+    }
+    assert_eq!(bus.read32(DISPCAPCNT) & (1 << 31), 0, "busy clears");
+}
+
+/// Engine A's BG1 red tile map, with BG0 carrying a white 3D triangle; pixel (200, 48) is outside
+/// the triangle, so Engine A's 2D composite is red there while the raw 3D line is transparent.
+fn paint_bg1_red_with_3d_triangle(machine: &mut Nds) {
+    let bus = machine.bus();
+    bus.set_side(Side::Arm9);
+    bus.write8(VRAMCNT_B, 0x81); // bank B to Engine A's backgrounds
+    bus.write32(TILES_A, 0x1111_1111); // tile 0 row 0 is palette index 1
+    bus.write16(BG1CNT_A, 1 << 8); // BG1's map sits 2 KiB in
+    bus.write16(MAP_A + 0x800, 0);
+    bus.write16(PALETTE_A + 2, RED);
+    bus.write32(
+        DISPCNT_A,
+        (1 << 24) | (1 << 16) | (1 << 8) | (1 << 9) | (1 << 3),
+    ); // graphics, char base 1, BG0 3D, BG1 text
+
+    geometry(bus, 0x10, &[0]); // MTX_MODE: projection
+    geometry(bus, 0x16, &WIDE);
+    geometry(bus, 0x20, &[0x7FFF]); // white
+    geometry(bus, 0x29, &[0x001F_00C0]); // opaque both faces
+    geometry(bus, 0x40, &[0]); // BEGIN_VTXS: triangles
+    for (x, y) in [(-0x800, 0x1000), (0x7F0, 0x1000), (-0x800, -0x800)] {
+        let low = (x as u32) & 0xFFFF | ((y as u32) & 0xFFFF) << 16;
+        geometry(bus, 0x23, &[low, 0]); // VTX_16: x, y, z
+    }
+    geometry(bus, 0x50, &[0]); // SWAP_BUFFERS
+    bus.write16(POWCNT1, SCREENS_ON_A_TOP);
+}
+
+/// GBATEK, *DS Video Capture*: for blended capture, bit 24 chooses source A (0 = the graphics
+/// screen composite, 1 = the 3D screen), bits 29-30 = 2 select A+B, EVA/EVB are 5-bit factors and
+/// each source's alpha is its bit 15.
+#[test]
+fn blended_capture_honours_bit_24_for_source_a() {
+    // Source B is the FIFO: opaque green (bit 15 set), filled into the 16-pixel ring before the
+    // frame starts, so it repeats unchanged across the line.
+    const B_GREEN: u32 = 0x83E0;
+    for (bit24, expected) in [(0u32, 0x81EFu16), (1u32, 0x81E0u16)] {
+        let mut machine = Nds::new(image(&[SPIN], &[SPIN])).unwrap();
+        {
+            let bus = machine.bus();
+            bus.set_side(Side::Arm9);
+            paint_bg1_red_with_3d_triangle(&mut machine);
+            let bus = machine.bus();
+            bus.set_side(Side::Arm9);
+            bus.write8(VRAMCNT_A, 0x80); // capture destination
+            for _ in 0..8 {
+                bus.write32(DISP_MMEM_FIFO, B_GREEN); // 16 pixels
+            }
+            let capture =
+                (1 << 31) | (bit24 << 24) | (1 << 25) | (3 << 20) | (2 << 29) | (8 << 8) | 8;
+            bus.write32(DISPCAPCNT, capture);
+        }
+        machine.run_frame();
+
+        let bus = machine.bus();
+        bus.set_side(Side::Arm9);
+        let at = LCDC + (48 * 256 + 200) * 2;
+        assert_eq!(
+            bus.read16(at),
+            expected,
+            "bit 24 = {bit24} picks {} for source A",
+            if bit24 == 0 { "2D" } else { "3D" }
+        );
+    }
+}
+
+/// GBATEK, *DS Video Capture*: "the capture enable/busy bit is then automatically cleared (in
+/// line 192, regardless of the capture size)". A 256×64 capture stops writing after line 63,
+/// while a polling program sees the busy bit clear only when VCOUNT reaches 192.
+#[test]
+fn capture_busy_bit_clears_in_line_192_whatever_the_size() {
+    let mut asm = ArmAsm::new();
+    asm.ldr_lit(1, DISPCAPCNT);
+    asm.mov(2, 1);
+    asm.mov_lsl(2, 2, 31); // bit 31: capture enable/busy
+    asm.ldr_lit(3, SCRATCH);
+    asm.label("poll");
+    asm.ldr(0, 1, 0);
+    asm.tst_reg(0, 2);
+    asm.beq("cleared");
+    asm.b("poll");
+    asm.label("cleared");
+    asm.ldr_lit(4, 0x0400_0004); // DISPSTAT low half, VCOUNT high half
+    asm.ldr(0, 4, 0);
+    asm.str(0, 3, 0);
+    asm.label("done");
+    asm.b("done");
+    let arm9 = asm.finish();
+
+    let mut machine = Nds::new(image(&arm9, &[SPIN])).unwrap();
+    paint_engine_a(&mut machine, RED);
+    {
+        let bus = machine.bus();
+        bus.set_side(Side::Arm9);
+        bus.write16(POWCNT1, SCREENS_ON_A_TOP);
+        bus.write8(VRAMCNT_A, 0x80);
+        bus.write32(DISPCAPCNT, (1 << 31) | (1 << 20)); // 256×64, source A, block 0
+    }
+    machine.run_frame();
+
+    let seen = machine.main_ram()[0x1000..0x1004].to_vec();
+    let seen = u32::from_le_bytes(seen.try_into().unwrap());
+    assert_eq!(seen >> 16, 192, "busy cleared when VCOUNT reached 192");
+
+    let bus = machine.bus();
+    bus.set_side(Side::Arm9);
+    assert_eq!(bus.read16(LCDC), 0x801F, "line 0 was captured");
+    assert_eq!(bus.read16(LCDC + 64 * 256 * 2), 0, "line 64 was not");
 }
 
 #[test]
