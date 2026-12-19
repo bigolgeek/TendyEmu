@@ -2838,6 +2838,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "tendy-jit"
+version = "0.3.0"
+
+[[package]]
 name = "tendy-n64"
 version = "0.3.0"
 dependencies = [

@@ -1,0 +1,1 @@
+GameCube: a clean-room in-tree JIT back end (`crates/tendy-jit`) replaces the licence-unclear third-party recompiler crates behind the off-by-default `gc-jit` feature; x86-64 integer lowering, callback memory access and dependency invalidation work, with fastmem and floating point still to come.
