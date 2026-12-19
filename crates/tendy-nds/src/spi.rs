@@ -40,8 +40,10 @@
 //! (power good); the other registers read back what a title wrote, masked to the documented bits.
 //! Register 2 bit 0 gates the microphone amplifier (GBATEK: off after power-up) and register 3
 //! bits 0-1 select its gain; those two are modelled on channel 6. The other control bits are
-//! stored for read-back only — no effect on backlight or power yet. The DS-Lite's register 4 is
-//! not modelled separately because the core does not distinguish a DS-Lite board.
+//! stored for read-back only — no effect on sound, backlight or power yet. The DS-Lite's
+//! register 4 is not modelled separately because the core does not distinguish a DS-Lite board.
+//! The touch controller is modelled in 12-bit single-ended framing only; its 8-bit conversion
+//! mode and other framing sequences are not modelled.
 //!
 //! The microphone's channel (6) returns silence (000h) while the amplifier is disabled. When
 //! enabled it returns `set_microphone`'s 0-255 level scaled by the gain setting, in the top eight
@@ -318,8 +320,9 @@ impl Spi {
     /// Channel 6 (AUX, wired to the microphone in the NDS). GBATEK's PMIC register 2 bit 0 is the
     /// microphone amplifier enable, and the amplifier is switched off after power-up; disabled,
     /// the channel reads silence (000h). Register 3 bits 0-1 select gain 20, 40, 80 or 160.
-    /// GBATEK gives no unit for those four numbers, so the documented assumption here is relative
-    /// x1/x2/x4/x8 applied to the 0-255 fed level, with 255 full scale and saturation at 255.
+    /// GBATEK gives no unit for those four numbers; they are conventionally dB steps, so the
+    /// documented assumption here is a relative x1/x2/x4/x8 stand-in applied to the 0-255 fed
+    /// level, with 255 full scale and saturation at 255.
     fn microphone_reading(&self) -> u16 {
         if self.pmic[2] & 0x01 == 0 {
             return 0;
@@ -377,8 +380,8 @@ impl Spi {
     }
 
     /// The state block's bytes: `write_count`, `address`, `command`, `spi_data` and `spi_cnt`.
-    /// Outside it: the firmware image, the PMIC registers 0-3, the touch X/Y pair and the `touched`
-    /// flag, and the microphone level.
+    /// Outside it: the firmware image, `flash_status` (the write-enable latch), the PMIC registers
+    /// 0-3, the touch X/Y pair and the `touched` flag, and the microphone level.
     pub fn state(&self) -> [u8; 12] {
         let mut out = [0u8; 12];
         out[0..4].copy_from_slice(&self.write_count.to_le_bytes());
