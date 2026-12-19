@@ -18,8 +18,12 @@
 //!
 //! - the protection unit is not enforced: no region lookup, no access faults, no cacheability or
 //!   write-bufferability effects — its registers only round-trip;
-//! - caches are not modelled: the `C7` cache maintenance commands are accepted and ignored, and the
-//!   cache lockdown values are stored but constrain nothing;
+//! - caches are not modelled: the `C7` cache maintenance commands are accepted and ignored, the
+//!   cache lockdown values are stored but constrain nothing, and the control register's cache
+//!   enable and cache-replacement bits (bits 2, 12, 14) only round-trip;
+//! - the control register's PU enable (bit 0), endianness (bit 7) and pre-ARMv5 mode (bit 15)
+//!   also only round-trip; the bits that change behaviour are exception vectors (bit 13, see
+//!   `high_vectors`) and the TCM enable/load-mode bits 16-19;
 //! - FCSE is absent on the NDS, so `C13,C0,0` reads zero and ignores writes (GBATEK, *ARM CP15
 //!   Misc*: "The NDS doesn't have a FCSE (the FCSE register is read-only, always zero)");
 //! - `C15` test/debug registers, `C0,C0,8` and other unknown register numbers read zero and ignore
@@ -49,8 +53,11 @@ pub const ITCM_BYTES: usize = 32 * 1024;
 /// The physical size of the data TCM.
 pub const DTCM_BYTES: usize = 16 * 1024;
 
-/// Control-register bits the NDS ARM9 lets software write (GBATEK, `C1,C0,0`): the MPU enable, the
-/// D-cache enable, big-endian, and the two TCM enable/load-mode pairs at bits 16-19.
+/// Control-register bits the NDS ARM9 lets software write (GBATEK, `C1,C0,0`: "On NDS ARM9, bit
+/// 0,2,7,12..19 are R/W"): bit 0 PU enable, bit 2 data/unified cache enable, bit 7 endian, bits
+/// 12-15 instruction cache enable / exception vectors / cache replacement / pre-ARMv5 mode, and
+/// bits 16-19 the two TCM enable/load-mode pairs. Only bit 13 and bits 16-19 change behaviour
+/// here; the rest are stored and read back only.
 const CONTROL_WRITABLE: u32 = (1 << 0) | (1 << 2) | (1 << 7) | (0xFF << 12);
 /// Bits 3-6 are always one on this core.
 const CONTROL_ALWAYS: u32 = 0x78;
