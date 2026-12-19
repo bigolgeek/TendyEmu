@@ -188,8 +188,9 @@ fn split_snapshot(bytes: &[u8]) -> (Option<Picture>, &[u8]) {
     )
 }
 
-/// A stored snapshot that cannot be rebuilt: a page's CRC-32 does not match, or the delta does not
-/// describe a snapshot the length of the one after it.
+/// A stored snapshot that cannot be rebuilt: a delta's header or run body fails its CRC-32 or
+/// bounds checks, or the delta does not describe a snapshot the length of the one after it.
+/// `CorruptPage` keeps its old name for the corrupt-delta case (the format used to be page-based).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RingError {
     CorruptPage,
@@ -258,7 +259,10 @@ impl Entry {
             if end > total {
                 return Err(RingError::CorruptPage);
             }
-            let data = body.get(at..at + len).ok_or(RingError::CorruptPage)?;
+            let data = body
+                .get(at..)
+                .and_then(|rest| rest.get(..len))
+                .ok_or(RingError::CorruptPage)?;
             older[cursor..end].copy_from_slice(data);
             cursor = end;
             at += len;
@@ -305,7 +309,9 @@ fn write_varint(body: &mut Vec<u8>, mut value: usize) {
 /// cost nothing.
 fn run_diff(older: &[u8], newer: &[u8]) -> Vec<u8> {
     debug_assert_eq!(older.len(), newer.len());
-    let mut body = Vec::new();
+    debug_assert!(older.len() <= u32::MAX as usize);
+    let mut diff = Vec::with_capacity(DELTA_HEADER);
+    diff.extend_from_slice(&[0u8; DELTA_HEADER]);
     let mut i = 0usize;
     while i < older.len() {
         let start = i;
@@ -322,18 +328,17 @@ fn run_diff(older: &[u8], newer: &[u8]) -> Vec<u8> {
         }
         let literal = &older[lit_start..i];
         if skip < 15 && literal.len() < 15 {
-            body.push(((skip as u8) << 4) | literal.len() as u8);
+            diff.push(((skip as u8) << 4) | literal.len() as u8);
         } else {
-            body.push(RUN_ESCAPE);
-            write_varint(&mut body, skip);
-            write_varint(&mut body, literal.len());
+            diff.push(RUN_ESCAPE);
+            write_varint(&mut diff, skip);
+            write_varint(&mut diff, literal.len());
         }
-        body.extend_from_slice(literal);
+        diff.extend_from_slice(literal);
     }
-    let mut diff = Vec::with_capacity(DELTA_HEADER + body.len());
-    diff.extend_from_slice(&(older.len() as u32).to_le_bytes());
-    diff.extend_from_slice(&crc32(&body).to_le_bytes());
-    diff.extend_from_slice(&body);
+    let sum = crc32(&diff[DELTA_HEADER..]);
+    diff[..4].copy_from_slice(&(older.len() as u32).to_le_bytes());
+    diff[4..8].copy_from_slice(&sum.to_le_bytes());
     diff
 }
 
@@ -436,10 +441,10 @@ impl Ring {
     /// The cheapest exact form that turns `newer` back into `older`.
     ///
     /// A difference only pays when both snapshots are the same length (a save chip detected
-    /// mid-run changes the payload's shape) and when it is smaller than the bytes it describes;
-    /// otherwise the older frame is kept whole.
+    /// mid-run changes the payload's shape), the length fits the `u32` header, and the difference
+    /// is smaller than the bytes it describes; otherwise the older frame is kept whole.
     fn entry_for(&self, older: &[u8], newer: &[u8]) -> Entry {
-        if self.delta && older.len() == newer.len() {
+        if self.delta && older.len() == newer.len() && older.len() <= u32::MAX as usize {
             let diff = run_diff(older, newer);
             if diff.len() < older.len() {
                 return Entry::Runs(diff);
@@ -450,7 +455,7 @@ impl Ring {
 
     /// The newest snapshot, taken off the ring; `None` when it is empty.
     ///
-    /// A stored page that does not check out refuses the step: the ring forgets the timeline rather
+    /// A stored delta that does not check out refuses the step: the ring forgets the timeline rather
     /// than hand back a snapshot that is not the one that was taken.
     pub fn pop(&mut self) -> Result<Option<Vec<u8>>, RingError> {
         let Some(newest) = self.head.take() else {
@@ -1000,8 +1005,8 @@ mod tests {
 
     #[test]
     fn a_difference_is_taken_only_when_it_is_smaller() {
-        // Two frames that differ in every byte: the diff carries the same bytes plus a header per
-        // page, so the ring must store the frame whole.
+        // Two frames that differ in every byte: the diff carries the same bytes plus a run header,
+        // so the ring must store the frame whole.
         let mut ring = Ring::new(10, 1 << 20);
         ring.set_delta(true);
         ring.push(vec![0u8; 100]);
@@ -1015,7 +1020,7 @@ mod tests {
     fn a_chain_with_keyframes_round_trips_byte_identically() {
         let mut ring = Ring::new(100, 1 << 20);
         ring.keyframe = 3;
-        // A snapshot per frame with a few changed pages.
+        // A snapshot per frame with a few changed bytes.
         let mut seed = 0xA11CE;
         let base = noise(&mut seed, 1_024);
         let frames: Vec<Vec<u8>> = (0..10u8)
@@ -1056,7 +1061,7 @@ mod tests {
     }
 
     #[test]
-    fn a_corrupt_page_forgets_the_timeline_instead_of_rewinding_it() {
+    fn a_corrupt_delta_forgets_the_timeline_instead_of_rewinding_it() {
         let mut ring = Ring::new(10, 1 << 20);
         let older = vec![0u8; 512];
         let mut newer = older.clone();
@@ -1078,7 +1083,9 @@ mod tests {
     fn a_scattered_change_costs_about_its_bytes_not_a_page_each() {
         // The 3D state changes a few bytes every 24-byte vertex and every 31-byte polygon. Under
         // the old 256-byte page diff every page changed, so the diff was larger than the frame.
-        // A run delta pays one header byte per contiguous change plus the bytes themselves.
+        // Here each edit is a separate 4-byte run (escape + 1-byte skip varint + 1-byte literal
+        // varint + the byte; the first, at offset 0 with skip 0, is a 2-byte nibble run): 43 runs,
+        // 170-byte body, 178-byte diff including the 8-byte header.
         let older = vec![0u8; 1_024];
         let mut newer = older.clone();
         for at in (0..newer.len()).step_by(24) {
@@ -1088,12 +1095,64 @@ mod tests {
         ring.set_delta(true);
         ring.push(older.clone());
         ring.push(newer.clone());
-        assert!(
-            ring.bytes() < 1_024 + 256,
+        assert_eq!(
+            ring.bytes(),
+            1_024 + 178,
             "43 single-byte edits cost {} bytes of ring memory, not a page each",
             ring.bytes() - 1_024
         );
         assert_eq!(ring.pop(), Ok(Some(newer)));
         assert_eq!(ring.pop(), Ok(Some(older)));
+    }
+
+    #[test]
+    fn run_diff_escapes_at_the_nibble_and_varint_boundaries() {
+        // skip 14 takes the nibble tag, skip 15 escapes; same for a literal of 14 vs 15.
+        let run = |skip: usize, literal: usize| -> usize {
+            let len = skip + literal + 1;
+            let mut older = vec![0u8; len];
+            for byte in &mut older[skip..skip + literal] {
+                *byte = 0xAA;
+            }
+            let newer = vec![0u8; len];
+            let diff = run_diff(&older, &newer);
+            assert_eq!(Entry::Runs(diff.clone()).into_snapshot(&newer), Ok(older));
+            diff.len() - DELTA_HEADER
+        };
+        assert_eq!(run(14, 1), 2, "nibble tag plus one literal byte");
+        assert_eq!(
+            run(15, 1),
+            1 + 1 + 1 + 1,
+            "escape plus two varints plus byte"
+        );
+        assert_eq!(run(0, 14), 15, "nibble tag plus 14 literal bytes");
+        assert_eq!(
+            run(0, 15),
+            1 + 1 + 1 + 15,
+            "escape plus two varints plus bytes"
+        );
+        assert_eq!(run(14, 14), 1 + 14, "largest nibble run");
+        for (skip, literal) in [
+            (0, 127),
+            (0, 128),
+            (0, 16_383),
+            (0, 16_384),
+            (127, 1),
+            (128, 1),
+            (16_383, 1),
+            (16_384, 1),
+        ] {
+            let body = run(skip, literal);
+            let varint = |n: usize| match n {
+                0..128 => 1,
+                128..16_384 => 2,
+                _ => 3,
+            };
+            assert_eq!(
+                body,
+                1 + varint(skip) + varint(literal) + literal,
+                "skip {skip}, literal {literal}"
+            );
+        }
     }
 }
