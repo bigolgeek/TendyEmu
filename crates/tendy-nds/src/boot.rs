@@ -369,9 +369,11 @@ impl Nds {
         // The ARM7 runs the same wall clock at half the rate. The odd half is carried to the next
         // instruction rather than dropped, so over any mix the ARM7 gets exactly half the ARM9's
         // cycles (GBATEK, *DS Timers*: both timers count at the ARM7's 33.513982 MHz). Its
-        // instructions are whole steps of one to three cycles, so the couple of cycles a step
-        // overruns the clock by are debited from the next step rather than run again (a halt
-        // drops any debt left, below).
+        // instructions are whole steps (usually 1-3 cycles; more for block transfers and interrupt
+        // entry), so any cycles a step overruns the clock by are debited from the next steps
+        // rather than run again. Both odd carries (`arm7_odd` and `Bus::half_odd`) persist across
+        // scanlines, frames and the even 64-cycle HALT_SLICE; only reset and state load zero them.
+        // The ARM7's credit is a signed debt, not an odd bit: a halt also clears it (below).
         self.bus.set_side(Side::Arm7);
         let total = arm9 + self.arm7_odd;
         self.arm7_odd = total & 1;
