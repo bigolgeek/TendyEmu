@@ -332,10 +332,15 @@ const SNAPSHOTS_PER_SEC: f64 = 10.0;
 const BYTE_BUDGET: usize = 128 * 1024 * 1024;
 
 /// Bytes a delta costs the ring: the eight-byte header (snapshot length and body CRC) plus one
-/// header byte per run of up to 14 unchanged and 14 changed bytes, or three bytes (escape plus
-/// two LEB128 lengths) for longer runs, and the changed bytes themselves; capped at a whole
-/// snapshot (`app/tendyemu/src/rewind.rs`, `run_diff`/`Entry::Runs`).
+/// header byte per run of up to 14 unchanged and 14 changed bytes, or for longer runs an escape
+/// byte plus two LEB128 varints (`1 + varint(skip) + varint(literal)` bytes: 3 while both lengths
+/// are under 128, one more per 7 bits of each length), and the changed bytes themselves; capped at
+/// a whole snapshot (`app/tendyemu/src/rewind.rs`, `run_diff`/`Entry::Runs`).
 fn delta_bytes(previous: &[u8], next: &[u8]) -> usize {
+    // The ring refuses unequal-length deltas and stores the snapshot whole instead.
+    if previous.len() != next.len() {
+        return next.len();
+    }
     let varint = |mut n: usize| -> usize {
         let mut bytes = 1;
         while n >= 128 {
