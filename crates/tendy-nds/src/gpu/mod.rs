@@ -169,6 +169,11 @@ impl Gpu {
         &self.pixels
     }
 
+    /// Sets `POWCNT1` to the value the boot path leaves after power-on.
+    pub fn set_pow_cnt1(&mut self, value: u16) {
+        self.pow_cnt1 = value;
+    }
+
     /// The raster reaches `line`: the engines draw it, then a capture takes a copy if one is
     /// running. Lines past 191 are V-Blank and draw nothing.
     pub fn set_vcount(&mut self, line: u16) {

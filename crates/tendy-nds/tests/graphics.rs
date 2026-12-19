@@ -216,6 +216,31 @@ fn engine_b_draws_the_other_screen_and_powcnt1_swaps_them() {
     );
 }
 
+#[test]
+fn direct_boot_powers_the_lcds_and_engines_as_the_firmware_leaves_them() {
+    let mut machine = Nds::new(image(&[SPIN], &[SPIN])).unwrap();
+    let bus = machine.bus();
+    bus.set_side(Side::Arm9);
+    // GBATEK, *DS Video*: `POWCNT1` bit 0 both LCDs, bit 1 2D Engine A, bit 2 3D rendering,
+    // bit 3 3D geometry, bit 9 2D Engine B, bit 15 Engine A on the upper screen. Direct boot
+    // stands in for the firmware, which leaves all of those enabled (`0x820F`); titles
+    // read-modify-write the register preserving them.
+    assert_eq!(
+        bus.read16(POWCNT1),
+        0x820F,
+        "direct boot leaves the LCDs and engines powered, Engine A on top"
+    );
+
+    paint_engine_a(&mut machine, RED);
+    machine.run_frame();
+    let frame = machine.frame();
+    assert_eq!(
+        &frame.rgba[0..4],
+        &pixel(0x3E, 0, 0),
+        "the frame composes without the title writing POWCNT1"
+    );
+}
+
 /// Engine B has no main-memory display FIFO, and `DISPCNT` bits 16-17 = 3 is reserved on it; its
 /// row must not keep the previous frame's pixels.
 #[test]
