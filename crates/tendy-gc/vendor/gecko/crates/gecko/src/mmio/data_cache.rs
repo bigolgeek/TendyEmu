@@ -3,15 +3,18 @@ use super::{
     CODE_LINE_BYTES, CODE_LINE_MASK, CODE_LINE_SHIFT, FASTMEM_PAGE_BYTES, FASTMEM_PAGE_SHIFT,
     Memory, Mmio, PHYS_MASK,
 };
-use crate::system::SystemId;
+use crate::system::{SystemId, WII};
 
 pub(crate) const LINE_BYTES: usize = CODE_LINE_BYTES as usize;
 const WAYS: usize = 8;
 const SETS: usize = 128;
 const READY_FLAGS: usize = ready_index(PHYS_MASK) + 1;
 
-pub(crate) fn is_cached_ram(phys: u32) -> bool {
-    phys <= RAM_END || (MEM2_BASE..=MEM2_END).contains(&phys)
+// TendyEmu spike edit: MEM2 is cached RAM only on Wii, where `mem2` is
+// populated; a GameCube instruction-cache fetch from 0x1000_0000..=0x13FF_FFFF
+// must read as unmapped instead of indexing an empty cache bank.
+pub(crate) fn is_cached_ram<const SYSTEM: SystemId>(phys: u32) -> bool {
+    phys <= RAM_END || (SYSTEM == WII && (MEM2_BASE..=MEM2_END).contains(&phys))
 }
 
 const fn ready_index(phys: u32) -> usize {
@@ -181,7 +184,7 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
             return host;
         };
 
-        if !is_cached_ram(phys) {
+        if !is_cached_ram::<SYSTEM>(phys) {
             return host;
         }
 
@@ -286,7 +289,7 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
     }
 
     pub(crate) fn maintain_data_cache(&mut self, phys: u32, writeback: bool, invalidate: bool) {
-        if is_cached_ram(phys) && self.data_cache.is_some() {
+        if is_cached_ram::<SYSTEM>(phys) && self.data_cache.is_some() {
             self.maintain_data_line(phys & CODE_LINE_MASK, writeback, invalidate);
         }
 

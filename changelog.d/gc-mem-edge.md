@@ -1,0 +1,1 @@
+GameCube: a load or store that starts inside main memory and crosses its end no longer reads or writes past the emulator's memory buffer. The bytes that fall inside RAM keep their addresses, and bytes past the end read as zero and are ignored on write.
