@@ -312,12 +312,7 @@ impl Rtc {
                 // The per-minute edge mode counts from the minute it is enabled; enabling it
                 // mid-minute must not fire at once. Data is shifted LSB first, so bit 7 ends
                 // the byte.
-                if bit == 7
-                    && matches!(
-                        self.status2 & INT1_MODE,
-                        INT1_EDGE | INT1_EDGE_ALT
-                    )
-                {
+                if bit == 7 && matches!(self.status2 & INT1_MODE, INT1_EDGE | INT1_EDGE_ALT) {
                     self.last_minute = Some(self.effective_time().div_euclid(60));
                 }
             }

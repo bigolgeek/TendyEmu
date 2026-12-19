@@ -501,7 +501,11 @@ fn an_rtc_alarm_reaches_the_arm7s_serial_interrupt_only_when_rcnt_is_armed() {
     // Alarm 1: Fridays only, 13:45 (compare enable bit 7 plus the field, GBATEK).
     rtc_write(&mut bus, 0x62, &[0x04]); // INT1 = alarm 1
     rtc_write(&mut bus, 0x68, &[0x85, 0xD3, 0xC5]);
-    assert_eq!(rtc_read(&mut bus, 0x61) & 0x10, 0, "Thursday does not match");
+    assert_eq!(
+        rtc_read(&mut bus, 0x61) & 0x10,
+        0,
+        "Thursday does not match"
+    );
     assert_eq!(bus.read32(IF) & SERIAL, 0);
 
     // A matching Friday sets the RTC flag, but RCNT is still zero: no CPU request.
@@ -514,7 +518,11 @@ fn an_rtc_alarm_reaches_the_arm7s_serial_interrupt_only_when_rcnt_is_armed() {
     // RCNT general-purpose mode with SI interrupt enabled, SI input (GBATEK: RCNT=8144h sets
     // the same modes; it does not generate an IRQ merely by being enabled).
     bus.write16(RCNT, 0x8100);
-    assert_eq!(bus.read16(RCNT) & 0x0004, 0x0004, "SI is high after the read cleared the flag");
+    assert_eq!(
+        bus.read16(RCNT) & 0x0004,
+        0x0004,
+        "SI is high after the read cleared the flag"
+    );
     assert_eq!(bus.read32(IF) & SERIAL, 0);
     // Next Friday's matching minute pulls /INT low; the SI falling edge raises bit 7.
     bus.rtc_mut().set_time(1_709_214_307 + 8 * 86_400); // Friday 2024-03-08 13:45:07

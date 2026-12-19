@@ -705,7 +705,11 @@ mod tests {
         // Channel 6 is silent while the PMIC microphone amplifier is off (GBATEK: off after
         // power-up); enabling register 2 bit 0 at gain 20 returns the fed level.
         spi.set_microphone(200);
-        assert_eq!(tsc_reading(&mut spi, 6), 0x000, "amplifier off after power-up");
+        assert_eq!(
+            tsc_reading(&mut spi, 6),
+            0x000,
+            "amplifier off after power-up"
+        );
         assert_eq!(power_seq(&mut spi, &[0x02, 0x01]), [0, 0]);
         for level in [0u8, 1, 128, 200, 255, 0] {
             spi.set_microphone(level);

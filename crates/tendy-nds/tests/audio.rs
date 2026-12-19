@@ -261,7 +261,11 @@ fn the_microphone_level_reaches_the_codecs_sixth_channel() {
     // the reading is silence until a title enables it at gain 20 (register 3 bits 0-1 = 0).
     let mut nds = machine();
     nds.set_microphone(200);
-    assert_eq!(microphone_sample(&mut nds), 0, "amplifier off after power-up");
+    assert_eq!(
+        microphone_sample(&mut nds),
+        0,
+        "amplifier off after power-up"
+    );
     pmic_write(&mut nds, 0x02, 0x01);
 
     // Device 2, then the channel-6 command and two clocks.
@@ -316,7 +320,11 @@ fn every_cpu_transfer_returns_the_last_microphone_sample() {
     // the PMIC microphone amplifier is off after power-up (register 2 bit 0), so enable it first.
     let mut nds = machine();
     nds.set_microphone(200);
-    assert_eq!(microphone_sample(&mut nds), 0, "amplifier off after power-up");
+    assert_eq!(
+        microphone_sample(&mut nds),
+        0,
+        "amplifier off after power-up"
+    );
     pmic_write(&mut nds, 0x02, 0x01); // amplifier enable, gain 20
     for level in [0u8, 1, 0x40, 200, 0xFF, 0x80, 0] {
         nds.set_microphone(level);
