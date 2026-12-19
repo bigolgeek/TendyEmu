@@ -729,27 +729,29 @@ impl Bus {
                 // ARM9's 32 KiB window (the 4 KiB dump is zero-extended) and `00000000h` the
                 // ARM7's 16 KiB one.
                 if self.dsi.is_none() {
-                    if self.side == Side::Arm9 && addr >= 0xFFFF_0000 {
-                        if let Some(image) = &self.bios9 {
-                            let start = (addr - 0xFFFF_0000) as usize;
-                            let mut value = 0;
-                            for offset in 0..width as usize {
-                                let byte = image.get(start + offset).copied().unwrap_or(0);
-                                value |= u32::from(byte) << (8 * offset);
-                            }
-                            return Some(value);
+                    if self.side == Side::Arm9
+                        && addr >= 0xFFFF_0000
+                        && let Some(image) = &self.bios9
+                    {
+                        let start = (addr - 0xFFFF_0000) as usize;
+                        let mut value = 0;
+                        for offset in 0..width as usize {
+                            let byte = image.get(start + offset).copied().unwrap_or(0);
+                            value |= u32::from(byte) << (8 * offset);
                         }
+                        return Some(value);
                     }
-                    if self.side == Side::Arm7 && addr < ds::BIOS7_LEN as u32 {
-                        if let Some(image) = &self.bios7 {
-                            let start = addr as usize;
-                            let mut value = 0;
-                            for offset in 0..width as usize {
-                                let byte = image.get(start + offset).copied().unwrap_or(0);
-                                value |= u32::from(byte) << (8 * offset);
-                            }
-                            return Some(value);
+                    if self.side == Side::Arm7
+                        && addr < ds::BIOS7_LEN as u32
+                        && let Some(image) = &self.bios7
+                    {
+                        let start = addr as usize;
+                        let mut value = 0;
+                        for offset in 0..width as usize {
+                            let byte = image.get(start + offset).copied().unwrap_or(0);
+                            value |= u32::from(byte) << (8 * offset);
                         }
+                        return Some(value);
                     }
                     return crate::bios::window(self.side, addr, width);
                 }

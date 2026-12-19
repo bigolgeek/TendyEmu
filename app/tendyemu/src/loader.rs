@@ -92,6 +92,13 @@ pub struct Sources<'a> {
     /// The `[ds] mode` setting: `dsi` boots the cartridge on the DSi's hardware, which needs the
     /// user's own BIOS7i, BIOS9i and NAND image (`05-ds.md` §4.2, §9.3).
     pub ds_mode: bool,
+    /// The optional `[ds] firmware` file: a 256 KiB flash image backing the SPI firmware device.
+    /// Empty or `None` falls back to the generated firmware; a named file wins over the drop-in.
+    pub ds_firmware: Option<&'a Path>,
+    /// The optional `[ds] bios7` file: a 16 KiB ARM7 BIOS image mapped at `$00000000`.
+    pub ds_bios7: Option<&'a Path>,
+    /// The optional `[ds] bios9` file: a 4 KiB or 32 KiB ARM9 BIOS image mapped at `$FFFF0000`.
+    pub ds_bios9: Option<&'a Path>,
     /// The one-based NSF song to start with (#117); `0` is the file's own starting song.
     pub nsf_song: u8,
 }
@@ -127,6 +134,11 @@ const PM_BIOS_SETTING: &str = "set \"BIOS\" in Main menu > Emulation";
 /// Where the DSi's own files go: `<root>/ds/`, beside the game folder, because no drawer row names
 /// them (`05-ds.md` §9.3).
 const DSI_FILES_SETTING: &str = "drop your own BIOS7i and BIOS9i files in the ds folder";
+/// Where the optional DS-mode files go and how a refusal points at them (`05-ds.md` §4.2).
+const DS_FIRMWARE_SETTING: &str =
+    "drop firmware.bin in the ds folder, or set [ds] firmware in config.toml";
+const DS_BIOS7_SETTING: &str = "drop bios7.bin in the ds folder, or set [ds] bios7 in config.toml";
+const DS_BIOS9_SETTING: &str = "drop bios9.bin in the ds folder, or set [ds] bios9 in config.toml";
 
 /// The whole line a 64DD disk open without its IPL ROM ends with (`01-addons.md` §4.2), which is
 /// why it carries its own `refused:` rather than a setting suffix.
@@ -973,13 +985,20 @@ fn refused(why: String) -> String {
 
 /// The DS machine, in DS mode or — when `[ds] mode = "dsi"` — as a DSi.
 ///
+/// DS mode takes the optional `[ds] firmware`, `bios7` and `bios9` files, or the drop-ins
+/// `firmware.bin`, `bios7.bin` and `bios9.bin` under `<root>/ds/` (`05-ds.md` §4.2). Each is
+/// validated on its own; an omitted one leaves the generated firmware or the HLE BIOS for that
+/// piece, so a DS cartridge still starts with no files at all. A named setting wins over the
+/// drop-in and, if missing, is refused by path and fix instead of silently falling back.
+///
 /// DSi mode runs the cartridge on the DSi's hardware, which needs the user's own BIOS7i, BIOS9i
 /// and NAND image (`05-ds.md` §4.2, §9.3); none is ever bundled, and a missing one is the spec's
 /// one line. The NAND supplies the console ID and key, the filesystem is read-only and the
 /// image is the block device behind the SD/MMC controller.
 fn nds(rom: Vec<u8>, sources: &Sources<'_>) -> Result<tendy_nds::Nds, String> {
     if !sources.ds_mode {
-        return tendy_nds::Nds::new(rom).map_err(refused);
+        let files = ds_files(sources)?;
+        return tendy_nds::Nds::new_ds(rom, files).map_err(refused);
     }
     let paths = sources
         .paths
@@ -1007,6 +1026,70 @@ fn nds(rom: Vec<u8>, sources: &Sources<'_>) -> Result<tendy_nds::Nds, String> {
         .map_err(|why| refused(why.to_string()))?
         .with_nand(read_nand(&nand)?);
     tendy_nds::Nds::new_dsi(rom, files).map_err(refused)
+}
+
+/// The optional DS-mode files (`05-ds.md` §4.2): each `[ds]` setting names a file, else the
+/// `ds/` drop-in is used when it exists, else that piece keeps its generated/HLE fallback.
+/// Every refusal names the file, what it was and the fix; none is ever bundled.
+fn ds_files(sources: &Sources<'_>) -> Result<tendy_nds::DsFiles, String> {
+    let dir = sources.paths.map(|paths| paths.system_dir(SystemKind::Nds));
+    let pick = |setting: Option<&Path>, drop_in: &str| -> Option<PathBuf> {
+        setting
+            .filter(|path| !path.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .or_else(|| {
+                dir.as_ref()
+                    .map(|dir| dir.join(drop_in))
+                    .filter(|path| path.is_file())
+            })
+    };
+    let read = |path: &Path, what: &str, fix: &str| -> Result<Vec<u8>, String> {
+        std::fs::read(path).map_err(|why| {
+            refused(format!(
+                "cannot read the DS {what} {}: {why} — {fix}",
+                path.display()
+            ))
+        })
+    };
+    let mut files = tendy_nds::DsFiles::new();
+    if let Some(path) = pick(sources.ds_firmware, crate::firmware::DS_FIRMWARE) {
+        let bytes = read(&path, "firmware", DS_FIRMWARE_SETTING)?;
+        files = files
+            .with_firmware(bytes)
+            .map_err(|why| refused(ds_size_error(&path, why)))?;
+    }
+    if let Some(path) = pick(sources.ds_bios7, crate::firmware::DS_BIOS7) {
+        let bytes = read(&path, "ARM7 BIOS", DS_BIOS7_SETTING)?;
+        files = files
+            .with_bios7(bytes)
+            .map_err(|why| refused(ds_size_error(&path, why)))?;
+    }
+    if let Some(path) = pick(sources.ds_bios9, crate::firmware::DS_BIOS9) {
+        let bytes = read(&path, "ARM9 BIOS", DS_BIOS9_SETTING)?;
+        files = files
+            .with_bios9(bytes)
+            .map_err(|why| refused(ds_size_error(&path, why)))?;
+    }
+    Ok(files)
+}
+
+/// A core [`tendy_nds::ds::FileError`] with the file's name and the setting that fixes it in front.
+fn ds_size_error(path: &Path, why: tendy_nds::ds::FileError) -> String {
+    use tendy_nds::ds::{BIOS7_LEN, BIOS9_LEN, BIOS9_PADDED_LEN, FIRMWARE_LEN, FileError};
+    match why {
+        FileError::Firmware(found) => format!(
+            "the DS firmware {} is {found} bytes; it must be {FIRMWARE_LEN} — {DS_FIRMWARE_SETTING}",
+            path.display()
+        ),
+        FileError::Bios7(found) => format!(
+            "the DS ARM7 BIOS {} is {found} bytes; it must be {BIOS7_LEN} — {DS_BIOS7_SETTING}",
+            path.display()
+        ),
+        FileError::Bios9(found) => format!(
+            "the DS ARM9 BIOS {} is {found} bytes; it must be {BIOS9_LEN} or {BIOS9_PADDED_LEN} — {DS_BIOS9_SETTING}",
+            path.display()
+        ),
+    }
 }
 
 /// The Pokémon Mini's BIOS: the file the `[pm] bios` row names, or the bundled FreeBIOS. The
@@ -1717,6 +1800,202 @@ mod tests {
             nds.is_dsi(),
             "the `[ds] mode = dsi` setting reached the core"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A synthetic 256 KiB DS firmware: header[020h] points the user settings at `settings_at`,
+    /// the two 256-byte copies there are filled `first`/`second`, and header[026h] is `part5`.
+    fn ds_firmware(settings_at: usize, first: u8, second: u8, part5: [u8; 2]) -> Vec<u8> {
+        let mut fw = vec![0u8; tendy_nds::ds::FIRMWARE_LEN];
+        fw[0x20..0x22].copy_from_slice(&((settings_at / 8) as u16).to_le_bytes());
+        fw[0x26..0x28].copy_from_slice(&part5);
+        fw[settings_at..settings_at + 0x100].fill(first);
+        fw[settings_at + 0x100..settings_at + 0x200].fill(second);
+        fw
+    }
+
+    fn shared(nds: &tendy_nds::Nds, offset: usize, len: usize) -> &[u8] {
+        let at = 0x3FF800 + offset;
+        &nds.main_ram()[at..at + len]
+    }
+
+    #[test]
+    fn ds_mode_drop_ins_feed_the_shared_area_and_missing_ones_keep_the_fallback() {
+        let dir = scratch("ds-drop-ins");
+        let paths = crate::paths::Paths::new(dir.clone());
+        let (entry, detected) = tendy_detect::open("game.nds", nds_image()).expect("a DS cart");
+
+        // No files: the generated firmware still feeds the shared area.
+        let built = build_with(
+            &entry,
+            &detected,
+            Sources {
+                paths: Some(&paths),
+                ..Sources::default()
+            },
+        )
+        .expect("a DS cartridge boots with no optional files");
+        let nds = built
+            .machine
+            .as_any()
+            .downcast_ref::<tendy_nds::Nds>()
+            .expect("DS mode builds an Nds");
+        assert!(!nds.is_dsi());
+        assert_eq!(
+            u32::from_le_bytes(shared(nds, 0x068, 4).try_into().unwrap()),
+            0x1_FE00,
+            "no firmware file keeps the generated image's settings pointer"
+        );
+
+        // Drop-ins in <root>/ds/ are picked up when the settings name nothing.
+        let ds = paths.system_dir(SystemKind::Nds);
+        std::fs::create_dir_all(&ds).unwrap();
+        std::fs::write(
+            ds.join(crate::firmware::DS_FIRMWARE),
+            ds_firmware(0x30_000, 0xAB, 0xCD, [0x34, 0x12]),
+        )
+        .unwrap();
+        std::fs::write(
+            ds.join(crate::firmware::DS_BIOS7),
+            vec![0x11u8; tendy_nds::ds::BIOS7_LEN],
+        )
+        .unwrap();
+        std::fs::write(
+            ds.join(crate::firmware::DS_BIOS9),
+            vec![0x22u8; tendy_nds::ds::BIOS9_LEN],
+        )
+        .unwrap();
+        let built = build_with(
+            &entry,
+            &detected,
+            Sources {
+                paths: Some(&paths),
+                ..Sources::default()
+            },
+        )
+        .expect("the DS drop-ins are accepted");
+        let nds = built
+            .machine
+            .as_any()
+            .downcast_ref::<tendy_nds::Nds>()
+            .unwrap();
+        assert!(!nds.is_dsi());
+        assert_eq!(
+            u32::from_le_bytes(shared(nds, 0x068, 4).try_into().unwrap()),
+            0x30_000,
+            "$068 is the drop-in firmware's header[020h] * 8"
+        );
+        assert_eq!(
+            shared(nds, 0x074, 2),
+            [0x34, 0x12],
+            "$074 is the drop-in firmware's header[026h]"
+        );
+        assert!(
+            shared(nds, 0x480, 0x70).iter().all(|byte| *byte == 0xCD),
+            "neither synthetic copy has a valid CRC, so the second copy is selected"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_named_ds_setting_wins_over_the_drop_in_and_a_missing_one_is_refused() {
+        let dir = scratch("ds-settings");
+        let paths = crate::paths::Paths::new(dir.clone());
+        let (entry, detected) = tendy_detect::open("game.nds", nds_image()).expect("a DS cart");
+        let ds = paths.system_dir(SystemKind::Nds);
+        std::fs::create_dir_all(&ds).unwrap();
+        std::fs::write(
+            ds.join(crate::firmware::DS_FIRMWARE),
+            ds_firmware(0x30_000, 0xAB, 0xCD, [0x34, 0x12]),
+        )
+        .unwrap();
+
+        // A named file outside ds/ wins and its pointer is the one in the shared area.
+        let named = dir.join("chosen-fw.bin");
+        std::fs::write(&named, ds_firmware(0x20_000, 0xAB, 0xCD, [0x56, 0x78])).unwrap();
+        let built = build_with(
+            &entry,
+            &detected,
+            Sources {
+                paths: Some(&paths),
+                ds_firmware: Some(&named),
+                ..Sources::default()
+            },
+        )
+        .expect("a named firmware file is read");
+        let nds = built
+            .machine
+            .as_any()
+            .downcast_ref::<tendy_nds::Nds>()
+            .unwrap();
+        assert_eq!(
+            u32::from_le_bytes(shared(nds, 0x068, 4).try_into().unwrap()),
+            0x20_000
+        );
+        assert_eq!(shared(nds, 0x074, 2), [0x56, 0x78]);
+
+        // A named file that is not there is refused by name and fix, not replaced by the drop-in.
+        let missing = dir.join("no-such-fw.bin");
+        let why = build_with(
+            &entry,
+            &detected,
+            Sources {
+                paths: Some(&paths),
+                ds_firmware: Some(&missing),
+                ..Sources::default()
+            },
+        )
+        .err()
+        .expect("a missing named firmware is refused");
+        assert!(why.starts_with("refused: "), "{why}");
+        assert!(why.contains("cannot read the DS firmware"), "{why}");
+        assert!(why.contains("no-such-fw.bin"), "{why}");
+        assert!(why.contains("[ds] firmware"), "{why}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ds_file_size_errors_name_the_file_and_how_to_fix_it() {
+        let dir = scratch("ds-sizes");
+        let paths = crate::paths::Paths::new(dir.clone());
+        let (entry, detected) = tendy_detect::open("game.nds", nds_image()).expect("a DS cart");
+        let ds = paths.system_dir(SystemKind::Nds);
+        std::fs::create_dir_all(&ds).unwrap();
+        let build = || {
+            build_with(
+                &entry,
+                &detected,
+                Sources {
+                    paths: Some(&paths),
+                    ..Sources::default()
+                },
+            )
+            .err()
+            .expect("a wrong-sized drop-in is refused")
+        };
+
+        std::fs::write(ds.join(crate::firmware::DS_FIRMWARE), vec![0u8; 100]).unwrap();
+        let why = build();
+        assert!(why.contains("firmware.bin"), "{why}");
+        assert!(why.contains("100 bytes"), "{why}");
+        assert!(why.contains("262144"), "{why}");
+        assert!(why.contains("[ds] firmware"), "{why}");
+        std::fs::remove_file(ds.join(crate::firmware::DS_FIRMWARE)).unwrap();
+
+        std::fs::write(ds.join(crate::firmware::DS_BIOS7), vec![0u8; 100]).unwrap();
+        let why = build();
+        assert!(why.contains("bios7.bin"), "{why}");
+        assert!(why.contains("100 bytes"), "{why}");
+        assert!(why.contains("16384"), "{why}");
+        assert!(why.contains("[ds] bios7"), "{why}");
+        std::fs::remove_file(ds.join(crate::firmware::DS_BIOS7)).unwrap();
+
+        std::fs::write(ds.join(crate::firmware::DS_BIOS9), vec![0u8; 100]).unwrap();
+        let why = build();
+        assert!(why.contains("bios9.bin"), "{why}");
+        assert!(why.contains("100 bytes"), "{why}");
+        assert!(why.contains("4096 or 32768"), "{why}");
+        assert!(why.contains("[ds] bios9"), "{why}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

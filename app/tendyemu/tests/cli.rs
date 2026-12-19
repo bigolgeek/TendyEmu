@@ -100,6 +100,9 @@ fn help_lists_every_flag_including_headless() {
         "--any-frame",
         // #101: the flags this wave started reading.
         "--boot-rom",
+        "--ds-firmware",
+        "--ds-bios7",
+        "--ds-bios9",
         "--cgb",
         "--sgb",
         "--link",
@@ -239,6 +242,9 @@ fn the_flags_this_wave_added_parse_and_a_bad_value_names_its_flag() {
         (&["--screenshot", "shot.png"][..], "--screenshot"),
         (&["--write-config"][..], "--write-config"),
         (&["--boot-rom", "no-such-file.bin"][..], "--boot-rom"),
+        (&["--ds-firmware", "no-such-file.bin"][..], "--ds-firmware"),
+        (&["--ds-bios7", "no-such-file.bin"][..], "--ds-bios7"),
+        (&["--ds-bios9", "no-such-file.bin"][..], "--ds-bios9"),
     ] {
         let why = headless::parse(&args(line)).expect_err(&format!("{line:?} is a bad line"));
         assert!(why.contains(flag), "{line:?}: {why}");

@@ -347,6 +347,12 @@ pub fn hex(digest: &[u8; 20]) -> String {
 
 /// The two DSi BIOS files, under `<root>/ds/` (00-foundation §5.1, 05 §4.2).
 pub const DSI_BIOS: [&str; 2] = ["bios7i.bin", "bios9i.bin"];
+/// The optional DS-mode files, under `<root>/ds/` (`05-ds.md` §4.2): a 256 KiB firmware flash
+/// and the ARM7 (16 KiB) and ARM9 (4 KiB or 32 KiB) BIOS images. Absent keeps the generated
+/// firmware and HLE BIOS; a DSi-mode game ignores them.
+pub const DS_FIRMWARE: &str = "firmware.bin";
+pub const DS_BIOS7: &str = "bios7.bin";
+pub const DS_BIOS9: &str = "bios9.bin";
 /// The three names a user's DSi NAND image may have.
 pub const DSI_NAND: [&str; 3] = ["nand.bin", "nand.mmc", "nand.rom"];
 /// The DSi mode's refusal, word for word from 00-foundation §5.1.

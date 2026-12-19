@@ -1258,6 +1258,33 @@ impl App {
             .map(PathBuf::from)
     }
 
+    /// An optional DS-mode file the `[ds]` section names by `key` (`firmware`, `bios7` or
+    /// `bios9`), or `None` when the key is empty (`05-ds.md` §4.2, §9.3). The system section,
+    /// not a per-game override: the files belong to the console.
+    fn ds_file(&self, key: &str) -> Option<PathBuf> {
+        config::load(self.paths())
+            .config
+            .value(SystemKind::Nds, key)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+    }
+
+    /// The `[ds] firmware` file: a 256 KiB DS firmware image, or `None` for the generated one.
+    pub fn ds_firmware(&self) -> Option<PathBuf> {
+        self.ds_file("firmware")
+    }
+
+    /// The `[ds] bios7` file: a 16 KiB DS ARM7 BIOS image, or `None` for the HLE BIOS.
+    pub fn ds_bios7(&self) -> Option<PathBuf> {
+        self.ds_file("bios7")
+    }
+
+    /// The `[ds] bios9` file: a 4 KiB or 32 KiB DS ARM9 BIOS image, or `None` for the HLE BIOS.
+    pub fn ds_bios9(&self) -> Option<PathBuf> {
+        self.ds_file("bios9")
+    }
+
     /// The `[gb] console` word, as the drawer writes it. The system section, not a per-game
     /// override: the console is chosen before a cartridge is open, so no game can own it.
     pub fn gb_console(&self) -> String {
@@ -1717,6 +1744,9 @@ impl App {
         let bios = self.fds_bios();
         let gba_bios = self.gba_bios();
         let pm_bios = self.pm_bios();
+        let ds_firmware = self.ds_firmware();
+        let ds_bios7 = self.ds_bios7();
+        let ds_bios9 = self.ds_bios9();
         // #85: `auto` follows the cartridge's own SGB flag (DESIGN §3.2 row 7: `$0146 = $03` and
         // the old-licensee byte `$014B = $33`), read from the image itself so a cartridge without
         // the built-in logo still counts. A cartridge that also asks for Colour keeps the Colour
@@ -1743,6 +1773,9 @@ impl App {
                 pm_bios: pm_bios.as_deref(),
                 paths: Some(self.paths()),
                 ds_mode: self.setting(SystemKind::Nds, "mode").as_deref() == Some("dsi"),
+                ds_firmware: ds_firmware.as_deref(),
+                ds_bios7: ds_bios7.as_deref(),
+                ds_bios9: ds_bios9.as_deref(),
                 nsf_song: song,
             },
         )?;

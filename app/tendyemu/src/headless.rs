@@ -335,6 +335,16 @@ pub fn run_file_picture(
             .map(std::path::PathBuf::from);
         // 05 §9.3: the same `[ds] mode` the window reads, so a sweep and a window agree on DSi.
         let ds_mode = config.value(tendy_core::SystemKind::Nds, "mode") == Some("dsi");
+        let ds_setting = |key: &str| {
+            config
+                .value(tendy_core::SystemKind::Nds, key)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(std::path::PathBuf::from)
+        };
+        let ds_firmware = ds_setting("firmware");
+        let ds_bios7 = ds_setting("bios7");
+        let ds_bios9 = ds_setting("bios9");
         let mut machine = match streamed {
             Some(system) => crate::loader::build_streamed(system, path, Some(&paths))?,
             None => {
@@ -345,6 +355,9 @@ pub fn run_file_picture(
                         paths: Some(&paths),
                         gba_bios: gba_bios.as_deref(),
                         ds_mode,
+                        ds_firmware: ds_firmware.as_deref(),
+                        ds_bios7: ds_bios7.as_deref(),
+                        ds_bios9: ds_bios9.as_deref(),
                         ..Default::default()
                     },
                 )?
@@ -572,6 +585,13 @@ pub struct Command {
     /// `--gba-bios FILE` (#120): the Advance's BIOS image this run runs in place of the built-in
     /// BIOS. Remembered in config.toml as `[gba] bios`.
     pub gba_bios: Option<PathBuf>,
+    /// `--ds-firmware FILE`: a 256 KiB DS firmware image. Remembered in config.toml as
+    /// `[ds] firmware`.
+    pub ds_firmware: Option<PathBuf>,
+    /// `--ds-bios7 FILE`: a 16 KiB DS ARM7 BIOS image. Remembered in config.toml as `[ds] bios7`.
+    pub ds_bios7: Option<PathBuf>,
+    /// `--ds-bios9 FILE`: a 4 KiB or 32 KiB DS ARM9 BIOS image. Remembered as `[ds] bios9`.
+    pub ds_bios9: Option<PathBuf>,
     /// `--cgb` / `--sgb`: the Game Boy console this run uses. Both at once is refused.
     pub cgb: bool,
     pub sgb: bool,
@@ -601,6 +621,12 @@ usage: tendyemu [<file>] [--scale N] [--fullscreen] [--no-audio] [--song N]
   --song N          with an NSF: the song to start with, 1-based
   --boot-rom FILE   the Game Boy boot ROM to run; remembered in config.toml
   --gba-bios FILE   a 16 KiB GBA BIOS image to run instead of the built-in BIOS;
+                    remembered in config.toml
+  --ds-firmware FILE  a 256 KiB DS firmware image to use instead of the generated one;
+                      remembered in config.toml
+  --ds-bios7 FILE   a 16 KiB DS ARM7 BIOS image to run instead of the HLE BIOS;
+                    remembered in config.toml
+  --ds-bios9 FILE   a 4 KiB or 32 KiB DS ARM9 BIOS image to run instead of the HLE BIOS;
                     remembered in config.toml
   --cgb             run the Game Boy cartridge as a Colour machine
   --sgb             run the Game Boy cartridge as a Super Game Boy
@@ -743,6 +769,19 @@ impl Command {
             config.set("gba", "bios", bios.to_string_lossy());
             changed = true;
         }
+        // 05 §4.2: the optional DS-mode images, remembered as the [ds] keys the window reads.
+        if let Some(firmware) = &self.ds_firmware {
+            config.set("ds", "firmware", firmware.to_string_lossy());
+            changed = true;
+        }
+        if let Some(bios7) = &self.ds_bios7 {
+            config.set("ds", "bios7", bios7.to_string_lossy());
+            changed = true;
+        }
+        if let Some(bios9) = &self.ds_bios9 {
+            config.set("ds", "bios9", bios9.to_string_lossy());
+            changed = true;
+        }
         if self.cgb || self.sgb {
             config.set("gb", "console", if self.cgb { "cgb" } else { "sgb" });
             changed = true;
@@ -808,6 +847,34 @@ pub fn parse(args: &[OsString]) -> Result<Command, String> {
                     ));
                 }
                 command.gba_bios = Some(PathBuf::from(value));
+            }
+            // 05 §4.2: the optional DS-mode firmware and BIOS images, one flag each.
+            "--ds-firmware" => {
+                let value = word_after(&mut words, "--ds-firmware")?;
+                if !Path::new(&value).is_file() {
+                    return Err(format!(
+                        "--ds-firmware needs a file that exists, not `{value}`"
+                    ));
+                }
+                command.ds_firmware = Some(PathBuf::from(value));
+            }
+            "--ds-bios7" => {
+                let value = word_after(&mut words, "--ds-bios7")?;
+                if !Path::new(&value).is_file() {
+                    return Err(format!(
+                        "--ds-bios7 needs a file that exists, not `{value}`"
+                    ));
+                }
+                command.ds_bios7 = Some(PathBuf::from(value));
+            }
+            "--ds-bios9" => {
+                let value = word_after(&mut words, "--ds-bios9")?;
+                if !Path::new(&value).is_file() {
+                    return Err(format!(
+                        "--ds-bios9 needs a file that exists, not `{value}`"
+                    ));
+                }
+                command.ds_bios9 = Some(PathBuf::from(value));
             }
             "--cgb" => command.cgb = true,
             "--sgb" => command.sgb = true,
@@ -1175,6 +1242,61 @@ mod tests {
             ]),
             2
         );
+    }
+
+    #[test]
+    fn the_ds_file_flags_name_their_values_remember_the_ds_keys_and_check_the_file() {
+        for flag in ["--ds-firmware", "--ds-bios7", "--ds-bios9"] {
+            assert_eq!(
+                parse(&[flag.into()]).expect_err("a missing value"),
+                format!("{flag} needs a value")
+            );
+            assert_eq!(
+                parse(&[flag.into(), "no-such-ds-file.bin".into()]).expect_err("no file"),
+                format!("{flag} needs a file that exists, not `no-such-ds-file.bin`")
+            );
+            assert_eq!(cli(&["--headless".into(), flag.into()]), 2);
+            assert_eq!(
+                cli(&[
+                    "--headless".into(),
+                    flag.into(),
+                    "no-such-ds-file.bin".into()
+                ]),
+                2
+            );
+        }
+
+        let paths = scratch_paths("ds-flags");
+        let firmware = paths.root().join("firmware.bin");
+        let bios7 = paths.root().join("bios7.bin");
+        let bios9 = paths.root().join("bios9.bin");
+        for file in [&firmware, &bios7, &bios9] {
+            std::fs::write(file, [0u8; 4]).unwrap();
+        }
+        let command = parse(&[
+            "--ds-firmware".into(),
+            firmware.to_string_lossy().into_owned().into(),
+            "--ds-bios7".into(),
+            bios7.to_string_lossy().into_owned().into(),
+            "--ds-bios9".into(),
+            bios9.to_string_lossy().into_owned().into(),
+        ])
+        .expect("three existing files parse");
+        command.write_settings(&paths).expect("writes config.toml");
+        let loaded = crate::config::load(&paths);
+        assert_eq!(
+            loaded.config.value(tendy_core::SystemKind::Nds, "firmware"),
+            Some(firmware.to_string_lossy().as_ref())
+        );
+        assert_eq!(
+            loaded.config.value(tendy_core::SystemKind::Nds, "bios7"),
+            Some(bios7.to_string_lossy().as_ref())
+        );
+        assert_eq!(
+            loaded.config.value(tendy_core::SystemKind::Nds, "bios9"),
+            Some(bios9.to_string_lossy().as_ref())
+        );
+        let _ = std::fs::remove_dir_all(paths.root());
     }
 
     #[test]
