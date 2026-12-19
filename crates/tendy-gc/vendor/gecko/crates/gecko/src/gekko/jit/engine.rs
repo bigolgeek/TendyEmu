@@ -27,12 +27,13 @@ pub static RAM_CALLBACKS: std::sync::atomic::AtomicU64 = std::sync::atomic::Atom
 pub static OTHER_CALLBACKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 #[cfg(feature = "jit-stats")]
-fn count_callback(address: u32) {
-    let counter = if crate::mmio::data_cache::is_cached_ram(address & crate::mmio::PHYS_MASK) {
-        &RAM_CALLBACKS
-    } else {
-        &OTHER_CALLBACKS
-    };
+fn count_callback<const SYSTEM: SystemId>(address: u32) {
+    let counter =
+        if crate::mmio::data_cache::is_cached_ram::<SYSTEM>(address & crate::mmio::PHYS_MASK) {
+            &RAM_CALLBACKS
+        } else {
+            &OTHER_CALLBACKS
+        };
 
     counter.fetch_add(1, Ordering::Relaxed);
 }
@@ -68,7 +69,7 @@ unsafe extern "C" fn read<const SYSTEM: SystemId>(
     let address = address as u32;
 
     #[cfg(feature = "jit-stats")]
-    count_callback(address);
+    count_callback::<SYSTEM>(address);
 
     let value = match size {
         1 => system.read_u8(address) as u64,
@@ -93,7 +94,7 @@ unsafe extern "C" fn write<const SYSTEM: SystemId>(
     let address = address as u32;
 
     #[cfg(feature = "jit-stats")]
-    count_callback(address);
+    count_callback::<SYSTEM>(address);
 
     #[cfg(not(feature = "hooks"))]
     if (UNCACHED_ALIAS | GX_FIFO_BASE..=UNCACHED_ALIAS | GX_FIFO_END).contains(&address)

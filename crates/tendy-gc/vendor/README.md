@@ -135,13 +135,17 @@ Each change carries a `TendyEmu spike edit:` comment at the site.
     for host work done for the console (formatting a new card uses it instead of the PC's wall
     clock). Old states load with version-gated defaults.
 18. `crates/gecko/src/mmio.rs` (`Mmio::map_phys`/`map_phys_mut`/`resolve`/`resolve_mut`, all
-    `phys_read_*`/`phys_write_*`, `phys_slice*`, `try_fetch_instruction`) and
-    `mmio/{bus,fp}.rs` (`uses_data_cache`) — a guest load or store that starts in RAM and crosses
-    `RAM_END` no longer indexes or writes past the end of the backing slice. Region resolution is
-    width-checked; a partial access writes/reads each in-range byte lane at its original offset and
-    treats out-of-range lanes as unmapped (zero for reads, ignored for writes). Unmapped addresses
-    no longer fall back to RAM offset 0. `uses_data_cache` refuses a cached access wider than the
-    remaining RAM/MEM2 so the Wii data-cache path takes the same lane-splitting slow path.
+    `phys_read_*`/`phys_write_*`, `phys_slice*`, `try_fetch_instruction`),
+    `mmio/{bus,fp,data_cache}.rs` (`uses_data_cache` width guard and `is_cached_ram`) — a guest
+    load or store that starts in RAM and crosses `RAM_END` no longer indexes or writes past the
+    end of the backing slice. Region resolution is width-checked; a partial access writes/reads
+    each in-range byte lane at its original offset and treats out-of-range lanes as unmapped
+    (zero for reads, ignored for writes). Unmapped addresses no longer fall back to RAM offset 0.
+    `uses_data_cache` refuses a cached access wider than the remaining RAM/MEM2 so the Wii
+    data-cache path takes the same lane-splitting slow path. `is_cached_ram` counts MEM2 as cached
+    RAM only on Wii, where `mem2` exists, so a GameCube instruction-cache fetch from
+    `0x1000_0000..=0x13FF_FFFF` reads as unmapped zero instead of panicking. `phys_slice` and
+    `phys_slice_mut` return an empty slice unless the whole request is contained in one region.
 
 ## Licence obligations
 

@@ -89,8 +89,10 @@ macro_rules! bus_write_hooks {
 }
 
 impl<const SYSTEM: SystemId> System<SYSTEM> {
+    // TendyEmu spike edit: `len` is the access width; refuse a cached access
+    // wider than the remaining RAM/MEM2 so it takes the lane-splitting slow path.
     pub(crate) fn uses_data_cache(&self, ea: u32, phys: u32, len: u32) -> bool {
-        if self.mmio.data_cache.is_none() || !is_cached_ram(phys) {
+        if self.mmio.data_cache.is_none() || !is_cached_ram::<SYSTEM>(phys) {
             return false;
         }
         let last = if phys <= RAM_END { RAM_END } else { MEM2_END };
@@ -307,6 +309,7 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         let phys = self.translate_addr(addr);
         self.sync_deferred_efb_writeback(phys, 1);
         bus_read_hooks!(self, addr, phys, 1, {
+            // TendyEmu spike edit: pass the access width (1) to uses_data_cache.
             if self.uses_data_cache(addr, phys, 1) {
                 self.mmio.cached_read::<1>(phys)[0]
             } else if phys <= RAM_END {
@@ -322,6 +325,7 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         let phys = self.translate_addr(addr);
         self.sync_deferred_efb_writeback(phys, 2);
         bus_read_hooks!(self, addr, phys, 2, {
+            // TendyEmu spike edit: pass the access width (2) to uses_data_cache.
             if self.uses_data_cache(addr, phys, 2) {
                 u16::from_be_bytes(self.mmio.cached_read(phys))
             } else if phys <= RAM_END - 1 {
@@ -337,6 +341,7 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         let phys = self.translate_addr(addr);
         self.sync_deferred_efb_writeback(phys, 4);
         bus_read_hooks!(self, addr, phys, 4, {
+            // TendyEmu spike edit: pass the access width (4) to uses_data_cache.
             if self.uses_data_cache(addr, phys, 4) {
                 u32::from_be_bytes(self.mmio.cached_read(phys))
             } else if phys <= RAM_END - 3 {
@@ -356,6 +361,7 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
 
         self.sync_deferred_efb_writeback(phys, 1);
         bus_write_hooks!(self, addr, phys, 1, val, {
+            // TendyEmu spike edit: pass the access width (1) to uses_data_cache.
             if self.is_masked_uncached_store(addr, phys, 1) {
                 self.store_uncached_masked(phys, value, 1);
             } else if self.uses_data_cache(addr, phys, 1) {
@@ -377,6 +383,7 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
 
         self.sync_deferred_efb_writeback(phys, 2);
         bus_write_hooks!(self, addr, phys, 2, val, {
+            // TendyEmu spike edit: pass the access width (2) to uses_data_cache.
             if self.is_masked_uncached_store(addr, phys, 2) {
                 self.store_uncached_masked(phys, value, 2);
             } else if self.uses_data_cache(addr, phys, 2) {
@@ -457,6 +464,7 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         let phys = self.translate_addr(addr);
         self.sync_deferred_efb_writeback(phys, 4);
         bus_write_hooks!(self, addr, phys, 4, val, {
+            // TendyEmu spike edit: pass the access width (4) to uses_data_cache.
             if self.is_masked_uncached_store(addr, phys, 4) {
                 self.store_uncached_masked(phys, val, 4);
             } else if self.uses_data_cache(addr, phys, 4) {
@@ -482,6 +490,7 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
 
     pub fn dcbz_line(&mut self, ea: u32) {
         let phys = self.translate_addr(ea) & !31;
+        // TendyEmu spike edit: pass the access width (32) to uses_data_cache.
         if self.uses_data_cache(ea, phys, 32) {
             self.mmio.cached_write(phys, &[0; LINE_BYTES]);
             return;

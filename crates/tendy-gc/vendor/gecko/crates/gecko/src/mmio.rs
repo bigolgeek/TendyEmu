@@ -931,7 +931,7 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
     #[inline(always)]
     pub fn fetch_instruction(&self, addr: u32) -> u32 {
         let phys = virt_to_phys(addr);
-        if self.instruction_cache.enabled && data_cache::is_cached_ram(phys) {
+        if self.instruction_cache.enabled && data_cache::is_cached_ram::<SYSTEM>(phys) {
             return self.cached_instruction(phys);
         }
         if phys <= RAM_END - 3 {
@@ -941,9 +941,12 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
         }
     }
 
+    // TendyEmu spike edit: resolve and bounds-check the fetch through `resolve`
+    // + `get`, so a straddling or unmapped physical address returns `None`
+    // instead of reading past RAM_END or aliasing RAM start.
     pub(crate) fn try_fetch_instruction(&self, addr: u32) -> Option<u32> {
         let phys = virt_to_phys(addr);
-        if self.instruction_cache.enabled && data_cache::is_cached_ram(phys) {
+        if self.instruction_cache.enabled && data_cache::is_cached_ram::<SYSTEM>(phys) {
             return Some(self.cached_instruction(phys));
         }
 
@@ -1337,5 +1340,18 @@ mod tests {
         let ram: &[u8] = &emu.mmio.ram;
         assert_eq!(&ram[WINDOW_START..], before.as_slice());
         assert_low_sentinel(&emu);
+    }
+
+    #[test]
+    fn gc_instruction_cache_fetch_from_mem2_range_returns_zero() {
+        let mut emu = fresh_machine();
+        emu.mmio.model_instruction_cache();
+        emu.mmio.configure_instruction_cache(true, true);
+        assert!(emu.mmio.instruction_cache.enabled);
+
+        for addr in [0x1000_0000, 0x9000_0000] {
+            assert_eq!(emu.mmio.fetch_instruction(addr), 0);
+            assert_eq!(emu.mmio.try_fetch_instruction(addr), None);
+        }
     }
 }
