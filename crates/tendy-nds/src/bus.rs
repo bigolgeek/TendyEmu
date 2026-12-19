@@ -79,6 +79,45 @@ pub const WIFI_RAM_BYTES: usize = 8 * 1024;
 /// or RCNT reads still poll immediately.
 pub const RTC_POLL_CYCLES: u32 = 523_656;
 
+/// Which 16 MiB block of the DS memory map an address lands in (GBATEK, *DS Memory Maps*:
+/// `$02000000` main RAM, `$03000000` shared WRAM / WRAM7, `$04000000` I/O ports, `$05000000`
+/// palettes, `$06000000` VRAM, `$07000000` OAM; everything else is the BIOS window or DSi-only).
+/// One decode shared by the read, write, fetch and peek paths, so the fast paths and the map
+/// cannot drift apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Region {
+    MainRam,
+    Wram,
+    Io,
+    Palette,
+    Vram,
+    Oam,
+    Other,
+}
+
+/// The top byte selects the region: every mapped block below `$0800_0000` is one 16 MiB block
+/// (GBATEK, *DS Memory Maps*).
+#[inline]
+fn region(addr: u32) -> Region {
+    match addr >> 24 {
+        0x02 => Region::MainRam,
+        0x03 => Region::Wram,
+        0x04 => Region::Io,
+        0x05 => Region::Palette,
+        0x06 => Region::Vram,
+        0x07 => Region::Oam,
+        _ => Region::Other,
+    }
+}
+
+/// Where a `$03xxxxxx` access lands: the shared 32 KiB, the ARM7's own 64 KiB work RAM, or
+/// nothing when the ARM9's `WRAMCNT` split gives it no shared RAM.
+enum Wram {
+    Shared(usize),
+    Wram7(usize),
+    None,
+}
+
 /// Where `addr` lands in the Wifi RAM, or `None` for the ports and the unused rest of the window.
 fn wifi_ram_index(addr: u32) -> Option<usize> {
     let offset = (addr - WIFI_BASE) & 0x7FFF;
@@ -604,41 +643,55 @@ impl Bus {
         Some(base + (offset & mask))
     }
 
-    /// True when `addr` is in the shared window of this CPU's map.
-    fn in_shared_window(&self, addr: u32) -> bool {
-        match self.side {
-            Side::Arm9 => (SHARED_BASE..SHARED_BASE + 0x0100_0000).contains(&addr),
-            Side::Arm7 => (SHARED_BASE..WRAM7_BASE).contains(&addr),
+    /// Where a `$03xxxxxx` access lands for this CPU and `WRAMCNT` (GBATEK, *DS Memory Maps* /
+    /// *DS Shared WRAM*): the ARM9's window covers all of `$03xxxxxx`, the ARM7's covers
+    /// `$03000000..$03800000`, and the ARM7's own work RAM starts at `$03800000`.
+    fn wram_target(&self, addr: u32) -> Wram {
+        if self.side == Side::Arm9 || addr < WRAM7_BASE {
+            if let Some(index) = self.shared_index(addr) {
+                return Wram::Shared(index);
+            }
+            // "When the ARM7 has 0K, the ARM7's shared window mirrors its own work RAM."
+            if self.side == Side::Arm7 {
+                return Wram::Wram7((addr - SHARED_BASE) as usize & (WRAM7_BYTES - 1));
+            }
+            return Wram::None;
         }
+        Wram::Wram7((addr - WRAM7_BASE) as usize & (WRAM7_BYTES - 1))
+    }
+
+    /// Where a main-RAM address lands in the 4 MiB (16 MiB on a DSi, where the RAM is the
+    /// window): GBATEK, *DS Memory Maps*: main memory is mirrored through the 16 MiB block.
+    #[inline]
+    fn ram_index(&self, addr: u32) -> usize {
+        (addr - MAIN_RAM_BASE) as usize & (self.ram.len() - 1)
+    }
+
+    /// True when `addr` is in the ARM7's wireless window, which is RAM rather than I/O: the I/O
+    /// page mask would fold `$04804000` onto `$04000000` and a RAM test there would switch the
+    /// LCD off (index 4). The debug-text ports are the one carve-out (GBATEK, *DS Memory Maps* /
+    /// *DS I/O Maps*).
+    fn wifi_window(&self, addr: u32) -> bool {
+        self.side == Side::Arm7
+            && addr >= WIFI_BASE
+            && !(debug_text::BASE..debug_text::END).contains(&addr)
     }
 
     /// A read of `width` bytes that always lands somewhere: `None` means the map names nothing.
     fn region_read(&mut self, addr: u32, width: u32) -> Option<u32> {
-        // Every mapped block below `$0800_0000` is one 16 MiB block, so the top byte selects the
-        // region once instead of walking a chain of range comparisons.
-        match addr >> 24 {
-            0x02 => {
-                // 4 MiB of RAM answers four times through the window on a DS; on a DSi the same
-                // expression is the identity, because the RAM is the window.
-                let index = (addr - MAIN_RAM_BASE) as usize & (self.ram.len() - 1);
+        match region(addr) {
+            Region::MainRam => {
+                // 4 MiB of RAM answers four times through the window on a DS; on a DSi the
+                // same expression is the identity, because the RAM is the window.
+                let index = self.ram_index(addr);
                 Some(bytes(&self.ram, index, width))
             }
-            0x03 => {
-                if self.side == Side::Arm9 || addr < WRAM7_BASE {
-                    if let Some(index) = self.shared_index(addr) {
-                        return Some(bytes(&self.shared, index, width));
-                    }
-                    // "When the ARM7 has 0K, the ARM7's shared window mirrors its own work RAM."
-                    if self.side == Side::Arm7 {
-                        let index = (addr - SHARED_BASE) as usize & (WRAM7_BYTES - 1);
-                        return Some(bytes(&self.wram7, index, width));
-                    }
-                    return Some(0);
-                }
-                let index = (addr - WRAM7_BASE) as usize & (WRAM7_BYTES - 1);
-                Some(bytes(&self.wram7, index, width))
-            }
-            0x04 => {
+            Region::Wram => Some(match self.wram_target(addr) {
+                Wram::Shared(index) => bytes(&self.shared, index, width),
+                Wram::Wram7(index) => bytes(&self.wram7, index, width),
+                Wram::None => 0,
+            }),
+            Region::Io => {
                 let offset = addr.wrapping_sub(FIFO_RECV);
                 if offset < 4 {
                     return Some(self.fifo_recv(offset, width));
@@ -647,20 +700,17 @@ impl Bus {
                 if rom < 4 {
                     return Some(self.read_rom_data(addr, width));
                 }
-                if self.side == Side::Arm7
-                    && addr >= WIFI_BASE
-                    && !(debug_text::BASE..debug_text::END).contains(&addr)
-                {
-                    // The wireless window is not I/O; the page mask would fold `$04804000` onto
-                    // `$04000000` and a RAM test there would switch the LCD off (index 4).
+                if self.wifi_window(addr) {
+                    // The wireless window is not I/O; it answers its 8 KiB of RAM (and zero for
+                    // the ports and the rest of the window).
                     return Some(
                         wifi_ram_index(addr).map_or(0, |index| bytes(&self.wifi, index, width)),
                     );
                 }
                 Some(self.io_read(addr, width))
             }
-            0x05 => Some(self.gpu.palette_read(addr - 0x0500_0000, width)),
-            0x06 => {
+            Region::Palette => Some(self.gpu.palette_read(addr - 0x0500_0000, width)),
+            Region::Vram => {
                 if self.side == Side::Arm9 {
                     return Some(vram_read(&self.gpu, addr, width, false));
                 }
@@ -670,8 +720,8 @@ impl Bus {
                 }
                 Some(0)
             }
-            0x07 => Some(self.gpu.oam_read(addr - 0x0700_0000, width)),
-            _ => {
+            Region::Oam => Some(self.gpu.oam_read(addr - 0x0700_0000, width)),
+            Region::Other => {
                 // The three addresses only a DSi answers. Each is one range test behind the
                 // `Option`, reached only by an address no DS device claimed, so a DS pays a
                 // predictable branch here and never on the RAM, I/O or VRAM paths above.
@@ -710,31 +760,22 @@ impl Bus {
 
     /// A write of `width` bytes; false when the map names nothing at `addr`.
     fn region_write(&mut self, addr: u32, width: u32, value: u32) -> bool {
-        match addr >> 24 {
-            0x02 => {
-                let index = (addr - MAIN_RAM_BASE) as usize & (self.ram.len() - 1);
+        match region(addr) {
+            Region::MainRam => {
+                let index = self.ram_index(addr);
                 put_bytes(&mut self.ram, index, width, value);
                 true
             }
-            0x03 => {
-                if self.side == Side::Arm9 || addr < WRAM7_BASE {
-                    if let Some(index) = self.shared_index(addr) {
-                        put_bytes(&mut self.shared, index, width, value);
-                    } else if self.side == Side::Arm7 {
-                        let index = (addr - SHARED_BASE) as usize & (WRAM7_BYTES - 1);
-                        put_bytes(&mut self.wram7, index, width, value);
-                    }
-                    return true;
+            Region::Wram => {
+                match self.wram_target(addr) {
+                    Wram::Shared(index) => put_bytes(&mut self.shared, index, width, value),
+                    Wram::Wram7(index) => put_bytes(&mut self.wram7, index, width, value),
+                    Wram::None => {}
                 }
-                let index = (addr - WRAM7_BASE) as usize & (WRAM7_BYTES - 1);
-                put_bytes(&mut self.wram7, index, width, value);
                 true
             }
-            0x04 => {
-                if self.side == Side::Arm7
-                    && addr >= WIFI_BASE
-                    && !(debug_text::BASE..debug_text::END).contains(&addr)
-                {
+            Region::Io => {
+                if self.wifi_window(addr) {
                     if let Some(index) = wifi_ram_index(addr) {
                         put_bytes(&mut self.wifi, index, width, value);
                     }
@@ -743,11 +784,11 @@ impl Bus {
                 self.io_write(addr, width, value);
                 true
             }
-            0x05 => {
+            Region::Palette => {
                 self.gpu.palette_write(addr - 0x0500_0000, width, value);
                 true
             }
-            0x06 => {
+            Region::Vram => {
                 match self.side {
                     // The ARM9's VRAM ignores byte stores; wider ones are split into the bytes
                     // the bank mapping carries.
@@ -776,11 +817,11 @@ impl Bus {
                 }
                 true
             }
-            0x07 => {
+            Region::Oam => {
                 self.gpu.oam_write(addr - 0x0700_0000, width, value);
                 true
             }
-            _ => {
+            Region::Other => {
                 if self.dsi.is_some() {
                     if (dsi::MIRROR_BASE..dsi::MIRROR_BASE + dsi::MAIN_RAM_LEN as u32)
                         .contains(&addr)
@@ -1470,40 +1511,32 @@ impl Bus {
 
     /// A read that changes nothing: plain memory only, never a register with a side effect.
     pub fn peek8(&self, addr: u32) -> Option<u8> {
-        if (MAIN_RAM_BASE..MAIN_RAM_BASE + MAIN_RAM_WINDOW).contains(&addr) {
-            return Some(self.ram[(addr - MAIN_RAM_BASE) as usize & (self.ram.len() - 1)]);
-        }
-        if self.in_shared_window(addr) {
-            if let Some(index) = self.shared_index(addr) {
-                return Some(self.shared[index]);
+        match region(addr) {
+            Region::MainRam => Some(self.ram[self.ram_index(addr)]),
+            Region::Wram => Some(match self.wram_target(addr) {
+                Wram::Shared(index) => self.shared[index],
+                Wram::Wram7(index) => self.wram7[index],
+                Wram::None => 0,
+            }),
+            Region::Io => {
+                if self.wifi_window(addr) {
+                    return wifi_ram_index(addr).map(|index| self.wifi[index]);
+                }
+                None
             }
-            if self.side == Side::Arm7 {
-                return Some(self.wram7[(addr - SHARED_BASE) as usize & (WRAM7_BYTES - 1)]);
+            Region::Palette => Some(self.gpu.palette_read(addr - 0x0500_0000, 1) as u8),
+            Region::Vram => {
+                if self.side == Side::Arm9 {
+                    return Some(self.gpu.vram.read8(addr, false));
+                }
+                if addr < 0x0604_0000 {
+                    return Some(self.gpu.vram.read8(addr, true));
+                }
+                None
             }
-            return Some(0);
+            Region::Oam => Some(self.gpu.oam_read(addr - 0x0700_0000, 1) as u8),
+            Region::Other => None,
         }
-        if self.side == Side::Arm7 && (WRAM7_BASE..WRAM7_BASE + 0x0080_0000).contains(&addr) {
-            return Some(self.wram7[(addr - WRAM7_BASE) as usize & (WRAM7_BYTES - 1)]);
-        }
-        if self.side == Side::Arm7 && (WIFI_BASE..IO_BASE + 0x0100_0000).contains(&addr) {
-            return wifi_ram_index(addr).map(|index| self.wifi[index]);
-        }
-        if (0x0500_0000..0x0600_0000).contains(&addr) {
-            return Some(self.gpu.palette_read(addr - 0x0500_0000, 1) as u8);
-        }
-        if (0x0600_0000..0x0700_0000).contains(&addr) {
-            if self.side == Side::Arm9 {
-                return Some(self.gpu.vram.read8(addr, false));
-            }
-            if addr < 0x0604_0000 {
-                return Some(self.gpu.vram.read8(addr, true));
-            }
-            return None;
-        }
-        if (0x0700_0000..0x0800_0000).contains(&addr) {
-            return Some(self.gpu.oam_read(addr - 0x0700_0000, 1) as u8);
-        }
-        None
     }
 
     /// The device state that lives outside the I/O page's plain storage, in a fixed block: the
@@ -1627,10 +1660,9 @@ impl ArmBus for Bus {
 
     fn fetch16(&mut self, addr: u32) -> u16 {
         // Instruction fetch: main RAM is nine tenths of it, so it is answered here without the
-        // region chain (`shortcut: anything outside main RAM falls back to `region_read``).
-        let offset = addr.wrapping_sub(MAIN_RAM_BASE);
-        let value = if offset < MAIN_RAM_WINDOW {
-            let index = offset as usize & (self.ram.len() - 1);
+        // region dispatch (`shortcut: anything outside main RAM falls back to `region_read``).
+        let value = if matches!(region(addr), Region::MainRam) {
+            let index = self.ram_index(addr);
             let low = self.ram[index];
             let high = self.ram[(index + 1) & (self.ram.len() - 1)];
             u16::from_le_bytes([low, high])
@@ -1645,9 +1677,8 @@ impl ArmBus for Bus {
     }
 
     fn fetch32(&mut self, addr: u32) -> u32 {
-        let offset = addr.wrapping_sub(MAIN_RAM_BASE);
-        let value = if offset < MAIN_RAM_WINDOW {
-            let index = offset as usize & (self.ram.len() - 1);
+        let value = if matches!(region(addr), Region::MainRam) {
+            let index = self.ram_index(addr);
             let mask = self.ram.len() - 1;
             u32::from_le_bytes([
                 self.ram[index],
@@ -1979,5 +2010,67 @@ mod tests {
         assert_eq!(bus.read16(0x0500_07FC), 0x1234);
         bus.write16(0x0700_07FC, 0x5678);
         assert_eq!(bus.read16(0x0700_07FC), 0x5678);
+    }
+
+    /// The shared classifier pins each GBATEK *DS Memory Maps* block at both edges, and the
+    /// helper masks it hands out are the ones the read, write, fetch and peek paths all use.
+    #[test]
+    fn the_region_classifier_and_masks_pin_the_memory_map_boundaries() {
+        assert_eq!(region(0x01FF_FFFF), Region::Other);
+        assert_eq!(region(0x0200_0000), Region::MainRam);
+        assert_eq!(region(0x02FF_FFFF), Region::MainRam);
+        assert_eq!(region(0x0300_0000), Region::Wram);
+        assert_eq!(region(0x03FF_FFFF), Region::Wram);
+        assert_eq!(region(0x0400_0000), Region::Io);
+        assert_eq!(region(0x04FF_FFFF), Region::Io);
+        assert_eq!(region(0x0500_0000), Region::Palette);
+        assert_eq!(region(0x05FF_FFFF), Region::Palette);
+        assert_eq!(region(0x0600_0000), Region::Vram);
+        assert_eq!(region(0x06FF_FFFF), Region::Vram);
+        assert_eq!(region(0x0700_0000), Region::Oam);
+        assert_eq!(region(0x07FF_FFFF), Region::Oam);
+        assert_eq!(region(0x0800_0000), Region::Other);
+        assert_eq!(region(0x0C00_0000), Region::Other);
+        assert_eq!(region(0xFFFF_0000), Region::Other);
+
+        // Main RAM: the index mask is the RAM length, so the 4 MiB answers four times in the
+        // 16 MiB block (GBATEK, *DS Memory Maps*: main memory 4 MB, mirrored).
+        let mut bus = Bus::new();
+        bus.set_side(Side::Arm9);
+        assert_eq!(bus.ram_index(0x0200_0000), 0);
+        assert_eq!(bus.ram_index(0x0240_0000), 0);
+        assert_eq!(bus.ram_index(0x02FF_FFFF), MAIN_RAM_BYTES - 1);
+        assert_eq!(bus.ram_index(0x02FF_FFFC), MAIN_RAM_BYTES - 4);
+
+        // Fetch and read agree on every side of the main-RAM window edge.
+        bus.write32(0x02FF_FFFC, 0xAABB_CCDD);
+        assert_eq!(bus.fetch32(0x02FF_FFFC), 0xAABB_CCDD);
+        assert_eq!(bus.fetch32(0x0200_0004), bus.read32(0x0200_0004));
+        assert_eq!(bus.fetch16(0x02FF_FFFE), 0xAABB);
+        // Shared WRAM at `$03000000` is one byte past the main-RAM block; the fetch falls back
+        // to the region read rather than wrapping into RAM.
+        bus.write32(0x0300_0000, 0x1234_5678);
+        assert_eq!(bus.fetch32(0x0300_0000), 0x1234_5678);
+        assert_ne!(bus.fetch32(0x0300_0000), bus.read32(0x0200_0000));
+
+        // The WRAM target masks: shared halves are 16 KiB halves of 32 KiB, and the ARM7's own
+        // 64 KiB mirrors every 64 KiB (GBATEK, *DS Memory Maps* / *DS Shared WRAM*).
+        let mut arm7 = bus_with_mapping(1);
+        arm7.set_side(Side::Arm7);
+        arm7.write32(0x0380_1234, 0x5566_7788);
+        assert_eq!(arm7.fetch32(0x0381_1234), 0x5566_7788, "WRAM7 mirrors");
+        assert_eq!(arm7.peek8(0x0380_1234), Some(0x88));
+        arm7.write32(0x0300_1000, 0xCAFE_BABE);
+        assert_eq!(
+            arm7.fetch32(0x0300_5000),
+            0xCAFE_BABE,
+            "the ARM7's 16 KiB shared half mirrors"
+        );
+        assert_eq!(arm7.peek8(0x0300_1000), Some(0xBE));
+        assert_eq!(
+            arm7.peek8(0x0400_0000),
+            None,
+            "peek does not read the I/O page"
+        );
     }
 }
