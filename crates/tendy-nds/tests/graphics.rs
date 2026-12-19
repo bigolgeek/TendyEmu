@@ -566,13 +566,15 @@ fn paint_bg1_red_with_3d_triangle(machine: &mut Nds) {
 
 /// GBATEK, *DS Video Capture*: for blended capture, bit 24 chooses source A (0 = the graphics
 /// screen composite, 1 = the 3D screen), bits 29-30 = 2 select A+B, EVA/EVB are 5-bit factors and
-/// each source's alpha is its bit 15.
+/// each source's alpha is its bit 15. The channel sum rounds to nearest (`(sum + 8) >> 4`) per
+/// melonDS's `SoftRenderer::DoCapture`; the raw 3D pixel outside the triangle has alpha 0 and
+/// contributes no red.
 #[test]
 fn blended_capture_honours_bit_24_for_source_a() {
     // Source B is the FIFO: opaque green (bit 15 set), filled into the 16-pixel ring before the
     // frame starts, so it repeats unchanged across the line.
     const B_GREEN: u32 = 0x83E0;
-    for (bit24, expected) in [(0u32, 0x81EFu16), (1u32, 0x81E0u16)] {
+    for (bit24, expected) in [(0u32, 0x8210u16), (1u32, 0x8200u16)] {
         let mut machine = Nds::new(image(&[SPIN], &[SPIN])).unwrap();
         {
             let bus = machine.bus();
@@ -600,6 +602,102 @@ fn blended_capture_honours_bit_24_for_source_a() {
             if bit24 == 0 { "2D" } else { "3D" }
         );
     }
+}
+
+/// A 256×192 raw-3D capture armed from line 0 and advanced to `line`: the 3D layer is hidden
+/// (`DISPCNT` bit 3 clear) so only capture drives the rasterizer. `triangle` chooses the white
+/// triangle or an empty scene; `clear` sets `CLEAR_COLOR`.
+fn raw_capture_to_line(initial: u32, clear: u32, triangle: bool, line: u16) -> Nds {
+    let mut machine = Nds::new(image(&[SPIN], &[SPIN])).unwrap();
+    {
+        let bus = machine.bus();
+        bus.set_side(Side::Arm9);
+        if triangle {
+            white_3d_triangle(bus);
+        }
+        bus.write32(DISPCNT_A, 1 << 16); // graphics display, BG0 3D hidden
+        bus.write16(POWCNT1, SCREENS_ON_A_TOP);
+        bus.write8(VRAMCNT_A, 0x80); // bank A to the LCDC window, the capture destination
+        bus.write32(CLEAR_COLOR, clear);
+    }
+    machine.run_frame(); // V-Blank publishes the geometry frame
+    {
+        let bus = machine.bus();
+        bus.set_side(Side::Arm9);
+        bus.write32(DISPCAPCNT, (1 << 31) | initial);
+    }
+    for _ in 0..2_000_000 {
+        machine.debug_step();
+        let bus = machine.bus();
+        bus.set_side(Side::Arm9);
+        if bus.read16(VCOUNT) == line {
+            return machine;
+        }
+    }
+    panic!("never reached line {line}");
+}
+
+/// Switching raw-3D capture on after line 0 redraws the lines up to the switch, so the capture
+/// does not read an empty raster buffer. Capture starts with source A = 2D composite (bit 24 = 0)
+/// while the 3D layer is hidden; at line 100 the program selects raw 3D (bit 24 = 1). Row 99 was
+/// captured before the switch as opaque 2D black, and row 100 (drawn as line 100 ends) holds the
+/// white triangle pixel instead of the blank raster.
+#[test]
+fn raw_3d_capture_switched_on_mid_frame_draws_the_current_raster() {
+    let mut machine = raw_capture_to_line(3 << 20, 0, true, 100);
+    {
+        let bus = machine.bus();
+        bus.set_side(Side::Arm9);
+        bus.write32(DISPCAPCNT, (1 << 31) | (1 << 24) | (3 << 20));
+    }
+    machine.run_frame();
+
+    let bus = machine.bus();
+    bus.set_side(Side::Arm9);
+    assert_eq!(
+        bus.read16(LCDC + (99 * 256 + 64) * 2),
+        0x8000,
+        "row 99 was captured before the switch with source A = 2D composite"
+    );
+    assert_eq!(
+        bus.read16(LCDC + (100 * 256 + 64) * 2),
+        0xFFFF,
+        "row 100 is the white triangle once raw-3D capture is on"
+    );
+}
+
+/// A state saved at line 100 with raw-3D capture armed, loaded into a machine that had drawn a
+/// different (red, empty) 3D frame to the same line, must redraw the raster from the restored
+/// state: row 100 is the saved white triangle, not the previous machine's red raw line.
+#[test]
+fn raw_3d_capture_after_a_mid_frame_state_load_redraws_the_raster() {
+    let mut saved_machine = raw_capture_to_line((1 << 24) | (3 << 20), 0, true, 100);
+    let saved = saved_machine.save_state();
+    saved_machine.run_frame();
+    let bus = saved_machine.bus();
+    bus.set_side(Side::Arm9);
+    assert_eq!(
+        bus.read16(LCDC + (100 * 256 + 64) * 2),
+        0xFFFF,
+        "uninterrupted capture: row 100 is the white triangle"
+    );
+
+    let mut restored = raw_capture_to_line((1 << 24) | (3 << 20), CLEAR_RED, false, 100);
+    restored.load_state(&saved).unwrap();
+    restored.run_frame();
+
+    let bus = restored.bus();
+    bus.set_side(Side::Arm9);
+    assert_eq!(
+        bus.read16(LCDC + (100 * 256 + 64) * 2),
+        0xFFFF,
+        "restored capture: row 100 is the restored white triangle"
+    );
+    assert_eq!(
+        bus.read16(LCDC + (150 * 256 + 64) * 2),
+        0x0000,
+        "restored capture: row 150 uses the restored transparent clear colour"
+    );
 }
 
 /// GBATEK, *DS Video Capture*: bit 24 = 1 captures the 3D screen. Hardware renders the 3D frame
@@ -640,11 +738,12 @@ fn raw_3d_capture_draws_without_bg0_3d_displayed() {
 /// GBATEK, *DS Video Capture*: a blended capture's `Dest_Intensity` weights each source by its
 /// own bit 15 alpha and `Dest_Alpha = (A_alpha AND EVA>0) OR (B_alpha AND EVB>0)`. A source B
 /// pixel with bit 15 clear contributes neither colour nor alpha, and with EVA = 0 the result's
-/// alpha is 0 even though source A is opaque white.
+/// alpha is 0 even though source A is opaque white. The division rounds to nearest
+/// (`(sum + 8) >> 4`, melonDS `SoftRenderer::DoCapture`): `(31*1*8 + 8) >> 4 = 16`.
 #[test]
 fn blended_capture_source_b_without_alpha_does_not_set_dest_alpha() {
     const B_GREEN_NO_ALPHA: u32 = 0x03E0;
-    for (eva, evb, expected) in [(8u32, 8u32, 0xBDEFu16), (0, 8, 0x0000u16)] {
+    for (eva, evb, expected) in [(8u32, 8u32, 0xC210u16), (0, 8, 0x0000u16)] {
         let mut machine = Nds::new(image(&[SPIN], &[SPIN])).unwrap();
         {
             let bus = machine.bus();

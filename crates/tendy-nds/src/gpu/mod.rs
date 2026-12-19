@@ -239,12 +239,15 @@ impl Gpu {
         // under the 3D display registers as they stand: SWAP_BUFFERS does not swap them (GBATEK,
         // *DS 3D Overview*: "Rendering is done scanline-by-scanline"; the rendering control
         // registers "are not swapped (so that values must be kept intact during rendering,
-        // too)"). Raw-3D capture (bit 24) needs the picture even while BG0 3D is not displayed.
-        let raw_3d_capture =
-            self.disp_cap_cnt & (1 << 31) != 0 && self.disp_cap_cnt & (1 << 24) != 0;
+        // too)"). Raw-3D capture (bit 24) needs the picture even while BG0 3D is not displayed,
+        // unless bits 29-30 pick source B alone (1): source A is then never read.
+        let source_b_only = (self.disp_cap_cnt & 0x6000_0000) >> 29 == 1;
+        let raw_3d_capture = self.disp_cap_cnt & (1 << 31) != 0
+            && self.disp_cap_cnt & (1 << 24) != 0
+            && !source_b_only;
         let want_3d = self.two_d[0].disp_cnt() & (1 << 3) != 0 || raw_3d_capture;
         if line == 0 {
-            if self.raster.dirty() && want_3d {
+            if (self.raster.dirty() || self.raster.stale()) && want_3d {
                 let Gpu {
                     raster,
                     three_d,
@@ -255,6 +258,22 @@ impl Gpu {
                 raster.render_line(0, three_d.polygons(), three_d.vertices(), vram);
             } else {
                 self.raster.skip_frame();
+            }
+        } else if want_3d
+            && (self.raster.stale() || (self.raster.dirty() && !self.raster.drawing()))
+        {
+            // Raw-3D capture switched on after line 0, or a state load left the raster buffers
+            // from another machine/frame: start a frame and draw the lines up to this one, so
+            // the capture sees the current picture instead of a stale or empty buffer.
+            let Gpu {
+                raster,
+                three_d,
+                vram,
+                ..
+            } = self;
+            raster.start_frame(three_d.polygons(), three_d.vertices());
+            for at in 0..=line {
+                raster.render_line(at, three_d.polygons(), three_d.vertices(), vram);
             }
         } else if self.raster.drawing() {
             let Gpu {
@@ -367,6 +386,8 @@ impl Gpu {
                 // Blended: Dest_Intensity = ((SrcA_Intensity*SrcA_Alpha*EVA) +
                 // (SrcB_Intensity*SrcB_Alpha*EVB)) / 16, with each source's bit 15 as its
                 // alpha; Dest_Alpha = (SrcA_Alpha AND EVA>0) OR (SrcB_Alpha AND EVB>0).
+                // The division rounds to nearest, `(sum + 8) >> 4`, as melonDS's
+                // SoftRenderer::DoCapture does (src/GPU_Soft.cpp, GPU master 2026-12-19).
                 _ => {
                     let first = rgb6_to_rgb5(source_a[i as usize]);
                     let second = if use_fifo {
@@ -379,12 +400,10 @@ impl Gpu {
                     let evb = ((self.disp_cap_cnt >> 8) & 0x1F).min(16);
                     let a_alpha = u32::from(first >> 15) & 1;
                     let b_alpha = u32::from(second >> 15) & 1;
-                    // Truncation `/16` is the literal GBATEK formula; melonDS rounds
-                    // `(sum + 8) >> 4` (hardware evidence is a follow-up).
                     let channel = |shift: u32| {
                         let a = u32::from((first >> shift) & 0x1F);
                         let b = u32::from((second >> shift) & 0x1F);
-                        ((a * a_alpha * eva + b * b_alpha * evb) / 16).min(31) as u16
+                        ((a * a_alpha * eva + b * b_alpha * evb + 8) >> 4).min(31) as u16
                     };
                     let alpha = u16::from((a_alpha != 0 && eva > 0) || (b_alpha != 0 && evb > 0));
                     (alpha << 15) | (channel(10) << 10) | (channel(5) << 5) | channel(0)
@@ -948,12 +967,16 @@ impl Default for Gpu {
     }
 }
 
-/// A packed 15-bit colour becomes the capture unit's, five bits a channel with bit 15 set.
+/// A packed 18-bit colour becomes the capture unit's, five bits a channel and bit 15 alpha.
+/// A 3D pixel's alpha is its 6-bit alpha (bits 18-23) being non-zero, matching melonDS's
+/// `a = ((val >> 24) != 0) ? 0x8000 : 0` in `SoftRenderer::DoCapture` (`src/GPU_Soft.cpp`,
+/// GPU master 2026-12-19); a 2D pixel carries no 3D alpha field and captures as opaque.
 fn rgb6_to_rgb5(color: u32) -> u16 {
     let r = (color & 0x3F) / 2;
     let g = ((color >> 6) & 0x3F) / 2;
     let b = ((color >> 12) & 0x3F) / 2;
-    0x8000 | ((b as u16) << 10) | ((g as u16) << 5) | r as u16
+    let alpha = color & IS_3D == 0 || (color >> 18) & 0x3F != 0;
+    (u16::from(alpha) << 15) | ((b as u16) << 10) | ((g as u16) << 5) | r as u16
 }
 
 /// A little-endian read of `width` bytes, wrapping at the end so a mirrored region answers.

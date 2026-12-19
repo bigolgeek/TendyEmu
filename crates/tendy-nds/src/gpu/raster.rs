@@ -86,6 +86,9 @@ pub struct Raster {
     /// How many visible lines of the current frame are rasterized: 0 when the frame was skipped
     /// or has not begun, up to `HEIGHT` once every raw line is drawn.
     drawn: u8,
+    /// The picture buffers are not serialized, so after a state load they hold whatever this
+    /// machine drew before. Not part of the state: the next frame (or catch-up draw) refreshes.
+    stale: bool,
 }
 
 impl Raster {
@@ -113,12 +116,18 @@ impl Raster {
             toon_table: [0; 32],
             dirty: false,
             drawn: 0,
+            stale: false,
         }
     }
 
     /// A 3D register or the polygon list changed: the next frame is drawn again.
     pub fn invalidate(&mut self) {
         self.dirty = true;
+    }
+
+    /// Whether the picture buffers came from a loaded state and must be redrawn before use.
+    pub fn stale(&self) -> bool {
+        self.stale
     }
 
     pub fn dirty(&self) -> bool {
@@ -156,6 +165,7 @@ impl Raster {
         self.compute_bounds(polygons, vertices);
         self.drawn = 0;
         self.dirty = false;
+        self.stale = false;
     }
 
     /// Leaves the frame cached: nothing is rasterized until a later frame starts dirty with the
@@ -1369,6 +1379,8 @@ impl Raster {
         }
         self.dirty = bytes[cursor - 1] != 0;
         self.drawn = bytes[cursor];
+        // The picture is not in the blob: whatever this machine drew before is stale.
+        self.stale = true;
         at += 2;
         Some(at)
     }
