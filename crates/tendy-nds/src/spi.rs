@@ -88,10 +88,15 @@ const TEMP0: u16 = 0x800;
 /// formula `K = (ADC.TP1-ADC.TP0) * 8568 / 4096` yields 299 K (about 26 C).
 const TEMP1: u16 = 0x88F;
 /// Touchscreen channels 3 and 4 (Z1, Z2): GBATEK documents them only as the diagonal pressure
-/// pair, with `Rtouch = (Rx_plate*Xpos*(Z2/Z1-1))/4096`. A fixed pressed pair gives a positive
-/// resistance; released they read 000h (Z1) and FFFh (Z2).
-const Z1_PRESSED: u16 = 0x400;
-const Z2_PRESSED: u16 = 0x800;
+/// pair, with `Rtouch = (Rx_plate*Xpos*(Z2/Z1-1))/4096`; released they read 000h (Z1) and FFFh
+/// (Z2). Pressed, they need a documented assumption: each sheet's series path is approximated as
+/// rising linearly with the pressed position, Z1 = 0x400 + (Y >> 3) and Z2 = 0x800 + (X >> 3),
+/// where X and Y are the 12-bit ADC pair. Z2 stays above Z1 (0x800 > 0x400 + 0xBF0/8 = 0x57E),
+/// so the GBATEK ratio is positive and Rtouch changes with the pressed position instead of the
+/// fixed pair earlier revisions reported.
+const Z1_BASE: u16 = 0x400;
+const Z2_BASE: u16 = 0x800;
+const Z_SPAN_SHIFT: u32 = 3;
 
 /// The SPI bus, its registers and the touch ADC.
 pub struct Spi {
@@ -276,14 +281,20 @@ impl Spi {
     fn touch_byte(&mut self) {
         let channel = (self.command & 0x70) >> 4;
         let odd = self.write_count & 1 != 0;
+        let (z1, z2) = if self.touched {
+            (
+                Z1_BASE + (self.touch_y >> Z_SPAN_SHIFT),
+                Z2_BASE + (self.touch_x >> Z_SPAN_SHIFT),
+            )
+        } else {
+            (0x000, 0xFFF)
+        };
         let value = match channel {
             0 => TEMP0,
             1 => self.touch_y,
             2 => 0x000,
-            3 if self.touched => Z1_PRESSED,
-            3 => 0x000,
-            4 if self.touched => Z2_PRESSED,
-            4 => 0xFFF,
+            3 => z1,
+            4 => z2,
             5 => self.touch_x,
             6 => self.microphone_reading(),
             7 => TEMP1,
@@ -679,12 +690,14 @@ mod tests {
         // GBATEK: K = (ADC.TP1-ADC.TP0) * 8568 / 4096; 0x800 + 143 gives 299 K.
         assert_eq!(tsc_reading(&mut spi, 7), 0x88F, "temperature 1");
 
-        // A press moves X and Y and puts the pressure pair into its pressed reading.
+        // A press moves X and Y and puts the position-dependent pressure pair into its readings:
+        // Z1 = 0x400 + (1552 >> 3) = 0x400 + 194 = 0x4C2, Z2 = 0x800 + (2064 >> 3) = 0x800 + 258
+        // = 0x902.
         spi.set_touch(128, 96);
         assert_eq!(tsc_reading(&mut spi, 1), 1552, "Y pressed");
         assert_eq!(tsc_reading(&mut spi, 5), 2064, "X pressed");
-        assert_eq!(tsc_reading(&mut spi, 3), 0x400, "Z1 pressed");
-        assert_eq!(tsc_reading(&mut spi, 4), 0x800, "Z2 pressed");
+        assert_eq!(tsc_reading(&mut spi, 3), 0x4C2, "Z1 pressed");
+        assert_eq!(tsc_reading(&mut spi, 4), 0x902, "Z2 pressed");
         assert_eq!(tsc_reading(&mut spi, 0), 0x800, "temperature unchanged");
 
         // Channel 6 is silent while the PMIC microphone amplifier is off (GBATEK: off after
@@ -700,6 +713,36 @@ mod tests {
                 "microphone level {level}"
             );
         }
+    }
+
+    #[test]
+    fn touch_pressure_pair_follows_the_pressed_position() {
+        let mut spi = Spi::new();
+        // (32, 24) -> ADC X = 33 * 16 = 528, Y = 25 * 16 = 400.
+        // Z1 = 0x400 + (400 >> 3 = 50 = 0x32) = 0x432; Z2 = 0x800 + (528 >> 3 = 66 = 0x42) = 0x842.
+        spi.set_touch(32, 24);
+        assert_eq!(tsc_reading(&mut spi, 5), 528);
+        assert_eq!(tsc_reading(&mut spi, 1), 400);
+        let (x1, z1a, z2a) = (528u32, 0x432u32, 0x842u32);
+        assert_eq!(tsc_reading(&mut spi, 3), z1a as u16);
+        assert_eq!(tsc_reading(&mut spi, 4), z2a as u16);
+
+        // (224, 168) -> ADC X = 225 * 16 = 3600, Y = 169 * 16 = 2704.
+        // Z1 = 0x400 + (2704 >> 3 = 338 = 0x152) = 0x552;
+        // Z2 = 0x800 + (3600 >> 3 = 450 = 0x1C2) = 0x9C2.
+        spi.set_touch(224, 168);
+        let (x2, z1b, z2b) = (3600u32, 0x552u32, 0x9C2u32);
+        assert_eq!(tsc_reading(&mut spi, 5), x2 as u16);
+        assert_eq!(tsc_reading(&mut spi, 1), 2704);
+        assert_eq!(tsc_reading(&mut spi, 3), z1b as u16);
+        assert_eq!(tsc_reading(&mut spi, 4), z2b as u16);
+
+        // GBATEK: Rtouch = Rx_plate * (Xpos / 4096) * (Z2 / Z1 - 1), positive since Z2 > Z1.
+        // Proportional to X * (Z2 - Z1) / Z1: 528 * 1040 / 1074 = 511, 3600 * 1136 / 1362 = 3002.
+        let first = x1 * (z2a - z1a) / z1a;
+        let second = x2 * (z2b - z1b) / z1b;
+        assert_eq!((first, second), (511, 3002));
+        assert!(second > first, "Rtouch varies with the pressed position");
     }
 
     #[test]
