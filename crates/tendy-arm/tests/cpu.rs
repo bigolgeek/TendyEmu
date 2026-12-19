@@ -655,6 +655,88 @@ fn cp15_tcm_and_control_registers_read_zero_at_reset() {
 }
 
 #[test]
+fn cp15_mcr2_and_mrc2_run_unconditionally() {
+    // ARM ARM, *Unconditional instruction extension space* (Table A3-7): in ARMv5 and above
+    // `opcode[31:28] == 0b1111` is the unconditional space, with `MCR2 1110xxx0` and
+    // `MRC2 1110xxx1`. *MCR2*/*MRC2*: "Causes the condition field of the instruction to be set
+    // to 0b1111 ... The resulting instructions can only be executed unconditionally."
+    let mut bus = Ram::new();
+    bus.write32(0x1000, cp15_op(0xF, false, 0, 9, 0, 0)); // MCR2 p15,0,r0,c9,c0,0
+    bus.write32(0x1004, cp15_op(0xF, true, 1, 9, 0, 0)); // MRC2 p15,0,r1,c9,c0,0
+    // MRC2 Rd=R15 still uses the MRC result form: the top nibble goes to NZCV (ARM ARM,
+    // *MRC2*: "If R15 is specified for <Rd>, the condition code flags are updated instead of a
+    // general-purpose register").
+    bus.write32(0x1008, cp15_op(0xF, true, 15, 13, 0, 1)); // MRC2 p15,0,r15,c13,c0,1
+    let mut cpu = Cpu::arm946e();
+    cpu.r[15] = 0x1000;
+    cpu.r[0] = 0xCAFE_F00D;
+    cpu.cpsr |= FLAG_N | FLAG_Z | FLAG_C | FLAG_V;
+    cpu.step(&mut bus);
+    assert_eq!(
+        cpu.cp15.as_ref().expect("an ARM9 has CP15").dcache_lockdown,
+        0xCAFE_F00D,
+        "MCR2 wrote CP15 with every flag set"
+    );
+    assert_eq!(
+        cpu.cpsr & (FLAG_N | FLAG_Z | FLAG_C | FLAG_V),
+        FLAG_N | FLAG_Z | FLAG_C | FLAG_V,
+        "MCR2 did not touch the condition flags"
+    );
+    cpu.r[1] = 0;
+    cpu.step(&mut bus);
+    assert_eq!(cpu.r[1], 0xCAFE_F00D, "MRC2 read CP15 back");
+    assert_eq!(
+        cpu.cpsr & (FLAG_N | FLAG_Z | FLAG_C | FLAG_V),
+        FLAG_N | FLAG_Z | FLAG_C | FLAG_V,
+        "MRC2 to a general register did not touch the condition flags"
+    );
+    cpu.cp15.as_mut().expect("an ARM9 has CP15").trace_pid = 0xA000_0000;
+    cpu.cpsr &= !(FLAG_N | FLAG_Z | FLAG_C | FLAG_V);
+    cpu.step(&mut bus);
+    assert_eq!(
+        cpu.cpsr & (FLAG_N | FLAG_Z | FLAG_C | FLAG_V),
+        FLAG_N | FLAG_C,
+        "MRC2 to R15 takes the MRC flag form"
+    );
+    assert_eq!(cpu.r[15], 0x100C, "R15 advances, it is not loaded");
+}
+
+#[test]
+fn unconditional_coprocessor_space_stays_undefined_otherwise() {
+    // ARM ARM, Table A3-7 also lists CDP2, LDC2, STC2, MCRR2 and MRRC2 in the cond=1111
+    // space; this core has only CP15 MCR2/MRC2, so the rest (and cp != 15) trap Undefined.
+    for (name, op) in [
+        (
+            "cp=14 MRC2",
+            cp15_op(0xF, true, 1, 0, 0, 0) & !(0xF << 8) | (14 << 8),
+        ),
+        (
+            "CDP2 (bit 4 clear)",
+            cp15_op(0xF, false, 0, 0, 0, 0) & !0x10,
+        ),
+        ("LDC2/STC2 space", 0xFC00_0F10),
+    ] {
+        let (mut cpu, mut bus) = arm9_at(op);
+        cpu.step(&mut bus);
+        assert_eq!(cpu.mode(), MODE_UND, "{name}: Undefined mode");
+        assert_eq!(cpu.r[15], VECTOR_UND, "{name}: the Undefined vector");
+        assert_eq!(cpu.r[14], 0x1004, "{name}: the next instruction");
+    }
+    // ARMv5 only: an ARM7TDMI has no unconditional coprocessor space.
+    let mut bus = Ram::new();
+    bus.write32(0x1000, cp15_op(0xF, true, 1, 9, 0, 0));
+    let mut cpu = Cpu::new();
+    cpu.r[15] = 0x1000;
+    cpu.step(&mut bus);
+    assert_eq!(
+        cpu.mode(),
+        MODE_UND,
+        "cond=1111 coprocessor space is v5 only"
+    );
+    assert_eq!(cpu.r[15], VECTOR_UND);
+}
+
+#[test]
 fn user_mode_msr_can_clear_the_q_flag() {
     // `MSR CPSR_f, r0`; in User mode the flags byte includes the sticky Q bit on ARMv5TE.
     let (mut cpu, mut bus) = arm9_at(0xE128_F000);
