@@ -216,6 +216,30 @@ fn engine_b_draws_the_other_screen_and_powcnt1_swaps_them() {
     );
 }
 
+/// Engine B has no main-memory display FIFO, and `DISPCNT` bits 16-17 = 3 is reserved on it; its
+/// row must not keep the previous frame's pixels.
+#[test]
+fn engine_b_reserved_mode_3_clears_its_row() {
+    let mut machine = Nds::new(image(&[SPIN], &[SPIN])).unwrap();
+    paint_engine_a(&mut machine, RED);
+    paint_engine_b(&mut machine, GREEN);
+    machine.bus().write16(POWCNT1, SCREENS_ON_A_TOP);
+    machine.run_frame();
+
+    let bus = machine.bus();
+    bus.set_side(Side::Arm9);
+    bus.write32(DISPCNT_B, 3 << 16); // reserved on Engine B, never handed a FIFO
+    machine.run_frame();
+
+    let bottom = 256 * 192 * 4;
+    let frame = machine.frame();
+    assert_eq!(
+        &frame.rgba[bottom..bottom + 4],
+        &pixel(0, 0, 0),
+        "Engine B's reserved mode 3 row is cleared, not stale"
+    );
+}
+
 #[test]
 fn vram_banks_move_between_windows_and_arm9_byte_stores_are_ignored() {
     let mut machine = Nds::new(image(&[SPIN], &[SPIN])).unwrap();
@@ -470,6 +494,21 @@ fn capture_source_b_copies_the_main_memory_fifo() {
     assert_eq!(bus.read32(DISPCAPCNT) & (1 << 31), 0, "busy clears");
 }
 
+/// Sends an opaque white triangle through the geometry engine and asks for a buffer swap; it
+/// covers `(64, 48)` and `(128, 48)` on the 3D screen.
+fn white_3d_triangle(bus: &mut Bus) {
+    geometry(bus, 0x10, &[0]); // MTX_MODE: projection
+    geometry(bus, 0x16, &WIDE);
+    geometry(bus, 0x20, &[0x7FFF]); // white
+    geometry(bus, 0x29, &[0x001F_00C0]); // opaque both faces
+    geometry(bus, 0x40, &[0]); // BEGIN_VTXS: triangles
+    for (x, y) in [(-0x800, 0x1000), (0x7F0, 0x1000), (-0x800, -0x800)] {
+        let low = (x as u32) & 0xFFFF | ((y as u32) & 0xFFFF) << 16;
+        geometry(bus, 0x23, &[low, 0]); // VTX_16: x, y, z
+    }
+    geometry(bus, 0x50, &[0]); // SWAP_BUFFERS
+}
+
 /// Engine A's BG1 red tile map, with BG0 carrying a white 3D triangle; pixel (200, 48) is outside
 /// the triangle, so Engine A's 2D composite is red there while the raw 3D line is transparent.
 fn paint_bg1_red_with_3d_triangle(machine: &mut Nds) {
@@ -484,17 +523,7 @@ fn paint_bg1_red_with_3d_triangle(machine: &mut Nds) {
         DISPCNT_A,
         (1 << 24) | (1 << 16) | (1 << 8) | (1 << 9) | (1 << 3),
     ); // graphics, char base 1, BG0 3D, BG1 text
-
-    geometry(bus, 0x10, &[0]); // MTX_MODE: projection
-    geometry(bus, 0x16, &WIDE);
-    geometry(bus, 0x20, &[0x7FFF]); // white
-    geometry(bus, 0x29, &[0x001F_00C0]); // opaque both faces
-    geometry(bus, 0x40, &[0]); // BEGIN_VTXS: triangles
-    for (x, y) in [(-0x800, 0x1000), (0x7F0, 0x1000), (-0x800, -0x800)] {
-        let low = (x as u32) & 0xFFFF | ((y as u32) & 0xFFFF) << 16;
-        geometry(bus, 0x23, &[low, 0]); // VTX_16: x, y, z
-    }
-    geometry(bus, 0x50, &[0]); // SWAP_BUFFERS
+    white_3d_triangle(bus);
     bus.write16(POWCNT1, SCREENS_ON_A_TOP);
 }
 
@@ -532,6 +561,83 @@ fn blended_capture_honours_bit_24_for_source_a() {
             expected,
             "bit 24 = {bit24} picks {} for source A",
             if bit24 == 0 { "2D" } else { "3D" }
+        );
+    }
+}
+
+/// GBATEK, *DS Video Capture*: bit 24 = 1 captures the 3D screen. Hardware renders the 3D frame
+/// regardless of whether BG0 displays it, so raw-3D capture must draw the raster with `DISPCNT`
+/// bit 3 clear, for both a 256-wide and a 128×128 destination.
+#[test]
+fn raw_3d_capture_draws_without_bg0_3d_displayed() {
+    for (size, width) in [(3u32 << 20, 256usize), (0, 128)] {
+        let mut machine = Nds::new(image(&[SPIN], &[SPIN])).unwrap();
+        {
+            let bus = machine.bus();
+            bus.set_side(Side::Arm9);
+            white_3d_triangle(bus);
+            bus.write32(DISPCNT_A, 1 << 16); // graphics display, BG0 3D bit 3 clear
+            bus.write16(POWCNT1, SCREENS_ON_A_TOP);
+            bus.write8(VRAMCNT_A, 0x80); // bank A to the LCDC window, capture destination
+        }
+        // V-Blank publishes the geometry frame; the capture runs on the frame after it.
+        machine.run_frame();
+        {
+            let bus = machine.bus();
+            bus.set_side(Side::Arm9);
+            bus.write32(DISPCAPCNT, (1 << 31) | (1 << 24) | size);
+        }
+        machine.run_frame();
+
+        let bus = machine.bus();
+        bus.set_side(Side::Arm9);
+        let at = LCDC + ((48 * width + 64) * 2) as u32;
+        assert_eq!(
+            bus.read16(at),
+            0xFFFF,
+            "width {width}: the opaque white 3D pixel at (64, 48) is captured"
+        );
+    }
+}
+
+/// GBATEK, *DS Video Capture*: a blended capture's `Dest_Intensity` weights each source by its
+/// own bit 15 alpha and `Dest_Alpha = (A_alpha AND EVA>0) OR (B_alpha AND EVB>0)`. A source B
+/// pixel with bit 15 clear contributes neither colour nor alpha, and with EVA = 0 the result's
+/// alpha is 0 even though source A is opaque white.
+#[test]
+fn blended_capture_source_b_without_alpha_does_not_set_dest_alpha() {
+    const B_GREEN_NO_ALPHA: u32 = 0x03E0;
+    for (eva, evb, expected) in [(8u32, 8u32, 0xBDEFu16), (0, 8, 0x0000u16)] {
+        let mut machine = Nds::new(image(&[SPIN], &[SPIN])).unwrap();
+        {
+            let bus = machine.bus();
+            bus.set_side(Side::Arm9);
+            white_3d_triangle(bus);
+            bus.write32(DISPCNT_A, 1 << 16); // BG0 3D bit 3 clear
+            bus.write16(POWCNT1, SCREENS_ON_A_TOP);
+            bus.write8(VRAMCNT_A, 0x80);
+            for _ in 0..8 {
+                let pixel = B_GREEN_NO_ALPHA | B_GREEN_NO_ALPHA << 16;
+                bus.write32(DISP_MMEM_FIFO, pixel); // 16 pixels, bit 15 clear
+            }
+        }
+        machine.run_frame();
+        {
+            let bus = machine.bus();
+            bus.set_side(Side::Arm9);
+            let capture =
+                (1 << 31) | (1 << 24) | (1 << 25) | (3 << 20) | (2 << 29) | (evb << 8) | eva;
+            bus.write32(DISPCAPCNT, capture);
+        }
+        machine.run_frame();
+
+        let bus = machine.bus();
+        bus.set_side(Side::Arm9);
+        let at = LCDC + (48 * 256 + 64) * 2;
+        assert_eq!(
+            bus.read16(at),
+            expected,
+            "EVA {eva}, EVB {evb}: source B bit 15 = 0"
         );
     }
 }

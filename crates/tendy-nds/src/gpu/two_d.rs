@@ -401,11 +401,14 @@ impl TwoD {
                 }
             }
             _ => {
-                // Main memory display: the line the FIFO delivered, in 15-bit colour.
+                // Main memory display: the line the FIFO delivered, in 15-bit colour. Engine B
+                // never gets a FIFO (mode 3 is reserved on it), so clear the row there.
                 if let Some(fifo) = mem.disp_fifo {
                     for i in 0..WIDTH {
                         self.framebuffer[line * WIDTH + i] = rgb5_to_rgb6(u32::from(fifo[i]));
                     }
+                } else {
+                    self.framebuffer[line * WIDTH..(line + 1) * WIDTH].fill(0);
                 }
             }
         }

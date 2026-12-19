@@ -368,11 +368,12 @@ fn a_dsi_state_round_trips_and_a_ds_state_is_refused() {
         "the mirror write survived the state"
     );
 
-    // A DS state has neither the extra RAM nor the DSi block.
+    // A DSi state does not match a DS machine's mode, and the reverse. The mode check now runs
+    // before the length check, so each reports the mode mismatch rather than a size mismatch.
     let mut ds = Nds::new(dsi_image(&ARM9_PASS, &[], &[SPIN], &[], 0).clone())
         .unwrap_or_else(|why| panic!("the DS-mode boot of a DSi-capable image failed: {why}"));
     let why = ds.load_state(&saved).unwrap_err().to_string();
-    assert!(why.contains("size doesn't match"), "{why}");
+    assert!(why.contains("DSi mode"), "{why}");
     let why = other.load_state(&ds.save_state()).unwrap_err().to_string();
-    assert!(why.contains("size doesn't match"), "{why}");
+    assert!(why.contains("DS mode"), "{why}");
 }

@@ -898,7 +898,8 @@ impl Bus {
             }
             (rtc::RTC, 1) if self.side == Side::Arm7 => self.rtc.write(value as u8),
             // GBATEK, *DS Video Capture and Main Memory Display Mode*: main memory display feeds
-            // "DISP_MMEM_FIFO (4 words = 8 pixels at once, 32bit data width)" on the ARM9.
+            // "DISP_MMEM_FIFO (4 words = 8 pixels at once, 32bit data width)" on the ARM9. Only
+            // 32-bit stores push pixels; 8/16-bit writes do not, and reads return generic storage.
             (DISP_MMEM_FIFO, 4) if self.side == Side::Arm9 => {
                 self.gpu.write_disp_fifo(value);
             }

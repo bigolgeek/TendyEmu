@@ -413,8 +413,9 @@ impl Nds {
         }
         self.bus.gpu_mut().set_vcount(self.line as u16);
         if ended < VISIBLE_LINES {
-            // Main-memory display feeds DISP_MMEM_FIFO in 4-word (8-pixel) DMA requests, every
-            // eight pixels of the line (GBATEK, *DS Video Capture and Main Memory Display Mode*).
+            // Main-memory display: DMA feeds DISP_MMEM_FIFO in 4-word (8-pixel) bursts (GBATEK,
+            // *DS Video Capture and Main Memory Display Mode*); 32 requests per line follows
+            // melonDS's 32 display steps per line.
             for chunk in 0..(SCREEN_WIDTH as usize / 8) {
                 self.bus.trigger_dma(Side::Arm9, 4);
                 self.bus.gpu_mut().sample_disp_fifo(chunk * 8);
@@ -457,6 +458,42 @@ impl Nds {
             self.frames += 1;
         }
     }
+}
+
+/// Refuses a state blob before reading its contents: short, wrong mode, wrong layout version,
+/// then the exact length. The version comes before the length so an older state of a different
+/// length reports its layout version rather than a size mismatch.
+fn check_state_header(blob: &[u8], expected: usize, mode: u8) -> Result<(), StateRefusal> {
+    if blob.len() < 2 {
+        return Err(CoreStateError::LengthMismatch {
+            expected,
+            found: blob.len(),
+        }
+        .into());
+    }
+    if blob[0] != mode {
+        return Err(StateRefusal::Core(if mode == STATE_MODE_DSI {
+            "this save state is from DS mode; TendyEmu is running DSi mode".to_owned()
+        } else {
+            "this save state is from DSi mode; TendyEmu is running DS mode".to_owned()
+        }));
+    }
+    if blob[1] != STATE_VERSION {
+        return Err(CoreStateError::BadVersion {
+            found: u16::from(blob[1]),
+            expected: u16::from(STATE_VERSION),
+            system: SystemKind::Nds,
+        }
+        .into());
+    }
+    if blob.len() != expected {
+        return Err(CoreStateError::LengthMismatch {
+            expected,
+            found: blob.len(),
+        }
+        .into());
+    }
+    Ok(())
 }
 
 impl Machine for Nds {
@@ -616,33 +653,12 @@ impl Machine for Nds {
 
     fn load_state(&mut self, blob: &[u8]) -> Result<(), StateRefusal> {
         let expected = self.state_len();
-        if blob.len() != expected {
-            return Err(CoreStateError::LengthMismatch {
-                expected,
-                found: blob.len(),
-            }
-            .into());
-        }
         let mode = if self.bus.dsi().is_some() {
             STATE_MODE_DSI
         } else {
             STATE_MODE_DS
         };
-        if blob[0] != mode {
-            return Err(StateRefusal::Core(if mode == STATE_MODE_DSI {
-                "this save state is from DS mode; TendyEmu is running DSi mode".to_owned()
-            } else {
-                "this save state is from DSi mode; TendyEmu is running DS mode".to_owned()
-            }));
-        }
-        if blob[1] != STATE_VERSION {
-            return Err(CoreStateError::BadVersion {
-                found: u16::from(blob[1]),
-                expected: u16::from(STATE_VERSION),
-                system: SystemKind::Nds,
-            }
-            .into());
-        }
+        check_state_header(blob, expected, mode)?;
 
         let mut at = 2;
         let frames = u64::from_le_bytes(blob[at..at + 8].try_into().unwrap());
@@ -999,5 +1015,40 @@ mod decode_cpu {
         let mut cpu = Cpu::new();
         read_cpu(&mut cpu, block)?;
         Ok(cpu)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{STATE_MODE_DS, STATE_MODE_DSI, STATE_VERSION, check_state_header};
+    use tendy_core::StateRefusal;
+
+    #[test]
+    fn a_state_header_reports_its_version_before_its_length() {
+        let expected = 100;
+        let mut old = vec![0u8; 66];
+        old[1] = STATE_VERSION - 1;
+        let why = check_state_header(&old, expected, STATE_MODE_DS)
+            .unwrap_err()
+            .to_string();
+        assert!(why.contains("older version"), "{why}");
+
+        let mut current = vec![0u8; 70];
+        current[1] = STATE_VERSION;
+        let why = check_state_header(&current, expected, STATE_MODE_DS)
+            .unwrap_err()
+            .to_string();
+        assert!(why.contains("size doesn't match"), "{why}");
+
+        let why = check_state_header(&[STATE_MODE_DS], expected, STATE_MODE_DS)
+            .unwrap_err()
+            .to_string();
+        assert!(why.contains("size doesn't match"), "{why}");
+
+        let mut wrong_mode = vec![0u8; expected];
+        wrong_mode[0] = STATE_MODE_DSI;
+        wrong_mode[1] = STATE_VERSION;
+        let err = check_state_header(&wrong_mode, expected, STATE_MODE_DS).unwrap_err();
+        assert!(matches!(err, StateRefusal::Core(_)));
     }
 }

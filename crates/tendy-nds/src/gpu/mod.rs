@@ -162,7 +162,8 @@ impl Gpu {
     /// Pushes one 32-bit store to `DISP_MMEM_FIFO`: low halfword then high halfword, two pixels
     /// into the FIFO ring. GBATEK, *DS Video Capture and Main Memory Display Mode*: the FIFO
     /// takes "4 words (8 pixels) at a time, each pixel is a 15bit RGB value (the upper bit, bit15,
-    /// is unused)".
+    /// is unused)". Only 32-bit stores push pixels: 8/16-bit writes do not, and reads return
+    /// generic storage.
     pub fn write_disp_fifo(&mut self, value: u32) {
         let at = usize::from(self.disp_fifo_write);
         self.disp_fifo[at] = value as u16;
@@ -214,8 +215,14 @@ impl Gpu {
         }
 
         // The 3D picture is drawn whole at the top of a frame that changed, then read a line at a
-        // time by Engine A, the way NooDS draws it ahead of the raster.
-        if line == 0 && self.raster.dirty() && self.two_d[0].disp_cnt() & (1 << 3) != 0 {
+        // time by Engine A, the way NooDS draws it ahead of the raster. Raw-3D capture (bit 24)
+        // needs it even while BG0 3D is not displayed.
+        let raw_3d_capture =
+            self.disp_cap_cnt & (1 << 31) != 0 && self.disp_cap_cnt & (1 << 24) != 0;
+        if line == 0
+            && self.raster.dirty()
+            && (self.two_d[0].disp_cnt() & (1 << 3) != 0 || raw_3d_capture)
+        {
             let Gpu {
                 raster,
                 three_d,
@@ -281,7 +288,8 @@ impl Gpu {
             return;
         }
 
-        // The destination block and its offset inside the block, both in 32 KiB steps.
+        // Destination block: bits 16-17 select 128 KiB blocks (0x2_0000 each); the write offset
+        // (bits 18-19) and the VRAM read offset are 32 KiB steps.
         let base = 0x0680_0000 + ((self.disp_cap_cnt & 0x0003_0000) >> 16) * 0x2_0000;
         let write_at = ((self.disp_cap_cnt & 0x000C_0000) >> 3) + line as u32 * width * 2;
 
@@ -337,6 +345,8 @@ impl Gpu {
                     let evb = ((self.disp_cap_cnt >> 8) & 0x1F).min(16);
                     let a_alpha = u32::from(first >> 15) & 1;
                     let b_alpha = u32::from(second >> 15) & 1;
+                    // Truncation `/16` is the literal GBATEK formula; melonDS rounds
+                    // `(sum + 8) >> 4` (hardware evidence is a follow-up).
                     let channel = |shift: u32| {
                         let a = u32::from((first >> shift) & 0x1F);
                         let b = u32::from((second >> shift) & 0x1F);
@@ -716,8 +726,13 @@ impl Gpu {
             *pixel = u16::from_le_bytes(bytes[at..at + 2].try_into().ok()?);
             at += 2;
         }
-        self.disp_fifo_write = bytes[at];
-        self.disp_fifo_read = bytes[at + 1];
+        let write = *bytes.get(at)?;
+        let read = *bytes.get(at + 1)?;
+        if write > 15 || read > 15 {
+            return None;
+        }
+        self.disp_fifo_write = write;
+        self.disp_fifo_read = read;
         at += 2;
         Some(at)
     }
@@ -837,5 +852,53 @@ fn put_bytes(buffer: &mut [u8], index: usize, width: u32, value: u32) {
     let len = buffer.len();
     for offset in 0..width {
         buffer[(index + offset) % len] = (value >> (8 * offset)) as u8;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Gpu;
+
+    /// A state saved mid-capture with a non-zero FIFO ring restores byte-identically, and
+    /// out-of-range FIFO pointers are refused instead of panicking when used.
+    #[test]
+    fn a_gpu_state_round_trips_the_fifo_ring_and_refuses_bad_pointers() {
+        let mut gpu = Gpu::new();
+        for _ in 0..4 {
+            gpu.write_disp_fifo(0x1234_5678);
+        }
+        gpu.sample_disp_fifo(0);
+        gpu.disp_cap_cnt = (1 << 31) | (1 << 24);
+        gpu.capturing = true;
+        assert_eq!(gpu.disp_fifo_write, 8);
+        assert_eq!(gpu.disp_fifo_read, 8);
+
+        let mut state = Vec::new();
+        gpu.state(&mut state);
+        assert_eq!(state.len(), Gpu::state_len());
+
+        let mut back = Gpu::new();
+        assert_eq!(back.load_state(&state), Some(state.len()));
+        assert!(back.capturing);
+        assert_eq!(back.disp_fifo_write, 8);
+        assert_eq!(back.disp_fifo_read, 8);
+        let mut after = Vec::new();
+        back.state(&mut after);
+        assert_eq!(
+            after, state,
+            "mid-capture ring and pointers survive a round trip"
+        );
+
+        for offset in 0..2 {
+            let mut malformed = state.clone();
+            let last = malformed.len() - 2 + offset;
+            malformed[last] = 16;
+            let mut gpu = Gpu::new();
+            assert_eq!(
+                gpu.load_state(&malformed),
+                None,
+                "FIFO pointer {offset} = 16 is refused"
+            );
+        }
     }
 }
