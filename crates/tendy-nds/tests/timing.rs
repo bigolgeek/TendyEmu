@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{SPIN, alu_arm9, image};
+use common::{ArmAsm, SCRATCH, SPIN, alu_arm9, image};
 use tendy_arm::Bus as _;
 use tendy_core::Machine;
 use tendy_nds::Nds;
@@ -63,6 +63,94 @@ fn both_half_rate_clocks_carry_the_odd_arm9_cycle_over_a_mixed_workload() {
         machine.arm7().instructions,
         arm9_cycles / 2,
         "every one-cycle ARM7 instruction executed lands in the half-rate budget with no drift"
+    );
+}
+
+#[test]
+fn a_mixed_one_two_and_three_cycle_stream_keeps_the_exact_half_clock() {
+    // GBATEK, *ARM CPU Instruction Cycle Times*: data processing (ADD, SUBS) is 1S, a store is
+    // 2N and a taken B is 2S+1N. The loop therefore mixes one-, two- and three-cycle ARM9
+    // instructions, with an odd total per iteration, so a per-instruction truncation loses a
+    // tick on every odd instruction instead of only on the final odd cycle.
+    let mut asm = ArmAsm::new();
+    asm.ldr_lit(0, SCRATCH);
+    asm.mov(1, 0);
+    asm.label("loop");
+    asm.add(1, 1, 1);
+    asm.str(1, 0, 0);
+    asm.subs(2, 1, 0);
+    asm.bne("loop");
+    let arm9 = asm.finish();
+    // Leave the ARM7 segment empty and start it just past the ARM9's code: zeroed main RAM
+    // decodes to one-cycle instructions without reaching the end of the RAM window.
+    let mut rom = image(&arm9, &[]);
+    rom[0x34..0x38].copy_from_slice(&0x0200_0400u32.to_le_bytes());
+
+    let mut machine = Nds::new(rom).unwrap();
+    start_timer0(&mut machine, Side::Arm9);
+    start_timer0(&mut machine, Side::Arm7);
+    machine.run_frame();
+
+    let arm9_cycles = machine.bus().cycles();
+    assert!(arm9_cycles > 1_000_000, "one frame ran");
+    let half = (arm9_cycles / 2) as u16;
+    assert_eq!(
+        timer0(&mut machine, Side::Arm9),
+        half,
+        "an ARM9 timer counts exactly half of a 1/2/3-cycle mix"
+    );
+    assert_eq!(
+        timer0(&mut machine, Side::Arm7),
+        half,
+        "the ARM7 timer receives exactly the same half clock"
+    );
+    assert_eq!(
+        machine.arm7().instructions,
+        arm9_cycles / 2,
+        "the ARM7's one-cycle instructions use the whole half-rate budget with no drift"
+    );
+}
+
+#[test]
+fn a_multi_cycle_arm7_loop_is_not_granted_a_fresh_budget_each_step() {
+    // ARM7: ADD (1S) + STR (2N) + taken B (2S+1N) = 6 cycles per iteration (GBATEK, *ARM CPU
+    // Instruction Cycle Times*), with r1 counting the iterations. A step that overruns the
+    // half-rate budget must debit the next step; restarting the budget per ARM9 instruction
+    // would run this loop up to 1.5x too fast (a 3-cycle branch on every odd due cycle).
+    let mut asm = ArmAsm::new();
+    asm.ldr_lit(0, SCRATCH);
+    asm.mov(1, 0);
+    asm.label("loop");
+    asm.add(1, 1, 1);
+    asm.str(1, 0, 0);
+    asm.b("loop");
+    let arm7 = asm.finish();
+
+    let mut machine = Nds::new(image(&[SPIN], &arm7)).unwrap();
+    start_timer0(&mut machine, Side::Arm9);
+    start_timer0(&mut machine, Side::Arm7);
+    machine.run_frame();
+
+    let arm9_cycles = machine.bus().cycles();
+    let half = arm9_cycles / 2;
+    assert_eq!(
+        timer0(&mut machine, Side::Arm9),
+        half as u16,
+        "the ARM9 timer is on the exact half clock"
+    );
+    assert_eq!(
+        timer0(&mut machine, Side::Arm7),
+        half as u16,
+        "the ARM7 timer is on the exact half clock"
+    );
+    let done = u64::from(machine.arm7().r[1]);
+    let spent = done * 6;
+    // r1 counts the ADDs at the start of each iteration, so the startup instructions and at
+    // most one unfinished iteration sit outside spent; the credit bound is 3 cycles too.
+    let diff = spent as i64 - half as i64;
+    assert!(
+        (-12..=12).contains(&diff),
+        "ARM7 executed {spent} cycles against a half-rate budget of {half} (difference {diff})"
     );
 }
 

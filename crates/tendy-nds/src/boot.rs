@@ -371,7 +371,8 @@ impl Nds {
         // cycles (GBATEK, *DS Timers*: both timers count at the ARM7's 33.513982 MHz). Its
         // instructions are whole steps of one to three cycles, so the couple of cycles a step
         // overruns the clock by are debited from the next step rather than run again (a halt
-        // drops any debt left, below).
+        // drops any debt left, below). Both carries are machine clock state: they persist across
+        // scanlines, frames and the even 64-cycle HALT_SLICE; only reset and state load zero them.
         self.bus.set_side(Side::Arm7);
         let total = arm9 + self.arm7_odd;
         self.arm7_odd = total & 1;
