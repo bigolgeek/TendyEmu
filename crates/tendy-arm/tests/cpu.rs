@@ -4,8 +4,8 @@
 //! Every program here is hand-assembled from GBATEK's encodings; no firmware or ROM is involved.
 
 use tendy_arm::cpu::{
-    FLAG_C, FLAG_N, FLAG_Q, FLAG_V, FLAG_Z, MODE_ABT, MODE_IRQ, MODE_SYS, MODE_UND, MODE_USR,
-    VECTOR_ABT, VECTOR_UND,
+    BANK_ABT, FLAG_C, FLAG_I, FLAG_N, FLAG_Q, FLAG_V, FLAG_Z, MODE_ABT, MODE_IRQ, MODE_SYS,
+    MODE_UND, MODE_USR, VECTOR_ABT, VECTOR_UND,
 };
 use tendy_arm::{Bus, Cpu};
 
@@ -419,6 +419,41 @@ fn bkpt_takes_the_prefetch_abort_vector() {
         cpu.r[14], 0x1004,
         "the next instruction is the return address"
     );
+}
+
+#[test]
+fn thumb_bkpt_takes_the_prefetch_abort_vector_with_pc_plus_four() {
+    // GBATEK, THUMB.17: "BKPT intended for debugging - enters Abort mode in ARM state via
+    // Prefetch Abort vector"; "10111110b: BKPT nn ;software breakpoint (ARMv5 and up)";
+    // "R14_abt=PC+4" and "PC=VVVV000Ch". With the BKPT at $2000 the return address is $2004,
+    // so the documented prefetch-abort return `SUBS PC, R14, #4` retries the BKPT.
+    let mut bus = Ram::new();
+    bus.write16(0x2000, 0xBEC3);
+    let mut cpu = Cpu::arm946e();
+    cpu.set_thumb(true);
+    cpu.r[15] = 0x2000;
+    let before = cpu.cpsr;
+    cpu.step(&mut bus);
+    assert_eq!(cpu.mode(), MODE_ABT, "Abort mode");
+    assert!(!cpu.thumb(), "an exception enters ARM state");
+    assert_eq!(cpu.r[15], VECTOR_ABT, "Prefetch Abort vector");
+    assert_eq!(cpu.r[14], 0x2004, "R14_abt = PC + 4 for the BKPT at $2000");
+    assert_eq!(cpu.spsr[BANK_ABT], before, "SPSR_abt = CPSR");
+    assert_ne!(cpu.cpsr & FLAG_I, 0, "IRQs disabled on entry");
+}
+
+#[test]
+fn thumb_bkpt_is_undefined_on_the_arm7tdmi() {
+    // GBATEK, THUMB.17 marks BKPT "(ARMv5 and up)"; on the ARMv4T ARM7TDMI the format-17
+    // encoding is unallocated and takes the Undefined Instruction vector.
+    let mut bus = Ram::new();
+    bus.write16(0x2000, 0xBEC3);
+    let mut cpu = Cpu::new();
+    cpu.set_thumb(true);
+    cpu.r[15] = 0x2000;
+    cpu.step(&mut bus);
+    assert_eq!(cpu.mode(), MODE_UND, "Undefined mode on ARMv4T");
+    assert_eq!(cpu.r[15], VECTOR_UND, "Undefined vector");
 }
 
 #[test]

@@ -10,6 +10,7 @@ mod common;
 use common::{ArmAsm, SCRATCH, SPIN, image, mov};
 use tendy_arm::Bus as _;
 use tendy_arm::Cpu;
+use tendy_arm::cpu::MODE_ABT;
 use tendy_core::Machine;
 use tendy_nds::Bus;
 use tendy_nds::Nds;
@@ -939,6 +940,112 @@ fn soft_reset_returns_both_cpus_to_the_power_on_state() {
     }
 }
 
+/// Every vector slot in both HLE BIOS windows. GBATEK, *Exception Vectors*: BASE+00h reset,
+/// +04h undefined, +08h SWI, +0Ch prefetch abort, +10h data abort, +14h reserved, +18h IRQ,
+/// +1Ch FIQ; BASE is 00000000h on the ARM7 and FFFF0000h on the ARM9 with high vectors. GBATEK's
+/// traced BIOS table has a branch in every slot, `EAFFFFFE` (branch to self) at 14h; here the
+/// IRQ slot (18h) keeps the HLE stub and every other slot branches to the HLE exception handler.
+#[test]
+fn the_hle_bios_vector_table_is_defined_in_every_slot() {
+    for (side, base) in [(Side::Arm7, 0u32), (Side::Arm9, 0xFFFF_0000u32)] {
+        let mut bus = Bus::new();
+        bus.set_side(side);
+        for slot in (0..0x20u32).step_by(4) {
+            let word = bus.read32(base + slot);
+            assert_ne!(word, 0, "{side:?} vector {slot:02X} must not be zero");
+            if slot == 0x14 {
+                assert_eq!(
+                    word, 0xEAFF_FFFE,
+                    "{side:?} reserved slot branches to itself, as GBATEK traces"
+                );
+            } else {
+                assert_eq!(
+                    word & 0xFF00_0000,
+                    0xEA00_0000,
+                    "{side:?} vector {slot:02X} is an unconditional B"
+                );
+                let target = base + slot + 8 + ((word & 0x00FF_FFFF) << 2);
+                let expected = if slot == 0x18 { 0x60 } else { 0x40 };
+                assert_eq!(
+                    target,
+                    base + expected,
+                    "{side:?} vector {slot:02X} branches to its HLE entry"
+                );
+            }
+        }
+        assert_eq!(
+            bus.read32(base + 0x60),
+            0xE92D_500F,
+            "{side:?} IRQ entry starts with the push"
+        );
+    }
+}
+
+/// GBATEK, *DS Memory Maps*: `27FFD9Ch` is the "NDS9 Debug Exception Vector (0=None)", and the
+/// debug handler "is called on undefined instruction exceptions, on data/prefetch aborts". A
+/// Thumb BKPT enters the prefetch-abort vector (GBATEK, THUMB.17), the vector branches to the HLE
+/// handler, and the handler calls the pointer parked at 27FFD9Ch.
+#[test]
+fn a_thumb_bkpt_on_the_arm9_reaches_the_debug_handler() {
+    let mut bus = Bus::new();
+    bus.set_side(Side::Arm9);
+    let mut cpu = Cpu::arm946e();
+    cpu.cp15.as_mut().unwrap().control |= 1 << 13; // high vectors at FFFF0000h
+    bus.write32(0x0200_0100, 0xE3A0_0042); // mov r0, #$42
+    bus.write32(0x027F_FD9C, 0x0200_0100); // debug vector pointer
+    bus.write16(0x0200_0000, 0xBEC3); // thumb BKPT #$C3
+    cpu.set_thumb(true);
+    cpu.r[15] = 0x0200_0000;
+    for _ in 0..7 {
+        cpu.step(&mut bus);
+    }
+    assert_eq!(cpu.mode(), MODE_ABT);
+    assert_eq!(cpu.r[0], 0x42, "the debug handler ran");
+    assert_eq!(
+        cpu.r[15], 0x0200_0104,
+        "at the instruction after its marker"
+    );
+}
+
+/// The same path on the ARM7: GBATEK's `380FFDCh` is the "NDS7 Debug Stacktop / Debug Vector
+/// (0=None)", and an instruction the ARMv4T core does not define takes the undefined vector.
+#[test]
+fn an_undefined_instruction_on_the_arm7_reaches_the_debug_handler() {
+    let mut bus = Bus::new();
+    bus.set_side(Side::Arm7);
+    let mut cpu = Cpu::new();
+    bus.write32(0x0200_0100, 0xE3A0_0042); // mov r0, #$42
+    bus.write32(0x0380_FFDC, 0x0200_0100); // debug vector pointer
+    bus.write32(0x0200_0000, 0xE180_20D4); // LDRD: undefined on ARMv4T
+    cpu.r[15] = 0x0200_0000;
+    for _ in 0..7 {
+        cpu.step(&mut bus);
+    }
+    assert_eq!(cpu.mode(), 0x1B, "Undefined mode");
+    assert_eq!(cpu.r[0], 0x42, "the debug handler ran");
+}
+
+/// With no debug handler installed the HLE handler branches to itself instead of running into
+/// zero words and sliding into the IRQ stub. GBATEK: "Debug Exception Vector (0=None)".
+#[test]
+fn a_prefetch_abort_with_no_debug_handler_stops_in_the_hle_handler() {
+    let mut bus = Bus::new();
+    bus.set_side(Side::Arm9);
+    let mut cpu = Cpu::arm946e();
+    cpu.cp15.as_mut().unwrap().control |= 1 << 13;
+    bus.write16(0x0200_0000, 0xBEC3);
+    cpu.set_thumb(true);
+    cpu.r[15] = 0x0200_0000;
+    for _ in 0..10 {
+        cpu.step(&mut bus);
+    }
+    assert_eq!(cpu.mode(), MODE_ABT);
+    assert_eq!(
+        cpu.r[15], 0xFFFF_0050,
+        "the no-handler branch loops on itself"
+    );
+}
+
 /// The NDS-only entry points: `1Dh` GetBootProcs on the ARM7 returns the two BIOS addresses for
 /// the firmware's Gamecart boot procedure and interrupt handler (GBATEK names the two procs, not
 /// their numbers; the values checked here are UNVERIFIED HLE constants), and `1Fh` CustomPost on
@@ -1016,6 +1123,13 @@ fn every_gbatek_nds7_nds9_swi_is_implemented_or_explicitly_allowed_to_halt() {
             } else {
                 Cpu::new()
             };
+            if (0x10..=0x18).contains(&number) {
+                // Decompression reads its header at r0 and writes at r1. Address 0 is now the
+                // defined reset vector, so point them at zeroed main RAM (zero header = early
+                // return) rather than at the BIOS window.
+                cpu.r[0] = 0x0200_2000;
+                cpu.r[1] = 0x0200_3000;
+            }
             cpu.r[15] = 0x0200_1000;
             let _ = bus.swi(&mut cpu, swi(number));
             let allowed = ALLOWED_TO_HALT.contains(&(side, number));
