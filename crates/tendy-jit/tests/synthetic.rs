@@ -1096,6 +1096,45 @@ fn guest_memory_callbacks() {
 }
 
 #[test]
+fn fastmem_description_serves_guest_memory_via_callbacks() {
+    let mut data = Box::new(GuestData {
+        bytes: vec![0; 0x1000],
+    });
+    let context = (&mut *data) as *mut GuestData as *mut u8;
+    let fastmem = DataMemory::Fastmem(Fastmem {
+        direct: unsafe { Direct::from_raw_parts(ptr::null_mut(), 0) },
+        callbacks: MemoryAccessCallbacks {
+            user_context: context,
+            read: data_read,
+            write: data_write,
+        },
+        page_table: None,
+    });
+    let frontend = make_frontend(&[(0x100, emit_mem_guest as EmitFn, true)]);
+    let mut jit = Jit::new(
+        frontend,
+        Config {
+            access: MemoryAccess::Fastmem,
+            ..Config::default()
+        },
+        fastmem,
+    )
+    .expect("fastmem description accepted");
+    let mut state = State::default();
+    let v32 = 0x89AB_CDEFu32;
+    let v64 = 0x0102_0304_0506_0708u64;
+    state.r[1] = v32;
+    state.r64[0] = v64;
+    jit.run(&CodeMem, 0x100, &mut state).expect("run");
+    assert_eq!(state.r[2], v32);
+    assert_eq!(state.r[3], v32 & 0xFF);
+    assert_eq!(state.flag, v32 & 0xFFFF);
+    assert_eq!(state.r64[1], v64);
+    assert_eq!(&data.bytes[0x200..0x204], &v32.to_le_bytes());
+    assert_eq!(&data.bytes[0x218..0x220], &v64.to_le_bytes());
+}
+
+#[test]
 fn host_memory_access() {
     let mut h = Harness::new(&[(0x100, emit_host_mem, true)]);
     h.state.scratch[0] = 0x1122_3344_5566_7788;
@@ -1415,7 +1454,7 @@ fn failures_and_protocol_types() {
         "{result:?}"
     );
 
-    // Fastmem access is not implemented yet.
+    // A fastmem description is served through its slow-path callbacks.
     let result = Jit::new(
         make_frontend(&[]),
         Config {
@@ -1425,10 +1464,7 @@ fn failures_and_protocol_types() {
         fastmem,
     )
     .map(|_| ());
-    assert!(
-        matches!(result, Err(JitError::Unsupported(_))),
-        "{result:?}"
-    );
+    assert!(result.is_ok(), "{result:?}");
 
     let result = Jit::new(
         make_frontend(&[]),

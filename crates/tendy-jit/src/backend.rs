@@ -432,8 +432,10 @@ impl<'a, F: Frontend> Jit<'a, F> {
     ///
     /// The data memory description must agree with `config.access`:
     /// [`MemoryAccess::Callbacks`] with [`DataMemory::None`] or
-    /// [`DataMemory::Callbacks`]; [`MemoryAccess::Fastmem`] is rejected in
-    /// this slice because direct-mapped translation is not implemented yet.
+    /// [`DataMemory::Callbacks`], [`MemoryAccess::Fastmem`] with
+    /// [`DataMemory::Fastmem`]. A fastmem description is served entirely
+    /// through its slow-path callbacks: direct-mapped translation is not
+    /// implemented in this slice.
     pub fn new(frontend: F, config: Config, memory: DataMemory) -> Result<Jit<'a, F>, JitError> {
         let kind = match (config.access, memory) {
             (MemoryAccess::Callbacks, DataMemory::None) => MemoryKind::None,
@@ -447,11 +449,14 @@ impl<'a, F: Frontend> Jit<'a, F> {
                     "fastmem data memory given while config.access is Callbacks",
                 ));
             }
-            (MemoryAccess::Fastmem, DataMemory::Fastmem(_)) => {
-                return Err(JitError::Unsupported(
-                    "fastmem (direct-mapped) memory access is not implemented yet",
-                ));
-            }
+            // Direct-mapped translation is not part of this slice; every
+            // guest access goes through the description's slow-path callbacks,
+            // which is behaviourally identical to a fastmem miss.
+            (MemoryAccess::Fastmem, DataMemory::Fastmem(fastmem)) => MemoryKind::Callbacks {
+                read: fastmem.callbacks.read as usize,
+                write: fastmem.callbacks.write as usize,
+                user_context: fastmem.callbacks.user_context as usize,
+            },
             (MemoryAccess::Fastmem, _) => {
                 return Err(JitError::InvalidConfig(
                     "config.access is Fastmem but no fastmem data memory was given",
