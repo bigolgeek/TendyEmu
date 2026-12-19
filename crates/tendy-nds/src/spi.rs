@@ -58,11 +58,13 @@ use crate::irq;
 pub const SPICNT: usize = 0x1C0;
 pub const SPIDATA: usize = 0x1C2;
 
-/// The firmware the machine hands out: 256 KiB, as the real one is (spec §5).
+/// The synthesized fallback firmware: 128 KiB. The real DS flash is 256 KiB, which an
+/// owner-supplied `firmware.bin` supplies ([`crate::ds::FIRMWARE_LEN`]); this image is large
+/// enough for the user-settings and access-point blocks the SPI device answers.
 pub const FIRMWARE_BYTES: usize = 0x2_0000;
-/// The second user-settings copy, which the touch calibration is read from.
+/// The second synthesized user-settings copy (both copies hold the same generated settings).
 const USER_SETTINGS: usize = 0x1_FF00;
-/// The first user-settings copy.
+/// The first synthesized user-settings copy.
 const USER_SETTINGS_ALT: usize = 0x1_FE00;
 /// The access-point blocks, two of 0x100 bytes.
 const ACCESS_POINTS: usize = 0x1_FA00;
@@ -131,9 +133,15 @@ impl Default for Spi {
 }
 
 impl Spi {
+    /// The SPI bus with the synthesized fallback firmware.
     pub fn new() -> Spi {
+        Spi::with_firmware(firmware().to_vec())
+    }
+
+    /// The SPI bus backed by an owner-supplied firmware image (256 KiB, or the synthesized one).
+    pub(crate) fn with_firmware(firmware: Vec<u8>) -> Spi {
         Spi {
-            firmware: firmware().to_vec(),
+            firmware,
             flash_status: 0,
             write_count: 0,
             address: 0,
@@ -229,7 +237,8 @@ impl Spi {
     /// Serial Flash Memory*: the M45PE20 and its command set). The chip decodes the low address
     /// bits only, so a 24-bit address wraps inside the image.
     fn firmware_byte(&mut self, value: u8) {
-        let mask = FIRMWARE_BYTES - 1;
+        let len = self.firmware.len();
+        let mask = len - 1;
         match self.command {
             0x03 => {
                 if self.write_count < 4 {
@@ -268,7 +277,7 @@ impl Spi {
                         _ => 0x1_0000,
                     };
                     let start = ((self.address as usize) & mask) & !(sector - 1);
-                    let end = (start + sector).min(FIRMWARE_BYTES);
+                    let end = (start + sector).min(len);
                     self.firmware[start..end].fill(0xFF);
                     self.flash_status &= !FLASH_WEL;
                 }
@@ -338,14 +347,15 @@ impl Spi {
     pub fn set_touch(&mut self, x: u16, y: u16) {
         let x = x.clamp(1, 254);
         let y = y.clamp(1, 190);
-        let adc_x1 = self.firmware_u16(USER_SETTINGS + 0x58);
-        let adc_y1 = self.firmware_u16(USER_SETTINGS + 0x5A);
-        let scr_x1 = self.firmware[USER_SETTINGS + 0x5C];
-        let scr_y1 = self.firmware[USER_SETTINGS + 0x5D];
-        let adc_x2 = self.firmware_u16(USER_SETTINGS + 0x5E);
-        let adc_y2 = self.firmware_u16(USER_SETTINGS + 0x60);
-        let scr_x2 = self.firmware[USER_SETTINGS + 0x62];
-        let scr_y2 = self.firmware[USER_SETTINGS + 0x63];
+        let settings = user_settings_offset(&self.firmware);
+        let adc_x1 = self.firmware_u16(settings + 0x58);
+        let adc_y1 = self.firmware_u16(settings + 0x5A);
+        let scr_x1 = self.firmware[settings + 0x5C];
+        let scr_y1 = self.firmware[settings + 0x5D];
+        let adc_x2 = self.firmware_u16(settings + 0x5E);
+        let adc_y2 = self.firmware_u16(settings + 0x60);
+        let scr_x2 = self.firmware[settings + 0x62];
+        let scr_y2 = self.firmware[settings + 0x63];
         if scr_x2 != scr_x1 {
             self.touch_x = ((i32::from(x) - (i32::from(scr_x1) - 1))
                 * (i32::from(adc_x2) - i32::from(adc_x1))
@@ -402,7 +412,13 @@ impl Spi {
         self.command = bytes[8];
         self.spi_data = bytes[9];
         self.spi_cnt = u16::from_le_bytes(bytes[10..12].try_into().unwrap()) & WRITABLE;
-        self.write_count <= 4 + FIRMWARE_BYTES as u32 && self.address as usize <= FIRMWARE_BYTES
+        let len = self.firmware.len();
+        self.write_count <= 4 + len as u32 && self.address as usize <= len
+    }
+
+    /// The firmware image backing this flash: the owner's 256 KiB dump, or the synthesized one.
+    pub(crate) fn firmware_bytes(&self) -> &[u8] {
+        &self.firmware
     }
 }
 
@@ -469,7 +485,7 @@ fn build_firmware() -> Vec<u8> {
 /// NooDS's CRC16: a reflected table-driven update, seeded with 0 or `$FFFF` depending on the
 /// block being protected. Upstream keeps the running value in 32 bits and truncates at the end;
 /// the shift of `0xF001` by seven overflows 16 bits, so the width is part of the result.
-fn crc16(mut value: u32, data: &[u8]) -> u16 {
+pub fn crc16(mut value: u32, data: &[u8]) -> u16 {
     const TABLE: [u32; 8] = [
         0xC0C1, 0xC181, 0xC301, 0xC601, 0xCC01, 0xD801, 0xF001, 0xA001,
     ];
@@ -485,6 +501,62 @@ fn crc16(mut value: u32, data: &[u8]) -> u16 {
         }
     }
     value as u16
+}
+
+/// The flash offset of the firmware's pair of user-settings blocks.
+///
+/// GBATEK *DS Firmware*: header[020h] is the user-settings offset in units of 8 bytes (usually
+/// the last 200h flash bytes). A pointer outside the image keeps the historical fallback: the
+/// last 200h bytes.
+fn user_settings_base(firmware: &[u8]) -> Option<usize> {
+    if firmware.len() < 0x200 {
+        return None;
+    }
+    let pointer = if firmware.len() >= 0x22 {
+        usize::from(u16::from_le_bytes([firmware[0x20], firmware[0x21]])) * 8
+    } else {
+        0
+    };
+    Some(if pointer >= 0x200 && pointer + 0x200 <= firmware.len() {
+        pointer
+    } else {
+        firmware.len() - 0x200
+    })
+}
+
+/// The flash offset of the firmware's newest user-settings block.
+///
+/// There are two 100h-byte copies at `base` and `base+100h`, each with a CRC16 over entries
+/// 00h..6Fh at 72h..73h and an update counter at 70h..71h (7-bit, wrapping after 7Fh). The
+/// newer copy's counter is one more than the other's, modulo 80h. When neither copy checks, the
+/// second copy stays the fallback (what earlier builds read).
+pub fn user_settings_offset(firmware: &[u8]) -> usize {
+    let Some(base) = user_settings_base(firmware) else {
+        return 0;
+    };
+    let valid = |at: usize| {
+        let block = &firmware[at..at + 0x100];
+        crc16(0xFFFF, &block[..0x70]) == u16::from_le_bytes([block[0x72], block[0x73]])
+    };
+    match (valid(base), valid(base + 0x100)) {
+        (true, true) => {
+            let count =
+                |at: usize| u16::from_le_bytes([firmware[at + 0x70], firmware[at + 0x71]]) & 0x7F;
+            if count(base + 0x100) == (count(base).wrapping_add(1) & 0x7F) {
+                base + 0x100
+            } else {
+                base
+            }
+        }
+        (true, false) => base,
+        (false, true) | (false, false) => base + 0x100,
+    }
+}
+
+/// The user-settings flash address the shared area reports at `$068`: header[020h] times 8,
+/// clamped to the pair the selector would read when the pointer is outside the image.
+pub(crate) fn user_settings_address(firmware: &[u8]) -> usize {
+    user_settings_base(firmware).unwrap_or(0)
 }
 
 #[cfg(test)]
