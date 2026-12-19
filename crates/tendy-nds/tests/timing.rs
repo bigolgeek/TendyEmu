@@ -8,7 +8,8 @@ use common::{ArmAsm, SCRATCH, SPIN, alu_arm9, image};
 use tendy_arm::Bus as _;
 use tendy_core::Machine;
 use tendy_nds::Nds;
-use tendy_nds::bus::Side;
+use tendy_nds::bus::{IE, IF, IO_BASE, Side};
+use tendy_nds::irq;
 
 /// The timer registers in the I/O page at `$04000100` (GBATEK, *DS Timers*).
 const TM0CNT_L: u32 = 0x0400_0100;
@@ -191,9 +192,12 @@ fn spu_clock(machine: &mut Nds) -> u32 {
 #[test]
 fn the_sound_unit_shares_the_half_clock_with_the_arm9_timer() {
     // GBATEK, *DS Sound*: the sound unit counts at 33.513982 MHz, the same half-rate clock as the
-    // ARM9-side timers. The ALU loop is all one-cycle data operations, so every ARM9 instruction
-    // is odd: truncating each instruction's half would leave the unit on zero clocks, while the
-    // shared carry gives it the same cumulative `floor(arm9_cycles / 2)` clocks the timer gets.
+    // ARM9-side timers. `alu_arm9` is four 1-cycle data operations and a taken BNE (3 cycles), so
+    // every instruction is odd: truncating each instruction's half would feed the unit 1 clock
+    // per 7-cycle iteration instead of 3.5, while the shared carry gives it the cumulative
+    // `floor(arm9_cycles / 2)` clocks the timer gets. The sound unit already carried its own odd
+    // half before the ARM9 timer did, so against that older tree this assertion passed and the
+    // ARM9 timer assertion above is the one that failed; this test pins both to one shared clock.
     let mut machine = Nds::new(image(&alu_arm9(), &[SPIN])).unwrap();
     start_timer0(&mut machine, Side::Arm9);
     machine.run_frame();
@@ -217,12 +221,21 @@ fn the_sound_unit_shares_the_half_clock_with_the_arm9_timer() {
 #[test]
 fn the_half_clock_holds_across_a_halted_slice_and_a_frame_boundary() {
     // One 1-cycle MOV, then SWI 06h (Halt; the SWI costs 23 cycles and the halt takes the rest of
-    // the step to a 64-cycle slice): from then on the ARM9 is halted with no interrupt enabled,
-    // so every step is one even 64-cycle HALT_SLICE (32 half-ticks) and the ARM9 total stays odd
-    // at both frame ends. Both odd carries (`arm7_odd` for the ARM7's budget, `half_odd` for the
-    // ARM9 timer and the sound unit) are therefore 1 at the boundary: zeroing either there would
-    // leave a timer one half-tick short after the second frame. The ARM7 runs the 6-cycle
-    // ADD/STR/B loop from the test above so its credit debt has to survive the slices too.
+    // the step to a 64-cycle slice): from then on the ARM9 is halted with no request up, so every
+    // step is one even 64-cycle HALT_SLICE (32 half-ticks) and the ARM9 total stays odd at the
+    // end of the first and the second frame. Both odd carries (`arm7_odd` for the ARM7's budget,
+    // `half_odd` for the ARM9 timer and the sound unit) are therefore 1 at both frame boundaries.
+    // The ARM7 runs the 6-cycle ADD/STR/B loop from the test above so its credit debt has to
+    // survive the slices too.
+    //
+    // The third frame makes the boundary carries observable. Before it starts, the test enables
+    // the VBlank request on the ARM9 and raises it with IME still clear: Halt wakes on `IE & IF`
+    // whether or not IME is set, and with IME clear the core does not vector, it runs on. The
+    // ARM9 executes an LDR literal (3 cycles, odd), stores 1 to IF to acknowledge the request
+    // (2 cycles) and halts again; the rest of the frame is even 64-cycle slices. That wake-up is
+    // an odd number of cycles (3 + 2 + 64k), so the third frame ends on an even total. With the
+    // carries intact the timers read `floor(total / 2)`; a carry zeroed at either boundary loses
+    // the odd half the waking LDR needs and both timers read one tick short.
     let mut arm7 = ArmAsm::new();
     arm7.ldr_lit(0, SCRATCH);
     arm7.mov(1, 0);
@@ -233,8 +246,11 @@ fn the_half_clock_holds_across_a_halted_slice_and_a_frame_boundary() {
     let arm7 = arm7.finish();
 
     let mut asm = ArmAsm::new();
-    asm.mov(0, 1);
+    asm.mov(1, 1); // r1 = 1: the VBlank request bit, written to IF to acknowledge it
     asm.word(0xEF06_0000); // `swi 06h`: Halt (GBATEK, *BIOS Function Summary*)
+    asm.ldr_lit(0, IO_BASE + IF as u32); // wakes here: 1S+1N+1I = 3 cycles
+    asm.str(1, 0, 0); // a 1 in IF's bit 0 acknowledges the request: 2N = 2 cycles
+    asm.word(0xEF06_0000); // `swi 06h`: Halt again
     let arm9 = asm.finish();
 
     let mut machine = Nds::new(image(&arm9, &arm7)).unwrap();
@@ -271,6 +287,44 @@ fn the_half_clock_holds_across_a_halted_slice_and_a_frame_boundary() {
         u64::from(timer0(&mut machine, Side::Arm7)),
         half % 65_536,
         "the ARM7 timer is on the exact half clock after two frames"
+    );
+    let spent = u64::from(machine.arm7().r[1]) * 6;
+    let diff = spent as i64 - half as i64;
+    assert!(
+        (-12..=12).contains(&diff),
+        "ARM7 executed {spent} cycles against a half-rate budget of {half} (difference {diff})"
+    );
+
+    let bus = machine.bus();
+    bus.set_side(Side::Arm9);
+    bus.write32(IO_BASE + IE as u32, irq::VBLANK);
+    bus.raise(Side::Arm9, irq::VBLANK);
+    machine.run_frame();
+    let third = machine.bus().cycles();
+    assert_eq!(
+        third % 2,
+        0,
+        "the odd waking LDR makes the third frame end on an even ARM9 cycle"
+    );
+    assert!(
+        machine.arm9().halted,
+        "the ARM9 halted again after acknowledging the request"
+    );
+    assert_eq!(
+        machine.bus().irq_flags(Side::Arm9) & irq::VBLANK,
+        0,
+        "the ARM9 program acknowledged the raised request through IF"
+    );
+    let half = third / 2;
+    assert_eq!(
+        u64::from(timer0(&mut machine, Side::Arm9)),
+        half % 65_536,
+        "the ARM9 timer keeps both boundary carries; zeroing either would read one tick short"
+    );
+    assert_eq!(
+        u64::from(timer0(&mut machine, Side::Arm7)),
+        half % 65_536,
+        "the ARM7 timer keeps both boundary carries"
     );
     let spent = u64::from(machine.arm7().r[1]) * 6;
     let diff = spent as i64 - half as i64;
