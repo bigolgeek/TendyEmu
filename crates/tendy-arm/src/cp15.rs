@@ -87,9 +87,9 @@ pub struct Cp15 {
     pub dtcm_base: u32,
     /// Data TCM virtual size in bytes (`512 << n`).
     pub dtcm_size: u64,
-    /// Instruction TCM virtual base (`C9,C1,1`, bits 31-12): fixed zero on the NDS (GBATEK,
-    /// *ARM CP15 Tightly Coupled Memory (TCM)*: "ITCM base is always 00000000h"). Kept as a field
-    /// for the state layout.
+    /// Instruction TCM virtual base slot (`C9,C1,1`, bits 31-12): fixed zero on the NDS (GBATEK,
+    /// *ARM CP15 Tightly Coupled Memory (TCM)*: "ITCM base is always 00000000h"). Kept only for the
+    /// state layout: reads and the TCM mapping use zero, never this field.
     pub itcm_base: u32,
     /// Instruction TCM virtual size in bytes (`512 << n`).
     pub itcm_size: u64,
@@ -179,7 +179,7 @@ impl Cp15 {
             (9, 0, 0) => self.dcache_lockdown,
             (9, 0, 1) => self.icache_lockdown,
             (9, 1, 0) => Self::encoding(self.dtcm_base, self.dtcm_size),
-            (9, 1, 1) => Self::encoding(self.itcm_base, self.itcm_size),
+            (9, 1, 1) => Self::encoding(0, self.itcm_size),
             // The NDS has no FCSE: C13,C0,0 is fixed zero. C13,C0,1 and its C13,C1,1 mirror
             // hold the trace process ID.
             (13, 0, 1) | (13, 1, 1) => self.trace_pid,
@@ -238,7 +238,7 @@ impl Cp15 {
         if !self.itcm_enabled() || self.itcm_load_mode() {
             return None;
         }
-        self.region_index(addr, self.itcm_base, self.itcm_size, ITCM_BYTES)
+        self.region_index(addr, 0, self.itcm_size, ITCM_BYTES)
     }
 
     /// The physical index an opcode fetch at `addr` maps to in the instruction TCM.
@@ -246,7 +246,7 @@ impl Cp15 {
         if !self.itcm_enabled() {
             return None;
         }
-        self.region_index(addr, self.itcm_base, self.itcm_size, ITCM_BYTES)
+        self.region_index(addr, 0, self.itcm_size, ITCM_BYTES)
     }
 
     /// The physical index a data access at `addr` maps to in the data TCM.
@@ -270,7 +270,7 @@ impl Cp15 {
         if !self.itcm_enabled() {
             return None;
         }
-        self.region_index(addr, self.itcm_base, self.itcm_size, ITCM_BYTES)
+        self.region_index(addr, 0, self.itcm_size, ITCM_BYTES)
     }
 
     fn region_index(&self, addr: u32, base: u32, size: u64, physical: usize) -> Option<usize> {

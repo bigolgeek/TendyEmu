@@ -412,7 +412,18 @@ fn cp15_itcm_base_is_fixed_at_zero() {
         let cp15 = cpu.cp15.as_mut().expect("an ARM9 has CP15");
         cp15.write(0, 9, 1, 1, 0x0000_0014);
         cp15.write(0, 1, 0, 0, 0x0005_0078 | (1 << 18));
+        // A state blob from before the fix could carry a value in the dead base slot; the
+        // read-back and the mapping must ignore it.
+        cp15.itcm_base = 0x0100_0000;
     }
+    assert_eq!(
+        cpu.cp15
+            .as_ref()
+            .expect("an ARM9 has CP15")
+            .read(0, 9, 1, 1),
+        0x0000_0014,
+        "C9,C1,1 reads base zero even when the state slot holds one"
+    );
     cpu.store32(&mut bus, 0x0004_0004, 0x1122_3344);
     assert_eq!(
         cpu.load32(&mut bus, 0x0000_0004),
