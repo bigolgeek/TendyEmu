@@ -84,6 +84,9 @@ const ENABLE: u16 = 1 << 15;
 const WRITABLE: u16 = 0xCF03;
 /// The flash status register's write-enable latch (GBATEK: FLASH status register).
 const FLASH_WEL: u8 = 1 << 1;
+/// M45PE20 identification bytes returned by RDID ($9F): manufacturer 20h, device type 40h,
+/// capacity 12h (GBATEK, *DS Firmware Serial Flash Memory*: "M45PE20 (256 KBytes): 20h,40h,12h").
+const M45PE20_ID: [u8; 3] = [0x20, 0x40, 0x12];
 /// The power-management chip's four registers, masked to the bits GBATEK gives: control (bit 7
 /// always 0), read-only battery status, microphone amplifier enable, and microphone gain.
 const PMIC_MASKS: [u8; 4] = [0x7F, 0x00, 0x01, 0x03];
@@ -110,6 +113,8 @@ pub struct Spi {
     /// The firmware flash's status register: bit 0 is a write in progress (always clear, writes
     /// finish at once), bit 1 the write-enable latch WREN sets (GBATEK: M45PE20 status register).
     flash_status: u8,
+    /// Deep power-down ($B9) latched: only RDP ($AB) is recognised until it is released.
+    flash_power_down: bool,
     write_count: u32,
     address: u32,
     command: u8,
@@ -144,6 +149,7 @@ impl Spi {
         Spi {
             firmware,
             flash_status: 0,
+            flash_power_down: false,
             write_count: 0,
             address: 0,
             command: 0,
@@ -183,12 +189,25 @@ impl Spi {
             self.command = value;
             self.address = 0;
             self.spi_data = 0;
-            // WREN sets and WRDI clears the firmware flash's write-enable latch.
+            // The firmware flash's single-byte commands: WREN sets and WRDI clears the
+            // write-enable latch, and deep power-down ignores every instruction except RDP.
             if (self.spi_cnt & DEVICE_MASK) >> 8 == 1 {
-                match value {
-                    0x06 => self.flash_status |= FLASH_WEL,
-                    0x04 => self.flash_status &= !FLASH_WEL,
-                    _ => {}
+                if self.flash_power_down {
+                    if value == 0xAB {
+                        self.flash_power_down = false;
+                    }
+                    self.command = 0;
+                } else {
+                    match value {
+                        0x06 => self.flash_status |= FLASH_WEL,
+                        0x04 => self.flash_status &= !FLASH_WEL,
+                        0xB9 => {
+                            self.flash_power_down = true;
+                            self.command = 0;
+                        }
+                        0xAB => self.command = 0,
+                        _ => {}
+                    }
                 }
             }
         } else {
@@ -236,46 +255,72 @@ impl Spi {
 
     /// One byte of a firmware-image sequence, once the command is known (GBATEK, *DS Firmware
     /// Serial Flash Memory*: the M45PE20 and its command set). The chip decodes the low address
-    /// bits only, so a 24-bit address wraps inside the image.
+    /// bits only, so a 24-bit address wraps inside the image. The M45PE20 has no 4 KiB sector
+    /// erase; `$20` is not a command it recognises.
     fn firmware_byte(&mut self, value: u8) {
         let len = self.firmware.len();
         let mask = len - 1;
         match self.command {
-            0x03 => {
+            // READ ($03) and FAST ($0B): three address bytes, then data. FAST has one dummy
+            // byte between the address and the first data byte (GBATEK).
+            0x03 | 0x0B => {
                 if self.write_count < 4 {
                     self.address |= u32::from(value) << ((3 - self.write_count) * 8);
+                    self.spi_data = 0;
+                } else if self.command == 0x0B && self.write_count == 4 {
+                    self.spi_data = 0; // FAST's dummy byte
                 } else {
                     self.spi_data = self.firmware[(self.address as usize) & mask];
                     // "16-bit mode is bugged": the address steps by two but one byte comes
                     // back.
-                    self.address += if self.spi_cnt & WIDE != 0 { 2 } else { 1 };
+                    self.address =
+                        self.address
+                            .wrapping_add(if self.spi_cnt & WIDE != 0 { 2 } else { 1 });
                 }
             }
             // RDSR: the status register, repeated for every byte the chip clocks.
             0x05 => self.spi_data = self.flash_status,
-            // PW ($0A, page erase and write) and PP ($02, program): three address bytes, oldest
-            // first, then the data, which lands only while the write-enable latch is set.
+            // RDID: read 1..3 identification bytes (GBATEK: M45PE20 is 20h, 40h, 12h).
+            0x9F => {
+                self.spi_data = match self.write_count {
+                    1 => M45PE20_ID[0],
+                    2 => M45PE20_ID[1],
+                    3 => M45PE20_ID[2],
+                    _ => 0,
+                };
+            }
+            // PW ($0A, page erase and write) and PP ($02, page program): three address bytes,
+            // oldest first, then 1..256 data bytes, only while the write-enable latch is set.
+            // PW erases the page and rewrites it, so each data byte replaces the old value;
+            // PP can only change bits from 1 to 0. Neither may cross a 256-byte page boundary:
+            // the low address byte wraps inside the latched page (GBATEK, M45PE20).
             0x0A | 0x02 => {
                 if self.write_count < 4 {
                     self.address |= u32::from(value) << ((3 - self.write_count) * 8);
                 } else {
                     if self.flash_status & FLASH_WEL != 0 {
-                        self.firmware[(self.address as usize) & mask] = value;
+                        let index = (self.address as usize) & mask;
+                        if self.command == 0x0A {
+                            self.firmware[index] = value;
+                        } else {
+                            self.firmware[index] &= value;
+                        }
                     }
-                    self.address = self.address.wrapping_add(1);
+                    self.address = (self.address & !0xFF) | (self.address.wrapping_add(1) & 0xFF);
                 }
                 self.spi_data = 0;
             }
-            // Erases: PE ($DB) one page, SE ($20) a 4 KiB sector and SE ($D8) a 64 KiB one.
-            0xDB | 0x20 | 0xD8 => {
+            // Erases: PE ($DB) 256 bytes and SE ($D8) 64 KiB (GBATEK). The 4 KiB `$20` is not a
+            // command in the M45PE20 set, so it falls through and does nothing.
+            0xDB | 0xD8 => {
                 if self.write_count < 4 {
                     self.address |= u32::from(value) << ((3 - self.write_count) * 8);
                 }
                 if self.write_count == 3 && self.flash_status & FLASH_WEL != 0 {
-                    let sector = match self.command {
-                        0xDB => 0x100,
-                        0x20 => 0x1000,
-                        _ => 0x1_0000,
+                    let sector = if self.command == 0xDB {
+                        0x100
+                    } else {
+                        0x1_0000
                     };
                     let start = ((self.address as usize) & mask) & !(sector - 1);
                     let end = (start + sector).min(len);
@@ -668,6 +713,9 @@ mod tests {
         *flash_seq(spi, &seq).last().unwrap()
     }
 
+    /// The M45PE20 command set (GBATEK, *DS Firmware Serial Flash Memory*): READ/FAST, RDID,
+    /// RDSR, WREN/WRDI, PP/PW with 256-byte page boundaries, PE/SE, and deep power-down. The
+    /// inherited 4 KiB `$20` erase is not in the M45PE20 command list.
     #[test]
     fn a_firmware_flash_write_needs_the_latch_and_reads_back() {
         let mut spi = Spi::new();
@@ -675,6 +723,13 @@ mod tests {
             flash_status(&mut spi),
             0x00,
             "the chip starts with WEL clear"
+        );
+
+        // GBATEK: RDID returns 20h, 40h, 12h for the 256 KiB M45PE20.
+        assert_eq!(
+            flash_seq(&mut spi, &[0x9F, 0, 0, 0]),
+            [0, 0x20, 0x40, 0x12],
+            "RDID identification bytes"
         );
 
         // GBATEK: without WREN the latch is clear, so the chip ignores the page write.
@@ -700,7 +755,39 @@ mod tests {
             "the deselect after the write clears WEL"
         );
 
-        // The 24-bit address wraps inside the image: the DS flash decodes A0-A16 only.
+        // PW erases and rewrites the page, so it replaces bits both ways; PP only clears bits.
+        flash_seq(&mut spi, &[0x06]);
+        flash_seq(&mut spi, &[0x0A, 0x00, 0x00, 0x10, 0xA5]);
+        assert_eq!(
+            flash_read(&mut spi, 0x10),
+            0xA5,
+            "PW sets bits as well as clearing them"
+        );
+        flash_seq(&mut spi, &[0x06]);
+        flash_seq(&mut spi, &[0x02, 0x00, 0x00, 0x10, 0x0F]);
+        assert_eq!(
+            flash_read(&mut spi, 0x10),
+            0x05,
+            "PP clears bits (0xA5 & 0x0F)"
+        );
+        flash_seq(&mut spi, &[0x06]);
+        flash_seq(&mut spi, &[0x02, 0x00, 0x00, 0x10, 0xFF]);
+        assert_eq!(
+            flash_read(&mut spi, 0x10),
+            0x05,
+            "PP cannot set a cleared bit"
+        );
+
+        // FAST (0x0B): one dummy byte after the address, then consecutive data bytes.
+        assert_eq!(
+            *flash_seq(&mut spi, &[0x0B, 0x00, 0x00, 0x10, 0xD5, 0])
+                .last()
+                .unwrap(),
+            0x05,
+            "FAST reads the byte after its dummy byte"
+        );
+
+        // The 24-bit address wraps inside the 128 KiB synthesized image.
         flash_seq(&mut spi, &[0x06]);
         flash_seq(&mut spi, &[0x0A, 0xFF, 0xFC, 0x10, 0x77]);
         assert_eq!(
@@ -709,19 +796,79 @@ mod tests {
             "0xFFFC10 lands at 0x1FC10"
         );
 
-        // 0x02 programs and 0x20 erases its 4 KiB sector; both need and clear the latch.
+        // PW/PP stay inside the 256-byte page: the low address byte wraps within page 0x100.
         flash_seq(&mut spi, &[0x06]);
-        flash_seq(&mut spi, &[0x02, 0x00, 0x00, 0x11, 0x33]);
-        assert_eq!(flash_read(&mut spi, 0x11), 0x33, "0x02 programs too");
+        flash_seq(&mut spi, &[0x0A, 0x00, 0x01, 0xFE, 0xE1, 0xE2, 0xE3]);
+        assert_eq!(flash_read(&mut spi, 0x1FE), 0xE1);
+        assert_eq!(flash_read(&mut spi, 0x1FF), 0xE2);
+        assert_eq!(
+            flash_read(&mut spi, 0x100),
+            0xE3,
+            "page write wraps inside its page"
+        );
+        assert_eq!(
+            flash_read(&mut spi, 0x200),
+            0x00,
+            "and does not cross into the next page"
+        );
+
+        // Opcode 0x20 is not an M45PE20 command: even with WEL set it erases nothing.
         flash_seq(&mut spi, &[0x06]);
         flash_seq(&mut spi, &[0x20, 0x00, 0x00, 0x10]);
-        assert_eq!(flash_read(&mut spi, 0x10), 0xFF, "0x20 erases its sector");
+        assert_eq!(
+            flash_read(&mut spi, 0x10),
+            0x05,
+            "0x20 is not a command and does not erase"
+        );
+
+        // PE (0xDB) erases one 256-byte page and clears WEL; other pages stay.
+        flash_seq(&mut spi, &[0x06]);
+        flash_seq(&mut spi, &[0xDB, 0x00, 0x01, 0x00]);
+        assert_eq!(flash_read(&mut spi, 0x100), 0xFF, "PE erases its page");
+        assert_eq!(
+            flash_read(&mut spi, 0x10),
+            0x05,
+            "PE leaves page 0 untouched"
+        );
         assert_eq!(flash_status(&mut spi), 0x00, "the erase clears WEL");
+
+        // SE (0xD8) erases its 64 KiB sector: a byte set in sector 1 clears, sector 0 stays.
+        flash_seq(&mut spi, &[0x06]);
+        flash_seq(&mut spi, &[0x0A, 0x01, 0x00, 0x10, 0x77]);
+        assert_eq!(flash_read(&mut spi, 0x1_0010), 0x77);
+        flash_seq(&mut spi, &[0x06]);
+        flash_seq(&mut spi, &[0xD8, 0x01, 0x00, 0x00]);
+        assert_eq!(
+            flash_read(&mut spi, 0x1_0010),
+            0xFF,
+            "SE erases its 64 KiB sector"
+        );
+        assert_eq!(
+            flash_read(&mut spi, 0x10),
+            0x05,
+            "SE leaves the other sector"
+        );
+        assert_eq!(flash_status(&mut spi), 0x00, "SE clears WEL");
 
         // WRDI clears the latch too.
         flash_seq(&mut spi, &[0x06]);
         flash_seq(&mut spi, &[0x04]);
         assert_eq!(flash_status(&mut spi), 0x00, "WRDI clears WEL");
+
+        // Deep power-down (0xB9) ignores every instruction except RDP (0xAB).
+        flash_seq(&mut spi, &[0xB9]);
+        assert_eq!(
+            flash_seq(&mut spi, &[0x9F, 0, 0, 0]),
+            [0, 0, 0, 0],
+            "RDID is ignored in deep power-down"
+        );
+        assert_eq!(flash_status(&mut spi), 0x00, "RDSR is ignored too");
+        flash_seq(&mut spi, &[0xAB]);
+        assert_eq!(
+            flash_seq(&mut spi, &[0x9F, 0, 0, 0]),
+            [0, 0x20, 0x40, 0x12],
+            "RDP releases deep power-down"
+        );
     }
 
     #[test]

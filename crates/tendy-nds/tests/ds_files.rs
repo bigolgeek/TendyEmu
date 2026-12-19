@@ -70,6 +70,7 @@ fn owner_firmware() -> Vec<u8> {
         (0x210, 0x44),
         (0x1010, 0x55),
         (0x1F000, 0x66),
+        (0x2_0FFC, 0x77),
         (0x3_FFFC, 0xC0),
         (0x3_FFFD, 0xC1),
         (0x3_FFFE, 0xC2),
@@ -150,65 +151,116 @@ fn a_file_error_names_the_size_and_the_expected_lengths() {
     );
 }
 
+/// The M45PE20 command set (GBATEK, *DS Firmware Serial Flash Memory*): READ/FAST, RDID, RDSR,
+/// WREN/WRDI, PP/PW with 256-byte page boundaries, PE/SE, and deep power-down. There is no 4 KiB
+/// `$20` erase in the M45PE20 set.
 #[test]
 fn owner_firmware_backs_the_spi_flash_with_read_program_and_erase() {
     let mut machine = machine_with_firmware(owner_firmware());
 
-    // READ (0x03) across the 256 KiB image, and the 17-bit address mask: the byte after the
-    // last one wraps to the start, as GBATEK's *DS Firmware Serial Flash Memory* says of the
-    // M45PE20's decoded address bits.
+    // READ (0x03) across the 256 KiB image: the byte after the last one wraps to the start.
     let tail = flash_seq(&mut machine, &[0x03, 0x03, 0xFF, 0xFC, 0, 0, 0, 0, 0]);
     assert_eq!(&tail[4..], &[0xC0, 0xC1, 0xC2, 0xC3, 0xA5]);
     // A 24-bit address above 256 KiB is masked down: 0x040000 lands at 0.
     let wrapped = flash_seq(&mut machine, &[0x03, 0x04, 0x00, 0x00, 0]);
     assert_eq!(*wrapped.last().unwrap(), 0xA5);
-    // Byte 0x3FFFF is the end of the 256 KiB image, not the wrap of a 128 KiB one.
+    // Byte 0x3FFFF is the end of the 256 KiB image.
     let last = flash_seq(&mut machine, &[0x03, 0x03, 0xFF, 0xFF, 0]);
     assert_eq!(*last.last().unwrap(), 0xC3);
 
-    // PP (0x02): program at 0x100 needs WREN and clears it when the chip is deselected.
+    // RDID (0x9F): GBATEK gives 20h, 40h, 12h for the 256 KiB M45PE20.
+    assert_eq!(
+        flash_seq(&mut machine, &[0x9F, 0, 0, 0]),
+        [0, 0x20, 0x40, 0x12],
+        "RDID returns the M45PE20 identification bytes"
+    );
+    // FAST (0x0B) has one dummy byte after the address, then consecutive data bytes.
+    let fast = flash_seq(&mut machine, &[0x0B, 0x00, 0x01, 0x00, 0xAA, 0, 0]);
+    assert_eq!(&fast[4..], &[0, 0x11, 0x11], "FAST reads 0x100 and 0x101");
+
+    // PP (0x02) programs 1->0 bits only: over 0x11, 0xF0 yields 0x10, and 0xFF cannot set the
+    // cleared bits back. Without WREN the program is ignored.
     flash_seq(&mut machine, &[0x06]);
-    flash_seq(&mut machine, &[0x02, 0x00, 0x01, 0x00, 0x5A]);
-    assert_eq!(flash_read(&mut machine, 0x100), 0x5A);
+    flash_seq(&mut machine, &[0x02, 0x00, 0x01, 0x00, 0xF0]);
+    assert_eq!(
+        flash_read(&mut machine, 0x100),
+        0x10,
+        "PP clears bits (0x11 & 0xF0 = 0x10)"
+    );
     assert_eq!(
         flash_read(&mut machine, 0x101),
         0x11,
         "only the addressed byte changed"
     );
-    // Without WREN a PP is ignored.
-    flash_seq(&mut machine, &[0x02, 0x00, 0x01, 0x01, 0x77]);
-    assert_eq!(flash_read(&mut machine, 0x101), 0x11);
+    flash_seq(&mut machine, &[0x06]);
+    flash_seq(&mut machine, &[0x02, 0x00, 0x01, 0x00, 0xFF]);
+    assert_eq!(
+        flash_read(&mut machine, 0x100),
+        0x10,
+        "PP cannot set a cleared bit"
+    );
+    flash_seq(&mut machine, &[0x02, 0x00, 0x01, 0x01, 0x00]);
+    assert_eq!(
+        flash_read(&mut machine, 0x101),
+        0x11,
+        "a PP without WREN is ignored"
+    );
 
-    // PW (0x0A, page erase and write) across the end of the image wraps like READ.
+    // PW (0x0A) erases and rewrites its page, so it sets and clears bits: 0x10 -> 0xCC.
+    flash_seq(&mut machine, &[0x06]);
+    flash_seq(&mut machine, &[0x0A, 0x00, 0x01, 0x00, 0xCC]);
+    assert_eq!(
+        flash_read(&mut machine, 0x100),
+        0xCC,
+        "PW replaces the old value (sets bits too)"
+    );
+    flash_seq(&mut machine, &[0x0A, 0x00, 0x01, 0x01, 0x00]);
+    assert_eq!(
+        flash_read(&mut machine, 0x101),
+        0x11,
+        "a PW without WREN is ignored"
+    );
+
+    // PW (0x0A) may not cross a 256-byte page boundary: starting at 0x3FFFE, the third byte
+    // wraps to the start of the same page (0x3FF00), not to address 0.
     flash_seq(&mut machine, &[0x06]);
     flash_seq(&mut machine, &[0x0A, 0x03, 0xFF, 0xFE, 0xE1, 0xE2, 0xE3]);
     assert_eq!(flash_read(&mut machine, 0x3_FFFE), 0xE1);
     assert_eq!(flash_read(&mut machine, 0x3_FFFF), 0xE2);
-    assert_eq!(flash_read(&mut machine, 0x0), 0xE3, "address wrapped to 0");
     assert_eq!(
-        flash_read(&mut machine, 0x1),
-        0x00,
-        "the next byte followed"
+        flash_read(&mut machine, 0x3_FF00),
+        0xE3,
+        "page write wrapped inside the 256-byte page"
+    );
+    assert_eq!(
+        flash_read(&mut machine, 0x0),
+        0xA5,
+        "the wrap did not reach address 0"
     );
 
-    // PE (0xDB) erases one 256-byte page: 0x20F (0x33) clears, 0x110 (0x22) stays.
+    // PE (0xDB) erases one 256-byte page: page 0x200 (0x20F, 0x210) clears, 0x110 stays.
     flash_seq(&mut machine, &[0x06]);
     flash_seq(&mut machine, &[0xDB, 0x00, 0x02, 0x0F]);
     assert_eq!(flash_read(&mut machine, 0x20F), 0xFF);
+    assert_eq!(
+        flash_read(&mut machine, 0x210),
+        0xFF,
+        "the rest of the 256-byte page clears"
+    );
     assert_eq!(
         flash_read(&mut machine, 0x110),
         0x22,
         "page 0x100 is untouched"
     );
 
-    // SE (0x20) erases its 4 KiB sector: 0x1010 clears, 0x100 is outside it.
+    // Opcode 0x20 (the inherited 4 KiB sector erase) is not in the M45PE20 command set; with
+    // WREN set it leaves the image untouched.
     flash_seq(&mut machine, &[0x06]);
     flash_seq(&mut machine, &[0x20, 0x00, 0x10, 0x00]);
-    assert_eq!(flash_read(&mut machine, 0x1010), 0xFF);
     assert_eq!(
-        flash_read(&mut machine, 0x100),
-        0x5A,
-        "byte 0x100 is before the sector"
+        flash_read(&mut machine, 0x1010),
+        0x55,
+        "0x20 is not an M45PE20 opcode and erases nothing"
     );
 
     // SE (0xD8) erases 64 KiB: 0x1F000 clears and 0x20FFC is outside it.
@@ -217,7 +269,7 @@ fn owner_firmware_backs_the_spi_flash_with_read_program_and_erase() {
     assert_eq!(flash_read(&mut machine, 0x1F000), 0xFF);
     assert_eq!(
         flash_read(&mut machine, 0x2_0FFC),
-        0x00,
+        0x77,
         "the next 64 KiB stays"
     );
 }
