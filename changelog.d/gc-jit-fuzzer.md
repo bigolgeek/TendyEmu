@@ -1,0 +1,1 @@
+GameCube: the test suite now runs a seeded differential opcode fuzzer that executes the same synthetic programs on the interpreter and the recompiled CPU and compares the visible state, so CPU regressions are caught before game-level testing.
