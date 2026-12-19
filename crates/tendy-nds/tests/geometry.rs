@@ -528,3 +528,252 @@ fn the_poll_flag_is_armed_by_changes_and_held_by_the_irq_level() {
         "clearing the IRQ mode lets the poll settle"
     );
 }
+
+/// A CPU store to a full GXFIFO freezes until the engine has removed entries. GBATEK, *DS 3D
+/// Geometry Commands*: "If the FIFO is full, then a wait is generated until data is removed from
+/// the FIFO, ie. the STR opcode gets freezed, during the wait, the bus cannot be used even by
+/// DMA, interrupts, or by the NDS7 CPU." The engine is held on SWAP_BUFFERS here so the wait lasts
+/// until V-Blank: the ARM9 and ARM7 stop, a pending V-Blank interrupt is not taken, and a V-Blank
+/// DMA is held until the stall clears; then both run and the queued word enters the FIFO.
+#[test]
+fn the_cpu_stalls_when_the_geometry_fifo_is_full_until_it_drains() {
+    const IO: u32 = 0x0400_0000;
+    const FIFO: u32 = IO + 0x400;
+    const SWAP: u32 = IO + 0x540;
+    const DISPSTAT: u32 = IO + 0x004;
+    const IME: u32 = IO + 0x208;
+    const IE: u32 = IO + 0x210;
+    const IF: u32 = IO + 0x214;
+    const DMA_SRC: u32 = 0x0200_0200;
+    const DMA_DST: u32 = common::SCRATCH + 4;
+
+    let mut asm = common::ArmAsm::new();
+    asm.word(0xE321_F013); // msr cpsr_c, #0x13: IRQ enabled
+    asm.ldr_lit(12, FIFO);
+    asm.ldr_lit(11, SWAP);
+    asm.mov(0, 0);
+    asm.str(0, 11, 0); // SWAP_BUFFERS: engine halts until V-Blank
+    asm.ldr_lit(1, 0x41); // packed END_VTXS
+    asm.ldr_lit(2, 260); // four PIPE entries + 256 FIFO entries
+    asm.label("fill");
+    asm.str(1, 12, 0);
+    asm.subs(2, 2, 1);
+    asm.bne("fill");
+    asm.str(1, 12, 0); // one word past capacity: this store freezes
+    asm.ldr_lit(3, common::SCRATCH);
+    asm.ldr_lit(4, 0xCAFE);
+    asm.str(4, 3, 0); // reached only after the stall releases
+    asm.label("spin");
+    asm.b("spin");
+    let mut nds = Nds::new(common::image(&asm.finish(), &[common::SPIN])).unwrap();
+
+    nds.bus().set_side(Side::Arm9);
+    nds.bus().write32(DMA_SRC, 0x1122_3344);
+    nds.bus().write32(DMA_DST, 0);
+    nds.bus().write32(IO + 0xB0, DMA_SRC);
+    nds.bus().write32(IO + 0xB4, DMA_DST);
+    nds.bus().write32(
+        IO + 0xB8,
+        dma::ENABLE | (1 << dma::MODE_SHIFT) | dma::WORD_UNITS | dma::IRQ | 1,
+    ); // V-Blank DMA, one word
+    nds.bus().write16(DISPSTAT, 1 << 3);
+    nds.bus().write16(IE, irq::VBLANK as u16);
+    nds.bus().write16(IME, 1);
+
+    let mut stalled = false;
+    for _ in 0..2_000 {
+        nds.debug_step();
+        if nds.bus().gpu().geometry_stalled() {
+            stalled = true;
+            break;
+        }
+    }
+    assert!(stalled, "the 261st store must wait for room in the FIFO");
+    nds.bus().set_side(Side::Arm9);
+    let full = nds.bus().read32(IO + 0x600);
+    assert_eq!(full & (1 << 24), 1 << 24, "GXSTAT reports the full FIFO");
+    let pc = nds.arm9().r[15];
+    let arm9_steps = nds.arm9().instructions;
+    let arm7_steps = nds.arm7().instructions;
+
+    for _ in 0..20_000 {
+        assert!(nds.bus().gxfifo_stalled());
+        nds.debug_step();
+        assert_eq!(nds.arm9().r[15], pc, "the ARM9 is frozen on the STR");
+        assert_eq!(
+            nds.arm9().instructions,
+            arm9_steps,
+            "no ARM9 instruction runs"
+        );
+        assert_eq!(
+            nds.arm7().instructions,
+            arm7_steps,
+            "no ARM7 instruction runs"
+        );
+        assert_eq!(
+            nds.bus().read32(common::SCRATCH),
+            0,
+            "the store after the stall waits"
+        );
+        assert_eq!(
+            nds.bus().read32(DMA_DST),
+            0,
+            "DMA cannot use the frozen bus"
+        );
+        if nds.bus().irq_flags(Side::Arm9) & irq::VBLANK != 0 {
+            break;
+        }
+    }
+    assert_ne!(
+        nds.bus().irq_flags(Side::Arm9) & irq::VBLANK,
+        0,
+        "V-Blank arrived while the FIFO wait held the machine"
+    );
+    assert!(
+        nds.bus().gxfifo_stalled(),
+        "the engine still owes the pending word room"
+    );
+    assert_eq!(
+        nds.arm9().instructions,
+        arm9_steps,
+        "the interrupt was not taken"
+    );
+    assert_eq!(
+        nds.bus().read32(DMA_DST),
+        0,
+        "the V-Blank DMA is still held"
+    );
+
+    let mut waited = 0;
+    while nds.bus().gxfifo_stalled() {
+        nds.debug_step();
+        waited += 1;
+        assert!(
+            waited < 1_000,
+            "the engine never made room for the frozen store"
+        );
+        assert_eq!(nds.arm9().r[15], pc);
+        assert_eq!(nds.arm9().instructions, arm9_steps);
+        assert_eq!(nds.bus().read32(common::SCRATCH), 0);
+    }
+    assert_eq!(
+        nds.bus().read32(DMA_DST),
+        0x1122_3344,
+        "held DMA ran on release"
+    );
+    assert_eq!(
+        nds.bus().irq_flags(Side::Arm9) & irq::DMA0,
+        irq::DMA0,
+        "and raised its interrupt"
+    );
+    assert_eq!(
+        nds.bus().irq_flags(Side::Arm9) & irq::VBLANK,
+        irq::VBLANK,
+        "the CPU has still not stepped to take the pending interrupt"
+    );
+    assert_eq!(nds.arm9().instructions, arm9_steps);
+
+    // Let the guest run on: drop the armed interrupt, then the frozen store's successor runs.
+    nds.bus().set_side(Side::Arm9);
+    nds.bus().write16(IE, 0);
+    nds.bus().write16(IME, 0);
+    nds.bus().write32(IF, irq::VBLANK);
+    for _ in 0..32 {
+        if nds.bus().read32(common::SCRATCH) == 0xCAFE {
+            break;
+        }
+        nds.debug_step();
+    }
+    assert_eq!(nds.bus().read32(common::SCRATCH), 0xCAFE);
+    nds.bus().set_side(Side::Arm9);
+    let gxstat = nds.bus().read32(IO + 0x600);
+    assert_eq!(gxstat & (1 << 24), 0, "the FIFO is no longer full");
+    assert_eq!(gxstat & (1 << 26), 1 << 26, "the queue drained");
+}
+
+/// A geometry-FIFO DMA that overruns the FIFO (GBATEK, "GXFIFO Access via DMA": a packed FIFO
+/// word can carry several commands) pauses mid-burst when no room is left, then advances as
+/// queued commands finish, one documented command time per step. GBATEK, *DS 3D Geometry
+/// Commands*: "All cycle timings are counted in 33.51MHz units" (doubled here for the 67.03MHz
+/// ARM9); MTX_IDENTITY is listed at 19 clocks.
+#[test]
+fn a_geometry_fifo_dma_pauses_on_a_full_fifo_and_resumes_as_it_drains() {
+    const IO: u32 = 0x0400_0000;
+    const SRC: u32 = 0x0200_2000;
+    const WORDS: u32 = 80;
+    let mut nds = Nds::new(common::image(&[common::SPIN], &[common::SPIN])).unwrap();
+    nds.bus().set_side(Side::Arm9);
+    // Put the FIFO's less-than-half-full request up, as after the first frame.
+    nds.bus().write32(IO + 0x400, 0x41);
+    nds.bus().write32(IO + 0x400, 0x41);
+    nds.bus().gpu_mut().pump_3d();
+    assert_ne!(nds.bus().read32(IO + 0x600) & (1 << 25), 0);
+
+    for i in 0..WORDS {
+        // Four packed MTX_IDENTITY commands (no parameters) per FIFO word.
+        nds.bus().write32(SRC + i * 4, 0x1515_1515);
+    }
+    nds.bus().write32(IO + 0xD4, SRC);
+    nds.bus().write32(IO + 0xD8, IO + 0x400);
+    let cnt = dma::ENABLE
+        | (7 << dma::MODE_SHIFT)
+        | (2 << dma::DEST_SHIFT)
+        | dma::WORD_UNITS
+        | dma::IRQ
+        | WORDS;
+    nds.bus().write32(IO + 0xDC, cnt);
+
+    assert_eq!(
+        nds.bus().read32(IO + 0x600) & (1 << 24),
+        1 << 24,
+        "65 words of four entries fill the 256-entry FIFO"
+    );
+    assert!(
+        nds.bus().gxfifo_stalled(),
+        "the 112-word burst paused on the full FIFO"
+    );
+    assert_eq!(nds.bus().read32(IO + 0xDC) & dma::ENABLE, dma::ENABLE);
+    assert_eq!(
+        nds.bus().irq_flags(Side::Arm9) & (irq::DMA0 << 3),
+        0,
+        "the channel has not finished"
+    );
+    let pc = nds.arm9().r[15];
+    let arm9_steps = nds.arm9().instructions;
+    let arm7_steps = nds.arm7().instructions;
+
+    // One command step is not enough room for the four-entry word, so the stall holds.
+    nds.debug_step();
+    assert!(nds.bus().gxfifo_stalled());
+    assert_eq!(nds.arm9().r[15], pc);
+    assert_eq!(nds.arm9().instructions, arm9_steps);
+    assert_eq!(nds.arm7().instructions, arm7_steps);
+
+    let mut steps = 1;
+    while nds.bus().irq_flags(Side::Arm9) & (irq::DMA0 << 3) == 0 && steps < 10_000 {
+        nds.debug_step();
+        steps += 1;
+        if nds.bus().irq_flags(Side::Arm9) & (irq::DMA0 << 3) == 0 {
+            assert_eq!(
+                nds.arm9().instructions,
+                arm9_steps,
+                "CPU frozen while draining"
+            );
+            assert_eq!(
+                nds.arm7().instructions,
+                arm7_steps,
+                "ARM7 frozen while draining"
+            );
+        }
+    }
+    assert_eq!(
+        nds.bus().irq_flags(Side::Arm9) & (irq::DMA0 << 3),
+        irq::DMA0 << 3,
+        "the DMA finished once the engine drained enough"
+    );
+    assert!(
+        steps > 1,
+        "the paused burst needed emulated time to make room"
+    );
+    assert_eq!(nds.bus().read32(IO + 0xDC) & dma::ENABLE, 0);
+}

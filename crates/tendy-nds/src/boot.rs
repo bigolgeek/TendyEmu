@@ -319,6 +319,9 @@ impl Nds {
     /// the events a scanline boundary carries. Returns the ARM9 cycles the step used.
     fn step_instruction(&mut self) -> u32 {
         self.bus.set_side(Side::Arm9);
+        if self.bus.gxfifo_stalled() {
+            return self.step_gxfifo_stall();
+        }
         let mut arm9 = self.cpu9.step(&mut self.bus);
         // A halted core charges one cycle a step (GBATEK, *BIOS Halt Functions*: it stays
         // stopped until an enabled interrupt). Left at that, a sleeping ARM9 would need a step
@@ -394,6 +397,38 @@ impl Nds {
             self.bus.tick(Side::Arm7, due);
         }
 
+        self.line_cycles += arm9;
+        while self.line_cycles >= ARM9_CYCLES_PER_LINE {
+            self.line_cycles -= ARM9_CYCLES_PER_LINE;
+            self.next_line();
+        }
+        arm9
+    }
+
+    /// A step taken while the geometry FIFO's full back-pressure holds the machine. GBATEK, *DS 3D
+    /// Geometry Commands*: "If the FIFO is full, then a wait is generated until data is removed
+    /// from the FIFO, ie. the STR opcode gets freezed, during the wait, the bus cannot be used
+    /// even by DMA, interrupts, or by the NDS7 CPU." Neither CPU runs and the bus is not ticked;
+    /// one queued command runs at its documented cost (33.51MHz units, doubled for the 67.03MHz
+    /// ARM9) when the engine is not halted on `SWAP_BUFFERS`, and otherwise a short slice passes
+    /// so scanlines and V-Blank can release the swap. Line events still advance; DMA starts they
+    /// raise are held in the bus until the stall clears.
+    fn step_gxfifo_stall(&mut self) -> u32 {
+        let arm9 = match self.bus.gpu_mut().geometry_run_timed() {
+            0 => HALT_SLICE,
+            spent => spent,
+        };
+        if !self.bus.gxfifo_service() {
+            self.bus.flush_deferred_dma();
+            let geometry = self.bus.gpu_mut().geometry_refresh();
+            if geometry.irq {
+                self.bus.raise(Side::Arm9, irq::GEOMETRY);
+            }
+            if geometry.dma {
+                self.bus.trigger_dma(Side::Arm9, 7);
+            }
+            self.bus.gpu_mut().geometry_polled();
+        }
         self.line_cycles += arm9;
         while self.line_cycles >= ARM9_CYCLES_PER_LINE {
             self.line_cycles -= ARM9_CYCLES_PER_LINE;

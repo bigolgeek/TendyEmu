@@ -38,9 +38,12 @@
 //! The status bits a game polls (`GXSTAT`), the half-empty DMA request and the GXFIFO interrupt are
 //! all modelled.
 //!
-//! `shortcut:` the CPU is not halted when 256 commands are queued — this core cannot halt it from
-//! the GPU — so the queue grows instead, and a save state written with more than 260 commands
-//! queued keeps the first 260.
+//! GBATEK, *DS 3D Geometry Commands*: "The FIFO has 256 entries, additionally, there is a PIPE
+//! with four entries (giving a total of 260 entries). ... If the FIFO is full, then a wait is
+//! generated until data is removed from the FIFO, ie. the STR opcode gets freezed, during the
+//! wait, the bus cannot be used even by DMA, interrupts, or by the NDS7 CPU." A word that does
+//! not fit is held by the GPU and the machine freezes the producers until the engine drains at
+//! its documented command cycle cost on emulated time.
 
 use std::collections::VecDeque;
 
@@ -52,6 +55,9 @@ pub const VERTICES: usize = 6144;
 pub const POLYGONS: usize = 2048;
 /// A batch is 32 cycles and a command takes two.
 const BATCH_CYCLES: u32 = 32;
+/// GBATEK, *DS 3D Geometry Commands*: "The FIFO has 256 entries, additionally, there is a PIPE
+/// with four entries (giving a total of 260 entries)."
+pub const FIFO_ENTRIES: u32 = 256;
 /// `GXSTAT`'s "commands executing", "FIFO empty" and "FIFO less than half full" flags.
 const EXECUTING: u32 = 1 << 27;
 const EMPTY: u32 = 1 << 26;
@@ -267,6 +273,32 @@ fn param_count(command: u8) -> usize {
         | 0x60
         | 0x72 => 1,
         _ => 0,
+    }
+}
+
+/// The documented execution time of a command in 33.51MHz cycles (GBATEK, *DS 3D Geometry
+/// Commands*, "All cycle timings are counted in 33.51MHz units").
+fn command_cycles(command: u8) -> u32 {
+    match command {
+        0x10 | 0x20 | 0x22 | 0x29..=0x2B | 0x33 | 0x40 | 0x41 | 0x60 => 1,
+        0x11 | 0x13 => 17,
+        0x12 | 0x14 => 36,
+        0x15 => 19,
+        0x16 => 34,
+        0x17 => 30,
+        0x18 => 35,
+        0x19 => 31,
+        0x1A => 28,
+        0x1B | 0x1C => 22,
+        0x21 | 0x23 | 0x71 => 9,
+        0x24..=0x28 => 8,
+        0x30 | 0x31 => 4,
+        0x32 => 6,
+        0x34 => 32,
+        0x50 => 392,
+        0x70 => 103,
+        0x72 => 5,
+        _ => 1,
     }
 }
 
@@ -535,6 +567,67 @@ impl ThreeD {
         self.poll_dirty = true;
     }
 
+    /// The number of 40-bit entries in the FIFO itself, excluding the four-entry PIPE: `GXSTAT`
+    /// bits 16-24 (GBATEK, *DS 3D Status*: "Number of 40bit-entries in Command FIFO (0..256)").
+    #[inline]
+    pub fn fifo_entries(&self) -> u32 {
+        self.fifo.len().saturating_sub(self.pipe_size as usize) as u32
+    }
+
+    /// True when `needed` more entries fit without passing the FIFO's 256-entry capacity.
+    #[inline]
+    pub fn fifo_has_room(&self, needed: u32) -> bool {
+        self.fifo_entries() + needed <= FIFO_ENTRIES
+    }
+
+    /// How many 40-bit entries a word written to `$04000400` would add: the parameter of an
+    /// unfinished command, then any zero-parameter commands packed behind it. Mirrors
+    /// [`ThreeD::write_fifo`] without changing the engine.
+    pub fn fifo_word_entries(&self, value: u32) -> u32 {
+        let mut gx_fifo = self.gx_fifo;
+        let mut entries = 0;
+        if gx_fifo == 0 {
+            gx_fifo = value;
+        } else {
+            entries += 1;
+            if self.gx_fifo_count as usize + 1 == param_count(gx_fifo as u8) {
+                gx_fifo >>= 8;
+            }
+        }
+        while gx_fifo != 0 && param_count(gx_fifo as u8) == 0 {
+            entries += 1;
+            gx_fifo >>= 8;
+        }
+        entries
+    }
+
+    /// Runs the next complete command at its documented cost and returns that cost in ARM9 cycles
+    /// (GBATEK's 33.51MHz units, doubled for the 67.03MHz ARM9). `None` while the engine is halted
+    /// on `SWAP_BUFFERS` or the front command is still missing parameters.
+    pub fn run_timed(&mut self) -> Option<u32> {
+        if !self.pending() {
+            return None;
+        }
+        let command = self.fifo.front()?.command;
+        if !self.run_front() {
+            return None;
+        }
+        Some(command_cycles(command) * 2)
+    }
+
+    /// Recomputes `GXSTAT` and returns the machine's requests, for a stalled step that ran
+    /// commands without going through [`ThreeD::pump`].
+    pub fn refresh(&mut self) -> Request {
+        self.poll_dirty = true;
+        let dma = self.update_status();
+        let irq = match self.gx_stat >> 30 {
+            1 => self.gx_stat & HALF_FULL != 0,
+            2 => self.gx_stat & EMPTY != 0,
+            _ => false,
+        };
+        Request { dma, irq }
+    }
+
     /// True when the machine should poll the engine this instruction: something changed its
     /// queue or `GXSTAT` since the last poll, a batch is runnable, or its IRQ level is up.
     #[inline]
@@ -660,28 +753,36 @@ impl ThreeD {
         !self.halted && self.runnable()
     }
 
+    /// Runs the command at the front of the queue when all its parameters are present.
+    fn run_front(&mut self) -> bool {
+        let Some(entry) = self.fifo.front().copied() else {
+            return false;
+        };
+        let count = param_count(entry.command);
+        let takes = count.max(1);
+        if self.fifo.len() < takes {
+            return false;
+        }
+        let mut params = [0; 32];
+        for slot in params.iter_mut().take(takes) {
+            *slot = self.fifo.pop_front().map_or(0, |entry| entry.param);
+        }
+        self.execute(entry.command, entry, &params[..count]);
+
+        // The pipe refills half of what it just ran; see NooDS's `pipeSize`.
+        self.pipe_size = 4 - ((self.pipe_size + takes as u32) & 1);
+        if self.pipe_size as usize > self.fifo.len() {
+            self.pipe_size = self.fifo.len() as u32;
+        }
+        true
+    }
+
     /// One batch: sixteen commands at most, stopping early when the next one is incomplete.
     fn run_batch(&mut self) {
         let mut cycles = 0;
         while cycles < BATCH_CYCLES {
-            let Some(entry) = self.fifo.front().copied() else {
+            if !self.run_front() {
                 return;
-            };
-            let count = param_count(entry.command);
-            let takes = count.max(1);
-            if self.fifo.len() < takes {
-                return;
-            }
-            let mut params = [0; 32];
-            for slot in params.iter_mut().take(takes) {
-                *slot = self.fifo.pop_front().map_or(0, |entry| entry.param);
-            }
-            self.execute(entry.command, entry, &params[..count]);
-
-            // The pipe refills half of what it just ran; see NooDS's `pipeSize`.
-            self.pipe_size = 4 - ((self.pipe_size + takes as u32) & 1);
-            if self.pipe_size as usize > self.fifo.len() {
-                self.pipe_size = self.fifo.len() as u32;
             }
             cycles += 2;
         }
@@ -706,8 +807,8 @@ impl ThreeD {
         false
     }
 
-    /// Queues a command. `shortcut:` the hardware halts the CPU when 256 are waiting; this core
-    /// cannot, so the queue is allowed to grow past it.
+    /// Queues a command. The GPU only hands over a word while [`ThreeD::fifo_has_room`] says it
+    /// fits; the machine freezes the producer otherwise.
     fn add_entry(&mut self, entry: Entry) {
         self.poll_dirty = true;
         let entries = self.fifo.len().saturating_sub(self.pipe_size as usize);

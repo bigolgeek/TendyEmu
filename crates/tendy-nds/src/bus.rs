@@ -213,6 +213,11 @@ pub struct Bus {
     half_odd: u32,
     /// True while a DMA transfer is walking, so a transfer that programs another cannot recurse.
     dma_active: bool,
+    /// A geometry-FIFO DMA channel paused because the FIFO filled mid-burst. Transient while the
+    /// machine is frozen, like the GPU's held command words.
+    dma_blocked: Option<(Side, usize)>,
+    /// DMA timing triggers that arrived while the bus was frozen on a full geometry FIFO.
+    deferred_dma: [[bool; 8]; 2],
     /// `Some` in DSi mode: the two BIOS images, the DSi register page and the AES unit. `None` is
     /// a DS, which pays one predictable test for the field and nothing else.
     dsi: Option<Box<Dsi>>,
@@ -265,6 +270,8 @@ impl Bus {
             cycles: 0,
             half_odd: 0,
             dma_active: false,
+            dma_blocked: None,
+            deferred_dma: [[false; 8]; 2],
             dsi: None,
         }
     }
@@ -454,6 +461,45 @@ impl Bus {
 
     pub fn gpu_mut(&mut self) -> &mut Gpu {
         &mut self.gpu
+    }
+
+    /// True while the geometry FIFO's full back-pressure holds the machine: a command word waits
+    /// for room, or a DMA paused mid-burst. GBATEK, *DS 3D Geometry Commands*: "If the FIFO is
+    /// full, then a wait is generated until data is removed from the FIFO, ie. the STR opcode gets
+    /// freezed, during the wait, the bus cannot be used even by DMA, interrupts, or by the NDS7
+    /// CPU."
+    pub fn gxfifo_stalled(&self) -> bool {
+        self.gpu.geometry_stalled() || self.dma_blocked.is_some()
+    }
+
+    /// Commit held geometry words and resume a paused geometry DMA as the FIFO makes room.
+    /// Returns true while the stall still holds.
+    pub fn gxfifo_service(&mut self) -> bool {
+        self.gpu.geometry_service();
+        if !self.gpu.geometry_stalled()
+            && let Some((side, channel)) = self.dma_blocked.take()
+        {
+            self.run_dma(side, channel);
+        }
+        self.gxfifo_stalled()
+    }
+
+    /// Start any DMA timing triggers that arrived while the bus was frozen.
+    pub fn flush_deferred_dma(&mut self) {
+        if self.gxfifo_stalled() {
+            return;
+        }
+        for side in Side::BOTH {
+            for mode in 0..self.deferred_dma[side.index()].len() {
+                if self.deferred_dma[side.index()][mode] {
+                    self.deferred_dma[side.index()][mode] = false;
+                    self.trigger_dma(side, mode as u32);
+                    if self.gxfifo_stalled() {
+                        return;
+                    }
+                }
+            }
+        }
     }
 
     /// The map the next access runs in.
@@ -1200,8 +1246,15 @@ impl Bus {
         self.cycles
     }
 
-    /// Start every enabled channel of `side` whose start timing is `mode`.
+    /// Start every enabled channel of `side` whose start timing is `mode`. A trigger that arrives
+    /// while the bus is frozen on a full geometry FIFO is held for [`Bus::flush_deferred_dma`].
     pub fn trigger_dma(&mut self, side: Side, mode: u32) {
+        if self.gxfifo_stalled() {
+            if let Some(slot) = self.deferred_dma[side.index()].get_mut(mode as usize) {
+                *slot = true;
+            }
+            return;
+        }
         for channel in 0..dma::CHANNELS {
             let cnt = self.page_u32(side, dma::BASE + channel * dma::STRIDE + dma::CNT);
             if dma::enabled(cnt) && dma::mode(cnt) == mode {
@@ -1264,11 +1317,23 @@ impl Bus {
             } else {
                 state.remaining
             };
+            let mut moved = 0;
             for _ in 0..burst {
                 let value = match unit {
                     4 => self.read32(state.src),
                     _ => u32::from(self.read16(state.src)),
                 };
+                // GBATEK, *DS 3D Geometry Commands*, "GXFIFO Access via DMA": the 112-word burst
+                // pauses while the FIFO is full. Stop before the word that does not fit; the
+                // channel keeps its place and resumes when the engine removes entries.
+                if unit == 4 && side == Side::Arm9 && state.dst >> 24 == 0x04 {
+                    let offset = (state.dst & IO_MASK) as usize;
+                    if let Some(needed) = self.gpu.geometry_entries(offset, value)
+                        && !self.gpu.geometry_has_room(needed)
+                    {
+                        break;
+                    }
+                }
                 match unit {
                     4 => self.write32(state.dst, value),
                     _ => self.write16(state.dst, value as u16),
@@ -1283,8 +1348,16 @@ impl Bus {
                     2 => state.dst,
                     _ => state.dst.wrapping_add(unit),
                 };
+                moved += 1;
             }
-            state.remaining -= burst;
+            state.remaining -= moved;
+            if moved < burst {
+                self.dma[side.index()].ch[channel] = state;
+                self.dma_blocked = Some((side, channel));
+                self.side = saved;
+                self.dma_active = false;
+                return;
+            }
 
             if state.remaining > 0 {
                 // Only a geometry-FIFO channel stops part way. The rest waits for the next

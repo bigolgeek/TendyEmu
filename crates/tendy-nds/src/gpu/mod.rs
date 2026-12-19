@@ -34,6 +34,8 @@ mod two_d;
 mod vram;
 mod raster;
 
+use std::collections::VecDeque;
+
 pub use raster::Raster;
 pub use three_d::{Polygon, Request, ThreeD, Vertex};
 pub use two_d::{HEIGHT, TwoD, WIDTH};
@@ -107,6 +109,19 @@ pub struct Gpu {
     raster: Raster,
     /// Bytes of a 32-bit write to one of the geometry engine's word ports, being gathered.
     word: [u8; 4],
+    /// Command words a CPU or DMA wrote to a full FIFO, waiting for room in arrival order.
+    pending_geometry: VecDeque<PendingGeometry>,
+}
+
+/// A word held back by the geometry FIFO's full back-pressure. GBATEK, *DS 3D Geometry Commands*:
+/// "If the FIFO is full, then a wait is generated until data is removed from the FIFO, ie. the
+/// STR opcode gets freezed".
+#[derive(Clone, Copy)]
+enum PendingGeometry {
+    /// A word for `$04000400`.
+    Fifo(u32),
+    /// A word for one of the direct command ports: the command byte and its parameter.
+    Direct(u8, u32),
 }
 
 impl Gpu {
@@ -130,6 +145,7 @@ impl Gpu {
             three_d: ThreeD::new(),
             raster: Raster::new(),
             word: [0; 4],
+            pending_geometry: VecDeque::new(),
         }
     }
 
@@ -458,10 +474,27 @@ impl Gpu {
         if offset & 3 == 3 {
             let word = u32::from_le_bytes(self.word);
             match port {
-                0 => self.three_d.write_fifo(word),
-                1 => self
-                    .three_d
-                    .write_direct(0x10 + ((offset - COMMAND_START) / 4) as u8, word),
+                0 | 1 => {
+                    let op = if port == 0 {
+                        PendingGeometry::Fifo(word)
+                    } else {
+                        PendingGeometry::Direct(0x10 + ((offset - COMMAND_START) / 4) as u8, word)
+                    };
+                    let needed = match op {
+                        PendingGeometry::Fifo(word) => self.three_d.fifo_word_entries(word),
+                        PendingGeometry::Direct(..) => 1,
+                    };
+                    if self.pending_geometry.is_empty() && self.three_d.fifo_has_room(needed) {
+                        match op {
+                            PendingGeometry::Fifo(word) => self.three_d.write_fifo(word),
+                            PendingGeometry::Direct(command, word) => {
+                                self.three_d.write_direct(command, word)
+                            }
+                        }
+                    } else {
+                        self.pending_geometry.push_back(op);
+                    }
+                }
                 _ => self.three_d.write_gx_stat(word),
             }
         }
@@ -664,6 +697,61 @@ impl Gpu {
             + 2 * TwoD::state_len()
             + ThreeD::state_len()
             + Raster::state_len()
+    }
+
+    /// True while a command word is waiting for room in the geometry FIFO. GBATEK, *DS 3D
+    /// Geometry Commands*: the STR is frozen and the bus held until data leaves the FIFO.
+    #[inline]
+    pub fn geometry_stalled(&self) -> bool {
+        !self.pending_geometry.is_empty()
+    }
+
+    /// How many 40-bit FIFO entries a write at `offset` would add, or `None` when that page
+    /// offset is not a FIFO or direct command port.
+    pub fn geometry_entries(&self, offset: usize, value: u32) -> Option<u32> {
+        if (GXFIFO..GXFIFO_END).contains(&offset) {
+            Some(self.three_d.fifo_word_entries(value))
+        } else if (COMMAND_START..COMMAND_END).contains(&offset) {
+            Some(1)
+        } else {
+            None
+        }
+    }
+
+    /// True when `entries` more 40-bit entries fit in the geometry FIFO.
+    pub fn geometry_has_room(&self, entries: u32) -> bool {
+        self.three_d.fifo_has_room(entries)
+    }
+
+    /// Commits waiting geometry words while the FIFO has room, in arrival order. Returns true
+    /// while any word still waits.
+    pub fn geometry_service(&mut self) -> bool {
+        while let Some(&pending) = self.pending_geometry.front() {
+            let needed = match pending {
+                PendingGeometry::Fifo(word) => self.three_d.fifo_word_entries(word),
+                PendingGeometry::Direct(..) => 1,
+            };
+            if !self.three_d.fifo_has_room(needed) {
+                break;
+            }
+            self.pending_geometry.pop_front();
+            match pending {
+                PendingGeometry::Fifo(word) => self.three_d.write_fifo(word),
+                PendingGeometry::Direct(command, word) => self.three_d.write_direct(command, word),
+            }
+        }
+        !self.pending_geometry.is_empty()
+    }
+
+    /// Runs one queued geometry command at its documented cost; returns the ARM9 cycles spent, or
+    /// zero while the engine is halted or waiting for parameters.
+    pub fn geometry_run_timed(&mut self) -> u32 {
+        self.three_d.run_timed().unwrap_or(0)
+    }
+
+    /// Recomputes `GXSTAT` and the engine's DMA/IRQ requests after a stalled step.
+    pub fn geometry_refresh(&mut self) -> Request {
+        self.three_d.refresh()
     }
 
     /// True when the machine should poll the geometry engine: a write, swap or state load may
