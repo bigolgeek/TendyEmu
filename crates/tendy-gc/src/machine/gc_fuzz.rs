@@ -850,7 +850,8 @@ fn run_cases(cases: usize, first_seed: u64, label: &str) -> usize {
 
 /// The memory-phase prologue: values in r0..r19, access pointers in r21..r28 (scratch start,
 /// scratch end, scratch middle, MEM1 tail start, tail end, first unmapped page, two unmapped
-/// aliases), the data pointer in r29 and the dump pointer in r31.
+/// aliases), the data pointer in r29, the zero offset register in r30 (so `dcbz`/`dcbf` address
+/// exactly the base, never an arbitrary random address) and the dump pointer in r31.
 const MEM_VALUE_REGS: u32 = 20;
 
 fn mem_prologue(text: &mut Vec<u32>, rng: &mut Rng) {
@@ -873,6 +874,7 @@ fn mem_prologue(text: &mut Vec<u32>, rng: &mut Rng) {
     for fpr in 0..32 {
         text.push(lfd(fpr, 29, (fpr * 8) as u16));
     }
+    text.push(addi(30, 0, 0)); // r30 = 0: the dcbz/dcbf offset register
     for reg in 0..MEM_VALUE_REGS {
         load_const(text, reg, rng.next() as u32);
     }
@@ -897,8 +899,8 @@ fn mem_body_instruction(rng: &mut Rng) -> u32 {
         65..=72 => stfs(fpr(rng), base, disp),
         73..=82 => lfd(fpr(rng), base, disp),
         83..=90 => stfd(fpr(rng), base, disp),
-        91..=95 => x_form(31, 0, base, rng.below(MEM_VALUE_REGS), 1014, false), // dcbz
-        _ => x_form(31, 0, base, rng.below(MEM_VALUE_REGS), 86, false),         // dcbf
+        91..=95 => x_form(31, 0, base, 30, 1014, false), // dcbz (EA = base: r30 is 0)
+        _ => x_form(31, 0, base, 30, 86, false),         // dcbf (EA = base: r30 is 0)
     }
 }
 
