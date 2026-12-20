@@ -4,7 +4,8 @@
 //! answered here (only unlisted numbers reach the halting default).
 //!
 //! A DS in this core has no bundled BIOS ROM: owner-supplied images are optional, and by default
-//! no image is mapped, so what the hardware BIOS does for a title has to come from here:
+//! generated stub windows are mapped so every SWI jumps here, because what the hardware BIOS does
+//! for a title has to come from this module:
 //!
 //! - **The IRQ entry** is real ARM code, generated, and read through the BIOS window of each CPU:
 //!   the IRQ vector (`ARM7 $00000018`, `ARM9 $FFFF0018`) branches to it at `$60`. It is the nine

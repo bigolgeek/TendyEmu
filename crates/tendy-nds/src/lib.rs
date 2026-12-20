@@ -5,9 +5,10 @@
 //! loaded header at `$027FFE00`, sets the ARM9 and ARM7 entry points and steps them, and [`bus`] is
 //! the map they see.
 //!
-//! The machine boots **directly**, with no firmware and no BIOS by default: the header is all it
-//! needs, and the high-level BIOS calls arrive with the memory map (S3). There is no video yet —
-//! `frame()` hands out a black 256x384 picture.
+//! The machine boots **directly**, with no firmware or BIOS files required: by default the
+//! generated firmware settings block and HLE BIOS stubs fill in, and owner-supplied images are
+//! optional ([`ds::Files`], [`boot::Nds::new_ds`]). Both 2D engines and the 3D rasterizer render
+//! the two panels; the SPI bus carries firmware, PMIC and touch, and the SPU plays 16 channels.
 //!
 //! DSi mode (S11, [`dsi`]): [`Nds::new_dsi`] takes the owner's `bios7i`/`bios9i` images, maps them
 //! in the two BIOS windows, uses the 16 MiB of main RAM and boots the extended header's ARM9i and
