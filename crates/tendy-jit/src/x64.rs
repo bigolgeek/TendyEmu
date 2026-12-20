@@ -569,10 +569,8 @@ impl<'a> Lower<'a> {
                                 (16, 32) => self.asm.movsx_w(RAX, RAX, false),
                                 (16, 64) => self.asm.movsx_w(RAX, RAX, true),
                                 (32, 64) => self.asm.movsxd(RAX, RAX),
-                                (from, to) => {
-                                    return Err(JitError::Unsupported(match (from, to) {
-                                        _ => "sext of this source type",
-                                    }));
+                                (_, _) => {
+                                    return Err(JitError::Unsupported("sext of this source type"));
                                 }
                             }
                         }
