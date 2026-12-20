@@ -1,0 +1,8 @@
+[package]
+name = "tendy-jit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Clean-room x86-64 JIT back end for the GameCube core's guest front ends"
+
+[dependencies]

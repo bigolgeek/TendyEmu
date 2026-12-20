@@ -1,0 +1,1506 @@
+//! Synthetic end-to-end tests for the clean-room JIT back end.
+//!
+//! A tiny hand-written front end emits IR directly (no guest ISA involved):
+//! each test address maps to a closure that fills a `FunctionBuilder`, and the
+//! JIT compiles and runs it against a `#[repr(C)]` state struct. Expected
+//! results are computed in Rust next to each case.
+
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::ptr;
+use tendy_jit::backend::{Config, FaultResult, FaultStatistics, Jit, JitError, disassemble_at};
+use tendy_jit::gir::{
+    CodeDependency, Condition, Effects, Flags, Frontend, FunctionBuilder, Guest,
+    GuestLayoutBuilder, GuestMem, HostFunctionId, HostFunctions, Opcode, Slot, Type, Value,
+};
+use tendy_jit::rt::{DataMemory, Direct, Fastmem, MemoryAccess, MemoryAccessCallbacks};
+
+// ---------------------------------------------------------------------------
+// Guest state and memory models.
+// ---------------------------------------------------------------------------
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+#[allow(dead_code)]
+struct State {
+    r: [u32; 4],
+    r64: [u64; 2],
+    pc: u32,
+    narrow: u16,
+    byte: u8,
+    calls: u32,
+    flag: u32,
+    notes: u32,
+    scratch: [u64; 2],
+}
+
+struct GuestData {
+    bytes: Vec<u8>,
+}
+
+unsafe extern "C" fn data_read(ctx: *mut u8, address: u64, size: u32) -> u64 {
+    let data = unsafe { &*(ctx as *const GuestData) };
+    let mut value = 0u64;
+    for i in 0..size as usize {
+        let byte = data.bytes.get(address as usize + i).copied().unwrap_or(0);
+        value |= (byte as u64) << (8 * i);
+    }
+    value
+}
+
+unsafe extern "C" fn data_write(ctx: *mut u8, address: u64, size: u32, value: u64) {
+    let data = unsafe { &mut *(ctx as *mut GuestData) };
+    for i in 0..size as usize {
+        if let Some(byte) = data.bytes.get_mut(address as usize + i) {
+            *byte = (value >> (8 * i)) as u8;
+        }
+    }
+}
+
+/// Code memory model: 64-byte code lines reported as dependencies.
+struct CodeMem;
+
+impl GuestMem for CodeMem {
+    fn read(&self, _address: u64, _bytes: &mut [u8]) -> bool {
+        false
+    }
+
+    fn code_dependencies(&self, address: u64, length: usize, output: &mut Vec<CodeDependency>) {
+        if length == 0 {
+            return;
+        }
+        let end = address + length as u64;
+        let mut line = address & !63;
+        while line < end {
+            output.push(CodeDependency(line));
+            line += 64;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Host functions called by generated code.
+// ---------------------------------------------------------------------------
+
+extern "C" fn h_add(state: &mut State, a: u32, b: u32) -> u32 {
+    state.calls = state.calls.wrapping_add(1);
+    a.wrapping_add(b)
+}
+
+extern "C" fn h_note(state: &mut State, a: u32) {
+    state.notes = a;
+}
+
+extern "C" fn h_void(state: &mut State) {
+    state.calls = state.calls.wrapping_add(100);
+}
+
+// ---------------------------------------------------------------------------
+// The synthetic front end.
+// ---------------------------------------------------------------------------
+
+type EmitFn = fn(&mut FunctionBuilder, &Slots, &Hosts);
+
+#[derive(Clone, Copy)]
+struct Step {
+    emit: EmitFn,
+    end: bool,
+}
+
+#[derive(Clone, Copy)]
+struct Hosts {
+    add: HostFunctionId,
+    note: HostFunctionId,
+    void: HostFunctionId,
+}
+
+#[derive(Clone, Copy)]
+#[allow(dead_code)]
+struct Slots {
+    r: [Slot; 4],
+    r64: [Slot; 2],
+    pc: Slot,
+    narrow: Slot,
+    byte: Slot,
+    flag: Slot,
+    notes: Slot,
+    calls: Slot,
+    scratch: [Slot; 2],
+}
+
+struct TestFrontend {
+    guest: Guest,
+    slots: Slots,
+    hosts: Hosts,
+    steps: HashMap<u64, Step>,
+    write_calls: Cell<u32>,
+}
+
+impl Frontend for TestFrontend {
+    type State = State;
+    type Location = u64;
+    type Decoded = u64;
+
+    fn guest(&self) -> &Guest {
+        &self.guest
+    }
+
+    fn decode(&self, _memory: &dyn GuestMem, at: u64) -> Option<u64> {
+        self.steps.contains_key(&at).then_some(at)
+    }
+
+    fn next(&self, at: u64, _decoded: &u64) -> Option<u64> {
+        Some(at + 4)
+    }
+
+    fn ends_block(&self, decoded: &u64) -> bool {
+        self.steps[decoded].end
+    }
+
+    fn begin_block(&mut self, _builder: &mut FunctionBuilder, _at: u64) {}
+
+    fn translate(&mut self, builder: &mut FunctionBuilder, decoded: &u64, _at: u64) {
+        let step = self.steps[decoded];
+        (step.emit)(builder, &self.slots, &self.hosts);
+    }
+
+    fn finish_block(&mut self, builder: &mut FunctionBuilder, next: u64) {
+        builder.jump(next);
+    }
+
+    fn write_location(&self, state: &mut State, at: u64) {
+        state.pc = at as u32;
+        self.write_calls.set(self.write_calls.get() + 1);
+    }
+}
+
+fn make_frontend(steps: &[(u64, EmitFn, bool)]) -> TestFrontend {
+    use core::mem::offset_of;
+    let mut layout = GuestLayoutBuilder::new();
+    let r = [
+        layout.add_slot("r0", Type::I32, offset_of!(State, r)),
+        layout.add_slot("r1", Type::I32, offset_of!(State, r) + 4),
+        layout.add_slot("r2", Type::I32, offset_of!(State, r) + 8),
+        layout.add_slot("r3", Type::I32, offset_of!(State, r) + 12),
+    ];
+    let r64 = [
+        layout.add_slot("r64_0", Type::I64, offset_of!(State, r64)),
+        layout.add_slot("r64_1", Type::I64, offset_of!(State, r64) + 8),
+    ];
+    let pc = layout.add_slot("pc", Type::I32, offset_of!(State, pc));
+    let narrow = layout.add_narrow_slot("narrow", Type::I32, 2, offset_of!(State, narrow));
+    let byte = layout.add_narrow_slot("byte", Type::I32, 1, offset_of!(State, byte));
+    let calls = layout.add_slot("calls", Type::I32, offset_of!(State, calls));
+    let flag = layout.add_slot("flag", Type::I32, offset_of!(State, flag));
+    let notes = layout.add_slot("notes", Type::I32, offset_of!(State, notes));
+    let scratch = [
+        layout.add_slot("scratch0", Type::I64, offset_of!(State, scratch)),
+        layout.add_slot("scratch1", Type::I64, offset_of!(State, scratch) + 8),
+    ];
+
+    let mut host_functions = HostFunctions::new();
+    let add = host_functions.register(
+        "h_add",
+        h_add as extern "C" fn(&mut State, u32, u32) -> u32,
+        Effects::ALL,
+    );
+    let note = host_functions.register(
+        "h_note",
+        h_note as extern "C" fn(&mut State, u32),
+        Effects::ALL,
+    );
+    let void = host_functions.register("h_void", h_void as extern "C" fn(&mut State), Effects::ALL);
+
+    let mut map = HashMap::new();
+    for &(at, emit, end) in steps {
+        map.insert(at, Step { emit, end });
+    }
+    TestFrontend {
+        guest: Guest {
+            layout: layout.build(),
+            host_functions,
+            memory: None,
+        },
+        slots: Slots {
+            r,
+            r64,
+            pc,
+            narrow,
+            byte,
+            flag,
+            notes,
+            calls,
+            scratch,
+        },
+        hosts: Hosts { add, note, void },
+        steps: map,
+        write_calls: Cell::new(0),
+    }
+}
+
+struct Harness {
+    jit: Jit<'static, TestFrontend>,
+    state: State,
+    data: Box<GuestData>,
+    mem: CodeMem,
+}
+
+impl Harness {
+    fn new(steps: &[(u64, EmitFn, bool)]) -> Harness {
+        Self::with(steps, Config::default(), None)
+    }
+
+    fn with(steps: &[(u64, EmitFn, bool)], config: Config, memory: Option<DataMemory>) -> Harness {
+        let mut data = Box::new(GuestData {
+            bytes: vec![0; 0x1000],
+        });
+        let context = (&mut *data) as *mut GuestData as *mut u8;
+        let memory = memory.unwrap_or(DataMemory::Callbacks(MemoryAccessCallbacks {
+            user_context: context,
+            read: data_read,
+            write: data_write,
+        }));
+        let frontend = make_frontend(steps);
+        let jit = match Jit::new(frontend, config, memory) {
+            Ok(jit) => jit,
+            Err(error) => panic!("Jit::new failed: {error}"),
+        };
+        Harness {
+            jit,
+            state: State::default(),
+            data,
+            mem: CodeMem,
+        }
+    }
+
+    /// Compile on demand and run until the dispatcher exits.
+    fn run(&mut self, at: u64) {
+        if let Err(error) = self.jit.run(&self.mem, at, &mut self.state) {
+            panic!("run failed: {error}");
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// IR emitters.
+// ---------------------------------------------------------------------------
+
+fn pack_flags(b: &mut FunctionBuilder, flags: Flags) -> Value {
+    use tendy_jit::gir::FlagCondition;
+    let mut acc: Option<Value> = None;
+    for (which, shift) in [
+        (FlagCondition::Carry, 0u32),
+        (FlagCondition::Overflow, 1),
+        (FlagCondition::Zero, 2),
+        (FlagCondition::Negative, 3),
+    ] {
+        let bit = b.test_flags(flags, which);
+        let value = b.zext(Type::I32, bit);
+        let value = if shift == 0 {
+            value
+        } else {
+            let amount = b.iconst(Type::I32, shift as u64);
+            b.shl(value, amount)
+        };
+        acc = Some(match acc {
+            None => value,
+            Some(acc) => b.bor(acc, value),
+        });
+    }
+    acc.expect("at least one flag")
+}
+
+fn emit_add_sub(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    let x = b.get_state(s.r[0]);
+    let y = b.get_state(s.r[1]);
+    let sum = b.iadd(x, y);
+    let diff = b.isub(x, y);
+    b.set_state(s.r[2], sum);
+    b.set_state(s.r[3], diff);
+    b.exit();
+}
+
+fn emit_mul_logic(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    let x = b.get_state(s.r[0]);
+    let y = b.get_state(s.r[1]);
+    let product = b.imul(x, y);
+    b.set_state(s.r[2], product);
+    b.set_state(s.narrow, product);
+    let xored = b.bxor(x, y);
+    b.set_state(s.byte, xored);
+    let anded = b.band(x, y);
+    b.set_state(s.flag, anded);
+    let ored = b.bor(x, y);
+    b.set_state(s.notes, ored);
+    b.exit();
+}
+
+fn emit_shifts(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    let x = b.get_state(s.r[0]);
+    let amount = b.get_state(s.r[1]);
+    let shl = b.shl(x, amount);
+    b.set_state(s.r[2], shl);
+    let lshr = b.lshr(x, amount);
+    b.set_state(s.r[3], lshr);
+    let ashr = b.ashr(x, amount);
+    b.set_state(s.flag, ashr);
+    let rotr = b.rotr(x, amount);
+    b.set_state(s.notes, rotr);
+    b.set_state(s.narrow, ashr);
+    b.set_state(s.byte, shl);
+    b.exit();
+}
+
+fn emit_bnot_bool(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    let x = b.get_state(s.r[0]);
+    let inverted = b.bnot(x);
+    b.set_state(s.r[2], inverted);
+    let count = b.clz(x);
+    b.set_state(s.r[3], count);
+    let always = b.icmp(Condition::Eq, x, x);
+    let not_always = b.not(always);
+    let value = b.zext(Type::I32, not_always);
+    b.set_state(s.notes, value);
+    let never = b.test_bits(x, 0);
+    let value = b.zext(Type::I32, never);
+    b.set_state(s.narrow, value);
+    b.exit();
+}
+
+fn emit_cmps(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    let x = b.get_state(s.r[0]);
+    let y = b.get_state(s.r[1]);
+    let mut acc: Option<Value> = None;
+    for (i, cond) in [
+        Condition::Eq,
+        Condition::Ne,
+        Condition::Ult,
+        Condition::Ule,
+        Condition::Ugt,
+        Condition::Uge,
+        Condition::Slt,
+        Condition::Sle,
+        Condition::Sgt,
+        Condition::Sge,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let bit = b.icmp(cond, x, y);
+        let value = b.zext(Type::I32, bit);
+        let value = if i == 0 {
+            value
+        } else {
+            let amount = b.iconst(Type::I32, i as u64);
+            b.shl(value, amount)
+        };
+        acc = Some(match acc {
+            None => value,
+            Some(acc) => b.bor(acc, value),
+        });
+    }
+    b.set_state(s.r[2], acc.expect("comparisons"));
+    let less = b.icmp(Condition::Slt, x, y);
+    let selected = b.select(less, x, y);
+    b.set_state(s.r[3], selected);
+    let bits = b.test_bits(x, 0x8000_0001);
+    let bits = b.zext(Type::I32, bits);
+    b.set_state(s.flag, bits);
+    let bits = b.test_bits(x, 0x8000_0002);
+    let bits = b.zext(Type::I32, bits);
+    b.set_state(s.narrow, bits);
+    b.exit();
+}
+
+fn emit_casts(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    let x = b.get_state(s.r[0]);
+    let y = b.get_state(s.r[1]);
+    let z64 = b.zext(Type::I64, x);
+    b.set_state(s.r64[0], z64);
+    let s64 = b.sext(Type::I64, x);
+    b.set_state(s.r64[1], s64);
+    let t16 = b.trunc(Type::I16, x);
+    let z16 = b.zext(Type::I32, t16);
+    b.set_state(s.r[2], z16);
+    let s16 = b.sext(Type::I32, t16);
+    b.set_state(s.r[3], s16);
+    let se8 = b.sign_extend_inreg(x, 8);
+    b.set_state(s.r[0], se8);
+    let se16 = b.sign_extend_inreg(y, 16);
+    b.set_state(s.r[1], se16);
+    let t8 = b.trunc(Type::I8, y);
+    b.set_state(s.byte, t8);
+    let t16b = b.trunc(Type::I16, y);
+    b.set_state(s.narrow, t16b);
+    b.exit();
+}
+
+fn emit_bswap_insert(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    let x = b.get_state(s.r[0]);
+    let y = b.get_state(s.r[1]);
+    let w = b.get_state(s.r64[0]);
+    let b4 = b.bswap(x, 4);
+    b.set_state(s.r[2], b4);
+    let b2 = b.bswap(x, 2);
+    b.set_state(s.r[3], b2);
+    let b8 = b.bswap(w, 8);
+    b.set_state(s.r64[1], b8);
+    let aligned = b.align_down(x, 16);
+    b.set_state(s.narrow, aligned);
+    let aligned8 = b.align_down(x, 8);
+    b.set_state(s.byte, aligned8);
+    let inserted = b.insert_bits(x, y, 0x00FF_00F0);
+    b.set_state(s.flag, inserted);
+    b.exit();
+}
+
+fn emit_flags32(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    let x = b.get_state(s.r[0]);
+    let y = b.get_state(s.r[1]);
+    let (sum, f) = b.binary_flags(Opcode::Iadd, x, y);
+    let packed = pack_flags(b, f);
+    let (diff, f2) = b.binary_flags(Opcode::Isub, x, y);
+    let packed2 = pack_flags(b, f2);
+    b.set_state(s.r[2], sum);
+    b.set_state(s.r[3], packed);
+    b.set_state(s.flag, diff);
+    b.set_state(s.notes, packed2);
+    b.exit();
+}
+
+fn emit_flags64(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    let x = b.get_state(s.r64[0]);
+    let y = b.get_state(s.r64[1]);
+    let (sum, f) = b.binary_flags(Opcode::Iadd, x, y);
+    let packed = pack_flags(b, f);
+    let (diff, f2) = b.binary_flags(Opcode::Isub, x, y);
+    let packed2 = pack_flags(b, f2);
+    b.set_state(s.r64[0], sum);
+    b.set_state(s.r[2], packed);
+    b.set_state(s.r64[1], diff);
+    b.set_state(s.r[3], packed2);
+    b.exit();
+}
+
+fn emit_carry32(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    let x = b.get_state(s.r[0]);
+    let y = b.get_state(s.r[1]);
+    let cin_raw = b.get_state(s.r[2]);
+    let cin = b.test_bits(cin_raw, 1);
+    let (sum, f) = b.ternary_flags(Opcode::Iadc, x, y, cin);
+    let packed = pack_flags(b, f);
+    let plain = b.ternary(Opcode::Iadc, x, y, cin);
+    let borrow = b.ternary(Opcode::Isbc, x, y, cin);
+    b.set_state(s.r[0], sum);
+    b.set_state(s.r[1], packed);
+    b.set_state(s.r[3], borrow);
+    b.set_state(s.flag, plain);
+    b.set_state(s.narrow, borrow);
+    b.exit();
+}
+
+fn emit_carry64(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    let x = b.get_state(s.r64[0]);
+    let y = b.get_state(s.r64[1]);
+    let cin_raw = b.get_state(s.r[2]);
+    let cin = b.test_bits(cin_raw, 1);
+    let (sum, f) = b.ternary_flags(Opcode::Iadc, x, y, cin);
+    let packed = pack_flags(b, f);
+    let borrow = b.ternary(Opcode::Isbc, x, y, cin);
+    let (borrow_flags, f2) = b.ternary_flags(Opcode::Isbc, x, y, cin);
+    let packed2 = pack_flags(b, f2);
+    b.set_state(s.r64[0], sum);
+    b.set_state(s.r[2], packed);
+    b.set_state(s.r64[1], borrow);
+    b.set_state(s.r[3], packed2);
+    let borrow_low = b.trunc(Type::I32, borrow_flags);
+    b.set_state(s.flag, borrow_low);
+    b.exit();
+}
+
+fn emit_arith64(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    let x = b.get_state(s.r64[0]);
+    let y = b.get_state(s.r64[1]);
+    let sum = b.iadd(x, y);
+    let product = b.imul(x, y);
+    let five = b.iconst(Type::I64, 5);
+    let shifted = b.lshr(x, five);
+    let count = b.clz(x);
+    let sixty = b.iconst(Type::I64, 60);
+    let shifted_arith = b.ashr(y, sixty);
+    b.set_state(s.r64[0], sum);
+    b.set_state(s.r64[1], product);
+    let low_shifted = b.trunc(Type::I32, shifted);
+    let low_count = b.trunc(Type::I32, count);
+    let low_arith = b.trunc(Type::I32, shifted_arith);
+    b.set_state(s.r[2], low_shifted);
+    b.set_state(s.r[3], low_count);
+    b.set_state(s.flag, low_arith);
+    b.exit();
+}
+
+fn emit_clz_insert(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    let x = b.get_state(s.r[0]);
+    let count = b.clz(x);
+    let aligned = b.align_down(x, 16);
+    let new = b.iconst(Type::I32, 0xAB);
+    let inserted = b.insert_bits(x, new, 0x0000_00FF);
+    b.set_state(s.r[1], count);
+    b.set_state(s.r[2], aligned);
+    b.set_state(s.r[3], inserted);
+    b.exit();
+}
+
+fn emit_mem_guest(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    let v32 = b.get_state(s.r[1]);
+    let v64 = b.get_state(s.r64[0]);
+    let a0 = b.iconst(Type::I32, 0x200);
+    b.store(4, a0, v32);
+    let a1 = b.iconst(Type::I32, 0x210);
+    let v8 = b.trunc(Type::I8, v32);
+    b.store(1, a1, v8);
+    let a2 = b.iconst(Type::I32, 0x212);
+    let v16 = b.trunc(Type::I16, v32);
+    b.store(2, a2, v16);
+    let a3 = b.iconst(Type::I32, 0x218);
+    b.store(8, a3, v64);
+    let l4 = b.load(Type::I32, 4, a0);
+    let l1 = b.load(Type::I32, 1, a1);
+    let l2 = b.load(Type::I32, 2, a2);
+    let l8 = b.load(Type::I64, 8, a3);
+    b.set_state(s.r[2], l4);
+    b.set_state(s.r[3], l1);
+    b.set_state(s.flag, l2);
+    b.set_state(s.r64[1], l8);
+    b.exit();
+}
+
+fn emit_host_mem(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    use core::mem::offset_of;
+    let base = b.state_address();
+    let one64 = b.iconst(Type::I64, 1);
+    let off0 = b.iconst(Type::I64, offset_of!(State, scratch) as u64);
+    let addr0 = b.iadd(base, off0);
+    let loaded = b.load_host(Type::I64, 8, addr0);
+    let off1 = b.iconst(Type::I64, (offset_of!(State, scratch) + 8) as u64);
+    let addr1 = b.iadd(base, off1);
+    let modified = b.iadd(loaded, one64);
+    b.store_host(8, addr1, modified);
+    let off_byte = b.iconst(Type::I64, offset_of!(State, byte) as u64);
+    let addr_byte = b.iadd(base, off_byte);
+    let byte = b.load_host(Type::I32, 1, addr_byte);
+    let off_flag = b.iconst(Type::I64, offset_of!(State, flag) as u64);
+    let addr_flag = b.iadd(base, off_flag);
+    let flag = b.load_host(Type::I32, 4, addr_flag);
+    let off_notes = b.iconst(Type::I64, offset_of!(State, notes) as u64);
+    let addr_notes = b.iadd(base, off_notes);
+    let two = b.iconst(Type::I32, 2);
+    let notes = b.iadd(flag, two);
+    b.store_host(4, addr_notes, notes);
+    b.set_state(s.r64[0], loaded);
+    b.set_state(s.r[2], byte);
+    b.set_state(s.r[3], flag);
+    b.exit();
+}
+
+fn emit_calls(b: &mut FunctionBuilder, s: &Slots, h: &Hosts) {
+    let x = b.get_state(s.r[0]);
+    let y = b.get_state(s.r[1]);
+    let z = b.get_state(s.r[2]);
+    let sum = b.call(h.add, &[x, y]).expect("h_add returns a value");
+    let _ = b.call(h.void, &[]);
+    let zero = b.iconst(Type::I32, 0);
+    let cond = b.icmp(Condition::Ne, z, zero);
+    let seven = b.iconst(Type::I32, 7);
+    b.call_if(cond, h.note, &[seven]);
+    b.set_state(s.r[3], sum);
+    b.exit();
+}
+
+fn emit_jump_if_step(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    let x = b.get_state(s.r[0]);
+    let cond = b.test_bits(x, 1);
+    b.jump_if(cond, 0x1010u64);
+    // No terminator: `ends_block` is true, so the back end closes the block
+    // with the fallthrough jump to 0x1004.
+}
+
+fn emit_set_r1_1(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    let one = b.iconst(Type::I32, 1);
+    b.set_state(s.r[1], one);
+    b.jump(0x1020u64);
+}
+
+fn emit_set_r1_2(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    let two = b.iconst(Type::I32, 2);
+    b.set_state(s.r[1], two);
+    b.jump(0x1020u64);
+}
+
+fn emit_inc_exit(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    let r = b.get_state(s.r[2]);
+    let one = b.iconst(Type::I32, 1);
+    let inc = b.iadd(r, one);
+    b.set_state(s.r[2], inc);
+    b.exit();
+}
+
+fn emit_branch_on_r0(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    let x = b.get_state(s.r[0]);
+    let zero = b.iconst(Type::I32, 0);
+    let cond = b.icmp(Condition::Ne, x, zero);
+    b.branch(cond, 0x1110u64, 0x1120u64);
+}
+
+fn emit_set_r1_hit_a(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    let v = b.iconst(Type::I32, 11);
+    b.set_state(s.r[1], v);
+    b.exit();
+}
+
+fn emit_set_r1_hit_b(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    let v = b.iconst(Type::I32, 22);
+    b.set_state(s.r[1], v);
+    b.exit();
+}
+
+fn emit_jump_indirect_r0(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    let x = b.get_state(s.r[0]);
+    let key = b.zext(Type::I64, x);
+    b.jump_indirect(key);
+}
+
+fn emit_exit_if_r0(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    let x = b.get_state(s.r[0]);
+    let zero = b.iconst(Type::I32, 0);
+    let cond = b.icmp(Condition::Ne, x, zero);
+    b.exit_if(cond);
+    let five = b.iconst(Type::I32, 5);
+    b.set_state(s.r[1], five);
+    b.jump(0x1110u64);
+}
+
+fn emit_inc_only(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    let r = b.get_state(s.r[0]);
+    let one = b.iconst(Type::I32, 1);
+    let inc = b.iadd(r, one);
+    b.set_state(s.r[0], inc);
+}
+
+fn emit_inc_exit_r0(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    emit_inc_only(b, s, _h);
+    b.exit();
+}
+
+// ---------------------------------------------------------------------------
+// Rust-side reference computations.
+// ---------------------------------------------------------------------------
+
+fn pack(zero: bool, negative: bool, carry: bool, overflow: bool) -> u32 {
+    (carry as u32) | ((overflow as u32) << 1) | ((zero as u32) << 2) | ((negative as u32) << 3)
+}
+
+fn add_flags32(x: u32, y: u32) -> (u32, u32) {
+    let sum = x.wrapping_add(y);
+    let carry = (x as u64 + y as u64) > u32::MAX as u64;
+    let overflow = ((x ^ sum) & (y ^ sum) & 0x8000_0000) != 0;
+    (sum, pack(sum == 0, (sum as i32) < 0, carry, overflow))
+}
+
+fn sub_flags32(x: u32, y: u32) -> (u32, u32) {
+    let diff = x.wrapping_sub(y);
+    let carry = x >= y;
+    let overflow = ((x ^ y) & (x ^ diff) & 0x8000_0000) != 0;
+    (diff, pack(diff == 0, (diff as i32) < 0, carry, overflow))
+}
+
+fn add_flags64(x: u64, y: u64) -> (u64, u32) {
+    let sum = x.wrapping_add(y);
+    let carry = (x as u128 + y as u128) > u64::MAX as u128;
+    let overflow = ((x ^ sum) & (y ^ sum) & 0x8000_0000_0000_0000) != 0;
+    (sum, pack(sum == 0, (sum as i64) < 0, carry, overflow))
+}
+
+fn sub_flags64(x: u64, y: u64) -> (u64, u32) {
+    let diff = x.wrapping_sub(y);
+    let carry = x >= y;
+    let overflow = ((x ^ y) & (x ^ diff) & 0x8000_0000_0000_0000) != 0;
+    (diff, pack(diff == 0, (diff as i64) < 0, carry, overflow))
+}
+
+fn adc32(x: u32, y: u32, c: bool) -> (u32, u32) {
+    let cin = c as u64;
+    let total = x as u64 + y as u64 + cin;
+    let sum = total as u32;
+    let carry = (total >> 32) != 0;
+    let signed = x as i32 as i64 + y as i32 as i64 + cin as i64;
+    let overflow = signed > i32::MAX as i64 || signed < i32::MIN as i64;
+    (sum, pack(sum == 0, (sum as i32) < 0, carry, overflow))
+}
+
+fn sbc32(x: u32, y: u32, c: bool) -> (u32, u32) {
+    let cin = c as u64;
+    let ny = !y;
+    let total = x as u64 + ny as u64 + cin;
+    let sum = total as u32;
+    let carry = (total >> 32) != 0;
+    let signed = x as i32 as i64 + ny as i32 as i64 + cin as i64;
+    let overflow = signed > i32::MAX as i64 || signed < i32::MIN as i64;
+    (sum, pack(sum == 0, (sum as i32) < 0, carry, overflow))
+}
+
+fn adc64(x: u64, y: u64, c: bool) -> (u64, u32) {
+    let cin = c as u128;
+    let total = x as u128 + y as u128 + cin;
+    let sum = total as u64;
+    let carry = (total >> 64) != 0;
+    let signed = x as i64 as i128 + y as i64 as i128 + cin as i128;
+    let overflow = signed > i64::MAX as i128 || signed < i64::MIN as i128;
+    (sum, pack(sum == 0, (sum as i64) < 0, carry, overflow))
+}
+
+fn sbc64(x: u64, y: u64, c: bool) -> (u64, u32) {
+    let cin = c as u128;
+    let ny = !y;
+    let total = x as u128 + ny as u128 + cin;
+    let sum = total as u64;
+    let carry = (total >> 64) != 0;
+    let signed = x as i64 as i128 + ny as i64 as i128 + cin as i128;
+    let overflow = signed > i64::MAX as i128 || signed < i64::MIN as i128;
+    (sum, pack(sum == 0, (sum as i64) < 0, carry, overflow))
+}
+
+// ---------------------------------------------------------------------------
+// Tests.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn arithmetic_and_logic_32() {
+    let mut h = Harness::new(&[(0x100, emit_add_sub, true)]);
+    for &(x, y) in &[
+        (0x1234_5678u32, 0x9ABC_DEF0u32),
+        (0xFFFF_FFFF, 1),
+        (0x8000_0000, 0x8000_0000),
+        (0, 0),
+        (0xDEAD_BEEF, 0x0BAD_F00D),
+    ] {
+        h.state = State::default();
+        h.state.r[0] = x;
+        h.state.r[1] = y;
+        h.run(0x100);
+        assert_eq!(h.state.r[2], x.wrapping_add(y), "add {x:#x} {y:#x}");
+        assert_eq!(h.state.r[3], x.wrapping_sub(y), "sub {x:#x} {y:#x}");
+    }
+
+    let mut h = Harness::new(&[(0x100, emit_mul_logic, true)]);
+    for &(x, y) in &[
+        (0x1234_5678u32, 0x9ABC_DEF0u32),
+        (0xFFFF_FFFF, 0xFFFF_FFFF),
+        (7, 0),
+    ] {
+        h.state = State::default();
+        h.state.r[0] = x;
+        h.state.r[1] = y;
+        h.run(0x100);
+        let p = x.wrapping_mul(y);
+        assert_eq!(h.state.r[2], p);
+        assert_eq!(h.state.narrow, p as u16);
+        assert_eq!(h.state.byte, (x ^ y) as u8);
+        assert_eq!(h.state.flag, x & y);
+        assert_eq!(h.state.notes, x | y);
+    }
+}
+
+#[test]
+fn shifts_and_rotates() {
+    let mut h = Harness::new(&[(0x100, emit_shifts, true)]);
+    for &(x, amount) in &[
+        (0x8123_4567u32, 4u32),
+        (0x8000_0000, 31),
+        (0x1234_5678, 0),
+        (0xDEAD_BEEF, 1),
+    ] {
+        h.state = State::default();
+        h.state.r[0] = x;
+        h.state.r[1] = amount;
+        h.run(0x100);
+        let shl = x.wrapping_shl(amount);
+        let lshr = x.wrapping_shr(amount);
+        let ashr = ((x as i32).wrapping_shr(amount)) as u32;
+        let rotr = x.rotate_right(amount & 31);
+        assert_eq!(h.state.r[2], shl);
+        assert_eq!(h.state.r[3], lshr);
+        assert_eq!(h.state.flag, ashr);
+        assert_eq!(h.state.notes, rotr);
+        assert_eq!(h.state.narrow, ashr as u16);
+        assert_eq!(h.state.byte, shl as u8);
+    }
+}
+
+#[test]
+fn bnot_not_and_clz() {
+    let mut h = Harness::new(&[(0x100, emit_bnot_bool, true)]);
+    for &x in &[0u32, 1, 0x8000_0000, 0xFFFF_FFFF, 0x00F0_0000, 0x7FFF_FFFF] {
+        h.state = State::default();
+        h.state.r[0] = x;
+        h.run(0x100);
+        assert_eq!(h.state.r[2], !x);
+        assert_eq!(h.state.r[3], x.leading_zeros());
+        assert_eq!(h.state.notes, 0);
+        assert_eq!(h.state.narrow, 0);
+    }
+
+    let mut h = Harness::new(&[(0x100, emit_clz_insert, true)]);
+    for &x in &[0u32, 1, 0x8000_0000, 0x1234_5678, 0xFFFF_FFFF] {
+        h.state = State::default();
+        h.state.r[0] = x;
+        h.run(0x100);
+        assert_eq!(h.state.r[1], x.leading_zeros());
+        assert_eq!(h.state.r[2], x & !15);
+        assert_eq!(h.state.r[3], (x & !0xFF) | 0xAB);
+    }
+}
+
+#[test]
+fn comparisons_select_and_bits() {
+    let mut h = Harness::new(&[(0x100, emit_cmps, true)]);
+    for &(x, y) in &[
+        (5u32, 9u32),
+        (9, 5),
+        (5, 5),
+        (0xFFFF_FFFF, 1),
+        (0x8000_0000, 0x7FFF_FFFF),
+        (0, 0x8000_0000),
+    ] {
+        h.state = State::default();
+        h.state.r[0] = x;
+        h.state.r[1] = y;
+        h.run(0x100);
+        let (xi, yi) = (x as i32, y as i32);
+        let conds = [
+            x == y,
+            x != y,
+            x < y,
+            x <= y,
+            x > y,
+            x >= y,
+            xi < yi,
+            xi <= yi,
+            xi > yi,
+            xi >= yi,
+        ];
+        let mut expected = 0u32;
+        for (i, c) in conds.into_iter().enumerate() {
+            expected |= (c as u32) << i;
+        }
+        assert_eq!(h.state.r[2], expected, "cmps {x:#x} {y:#x}");
+        assert_eq!(h.state.r[3], if xi < yi { x } else { y });
+        assert_eq!(h.state.flag, u32::from(x & 0x8000_0001 != 0));
+        assert_eq!(h.state.narrow as u32, u32::from(x & 0x8000_0002 != 0));
+    }
+}
+
+#[test]
+fn casts_and_narrow_slots() {
+    let mut h = Harness::new(&[(0x100, emit_casts, true)]);
+    for &(x, y) in &[
+        (0x8123_4567u32, 0x89AB_CDEFu32),
+        (0x0000_807Fu32, 0x1234_7FFFu32),
+        (0xFFFF_FFFF, 0),
+    ] {
+        h.state = State::default();
+        h.state.r[0] = x;
+        h.state.r[1] = y;
+        h.run(0x100);
+        assert_eq!(h.state.r64[0], x as u64);
+        assert_eq!(h.state.r64[1], x as i32 as i64 as u64);
+        assert_eq!(h.state.r[2], x & 0xFFFF);
+        assert_eq!(h.state.r[3], (x as i16) as i32 as u32);
+        assert_eq!(h.state.r[0], (x as i8) as i32 as u32);
+        assert_eq!(h.state.r[1], (y as i16) as i32 as u32);
+        assert_eq!(h.state.byte, y as u8);
+        assert_eq!(h.state.narrow, y as u16);
+    }
+}
+
+#[test]
+fn bswap_insert_and_align() {
+    let mut h = Harness::new(&[(0x100, emit_bswap_insert, true)]);
+    for &(x, y, w) in &[
+        (0x1234_5678u32, 0xAABB_CCDDu32, 0x0102_0304_0506_0708u64),
+        (0xFFFF_0001, 0x0, 0xDEAD_BEEF_CAFE_F00Du64),
+    ] {
+        h.state = State::default();
+        h.state.r[0] = x;
+        h.state.r[1] = y;
+        h.state.r64[0] = w;
+        h.run(0x100);
+        assert_eq!(h.state.r[2], x.swap_bytes());
+        assert_eq!(h.state.r[3], (x as u16).swap_bytes() as u32);
+        assert_eq!(h.state.r64[1], w.swap_bytes());
+        assert_eq!(h.state.narrow, (x & !15) as u16);
+        assert_eq!(h.state.byte, (x & !7) as u8);
+        assert_eq!(h.state.flag, (x & !0x00FF_00F0) | (y & 0x00FF_00F0));
+    }
+}
+
+#[test]
+fn flags_add_sub_32() {
+    let mut h = Harness::new(&[(0x100, emit_flags32, true)]);
+    let pairs = [
+        (0x7FFF_FFFFu32, 1u32),
+        (0x8000_0000, 0x8000_0000),
+        (0xFFFF_FFFF, 1),
+        (5, 5),
+        (0, 0),
+        (0x8000_0000, 1),
+        (0x1234_5678, 0x9ABC_DEF0),
+    ];
+    for &(x, y) in &pairs {
+        h.state = State::default();
+        h.state.r[0] = x;
+        h.state.r[1] = y;
+        h.run(0x100);
+        let (sum, f) = add_flags32(x, y);
+        let (diff, f2) = sub_flags32(x, y);
+        assert_eq!(h.state.r[2], sum, "add {x:#x} {y:#x}");
+        assert_eq!(h.state.r[3], f, "add flags {x:#x} {y:#x}");
+        assert_eq!(h.state.flag, diff, "sub {x:#x} {y:#x}");
+        assert_eq!(h.state.notes, f2, "sub flags {x:#x} {y:#x}");
+    }
+}
+
+#[test]
+fn flags_add_sub_64() {
+    let mut h = Harness::new(&[(0x100, emit_flags64, true)]);
+    let pairs = [
+        (0x7FFF_FFFF_FFFF_FFFFu64, 1u64),
+        (0x8000_0000_0000_0000, 0x8000_0000_0000_0000),
+        (u64::MAX, 1),
+        (5, 5),
+        (0, 0),
+        (0x8000_0000_0000_0000, 1),
+        (0x0123_4567_89AB_CDEF, 0x1111_2222_3333_4444),
+    ];
+    for &(x, y) in &pairs {
+        h.state = State::default();
+        h.state.r64[0] = x;
+        h.state.r64[1] = y;
+        h.run(0x100);
+        let (sum, f) = add_flags64(x, y);
+        let (diff, f2) = sub_flags64(x, y);
+        assert_eq!(h.state.r64[0], sum, "add64 {x:#x} {y:#x}");
+        assert_eq!(h.state.r[2], f, "add64 flags {x:#x} {y:#x}");
+        assert_eq!(h.state.r64[1], diff, "sub64 {x:#x} {y:#x}");
+        assert_eq!(h.state.r[3], f2, "sub64 flags {x:#x} {y:#x}");
+    }
+}
+
+#[test]
+fn carry_ternary_32() {
+    let mut h = Harness::new(&[(0x100, emit_carry32, true)]);
+    let cases = [
+        (0x7FFF_FFFFu32, 1u32, 0u32),
+        (0x7FFF_FFFF, 0, 1),
+        (0x8000_0000, 0x7FFF_FFFF, 1),
+        (0, 0, 1),
+        (0xFFFF_FFFF, 0xFFFF_FFFF, 1),
+        (0xFFFF_FFFF, 0xFFFF_FFFF, 0),
+        (0x1234_5678, 0x9ABC_DEF0, 1),
+        (0x8000_0000, 0x8000_0000, 0),
+        (0, 1, 0),
+    ];
+    for &(x, y, c) in &cases {
+        let cin = c & 1 != 0;
+        h.state = State::default();
+        h.state.r[0] = x;
+        h.state.r[1] = y;
+        h.state.r[2] = c;
+        h.run(0x100);
+        let (sum, f) = adc32(x, y, cin);
+        let (borrow, f2) = sbc32(x, y, cin);
+        let _ = f2;
+        assert_eq!(h.state.r[0], sum, "adc {x:#x} {y:#x} {cin}");
+        assert_eq!(h.state.r[1], f, "adc flags {x:#x} {y:#x} {cin}");
+        assert_eq!(h.state.flag, sum);
+        assert_eq!(h.state.r[3], borrow, "sbc {x:#x} {y:#x} {cin}");
+        assert_eq!(h.state.narrow, borrow as u16);
+    }
+}
+
+#[test]
+fn carry_ternary_64() {
+    let mut h = Harness::new(&[(0x100, emit_carry64, true)]);
+    let cases = [
+        (0x7FFF_FFFF_FFFF_FFFFu64, 1u64, 0u32),
+        (u64::MAX, u64::MAX, 1),
+        (0x8000_0000_0000_0000, 0x8000_0000_0000_0000, 0),
+        (0, 0, 1),
+        (0x0123_4567_89AB_CDEF, 0x1111_2222_3333_4444, 1),
+        (0xFFFF_0000_FFFF_0000, 0x0000_FFFF_0000_FFFF, 1),
+    ];
+    for &(x, y, c) in &cases {
+        let cin = c & 1 != 0;
+        h.state = State::default();
+        h.state.r64[0] = x;
+        h.state.r64[1] = y;
+        h.state.r[2] = c;
+        h.run(0x100);
+        let (sum, f) = adc64(x, y, cin);
+        let (borrow, f2) = sbc64(x, y, cin);
+        assert_eq!(h.state.r64[0], sum, "adc64 {x:#x} {y:#x} {cin}");
+        assert_eq!(h.state.r[2], f, "adc64 flags {x:#x} {y:#x} {cin}");
+        assert_eq!(h.state.r64[1], borrow, "sbc64 {x:#x} {y:#x} {cin}");
+        assert_eq!(h.state.r[3], f2, "sbc64 flags {x:#x} {y:#x}");
+        assert_eq!(h.state.flag, borrow as u32);
+    }
+}
+
+#[test]
+fn arithmetic_64() {
+    let mut h = Harness::new(&[(0x100, emit_arith64, true)]);
+    for &(x, y) in &[
+        (0x0123_4567_89AB_CDEFu64, 0x1111_2222_3333_4444u64),
+        (0xFFFF_FFFF_FFFF_FFFF, 3),
+        (0, 0x9000_0000_0000_0001),
+        (1, 1),
+    ] {
+        h.state = State::default();
+        h.state.r64[0] = x;
+        h.state.r64[1] = y;
+        h.run(0x100);
+        assert_eq!(h.state.r64[0], x.wrapping_add(y));
+        assert_eq!(h.state.r64[1], x.wrapping_mul(y));
+        assert_eq!(h.state.r[2], (x >> 5) as u32);
+        assert_eq!(h.state.r[3], x.leading_zeros());
+        assert_eq!(h.state.flag, ((y as i64) >> 60) as u32);
+    }
+}
+
+#[test]
+fn guest_memory_callbacks() {
+    let mut h = Harness::new(&[(0x100, emit_mem_guest, true)]);
+    let v32 = 0x1122_3344u32;
+    let v64 = 0x0102_0304_0506_0708u64;
+    h.state.r[1] = v32;
+    h.state.r64[0] = v64;
+    h.run(0x100);
+    assert_eq!(h.state.r[2], v32);
+    assert_eq!(h.state.r[3], v32 & 0xFF);
+    assert_eq!(h.state.flag, v32 & 0xFFFF);
+    assert_eq!(h.state.r64[1], v64);
+    assert_eq!(&h.data.bytes[0x200..0x204], &v32.to_le_bytes());
+    assert_eq!(h.data.bytes[0x210], v32 as u8);
+    assert_eq!(&h.data.bytes[0x212..0x214], &(v32 as u16).to_le_bytes());
+    assert_eq!(&h.data.bytes[0x218..0x220], &v64.to_le_bytes());
+}
+
+#[test]
+fn fastmem_description_serves_guest_memory_via_callbacks() {
+    let mut data = Box::new(GuestData {
+        bytes: vec![0; 0x1000],
+    });
+    let context = (&mut *data) as *mut GuestData as *mut u8;
+    let fastmem = DataMemory::Fastmem(Fastmem {
+        direct: unsafe { Direct::from_raw_parts(ptr::null_mut(), 0) },
+        callbacks: MemoryAccessCallbacks {
+            user_context: context,
+            read: data_read,
+            write: data_write,
+        },
+        page_table: None,
+    });
+    let frontend = make_frontend(&[(0x100, emit_mem_guest as EmitFn, true)]);
+    let mut jit = Jit::new(
+        frontend,
+        Config {
+            access: MemoryAccess::Fastmem,
+            ..Config::default()
+        },
+        fastmem,
+    )
+    .expect("fastmem description accepted");
+    let mut state = State::default();
+    let v32 = 0x89AB_CDEFu32;
+    let v64 = 0x0102_0304_0506_0708u64;
+    state.r[1] = v32;
+    state.r64[0] = v64;
+    jit.run(&CodeMem, 0x100, &mut state).expect("run");
+    assert_eq!(state.r[2], v32);
+    assert_eq!(state.r[3], v32 & 0xFF);
+    assert_eq!(state.flag, v32 & 0xFFFF);
+    assert_eq!(state.r64[1], v64);
+    assert_eq!(&data.bytes[0x200..0x204], &v32.to_le_bytes());
+    assert_eq!(&data.bytes[0x218..0x220], &v64.to_le_bytes());
+}
+
+#[test]
+fn host_memory_access() {
+    let mut h = Harness::new(&[(0x100, emit_host_mem, true)]);
+    h.state.scratch[0] = 0x1122_3344_5566_7788;
+    h.state.byte = 0x7B;
+    h.state.flag = 1234;
+    h.run(0x100);
+    assert_eq!(h.state.r64[0], 0x1122_3344_5566_7788);
+    assert_eq!(h.state.scratch[1], 0x1122_3344_5566_7789);
+    assert_eq!(h.state.r[2], 0x7B);
+    assert_eq!(h.state.r[3], 1234);
+    assert_eq!(h.state.notes, 1236);
+}
+
+#[test]
+fn host_function_calls() {
+    let mut h = Harness::new(&[(0x100, emit_calls, true)]);
+    h.state.r[0] = 0xFFFF_FFF0;
+    h.state.r[1] = 0x20;
+    h.state.r[2] = 1;
+    h.run(0x100);
+    assert_eq!(h.state.r[3], 0x10);
+    assert_eq!(h.state.calls, 101);
+    assert_eq!(h.state.notes, 7);
+
+    h.state = State::default();
+    h.state.r[0] = 10;
+    h.state.r[1] = 5;
+    h.state.r[2] = 0;
+    h.state.notes = 55;
+    h.run(0x100);
+    assert_eq!(h.state.r[3], 15);
+    assert_eq!(h.state.calls, 101);
+    assert_eq!(h.state.notes, 55, "call_if must be skipped when false");
+}
+
+#[test]
+fn conditional_fallthrough_and_chaining() {
+    let steps = [
+        (0x1000, emit_jump_if_step as EmitFn, true),
+        (0x1004, emit_set_r1_1, true),
+        (0x1010, emit_set_r1_2, true),
+        (0x1020, emit_inc_exit, true),
+    ];
+    let mut h = Harness::new(&steps);
+    h.state.r[0] = 0;
+    h.state.r[2] = 10;
+    h.run(0x1000);
+    assert_eq!(h.state.r[1], 1);
+    assert_eq!(h.state.r[2], 11);
+    assert_eq!(h.state.pc, 0x1020);
+    let mut locations: Vec<u64> = h.jit.locations().collect();
+    locations.sort();
+    assert_eq!(locations, vec![0x1000, 0x1004, 0x1020]);
+
+    h.state = State::default();
+    h.state.r[0] = 1;
+    h.state.r[2] = 10;
+    h.run(0x1000);
+    assert_eq!(h.state.r[1], 2);
+    assert_eq!(h.state.r[2], 11);
+    // 0x1004 stays cached from the first path; the other branch is added now.
+    let mut locations: Vec<u64> = h.jit.locations().collect();
+    locations.sort();
+    assert_eq!(locations, vec![0x1000, 0x1004, 0x1010, 0x1020]);
+}
+
+#[test]
+fn run_cached_reports_missing_and_compiles_on_demand() {
+    let steps = [
+        (0x1000, emit_jump_if_step as EmitFn, true),
+        (0x1004, emit_set_r1_1, true),
+        (0x1010, emit_set_r1_2, true),
+        (0x1020, emit_inc_exit, true),
+    ];
+    let mut h = Harness::new(&steps);
+    // Nothing compiled yet: the location comes straight back.
+    let missing = h.jit.run_cached(0x1000, &mut h.state).expect("run_cached");
+    assert_eq!(missing, Some(0x1000));
+    assert_eq!(h.state.pc, 0x1000);
+    assert!(h.jit.code(0x1000).is_none());
+
+    let compilation = h.jit.precompile(&h.mem, 0x1000).expect("precompile 0x1000");
+    assert!(compilation.compiled);
+    assert!(h.jit.code(0x1000).is_some());
+    let again = h.jit.precompile(&h.mem, 0x1000).expect("precompile again");
+    assert!(again.compiled);
+    assert!(again.activated_dependencies.is_empty());
+
+    h.state.r[0] = 0;
+    let missing = h.jit.run_cached(0x1000, &mut h.state).expect("run_cached");
+    assert_eq!(missing, Some(0x1004));
+    assert_eq!(h.state.pc, 0x1004);
+    assert!(h.jit.code(0x1010).is_none());
+}
+
+#[test]
+fn branch_and_exit_if() {
+    let steps = [
+        (0x1100, emit_branch_on_r0 as EmitFn, true),
+        (0x1110, emit_set_r1_hit_a, true),
+        (0x1120, emit_set_r1_hit_b, true),
+        (0x1300, emit_exit_if_r0, true),
+        (0x1200, emit_jump_indirect_r0, true),
+    ];
+    let mut h = Harness::new(&steps);
+    h.state.r[0] = 1;
+    h.run(0x1100);
+    assert_eq!(h.state.r[1], 11);
+    let succ: Vec<u64> = h.jit.successors(0x1100).collect();
+    assert_eq!(succ, vec![0x1110, 0x1120]);
+
+    h.state = State::default();
+    h.run(0x1100);
+    assert_eq!(h.state.r[1], 22);
+
+    // drop to the other branch
+    h.state.r[1] = 99;
+    h.jit.clear().expect("clear");
+    assert_eq!(h.jit.locations().count(), 0);
+    h.run(0x1100);
+    assert_eq!(h.state.r[1], 22);
+
+    // exit_if taken: no further code runs
+    h.state = State::default();
+    h.state.r[0] = 1;
+    h.state.r[1] = 77;
+    h.run(0x1300);
+    assert_eq!(h.state.r[1], 77);
+    assert_eq!(h.state.pc, 0x1300);
+
+    // exit_if not taken: falls through to 0x1110
+    h.state = State::default();
+    h.run(0x1300);
+    assert_eq!(h.state.r[1], 11);
+
+    // jump_indirect to a compiled location
+    h.state = State::default();
+    h.state.r[0] = 0x1110;
+    h.run(0x1200);
+    assert_eq!(h.state.r[1], 11);
+    // jump_indirect to an uncompiled location: reported as missing
+    h.state = State::default();
+    h.state.r[0] = 0x1120;
+    h.jit.clear().expect("clear");
+    h.jit
+        .precompile(&h.mem, 0x1200)
+        .expect("compile jump_indirect");
+    let missing = h.jit.run_cached(0x1200, &mut h.state).expect("run");
+    assert_eq!(missing, Some(0x1120));
+    assert_eq!(h.state.pc, 0x1120);
+}
+
+#[test]
+fn multi_step_block_dependencies_and_invalidation() {
+    let steps = [
+        (0x2038, emit_inc_only as EmitFn, false),
+        (0x203C, emit_inc_only, false),
+        (0x2040, emit_inc_only, false),
+        (0x2044, emit_inc_exit_r0, true),
+    ];
+    let mut h = Harness::new(&steps);
+    let compilation = h.jit.precompile(&h.mem, 0x2038).expect("compile");
+    assert!(compilation.compiled);
+    let mut deps = compilation.activated_dependencies.clone();
+    deps.sort();
+    assert_eq!(deps, vec![CodeDependency(0x2000), CodeDependency(0x2040)]);
+
+    // Listing works on demand and shows the IR and the lowered bytes.
+    let listing = h.jit.listing(&h.mem, 0x2038).expect("listing");
+    assert!(listing.gir.contains("Add"), "gir: {}", listing.gir);
+    assert!(listing.gir.contains("exit"), "gir: {}", listing.gir);
+    assert!(!listing.mir.is_empty());
+    assert!(!listing.code.is_empty());
+    let text = disassemble_at(&listing.code, 0x2038);
+    assert!(text.contains("0000000000002038"));
+
+    h.state.r[0] = 0;
+    let missing = h.jit.run_cached(0x2038, &mut h.state).expect("run");
+    assert_eq!(missing, None);
+    assert_eq!(h.state.r[0], 4);
+    assert!(h.jit.code(0x2038).is_some());
+
+    // Invalidating one code line removes the block and releases the line.
+    let removed = h
+        .jit
+        .invalidate_dependency(CodeDependency(0x2040))
+        .expect("invalidate");
+    assert_eq!(removed.locations, vec![0x2038]);
+    assert!(
+        removed
+            .released_dependencies
+            .contains(&CodeDependency(0x2040))
+    );
+    assert!(h.jit.code(0x2038).is_none());
+    let missing = h.jit.run_cached(0x2038, &mut h.state).expect("run");
+    assert_eq!(missing, Some(0x2038));
+
+    // Recompile, then retain only the first line's dependency.
+    let compilation = h.jit.precompile(&h.mem, 0x2038).expect("recompile");
+    assert_eq!(compilation.activated_dependencies.len(), 2);
+    let removed = h
+        .jit
+        .retain_dependencies(|dependency| dependency.0 == 0x2000)
+        .expect("retain");
+    assert_eq!(removed.locations, vec![0x2038]);
+    assert!(
+        removed
+            .released_dependencies
+            .contains(&CodeDependency(0x2040))
+    );
+    assert!(h.jit.code(0x2038).is_none());
+    // Invalidating an unknown dependency is a no-op.
+    let removed = h
+        .jit
+        .invalidate_dependency(CodeDependency(0x3000))
+        .expect("noop");
+    assert!(removed.locations.is_empty());
+    assert!(removed.released_dependencies.is_empty());
+}
+
+#[test]
+fn block_length_cap_falls_through() {
+    let steps = [
+        (0x2038, emit_inc_only as EmitFn, false),
+        (0x203C, emit_inc_only, false),
+        (0x2040, emit_inc_only, false),
+        (0x2044, emit_inc_exit_r0, true),
+    ];
+    let config = Config {
+        max_block_instructions: 2,
+        ..Config::default()
+    };
+    let mut h = Harness::with(&steps, config, None);
+    h.state.r[0] = 0;
+    h.jit.precompile(&h.mem, 0x2038).expect("compile");
+    let missing = h.jit.run_cached(0x2038, &mut h.state).expect("run");
+    assert_eq!(missing, Some(0x2040));
+    assert_eq!(h.state.r[0], 2);
+    assert_eq!(h.state.pc, 0x2040);
+}
+
+#[test]
+fn undecodable_locations_exit_cleanly() {
+    let steps = [
+        (0x3100, emit_inc_only as EmitFn, false),
+        (0x3200, emit_inc_only, true), // ends_block, but left open by the emitter
+    ];
+    let mut h = Harness::new(&steps);
+
+    // A location with no instruction at all compiles to a block that exits.
+    let compilation = h.jit.precompile(&h.mem, 0x3000).expect("compile empty");
+    assert!(compilation.compiled);
+    let missing = h.jit.run_cached(0x3000, &mut h.state).expect("run empty");
+    assert_eq!(missing, None);
+    assert_eq!(h.state.pc, 0x3000);
+
+    // A block whose next instruction is undecodable falls through to it; the
+    // dispatcher compiles that address (an empty exiting block).
+    h.state = State::default();
+    h.state.r[0] = 5;
+    h.run(0x3100);
+    assert_eq!(h.state.r[0], 6);
+    assert_eq!(h.state.pc, 0x3104);
+    assert!(h.jit.code(0x3104).is_some());
+
+    // ends_block without a terminator is closed by the back end.
+    h.jit.clear().expect("clear");
+    h.state = State::default();
+    h.run(0x3200);
+    assert_eq!(h.state.r[0], 1);
+    assert_eq!(h.state.pc, 0x3204);
+    assert!(h.jit.code(0x3204).is_some());
+}
+
+#[test]
+fn failures_and_protocol_types() {
+    // Guest memory ops need callback data memory.
+    let frontend = make_frontend(&[(0x100, emit_mem_guest as EmitFn, true)]);
+    let mut jit = match Jit::new(frontend, Config::default(), DataMemory::None) {
+        Ok(jit) => jit,
+        Err(error) => panic!("unexpected: {error}"),
+    };
+    let result = jit.precompile(&CodeMem, 0x100);
+    assert!(
+        matches!(result, Err(JitError::Unsupported(_))),
+        "{result:?}"
+    );
+    assert_eq!(
+        jit.locations().count(),
+        0,
+        "a failed compile must not cache"
+    );
+    assert!(jit.frontend().write_calls.get() == 0);
+
+    // Callbacks config with fastmem memory is inconsistent.
+    let callbacks = MemoryAccessCallbacks {
+        user_context: ptr::null_mut(),
+        read: data_read,
+        write: data_write,
+    };
+    let fastmem = DataMemory::Fastmem(Fastmem {
+        direct: unsafe { Direct::from_raw_parts(ptr::null_mut(), 0) },
+        callbacks,
+        page_table: None,
+    });
+    let result = Jit::new(
+        make_frontend(&[]),
+        Config {
+            access: MemoryAccess::Callbacks,
+            ..Config::default()
+        },
+        fastmem,
+    )
+    .map(|_| ());
+    assert!(
+        matches!(result, Err(JitError::InvalidConfig(_))),
+        "{result:?}"
+    );
+
+    // A fastmem description is served through its slow-path callbacks.
+    let result = Jit::new(
+        make_frontend(&[]),
+        Config {
+            access: MemoryAccess::Fastmem,
+            ..Config::default()
+        },
+        fastmem,
+    )
+    .map(|_| ());
+    assert!(result.is_ok(), "{result:?}");
+
+    let result = Jit::new(
+        make_frontend(&[]),
+        Config {
+            access: MemoryAccess::Fastmem,
+            ..Config::default()
+        },
+        DataMemory::None,
+    )
+    .map(|_| ());
+    assert!(
+        matches!(result, Err(JitError::InvalidConfig(_))),
+        "{result:?}"
+    );
+
+    let result = Jit::new(
+        make_frontend(&[]),
+        Config {
+            max_block_instructions: 0,
+            ..Config::default()
+        },
+        DataMemory::None,
+    )
+    .map(|_| ());
+    assert!(
+        matches!(result, Err(JitError::InvalidConfig(_))),
+        "{result:?}"
+    );
+
+    // Fault protocol: nothing is fastmem, so every fault is not ours.
+    let h = Harness::new(&[(0x100, emit_inc_exit_r0 as EmitFn, true)]);
+    assert_eq!(h.jit.fault_statistics(), FaultStatistics::default());
+    assert_eq!(
+        h.jit
+            .handle_fault(std::ptr::null(), std::ptr::null())
+            .unwrap(),
+        FaultResult::NotOurs
+    );
+}
