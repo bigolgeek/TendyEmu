@@ -582,6 +582,45 @@ fn build_case(seed: u64) -> Program {
     }
 }
 
+/// One FP-heavy body instruction: scalar floating-point or paired-single.
+fn fp_heavy_instruction(rng: &mut Rng) -> u32 {
+    if rng.below(100) < 55 {
+        fp_instruction(rng)
+    } else {
+        paired_single_instruction(rng)
+    }
+}
+
+/// A body made only of floating-point and paired-single instructions, so
+/// every case exercises the JIT's FP and vector lowering paths end to end.
+fn build_fp_case(seed: u64) -> Program {
+    let mut rng = Rng::new(seed);
+    let data: Vec<u32> = (0..64).map(|_| rng.next() as u32).collect();
+    let body_len = 32 + rng.below(97) as usize; // 32..=128
+    let mut text = Vec::new();
+    prologue(&mut text, &mut rng);
+    let mut body = Vec::with_capacity(body_len);
+    while body.len() < body_len {
+        body.push(fp_heavy_instruction(&mut rng));
+    }
+    text.extend_from_slice(&body);
+    let sentinel = synth::ENTRY + 4 * (text.len() + EPILOGUE_WORDS) as u32;
+    epilogue(&mut text, sentinel);
+    assert_eq!(*text.last().unwrap(), 0x4800_0000);
+    assert_eq!(
+        synth::ENTRY + 4 * (text.len() - 1) as u32,
+        sentinel,
+        "the sentinel pc is the last word of the program"
+    );
+    assert!(sentinel + 4 <= DUMP);
+    Program {
+        text,
+        body,
+        data,
+        sentinel,
+    }
+}
+
 /// The last 4 KiB of MEM1 (0x8000_0000..0x8180_0000), compared so a store that should have been
 /// dropped or cut short at the end of RAM shows up.
 const TAIL: u32 = 0x817F_F000;
@@ -1335,6 +1374,33 @@ fn generator_covers_every_weight_class() {
 fn interpreter_and_recompiler_agree_on_random_bodies() {
     let cases = env_cases("FUZZ_N", 8, 256);
     assert_eq!(run_cases(cases, env_seed(), "gc-fuzz"), cases);
+}
+
+/// Floating-point and paired-single bodies only: the JIT's FP/vector lowering
+/// against the interpreter on the same random seeds.
+#[test]
+fn interpreter_and_recompiler_agree_on_fp_bodies() {
+    let cases = env_cases("FUZZ_N", 8, 256);
+    let started = std::time::Instant::now();
+    for case in 0..cases {
+        let seed = env_seed().wrapping_add(case as u64);
+        let program = build_fp_case(seed);
+        run_program(
+            &program,
+            &|_| {},
+            &format!("fp seed {seed} (reproduce: FUZZ_SEED={seed} FUZZ_N=1)"),
+            &program.body,
+        );
+        println!(
+            "gc-fuzz fp: case {}/{cases} seed {seed} body {} instructions: ok",
+            case + 1,
+            program.body.len()
+        );
+    }
+    println!(
+        "gc-fuzz fp: {cases} cases, interpreter vs recompiler: all matched, {:.1} s",
+        started.elapsed().as_secs_f64()
+    );
 }
 
 /// Phase 2: random misaligned, page-crossing, in-RAM-edge and unmapped accesses.
