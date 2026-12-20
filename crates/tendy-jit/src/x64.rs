@@ -1098,7 +1098,7 @@ impl<'a> Lower<'a> {
                 if !matches!(ty, Type::I32 | Type::I64) {
                     return Err(JitError::Unsupported("unsigned division on narrow types"));
                 }
-                self.asm.alu_r_imm32(EXT_XOR, RDX, 0, false);
+                self.asm.alu_rr(ALU_XOR, RDX, RDX, false);
                 self.asm.unary(6, RCX, w64);
             }
             BinOp::DivSigned => {

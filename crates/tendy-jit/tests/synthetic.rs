@@ -359,6 +359,22 @@ fn emit_mul_logic(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
     b.exit();
 }
 
+fn emit_division(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    let x = b.get_state(s.r[0]);
+    let y = b.get_state(s.r[1]);
+    let signed = b.binary(Opcode::Sdiv, x, y);
+    b.set_state(s.r[2], signed);
+    let unsigned = b.binary(Opcode::Udiv, x, y);
+    b.set_state(s.r[3], unsigned);
+    let x64 = b.get_state(s.r64[0]);
+    let y64 = b.get_state(s.r64[1]);
+    let signed64 = b.binary(Opcode::Sdiv, x64, y64);
+    b.set_state(s.r64[0], signed64);
+    let unsigned64 = b.binary(Opcode::Udiv, x64, y64);
+    b.set_state(s.r64[1], unsigned64);
+    b.exit();
+}
+
 fn emit_shifts(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
     let x = b.get_state(s.r[0]);
     let amount = b.get_state(s.r[1]);
@@ -832,6 +848,35 @@ fn arithmetic_and_logic_32() {
         assert_eq!(h.state.byte, (x ^ y) as u8);
         assert_eq!(h.state.flag, x & y);
         assert_eq!(h.state.notes, x | y);
+    }
+}
+
+#[test]
+fn division_clears_remainder() {
+    let mut h = Harness::new(&[(0x100, emit_division, true)]);
+    // A signed division right before the unsigned one leaves a non-zero remainder in the
+    // high half of the x86 dividend; `div` must not read it.
+    for &(x, y) in &[
+        (0xFFFF_FF9Cu32, 7u32),
+        (0x8000_0000, 3),
+        (0x1234_5678, 0x9ABC_DEF0),
+        (0, 1),
+    ] {
+        h.state = State::default();
+        h.state.r[0] = x;
+        h.state.r[1] = y;
+        h.state.r64[0] = (x as i32 as i64 as u64) | 0xFFFF_0000_0000_0000;
+        h.state.r64[1] = 7;
+        let x64 = h.state.r64[0];
+        h.run(0x100);
+        assert_eq!(
+            h.state.r[2],
+            (x as i32 / y as i32) as u32,
+            "sdiv {x:#x} {y:#x}"
+        );
+        assert_eq!(h.state.r[3], x / y, "udiv {x:#x} {y:#x}");
+        assert_eq!(h.state.r64[0], (x64 as i64 / 7) as u64, "sdiv64 {x64:#x}");
+        assert_eq!(h.state.r64[1], x64 / 7, "udiv64 {x64:#x}");
     }
 }
 
