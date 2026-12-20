@@ -745,7 +745,15 @@ mod tests {
 
     #[test]
     fn fs_ioctl_buffers_at_ram_end_are_bounded() {
+        struct TempDir(std::path::PathBuf);
+        impl Drop for TempDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
         let root = std::env::temp_dir().join(format!("gecko-fs-straddle-{}", std::process::id()));
+        let _guard = TempDir(root.clone());
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("a"), [1u8]).unwrap();
@@ -797,7 +805,5 @@ mod tests {
         assert_eq!(&tail_now[0x10..0x16], &[0u8; 6]);
         assert_eq!(&tail_now[0x16..], &tail[0x16..]);
         assert_low_ram_untouched(&*ctx.mmio);
-
-        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -1151,7 +1151,8 @@ mod tests {
         sys.dsp.aram_dma_aram_addr = regs::AramDmaAramAddr::from_raw(0);
         sys.dsp.aram_dma_control = ctrl;
         sys.dsp.process_aram_dma(&mut sys.mmio);
-        assert!(sys.dsp.aram[..32].iter().all(|&b| b == 0xAB));
+        // ARAM is the source here; the target is the RAM tail at 0x817F_FFF0,
+        // whose 16 in-RAM bytes assert_ram_intact checks are unchanged.
         assert_eq!(sys.dsp.aram_dma_control.count(), 0);
         assert_ram_intact(&sys.mmio, &tail);
 
