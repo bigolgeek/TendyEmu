@@ -1129,3 +1129,59 @@ impl Dsp {
         Ok(())
     }
 }
+
+// TendyEmu spike edit: RAM-end straddle coverage for the DMA callers (#269).
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{assert_ram_intact, fresh_gamecube, seed_ram};
+
+    #[test]
+    fn dma_transfers_at_ram_end_are_skipped() {
+        let mut sys = fresh_gamecube();
+        let tail = seed_ram(&mut sys.mmio);
+        sys.dsp.aram[..32].fill(0xAB);
+        sys.dsp.dram[..32].fill(0xCD);
+
+        // ARAM DMA with a RAM MMIO address crossing RAM end, both directions.
+        let ctrl = regs::AramDmaControl::from_raw(0)
+            .with_count(32)
+            .with_direction(regs::DmaDirection::AramToRam);
+        sys.dsp.aram_dma_mmio_addr = regs::AramDmaMmioAddr::from_raw(0x817F_FFF0);
+        sys.dsp.aram_dma_aram_addr = regs::AramDmaAramAddr::from_raw(0);
+        sys.dsp.aram_dma_control = ctrl;
+        sys.dsp.process_aram_dma(&mut sys.mmio);
+        // ARAM is the source here; the target is the RAM tail at 0x817F_FFF0,
+        // whose 16 in-RAM bytes assert_ram_intact checks are unchanged.
+        assert_eq!(sys.dsp.aram_dma_control.count(), 0);
+        assert_ram_intact(&sys.mmio, &tail);
+
+        sys.dsp.aram_dma_control = ctrl.with_direction(regs::DmaDirection::RamToAram);
+        sys.dsp.process_aram_dma(&mut sys.mmio);
+        assert!(sys.dsp.aram[..32].iter().all(|&b| b == 0xAB));
+        assert_ram_intact(&sys.mmio, &tail);
+
+        // DSP DMA with the RAM side crossing RAM end, both directions.
+        let dma = core::regs::DspDmaControl::from_raw(0)
+            .with_direction(core::regs::DspDmaDirection::MainToDsp)
+            .with_memory_type(core::regs::DspMemoryType::Data);
+        sys.dsp.dma_ram_addr_hi = 0x817F;
+        sys.dsp.dma_ram_addr_lo = 0xFFF0;
+        sys.dsp.dma_dsp_addr = 0;
+        sys.dsp.dma_length = 32;
+        sys.dsp.dma_control = dma;
+        sys.dsp.process_dsp_dma(&mut sys.mmio);
+        assert!(sys.dsp.dram[..32].iter().all(|&b| b == 0xCD));
+        assert_eq!(sys.dsp.dma_length, 0);
+        assert_ram_intact(&sys.mmio, &tail);
+
+        sys.dsp.dma_ram_addr_hi = 0x817F;
+        sys.dsp.dma_ram_addr_lo = 0xFFF0;
+        sys.dsp.dma_dsp_addr = 0;
+        sys.dsp.dma_length = 32;
+        sys.dsp.dma_control = dma.with_direction(core::regs::DspDmaDirection::DspToMain);
+        sys.dsp.process_dsp_dma(&mut sys.mmio);
+        assert!(sys.dsp.dram[..32].iter().all(|&b| b == 0xCD));
+        assert_ram_intact(&sys.mmio, &tail);
+    }
+}

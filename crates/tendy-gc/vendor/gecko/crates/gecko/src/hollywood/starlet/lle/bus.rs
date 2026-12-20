@@ -691,3 +691,32 @@ impl<const SYSTEM: SystemId> arm::Bus for Bus<'_, SYSTEM> {
         Some(0)
     }
 }
+
+// TendyEmu spike edit: RAM-end straddle coverage for the LLE RAM window helper (#269).
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::system::{GC, WII};
+
+    #[test]
+    fn ram_windows_at_bank_edges_never_exceed_ram() {
+        let mut gc = Mmio::<GC>::new();
+        // A window crossing MEM1's end is refused.
+        assert!(ram::<GC>(&mut gc, 0x017F_FFF0, 32).is_none());
+        // MEM2 is only backed on Wii; the empty slice is refused, not returned.
+        assert!(ram::<GC>(&mut gc, 0x1000_0000, 16).is_none());
+        // Contained and zero-length windows still resolve.
+        assert_eq!(
+            ram::<GC>(&mut gc, 0x017F_FFF0, 16).map(|s| s.len()),
+            Some(16)
+        );
+        assert_eq!(ram::<GC>(&mut gc, 0x1000, 0).map(|s| s.len()), Some(0));
+
+        let mut wii = Mmio::<WII>::new();
+        assert!(ram::<WII>(&mut wii, 0x13FF_FFF0, 32).is_none());
+        assert_eq!(
+            ram::<WII>(&mut wii, 0x13FF_FFF0, 16).map(|s| s.len()),
+            Some(16)
+        );
+    }
+}

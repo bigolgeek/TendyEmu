@@ -170,8 +170,18 @@ Each change carries a `TendyEmu spike edit:` comment at the site.
     `FS_EINVAL`, `HostBackedFile`/`SysConf` `GET_FILE_STATS` return `IPC_EINVAL`,
     `dvd_low_open_partition` returns `DI_RET_SECURITY_ERROR` (the LLE bridge drops its pending
     partition open) and the USB control transfer's `wLength` pointer at `0xFFFF_FFFF` ends the
-    request. Each site carries a `TendyEmu spike edit:` marker and a near-`0xFFFF_FFFF` unit test
-    in the same module (#268).
+    request. Each site carries a `TendyEmu spike edit:` marker; most have a near-`0xFFFF_FFFF`
+    unit test in the same module, while the `rename` guard (`fs.rs` ~479) and the
+    `disc_interface.rs` bridge hunk have no test in their own module (covered indirectly) (#268).
+21. `crates/gecko/src/test_support.rs` (new, `#[cfg(test)]` only) and `#[cfg(test)] mod tests` in
+    `dvd.rs`, `flipper/{ai,dsp}.rs`, `hollywood/starlet/hle/{di,es,fs,usb}.rs` and
+    `hollywood/starlet/lle/bus.rs` — per-caller RAM-end straddle tests (#269). Each caller's test
+    issues its request with a guest buffer crossing `RAM_END` (or, for the 0x20-aligned DMA
+    outputs, an unmapped buffer at the end of RAM, since an aligned 0x20-byte window cannot cross
+    it) and asserts the bounded behaviour: no panic, nothing written past the buffer end, low RAM
+    unwritten, the request clipped/dropped as documented. `test_support.rs` holds the shared
+    low-RAM sentinel and RAM-tail pattern, the `Wii`/`GameCube` builders and a synthetic
+    in-memory `image::Dvd` that counts image reads. Test-only additions; no behaviour change.
 
 ## Licence obligations
 
