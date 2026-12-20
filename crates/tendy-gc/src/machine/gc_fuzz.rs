@@ -856,14 +856,15 @@ fn run_cases(cases: usize, first_seed: u64, label: &str) -> usize {
 
 // ---- Phase 2: memory edges, self-modifying code and reservations -------------------------
 
-/// The memory-phase prologue: values in r0..r19, access pointers in r21..r28 (scratch start,
+/// The memory-phase prologue: values in r0..r19, access pointers in r20..r28 (scratch start,
 /// scratch end, scratch middle, MEM1 tail start, tail end, first unmapped page, two unmapped
-/// aliases), the data pointer in r29, the zero offset register in r30 (so `dcbz`/`dcbf` address
-/// exactly the base, never an arbitrary random address) and the dump pointer in r31.
+/// aliases, last 16 bytes of MEM2), the data pointer in r29, the zero offset register in r30 (so
+/// `dcbz`/`dcbf` address exactly the base, never an arbitrary random address) and the dump
+/// pointer in r31.
 const MEM_VALUE_REGS: u32 = 20;
 /// First byte past MEM1 (24 MiB at 0x8000_0000..0x8180_0000): unmapped physical memory.
 const MEM1_TOP: u32 = 0x8180_0000;
-const MEM_BASES: [u32; 8] = [
+const MEM_BASES: [u32; 9] = [
     SCRATCH,
     SCRATCH + SCRATCH_LEN - 4,
     SCRATCH + 0x800,
@@ -872,12 +873,13 @@ const MEM_BASES: [u32; 8] = [
     MEM1_TOP,             // the first byte past MEM1
     0x0200_0000,          // unmapped in the middle of the physical map
     0x7FFF_FFFC,          // EA & 0x3FFF_FFFF = 0x3FFF_FFFC: unmapped
+    0x93FF_FFF0,          // last 16 bytes of MEM2 on Wii; unmapped on GameCube
 ];
 
 fn mem_prologue(text: &mut Vec<u32>, rng: &mut Rng) {
     load_const(text, DUMP_PTR, DUMP);
     for (index, value) in MEM_BASES.into_iter().enumerate() {
-        load_const(text, 21 + index as u32, value);
+        load_const(text, 20 + index as u32, value);
     }
     load_const(text, 1, 0x2000);
     text.push(mtmsr(1));
@@ -893,36 +895,14 @@ fn mem_prologue(text: &mut Vec<u32>, rng: &mut Rng) {
 
 /// One memory-phase instruction: misaligned, page-crossing, in-RAM-at-the-edge and unmapped
 /// accesses, plus `dcbz`/`dcbf`. Offsets are chosen so the base decides which case is exercised.
-/// Accesses that start inside MEM1 but would end past 0x8180_0000 are re-rolled: the bus
-/// fallback for a partial access at the end of RAM reaches `phys_read/write_u32` with an address
-/// whose width crosses RAM_END, and `Mmio::resolve(_mut)` only checks the start address, so that
-/// shape overruns the RAM backing slice by up to three bytes (a known vendor resolver bug). Exact
-/// end-aligned accesses (`...FFF8` lfd, `...FFFC` lwz, `...FFFF` lbz) and accesses starting at
-/// 0x8180_0000 or beyond (unmapped) are kept.
+/// No access is re-rolled: partial accesses crossing the end of MEM1 (or of the MEM2 range on a
+/// Wii) are kept so the lane-splitting bus path and the JIT fastmem fault path both get exercised.
 fn mem_body_instruction(rng: &mut Rng) -> u32 {
     let rt = rng.below(MEM_VALUE_REGS);
-    let base = 21 + rng.below(8);
+    let base = 20 + rng.below(MEM_BASES.len() as u32);
     let kind = rng.below(100);
-    let width: u32 = match kind {
-        0..=18 => 4,  // lwz, stw
-        19..=34 => 1, // lbz, stb
-        35..=48 => 2, // lhz, lha, sth
-        49..=72 => 4, // lfs, stfs
-        73..=90 => 8, // lfd, stfd
-        _ => 0,       // dcbz, dcbf: line op on the base itself
-    };
     let disps = [-8i16, -4, -2, -1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 12, 15, 16];
-    let disp = if width == 0 {
-        disps[rng.below(16) as usize] as u16
-    } else {
-        loop {
-            let candidate = disps[rng.below(16) as usize];
-            let ea = MEM_BASES[(base - 21) as usize].wrapping_add(candidate as i32 as u32);
-            if ea >= MEM1_TOP || ea + width <= MEM1_TOP {
-                break candidate as u16;
-            }
-        }
-    };
+    let disp = disps[rng.below(16) as usize] as u16;
     match kind {
         0..=9 => lwz(rt, base, disp),
         10..=18 => stw(rt, base, disp),
@@ -1375,6 +1355,66 @@ fn interpreter_and_recompiler_agree_on_memory_edges() {
             case + 1,
             program.body.len()
         );
+    }
+}
+
+/// Deterministic end-of-bank straddles run through the interpreter and the JIT recompiler.
+/// This module only compiles with `gc-jit`, so the recompiler run also covers generated-code
+/// fastmem accesses whose widths cross the end of MEM1 (0x817F_FFFF + 2/4/8 bytes).
+#[test]
+fn interpreter_and_recompiler_agree_on_ram_end_straddles() {
+    let program = mem_straddle_program();
+    let dump = run_program(&program, &|_| {}, "ram-end straddle", &program.body);
+
+    assert_eq!(dump.gpr[10], 0xA5, "lbz at 0x817F_FFFF");
+    assert_eq!(dump.gpr[11], 0xA5 << 8, "lhz at 0x817F_FFFF");
+    assert_eq!(dump.gpr[6], 0xA5 << 24, "lwz at 0x817F_FFFF");
+    assert_eq!(dump.gpr[5], 0xA5, "lwz at 0x817F_FFFC");
+    // EA 0x817F_FFFD: bytes [00, 00, A5, 00] -> lfd high word 0x0000_A500.
+    assert_eq!(dump.fpr[3][0], 0xA5u64 << 40, "lfd at 0x817F_FFFD");
+    assert_eq!(
+        dump.tail[dump.tail.len() - 1],
+        program.data[4] >> 8,
+        "stfd at 0x817F_FFFD writes only its in-RAM lanes"
+    );
+}
+
+/// Hand-built straddle program: every base is loaded by `mem_prologue`; r20..r28 are the
+/// MEM_BASES pointers, so r24 = 0x817F_FFF0, r25 = 0x8180_0000 and r28 = 0x93FF_FFF0.
+fn mem_straddle_program() -> Program {
+    let mut rng = Rng::new(0x5EED_1234);
+    let data: Vec<u32> = (0..64).map(|_| rng.next() as u32).collect();
+    let mut text = Vec::new();
+    mem_prologue(&mut text, &mut rng);
+
+    let body_start = text.len();
+    load_const(&mut text, 7, 0x0000_00A5);
+    load_const(&mut text, 9, 0x0000_1234);
+    // dcbz aligns EA down to 32 bytes: the last line of MEM1, the first byte past MEM1 and
+    // the MEM2 end on a GameCube (unmapped) must all be no-ops or contained clears.
+    text.push(x_form(31, 0, 24, 30, 1014, false)); // dcbz 0(r24) -> 0x817F_FFE0..0x8180_0000
+    text.push(x_form(31, 0, 25, 30, 1014, false)); // dcbz 0(r25) -> 0x8180_0000 unmapped
+    text.push(x_form(31, 0, 28, 30, 1014, false)); // dcbz 0(r28) -> MEM2 range unmapped on GC
+    text.push(stb(7, 24, 15)); // 0x817F_FFFF: one byte in RAM
+    text.push(sth(9, 24, 15)); // last byte = 0x34
+    text.push(stb(7, 24, 15)); // back to 0xA5 for the read expectations
+    text.push(lbz(10, 24, 15));
+    text.push(lhz(11, 24, 15));
+    text.push(lwz(6, 24, 15));
+    text.push(lwz(5, 24, 12));
+    text.push(lfd(3, 24, 13));
+    text.push(stfd(2, 24, 13)); // f2 = data[4..6]: high word crosses 0x8180_0000
+    text.push(stw(13, 25, 0));
+    text.push(stw(14, 28, 0));
+    let body = text[body_start..].to_vec();
+    let sentinel = synth::ENTRY + 4 * (text.len() + EPILOGUE_WORDS) as u32;
+    epilogue(&mut text, sentinel);
+    assert!(*text.last().unwrap() == 0x4800_0000 && sentinel + 4 <= DUMP);
+    Program {
+        text,
+        body,
+        data,
+        sentinel,
     }
 }
 

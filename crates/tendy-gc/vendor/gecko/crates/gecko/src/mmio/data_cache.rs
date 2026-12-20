@@ -253,7 +253,11 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
             self.maintain_data_cache(evicted, true, true);
         }
 
-        let line: [u8; LINE_BYTES] = self.phys_slice(address, LINE_BYTES).try_into().unwrap();
+        // TendyEmu spike edit: no unwrap on the empty-on-straddle `phys_slice`.
+        let mut line = [0u8; LINE_BYTES];
+        let bytes = self.phys_slice(address, LINE_BYTES);
+        let n = bytes.len().min(LINE_BYTES);
+        line[..n].copy_from_slice(&bytes[..n]);
 
         let cache = self.data_cache_mut();
         cache.resident[set][way] = Some(address);
@@ -318,8 +322,10 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
         }
 
         if dirty {
-            self.phys_slice_mut(address, LINE_BYTES)
-                .copy_from_slice(&line);
+            // TendyEmu spike edit: write back only what the resolved slice covers.
+            let dst = self.phys_slice_mut(address, LINE_BYTES);
+            let n = dst.len().min(LINE_BYTES);
+            dst[..n].copy_from_slice(&line[..n]);
         }
     }
 }

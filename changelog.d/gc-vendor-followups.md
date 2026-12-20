@@ -1,0 +1,1 @@
+GameCube/Wii memory edges: multi-byte guest reads and writes that cross the end of RAM (or the 32-bit physical space) only touch their in-range bytes and never corrupt the start of RAM, and DVD/USB/filesystem transfers to an unmapped or straddling guest buffer are dropped safely instead of panicking. Adds end-of-bank tests for GameCube and Wii data-cache paths.

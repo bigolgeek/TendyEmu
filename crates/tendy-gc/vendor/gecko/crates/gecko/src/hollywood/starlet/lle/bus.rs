@@ -340,7 +340,16 @@ fn ram<const SYSTEM: SystemId>(
 
     match (address, end) {
         (MEM1_BASE..=MEM1_END, MEM1_BASE..=MEM1_END)
-        | (MEM2_BASE..=MEM2_END, MEM2_BASE..=MEM2_END) => Some(mmio.phys_slice_mut(address, len)),
+        | (MEM2_BASE..=MEM2_END, MEM2_BASE..=MEM2_END) => {
+            // TendyEmu spike edit: MEM2 is mapped only on Wii; `phys_slice_mut`
+            // returns empty on GameCube, so refuse it instead of copying into nothing.
+            let slice = mmio.phys_slice_mut(address, len);
+            if slice.len() == len {
+                Some(slice)
+            } else {
+                None
+            }
+        }
         _ => None,
     }
 }

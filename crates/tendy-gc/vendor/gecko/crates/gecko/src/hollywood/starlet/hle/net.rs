@@ -61,12 +61,14 @@ impl IosDevice for Wc24 {
 
                 ctx.mmio.phys_slice_mut(out, 32).fill(0);
                 ctx.mmio.phys_write_u32(out, status as u32);
-                ctx.mmio
-                    .phys_slice_mut(out + 4, 8)
-                    .copy_from_slice(&config[8..16]);
-                ctx.mmio
-                    .phys_slice_mut(out + 12, 4)
-                    .copy_from_slice(&config[20..24]);
+                // TendyEmu spike edit: bounded copies for the empty-on-straddle slice;
+                // offsets that would wrap past 32 bits are unmapped and skipped.
+                if let Some(addr) = out.checked_add(4) {
+                    ctx.mmio.phys_write_bytes(addr, &config[8..16]);
+                }
+                if let Some(addr) = out.checked_add(12) {
+                    ctx.mmio.phys_write_bytes(addr, &config[20..24]);
+                }
             }
             _ => return IPC_EINVAL,
         }

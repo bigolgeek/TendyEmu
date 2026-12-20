@@ -63,9 +63,13 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
 
         let mut lines = self.instruction_cache.lines.borrow_mut();
         let line = lines.entry(base).or_insert_with(|| {
-            self.phys_slice(base, CODE_LINE_BYTES as usize)
-                .try_into()
-                .unwrap()
+            // TendyEmu spike edit: `phys_slice` is empty when the line straddles or is
+            // unmapped; start from zeroes instead of unwrapping an empty slice.
+            let mut line = [0u8; CODE_LINE_BYTES as usize];
+            let bytes = self.phys_slice(base, line.len());
+            let n = bytes.len().min(line.len());
+            line[..n].copy_from_slice(&bytes[..n]);
+            line
         });
 
         u32::from_be_bytes(line[offset..offset + 4].try_into().unwrap())

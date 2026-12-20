@@ -507,7 +507,10 @@ impl Wii {
             );
 
             let buffer = emu.mmio.virt_slice_mut(addr, length);
-            dvd.read_disc_into(offset as usize, buffer);
+            // TendyEmu spike edit: skip a read whose guest buffer is unmapped/straddling.
+            if buffer.len() == length {
+                dvd.read_disc_into(offset as usize, buffer);
+            }
         }
 
         // u32 Apploader_ReturnEpilogue()

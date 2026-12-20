@@ -182,8 +182,8 @@ fn process_dvd_command<const SYSTEM: SystemId>(
     match cmd {
         Command::DriveInfo => {
             let dst = sys.di.dma_address.address();
-            let buffer = sys.mmio.phys_slice_mut(dst, DRIVE_INFO.len());
-            buffer.copy_from_slice(&DRIVE_INFO);
+            // TendyEmu spike edit: no `copy_from_slice` on the empty-on-straddle slice.
+            sys.mmio.phys_write_bytes(dst, &DRIVE_INFO);
             #[cfg(feature = "jit")]
             sys.mmio.queue_icbi_for_range(dst, DRIVE_INFO.len() as u32);
         }
@@ -197,7 +197,12 @@ fn process_dvd_command<const SYSTEM: SystemId>(
             );
 
             let buffer = sys.mmio.phys_slice_mut(dst, len);
-            dvd.unwrap().read_disc_into(src as usize, buffer);
+            // TendyEmu spike edit: an unmapped or straddling guest buffer resolves to
+            // an empty slice; drop the transfer instead of panicking or asserting in the
+            // image reader on a zero-length buffer at a guest-controlled offset.
+            if buffer.len() == len && len != 0 {
+                dvd.unwrap().read_disc_into(src as usize, buffer);
+            }
             #[cfg(feature = "jit")]
             sys.mmio.queue_icbi_for_range(dst, len as u32);
 
@@ -214,7 +219,10 @@ fn process_dvd_command<const SYSTEM: SystemId>(
             let len = sys.di.dma_length.length() as usize;
 
             let buffer = sys.mmio.phys_slice_mut(dst, len);
-            dvd.unwrap().read_disc_into(0, buffer);
+            // TendyEmu spike edit: see ReadSectorData.
+            if buffer.len() == len && len != 0 {
+                dvd.unwrap().read_disc_into(0, buffer);
+            }
             #[cfg(feature = "jit")]
             sys.mmio.queue_icbi_for_range(dst, len as u32);
 

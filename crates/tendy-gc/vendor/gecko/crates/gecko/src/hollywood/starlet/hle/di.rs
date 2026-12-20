@@ -243,10 +243,12 @@ impl DiskInterface {
             return DI_RET_SECURITY_ERROR;
         }
 
-        dvd.read_raw_disc(
-            tmd_offset,
-            ctx.mmio.phys_slice_mut(tmd_ptr, tmd_size as usize),
-        );
+        // TendyEmu spike edit: skip the transfer when the guest buffer is unmapped
+        // or straddles a region end (empty slice) instead of handing it to the image.
+        let buf = ctx.mmio.phys_slice_mut(tmd_ptr, tmd_size as usize);
+        if buf.len() == tmd_size as usize && tmd_size != 0 {
+            dvd.read_raw_disc(tmd_offset, buf);
+        }
         ctx.mmio.phys_write_u32(result_ptr, 0);
 
         #[cfg(feature = "jit")]
@@ -284,9 +286,8 @@ impl DiskInterface {
             return DI_RET_SECURITY_ERROR;
         }
 
-        ctx.mmio
-            .phys_slice_mut(out_ptr, DRIVE_INFO.len())
-            .copy_from_slice(&DRIVE_INFO);
+        // TendyEmu spike edit: bounded copy for the empty-on-straddle slice.
+        ctx.mmio.phys_write_bytes(out_ptr, &DRIVE_INFO);
 
         #[cfg(feature = "jit")]
         ctx.mmio
@@ -316,7 +317,9 @@ impl DiskInterface {
         };
 
         let dst = ctx.mmio.phys_slice_mut(out_ptr, 0x20);
-        dvd.read_raw_disc(0, dst);
+        if dst.len() == 0x20 {
+            dvd.read_raw_disc(0, dst);
+        }
 
         #[cfg(feature = "jit")]
         ctx.mmio.queue_icbi_for_range(out_ptr, 0x20);
@@ -362,7 +365,10 @@ impl DiskInterface {
             };
 
             let dst = ctx.mmio.phys_slice_mut(out_ptr, length as usize);
-            dvd.read_raw_disc(pos_bytes as usize, dst);
+            // TendyEmu spike edit: empty slice on unmapped/straddling guest buffer.
+            if dst.len() == length as usize && length != 0 {
+                dvd.read_raw_disc(pos_bytes as usize, dst);
+            }
             #[cfg(feature = "jit")]
             ctx.mmio.queue_icbi_for_range(out_ptr, length);
             self.last_error = DI_ERROR_OK;
@@ -462,11 +468,14 @@ impl DiskInterface {
         };
 
         let dst = ctx.mmio.phys_slice_mut(out_ptr, size as usize);
-        match self.partition_offset {
-            Some(partition_offset) => {
-                dvd.read_partition_into(partition_offset, pos_bytes as usize, dst)
+        // TendyEmu spike edit: empty slice on unmapped/straddling guest buffer.
+        if dst.len() == size as usize && size != 0 {
+            match self.partition_offset {
+                Some(partition_offset) => {
+                    dvd.read_partition_into(partition_offset, pos_bytes as usize, dst)
+                }
+                None => dvd.read_disc_into(pos_bytes as usize, dst),
             }
-            None => dvd.read_disc_into(pos_bytes as usize, dst),
         }
         #[cfg(feature = "jit")]
         ctx.mmio.queue_icbi_for_range(out_ptr, size);
@@ -532,7 +541,10 @@ impl DiskInterface {
 
         let dst = ctx.mmio.phys_slice_mut(out_ptr, 0x40);
         dst.fill(0);
-        dst[0x33] = 1;
+        // TendyEmu spike edit: guest buffer may resolve empty; never index it blindly.
+        if dst.len() == 0x40 {
+            dst[0x33] = 1;
+        }
         self.last_error = DI_ERROR_OK;
 
         tracing::debug!(dst = format!("{out_ptr:#010X}"), "DVDLowReadDiskBca");

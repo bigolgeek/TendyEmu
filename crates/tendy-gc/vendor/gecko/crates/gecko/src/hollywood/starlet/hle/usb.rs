@@ -183,8 +183,8 @@ impl Bluetooth {
                 let packet = self.pending_acl.pop_front()?;
 
                 let delivered = packet.len().min(w_length as usize);
-                mmio.phys_slice_mut(buf_ptr, delivered)
-                    .copy_from_slice(&packet[..delivered]);
+                // TendyEmu spike edit: bounded copy for the empty-on-straddle slice.
+                mmio.phys_write_bytes(buf_ptr, &packet[..delivered]);
 
                 tracing::debug!(
                     len = delivered,
@@ -210,8 +210,8 @@ impl Bluetooth {
         let event = self.next_hci_event()?;
 
         let buf_ptr = super::vec_data(mmio, vec_ptr, 2);
-        mmio.phys_slice_mut(buf_ptr, event.len())
-            .copy_from_slice(&event);
+        // TendyEmu spike edit: bounded copy for the empty-on-straddle slice.
+        mmio.phys_write_bytes(buf_ptr, &event);
 
         tracing::debug!(
             event = format!("{:02X?}", &event),

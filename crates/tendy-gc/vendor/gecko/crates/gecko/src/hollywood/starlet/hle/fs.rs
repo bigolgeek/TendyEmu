@@ -631,6 +631,10 @@ fn write_dir_names(out: &mut [u8], entries: &[String]) {
     for name in entries {
         let bytes = name.as_bytes();
         let len = bytes.len().min(FS_DIRENT_NAME_LEN - 1);
+        // TendyEmu spike edit: guest buffer may resolve empty; stop at its end.
+        if offset + len > out.len() {
+            break;
+        }
         out[offset..offset + len].copy_from_slice(&bytes[..len]);
         offset += len + 1;
     }
@@ -644,7 +648,10 @@ fn write_attr(ctx: &mut DeviceContext<'_>, out_ptr: u32, path: &str) {
         let path_start = FS_ATTR_PATH_OFFSET as usize;
         let bytes = path.as_bytes();
         let len = bytes.len().min(FS_MAX_PATH - 1);
-        out[path_start..path_start + len].copy_from_slice(&bytes[..len]);
+        // TendyEmu spike edit: guest buffer may resolve to an empty slice.
+        if out.len() >= path_start + len {
+            out[path_start..path_start + len].copy_from_slice(&bytes[..len]);
+        }
     }
 
     ctx.mmio
