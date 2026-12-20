@@ -135,6 +135,9 @@ pub const IPCFIFOCNT: usize = 0x184;
 pub const IPCFIFOSEND: usize = 0x188;
 /// `WRAMCNT`'s offset on the ARM9's page.
 pub const WRAMCNT: usize = 0x247;
+/// `POSTFLG`'s offset on either CPU's page: bit 0 is the boot-completed flag
+/// (GBATEK, *4000300h - NDS7/NDS9 - POSTFLG*).
+pub const POSTFLG: usize = 0x300;
 /// `HALTCNT`'s offset on the ARM7's page.
 pub const HALTCNT: usize = 0x301;
 /// `IE`'s offset: 32 bits, one per request.
@@ -650,6 +653,15 @@ impl Bus {
         self.page_mut(Side::Arm9)[WRAMCNT] = split & 3;
     }
 
+    /// Set `POSTFLG` bit 0 on both CPUs the way the BIOS/firmware leaves it when boot completes
+    /// (GBATEK, *4000300h - NDS7/NDS9 - POSTFLG*), with no CPU write: the NDS7 register takes
+    /// writes only from BIOS code.
+    pub fn set_postflg_boot_completed(&mut self) {
+        for side in Side::BOTH {
+            self.page_mut(side)[POSTFLG] |= 1;
+        }
+    }
+
     /// Where the shared window's address lands in the 32 KiB, or `None` when this CPU has none of
     /// it — which the ARM7 turns into a mirror of its own work RAM and the ARM9 into nothing.
     fn shared_index(&self, addr: u32) -> Option<usize> {
@@ -1157,6 +1169,17 @@ impl Bus {
             self.page_mut(side)[offset] = value;
             let after = self.page_u32(side, cnt_at);
             self.dma_start(channel, before, after);
+        } else if offset == POSTFLG {
+            // GBATEK, *4000300h - NDS7/NDS9 - POSTFLG*: the NDS7 register "can be written to
+            // only from code executed in BIOS", bit 0 of both cannot be cleared once set, NDS7
+            // bit 1 is always zero and NDS9 bit 1 is read-writeable (bits 2-7 always zero).
+            let old = self.page(side)[offset];
+            let value = if side == Side::Arm9 {
+                (old & 1) | (value & 0x03)
+            } else {
+                old
+            };
+            self.page_mut(side)[offset] = value;
         } else if offset == HALTCNT {
             self.page_mut(side)[offset] = value;
             // "NDS7 HALTCNT ... 2=Halt" in bits 6-7. The ARM9 has no HALTCNT of its own.
