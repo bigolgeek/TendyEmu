@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::ptr;
 use tendy_jit::backend::{Config, FaultResult, FaultStatistics, Jit, JitError, disassemble_at};
 use tendy_jit::gir::{
-    CodeDependency, Condition, Effects, Flags, Frontend, FunctionBuilder, Guest,
+    CodeDependency, Condition, Effects, Flags, FloatCondition, Frontend, FunctionBuilder, Guest,
     GuestLayoutBuilder, GuestMem, HostFunctionId, HostFunctions, Opcode, Slot, Type, Value,
 };
 use tendy_jit::rt::{DataMemory, Direct, Fastmem, MemoryAccess, MemoryAccessCallbacks};
@@ -32,6 +32,10 @@ struct State {
     flag: u32,
     notes: u32,
     scratch: [u64; 2],
+    d: [f64; 8],
+    f: [f32; 8],
+    i: [i32; 8],
+    v: [f32; 32],
 }
 
 struct GuestData {
@@ -126,6 +130,10 @@ struct Slots {
     notes: Slot,
     calls: Slot,
     scratch: [Slot; 2],
+    d: [Slot; 8],
+    f: [Slot; 8],
+    i: [Slot; 8],
+    v: [Slot; 8],
 }
 
 struct TestFrontend {
@@ -197,6 +205,18 @@ fn make_frontend(steps: &[(u64, EmitFn, bool)]) -> TestFrontend {
         layout.add_slot("scratch0", Type::I64, offset_of!(State, scratch)),
         layout.add_slot("scratch1", Type::I64, offset_of!(State, scratch) + 8),
     ];
+    let d = std::array::from_fn(|k| {
+        layout.add_slot(&format!("d{k}"), Type::F64, offset_of!(State, d) + k * 8)
+    });
+    let f = std::array::from_fn(|k| {
+        layout.add_slot(&format!("f{k}"), Type::F32, offset_of!(State, f) + k * 4)
+    });
+    let i = std::array::from_fn(|k| {
+        layout.add_slot(&format!("i{k}"), Type::I32, offset_of!(State, i) + k * 4)
+    });
+    let v = std::array::from_fn(|k| {
+        layout.add_slot(&format!("v{k}"), Type::F32X4, offset_of!(State, v) + k * 16)
+    });
 
     let mut host_functions = HostFunctions::new();
     let add = host_functions.register(
@@ -231,6 +251,10 @@ fn make_frontend(steps: &[(u64, EmitFn, bool)]) -> TestFrontend {
             notes,
             calls,
             scratch,
+            d,
+            f,
+            i,
+            v,
         },
         hosts: Hosts { add, note, void },
         steps: map,
@@ -1503,4 +1527,530 @@ fn failures_and_protocol_types() {
             .unwrap(),
         FaultResult::NotOurs
     );
+}
+
+// ---------------------------------------------------------------------------
+// Floating-point and vector lowering.
+// ---------------------------------------------------------------------------
+
+fn assert_f64(label: &str, got: f64, want: f64) {
+    if want.is_nan() {
+        assert!(got.is_nan(), "{label}: got {got:?}, want NaN");
+    } else {
+        assert_eq!(
+            got.to_bits(),
+            want.to_bits(),
+            "{label}: got {got:?} ({:#018x}), want {want:?} ({:#018x})",
+            got.to_bits(),
+            want.to_bits()
+        );
+    }
+}
+
+fn assert_f32(label: &str, got: f32, want: f32) {
+    if want.is_nan() {
+        assert!(got.is_nan(), "{label}: got {got:?}, want NaN");
+    } else {
+        assert_eq!(
+            got.to_bits(),
+            want.to_bits(),
+            "{label}: got {got:?} ({:#010x}), want {want:?} ({:#010x})",
+            got.to_bits(),
+            want.to_bits()
+        );
+    }
+}
+
+fn vec_addr(b: &mut FunctionBuilder, base: Value, offset: u64) -> Value {
+    let delta = b.iconst(Type::I64, offset);
+    b.iadd(base, delta)
+}
+
+fn emit_fp_arithmetic(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    let a = b.get_state(s.d[0]);
+    let c = b.get_state(s.d[1]);
+    let v = b.float_binary(Opcode::Fadd, a, c);
+    b.set_state(s.d[4], v);
+    let v = b.float_binary(Opcode::Fsub, a, c);
+    b.set_state(s.d[5], v);
+    let v = b.float_binary(Opcode::Fmul, a, c);
+    b.set_state(s.d[6], v);
+    let v = b.float_binary(Opcode::Fdiv, a, c);
+    b.set_state(s.d[7], v);
+
+    let x = b.get_state(s.f[0]);
+    let y = b.get_state(s.f[1]);
+    let v = b.float_unary(Opcode::Fsqrt, Type::F32, x);
+    b.set_state(s.f[2], v);
+    let v = b.float_binary(Opcode::Fadd, x, y);
+    b.set_state(s.f[3], v);
+    let v = b.float_binary(Opcode::Fmin, x, y);
+    b.set_state(s.f[4], v);
+    let v = b.float_binary(Opcode::Fmax, x, y);
+    b.set_state(s.f[5], v);
+    let v = b.float_binary(Opcode::Fdiv, x, y);
+    b.set_state(s.f[6], v);
+    let cond = b.fcmp(FloatCondition::Gt, x, y);
+    let v = b.select(cond, x, y);
+    b.set_state(s.f[7], v);
+    b.exit();
+}
+
+fn emit_fp_convert(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    let a = b.get_state(s.d[0]);
+    let x = b.get_state(s.f[0]);
+    let v = b.float_unary(Opcode::Fsqrt, Type::F64, a);
+    b.set_state(s.d[4], v);
+    let v = b.float_unary(Opcode::Fconvert, Type::F32, a);
+    b.set_state(s.f[1], v);
+    let v = b.float_unary(Opcode::Fconvert, Type::F64, x);
+    b.set_state(s.d[5], v);
+    let v = b.float_unary(Opcode::Fround, Type::F64, a);
+    b.set_state(s.d[6], v);
+    let v = b.float_unary(Opcode::FtoSintSat, Type::I32, a);
+    b.set_state(s.i[0], v);
+    let v = b.float_unary(Opcode::FtoSintSat, Type::I32, x);
+    b.set_state(s.i[1], v);
+
+    let from = b.get_state(s.i[2]);
+    let v = b.float_unary(Opcode::FfromSint, Type::F32, from);
+    b.set_state(s.f[2], v);
+    let v = b.float_unary(Opcode::FfromSint, Type::F64, from);
+    b.set_state(s.d[7], v);
+
+    let bits = b.get_state(s.i[3]);
+    let flt = b.float_unary(Opcode::Bitcast, Type::F32, bits);
+    let back = b.float_unary(Opcode::Bitcast, Type::I32, flt);
+    b.set_state(s.i[4], back);
+    b.exit();
+}
+
+fn emit_fp_fma(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    let a = b.get_state(s.d[0]);
+    let x = b.get_state(s.d[1]);
+    let c = b.get_state(s.d[2]);
+    let v = b.multiply_add(Opcode::Fma, a, x, c);
+    b.set_state(s.d[4], v);
+    let v = b.multiply_add(Opcode::Fms, a, x, c);
+    b.set_state(s.d[5], v);
+    b.exit();
+}
+
+fn emit_fp_compare(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    const CONDITIONS: [FloatCondition; 6] = [
+        FloatCondition::Eq,
+        FloatCondition::Lt,
+        FloatCondition::Le,
+        FloatCondition::Gt,
+        FloatCondition::Ge,
+        FloatCondition::Unordered,
+    ];
+    let a = b.get_state(s.d[0]);
+    let c = b.get_state(s.d[1]);
+    let mut mask = b.iconst(Type::I32, 0);
+    for (i, cond) in CONDITIONS.iter().enumerate() {
+        let flag = b.fcmp(*cond, a, c);
+        let bit = b.zext(Type::I32, flag);
+        let bit = if i == 0 {
+            bit
+        } else {
+            let shift = b.iconst(Type::I32, i as u64);
+            b.shl(bit, shift)
+        };
+        mask = b.bor(mask, bit);
+    }
+    b.set_state(s.i[0], mask);
+
+    // The NaN-quieting select pattern: choose d[2] if d[0] is NaN, else d[3].
+    let is_nan = b.fcmp(FloatCondition::Unordered, a, a);
+    let quiet = b.get_state(s.d[2]);
+    let other = b.get_state(s.d[3]);
+    let pick = b.select(is_nan, quiet, other);
+    b.set_state(s.d[4], pick);
+
+    let x = b.get_state(s.f[0]);
+    let y = b.get_state(s.f[1]);
+    let mut fmask = b.iconst(Type::I32, 0);
+    for (i, cond) in CONDITIONS.iter().enumerate() {
+        let flag = b.fcmp(*cond, x, y);
+        let bit = b.zext(Type::I32, flag);
+        let bit = if i == 0 {
+            bit
+        } else {
+            let shift = b.iconst(Type::I32, i as u64);
+            b.shl(bit, shift)
+        };
+        fmask = b.bor(fmask, bit);
+    }
+    b.set_state(s.i[1], fmask);
+    b.exit();
+}
+
+/// Mask for `shuffle` picking lanes `[3, 2, 1, 0]` (output lanes 0/1 from
+/// `a`, 2/3 from `b`).
+const MASK_REVERSE: u8 = 3 | (2 << 2) | (1 << 4);
+
+fn emit_vector_ops(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    let base = b.state_address();
+    let v_off = core::mem::offset_of!(State, v) as u64;
+    let a_addr = vec_addr(b, base, v_off);
+    let b_addr = vec_addr(b, base, v_off + 16);
+    let va = b.load_host(Type::F32X4, 16, a_addr);
+    let vb = b.load_host(Type::F32X4, 16, b_addr);
+    let x = b.get_state(s.f[0]);
+    let y = b.get_state(s.f[1]);
+    let sum = b.float_binary(Opcode::Fadd, va, vb);
+    let prod = b.float_binary(Opcode::Fmul, va, vb);
+    let quot = b.float_binary(Opcode::Fdiv, va, vb);
+    let reversed = b.shuffle(va, vb, MASK_REVERSE);
+    let pairs = b.shuffle(va, vb, 0x44);
+    let cond = b.fcmp(FloatCondition::Lt, x, y);
+    let chosen = b.select(cond, sum, prod);
+    for (k, value) in [sum, prod, quot, reversed, pairs, chosen]
+        .into_iter()
+        .enumerate()
+    {
+        let address = vec_addr(b, base, v_off + 32 + 16 * k as u64);
+        b.store_host(16, address, value);
+    }
+    for lane in 0..4u32 {
+        let value = b.extract_lane(reversed, lane);
+        b.set_state(s.f[2 + lane as usize], value);
+    }
+    b.exit();
+}
+
+fn emit_vector_ops_extra(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    let base = b.state_address();
+    let v_off = core::mem::offset_of!(State, v) as u64;
+    let a_addr = vec_addr(b, base, v_off);
+    let b_addr = vec_addr(b, base, v_off + 16);
+    let va = b.load_host(Type::F32X4, 16, a_addr);
+    let vb = b.load_host(Type::F32X4, 16, b_addr);
+    let x = b.get_state(s.f[0]);
+    let maximum = b.float_binary(Opcode::Fmax, va, vb);
+    let minimum = b.float_binary(Opcode::Fmin, va, vb);
+    let splat = b.shuffle(x, x, 0);
+    let roots = b.float_unary(Opcode::Fsqrt, Type::F32X4, va);
+    for (k, value) in [maximum, minimum, splat, roots].into_iter().enumerate() {
+        let address = vec_addr(b, base, v_off + 32 + 16 * k as u64);
+        b.store_host(16, address, value);
+    }
+    b.exit();
+}
+
+fn expected_shuffle(a: [f32; 4], b: [f32; 4], mask: u8) -> [f32; 4] {
+    core::array::from_fn(|i| {
+        let lane = ((mask >> (2 * i)) & 3) as usize;
+        if i < 2 { a[lane] } else { b[lane] }
+    })
+}
+
+#[test]
+fn floating_point_scalar_arithmetic_matches_rust() {
+    let steps = [(0x500, emit_fp_arithmetic as EmitFn, true)];
+    let mut h = Harness::new(&steps);
+    let double_cases: [(f64, f64); 11] = [
+        (1.5, -2.25),
+        (0.1, 0.2),
+        (0.0, -0.0),
+        (f64::INFINITY, 1.0),
+        (f64::INFINITY, f64::INFINITY),
+        (f64::NAN, 1.0),
+        (1.0, 0.0),
+        (-1.0, 0.0),
+        (f64::from_bits(1), 2.0),
+        (f64::MAX, -f64::MAX),
+        (f64::MIN_POSITIVE, 3.0),
+    ];
+    let single_cases: [(f32, f32); 9] = [
+        (1.5, 0.25),
+        (0.1, 0.2),
+        (4.0, -0.0),
+        (f32::INFINITY, 1.0),
+        (f32::INFINITY, f32::INFINITY),
+        (f32::NAN, 1.0),
+        (1.0, 0.0),
+        (-9.0, 2.0),
+        (f32::from_bits(1), 2.0),
+    ];
+    for (a, c) in double_cases {
+        for (x, y) in single_cases {
+            h.state.d[0] = a;
+            h.state.d[1] = c;
+            h.state.f[0] = x;
+            h.state.f[1] = y;
+            h.run(0x500);
+            assert_f64("fadd", h.state.d[4], a + c);
+            assert_f64("fsub", h.state.d[5], a - c);
+            assert_f64("fmul", h.state.d[6], a * c);
+            assert_f64("fdiv", h.state.d[7], a / c);
+            assert_f32("fsqrt f32", h.state.f[2], x.sqrt());
+            assert_f32("fadd f32", h.state.f[3], x + y);
+            assert_f32("fmin f32", h.state.f[4], x.min(y));
+            assert_f32("fmax f32", h.state.f[5], x.max(y));
+            assert_f32("fdiv f32", h.state.f[6], x / y);
+            let want = if x > y { x } else { y };
+            assert_f32("select f32", h.state.f[7], want);
+        }
+    }
+}
+
+#[test]
+fn floating_point_conversions_and_rounding_match_rust() {
+    let steps = [(0x600, emit_fp_convert as EmitFn, true)];
+    let mut h = Harness::new(&steps);
+    let doubles = [
+        0.0,
+        -0.0,
+        0.5,
+        -0.5,
+        1.5,
+        -1.5,
+        2.5,
+        -2.5,
+        0.49999999999999994,
+        -0.49999999999999994,
+        0.7,
+        -0.7,
+        4503599627370495.5,
+        4503599627370496.0,
+        4503599627370497.0,
+        -4503599627370495.5,
+        2147483647.0,
+        2147483647.5,
+        2147483648.0,
+        -2147483648.0,
+        -2147483648.5,
+        -2147483649.0,
+        1e300,
+        -1e300,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NAN,
+        f64::from_bits(1),
+        f64::MIN_POSITIVE,
+        f64::from(f32::MAX),
+        0.1,
+        1e39,
+        4.0,
+        f64::MAX,
+    ];
+    let singles = [
+        0.0f32,
+        -0.0,
+        0.5,
+        -0.5,
+        2.5,
+        -2.5,
+        0.7,
+        -0.7,
+        1.0,
+        -1e-300, // zero in f32
+        2147483520.0,
+        2147483648.0,
+        -2147483648.0,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        f32::NAN,
+        f32::from_bits(1),
+        f32::MIN_POSITIVE,
+        f32::MAX,
+    ];
+    for a in doubles {
+        for x in singles {
+            h.state.d[0] = a;
+            h.state.f[0] = x;
+            h.state.i[2] = 0;
+            h.run(0x600);
+            assert_f64("fsqrt f64", h.state.d[4], a.sqrt());
+            assert_f32("fconvert f64->f32", h.state.f[1], a as f32);
+            assert_f64("fconvert f32->f64", h.state.d[5], x as f64);
+            assert_f64("fround", h.state.d[6], a.round());
+            assert_eq!(h.state.i[0], a as i32, "ftosintsat f64 {a:?}");
+            assert_eq!(h.state.i[1], x as i32, "ftosintsat f32 {x:?}");
+        }
+    }
+    let from_cases = [
+        0i32,
+        1,
+        -1,
+        12345,
+        -12345,
+        16777217,
+        -16777217,
+        i32::MAX,
+        i32::MIN,
+    ];
+    for from in from_cases {
+        h.state.i[2] = from;
+        h.run(0x600);
+        assert_f32("ffromsint f32", h.state.f[2], from as f32);
+        assert_f64("ffromsint f64", h.state.d[7], from as f64);
+    }
+    for bits in [
+        0u32,
+        0x3F80_0000,
+        0xBF80_0000,
+        0x7FC0_0000,
+        0x0000_0001,
+        0xFFFF_FFFF,
+    ] {
+        h.state.i[3] = bits as i32;
+        h.run(0x600);
+        assert_eq!(h.state.i[4] as u32, bits, "bitcast round trip {bits:#010x}");
+    }
+}
+
+#[test]
+fn floating_point_fused_multiply_add_matches_rust() {
+    let steps = [(0x700, emit_fp_fma as EmitFn, true)];
+    let mut h = Harness::new(&steps);
+    let cases = [
+        (1.0000000000000002, 1.0000000000000002, -1.0),
+        (1.0 + f64::EPSILON, 1.0, -1.0),
+        (0.1, 0.2, -0.03),
+        (1.0 + 2f64.powi(-30), 1.0 + 2f64.powi(-30), 1.0),
+        (1e150, 1e150, -1e300),
+        (f64::INFINITY, 0.0, 1.0),
+        (1.0, 2.0, f64::INFINITY),
+        (0.0, -0.0, 0.0),
+        (f64::NAN, 2.0, 3.0),
+    ];
+    for (a, x, c) in cases {
+        h.state.d[0] = a;
+        h.state.d[1] = x;
+        h.state.d[2] = c;
+        h.run(0x700);
+        assert_f64("fma", h.state.d[4], a.mul_add(x, c));
+        assert_f64("fms", h.state.d[5], a.mul_add(x, -c));
+    }
+}
+
+#[test]
+fn floating_point_comparisons_match_rust() {
+    let steps = [(0x800, emit_fp_compare as EmitFn, true)];
+    let mut h = Harness::new(&steps);
+    let pairs: [(f64, f64); 10] = [
+        (1.0, 2.0),
+        (2.0, 1.0),
+        (1.0, 1.0),
+        (-0.0, 0.0),
+        (f64::INFINITY, f64::MAX),
+        (f64::NEG_INFINITY, f64::MIN),
+        (f64::NAN, 1.0),
+        (1.0, f64::NAN),
+        (f64::NAN, f64::NAN),
+        (f64::from_bits(1), 0.0),
+    ];
+    for (a, c) in pairs {
+        h.state.d[0] = a;
+        h.state.d[1] = c;
+        h.state.d[2] = 111.0;
+        h.state.d[3] = 222.0;
+        h.run(0x800);
+        let want = (a == c) as i32
+            | ((a < c) as i32) << 1
+            | ((a <= c) as i32) << 2
+            | ((a > c) as i32) << 3
+            | ((a >= c) as i32) << 4
+            | ((a.is_nan() || c.is_nan()) as i32) << 5;
+        assert_eq!(h.state.i[0], want, "fcmp {a:?} vs {c:?}");
+        let pick = if a.is_nan() { 111.0 } else { 222.0 };
+        assert_f64("select f64", h.state.d[4], pick);
+
+        let x = a as f32;
+        let y = c as f32;
+        h.state.f[0] = x;
+        h.state.f[1] = y;
+        h.run(0x800);
+        let want = (x == y) as i32
+            | ((x < y) as i32) << 1
+            | ((x <= y) as i32) << 2
+            | ((x > y) as i32) << 3
+            | ((x >= y) as i32) << 4
+            | ((x.is_nan() || y.is_nan()) as i32) << 5;
+        assert_eq!(h.state.i[1], want, "fcmp f32 {x:?} vs {y:?}");
+    }
+}
+
+#[test]
+fn vector_ops_shuffle_extract_and_select_match_rust() {
+    let steps = [
+        (0x900, emit_vector_ops as EmitFn, true),
+        (0x901, emit_vector_ops_extra as EmitFn, true),
+    ];
+    let mut h = Harness::new(&steps);
+    let a = [1.5f32, 4.0, 0.0, 16.0];
+    let c = [2.5f32, -1.0, 4.0, 0.5];
+    h.state.v[0..4].copy_from_slice(&a);
+    h.state.v[4..8].copy_from_slice(&c);
+    h.state.f[0] = 1.0;
+    h.state.f[1] = 2.0;
+    h.run(0x900);
+
+    let sum: [f32; 4] = core::array::from_fn(|i| a[i] + c[i]);
+    let prod: [f32; 4] = core::array::from_fn(|i| a[i] * c[i]);
+    let quot: [f32; 4] = core::array::from_fn(|i| a[i] / c[i]);
+    let reversed = expected_shuffle(a, c, MASK_REVERSE);
+    let pairs = expected_shuffle(a, c, 0x44);
+    let outputs: [(&str, [f32; 4]); 6] = [
+        ("fadd", sum),
+        ("fmul", prod),
+        ("fdiv", quot),
+        ("shuffle reverse", reversed),
+        ("shuffle pairs", pairs),
+        ("select", sum),
+    ];
+    for (k, (label, want)) in outputs.into_iter().enumerate() {
+        let base = 8 + 4 * k;
+        for lane in 0..4 {
+            assert_f32(
+                &format!("{label} lane {lane}"),
+                h.state.v[base + lane],
+                want[lane],
+            );
+        }
+    }
+    for lane in 0..4 {
+        assert_f32(
+            &format!("extract_lane {lane}"),
+            h.state.f[2 + lane],
+            reversed[lane],
+        );
+    }
+
+    // Second block: max/min, a lane splat through shuffle, vector square roots.
+    h.run(0x901);
+    let maximum: [f32; 4] = core::array::from_fn(|i| a[i].max(c[i]));
+    let minimum: [f32; 4] = core::array::from_fn(|i| a[i].min(c[i]));
+    let roots: [f32; 4] = core::array::from_fn(|i| a[i].sqrt());
+    let extra: [(&str, [f32; 4]); 4] = [
+        ("fmax", maximum),
+        ("fmin", minimum),
+        ("splat", [1.0; 4]),
+        ("sqrt", roots),
+    ];
+    for (k, (label, want)) in extra.into_iter().enumerate() {
+        let base = 8 + 4 * k;
+        for lane in 0..4 {
+            assert_f32(
+                &format!("{label} lane {lane}"),
+                h.state.v[base + lane],
+                want[lane],
+            );
+        }
+    }
+
+    // Condition false: the same select picks the product instead.
+    h.state.f[0] = 2.0;
+    h.state.f[1] = 1.0;
+    h.run(0x900);
+    for lane in 0..4 {
+        assert_f32(
+            &format!("select false lane {lane}"),
+            h.state.v[28 + lane],
+            prod[lane],
+        );
+    }
 }

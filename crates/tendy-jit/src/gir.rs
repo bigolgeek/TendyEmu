@@ -163,6 +163,9 @@ pub enum Opcode {
     Fconvert,
     FtoSintSat,
     FfromSint,
+    /// Round an `F64` to an integral `F64`, ties away from zero (the
+    /// interpreter's `f64::round`, used by `fctiw`).
+    Fround,
     Bitcast,
 }
 
@@ -784,8 +787,9 @@ pub(crate) enum Op {
         flags: Value,
         which: FlagCondition,
     },
-    /// Floating-point and vector IR: accepted from the front ends so they
-    /// compile, but not lowered by this slice of the back end.
+    /// Floating-point and vector IR. `FloatUnary` carries the destination
+    /// type `ty` (which is also the operation's width, e.g. `Fsqrt` on `F32`
+    /// or `F64`); a `F32X4` value is four `f32` lanes, lane 0 first in memory.
     FloatUnary {
         dst: Value,
         op: Opcode,
@@ -1548,7 +1552,7 @@ impl FunctionBuilder {
         dst
     }
 
-    /// Floating-point unary/convert/bitcast: accepted, not lowered.
+    /// Floating-point unary, conversion, bitcast or rounding.
     pub fn float_unary(&mut self, op: Opcode, ty: Type, value: Value) -> Value {
         self.open();
         let dst = self.new_value(ty, None);
@@ -1561,7 +1565,8 @@ impl FunctionBuilder {
         dst
     }
 
-    /// Floating-point binary: accepted, not lowered.
+    /// Floating-point binary arithmetic on scalars (`F32`/`F64`) or packed
+    /// single lanes (`F32X4`).
     pub fn float_binary(&mut self, op: Opcode, a: Value, b: Value) -> Value {
         self.open();
         let ty = self.same_ty(a, b);
