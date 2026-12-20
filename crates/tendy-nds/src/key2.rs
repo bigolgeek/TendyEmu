@@ -13,9 +13,8 @@
 //! `C5h, 3Ah, 81h` for bytes 2-4 once the HIGH-Z slot has consumed one advance, which is the
 //! check in this module's tests.
 //!
-//! The stream is implemented and verified here, but it is not yet wired into the cartridge bus:
-//! the bus has no `910h`-byte dummy phase or command-response timing model to hang it on. See the
-//! M27 `ds-cart-crypto` report for that gap.
+//! The cartridge bus uses this stream in its KEY1/KEY2 command phases (`cart.rs`): the `910h`-byte
+//! dummy phase advances it, and command, data and reply bytes consume it as GBATEK describes.
 
 /// Seed value before any KEY2 mode command (GBATEK: `Seed0 = 58C56DE0E8h`).
 pub const SEED0_AFTER_RESET: u64 = 0x58_C56D_E0E8;
@@ -71,6 +70,12 @@ impl Key2 {
         self.y = (y_feedback + (self.y << 8)) & MASK39;
     }
 
+    /// The next stream byte without consuming it, used for `4llll`'s precomputed repeated byte.
+    pub fn peek_byte(&self, data: u8) -> u8 {
+        let mut next = self.clone();
+        next.next_byte(data)
+    }
+
     /// One KEY2-encrypted byte: advance the stream, then XOR the data with `x` and `y` low bytes.
     pub fn next_byte(&mut self, data: u8) -> u8 {
         self.advance();
@@ -106,6 +111,16 @@ mod tests {
         assert_eq!(key2.next_byte(0), 0xC5);
         assert_eq!(key2.next_byte(0), 0x3A);
         assert_eq!(key2.next_byte(0), 0x81);
+    }
+
+    #[test]
+    fn peek_byte_does_not_advance_the_stream() {
+        let mut stream = Key2::after_reset();
+        let peeked = stream.peek_byte(0);
+        let expected = stream.next_byte(0);
+        assert_eq!(peeked, expected);
+        let clone = stream.clone();
+        assert_eq!(stream.peek_byte(0), Key2::clone(&clone).next_byte(0));
     }
 
     #[test]

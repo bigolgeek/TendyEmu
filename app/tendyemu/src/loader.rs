@@ -155,11 +155,6 @@ const DS_BIOS9_SETTING: &str = "drop bios9.bin in the ds folder, or set [ds] bio
 const DS_KEY1_FILE: &str = "key1.bin";
 const DS_KEY1_SETTING: &str =
     "the NDS ARM7 BIOS KEY1 key table (0x1048 bytes) goes in the ds folder as key1.bin";
-/// One refusal for every encrypted-looking DS cartridge: boot is not supported yet even when the
-/// KEY1 table is present and valid.
-const ENCRYPTED_UNSUPPORTED: &str = "this DS cartridge looks encrypted (no encryObj marker); its KEY1 secure area can be decrypted, \
-     but encrypted retail cartridge boot is not supported yet until KEY2 and command-response \
-     encryption land";
 
 /// The whole line a 64DD disk open without its IPL ROM ends with (`01-addons.md` §4.2), which is
 /// why it carries its own `refused:` rather than a setting suffix.
@@ -1028,7 +1023,7 @@ fn nds(rom: Vec<u8>, sources: &Sources<'_>) -> Result<tendy_nds::Nds, String> {
         return nds_encrypted(rom, sources.paths);
     }
     if encrypted {
-        return Err(refused(ENCRYPTED_UNSUPPORTED.to_owned()));
+        return Err(refused(tendy_nds::key1::ENCRYPTED_DSI_MODE.to_owned()));
     }
     let paths = sources
         .paths
@@ -1124,15 +1119,20 @@ fn ds_size_error(path: &Path, why: tendy_nds::ds::FileError) -> String {
     }
 }
 
-/// An encrypted-looking DS cartridge in DS mode: validate the owner's `ds/key1.bin` when present
-/// (length and the secure area's `"encryObj"` check), then refuse the boot. Encrypted retail
-/// cartridge boot stays refused until KEY2 and command-response encryption are wired in. Plain
-/// cartridges never reach here, so a missing or bad key file cannot affect them.
+/// An encrypted-looking DS cartridge in DS mode: read and validate the owner's `ds/key1.bin`, then
+/// boot through [`tendy_nds::Nds::new_with_key1`], which decrypts the secure area and keeps the
+/// key installed on the cart for the KEY1/KEY2 command phases. A missing or bad key file is
+/// refused in one line; plain cartridges never reach here, so a missing key cannot affect them.
 fn nds_encrypted(
     rom: Vec<u8>,
     paths: Option<&crate::paths::Paths>,
 ) -> Result<tendy_nds::Nds, String> {
-    let missing = || refused(format!("{ENCRYPTED_UNSUPPORTED} — {DS_KEY1_SETTING}"));
+    let missing = || {
+        refused(format!(
+            "{} — {DS_KEY1_SETTING}",
+            tendy_nds::key1::ENCRYPTED_NEEDS_KEY
+        ))
+    };
     let Some(paths) = paths else {
         return Err(missing());
     };
@@ -1143,20 +1143,11 @@ fn nds_encrypted(
             "cannot use ds/{DS_KEY1_FILE}: {why} — {DS_KEY1_SETTING}"
         ))
     })?;
-    let idcode = rom
-        .get(0x0C..0x10)
-        .and_then(|bytes| bytes.try_into().ok())
-        .map(u32::from_le_bytes)
-        .ok_or_else(|| {
-            refused("the DS cartridge header is too short to identify its game code".to_owned())
-        })?;
-    let mut probe = rom;
-    key.decrypt_secure_area(idcode, &mut probe).map_err(|why| {
+    tendy_nds::Nds::new_with_key1(rom, Some(&key)).map_err(|why| {
         refused(format!(
             "cannot use ds/{DS_KEY1_FILE}: {why} — {DS_KEY1_SETTING}"
         ))
-    })?;
-    Err(refused(ENCRYPTED_UNSUPPORTED.to_owned()))
+    })
 }
 
 /// The Pokémon Mini's BIOS: the file the `[pm] bios` row names, or the bundled FreeBIOS. The
@@ -1951,10 +1942,6 @@ mod tests {
         assert!(why.contains("encrypted"), "{why}");
         assert!(why.contains("KEY1"), "{why}");
         assert!(
-            why.contains("not supported yet") && why.contains("KEY2"),
-            "{why}"
-        );
-        assert!(
             why.contains("ds folder") && why.contains("key1.bin"),
             "{why}"
         );
@@ -1967,7 +1954,7 @@ mod tests {
     }
 
     #[test]
-    fn an_encrypted_ds_cart_with_a_valid_key_is_refused_until_boot_is_supported() {
+    fn an_encrypted_ds_cart_with_a_valid_key_boots_with_decrypted_arm9() {
         let dir = scratch("ds-encrypted-key");
         let ds = dir.join("ds");
         std::fs::create_dir_all(&ds).expect("the ds folder is writable");
@@ -1975,7 +1962,7 @@ mod tests {
         let paths = crate::paths::Paths::new(dir.clone());
         let (entry, detected) =
             tendy_detect::open("game.nds", encrypted_nds_image()).expect("a DS cart");
-        let why = build_with(
+        let mut machine = build_with(
             &entry,
             &detected,
             Sources {
@@ -1983,21 +1970,21 @@ mod tests {
                 ..Sources::default()
             },
         )
-        .err()
-        .expect("encrypted retail cartridge boot is not supported yet");
-        assert!(why.starts_with("refused: "), "one refusal line: {why}");
-        assert!(
-            why.contains("looks encrypted (no encryObj marker)"),
-            "{why}"
+        .expect("encrypted synthetic cartridge boots with its owner key table")
+        .machine;
+        let nds = machine
+            .as_any_mut()
+            .downcast_mut::<tendy_nds::Nds>()
+            .expect("a DS machine");
+        assert_eq!(
+            &nds.bus().cart().image()[0x4000..0x4008],
+            &[0xFF, 0xDE, 0xFF, 0xE7, 0xFF, 0xDE, 0xFF, 0xE7],
+            "the cart image carries the decrypted destroyed secure-area ID"
         );
-        assert!(why.contains("KEY1 secure area can be decrypted"), "{why}");
-        assert!(
-            why.contains("encrypted retail cartridge boot is not supported yet"),
-            "{why}"
-        );
-        assert!(
-            why.contains("KEY2") && why.contains("command-response encryption"),
-            "{why}"
+        assert_eq!(
+            u32::from_le_bytes(nds.main_ram()[..4].try_into().unwrap()),
+            0xEAFF_FFFE,
+            "the decrypted ARM9 segment reaches main RAM"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

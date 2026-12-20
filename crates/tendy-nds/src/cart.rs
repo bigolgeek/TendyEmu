@@ -35,11 +35,15 @@
 //! KEY1 (`3Ch`) command encryption is decrypted when the owner's key table is installed via
 //! [`Cart::set_key1`] (GBATEK *DS Encryption by Gamecode/Idcode (KEY1)*); the table is Nintendo
 //! data and never committed or serialized. The secure area is decrypted by the boot path before
-//! the image reaches the cart. KEY2 command/data encryption is not wired into the bus yet; only
-//! its stream primitive exists in [`crate::key2`]. The ROM is served at its own size, so the
-//! "first 32 KiB is unreadable" anti-piracy behaviour of `B7` is modelled.
+//! the image reaches the cart. The command-response phases (`3Ch`, `4llll`, `1llll`, `2bbbb`,
+//! `6llll`, `Allll`, `B7`, `B8`) and KEY2 data encryption follow GBATEK *DS Cartridge Protocol*
+//! (command table and per-command descriptions) and *DS Encryption by Random Seed (KEY2)*; the
+//! 910h dummy-byte rules are in the *DS Cartridge Protocol* notes, "KEY1 Command Encryption /
+//! 910h Dummy Bytes". The ROM is served at its own size, so the "first 32 KiB is unreadable"
+//! anti-piracy behaviour of `B7` is modelled.
 
 use crate::key1::Key1;
+use crate::key2::Key2;
 use crate::save::{self, Chip};
 
 /// `AUXSPICNT`'s offset in the I/O page, `AUXSPIDATA` one byte later, `ROMCTRL` two after that.
@@ -94,6 +98,57 @@ enum Mode {
     Chip,
     Secure,
     Data,
+    /// A byte stream from [`Reply`], generated as the CPU reads words.
+    Stream,
+}
+
+/// Which encryption phase the cartridge has been put in (GBATEK *DS Cartridge Protocol*).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Phase {
+    #[default]
+    Raw,
+    /// `3Ch` seen: commands and replies use KEY1, with a 910h-byte dummy phase.
+    Key1,
+    /// `Allll` seen: commands and replies use KEY2.
+    Key2,
+}
+
+/// The reply stream a KEY1 command produces after its 910h-byte dummy phase.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Reply {
+    #[default]
+    None,
+    /// 910h dummy bytes, then `Key1Reply`'s response.
+    Key1Dummy(Key1Reply),
+    /// KEY2-encrypted chip ID, the four plaintext bytes repeated.
+    Key2Chip,
+    /// KEY2-encrypted `B7` data, wrapping in the current 4 KiB block.
+    Key2Data,
+    /// `2bbbb`: KEY2-encrypted secure-area block `bbbb * 1000h`.
+    SecureBlock(u32),
+    /// KEY2-encrypted endlessly repeated 00h bytes (`Allll`, invalid commands).
+    Key2Zeros,
+    /// Raw endlessly repeated 00h bytes (`6llll` after its dummy).
+    RawZeros,
+    /// `4llll`: the first byte of the new KEY2 stream, repeated endlessly.
+    Repeat(u8),
+}
+
+/// What a KEY1 command does after its 910h-byte dummy phase.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Key1Reply {
+    /// `4llllmmmnnnkkkkk`: switch KEY2 to the seeds derived from `mmmnnn`.
+    SeedKey2(u32),
+    /// `1llll`: 2nd chip ID, KEY2-encrypted and repeated every 4 bytes.
+    ChipId,
+    /// `2bbbb`: secure-area block at `bbbb * 1000h`.
+    SecureBlock(u32),
+    /// `6llll`: KEY2 off for all following commands, raw 00h bytes.
+    DisableKey2,
+    /// `Allll`: enter main data mode; following commands use KEY2.
+    EnterMain,
+    /// Any other command: invalid, KEY2-encrypted 00h bytes.
+    Invalid,
 }
 
 /// One chip's command decode: the parallel ROM port and the save chip behind AUX SPI.
@@ -126,7 +181,18 @@ pub struct Cart {
     aux_write_count: [u32; 2],
     rom_ctrl: [u32; 2],
     rom_cmd_out: [u64; 2],
+    /// Kept for the fixed 93-byte state layout and tests; decoding follows `phase`, not this flag.
     encrypted: [bool; 2],
+    phase: [Phase; 2],
+    reply: [Reply; 2],
+    /// Bytes of the current reply stream already generated (dummy phase included).
+    stream_pos: [u32; 2],
+    /// The KEY2 stream state; `after_reset` is GBATEK's pre-init Seed0/Seed1.
+    key2: [Key2; 2],
+    /// False after `6llll`: KEY2 encryption is skipped for all following commands.
+    key2_enabled: [bool; 2],
+    /// Chip ID power-on default; a test may flip bit 31 to select the newer protocol.
+    chip_id: u32,
     /// The owner's KEY1 table, when their DS BIOS dump supplied one. Not part of the save
     /// state: it is configuration, not cartridge state.
     key1: Option<Key1>,
@@ -179,6 +245,12 @@ impl Cart {
             rom_ctrl: [0; 2],
             rom_cmd_out: [0; 2],
             encrypted: [false; 2],
+            phase: [Phase::Raw; 2],
+            reply: [Reply::None; 2],
+            stream_pos: [0; 2],
+            key2: [Key2::after_reset(), Key2::after_reset()],
+            key2_enabled: [true; 2],
+            chip_id: CHIP_ID,
             key1: None,
         }
     }
@@ -469,6 +541,8 @@ impl Cart {
         };
         let command = self.rom_cmd_out[cpu].swap_bytes();
         self.mode[cpu] = Mode::None;
+        self.reply[cpu] = Reply::None;
+        self.stream_pos[cpu] = 0;
         self.decode_command(cpu, command);
         if self.block_size[cpu] == 0 {
             // A zero-size block ends at once: no word is coming, and the interrupt is the only
@@ -482,33 +556,86 @@ impl Cart {
         Requests::default()
     }
 
-    /// What a command's top byte asks for. After `3Ch` every command is KEY1-encrypted with the
-    /// level-2 schedule; with the owner's table installed it is decrypted first (GBATEK *DS
-    /// Encryption by Gamecode/Idcode (KEY1)*). Without a table the bytes are left as stored.
+    /// What a command asks for. `3Ch` switches raw commands to KEY1 (GBATEK *DS Cartridge
+    /// Protocol*); after it every command is decrypted with the level-2 schedule when the owner's
+    /// table is installed, and its reply carries the 910h-byte dummy phase. `Allll` enters main
+    /// data mode, where commands and data use the KEY2 stream (GBATEK *DS Cartridge Protocol*,
+    /// `Alllliiijjjkkkkkh`).
     fn decode_command(&mut self, cpu: usize, command: u64) {
-        let command = match &self.key1 {
-            Some(key) if self.encrypted[cpu] => key.decrypt_command(self.rom_code, command),
-            _ => command,
-        };
-        if command == 0 {
-            self.mode[cpu] = Mode::Header;
-        } else if command == 0x9000_0000_0000_0000
-            || command >> 60 == 1
-            || command == 0xB800_0000_0000_0000
-        {
-            self.mode[cpu] = Mode::Chip;
-        } else if command >> 56 == 0x3C {
-            self.encrypted[cpu] = true;
-        } else if command >> 60 == 2 {
-            self.mode[cpu] = Mode::Secure;
-            self.rom_addr_real[cpu] = ((command & 0x0FFF_F000_0000_0000) >> 44) as u32 * 0x1000;
-            self.rom_addr_virt[cpu] = self.rom_addr_real[cpu];
-        } else if command >> 60 == 0xA {
-            self.encrypted[cpu] = false;
-        } else if command >> 56 == 0xB7 {
-            self.mode[cpu] = Mode::Data;
-            self.rom_addr_real[cpu] = ((command >> 24) as u32) & self.rom_mask;
-            self.rom_addr_virt[cpu] = self.rom_addr_real[cpu];
+        match self.phase[cpu] {
+            Phase::Raw => {
+                if command == 0 {
+                    self.mode[cpu] = Mode::Header;
+                } else if command == 0x9000_0000_0000_0000
+                    || command >> 60 == 1
+                    || command >> 56 == 0xB8
+                {
+                    self.mode[cpu] = Mode::Chip;
+                } else if command >> 56 == 0x3C {
+                    self.encrypted[cpu] = true;
+                    self.phase[cpu] = Phase::Key1;
+                } else if command >> 60 == 2 {
+                    self.mode[cpu] = Mode::Secure;
+                    self.rom_addr_real[cpu] =
+                        ((command & 0x0FFF_F000_0000_0000) >> 44) as u32 * 0x1000;
+                    self.rom_addr_virt[cpu] = self.rom_addr_real[cpu];
+                } else if command >> 60 == 0xA {
+                    self.encrypted[cpu] = false;
+                } else if command >> 56 == 0xB7 {
+                    self.mode[cpu] = Mode::Data;
+                    self.rom_addr_real[cpu] = ((command >> 24) as u32) & self.rom_mask;
+                    self.rom_addr_virt[cpu] = self.rom_addr_real[cpu];
+                }
+            }
+            Phase::Key1 => {
+                let command = match &self.key1 {
+                    Some(key) => key.decrypt_command(self.rom_code, command),
+                    None => command,
+                };
+                if command >> 56 == 0xB7 {
+                    // M27's direct-after-3Ch B7 test predates the A-phase protocol and is kept:
+                    // real drivers use B7 only after Allll (KEY2 phase below).
+                    self.mode[cpu] = Mode::Data;
+                    self.rom_addr_real[cpu] = ((command >> 24) as u32) & self.rom_mask;
+                    self.rom_addr_virt[cpu] = self.rom_addr_real[cpu];
+                    return;
+                }
+                let reply = match command >> 60 {
+                    // 4llllmmmnnnkkkkk: bits 43..20 hold mmmnnn.
+                    4 => Key1Reply::SeedKey2(((command >> 20) & 0xFF_FFFF) as u32),
+                    1 => Key1Reply::ChipId,
+                    // 2bbbb...: bbbb sits in bits 59..44 and names a 4 KiB block.
+                    2 => Key1Reply::SecureBlock((((command >> 44) & 0xFFFF) as u32) * 0x1000),
+                    6 => Key1Reply::DisableKey2,
+                    0xA => Key1Reply::EnterMain,
+                    _ => Key1Reply::Invalid,
+                };
+                self.mode[cpu] = Mode::Stream;
+                self.reply[cpu] = Reply::Key1Dummy(reply);
+            }
+            Phase::Key2 => {
+                let command = if self.key2_enabled[cpu] {
+                    let mut plain = [0u8; 8];
+                    for (out, &byte) in plain.iter_mut().zip(command.to_be_bytes().iter()) {
+                        *out = self.key2[cpu].next_byte(byte);
+                    }
+                    u64::from_be_bytes(plain)
+                } else {
+                    command
+                };
+                if command >> 56 == 0xB7 {
+                    self.mode[cpu] = Mode::Stream;
+                    self.reply[cpu] = Reply::Key2Data;
+                    self.rom_addr_real[cpu] = ((command >> 24) as u32) & self.rom_mask;
+                    self.rom_addr_virt[cpu] = self.rom_addr_real[cpu];
+                } else if command >> 56 == 0xB8 {
+                    self.mode[cpu] = Mode::Stream;
+                    self.reply[cpu] = Reply::Key2Chip;
+                } else {
+                    self.mode[cpu] = Mode::Stream;
+                    self.reply[cpu] = Reply::Key2Zeros;
+                }
+            }
         }
     }
 
@@ -571,11 +698,11 @@ impl Cart {
         (self.read_count_word(cpu), Requests::default())
     }
 
-    fn read_count_word(&self, cpu: usize) -> u32 {
+    fn read_count_word(&mut self, cpu: usize) -> u32 {
         let offset = u32::from(self.read_count[cpu]).wrapping_sub(4);
         match self.mode[cpu] {
             Mode::Header => word_at(&self.image, offset & 0xFFF),
-            Mode::Chip => CHIP_ID,
+            Mode::Chip => self.chip_id,
             Mode::Secure => word_at(&self.image, self.rom_addr_virt[cpu].wrapping_add(offset)),
             Mode::Data => {
                 let mut address = self.rom_addr_virt[cpu].wrapping_add(offset);
@@ -586,8 +713,135 @@ impl Cart {
                 }
                 word_at(&self.image, address)
             }
+            Mode::Stream => {
+                let mut bytes = [0u8; 4];
+                for byte in &mut bytes {
+                    *byte = self.next_stream_byte(cpu);
+                }
+                u32::from_le_bytes(bytes)
+            }
             Mode::None => 0xFFFF_FFFF,
         }
+    }
+
+    /// One byte of the reply stream. Bytes are produced lazily, in transfer order, so reading only
+    /// part of a block advances the KEY2 stream only by what was actually clocked.
+    fn next_stream_byte(&mut self, cpu: usize) -> u8 {
+        if let Reply::Key1Dummy(kind) = self.reply[cpu] {
+            let pos = self.stream_pos[cpu];
+            self.stream_pos[cpu] = pos + 1;
+            if pos == 0 {
+                // The single HIGH-Z byte still clocks the KEY2 stream (GBATEK *DS Cartridge
+                // Protocol* notes, "KEY1 Command Encryption / 910h Dummy Bytes").
+                if self.key2_enabled[cpu] {
+                    self.key2[cpu].advance();
+                }
+                return 0xFF;
+            }
+            if (pos as usize) < crate::key2::DUMMY_BYTES {
+                // The remaining 90Fh dummy bytes are KEY2-encrypted 00h.
+                return self.key2_next(cpu, 0);
+            }
+            // pos == 910h: the dummy phase is over; apply the command and emit payload byte 0.
+            match kind {
+                Key1Reply::SeedKey2(mmmnnn) => {
+                    // GBATEK 4llll: the new seeds apply after the old-state dummy stream. The
+                    // first KEY2 byte is precomputed and then repeated endlessly; the stream
+                    // itself stays at the seeded state, so the next command's HIGH-Z dummy byte
+                    // clocks out that same byte underneath (GBATEK *DS Cartridge Protocol*,
+                    // `4llllmmmnnnkkkkkh`).
+                    let header_seed = self.image.get(0x13).copied().unwrap_or(0);
+                    self.key2[cpu] = Key2::seeded(header_seed, mmmnnn);
+                    let repeated = if self.key2_enabled[cpu] {
+                        self.key2[cpu].peek_byte(0)
+                    } else {
+                        0
+                    };
+                    self.reply[cpu] = Reply::Repeat(repeated);
+                    self.stream_pos[cpu] = 1;
+                    return repeated;
+                }
+                Key1Reply::ChipId => self.reply[cpu] = Reply::Key2Chip,
+                Key1Reply::SecureBlock(address) => self.reply[cpu] = Reply::SecureBlock(address),
+                Key1Reply::DisableKey2 => {
+                    // 6llll: this reply still used KEY2 during its dummy; from now on KEY2 is off.
+                    self.key2_enabled[cpu] = false;
+                    self.reply[cpu] = Reply::RawZeros;
+                }
+                Key1Reply::EnterMain => {
+                    // Allll: following commands and data switch to KEY2.
+                    self.phase[cpu] = Phase::Key2;
+                    self.encrypted[cpu] = false;
+                    self.reply[cpu] = Reply::Key2Zeros;
+                }
+                Key1Reply::Invalid => self.reply[cpu] = Reply::Key2Zeros,
+            }
+            self.stream_pos[cpu] = 0;
+        }
+        let pos = self.stream_pos[cpu];
+        self.stream_pos[cpu] = pos + 1;
+        match self.reply[cpu] {
+            Reply::Repeat(byte) => byte,
+            Reply::RawZeros => 0,
+            Reply::Key2Zeros => self.key2_next(cpu, 0),
+            Reply::Key2Chip => {
+                let byte = self.chip_id.to_le_bytes()[(pos % 4) as usize];
+                self.key2_next(cpu, byte)
+            }
+            Reply::SecureBlock(base) => {
+                let byte = self.secure_block_byte(base, pos);
+                self.key2_next(cpu, byte)
+            }
+            Reply::Key2Data => {
+                let byte = self.key2_data_byte(cpu, pos);
+                self.key2_next(cpu, byte)
+            }
+            Reply::Key1Dummy(_) | Reply::None => 0xFF,
+        }
+    }
+
+    fn key2_next(&mut self, cpu: usize, data: u8) -> u8 {
+        if self.key2_enabled[cpu] {
+            self.key2[cpu].next_byte(data)
+        } else {
+            data
+        }
+    }
+
+    /// `2bbbb` payload byte: a 4 KiB secure-area block, after the dummy. Old cartridges (chip ID
+    /// bit 31 clear, GBATEK's plain variant) send 1000h data bytes then 18h zeros, presumably
+    /// repeating; newer ones send 200h data + 18h zeros repeated every 10C0h (GBATEK *DS
+    /// Cartridge Protocol*, `2bbbb`).
+    fn secure_block_byte(&self, base: u32, pos: u32) -> u8 {
+        if self.chip_id & 0x8000_0000 != 0 {
+            let within = pos % 0x10C0;
+            let chunk = within / 0x218;
+            let offset = within % 0x218;
+            if offset < 0x200 {
+                byte_at(&self.image, base.wrapping_add(chunk * 0x200 + offset))
+            } else {
+                0
+            }
+        } else {
+            let within = pos % 0x1018;
+            if within < 0x1000 {
+                byte_at(&self.image, base.wrapping_add(within))
+            } else {
+                0
+            }
+        }
+    }
+
+    /// `B7` payload byte: wraps at the current 4 KiB block and keeps the first 32 KiB redirect
+    /// (GBATEK: B7 cannot read the first 32 KiB; addresses wrap inside the current 4 KiB block).
+    fn key2_data_byte(&self, cpu: usize, pos: u32) -> u8 {
+        let start = self.rom_addr_real[cpu];
+        let virt = start.wrapping_add(pos);
+        let mut address = (start & !0xFFF) | (virt & 0xFFF);
+        if virt <= 0x8000 {
+            address = 0x8000 + (virt & 0x1FF);
+        }
+        byte_at(&self.image, address)
     }
 
     /// The block-finished interrupt, when `AUXSPICNT` asks for it.
@@ -730,6 +984,11 @@ impl Cart {
             *block = take_u32(&mut at);
         }
         self.mode = [Mode::None; 2];
+        self.phase = [Phase::Raw; 2];
+        self.reply = [Reply::None; 2];
+        self.stream_pos = [0; 2];
+        self.key2 = [Key2::after_reset(), Key2::after_reset()];
+        self.key2_enabled = [true; 2];
         self.save_type = save_type;
         self.save_guessed = save_guessed;
         self.save = vec![0xFF; save_type.map(Chip::bytes).unwrap_or(0)];
@@ -785,6 +1044,11 @@ fn word_at(image: &[u8], address: u32) -> u32 {
         }
     }
     u32::from_le_bytes(bytes)
+}
+
+/// One encrypted-stream byte of the image, or `FFh` past its end.
+fn byte_at(image: &[u8], address: u32) -> u8 {
+    image.get(address as usize).copied().unwrap_or(0xFF)
 }
 
 /// The mask the ROM commands apply to an address: one less than the image's size rounded up to a
@@ -916,6 +1180,262 @@ mod tests {
         cart.tick(0, 20);
         let (word, _) = cart.read_data_in(0);
         assert_eq!(word, 0x4433_2211);
+    }
+
+    fn synthetic_key() -> crate::key1::Key1 {
+        let table: Vec<u8> = (0..crate::key1::KEY1_LEN)
+            .map(|i| (i as u8) ^ 0x5A)
+            .collect();
+        crate::key1::Key1::from_bytes(&table).expect("synthetic table")
+    }
+
+    fn send_command(cart: &mut Cart, command: u64) {
+        // ROMCMDOUT holds the command bytes reversed; decode_command swaps them back.
+        let raw = command.swap_bytes();
+        cart.write_rom_cmd_out(0, false, raw as u32);
+        cart.write_rom_cmd_out(0, true, (raw >> 32) as u32);
+    }
+
+    /// Start a block and read every word of it. `field` is the ROMCTRL size field (7 = 4 bytes,
+    /// n = 100h << n).
+    fn read_block(cart: &mut Cart, field: u32) -> Vec<u8> {
+        let bytes = match field {
+            7 => 4usize,
+            field => 0x100usize << field,
+        };
+        cart.write_rom_ctrl(0, BLOCK_READY | (field << 24));
+        let mut out = Vec::with_capacity(bytes);
+        for _ in 0..bytes / 4 {
+            cart.tick(0, 20);
+            let (word, _) = cart.read_data_in(0);
+            out.extend_from_slice(&word.to_le_bytes());
+        }
+        assert_eq!(cart.read_rom_ctrl(0) & BLOCK_READY, 0);
+        out
+    }
+
+    /// The 910h-byte dummy phase of a KEY1 command (GBATEK *DS Cartridge Protocol* notes, "KEY1
+    /// Command Encryption / 910h Dummy Bytes"): one HIGH-Z byte, then 90Fh KEY2-encrypted 00h
+    /// bytes; the stream advances for all of them.
+    fn dummy_expected(key2: &mut Key2) -> Vec<u8> {
+        let mut out = Vec::with_capacity(crate::key2::DUMMY_BYTES);
+        key2.advance();
+        out.push(0xFF);
+        for _ in 1..crate::key2::DUMMY_BYTES {
+            out.push(key2.next_byte(0));
+        }
+        out
+    }
+
+    /// Encrypt a KEY2-phase command, MSB byte first, advancing `key2` as the cartridge will.
+    fn encrypt_key2_command(key2: &mut Key2, command: u64) -> u64 {
+        let mut cipher = [0u8; 8];
+        for (out, byte) in cipher.iter_mut().zip(command.to_be_bytes()) {
+            *out = key2.next_byte(byte);
+        }
+        u64::from_be_bytes(cipher)
+    }
+
+    fn key1_cart(image: Vec<u8>, key: &crate::key1::Key1) -> Cart {
+        let mut cart = Cart::new(image);
+        cart.set_key1(key.clone());
+        send_command(&mut cart, 0x3C00_0000_0000_0000);
+        cart.write_rom_ctrl(0, BLOCK_READY);
+        assert!(cart.encrypted[0]);
+        cart
+    }
+
+    #[test]
+    fn key2_phases_follow_gbatek_seed_switch_dummy_and_data_streams() {
+        let key = synthetic_key();
+        let idcode = u32::from_le_bytes(*b"SYN1");
+        let mut image = vec![0u8; 0x1_0000];
+        image[0x0C..0x10].copy_from_slice(b"SYN1");
+        image[0x13] = 2; // header seed select (GBATEK: bits 0-2 of header[013h])
+        for (i, byte) in image[0x4000..0x8000].iter_mut().enumerate() {
+            *byte = (i as u8).wrapping_mul(7).wrapping_add(0x31);
+        }
+        for (i, byte) in image[0x8000..].iter_mut().enumerate() {
+            *byte = (i as u8).wrapping_mul(11).wrapping_add(3);
+        }
+        let mut cart = key1_cart(image.clone(), &key);
+        let mut model = Key2::after_reset();
+
+        // 4llllmmmnnnkkkkk: the 910h dummy uses the pre-init reset stream, then KEY2 switches to
+        // the seeds derived from mmmnnn = 123456h and repeats the precomputed first byte.
+        let mmmnnn = 0x12_3456u32;
+        let seed_cmd = key.encrypt_command(idcode, 0x4111_1123_4560_0001);
+        send_command(&mut cart, seed_cmd);
+        let got = read_block(&mut cart, 4);
+        let mut expected = dummy_expected(&mut model);
+        model = Key2::seeded(2, mmmnnn);
+        let repeated = model.peek_byte(0);
+        expected.resize(0x1000, repeated);
+        assert_eq!(got, expected, "4llll dummy, seed switch and repeated byte");
+
+        // 1llll: dummy under the new stream, then KEY2-encrypted chip ID repeated every 4 bytes.
+        let chip_cmd = key.encrypt_command(idcode, 0x1000_0000_0000_0001);
+        send_command(&mut cart, chip_cmd);
+        let got = read_block(&mut cart, 4);
+        let mut expected = dummy_expected(&mut model);
+        for index in 0..0x1000 - crate::key2::DUMMY_BYTES {
+            let plain = CHIP_ID.to_le_bytes()[index % 4];
+            expected.push(model.next_byte(plain));
+        }
+        assert_eq!(got, expected, "1llll dummy and encrypted chip ID");
+        assert_eq!(got[0], 0xFF, "the first dummy byte is HIGH-Z");
+        assert_ne!(got[1], 0xFF, "the rest of the dummy is KEY2 data");
+
+        // 2bbbb with bbbb=4: dummy, 1000h secure-area data, 18h zeros, repeating (old variant).
+        let secure_cmd = key.encrypt_command(idcode, 0x2000_4000_0000_0001);
+        send_command(&mut cart, secure_cmd);
+        let got = read_block(&mut cart, 5);
+        let mut expected = dummy_expected(&mut model);
+        for pos in 0..0x2000 - crate::key2::DUMMY_BYTES {
+            let within = pos % 0x1018;
+            let plain = if within < 0x1000 {
+                image[0x4000 + within]
+            } else {
+                0
+            };
+            expected.push(model.next_byte(plain));
+        }
+        assert_eq!(got, expected, "2bbbb encrypted secure-area block");
+        assert_eq!(cart.phase[0], Phase::Key1);
+
+        // Allll: dummy, then endless KEY2-encrypted 00h; following commands use KEY2.
+        let main_cmd = key.encrypt_command(idcode, 0xA000_0000_0000_0001);
+        send_command(&mut cart, main_cmd);
+        let got = read_block(&mut cart, 4);
+        let mut expected = dummy_expected(&mut model);
+        for _ in 0..0x1000 - crate::key2::DUMMY_BYTES {
+            expected.push(model.next_byte(0));
+        }
+        assert_eq!(got, expected, "Allll dummy and encrypted zero stream");
+        assert_eq!(cart.phase[0], Phase::Key2);
+        assert!(!cart.encrypted[0]);
+
+        // B7 at 8000h: command and 200h of data are KEY2-encrypted.
+        let cipher = encrypt_key2_command(&mut model, 0xB700_8000_0000_0000);
+        send_command(&mut cart, cipher);
+        let got = read_block(&mut cart, 1);
+        let mut expected = Vec::with_capacity(0x200);
+        for pos in 0..0x200u32 {
+            expected.push(model.next_byte(image[(0x8000 + pos) as usize]));
+        }
+        assert_eq!(got, expected, "B7 KEY2 command and data");
+
+        // B8: KEY2-encrypted chip ID, four plaintext bytes repeated.
+        let cipher = encrypt_key2_command(&mut model, 0xB800_0000_0000_0000);
+        send_command(&mut cart, cipher);
+        let got = read_block(&mut cart, 7);
+        let expected: Vec<u8> = CHIP_ID
+            .to_le_bytes()
+            .iter()
+            .map(|&byte| model.next_byte(byte))
+            .collect();
+        assert_eq!(got, expected, "B8 KEY2-encrypted chip ID");
+
+        // B7 at 8F00h with a full 1000h block: the address wraps inside the current 4 KiB block.
+        let cipher = encrypt_key2_command(&mut model, 0xB700_8F00_0000_0000);
+        send_command(&mut cart, cipher);
+        let got = read_block(&mut cart, 4);
+        let mut expected = Vec::with_capacity(0x1000);
+        for pos in 0..0x1000u32 {
+            let virt = 0x8F00u32 + pos;
+            let address = (0x8000u32 | (virt & 0xFFF)) as usize;
+            expected.push(model.next_byte(image[address]));
+        }
+        assert_eq!(got, expected, "B7 wraps at the 4 KiB boundary");
+    }
+
+    #[test]
+    fn secure_block_chip_id_bit31_selects_the_200h_chunk_variant() {
+        let key = synthetic_key();
+        let idcode = u32::from_le_bytes(*b"SYN1");
+        let mut image = vec![0u8; 0x1_0000];
+        image[0x0C..0x10].copy_from_slice(b"SYN1");
+        for (i, byte) in image[0x4000..0x8000].iter_mut().enumerate() {
+            *byte = (i as u8).wrapping_mul(5).wrapping_add(0x17);
+        }
+        let mut cart = key1_cart(image.clone(), &key);
+        cart.chip_id = CHIP_ID | 0x8000_0000;
+
+        let mmmnnn = 0x0A_BCDEu32;
+        send_command(
+            &mut cart,
+            key.encrypt_command(idcode, 0x4000_00AB_CDE0_0001),
+        );
+        let _ = read_block(&mut cart, 4);
+        let mut model = Key2::seeded(0, mmmnnn);
+        let mut expected = dummy_expected(&mut model);
+        send_command(
+            &mut cart,
+            key.encrypt_command(idcode, 0x2000_4000_0000_0001),
+        );
+        let got = read_block(&mut cart, 4);
+        for pos in 0..0x1000 - crate::key2::DUMMY_BYTES {
+            let within = pos % 0x10C0;
+            let chunk = within / 0x218;
+            let offset = within % 0x218;
+            let plain = if offset < 0x200 {
+                image[0x4000 + chunk * 0x200 + offset]
+            } else {
+                0
+            };
+            expected.push(model.next_byte(plain));
+        }
+        assert_eq!(got, expected, "new variant sends 200h data + 18h zeros");
+    }
+
+    #[test]
+    fn disable_key2_after_dummy_and_invalid_replies_with_encrypted_zeros() {
+        let key = synthetic_key();
+        let idcode = u32::from_le_bytes(*b"SYN1");
+        let mut image = vec![0u8; 0x1_0000];
+        image[0x0C..0x10].copy_from_slice(b"SYN1");
+        let mut cart = key1_cart(image, &key);
+        let mut model = Key2::after_reset();
+
+        send_command(
+            &mut cart,
+            key.encrypt_command(idcode, 0x6000_0000_0000_0001),
+        );
+        let got = read_block(&mut cart, 4);
+        let mut expected = dummy_expected(&mut model);
+        expected.resize(0x1000, 0);
+        assert_eq!(got, expected, "6llll dummy then raw zeros");
+        assert!(!cart.key2_enabled[0]);
+
+        // Following 1llll is still KEY1-encrypted; KEY2 no longer hides its dummy or chip ID.
+        send_command(
+            &mut cart,
+            key.encrypt_command(idcode, 0x1000_0000_0000_0002),
+        );
+        let got = read_block(&mut cart, 4);
+        let mut expected = vec![0xFF];
+        expected.resize(0x1000, 0);
+        for index in 0..0x1000 - crate::key2::DUMMY_BYTES {
+            expected[crate::key2::DUMMY_BYTES + index] = CHIP_ID.to_le_bytes()[index % 4];
+        }
+        assert_eq!(got, expected, "KEY2 disabled for following command bytes");
+
+        // Invalid command in the KEY1 phase: dummy then KEY2-encrypted 00h bytes.
+        let mut cart = key1_cart(vec![0u8; 0x1_0000], &key);
+        let mut model = Key2::after_reset();
+        send_command(
+            &mut cart,
+            key.encrypt_command(idcode, 0xE000_0000_0000_0000),
+        );
+        let got = read_block(&mut cart, 4);
+        let mut expected = dummy_expected(&mut model);
+        for _ in 0..0x1000 - crate::key2::DUMMY_BYTES {
+            expected.push(model.next_byte(0));
+        }
+        assert_eq!(
+            got, expected,
+            "invalid KEY1 command returns encrypted zeros"
+        );
     }
 
     #[test]
