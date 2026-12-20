@@ -122,8 +122,13 @@ impl IosDevice for HostBackedFile {
             IOCTL_GET_FILE_STATS => {
                 let size = self.file.metadata().map(|m| m.len()).unwrap_or(0) as u32;
                 let pos = self.file.stream_position().unwrap_or(0) as u32;
+                // TendyEmu spike edit: an output pointer whose position field wraps past
+                // 32 bits is rejected before any write.
+                let Some(pos_ptr) = out_ptr.checked_add(4) else {
+                    return IPC_EINVAL;
+                };
                 ctx.mmio.phys_write_u32(out_ptr, size);
-                ctx.mmio.phys_write_u32(out_ptr + 4, pos);
+                ctx.mmio.phys_write_u32(pos_ptr, pos);
                 0
             }
             _ => {
@@ -147,4 +152,31 @@ impl IosDevice for HostBackedFile {
 pub(super) fn nand_to_host(host_root: &Path, nand_path: &str) -> PathBuf {
     let trimmed = nand_path.trim_start_matches('/');
     host_root.join(trimmed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::super::device::fresh_test_wii;
+    use super::*;
+
+    /// Sentinel written over low RAM so any aliased access is visible.
+    const LOW_SENTINEL: u8 = 0xA5;
+
+    #[test]
+    fn guest_pointer_wrap_host_file_stats_out_ptr_is_rejected() {
+        let mut wii = fresh_test_wii();
+        wii.mmio.ram[..64].fill(LOW_SENTINEL);
+        // The crate manifest is a host file that exists under the manifest root.
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let mut file =
+            HostBackedFile::try_open(&root, "/Cargo.toml", 0).expect("crate manifest opens");
+        let out_ptr = 0xFFFF_FFFC;
+        let rc = {
+            let (_starlet, mut ctx) = wii.create_device_context();
+            file.ioctl(&mut ctx, IOCTL_GET_FILE_STATS, 0, 0, out_ptr, 8)
+        };
+
+        assert_eq!(rc, IPC_EINVAL);
+        assert!(wii.mmio.ram[..64].iter().all(|&b| b == LOW_SENTINEL));
+    }
 }

@@ -124,8 +124,13 @@ impl IosDevice for SysConf {
         _out_len: u32,
     ) -> i32 {
         if cmd == IOCTL_GET_FILE_STATS {
+            // TendyEmu spike edit: an output pointer whose position field wraps past 32 bits
+            // is rejected before any write.
+            let Some(pos_ptr) = out_ptr.checked_add(4) else {
+                return IPC_EINVAL;
+            };
             ctx.mmio.phys_write_u32(out_ptr, self.blob.len() as u32);
-            ctx.mmio.phys_write_u32(out_ptr + 4, self.pos as u32);
+            ctx.mmio.phys_write_u32(pos_ptr, self.pos as u32);
             return 0;
         }
 
@@ -280,4 +285,31 @@ fn build_bt_dinf() -> Vec<u8> {
     slot[6..6 + super::usb::WIIMOTE_NAME.len()].copy_from_slice(super::usb::WIIMOTE_NAME);
 
     data
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::device::fresh_test_wii;
+    use super::*;
+
+    /// Sentinel written over low RAM so any aliased access is visible.
+    const LOW_SENTINEL: u8 = 0xA5;
+
+    #[test]
+    fn guest_pointer_wrap_sysconf_stats_out_ptr_is_rejected() {
+        let mut wii = fresh_test_wii();
+        wii.mmio.ram[..64].fill(LOW_SENTINEL);
+        let mut sysconf = SysConf {
+            blob: vec![0u8; SYSCONF_SIZE],
+            pos: 0,
+        };
+        let out_ptr = 0xFFFF_FFFC;
+        let rc = {
+            let (_starlet, mut ctx) = wii.create_device_context();
+            sysconf.ioctl(&mut ctx, IOCTL_GET_FILE_STATS, 0, 0, out_ptr, 8)
+        };
+
+        assert_eq!(rc, IPC_EINVAL);
+        assert!(wii.mmio.ram[..64].iter().all(|&b| b == LOW_SENTINEL));
+    }
 }

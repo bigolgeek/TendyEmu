@@ -50,8 +50,13 @@ pub struct DiskInterface {
     partition_offset: Option<u64>,
 }
 
-pub(crate) fn partition_offset<const SYSTEM: SystemId>(mmio: &Mmio<SYSTEM>, in_ptr: u32) -> u64 {
-    u64::from(mmio.phys_read_u32(in_ptr + 4)) << 2
+pub(crate) fn partition_offset<const SYSTEM: SystemId>(
+    mmio: &Mmio<SYSTEM>,
+    in_ptr: u32,
+) -> Option<u64> {
+    // TendyEmu spike edit: a guest pointer that wraps past 32 bits has no word at +4.
+    let addr = in_ptr.checked_add(4)?;
+    Some(u64::from(mmio.phys_read_u32(addr)) << 2)
 }
 
 impl DiskInterface {
@@ -227,7 +232,11 @@ impl DiskInterface {
             return DI_RET_BAD_ALIGNMENT;
         }
 
-        let partition_offset = self::partition_offset(ctx.mmio, in_ptr);
+        // TendyEmu spike edit: an input pointer whose partition-offset word wraps past 32 bits
+        // is rejected like the other malformed ioctlv inputs.
+        let Some(partition_offset) = self::partition_offset(ctx.mmio, in_ptr) else {
+            return DI_RET_SECURITY_ERROR;
+        };
         let Some(dvd) = ctx.di.dvd.as_ref() else {
             self.last_error = DI_ERROR_LBA_OUT_OF_RANGE;
             return DI_RET_ERROR;
@@ -654,3 +663,41 @@ const UNENCRYPTED_RANGES: [UnencryptedRange; 3] = [
         end: 0x1_FB50_0020,
     },
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::super::device::fresh_test_wii;
+    use super::*;
+
+    /// Sentinel written over low RAM so any aliased access is visible.
+    const LOW_SENTINEL: u8 = 0xA5;
+
+    #[test]
+    fn guest_pointer_wrap_dvd_open_partition_input_ptr_is_rejected() {
+        let mut wii = fresh_test_wii();
+        wii.mmio.ram[..64].fill(LOW_SENTINEL);
+        // Vector 0 (input) sits on the last aligned word; its partition-offset field
+        // at +4 would wrap past 32 bits. Vectors 3 and 4 are aligned as required.
+        let vectors: [(u32, u32); 5] = [
+            (0xFFFF_FFFC, 0x20),
+            (0, 0),
+            (0, 0),
+            (0x4000, 0),
+            (0x5000, 4),
+        ];
+        for (i, (data, len)) in vectors.into_iter().enumerate() {
+            let off = 0x200 + i * 8;
+            wii.mmio.ram[off..off + 4].copy_from_slice(&data.to_be_bytes());
+            wii.mmio.ram[off + 4..off + 8].copy_from_slice(&len.to_be_bytes());
+        }
+
+        let mut di = DiskInterface::new();
+        let rc = {
+            let (_starlet, mut ctx) = wii.create_device_context();
+            di.ioctlv(&mut ctx, IOCTL_DVD_LOW_OPEN_PARTITION, 3, 2, 0x200)
+        };
+
+        assert_eq!(rc, DI_RET_SECURITY_ERROR);
+        assert!(wii.mmio.ram[..64].iter().all(|&b| b == LOW_SENTINEL));
+    }
+}

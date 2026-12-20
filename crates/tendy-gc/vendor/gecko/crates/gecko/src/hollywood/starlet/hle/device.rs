@@ -23,13 +23,30 @@ pub struct DeviceContext<'a> {
 /// Guest address of ioctlv vector `idx`.
 #[inline(always)]
 pub(crate) fn vec_data<const SYS: SystemId>(mmio: &Mmio<SYS>, vec_ptr: u32, idx: u32) -> u32 {
-    mmio.phys_read_u32(vec_ptr + idx * 8)
+    // TendyEmu spike edit: a vector-table address that wraps past 32 bits is unmapped, so the
+    // entry reads as the unmapped pointer 0xFFFF_FFFF instead of aliasing low memory.
+    match idx
+        .checked_mul(8)
+        .and_then(|offset| vec_ptr.checked_add(offset))
+    {
+        Some(addr) => mmio.phys_read_u32(addr),
+        None => u32::MAX,
+    }
 }
 
 /// Length of ioctlv vector `idx`.
 #[inline(always)]
 pub(crate) fn vec_len<const SYS: SystemId>(mmio: &Mmio<SYS>, vec_ptr: u32, idx: u32) -> u32 {
-    mmio.phys_read_u32(vec_ptr + idx * 8 + 4)
+    // TendyEmu spike edit: a wrapped vector address is unmapped, so its length reads zero and
+    // the caller's size checks fail instead of aliasing low memory.
+    match idx
+        .checked_mul(8)
+        .and_then(|offset| offset.checked_add(4))
+        .and_then(|offset| vec_ptr.checked_add(offset))
+    {
+        Some(addr) => mmio.phys_read_u32(addr),
+        None => 0,
+    }
 }
 
 /// Whether the ioctlv vectors have exactly the lengths in `lens`.
@@ -160,4 +177,38 @@ pub trait IosDevice: Send {
     }
 
     fn tick_input_report(&mut self) {}
+}
+
+/// Fresh Wii system for HLE device tests: `with_scheduler` skips `Starlet::initialize`,
+/// so no host filesystem tree is created.
+#[cfg(test)]
+pub(super) fn fresh_test_wii() -> crate::Wii {
+    crate::system::System::with_scheduler(0x8000_0000, crate::scheduler::Scheduler::new_wii())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Sentinel written over low RAM so any aliased access is visible.
+    const LOW_SENTINEL: u8 = 0xA5;
+
+    #[test]
+    fn guest_pointer_wrap_ioctlv_vector_lookup_reads_unmapped() {
+        let mut wii = fresh_test_wii();
+        wii.mmio.ram[..64].fill(LOW_SENTINEL);
+        wii.mmio.ram[0x100..0x104].copy_from_slice(&0x1234_5678u32.to_be_bytes());
+        wii.mmio.ram[0x104..0x108].copy_from_slice(&0x40u32.to_be_bytes());
+
+        let mmio = &wii.mmio;
+        assert_eq!(vec_data(mmio, 0x100, 0), 0x1234_5678);
+        assert_eq!(vec_len(mmio, 0x100, 0), 0x40);
+
+        // Vector 1 of a table at 0xFFFF_FFF8 would sit at 0x1_0000_0000.
+        assert_eq!(vec_data(mmio, 0xFFFF_FFF8, 1), u32::MAX);
+        assert_eq!(vec_len(mmio, 0xFFFF_FFF8, 1), 0);
+        // Vector 0's length word at 0xFFFF_FFFC + 4 wraps too.
+        assert_eq!(vec_len(mmio, 0xFFFF_FFFC, 0), 0);
+        assert!(wii.mmio.ram[..64].iter().all(|&b| b == LOW_SENTINEL));
+    }
 }
