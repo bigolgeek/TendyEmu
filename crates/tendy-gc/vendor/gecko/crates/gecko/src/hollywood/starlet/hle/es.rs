@@ -298,3 +298,70 @@ impl TitleKind {
         }
     }
 }
+
+// TendyEmu spike edit: RAM-end straddle coverage for the ES device (#269).
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hollywood::starlet::hle::DeviceContext;
+    use crate::mmio::Mmio;
+    use crate::system::SystemId;
+    use crate::test_support::{SyntheticDisc, assert_ram_intact, fresh_wii, seed_ram};
+    use std::sync::atomic::Ordering;
+
+    const VEC_TABLE: u32 = 0x1000;
+    const VEC_DATA: u32 = 0x1040;
+
+    fn vec_entry<const SYSTEM: SystemId>(mmio: &mut Mmio<SYSTEM>, idx: u32, addr: u32, len: u32) {
+        mmio.phys_write_u32(VEC_TABLE + idx * 8, addr);
+        mmio.phys_write_u32(VEC_TABLE + idx * 8 + 4, len);
+    }
+
+    #[test]
+    fn es_ioctlv_output_buffers_at_ram_end_are_bounded() {
+        let mut wii = fresh_wii();
+        let tail = seed_ram(&mut wii.mmio);
+        let (disc, reads) = SyntheticDisc::new();
+        wii.di.dvd = Some(Box::new(disc));
+
+        let mut es = ETicketServices;
+        let mut ctx = DeviceContext {
+            mmio: &mut wii.mmio,
+            scheduler: &mut wii.scheduler,
+            di: &mut wii.di,
+            sd_card: &mut wii.sd_card,
+            pi: &mut wii.pi,
+            device_path: "/dev/es".to_owned(),
+            reload_ios: None,
+        };
+        const TITLE_ID: u64 = 0x0000_0001_0000_0004;
+
+        // GetTicketViews: the 0xD8-byte ticket view buffer crosses RAM end; the copy
+        // is skipped instead of indexing an empty slice.
+        ctx.mmio.phys_write_u64(VEC_DATA, TITLE_ID);
+        ctx.mmio.phys_write_u32(VEC_DATA + 8, 1);
+        vec_entry(ctx.mmio, 0, VEC_DATA, 8);
+        vec_entry(ctx.mmio, 1, VEC_DATA + 8, 4);
+        vec_entry(ctx.mmio, 2, 0x017F_FFF0, 0xD8);
+        assert_eq!(
+            es.ioctlv(&mut ctx, IOCTL_GET_TICKET_VIEWS, 2, 1, VEC_TABLE),
+            0
+        );
+        assert_ram_intact(&*ctx.mmio, &tail);
+
+        // GetDataDir: the 30-byte path into a straddling buffer writes nothing.
+        ctx.mmio.phys_write_u64(VEC_DATA, TITLE_ID);
+        vec_entry(ctx.mmio, 0, VEC_DATA, 8);
+        vec_entry(ctx.mmio, 1, 0x017F_FFF0, 0x40);
+        assert_eq!(es.ioctlv(&mut ctx, IOCTL_GET_DATA_DIR, 1, 1, VEC_TABLE), 0);
+        assert_ram_intact(&*ctx.mmio, &tail);
+
+        // GetTmd: the TMD body read into a straddling buffer never reaches the image.
+        ctx.mmio.phys_write_u32(VEC_DATA, 0x20); // requested_size == out vector length
+        vec_entry(ctx.mmio, 0, VEC_DATA, 4);
+        vec_entry(ctx.mmio, 1, 0x017F_FFF0, 0x20);
+        assert_eq!(es.ioctlv(&mut ctx, IOCTL_DI_GET_TMD, 1, 1, VEC_TABLE), 0);
+        assert_eq!(reads.load(Ordering::SeqCst), 0);
+        assert_ram_intact(&*ctx.mmio, &tail);
+    }
+}

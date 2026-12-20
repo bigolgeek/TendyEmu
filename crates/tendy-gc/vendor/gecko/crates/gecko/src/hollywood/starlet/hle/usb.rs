@@ -357,3 +357,41 @@ fn push_capped(queue: &mut VecDeque<Vec<u8>>, frame: Vec<u8>) {
 
     queue.push_back(frame);
 }
+
+// TendyEmu spike edit: RAM-end straddle coverage for the USB Bluetooth device (#269).
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{assert_ram_intact, fresh_gamecube, seed_ram};
+
+    #[test]
+    fn bluetooth_reply_buffers_at_ram_end_are_dropped() {
+        let mut sys = fresh_gamecube();
+        let tail = seed_ram(&mut sys.mmio);
+        let mut bt = Bluetooth::new(WIIMOTE_ADDR, SensorBarPosition::Below);
+
+        // vec[0] = endpoint byte, vec[1] = length pointer, vec[2] = reply buffer.
+        const VEC: u32 = 0x1000;
+        sys.mmio.phys_write_u32(VEC, 0x1040);
+        sys.mmio.phys_write_u32(VEC + 4, 1);
+        sys.mmio.phys_write_u32(VEC + 8, 0x1044);
+        sys.mmio.phys_write_u32(VEC + 12, 2);
+        sys.mmio.phys_write_u32(VEC + 20, 8);
+
+        // Bulk IN: 8-byte ACL reply whose buffer starts 6 bytes before RAM end.
+        sys.mmio.phys_write_u8(0x1040, EP_BULK_IN);
+        sys.mmio.phys_write_u16(0x1044, 8);
+        sys.mmio.phys_write_u32(VEC + 16, 0x017F_FFFA);
+        bt.pending_acl
+            .push_back(vec![0xA1, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08]);
+        assert_eq!(bt.transfer(&mut sys.mmio, USB_BULK, VEC), Some(8));
+        assert_ram_intact(&sys.mmio, &tail);
+
+        // Interrupt IN: 4-byte HCI event whose buffer starts 2 bytes before RAM end.
+        sys.mmio.phys_write_u8(0x1040, EP_INT_IN);
+        sys.mmio.phys_write_u32(VEC + 16, 0x017F_FFFE);
+        bt.pending_hci.push_back(vec![0x0E, 0x01, 0x02, 0x03]);
+        assert_eq!(bt.transfer(&mut sys.mmio, USB_INTR, VEC), Some(4));
+        assert_ram_intact(&sys.mmio, &tail);
+    }
+}

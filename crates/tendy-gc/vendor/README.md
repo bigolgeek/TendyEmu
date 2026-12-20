@@ -162,6 +162,15 @@ Each change carries a `TendyEmu spike edit:` comment at the site.
     transfers instead of panicking or indexing an empty slice. The mounted host `fs/` tree
     side effect of `Wii::new` is avoided in the unit test by building the `Wii` system with
     `System::with_scheduler`.
+20. `crates/gecko/src/test_support.rs` (new, `#[cfg(test)]` only) and `#[cfg(test)] mod tests` in
+    `dvd.rs`, `flipper/{ai,dsp}.rs`, `hollywood/starlet/hle/{di,es,fs,usb}.rs` and
+    `hollywood/starlet/lle/bus.rs` — per-caller RAM-end straddle tests (#269). Each caller's test
+    issues its request with a guest buffer crossing `RAM_END` (or, for the 0x20-aligned DMA
+    outputs, an unmapped buffer at the end of RAM, since an aligned 0x20-byte window cannot cross
+    it) and asserts the bounded behaviour: no panic, nothing written past the buffer end, low RAM
+    unwritten, the request clipped/dropped as documented. `test_support.rs` holds the shared
+    low-RAM sentinel and RAM-tail pattern, the `Wii`/`GameCube` builders and a synthetic
+    in-memory `image::Dvd` that counts image reads. Test-only additions; no behaviour change.
 
 ## Licence obligations
 

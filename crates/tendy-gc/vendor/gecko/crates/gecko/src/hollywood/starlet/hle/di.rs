@@ -654,3 +654,75 @@ const UNENCRYPTED_RANGES: [UnencryptedRange; 3] = [
         end: 0x1_FB50_0020,
     },
 ];
+
+// TendyEmu spike edit: RAM-end straddle coverage for the DI device callers (#269).
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{SyntheticDisc, assert_ram_intact, fresh_wii, seed_ram};
+    use std::sync::atomic::Ordering;
+
+    #[test]
+    fn ioctl_output_buffers_at_ram_end_are_bounded() {
+        let mut wii = fresh_wii();
+        let tail = seed_ram(&mut wii.mmio);
+        let (disc, reads) = SyntheticDisc::new();
+        wii.di.dvd = Some(Box::new(disc));
+
+        let mut disk = DiskInterface::new();
+        {
+            let mut ctx = DiscContext {
+                mmio: &mut wii.mmio,
+                di: &mut wii.di,
+            };
+
+            // Inquiry: the 0x20-byte response into unmapped RAM is dropped.
+            assert_eq!(
+                disk.handle_ioctl(&mut ctx, IOCTL_DVD_INQUIRY, 0, 0, 0x0180_0000, 0x20),
+                DI_RET_OK
+            );
+            // BCA: the 0x40-byte response resolves to an empty slice; no index panic.
+            assert_eq!(
+                disk.handle_ioctl(
+                    &mut ctx,
+                    IOCTL_DVD_LOW_READ_DISK_BCA,
+                    0,
+                    0,
+                    0x0180_0000,
+                    0x40
+                ),
+                DI_RET_OK
+            );
+            // ReadDiscId: an unmapped output buffer is not handed to the image.
+            assert_eq!(
+                disk.handle_ioctl(&mut ctx, IOCTL_DVD_READ_DISC_ID, 0, 0, 0x0180_0000, 0x20),
+                DI_RET_OK
+            );
+            // LowRead: a 0x20-byte output starting 16 bytes before RAM end straddles it.
+            ctx.mmio.phys_write_u32(0x1000, 0);
+            ctx.mmio.phys_write_u32(0x1004, 0x20);
+            ctx.mmio.phys_write_u32(0x1008, 0);
+            assert_eq!(
+                disk.handle_ioctl(&mut ctx, IOCTL_DVD_LOW_READ, 0x1000, 12, 0x017F_FFF0, 0x20),
+                DI_RET_OK
+            );
+            // LowUnencryptedRead: an aligned 0x20-byte output at RAM end resolves empty.
+            ctx.mmio.phys_write_u32(0x1020, 0);
+            ctx.mmio.phys_write_u32(0x1024, 0x20);
+            ctx.mmio.phys_write_u32(0x1028, 0);
+            assert_eq!(
+                disk.handle_ioctl(
+                    &mut ctx,
+                    IOCTL_DVD_LOW_UNENCRYPTED_READ,
+                    0x1020,
+                    12,
+                    0x0180_0000,
+                    0x20
+                ),
+                DI_RET_OK
+            );
+            assert_eq!(reads.load(Ordering::SeqCst), 0);
+        }
+        assert_ram_intact(&wii.mmio, &tail);
+    }
+}

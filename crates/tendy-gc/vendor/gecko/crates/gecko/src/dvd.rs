@@ -319,3 +319,47 @@ impl DvdInterface {
         Ok(())
     }
 }
+
+// TendyEmu spike edit: RAM-end straddle coverage for the DI command caller (#269).
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{SyntheticDisc, assert_ram_intact, fresh_gamecube, seed_ram};
+    use std::sync::atomic::Ordering;
+
+    #[test]
+    fn dvd_commands_with_ram_end_buffers_are_bounded() {
+        let mut sys = fresh_gamecube();
+        let tail = seed_ram(&mut sys.mmio);
+
+        // DriveInfo writes 0x20 bytes; at RAM_END - 0x10 the bounded write lands nothing.
+        sys.di.dma_address = regs::DiDmaAddressRegister::from_raw(0x017F_FFF0);
+        sys.di.cmdbuf0 = 0x1200_0000;
+        start_transfer(&mut sys);
+        assert_ram_intact(&sys.mmio, &tail);
+
+        // ReadDiskId / ReadSectorData with a straddling buffer never reach the image.
+        let (disc, reads) = SyntheticDisc::new();
+        sys.insert_dvd(Box::new(disc));
+        sys.di.dma_address = regs::DiDmaAddressRegister::from_raw(0x017F_FFF0);
+        sys.di.dma_length = regs::DiDmaLengthRegister::from_raw(0x20);
+
+        sys.di.cmdbuf0 = 0xA800_0040;
+        start_transfer(&mut sys);
+        assert_eq!(reads.load(Ordering::SeqCst), 0);
+        assert_ram_intact(&sys.mmio, &tail);
+
+        sys.di.cmdbuf0 = 0xA800_0000;
+        sys.di.cmdbuf1 = 0;
+        sys.di.cmdbuf2 = 0x20;
+        start_transfer(&mut sys);
+        assert_eq!(reads.load(Ordering::SeqCst), 0);
+        assert_ram_intact(&sys.mmio, &tail);
+
+        // A contained buffer at RAM_END - 0x20 still reaches the image.
+        sys.di.dma_address = regs::DiDmaAddressRegister::from_raw(0x017F_FFE0);
+        sys.di.cmdbuf0 = 0xA800_0040;
+        start_transfer(&mut sys);
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+    }
+}

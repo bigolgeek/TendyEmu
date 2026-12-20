@@ -734,3 +734,70 @@ fn read_guest_path(ctx: &DeviceContext<'_>, ptr: u32, len: usize) -> Option<Stri
     let end = bytes.iter().position(|&b| b == 0)?;
     Some(String::from_utf8_lossy(&bytes[..end]).into_owned())
 }
+
+// TendyEmu spike edit: RAM-end straddle coverage for the FS device (#269).
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{
+        TAIL_START, assert_low_ram_untouched, assert_ram_intact, fresh_wii, seed_ram,
+    };
+
+    #[test]
+    fn fs_ioctl_buffers_at_ram_end_are_bounded() {
+        let root = std::env::temp_dir().join(format!("gecko-fs-straddle-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("a"), [1u8]).unwrap();
+
+        let mut wii = fresh_wii();
+        let tail = seed_ram(&mut wii.mmio);
+        let mut fs = FileSystem::new(root.clone());
+        let mut ctx = DeviceContext {
+            mmio: &mut wii.mmio,
+            scheduler: &mut wii.scheduler,
+            di: &mut wii.di,
+            sd_card: &mut wii.sd_card,
+            pi: &mut wii.pi,
+            device_path: "/dev/fs".to_owned(),
+            reload_ios: None,
+        };
+
+        // ReadDir: the name output vector crosses RAM end, so no names are written
+        // while the returned count still lands in its in-RAM vector.
+        const VEC: u32 = 0x1000;
+        for (idx, (addr, len)) in [
+            (0x1040u32, 0x40u32),
+            (0x1080, 4),
+            (0x017F_FFF5, 13),
+            (0x1090, 4),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            ctx.mmio.phys_write_u32(VEC + idx as u32 * 8, addr);
+            ctx.mmio.phys_write_u32(VEC + idx as u32 * 8 + 4, len);
+        }
+        ctx.mmio.phys_write_u32(0x1040, 0x2F00_0000); // "/\0\0\0"
+        ctx.mmio.phys_write_u32(0x1080, 1); // max_count
+        assert_eq!(fs.ioctlv(&mut ctx, IOCTL_READ_DIR, 2, 2, VEC), 0);
+        assert_eq!(ctx.mmio.phys_read_u32(0x1090), 1);
+        assert_ram_intact(&*ctx.mmio, &tail);
+
+        // GetAttr: the 0x4A-byte output buffer crosses RAM end; the path at +6 is not
+        // copied, and only the in-RAM fixed fields (owner/group id) are written.
+        ctx.mmio.phys_write_u32(0x10A0, 0x2F61_0000); // "/a\0\0"
+        let out_ptr = 0x017F_FFD0u32;
+        assert_eq!(
+            fs.ioctl(&mut ctx, IOCTL_GET_ATTR, 0x10A0, 0x40, out_ptr, 0x4A),
+            0
+        );
+        let tail_now = &ctx.mmio.ram[TAIL_START..];
+        assert_eq!(&tail_now[..0x10], &tail[..0x10]);
+        assert_eq!(&tail_now[0x10..0x16], &[0u8; 6]);
+        assert_eq!(&tail_now[0x16..], &tail[0x16..]);
+        assert_low_ram_untouched(&*ctx.mmio);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

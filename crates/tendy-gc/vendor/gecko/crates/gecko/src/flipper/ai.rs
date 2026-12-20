@@ -202,3 +202,43 @@ pub fn refresh_interrupts<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>) {
         sys.pi.clear_interrupt(InterruptFlag::Ai);
     }
 }
+
+// TendyEmu spike edit: RAM-end straddle coverage for the audio DMA caller (#269).
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audio::AudioSink;
+    use crate::flipper::dsp::regs::AudioDmaControl;
+    use crate::test_support::{assert_ram_intact, fresh_gamecube, seed_ram};
+    use std::sync::{Arc, Mutex};
+
+    struct RecordingSink(Arc<Mutex<Vec<AidBlock>>>);
+
+    impl AudioSink for RecordingSink {
+        fn push_stereo_i16(&mut self, _left: i16, _right: i16) {}
+
+        fn push_stereo_block(&mut self, frames: &AidBlock) {
+            self.0.lock().unwrap().push(*frames);
+        }
+    }
+
+    #[test]
+    fn audio_dma_block_at_ram_end_is_zero_filled() {
+        let mut sys = fresh_gamecube();
+        let tail = seed_ram(&mut sys.mmio);
+        let blocks = Arc::new(Mutex::new(Vec::new()));
+        sys.audio_sink = Box::new(RecordingSink(Arc::clone(&blocks)));
+
+        sys.dsp.audio_dma_control = AudioDmaControl::from_raw(0).with_play(true).with_length(1);
+        sys.ai.audio_dma_remaining_blocks = 1;
+        // A 32-byte block starting 16 bytes before RAM end straddles it.
+        sys.ai.audio_dma_current_addr = 0x817F_FFF0;
+
+        audio_dma_block_handler(&mut sys);
+
+        let pushed = blocks.lock().unwrap().clone();
+        assert_eq!(pushed.len(), 1);
+        assert_eq!(pushed[0], [(0, 0); 8]);
+        assert_ram_intact(&sys.mmio, &tail);
+    }
+}

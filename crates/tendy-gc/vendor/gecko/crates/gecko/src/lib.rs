@@ -21,6 +21,9 @@ pub mod savestate;
 pub mod scheduler;
 pub mod sdcard;
 pub mod system;
+// TendyEmu spike edit: shared fixtures for the RAM-end straddle tests (#269).
+#[cfg(test)]
+pub(crate) mod test_support;
 #[cfg(all(target_family = "wasm", target_os = "unknown"))]
 pub use memfs as vfs;
 #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
