@@ -151,6 +151,90 @@ enum Key1Reply {
     Invalid,
 }
 
+impl Mode {
+    fn code(self) -> u8 {
+        match self {
+            Mode::None => 0,
+            Mode::Header => 1,
+            Mode::Chip => 2,
+            Mode::Secure => 3,
+            Mode::Data => 4,
+            Mode::Stream => 5,
+        }
+    }
+
+    fn from_code(code: u8) -> Option<Mode> {
+        Some(match code {
+            0 => Mode::None,
+            1 => Mode::Header,
+            2 => Mode::Chip,
+            3 => Mode::Secure,
+            4 => Mode::Data,
+            5 => Mode::Stream,
+            _ => return None,
+        })
+    }
+}
+
+impl Phase {
+    fn code(self) -> u8 {
+        match self {
+            Phase::Raw => 0,
+            Phase::Key1 => 1,
+            Phase::Key2 => 2,
+        }
+    }
+
+    fn from_code(code: u8) -> Option<Phase> {
+        Some(match code {
+            0 => Phase::Raw,
+            1 => Phase::Key1,
+            2 => Phase::Key2,
+            _ => return None,
+        })
+    }
+}
+
+impl Reply {
+    /// The state-block tag and 32-bit payload for this reply.
+    fn encode(self) -> (u8, u32) {
+        match self {
+            Reply::None => (0, 0),
+            Reply::Key1Dummy(Key1Reply::SeedKey2(seeds)) => (1, seeds),
+            Reply::Key1Dummy(Key1Reply::ChipId) => (2, 0),
+            Reply::Key1Dummy(Key1Reply::SecureBlock(base)) => (3, base),
+            Reply::Key1Dummy(Key1Reply::DisableKey2) => (4, 0),
+            Reply::Key1Dummy(Key1Reply::EnterMain) => (5, 0),
+            Reply::Key1Dummy(Key1Reply::Invalid) => (6, 0),
+            Reply::Key2Chip => (7, 0),
+            Reply::Key2Data => (8, 0),
+            Reply::Key2Zeros => (9, 0),
+            Reply::RawZeros => (10, 0),
+            Reply::Repeat(byte) => (11, u32::from(byte)),
+            Reply::SecureBlock(base) => (12, base),
+        }
+    }
+
+    fn decode(tag: u8, payload: u32) -> Option<Reply> {
+        Some(match tag {
+            0 => Reply::None,
+            1 => Reply::Key1Dummy(Key1Reply::SeedKey2(payload)),
+            2 => Reply::Key1Dummy(Key1Reply::ChipId),
+            3 => Reply::Key1Dummy(Key1Reply::SecureBlock(payload)),
+            4 => Reply::Key1Dummy(Key1Reply::DisableKey2),
+            5 => Reply::Key1Dummy(Key1Reply::EnterMain),
+            6 => Reply::Key1Dummy(Key1Reply::Invalid),
+            7 => Reply::Key2Chip,
+            8 => Reply::Key2Data,
+            9 => Reply::Key2Zeros,
+            10 => Reply::RawZeros,
+            11 => Reply::Repeat(u8::try_from(payload).ok()?),
+            12 => Reply::SecureBlock(payload),
+            _ => return None,
+        })
+    }
+}
+
 /// One chip's command decode: the parallel ROM port and the save chip behind AUX SPI.
 pub struct Cart {
     image: Vec<u8>,
@@ -856,9 +940,10 @@ impl Cart {
         }
     }
 
-    /// The bytes a state block keeps before the save body: the registers of both CPUs.
-    pub fn fixed_len() -> usize {
-        93
+    /// The bytes a state block keeps before the save body: the registers of both CPUs and the
+    /// command-response phase machine (149 bytes). The save body follows it.
+    pub const fn fixed_len() -> usize {
+        149
     }
 
     pub fn state(&self, out: &mut Vec<u8>) {
@@ -906,6 +991,20 @@ impl Cart {
         for block in &self.aux_write_count {
             out.extend_from_slice(&block.to_le_bytes());
         }
+        // The command-response phase machine, then the KEY2 stream; the KEY1 table is the owner's
+        // key material installed at boot and stays out of the state.
+        for cpu in 0..2 {
+            out.push(self.mode[cpu].code());
+            out.push(self.phase[cpu].code());
+            let (tag, payload) = self.reply[cpu].encode();
+            out.push(tag);
+            out.extend_from_slice(&payload.to_le_bytes());
+            out.extend_from_slice(&self.stream_pos[cpu].to_le_bytes());
+            let (x, y) = self.key2[cpu].registers();
+            out.extend_from_slice(&x.to_le_bytes());
+            out.extend_from_slice(&y.to_le_bytes());
+            out.push(u8::from(self.key2_enabled[cpu]));
+        }
     }
 
     /// Read a state block and the save body that follows it. `false` when a field is impossible.
@@ -926,10 +1025,18 @@ impl Cart {
             1 => true,
             _ => return false,
         };
+        if bytes.len() != fixed + save_type.map(Chip::bytes).unwrap_or(0) {
+            return false;
+        }
         let mut at = 2;
         let take_u32 = |at: &mut usize| {
             let value = u32::from_le_bytes(bytes[*at..*at + 4].try_into().unwrap());
             *at += 4;
+            value
+        };
+        let take_u16 = |at: &mut usize| {
+            let value = u16::from_le_bytes(bytes[*at..*at + 2].try_into().unwrap());
+            *at += 2;
             value
         };
         for block in &mut self.rom_ctrl {
@@ -945,10 +1052,10 @@ impl Cart {
             *block = take_u32(&mut at);
         }
         for block in &mut self.block_size {
-            *block = take_u32(&mut at) as u16;
+            *block = take_u16(&mut at);
         }
         for block in &mut self.read_count {
-            *block = take_u32(&mut at) as u16;
+            *block = take_u16(&mut at);
         }
         for block in &mut self.word_cycles {
             *block = take_u32(&mut at);
@@ -967,7 +1074,7 @@ impl Cart {
         self.flash_status = bytes[at];
         at += 1;
         for block in &mut self.aux_spi_cnt {
-            *block = take_u32(&mut at) as u16;
+            *block = take_u16(&mut at);
         }
         for byte in &mut self.aux_spi_data {
             *byte = bytes[at];
@@ -983,15 +1090,51 @@ impl Cart {
         for block in &mut self.aux_write_count {
             *block = take_u32(&mut at);
         }
-        self.mode = [Mode::None; 2];
-        self.phase = [Phase::Raw; 2];
-        self.reply = [Reply::None; 2];
-        self.stream_pos = [0; 2];
-        self.key2 = [Key2::after_reset(), Key2::after_reset()];
-        self.key2_enabled = [true; 2];
+        let mut mode = [Mode::None; 2];
+        let mut phase = [Phase::Raw; 2];
+        let mut reply = [Reply::None; 2];
+        let mut stream_pos = [0u32; 2];
+        let mut key2 = [Key2::after_reset(), Key2::after_reset()];
+        let mut key2_enabled = [true; 2];
+        for cpu in 0..2 {
+            let Some(m) = Mode::from_code(bytes[at]) else {
+                return false;
+            };
+            let Some(p) = Phase::from_code(bytes[at + 1]) else {
+                return false;
+            };
+            let payload = u32::from_le_bytes(bytes[at + 3..at + 7].try_into().unwrap());
+            let Some(r) = Reply::decode(bytes[at + 2], payload) else {
+                return false;
+            };
+            let pos = u32::from_le_bytes(bytes[at + 7..at + 11].try_into().unwrap());
+            let x = u64::from_le_bytes(bytes[at + 11..at + 19].try_into().unwrap());
+            let y = u64::from_le_bytes(bytes[at + 19..at + 27].try_into().unwrap());
+            let Some(k) = Key2::from_registers(x, y) else {
+                return false;
+            };
+            let enabled = match bytes[at + 27] {
+                0 => false,
+                1 => true,
+                _ => return false,
+            };
+            mode[cpu] = m;
+            phase[cpu] = p;
+            reply[cpu] = r;
+            stream_pos[cpu] = pos;
+            key2[cpu] = k;
+            key2_enabled[cpu] = enabled;
+            at += 28;
+        }
+        self.mode = mode;
+        self.phase = phase;
+        self.reply = reply;
+        self.stream_pos = stream_pos;
+        self.key2 = key2;
+        self.key2_enabled = key2_enabled;
         self.save_type = save_type;
         self.save_guessed = save_guessed;
-        self.save = vec![0xFF; save_type.map(Chip::bytes).unwrap_or(0)];
+        self.save = bytes[fixed..].to_vec();
         true
     }
 
@@ -1436,6 +1579,72 @@ mod tests {
             got, expected,
             "invalid KEY1 command returns encrypted zeros"
         );
+    }
+
+    #[test]
+    fn cart_state_carries_the_key2_phase_and_rejects_impossible_fields() {
+        let key = synthetic_key();
+        let idcode = u32::from_le_bytes(*b"SYN1");
+        let mut image = vec![0u8; 0x1_0000];
+        image[0x0C..0x10].copy_from_slice(b"SYN1");
+        image[0x13] = 2;
+        let mut cart = key1_cart(image.clone(), &key);
+        send_command(
+            &mut cart,
+            key.encrypt_command(idcode, 0x4111_1123_4560_0001),
+        );
+        let _ = read_block(&mut cart, 4);
+        send_command(
+            &mut cart,
+            key.encrypt_command(idcode, 0xA000_0000_0000_0001),
+        );
+        let _ = read_block(&mut cart, 4);
+        assert_eq!(cart.phase[0], Phase::Key2);
+
+        let mut bytes = Vec::new();
+        cart.state(&mut bytes);
+        assert_eq!(bytes.len(), Cart::fixed_len());
+
+        let mut fresh = Cart::new(image);
+        fresh.set_key1(key.clone());
+        assert!(fresh.load_state(&bytes));
+        assert_eq!(fresh.phase, cart.phase);
+        assert_eq!(fresh.key2, cart.key2);
+        assert_eq!(fresh.key2_enabled, cart.key2_enabled);
+
+        // Both carts answer the next KEY2 command with the same reply bytes.
+        let mut model = cart.key2[0].clone();
+        let cipher = encrypt_key2_command(&mut model, 0xB800_0000_0000_0000);
+        send_command(&mut cart, cipher);
+        let live = read_block(&mut cart, 7);
+        send_command(&mut fresh, cipher);
+        let loaded = read_block(&mut fresh, 7);
+        let expected: Vec<u8> = CHIP_ID
+            .to_le_bytes()
+            .iter()
+            .map(|&byte| model.next_byte(byte))
+            .collect();
+        assert_eq!(live, expected, "the live cart's B8 reply");
+        assert_eq!(
+            loaded, expected,
+            "next encrypted reply after a cart state round-trip"
+        );
+
+        // Impossible fields are refused: bad phase/reply tags, a bad enable byte, a 40-bit KEY2
+        // register, a short block and a stray trailing byte.
+        let base = Cart::fixed_len() - 56;
+        for (offset, value) in [(base + 1, 9u8), (base + 2, 13), (base + 27, 2)] {
+            let mut bad = bytes.clone();
+            bad[offset] = value;
+            assert!(!fresh.load_state(&bad), "offset {offset} = {value}");
+        }
+        let mut wide = bytes.clone();
+        wide[base + 11..base + 19].copy_from_slice(&(1u64 << 39).to_le_bytes());
+        assert!(!fresh.load_state(&wide), "a 40-bit KEY2 register");
+        assert!(!fresh.load_state(&bytes[..Cart::fixed_len() - 1]));
+        let mut long = bytes.clone();
+        long.push(0);
+        assert!(!fresh.load_state(&long));
     }
 
     #[test]
