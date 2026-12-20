@@ -140,7 +140,13 @@ pub enum Opcode {
     Isub,
     Iadc,
     Isbc,
+    /// Signed division. The front end must guard a non-zero divisor and the
+    /// overflow case (`INT_MIN / -1`): the back end emits a bare host `idiv`
+    /// that faults (`#DE`) instead of returning a `JitError`.
     Sdiv,
+    /// Unsigned division. The front end must guard a non-zero divisor: the
+    /// back end emits a bare host `div` that faults (`#DE`) instead of
+    /// returning a `JitError`.
     Udiv,
     Band,
     Bor,

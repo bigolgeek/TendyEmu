@@ -10,9 +10,10 @@
 //! to the caller as `Ok(Some(location))`.
 //!
 //! This slice does not translate guest addresses through a direct-mapped
-//! window (fastmem) and does not install a host fault handler: fastmem data
-//! memory is rejected at construction and [`Jit::handle_fault`] reports every
-//! fault as [`FaultResult::NotOurs`].
+//! window (fastmem) and does not install a host fault handler: a fastmem data
+//! memory description is accepted and every guest access is served through its
+//! slow-path callbacks (the behaviour of a fastmem miss), and
+//! [`Jit::handle_fault`] reports every fault as [`FaultResult::NotOurs`].
 
 use crate::gir::{
     CodeDependency, Effects, Frontend, Function, FunctionBuilder, GuestMem, HostFunctions,

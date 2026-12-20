@@ -1,8 +1,8 @@
 //! Clean-room x86-64 JIT back end for TendyEmu's GameCube core.
 //!
 //! The crate reproduces the API surface that the vendored gecko front ends call
-//! (`jit_gir`, `jit_rt` and the `jitastic` back end) from the behaviour spec
-//! (`_private/jobs/M27/gc-jit-spec/SPEC.md`) and the front ends' own call sites.
+//! (`jit_gir`, `jit_rt` and the `jitastic` back end) from the #259 clean-room
+//! behaviour spec and the front ends' own call sites.
 //! It contains no code from the third-party recompiler.
 //!
 //! - [`gir`]: guest state layout, host functions and the IR builder a front end

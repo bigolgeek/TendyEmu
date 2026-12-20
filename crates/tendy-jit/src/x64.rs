@@ -889,6 +889,8 @@ impl<'a> Lower<'a> {
                 self.asm.shift_cl(SHIFT_ROR, RAX, w64);
             }
             BinOp::DivUnsigned => {
+                // Bare `div`: faults with a host #DE on divisor 0 rather than
+                // returning a JitError, so the front end must guard it.
                 if !matches!(ty, Type::I32 | Type::I64) {
                     return Err(JitError::Unsupported("unsigned division on narrow types"));
                 }
@@ -896,6 +898,9 @@ impl<'a> Lower<'a> {
                 self.asm.unary(6, RCX, w64);
             }
             BinOp::DivSigned => {
+                // Bare `idiv`: faults with a host #DE on divisor 0 or
+                // INT_MIN / -1 rather than returning a JitError, so the front
+                // end must guard both.
                 if !matches!(ty, Type::I32 | Type::I64) {
                     return Err(JitError::Unsupported("signed division on narrow types"));
                 }
@@ -966,6 +971,11 @@ impl<'a> Lower<'a> {
         };
         match ty {
             Type::I32 => {
+                // Carry-in `c` must be a canonical Bool (0 or 1): `ternary_flags`
+                // enforces `bool_value(c)` in gir.rs. This lowering adds the
+                // whole 64-bit slot and the zero-extended carry to the signed
+                // sum, and the I64 path below ORs the two byte carries, so a
+                // carry with bit 31 set would corrupt overflow and carry.
                 // Unsigned sum in r10 (64-bit), signed sum in r8 (64-bit).
                 self.load(RAX, a);
                 self.load(RCX, b);
