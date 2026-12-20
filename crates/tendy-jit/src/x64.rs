@@ -1321,7 +1321,7 @@ impl<'a> Lower<'a> {
                 if ty != Type::I32 {
                     return Err(JitError::Unsupported("float to integer of non-I32 type"));
                 }
-                self.to_sint_sat(src, src_ty)?;
+                self.float_to_sint_sat(src, src_ty)?;
                 self.store(dst, RAX);
             }
             Opcode::FfromSint => {
@@ -1351,7 +1351,7 @@ impl<'a> Lower<'a> {
 
     /// Convert a float to `i32` with Rust's saturating cast semantics: truncate
     /// toward zero, clamp out-of-range values, NaN gives 0. Result in `eax`.
-    fn to_sint_sat(&mut self, src: Value, src_ty: Type) -> Result<(), JitError> {
+    fn float_to_sint_sat(&mut self, src: Value, src_ty: Type) -> Result<(), JitError> {
         let (prefix, hi_bits, lo_bits) = match src_ty {
             Type::F32 => (PFX_F3, 0x4F00_0000u64, 0xCF00_0000u64),
             Type::F64 => (PFX_F2, 0x41E0_0000_0000_0000u64, 0xC1E0_0000_0000_0000u64),
