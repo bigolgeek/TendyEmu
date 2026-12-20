@@ -317,6 +317,7 @@ impl DiskInterface {
         };
 
         let dst = ctx.mmio.phys_slice_mut(out_ptr, 0x20);
+        // TendyEmu spike edit: an unmapped or straddling guest buffer resolves to an empty slice.
         if dst.len() == 0x20 {
             dvd.read_raw_disc(0, dst);
         }

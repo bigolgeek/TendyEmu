@@ -34,6 +34,7 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         }
 
         self.write_u32(addr, (bits >> 32) as u32);
+        // TendyEmu spike edit: a low half that wraps past 32 bits is dropped, not EA 0.
         if let Some(lo) = addr.checked_add(4) {
             self.write_u32(lo, bits as u32);
         }

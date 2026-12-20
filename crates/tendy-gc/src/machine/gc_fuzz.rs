@@ -1396,8 +1396,9 @@ fn mem_straddle_program() -> Program {
     text.push(x_form(31, 0, 25, 30, 1014, false)); // dcbz 0(r25) -> 0x8180_0000 unmapped
     text.push(x_form(31, 0, 28, 30, 1014, false)); // dcbz 0(r28) -> MEM2 range unmapped on GC
     text.push(stb(7, 24, 15)); // 0x817F_FFFF: one byte in RAM
-    text.push(sth(9, 24, 15)); // last byte = 0x34
-    text.push(stb(7, 24, 15)); // back to 0xA5 for the read expectations
+    // Big-endian sth at 0x817F_FFFF: 0x12 lands at 0x817F_FFFF, 0x34 (out of range) is dropped.
+    text.push(sth(9, 24, 15));
+    text.push(stb(7, 24, 15)); // restore 0xA5 for the reads; the sth is straddle-store coverage only
     text.push(lbz(10, 24, 15));
     text.push(lhz(11, 24, 15));
     text.push(lwz(6, 24, 15));

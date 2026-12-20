@@ -505,10 +505,14 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
             Some((slice, offset))
                 if offset.checked_add(2).is_some_and(|end| end <= slice.len()) =>
             unsafe { read_be_u16_unchecked(slice.as_ptr().add(offset)) },
-            _ => u16::from_be_bytes([
-                self.read_byte_lane(addr),
-                addr.checked_add(1).map_or(0, |a| self.read_byte_lane(a)),
-            ]),
+            _ => {
+                // TendyEmu spike edit: a lane past the 32-bit physical address
+                // space is unmapped (read zero), never RAM offset 0.
+                u16::from_be_bytes([
+                    self.read_byte_lane(addr),
+                    addr.checked_add(1).map_or(0, |a| self.read_byte_lane(a)),
+                ])
+            }
         };
         tracing::trace!(
             phys_addr = format!("{:08X}", addr),
@@ -547,6 +551,7 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
     #[inline(always)]
     pub fn phys_read_u64(&self, addr: u32) -> u64 {
         let high = (self.phys_read_u32(addr) as u64) << 32;
+        // TendyEmu spike edit: a low half that wraps past 32 bits is unmapped, not EA 0.
         let low = addr
             .checked_add(4)
             .map_or(0, |a| self.phys_read_u32(a) as u64);
@@ -556,6 +561,7 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
     #[inline(always)]
     pub fn phys_write_u64(&mut self, addr: u32, value: u64) {
         self.phys_write_u32(addr, (value >> 32) as u32);
+        // TendyEmu spike edit: a low half that wraps past 32 bits is dropped, not EA 0.
         if let Some(low) = addr.checked_add(4) {
             self.phys_write_u32(low, value as u32);
         }
@@ -587,6 +593,8 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
             _ => false,
         };
         if !contained {
+            // TendyEmu spike edit: lanes past the 32-bit physical address space
+            // are ignored, never RAM offset 0.
             for (i, byte) in value.to_be_bytes().into_iter().enumerate() {
                 if let Some(lane) = addr.checked_add(i as u32) {
                     self.write_byte_lane(lane, byte);
@@ -612,6 +620,8 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
             _ => false,
         };
         if !contained {
+            // TendyEmu spike edit: lanes past the 32-bit physical address space
+            // are ignored, never RAM offset 0.
             for (i, byte) in value.to_be_bytes().into_iter().enumerate() {
                 if let Some(lane) = addr.checked_add(i as u32) {
                     self.write_byte_lane(lane, byte);
@@ -682,11 +692,14 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
         }
     }
 
-    /// Copy `src` into physical memory at `addr`, writing only the bytes covered
-    /// by one resolved region. Callers use this instead of `copy_from_slice` on
-    /// `phys_slice_mut`, which returns an empty slice on any straddle or unmapped start.
+    /// Copy `src` into physical memory at `addr`. Writes nothing unless the whole
+    /// request lies in one resolved region; a contained request writes every byte.
+    /// Callers use this instead of `copy_from_slice` on `phys_slice_mut`, which
+    /// returns an empty slice on any straddle or unmapped start.
     #[inline(always)]
     pub fn phys_write_bytes(&mut self, addr: u32, src: &[u8]) {
+        // TendyEmu spike edit: bounded helper replacing unchecked `copy_from_slice`
+        // on the empty-on-straddle slice.
         let dst = self.phys_slice_mut(addr, src.len());
         let n = dst.len().min(src.len());
         dst[..n].copy_from_slice(&src[..n]);
@@ -954,6 +967,8 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
             "locked cache DMA"
         );
 
+        // TendyEmu spike edit: clamp both copies to the resolved slice; a straddling
+        // guest buffer writes nothing to RAM, and the lcache tail is zero-filled.
         if dmal.load() {
             let src = self.virt_slice(ram_addr, length).to_vec();
             let dst = &mut self.lcache[lcache_paddr..lcache_paddr + length];

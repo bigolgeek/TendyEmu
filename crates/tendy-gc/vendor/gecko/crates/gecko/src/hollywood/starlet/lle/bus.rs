@@ -335,7 +335,8 @@ fn ram<const SYSTEM: SystemId>(
     address: u32,
     len: usize,
 ) -> Option<&mut [u8]> {
-    let last = u32::try_from(len.checked_sub(1)?).ok()?;
+    // TendyEmu spike edit: an empty window is valid; keep `last` at 0 instead of rejecting it.
+    let last = u32::try_from(len.checked_sub(1).unwrap_or(0)).ok()?;
     let end = address.checked_add(last)?;
 
     match (address, end) {

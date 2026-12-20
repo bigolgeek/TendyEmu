@@ -154,9 +154,10 @@ Each change carries a `TendyEmu spike edit:` comment at the site.
     treats those lanes as unmapped (zero read, write ignored), and `phys_read_struct` / the
     data- and instruction-cache fills no longer unwrap or copy onto an empty `phys_slice`.
     `phys_write_bytes` copies only what one resolved region covers. The remaining callers of
-    `phys_slice`/`phys_slice_mut`/`virt_slice` — `dvd.rs`, `flipper/{ai,dsp}.rs`,
+    `phys_slice`/`phys_slice_mut`/`virt_slice` — `dvd.rs`, `flipper/{ai,dsp,exi}.rs`,
     `hollywood/starlet/hle/{di,es,fs,fs/host,net,sysconf,usb}.rs`,
-    `hollywood/starlet/lle/{bootmii,bus}.rs`, `wii.rs` and `wii/launch.rs` — use bounded copies
+    `hollywood/starlet/lle/{bootmii,bus}.rs`, `hollywood/starlet/lle/modules/disc_interface.rs`,
+    `wii.rs` and `wii/launch.rs` — use bounded copies
     or check the slice length before copying/indexing, and skip out-of-range DVD/USB/FS
     transfers instead of panicking or indexing an empty slice. The mounted host `fs/` tree
     side effect of `Wii::new` is avoided in the unit test by building the `Wii` system with
