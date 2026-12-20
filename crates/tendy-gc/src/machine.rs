@@ -2017,6 +2017,188 @@ mod tests {
         );
     }
 
+    /// #264: the host renderer's XFB copy textures and the picture it has composited are not
+    /// part of a save state. A hand-assembled guest copies the EFB into XFB A twice: the first
+    /// copy has the PE copy clear bit set, which fills the EFB's 16x16 corner with a colour,
+    /// and the second copies that colour into XFB A; a later phase of the same guest fills the
+    /// corner with a second colour and copies it into XFB A again. Before the load the machine
+    /// is left holding the second colour in its host cache; after loading its own saved state
+    /// the first presented frame must be blank (what a fresh boot shows) and equal to a fresh
+    /// machine's first frame, not the second colour, and a new copy after the load must paint
+    /// that second colour again.
+    #[test]
+    fn a_load_drops_the_host_xfb_copy() {
+        let lis = |rd: u32, imm: u16| 0x3C00_0000 | (rd << 21) | u32::from(imm);
+        let ori =
+            |rd: u32, rs: u32, imm: u16| 0x6000_0000 | (rs << 21) | (rd << 16) | u32::from(imm);
+        let stw = |rs: u32, ra: u32, d: u16| 0x9000_0000 | (rs << 21) | (ra << 16) | u32::from(d);
+        let sth = |rs: u32, ra: u32, d: u16| 0xB000_0000 | (rs << 21) | (ra << 16) | u32::from(d);
+        let lwz = |rd: u32, ra: u32, d: u16| 0x8000_0000 | (rd << 21) | (ra << 16) | u32::from(d);
+        let lhz = |rd: u32, ra: u32, d: u16| 0xA000_0000 | (rd << 21) | (ra << 16) | u32::from(d);
+
+        const XFB_A: u32 = 0x0010_0000;
+        // Eleven BP writes (55 bytes) padded to two 32-byte gather bursts: the FIFO pump only
+        // moves whole bursts out of the ring.
+        const CHUNK_WORDS: usize = 16;
+
+        // One gather chunk that clears the EFB corner to a colour (after snapshotting whatever
+        // was there) and then snapshots the cleared colour into XFB A.
+        let chunk = |clear_ar: u32, clear_gb: u32| -> [u8; CHUNK_WORDS * 4] {
+            let mut out = Vec::with_capacity(CHUNK_WORDS * 4);
+            let mut bp = |reg: u8, val: u32| {
+                out.extend_from_slice(&[0x61, reg, (val >> 16) as u8, (val >> 8) as u8, val as u8]);
+            };
+            bp(0x41, 0x18); // PE CMODE0: color_update | alpha_update
+            bp(0x53, 64 << 12); // copy filter identity: row 1 weighs 64
+            bp(0x4F, clear_ar); // PE clear AR: red, alpha
+            bp(0x50, clear_gb); // PE clear GB: blue, green
+            bp(0x49, 0); // EFB copy source (0, 0)
+            bp(0x4A, 0x000F | (0x000F << 10)); // 16x16 dims
+            bp(0x4B, XFB_A >> 5); // destination base
+            bp(0x4D, 20); // destination stride 640 bytes
+            bp(0x4E, 0x100); // y scale 1.0
+            bp(0x52, 0x4800); // copy to XFB, then clear the source region
+            bp(0x52, 0x4000); // copy to XFB again: snapshots the cleared colour
+            out.resize(CHUNK_WORDS * 4, 0);
+            out.try_into().unwrap()
+        };
+        let first_chunk = chunk(0x00FF, 0xFF00); // red: R=0xFF, A=0xFF
+        let second_chunk = chunk(0xFF00, 0x00FF); // blue: A=0xFF, B=0xFF
+        let mut bytes = first_chunk.to_vec();
+        bytes.extend_from_slice(&second_chunk);
+        let data: Vec<u32> = bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|word| u32::from_be_bytes(*word))
+            .collect();
+
+        let mut program: Vec<u32> = Vec::new();
+        // VI TFBL = XFB A so the presentation path scans the region the guest copies into.
+        program.extend([
+            lis(5, 0xCC00),
+            ori(5, 5, 0x201C),
+            lis(4, 0x0010),
+            stw(4, 5, 0),
+        ]);
+        // PI and CP FIFO ring at 0x0100_0000, linked to the GX gather pipe, both directions on.
+        program.extend([
+            lis(3, 0xCC00),
+            ori(8, 0, 0),
+            lis(10, 0x0100),
+            lis(11, 0xCC00),
+            ori(11, 11, 0x3000),
+            stw(10, 11, 0x0C),
+            lis(4, 0x0100),
+            ori(4, 4, 0xFFE0),
+            stw(4, 11, 0x10),
+            stw(10, 11, 0x14),
+            sth(8, 3, 0x20),
+            ori(4, 0, 0x0100),
+            sth(4, 3, 0x22),
+            ori(4, 0, 0xFFE0),
+            sth(4, 3, 0x24),
+            ori(4, 0, 0x0100),
+            sth(4, 3, 0x26),
+            sth(8, 3, 0x30),
+            sth(8, 3, 0x32),
+            sth(8, 3, 0x34),
+            ori(4, 0, 0x0100),
+            sth(4, 3, 0x36),
+            sth(8, 3, 0x38),
+            ori(4, 0, 0x0100),
+            sth(4, 3, 0x3A),
+            ori(4, 0, 0x0011),
+            sth(4, 3, 0x02),
+        ]);
+        // r12 gates the second phase; the host sets it to 1 between the save and the load.
+        program.push(0x3980_0000); // li r12, 0
+        // Push the first gather chunk through 0xCC008000 and pump the FIFO with a CP status read.
+        program.extend([lis(7, 0xCC00), ori(7, 7, 0x8000), lis(9, 0x8020)]);
+        for i in 0..CHUNK_WORDS {
+            program.extend([lwz(4, 9, (i * 4) as u16), stw(4, 7, 0)]);
+        }
+        program.push(lhz(4, 3, 0));
+        // spin: cmpwi r12, 0; beq spin
+        program.extend([0x2C0C_0000, 0x4182_FFFC]);
+        // Second phase: push the second chunk and halt.
+        program.extend([lis(9, 0x8020), ori(9, 9, (CHUNK_WORDS * 4) as u16)]);
+        for i in 0..CHUNK_WORDS {
+            program.extend([lwz(4, 9, (i * 4) as u16), stw(4, 7, 0)]);
+        }
+        program.extend([lhz(4, 3, 0), 0x4800_0000]);
+
+        let mut machine = synthetic(&program, &data);
+        for _ in 0..3 {
+            machine.run_frame();
+        }
+        let first = machine.frame_checksum();
+        assert!(first != 0, "the guest's XFB copy did not reach the picture");
+        assert!(
+            machine.frame().rgba.iter().any(|&b| b != 0),
+            "the guest's XFB copy did not reach the canvas"
+        );
+        assert!(
+            machine.core.emu.gx.xfb_regions.contains_key(&XFB_A),
+            "the guest's BP XFB copy did not reach the region table"
+        );
+        let at = machine.save_state();
+
+        // Straight run: the guest makes no new copy, so the host holds the saved picture.
+        machine.run_frame();
+        assert_eq!(
+            machine.frame_checksum(),
+            first,
+            "the straight run's next frame changed without a copy"
+        );
+
+        // Leave a second colour in the host XFB cache before loading the saved state.
+        machine.core.emu.gekko.gprs[12] = 1;
+        machine.run_frame();
+        let second = machine.frame_checksum();
+        assert!(
+            second != 0 && second != first,
+            "the guest's second XFB copy did not replace the picture"
+        );
+
+        // The load restores r12 to 0 and must leave no host XFB copy or picture behind.
+        machine.load_state(&at).expect("its own state loads");
+        machine.run_frame();
+        let same_load = machine.frame_checksum();
+        assert!(
+            machine.frame().rgba.iter().all(|&b| b == 0),
+            "a loaded machine showed a picture before the guest made a new copy"
+        );
+        assert!(
+            same_load != second,
+            "a loaded machine showed the pre-load picture"
+        );
+
+        let mut fresh = synthetic(&program, &data);
+        fresh
+            .load_state(&at)
+            .expect("a fresh machine takes the state");
+        fresh.run_frame();
+        assert!(
+            fresh.frame().rgba.iter().all(|&b| b == 0),
+            "a fresh machine's loaded frame showed a picture"
+        );
+        assert_eq!(
+            fresh.frame_checksum(),
+            same_load,
+            "a fresh load and a same-machine load show different first frames"
+        );
+
+        // A new copy after the load rebuilds the picture the host cache used to hold.
+        machine.core.emu.gekko.gprs[12] = 1;
+        machine.run_frame();
+        assert_eq!(
+            machine.frame_checksum(),
+            second,
+            "a copy after the load did not paint the same picture as before"
+        );
+    }
+
     /// #262: a save, a load and a save again write the same bytes. The card is attached with a
     /// command in flight so its device state is part of what must come back; the GX presentation
     /// bookkeeping is what the load used to silently zero. The synthetic guest never issues a
