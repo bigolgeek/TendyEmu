@@ -162,7 +162,18 @@ Each change carries a `TendyEmu spike edit:` comment at the site.
     transfers instead of panicking or indexing an empty slice. The mounted host `fs/` tree
     side effect of `Wii::new` is avoided in the unit test by building the `Wii` system with
     `System::with_scheduler`.
-20. `crates/gecko/src/test_support.rs` (new, `#[cfg(test)]` only) and `#[cfg(test)] mod tests` in
+20. `crates/gecko/src/hollywood/starlet/hle/device.rs` (`vec_data`/`vec_len`),
+    `hle/{di,fs,fs/host,sysconf,usb}.rs` and `lle/modules/disc_interface.rs` — a guest pointer
+    that would wrap past `0xFFFF_FFFF` when a field offset is added is `checked_add`ed instead of
+    aliasing low RAM: a wrapped ioctlv vector-table entry reads as unmapped (data `0xFFFF_FFFF`,
+    length 0), `fs` `get_attr`/`get_stats`/`set_attr`/`rename`/`create_dir`/`create_file` return
+    `FS_EINVAL`, `HostBackedFile`/`SysConf` `GET_FILE_STATS` return `IPC_EINVAL`,
+    `dvd_low_open_partition` returns `DI_RET_SECURITY_ERROR` (the LLE bridge drops its pending
+    partition open) and the USB control transfer's `wLength` pointer at `0xFFFF_FFFF` ends the
+    request. Each site carries a `TendyEmu spike edit:` marker; most have a near-`0xFFFF_FFFF`
+    unit test in the same module, while the `rename` guard (`fs.rs` ~479) and the
+    `disc_interface.rs` bridge hunk have no test in their own module (covered indirectly) (#268).
+21. `crates/gecko/src/test_support.rs` (new, `#[cfg(test)]` only) and `#[cfg(test)] mod tests` in
     `dvd.rs`, `flipper/{ai,dsp}.rs`, `hollywood/starlet/hle/{di,es,fs,usb}.rs` and
     `hollywood/starlet/lle/bus.rs` — per-caller RAM-end straddle tests (#269). Each caller's test
     issues its request with a guest buffer crossing `RAM_END` (or, for the 0x20-aligned DMA

@@ -140,7 +140,12 @@ impl Bluetooth {
 
         let w_length = {
             let p = super::vec_data(mmio, vec_ptr, 4);
-            u16::from_le_bytes([mmio.phys_read_u8(p), mmio.phys_read_u8(p + 1)])
+            // TendyEmu spike edit: a guest pointer at the end of the address space has no
+            // high byte at p + 1; the malformed request returns 0 like the other bad ones.
+            let Some(p_high) = p.checked_add(1) else {
+                return 0;
+            };
+            u16::from_le_bytes([mmio.phys_read_u8(p), mmio.phys_read_u8(p_high)])
         };
         if w_length < 3 {
             return 0;
@@ -361,8 +366,12 @@ fn push_capped(queue: &mut VecDeque<Vec<u8>>, frame: Vec<u8>) {
 // TendyEmu spike edit: RAM-end straddle coverage for the USB Bluetooth device (#269).
 #[cfg(test)]
 mod tests {
+    use super::super::device::fresh_test_wii;
     use super::*;
     use crate::test_support::{assert_ram_intact, fresh_gamecube, seed_ram};
+
+    /// Sentinel written over low RAM so any aliased access is visible.
+    const LOW_SENTINEL: u8 = 0xA5;
 
     #[test]
     fn bluetooth_reply_buffers_at_ram_end_are_dropped() {
@@ -393,5 +402,38 @@ mod tests {
         bt.pending_hci.push_back(vec![0x0E, 0x01, 0x02, 0x03]);
         assert_eq!(bt.transfer(&mut sys.mmio, USB_INTR, VEC), Some(4));
         assert_ram_intact(&sys.mmio, &tail);
+    }
+
+    #[test]
+    fn guest_pointer_wrap_usb_control_wlength_ptr_is_rejected() {
+        let mut wii = fresh_test_wii();
+        wii.mmio.ram[..64].fill(LOW_SENTINEL);
+        // Vector 0 -> bmRequestType 0x20, vector 1 -> bRequest 0, vector 4 (wLength)
+        // points at the last byte of the address space, so p + 1 would wrap.
+        let vectors: [(u32, u32); 7] = [
+            (0x300, 1),
+            (0x301, 1),
+            (0, 0),
+            (0, 0),
+            (0xFFFF_FFFF, 2),
+            (0, 0),
+            (0x320, 3),
+        ];
+        for (i, (data, len)) in vectors.into_iter().enumerate() {
+            let off = 0x200 + i * 8;
+            wii.mmio.ram[off..off + 4].copy_from_slice(&data.to_be_bytes());
+            wii.mmio.ram[off + 4..off + 8].copy_from_slice(&len.to_be_bytes());
+        }
+        wii.mmio.ram[0x300] = 0x20;
+        wii.mmio.ram[0x301] = 0x00;
+
+        let mut bluetooth = Bluetooth::new(WIIMOTE_ADDR, SensorBarPosition::Above);
+        let rc = {
+            let (_starlet, mut ctx) = wii.create_device_context();
+            bluetooth.ioctlv(&mut ctx, USB_CTRL, 4, 3, 0x200)
+        };
+
+        assert_eq!(rc, 0);
+        assert!(wii.mmio.ram[..64].iter().all(|&b| b == LOW_SENTINEL));
     }
 }

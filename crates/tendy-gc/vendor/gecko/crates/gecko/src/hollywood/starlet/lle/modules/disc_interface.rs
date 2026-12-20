@@ -213,11 +213,14 @@ impl DiscInterface {
         let command = request.command.get();
         if command == di::IOCTL_DVD_LOW_OPEN_PARTITION {
             let input = vec_data(context.mmio, request.vectors.get(), 0);
-            self.partition_open = Some(PartitionOpen {
-                return_address: cpu.lr() & !1,
-                stack: cpu.sp(),
-                offset: di::partition_offset(context.mmio, input),
-            });
+            // TendyEmu spike edit: a wrapped or unmapped partition-offset pointer leaves
+            // nothing to select when the guest's open returns.
+            self.partition_open =
+                di::partition_offset(context.mmio, input).map(|offset| PartitionOpen {
+                    return_address: cpu.lr() & !1,
+                    stack: cpu.sp(),
+                    offset,
+                });
         }
 
         (command, None)

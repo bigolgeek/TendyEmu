@@ -60,6 +60,16 @@ impl Key2 {
         }
     }
 
+    /// The two 39-bit registers, for the cartridge's save-state block (`05-ds.md` §10).
+    pub fn registers(&self) -> (u64, u64) {
+        (self.x, self.y)
+    }
+
+    /// Rebuild a stream from [`Key2::registers`]; `None` when a register is wider than 39 bits.
+    pub fn from_registers(x: u64, y: u64) -> Option<Key2> {
+        (x <= MASK39 && y <= MASK39).then_some(Key2 { x, y })
+    }
+
     /// Advance the stream without XORing a data byte, for the HIGH-Z slot of the dummy stream.
     pub fn advance(&mut self) {
         // GBATEK: x = (((x>>5) xor (x>>17) xor (x>>18) xor (x>>31)) AND 0FFh) + (x SHL 8);
@@ -153,6 +163,18 @@ mod tests {
         let value = 0x58_C56D_E0E8;
         assert_eq!(reverse_bits39(reverse_bits39(value)), value);
         assert_eq!(reverse_bits39(value) >> 39, 0);
+    }
+
+    #[test]
+    fn registers_round_trip_and_reject_values_wider_than_39_bits() {
+        let mut stream = Key2::seeded(3, 0x0A_BCDE);
+        stream.next_byte(0x55);
+        let (x, y) = stream.registers();
+        let mut back = Key2::from_registers(x, y).expect("39-bit registers");
+        assert_eq!(back, stream);
+        assert_eq!(back.next_byte(0), stream.next_byte(0));
+        assert!(Key2::from_registers(1 << 39, y).is_none());
+        assert!(Key2::from_registers(x, 1 << 39).is_none());
     }
 
     #[test]

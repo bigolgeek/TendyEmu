@@ -111,6 +111,12 @@ impl FileSystem {
             return FS_EINVAL;
         }
 
+        // TendyEmu spike edit: an input pointer whose attribute fields wrap past 32 bits is
+        // rejected like the other malformed input buffers.
+        if in_ptr.checked_add(FS_ATTR_OTHER_PERM_OFFSET).is_none() {
+            return FS_EINVAL;
+        }
+
         let Some(path) = self::read_guest_path(ctx, in_ptr + FS_ATTR_PATH_OFFSET, FS_MAX_PATH)
         else {
             return FS_EINVAL;
@@ -295,7 +301,14 @@ impl FileSystem {
             return FS_ENOENT;
         }
 
-        self::write_attr(ctx, out_ptr, &path);
+        // TendyEmu spike edit: write_attr rejects an output pointer whose fields wrap past 32 bits.
+        if !self::write_attr(ctx, out_ptr, &path) {
+            tracing::warn!(
+                out_ptr = format!("{out_ptr:#010X}"),
+                "FS_GetAttr: invalid output buffer"
+            );
+            return FS_EINVAL;
+        }
 
         tracing::debug!(
             %path,
@@ -309,6 +322,12 @@ impl FileSystem {
     fn get_stats(&self, ctx: &mut DeviceContext<'_>, out_ptr: u32, out_len: u32) -> i32 {
         if (out_len as usize) < FS_STATS_LEN {
             tracing::warn!(out_len, "FS_GetStats: output buffer too small");
+            return FS_EINVAL;
+        }
+
+        // TendyEmu spike edit: an output pointer whose last stats field wraps past 32 bits is
+        // rejected like the other malformed output buffers.
+        if out_ptr.checked_add(FS_STATS_LEN as u32 - 4).is_none() {
             return FS_EINVAL;
         }
 
@@ -456,7 +475,10 @@ impl FileSystem {
             );
             return FS_EINVAL;
         };
-        let dst_ptr = in_ptr + FS_MAX_PATH as u32;
+        // TendyEmu spike edit: a destination-path address that wraps past 32 bits is rejected.
+        let Some(dst_ptr) = in_ptr.checked_add(FS_MAX_PATH as u32) else {
+            return FS_EINVAL;
+        };
         let Some(dst_path) = self::read_guest_path(ctx, dst_ptr, FS_MAX_PATH) else {
             tracing::warn!(
                 dst_ptr = format!("{dst_ptr:#010X}"),
@@ -535,8 +557,11 @@ impl FileSystem {
             return FS_EINVAL;
         }
 
-        let Some(path) = self::read_guest_path(ctx, in_ptr + FS_CREATE_PATH_OFFSET, FS_MAX_PATH)
-        else {
+        // TendyEmu spike edit: a path address that wraps past 32 bits is rejected.
+        let Some(path_ptr) = in_ptr.checked_add(FS_CREATE_PATH_OFFSET) else {
+            return FS_EINVAL;
+        };
+        let Some(path) = self::read_guest_path(ctx, path_ptr, FS_MAX_PATH) else {
             tracing::warn!(
                 in_ptr = format!("{in_ptr:#010X}"),
                 "FS_CreateDir: invalid path"
@@ -576,8 +601,11 @@ impl FileSystem {
             return FS_EINVAL;
         }
 
-        let Some(path) = self::read_guest_path(ctx, in_ptr + FS_CREATE_PATH_OFFSET, FS_MAX_PATH)
-        else {
+        // TendyEmu spike edit: a path address that wraps past 32 bits is rejected.
+        let Some(path_ptr) = in_ptr.checked_add(FS_CREATE_PATH_OFFSET) else {
+            return FS_EINVAL;
+        };
+        let Some(path) = self::read_guest_path(ctx, path_ptr, FS_MAX_PATH) else {
             tracing::warn!(
                 in_ptr = format!("{in_ptr:#010X}"),
                 "FS_CreateFile: invalid path"
@@ -640,7 +668,13 @@ fn write_dir_names(out: &mut [u8], entries: &[String]) {
     }
 }
 
-fn write_attr(ctx: &mut DeviceContext<'_>, out_ptr: u32, path: &str) {
+fn write_attr(ctx: &mut DeviceContext<'_>, out_ptr: u32, path: &str) -> bool {
+    // TendyEmu spike edit: an output pointer whose attribute fields wrap past 32 bits is
+    // rejected before any write, instead of landing at a wrapped low address.
+    if out_ptr.checked_add(FS_ATTR_ATTRIBUTES_OFFSET).is_none() {
+        return false;
+    }
+
     {
         let out = ctx.mmio.phys_slice_mut(out_ptr, FS_CREATE_INPUT_LEN);
         out.fill(0);
@@ -666,6 +700,7 @@ fn write_attr(ctx: &mut DeviceContext<'_>, out_ptr: u32, path: &str) {
         .phys_write_u8(out_ptr + FS_ATTR_OTHER_PERM_OFFSET, FS_DEFAULT_PERM);
     ctx.mmio
         .phys_write_u8(out_ptr + FS_ATTR_ATTRIBUTES_OFFSET, FS_DEFAULT_ATTRIBUTES);
+    true
 }
 
 fn path_usage(path: &Path) -> std::io::Result<(u64, u64)> {
@@ -738,10 +773,18 @@ fn read_guest_path(ctx: &DeviceContext<'_>, ptr: u32, len: usize) -> Option<Stri
 // TendyEmu spike edit: RAM-end straddle coverage for the FS device (#269).
 #[cfg(test)]
 mod tests {
+    use super::super::device::fresh_test_wii;
     use super::*;
     use crate::test_support::{
         TAIL_START, assert_low_ram_untouched, assert_ram_intact, fresh_wii, seed_ram,
     };
+
+    /// Sentinel written over low RAM so any aliased access is visible.
+    const LOW_SENTINEL: u8 = 0xA5;
+
+    fn manifest_root() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    }
 
     #[test]
     fn fs_ioctl_buffers_at_ram_end_are_bounded() {
@@ -805,5 +848,115 @@ mod tests {
         assert_eq!(&tail_now[0x10..0x16], &[0u8; 6]);
         assert_eq!(&tail_now[0x16..], &tail[0x16..]);
         assert_low_ram_untouched(&*ctx.mmio);
+    }
+
+    #[test]
+    fn guest_pointer_wrap_fs_get_stats_out_ptr_is_rejected() {
+        let mut wii = fresh_test_wii();
+        wii.mmio.ram[..64].fill(LOW_SENTINEL);
+        let mut fs = FileSystem::new(manifest_root().join("no-such-dir-for-ptr-wrap-test"));
+        let out_ptr = 0xFFFF_FFE8;
+        let rc = {
+            let (_starlet, mut ctx) = wii.create_device_context();
+            fs.ioctl(
+                &mut ctx,
+                IOCTL_GET_STATS,
+                0,
+                0,
+                out_ptr,
+                FS_STATS_LEN as u32,
+            )
+        };
+
+        assert_eq!(rc, FS_EINVAL);
+        assert!(wii.mmio.ram[..64].iter().all(|&b| b == LOW_SENTINEL));
+    }
+
+    #[test]
+    fn guest_pointer_wrap_fs_get_attr_out_ptr_is_rejected() {
+        let mut wii = fresh_test_wii();
+        wii.mmio.ram[..64].fill(LOW_SENTINEL);
+        // The crate manifest is a host file that exists under the manifest root.
+        let path = b"/Cargo.toml\0";
+        wii.mmio.ram[0x100..0x100 + path.len()].copy_from_slice(path);
+        let mut fs = FileSystem::new(manifest_root());
+        let out_ptr = 0xFFFF_FFD0;
+        let rc = {
+            let (_starlet, mut ctx) = wii.create_device_context();
+            fs.ioctl(
+                &mut ctx,
+                IOCTL_GET_ATTR,
+                0x100,
+                FS_CREATE_INPUT_LEN as u32,
+                out_ptr,
+                FS_CREATE_INPUT_LEN as u32,
+            )
+        };
+
+        assert_eq!(rc, FS_EINVAL);
+        assert!(wii.mmio.ram[..64].iter().all(|&b| b == LOW_SENTINEL));
+    }
+
+    #[test]
+    fn guest_pointer_wrap_fs_set_attr_in_ptr_is_rejected() {
+        let mut wii = fresh_test_wii();
+        wii.mmio.ram[..64].fill(LOW_SENTINEL);
+        let mut fs = FileSystem::new(manifest_root());
+        let rc = {
+            let (_starlet, mut ctx) = wii.create_device_context();
+            fs.ioctl(
+                &mut ctx,
+                IOCTL_SET_ATTR,
+                0xFFFF_FFFC,
+                FS_CREATE_INPUT_LEN as u32,
+                0,
+                0,
+            )
+        };
+
+        assert_eq!(rc, FS_EINVAL);
+        assert!(wii.mmio.ram[..64].iter().all(|&b| b == LOW_SENTINEL));
+    }
+
+    #[test]
+    fn guest_pointer_wrap_fs_create_dir_in_ptr_is_rejected() {
+        let mut wii = fresh_test_wii();
+        wii.mmio.ram[..64].fill(LOW_SENTINEL);
+        let mut fs = FileSystem::new(manifest_root());
+        let rc = {
+            let (_starlet, mut ctx) = wii.create_device_context();
+            fs.ioctl(
+                &mut ctx,
+                IOCTL_CREATE_DIR,
+                0xFFFF_FFFC,
+                FS_CREATE_INPUT_LEN as u32,
+                0,
+                0,
+            )
+        };
+
+        assert_eq!(rc, FS_EINVAL);
+        assert!(wii.mmio.ram[..64].iter().all(|&b| b == LOW_SENTINEL));
+    }
+
+    #[test]
+    fn guest_pointer_wrap_fs_create_file_in_ptr_is_rejected() {
+        let mut wii = fresh_test_wii();
+        wii.mmio.ram[..64].fill(LOW_SENTINEL);
+        let mut fs = FileSystem::new(manifest_root());
+        let rc = {
+            let (_starlet, mut ctx) = wii.create_device_context();
+            fs.ioctl(
+                &mut ctx,
+                IOCTL_CREATE_FILE,
+                0xFFFF_FFFC,
+                FS_CREATE_INPUT_LEN as u32,
+                0,
+                0,
+            )
+        };
+
+        assert_eq!(rc, FS_EINVAL);
+        assert!(wii.mmio.ram[..64].iter().all(|&b| b == LOW_SENTINEL));
     }
 }

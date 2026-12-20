@@ -76,7 +76,9 @@ const STATE_MODE_DS: u8 = 0;
 const STATE_MODE_DSI: u8 = 1;
 /// The second byte is this layout's version. The blocks are the spec's order; later slices append.
 /// Version 11 added the 3D rasterizer's draw cursor (dirty flag and drawn-line count, 2 bytes).
-pub const STATE_VERSION: u8 = 11;
+/// Version 12 added the cartridge block (149 bytes before its save body): the ROM/AUX registers,
+/// the KEY1/KEY2 command-response phase and the KEY2 stream.
+pub const STATE_VERSION: u8 = 12;
 /// One CPU's registers, zero-padded to the spec's block size.
 const CPU_BLOCK_LEN: usize = 1_024;
 /// The two TCM arrays, instruction then data.
@@ -86,8 +88,9 @@ const WRAM_LEN: usize = WRAM7_BYTES + SHARED_BYTES;
 /// VRAM, the two palettes and OAM, and the engines' registers (spec's §10 rows, plus §6.1's
 /// registers, which the table does not list).
 const VIDEO_LEN: usize = Gpu::state_len();
-/// The whole blob: mode, version, frames, RAM, the two WRAMs, TCMs, video, both CPU blocks, the
-/// devices, the sound unit's block, then the divide unit's block.
+/// The whole blob without the cartridge's save body: mode, version, frames, RAM, the two WRAMs,
+/// TCMs, video, both CPU blocks, the devices, the sound unit's block, the divide unit's block,
+/// then the cartridge's fixed block.
 pub const STATE_LEN: usize = 2
     + 8
     + MAIN_RAM_BYTES
@@ -97,7 +100,8 @@ pub const STATE_LEN: usize = 2
     + 2 * CPU_BLOCK_LEN
     + bus::DEVICE_BLOCK_LEN
     + Spu::state_len()
-    + Math::state_len();
+    + Math::state_len()
+    + crate::cart::Cart::fixed_len();
 
 /// A direct-booted Nintendo DS, or a DSi when `bus.dsi()` is `Some`.
 pub struct Nds {
@@ -375,9 +379,13 @@ impl Nds {
     }
 
     /// The blob this machine's state fills: the DS layout, plus the DSi's extra 12 MiB of RAM and
-    /// its register page when the machine is a DSi. A DS blob is exactly [`STATE_LEN`] bytes, so
-    /// the five existing systems' states do not move.
+    /// its register page when the machine is a DSi, plus the cartridge's save body.
     pub fn state_len(&self) -> usize {
+        self.state_base_len() + self.bus.cart().save_body().map_or(0, <[u8]>::len)
+    }
+
+    /// The fixed part of the blob, before the cartridge's variable save body.
+    fn state_base_len(&self) -> usize {
         STATE_LEN - MAIN_RAM_BYTES
             + self.bus.main_ram().len()
             + if self.bus.dsi().is_some() {
@@ -605,8 +613,9 @@ impl Nds {
 }
 
 /// Refuses a state blob before reading its contents: short, wrong mode, wrong layout version,
-/// then the exact length. The version comes before the length so an older state of a different
-/// length reports its layout version rather than a size mismatch.
+/// then shorter than the fixed part (the cartridge's variable save body follows it and
+/// [`Cart::load_state`] checks that). The version comes before the length so an older state of a
+/// different length reports its layout version rather than a size mismatch.
 fn check_state_header(blob: &[u8], expected: usize, mode: u8) -> Result<(), StateRefusal> {
     if blob.len() < 2 {
         return Err(CoreStateError::LengthMismatch {
@@ -630,7 +639,7 @@ fn check_state_header(blob: &[u8], expected: usize, mode: u8) -> Result<(), Stat
         }
         .into());
     }
-    if blob.len() != expected {
+    if blob.len() < expected {
         return Err(CoreStateError::LengthMismatch {
             expected,
             found: blob.len(),
@@ -793,12 +802,16 @@ impl Machine for Nds {
         if let Some(dsi) = self.bus.dsi() {
             dsi.save(&mut blob);
         }
+        self.bus.cart().state(&mut blob);
+        if let Some(body) = self.bus.cart().save_body() {
+            blob.extend_from_slice(body);
+        }
         debug_assert_eq!(blob.len(), self.state_len());
         blob
     }
 
     fn load_state(&mut self, blob: &[u8]) -> Result<(), StateRefusal> {
-        let expected = self.state_len();
+        let expected = self.state_base_len();
         let mode = if self.bus.dsi().is_some() {
             STATE_MODE_DSI
         } else {
@@ -856,13 +869,24 @@ impl Machine for Nds {
                 "the save state's divide unit block is short".to_owned(),
             ));
         }
-        if let Some(dsi) = self.bus.dsi_mut() {
-            let start = at + Math::state_len();
-            if !dsi.load(&blob[start..start + Dsi::STATE_LEN]) {
-                return Err(StateRefusal::Core(
-                    "the save state's DSi block is short".to_owned(),
-                ));
-            }
+        let cart_at = at + Math::state_len();
+        if let Some(dsi) = self.bus.dsi_mut()
+            && !dsi.load(&blob[cart_at..cart_at + Dsi::STATE_LEN])
+        {
+            return Err(StateRefusal::Core(
+                "the save state's DSi block is short".to_owned(),
+            ));
+        }
+        let cart_at = cart_at
+            + if self.bus.dsi().is_some() {
+                Dsi::STATE_LEN
+            } else {
+                0
+            };
+        if !self.bus.cart_mut().load_state(&blob[cart_at..]) {
+            return Err(StateRefusal::Core(
+                "the save state's cartridge block is impossible".to_owned(),
+            ));
         }
         self.cpu9 = cpu9;
         self.cpu7 = cpu7;
@@ -1166,9 +1190,10 @@ mod decode_cpu {
 
 #[cfg(test)]
 mod tests {
-    use super::{Nds, STATE_MODE_DS, STATE_MODE_DSI, STATE_VERSION, check_state_header};
+    use super::{Nds, STATE_LEN, STATE_MODE_DS, STATE_MODE_DSI, STATE_VERSION, check_state_header};
     use crate::dsi;
     use crate::key1::{self, KEY1_LEN, Key1};
+    use crate::key2::Key2;
     use tendy_core::Machine;
     use tendy_core::StateRefusal;
 
@@ -1301,6 +1326,145 @@ mod tests {
             Ok(_) => panic!("DSi mode must refuse an encrypted DS cartridge"),
         };
         assert!(err.contains(key1::ENCRYPTED_DSI_MODE), "{err}");
+    }
+
+    /// Send `command` to the cart, start a block and read every word of it; `field` is the ROMCTRL
+    /// size field (0 = no block, 7 = 4 bytes, n = 100h << n).
+    fn cart_block(machine: &mut Nds, command: u64, field: u32) -> Vec<u8> {
+        let cart = machine.bus().cart_mut();
+        send_command(cart, command);
+        cart.write_rom_ctrl(0, BLOCK_READY | (field << 24));
+        let bytes = match field {
+            0 => 0,
+            7 => 4,
+            f => 0x100usize << f,
+        };
+        let mut out = Vec::with_capacity(bytes);
+        for _ in 0..bytes / 4 {
+            cart.tick(0, 20);
+            let (word, _) = cart.read_data_in(0);
+            out.extend_from_slice(&word.to_le_bytes());
+        }
+        out
+    }
+
+    /// Advance `model` through one 910h-byte dummy phase (the HIGH-Z byte still clocks the stream).
+    fn skip_dummy(model: &mut Key2) {
+        model.advance();
+        for _ in 1..crate::key2::DUMMY_BYTES {
+            let _ = model.next_byte(0);
+        }
+    }
+
+    /// Encrypt a KEY2-phase command MSB byte first, advancing `model` as the cartridge will.
+    fn encrypt_key2(model: &mut Key2, command: u64) -> u64 {
+        let mut cipher = [0u8; 8];
+        for (out, byte) in cipher.iter_mut().zip(command.to_be_bytes()) {
+            *out = model.next_byte(byte);
+        }
+        u64::from_be_bytes(cipher)
+    }
+
+    /// #267: a state saved while an encrypted cartridge runs in the KEY2 phase carries the phase
+    /// and the KEY2 stream, so a fresh machine continues the encrypted session exactly as the
+    /// uninterrupted run does. Synthetic table and image only.
+    #[test]
+    fn a_save_state_restores_the_key2_phase_and_stream_on_a_fresh_machine() {
+        let key = synthetic_key();
+        let (image, _) = encrypted_image(&key);
+        let idcode = u32::from_le_bytes(*b"TEST");
+        let mut machine = Nds::new_with_key1(image.clone(), Some(&key)).expect("synthetic image");
+        let mut model = Key2::after_reset();
+
+        // 3Ch -> KEY1 phase; 4llll switches KEY2 seeds after the reset-stream dummy; Allll -> KEY2.
+        let _ = cart_block(&mut machine, 0x3C00_0000_0000_0000, 0);
+        let _ = cart_block(
+            &mut machine,
+            key.encrypt_command(idcode, 0x4111_1123_4560_0001),
+            4,
+        );
+        skip_dummy(&mut model);
+        model = Key2::seeded(2, 0x12_3456);
+        let _ = cart_block(
+            &mut machine,
+            key.encrypt_command(idcode, 0xA000_0000_0000_0001),
+            4,
+        );
+        skip_dummy(&mut model);
+        for _ in 0..0x1000 - crate::key2::DUMMY_BYTES {
+            let _ = model.next_byte(0);
+        }
+        // One KEY2 data read moves the stream past the point where the phase was entered.
+        let cipher = encrypt_key2(&mut model, 0xB700_8000_0000_0000);
+        let data = cart_block(&mut machine, cipher, 1);
+        for (pos, byte) in data.iter().enumerate() {
+            assert_eq!(
+                *byte,
+                model.next_byte(image[0x8000 + pos]),
+                "live B7 byte {pos}"
+            );
+        }
+
+        let saved = machine.save_state();
+
+        // The uninterrupted run: B8 (KEY2-encrypted chip ID) then a B7 block.
+        let b8 = encrypt_key2(&mut model, 0xB800_0000_0000_0000);
+        let live_chip = cart_block(&mut machine, b8, 7);
+        let mut expected_chip = Vec::new();
+        for byte in crate::cart::CHIP_ID.to_le_bytes() {
+            expected_chip.push(model.next_byte(byte));
+        }
+        assert_eq!(live_chip, expected_chip, "the live machine decrypts B8");
+
+        // A fresh machine loaded from the state has to produce the same reply bytes.
+        let mut fresh = Nds::new_with_key1(image.clone(), Some(&key)).expect("synthetic image");
+        fresh
+            .load_state(&saved)
+            .expect("the state loads into a fresh machine");
+        let fresh_chip = cart_block(&mut fresh, b8, 7);
+        assert_eq!(
+            fresh_chip, live_chip,
+            "the next encrypted command after load matches the uninterrupted run"
+        );
+
+        let b7 = encrypt_key2(&mut model, 0xB700_8000_0000_0000);
+        let live_data = cart_block(&mut machine, b7, 1);
+        let fresh_data = cart_block(&mut fresh, b7, 1);
+        assert_eq!(
+            fresh_data, live_data,
+            "later encrypted reads keep matching the uninterrupted run"
+        );
+    }
+
+    /// A save chip's body follows the fixed part of the DS state and comes back unchanged.
+    #[test]
+    fn a_save_state_round_trips_the_save_chip_body() {
+        let key = synthetic_key();
+        let (image, _) = encrypted_image(&key);
+        let mut machine = Nds::new_with_key1(image.clone(), Some(&key)).expect("synthetic image");
+        let body: Vec<u8> = (0..0x200u32).map(|index| (index as u8) ^ 0x3C).collect();
+        assert_eq!(machine.load_battery_body(&body, 0), Ok(true));
+
+        let saved = machine.save_state();
+        assert_eq!(
+            saved.len(),
+            STATE_LEN + 0x200,
+            "the fixed part plus the 512-byte chip body"
+        );
+
+        let mut fresh = Nds::new_with_key1(image, Some(&key)).expect("synthetic image");
+        fresh
+            .load_state(&saved)
+            .expect("the state loads into a fresh machine");
+        assert_eq!(
+            fresh.battery_body().as_deref(),
+            Some(body.as_slice()),
+            "the loaded machine holds the saved chip body"
+        );
+        assert_eq!(
+            fresh.bus().cart().chip(),
+            Some(crate::save::Chip::Eeprom512)
+        );
     }
 
     #[test]
