@@ -529,7 +529,19 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
 
                         if lane == 0 { a[a_lane] } else { b[b_lane] }
                     }
-                    opcode::FCTIWX | opcode::FCTIWZX => {
+                    opcode::FCTIWX => {
+                        // TendyEmu spike edit: the interpreter rounds fctiw half away from
+                        // zero (`f64::round`); FtoSintSat truncates, so round first.
+                        let rounded = builder.float_unary(Opcode::Fround, Type::F64, b[lane]);
+                        // a NaN converts like a negative overflow, not to zero
+                        let integer = builder.float_unary(Opcode::FtoSintSat, Type::I32, rounded);
+                        let is_nan = builder.fcmp(FloatCondition::Unordered, b[lane], b[lane]);
+                        let most_negative = builder.iconst(Type::I32, i32::MIN as u32 as u64);
+                        let integer = builder.select(is_nan, most_negative, integer);
+                        let bits = builder.zext(Type::I64, integer);
+                        builder.float_unary(Opcode::Bitcast, Type::F64, bits)
+                    }
+                    opcode::FCTIWZX => {
                         // a NaN converts like a negative overflow, not to zero
                         let integer = builder.float_unary(Opcode::FtoSintSat, Type::I32, b[lane]);
                         let is_nan = builder.fcmp(FloatCondition::Unordered, b[lane], b[lane]);

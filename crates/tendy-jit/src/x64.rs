@@ -1,23 +1,30 @@
 //! x86-64 instruction encoding and lowering of the IR to machine code.
 //!
-//! The lowering is deliberately simple: every IR value lives in an 8-byte
-//! stack slot until it dies, the front end's state pointer is kept in `rbx`
-//! and the runtime context pointer in `r12`. Each IR operation is expanded to
-//! a short straight-line sequence using `rax`, `rcx`, `rdx`, `r8`-`r11` as
-//! scratch registers. There are no cross-block jumps: a terminator writes the
-//! destination location key into the runtime context and returns to the
-//! dispatcher in the host, which resolves the next block.
+//! The lowering is deliberately simple: every IR value lives in a 16-byte
+//! stack slot until it dies (wide enough for an `F32X4` vector and 16-byte
+//! aligned), the front end's state pointer is kept in `rbx` and the runtime
+//! context pointer in `r12`. Each IR operation is expanded to a short
+//! straight-line sequence using `rax`, `rcx`, `rdx`, `r8`-`r11` and
+//! `xmm0`-`xmm3` as scratch registers; nothing is live across operations.
+//! Floating-point and vector ops use SSE2 only (no SSE3+ instructions);
+//! fused multiply-add calls a small host helper so it rounds once, exactly as
+//! the interpreter's `f64::mul_add` does. There are no cross-block jumps: a
+//! terminator writes the destination location key into the runtime context and
+//! returns to the dispatcher in the host, which resolves the next block.
 //!
 //! Register convention inside generated code:
 //! - `rbx`: pointer to the front end's state struct (`Frontend::State`)
 //! - `r12`: pointer to [`RunContext`]
-//! - `rbp`: frame pointer; value `i` lives at `[rbp - 24 - 8*i]`
+//! - `rbp`: frame pointer; value `i` lives at `[rbp - 32 - 16*i]` (16 bytes,
+//!   low bytes first: a scalar occupies the low 4 or 8 bytes, an `F32X4` vector
+//!   lane `k` is the 32-bit word at offset `4*k`)
 //! - `rax`: return status (`0` = exit, `1` = continue at the key stored in
 //!   `RunContext::pending_key`)
 
 use crate::backend::{JitError, RunContext};
 use crate::gir::{
-    BinOp, CastKind, Condition, Function, HostFunctions, Op, Opcode, Slot, Type, Value,
+    BinOp, CastKind, Condition, FloatCondition, Function, HostFunctions, Op, Opcode, Slot, Type,
+    Value,
 };
 
 const RAX: u8 = 0;
@@ -50,6 +57,7 @@ const CC_E: u8 = 0x4;
 const CC_NE: u8 = 0x5;
 const CC_A: u8 = 0x7;
 const CC_S: u8 = 0x8;
+const CC_P: u8 = 0xA;
 const CC_L: u8 = 0xC;
 const CC_GE: u8 = 0xD;
 const CC_LE: u8 = 0xE;
@@ -74,6 +82,39 @@ const SHIFT_ROR: u8 = 1;
 const SHIFT_SHL: u8 = 4;
 const SHIFT_SHR: u8 = 5;
 const SHIFT_SAR: u8 = 7;
+
+// SSE/SSE2 second opcode bytes (after `0F`).
+const SSE_CVT_TO_INT: u8 = 0x2C;
+const SSE_CVT_FROM_INT: u8 = 0x2A;
+const SSE_UCOMI: u8 = 0x2E;
+const SSE_SQRT: u8 = 0x51;
+const SSE_ADD: u8 = 0x58;
+const SSE_MUL: u8 = 0x59;
+const SSE_CVT_FLOAT: u8 = 0x5A;
+const SSE_SUB: u8 = 0x5C;
+const SSE_MIN: u8 = 0x5D;
+const SSE_DIV: u8 = 0x5E;
+const SSE_MAX: u8 = 0x5F;
+const SSE_CMP: u8 = 0xC2;
+const SSE_SHUFPS: u8 = 0xC6;
+
+// Mandatory prefixes: scalar double (`F2`), scalar single (`F3`), `66`.
+const PFX_66: u8 = 0x66;
+const PFX_F2: u8 = 0xF2;
+const PFX_F3: u8 = 0xF3;
+
+/// Predicate immediates for `cmpsd`/`cmpss`. `Gt`/`Ge` are encoded by swapping
+/// the operands into `Lt`/`Le` so an unordered comparison is false for every
+/// ordered condition (as the interpreter's `<`/`<=`/`==` are).
+const CMP_EQ: u8 = 0;
+const CMP_LT: u8 = 1;
+const CMP_LE: u8 = 2;
+const CMP_UNORD: u8 = 3;
+
+const XMM0: u8 = 0;
+const XMM1: u8 = 1;
+const XMM2: u8 = 2;
+const XMM3: u8 = 3;
 
 /// Offsets inside [`RunContext`] (must match `backend.rs`).
 const CTX_PENDING_KEY: i32 = 0;
@@ -372,6 +413,103 @@ impl Asm {
         self.byte(Self::modrm_reg(2, reg));
     }
 
+    /// SSE register-register instruction: `[prefix] [REX] 0F opcode modrm`.
+    fn sse_rr(&mut self, prefix: Option<u8>, opcode: u8, dst: u8, src: u8) {
+        if let Some(prefix) = prefix {
+            self.byte(prefix);
+        }
+        self.rex(false, dst, 0, src);
+        self.byte(0x0F);
+        self.byte(opcode);
+        self.byte(Self::modrm_reg(dst, src));
+    }
+
+    /// SSE register-register instruction with one immediate byte.
+    fn sse_imm(&mut self, prefix: Option<u8>, opcode: u8, dst: u8, src: u8, imm: u8) {
+        self.sse_rr(prefix, opcode, dst, src);
+        self.byte(imm);
+    }
+
+    /// SSE instruction with a memory operand `[base + disp]`.
+    fn sse_mem(&mut self, prefix: Option<u8>, opcode: u8, reg: u8, base: u8, disp: i32) {
+        if let Some(prefix) = prefix {
+            self.byte(prefix);
+        }
+        self.rex(false, reg, 0, base);
+        self.byte(0x0F);
+        self.byte(opcode);
+        self.modrm_mem(reg, base, disp);
+    }
+
+    fn movsd_load(&mut self, xmm: u8, base: u8, disp: i32) {
+        self.sse_mem(Some(PFX_F2), 0x10, xmm, base, disp);
+    }
+
+    fn movsd_store(&mut self, base: u8, disp: i32, xmm: u8) {
+        self.sse_mem(Some(PFX_F2), 0x11, xmm, base, disp);
+    }
+
+    fn movss_load(&mut self, xmm: u8, base: u8, disp: i32) {
+        self.sse_mem(Some(PFX_F3), 0x10, xmm, base, disp);
+    }
+
+    fn movdqu_load(&mut self, xmm: u8, base: u8, disp: i32) {
+        self.sse_mem(Some(PFX_F3), 0x6F, xmm, base, disp);
+    }
+
+    fn movdqu_store(&mut self, base: u8, disp: i32, xmm: u8) {
+        self.sse_mem(Some(PFX_F3), 0x7F, xmm, base, disp);
+    }
+
+    fn movaps_rr(&mut self, dst: u8, src: u8) {
+        self.sse_rr(None, 0x28, dst, src);
+    }
+
+    fn movq_gpr_xmm(&mut self, dst: u8, src: u8) {
+        // 66 REX.W 0F 7E /r: movq r/m64, xmm
+        self.byte(PFX_66);
+        self.rex(true, src, 0, dst);
+        self.byte(0x0F);
+        self.byte(0x7E);
+        self.byte(Self::modrm_reg(src, dst));
+    }
+
+    fn movq_xmm_gpr(&mut self, dst: u8, src: u8) {
+        // 66 REX.W 0F 6E /r: movq xmm, r/m64
+        self.byte(PFX_66);
+        self.rex(true, dst, 0, src);
+        self.byte(0x0F);
+        self.byte(0x6E);
+        self.byte(Self::modrm_reg(dst, src));
+    }
+
+    fn movd_gpr_xmm(&mut self, dst: u8, src: u8) {
+        // 66 0F 7E /r: movd r/m32, xmm
+        self.byte(PFX_66);
+        self.rex(false, src, 0, dst);
+        self.byte(0x0F);
+        self.byte(0x7E);
+        self.byte(Self::modrm_reg(src, dst));
+    }
+
+    /// `cvttss2si`/`cvttsd2si` into a GPR (32-bit unless `w64`).
+    fn cvtt_to_gpr(&mut self, prefix: u8, w64: bool, dst: u8, src: u8) {
+        self.byte(prefix);
+        self.rex(w64, dst, 0, src);
+        self.byte(0x0F);
+        self.byte(SSE_CVT_TO_INT);
+        self.byte(Self::modrm_reg(dst, src));
+    }
+
+    /// `cvtsi2ss`/`cvtsi2sd` into an xmm register (32-bit source unless `w64`).
+    fn cvtsi_from_gpr(&mut self, prefix: u8, w64: bool, dst: u8, src: u8) {
+        self.byte(prefix);
+        self.rex(w64, dst, 0, src);
+        self.byte(0x0F);
+        self.byte(SSE_CVT_FROM_INT);
+        self.byte(Self::modrm_reg(dst, src));
+    }
+
     fn ret(&mut self) {
         self.byte(0xC3);
     }
@@ -428,7 +566,9 @@ impl<'a> Lower<'a> {
     }
 
     fn slot_disp(value: Value) -> i32 {
-        -(24 + 8 * value.0 as i32)
+        // 16-byte slots keep every `F32X4` vector aligned and leave 16 bytes
+        // for saved rbx/r12; scalars use the low 4 or 8 bytes.
+        -(32 + 16 * value.0 as i32)
     }
 
     fn load(&mut self, reg: u8, value: Value) {
@@ -440,16 +580,48 @@ impl<'a> Lower<'a> {
     }
 
     /// Canonicalise the low bits of `reg` for type `ty`: zero-extend narrow
-    /// integer results to 64 bits (and mask a Bool to 0/1).
+    /// integer results to 64 bits (and mask a Bool to 0/1). An `F32` slot is
+    /// kept with zeroed upper bits so `Bitcast` and wide loads see one shape.
     fn mask(&mut self, reg: u8, ty: Type) {
         match ty {
             Type::Bool => self.asm.alu_r_imm32(EXT_AND, reg, 1, false),
             Type::I8 => self.asm.movzx_b(reg, reg),
             Type::I16 => self.asm.movzx_w(reg, reg),
-            Type::I32 => self.asm.mov_rr(reg, reg, false),
-            Type::I64 => {}
-            Type::F32 | Type::F64 | Type::F32X4 => {}
+            Type::I32 | Type::F32 => self.asm.mov_rr(reg, reg, false),
+            Type::I64 | Type::F64 | Type::F32X4 => {}
         }
+    }
+
+    /// Load a scalar float slot (`F32` or `F64`) into an xmm register.
+    fn load_float(&mut self, xmm: u8, value: Value, ty: Type) {
+        let disp = Self::slot_disp(value);
+        if ty == Type::F32 {
+            self.asm.movss_load(xmm, RBP, disp);
+        } else {
+            self.asm.movsd_load(xmm, RBP, disp);
+        }
+    }
+
+    /// Store an xmm register into a scalar float slot. `F32` results go
+    /// through a GPR so the upper 32 bits of the slot are zeroed.
+    fn store_float(&mut self, value: Value, xmm: u8, ty: Type) {
+        if ty == Type::F32 {
+            self.asm.movd_gpr_xmm(RAX, xmm);
+            self.store(value, RAX);
+        } else {
+            let disp = Self::slot_disp(value);
+            self.asm.movsd_store(RBP, disp, xmm);
+        }
+    }
+
+    /// Load a 16-byte `F32X4` slot into an xmm register.
+    fn load_vector(&mut self, xmm: u8, value: Value) {
+        self.asm.movdqu_load(xmm, RBP, Self::slot_disp(value));
+    }
+
+    /// Store an xmm register into a 16-byte `F32X4` slot.
+    fn store_vector(&mut self, value: Value, xmm: u8) {
+        self.asm.movdqu_store(RBP, Self::slot_disp(value), xmm);
     }
 
     fn status_return(&mut self, status: u32) {
@@ -532,21 +704,30 @@ impl<'a> Lower<'a> {
             }
             Op::Select { dst, cond, a, b } => {
                 let ty = self.ty(*dst);
-                if ty.is_vector() {
-                    return Err(JitError::Unsupported("vector select"));
-                }
                 let else_label = self.asm.label();
                 let end_label = self.asm.label();
                 self.load(RAX, *cond);
                 self.asm.alu_rr(ALU_TEST, RAX, RAX, false);
                 self.asm.jcc(CC_E, else_label);
-                self.load(RAX, *a);
+                if ty.is_vector() {
+                    self.load_vector(XMM0, *a);
+                } else {
+                    self.load(RAX, *a);
+                }
                 self.asm.jmp(end_label);
                 self.asm.bind(else_label);
-                self.load(RAX, *b);
+                if ty.is_vector() {
+                    self.load_vector(XMM0, *b);
+                } else {
+                    self.load(RAX, *b);
+                }
                 self.asm.bind(end_label);
-                self.mask(RAX, ty);
-                self.store(*dst, RAX);
+                if ty.is_vector() {
+                    self.store_vector(*dst, XMM0);
+                } else {
+                    self.mask(RAX, ty);
+                    self.store(*dst, RAX);
+                }
             }
             Op::TestBits { dst, value, mask } => {
                 self.load(RAX, *value);
@@ -765,33 +946,45 @@ impl<'a> Lower<'a> {
                 address,
             } => {
                 self.load(RAX, *address);
-                let bits = match size {
-                    1 => 8,
-                    2 => 16,
-                    4 => 32,
-                    8 => 64,
-                    _ => return Err(JitError::Unsupported("host load size")),
-                };
-                self.asm.mov_r_mem(RCX, RAX, 0, bits);
-                self.asm.mov_rr(RAX, RCX, true);
-                self.mask(RAX, *ty);
-                self.store(*dst, RAX);
+                if *size == 16 {
+                    // Vector host load (`F32X4`, the GX front end): the whole
+                    // 16-byte slot is moved in one go.
+                    self.asm.movdqu_load(XMM0, RAX, 0);
+                    self.store_vector(*dst, XMM0);
+                } else {
+                    let bits = match size {
+                        1 => 8,
+                        2 => 16,
+                        4 => 32,
+                        8 => 64,
+                        _ => return Err(JitError::Unsupported("host load size")),
+                    };
+                    self.asm.mov_r_mem(RCX, RAX, 0, bits);
+                    self.asm.mov_rr(RAX, RCX, true);
+                    self.mask(RAX, *ty);
+                    self.store(*dst, RAX);
+                }
             }
             Op::HostStore {
                 size,
                 address,
                 value,
             } => {
-                let bits = match size {
-                    1 => 8,
-                    2 => 16,
-                    4 => 32,
-                    8 => 64,
-                    _ => return Err(JitError::Unsupported("host store size")),
-                };
                 self.load(RAX, *address);
-                self.load(RCX, *value);
-                self.asm.mov_mem_r(RAX, 0, RCX, bits);
+                if *size == 16 {
+                    self.load_vector(XMM0, *value);
+                    self.asm.movdqu_store(RAX, 0, XMM0);
+                } else {
+                    let bits = match size {
+                        1 => 8,
+                        2 => 16,
+                        4 => 32,
+                        8 => 64,
+                        _ => return Err(JitError::Unsupported("host store size")),
+                    };
+                    self.load(RCX, *value);
+                    self.asm.mov_mem_r(RAX, 0, RCX, bits);
+                }
             }
             Op::Call { dst, func, args } => {
                 self.emit_call(*func, args)?;
@@ -800,15 +993,28 @@ impl<'a> Lower<'a> {
                     self.store(*dst, RAX);
                 }
             }
-            Op::FloatUnary { .. }
-            | Op::FloatBinary { .. }
-            | Op::Fcmp { .. }
-            | Op::Shuffle { .. }
-            | Op::ExtractLane { .. }
-            | Op::MultiplyAdd { .. } => {
-                return Err(JitError::Unsupported(
-                    "floating-point and vector IR is not lowered by this slice",
-                ));
+            Op::FloatUnary { dst, op, ty, src } => self.float_unary(*dst, *op, *ty, *src)?,
+            Op::FloatBinary { dst, op, a, b } => self.float_binary(*dst, *op, *a, *b)?,
+            Op::Fcmp { dst, cond, a, b } => self.fcmp(*dst, *cond, *a, *b)?,
+            Op::Shuffle { dst, a, b, mask } => {
+                // `shuffle` is SSE `shufps`: output lanes 0/1 pick from `a`,
+                // lanes 2/3 from `b`, each lane index `(mask >> 2*i) & 3`.
+                self.load_vector(XMM0, *a);
+                self.load_vector(XMM1, *b);
+                self.asm.sse_imm(None, SSE_SHUFPS, XMM0, XMM1, *mask);
+                self.store_vector(*dst, XMM0);
+            }
+            Op::ExtractLane { dst, value, lane } => {
+                let lanes = if self.ty(*value).is_vector() { 4 } else { 1 };
+                if *lane >= lanes {
+                    return Err(JitError::Unsupported("extract lane out of range"));
+                }
+                let disp = Self::slot_disp(*value) + 4 * *lane as i32;
+                self.asm.mov_r_mem(RAX, RBP, disp, 32);
+                self.store(*dst, RAX);
+            }
+            Op::MultiplyAdd { dst, op, a, b, c } => {
+                self.multiply_add(*dst, *op, *a, *b, *c)?;
             }
             Op::CallIf { cond, func, args } => {
                 let skip = self.asm.label();
@@ -892,7 +1098,7 @@ impl<'a> Lower<'a> {
                 if !matches!(ty, Type::I32 | Type::I64) {
                     return Err(JitError::Unsupported("unsigned division on narrow types"));
                 }
-                self.asm.alu_r_imm32(EXT_XOR, RDX, 0, false);
+                self.asm.alu_rr(ALU_XOR, RDX, RDX, false);
                 self.asm.unary(6, RCX, w64);
             }
             BinOp::DivSigned => {
@@ -1064,6 +1270,280 @@ impl<'a> Lower<'a> {
         Ok(())
     }
 
+    /// Lower a floating-point or conversion unary operation.
+    fn float_unary(
+        &mut self,
+        dst: Value,
+        op: Opcode,
+        ty: Type,
+        src: Value,
+    ) -> Result<(), JitError> {
+        let src_ty = self.ty(src);
+        match op {
+            Opcode::Bitcast => {
+                self.load(RAX, src);
+                self.mask(RAX, ty);
+                self.store(dst, RAX);
+            }
+            Opcode::Fsqrt => match (src_ty, ty) {
+                (Type::F32, Type::F32) | (Type::F64, Type::F64) => {
+                    self.load_float(XMM0, src, ty);
+                    let prefix = if ty == Type::F32 { PFX_F3 } else { PFX_F2 };
+                    self.asm.sse_rr(Some(prefix), SSE_SQRT, XMM0, XMM0);
+                    self.store_float(dst, XMM0, ty);
+                }
+                (Type::F32X4, Type::F32X4) => {
+                    self.load_vector(XMM0, src);
+                    self.asm.sse_rr(None, SSE_SQRT, XMM0, XMM0);
+                    self.store_vector(dst, XMM0);
+                }
+                _ => return Err(JitError::Unsupported("fsqrt on this type")),
+            },
+            Opcode::Fconvert => match (src_ty, ty) {
+                (Type::F64, Type::F32) => {
+                    self.load_float(XMM0, src, Type::F64);
+                    self.asm.sse_rr(Some(PFX_F2), SSE_CVT_FLOAT, XMM0, XMM0);
+                    self.store_float(dst, XMM0, Type::F32);
+                }
+                (Type::F32, Type::F64) => {
+                    self.load_float(XMM0, src, Type::F32);
+                    self.asm.sse_rr(Some(PFX_F3), SSE_CVT_FLOAT, XMM0, XMM0);
+                    self.store_float(dst, XMM0, Type::F64);
+                }
+                (Type::F32, Type::F32) | (Type::F64, Type::F64) => {
+                    self.load(RAX, src);
+                    self.mask(RAX, ty);
+                    self.store(dst, RAX);
+                }
+                _ => return Err(JitError::Unsupported("fconvert between these types")),
+            },
+            Opcode::FtoSintSat => {
+                if ty != Type::I32 {
+                    return Err(JitError::Unsupported("float to integer of non-I32 type"));
+                }
+                self.float_to_sint_sat(src, src_ty)?;
+                self.store(dst, RAX);
+            }
+            Opcode::FfromSint => {
+                let w64 = src_ty == Type::I64;
+                if !matches!(ty, Type::F32 | Type::F64) || !src_ty.is_integer() {
+                    return Err(JitError::Unsupported("integer to float of these types"));
+                }
+                self.load(RAX, src);
+                if matches!(src_ty, Type::I8 | Type::I16) {
+                    self.sign_extend_reg(RAX, src_ty);
+                }
+                let prefix = if ty == Type::F32 { PFX_F3 } else { PFX_F2 };
+                self.asm.cvtsi_from_gpr(prefix, w64, XMM0, RAX);
+                self.store_float(dst, XMM0, ty);
+            }
+            Opcode::Fround => {
+                if ty != Type::F64 || src_ty != Type::F64 {
+                    return Err(JitError::Unsupported("fround expects F64"));
+                }
+                self.fround_f64(src);
+                self.store_float(dst, XMM0, Type::F64);
+            }
+            _ => return Err(JitError::Unsupported("this floating-point unary op")),
+        }
+        Ok(())
+    }
+
+    /// Convert a float to `i32` with Rust's saturating cast semantics: truncate
+    /// toward zero, clamp out-of-range values, NaN gives 0. Result in `eax`.
+    fn float_to_sint_sat(&mut self, src: Value, src_ty: Type) -> Result<(), JitError> {
+        let (prefix, hi_bits, lo_bits) = match src_ty {
+            Type::F32 => (PFX_F3, 0x4F00_0000u64, 0xCF00_0000u64),
+            Type::F64 => (PFX_F2, 0x41E0_0000_0000_0000u64, 0xC1E0_0000_0000_0000u64),
+            _ => {
+                return Err(JitError::Unsupported(
+                    "float to integer from non-float type",
+                ));
+            }
+        };
+        self.load_float(XMM0, src, src_ty);
+        let nan_label = self.asm.label();
+        let hi_label = self.asm.label();
+        let lo_label = self.asm.label();
+        let done_label = self.asm.label();
+        // NaN first: the unordered compare sets parity, every ordered compare
+        // below is then skipped.
+        let ucomi = if src_ty == Type::F32 {
+            None
+        } else {
+            Some(PFX_66)
+        };
+        self.asm.sse_rr(ucomi, SSE_UCOMI, XMM0, XMM0);
+        self.asm.jcc(CC_P, nan_label);
+        self.asm.mov_r_imm(RDX, hi_bits);
+        self.asm.movq_xmm_gpr(XMM1, RDX);
+        self.asm.sse_rr(ucomi, SSE_UCOMI, XMM0, XMM1);
+        self.asm.jcc(CC_AE, hi_label);
+        self.asm.mov_r_imm(RDX, lo_bits);
+        self.asm.movq_xmm_gpr(XMM1, RDX);
+        self.asm.sse_rr(ucomi, SSE_UCOMI, XMM0, XMM1);
+        self.asm.jcc(CC_BE, lo_label);
+        self.asm.cvtt_to_gpr(prefix, false, RAX, XMM0);
+        self.asm.jmp(done_label);
+        self.asm.bind(nan_label);
+        self.asm.alu_rr(ALU_XOR, RAX, RAX, false);
+        self.asm.jmp(done_label);
+        self.asm.bind(hi_label);
+        self.asm.mov_r_imm32(RAX, i32::MAX as u32);
+        self.asm.jmp(done_label);
+        self.asm.bind(lo_label);
+        self.asm.mov_r_imm32(RAX, i32::MIN as u32);
+        self.asm.bind(done_label);
+        Ok(())
+    }
+
+    /// Round an `F64` to an integral `F64`, ties away from zero (Rust's
+    /// `f64::round`). Finite values with magnitude below 2^52 are truncated
+    /// to an integer, the fraction is compared with 0.5 and added back to the
+    /// magnitude, then the original sign bit is restored. Larger values,
+    /// infinities and NaNs are already integral or pass through unchanged.
+    fn fround_f64(&mut self, src: Value) {
+        self.load_float(XMM3, src, Type::F64);
+        let orig_label = self.asm.label();
+        let done_label = self.asm.label();
+        self.asm.movq_gpr_xmm(RAX, XMM3);
+        self.asm.mov_rr(RCX, RAX, true);
+        self.asm.mov_r_imm(RDX, 0x7FFF_FFFF_FFFF_FFFF);
+        self.asm.alu_rr(ALU_AND, RAX, RDX, true);
+        self.asm.mov_r_imm(RDX, 0x4330_0000_0000_0000);
+        self.asm.alu_rr(ALU_CMP, RAX, RDX, true);
+        self.asm.jcc(CC_AE, orig_label);
+        self.asm.movq_xmm_gpr(XMM0, RAX);
+        self.asm.cvtt_to_gpr(PFX_F2, true, RAX, XMM0);
+        self.asm.cvtsi_from_gpr(PFX_F2, true, XMM1, RAX);
+        self.asm.sse_rr(Some(PFX_F2), SSE_SUB, XMM0, XMM1);
+        self.asm.mov_r_imm(RDX, 0x3FE0_0000_0000_0000);
+        self.asm.movq_xmm_gpr(XMM2, RDX);
+        // cmpsd xmm2, xmm0, LE: low 32 bits all ones iff 0.5 <= frac.
+        self.asm.sse_imm(Some(PFX_F2), SSE_CMP, XMM2, XMM0, CMP_LE);
+        self.asm.movd_gpr_xmm(RDX, XMM2);
+        self.asm.alu_r_imm32(EXT_AND, RDX, 1, false);
+        self.asm.alu_rr(ALU_ADD, RAX, RDX, true);
+        self.asm.cvtsi_from_gpr(PFX_F2, true, XMM0, RAX);
+        self.asm.mov_r_imm(RDX, 0x8000_0000_0000_0000);
+        self.asm.alu_rr(ALU_AND, RCX, RDX, true);
+        self.asm.movq_gpr_xmm(RDX, XMM0);
+        self.asm.alu_rr(ALU_OR, RDX, RCX, true);
+        self.asm.movq_xmm_gpr(XMM0, RDX);
+        self.asm.jmp(done_label);
+        self.asm.bind(orig_label);
+        self.asm.movaps_rr(XMM0, XMM3);
+        self.asm.bind(done_label);
+    }
+
+    /// Lower `Fadd`/`Fsub`/`Fmul`/`Fdiv`/`Fmin`/`Fmax` on scalar `F32`/`F64`
+    /// and on `F32X4` vectors (packed single).
+    fn float_binary(&mut self, dst: Value, op: Opcode, a: Value, b: Value) -> Result<(), JitError> {
+        let ty = self.ty(a);
+        let opcode = match op {
+            Opcode::Fadd => SSE_ADD,
+            Opcode::Fsub => SSE_SUB,
+            Opcode::Fmul => SSE_MUL,
+            Opcode::Fdiv => SSE_DIV,
+            Opcode::Fmin => SSE_MIN,
+            Opcode::Fmax => SSE_MAX,
+            _ => return Err(JitError::Unsupported("this floating-point binary op")),
+        };
+        match ty {
+            Type::F32 | Type::F64 => {
+                let prefix = if ty == Type::F32 {
+                    Some(PFX_F3)
+                } else {
+                    Some(PFX_F2)
+                };
+                self.load_float(XMM0, a, ty);
+                self.load_float(XMM1, b, ty);
+                self.asm.sse_rr(prefix, opcode, XMM0, XMM1);
+                self.store_float(dst, XMM0, ty);
+            }
+            Type::F32X4 => {
+                self.load_vector(XMM0, a);
+                self.load_vector(XMM1, b);
+                self.asm.sse_rr(None, opcode, XMM0, XMM1);
+                self.store_vector(dst, XMM0);
+            }
+            _ => {
+                return Err(JitError::Unsupported(
+                    "floating-point binary on integer type",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Lower a floating-point comparison to a Bool (0 or 1 in `dst`). Ordered
+    /// conditions are false and `Unordered` is true when either operand is NaN.
+    fn fcmp(
+        &mut self,
+        dst: Value,
+        cond: FloatCondition,
+        a: Value,
+        b: Value,
+    ) -> Result<(), JitError> {
+        let ty = self.ty(a);
+        let prefix = match ty {
+            Type::F32 => PFX_F3,
+            Type::F64 => PFX_F2,
+            _ => return Err(JitError::Unsupported("fcmp on this type")),
+        };
+        let (predicate, swap) = match cond {
+            FloatCondition::Eq => (CMP_EQ, false),
+            FloatCondition::Lt => (CMP_LT, false),
+            FloatCondition::Le => (CMP_LE, false),
+            // `a > b` and `a >= b` are `b < a` and `b <= a`.
+            FloatCondition::Gt => (CMP_LT, true),
+            FloatCondition::Ge => (CMP_LE, true),
+            FloatCondition::Unordered => (CMP_UNORD, false),
+        };
+        self.load_float(XMM0, a, ty);
+        self.load_float(XMM1, b, ty);
+        if swap {
+            self.asm
+                .sse_imm(Some(prefix), SSE_CMP, XMM1, XMM0, predicate);
+            self.asm.movd_gpr_xmm(RAX, XMM1);
+        } else {
+            self.asm
+                .sse_imm(Some(prefix), SSE_CMP, XMM0, XMM1, predicate);
+            self.asm.movd_gpr_xmm(RAX, XMM0);
+        }
+        self.asm.alu_r_imm32(EXT_AND, RAX, 1, false);
+        self.store(dst, RAX);
+        Ok(())
+    }
+
+    /// Lower a fused multiply-add/subtract on `F64` via a host helper so the
+    /// product and addend round once, matching the interpreter's `mul_add`.
+    fn multiply_add(
+        &mut self,
+        dst: Value,
+        op: Opcode,
+        a: Value,
+        b: Value,
+        c: Value,
+    ) -> Result<(), JitError> {
+        let ty = self.ty(a);
+        if ty != Type::F64 || self.ty(b) != Type::F64 || self.ty(c) != Type::F64 {
+            return Err(JitError::Unsupported("multiply-add on non-F64 values"));
+        }
+        let helper: extern "C" fn(f64, f64, f64) -> f64 = match op {
+            Opcode::Fma => host_fma,
+            Opcode::Fms => host_fms,
+            _ => return Err(JitError::Unsupported("this multiply-add op")),
+        };
+        self.load_float(XMM0, a, Type::F64);
+        self.load_float(XMM1, b, Type::F64);
+        self.load_float(XMM2, c, Type::F64);
+        self.asm.mov_r_imm(R11, helper as usize as u64);
+        self.asm.call_r(R11);
+        self.store_float(dst, XMM0, Type::F64);
+        Ok(())
+    }
+
     /// Emit a call to host function `func`, result in `rax` (if it returns).
     fn emit_call(
         &mut self,
@@ -1117,6 +1597,16 @@ fn align16(bytes: i32) -> i32 {
     (bytes + 15) & !15
 }
 
+/// Host helper for fused multiply-add: `a * b + c` with one rounding.
+extern "C" fn host_fma(a: f64, b: f64, c: f64) -> f64 {
+    a.mul_add(b, c)
+}
+
+/// Host helper for fused multiply-subtract: `a * b - c` with one rounding.
+extern "C" fn host_fms(a: f64, b: f64, c: f64) -> f64 {
+    a.mul_add(b, -c)
+}
+
 /// Lower one IR function to x86-64 machine code.
 ///
 /// `has_callbacks` must be true when guest load/store operations may be
@@ -1127,8 +1617,9 @@ pub(crate) fn lower(
     has_callbacks: bool,
 ) -> Result<Vec<u8>, JitError> {
     let values = function.value_count() as i32;
-    // 8 bytes per value, plus 32 bytes of ABI shadow space and alignment.
-    let frame = align16(8 * values + 32);
+    // 16 bytes per value (wide enough for `F32X4`), plus 32 bytes of ABI
+    // shadow space and alignment.
+    let frame = align16(16 * values + 32);
     let mut asm = Asm::new();
     asm.push(RBP);
     asm.mov_rr(RBP, RSP, true);
