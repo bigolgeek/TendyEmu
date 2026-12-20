@@ -181,6 +181,7 @@ pub struct Cart {
     aux_write_count: [u32; 2],
     rom_ctrl: [u32; 2],
     rom_cmd_out: [u64; 2],
+    /// Kept for the fixed 93-byte state layout and tests; decoding follows `phase`, not this flag.
     encrypted: [bool; 2],
     phase: [Phase; 2],
     reply: [Reply; 2],
@@ -809,8 +810,8 @@ impl Cart {
 
     /// `2bbbb` payload byte: a 4 KiB secure-area block, after the dummy. Old cartridges (chip ID
     /// bit 31 clear, GBATEK's plain variant) send 1000h data bytes then 18h zeros, presumably
-    /// repeating; newer ones send 200h data + 18h zeros repeated every 10C0h (GBATEK *DSi
-    /// Cartridge Encryption*).
+    /// repeating; newer ones send 200h data + 18h zeros repeated every 10C0h (GBATEK *DS
+    /// Cartridge Protocol*, `2bbbb`).
     fn secure_block_byte(&self, base: u32, pos: u32) -> u8 {
         if self.chip_id & 0x8000_0000 != 0 {
             let within = pos % 0x10C0;

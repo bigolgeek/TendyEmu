@@ -13,9 +13,8 @@
 //! `C5h, 3Ah, 81h` for bytes 2-4 once the HIGH-Z slot has consumed one advance, which is the
 //! check in this module's tests.
 //!
-//! The stream is implemented and verified here, but it is not yet wired into the cartridge bus:
-//! the bus has no `910h`-byte dummy phase or command-response timing model to hang it on. See the
-//! M27 `ds-cart-crypto` report for that gap.
+//! The cartridge bus uses this stream in its KEY1/KEY2 command phases (`cart.rs`): the `910h`-byte
+//! dummy phase advances it, and command, data and reply bytes consume it as GBATEK describes.
 
 /// Seed value before any KEY2 mode command (GBATEK: `Seed0 = 58C56DE0E8h`).
 pub const SEED0_AFTER_RESET: u64 = 0x58_C56D_E0E8;

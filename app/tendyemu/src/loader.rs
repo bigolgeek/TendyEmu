@@ -1957,7 +1957,7 @@ mod tests {
                 ..Sources::default()
             },
         )
-        .expect("encrypted retail cartridge boots with its owner key table")
+        .expect("encrypted synthetic cartridge boots with its owner key table")
         .machine;
         let nds = machine
             .as_any_mut()
