@@ -1,0 +1,1 @@
+GameCube/Wii Starlet IPC: guest buffer and ioctlv vector-table pointers whose field offsets would wrap past the 32-bit address space now fail the request (or read as unmapped) instead of panicking or writing into the start of RAM, covering filesystem, file-handle, SYSCONF, DI partition-open and Bluetooth control transfers.
