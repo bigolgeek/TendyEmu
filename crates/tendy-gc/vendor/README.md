@@ -162,6 +162,12 @@ Each change carries a `TendyEmu spike edit:` comment at the site.
     transfers instead of panicking or indexing an empty slice. The mounted host `fs/` tree
     side effect of `Wii::new` is avoided in the unit test by building the `Wii` system with
     `System::with_scheduler`.
+20. `crates/backend-wgpu/src/{render,action}.rs` (`GxRenderer::reset_xfb_presentation`, called on
+    `GxAction::InvalidateStateCaches`) — the host XFB presentation cache is dropped on a state
+    load. The copy textures, the accumulated picture and its has-content flag are host GPU state
+    a save state does not carry, so `load_state` now clears the copy map, replaces the picture
+    with a zeroed texture at the boot (EFB) size and clears the flag; the first frame after a load is blank until the
+    guest makes a new XFB copy, instead of showing a copy from before the load (#264).
 
 ## Licence obligations
 

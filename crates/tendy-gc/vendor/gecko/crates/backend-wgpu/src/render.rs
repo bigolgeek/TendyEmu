@@ -666,6 +666,35 @@ impl GxRenderer {
         self.xfb_view = self.xfb_texture.create_view(&Default::default());
     }
 
+    /// TendyEmu spike edit: drop the host XFB presentation cache and start the accumulated
+    /// picture again from a zeroed texture, as on a fresh boot (#264). A loaded state carries
+    /// the core's XFB regions and presentation bookkeeping but not the GPU copy textures, so
+    /// keeping the pre-load ones would composite a timeline the state replaced. The picture is
+    /// recreated at the boot size (the EFB size, scaled), not the size of whatever was last
+    /// presented, so the first frame after a load does not depend on the pre-load video mode.
+    pub(crate) fn reset_xfb_presentation(&mut self, device: &wgpu::Device) {
+        self.xfb_copies.clear();
+        self.xfb_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("xfb_accum reset"),
+            size: wgpu::Extent3d {
+                width: crate::EFB_WIDTH * self.efb_scale,
+                height: crate::EFB_HEIGHT * self.efb_scale,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.surface_format,
+            usage: wgpu::TextureUsages::COPY_DST
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        self.xfb_view = self.xfb_texture.create_view(&Default::default());
+        self.xfb_has_content = false;
+    }
+
     pub(crate) fn execute_present_xfb(
         &mut self,
         device: &wgpu::Device,

@@ -517,6 +517,12 @@ impl GxRenderer {
                 if matches!(action, GxAction::InvalidateCaches) {
                     self.invalidate_pipeline_caches();
                 }
+                // TendyEmu spike edit: the XFB copy textures and the accumulated picture are host
+                // state a save state does not carry; a load drops them so the first frame after
+                // the load cannot show a copy from the timeline it replaced (#264).
+                if matches!(action, GxAction::InvalidateStateCaches) {
+                    self.reset_xfb_presentation(device);
+                }
             }
             #[cfg(not(target_arch = "wasm32"))]
             GxAction::DumpTextures { dir } => {
