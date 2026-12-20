@@ -5,7 +5,9 @@
 //! Nintendo file is committed. GBATEK citations: *DS Firmware* (header[020h] user-settings
 //! pointer, two 100h-byte copies with CRC16 at 72h and a 7-bit update counter at 70h),
 //! *NDS BIOS RAM Usage* (`$068` user-settings address, `$480` newest 70h-byte settings block),
-//! *DS Firmware Serial Flash Memory* (READ/WREN/PP/PW/PE/SE, 17 address bits on the M45PE20),
+//! *DS Firmware Serial Flash Memory* (READ/WREN/PP/PW/PE/SE; GBATEK gives the M45PE20 17 address
+//! bits with 020000h and up mirroring 0..01FFFFh, while the model keeps the pre-existing wrap over
+//! the whole 256 KiB image),
 //! *DS Memory Maps* (ARM7 BIOS at 00000000h, ARM9 BIOS at FFFF0000h) and *ARM CP15 Control
 //! Register* (bit 13 selects high vectors at FFFF0000h).
 
@@ -164,7 +166,8 @@ fn owner_firmware_backs_the_spi_flash_with_read_program_and_erase() {
     // A 24-bit address above 256 KiB is masked down: 0x040000 lands at 0.
     let wrapped = flash_seq(&mut machine, &[0x03, 0x04, 0x00, 0x00, 0]);
     assert_eq!(*wrapped.last().unwrap(), 0xA5);
-    // Byte 0x3FFFF is the end of the 256 KiB image.
+    // Byte 0x3FFFF is the end of the 256 KiB image: the model wraps at 256 KiB, not at GBATEK's
+    // 128 KiB M45PE20 mirror of 0..01FFFFh.
     let last = flash_seq(&mut machine, &[0x03, 0x03, 0xFF, 0xFF, 0]);
     assert_eq!(*last.last().unwrap(), 0xC3);
 

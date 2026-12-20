@@ -226,8 +226,8 @@ cost per snapshot is `(63*delta + whole)/64`. That gives 87,807 B (~1,528 snapsh
 -> 171,785 B (~781 snapshots, ~78.1 s) for 3D with the probe's 87,951 B delta (or 152,239 B, ~881
 snapshots, ~88.1 s, with the 68,095 B average measured over 128 snapshots spaced 6 frames apart).
 So the 2D delta win is keyframe-bound (~1.03x steady-state) and 3D history becomes ~1.3-1.5
-minutes at 128 MiB. These DS figures are state-only: the ring snapshot also carries the 640×480
-picture, so they overstate real DS history; no picture-inclusive duration has been measured yet.
+minutes at 128 MiB. These DS figures are state-only: the ring snapshot also carries the 256×384
+DS picture, so they overstate real DS history; no picture-inclusive duration has been measured yet.
 
 An earlier measurement under the page encoding put an N64 full-screen redraw at 0.46 MiB per
 snapshot, keeping 24.1 s of history at 4 MiB RDRAM and 21.3 s at 8 MiB (18.0 s for full redraw plus
