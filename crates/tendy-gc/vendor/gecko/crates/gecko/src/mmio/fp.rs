@@ -14,7 +14,8 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         }
 
         let hi = self.read_u32(addr) as u64;
-        let lo = self.read_u32(addr.wrapping_add(4)) as u64;
+        // TendyEmu spike edit: an address that wraps past 32 bits is unmapped, not EA 0.
+        let lo = addr.checked_add(4).map_or(0, |a| self.read_u32(a) as u64);
         f64::from_bits((hi << 32) | lo)
     }
 
@@ -33,7 +34,10 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         }
 
         self.write_u32(addr, (bits >> 32) as u32);
-        self.write_u32(addr.wrapping_add(4), bits as u32);
+        // TendyEmu spike edit: a low half that wraps past 32 bits is dropped, not EA 0.
+        if let Some(lo) = addr.checked_add(4) {
+            self.write_u32(lo, bits as u32);
+        }
     }
 
     /// Load a 32-bit float from memory, return as f64

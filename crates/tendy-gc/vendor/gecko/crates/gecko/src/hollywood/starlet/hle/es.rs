@@ -105,7 +105,10 @@ impl IosDevice for ETicketServices {
                     let out_buf = super::vec_data(ctx.mmio, vec_ptr, 2);
                     let view = ctx.mmio.phys_slice_mut(out_buf, TICKET_VIEW_SIZE as usize);
                     view.fill(0);
-                    view[0x10..0x18].copy_from_slice(&title_id.to_be_bytes());
+                    // TendyEmu spike edit: guest buffer may resolve to an empty slice.
+                    if view.len() == TICKET_VIEW_SIZE as usize {
+                        view[0x10..0x18].copy_from_slice(&title_id.to_be_bytes());
+                    }
                 }
 
                 tracing::debug!(
@@ -177,9 +180,11 @@ impl IosDevice for ETicketServices {
                     return ES_EINVAL;
                 }
 
-                let out = ctx.mmio.phys_slice_mut(out_buf, path.len() + 1);
-                out[..path.len()].copy_from_slice(path.as_bytes());
-                out[path.len()] = 0;
+                // TendyEmu spike edit: bounded write for the empty-on-straddle slice.
+                ctx.mmio.phys_write_bytes(out_buf, path.as_bytes());
+                if let Some(nul) = out_buf.checked_add(path.len() as u32) {
+                    ctx.mmio.phys_write_u8(nul, 0);
+                }
 
                 tracing::debug!(
                     title_id = format!("{requested_title_id:016X}"),
@@ -229,7 +234,12 @@ impl IosDevice for ETicketServices {
                     return ES_EINVAL;
                 }
 
-                dvd.read_raw_disc(tmd_addr, ctx.mmio.phys_slice_mut(out_buf, size as usize));
+                // TendyEmu spike edit: skip the transfer when the guest buffer is
+                // unmapped or straddles a region end (empty slice).
+                let buf = ctx.mmio.phys_slice_mut(out_buf, size as usize);
+                if buf.len() == size as usize && size != 0 {
+                    dvd.read_raw_disc(tmd_addr, buf);
+                }
 
                 tracing::debug!(
                     addr = format!("{tmd_addr:#010X}"),

@@ -294,9 +294,7 @@ impl<'a> Launch<'a> {
         let bytes = value.as_bytes();
         let address = self.address(offset);
 
-        self.emu
-            .mmio
-            .phys_slice_mut(address, bytes.len())
-            .copy_from_slice(bytes);
+        // TendyEmu spike edit: bounded copy for the empty-on-straddle slice.
+        self.emu.mmio.phys_write_bytes(address, bytes);
     }
 }

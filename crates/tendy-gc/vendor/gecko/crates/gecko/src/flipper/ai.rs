@@ -137,8 +137,10 @@ pub fn audio_dma_block_handler<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>)
             sys.ai.audio_dma_current_addr,
             AUDIO_DMA_BLOCK_BYTES as usize,
         );
+        // TendyEmu spike edit: an unmapped/straddling block resolves to an empty slice.
         let mut buf = [0u8; 32];
-        buf.copy_from_slice(src);
+        let n = src.len().min(buf.len());
+        buf[..n].copy_from_slice(&src[..n]);
         buf
     };
     let frames: AidBlock = audio::decode_aid_block(&block_bytes);

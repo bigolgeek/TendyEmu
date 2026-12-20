@@ -54,9 +54,8 @@ impl BootMii {
             return;
         };
 
-        bus.mmio
-            .phys_slice_mut(BOOT1_PAYLOAD, image.len())
-            .copy_from_slice(&image);
+        // TendyEmu spike edit: bounded copy for the empty-on-straddle slice.
+        bus.mmio.phys_write_bytes(BOOT1_PAYLOAD, &image);
         bus.mmio.phys_write_u32(BOOT_ARGUMENT, 1);
 
         cpu.set_pc(ENTRY_POINT);

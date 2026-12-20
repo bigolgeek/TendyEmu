@@ -378,13 +378,22 @@ impl Dsp {
             regs::DmaDirection::AramToRam if within_bounds => {
                 let src = &self.aram[aram_addr..aram_addr + count];
                 let dst = mmio.virt_slice_mut(ram_addr as u32, count);
-                dst.copy_from_slice(src);
-                #[cfg(feature = "jit")]
-                mmio.queue_icbi_for_range(crate::mmio::virt_to_phys(ram_addr as u32), count as u32);
+                // TendyEmu spike edit: skip a transfer whose RAM slice is unmapped/straddling.
+                if dst.len() == count {
+                    dst.copy_from_slice(src);
+                    #[cfg(feature = "jit")]
+                    mmio.queue_icbi_for_range(
+                        crate::mmio::virt_to_phys(ram_addr as u32),
+                        count as u32,
+                    );
+                }
             }
             regs::DmaDirection::RamToAram if within_bounds => {
                 let src = mmio.virt_slice(ram_addr as u32, count);
-                self.aram[aram_addr..aram_addr + count].copy_from_slice(&src);
+                // TendyEmu spike edit: skip a transfer whose RAM slice is unmapped/straddling.
+                if src.len() == count {
+                    self.aram[aram_addr..aram_addr + count].copy_from_slice(&src);
+                }
             }
             _ => tracing::warn!("Ignoring out-of-bounds ARAM DMA transfer"),
         }
@@ -443,14 +452,20 @@ impl Dsp {
         match direction {
             core::regs::DspDmaDirection::MainToDsp => {
                 let src = mmio.virt_slice(ram_addr, len);
-                memory[dsp_addr..dsp_addr + len].copy_from_slice(&src);
+                // TendyEmu spike edit: skip a transfer whose RAM slice is unmapped/straddling.
+                if src.len() == len {
+                    memory[dsp_addr..dsp_addr + len].copy_from_slice(&src);
+                }
             }
             core::regs::DspDmaDirection::DspToMain => {
                 let src = &memory[dsp_addr..dsp_addr + len];
                 let dst = mmio.virt_slice_mut(ram_addr, len);
-                dst.copy_from_slice(src);
-                #[cfg(feature = "jit")]
-                mmio.queue_icbi_for_range(crate::mmio::virt_to_phys(ram_addr), len as u32);
+                // TendyEmu spike edit: skip a transfer whose RAM slice is unmapped/straddling.
+                if dst.len() == len {
+                    dst.copy_from_slice(src);
+                    #[cfg(feature = "jit")]
+                    mmio.queue_icbi_for_range(crate::mmio::virt_to_phys(ram_addr), len as u32);
+                }
             }
         }
 

@@ -505,10 +505,14 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
             Some((slice, offset))
                 if offset.checked_add(2).is_some_and(|end| end <= slice.len()) =>
             unsafe { read_be_u16_unchecked(slice.as_ptr().add(offset)) },
-            _ => u16::from_be_bytes([
-                self.read_byte_lane(addr),
-                self.read_byte_lane(addr.wrapping_add(1)),
-            ]),
+            _ => {
+                // TendyEmu spike edit: a lane past the 32-bit physical address
+                // space is unmapped (read zero), never RAM offset 0.
+                u16::from_be_bytes([
+                    self.read_byte_lane(addr),
+                    addr.checked_add(1).map_or(0, |a| self.read_byte_lane(a)),
+                ])
+            }
         };
         tracing::trace!(
             phys_addr = format!("{:08X}", addr),
@@ -524,12 +528,17 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
             Some((slice, offset))
                 if offset.checked_add(4).is_some_and(|end| end <= slice.len()) =>
             unsafe { read_be_u32_unchecked(slice.as_ptr().add(offset)) },
-            _ => u32::from_be_bytes([
-                self.read_byte_lane(addr),
-                self.read_byte_lane(addr.wrapping_add(1)),
-                self.read_byte_lane(addr.wrapping_add(2)),
-                self.read_byte_lane(addr.wrapping_add(3)),
-            ]),
+            _ => {
+                // TendyEmu spike edit: lanes that wrap past the 32-bit physical
+                // address space are unmapped (read zero), never RAM offset 0.
+                let mut bytes = [0u8; 4];
+                for (i, byte) in bytes.iter_mut().enumerate() {
+                    if let Some(lane) = addr.checked_add(i as u32) {
+                        *byte = self.read_byte_lane(lane);
+                    }
+                }
+                u32::from_be_bytes(bytes)
+            }
         };
         tracing::trace!(
             phys_addr = format!("{:08X}", addr),
@@ -541,13 +550,21 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
 
     #[inline(always)]
     pub fn phys_read_u64(&self, addr: u32) -> u64 {
-        ((self.phys_read_u32(addr) as u64) << 32) | self.phys_read_u32(addr.wrapping_add(4)) as u64
+        let high = (self.phys_read_u32(addr) as u64) << 32;
+        // TendyEmu spike edit: a low half that wraps past 32 bits is unmapped, not EA 0.
+        let low = addr
+            .checked_add(4)
+            .map_or(0, |a| self.phys_read_u32(a) as u64);
+        high | low
     }
 
     #[inline(always)]
     pub fn phys_write_u64(&mut self, addr: u32, value: u64) {
         self.phys_write_u32(addr, (value >> 32) as u32);
-        self.phys_write_u32(addr.wrapping_add(4), value as u32);
+        // TendyEmu spike edit: a low half that wraps past 32 bits is dropped, not EA 0.
+        if let Some(low) = addr.checked_add(4) {
+            self.phys_write_u32(low, value as u32);
+        }
     }
 
     #[inline(always)]
@@ -576,8 +593,12 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
             _ => false,
         };
         if !contained {
+            // TendyEmu spike edit: lanes past the 32-bit physical address space
+            // are ignored, never RAM offset 0.
             for (i, byte) in value.to_be_bytes().into_iter().enumerate() {
-                self.write_byte_lane(addr.wrapping_add(i as u32), byte);
+                if let Some(lane) = addr.checked_add(i as u32) {
+                    self.write_byte_lane(lane, byte);
+                }
             }
         }
         tracing::trace!(
@@ -599,8 +620,12 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
             _ => false,
         };
         if !contained {
+            // TendyEmu spike edit: lanes past the 32-bit physical address space
+            // are ignored, never RAM offset 0.
             for (i, byte) in value.to_be_bytes().into_iter().enumerate() {
-                self.write_byte_lane(addr.wrapping_add(i as u32), byte);
+                if let Some(lane) = addr.checked_add(i as u32) {
+                    self.write_byte_lane(lane, byte);
+                }
             }
         }
         tracing::trace!(
@@ -665,6 +690,19 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
             Some(bytes) => bytes,
             None => &mut [],
         }
+    }
+
+    /// Copy `src` into physical memory at `addr`. Writes nothing unless the whole
+    /// request lies in one resolved region; a contained request writes every byte.
+    /// Callers use this instead of `copy_from_slice` on `phys_slice_mut`, which
+    /// returns an empty slice on any straddle or unmapped start.
+    #[inline(always)]
+    pub fn phys_write_bytes(&mut self, addr: u32, src: &[u8]) {
+        // TendyEmu spike edit: bounded helper replacing unchecked `copy_from_slice`
+        // on the empty-on-straddle slice.
+        let dst = self.phys_slice_mut(addr, src.len());
+        let n = dst.len().min(src.len());
+        dst[..n].copy_from_slice(&src[..n]);
     }
 
     #[inline(always)]
@@ -852,8 +890,20 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
     where
         T: zerocopy::FromBytes + zerocopy::KnownLayout + zerocopy::Immutable,
     {
-        let bytes = self.phys_slice(addr, core::mem::size_of::<T>());
-        T::read_from_bytes(bytes).expect("phys_read_struct: layout error")
+        let len = core::mem::size_of::<T>();
+        let bytes = self.phys_slice(addr, len);
+        if let Ok(value) = T::read_from_bytes(bytes) {
+            return value;
+        }
+        // TendyEmu spike edit: `phys_slice` is empty when the request straddles a
+        // region end; assemble per-byte lanes instead (out-of-range reads zero).
+        let mut buf = vec![0u8; len];
+        for (i, byte) in buf.iter_mut().enumerate() {
+            if let Some(lane) = addr.checked_add(i as u32) {
+                *byte = self.read_byte_lane(lane);
+            }
+        }
+        T::read_from_bytes(&buf).expect("phys_read_struct: layout error")
     }
 
     /// Return a slice of virtual memory starting at `addr` with length `len`
@@ -917,13 +967,20 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
             "locked cache DMA"
         );
 
+        // TendyEmu spike edit: clamp both copies to the resolved slice; a straddling
+        // guest buffer writes nothing to RAM, and the lcache tail is zero-filled.
         if dmal.load() {
             let src = self.virt_slice(ram_addr, length).to_vec();
-            self.lcache[lcache_paddr..lcache_paddr + length].copy_from_slice(&src);
+            let dst = &mut self.lcache[lcache_paddr..lcache_paddr + length];
+            let n = src.len().min(length);
+            dst[..n].copy_from_slice(&src[..n]);
+            dst[n..].fill(0);
             None
         } else {
             let src = self.lcache[lcache_paddr..lcache_paddr + length].to_vec();
-            self.virt_slice_mut(ram_addr, length).copy_from_slice(&src);
+            let dst = self.virt_slice_mut(ram_addr, length);
+            let n = dst.len().min(length);
+            dst[..n].copy_from_slice(&src[..n]);
             Some((virt_to_phys(ram_addr), length as u32))
         }
     }
@@ -1116,7 +1173,7 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
 #[cfg(test)]
 mod tests {
     use crate::GameCube;
-    use crate::mmio::constants::{CACHED_ALIAS, RAM_END, RAM_SIZE};
+    use crate::mmio::constants::{CACHED_ALIAS, MEM2_END, MEM2_SIZE, RAM_END, RAM_SIZE};
 
     const WINDOW_LEN: usize = 64;
     const WINDOW_START: usize = RAM_SIZE - WINDOW_LEN;
@@ -1352,6 +1409,224 @@ mod tests {
         for addr in [0x1000_0000, 0x9000_0000] {
             assert_eq!(emu.mmio.fetch_instruction(addr), 0);
             assert_eq!(emu.mmio.try_fetch_instruction(addr), None);
+        }
+    }
+
+    #[test]
+    fn wrap_boundary_accesses_do_not_alias_ram_start() {
+        let mut emu = fresh_machine();
+        let before = reset_window(&mut emu);
+
+        for phys in [0xFFFF_FFFD, 0xFFFF_FFFE, 0xFFFF_FFFF] {
+            assert_eq!(emu.mmio.phys_read_u16(phys), 0);
+            assert_eq!(emu.mmio.phys_read_u32(phys), 0);
+            assert_eq!(emu.mmio.phys_read_u64(phys), 0);
+            emu.mmio.phys_write_u16(phys, 0xABCD);
+            emu.mmio.phys_write_u32(phys, 0x89AB_CDEF);
+            emu.mmio.phys_write_u64(phys, 0x0123_4567_89AB_CDEF);
+        }
+        for phys in [0xFFFF_FFFC, 0xFFFF_FFF8] {
+            assert_eq!(emu.mmio.phys_read_u32(phys), 0);
+            emu.mmio.phys_write_u32(phys, 0xDEAD_BEEF);
+        }
+
+        let ram: &[u8] = &emu.mmio.ram;
+        assert_eq!(&ram[WINDOW_START..], before.as_slice());
+        assert_low_sentinel(&emu);
+    }
+
+    #[test]
+    fn phys_slice_empty_on_straddle_and_bounded_helpers_stay_in_bounds() {
+        use zerocopy::{FromBytes, Immutable, KnownLayout};
+
+        #[derive(FromBytes, KnownLayout, Immutable, Debug, PartialEq)]
+        #[repr(C)]
+        struct Quad {
+            bytes: [u8; 4],
+        }
+
+        let mut emu = fresh_machine();
+        assert_eq!(emu.mmio.phys_slice(0x017F_FFF0, 16).len(), 16);
+        assert!(emu.mmio.phys_slice(0x017F_FFFF, 2).is_empty());
+        assert!(emu.mmio.phys_slice_mut(0x017F_FFFF, 2).is_empty());
+        assert!(emu.mmio.phys_slice(0x0180_0000, 1).is_empty());
+        assert!(emu.mmio.phys_slice(0xFFFF_FFFF, 2).is_empty());
+        assert!(emu.mmio.phys_slice(0xFFFF_FFF0, 32).is_empty());
+
+        // A write that does not fit one region is dropped; a contained one lands.
+        let before = reset_window(&mut emu);
+        emu.mmio.phys_write_bytes(0x017F_FFFF, &[1, 2, 3, 4]);
+        assert_eq!(&emu.mmio.ram[WINDOW_START..], before.as_slice());
+        assert_low_sentinel(&emu);
+        emu.mmio.phys_write_bytes(0x017F_FFFC, &[1, 2, 3, 4]);
+        let expected = expected_after_write(&before, 0x017F_FFFC, &[1, 2, 3, 4]);
+        assert_eq!(&emu.mmio.ram[WINDOW_START..], expected.as_slice());
+
+        // phys_read_struct assembles per-byte lanes across the RAM end and zero-fills
+        // the out-of-range tail instead of unwrapping an empty slice.
+        let before = reset_window(&mut emu);
+        let value: Quad = emu.mmio.phys_read_struct(0x017F_FFFE);
+        assert_eq!(
+            value.bytes,
+            [before[WINDOW_LEN - 2], before[WINDOW_LEN - 1], 0, 0]
+        );
+        let contained: Quad = emu.mmio.phys_read_struct(0x017F_FFFC);
+        assert_eq!(&contained.bytes[..], &before[WINDOW_LEN - 4..]);
+        assert_low_sentinel(&emu);
+    }
+
+    const WII_TAIL: usize = 64;
+
+    fn wii_reset_tail(emu: &mut crate::Wii, bank: usize) -> Vec<u8> {
+        emu.mmio.configure_data_cache(true, true);
+        if bank == 0 {
+            let ram: &mut [u8] = &mut emu.mmio.ram;
+            for (i, byte) in ram[RAM_SIZE - WII_TAIL..].iter_mut().enumerate() {
+                *byte = (i as u8).wrapping_mul(5).wrapping_add(0x21);
+            }
+            ram[RAM_SIZE - WII_TAIL..].to_vec()
+        } else {
+            let mem2: &mut [u8] = &mut emu.mmio.mem2;
+            for (i, byte) in mem2[MEM2_SIZE - WII_TAIL..].iter_mut().enumerate() {
+                *byte = (i as u8).wrapping_mul(7).wrapping_add(0x33);
+            }
+            mem2[MEM2_SIZE - WII_TAIL..].to_vec()
+        }
+    }
+
+    fn wii_tail(emu: &crate::Wii, bank: usize) -> Vec<u8> {
+        if bank == 0 {
+            emu.mmio.ram[RAM_SIZE - WII_TAIL..].to_vec()
+        } else {
+            emu.mmio.mem2[MEM2_SIZE - WII_TAIL..].to_vec()
+        }
+    }
+
+    fn wii_expected_read(tail: &[u8], end: u32, phys: u32, width: usize) -> u64 {
+        let start = (phys - (end + 1 - WII_TAIL as u32)) as usize;
+        let mut value = 0u64;
+        for i in 0..width {
+            let byte = tail.get(start + i).copied().unwrap_or(0);
+            value = (value << 8) | byte as u64;
+        }
+        value
+    }
+
+    fn wii_expected_after_write(tail: &[u8], end: u32, phys: u32, bytes: &[u8]) -> Vec<u8> {
+        let mut expected = tail.to_vec();
+        let base = end + 1 - WII_TAIL as u32;
+        for (i, &byte) in bytes.iter().enumerate() {
+            let addr = phys as u64 + i as u64;
+            if addr >= base as u64 && addr <= end as u64 {
+                expected[(addr - base as u64) as usize] = byte;
+            }
+        }
+        expected
+    }
+
+    #[test]
+    fn wii_cached_accesses_at_ram_and_mem2_end_do_not_panic() {
+        use crate::Wii;
+
+        const HID0_DCE: u32 = 1 << 14; // MSB-17 in the Gekko HID0 layout
+
+        // `with_scheduler` skips `Starlet::initialize`, so this unit test does not
+        // create the host `fs/` tree that `Wii::new`'s HLE setup writes.
+        let mut emu: Wii = crate::system::System::with_scheduler(
+            0x8000_0000,
+            crate::scheduler::Scheduler::new_wii(),
+        );
+        emu.mmio.ram[..WINDOW_LEN].fill(LOW_SENTINEL);
+        emu.mmio.mem2[..WINDOW_LEN].fill(LOW_SENTINEL);
+        emu.mmio.enable_data_cache();
+        emu.mmio.configure_data_cache(true, true);
+        emu.gekko.spr.hid0 = HID0_DCE;
+        assert!(!emu.gekko.msr.dr());
+
+        // Contained accesses take the cached path on both banks; a width that crosses
+        // the bank end is refused there and falls to the lane-splitting slow path.
+        for end in [RAM_END, MEM2_END] {
+            assert!(emu.uses_data_cache(CACHED_ALIAS | (end - 3), end - 3, 4));
+            assert!(!emu.uses_data_cache(CACHED_ALIAS | end, end, 2));
+            assert!(!emu.uses_data_cache(CACHED_ALIAS | end, end, 4));
+            assert!(!emu.uses_data_cache(CACHED_ALIAS | (end - 1), end - 1, 8));
+        }
+
+        for bank in 0..2 {
+            let end = if bank == 0 { RAM_END } else { MEM2_END };
+            let tail = wii_reset_tail(&mut emu, bank);
+            for phys in [end, end - 1, end - 2, end - 3, end - 7] {
+                let ea = CACHED_ALIAS | phys;
+                assert_eq!(
+                    emu.read_u16(ea),
+                    wii_expected_read(&tail, end, phys, 2) as u16
+                );
+                assert_eq!(
+                    emu.read_u32(ea),
+                    wii_expected_read(&tail, end, phys, 4) as u32
+                );
+                assert_eq!(
+                    emu.read_f64(ea).to_bits(),
+                    wii_expected_read(&tail, end, phys, 8)
+                );
+            }
+            assert!(
+                emu.mmio.ram[..WINDOW_LEN]
+                    .iter()
+                    .all(|&b| b == LOW_SENTINEL)
+            );
+            assert!(
+                emu.mmio.mem2[..WINDOW_LEN]
+                    .iter()
+                    .all(|&b| b == LOW_SENTINEL)
+            );
+
+            // Slow-path writes at the bank end land only their in-bank lanes.
+            let tail = wii_reset_tail(&mut emu, bank);
+            emu.write_u16(CACHED_ALIAS | end, 0xABCD);
+            let expected = wii_expected_after_write(&tail, end, end, &0xABCDu16.to_be_bytes());
+            assert_eq!(wii_tail(&emu, bank), expected);
+
+            let tail = wii_reset_tail(&mut emu, bank);
+            emu.write_u32(CACHED_ALIAS | (end - 1), 0x89AB_CDEF);
+            let expected =
+                wii_expected_after_write(&tail, end, end - 1, &0x89AB_CDEFu32.to_be_bytes());
+            assert_eq!(wii_tail(&emu, bank), expected);
+
+            let bits = 0x3FF1_2345_6789_ABCDu64;
+            let tail = wii_reset_tail(&mut emu, bank);
+            emu.write_f64(CACHED_ALIAS | (end - 1), f64::from_bits(bits));
+            let expected = wii_expected_after_write(&tail, end, end - 1, &bits.to_be_bytes());
+            assert_eq!(wii_tail(&emu, bank), expected);
+
+            // Contained cached store + writeback at the bank end stays inside the bank.
+            let tail = wii_reset_tail(&mut emu, bank);
+            emu.write_u32(CACHED_ALIAS | (end - 3), 0xCAFE_F00D);
+            let ea = CACHED_ALIAS | (end - 3);
+            assert_eq!(emu.read_u32(ea), 0xCAFE_F00D);
+            emu.mmio.maintain_data_cache(end - 3, true, true);
+            let expected =
+                wii_expected_after_write(&tail, end, end - 3, &0xCAFE_F00Du32.to_be_bytes());
+            assert_eq!(wii_tail(&emu, bank), expected);
+
+            // dcbz on the last full line of each bank (and the cached path at its end).
+            let tail = wii_reset_tail(&mut emu, bank);
+            emu.dcbz_line(CACHED_ALIAS | (end & !31));
+            assert_eq!(emu.read_u32(CACHED_ALIAS | (end - 3)), 0);
+            emu.mmio.maintain_data_cache(end & !31, true, true);
+            let expected = wii_expected_after_write(&tail, end, end & !31, &[0u8; 32]);
+            assert_eq!(wii_tail(&emu, bank), expected);
+
+            assert!(
+                emu.mmio.ram[..WINDOW_LEN]
+                    .iter()
+                    .all(|&b| b == LOW_SENTINEL)
+            );
+            assert!(
+                emu.mmio.mem2[..WINDOW_LEN]
+                    .iter()
+                    .all(|&b| b == LOW_SENTINEL)
+            );
         }
     }
 }

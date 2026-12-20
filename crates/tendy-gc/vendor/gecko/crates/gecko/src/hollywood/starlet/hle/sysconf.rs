@@ -85,9 +85,9 @@ impl IosDevice for SysConf {
             return 0;
         }
 
+        // TendyEmu spike edit: bounded copy for the empty-on-straddle slice.
         ctx.mmio
-            .phys_slice_mut(out_ptr, n)
-            .copy_from_slice(&self.blob[start..start + n]);
+            .phys_write_bytes(out_ptr, &self.blob[start..start + n]);
         self.pos += n as u64;
 
         n as i32

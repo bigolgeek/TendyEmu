@@ -146,6 +146,22 @@ Each change carries a `TendyEmu spike edit:` comment at the site.
     RAM only on Wii, where `mem2` exists, so a GameCube instruction-cache fetch from
     `0x1000_0000..=0x13FF_FFFF` reads as unmapped zero instead of panicking. `phys_slice` and
     `phys_slice_mut` return an empty slice unless the whole request is contained in one region.
+19. `crates/gecko/src/mmio.rs` (`phys_read_u16`/`phys_read_u32`/`phys_read_u64`,
+    `phys_write_u16`/`phys_write_u32`/`phys_write_u64`, `phys_write_bytes`, `phys_read_struct`,
+    `process_locked_cache_dma`), `mmio/fp.rs` (`read_f64`/`write_f64`), `mmio/data_cache.rs`
+    (line fill/writeback) and `mmio/instruction_cache.rs` (line fill) — 32-bit lane arithmetic no
+    longer wraps onto RAM offset 0: a multi-byte access whose later lanes pass `0xFFFF_FFFF`
+    treats those lanes as unmapped (zero read, write ignored), and `phys_read_struct` / the
+    data- and instruction-cache fills no longer unwrap or copy onto an empty `phys_slice`.
+    `phys_write_bytes` copies only what one resolved region covers. The remaining callers of
+    `phys_slice`/`phys_slice_mut`/`virt_slice` — `dvd.rs`, `flipper/{ai,dsp,exi}.rs`,
+    `hollywood/starlet/hle/{di,es,fs,fs/host,net,sysconf,usb}.rs`,
+    `hollywood/starlet/lle/{bootmii,bus}.rs`, `hollywood/starlet/lle/modules/disc_interface.rs`,
+    `wii.rs` and `wii/launch.rs` — use bounded copies
+    or check the slice length before copying/indexing, and skip out-of-range DVD/USB/FS
+    transfers instead of panicking or indexing an empty slice. The mounted host `fs/` tree
+    side effect of `Wii::new` is avoided in the unit test by building the `Wii` system with
+    `System::with_scheduler`.
 
 ## Licence obligations
 
