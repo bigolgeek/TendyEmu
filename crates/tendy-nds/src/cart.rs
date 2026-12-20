@@ -216,9 +216,14 @@ impl Reply {
     }
 
     fn decode(tag: u8, payload: u32) -> Option<Reply> {
+        // Canonical only: a payload-less tag carries zero, and `SeedKey2` is the 24-bit `mmmnnn`
+        // field of the `4llll` command the cartridge masks with `& 0xFF_FFFF`.
+        if payload != 0 && !matches!(tag, 1 | 3 | 11 | 12) {
+            return None;
+        }
         Some(match tag {
             0 => Reply::None,
-            1 => Reply::Key1Dummy(Key1Reply::SeedKey2(payload)),
+            1 if payload <= 0xFF_FFFF => Reply::Key1Dummy(Key1Reply::SeedKey2(payload)),
             2 => Reply::Key1Dummy(Key1Reply::ChipId),
             3 => Reply::Key1Dummy(Key1Reply::SecureBlock(payload)),
             4 => Reply::Key1Dummy(Key1Reply::DisableKey2),
@@ -265,7 +270,8 @@ pub struct Cart {
     aux_write_count: [u32; 2],
     rom_ctrl: [u32; 2],
     rom_cmd_out: [u64; 2],
-    /// Kept for the fixed 93-byte state layout and tests; decoding follows `phase`, not this flag.
+    /// Kept for the 93-byte register prefix of the 149-byte state block and tests; decoding
+    /// follows `phase`, not this flag.
     encrypted: [bool; 2],
     phase: [Phase; 2],
     reply: [Reply; 2],
@@ -1007,7 +1013,8 @@ impl Cart {
         }
     }
 
-    /// Read a state block and the save body that follows it. `false` when a field is impossible.
+    /// Read a state block and the save body that follows it. `false` when a field is impossible;
+    /// every field is staged into locals first so a refused block leaves the cart unchanged.
     pub fn load_state(&mut self, bytes: &[u8]) -> bool {
         let fixed = Cart::fixed_len();
         if bytes.len() < fixed {
@@ -1039,31 +1046,40 @@ impl Cart {
             *at += 2;
             value
         };
-        for block in &mut self.rom_ctrl {
+        let mut rom_ctrl = [0u32; 2];
+        for block in &mut rom_ctrl {
             *block = take_u32(&mut at);
         }
-        for block in &mut self.rom_cmd_out {
+        let mut rom_cmd_out = [0u64; 2];
+        for block in &mut rom_cmd_out {
             *block = u64::from(take_u32(&mut at)) | u64::from(take_u32(&mut at)) << 32;
         }
-        for block in &mut self.rom_addr_real {
+        let mut rom_addr_real = [0u32; 2];
+        for block in &mut rom_addr_real {
             *block = take_u32(&mut at);
         }
-        for block in &mut self.rom_addr_virt {
+        let mut rom_addr_virt = [0u32; 2];
+        for block in &mut rom_addr_virt {
             *block = take_u32(&mut at);
         }
-        for block in &mut self.block_size {
+        let mut block_size = [0u16; 2];
+        for block in &mut block_size {
             *block = take_u16(&mut at);
         }
-        for block in &mut self.read_count {
+        let mut read_count = [0u16; 2];
+        for block in &mut read_count {
             *block = take_u16(&mut at);
         }
-        for block in &mut self.word_cycles {
+        let mut word_cycles = [0u32; 2];
+        for block in &mut word_cycles {
             *block = take_u32(&mut at);
         }
-        for block in &mut self.word_ready_in {
+        let mut word_ready_in = [0u32; 2];
+        for block in &mut word_ready_in {
             *block = take_u32(&mut at);
         }
-        for flag in &mut self.encrypted {
+        let mut encrypted = [false; 2];
+        for flag in &mut encrypted {
             *flag = match bytes[at] {
                 0 => false,
                 1 => true,
@@ -1071,23 +1087,28 @@ impl Cart {
             };
             at += 1;
         }
-        self.flash_status = bytes[at];
+        let flash_status = bytes[at];
         at += 1;
-        for block in &mut self.aux_spi_cnt {
+        let mut aux_spi_cnt = [0u16; 2];
+        for block in &mut aux_spi_cnt {
             *block = take_u16(&mut at);
         }
-        for byte in &mut self.aux_spi_data {
+        let mut aux_spi_data = [0u8; 2];
+        for byte in &mut aux_spi_data {
             *byte = bytes[at];
             at += 1;
         }
-        for command in &mut self.aux_command {
+        let mut aux_command = [0u8; 2];
+        for command in &mut aux_command {
             *command = bytes[at];
             at += 1;
         }
-        for block in &mut self.aux_address {
+        let mut aux_address = [0u32; 2];
+        for block in &mut aux_address {
             *block = take_u32(&mut at);
         }
-        for block in &mut self.aux_write_count {
+        let mut aux_write_count = [0u32; 2];
+        for block in &mut aux_write_count {
             *block = take_u32(&mut at);
         }
         let mut mode = [Mode::None; 2];
@@ -1126,6 +1147,21 @@ impl Cart {
             key2_enabled[cpu] = enabled;
             at += 28;
         }
+        self.rom_ctrl = rom_ctrl;
+        self.rom_cmd_out = rom_cmd_out;
+        self.rom_addr_real = rom_addr_real;
+        self.rom_addr_virt = rom_addr_virt;
+        self.block_size = block_size;
+        self.read_count = read_count;
+        self.word_cycles = word_cycles;
+        self.word_ready_in = word_ready_in;
+        self.encrypted = encrypted;
+        self.flash_status = flash_status;
+        self.aux_spi_cnt = aux_spi_cnt;
+        self.aux_spi_data = aux_spi_data;
+        self.aux_command = aux_command;
+        self.aux_address = aux_address;
+        self.aux_write_count = aux_write_count;
         self.mode = mode;
         self.phase = phase;
         self.reply = reply;
@@ -1630,21 +1666,46 @@ mod tests {
             "next encrypted reply after a cart state round-trip"
         );
 
-        // Impossible fields are refused: bad phase/reply tags, a bad enable byte, a 40-bit KEY2
-        // register, a short block and a stray trailing byte.
+        // Impossible fields are refused and leave the cart unchanged: bad phase/reply tags, a bad
+        // enable byte, a 40-bit KEY2 register, non-canonical replies, a short block and a stray
+        // trailing byte.
+        let mut canonical = Vec::new();
+        fresh.state(&mut canonical);
+        let mut refused = |bad: &[u8], why: &str| {
+            assert!(!fresh.load_state(bad), "{why}");
+            let mut after = Vec::new();
+            fresh.state(&mut after);
+            assert_eq!(
+                after, canonical,
+                "a refused block leaves the cart unchanged ({why})"
+            );
+        };
         let base = Cart::fixed_len() - 56;
         for (offset, value) in [(base + 1, 9u8), (base + 2, 13), (base + 27, 2)] {
             let mut bad = bytes.clone();
             bad[offset] = value;
-            assert!(!fresh.load_state(&bad), "offset {offset} = {value}");
+            refused(&bad, &format!("offset {offset} = {value}"));
         }
+        let mut partly = bytes.clone();
+        partly[2] ^= 0xFF;
+        partly[base + 1] = 9;
+        refused(&partly, "a changed register byte ahead of a bad phase");
+        let mut payload = bytes.clone();
+        payload[base + 2] = 7;
+        payload[base + 3..base + 7].copy_from_slice(&1u32.to_le_bytes());
+        refused(&payload, "a payload-less reply tag carrying a payload");
+        let mut seed = bytes.clone();
+        seed[base + 2] = 1;
+        seed[base + 3..base + 7].copy_from_slice(&0x0100_0000u32.to_le_bytes());
+        refused(&seed, "a SeedKey2 wider than 24 bits");
         let mut wide = bytes.clone();
         wide[base + 11..base + 19].copy_from_slice(&(1u64 << 39).to_le_bytes());
-        assert!(!fresh.load_state(&wide), "a 40-bit KEY2 register");
-        assert!(!fresh.load_state(&bytes[..Cart::fixed_len() - 1]));
+        refused(&wide, "a 40-bit KEY2 register");
+        refused(&bytes[..Cart::fixed_len() - 1], "a short block");
         let mut long = bytes.clone();
         long.push(0);
-        assert!(!fresh.load_state(&long));
+        refused(&long, "a stray trailing byte");
+        assert_eq!(fresh.phase, cart.phase);
     }
 
     #[test]

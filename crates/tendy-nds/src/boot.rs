@@ -1190,7 +1190,7 @@ mod decode_cpu {
 
 #[cfg(test)]
 mod tests {
-    use super::{Nds, STATE_MODE_DS, STATE_MODE_DSI, STATE_VERSION, check_state_header};
+    use super::{Nds, STATE_LEN, STATE_MODE_DS, STATE_MODE_DSI, STATE_VERSION, check_state_header};
     use crate::dsi;
     use crate::key1::{self, KEY1_LEN, Key1};
     use crate::key2::Key2;
@@ -1433,6 +1433,37 @@ mod tests {
         assert_eq!(
             fresh_data, live_data,
             "later encrypted reads keep matching the uninterrupted run"
+        );
+    }
+
+    /// A save chip's body follows the fixed part of the DS state and comes back unchanged.
+    #[test]
+    fn a_save_state_round_trips_the_save_chip_body() {
+        let key = synthetic_key();
+        let (image, _) = encrypted_image(&key);
+        let mut machine = Nds::new_with_key1(image.clone(), Some(&key)).expect("synthetic image");
+        let body: Vec<u8> = (0..0x200u32).map(|index| (index as u8) ^ 0x3C).collect();
+        assert_eq!(machine.load_battery_body(&body, 0), Ok(true));
+
+        let saved = machine.save_state();
+        assert_eq!(
+            saved.len(),
+            STATE_LEN + 0x200,
+            "the fixed part plus the 512-byte chip body"
+        );
+
+        let mut fresh = Nds::new_with_key1(image, Some(&key)).expect("synthetic image");
+        fresh
+            .load_state(&saved)
+            .expect("the state loads into a fresh machine");
+        assert_eq!(
+            fresh.battery_body().as_deref(),
+            Some(body.as_slice()),
+            "the loaded machine holds the saved chip body"
+        );
+        assert_eq!(
+            fresh.bus().cart().chip(),
+            Some(crate::save::Chip::Eeprom512)
         );
     }
 
