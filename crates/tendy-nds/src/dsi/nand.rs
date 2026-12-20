@@ -140,6 +140,11 @@ impl Nand {
         self.key
     }
 
+    /// True when the footer gave a key and the first MBR partition parsed as a FAT16 volume.
+    pub fn has_filesystem(&self) -> bool {
+        self.fat.is_some()
+    }
+
     /// The counter block for a 512-byte sector: `SHA1(CID)[0..16] + (sector * 512) / 16`,
     /// added as a 128-bit little-endian integer.
     fn sector_iv(&self, sector: u32) -> Option<Block> {
@@ -524,11 +529,13 @@ mod tests {
         assert_eq!(nand.console_id(), Some(CONSOLE));
         assert_eq!(nand.key(), Some(nand_key(&CONSOLE)));
         assert_eq!(nand.first_partition_base(), Some(PART_START));
+        assert!(nand.has_filesystem());
     }
 
     #[test]
     fn the_fat16_partition_is_read_back_decrypted() {
         let nand = Nand::new(image());
+        assert!(nand.has_filesystem());
         assert_eq!(nand.read_file("TITLE/HELLO.TXT"), Some(b"hello".to_vec()));
         assert_eq!(nand.read_file("title/hello.txt"), Some(b"hello".to_vec()));
         assert_eq!(nand.read_file("TITLE/MISSING.TXT"), None);
@@ -543,6 +550,7 @@ mod tests {
         assert_eq!(nand.image().len(), plain.len());
         assert_eq!(nand.console_id(), None);
         assert_eq!(nand.key(), None);
+        assert!(!nand.has_filesystem());
         assert_eq!(nand.read_file("TITLE/HELLO.TXT"), None);
     }
 }

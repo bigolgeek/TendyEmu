@@ -365,25 +365,26 @@ pub const IPL_REFUSAL: &str = "refused: the boot menu needs an IPL file that Nin
 
 /// The DSi-mode files the user supplied, in BIOS7i, BIOS9i, NAND order, or the one-line refusal.
 ///
-/// The files live in the app's own `ds/` folder and none is ever bundled. A DSi game needs all
-/// three; a DS-mode game needs none of them, which is why this is only asked for in DSi mode.
-pub fn dsi(paths: &Paths) -> Result<[PathBuf; 3], String> {
+/// `named` is the `[ds] bios7i`, `bios9i` and `nand` settings in that order: a named file wins
+/// over the drop-in and is returned even if it is missing, so the caller reports the unreadable
+/// path instead of silently falling back. Otherwise the files live in the app's own `ds/` folder
+/// and none is ever bundled. A DSi game needs all three; a DS-mode game needs none of them, which
+/// is why this is only asked for in DSi mode.
+pub fn dsi(paths: &Paths, named: [Option<&Path>; 3]) -> Result<[PathBuf; 3], String> {
     let dir = paths.system_dir(SystemKind::Nds);
-    let mut files = [PathBuf::new(), PathBuf::new(), PathBuf::new()];
-    for (slot, name) in DSI_BIOS.iter().enumerate() {
-        let file = dir.join(name);
-        if !file.is_file() {
-            return Err(DSI_REFUSAL.to_string());
+    let pick = |named: Option<&Path>, drop_ins: &[&str]| -> Option<PathBuf> {
+        if let Some(path) = named.filter(|path| !path.as_os_str().is_empty()) {
+            return Some(path.to_path_buf());
         }
-        files[slot] = file;
-    }
-    let nand = DSI_NAND
-        .iter()
-        .map(|name| dir.join(name))
-        .find(|file| file.is_file())
-        .ok_or_else(|| DSI_REFUSAL.to_string())?;
-    files[2] = nand;
-    Ok(files)
+        drop_ins
+            .iter()
+            .map(|name| dir.join(name))
+            .find(|file| file.is_file())
+    };
+    let bios7i = pick(named[0], &DSI_BIOS[..1]).ok_or_else(|| DSI_REFUSAL.to_string())?;
+    let bios9i = pick(named[1], &DSI_BIOS[1..]).ok_or_else(|| DSI_REFUSAL.to_string())?;
+    let nand = pick(named[2], &DSI_NAND).ok_or_else(|| DSI_REFUSAL.to_string())?;
+    Ok([bios7i, bios9i, nand])
 }
 
 /// The GameCube IPL the user supplied, or the boot menu's refusal.
@@ -536,7 +537,7 @@ mod tests {
         let paths = Paths::new(&root);
 
         // Nothing supplied: the spec's line, and no folder path in it.
-        let why = dsi(&paths).expect_err("no files");
+        let why = dsi(&paths, [None; 3]).expect_err("no files");
         assert_eq!(why, DSI_REFUSAL);
         assert!(
             !why.contains("temp"),
@@ -547,11 +548,11 @@ mod tests {
         std::fs::create_dir_all(root.join("ds")).expect("the ds folder");
         std::fs::write(root.join("ds").join("bios7i.bin"), [1u8; 4]).expect("bios7i");
         std::fs::write(root.join("ds").join("nand.bin"), [1u8; 4]).expect("nand");
-        assert_eq!(dsi(&paths).expect_err("half a set"), DSI_REFUSAL);
+        assert_eq!(dsi(&paths, [None; 3]).expect_err("half a set"), DSI_REFUSAL);
 
         // Both BIOS files and any one of the three NAND names are a set.
         std::fs::write(root.join("ds").join("bios9i.bin"), [1u8; 4]).expect("bios9i");
-        let files = dsi(&paths).expect("all three");
+        let files = dsi(&paths, [None; 3]).expect("all three");
         assert_eq!(files[0], root.join("ds").join("bios7i.bin"));
         assert_eq!(files[1], root.join("ds").join("bios9i.bin"));
         assert_eq!(files[2], root.join("ds").join("nand.bin"));
@@ -561,9 +562,22 @@ mod tests {
         )
         .expect("the .mmc spelling");
         assert_eq!(
-            dsi(&paths).expect("a .mmc NAND is a NAND")[2],
+            dsi(&paths, [None; 3]).expect("a .mmc NAND is a NAND")[2],
             root.join("ds").join("nand.mmc")
         );
+
+        // A named setting wins over the drop-in, even when the named path does not exist yet:
+        // the caller reports the unreadable path rather than using another file.
+        let named7 = root.join("my_bios7i.bin");
+        let named_nand = root.join("missing_nand.bin");
+        let files = dsi(
+            &paths,
+            [Some(named7.as_path()), None, Some(named_nand.as_path())],
+        )
+        .expect("named settings");
+        assert_eq!(files[0], named7);
+        assert_eq!(files[1], root.join("ds").join("bios9i.bin"));
+        assert_eq!(files[2], named_nand);
         let _ = std::fs::remove_dir_all(&root);
     }
 

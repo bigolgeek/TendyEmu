@@ -30,6 +30,9 @@ pub const BOOT_ROM_FILTER: (&str, &[&str]) = ("Boot ROM", &["bin"]);
 /// The 64DD IPL ROM filter: one 4 MiB firmware file (`01-addons.md` §4.2).
 pub const IPL_FILTER: (&str, &[&str]) = ("64DD IPL ROM", &["bin", "rom"]);
 
+/// The DSi NAND filter: the `.bin`, `.mmc` or `.rom` names the loader accepts (`05-ds.md` §4.2).
+pub const NAND_FILTER: (&str, &[&str]) = ("DSi NAND image", &["bin", "mmc", "rom"]);
+
 /// The keys file filter.
 pub const KEYS_FILTER: (&str, &[&str]) = ("Keys file", &["txt", "toml"]);
 
@@ -92,6 +95,11 @@ pub fn ipl_rom(start_dir: &Path) -> Option<PathBuf> {
     dialog(start_dir, std::slice::from_ref(&IPL_FILTER))
 }
 
+/// The DSi NAND dialog: the owner's own NAND image (`05-ds.md` §4.2).
+pub fn nand_image(start_dir: &Path) -> Option<PathBuf> {
+    dialog(start_dir, std::slice::from_ref(&NAND_FILTER))
+}
+
 /// The keys file dialog.
 pub fn keys(start_dir: &Path) -> Option<PathBuf> {
     dialog(start_dir, std::slice::from_ref(&KEYS_FILTER))
@@ -139,6 +147,7 @@ mod tests {
         set_interactive(false);
         assert!(rom(Path::new(".")).is_none());
         assert!(boot_rom(Path::new(".")).is_none());
+        assert!(nand_image(Path::new(".")).is_none());
         assert!(keys(Path::new(".")).is_none());
     }
 

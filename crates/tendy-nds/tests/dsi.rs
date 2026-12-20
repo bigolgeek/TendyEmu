@@ -388,3 +388,46 @@ fn a_dsi_state_round_trips_and_a_ds_state_is_refused() {
     let why = other.load_state(&ds.save_state()).unwrap_err().to_string();
     assert!(why.contains("DS mode"), "{why}");
 }
+
+/// The owner's own DSi files, read-only from the paths three environment variables name:
+/// `TENDY_DSI_BIOS7I`, `TENDY_DSI_BIOS9I`, `TENDY_DSI_NAND`. Ignored by default so the gate does
+/// not depend on files nobody committed; with the variables unset, a manual `--ignored` run
+/// reports the skip and passes. Nothing about the files is printed or copied into the repo.
+#[test]
+#[ignore = "needs owner-supplied DSi BIOS7i, BIOS9i and NAND files in TENDY_DSI_BIOS7I, TENDY_DSI_BIOS9I and TENDY_DSI_NAND"]
+fn owner_supplied_dsi_files_boot_a_dsi_cartridge() {
+    let [Ok(bios7i), Ok(bios9i), Ok(nand)] =
+        ["TENDY_DSI_BIOS7I", "TENDY_DSI_BIOS9I", "TENDY_DSI_NAND"].map(std::env::var)
+    else {
+        eprintln!(
+            "skipped: set TENDY_DSI_BIOS7I, TENDY_DSI_BIOS9I and TENDY_DSI_NAND to owner-supplied files"
+        );
+        return;
+    };
+    let read = |name: &str, path: &str| {
+        std::fs::read(path).unwrap_or_else(|why| panic!("cannot read {name}: {why}"))
+    };
+    let files = Files::new(
+        read("TENDY_DSI_BIOS7I", &bios7i),
+        read("TENDY_DSI_BIOS9I", &bios9i),
+    )
+    .expect("two 64 KiB DSi BIOS images")
+    .with_nand(read("TENDY_DSI_NAND", &nand));
+    let image = dsi_image(&ARM9_TO_ARM9I, &ARM9I_PASS, &[SPIN], &[SPIN], 0);
+    let mut machine =
+        Nds::new_dsi(image, files).expect("a DSi cartridge boots on the owner's files");
+    machine.run_frame();
+    assert_eq!(
+        machine.debug_text().as_deref(),
+        Some("PASS\n"),
+        "the synthetic DSi cartridge reaches its PASS mark"
+    );
+    let dsi = machine.bus().dsi().expect("a DSi machine");
+    assert!(
+        dsi.console_id().is_some_and(|id| id != [0u8; 8]),
+        "the NAND footer yields a non-zero console ID"
+    );
+    let nand = dsi.nand().expect("the NAND image is attached");
+    assert!(nand.cid().is_some(), "the footer carries an eMMC CID");
+    assert!(nand.has_filesystem(), "the NAND's FAT16 partition parses");
+}

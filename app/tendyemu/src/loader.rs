@@ -99,6 +99,14 @@ pub struct Sources<'a> {
     pub ds_bios7: Option<&'a Path>,
     /// The optional `[ds] bios9` file: a 4 KiB or 32 KiB ARM9 BIOS image mapped at `$FFFF0000`.
     pub ds_bios9: Option<&'a Path>,
+    /// The `[ds] bios7i` file: a 64 KiB DSi ARM7 BIOS image for DSi mode; a named file wins over
+    /// the `ds/bios7i.bin` drop-in, a missing one is refused by path instead of falling back.
+    pub dsi_bios7i: Option<&'a Path>,
+    /// The `[ds] bios9i` file: a 64 KiB DSi ARM9 BIOS image for DSi mode.
+    pub dsi_bios9i: Option<&'a Path>,
+    /// The `[ds] nand` file: the DSi NAND image for DSi mode; a named file wins over the
+    /// `ds/nand.*` drop-ins.
+    pub dsi_nand: Option<&'a Path>,
     /// The one-based NSF song to start with (#117); `0` is the file's own starting song.
     pub nsf_song: u8,
 }
@@ -131,9 +139,10 @@ const GNW_MODEL_SETTING: &str = "set \"Model\" in Main menu > Emulation";
 
 /// The one line every Pokémon Mini BIOS refusal ends with: the row that names the file.
 const PM_BIOS_SETTING: &str = "set \"BIOS\" in Main menu > Emulation";
-/// Where the DSi's own files go: `<root>/ds/`, beside the game folder, because no drawer row names
-/// them (`05-ds.md` §9.3).
-const DSI_FILES_SETTING: &str = "drop your own BIOS7i and BIOS9i files in the ds folder";
+/// Where the DSi's own files are named (`05-ds.md` §4.2, §9.3): the `[ds] bios7i`, `bios9i` and
+/// `nand` settings, or the drop-in names under `<root>/ds/`.
+const DSI_FILES_SETTING: &str =
+    "set \"DSi BIOS7i\", \"DSi BIOS9i\" and \"DSi NAND\" in Main menu > Emulation";
 /// Where the optional DS-mode files go and how a refusal points at them (`05-ds.md` §4.2).
 const DS_FIRMWARE_SETTING: &str =
     "drop firmware.bin in the ds folder, or set [ds] firmware in config.toml";
@@ -1005,8 +1014,10 @@ fn refused(why: String) -> String {
 ///
 /// DSi mode runs the cartridge on the DSi's hardware, which needs the user's own BIOS7i, BIOS9i
 /// and NAND image (`05-ds.md` §4.2, §9.3); none is ever bundled, and a missing one is the spec's
-/// one line. The NAND supplies the console ID and key, the filesystem is read-only and the
-/// image is the block device behind the SD/MMC controller.
+/// one line. The `[ds] bios7i`, `bios9i` and `nand` settings name the files directly and win over
+/// the `ds/` drop-ins; a named file that cannot be read is refused by path and fix. The NAND
+/// supplies the console ID and key, the filesystem is read-only and the image is the block device
+/// behind the SD/MMC controller.
 fn nds(rom: Vec<u8>, sources: &Sources<'_>) -> Result<tendy_nds::Nds, String> {
     let encrypted = tendy_nds::key1::secure_area_encrypted(&rom);
     if !sources.ds_mode {
@@ -1022,28 +1033,30 @@ fn nds(rom: Vec<u8>, sources: &Sources<'_>) -> Result<tendy_nds::Nds, String> {
     let paths = sources
         .paths
         .ok_or_else(|| crate::firmware::DSI_REFUSAL.to_string())?;
-    let [bios7i, bios9i, nand] = crate::firmware::dsi(paths)?;
-    let read = |path: &Path| {
+    let [bios7i, bios9i, nand] = crate::firmware::dsi(
+        paths,
+        [sources.dsi_bios7i, sources.dsi_bios9i, sources.dsi_nand],
+    )?;
+    let read = |path: &Path, what: &str| {
         std::fs::read(path).map_err(|why| {
             refused(format!(
-                "cannot read the DSi BIOS {}: {why} — {}",
-                path.display(),
-                DSI_FILES_SETTING
+                "cannot read the DSi {what} {}: {why} — {DSI_FILES_SETTING}",
+                path.display()
             ))
         })
     };
-    let read_nand = |path: &Path| {
-        std::fs::read(path).map_err(|why| {
+    let files = tendy_nds::dsi::Files::new(read(&bios7i, "BIOS7i")?, read(&bios9i, "BIOS9i")?)
+        .map_err(|why| {
+            let path = match why {
+                tendy_nds::dsi::FileError::Bios7i(_) => &bios7i,
+                tendy_nds::dsi::FileError::Bios9i(_) => &bios9i,
+            };
             refused(format!(
-                "cannot read the DSi NAND {}: {why} — {}",
-                path.display(),
-                DSI_FILES_SETTING
+                "{why} for {} — {DSI_FILES_SETTING}",
+                path.display()
             ))
-        })
-    };
-    let files = tendy_nds::dsi::Files::new(read(&bios7i)?, read(&bios9i)?)
-        .map_err(|why| refused(why.to_string()))?
-        .with_nand(read_nand(&nand)?);
+        })?
+        .with_nand(read(&nand, "NAND")?);
     tendy_nds::Nds::new_dsi(rom, files).map_err(refused)
 }
 
@@ -2120,6 +2133,83 @@ mod tests {
             nds.is_dsi(),
             "the `[ds] mode = dsi` setting reached the core"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 05-ds §4.2/§9.3: `[ds] bios7i`, `bios9i` and `nand` name the DSi files directly and win
+    /// over the `ds/` drop-ins. A named file that is missing or the wrong size is refused by path
+    /// and the row that fixes it; working named files boot without any drop-in present.
+    #[test]
+    fn dsi_mode_reads_the_named_file_settings_before_the_drop_ins() {
+        let dir = scratch("dsi-named-settings");
+        dsi_files(&dir);
+        let paths = crate::paths::Paths::new(dir.clone());
+        let (entry, detected) = tendy_detect::open("game.nds", nds_image()).expect("a DS cart");
+
+        let missing = dir.join("nowhere.bin");
+        let why = build_with(
+            &entry,
+            &detected,
+            Sources {
+                paths: Some(&paths),
+                ds_mode: true,
+                dsi_bios7i: Some(&missing),
+                ..Sources::default()
+            },
+        )
+        .err()
+        .expect("a named file that is missing must not fall back to the drop-in");
+        assert!(why.contains("cannot read the DSi BIOS7i"), "{why}");
+        assert!(why.contains("DSi BIOS7i"), "{why}");
+
+        let short = dir.join("short7i.bin");
+        std::fs::write(&short, [0u8; 4]).expect("a short BIOS7i");
+        let why = build_with(
+            &entry,
+            &detected,
+            Sources {
+                paths: Some(&paths),
+                ds_mode: true,
+                dsi_bios7i: Some(&short),
+                ..Sources::default()
+            },
+        )
+        .err()
+        .expect("a named BIOS7i of the wrong size is refused, not replaced by the drop-in");
+        assert!(why.contains("short7i.bin"), "{why}");
+        assert!(why.contains("65536"), "{why}");
+        assert!(why.contains("DSi BIOS7i"), "{why}");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // All three named, no drop-ins: the DSi boots from the settings alone.
+        let dir = scratch("dsi-named-only");
+        let bios7i = dir.join("my7i.bin");
+        let bios9i = dir.join("my9i.bin");
+        let nand = dir.join("my_nand.img");
+        std::fs::write(&bios7i, vec![0x22u8; 0x1_0000]).expect("BIOS7i");
+        std::fs::write(&bios9i, vec![0x95u8; 0x1_0000]).expect("BIOS9i");
+        std::fs::write(&nand, [0u8; 16]).expect("NAND");
+        let paths = crate::paths::Paths::new(dir.clone());
+        let (entry, detected) = tendy_detect::open("game.nds", nds_image()).expect("a DS cart");
+        let machine = build_with(
+            &entry,
+            &detected,
+            Sources {
+                paths: Some(&paths),
+                ds_mode: true,
+                dsi_bios7i: Some(&bios7i),
+                dsi_bios9i: Some(&bios9i),
+                dsi_nand: Some(&nand),
+                ..Sources::default()
+            },
+        )
+        .expect("the named DSi files are a complete set")
+        .machine;
+        let nds = machine
+            .as_any()
+            .downcast_ref::<tendy_nds::Nds>()
+            .expect("a DS machine");
+        assert!(nds.is_dsi(), "the named DSi files booted DSi mode");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

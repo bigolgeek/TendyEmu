@@ -1285,6 +1285,21 @@ impl App {
         self.ds_file("bios9")
     }
 
+    /// The `[ds] bios7i` file: a 64 KiB DSi ARM7 BIOS image, or `None` for the `ds/` drop-in.
+    pub fn dsi_bios7i(&self) -> Option<PathBuf> {
+        self.ds_file("bios7i")
+    }
+
+    /// The `[ds] bios9i` file: a 64 KiB DSi ARM9 BIOS image, or `None` for the `ds/` drop-in.
+    pub fn dsi_bios9i(&self) -> Option<PathBuf> {
+        self.ds_file("bios9i")
+    }
+
+    /// The `[ds] nand` file: the DSi NAND image, or `None` for the `ds/` drop-ins.
+    pub fn dsi_nand(&self) -> Option<PathBuf> {
+        self.ds_file("nand")
+    }
+
     /// The `[gb] console` word, as the drawer writes it. The system section, not a per-game
     /// override: the console is chosen before a cartridge is open, so no game can own it.
     pub fn gb_console(&self) -> String {
@@ -1747,6 +1762,9 @@ impl App {
         let ds_firmware = self.ds_firmware();
         let ds_bios7 = self.ds_bios7();
         let ds_bios9 = self.ds_bios9();
+        let dsi_bios7i = self.dsi_bios7i();
+        let dsi_bios9i = self.dsi_bios9i();
+        let dsi_nand = self.dsi_nand();
         // #85: `auto` follows the cartridge's own SGB flag (DESIGN §3.2 row 7: `$0146 = $03` and
         // the old-licensee byte `$014B = $33`), read from the image itself so a cartridge without
         // the built-in logo still counts. A cartridge that also asks for Colour keeps the Colour
@@ -1776,6 +1794,9 @@ impl App {
                 ds_firmware: ds_firmware.as_deref(),
                 ds_bios7: ds_bios7.as_deref(),
                 ds_bios9: ds_bios9.as_deref(),
+                dsi_bios7i: dsi_bios7i.as_deref(),
+                dsi_bios9i: dsi_bios9i.as_deref(),
+                dsi_nand: dsi_nand.as_deref(),
                 nsf_song: song,
             },
         )?;

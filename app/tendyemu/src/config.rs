@@ -328,9 +328,11 @@ const PM_KEYS: &[Spec] = &[
 ];
 
 /// `[ds]`: the Nintendo DS's settings (`05-ds.md` §9.3). `layout` is how the two panels are
-/// composed; `mode` is the machine the core runs in — `ds` until S11 builds the DSi's extra RAM
-/// and cameras; `firmware`, `bios7` and `bios9` name optional DS-mode files (absent: generated
-/// firmware + HLE BIOS), and the other three name the files only a DSi image uses, read in S11.
+/// composed; `mode` picks the machine the core runs in (`ds` or `dsi`, whose 16 MiB RAM, DSi
+/// register page, BIOS windows, AES/CCM and SD/MMC are described in `05-ds.md` §4.1); `firmware`,
+/// `bios7` and `bios9` name optional DS-mode files (absent: generated firmware + HLE BIOS), and
+/// `bios7i`, `bios9i` and `nand` name the three files DSi mode requires. Every named file wins
+/// over its `ds/` drop-in, and the Settings > DS rows write these keys.
 const DS_KEYS: &[Spec] = &[
     spec(
         "layout",

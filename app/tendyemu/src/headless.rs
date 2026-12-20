@@ -345,6 +345,9 @@ pub fn run_file_picture(
         let ds_firmware = ds_setting("firmware");
         let ds_bios7 = ds_setting("bios7");
         let ds_bios9 = ds_setting("bios9");
+        let dsi_bios7i = ds_setting("bios7i");
+        let dsi_bios9i = ds_setting("bios9i");
+        let dsi_nand = ds_setting("nand");
         let mut machine = match streamed {
             Some(system) => crate::loader::build_streamed(system, path, Some(&paths))?,
             None => {
@@ -358,6 +361,9 @@ pub fn run_file_picture(
                         ds_firmware: ds_firmware.as_deref(),
                         ds_bios7: ds_bios7.as_deref(),
                         ds_bios9: ds_bios9.as_deref(),
+                        dsi_bios7i: dsi_bios7i.as_deref(),
+                        dsi_bios9i: dsi_bios9i.as_deref(),
+                        dsi_nand: dsi_nand.as_deref(),
                         ..Default::default()
                     },
                 )?
