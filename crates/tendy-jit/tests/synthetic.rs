@@ -3247,7 +3247,7 @@ fn fastmem_direct_mode_translates_and_redirects_faults() {
     assert_eq!(jit.fault_statistics().redirected, 4);
 }
 
-// Big-endian guest memory, as gecko's callbacks implement it: the callback
+// Big-endian guest memory, the callback contract the GameCube runtime uses: the callback
 // value is the guest's big-endian integer and the callback bytes are guest
 // order. The fast path must reproduce both on the direct window.
 unsafe extern "C" fn fast_read_be(ctx: *mut u8, address: u64, size: u32) -> u64 {
