@@ -2,9 +2,10 @@
 
 [![CI](https://github.com/bigolgeek/TendyEmu/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/bigolgeek/TendyEmu/actions/workflows/ci.yml)
 
-One emulator for the Game Boy, Game Boy Color, Super Game Boy, Game Boy Advance, NES and
-Super NES. Open a game and TendyEmu reads the file's own header to pick the machine — there
-is no core to choose and no plugin folder to manage.
+One emulator for the Game Boy, Game Boy Color, Super Game Boy, Game Boy Advance, NES, Super
+NES, Nintendo 64, Virtual Boy, Game & Watch, Pokemon Mini, Nintendo DS and GameCube, with the
+Sufami Turbo, Satellaview, e-Reader and 64DD add-ons. Open a game and TendyEmu reads the file's
+own header to pick the machine — there is no core to choose and no plugin folder to manage.
 
 ## Screenshots
 
@@ -52,10 +53,31 @@ The last ten games stay under **Recent ROMs**. If the settings or saves of the e
 | Game Boy Advance | `.gba`, `.agb` |
 | NES | `.nes`; `.fds` and `.qd` with an FDS BIOS; `.nsf` for music |
 | Super NES | `.sfc`, `.smc`, `.swc`, `.fig` |
+| Nintendo 64 | `.z64`, `.v64`, `.n64` |
+| Virtual Boy | `.vb`, `.vboy` |
+| Game & Watch | `.gnw` |
+| Pokemon Mini | `.min` |
+| Nintendo DS | `.nds`, `.srl` |
+| GameCube | `.iso`, `.gcm`, `.rvz` |
+| 64DD | `.ndd`, `.d64` (needs the IPL ROM) |
 
 `.zip` and `.7z` archives open too: TendyEmu takes the first ROM it finds inside. The system
 comes from the file's header, not its name, so a misnamed file still opens as what it really
 is; the status bar says so.
+
+A GameCube disc is opened directly, never from inside an archive. The older disc containers
+`.wia`, `.ciso` and `.gcz` are refused with a line saying to convert the image; `.minc`
+(colour Pokemon Mini) and `.app` (DSiWare) are refused too.
+
+Add-ons ride on the console they plug into:
+
+- **Sufami Turbo** mini cartridges and **Satellaview** data packs are Super NES files; the base
+  cartridge and the BS-X BIOS are chosen with the **Firmware** setting, per game or for the
+  section.
+- **e-Reader** cards open as Game Boy Advance cartridges; with one running, **Insert card
+  scan...** on the Main page feeds it a card scan.
+- **64DD** disks open on the Nintendo 64 once the IPL ROM is set as the **Firmware** row in
+  Emulation (**File > Insert disk...** puts a disk in the drive).
 
 ## Controls
 
@@ -75,6 +97,21 @@ one back.
 | Start | `Enter` | `Enter` | `Enter` |
 | Select | `Backspace` | `Right Shift` | `Backspace` |
 
+The later machines keep their own pads:
+
+| System | Default keys |
+|---|---|
+| Nintendo 64 | D-pad arrow keys; A `Z`, B `X`; L `A`, R `S`; Start `Enter`, Select `Backspace`; C-buttons `I`, `U`, `J`, `L`; Z `C` |
+| Virtual Boy | D-pad arrow keys; A `Z`, B `X`; L `Q`, R `W`; Start `Enter`, Select `Backspace`; right D-pad `I` (up), `K` (down), `J` (left), `L` (right) |
+| Game & Watch | Left and Right arrow keys; A `Z`, B `X`; Time `Backspace` |
+| Pokemon Mini | D-pad arrow keys; A `Z`, B `X`, C `S`; Power `Enter`; shake `Q` |
+| Nintendo DS | D-pad arrow keys; A `Z`, B `X`, X `S`, Y `A`; L `Q`, R `W`; Start `Enter`, Select `Backspace` |
+| GameCube | D-pad arrow keys; A `Z`, B `X`, X `S`, Y `A`; Z `C`; Start `Enter` |
+
+On the DS the mouse or a click on the lower panel is the touchscreen, and the microphone is a
+key you pick on the Input page (it has none by default). Gamepads work through XInput: the pad,
+four players and the analog stick where the machine has them.
+
 The window keys work everywhere:
 
 | Key | What it does |
@@ -91,6 +128,7 @@ The window keys work everywhere:
 | `F5`, `F7` | save and load the selected state |
 | `F8` | hold to rewind |
 | `F6` | take a screenshot |
+| `F12` | open and close the debugger (machines that answer it) |
 
 ## Where your files live
 
@@ -116,13 +154,33 @@ Inside it:
   mode still refuses encrypted DS cartridges. Plain cartridges never read it. Detection is a
   layout heuristic: an image whose ARM9 segment starts in `0x4000`..`0x7FFF` and whose secure
   area does not start with `encryObj`, the destroyed marker or zeros is treated as encrypted.
-- `gb/`, `gba/`, `nes/`, `snes/` — one folder per machine, each with `saves/`, `states/`,
-  `screenshots/` and `recordings/` (`keys.txt` appears once you change a key, and `snes/`
-  also holds `firmware/`). Saves, states and screenshots are named after the ROM.
+- `gb/`, `gba/`, `nes/`, `snes/`, `n64/`, `vb/`, `gnw/`, `pm/`, `ds/` and `gc/` — one folder per
+  machine, each with `saves/`, `states/`, `screenshots/` and `recordings/` (`keys.txt` appears
+  once you change a key; `snes/` also holds `firmware/`; `games/` holds per-game overrides).
+  Saves, states and screenshots are named after the ROM. `gc/ipl.bin` is your own GameCube IPL
+  ROM, used when the boot-menu setting is on. `ds/` also takes optional drop-ins beside
+  `key1.bin`: `firmware.bin`, `bios7.bin`, `bios9.bin` for DS mode, and `bios7i.bin`,
+  `bios9i.bin` with a NAND image (`nand.bin`, `.mmc` or `.rom`) for DSi mode.
+
+`config.toml` holds one section per machine — `[gb]`, `[gba]`, `[nes]`, `[snes]`, `[n64]`,
+`[vb]`, `[gnw]`, `[pm]`, `[ds]` and `[gc]` — plus `[app]`, and every row the drawer writes
+lands there. The settings the 0.4.0 machines add:
+
+| Section | Keys |
+|---|---|
+| `[n64]` | `dd_ipl` (the 64DD IPL ROM), `keys_file`, `gamepad`, `state_slot` |
+| `[vb]` | `stereo` (`anaglyph`, `side-by-side`, `left`, `right`), `integer_scale`, `keys_file`, `gamepad`, `state_slot` |
+| `[gnw]` | `model` (a model name or `auto`), `integer_scale`, `keys_file`, `gamepad`, `state_slot` |
+| `[pm]` | `bios` (a user BIOS image; empty runs the bundled FreeBIOS), `integer_scale`, `keys_file`, `gamepad`, `state_slot` |
+| `[ds]` | `layout` (`stacked`, `horizontal`, `top`, `bottom`), `mode` (`ds` or `dsi`), `save`, `firmware`, `bios7`, `bios9`, `bios7i`, `bios9i`, `nand`, `key_microphone`, `channel_ch1`..`channel_ch16`, `integer_scale`, `keys_file`, `gamepad`, `state_slot` |
+| `[gc]` | `boot_menu`, `integer_scale`, `state_slot` |
+
+A section's own keys win over `[app]` for that machine; a per-game override in `games/` wins
+over both for that file.
 
 The drawer's **Emulation > FOLDERS** page shows these paths for the running game.
 
-## Known limits in 0.3.0
+## Known limits
 
 - Super NES add-on chips: SA-1, Super FX, DSP-1/DSP-1B, CX4, S-DD1, SPC7110, ST010, OBC1 and
   MSU-1 run. DSP-n, CX4 and ST010 need your own firmware files in the `snes/firmware` folder
@@ -130,12 +188,19 @@ The drawer's **Emulation > FOLDERS** page shows these paths for the running game
   refused in one line that says so. DSP-2, DSP-3 and DSP-4 run only with their own firmware,
   which has not been tested; ST011 is not built yet ([#174](../../issues/174)); one Super FX
   cartridge still shows a black screen.
-- The Game Boy Advance runs its built-in BIOS; a real BIOS image is not used yet
-  ([#120](../../issues/120)).
+- The Game Boy Advance runs its built-in BIOS unless you point `--gba-bios` or `[gba] bios`
+  at your own 16 KiB image.
 - Super Game Boy sound is not confirmed by ear ([#29](../../issues/29)).
-- No netplay ([#62](../../issues/62), [#63](../../issues/63)), no cheats
-  ([#47](../../issues/47), [#99](../../issues/99)) and no debugger or memory viewer
-  ([#48](../../issues/48)).
+- GameCube: rewind is not offered, the boot menu needs your own IPL, memory cards are raw
+  images, and multi-disc games run one disc at a time.
+- Nintendo DS: no wireless link; DSi mode needs the three DSi files, and encrypted cartridges
+  need `ds/key1.bin`.
+- Pokemon Mini: the bundled FreeBIOS boots cartridges; point `[pm] bios` at your own BIOS dump
+  to use that instead.
+- No netplay ([#62](../../issues/62), [#63](../../issues/63)) and no cheats
+  ([#47](../../issues/47), [#99](../../issues/99)). The debugger (`F12`) answers on the Game
+  Boy, Game Boy Advance, NES, Super NES, Nintendo 64 and DS; Virtual Boy, Game & Watch,
+  Pokemon Mini and GameCube do not offer it.
 
 The per-system checklists in [docs/parity/](docs/parity/) list every feature and every gap
 with the issue that covers it.

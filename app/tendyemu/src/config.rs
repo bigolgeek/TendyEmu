@@ -1215,7 +1215,10 @@ mod tests {
             );
         }
         assert_eq!(loaded.config.value(SystemKind::Gc, "state_slot"), Some("3"));
-        assert_eq!(parse(&to_text(&loaded.config)).unwrap().config, loaded.config);
+        assert_eq!(
+            parse(&to_text(&loaded.config)).unwrap().config,
+            loaded.config
+        );
     }
 
     #[test]

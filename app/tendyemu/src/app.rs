@@ -2641,8 +2641,8 @@ fn debug_digits(system: SystemKind) -> usize {
     match system {
         SystemKind::Gb | SystemKind::Nes => 4,
         SystemKind::Snes => 6,
-        // The Virtual Boy, DS and GameCube CPUs are 32-bit; the two small machines are 16-bit or
-        // less. No new core answers the debugger yet (F6 wires it).
+        // The Virtual Boy, DS and GameCube CPUs are 32-bit; the Game & Watch and Pokemon Mini
+        // address 16 bits or less.
         SystemKind::GameAndWatch | SystemKind::PokemonMini => 4,
         SystemKind::Gba
         | SystemKind::N64
