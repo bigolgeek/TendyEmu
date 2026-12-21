@@ -318,6 +318,19 @@ fn process_command(
     use self::fs::FS_ENOENT;
 
     let cmd = wii.mmio.phys_read_u32(cmd_paddr);
+
+    // TendyEmu spike edit: reject an IPC message block whose field offsets would wrap past
+    // 32 bits instead of aliasing low memory (each command reads at most its last field).
+    let last_offset = match cmd {
+        IOS_IOCTL => 0x1C,
+        IOS_IOCTLV => 0x18,
+        IOS_OPEN | IOS_READ | IOS_WRITE | IOS_SEEK => 0x10,
+        _ => 0x08,
+    };
+    if cmd_paddr.checked_add(last_offset).is_none() {
+        return (IPC_EINVAL, None);
+    }
+
     let fd = wii.mmio.phys_read_u32(cmd_paddr + 0x08) as i32;
 
     self::sync_ios_buffers(wii, cmd_paddr, cmd);
@@ -471,21 +484,39 @@ fn sync_ios_buffers(wii: &mut crate::Wii, cmd_paddr: u32, cmd: u32) {
         return;
     }
 
-    let arg = |wii: &crate::Wii, offset: u32| wii.mmio.phys_read_u32(cmd_paddr + offset);
+    // TendyEmu spike edit: command-block fields whose offsets would wrap past 32 bits are
+    // dropped instead of aliasing low memory.
+    let arg = |wii: &crate::Wii, offset: u32| -> Option<u32> {
+        cmd_paddr
+            .checked_add(offset)
+            .map(|addr| wii.mmio.phys_read_u32(addr))
+    };
 
     match cmd {
         IOS_READ | IOS_WRITE => {
-            let (ptr, len) = (arg(wii, 0x0C), arg(wii, 0x10));
+            let (Some(ptr), Some(len)) = (arg(wii, 0x0C), arg(wii, 0x10)) else {
+                return;
+            };
             wii.sync_deferred_efb_writeback(ptr, len as usize);
         }
         IOS_IOCTL => {
-            let (in_ptr, in_len) = (arg(wii, 0x10), arg(wii, 0x14));
-            let (out_ptr, out_len) = (arg(wii, 0x18), arg(wii, 0x1C));
+            let (Some(in_ptr), Some(in_len), Some(out_ptr), Some(out_len)) = (
+                arg(wii, 0x10),
+                arg(wii, 0x14),
+                arg(wii, 0x18),
+                arg(wii, 0x1C),
+            ) else {
+                return;
+            };
             wii.sync_deferred_efb_writeback(in_ptr, in_len as usize);
             wii.sync_deferred_efb_writeback(out_ptr, out_len as usize);
         }
         IOS_IOCTLV => {
-            let (in_count, io_count, vec_ptr) = (arg(wii, 0x10), arg(wii, 0x14), arg(wii, 0x18));
+            let (Some(in_count), Some(io_count), Some(vec_ptr)) =
+                (arg(wii, 0x10), arg(wii, 0x14), arg(wii, 0x18))
+            else {
+                return;
+            };
             let Some(vector_bytes) = in_count
                 .checked_add(io_count)
                 .and_then(|n| n.checked_mul(8))
@@ -496,8 +527,16 @@ fn sync_ios_buffers(wii: &mut crate::Wii, cmd_paddr: u32, cmd: u32) {
             wii.sync_deferred_efb_writeback(vec_ptr, vector_bytes as usize);
 
             for offset in (0..vector_bytes).step_by(8) {
-                let addr = wii.mmio.phys_read_u32(vec_ptr + offset);
-                let len = wii.mmio.phys_read_u32(vec_ptr + offset + 4);
+                // TendyEmu spike edit: a vector-table entry address that would wrap past
+                // 32 bits reads as unmapped and is skipped instead of aliasing low memory.
+                let Some(entry) = vec_ptr.checked_add(offset) else {
+                    break;
+                };
+                let Some(len_entry) = entry.checked_add(4) else {
+                    break;
+                };
+                let addr = wii.mmio.phys_read_u32(entry);
+                let len = wii.mmio.phys_read_u32(len_entry);
                 wii.sync_deferred_efb_writeback(addr, len as usize);
             }
         }
@@ -509,7 +548,12 @@ fn read_c_string(ctx: &mut DeviceContext<'_>, paddr: u32) -> String {
     let mut bytes = Vec::with_capacity(64);
 
     for i in 0..64 {
-        let b = ctx.mmio.phys_read_u8(paddr + i);
+        // TendyEmu spike edit: a string address that would wrap past 32 bits reads as
+        // unmapped (NUL), ending the string instead of aliasing low memory.
+        let Some(addr) = paddr.checked_add(i) else {
+            break;
+        };
+        let b = ctx.mmio.phys_read_u8(addr);
         if b == 0 {
             break;
         }
@@ -726,9 +770,20 @@ impl StarletHle {
 }
 
 fn deliver_response<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>, cmd_paddr: u32, result: i32) {
+    // TendyEmu spike edit: a reply block whose field offsets would wrap past 32 bits is
+    // dropped instead of aliasing low memory.
+    let (Some(reply_addr), Some(cmd_type_addr)) =
+        (cmd_paddr.checked_add(0x04), cmd_paddr.checked_add(0x08))
+    else {
+        tracing::debug!(
+            cmd_paddr = format!("{cmd_paddr:#010X}"),
+            "deliver_response: wrapped reply address"
+        );
+        return;
+    };
     let cmd_type = sys.mmio.phys_read_u32(cmd_paddr);
-    sys.mmio.phys_write_u32(cmd_paddr + 0x04, result as u32);
-    sys.mmio.phys_write_u32(cmd_paddr + 0x08, cmd_type);
+    sys.mmio.phys_write_u32(reply_addr, result as u32);
+    sys.mmio.phys_write_u32(cmd_type_addr, cmd_type);
     sys.hollywood.ipc.armmsg = ArmMsg::from_raw(cmd_paddr);
     sys.hollywood.ipc.ppcctrl = sys
         .hollywood
@@ -764,5 +819,104 @@ impl StarletHle {
 
         // Create the booting title's content/data dirs so saves can be written.
         fs::nand::ensure_title_dirs(&self.host_fs_root, title_id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::device::fresh_test_wii;
+    use super::*;
+
+    /// Sentinel written over low RAM so any aliased access is visible.
+    const LOW_SENTINEL: u8 = 0xA5;
+
+    #[test]
+    fn guest_pointer_wrap_command_block_is_rejected() {
+        let mut wii = fresh_test_wii();
+        wii.mmio.ram[..64].fill(LOW_SENTINEL);
+
+        // The IPC message block address is guest controlled (IPC PPCMSG). A pointer near the
+        // top of the 32-bit space makes every command field offset wrap.
+        let (result, _) = process_command(&mut wii, 0xFFFF_FFFF);
+
+        assert_eq!(result, IPC_EINVAL);
+        assert!(wii.mmio.ram[..64].iter().all(|&b| b == LOW_SENTINEL));
+    }
+
+    #[test]
+    fn guest_pointer_wrap_sync_command_args_are_dropped() {
+        let mut wii = fresh_test_wii();
+        wii.mmio.ram[..64].fill(LOW_SENTINEL);
+        wii.mmio.defer_efb_writeback(0x1000, 4);
+
+        // READ reads its pointer/length at +0x0C/+0x10 and IOCTL its four fields at
+        // +0x10..+0x1C; both wrap for a command block address at the top of the space.
+        sync_ios_buffers(&mut wii, 0xFFFF_FFF4, IOS_READ);
+        sync_ios_buffers(&mut wii, 0xFFFF_FFF4, IOS_IOCTL);
+
+        assert!(wii.mmio.has_deferred_efb_writebacks());
+        assert!(wii.mmio.ram[..64].iter().all(|&b| b == LOW_SENTINEL));
+    }
+
+    #[test]
+    fn guest_pointer_wrap_sync_ioctlv_vector_entry_is_dropped() {
+        let mut wii = fresh_test_wii();
+        wii.mmio.ram[..64].fill(LOW_SENTINEL);
+        wii.mmio.defer_efb_writeback(0x1000, 4);
+
+        // Two vector entries from 0xFFFF_FFF8: the second entry sits at 0x1_0000_0000.
+        wii.mmio.ram[0x110..0x114].copy_from_slice(&2u32.to_be_bytes());
+        wii.mmio.ram[0x114..0x118].copy_from_slice(&0u32.to_be_bytes());
+        wii.mmio.ram[0x118..0x11C].copy_from_slice(&0xFFFF_FFF8u32.to_be_bytes());
+
+        sync_ios_buffers(&mut wii, 0x100, IOS_IOCTLV);
+
+        assert!(wii.mmio.has_deferred_efb_writebacks());
+        assert!(wii.mmio.ram[..64].iter().all(|&b| b == LOW_SENTINEL));
+    }
+
+    #[test]
+    fn guest_pointer_wrap_sync_ioctlv_vector_length_is_dropped() {
+        let mut wii = fresh_test_wii();
+        wii.mmio.ram[..64].fill(LOW_SENTINEL);
+        wii.mmio.defer_efb_writeback(0x1000, 4);
+
+        // One vector entry at 0xFFFF_FFFC: its length word at +4 wraps past 32 bits.
+        wii.mmio.ram[0x110..0x114].copy_from_slice(&1u32.to_be_bytes());
+        wii.mmio.ram[0x114..0x118].copy_from_slice(&0u32.to_be_bytes());
+        wii.mmio.ram[0x118..0x11C].copy_from_slice(&0xFFFF_FFFCu32.to_be_bytes());
+
+        sync_ios_buffers(&mut wii, 0x100, IOS_IOCTLV);
+
+        assert!(wii.mmio.has_deferred_efb_writebacks());
+        assert!(wii.mmio.ram[..64].iter().all(|&b| b == LOW_SENTINEL));
+    }
+
+    #[test]
+    fn guest_pointer_wrap_open_path_pointer_is_refused() {
+        let mut wii = fresh_test_wii();
+        wii.mmio.ram[..64].fill(LOW_SENTINEL);
+        wii.mmio.ram[0x100..0x104].copy_from_slice(&IOS_OPEN.to_be_bytes());
+        wii.mmio.ram[0x10C..0x110].copy_from_slice(&0xFFFF_FFFFu32.to_be_bytes());
+
+        let (result, _) = process_command(&mut wii, 0x100);
+
+        assert_eq!(result, fs::FS_ENOENT);
+        assert!(wii.mmio.ram[..64].iter().all(|&b| b == LOW_SENTINEL));
+    }
+
+    #[test]
+    fn guest_pointer_wrap_deliver_response_reply_is_dropped() {
+        let mut wii = fresh_test_wii();
+        wii.mmio.ram[..64].fill(LOW_SENTINEL);
+
+        // A reply block at 0xFFFF_FFFC puts the result word at 0x1_0000_0000 and one at
+        // 0xFFFF_FFF8 puts the command-type word there.
+        deliver_response(&mut wii, 0xFFFF_FFFC, IPC_EINVAL);
+        deliver_response(&mut wii, 0xFFFF_FFF8, IPC_EINVAL);
+
+        assert!(!wii.hollywood.ipc.ppcctrl.arm_response());
+        assert_eq!(wii.hollywood.ipc.armmsg.raw(), 0);
+        assert!(wii.mmio.ram[..64].iter().all(|&b| b == LOW_SENTINEL));
     }
 }

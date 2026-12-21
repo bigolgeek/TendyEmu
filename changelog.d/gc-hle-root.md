@@ -1,0 +1,1 @@
+GameCube/Wii Starlet IPC: a guest IPC message-block, ioctlv vector-table, open path or reply-block pointer whose field offsets would wrap past the 32-bit address space now fails the request (or is dropped) instead of panicking or reading/writing the start of RAM, covering command dispatch, deferred EFB writeback sync and response delivery.
