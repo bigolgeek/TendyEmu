@@ -21,18 +21,28 @@
 //! code. Chaining never skips a block's own entry code; the front end's
 //! deadline guard runs there as usual.
 //!
-//! This slice does not translate guest addresses through a direct-mapped
-//! window (fastmem) and does not install a host fault handler: a fastmem data
-//! memory description is accepted and every guest access is served through its
-//! slow-path callbacks (the behaviour of a fastmem miss), and
-//! [`Jit::handle_fault`] reports every fault as [`FaultResult::NotOurs`].
+//! Fastmem (SPEC §4): when the data memory description carries a direct
+//! window covering the 4 GiB guest address space, guest loads and stores are
+//! lowered to direct host accesses inside it: compute the effective address,
+//! gate on the page table when one is given (zero entry = MMIO/unmapped =
+//! slow callback path), check the access stays within its page, byte-swap for
+//! the guest's big-endian order and load or store. The slow callback path of
+//! every access is emitted out of line in the same block and is also the
+//! redirect target of [`Jit::handle_fault`]: a store into a protected code page
+//! faults, the handler redirects to that site's trampoline (`FaultResult::
+//! Redirect`), the slow path performs the store through the callbacks (which
+//! queue instruction-cache invalidation) and jumps back to the continuation.
+//! The back end does not patch code pages; a site keeps redirecting on every
+//! fault. A description whose direct window is empty is served entirely
+//! through its slow-path callbacks (the behaviour of a fastmem miss).
 
 use crate::gir::{
-    CodeDependency, Effects, Frontend, Function, FunctionBuilder, GuestMem, HostFunctions,
+    CodeDependency, Effects, Endian, Frontend, Function, FunctionBuilder, GuestMem, HostFunctions,
     Location, Op, SlotSet,
 };
 use crate::rt::{DataMemory, MemoryAccess, PageTable};
 use crate::x64;
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::marker::PhantomData;
@@ -420,7 +430,30 @@ enum MemoryKind {
         write: usize,
         user_context: usize,
     },
+    Fastmem {
+        read: usize,
+        write: usize,
+        user_context: usize,
+        spec: x64::FastmemSpec,
+    },
 }
+
+impl MemoryKind {
+    fn has_callbacks(&self) -> bool {
+        !matches!(self, MemoryKind::None)
+    }
+
+    fn fastmem(&self) -> Option<x64::FastmemSpec> {
+        match self {
+            MemoryKind::Fastmem { spec, .. } => Some(*spec),
+            _ => None,
+        }
+    }
+}
+
+/// The direct window must cover every 32-bit effective address plus the
+/// widest (8-byte) access that can start at its last byte.
+const FASTMEM_DIRECT_MIN: u64 = (1u64 << 32) + 8;
 
 /// Incoming link of one block: the location key it transfers to and the index
 /// of its slot in [`Jit::link_slots`].
@@ -436,6 +469,8 @@ struct Block<L> {
     dependencies: Vec<CodeDependency>,
     successors: Vec<L>,
     links: Vec<LinkRef>,
+    /// Fast guest-access sites in `code` that [`Jit::handle_fault`] can redirect.
+    faults: Vec<x64::FaultSite>,
 }
 
 /// The JIT: a front end, the compiled block cache and the dispatch loop.
@@ -453,6 +488,8 @@ pub struct Jit<'a, F: Frontend> {
     link_slots: Vec<Box<AtomicU64>>,
     /// Slot indices waiting for a target location that is not compiled yet.
     pending: HashMap<u64, Vec<usize>>,
+    /// Fastmem fault counters; `handle_fault` runs through `&Jit`.
+    faults: Cell<FaultStatistics>,
     _marker: PhantomData<&'a ()>,
 }
 
@@ -468,10 +505,20 @@ impl<'a, F: Frontend> Jit<'a, F> {
     /// The data memory description must agree with `config.access`:
     /// [`MemoryAccess::Callbacks`] with [`DataMemory::None`] or
     /// [`DataMemory::Callbacks`], [`MemoryAccess::Fastmem`] with
-    /// [`DataMemory::Fastmem`]. A fastmem description is served entirely
-    /// through its slow-path callbacks: direct-mapped translation is not
-    /// implemented in this slice.
+    /// [`DataMemory::Fastmem`]. A fastmem description whose direct window
+    /// covers the 32-bit guest address space gets the direct fast path (the
+    /// page table, when given, routes non-RAM pages to the slow callbacks);
+    /// an empty direct window is served entirely through the callbacks,
+    /// which is behaviourally a fastmem miss on every access.
     pub fn new(frontend: F, config: Config, memory: DataMemory) -> Result<Jit<'a, F>, JitError> {
+        // Fast memory accesses read and write host-order bytes; a guest that
+        // declares big-endian memory gets the byte swap in the fast path. The
+        // slow callbacks encode the guest order themselves.
+        let swap = frontend
+            .guest()
+            .memory
+            .as_ref()
+            .is_some_and(|memory| memory.endian == Endian::Big);
         let kind = match (config.access, memory) {
             (MemoryAccess::Callbacks, DataMemory::None) => MemoryKind::None,
             (MemoryAccess::Callbacks, DataMemory::Callbacks(callbacks)) => MemoryKind::Callbacks {
@@ -484,14 +531,85 @@ impl<'a, F: Frontend> Jit<'a, F> {
                     "fastmem data memory given while config.access is Callbacks",
                 ));
             }
-            // Direct-mapped translation is not part of this slice; every
-            // guest access goes through the description's slow-path callbacks,
-            // which is behaviourally identical to a fastmem miss.
-            (MemoryAccess::Fastmem, DataMemory::Fastmem(fastmem)) => MemoryKind::Callbacks {
-                read: fastmem.callbacks.read as usize,
-                write: fastmem.callbacks.write as usize,
-                user_context: fastmem.callbacks.user_context as usize,
-            },
+            // A fastmem description with a direct window covering the guest
+            // address space gets the direct fast path; an empty window (or
+            // one the caller cannot map) falls back to the slow callbacks,
+            // which is behaviourally a fastmem miss on every access.
+            (MemoryAccess::Fastmem, DataMemory::Fastmem(fastmem)) => {
+                let read = fastmem.callbacks.read as usize;
+                let write = fastmem.callbacks.write as usize;
+                let user_context = fastmem.callbacks.user_context as usize;
+                if fastmem.direct.is_empty() {
+                    MemoryKind::Callbacks {
+                        read,
+                        write,
+                        user_context,
+                    }
+                } else {
+                    let base = fastmem.direct.as_ptr() as u64;
+                    if base == 0 || (fastmem.direct.len() as u64) < FASTMEM_DIRECT_MIN {
+                        return Err(JitError::InvalidConfig(
+                            "fastmem direct window does not cover the 32-bit guest address space",
+                        ));
+                    }
+                    let page_table = match fastmem.page_table {
+                        Some(table) => {
+                            if table.base.is_null() {
+                                return Err(JitError::InvalidConfig(
+                                    "fastmem page table base is null",
+                                ));
+                            }
+                            if !(3..=31).contains(&table.shift) {
+                                return Err(JitError::InvalidConfig(
+                                    "fastmem page-table shift must be 3..=31",
+                                ));
+                            }
+                            Some((table.base as usize as u64, table.shift))
+                        }
+                        None => None,
+                    };
+                    let dirty = match fastmem.dirty {
+                        Some(dirty) => {
+                            if page_table.is_none() {
+                                return Err(JitError::InvalidConfig(
+                                    "fastmem dirty tracking requires a page table",
+                                ));
+                            }
+                            if dirty.generation.is_null() || dirty.pages.is_null() {
+                                return Err(JitError::InvalidConfig(
+                                    "fastmem dirty tracking pointers are null",
+                                ));
+                            }
+                            if dirty
+                                .mem2
+                                .is_some_and(|(base, len)| base.checked_add(len).is_none())
+                            {
+                                return Err(JitError::InvalidConfig(
+                                    "fastmem MEM2 dirty range overflows",
+                                ));
+                            }
+                            Some(x64::DirtySpec {
+                                generation: dirty.generation as usize as u64,
+                                pages: dirty.pages as usize as u64,
+                                mem1_bytes: dirty.mem1_bytes,
+                                mem2: dirty.mem2,
+                            })
+                        }
+                        None => None,
+                    };
+                    MemoryKind::Fastmem {
+                        read,
+                        write,
+                        user_context,
+                        spec: x64::FastmemSpec {
+                            direct: base,
+                            page_table,
+                            swap,
+                            dirty,
+                        },
+                    }
+                }
+            }
             (MemoryAccess::Fastmem, _) => {
                 return Err(JitError::InvalidConfig(
                     "config.access is Fastmem but no fastmem data memory was given",
@@ -516,6 +634,12 @@ impl<'a, F: Frontend> Jit<'a, F> {
                 read,
                 write,
                 user_context,
+            }
+            | MemoryKind::Fastmem {
+                read,
+                write,
+                user_context,
+                ..
             } => RunContext {
                 pending_key: 0,
                 read,
@@ -533,6 +657,7 @@ impl<'a, F: Frontend> Jit<'a, F> {
             dependencies: HashMap::new(),
             link_slots: Vec::new(),
             pending: HashMap::new(),
+            faults: Cell::new(FaultStatistics::default()),
             _marker: PhantomData,
         })
     }
@@ -622,13 +747,14 @@ impl<'a, F: Frontend> Jit<'a, F> {
             })
             .collect();
         let host_functions = &self.frontend.guest().host_functions;
-        let machine = x64::lower(
+        let lowered = x64::lower(
             &translated.function,
             host_functions,
-            matches!(self.memory, MemoryKind::Callbacks { .. }),
+            self.memory.has_callbacks(),
+            self.memory.fastmem(),
             &chain,
         )?;
-        let code = ExecMem::new(&machine)?;
+        let code = ExecMem::new(&lowered.code)?;
         let entry = code.entry_address();
         let base = self.link_slots.len();
         self.link_slots.extend(slots);
@@ -655,6 +781,7 @@ impl<'a, F: Frontend> Jit<'a, F> {
                 dependencies: translated.dependencies,
                 successors: translated.successors,
                 links: links.clone(),
+                faults: lowered.sites,
             },
         );
         // Fill what this compilation resolves: this block's own links to
@@ -738,23 +865,30 @@ impl<'a, F: Frontend> Jit<'a, F> {
     ) -> Result<Listing, JitError> {
         let translated = self.translate(memory, location)?;
         let host_functions = &self.frontend.guest().host_functions;
-        let machine = x64::lower(
+        let lowered = x64::lower(
             &translated.function,
             host_functions,
-            matches!(self.memory, MemoryKind::Callbacks { .. }),
+            self.memory.has_callbacks(),
+            self.memory.fastmem(),
             &[],
         )?;
         let gir = translated.function.display(host_functions);
-        let mir = format!(
+        let mut mir = format!(
             "; tendy-jit lowers GIR directly to x86-64\n; values={} ops={} host_bytes={}\n",
             translated.function.value_count(),
             translated.function.op_count(),
-            machine.len()
+            lowered.code.len()
         );
+        for (index, site) in lowered.sites.iter().enumerate() {
+            mir.push_str(&format!(
+                "; fastmem site {index}: fault=+{:#x} redirect=+{:#x} ret=+{:#x}\n",
+                site.fault, site.redirect, site.ret
+            ));
+        }
         Ok(Listing {
             gir,
             mir,
-            code: machine,
+            code: lowered.code,
         })
     }
 
@@ -796,20 +930,45 @@ impl<'a, F: Frontend> Jit<'a, F> {
         Ok(removed)
     }
 
-    /// Fastmem fault counters. This slice never faults in generated code.
+    /// Fastmem fault counters.
     pub fn fault_statistics(&self) -> FaultStatistics {
-        FaultStatistics::default()
+        self.faults.get()
     }
 
     /// Handle a host fault raised while executing generated code.
     ///
-    /// Without fastmem translation no generated access can fault in a way the
-    /// back end could fix, so every fault is reported as not ours.
+    /// When `instruction_address` is a fast guest access in a compiled block,
+    /// the fault is redirected to that site's out-of-line slow callback path,
+    /// which performs the access through the memory callbacks and then
+    /// continues the block. Every other fault is reported as not ours. Sites
+    /// are never patched, so `patched_calls`, `stubs` and `stub_calls` stay
+    /// zero and `redirected` counts every handled fault.
     pub fn handle_fault(
         &self,
-        _instruction_address: *const u8,
+        instruction_address: *const u8,
         _fault_address: *const u8,
     ) -> Result<FaultResult, FaultError> {
+        let pc = instruction_address as usize as u64;
+        if pc == 0 {
+            return Ok(FaultResult::NotOurs);
+        }
+        for block in self.blocks.values() {
+            let base = block.code.entry_address();
+            if pc < base || pc - base >= block.code.bytes().len() as u64 {
+                continue;
+            }
+            let offset = (pc - base) as u32;
+            if let Some(site) = block.faults.iter().find(|site| site.fault == offset) {
+                let mut stats = self.faults.get();
+                stats.redirected += 1;
+                self.faults.set(stats);
+                return Ok(FaultResult::Redirect {
+                    target: base + site.redirect as u64,
+                    return_address: base + site.ret as u64,
+                });
+            }
+            return Ok(FaultResult::NotOurs);
+        }
         Ok(FaultResult::NotOurs)
     }
 

@@ -213,6 +213,16 @@ Each change carries a `TendyEmu spike edit:` comment at the site.
     Gekko and GX do, so they always did; ARM and DSP do after the store. A front end that
     does not report it is not chained. Each change carries a `TendyEmu spike edit:` comment;
     behind the off-by-default `gc-jit` feature (#259).
+26. `crates/gecko/src/hollywood/starlet/arm/jit/arm.rs` (`load`), `crates/gecko/src/hollywood/starlet/arm/jit.rs`
+    (`StarletJit::new`, `#[cfg(test)] mod tests`) and `crates/gecko/src/gekko/jit/engine.rs`
+    (`Instance::fastmem`) — the ARM front end now emits the unsigned `LDR`/`LDRH` aligned load
+    plus right rotation by `8 * (address & (size - 1))` in IR, so the interpreter, callback
+    path and JIT fast memory path agree on unaligned loads; a unit test drives the Starlet JIT
+    with an unaligned `LDR`/`LDRH` program over interpreter, callback and fastmem mappings.
+    Gekko's fastmem description carries `DirtyTracking` pointing at `Mmio`'s global write
+    generation and per-4 KiB page generations (MEM1, plus MEM2 on Wii), so fast stores bump the
+    same counters as the slow write callback; ARM passes `dirty: None`. Each production edit
+    carries a `TendyEmu spike edit:` marker; behind the off-by-default `gc-jit` feature (#259).
 
 ## Licence obligations
 

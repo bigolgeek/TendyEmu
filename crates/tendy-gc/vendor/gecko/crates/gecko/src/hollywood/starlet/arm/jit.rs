@@ -684,6 +684,7 @@ impl StarletJit {
                     direct,
                     callbacks,
                     page_table: None,
+                    dirty: None,
                 };
 
                 (MemoryAccess::Fastmem, DataMemory::Fastmem(fastmem))
@@ -872,5 +873,115 @@ impl StarletJit {
                 crate::jit_backend::disassemble_at(&listing.code, code_address)
             );
         }
+    }
+}
+
+// TendyEmu spike edit: regression tests for the Starlet JIT under the fast
+// memory path (#259).
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mmio::fastmem::Memory as SharedMemory;
+    use region::Protection;
+
+    const CODE: u32 = 0x100;
+    const DATA: u32 = 0x200;
+    // LDR r0, [r1, #1]; LDRH r2, [r1, #1]; B .
+    const PROGRAM: [u32; 3] = [0xE591_0001, 0xE1D1_20B1, 0xEAFF_FFFE];
+
+    struct TestBus {
+        bytes: Vec<u8>,
+    }
+
+    impl TestBus {
+        fn with_program() -> Self {
+            let mut bytes = vec![0u8; 0x4000];
+            for (index, word) in PROGRAM.iter().enumerate() {
+                let at = CODE as usize + index * 4;
+                bytes[at..at + 4].copy_from_slice(&word.to_be_bytes());
+            }
+            bytes[DATA as usize..DATA as usize + 4].copy_from_slice(&[0x11, 0x22, 0x33, 0x44]);
+            Self { bytes }
+        }
+    }
+
+    impl Bus for TestBus {
+        fn read8(&mut self, address: u32) -> u8 {
+            self.bytes[address as usize]
+        }
+
+        fn read16(&mut self, address: u32) -> u16 {
+            let at = address as usize;
+            u16::from_be_bytes(self.bytes[at..at + 2].try_into().unwrap())
+        }
+
+        fn read32(&mut self, address: u32) -> u32 {
+            let at = address as usize;
+            u32::from_be_bytes(self.bytes[at..at + 4].try_into().unwrap())
+        }
+
+        fn write8(&mut self, address: u32, value: u8) {
+            self.bytes[address as usize] = value;
+        }
+
+        fn write16(&mut self, address: u32, value: u16) {
+            let at = address as usize;
+            self.bytes[at..at + 2].copy_from_slice(&value.to_be_bytes());
+        }
+
+        fn write32(&mut self, address: u32, value: u32) {
+            let at = address as usize;
+            self.bytes[at..at + 4].copy_from_slice(&value.to_be_bytes());
+        }
+
+        fn fetch16(&mut self, address: u32) -> u16 {
+            self.read16(address)
+        }
+
+        fn fetch32(&mut self, address: u32) -> u32 {
+            self.read32(address)
+        }
+    }
+
+    fn run(fastmem: Option<AddressSpace>) -> (u32, u32) {
+        let mut cpu = Cpu::new();
+        cpu.registers[1] = DATA;
+        cpu.set_pc(CODE);
+        let mut bus = TestBus::with_program();
+        let mut jit = StarletJit::new(|_| false, fastmem);
+        jit.run(&mut cpu, &mut bus, 3);
+        (cpu.registers[0], cpu.registers[2])
+    }
+
+    fn run_interpreter() -> (u32, u32) {
+        let mut cpu = Cpu::new();
+        cpu.registers[1] = DATA;
+        cpu.set_pc(CODE);
+        let mut bus = TestBus::with_program();
+        cpu.fill_pipeline(&mut bus);
+        for _ in 0..8 {
+            cpu.step(&mut bus);
+        }
+        (cpu.registers[0], cpu.registers[2])
+    }
+
+    #[test]
+    fn unaligned_arm_loads_rotate_with_the_fastmem_config() {
+        let mut memory = SharedMemory::new(0x4000);
+        memory[DATA as usize..DATA as usize + 4].copy_from_slice(&[0x11, 0x22, 0x33, 0x44]);
+        let mut space = AddressSpace::new().expect("fastmem address space");
+        space
+            .map(0, &memory, 0..0x4000, Protection::READ_WRITE)
+            .expect("map test memory");
+
+        let interpreter = run_interpreter();
+        let callback = run(None);
+        let fast = run(Some(space));
+        assert_eq!(interpreter, (0x4411_2233, 0x2200_0011));
+        assert_eq!(
+            callback, interpreter,
+            "callback path must match the interpreter"
+        );
+        assert_eq!(fast, interpreter, "fastmem path must match the interpreter");
     }
 }

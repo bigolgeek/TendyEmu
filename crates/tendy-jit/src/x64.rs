@@ -85,6 +85,7 @@ const ALU_CMP: u8 = 0x39;
 const ALU_TEST: u8 = 0x85;
 
 // /ext values for group-1 immediate ops (`81 /ext`) and shift ops (`C1 /ext`).
+const EXT_ADD: u8 = 0;
 const EXT_AND: u8 = 4;
 const EXT_SUB: u8 = 5;
 const EXT_XOR: u8 = 6;
@@ -581,13 +582,96 @@ pub(crate) struct Link {
     pub(crate) slot: u64,
 }
 
+/// Host fast-memory window for one block's guest loads and stores.
+///
+/// `direct` is the base of the guest address-space reservation; a guest
+/// effective address (zero-extended 32-bit) indexes into it. When a page
+/// table is present its entries gate the fast path: a zero entry means the
+/// guest page is not plain RAM (MMIO or unmapped) and the access takes the
+/// slow callback path instead of touching the window.
+#[derive(Clone, Copy)]
+pub(crate) struct FastmemSpec {
+    pub(crate) direct: u64,
+    /// `(table base address, page shift)`.
+    pub(crate) page_table: Option<(u64, u32)>,
+    /// The guest's memory order is big-endian, the host's is little-endian:
+    /// the fast path byte-swaps, the callbacks encode guest order themselves.
+    pub(crate) swap: bool,
+    /// Inline dirty tracking for fast stores, when the runtime supplies it.
+    pub(crate) dirty: Option<DirtySpec>,
+}
+
+/// Inline dirty-tracker addresses and tracked physical spans for fast stores.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct DirtySpec {
+    pub(crate) generation: u64,
+    pub(crate) pages: u64,
+    pub(crate) mem1_bytes: u32,
+    pub(crate) mem2: Option<(u32, u32)>,
+}
+
+/// Guest dirty-tracking page (4 KiB) and physical address mask.
+const DIRTY_PAGE_SHIFT: u8 = 12;
+const DIRTY_PAGE_BYTES: u32 = 1 << DIRTY_PAGE_SHIFT;
+const DIRTY_PHYS_MASK: u32 = 0x3FFF_FFFF;
+
+/// One fast guest access site that can fault in generated code. Offsets are
+/// bytes from the start of the block's machine code.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FaultSite {
+    /// The load/store instruction itself.
+    pub(crate) fault: u32,
+    /// The trampoline the fault handler redirects to: it drops the return
+    /// address the handler pushed and runs the slow callback for this site.
+    pub(crate) redirect: u32,
+    /// The continuation the slow path jumps back to after the callback.
+    pub(crate) ret: u32,
+}
+
+/// Output of lowering: the code and the fast-access fault sites in it.
+pub(crate) struct Lowered {
+    pub(crate) code: Vec<u8>,
+    pub(crate) sites: Vec<FaultSite>,
+}
+
+/// A guest access whose slow callback path is emitted out of line after the
+/// epilogue, once the frame layout and the continuation label are final.
+struct SlowSite {
+    kind: SlowSiteKind,
+    /// Offset of the faulting fast-path instruction (see [`FaultSite`]).
+    fault: u32,
+    /// In-block branch target for a miss / straddling access.
+    slow: usize,
+    /// Fake return address the redirect trampoline sits in front of `slow`.
+    redirect: usize,
+    /// Where the block continues after the access.
+    done: usize,
+}
+
+enum SlowSiteKind {
+    Load {
+        dst: Value,
+        ty: Type,
+        size: u32,
+        address: Value,
+    },
+    Store {
+        size: u32,
+        address: Value,
+        value: Value,
+    },
+}
+
 struct Lower<'a> {
     function: &'a Function,
     host: &'a HostFunctions,
     has_callbacks: bool,
+    fastmem: Option<FastmemSpec>,
     links: &'a [Link],
     asm: Asm,
     epilogue: usize,
+    slow_sites: Vec<SlowSite>,
+    sites: Vec<FaultSite>,
 }
 
 impl<'a> Lower<'a> {
@@ -607,6 +691,244 @@ impl<'a> Lower<'a> {
 
     fn store(&mut self, value: Value, reg: u8) {
         self.asm.mov_mem_r(RBP, Self::slot_disp(value), reg, 64);
+    }
+
+    /// Compute the host address of a fast guest access into `r11`, or jump to
+    /// `slow` when the page is not plain RAM, the access straddles its page,
+    /// or (without a page table) the host access faults.
+    fn fastmem_pointer(&mut self, address: Value, size: u32, slow: usize) -> Result<(), JitError> {
+        let Some(fastmem) = self.fastmem else {
+            return Err(JitError::Unsupported(
+                "fastmem access without a fastmem window",
+            ));
+        };
+        // Zero-extend the 32-bit guest effective address into rax.
+        self.asm.mov_r_mem(RAX, RBP, Self::slot_disp(address), 32);
+        if let Some((table, shift)) = fastmem.page_table {
+            let page_bytes = 1u64 << shift;
+            let mask = (page_bytes - 1) as u32;
+            let last_fit = (page_bytes - u64::from(size)) as u32;
+            // entry = table[ea >> shift]; a zero entry is MMIO or unmapped.
+            self.asm.mov_rr(RCX, RAX, true);
+            self.asm.shift_imm(SHIFT_SHR, RCX, shift as u8, true);
+            self.asm.shift_imm(SHIFT_SHL, RCX, 3, true);
+            self.asm.mov_r_imm(R10, table);
+            self.asm.alu_rr(ALU_ADD, R10, RCX, true);
+            self.asm.mov_r_mem(R11, R10, 0, 64);
+            self.asm.alu_rr(ALU_TEST, R11, R11, true);
+            self.asm.jcc(CC_E, slow);
+            // The whole access must lie in its page: offset <= page_bytes - size.
+            self.asm.mov_rr(RDX, RAX, false);
+            self.asm.alu_r_imm32(EXT_AND, RDX, mask, false);
+            self.asm.alu_r_imm32(EXT_CMP, RDX, last_fit, false);
+            self.asm.jcc(CC_A, slow);
+        }
+        // Host address = direct window base + zero-extended effective address.
+        self.asm.mov_rr(R11, RAX, true);
+        self.asm.mov_r_imm(R10, fastmem.direct);
+        self.asm.alu_rr(ALU_ADD, R11, R10, true);
+        Ok(())
+    }
+
+    /// Byte-swap the low `size` bytes of `reg` when the guest is big-endian
+    /// (the fast path reads and writes host-order bytes). Leaves the swapped
+    /// value zero-extended in `reg`.
+    fn swap_guest(&mut self, reg: u8, size: u32) {
+        let Some(fastmem) = self.fastmem else {
+            return;
+        };
+        if !fastmem.swap || size == 1 {
+            return;
+        }
+        match size {
+            2 => {
+                self.asm.bswap(reg, false);
+                self.asm.shift_imm(SHIFT_SHR, reg, 16, false);
+            }
+            4 => self.asm.bswap(reg, false),
+            8 => self.asm.bswap(reg, true),
+            _ => unreachable!("guest access size is 1, 2, 4 or 8"),
+        }
+    }
+
+    /// Fastmem guest load: direct host read with the slow callback path
+    /// emitted out of line for misses, straddles and redirected faults.
+    fn fastmem_load(
+        &mut self,
+        dst: Value,
+        ty: Type,
+        size: u32,
+        address: Value,
+    ) -> Result<(), JitError> {
+        let slow = self.asm.label();
+        self.fastmem_pointer(address, size, slow)?;
+        let fault = self.asm.code.len() as u32;
+        self.asm.mov_r_mem(RAX, R11, 0, size * 8);
+        self.swap_guest(RAX, size);
+        self.mask(RAX, ty);
+        self.store(dst, RAX);
+        let done = self.asm.label();
+        self.asm.bind(done);
+        let redirect = self.asm.label();
+        self.slow_sites.push(SlowSite {
+            kind: SlowSiteKind::Load {
+                dst,
+                ty,
+                size,
+                address,
+            },
+            fault,
+            slow,
+            redirect,
+            done,
+        });
+        Ok(())
+    }
+
+    /// Fastmem guest store; see [`Lower::fastmem_load`].
+    fn fastmem_store(&mut self, size: u32, address: Value, value: Value) -> Result<(), JitError> {
+        let slow = self.asm.label();
+        self.fastmem_pointer(address, size, slow)?;
+        let dirty = self.fastmem.and_then(|fastmem| fastmem.dirty);
+        if let Some(dirty) = dirty {
+            self.fastmem_dirty_index(size, slow, dirty);
+        }
+        self.load(RAX, value);
+        self.swap_guest(RAX, size);
+        let fault = self.asm.code.len() as u32;
+        self.asm.mov_mem_r(R11, 0, RAX, size * 8);
+        if let Some(dirty) = dirty {
+            self.fastmem_dirty_bump(dirty);
+        }
+        let done = self.asm.label();
+        self.asm.bind(done);
+        let redirect = self.asm.label();
+        self.slow_sites.push(SlowSite {
+            kind: SlowSiteKind::Store {
+                size,
+                address,
+                value,
+            },
+            fault,
+            slow,
+            redirect,
+            done,
+        });
+        Ok(())
+    }
+
+    /// Check a fast store's 4 KiB dirty page fit and work out its dirty page
+    /// index in `rdx`. A store crossing a 4 KiB page, or a physical address
+    /// outside the tracked MEM1/MEM2 spans, branches to `slow`: the callback
+    /// then applies exact dirty tracking (both pages, lcache, etc.).
+    fn fastmem_dirty_index(&mut self, size: u32, slow: usize, dirty: DirtySpec) {
+        let in_mem1 = self.asm.label();
+        let indexed = self.asm.label();
+        self.asm.mov_rr(RDX, RAX, false);
+        self.asm
+            .alu_r_imm32(EXT_AND, RDX, DIRTY_PAGE_BYTES - 1, false);
+        self.asm
+            .alu_r_imm32(EXT_CMP, RDX, DIRTY_PAGE_BYTES - size, false);
+        self.asm.jcc(CC_A, slow);
+        self.asm.mov_rr(RDX, RAX, false);
+        self.asm.alu_r_imm32(EXT_AND, RDX, DIRTY_PHYS_MASK, false);
+        self.asm.alu_r_imm32(EXT_CMP, RDX, dirty.mem1_bytes, false);
+        self.asm.jcc(CC_B, in_mem1);
+        match dirty.mem2 {
+            Some((base, len)) => {
+                self.asm.alu_r_imm32(EXT_CMP, RDX, base, false);
+                self.asm.jcc(CC_B, slow);
+                self.asm.alu_r_imm32(EXT_CMP, RDX, base + len, false);
+                self.asm.jcc(CC_AE, slow);
+                self.asm.alu_r_imm32(EXT_SUB, RDX, base, false);
+                self.asm.shift_imm(SHIFT_SHR, RDX, DIRTY_PAGE_SHIFT, false);
+                let mem1_pages = dirty.mem1_bytes.div_ceil(DIRTY_PAGE_BYTES);
+                if mem1_pages != 0 {
+                    self.asm.alu_r_imm32(EXT_ADD, RDX, mem1_pages, false);
+                }
+                self.asm.jmp(indexed);
+            }
+            None => self.asm.jmp(slow),
+        }
+        self.asm.bind(in_mem1);
+        self.asm.shift_imm(SHIFT_SHR, RDX, DIRTY_PAGE_SHIFT, false);
+        self.asm.bind(indexed);
+    }
+
+    /// Bump the global write generation and the dirty page entry whose index
+    /// is in `rdx`, matching `Mmio::mark_memory_dirty_range`.
+    fn fastmem_dirty_bump(&mut self, dirty: DirtySpec) {
+        let nonzero = self.asm.label();
+        self.asm.mov_r_imm(R10, dirty.generation);
+        self.asm.mov_r_mem(RCX, R10, 0, 64);
+        self.asm.alu_r_imm32(EXT_ADD, RCX, 1, true);
+        self.asm.alu_rr(ALU_TEST, RCX, RCX, true);
+        self.asm.jcc(CC_NE, nonzero);
+        self.asm.mov_r_imm(RCX, 1);
+        self.asm.bind(nonzero);
+        self.asm.mov_mem_r(R10, 0, RCX, 64);
+        self.asm.shift_imm(SHIFT_SHL, RDX, 3, true);
+        self.asm.mov_r_imm(R11, dirty.pages);
+        self.asm.alu_rr(ALU_ADD, RDX, R11, true);
+        self.asm.mov_mem_r(RDX, 0, RCX, 64);
+    }
+
+    /// Emit the out-of-line slow callback paths for every fastmem access.
+    /// Each is preceded by a one-instruction trampoline: the OS fault handler
+    /// redirects a faulting fast access here with a return address pushed on
+    /// the frame's stack, and the `pop` discards it so the callback runs from
+    /// the same stack state as an in-block slow branch.
+    fn emit_slow_sites(&mut self) -> Result<(), JitError> {
+        let sites = std::mem::take(&mut self.slow_sites);
+        for site in sites {
+            self.asm.bind(site.redirect);
+            let redirect = self.asm.code.len() as u32;
+            self.asm.pop(R11);
+            self.asm.bind(site.slow);
+            match site.kind {
+                SlowSiteKind::Load {
+                    dst,
+                    ty,
+                    size,
+                    address,
+                } => {
+                    self.asm.mov_r_mem(ARG0, R12, CTX_USER, 64);
+                    self.asm.mov_r_mem(ARG1, RBP, Self::slot_disp(address), 64);
+                    self.asm.mov_r_imm32(ARG2, size);
+                    self.asm.mov_r_mem(R11, R12, CTX_READ, 64);
+                    self.asm.call_r(R11);
+                    match size {
+                        1 => self.asm.movzx_b(RAX, RAX),
+                        2 => self.asm.movzx_w(RAX, RAX),
+                        4 => self.asm.mov_rr(RAX, RAX, false),
+                        8 => {}
+                        _ => return Err(JitError::Unsupported("guest load size")),
+                    }
+                    self.mask(RAX, ty);
+                    self.store(dst, RAX);
+                }
+                SlowSiteKind::Store {
+                    size,
+                    address,
+                    value,
+                } => {
+                    self.asm.mov_r_mem(ARG0, R12, CTX_USER, 64);
+                    self.asm.mov_r_mem(ARG1, RBP, Self::slot_disp(address), 64);
+                    self.asm.mov_r_imm32(ARG2, size);
+                    self.asm.mov_r_mem(ARG3, RBP, Self::slot_disp(value), 64);
+                    self.asm.mov_r_mem(R11, R12, CTX_WRITE, 64);
+                    self.asm.call_r(R11);
+                }
+            }
+            self.asm.jmp(site.done);
+            let ret = self.asm.labels[site.done].expect("continuation label is bound") as u32;
+            self.sites.push(FaultSite {
+                fault: site.fault,
+                redirect,
+                ret,
+            });
+        }
+        Ok(())
     }
 
     /// Canonicalise the low bits of `reg` for type `ty`: zero-extend narrow
@@ -984,42 +1306,50 @@ impl<'a> Lower<'a> {
                 size,
                 address,
             } => {
-                if !self.has_callbacks {
-                    return Err(JitError::Unsupported(
-                        "guest memory load without callback data memory",
-                    ));
+                if self.fastmem.is_some() {
+                    self.fastmem_load(*dst, *ty, *size, *address)?;
+                } else {
+                    if !self.has_callbacks {
+                        return Err(JitError::Unsupported(
+                            "guest memory load without callback data memory",
+                        ));
+                    }
+                    self.asm.mov_r_mem(ARG0, R12, CTX_USER, 64);
+                    self.asm.mov_r_mem(ARG1, RBP, Self::slot_disp(*address), 64);
+                    self.asm.mov_r_imm32(ARG2, *size);
+                    self.asm.mov_r_mem(R11, R12, CTX_READ, 64);
+                    self.asm.call_r(R11);
+                    match size {
+                        1 => self.asm.movzx_b(RAX, RAX),
+                        2 => self.asm.movzx_w(RAX, RAX),
+                        4 => self.asm.mov_rr(RAX, RAX, false),
+                        8 => {}
+                        _ => return Err(JitError::Unsupported("guest load size")),
+                    }
+                    self.mask(RAX, *ty);
+                    self.store(*dst, RAX);
                 }
-                self.asm.mov_r_mem(ARG0, R12, CTX_USER, 64);
-                self.asm.mov_r_mem(ARG1, RBP, Self::slot_disp(*address), 64);
-                self.asm.mov_r_imm32(ARG2, *size);
-                self.asm.mov_r_mem(R11, R12, CTX_READ, 64);
-                self.asm.call_r(R11);
-                match size {
-                    1 => self.asm.movzx_b(RAX, RAX),
-                    2 => self.asm.movzx_w(RAX, RAX),
-                    4 => self.asm.mov_rr(RAX, RAX, false),
-                    8 => {}
-                    _ => return Err(JitError::Unsupported("guest load size")),
-                }
-                self.mask(RAX, *ty);
-                self.store(*dst, RAX);
             }
             Op::GuestStore {
                 size,
                 address,
                 value,
             } => {
-                if !self.has_callbacks {
-                    return Err(JitError::Unsupported(
-                        "guest memory store without callback data memory",
-                    ));
+                if self.fastmem.is_some() {
+                    self.fastmem_store(*size, *address, *value)?;
+                } else {
+                    if !self.has_callbacks {
+                        return Err(JitError::Unsupported(
+                            "guest memory store without callback data memory",
+                        ));
+                    }
+                    self.asm.mov_r_mem(ARG0, R12, CTX_USER, 64);
+                    self.asm.mov_r_mem(ARG1, RBP, Self::slot_disp(*address), 64);
+                    self.asm.mov_r_imm32(ARG2, *size);
+                    self.asm.mov_r_mem(ARG3, RBP, Self::slot_disp(*value), 64);
+                    self.asm.mov_r_mem(R11, R12, CTX_WRITE, 64);
+                    self.asm.call_r(R11);
                 }
-                self.asm.mov_r_mem(ARG0, R12, CTX_USER, 64);
-                self.asm.mov_r_mem(ARG1, RBP, Self::slot_disp(*address), 64);
-                self.asm.mov_r_imm32(ARG2, *size);
-                self.asm.mov_r_mem(ARG3, RBP, Self::slot_disp(*value), 64);
-                self.asm.mov_r_mem(R11, R12, CTX_WRITE, 64);
-                self.asm.call_r(R11);
             }
             Op::HostLoad {
                 dst,
@@ -1738,7 +2068,9 @@ extern "C" fn host_fms(a: f64, b: f64, c: f64) -> f64 {
 /// Lower one IR function to x86-64 machine code.
 ///
 /// `has_callbacks` must be true when guest load/store operations may be
-/// lowered (the JIT was given callback data memory). `links` are the chaining
+/// lowered (the JIT was given callback data memory). `fastmem` enables the
+/// direct guest-memory fast path with out-of-line slow callback paths; sites
+/// that can fault are returned alongside the code. `links` are the chaining
 /// slots for this block's direct transfers; pass an empty slice to lower the
 /// unlinked form (every terminator returns to the dispatcher), as the listing
 /// does.
@@ -1746,8 +2078,9 @@ pub(crate) fn lower(
     function: &Function,
     host: &HostFunctions,
     has_callbacks: bool,
+    fastmem: Option<FastmemSpec>,
     links: &[Link],
-) -> Result<Vec<u8>, JitError> {
+) -> Result<Lowered, JitError> {
     let values = function.value_count() as i32;
     // 16 bytes per value (wide enough for `F32X4`), plus 32 bytes of ABI
     // shadow space and alignment.
@@ -1773,9 +2106,12 @@ pub(crate) fn lower(
         function,
         host,
         has_callbacks,
+        fastmem,
         links,
         asm,
         epilogue,
+        slow_sites: Vec::new(),
+        sites: Vec::new(),
     };
     for (index, op) in function.ops.iter().enumerate() {
         lower.op(index, op)?;
@@ -1789,5 +2125,10 @@ pub(crate) fn lower(
     lower.asm.pop(RBX);
     lower.asm.pop(RBP);
     lower.asm.ret();
-    Ok(lower.asm.finish())
+    lower.emit_slow_sites()?;
+    let sites = lower.sites;
+    Ok(Lowered {
+        code: lower.asm.finish(),
+        sites,
+    })
 }

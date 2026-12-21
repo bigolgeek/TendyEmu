@@ -40,14 +40,25 @@ pub(super) fn load(
     size: u32,
     signed: bool,
 ) -> Value {
-    if !signed {
-        return builder.load(Type::I32, size, address);
-    }
-
-    let address = builder.align_down(address, size as u64);
+    let unaligned = address;
+    let address = builder.align_down(unaligned, size as u64);
     let value = builder.load(Type::I32, size, address);
 
-    builder.sign_extend_inreg(value, size * 8)
+    if signed {
+        return builder.sign_extend_inreg(value, size * 8);
+    }
+    if size == 1 {
+        return value;
+    }
+
+    // TendyEmu spike edit: ARM's unsigned LDR/LDRH read the aligned
+    // word/halfword and rotate right by 8 * (address & (size - 1)); emit the
+    // rotation here so it holds on the JIT fast memory path too (#259).
+    let mask = builder.iconst(Type::I32, u64::from(size - 1));
+    let offset = builder.band(unaligned, mask);
+    let three = builder.iconst(Type::I32, 3);
+    let bits = builder.shl(offset, three);
+    builder.rotr(value, bits)
 }
 
 pub(super) fn store(builder: &mut FunctionBuilder, address: Value, size: u32, value: Value) {
