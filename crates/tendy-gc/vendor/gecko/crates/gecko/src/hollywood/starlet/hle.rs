@@ -767,9 +767,20 @@ impl StarletHle {
 }
 
 fn deliver_response<const SYSTEM: SystemId>(sys: &mut System<SYSTEM>, cmd_paddr: u32, result: i32) {
+    // TendyEmu spike edit: a reply block whose field offsets would wrap past 32 bits is
+    // dropped instead of aliasing low memory.
+    let (Some(reply_addr), Some(cmd_type_addr)) =
+        (cmd_paddr.checked_add(0x04), cmd_paddr.checked_add(0x08))
+    else {
+        tracing::debug!(
+            cmd_paddr = format!("{cmd_paddr:#010X}"),
+            "deliver_response: wrapped reply address"
+        );
+        return;
+    };
     let cmd_type = sys.mmio.phys_read_u32(cmd_paddr);
-    sys.mmio.phys_write_u32(cmd_paddr + 0x04, result as u32);
-    sys.mmio.phys_write_u32(cmd_paddr + 0x08, cmd_type);
+    sys.mmio.phys_write_u32(reply_addr, result as u32);
+    sys.mmio.phys_write_u32(cmd_type_addr, cmd_type);
     sys.hollywood.ipc.armmsg = ArmMsg::from_raw(cmd_paddr);
     sys.hollywood.ipc.ppcctrl = sys
         .hollywood
@@ -888,6 +899,21 @@ mod tests {
         let (result, _) = process_command(&mut wii, 0x100);
 
         assert_eq!(result, fs::FS_ENOENT);
+        assert!(wii.mmio.ram[..64].iter().all(|&b| b == LOW_SENTINEL));
+    }
+
+    #[test]
+    fn guest_pointer_wrap_deliver_response_reply_is_dropped() {
+        let mut wii = fresh_test_wii();
+        wii.mmio.ram[..64].fill(LOW_SENTINEL);
+
+        // A reply block at 0xFFFF_FFFC puts the result word at 0x1_0000_0000 and one at
+        // 0xFFFF_FFF8 puts the command-type word there.
+        deliver_response(&mut wii, 0xFFFF_FFFC, IPC_EINVAL);
+        deliver_response(&mut wii, 0xFFFF_FFF8, IPC_EINVAL);
+
+        assert!(!wii.hollywood.ipc.ppcctrl.arm_response());
+        assert_eq!(wii.hollywood.ipc.armmsg.raw(), 0);
         assert!(wii.mmio.ram[..64].iter().all(|&b| b == LOW_SENTINEL));
     }
 }
