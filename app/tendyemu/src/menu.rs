@@ -524,6 +524,16 @@ fn own_rows(app: &App, level: Level) -> Vec<Row> {
                 )
                 .requiring(tendy_core::Capability::CardScan),
             );
+            // 01-addons §4.5: the 64DD drive's row; every other machine reports no `DiskImage`.
+            rows.push(
+                Row::action(
+                    "Insert disk...",
+                    "Open a 64DD disk and reset with it in the drive",
+                    "",
+                    Request::InsertDisk,
+                )
+                .requiring(tendy_core::Capability::DiskImage),
+            );
             let recent = app.recents().len();
             rows.push(Row::action(
                 "Recent ROMs",
@@ -732,6 +742,8 @@ pub enum Request {
     OpenRom,
     /// The card-scan dialog, then the machine's `scan_card` (#204).
     InsertCardScan,
+    /// The 64DD disk dialog, then a reset with the picked disk in the drive (01-addons §4.5).
+    InsertDisk,
     /// Reopen the `n`th recent ROM.
     OpenRecent(usize),
     ClearRecents,

@@ -424,6 +424,15 @@ fn offered(
     config: &Config,
     cabinet: bool,
 ) -> bool {
+    // 01-addons §4.6: rewind is off with a 64DD disk in the drive, so its row hides like the
+    // GameCube's.
+    if row == Row::Rewind
+        && app
+            .machine()
+            .is_some_and(|machine| machine.disk().is_some())
+    {
+        return false;
+    }
     visible_with(row, running, config, cabinet) || (is_arcade(row) && app.pc10_refused().is_some())
 }
 

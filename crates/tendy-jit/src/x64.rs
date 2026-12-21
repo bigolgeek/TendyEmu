@@ -8,18 +8,21 @@
 //! `xmm0`-`xmm3` as scratch registers; nothing is live across operations.
 //! Floating-point and vector ops use SSE2 only (no SSE3+ instructions);
 //! fused multiply-add calls a small host helper so it rounds once, exactly as
-//! the interpreter's `f64::mul_add` does. A terminator with a known
-//! destination writes its location key into the runtime context and returns
-//! `status 1` to the dispatcher in the host, which resolves the next block.
-//! When the destination block is already compiled its entry address sits in a
-//! link slot; the terminator jumps straight to it instead (see
-//! [`Lower::chain_tail`]), unwinding its own frame and restoring the entry
-//! ABI, so the chain crosses blocks without a host round trip. A block's own
-//! entry code still runs on a chained entry: that is where a front end's
-//! deadline guard is evaluated, so a chained loop yields like any other.
+//! the interpreter's `f64::mul_add` does. The back end assumes the host MXCSR
+//! default (round to nearest even, no flush-to-zero, no denormals-are-zero):
+//! SSE arithmetic, conversions and square root follow the host rounding mode
+//! and denormal handling, and nothing in-tree writes MXCSR.
+//! A terminator with a known destination writes its location key into the
+//! runtime context and returns `status 1` to the dispatcher in the host, which
+//! resolves the next block. When the destination block is already compiled its
+//! entry address sits in a link slot; the terminator jumps straight to it
+//! instead (see [`Lower::chain_tail`]), unwinding its own frame and restoring
+//! the entry ABI, so the chain crosses blocks without a host round trip. A
+//! block's own entry code still runs on a chained entry: that is where a front
+//! end's deadline guard is evaluated, so a chained loop yields like any other.
 //! Links are unlinked by the backend (`Jit::refresh_links`) whenever a target
-//! is invalidated, before its code is freed; `JumpIf` and `JumpIndirect`
-//! still return to the dispatcher.
+//! is invalidated, before its code is freed; `JumpIf` and `JumpIndirect` still
+//! return to the dispatcher.
 //!
 //! Register convention inside generated code:
 //! - `rbx`: pointer to the front end's state struct (`Frontend::State`)
@@ -32,8 +35,8 @@
 
 use crate::backend::{JitError, RunContext};
 use crate::gir::{
-    BinOp, CastKind, Condition, FloatCondition, Function, HostFunctions, Op, Opcode, Slot, Type,
-    Value,
+    BinOp, CastKind, Condition, FloatCondition, Function, HostFunctions, Op, Opcode, RoundMode,
+    Slot, Type, Value,
 };
 
 const RAX: u8 = 0;
@@ -1073,6 +1076,10 @@ impl<'a> Lower<'a> {
                 }
             }
             Op::FloatUnary { dst, op, ty, src } => self.float_unary(*dst, *op, *ty, *src)?,
+            Op::Fround { dst, src, mode } => {
+                self.fround_f64(*src, *mode);
+                self.store_float(*dst, XMM0, Type::F64);
+            }
             Op::FloatBinary { dst, op, a, b } => self.float_binary(*dst, *op, *a, *b)?,
             Op::Fcmp { dst, cond, a, b } => self.fcmp(*dst, *cond, *a, *b)?,
             Op::Shuffle { dst, a, b, mask } => {
@@ -1433,13 +1440,6 @@ impl<'a> Lower<'a> {
                 self.asm.cvtsi_from_gpr(prefix, w64, XMM0, RAX);
                 self.store_float(dst, XMM0, ty);
             }
-            Opcode::Fround => {
-                if ty != Type::F64 || src_ty != Type::F64 {
-                    return Err(JitError::Unsupported("fround expects F64"));
-                }
-                self.fround_f64(src);
-                self.store_float(dst, XMM0, Type::F64);
-            }
             _ => return Err(JitError::Unsupported("this floating-point unary op")),
         }
         Ok(())
@@ -1493,33 +1493,64 @@ impl<'a> Lower<'a> {
         Ok(())
     }
 
-    /// Round an `F64` to an integral `F64`, ties away from zero (Rust's
-    /// `f64::round`). Finite values with magnitude below 2^52 are truncated
-    /// to an integer, the fraction is compared with 0.5 and added back to the
-    /// magnitude, then the original sign bit is restored. Larger values,
-    /// infinities and NaNs are already integral or pass through unchanged.
-    fn fround_f64(&mut self, src: Value) {
+    /// Round an `F64` to an integral `F64` in direction `mode` (IEEE 754
+    /// roundToIntegral*), matching Rust's `round_ties_even`/`trunc`/`ceil`/
+    /// `floor`. Finite values with magnitude below 2^52 are kept as a
+    /// magnitude: truncated to an integer, the fraction compared with 0.5 or
+    /// zero to pick an increment, then the original sign bit is restored.
+    /// Larger values, infinities and NaNs are already integral or pass through
+    /// unchanged. Result in `XMM0`.
+    fn fround_f64(&mut self, src: Value, mode: RoundMode) {
         self.load_float(XMM3, src, Type::F64);
         let orig_label = self.asm.label();
         let done_label = self.asm.label();
         self.asm.movq_gpr_xmm(RAX, XMM3);
-        self.asm.mov_rr(RCX, RAX, true);
+        self.asm.mov_rr(RCX, RAX, true); // original bits, sign restored below
         self.asm.mov_r_imm(RDX, 0x7FFF_FFFF_FFFF_FFFF);
         self.asm.alu_rr(ALU_AND, RAX, RDX, true);
-        self.asm.mov_r_imm(RDX, 0x4330_0000_0000_0000);
+        self.asm.mov_r_imm(RDX, 0x4330_0000_0000_0000); // 2^52
         self.asm.alu_rr(ALU_CMP, RAX, RDX, true);
         self.asm.jcc(CC_AE, orig_label);
         self.asm.movq_xmm_gpr(XMM0, RAX);
         self.asm.cvtt_to_gpr(PFX_F2, true, RAX, XMM0);
         self.asm.cvtsi_from_gpr(PFX_F2, true, XMM1, RAX);
-        self.asm.sse_rr(Some(PFX_F2), SSE_SUB, XMM0, XMM1);
-        self.asm.mov_r_imm(RDX, 0x3FE0_0000_0000_0000);
-        self.asm.movq_xmm_gpr(XMM2, RDX);
-        // cmpsd xmm2, xmm0, LE: low 32 bits all ones iff 0.5 <= frac.
-        self.asm.sse_imm(Some(PFX_F2), SSE_CMP, XMM2, XMM0, CMP_LE);
-        self.asm.movd_gpr_xmm(RDX, XMM2);
-        self.asm.alu_r_imm32(EXT_AND, RDX, 1, false);
-        self.asm.alu_rr(ALU_ADD, RAX, RDX, true);
+        self.asm.sse_rr(Some(PFX_F2), SSE_SUB, XMM0, XMM1); // frac = |x| - trunc
+        match mode {
+            RoundMode::Zero => {}
+            RoundMode::NearestEven => {
+                // inc = (0.5 <= frac) && ((0.5 < frac) || (trunc is odd))
+                self.asm.mov_r_imm(RDX, 0x3FE0_0000_0000_0000); // 0.5
+                self.asm.movq_xmm_gpr(XMM2, RDX);
+                self.asm.sse_imm(Some(PFX_F2), SSE_CMP, XMM2, XMM0, CMP_LE);
+                self.asm.movd_gpr_xmm(R8, XMM2);
+                self.asm.alu_r_imm32(EXT_AND, R8, 1, false);
+                self.asm.mov_r_imm(RDX, 0x3FE0_0000_0000_0000);
+                self.asm.movq_xmm_gpr(XMM2, RDX);
+                self.asm.sse_imm(Some(PFX_F2), SSE_CMP, XMM2, XMM0, CMP_LT);
+                self.asm.movd_gpr_xmm(RDX, XMM2);
+                self.asm.alu_r_imm32(EXT_AND, RDX, 1, false);
+                self.asm.mov_rr(R9, RAX, true);
+                self.asm.alu_r_imm32(EXT_AND, R9, 1, false);
+                self.asm.alu_rr(ALU_OR, RDX, R9, true);
+                self.asm.alu_rr(ALU_AND, R8, RDX, true);
+                self.asm.alu_rr(ALU_ADD, RAX, R8, true);
+            }
+            RoundMode::Up | RoundMode::Down => {
+                // inc = (frac > 0) && (positive for Up, negative for Down)
+                self.asm.mov_r_imm(RDX, 0);
+                self.asm.movq_xmm_gpr(XMM2, RDX);
+                self.asm.sse_imm(Some(PFX_F2), SSE_CMP, XMM2, XMM0, CMP_LT);
+                self.asm.movd_gpr_xmm(R8, XMM2);
+                self.asm.alu_r_imm32(EXT_AND, R8, 1, false);
+                self.asm.mov_rr(R9, RCX, true);
+                self.asm.shift_imm(SHIFT_SHR, R9, 63, true); // sign bit
+                if mode == RoundMode::Up {
+                    self.asm.alu_r_imm32(EXT_XOR, R9, 1, false);
+                }
+                self.asm.alu_rr(ALU_AND, R8, R9, true);
+                self.asm.alu_rr(ALU_ADD, RAX, R8, true);
+            }
+        }
         self.asm.cvtsi_from_gpr(PFX_F2, true, XMM0, RAX);
         self.asm.mov_r_imm(RDX, 0x8000_0000_0000_0000);
         self.asm.alu_rr(ALU_AND, RCX, RDX, true);
@@ -1533,7 +1564,8 @@ impl<'a> Lower<'a> {
     }
 
     /// Lower `Fadd`/`Fsub`/`Fmul`/`Fdiv`/`Fmin`/`Fmax` on scalar `F32`/`F64`
-    /// and on `F32X4` vectors (packed single).
+    /// and on `F32X4` vectors (packed single). `Fmin`/`Fmax` are SSE
+    /// `min*`/`max*`: `b` (XMM1) wins on NaN and on ±0 ties.
     fn float_binary(&mut self, dst: Value, op: Opcode, a: Value, b: Value) -> Result<(), JitError> {
         let ty = self.ty(a);
         let opcode = match op {

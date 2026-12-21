@@ -3149,6 +3149,81 @@ mod tests {
         }
     }
 
+    /// #271: fctiw rounds per FPSCR[RN] (PowerPC PEM FPSCR[RN] bits 30-31: 00 nearest
+    /// even, 01 toward zero, 10 toward +infinity, 11 toward -infinity) and fctiwz always
+    /// truncates, on the interpreter and the recompiler alike.
+    #[test]
+    fn fctiw_rounds_by_fpscr_rn() {
+        fctiw_rn_results(Cpu::Interpreter);
+    }
+
+    #[cfg(feature = "gc-jit")]
+    #[test]
+    fn fctiw_rounds_by_fpscr_rn_on_the_jit() {
+        fctiw_rn_results(Cpu::Jit);
+    }
+
+    fn fctiw_rn_results(cpu: Cpu) {
+        let x = |op: u32, d: u32, a: u32, b: u32, c: u32, xo: u32| {
+            op << 26 | d << 21 | a << 16 | b << 11 | c << 6 | xo << 1
+        };
+        // mtfsfi cr7, imm writes FPSCR bits 28-31: bit 28 reserved, bit 29 NI, bits 30-31 RN.
+        let mtfsfi = |imm: u32| 63 << 26 | 7 << 23 | imm << 12 | 134 << 1;
+        // Expected fctiw word per RN = 00 nearest even, 01 zero, 10 +inf, 11 -inf.
+        // 2.5 is the .5 tie case: nearest-even gives 2, not the old ties-away 3.
+        let cases: &[(&str, f64, [i32; 4])] = &[
+            ("2.5 tie", 2.5, [2, 2, 3, 2]),
+            ("-2.5 tie", -2.5, [-2, -2, -2, -3]),
+            ("1.5 tie", 1.5, [2, 1, 2, 1]),
+            ("-1.5 tie", -1.5, [-2, -1, -1, -2]),
+            ("0.5 tie", 0.5, [0, 0, 1, 0]),
+            ("-0.5 tie", -0.5, [0, 0, 0, -1]),
+            ("3.5 tie", 3.5, [4, 3, 4, 3]),
+            ("-3.5 tie", -3.5, [-4, -3, -3, -4]),
+            ("2.4", 2.4, [2, 2, 3, 2]),
+            ("-2.4", -2.4, [-2, -2, -2, -3]),
+            ("2.6", 2.6, [3, 2, 3, 2]),
+            ("-2.6", -2.6, [-3, -2, -2, -3]),
+            ("-0.0", -0.0, [0, 0, 0, 0]),
+            ("nan", f64::NAN, [i32::MIN; 4]),
+            ("+inf", f64::INFINITY, [i32::MAX; 4]),
+            ("-inf", f64::NEG_INFINITY, [i32::MIN; 4]),
+        ];
+        for rn in 0..4u32 {
+            for (block, chunk) in cases.chunks(8).enumerate() {
+                // Each chunk becomes one block: mtfsfi then fctiw for each input
+                // FPR 1..=8 into FPR 16..=23, so one machine boot checks them all.
+                let mut program = vec![mtfsfi(rn)];
+                let mut fprs = Vec::new();
+                for (i, &(_, value, _)) in chunk.iter().enumerate() {
+                    program.push(x(63, 16 + i as u32, 0, 1 + i as u32, 0, 14));
+                    fprs.push((1 + i, [value.to_bits(); 2]));
+                }
+                let run = run_fp(cpu, &program, &fprs, 0);
+                for (i, &(name, _, want)) in chunk.iter().enumerate() {
+                    let got = run.fpr[16 + i][0] as u32 as i32;
+                    assert_eq!(
+                        got, want[rn as usize],
+                        "fctiw block {block} {name}, RN={rn:02b}"
+                    );
+                }
+            }
+            // fctiwz ignores RN: always toward zero.
+            let cases = [(2.5f64, 2i32), (-2.5, -2), (2.6, 2), (-2.6, -2)];
+            let mut program = vec![mtfsfi(rn)];
+            let mut fprs = Vec::new();
+            for (i, &(value, _)) in cases.iter().enumerate() {
+                program.push(x(63, 16 + i as u32, 0, 1 + i as u32, 0, 15));
+                fprs.push((1 + i, [value.to_bits(); 2]));
+            }
+            let run = run_fp(cpu, &program, &fprs, 0);
+            for (i, &(value, want)) in cases.iter().enumerate() {
+                let got = run.fpr[16 + i][0] as u32 as i32;
+                assert_eq!(got, want, "fctiwz {value}, RN={rn:02b}");
+            }
+        }
+    }
+
     /// #260: the paired-single forms follow the same rules, one lane at a time.
     #[test]
     fn paired_single_invalid_operations_make_the_powerpc_nan() {

@@ -1,4 +1,4 @@
-use jit_gir::{Condition, FloatCondition, FunctionBuilder, Opcode, Type, Value};
+use jit_gir::{Condition, FloatCondition, FunctionBuilder, Opcode, RoundMode, Type, Value};
 
 use crate::gekko::condition::field_mask;
 use crate::gekko::floating_point::{
@@ -530,9 +530,24 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
                         if lane == 0 { a[a_lane] } else { b[b_lane] }
                     }
                     opcode::FCTIWX => {
-                        // TendyEmu spike edit: the interpreter rounds fctiw half away from
-                        // zero (`f64::round`); FtoSintSat truncates, so round first.
-                        let rounded = builder.float_unary(Opcode::Fround, Type::F64, b[lane]);
+                        // TendyEmu spike edit: fctiw rounds per FPSCR[RN] (PowerPC PEM
+                        // FPSCR[RN]: 00 nearest even, 01 toward zero, 10 toward +infinity,
+                        // 11 toward -infinity), same as the interpreter's round_with_rn.
+                        // FtoSintSat truncates, so round first.
+                        let fpscr = builder.get_state(self.registers.fpscr);
+                        let three = builder.iconst(Type::I32, 3);
+                        let rn = builder.band(fpscr, three);
+                        let mut rounded = builder.fround(b[lane], RoundMode::NearestEven);
+                        for (code, mode) in [
+                            (1u64, RoundMode::Zero),
+                            (2, RoundMode::Up),
+                            (3, RoundMode::Down),
+                        ] {
+                            let value = builder.fround(b[lane], mode);
+                            let code = builder.iconst(Type::I32, code);
+                            let selected = builder.icmp(Condition::Eq, rn, code);
+                            rounded = builder.select(selected, value, rounded);
+                        }
                         // a NaN converts like a negative overflow, not to zero
                         let integer = builder.float_unary(Opcode::FtoSintSat, Type::I32, rounded);
                         let is_nan = builder.fcmp(FloatCondition::Unordered, b[lane], b[lane]);

@@ -110,6 +110,16 @@ pub const fn policy(system: SystemKind) -> Policy {
     }
 }
 
+/// Whether the running machine may rewind: the system's [`policy`], and never with a 64DD disk in
+/// the drive — its state holds no disk, and a per-frame flush of 38 MiB is not affordable
+/// (`01-addons.md` §4.6).
+pub fn offered(app: &App) -> bool {
+    app.system().is_some_and(|system| policy(system).offered)
+        && !app
+            .machine()
+            .is_some_and(|machine| machine.disk().is_some())
+}
+
 /// The keys that hold to rewind, named as the Input page names them (#78): F8 is the gb app's
 /// own rewind key and no default layout binds it; Backspace rewinds wherever no game button has
 /// taken it (#74).
@@ -560,9 +570,10 @@ impl Session {
         rom: Option<PathBuf>,
         frames: u64,
         seconds: u64,
+        offered: bool,
     ) {
         self.system = system;
-        self.enabled = system.is_some_and(|s| policy(s).offered) && seconds > 0;
+        self.enabled = offered && seconds > 0;
         self.set_seconds(seconds);
         self.restart(rom, frames);
     }
@@ -588,7 +599,7 @@ fn wanted_seconds(app: &App) -> u64 {
         return DEFAULT_SECONDS;
     };
     let system_policy = policy(system);
-    if !system_policy.offered {
+    if !offered(app) {
         return system_policy.default_seconds;
     }
     app.setting(system, "rewind_seconds")
@@ -643,10 +654,7 @@ fn rewind_label(keys: &[&str]) -> String {
 /// The rewind rows: the on/off switch and one step back. Empty when no game runs or rewind is
 /// not offered for the running system.
 pub fn rows(app: &App) -> Vec<Row> {
-    let Some(system) = app.system() else {
-        return Vec::new();
-    };
-    if app.machine().is_none() || !policy(system).offered {
+    if app.system().is_none() || app.machine().is_none() || !offered(app) {
         return Vec::new();
     }
     let (enabled, held) = SESSION.with(|cell| {
@@ -684,10 +692,7 @@ pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
     if app.refuse_hardcore(crate::hardcore::Action::Rewind) {
         return false;
     }
-    let Some(system) = app.system() else {
-        return false;
-    };
-    if !policy(system).offered {
+    if app.system().is_none() || !offered(app) {
         return false;
     }
     match index {
@@ -729,7 +734,11 @@ pub fn open(app: &App) {
     let rom = app.rom().map(PathBuf::from);
     let frames = app.machine().map_or(0, |machine| machine.frames());
     let seconds = wanted_seconds(app);
-    SESSION.with(|cell| cell.borrow_mut().apply_open(system, rom, frames, seconds));
+    let offered = offered(app);
+    SESSION.with(|cell| {
+        cell.borrow_mut()
+            .apply_open(system, rom, frames, seconds, offered)
+    });
 }
 
 /// Forgets the timeline: the ring is dropped and counting starts at the machine's own frame
@@ -828,17 +837,17 @@ pub fn on_frame(app: &mut App) {
         return;
     };
     let system = machine.kind();
-    let system_policy = policy(system);
+    let offered = policy(system).offered && machine.disk().is_none();
     let frames = machine.frames();
     SESSION.with(|cell| {
         let mut session = cell.borrow_mut();
         if session.system != Some(system) {
-            session.apply_open(Some(system), rom.clone(), frames, seconds);
+            session.apply_open(Some(system), rom.clone(), frames, seconds, offered);
         } else if session.rom != rom || frames < session.last_frame {
             // A new game, or a reset that started a new timeline.
             session.restart(rom.clone(), frames);
         }
-        if !system_policy.offered || !session.enabled {
+        if !offered || !session.enabled {
             session.last_frame = frames;
             return;
         }

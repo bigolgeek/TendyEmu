@@ -189,6 +189,21 @@ Each change carries a `TendyEmu spike edit:` comment at the site.
     with a zeroed texture at the boot (EFB) size and clears the flag; the first frame after a
     load is blank until the guest makes a new XFB copy, instead of showing a copy from before
     the load (#264).
+23. `crates/gecko/src/hollywood/starlet/hle.rs` (module root) — a guest pointer whose field offset
+    would wrap past `0xFFFF_FFFF` is `checked_add`ed instead of aliasing low RAM: an IPC message
+    block whose last field for the command wraps fails the command with `IPC_EINVAL`, the
+    deferred-EFB-writeback sync drops wrapped command arguments and wrapped ioctlv vector entries,
+    `read_c_string` stops at a wrapped address (so `IOS_Open` returns `FS_ENOENT`) and
+    `deliver_response` drops a wrapped reply block. Each site carries a `TendyEmu spike edit:`
+    marker and a near-`0xFFFF_FFFF` unit test in the same module (the `read_c_string` guard is
+    defensive: the loop stops at the first unmapped byte before the addition can wrap) (#270).
+24. `crates/gecko/src/gekko/interpreter.rs` (`round_with_rn`), `gekko/interpreter/fp_ops.rs`
+    (FCTIWX) and `gekko/jit/frontend/floating_point.rs` (fctiw lowering) — fctiw now rounds per
+    FPSCR[RN] (PowerPC Programming Environments Manual, FPSCR[RN] bits 30-31: 00 nearest even,
+    01 toward zero, 10 toward +infinity, 11 toward -infinity) instead of the host's ties-away
+    `f64::round`; fctiwz stays toward zero and the NaN/saturation results are unchanged
+    (`to_word`). The interpreter change is on the default path, the recompiler lowering behind
+    the off-by-default `gc-jit` feature (#271).
 
 ## Licence obligations
 

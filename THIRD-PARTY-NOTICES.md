@@ -6,7 +6,7 @@ Rust crates linked into the binary are generated into
 
 ## Vendored and ported sources
 
-Twenty-three ported components ship in this build. Their upstream copyright lines,
+Twenty-five ported components ship in this build. Their upstream copyright lines,
 commits, licence texts and file paths are recorded below.
 
 | Component | Upstream | Licence | Upstream files | Changes |
@@ -31,6 +31,8 @@ commits, licence texts and file paths are recorded below.
 | Nintendo DS 2D engines, VRAM banking and display capture: BG modes 0–6, 128 OAM objects, windows, blending, master brightness, the nine VRAM banks and the `POWCNT1` panel swap | NooDS, commit `4cb1439c330248b26cdf5f8dbcfa4e5ac53dcda0` | GPL-3.0-or-later | `src/core/gpu/gpu.cpp`, `src/core/gpu/gpu_2d.cpp`, `src/core/memory/memory.cpp` | Ported to Rust in `crates/tendy-nds/src/gpu/mod.rs`, `crates/tendy-nds/src/gpu/two_d.rs` and `crates/tendy-nds/src/gpu/vram.rs`; the 3D layer, its capture source and the banks it owns are left to the next slice |
 | Nintendo DS 3D geometry engine: the command FIFO and its packed commands, the four matrix stacks, vertex and polygon attributes, view-volume clipping, lighting with four lights and the specular table, and the box, position and vector tests | NooDS, commit `4cb1439c330248b26cdf5f8dbcfa4e5ac53dcda0` | GPL-3.0-or-later | `src/core/gpu/gpu_3d.cpp` | Ported to Rust in `crates/tendy-nds/src/gpu/three_d.rs`: it produces the per-frame polygon and vertex list that the rasterizer will draw; there is no rasterizer, texture sampling, fog, edge marking or toon shading yet (next slice) |
 | Nintendo DS 3D software rasterizer: the scanline fill, both depth buffers, all seven texture formats and their palettes, alpha blending and test, fog, edge marking, and toon and highlight shading | NooDS, commit `4cb1439c330248b26cdf5f8dbcfa4e5ac53dcda0` | GPL-3.0-or-later | `src/core/gpu/gpu_3d_renderer.cpp`, `src/core/gpu/gpu_3d_renderer.h` | Ported to Rust in `crates/tendy-nds/src/gpu/raster.rs`; all 192 lines are drawn at frame start when the list is dirty instead of NooDS's worker threads running 48 lines ahead, and there is no high-resolution mode |
+| Nintendo DS DSi AES unit: the AES-128 core, four key slots, two FIFOs, CTR and CCM modes and the normal-key derivation | NooDS, commit `4cb1439c330248b26cdf5f8dbcfa4e5ac53dcda0` | GPL-3.0-or-later | `src/core/io/` | Ported to Rust in `crates/tendy-nds/src/dsi/aes.rs` for DSi mode; no console or title key constant lives in the file |
+| Nintendo DS DSi SD/MMC controller: the eMMC and SD card slot, the command engine, the 16-bit and 32-bit data FIFOs and the IRQ status | NooDS, commit `4cb1439c330248b26cdf5f8dbcfa4e5ac53dcda0` | GPL-3.0-or-later | `src/core/memory/sd_mmc.cpp` | Ported to Rust in `crates/tendy-nds/src/dsi/sd.rs`; only the 512-byte block commands a BIOS uses, and writes are accepted and dropped so the user's images are never modified |
 | Nintendo DS ARM7 BIOS sound tables: sine, pitch and volume lookup values for `SWI 1Ah`, `1Bh` and `1Ch` | melonDS `freebios/`, commit `068ef39083b4983819ee4ee25c748ff4be59f049`, a standalone work under BSD-2-Clause, Copyright (c) 2013 Gilead Kutnick | BSD-2-Clause | `freebios/src/bios_common.s`, `freebios/drastic_bios_readme.txt` | Copied verbatim as data tables in `crates/tendy-nds/src/bios_tables.rs`; `crates/tendy-nds/src/bios.rs` answers the three NDS7 calls from them, with an out-of-range index answering zero instead of the neighbouring BIOS bytes |
 | Nintendo DS save-chip table: one row per game code, ROM size and save type | SkyEmu, commit `e339dc73ef72f2a941c2d75b288ef90c47ecbcbf`; the file's MIT notice is copyright (c) 2016-2022 melonDS team, whose list it was adapted from | MIT | `src/nds_rom_database.h` | Vendored verbatim as data in `crates/tendy-nds/data/` (6,779 rows) and parsed at first use by `crates/tendy-nds/src/save.rs`; no code was copied |
 | GameCube core: PowerPC 750CXe, GX, DSP, VI, SI, DI and the wgpu renderer | gecko, commit `7064036155fae1f067a2ead55b57820e4cbfed7f` (2026-12-11) | GPL-3.0-only | `crates/` and `submodules/` of the whole repository | Vendored whole under `crates/tendy-gc/vendor/`, outside the workspace; `tendy-gc` is the only crate that names it. Five edits, each marked `TendyEmu spike edit:` and listed in `crates/tendy-gc/vendor/README.md`: the unlicensed `solstice` IPL HLE image, its two Dolphin font blobs, `hle_rom()` and `with_ipl_hle` are deleted (Dolphin's free DSP ROM v0.4, GPL-2.0-or-later, replaces the zero placeholders); `load_image` zeroes BSS before copying sections; and the JIT counts retired instructions. Two further licences live inside the tree: `submodules/chipi-spec`, MPL-2.0 instruction tables, and that free DSP ROM. The tree's layout is also run through the workspace's rustfmt — `cargo fmt --all` formats local path dependencies — which moves 173 files' lines and no header |
@@ -44,7 +46,8 @@ The full upstream notices are reproduced at the top of
 `crates/tendy-nds/src/spu.rs`,
 `crates/tendy-nds/src/gpu/mod.rs`, `crates/tendy-nds/src/gpu/two_d.rs`,
 `crates/tendy-nds/src/gpu/vram.rs`, `crates/tendy-nds/src/gpu/three_d.rs`,
-`crates/tendy-nds/src/gpu/raster.rs`, `crates/tendy-nds/src/bios_tables.rs`, and
+`crates/tendy-nds/src/gpu/raster.rs`, `crates/tendy-nds/src/bios_tables.rs`,
+`crates/tendy-nds/src/dsi/aes.rs`, `crates/tendy-nds/src/dsi/sd.rs`, and
 in
 `docs/third-party/ares-ISC.txt`, `docs/third-party/pokemini-GPL-3.0-or-later.txt`,
 `docs/third-party/noods-GPL-3.0-or-later.txt` and `docs/third-party/melonds-BSD-2-Clause.txt`.

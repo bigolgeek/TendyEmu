@@ -1,7 +1,8 @@
 //! The RA game hash per console, from the public game-identification page:
 //! <https://docs.retroachievements.org/developer-docs/game-identification.html>
 //!
-//! The page gives one rule per console. For the five systems this app runs:
+//! The page gives one rule per console. Where it gives a header rule for a machine the app runs
+//! (NES, SNES, N64) that rule is applied here; the others hash the whole file:
 //! - NES: if the file starts with `NES\x1a`, hash the bytes after the 16-byte header.
 //! - SNES: if the file is 512 bytes longer than a multiple of 8 KiB, hash after the 512-byte
 //!   copier header.
@@ -21,8 +22,8 @@ pub fn game_hash(system: SystemKind, bytes: &[u8]) -> [u8; 16] {
         SystemKind::Nes => md5(strip_prefix(bytes, b"NES\x1a", 16)),
         SystemKind::Snes if bytes.len() % 0x2000 == 0x200 => md5(&bytes[0x200..]),
         SystemKind::N64 => md5(&to_big_endian(bytes)),
-        // The whole file, the rule GB and GBA use. The new systems' header rules arrive with
-        // their cores (F6); none can run before then.
+        // The whole file: GB, GBA and every machine added in 0.4.0 (Virtual Boy, Game & Watch,
+        // Pokemon Mini, Nintendo DS and GameCube).
         SystemKind::Gb
         | SystemKind::Gba
         | SystemKind::Snes

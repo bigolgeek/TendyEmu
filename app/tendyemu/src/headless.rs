@@ -238,7 +238,7 @@ fn tally_line(name: &str, tally: Tally) -> String {
     )
 }
 
-/// `gb`, `gba`, `nes`, `snes`, or `?` for files detection could not name.
+/// `SystemKind::key` (`gb`, `gba`, ..., `gc`), or `?` for files detection could not name.
 fn system_key(system: Option<SystemKind>) -> &'static str {
     system.map_or("?", SystemKind::key)
 }
@@ -273,6 +273,17 @@ pub fn run_file_picture(
     options: &Options,
     capture: bool,
 ) -> (Outcome, Option<LastFrame>) {
+    run_file_picture_in(&crate::paths::Paths::default(), path, options, capture)
+}
+
+/// [`run_file_picture`] with an explicit settings root, so a test runs against a scratch folder
+/// instead of the user's own config.toml.
+fn run_file_picture_in(
+    paths: &crate::paths::Paths,
+    path: &Path,
+    options: &Options,
+    capture: bool,
+) -> (Outcome, Option<LastFrame>) {
     let file = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -294,7 +305,6 @@ pub fn run_file_picture(
     // The sweep reads the same config root the window does, so the firmware setting and the
     // per-game files apply to it unchanged (`scripts/sweep.sh` needs no new flag) — and so a
     // header-less PlayChoice-10 set is read with the board its own file states (#59).
-    let paths = crate::paths::Paths::default();
     let mut entry = None;
     let mut detected: Option<tendy_detect::Detected> = None;
     let system = match streamed {
@@ -308,7 +318,7 @@ pub fn run_file_picture(
                     return (outcome, None);
                 }
             };
-            match crate::loader::open(&file, bytes, Some(&paths)) {
+            match crate::loader::open(&file, bytes, Some(paths)) {
                 Ok((opened, found)) => {
                     entry = Some(opened);
                     let system = found.system;
@@ -327,9 +337,16 @@ pub fn run_file_picture(
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         // #120: the GBA BIOS row's file, so a sweep of the Advance library can run a real image
         // through the same setting the window reads.
-        let config = crate::config::load(&paths).config;
+        let config = crate::config::load(paths).config;
         let gba_bios = config
             .value(tendy_core::SystemKind::Gba, "bios")
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(std::path::PathBuf::from);
+        // 04 §7: the Pokemon Mini BIOS row, so a sweep of `.min` files uses the same BIOS image
+        // the window does instead of always running the bundled FreeBIOS.
+        let pm_bios = config
+            .value(tendy_core::SystemKind::PokemonMini, "bios")
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .map(std::path::PathBuf::from);
@@ -349,14 +366,15 @@ pub fn run_file_picture(
         let dsi_bios9i = ds_setting("bios9i");
         let dsi_nand = ds_setting("nand");
         let mut machine = match streamed {
-            Some(system) => crate::loader::build_streamed(system, path, Some(&paths))?,
+            Some(system) => crate::loader::build_streamed(system, path, Some(paths))?,
             None => {
                 crate::loader::build_with(
                     entry.as_ref().expect("a read file has an entry"),
                     detected.as_ref().expect("a read file was detected"),
                     crate::loader::Sources {
-                        paths: Some(&paths),
+                        paths: Some(paths),
                         gba_bios: gba_bios.as_deref(),
+                        pm_bios: pm_bios.as_deref(),
                         ds_mode,
                         ds_firmware: ds_firmware.as_deref(),
                         ds_bios7: ds_bios7.as_deref(),
@@ -1322,5 +1340,37 @@ mod tests {
             }
         );
         assert_eq!(tally.total(), 4);
+    }
+
+    #[test]
+    fn a_pokemon_mini_bios_set_in_config_reaches_the_headless_machine() {
+        // F6 sweep: the sweep read `[gba] bios` and all of `[ds]`, but never `[pm] bios`, so it
+        // ran the bundled FreeBIOS while the window ran the BIOS the user named.
+        let paths = scratch_paths("pm-bios");
+        let bios = paths.root().join("my-pm-bios.bin");
+        std::fs::write(&bios, [0u8; 16]).expect("the BIOS file is written");
+        let rom = paths.root().join("game.min");
+        std::fs::write(&rom, vec![0u8; 0x4000]).expect("the cartridge is written");
+        let mut config = crate::config::Config::new();
+        config.set("pm", "bios", bios.to_string_lossy().into_owned());
+        crate::config::save(&paths, &config).expect("config.toml is written");
+        let (outcome, _) = run_file_picture_in(
+            &paths,
+            &rom,
+            &Options {
+                frames: 1,
+                long: 1,
+                ..Options::default()
+            },
+            false,
+        );
+        match &outcome.verdict {
+            Verdict::Refused(why) => assert!(
+                why.contains("my-pm-bios.bin") && why.contains("BIOS"),
+                "{why}"
+            ),
+            other => panic!("the named BIOS was not read: {other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(paths.root());
     }
 }

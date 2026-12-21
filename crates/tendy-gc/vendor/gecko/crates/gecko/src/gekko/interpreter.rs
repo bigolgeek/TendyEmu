@@ -55,6 +55,19 @@ pub fn nan_result(result: f64, operands: &[f64]) -> f64 {
     f64::from_bits(bits)
 }
 
+/// Round to an integral double per FPSCR[RN] (PowerPC Programming Environments Manual,
+/// FPSCR[RN] bits 30-31: 00 nearest even, 01 toward zero, 10 toward +infinity, 11 toward
+/// -infinity). Used by fctiw. (TendyEmu spike edit.)
+#[inline(always)]
+pub fn round_with_rn(d: f64, rn: u8) -> f64 {
+    match rn & 3 {
+        0 => d.round_ties_even(),
+        1 => d.trunc(),
+        2 => d.ceil(),
+        _ => d.floor(),
+    }
+}
+
 /// fctiw/fctiwz result word: a NaN converts to the most negative integer, like a negative
 /// overflow (Programming Environments Manual table 3-12); infinities saturate. (TendyEmu spike edit.)
 #[inline(always)]

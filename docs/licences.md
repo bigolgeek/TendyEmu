@@ -10,15 +10,15 @@ dependencies:
 
     cargo tree -e normal --target all --prefix none -p tendyemu
 
-joined to `cargo metadata --format-version 1` on (name, version). The tree has 793 entries,
-331 unique packages; 21 are path crates — 15 first-party workspace crates, covered by the two
+joined to `cargo metadata --format-version 1` on (name, version). The tree has 803 entries,
+341 unique packages; 21 are path crates — 15 first-party workspace crates, covered by the two
 repository licences above, and the six vendored gecko crates, covered by `docs/ports.txt` and the
-*Vendored and ported source* section below — leaving **310 third-party crates**. Every tree entry
+*Vendored and ported source* section below — leaving **320 third-party crates**. Every tree entry
 joined to its metadata package.
 
 | Licence (as declared) | Crates |
 |---|---:|
-| MIT OR Apache-2.0 | 175 |
+| MIT OR Apache-2.0 | 185 |
 | MIT | 48 |
 | MIT/Apache-2.0 | 16 |
 | Zlib OR Apache-2.0 OR MIT | 11 |
@@ -47,7 +47,7 @@ joined to its metadata package.
 | MIT OR Apache-2.0 OR LGPL-2.1-or-later | 1 |
 | Zlib OR MIT OR Apache-2.0 | 1 |
 
-Verdict: every dependency is compatible with GPL-3.0-or-later. All 310 crates declare a permissive
+Verdict: every dependency is compatible with GPL-3.0-or-later. All 320 crates declare a permissive
 licence (MIT, Apache-2.0, ISC, BSD, Zlib, 0BSD, Unlicense, CC0 or Unicode-3.0), or an `OR` choice
 that includes one — `r-efi` is the only expression naming a copyleft licence (LGPL-2.1-or-later),
 and MIT or Apache-2.0 is available in the same choice. None declares GPL-2.0-only, AGPL, SSPL,
@@ -123,9 +123,12 @@ compatible) and every other row is permissive or an `OR` choice with a permissiv
   are covered by their MIT/Apache-2.0 licence files, which the generator reproduces.
 - No other linked crate embeds a font, shader or icon in the binary; the files found under other
   crates are examples or test fixtures and are not compiled in.
-- TendyEmu bundles no third-party bytes of its own. The built-in GB and GBC boot ROMs are
-  hand-assembled first-party code (`crates/tendy-gb/src/boot.rs`), and the app ships no font or
-  icon files.
+- TendyEmu bundles one third-party binary blob of its own: the PokeMini FreeBIOS 1.3 image and
+  its graphics blob in `crates/tendy-pm/bios/` (GPL-3.0-or-later, hashes in
+  `THIRD-PARTY-NOTICES.md`). The built-in GB and GBC boot ROMs are hand-assembled first-party
+  code (`crates/tendy-gb/src/boot.rs`), and the app ships no font or icon files. The GameCube
+  core's vendored tree carries its own chipi-spec instruction tables (MPL-2.0) and Dolphin's
+  free DSP ROM v0.4 (GPL-2.0-or-later), both covered in `THIRD-PARTY-NOTICES.md`.
 
 ## Vendored and ported source
 
