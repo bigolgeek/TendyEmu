@@ -108,8 +108,10 @@ The later machines keep their own pads:
 | Nintendo DS | D-pad arrow keys; A `Z`, B `X`, X `S`, Y `A`; L `Q`, R `W`; Start `Enter`, Select `Backspace` |
 | GameCube | D-pad arrow keys; A `Z`, B `X`, X `S`, Y `A`; Z `C`; Start `Enter` |
 
-On the DS the mouse or a click on the lower panel is the touchscreen, and the microphone is a
-key you pick on the Input page (it has none by default). Gamepads work through XInput: the pad,
+On the DS the mouse or a click on the lower panel is the touchscreen, the microphone is a key
+you pick on the Input page (it has none by default), and the **Close lid / Open lid** row on the
+**NINTENDO DS** drawer page closes and opens the lid. A **Lid** key on the Input page can toggle
+it too; it has no default and is stored in `[ds] key_lid`. Gamepads work through XInput: the pad,
 four players and the analog stick where the machine has them.
 
 The window keys work everywhere:
@@ -172,7 +174,7 @@ lands there. The settings the 0.4.0 machines add, plus the 64DD's key in `[n64]`
 | `[vb]` | `stereo` (`anaglyph`, `side-by-side`, `left`, `right`), `integer_scale`, `keys_file`, `gamepad`, `state_slot` |
 | `[gnw]` | `model` (a model name or `auto`), `integer_scale`, `keys_file`, `gamepad`, `state_slot` |
 | `[pm]` | `bios` (a user BIOS image; empty runs the bundled FreeBIOS), `integer_scale`, `keys_file`, `gamepad`, `state_slot` |
-| `[ds]` | `layout` (`stacked`, `horizontal`, `top`, `bottom`), `mode` (`ds` or `dsi`), `save`, `firmware`, `bios7`, `bios9`, `bios7i`, `bios9i`, `nand`, `key_microphone`, `channel_ch1`..`channel_ch16`, `integer_scale`, `keys_file`, `gamepad`, `state_slot` |
+| `[ds]` | `layout` (`stacked`, `horizontal`, `top`, `bottom`), `mode` (`ds` or `dsi`), `save`, `firmware`, `bios7`, `bios9`, `bios7i`, `bios9i`, `nand`, `key_microphone`, `key_lid`, `channel_ch1`..`channel_ch16`, `integer_scale`, `keys_file`, `gamepad`, `state_slot` |
 | `[gc]` | `boot_menu`, `integer_scale`, `state_slot` |
 
 A section's own keys win over `[app]` for that machine; a per-game override in `games/` wins
@@ -195,7 +197,11 @@ The drawer's **Emulation > FOLDERS** page shows these paths for the running game
   images; multi-disc titles swap discs from the **Swap disc** row on the GameCube page.
 - 64DD: writes go to a copy of the disk in the saves folder (your image is never touched), and
   rewind is not offered while a disk is in the drive.
-- Nintendo DS: no wireless link; no lid/sleep control; DSi mode needs the three DSi files, and
+- Nintendo DS: no wireless link. The lid is emulated as the hinge switch the ARM7 reads plus the
+  hinge-open interrupt: closing it with the **Close lid** row or the **Lid** key sets the hinge
+  bit, and opening it raises the interrupt, which is how a title that sleeps with the lid shut
+  gets woken. Closing the lid does not put the game to sleep by itself, and a game's own sleep
+  call halts only the ARM7 — picture and sound keep running. DSi mode needs the three DSi files, and
   encrypted cartridges need `ds/key1.bin`.
 - Pokemon Mini: the bundled FreeBIOS boots cartridges; point `[pm] bios` at your own BIOS dump
   to use that instead.

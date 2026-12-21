@@ -12,6 +12,7 @@ use tendyemu::app::App;
 use tendyemu::keys;
 use tendyemu::menu::{self, Entry, Level, RowAct, Rows};
 use tendyemu::paths::Paths;
+use tendyemu::states;
 
 struct Scratch {
     root: PathBuf,
@@ -42,25 +43,79 @@ impl Drop for Scratch {
     }
 }
 
-/// A Nintendo DS cartridge: a 512-byte header with both signature checksums, and the two four-byte
-/// ARM segments it names (`05-ds.md` §3.1, §3.2).
-fn nds_rom() -> Vec<u8> {
-    let mut rom = vec![0u8; 0x208];
+/// A Nintendo DS cartridge: a 512-byte header with both signature checksums, and the two ARM
+/// segments it names (`05-ds.md` §3.1, §3.2): an ARM9 that spins (`b .`) at 0x0200_0000 and
+/// `arm7` at 0x0238_0000, the layout `crates/tendy-nds/tests/common` uses.
+fn nds_rom_with_arm7(arm7: &[u32]) -> Vec<u8> {
+    let mut rom = vec![0u8; 0xA00];
     rom[0x00..0x0C].copy_from_slice(b"HEAD DS TEST");
     rom[0x0C..0x10].copy_from_slice(b"HDDS");
     rom[0x84..0x86].copy_from_slice(&0x200u16.to_le_bytes());
     rom[0x20..0x24].copy_from_slice(&0x200u32.to_le_bytes());
     rom[0x24..0x28].copy_from_slice(&0x0200_0000u32.to_le_bytes());
     rom[0x28..0x2C].copy_from_slice(&0x0200_0000u32.to_le_bytes());
-    rom[0x2C..0x30].copy_from_slice(&4u32.to_le_bytes());
-    rom[0x30..0x34].copy_from_slice(&0x204u32.to_le_bytes());
+    rom[0x2C..0x30].copy_from_slice(&0x400u32.to_le_bytes());
+    rom[0x30..0x34].copy_from_slice(&0x600u32.to_le_bytes());
     rom[0x34..0x38].copy_from_slice(&0x0238_0000u32.to_le_bytes());
     rom[0x38..0x3C].copy_from_slice(&0x0238_0000u32.to_le_bytes());
-    rom[0x3C..0x40].copy_from_slice(&4u32.to_le_bytes());
+    rom[0x3C..0x40].copy_from_slice(&0x400u32.to_le_bytes());
+    rom[0x200..0x204].copy_from_slice(&0xEAFF_FFFEu32.to_le_bytes());
+    for (index, word) in arm7.iter().enumerate() {
+        rom[0x600 + index * 4..0x604 + index * 4].copy_from_slice(&word.to_le_bytes());
+    }
     rom[0x15C..0x15E].copy_from_slice(&tendy_nds::header::LOGO_CHECKSUM.to_le_bytes());
     let crc = tendy_nds::header::crc16(&rom[..0x15E]);
     rom[0x15E..0x160].copy_from_slice(&crc.to_le_bytes());
     rom
+}
+
+/// The same image with a four-byte zero ARM7 segment.
+fn nds_rom() -> Vec<u8> {
+    nds_rom_with_arm7(&[0])
+}
+
+/// `ldr rd, [pc, #imm]` for the literal at word `literal`, both counted in words from the
+/// segment's start (`crates/tendy-nds/tests/common`).
+const fn ldr_lit(rd: u32, insn: usize, literal: usize) -> u32 {
+    let imm = (literal as u32).wrapping_sub(insn as u32 + 2) * 4;
+    0xE59F_0000 | (rd << 12) | imm
+}
+
+/// Where the ARM7's reader stores what it sees, in main RAM.
+const SCRATCH: u32 = 0x0200_1000;
+
+/// An ARM7 program: every pass copies `EXTKEYIN` to `SCRATCH` and the ARM7's `IF` flags to
+/// `SCRATCH + 4`, the same observation the core's lid test makes.
+fn arm7_lid_reader() -> Vec<u32> {
+    vec![
+        ldr_lit(1, 0, 9),  // r1 = 0x0400_0136 (EXTKEYIN)
+        ldr_lit(3, 1, 10), // r3 = SCRATCH
+        0xE1D1_20B0,       // ldrh r2, [r1]
+        0xE1C3_20B0,       // strh r2, [r3]
+        ldr_lit(1, 4, 11), // r1 = 0x0400_0214 (ARM7 IF)
+        0xE591_2000,       // ldr r2, [r1]
+        0xE583_2004,       // str r2, [r3, #4]
+        ldr_lit(1, 7, 9),  // r1 = 0x0400_0136 again for the next pass
+        0xEAFF_FFF8,       // b back to the ldrh at word 2
+        0x0400_0136,
+        SCRATCH,
+        0x0400_0214,
+    ]
+}
+
+/// The hinge bit and the ARM7's `IF` flags as the ARM7 last wrote them to main RAM.
+fn arm7_saw(app: &App) -> (u16, u32) {
+    let machine = app.machine().expect("a game is running");
+    let nds = machine
+        .as_any()
+        .downcast_ref::<tendy_nds::Nds>()
+        .expect("the running machine is the DS core");
+    let ram = nds.main_ram();
+    let at = (SCRATCH - 0x0200_0000) as usize;
+    (
+        u16::from_le_bytes([ram[at], ram[at + 1]]),
+        u32::from_le_bytes(ram[at + 4..at + 8].try_into().unwrap()),
+    )
 }
 
 /// The index of the item labelled `label` on the drawer's current page.
@@ -211,5 +266,90 @@ fn the_lid_rows_are_absent_for_other_systems() {
             .flat_map(|group| &group.rows)
             .any(|row| row.label == "Close lid"),
         "no Close lid row for a Game Boy"
+    );
+}
+
+/// Runs `ticks` app ticks at 60 Hz and returns how many frames ran (the pacer may owe one on the
+/// first tick).
+fn ticks(app: &mut App, count: usize) -> u32 {
+    (0..count).map(|_| app.tick(1.0 / 60.0)).sum()
+}
+
+/// Opens the drawer on the DS page, presses Enter on `label`, then closes it so the app's tick
+/// runs frames again.
+fn press_row(app: &mut App, label: &str) {
+    app.menu_mut().open();
+    app.menu_mut().set_level(Level::Emulation);
+    app.refresh();
+    activate(app, label);
+    app.menu_mut().close();
+}
+
+/// The lid is input-like: no save state carries it, so what survives a load is the app's own lid,
+/// handed to the core again on the next frame (`nds::on_frame`). What the core reports is read
+/// back through a synthetic ARM7 that copies `EXTKEYIN` and `IF` into main RAM.
+#[test]
+fn the_apps_lid_survives_a_state_load_by_reapply() {
+    let scratch = Scratch::new("state");
+    let rom = scratch.rom("state.nds", &nds_rom_with_arm7(&arm7_lid_reader()));
+    let mut app = App::new(scratch.paths());
+    app.open(&rom).expect("the DS image opens");
+
+    // Close the lid, then save: the state itself holds no lid.
+    press_row(&mut app, "Close lid");
+    assert!(ticks(&mut app, 3) > 0, "the app ran a frame");
+    assert_eq!(
+        arm7_saw(&app).0,
+        0x00FF,
+        "closed: the hinge bit reads folded"
+    );
+    states::save_slot(&mut app, 1).expect("slot 1 saves");
+
+    // Open it: the core raises the hinge request, IF bit 22.
+    press_row(&mut app, "Open lid");
+    ticks(&mut app, 3);
+    let (hinge, iflags) = arm7_saw(&app);
+    assert_eq!(hinge, 0x007F, "open: the hinge bit reads open");
+    assert_ne!(
+        iflags & tendy_nds::irq::LID,
+        0,
+        "opening the lid raised the hinge request"
+    );
+
+    // Load the state saved while closed: it holds no lid, the app's lid is still open, and the
+    // core reports open.
+    states::load_slot(&mut app, 1).expect("slot 1 loads");
+    assert!(
+        !app.lid_closed(),
+        "loading a state leaves the app's lid where it was"
+    );
+    ticks(&mut app, 3);
+    let (hinge, iflags) = arm7_saw(&app);
+    assert_eq!(
+        hinge, 0x007F,
+        "the loaded state carries no lid: the app's open lid holds"
+    );
+    assert_eq!(
+        iflags & tendy_nds::irq::LID,
+        0,
+        "the state saved before the lid opened had no hinge request"
+    );
+
+    // Close the lid, then load the same state again: the core's loaded lid is open, the app's is
+    // closed, and the frame's reapply closes the hinge bit with no request.
+    press_row(&mut app, "Close lid");
+    ticks(&mut app, 3);
+    assert_eq!(arm7_saw(&app).0, 0x00FF, "closed again");
+    states::load_slot(&mut app, 1).expect("slot 1 loads again");
+    ticks(&mut app, 3);
+    let (hinge, iflags) = arm7_saw(&app);
+    assert_eq!(
+        hinge, 0x00FF,
+        "the app's closed lid is reapplied over the loaded state"
+    );
+    assert_eq!(
+        iflags & tendy_nds::irq::LID,
+        0,
+        "closing the lid raises no hinge request"
     );
 }
