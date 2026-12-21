@@ -19,6 +19,7 @@
 //! - `CARD_TRANSFER`: the cartridge's transfer-complete signal, requested by `cart.rs` and raised
 //!   in `bus.rs`;
 //! - `GEOMETRY`: the ARM9's geometry command FIFO (`boot.rs`);
+//! - `LID`: the hinge unfolding, set by `Bus::set_lid` (`bus.rs`);
 //! - `SPI`: the ARM7's `SPIDATA` write with the SPI IRQ enabled, the bit from `spi.rs` raised in
 //!   `bus.rs`;
 //! - `SERIAL`: the RTC's shared active-low `/INT` on the SIO unit's SI input while `RCNT` has
@@ -28,8 +29,8 @@
 //! Every `raise` call is in `boot.rs` or `bus.rs`; `timers.rs`, `cart.rs`, `spi.rs` and `rtc.rs`
 //! only report their requests.
 //!
-//! `GBA_SLOT` (13), `CARD_IREQ` (20), `LID` (22) and `WIFI` (24) are named so later slices add
-//! to one table; nothing raises them yet.
+//! `GBA_SLOT` (13), `CARD_IREQ` (20) and `WIFI` (24) are named so later slices add to one
+//! table; nothing raises them yet.
 
 /// Bit 0: the display's vertical blank.
 pub const VBLANK: u32 = 1 << 0;
