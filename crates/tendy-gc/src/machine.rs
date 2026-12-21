@@ -3167,7 +3167,7 @@ mod tests {
         let x = |op: u32, d: u32, a: u32, b: u32, c: u32, xo: u32| {
             op << 26 | d << 21 | a << 16 | b << 11 | c << 6 | xo << 1
         };
-        // mtfsfi cr7, imm writes FPSCR bits 28-31: NI and RN.
+        // mtfsfi cr7, imm writes FPSCR bits 28-31: bit 28 reserved, bit 29 NI, bits 30-31 RN.
         let mtfsfi = |imm: u32| 63 << 26 | 7 << 23 | imm << 12 | 134 << 1;
         // Expected fctiw word per RN = 00 nearest even, 01 zero, 10 +inf, 11 -inf.
         // 2.5 is the .5 tie case: nearest-even gives 2, not the old ties-away 3.

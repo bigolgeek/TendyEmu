@@ -1,1 +1,1 @@
-GameCube: with the off-by-default `gc-jit` feature, `fctiw` now rounds according to FPSCR[RN] (round-to-nearest-even by default) in both the interpreter and the recompiler, and the JIT IR documents its SSE min/max NaN order, scalar shuffle lanes and host MXCSR assumptions.
+GameCube: `fctiw` now rounds according to FPSCR[RN] (round-to-nearest-even by default) in the interpreter; with the off-by-default `gc-jit` feature the recompiler matches it and the JIT IR documents its SSE min/max NaN order, scalar shuffle lanes and host MXCSR assumptions.
