@@ -545,7 +545,12 @@ fn read_c_string(ctx: &mut DeviceContext<'_>, paddr: u32) -> String {
     let mut bytes = Vec::with_capacity(64);
 
     for i in 0..64 {
-        let b = ctx.mmio.phys_read_u8(paddr + i);
+        // TendyEmu spike edit: a string address that would wrap past 32 bits reads as
+        // unmapped (NUL), ending the string instead of aliasing low memory.
+        let Some(addr) = paddr.checked_add(i) else {
+            break;
+        };
+        let b = ctx.mmio.phys_read_u8(addr);
         if b == 0 {
             break;
         }
@@ -870,6 +875,19 @@ mod tests {
         sync_ios_buffers(&mut wii, 0x100, IOS_IOCTLV);
 
         assert!(wii.mmio.has_deferred_efb_writebacks());
+        assert!(wii.mmio.ram[..64].iter().all(|&b| b == LOW_SENTINEL));
+    }
+
+    #[test]
+    fn guest_pointer_wrap_open_path_pointer_is_refused() {
+        let mut wii = fresh_test_wii();
+        wii.mmio.ram[..64].fill(LOW_SENTINEL);
+        wii.mmio.ram[0x100..0x104].copy_from_slice(&IOS_OPEN.to_be_bytes());
+        wii.mmio.ram[0x10C..0x110].copy_from_slice(&0xFFFF_FFFFu32.to_be_bytes());
+
+        let (result, _) = process_command(&mut wii, 0x100);
+
+        assert_eq!(result, fs::FS_ENOENT);
         assert!(wii.mmio.ram[..64].iter().all(|&b| b == LOW_SENTINEL));
     }
 }
