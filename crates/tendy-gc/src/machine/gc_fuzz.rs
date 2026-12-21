@@ -1634,16 +1634,24 @@ fn jit_stores_bump_dirty_generations_like_the_interpreter() {
 
     let mut interpreter = program.machine(Cpu::Interpreter, &|_| {});
     let before = generation_pages(&interpreter);
+    let budget = 2 * program.text.len() + 16;
     let mut steps = 0;
     while interpreter.core.emu.gekko.pc != program.sentinel {
-        assert!(steps < 64, "interpreter did not reach the sentinel");
+        assert!(
+            steps < budget,
+            "interpreter did not reach the sentinel in {budget} steps, pc {:#010x}",
+            interpreter.core.emu.gekko.pc
+        );
         interpreter.core.emu.step();
         steps += 1;
     }
     let interpreted = generation_delta(before, generation_pages(&interpreter));
+    // Generations hold the global counter, not a per-page count: the word
+    // store takes it 0 -> 1 (page 2) and the straddling 8-byte store 1 -> 2
+    // (both pages it touches).
     assert_eq!(
         interpreted,
-        (1, 1, 1),
+        (1, 2, 2),
         "interpreter baseline: one generation bump per store, both straddled pages marked"
     );
 
