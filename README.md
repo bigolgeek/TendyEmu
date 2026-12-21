@@ -193,6 +193,7 @@ The drawer's **Emulation > FOLDERS** page shows these paths for the running game
 - Super Game Boy sound is not confirmed by ear ([#29](../../issues/29)).
 - GameCube: rewind is not offered, the boot menu needs your own IPL, memory cards are raw
   images, and multi-disc games run one disc at a time.
+- 64DD: a disk is written in place and rewind is not offered while one is in the drive.
 - Nintendo DS: no wireless link; DSi mode needs the three DSi files, and encrypted cartridges
   need `ds/key1.bin`.
 - Pokemon Mini: the bundled FreeBIOS boots cartridges; point `[pm] bios` at your own BIOS dump

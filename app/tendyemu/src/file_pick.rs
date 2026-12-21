@@ -46,6 +46,9 @@ pub const MEMORY_CARD_FILTER: (&str, &[&str]) = ("Memory card", &["raw"]);
 /// The GameCube disc filter: the three extensions an image may carry (`00-foundation.md` §4).
 pub const DISC_FILTER: (&str, &[&str]) = ("GameCube disc", &["iso", "gcm", "rvz"]);
 
+/// The 64DD disk filter: the two extensions a disk image may carry (`01-addons.md` §4.5).
+pub const DD_DISK_FILTER: (&str, &[&str]) = ("64DD disk", &["ndd", "d64"]);
+
 /// The movie filter: one recorded input movie (#51).
 pub const MOVIE_FILTER: (&str, &[&str]) = ("Input movie", &[super::movie::EXTENSION]);
 
@@ -118,6 +121,11 @@ pub fn memory_card(start_dir: &Path) -> Option<PathBuf> {
 /// The disc dialog: one GameCube image, for the running console's drive (#256).
 pub fn disc(start_dir: &Path) -> Option<PathBuf> {
     dialog(start_dir, std::slice::from_ref(&DISC_FILTER))
+}
+
+/// The 64DD disk dialog: one `.ndd` or `.d64` image, for the running drive (`01-addons.md` §4.5).
+pub fn disk64dd(start_dir: &Path) -> Option<PathBuf> {
+    dialog(start_dir, std::slice::from_ref(&DD_DISK_FILTER))
 }
 
 /// The movie dialog: one `.tmv` take (#51).

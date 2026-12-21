@@ -13,9 +13,9 @@ use tendy_n64::dd::drive::{
 };
 use tendy_n64::dd::{BLOCKS, RETAIL_BYTES, SECTORS_PER_BLOCK, retail_offsets};
 use tendyemu::app::App;
-use tendyemu::menu::{self, Entry, ItemAct, Level, Request};
+use tendyemu::menu::{self, Entry, ItemAct, Level, Module, Request};
 use tendyemu::paths::Paths;
-use tendyemu::{config, states};
+use tendyemu::{config, rewind, settings, states};
 
 /// The refusal of §4.2, word for word.
 const DD_IPL_LINE: &str = "refused: 64DD disk needs the IPL ROM — set \"Firmware\" for this game in Main menu > Emulation";
@@ -292,5 +292,85 @@ fn a_disk_write_flushes_on_save_state_and_on_quit() {
     assert_eq!(
         fs::read(&eep).expect("the EEPROM is beside the disk").len(),
         128
+    );
+}
+
+#[test]
+fn the_main_menu_offers_insert_disk_only_with_a_drive() {
+    let scratch = Scratch::new("insert");
+    let ipl_path = scratch.rom("ipl.bin", &ipl());
+    let disk_path = scratch.rom("demo.ndd", &disk());
+    let mut app = App::new(scratch.paths());
+    set_ipl(&app, &ipl_path);
+
+    // No game, no drive: the row is not there.
+    app.menu_mut().open();
+    app.refresh();
+    assert!(
+        !app.menu()
+            .entries()
+            .iter()
+            .any(|entry| matches!(entry, Entry::Item(item) if item.act == ItemAct::Own(Request::InsertDisk))),
+        "an empty session was offered a disk drive"
+    );
+
+    app.open(&disk_path).expect("the disk opens");
+    app.menu_mut().open();
+    app.refresh();
+    let row = app.menu().entries().into_iter().find(
+        |entry| matches!(entry, Entry::Item(item) if item.act == ItemAct::Own(Request::InsertDisk)),
+    );
+    let Some(Entry::Item(item)) = row else {
+        panic!("the 64DD drive is offered no Insert disk row");
+    };
+    assert_eq!(item.row.label, "Insert disk...");
+    assert!(item.enabled, "the row is enabled");
+
+    app.close();
+    app.refresh();
+    assert!(
+        !app.menu()
+            .entries()
+            .iter()
+            .any(|entry| matches!(entry, Entry::Item(item) if item.act == ItemAct::Own(Request::InsertDisk))),
+        "the row outlived the disk"
+    );
+}
+
+#[test]
+fn a_disk_turns_rewind_off() {
+    let scratch = Scratch::new("rewind");
+    let ipl_path = scratch.rom("ipl.bin", &ipl());
+    let disk_path = scratch.rom("demo.ndd", &disk());
+    let mut app = App::new(scratch.paths());
+    set_ipl(&app, &ipl_path);
+    app.open(&disk_path).expect("the disk opens");
+
+    // 01-addons §4.6: rewind is off for a 64DD disk — no row, no setting row, no snapshots.
+    assert!(!rewind::enabled(), "a 64DD disk starts with rewind on");
+    assert!(
+        rewind::rows(&app).is_empty(),
+        "a 64DD disk offers rewind rows"
+    );
+    assert!(
+        !settings::rows(&app)
+            .iter()
+            .any(|row| row.label == settings::label(settings::Row::Rewind)),
+        "the settings drawer offers Rewind for a 64DD disk"
+    );
+    assert!(
+        menu::Rows::collect(&app).of(Module::Rewind).is_empty(),
+        "the drawer's Rewind page is not empty"
+    );
+    for _ in 0..30 {
+        app.set_paused(true);
+        app.set_paused(false);
+        let rate = app.machine().expect("a game runs").frame_rate();
+        app.tick(1.2 / rate);
+    }
+    assert_eq!(
+        rewind::snapshots(),
+        0,
+        "a 64DD disk recorded rewound frames"
     );
 }

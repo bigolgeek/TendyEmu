@@ -2482,6 +2482,16 @@ impl App {
                     None => false,
                 }
             }
+            Request::InsertDisk => {
+                let dir = crate::file_pick::start_dir(self.rom.as_deref());
+                let Some(path) = crate::file_pick::disk64dd(&dir) else {
+                    return false;
+                };
+                // 01-addons §4.4: a disk change is a reset, so the picked image opens the way any
+                // disk does — the loader validates its size and names a mismatched IPL.
+                let _ = self.open(&path);
+                true
+            }
             Request::InsertCardScan => {
                 let dir = crate::file_pick::start_dir(self.rom.as_deref());
                 let Some(path) = crate::file_pick::card_scan(&dir) else {
