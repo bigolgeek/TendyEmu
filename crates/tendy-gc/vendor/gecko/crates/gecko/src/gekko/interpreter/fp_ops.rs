@@ -132,7 +132,12 @@ pub fn fp_ops<const OP: usize, const SYSTEM: SystemId>(
             fp_write_single(ctx, &instr, val);
         }
         opcode::FCTIWX => {
-            let res = super::to_word(ctx.gekko.read_fpr(instr.rb()).round());
+            // TendyEmu spike edit: fctiw rounds per FPSCR[RN] (PowerPC PEM FPSCR[RN] bits:
+            // 00 nearest even, 01 toward zero, 10 toward +infinity, 11 toward -infinity),
+            // like the JIT front end; fctiwz stays toward zero.
+            let value = ctx.gekko.read_fpr(instr.rb());
+            let rounded = super::round_with_rn(value, ctx.gekko.fpscr.rn());
+            let res = super::to_word(rounded);
             ctx.gekko.write_fpr(instr.rd(), f64::from_bits(res));
             if instr.rc() {
                 ctx.gekko.update_cr1();
