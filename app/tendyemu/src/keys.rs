@@ -1014,10 +1014,10 @@ pub fn on_frame(app: &mut App) {
 
     // #272: the DS lid's key is a toggle, not a held key: one press closes the lid, the next
     // opens it and the core raises the hinge interrupt. Unbound until the Input page binds one.
-    if let Some(key) = lid_key(app) {
-        if pressed(&key) {
-            app.toggle_lid();
-        }
+    if let Some(key) = lid_key(app)
+        && pressed(&key)
+    {
+        app.toggle_lid();
     }
 }
 

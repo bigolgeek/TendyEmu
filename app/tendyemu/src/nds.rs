@@ -46,9 +46,9 @@ pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
 /// neither of which saves the lid, like the pad — picks the lid back up on the next frame.
 pub fn on_frame(app: &mut App) {
     let closed = app.lid_closed();
-    if let Some(machine) = app.machine_mut() {
-        if machine.kind() == SystemKind::Nds {
-            machine.set_lid(closed);
-        }
+    if let Some(machine) = app.machine_mut()
+        && machine.kind() == SystemKind::Nds
+    {
+        machine.set_lid(closed);
     }
 }
