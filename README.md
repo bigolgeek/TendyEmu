@@ -66,7 +66,7 @@ comes from the file's header, not its name, so a misnamed file still opens as wh
 is; the status bar says so.
 
 A GameCube disc is opened directly, never from inside an archive. The older disc containers
-`.wia`, `.ciso` and `.gcz` are refused with a line saying to convert the image; `.minc`
+`.wia`, `.ciso`, `.gcz` and `.tgc` are refused with a line saying to convert the image; `.minc`
 (colour Pokemon Mini) and `.app` (DSiWare) are refused too.
 
 Add-ons ride on the console they plug into:
@@ -75,9 +75,9 @@ Add-ons ride on the console they plug into:
   cartridge and the BS-X BIOS are chosen with the **Firmware** setting, per game or for the
   section.
 - **e-Reader** cards open as Game Boy Advance cartridges; with one running, **Insert card
-  scan...** on the Main page feeds it a card scan.
+  scan...** on the **Main menu** feeds it a card scan.
 - **64DD** disks open on the Nintendo 64 once the IPL ROM is set as the **Firmware** row in
-  Emulation (**File > Insert disk...** puts a disk in the drive).
+  Emulation (**Main menu > Insert disk...** puts a disk in the drive).
 
 ## Controls
 
@@ -164,7 +164,7 @@ Inside it:
 
 `config.toml` holds one section per machine — `[gb]`, `[gba]`, `[nes]`, `[snes]`, `[n64]`,
 `[vb]`, `[gnw]`, `[pm]`, `[ds]` and `[gc]` — plus `[app]`, and every row the drawer writes
-lands there. The settings the 0.4.0 machines add:
+lands there. The settings the 0.4.0 machines add, plus the 64DD's key in `[n64]`:
 
 | Section | Keys |
 |---|---|
@@ -192,11 +192,11 @@ The drawer's **Emulation > FOLDERS** page shows these paths for the running game
   at your own 16 KiB image.
 - Super Game Boy sound is not confirmed by ear ([#29](../../issues/29)).
 - GameCube: rewind is not offered, the boot menu needs your own IPL, memory cards are raw
-  images, and multi-disc games run one disc at a time.
+  images; multi-disc titles swap discs from the **Swap disc** row on the GameCube page.
 - 64DD: writes go to a copy of the disk in the saves folder (your image is never touched), and
   rewind is not offered while a disk is in the drive.
-- Nintendo DS: no wireless link; DSi mode needs the three DSi files, and encrypted cartridges
-  need `ds/key1.bin`.
+- Nintendo DS: no wireless link; no lid/sleep control; DSi mode needs the three DSi files, and
+  encrypted cartridges need `ds/key1.bin`.
 - Pokemon Mini: the bundled FreeBIOS boots cartridges; point `[pm] bios` at your own BIOS dump
   to use that instead.
 - No netplay ([#62](../../issues/62), [#63](../../issues/63)) and no cheats
