@@ -524,8 +524,16 @@ fn sync_ios_buffers(wii: &mut crate::Wii, cmd_paddr: u32, cmd: u32) {
             wii.sync_deferred_efb_writeback(vec_ptr, vector_bytes as usize);
 
             for offset in (0..vector_bytes).step_by(8) {
-                let addr = wii.mmio.phys_read_u32(vec_ptr + offset);
-                let len = wii.mmio.phys_read_u32(vec_ptr + offset + 4);
+                // TendyEmu spike edit: a vector-table entry address that would wrap past
+                // 32 bits reads as unmapped and is skipped instead of aliasing low memory.
+                let Some(entry) = vec_ptr.checked_add(offset) else {
+                    break;
+                };
+                let Some(len_entry) = entry.checked_add(4) else {
+                    break;
+                };
+                let addr = wii.mmio.phys_read_u32(entry);
+                let len = wii.mmio.phys_read_u32(len_entry);
                 wii.sync_deferred_efb_writeback(addr, len as usize);
             }
         }
@@ -826,6 +834,40 @@ mod tests {
         // +0x10..+0x1C; both wrap for a command block address at the top of the space.
         sync_ios_buffers(&mut wii, 0xFFFF_FFF4, IOS_READ);
         sync_ios_buffers(&mut wii, 0xFFFF_FFF4, IOS_IOCTL);
+
+        assert!(wii.mmio.has_deferred_efb_writebacks());
+        assert!(wii.mmio.ram[..64].iter().all(|&b| b == LOW_SENTINEL));
+    }
+
+    #[test]
+    fn guest_pointer_wrap_sync_ioctlv_vector_entry_is_dropped() {
+        let mut wii = fresh_test_wii();
+        wii.mmio.ram[..64].fill(LOW_SENTINEL);
+        wii.mmio.defer_efb_writeback(0x1000, 4);
+
+        // Two vector entries from 0xFFFF_FFF8: the second entry sits at 0x1_0000_0000.
+        wii.mmio.ram[0x110..0x114].copy_from_slice(&2u32.to_be_bytes());
+        wii.mmio.ram[0x114..0x118].copy_from_slice(&0u32.to_be_bytes());
+        wii.mmio.ram[0x118..0x11C].copy_from_slice(&0xFFFF_FFF8u32.to_be_bytes());
+
+        sync_ios_buffers(&mut wii, 0x100, IOS_IOCTLV);
+
+        assert!(wii.mmio.has_deferred_efb_writebacks());
+        assert!(wii.mmio.ram[..64].iter().all(|&b| b == LOW_SENTINEL));
+    }
+
+    #[test]
+    fn guest_pointer_wrap_sync_ioctlv_vector_length_is_dropped() {
+        let mut wii = fresh_test_wii();
+        wii.mmio.ram[..64].fill(LOW_SENTINEL);
+        wii.mmio.defer_efb_writeback(0x1000, 4);
+
+        // One vector entry at 0xFFFF_FFFC: its length word at +4 wraps past 32 bits.
+        wii.mmio.ram[0x110..0x114].copy_from_slice(&1u32.to_be_bytes());
+        wii.mmio.ram[0x114..0x118].copy_from_slice(&0u32.to_be_bytes());
+        wii.mmio.ram[0x118..0x11C].copy_from_slice(&0xFFFF_FFFCu32.to_be_bytes());
+
+        sync_ios_buffers(&mut wii, 0x100, IOS_IOCTLV);
 
         assert!(wii.mmio.has_deferred_efb_writebacks());
         assert!(wii.mmio.ram[..64].iter().all(|&b| b == LOW_SENTINEL));
