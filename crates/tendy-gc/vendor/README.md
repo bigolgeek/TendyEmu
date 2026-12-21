@@ -189,6 +189,14 @@ Each change carries a `TendyEmu spike edit:` comment at the site.
     with a zeroed texture at the boot (EFB) size and clears the flag; the first frame after a
     load is blank until the guest makes a new XFB copy, instead of showing a copy from before
     the load (#264).
+23. `crates/gecko/src/hollywood/starlet/hle.rs` (module root) — a guest pointer whose field offset
+    would wrap past `0xFFFF_FFFF` is `checked_add`ed instead of aliasing low RAM: an IPC message
+    block whose last field for the command wraps fails the command with `IPC_EINVAL`, the
+    deferred-EFB-writeback sync drops wrapped command arguments and wrapped ioctlv vector entries,
+    `read_c_string` stops at a wrapped address (so `IOS_Open` returns `FS_ENOENT`) and
+    `deliver_response` drops a wrapped reply block. Each site carries a `TendyEmu spike edit:`
+    marker and a near-`0xFFFF_FFFF` unit test in the same module (the `read_c_string` guard is
+    defensive: the loop stops at the first unmapped byte before the addition can wrap) (#270).
 
 ## Licence obligations
 
