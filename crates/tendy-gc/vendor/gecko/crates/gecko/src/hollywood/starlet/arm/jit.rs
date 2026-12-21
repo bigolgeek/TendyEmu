@@ -977,7 +977,11 @@ mod tests {
         let interpreter = run_interpreter();
         let callback = run(None);
         let fast = run(Some(space));
-        eprintln!("interpreter={interpreter:08X?} callback={callback:08X?} fast={fast:08X?}");
-        assert_eq!(fast, callback, "fastmem path must rotate like callbacks");
+        assert_eq!(interpreter, (0x4411_2233, 0x2200_0011));
+        assert_eq!(
+            callback, interpreter,
+            "callback path must match the interpreter"
+        );
+        assert_eq!(fast, interpreter, "fastmem path must match the interpreter");
     }
 }
