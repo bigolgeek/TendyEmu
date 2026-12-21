@@ -443,8 +443,10 @@ pub struct Jit<'a, F: Frontend> {
     context: RunContext,
     blocks: HashMap<u64, Block<F::Location>>,
     dependencies: HashMap<CodeDependency, HashSet<u64>>,
-    /// Link slots, indexed by [`LinkRef::slot`]. Boxed separately so their
-    /// addresses stay put; slots are never reused, and `clear` drops them all.
+    /// Link slots, indexed by [`LinkRef::slot`]. Boxed so a slot's address
+    /// stays put when the vector grows: generated code has those addresses
+    /// baked in. Slots are never reused; `clear` drops them all.
+    #[allow(clippy::vec_box)]
     link_slots: Vec<Box<AtomicU64>>,
     /// Slot indices waiting for a target location that is not compiled yet.
     pending: HashMap<u64, Vec<usize>>,
