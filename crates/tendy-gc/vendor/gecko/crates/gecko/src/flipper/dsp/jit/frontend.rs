@@ -951,6 +951,10 @@ impl<const SYSTEM: SystemId> Frontend for DspFrontend<SYSTEM> {
         self.product_value.set(None);
 
         builder.assume(self.registers.pc, at);
+        // TendyEmu spike edit: store the entry address so a chained entry
+        // (which skips `write_location`) leaves the same PC in the state.
+        let entry = builder.iconst(Type::I32, at & 0xFFFF);
+        builder.set_state(self.registers.pc, entry);
 
         let remaining = builder.get_state(self.registers.remaining);
         let zero = builder.iconst(Type::I32, 0);
@@ -1063,5 +1067,11 @@ impl<const SYSTEM: SystemId> Frontend for DspFrontend<SYSTEM> {
 
     fn write_location(&self, state: &mut System<SYSTEM>, at: u64) {
         state.dsp.registers.pc = at as u16;
+    }
+
+    // TendyEmu spike edit: `begin_block` stores the entry address, so a
+    // chained entry leaves the PC a dispatcher entry would.
+    fn entry_writes_location(&self) -> bool {
+        true
     }
 }

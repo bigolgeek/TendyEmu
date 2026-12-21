@@ -537,4 +537,10 @@ impl Frontend for VertexFrontend {
     }
 
     fn write_location(&self, _state: &mut ParserState, _at: u64) {}
+
+    // TendyEmu spike edit: `write_location` is a no-op for the GX vertex
+    // parser, so a chained entry leaves the same state as a dispatcher entry.
+    fn entry_writes_location(&self) -> bool {
+        true
+    }
 }

@@ -143,6 +143,14 @@ struct TestFrontend {
     hosts: Hosts,
     steps: HashMap<u64, Step>,
     write_calls: Cell<u32>,
+    /// `begin_block` stores the entry address into `pc`, the chunk of entry
+    /// IR a chainable front end must emit. False is the ARM/DSP shape: the
+    /// entry only assumes the location and relies on `write_location`, so the
+    /// back end must not chain it.
+    writes_location: bool,
+    /// Slot checked at every block entry; the entry exits while it is <= 0
+    /// (the shape of a front end's deadline/budget guard).
+    budget: Option<Slot>,
 }
 
 impl Frontend for TestFrontend {
@@ -166,7 +174,18 @@ impl Frontend for TestFrontend {
         self.steps[decoded].end
     }
 
-    fn begin_block(&mut self, _builder: &mut FunctionBuilder, _at: u64) {}
+    fn begin_block(&mut self, builder: &mut FunctionBuilder, at: u64) {
+        if self.writes_location {
+            let pc = builder.iconst(Type::I32, at);
+            builder.set_state(self.slots.pc, pc);
+        }
+        if let Some(budget) = self.budget {
+            let remaining = builder.get_state(budget);
+            let zero = builder.iconst(Type::I32, 0);
+            let exhausted = builder.icmp(Condition::Sle, remaining, zero);
+            builder.exit_if(exhausted);
+        }
+    }
 
     fn translate(&mut self, builder: &mut FunctionBuilder, decoded: &u64, _at: u64) {
         let step = self.steps[decoded];
@@ -180,6 +199,10 @@ impl Frontend for TestFrontend {
     fn write_location(&self, state: &mut State, at: u64) {
         state.pc = at as u32;
         self.write_calls.set(self.write_calls.get() + 1);
+    }
+
+    fn entry_writes_location(&self) -> bool {
+        self.writes_location
     }
 }
 
@@ -260,6 +283,8 @@ fn make_frontend(steps: &[(u64, EmitFn, bool)]) -> TestFrontend {
         hosts: Hosts { add, note, void },
         steps: map,
         write_calls: Cell::new(0),
+        writes_location: true,
+        budget: None,
     }
 }
 
@@ -276,6 +301,14 @@ impl Harness {
     }
 
     fn with(steps: &[(u64, EmitFn, bool)], config: Config, memory: Option<DataMemory>) -> Harness {
+        Self::from_frontend(make_frontend(steps), config, memory)
+    }
+
+    fn from_frontend(
+        frontend: TestFrontend,
+        config: Config,
+        memory: Option<DataMemory>,
+    ) -> Harness {
         let mut data = Box::new(GuestData {
             bytes: vec![0; 0x1000],
         });
@@ -285,7 +318,6 @@ impl Harness {
             read: data_read,
             write: data_write,
         }));
-        let frontend = make_frontend(steps);
         let jit = match Jit::new(frontend, config, memory) {
             Ok(jit) => jit,
             Err(error) => panic!("Jit::new failed: {error}"),
@@ -731,6 +763,59 @@ fn emit_inc_only(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
 fn emit_inc_exit_r0(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
     emit_inc_only(b, s, _h);
     b.exit();
+}
+
+/// Increments `r0` and jumps to the given block: an unconditional direct
+/// transfer that the back end chains.
+fn emit_inc_jump_at(b: &mut FunctionBuilder, s: &Slots, h: &Hosts, target: u64) {
+    emit_inc_only(b, s, h);
+    b.jump(target);
+}
+
+fn emit_inc_jump_2000(b: &mut FunctionBuilder, s: &Slots, h: &Hosts) {
+    emit_inc_jump_at(b, s, h, 0x2000);
+}
+
+fn emit_inc_jump_3000(b: &mut FunctionBuilder, s: &Slots, h: &Hosts) {
+    emit_inc_jump_at(b, s, h, 0x3000);
+}
+
+/// One budget-checked step: decrement `flag`, increment `r0`, then fall into
+/// the next block. Pairs with a front end whose `begin_block` exits while
+/// `flag <= 0` (the shape of a deadline/budget guard at block entry).
+fn emit_tick_inc_jump_at(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts, target: u64) {
+    let one = b.iconst(Type::I32, 1);
+    let budget = b.get_state(s.flag);
+    let left = b.isub(budget, one);
+    b.set_state(s.flag, left);
+    let r = b.get_state(s.r[0]);
+    let inc = b.iadd(r, one);
+    b.set_state(s.r[0], inc);
+    b.jump(target);
+}
+
+fn emit_tick_inc_jump_2000(b: &mut FunctionBuilder, s: &Slots, h: &Hosts) {
+    emit_tick_inc_jump_at(b, s, h, 0x2000);
+}
+
+fn emit_tick_inc_jump_3000(b: &mut FunctionBuilder, s: &Slots, h: &Hosts) {
+    emit_tick_inc_jump_at(b, s, h, 0x3000);
+}
+
+/// A tight self-loop: exit once `r0 >= flag`, otherwise increment `r0` and
+/// branch back to this same block. The guard sits at the top, where a real
+/// front end's deadline check sits, so it is evaluated on every entry —
+/// including entries reached through the block's own chained branch.
+fn emit_bounded_self_loop(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    let r = b.get_state(s.r[0]);
+    let limit = b.get_state(s.flag);
+    let done = b.icmp(Condition::Sge, r, limit);
+    b.exit_if(done);
+    let one = b.iconst(Type::I32, 1);
+    let next = b.iadd(r, one);
+    b.set_state(s.r[0], next);
+    let go = b.icmp(Condition::Eq, r, r);
+    b.branch(go, 0x1000u64, 0x1000u64);
 }
 
 // ---------------------------------------------------------------------------
@@ -1444,6 +1529,207 @@ fn block_length_cap_falls_through() {
     assert_eq!(missing, Some(0x2040));
     assert_eq!(h.state.r[0], 2);
     assert_eq!(h.state.pc, 0x2040);
+}
+
+#[test]
+fn direct_jumps_chain_without_returning_to_the_host() {
+    let steps = [
+        (0x1000, emit_inc_jump_2000 as EmitFn, true),
+        (0x2000, emit_inc_jump_3000, true),
+        (0x3000, emit_inc_exit_r0, true),
+    ];
+    let mut h = Harness::new(&steps);
+    h.jit.precompile(&h.mem, 0x1000).expect("compile first");
+    h.jit.precompile(&h.mem, 0x2000).expect("compile second");
+
+    // Both blocks are compiled, the third is not: the first jump chains into
+    // the second block, which hands the last key back to the host. The two
+    // write_location calls are the entry and the reported missing location,
+    // never the chained target.
+    let missing = h.jit.run_cached(0x1000, &mut h.state).expect("run");
+    assert_eq!(missing, Some(0x3000));
+    assert_eq!(h.state.r[0], 2, "both compiled blocks ran");
+    assert_eq!(h.jit.frontend().write_calls.get(), 2);
+    assert_eq!(
+        h.state.pc, 0x3000,
+        "the last chained entry and the missing location wrote it"
+    );
+
+    // Once the third block exists, the whole chain runs on one host entry.
+    h.jit.precompile(&h.mem, 0x3000).expect("compile third");
+    h.state = State::default();
+    let missing = h.jit.run_cached(0x1000, &mut h.state).expect("run");
+    assert_eq!(missing, None);
+    assert_eq!(h.state.r[0], 3);
+    assert_eq!(
+        h.state.pc, 0x3000,
+        "the chained block's entry IR wrote its location"
+    );
+    assert_eq!(h.jit.frontend().write_calls.get(), 3);
+}
+
+#[test]
+fn branch_arms_chain_to_both_targets() {
+    let steps = [
+        (0x1100, emit_branch_on_r0 as EmitFn, true),
+        (0x1110, emit_set_r1_hit_a, true),
+        (0x1120, emit_set_r1_hit_b, true),
+    ];
+    let mut h = Harness::new(&steps);
+    for at in [0x1100u64, 0x1110, 0x1120] {
+        h.jit.precompile(&h.mem, at).expect("compile");
+    }
+    for (r0, hit) in [(1u32, 11u32), (0, 22), (1, 11)] {
+        let calls = h.jit.frontend().write_calls.get();
+        h.state = State::default();
+        h.state.r[0] = r0;
+        let missing = h.jit.run_cached(0x1100, &mut h.state).expect("run");
+        assert_eq!(missing, None);
+        assert_eq!(h.state.r[1], hit);
+        assert_eq!(h.jit.frontend().write_calls.get(), calls + 1);
+    }
+}
+
+#[test]
+fn chained_self_loop_rechecks_every_entry_and_still_yields() {
+    let steps = [(0x1000, emit_bounded_self_loop as EmitFn, true)];
+    let mut h = Harness::new(&steps);
+    h.state.flag = 50;
+    let missing = h.jit.run_cached(0x1000, &mut h.state).expect("run");
+    assert_eq!(missing, Some(0x1000));
+    assert_eq!(h.state.pc, 0x1000);
+
+    h.state = State::default();
+    h.state.flag = 50;
+    h.jit.precompile(&h.mem, 0x1000).expect("compile");
+    let missing = h.jit.run_cached(0x1000, &mut h.state).expect("run");
+    // Fifty iterations chained back into the same block inside one host
+    // entry; the entry guard ran each time and exited on the fifty-first.
+    assert_eq!(missing, None);
+    assert_eq!(h.state.r[0], 50);
+    assert_eq!(h.jit.frontend().write_calls.get(), 2);
+}
+
+#[test]
+fn chained_guard_exit_reports_the_chained_blocks_location() {
+    let steps = [
+        (0x1000, emit_tick_inc_jump_2000 as EmitFn, true),
+        (0x2000, emit_tick_inc_jump_3000, true),
+        (0x3000, emit_inc_exit_r0, true),
+    ];
+    let mut frontend = make_frontend(&steps);
+    frontend.budget = Some(frontend.slots.flag);
+    let mut h = Harness::from_frontend(frontend, Config::default(), None);
+    for at in [0x1000u64, 0x2000, 0x3000] {
+        h.jit.precompile(&h.mem, at).expect("compile");
+    }
+    h.state.flag = 2;
+    let missing = h.jit.run_cached(0x1000, &mut h.state).expect("run");
+    // Two chained hops on one host entry; the budget runs out at the third
+    // block's entry guard, whose entry IR has already written its location.
+    assert_eq!(missing, None);
+    assert_eq!(h.state.r[0], 2, "the third block's guard fired first");
+    assert_eq!(h.state.flag, 0);
+    assert_eq!(
+        h.state.pc, 0x3000,
+        "the guard exit left the chained block's address"
+    );
+    assert_eq!(h.jit.frontend().write_calls.get(), 1, "both hops chained");
+}
+
+#[test]
+fn write_location_only_frontend_is_not_chained_and_keeps_the_pc() {
+    let steps = [
+        (0x1000, emit_tick_inc_jump_2000 as EmitFn, true),
+        (0x2000, emit_tick_inc_jump_3000, true),
+        (0x3000, emit_inc_exit_r0, true),
+    ];
+    let mut frontend = make_frontend(&steps);
+    // The ARM/DSP shape: the entry only assumes the location and relies on
+    // `write_location`, so the back end must not chain this front end at all.
+    frontend.writes_location = false;
+    frontend.budget = Some(frontend.slots.flag);
+    let mut h = Harness::from_frontend(frontend, Config::default(), None);
+    for at in [0x1000u64, 0x2000, 0x3000] {
+        h.jit.precompile(&h.mem, at).expect("compile");
+    }
+    h.state.flag = 2;
+    let missing = h.jit.run_cached(0x1000, &mut h.state).expect("run");
+    // Two dispatcher hops end at the third block's entry guard: the host
+    // wrote the location on the way in, so the exit leaves that block's
+    // address (a chained entry would have left the first block's).
+    assert_eq!(missing, None);
+    assert_eq!(h.state.r[0], 2);
+    assert_eq!(h.state.flag, 0);
+    assert_eq!(h.state.pc, 0x3000);
+    assert_eq!(
+        h.jit.frontend().write_calls.get(),
+        3,
+        "one host entry per block"
+    );
+}
+
+#[test]
+fn invalidation_unlinks_incoming_chains() {
+    let steps = [
+        (0x1000, emit_inc_jump_2000 as EmitFn, true),
+        (0x2000, emit_inc_jump_3000, true),
+        (0x3000, emit_inc_exit_r0, true),
+    ];
+    let mut h = Harness::new(&steps);
+    for at in [0x1000u64, 0x2000, 0x3000] {
+        h.jit.precompile(&h.mem, at).expect("compile");
+    }
+    let missing = h.jit.run_cached(0x1000, &mut h.state).expect("run");
+    assert_eq!(missing, None);
+    assert_eq!(h.state.r[0], 3);
+    assert_eq!(h.jit.frontend().write_calls.get(), 1);
+
+    // Compilation order does not matter: a target compiled later fills the
+    // links that were waiting for it, and `clear` drops every slot.
+    h.jit.clear().expect("clear");
+    for at in [0x3000u64, 0x2000, 0x1000] {
+        h.jit.precompile(&h.mem, at).expect("recompile");
+    }
+    h.state = State::default();
+    let missing = h.jit.run_cached(0x1000, &mut h.state).expect("run");
+    assert_eq!(missing, None);
+    assert_eq!(h.state.r[0], 3);
+    assert_eq!(h.jit.frontend().write_calls.get(), 2);
+
+    // Dropping the middle block unlinks its incoming jump before its code is
+    // freed: the source falls back to the dispatcher, which recompiles it.
+    let removed = h
+        .jit
+        .invalidate_dependency(CodeDependency(0x2000))
+        .expect("invalidate");
+    assert_eq!(removed.locations, vec![0x2000]);
+    h.state = State::default();
+    let missing = h.jit.run_cached(0x1000, &mut h.state).expect("run");
+    assert_eq!(missing, Some(0x2000));
+    assert_eq!(h.state.r[0], 1);
+    assert_eq!(h.jit.frontend().write_calls.get(), 4);
+    h.run(0x2000);
+    assert_eq!(h.state.r[0], 3);
+    assert_eq!(h.jit.frontend().write_calls.get(), 6);
+    h.state = State::default();
+    let missing = h.jit.run_cached(0x1000, &mut h.state).expect("run");
+    assert_eq!(missing, None);
+    assert_eq!(h.state.r[0], 3);
+    assert_eq!(h.jit.frontend().write_calls.get(), 7);
+
+    // Dropping the final target unlinks the middle block's jump; the first
+    // link stays chained.
+    let removed = h
+        .jit
+        .invalidate_dependency(CodeDependency(0x3000))
+        .expect("invalidate");
+    assert_eq!(removed.locations, vec![0x3000]);
+    h.state = State::default();
+    let missing = h.jit.run_cached(0x1000, &mut h.state).expect("run");
+    assert_eq!(missing, Some(0x3000));
+    assert_eq!(h.state.r[0], 2, "first two blocks chained");
+    assert_eq!(h.jit.frontend().write_calls.get(), 9);
 }
 
 #[test]

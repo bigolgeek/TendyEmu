@@ -893,6 +893,42 @@ fn run_cases(cases: usize, first_seed: u64, label: &str) -> usize {
     cases
 }
 
+/// A counted loop: `li r0, n; mtctr r0; <body>; bdnz loop`, with `n` = 3..=6 and a body of
+/// 8..=24 instructions drawn from the classes that never write CTR/LR/XER or branch (integer,
+/// memory, scalar FP, paired single, cache). The backward `bdnz` ends the block and chains to
+/// the block's own start, so at least one iteration runs through a chained branch.
+fn build_loop_case(seed: u64) -> Program {
+    let mut rng = Rng::new(seed);
+    let data: Vec<u32> = (0..64).map(|_| rng.next() as u32).collect();
+    let body_len = 8 + rng.below(17) as usize; // 8..=24
+    let count = 3 + rng.below(4); // 3..=6
+    let mut text = Vec::new();
+    prologue(&mut text, &mut rng);
+    text.push(addi(0, 0, count as i16));
+    text.push(mtspr(9, 0)); // CTR = count
+    let loop_start = text.len();
+    let mut body = Vec::with_capacity(body_len);
+    while body.len() < body_len {
+        let (class, word) = body_instruction(&mut rng, 0);
+        if matches!(class, 0 | 1 | 2 | 3 | 6) {
+            body.push(word);
+        }
+    }
+    text.extend_from_slice(&body);
+    // bdnz loop: BO=16 decrements CTR and branches while it is non-zero.
+    let back_words = (text.len() - loop_start) as u32;
+    text.push(16 << 26 | 16 << 21 | ((-(4 * back_words as i32)) as u32 & 0xFFFC));
+    let sentinel = synth::ENTRY + 4 * (text.len() + EPILOGUE_WORDS) as u32;
+    epilogue(&mut text, sentinel);
+    assert!(*text.last().unwrap() == 0x4800_0000 && sentinel + 4 <= DUMP);
+    Program {
+        text,
+        body,
+        data,
+        sentinel,
+    }
+}
+
 // ---- Phase 2: memory edges, self-modifying code and reservations -------------------------
 
 /// The memory-phase prologue: values in r0..r19, access pointers in r20..r28 (scratch start,
@@ -1399,6 +1435,33 @@ fn interpreter_and_recompiler_agree_on_fp_bodies() {
     }
     println!(
         "gc-fuzz fp: {cases} cases, interpreter vs recompiler: all matched, {:.1} s",
+        started.elapsed().as_secs_f64()
+    );
+}
+
+/// Chained-loop bodies: counted `bdnz` loops whose blocks branch back to their own start.
+#[test]
+fn interpreter_and_recompiler_agree_on_chained_loops() {
+    let cases = env_cases("FUZZ_N", 8, 256);
+    let started = std::time::Instant::now();
+    for case in 0..cases {
+        let seed = env_seed().wrapping_add(case as u64);
+        let program = build_loop_case(seed);
+        let dump = run_program(
+            &program,
+            &|_| {},
+            &format!("loop seed {seed} (reproduce: FUZZ_SEED={seed} FUZZ_N=1)"),
+            &program.body,
+        );
+        assert_eq!(dump.dump[99], 0, "the counted loop ran to completion");
+        println!(
+            "gc-fuzz loop: case {}/{cases} seed {seed} body {} instructions: ok",
+            case + 1,
+            program.body.len()
+        );
+    }
+    println!(
+        "gc-fuzz loop: {cases} cases, interpreter vs recompiler: all matched, {:.1} s",
         started.elapsed().as_secs_f64()
     );
 }

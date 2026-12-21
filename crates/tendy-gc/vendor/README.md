@@ -204,6 +204,15 @@ Each change carries a `TendyEmu spike edit:` comment at the site.
     `f64::round`; fctiwz stays toward zero and the NaN/saturation results are unchanged
     (`to_word`). The interpreter change is on the default path, the recompiler lowering behind
     the off-by-default `gc-jit` feature (#271).
+25. `crates/gecko/src/hollywood/starlet/arm/jit.rs` and `flipper/dsp/jit/frontend.rs`
+    (`begin_block`, `entry_writes_location`), `gekko/jit/frontend.rs` and
+    `flipper/gx/jit/frontend.rs` (`entry_writes_location`) — a JIT block entered by a chain
+    skips the back end's host-side `write_location` call, so ARM's and DSP's `begin_block`
+    now store the entry address into the guest PC (ARM's entry already writes the cpsr state
+    bits including T), and each front end reports whether its entry IR writes the location:
+    Gekko and GX do, so they always did; ARM and DSP do after the store. A front end that
+    does not report it is not chained. Each change carries a `TendyEmu spike edit:` comment;
+    behind the off-by-default `gc-jit` feature (#259).
 
 ## Licence obligations
 
