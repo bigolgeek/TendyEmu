@@ -8,9 +8,18 @@
 //! `xmm0`-`xmm3` as scratch registers; nothing is live across operations.
 //! Floating-point and vector ops use SSE2 only (no SSE3+ instructions);
 //! fused multiply-add calls a small host helper so it rounds once, exactly as
-//! the interpreter's `f64::mul_add` does. There are no cross-block jumps: a
-//! terminator writes the destination location key into the runtime context and
-//! returns to the dispatcher in the host, which resolves the next block.
+//! the interpreter's `f64::mul_add` does. A terminator with a known
+//! destination writes its location key into the runtime context and returns
+//! `status 1` to the dispatcher in the host, which resolves the next block.
+//! When the destination block is already compiled its entry address sits in a
+//! link slot; the terminator jumps straight to it instead (see
+//! [`Lower::chain_tail`]), unwinding its own frame and restoring the entry
+//! ABI, so the chain crosses blocks without a host round trip. A block's own
+//! entry code still runs on a chained entry: that is where a front end's
+//! deadline guard is evaluated, so a chained loop yields like any other.
+//! Links are unlinked by the backend (`Jit::refresh_links`) whenever a target
+//! is invalidated, before its code is freed; `JumpIf` and `JumpIndirect`
+//! still return to the dispatcher.
 //!
 //! Register convention inside generated code:
 //! - `rbx`: pointer to the front end's state struct (`Frontend::State`)
@@ -529,6 +538,13 @@ impl Asm {
         self.emit_rel32(label);
     }
 
+    /// `jmp reg` (register-indirect near jump, `FF /4`).
+    fn jmp_r(&mut self, reg: u8) {
+        self.rex(false, 0, 0, reg);
+        self.byte(0xFF);
+        self.byte(Self::modrm_reg(4, reg));
+    }
+
     fn jcc(&mut self, cc: u8, label: usize) {
         self.byte(0x0F);
         self.byte(0x80 + cc);
@@ -552,10 +568,21 @@ impl Asm {
     }
 }
 
+/// One chaining slot supplied by the backend: IR op `op` ends with a direct
+/// transfer to location `key`, and `slot` is the address of an 8-byte aligned
+/// word that holds that block's entry address once compiled and is zero while
+/// it is not. The backend writes the slot; generated code only reads it.
+pub(crate) struct Link {
+    pub(crate) op: usize,
+    pub(crate) key: u64,
+    pub(crate) slot: u64,
+}
+
 struct Lower<'a> {
     function: &'a Function,
     host: &'a HostFunctions,
     has_callbacks: bool,
+    links: &'a [Link],
     asm: Asm,
     epilogue: usize,
 }
@@ -634,6 +661,58 @@ impl<'a> Lower<'a> {
         self.status_return(1);
     }
 
+    /// The link slot address for a direct transfer at op `op` to `key`, if the
+    /// backend supplied one.
+    fn link(&self, op: usize, key: u64) -> Option<u64> {
+        self.links
+            .iter()
+            .rev()
+            .find(|link| link.op == op && link.key == key)
+            .map(|link| link.slot)
+    }
+
+    /// Tail-jump to the block entry address in `r11`. The register is loaded
+    /// from a link slot by the caller and is known non-zero.
+    ///
+    /// This is `ret` in reverse: it unwinds this block's frame and restores
+    /// the entry convention — `(RunContext, state)` in the argument registers,
+    /// `rsp` at the host caller's return address — then jumps to the target
+    /// block's first instruction. The target's prologue frames it again and
+    /// saves the host's callee-saved registers exactly as if the host had
+    /// called it, and its epilogue returns to the host caller with its own
+    /// status in `rax`. `rbp`, `rbx` and `r12` hold nothing of this block's
+    /// that is still needed: every IR value lives in its stack slot.
+    fn chain_tail(&mut self) {
+        self.asm.mov_rr(ARG0, R12, true);
+        self.asm.mov_rr(ARG1, RBX, true);
+        self.asm.lea_rsp_rbp(-16);
+        self.asm.pop(R12);
+        self.asm.pop(RBX);
+        self.asm.pop(RBP);
+        self.asm.jmp_r(R11);
+    }
+
+    /// Direct-transfer terminator with the destination key in `rdx` and its
+    /// link slot address in `r10`: chain to the target when the slot is
+    /// filled, otherwise return `status 1` with the key in `pending_key` so
+    /// the host dispatcher compiles (or finds) the target.
+    fn linked_exit_regs(&mut self) {
+        let unlinked = self.asm.label();
+        self.asm.mov_r_mem(R11, R10, 0, 64);
+        self.asm.alu_rr(ALU_TEST, R11, R11, true);
+        self.asm.jcc(CC_E, unlinked);
+        self.chain_tail();
+        self.asm.bind(unlinked);
+        self.exit_with_pending_key_in(RDX);
+    }
+
+    /// [`Lower::linked_exit_regs`] with the key and its single slot.
+    fn linked_exit(&mut self, key: u64, slot: u64) {
+        self.asm.mov_r_imm(RDX, key);
+        self.asm.mov_r_imm(R10, slot);
+        self.linked_exit_regs();
+    }
+
     fn load_state(&mut self, slot: Slot, reg: u8) {
         let bits = slot.size * 8;
         self.asm.mov_r_mem(reg, RBX, slot.offset as i32, bits);
@@ -644,7 +723,7 @@ impl<'a> Lower<'a> {
         self.asm.mov_mem_r(RBX, slot.offset as i32, reg, bits);
     }
 
-    fn op(&mut self, op: &Op) -> Result<(), JitError> {
+    fn op(&mut self, index: usize, op: &Op) -> Result<(), JitError> {
         match op {
             Op::Const { dst, value } => {
                 self.asm.mov_r_imm(RAX, *value);
@@ -1033,13 +1112,17 @@ impl<'a> Lower<'a> {
                 self.asm.bind(skip);
             }
             Op::Exit => self.status_return(0),
-            Op::Jump { key } => {
-                self.asm.mov_r_imm(RAX, *key);
-                self.exit_with_pending_key_in(RAX);
-            }
+            Op::Jump { key } => match self.link(index, *key) {
+                Some(slot) => self.linked_exit(*key, slot),
+                None => {
+                    self.asm.mov_r_imm(RAX, *key);
+                    self.exit_with_pending_key_in(RAX);
+                }
+            },
             Op::JumpIf { cond, key } => {
                 // Not a terminator: when the condition is false the rest of
-                // the block continues after this point.
+                // the block continues after this point. Left to the
+                // dispatcher: the IR can place it anywhere in a block.
                 let skip = self.asm.label();
                 self.load(RAX, *cond);
                 self.asm.alu_rr(ALU_TEST, RAX, RAX, false);
@@ -1051,12 +1134,25 @@ impl<'a> Lower<'a> {
             Op::Branch { cond, a, b } => {
                 let pick_b = self.asm.label();
                 self.asm.mov_r_imm(RDX, *b);
+                let (a_link, b_link) = (self.link(index, *a), self.link(index, *b));
+                if let Some(slot) = b_link {
+                    self.asm.mov_r_imm(R10, slot);
+                }
                 self.load(RAX, *cond);
                 self.asm.alu_rr(ALU_TEST, RAX, RAX, false);
                 self.asm.jcc(CC_E, pick_b);
                 self.asm.mov_r_imm(RDX, *a);
+                if let Some(slot) = a_link {
+                    self.asm.mov_r_imm(R10, slot);
+                }
                 self.asm.bind(pick_b);
-                self.exit_with_pending_key_in(RDX);
+                // Both arms link, or neither: the key and its slot address
+                // are selected by the same condition.
+                if a_link.is_some() && b_link.is_some() {
+                    self.linked_exit_regs();
+                } else {
+                    self.exit_with_pending_key_in(RDX);
+                }
             }
             Op::JumpIndirect { key } => {
                 self.load(RAX, *key);
@@ -1610,11 +1706,15 @@ extern "C" fn host_fms(a: f64, b: f64, c: f64) -> f64 {
 /// Lower one IR function to x86-64 machine code.
 ///
 /// `has_callbacks` must be true when guest load/store operations may be
-/// lowered (the JIT was given callback data memory).
+/// lowered (the JIT was given callback data memory). `links` are the chaining
+/// slots for this block's direct transfers; pass an empty slice to lower the
+/// unlinked form (every terminator returns to the dispatcher), as the listing
+/// does.
 pub(crate) fn lower(
     function: &Function,
     host: &HostFunctions,
     has_callbacks: bool,
+    links: &[Link],
 ) -> Result<Vec<u8>, JitError> {
     let values = function.value_count() as i32;
     // 16 bytes per value (wide enough for `F32X4`), plus 32 bytes of ABI
@@ -1641,11 +1741,12 @@ pub(crate) fn lower(
         function,
         host,
         has_callbacks,
+        links,
         asm,
         epilogue,
     };
-    for op in &function.ops {
-        lower.op(op)?;
+    for (index, op) in function.ops.iter().enumerate() {
+        lower.op(index, op)?;
     }
     if !function.ops.last().is_some_and(Op::is_terminator) {
         lower.status_return(0);

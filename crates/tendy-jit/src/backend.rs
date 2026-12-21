@@ -9,6 +9,15 @@
 //! and follows their exit keys; a key without a compiled block is handed back
 //! to the caller as `Ok(Some(location))`.
 //!
+//! Compiled blocks chain directly: a `Jump` or a `Branch` arm whose target is
+//! compiled tail-jumps into that block's entry without returning to the host
+//! dispatcher. Each such transfer owns a link slot (an `AtomicU64` holding the
+//! target's entry address, or zero while the target is not compiled). The
+//! backend fills slots when a target is compiled and [`Jit::refresh_links`]
+//! zeroes every incoming link before an invalidated target's code is freed,
+//! so a link is never followed into freed code. Chaining never skips a block's
+//! own entry code; the front end's deadline guard runs there as usual.
+//!
 //! This slice does not translate guest addresses through a direct-mapped
 //! window (fastmem) and does not install a host fault handler: a fastmem data
 //! memory description is accepted and every guest access is served through its
@@ -17,7 +26,7 @@
 
 use crate::gir::{
     CodeDependency, Effects, Frontend, Function, FunctionBuilder, GuestMem, HostFunctions,
-    Location, SlotSet,
+    Location, Op, SlotSet,
 };
 use crate::rt::{DataMemory, MemoryAccess, PageTable};
 use crate::x64;
@@ -25,6 +34,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::marker::PhantomData;
 use std::ptr;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Upper bound on IR instructions in one block, independent of the front end's
 /// instruction limit. Reaching it ends the block by falling through to the
@@ -267,6 +277,11 @@ impl ExecMem {
         // `Entry`; it stays mapped until this value is dropped.
         unsafe { std::mem::transmute::<*const u8, Entry>(self.ptr) }
     }
+
+    /// Address of the first instruction, for link slots.
+    fn entry_address(&self) -> u64 {
+        self.ptr as u64
+    }
 }
 
 impl Drop for ExecMem {
@@ -404,11 +419,20 @@ enum MemoryKind {
     },
 }
 
+/// Incoming link of one block: the location key it transfers to and the index
+/// of its slot in [`Jit::link_slots`].
+#[derive(Clone, Copy)]
+struct LinkRef {
+    target: u64,
+    slot: usize,
+}
+
 struct Block<L> {
     location: L,
     code: ExecMem,
     dependencies: Vec<CodeDependency>,
     successors: Vec<L>,
+    links: Vec<LinkRef>,
 }
 
 /// The JIT: a front end, the compiled block cache and the dispatch loop.
@@ -419,6 +443,11 @@ pub struct Jit<'a, F: Frontend> {
     context: RunContext,
     blocks: HashMap<u64, Block<F::Location>>,
     dependencies: HashMap<CodeDependency, HashSet<u64>>,
+    /// Link slots, indexed by [`LinkRef::slot`]. Boxed separately so their
+    /// addresses stay put; slots are never reused, and `clear` drops them all.
+    link_slots: Vec<Box<AtomicU64>>,
+    /// Slot indices waiting for a target location that is not compiled yet.
+    pending: HashMap<u64, Vec<usize>>,
     _marker: PhantomData<&'a ()>,
 }
 
@@ -497,6 +526,8 @@ impl<'a, F: Frontend> Jit<'a, F> {
             context,
             blocks: HashMap::new(),
             dependencies: HashMap::new(),
+            link_slots: Vec::new(),
+            pending: HashMap::new(),
             _marker: PhantomData,
         })
     }
@@ -530,6 +561,8 @@ impl<'a, F: Frontend> Jit<'a, F> {
     pub fn clear(&mut self) -> Result<(), JitError> {
         self.blocks.clear();
         self.dependencies.clear();
+        self.link_slots.clear();
+        self.pending.clear();
         Ok(())
     }
 
@@ -547,13 +580,54 @@ impl<'a, F: Frontend> Jit<'a, F> {
             });
         }
         let translated = self.translate(memory, location)?;
+        // One link slot per direct transfer (`Jump` key, `Branch` arm). Slots
+        // start at zero, so a terminator whose target is not compiled yet
+        // falls back to the dispatcher.
+        let mut targets: Vec<(usize, u64)> = Vec::new();
+        for (index, op) in translated.function.ops.iter().enumerate() {
+            match op {
+                Op::Jump { key } => targets.push((index, *key)),
+                Op::Branch { a, b, .. } => {
+                    targets.push((index, *a));
+                    if b != a {
+                        targets.push((index, *b));
+                    }
+                }
+                _ => {}
+            }
+        }
+        let slots: Vec<Box<AtomicU64>> = targets
+            .iter()
+            .map(|_| Box::new(AtomicU64::new(0)))
+            .collect();
+        let chain: Vec<x64::Link> = targets
+            .iter()
+            .zip(&slots)
+            .map(|((op, key), slot)| x64::Link {
+                op: *op,
+                key: *key,
+                slot: slot.as_ref() as *const AtomicU64 as usize as u64,
+            })
+            .collect();
         let host_functions = &self.frontend.guest().host_functions;
         let machine = x64::lower(
             &translated.function,
             host_functions,
             matches!(self.memory, MemoryKind::Callbacks { .. }),
+            &chain,
         )?;
         let code = ExecMem::new(&machine)?;
+        let entry = code.entry_address();
+        let base = self.link_slots.len();
+        self.link_slots.extend(slots);
+        let links: Vec<LinkRef> = targets
+            .iter()
+            .enumerate()
+            .map(|(offset, (_, target))| LinkRef {
+                target: *target,
+                slot: base + offset,
+            })
+            .collect();
         let mut activated = Vec::new();
         for dependency in &translated.dependencies {
             let entries = self.dependencies.entry(*dependency).or_default();
@@ -568,8 +642,25 @@ impl<'a, F: Frontend> Jit<'a, F> {
                 code,
                 dependencies: translated.dependencies,
                 successors: translated.successors,
+                links: links.clone(),
             },
         );
+        // Fill what this compilation resolves: this block's own links to
+        // targets that are compiled now (itself included), and earlier blocks'
+        // links that were waiting for this target.
+        for link in &links {
+            if let Some(target) = self.blocks.get(&link.target) {
+                let address = target.code.entry_address();
+                self.link_slots[link.slot].store(address, Ordering::Relaxed);
+            } else {
+                self.pending.entry(link.target).or_default().push(link.slot);
+            }
+        }
+        if let Some(waiting) = self.pending.remove(&key) {
+            for slot in waiting {
+                self.link_slots[slot].store(entry, Ordering::Relaxed);
+            }
+        }
         Ok(Compilation {
             compiled: true,
             activated_dependencies: activated,
@@ -591,8 +682,10 @@ impl<'a, F: Frontend> Jit<'a, F> {
                 self.frontend.write_location(state, location);
                 return Ok(Some(location));
             };
-            // Every block entry re-syncs the guest-visible location; this is
-            // also where a chained jump would re-check a deadline.
+            // A host-dispatched entry re-syncs the guest-visible location. A
+            // chained entry does not pass through here: the target block's own
+            // entry IR re-syncs it, and evaluates the front end's deadline
+            // guard, so a chained loop yields to this loop just the same.
             self.frontend.write_location(state, location);
             self.context.pending_key = 0;
             let entry = block.code.entry();
@@ -635,6 +728,7 @@ impl<'a, F: Frontend> Jit<'a, F> {
             &translated.function,
             host_functions,
             matches!(self.memory, MemoryKind::Callbacks { .. }),
+            &[],
         )?;
         let gir = translated.function.display(host_functions);
         let mir = format!(
@@ -725,6 +819,38 @@ impl<'a, F: Frontend> Jit<'a, F> {
                 }
                 if let Some(entries) = self.dependencies.get_mut(other) {
                     entries.remove(&key);
+                }
+            }
+        }
+        // Unlink before the dropped code is reachable again: nothing executes
+        // generated code while the dispatcher is here.
+        self.refresh_links();
+    }
+
+    /// Re-derive every link slot from the compiled blocks: a link whose target
+    /// is compiled points at the target's entry address, every other link is
+    /// zeroed (its source falls back to the dispatcher) and waits in
+    /// [`Jit::pending`] until the target is compiled.
+    fn refresh_links(&mut self) {
+        let Jit {
+            blocks,
+            link_slots,
+            pending,
+            ..
+        } = self;
+        pending.clear();
+        let entries: HashMap<u64, u64> = blocks
+            .iter()
+            .map(|(key, block)| (*key, block.code.entry_address()))
+            .collect();
+        for block in blocks.values() {
+            for link in &block.links {
+                match entries.get(&link.target) {
+                    Some(entry) => link_slots[link.slot].store(*entry, Ordering::Relaxed),
+                    None => {
+                        link_slots[link.slot].store(0, Ordering::Relaxed);
+                        pending.entry(link.target).or_default().push(link.slot);
+                    }
                 }
             }
         }
