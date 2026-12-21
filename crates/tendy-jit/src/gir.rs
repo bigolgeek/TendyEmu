@@ -112,6 +112,21 @@ pub enum FloatCondition {
     Unordered,
 }
 
+/// Rounding direction for [`FunctionBuilder::fround`], matching the PowerPC
+/// FPSCR[RN] encoding (00 nearest-even, 01 toward zero, 10 toward +infinity,
+/// 11 toward -infinity; PowerPC Programming Environments Manual, FPSCR[RN]).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum RoundMode {
+    /// Nearest integer; a tie (`.5`) goes to the even integer.
+    NearestEven,
+    /// Toward zero (truncate).
+    Zero,
+    /// Toward +infinity (ceiling).
+    Up,
+    /// Toward -infinity (floor).
+    Down,
+}
+
 /// One bit of the packed flag value produced by
 /// [`FunctionBuilder::binary_flags`] / [`FunctionBuilder::ternary_flags`].
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -155,7 +170,11 @@ pub enum Opcode {
     Fsub,
     Fmul,
     Fdiv,
+    /// Minimum following SSE `min*`: the second operand (`b`) is the result
+    /// when either operand is NaN or both are ±0. Not Rust `min` semantics.
     Fmin,
+    /// Maximum following SSE `max*`: the second operand (`b`) is the result
+    /// when either operand is NaN or both are ±0. Not Rust `max` semantics.
     Fmax,
     Fma,
     Fms,
@@ -163,9 +182,6 @@ pub enum Opcode {
     Fconvert,
     FtoSintSat,
     FfromSint,
-    /// Round an `F64` to an integral `F64`, ties away from zero (the
-    /// interpreter's `f64::round`, used by `fctiw`).
-    Fround,
     Bitcast,
 }
 
@@ -796,6 +812,13 @@ pub(crate) enum Op {
         ty: Type,
         src: Value,
     },
+    /// Round an `F64` to an integral `F64` in direction `mode` (IEEE 754
+    /// roundToIntegral*). NaNs and magnitudes >= 2^52 pass through unchanged.
+    Fround {
+        dst: Value,
+        src: Value,
+        mode: RoundMode,
+    },
     FloatBinary {
         dst: Value,
         op: Opcode,
@@ -1021,6 +1044,9 @@ impl Function {
                 }
                 Op::FloatUnary { dst, op, ty, src } => {
                     format!("v{} = {op:?} {ty:?} v{}", dst.0, src.0)
+                }
+                Op::Fround { dst, src, mode } => {
+                    format!("v{} = fround {mode:?} v{}", dst.0, src.0)
                 }
                 Op::FloatBinary { dst, op, a, b } => {
                     format!("v{} = {op:?} v{}, v{}", dst.0, a.0, b.0)
@@ -1552,7 +1578,7 @@ impl FunctionBuilder {
         dst
     }
 
-    /// Floating-point unary, conversion, bitcast or rounding.
+    /// Floating-point unary, conversion or bitcast.
     pub fn float_unary(&mut self, op: Opcode, ty: Type, value: Value) -> Value {
         self.open();
         let dst = self.new_value(ty, None);
@@ -1565,8 +1591,23 @@ impl FunctionBuilder {
         dst
     }
 
+    /// Round an `F64` to an integral `F64` in direction `mode`.
+    pub fn fround(&mut self, src: Value, mode: RoundMode) -> Value {
+        self.open();
+        let ty = self.ty(src);
+        assert_eq!(
+            ty,
+            Type::F64,
+            "tendy-jit: fround expects an F64 operand, got {ty:?}"
+        );
+        let dst = self.new_value(Type::F64, None);
+        self.func.ops.push(Op::Fround { dst, src, mode });
+        dst
+    }
+
     /// Floating-point binary arithmetic on scalars (`F32`/`F64`) or packed
-    /// single lanes (`F32X4`).
+    /// single lanes (`F32X4`). `Fmin`/`Fmax` follow SSE `min*`/`max*`: the
+    /// second operand wins on NaN and on ±0 ties (see [`Opcode::Fmin`]).
     pub fn float_binary(&mut self, op: Opcode, a: Value, b: Value) -> Value {
         self.open();
         let ty = self.same_ty(a, b);
@@ -1582,6 +1623,12 @@ impl FunctionBuilder {
         dst
     }
 
+    /// Shuffle 32-bit lanes like SSE `shufps`: output lanes 0/1 pick `a`'s
+    /// lanes and lanes 2/3 pick `b`'s, each index `(mask >> 2*i) & 3`.
+    ///
+    /// Scalar operands: only lane 0 is defined. A scalar operand occupies the
+    /// low 4/8 bytes of a 16-byte slot and the slot's other lanes are
+    /// undefined, so a mask that reads a scalar operand must select lane 0.
     pub fn shuffle(&mut self, a: Value, b: Value, mask: u8) -> Value {
         self.open();
         let dst = self.new_value(Type::F32X4, None);

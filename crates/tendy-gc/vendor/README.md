@@ -197,6 +197,13 @@ Each change carries a `TendyEmu spike edit:` comment at the site.
     `deliver_response` drops a wrapped reply block. Each site carries a `TendyEmu spike edit:`
     marker and a near-`0xFFFF_FFFF` unit test in the same module (the `read_c_string` guard is
     defensive: the loop stops at the first unmapped byte before the addition can wrap) (#270).
+24. `crates/gecko/src/gekko/interpreter.rs` (`round_with_rn`), `gekko/interpreter/fp_ops.rs`
+    (FCTIWX) and `gekko/jit/frontend/floating_point.rs` (fctiw lowering) — fctiw now rounds per
+    FPSCR[RN] (PowerPC Programming Environments Manual, FPSCR[RN] bits 30-31: 00 nearest even,
+    01 toward zero, 10 toward +infinity, 11 toward -infinity) instead of the host's ties-away
+    `f64::round`; fctiwz stays toward zero and the NaN/saturation results are unchanged
+    (`to_word`). The interpreter change is on the default path, the recompiler lowering behind
+    the off-by-default `gc-jit` feature (#271).
 
 ## Licence obligations
 
