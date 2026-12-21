@@ -318,6 +318,19 @@ fn process_command(
     use self::fs::FS_ENOENT;
 
     let cmd = wii.mmio.phys_read_u32(cmd_paddr);
+
+    // TendyEmu spike edit: reject an IPC message block whose field offsets would wrap past
+    // 32 bits instead of aliasing low memory (each command reads at most its last field).
+    let last_offset = match cmd {
+        IOS_IOCTL => 0x1C,
+        IOS_IOCTLV => 0x18,
+        IOS_OPEN | IOS_READ | IOS_WRITE | IOS_SEEK => 0x10,
+        _ => 0x08,
+    };
+    if cmd_paddr.checked_add(last_offset).is_none() {
+        return (IPC_EINVAL, None);
+    }
+
     let fd = wii.mmio.phys_read_u32(cmd_paddr + 0x08) as i32;
 
     self::sync_ios_buffers(wii, cmd_paddr, cmd);
@@ -764,5 +777,27 @@ impl StarletHle {
 
         // Create the booting title's content/data dirs so saves can be written.
         fs::nand::ensure_title_dirs(&self.host_fs_root, title_id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::device::fresh_test_wii;
+    use super::*;
+
+    /// Sentinel written over low RAM so any aliased access is visible.
+    const LOW_SENTINEL: u8 = 0xA5;
+
+    #[test]
+    fn guest_pointer_wrap_command_block_is_rejected() {
+        let mut wii = fresh_test_wii();
+        wii.mmio.ram[..64].fill(LOW_SENTINEL);
+
+        // The IPC message block address is guest controlled (IPC PPCMSG). A pointer near the
+        // top of the 32-bit space makes every command field offset wrap.
+        let (result, _) = process_command(&mut wii, 0xFFFF_FFFF);
+
+        assert_eq!(result, IPC_EINVAL);
+        assert!(wii.mmio.ram[..64].iter().all(|&b| b == LOW_SENTINEL));
     }
 }
