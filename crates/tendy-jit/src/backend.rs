@@ -580,12 +580,13 @@ impl<'a, F: Frontend> Jit<'a, F> {
                                     "fastmem dirty tracking pointers are null",
                                 ));
                             }
-                            if let Some((base, len)) = dirty.mem2 {
-                                if base.checked_add(len).is_none() {
-                                    return Err(JitError::InvalidConfig(
-                                        "fastmem MEM2 dirty range overflows",
-                                    ));
-                                }
+                            if dirty
+                                .mem2
+                                .is_some_and(|(base, len)| base.checked_add(len).is_none())
+                            {
+                                return Err(JitError::InvalidConfig(
+                                    "fastmem MEM2 dirty range overflows",
+                                ));
                             }
                             Some(x64::DirtySpec {
                                 generation: dirty.generation as usize as u64,
