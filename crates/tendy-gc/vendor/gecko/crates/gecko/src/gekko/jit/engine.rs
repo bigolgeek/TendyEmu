@@ -4,11 +4,14 @@ use std::sync::atomic::Ordering;
 
 use crate::jit_backend::{Config, Jit};
 use jit_gir::{CodeDependency, GuestMem};
-use jit_rt::{DataMemory, Direct, Fastmem, MemoryAccess, MemoryAccessCallbacks, PageTable};
+use jit_rt::{
+    DataMemory, Direct, DirtyTracking, Fastmem, MemoryAccess, MemoryAccessCallbacks, PageTable,
+};
 use rustc_hash::FxHashMap;
 
 #[cfg(not(feature = "hooks"))]
 use crate::mmio::constants::{GX_FIFO_BASE, GX_FIFO_END, UNCACHED_ALIAS};
+use crate::mmio::constants::{MEM2_BASE, MEM2_SIZE, RAM_SIZE};
 #[cfg(not(target_family = "wasm"))]
 use crate::mmio::fastmem::RESERVATION_BYTES;
 use crate::mmio::{CODE_LINE_BYTES, FASTMEM_PAGE_SHIFT, Mmio};
@@ -181,6 +184,19 @@ impl<const SYSTEM: SystemId> Instance<SYSTEM> {
                 page_table: Some(PageTable {
                     base: mmio.fastmem_lut_ptr as *const usize,
                     shift: FASTMEM_PAGE_SHIFT,
+                }),
+                // TendyEmu spike edit: fast stores bump the same global and
+                // per-4 KiB dirty generations the slow write callback bumps
+                // (#259 texture/dirty tracking).
+                dirty: Some(DirtyTracking {
+                    generation: ptr::from_ref(&mmio.memory_write_generation).cast_mut(),
+                    pages: mmio.memory_page_generations.as_ptr().cast_mut(),
+                    mem1_bytes: RAM_SIZE as u32,
+                    mem2: if SYSTEM == crate::system::WII {
+                        Some((MEM2_BASE, MEM2_SIZE as u32))
+                    } else {
+                        None
+                    },
                 }),
             };
 

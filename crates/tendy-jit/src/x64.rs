@@ -85,6 +85,7 @@ const ALU_CMP: u8 = 0x39;
 const ALU_TEST: u8 = 0x85;
 
 // /ext values for group-1 immediate ops (`81 /ext`) and shift ops (`C1 /ext`).
+const EXT_ADD: u8 = 0;
 const EXT_AND: u8 = 4;
 const EXT_SUB: u8 = 5;
 const EXT_XOR: u8 = 6;
@@ -596,7 +597,23 @@ pub(crate) struct FastmemSpec {
     /// The guest's memory order is big-endian, the host's is little-endian:
     /// the fast path byte-swaps, the callbacks encode guest order themselves.
     pub(crate) swap: bool,
+    /// Inline dirty tracking for fast stores, when the runtime supplies it.
+    pub(crate) dirty: Option<DirtySpec>,
 }
+
+/// Inline dirty-tracker addresses and tracked physical spans for fast stores.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct DirtySpec {
+    pub(crate) generation: u64,
+    pub(crate) pages: u64,
+    pub(crate) mem1_bytes: u32,
+    pub(crate) mem2: Option<(u32, u32)>,
+}
+
+/// Guest dirty-tracking page (4 KiB) and physical address mask.
+const DIRTY_PAGE_SHIFT: u8 = 12;
+const DIRTY_PAGE_BYTES: u32 = 1 << DIRTY_PAGE_SHIFT;
+const DIRTY_PHYS_MASK: u32 = 0x3FFF_FFFF;
 
 /// One fast guest access site that can fault in generated code. Offsets are
 /// bytes from the start of the block's machine code.
@@ -772,10 +789,17 @@ impl<'a> Lower<'a> {
     fn fastmem_store(&mut self, size: u32, address: Value, value: Value) -> Result<(), JitError> {
         let slow = self.asm.label();
         self.fastmem_pointer(address, size, slow)?;
+        let dirty = self.fastmem.and_then(|fastmem| fastmem.dirty);
+        if let Some(dirty) = dirty {
+            self.fastmem_dirty_index(size, slow, dirty);
+        }
         self.load(RAX, value);
         self.swap_guest(RAX, size);
         let fault = self.asm.code.len() as u32;
         self.asm.mov_mem_r(R11, 0, RAX, size * 8);
+        if let Some(dirty) = dirty {
+            self.fastmem_dirty_bump(dirty);
+        }
         let done = self.asm.label();
         self.asm.bind(done);
         let redirect = self.asm.label();
@@ -791,6 +815,62 @@ impl<'a> Lower<'a> {
             done,
         });
         Ok(())
+    }
+
+    /// Check a fast store's 4 KiB dirty page fit and work out its dirty page
+    /// index in `rdx`. A store crossing a 4 KiB page, or a physical address
+    /// outside the tracked MEM1/MEM2 spans, branches to `slow`: the callback
+    /// then applies exact dirty tracking (both pages, lcache, etc.).
+    fn fastmem_dirty_index(&mut self, size: u32, slow: usize, dirty: DirtySpec) {
+        let in_mem1 = self.asm.label();
+        let indexed = self.asm.label();
+        self.asm.mov_rr(RDX, RAX, false);
+        self.asm
+            .alu_r_imm32(EXT_AND, RDX, DIRTY_PAGE_BYTES - 1, false);
+        self.asm
+            .alu_r_imm32(EXT_CMP, RDX, DIRTY_PAGE_BYTES - size, false);
+        self.asm.jcc(CC_A, slow);
+        self.asm.mov_rr(RDX, RAX, false);
+        self.asm.alu_r_imm32(EXT_AND, RDX, DIRTY_PHYS_MASK, false);
+        self.asm.alu_r_imm32(EXT_CMP, RDX, dirty.mem1_bytes, false);
+        self.asm.jcc(CC_B, in_mem1);
+        match dirty.mem2 {
+            Some((base, len)) => {
+                self.asm.alu_r_imm32(EXT_CMP, RDX, base, false);
+                self.asm.jcc(CC_B, slow);
+                self.asm.alu_r_imm32(EXT_CMP, RDX, base + len, false);
+                self.asm.jcc(CC_AE, slow);
+                self.asm.alu_r_imm32(EXT_SUB, RDX, base, false);
+                self.asm.shift_imm(SHIFT_SHR, RDX, DIRTY_PAGE_SHIFT, false);
+                let mem1_pages = dirty.mem1_bytes.div_ceil(DIRTY_PAGE_BYTES);
+                if mem1_pages != 0 {
+                    self.asm.alu_r_imm32(EXT_ADD, RDX, mem1_pages, false);
+                }
+                self.asm.jmp(indexed);
+            }
+            None => self.asm.jmp(slow),
+        }
+        self.asm.bind(in_mem1);
+        self.asm.shift_imm(SHIFT_SHR, RDX, DIRTY_PAGE_SHIFT, false);
+        self.asm.bind(indexed);
+    }
+
+    /// Bump the global write generation and the dirty page entry whose index
+    /// is in `rdx`, matching `Mmio::mark_memory_dirty_range`.
+    fn fastmem_dirty_bump(&mut self, dirty: DirtySpec) {
+        let nonzero = self.asm.label();
+        self.asm.mov_r_imm(R10, dirty.generation);
+        self.asm.mov_r_mem(RCX, R10, 0, 64);
+        self.asm.alu_r_imm32(EXT_ADD, RCX, 1, true);
+        self.asm.alu_rr(ALU_TEST, RCX, RCX, true);
+        self.asm.jcc(CC_NE, nonzero);
+        self.asm.mov_r_imm(RCX, 1);
+        self.asm.bind(nonzero);
+        self.asm.mov_mem_r(R10, 0, RCX, 64);
+        self.asm.shift_imm(SHIFT_SHL, RDX, 3, true);
+        self.asm.mov_r_imm(R11, dirty.pages);
+        self.asm.alu_rr(ALU_ADD, RDX, R11, true);
+        self.asm.mov_mem_r(RDX, 0, RCX, 64);
     }
 
     /// Emit the out-of-line slow callback paths for every fastmem access.

@@ -1576,6 +1576,102 @@ fn fastmem_is_live_on_the_jit() {
     assert_eq!(mmio.fastmem_lut[second], mmio.ram_ptr + 0x4000);
 }
 
+/// Program with a plain aligned word store at `SCRATCH`, then an 8-byte
+/// `stfd` at `SCRATCH + 0x2FFC` (0x8000_4FFC) that crosses the 4 KiB dirty
+/// page at 0x8000_5000. No epilogue: the sentinel follows the body so only
+/// the body's stores affect the generations checked below.
+fn generation_program() -> Program {
+    let mut rng = Rng::new(1);
+    let mut text = Vec::new();
+    mem_prologue(&mut text, &mut rng);
+    let body_start = text.len();
+    load_const(&mut text, 4, SCRATCH);
+    load_const(&mut text, 5, 0xDEAD_BEEF);
+    text.push(stw(5, 4, 0));
+    load_const(&mut text, 6, SCRATCH + 0x2FFC);
+    text.push(lfd(2, 19, 0)); // r19 is still DATA_VADDR from mem_prologue
+    text.push(stfd(2, 6, 0));
+    let body = text[body_start..].to_vec();
+    let sentinel = synth::ENTRY + 4 * text.len() as u32;
+    text.push(0x4800_0000);
+    let data: Vec<u32> = (0..64).map(|index| index as u32).collect();
+    Program {
+        text,
+        body,
+        data,
+        sentinel,
+    }
+}
+
+/// Page generations that `generation_program` touches: the fast-store word
+/// at 0x8000_2000 (page 2), the first straddled page 0x8000_4000 (page 4)
+/// and the second straddled page 0x8000_5000 (page 5).
+fn generation_pages(machine: &GcMachine) -> (u64, u64, u64) {
+    let ram = machine.core.emu.mmio.ram_view();
+    let pages = ram.memory_page_generations;
+    (
+        pages[0x2000 >> 12],
+        pages[0x4000 >> 12],
+        pages[0x5000 >> 12],
+    )
+}
+
+fn generation_delta(before: (u64, u64, u64), after: (u64, u64, u64)) -> (u64, u64, u64) {
+    (
+        after.0.wrapping_sub(before.0),
+        after.1.wrapping_sub(before.1),
+        after.2.wrapping_sub(before.2),
+    )
+}
+
+/// A JIT store must leave the same dirty-tracking generations as the
+/// interpreter: the fast word store bumps the global generation and its
+/// 4 KiB page inline, while the 8-byte store crossing a 4 KiB page takes the
+/// slow callback, which marks both pages (as `flipper/gx/bp.rs` expects).
+#[test]
+fn jit_stores_bump_dirty_generations_like_the_interpreter() {
+    let program = generation_program();
+
+    let mut interpreter = program.machine(Cpu::Interpreter, &|_| {});
+    let before = generation_pages(&interpreter);
+    let mut steps = 0;
+    while interpreter.core.emu.gekko.pc != program.sentinel {
+        assert!(steps < 64, "interpreter did not reach the sentinel");
+        interpreter.core.emu.step();
+        steps += 1;
+    }
+    let interpreted = generation_delta(before, generation_pages(&interpreter));
+    assert_eq!(
+        interpreted,
+        (1, 1, 1),
+        "interpreter baseline: one generation bump per store, both straddled pages marked"
+    );
+
+    let mut jit = program.machine(Cpu::Jit, &|_| {});
+    let jit_before = generation_pages(&jit);
+    jit.run_frame();
+    assert_eq!(jit.core.emu.gekko.pc, program.sentinel);
+    let recompiled = generation_delta(jit_before, generation_pages(&jit));
+    assert_eq!(
+        recompiled, interpreted,
+        "recompiler dirty-page generations differ from the interpreter"
+    );
+    assert_eq!(
+        ram_word(&interpreter, SCRATCH),
+        0xDEAD_BEEF,
+        "interpreter word store sanity check"
+    );
+    assert_eq!(
+        ram_word(&jit, SCRATCH),
+        0xDEAD_BEEF,
+        "recompiler word store sanity check"
+    );
+}
+
+fn ram_word(machine: &GcMachine, address: u32) -> u32 {
+    machine.core.emu.mmio.phys_read_u32(address & 0x3FFF_FFFF)
+}
+
 /// Phase 2: self-modifying code with the icbi/isync sequence when the patched block was compiled
 /// and executed before the patch (variant 3): block P at 0x60 runs on pass 1, patch block Q at
 /// 0x80 overwrites its first word and flushes line 0x60, and the backward branch re-enters P.

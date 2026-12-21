@@ -58,12 +58,31 @@ pub struct PageTable {
     pub shift: u32,
 }
 
+/// Inline dirty tracking for fast guest stores.
+///
+/// A fast store bumps `generation` (the global write generation) and the
+/// 4 KiB entry in `pages` for its physical page, matching what the slow write
+/// callback does for RAM. Stores that cross a 4 KiB page or touch a physical
+/// address outside the tracked spans are sent to the slow callback instead.
+#[derive(Clone, Copy, Debug)]
+pub struct DirtyTracking {
+    /// Global write-generation counter (`Mmio::memory_write_generation`).
+    pub generation: *mut u64,
+    /// Per-4 KiB page generations, MEM1 pages first, then MEM2 when present.
+    pub pages: *mut u64,
+    /// Size in bytes of the MEM1 span tracked from physical address 0.
+    pub mem1_bytes: u32,
+    /// `(physical base, length in bytes)` of the tracked MEM2 span, if any.
+    pub mem2: Option<(u32, u32)>,
+}
+
 /// Fast memory: a direct window plus slow-path callbacks for misses.
 #[derive(Clone, Copy, Debug)]
 pub struct Fastmem {
     pub direct: Direct,
     pub callbacks: MemoryAccessCallbacks,
     pub page_table: Option<PageTable>,
+    pub dirty: Option<DirtyTracking>,
 }
 
 /// Guest data memory description given to [`crate::backend::Jit::new`].

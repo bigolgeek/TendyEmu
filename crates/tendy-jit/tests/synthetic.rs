@@ -14,7 +14,9 @@ use tendy_jit::gir::{
     Guest, GuestLayoutBuilder, GuestMem, GuestMemory, HostFunctionId, HostFunctions, Opcode,
     RoundMode, Slot, Type, Value,
 };
-use tendy_jit::rt::{DataMemory, Direct, Fastmem, MemoryAccess, MemoryAccessCallbacks, PageTable};
+use tendy_jit::rt::{
+    DataMemory, Direct, DirtyTracking, Fastmem, MemoryAccess, MemoryAccessCallbacks, PageTable,
+};
 
 // ---------------------------------------------------------------------------
 // Guest state and memory models.
@@ -151,6 +153,8 @@ struct TestFrontend {
     /// Slot checked at every block entry; the entry exits while it is <= 0
     /// (the shape of a front end's deadline/budget guard).
     budget: Option<Slot>,
+    /// Arms `Frontend::rotates_unaligned_loads`.
+    rotates_loads: bool,
 }
 
 impl Frontend for TestFrontend {
@@ -203,6 +207,10 @@ impl Frontend for TestFrontend {
 
     fn entry_writes_location(&self) -> bool {
         self.writes_location
+    }
+
+    fn rotates_unaligned_loads(&self) -> bool {
+        self.rotates_loads
     }
 }
 
@@ -285,6 +293,7 @@ fn make_frontend(steps: &[(u64, EmitFn, bool)]) -> TestFrontend {
         write_calls: Cell::new(0),
         writes_location: true,
         budget: None,
+        rotates_loads: false,
     }
 }
 
@@ -1264,6 +1273,7 @@ fn fastmem_description_serves_guest_memory_via_callbacks() {
             write: data_write,
         },
         page_table: None,
+        dirty: None,
     });
     let frontend = make_frontend(&[(0x100, emit_mem_guest as EmitFn, true)]);
     let mut jit = Jit::new(
@@ -1795,6 +1805,7 @@ fn failures_and_protocol_types() {
         direct: unsafe { Direct::from_raw_parts(ptr::null_mut(), 0) },
         callbacks,
         page_table: None,
+        dirty: None,
     });
     let result = Jit::new(
         make_frontend(&[]),
@@ -2930,6 +2941,7 @@ impl FastFixture {
                 base: self.lut.as_ptr(),
                 shift: 14,
             }),
+            dirty: None,
         })
     }
 
@@ -3064,6 +3076,7 @@ fn fastmem_config_validation() {
             direct: unsafe { Direct::from_raw_parts(small.as_mut_ptr(), small.len()) },
             callbacks,
             page_table: None,
+            dirty: None,
         }),
     )
     .map(|_| ());
@@ -3081,6 +3094,7 @@ fn fastmem_config_validation() {
                 base: ptr::null(),
                 shift: 14,
             }),
+            dirty: None,
         })
     };
     // A page table must have a base address...
@@ -3090,9 +3104,10 @@ fn fastmem_config_validation() {
         "{result:?}"
     );
 
-    // ...and a shift that indexes a 32-bit guest address in 64-bit math.
+    // ...and a shift that indexes a 32-bit guest address in 64-bit math,
+    // leaving room for the widest (8-byte) access inside one page.
     let lut = [1usize; 16];
-    for shift in [0u32, 32, 63] {
+    for shift in [0u32, 1, 2, 32, 63] {
         let result = Jit::new(
             make_frontend(&[]),
             config(),
@@ -3103,6 +3118,7 @@ fn fastmem_config_validation() {
                     base: lut.as_ptr(),
                     shift,
                 }),
+                dirty: None,
             }),
         )
         .map(|_| ());
@@ -3111,6 +3127,53 @@ fn fastmem_config_validation() {
             "shift {shift}: {result:?}"
         );
     }
+
+    // Dirty tracking needs a page table and non-null counters.
+    let mut generation = 0u64;
+    let mut pages = [0u64; 16];
+    let result = Jit::new(
+        make_frontend(&[]),
+        config(),
+        DataMemory::Fastmem(Fastmem {
+            direct: unsafe { Direct::from_raw_parts(window.base(), window.len()) },
+            callbacks,
+            page_table: None,
+            dirty: Some(DirtyTracking {
+                generation: &mut generation,
+                pages: pages.as_mut_ptr(),
+                mem1_bytes: 0x1000,
+                mem2: None,
+            }),
+        }),
+    )
+    .map(|_| ());
+    assert!(
+        matches!(result, Err(JitError::InvalidConfig(_))),
+        "dirty without a page table: {result:?}"
+    );
+    let result = Jit::new(
+        make_frontend(&[]),
+        config(),
+        DataMemory::Fastmem(Fastmem {
+            direct: unsafe { Direct::from_raw_parts(window.base(), window.len()) },
+            callbacks,
+            page_table: Some(PageTable {
+                base: lut.as_ptr(),
+                shift: 14,
+            }),
+            dirty: Some(DirtyTracking {
+                generation: ptr::null_mut(),
+                pages: pages.as_mut_ptr(),
+                mem1_bytes: 0x1000,
+                mem2: None,
+            }),
+        }),
+    )
+    .map(|_| ());
+    assert!(
+        matches!(result, Err(JitError::InvalidConfig(_))),
+        "null dirty counter: {result:?}"
+    );
 }
 
 #[test]
@@ -3139,6 +3202,7 @@ fn fastmem_direct_mode_translates_and_redirects_faults() {
             direct: unsafe { Direct::from_raw_parts(window.base(), window.len()) },
             callbacks,
             page_table: None,
+            dirty: None,
         }),
     )
     .expect("jit");
@@ -3318,6 +3382,7 @@ fn fastmem_big_endian_guest_swaps_byte_order_and_agrees_with_callbacks() {
                 base: lut.as_ptr(),
                 shift: 14,
             }),
+            dirty: None,
         }),
     )
     .expect("fastmem jit");
@@ -3428,6 +3493,7 @@ fn fastmem_little_endian_unaligned_accesses_agree_with_callbacks() {
                 base: lut.as_ptr(),
                 shift: 14,
             }),
+            dirty: None,
         }),
     )
     .expect("fastmem jit");
@@ -3463,4 +3529,172 @@ fn fastmem_little_endian_unaligned_accesses_agree_with_callbacks() {
             .all(|(at, &byte)| written(at) || byte == 0),
         "fast writes reached outside the accessed addresses"
     );
+}
+
+#[test]
+fn fastmem_minimum_page_shift_serves_an_eight_byte_access() {
+    let window = Window::new();
+    let lut = [window.base() as usize];
+    let mut data = Box::new(FastData {
+        bytes: vec![0; 0x100],
+        reads: 0,
+        writes: 0,
+        last_read: 0,
+        last_write: 0,
+    });
+    let context = (&mut *data) as *mut FastData as *mut u8;
+    let callbacks = MemoryAccessCallbacks {
+        user_context: context,
+        read: fast_read,
+        write: fast_write,
+    };
+    let emit: EmitFn = |b: &mut FunctionBuilder, s: &Slots, _h: &Hosts| {
+        let value = b.get_state(s.r64[0]);
+        let address = b.iconst(Type::I32, 0);
+        b.store(8, address, value);
+        let loaded = b.load(Type::I64, 8, address);
+        b.set_state(s.r64[1], loaded);
+        b.exit();
+    };
+    let mut jit = Jit::new(
+        make_frontend(&[(0x100, emit, true)]),
+        Config {
+            access: MemoryAccess::Fastmem,
+            ..Config::default()
+        },
+        DataMemory::Fastmem(Fastmem {
+            direct: unsafe { Direct::from_raw_parts(window.base(), window.len()) },
+            callbacks,
+            page_table: Some(PageTable {
+                base: lut.as_ptr(),
+                shift: 3,
+            }),
+            dirty: None,
+        }),
+    )
+    .expect("shift 3 is enough for an 8-byte access");
+    let mut state = State::default();
+    state.r64[0] = 0x0102_0304_0506_0708;
+    jit.run(&CodeMem, 0x100, &mut state).expect("run");
+    assert_eq!(state.r64[1], 0x0102_0304_0506_0708);
+    assert_eq!((data.reads, data.writes), (0, 0));
+    let host = unsafe { std::slice::from_raw_parts(window.base(), 8) };
+    assert_eq!(host, &0x0102_0304_0506_0708u64.to_le_bytes());
+}
+
+#[test]
+fn fastmem_stores_track_dirty_generations_or_take_the_slow_path() {
+    let fixture = FastFixture::new(4, 0x10000);
+    // Starting at u64::MAX checks the wrapping bump that keeps 0 unused.
+    let mut generation = u64::MAX;
+    let mut pages = [0u64; 8];
+    let emit: EmitFn = |b: &mut FunctionBuilder, _s: &Slots, _h: &Hosts| {
+        let value = b.iconst(Type::I32, 0x1122_3344);
+        for address in [0x200u32, 0x2FFE, 0x8000, 0xC000] {
+            let at = b.iconst(Type::I32, address as u64);
+            b.store(4, at, value);
+        }
+        b.exit();
+    };
+    let mut jit = Jit::new(
+        make_frontend(&[(0x100, emit, true)]),
+        Config {
+            access: MemoryAccess::Fastmem,
+            ..Config::default()
+        },
+        DataMemory::Fastmem(Fastmem {
+            direct: unsafe { Direct::from_raw_parts(fixture.window.base(), fixture.window.len()) },
+            callbacks: fixture.callbacks,
+            page_table: Some(PageTable {
+                base: fixture.lut.as_ptr(),
+                shift: 14,
+            }),
+            dirty: Some(DirtyTracking {
+                generation: &mut generation,
+                pages: pages.as_mut_ptr(),
+                mem1_bytes: 0x4000,
+                mem2: Some((0x8000, 0x1000)),
+            }),
+        }),
+    )
+    .expect("fastmem jit");
+    let mut state = State::default();
+    jit.run(&CodeMem, 0x100, &mut state).expect("run");
+
+    // 0x200 is a plain MEM1 fast store; 0x8000 is the first MEM2 page.
+    // 0x2FFE crosses the 4 KiB page at 0x3000 and 0xC000 is outside the
+    // tracked spans, so both go through the write callback.
+    assert_eq!(generation, 2, "two fast stores bump the global generation");
+    assert_eq!(pages, [1, 0, 0, 0, 2, 0, 0, 0]);
+    assert_eq!((fixture.data.reads, fixture.data.writes), (0, 2));
+    assert_eq!(fixture.data.last_write, 0xC000);
+    let host = unsafe { std::slice::from_raw_parts(fixture.window.base(), 0xC004) };
+    assert_eq!(&host[0x200..0x204], &0x1122_3344u32.to_le_bytes());
+    assert_eq!(&host[0x8000..0x8004], &0x1122_3344u32.to_le_bytes());
+}
+
+/// Callbacks stand in for an ARM-style rotating read: the value encodes the
+/// address and size so the test can tell it apart from the direct window.
+unsafe extern "C" fn tagged_read(ctx: *mut u8, address: u64, size: u32) -> u64 {
+    let data = unsafe { &mut *(ctx as *mut FastData) };
+    data.reads += 1;
+    data.last_read = address;
+    (address << 8) | size as u64
+}
+
+fn emit_two_unaligned_reads(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    let at = b.iconst(Type::I32, 0x201);
+    let l4 = b.load(Type::I32, 4, at);
+    b.set_state(s.r[2], l4);
+    let l2 = b.load(Type::I32, 2, at);
+    b.set_state(s.r[3], l2);
+    b.exit();
+}
+
+#[test]
+fn fastmem_capability_keeps_rotating_frontends_on_callbacks() {
+    for rotates in [false, true] {
+        let fixture = FastFixture::new(1, 0x4000);
+        let callbacks = MemoryAccessCallbacks {
+            user_context: fixture.callbacks.user_context,
+            read: tagged_read,
+            write: fast_write,
+        };
+        let mut frontend = make_frontend(&[(0x100, emit_two_unaligned_reads as EmitFn, true)]);
+        frontend.rotates_loads = rotates;
+        let mut jit = Jit::new(
+            frontend,
+            Config {
+                access: MemoryAccess::Fastmem,
+                ..Config::default()
+            },
+            DataMemory::Fastmem(Fastmem {
+                direct: unsafe {
+                    Direct::from_raw_parts(fixture.window.base(), fixture.window.len())
+                },
+                callbacks,
+                page_table: Some(PageTable {
+                    base: fixture.lut.as_ptr(),
+                    shift: 14,
+                }),
+                dirty: None,
+            }),
+        )
+        .expect("fastmem jit");
+        let mut state = State::default();
+        jit.run(&CodeMem, 0x100, &mut state).expect("run");
+        if rotates {
+            assert_eq!(
+                (state.r[2], state.r[3], fixture.data.reads),
+                (0x20104, 0x102, 2),
+                "a rotating front end must take the callback path"
+            );
+        } else {
+            assert_eq!(
+                (state.r[2], state.r[3], fixture.data.reads),
+                (0, 0, 0),
+                "the default front end stays on the direct path"
+            );
+        }
+    }
 }

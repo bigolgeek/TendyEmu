@@ -508,8 +508,8 @@ impl<'a, F: Frontend> Jit<'a, F> {
     /// [`DataMemory::Fastmem`]. A fastmem description whose direct window
     /// covers the 32-bit guest address space gets the direct fast path (the
     /// page table, when given, routes non-RAM pages to the slow callbacks);
-    /// an empty direct window is served entirely through the callbacks, which
-    /// is behaviourally a fastmem miss on every access.
+    /// an empty direct window is served entirely through the callbacks,
+    /// which is behaviourally a fastmem miss on every access.
     pub fn new(frontend: F, config: Config, memory: DataMemory) -> Result<Jit<'a, F>, JitError> {
         // Fast memory accesses read and write host-order bytes; a guest that
         // declares big-endian memory gets the byte swap in the fast path. The
@@ -559,12 +559,40 @@ impl<'a, F: Frontend> Jit<'a, F> {
                                     "fastmem page table base is null",
                                 ));
                             }
-                            if table.shift == 0 || table.shift > 31 {
+                            if !(3..=31).contains(&table.shift) {
                                 return Err(JitError::InvalidConfig(
-                                    "fastmem page-table shift must be 1..=31",
+                                    "fastmem page-table shift must be 3..=31",
                                 ));
                             }
                             Some((table.base as usize as u64, table.shift))
+                        }
+                        None => None,
+                    };
+                    let dirty = match fastmem.dirty {
+                        Some(dirty) => {
+                            if page_table.is_none() {
+                                return Err(JitError::InvalidConfig(
+                                    "fastmem dirty tracking requires a page table",
+                                ));
+                            }
+                            if dirty.generation.is_null() || dirty.pages.is_null() {
+                                return Err(JitError::InvalidConfig(
+                                    "fastmem dirty tracking pointers are null",
+                                ));
+                            }
+                            if let Some((base, len)) = dirty.mem2 {
+                                if base.checked_add(len).is_none() {
+                                    return Err(JitError::InvalidConfig(
+                                        "fastmem MEM2 dirty range overflows",
+                                    ));
+                                }
+                            }
+                            Some(x64::DirtySpec {
+                                generation: dirty.generation as usize as u64,
+                                pages: dirty.pages as usize as u64,
+                                mem1_bytes: dirty.mem1_bytes,
+                                mem2: dirty.mem2,
+                            })
                         }
                         None => None,
                     };
@@ -576,6 +604,7 @@ impl<'a, F: Frontend> Jit<'a, F> {
                             direct: base,
                             page_table,
                             swap,
+                            dirty,
                         },
                     }
                 }
