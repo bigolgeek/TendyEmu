@@ -299,6 +299,7 @@ const GNW_KEYS: &[Spec] = &[
         ]),
         "auto",
     ),
+    spec("integer_scale", Kind::Bool, "true"),
     spec("keys_file", Kind::Text, ""),
     spec("gamepad", Kind::Bool, "true"),
     spec("state_slot", Kind::Int, "1"),
@@ -312,6 +313,7 @@ const VB_KEYS: &[Spec] = &[
         Kind::Choice(&["anaglyph", "side-by-side", "left", "right"]),
         "anaglyph",
     ),
+    spec("integer_scale", Kind::Bool, "true"),
     spec("keys_file", Kind::Text, ""),
     spec("gamepad", Kind::Bool, "true"),
     spec("state_slot", Kind::Int, "1"),
@@ -322,6 +324,7 @@ const VB_KEYS: &[Spec] = &[
 /// handheld shares.
 const PM_KEYS: &[Spec] = &[
     spec("bios", Kind::Text, ""),
+    spec("integer_scale", Kind::Bool, "true"),
     spec("keys_file", Kind::Text, ""),
     spec("gamepad", Kind::Bool, "true"),
     spec("state_slot", Kind::Int, "1"),
@@ -366,6 +369,7 @@ const DS_KEYS: &[Spec] = &[
     spec("channel_ch14", Kind::Bool, "true"),
     spec("channel_ch15", Kind::Bool, "true"),
     spec("channel_ch16", Kind::Bool, "true"),
+    spec("integer_scale", Kind::Bool, "true"),
     spec("keys_file", Kind::Text, ""),
     spec("gamepad", Kind::Bool, "true"),
     spec("state_slot", Kind::Int, "1"),
@@ -373,8 +377,13 @@ const DS_KEYS: &[Spec] = &[
 
 /// `[gc]`: the GameCube's settings (`06-gamecube.md` §11). `boot_menu` is the ask `§2`'s IPL row
 /// refuses without a file: on, the console boots the IPL the user dropped in `gc/ipl.bin`; off,
-/// the disc boots from its own executable.
-const GC_KEYS: &[Spec] = &[spec("boot_menu", Kind::Bool, "false")];
+/// the disc boots from its own executable. The shared picture and state rows write the same
+/// keys here as in every other section (`integer_scale`, `state_slot`).
+const GC_KEYS: &[Spec] = &[
+    spec("boot_menu", Kind::Bool, "false"),
+    spec("integer_scale", Kind::Bool, "true"),
+    spec("state_slot", Kind::Int, "1"),
+];
 
 /// The pass-through families of the nes mixer and CRT settings: numbers, names or pairs this layer
 /// does not interpret, kept as written for the nes rows (#26).
@@ -1178,6 +1187,38 @@ mod tests {
         assert_eq!(loaded.config.value(SystemKind::Gc, "scale"), Some("5"));
         assert_eq!(loaded.config.value(SystemKind::Gb, "scale"), Some("3"));
         assert!(to_text(&loaded.config).contains("[gc]\nscale = 5"));
+    }
+
+    #[test]
+    fn the_new_system_sections_keep_the_keys_the_shared_rows_write() {
+        // F6 sweep: Display > Integer scale writes `integer_scale` into the running system's
+        // section, and saving a state slot writes `state_slot` there. Every one of the new
+        // sections dropped those keys on the next load with an unknown-key notice.
+        let mut text = String::from("[app]\nscale = 3\n");
+        for section in ["gnw", "vb", "pm", "ds"] {
+            text.push_str(&format!("[{section}]\ninteger_scale = false\n"));
+        }
+        text.push_str("[gc]\ninteger_scale = false\nstate_slot = 3\n");
+        let loaded = parse(&text).unwrap();
+        assert!(loaded.notices.is_empty(), "{:?}", loaded.notices);
+        for system in [
+            SystemKind::GameAndWatch,
+            SystemKind::VirtualBoy,
+            SystemKind::PokemonMini,
+            SystemKind::Nds,
+            SystemKind::Gc,
+        ] {
+            assert_eq!(
+                loaded.config.value(system, "integer_scale"),
+                Some("false"),
+                "{system:?}"
+            );
+        }
+        assert_eq!(loaded.config.value(SystemKind::Gc, "state_slot"), Some("3"));
+        assert_eq!(
+            parse(&to_text(&loaded.config)).unwrap().config,
+            loaded.config
+        );
     }
 
     #[test]

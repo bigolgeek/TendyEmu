@@ -32,14 +32,13 @@ pub fn keys(system: SystemKind) -> &'static [&'static str] {
     match system {
         SystemKind::Gba | SystemKind::N64 => &KEYS,
         SystemKind::Snes => &KEYS_SNES,
-        SystemKind::Gb | SystemKind::Nes => &KEYS_INTEGER,
-        // A per-game override is a setting the app can store for the system; the systems
-        // introduced in TendyEmu have no settings schema yet (F6), so they offer none.
-        SystemKind::VirtualBoy
+        SystemKind::Gb
+        | SystemKind::Nes
+        | SystemKind::VirtualBoy
         | SystemKind::GameAndWatch
         | SystemKind::PokemonMini
         | SystemKind::Nds
-        | SystemKind::Gc => &[],
+        | SystemKind::Gc => &KEYS_INTEGER,
     }
 }
 
@@ -373,5 +372,24 @@ mod tests {
             }
         }
         assert_eq!(keys(SystemKind::Gba), &["scale", "fullscreen"]);
+    }
+
+    #[test]
+    fn the_new_systems_offer_the_picture_keys_their_sections_hold() {
+        // F6 sweep: each of the 0.4.0 sections now holds `integer_scale`, so a game of that
+        // system can override it like any other picture key.
+        for system in [
+            SystemKind::VirtualBoy,
+            SystemKind::GameAndWatch,
+            SystemKind::PokemonMini,
+            SystemKind::Nds,
+            SystemKind::Gc,
+        ] {
+            assert_eq!(
+                keys(system),
+                &["scale", "fullscreen", "integer_scale"],
+                "{system:?}"
+            );
+        }
     }
 }
