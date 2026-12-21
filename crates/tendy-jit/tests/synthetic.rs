@@ -2838,6 +2838,11 @@ fn emit_fast_mmio(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
     b.store(4, a0, v32);
     let l4 = b.load(Type::I32, 4, a0);
     b.set_state(s.r[2], l4);
+    // A second page-table miss, on another page (unmapped).
+    let a1 = b.iconst(Type::I32, 0x9000);
+    b.store(4, a1, v32);
+    let l4b = b.load(Type::I32, 4, a1);
+    b.set_state(s.r[3], l4b);
     b.exit();
 }
 
@@ -2879,135 +2884,163 @@ fn parse_fault_sites(mir: &str) -> Vec<(usize, usize, usize)> {
         .collect()
 }
 
-#[test]
-fn fastmem_page_table_routes_ram_direct_and_everything_else_slow() {
-    let window = Window::new();
-    // A 16 KiB page table that marks page 0 (EA 0x0000..0x3FFF) as RAM and
-    // every other page as a miss (MMIO or unmapped). The entry holds the
-    // reservation's host address, like a real mapping's page pointer.
-    let mut lut = vec![0usize; 1 << 18];
-    lut[0] = window.base() as usize;
-    let mut data = Box::new(FastData {
-        bytes: vec![0; 0x8000],
-        reads: 0,
-        writes: 0,
-        last_read: 0,
-        last_write: 0,
-    });
-    let context = (&mut *data) as *mut FastData as *mut u8;
-    let callbacks = MemoryAccessCallbacks {
-        user_context: context,
-        read: fast_read,
-        write: fast_write,
-    };
-    let memory = || {
-        DataMemory::Fastmem(Fastmem {
-            direct: unsafe { Direct::from_raw_parts(window.base(), window.len()) },
+/// A page-table fastmem JIT fixture: `ram_pages` leading 16 KiB pages are
+/// marked present in the LUT (pointer = reservation base + page offset), the
+/// rest are misses (MMIO or unmapped). Callbacks are the little-endian ones.
+struct FastFixture {
+    window: Window,
+    lut: Vec<usize>,
+    data: Box<FastData>,
+    callbacks: MemoryAccessCallbacks,
+}
+
+impl FastFixture {
+    fn new(ram_pages: usize, bytes: usize) -> Self {
+        let window = Window::new();
+        let mut lut = vec![0usize; 1 << 18];
+        for page in 0..ram_pages {
+            lut[page] = window.base() as usize + page * 0x4000;
+        }
+        let mut data = Box::new(FastData {
+            bytes: vec![0; bytes],
+            reads: 0,
+            writes: 0,
+            last_read: 0,
+            last_write: 0,
+        });
+        let context = (&mut *data) as *mut FastData as *mut u8;
+        let callbacks = MemoryAccessCallbacks {
+            user_context: context,
+            read: fast_read,
+            write: fast_write,
+        };
+        Self {
+            window,
+            lut,
+            data,
             callbacks,
+        }
+    }
+
+    fn memory(&self) -> DataMemory {
+        DataMemory::Fastmem(Fastmem {
+            direct: unsafe { Direct::from_raw_parts(self.window.base(), self.window.len()) },
+            callbacks: self.callbacks,
             page_table: Some(PageTable {
-                base: lut.as_ptr(),
+                base: self.lut.as_ptr(),
                 shift: 14,
             }),
         })
-    };
-    let config = || Config {
-        access: MemoryAccess::Fastmem,
-        ..Config::default()
-    };
+    }
 
-    // Plain RAM: the direct window is read and written, callbacks untouched.
-    let mut jit = Jit::new(
-        make_frontend(&[(0x100, emit_fast_ram as EmitFn, true)]),
-        config(),
-        memory(),
-    )
-    .expect("fastmem jit");
+    fn run(&self, emit: EmitFn, mut state: State) -> State {
+        let mut jit = Jit::new(
+            make_frontend(&[(0x100, emit, true)]),
+            Config {
+                access: MemoryAccess::Fastmem,
+                ..Config::default()
+            },
+            self.memory(),
+        )
+        .expect("fastmem jit");
+        jit.run(&CodeMem, 0x100, &mut state).expect("run");
+        state
+    }
+}
+
+#[test]
+fn fastmem_ram_accesses_use_the_direct_window() {
+    let fixture = FastFixture::new(1, 0x4000);
     let mut state = State::default();
     state.r[1] = 0x89AB_CDEF;
     state.r64[0] = 0x0102_0304_0506_0708;
-    jit.run(&CodeMem, 0x100, &mut state).expect("run");
+    let state = fixture.run(emit_fast_ram, state);
     assert_eq!(state.r[2], 0x89AB_CDEF);
     assert_eq!(state.r64[1], 0x0102_0304_0506_0708);
     assert_eq!(
-        (data.reads, data.writes),
+        (fixture.data.reads, fixture.data.writes),
         (0, 0),
         "fast path called a callback"
     );
-    let host = unsafe { std::slice::from_raw_parts(window.base(), 0x4000) };
+    let host = unsafe { std::slice::from_raw_parts(fixture.window.base(), 0x4000) };
     assert_eq!(&host[0x200..0x204], &0x89AB_CDEFu32.to_le_bytes());
     assert_eq!(
         &host[0x3FF8..0x4000],
         &0x0102_0304_0506_0708u64.to_le_bytes()
     );
+}
 
-    // Zero page-table entry (MMIO): both the store and the load go slow, and
-    // the direct window is not touched.
-    let mut jit = Jit::new(
-        make_frontend(&[(0x100, emit_fast_mmio as EmitFn, true)]),
-        config(),
-        memory(),
-    )
-    .expect("jit");
+#[test]
+fn fastmem_mmio_and_unmapped_pages_use_callbacks() {
+    let fixture = FastFixture::new(1, 0x8000);
     let mut state = State::default();
     state.r[1] = 0x1122_3344;
-    jit.run(&CodeMem, 0x100, &mut state).expect("run");
+    let state = fixture.run(emit_fast_mmio, state);
     assert_eq!(state.r[2], 0x1122_3344);
-    assert_eq!((data.reads, data.writes), (1, 1));
-    assert_eq!(data.last_write, 0x4000);
-    assert_eq!(data.last_read, 0x4000);
-    assert_eq!(&data.bytes[0x4000..0x4004], &0x1122_3344u32.to_le_bytes());
-    let host = unsafe { std::slice::from_raw_parts(window.base(), 0x4000) };
+    assert_eq!(state.r[3], 0, "unmapped read must come from the callbacks");
     assert_eq!(
-        &host[0x200..0x204],
-        &0x89AB_CDEFu32.to_le_bytes(),
-        "MMIO store reached the direct window"
+        (fixture.data.reads, fixture.data.writes),
+        (2, 2),
+        "a zero LUT entry must use the slow callback path"
     );
+    assert_eq!(fixture.data.last_write, 0x9000);
+    assert_eq!(fixture.data.last_read, 0x9000);
+    assert_eq!(
+        &fixture.data.bytes[0x4000..0x4004],
+        &0x1122_3344u32.to_le_bytes()
+    );
+    let host = unsafe { std::slice::from_raw_parts(fixture.window.base(), 0x10000) };
     assert!(
-        host[0x400..0x3FF8].iter().all(|&b| b == 0),
-        "MMIO store reached the direct window"
+        host[..0x10000].iter().all(|&b| b == 0),
+        "MMIO/unmapped access reached the direct window"
     );
+}
 
-    // Present page, but a 4-byte access at 0x3FFE straddles into page 1.
-    let mut jit = Jit::new(
-        make_frontend(&[(0x100, emit_fast_straddle as EmitFn, true)]),
-        config(),
-        memory(),
-    )
-    .expect("jit");
+#[test]
+fn fastmem_page_straddle_uses_slow_path_even_when_both_pages_are_ram() {
+    // Both pages are present and the reservation covers both, so only the
+    // straddle check can send this access to the callbacks.
+    let fixture = FastFixture::new(2, 0x8000);
     let mut state = State::default();
     state.r[1] = 0xA1B2_C3D4;
-    jit.run(&CodeMem, 0x100, &mut state).expect("run");
+    let state = fixture.run(emit_fast_straddle, state);
     assert_eq!(state.r[2], 0xA1B2_C3D4);
-    assert_eq!((data.reads, data.writes), (2, 2));
-    assert_eq!(data.last_write, 0x3FFE);
-    assert_eq!(data.last_read, 0x3FFE);
-    assert_eq!(&data.bytes[0x3FFE..0x4002], &0xA1B2_C3D4u32.to_le_bytes());
-    let host = unsafe { std::slice::from_raw_parts(window.base(), 0x4000) };
     assert_eq!(
-        &host[0x3FF8..0x4000],
-        &0x0102_0304_0506_0708u64.to_le_bytes(),
-        "straddling store reached the direct window"
+        (fixture.data.reads, fixture.data.writes),
+        (1, 1),
+        "a page-straddling access did not use the slow path"
     );
+    assert_eq!(fixture.data.last_write, 0x3FFE);
+    assert_eq!(fixture.data.last_read, 0x3FFE);
+    assert_eq!(
+        &fixture.data.bytes[0x3FFE..0x4002],
+        &0xA1B2_C3D4u32.to_le_bytes()
+    );
+    let host = unsafe { std::slice::from_raw_parts(fixture.window.base(), 0x8000) };
     assert!(
-        host[0x400..0x3FF8].iter().all(|&b| b == 0),
+        host[..0x8000].iter().all(|&b| b == 0),
         "straddling store reached the direct window"
     );
+}
 
-    // The top of the 32-bit guest space: the effective address is
-    // zero-extended (not sign-extended) and the access straddles its page.
-    let mut jit = Jit::new(
-        make_frontend(&[(0x100, emit_fast_wrap as EmitFn, true)]),
-        config(),
-        memory(),
-    )
-    .expect("jit");
+#[test]
+fn fastmem_ram_end_straddle_zero_extends_the_effective_address() {
+    let mut fixture = FastFixture::new(1, 0x8000);
+    // Present the final page of the 32-bit guest address space, so only the
+    // straddle check can send this access to the slow path.
+    let last = (0xFFFF_FFFCu32 >> 14) as usize;
+    fixture.lut[last] = fixture.window.base() as usize + 0xFFFF_C000;
     let mut state = State::default();
     state.r[1] = 0x5566_7788;
-    jit.run(&CodeMem, 0x100, &mut state).expect("run");
+    let state = fixture.run(emit_fast_wrap, state);
     assert_eq!(state.r64[1], 0);
-    assert_eq!((data.reads, data.writes), (3, 3));
-    assert_eq!(data.last_write, 0xFFFF_FFFC);
-    assert_eq!(data.last_read, 0xFFFF_FFFC);
+    assert_eq!(
+        (fixture.data.reads, fixture.data.writes),
+        (1, 1),
+        "an access straddling the end of the 32-bit space did not use the slow path"
+    );
+    assert_eq!(fixture.data.last_write, 0xFFFF_FFFC);
+    assert_eq!(fixture.data.last_read, 0xFFFF_FFFC);
 }
 
 #[test]
@@ -3176,7 +3209,11 @@ unsafe extern "C" fn fast_write_be(ctx: *mut u8, address: u64, size: u32, value:
     let data = unsafe { &mut *(ctx as *mut FastData) };
     data.writes += 1;
     data.last_write = address;
-    let value = value & ((1u64 << (8 * size)) - 1);
+    let value = if size >= 8 {
+        value
+    } else {
+        value & ((1u64 << (8 * size)) - 1)
+    };
     for i in 0..size as usize {
         if let Some(byte) = data.bytes.get_mut(address as usize + i) {
             *byte = (value >> (8 * (size as usize - 1 - i))) as u8;
@@ -3193,15 +3230,15 @@ fn emit_fast_endian(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
     b.store(4, a0, v32);
     let l4 = b.load(Type::I32, 4, a0);
     b.set_state(s.r[2], l4);
-    let a1 = b.iconst(Type::I32, 0x203);
+    let a1 = b.iconst(Type::I32, 0x210);
     b.store(8, a1, v64);
     let l8 = b.load(Type::I64, 8, a1);
     b.set_state(s.r64[1], l8);
-    let a2 = b.iconst(Type::I32, 0x213);
+    let a2 = b.iconst(Type::I32, 0x21B);
     b.store(2, a2, v32);
     let l2 = b.load(Type::I32, 2, a2);
     b.set_state(s.r[3], l2);
-    let a3 = b.iconst(Type::I32, 0x217);
+    let a3 = b.iconst(Type::I32, 0x21F);
     b.store(1, a3, v32);
     let l1 = b.load(Type::I32, 1, a3);
     b.set_state(s.i[0], l1);
@@ -3309,11 +3346,121 @@ fn fastmem_big_endian_guest_swaps_byte_order_and_agrees_with_callbacks() {
     // addresses, exactly as the callbacks model would.
     let host = unsafe { std::slice::from_raw_parts(window.base(), 0x4000) };
     assert_eq!(&host[0x202..0x206], &[0x11, 0x22, 0x33, 0x44]);
-    assert_eq!(&host[0x203..0x20B], &[1, 2, 3, 4, 5, 6, 7, 8]);
-    assert_eq!(&host[0x213..0x215], &[0x33, 0x44]);
-    assert_eq!(host[0x217], 0x44);
+    assert_eq!(&host[0x210..0x218], &[1, 2, 3, 4, 5, 6, 7, 8]);
+    assert_eq!(&host[0x21B..0x21D], &[0x33, 0x44]);
+    assert_eq!(host[0x21F], 0x44);
+    let written = |at: usize| matches!(at, 0x202..=0x205 | 0x210..=0x217 | 0x21B..=0x21C | 0x21F);
     assert!(
-        host[0x218..0x3FF8].iter().all(|&b| b == 0),
+        host[..0x3FF8]
+            .iter()
+            .enumerate()
+            .all(|(at, &byte)| written(at) || byte == 0),
+        "fast writes reached outside the accessed addresses"
+    );
+}
+
+#[test]
+fn fastmem_little_endian_unaligned_accesses_agree_with_callbacks() {
+    let window = Window::new();
+    let mut lut = vec![0usize; 1 << 18];
+    lut[0] = window.base() as usize;
+    let mut data = Box::new(FastData {
+        bytes: vec![0; 0x8000],
+        reads: 0,
+        writes: 0,
+        last_read: 0,
+        last_write: 0,
+    });
+    let context = (&mut *data) as *mut FastData as *mut u8;
+    let callbacks = MemoryAccessCallbacks {
+        user_context: context,
+        read: fast_read,
+        write: fast_write,
+    };
+    let little = || {
+        let mut frontend = make_frontend(&[(0x100, emit_fast_endian as EmitFn, true)]);
+        frontend.guest.memory = Some(GuestMemory {
+            endian: Endian::Little,
+            address_bits: 32,
+        });
+        frontend
+    };
+    let initial = || {
+        let mut state = State::default();
+        state.r[1] = 0x1122_3344;
+        state.r64[0] = 0x0102_0304_0506_0708;
+        state
+    };
+
+    // Reference: every access through little-endian callbacks.
+    let mut callbacks_jit = Jit::new(
+        little(),
+        Config {
+            access: MemoryAccess::Callbacks,
+            ..Config::default()
+        },
+        DataMemory::Callbacks(callbacks),
+    )
+    .expect("callbacks jit");
+    let mut reference = initial();
+    callbacks_jit
+        .run(&CodeMem, 0x100, &mut reference)
+        .expect("run");
+    assert_eq!((data.reads, data.writes), (5, 5));
+    let slow_bytes = data.bytes[0x3FFE..0x4002].to_vec();
+    assert_eq!(slow_bytes, [0x44, 0x33, 0x22, 0x11], "callback guest bytes");
+
+    // Fastmem: page 0 is RAM, page 1 is a miss, so only the straddle is slow.
+    data.reads = 0;
+    data.writes = 0;
+    data.last_read = 0;
+    data.last_write = 0;
+    let mut fastmem_jit = Jit::new(
+        little(),
+        Config {
+            access: MemoryAccess::Fastmem,
+            ..Config::default()
+        },
+        DataMemory::Fastmem(Fastmem {
+            direct: unsafe { Direct::from_raw_parts(window.base(), window.len()) },
+            callbacks,
+            page_table: Some(PageTable {
+                base: lut.as_ptr(),
+                shift: 14,
+            }),
+        }),
+    )
+    .expect("fastmem jit");
+    let mut fast = initial();
+    fastmem_jit.run(&CodeMem, 0x100, &mut fast).expect("run");
+
+    assert_eq!(fast.r[2], 0x1122_3344);
+    assert_eq!(fast.r64[1], 0x0102_0304_0506_0708);
+    assert_eq!(fast.r[3], 0x0000_3344);
+    assert_eq!(fast.i[0], 0x44);
+    assert_eq!(fast.i[1], 0x1122_3344);
+    assert_eq!(fast.r[2], reference.r[2]);
+    assert_eq!(fast.r64[1], reference.r64[1]);
+    assert_eq!(fast.r[3], reference.r[3]);
+    assert_eq!(fast.i[0], reference.i[0]);
+    assert_eq!(fast.i[1], reference.i[1]);
+
+    assert_eq!((data.reads, data.writes), (1, 1));
+    assert_eq!(data.last_write, 0x3FFE);
+    assert_eq!(data.last_read, 0x3FFE);
+    assert_eq!(&data.bytes[0x3FFE..0x4002], &slow_bytes[..]);
+
+    let host = unsafe { std::slice::from_raw_parts(window.base(), 0x4000) };
+    assert_eq!(&host[0x202..0x206], &0x1122_3344u32.to_le_bytes());
+    assert_eq!(&host[0x210..0x218], &0x0102_0304_0506_0708u64.to_le_bytes());
+    assert_eq!(&host[0x21B..0x21D], &[0x44, 0x33]);
+    assert_eq!(host[0x21F], 0x44);
+    let written = |at: usize| matches!(at, 0x202..=0x205 | 0x210..=0x217 | 0x21B..=0x21C | 0x21F);
+    assert!(
+        host[..0x3FF8]
+            .iter()
+            .enumerate()
+            .all(|(at, &byte)| written(at) || byte == 0),
         "fast writes reached outside the accessed addresses"
     );
 }

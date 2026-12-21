@@ -931,15 +931,15 @@ fn build_loop_case(seed: u64) -> Program {
 
 // ---- Phase 2: memory edges, self-modifying code and reservations -------------------------
 
-/// The memory-phase prologue: values in r0..r19, access pointers in r20..r28 (scratch start,
+/// The memory-phase prologue: values in r0..r17, access pointers in r20..r30 (scratch start,
 /// scratch end, scratch middle, MEM1 tail start, tail end, first unmapped page, two unmapped
-/// aliases, last 16 bytes of MEM2), the data pointer in r29, the zero offset register in r30 (so
-/// `dcbz`/`dcbf` address exactly the base, never an arbitrary random address) and the dump
-/// pointer in r31.
-const MEM_VALUE_REGS: u32 = 20;
+/// aliases, last 16 bytes of MEM2, two hardware-register holes in the 0xCC00_0000 MMIO space),
+/// the data pointer in r19, the zero offset register in r18 (so `dcbz`/`dcbf` address exactly
+/// the base, never an arbitrary random address) and the dump pointer in r31.
+const MEM_VALUE_REGS: u32 = 18;
 /// First byte past MEM1 (24 MiB at 0x8000_0000..0x8180_0000): unmapped physical memory.
 const MEM1_TOP: u32 = 0x8180_0000;
-const MEM_BASES: [u32; 9] = [
+const MEM_BASES: [u32; 11] = [
     SCRATCH,
     SCRATCH + SCRATCH_LEN - 4,
     SCRATCH + 0x800,
@@ -949,29 +949,32 @@ const MEM_BASES: [u32; 9] = [
     0x0200_0000,          // unmapped in the middle of the physical map
     0x7FFF_FFFC,          // EA & 0x3FFF_FFFF = 0x3FFF_FFFC: unmapped
     0x93FF_FFF0,          // last 16 bytes of MEM2 on Wii; unmapped on GameCube
+    0xCC00_1800,          // MMIO: a gap in the device map, backed by the plain hwr array
+    0xCC00_7100,          // MMIO: gap between AI and the GX FIFO, backed by hwr
 ];
 
 fn mem_prologue(text: &mut Vec<u32>, rng: &mut Rng) {
     load_const(text, DUMP_PTR, DUMP);
+    load_const(text, 1, 0x2000);
+    text.push(mtmsr(1));
+    load_const(text, 19, synth::DATA_VADDR);
+    for fpr in 0..32 {
+        text.push(lfd(fpr, 19, (fpr * 8) as u16));
+    }
+    text.push(addi(18, 0, 0)); // r18 = 0: the dcbz/dcbf offset register
     for (index, value) in MEM_BASES.into_iter().enumerate() {
         load_const(text, 20 + index as u32, value);
     }
-    load_const(text, 1, 0x2000);
-    text.push(mtmsr(1));
-    load_const(text, 29, synth::DATA_VADDR);
-    for fpr in 0..32 {
-        text.push(lfd(fpr, 29, (fpr * 8) as u16));
-    }
-    text.push(addi(30, 0, 0)); // r30 = 0: the dcbz/dcbf offset register
     for reg in 0..MEM_VALUE_REGS {
         load_const(text, reg, rng.next() as u32);
     }
 }
 
-/// One memory-phase instruction: misaligned, page-crossing, in-RAM-at-the-edge and unmapped
-/// accesses, plus `dcbz`/`dcbf`. Offsets are chosen so the base decides which case is exercised.
+/// One memory-phase instruction: misaligned, page-crossing, in-RAM-at-the-edge, unmapped and
+/// MMIO (`0xCC00_xxxx`) accesses, plus `dcbz`/`dcbf`. Offsets are chosen so the base decides which case is exercised.
 /// No access is re-rolled: partial accesses crossing the end of MEM1 (or of the MEM2 range on a
-/// Wii) are kept so the lane-splitting bus path and the JIT fastmem fault path both get exercised.
+/// Wii) are kept so the lane-splitting bus path and the JIT fastmem slow path both get exercised,
+/// and the MMIO bases keep the page-table gate (zero LUT entry -> slow callback) under fuzz.
 fn mem_body_instruction(rng: &mut Rng) -> u32 {
     let rt = rng.below(MEM_VALUE_REGS);
     let base = 20 + rng.below(MEM_BASES.len() as u32);
@@ -990,8 +993,8 @@ fn mem_body_instruction(rng: &mut Rng) -> u32 {
         65..=72 => stfs(fpr(rng), base, disp),
         73..=82 => lfd(fpr(rng), base, disp),
         83..=90 => stfd(fpr(rng), base, disp),
-        91..=95 => x_form(31, 0, base, 30, 1014, false), // dcbz (EA = base: r30 is 0)
-        _ => x_form(31, 0, base, 30, 86, false),         // dcbf (EA = base: r30 is 0)
+        91..=95 => x_form(31, 0, base, 18, 1014, false), // dcbz (EA = base: r18 is 0)
+        _ => x_form(31, 0, base, 18, 86, false),         // dcbf (EA = base: r18 is 0)
     }
 }
 
@@ -1508,8 +1511,9 @@ fn interpreter_and_recompiler_agree_on_ram_end_straddles() {
     );
 }
 
-/// Hand-built straddle program: every base is loaded by `mem_prologue`; r20..r28 are the
-/// MEM_BASES pointers, so r24 = 0x817F_FFF0, r25 = 0x8180_0000 and r28 = 0x93FF_FFF0.
+/// Hand-built straddle program: every base is loaded by `mem_prologue`; r20..r30 are the
+/// MEM_BASES pointers, so r24 = 0x817F_FFF0, r25 = 0x8180_0000, r28 = 0x93FF_FFF0,
+/// r29 = 0xCC00_1800 and r30 = 0xCC00_7100.
 fn mem_straddle_program() -> Program {
     let mut rng = Rng::new(0x5EED_1234);
     let data: Vec<u32> = (0..64).map(|_| rng.next() as u32).collect();
@@ -1521,9 +1525,9 @@ fn mem_straddle_program() -> Program {
     load_const(&mut text, 9, 0x0000_1234);
     // dcbz aligns EA down to 32 bytes: the last line of MEM1, the first byte past MEM1 and
     // the MEM2 end on a GameCube (unmapped) must all be no-ops or contained clears.
-    text.push(x_form(31, 0, 24, 30, 1014, false)); // dcbz 0(r24) -> 0x817F_FFE0..0x8180_0000
-    text.push(x_form(31, 0, 25, 30, 1014, false)); // dcbz 0(r25) -> 0x8180_0000 unmapped
-    text.push(x_form(31, 0, 28, 30, 1014, false)); // dcbz 0(r28) -> MEM2 range unmapped on GC
+    text.push(x_form(31, 0, 24, 18, 1014, false)); // dcbz 0(r24) -> 0x817F_FFE0..0x8180_0000
+    text.push(x_form(31, 0, 25, 18, 1014, false)); // dcbz 0(r25) -> 0x8180_0000 unmapped
+    text.push(x_form(31, 0, 28, 18, 1014, false)); // dcbz 0(r28) -> MEM2 range unmapped on GC
     text.push(stb(7, 24, 15)); // 0x817F_FFFF: one byte in RAM
     // Big-endian sth at 0x817F_FFFF: 0x12 lands at 0x817F_FFFF, 0x34 (out of range) is dropped.
     text.push(sth(9, 24, 15));
@@ -1548,6 +1552,30 @@ fn mem_straddle_program() -> Program {
     }
 }
 
+#[test]
+fn fastmem_is_live_on_the_jit() {
+    let program = smc_program(env_seed(), 3);
+    let machine = program.machine(Cpu::Jit, &|_| {});
+    let mmio = &machine.core.emu.mmio;
+    assert_ne!(
+        mmio.fastmem_lut_ptr, 0,
+        "fastmem LUT pointer is not installed"
+    );
+    assert_eq!(mmio.fastmem_lut_ptr, mmio.fastmem_lut.as_ptr() as usize);
+    // Every RAM alias resolves to a non-zero host entry pointing at the
+    // reservation backing; page 1 of the cached alias carries its offset.
+    for alias in [0u32, 0x8000_0000, 0xC000_0000] {
+        let page = (alias as usize) >> 14;
+        assert_ne!(mmio.fastmem_lut[page], 0, "alias {alias:#x} is a miss");
+        assert_eq!(
+            mmio.fastmem_lut[page], mmio.ram_ptr,
+            "alias {alias:#x} does not map to the RAM backing"
+        );
+    }
+    let second = (0x8000_4000usize) >> 14;
+    assert_eq!(mmio.fastmem_lut[second], mmio.ram_ptr + 0x4000);
+}
+
 /// Phase 2: self-modifying code with the icbi/isync sequence when the patched block was compiled
 /// and executed before the patch (variant 3): block P at 0x60 runs on pass 1, patch block Q at
 /// 0x80 overwrites its first word and flushes line 0x60, and the backward branch re-enters P.
@@ -1558,6 +1586,38 @@ fn interpreter_and_recompiler_agree_on_self_modifying_code() {
     let seed = env_seed();
     run_smc(seed, 3, "compiled block");
     println!("gc-fuzz smc: already-compiled block patch, seed {seed}: ok");
+}
+
+/// A JIT store into a compiled block's code page must still invalidate that
+/// block: pass 1 runs block P, block Q stores over P's first word in the
+/// protected code page (the fastmem store faults and the redirect runs the
+/// slow callback, which queues invalidation), icbi/isync flushes the line, and
+/// pass 2 re-enters P. If P were kept, pass 2 would run the stale word.
+#[test]
+fn a_jit_store_into_a_compiled_block_invalidates_it() {
+    let seed = env_seed();
+    let program = smc_program(seed, 3);
+    let mut jit = program.machine(Cpu::Jit, &|_| {});
+    jit.run_frame();
+    assert_eq!(jit.core.emu.gekko.pc, program.sentinel);
+    let (r5, r6) = expected_smc(seed, 3);
+    assert_eq!(
+        (jit.core.emu.gekko.gprs[5], jit.core.emu.gekko.gprs[6]),
+        (r5, r6),
+        "smc seed {seed}: the recompiler kept the stale compiled block"
+    );
+    let blocks = jit
+        .core
+        .emu
+        .jit
+        .as_ref()
+        .expect("gekko jit")
+        .cached_blocks();
+    assert!(
+        blocks.iter().any(|block| block.pc == synth::ENTRY + 0x60),
+        "smc seed {seed}: block P was not recompiled after the store"
+    );
+    println!("gc-fuzz smc: store invalidates compiled block, seed {seed}: ok");
 }
 
 /// Known divergence: the recompiler keeps executing stale words after the
