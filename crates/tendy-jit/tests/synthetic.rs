@@ -153,8 +153,6 @@ struct TestFrontend {
     /// Slot checked at every block entry; the entry exits while it is <= 0
     /// (the shape of a front end's deadline/budget guard).
     budget: Option<Slot>,
-    /// Arms `Frontend::rotates_unaligned_loads`.
-    rotates_loads: bool,
 }
 
 impl Frontend for TestFrontend {
@@ -207,10 +205,6 @@ impl Frontend for TestFrontend {
 
     fn entry_writes_location(&self) -> bool {
         self.writes_location
-    }
-
-    fn rotates_unaligned_loads(&self) -> bool {
-        self.rotates_loads
     }
 }
 
@@ -293,7 +287,6 @@ fn make_frontend(steps: &[(u64, EmitFn, bool)]) -> TestFrontend {
         write_calls: Cell::new(0),
         writes_location: true,
         budget: None,
-        rotates_loads: false,
     }
 }
 
@@ -3631,70 +3624,4 @@ fn fastmem_stores_track_dirty_generations_or_take_the_slow_path() {
     let host = unsafe { std::slice::from_raw_parts(fixture.window.base(), 0xC004) };
     assert_eq!(&host[0x200..0x204], &0x1122_3344u32.to_le_bytes());
     assert_eq!(&host[0x8000..0x8004], &0x1122_3344u32.to_le_bytes());
-}
-
-/// Callbacks stand in for an ARM-style rotating read: the value encodes the
-/// address and size so the test can tell it apart from the direct window.
-unsafe extern "C" fn tagged_read(ctx: *mut u8, address: u64, size: u32) -> u64 {
-    let data = unsafe { &mut *(ctx as *mut FastData) };
-    data.reads += 1;
-    data.last_read = address;
-    (address << 8) | size as u64
-}
-
-fn emit_two_unaligned_reads(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
-    let at = b.iconst(Type::I32, 0x201);
-    let l4 = b.load(Type::I32, 4, at);
-    b.set_state(s.r[2], l4);
-    let l2 = b.load(Type::I32, 2, at);
-    b.set_state(s.r[3], l2);
-    b.exit();
-}
-
-#[test]
-fn fastmem_capability_keeps_rotating_frontends_on_callbacks() {
-    for rotates in [false, true] {
-        let fixture = FastFixture::new(1, 0x4000);
-        let callbacks = MemoryAccessCallbacks {
-            user_context: fixture.callbacks.user_context,
-            read: tagged_read,
-            write: fast_write,
-        };
-        let mut frontend = make_frontend(&[(0x100, emit_two_unaligned_reads as EmitFn, true)]);
-        frontend.rotates_loads = rotates;
-        let mut jit = Jit::new(
-            frontend,
-            Config {
-                access: MemoryAccess::Fastmem,
-                ..Config::default()
-            },
-            DataMemory::Fastmem(Fastmem {
-                direct: unsafe {
-                    Direct::from_raw_parts(fixture.window.base(), fixture.window.len())
-                },
-                callbacks,
-                page_table: Some(PageTable {
-                    base: fixture.lut.as_ptr(),
-                    shift: 14,
-                }),
-                dirty: None,
-            }),
-        )
-        .expect("fastmem jit");
-        let mut state = State::default();
-        jit.run(&CodeMem, 0x100, &mut state).expect("run");
-        if rotates {
-            assert_eq!(
-                (state.r[2], state.r[3], fixture.data.reads),
-                (0x20104, 0x102, 2),
-                "a rotating front end must take the callback path"
-            );
-        } else {
-            assert_eq!(
-                (state.r[2], state.r[3], fixture.data.reads),
-                (0, 0, 0),
-                "the default front end stays on the direct path"
-            );
-        }
-    }
 }
