@@ -285,9 +285,11 @@ fn press_row(app: &mut App, label: &str) {
     app.menu_mut().close();
 }
 
-/// The lid is input-like: no save state carries it, so what survives a load is the app's own lid,
-/// handed to the core again on the next frame (`nds::on_frame`). What the core reports is read
-/// back through a synthetic ARM7 that copies `EXTKEYIN` and `IF` into main RAM.
+/// The lid is input-like: no save state carries it. A load therefore leaves the core's lid where
+/// the app's is (it is the app that feeds it, at once and again every frame through
+/// `nds::on_frame`), so the lid the game reads is the app's lid — never the one the state was saved
+/// with. What the core reports is read back through a synthetic ARM7 that copies `EXTKEYIN` and
+/// `IF` into main RAM.
 #[test]
 fn the_apps_lid_survives_a_state_load_by_reapply() {
     let scratch = Scratch::new("state");
@@ -335,8 +337,8 @@ fn the_apps_lid_survives_a_state_load_by_reapply() {
         "the state saved before the lid opened had no hinge request"
     );
 
-    // Close the lid, then load the same state again: the core's loaded lid is open, the app's is
-    // closed, and the frame's reapply closes the hinge bit with no request.
+    // Close the lid, then load the same state again: the load leaves the core's lid as the app's
+    // (closed), the frame's reapply keeps it there, and closing raised no hinge request.
     press_row(&mut app, "Close lid");
     ticks(&mut app, 3);
     assert_eq!(arm7_saw(&app).0, 0x00FF, "closed again");
