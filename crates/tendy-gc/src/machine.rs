@@ -3778,6 +3778,118 @@ mod streamed {
         );
     }
 
+    /// The SPEC §12 synthetic measurement: a 16 MiB disc whose 12-instruction DOL is four setup
+    /// instructions then the 8-instruction loop `add, xor, stw, lwz, add, addi, cmpwi, bne`,
+    /// which runs for a whole 8.1M-cycle NTSC frame. Three warmup frames, then
+    /// `TENDY_GC_BENCH_FRAMES` (default 13) timed frames, per backend and per run
+    /// (`TENDY_GC_BENCH_RUNS`, default 3): ms/frame p50 and p99, and with `gc-jit` the guest
+    /// instructions and block entries per frame. Every run's picture checksum must match.
+    #[test]
+    #[ignore = "bench; run in release with --ignored --nocapture"]
+    fn synthetic_loop_bench() {
+        use std::time::Instant;
+
+        let d_form =
+            |op: u32, rt: u32, ra: u32, imm: u16| op << 26 | rt << 21 | ra << 16 | u32::from(imm);
+        let add =
+            |rd: u32, ra: u32, rb: u32| 31u32 << 26 | rd << 21 | ra << 16 | rb << 11 | 266 << 1;
+        let xor =
+            |ra: u32, rs: u32, rb: u32| 31u32 << 26 | rs << 21 | ra << 16 | rb << 11 | 316 << 1;
+        let bne = |bd: i32| 16u32 << 26 | 4 << 21 | 2 << 16 | (bd as u32 & 0xFFFC);
+
+        // Setup (4 instructions), then the loop body (8 instructions) at index 4.
+        let text = [
+            d_form(14, 7, 0, 1),      // addi r7, r0, 1: the addend
+            d_form(15, 4, 0, 0x8000), // lis  r4, 0x8000
+            d_form(24, 4, 4, 0x2000), // ori  r4, r4, 0x2000: scratch pointer
+            d_form(14, 5, 0, 1),      // addi r5, r0, 1: the counter
+            add(6, 6, 7),             // add  r6, r6, r7
+            xor(8, 8, 6),             // xor  r8, r8, r6
+            d_form(36, 8, 4, 0),      // stw  r8, 0(r4)
+            d_form(32, 9, 4, 0),      // lwz  r9, 0(r4)
+            add(10, 10, 9),           // add  r10, r10, r9
+            d_form(14, 5, 5, 1),      // addi r5, r5, 1
+            d_form(11, 0, 5, 0),      // cmpwi r5, 0
+            bne(-28),                 // bne  loop (back to index 4)
+        ];
+        let mut disc = synth::build_disc(&synth::build_dol(&text, &[]));
+        disc.resize(16 * 1024 * 1024, 0);
+
+        let frames: usize = std::env::var("TENDY_GC_BENCH_FRAMES")
+            .ok()
+            .and_then(|count| count.parse().ok())
+            .unwrap_or(13);
+        let runs: usize = std::env::var("TENDY_GC_BENCH_RUNS")
+            .ok()
+            .and_then(|count| count.parse().ok())
+            .unwrap_or(3);
+        #[cfg(feature = "gc-jit")]
+        let variants = [("interp", Cpu::Interpreter), ("jit", Cpu::Jit)];
+        #[cfg(not(feature = "gc-jit"))]
+        let variants = [("interp", Cpu::Interpreter)];
+
+        let mut reference = None;
+        for &(name, cpu) in &variants {
+            for run in 1..=runs {
+                let mut machine =
+                    GcMachine::with_cpu(disc.clone(), cpu).expect("the bench disc boots");
+                for _ in 0..3 {
+                    machine.run_frame();
+                }
+                let (instructions, blocks) = self::jit_counts(&machine);
+                let mut times = Vec::with_capacity(frames);
+                let mut first = 0.0;
+                for _ in 0..frames {
+                    let started = Instant::now();
+                    machine.run_frame();
+                    let elapsed = started.elapsed().as_secs_f64() * 1e3;
+                    if times.is_empty() {
+                        first = elapsed;
+                    }
+                    times.push(elapsed);
+                }
+                let (instructions, blocks) = {
+                    let (now_i, now_b) = self::jit_counts(&machine);
+                    (
+                        now_i.saturating_sub(instructions) as f64 / frames as f64,
+                        now_b.saturating_sub(blocks) as f64 / frames as f64,
+                    )
+                };
+                let mut sorted = times.clone();
+                sorted.sort_by(f64::total_cmp);
+                let at = |part: usize| sorted[(sorted.len() - 1) * part / 100];
+                let checksum = machine.frame_checksum();
+                match reference {
+                    None => reference = Some(checksum),
+                    Some(expected) => assert_eq!(
+                        checksum, expected,
+                        "{name} run {run}: picture checksum differs across runs"
+                    ),
+                }
+                println!(
+                    "synthetic loop bench {name:6} run {run}: p50 {:.2} ms/frame, p99 {:.2} ms/frame, \
+                     first {:.1} ms, instructions/frame {:.0}, blocks/frame {:.0}, checksum {checksum:#018x}",
+                    at(50),
+                    at(99),
+                    first,
+                    instructions,
+                    blocks
+                );
+            }
+        }
+    }
+
+    /// Guest instructions and block entries the recompiler has retired so far; zeros without
+    /// `gc-jit` or before the first compiled block.
+    fn jit_counts(machine: &GcMachine) -> (u64, u64) {
+        #[cfg(feature = "gc-jit")]
+        if let Some(jit) = machine.core.emu.jit.as_deref() {
+            return (jit.executed_instructions(), jit.blocks_executed());
+        }
+        let _ = machine;
+        (0, 0)
+    }
+
     /// `06-gamecube.md` §9's gate on a retail disc's later frames, and §7's ratio on a real disc.
     ///
     /// Ignored, because it needs a disc the licence forbids committing: the path comes from
