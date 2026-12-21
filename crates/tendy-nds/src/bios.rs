@@ -232,7 +232,9 @@ pub fn call(bus: &mut Bus, cpu: &mut Cpu, comment: u32) -> u32 {
             20
         }
         // `Sleep` is ARM7 only. `shortcut:` GBATEK has "no info" on it; it halts like `Halt` here,
-        // and does not stop the ARM9 or the clock. Upgrade when a title is seen to sleep.
+        // and does not stop the ARM9 or the clock, so a title that sleeps with IE bit 22 enabled
+        // wakes on the hinge interrupt `Bus::set_lid` raises, but the ARM9, picture and sound keep
+        // running. Upgrade when a title is seen to sleep.
         0x07 if bus.side() == Side::Arm7 => {
             cpu.halted = true;
             20
