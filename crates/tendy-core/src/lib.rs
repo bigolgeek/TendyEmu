@@ -633,7 +633,8 @@ pub trait Machine: Any {
     fn set_buttons(&mut self, buttons: Buttons);
     /// The touchscreen position in lower-panel pixels, `None` on release (DS).
     fn set_touch(&mut self, _point: Option<(u16, u16)>) {}
-    /// Closes (`true`) or opens the lid: a closed lid pauses the machine and raises the lid IRQ (DS).
+    /// Closes (`true`) or opens the lid: sets the hinge bit a game reads, and opening raises the
+    /// hinge interrupt (DS).
     fn set_lid(&mut self, _closed: bool) {}
     /// The microphone's input level, 0-255, one sample per frame (DS).
     fn set_microphone(&mut self, _level: u8) {}

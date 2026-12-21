@@ -352,6 +352,8 @@ const DS_KEYS: &[Spec] = &[
     spec("nand", Kind::Text, ""),
     // The microphone is a held key (05 §8) and has no default; the Input page's row writes it.
     spec("key_microphone", Kind::Text, ""),
+    // The lid's toggle key (#272) has no default either; the Input page's row writes it.
+    spec("key_lid", Kind::Text, ""),
     // The sixteen sound channels' mutes (05 §7), named as the core names them.
     spec("channel_ch1", Kind::Bool, "true"),
     spec("channel_ch2", Kind::Bool, "true"),

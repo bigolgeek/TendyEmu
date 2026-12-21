@@ -728,6 +728,10 @@ impl Machine for Nds {
         self.bus.set_buttons(buttons);
     }
 
+    fn set_lid(&mut self, closed: bool) {
+        self.bus.set_lid(closed);
+    }
+
     fn set_microphone(&mut self, level: u8) {
         self.bus.spi_mut().set_microphone(level);
     }

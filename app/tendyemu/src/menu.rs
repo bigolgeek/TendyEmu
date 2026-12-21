@@ -312,6 +312,8 @@ pub enum Module {
     Disk,
     /// The GameCube's drawer page: the disc, both memory cards, the GCI export, the swap (#256).
     Gc,
+    /// The Nintendo DS's drawer page: the lid (#272).
+    Nds,
     Nsf,
     Link,
     Logs,
@@ -325,7 +327,7 @@ pub enum Module {
 impl Module {
     /// The order the drawer collects rows in. A module's rows land on the page its
     /// [`Module::level`] names, and inside a page in this order.
-    pub const ROW_ORDER: [Module; 28] = [
+    pub const ROW_ORDER: [Module; 29] = [
         Module::Caps,
         Module::States,
         Module::Rewind,
@@ -343,6 +345,7 @@ impl Module {
         Module::Settings,
         Module::Disk,
         Module::Gc,
+        Module::Nds,
         Module::Timing,
         Module::RunAhead,
         Module::Paths,
@@ -377,6 +380,7 @@ impl Module {
             | Module::Settings
             | Module::Disk
             | Module::Gc
+            | Module::Nds
             | Module::Timing
             | Module::RunAhead
             | Module::Paths
@@ -402,6 +406,7 @@ impl Module {
             Module::Settings => "SETTINGS",
             Module::Disk => "DISK",
             Module::Gc => "GAMECUBE",
+            Module::Nds => "NINTENDO DS",
             Module::Nsf => "TUNE",
             Module::Logs => "LOGS",
             Module::NesTools => "TOOLS",
@@ -696,6 +701,7 @@ fn module_rows(app: &App, module: Module) -> Vec<Row> {
         Module::Settings => crate::settings::rows(app),
         Module::Disk => crate::disk::rows(app),
         Module::Gc => crate::gc::rows(app),
+        Module::Nds => crate::nds::rows(app),
         Module::Nsf => crate::nsf::rows(app),
         Module::Link => crate::link::rows(app),
         Module::Logs => crate::nes_log::rows(app),

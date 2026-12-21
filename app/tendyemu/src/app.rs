@@ -90,6 +90,9 @@ pub struct App {
     /// The disc in the drive, as this session counts the title's discs (#256): 1 on every open,
     /// one more for each swap the drawer's row lands. `set_disc` takes this number as its index.
     disc: u8,
+    /// Whether the DS lid is closed this session (#272). Input-like, like the pad: no config key,
+    /// no save state, and a new game starts open.
+    lid_closed: bool,
     /// The NES code/data, lag and profiler logs, empty until one is started (#114).
     pub(crate) logs: crate::nes_log::Logs,
     /// The session's pad-input history (#110), while `[nes] history` is on.
@@ -157,6 +160,7 @@ impl App {
             sample_rate: audio::SAMPLE_RATE,
             nes_resets: 0,
             disc: 1,
+            lid_closed: false,
             logs: crate::nes_log::Logs::default(),
             history: None,
             scrub: None,
@@ -1437,6 +1441,31 @@ impl App {
         self.disc
     }
 
+    /// Whether the DS lid is closed in this session (#272). Session state only: the lid is an
+    /// input like the pad, so it has no config key and no place in a save state (`05-ds.md` §9.1),
+    /// and a new game starts with it open.
+    pub fn lid_closed(&self) -> bool {
+        self.lid_closed
+    }
+
+    /// Closes (`true`) or opens the lid (#272) and hands it to the running machine at once.
+    /// Opening raises the ARM7's hinge interrupt in the core; repeating the state raises nothing.
+    pub fn set_lid(&mut self, closed: bool) {
+        if closed == self.lid_closed {
+            return;
+        }
+        self.lid_closed = closed;
+        if let Some(machine) = self.machine_mut() {
+            machine.set_lid(closed);
+        }
+        self.show_notice(if closed { "lid closed" } else { "lid open" }, false);
+    }
+
+    /// Flips the lid: what the DS page's row and the lid's key both do.
+    pub fn toggle_lid(&mut self) {
+        self.set_lid(!self.lid_closed);
+    }
+
     /// The bar's state for this frame.
     pub fn bar(&self) -> BarState {
         // With rewind off the key does nothing, so the bar must not say `REW` either (#128).
@@ -1971,6 +2000,8 @@ impl App {
         self.nes_resets = 0;
         // #256: the disc in the drive is the first one this session counted for the title.
         self.disc = 1;
+        // #272: a new game starts with the lid open, the state of the machine it opens with.
+        self.lid_closed = false;
         self.menu.close();
         self.apply_video();
         // #98: a Game Boy opens on the cable the settings name.
@@ -2446,6 +2477,8 @@ impl App {
         // before the next poll, so the speculative frames run the committed frame's input.
         runahead::on_frame(self);
         keys::on_frame(self);
+        // #272: after the lid's key has toggled it, and before the next frame steps the machine.
+        crate::nds::on_frame(self);
         gamepad::on_frame(self);
         crate::nes::on_frame(self);
         first_run::on_frame(self);
@@ -2588,6 +2621,7 @@ impl App {
             Module::Settings => settings::on_row(self, at.index, act),
             Module::Disk => disk::on_row(self, at.index, act),
             Module::Gc => crate::gc::on_row(self, at.index, act),
+            Module::Nds => crate::nds::on_row(self, at.index, act),
             Module::Nsf => nsf::on_row(self, at.index, act),
             Module::Link => crate::link::on_row(self, at.index, act),
             Module::Logs => crate::nes_log::on_row(self, at.index, act),

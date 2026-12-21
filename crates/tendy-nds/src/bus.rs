@@ -255,6 +255,9 @@ pub struct Bus {
     /// The pad the front end last sent: `KEYINPUT` on both CPUs and the ARM7's `EXTKEYIN` are
     /// computed from it and the touch state (GBATEK, *DS Keypad*).
     buttons: Buttons,
+    /// The DS lid's hinge switch, as the front end last sent it: `false` open, `true` closed.
+    /// Read as `EXTKEYIN` bit 7 on the ARM7 (GBATEK, *DS Keypad*) and never saved, like the pad.
+    lid_closed: bool,
     /// Set by a write to the ARM7's `HALTCNT`; cleared when the core takes it.
     halt_request: bool,
     /// The ARM9's clock cycles since the machine started, for the debug clock port.
@@ -339,6 +342,7 @@ impl Bus {
             rtc: Rtc::new(),
             spu: Spu::new(),
             buttons: Buttons::NONE,
+            lid_closed: false,
             halt_request: false,
             cycles: 0,
             half_odd: 0,
@@ -423,10 +427,30 @@ impl Bus {
         value
     }
 
+    /// Closes (`true`) or opens the lid. GBATEK, *DS Keypad*: `EXTKEYIN` bit 7 is the hinge,
+    /// 0 = open and 1 = closed, and "The hinge generates an interrupt request (there seems to be
+    /// no way to disable this, unlike as for all other IRQ sources), however, the interrupt
+    /// execution can be disabled in IE register". GBATEK, *DS Interrupts* names ARM7 request bit
+    /// 22 "Screens unfolding": the request is raised on opening, so closing sets only the bit.
+    /// Repeating the state already held raises nothing.
+    pub fn set_lid(&mut self, closed: bool) {
+        if closed == self.lid_closed {
+            return;
+        }
+        self.lid_closed = closed;
+        if !closed {
+            self.raise(Side::Arm7, irq::LID);
+        }
+    }
+
     /// `EXTKEYIN`: X in bit 0 and Y in bit 1, the debug button always 1 in bit 3, the pen in bit 6
-    /// (0 while the screen is touched) and the hinge in bit 7 (0 while open) — GBATEK, *DS Keypad*.
+    /// (0 while the screen is touched) and the hinge in bit 7 (0 while open, 1 while closed) —
+    /// GBATEK, *DS Keypad*.
     fn extkeyin(&self) -> u16 {
         let mut value = 0x007Fu16;
+        if self.lid_closed {
+            value |= 1 << 7;
+        }
         if self.buttons.0 & Buttons::X.0 != 0 {
             value &= !1;
         }
