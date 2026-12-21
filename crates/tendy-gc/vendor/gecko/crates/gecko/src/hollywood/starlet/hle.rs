@@ -500,9 +500,12 @@ fn sync_ios_buffers(wii: &mut crate::Wii, cmd_paddr: u32, cmd: u32) {
             wii.sync_deferred_efb_writeback(ptr, len as usize);
         }
         IOS_IOCTL => {
-            let (Some(in_ptr), Some(in_len), Some(out_ptr), Some(out_len)) =
-                (arg(wii, 0x10), arg(wii, 0x14), arg(wii, 0x18), arg(wii, 0x1C))
-            else {
+            let (Some(in_ptr), Some(in_len), Some(out_ptr), Some(out_len)) = (
+                arg(wii, 0x10),
+                arg(wii, 0x14),
+                arg(wii, 0x18),
+                arg(wii, 0x1C),
+            ) else {
                 return;
             };
             wii.sync_deferred_efb_writeback(in_ptr, in_len as usize);
