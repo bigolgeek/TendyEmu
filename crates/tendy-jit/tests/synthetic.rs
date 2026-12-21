@@ -2898,8 +2898,8 @@ impl FastFixture {
     fn new(ram_pages: usize, bytes: usize) -> Self {
         let window = Window::new();
         let mut lut = vec![0usize; 1 << 18];
-        for page in 0..ram_pages {
-            lut[page] = window.base() as usize + page * 0x4000;
+        for (page, entry) in lut.iter_mut().take(ram_pages).enumerate() {
+            *entry = window.base() as usize + page * 0x4000;
         }
         let mut data = Box::new(FastData {
             bytes: vec![0; bytes],
