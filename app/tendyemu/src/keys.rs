@@ -679,6 +679,11 @@ pub fn down(name: &str) -> bool {
     mc_keycode(name).is_some_and(is_key_down)
 }
 
+/// True on the frame `name` went down.
+pub fn pressed(name: &str) -> bool {
+    mc_keycode(name).is_some_and(is_key_pressed)
+}
+
 /// The host-key names down this frame, as the window's key table reports them, for the running
 /// system's bindings. `main.rs` puts the result into [`App::set_held_buttons`].
 ///
@@ -800,6 +805,18 @@ pub fn rows(app: &App) -> Vec<Row> {
             requires: None,
             act: None,
         });
+        // 05 §8, #272: the DS lid's key toggles it, has no default and sits after the microphone's
+        // row, so the microphone keeps its index.
+        rows.push(Row {
+            label: "Lid".to_string(),
+            value: lid_key(app).unwrap_or_else(|| "None".to_string()),
+            kind: RowKind::Rebind,
+            desc: "Enter, then press the key that closes and opens the lid",
+            hotkey: "Enter",
+            systems: crate::menu::Systems::ALL,
+            requires: None,
+            act: None,
+        });
     }
     rows
 }
@@ -813,6 +830,15 @@ fn microphone_key(app: &App) -> Option<String> {
         .filter(|key| !key.is_empty())
 }
 
+/// The DS lid's toggle key (05 §8, #272), or `None` until the Input page's row names one.
+fn lid_key(app: &App) -> Option<String> {
+    if app.system() != Some(SystemKind::Nds) {
+        return None;
+    }
+    app.setting(SystemKind::Nds, "key_lid")
+        .filter(|key| !key.is_empty())
+}
+
 /// A captured key rebinds the row's button and is written to the system's file at once. The
 /// "Load keys file..." row opens the dialog; the "Reset keys" row asks, then writes the defaults.
 pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
@@ -823,18 +849,26 @@ pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
     match act {
         // 05 §8: the microphone's row keeps its key in `[ds] key_microphone`, not in keys.txt —
         // it is not one of the pad's buttons, so the file's `button = key` lines cannot hold it.
-        RowAct::Key(name) if index == count + 2 && system == SystemKind::Nds => {
+        // #272: the lid's row is the same, at `[ds] key_lid`, one row further down.
+        RowAct::Key(name)
+            if system == SystemKind::Nds && matches!(index.checked_sub(count), Some(2 | 3)) =>
+        {
+            let (row, who, setting) = if index == count + 3 {
+                ("Lid", "lid", "key_lid")
+            } else {
+                ("Microphone", "microphone", "key_microphone")
+            };
             let Some(key) = KEY_NAMES.iter().find(|known| **known == name) else {
                 app.show_notice(format!("unknown key `{name}`"), true);
                 return true;
             };
-            if let Some(what) = reserved(key) {
-                app.show_notice(format!("microphone keeps its key: {key} {what}"), true);
+            if let Some(reason) = reserved(key) {
+                app.show_notice(format!("{who} keeps its key: {key} {reason}"), true);
                 return true;
             }
-            match crate::config::write_value(app.paths(), "ds", "key_microphone", key) {
-                Ok(()) => app.show_notice(format!("Microphone = {key}"), false),
-                Err(why) => app.show_notice(format!("microphone key not written: {why}"), true),
+            match crate::config::write_value(app.paths(), "ds", setting, key) {
+                Ok(()) => app.show_notice(format!("{row} = {key}"), false),
+                Err(why) => app.show_notice(format!("{who} key not written: {why}"), true),
             }
             true
         }
@@ -975,6 +1009,14 @@ pub fn on_frame(app: &mut App) {
         let level = if down(&key) { 0xFF } else { 0 };
         if let Some(machine) = app.machine_mut() {
             machine.set_microphone(level);
+        }
+    }
+
+    // #272: the DS lid's key is a toggle, not a held key: one press closes the lid, the next
+    // opens it and the core raises the hinge interrupt. Unbound until the Input page binds one.
+    if let Some(key) = lid_key(app) {
+        if pressed(&key) {
+            app.toggle_lid();
         }
     }
 }
