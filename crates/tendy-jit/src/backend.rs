@@ -9,14 +9,17 @@
 //! and follows their exit keys; a key without a compiled block is handed back
 //! to the caller as `Ok(Some(location))`.
 //!
-//! Compiled blocks chain directly: a `Jump` or a `Branch` arm whose target is
-//! compiled tail-jumps into that block's entry without returning to the host
-//! dispatcher. Each such transfer owns a link slot (an `AtomicU64` holding the
-//! target's entry address, or zero while the target is not compiled). The
-//! backend fills slots when a target is compiled and [`Jit::refresh_links`]
-//! zeroes every incoming link before an invalidated target's code is freed,
-//! so a link is never followed into freed code. Chaining never skips a block's
-//! own entry code; the front end's deadline guard runs there as usual.
+//! Compiled blocks chain directly when the front end's entry IR writes the
+//! guest location ([`Frontend::entry_writes_location`]): a `Jump` or a
+//! `Branch` arm whose target is compiled tail-jumps into that block's entry
+//! without returning to the host dispatcher, skipping only the host-side
+//! `write_location` call that entry IR reproduces. Each such transfer owns a
+//! link slot (an `AtomicU64` holding the target's entry address, or zero
+//! while the target is not compiled). The backend fills slots when a target is
+//! compiled and [`Jit::refresh_links`] zeroes every incoming link before an
+//! invalidated target's code is freed, so a link is never followed into freed
+//! code. Chaining never skips a block's own entry code; the front end's
+//! deadline guard runs there as usual.
 //!
 //! This slice does not translate guest addresses through a direct-mapped
 //! window (fastmem) and does not install a host fault handler: a fastmem data
@@ -561,10 +564,13 @@ impl<'a, F: Frontend> Jit<'a, F> {
 
     /// Drop every compiled block and dependency.
     pub fn clear(&mut self) -> Result<(), JitError> {
-        self.blocks.clear();
-        self.dependencies.clear();
+        // Unlink before the code is freed (SPEC §10): dropping every link
+        // slot removes every incoming link; the blocks' code goes afterwards.
         self.link_slots.clear();
         self.pending.clear();
+        self.dependencies.clear();
+        let blocks = std::mem::take(&mut self.blocks);
+        drop(blocks);
         Ok(())
     }
 
@@ -584,18 +590,22 @@ impl<'a, F: Frontend> Jit<'a, F> {
         let translated = self.translate(memory, location)?;
         // One link slot per direct transfer (`Jump` key, `Branch` arm). Slots
         // start at zero, so a terminator whose target is not compiled yet
-        // falls back to the dispatcher.
+        // falls back to the dispatcher. Only a front end whose entry IR
+        // writes the guest location may chain: a chained entry skips the
+        // host-side `write_location` call a dispatcher entry makes.
         let mut targets: Vec<(usize, u64)> = Vec::new();
-        for (index, op) in translated.function.ops.iter().enumerate() {
-            match op {
-                Op::Jump { key } => targets.push((index, *key)),
-                Op::Branch { a, b, .. } => {
-                    targets.push((index, *a));
-                    if b != a {
-                        targets.push((index, *b));
+        if self.frontend.entry_writes_location() {
+            for (index, op) in translated.function.ops.iter().enumerate() {
+                match op {
+                    Op::Jump { key } => targets.push((index, *key)),
+                    Op::Branch { a, b, .. } => {
+                        targets.push((index, *a));
+                        if b != a {
+                            targets.push((index, *b));
+                        }
                     }
+                    _ => {}
                 }
-                _ => {}
             }
         }
         let slots: Vec<Box<AtomicU64>> = targets
@@ -684,9 +694,11 @@ impl<'a, F: Frontend> Jit<'a, F> {
                 self.frontend.write_location(state, location);
                 return Ok(Some(location));
             };
-            // A host-dispatched entry re-syncs the guest-visible location. A
-            // chained entry does not pass through here: the target block's own
-            // entry IR re-syncs it, and evaluates the front end's deadline
+            // Re-sync the guest-visible location on every host-dispatched
+            // entry. A chained entry skips this call: only front ends whose
+            // `begin_block` writes the location (`entry_writes_location`) get
+            // links, so the target block's entry IR leaves the guest state a
+            // dispatcher entry would and evaluates the front end's deadline
             // guard, so a chained loop yields to this loop just the same.
             self.frontend.write_location(state, location);
             self.context.pending_key = 0;
@@ -810,6 +822,7 @@ impl<'a, F: Frontend> Jit<'a, F> {
             return;
         };
         removed.released_dependencies.push(dependency);
+        let mut dropped = Vec::new();
         for key in keys {
             let Some(block) = self.blocks.remove(&key) else {
                 continue;
@@ -823,10 +836,14 @@ impl<'a, F: Frontend> Jit<'a, F> {
                     entries.remove(&key);
                 }
             }
+            dropped.push(block);
         }
-        // Unlink before the dropped code is reachable again: nothing executes
+        // Unlink before the dropped code is freed (SPEC §10): the blocks are
+        // out of `blocks` and their `ExecMem` is held here until every slot
+        // that pointed into them has been refreshed. Nothing executes
         // generated code while the dispatcher is here.
         self.refresh_links();
+        drop(dropped);
     }
 
     /// Re-derive every link slot from the compiled blocks: a link whose target

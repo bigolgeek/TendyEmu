@@ -901,4 +901,10 @@ impl<const SYSTEM: SystemId> Frontend for GekkoFrontend<SYSTEM> {
         state.gekko.pc = at.pc;
         state.gekko.nia = at.pc;
     }
+
+    // TendyEmu spike edit: `begin_block` stores `at.pc` into pc and nia, so a
+    // chained entry (which skips `write_location`) leaves the same state.
+    fn entry_writes_location(&self) -> bool {
+        true
+    }
 }

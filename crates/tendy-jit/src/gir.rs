@@ -663,8 +663,21 @@ pub trait Frontend {
     fn finish_block(&mut self, builder: &mut FunctionBuilder, next: Self::Location);
 
     /// Write the guest-visible program counter fields for `at` into the state
-    /// (called when the back end hands `at` back as an uncompiled location).
+    /// (called by the back end before every host-dispatched block entry and
+    /// when it hands `at` back as an uncompiled location).
     fn write_location(&self, state: &mut Self::State, at: Self::Location);
+
+    /// True when [`Frontend::begin_block`] emits IR that writes the same
+    /// guest-visible location [`Frontend::write_location`] writes.
+    ///
+    /// A chained entry jumps into the target block's entry code and skips the
+    /// host-side `write_location` call a dispatcher entry makes, so the back
+    /// end only chains direct transfers for front ends that answer true here:
+    /// the target's own entry IR then leaves the guest state a dispatcher
+    /// entry would.
+    fn entry_writes_location(&self) -> bool {
+        false
+    }
 }
 
 /// Binary integer operation.

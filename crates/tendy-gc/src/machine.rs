@@ -3443,6 +3443,34 @@ mod tests {
     fn data_accesses_walk_the_hashed_page_table_on_the_jit() {
         page_table_checks(Cpu::Jit);
     }
+
+    /// #259: a DSP straight-line run longer than one 64-instruction block is chained
+    /// across block boundaries. When the batch budget runs out between blocks, the
+    /// entry budget guard fires in a chained block: the guest PC must be that block's
+    /// address, as a dispatcher entry would have left it.
+    #[cfg(feature = "gc-jit")]
+    #[test]
+    fn dsp_chained_blocks_hit_the_budget_guard_at_the_chained_pc() {
+        use gecko::flipper::dsp::jit::DspJit;
+        // A fresh GameCube's DSP IRAM is all zeros: every word decodes as a NOP, so a
+        // run walks 64-instruction blocks (the DSP block cap) without branching.
+        let mut system = gecko::GameCube::new(0);
+        assert_eq!(system.dsp.registers.pc, 0);
+        let mut jit = DspJit::<{ gecko::GC }>::new();
+        // Warm-up run: compiles blocks 0x0000, 0x0040 and 0x0080 and fills the
+        // link slots between them.
+        assert_eq!(jit.run(&mut system, 128), 128);
+        assert_eq!(system.dsp.registers.pc, 0x80);
+        // Second run on the compiled blocks: the two hops in between chain.
+        system.dsp.registers.pc = 0;
+        let consumed = jit.run(&mut system, 100);
+        assert_eq!(consumed, 128);
+        assert_eq!(system.dsp.jit_remaining, -28);
+        assert_eq!(
+            system.dsp.registers.pc, 0x80,
+            "the guard exit's block address"
+        );
+    }
 }
 
 #[cfg(test)]

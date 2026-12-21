@@ -446,6 +446,12 @@ impl Frontend for StarletFrontend {
     fn begin_block(&mut self, builder: &mut FunctionBuilder, at: CodeLocation) {
         builder.set_name(at.to_string());
         builder.assume(self.registers[PC], at.address.into());
+        // TendyEmu spike edit: store the entry address so a chained entry
+        // (which skips `write_location`) leaves the same PC in the state; the
+        // cpsr state bits written below include the T bit `write_location`
+        // sets.
+        let address = builder.iconst(Type::I32, at.address.into());
+        builder.set_state(self.registers[PC], address);
         self.mode = at.mode;
         self.entry = at.address;
 
@@ -510,6 +516,13 @@ impl Frontend for StarletFrontend {
     fn write_location(&self, state: &mut Context, at: CodeLocation) {
         state.registers[PC] = at.address;
         state.cpsr.set_t(at.thumb);
+    }
+
+    // TendyEmu spike edit: `begin_block` stores the entry address and the
+    // cpsr state bits, so a chained entry leaves the state `write_location`
+    // and the entry would.
+    fn entry_writes_location(&self) -> bool {
+        true
     }
 }
 
