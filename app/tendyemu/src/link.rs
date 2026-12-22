@@ -1,4 +1,4 @@
-//! The link cable: the Link page's `Role` and `Port` rows, and the cable they plug in (#98).
+//! The link cable: the link cable group's `Role` and `Port` rows, and the cable they plug in (#98).
 //!
 //! The cable itself is the core's (`tendy_gb::link`): a byte to the peer and a byte back over a
 //! socket on this machine. This module owns the two settings that name which end of the cable this
@@ -54,7 +54,7 @@ pub fn status_label(app: &App) -> &'static str {
     }
 }
 
-/// The Link page's rows.
+/// The link cable group's rows.
 pub fn rows(app: &App) -> Vec<Row> {
     if app.system() != Some(SystemKind::Gb) {
         return Vec::new();

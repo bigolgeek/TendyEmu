@@ -22,7 +22,7 @@
 //! The SNES side of sound is a third thing, and it is neither of these: the chip
 //! ([`SgbSound`], `gb::sgb::spc`) lives in [`crate::apu::Apu`] beside the Game Boy's four channels,
 //! because it is audio and the mixer has to reach it every sample. It exists only when the
-//! console is an SGB *and* the user has pointed `Emulation > SGB ROM file...` at their own SGB BIOS
+//! console is an SGB *and* the user has pointed `System > SGB sound ROM` at their own SGB BIOS
 //! image; with no file there is no chip and every sample is what it was before. When there is one,
 //! [`crate::Machine`] boots the cartridge's own driver into it and hands it each frame's `SOUND` and
 //! `SOU_TRN`.

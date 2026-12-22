@@ -2,7 +2,7 @@
 //! battery saves and states into this app's folders, once.
 //!
 //! Nothing here changes an old app's folder. Every old file is opened read-only and every new file
-//! is made under [`Paths::root`]. The offer is one row group on the Emulation page, plus one notice
+//! is made under [`Paths::root`]. The offer is one row group on the Setup page, plus one notice
 //! the first time the app sees an old folder; Copy or Skip writes `first-run.done`, after which the
 //! offer is silent for good.
 
@@ -521,13 +521,14 @@ pub fn on_frame(app: &mut App) {
     }
     // #273: one sentence for the menu key, the same words the idle window and the README use.
     app.show_notice(
-        &format!(
-            "old app files found: {}, then copy them from Setup",
-            {
-                let hint = crate::draw::MENU_KEY_HINT;
-                format!("{}{}", hint.chars().next().unwrap().to_lowercase(), &hint[1..])
-            }
-        ),
+        &format!("old app files found: {}, then copy them from Setup", {
+            let hint = crate::draw::MENU_KEY_HINT;
+            format!(
+                "{}{}",
+                hint.chars().next().unwrap().to_lowercase(),
+                &hint[1..]
+            )
+        }),
         false,
     );
     let mut announced = ANNOUNCED

@@ -17,7 +17,7 @@ pub enum Direction {
     Right,
 }
 
-/// The settings rows of the Emulation page.
+/// The settings rows of the System page.
 ///
 /// The GBA BIOS row is offered for an Advance game: the core runs the image the row names in place
 /// of its built-in BIOS, checked by length and by the published checksum (#120).
@@ -408,9 +408,10 @@ fn is_ds_file(row: Row) -> bool {
 /// The systems that see the row: a shared row is on every menu, a system's row only on its own.
 fn systems(row: Row) -> crate::menu::Systems {
     // The 64DD's IPL is set before any disk can open, so its row is offered with no game running:
-    // `offered` keeps it to the 64DD and to an empty drawer (see `visible_with`). The GameCube's
-    // boot-menu row and the DS/DSi file rows are here for the same reason: a refusal leaves
-    // nothing running, and these rows are the only way back out of it without editing config.toml.
+    // `systems` gives it to every System view and `visible_with` hides it on other systems'
+    // views, leaving it only on the 64DD/N64 selector view. The GameCube's boot-menu row and the
+    // DS/DSi file rows are here for the same reason: a refusal leaves nothing running, and these
+    // rows are the only way back out of it without editing config.toml.
     if row == Row::DdIpl || row == Row::GcBootMenu || is_ds_file(row) {
         return crate::menu::Systems::ALL;
     }
@@ -471,11 +472,11 @@ fn offered(
 /// [`visible`], with whether the running game has a Vs. cabinet attached: the eight DIP rows mean
 /// nothing on a plain NES, so they are offered only beside a Vs. board (#112).
 fn visible_with(row: Row, running: Option<SystemKind>, config: &Config, cabinet: bool) -> bool {
-    // A refusal that leaves nothing running must still leave a way out in an empty drawer: the
-    // 64DD's IPL (§4.2) names the "Firmware" row, the GameCube's boot menu is §2's only way back,
-    // and the DS/DSi file rows fix a wrong-sized DS file or DSi mode's one-line refusal without
-    // hand-editing `config.toml`. Every other system's drawer still hides them, and a running DS
-    // game shows them like any DS row.
+    // A refusal that leaves nothing running must still leave a way out: the 64DD's IPL (§4.2)
+    // names the "Firmware" row, the GameCube's boot menu is §2's only way back, and the DS/DSi
+    // file rows fix a wrong-sized DS file or DSi mode's one-line refusal without hand-editing
+    // `config.toml`. The System selector's view keeps each one on its own system's view; a
+    // running DS game shows them like any DS row.
     if running.is_none() && (row == Row::DdIpl || row == Row::GcBootMenu || is_ds_file(row)) {
         return true;
     }

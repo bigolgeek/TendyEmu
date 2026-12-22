@@ -258,7 +258,7 @@ pub fn on_frame(app: &mut App) {
     }
 }
 
-/// The drawer's `Emulation > Run-ahead` row: `0..=4`, live, locked while the debugger holds the
+/// The drawer's `System > Run-ahead` row: `0..=4`, live, locked while the debugger holds the
 /// machine.
 pub fn rows(app: &App) -> Vec<Row> {
     if app.machine().is_none() {

@@ -278,14 +278,14 @@ impl Gba {
         cycles
     }
 
-    /// Power-on again, with the cartridge still in the slot. Game > Reset's job; for
+    /// Power-on again, with the cartridge still in the slot. This game > Reset's job; for
     /// now it is `Gba::new` with the same ROM bytes — and the same BIOS image, if one is installed.
     pub fn reset(&mut self) {
         let cart = self.bus.cart.clone();
         let image = self.bus.bios.image.clone();
         let sample_rate = self.sample_rate;
         let channel_mask = self.channel_mask;
-        // The cable is session state, not machine state: `Game > Reset` must not unplug the other
+        // The cable is session state, not machine state: `This game > Reset` must not unplug the other
         // player, exactly as on the Game Boy's side.
         let cable = self.bus.serial.cable();
         let slot = self.bus.serial.slot();

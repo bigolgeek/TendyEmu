@@ -58,7 +58,8 @@ const DSP_DATA: usize = 2_048;
 /// The one line every firmware refusal ends with: the setting to fix and where it lives. Worded
 /// like `loader::FDS_BIOS_SETTING`, and the same sentence the core's missing-firmware line ends
 /// with (`tendy_snes::cart::refusal::FIRMWARE_HINT`).
-const FIRMWARE_SETTING: &str = " — set \"Firmware\" for this game in Main menu > System";
+const FIRMWARE_SETTING: &str =
+    " — set \"Firmware\" for this game in Main menu > System > Super NES";
 
 /// One file the folder must hold: its name, its exact length, and the SHA-1 of its bytes as
 /// lower-case hex — `None` when the bytes are Nintendo's and no digest can be pinned, in which
@@ -355,12 +356,14 @@ pub const DS_BIOS7: &str = "bios7.bin";
 pub const DS_BIOS9: &str = "bios9.bin";
 /// The three names a user's DSi NAND image may have.
 pub const DSI_NAND: [&str; 3] = ["nand.bin", "nand.mmc", "nand.rom"];
-/// The DSi mode's refusal, word for word from 00-foundation §5.1.
-pub const DSI_REFUSAL: &str = "refused: DSi mode needs a DSi NAND image and BIOS files; set \"DSi BIOS7i\", \"DSi BIOS9i\" and \"DSi NAND\" in Main menu > System";
+/// The DSi mode's refusal, word for word from 00-foundation §5.1 with the page path updated in
+/// #275 (the old wording named the removed Settings DS page).
+pub const DSI_REFUSAL: &str = "refused: DSi mode needs a DSi NAND image and BIOS files; set \"DSi BIOS7i\", \"DSi BIOS9i\" and \"DSi NAND\" in Main menu > System > Nintendo DS";
 /// The GameCube boot menu's IPL file, under `<root>/gc/`.
 pub const IPL_FILE: &str = "ipl.bin";
-/// The boot menu's refusal, word for word from 00-foundation §5.1.
-pub const IPL_REFUSAL: &str = "refused: the boot menu needs an IPL file that Nintendo owns; add your own in Main menu > System";
+/// The boot menu's refusal, word for word from 00-foundation §5.1 with the page path updated in
+/// #275 (the old wording named the removed Settings GameCube page).
+pub const IPL_REFUSAL: &str = "refused: the boot menu needs an IPL file that Nintendo owns; add your own in Main menu > System > GameCube";
 
 /// The DSi-mode files the user supplied, in BIOS7i, BIOS9i, NAND order, or the one-line refusal.
 ///
@@ -448,7 +451,7 @@ mod tests {
         assert_eq!(
             why,
             "refused: no pinned dump for dsp2 — set \"Firmware\" for this game in Main menu > \
-             System"
+             System > Super NES"
         );
     }
 
@@ -460,7 +463,7 @@ mod tests {
             why.starts_with("refused: cannot read firmware dsp1.program.rom"),
             "{why}"
         );
-        assert!(why.ends_with("System"), "{why}");
+        assert!(why.ends_with("Super NES"), "{why}");
         assert!(
             !why.contains("scratch"),
             "the folder stays out of the line: {why}"

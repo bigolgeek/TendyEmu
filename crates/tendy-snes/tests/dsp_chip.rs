@@ -163,7 +163,7 @@ fn dsp_refusals() {
     assert_eq!(
         why.to_string(),
         "refused: DSP-n, firmware file not set ($FFD6 = $03) — set \"Firmware\" for this game in \
-         Main menu > System"
+         Main menu > System > Super NES"
     );
     assert_eq!(why.class(), "firmware");
 
@@ -172,10 +172,9 @@ fn dsp_refusals() {
         common::synth_cart(Board::LoRom, 0x8000, 0x05, 0, &[0xEA]),
         None,
     );
-    assert!(
-        why.to_string()
-            .ends_with("($FFD6 = $05) — set \"Firmware\" for this game in Main menu > System")
-    );
+    assert!(why.to_string().ends_with(
+        "($FFD6 = $05) — set \"Firmware\" for this game in Main menu > System > Super NES"
+    ));
 
     // Bytes that are not one of the three container formats are never guessed at.
     let rom = common::synth_cart(Board::LoRom, 0x8000, 0x03, 0, &[0xEA]);

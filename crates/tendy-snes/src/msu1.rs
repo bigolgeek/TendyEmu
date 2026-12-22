@@ -218,7 +218,7 @@ impl Msu1 {
         }
     }
 
-    /// Game > Reset: the chip loses its registers, the `.msu` file stays attached.
+    /// This game > Reset: the chip loses its registers, the `.msu` file stays attached.
     pub fn reset(&mut self) {
         self.track = None;
         self.seek = [0; 4];

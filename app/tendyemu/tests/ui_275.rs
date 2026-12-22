@@ -313,6 +313,65 @@ fn every_refusal_hint_names_a_page_and_row_that_exist() {
     }
 }
 
+#[test]
+fn system_page_hints_name_the_system_whose_view_shows_the_row() {
+    let mut app = App::new(Scratch::new("hint-system").paths());
+    let views = every_system_view(&mut app, system_page());
+    let hints = hint_targets();
+    let mut checked = 0;
+    for hint in &hints {
+        if hint.page != "System" || hint.line.starts_with("//") {
+            continue;
+        }
+        checked += 1;
+        let flat = hint.line.split_whitespace().collect::<Vec<_>>().join(" ");
+        let after = flat
+            .split_once("Main menu > System")
+            .map(|(_, rest)| rest)
+            .unwrap_or("");
+        let system = after
+            .trim_start()
+            .strip_prefix('>')
+            .map(str::trim_start)
+            .map(|rest| {
+                rest.chars()
+                    .take_while(|ch| *ch != '"' && *ch != ';')
+                    .collect::<String>()
+            })
+            .unwrap_or_default();
+        let system = system.trim();
+        assert!(
+            !system.is_empty(),
+            "{}: a hint on the System page must name its system: {}",
+            hint.source,
+            hint.line
+        );
+        let view = format!("{system} >");
+        let labels = views.get(&view).unwrap_or_else(|| {
+            panic!(
+                "{}: hint names System > {system:?}, which is not a System view ({:?}): {}",
+                hint.source,
+                views.keys().collect::<Vec<_>>(),
+                hint.line
+            )
+        });
+        for label in &hint.labels {
+            assert!(
+                labels.contains(label),
+                "{}: hint names row {:?}, absent from the {system} view ({:?}): {}",
+                hint.source,
+                label,
+                labels,
+                hint.line
+            );
+        }
+    }
+    assert!(
+        checked >= 10,
+        "expected the System hints to be scanned, found only {checked}"
+    );
+}
+
 // ---------------------------------------------------------------------------------------------
 // Acceptance 2: every firmware/BIOS path row is reachable with no game via the System selector.
 // ---------------------------------------------------------------------------------------------

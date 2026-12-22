@@ -26,7 +26,7 @@ full, including the settings that only appeared in its config file.
 | A ROM path on the command line | yes | `Main menu > Open ROM...`; the first argument takes the same open path |
 | A refused ROM keeps the running game and shows the core's reason | yes | `Esc` dismisses the refusal screen |
 
-## Game page
+## This game page
 
 | Feature | TendyEmu | Note |
 |---|---|---|
@@ -142,7 +142,7 @@ full, including the settings that only appeared in its config file.
 | FDS side swap | yes | `test:tests/fds.rs::the_side_row_names_the_side_in_the_drive_and_swaps_it`; the Disk row on the This game page names the side in the drive and the F9 key swaps it |
 | IPS and BPS soft patches | yes | `patch:ips`, `test:crates/tendy-detect/tests/patch.rs::bps_applies` |
 | NSF playback | yes | `file:nsf`; bare or inside an archive |
-| NSF title screen, song list and starting song flag | yes | `test:tests/nsf.rs::the_title_screen_names_the_tune_its_composer_and_the_song`; the Game page's TUNE rows name the tune and the song, Up and Down walk the list, and the --song flag names the starting song |
+| NSF title screen, song list and starting song flag | yes | `test:tests/nsf.rs::the_title_screen_names_the_tune_its_composer_and_the_song`; the This game page's music rows name the tune and the song, Up and Down walk the list, and the --song flag names the starting song |
 | Display, audio and power-on command-line flags | gap | `--scale`, `--fullscreen` and `--no-audio` are read; the crop, aspect, palette, NTSC, CRT, sprite-limit and power-on flags are not — #101 |
 
 A note on what is not a gap: archive support, battery saves and the AVI writer are shared

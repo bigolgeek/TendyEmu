@@ -30,7 +30,8 @@ use crate::{
 const FPS_BUCKET_SECS: f64 = 0.5;
 
 /// The one line a Super Game Boy with no sound image shows: the row that fixes it, and where.
-const SGB_SOUND_SETTING: &str = "no SGB sound — set \"SGB sound ROM\" in Main menu > System";
+const SGB_SOUND_SETTING: &str =
+    "no SGB sound — set \"SGB sound ROM\" in Main menu > System > Game Boy";
 
 /// A line in the status bar's right-hand slot.
 #[derive(Clone, Debug, PartialEq)]
@@ -1146,7 +1147,7 @@ impl App {
     /// A reset asks nothing: it is not a save (#82). `false` with no game.
     pub fn reset(&mut self) -> bool {
         // #51: a reset is an input, and a playing movie owns every frame's input; the drawer's
-        // Game > Reset row comes through here too, so the two paths cannot disagree.
+        // This game > Reset row comes through here too, so the two paths cannot disagree.
         if crate::movie::is_playing() {
             self.show_notice("refused: stop the movie before a reset", true);
             return false;
@@ -1386,7 +1387,7 @@ impl App {
             .to_string()
     }
 
-    /// The `[gb] sgb_rom` file the Emulation page's SGB sound row names, or `None` when the key
+    /// The `[gb] sgb_rom` file the System page's SGB sound row names, or `None` when the key
     /// is empty (the setting's default).
     pub fn sgb_sound_rom(&self) -> Option<PathBuf> {
         let key = settings::key(settings::Row::SgbSoundRom);

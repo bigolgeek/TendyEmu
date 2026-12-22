@@ -421,7 +421,7 @@ impl Apu {
         self.len = self.out.len();
     }
 
-    /// Game > Reset: the APU, including its RAM, returns to power-on.
+    /// This game > Reset: the APU, including its RAM, returns to power-on.
     pub fn reset(&mut self) {
         let mask = self.mask;
         let rate = self.sample_rate;

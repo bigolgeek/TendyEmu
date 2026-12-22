@@ -9,7 +9,7 @@
 //! its first block). The picture and the machine state are untouched, so the row and the key only
 //! move the drive.
 //!
-//! The row is on the Emulation page beside the FDS BIOS row and shows only while a disk image is
+//! The row is on the System page beside the FDS BIOS row and shows only while a disk image is
 //! open: `Machine::disk_side` answers `None` on every other board, which is also what makes this
 //! a no-op for a cartridge.
 

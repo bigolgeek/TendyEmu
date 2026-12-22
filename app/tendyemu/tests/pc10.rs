@@ -214,7 +214,7 @@ fn a_set_without_a_board_refuses_and_names_the_row() {
     assert_eq!(
         why,
         "refused: arcade.zip is a PlayChoice-10 set; its dump has no board — \
-         set \"Arcade board\" in Main menu > System"
+         set \"Arcade board\" in Main menu > System > NES"
     );
     assert_eq!(
         app.pc10_refused().map(|(name, _)| name.as_str()),
