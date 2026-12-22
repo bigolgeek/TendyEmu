@@ -305,6 +305,7 @@ pub fn save_selected(app: &mut App) -> bool {
             ),
             false,
         );
+        app.arm_confirm("F5", slot);
         return true;
     }
     match save_slot(app, slot) {

@@ -14,6 +14,7 @@ use tendyemu::gamepad::{self, GamepadButton};
 use tendyemu::keys;
 use tendyemu::menu::{self, Entry, Level, Module, Row, RowAct, Rows};
 use tendyemu::paths::Paths;
+use tendyemu::rewind;
 use tendyemu::states;
 
 /// A scratch config folder, removed when the test ends.
@@ -81,6 +82,44 @@ fn notice_text(app: &App) -> String {
     app.notice()
         .map(|notice| notice.text.clone())
         .unwrap_or_default()
+}
+
+/// A fresh scratch folder with a running synthetic cartridge, ten frames in.
+fn opened(name: &str) -> (Scratch, App, PathBuf) {
+    let scratch = Scratch::new(name);
+    let rom = scratch.write("synthetic.nes", &nes_rom());
+    let mut app = App::new(scratch.paths());
+    app.open(&rom).expect("the synthetic cartridge opens");
+    for _ in 0..10 {
+        app.tick(1.0 / 60.0);
+    }
+    (scratch, app, rom)
+}
+
+/// A running cartridge with slot 1 already saved: F5 over it asks first.
+fn filled_slot(name: &str) -> (Scratch, App, PathBuf, Vec<u8>) {
+    let (scratch, mut app, rom) = opened(name);
+    let paths = scratch.paths();
+    assert!(app.hotkey("F5"), "F5 fills the empty slot 1");
+    let state = states::state_path(&paths, SystemKind::Nes, &rom, 1);
+    let first = fs::read(&state).expect("the saved state is readable");
+    (scratch, app, state, first)
+}
+
+/// Switches snapshots off for the running game (the per-game Rewind row).
+fn rewind_off(app: &mut App) {
+    assert!(
+        rewind::on_row(app, 0, RowAct::Activate),
+        "the Rewind row turns snapshots off"
+    );
+    app.dismiss_notice();
+}
+
+/// What `main.rs` does when a dropped file fails to open.
+fn drop_missing_file(app: &mut App, scratch: &Scratch) {
+    let missing = scratch.root.join("missing.nes");
+    let why = app.open(&missing).expect_err("a missing file is refused");
+    app.show_notice(why, true);
 }
 
 #[test]
@@ -679,4 +718,310 @@ fn a_pad_swap_notice_names_the_button_that_moved() {
     let rows = gamepad::rows(&app);
     assert_eq!(rows[a].value, "Y");
     assert_eq!(rows[y].value, "A");
+
+    let text = fs::read_to_string(scratch.paths().gamepad_file(app.view_system()))
+        .expect("the swap is written to the system's gamepad file");
+    let reloaded = gamepad::bindings_from_text(&text).expect("the written file parses");
+    assert!(
+        reloaded.contains(&(GamepadButton::Y, Buttons::A)),
+        "the file keeps A on pad Y: {reloaded:?}"
+    );
+    assert!(
+        reloaded.contains(&(GamepadButton::A, Buttons::Y)),
+        "the file keeps Y on pad A: {reloaded:?}"
+    );
+    for pad in [GamepadButton::A, GamepadButton::Y] {
+        assert_eq!(
+            reloaded.iter().filter(|(button, _)| *button == pad).count(),
+            1,
+            "one pad button presses one core button after reload: {reloaded:?}"
+        );
+    }
+}
+
+#[test]
+fn r_confirm_ends_when_another_notice_replaces_the_prompt() {
+    let (_scratch, mut app, _rom) = opened("r-confirm-notice");
+    let before = app.machine_mut().expect("a game").save_state();
+
+    assert!(app.hotkey("R"), "the first R arms the reset");
+    app.show_notice("something else", false);
+    assert!(app.hotkey("R"), "R after another notice only asks again");
+    let ask = notice_text(&app);
+    assert!(
+        ask.contains("Press R again"),
+        "R after another notice asks again: {ask}"
+    );
+    assert_eq!(
+        app.machine_mut().expect("a game").save_state(),
+        before,
+        "R with another notice on screen never resets"
+    );
+    assert!(app.hotkey("R"), "the next R confirms");
+    assert_eq!(notice_text(&app), "reset");
+}
+
+#[test]
+fn r_confirm_ends_when_a_rewind_key_is_held_with_rewind_off() {
+    let (_scratch, mut app, _rom) = opened("r-confirm-rewind");
+    rewind_off(&mut app);
+
+    assert!(app.hotkey("R"), "the first R arms the reset");
+    assert!(notice_text(&app).contains("Press R again"));
+    app.set_rewinding(true);
+    app.tick(1.0 / 60.0);
+    assert_eq!(notice_text(&app), "Rewind is off");
+    app.set_rewinding(false);
+    let before = app.machine_mut().expect("a game").save_state();
+    assert!(
+        app.hotkey("R"),
+        "R after holding F8 with rewind off asks again"
+    );
+    assert!(
+        notice_text(&app).contains("Press R again"),
+        "R asks again: {}",
+        notice_text(&app)
+    );
+    assert_eq!(
+        app.machine_mut().expect("a game").save_state(),
+        before,
+        "R after a held rewind key never resets"
+    );
+    assert!(app.hotkey("R"), "the next R confirms");
+    assert_eq!(notice_text(&app), "reset");
+}
+
+#[test]
+fn r_confirm_ends_when_a_rewind_key_is_held() {
+    let (_scratch, mut app, _rom) = opened("r-confirm-rewind-on");
+
+    assert!(app.hotkey("R"), "the first R arms the reset");
+    app.set_rewinding(true);
+    app.tick(1.0 / 60.0);
+    app.set_rewinding(false);
+    let before = app.machine_mut().expect("a game").save_state();
+    assert!(
+        notice_text(&app).contains("Press R again"),
+        "the prompt is still up: {}",
+        notice_text(&app)
+    );
+    assert!(app.hotkey("R"), "R after holding F8 only asks again");
+    assert!(
+        notice_text(&app).contains("Press R again"),
+        "R asks again: {}",
+        notice_text(&app)
+    );
+    assert_eq!(
+        app.machine_mut().expect("a game").save_state(),
+        before,
+        "R after a held rewind key never resets"
+    );
+    assert!(app.hotkey("R"), "the next R confirms");
+    assert_eq!(notice_text(&app), "reset");
+}
+
+#[test]
+fn f5_confirm_ends_when_a_rewind_key_is_held() {
+    let (_scratch, mut app, state, first) = filled_slot("f5-confirm-rewind-on");
+
+    assert!(app.hotkey("F5"), "F5 over a filled slot arms");
+    app.set_rewinding(true);
+    app.tick(1.0 / 60.0);
+    app.set_rewinding(false);
+    assert!(
+        notice_text(&app).contains(".bak"),
+        "the prompt is still up: {}",
+        notice_text(&app)
+    );
+    assert!(app.hotkey("F5"), "F5 after holding F8 only asks again");
+    assert!(
+        notice_text(&app).contains(".bak"),
+        "F5 asks again: {}",
+        notice_text(&app)
+    );
+    assert_eq!(
+        fs::read(&state).expect("the state file is still there"),
+        first,
+        "F5 after a held rewind key never saves"
+    );
+    assert!(app.hotkey("F5"), "the next F5 saves");
+    assert!(notice_text(&app).starts_with("state saved to slot 1"));
+}
+
+#[test]
+fn r_confirm_ends_when_a_dropped_file_fails_to_open() {
+    let (scratch, mut app, _rom) = opened("r-confirm-drop");
+    let before = app.machine_mut().expect("a game").save_state();
+
+    assert!(app.hotkey("R"), "the first R arms the reset");
+    drop_missing_file(&mut app, &scratch);
+    assert!(app.hotkey("R"), "R after a failed drop only asks again");
+    let ask = notice_text(&app);
+    assert!(
+        ask.contains("Press R again"),
+        "R after a failed drop asks again: {ask}"
+    );
+    assert_eq!(
+        app.machine_mut().expect("a game").save_state(),
+        before,
+        "R after a failed drop never resets"
+    );
+    assert!(app.hotkey("R"), "the next R confirms");
+    assert_eq!(notice_text(&app), "reset");
+}
+
+#[test]
+fn r_confirm_ends_when_fast_forward_is_held() {
+    let (_scratch, mut app, _rom) = opened("r-confirm-ff");
+    let before = app.machine_mut().expect("a game").save_state();
+
+    assert!(app.hotkey("R"), "the first R arms the reset");
+    app.set_fast_forward(true);
+    app.set_fast_forward(false);
+    assert!(app.hotkey("R"), "R after holding Tab only asks again");
+    let ask = notice_text(&app);
+    assert!(
+        ask.contains("Press R again"),
+        "R after holding Tab asks again: {ask}"
+    );
+    assert_eq!(
+        app.machine_mut().expect("a game").save_state(),
+        before,
+        "R after holding Tab never resets"
+    );
+    assert!(app.hotkey("R"), "the next R confirms");
+    assert_eq!(notice_text(&app), "reset");
+}
+
+#[test]
+fn plain_r_then_r_still_resets_while_no_key_is_held() {
+    let (_scratch, mut app, _rom) = opened("r-confirm-plain");
+    let before = app.machine_mut().expect("a game").save_state();
+
+    assert!(app.hotkey("R"), "the first R arms the reset");
+    // What the window does every frame: report Tab up and the rewind key up.
+    app.set_fast_forward(false);
+    app.set_rewinding(false);
+    app.tick(1.0 / 60.0);
+    assert!(app.hotkey("R"), "the second R confirms");
+    assert_eq!(notice_text(&app), "reset");
+    assert_ne!(
+        app.machine_mut().expect("a game").save_state(),
+        before,
+        "two R presses in a row reset the game"
+    );
+}
+
+#[test]
+fn f5_confirm_ends_when_another_notice_replaces_the_prompt() {
+    let (_scratch, mut app, state, first) = filled_slot("f5-confirm-notice");
+
+    assert!(app.hotkey("F5"), "F5 over a filled slot arms");
+    app.show_notice("something else", false);
+    assert!(app.hotkey("F5"), "F5 after another notice only asks again");
+    let ask = notice_text(&app);
+    assert!(
+        ask.contains(".bak"),
+        "F5 after another notice asks again: {ask}"
+    );
+    assert_eq!(
+        fs::read(&state).expect("the state file is still there"),
+        first,
+        "F5 with another notice on screen never saves"
+    );
+    assert!(app.hotkey("F5"), "the next F5 saves");
+    assert!(notice_text(&app).starts_with("state saved to slot 1"));
+}
+
+#[test]
+fn f5_confirm_ends_when_a_rewind_key_is_held_with_rewind_off() {
+    let (_scratch, mut app, state, first) = filled_slot("f5-confirm-rewind");
+    rewind_off(&mut app);
+
+    assert!(app.hotkey("F5"), "F5 over a filled slot arms");
+    assert!(notice_text(&app).contains(".bak"));
+    app.set_rewinding(true);
+    app.tick(1.0 / 60.0);
+    assert_eq!(notice_text(&app), "Rewind is off");
+    app.set_rewinding(false);
+    assert!(
+        app.hotkey("F5"),
+        "F5 after holding F8 with rewind off asks again"
+    );
+    assert!(
+        notice_text(&app).contains(".bak"),
+        "F5 asks again: {}",
+        notice_text(&app)
+    );
+    assert_eq!(
+        fs::read(&state).expect("the state file is still there"),
+        first,
+        "F5 after a held rewind key never saves"
+    );
+    assert!(app.hotkey("F5"), "the next F5 saves");
+    assert!(notice_text(&app).starts_with("state saved to slot 1"));
+}
+
+#[test]
+fn f5_confirm_ends_when_a_dropped_file_fails_to_open() {
+    let (scratch, mut app, state, first) = filled_slot("f5-confirm-drop");
+
+    assert!(app.hotkey("F5"), "F5 over a filled slot arms");
+    drop_missing_file(&mut app, &scratch);
+    assert!(app.hotkey("F5"), "F5 after a failed drop only asks again");
+    let ask = notice_text(&app);
+    assert!(
+        ask.contains(".bak"),
+        "F5 after a failed drop asks again: {ask}"
+    );
+    assert_eq!(
+        fs::read(&state).expect("the state file is still there"),
+        first,
+        "F5 after a failed drop never saves"
+    );
+    assert!(app.hotkey("F5"), "the next F5 saves");
+    assert!(notice_text(&app).starts_with("state saved to slot 1"));
+}
+
+#[test]
+fn f5_confirm_ends_when_fast_forward_is_held() {
+    let (_scratch, mut app, state, first) = filled_slot("f5-confirm-ff");
+
+    assert!(app.hotkey("F5"), "F5 over a filled slot arms");
+    app.set_fast_forward(true);
+    app.set_fast_forward(false);
+    assert!(app.hotkey("F5"), "F5 after holding Tab only asks again");
+    let ask = notice_text(&app);
+    assert!(
+        ask.contains(".bak"),
+        "F5 after holding Tab asks again: {ask}"
+    );
+    assert_eq!(
+        fs::read(&state).expect("the state file is still there"),
+        first,
+        "F5 after holding Tab never saves"
+    );
+    assert!(app.hotkey("F5"), "the next F5 saves");
+    assert!(notice_text(&app).starts_with("state saved to slot 1"));
+}
+
+#[test]
+fn plain_f5_then_f5_still_saves_while_no_key_is_held() {
+    let (_scratch, mut app, state, first) = filled_slot("f5-confirm-plain");
+
+    assert!(app.hotkey("F5"), "F5 over a filled slot arms");
+    app.set_fast_forward(false);
+    app.set_rewinding(false);
+    app.tick(1.0 / 60.0);
+    assert!(app.hotkey("F5"), "the second F5 saves");
+    assert!(
+        notice_text(&app).starts_with("state saved to slot 1"),
+        "{}",
+        notice_text(&app)
+    );
+    assert_ne!(
+        fs::read(&state).expect("the state file is written again"),
+        first,
+        "two F5 presses in a row replace the slot"
+    );
 }

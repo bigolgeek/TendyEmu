@@ -29,8 +29,9 @@ use crate::{
 /// 29 or 30, which reads 58 or 60. The bar averages the last complete bucket with the one filling.
 const FPS_BUCKET_SECS: f64 = 0.5;
 
-/// How long the second press of `R` or `F5` still counts as the confirm (#276). It matches the
-/// notice window, so an armed press never outlives the prompt that asks for it.
+/// How long the second press of `R` or `F5` counts for after its prompt (#276). It matches the
+/// notice window, and a confirm is tied to its prompt's notice: it acts only while that prompt is
+/// still the notice on the bar.
 const CONFIRM_SECS: f64 = status_bar::NOTICE_SECS;
 
 /// The one line a Super Game Boy with no sound image shows: the row that fixes it, and where.
@@ -251,7 +252,8 @@ pub struct App {
     /// exists with no game running too (#275).
     pub(crate) keys_reset_asked: bool,
     /// The key or action waiting for its second press (#276): the name, a slot for `F5` (0 for
-    /// the rest), and the clock it was first pressed at. Same two-step shape as `keys_reset_asked`.
+    /// the rest), and the clock its prompt notice went up at. Same two-step shape as
+    /// `keys_reset_asked`.
     confirm: Option<(&'static str, u8, f64)>,
     menu: Menu,
     pacer: FramePacer,
@@ -1149,20 +1151,27 @@ impl App {
         timing::step(self, settings::Direction::Right);
     }
 
-    /// The two-step confirm (#276), the same shape as the Reset keys row and hardcore mode: the
-    /// first press arms `what` and answers `false`; a second press of the same thing inside
-    /// [`CONFIRM_SECS`] disarms it and answers `true`. [`Self::hotkey`] clears it on any other
-    /// key, and opening or closing the drawer or another game clears it too.
-    pub(crate) fn second_press(&mut self, what: &'static str, slot: u8) -> bool {
-        let again = self.confirm.is_some_and(|(armed, armed_slot, at)| {
-            armed == what && armed_slot == slot && self.clock - at <= CONFIRM_SECS
-        });
-        if again {
-            self.confirm = None;
-            return true;
-        }
+    /// Arms the two-step confirm (#276) for the prompt just put in the bar: a second press of
+    /// `what` on `slot` inside [`CONFIRM_SECS`] acts only while that prompt is the notice on screen.
+    pub(crate) fn arm_confirm(&mut self, what: &'static str, slot: u8) {
         self.confirm = Some((what, slot, self.clock));
-        false
+    }
+
+    /// The two-step confirm (#276), the same shape as the Reset keys row and hardcore mode: the
+    /// first press answers `false`, and the caller posts the prompt and calls [`Self::arm_confirm`].
+    /// A later press answers `true` only when the same thing is armed inside [`CONFIRM_SECS`] and
+    /// its prompt is still the notice on the bar; any other notice, or no notice, ends it.
+    pub(crate) fn second_press(&mut self, what: &'static str, slot: u8) -> bool {
+        let armed = self.confirm.take();
+        armed.is_some_and(|(armed, armed_slot, at)| {
+            armed == what
+                && armed_slot == slot
+                && self.clock - at <= CONFIRM_SECS
+                && self
+                    .notice
+                    .as_ref()
+                    .is_some_and(|notice| !notice.error && notice.at == at)
+        })
     }
 
     /// The session keys by name, one action each: `P` pause, `F2`/`]` the next speed,
@@ -1237,6 +1246,7 @@ impl App {
                     return self.reset();
                 }
                 self.show_notice("Reset the game? Press R again to confirm", false);
+                self.arm_confirm("R", 0);
                 true
             }
             "F6" => screenshot::take(self),
@@ -1257,14 +1267,20 @@ impl App {
     }
 
     pub fn set_fast_forward(&mut self, on: bool) {
-        self.fast_forward = on;
         if on {
+            // #276: a held Tab is not a hotkey press, but it still ends an armed confirm.
+            self.confirm = None;
             self.pacer.reset();
         }
+        self.fast_forward = on;
     }
 
     /// Reports the rewind key. A fresh hold starts the pacer from zero, as a pause does.
     pub fn set_rewinding(&mut self, on: bool) {
+        if on {
+            // #276: a held rewind key is not a hotkey press, but it still ends an armed confirm.
+            self.confirm = None;
+        }
         // #52: rewind is off in hardcore mode; the key says so once per hold.
         if on && self.refuse_hardcore(hardcore::Action::Rewind) {
             return;
@@ -1796,6 +1812,8 @@ impl App {
 
     /// Puts a notice in the bar. A plain one goes after [`status_bar::NOTICE_SECS`]; an error stays.
     pub fn show_notice(&mut self, text: impl Into<String>, error: bool) {
+        // #276: an armed R/F5 confirm belongs to its own prompt; any notice posted after it ends it.
+        self.confirm = None;
         self.notice = Some(Notice {
             text: text.into(),
             error,
@@ -1809,6 +1827,7 @@ impl App {
 
     pub fn dismiss_notice(&mut self) {
         self.notice = None;
+        self.confirm = None;
     }
 
     /// The last refusal, in the detector's or the core's own words, for the refusal screen.
