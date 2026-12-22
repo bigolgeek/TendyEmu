@@ -1280,6 +1280,20 @@ mod tests {
     }
 
     #[test]
+    fn the_gc_cpu_round_trips_and_an_unknown_word_is_auto_with_a_notice() {
+        for word in ["auto", "jit", "interpreter"] {
+            let loaded = parse(&format!("[gc]\ncpu = \"{word}\"\n")).unwrap();
+            assert_eq!(loaded.config.value(SystemKind::Gc, "cpu"), Some(word));
+            assert!(loaded.notices.is_empty(), "{:?}", loaded.notices);
+            assert_eq!(parse(&to_text(&loaded.config)).unwrap().config, loaded.config);
+        }
+        let loaded = parse("[gc]\ncpu = \"fast\"\n").unwrap();
+        assert_eq!(loaded.config.value(SystemKind::Gc, "cpu"), Some("auto"));
+        assert_eq!(loaded.notices.len(), 1, "{:?}", loaded.notices);
+        assert!(loaded.notices[0].contains("cpu"), "{:?}", loaded.notices);
+    }
+
+    #[test]
     fn the_console_round_trips_and_an_unknown_word_is_auto() {
         for word in ["auto", "dmg", "cgb", "sgb"] {
             let loaded = parse(&format!("[gb]\nconsole = \"{word}\"\n")).unwrap();

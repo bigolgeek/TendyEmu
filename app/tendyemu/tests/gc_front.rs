@@ -332,3 +332,29 @@ fn the_gamecube_page_is_empty_for_another_system() {
     assert_eq!(app.bar().disk, None, "no disc in the slot");
     assert_eq!(app.disc_number(), 1);
 }
+
+/// Whether this build of `tendy-gc` has the recompiler (`--features tendy-gc/gc-jit`).
+fn has_recompiler() -> bool {
+    tendy_gc::Cpu::default() != tendy_gc::Cpu::Interpreter
+}
+
+/// `[gc] cpu = "jit"` (#259) on a build without the recompiler boots the disc on the interpreter
+/// and says so; with it, the open is the ordinary one.
+#[test]
+fn asking_for_a_recompiler_that_is_not_built_says_so_and_boots() {
+    let scratch = Scratch::new("cpu-notice");
+    let disc_path = scratch.file("cpu.iso", &disc(b"GSPE01"));
+    fs::write(scratch.paths().config_file(), "[gc]\ncpu = \"jit\"\n").expect("the settings file");
+
+    let mut app = App::new(scratch.paths());
+    assert_eq!(app.open(&disc_path).expect("the disc opens"), SystemKind::Gc);
+    let expected = if has_recompiler() {
+        "GameCube opened"
+    } else {
+        "GameCube: this build has no recompiler; using the interpreter"
+    };
+    assert_eq!(
+        app.notice().map(|notice| notice.text.as_str()),
+        Some(expected)
+    );
+}
