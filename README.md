@@ -50,12 +50,17 @@ way to quit the app.
 The last ten games stay under **Recent ROMs**. If the settings or saves of the earlier
 `gb-rust` or `snes-rust` apps are found, the Setup page offers to copy them once.
 
-The drawer has six pages: **This game** (pause, reset, save states, rewind, cheats, link
-cable and the other rows for the game in play), **Video**, **Audio**, **Input**, **System**
+The drawer has six settings pages: **This game** (pause, reset, save states, rewind, cheats,
+link cable and the other rows for the game in play), **Video**, **Audio**, **Input**, **System**
 (firmware, BIOS and model rows, with a **System** selector on top for the system you want to
 look at when no game is open, and the hardware tuning under **Advanced**) and **Setup**
 (folders, config file, first-run copy and logs). System rows that only reach the console on
 the next open say "(on next open)"; rows that need the window started again say "(next start)".
+The selected row's description wraps onto two lines at the bottom of the drawer, and a row
+with a shortcut shows its key on the right (for example **Save state F5** and **Reset R**).
+**Keyboard shortcuts** on the Main menu lists every window key in one place. A page longer
+than the drawer scrolls with `PageUp`/`PageDown` or jumps with `Home`/`End`, and a slim
+scrollbar shows how much is left below.
 
 ## What it opens
 
@@ -132,6 +137,9 @@ The window keys work everywhere:
 |---|---|
 | `Esc`, `F11` | open and close the drawer |
 | arrow keys, `Enter` | move around the drawer and open a row; the mouse works too |
+| `PageUp`, `PageDown` | move a page in the drawer; while the history bar is up, step a frame |
+| `Home`, `End` | jump to the top or bottom of the drawer; while the history bar is up, step a second |
+| `Enter`, `H` | `Enter` resumes from the frame the history bar shows; `H` opens and closes the bar |
 | `P` | pause and resume |
 | `R` | reset the game |
 | `M` | mute the sound |

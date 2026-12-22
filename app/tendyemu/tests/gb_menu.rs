@@ -111,8 +111,9 @@ fn top_level_is_the_gb_apps_rows() {
             "Input",
             "System",
             "Setup",
-            // #52 added the achievements page and the hardcore switch.
+            // #52 added the achievements page and the hardcore switch; #274 added the shortcut list.
             "Achievements",
+            "Keyboard shortcuts",
             "Hardcore mode",
             "Quit",
         ],
