@@ -489,29 +489,6 @@ pub fn paint_drawer(title: &str, menu: &Menu, entries: &[Entry], layout: &Layout
         }
     }
 
-    // #276: a scrollbar on the right edge when the page is taller than the list box, so the
-    // footer's "3 of 9" has a picture beside it.
-    let list_h = (layout.list_bottom - layout.list_top).max(1.0);
-    let row_h = if layout.compact {
-        menu::ROW_H_COMPACT
-    } else {
-        menu::ROW_H
-    };
-    let entry_h = |entry: &Entry| match entry {
-        Entry::Gap => menu::GAP_H,
-        _ => row_h,
-    };
-    let below: f32 = entries.iter().skip(menu.first()).map(entry_h).sum();
-    let above: f32 = entries.iter().take(menu.first()).map(entry_h).sum();
-    if below > list_h {
-        let track_x = layout.dw - 4.0;
-        draw_rectangle(track_x, layout.list_top, 3.0, list_h, FILL);
-        let thumb_h = (list_h * list_h / below).max(12.0);
-        let span = (above + below - list_h).max(1.0);
-        let y = layout.list_top + (list_h - thumb_h) * (above / span).clamp(0.0, 1.0);
-        draw_rectangle(track_x, y, 3.0, thumb_h, ACCENT);
-    }
-
     // Footer: the selected row's description, both key hints and the row count (#273).
     let footer_top = win_h - menu::FOOTER_H;
     draw_line(0.0, footer_top, layout.dw, footer_top, 1.0, FILL);
