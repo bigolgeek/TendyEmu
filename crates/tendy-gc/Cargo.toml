@@ -7,8 +7,10 @@ description = "GameCube: the vendored gecko core behind `Machine`"
 
 [features]
 default = []
-# The recompiler. Off by default: jitastic's eight crates at rev 54aeba4 declare no licence at
-# all, so a default build must not link them (#258). With this on, the JIT path is unchanged.
+# The recompiler, off by default. The `jit-gir`, `jit-rt` and `jitastic` names gecko depends on
+# (and `wasm` on wasm targets) resolve through the root `[patch]` to `crates/jit-shims`, one-line
+# re-exports of the in-tree `tendy-jit` crate (#259). Nothing from the jitastic repository those
+# names are declared against is linked: its crates declare no licence (#258).
 gc-jit = ["gecko/jit"]
 
 [dependencies]
