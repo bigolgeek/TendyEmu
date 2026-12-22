@@ -1346,6 +1346,11 @@ pub fn key(menu: &mut Menu, name: &str) -> bool {
                 menu.typing = true;
                 true
             }
+            "Backspace" if !menu.filter.is_empty() => {
+                menu.filter.pop();
+                menu.clamp_cursor();
+                true
+            }
             "Escape" if !menu.filter.is_empty() => {
                 menu.filter.clear();
                 menu.clamp_cursor();

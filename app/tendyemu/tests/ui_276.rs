@@ -311,6 +311,14 @@ fn the_slash_filter_narrows_the_page_and_escape_clears_it() {
     assert_eq!(app.menu().level(), Level::Top);
     assert_eq!(item_rows(&app).len(), rows.len(), "the filter stays on");
 
+    // Out of typing, Backspace still takes back the last letter of the filter.
+    assert!(
+        menu::key(app.menu_mut(), "Backspace"),
+        "Backspace edits the filter"
+    );
+    assert_eq!(app.menu().filter(), "vi");
+    assert!(!app.menu().typing(), "Backspace does not restart typing");
+
     // Escape clears the filter before it leaves the page.
     assert!(menu::key(app.menu_mut(), "Escape"));
     assert_eq!(app.menu().level(), Level::Top, "Esc clears, not leaves");
@@ -465,4 +473,210 @@ fn the_first_run_opens_with_the_controls_step_and_drops_it_once_a_file_exists() 
         !rows.iter().any(|row| row.label == "Keyboard"),
         "the Controls step is for a first run only"
     );
+}
+
+#[test]
+fn r_confirm_is_cleared_by_another_key() {
+    let scratch = Scratch::new("r-confirm-other");
+    let rom = scratch.write("synthetic.nes", &nes_rom());
+    let mut app = App::new(scratch.paths());
+    app.open(&rom).expect("the synthetic cartridge opens");
+    for _ in 0..10 {
+        app.tick(1.0 / 60.0);
+    }
+    let before = app.machine_mut().expect("a game").save_state();
+
+    assert!(app.hotkey("R"), "the first R arms the reset");
+    assert!(app.hotkey("P"), "P pauses and clears the armed R");
+    assert!(app.hotkey("R"), "the second R only asks again");
+    let ask = notice_text(&app);
+    assert!(ask.contains("Press R again"), "R after P asks again: {ask}");
+    assert_eq!(
+        app.machine_mut().expect("a game").save_state(),
+        before,
+        "R after another key never resets"
+    );
+
+    assert!(app.hotkey("R"), "the third R confirms");
+    assert_eq!(notice_text(&app), "reset");
+    assert_ne!(
+        app.machine_mut().expect("a game").save_state(),
+        before,
+        "two presses in a row reset the game"
+    );
+}
+
+#[test]
+fn r_confirm_is_cleared_when_the_drawer_opens_or_closes() {
+    let scratch = Scratch::new("r-confirm-drawer");
+    let rom = scratch.write("synthetic.nes", &nes_rom());
+    let mut app = App::new(scratch.paths());
+    app.open(&rom).expect("the synthetic cartridge opens");
+    for _ in 0..10 {
+        app.tick(1.0 / 60.0);
+    }
+    let before = app.machine_mut().expect("a game").save_state();
+
+    assert!(app.hotkey("R"), "the first R arms the reset");
+    app.menu_mut().open();
+    app.refresh();
+    app.menu_mut().close();
+    app.refresh();
+    assert!(app.hotkey("R"), "R after the drawer only asks again");
+    let ask = notice_text(&app);
+    assert!(
+        ask.contains("Press R again"),
+        "R after the drawer asks again: {ask}"
+    );
+    assert_eq!(
+        app.machine_mut().expect("a game").save_state(),
+        before,
+        "R after the drawer never resets"
+    );
+    assert!(app.hotkey("R"), "the third R confirms");
+    assert_eq!(notice_text(&app), "reset");
+}
+
+#[test]
+fn r_confirm_is_cleared_when_another_game_opens() {
+    let scratch = Scratch::new("r-confirm-switch");
+    let first = scratch.write("first.nes", &nes_rom());
+    let second = scratch.write("second.nes", &nes_rom());
+    let mut app = App::new(scratch.paths());
+    app.open(&first).expect("the first cartridge opens");
+    for _ in 0..10 {
+        app.tick(1.0 / 60.0);
+    }
+
+    assert!(app.hotkey("R"), "the first R arms the reset");
+    app.open(&second).expect("the second cartridge opens");
+    for _ in 0..10 {
+        app.tick(1.0 / 60.0);
+    }
+    let before = app.machine_mut().expect("a game").save_state();
+
+    assert!(app.hotkey("R"), "R on the new game only asks");
+    let ask = notice_text(&app);
+    assert!(
+        ask.contains("Press R again"),
+        "R after switching games asks again: {ask}"
+    );
+    assert_eq!(
+        app.machine_mut().expect("a game").save_state(),
+        before,
+        "R after switching games never resets"
+    );
+    assert!(app.hotkey("R"), "the second R on the new game confirms");
+    assert_eq!(notice_text(&app), "reset");
+    assert_ne!(
+        app.machine_mut().expect("a game").save_state(),
+        before,
+        "two presses on the new game reset it"
+    );
+}
+
+#[test]
+fn r_confirm_ends_when_the_prompt_leaves_the_bar() {
+    let scratch = Scratch::new("r-confirm-expiry");
+    let rom = scratch.write("synthetic.nes", &nes_rom());
+    let mut app = App::new(scratch.paths());
+    app.open(&rom).expect("the synthetic cartridge opens");
+    for _ in 0..10 {
+        app.tick(1.0 / 60.0);
+    }
+    assert!(
+        app.hotkey("P"),
+        "pause holds the game still while the clock runs"
+    );
+    let before = app.machine_mut().expect("a game").save_state();
+
+    assert!(app.hotkey("R"), "the first R arms the reset");
+    assert!(notice_text(&app).contains("Press R again"));
+    // Past the notice's two seconds, while the old 2.5 s window would still be armed.
+    for _ in 0..130 {
+        app.tick(1.0 / 60.0);
+    }
+    assert!(app.notice().is_none(), "the prompt has left the bar");
+    assert!(app.hotkey("R"), "R after the prompt is gone only asks");
+    let ask = notice_text(&app);
+    assert!(
+        ask.contains("Press R again"),
+        "R after the prompt is gone asks again: {ask}"
+    );
+    assert_eq!(
+        app.machine_mut().expect("a game").save_state(),
+        before,
+        "R with no prompt on screen never resets"
+    );
+    assert!(app.hotkey("R"), "the next R confirms");
+    assert_eq!(notice_text(&app), "reset");
+}
+
+#[test]
+fn binding_a_none_row_to_a_used_pad_button_leaves_one_button_per_pad() {
+    let scratch = Scratch::new("pad-none-row");
+    let paths = scratch.paths();
+    let mut app = App::new(paths.clone());
+    while app.view_system() != SystemKind::N64 {
+        assert!(app.cycle_system(tendyemu::settings::Direction::Right));
+    }
+    let rows = gamepad::rows(&app);
+    let c_up = rows
+        .iter()
+        .position(|row| row.label == "C-Up")
+        .expect("the N64 Input page has a C-Up row");
+    assert_eq!(rows[c_up].value, "none", "C-Up starts with no pad button");
+
+    assert!(
+        gamepad::on_row(&mut app, c_up, RowAct::Key("A".into())),
+        "the none row takes the press"
+    );
+    let rows = gamepad::rows(&app);
+    assert_eq!(rows[c_up].value, "A", "C-Up now reads the pad A button");
+    let notice = notice_text(&app);
+    assert!(
+        notice.contains('A') && notice.contains("no pad button"),
+        "the notice says what became of the displaced A button: {notice}"
+    );
+
+    let text = fs::read_to_string(paths.gamepad_file(SystemKind::N64))
+        .expect("the rebind is written to the system's gamepad file");
+    let reloaded = gamepad::bindings_from_text(&text).expect("the written file parses");
+    assert!(
+        reloaded.contains(&(GamepadButton::A, Buttons::C_UP)),
+        "the file keeps C-Up on pad A: {reloaded:?}"
+    );
+    let on_a = reloaded
+        .iter()
+        .filter(|(pad, _)| *pad == GamepadButton::A)
+        .count();
+    assert_eq!(
+        on_a, 1,
+        "one pad button presses one core button after reload: {reloaded:?}"
+    );
+}
+
+#[test]
+fn a_pad_swap_notice_names_the_button_that_moved() {
+    let scratch = Scratch::new("pad-swap-notice");
+    let mut app = App::new(scratch.paths());
+    let rows = gamepad::rows(&app);
+    let a = rows
+        .iter()
+        .position(|row| row.label == "A")
+        .expect("the Input page has an A row");
+    let y = rows
+        .iter()
+        .position(|row| row.label == "Y")
+        .expect("the Input page has a Y row");
+
+    assert!(gamepad::on_row(&mut app, a, RowAct::Key("Y".into())));
+    let notice = notice_text(&app);
+    assert!(
+        notice.contains('Y') && notice.contains("moved"),
+        "the notice names the displaced Y and where it went: {notice}"
+    );
+    let rows = gamepad::rows(&app);
+    assert_eq!(rows[a].value, "Y");
+    assert_eq!(rows[y].value, "A");
 }

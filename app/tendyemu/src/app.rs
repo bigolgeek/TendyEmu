@@ -29,8 +29,9 @@ use crate::{
 /// 29 or 30, which reads 58 or 60. The bar averages the last complete bucket with the one filling.
 const FPS_BUCKET_SECS: f64 = 0.5;
 
-/// How long the second press of `R` or `F5` still counts as the confirm (#276).
-const CONFIRM_SECS: f64 = 2.5;
+/// How long the second press of `R` or `F5` still counts as the confirm (#276). It matches the
+/// notice window, so an armed press never outlives the prompt that asks for it.
+const CONFIRM_SECS: f64 = status_bar::NOTICE_SECS;
 
 /// The one line a Super Game Boy with no sound image shows: the row that fixes it, and where.
 const SGB_SOUND_SETTING: &str =
@@ -313,6 +314,9 @@ pub struct App {
     hardcore: hardcore::Mode,
     /// The second press that confirms switching hardcore on mid-session.
     hardcore_armed: bool,
+    /// Whether the drawer was open at the last refresh, so opening or closing clears an armed
+    /// `R`/`F5` confirm (#276).
+    drawer_open: bool,
     /// The running game's achievement session, when its set file exists.
     ra: Option<ra::session::Session>,
     /// The achievements list panel is on show.
@@ -376,6 +380,7 @@ impl App {
             debugger: Panel::new(4, 0xFFFF),
             hardcore: hardcore::Mode::new(),
             hardcore_armed: false,
+            drawer_open: false,
             ra: None,
             achievements_open: false,
             ra_popup: None,
@@ -1146,7 +1151,8 @@ impl App {
 
     /// The two-step confirm (#276), the same shape as the Reset keys row and hardcore mode: the
     /// first press arms `what` and answers `false`; a second press of the same thing inside
-    /// [`CONFIRM_SECS`] disarms it and answers `true`. Any other press re-arms.
+    /// [`CONFIRM_SECS`] disarms it and answers `true`. [`Self::hotkey`] clears it on any other
+    /// key, and opening or closing the drawer or another game clears it too.
     pub(crate) fn second_press(&mut self, what: &'static str, slot: u8) -> bool {
         let again = self.confirm.is_some_and(|(armed, armed_slot, at)| {
             armed == what && armed_slot == slot && self.clock - at <= CONFIRM_SECS
@@ -1166,6 +1172,10 @@ impl App {
     /// disk side. `false` for a key this window does not use, or for a slot key with no game
     /// (#82).
     pub fn hotkey(&mut self, key: &str) -> bool {
+        // #276: an armed R or F5 waits for the same key's next press; another key clears it.
+        if self.confirm.is_some_and(|(armed, _, _)| armed != key) {
+            self.confirm = None;
+        }
         // #117: an open tune's Up and Down change the song. They come first because the pad's
         // Up and Down would otherwise keep the keys for a game that is not playing.
         if nsf::hotkey(self, key) {
@@ -2277,6 +2287,8 @@ impl App {
         // #272: a new game starts with the lid open, the state of the machine it opens with.
         self.lid_closed = false;
         self.menu.close();
+        // #276: another game starts with no armed R or F5 confirm.
+        self.confirm = None;
         self.apply_video();
         // #98: a Game Boy opens on the cable the settings name.
         crate::link::on_open(self);
@@ -2770,6 +2782,12 @@ impl App {
 
     /// Re-asks every module for its rows. Called when the drawer is open, and after any action.
     pub fn refresh(&mut self) {
+        // #276: opening or closing the drawer clears an armed R/F5 confirm.
+        let open = self.menu.is_open();
+        if open != self.drawer_open {
+            self.drawer_open = open;
+            self.confirm = None;
+        }
         let rows = menu::Rows::collect(self);
         self.menu.set_rows(rows);
         self.menu.set_recents(self.recents.clone());

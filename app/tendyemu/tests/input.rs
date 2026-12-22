@@ -1041,9 +1041,10 @@ fn the_gamepad_row_flips_pad_input_and_remembers_it() {
     app.open(&rom).expect("the built cartridge opens");
 
     let rows = gamepad::rows(&app);
-    assert!(
-        rows.len() > 3,
-        "the switch is followed by the status line, the hint and the button rows (#276)"
+    assert_eq!(
+        rows.len(),
+        3 + keys::visible(SystemKind::Gb).len(),
+        "the switch is followed by the status line, the hint and one row per button (#276)"
     );
     assert_eq!(rows[0].label, "Gamepad");
     assert_eq!(rows[1].label, "Gamepad status");

@@ -258,8 +258,10 @@ pub const DEFAULT_BINDINGS: [(GamepadButton, Buttons); 12] = [
 
 /// `<system>/gamepad.txt`'s format, read on top of [`DEFAULT_BINDINGS`]: one `core button = pad
 /// button` a line (`a = Y`, `select = Back`), `#` and blank lines ignored. A core button the file
-/// names takes that pad button; one it does not keeps its shipped binding. An unknown name, or a
-/// line that is not `name = name`, is refused with the 1-based line number (#108).
+/// names takes that pad button; one it does not keeps its shipped binding. A line whose pad
+/// button is already taken replaces the entry that held it, so one pad button never presses two
+/// core buttons after a reload. An unknown name, or a line that is not `name = name`, is refused
+/// with the 1-based line number (#108).
 pub fn bindings_from_text(text: &str) -> Result<Vec<(GamepadButton, Buttons)>, String> {
     let mut bindings = DEFAULT_BINDINGS.to_vec();
     for (n, line) in text.lines().enumerate() {
@@ -281,7 +283,7 @@ pub fn bindings_from_text(text: &str) -> Result<Vec<(GamepadButton, Buttons)>, S
                 "line {line_number}: unknown gamepad button `{button}`"
             ));
         };
-        bindings.retain(|(_, core)| core != bits);
+        bindings.retain(|(pad, core)| *pad != pad_button && *core != *bits);
         bindings.push((pad_button, *bits));
     }
     Ok(bindings)
@@ -808,7 +810,7 @@ pub fn rows(app: &App) -> Vec<Row> {
             label: crate::keys::ROW_LABELS[*index].to_string(),
             value: value.to_string(),
             kind: RowKind::Rebind,
-            desc: "Enter, then press the gamepad button; one that was on another button swaps",
+            desc: "Enter, then press the gamepad button; one on another button swaps or unbinds",
             hotkey: "",
             systems: crate::menu::Systems::ALL,
             requires: None,
@@ -866,9 +868,11 @@ fn on_switch(app: &mut App, act: RowAct) -> bool {
 }
 
 /// Rebinds the button row `index` (into the system in view's button list) to the pad button
-/// `name` (#276): that core button now reads the pad button, and a pad button that pressed
-/// another core button takes this row's old one (or its shipped one when the row had none), so
-/// one pad button never presses two buttons. Written to `<system>/gamepad.txt` at once.
+/// `name` (#276): that core button now reads the pad button. A pad button that pressed another
+/// core button gets this row's old one when it had one, or the other core button is left with no
+/// pad button (a row that read `none` has no old one to swap), and the notice says which. So one
+/// pad button never presses two buttons, in the table or after a reload. Written to
+/// `<system>/gamepad.txt` at once.
 fn bind_pad(app: &mut App, index: usize, name: &str) -> bool {
     let system = app.view_system();
     let Some(button_index) = crate::keys::visible(system).get(index).copied() else {
@@ -892,20 +896,24 @@ fn bind_pad(app: &mut App, index: usize, name: &str) -> bool {
         .filter(|bound| *bound != core);
     table.retain(|(pad, bound)| *bound != core && *pad != pad_button);
     table.push((pad_button, core));
+    let mut line = format!("{label} = {}", pad_button.display_name());
     if let Some(other) = other {
-        let keep = old_pad.or_else(|| {
-            DEFAULT_BINDINGS
-                .iter()
-                .find(|(_, bound)| *bound == other)
-                .map(|(pad, _)| *pad)
-        });
-        if let Some(keep) = keep {
-            table.retain(|(pad, bound)| *pad != keep && *bound != other);
-            table.push((keep, other));
+        let other_name = Buttons::ALL
+            .iter()
+            .position(|(bits, _)| *bits == other)
+            .map(|at| crate::keys::ROW_LABELS[at])
+            .unwrap_or("that button");
+        match old_pad.filter(|keep| *keep != pad_button) {
+            Some(keep) => {
+                table.retain(|(pad, bound)| *pad != keep && *bound != other);
+                table.push((keep, other));
+                line.push_str(&format!("; {other_name} moved to {}", keep.display_name()));
+            }
+            None => line.push_str(&format!("; {other_name} has no pad button now")),
         }
     }
     match save_bindings(app.paths(), system, &table) {
-        Ok(()) => app.show_notice(format!("{label} = {}", pad_button.display_name()), false),
+        Ok(()) => app.show_notice(line, false),
         Err(why) => app.show_notice(why, true),
     }
     true

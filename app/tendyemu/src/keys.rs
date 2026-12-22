@@ -178,7 +178,7 @@ const GAMECUBE: [usize; 10] = [0, 1, 2, 3, 4, 5, 6, 7, 16, 10];
 /// A system shows the buttons its pad actually has, so no Input page carries a row for a button
 /// that machine cannot press: the N64's C-buttons and Z, the Virtual Boy's second D-pad, the
 /// Pokemon Mini's three-button face, and so on. The order is the order the rows appear in.
-pub(crate) fn visible(system: SystemKind) -> &'static [usize] {
+pub fn visible(system: SystemKind) -> &'static [usize] {
     match system {
         SystemKind::Gb | SystemKind::Gba | SystemKind::Nes | SystemKind::Snes | SystemKind::Nds => {
             &CLASSIC

@@ -103,7 +103,8 @@ button; the change is written to that system's `keys.txt`, and **Load keys file.
 one back. The same page shows the **Gamepad** switch, whether a gamepad has been seen, and a
 rebind row for every button of the system in view: press Enter on one, then press the pad
 button to give it. Gamepad changes are written to `<system>/gamepad.txt`. A fresh install
-opens the drawer with a **Keyboard** and **Gamepad** Controls step until either file exists.
+opens the drawer with a **Keyboard** and **Gamepad** Controls step while no keys or gamepad
+file exists for the system in view.
 A key bound to a game button is kept by the game, so pressing it never also fires a window
 hotkey; the notice says which key and where to change it.
 
