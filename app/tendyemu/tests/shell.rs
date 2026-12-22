@@ -341,7 +341,10 @@ fn escape_returns_from_the_refusal_screen_to_the_idle_window() {
         "F11 opens the drawer on the refusal screen"
     );
     assert!(app.menu().is_open());
-    assert!(!app.quit_requested(), "F11 opens the drawer, it never quits");
+    assert!(
+        !app.quit_requested(),
+        "F11 opens the drawer, it never quits"
+    );
     app.menu_mut().close();
 
     // Escape goes back to the idle window: the refusal is gone and the app still runs.

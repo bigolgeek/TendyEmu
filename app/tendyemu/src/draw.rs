@@ -174,13 +174,7 @@ pub fn paint_idle(win_w: f32, win_h: f32, message: &str) {
     let mut baseline = rect.1 + rect.3 + 24.0;
     for hint in idle_hints() {
         let width = text_width(hint, 14.0);
-        draw_text(
-            hint,
-            ((win_w - width) / 2.0).max(8.0),
-            baseline,
-            14.0,
-            DIM,
-        );
+        draw_text(hint, ((win_w - width) / 2.0).max(8.0), baseline, 14.0, DIM);
         baseline += 20.0;
     }
 }
@@ -1001,8 +995,7 @@ mod tests {
     /// ROM picker; a click elsewhere, or with the drawer open, does nothing.
     #[test]
     fn a_click_on_the_open_rom_button_asks_for_a_rom() {
-        let root =
-            std::env::temp_dir().join(format!("tendyemu-draw-click-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("tendyemu-draw-click-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).expect("the scratch folder is writable");
         let mut app = App::new(crate::paths::Paths::new(&root));
