@@ -519,8 +519,15 @@ pub fn on_frame(app: &mut App) {
             return;
         }
     }
+    // #273: one sentence for the menu key, the same words the idle window and the README use.
     app.show_notice(
-        "old app files found: open the menu (M) and copy them from Setup",
+        &format!(
+            "old app files found: {}, then copy them from Setup",
+            {
+                let hint = crate::draw::MENU_KEY_HINT;
+                format!("{}{}", hint.chars().next().unwrap().to_lowercase(), &hint[1..])
+            }
+        ),
         false,
     );
     let mut announced = ANNOUNCED
