@@ -1291,6 +1291,11 @@ pub fn key(menu: &mut Menu, name: &str) -> bool {
         "Right" => step(menu, Direction::Right),
         "Enter" => enter(menu),
         "Escape" => esc(menu),
+        // #274: F11 closes the open drawer, as README and the shortcut table say.
+        "F11" => {
+            menu.close();
+            true
+        }
         _ => false,
     }
 }
@@ -1423,6 +1428,8 @@ pub fn hints(level: Level, capturing: bool) -> [&'static str; 2] {
     match level {
         Level::Top => ["Up/Down move  Enter open", "Esc close"],
         Level::RecentRoms => ["Up/Down move  Enter open", "Esc back"],
+        // #274: the shortcuts page only moves; nothing on it changes or opens.
+        Level::Shortcuts => ["Up/Down move  PgUp/PgDn page", "Esc back"],
         _ => ["Up/Down move  Left/Right change", "Enter select  Esc back"],
     }
 }

@@ -100,13 +100,13 @@ pub const HOTKEYS: &[Hotkey] = &[
     Hotkey {
         key: "LeftBracket",
         label: "[",
-        what: "Run slower (other)",
+        what: "Run slower (same as F3)",
         reserved: true,
     },
     Hotkey {
         key: "RightBracket",
         label: "]",
-        what: "Run faster (other)",
+        what: "Run faster (same as F2)",
         reserved: true,
     },
     Hotkey {
@@ -178,43 +178,43 @@ pub const HOTKEYS: &[Hotkey] = &[
     Hotkey {
         key: "PageUp",
         label: "PageUp",
-        what: "History: back one frame",
+        what: "In the history bar: back one frame",
         reserved: false,
     },
     Hotkey {
         key: "PageDown",
         label: "PageDown",
-        what: "History: forward one frame",
+        what: "In the history bar: forward one frame",
         reserved: false,
     },
     Hotkey {
         key: "Home",
         label: "Home",
-        what: "History: back one second",
+        what: "In the history bar: back one second",
         reserved: false,
     },
     Hotkey {
         key: "End",
         label: "End",
-        what: "History: forward one second",
+        what: "In the history bar: forward one second",
         reserved: false,
     },
     Hotkey {
         key: "Enter",
         label: "Enter",
-        what: "Resume from the history frame",
+        what: "In the history bar: resume from this frame",
         reserved: false,
     },
     Hotkey {
         key: "Up",
         label: "Up",
-        what: "Previous song",
+        what: "Next song",
         reserved: false,
     },
     Hotkey {
         key: "Down",
         label: "Down",
-        what: "Next song",
+        what: "Previous song",
         reserved: false,
     },
     Hotkey {

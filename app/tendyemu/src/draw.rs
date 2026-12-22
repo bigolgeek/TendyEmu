@@ -19,8 +19,8 @@ pub const BG: Color = Color::new(0.055, 0.06, 0.075, 1.0);
 pub const PANEL: Color = Color::new(0.10, 0.11, 0.14, 1.0);
 /// Ordinary text.
 pub const TEXT: Color = Color::new(0.90, 0.92, 0.95, 1.0);
-/// Headings, values, hints.
-pub const DIM: Color = Color::new(0.52, 0.56, 0.62, 1.0);
+/// Headings, values, hints. Bright enough that a value on the hover fill reads 5.07:1 (#274).
+pub const DIM: Color = Color::new(0.56, 0.60, 0.66, 1.0);
 /// The selected row's fill.
 pub const FILL: Color = Color::new(0.17, 0.21, 0.29, 1.0);
 /// The pointer's row, while it is not the selected one (#90).
@@ -56,8 +56,9 @@ pub const FOOTER_DESC2_Y: f32 = 26.0;
 pub const FOOTER_HINT_Y: f32 = 39.0;
 /// The second hint line's baseline.
 pub const FOOTER_HINT2_Y: f32 = 52.0;
-/// The gap between a row's value and its right-aligned hotkey (#274).
-const HOTKEY_GAP: f32 = 14.0;
+/// The gap between a row's value and its right-aligned hotkey (#274). Wide enough for the right
+/// chevron drawn at `value_limit + 6.0` (about 9 px at 16 px) to clear the hotkey column.
+const HOTKEY_GAP: f32 = 22.0;
 
 /// How wide `text` is at `size`, in pixels.
 pub fn text_width(text: &str, size: f32) -> f32 {
@@ -1212,6 +1213,9 @@ mod tests {
             dim < 4.5,
             "DIM on FILL was expected to be below AA, got {dim:.2}:1"
         );
+        // #274: a hovered (not selected) value is DIM on HOVER; it reads at AA too.
+        let hovered = contrast_ratio(DIM, HOVER);
+        assert!(hovered >= 4.5, "a hovered value on HOVER is {hovered:.2}:1");
     }
 
     /// #274: the row renderer reads `Row::hotkey`, and a row without one draws nothing.

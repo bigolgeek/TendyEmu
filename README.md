@@ -137,8 +137,9 @@ The window keys work everywhere:
 |---|---|
 | `Esc`, `F11` | open and close the drawer |
 | arrow keys, `Enter` | move around the drawer and open a row; the mouse works too |
-| `PageUp`, `PageDown` | move a page in the drawer; step the history a frame |
-| `Home`, `End` | jump to the top or bottom of the drawer; step the history a second |
+| `PageUp`, `PageDown` | move a page in the drawer; while the history bar is up, step a frame |
+| `Home`, `End` | jump to the top or bottom of the drawer; while the history bar is up, step a second |
+| `Enter`, `H` | `Enter` resumes from the frame the history bar shows; `H` opens and closes the bar |
 | `P` | pause and resume |
 | `R` | reset the game |
 | `M` | mute the sound |

@@ -362,6 +362,7 @@ fn handle_keys(app: &mut App) {
             (KeyCode::Enter, "Enter"),
             (KeyCode::KpEnter, "Enter"),
             (KeyCode::Escape, "Escape"),
+            (KeyCode::F11, "F11"),
         ] {
             if is_key_pressed(code) {
                 consumed |= menu::key(app.menu_mut(), name);
@@ -517,6 +518,8 @@ fn handle_keys(app: &mut App) {
         (KeyCode::F7, "F7"),
         // #110: the session history's scrub bar.
         (KeyCode::H, "H"),
+        // #110: Enter resumes from the frame the scrub bar shows; `App::hotkey` guards it.
+        (KeyCode::Enter, "Enter"),
         // #52: the achievements list.
         (KeyCode::D, "D"),
         (KeyCode::PageUp, "PageUp"),
