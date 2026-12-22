@@ -1042,10 +1042,11 @@ fn the_gamepad_row_flips_pad_input_and_remembers_it() {
 
     let rows = gamepad::rows(&app);
     assert!(
-        rows.len() > 1,
-        "the status line and the button rows follow the switch (#276)"
+        rows.len() > 3,
+        "the switch is followed by the status line, the hint and the button rows (#276)"
     );
     assert_eq!(rows[0].label, "Gamepad");
+    assert_eq!(rows[1].label, "Gamepad status");
     assert_eq!(rows[0].value, "On", "a fresh install reads the pad");
     assert_eq!(rows[0].kind, menu::RowKind::Toggle);
     assert!(gamepad::enabled(&app));

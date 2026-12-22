@@ -339,6 +339,70 @@ fn the_slash_filter_narrows_the_page_and_escape_clears_it() {
 }
 
 #[test]
+fn filter_typing_is_consumed_and_a_waiting_rebind_keeps_the_slash() {
+    let scratch = Scratch::new("filter-keys");
+    let rom = scratch.write("synthetic.nes", &nes_rom());
+    let mut app = App::new(scratch.paths());
+    app.open(&rom).expect("the synthetic cartridge opens");
+    for _ in 0..10 {
+        app.tick(1.0 / 60.0);
+    }
+    open_page(&mut app, Level::Input);
+
+    // A pad rebind row waits for its press: "/" belongs to the capture and never opens the
+    // filter over it.
+    let a = app
+        .menu()
+        .entries()
+        .iter()
+        .position(|entry| {
+            matches!(
+                entry,
+                Entry::Item(item)
+                    if item.row.label == "A" && item.row.kind == menu::RowKind::Rebind
+            )
+        })
+        .expect("the Input page has an A pad rebind row");
+    app.menu_mut().select(a);
+    assert!(menu::key(app.menu_mut(), "Enter"), "Enter arms the rebind");
+    assert!(app.menu().capture().is_some(), "the capture is waiting");
+    assert!(menu::key(app.menu_mut(), "/"), "the capture takes the key");
+    assert!(!app.menu().typing(), "/ did not open the filter");
+    assert!(
+        app.menu().filter().is_empty(),
+        "the filter stays empty while a rebind waits"
+    );
+    assert!(
+        menu::key(app.menu_mut(), "Escape"),
+        "Esc cancels the capture"
+    );
+    assert!(app.menu().capture().is_none(), "the capture is gone");
+
+    // The filter is on: every letter, digit and Space is consumed by the drawer, so none of
+    // them reaches a game hotkey or the running game.
+    assert!(menu::key(app.menu_mut(), "/"), "/ opens the filter");
+    assert!(app.menu().typing());
+    let before = app.machine_mut().expect("a game").save_state();
+    for key in ["R", "P", "M", "Space", "F", "5"] {
+        assert!(
+            menu::key(app.menu_mut(), key),
+            "{key} is taken by the filter while typing"
+        );
+    }
+    assert_eq!(app.menu().filter(), "rpm f5");
+    assert_eq!(
+        app.machine_mut().expect("a game").save_state(),
+        before,
+        "typing letters never reaches the running game"
+    );
+    assert_eq!(
+        notice_text(&app),
+        "",
+        "typing R never fires the reset hotkey"
+    );
+}
+
+#[test]
 fn the_per_game_page_says_for_this_game_and_all_games() {
     let scratch = Scratch::new("for-label");
     let rom = scratch.write("synthetic.nes", &nes_rom());
