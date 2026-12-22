@@ -251,7 +251,7 @@ pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
     }
 }
 
-/// The drawer's `THIS GAME` rows: the override file's picture keys, and a way back to the
+/// The drawer's `This game` rows: the override file's picture keys, and a way back to the
 /// system's values.
 pub fn rows(app: &App) -> Vec<Row> {
     let Some((system, crc32)) = running(app) else {

@@ -42,7 +42,7 @@ status word only.
 |---|---|---|
 | F11 opens the drawer | yes | `key: F11` |
 | Esc opens and closes the drawer | yes | `key: Escape` |
-| Main menu order: Open ROM, Recent ROMs, Game, Video, Audio, Input, Emulation, Cheats, Achievements, Hardcore mode, Quit | yes | `drawer: Main menu > * Open ROM..., Recent ROMs, Game, Video, Audio, Input, Emulation, Cheats, Achievements, Hardcore mode, Quit` |
+| Main menu order: Open ROM, Recent ROMs, This game, Video, Audio, Input, System, Setup, Achievements, Hardcore mode, Quit | yes | `drawer: Main menu > * Open ROM..., Recent ROMs, This game, Video, Audio, Input, System, Setup, Achievements, Hardcore mode, Quit` |
 | Every row explains itself in the footer | yes | `all-rows: desc` |
 | The footer's counter (`n of N`, selectable rows only) | gap | S: `menu.rs`/`draw.rs` draw no counter; old rule counted rows the cursor can land on — #90 |
 
@@ -51,11 +51,11 @@ status word only.
 | feature | status | where / why not |
 |---|---|---|
 | Pause and resume | yes | `hotkey: P` |
-| Reset the console from the drawer | yes | `drawer: Game > Reset` |
+| Reset the console from the drawer | yes | `drawer: This game > Reset` |
 | R resets the console | yes | `key: R` |
 | Save a state to the selected slot | yes | `hotkey: F5` |
 | Load the state from the selected slot | yes | `hotkey: F7` |
-| Choose one of five state slots | yes | `drawer: Game > State slot` |
+| Choose one of five state slots | yes | `drawer: This game > State slot` |
 | Each saved slot shows its picture beside the row | yes | `tests: tests/states.rs::a_save_writes_the_state_and_its_thumbnail` |
 | Screenshot to a PNG from the drawer | yes | `drawer: Video > Take screenshot` |
 | F6 takes a screenshot | yes | `key: F6` |
@@ -69,7 +69,7 @@ status word only.
 | Integer-scale row | yes | `drawer: Video > Integer scale` |
 | The picture is 256x224 at native size | yes | `tests: tests/display.rs::native_size_snes` |
 | The window follows the scale and the bar | yes | `tests: src/display.rs::the_window_is_the_picture_at_the_scale_plus_the_bar` |
-| Status bar on/off row | yes | `drawer: Emulation > Status bar` |
+| Status bar on/off row | yes | `drawer: System > Status bar` |
 | F1 toggles the status bar | yes | hotkey: F1 |
 | The bar's title, speed and rate words | yes | `tests: src/status_bar.rs::the_words_run_title_then_words_then_stats` |
 
@@ -94,7 +94,7 @@ status word only.
 | An XInput pad is merged with the keyboard | yes | `tests: tests/input.rs::gamepad_merges_with_keys` |
 | Gamepad on/off row | yes | `drawer: Input > Gamepad` |
 
-## Emulation
+## System
 
 | feature | status | where / why not |
 |---|---|---|

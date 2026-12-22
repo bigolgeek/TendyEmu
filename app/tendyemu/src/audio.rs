@@ -265,7 +265,7 @@ pub fn rows(app: &App) -> Vec<Row> {
             label: "Sample rate".to_string(),
             value: rate_label(rate(app)).to_string(),
             kind: RowKind::Choice,
-            desc: "The rate the sound card is asked for; Auto takes the card's own.",
+            desc: "The rate the sound card is asked for; Auto takes the card's own (next start).",
             hotkey: "",
             systems: Systems::ALL,
             requires: None,

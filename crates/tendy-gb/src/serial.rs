@@ -128,7 +128,7 @@ impl Serial {
     }
 
     /// A fresh port that keeps the cable: what a reset does, since the cable is session state and
-    /// `Game > Reset` must not unplug it.
+    /// `This game > Reset` must not unplug it.
     pub fn restart(&mut self) {
         let link = self.link.take();
         *self = Serial::new();

@@ -98,25 +98,25 @@ fn top_level_is_the_gb_apps_rows() {
             _ => None,
         })
         .collect();
+    // #275: "This game", "System" and "Setup" replace Game/Emulation; Link and Cheats rows live
+    // inside This game now.
     assert_eq!(
         labels,
         [
             "Open ROM...",
             "Recent ROMs",
-            "Game",
+            "This game",
             "Video",
             "Audio",
             "Input",
-            "Link",
-            "Emulation",
-            // #99 added the per-game cheat list the old app's drawer had no page for.
-            "Cheats",
+            "System",
+            "Setup",
             // #52 added the achievements page and the hardcore switch.
             "Achievements",
             "Hardcore mode",
             "Quit",
         ],
-        "the old app's nine top-level rows plus Link, the cheats page #99 and #52's two rows"
+        "the drawer's top-level rows"
     );
 }
 
@@ -213,7 +213,7 @@ fn an_advance_run_offers_the_gba_bios_row_and_an_old_key_still_loads() {
     // #120: the core runs the image the row names, so the row is offered for an Advance game and
     // shows the file the key already holds.
     let app = app_with(&scratch, &gba_rom());
-    let rows: Vec<(String, String)> = drawer(&app, Level::Emulation)
+    let rows: Vec<(String, String)> = drawer(&app, Level::System)
         .entries()
         .into_iter()
         .filter_map(|entry| match entry {

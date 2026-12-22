@@ -19,7 +19,7 @@ use crate::app::App;
 use crate::config;
 use crate::menu::{Row, RowAct, RowKind, Systems};
 
-/// One row of the Emulation page's TOOLS group, in drawer order.
+/// One row of the System page's `Tools` group, in drawer order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
     Input,

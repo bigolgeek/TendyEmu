@@ -42,7 +42,7 @@ impl Machine {
         }
     }
 
-    /// Game > Reset. The CPU, PPU, APU (including APU RAM), DMA and I/O return to their power-on
+    /// This game > Reset. The CPU, PPU, APU (including APU RAM), DMA and I/O return to their power-on
     /// values; cartridge SRAM keeps its contents.
     pub fn reset(&mut self) {
         self.bus.ppu = crate::ppu::Ppu::new();

@@ -192,7 +192,7 @@ fn the_bios_row_takes_a_dump_and_refuses_a_bad_one() {
         .expect("config writes");
     let why = app.open(&rom_path).expect_err("a 100-byte BIOS is refused");
     assert!(
-        why.contains("100 bytes") && why.contains("4096") && why.contains("Main menu > Emulation"),
+        why.contains("100 bytes") && why.contains("4096") && why.contains("Main menu > System"),
         "refusal names the size and the row: {why}"
     );
 

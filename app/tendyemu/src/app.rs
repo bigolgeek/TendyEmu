@@ -30,7 +30,8 @@ use crate::{
 const FPS_BUCKET_SECS: f64 = 0.5;
 
 /// The one line a Super Game Boy with no sound image shows: the row that fixes it, and where.
-const SGB_SOUND_SETTING: &str = "no SGB sound — set \"SGB sound ROM\" in Main menu > Emulation";
+const SGB_SOUND_SETTING: &str =
+    "no SGB sound — set \"SGB sound ROM\" in Main menu > System > Game Boy";
 
 /// A line in the status bar's right-hand slot.
 #[derive(Clone, Debug, PartialEq)]
@@ -48,6 +49,11 @@ pub struct App {
     machine: Option<Box<dyn Machine>>,
     rom: Option<PathBuf>,
     system: Option<SystemKind>,
+    /// The System selector's pick on the System and Input pages while nothing runs (#275).
+    view_system: Option<SystemKind>,
+    /// The "Reset keys" row asked once and waits for the second Enter (#87); an app field, so it
+    /// exists with no game running too (#275).
+    pub(crate) keys_reset_asked: bool,
     menu: Menu,
     pacer: FramePacer,
     recents: Vec<Recent>,
@@ -135,6 +141,8 @@ impl App {
             machine: None,
             rom: None,
             system: None,
+            view_system: None,
+            keys_reset_asked: false,
             menu: Menu::new(),
             pacer: FramePacer::new(60.0),
             recents,
@@ -225,6 +233,32 @@ impl App {
 
     pub fn system(&self) -> Option<SystemKind> {
         self.system
+    }
+
+    /// The system the drawer shows settings and keys for (#275): the running game's, or the
+    /// System selector's pick while nothing runs (Game Boy until it is moved).
+    pub fn view_system(&self) -> SystemKind {
+        self.system.or(self.view_system).unwrap_or(SystemKind::Gb)
+    }
+
+    /// Steps the System selector's pick (#275). Does nothing while a game runs: the running game
+    /// names its own system.
+    pub fn cycle_system(&mut self, direction: settings::Direction) -> bool {
+        if self.system.is_some() {
+            return false;
+        }
+        let current = self.view_system();
+        let count = SystemKind::ALL.len();
+        let at = SystemKind::ALL
+            .iter()
+            .position(|system| *system == current)
+            .unwrap_or(0);
+        let next = match direction {
+            settings::Direction::Left => (at + count - 1) % count,
+            settings::Direction::Right => (at + 1) % count,
+        };
+        self.view_system = Some(SystemKind::ALL[next]);
+        true
     }
 
     /// The running core's capabilities, or none when nothing is open.
@@ -460,6 +494,14 @@ impl App {
     }
 
     pub fn set_paused(&mut self, paused: bool) {
+        // #275 F18: with no game there is nothing to pause, and the flag must not flip the
+        // drawer's Pause row to Resume behind the player's back.
+        if self.machine.is_none() {
+            if paused {
+                self.show_notice("open a game first", false);
+            }
+            return;
+        }
         self.paused = paused;
         if paused {
             self.pacer.reset();
@@ -1105,7 +1147,7 @@ impl App {
     /// A reset asks nothing: it is not a save (#82). `false` with no game.
     pub fn reset(&mut self) -> bool {
         // #51: a reset is an input, and a playing movie owns every frame's input; the drawer's
-        // Game > Reset row comes through here too, so the two paths cannot disagree.
+        // This game > Reset row comes through here too, so the two paths cannot disagree.
         if crate::movie::is_playing() {
             self.show_notice("refused: stop the movie before a reset", true);
             return false;
@@ -1114,6 +1156,7 @@ impl App {
         // by the press count, so one seed replays one sequence of resets.
         let extra_dots = self.nes_reset_dots();
         let Some(machine) = self.machine.as_mut() else {
+            self.show_notice("open a game first", false);
             return false;
         };
         match machine.as_any_mut().downcast_mut::<tendy_nes::NesMachine>() {
@@ -1344,7 +1387,7 @@ impl App {
             .to_string()
     }
 
-    /// The `[gb] sgb_rom` file the Emulation page's SGB sound row names, or `None` when the key
+    /// The `[gb] sgb_rom` file the System page's SGB sound row names, or `None` when the key
     /// is empty (the setting's default).
     pub fn sgb_sound_rom(&self) -> Option<PathBuf> {
         let key = settings::key(settings::Row::SgbSoundRom);
@@ -2601,6 +2644,13 @@ impl App {
                 self.quit_app();
                 true
             }
+            Request::CycleSystem(direction) => {
+                let moved = self.cycle_system(direction);
+                if moved {
+                    self.refresh();
+                }
+                moved
+            }
             Request::Row(at, act) => {
                 let acted = self.row(at, act);
                 self.refresh();
@@ -2619,7 +2669,8 @@ impl App {
             Module::Audio => audio::on_row(self, at.index, act),
             Module::Switch => switch::on_row(self, at.index, act),
             Module::Config => config::on_row(self, at.index, act),
-            Module::Settings => settings::on_row(self, at.index, act),
+            Module::Settings => settings::on_settings_row(self, at.index, act),
+            Module::Advanced => settings::on_advanced_row(self, at.index, act),
             Module::Disk => disk::on_row(self, at.index, act),
             Module::Gc => crate::gc::on_row(self, at.index, act),
             Module::Nds => crate::nds::on_row(self, at.index, act),
@@ -2841,7 +2892,7 @@ mod tests {
         app.refresh();
         app.menu_mut().open();
         assert_eq!(app.menu_level(), Level::Top);
-        app.menu_mut().set_level(Level::Game);
+        app.menu_mut().set_level(Level::ThisGame);
         assert!(!app.take_request().is_some());
         assert!(app.request(Request::Pause));
         assert!(app.paused());

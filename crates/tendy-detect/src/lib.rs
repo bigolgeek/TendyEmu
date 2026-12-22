@@ -308,20 +308,22 @@ impl Refusal {
     }
 
     /// `refused: Sufami Turbo mini cartridge needs the base cartridge — set "Firmware" for this
-    /// game in Main menu > Emulation` (spec `01-addons.md` §1.2, `00-foundation.md` §5.1).
+    /// game in Main menu > System > Super NES` (spec `01-addons.md` §1.2, `00-foundation.md` §5.1;
+    /// the page path was updated in #275).
     pub fn sufami_needs_base() -> Refusal {
         Refusal {
-            reason: "Sufami Turbo mini cartridge needs the base cartridge — set \"Firmware\" for this game in Main menu > Emulation".to_string(),
+            reason: "Sufami Turbo mini cartridge needs the base cartridge — set \"Firmware\" for this game in Main menu > System > Super NES".to_string(),
         }
     }
 
     /// `refused: Satellaview data pack needs the BS-X BIOS — set "Firmware" for this game in Main
-    /// menu > Emulation` (spec `01-addons.md` §2.2, `00-foundation.md` §5.1). The pack is FLASH
-    /// content for the board the BIOS brings up, and the BIOS is Nintendo's, so the user supplies
-    /// it; without one there is no board to run the pack on.
+    /// menu > System > Super NES` (spec `01-addons.md` §2.2, `00-foundation.md` §5.1; the page path
+    /// was updated in #275). The pack is FLASH content for the board the BIOS brings up, and the
+    /// BIOS is Nintendo's, so the user supplies it; without one there is no board to run the pack
+    /// on.
     pub fn bsx_needs_bios() -> Refusal {
         Refusal {
-            reason: "Satellaview data pack needs the BS-X BIOS — set \"Firmware\" for this game in Main menu > Emulation".to_string(),
+            reason: "Satellaview data pack needs the BS-X BIOS — set \"Firmware\" for this game in Main menu > System > Super NES".to_string(),
         }
     }
 

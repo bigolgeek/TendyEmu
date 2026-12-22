@@ -308,7 +308,7 @@ pub trait System {
         format!("{why:?}")
     }
 
-    /// Game > Reset: back to power-on with the timeline's memory intact.
+    /// This game > Reset: back to power-on with the timeline's memory intact.
     fn reset(&mut self);
 
     // ---------------------------------------------------------------- host wiring

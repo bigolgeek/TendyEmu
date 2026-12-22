@@ -661,7 +661,7 @@ pub fn rows(app: &App) -> Vec<Row> {
         let session = cell.borrow();
         (session.enabled, session.ring.len())
     });
-    // The span shown is the setting's, so changing the Rewind row on the Emulation page is
+    // The span shown is the setting's, so changing the Rewind row on the System page is
     // visible here at once; the ring itself is resized on the next frame (#97).
     let seconds = wanted_seconds(app);
     let toggle = if enabled {
@@ -746,7 +746,7 @@ pub fn open(app: &App) {
 ///
 /// A reset is a new timeline — the ring held the frames before it, and stepping back into them
 /// would be a different game than the one on screen (the old app cleared it on reset, and so do
-/// both a held `R` and `Game > Reset`, #82).
+/// both a held `R` and `This game > Reset`, #82).
 pub fn forget(app: &App) {
     let rom = app.rom().map(PathBuf::from);
     let frames = app.machine().map_or(0, |machine| machine.frames());

@@ -1008,7 +1008,7 @@ pub fn rows(app: &App) -> Vec<Row> {
                     "Region",
                     region_label(app),
                     RowKind::Choice,
-                    "The TV system the game is timed as: Auto reads the header; a pick applies when the game is opened again.",
+                    "The TV system the game is timed as: Auto reads the header; a pick takes effect (on next open).",
                 ),
                 DisplayRow::Filter => (
                     "Filter",
@@ -1020,7 +1020,7 @@ pub fn rows(app: &App) -> Vec<Row> {
                     "Vsync",
                     on_off(options.vsync).to_string(),
                     RowKind::Toggle,
-                    "Wait for the display's retrace before the next frame; off, present at once.",
+                    "Wait for the display's retrace before the next frame; off, present at once (next start).",
                 ),
                 DisplayRow::Stereo => (
                     "Stereo",

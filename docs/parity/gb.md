@@ -19,7 +19,7 @@ row cannot drift away from the code. Locator forms:
 - `bar Label` — the system word on the status bar.
 - `cart` — the storage word on the status bar.
 - `absent Page > Row` — the row must be missing (Game Boy-only rows on an Advance run).
-- `ignored-key` — a bad key in `config.toml` is reported on the Emulation page.
+- `ignored-key` — a bad key in `config.toml` is reported on the Setup page.
 
 Sizes: S is a few hours in one module, M a day across two, L more than that.
 
@@ -39,17 +39,17 @@ Sizes: S is a few hours in one module, M a day across two, L more than that.
 
 | Feature | TendyEmu | Where, or what a gap needs |
 | --- | --- | --- |
-| Pause and resume | yes | Game > Pause, key P |
-| Reset the cartridge | yes | Game > Reset |
+| Pause and resume | yes | This game > Pause, key P |
+| Reset the cartridge | yes | This game > Reset |
 | Quit, writing the battery save first | yes | Main menu > Quit |
 | Fast-forward while `Tab` is held | yes | key Tab |
 | Fast-forward speed, 1x to 4x | yes | key F2, key F3 |
-| The status bar under the picture | yes | Emulation > Status bar |
+| The status bar under the picture | yes | System > Status bar |
 | Open the drawer (also `F11`) | yes | key F11, key Escape |
 | `Escape` goes back one level, then closes the drawer | yes | key Escape |
 | Click a row in the drawer | yes | mouse click |
 | Hover a row, walk with the wheel, click outside or right click to go back | gap | S: `main.rs` reads a left click on an open drawer only; hovering, the wheel and outside or right clicks are not read. #90 |
-| `F1` toggles the status bar | yes | key F1, Emulation > Status bar |
+| `F1` toggles the status bar | yes | key F1, System > Status bar |
 | `F11` opens and closes the drawer | yes | key F11 |
 | `M` mutes and unmutes | yes | key M, Audio > Mute |
 | The status bar says `REW` while rewinding | yes | slot REW |
@@ -62,11 +62,11 @@ Sizes: S is a few hours in one module, M a day across two, L more than that.
 | Scale the picture (the old app offered 2x-6x) | yes | Video > Scale |
 | Fullscreen | yes | Video > Fullscreen |
 | Integer scaling | yes | Video > Integer scale |
-| Per-game picture settings | yes | Emulation > Scale (this game) |
+| Per-game picture settings | yes | This game > Scale (this game) |
 | A screenshot of the picture at the machine's own size | yes | Video > Take screenshot |
-| Record GIF, WAV, GIF + WAV or MP4 | yes | Video > Record |
-| Start and stop a recording (ten-minute cap) | yes | Video > Start recording |
-| AVI recording, which the old app did not have | yes | Video > Start AVI recording |
+| Record GIF, WAV, GIF + WAV or MP4 | yes | This game > Record |
+| Start and stop a recording (ten-minute cap) | yes | This game > Start recording |
+| AVI recording, which the old app did not have | yes | This game > Start AVI recording |
 | The three DMG shade sets (green, grey, pocket) | yes | Video > Palette |
 | The LCD filter (none, grid, grid + ghost, doubler) | yes | Video > Filter |
 | Frameskip off or auto | gap | M: `timing.rs` names Off and Auto, but nothing skips a redraw and no row chooses one. #92 |
@@ -81,7 +81,7 @@ Sizes: S is a few hours in one module, M a day across two, L more than that.
 | Mute, as a row and as `M` | yes | key M, Audio > Mute |
 | Mute each of the four channels | gap | S: `Capability::ChannelMask` is reported by the core, no row uses it. #94 |
 | Sample rate auto / 44.1 / 48 / 96 kHz | gap | S: `audio::negotiate_rate` exists, no row chooses a rate. #95 |
-| SGB sound from an SGB cartridge image | yes | Emulation > SGB sound ROM |
+| SGB sound from an SGB cartridge image | yes | System > SGB sound ROM |
 | SGB border around the picture | yes | frame 256x224 |
 
 ## Input
@@ -93,29 +93,29 @@ Sizes: S is a few hours in one module, M a day across two, L more than that.
 | Reset the keys to their defaults | yes | Input > Reset keys |
 | Play with an XInput pad | yes | Input > Gamepad |
 
-## Emulation
+## System
 
 | Feature | TendyEmu | Where, or what a gap needs |
 | --- | --- | --- |
-| Choose the console (auto, DMG, colour, SGB) | yes | Emulation > Console |
-| Boot ROM: off, built-in, or a file | yes | Emulation > Boot ROM |
-| Keep 30, 60 or 120 seconds of play to rewind | gap | S: `Emulation > Rewind` offers 0/5/10/30/60 s; 120 s is gone. #97 |
-| Hold `F8` to walk the picture back | yes | Game > Rewind (hold F8) |
-| Step back one snapshot | yes | Game > Step back |
-| Link cable role and port | gap | M: the core has `link.rs`; `Level::Link` does not exist and `loader.rs` builds a lone machine. #98 |
-| Cheats: Game Genie and GameShark codes from the file, listed, toggled | yes | Main menu > Cheats |
+| Choose the console (auto, DMG, colour, SGB) | yes | System > Console |
+| Boot ROM: off, built-in, or a file | yes | System > Boot ROM |
+| Keep 30, 60 or 120 seconds of play to rewind | gap | S: `System > Rewind` offers 0/5/10/30/60 s; 120 s is gone. #97 |
+| Hold `F8` to walk the picture back | yes | This game > Rewind (hold F8) |
+| Step back one snapshot | yes | This game > Step back |
+| Link cable role and port | gap | M: the core has `link.rs`; the This game page shows its heading for a Game Boy session but `loader.rs` builds a lone machine. #98 |
+| Cheats: Game Genie and GameShark codes from the file, listed, toggled | yes | This game > Reload codes |
 | The debugger panel | gap | L: `Capability::Debugger` and `Trace` are reported, and `F3` is speed-down here; #48 covers the panel. |
-| Save a state into one of nine slots | yes | Game > Save state, key F5 |
-| Load a state | yes | Game > Load state, key F7 |
-| Choose the slot | yes | Game > State slot |
-| A thumbnail of a saved slot beside the row | yes | Game > State slot |
+| Save a state into one of nine slots | yes | This game > Save state, key F5 |
+| Load a state | yes | This game > Load state, key F7 |
+| Choose the slot | yes | This game > State slot |
+| A thumbnail of a saved slot beside the row | yes | This game > State slot |
 
 ## Files and settings
 
 | Feature | TendyEmu | Where, or what a gap needs |
 | --- | --- | --- |
-| One settings file, written as it changes | yes | Emulation > File |
-| Per-game overrides | yes | Emulation > Scale (this game) |
+| One settings file, written as it changes | yes | Setup > File |
+| Per-game overrides | yes | This game > Scale (this game) |
 | The per-game switch that turns every per-game value off at once | gap | S: `settings.rs` writes the game's section whenever a per-game row changes; there is no `per_game` key. #100 |
 | A typo in the file is reported, not fatal | yes | ignored-key |
 | The battery save is written on quit | yes | Main menu > Quit |
@@ -139,4 +139,4 @@ Sizes: S is a few hours in one module, M a day across two, L more than that.
 
 | Feature | TendyEmu | Where, or what a gap needs |
 | --- | --- | --- |
-| A Game Boy-only row is hidden while an Advance cartridge runs | yes | absent Emulation > Console |
+| A Game Boy-only row is hidden while an Advance cartridge runs | yes | absent System > Console |

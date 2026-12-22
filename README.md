@@ -48,7 +48,14 @@ another file, and `Esc` goes back to the empty window. The drawer's **Quit** row
 way to quit the app.
 
 The last ten games stay under **Recent ROMs**. If the settings or saves of the earlier
-`gb-rust` or `snes-rust` apps are found, the Emulation page offers to copy them once.
+`gb-rust` or `snes-rust` apps are found, the Setup page offers to copy them once.
+
+The drawer has six pages: **This game** (pause, reset, save states, rewind, cheats, link
+cable and the other rows for the game in play), **Video**, **Audio**, **Input**, **System**
+(firmware, BIOS and model rows, with a **System** selector on top for the system you want to
+look at when no game is open, and the hardware tuning under **Advanced**) and **Setup**
+(folders, config file, first-run copy and logs). System rows that only reach the console on
+the next open say "(on next open)"; rows that need the window started again say "(next start)".
 
 ## What it opens
 
@@ -81,8 +88,8 @@ Add-ons ride on the console they plug into:
   section.
 - **e-Reader** cards open as Game Boy Advance cartridges; with one running, **Insert card
   scan...** on the **Main menu** feeds it a card scan.
-- **64DD** disks open on the Nintendo 64 once the IPL ROM is set as the **Firmware** row in
-  Emulation (**Main menu > Insert disk...** puts a disk in the drive).
+- **64DD** disks open on the Nintendo 64 once the IPL ROM is set as the **Firmware** row
+  under **System** (**Main menu > Insert disk...** puts a disk in the drive).
 
 ## Controls
 
@@ -114,10 +121,10 @@ The later machines keep their own pads:
 | GameCube | D-pad arrow keys; A `Z`, B `X`, X `S`, Y `A`; Z `C`; Start `Enter` |
 
 On the DS the mouse or a click on the lower panel is the touchscreen, the microphone is a key
-you pick on the Input page (it has none by default), and the **Close lid / Open lid** row on the
-**NINTENDO DS** drawer page closes and opens the lid. A **Lid** key on the Input page can toggle
-it too; it has no default and is stored in `[ds] key_lid`. Gamepads work through XInput: the pad,
-four players and the analog stick where the machine has them.
+you pick on the Input page (it has none by default), and the **Close lid / Open lid** row under
+**Nintendo DS** on the **This game** page closes and opens the lid. A **Lid** key on the Input
+page can toggle it too; it has no default and is stored in `[ds] key_lid`. Gamepads work through
+XInput: the pad, four players and the analog stick where the machine has them.
 
 The window keys work everywhere:
 
@@ -185,7 +192,7 @@ lands there. The settings the 0.4.0 machines add, plus the 64DD's key in `[n64]`
 A section's own keys win over `[app]` for that machine; a per-game override in `games/` wins
 over both for that file.
 
-The drawer's **Emulation > FOLDERS** page shows these paths for the running game.
+The **Setup** page's **Folders** rows show these paths.
 
 ## Known limits
 
@@ -199,7 +206,7 @@ The drawer's **Emulation > FOLDERS** page shows these paths for the running game
   at your own 16 KiB image.
 - Super Game Boy sound is not confirmed by ear ([#29](../../issues/29)).
 - GameCube: rewind is not offered, the boot menu needs your own IPL, memory cards are raw
-  images; multi-disc titles swap discs from the **Swap disc** row on the GameCube page.
+  images; multi-disc titles swap discs from the **Swap disc** row under **GameCube** on the **This game** page.
 - 64DD: writes go to a copy of the disk in the saves folder (your image is never touched), and
   rewind is not offered while a disk is in the drive.
 - Nintendo DS: no wireless link. The lid is emulated as the hinge switch the ARM7 reads plus the

@@ -565,7 +565,7 @@ impl Cpu {
         }
     }
 
-    /// The CPU's half of Game > Reset: E set, I set, S back to page 1, PC from the vector.
+    /// The CPU's half of This game > Reset: E set, I set, S back to page 1, PC from the vector.
     pub fn reset<B: CpuBus>(&mut self, bus: &mut B) {
         self.a = 0;
         self.x = 0;

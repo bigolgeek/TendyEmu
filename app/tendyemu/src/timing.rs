@@ -153,7 +153,7 @@ fn row(label_text: impl Into<String>, value: impl Into<String>) -> Row {
     }
 }
 
-/// The Emulation page's `SPEED` rows (#83, #92): the speed ladder, the frameskip switch, and the
+/// The System page's `Speed` rows (#83, #92): the speed ladder, the frameskip switch, and the
 /// NES's Sync row (#107).
 pub fn rows(app: &App) -> Vec<Row> {
     let mut rows = vec![

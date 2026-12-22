@@ -268,10 +268,10 @@ fn a_power_on_row_says_when_it_applies() {
         tendyemu::settings::rows(app)
             .iter()
             .position(|row| row.label == label)
-            .unwrap_or_else(|| panic!("the Emulation page offers {label}"))
+            .unwrap_or_else(|| panic!("the System page offers {label}"))
     };
     // A row that can only reach the console at the next open says so.
-    let ram = at(&app, "Power-on RAM");
+    let ram = at(&app, "Start-up RAM");
     assert!(tendyemu::settings::on_row(
         &mut app,
         ram,

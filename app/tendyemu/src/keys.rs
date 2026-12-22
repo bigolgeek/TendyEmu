@@ -741,11 +741,11 @@ pub fn current_pad2(app: &App) -> Option<Buttons> {
     })
 }
 
-/// The Input page: one rebind row a button, the keys-file dialog, and the reset row.
+/// The Input page: one rebind row a button, the keys-file dialog, and the reset row. With no game
+/// running it shows the System selector's pick (#275 F7), read from that system's keys file.
 pub fn rows(app: &App) -> Vec<Row> {
-    let Some((system, map)) = live_map(app) else {
-        return vec![Row::info("No game", "", "Open a ROM to change its keys")];
-    };
+    let system = app.view_system();
+    let map = shown_map(app, system);
     let count = visible(system).len();
     let mut rows = Vec::with_capacity(count + 2);
     for index in visible(system) {
@@ -773,7 +773,7 @@ pub fn rows(app: &App) -> Vec<Row> {
     });
     // #87: the row asks once; while the question stands it says so, so the second Enter is not a
     // surprise wipe.
-    let asking = with_live(app, |entry| entry.reset_asked).unwrap_or(false);
+    let asking = app.keys_reset_asked;
     rows.push(Row {
         label: "Reset keys".to_string(),
         value: if asking {
@@ -797,7 +797,7 @@ pub fn rows(app: &App) -> Vec<Row> {
     if system == SystemKind::Nds {
         rows.push(Row {
             label: "Microphone".to_string(),
-            value: microphone_key(app).unwrap_or_else(|| "None".to_string()),
+            value: ds_key(app, "key_microphone").unwrap_or_else(|| "None".to_string()),
             kind: RowKind::Rebind,
             desc: "Enter, then press the key to hold while you speak",
             hotkey: "Enter",
@@ -809,7 +809,7 @@ pub fn rows(app: &App) -> Vec<Row> {
         // row, so the microphone keeps its index.
         rows.push(Row {
             label: "Lid".to_string(),
-            value: lid_key(app).unwrap_or_else(|| "None".to_string()),
+            value: ds_key(app, "key_lid").unwrap_or_else(|| "None".to_string()),
             kind: RowKind::Rebind,
             desc: "Enter, then press the key that closes and opens the lid",
             hotkey: "Enter",
@@ -819,6 +819,25 @@ pub fn rows(app: &App) -> Vec<Row> {
         });
     }
     rows
+}
+
+/// The map the Input page shows for `system`: the running game's live bindings, or the system's
+/// keys file when nothing runs (#275).
+fn shown_map(app: &App, system: SystemKind) -> Keymap {
+    if let Some((running, map)) = live_map(app)
+        && running == system
+    {
+        return map;
+    }
+    load(app.paths(), system)
+        .map(|loaded| loaded.map)
+        .unwrap_or_else(|_| Keymap::builtin(system))
+}
+
+/// A DS-only key setting (`[ds] key_microphone`, `key_lid`) for the system the Input page shows.
+fn ds_key(app: &App, setting: &str) -> Option<String> {
+    app.setting(SystemKind::Nds, setting)
+        .filter(|key| !key.is_empty())
 }
 
 /// The DS microphone's held key (05 §8), or `None` until the Input page's row names one.
@@ -842,9 +861,7 @@ fn lid_key(app: &App) -> Option<String> {
 /// A captured key rebinds the row's button and is written to the system's file at once. The
 /// "Load keys file..." row opens the dialog; the "Reset keys" row asks, then writes the defaults.
 pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
-    let Some(system) = app.system() else {
-        return false;
-    };
+    let system = app.view_system();
     let count = visible(system).len();
     match act {
         // 05 §8: the microphone's row keeps its key in `[ds] key_microphone`, not in keys.txt —
@@ -881,9 +898,7 @@ pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
                 app.show_notice(format!("unknown key `{name}`"), true);
                 return true;
             };
-            let Some((_, mut map)) = live_map(app) else {
-                return false;
-            };
+            let mut map = shown_map(app, system);
             // #79: the window keeps its own keys, so the menu can never be locked out. The row
             // says which key and what it does, and the button keeps the key it had.
             if let Some(what) = reserved(key) {
@@ -916,16 +931,12 @@ pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
 /// running system over its keys file. Walking off the row drops the question ([`on_frame`]), so a
 /// later Enter asks again rather than wiping the user's table unasked.
 fn reset_keys(app: &mut App) -> bool {
-    let Some(system) = app.system() else {
-        return false;
-    };
+    let system = app.view_system();
     // The flag flips: the first press arms the question, the second answers it and clears it.
-    let asked = with_live(app, |entry| {
-        let asked = entry.reset_asked;
-        entry.reset_asked = !asked;
-        asked
-    });
-    if asked != Some(true) {
+    // It lives on the app, so the same two-Enter confirm works with no game running (#87, #275).
+    let asked = app.keys_reset_asked;
+    app.keys_reset_asked = !asked;
+    if !asked {
         app.show_notice(
             "Reset keys? Press Enter again to put every button back",
             false,
@@ -955,9 +966,7 @@ pub fn on_frame(app: &mut App) {
 
     // A pending "Reset keys" question belongs to the row (#87): moving off it, closing the drawer
     // or leaving the page drops the question, so a later Enter can never wipe the table unasked.
-    let reset_row = app
-        .system()
-        .map_or(Buttons::ALL.len() + 1, |s| visible(s).len() + 1);
+    let reset_row = visible(app.view_system()).len() + 1;
     let on_reset_row = matches!(
         app.menu().item(),
         Some(Item {
@@ -966,7 +975,7 @@ pub fn on_frame(app: &mut App) {
         }) if at.module == Module::Keys && at.index == reset_row
     );
     if !on_reset_row {
-        with_live(app, |entry| entry.reset_asked = false);
+        app.keys_reset_asked = false;
     }
 
     // The key that armed the capture is still "pressed" on the frame the drawer armed it, so the
@@ -1023,9 +1032,7 @@ pub fn on_frame(app: &mut App) {
 
 /// The keys-file dialog: read, parse, then replace the system's file with what was read.
 fn load_dialog(app: &mut App) -> bool {
-    let Some(system) = app.system() else {
-        return false;
-    };
+    let system = app.view_system();
     let Some(file) = crate::file_pick::keys(&crate::file_pick::start_dir(app.rom())) else {
         return false;
     };
@@ -1159,8 +1166,6 @@ struct Live {
     notice: Option<String>,
     /// The rebind row the last frame saw armed, so the arming key is not taken as the new key.
     armed: Option<Ref>,
-    /// The "Reset keys" row asked, and waits for the second Enter (#87).
-    reset_asked: bool,
     /// The auto-fire phase: one flip a frame makes a held turbo key a 30 Hz press (#108).
     turbo: bool,
 }
@@ -1195,7 +1200,6 @@ fn ensure_live(app: &App) -> Option<SystemKind> {
         map2,
         notice: notice.or(notice2),
         armed: None,
-        reset_asked: false,
         turbo: false,
     });
     Some(system)

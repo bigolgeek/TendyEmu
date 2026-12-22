@@ -61,7 +61,7 @@ impl Machine {
 
     /// A machine on a console of the caller's choosing: `console_cgb` true is a Game Boy Color,
     /// false a DMG. [`Machine::new`] is this with the cartridge's own flag; the `--cgb` flag and the
-    /// `Emulation > Console` row ask for it explicitly.
+    /// `System > Console` row ask for it explicitly.
     pub fn new_on(cart: Cartridge, console_cgb: bool) -> Machine {
         Machine::build(cart, console_cgb, false)
     }
@@ -254,7 +254,7 @@ impl Machine {
         self.boot_done
     }
 
-    /// Game > Reset. The CPU, PPU, APU, timer, serial, joypad and DMA go to
+    /// This game > Reset. The CPU, PPU, APU, timer, serial, joypad and DMA go to
     /// their post-boot values; WRAM, HRAM, VRAM, OAM, cartridge RAM and the RTC keep their contents.
     /// A session opened with a boot ROM replays it from `$0000` (the ROM clears VRAM itself).
     pub fn reset(&mut self) {

@@ -24,7 +24,8 @@ pub const CHECKSUM_NOTICE: &str = "header checksum bad";
 /// The half of the firmware refusals the player can act on: the setting that supplies the image.
 /// Worded like [`crate::cart::refusal`]'s sibling line for the FDS BIOS (`loader.rs`,
 /// `FDS_BIOS_SETTING`), because both are a file the emulator cannot ship.
-pub const FIRMWARE_HINT: &str = " — set \"Firmware\" for this game in Main menu > Emulation";
+pub const FIRMWARE_HINT: &str =
+    " — set \"Firmware\" for this game in Main menu > System > Super NES";
 
 /// Why the loader said no.
 #[derive(Clone, Debug, PartialEq, Eq)]

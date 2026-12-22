@@ -411,7 +411,7 @@ fn a_paused_game_steps_exactly_one_frame_by_key_and_row() {
     assert_eq!(frames(&app), 0);
     assert!(
         !menu::Rows::collect(&app)
-            .own(Level::Game)
+            .own(Level::ThisGame)
             .iter()
             .any(|row| row.label == "Step frame"),
         "the row is a paused command"
@@ -430,7 +430,7 @@ fn a_paused_game_steps_exactly_one_frame_by_key_and_row() {
     // The Game page row does the same, and only while paused.
     app.refresh();
     let row = menu::Rows::collect(&app)
-        .own(Level::Game)
+        .own(Level::ThisGame)
         .iter()
         .find(|row| row.label == "Step frame")
         .cloned()

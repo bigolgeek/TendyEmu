@@ -270,7 +270,7 @@ fn st010_refusals() {
     assert_eq!(
         why.to_string(),
         "refused: ST010, firmware file not set ($FFD6 = $F6) — set \"Firmware\" for this game in \
-         Main menu > Emulation"
+         Main menu > System > Super NES"
     );
     assert_eq!(why.class(), "firmware");
 

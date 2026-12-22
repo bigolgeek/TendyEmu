@@ -13,7 +13,7 @@
 //! apart, and each names the reason and what does work instead. They are one line each because
 //! that is what the status bar shows.
 
-/// `Game > Cheats`, and any code that reaches `System::apply_cheats` on this console.
+/// `This game > Cheats`, and any code that reaches `System::apply_cheats` on this console.
 pub const CHEATS: &str = "Cheat codes are Game Boy only: they encode a Game Boy address, and an Advance cartridge has none in this build.";
 
 /// The debugger panel's Tiles, Map and OAM views, reached with `Tab` on an Advance: each draws a

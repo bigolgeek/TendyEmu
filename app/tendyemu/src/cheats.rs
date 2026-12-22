@@ -359,8 +359,8 @@ const CHEAT_SYSTEMS: Systems = Systems::only(SystemKind::Gb)
     .with(SystemKind::Snes)
     .with(SystemKind::Gba);
 
-/// The Cheats page: one toggle per code, then `Reload`. A console with no list still gets the
-/// page, saying where its list would go.
+/// The cheats group: one toggle per code, then `Reload`. A console with no list still gets the
+/// group, saying where its list would go.
 pub fn rows(app: &App) -> Vec<Row> {
     let list = list(app);
     let mut rows = Vec::with_capacity(list.codes.len() + 1);
