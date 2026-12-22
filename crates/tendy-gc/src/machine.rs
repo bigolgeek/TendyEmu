@@ -69,15 +69,47 @@ const WII_MAGIC_AT: usize = 0x18;
 /// Which CPU backend a machine runs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Cpu {
-    /// The recompiler: only built with the `gc-jit` feature, and the only path that reaches full
-    /// speed (`§9`).
-    #[cfg(feature = "gc-jit")]
+    /// The recompiler: only built with the `gc-jit` feature, only run on an x86-64 host, and the
+    /// only path that reaches full speed (`§9`).
+    #[cfg(all(feature = "gc-jit", target_arch = "x86_64"))]
     #[default]
     Jit,
-    /// The interpreter: the default while the recompiler's jitastic crates declare no licence
-    /// (`#258`), and what the synthetic tests use, because only it can be stopped mid-frame.
-    #[cfg_attr(not(feature = "gc-jit"), default)]
+    /// The interpreter: the default without the recompiler, and what the synthetic tests use,
+    /// because only it can be stopped mid-frame.
+    #[cfg_attr(not(all(feature = "gc-jit", target_arch = "x86_64")), default)]
     Interpreter,
+}
+
+impl Cpu {
+    /// The backend the `[gc] cpu` word asks for on this build and host, and the line the player is
+    /// owed when the recompiler was asked for and cannot be had (`06-gamecube.md` §11).
+    pub fn from_setting(word: &str) -> (Self, Option<&'static str>) {
+        let (jit, notice) = wants_jit(word, cfg!(feature = "gc-jit"), cfg!(target_arch = "x86_64"));
+        // `jit` is only true where `default()` is the recompiler.
+        let cpu = if jit {
+            Self::default()
+        } else {
+            Self::Interpreter
+        };
+        (cpu, notice)
+    }
+}
+
+/// Whether `[gc] cpu = word` runs the recompiler, given what was built and what the host is.
+fn wants_jit(word: &str, built: bool, x86_64: bool) -> (bool, Option<&'static str>) {
+    match word {
+        "interpreter" => (false, None),
+        "jit" if !built => (
+            false,
+            Some("GameCube: this build has no recompiler; using the interpreter"),
+        ),
+        "jit" if !x86_64 => (
+            false,
+            Some("GameCube: the recompiler needs an x86-64 processor; using the interpreter"),
+        ),
+        // `jit` where it can run, and `auto`.
+        _ => (built && x86_64, None),
+    }
 }
 
 /// The disc's identity, read from its own header.
@@ -179,8 +211,13 @@ impl GcMachine {
 
     /// [`Self::open`], booting the user's IPL instead of the disc's executable: the boot menu
     /// (`06-gamecube.md` §11 S9).
-    pub fn open_with_ipl(path: &Path, ipl: &[u8]) -> Result<Self, String> {
-        Self::open_with_boot(path, Some(ipl), Cpu::default())
+    pub fn open_with_ipl(path: &Path, ipl: &[u8], cpu: Cpu) -> Result<Self, String> {
+        Self::open_with_boot(path, Some(ipl), cpu)
+    }
+
+    /// The CPU backend this machine runs.
+    pub fn cpu(&self) -> Cpu {
+        self.cpu
     }
 
     fn open_with_boot(path: &Path, ipl: Option<&[u8]>, cpu: Cpu) -> Result<Self, String> {
@@ -353,7 +390,7 @@ impl Machine for GcMachine {
         match self.cpu {
             // A JIT frame runs to the core's own vsync: the recompiler has no per-instruction
             // hook, so the video interrupt is the only stop it offers.
-            #[cfg(feature = "gc-jit")]
+            #[cfg(all(feature = "gc-jit", target_arch = "x86_64"))]
             Cpu::Jit => self.core.emu.run_until_vsync(),
             // The same boundary the JIT uses: the core's own video interrupt. A disc that never
             // lets the video interface run would spin forever, so twice the frame budget is a
@@ -899,7 +936,7 @@ fn build_core(
     };
     emu.mmio.model_instruction_cache();
     emu.set_execution_mode(match cpu {
-        #[cfg(feature = "gc-jit")]
+        #[cfg(all(feature = "gc-jit", target_arch = "x86_64"))]
         Cpu::Jit => ExecutionMode::Jit,
         Cpu::Interpreter => ExecutionMode::Interpreter,
     });
@@ -977,6 +1014,14 @@ mod tests {
             .expect("the clock chip is attached")
             .pin_clock(0x2000_0000);
         machine
+    }
+
+    /// `[gc] cpu = "interpreter"` is the escape hatch (#259): a machine on it generates no host
+    /// code, the vertex decoder's included.
+    #[test]
+    fn an_interpreter_machine_builds_no_vertex_recompiler() {
+        let machine = synthetic(&synth::boot_program(), &[]);
+        assert!(machine.core.emu.gx.jit_vtx.is_none());
     }
 
     /// `06-gamecube.md` §8: the first 64 instructions of hand-assembled PowerPC run and leave a
@@ -3470,6 +3515,28 @@ mod tests {
             system.dsp.registers.pc, 0x80,
             "the guard exit's block address"
         );
+    }
+}
+
+#[cfg(test)]
+mod cpu_setting {
+    use super::wants_jit;
+
+    /// Every host and build, asked from this one (#259): `jit` that cannot be had is a notice and
+    /// the interpreter, `auto` is silent.
+    #[test]
+    fn the_recompiler_runs_only_where_it_is_built_and_the_host_is_x86_64() {
+        for built in [false, true] {
+            for x86_64 in [false, true] {
+                assert_eq!(wants_jit("interpreter", built, x86_64), (false, None));
+                assert_eq!(wants_jit("auto", built, x86_64), (built && x86_64, None));
+                let (jit, notice) = wants_jit("jit", built, x86_64);
+                assert_eq!(jit, built && x86_64);
+                assert_eq!(notice.is_some(), !jit);
+            }
+        }
+        let other_host = wants_jit("jit", true, false).1.unwrap();
+        assert!(other_host.contains("x86-64"), "{other_host}");
     }
 }
 

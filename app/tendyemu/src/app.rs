@@ -2000,8 +2000,11 @@ impl App {
     /// and no refusal to keep, because the core has already made its own.
     fn open_streamed(&mut self, system: SystemKind, path: &Path) -> Result<SystemKind, String> {
         self.pc10_refused = None;
-        let mut machine = match loader::build_streamed(system, path, Some(self.paths())) {
-            Ok(machine) => machine,
+        let loader::Built {
+            mut machine,
+            notice: built_notice,
+        } = match loader::build_streamed(system, path, Some(self.paths())) {
+            Ok(built) => built,
             Err(why) => return self.refuse_before_read(why),
         };
         let rate = machine.frame_rate();
@@ -2010,8 +2013,9 @@ impl App {
         if let Ok(list) = recents::record(&self.paths, system, path) {
             self.recents = list;
         }
-        let mut open_line =
-            device_notice.unwrap_or_else(|| format!("{} opened", system.display_name()));
+        let mut open_line = device_notice
+            .or(built_notice)
+            .unwrap_or_else(|| format!("{} opened", system.display_name()));
         // #52, brief item 5: the mode is announced when a game starts, not only when it is
         // switched on mid-session; the bar's `HC` mark then carries it for the whole session.
         if self.hardcore() {

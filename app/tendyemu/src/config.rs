@@ -383,6 +383,7 @@ const DS_KEYS: &[Spec] = &[
 /// keys here as in every other section (`integer_scale`, `state_slot`).
 const GC_KEYS: &[Spec] = &[
     spec("boot_menu", Kind::Bool, "false"),
+    spec("cpu", Kind::Choice(&["auto", "jit", "interpreter"]), "auto"),
     spec("integer_scale", Kind::Bool, "true"),
     spec("state_slot", Kind::Int, "1"),
 ];
@@ -1285,7 +1286,10 @@ mod tests {
             let loaded = parse(&format!("[gc]\ncpu = \"{word}\"\n")).unwrap();
             assert_eq!(loaded.config.value(SystemKind::Gc, "cpu"), Some(word));
             assert!(loaded.notices.is_empty(), "{:?}", loaded.notices);
-            assert_eq!(parse(&to_text(&loaded.config)).unwrap().config, loaded.config);
+            assert_eq!(
+                parse(&to_text(&loaded.config)).unwrap().config,
+                loaded.config
+            );
         }
         let loaded = parse("[gc]\ncpu = \"fast\"\n").unwrap();
         assert_eq!(loaded.config.value(SystemKind::Gc, "cpu"), Some("auto"));

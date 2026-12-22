@@ -230,6 +230,12 @@ Each change carries a `TendyEmu spike edit:` comment at the site.
     a recompiled fast store to a page holding a cached line takes the slow write callback, which
     drops the line as the interpreter's stores do. Without it a line that was cached but not
     compiled survived the store. Production edits carry a `TendyEmu spike edit:` marker (#277).
+28. `crates/gecko/src/flipper/gx.rs` (`GraphicsProcessor::jit_vtx`),
+    `crates/gecko/src/flipper/gx/vertex.rs` and `crates/gecko/src/system.rs` (`load_jit_cache`,
+    `save_jit_cache`) — the vertex recompiler was built with the graphics processor whatever the
+    execution mode; it is now an `Option` built on the first recompiled draw, so a machine in
+    interpreter mode generates no host code, and a host with no back end boots. Production edits
+    carry a `TendyEmu spike edit:` marker (#259).
 
 ## Licence obligations
 

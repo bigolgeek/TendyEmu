@@ -1083,7 +1083,8 @@ fn dispatch_decode<const SYSTEM: SystemId>(
             let base = verts.len();
 
             let parser = jit::ParserKey::new(key, &gp.xf_mem);
-            gp.jit_vtx.decode(
+            // TendyEmu spike edit: the vertex recompiler is built on first use.
+            gp.jit_vtx.get_or_insert_with(jit::VertexJit::new).decode(
                 parser,
                 &gp.xf_mem,
                 &gp.jit_vtx_arrays,
