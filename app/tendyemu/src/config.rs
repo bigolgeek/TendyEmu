@@ -335,7 +335,7 @@ const PM_KEYS: &[Spec] = &[
 /// register page, BIOS windows, AES/CCM and SD/MMC are described in `05-ds.md` §4.1); `firmware`,
 /// `bios7` and `bios9` name optional DS-mode files (absent: generated firmware + HLE BIOS), and
 /// `bios7i`, `bios9i` and `nand` name the three files DSi mode requires. Every named file wins
-/// over its `ds/` drop-in, and the Settings > DS rows write these keys.
+/// over its `ds/` drop-in, and the System page's DS rows write these keys.
 const DS_KEYS: &[Spec] = &[
     spec(
         "layout",

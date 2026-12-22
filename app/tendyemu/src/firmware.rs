@@ -356,12 +356,11 @@ pub const DS_BIOS9: &str = "bios9.bin";
 /// The three names a user's DSi NAND image may have.
 pub const DSI_NAND: [&str; 3] = ["nand.bin", "nand.mmc", "nand.rom"];
 /// The DSi mode's refusal, word for word from 00-foundation §5.1.
-pub const DSI_REFUSAL: &str =
-    "refused: DSi mode needs a DSi NAND image and BIOS files; add them in Settings > DS";
+pub const DSI_REFUSAL: &str = "refused: DSi mode needs a DSi NAND image and BIOS files; set \"DSi BIOS7i\", \"DSi BIOS9i\" and \"DSi NAND\" in Main menu > System";
 /// The GameCube boot menu's IPL file, under `<root>/gc/`.
 pub const IPL_FILE: &str = "ipl.bin";
 /// The boot menu's refusal, word for word from 00-foundation §5.1.
-pub const IPL_REFUSAL: &str = "refused: the boot menu needs an IPL file that Nintendo owns; add your own in Settings > GameCube";
+pub const IPL_REFUSAL: &str = "refused: the boot menu needs an IPL file that Nintendo owns; add your own in Main menu > System";
 
 /// The DSi-mode files the user supplied, in BIOS7i, BIOS9i, NAND order, or the one-line refusal.
 ///
