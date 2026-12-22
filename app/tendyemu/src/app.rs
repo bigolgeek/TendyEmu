@@ -50,6 +50,9 @@ pub struct App {
     system: Option<SystemKind>,
     /// The System selector's pick on the System and Input pages while nothing runs (#275).
     view_system: Option<SystemKind>,
+    /// The "Reset keys" row asked once and waits for the second Enter (#87); an app field, so it
+    /// exists with no game running too (#275).
+    pub(crate) keys_reset_asked: bool,
     menu: Menu,
     pacer: FramePacer,
     recents: Vec<Recent>,
@@ -138,6 +141,7 @@ impl App {
             rom: None,
             system: None,
             view_system: None,
+            keys_reset_asked: false,
             menu: Menu::new(),
             pacer: FramePacer::new(60.0),
             recents,

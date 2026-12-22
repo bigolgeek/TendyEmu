@@ -773,7 +773,7 @@ pub fn rows(app: &App) -> Vec<Row> {
     });
     // #87: the row asks once; while the question stands it says so, so the second Enter is not a
     // surprise wipe.
-    let asking = with_live(app, |entry| entry.reset_asked).unwrap_or(false);
+    let asking = app.keys_reset_asked;
     rows.push(Row {
         label: "Reset keys".to_string(),
         value: if asking {
@@ -932,22 +932,16 @@ pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
 /// later Enter asks again rather than wiping the user's table unasked.
 fn reset_keys(app: &mut App) -> bool {
     let system = app.view_system();
-    // Without a running game there is no live entry to hold the question (#275); the row says
-    // "Reset keys", so one Enter puts the built-in table back.
-    if app.system().is_some() {
-        // The flag flips: the first press arms the question, the second answers it and clears it.
-        let asked = with_live(app, |entry| {
-            let asked = entry.reset_asked;
-            entry.reset_asked = !asked;
-            asked
-        });
-        if asked != Some(true) {
-            app.show_notice(
-                "Reset keys? Press Enter again to put every button back",
-                false,
-            );
-            return true;
-        }
+    // The flag flips: the first press arms the question, the second answers it and clears it.
+    // It lives on the app, so the same two-Enter confirm works with no game running (#87, #275).
+    let asked = app.keys_reset_asked;
+    app.keys_reset_asked = !asked;
+    if !asked {
+        app.show_notice(
+            "Reset keys? Press Enter again to put every button back",
+            false,
+        );
+        return true;
     }
     let map = Keymap::builtin(system);
     match save(app.paths(), system, &map) {
@@ -972,9 +966,7 @@ pub fn on_frame(app: &mut App) {
 
     // A pending "Reset keys" question belongs to the row (#87): moving off it, closing the drawer
     // or leaving the page drops the question, so a later Enter can never wipe the table unasked.
-    let reset_row = app
-        .system()
-        .map_or(Buttons::ALL.len() + 1, |s| visible(s).len() + 1);
+    let reset_row = visible(app.view_system()).len() + 1;
     let on_reset_row = matches!(
         app.menu().item(),
         Some(Item {
@@ -983,7 +975,7 @@ pub fn on_frame(app: &mut App) {
         }) if at.module == Module::Keys && at.index == reset_row
     );
     if !on_reset_row {
-        with_live(app, |entry| entry.reset_asked = false);
+        app.keys_reset_asked = false;
     }
 
     // The key that armed the capture is still "pressed" on the frame the drawer armed it, so the
@@ -1174,8 +1166,6 @@ struct Live {
     notice: Option<String>,
     /// The rebind row the last frame saw armed, so the arming key is not taken as the new key.
     armed: Option<Ref>,
-    /// The "Reset keys" row asked, and waits for the second Enter (#87).
-    reset_asked: bool,
     /// The auto-fire phase: one flip a frame makes a held turbo key a 30 Hz press (#108).
     turbo: bool,
 }
@@ -1210,7 +1200,6 @@ fn ensure_live(app: &App) -> Option<SystemKind> {
         map2,
         notice: notice.or(notice2),
         armed: None,
-        reset_asked: false,
         turbo: false,
     });
     Some(system)

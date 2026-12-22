@@ -374,6 +374,63 @@ fn the_drawer_reset_row_stays_armed_while_the_cursor_rests_on_it() {
 }
 
 #[test]
+fn reset_row_asks_once_with_no_game() {
+    let scratch = Scratch::new("reset-no-game");
+    let paths = scratch.paths();
+    let mut custom = Keymap::builtin(SystemKind::Gb);
+    custom.rebind(Buttons::A, "K");
+    keys::save(&paths, SystemKind::Gb, &custom).expect("the keys file is writable");
+
+    let mut app = App::new(paths.clone());
+    assert_eq!(app.system(), None, "no game is running");
+    let reset = row_index(&app, "Reset keys");
+
+    // The first Enter only asks (#87), and the keys file still holds the rebind.
+    assert!(keys::on_row(&mut app, reset, RowAct::Activate));
+    assert_eq!(value(&app, "Reset keys"), "Enter again");
+    let ask = app.notice().expect("the bar asks first").text.clone();
+    assert!(ask.contains("Enter again"), "{ask}");
+    assert_eq!(
+        keys::load(&paths, SystemKind::Gb)
+            .expect("the file still parses")
+            .map,
+        custom,
+        "one Enter never wipes the table with no game"
+    );
+
+    // The second Enter writes the built-in table.
+    assert!(keys::on_row(&mut app, reset, RowAct::Activate));
+    assert_eq!(value(&app, "Reset keys"), "");
+    assert_eq!(
+        keys::load(&paths, SystemKind::Gb)
+            .expect("the file parses")
+            .map,
+        Keymap::builtin(SystemKind::Gb)
+    );
+}
+
+#[test]
+fn rebind_with_no_game_saves_to_the_selected_system() {
+    let scratch = Scratch::new("rebind-no-game");
+    let paths = scratch.paths();
+    let mut app = App::new(paths.clone());
+    assert_eq!(app.system(), None, "no game is running");
+    while app.view_system() != SystemKind::Snes {
+        assert!(app.cycle_system(settings::Direction::Right));
+    }
+    let at = row_index(&app, "A");
+    assert!(keys::on_row(&mut app, at, RowAct::Key("K".into())));
+    let snes = fs::read_to_string(paths.keys_file(SystemKind::Snes))
+        .expect("the selected system's keys file was written");
+    assert!(snes.contains("a = K"), "{snes}");
+    assert!(
+        !paths.keys_file(SystemKind::Gb).exists(),
+        "no other system's file was written"
+    );
+    assert_eq!(value(&app, "A"), "K");
+}
+
+#[test]
 fn every_core_button_reachable_from_keyboard() {
     for system in SystemKind::ALL {
         let map = Keymap::builtin(system);
