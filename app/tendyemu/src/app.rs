@@ -1547,8 +1547,9 @@ impl App {
     }
 
     /// The refusal screen's keys, when that is the screen on show: `Enter` opens a ROM and
-    /// `Escape` quits the app (#118, as the old Super NES app did). `false` on every other
-    /// screen, where both keys keep their ordinary meanings.
+    /// `Escape` goes back to the idle window (#118, changed by #273: the drawer's Quit row is the
+    /// one quit control). `false` on every other screen, where both keys keep their ordinary
+    /// meanings.
     pub fn refusal_key(&mut self, key: &str) -> bool {
         if self.refusal.is_none() || self.machine.is_some() {
             return false;
@@ -1559,7 +1560,7 @@ impl App {
                 true
             }
             "Escape" => {
-                self.quit_app();
+                self.dismiss_refusal();
                 true
             }
             _ => false,

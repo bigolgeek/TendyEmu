@@ -316,9 +316,10 @@ fn refusal_shows_detect_text() {
 }
 
 #[test]
-fn escape_quits_the_refusal_screen() {
-    // #118: on the ERROR screen Escape exits the app, as the old Super NES app did; on any
-    // other screen it keeps its ordinary meaning.
+fn escape_returns_from_the_refusal_screen_to_the_idle_window() {
+    // #273 changes #118: on the refusal screen Escape goes back to the idle window instead of
+    // quitting the app; the drawer's Quit row is the one quit control. On any other screen Escape
+    // keeps its ordinary meaning.
     let scratch = Scratch::new("refusal-escape");
     let mut app = App::new(scratch.paths());
 
@@ -334,9 +335,25 @@ fn escape_quits_the_refusal_screen() {
     assert!(app.refusal_key("Enter"));
     assert!(!app.quit_requested());
 
-    // Escape on the ERROR screen quits.
+    // F11 opens the drawer on the refusal screen, as it does everywhere else.
+    assert!(
+        app.hotkey("F11"),
+        "F11 opens the drawer on the refusal screen"
+    );
+    assert!(app.menu().is_open());
+    assert!(!app.quit_requested(), "F11 opens the drawer, it never quits");
+    app.menu_mut().close();
+
+    // Escape goes back to the idle window: the refusal is gone and the app still runs.
     assert!(app.refusal_key("Escape"));
-    assert!(app.quit_requested());
+    assert!(
+        app.refusal().is_none(),
+        "Esc clears the refusal to the idle window"
+    );
+    assert!(
+        !app.quit_requested(),
+        "Esc never quits from the refusal screen"
+    );
 
     // A refusal over a running game is the bar's business, not the error screen: Escape stays
     // the drawer key there, and only a good file clears it.
