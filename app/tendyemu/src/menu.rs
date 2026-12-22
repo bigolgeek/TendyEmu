@@ -1705,8 +1705,13 @@ mod tests {
         let app = app();
         let mut menu = refreshed(&app);
         menu.open();
-        // Open ROM, Recent ROMs, then Game.
-        menu.select(2);
+        // The Top page's section rows; the first-run Controls step shifts the ones above them.
+        let game = menu
+            .entries()
+            .iter()
+            .position(|entry| matches!(entry, Entry::Item(item) if item.row.label == "This game"))
+            .expect("the Top page has a This game section row");
+        menu.select(game);
         assert!(enter(&mut menu));
         assert_eq!(menu.take_request(), Some(Request::Enter(Level::ThisGame)));
         menu.set_level(Level::ThisGame);
