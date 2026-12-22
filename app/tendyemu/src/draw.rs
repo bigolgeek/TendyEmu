@@ -35,6 +35,26 @@ pub const CHAR_W_AT_16: f32 = 7.0;
 /// A refusal line is wrapped to this many characters, as the GB front end does.
 pub const ERROR_LINE_CHARS: usize = 40;
 
+/// The one sentence for the menu key, used by the idle hint, the notices and the README (#273).
+pub const MENU_KEY_HINT: &str = "Press Esc for the menu";
+/// The idle window's second hint: a file dropped on the window opens (#273).
+pub const DROP_HINT: &str = "or drop a file on this window";
+/// The refusal screen's hint line: how to get back, open another file or reach the drawer (#273).
+pub const REFUSAL_HINT: &str = "Esc goes back  Enter opens a ROM  F11 opens the menu";
+/// The "Open ROM..." button's label (#273).
+pub const OPEN_ROM_LABEL: &str = "Open ROM...";
+/// The button's width and height in pixels (#273).
+pub const OPEN_BUTTON_W: f32 = 176.0;
+pub const OPEN_BUTTON_H: f32 = 40.0;
+/// One refusal line's height on the refusal screen.
+const ERROR_LINE_H: f32 = 22.0;
+/// The description's baseline inside the drawer's footer.
+pub const FOOTER_DESC_Y: f32 = 14.0;
+/// The first hint line's baseline, shared with the right-aligned row count.
+pub const FOOTER_HINT_Y: f32 = 28.0;
+/// The second hint line's baseline.
+pub const FOOTER_HINT2_Y: f32 = 42.0;
+
 /// How wide `text` is at `size`, in pixels.
 pub fn text_width(text: &str, size: f32) -> f32 {
     measure_text(text, None, size as u16, 1.0).width
@@ -72,26 +92,91 @@ pub fn blit(texture: &Texture2D, rect: (f32, f32, f32, f32)) {
     );
 }
 
-/// What the window shows before a game opens.
+/// The idle window's two hint lines under its button: how to drop a file, then the menu key.
+pub fn idle_hints() -> [&'static str; 2] {
+    [DROP_HINT, MENU_KEY_HINT]
+}
+
+/// The button's rect `(x, y, w, h)` at `top`, centred on the window and narrowed to fit a tiny
+/// window (#273).
+fn open_button_at(win_w: f32, win_h: f32, top: f32) -> (f32, f32, f32, f32) {
+    let w = OPEN_BUTTON_W.min((win_w - 16.0).max(0.0));
+    let y = top.min((win_h - OPEN_BUTTON_H - 8.0).max(8.0));
+    (((win_w - w) / 2.0).max(8.0), y, w, OPEN_BUTTON_H)
+}
+
+/// Where the idle window paints its "Open ROM..." button: under the message (#273).
+pub fn idle_button(win_w: f32, win_h: f32) -> (f32, f32, f32, f32) {
+    open_button_at(win_w, win_h, win_h / 2.0 - 24.0)
+}
+
+/// Where the refusal screen paints its "Open ROM..." button: under the message and the hint (#273).
+pub fn refusal_button(win_w: f32, win_h: f32, message: &str) -> (f32, f32, f32, f32) {
+    let lines = menu::wrap_desc(message, ERROR_LINE_CHARS).len() as f32;
+    let top = ((win_h - lines * ERROR_LINE_H) / 2.0).max(8.0);
+    open_button_at(win_w, win_h, top + lines * ERROR_LINE_H + 44.0)
+}
+
+/// Whether the pointer at `(mx, my)` is on the button at `rect` (#273).
+pub fn on_button(rect: (f32, f32, f32, f32), mx: f32, my: f32) -> bool {
+    let (x, y, w, h) = rect;
+    w > 0.0 && h > 0.0 && mx >= x && mx < x + w && my >= y && my < y + h
+}
+
+/// Paints the "Open ROM..." button at `rect` (#273).
+fn paint_open_button(rect: (f32, f32, f32, f32)) {
+    let (x, y, w, h) = rect;
+    draw_rectangle(x, y, w, h, FILL);
+    draw_rectangle_lines(x, y, w, h, 1.0, ACCENT);
+    let size = 16.0;
+    let width = text_width(OPEN_ROM_LABEL, size);
+    draw_text(
+        OPEN_ROM_LABEL,
+        x + ((w - width) / 2.0).max(4.0),
+        y + (h + size) / 2.0 - 2.0,
+        size,
+        TEXT,
+    );
+}
+
+/// A click at `(mx, my)` on the idle window or the refusal screen: the "Open ROM..." button asks
+/// for the ROM dialog and any other point does nothing (#273). Returns whether the button took the
+/// click. The drawer owns its own clicks, so an open drawer or a running game answers `false`.
+pub fn screen_click(app: &mut App, mx: f32, my: f32, win_w: f32, win_h: f32) -> bool {
+    if app.machine().is_some() || app.menu().is_open() {
+        return false;
+    }
+    let rect = match app.refusal() {
+        Some(why) => refusal_button(win_w, win_h, why),
+        None => idle_button(win_w, win_h),
+    };
+    if !on_button(rect, mx, my) {
+        return false;
+    }
+    let _ = app.request(menu::Request::OpenRom);
+    true
+}
+
+/// What the window shows before a game opens: the message, the "Open ROM..." button and the two
+/// hints under it (#273).
 pub fn paint_idle(win_w: f32, win_h: f32, message: &str) {
     let size = 20.0;
     let width = text_width(message, size);
     draw_text(
         message,
         ((win_w - width) / 2.0).max(8.0),
-        win_h / 2.0 - 8.0,
+        win_h / 2.0 - 52.0,
         size,
         DIM,
     );
-    let hint = "Esc for the menu";
-    let width = text_width(hint, 14.0);
-    draw_text(
-        hint,
-        ((win_w - width) / 2.0).max(8.0),
-        win_h / 2.0 + 20.0,
-        14.0,
-        DIM,
-    );
+    let rect = idle_button(win_w, win_h);
+    paint_open_button(rect);
+    let mut baseline = rect.1 + rect.3 + 24.0;
+    for hint in idle_hints() {
+        let width = text_width(hint, 14.0);
+        draw_text(hint, ((win_w - width) / 2.0).max(8.0), baseline, 14.0, DIM);
+        baseline += 20.0;
+    }
 }
 
 /// The NSF title screen (#117): the tune's title, artist, copyright and song line, centred over the
@@ -404,39 +489,70 @@ pub fn paint_drawer(title: &str, menu: &Menu, entries: &[Entry], layout: &Layout
         }
     }
 
-    // Footer: the selected row's description, then the keys.
+    // Footer: the selected row's description, both key hints and the row count (#273).
     let footer_top = win_h - menu::FOOTER_H;
     draw_line(0.0, footer_top, layout.dw, footer_top, 1.0, FILL);
-    let desc = menu
-        .item()
-        .map(|item| item.row.desc)
-        .filter(|desc| !desc.is_empty())
-        .unwrap_or("");
-    let lines = menu::wrap_desc(desc, menu::desc_chars(layout.dw));
-    draw_text(
-        lines.first().map_or("", String::as_str),
-        menu::ROW_X,
-        footer_top + 14.0,
-        12.0,
-        DIM,
-    );
-    let hints = menu::hints(menu.level(), menu.capture().is_some());
-    draw_text(hints[0], menu::ROW_X, footer_top + 28.0, 11.0, DIM);
-    // #90: how many rows the cursor can land on, counted on the same line as the keys.
-    let count = menu.count_label();
-    if !count.is_empty() {
-        let text = fit_with_ellipsis(&count, layout.dw - 2.0 * menu::ROW_X, 11.0);
-        let x = layout.dw - menu::ROW_INSET - text_width(&text, 11.0);
-        draw_text(&text, x, footer_top + 28.0, 11.0, DIM);
+    for line in footer_lines(menu, layout.dw) {
+        let x = if line.right {
+            layout.dw - menu::ROW_INSET - text_width(&line.text, line.size)
+        } else {
+            menu::ROW_X
+        };
+        draw_text(&line.text, x, footer_top + line.offset, line.size, DIM);
     }
 }
 
-/// The refusal screen: the whole message, wrapped, and how to get back.
+/// One line of the drawer's footer: its text, its baseline from the footer's top edge, and
+/// whether it is right-aligned against the drawer's right inset.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FooterLine {
+    pub text: String,
+    pub offset: f32,
+    pub right: bool,
+    pub size: f32,
+}
+
+/// The drawer's footer: the selected row's description, both key hints and the row count (#273).
+/// Both hints are always drawn, so every page says how to go back or close the drawer.
+pub fn footer_lines(menu: &Menu, dw: f32) -> Vec<FooterLine> {
+    let mut lines = Vec::new();
+    let desc = menu.item().map(|item| item.row.desc).unwrap_or("");
+    let wrapped = menu::wrap_desc(desc, menu::desc_chars(dw));
+    if let Some(first) = wrapped.first() {
+        lines.push(FooterLine {
+            text: first.clone(),
+            offset: FOOTER_DESC_Y,
+            right: false,
+            size: 12.0,
+        });
+    }
+    let hints = menu::hints(menu.level(), menu.capture().is_some());
+    for (hint, offset) in [(hints[0], FOOTER_HINT_Y), (hints[1], FOOTER_HINT2_Y)] {
+        lines.push(FooterLine {
+            text: hint.to_string(),
+            offset,
+            right: false,
+            size: 11.0,
+        });
+    }
+    let count = menu.count_label();
+    if !count.is_empty() {
+        lines.push(FooterLine {
+            text: count,
+            offset: FOOTER_HINT_Y,
+            right: true,
+            size: 11.0,
+        });
+    }
+    lines
+}
+
+/// The refusal screen: the whole message, wrapped, the hint line and the "Open ROM..." button.
 pub fn paint_error(message: &str, win_w: f32, win_h: f32) {
     draw_rectangle(0.0, 0.0, win_w, win_h, BG);
     let lines = menu::wrap_desc(message, ERROR_LINE_CHARS);
     let size = 16.0;
-    let line_h = 22.0;
+    let line_h = ERROR_LINE_H;
     let top = (win_h - lines.len() as f32 * line_h) / 2.0;
     for (index, line) in lines.iter().enumerate() {
         let width = text_width(line, size);
@@ -448,7 +564,7 @@ pub fn paint_error(message: &str, win_w: f32, win_h: f32) {
             ERROR,
         );
     }
-    let hint = "Esc quits  Enter opens a ROM";
+    let hint = REFUSAL_HINT;
     let width = text_width(hint, 13.0);
     draw_text(
         hint,
@@ -457,6 +573,7 @@ pub fn paint_error(message: &str, win_w: f32, win_h: f32) {
         13.0,
         DIM,
     );
+    paint_open_button(refusal_button(win_w, win_h, message));
 }
 
 /// The selected slot's saved picture, beside the drawer's State rows (#76). Nothing to draw
@@ -829,5 +946,197 @@ mod tests {
             thumb_rect(&layout, &layout.slots[0], (160, 144), 960.0, 100.0, true),
             None
         );
+    }
+
+    fn est_width(text: &str, size: f32) -> f32 {
+        text.chars().count() as f32 * CHAR_W_AT_16 * size / 16.0
+    }
+
+    /// #273 (F1, F4): the idle window and the refusal screen both show a real "Open ROM..." button
+    /// inside the window, and its hit box is the drawn box.
+    #[test]
+    fn the_open_rom_button_sits_inside_the_window_on_both_screens() {
+        for (w, h) in [(960.0, 720.0), (320.0, 240.0), (200.0, 120.0)] {
+            let refusal = refusal_button(
+                w,
+                h,
+                "refused: this synthetic message is long enough to wrap onto a second line on a \
+                 small window",
+            );
+            for rect in [idle_button(w, h), refusal] {
+                let (x, y, bw, bh) = rect;
+                assert!(bw > 0.0 && bh > 0.0, "{w}x{h}: empty button {rect:?}");
+                assert!(
+                    x >= 0.0 && x + bw <= w,
+                    "{w}x{h}: {rect:?} runs past the right edge"
+                );
+                assert!(
+                    y >= 0.0 && y + bh <= h,
+                    "{w}x{h}: {rect:?} runs past the bottom edge"
+                );
+                let (cx, cy) = (x + bw / 2.0, y + bh / 2.0);
+                assert!(
+                    on_button(rect, cx, cy),
+                    "{w}x{h}: the centre is on the button"
+                );
+                assert!(
+                    !on_button(rect, x + bw, cy),
+                    "{w}x{h}: the right edge is outside"
+                );
+                assert!(
+                    !on_button(rect, cx, y + bh),
+                    "{w}x{h}: the bottom edge is outside"
+                );
+            }
+        }
+    }
+
+    /// #273 (F1, F4): a click on the button on the idle window or the refusal screen opens the
+    /// ROM picker; a click elsewhere, or with the drawer open, does nothing.
+    #[test]
+    fn a_click_on_the_open_rom_button_asks_for_a_rom() {
+        let root = std::env::temp_dir().join(format!("tendyemu-draw-click-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("the scratch folder is writable");
+        let mut app = App::new(crate::paths::Paths::new(&root));
+        let (w, h) = (960.0, 720.0);
+
+        let idle = idle_button(w, h);
+        let (cx, cy) = (idle.0 + idle.2 / 2.0, idle.1 + idle.3 / 2.0);
+        assert!(
+            screen_click(&mut app, cx, cy, w, h),
+            "the idle button takes a click"
+        );
+        assert!(
+            !screen_click(&mut app, cx, idle.1 - 80.0, w, h),
+            "a click above the button does nothing"
+        );
+
+        // The drawer owns every click while it is open.
+        app.menu_mut().open();
+        assert!(
+            !screen_click(&mut app, cx, cy, w, h),
+            "an open drawer takes no idle click"
+        );
+        app.menu_mut().close();
+
+        // The refusal screen has the button too, at its own placement.
+        let junk = root.join("junk.xyz");
+        std::fs::write(&junk, [0u8; 64]).expect("the scratch file is writable");
+        app.open(&junk).expect_err("64 bytes of nothing is refused");
+        let why = app.refusal().expect("the refusal is kept").to_string();
+        let rect = refusal_button(w, h, &why);
+        let (cx, cy) = (rect.0 + rect.2 / 2.0, rect.1 + rect.3 / 2.0);
+        assert!(
+            screen_click(&mut app, cx, cy, w, h),
+            "the refusal button takes a click"
+        );
+        assert!(
+            app.refusal().is_some(),
+            "a click on the button does not dismiss the refusal"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #273 (F2): the drawer painted only the first hint line; both are painted now for every
+    /// page, with the row count, and the footer fits inside its height and the drawer's width.
+    #[test]
+    fn every_page_footer_draws_both_hints_and_the_row_count() {
+        for level in menu::Level::ALL {
+            let mut menu = Menu::new();
+            menu.open();
+            menu.set_level(level);
+            let lines = footer_lines(&menu, 320.0);
+            let texts: Vec<&str> = lines.iter().map(|line| line.text.as_str()).collect();
+            for hint in menu::hints(level, false) {
+                assert!(
+                    texts.contains(&hint),
+                    "{level:?}: the footer does not draw {hint:?}: {texts:?}"
+                );
+            }
+            for line in &lines {
+                assert!(
+                    line.offset + 4.0 <= menu::FOOTER_H,
+                    "{level:?}: {:?} at {} runs past the footer height {}",
+                    line.text,
+                    line.offset,
+                    menu::FOOTER_H
+                );
+                assert!(
+                    menu::ROW_X + est_width(&line.text, line.size) + menu::ROW_INSET <= 320.0,
+                    "{level:?}: {:?} is too wide for the 320 px drawer",
+                    line.text
+                );
+            }
+            // A row awaiting a rebind has both of its own hints too.
+            for hint in menu::hints(level, true) {
+                assert!(!hint.is_empty(), "{level:?}: a rebind hint is empty");
+            }
+        }
+
+        // The row count shares the first hint line and still fits beside the longest hint.
+        let root =
+            std::env::temp_dir().join(format!("tendyemu-draw-footer-{}", std::process::id()));
+        let app = App::new(crate::paths::Paths::new(root));
+        let mut menu = Menu::new();
+        menu.open();
+        menu.set_rows(menu::Rows::collect(&app));
+        let lines = footer_lines(&menu, 320.0);
+        let count = lines
+            .iter()
+            .find(|line| line.right)
+            .expect("the row count is drawn");
+        assert_eq!(count.text, menu.count_label());
+        assert_eq!(count.offset, FOOTER_HINT_Y);
+        let hint = lines
+            .iter()
+            .find(|line| line.text == menu::hints(menu.level(), false)[0])
+            .expect("the first hint line is drawn");
+        assert_eq!(
+            hint.offset, count.offset,
+            "the count sits on the first hint line"
+        );
+        let gap = 12.0;
+        for shown in [count.text.as_str(), "99 of 99"] {
+            assert!(
+                menu::ROW_X
+                    + est_width(&hint.text, hint.size)
+                    + gap
+                    + est_width(shown, count.size)
+                    + menu::ROW_INSET
+                    <= 320.0,
+                "the row count {shown:?} collides with {:?}",
+                hint.text
+            );
+        }
+    }
+
+    /// #273 (F5): one sentence for the menu key across the idle hint, the notices and the
+    /// README, and no source string names M as the menu key.
+    #[test]
+    fn the_menu_key_is_named_once_everywhere() {
+        assert_eq!(MENU_KEY_HINT, "Press Esc for the menu");
+        assert!(
+            idle_hints().contains(&MENU_KEY_HINT),
+            "the idle window uses the shared sentence"
+        );
+        let readme = include_str!("../../../README.md");
+        assert!(
+            readme.replace('`', "").contains(MENU_KEY_HINT),
+            "the README uses the shared sentence"
+        );
+        let wrong = format!("menu ({})", 'M');
+        let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        for entry in std::fs::read_dir(&source).expect("the source folder reads") {
+            let path = entry.expect("an entry reads").path();
+            if path.extension().is_some_and(|ext| ext == "rs") {
+                let text = std::fs::read_to_string(&path).expect("a source file reads");
+                assert!(
+                    !text.contains(&wrong),
+                    "{} names M as the menu key",
+                    path.display()
+                );
+            }
+        }
     }
 }

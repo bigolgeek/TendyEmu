@@ -7,6 +7,7 @@
 //! without a window lives in the library half.
 
 use std::ffi::OsString;
+use std::path::PathBuf;
 
 use macroquad::prelude::*;
 use tendy_core::Capability;
@@ -95,6 +96,12 @@ async fn run(command: Command) {
             break;
         }
         handle_keys(&mut app);
+        // #273: a file dropped on the window opens like one picked from the Open ROM... button.
+        for path in dropped_paths(get_dropped_files()) {
+            if let Err(why) = app.open(&path) {
+                app.show_notice(why, true);
+            }
+        }
         while let Some(request) = app.take_request() {
             app.request(request);
         }
@@ -302,6 +309,12 @@ async fn run(command: Command) {
     app.write_battery();
 }
 
+/// The paths a set of dropped files hands over, in order (#273). An entry with no path (a drop
+/// that only carries bytes) is skipped, since a file is opened by its path.
+fn dropped_paths(files: Vec<DroppedFile>) -> Vec<PathBuf> {
+    files.into_iter().filter_map(|file| file.path).collect()
+}
+
 /// The picture pixel the pointer at (`mx`, `my`) aims at (#109): the drawn rect covers the
 /// machine's own picture — magnified by a pack or a filter, never resized by either — and the crop
 /// rows hidden inside it put the aim back on the PPU's coordinates. `None` beside the picture or on
@@ -376,13 +389,25 @@ fn handle_keys(app: &mut App) {
         return;
     }
 
-    // The refusal screen: Enter opens a ROM, Esc quits the app (#118). Both answers live on
+    // #273: the idle window and the refusal screen draw an "Open ROM..." button; a left click on
+    // it asks for the ROM dialog, as Enter does on the refusal screen. Every other click there
+    // does nothing.
+    if is_mouse_button_pressed(MouseButton::Left) {
+        let (mx, my) = mouse_position();
+        draw::screen_click(app, mx, my, screen_width(), screen_height());
+    }
+
+    // The refusal screen: Enter opens a ROM and Esc goes back to the idle window (#273, which
+    // changed #118); F11 opens the drawer as it does everywhere else. Both keys live on
     // `App::refusal_key`, so they hold without a window.
     if app.refusal().is_some() && app.machine().is_none() {
         for (code, name) in [(KeyCode::Enter, "Enter"), (KeyCode::Escape, "Escape")] {
             if is_key_pressed(code) {
                 app.refusal_key(name);
             }
+        }
+        if is_key_pressed(KeyCode::F11) {
+            app.hotkey("F11");
         }
         app.set_held_buttons(Vec::new());
         return;
@@ -496,7 +521,33 @@ fn handle_keys(app: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use super::aim_pixel;
+    use super::{aim_pixel, dropped_paths};
+    use macroquad::prelude::DroppedFile;
+    use std::path::PathBuf;
+
+    /// A drop hands over the files' paths in order, and skips an entry with no path (#273).
+    #[test]
+    fn a_dropped_file_hands_over_its_path() {
+        let files = vec![
+            DroppedFile {
+                path: None,
+                bytes: None,
+            },
+            DroppedFile {
+                path: Some(PathBuf::from("a.gb")),
+                bytes: None,
+            },
+            DroppedFile {
+                path: Some(PathBuf::from("b.sfc")),
+                bytes: None,
+            },
+        ];
+        assert_eq!(
+            dropped_paths(files),
+            vec![PathBuf::from("a.gb"), PathBuf::from("b.sfc")]
+        );
+        assert!(dropped_paths(Vec::new()).is_empty());
+    }
 
     /// A pack draws the 1x picture at 2x inside the same rect: the pointer at a quarter of the
     /// drawn width aims at the 1x picture's quarter, not at the composed picture's (#115).

@@ -28,7 +28,7 @@ status word only.
 | A refused coprocessor game shows the ERROR screen, naming the chip | yes | `screen: coprocessor` |
 | An OBC1 cartridge carries its chip and its 8 KiB of battery RAM | yes | `tests: crates/tendy-snes/tests/obc1.rs::obc1_loads_with_8k_ram` |
 | An unreadable file is refused on the same screen | yes | `screen: unreadable` |
-| Esc quits from the ERROR screen | gap | S: in `main.rs`, quit when Esc is pressed on the refusal screen; today it clears the refusal to the idle window — #118 |
+| Esc quits from the ERROR screen | gap | S: in `main.rs`, quit when Esc is pressed on the refusal screen; Esc instead goes back to the idle window by owner decision, so this stays a gap on purpose — #118, changed by #273 (docs/DECISIONS.md) |
 | `--help` prints usage | yes | `cli: --help` |
 | `--scale N` starts at a given scale | yes | `cli: --scale` |
 | `--fullscreen` starts fullscreen | yes | `cli: --fullscreen` |
