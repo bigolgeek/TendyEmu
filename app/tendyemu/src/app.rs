@@ -58,7 +58,7 @@ pub const HOTKEYS: &[Hotkey] = &[
     Hotkey {
         key: "F11",
         label: "F11",
-        what: "Open or close the menu",
+        what: "Menu: open or close",
         reserved: true,
     },
     Hotkey {
@@ -100,13 +100,13 @@ pub const HOTKEYS: &[Hotkey] = &[
     Hotkey {
         key: "LeftBracket",
         label: "[",
-        what: "Run slower",
+        what: "Run slower (other)",
         reserved: true,
     },
     Hotkey {
         key: "RightBracket",
         label: "]",
-        what: "Run faster",
+        what: "Run faster (other)",
         reserved: true,
     },
     Hotkey {
@@ -220,7 +220,7 @@ pub const HOTKEYS: &[Hotkey] = &[
     Hotkey {
         key: "Backspace",
         label: "Backspace",
-        what: "Rewind while held",
+        what: "Rewind if no pad uses it",
         reserved: false,
     },
 ];
@@ -3006,6 +3006,12 @@ mod tests {
                 hotkey.key
             );
             assert!(!hotkey.label.is_empty() && !hotkey.what.is_empty());
+            assert!(
+                !HOTKEYS[..at].iter().any(|other| other.what == hotkey.what),
+                "{} repeats the row label {:?}",
+                hotkey.key,
+                hotkey.what
+            );
         }
     }
 
