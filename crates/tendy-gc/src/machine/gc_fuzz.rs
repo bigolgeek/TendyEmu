@@ -582,6 +582,65 @@ fn build_case(seed: u64) -> Program {
     }
 }
 
+/// A working set of 16..=24 registers, every body instruction reading and writing inside it,
+/// dense in the forms whose JIT templates take registers from the allocator's pool (carry and
+/// record forms, memory accesses) or call a helper (fused multiply-add). The epilogue compares
+/// all of them.
+fn build_pressure_case(seed: u64) -> Program {
+    let mut rng = Rng::new(seed);
+    let data: Vec<u32> = (0..64).map(|_| rng.next() as u32).collect();
+    let live = 16 + rng.below(9);
+    let body_len = 64 + rng.below(129) as usize; // 64..=192
+    let mut text = Vec::new();
+    prologue(&mut text, &mut rng);
+    let mut body = Vec::with_capacity(body_len);
+    while body.len() < body_len {
+        let (rd, ra, rb) = (rng.below(live), rng.below(live), rng.below(live));
+        let rc = rng.below(3) == 0;
+        body.push(match rng.below(100) {
+            // addc, subfc, adde, subfe, add, subf
+            0..=34 => {
+                let xo = [10, 8, 138, 136, 266, 40][rng.below(6) as usize];
+                x_form(31, rd, ra, rb, xo, rc)
+            }
+            // and, or, xor, slw, srw, sraw
+            35..=54 => {
+                let xo = [28, 444, 316, 24, 536, 792][rng.below(6) as usize];
+                x_form(31, ra, rd, rb, xo, rc)
+            }
+            55..=59 => x_form(31, rd, ra, rb, 235, rc), // mullw
+            60..=69 => lwz(rd, base(&mut rng), word_offset(&mut rng)),
+            70..=79 => stw(ra, base(&mut rng), word_offset(&mut rng)),
+            80..=84 => lbz(rd, base(&mut rng), byte_offset(&mut rng)),
+            85..=89 => lfd(fpr(&mut rng), base(&mut rng), word_offset(&mut rng)),
+            90..=94 => a_form(
+                63,
+                fpr(&mut rng),
+                fpr(&mut rng),
+                fpr(&mut rng),
+                fpr(&mut rng),
+                29,
+                rc,
+            ), // fmadd
+            _ => paired_single_instruction(&mut rng),
+        });
+    }
+    text.extend_from_slice(&body);
+    let sentinel = synth::ENTRY + 4 * (text.len() + EPILOGUE_WORDS) as u32;
+    epilogue(&mut text, sentinel);
+    assert_eq!(*text.last().unwrap(), 0x4800_0000);
+    assert!(
+        sentinel + 4 <= DUMP,
+        "the text section must stay below the dump buffer"
+    );
+    Program {
+        text,
+        body,
+        data,
+        sentinel,
+    }
+}
+
 /// One FP-heavy body instruction: scalar floating-point or paired-single.
 fn fp_heavy_instruction(rng: &mut Rng) -> u32 {
     if rng.below(100) < 55 {
@@ -1440,6 +1499,27 @@ fn interpreter_and_recompiler_agree_on_fp_bodies() {
         "gc-fuzz fp: {cases} cases, interpreter vs recompiler: all matched, {:.1} s",
         started.elapsed().as_secs_f64()
     );
+}
+
+/// Forced register pressure: see [`build_pressure_case`].
+#[test]
+fn interpreter_and_recompiler_agree_on_pressure_bodies() {
+    let cases = env_cases("FUZZ_N", 8, 256);
+    for case in 0..cases {
+        let seed = env_seed().wrapping_add(case as u64);
+        let program = build_pressure_case(seed);
+        run_program(
+            &program,
+            &|_| {},
+            &format!("pressure seed {seed} (reproduce: FUZZ_SEED={seed} FUZZ_N=1)"),
+            &program.body,
+        );
+        println!(
+            "gc-fuzz pressure: case {}/{cases} seed {seed} body {} instructions: ok",
+            case + 1,
+            program.body.len()
+        );
+    }
 }
 
 /// Chained-loop bodies: counted `bdnz` loops whose blocks branch back to their own start.
