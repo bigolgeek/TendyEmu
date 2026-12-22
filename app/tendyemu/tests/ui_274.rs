@@ -321,3 +321,180 @@ fn keyboard_shortcuts_page_lists_every_window_hotkey() {
         assert!(shown.iter().any(|text| text == key), "{key} is missing");
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Fix run 2: the shortcuts table must describe what the window really does.
+// ---------------------------------------------------------------------------------------------
+
+/// The text between two markers, so a test can read one handler out of a source file.
+fn between<'a>(source: &'a str, from: &str, to: &str) -> &'a str {
+    let at = source
+        .find(from)
+        .unwrap_or_else(|| panic!("{from:?} is missing"));
+    let rest = &source[at + from.len()..];
+    let end = rest
+        .find(to)
+        .unwrap_or_else(|| panic!("{to:?} is missing after {from:?}"));
+    &rest[..end]
+}
+
+/// Every `HOTKEYS` row reaches a real handler: the window's play-time key table or its held-key
+/// checks in `main.rs` and an arm in `App::hotkey`, `menu::key` or `nsf::hotkey`. F11 closes the
+/// open drawer, and the song rows say what `nsf::hotkey` does.
+#[test]
+fn the_hotkey_table_rows_reach_the_window_handlers() {
+    let main = include_str!("../src/main.rs");
+    let app = include_str!("../src/app.rs");
+    let menu = include_str!("../src/menu.rs");
+    let nsf = include_str!("../src/nsf.rs");
+    let rewind = include_str!("../src/rewind.rs");
+
+    // The play-time keys: the Escape guard, the hotkey table and the held keys below it.
+    let play = between(
+        main,
+        "// A game button keeps its key (#74)",
+        "app.set_held_buttons(held);",
+    );
+    // Keys the window asks outside a name table: the Escape guard and the keys held every frame.
+    let main_marker = |key: &str| -> Option<&'static str> {
+        match key {
+            "Escape" => Some("is_key_pressed(KeyCode::Escape)"),
+            "Tab" => Some("is_key_down(KeyCode::Tab)"),
+            "F8" | "Backspace" => Some("rewind::held"),
+            _ => None,
+        }
+    };
+    let app_hotkey = between(
+        app,
+        "pub fn hotkey(&mut self, key: &str) -> bool {",
+        "pub fn fast_forward(&self) -> bool {",
+    );
+    let menu_key = between(
+        menu,
+        "pub fn key(menu: &mut Menu, name: &str) -> bool {",
+        "/// Steps the row under the cursor, when an arrow changes it.",
+    );
+    let nsf_hotkey = between(
+        nsf,
+        "pub fn hotkey(app: &mut App, key: &str) -> bool {",
+        "/// Restarts the open file",
+    );
+    let handlers = format!("{app_hotkey}{menu_key}{nsf_hotkey}");
+
+    for row in tendyemu::app::HOTKEYS {
+        let named = format!("(KeyCode::{}, \"{}\")", row.key, row.key);
+        match main_marker(row.key) {
+            Some(marker) => {
+                assert!(
+                    play.contains(marker),
+                    "{} is in HOTKEYS but main.rs does not ask {marker}",
+                    row.key
+                );
+                if marker == "rewind::held" {
+                    assert!(
+                        rewind.contains(&format!("\"{}\"", row.key)),
+                        "{} is not one of rewind.rs's REWIND_KEYS",
+                        row.key
+                    );
+                }
+            }
+            None => assert!(
+                play.contains(&named),
+                "{} is in HOTKEYS but the window never sends it: {named} is missing from main.rs",
+                row.key
+            ),
+        }
+        if !matches!(row.key, "Tab" | "F8" | "Backspace") {
+            assert!(
+                handlers.contains(&format!("\"{}\"", row.key)),
+                "{} has no arm in App::hotkey, menu::key or nsf::hotkey",
+                row.key
+            );
+        }
+    }
+
+    // F11 closes the open drawer: the drawer branch sends it and menu::key closes on it.
+    let drawer = between(
+        main,
+        "if app.menu().is_open() {",
+        "// #273: the idle window and the refusal screen draw",
+    );
+    assert!(
+        drawer.contains("(KeyCode::F11, \"F11\")"),
+        "the open drawer's key table does not route F11"
+    );
+    assert!(
+        menu_key.contains("\"F11\""),
+        "menu::key has no F11 arm to close the drawer"
+    );
+
+    // Up plays the next song and Down the previous one, as nsf::hotkey does.
+    assert!(nsf_hotkey.contains("\"Up\" => change(app, 1)"));
+    assert!(nsf_hotkey.contains("\"Down\" => change(app, -1)"));
+    let what = |key: &str| {
+        tendyemu::app::HOTKEYS
+            .iter()
+            .find(|row| row.key == key)
+            .unwrap_or_else(|| panic!("{key} is in HOTKEYS"))
+            .what
+            .to_lowercase()
+    };
+    assert!(what("Up").contains("next"), "Up row says {:?}", what("Up"));
+    assert!(
+        what("Down").contains("previous"),
+        "Down row says {:?}",
+        what("Down")
+    );
+}
+
+/// F11 closes the open drawer from any page.
+#[test]
+fn f11_closes_the_open_drawer() {
+    let scratch = Scratch::new("f11");
+    let app = App::new(scratch.paths());
+    let mut menu = menu::Menu::new();
+    menu.set_rows(menu::Rows::collect(&app));
+    menu.open();
+    menu.set_level(find_page("Keyboard shortcuts").expect("the Keyboard shortcuts page exists"));
+    assert!(menu::key(&mut menu, "F11"), "F11 is a drawer key");
+    assert!(!menu.is_open(), "F11 closes the drawer from a page");
+
+    menu.open();
+    assert!(menu::key(&mut menu, "F11"), "F11 works at the top too");
+    assert!(!menu.is_open(), "F11 closes the drawer at the top");
+}
+
+/// Enter resumes from the history frame only while the scrub bar is up; with no scrub bar it does
+/// nothing.
+#[test]
+fn enter_resumes_from_the_history_frame_only_with_the_scrub_bar_up() {
+    let scratch = Scratch::new("scrub-enter");
+    let path = scratch.write("scrub.nes", &nes_rom());
+    tendyemu::config::write_value(&scratch.paths(), "nes", "history", "true")
+        .expect("the history setting is written");
+    let mut app = App::new(scratch.paths());
+    app.open(&path).expect("the scratch cartridge opens");
+    app.set_paused(true);
+    for _ in 0..10 {
+        assert!(app.step_frame());
+    }
+    assert_eq!(app.history_position(), Some(10));
+
+    // No scrub bar: Enter is not a window key and the game stays paused where it was.
+    assert!(!app.hotkey("Enter"), "Enter does nothing with no scrub bar");
+    assert!(app.paused());
+    assert_eq!(app.history_position(), Some(10));
+
+    // The bar is up at frame 5: Enter keeps that frame and runs again from it.
+    assert!(app.hotkey("H"), "H opens the scrub bar");
+    assert!(app.history_seek(5));
+    assert!(app.hotkey("Enter"), "Enter resumes from the history frame");
+    assert!(!app.paused(), "resuming runs the game again");
+    app.set_paused(true);
+    assert!(app.step_frame());
+    assert_eq!(
+        app.history_position(),
+        Some(6),
+        "the dropped future is gone and the next frame follows 5"
+    );
+}
