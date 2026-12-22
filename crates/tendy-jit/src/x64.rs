@@ -608,6 +608,7 @@ pub(crate) struct DirtySpec {
     pub(crate) pages: u64,
     pub(crate) mem1_bytes: u32,
     pub(crate) mem2: Option<(u32, u32)>,
+    pub(crate) watch: Option<u64>,
 }
 
 /// Guest dirty-tracking page (4 KiB) and physical address mask.
@@ -818,9 +819,10 @@ impl<'a> Lower<'a> {
     }
 
     /// Check a fast store's 4 KiB dirty page fit and work out its dirty page
-    /// index in `rdx`. A store crossing a 4 KiB page, or a physical address
-    /// outside the tracked MEM1/MEM2 spans, branches to `slow`: the callback
-    /// then applies exact dirty tracking (both pages, lcache, etc.).
+    /// index in `rdx`. A store crossing a 4 KiB page, a physical address
+    /// outside the tracked MEM1/MEM2 spans, or a watched page branches to
+    /// `slow`: the callback then applies exact dirty tracking (both pages,
+    /// lcache, etc.) and whatever the watch is for.
     fn fastmem_dirty_index(&mut self, size: u32, slow: usize, dirty: DirtySpec) {
         let in_mem1 = self.asm.label();
         let indexed = self.asm.label();
@@ -853,6 +855,13 @@ impl<'a> Lower<'a> {
         self.asm.bind(in_mem1);
         self.asm.shift_imm(SHIFT_SHR, RDX, DIRTY_PAGE_SHIFT, false);
         self.asm.bind(indexed);
+        if let Some(watch) = dirty.watch {
+            self.asm.mov_r_imm(R10, watch);
+            self.asm.alu_rr(ALU_ADD, R10, RDX, true);
+            self.asm.mov_r_mem(RCX, R10, 0, 8);
+            self.asm.alu_rr(ALU_TEST, RCX, RCX, false);
+            self.asm.jcc(CC_NE, slow);
+        }
     }
 
     /// Bump the global write generation and the dirty page entry whose index

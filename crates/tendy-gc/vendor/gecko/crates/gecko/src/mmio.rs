@@ -211,7 +211,8 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
 
         Mmio {
             data_cache: None,
-            instruction_cache: Default::default(),
+            // TendyEmu spike edit: one cached-line count per dirty page (#277).
+            instruction_cache: instruction_cache::InstructionCache::new(dirty_page_count),
             #[cfg(feature = "jit")]
             jit_invalidate_all: false,
             ram,

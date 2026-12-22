@@ -197,6 +197,9 @@ impl<const SYSTEM: SystemId> Instance<SYSTEM> {
                     } else {
                         None
                     },
+                    // TendyEmu spike edit: and leave a page with a cached instruction line
+                    // to the callback, which drops the line (#277).
+                    watch: Some(mmio.instruction_cache.page_lines_ptr()),
                 }),
             };
 
