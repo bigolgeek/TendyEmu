@@ -262,9 +262,7 @@ fn desc(row: Row) -> &'static str {
         Row::DsBios7 => {
             "A 16 KiB DS ARM7 BIOS file to use instead of the built-in one (on next open)"
         }
-        Row::DsBios9 => {
-            "A 4 or 32 KiB DS ARM9 BIOS file to use instead of the built-in one (on next open)"
-        }
+        Row::DsBios9 => "A 4 or 32 KiB DS ARM9 BIOS file (on next open)",
         Row::DsiBios7i => "A 64 KiB DSi ARM7 BIOS file you supply (on next open)",
         Row::DsiBios9i => "A 64 KiB DSi ARM9 BIOS file you supply (on next open)",
         Row::DsiNand => "The DSi NAND image the console reads (on next open)",

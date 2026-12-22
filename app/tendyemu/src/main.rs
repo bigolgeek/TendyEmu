@@ -338,10 +338,25 @@ fn aim_pixel(
 /// The drawer's navigation keys, the session keys, and opening the drawer itself.
 fn handle_keys(app: &mut App) {
     if app.menu().is_open() {
+        // #274: the list box's real height tells the menu how far PageUp/PageDown move, when to
+        // scroll the cursor into view and how long the scrollbar thumb is.
+        let entries = app.menu().entries();
+        let frame_layout = menu::layout(
+            menu::drawer_width(screen_width()),
+            screen_height(),
+            &entries,
+            app.menu().first(),
+        );
+        let rows = frame_layout.slots.iter().filter(|slot| slot.item).count();
+        app.menu_mut().set_viewport(rows);
         let mut consumed = false;
         for (code, name) in [
             (KeyCode::Up, "Up"),
             (KeyCode::Down, "Down"),
+            (KeyCode::PageUp, "PageUp"),
+            (KeyCode::PageDown, "PageDown"),
+            (KeyCode::Home, "Home"),
+            (KeyCode::End, "End"),
             (KeyCode::Left, "Left"),
             (KeyCode::Right, "Right"),
             (KeyCode::Enter, "Enter"),

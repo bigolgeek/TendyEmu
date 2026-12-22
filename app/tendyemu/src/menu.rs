@@ -20,8 +20,8 @@ pub const ROW_H_COMPACT: f32 = 20.0;
 pub const GAP_H: f32 = 8.0;
 /// The header's height: the parent line and the page title, one line each (#125).
 pub const HEADER_H: f32 = 44.0;
-/// The footer's height: the description, both hint lines and the row count (#273).
-pub const FOOTER_H: f32 = 48.0;
+/// The footer's height: two description lines, both hint lines and the row count (#274).
+pub const FOOTER_H: f32 = 58.0;
 /// Left inset of a row's label.
 pub const ROW_X: f32 = 14.0;
 /// Right inset of a row's value and fill.
@@ -48,10 +48,12 @@ pub enum Level {
     System,
     /// The app around the games: folders, config file, first-run copy, logs.
     Setup,
+    /// Every key the window answers, in one list (#274).
+    Shortcuts,
 }
 
 impl Level {
-    pub const ALL: [Level; 8] = [
+    pub const ALL: [Level; 9] = [
         Level::Top,
         Level::RecentRoms,
         Level::ThisGame,
@@ -60,6 +62,7 @@ impl Level {
         Level::Input,
         Level::System,
         Level::Setup,
+        Level::Shortcuts,
     ];
 
     /// The header's name for the page.
@@ -73,6 +76,7 @@ impl Level {
             Level::Input => "Input",
             Level::System => "System",
             Level::Setup => "Setup",
+            Level::Shortcuts => "Keyboard shortcuts",
         }
     }
 
@@ -93,7 +97,7 @@ impl Level {
             Level::Input => Some(Section::Input),
             Level::System => Some(Section::System),
             Level::Setup => Some(Section::Setup),
-            Level::Top | Level::RecentRoms => None,
+            Level::Top | Level::RecentRoms | Level::Shortcuts => None,
         }
     }
 }
@@ -573,6 +577,13 @@ fn own_rows(app: &App, level: Level) -> Vec<Row> {
                 Some((earned, total)) => format!("{earned}/{total} >"),
                 None => ">".to_string(),
             };
+            rows.push(Row::action(
+                "Keyboard shortcuts",
+                "Every key the window answers when a game runs",
+                "Enter",
+                Request::Enter(Level::Shortcuts),
+            ));
+            rows.last_mut().expect("just pushed").value = ">".to_string();
             let mut hardcore = Row::action(
                 "Hardcore mode",
                 "Block cheats, rewind, slow motion, frame advance, state loading and the debugger",
@@ -652,7 +663,7 @@ fn own_rows(app: &App, level: Level) -> Vec<Row> {
             rows.push(Row::action(
                 "Reset",
                 "Press the console's reset button",
-                "",
+                "R",
                 Request::Reset,
             ));
             // #48: the shared debugger panel, on every core that answers one.
@@ -670,8 +681,19 @@ fn own_rows(app: &App, level: Level) -> Vec<Row> {
         // #275 F7: with no game running the System and Input pages open on a System selector, so
         // every system's firmware and keys stay reachable.
         Level::System | Level::Input if app.system().is_none() => vec![system_selector_row(app)],
+        // #274: the Keyboard shortcuts page is generated from the one key table in `app.rs`.
+        Level::Shortcuts => shortcut_rows(),
         Level::Video | Level::Audio | Level::Input | Level::System | Level::Setup => Vec::new(),
     }
+}
+
+/// The Keyboard shortcuts page: one row per key in [`crate::app::HOTKEYS`]. The row's hotkey is
+/// the key itself, so the same right-aligned column shows it; Enter keeps the page as it is.
+fn shortcut_rows() -> Vec<Row> {
+    crate::app::HOTKEYS
+        .iter()
+        .map(|shortcut| Row::action(shortcut.what, shortcut.what, shortcut.label, Request::Stay))
+        .collect()
 }
 
 /// The `System: [Game Boy >]` row at the top of the System and Input pages when nothing runs.
@@ -771,6 +793,8 @@ pub enum Request {
     Quit,
     /// Step the System selector on the System and Input pages (#275).
     CycleSystem(Direction),
+    /// A reference row with nothing to run: Enter keeps the page as it is (#274).
+    Stay,
     /// A row a module produced.
     Row(Ref, RowAct),
 }
@@ -1008,16 +1032,20 @@ impl Menu {
     }
 
     /// Moves the cursor by `delta` selectable rows, wrapping at both ends.
-    pub fn move_by(&mut self, delta: isize) {
-        let selectable: Vec<usize> = self
-            .entries()
+    /// The entries the cursor can land on, in page order.
+    fn selectable(&self) -> Vec<usize> {
+        self.entries()
             .iter()
             .enumerate()
             .filter_map(|(index, entry)| match entry {
                 Entry::Item(item) if item.enabled => Some(index),
                 _ => None,
             })
-            .collect();
+            .collect()
+    }
+
+    pub fn move_by(&mut self, delta: isize) {
+        let selectable = self.selectable();
         if selectable.is_empty() {
             return;
         }
@@ -1028,6 +1056,38 @@ impl Menu {
         let len = selectable.len() as isize;
         let next = (at as isize + delta).rem_euclid(len);
         self.cursor = selectable[next as usize];
+        self.scroll_into_view();
+    }
+
+    /// Moves the cursor by one page of rows, stopping at the first or last row (#274).
+    pub fn page_by(&mut self, down: bool) {
+        let selectable = self.selectable();
+        if selectable.is_empty() {
+            return;
+        }
+        let at = selectable
+            .iter()
+            .position(|index| *index == self.cursor)
+            .unwrap_or(0) as isize;
+        let rows = self.viewport.max(1) as isize;
+        let delta = if down { rows } else { -rows };
+        let next = (at + delta).clamp(0, selectable.len() as isize - 1);
+        self.cursor = selectable[next as usize];
+        self.scroll_into_view();
+    }
+
+    /// Goes to the first or last row that can be chosen (#274).
+    pub fn edge(&mut self, end: bool) {
+        let selectable = self.selectable();
+        let index = if end {
+            selectable.last().copied()
+        } else {
+            selectable.first().copied()
+        };
+        let Some(index) = index else {
+            return;
+        };
+        self.cursor = index;
         self.scroll_into_view();
     }
 
@@ -1190,8 +1250,9 @@ fn recent_entries(menu: &Menu) -> Vec<Entry> {
     out
 }
 
-/// A navigation key: Up/Down move, Left/Right step a choice row, Enter activates, Esc goes up a
-/// level and then closes the drawer. Returns whether the key was consumed.
+/// A navigation key: Up/Down move, PageUp/PageDown move a page, Home/End go to the ends,
+/// Left/Right step a choice row, Enter activates, Esc goes up a level and then closes the drawer.
+/// Returns whether the key was consumed.
 pub fn key(menu: &mut Menu, name: &str) -> bool {
     if let Some(at) = menu.capture {
         menu.capture = None;
@@ -1208,6 +1269,22 @@ pub fn key(menu: &mut Menu, name: &str) -> bool {
         }
         "Down" => {
             menu.move_by(1);
+            true
+        }
+        "PageUp" => {
+            menu.page_by(false);
+            true
+        }
+        "PageDown" => {
+            menu.page_by(true);
+            true
+        }
+        "Home" => {
+            menu.edge(false);
+            true
+        }
+        "End" => {
+            menu.edge(true);
             true
         }
         "Left" => step(menu, Direction::Left),

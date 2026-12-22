@@ -33,6 +33,198 @@ const FPS_BUCKET_SECS: f64 = 0.5;
 const SGB_SOUND_SETTING: &str =
     "no SGB sound — set \"SGB sound ROM\" in Main menu > System > Game Boy";
 
+/// One key the window answers during play, for the drawer's Keyboard shortcuts page (#274).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Hotkey {
+    /// The key name the window loop and [`crate::keys::RESERVED`] use.
+    pub key: &'static str,
+    /// The key as a player reads it on the page.
+    pub label: &'static str,
+    /// What the key does, in plain words.
+    pub what: &'static str,
+    /// Whether a game pad may not bind the key.
+    pub reserved: bool,
+}
+
+/// The one table of window hotkeys (#274): the Keyboard shortcuts page is drawn from it, and
+/// [`crate::keys::RESERVED`] is checked against it in the tests below.
+pub const HOTKEYS: &[Hotkey] = &[
+    Hotkey {
+        key: "Escape",
+        label: "Escape",
+        what: "Open or close the menu",
+        reserved: true,
+    },
+    Hotkey {
+        key: "F11",
+        label: "F11",
+        what: "Open or close the menu",
+        reserved: true,
+    },
+    Hotkey {
+        key: "P",
+        label: "P",
+        what: "Pause or resume",
+        reserved: true,
+    },
+    Hotkey {
+        key: "R",
+        label: "R",
+        what: "Reset the console",
+        reserved: true,
+    },
+    Hotkey {
+        key: "M",
+        label: "M",
+        what: "Mute or unmute",
+        reserved: true,
+    },
+    Hotkey {
+        key: "F1",
+        label: "F1",
+        what: "Show or hide the status bar",
+        reserved: true,
+    },
+    Hotkey {
+        key: "F2",
+        label: "F2",
+        what: "Run faster",
+        reserved: true,
+    },
+    Hotkey {
+        key: "F3",
+        label: "F3",
+        what: "Run slower",
+        reserved: true,
+    },
+    Hotkey {
+        key: "LeftBracket",
+        label: "[",
+        what: "Run slower",
+        reserved: true,
+    },
+    Hotkey {
+        key: "RightBracket",
+        label: "]",
+        what: "Run faster",
+        reserved: true,
+    },
+    Hotkey {
+        key: "F5",
+        label: "F5",
+        what: "Save the selected state",
+        reserved: true,
+    },
+    Hotkey {
+        key: "F7",
+        label: "F7",
+        what: "Load the selected state",
+        reserved: true,
+    },
+    Hotkey {
+        key: "F6",
+        label: "F6",
+        what: "Take a screenshot",
+        reserved: true,
+    },
+    Hotkey {
+        key: "F9",
+        label: "F9",
+        what: "Start or stop recording",
+        reserved: true,
+    },
+    Hotkey {
+        key: "GraveAccent",
+        label: "`",
+        what: "Step one frame while paused",
+        reserved: true,
+    },
+    Hotkey {
+        key: "F8",
+        label: "F8",
+        what: "Rewind while held",
+        reserved: true,
+    },
+    Hotkey {
+        key: "Tab",
+        label: "Tab",
+        what: "Fast-forward while held",
+        reserved: true,
+    },
+    Hotkey {
+        key: "F10",
+        label: "F10",
+        what: "Swap the disk side",
+        reserved: true,
+    },
+    Hotkey {
+        key: "D",
+        label: "D",
+        what: "Show or hide achievements",
+        reserved: true,
+    },
+    Hotkey {
+        key: "F12",
+        label: "F12",
+        what: "Open or close the debugger",
+        reserved: true,
+    },
+    Hotkey {
+        key: "H",
+        label: "H",
+        what: "Show or hide the history bar",
+        reserved: false,
+    },
+    Hotkey {
+        key: "PageUp",
+        label: "PageUp",
+        what: "History: back one frame",
+        reserved: false,
+    },
+    Hotkey {
+        key: "PageDown",
+        label: "PageDown",
+        what: "History: forward one frame",
+        reserved: false,
+    },
+    Hotkey {
+        key: "Home",
+        label: "Home",
+        what: "History: back one second",
+        reserved: false,
+    },
+    Hotkey {
+        key: "End",
+        label: "End",
+        what: "History: forward one second",
+        reserved: false,
+    },
+    Hotkey {
+        key: "Enter",
+        label: "Enter",
+        what: "Resume from the history frame",
+        reserved: false,
+    },
+    Hotkey {
+        key: "Up",
+        label: "Up",
+        what: "Previous song",
+        reserved: false,
+    },
+    Hotkey {
+        key: "Down",
+        label: "Down",
+        what: "Next song",
+        reserved: false,
+    },
+    Hotkey {
+        key: "Backspace",
+        label: "Backspace",
+        what: "Rewind while held",
+        reserved: false,
+    },
+];
+
 /// A line in the status bar's right-hand slot.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Notice {
@@ -2651,6 +2843,8 @@ impl App {
                 }
                 moved
             }
+            // #274: a Keyboard shortcuts row only reports; Enter leaves the page alone.
+            Request::Stay => true,
             Request::Row(at, act) => {
                 let acted = self.row(at, act);
                 self.refresh();
@@ -2781,6 +2975,38 @@ mod tests {
         }
         rom[0x14D] = sum;
         rom
+    }
+
+    /// #274: the shortcut table and the pad-binding veto stay one set of keys: every reserved
+    /// key is in the table as reserved, and no key is listed twice.
+    #[test]
+    fn the_hotkey_table_matches_the_reserved_keys() {
+        for (key, _) in crate::keys::RESERVED {
+            let entry = HOTKEYS
+                .iter()
+                .find(|hotkey| hotkey.key == *key)
+                .unwrap_or_else(|| panic!("{key} is reserved but missing from HOTKEYS"));
+            assert!(
+                entry.reserved,
+                "{key} is reserved but HOTKEYS says otherwise"
+            );
+        }
+        for hotkey in HOTKEYS {
+            assert_eq!(
+                hotkey.reserved,
+                crate::keys::reserved(hotkey.key).is_some(),
+                "{} does not agree with RESERVED",
+                hotkey.key
+            );
+        }
+        for (at, hotkey) in HOTKEYS.iter().enumerate() {
+            assert!(
+                !HOTKEYS[..at].iter().any(|other| other.key == hotkey.key),
+                "{} is listed twice",
+                hotkey.key
+            );
+            assert!(!hotkey.label.is_empty() && !hotkey.what.is_empty());
+        }
     }
 
     #[test]

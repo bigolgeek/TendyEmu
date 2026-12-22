@@ -174,7 +174,7 @@ pub fn rows(app: &App) -> Vec<Row> {
             label: "Sync".to_string(),
             value: crate::audio::sync(app).label().to_string(),
             kind: RowKind::Choice,
-            desc: "What paces a 1x run: the audio clock, or the display's refresh with the pitch nudged at most 0.5 %.",
+            desc: "What paces 1x: the audio clock, or the display's refresh",
             hotkey: "",
             systems: Systems::only(SystemKind::Nes),
             requires: None,
