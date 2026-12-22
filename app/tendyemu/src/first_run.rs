@@ -149,7 +149,7 @@ pub fn controls_rows(app: &App) -> Vec<Row> {
         Row::info(
             "Keyboard",
             "Z X Enter, arrows",
-            "Built-in keys: Z and X act, Enter starts, arrows move; change them on the Input page",
+            "Z and X act, Enter starts, arrows move",
         ),
         Row {
             label: "Gamepad".to_string(),

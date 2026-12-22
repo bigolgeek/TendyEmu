@@ -994,7 +994,7 @@ pub fn rows(app: &App) -> Vec<Row> {
                             "Palette",
                             nes_palette_label(app),
                             RowKind::Choice,
-                            "The colours to draw with: the built-in table, a generated NTSC one, or a .pal file (Activate opens the file).",
+                            "The colours to draw with: built-in, NTSC or a .pal file",
                         )
                     }
                 }
@@ -1008,7 +1008,7 @@ pub fn rows(app: &App) -> Vec<Row> {
                     "Region",
                     region_label(app),
                     RowKind::Choice,
-                    "The TV system the game is timed as: Auto reads the header; a pick takes effect (on next open).",
+                    "The TV system the game is timed as (on next open)",
                 ),
                 DisplayRow::Filter => (
                     "Filter",
@@ -1020,7 +1020,7 @@ pub fn rows(app: &App) -> Vec<Row> {
                     "Vsync",
                     on_off(options.vsync).to_string(),
                     RowKind::Toggle,
-                    "Wait for the display's retrace before the next frame; off, present at once (next start).",
+                    "Wait for the display's retrace each frame (next start)",
                 ),
                 DisplayRow::Stereo => (
                     "Stereo",

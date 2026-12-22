@@ -789,7 +789,7 @@ pub fn rows(app: &App) -> Vec<Row> {
         Row::info(
             "Gamepad status",
             status_word(),
-            "A pad that has answered a poll since the window started; plug one in and press a button",
+            "A pad that answered a poll since start; plug one in and press a button",
         ),
         Row::info(
             "Pad buttons",

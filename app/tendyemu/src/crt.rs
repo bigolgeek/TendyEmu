@@ -291,7 +291,7 @@ pub fn rows(app: &App) -> Vec<Row> {
             "NTSC",
             on_off(ntsc_filter(&config)).to_string(),
             RowKind::Toggle,
-            "Simulate the composite video signal: colour bleed where the picture changes fast.",
+            "Simulate composite video: colour bleed on moving edges",
         );
         row = row.only_on(SystemKind::Nes);
         row = row.requiring(tendy_core::Capability::CrtNtsc);

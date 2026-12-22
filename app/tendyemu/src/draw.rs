@@ -19,8 +19,8 @@ pub const BG: Color = Color::new(0.055, 0.06, 0.075, 1.0);
 pub const PANEL: Color = Color::new(0.10, 0.11, 0.14, 1.0);
 /// Ordinary text.
 pub const TEXT: Color = Color::new(0.90, 0.92, 0.95, 1.0);
-/// Headings, values, hints.
-pub const DIM: Color = Color::new(0.52, 0.56, 0.62, 1.0);
+/// Headings, values, hints. Bright enough that a value on the hover fill reads 5.07:1 (#274).
+pub const DIM: Color = Color::new(0.56, 0.60, 0.66, 1.0);
 /// The selected row's fill.
 pub const FILL: Color = Color::new(0.17, 0.21, 0.29, 1.0);
 /// The pointer's row, while it is not the selected one (#90).
@@ -48,12 +48,17 @@ pub const OPEN_BUTTON_W: f32 = 176.0;
 pub const OPEN_BUTTON_H: f32 = 40.0;
 /// One refusal line's height on the refusal screen.
 const ERROR_LINE_H: f32 = 22.0;
-/// The description's baseline inside the drawer's footer.
-pub const FOOTER_DESC_Y: f32 = 14.0;
+/// The description's first line's baseline inside the drawer's footer (#274).
+pub const FOOTER_DESC_Y: f32 = 13.0;
+/// The description's second line's baseline (#274).
+pub const FOOTER_DESC2_Y: f32 = 26.0;
 /// The first hint line's baseline, shared with the right-aligned row count.
-pub const FOOTER_HINT_Y: f32 = 28.0;
+pub const FOOTER_HINT_Y: f32 = 39.0;
 /// The second hint line's baseline.
-pub const FOOTER_HINT2_Y: f32 = 42.0;
+pub const FOOTER_HINT2_Y: f32 = 52.0;
+/// The gap between a row's value and its right-aligned hotkey (#274). Wide enough for the right
+/// chevron drawn at `value_limit + 6.0` (about 9 px at 16 px) to clear the hotkey column.
+const HOTKEY_GAP: f32 = 22.0;
 
 /// How wide `text` is at `size`, in pixels.
 pub fn text_width(text: &str, size: f32) -> f32 {
@@ -454,26 +459,38 @@ pub fn paint_drawer(title: &str, menu: &Menu, entries: &[Entry], layout: &Layout
                     );
                 }
                 let colour = if item.enabled { TEXT } else { DIM };
+                let hotkey = row_hotkey(&item.row);
+                let hotkey_w = hotkey.map_or(0.0, |key| text_width(key, layout.size) + HOTKEY_GAP);
                 let value_w = if item.row.value.is_empty() {
                     0.0
                 } else {
                     text_width(&item.row.value, layout.size) + menu::ROW_INSET
                 };
-                let label_w = layout.dw - menu::ROW_X - menu::ROW_INSET - value_w;
+                let label_w = layout.dw - menu::ROW_X - menu::ROW_INSET - value_w - hotkey_w;
                 let label = fit_with_ellipsis(&item.row.label, label_w.max(10.0), layout.size);
                 draw_text(&label, menu::ROW_X, baseline, layout.size, colour);
+                let value_limit = layout.dw - menu::ROW_INSET - hotkey_w;
+                let value_colour = if selected && item.enabled {
+                    value_color(true)
+                } else {
+                    DIM
+                };
                 if !item.row.value.is_empty() {
                     let value = fit_with_ellipsis(
                         &item.row.value,
-                        (layout.dw - menu::ROW_X) / 2.0,
+                        ((layout.dw - menu::ROW_X - hotkey_w) / 2.0).max(10.0),
                         layout.size,
                     );
-                    let x = layout.dw - menu::ROW_INSET - text_width(&value, layout.size);
-                    draw_text(&value, x, baseline, layout.size, DIM);
+                    let x = value_limit - text_width(&value, layout.size);
+                    draw_text(&value, x, baseline, layout.size, value_colour);
+                }
+                if let Some(key) = hotkey {
+                    let x = layout.dw - menu::ROW_INSET - text_width(key, layout.size);
+                    draw_text(key, x, baseline, layout.size, value_colour);
                 }
                 if slot.arrows && selected {
                     draw_text("<", menu::ROW_X + slot.h, baseline, layout.size, ACCENT);
-                    let right = layout.dw - menu::ROW_INSET + 6.0;
+                    let right = value_limit + 6.0;
                     draw_text(">", right, baseline, layout.size, ACCENT);
                 }
                 if let RowKind::Pick = item.row.kind {
@@ -489,6 +506,14 @@ pub fn paint_drawer(title: &str, menu: &Menu, entries: &[Entry], layout: &Layout
         }
     }
 
+    // The scrollbar is drawn over the list's right margin, only when the page scrolls (#274).
+    if let Some((x, y, w, h)) = scroll_thumb(layout, entries.len(), menu.first()) {
+        let top = layout.list_top + 2.0;
+        let track = (layout.list_bottom - layout.list_top - 4.0).max(0.0);
+        draw_rectangle(x, top, w, track, FILL);
+        draw_rectangle(x, y, w, h, DIM);
+    }
+
     // Footer: the selected row's description, both key hints and the row count (#273).
     let footer_top = win_h - menu::FOOTER_H;
     draw_line(0.0, footer_top, layout.dw, footer_top, 1.0, FILL);
@@ -502,6 +527,10 @@ pub fn paint_drawer(title: &str, menu: &Menu, entries: &[Entry], layout: &Layout
     }
 }
 
+/// The scrollbar's width and its gap from the drawer's right edge (#274).
+const SCROLLBAR_W: f32 = 3.0;
+const SCROLLBAR_GAP: f32 = 8.0;
+
 /// One line of the drawer's footer: its text, its baseline from the footer's top edge, and
 /// whether it is right-aligned against the drawer's right inset.
 #[derive(Clone, Debug, PartialEq)]
@@ -512,16 +541,17 @@ pub struct FooterLine {
     pub size: f32,
 }
 
-/// The drawer's footer: the selected row's description, both key hints and the row count (#273).
-/// Both hints are always drawn, so every page says how to go back or close the drawer.
+/// The drawer's footer: the selected row's description on up to two lines (#274), both key
+/// hints and the row count (#273). Both hints are always drawn, so every page says how to go
+/// back or close the drawer.
 pub fn footer_lines(menu: &Menu, dw: f32) -> Vec<FooterLine> {
     let mut lines = Vec::new();
     let desc = menu.item().map(|item| item.row.desc).unwrap_or("");
     let wrapped = menu::wrap_desc(desc, menu::desc_chars(dw));
-    if let Some(first) = wrapped.first() {
+    for (text, offset) in wrapped.iter().take(2).zip([FOOTER_DESC_Y, FOOTER_DESC2_Y]) {
         lines.push(FooterLine {
-            text: first.clone(),
-            offset: FOOTER_DESC_Y,
+            text: text.clone(),
+            offset,
             right: false,
             size: 12.0,
         });
@@ -532,7 +562,7 @@ pub fn footer_lines(menu: &Menu, dw: f32) -> Vec<FooterLine> {
             text: hint.to_string(),
             offset,
             right: false,
-            size: 11.0,
+            size: 12.0,
         });
     }
     let count = menu.count_label();
@@ -541,7 +571,7 @@ pub fn footer_lines(menu: &Menu, dw: f32) -> Vec<FooterLine> {
             text: count,
             offset: FOOTER_HINT_Y,
             right: true,
-            size: 11.0,
+            size: 12.0,
         });
     }
     // #276: the "/" filter shows in the footer while it is typed or switching rows, drawn on the
@@ -559,6 +589,63 @@ pub fn footer_lines(menu: &Menu, dw: f32) -> Vec<FooterLine> {
         });
     }
     lines
+}
+
+/// The colour a row's value is drawn in: selected values use `TEXT` over `FILL` (10.1:1, above
+/// WCAG AA), not the dim grey (#274).
+pub fn value_color(selected: bool) -> Color {
+    if selected { TEXT } else { DIM }
+}
+
+/// The key text drawn on the right of a row, when the row names one (#274).
+pub fn row_hotkey(row: &menu::Row) -> Option<&str> {
+    (!row.hotkey.is_empty()).then_some(row.hotkey)
+}
+
+/// The relative luminance of a colour, for a WCAG contrast check.
+fn luminance(colour: Color) -> f32 {
+    let channel = |value: f32| {
+        if value <= 0.03928 {
+            value / 12.92
+        } else {
+            ((value + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * channel(colour.r) + 0.7152 * channel(colour.g) + 0.0722 * channel(colour.b)
+}
+
+/// The contrast ratio between two opaque colours: 1.0 for the same colour, 21.0 for black on
+/// white (#274).
+pub fn contrast_ratio(a: Color, b: Color) -> f32 {
+    let (la, lb) = (luminance(a), luminance(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
+/// The slim scrollbar thumb `(x, y, w, h)` for a page longer than its list box, or `None` when
+/// every entry fits (#274).
+pub fn scroll_thumb(layout: &Layout, entries: usize, first: usize) -> Option<(f32, f32, f32, f32)> {
+    let visible = layout.slots.len();
+    if visible == 0 || entries <= visible {
+        return None;
+    }
+    let track_top = layout.list_top + 2.0;
+    let track_h = (layout.list_bottom - layout.list_top - 4.0).max(0.0);
+    if track_h <= 0.0 {
+        return None;
+    }
+    let thumb_h = (track_h * visible as f32 / entries as f32).clamp(12.0, track_h);
+    let max_first = entries - visible;
+    let at = if max_first == 0 {
+        0.0
+    } else {
+        first.min(max_first) as f32 / max_first as f32 * (track_h - thumb_h)
+    };
+    Some((
+        layout.dw - SCROLLBAR_GAP - SCROLLBAR_W,
+        track_top + at,
+        SCROLLBAR_W,
+        thumb_h,
+    ))
 }
 
 /// The refusal screen: the whole message, wrapped, the hint line and the "Open ROM..." button.
@@ -1123,6 +1210,88 @@ mod tests {
                 hint.text
             );
         }
+    }
+
+    /// #274: the selected row's value is drawn in TEXT over FILL, above WCAG AA's 4.5:1.
+    #[test]
+    fn the_selected_value_reads_at_wcag_aa() {
+        assert_eq!(value_color(true), TEXT);
+        assert_eq!(value_color(false), DIM);
+        let selected = contrast_ratio(value_color(true), FILL);
+        assert!(
+            selected >= 4.5,
+            "the selected value on FILL is {selected:.2}:1"
+        );
+        let dim = contrast_ratio(DIM, FILL);
+        assert!(
+            dim < 4.5,
+            "DIM on FILL was expected to be below AA, got {dim:.2}:1"
+        );
+        // #274: a hovered (not selected) value is DIM on HOVER; it reads at AA too.
+        let hovered = contrast_ratio(DIM, HOVER);
+        assert!(hovered >= 4.5, "a hovered value on HOVER is {hovered:.2}:1");
+    }
+
+    /// #274: the row renderer reads `Row::hotkey`, and a row without one draws nothing.
+    #[test]
+    fn a_row_exposes_its_hotkey_for_drawing() {
+        let save = menu::Row::action(
+            "Save state",
+            "Write the state to this slot",
+            "F5",
+            menu::Request::Reset,
+        );
+        assert_eq!(row_hotkey(&save), Some("F5"));
+        let plain = menu::Row::action(
+            "Quit",
+            "Write the battery and close",
+            "",
+            menu::Request::Quit,
+        );
+        assert_eq!(row_hotkey(&plain), None);
+    }
+
+    /// #274: a page longer than the list box gets a thumb inside the track; a page that fits
+    /// gets none, and the thumb reaches the bottom at the last page.
+    #[test]
+    fn the_scrollbar_marks_only_pages_that_scroll() {
+        let slots = (0..8)
+            .map(|index| Slot {
+                index,
+                y: 44.0 + index as f32 * 22.0,
+                h: 22.0,
+                arrows: false,
+                item: true,
+            })
+            .collect();
+        let page = Layout {
+            dw: 320.0,
+            compact: false,
+            size: 16.0,
+            list_top: 44.0,
+            list_bottom: 220.0,
+            slots,
+        };
+        assert!(
+            scroll_thumb(&page, 8, 0).is_none(),
+            "a page that fits has no scrollbar"
+        );
+        let (x, top, w, h) = scroll_thumb(&page, 24, 0).expect("a long page has a thumb");
+        assert!(
+            x > 300.0 && x + w <= 320.0,
+            "the thumb sits in the right margin"
+        );
+        assert_eq!(top, 46.0);
+        assert!(h >= 12.0 && top + h <= 218.0);
+        let (_, bottom, _, bottom_h) =
+            scroll_thumb(&page, 24, 16).expect("the last page has a thumb");
+        assert!(bottom >= top, "the thumb walks down the track");
+        assert!(
+            (bottom + bottom_h - 218.0).abs() < 0.01,
+            "the thumb ends at the track's bottom on the last page"
+        );
+        let (_, past, _, _) = scroll_thumb(&page, 24, 100).expect("a clamped first still maps");
+        assert_eq!(past, bottom, "a first past the end clamps to the last page");
     }
 
     /// #273 (F5): one sentence for the menu key across the idle hint, the notices and the
