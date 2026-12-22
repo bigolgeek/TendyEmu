@@ -266,7 +266,7 @@ fn a_disk_without_a_bios_refuses_and_names_the_setting() {
         why.contains("FDS BIOS"),
         "the refusal names the setting: {why}"
     );
-    assert!(why.contains("Emulation"), "and where it lives: {why}");
+    assert!(why.contains("System"), "and where it lives: {why}");
     assert!(!why.contains('\n'), "one line: {why}");
     assert_eq!(app.system(), None, "a refusal opens nothing");
     assert_eq!(app.refusal(), Some(why.as_str()));

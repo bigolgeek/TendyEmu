@@ -157,7 +157,7 @@ fn a_mini_cartridge_without_the_base_cartridge_is_refused_with_the_spec_s_line()
     let why = app.open(&path).expect_err("no firmware, no boot");
     assert_eq!(
         why,
-        "refused: Sufami Turbo mini cartridge needs the base cartridge — set \"Firmware\" for this game in Main menu > Emulation"
+        "refused: Sufami Turbo mini cartridge needs the base cartridge — set \"Firmware\" for this game in Main menu > System"
     );
 
     // The base cartridge is in the folder but the setting still says `none`: the file alone is not
@@ -181,7 +181,7 @@ fn the_base_cartridge_itself_is_refused_as_a_game() {
     let why = app.open(&path).expect_err("firmware is not a game");
     assert_eq!(
         why,
-        "refused: the Sufami Turbo base cartridge is firmware, not a game — set it as \"Firmware\" for a mini cartridge in Main menu > Emulation"
+        "refused: the Sufami Turbo base cartridge is firmware, not a game — set it as \"Firmware\" for a mini cartridge in Main menu > System"
     );
 }
 

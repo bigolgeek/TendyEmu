@@ -64,9 +64,9 @@ Sizes: S is a few hours in one module, M a day across two, L more than that.
 | Integer scaling | yes | Video > Integer scale |
 | Per-game picture settings | yes | This game > Scale (this game) |
 | A screenshot of the picture at the machine's own size | yes | Video > Take screenshot |
-| Record GIF, WAV, GIF + WAV or MP4 | yes | Video > Record |
-| Start and stop a recording (ten-minute cap) | yes | Video > Start recording |
-| AVI recording, which the old app did not have | yes | Video > Start AVI recording |
+| Record GIF, WAV, GIF + WAV or MP4 | yes | This game > Record |
+| Start and stop a recording (ten-minute cap) | yes | This game > Start recording |
+| AVI recording, which the old app did not have | yes | This game > Start AVI recording |
 | The three DMG shade sets (green, grey, pocket) | yes | Video > Palette |
 | The LCD filter (none, grid, grid + ghost, doubler) | yes | Video > Filter |
 | Frameskip off or auto | gap | M: `timing.rs` names Off and Auto, but nothing skips a redraw and no row chooses one. #92 |

@@ -174,7 +174,7 @@ fn the_missing_image_notice_appears_once_per_run() {
     app.open(&path).expect("the SGB cartridge opens");
     let first = app.notice().expect("the sound notice").text.clone();
     assert!(first.contains("SGB sound ROM"), "{first}");
-    assert!(first.contains("Emulation"), "the line says where: {first}");
+    assert!(first.contains("System"), "the line says where: {first}");
     assert!(!first.contains('\n'), "one line: {first}");
 
     // A second SGB game in the same run is not nagged about the same row again.

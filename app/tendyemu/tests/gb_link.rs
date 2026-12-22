@@ -47,14 +47,14 @@ impl Drop for Scratch {
     }
 }
 
-/// The Link page, found by title so this test compiles on a tree without the page: it then
-/// fails on the missing row rather than on a missing variant.
+/// The page that carries the Link rows: since #275 they live on This game, and the helpers below
+/// keep only the three cable rows so the test still checks the cable page's whole content.
 fn link_page() -> Level {
-    Level::ALL
-        .into_iter()
-        .find(|level| level.title() == "Link")
-        .expect("the drawer has a Link page")
+    Level::ThisGame
 }
+
+/// The three cable row labels, in the order the Link module draws them.
+const LINK_LABELS: [&str; 3] = ["Role", "Port", "Cable"];
 
 /// The Link page's rows as the app fills them, ready to be stepped.
 fn link_rows(app: &mut App) -> Vec<(String, String)> {
@@ -65,7 +65,9 @@ fn link_rows(app: &mut App) -> Vec<(String, String)> {
         .entries()
         .into_iter()
         .filter_map(|entry| match entry {
-            menu::Entry::Item(item) => Some((item.row.label.clone(), item.row.value.clone())),
+            menu::Entry::Item(item) if LINK_LABELS.contains(&item.row.label.as_str()) => {
+                Some((item.row.label.clone(), item.row.value.clone()))
+            }
             _ => None,
         })
         .collect()

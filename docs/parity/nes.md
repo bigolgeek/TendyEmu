@@ -37,7 +37,7 @@ full, including the settings that only appeared in its config file.
 | Load state | yes | `F7`, `This game > Load state` |
 | Screenshot to a PNG | yes | `Video > Take screenshot` and `F6` write the PNG and name it |
 | Rewind, hold to step back | yes | `F8`, `This game > Rewind (hold F8 or Backspace)` |
-| Record the audio to a WAV | yes | `Video > Record`, `Video > Start recording`; pick WAV in the mode row, the old F12 key is not bound |
+| Record the audio to a WAV | yes | `This game > Record`, `This game > Start recording`; pick WAV in the mode row, the old F12 key is not bound |
 
 ## Video
 
@@ -137,7 +137,7 @@ full, including the settings that only appeared in its config file.
 | Feature | TendyEmu | Note |
 |---|---|---|
 | Battery save in the game's folder | yes | `Main menu > Open ROM...`; written while playing and on quit, adopted from beside the ROM |
-| AVI recording with sound | yes | `Video > Start AVI recording` |
+| AVI recording with sound | yes | `This game > Start AVI recording` |
 | FDS games: BIOS choice and loading | yes | `System > FDS BIOS`; a .fds, a .qd, or a zip holding one opens on side A, and a disk with no BIOS refuses in one line that names the row. A disksys.rom beside the image is used when the row is empty |
 | FDS side swap | yes | `test:tests/fds.rs::the_side_row_names_the_side_in_the_drive_and_swaps_it`; the Disk row on the This game page names the side in the drive and the F9 key swaps it |
 | IPS and BPS soft patches | yes | `patch:ips`, `test:crates/tendy-detect/tests/patch.rs::bps_applies` |

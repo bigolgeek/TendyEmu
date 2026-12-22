@@ -154,7 +154,7 @@ fn a_sufami_mini_cartridge_asks_for_the_base_cartridge() {
     let why = app.open(&rom).expect_err("no base cartridge is selected");
     assert_eq!(
         why,
-        "refused: Sufami Turbo mini cartridge needs the base cartridge — set \"Firmware\" for this game in Main menu > Emulation"
+        "refused: Sufami Turbo mini cartridge needs the base cartridge — set \"Firmware\" for this game in Main menu > System"
     );
     assert!(app.machine().is_none(), "nothing half-built runs");
     assert_eq!(app.bar().notice, Some(why), "the bar repeats the line");

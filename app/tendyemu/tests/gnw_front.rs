@@ -223,7 +223,7 @@ fn an_unknown_crc_asks_for_the_model_and_never_guesses() {
     assert_eq!(
         why,
         "refused: mystery.gnw is a Game & Watch dump but the model is unknown; \
-         set \"Model\" in Main menu > Emulation"
+         set \"Model\" in Main menu > System"
     );
     assert!(app.machine().is_none());
     assert_eq!(app.refusal(), Some(why.as_str()));
