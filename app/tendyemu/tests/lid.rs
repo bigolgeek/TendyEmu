@@ -161,7 +161,7 @@ fn the_ds_page_toggles_the_lid() {
     assert_eq!(app.system(), Some(SystemKind::Nds));
 
     app.menu_mut().open();
-    app.menu_mut().set_level(Level::Emulation);
+    app.menu_mut().set_level(Level::System);
     app.refresh();
     assert!(
         Rows::collect(&app)
@@ -279,7 +279,7 @@ fn ticks(app: &mut App, count: usize) -> u32 {
 /// runs frames again.
 fn press_row(app: &mut App, label: &str) {
     app.menu_mut().open();
-    app.menu_mut().set_level(Level::Emulation);
+    app.menu_mut().set_level(Level::System);
     app.refresh();
     activate(app, label);
     app.menu_mut().close();

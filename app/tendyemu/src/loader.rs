@@ -80,9 +80,9 @@ pub struct Sources<'a> {
     pub gb_boot: BootRom<'a>,
     /// The `[gb] palette` setting: the shade set a monochrome picture is drawn in.
     pub gb_palette: tendy_gb::palette::PaletteName,
-    /// The `[gba] bios` file the Emulation page names: run in place of the built-in BIOS.
+    /// The `[gba] bios` file the System page names: run in place of the built-in BIOS.
     pub gba_bios: Option<&'a Path>,
-    /// The `[pm] bios` file the Emulation page names: run in place of the bundled FreeBIOS
+    /// The `[pm] bios` file the System page names: run in place of the bundled FreeBIOS
     /// (`04-pokemon-mini.md` §6, §7). Empty is the FreeBIOS, the console's default.
     pub pm_bios: Option<&'a Path>,
     /// The config root, when the caller has one: it is where the `[snes] firmware` word and the
@@ -120,29 +120,29 @@ pub struct Built {
 }
 
 /// The one line every FDS BIOS refusal ends with: the setting to fix and where it lives.
-const FDS_BIOS_SETTING: &str = "set \"FDS BIOS\" in Main menu > Emulation";
+const FDS_BIOS_SETTING: &str = "set \"FDS BIOS\" in Main menu > System";
 
 /// The one line every boot ROM refusal ends with.
-const BOOT_ROM_SETTING: &str = "set \"Boot ROM\" in Main menu > Emulation";
+const BOOT_ROM_SETTING: &str = "set \"Boot ROM\" in Main menu > System";
 /// The one line every GBA BIOS refusal ends with: the row that names the file.
-const GBA_BIOS_SETTING: &str = "set \"GBA BIOS\" in Main menu > Emulation";
+const GBA_BIOS_SETTING: &str = "set \"GBA BIOS\" in Main menu > System";
 /// The one line every PlayChoice-10 board refusal ends with: the row that states the board (#59).
-const PC10_BOARD_SETTING: &str = "set \"Arcade board\" in Main menu > Emulation";
+const PC10_BOARD_SETTING: &str = "set \"Arcade board\" in Main menu > System";
 
 /// Opening the Sufami Turbo base cartridge as a game: it is the firmware its mini cartridges run
 /// under (`01-addons.md` §1.2, §1.7), so the line names the setting that takes it (#197).
 const SUFAMI_BASE_IS_FIRMWARE: &str = "refused: the Sufami Turbo base cartridge is firmware, not a game — \
-     set it as \"Firmware\" for a mini cartridge in Main menu > Emulation";
+     set it as \"Firmware\" for a mini cartridge in Main menu > System";
 
 /// The one line every unknown-CRC Game & Watch refusal ends with: the row that names the model.
-const GNW_MODEL_SETTING: &str = "set \"Model\" in Main menu > Emulation";
+const GNW_MODEL_SETTING: &str = "set \"Model\" in Main menu > System";
 
 /// The one line every Pokémon Mini BIOS refusal ends with: the row that names the file.
-const PM_BIOS_SETTING: &str = "set \"BIOS\" in Main menu > Emulation";
+const PM_BIOS_SETTING: &str = "set \"BIOS\" in Main menu > System";
 /// Where the DSi's own files are named (`05-ds.md` §4.2, §9.3): the `[ds] bios7i`, `bios9i` and
 /// `nand` settings, or the drop-in names under `<root>/ds/`.
 const DSI_FILES_SETTING: &str =
-    "set \"DSi BIOS7i\", \"DSi BIOS9i\" and \"DSi NAND\" in Main menu > Emulation";
+    "set \"DSi BIOS7i\", \"DSi BIOS9i\" and \"DSi NAND\" in Main menu > System";
 /// Where the optional DS-mode files go and how a refusal points at them (`05-ds.md` §4.2).
 const DS_FIRMWARE_SETTING: &str =
     "drop firmware.bin in the ds folder, or set [ds] firmware in config.toml";
@@ -158,7 +158,8 @@ const DS_KEY1_SETTING: &str =
 
 /// The whole line a 64DD disk open without its IPL ROM ends with (`01-addons.md` §4.2), which is
 /// why it carries its own `refused:` rather than a setting suffix.
-const DD_IPL_SETTING: &str = "refused: 64DD disk needs the IPL ROM — set \"Firmware\" for this game in Main menu > Emulation";
+const DD_IPL_SETTING: &str =
+    "refused: 64DD disk needs the IPL ROM — set \"Firmware\" for this game in Main menu > System";
 
 /// The model a Game & Watch dump runs as (`03-game-and-watch.md` §3.1, §3.2, §7).
 ///
@@ -1418,7 +1419,7 @@ mod tests {
         };
         assert!(why.starts_with("refused: "), "{why}");
         assert!(why.contains("FDS BIOS"), "{why}");
-        assert!(why.contains("Emulation"), "the line says where: {why}");
+        assert!(why.contains("System"), "the line says where: {why}");
         assert!(!why.contains('\n'), "one line: {why}");
     }
 
@@ -1761,7 +1762,7 @@ mod tests {
         let spec_line = tendy_detect::Refusal::bsx_needs_bios().to_string();
         assert_eq!(why, spec_line);
         assert!(
-            why.starts_with("refused: ") && why.ends_with("Main menu > Emulation"),
+            why.starts_with("refused: ") && why.ends_with("Main menu > System"),
             "{why}"
         );
 

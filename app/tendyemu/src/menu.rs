@@ -39,27 +39,27 @@ pub enum Level {
     #[default]
     Top,
     RecentRoms,
-    Game,
+    /// The running game: pause, reset, states, rewind, cheats and the rest of its session rows.
+    ThisGame,
     Video,
     Audio,
     Input,
-    Link,
-    Emulation,
-    /// The per-game cheat list (#99).
-    Cheats,
+    /// The systems' hardware rows: firmware, BIOS, model, speed and tuning, with a System selector.
+    System,
+    /// The app around the games: folders, config file, first-run copy, logs.
+    Setup,
 }
 
 impl Level {
-    pub const ALL: [Level; 9] = [
+    pub const ALL: [Level; 8] = [
         Level::Top,
         Level::RecentRoms,
-        Level::Game,
+        Level::ThisGame,
         Level::Video,
         Level::Audio,
         Level::Input,
-        Level::Link,
-        Level::Emulation,
-        Level::Cheats,
+        Level::System,
+        Level::Setup,
     ];
 
     /// The header's name for the page.
@@ -67,13 +67,12 @@ impl Level {
         match self {
             Level::Top => "Main menu",
             Level::RecentRoms => "Recent ROMs",
-            Level::Game => "Game",
+            Level::ThisGame => "This game",
             Level::Video => "Video",
             Level::Audio => "Audio",
             Level::Input => "Input",
-            Level::Link => "Link",
-            Level::Emulation => "Emulation",
-            Level::Cheats => "Cheats",
+            Level::System => "System",
+            Level::Setup => "Setup",
         }
     }
 
@@ -88,56 +87,57 @@ impl Level {
     /// The page a section row opens, for the sections that have one.
     pub fn section(self) -> Option<Section> {
         match self {
-            Level::Game => Some(Section::Game),
+            Level::ThisGame => Some(Section::ThisGame),
             Level::Video => Some(Section::Video),
             Level::Audio => Some(Section::Audio),
             Level::Input => Some(Section::Input),
-            Level::Link => Some(Section::Link),
-            Level::Emulation => Some(Section::Emulation),
-            Level::Top | Level::RecentRoms | Level::Cheats => None,
+            Level::System => Some(Section::System),
+            Level::Setup => Some(Section::Setup),
+            Level::Top | Level::RecentRoms => None,
         }
     }
 }
 
-/// The five groups of settings rows the drawer shows.
+/// The six groups of settings rows the drawer shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {
-    Game,
+    ThisGame,
     Video,
     Audio,
     Input,
-    Link,
-    Emulation,
+    System,
+    Setup,
 }
 
 impl Section {
-    pub const ALL: [Section; 5] = [
-        Section::Game,
+    pub const ALL: [Section; 6] = [
+        Section::ThisGame,
         Section::Video,
         Section::Audio,
         Section::Input,
-        Section::Emulation,
+        Section::System,
+        Section::Setup,
     ];
 
     pub fn name(self) -> &'static str {
         match self {
-            Section::Game => "Game",
+            Section::ThisGame => "This game",
             Section::Video => "Video",
             Section::Audio => "Audio",
             Section::Input => "Input",
-            Section::Link => "Link",
-            Section::Emulation => "Emulation",
+            Section::System => "System",
+            Section::Setup => "Setup",
         }
     }
 
     pub fn level(self) -> Level {
         match self {
-            Section::Game => Level::Game,
+            Section::ThisGame => Level::ThisGame,
             Section::Video => Level::Video,
             Section::Audio => Level::Audio,
             Section::Input => Level::Input,
-            Section::Link => Level::Link,
-            Section::Emulation => Level::Emulation,
+            Section::System => Level::System,
+            Section::Setup => Level::Setup,
         }
     }
 }
@@ -322,41 +322,44 @@ pub enum Module {
     NesTools,
     /// The CRT filter and the NES composite switch (#50).
     Crt,
+    /// The hardware tuning rows (NES power-on state, timing, DIP switches, arcade board).
+    Advanced,
 }
 
 impl Module {
     /// The order the drawer collects rows in. A module's rows land on the page its
     /// [`Module::level`] names, and inside a page in this order.
-    pub const ROW_ORDER: [Module; 29] = [
+    pub const ROW_ORDER: [Module; 30] = [
         Module::Caps,
         Module::States,
         Module::Rewind,
         Module::Movie,
+        Module::Record,
+        Module::Avi,
+        Module::Link,
+        Module::Cheats,
+        Module::Games,
+        Module::Nsf,
+        Module::Gc,
+        Module::Nds,
+        Module::Disk,
+        Module::Switch,
         Module::Display,
         Module::Thumb,
         Module::Screenshot,
-        Module::Record,
-        Module::Avi,
+        Module::Crt,
         Module::Audio,
         Module::Keys,
         Module::Gamepad,
-        Module::Switch,
-        Module::Config,
         Module::Settings,
-        Module::Disk,
-        Module::Gc,
-        Module::Nds,
+        Module::Advanced,
         Module::Timing,
         Module::RunAhead,
-        Module::Paths,
-        Module::Games,
-        Module::FirstRun,
-        Module::Nsf,
-        Module::Link,
-        Module::Logs,
-        Module::Cheats,
         Module::NesTools,
-        Module::Crt,
+        Module::Paths,
+        Module::Config,
+        Module::FirstRun,
+        Module::Logs,
     ];
 
     /// The page this module's rows are drawn on.
@@ -367,28 +370,25 @@ impl Module {
             | Module::States
             | Module::Rewind
             | Module::Movie
-            | Module::Nsf => Level::Game,
-            Module::Display | Module::Thumb | Module::Screenshot | Module::Record | Module::Avi => {
-                Level::Video
-            }
-            Module::Crt => Level::Video,
-            Module::Audio => Level::Audio,
-            Module::Keys | Module::Gamepad => Level::Input,
-            Module::Link => Level::Link,
-            Module::Switch
-            | Module::Config
-            | Module::Settings
-            | Module::Disk
+            | Module::Record
+            | Module::Avi
+            | Module::Link
+            | Module::Cheats
+            | Module::Games
+            | Module::Nsf
             | Module::Gc
             | Module::Nds
+            | Module::Disk
+            | Module::Switch => Level::ThisGame,
+            Module::Display | Module::Thumb | Module::Screenshot | Module::Crt => Level::Video,
+            Module::Audio => Level::Audio,
+            Module::Keys | Module::Gamepad => Level::Input,
+            Module::Settings
+            | Module::Advanced
             | Module::Timing
             | Module::RunAhead
-            | Module::Paths
-            | Module::Games
-            | Module::Logs
-            | Module::FirstRun
-            | Module::NesTools => Level::Emulation,
-            Module::Cheats => Level::Cheats,
+            | Module::NesTools => Level::System,
+            Module::Paths | Module::Config | Module::FirstRun | Module::Logs => Level::Setup,
         }
     }
 
@@ -396,35 +396,36 @@ impl Module {
     pub fn heading(self) -> &'static str {
         match self {
             Module::Menu => "",
-            Module::Caps => "CAPABILITIES",
-            Module::Keys => "KEYS",
-            Module::Gamepad => "GAMEPAD",
-            Module::Display => "DISPLAY",
-            Module::Audio => "AUDIO",
-            Module::Switch => "SESSION",
-            Module::Config => "CONFIG FILE",
-            Module::Settings => "SETTINGS",
-            Module::Disk => "DISK",
-            Module::Gc => "GAMECUBE",
-            Module::Nds => "NINTENDO DS",
-            Module::Nsf => "TUNE",
-            Module::Logs => "LOGS",
-            Module::NesTools => "TOOLS",
-            Module::Timing => "SPEED",
-            Module::RunAhead => "RUN-AHEAD",
-            Module::Paths => "FOLDERS",
-            Module::Games => "THIS GAME",
-            Module::States => "STATE",
-            Module::Thumb => "SLOTS",
-            Module::FirstRun => "FIRST RUN",
-            Module::Rewind => "REWIND",
-            Module::Movie => "MOVIE",
-            Module::Screenshot => "SCREENSHOT",
-            Module::Record => "RECORDING",
-            Module::Avi => "AVI",
-            Module::Link => "LINK",
-            Module::Cheats => "CHEATS",
-            Module::Crt => "CRT",
+            Module::Caps => "Features",
+            Module::Keys => "Keyboard",
+            Module::Gamepad => "Gamepads",
+            Module::Display => "Display",
+            Module::Audio => "Audio",
+            Module::Switch => "Session",
+            Module::Config => "Config file",
+            Module::Settings => "Settings",
+            Module::Advanced => "Advanced",
+            Module::Disk => "Disk",
+            Module::Gc => "GameCube",
+            Module::Nds => "Nintendo DS",
+            Module::Nsf => "NSF music",
+            Module::Logs => "Logs",
+            Module::NesTools => "Debug views",
+            Module::Timing => "Speed",
+            Module::RunAhead => "Input delay",
+            Module::Paths => "Folders",
+            Module::Games => "Per-game settings",
+            Module::States => "Save states",
+            Module::Thumb => "Screenshot slots",
+            Module::FirstRun => "First run",
+            Module::Rewind => "Rewind",
+            Module::Movie => "Movies",
+            Module::Screenshot => "Screenshots",
+            Module::Record => "Recording",
+            Module::Avi => "Video file",
+            Module::Link => "Link cable",
+            Module::Cheats => "Cheats",
+            Module::Crt => "TV filter",
         }
     }
 }
@@ -462,7 +463,7 @@ impl Rows {
                 rows: module_rows(app, module),
             });
         }
-        rows.keep(app.system(), app.capabilities());
+        rows.keep(Some(app.view_system()), app.capabilities());
         rows
     }
 
@@ -547,13 +548,12 @@ fn own_rows(app: &App, level: Level) -> Vec<Row> {
                 Request::Enter(Level::RecentRoms),
             ));
             rows.last_mut().expect("just pushed").value = format!("{recent} >");
-            // #98: the Link page is offered only by a Game Boy session — the one core whose
-            // `link` module has a cable — so every other system's Main menu keeps the rows it had.
-            // The capability alone is not enough: the GBA core reports `Link` and has no cable.
+            // #98: the Link rows live on the This game page, offered only while a Game Boy session
+            // runs — the one core whose `link` module has a cable.
             let section_row = |section: Section| {
                 let mut row = Row::action(
                     section.name(),
-                    "Settings for this session",
+                    "Settings for this game and the app",
                     "Enter",
                     Request::Enter(section.level()),
                 );
@@ -562,25 +562,7 @@ fn own_rows(app: &App, level: Level) -> Vec<Row> {
             };
             for section in Section::ALL {
                 rows.push(section_row(section));
-                if section == Section::Input && app.system() == Some(SystemKind::Gb) {
-                    rows.push(section_row(Section::Link));
-                }
             }
-            // #99/#47: the per-game code list, for the four consoles whose formats this build reads.
-            rows.push(
-                Row::action(
-                    "Cheats",
-                    "This game's codes, switched on and off",
-                    "Enter",
-                    Request::Enter(Level::Cheats),
-                )
-                .on(Systems::only(SystemKind::Gb)
-                    .with(SystemKind::Nes)
-                    .with(SystemKind::Snes)
-                    .with(SystemKind::Gba))
-                .requiring(tendy_core::Capability::Cheats),
-            );
-            rows.last_mut().expect("just pushed").value = ">".to_string();
             rows.push(Row::action(
                 "Achievements",
                 "This game's achievements, progress and Trigger indicator",
@@ -637,8 +619,15 @@ fn own_rows(app: &App, level: Level) -> Vec<Row> {
             }
             rows
         }
-        Level::Game => {
+        Level::ThisGame => {
             let mut rows = Vec::new();
+            if app.system().is_none() {
+                // #275 F18: nothing is running, so Pause and Reset say so instead of flipping a
+                // hidden flag or doing nothing.
+                rows.push(Row::info("Pause", "", "Open a game first"));
+                rows.push(Row::info("Reset", "", "Open a game first"));
+                return rows;
+            }
             let label = if app.paused() { "Resume" } else { "Pause" };
             let request = if app.paused() {
                 Request::Resume
@@ -678,12 +667,25 @@ fn own_rows(app: &App, level: Level) -> Vec<Row> {
             );
             rows
         }
-        Level::Video
-        | Level::Audio
-        | Level::Input
-        | Level::Link
-        | Level::Emulation
-        | Level::Cheats => Vec::new(),
+        // #275 F7: with no game running the System and Input pages open on a System selector, so
+        // every system's firmware and keys stay reachable.
+        Level::System | Level::Input if app.system().is_none() => vec![system_selector_row(app)],
+        Level::Video | Level::Audio | Level::Input | Level::System | Level::Setup => Vec::new(),
+    }
+}
+
+/// The `System: [Game Boy >]` row at the top of the System and Input pages when nothing runs.
+fn system_selector_row(app: &App) -> Row {
+    let system = app.view_system();
+    Row {
+        label: "System".to_string(),
+        value: format!("{} >", system.display_name()),
+        kind: RowKind::Choice,
+        desc: "Pick the system whose settings and keys are shown",
+        hotkey: "",
+        systems: Systems::ALL,
+        requires: None,
+        act: Some(Request::CycleSystem(Direction::Right)),
     }
 }
 
@@ -698,7 +700,8 @@ fn module_rows(app: &App, module: Module) -> Vec<Row> {
         Module::Audio => crate::audio::rows(app),
         Module::Switch => crate::switch::rows(app),
         Module::Config => crate::config::rows(app),
-        Module::Settings => crate::settings::rows(app),
+        Module::Settings => crate::settings::settings_rows(app),
+        Module::Advanced => crate::settings::advanced_rows(app),
         Module::Disk => crate::disk::rows(app),
         Module::Gc => crate::gc::rows(app),
         Module::Nds => crate::nds::rows(app),
@@ -766,6 +769,8 @@ pub enum Request {
     /// Turn hardcore mode on or off (#52).
     Hardcore,
     Quit,
+    /// Step the System selector on the System and Input pages (#275).
+    CycleSystem(Direction),
     /// A row a module produced.
     Row(Ref, RowAct),
 }
@@ -1226,6 +1231,10 @@ pub fn step(menu: &mut Menu, direction: Direction) -> bool {
             menu.request = Some(Request::Row(*at, RowAct::Step(direction)));
             true
         }
+        (ItemAct::Own(Request::CycleSystem(_)), RowKind::Choice) => {
+            menu.request = Some(Request::CycleSystem(direction));
+            true
+        }
         _ => false,
     }
 }
@@ -1474,7 +1483,8 @@ mod tests {
             .collect()
     }
 
-    /// #98: the cable is Game Boy only, so a GBA session must not open a Link page with no rows.
+    /// #98/#275: the cable is Game Boy only, so its heading on the This game page is offered by a
+    /// Game Boy session and no other.
     #[test]
     fn only_a_game_boy_session_offers_the_link_page() {
         let mut app = App::new(scratch("link-section"));
@@ -1485,15 +1495,24 @@ mod tests {
             app.capabilities().has(tendy_core::Capability::Link),
             "the GBA core still reports the capability"
         );
+        let mut menu = refreshed(&app);
+        menu.set_level(Level::ThisGame);
         assert!(
-            !top_rows(&app).iter().any(|label| label == "Link"),
-            "a GBA session was offered a Link page"
+            !menu
+                .entries()
+                .iter()
+                .any(|entry| matches!(entry, Entry::Heading("Link cable"))),
+            "a GBA session was offered a Link cable group"
         );
         app.open_bytes("link.gb", gb_rom(), None)
             .expect("the GB core accepts the cart");
+        let mut menu = refreshed(&app);
+        menu.set_level(Level::ThisGame);
         assert!(
-            top_rows(&app).iter().any(|label| label == "Link"),
-            "a Game Boy session keeps its Link page"
+            menu.entries()
+                .iter()
+                .any(|entry| matches!(entry, Entry::Heading("Link cable"))),
+            "a Game Boy session keeps its Link cable group"
         );
     }
 
@@ -1560,9 +1579,9 @@ mod tests {
         // Open ROM, Recent ROMs, then Game.
         menu.select(2);
         assert!(enter(&mut menu));
-        assert_eq!(menu.take_request(), Some(Request::Enter(Level::Game)));
-        menu.set_level(Level::Game);
-        assert_eq!(menu.level(), Level::Game);
+        assert_eq!(menu.take_request(), Some(Request::Enter(Level::ThisGame)));
+        menu.set_level(Level::ThisGame);
+        assert_eq!(menu.level(), Level::ThisGame);
         assert!(esc(&mut menu));
         assert_eq!(menu.level(), Level::Top);
         assert!(menu.is_open());
@@ -1688,7 +1707,7 @@ mod tests {
         let mut rows = Rows::default();
         rows.groups.push(RowGroup {
             module: Module::Rewind,
-            level: Level::Game,
+            level: Level::ThisGame,
             rows: vec![
                 Row::info("Palette", "Green", "The shades a Game Boy uses").only_on(SystemKind::Gb),
                 Row::info("Speed", "1x", "How fast the emulated game runs"),
@@ -1699,7 +1718,7 @@ mod tests {
         let mut on_snes = rows.clone();
         on_snes.keep(Some(SystemKind::Snes), Capabilities::NONE);
         menu.set_rows(on_snes);
-        menu.set_level(Level::Game);
+        menu.set_level(Level::ThisGame);
         let shown = labels(&menu);
         assert!(shown.contains(&"Speed".to_string()), "{shown:?}");
         assert!(
@@ -1738,7 +1757,7 @@ mod tests {
     fn the_header_says_where_the_page_is() {
         assert_eq!(parent_line(Level::Top, ""), "No game loaded");
         assert_eq!(parent_line(Level::Top, "Zelda.gb"), "Zelda.gb");
-        assert_eq!(parent_line(Level::Game, "Zelda.gb"), "Main menu");
+        assert_eq!(parent_line(Level::ThisGame, "Zelda.gb"), "Main menu");
     }
 
     #[test]

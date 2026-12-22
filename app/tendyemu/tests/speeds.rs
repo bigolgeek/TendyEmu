@@ -76,7 +76,7 @@ fn row_value(app: &App) -> String {
 /// Opens the drawer on the Emulation page with the cursor on the row called `label`.
 fn cursor_on(app: &mut App, label: &str) {
     app.menu_mut().open();
-    app.menu_mut().set_level(Level::Emulation);
+    app.menu_mut().set_level(Level::System);
     app.refresh();
     let entries = app.menu().entries();
     let index = entries

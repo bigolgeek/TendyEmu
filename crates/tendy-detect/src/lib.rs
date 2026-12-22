@@ -308,10 +308,10 @@ impl Refusal {
     }
 
     /// `refused: Sufami Turbo mini cartridge needs the base cartridge — set "Firmware" for this
-    /// game in Main menu > Emulation` (spec `01-addons.md` §1.2, `00-foundation.md` §5.1).
+    /// game in Main menu > System` (spec `01-addons.md` §1.2, `00-foundation.md` §5.1).
     pub fn sufami_needs_base() -> Refusal {
         Refusal {
-            reason: "Sufami Turbo mini cartridge needs the base cartridge — set \"Firmware\" for this game in Main menu > Emulation".to_string(),
+            reason: "Sufami Turbo mini cartridge needs the base cartridge — set \"Firmware\" for this game in Main menu > System".to_string(),
         }
     }
 
@@ -321,7 +321,7 @@ impl Refusal {
     /// it; without one there is no board to run the pack on.
     pub fn bsx_needs_bios() -> Refusal {
         Refusal {
-            reason: "Satellaview data pack needs the BS-X BIOS — set \"Firmware\" for this game in Main menu > Emulation".to_string(),
+            reason: "Satellaview data pack needs the BS-X BIOS — set \"Firmware\" for this game in Main menu > System".to_string(),
         }
     }
 

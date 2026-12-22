@@ -58,7 +58,7 @@ const DSP_DATA: usize = 2_048;
 /// The one line every firmware refusal ends with: the setting to fix and where it lives. Worded
 /// like `loader::FDS_BIOS_SETTING`, and the same sentence the core's missing-firmware line ends
 /// with (`tendy_snes::cart::refusal::FIRMWARE_HINT`).
-const FIRMWARE_SETTING: &str = " — set \"Firmware\" for this game in Main menu > Emulation";
+const FIRMWARE_SETTING: &str = " — set \"Firmware\" for this game in Main menu > System";
 
 /// One file the folder must hold: its name, its exact length, and the SHA-1 of its bytes as
 /// lower-case hex — `None` when the bytes are Nintendo's and no digest can be pinned, in which
@@ -449,7 +449,7 @@ mod tests {
         assert_eq!(
             why,
             "refused: no pinned dump for dsp2 — set \"Firmware\" for this game in Main menu > \
-             Emulation"
+             System"
         );
     }
 
@@ -461,7 +461,7 @@ mod tests {
             why.starts_with("refused: cannot read firmware dsp1.program.rom"),
             "{why}"
         );
-        assert!(why.ends_with("Emulation"), "{why}");
+        assert!(why.ends_with("System"), "{why}");
         assert!(
             !why.contains("scratch"),
             "the folder stays out of the line: {why}"

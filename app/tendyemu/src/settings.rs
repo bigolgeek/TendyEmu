@@ -188,7 +188,7 @@ pub fn label(row: Row) -> &'static str {
         Row::PmBios => "BIOS",
         Row::DdIpl => "Firmware",
         Row::NesFdsBios => "FDS BIOS",
-        Row::NesRamInit => "Power-on RAM",
+        Row::NesRamInit => "Start-up RAM",
         Row::NesAlign => "Power-on alignment",
         Row::NesResetAlign => "Reset alignment",
         Row::NesRandomMapper => "Random mapper bank",
@@ -228,31 +228,46 @@ fn desc(row: Row) -> &'static str {
     match row {
         Row::StatusBar => "The line under the picture",
         Row::Rewind => "How much play can be stepped back",
-        Row::Console => "Which Game Boy the cartridge runs as",
-        Row::GnwModel => "The model an unlisted Game & Watch dump runs as",
-        Row::BootRom => "Off, the boot page we ship, or a file you supply",
-        Row::BootRomFile => "The boot ROM file the row above runs",
-        Row::SgbSoundRom => "The SGB cartridge image that carries the sound",
-        Row::GbaBios => "A 16384-byte GBA BIOS file you supply",
-        Row::PmBios => "The FreeBIOS we ship, or a 4096-byte dump you supply",
-        Row::DdIpl => "The 4 MiB 64DD IPL ROM a disk boots from",
-        Row::NesFdsBios => "An 8192-byte FDS BIOS file you supply",
-        Row::NesRamInit => "The 2 KiB work RAM at power-on: zero, ones or the seed's fill",
-        Row::NesAlign => "The PPU dot phase the console starts on",
-        Row::NesResetAlign => "The PPU phase the reset button lands on",
-        Row::NesRandomMapper => "Let the seed pick the PRG bank at the reset vector",
-        Row::NesSeed => "The seed the random choices repeat",
-        Row::NesOverclock => "Idle scanlines added to every frame",
-        Row::NesPc10Board => "The board of a header-less PlayChoice-10 set",
-        Row::NesPc10Mirroring => "The nametable mirroring of a header-less PlayChoice-10 set",
-        Row::Firmware => "The coprocessor dump a chip cartridge runs",
-        Row::GcBootMenu => "The IPL boot menu, from the ipl.bin in your GameCube folder",
-        Row::DsFirmware => "A 256 KiB DS firmware file to use instead of the built-in one",
-        Row::DsBios7 => "A 16 KiB DS ARM7 BIOS file to use instead of the built-in one",
-        Row::DsBios9 => "A 4 or 32 KiB DS ARM9 BIOS file to use instead of the built-in one",
-        Row::DsiBios7i => "A 64 KiB DSi ARM7 BIOS file you supply",
-        Row::DsiBios9i => "A 64 KiB DSi ARM9 BIOS file you supply",
-        Row::DsiNand => "The DSi NAND image the console reads",
+        // #275 F14: rows that only reach the console on the next open say so on the row.
+        Row::Console => {
+            "Which Game Boy the cartridge runs as: auto, DMG, CGB or SGB (on next open)"
+        }
+        Row::GnwModel => "The model an unlisted Game & Watch dump runs as (on next open)",
+        Row::BootRom => "Off, the boot page we ship, or a file you supply (on next open)",
+        Row::BootRomFile => "The boot ROM file the row above runs (on next open)",
+        Row::SgbSoundRom => "The SGB cartridge image that carries the sound (on next open)",
+        Row::GbaBios => "A 16384-byte GBA BIOS file you supply (on next open)",
+        Row::PmBios => "The FreeBIOS we ship, or a 4096-byte dump you supply (on next open)",
+        Row::DdIpl => "The 4 MiB 64DD IPL ROM a disk boots from (on next open)",
+        Row::NesFdsBios => "An 8192-byte FDS BIOS file you supply (on next open)",
+        Row::NesRamInit => {
+            "The 2 KiB work RAM at power-on: zero, all ones or the seed's fill (on next open)"
+        }
+        Row::NesAlign => "Where the picture starts in its dot pattern, 0 to 3 (on next open)",
+        Row::NesResetAlign => "Where the picture starts after a reset, 0 to 3 (next reset)",
+        Row::NesRandomMapper => "Let the seed pick the PRG bank at the reset vector (on next open)",
+        Row::NesSeed => "The seed the random choices repeat (on next open)",
+        Row::NesOverclock => "Idle lines added to every frame, 0 to 32 (on next open)",
+        Row::NesPc10Board => "The board of a header-less PlayChoice-10 set (on next open)",
+        Row::NesPc10Mirroring => {
+            "The nametable mirroring of a header-less PlayChoice-10 set (on next open)"
+        }
+        Row::Firmware => "The coprocessor dump a chip cartridge runs (on next open)",
+        Row::GcBootMenu => {
+            "The IPL boot menu, from the ipl.bin in your GameCube folder (on next open)"
+        }
+        Row::DsFirmware => {
+            "A 256 KiB DS firmware file to use instead of the built-in one (on next open)"
+        }
+        Row::DsBios7 => {
+            "A 16 KiB DS ARM7 BIOS file to use instead of the built-in one (on next open)"
+        }
+        Row::DsBios9 => {
+            "A 4 or 32 KiB DS ARM9 BIOS file to use instead of the built-in one (on next open)"
+        }
+        Row::DsiBios7i => "A 64 KiB DSi ARM7 BIOS file you supply (on next open)",
+        Row::DsiBios9i => "A 64 KiB DSi ARM9 BIOS file you supply (on next open)",
+        Row::DsiNand => "The DSi NAND image the console reads (on next open)",
         Row::PerGame => "Use each game's own settings file",
         Row::FrameTime => "Milliseconds a frame took and frames dropped, on the bar",
         Row::NesFourScore => "Read four pads on the console's two ports",
@@ -262,6 +277,23 @@ fn desc(row: Row) -> &'static str {
         Row::NesHistory => "Record the session so H can scrub it",
         Row::NesDip(_) => "One Vs. System cabinet DIP switch",
     }
+}
+
+/// Whether the row is hardware tuning, drawn on the System page under its own `Advanced`
+/// heading (#275 F9) rather than in the plain `Settings` list.
+pub fn is_advanced(row: Row) -> bool {
+    matches!(
+        row,
+        Row::NesRamInit
+            | Row::NesAlign
+            | Row::NesResetAlign
+            | Row::NesRandomMapper
+            | Row::NesSeed
+            | Row::NesOverclock
+            | Row::NesPc10Board
+            | Row::NesPc10Mirroring
+            | Row::NesDip(_)
+    )
 }
 
 fn kind(row: Row) -> RowKind {
@@ -570,9 +602,9 @@ pub fn text(config: &Config, running: Option<SystemKind>, row: Row) -> String {
             }
         }
         Row::Console => match value.as_str() {
-            "dmg" => "DMG".to_string(),
-            "cgb" => "Colour".to_string(),
-            "sgb" => "SGB".to_string(),
+            "dmg" => "Game Boy".to_string(),
+            "cgb" => "Game Boy Color".to_string(),
+            "sgb" => "Super Game Boy".to_string(),
             _ => "Auto".to_string(),
         },
         Row::GnwModel => match tendy_gnw::model::by_id(&value) {
@@ -604,7 +636,7 @@ pub fn text(config: &Config, running: Option<SystemKind>, row: Row) -> String {
             }
         }
         Row::NesRamInit => match value.as_str() {
-            "ones" => "Ones".to_string(),
+            "ones" => "All ones".to_string(),
             "random" => "Random".to_string(),
             _ => "Zero".to_string(),
         },
@@ -793,30 +825,57 @@ pub fn bar_frame_time(app: &App) -> bool {
     config.value(system, key(Row::FrameTime)) == Some("true")
 }
 
-/// The drawer's `SETTINGS` rows for the running system.
+/// Every row the app offers for the system the drawer shows (#275).
 pub fn rows(app: &App) -> Vec<DrawerRow> {
+    collect_rows(app, None)
+}
+
+/// The System page's plain `Settings` rows: everything that is not hardware tuning.
+pub fn settings_rows(app: &App) -> Vec<DrawerRow> {
+    collect_rows(app, Some(false))
+}
+
+/// The System page's `Advanced` rows: the hardware tuning that is not everyday settings (#275 F9).
+pub fn advanced_rows(app: &App) -> Vec<DrawerRow> {
+    collect_rows(app, Some(true))
+}
+
+fn collect_rows(app: &App, advanced: Option<bool>) -> Vec<DrawerRow> {
     let config = config::load(app.paths()).config;
-    let running = app.system();
+    let running = Some(app.view_system());
     let cabinet = crate::nes::cabinet_attached(app);
-    ALL.iter()
-        .filter(|row| offered(app, **row, running, &config, cabinet))
+    offered_rows(app, running, &config, cabinet)
+        .into_iter()
+        .filter(|row| advanced.is_none_or(|want| is_advanced(*row) == want))
         .map(|row| DrawerRow {
-            label: row_label(*row),
+            label: row_label(row),
             // #59: a PlayChoice-10 set's two arcade rows show what that set's file holds.
             value: match pc10_key(app) {
-                Some(crc32) if is_arcade(*row) => arcade_words(
-                    *row,
-                    &crate::loader::pc10_word(Some(app.paths()), crc32, key(*row)),
+                Some(crc32) if is_arcade(row) => arcade_words(
+                    row,
+                    &crate::loader::pc10_word(Some(app.paths()), crc32, key(row)),
                 ),
-                _ => text(&config, running, *row),
+                _ => text(&config, running, row),
             },
-            kind: kind(*row),
-            desc: desc(*row),
+            kind: kind(row),
+            desc: desc(row),
             hotkey: "",
-            systems: systems(*row),
+            systems: systems(row),
             requires: None,
             act: None,
         })
+        .collect()
+}
+
+fn offered_rows(
+    app: &App,
+    running: Option<SystemKind>,
+    config: &Config,
+    cabinet: bool,
+) -> Vec<Row> {
+    ALL.iter()
+        .copied()
+        .filter(|row| offered(app, *row, running, config, cabinet))
         .collect()
 }
 
@@ -841,13 +900,26 @@ fn pc10_key(app: &App) -> Option<u32> {
 /// picking a boot ROM also turns the choice row above it to `file`, so the pick takes effect on
 /// the next open instead of being stored behind `Off`.
 pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
-    let running = app.system();
+    on_row_in(app, index, act, None)
+}
+
+/// Writes one changed `Settings` row on the System page (index into [`settings_rows`]).
+pub fn on_settings_row(app: &mut App, index: usize, act: RowAct) -> bool {
+    on_row_in(app, index, act, Some(false))
+}
+
+/// Writes one changed `Advanced` row on the System page (index into [`advanced_rows`]).
+pub fn on_advanced_row(app: &mut App, index: usize, act: RowAct) -> bool {
+    on_row_in(app, index, act, Some(true))
+}
+
+fn on_row_in(app: &mut App, index: usize, act: RowAct, advanced: Option<bool>) -> bool {
+    let running = Some(app.view_system());
     let mut config = config::load(app.paths()).config;
     let cabinet = crate::nes::cabinet_attached(app);
-    let visible_rows: Vec<Row> = ALL
-        .iter()
-        .copied()
-        .filter(|row| offered(app, *row, running, &config, cabinet))
+    let visible_rows: Vec<Row> = offered_rows(app, running, &config, cabinet)
+        .into_iter()
+        .filter(|row| advanced.is_none_or(|want| is_advanced(*row) == want))
         .collect();
     let Some(row) = visible_rows.get(index).copied() else {
         return false;
@@ -988,7 +1060,7 @@ mod tests {
         assert_eq!(text(&config, nes, Row::NesOverclock), "0 lines");
 
         for (row, word, shown) in [
-            (Row::NesRamInit, "ones", "Ones"),
+            (Row::NesRamInit, "ones", "All ones"),
             (Row::NesAlign, "1", "1"),
             (Row::NesResetAlign, "1", "1"),
             (Row::NesRandomMapper, "true", "On"),
@@ -1079,7 +1151,11 @@ mod tests {
         let mut config = Config::new();
         let gb = Some(SystemKind::Gb);
         assert_eq!(text(&config, gb, Row::Console), "Auto");
-        for (word, shown) in [("dmg", "DMG"), ("cgb", "Colour"), ("sgb", "SGB")] {
+        for (word, shown) in [
+            ("dmg", "Game Boy"),
+            ("cgb", "Game Boy Color"),
+            ("sgb", "Super Game Boy"),
+        ] {
             apply(
                 &mut config,
                 gb,

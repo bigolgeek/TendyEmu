@@ -30,13 +30,13 @@ full, including the settings that only appeared in its config file.
 
 | Feature | TendyEmu | Note |
 |---|---|---|
-| Pause and resume | yes | `P`, `Game > Pause` |
-| Reset | yes | `Game > Reset`, `R` |
+| Pause and resume | yes | `P`, `This game > Pause` |
+| Reset | yes | `This game > Reset`, `R` |
 | Step one frame while paused | gap | the old backtick step key is not bound — #103 |
-| Save state | yes | `F5`, `Game > Save state` |
-| Load state | yes | `F7`, `Game > Load state` |
+| Save state | yes | `F5`, `This game > Save state` |
+| Load state | yes | `F7`, `This game > Load state` |
 | Screenshot to a PNG | yes | `Video > Take screenshot` and `F6` write the PNG and name it |
-| Rewind, hold to step back | yes | `F8`, `Game > Rewind (hold F8 or Backspace)` |
+| Rewind, hold to step back | yes | `F8`, `This game > Rewind (hold F8 or Backspace)` |
 | Record the audio to a WAV | yes | `Video > Record`, `Video > Start recording`; pick WAV in the mode row, the old F12 key is not bound |
 
 ## Video
@@ -52,7 +52,7 @@ full, including the settings that only appeared in its config file.
 | NTSC composite filter | gap | no filter row — #50 |
 | Sprite limit switch, display only | yes | `Video > Sprite limit`; the row draws the sprites past the eighth and moves no emulated state (`test:crates/tendy-nes/tests/it/ppu_sprites.rs::switching_the_sprite_limit_off_drops_the_kept_sprites_and_their_draw`) — #105 |
 | TV system: Auto, NTSC, PAL or Dendy | yes | `Video > Region`; Auto reads NES 2.0 byte 12, and a pick retimes an iNES 1.0 image, whose header cannot name a timing (`test:tests/nes_parity.rs::a_region_choice_retimes_an_ines_1_image`) — #138 |
-| Status bar on or off | yes | `Emulation > Status bar`, and the key `F1` flips the same setting |
+| Status bar on or off | yes | `System > Status bar`, and the key `F1` flips the same setting |
 | CRT filter and its five detail rows | gap | no filter, scanline, mask, curvature or glow row — #50 |
 | Pipeline shaders | gap | no shader support — #50 |
 
@@ -87,21 +87,21 @@ full, including the settings that only appeared in its config file.
 | Power Pad | gap | no device selection — #109 |
 | Family BASIC keyboard | gap | no expansion-port device — #109 |
 
-## Emulation
+## System
 
 | Feature | TendyEmu | Note |
 |---|---|---|
 | Speed: 1x, 2x, 3x, 4x | yes | `F2`, `F3` |
-| Speeds 0.25x and 0.5x, and the bracket keys | yes | `Emulation > Speed`, `[`, `]` |
+| Speeds 0.25x and 0.5x, and the bracket keys | yes | `System > Speed`, `[`, `]` |
 | Fast-forward while held | yes | `Tab` |
-| Rewind window in seconds | yes | `Emulation > Rewind`; choices 0, 5, 10, 30 and 60 seconds against the old 0 to 3600 |
+| Rewind window in seconds | yes | `System > Rewind`; choices 0, 5, 10, 30 and 60 seconds against the old 0 to 3600 |
 | Run-ahead, 0 to 4 frames | gap | no speculative frames — #49 |
 | Session history and the scrub bar | gap | no input log, keyframes or `H` bar — #110 |
-| RAM init at power-on | yes | `Emulation > Power-on RAM`; zero, ones or the seed's random fill, an app choice because the hardware's RAM is undefined at power-up (`test:tests/nes_power_on.rs::ram_init_fills_the_work_ram`) — #111 |
-| Power-on alignment | yes | `Emulation > Power-on alignment`; the PPU dot phase the console starts on, fixed 0 to 3 or the seed's draw (`test:tests/nes_power_on.rs::power_on_alignment_offsets_the_ppu_phase`) — #111 |
-| Reset alignment | yes | `Emulation > Reset alignment`; the phase the reset button lands on, drawn fresh per press from the seed when set to random (`test:tests/nes_power_on.rs::reset_alignment_moves_the_ppu_phase_when_the_button_is_pressed`) — #111 |
-| Random mapper and seed | yes | `Emulation > Random mapper bank` and `Emulation > Power-on seed`; the seed picks the PRG bank at the reset vector and repeats it (`test:tests/nes_power_on.rs::random_mapper_banks_by_seed`) — #111 |
-| Overclock lines | yes | `Emulation > Overclock lines`; idle post-render lines added to the frame at open (`test:tests/nes_power_on.rs::overclock_lines_lengthen_every_frame`) — #111 |
+| RAM init at power-on | yes | `System > Start-up RAM`; zero, ones or the seed's random fill, an app choice because the hardware's RAM is undefined at power-up (`test:tests/nes_power_on.rs::ram_init_fills_the_work_ram`) — #111 |
+| Power-on alignment | yes | `System > Power-on alignment`; the PPU dot phase the console starts on, fixed 0 to 3 or the seed's draw (`test:tests/nes_power_on.rs::power_on_alignment_offsets_the_ppu_phase`) — #111 |
+| Reset alignment | yes | `System > Reset alignment`; the phase the reset button lands on, drawn fresh per press from the seed when set to random (`test:tests/nes_power_on.rs::reset_alignment_moves_the_ppu_phase_when_the_button_is_pressed`) — #111 |
+| Random mapper and seed | yes | `System > Random mapper bank` and `System > Power-on seed`; the seed picks the PRG bank at the reset vector and repeats it (`test:tests/nes_power_on.rs::random_mapper_banks_by_seed`) — #111 |
+| Overclock lines | yes | `System > Overclock lines`; idle post-render lines added to the frame at open (`test:tests/nes_power_on.rs::overclock_lines_lengthen_every_frame`) — #111 |
 | Hardware quirks and console presets | gap | no preset picker and no quirk rows: no public document defines a console quirk set or a preset, so none is invented; the settings key quirks still applies the single named quirks the core already defines — #111 |
 | Vs. System arcade boards | gap | the core boots a Vs. cartridge but the coin and service keys and the DIP switch setting are missing — #112 |
 
@@ -127,8 +127,8 @@ full, including the settings that only appeared in its config file.
 | Record and play FM2 movies | gap | no recorder or player — #51 |
 | Import a BizHawk .bk2 | gap | no movie import — #51 |
 | TAS editor model | gap | the old app kept the model unwired, so nothing was reachable there either — #60 |
-| Game Genie codes at launch | yes | `Main menu > Cheats` installs a game's switched-on codes when it opens and on reset |
-| Cheats folder of RetroArch lists | yes | `Main menu > Cheats` reads the game's .cht list and keeps each switch in .enabled beside it |
+| Game Genie codes at launch | yes | `This game > Reload codes` installs a game's switched-on codes when it opens and on reset |
+| Cheats folder of RetroArch lists | yes | `This game > Reload codes` reads the game's .cht list and keeps each switch in .enabled beside it |
 | RetroAchievements | gap | the old app had the offline engine only and never wired it to a frame, so nothing was reachable there either — #52 |
 | HD packs | gap | no replacement tiles — #115 |
 
@@ -138,8 +138,8 @@ full, including the settings that only appeared in its config file.
 |---|---|---|
 | Battery save in the game's folder | yes | `Main menu > Open ROM...`; written while playing and on quit, adopted from beside the ROM |
 | AVI recording with sound | yes | `Video > Start AVI recording` |
-| FDS games: BIOS choice and loading | yes | `Emulation > FDS BIOS`; a .fds, a .qd, or a zip holding one opens on side A, and a disk with no BIOS refuses in one line that names the row. A disksys.rom beside the image is used when the row is empty |
-| FDS side swap | yes | `test:tests/fds.rs::the_side_row_names_the_side_in_the_drive_and_swaps_it`; the Disk row on the Emulation page names the side in the drive and the F9 key swaps it |
+| FDS games: BIOS choice and loading | yes | `System > FDS BIOS`; a .fds, a .qd, or a zip holding one opens on side A, and a disk with no BIOS refuses in one line that names the row. A disksys.rom beside the image is used when the row is empty |
+| FDS side swap | yes | `test:tests/fds.rs::the_side_row_names_the_side_in_the_drive_and_swaps_it`; the Disk row on the This game page names the side in the drive and the F9 key swaps it |
 | IPS and BPS soft patches | yes | `patch:ips`, `test:crates/tendy-detect/tests/patch.rs::bps_applies` |
 | NSF playback | yes | `file:nsf`; bare or inside an archive |
 | NSF title screen, song list and starting song flag | yes | `test:tests/nsf.rs::the_title_screen_names_the_tune_its_composer_and_the_song`; the Game page's TUNE rows name the tune and the song, Up and Down walk the list, and the --song flag names the starting song |

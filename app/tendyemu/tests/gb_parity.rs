@@ -242,7 +242,7 @@ fn gb_parity_rows_reachable() {
         let scratch = Scratch::new("ignored");
         fs::write(scratch.paths().config_file(), "[app]\nbogus = 1\n").expect("the file");
         let app = App::new(scratch.paths());
-        rows_on(&app, Level::Emulation)
+        rows_on(&app, Level::Setup)
             .iter()
             .any(|label| label == "Ignored")
     };

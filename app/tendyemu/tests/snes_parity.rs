@@ -302,11 +302,11 @@ fn snes_parity_rows_reachable() {
             fs::create_dir_all(&root).expect("the scratch root is writable");
             fs::create_dir_all(parent.join("snes-rust")).expect("an old folder is writable");
             let fresh = App::new(Paths::new(root));
-            let offered = labels(&fresh, Level::Emulation);
+            let offered = labels(&fresh, Level::Setup);
             let _ = fs::remove_dir_all(&parent);
             assert!(
                 offered.iter().any(|label| label == "Copy old files"),
-                "{}: an old snes-rust folder opens the copy offer; Emulation has {offered:?}",
+                "{}: an old snes-rust folder opens the copy offer; Setup has {offered:?}",
                 row.feature
             );
         } else if let Some(spec) = place.strip_prefix("tests: ") {

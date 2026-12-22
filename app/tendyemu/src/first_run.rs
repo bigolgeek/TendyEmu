@@ -520,7 +520,7 @@ pub fn on_frame(app: &mut App) {
         }
     }
     app.show_notice(
-        "old app files found: open the menu (M) and copy them from Emulation",
+        "old app files found: open the menu (M) and copy them from Setup",
         false,
     );
     let mut announced = ANNOUNCED

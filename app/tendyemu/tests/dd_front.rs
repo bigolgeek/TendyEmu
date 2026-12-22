@@ -214,16 +214,29 @@ fn a_disk_without_its_ipl_gives_the_one_line() {
     assert_eq!(app.refusal(), Some(DD_IPL_LINE));
     assert!(app.machine().is_none());
 
-    // The row the line names is reachable with no game running, or the line is a dead end.
+    // The row the line names is reachable with no game running, or the line is a dead end: the
+    // System page carries the System selector, and the 64DD's system (N64) shows its Firmware row
+    // (#275 F7).
     app.menu_mut().open();
     app.refresh();
-    app.menu_mut().set_level(Level::Emulation);
+    app.menu_mut().set_level(Level::System);
+    assert!(
+        app.menu().entries().iter().any(|entry| matches!(
+            entry,
+            Entry::Item(item) if item.row.label == "System"
+        )),
+        "the System page offers the System selector with no game open"
+    );
+    while app.view_system() != SystemKind::N64 {
+        assert!(app.request(Request::CycleSystem(tendyemu::settings::Direction::Right)));
+    }
+    app.refresh();
     assert!(
         app.menu().entries().iter().any(|entry| matches!(
             entry,
             Entry::Item(item) if item.row.label == "Firmware"
         )),
-        "the Emulation page offers the Firmware row with no game open"
+        "the System page offers the Firmware row with no game open"
     );
 }
 

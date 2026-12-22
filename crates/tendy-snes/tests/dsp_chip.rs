@@ -163,7 +163,7 @@ fn dsp_refusals() {
     assert_eq!(
         why.to_string(),
         "refused: DSP-n, firmware file not set ($FFD6 = $03) — set \"Firmware\" for this game in \
-         Main menu > Emulation"
+         Main menu > System"
     );
     assert_eq!(why.class(), "firmware");
 
@@ -174,7 +174,7 @@ fn dsp_refusals() {
     );
     assert!(
         why.to_string()
-            .ends_with("($FFD6 = $05) — set \"Firmware\" for this game in Main menu > Emulation")
+            .ends_with("($FFD6 = $05) — set \"Firmware\" for this game in Main menu > System")
     );
 
     // Bytes that are not one of the three container formats are never guessed at.
