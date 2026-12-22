@@ -574,6 +574,20 @@ pub fn footer_lines(menu: &Menu, dw: f32) -> Vec<FooterLine> {
             size: 12.0,
         });
     }
+    // #276: the "/" filter shows in the footer while it is typed or switching rows, drawn on the
+    // second hint line's right side so it never covers a hint.
+    if menu.typing() || !menu.filter().is_empty() {
+        lines.push(FooterLine {
+            text: fit_with_ellipsis(
+                &format!("/{}", menu.filter()),
+                (dw - 2.0 * menu::ROW_X - 150.0).max(40.0),
+                11.0,
+            ),
+            offset: FOOTER_HINT2_Y,
+            right: true,
+            size: 11.0,
+        });
+    }
     lines
 }
 

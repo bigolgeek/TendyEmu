@@ -136,6 +136,34 @@ fn forget_nes(paths: &Paths) {
     folders.retain(|(root, _)| root != paths.root());
 }
 
+/// The first-run Controls step (#276): with no keys file and no gamepad file for the system in
+/// view, the Top page opens with a short readout — the built-in keyboard keys, whether a pad has
+/// been seen, and a row into the Input page. Once either file exists the step is gone.
+pub fn controls_rows(app: &App) -> Vec<Row> {
+    let system = app.view_system();
+    let paths = app.paths();
+    if paths.keys_file(system).is_file() || paths.gamepad_file(system).is_file() {
+        return Vec::new();
+    }
+    vec![
+        Row::info(
+            "Keyboard",
+            "Z X Enter, arrows",
+            "Z and X act, Enter starts, arrows move",
+        ),
+        Row {
+            label: "Gamepad".to_string(),
+            value: crate::gamepad::status_word().to_string(),
+            kind: RowKind::Action,
+            desc: "Press Enter to open the Input page; plug in a pad and press a button",
+            hotkey: "",
+            systems: crate::menu::Systems::ALL,
+            requires: None,
+            act: Some(crate::menu::Request::Enter(crate::menu::Level::Input)),
+        },
+    ]
+}
+
 /// The one-time offer's rows. Empty before an old folder is found and after either answer.
 pub fn rows(app: &App) -> Vec<Row> {
     let paths = app.paths();

@@ -788,10 +788,23 @@ fn r_resets_and_drops_the_timeline_before_it() {
 
     let before = app.machine_mut().expect("a game").save_state();
     assert!(app.hotkey("R"), "R is the app's key");
+    assert!(
+        app.notice()
+            .expect("a notice")
+            .text
+            .contains("Press R again"),
+        "the first R asks; #276 changed #82 here"
+    );
+    assert_eq!(
+        app.machine_mut().expect("a game").save_state(),
+        before,
+        "the first R leaves the machine alone"
+    );
+    assert!(app.hotkey("R"), "the second R is taken");
     assert_eq!(
         app.notice().expect("a notice").text,
         "reset",
-        "a reset asks nothing: it is not a save"
+        "the second R resets the game"
     );
     assert_ne!(
         app.machine_mut().expect("a game").save_state(),
@@ -1028,8 +1041,13 @@ fn the_gamepad_row_flips_pad_input_and_remembers_it() {
     app.open(&rom).expect("the built cartridge opens");
 
     let rows = gamepad::rows(&app);
-    assert_eq!(rows.len(), 1, "the Input page has one gamepad row");
+    assert_eq!(
+        rows.len(),
+        3 + keys::visible(SystemKind::Gb).len(),
+        "the switch is followed by the status line, the hint and one row per button (#276)"
+    );
     assert_eq!(rows[0].label, "Gamepad");
+    assert_eq!(rows[1].label, "Gamepad status");
     assert_eq!(rows[0].value, "On", "a fresh install reads the pad");
     assert_eq!(rows[0].kind, menu::RowKind::Toggle);
     assert!(gamepad::enabled(&app));

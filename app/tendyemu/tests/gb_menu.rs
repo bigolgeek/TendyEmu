@@ -99,11 +99,14 @@ fn top_level_is_the_gb_apps_rows() {
         })
         .collect();
     // #275: "This game", "System" and "Setup" replace Game/Emulation; Link and Cheats rows live
-    // inside This game now.
+    // inside This game now. #276: a first run opens with the Keyboard and Gamepad Controls step
+    // until a keys or gamepad file exists (this scratch folder has neither).
     assert_eq!(
         labels,
         [
             "Open ROM...",
+            "Keyboard",
+            "Gamepad",
             "Recent ROMs",
             "This game",
             "Video",

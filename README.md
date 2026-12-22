@@ -100,7 +100,13 @@ Add-ons ride on the console they plug into:
 
 Each system keeps the layout its own app used. The drawer's **Input** page rebinds a
 button; the change is written to that system's `keys.txt`, and **Load keys file...** reads
-one back.
+one back. The same page shows the **Gamepad** switch, whether a gamepad has been seen, and a
+rebind row for every button of the system in view: press Enter on one, then press the pad
+button to give it. Gamepad changes are written to `<system>/gamepad.txt`. A fresh install
+opens the drawer with a **Keyboard** and **Gamepad** Controls step while no keys or gamepad
+file exists for the system in view.
+A key bound to a game button is kept by the game, so pressing it never also fires a window
+hotkey; the notice says which key and where to change it.
 
 | Button | Game Boy / Advance | NES | Super NES |
 |---|---|---|---|
@@ -137,17 +143,18 @@ The window keys work everywhere:
 |---|---|
 | `Esc`, `F11` | open and close the drawer |
 | arrow keys, `Enter` | move around the drawer and open a row; the mouse works too |
+| `/` | filter the open drawer page by typing; `Enter` keeps the filter, `Esc` clears it. Typed letters go to the filter, never to a game hotkey or the game |
 | `PageUp`, `PageDown` | move a page in the drawer; while the history bar is up, step a frame |
 | `Home`, `End` | jump to the top or bottom of the drawer; while the history bar is up, step a second |
 | `Enter`, `H` | `Enter` resumes from the frame the history bar shows; `H` opens and closes the bar |
 | `P` | pause and resume |
-| `R` | reset the game |
+| `R` | reset the game; with a game running, press `R` again to confirm |
 | `M` | mute the sound |
 | `F1` | show and hide the status bar |
 | `F2`, `F3` | speed the game up, slow it down |
 | `[`, `]` | step the speed down and up |
 | `Tab` | fast-forward while held |
-| `F5`, `F7` | save and load the selected state |
+| `F5`, `F7` | save and load the selected state; `F5` over a filled slot asks for a second `F5` and keeps the old state as `.bak` |
 | `F8` | hold to rewind |
 | `F6` | take a screenshot |
 | `F12` | open and close the debugger (machines that answer it) |

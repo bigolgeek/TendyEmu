@@ -186,8 +186,9 @@ pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
         RowAct::Step(Direction::Right) | RowAct::Activate => 1,
         RowAct::Key(_) => return false,
     };
-    // Row 0 is the info row; the keys follow it, and "Clear this game's settings" comes last.
-    let Some(key_index) = index.checked_sub(1) else {
+    // Row 0 is the "For" line, row 1 the game's own info row; the keys follow them, and "Clear
+    // this game's settings" comes last (#276).
+    let Some(key_index) = index.checked_sub(2) else {
         return false;
     };
     let keys = keys(system);
@@ -260,11 +261,18 @@ pub fn rows(app: &App) -> Vec<Row> {
     let title = app
         .machine()
         .map_or_else(String::new, |machine| machine.cart_identity().title);
-    let mut rows = vec![Row::info(
-        "Game",
-        format!("{title} [{crc32:08x}]"),
-        "The key of this game's settings file",
-    )];
+    let mut rows = vec![
+        Row::info(
+            "For",
+            "this game / all games",
+            "Rows marked (this game) change only this game; every other row changes all games",
+        ),
+        Row::info(
+            "Game",
+            format!("{title} [{crc32:08x}]"),
+            "The key of this game's settings file",
+        ),
+    ];
     let overrides = load(app.paths(), system, crc32);
     for key in keys(system) {
         let stored = overrides.get(system.key(), key);

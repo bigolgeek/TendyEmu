@@ -29,6 +29,11 @@ use crate::{
 /// 29 or 30, which reads 58 or 60. The bar averages the last complete bucket with the one filling.
 const FPS_BUCKET_SECS: f64 = 0.5;
 
+/// How long the second press of `R` or `F5` counts for after its prompt (#276). It matches the
+/// notice window, and a confirm is tied to its prompt's notice: it acts only while that prompt is
+/// still the notice on the bar.
+const CONFIRM_SECS: f64 = status_bar::NOTICE_SECS;
+
 /// The one line a Super Game Boy with no sound image shows: the row that fixes it, and where.
 const SGB_SOUND_SETTING: &str =
     "no SGB sound — set \"SGB sound ROM\" in Main menu > System > Game Boy";
@@ -246,6 +251,10 @@ pub struct App {
     /// The "Reset keys" row asked once and waits for the second Enter (#87); an app field, so it
     /// exists with no game running too (#275).
     pub(crate) keys_reset_asked: bool,
+    /// The key or action waiting for its second press (#276): the name, a slot for `F5` (0 for
+    /// the rest), and the clock its prompt notice went up at. Same two-step shape as
+    /// `keys_reset_asked`.
+    confirm: Option<(&'static str, u8, f64)>,
     menu: Menu,
     pacer: FramePacer,
     recents: Vec<Recent>,
@@ -307,6 +316,9 @@ pub struct App {
     hardcore: hardcore::Mode,
     /// The second press that confirms switching hardcore on mid-session.
     hardcore_armed: bool,
+    /// Whether the drawer was open at the last refresh, so opening or closing clears an armed
+    /// `R`/`F5` confirm (#276).
+    drawer_open: bool,
     /// The running game's achievement session, when its set file exists.
     ra: Option<ra::session::Session>,
     /// The achievements list panel is on show.
@@ -335,6 +347,7 @@ impl App {
             system: None,
             view_system: None,
             keys_reset_asked: false,
+            confirm: None,
             menu: Menu::new(),
             pacer: FramePacer::new(60.0),
             recents,
@@ -369,6 +382,7 @@ impl App {
             debugger: Panel::new(4, 0xFFFF),
             hardcore: hardcore::Mode::new(),
             hardcore_armed: false,
+            drawer_open: false,
             ra: None,
             achievements_open: false,
             ra_popup: None,
@@ -1137,12 +1151,40 @@ impl App {
         timing::step(self, settings::Direction::Right);
     }
 
+    /// Arms the two-step confirm (#276) for the prompt just put in the bar: a second press of
+    /// `what` on `slot` inside [`CONFIRM_SECS`] acts only while that prompt is the notice on screen.
+    pub(crate) fn arm_confirm(&mut self, what: &'static str, slot: u8) {
+        self.confirm = Some((what, slot, self.clock));
+    }
+
+    /// The two-step confirm (#276), the same shape as the Reset keys row and hardcore mode: the
+    /// first press answers `false`, and the caller posts the prompt and calls [`Self::arm_confirm`].
+    /// A later press answers `true` only when the same thing is armed inside [`CONFIRM_SECS`] and
+    /// its prompt is still the notice on the bar; any other notice, or no notice, ends it.
+    pub(crate) fn second_press(&mut self, what: &'static str, slot: u8) -> bool {
+        let armed = self.confirm.take();
+        armed.is_some_and(|(armed, armed_slot, at)| {
+            armed == what
+                && armed_slot == slot
+                && self.clock - at <= CONFIRM_SECS
+                && self
+                    .notice
+                    .as_ref()
+                    .is_some_and(|notice| !notice.error && notice.at == at)
+        })
+    }
+
     /// The session keys by name, one action each: `P` pause, `F2`/`]` the next speed,
     /// `F3`/`[` the previous speed, `M` mute, `F5` save the selected state slot, `F7` load it,
-    /// `R` reset, `F6` screenshot, `F9` start and stop a recording, `F1` the status bar, `F11` the
-    /// drawer, `D` the achievements list, and the FDS disk side. `false` for a key this window
-    /// does not use, or for a slot key with no game (#82).
+    /// `R` reset (asked first on a running game, #276), `F6` screenshot, `F9` start and stop a
+    /// recording, `F1` the status bar, `F11` the drawer, `D` the achievements list, and the FDS
+    /// disk side. `false` for a key this window does not use, or for a slot key with no game
+    /// (#82).
     pub fn hotkey(&mut self, key: &str) -> bool {
+        // #276: an armed R or F5 waits for the same key's next press; another key clears it.
+        if self.confirm.is_some_and(|(armed, _, _)| armed != key) {
+            self.confirm = None;
+        }
         // #117: an open tune's Up and Down change the song. They come first because the pad's
         // Up and Down would otherwise keep the keys for a game that is not playing.
         if nsf::hotkey(self, key) {
@@ -1160,8 +1202,12 @@ impl App {
             return true;
         }
         // #74: a game button keeps its key; the window's own key does nothing while one is bound
-        // to it, so the player never gets two actions from one press.
+        // to it, so the player never gets two actions from one press. #276: the press says why.
         if keys::claimed(self, key) {
+            self.show_notice(
+                format!("{key} is bound to a game button; change it on the Input page"),
+                false,
+            );
             return false;
         }
         match key {
@@ -1190,9 +1236,19 @@ impl App {
             "F7" => states::load_selected(self),
             // #81: M silences the mix and remembers it; the drawer shows the same switch.
             "M" => audio::toggle_mute(self),
-            // #82: the four keys the old apps had. R asks nothing, as a reset is not a save.
+            // #82 changed by #276: R on a running game asks for a second press, then resets.
             // #51: a movie owns the run while it plays; `App::reset` is the one guard.
-            "R" => self.reset(),
+            "R" => {
+                if self.machine.is_none() {
+                    return self.reset();
+                }
+                if self.second_press("R", 0) {
+                    return self.reset();
+                }
+                self.show_notice("Reset the game? Press R again to confirm", false);
+                self.arm_confirm("R", 0);
+                true
+            }
             "F6" => screenshot::take(self),
             // #93: F9 is the Video page's Start/Stop recording row, in one key.
             "F9" => record::toggle(self),
@@ -1211,14 +1267,20 @@ impl App {
     }
 
     pub fn set_fast_forward(&mut self, on: bool) {
-        self.fast_forward = on;
         if on {
+            // #276: a held Tab is not a hotkey press, but it still ends an armed confirm.
+            self.confirm = None;
             self.pacer.reset();
         }
+        self.fast_forward = on;
     }
 
     /// Reports the rewind key. A fresh hold starts the pacer from zero, as a pause does.
     pub fn set_rewinding(&mut self, on: bool) {
+        if on {
+            // #276: a held rewind key is not a hotkey press, but it still ends an armed confirm.
+            self.confirm = None;
+        }
         // #52: rewind is off in hardcore mode; the key says so once per hold.
         if on && self.refuse_hardcore(hardcore::Action::Rewind) {
             return;
@@ -1336,7 +1398,9 @@ impl App {
     /// Presses the console's reset button: the machine goes back to power-on, the rewind ring is
     /// dropped (it held the timeline before the reset, and walking back into it would be a
     /// different game than the one on screen — the old app's `R` key), and the bar says `reset`.
-    /// A reset asks nothing: it is not a save (#82). `false` with no game.
+    /// A reset asks nothing here: the `R` key asks first on a running game (#276) and the
+    /// drawer's Reset row and hardcore mode go straight through, as before (#82). `false` with no
+    /// game.
     pub fn reset(&mut self) -> bool {
         // #51: a reset is an input, and a playing movie owns every frame's input; the drawer's
         // This game > Reset row comes through here too, so the two paths cannot disagree.
@@ -1748,6 +1812,8 @@ impl App {
 
     /// Puts a notice in the bar. A plain one goes after [`status_bar::NOTICE_SECS`]; an error stays.
     pub fn show_notice(&mut self, text: impl Into<String>, error: bool) {
+        // #276: an armed R/F5 confirm belongs to its own prompt; any notice posted after it ends it.
+        self.confirm = None;
         self.notice = Some(Notice {
             text: text.into(),
             error,
@@ -1761,6 +1827,7 @@ impl App {
 
     pub fn dismiss_notice(&mut self) {
         self.notice = None;
+        self.confirm = None;
     }
 
     /// The last refusal, in the detector's or the core's own words, for the refusal screen.
@@ -2239,6 +2306,8 @@ impl App {
         // #272: a new game starts with the lid open, the state of the machine it opens with.
         self.lid_closed = false;
         self.menu.close();
+        // #276: another game starts with no armed R or F5 confirm.
+        self.confirm = None;
         self.apply_video();
         // #98: a Game Boy opens on the cable the settings name.
         crate::link::on_open(self);
@@ -2732,6 +2801,12 @@ impl App {
 
     /// Re-asks every module for its rows. Called when the drawer is open, and after any action.
     pub fn refresh(&mut self) {
+        // #276: opening or closing the drawer clears an armed R/F5 confirm.
+        let open = self.menu.is_open();
+        if open != self.drawer_open {
+            self.drawer_open = open;
+            self.confirm = None;
+        }
         let rows = menu::Rows::collect(self);
         self.menu.set_rows(rows);
         self.menu.set_recents(self.recents.clone());
