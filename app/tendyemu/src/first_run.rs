@@ -521,7 +521,7 @@ pub fn on_frame(app: &mut App) {
     }
     // #273: one sentence for the menu key, the same words the idle window and the README use.
     app.show_notice(
-        &format!("old app files found: {}, then copy them from Setup", {
+        format!("old app files found: {}, then copy them from Setup", {
             let hint = crate::draw::MENU_KEY_HINT;
             format!(
                 "{}{}",
