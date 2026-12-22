@@ -194,6 +194,18 @@ impl fmt::Display for JitError {
 
 impl std::error::Error for JitError {}
 
+/// The back end emits x86-64 only: on any other host the crate builds, construction answers
+/// `Unsupported`, and the caller interprets.
+pub(crate) fn host_check(x86_64: bool) -> Result<(), JitError> {
+    if x86_64 {
+        Ok(())
+    } else {
+        Err(JitError::Unsupported(
+            "tendy-jit implements an x86-64 host back end only",
+        ))
+    }
+}
+
 /// Why a host fault could not be handled by the JIT.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FaultError(pub String);
@@ -511,6 +523,7 @@ impl<'a, F: Frontend> Jit<'a, F> {
     /// an empty direct window is served entirely through the callbacks,
     /// which is behaviourally a fastmem miss on every access.
     pub fn new(frontend: F, config: Config, memory: DataMemory) -> Result<Jit<'a, F>, JitError> {
+        host_check(cfg!(target_arch = "x86_64"))?;
         // Fast memory accesses read and write host-order bytes; a guest that
         // declares big-endian memory gets the byte swap in the fast path. The
         // slow callbacks encode the guest order themselves.

@@ -12,10 +12,19 @@
 //!
 //! Only x86-64 hosts are supported. The crate has no dependencies.
 
-#[cfg(not(target_arch = "x86_64"))]
-compile_error!("tendy-jit implements an x86-64 host back end only");
-
 pub mod backend;
 pub mod gir;
 pub mod rt;
 mod x64;
+
+#[cfg(test)]
+mod tests {
+    use crate::backend::{JitError, host_check};
+
+    /// The non-x86-64 answer, asked for on the x86-64 host that runs the tests (#259).
+    #[test]
+    fn only_an_x86_64_host_has_a_back_end() {
+        assert_eq!(host_check(true), Ok(()));
+        assert!(matches!(host_check(false), Err(JitError::Unsupported(_))));
+    }
+}
