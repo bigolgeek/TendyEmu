@@ -36,11 +36,16 @@ have. It runs on glibc 2.35 or newer (Ubuntu 22.04 and later).
 
 ## First run
 
-Start TendyEmu with no game and an empty window appears. Press `Esc` or `F11` to open the
-drawer, choose **Open ROM...**, and pick a file. You can also name a game on the command
-line:
+Start TendyEmu with no game and an empty window appears with an **Open ROM...** button:
+click it, or drop a file on the window, and the game opens. Press `Esc` for the menu at any
+time — `F11` opens the drawer too — and choose **Open ROM...** there. You can also name a
+game on the command line:
 
     tendyemu path/to/game.sfc
+
+If a file is refused, the window says why: `Enter` or the **Open ROM...** button opens
+another file, and `Esc` goes back to the empty window. The drawer's **Quit** row is the one
+way to quit the app.
 
 The last ten games stay under **Recent ROMs**. If the settings or saves of the earlier
 `gb-rust` or `snes-rust` apps are found, the Emulation page offers to copy them once.

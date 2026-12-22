@@ -202,6 +202,32 @@ fn old_settings_land_in_system_section() {
 }
 
 #[test]
+fn the_first_run_notice_names_esc_for_the_menu() {
+    // #273 (F5): the menu key has one sentence; the notice no longer says "menu (M)", which is
+    // the mute key.
+    let scratch = Scratch::new("notice-menu-key");
+    let gb = scratch.old("gb-rust");
+    scratch.write(&gb.join("config.toml"), b"scale = 5\n");
+    let mut app = App::new(scratch.paths());
+    app.tick(0.1);
+    let notice = app
+        .notice()
+        .expect("the first-run notice is shown")
+        .text
+        .clone();
+    assert!(
+        notice
+            .to_lowercase()
+            .contains(&tendyemu::draw::MENU_KEY_HINT.to_lowercase()),
+        "the notice names the menu key in the shared words: {notice:?}"
+    );
+    assert!(
+        !notice.contains(&format!("({})", 'M')),
+        "the notice does not name M as the menu key: {notice:?}"
+    );
+}
+
+#[test]
 fn no_old_apps_no_offer() {
     let scratch = Scratch::new("none");
     let mut app = App::new(scratch.paths());
