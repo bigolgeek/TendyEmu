@@ -1,0 +1,403 @@
+//! #276 acceptance checks: two-step confirms for `R` and `F5`, the pad-claimed hotkey notice,
+//! gamepad status and pad-button rebinding on the Input page, the "/" drawer filter, the per-game
+//! "For" label and the first-run Controls step.
+//!
+//! Every test here uses only the public API that exists on the base tree, so the file compiles
+//! before the change and each check fails on behaviour. Real gamepad hardware is by eye.
+
+use std::fs;
+use std::path::PathBuf;
+
+use tendy_core::{Buttons, SystemKind};
+use tendyemu::app::App;
+use tendyemu::gamepad::{self, GamepadButton};
+use tendyemu::keys;
+use tendyemu::menu::{self, Entry, Level, Module, Row, RowAct, Rows};
+use tendyemu::paths::Paths;
+use tendyemu::states;
+
+/// A scratch config folder, removed when the test ends.
+struct Scratch {
+    root: PathBuf,
+}
+
+impl Scratch {
+    fn new(name: &str) -> Scratch {
+        let root =
+            std::env::temp_dir().join(format!("tendyemu-ui-276-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("the scratch folder is writable");
+        Scratch { root }
+    }
+
+    fn paths(&self) -> Paths {
+        Paths::new(self.root.clone())
+    }
+
+    fn write(&self, name: &str, bytes: &[u8]) -> PathBuf {
+        let path = self.root.join(name);
+        fs::write(&path, bytes).expect("the scratch image is writable");
+        path
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+/// An iNES cartridge: 16 KiB of PRG and 8 KiB of CHR.
+fn nes_rom() -> Vec<u8> {
+    let mut rom = vec![b'N', b'E', b'S', 0x1A, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    rom.extend(std::iter::repeat_n(0xEAu8, 16 * 1024));
+    rom.extend(std::iter::repeat_n(0x00u8, 8 * 1024));
+    let vectors = 16 + 16 * 1024 - 6;
+    for at in [vectors, vectors + 2, vectors + 4] {
+        rom[at] = 0x00;
+        rom[at + 1] = 0x80;
+    }
+    rom
+}
+
+fn open_page(app: &mut App, level: Level) {
+    app.menu_mut().open();
+    app.menu_mut().set_level(level);
+    app.refresh();
+}
+
+fn item_rows(app: &App) -> Vec<Row> {
+    app.menu()
+        .entries()
+        .into_iter()
+        .filter_map(|entry| match entry {
+            Entry::Item(item) => Some(item.row),
+            _ => None,
+        })
+        .collect()
+}
+
+fn notice_text(app: &App) -> String {
+    app.notice()
+        .map(|notice| notice.text.clone())
+        .unwrap_or_default()
+}
+
+#[test]
+fn r_asks_once_before_resetting_a_running_game() {
+    let scratch = Scratch::new("r-confirm");
+    let rom = scratch.write("synthetic.nes", &nes_rom());
+    let mut app = App::new(scratch.paths());
+    app.open(&rom).expect("the synthetic cartridge opens");
+    for _ in 0..10 {
+        app.tick(1.0 / 60.0);
+    }
+    let before = app.machine_mut().expect("a game").save_state();
+
+    assert!(app.hotkey("R"), "R is still the window's key");
+    let ask = notice_text(&app);
+    assert!(
+        ask.contains("Press R again"),
+        "the first R asks instead of resetting: {ask}"
+    );
+    assert_eq!(
+        app.machine_mut().expect("a game").save_state(),
+        before,
+        "one R never resets on its own"
+    );
+
+    assert!(app.hotkey("R"), "the second R is taken");
+    assert_eq!(notice_text(&app), "reset");
+    assert_ne!(
+        app.machine_mut().expect("a game").save_state(),
+        before,
+        "the second R resets the game"
+    );
+}
+
+#[test]
+fn f5_asks_once_before_replacing_a_slot_and_names_the_backup() {
+    let scratch = Scratch::new("f5-confirm");
+    let paths = scratch.paths();
+    let rom = scratch.write("synthetic.nes", &nes_rom());
+    let mut app = App::new(paths.clone());
+    app.open(&rom).expect("the synthetic cartridge opens");
+    let state = states::state_path(&paths, SystemKind::Nes, &rom, 1);
+
+    assert!(app.hotkey("F5"), "F5 saves into an empty slot");
+    assert!(
+        notice_text(&app).starts_with("state saved to slot 1"),
+        "{}",
+        notice_text(&app)
+    );
+    let first = fs::read(&state).expect("the state file is written");
+
+    for _ in 0..10 {
+        app.tick(1.0 / 60.0);
+    }
+
+    assert!(app.hotkey("F5"), "F5 over a filled slot asks");
+    let ask = notice_text(&app);
+    assert!(
+        ask.contains(".bak"),
+        "the ask names the backup it keeps: {ask}"
+    );
+    assert_eq!(
+        fs::read(&state).expect("the state file is still there"),
+        first,
+        "one F5 never replaces a filled slot"
+    );
+
+    assert!(app.hotkey("F5"), "the second F5 is taken");
+    assert!(
+        notice_text(&app).starts_with("state saved to slot 1"),
+        "{}",
+        notice_text(&app)
+    );
+    assert_ne!(
+        fs::read(&state).expect("the state file is written again"),
+        first,
+        "the second F5 replaced the state"
+    );
+    assert!(
+        states::backup_path(&state).is_file(),
+        "the old state is kept beside it as .bak"
+    );
+}
+
+#[test]
+fn a_key_a_game_button_took_says_so_once_on_the_press() {
+    let scratch = Scratch::new("claimed-notice");
+    let rom = scratch.write("synthetic.nes", &nes_rom());
+    let mut app = App::new(scratch.paths());
+    app.open(&rom).expect("the synthetic cartridge opens");
+
+    let b = keys::rows(&app)
+        .iter()
+        .position(|row| row.label == "B")
+        .expect("the Input page has a B row");
+    assert!(keys::on_row(&mut app, b, RowAct::Key("H".into())));
+    assert!(keys::claimed(&app, "H"), "the B button holds H now");
+    app.dismiss_notice();
+
+    assert!(!app.hotkey("H"), "the game keeps its key");
+    let notice = notice_text(&app);
+    assert!(
+        notice.contains('H') && notice.contains("game button"),
+        "the press says why the window did nothing: {notice}"
+    );
+
+    // A key the map does not hold stays the window's own and says nothing.
+    app.dismiss_notice();
+    assert!(app.hotkey("M"), "M is not bound to a game button");
+    assert!(
+        app.notice().is_none(),
+        "no notice for a key the game does not hold"
+    );
+}
+
+#[test]
+fn input_page_shows_the_gamepad_status_and_pad_button_rows() {
+    let scratch = Scratch::new("pad-status");
+    let mut app = App::new(scratch.paths());
+    let rows = Rows::collect(&app).of(Module::Gamepad).to_vec();
+    assert_eq!(rows[0].label, "Gamepad", "the switch stays first");
+    let status = rows
+        .iter()
+        .find(|row| row.label == "Gamepad status")
+        .unwrap_or_else(|| {
+            panic!(
+                "the Input page lists the gamepad status: {:?}",
+                rows.iter().map(|r| &r.label).collect::<Vec<_>>()
+            )
+        });
+    assert_eq!(status.value, "none seen", "no pad was polled in a test");
+    assert!(
+        rows.iter()
+            .any(|row| row.label == "A" && row.kind == menu::RowKind::Rebind),
+        "every button of the system in view has a pad rebind row"
+    );
+}
+
+#[test]
+fn a_pad_button_rebind_is_written_to_the_system_file() {
+    let scratch = Scratch::new("pad-rebind");
+    let paths = scratch.paths();
+    let mut app = App::new(paths.clone());
+
+    let rows = gamepad::rows(&app);
+    let a = rows
+        .iter()
+        .position(|row| row.label == "A")
+        .expect("the Input page has an A pad row");
+    assert_eq!(rows[a].value, "A", "the shipped pad layout: A on A");
+    let y = rows
+        .iter()
+        .position(|row| row.label == "Y")
+        .expect("the Input page has a Y pad row");
+
+    assert!(gamepad::on_row(&mut app, a, RowAct::Key("Y".into())));
+    let rows = gamepad::rows(&app);
+    assert_eq!(rows[a].value, "Y", "A now reads the pad's Y button");
+    assert_eq!(
+        rows[y].value, "A",
+        "the pad's Y button left the Y row and took A's old button"
+    );
+
+    let text = fs::read_to_string(paths.gamepad_file(SystemKind::Gb))
+        .expect("the rebind is written to the system's gamepad file");
+    let written = gamepad::bindings_from_text(&text).expect("the written file parses");
+    assert!(written.contains(&(GamepadButton::Y, Buttons::A)));
+    assert!(written.contains(&(GamepadButton::A, Buttons::Y)));
+}
+
+#[test]
+fn pad_rows_follow_the_system_picker_with_no_game() {
+    let scratch = Scratch::new("pad-system-pick");
+    let mut app = App::new(scratch.paths());
+    assert_eq!(app.view_system(), SystemKind::Gb);
+    for _ in 0..SystemKind::ALL.len() {
+        if app.view_system() == SystemKind::N64 {
+            break;
+        }
+        assert!(app.cycle_system(tendyemu::settings::Direction::Right));
+    }
+    assert_eq!(
+        app.view_system(),
+        SystemKind::N64,
+        "the System selector picks a system with no game"
+    );
+    let labels: Vec<String> = gamepad::rows(&app)
+        .iter()
+        .map(|row| row.label.clone())
+        .collect();
+    assert!(
+        labels.iter().any(|label| label == "C-Up"),
+        "the pad rows follow the picked system: {labels:?}"
+    );
+}
+
+#[test]
+fn the_slash_filter_narrows_the_page_and_escape_clears_it() {
+    let scratch = Scratch::new("filter");
+    let mut app = App::new(scratch.paths());
+    open_page(&mut app, Level::Top);
+    let total = item_rows(&app).len();
+    assert!(total > 3, "the Top page lists its rows");
+
+    assert!(menu::key(app.menu_mut(), "/"), "the / key opens the filter");
+    for letter in ["V", "I", "D"] {
+        assert!(menu::key(app.menu_mut(), letter), "typing edits the filter");
+    }
+    app.refresh();
+    let rows = item_rows(&app);
+    assert!(
+        rows.iter().any(|row| row.label == "Video"),
+        "the match stays: {:?}",
+        rows.iter().map(|r| &r.label).collect::<Vec<_>>()
+    );
+    assert!(
+        !rows.iter().any(|row| row.label == "Audio"),
+        "a row that does not match is hidden"
+    );
+    assert!(rows.len() < total, "the filter narrows the page");
+    for row in &rows {
+        let haystack = format!("{} {} {}", row.label, row.value, row.desc).to_lowercase();
+        assert!(haystack.contains("vid"), "only matches stay: {haystack}");
+    }
+
+    // Enter keeps the filter and stops typing; the page did not change.
+    assert!(menu::key(app.menu_mut(), "Enter"));
+    assert_eq!(app.menu().level(), Level::Top);
+    assert_eq!(item_rows(&app).len(), rows.len(), "the filter stays on");
+
+    // Escape clears the filter before it leaves the page.
+    assert!(menu::key(app.menu_mut(), "Escape"));
+    assert_eq!(app.menu().level(), Level::Top, "Esc clears, not leaves");
+    assert_eq!(item_rows(&app).len(), total, "the whole page is back");
+
+    // Nothing matches: one plain row says so, and Backspace brings the rows back.
+    assert!(menu::key(app.menu_mut(), "/"));
+    for letter in ["Q", "Q"] {
+        assert!(menu::key(app.menu_mut(), letter));
+    }
+    let empty = item_rows(&app);
+    assert_eq!(
+        empty.len(),
+        1,
+        "one row says there are no matches: {empty:?}"
+    );
+    assert!(
+        empty[0].label.contains("No matches"),
+        "the row is plain: {}",
+        empty[0].label
+    );
+    for _ in 0..2 {
+        assert!(menu::key(app.menu_mut(), "Backspace"));
+    }
+    assert_eq!(item_rows(&app).len(), total);
+}
+
+#[test]
+fn the_per_game_page_says_for_this_game_and_all_games() {
+    let scratch = Scratch::new("for-label");
+    let rom = scratch.write("synthetic.nes", &nes_rom());
+    let mut app = App::new(scratch.paths());
+    app.open(&rom).expect("the synthetic cartridge opens");
+    let rows = Rows::collect(&app).of(Module::Games).to_vec();
+    let label = rows
+        .iter()
+        .find(|row| row.label == "For")
+        .unwrap_or_else(|| {
+            panic!(
+                "the per-game page has a For row: {:?}",
+                rows.iter().map(|r| &r.label).collect::<Vec<_>>()
+            )
+        });
+    assert_eq!(label.value, "this game / all games");
+}
+
+#[test]
+fn the_first_run_opens_with_the_controls_step_and_drops_it_once_a_file_exists() {
+    let scratch = Scratch::new("controls-step");
+    let paths = scratch.paths();
+    let app = App::new(paths.clone());
+
+    let rows = Rows::collect(&app).own(Level::Top).to_vec();
+    let keyboard = rows
+        .iter()
+        .find(|row| row.label == "Keyboard")
+        .unwrap_or_else(|| {
+            panic!(
+                "a first run opens with the keyboard readout: {:?}",
+                rows.iter().map(|r| &r.label).collect::<Vec<_>>()
+            )
+        });
+    assert!(
+        keyboard.value.contains('Z')
+            && keyboard.value.contains('X')
+            && keyboard.value.contains("Enter"),
+        "the readout names the built-in keys: {}",
+        keyboard.value
+    );
+    let pad = rows
+        .iter()
+        .find(|row| row.label == "Gamepad")
+        .expect("a first run opens with the gamepad readout");
+    assert_eq!(pad.value, "none seen");
+    assert_eq!(
+        pad.kind,
+        menu::RowKind::Action,
+        "the step opens the Input page"
+    );
+
+    // A saved keys file ends the first run; the step goes away.
+    let keys_file = paths.keys_file(SystemKind::Gb);
+    fs::create_dir_all(keys_file.parent().expect("the system folder")).expect("writable");
+    fs::write(&keys_file, "a = K\n").expect("the keys file is writable");
+    let rows = Rows::collect(&app).own(Level::Top).to_vec();
+    assert!(
+        !rows.iter().any(|row| row.label == "Keyboard"),
+        "the Controls step is for a first run only"
+    );
+}
