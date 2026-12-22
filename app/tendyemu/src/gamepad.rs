@@ -15,11 +15,13 @@
 //! until the window loop is running, and never presses anything while the drawer is open.
 
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use tendy_core::{Buttons, Capability, Machine, Stick};
+use tendy_core::{Buttons, Capability, Machine, Stick, SystemKind};
 
 use crate::app::App;
 use crate::menu::{Row, RowAct, RowKind};
+use crate::paths::Paths;
 
 /// Left-stick deadzone, in stick units (`1.0` is full deflection).
 ///
@@ -74,6 +76,20 @@ impl GamepadButton {
         }
     }
 
+    /// The plain name the Input page's pad rows show (#276): the shoulders and the D-pad spelled
+    /// out; [`name`](GamepadButton::name) stays the file's own spelling.
+    pub fn display_name(self) -> &'static str {
+        match self {
+            GamepadButton::LeftShoulder => "Left bumper",
+            GamepadButton::RightShoulder => "Right bumper",
+            GamepadButton::DpadUp => "Up",
+            GamepadButton::DpadDown => "Down",
+            GamepadButton::DpadLeft => "Left",
+            GamepadButton::DpadRight => "Right",
+            other => other.name(),
+        }
+    }
+
     /// Parses a binding name. Case-sensitive, like the key names, so a typo is reported rather
     /// than silently binding something else.
     pub fn from_name(name: &str) -> Option<GamepadButton> {
@@ -94,6 +110,17 @@ impl GamepadButton {
             _ => return None,
         })
     }
+}
+
+/// Reads a pad button by the name a row or a file uses (#276): the file's spelling (`Y`,
+/// `DpadUp`) or the plain one the Input page shows (`Up`).
+pub fn pad_from_name(name: &str) -> Option<GamepadButton> {
+    GamepadButton::from_name(name).or_else(|| {
+        DEFAULT_BINDINGS
+            .iter()
+            .map(|(pad, _)| *pad)
+            .find(|pad| pad.display_name() == name)
+    })
 }
 
 /// One gamepad's state for one frame, in the app's own terms rather than XInput's.
@@ -264,28 +291,53 @@ pub fn bindings_from_text(text: &str) -> Result<Vec<(GamepadButton, Buttons)>, S
 /// otherwise. Cached per config folder and system, so the file is read once a session; a missing
 /// file is the shipped table and a broken one is one plain line.
 pub fn bindings(app: &mut App) -> Vec<(GamepadButton, Buttons)> {
-    let Some(system) = app.system() else {
-        return DEFAULT_BINDINGS.to_vec();
-    };
+    let system = app.view_system();
+    loaded(app, system)
+}
+
+/// `<system>/gamepad.txt` on top of the shipped table for `system`: cached per file, a missing
+/// file is the shipped table, a broken one the shipped table and one plain line (#108).
+pub(crate) fn loaded(app: &mut App, system: SystemKind) -> Vec<(GamepadButton, Buttons)> {
     let file = app.paths().gamepad_file(system);
-    let mut cache = BINDINGS.lock().unwrap_or_else(|poison| poison.into_inner());
-    if let Some((_, bindings)) = cache.iter().find(|(at, _)| *at == file) {
-        return bindings.clone();
+    {
+        let cache = BINDINGS.lock().unwrap_or_else(|poison| poison.into_inner());
+        if let Some((_, bindings)) = cache.iter().find(|(at, _)| *at == file) {
+            return bindings.clone();
+        }
     }
-    let loaded = match std::fs::read_to_string(&file) {
-        Ok(text) => bindings_from_text(&text),
-        Err(why) if why.kind() == std::io::ErrorKind::NotFound => Ok(DEFAULT_BINDINGS.to_vec()),
-        Err(why) => Err(format!("cannot read {}: {why}", file.display())),
-    };
-    let (bindings, notice) = match loaded {
+    let (bindings, notice) = match read_bindings(&file) {
         Ok(bindings) => (bindings, None),
         Err(why) => (DEFAULT_BINDINGS.to_vec(), Some(why)),
     };
     if let Some(why) = notice {
         app.show_notice(format!("gamepad bindings: {why}"), true);
     }
+    let mut cache = BINDINGS.lock().unwrap_or_else(|poison| poison.into_inner());
     cache.push((file, bindings.clone()));
     bindings
+}
+
+/// The table a gamepad file holds, with no notice and no cache write, for the Input page's rows
+/// (which only read, so a broken file is reported once by [`loaded`], not on every refresh).
+fn file_bindings(paths: &Paths, system: SystemKind) -> Vec<(GamepadButton, Buttons)> {
+    let file = paths.gamepad_file(system);
+    {
+        let cache = BINDINGS.lock().unwrap_or_else(|poison| poison.into_inner());
+        if let Some((_, bindings)) = cache.iter().rev().find(|(at, _)| *at == file) {
+            return bindings.clone();
+        }
+    }
+    read_bindings(&file).unwrap_or_else(|_| DEFAULT_BINDINGS.to_vec())
+}
+
+/// Reads a gamepad file: `Ok(shipped table)` when it is missing, `Err(one plain line)` when it
+/// cannot be read or parsed.
+fn read_bindings(file: &std::path::Path) -> Result<Vec<(GamepadButton, Buttons)>, String> {
+    match std::fs::read_to_string(file) {
+        Ok(text) => bindings_from_text(&text),
+        Err(why) if why.kind() == std::io::ErrorKind::NotFound => Ok(DEFAULT_BINDINGS.to_vec()),
+        Err(why) => Err(format!("cannot read {}: {why}", file.display())),
+    }
 }
 
 /// One core button on one pad button.
@@ -293,6 +345,57 @@ type Binding = (GamepadButton, Buttons);
 
 /// The loaded bindings, so a file is read once a folder (#108).
 static BINDINGS: Mutex<Vec<(std::path::PathBuf, Vec<Binding>)>> = Mutex::new(Vec::new());
+
+/// Forgets any cached table for `file`, so the next read takes what was just written (#276).
+fn forget_bindings(file: &std::path::Path) {
+    let mut cache = BINDINGS.lock().unwrap_or_else(|poison| poison.into_inner());
+    cache.retain(|(at, _)| at != file);
+}
+
+/// Writes `<system>/gamepad.txt` from a table (#276): one `core button = pad button` line per
+/// bound button, in [`Buttons`] order, with the file's own header comment.
+fn save_bindings(paths: &Paths, system: SystemKind, table: &[Binding]) -> Result<(), String> {
+    let file = paths.gamepad_file(system);
+    let dir = file.parent().unwrap_or_else(|| std::path::Path::new("."));
+    std::fs::create_dir_all(dir)
+        .map_err(|why| format!("cannot create {}: {why}", dir.display()))?;
+    let mut text = format!(
+        "# {} gamepad bindings: one `button = pad button` a line\n",
+        system.display_name()
+    );
+    for (bits, name) in Buttons::ALL {
+        if let Some((pad, _)) = table.iter().find(|(_, core)| *core == bits) {
+            text.push_str(&format!("{name} = {}\n", pad.name()));
+        }
+    }
+    std::fs::write(&file, text).map_err(|why| format!("cannot write {}: {why}", file.display()))?;
+    forget_bindings(&file);
+    Ok(())
+}
+
+/// Whether the window has seen a pad since it started (#276).
+static SEEN: AtomicBool = AtomicBool::new(false);
+
+/// Notes whether any of `pads` answered, so the Input page can say a pad was seen (#276).
+pub(crate) fn note_seen(pads: &[Option<GamepadState>; 4]) {
+    if pads.iter().any(Option::is_some) {
+        SEEN.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Whether a pad has answered a poll since the window started (#276).
+pub fn seen() -> bool {
+    SEEN.load(Ordering::Relaxed)
+}
+
+/// The Input page's detection line (#276): a pad has answered a poll, or none has.
+pub fn status_word() -> &'static str {
+    if seen() { "detected" } else { "none seen" }
+}
+
+/// Player one's last sampled state while the drawer has the window (#276), so a pad button
+/// already held when a rebind row armed is not the press the row waits for.
+static LAST_PAD: Mutex<Option<GamepadState>> = Mutex::new(None);
 
 /// The pad bits a gamepad contributes without left-stick-to-D-pad synthesis (used when the core
 /// consumes the stick as an analog axis via [`Capability::AnalogStick`]).
@@ -585,6 +688,7 @@ pub fn on_frame(app: &mut App) {
     // Paused, or the drawer open: nothing should reach a paused machine, a pad button held while
     // the drawer closes must not press the game, and the motors stop with the input.
     if app.held() {
+        sample_pad(app);
         drive_rumble(app, false);
         return;
     }
@@ -609,6 +713,7 @@ pub fn on_frame(app: &mut App) {
     } else {
         [poll_slot(0), None, None, None]
     };
+    note_seen(&pads);
     let keyboard = crate::keys::current_pad(app).unwrap_or(Buttons::NONE);
     let keyboard2 = crate::keys::current_pad2(app).unwrap_or(Buttons::NONE);
     let mut pad = Buttons::NONE;
@@ -616,6 +721,40 @@ pub fn on_frame(app: &mut App) {
         pad = apply_input_with(machine, keyboard, keyboard2, &bindings, &pads);
     }
     app.set_live_pad(pad);
+}
+
+/// While the drawer has the window (#276): reads player one's pad once a frame on the drawer's
+/// own ticks, so the Input page can say a pad has been seen and a pad rebind row can take a
+/// press. Nothing reaches the paused machine. Off, the switch says no pad is read at all.
+fn sample_pad(app: &mut App) {
+    if !enabled(app) {
+        return;
+    }
+    let state = poll_slot(0);
+    note_seen(&[state, None, None, None]);
+    let mut last = LAST_PAD.lock().unwrap_or_else(|poison| poison.into_inner());
+    let before = *last;
+    *last = state;
+    let Some(state) = state else {
+        return;
+    };
+    // A button that was already down on the previous sample is not a fresh press.
+    let Some(at) = app
+        .menu()
+        .capture()
+        .filter(|at| at.module == crate::menu::Module::Gamepad)
+    else {
+        return;
+    };
+    let pressed = DEFAULT_BINDINGS
+        .iter()
+        .map(|(pad, _)| *pad)
+        .find(|pad| state.is_down(*pad) && !before.is_some_and(|before| before.is_down(*pad)));
+    drop(last);
+    if let Some(pad) = pressed {
+        crate::menu::disarm_capture(app.menu_mut());
+        on_row(app, at.index, RowAct::Key(pad.name().to_string()));
+    }
 }
 
 /// Whether pad input is on: the running system's `gamepad` key, on unless stored off (#96).
@@ -629,24 +768,74 @@ pub fn enabled(app: &App) -> bool {
     }
 }
 
-/// The Input page's gamepad row: turns pad input on and off (#96). The mapping itself is fixed
-/// (see [`DEFAULT_BINDINGS`]); this row is the switch the window loop reads.
+/// The Input page's gamepad rows: the On/Off switch (#96), then whether a pad has been seen, a
+/// plain line saying the rows below take a press, and one rebind row per button of the system in
+/// view showing the pad button bound to it (#276). The rows follow the System selector's pick,
+/// so they work with no game running (#275).
 pub fn rows(app: &App) -> Vec<Row> {
-    vec![Row {
-        label: "Gamepad".to_string(),
-        value: if enabled(app) { "On" } else { "Off" }.to_string(),
-        kind: RowKind::Toggle,
-        desc: "Read the gamepad; off, the keyboard plays alone.",
-        hotkey: "",
-        systems: crate::menu::Systems::ALL,
-        requires: None,
-        act: None,
-    }]
+    let system = app.view_system();
+    let table = file_bindings(app.paths(), system);
+    let mut rows = vec![
+        Row {
+            label: "Gamepad".to_string(),
+            value: if enabled(app) { "On" } else { "Off" }.to_string(),
+            kind: RowKind::Toggle,
+            desc: "Read the gamepad; off, the keyboard plays alone.",
+            hotkey: "",
+            systems: crate::menu::Systems::ALL,
+            requires: None,
+            act: None,
+        },
+        Row::info(
+            "Gamepad status",
+            status_word(),
+            "A pad that has answered a poll since the window started; plug one in and press a button",
+        ),
+        Row::info(
+            "Pad buttons",
+            "Enter to change",
+            "Enter on a button, then press the pad button it should read",
+        ),
+    ];
+    for index in crate::keys::visible(system) {
+        let core = Buttons::ALL[*index].0;
+        let value = table
+            .iter()
+            .find(|(_, bound)| *bound == core)
+            .map(|(pad, _)| pad.display_name())
+            .unwrap_or("none");
+        rows.push(Row {
+            label: crate::keys::ROW_LABELS[*index].to_string(),
+            value: value.to_string(),
+            kind: RowKind::Rebind,
+            desc: "Enter, then press the gamepad button; one that was on another button swaps",
+            hotkey: "",
+            systems: crate::menu::Systems::ALL,
+            requires: None,
+            act: None,
+        });
+    }
+    rows
+}
+
+/// The gamepad rows on the Input page: row 0 flips the switch (#96); a button row takes a pad
+/// button named by `RowAct::Key` and writes it to `<system>/gamepad.txt` (#276). `false` for
+/// anything it does not own.
+pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
+    match index {
+        0 => on_switch(app, act),
+        // 1 is the status line and 2 the plain hint: neither changes anything.
+        1 | 2 => false,
+        _ => match act {
+            RowAct::Key(name) => bind_pad(app, index - 3, &name),
+            _ => false,
+        },
+    }
 }
 
 /// Flips the gamepad row, writing the switch where the value is read from (#96).
-pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
-    if index != 0 || !matches!(act, RowAct::Activate | RowAct::Step(_)) {
+fn on_switch(app: &mut App, act: RowAct) -> bool {
+    if !matches!(act, RowAct::Activate | RowAct::Step(_)) {
         return false;
     }
     let on = !enabled(app);
@@ -674,6 +863,52 @@ pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
             false
         }
     }
+}
+
+/// Rebinds the button row `index` (into the system in view's button list) to the pad button
+/// `name` (#276): that core button now reads the pad button, and a pad button that pressed
+/// another core button takes this row's old one (or its shipped one when the row had none), so
+/// one pad button never presses two buttons. Written to `<system>/gamepad.txt` at once.
+fn bind_pad(app: &mut App, index: usize, name: &str) -> bool {
+    let system = app.view_system();
+    let Some(button_index) = crate::keys::visible(system).get(index).copied() else {
+        return false;
+    };
+    let core = Buttons::ALL[button_index].0;
+    let label = crate::keys::ROW_LABELS[button_index];
+    let Some(pad_button) = pad_from_name(name) else {
+        app.show_notice(format!("not a gamepad button: {name}"), true);
+        return true;
+    };
+    let mut table = loaded(app, system);
+    let old_pad = table
+        .iter()
+        .find(|(_, bound)| *bound == core)
+        .map(|(pad, _)| *pad);
+    let other = table
+        .iter()
+        .find(|(pad, _)| *pad == pad_button)
+        .map(|(_, bound)| *bound)
+        .filter(|bound| *bound != core);
+    table.retain(|(pad, bound)| *bound != core && *pad != pad_button);
+    table.push((pad_button, core));
+    if let Some(other) = other {
+        let keep = old_pad.or_else(|| {
+            DEFAULT_BINDINGS
+                .iter()
+                .find(|(_, bound)| *bound == other)
+                .map(|(pad, _)| *pad)
+        });
+        if let Some(keep) = keep {
+            table.retain(|(pad, bound)| *pad != keep && *bound != other);
+            table.push((keep, other));
+        }
+    }
+    match save_bindings(app.paths(), system, &table) {
+        Ok(()) => app.show_notice(format!("{label} = {}", pad_button.display_name()), false),
+        Err(why) => app.show_notice(why, true),
+    }
+    true
 }
 
 #[cfg(target_os = "windows")]

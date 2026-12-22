@@ -199,7 +199,7 @@ fn a_key_a_game_button_took_says_so_once_on_the_press() {
 #[test]
 fn input_page_shows_the_gamepad_status_and_pad_button_rows() {
     let scratch = Scratch::new("pad-status");
-    let mut app = App::new(scratch.paths());
+    let app = App::new(scratch.paths());
     let rows = Rows::collect(&app).of(Module::Gamepad).to_vec();
     assert_eq!(rows[0].label, "Gamepad", "the switch stays first");
     let status = rows

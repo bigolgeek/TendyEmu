@@ -286,12 +286,27 @@ pub fn load_slot(app: &mut App, slot: u8) -> Result<(), String> {
     Ok(())
 }
 
-/// Saves the selected slot with the drawer row's notice. `false` when no game runs.
+/// Saves the selected slot with the drawer row's notice. `false` when no game runs. A slot that
+/// already holds a state asks for a second press first and says the old one is kept as `.bak`
+/// (#276).
 pub fn save_selected(app: &mut App) -> bool {
     let Some(system) = app.system() else {
         return false;
     };
     let slot = selected_slot(app).clamp(1, slot_count(system));
+    let filled = app
+        .rom()
+        .map(|rom| state_path(app.paths(), system, rom, slot).is_file())
+        .unwrap_or(false);
+    if filled && !app.second_press("F5", slot) {
+        app.show_notice(
+            format!(
+                "Slot {slot} already holds a state; the old one is kept as .bak. Press F5 again to save"
+            ),
+            false,
+        );
+        return true;
+    }
     match save_slot(app, slot) {
         Ok(text) => app.show_notice(text, false),
         Err(text) => app.show_notice(text, true),

@@ -29,6 +29,9 @@ use crate::{
 /// 29 or 30, which reads 58 or 60. The bar averages the last complete bucket with the one filling.
 const FPS_BUCKET_SECS: f64 = 0.5;
 
+/// How long the second press of `R` or `F5` still counts as the confirm (#276).
+const CONFIRM_SECS: f64 = 2.5;
+
 /// The one line a Super Game Boy with no sound image shows: the row that fixes it, and where.
 const SGB_SOUND_SETTING: &str =
     "no SGB sound — set \"SGB sound ROM\" in Main menu > System > Game Boy";
@@ -54,6 +57,9 @@ pub struct App {
     /// The "Reset keys" row asked once and waits for the second Enter (#87); an app field, so it
     /// exists with no game running too (#275).
     pub(crate) keys_reset_asked: bool,
+    /// The key or action waiting for its second press (#276): the name, a slot for `F5` (0 for
+    /// the rest), and the clock it was first pressed at. Same two-step shape as `keys_reset_asked`.
+    confirm: Option<(&'static str, u8, f64)>,
     menu: Menu,
     pacer: FramePacer,
     recents: Vec<Recent>,
@@ -143,6 +149,7 @@ impl App {
             system: None,
             view_system: None,
             keys_reset_asked: false,
+            confirm: None,
             menu: Menu::new(),
             pacer: FramePacer::new(60.0),
             recents,
@@ -945,11 +952,27 @@ impl App {
         timing::step(self, settings::Direction::Right);
     }
 
+    /// The two-step confirm (#276), the same shape as the Reset keys row and hardcore mode: the
+    /// first press arms `what` and answers `false`; a second press of the same thing inside
+    /// [`CONFIRM_SECS`] disarms it and answers `true`. Any other press re-arms.
+    pub(crate) fn second_press(&mut self, what: &'static str, slot: u8) -> bool {
+        let again = self.confirm.is_some_and(|(armed, armed_slot, at)| {
+            armed == what && armed_slot == slot && self.clock - at <= CONFIRM_SECS
+        });
+        if again {
+            self.confirm = None;
+            return true;
+        }
+        self.confirm = Some((what, slot, self.clock));
+        false
+    }
+
     /// The session keys by name, one action each: `P` pause, `F2`/`]` the next speed,
     /// `F3`/`[` the previous speed, `M` mute, `F5` save the selected state slot, `F7` load it,
-    /// `R` reset, `F6` screenshot, `F9` start and stop a recording, `F1` the status bar, `F11` the
-    /// drawer, `D` the achievements list, and the FDS disk side. `false` for a key this window
-    /// does not use, or for a slot key with no game (#82).
+    /// `R` reset (asked first on a running game, #276), `F6` screenshot, `F9` start and stop a
+    /// recording, `F1` the status bar, `F11` the drawer, `D` the achievements list, and the FDS
+    /// disk side. `false` for a key this window does not use, or for a slot key with no game
+    /// (#82).
     pub fn hotkey(&mut self, key: &str) -> bool {
         // #117: an open tune's Up and Down change the song. They come first because the pad's
         // Up and Down would otherwise keep the keys for a game that is not playing.
@@ -968,8 +991,12 @@ impl App {
             return true;
         }
         // #74: a game button keeps its key; the window's own key does nothing while one is bound
-        // to it, so the player never gets two actions from one press.
+        // to it, so the player never gets two actions from one press. #276: the press says why.
         if keys::claimed(self, key) {
+            self.show_notice(
+                format!("{key} is bound to a game button; change it on the Input page"),
+                false,
+            );
             return false;
         }
         match key {
@@ -998,9 +1025,18 @@ impl App {
             "F7" => states::load_selected(self),
             // #81: M silences the mix and remembers it; the drawer shows the same switch.
             "M" => audio::toggle_mute(self),
-            // #82: the four keys the old apps had. R asks nothing, as a reset is not a save.
+            // #82 changed by #276: R on a running game asks for a second press, then resets.
             // #51: a movie owns the run while it plays; `App::reset` is the one guard.
-            "R" => self.reset(),
+            "R" => {
+                if self.machine.is_none() {
+                    return self.reset();
+                }
+                if self.second_press("R", 0) {
+                    return self.reset();
+                }
+                self.show_notice("Reset the game? Press R again to confirm", false);
+                true
+            }
             "F6" => screenshot::take(self),
             // #93: F9 is the Video page's Start/Stop recording row, in one key.
             "F9" => record::toggle(self),
@@ -1144,7 +1180,9 @@ impl App {
     /// Presses the console's reset button: the machine goes back to power-on, the rewind ring is
     /// dropped (it held the timeline before the reset, and walking back into it would be a
     /// different game than the one on screen — the old app's `R` key), and the bar says `reset`.
-    /// A reset asks nothing: it is not a save (#82). `false` with no game.
+    /// A reset asks nothing here: the `R` key asks first on a running game (#276) and the
+    /// drawer's Reset row and hardcore mode go straight through, as before (#82). `false` with no
+    /// game.
     pub fn reset(&mut self) -> bool {
         // #51: a reset is an input, and a playing movie owns every frame's input; the drawer's
         // This game > Reset row comes through here too, so the two paths cannot disagree.

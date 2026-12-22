@@ -519,6 +519,9 @@ fn own_rows(app: &App, level: Level) -> Vec<Row> {
                 "Enter",
                 Request::OpenRom,
             )];
+            // #276: a first run opens with a short Controls step; it goes once a keys or
+            // gamepad file exists for the system in view.
+            rows.extend(crate::first_run::controls_rows(app));
             // #204: the e-Reader's own row, the only machine with a card scanner. Every other
             // cartridge reports no `CardScan`, so its Main menu keeps the rows it had.
             rows.push(
@@ -838,6 +841,12 @@ pub struct Menu {
     request: Option<Request>,
     rows: Rows,
     recents: Vec<Recent>,
+    /// The "/" filter (#276): a page shows only the rows whose label, value or description holds
+    /// this text, case-free. Empty is no filter.
+    filter: String,
+    /// While the "/" filter takes the typing keys: arrows, Enter and Esc keep their own meanings
+    /// (Enter keeps the filter and stops typing, Esc clears it).
+    typing: bool,
 }
 
 impl Menu {
@@ -857,6 +866,8 @@ impl Menu {
         self.hover = None;
         self.capture = None;
         self.request = None;
+        self.filter.clear();
+        self.typing = false;
         self.cursor = self.first_selectable();
     }
 
@@ -864,18 +875,40 @@ impl Menu {
         self.open = false;
         self.hover = None;
         self.capture = None;
+        self.typing = false;
     }
 
     pub fn level(&self) -> Level {
         self.level
     }
 
-    /// Goes to `level`, with the cursor on the first row that can be chosen.
+    /// Goes to `level`, with the cursor on the first row that can be chosen. The "/" filter is
+    /// left behind: it belongs to the page it was typed on (#276).
     pub fn set_level(&mut self, level: Level) {
         self.level = level;
         self.first = 0;
         self.hover = None;
+        self.capture = None;
+        self.filter.clear();
+        self.typing = false;
         self.cursor = self.first_selectable();
+    }
+
+    /// The "/" filter text, empty when there is none (#276).
+    pub fn filter(&self) -> &str {
+        &self.filter
+    }
+
+    /// Adds one letter to the "/" filter and puts the cursor back on the first row (#276).
+    fn push_filter(&mut self, letter: char) {
+        self.filter.push(letter);
+        self.first = 0;
+        self.cursor = self.first_selectable();
+    }
+
+    /// Whether the "/" filter is taking the typing keys (#276).
+    pub fn typing(&self) -> bool {
+        self.typing
     }
 
     /// Toggles the drawer: what the menu key does.
@@ -1050,7 +1083,8 @@ impl Menu {
         self.capture = Some(at);
     }
 
-    fn entries_at(&self, level: Level) -> Vec<Entry> {
+    /// The entries of the current page, before the "/" filter (#276).
+    fn page_entries(&self, level: Level) -> Vec<Entry> {
         if level == Level::RecentRoms {
             return recent_entries(self);
         }
@@ -1098,6 +1132,11 @@ impl Menu {
             }));
         }
         out
+    }
+
+    /// The entries of the current page, narrowed by the "/" filter (#276).
+    fn entries_at(&self, level: Level) -> Vec<Entry> {
+        filtered(self.page_entries(level), &self.filter)
     }
 
     /// The first entry that can be chosen, or 0.
@@ -1194,6 +1233,13 @@ fn recent_entries(menu: &Menu) -> Vec<Entry> {
 /// level and then closes the drawer. Returns whether the key was consumed.
 pub fn key(menu: &mut Menu, name: &str) -> bool {
     if let Some(at) = menu.capture {
+        if at.module == Module::Gamepad {
+            // #276: a pad row waits for a pad button; only Escape steps out from the keyboard.
+            if name == "Escape" {
+                menu.capture = None;
+            }
+            return true;
+        }
         menu.capture = None;
         if name == "Escape" {
             return true;
@@ -1201,21 +1247,104 @@ pub fn key(menu: &mut Menu, name: &str) -> bool {
         menu.request = Some(Request::Row(at, RowAct::Key(name.to_string())));
         return true;
     }
-    match name {
-        "Up" => {
-            menu.move_by(-1);
-            true
+    if menu.typing {
+        // #276: the "/" filter takes the typing keys; Enter keeps the filter and stops typing,
+        // Esc clears the filter and stops typing, Backspace takes back one letter.
+        match name {
+            "Enter" => {
+                menu.typing = false;
+                true
+            }
+            "Escape" => {
+                menu.typing = false;
+                menu.filter.clear();
+                menu.clamp_cursor();
+                true
+            }
+            "Backspace" => {
+                menu.filter.pop();
+                menu.clamp_cursor();
+                true
+            }
+            "Space" => {
+                menu.push_filter(' ');
+                true
+            }
+            _ => {
+                let mut chars = name.chars();
+                let (Some(letter), None) = (chars.next(), chars.next()) else {
+                    return false;
+                };
+                menu.push_filter(letter.to_ascii_lowercase());
+                true
+            }
         }
-        "Down" => {
-            menu.move_by(1);
-            true
+    } else {
+        match name {
+            "/" => {
+                menu.typing = true;
+                true
+            }
+            "Escape" if !menu.filter.is_empty() => {
+                menu.filter.clear();
+                menu.clamp_cursor();
+                true
+            }
+            "Up" => {
+                menu.move_by(-1);
+                true
+            }
+            "Down" => {
+                menu.move_by(1);
+                true
+            }
+            "Left" => step(menu, Direction::Left),
+            "Right" => step(menu, Direction::Right),
+            "Enter" => enter(menu),
+            "Escape" => esc(menu),
+            _ => false,
         }
-        "Left" => step(menu, Direction::Left),
-        "Right" => step(menu, Direction::Right),
-        "Enter" => enter(menu),
-        "Escape" => esc(menu),
-        _ => false,
     }
+}
+
+/// Takes back the row waiting for a key or pad button, so a press is taken at most once (#276).
+pub fn disarm_capture(menu: &mut Menu) {
+    menu.capture = None;
+}
+
+/// The "/" filter (#276): keeps the rows whose label, value or description holds the filter text,
+/// case-free, and one plain row when nothing matches. Headings and gaps belong to the whole page,
+/// so they leave with the rows they grouped.
+fn filtered(entries: Vec<Entry>, filter: &str) -> Vec<Entry> {
+    let needle = filter.trim().to_lowercase();
+    if needle.is_empty() {
+        return entries;
+    }
+    let mut kept: Vec<Entry> = entries
+        .into_iter()
+        .filter(|entry| match entry {
+            Entry::Item(item) => [
+                item.row.label.as_str(),
+                item.row.value.as_str(),
+                item.row.desc,
+            ]
+            .iter()
+            .any(|text| text.to_lowercase().contains(&needle)),
+            _ => false,
+        })
+        .collect();
+    if kept.is_empty() {
+        kept.push(Entry::Item(Item {
+            row: Row::info(
+                "No matches",
+                needle.clone(),
+                "Backspace changes the filter; Esc clears it",
+            ),
+            act: ItemAct::Own(Request::Enter(Level::Top)),
+            enabled: false,
+        }));
+    }
+    kept
 }
 
 /// Steps the row under the cursor, when an arrow changes it.
