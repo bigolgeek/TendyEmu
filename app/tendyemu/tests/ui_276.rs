@@ -382,6 +382,7 @@ fn filter_typing_is_consumed_and_a_waiting_rebind_keeps_the_slash() {
     // them reaches a game hotkey or the running game.
     assert!(menu::key(app.menu_mut(), "/"), "/ opens the filter");
     assert!(app.menu().typing());
+    app.dismiss_notice();
     let before = app.machine_mut().expect("a game").save_state();
     for key in ["R", "P", "M", "Space", "F", "5"] {
         assert!(

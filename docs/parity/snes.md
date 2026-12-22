@@ -42,7 +42,7 @@ status word only.
 |---|---|---|
 | F11 opens the drawer | yes | `key: F11` |
 | Esc opens and closes the drawer | yes | `key: Escape` |
-| Main menu order: Open ROM, Recent ROMs, This game, Video, Audio, Input, System, Setup, Achievements, Hardcore mode, Quit | yes | `drawer: Main menu > * Open ROM..., Recent ROMs, This game, Video, Audio, Input, System, Setup, Achievements, Hardcore mode, Quit` |
+| Main menu order: Open ROM, Recent ROMs, This game, Video, Audio, Input, System, Setup, Achievements, Hardcore mode, Quit (a first run adds Keyboard and Gamepad Controls rows after Open ROM) | yes | `drawer: Main menu > * Open ROM..., Keyboard, Gamepad, Recent ROMs, This game, Video, Audio, Input, System, Setup, Achievements, Hardcore mode, Quit` |
 | Every row explains itself in the footer | yes | `all-rows: desc` |
 | The footer's counter (`n of N`, selectable rows only) | gap | S: `menu.rs`/`draw.rs` draw no counter; old rule counted rows the cursor can land on — #90 |
 
@@ -87,7 +87,7 @@ status word only.
 
 | feature | status | where / why not |
 |---|---|---|
-| Rebind any of the twelve pad buttons | yes | `drawer: Input > * Up, Down, Left, Right, A, B, X, Y, L, R, Start, Select, Load keys file..., Reset keys, Gamepad` |
+| Rebind any of the twelve pad buttons (plus the pad button rows below the Gamepad switch, #276) | yes | `drawer: Input > * Up, Down, Left, Right, A, B, X, Y, L, R, Start, Select, Load keys file..., Reset keys, Gamepad, Gamepad status, Pad buttons, Up, Down, Left, Right, A, B, X, Y, L, R, Start, Select` |
 | The SNES default layout, physical face diamond kept | yes | `keys: Up=Up, Down=Down, Left=Left, Right=Right, A=X, B=Z, X=S, Y=A, L=Q, R=W, Start=Enter, Select=Backspace` |
 | Load a `button = key` keys file | yes | `drawer: Input > Load keys file...` |
 | Reset the keys to the built-in table | yes | `drawer: Input > Reset keys` |
