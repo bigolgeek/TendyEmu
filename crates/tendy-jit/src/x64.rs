@@ -1,11 +1,11 @@
 //! x86-64 instruction encoding and lowering of the IR to machine code.
 //!
-//! The lowering is deliberately simple: every IR value lives in a 16-byte
-//! stack slot until it dies (wide enough for an `F32X4` vector and 16-byte
-//! aligned), the front end's state pointer is kept in `rbx` and the runtime
-//! context pointer in `r12`. Each IR operation is expanded to a short
-//! straight-line sequence using `rax`, `rcx`, `rdx`, `r8`-`r11` and
-//! `xmm0`-`xmm3` as scratch registers; nothing is live across operations.
+//! Each IR operation is expanded to a short straight-line sequence that works
+//! in `rax`, `rcx`, `rdx` and `xmm0`-`xmm3`; [`alloc`] gives every value a
+//! register for its lifetime (`r8`-`r11`, `rsi`, `rdi`, `r13`-`r15` for
+//! integers, `xmm4`-`xmm15` for floats and vectors), and only when those run
+//! out a 16-byte stack slot. Constants become immediates. The front end's
+//! state pointer is kept in `rbx` and the runtime context pointer in `r12`.
 //! Floating-point and vector ops use SSE2 only (no SSE3+ instructions);
 //! fused multiply-add calls a small host helper so it rounds once, exactly as
 //! the interpreter's `f64::mul_add` does. The back end assumes the host MXCSR
@@ -27,12 +27,18 @@
 //! Register convention inside generated code:
 //! - `rbx`: pointer to the front end's state struct (`Frontend::State`)
 //! - `r12`: pointer to [`RunContext`]
-//! - `rbp`: frame pointer; value `i` lives at `[rbp - 32 - 16*i]` (16 bytes,
+//! - `rbp`: frame pointer; stack slot `i` is at `[rbp - 32 - 16*i]` (16 bytes,
 //!   low bytes first: a scalar occupies the low 4 or 8 bytes, an `F32X4` vector
-//!   lane `k` is the 32-bit word at offset `4*k`)
+//!   lane `k` is the 32-bit word at offset `4*k`). Below the slots the frame
+//!   holds the callee-saved registers the block uses, then the shadow space.
+//! - Around a call the live caller-saved registers go to their slots, and the
+//!   callee's arguments are read back from there.
 //! - `rax`: return status (`0` = exit, `1` = continue at the key stored in
 //!   `RunContext::pending_key`)
 
+mod alloc;
+
+use self::alloc::{Allocation, Loc};
 use crate::backend::{JitError, RunContext};
 use crate::gir::{
     BinOp, CastKind, Condition, FloatCondition, Function, HostFunctions, Op, Opcode, RoundMode,
@@ -52,6 +58,9 @@ const R9: u8 = 9;
 const R10: u8 = 10;
 const R11: u8 = 11;
 const R12: u8 = 12;
+const R13: u8 = 13;
+const R14: u8 = 14;
+const R15: u8 = 15;
 
 /// ABI argument registers for a call `(state, a0, a1, a2)` or, for memory
 /// callbacks, `(user_context, address, size, value)`.
@@ -86,6 +95,7 @@ const ALU_TEST: u8 = 0x85;
 
 // /ext values for group-1 immediate ops (`81 /ext`) and shift ops (`C1 /ext`).
 const EXT_ADD: u8 = 0;
+const EXT_OR: u8 = 1;
 const EXT_AND: u8 = 4;
 const EXT_SUB: u8 = 5;
 const EXT_XOR: u8 = 6;
@@ -110,6 +120,7 @@ const SSE_DIV: u8 = 0x5E;
 const SSE_MAX: u8 = 0x5F;
 const SSE_CMP: u8 = 0xC2;
 const SSE_SHUFPS: u8 = 0xC6;
+const SSE_PSHUFD: u8 = 0x70;
 
 // Mandatory prefixes: scalar double (`F2`), scalar single (`F3`), `66`.
 const PFX_66: u8 = 0x66;
@@ -313,6 +324,14 @@ impl Asm {
         self.modrm_mem(src, base, disp);
     }
 
+    /// Store a 32-bit immediate to `[base + disp]`.
+    fn mov_mem_imm32(&mut self, base: u8, disp: i32, imm: u32) {
+        self.rex(false, 0, 0, base);
+        self.byte(0xC7);
+        self.modrm_mem(0, base, disp);
+        self.bytes(&imm.to_le_bytes());
+    }
+
     fn lea_rsp_rbp(&mut self, disp: i32) {
         self.rex(true, RSP, 0, RBP);
         self.byte(0x8D);
@@ -464,6 +483,10 @@ impl Asm {
 
     fn movss_load(&mut self, xmm: u8, base: u8, disp: i32) {
         self.sse_mem(Some(PFX_F3), 0x10, xmm, base, disp);
+    }
+
+    fn movss_store(&mut self, base: u8, disp: i32, xmm: u8) {
+        self.sse_mem(Some(PFX_F3), 0x11, xmm, base, disp);
     }
 
     fn movdqu_load(&mut self, xmm: u8, base: u8, disp: i32) {
@@ -639,6 +662,8 @@ pub(crate) struct Lowered {
 /// epilogue, once the frame layout and the continuation label are final.
 struct SlowSite {
     kind: SlowSiteKind,
+    /// The IR op the access belongs to.
+    op: usize,
     /// Offset of the faulting fast-path instruction (see [`FaultSite`]).
     fault: u32,
     /// In-block branch target for a miss / straddling access.
@@ -673,6 +698,9 @@ struct Lower<'a> {
     epilogue: usize,
     slow_sites: Vec<SlowSite>,
     sites: Vec<FaultSite>,
+    alloc: Allocation,
+    /// The IR op being lowered.
+    current: usize,
 }
 
 impl<'a> Lower<'a> {
@@ -680,18 +708,121 @@ impl<'a> Lower<'a> {
         self.function.value_type(value)
     }
 
-    fn slot_disp(value: Value) -> i32 {
+    fn loc(&self, value: Value) -> Loc {
+        self.alloc.loc[value.0 as usize]
+    }
+
+    fn slot_disp(&self, value: Value) -> i32 {
         // 16-byte slots keep every `F32X4` vector aligned and leave 16 bytes
         // for saved rbx/r12; scalars use the low 4 or 8 bytes.
-        -(32 + 16 * value.0 as i32)
+        -(32 + 16 * self.alloc.slot[value.0 as usize] as i32)
     }
 
+    /// Put `value` in the general register `reg`.
     fn load(&mut self, reg: u8, value: Value) {
-        self.asm.mov_r_mem(reg, RBP, Self::slot_disp(value), 64);
+        match self.loc(value) {
+            Loc::Gpr(from) if from == reg => {}
+            Loc::Gpr(from) => self.asm.mov_rr(reg, from, true),
+            Loc::Xmm(from) => self.asm.movq_gpr_xmm(reg, from),
+            Loc::Imm(imm) => self.asm.mov_r_imm(reg, imm),
+            Loc::Slot => self.asm.mov_r_mem(reg, RBP, self.slot_disp(value), 64),
+            Loc::Unused => unreachable!("a value that is read has a location"),
+        }
     }
 
+    /// The register holding `value`, loading it into `scratch` if it is in none.
+    fn operand(&mut self, value: Value, scratch: u8) -> u8 {
+        match self.loc(value) {
+            Loc::Gpr(reg) => reg,
+            _ => {
+                self.load(scratch, value);
+                scratch
+            }
+        }
+    }
+
+    /// `value` as an ALU immediate, if it is a constant that fits one.
+    fn imm32(&self, value: Value, w64: bool) -> Option<u32> {
+        match self.loc(value) {
+            Loc::Imm(imm) if !w64 || i32::try_from(imm as i64).is_ok() => Some(imm as u32),
+            _ => None,
+        }
+    }
+
+    /// Define `value` from the general register `reg`.
     fn store(&mut self, value: Value, reg: u8) {
-        self.asm.mov_mem_r(RBP, Self::slot_disp(value), reg, 64);
+        match self.loc(value) {
+            Loc::Gpr(to) if to == reg => {}
+            Loc::Gpr(to) => self.asm.mov_rr(to, reg, true),
+            Loc::Xmm(to) => self.asm.movq_xmm_gpr(to, reg),
+            Loc::Slot => self.asm.mov_mem_r(RBP, self.slot_disp(value), reg, 64),
+            Loc::Unused => {}
+            Loc::Imm(_) => unreachable!("a constant is never stored"),
+        }
+    }
+
+    /// [`Lower::load`] after [`Lower::save_live`]: a volatile register may
+    /// already hold another argument, so its value is read from its slot.
+    fn load_saved(&mut self, reg: u8, value: Value) {
+        match self.loc(value) {
+            Loc::Gpr(from) if !alloc::SAVED_GPRS.contains(&from) => {
+                self.asm.mov_r_mem(reg, RBP, self.slot_disp(value), 64);
+            }
+            _ => self.load(reg, value),
+        }
+    }
+
+    /// Store the live volatile registers to their slots before a call.
+    fn save_live(&mut self) {
+        for i in 0..self.alloc.saves[self.current].len() {
+            let (value, _) = self.alloc.saves[self.current][i];
+            match self.loc(value) {
+                Loc::Gpr(reg) => self.asm.mov_mem_r(RBP, self.slot_disp(value), reg, 64),
+                Loc::Xmm(reg) => self.asm.movdqu_store(RBP, self.slot_disp(value), reg),
+                // Spilled after the list was made: already in its slot.
+                _ => {}
+            }
+        }
+    }
+
+    /// Reload what [`Lower::save_live`] stored and is still needed.
+    fn restore_live(&mut self) {
+        for i in 0..self.alloc.saves[self.current].len() {
+            let (value, live) = self.alloc.saves[self.current][i];
+            if !live {
+                continue;
+            }
+            match self.loc(value) {
+                Loc::Gpr(reg) => self.asm.mov_r_mem(reg, RBP, self.slot_disp(value), 64),
+                Loc::Xmm(reg) => self.asm.movdqu_load(reg, RBP, self.slot_disp(value)),
+                _ => {}
+            }
+        }
+    }
+
+    /// Displacements of the callee-saved registers' home below the slots.
+    fn callee_saves(&self) -> (Vec<(u8, i32)>, Vec<(u8, i32)>) {
+        let top = -16 - 16 * self.alloc.slots as i32;
+        let gprs: Vec<_> = (self.alloc.saved_gprs.iter().zip(1..))
+            .map(|(&reg, k)| (reg, top - 8 * k))
+            .collect();
+        let top = top - 8 * gprs.len() as i32;
+        let xmms = (self.alloc.saved_xmms.iter().zip(1..))
+            .map(|(&reg, k)| (reg, top - 16 * k))
+            .collect();
+        (gprs, xmms)
+    }
+
+    /// Give the caller its registers back before leaving the block. Leaves
+    /// `rax`, `r11` and the argument registers alone.
+    fn restore_callee(&mut self) {
+        let (gprs, xmms) = self.callee_saves();
+        for (reg, disp) in gprs {
+            self.asm.mov_r_mem(reg, RBP, disp, 64);
+        }
+        for (reg, disp) in xmms {
+            self.asm.movdqu_load(reg, RBP, disp);
+        }
     }
 
     /// Compute the host address of a fast guest access into `r11`, or jump to
@@ -704,7 +835,11 @@ impl<'a> Lower<'a> {
             ));
         };
         // Zero-extend the 32-bit guest effective address into rax.
-        self.asm.mov_r_mem(RAX, RBP, Self::slot_disp(address), 32);
+        match self.loc(address) {
+            Loc::Gpr(reg) => self.asm.mov_rr(RAX, reg, false),
+            Loc::Imm(imm) => self.asm.mov_r_imm32(RAX, imm as u32),
+            _ => self.asm.mov_r_mem(RAX, RBP, self.slot_disp(address), 32),
+        }
         if let Some((table, shift)) = fastmem.page_table {
             let page_bytes = 1u64 << shift;
             let mask = (page_bytes - 1) as u32;
@@ -778,6 +913,7 @@ impl<'a> Lower<'a> {
                 size,
                 address,
             },
+            op: self.current,
             fault,
             slow,
             redirect,
@@ -810,6 +946,7 @@ impl<'a> Lower<'a> {
                 address,
                 value,
             },
+            op: self.current,
             fault,
             slow,
             redirect,
@@ -894,6 +1031,8 @@ impl<'a> Lower<'a> {
             let redirect = self.asm.code.len() as u32;
             self.asm.pop(R11);
             self.asm.bind(site.slow);
+            self.current = site.op;
+            self.save_live();
             match site.kind {
                 SlowSiteKind::Load {
                     dst,
@@ -901,18 +1040,8 @@ impl<'a> Lower<'a> {
                     size,
                     address,
                 } => {
-                    self.asm.mov_r_mem(ARG0, R12, CTX_USER, 64);
-                    self.asm.mov_r_mem(ARG1, RBP, Self::slot_disp(address), 64);
-                    self.asm.mov_r_imm32(ARG2, size);
-                    self.asm.mov_r_mem(R11, R12, CTX_READ, 64);
-                    self.asm.call_r(R11);
-                    match size {
-                        1 => self.asm.movzx_b(RAX, RAX),
-                        2 => self.asm.movzx_w(RAX, RAX),
-                        4 => self.asm.mov_rr(RAX, RAX, false),
-                        8 => {}
-                        _ => return Err(JitError::Unsupported("guest load size")),
-                    }
+                    self.call_read(size, address)?;
+                    self.restore_live();
                     self.mask(RAX, ty);
                     self.store(dst, RAX);
                 }
@@ -921,12 +1050,8 @@ impl<'a> Lower<'a> {
                     address,
                     value,
                 } => {
-                    self.asm.mov_r_mem(ARG0, R12, CTX_USER, 64);
-                    self.asm.mov_r_mem(ARG1, RBP, Self::slot_disp(address), 64);
-                    self.asm.mov_r_imm32(ARG2, size);
-                    self.asm.mov_r_mem(ARG3, RBP, Self::slot_disp(value), 64);
-                    self.asm.mov_r_mem(R11, R12, CTX_WRITE, 64);
-                    self.asm.call_r(R11);
+                    self.call_write(size, address, value);
+                    self.restore_live();
                 }
             }
             self.asm.jmp(site.done);
@@ -938,6 +1063,34 @@ impl<'a> Lower<'a> {
             });
         }
         Ok(())
+    }
+
+    /// Call the guest read callback; the value, zero-extended, is in `rax`.
+    /// The caller saves the live registers first.
+    fn call_read(&mut self, size: u32, address: Value) -> Result<(), JitError> {
+        self.asm.mov_r_mem(ARG0, R12, CTX_USER, 64);
+        self.load_saved(ARG1, address);
+        self.asm.mov_r_imm32(ARG2, size);
+        self.asm.mov_r_mem(R11, R12, CTX_READ, 64);
+        self.asm.call_r(R11);
+        match size {
+            1 => self.asm.movzx_b(RAX, RAX),
+            2 => self.asm.movzx_w(RAX, RAX),
+            4 => self.asm.mov_rr(RAX, RAX, false),
+            8 => {}
+            _ => return Err(JitError::Unsupported("guest load size")),
+        }
+        Ok(())
+    }
+
+    /// Call the guest write callback; see [`Lower::call_read`].
+    fn call_write(&mut self, size: u32, address: Value, value: Value) {
+        self.asm.mov_r_mem(ARG0, R12, CTX_USER, 64);
+        self.load_saved(ARG1, address);
+        self.asm.mov_r_imm32(ARG2, size);
+        self.load_saved(ARG3, value);
+        self.asm.mov_r_mem(R11, R12, CTX_WRITE, 64);
+        self.asm.call_r(R11);
     }
 
     /// Canonicalise the low bits of `reg` for type `ty`: zero-extend narrow
@@ -953,36 +1106,50 @@ impl<'a> Lower<'a> {
         }
     }
 
-    /// Load a scalar float slot (`F32` or `F64`) into an xmm register.
+    /// Put a scalar float (`F32` or `F64`) in an xmm register.
     fn load_float(&mut self, xmm: u8, value: Value, ty: Type) {
-        let disp = Self::slot_disp(value);
-        if ty == Type::F32 {
-            self.asm.movss_load(xmm, RBP, disp);
-        } else {
-            self.asm.movsd_load(xmm, RBP, disp);
+        match self.loc(value) {
+            Loc::Xmm(from) => self.asm.movaps_rr(xmm, from),
+            Loc::Slot if ty == Type::F32 => {
+                self.asm.movss_load(xmm, RBP, self.slot_disp(value));
+            }
+            Loc::Slot => self.asm.movsd_load(xmm, RBP, self.slot_disp(value)),
+            _ => {
+                self.load(RAX, value);
+                self.asm.movq_xmm_gpr(xmm, RAX);
+            }
         }
     }
 
-    /// Store an xmm register into a scalar float slot. `F32` results go
-    /// through a GPR so the upper 32 bits of the slot are zeroed.
+    /// Define a scalar float from an xmm register. `F32` results go through a
+    /// GPR so the upper 32 bits are zeroed.
     fn store_float(&mut self, value: Value, xmm: u8, ty: Type) {
-        if ty == Type::F32 {
-            self.asm.movd_gpr_xmm(RAX, xmm);
-            self.store(value, RAX);
-        } else {
-            let disp = Self::slot_disp(value);
-            self.asm.movsd_store(RBP, disp, xmm);
+        match self.loc(value) {
+            _ if ty == Type::F32 => {
+                self.asm.movd_gpr_xmm(RAX, xmm);
+                self.store(value, RAX);
+            }
+            Loc::Xmm(to) => self.asm.movaps_rr(to, xmm),
+            Loc::Slot => self.asm.movsd_store(RBP, self.slot_disp(value), xmm),
+            _ => {}
         }
     }
 
-    /// Load a 16-byte `F32X4` slot into an xmm register.
+    /// Put a 16-byte `F32X4` value in an xmm register.
     fn load_vector(&mut self, xmm: u8, value: Value) {
-        self.asm.movdqu_load(xmm, RBP, Self::slot_disp(value));
+        match self.loc(value) {
+            Loc::Xmm(from) => self.asm.movaps_rr(xmm, from),
+            _ => self.asm.movdqu_load(xmm, RBP, self.slot_disp(value)),
+        }
     }
 
-    /// Store an xmm register into a 16-byte `F32X4` slot.
+    /// Define a 16-byte `F32X4` value from an xmm register.
     fn store_vector(&mut self, value: Value, xmm: u8) {
-        self.asm.movdqu_store(RBP, Self::slot_disp(value), xmm);
+        match self.loc(value) {
+            Loc::Xmm(to) => self.asm.movaps_rr(to, xmm),
+            Loc::Slot => self.asm.movdqu_store(RBP, self.slot_disp(value), xmm),
+            _ => {}
+        }
     }
 
     fn status_return(&mut self, status: u32) {
@@ -1014,11 +1181,12 @@ impl<'a> Lower<'a> {
     /// block's first instruction. The target's prologue frames it again and
     /// saves the host's callee-saved registers exactly as if the host had
     /// called it, and its epilogue returns to the host caller with its own
-    /// status in `rax`. `rbp`, `rbx` and `r12` hold nothing of this block's
-    /// that is still needed: every IR value lives in its stack slot.
+    /// status in `rax`. Nothing of this block's is still needed: no IR value
+    /// outlives the terminator.
     fn chain_tail(&mut self) {
         self.asm.mov_rr(ARG0, R12, true);
         self.asm.mov_rr(ARG1, RBX, true);
+        self.restore_callee();
         self.asm.lea_rsp_rbp(-16);
         self.asm.pop(R12);
         self.asm.pop(RBX);
@@ -1058,30 +1226,48 @@ impl<'a> Lower<'a> {
     }
 
     fn op(&mut self, index: usize, op: &Op) -> Result<(), JitError> {
+        self.current = index;
         match op {
-            Op::Const { dst, value } => {
-                self.asm.mov_r_imm(RAX, *value);
-                self.store(*dst, RAX);
-            }
+            // The allocation carries the constant to its uses.
+            Op::Const { .. } => {}
             Op::GetState { dst, slot } => {
                 if slot.size > 8 {
                     return Err(JitError::Unsupported("vector state slot load"));
                 }
-                self.load_state(*slot, RAX);
-                self.mask(RAX, self.ty(*dst));
-                self.store(*dst, RAX);
+                let (ty, offset) = (self.ty(*dst), slot.offset as i32);
+                match self.loc(*dst) {
+                    Loc::Gpr(reg) if matches!(ty, Type::I32 | Type::I64) => {
+                        self.load_state(*slot, reg);
+                    }
+                    Loc::Xmm(reg) if slot.size == 4 => self.asm.movss_load(reg, RBX, offset),
+                    Loc::Xmm(reg) if slot.size == 8 => self.asm.movsd_load(reg, RBX, offset),
+                    _ => {
+                        self.load_state(*slot, RAX);
+                        self.mask(RAX, ty);
+                        self.store(*dst, RAX);
+                    }
+                }
             }
             Op::SetState { slot, value } => {
                 if slot.size > 8 {
                     return Err(JitError::Unsupported("vector state slot store"));
                 }
-                self.load(RAX, *value);
-                self.store_state(*slot, RAX);
+                let offset = slot.offset as i32;
+                match self.loc(*value) {
+                    // A one-byte store needs `al`, `cl` or `dl`.
+                    Loc::Gpr(reg) if slot.size > 1 => self.store_state(*slot, reg),
+                    Loc::Xmm(reg) if slot.size == 4 => self.asm.movss_store(RBX, offset, reg),
+                    Loc::Xmm(reg) if slot.size == 8 => self.asm.movsd_store(RBX, offset, reg),
+                    Loc::Imm(imm) if slot.size == 4 => {
+                        self.asm.mov_mem_imm32(RBX, offset, imm as u32);
+                    }
+                    _ => {
+                        self.load(RAX, *value);
+                        self.store_state(*slot, RAX);
+                    }
+                }
             }
-            Op::StateAddress { dst } => {
-                self.asm.mov_rr(RAX, RBX, true);
-                self.store(*dst, RAX);
-            }
+            Op::StateAddress { dst } => self.store(*dst, RBX),
             Op::Bin { dst, op, a, b } => {
                 let ty = self.ty(*a);
                 self.bin(*op, *a, *b, ty)?;
@@ -1105,14 +1291,19 @@ impl<'a> Lower<'a> {
                 let ty = self.ty(*a);
                 let w64 = ty == Type::I64;
                 self.load(RAX, *a);
-                self.load(RCX, *b);
                 if matches!(ty, Type::I8 | Type::I16) && is_signed(*cond) {
+                    self.load(RCX, *b);
                     self.sign_extend_reg(RAX, ty);
                     self.sign_extend_reg(RCX, ty);
+                    self.asm.alu_rr(ALU_CMP, RAX, RCX, w64);
+                } else if let Some(imm) = self.imm32(*b, w64) {
+                    self.asm.alu_r_imm32(EXT_CMP, RAX, imm, w64);
+                } else {
+                    let rhs = self.operand(*b, RCX);
+                    self.asm.alu_rr(ALU_CMP, RAX, rhs, w64);
                 }
-                self.asm.alu_rr(ALU_CMP, RAX, RCX, w64);
-                self.asm.setcc(condition_code(*cond), R8);
-                self.asm.movzx_b(RAX, R8);
+                self.asm.setcc(condition_code(*cond), RAX);
+                self.asm.movzx_b(RAX, RAX);
                 self.store(*dst, RAX);
             }
             Op::Select { dst, cond, a, b } => {
@@ -1146,8 +1337,8 @@ impl<'a> Lower<'a> {
                 self.load(RAX, *value);
                 self.asm.mov_r_imm(RDX, *mask);
                 self.asm.alu_rr(ALU_TEST, RAX, RDX, true);
-                self.asm.setcc(CC_NE, R8);
-                self.asm.movzx_b(RAX, R8);
+                self.asm.setcc(CC_NE, RAX);
+                self.asm.movzx_b(RAX, RAX);
                 self.store(*dst, RAX);
             }
             Op::Cast { dst, kind, ty, src } => {
@@ -1305,8 +1496,8 @@ impl<'a> Lower<'a> {
                 self.load(RAX, *flags);
                 self.asm
                     .alu_r_imm32(EXT_AND, RAX, 1u32 << which.bit(), false);
-                self.asm.setcc(CC_NE, R8);
-                self.asm.movzx_b(RAX, R8);
+                self.asm.setcc(CC_NE, RAX);
+                self.asm.movzx_b(RAX, RAX);
                 self.store(*dst, RAX);
             }
             Op::GuestLoad {
@@ -1323,18 +1514,9 @@ impl<'a> Lower<'a> {
                             "guest memory load without callback data memory",
                         ));
                     }
-                    self.asm.mov_r_mem(ARG0, R12, CTX_USER, 64);
-                    self.asm.mov_r_mem(ARG1, RBP, Self::slot_disp(*address), 64);
-                    self.asm.mov_r_imm32(ARG2, *size);
-                    self.asm.mov_r_mem(R11, R12, CTX_READ, 64);
-                    self.asm.call_r(R11);
-                    match size {
-                        1 => self.asm.movzx_b(RAX, RAX),
-                        2 => self.asm.movzx_w(RAX, RAX),
-                        4 => self.asm.mov_rr(RAX, RAX, false),
-                        8 => {}
-                        _ => return Err(JitError::Unsupported("guest load size")),
-                    }
+                    self.save_live();
+                    self.call_read(*size, *address)?;
+                    self.restore_live();
                     self.mask(RAX, *ty);
                     self.store(*dst, RAX);
                 }
@@ -1352,12 +1534,9 @@ impl<'a> Lower<'a> {
                             "guest memory store without callback data memory",
                         ));
                     }
-                    self.asm.mov_r_mem(ARG0, R12, CTX_USER, 64);
-                    self.asm.mov_r_mem(ARG1, RBP, Self::slot_disp(*address), 64);
-                    self.asm.mov_r_imm32(ARG2, *size);
-                    self.asm.mov_r_mem(ARG3, RBP, Self::slot_disp(*value), 64);
-                    self.asm.mov_r_mem(R11, R12, CTX_WRITE, 64);
-                    self.asm.call_r(R11);
+                    self.save_live();
+                    self.call_write(*size, *address, *value);
+                    self.restore_live();
                 }
             }
             Op::HostLoad {
@@ -1368,8 +1547,8 @@ impl<'a> Lower<'a> {
             } => {
                 self.load(RAX, *address);
                 if *size == 16 {
-                    // Vector host load (`F32X4`, the GX front end): the whole
-                    // 16-byte slot is moved in one go.
+                    // Vector host load (`F32X4`, the GX front end): all 16
+                    // bytes are moved in one go.
                     self.asm.movdqu_load(XMM0, RAX, 0);
                     self.store_vector(*dst, XMM0);
                 } else {
@@ -1380,8 +1559,7 @@ impl<'a> Lower<'a> {
                         8 => 64,
                         _ => return Err(JitError::Unsupported("host load size")),
                     };
-                    self.asm.mov_r_mem(RCX, RAX, 0, bits);
-                    self.asm.mov_rr(RAX, RCX, true);
+                    self.asm.mov_r_mem(RAX, RAX, 0, bits);
                     self.mask(RAX, *ty);
                     self.store(*dst, RAX);
                 }
@@ -1403,12 +1581,19 @@ impl<'a> Lower<'a> {
                         8 => 64,
                         _ => return Err(JitError::Unsupported("host store size")),
                     };
-                    self.load(RCX, *value);
-                    self.asm.mov_mem_r(RAX, 0, RCX, bits);
+                    let from = match self.loc(*value) {
+                        Loc::Gpr(reg) if bits > 8 => reg,
+                        _ => {
+                            self.load(RCX, *value);
+                            RCX
+                        }
+                    };
+                    self.asm.mov_mem_r(RAX, 0, from, bits);
                 }
             }
             Op::Call { dst, func, args } => {
                 self.emit_call(*func, args)?;
+                self.restore_live();
                 if let Some(dst) = dst {
                     self.mask(RAX, self.ty(*dst));
                     self.store(*dst, RAX);
@@ -1434,8 +1619,18 @@ impl<'a> Lower<'a> {
                 if *lane >= lanes {
                     return Err(JitError::Unsupported("extract lane out of range"));
                 }
-                let disp = Self::slot_disp(*value) + 4 * *lane as i32;
-                self.asm.mov_r_mem(RAX, RBP, disp, 32);
+                match self.loc(*value) {
+                    Loc::Xmm(from) if *lane == 0 => self.asm.movd_gpr_xmm(RAX, from),
+                    Loc::Xmm(from) => {
+                        let lane = *lane as u8;
+                        self.asm.sse_imm(Some(PFX_66), SSE_PSHUFD, XMM0, from, lane);
+                        self.asm.movd_gpr_xmm(RAX, XMM0);
+                    }
+                    _ => {
+                        let disp = self.slot_disp(*value) + 4 * *lane as i32;
+                        self.asm.mov_r_mem(RAX, RBP, disp, 32);
+                    }
+                }
                 self.store(*dst, RAX);
             }
             Op::MultiplyAdd { dst, op, a, b, c } => {
@@ -1447,6 +1642,7 @@ impl<'a> Lower<'a> {
                 self.asm.alu_rr(ALU_TEST, RAX, RAX, false);
                 self.asm.jcc(CC_E, skip);
                 self.emit_call(*func, args)?;
+                self.restore_live();
                 self.asm.bind(skip);
             }
             Op::ExitIf { cond } => {
@@ -1512,28 +1708,50 @@ impl<'a> Lower<'a> {
     fn bin(&mut self, op: BinOp, a: Value, b: Value, ty: Type) -> Result<(), JitError> {
         let w64 = ty == Type::I64;
         self.load(RAX, a);
-        self.load(RCX, b);
+        let shift = match op {
+            BinOp::Shl => Some(SHIFT_SHL),
+            BinOp::ShrLogical => Some(SHIFT_SHR),
+            BinOp::ShrArith => Some(SHIFT_SAR),
+            BinOp::RotRight => Some(SHIFT_ROR),
+            _ => None,
+        };
+        if let Some(ext) = shift {
+            if op == BinOp::ShrArith && matches!(ty, Type::I8 | Type::I16) {
+                self.sign_extend_reg(RAX, ty);
+            }
+            if op == BinOp::RotRight && matches!(ty, Type::Bool | Type::I8 | Type::I16) {
+                return Err(JitError::Unsupported("rotr on narrow types"));
+            }
+            match self.loc(b) {
+                Loc::Imm(count) => self.asm.shift_imm(ext, RAX, count as u8, w64),
+                _ => {
+                    self.load(RCX, b);
+                    self.asm.shift_cl(ext, RAX, w64);
+                }
+            }
+            return Ok(());
+        }
+        let alu = match op {
+            BinOp::Add => Some((ALU_ADD, EXT_ADD)),
+            BinOp::Sub => Some((ALU_SUB, EXT_SUB)),
+            BinOp::And => Some((ALU_AND, EXT_AND)),
+            BinOp::Or => Some((ALU_OR, EXT_OR)),
+            BinOp::Xor => Some((ALU_XOR, EXT_XOR)),
+            _ => None,
+        };
+        if let Some((opcode, ext)) = alu {
+            match self.imm32(b, w64) {
+                Some(imm) => self.asm.alu_r_imm32(ext, RAX, imm, w64),
+                None => {
+                    let rhs = self.operand(b, RCX);
+                    self.asm.alu_rr(opcode, RAX, rhs, w64);
+                }
+            }
+            return Ok(());
+        }
+        let rhs = self.operand(b, RCX);
         match op {
-            BinOp::Add => self.asm.alu_rr(ALU_ADD, RAX, RCX, w64),
-            BinOp::Sub => self.asm.alu_rr(ALU_SUB, RAX, RCX, w64),
-            BinOp::Mul => self.asm.imul_rr(RAX, RCX, w64),
-            BinOp::And => self.asm.alu_rr(ALU_AND, RAX, RCX, w64),
-            BinOp::Or => self.asm.alu_rr(ALU_OR, RAX, RCX, w64),
-            BinOp::Xor => self.asm.alu_rr(ALU_XOR, RAX, RCX, w64),
-            BinOp::Shl => self.asm.shift_cl(SHIFT_SHL, RAX, w64),
-            BinOp::ShrLogical => self.asm.shift_cl(SHIFT_SHR, RAX, w64),
-            BinOp::ShrArith => {
-                if matches!(ty, Type::I8 | Type::I16) {
-                    self.sign_extend_reg(RAX, ty);
-                }
-                self.asm.shift_cl(SHIFT_SAR, RAX, w64);
-            }
-            BinOp::RotRight => {
-                if matches!(ty, Type::Bool | Type::I8 | Type::I16) {
-                    return Err(JitError::Unsupported("rotr on narrow types"));
-                }
-                self.asm.shift_cl(SHIFT_ROR, RAX, w64);
-            }
+            BinOp::Mul => self.asm.imul_rr(RAX, rhs, w64),
             BinOp::DivUnsigned => {
                 // Bare `div`: faults with a host #DE on divisor 0 rather than
                 // returning a JitError, so the front end must guard it.
@@ -1541,7 +1759,7 @@ impl<'a> Lower<'a> {
                     return Err(JitError::Unsupported("unsigned division on narrow types"));
                 }
                 self.asm.alu_rr(ALU_XOR, RDX, RDX, false);
-                self.asm.unary(6, RCX, w64);
+                self.asm.unary(6, rhs, w64);
             }
             BinOp::DivSigned => {
                 // Bare `idiv`: faults with a host #DE on divisor 0 or
@@ -1551,8 +1769,9 @@ impl<'a> Lower<'a> {
                     return Err(JitError::Unsupported("signed division on narrow types"));
                 }
                 self.asm.cdq(w64);
-                self.asm.unary(7, RCX, w64);
+                self.asm.unary(7, rhs, w64);
             }
+            _ => unreachable!("lowered above"),
         }
         Ok(())
     }
@@ -2005,13 +2224,16 @@ impl<'a> Lower<'a> {
         self.load_float(XMM0, a, Type::F64);
         self.load_float(XMM1, b, Type::F64);
         self.load_float(XMM2, c, Type::F64);
+        self.save_live();
         self.asm.mov_r_imm(R11, helper as usize as u64);
         self.asm.call_r(R11);
+        self.restore_live();
         self.store_float(dst, XMM0, Type::F64);
         Ok(())
     }
 
     /// Emit a call to host function `func`, result in `rax` (if it returns).
+    /// The caller follows it with [`Lower::restore_live`].
     fn emit_call(
         &mut self,
         func: crate::gir::HostFunctionId,
@@ -2026,11 +2248,12 @@ impl<'a> Lower<'a> {
             ));
         }
         let address = host.address;
-        // Keep the address out of the argument registers (r11 is scratch).
+        self.save_live();
+        // Keep the address out of the argument registers (r11 is free here).
         self.asm.mov_rr(ARG0, RBX, true);
         let arg_regs = [ARG1, ARG2, ARG3];
         for (i, arg) in args.iter().enumerate() {
-            self.load(arg_regs[i], *arg);
+            self.load_saved(arg_regs[i], *arg);
         }
         self.asm.mov_r_imm(R11, address as u64);
         self.asm.call_r(R11);
@@ -2090,26 +2313,21 @@ pub(crate) fn lower(
     fastmem: Option<FastmemSpec>,
     links: &[Link],
 ) -> Result<Lowered, JitError> {
-    let values = function.value_count() as i32;
-    // 16 bytes per value (wide enough for `F32X4`), plus 32 bytes of ABI
-    // shadow space and alignment.
-    let frame = align16(16 * values + 32);
+    let alloc = alloc::allocate(function, fastmem.is_some());
+    // Stack slots, the callee-saved registers in use, and 32 bytes of ABI
+    // shadow space.
+    let frame = align16(
+        16 * alloc.slots as i32
+            + 8 * alloc.saved_gprs.len() as i32
+            + 16 * alloc.saved_xmms.len() as i32
+            + 32,
+    );
     let mut asm = Asm::new();
     asm.push(RBP);
     asm.mov_rr(RBP, RSP, true);
     asm.push(RBX);
     asm.push(R12);
     asm.alu_r_imm32(EXT_SUB, RSP, frame as u32, true);
-    // Generated code is called as `fn(ctx: *mut RunContext, state: *mut State)`.
-    if cfg!(windows) {
-        // Windows: rcx = ctx, rdx = state.
-        asm.mov_rr(RBX, RDX, true);
-        asm.mov_rr(R12, RCX, true);
-    } else {
-        // System V: rdi = ctx, rsi = state.
-        asm.mov_rr(RBX, RSI, true);
-        asm.mov_rr(R12, RDI, true);
-    }
     let epilogue = asm.label();
     let mut lower = Lower {
         function,
@@ -2121,7 +2339,32 @@ pub(crate) fn lower(
         epilogue,
         slow_sites: Vec::new(),
         sites: Vec::new(),
+        alloc,
+        current: 0,
     };
+    // Spill slots are written in no particular order, so a frame over a page
+    // is touched top down first: the stack's guard page only moves one page at
+    // a time.
+    for disp in (4000..=frame).step_by(4000) {
+        lower.asm.mov_mem_r(RBP, -disp, RAX, 64);
+    }
+    let (gprs, xmms) = lower.callee_saves();
+    for (reg, disp) in gprs {
+        lower.asm.mov_mem_r(RBP, disp, reg, 64);
+    }
+    for (reg, disp) in xmms {
+        lower.asm.movdqu_store(RBP, disp, reg);
+    }
+    // Generated code is called as `fn(ctx: *mut RunContext, state: *mut State)`.
+    if cfg!(windows) {
+        // Windows: rcx = ctx, rdx = state.
+        lower.asm.mov_rr(RBX, RDX, true);
+        lower.asm.mov_rr(R12, RCX, true);
+    } else {
+        // System V: rdi = ctx, rsi = state.
+        lower.asm.mov_rr(RBX, RSI, true);
+        lower.asm.mov_rr(R12, RDI, true);
+    }
     for (index, op) in function.ops.iter().enumerate() {
         lower.op(index, op)?;
     }
@@ -2129,6 +2372,7 @@ pub(crate) fn lower(
         lower.status_return(0);
     }
     lower.asm.bind(epilogue);
+    lower.restore_callee();
     lower.asm.lea_rsp_rbp(-16);
     lower.asm.pop(R12);
     lower.asm.pop(RBX);
