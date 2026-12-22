@@ -187,7 +187,7 @@ lands there. The settings the 0.4.0 machines add, plus the 64DD's key in `[n64]`
 A section's own keys win over `[app]` for that machine; a per-game override in `games/` wins
 over both for that file.
 
-The drawer's **Emulation > FOLDERS** page shows these paths for the running game.
+The **Setup** page's **Folders** rows show these paths.
 
 ## Known limits
 
@@ -201,7 +201,7 @@ The drawer's **Emulation > FOLDERS** page shows these paths for the running game
   at your own 16 KiB image.
 - Super Game Boy sound is not confirmed by ear ([#29](../../issues/29)).
 - GameCube: rewind is not offered, the boot menu needs your own IPL, memory cards are raw
-  images; multi-disc titles swap discs from the **Swap disc** row on the GameCube page.
+  images; multi-disc titles swap discs from the **Swap disc** row under **GameCube** on the **This game** page.
 - 64DD: writes go to a copy of the disk in the saves folder (your image is never touched), and
   rewind is not offered while a disk is in the drive.
 - Nintendo DS: no wireless link. The lid is emulated as the hinge switch the ARM7 reads plus the
