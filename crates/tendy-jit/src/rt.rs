@@ -74,6 +74,9 @@ pub struct DirtyTracking {
     pub mem1_bytes: u32,
     /// `(physical base, length in bytes)` of the tracked MEM2 span, if any.
     pub mem2: Option<(u32, u32)>,
+    /// One byte per entry of `pages`, if any. A store to a page whose byte is nonzero goes
+    /// to the slow callback before it writes, so the runtime can act on it.
+    pub watch: Option<*const u8>,
 }
 
 /// Fast memory: a direct window plus slow-path callbacks for misses.

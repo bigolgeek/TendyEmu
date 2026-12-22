@@ -223,6 +223,13 @@ Each change carries a `TendyEmu spike edit:` comment at the site.
     generation and per-4 KiB page generations (MEM1, plus MEM2 on Wii), so fast stores bump the
     same counters as the slow write callback; ARM passes `dirty: None`. Each production edit
     carries a `TendyEmu spike edit:` marker; behind the off-by-default `gc-jit` feature (#259).
+27. `crates/gecko/src/mmio/instruction_cache.rs` (`InstructionCache`, `cached_instruction`,
+    `#[cfg(test)] mod tests`), `crates/gecko/src/mmio.rs` (`Mmio::new`) and
+    `crates/gecko/src/gekko/jit/engine.rs` (`Instance::fastmem`) — the instruction cache counts
+    its lines per 4 KiB dirty page, and Gekko's `DirtyTracking::watch` points at those counts, so
+    a recompiled fast store to a page holding a cached line takes the slow write callback, which
+    drops the line as the interpreter's stores do. Without it a line that was cached but not
+    compiled survived the store. Production edits carry a `TendyEmu spike edit:` marker (#277).
 
 ## Licence obligations
 

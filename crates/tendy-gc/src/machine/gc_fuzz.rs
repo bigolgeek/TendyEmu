@@ -1724,6 +1724,155 @@ fn a_jit_store_into_a_compiled_block_invalidates_it() {
     println!("gc-fuzz smc: store invalidates compiled block, seed {seed}: ok");
 }
 
+/// The store widths that patch the routine at `PATCH_X` (#277). Each leaves `li r3, 2` there.
+const PATCH_STORES: [&str; 9] = [
+    "stb",
+    "sth",
+    "stw",
+    "stw through the uncached alias",
+    "stfs",
+    "stfd",
+    "stfd straddling into the line",
+    "psq_st float pair",
+    "psq_st u16 pair",
+];
+
+/// A line of its own, on a 4 KiB page with no compiled code, so the store takes the fast path.
+const PATCH_X: u32 = SCRATCH + 0x40;
+
+/// Runs `li r3, 1; blr` at `PATCH_X`, turns the instruction cache off and on again without
+/// invalidating it (the recompiler drops every block, the cached line stays: cached but not
+/// compiled), overwrites the `li` with the given store and calls the routine again. r5 is the
+/// first call's r3, r6 the second's.
+fn cached_line_patch_program(variant: &str) -> Program {
+    const LI_R3_1: u32 = 0x3860_0001;
+    const LI_R3_2: u32 = 0x3860_0002;
+    const BLR: u32 = 0x4E80_0020;
+    const HID0: u32 = 1008;
+    const HID0_ICE: u32 = 0x8000;
+    const HID0_ICFI: u32 = 0x0800;
+
+    // data[0..2]: the straddling stfd; data[2..4]: stfs, stfd and the float pair; data[4..6]: the
+    // floats psq_st quantizes to the halfwords 0x3860, 0x0002.
+    let data = vec![
+        0,
+        LI_R3_2,
+        LI_R3_2,
+        BLR,
+        14432.0f32.to_bits(),
+        2.0f32.to_bits(),
+    ];
+    let mut text = Vec::new();
+    load_const(&mut text, DUMP_PTR, DUMP);
+    load_const(&mut text, 1, 0x2000);
+    text.push(mtmsr(1)); // FP on
+    load_const(&mut text, 19, synth::DATA_VADDR);
+    load_const(&mut text, 4, PATCH_X);
+    load_const(&mut text, 7, LI_R3_1);
+    text.push(stw(7, 4, 0));
+    load_const(&mut text, 7, BLR);
+    text.push(stw(7, 4, 4));
+    let hid0 = |text: &mut Vec<u32>, value: u32| {
+        load_const(text, 9, value);
+        text.push(mtspr(HID0, 9));
+        text.push(ISYNC);
+    };
+    let call = |text: &mut Vec<u32>| {
+        let pc = synth::ENTRY + 4 * text.len() as u32;
+        text.push(18 << 26 | (PATCH_X.wrapping_sub(pc) & 0x03FF_FFFC) | 1); // bl PATCH_X
+    };
+    hid0(&mut text, HID0_ICE | HID0_ICFI);
+    call(&mut text);
+    text.push(ori(3, 5, 0)); // r5 = r3 (rS comes first)
+    hid0(&mut text, 0);
+    hid0(&mut text, HID0_ICE);
+
+    let lfd_f1 = |text: &mut Vec<u32>, offset: u16| text.push(lfd(1, 19, offset));
+    let psq_l_f1 = |text: &mut Vec<u32>, offset: u32| {
+        text.push(56 << 26 | 1 << 21 | 19 << 16 | offset);
+    };
+    let psq_st_f1 = |gqr: u32| 60u32 << 26 | 1 << 21 | 4 << 16 | gqr << 12;
+    match variant {
+        "stb" => {
+            load_const(&mut text, 7, 2);
+            text.push(stb(7, 4, 3));
+        }
+        "sth" => {
+            load_const(&mut text, 7, 2);
+            text.push(sth(7, 4, 2));
+        }
+        "stw" => {
+            load_const(&mut text, 7, LI_R3_2);
+            text.push(stw(7, 4, 0));
+        }
+        "stw through the uncached alias" => {
+            load_const(&mut text, 7, LI_R3_2);
+            load_const(&mut text, 8, PATCH_X | 0x4000_0000);
+            text.push(stw(7, 8, 0));
+        }
+        "stfs" => {
+            text.push(lfs(1, 19, 8));
+            text.push(stfs(1, 4, 0));
+        }
+        "stfd" => {
+            lfd_f1(&mut text, 8);
+            text.push(stfd(1, 4, 0));
+        }
+        "stfd straddling into the line" => {
+            lfd_f1(&mut text, 0);
+            text.push(stfd(1, 4, -4i16 as u16));
+        }
+        "psq_st float pair" => {
+            psq_l_f1(&mut text, 8);
+            text.push(psq_st_f1(0));
+        }
+        "psq_st u16 pair" => {
+            psq_l_f1(&mut text, 16);
+            load_const(&mut text, 9, 5); // GQR1 store type: unsigned 16-bit, scale 0
+            text.push(mtspr(913, 9));
+            text.push(psq_st_f1(1));
+        }
+        other => panic!("unknown store {other}"),
+    }
+    call(&mut text);
+    text.push(ori(3, 6, 0)); // r6 = r3
+    let sentinel = synth::ENTRY + 4 * (text.len() + EPILOGUE_WORDS) as u32;
+    epilogue(&mut text, sentinel);
+    Program {
+        text,
+        body: Vec::new(),
+        data,
+        sentinel,
+    }
+}
+
+/// #277: a fast-path store over a line that is in the emulated instruction cache but not compiled
+/// must be seen by the next fetch, as the interpreter sees it.
+#[test]
+fn a_jit_store_reaches_a_cached_line_with_no_compiled_block() {
+    let mut failures = Vec::new();
+    for variant in PATCH_STORES {
+        let outcome = std::panic::catch_unwind(|| {
+            let program = cached_line_patch_program(variant);
+            let dump = run_program(&program, &|_| {}, variant, &program.text);
+            assert_eq!(
+                (dump.gpr[5], dump.gpr[6]),
+                (1, 2),
+                "{variant}: (before, after) the patch"
+            );
+        });
+        if let Err(panic) = outcome {
+            let message = panic
+                .downcast_ref::<String>()
+                .cloned()
+                .unwrap_or_else(|| "non-string panic".to_string());
+            let first_line = message.lines().next().unwrap_or("").to_string();
+            failures.push(format!("{variant}: {first_line}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 /// Known divergence: the recompiler keeps executing stale words after the
 /// icbi/isync when the patched slot is in the block that is already running: the running block
 /// itself (variants 0 and 1, where variant 1's forward branch is inlined within
