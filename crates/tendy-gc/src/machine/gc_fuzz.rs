@@ -2054,7 +2054,10 @@ fn coherence_program(seed: u64) -> (Program, Vec<u32>) {
             5 => {
                 enabled = rng.below(2) == 0;
                 let flash = enabled && rng.below(3) == 0;
-                hid0(&mut text, if enabled { 0x8000 } else { 0 } | if flash { 0x0800 } else { 0 });
+                hid0(
+                    &mut text,
+                    if enabled { 0x8000 } else { 0 } | if flash { 0x0800 } else { 0 },
+                );
                 if flash {
                     cached = [None; ROUTINES];
                 }
@@ -2105,7 +2108,11 @@ fn interpreter_and_recompiler_keep_the_instruction_cache_alike() {
         let label = format!("coherence seed {seed} (reproduce: FUZZ_SEED={seed} FUZZ_N=1)");
         let dump = run_program(&program, &|_| {}, &label, &program.text);
         let first = (TRACE - SCRATCH) as usize / 4;
-        assert_eq!(&dump.scratch[first..first + expected.len()], expected, "{label}");
+        assert_eq!(
+            &dump.scratch[first..first + expected.len()],
+            expected,
+            "{label}"
+        );
     }
 }
 

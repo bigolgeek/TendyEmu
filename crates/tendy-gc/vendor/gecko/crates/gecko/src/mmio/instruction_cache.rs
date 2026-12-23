@@ -133,7 +133,9 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
     /// The flag recompiled code reads for the line of `phys`.
     #[cfg(test)]
     fn line_is_cached(&self, phys: u32) -> bool {
-        self.instruction_cache.flag(phys).is_some_and(|f| f.get() != 0)
+        self.instruction_cache
+            .flag(phys)
+            .is_some_and(|f| f.get() != 0)
     }
 
     /// TendyEmu spike edit: the instruction cache, without the data cache model it was tied to

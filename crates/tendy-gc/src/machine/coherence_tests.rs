@@ -47,7 +47,8 @@ impl Asm {
 
     fn load(&mut self, rd: u32, value: u32) {
         self.0.push(15 << 26 | rd << 21 | value >> 16); // lis
-        self.0.push(24 << 26 | rd << 21 | rd << 16 | (value & 0xFFFF)); // ori
+        self.0
+            .push(24 << 26 | rd << 21 | rd << 16 | (value & 0xFFFF)); // ori
     }
 
     /// `stw value, offset(ra)` through r7.
