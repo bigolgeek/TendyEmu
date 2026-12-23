@@ -461,10 +461,13 @@ fn handle_keys(app: &mut App) {
         draw::screen_click(app, mx, my, screen_width(), screen_height());
     }
 
+    // The keypad's Enter counts as Enter on the two screens with no game.
+    let enter = is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter);
+
     // The start screen: Enter opens a game, as on the refusal screen. The frame ends there, so a
     // refused file's screen does not take the same press and ask again, and a game just opened
     // never gets it.
-    if app.refusal().is_none() && app.machine().is_none() && is_key_pressed(KeyCode::Enter) {
+    if app.refusal().is_none() && app.machine().is_none() && enter {
         app.refusal_key("Enter");
         app.set_held_buttons(Vec::new());
         return;
@@ -474,10 +477,11 @@ fn handle_keys(app: &mut App) {
     // changed #118); F11 opens the drawer as it does everywhere else. Both keys live on
     // `App::refusal_key`, so they hold without a window.
     if app.refusal().is_some() && app.machine().is_none() {
-        for (code, name) in [(KeyCode::Enter, "Enter"), (KeyCode::Escape, "Escape")] {
-            if is_key_pressed(code) {
-                app.refusal_key(name);
-            }
+        if enter {
+            app.refusal_key("Enter");
+        }
+        if is_key_pressed(KeyCode::Escape) {
+            app.refusal_key("Escape");
         }
         if is_key_pressed(KeyCode::F11) {
             app.hotkey("F11");

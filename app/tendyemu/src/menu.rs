@@ -1262,13 +1262,8 @@ fn recent_entries(menu: &Menu) -> Vec<Entry> {
     let mut out: Vec<Entry> = Vec::new();
     let mut any = false;
     for (index, recent) in menu.recents.iter().enumerate() {
-        let name = recent
-            .path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| recent.path.to_string_lossy().into_owned());
         let mut row = Row::action("", "", "Enter", Request::OpenRecent(index));
-        row.label = format!("{} - {name}", recent.system.display_name());
+        row.label = recent_label(recent);
         row.value = if recent.gone {
             "gone".to_string()
         } else {
