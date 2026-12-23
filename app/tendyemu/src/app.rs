@@ -62,6 +62,12 @@ pub const HOTKEYS: &[Hotkey] = &[
         reserved: true,
     },
     Hotkey {
+        key: "Alt+Enter",
+        label: "Alt+Enter",
+        what: "Fullscreen on or off",
+        reserved: false,
+    },
+    Hotkey {
         key: "P",
         label: "P",
         what: "Pause or resume",
@@ -250,6 +256,8 @@ pub struct App {
     /// the rest), and the clock its prompt notice went up at. Same two-step shape as
     /// `keys_reset_asked`.
     confirm: Option<(&'static str, u8, f64)>,
+    /// The Enter of an Alt+Enter is still down, so it is not a game button.
+    chord_enter: bool,
     menu: Menu,
     pacer: FramePacer,
     recents: Vec<Recent>,
@@ -343,6 +351,7 @@ impl App {
             view_system: None,
             keys_reset_asked: false,
             confirm: None,
+            chord_enter: false,
             menu: Menu::new(),
             pacer: FramePacer::new(60.0),
             recents,
@@ -1265,8 +1274,20 @@ impl App {
             // #116: F10 mounts the next side of an FDS disk; quiet on a cartridge.
             "F10" => disk::swap(self),
             "F11" => self.toggle_drawer(),
+            "Alt+Enter" => display::toggle_fullscreen(self),
             _ => false,
         }
+    }
+
+    /// Alt+Enter is the window's fullscreen key, on every screen. `true` on the press that
+    /// toggles; until that Enter comes up it is not a game button.
+    pub fn fullscreen_chord(&mut self, alt: bool, pressed: bool, down: bool) -> bool {
+        let fired = alt && pressed;
+        self.chord_enter = fired || (self.chord_enter && down);
+        if fired {
+            self.hotkey("Alt+Enter");
+        }
+        fired
     }
 
     pub fn fast_forward(&self) -> bool {
@@ -1498,7 +1519,10 @@ impl App {
         &self.held
     }
 
-    pub fn set_held_buttons(&mut self, held: Vec<String>) {
+    pub fn set_held_buttons(&mut self, mut held: Vec<String>) {
+        if self.chord_enter {
+            held.retain(|name| name != "Enter");
+        }
         self.held = held;
     }
 

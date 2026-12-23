@@ -89,7 +89,7 @@ async fn run(command: Command) {
     let mut follower = Follower::new();
     // The window is created windowed; the first pass asks the display for its mode, so a
     // remembered `fullscreen = true` (or `--fullscreen`) really starts fullscreen.
-    let mut fullscreen = false;
+    let mut window_mode = display::WindowMode::default();
 
     loop {
         if is_quit_requested() || app.quit_requested() {
@@ -121,13 +121,12 @@ async fn run(command: Command) {
         // refused shader raises is shown after the borrow has ended.
         let crt = tendyemu::crt::options(&app);
         let mut crt_refused_now = false;
-        if options.fullscreen != fullscreen {
-            set_fullscreen(options.fullscreen);
-            fullscreen = options.fullscreen;
-            // The display mode owns the size while fullscreen is on; on the way out the picture
-            // sizes the window again, as the NES front end does.
-            if !fullscreen {
-                follower = Follower::new();
+        // The display mode owns the size while fullscreen is on. On the way out the window gets
+        // back the size it had; if the picture changed meanwhile, `follower` sizes it instead.
+        if let Some((full, before)) = window_mode.change(options.fullscreen, (win_w, win_h)) {
+            set_fullscreen(full);
+            if let Some((w, h)) = before {
+                request_new_screen_size(w, h);
             }
         }
         clear_background(draw::BG);
@@ -346,6 +345,12 @@ fn aim_pixel(
 
 /// The drawer's navigation keys, the session keys, and opening the drawer itself.
 fn handle_keys(app: &mut App) {
+    // Alt+Enter is fullscreen on every screen, and that Enter means nothing else.
+    let alt = is_key_down(KeyCode::LeftAlt) || is_key_down(KeyCode::RightAlt);
+    let (pressed, down) = (is_key_pressed(KeyCode::Enter), is_key_down(KeyCode::Enter));
+    if app.fullscreen_chord(alt, pressed, down) {
+        return;
+    }
     if app.menu().is_open() {
         // #274: the list box's real height tells the menu how far PageUp/PageDown move and when
         // to scroll the cursor into view.

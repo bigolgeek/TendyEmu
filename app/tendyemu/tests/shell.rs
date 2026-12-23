@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use tendy_core::SystemKind;
 use tendyemu::app::App;
+use tendyemu::display;
 use tendyemu::draw;
 use tendyemu::keys::Keymap;
 use tendyemu::menu::{self, Entry, ItemAct, Level, Request};
@@ -215,6 +216,44 @@ fn a_player_s_pause_puts_a_banner_over_the_picture() {
     app.menu_mut().close();
     assert!(app.hotkey("P"));
     assert_eq!(app.pause_banner(), None, "running again");
+}
+
+#[test]
+fn alt_enter_toggles_fullscreen_and_its_enter_stays_out_of_the_game() {
+    let scratch = Scratch::new("alt-enter");
+    let mut app = App::new(scratch.paths());
+    let full = |app: &App| display::options(app).fullscreen;
+    assert!(
+        !app.fullscreen_chord(false, true, true),
+        "Enter alone is not the chord"
+    );
+    assert!(!full(&app));
+    assert!(app.fullscreen_chord(true, true, true));
+    assert!(full(&app));
+    app.set_held_buttons(vec!["Enter".into(), "Z".into()]);
+    assert_eq!(app.held_buttons(), ["Z"]);
+    // Alt let go first: Enter is still the chord's until it comes up.
+    assert!(!app.fullscreen_chord(false, false, true));
+    app.set_held_buttons(vec!["Enter".into()]);
+    assert!(app.held_buttons().is_empty());
+    assert!(!app.fullscreen_chord(false, false, false));
+    app.set_held_buttons(vec!["Enter".into()]);
+    assert_eq!(app.held_buttons(), ["Enter"]);
+    assert!(app.fullscreen_chord(true, true, true));
+    assert!(!full(&app));
+}
+
+#[test]
+fn leaving_fullscreen_asks_for_the_size_the_window_had() {
+    let mut mode = display::WindowMode::default();
+    assert_eq!(mode.change(false, (640.0, 480.0)), None);
+    assert_eq!(mode.change(true, (640.0, 480.0)), Some((true, None)));
+    assert_eq!(mode.change(true, (1920.0, 1080.0)), None);
+    assert_eq!(
+        mode.change(false, (1920.0, 1080.0)),
+        Some((false, Some((640.0, 480.0))))
+    );
+    assert_eq!(mode.change(false, (640.0, 480.0)), None);
 }
 
 #[test]

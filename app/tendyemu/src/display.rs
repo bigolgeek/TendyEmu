@@ -757,6 +757,42 @@ impl Follower {
     }
 }
 
+/// The window mode last asked for, and the window's size from before it went fullscreen.
+#[derive(Default)]
+pub struct WindowMode {
+    windowed: Option<(f32, f32)>,
+}
+
+impl WindowMode {
+    /// What to ask of the window now that the option reads `fullscreen` and the window is `size`:
+    /// the mode, and on the way out the size to put back. `None` when nothing changed.
+    pub fn change(
+        &mut self,
+        fullscreen: bool,
+        size: (f32, f32),
+    ) -> Option<(bool, Option<(f32, f32)>)> {
+        match (fullscreen, self.windowed) {
+            (true, None) => {
+                self.windowed = Some(size);
+                Some((true, None))
+            }
+            (false, Some(before)) => {
+                self.windowed = None;
+                Some((false, Some(before)))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// The Display page's Fullscreen row, for its key.
+pub fn toggle_fullscreen(app: &mut App) -> bool {
+    row_list(app.system())
+        .iter()
+        .position(|row| *row == DisplayRow::Fullscreen)
+        .is_some_and(|index| on_row(app, index, RowAct::Step(Direction::Right)))
+}
+
 /// The most picture pixels a filter buffer may hold: 2 000 000, 8 MB of RGBA, past which the
 /// filter pass costs more than the emulator.
 pub const BUFFER_BUDGET: usize = 2_000_000;

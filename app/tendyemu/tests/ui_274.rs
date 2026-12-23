@@ -383,6 +383,12 @@ fn the_hotkey_table_rows_reach_the_window_handlers() {
 
     for row in tendyemu::app::HOTKEYS {
         let named = format!("(KeyCode::{}, \"{}\")", row.key, row.key);
+        // The one chord is asked at the top of the key handling, ahead of every screen.
+        if row.key == "Alt+Enter" {
+            assert!(main.contains("app.fullscreen_chord("));
+            assert!(handlers.contains("\"Alt+Enter\""));
+            continue;
+        }
         match main_marker(row.key) {
             Some(marker) => {
                 assert!(
