@@ -861,6 +861,8 @@ pub struct Menu {
     hover: Option<usize>,
     first: usize,
     viewport: usize,
+    /// The drawer's width and the window's height, once [`Menu::fit`] has told them.
+    frame: Option<(f32, f32)>,
     capture: Option<Ref>,
     request: Option<Request>,
     rows: Rows,
@@ -1057,6 +1059,14 @@ impl Menu {
         self.scroll_into_view();
     }
 
+    /// The drawer's size this frame; the window loop calls this before it navigates.
+    pub fn fit(&mut self, dw: f32, win_h: f32) {
+        self.frame = Some((dw, win_h));
+        let entries = self.entries();
+        let frame = layout(dw, win_h, &entries, self.first);
+        self.set_viewport(frame.slots.iter().filter(|slot| slot.item).count());
+    }
+
     /// The visible entry range, with the cursor always inside it.
     pub fn visible(&self, rows: usize) -> std::ops::Range<usize> {
         let rows = rows.max(1);
@@ -1221,15 +1231,31 @@ impl Menu {
         self.scroll_into_view();
     }
 
-    /// Keeps the cursor inside the viewport, moving `first` forward by whole entries.
+    /// Keeps the cursor on screen. With a frame size from [`Menu::fit`] the heights of headings
+    /// and gaps count, and a page that fits stays at the top; without one, `viewport` entries.
     fn scroll_into_view(&mut self) {
-        let rows = self.viewport.max(1);
-        if self.cursor < self.first {
-            self.first = self.cursor;
-        } else {
+        let Some((dw, win_h)) = self.frame else {
+            let rows = self.viewport.max(1);
+            self.first = self.first.min(self.cursor);
             while self.cursor >= self.first + rows {
                 self.first += 1;
             }
+            return;
+        };
+        let entries = self.entries();
+        let shows = |first: usize, at: usize| {
+            layout(dw, win_h, &entries, first)
+                .slots
+                .iter()
+                .any(|slot| slot.index == at)
+        };
+        if shows(0, entries.len().saturating_sub(1)) {
+            self.first = 0;
+            return;
+        }
+        self.first = self.first.min(self.cursor);
+        while self.first < self.cursor && !shows(self.first, self.cursor) {
+            self.first += 1;
         }
     }
 }
@@ -1856,6 +1882,48 @@ mod tests {
             menu.move_by(1);
             let visible = menu.visible(3);
             assert!(visible.contains(&menu.cursor()));
+        }
+    }
+
+    /// Headings and gaps take room too: a page that fits never scrolls, and a longer one keeps the
+    /// selection on screen both ways.
+    #[test]
+    fn the_scroll_counts_headings_and_gaps() {
+        let app = app();
+        let mut menu = refreshed(&app);
+        menu.open();
+        menu.set_level(Level::Video);
+        let entries = menu.entries();
+        assert!(entries.iter().any(|e| matches!(e, Entry::Gap)));
+        assert!(entries.iter().any(|e| matches!(e, Entry::Heading(_))));
+        let height: f32 = entries
+            .iter()
+            .map(|e| {
+                if matches!(e, Entry::Gap) {
+                    GAP_H
+                } else {
+                    ROW_H
+                }
+            })
+            .sum();
+        let fits = HEADER_H + FOOTER_H + height;
+        for win_h in [fits, HEADER_H + FOOTER_H + 4.0 * ROW_H] {
+            for delta in [1, -1] {
+                for _ in 0..entries.len() {
+                    menu.fit(320.0, win_h);
+                    menu.move_by(delta);
+                    if win_h == fits {
+                        assert_eq!(menu.first(), 0, "a page that fits scrolled");
+                    }
+                    let shown = layout(320.0, win_h, &entries, menu.first());
+                    assert!(
+                        shown.slots.iter().any(|s| s.index == menu.cursor()),
+                        "row {} is off screen, first {}",
+                        menu.cursor(),
+                        menu.first()
+                    );
+                }
+            }
         }
     }
 
