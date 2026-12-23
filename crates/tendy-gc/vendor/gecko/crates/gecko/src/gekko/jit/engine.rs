@@ -371,6 +371,13 @@ impl<const SYSTEM: SystemId> GekkoJit<SYSTEM> {
             .sum()
     }
 
+    /// TendyEmu spike edit: compiled blocks the cache holds, for the bench report (#259).
+    pub fn compiled_blocks(&self) -> usize {
+        self.instance
+            .as_ref()
+            .map_or(0, |instance| instance.blocks.len())
+    }
+
     pub fn invalidate_line(&mut self, mmio: &mut Mmio<SYSTEM>, line: u32) -> bool {
         let Some(instance) = &mut self.instance else {
             return false;
