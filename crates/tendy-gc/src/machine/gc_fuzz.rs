@@ -855,12 +855,23 @@ fn run_program(
     label: &str,
     show: &[u32],
 ) -> Dump {
-    // Interpreter: step until the sentinel pc. The budget is a fixed upper bound, not a
-    // single-pass argument: the random bodies are forward-only, but the SMC programs run a
-    // second pass through a backward branch and the call programs several. Two program lengths
-    // plus 16, and at least 20 000 steps, still fails fast on a runaway.
+    // The interpreter's step budget is a fixed upper bound, not a single-pass argument: the random
+    // bodies are forward-only, but the SMC programs run a second pass through a backward branch.
+    // Two program lengths plus 16 still fails fast on a runaway.
+    let budget = 2 * program.text.len() + 16;
+    run_program_within(budget, program, setup, label, show)
+}
+
+/// [`run_program`] with its own interpreter step budget, for programs that loop.
+fn run_program_within(
+    budget: usize,
+    program: &Program,
+    setup: &dyn Fn(&mut GcMachine),
+    label: &str,
+    show: &[u32],
+) -> Dump {
+    // Interpreter: step until the sentinel pc.
     let mut interpreter = program.machine(Cpu::Interpreter, setup);
-    let budget = (2 * program.text.len() + 16).max(20_000);
     let mut steps = 0;
     while interpreter.core.emu.gekko.pc != program.sentinel {
         assert!(
@@ -2327,7 +2338,8 @@ fn calls_program(seed: u64) -> (Program, Vec<u32>) {
 fn check_calls(seed: u64, label: &str) {
     let (program, expected) = calls_program(seed);
     let label = format!("{label} calls seed {seed} (reproduce: FUZZ_SEED={seed} FUZZ_N=1)");
-    let dump = run_program(&program, &|_| {}, &label, &program.text);
+    // The routines run CALL_PASSES times, far past `run_program`'s straight-line budget.
+    let dump = run_program_within(20_000, &program, &|_| {}, &label, &program.text);
     let first = (TRACE - SCRATCH) as usize / 4;
     assert_eq!(
         &dump.scratch[first..first + expected.len()],
