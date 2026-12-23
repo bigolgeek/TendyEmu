@@ -283,6 +283,10 @@ async fn run(command: Command) {
             }
         }
 
+        if let Some(banner) = app.pause_banner() {
+            draw::paint_pause(&banner, win_w, win_h);
+        }
+
         if options.bar {
             draw::paint_bar(&app.bar(), win_w, win_h);
         } else {

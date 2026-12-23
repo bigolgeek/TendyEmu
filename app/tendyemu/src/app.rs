@@ -694,6 +694,18 @@ impl App {
         self.paused
     }
 
+    /// The line over the picture while the player has the game paused and nothing else is on
+    /// top: not under the drawer or the debugger, and not while the history bar is scrubbing.
+    pub fn pause_banner(&self) -> Option<String> {
+        let shown = self.paused
+            && self.machine.is_some()
+            && !self.menu.is_open()
+            && !self.debugger.is_open()
+            && self.scrub.is_none();
+        let key = HOTKEYS.iter().find(|hotkey| hotkey.key == "P")?.label;
+        shown.then(|| format!("Paused - press {key} to continue"))
+    }
+
     pub fn set_paused(&mut self, paused: bool) {
         // #275 F18: with no game there is nothing to pause, and the flag must not flip the
         // drawer's Pause row to Resume behind the player's back.

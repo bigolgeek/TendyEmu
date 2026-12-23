@@ -200,6 +200,20 @@ pub fn screen_click(app: &mut App, mx: f32, my: f32, win_w: f32, win_h: f32) -> 
     true
 }
 
+/// The player's pause, said large over the middle of the picture; smaller in a narrow window.
+pub fn paint_pause(text: &str, win_w: f32, win_h: f32) {
+    let size = if text_width(text, 28.0) + 24.0 <= win_w {
+        28.0
+    } else {
+        14.0
+    };
+    let w = text_width(text, size) + 24.0;
+    let h = size + 20.0;
+    let (x, y) = ((win_w - w) / 2.0, (win_h - h) / 2.0);
+    draw_rectangle(x, y, w, h, Color::new(0.04, 0.05, 0.08, 0.90));
+    draw_text(text, x + 12.0, y + h / 2.0 + size * 0.3, size, TEXT);
+}
+
 /// What the window shows before a game opens: the message, the "Open ROM..." button, the hints
 /// under it (#273), the playing keys and the recent games.
 pub fn paint_idle(win_w: f32, win_h: f32, message: &str, recents: &[(usize, String)]) {

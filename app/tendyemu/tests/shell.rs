@@ -197,6 +197,27 @@ fn enter_opens_a_game_on_the_start_screen_and_a_recent_row_reopens_it() {
 }
 
 #[test]
+fn a_player_s_pause_puts_a_banner_over_the_picture() {
+    let scratch = Scratch::new("pause-banner");
+    let mut app = App::new(scratch.paths());
+    assert_eq!(app.pause_banner(), None, "no game, no banner");
+    let rom = scratch.rom("synthetic.gb", &gb_rom(false));
+    app.open(&rom).expect("the synthetic cartridge opens");
+    assert_eq!(app.pause_banner(), None, "running");
+
+    assert!(app.hotkey("P"));
+    assert_eq!(
+        app.pause_banner().as_deref(),
+        Some("Paused - press P to continue")
+    );
+    app.menu_mut().open();
+    assert_eq!(app.pause_banner(), None, "the drawer is on top");
+    app.menu_mut().close();
+    assert!(app.hotkey("P"));
+    assert_eq!(app.pause_banner(), None, "running again");
+}
+
+#[test]
 fn open_each_system_by_argument() {
     // `tendyemu <file>` is `App::open(path)` with argv[1]; the window loop adds nothing.
     let scratch = Scratch::new("argument");
