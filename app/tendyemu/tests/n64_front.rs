@@ -161,7 +161,7 @@ fn open_from_recent_row(app: &mut App, path: &Path) {
         unreachable!("just matched Entry::Item");
     };
     assert!(
-        item.row.label.starts_with("Nintendo 64 — "),
+        item.row.label.starts_with("Nintendo 64 - "),
         "drawer recent row names Nintendo 64: {:?}",
         item.row.label
     );
@@ -387,7 +387,7 @@ fn rewind_is_offered_for_n64() {
 
     assert!(rewind::policy(SystemKind::N64).offered);
     assert!(rewind::enabled());
-    assert_eq!(rewind::rows(&app)[0].value, "On — 30 s");
+    assert_eq!(rewind::rows(&app)[0].value, "On - 30 s");
     assert!(
         settings::rows(&app)
             .iter()

@@ -217,7 +217,7 @@ fn rewind_steps_back(system: SystemKind) {
     let rows = rewind::rows(&app);
     assert_eq!(rows.len(), 2, "{name}");
     // Rewind starts on, like the Game Boy front end it comes from.
-    assert_eq!(rows[0].value, "On — 10 s", "{name}");
+    assert_eq!(rows[0].value, "On - 10 s", "{name}");
     assert!(
         rewind::on_row(&mut app, 0, RowAct::Activate),
         "{name}: the toggle is taken"
@@ -227,7 +227,7 @@ fn rewind_steps_back(system: SystemKind) {
         rewind::on_row(&mut app, 0, RowAct::Activate),
         "{name}: the toggle is taken again"
     );
-    assert_eq!(rewind::rows(&app)[0].value, "On — 10 s", "{name}");
+    assert_eq!(rewind::rows(&app)[0].value, "On - 10 s", "{name}");
     run(&mut app, 2.0);
     // Three more frames, so the newest snapshot is behind the running state: stepping back
     // has somewhere to go. The snapshot cadence is six frames.

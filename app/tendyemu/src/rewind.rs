@@ -665,7 +665,7 @@ pub fn rows(app: &App) -> Vec<Row> {
     // visible here at once; the ring itself is resized on the next frame (#97).
     let seconds = wanted_seconds(app);
     let toggle = if enabled {
-        format!("On — {seconds} s")
+        format!("On - {seconds} s")
     } else {
         "Off".to_string()
     };

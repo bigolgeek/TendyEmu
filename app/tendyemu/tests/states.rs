@@ -517,7 +517,7 @@ fn older_state_refused_with_its_version_the_version_read_and_the_release() {
     // The Nintendo 64 number is the core's own `STATE_VERSION`, so a layout bump cannot re-break it.
     let n64_text = format!(
         "refused: this save state is an older version: it holds Nintendo 64 layout 2, this build \
-         reads {}, and no TendyEmu release is recorded as reading it — save a new state",
+         reads {}, and no TendyEmu release is recorded as reading it - save a new state",
         tendy_n64::state::STATE_VERSION
     );
     let cases = [
@@ -527,7 +527,7 @@ fn older_state_refused_with_its_version_the_version_read_and_the_release() {
             gba_rom(),
             12,
             "refused: this save state is an older version: it holds Game Boy Advance layout 12, \
-             this build reads 14, and TendyEmu 0.1.0 was the last release to read it — save a new \
+             this build reads 14, and TendyEmu 0.1.0 was the last release to read it - save a new \
              state",
         ),
         (
@@ -536,7 +536,7 @@ fn older_state_refused_with_its_version_the_version_read_and_the_release() {
             snes_rom(),
             3,
             "refused: this save state is an older version: it holds Super NES layout 3, this build \
-             reads 15, and TendyEmu 0.2.0 was the last release to read it — save a new state",
+             reads 15, and TendyEmu 0.2.0 was the last release to read it - save a new state",
         ),
         (
             // No released build shipped version 2 of the Nintendo 64 layout, so the release is
@@ -585,7 +585,7 @@ fn older_state_refused_with_its_version_the_version_read_and_the_release() {
     assert_eq!(
         notice.text,
         "refused: this save state is a newer version: it holds Game Boy layout 11, this build \
-         reads 10 — update TendyEmu"
+         reads 10 - update TendyEmu"
     );
 }
 

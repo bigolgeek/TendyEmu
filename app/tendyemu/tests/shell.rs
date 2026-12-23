@@ -273,7 +273,7 @@ fn recents_mix_systems_and_reopen_right_core() {
         "{labels:?}"
     );
     assert!(
-        labels.iter().any(|label| label.starts_with("Game Boy —")),
+        labels.iter().any(|label| label.starts_with("Game Boy -")),
         "{labels:?}"
     );
 }

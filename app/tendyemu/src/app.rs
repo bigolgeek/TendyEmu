@@ -36,7 +36,7 @@ const CONFIRM_SECS: f64 = status_bar::NOTICE_SECS;
 
 /// The one line a Super Game Boy with no sound image shows: the row that fixes it, and where.
 const SGB_SOUND_SETTING: &str =
-    "no SGB sound — set \"SGB sound ROM\" in Main menu > System > Game Boy";
+    "no SGB sound - set \"SGB sound ROM\" in Main menu > System > Game Boy";
 
 /// One key the window answers during play, for the drawer's Keyboard shortcuts page (#274).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

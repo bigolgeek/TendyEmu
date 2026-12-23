@@ -617,7 +617,7 @@ fn own_rows(app: &App, level: Level) -> Vec<Row> {
                     "Enter",
                     Request::OpenRecent(index),
                 );
-                row.value = format!("{} — {name}", recent.system.display_name());
+                row.value = format!("{} - {name}", recent.system.display_name());
                 if recent.gone {
                     row.desc = "The file is gone";
                 }
@@ -1271,7 +1271,7 @@ fn recent_entries(menu: &Menu) -> Vec<Entry> {
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| recent.path.to_string_lossy().into_owned());
         let mut row = Row::action("", "", "Enter", Request::OpenRecent(index));
-        row.label = format!("{} — {name}", recent.system.display_name());
+        row.label = format!("{} - {name}", recent.system.display_name());
         row.value = if recent.gone {
             "gone".to_string()
         } else {

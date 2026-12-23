@@ -153,7 +153,7 @@ fn conflict_smc_holding_gb_opens_gb_with_notice() {
     assert_eq!(detected.basis, Basis::Signature);
     assert_eq!(
         detected.notice.as_deref(),
-        Some("file named .smc is a Super NES ROM — opened as Game Boy")
+        Some("file named .smc is a Super NES ROM - opened as Game Boy")
     );
 
     // The article follows the system the extension names.
@@ -161,7 +161,7 @@ fn conflict_smc_holding_gb_opens_gb_with_notice() {
         resolve("game.nes", Some(sig(SystemKind::Gb, Format::Gb))).expect("the signature decides");
     assert_eq!(
         detected.notice.as_deref(),
-        Some("file named .nes is an NES ROM — opened as Game Boy")
+        Some("file named .nes is an NES ROM - opened as Game Boy")
     );
 }
 
@@ -594,7 +594,7 @@ fn sufami_turbo_id_beats_the_super_nes_extension() {
     let detected = detect("game.gb", &mini).expect("the signature decides");
     assert_eq!(
         detected.notice.as_deref(),
-        Some("file named .gb is a Game Boy ROM — opened as Super NES")
+        Some("file named .gb is a Game Boy ROM - opened as Super NES")
     );
 }
 
@@ -611,7 +611,7 @@ fn n64_signature_wins_over_extension() {
     assert_eq!(detected.system, SystemKind::N64);
     assert_eq!(
         detected.notice.as_deref(),
-        Some("file named .smc is a Super NES ROM — opened as Nintendo 64")
+        Some("file named .smc is a Super NES ROM - opened as Nintendo 64")
     );
 
     // A Game Boy image named `.z64` opens as Game Boy with the conflict notice.
@@ -619,6 +619,6 @@ fn n64_signature_wins_over_extension() {
     assert_eq!(detected.system, SystemKind::Gb);
     assert_eq!(
         detected.notice.as_deref(),
-        Some("file named .z64 is a Nintendo 64 ROM — opened as Game Boy")
+        Some("file named .z64 is a Nintendo 64 ROM - opened as Game Boy")
     );
 }

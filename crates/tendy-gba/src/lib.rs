@@ -723,7 +723,7 @@ impl System for Gba {
             StateError::BadVersion(version) => format!(
                 "this version-{version} Game Boy Advance state was written before the sound \
                  driver kept its work-area pointer, so it is refused rather than resumed with the \
-                 driver unbound — Game Boy and Game Boy Advance states are separate"
+                 driver unbound - Game Boy and Game Boy Advance states are separate"
             ),
             other => format!("{other:?}"),
         }

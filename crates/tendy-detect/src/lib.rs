@@ -312,7 +312,7 @@ impl Refusal {
     /// the page path was updated in #275).
     pub fn sufami_needs_base() -> Refusal {
         Refusal {
-            reason: "Sufami Turbo mini cartridge needs the base cartridge — set \"Firmware\" for this game in Main menu > System > Super NES".to_string(),
+            reason: "Sufami Turbo mini cartridge needs the base cartridge - set \"Firmware\" for this game in Main menu > System > Super NES".to_string(),
         }
     }
 
@@ -323,7 +323,7 @@ impl Refusal {
     /// on.
     pub fn bsx_needs_bios() -> Refusal {
         Refusal {
-            reason: "Satellaview data pack needs the BS-X BIOS — set \"Firmware\" for this game in Main menu > System > Super NES".to_string(),
+            reason: "Satellaview data pack needs the BS-X BIOS - set \"Firmware\" for this game in Main menu > System > Super NES".to_string(),
         }
     }
 

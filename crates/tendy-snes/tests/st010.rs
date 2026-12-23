@@ -269,7 +269,7 @@ fn st010_refusals() {
     let why = refusal(st010_rom(0x8000), None);
     assert_eq!(
         why.to_string(),
-        "refused: ST010, firmware file not set ($FFD6 = $F6) — set \"Firmware\" for this game in \
+        "refused: ST010, firmware file not set ($FFD6 = $F6) - set \"Firmware\" for this game in \
          Main menu > System > Super NES"
     );
     assert_eq!(why.class(), "firmware");

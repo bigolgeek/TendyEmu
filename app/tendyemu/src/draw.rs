@@ -74,7 +74,7 @@ pub fn fit_with_ellipsis(text: &str, max_w: f32, size: f32) -> String {
     while !chars.is_empty() {
         chars.pop();
         let mut candidate: String = chars.iter().collect();
-        candidate.push('…');
+        candidate.push_str("...");
         if text_width(&candidate, size) <= max_w {
             return candidate;
         }

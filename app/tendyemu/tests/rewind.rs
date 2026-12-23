@@ -553,7 +553,7 @@ fn rewind_policy_offers_every_system_including_n64() {
     app.open_machine(Box::new(StubN64::new()), None);
     assert_eq!(app.system(), Some(SystemKind::N64));
     assert!(rewind::enabled(), "N64 starts with rewind on");
-    assert_eq!(rewind::rows(&app)[0].value, "On — 30 s");
+    assert_eq!(rewind::rows(&app)[0].value, "On - 30 s");
     assert!(
         rewind::on_row(&mut app, 0, RowAct::Activate),
         "N64 accepts toggling rewind off"
@@ -578,7 +578,7 @@ fn rewind_policy_offers_every_system_including_n64() {
     let gb_path = scratch.rom("classic.gb", &gb_rom());
     app.open(&gb_path).expect("GB cart opens after N64");
     assert!(rewind::enabled(), "GB starts with rewind on");
-    assert_eq!(rewind::rows(&app)[0].value, "On — 30 s");
+    assert_eq!(rewind::rows(&app)[0].value, "On - 30 s");
     for _ in 0..12 {
         one_frame(&mut app);
     }
@@ -624,7 +624,7 @@ fn the_rewind_row_offers_120_seconds_and_keeps_it() {
         "and stores it"
     );
     // The Game page's own row names the span the ring holds.
-    assert_eq!(rewind::rows(&app)[0].value, "On — 120 s");
+    assert_eq!(rewind::rows(&app)[0].value, "On - 120 s");
     assert_eq!(rewind::budget_for(120), 12 * rewind::BYTE_BUDGET);
 
     // A restart: the same folder, a new app, the same span.
@@ -632,7 +632,7 @@ fn the_rewind_row_offers_120_seconds_and_keeps_it() {
     restarted.open(&rom).expect("the cartridge opens again");
     assert_eq!(
         rewind::rows(&restarted)[0].value,
-        "On — 120 s",
+        "On - 120 s",
         "the choice survives a restart"
     );
     assert!(rewind::enabled());
