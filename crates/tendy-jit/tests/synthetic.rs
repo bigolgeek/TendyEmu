@@ -4231,3 +4231,117 @@ fn pressure_survives_rounding_and_a_linked_branch() {
         assert_eq!(h.jit.frontend().write_calls.get(), calls + 1, "linked");
     }
 }
+
+/// Twelve ints and twelve doubles live at once, so the block takes every
+/// callee-saved pool register, then leaves through a chainable jump.
+fn emit_callee_saved_then_jump(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    let ints: Vec<Value> = (0..12)
+        .map(|k| {
+            let x = b.get_state(s.r[k % 4]);
+            let c = b.iconst(Type::I32, k as u64 + 1);
+            b.iadd(x, c)
+        })
+        .collect();
+    let doubles: Vec<Value> = (0..12)
+        .map(|k| {
+            let x = b.get_state(s.d[k % 8]);
+            b.float_binary(Opcode::Fadd, x, x)
+        })
+        .collect();
+    let mut total = ints[0];
+    for &value in &ints[1..] {
+        total = b.iadd(total, value);
+    }
+    let mut sum = doubles[0];
+    for &value in &doubles[1..] {
+        sum = b.float_binary(Opcode::Fadd, sum, value);
+    }
+    b.set_state(s.r[3], total);
+    b.set_state(s.d[0], sum);
+    b.jump(0x1210u64);
+}
+
+/// Enter a block as the host does, with a marker in every callee-saved
+/// register that inline assembly may name (not `rbx` or `rbp`), check the
+/// markers afterwards and return the block's status. No Rust frame sits
+/// between the block and the check, so a lost register fails an assertion.
+#[cfg(windows)]
+unsafe fn enter_with_markers(entry: *const u8, context: *mut u64, state: *mut State) -> u32 {
+    let status: u64;
+    let mut g: [u64; 6] = std::array::from_fn(|k| 0x5EED_0000 + k as u64);
+    let mut x: [f64; 10] = std::array::from_fn(|k| 1000.5 + k as f64);
+    let markers = (g, x.map(f64::to_bits));
+    unsafe {
+        std::arch::asm!(
+            "sub rsp, 32",
+            "call rax",
+            "add rsp, 32",
+            inout("rax") entry => status,
+            in("rcx") context,
+            in("rdx") state,
+            inout("rsi") g[0],
+            inout("rdi") g[1],
+            inout("r12") g[2],
+            inout("r13") g[3],
+            inout("r14") g[4],
+            inout("r15") g[5],
+            inout("xmm6") x[0],
+            inout("xmm7") x[1],
+            inout("xmm8") x[2],
+            inout("xmm9") x[3],
+            inout("xmm10") x[4],
+            inout("xmm11") x[5],
+            inout("xmm12") x[6],
+            inout("xmm13") x[7],
+            inout("xmm14") x[8],
+            inout("xmm15") x[9],
+            clobber_abi("C"),
+        );
+    }
+    assert_eq!(g, markers.0, "callee-saved general registers");
+    assert_eq!(x.map(f64::to_bits), markers.1, "callee-saved xmm registers");
+    status as u32
+}
+
+#[cfg(not(windows))]
+unsafe fn enter_with_markers(entry: *const u8, context: *mut u64, state: *mut State) -> u32 {
+    let status: u64;
+    let mut g: [u64; 4] = std::array::from_fn(|k| 0x5EED_0000 + k as u64);
+    let markers = g;
+    unsafe {
+        std::arch::asm!(
+            "call rax",
+            inout("rax") entry => status,
+            inout("rdi") context => _,
+            inout("rsi") state => _,
+            inout("r12") g[0],
+            inout("r13") g[1],
+            inout("r14") g[2],
+            inout("r15") g[3],
+            clobber_abi("C"),
+        );
+    }
+    assert_eq!(g, markers, "callee-saved general registers");
+    status as u32
+}
+
+#[test]
+fn chained_block_returns_the_hosts_callee_saved_registers() {
+    let steps = [
+        (0x1200, emit_callee_saved_then_jump as EmitFn, true),
+        (0x1210, emit_set_r1_hit_a, true),
+    ];
+    let mut h = Harness::new(&steps);
+    for at in [0x1200u64, 0x1210] {
+        h.jit.precompile(&h.mem, at).expect("compile");
+    }
+    let entry = h.jit.code(0x1200).expect("compiled").as_ptr();
+    // Neither block reads the context: no callbacks, and the jump is linked.
+    let mut context = [0u64; 16];
+    h.state.d[..8].copy_from_slice(&[1.0; 8]);
+    let status = unsafe { enter_with_markers(entry, context.as_mut_ptr(), &mut h.state) };
+    assert_eq!(status, 0, "the second block exited");
+    assert_eq!(h.state.r[1], 11, "the jump chained");
+    assert_eq!(h.state.r[3], 78);
+    assert_eq!(h.state.d[0], 24.0);
+}
