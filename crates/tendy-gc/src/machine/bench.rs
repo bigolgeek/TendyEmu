@@ -24,7 +24,7 @@ use crate::synth;
 const KERNELS: [&str; 5] = ["dispatch", "intcr", "loadstore", "fp", "mmio"];
 /// Calls per pass, chosen so dispatch, integer, memory and FP are each about a quarter of the
 /// guest instructions and MMIO about 4%. Changing them breaks comparison with old baselines.
-const WEIGHTS: [u32; 5] = [3, 3, 20, 4, 2];
+const WEIGHTS: [u32; 5] = [3, 3, 19, 4, 2];
 
 /// The harness words: pass limit at +0, passes done at +4, decrementer exceptions at +8. The page
 /// is left out of the RAM hash, because how many exceptions fit is a matter of cycle counting.
@@ -252,8 +252,8 @@ fn intcr(asm: &mut Asm) -> u32 {
         x(31, 16, 16, 19, 136),     // subfe
         x(31, 20, 21, 20, 40),      // subf
         x(31, 21, 21, 22, 235),     // mullw
-        x(31, 22, 22, 23, 28),      // and r22, r22, r23
         x(31, 23, 22, 24, 444),     // or r22 = r23 | r24
+        d(24, 22, 22, 1),           // ori r22: an odd multiplier, so r21 never collapses to 0
         x(31, 24, 23, 25, 124),     // nor r23
         x(31, 25, 24, 7, 824),      // srawi r24, r25, 7 (carry)
         x(31, 25, 25, 26, 138),     // adde
@@ -261,7 +261,7 @@ fn intcr(asm: &mut Asm) -> u32 {
         d(8, 27, 27, 1000),         // subfic
         x(31, 28, 28, 29, 266) | 1, // add. r28
         x(31, 29, 29, 30, 266),
-        rlwinm(30, 30, 13, 3, 28) | 1,
+        rlwinm(30, 31, 13, 3, 28) | 1, // rlwinm. from live r31, or r30 drains to 0
         x(31, 31, 31, 8, 316),
         16 << 26 | 4 << 21 | 28 << 16 | 8, // bc: skip the next word unless cr bit 28
         d(14, 31, 31, 77),
@@ -306,14 +306,17 @@ fn loadstore(asm: &mut Asm) -> u32 {
         d(14, 8, 0, 76),
         x(31, 11, 3, 8, 662), // stwbrx
         d(14, 8, 0, 16),
-        x(31, 9, 3, 8, 87),   // lbzx
+        x(31, 9, 3, 8, 87), // lbzx
+        x(31, 11, 11, 9, 266),
         x(31, 10, 3, 8, 279), // lhzx
         x(31, 11, 11, 10, 266),
         x(31, 9, 3, 8, 23), // lwzx
+        x(31, 11, 11, 9, 266),
         d(14, 8, 0, 80),
         x(31, 9, 3, 8, 151), // stwx
         d(14, 5, 3, 16),
         d(33, 6, 5, 4), // lwzu
+        x(31, 11, 11, 6, 266),
         d(14, 5, 3, 80),
         d(37, 11, 5, 4),  // stwu
         d(36, 11, 3, 0),  // the sources change from pass to pass
@@ -350,14 +353,17 @@ fn fp(asm: &mut Asm) -> u32 {
             psq(56, 21 + i, 4, 0, 32 + 8 * i),
         ]);
     }
-    asm.put(&[d(14, 5, 0, 64), mtspr(CTR, 5)]);
+    // f31, f12 and r7: what the values that are overwritten every trip, and CR, drain into.
+    asm.put(&[d(50, 31, 4, 88), psq(56, 12, 4, 0, 96), d(32, 7, 4, 104)]);
+    asm.put(&[d(14, 5, 0, 57), mtspr(CTR, 5)]);
     let top = asm.here();
-    // Every accumulator is updated as x*c + k with |c| < 1, so nothing overflows.
+    // f16 and f24 count up by f8. The other accumulators are x = k - x with a running k, and so
+    // are the sinks: |c| = 1 and small dyadic values, so a wrong value is never forgotten.
     asm.put(&[
-        a(63, 13, 13, 2, 1, 29),   // fmadd f13 = f13*f1 + f2
-        a(59, 14, 14, 4, 3, 29),   // fmadds
-        a(63, 15, 15, 6, 7, 28),   // fmsub
-        a(63, 16, 16, 8, 7, 30),   // fnmsub
+        a(63, 13, 13, 16, 1, 29),  // fmadd f13 = f13*f1 + f16
+        a(59, 14, 14, 16, 3, 29),  // fmadds
+        a(63, 15, 15, 16, 7, 28),  // fmsub f15 = f15*f7 - f16
+        a(63, 16, 16, 8, 7, 30),   // fnmsub f16 = f8 - f16*f7
         a(63, 17, 13, 14, 0, 21),  // fadd
         a(63, 18, 15, 16, 0, 20),  // fsub
         a(63, 19, 17, 0, 18, 25),  // fmul
@@ -370,12 +376,12 @@ fn fp(asm: &mut Asm) -> u32 {
         x(63, 19, 0, 20, 15),      // fctiwz
         d(54, 19, 4, 64),          // stfd
         x(63, 20, 0, 20, 264),     // fabs
-        x(63, 18, 0, 18, 40),      // fneg
-        a(4, 21, 21, 2, 1, 29),    // ps_madd f21 = f21*f1 + f2
+        x(63, 20, 0, 20, 40),      // fneg
+        a(4, 21, 21, 24, 1, 29),   // ps_madd f21 = f21*f1 + f24
         a(4, 22, 22, 0, 3, 25),    // ps_mul
-        a(4, 22, 22, 4, 0, 21),    // ps_add
-        a(4, 23, 23, 6, 7, 14),    // ps_madds0
-        a(4, 24, 24, 0, 7, 12),    // ps_muls0
+        a(4, 22, 22, 24, 0, 21),   // ps_add
+        a(4, 23, 23, 24, 7, 14),   // ps_madds0
+        a(4, 24, 24, 0, 5, 12),    // ps_muls0 f24 = f24*f5
         a(4, 24, 24, 8, 0, 21),    // ps_add
         a(4, 25, 21, 22, 23, 10),  // ps_sum0
         a(4, 26, 23, 24, 0, 20),   // ps_sub
@@ -384,6 +390,10 @@ fn fp(asm: &mut Asm) -> u32 {
         x(4, 29, 27, 28, 592),     // ps_merge10
         x(4, 30, 0, 29, 40),       // ps_neg
         x(4, 6 << 2, 25, 26, 0),   // ps_cmpu0 cr6
+        a(63, 31, 20, 31, 0, 20),  // fsub f31 = f20 - f31
+        a(4, 12, 30, 12, 0, 20),   // ps_sub f12 = f30 - f12
+        x(31, 6, 0, 0, 19),        // mfcr r6: cr1 and cr6 from the compares above
+        x(31, 7, 7, 6, 266),       // add r7
     ]);
     asm.bdnz(top);
     for i in 0..4 {
@@ -392,7 +402,9 @@ fn fp(asm: &mut Asm) -> u32 {
             psq(60, 21 + i, 4, 0, 32 + 8 * i),
         ]);
     }
-    asm.put(&[d(54, 20, 4, 72), psq(60, 30, 4, 0, 80), BLR]);
+    asm.put(&[d(54, 20, 4, 72), psq(60, 30, 4, 0, 80)]);
+    asm.put(&[d(54, 31, 4, 88), psq(60, 12, 4, 0, 96), d(36, 7, 4, 104)]);
+    asm.put(&[BLR]);
     start
 }
 
@@ -476,14 +488,41 @@ fn program(weights: [u32; 5]) -> Vec<u8> {
     let at = |offset: u32| offset as usize / 4;
     data[at(FN_TABLE)..at(FN_TABLE) + 128].copy_from_slice(&fns[64..]);
     data[at(SWITCH_TABLE)..at(SWITCH_TABLE) + 8].copy_from_slice(&cases);
+    // f1..f8. f1, f3, f7 are -1 and f5 is 1; f8 is the step of the two running values.
     for (i, value) in [
-        0.75f32, 0.5, 0.5, 0.25, -0.625, -0.375, 0.875, 0.125, 1.25, 1.5, -0.75, 0.3125, 0.4375,
-        -0.5, 0.5625, 2.0,
+        -1.0f32,
+        -1.0,
+        0.5,
+        0.25,
+        -1.0,
+        -1.0,
+        0.875,
+        0.125,
+        1.0,
+        1.0,
+        -0.75,
+        0.3125,
+        -1.0,
+        -1.0,
+        1.0 / 1024.0,
+        1.0 / 512.0,
     ]
     .into_iter()
     .enumerate()
     {
         data[at(FP_CONSTANTS) + i] = value.to_bits();
+    }
+    // The accumulators start apart, so the compares see changing values.
+    for (i, value) in [1.25f64, 2.5, -1.75, 1.0].into_iter().enumerate() {
+        let bits = value.to_bits();
+        data[at(SAVE_FP) + 2 * i] = (bits >> 32) as u32;
+        data[at(SAVE_FP) + 2 * i + 1] = bits as u32;
+    }
+    for (i, value) in [1.25f32, -0.5, 2.75, 0.75, -1.5, 3.25, 1.0, 2.0]
+        .into_iter()
+        .enumerate()
+    {
+        data[at(SAVE_FP + 32) + i] = value.to_bits();
     }
     for save in [SAVE_DISPATCH + 4, SAVE_INTCR, SAVE_MEM, SAVE_MMIO] {
         for word in &mut data[at(save)..at(save) + 4] {
@@ -550,20 +589,35 @@ struct Outcome {
     ram: u32,
     gprs: [u32; 32],
     fprs: [[u64; 2]; 32],
+    cr: u32,
+    xer: u32,
+    lr: u32,
+    ctr: u32,
+    fpscr: u32,
+    gqrs: [u32; 8],
     picture: u64,
 }
 
-/// Runs `disc` until it halts after `passes` passes.
-fn outcome(disc: &[u8], cpu: Cpu, passes: u32) -> Outcome {
-    let mut machine = boot(disc, cpu, passes);
+/// Runs a booted machine until the guest halts after `passes` passes.
+fn halt(machine: &mut GcMachine, passes: u32) {
     let mut frames = 0;
-    while ctrl(&machine, 4) < passes {
+    while ctrl(machine, 4) < passes {
         machine.run_frame();
         frames += 1;
         assert!(frames < 600, "the bench program did not finish its passes");
     }
     machine.run_frame();
-    assert_eq!(ctrl(&machine, 4), passes, "the guest ran past its halt");
+    assert_eq!(ctrl(machine, 4), passes, "the guest ran past its halt");
+}
+
+fn outcome(disc: &[u8], cpu: Cpu, passes: u32) -> Outcome {
+    let mut machine = boot(disc, cpu, passes);
+    halt(&mut machine, passes);
+    state(&mut machine)
+}
+
+fn state(machine: &mut GcMachine) -> Outcome {
+    let picture = machine.frame_checksum();
     let gekko = &machine.core.emu.gekko;
     let ram: &[u8] = &machine.core.emu.mmio.ram;
     let skip = (CTRL & 0x3FFF_FFFF) as usize;
@@ -573,7 +627,13 @@ fn outcome(disc: &[u8], cpu: Cpu, passes: u32) -> Outcome {
         ram: tendy_core::crc32(&kept),
         gprs: gekko.gprs,
         fprs: gekko.fprs.0.map(|lanes| lanes.map(f64::to_bits)),
-        picture: machine.frame_checksum(),
+        cr: gekko.cr.raw(),
+        xer: gekko.spr.xer.raw(),
+        lr: gekko.spr.lr,
+        ctr: gekko.spr.ctr,
+        fpscr: gekko.fpscr.raw(),
+        gqrs: std::array::from_fn(|i| gekko.spr.read_gqr(i as u8)),
+        picture,
     }
 }
 
@@ -651,13 +711,82 @@ fn the_mix_program_runs_and_the_backends_agree() {
     for (name, cpu) in backends() {
         let got = outcome(&disc, cpu, 40);
         let want = reference.get_or_insert_with(|| outcome(&disc, Cpu::Interpreter, 40));
-        assert!(*want == got, "{name} disagrees with the interpreter");
+        assert_eq!(&got, want, "{name} disagrees with the interpreter");
     }
     let mut machine = boot(&disc, Cpu::Interpreter, u32::MAX);
     for _ in 0..3 {
         machine.run_frame();
     }
     assert!(ctrl(&machine, 8) >= 1, "no decrementer exception fired");
+}
+
+/// What a kernel carries from pass to pass stays live: a wrong value is still visible when the
+/// guest halts, and the accumulators do not settle.
+#[test]
+fn kernel_accumulators_stay_live() {
+    const PASSES: u32 = 40;
+    let at = |offset: u32| (synth::DATA_VADDR & 0x3FFF_FFFF) + offset;
+    // (data offset, words) of saved registers, `first` being the one saved at `save`.
+    let saved = |save: u32, first: u32, regs: &[u32]| -> Vec<(u32, u32)> {
+        regs.iter().map(|r| (save + 4 * (r - first), 1)).collect()
+    };
+    let dispatch = saved(SAVE_DISPATCH + 4, 3, &[3, 4, 5, 6]);
+    let intcr = [
+        8, 9, 10, 11, 12, 13, 14, 15, 16, 19, 20, 21, 25, 26, 27, 28, 29, 31,
+    ];
+    let fp: Vec<_> = (0..8).map(|i| (SAVE_FP + 8 * i, 2)).collect();
+    // Per kernel: what a wrong value must survive in, and what must differ between passes.
+    let cases = [
+        (dispatch.clone(), dispatch),
+        (
+            saved(SAVE_INTCR, 8, &intcr),
+            saved(SAVE_INTCR, 8, &[20, 21, 29, 30]),
+        ),
+        (vec![(SAVE_MEM, 1)], vec![(SAVE_MEM, 1)]),
+        (fp.clone(), fp),
+        (vec![(SAVE_MMIO, 1)], vec![(SAVE_MMIO, 1)]),
+    ];
+    let mut dead = Vec::new();
+    for (k, (kept, moving)) in cases.into_iter().enumerate() {
+        let mut weights = [0; 5];
+        weights[k] = WEIGHTS[k];
+        let disc = program(weights);
+        let run = |passes: u32, flip: Option<u32>| {
+            let mut machine = boot(&disc, Cpu::Interpreter, passes);
+            if let Some(offset) = flip {
+                let mmio = &mut machine.core.emu.mmio;
+                let word = mmio.phys_read_u32(at(offset));
+                mmio.phys_write_u32(at(offset), word ^ 1 << 16);
+            }
+            halt(&mut machine, passes);
+            machine
+        };
+        let (mut clean, later) = (run(PASSES, None), run(PASSES + 1, None));
+        for (offset, words) in moving {
+            let read = |machine: &GcMachine| -> Vec<u32> {
+                let mmio = &machine.core.emu.mmio;
+                (0..words)
+                    .map(|i| mmio.phys_read_u32(at(offset + 4 * i)))
+                    .collect()
+            };
+            if read(&clean) == read(&later) {
+                dead.push(format!("{}: data+{offset:#x} settled", KERNELS[k]));
+            }
+        }
+        let want = state(&mut clean);
+        for (offset, words) in kept {
+            for offset in (0..words).map(|i| offset + 4 * i) {
+                // f14 is kept by `fmadds`: its low word is below single precision.
+                if k == 3 && offset == SAVE_FP + 12 {
+                    continue;
+                }
+                if state(&mut run(PASSES, Some(offset))) == want {
+                    dead.push(format!("{}: data+{offset:#x} forgot a flip", KERNELS[k]));
+                }
+            }
+        }
+    }
+    assert!(dead.is_empty(), "{dead:#?}");
 }
 
 #[test]
@@ -695,14 +824,7 @@ fn synthetic_mix_bench() {
                 continue;
             }
             let got = outcome(&disc, cpu, CHECK_PASSES);
-            assert!(
-                want == got,
-                "{kernel}: {name} differs from the interpreter (ram {:#010x}/{:#010x}, picture {:#x}/{:#x})",
-                want.ram,
-                got.ram,
-                want.picture,
-                got.picture
-            );
+            assert_eq!(got, want, "{kernel}: {name} differs from the interpreter");
             for run in 1..=runs {
                 let (one_thread, all_threads) = calibrate();
                 let mut machine = boot(&disc, cpu, u32::MAX);
@@ -735,7 +857,7 @@ fn synthetic_mix_bench() {
                 let at = |part: usize| times[(times.len() - 1) * part / 100];
                 println!(
                     "mix bench {kernel:9} {name:6} run {run}: p50 {:.2} ms/frame, min {:.2}, p99 {:.2}, \
-                     spread {:.0}%, us/pass {:.2}, passes/frame {passes:.1}, instructions/frame {instructions:.0}, \
+                     spread {:.0}%, max {:.2}, us/pass {:.2}, passes/frame {passes:.1}, instructions/frame {instructions:.0}, \
                      compiled blocks {compiled}, block entries/frame {entries:.0}, \
                      dec/frame {exceptions:.2}, calibration {one_thread:.1}/{all_threads:.1} ms, ram {:#010x}, \
                      checksum {:#018x}",
@@ -743,6 +865,7 @@ fn synthetic_mix_bench() {
                     times[0],
                     at(99),
                     100.0 * (at(99) - times[0]) / at(50),
+                    at(100),
                     1e3 * at(50) / passes,
                     want.ram,
                     want.picture,
