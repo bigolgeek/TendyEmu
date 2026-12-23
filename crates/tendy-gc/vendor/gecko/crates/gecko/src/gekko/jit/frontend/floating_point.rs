@@ -572,8 +572,9 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
                         let bits = builder.bor(fpscr, prefix);
                         builder.float_unary(Opcode::Bitcast, Type::F64, bits)
                     }
+                    // TendyEmu spike edit: the message names no other recompiler.
                     _ => unimplemented!(
-                        "PowerPC jitastic floating point instruction {:#010X} at {pc:#010X}",
+                        "not implemented in the recompiler: floating point instruction {:#010X} at {pc:#010X}",
                         instruction.0
                     ),
                 };

@@ -885,8 +885,9 @@ impl<const SYSTEM: SystemId> Frontend for GekkoFrontend<SYSTEM> {
             && !self.memory(builder, *instruction, at.pc)
             && !self.system(builder, *instruction, at.pc)
         {
+            // TendyEmu spike edit: the message names no other recompiler.
             unimplemented!(
-                "PowerPC jitastic instruction {:#010X} at {:#010X}",
+                "not implemented in the recompiler: instruction {:#010X} at {:#010X}",
                 instruction.0,
                 at.pc
             );

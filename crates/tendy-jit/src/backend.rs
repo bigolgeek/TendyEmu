@@ -10,14 +10,16 @@
 //! to the caller as `Ok(Some(location))`.
 //!
 //! Compiled blocks chain directly when the front end's entry IR writes the
-//! guest location ([`Frontend::entry_writes_location`]): a `Jump` or a
-//! `Branch` arm whose target is compiled tail-jumps into that block's entry
-//! without returning to the host dispatcher, skipping only the host-side
-//! `write_location` call that entry IR reproduces. Each such transfer owns a
-//! link slot (an `AtomicU64` holding the target's entry address, or zero
-//! while the target is not compiled). The backend fills slots when a target is
-//! compiled and [`Jit::refresh_links`] zeroes every incoming link before an
-//! invalidated target's code is freed, so a link is never followed into freed
+//! guest location ([`Frontend::entry_writes_location`]): a `Jump`, a taken
+//! `JumpIf`, a `Branch` arm or a `JumpIndirect` whose target is compiled
+//! tail-jumps into that block's entry without returning to the host
+//! dispatcher, skipping only the host-side `write_location` call that entry IR
+//! reproduces. Each direct transfer owns a link slot (an `AtomicU64` holding
+//! the target's entry address, or zero while the target is not compiled).
+//! Indirect jumps share one [`x64::IndirectTable`] of (key, entry) pairs. The
+//! backend fills both when a target is compiled; before an invalidated
+//! target's code is freed, [`Jit::refresh_links`] zeroes every incoming link
+//! and the target's table entry is evicted, so neither is followed into freed
 //! code. Chaining never skips a block's own entry code; the front end's
 //! deadline guard runs there as usual.
 //!
@@ -516,9 +518,14 @@ pub struct Jit<'a, F: Frontend> {
     dependencies: HashMap<CodeDependency, HashSet<u64>>,
     /// Link slots, indexed by [`LinkRef::slot`]. Boxed so a slot's address
     /// stays put when the vector grows: generated code has those addresses
-    /// baked in. Slots are never reused; `clear` drops them all.
+    /// baked in. A dropped block's slots go on `free_slots`; `clear` drops
+    /// them all.
     #[allow(clippy::vec_box)]
     link_slots: Vec<Box<AtomicU64>>,
+    /// Slots no compiled block owns, reused before `link_slots` grows.
+    free_slots: Vec<usize>,
+    /// Where `JumpIndirect` looks its target up; see [`x64::IndirectTable`].
+    indirect: x64::IndirectTable,
     /// Slot indices waiting for a target location that is not compiled yet.
     pending: HashMap<u64, Vec<usize>>,
     /// Fastmem fault counters; `handle_fault` runs through `&Jit`.
@@ -690,6 +697,8 @@ impl<'a, F: Frontend> Jit<'a, F> {
             blocks: HashMap::new(),
             dependencies: HashMap::new(),
             link_slots: Vec::new(),
+            free_slots: Vec::new(),
+            indirect: x64::IndirectTable::new(),
             pending: HashMap::new(),
             faults: Cell::new(FaultStatistics::default()),
             _marker: PhantomData,
@@ -724,8 +733,11 @@ impl<'a, F: Frontend> Jit<'a, F> {
     /// Drop every compiled block and dependency.
     pub fn clear(&mut self) -> Result<(), JitError> {
         // Unlink before the code is freed (SPEC §10): dropping every link
-        // slot removes every incoming link; the blocks' code goes afterwards.
+        // slot removes every incoming link, and the indirect table is
+        // emptied; the blocks' code goes afterwards.
         self.link_slots.clear();
+        self.free_slots.clear();
+        self.indirect.clear();
         self.pending.clear();
         self.dependencies.clear();
         let blocks = std::mem::take(&mut self.blocks);
@@ -747,16 +759,17 @@ impl<'a, F: Frontend> Jit<'a, F> {
             });
         }
         let translated = self.translate(memory, location)?;
-        // One link slot per direct transfer (`Jump` key, `Branch` arm). Slots
-        // start at zero, so a terminator whose target is not compiled yet
-        // falls back to the dispatcher. Only a front end whose entry IR
-        // writes the guest location may chain: a chained entry skips the
-        // host-side `write_location` call a dispatcher entry makes.
+        // One link slot per direct transfer (`Jump` and `JumpIf` key, `Branch`
+        // arm). Slots start at zero, so a transfer whose target is not
+        // compiled yet falls back to the dispatcher. Only a front end whose
+        // entry IR writes the guest location may chain: a chained entry skips
+        // the host-side `write_location` call a dispatcher entry makes.
+        let chains = self.frontend.entry_writes_location();
         let mut targets: Vec<(usize, u64)> = Vec::new();
-        if self.frontend.entry_writes_location() {
+        if chains {
             for (index, op) in translated.function.ops.iter().enumerate() {
                 match op {
-                    Op::Jump { key } => targets.push((index, *key)),
+                    Op::Jump { key } | Op::JumpIf { key, .. } => targets.push((index, *key)),
                     Op::Branch { a, b, .. } => {
                         targets.push((index, *a));
                         if b != a {
@@ -767,9 +780,15 @@ impl<'a, F: Frontend> Jit<'a, F> {
                 }
             }
         }
-        let slots: Vec<Box<AtomicU64>> = targets
+        // Freed slots first, so `link_slots` is bounded by the live links.
+        let slots: Vec<usize> = targets
             .iter()
-            .map(|_| Box::new(AtomicU64::new(0)))
+            .map(|_| {
+                self.free_slots.pop().unwrap_or_else(|| {
+                    self.link_slots.push(Box::new(AtomicU64::new(0)));
+                    self.link_slots.len() - 1
+                })
+            })
             .collect();
         let chain: Vec<x64::Link> = targets
             .iter()
@@ -777,27 +796,33 @@ impl<'a, F: Frontend> Jit<'a, F> {
             .map(|((op, key), slot)| x64::Link {
                 op: *op,
                 key: *key,
-                slot: slot.as_ref() as *const AtomicU64 as usize as u64,
+                slot: self.link_slots[*slot].as_ref() as *const AtomicU64 as usize as u64,
             })
             .collect();
         let host_functions = &self.frontend.guest().host_functions;
-        let lowered = x64::lower(
+        let emitted = x64::lower(
             &translated.function,
             host_functions,
             self.memory.has_callbacks(),
             self.memory.fastmem(),
             &chain,
-        )?;
-        let code = ExecMem::new(&lowered.code)?;
+            chains.then(|| self.indirect.address()),
+        )
+        .and_then(|lowered| Ok((ExecMem::new(&lowered.code)?, lowered)));
+        let (code, lowered) = match emitted {
+            Ok(emitted) => emitted,
+            Err(error) => {
+                self.free_slots.extend(slots);
+                return Err(error);
+            }
+        };
         let entry = code.entry_address();
-        let base = self.link_slots.len();
-        self.link_slots.extend(slots);
         let links: Vec<LinkRef> = targets
             .iter()
-            .enumerate()
-            .map(|(offset, (_, target))| LinkRef {
+            .zip(&slots)
+            .map(|((_, target), slot)| LinkRef {
                 target: *target,
-                slot: base + offset,
+                slot: *slot,
             })
             .collect();
         let mut activated = Vec::new();
@@ -818,6 +843,7 @@ impl<'a, F: Frontend> Jit<'a, F> {
                 faults: lowered.sites,
             },
         );
+        self.indirect.publish(key, entry);
         // Fill what this compilation resolves: this block's own links to
         // targets that are compiled now (itself included), and earlier blocks'
         // links that were waiting for this target.
@@ -826,6 +852,8 @@ impl<'a, F: Frontend> Jit<'a, F> {
                 let address = target.code.entry_address();
                 self.link_slots[link.slot].store(address, Ordering::Relaxed);
             } else {
+                // A reused slot still holds its last owner's target.
+                self.link_slots[link.slot].store(0, Ordering::Relaxed);
                 self.pending.entry(link.target).or_default().push(link.slot);
             }
         }
@@ -864,6 +892,10 @@ impl<'a, F: Frontend> Jit<'a, F> {
             self.frontend.write_location(state, location);
             self.context.pending_key = 0;
             let entry = block.code.entry();
+            // An indirect jump that missed because another block shares this
+            // one's table entry hits next time.
+            self.indirect
+                .publish(location.key(), block.code.entry_address());
             let status = unsafe { entry(&mut self.context, (state as *mut F::State).cast::<u8>()) };
             match status {
                 0 => return Ok(None),
@@ -905,6 +937,7 @@ impl<'a, F: Frontend> Jit<'a, F> {
             self.memory.has_callbacks(),
             self.memory.fastmem(),
             &[],
+            None,
         )?;
         let gir = translated.function.display(host_functions);
         let mut mir = format!(
@@ -964,6 +997,11 @@ impl<'a, F: Frontend> Jit<'a, F> {
         Ok(removed)
     }
 
+    /// Link slots allocated, in use or on the free list.
+    pub fn link_slot_count(&self) -> usize {
+        self.link_slots.len()
+    }
+
     /// Fastmem fault counters.
     pub fn fault_statistics(&self) -> FaultStatistics {
         self.faults.get()
@@ -1020,6 +1058,11 @@ impl<'a, F: Frontend> Jit<'a, F> {
             let Some(block) = self.blocks.remove(&key) else {
                 continue;
             };
+            // No indirect jump may reach the code again, and its own link
+            // slots are free for the next block.
+            self.indirect.evict(key);
+            self.free_slots
+                .extend(block.links.iter().map(|link| link.slot));
             removed.locations.push(block.location);
             for other in &block.dependencies {
                 if *other == dependency {

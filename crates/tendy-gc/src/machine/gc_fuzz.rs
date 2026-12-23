@@ -855,12 +855,23 @@ fn run_program(
     label: &str,
     show: &[u32],
 ) -> Dump {
-    // Interpreter: step until the sentinel pc. The budget is a fixed upper bound, not a
-    // single-pass argument: the random bodies are forward-only, but the SMC programs run a
-    // second pass through a backward branch. Two program lengths plus 16 covers the extra
-    // pass and still fails fast on a runaway.
-    let mut interpreter = program.machine(Cpu::Interpreter, setup);
+    // The interpreter's step budget is a fixed upper bound, not a single-pass argument: the random
+    // bodies are forward-only, but the SMC programs run a second pass through a backward branch.
+    // Two program lengths plus 16 still fails fast on a runaway.
     let budget = 2 * program.text.len() + 16;
+    run_program_within(budget, program, setup, label, show)
+}
+
+/// [`run_program`] with its own interpreter step budget, for programs that loop.
+fn run_program_within(
+    budget: usize,
+    program: &Program,
+    setup: &dyn Fn(&mut GcMachine),
+    label: &str,
+    show: &[u32],
+) -> Dump {
+    // Interpreter: step until the sentinel pc.
+    let mut interpreter = program.machine(Cpu::Interpreter, setup);
     let mut steps = 0;
     while interpreter.core.emu.gekko.pc != program.sentinel {
         assert!(
@@ -2127,6 +2138,223 @@ fn interpreter_and_recompiler_keep_the_instruction_cache_alike() {
     }
 }
 
+/// Functions of [`calls_program`], one cache line each.
+const FUNCTIONS: usize = 7;
+/// Function addresses, for the `lwz; mtctr; bctrl` dispatch.
+const CALL_TABLE: u32 = SCRATCH + 0xE00;
+const CALL_PASSES: u32 = 4;
+
+/// One step of [`calls_program`]'s main loop.
+#[derive(Clone, Copy)]
+enum CallOp {
+    /// `bl` (0), `mtctr; bctrl` (1), `mtlr; blrl` (2) or through [`CALL_TABLE`] (3).
+    Call(u32, usize),
+    /// A counted loop of `bl`.
+    Loop(u32, usize),
+    /// Rewrite a function's `addi r3, r3, k` and flush its line.
+    Patch(usize, u32),
+}
+
+/// Calls and returns over [`FUNCTIONS`] routines, run [`CALL_PASSES`] times so that indirect
+/// jumps and returns reach compiled blocks, with code rewritten and invalidated in between
+/// (#259). The routines: a leaf; a conditional return; a forward conditional branch; a nested
+/// `bl`; a nested `bctrl`; a `bctr` tail call; and one that `icbi`s the line it returns to.
+/// Returns the program and the value of r3 after every call.
+fn calls_program(seed: u64) -> (Program, Vec<u32>) {
+    const HID0: u32 = 1008;
+    const BLR: u32 = 0x4E80_0020;
+    const BCTR: u32 = 0x4E80_0420;
+    const BNELR: u32 = 19 << 26 | 4 << 21 | 2 << 16 | 16 << 1;
+    // Which routines have a `k`, and the word index of its `addi`.
+    const PATCHABLE: [(usize, u32); 5] = [(0, 0), (1, 2), (2, 3), (3, 3), (6, 5)];
+    let function = |i: usize| SCRATCH + 0x40 * (i as u32 + 1);
+    let add = |k: u32| addi(3, 3, k as i16);
+    let andi = |mask: u32| 28 << 26 | 3 << 21 | 7 << 16 | mask;
+    let mut rng = Rng::new(seed);
+    let first_k: [u32; FUNCTIONS] = std::array::from_fn(|_| 1 + rng.below(0x40));
+    let ops: Vec<CallOp> = (0..24)
+        .map(|_| {
+            let i = rng.below(FUNCTIONS as u32) as usize;
+            match rng.below(10) {
+                0 | 1 => {
+                    let (i, _) = PATCHABLE[rng.below(5) as usize];
+                    CallOp::Patch(i, 1 + rng.below(0x40))
+                }
+                2 => CallOp::Loop(2 + rng.below(6), i),
+                _ => CallOp::Call(rng.below(4), i),
+            }
+        })
+        .collect();
+
+    let mut text = Vec::new();
+    load_const(&mut text, DUMP_PTR, DUMP);
+    load_const(&mut text, 1, 0x2000);
+    text.push(mtmsr(1)); // the epilogue dumps FPRs
+    load_const(&mut text, 9, 0x8800); // ICE | ICFI
+    text.extend([mtspr(HID0, 9), ISYNC]);
+
+    for (i, k) in first_k.into_iter().enumerate() {
+        let address = |text: &mut Vec<u32>, rd: u32, j: usize| load_const(text, rd, function(j));
+        let code = match i {
+            0 => vec![add(k), BLR],
+            // bnelr: return when r3 is odd.
+            1 => vec![andi(1), BNELR, add(k), BLR],
+            // beq over the extra `addi`.
+            2 => vec![andi(2), bc_forward(12, 2, 2), add(100), add(k), BLR],
+            3 => {
+                let call = function(0).wrapping_sub(function(3) + 4) & 0x03FF_FFFC;
+                vec![mfspr(10, 8), 18 << 26 | call | 1, mtspr(8, 10), add(k), BLR]
+            }
+            4 => {
+                let mut code = vec![mfspr(11, 8)];
+                address(&mut code, 9, 1);
+                code.extend([mtspr(9, 9), BCTR | 1, mtspr(8, 11), BLR]);
+                code
+            }
+            5 => {
+                let mut code = Vec::new();
+                address(&mut code, 9, 2);
+                code.extend([mtspr(9, 9), BCTR]);
+                code
+            }
+            _ => vec![
+                mfspr(9, 8),
+                x_form(31, 0, 0, 9, 54, false),  // dcbst
+                x_form(31, 0, 0, 0, 598, false), // sync
+                icbi(0, 9),
+                ISYNC,
+                add(k),
+                BLR,
+            ],
+        };
+        load_const(&mut text, 4, function(i));
+        for (word, &value) in code.iter().enumerate() {
+            load_const(&mut text, 7, value);
+            text.push(stw(7, 4, 4 * word as u16));
+        }
+        flush_line(&mut text, 4);
+        load_const(&mut text, 4, CALL_TABLE + 4 * i as u32);
+        load_const(&mut text, 7, function(i));
+        text.push(stw(7, 4, 0));
+    }
+
+    load_const(&mut text, 12, CALL_TABLE);
+    load_const(&mut text, 8, TRACE);
+    text.push(addi(3, 0, 0));
+    text.push(addi(6, 0, CALL_PASSES as i16));
+    let top = text.len();
+    let bl = |text: &mut Vec<u32>, i: usize| {
+        let pc = synth::ENTRY + 4 * text.len() as u32;
+        text.push(18 << 26 | (function(i).wrapping_sub(pc) & 0x03FF_FFFC) | 1);
+    };
+    for op in &ops {
+        match *op {
+            CallOp::Call(how, i) => {
+                match how {
+                    0 => bl(&mut text, i),
+                    1 => {
+                        load_const(&mut text, 9, function(i));
+                        text.extend([mtspr(9, 9), BCTR | 1]);
+                    }
+                    2 => {
+                        load_const(&mut text, 9, function(i));
+                        text.extend([mtspr(8, 9), BLR | 1]);
+                    }
+                    _ => text.extend([lwz(9, 12, 4 * i as u16), mtspr(9, 9), BCTR | 1]),
+                }
+                text.extend([stw(3, 8, 0), addi(8, 8, 4)]);
+            }
+            CallOp::Loop(count, i) => {
+                text.push(addi(5, 0, count as i16));
+                let start = text.len();
+                bl(&mut text, i);
+                text.push(13 << 26 | 5 << 21 | 5 << 16 | 0xFFFF); // addic. r5, r5, -1
+                let back = 4 * (text.len() - start) as i32;
+                text.push(16 << 26 | 4 << 21 | 2 << 16 | (-back as u32 & 0xFFFC)); // bne
+                text.extend([stw(3, 8, 0), addi(8, 8, 4)]);
+            }
+            CallOp::Patch(i, k) => {
+                let (_, word) = PATCHABLE[PATCHABLE.iter().position(|p| p.0 == i).unwrap()];
+                load_const(&mut text, 4, function(i) + 4 * word);
+                load_const(&mut text, 7, add(k));
+                text.push(stw(7, 4, 0));
+                flush_line(&mut text, 4);
+            }
+        }
+    }
+    text.push(addi(6, 6, -1));
+    text.push(cmp_d(11, 0, 6, 0));
+    text.push(bc_forward(12, 2, 2)); // beq: the last pass falls out
+    let back = (text.len() - top) as u32;
+    text.push(b_backward(back));
+
+    // The model.
+    fn call(i: usize, r3: &mut u32, k: &[u32; FUNCTIONS]) {
+        match i {
+            1 if *r3 & 1 != 0 => {}
+            2 => {
+                if *r3 & 2 != 0 {
+                    *r3 += 100;
+                }
+                *r3 += k[2];
+            }
+            3 => {
+                call(0, r3, k);
+                *r3 += k[3];
+            }
+            4 => call(1, r3, k),
+            5 => call(2, r3, k),
+            _ => *r3 += k[i],
+        }
+    }
+    let (mut r3, mut k, mut expected) = (0u32, first_k, Vec::new());
+    for _ in 0..CALL_PASSES {
+        for op in &ops {
+            match *op {
+                CallOp::Call(_, i) => call(i, &mut r3, &k),
+                CallOp::Loop(count, i) => (0..count).for_each(|_| call(i, &mut r3, &k)),
+                CallOp::Patch(i, new) => {
+                    k[i] = new;
+                    continue;
+                }
+            }
+            expected.push(r3);
+        }
+    }
+
+    let sentinel = synth::ENTRY + 4 * (text.len() + EPILOGUE_WORDS) as u32;
+    epilogue(&mut text, sentinel);
+    // The routines sit in the scratch window, which ends below the text.
+    assert!(sentinel + 4 <= DUMP, "the text stays below the dump buffer");
+    let program = Program {
+        text,
+        body: Vec::new(),
+        data: Vec::new(),
+        sentinel,
+    };
+    (program, expected)
+}
+
+fn check_calls(seed: u64, label: &str) {
+    let (program, expected) = calls_program(seed);
+    let label = format!("{label} calls seed {seed} (reproduce: FUZZ_SEED={seed} FUZZ_N=1)");
+    // The routines run CALL_PASSES times, far past `run_program`'s straight-line budget.
+    let dump = run_program_within(20_000, &program, &|_| {}, &label, &program.text);
+    let first = (TRACE - SCRATCH) as usize / 4;
+    assert_eq!(
+        &dump.scratch[first..first + expected.len()],
+        expected,
+        "{label}"
+    );
+}
+
+#[test]
+fn interpreter_and_recompiler_agree_on_calls_and_returns() {
+    for case in 0..env_cases("FUZZ_N", 8, 256) {
+        check_calls(env_seed().wrapping_add(case as u64), "gc-fuzz");
+    }
+}
+
 /// A block that patches a later slot of its own and flushes it with `icbi; isync` runs the new
 /// word, on both backends (#278). Variants 0 to 2 of `smc_program`; every one is run and its first
 /// differing field is listed.
@@ -2176,6 +2404,7 @@ fn interpreter_and_recompiler_agree_on_a_soak() {
             &memory.body,
         );
         check_smc(seed, "soak");
+        check_calls(seed, "soak");
         check_reservations(seed);
         println!(
             "gc-fuzz soak: seed {seed} ({}/{cases}): body, memory, smc, reservations x4 ok",
