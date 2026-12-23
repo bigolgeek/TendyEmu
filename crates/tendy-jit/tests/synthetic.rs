@@ -4132,21 +4132,27 @@ fn random_high_pressure_blocks_match_the_model() {
 }
 
 /// Lane 0 of an integer scalar, held in a general register or a constant.
-fn emit_extract_scalar_lane(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+fn emit_scalar_lane_zero(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
     let x = b.get_state(s.r[0]);
     let lane = b.extract_lane(x, 0);
     b.set_state(s.f[0], lane);
     let constant = b.iconst(Type::I32, 0x4000_0000);
     let lane = b.extract_lane(constant, 0);
     b.set_state(s.f[1], lane);
+    // The same two scalars through `shuffle`, which reads lane 0 of each.
+    let both = b.shuffle(x, constant, 0);
+    let base = b.state_address();
+    let at = vec_addr(b, base, core::mem::offset_of!(State, v) as u64);
+    b.store_host(16, at, both);
     b.exit();
 }
 
 #[test]
-fn extract_lane_zero_of_an_integer_scalar_returns_its_bits() {
-    let mut h = Harness::new(&[(0x100, emit_extract_scalar_lane, true)]);
+fn lane_zero_of_an_integer_scalar_is_its_bits() {
+    let mut h = Harness::new(&[(0x100, emit_scalar_lane_zero, true)]);
     h.state.r[0] = 0x3F80_0000;
     h.run(0x100);
     assert_eq!(h.state.f[0].to_bits(), 0x3F80_0000, "register");
     assert_eq!(h.state.f[1].to_bits(), 0x4000_0000, "constant");
+    assert_eq!(h.state.v[0..4], [1.0, 1.0, 2.0, 2.0], "shuffle");
 }

@@ -1138,11 +1138,16 @@ impl<'a> Lower<'a> {
         }
     }
 
-    /// Put a 16-byte `F32X4` value in an xmm register.
+    /// Put a 16-byte `F32X4` value in an xmm register. `shuffle` also passes
+    /// integer scalars, of which only lane 0 is defined.
     fn load_vector(&mut self, xmm: u8, value: Value) {
         match self.loc(value) {
             Loc::Xmm(from) => self.asm.movaps_rr(xmm, from),
-            _ => self.asm.movdqu_load(xmm, RBP, self.slot_disp(value)),
+            Loc::Slot => self.asm.movdqu_load(xmm, RBP, self.slot_disp(value)),
+            _ => {
+                self.load(RAX, value);
+                self.asm.movq_xmm_gpr(xmm, RAX);
+            }
         }
     }
 
