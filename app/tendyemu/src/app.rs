@@ -2649,7 +2649,9 @@ impl App {
     /// Runs one tick of `dt` seconds: the emulated frames due, and the module hooks after each.
     /// Returns how many frames ran.
     pub fn tick(&mut self, dt: f64) -> u32 {
-        self.clock += dt;
+        // One long frame (the file picker, a dragged window) counts as a quarter second here,
+        // so it cannot use up a message nobody has seen.
+        self.clock += dt.min(0.25);
         if self.notice.as_ref().is_some_and(|notice| {
             self.clock - notice.at > status_bar::notice_secs(&notice.text, notice.error)
         }) {
@@ -3211,6 +3213,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(scratch("huge-disc").root());
     }
 
+    /// Passes `seconds` as the window does, a frame at a time.
+    fn pass(app: &mut App, seconds: f64) {
+        for _ in 0..(seconds * 60.0).round() as u32 {
+            app.tick(1.0 / 60.0);
+        }
+    }
+
     #[test]
     fn a_refusal_is_the_bar_s_notice_and_goes_after_a_while() {
         let mut app = App::new(scratch("notice"));
@@ -3219,15 +3228,29 @@ mod tests {
             .expect_err("not a ROM");
         app.show_notice(why, true);
         assert!(app.bar().notice_error);
-        app.tick(9.9);
+        pass(&mut app, 9.9);
         assert!(app.notice().is_some(), "an error is up for ten seconds");
-        app.tick(0.2);
+        pass(&mut app, 0.2);
         assert!(app.notice().is_none(), "then it goes too");
         app.show_notice("opened", false);
-        app.tick(2.2);
+        pass(&mut app, 2.2);
         assert!(app.notice().is_some(), "a little over two seconds");
-        app.tick(0.2);
+        pass(&mut app, 0.2);
         assert!(app.notice().is_none(), "a plain notice does time out");
+    }
+
+    /// The first frame after the file picker is as long as the visit: a message raised there must
+    /// still be read.
+    #[test]
+    fn time_in_the_file_picker_does_not_eat_a_message() {
+        let mut app = App::new(scratch("picker-time"));
+        app.show_notice("refused", true);
+        app.tick(12.0);
+        assert!(app.notice().is_some(), "one long frame is not ten seconds");
+        pass(&mut app, 9.5);
+        assert!(app.notice().is_some(), "still up");
+        pass(&mut app, 0.5);
+        assert!(app.notice().is_none(), "ten seconds of frames clear it");
     }
 
     #[test]
@@ -3235,7 +3258,7 @@ mod tests {
         let mut app = App::new(scratch("confirm"));
         app.show_notice("x".repeat(80), false);
         app.arm_confirm("F5", 1);
-        app.tick(3.0);
+        pass(&mut app, 3.0);
         assert!(app.second_press("F5", 1), "the prompt is still on the bar");
     }
 
