@@ -90,10 +90,11 @@ type Entry = unsafe extern "system" fn(*mut RunContext, *mut u8) -> u32;
 pub struct Config {
     /// Which kind of data memory the caller is about to supply.
     pub access: MemoryAccess,
-    /// Guest state a host call may read or write. Informational in this slice.
+    /// Guest state a guest memory callback may read or write.
     pub memory_effects: Effects,
-    /// Slots the front end asks to keep in host registers. Informational in
-    /// this slice.
+    /// Slots the front end asks to keep in host registers. A non-empty set
+    /// turns slot caching on: these come first, then the block's most used
+    /// slots, and every [`Effects`] must then be true.
     pub pinned: SlotSet,
     /// Maximum guest instructions per block before forcing a fallthrough.
     pub max_block_instructions: usize,

@@ -7,11 +7,15 @@
 //! ([`crate::backend::Jit`]) calls the [`Frontend`] trait to fetch and
 //! translate instructions and lowers the resulting [`Function`] to x86-64 code.
 //!
-//! Values live in the guest state memory, not in host registers: `get_state`
-//! reads a slot, `set_state` writes it, and helper calls observe every write
-//! in program order. The optimisation hints (`pinned`, `set_transient`,
-//! `flush`, `assume`, `define_bit_predicate`, `push_return`) are accepted and
-//! ignored by the current back end; ignoring them cannot change behaviour.
+//! `get_state` reads a slot and `set_state` writes it. Unless the front end
+//! pins slots ([`crate::backend::Config::pinned`]) every access goes to the
+//! state struct. When it does, the back end may keep hot slots in host
+//! registers for the length of a block: writes reach state memory before any
+//! way out of the block, at a `flush`, and before a host call or guest memory
+//! callback that its [`Effects`] say may read them, and are read again after
+//! one that may write any. The effects must then be true. The other hints
+//! (`set_transient`, `assume`, `define_bit_predicate`, `push_return`) are
+//! accepted and ignored; ignoring them cannot change behaviour.
 
 use std::fmt;
 use std::hash::Hash;

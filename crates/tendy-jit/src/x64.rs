@@ -9,6 +9,9 @@
 //! op it lives through writes, and only when those run out a 16-byte stack
 //! slot. Constants become immediates. The front end's state pointer is kept
 //! in `rbx` and the runtime context pointer in `r12`.
+//! `get_state`/`set_state` read and write the state struct, except for the
+//! slots [`alloc`] holds in a register for the block: those are written back
+//! before every exit and around calls, as [`alloc::Sync`] lists.
 //! Floating-point and vector ops use SSE2 only (no SSE3+ instructions);
 //! fused multiply-add calls a small host helper so it rounds once, exactly as
 //! the interpreter's `f64::mul_add` does. The back end assumes the host MXCSR

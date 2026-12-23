@@ -1,0 +1,1 @@
+GameCube: with the off-by-default `gc-jit` feature, the recompiler now keeps the guest registers a block uses most in CPU registers for the length of the block and writes them back when it leaves, so hot code loads and stores far less. The default build and its dependencies are unchanged. (#259)
