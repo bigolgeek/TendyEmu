@@ -1916,6 +1916,9 @@ fn cached_line_patch_program(variant: &str) -> Program {
     }
     call(&mut text);
     text.push(ori(3, 6, 0)); // r6 = r3
+    flush_line(&mut text, 4);
+    call(&mut text);
+    text.push(ori(3, 10, 0)); // r10 = r3
     let sentinel = synth::ENTRY + 4 * (text.len() + EPILOGUE_WORDS) as u32;
     epilogue(&mut text, sentinel);
     Program {
@@ -1926,19 +1929,29 @@ fn cached_line_patch_program(variant: &str) -> Program {
     }
 }
 
-/// #277: a fast-path store over a line that is in the emulated instruction cache but not compiled
-/// must be seen by the next fetch, as the interpreter sees it.
+/// `dcbst; sync; icbi; isync` on the line at `ra`.
+fn flush_line(text: &mut Vec<u32>, ra: u32) {
+    text.extend([
+        x_form(31, 0, 0, ra, 54, false), // dcbst
+        x_form(31, 0, 0, 0, 598, false), // sync
+        icbi(0, ra),
+        ISYNC,
+    ]);
+}
+
+/// #277 and #278: a fast-path store over a line that is in the emulated instruction cache but not
+/// compiled lands in memory, leaves the cached line, and shows after `icbi`, on both backends.
 #[test]
-fn a_jit_store_reaches_a_cached_line_with_no_compiled_block() {
+fn a_jit_store_keeps_a_cached_line_until_icbi() {
     let mut failures = Vec::new();
     for variant in PATCH_STORES {
         let outcome = std::panic::catch_unwind(|| {
             let program = cached_line_patch_program(variant);
             let dump = run_program(&program, &|_| {}, variant, &program.text);
             assert_eq!(
-                (dump.gpr[5], dump.gpr[6]),
-                (1, 2),
-                "{variant}: (before, after) the patch"
+                (dump.gpr[5], dump.gpr[6], dump.gpr[10]),
+                (1, 1, 2),
+                "{variant}: (before, patched, after icbi)"
             );
         });
         if let Err(panic) = outcome {
@@ -1951,6 +1964,149 @@ fn a_jit_store_reaches_a_cached_line_with_no_compiled_block() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+const ROUTINES: usize = 4;
+/// One word per call and per `dcbz` read-back, inside the compared scratch window.
+const TRACE: u32 = SCRATCH + 0x800;
+
+/// Random stores, `dcbz`, `dcbst/icbi/isync`, HID0 ICE/ICFI writes and calls over routines
+/// `li r3, n; blr`, one per cache line (#278, #279). Returns the program and the trace a PowerPC
+/// with that instruction cache writes: both backends share the memory code, so agreeing with each
+/// other is not enough.
+fn coherence_program(seed: u64) -> (Program, Vec<u32>) {
+    const HID0: u32 = 1008;
+    const BLR: u32 = 0x4E80_0020;
+    let line = |i: usize| SCRATCH + 0x40 * (i as u32 + 1);
+    let li = |n: u32| addi(3, 0, n as i16);
+    let mut rng = Rng::new(seed);
+    let mut text = Vec::new();
+    let mut expected = Vec::new();
+    // The model: each routine's `n` in memory, the `n` in its cached line, and HID0[ICE].
+    let mut memory = [0u32; ROUTINES];
+    let mut cached: [Option<u32>; ROUTINES] = [None; ROUTINES];
+    let mut enabled = true;
+
+    load_const(&mut text, DUMP_PTR, DUMP);
+    load_const(&mut text, 1, 0x2000);
+    text.push(mtmsr(1)); // the epilogue dumps FPRs
+    let hid0 = |text: &mut Vec<u32>, value: u32| {
+        load_const(text, 9, value);
+        text.extend([mtspr(HID0, 9), ISYNC]);
+    };
+    let write = |text: &mut Vec<u32>, i: usize, n: u32| {
+        load_const(text, 4, line(i));
+        load_const(text, 7, li(n));
+        text.push(stw(7, 4, 0));
+        load_const(text, 7, BLR);
+        text.push(stw(7, 4, 4));
+    };
+    for (i, word) in memory.iter_mut().enumerate() {
+        *word = i as u32 + 1;
+        write(&mut text, i, *word);
+    }
+    hid0(&mut text, 0x8800); // ICE | ICFI
+
+    for _ in 0..48 {
+        let i = rng.below(ROUTINES as u32) as usize;
+        let n = 0x100 + rng.below(0x100);
+        load_const(&mut text, 4, line(i));
+        let call = match rng.below(9) {
+            // A new `n` as a word, a halfword or a byte (the low byte only).
+            0 => {
+                load_const(&mut text, 7, li(n));
+                text.push(stw(7, 4, 0));
+                memory[i] = n;
+                false
+            }
+            1 => {
+                load_const(&mut text, 7, n);
+                text.push(sth(7, 4, 2));
+                memory[i] = n;
+                false
+            }
+            2 => {
+                load_const(&mut text, 7, n & 0xFF);
+                text.push(stb(7, 4, 3));
+                memory[i] = memory[i] & !0xFF | n & 0xFF;
+                false
+            }
+            // `dcbz`, run the old copy if the line holds one, read the zeros, write it again.
+            3 => {
+                text.push(x_form(31, 0, 0, 4, 1014, false)); // dcbz
+                if enabled && let Some(old) = cached[i] {
+                    call_routine(&mut text, line(i), expected.len());
+                    expected.push(old);
+                }
+                load_const(&mut text, 4, line(i));
+                text.push(lwz(7, 4, 0));
+                trace_store(&mut text, 7, expected.len());
+                expected.push(0);
+                write(&mut text, i, n);
+                memory[i] = n;
+                false
+            }
+            4 => {
+                flush_line(&mut text, 4);
+                cached[i] = None;
+                false
+            }
+            5 => {
+                enabled = rng.below(2) == 0;
+                let flash = enabled && rng.below(3) == 0;
+                hid0(&mut text, if enabled { 0x8000 } else { 0 } | if flash { 0x0800 } else { 0 });
+                if flash {
+                    cached = [None; ROUTINES];
+                }
+                false
+            }
+            _ => true,
+        };
+        if call {
+            call_routine(&mut text, line(i), expected.len());
+            expected.push(match cached[i] {
+                Some(old) if enabled => old,
+                _ => memory[i],
+            });
+            if enabled && cached[i].is_none() {
+                cached[i] = Some(memory[i]);
+            }
+        }
+    }
+
+    let sentinel = synth::ENTRY + 4 * (text.len() + EPILOGUE_WORDS) as u32;
+    epilogue(&mut text, sentinel);
+    let program = Program {
+        text,
+        body: Vec::new(),
+        data: Vec::new(),
+        sentinel,
+    };
+    (program, expected)
+}
+
+fn trace_store(text: &mut Vec<u32>, rs: u32, index: usize) {
+    load_const(text, 8, TRACE);
+    text.push(stw(rs, 8, 4 * index as u16));
+}
+
+/// `bl` to `target`, then the returned r3 into the trace.
+fn call_routine(text: &mut Vec<u32>, target: u32, index: usize) {
+    let pc = synth::ENTRY + 4 * text.len() as u32;
+    text.push(18 << 26 | (target.wrapping_sub(pc) & 0x03FF_FFFC) | 1);
+    trace_store(text, 3, index);
+}
+
+#[test]
+fn interpreter_and_recompiler_keep_the_instruction_cache_alike() {
+    for case in 0..env_cases("FUZZ_N", 8, 256) {
+        let seed = env_seed().wrapping_add(case as u64);
+        let (program, expected) = coherence_program(seed);
+        let label = format!("coherence seed {seed} (reproduce: FUZZ_SEED={seed} FUZZ_N=1)");
+        let dump = run_program(&program, &|_| {}, &label, &program.text);
+        let first = (TRACE - SCRATCH) as usize / 4;
+        assert_eq!(&dump.scratch[first..first + expected.len()], expected, "{label}");
+    }
 }
 
 /// Known divergence: the recompiler keeps executing stale words after the
