@@ -558,8 +558,10 @@ pub fn paint_drawer(title: &str, menu: &Menu, entries: &[Entry], layout: &Layout
                 }
                 if slot.arrows && selected {
                     draw_text("<", menu::ROW_FILL_X + 5.0, baseline, layout.size, ACCENT);
-                    let right = value_limit + 6.0;
-                    draw_text(">", right, baseline, layout.size, ACCENT);
+                    // The System row's value already ends in ">".
+                    if !item.row.value.ends_with('>') {
+                        draw_text(">", value_limit + 6.0, baseline, layout.size, ACCENT);
+                    }
                 }
                 if let RowKind::Pick = item.row.kind {
                     draw_text(
