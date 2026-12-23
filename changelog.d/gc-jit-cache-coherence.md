@@ -1,0 +1,1 @@
+with `gc-jit` on, guest code that rewrites itself now runs as it does in the default build, on both CPU backends: a store or `dcbz` leaves the emulated instruction cache line alone until `icbi` (#278), and `dcbz` over compiled code zeroes the data instead of doing nothing (#279); the `gc-jit` feature stays off by default (#277)

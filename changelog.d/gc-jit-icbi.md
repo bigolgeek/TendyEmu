@@ -1,1 +1,0 @@
-with `gc-jit` on, a guest that overwrites code sitting in the emulated instruction cache but not compiled now runs the new instructions, as the interpreter does: a fast store to a 4 KiB page that holds a cached line takes the callback path, which drops the line; the `gc-jit` feature stays off by default (#277)
