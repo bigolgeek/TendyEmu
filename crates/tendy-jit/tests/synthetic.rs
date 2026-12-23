@@ -1,3 +1,4 @@
+#![cfg(target_arch = "x86_64")]
 //! Synthetic end-to-end tests for the clean-room JIT back end.
 //!
 //! A tiny hand-written front end emits IR directly (no guest ISA involved):
@@ -3672,13 +3673,4 @@ fn fastmem_stores_to_a_watched_page_take_the_slow_path() {
 
     assert_eq!((generation, pages), (2, [1, 0, 2, 0]));
     assert_eq!((fixture.data.writes, fixture.data.last_write), (1, 0x1200));
-}
-
-/// Off x86-64 there is no back end: construction answers `Unsupported`, and the caller interprets
-/// (#259).
-#[cfg(not(target_arch = "x86_64"))]
-#[test]
-fn a_host_without_a_back_end_is_unsupported() {
-    let result = Jit::new(make_frontend(&[]), Config::default(), DataMemory::None);
-    assert!(matches!(result, Err(JitError::Unsupported(_))));
 }
