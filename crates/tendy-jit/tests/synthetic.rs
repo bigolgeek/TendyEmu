@@ -4431,11 +4431,15 @@ fn indirect_jump_compares_the_whole_key() {
         (0x12000, emit_set_r1_hit_b, true),
     ]);
     compile_all(&mut h, &[0x1000, 0x2000, 0x12000]);
-    for (target, seen) in [(0x2000, 11), (0x12000, 22), (0x2000, 11), (0x12000, 22)] {
+    for (target, seen) in [(0x12000, 22), (0x2000, 11), (0x12000, 22), (0x2000, 11)] {
         h.state.r[0] = target;
         h.run(0x1000);
         assert_eq!(h.state.r[1], seen, "target {target:#x}");
     }
+    // The dispatcher refills the entry the miss fell back from.
+    let calls = h.jit.frontend().write_calls.get();
+    h.run(0x1000);
+    assert_eq!(h.jit.frontend().write_calls.get(), calls + 1, "hit");
 }
 
 #[test]
