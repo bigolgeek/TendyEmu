@@ -202,7 +202,7 @@ lands there. The settings the 0.4.0 machines add, plus the 64DD's key in `[n64]`
 | `[gnw]` | `model` (a model name or `auto`), `integer_scale`, `keys_file`, `gamepad`, `state_slot` |
 | `[pm]` | `bios` (a user BIOS image; empty runs the bundled FreeBIOS), `integer_scale`, `keys_file`, `gamepad`, `state_slot` |
 | `[ds]` | `layout` (`stacked`, `horizontal`, `top`, `bottom`), `mode` (`ds` or `dsi`), `save`, `firmware`, `bios7`, `bios9`, `bios7i`, `bios9i`, `nand`, `key_microphone`, `key_lid`, `channel_ch1`..`channel_ch16`, `integer_scale`, `keys_file`, `gamepad`, `state_slot` |
-| `[gc]` | `boot_menu`, `integer_scale`, `state_slot` |
+| `[gc]` | `boot_menu`, `cpu` (`auto`, `jit`, `interpreter`), `integer_scale`, `state_slot` |
 
 A section's own keys win over `[app]` for that machine; a per-game override in `games/` wins
 over both for that file.
@@ -222,6 +222,12 @@ The **Setup** page's **Folders** rows show these paths.
 - Super Game Boy sound is not confirmed by ear ([#29](../../issues/29)).
 - GameCube: rewind is not offered, the boot menu needs your own IPL, memory cards are raw
   images; multi-disc titles swap discs from the **Swap disc** row under **GameCube** on the **This game** page.
+- GameCube CPU: `[gc] cpu`, or the **CPU** row under **Advanced** on the **System** page, picks how
+  the processor is emulated. `auto` (the default) uses the recompiler when the build has it and the
+  computer is x86-64, and the interpreter otherwise. Release builds do not include the recompiler
+  yet, so they run the interpreter, below full speed; asking for `jit` there says so and boots on
+  the interpreter. A recompiler bug can still crash the whole app: set `cpu = "interpreter"` to get
+  past one. The choice applies to every disc, from the next time one is opened.
 - 64DD: writes go to a copy of the disk in the saves folder (your image is never touched), and
   rewind is not offered while a disk is in the drive.
 - Nintendo DS: no wireless link. The lid is emulated as the hinge switch the ARM7 reads plus the

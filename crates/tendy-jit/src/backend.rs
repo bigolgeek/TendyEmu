@@ -62,11 +62,12 @@ pub(crate) struct RunContext {
     /// Location key to continue at after a block returns status `1`.
     pub(crate) pending_key: u64,
     /// Slow-path read callback (`MemoryAccessCallbacks::read`), 0 if none.
-    pub(crate) read: usize,
+    /// `u64`, not `usize`, so the offsets hold where pointers are 32-bit.
+    pub(crate) read: u64,
     /// Slow-path write callback (`MemoryAccessCallbacks::write`), 0 if none.
-    pub(crate) write: usize,
+    pub(crate) write: u64,
     /// Opaque `MemoryAccessCallbacks::user_context`.
-    pub(crate) user_context: usize,
+    pub(crate) user_context: u64,
 }
 
 impl RunContext {
@@ -193,6 +194,19 @@ impl fmt::Display for JitError {
 }
 
 impl std::error::Error for JitError {}
+
+/// The back end emits x86-64 only: on any other host the crate builds and construction answers
+/// `Unsupported`. Gecko's callers `expect` a JIT, so what protects those hosts is that
+/// `tendy-gc` offers no `Cpu::Jit` there.
+pub(crate) fn host_check(x86_64: bool) -> Result<(), JitError> {
+    if x86_64 {
+        Ok(())
+    } else {
+        Err(JitError::Unsupported(
+            "tendy-jit implements an x86-64 host back end only",
+        ))
+    }
+}
 
 /// Why a host fault could not be handled by the JIT.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -423,6 +437,25 @@ mod os {
     }
 }
 
+/// No executable memory on other targets (wasm32): the crate still builds, and `host_check`
+/// refuses before any of this can run.
+#[cfg(not(any(windows, unix)))]
+mod os {
+    pub(super) fn page_round(len: usize) -> usize {
+        len
+    }
+
+    pub(super) unsafe fn alloc_rw(_len: usize) -> Result<*mut u8, ()> {
+        Err(())
+    }
+
+    pub(super) unsafe fn protect_rx(_ptr: *mut u8, _len: usize) -> Result<(), ()> {
+        Err(())
+    }
+
+    pub(super) unsafe fn free(_ptr: *mut u8, _len: usize) {}
+}
+
 enum MemoryKind {
     None,
     Callbacks {
@@ -511,6 +544,7 @@ impl<'a, F: Frontend> Jit<'a, F> {
     /// an empty direct window is served entirely through the callbacks,
     /// which is behaviourally a fastmem miss on every access.
     pub fn new(frontend: F, config: Config, memory: DataMemory) -> Result<Jit<'a, F>, JitError> {
+        host_check(cfg!(target_arch = "x86_64"))?;
         // Fast memory accesses read and write host-order bytes; a guest that
         // declares big-endian memory gets the byte swap in the fast path. The
         // slow callbacks encode the guest order themselves.
@@ -643,9 +677,9 @@ impl<'a, F: Frontend> Jit<'a, F> {
                 ..
             } => RunContext {
                 pending_key: 0,
-                read,
-                write,
-                user_context,
+                read: read as u64,
+                write: write as u64,
+                user_context: user_context as u64,
             },
             MemoryKind::None => RunContext::empty(),
         };

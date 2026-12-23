@@ -124,7 +124,8 @@ pub struct GraphicsProcessor {
             target_arch = "wasm32"
         )
     ))]
-    pub jit_vtx: jit::VertexJit,
+    // TendyEmu spike edit: built on first use, so an interpreter-mode machine generates no host code.
+    pub jit_vtx: Option<jit::VertexJit>,
     #[cfg(all(
         feature = "jit",
         any(
@@ -327,7 +328,8 @@ impl GraphicsProcessor {
                     target_arch = "wasm32"
                 )
             ))]
-            jit_vtx: jit::VertexJit::new(),
+            // TendyEmu spike edit: see the field.
+            jit_vtx: None,
             #[cfg(all(
                 feature = "jit",
                 any(

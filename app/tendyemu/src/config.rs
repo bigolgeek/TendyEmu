@@ -383,6 +383,7 @@ const DS_KEYS: &[Spec] = &[
 /// keys here as in every other section (`integer_scale`, `state_slot`).
 const GC_KEYS: &[Spec] = &[
     spec("boot_menu", Kind::Bool, "false"),
+    spec("cpu", Kind::Choice(&["auto", "jit", "interpreter"]), "auto"),
     spec("integer_scale", Kind::Bool, "true"),
     spec("state_slot", Kind::Int, "1"),
 ];
@@ -595,8 +596,14 @@ pub fn parse_named(text: &str, default_section: &str, file: &str) -> Result<Load
             }
             continue;
         };
-        let value = parse_value(spec, &section, key, value, file, line_number)?;
-        config.set(&section, key, value);
+        let word = parse_value(spec, &section, key, value, file, line_number)?;
+        // `[gc] cpu` says so when it ignores a word (#259); the other choice keys are silent.
+        if (section.as_str(), key) == ("gc", "cpu") && word != unquote(value) {
+            notices.push(format!(
+                "{file}: line {line_number}: gc.cpu must be auto, jit or interpreter; using auto"
+            ));
+        }
+        config.set(&section, key, word);
     }
     Ok(Loaded { config, notices })
 }
@@ -1277,6 +1284,23 @@ mod tests {
         config.set("gb", "channel_pulse1", "false");
         let text = to_text(&config);
         assert_eq!(parse(&text).unwrap().config, config);
+    }
+
+    #[test]
+    fn the_gc_cpu_round_trips_and_an_unknown_word_is_auto_with_a_notice() {
+        for word in ["auto", "jit", "interpreter"] {
+            let loaded = parse(&format!("[gc]\ncpu = \"{word}\"\n")).unwrap();
+            assert_eq!(loaded.config.value(SystemKind::Gc, "cpu"), Some(word));
+            assert!(loaded.notices.is_empty(), "{:?}", loaded.notices);
+            assert_eq!(
+                parse(&to_text(&loaded.config)).unwrap().config,
+                loaded.config
+            );
+        }
+        let loaded = parse("[gc]\ncpu = \"fast\"\n").unwrap();
+        assert_eq!(loaded.config.value(SystemKind::Gc, "cpu"), Some("auto"));
+        assert_eq!(loaded.notices.len(), 1, "{:?}", loaded.notices);
+        assert!(loaded.notices[0].contains("cpu"), "{:?}", loaded.notices);
     }
 
     #[test]

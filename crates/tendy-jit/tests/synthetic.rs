@@ -1,3 +1,4 @@
+#![cfg(target_arch = "x86_64")]
 //! Synthetic end-to-end tests for the clean-room JIT back end.
 //!
 //! A tiny hand-written front end emits IR directly (no guest ISA involved):

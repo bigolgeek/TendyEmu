@@ -69,15 +69,47 @@ const WII_MAGIC_AT: usize = 0x18;
 /// Which CPU backend a machine runs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Cpu {
-    /// The recompiler: only built with the `gc-jit` feature, and the only path that reaches full
-    /// speed (`§9`).
-    #[cfg(feature = "gc-jit")]
+    /// The recompiler: only built with the `gc-jit` feature, only run on an x86-64 host, and the
+    /// only path that reaches full speed (`§9`).
+    #[cfg(all(feature = "gc-jit", target_arch = "x86_64"))]
     #[default]
     Jit,
-    /// The interpreter: the default while the recompiler's jitastic crates declare no licence
-    /// (`#258`), and what the synthetic tests use, because only it can be stopped mid-frame.
-    #[cfg_attr(not(feature = "gc-jit"), default)]
+    /// The interpreter: the default without the recompiler, and what the synthetic tests use,
+    /// because only it can be stopped mid-frame.
+    #[cfg_attr(not(all(feature = "gc-jit", target_arch = "x86_64")), default)]
     Interpreter,
+}
+
+impl Cpu {
+    /// The backend the `[gc] cpu` word asks for on this build and host, and the line the player is
+    /// owed when the recompiler was asked for and cannot be had (`06-gamecube.md` §11).
+    pub fn from_setting(word: &str) -> (Self, Option<&'static str>) {
+        let (jit, notice) = wants_jit(word, cfg!(feature = "gc-jit"), cfg!(target_arch = "x86_64"));
+        // `jit` is only true where `default()` is the recompiler.
+        let cpu = if jit {
+            Self::default()
+        } else {
+            Self::Interpreter
+        };
+        (cpu, notice)
+    }
+}
+
+/// Whether `[gc] cpu = word` runs the recompiler, given what was built and what the host is.
+fn wants_jit(word: &str, built: bool, x86_64: bool) -> (bool, Option<&'static str>) {
+    match word {
+        "interpreter" => (false, None),
+        "jit" if !built => (
+            false,
+            Some("GameCube: this build has no recompiler; using the interpreter"),
+        ),
+        "jit" if !x86_64 => (
+            false,
+            Some("GameCube: the recompiler needs an x86-64 processor; using the interpreter"),
+        ),
+        // `jit` where it can run, and `auto`.
+        _ => (built && x86_64, None),
+    }
 }
 
 /// The disc's identity, read from its own header.
@@ -179,8 +211,13 @@ impl GcMachine {
 
     /// [`Self::open`], booting the user's IPL instead of the disc's executable: the boot menu
     /// (`06-gamecube.md` §11 S9).
-    pub fn open_with_ipl(path: &Path, ipl: &[u8]) -> Result<Self, String> {
-        Self::open_with_boot(path, Some(ipl), Cpu::default())
+    pub fn open_with_ipl(path: &Path, ipl: &[u8], cpu: Cpu) -> Result<Self, String> {
+        Self::open_with_boot(path, Some(ipl), cpu)
+    }
+
+    /// The CPU backend this machine runs.
+    pub fn cpu(&self) -> Cpu {
+        self.cpu
     }
 
     fn open_with_boot(path: &Path, ipl: Option<&[u8]>, cpu: Cpu) -> Result<Self, String> {
@@ -353,7 +390,7 @@ impl Machine for GcMachine {
         match self.cpu {
             // A JIT frame runs to the core's own vsync: the recompiler has no per-instruction
             // hook, so the video interrupt is the only stop it offers.
-            #[cfg(feature = "gc-jit")]
+            #[cfg(all(feature = "gc-jit", target_arch = "x86_64"))]
             Cpu::Jit => self.core.emu.run_until_vsync(),
             // The same boundary the JIT uses: the core's own video interrupt. A disc that never
             // lets the video interface run would spin forever, so twice the frame budget is a
@@ -899,7 +936,7 @@ fn build_core(
     };
     emu.mmio.model_instruction_cache();
     emu.set_execution_mode(match cpu {
-        #[cfg(feature = "gc-jit")]
+        #[cfg(all(feature = "gc-jit", target_arch = "x86_64"))]
         Cpu::Jit => ExecutionMode::Jit,
         Cpu::Interpreter => ExecutionMode::Interpreter,
     });
@@ -953,7 +990,7 @@ fn axis(value: i16) -> u8 {
 }
 
 /// SPEC §13.3: the deterministic differential opcode fuzzer (test-only, needs the recompiler).
-#[cfg(all(test, feature = "gc-jit"))]
+#[cfg(all(test, feature = "gc-jit", target_arch = "x86_64"))]
 mod gc_fuzz;
 
 #[cfg(test)]
@@ -964,9 +1001,12 @@ mod tests {
     /// Opens a machine on a synthetic disc. The GPU is a real one: the readback path must be the
     /// one a retail disc uses, not a stub.
     fn synthetic(text: &[u32], data: &[u32]) -> GcMachine {
+        synthetic_on(Cpu::Interpreter, text, data)
+    }
+
+    fn synthetic_on(cpu: Cpu, text: &[u32], data: &[u32]) -> GcMachine {
         let disc = synth::build_disc(&synth::build_dol(text, data));
-        let mut machine =
-            GcMachine::with_cpu(disc, Cpu::Interpreter).expect("a synthetic disc boots");
+        let mut machine = GcMachine::with_cpu(disc, cpu).expect("a synthetic disc boots");
         // The console clock is state: machines built in different seconds save different bytes.
         // Pin it so tests can compare saves from two machines (#262).
         machine
@@ -977,6 +1017,145 @@ mod tests {
             .expect("the clock chip is attached")
             .pin_clock(0x2000_0000);
         machine
+    }
+
+    /// The registers as the SDK's `GXInit` leaves them, written from the host: a FIFO ring at
+    /// `base` that is linked to the gather pipe and that the command processor reads.
+    fn link_gx_fifo(emu: &mut gecko::gamecube::GameCube, base: u32) {
+        const CP: u32 = 0xCC00_0000;
+        const PI_FIFO_BASE: u32 = 0xCC00_300C;
+        const PI_FIFO_END: u32 = 0xCC00_3010;
+        const PI_FIFO_WRITE_PTR: u32 = 0xCC00_3014;
+        let end = base + 0x1_0000 - 32;
+        let pair = |emu: &mut gecko::gamecube::GameCube, low: u32, value: u32| {
+            emu.write_u16(CP + low, value as u16);
+            emu.write_u16(CP + low + 2, (value >> 16) as u16);
+        };
+        emu.write_u32(PI_FIFO_BASE, base);
+        emu.write_u32(PI_FIFO_END, end);
+        emu.write_u32(PI_FIFO_WRITE_PTR, base);
+        pair(emu, 0x20, base);
+        pair(emu, 0x24, end);
+        pair(emu, 0x30, 0); // read/write distance
+        pair(emu, 0x34, base); // write pointer
+        pair(emu, 0x38, base); // read pointer
+        emu.write_u16(CP + 2, 0b01_0001); // CP_CTRL: FIFO read enable, GP link enable
+    }
+
+    /// `[gc] cpu = "interpreter"` is the escape hatch (#259): a machine on it generates no host
+    /// code, the DSP's and the vertex decoder's included. The same frames on the recompiler build
+    /// all three, which shows the guest work here does reach them.
+    #[cfg(all(feature = "gc-jit", target_arch = "x86_64"))]
+    #[test]
+    fn an_interpreter_machine_builds_no_recompiler() {
+        // CP VCD_LO = position direct, then one triangle of three 2-byte positions (format 0),
+        // then no-ops up to the 32-byte burst.
+        let mut burst = [0u8; 32];
+        burst[..15].copy_from_slice(&[0x08, 0x50, 0, 0, 2, 0, 0x90, 0, 3, 0, 0, 4, 0, 0, 4]);
+
+        let recompilers_built = |cpu| {
+            let mut machine = synthetic_on(cpu, &synth::boot_program(), &[]);
+            let emu = &mut machine.core.emu;
+            link_gx_fifo(emu, 0x0100_0000);
+            emu.write_u16(0xCC00_500A, 0); // DSP CSR: out of reset and halt
+            // One DSP instruction, HALT, in place of the boot ROM.
+            emu.dsp.iram[..2].copy_from_slice(&[0x00, 0x21]);
+            emu.dsp.registers.pc = 0;
+            for byte in burst {
+                emu.write_u8(0xCC00_8000, byte); // the gather pipe
+            }
+            for _ in 0..3 {
+                machine.run_frame();
+            }
+            let emu = &machine.core.emu;
+            [
+                ("vertex", emu.gx.jit_vtx.is_some()),
+                ("cpu", emu.jit.is_some()),
+                ("dsp", emu.dsp_jit.is_some()),
+            ]
+        };
+
+        assert_eq!(
+            recompilers_built(Cpu::Jit),
+            [("vertex", true), ("cpu", true), ("dsp", true)],
+            "the control run"
+        );
+        assert_eq!(
+            recompilers_built(Cpu::Interpreter),
+            [("vertex", false), ("cpu", false), ("dsp", false)]
+        );
+    }
+
+    /// Changing `[gc] cpu` between a save and its load is allowed (#259): a state from either
+    /// backend carries on under the other and ends where the saving machine ends. The guest
+    /// sets a quantization register once, before its loop: the recompiler keeps ids for those
+    /// registers that the interpreter never fills, and only the load can make it rebuild them.
+    #[cfg(all(feature = "gc-jit", target_arch = "x86_64"))]
+    #[test]
+    fn a_state_carries_over_between_the_cpu_backends() {
+        const PASSES: u32 = 0x20_0000; // several frames
+        let program = [
+            0x3820_2000,                                // li r1, 0x2000
+            0x7C20_0124,                                // mtmsr r1 (FP on)
+            0x3C80_0000 | (synth::DATA_VADDR >> 16),    // lis r4, data
+            0x6084_0000 | (synth::DATA_VADDR & 0xFFFF), // ori r4, r4, data
+            0x3CA0_8010,                                // lis r5, 0x8010 (output)
+            0x3C60_0204, // lis r3, 0x0204 (u8 pairs, scale 2, load and store)
+            0x6063_0204, // ori r3, r3, 0x0204
+            0x7C70_E3A6, // mtspr gqr0, r3
+            0x3D20_0000 | (PASSES >> 16), // lis r9, PASSES
+            // loop:
+            0x38C6_0001, // addi r6, r6, 1
+            0xE024_0000, // psq_l f1, 0(r4), 0, 0
+            0x1042_082A, // ps_add f2, f2, f1
+            0x54C7_15BA, // rlwinm r7, r6, 2, 22, 29
+            0x7CE7_2A14, // add r7, r7, r5
+            0xF027_0100, // psq_st f1, 0x100(r7), 0, 0
+            0x90C5_0000, // stw r6, 0(r5)
+            0x7C06_4800, // cmpw r6, r9
+            0x4180_FFE0, // blt loop
+            0x4800_0000, // b .
+        ];
+        let done = synth::ENTRY + 4 * (program.len() as u32 - 1);
+        let boot = |cpu| synthetic_on(cpu, &program, &[0x1122_3344]);
+        let finish = |machine: &mut GcMachine| {
+            for _ in 0..30 {
+                if machine.core.emu.gekko.pc == done {
+                    return;
+                }
+                machine.run_frame();
+            }
+            panic!("the loop did not end");
+        };
+
+        for (saving, loading) in [(Cpu::Interpreter, Cpu::Jit), (Cpu::Jit, Cpu::Interpreter)] {
+            let mut saver = boot(saving);
+            saver.run_frame();
+            let passes = saver.core.emu.gekko.gprs[6];
+            assert!(0 < passes && passes < PASSES, "saved mid-loop: {passes}");
+            let state = saver.save_state();
+
+            let mut loader = boot(loading);
+            loader.run_frame(); // its own code and ids exist before the load
+            loader
+                .load_state(&state)
+                .expect("the other backend's state loads");
+            finish(&mut saver);
+            finish(&mut loader);
+
+            let (a, b) = (&saver.core.emu.gekko, &loader.core.emu.gekko);
+            assert_eq!(a.gprs, b.gprs, "{saving:?} -> {loading:?}");
+            let bits =
+                |gekko: &gecko::gekko::Gekko| gekko.fprs.0.map(|pair| pair.map(f64::to_bits));
+            assert_eq!(bits(a), bits(b), "{saving:?} -> {loading:?}");
+            assert!(
+                saver.core.emu.mmio.ram_view().mem1 == loader.core.emu.mmio.ram_view().mem1,
+                "RAM differs, {saving:?} -> {loading:?}"
+            );
+            // The quantized stores ran with the guest's register: the bytes read back unchanged.
+            let ring = loader.core.emu.mmio.phys_read_u32(0x0010_0104);
+            assert_eq!(ring >> 16, 0x1122);
+        }
     }
 
     /// `06-gamecube.md` §8: the first 64 instructions of hand-assembled PowerPC run and leave a
@@ -1221,28 +1400,11 @@ mod tests {
     fn the_command_processor_has_caught_up_when_the_cpu_asks_how_much_is_left() {
         const CP: u32 = 0xCC00_0000;
         const GATHER_PIPE: u32 = 0xCC00_8000;
-        const PI_FIFO_BASE: u32 = 0xCC00_300C;
-        const PI_FIFO_END: u32 = 0xCC00_3010;
-        const PI_FIFO_WRITE_PTR: u32 = 0xCC00_3014;
         const BASE: u32 = 0x0100_0000;
-        const END: u32 = BASE + 0x1_0000 - 32;
 
         let mut machine = synthetic(&synth::boot_program(), &[]);
         let emu = &mut machine.core.emu;
-        // Registers as the SDK's `GXInit` leaves them: a linked FIFO that the processor reads.
-        let pair = |emu: &mut gecko::gamecube::GameCube, low: u32, value: u32| {
-            emu.write_u16(CP + low, value as u16);
-            emu.write_u16(CP + low + 2, (value >> 16) as u16);
-        };
-        emu.write_u32(PI_FIFO_BASE, BASE);
-        emu.write_u32(PI_FIFO_END, END);
-        emu.write_u32(PI_FIFO_WRITE_PTR, BASE);
-        pair(emu, 0x20, BASE); // base
-        pair(emu, 0x24, END); // end
-        pair(emu, 0x30, 0); // read/write distance
-        pair(emu, 0x34, BASE); // write pointer
-        pair(emu, 0x38, BASE); // read pointer
-        emu.write_u16(CP + 2, 0b01_0001); // CP_CTRL: FIFO read enable, GP link enable
+        link_gx_fifo(emu, BASE);
 
         // Six "set the indirect mask" commands (BP register 0x0F, value 0) and two no-ops: one
         // 32-byte burst, every word a complete command.
@@ -2866,7 +3028,7 @@ mod tests {
         }
         match cpu {
             Cpu::Interpreter => (0..program.len()).for_each(|_| machine.core.emu.step()),
-            #[cfg(feature = "gc-jit")]
+            #[cfg(all(feature = "gc-jit", target_arch = "x86_64"))]
             Cpu::Jit => {
                 machine.run_frame();
             }
@@ -2893,7 +3055,7 @@ mod tests {
         fprf_results(Cpu::Interpreter);
     }
 
-    #[cfg(feature = "gc-jit")]
+    #[cfg(all(feature = "gc-jit", target_arch = "x86_64"))]
     #[test]
     fn floating_point_results_set_fprf_on_the_jit() {
         fprf_results(Cpu::Jit);
@@ -2950,7 +3112,7 @@ mod tests {
         assert_eq!(run.cr >> 24, 0b0000_0100);
     }
 
-    #[cfg(feature = "gc-jit")]
+    #[cfg(all(feature = "gc-jit", target_arch = "x86_64"))]
     #[test]
     fn mcrfs_reads_back_the_class_of_the_last_result_on_the_jit() {
         let program = [0xFC00_0818, 0xFC90_0080, 0xFC0C_0080];
@@ -2966,7 +3128,7 @@ mod tests {
         nan_results(Cpu::Interpreter);
     }
 
-    #[cfg(feature = "gc-jit")]
+    #[cfg(all(feature = "gc-jit", target_arch = "x86_64"))]
     #[test]
     fn invalid_operations_make_the_powerpc_nan_on_the_jit() {
         nan_results(Cpu::Jit);
@@ -3157,7 +3319,7 @@ mod tests {
         fctiw_rn_results(Cpu::Interpreter);
     }
 
-    #[cfg(feature = "gc-jit")]
+    #[cfg(all(feature = "gc-jit", target_arch = "x86_64"))]
     #[test]
     fn fctiw_rounds_by_fpscr_rn_on_the_jit() {
         fctiw_rn_results(Cpu::Jit);
@@ -3230,7 +3392,7 @@ mod tests {
         paired_nan_results(Cpu::Interpreter);
     }
 
-    #[cfg(feature = "gc-jit")]
+    #[cfg(all(feature = "gc-jit", target_arch = "x86_64"))]
     #[test]
     fn paired_single_invalid_operations_make_the_powerpc_nan_on_the_jit() {
         paired_nan_results(Cpu::Jit);
@@ -3403,7 +3565,7 @@ mod tests {
         gekko.gprs[8] = 0xFEED_F00D;
         match cpu {
             Cpu::Interpreter => (0..text.len() - 1).for_each(|_| machine.core.emu.step()),
-            #[cfg(feature = "gc-jit")]
+            #[cfg(all(feature = "gc-jit", target_arch = "x86_64"))]
             Cpu::Jit => {
                 machine.run_frame();
             }
@@ -3438,7 +3600,7 @@ mod tests {
         page_table_checks(Cpu::Interpreter);
     }
 
-    #[cfg(feature = "gc-jit")]
+    #[cfg(all(feature = "gc-jit", target_arch = "x86_64"))]
     #[test]
     fn data_accesses_walk_the_hashed_page_table_on_the_jit() {
         page_table_checks(Cpu::Jit);
@@ -3448,7 +3610,7 @@ mod tests {
     /// across block boundaries. When the batch budget runs out between blocks, the
     /// entry budget guard fires in a chained block: the guest PC must be that block's
     /// address, as a dispatcher entry would have left it.
-    #[cfg(feature = "gc-jit")]
+    #[cfg(all(feature = "gc-jit", target_arch = "x86_64"))]
     #[test]
     fn dsp_chained_blocks_hit_the_budget_guard_at_the_chained_pc() {
         use gecko::flipper::dsp::jit::DspJit;
@@ -3470,6 +3632,28 @@ mod tests {
             system.dsp.registers.pc, 0x80,
             "the guard exit's block address"
         );
+    }
+}
+
+#[cfg(test)]
+mod cpu_setting {
+    use super::wants_jit;
+
+    /// Every host and build, asked from this one (#259): `jit` that cannot be had is a notice and
+    /// the interpreter, `auto` is silent.
+    #[test]
+    fn the_recompiler_runs_only_where_it_is_built_and_the_host_is_x86_64() {
+        for built in [false, true] {
+            for x86_64 in [false, true] {
+                assert_eq!(wants_jit("interpreter", built, x86_64), (false, None));
+                assert_eq!(wants_jit("auto", built, x86_64), (built && x86_64, None));
+                let (jit, notice) = wants_jit("jit", built, x86_64);
+                assert_eq!(jit, built && x86_64);
+                assert_eq!(notice.is_some(), !jit);
+            }
+        }
+        let other_host = wants_jit("jit", true, false).1.unwrap();
+        assert!(other_host.contains("x86-64"), "{other_host}");
     }
 }
 
@@ -3926,9 +4110,9 @@ mod streamed {
             .ok()
             .and_then(|count| count.parse().ok())
             .unwrap_or(3);
-        #[cfg(feature = "gc-jit")]
+        #[cfg(all(feature = "gc-jit", target_arch = "x86_64"))]
         let variants = [("interp", Cpu::Interpreter), ("jit", Cpu::Jit)];
-        #[cfg(not(feature = "gc-jit"))]
+        #[cfg(not(all(feature = "gc-jit", target_arch = "x86_64")))]
         let variants = [("interp", Cpu::Interpreter)];
 
         let mut reference = None;
@@ -3985,7 +4169,7 @@ mod streamed {
     /// Guest instructions and block entries the recompiler has retired so far; zeros without
     /// `gc-jit` or before the first compiled block.
     fn jit_counts(machine: &GcMachine) -> (u64, u64) {
-        #[cfg(feature = "gc-jit")]
+        #[cfg(all(feature = "gc-jit", target_arch = "x86_64"))]
         if let Some(jit) = machine.core.emu.jit.as_deref() {
             return (jit.executed_instructions(), jit.blocks_executed());
         }

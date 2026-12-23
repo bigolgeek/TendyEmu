@@ -407,6 +407,8 @@ frames each, release build, JIT, readback on, on the reference machine:
   (jitastic and seven others, rev `54aeba4`) declare no licence, so `gc-jit` is off by default in
   `crates/tendy-gc/Cargo.toml`; a release without that feature does not link them and runs at
   34-82 ms a frame, 12-29 fps. The numbers above were measured with `--features gc-jit`.
+  (The unlicensed crates are since replaced by the in-tree `tendy-jit`; `gc-jit` is still off by
+  default. See §11, CPU backend.)
 - **Only pre-gameplay screens were measured.** A logo is the only verified picture; no disc reached
   gameplay, streamed audio or completed a disc read, so GPU, vertex-JIT and DSP load in gameplay is
   an open risk. S10 re-measured it (below) and still could not reach gameplay.
@@ -515,6 +517,25 @@ Eleven slices, 1-2 weeks each. S1 is a gate: it can end the route.
 
 Total: four to six months for a playable core at 1× with the app wired, **if S1 passes**. The old
 file's G1-G6 estimate (six L slices) assumed writing the core; this list assumes buying it.
+
+### CPU backend (#259)
+
+`[gc] cpu = "auto" | "jit" | "interpreter"`, default `auto`; the drawer's **CPU** row writes the
+same key. It is console-wide and read before a disc boots.
+
+| value | build has `gc-jit`, x86-64 host | otherwise |
+|---|---|---|
+| `auto` | recompiler | interpreter |
+| `jit` | recompiler | interpreter, and one notice line saying why |
+| `interpreter` | interpreter | interpreter |
+
+Any other word is `auto`, with a one-line settings notice. `gc-jit` stays off by default.
+
+- The backend is chosen before the machine boots. `Cpu::Jit` exists only in x86-64 builds with
+  `gc-jit`; elsewhere `tendy-jit` compiles and `Jit::new` answers `Unsupported`.
+- An interpreter-mode machine generates no host code (the vertex recompiler is built on first use).
+- **There is no fallback after boot.** A recompiler bug, or a failure to allocate executable memory,
+  can still crash the app. `interpreter` is the escape hatch.
 
 ## 12. Open questions
 

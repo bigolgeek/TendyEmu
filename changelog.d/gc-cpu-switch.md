@@ -1,0 +1,1 @@
+GameCube: `[gc] cpu = "auto" | "jit" | "interpreter"` (the **CPU** row on the System page) picks how the processor is emulated; `jit` where the recompiler cannot run boots on the interpreter and says so; a recompiler bug can still crash the app after boot, and `interpreter` avoids it; release builds still ship without the recompiler (#259)

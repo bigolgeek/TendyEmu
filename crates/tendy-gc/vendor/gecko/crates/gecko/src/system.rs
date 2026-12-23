@@ -440,7 +440,12 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
             crate::jit::cache::load_vtx_keys(&crate::jit::cache::vtx_cache_path(game_id))
         {
             tracing::info!(count = keys.len(), "loaded vertex JIT key cache");
-            vtx_compiled = self.gx.jit_vtx.precompile_keys(&keys);
+            // TendyEmu spike edit: the vertex recompiler is built on first use.
+            vtx_compiled = self
+                .gx
+                .jit_vtx
+                .get_or_insert_with(crate::flipper::gx::jit::VertexJit::new)
+                .precompile_keys(&keys);
         }
 
         (
@@ -507,7 +512,13 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
             target_arch = "wasm32"
         ))]
         let vtx_count = {
-            let keys = self.gx.jit_vtx.cached_keys();
+            // TendyEmu spike edit: no recompiler built means no keys to save.
+            let keys = self
+                .gx
+                .jit_vtx
+                .as_ref()
+                .map(|jit| jit.cached_keys())
+                .unwrap_or_default();
             crate::jit::cache::save_vtx_keys(
                 &crate::jit::cache::vtx_cache_path(game_id),
                 cached_system,

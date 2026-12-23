@@ -332,3 +332,61 @@ fn the_gamecube_page_is_empty_for_another_system() {
     assert_eq!(app.bar().disk, None, "no disc in the slot");
     assert_eq!(app.disc_number(), 1);
 }
+
+/// Whether this build of `tendy-gc` has the recompiler (`--features tendy-gc/gc-jit`).
+fn has_recompiler() -> bool {
+    tendy_gc::Cpu::default() != tendy_gc::Cpu::Interpreter
+}
+
+/// `[gc] cpu` (#259) picks the backend the machine runs: `interpreter` always, `auto` and `jit`
+/// the recompiler wherever this build has one.
+#[test]
+fn the_cpu_setting_selects_the_backend() {
+    let scratch = Scratch::new("cpu-select");
+    let disc_path = scratch.file("select.iso", &disc(b"GSPE01"));
+    for (word, expected) in [
+        ("interpreter", tendy_gc::Cpu::Interpreter),
+        ("auto", tendy_gc::Cpu::default()),
+        ("jit", tendy_gc::Cpu::default()),
+    ] {
+        fs::write(
+            scratch.paths().config_file(),
+            format!("[gc]\ncpu = \"{word}\"\n"),
+        )
+        .expect("the settings file");
+        let mut app = App::new(scratch.paths());
+        app.open(&disc_path).expect("the disc opens");
+        let cpu = app
+            .machine()
+            .and_then(|machine| machine.as_any().downcast_ref::<tendy_gc::GcMachine>())
+            .map(tendy_gc::GcMachine::cpu);
+        assert_eq!(cpu, Some(expected), "cpu = {word}");
+    }
+}
+
+/// `[gc] cpu = "jit"` (#259) on a build without the recompiler boots the disc on the interpreter
+/// and says so; with it, the open is the ordinary one.
+#[test]
+fn asking_for_a_recompiler_that_is_not_built_says_so_and_boots() {
+    let scratch = Scratch::new("cpu-notice");
+    let disc_path = scratch.file("cpu.iso", &disc(b"GSPE01"));
+    fs::write(scratch.paths().config_file(), "[gc]\ncpu = \"jit\"\n").expect("the settings file");
+
+    let mut app = App::new(scratch.paths());
+    assert_eq!(
+        app.open(&disc_path).expect("the disc opens"),
+        SystemKind::Gc
+    );
+    let notice = app.notice().expect("the open line").text.clone();
+    if has_recompiler() {
+        assert_eq!(notice, "GameCube opened");
+    } else if cfg!(target_arch = "x86_64") {
+        assert_eq!(
+            notice,
+            "GameCube: this build has no recompiler; using the interpreter"
+        );
+    } else {
+        // Which reason is given depends on the build; either way the disc boots interpreted.
+        assert!(notice.ends_with("using the interpreter"), "{notice}");
+    }
+}
