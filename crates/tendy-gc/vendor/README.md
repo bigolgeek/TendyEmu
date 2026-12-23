@@ -229,7 +229,9 @@ Each change carries a `TendyEmu spike edit:` comment at the site.
     `crates/gecko/src/gekko/jit/engine.rs` (`Instance::compile`, `Instance::fastmem`),
     `crates/gecko/src/gekko/jit/frontend.rs` (`HostMemory`, `GekkoFrontend`, `ends_block`) and
     `crates/gecko/src/gekko/jit/frontend/system.rs` (`cache`, `reach_line`, the `dcbz` lowering)
-    — a build with the recompiler now treats the instruction cache as one without it does. No
+    — a build with the recompiler now treats the instruction cache as one without it does, with one
+    exception: a compiled block that stores over its own later instruction with no `isync` may
+    still run the old word once (the architecture requires `icbi; isync`). No
     write drops a line, only `icbi`, HID0 and a state load (#278). Translation reads ahead
     without filling lines; a compiled block fills each line as execution reaches it, from one
     flag per line; `isync` ends a block. `dcbz` over a compiled line zeroes it and drops the
