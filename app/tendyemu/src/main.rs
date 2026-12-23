@@ -461,9 +461,13 @@ fn handle_keys(app: &mut App) {
         draw::screen_click(app, mx, my, screen_width(), screen_height());
     }
 
-    // The start screen: Enter opens a game, as on the refusal screen.
+    // The start screen: Enter opens a game, as on the refusal screen. The frame ends there, so a
+    // refused file's screen does not take the same press and ask again, and a game just opened
+    // never gets it.
     if app.refusal().is_none() && app.machine().is_none() && is_key_pressed(KeyCode::Enter) {
         app.refusal_key("Enter");
+        app.set_held_buttons(Vec::new());
+        return;
     }
 
     // The refusal screen: Enter opens a ROM and Esc goes back to the idle window (#273, which
