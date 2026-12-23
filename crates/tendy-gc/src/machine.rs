@@ -1086,6 +1086,78 @@ mod tests {
         );
     }
 
+    /// Changing `[gc] cpu` between a save and its load is allowed (#259): a state from either
+    /// backend carries on under the other and ends where the saving machine ends. The guest
+    /// sets a quantization register once, before its loop: the recompiler keeps ids for those
+    /// registers that the interpreter never fills, and only the load can make it rebuild them.
+    #[cfg(all(feature = "gc-jit", target_arch = "x86_64"))]
+    #[test]
+    fn a_state_carries_over_between_the_cpu_backends() {
+        const PASSES: u32 = 0x20_0000; // several frames
+        let program = [
+            0x3820_2000,                                // li r1, 0x2000
+            0x7C20_0124,                                // mtmsr r1 (FP on)
+            0x3C80_0000 | (synth::DATA_VADDR >> 16),    // lis r4, data
+            0x6084_0000 | (synth::DATA_VADDR & 0xFFFF), // ori r4, r4, data
+            0x3CA0_8010,                                // lis r5, 0x8010 (output)
+            0x3C60_0204, // lis r3, 0x0204 (u8 pairs, scale 2, load and store)
+            0x6063_0204, // ori r3, r3, 0x0204
+            0x7C70_E3A6, // mtspr gqr0, r3
+            0x3D20_0000 | (PASSES >> 16), // lis r9, PASSES
+            // loop:
+            0x38C6_0001, // addi r6, r6, 1
+            0xE024_0000, // psq_l f1, 0(r4), 0, 0
+            0x1042_082A, // ps_add f2, f2, f1
+            0x54C7_15BA, // rlwinm r7, r6, 2, 22, 29
+            0x7CE7_2A14, // add r7, r7, r5
+            0xF027_0100, // psq_st f1, 0x100(r7), 0, 0
+            0x90C5_0000, // stw r6, 0(r5)
+            0x7C06_4800, // cmpw r6, r9
+            0x4180_FFE0, // blt loop
+            0x4800_0000, // b .
+        ];
+        let done = synth::ENTRY + 4 * (program.len() as u32 - 1);
+        let boot = |cpu| synthetic_on(cpu, &program, &[0x1122_3344]);
+        let finish = |machine: &mut GcMachine| {
+            for _ in 0..30 {
+                if machine.core.emu.gekko.pc == done {
+                    return;
+                }
+                machine.run_frame();
+            }
+            panic!("the loop did not end");
+        };
+
+        for (saving, loading) in [(Cpu::Interpreter, Cpu::Jit), (Cpu::Jit, Cpu::Interpreter)] {
+            let mut saver = boot(saving);
+            saver.run_frame();
+            let passes = saver.core.emu.gekko.gprs[6];
+            assert!(0 < passes && passes < PASSES, "saved mid-loop: {passes}");
+            let state = saver.save_state();
+
+            let mut loader = boot(loading);
+            loader.run_frame(); // its own code and ids exist before the load
+            loader
+                .load_state(&state)
+                .expect("the other backend's state loads");
+            finish(&mut saver);
+            finish(&mut loader);
+
+            let (a, b) = (&saver.core.emu.gekko, &loader.core.emu.gekko);
+            assert_eq!(a.gprs, b.gprs, "{saving:?} -> {loading:?}");
+            let bits =
+                |gekko: &gecko::gekko::Gekko| gekko.fprs.0.map(|pair| pair.map(f64::to_bits));
+            assert_eq!(bits(a), bits(b), "{saving:?} -> {loading:?}");
+            assert!(
+                saver.core.emu.mmio.ram_view().mem1 == loader.core.emu.mmio.ram_view().mem1,
+                "RAM differs, {saving:?} -> {loading:?}"
+            );
+            // The quantized stores ran with the guest's register: the bytes read back unchanged.
+            let ring = loader.core.emu.mmio.phys_read_u32(0x0010_0104);
+            assert_eq!(ring >> 16, 0x1122);
+        }
+    }
+
     /// `06-gamecube.md` §8: the first 64 instructions of hand-assembled PowerPC run and leave a
     /// known value in r3.
     #[test]
