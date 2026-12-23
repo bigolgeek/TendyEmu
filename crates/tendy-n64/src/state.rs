@@ -67,7 +67,7 @@ impl From<StateError> for StateRefusal {
     fn from(err: StateError) -> Self {
         match err {
             StateError::DiskMismatch { saved, present } => StateRefusal::Core(format!(
-                "this state was saved with {} in the drive, and this drive holds {} — insert the \
+                "this state was saved with {} in the drive, and this drive holds {} - insert the \
                  matching disk",
                 disk_name(saved),
                 disk_name(present)

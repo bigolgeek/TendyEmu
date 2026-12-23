@@ -39,7 +39,7 @@ fn detects_a_256k_header() {
     assert_eq!(detected.basis, Basis::Signature);
     assert_eq!(
         detected.notice.as_deref(),
-        Some("file named .nes is an NES ROM — opened as Virtual Boy")
+        Some("file named .nes is an NES ROM - opened as Virtual Boy")
     );
 
     // Extension order: the right size with no header test passing still opens as a Virtual Boy,

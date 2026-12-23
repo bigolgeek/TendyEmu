@@ -18,7 +18,7 @@ use tendyemu::paths::Paths;
 use tendyemu::{config, rewind, settings, states};
 
 /// The refusal of §4.2, word for word.
-const DD_IPL_LINE: &str = "refused: 64DD disk needs the IPL ROM — set \"Firmware\" for this game in Main menu > System > Nintendo 64";
+const DD_IPL_LINE: &str = "refused: 64DD disk needs the IPL ROM - set \"Firmware\" for this game in Main menu > System > Nintendo 64";
 
 /// `ASIC_STATUS`'s buffer-manager bits these tests read.
 const DATA_REQ: u16 = 0x4000;
@@ -134,7 +134,7 @@ fn open_from_recent_row(app: &mut App, path: &Path) {
         unreachable!("just matched Entry::Item");
     };
     assert!(
-        item.row.label.starts_with("Nintendo 64 — "),
+        item.row.label.starts_with("Nintendo 64 - "),
         "drawer recent row names the console: {:?}",
         item.row.label
     );

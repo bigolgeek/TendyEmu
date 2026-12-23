@@ -30,8 +30,10 @@ pub const ROW_INSET: f32 = 26.0;
 pub const ROW_FILL_X: f32 = 4.0;
 /// The row fill stops this far short of the drawer's width.
 pub const ROW_FILL_INSET: f32 = 16.0;
-/// The left chevron's zone: a click in the first `CHEVRON_W` px of a choice row steps it back.
-pub const CHEVRON_W: f32 = 24.0;
+/// The "<" column: a click in it on a choice row steps the row back.
+pub const CHEVRON_W: f32 = 18.0;
+/// Where a row's label starts: past the column the "<" has to itself.
+pub const ITEM_X: f32 = ROW_FILL_X + CHEVRON_W;
 
 /// One page of the drawer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -606,18 +608,13 @@ fn own_rows(app: &App, level: Level) -> Vec<Row> {
         Level::RecentRoms => {
             let mut rows = Vec::new();
             for (index, recent) in app.recents().iter().enumerate() {
-                let name = recent
-                    .path
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| recent.path.to_string_lossy().into_owned());
                 let mut row = Row::action(
                     "Recent ROM",
                     "Reopen this ROM",
                     "Enter",
                     Request::OpenRecent(index),
                 );
-                row.value = format!("{} — {name}", recent.system.display_name());
+                row.value = recent_label(recent);
                 if recent.gone {
                     row.desc = "The file is gone";
                 }
@@ -861,6 +858,8 @@ pub struct Menu {
     hover: Option<usize>,
     first: usize,
     viewport: usize,
+    /// The drawer's width and the window's height, once [`Menu::fit`] has told them.
+    frame: Option<(f32, f32)>,
     capture: Option<Ref>,
     request: Option<Request>,
     rows: Rows,
@@ -1057,6 +1056,14 @@ impl Menu {
         self.scroll_into_view();
     }
 
+    /// The drawer's size this frame; the window loop calls this before it navigates.
+    pub fn fit(&mut self, dw: f32, win_h: f32) {
+        self.frame = Some((dw, win_h));
+        let entries = self.entries();
+        let frame = layout(dw, win_h, &entries, self.first);
+        self.set_viewport(frame.slots.iter().filter(|slot| slot.item).count());
+    }
+
     /// The visible entry range, with the cursor always inside it.
     pub fn visible(&self, rows: usize) -> std::ops::Range<usize> {
         let rows = rows.max(1);
@@ -1221,15 +1228,31 @@ impl Menu {
         self.scroll_into_view();
     }
 
-    /// Keeps the cursor inside the viewport, moving `first` forward by whole entries.
+    /// Keeps the cursor on screen. With a frame size from [`Menu::fit`] the heights of headings
+    /// and gaps count, and a page that fits stays at the top; without one, `viewport` entries.
     fn scroll_into_view(&mut self) {
-        let rows = self.viewport.max(1);
-        if self.cursor < self.first {
-            self.first = self.cursor;
-        } else {
+        let Some((dw, win_h)) = self.frame else {
+            let rows = self.viewport.max(1);
+            self.first = self.first.min(self.cursor);
             while self.cursor >= self.first + rows {
                 self.first += 1;
             }
+            return;
+        };
+        let entries = self.entries();
+        let shows = |first: usize, at: usize| {
+            layout(dw, win_h, &entries, first)
+                .slots
+                .iter()
+                .any(|slot| slot.index == at)
+        };
+        if shows(0, entries.len().saturating_sub(1)) {
+            self.first = 0;
+            return;
+        }
+        self.first = self.first.min(self.cursor);
+        while self.first < self.cursor && !shows(self.first, self.cursor) {
+            self.first += 1;
         }
     }
 }
@@ -1239,13 +1262,8 @@ fn recent_entries(menu: &Menu) -> Vec<Entry> {
     let mut out: Vec<Entry> = Vec::new();
     let mut any = false;
     for (index, recent) in menu.recents.iter().enumerate() {
-        let name = recent
-            .path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| recent.path.to_string_lossy().into_owned());
         let mut row = Row::action("", "", "Enter", Request::OpenRecent(index));
-        row.label = format!("{} — {name}", recent.system.display_name());
+        row.label = recent_label(recent);
         row.value = if recent.gone {
             "gone".to_string()
         } else {
@@ -1482,6 +1500,16 @@ pub fn enter(menu: &mut Menu) -> bool {
             true
         }
     }
+}
+
+/// How a recent game reads on its row: the system, then the file's name.
+pub fn recent_label(recent: &Recent) -> String {
+    let name = recent
+        .path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| recent.path.to_string_lossy().into_owned());
+    format!("{} - {name}", recent.system.display_name())
 }
 
 /// The mouse's activation of entry `index`, clicked at `x`: the cursor goes there first, then the
@@ -1856,6 +1884,48 @@ mod tests {
             menu.move_by(1);
             let visible = menu.visible(3);
             assert!(visible.contains(&menu.cursor()));
+        }
+    }
+
+    /// Headings and gaps take room too: a page that fits never scrolls, and a longer one keeps the
+    /// selection on screen both ways.
+    #[test]
+    fn the_scroll_counts_headings_and_gaps() {
+        let app = app();
+        let mut menu = refreshed(&app);
+        menu.open();
+        menu.set_level(Level::Video);
+        let entries = menu.entries();
+        assert!(entries.iter().any(|e| matches!(e, Entry::Gap)));
+        assert!(entries.iter().any(|e| matches!(e, Entry::Heading(_))));
+        let height: f32 = entries
+            .iter()
+            .map(|e| {
+                if matches!(e, Entry::Gap) {
+                    GAP_H
+                } else {
+                    ROW_H
+                }
+            })
+            .sum();
+        let fits = HEADER_H + FOOTER_H + height;
+        for win_h in [fits, HEADER_H + FOOTER_H + 4.0 * ROW_H] {
+            for delta in [1, -1] {
+                for _ in 0..entries.len() {
+                    menu.fit(320.0, win_h);
+                    menu.move_by(delta);
+                    if win_h == fits {
+                        assert_eq!(menu.first(), 0, "a page that fits scrolled");
+                    }
+                    let shown = layout(320.0, win_h, &entries, menu.first());
+                    assert!(
+                        shown.slots.iter().any(|s| s.index == menu.cursor()),
+                        "row {} is off screen, first {}",
+                        menu.cursor(),
+                        menu.first()
+                    );
+                }
+            }
         }
     }
 

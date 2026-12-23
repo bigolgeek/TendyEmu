@@ -142,6 +142,7 @@ The window keys work everywhere:
 | Key | What it does |
 |---|---|
 | `Esc`, `F11` | open and close the drawer |
+| `Alt+Enter` | fullscreen on and off; leaving it gives the window its old size back |
 | arrow keys, `Enter` | move around the drawer and open a row; the mouse works too |
 | `/` | filter the open drawer page by typing; `Enter` keeps the filter, `Esc` clears it. Typed letters go to the filter, never to a game hotkey or the game |
 | `PageUp`, `PageDown` | move a page in the drawer; while the history bar is up, step a frame |

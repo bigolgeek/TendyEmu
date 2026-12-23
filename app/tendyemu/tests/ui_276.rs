@@ -631,8 +631,8 @@ fn r_confirm_ends_when_the_prompt_leaves_the_bar() {
 
     assert!(app.hotkey("R"), "the first R arms the reset");
     assert!(notice_text(&app).contains("Press R again"));
-    // Past the notice's two seconds, while the old 2.5 s window would still be armed.
-    for _ in 0..130 {
+    // Past the prompt's time: two seconds plus reading time, four for this one.
+    for _ in 0..250 {
         app.tick(1.0 / 60.0);
     }
     assert!(app.notice().is_none(), "the prompt has left the bar");

@@ -89,7 +89,7 @@ async fn run(command: Command) {
     let mut follower = Follower::new();
     // The window is created windowed; the first pass asks the display for its mode, so a
     // remembered `fullscreen = true` (or `--fullscreen`) really starts fullscreen.
-    let mut fullscreen = false;
+    let mut window_mode = display::WindowMode::default();
 
     loop {
         if is_quit_requested() || app.quit_requested() {
@@ -121,13 +121,12 @@ async fn run(command: Command) {
         // refused shader raises is shown after the borrow has ended.
         let crt = tendyemu::crt::options(&app);
         let mut crt_refused_now = false;
-        if options.fullscreen != fullscreen {
-            set_fullscreen(options.fullscreen);
-            fullscreen = options.fullscreen;
-            // The display mode owns the size while fullscreen is on; on the way out the picture
-            // sizes the window again, as the NES front end does.
-            if !fullscreen {
-                follower = Follower::new();
+        // The display mode owns the size while fullscreen is on. On the way out the window gets
+        // back the size it had; if the picture changed meanwhile, `follower` sizes it instead.
+        if let Some((full, before)) = window_mode.change(options.fullscreen, (win_w, win_h)) {
+            set_fullscreen(full);
+            if let Some((w, h)) = before {
+                request_new_screen_size(w, h);
             }
         }
         clear_background(draw::BG);
@@ -234,7 +233,12 @@ async fn run(command: Command) {
             follower.follow(None, options);
             match app.refusal() {
                 Some(why) => draw::paint_error(why, win_w, win_h),
-                None => draw::paint_idle(win_w, win_h, "Open a ROM to start"),
+                None => draw::paint_idle(
+                    win_w,
+                    win_h,
+                    "Open a ROM to start",
+                    &draw::idle_recents(&app),
+                ),
             }
         }
 
@@ -276,6 +280,10 @@ async fn run(command: Command) {
             if let Some(machine) = app.machine_mut() {
                 machine.set_touch(point);
             }
+        }
+
+        if let Some(banner) = app.pause_banner() {
+            draw::paint_pause(&banner, win_w, win_h);
         }
 
         if options.bar {
@@ -337,18 +345,17 @@ fn aim_pixel(
 
 /// The drawer's navigation keys, the session keys, and opening the drawer itself.
 fn handle_keys(app: &mut App) {
+    // Alt+Enter is fullscreen on every screen, and that Enter means nothing else.
+    let alt = is_key_down(KeyCode::LeftAlt) || is_key_down(KeyCode::RightAlt);
+    let (pressed, down) = (is_key_pressed(KeyCode::Enter), is_key_down(KeyCode::Enter));
+    if app.fullscreen_chord(alt, pressed, down) {
+        return;
+    }
     if app.menu().is_open() {
-        // #274: the list box's real height tells the menu how far PageUp/PageDown move, when to
-        // scroll the cursor into view and how long the scrollbar thumb is.
-        let entries = app.menu().entries();
-        let frame_layout = menu::layout(
-            menu::drawer_width(screen_width()),
-            screen_height(),
-            &entries,
-            app.menu().first(),
-        );
-        let rows = frame_layout.slots.iter().filter(|slot| slot.item).count();
-        app.menu_mut().set_viewport(rows);
+        // #274: the list box's real height tells the menu how far PageUp/PageDown move and when
+        // to scroll the cursor into view.
+        app.menu_mut()
+            .fit(menu::drawer_width(screen_width()), screen_height());
         let mut consumed = false;
         for (code, name) in [
             (KeyCode::Up, "Up"),
@@ -447,21 +454,34 @@ fn handle_keys(app: &mut App) {
     }
 
     // #273: the idle window and the refusal screen draw an "Open ROM..." button; a left click on
-    // it asks for the ROM dialog, as Enter does on the refusal screen. Every other click there
-    // does nothing.
+    // it asks for the ROM dialog, as Enter does on both. The idle window's recent games are
+    // clickable too; every other click does nothing.
     if is_mouse_button_pressed(MouseButton::Left) {
         let (mx, my) = mouse_position();
         draw::screen_click(app, mx, my, screen_width(), screen_height());
+    }
+
+    // The keypad's Enter counts as Enter on the two screens with no game.
+    let enter = is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter);
+
+    // The start screen: Enter opens a game, as on the refusal screen. The frame ends there, so a
+    // refused file's screen does not take the same press and ask again, and a game just opened
+    // never gets it.
+    if app.refusal().is_none() && app.machine().is_none() && enter {
+        app.refusal_key("Enter");
+        app.set_held_buttons(Vec::new());
+        return;
     }
 
     // The refusal screen: Enter opens a ROM and Esc goes back to the idle window (#273, which
     // changed #118); F11 opens the drawer as it does everywhere else. Both keys live on
     // `App::refusal_key`, so they hold without a window.
     if app.refusal().is_some() && app.machine().is_none() {
-        for (code, name) in [(KeyCode::Enter, "Enter"), (KeyCode::Escape, "Escape")] {
-            if is_key_pressed(code) {
-                app.refusal_key(name);
-            }
+        if enter {
+            app.refusal_key("Enter");
+        }
+        if is_key_pressed(KeyCode::Escape) {
+            app.refusal_key("Escape");
         }
         if is_key_pressed(KeyCode::F11) {
             app.hotkey("F11");

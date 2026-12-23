@@ -29,14 +29,9 @@ use crate::{
 /// 29 or 30, which reads 58 or 60. The bar averages the last complete bucket with the one filling.
 const FPS_BUCKET_SECS: f64 = 0.5;
 
-/// How long the second press of `R` or `F5` counts for after its prompt (#276). It matches the
-/// notice window, and a confirm is tied to its prompt's notice: it acts only while that prompt is
-/// still the notice on the bar.
-const CONFIRM_SECS: f64 = status_bar::NOTICE_SECS;
-
 /// The one line a Super Game Boy with no sound image shows: the row that fixes it, and where.
 const SGB_SOUND_SETTING: &str =
-    "no SGB sound — set \"SGB sound ROM\" in Main menu > System > Game Boy";
+    "no SGB sound - set \"SGB sound ROM\" in Main menu > System > Game Boy";
 
 /// One key the window answers during play, for the drawer's Keyboard shortcuts page (#274).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,6 +60,12 @@ pub const HOTKEYS: &[Hotkey] = &[
         label: "F11",
         what: "Menu: open or close",
         reserved: true,
+    },
+    Hotkey {
+        key: "Alt+Enter",
+        label: "Alt+Enter",
+        what: "Fullscreen on or off",
+        reserved: false,
     },
     Hotkey {
         key: "P",
@@ -234,7 +235,7 @@ pub const HOTKEYS: &[Hotkey] = &[
 #[derive(Clone, Debug, PartialEq)]
 pub struct Notice {
     pub text: String,
-    /// An error notice does not time out: it stays until the next one replaces it.
+    /// An error notice stays up longer and gets the error chip.
     pub error: bool,
     /// When it went up, in the app's own clock.
     pub at: f64,
@@ -255,6 +256,8 @@ pub struct App {
     /// the rest), and the clock its prompt notice went up at. Same two-step shape as
     /// `keys_reset_asked`.
     confirm: Option<(&'static str, u8, f64)>,
+    /// The Enter of an Alt+Enter is still down, so it is not a game button.
+    chord_enter: bool,
     menu: Menu,
     pacer: FramePacer,
     recents: Vec<Recent>,
@@ -348,6 +351,7 @@ impl App {
             view_system: None,
             keys_reset_asked: false,
             confirm: None,
+            chord_enter: false,
             menu: Menu::new(),
             pacer: FramePacer::new(60.0),
             recents,
@@ -697,6 +701,18 @@ impl App {
 
     pub fn paused(&self) -> bool {
         self.paused
+    }
+
+    /// The line over the picture while the player has the game paused and nothing else is on
+    /// top: not under the drawer or the debugger, and not while the history bar is scrubbing.
+    pub fn pause_banner(&self) -> Option<String> {
+        let shown = self.paused
+            && self.machine.is_some()
+            && !self.menu.is_open()
+            && !self.debugger.is_open()
+            && self.scrub.is_none();
+        let key = HOTKEYS.iter().find(|hotkey| hotkey.key == "P")?.label;
+        shown.then(|| format!("Paused - press {key} to continue"))
     }
 
     pub fn set_paused(&mut self, paused: bool) {
@@ -1152,25 +1168,25 @@ impl App {
     }
 
     /// Arms the two-step confirm (#276) for the prompt just put in the bar: a second press of
-    /// `what` on `slot` inside [`CONFIRM_SECS`] acts only while that prompt is the notice on screen.
+    /// `what` on `slot` while that prompt is the notice on screen acts (#276).
     pub(crate) fn arm_confirm(&mut self, what: &'static str, slot: u8) {
         self.confirm = Some((what, slot, self.clock));
     }
 
     /// The two-step confirm (#276), the same shape as the Reset keys row and hardcore mode: the
     /// first press answers `false`, and the caller posts the prompt and calls [`Self::arm_confirm`].
-    /// A later press answers `true` only when the same thing is armed inside [`CONFIRM_SECS`] and
-    /// its prompt is still the notice on the bar; any other notice, or no notice, ends it.
+    /// A later press answers `true` only when the same thing is armed, its prompt is still the
+    /// notice on the bar and that notice's time is not up; any other notice, or none, ends it.
     pub(crate) fn second_press(&mut self, what: &'static str, slot: u8) -> bool {
         let armed = self.confirm.take();
         armed.is_some_and(|(armed, armed_slot, at)| {
             armed == what
                 && armed_slot == slot
-                && self.clock - at <= CONFIRM_SECS
-                && self
-                    .notice
-                    .as_ref()
-                    .is_some_and(|notice| !notice.error && notice.at == at)
+                && self.notice.as_ref().is_some_and(|notice| {
+                    !notice.error
+                        && notice.at == at
+                        && self.clock - at <= status_bar::notice_secs(&notice.text, false)
+                })
         })
     }
 
@@ -1258,8 +1274,20 @@ impl App {
             // #116: F10 mounts the next side of an FDS disk; quiet on a cartridge.
             "F10" => disk::swap(self),
             "F11" => self.toggle_drawer(),
+            "Alt+Enter" => display::toggle_fullscreen(self),
             _ => false,
         }
+    }
+
+    /// Alt+Enter is the window's fullscreen key, on every screen. `true` on the press that
+    /// toggles; until that Enter comes up it is not a game button.
+    pub fn fullscreen_chord(&mut self, alt: bool, pressed: bool, down: bool) -> bool {
+        let fired = alt && pressed;
+        self.chord_enter = fired || (self.chord_enter && down);
+        if fired {
+            self.hotkey("Alt+Enter");
+        }
+        fired
     }
 
     pub fn fast_forward(&self) -> bool {
@@ -1491,7 +1519,10 @@ impl App {
         &self.held
     }
 
-    pub fn set_held_buttons(&mut self, held: Vec<String>) {
+    pub fn set_held_buttons(&mut self, mut held: Vec<String>) {
+        if self.chord_enter {
+            held.retain(|name| name != "Enter");
+        }
         self.held = held;
     }
 
@@ -1810,7 +1841,7 @@ impl App {
         }
     }
 
-    /// Puts a notice in the bar. A plain one goes after [`status_bar::NOTICE_SECS`]; an error stays.
+    /// Puts a notice in the bar. It goes after [`status_bar::notice_secs`].
     pub fn show_notice(&mut self, text: impl Into<String>, error: bool) {
         // #276: an armed R/F5 confirm belongs to its own prompt; any notice posted after it ends it.
         self.confirm = None;
@@ -1848,12 +1879,12 @@ impl App {
         }
     }
 
-    /// The refusal screen's keys, when that is the screen on show: `Enter` opens a ROM and
-    /// `Escape` goes back to the idle window (#118, changed by #273: the drawer's Quit row is the
-    /// one quit control). `false` on every other screen, where both keys keep their ordinary
-    /// meanings.
+    /// The keys of the screen with no game: `Enter` opens a ROM on the start and refusal screens,
+    /// and `Escape` takes the refusal screen back to the start screen (#118, changed by #273: the
+    /// drawer's Quit row is the one quit control). `false` otherwise, where the keys keep their
+    /// ordinary meanings.
     pub fn refusal_key(&mut self, key: &str) -> bool {
-        if self.refusal.is_none() || self.machine.is_some() {
+        if self.machine.is_some() {
             return false;
         }
         match key {
@@ -1861,7 +1892,7 @@ impl App {
                 let _ = self.request(Request::OpenRom);
                 true
             }
-            "Escape" => {
+            "Escape" if self.refusal.is_some() => {
                 self.dismiss_refusal();
                 true
             }
@@ -2618,12 +2649,12 @@ impl App {
     /// Runs one tick of `dt` seconds: the emulated frames due, and the module hooks after each.
     /// Returns how many frames ran.
     pub fn tick(&mut self, dt: f64) -> u32 {
-        self.clock += dt;
-        if self
-            .notice
-            .as_ref()
-            .is_some_and(|notice| !notice.error && self.clock - notice.at > status_bar::NOTICE_SECS)
-        {
+        // One long frame (the file picker, a dragged window) counts as a quarter second here,
+        // so it cannot use up a message nobody has seen.
+        self.clock += dt.min(0.25);
+        if self.notice.as_ref().is_some_and(|notice| {
+            self.clock - notice.at > status_bar::notice_secs(&notice.text, notice.error)
+        }) {
             self.notice = None;
         }
         if self.menu.is_open() {
@@ -2816,15 +2847,24 @@ impl App {
         self.menu.set_recents(self.recents.clone());
     }
 
+    /// Opens a file the player chose. A file that cannot be read has no refusal screen, so the
+    /// reason goes to the bar.
+    fn open_chosen(&mut self, path: &Path) {
+        if let Err(why) = self.open(path) {
+            self.show_notice(why, true);
+        }
+    }
+
     /// Does what the drawer asked for. Returns whether anything happened, which keeps a click on a
     /// disabled row from looking like a command.
     pub fn request(&mut self, request: Request) -> bool {
         match request {
             Request::OpenRom => {
-                let dir = crate::file_pick::start_dir(self.rom.as_deref());
+                let last = self.recents.first().map(|recent| recent.path.as_path());
+                let dir = crate::file_pick::open_dir(self.rom.as_deref(), last);
                 match crate::file_pick::rom(&dir) {
                     Some(path) => {
-                        let _ = self.open(&path);
+                        self.open_chosen(&path);
                         true
                     }
                     None => false,
@@ -2837,7 +2877,7 @@ impl App {
                 };
                 // 01-addons §4.4: a disk change is a reset, so the picked image opens the way any
                 // disk does — the loader validates its size and names a mismatched IPL.
-                let _ = self.open(&path);
+                self.open_chosen(&path);
                 true
             }
             Request::InsertCardScan => {
@@ -2869,7 +2909,7 @@ impl App {
             }
             Request::OpenRecent(index) => match self.recents.get(index).cloned() {
                 Some(recent) => {
-                    let _ = self.open(&recent.path);
+                    self.open_chosen(&recent.path);
                     true
                 }
                 None => false,
@@ -3181,19 +3221,53 @@ mod tests {
         let _ = std::fs::remove_dir_all(scratch("huge-disc").root());
     }
 
+    /// Passes `seconds` as the window does, a frame at a time.
+    fn pass(app: &mut App, seconds: f64) {
+        for _ in 0..(seconds * 60.0).round() as u32 {
+            app.tick(1.0 / 60.0);
+        }
+    }
+
     #[test]
-    fn a_refusal_is_the_bar_s_notice_and_stays() {
+    fn a_refusal_is_the_bar_s_notice_and_goes_after_a_while() {
         let mut app = App::new(scratch("notice"));
         let why = app
             .open_bytes("junk.xyz", vec![0u8; 16], None)
             .expect_err("not a ROM");
         app.show_notice(why, true);
         assert!(app.bar().notice_error);
-        app.tick(10.0);
-        assert!(app.notice().is_some(), "an error notice does not time out");
+        pass(&mut app, 9.9);
+        assert!(app.notice().is_some(), "an error is up for ten seconds");
+        pass(&mut app, 0.2);
+        assert!(app.notice().is_none(), "then it goes too");
         app.show_notice("opened", false);
-        app.tick(status_bar::NOTICE_SECS + 0.1);
+        pass(&mut app, 2.2);
+        assert!(app.notice().is_some(), "a little over two seconds");
+        pass(&mut app, 0.2);
         assert!(app.notice().is_none(), "a plain notice does time out");
+    }
+
+    /// The first frame after the file picker is as long as the visit: a message raised there must
+    /// still be read.
+    #[test]
+    fn time_in_the_file_picker_does_not_eat_a_message() {
+        let mut app = App::new(scratch("picker-time"));
+        app.show_notice("refused", true);
+        app.tick(12.0);
+        assert!(app.notice().is_some(), "one long frame is not ten seconds");
+        pass(&mut app, 9.5);
+        assert!(app.notice().is_some(), "still up");
+        pass(&mut app, 0.5);
+        assert!(app.notice().is_none(), "ten seconds of frames clear it");
+    }
+
+    #[test]
+    fn a_long_prompt_can_still_be_confirmed_after_three_seconds() {
+        let mut app = App::new(scratch("confirm"));
+        app.show_notice("x".repeat(80), false);
+        app.arm_confirm("F5", 1);
+        pass(&mut app, 3.0);
+        assert!(app.second_press("F5", 1), "the prompt is still on the bar");
     }
 
     #[test]

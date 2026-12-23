@@ -9,6 +9,9 @@ use std::path::{Path, PathBuf};
 
 use tendy_core::SystemKind;
 use tendyemu::app::App;
+use tendyemu::display;
+use tendyemu::draw;
+use tendyemu::keys::Keymap;
 use tendyemu::menu::{self, Entry, ItemAct, Level, Request};
 use tendyemu::paths::Paths;
 use tendyemu::recents;
@@ -153,6 +156,131 @@ fn open_from_recent_row(app: &mut App, path: &Path) {
 }
 
 #[test]
+fn enter_opens_a_game_on_the_start_screen_and_a_recent_row_reopens_it() {
+    let scratch = Scratch::new("start-screen");
+    let mut app = App::new(scratch.paths());
+    assert!(
+        app.refusal_key("Enter"),
+        "Enter asks for a game on the start screen"
+    );
+    assert!(
+        !app.refusal_key("Escape"),
+        "Escape stays the menu key there"
+    );
+    let rom = scratch.rom("synthetic.gb", &gb_rom(false));
+    app.open(&rom).expect("the synthetic cartridge opens");
+
+    // The next run's start screen lists it, above the bar even in a small window.
+    let mut app = App::new(scratch.paths());
+    let recents = draw::idle_recents(&app);
+    assert_eq!(recents.len(), 1);
+    assert!(recents[0].1.ends_with("synthetic.gb"), "{}", recents[0].1);
+    let (x, y, w, h) = draw::recent_rect(2, 480.0, 400.0);
+    assert!(y + h <= 378.0, "the third row ends at {}", y + h);
+    assert!(x >= 0.0 && x + w <= 480.0);
+    let (x, y, w, h) = draw::recent_rect(0, 480.0, 400.0);
+    assert!(draw::screen_click(
+        &mut app,
+        x + w / 2.0,
+        y + h / 2.0,
+        480.0,
+        400.0
+    ));
+    assert!(app.machine().is_some(), "the click opened it");
+
+    // The keys the start screen names are the default layouts' own.
+    for system in [SystemKind::Gb, SystemKind::Nes, SystemKind::Snes] {
+        let keys = Keymap::builtin(system).keys;
+        assert_eq!(keys[..4], ["Up", "Down", "Left", "Right"]);
+        assert!(keys[4..6].contains(&"Z") && keys[4..6].contains(&"X"));
+        assert_eq!(keys[10], "Enter");
+    }
+}
+
+#[test]
+fn a_recent_game_whose_file_has_gone_says_so() {
+    let scratch = Scratch::new("recent-gone");
+    let rom = scratch.rom("synthetic.gb", &gb_rom(false));
+    App::new(scratch.paths())
+        .open(&rom)
+        .expect("the synthetic cartridge opens");
+
+    // The file goes while the app is up: its row is still on the start screen.
+    let mut app = App::new(scratch.paths());
+    fs::remove_file(&rom).expect("the scratch ROM is removed");
+    let (x, y, w, h) = draw::recent_rect(0, 480.0, 400.0);
+    assert!(draw::screen_click(
+        &mut app,
+        x + w / 2.0,
+        y + h / 2.0,
+        480.0,
+        400.0
+    ));
+    let notice = app.notice().expect("the click says why nothing opened");
+    assert!(notice.error);
+    assert!(notice.text.contains("synthetic.gb"), "{}", notice.text);
+}
+
+#[test]
+fn a_player_s_pause_puts_a_banner_over_the_picture() {
+    let scratch = Scratch::new("pause-banner");
+    let mut app = App::new(scratch.paths());
+    assert_eq!(app.pause_banner(), None, "no game, no banner");
+    let rom = scratch.rom("synthetic.gb", &gb_rom(false));
+    app.open(&rom).expect("the synthetic cartridge opens");
+    assert_eq!(app.pause_banner(), None, "running");
+
+    assert!(app.hotkey("P"));
+    assert_eq!(
+        app.pause_banner().as_deref(),
+        Some("Paused - press P to continue")
+    );
+    app.menu_mut().open();
+    assert_eq!(app.pause_banner(), None, "the drawer is on top");
+    app.menu_mut().close();
+    assert!(app.hotkey("P"));
+    assert_eq!(app.pause_banner(), None, "running again");
+}
+
+#[test]
+fn alt_enter_toggles_fullscreen_and_its_enter_stays_out_of_the_game() {
+    let scratch = Scratch::new("alt-enter");
+    let mut app = App::new(scratch.paths());
+    let full = |app: &App| display::options(app).fullscreen;
+    assert!(
+        !app.fullscreen_chord(false, true, true),
+        "Enter alone is not the chord"
+    );
+    assert!(!full(&app));
+    assert!(app.fullscreen_chord(true, true, true));
+    assert!(full(&app));
+    app.set_held_buttons(vec!["Enter".into(), "Z".into()]);
+    assert_eq!(app.held_buttons(), ["Z"]);
+    // Alt let go first: Enter is still the chord's until it comes up.
+    assert!(!app.fullscreen_chord(false, false, true));
+    app.set_held_buttons(vec!["Enter".into()]);
+    assert!(app.held_buttons().is_empty());
+    assert!(!app.fullscreen_chord(false, false, false));
+    app.set_held_buttons(vec!["Enter".into()]);
+    assert_eq!(app.held_buttons(), ["Enter"]);
+    assert!(app.fullscreen_chord(true, true, true));
+    assert!(!full(&app));
+}
+
+#[test]
+fn leaving_fullscreen_asks_for_the_size_the_window_had() {
+    let mut mode = display::WindowMode::default();
+    assert_eq!(mode.change(false, (640.0, 480.0)), None);
+    assert_eq!(mode.change(true, (640.0, 480.0)), Some((true, None)));
+    assert_eq!(mode.change(true, (1920.0, 1080.0)), None);
+    assert_eq!(
+        mode.change(false, (1920.0, 1080.0)),
+        Some((false, Some((640.0, 480.0))))
+    );
+    assert_eq!(mode.change(false, (640.0, 480.0)), None);
+}
+
+#[test]
 fn open_each_system_by_argument() {
     // `tendyemu <file>` is `App::open(path)` with argv[1]; the window loop adds nothing.
     let scratch = Scratch::new("argument");
@@ -273,7 +401,7 @@ fn recents_mix_systems_and_reopen_right_core() {
         "{labels:?}"
     );
     assert!(
-        labels.iter().any(|label| label.starts_with("Game Boy —")),
+        labels.iter().any(|label| label.starts_with("Game Boy -")),
         "{labels:?}"
     );
 }

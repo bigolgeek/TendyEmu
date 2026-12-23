@@ -191,7 +191,7 @@ fn conflict_notice(ext: &str, named: SystemKind, opened: SystemKind) -> String {
     // "an NES ROM"; the other names take "a".
     let article = if named == SystemKind::Nes { "an" } else { "a" };
     format!(
-        "file named .{ext} is {article} {} ROM — opened as {}",
+        "file named .{ext} is {article} {} ROM - opened as {}",
         named.display_name(),
         opened.display_name()
     )

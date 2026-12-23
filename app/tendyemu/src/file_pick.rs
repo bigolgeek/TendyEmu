@@ -7,21 +7,23 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// The ROM filter: every extension `tendy_detect` names, and the two archive formats.
-pub const ROM_FILTERS: [(&str, &[&str]); 3] = [
+/// The ROM filter: "All games" is every extension `tendy_detect` names plus the two archive
+/// formats, then the archives on their own, then everything.
+pub const ROM_FILTERS: [(&str, &[&str]); 4] = [
     (
-        "ROM image",
+        "All games",
         &[
             "gb", "gbc", "sgb", "gba", "agb", "nes", "unf", "unif", "fds", "qd", "nsf", "sfc",
             "smc", "swc", "fig", "z64", "v64", "n64", "rom", "vb", "vboy", "gnw", "min", "nds",
             "srl", "iso", "gcm", "rvz", "ndd", "d64",
             // Refused by name with their own line (`00-foundation.md` §6.1): the picker still
             // offers them, so the conversion or DSiWare hint is reachable.
-            "minc", "app", "wia", "ciso", "gcz",
+            "minc", "app", "wia", "ciso", "gcz", "zip", "7z",
         ],
     ),
     ("Zip archive", &["zip"]),
     ("7z archive", &["7z"]),
+    ("All files", &["*"]),
 ];
 
 /// The boot ROM filter: one 256-byte file.
@@ -146,6 +148,11 @@ pub fn start_dir(rom: Option<&Path>) -> PathBuf {
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_default())
 }
 
+/// Where "open a game" starts: beside the running game, else beside the last one opened.
+pub fn open_dir(rom: Option<&Path>, last: Option<&Path>) -> PathBuf {
+    start_dir(rom.or(last))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -171,6 +178,30 @@ mod tests {
         }
         assert_eq!(ROM_FILTERS[1].1, &["zip"]);
         assert_eq!(ROM_FILTERS[2].1, &["7z"]);
+    }
+
+    #[test]
+    fn the_first_filter_is_all_games_with_archives_and_the_last_is_all_files() {
+        let names: Vec<&str> = ROM_FILTERS.iter().map(|(name, _)| *name).collect();
+        assert_eq!(
+            names,
+            ["All games", "Zip archive", "7z archive", "All files"]
+        );
+        assert!(ROM_FILTERS[0].1.contains(&"zip") && ROM_FILTERS[0].1.contains(&"7z"));
+        assert_eq!(ROM_FILTERS[3].1, &["*"]);
+    }
+
+    #[test]
+    fn opening_starts_beside_the_running_game_else_the_last_one() {
+        let running = std::env::temp_dir();
+        let last = std::env::current_dir().expect("a working directory");
+        let (a, b) = (running.join("a.gb"), last.join("b.gb"));
+        assert_eq!(open_dir(Some(&a), Some(&b)), running);
+        assert_eq!(open_dir(None, Some(&b)), last);
+        assert_eq!(open_dir(None, None), last);
+        // A last game whose folder is gone falls back too.
+        let gone = running.join("tendyemu-no-such-folder").join("c.gb");
+        assert_eq!(open_dir(None, Some(&gone)), last);
     }
 
     #[test]

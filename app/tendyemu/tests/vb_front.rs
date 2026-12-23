@@ -84,7 +84,7 @@ fn open_from_recent_row(app: &mut App, path: &Path) {
         unreachable!("just matched Entry::Item");
     };
     assert!(
-        item.row.label.starts_with("Virtual Boy — "),
+        item.row.label.starts_with("Virtual Boy - "),
         "drawer recent row names the Virtual Boy: {:?}",
         item.row.label
     );

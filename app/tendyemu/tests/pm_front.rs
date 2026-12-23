@@ -95,7 +95,7 @@ fn open_from_recent_row(app: &mut App, path: &Path) {
         unreachable!("just matched Entry::Item");
     };
     assert!(
-        item.row.label.starts_with("Pokemon Mini — "),
+        item.row.label.starts_with("Pokemon Mini - "),
         "drawer recent row names Pokemon Mini: {:?}",
         item.row.label
     );

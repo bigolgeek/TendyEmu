@@ -8,8 +8,15 @@ use tendy_core::SystemKind;
 
 /// The bar's height, taken off the bottom of the window.
 pub const BAR_H: f32 = 24.0;
-/// How long a plain notice stays up.
-pub const NOTICE_SECS: f64 = 2.0;
+/// How long a notice stays up: a plain one for two seconds plus reading time, six at most; an
+/// error for ten.
+pub fn notice_secs(text: &str, error: bool) -> f64 {
+    if error {
+        10.0
+    } else {
+        (2.0 + 0.05 * text.chars().count() as f64).min(6.0)
+    }
+}
 /// The bar's left and right padding.
 pub const PAD: f32 = 8.0;
 /// The separator between two words.
@@ -437,6 +444,14 @@ mod tests {
         assert!(words.iter().any(|word| word.text == "59.7 fps"));
         assert!(words.iter().any(|word| word.text == "1x"));
         assert!(words.iter().any(|word| word.text == "Super NES"));
+    }
+
+    #[test]
+    fn a_longer_notice_stays_longer_up_to_six_seconds() {
+        assert_eq!(notice_secs("", false), 2.0);
+        assert_eq!(notice_secs(&"x".repeat(40), false), 4.0);
+        assert_eq!(notice_secs(&"x".repeat(500), false), 6.0);
+        assert_eq!(notice_secs("x", true), 10.0);
     }
 
     #[test]

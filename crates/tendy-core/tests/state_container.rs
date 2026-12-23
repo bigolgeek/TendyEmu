@@ -283,7 +283,7 @@ fn older_state_names_both_versions_and_the_last_release_that_read_it() {
     assert_eq!(
         text,
         "this save state is an older version: it holds Game Boy Advance layout 12, this build \
-         reads 13, and TendyEmu 0.1.0 was the last release to read it — save a new state"
+         reads 13, and TendyEmu 0.1.0 was the last release to read it - save a new state"
     );
 
     let unrecorded = CoreStateError::BadVersion {

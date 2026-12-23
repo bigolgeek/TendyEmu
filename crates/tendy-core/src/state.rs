@@ -230,10 +230,10 @@ impl CoreStateError {
     pub fn refusal_message(self) -> String {
         match self {
             CoreStateError::Truncated => {
-                "the save state is cut short and can't be loaded — save a new state".to_owned()
+                "the save state is cut short and can't be loaded - save a new state".to_owned()
             }
             CoreStateError::BadMagic => {
-                "this isn't a valid save state for this system — check the file or save a new state"
+                "this isn't a valid save state for this system - check the file or save a new state"
                     .to_owned()
             }
             CoreStateError::BadVersion {
@@ -245,43 +245,43 @@ impl CoreStateError {
                     Some(release) => format!(
                         "this save state is an older version: it holds {} layout {found}, this \
                          build reads {expected}, and TendyEmu {release} was the last release to \
-                         read it — save a new state",
+                         read it - save a new state",
                         system.display_name()
                     ),
                     None => format!(
                         "this save state is an older version: it holds {} layout {found}, this \
                          build reads {expected}, and no TendyEmu release is recorded as reading \
-                         it — save a new state",
+                         it - save a new state",
                         system.display_name()
                     ),
                 },
                 std::cmp::Ordering::Greater => format!(
                     "this save state is a newer version: it holds {} layout {found}, this build \
-                     reads {expected} — update TendyEmu",
+                     reads {expected} - update TendyEmu",
                     system.display_name()
                 ),
                 std::cmp::Ordering::Equal => {
-                    "this save state version can't be loaded — save a new state".to_owned()
+                    "this save state version can't be loaded - save a new state".to_owned()
                 }
             },
             CoreStateError::BadChecksum => {
-                "the save state is damaged (checksum mismatch) — try another slot or save a new state"
+                "the save state is damaged (checksum mismatch) - try another slot or save a new state"
                     .to_owned()
             }
             CoreStateError::RomMismatch => {
-                "this save state is for a different game — open the matching ROM to load it"
+                "this save state is for a different game - open the matching ROM to load it"
                     .to_owned()
             }
             CoreStateError::LengthMismatch { .. } => {
-                "the save state size doesn't match this game — check that the ROM matches or save a new state"
+                "the save state size doesn't match this game - check that the ROM matches or save a new state"
                     .to_owned()
             }
             CoreStateError::BadValue => {
-                "the save state is damaged or for a different game — check the ROM or save a new state"
+                "the save state is damaged or for a different game - check the ROM or save a new state"
                     .to_owned()
             }
             CoreStateError::BiosMismatch => {
-                "this save state needs the GBA BIOS image it was taken with — set the same BIOS \
+                "this save state needs the GBA BIOS image it was taken with - set the same BIOS \
                  image or save a new state"
                     .to_owned()
             }

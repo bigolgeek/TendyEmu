@@ -59,7 +59,7 @@ const DSP_DATA: usize = 2_048;
 /// like `loader::FDS_BIOS_SETTING`, and the same sentence the core's missing-firmware line ends
 /// with (`tendy_snes::cart::refusal::FIRMWARE_HINT`).
 const FIRMWARE_SETTING: &str =
-    " — set \"Firmware\" for this game in Main menu > System > Super NES";
+    " - set \"Firmware\" for this game in Main menu > System > Super NES";
 
 /// One file the folder must hold: its name, its exact length, and the SHA-1 of its bytes as
 /// lower-case hex — `None` when the bytes are Nintendo's and no digest can be pinned, in which
@@ -450,7 +450,7 @@ mod tests {
         let why = load(&paths, "dsp2").expect_err("no dump is pinned");
         assert_eq!(
             why,
-            "refused: no pinned dump for dsp2 — set \"Firmware\" for this game in Main menu > \
+            "refused: no pinned dump for dsp2 - set \"Firmware\" for this game in Main menu > \
              System > Super NES"
         );
     }

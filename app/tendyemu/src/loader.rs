@@ -131,7 +131,7 @@ const PC10_BOARD_SETTING: &str = "set \"Arcade board\" in Main menu > System > N
 
 /// Opening the Sufami Turbo base cartridge as a game: it is the firmware its mini cartridges run
 /// under (`01-addons.md` §1.2, §1.7), so the line names the setting that takes it (#197).
-const SUFAMI_BASE_IS_FIRMWARE: &str = "refused: the Sufami Turbo base cartridge is firmware, not a game — \
+const SUFAMI_BASE_IS_FIRMWARE: &str = "refused: the Sufami Turbo base cartridge is firmware, not a game - \
      set it as \"Firmware\" for a mini cartridge in Main menu > System > Super NES";
 
 /// The one line every unknown-CRC Game & Watch refusal ends with: the row that names the model.
@@ -158,7 +158,7 @@ const DS_KEY1_SETTING: &str =
 
 /// The whole line a 64DD disk open without its IPL ROM ends with (`01-addons.md` §4.2), which is
 /// why it carries its own `refused:` rather than a setting suffix.
-const DD_IPL_SETTING: &str = "refused: 64DD disk needs the IPL ROM — set \"Firmware\" for this game in Main menu > System > Nintendo 64";
+const DD_IPL_SETTING: &str = "refused: 64DD disk needs the IPL ROM - set \"Firmware\" for this game in Main menu > System > Nintendo 64";
 
 /// The model a Game & Watch dump runs as (`03-game-and-watch.md` §3.1, §3.2, §7).
 ///
@@ -391,7 +391,7 @@ fn pc10_open(
     let Some(board) = board else {
         return Err(Refused {
             why: format!(
-                "refused: {name} is a PlayChoice-10 set; its dump has no board — {PC10_BOARD_SETTING}"
+                "refused: {name} is a PlayChoice-10 set; its dump has no board - {PC10_BOARD_SETTING}"
             ),
             pc10: Some((name.to_owned(), crc32)),
         });
@@ -950,7 +950,7 @@ fn gb_model(rom: &[u8], console: Console) -> (tendy_gb::GbModel, Option<String>)
 
 /// The one line a replaced console choice reports.
 fn fallback(choice: &str) -> String {
-    format!("this cartridge only runs on a Colour Game Boy — running as Colour, not {choice}")
+    format!("this cartridge only runs on a Colour Game Boy - running as Colour, not {choice}")
 }
 
 /// The boot page to run: the file the drawer names (read and checked here, so a bad file refuses
@@ -977,14 +977,14 @@ fn gb_boot_rom(
         BootRom::File(path) => {
             let bytes = std::fs::read(path).map_err(|why| {
                 refused(format!(
-                    "cannot read the boot ROM {}: {why} — {BOOT_ROM_SETTING}",
+                    "cannot read the boot ROM {}: {why} - {BOOT_ROM_SETTING}",
                     path.display()
                 ))
             })?;
             if bytes.len() != BOOT_ROM_SIZE && bytes.len() != CGB_BOOT_ROM_SIZE {
                 return Err(refused(format!(
                     "the boot ROM {} is {} bytes; a DMG boot ROM is {BOOT_ROM_SIZE} and a CGB \
-                     one is {CGB_BOOT_ROM_SIZE} — {BOOT_ROM_SETTING}",
+                     one is {CGB_BOOT_ROM_SIZE} - {BOOT_ROM_SETTING}",
                     path.display(),
                     bytes.len()
                 )));
@@ -1053,7 +1053,7 @@ fn nds(rom: Vec<u8>, sources: &Sources<'_>) -> Result<tendy_nds::Nds, String> {
     let read = |path: &Path, what: &str| {
         std::fs::read(path).map_err(|why| {
             refused(format!(
-                "cannot read the DSi {what} {}: {why} — {DSI_FILES_SETTING}",
+                "cannot read the DSi {what} {}: {why} - {DSI_FILES_SETTING}",
                 path.display()
             ))
         })
@@ -1065,7 +1065,7 @@ fn nds(rom: Vec<u8>, sources: &Sources<'_>) -> Result<tendy_nds::Nds, String> {
                 tendy_nds::dsi::FileError::Bios9i(_) => &bios9i,
             };
             refused(format!(
-                "{why} for {} — {DSI_FILES_SETTING}",
+                "{why} for {} - {DSI_FILES_SETTING}",
                 path.display()
             ))
         })?
@@ -1091,7 +1091,7 @@ fn ds_files(sources: &Sources<'_>) -> Result<tendy_nds::DsFiles, String> {
     let read = |path: &Path, what: &str, fix: &str| -> Result<Vec<u8>, String> {
         std::fs::read(path).map_err(|why| {
             refused(format!(
-                "cannot read the DS {what} {}: {why} — {fix}",
+                "cannot read the DS {what} {}: {why} - {fix}",
                 path.display()
             ))
         })
@@ -1123,15 +1123,15 @@ fn ds_size_error(path: &Path, why: tendy_nds::ds::FileError) -> String {
     use tendy_nds::ds::{BIOS7_LEN, BIOS9_LEN, BIOS9_PADDED_LEN, FIRMWARE_LEN, FileError};
     match why {
         FileError::Firmware(found) => format!(
-            "the DS firmware {} is {found} bytes; it must be {FIRMWARE_LEN} — {DS_FIRMWARE_SETTING}",
+            "the DS firmware {} is {found} bytes; it must be {FIRMWARE_LEN} - {DS_FIRMWARE_SETTING}",
             path.display()
         ),
         FileError::Bios7(found) => format!(
-            "the DS ARM7 BIOS {} is {found} bytes; it must be {BIOS7_LEN} — {DS_BIOS7_SETTING}",
+            "the DS ARM7 BIOS {} is {found} bytes; it must be {BIOS7_LEN} - {DS_BIOS7_SETTING}",
             path.display()
         ),
         FileError::Bios9(found) => format!(
-            "the DS ARM9 BIOS {} is {found} bytes; it must be {BIOS9_LEN} or {BIOS9_PADDED_LEN} — {DS_BIOS9_SETTING}",
+            "the DS ARM9 BIOS {} is {found} bytes; it must be {BIOS9_LEN} or {BIOS9_PADDED_LEN} - {DS_BIOS9_SETTING}",
             path.display()
         ),
     }
@@ -1147,7 +1147,7 @@ fn nds_encrypted(
 ) -> Result<tendy_nds::Nds, String> {
     let missing = || {
         refused(format!(
-            "{} — {DS_KEY1_SETTING}",
+            "{} - {DS_KEY1_SETTING}",
             tendy_nds::key1::ENCRYPTED_NEEDS_KEY
         ))
     };
@@ -1158,12 +1158,12 @@ fn nds_encrypted(
     let bytes = std::fs::read(&key_path).map_err(|_| missing())?;
     let key = tendy_nds::key1::Key1::from_bytes(&bytes).map_err(|why| {
         refused(format!(
-            "cannot use ds/{DS_KEY1_FILE}: {why} — {DS_KEY1_SETTING}"
+            "cannot use ds/{DS_KEY1_FILE}: {why} - {DS_KEY1_SETTING}"
         ))
     })?;
     tendy_nds::Nds::new_with_key1(rom, Some(&key)).map_err(|why| {
         refused(format!(
-            "cannot use ds/{DS_KEY1_FILE}: {why} — {DS_KEY1_SETTING}"
+            "cannot use ds/{DS_KEY1_FILE}: {why} - {DS_KEY1_SETTING}"
         ))
     })
 }
@@ -1176,13 +1176,13 @@ fn pm_bios(setting: Option<&Path>) -> Result<tendy_pm::bios::Bios, String> {
     };
     let bytes = std::fs::read(path).map_err(|why| {
         refused(format!(
-            "cannot read the Pokémon Mini BIOS {}: {why} — {PM_BIOS_SETTING}",
+            "cannot read the Pokémon Mini BIOS {}: {why} - {PM_BIOS_SETTING}",
             path.display()
         ))
     })?;
     tendy_pm::bios::Bios::from_bytes(&bytes).ok_or_else(|| {
         refused(format!(
-            "the Pokémon Mini BIOS {} is {} bytes; the console's BIOS is {} — {PM_BIOS_SETTING}",
+            "the Pokémon Mini BIOS {} is {} bytes; the console's BIOS is {} - {PM_BIOS_SETTING}",
             path.display(),
             bytes.len(),
             tendy_pm::bios::BIOS_LEN
@@ -1199,13 +1199,13 @@ fn gba_bios(setting: Option<&Path>) -> Result<Option<Vec<u8>>, String> {
     };
     let bytes = std::fs::read(path).map_err(|why| {
         refused(format!(
-            "cannot read the GBA BIOS {}: {why} — {GBA_BIOS_SETTING}",
+            "cannot read the GBA BIOS {}: {why} - {GBA_BIOS_SETTING}",
             path.display()
         ))
     })?;
     tendy_gba::bios::Image::new(&bytes).map_err(|why| {
         refused(format!(
-            "the GBA BIOS {} {why} — {GBA_BIOS_SETTING}",
+            "the GBA BIOS {} {why} - {GBA_BIOS_SETTING}",
             path.display()
         ))
     })?;
@@ -1228,7 +1228,7 @@ fn fds_bios(setting: Option<&Path>, rom: Option<&Path>) -> Result<Vec<u8>, Strin
             Ok(bytes) if bytes.len() >= needed => return Ok(bytes),
             Ok(bytes) => {
                 return Err(refused(format!(
-                    "the FDS BIOS {} is {} bytes, not {needed} — {FDS_BIOS_SETTING}",
+                    "the FDS BIOS {} is {} bytes, not {needed} - {FDS_BIOS_SETTING}",
                     path.display(),
                     bytes.len()
                 )));
@@ -1238,14 +1238,14 @@ fn fds_bios(setting: Option<&Path>, rom: Option<&Path>) -> Result<Vec<u8>, Strin
             Err(why) if named.is_none() && why.kind() == std::io::ErrorKind::NotFound => {}
             Err(why) => {
                 return Err(refused(format!(
-                    "cannot read the FDS BIOS {}: {why} — {FDS_BIOS_SETTING}",
+                    "cannot read the FDS BIOS {}: {why} - {FDS_BIOS_SETTING}",
                     path.display()
                 )));
             }
         }
     }
     Err(refused(format!(
-        "an FDS disk needs the FDS BIOS — {FDS_BIOS_SETTING}"
+        "an FDS disk needs the FDS BIOS - {FDS_BIOS_SETTING}"
     )))
 }
 

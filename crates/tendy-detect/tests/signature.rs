@@ -650,7 +650,7 @@ fn detects_a_ds_cartridge_and_refuses_its_three_cases() {
     let detected = detect("game.gb", &rom).unwrap();
     assert_eq!(
         detected.notice.as_deref(),
-        Some("file named .gb is a Game Boy ROM — opened as Nintendo DS")
+        Some("file named .gb is a Game Boy ROM - opened as Nintendo DS")
     );
 }
 

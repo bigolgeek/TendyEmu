@@ -392,7 +392,7 @@ impl fmt::Display for ScanError {
             ScanError::Unsupported => write!(f, "refused: this system has no card scanner"),
             ScanError::BadSize(bytes) => write!(
                 f,
-                "refused: card scan is {bytes} bytes — not a strip dump (1872, 2912, 1344 or 2112)"
+                "refused: card scan is {bytes} bytes - not a strip dump (1872, 2912, 1344 or 2112)"
             ),
         }
     }
@@ -450,7 +450,7 @@ impl fmt::Display for DiskError {
             DiskError::Unsupported => write!(f, "refused: this system has no disk drive"),
             DiskError::BadSize(bytes) => write!(
                 f,
-                "refused: 64DD image is 0x{bytes:X} bytes — not a disk (0x3DEC800 ndd, 0x435B0C0 MAME, or a .d64 master)"
+                "refused: 64DD image is 0x{bytes:X} bytes - not a disk (0x3DEC800 ndd, 0x435B0C0 MAME, or a .d64 master)"
             ),
         }
     }
