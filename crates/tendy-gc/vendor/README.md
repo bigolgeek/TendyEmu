@@ -246,6 +246,9 @@ Each change carries a `TendyEmu spike edit:` comment at the site.
     carry a `TendyEmu spike edit:` marker (#259).
 29. `crates/gecko/src/gekko/jit/engine.rs` (`GekkoJit::compiled_blocks`) — a read-only count of
     cached blocks, printed by the CPU bench. No behaviour change. Marked at the site (#259).
+30. `crates/gecko/src/gekko/jit/frontend.rs` and `frontend/floating_point.rs` — the two "not
+    implemented" panic messages say "not implemented in the recompiler". Wording only. Marked at
+    the sites (#259).
 
 ## Licence obligations
 
