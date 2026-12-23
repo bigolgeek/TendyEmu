@@ -2847,6 +2847,14 @@ impl App {
         self.menu.set_recents(self.recents.clone());
     }
 
+    /// Opens a file the player chose. A file that cannot be read has no refusal screen, so the
+    /// reason goes to the bar.
+    fn open_chosen(&mut self, path: &Path) {
+        if let Err(why) = self.open(path) {
+            self.show_notice(why, true);
+        }
+    }
+
     /// Does what the drawer asked for. Returns whether anything happened, which keeps a click on a
     /// disabled row from looking like a command.
     pub fn request(&mut self, request: Request) -> bool {
@@ -2856,7 +2864,7 @@ impl App {
                 let dir = crate::file_pick::open_dir(self.rom.as_deref(), last);
                 match crate::file_pick::rom(&dir) {
                     Some(path) => {
-                        let _ = self.open(&path);
+                        self.open_chosen(&path);
                         true
                     }
                     None => false,
@@ -2869,7 +2877,7 @@ impl App {
                 };
                 // 01-addons §4.4: a disk change is a reset, so the picked image opens the way any
                 // disk does — the loader validates its size and names a mismatched IPL.
-                let _ = self.open(&path);
+                self.open_chosen(&path);
                 true
             }
             Request::InsertCardScan => {
@@ -2901,7 +2909,7 @@ impl App {
             }
             Request::OpenRecent(index) => match self.recents.get(index).cloned() {
                 Some(recent) => {
-                    let _ = self.open(&recent.path);
+                    self.open_chosen(&recent.path);
                     true
                 }
                 None => false,

@@ -198,6 +198,30 @@ fn enter_opens_a_game_on_the_start_screen_and_a_recent_row_reopens_it() {
 }
 
 #[test]
+fn a_recent_game_whose_file_has_gone_says_so() {
+    let scratch = Scratch::new("recent-gone");
+    let rom = scratch.rom("synthetic.gb", &gb_rom(false));
+    App::new(scratch.paths())
+        .open(&rom)
+        .expect("the synthetic cartridge opens");
+
+    // The file goes while the app is up: its row is still on the start screen.
+    let mut app = App::new(scratch.paths());
+    fs::remove_file(&rom).expect("the scratch ROM is removed");
+    let (x, y, w, h) = draw::recent_rect(0, 480.0, 400.0);
+    assert!(draw::screen_click(
+        &mut app,
+        x + w / 2.0,
+        y + h / 2.0,
+        480.0,
+        400.0
+    ));
+    let notice = app.notice().expect("the click says why nothing opened");
+    assert!(notice.error);
+    assert!(notice.text.contains("synthetic.gb"), "{}", notice.text);
+}
+
+#[test]
 fn a_player_s_pause_puts_a_banner_over_the_picture() {
     let scratch = Scratch::new("pause-banner");
     let mut app = App::new(scratch.paths());
