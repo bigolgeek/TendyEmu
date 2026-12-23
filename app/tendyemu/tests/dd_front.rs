@@ -18,7 +18,7 @@ use tendyemu::paths::Paths;
 use tendyemu::{config, rewind, settings, states};
 
 /// The refusal of §4.2, word for word.
-const DD_IPL_LINE: &str = "refused: 64DD disk needs the IPL ROM - set \"Firmware\" for this game in Main menu > System > Nintendo 64";
+const DD_IPL_LINE: &str = "refused: 64DD disk needs the IPL ROM - set \"Console start-up file\" for this game in Main menu > System > Nintendo 64";
 
 /// `ASIC_STATUS`'s buffer-manager bits these tests read.
 const DATA_REQ: u16 = 0x4000;

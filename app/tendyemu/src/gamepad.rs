@@ -805,7 +805,7 @@ pub fn rows(app: &App) -> Vec<Row> {
             .iter()
             .find(|(_, bound)| *bound == core)
             .map(|(pad, _)| pad.display_name())
-            .unwrap_or("none");
+            .unwrap_or("None");
         rows.push(Row {
             label: crate::keys::ROW_LABELS[*index].to_string(),
             value: value.to_string(),

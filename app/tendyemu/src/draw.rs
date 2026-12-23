@@ -141,9 +141,15 @@ pub fn idle_button(win_w: f32, win_h: f32) -> (f32, f32, f32, f32) {
     open_button_at(win_w, win_h, win_h / 2.0 - 24.0)
 }
 
+/// The refusal screen's text, in the player's words and wrapped. The painter and the button under
+/// it both measure this, so they agree.
+fn error_lines(message: &str) -> Vec<String> {
+    menu::wrap_desc(&crate::app::plain_words(message), ERROR_LINE_CHARS)
+}
+
 /// Where the refusal screen paints its "Open ROM..." button: under the message and the hint (#273).
 pub fn refusal_button(win_w: f32, win_h: f32, message: &str) -> (f32, f32, f32, f32) {
-    let lines = menu::wrap_desc(message, ERROR_LINE_CHARS).len() as f32;
+    let lines = error_lines(message).len() as f32;
     let top = ((win_h - lines * ERROR_LINE_H) / 2.0).max(8.0);
     open_button_at(win_w, win_h, top + lines * ERROR_LINE_H + 44.0)
 }
@@ -338,11 +344,12 @@ pub fn paint_unlock(text: &str, win_w: f32, win_h: f32) {
 /// The status bar: the left-hand words, then the notice in the right-hand slot.
 pub fn paint_bar(state: &BarState, win_w: f32, win_h: f32) {
     let top = win_h - status_bar::BAR_H;
+    let notice = state.notice.as_deref().map(crate::app::plain_words);
     draw_rectangle(0.0, top, win_w, status_bar::BAR_H, PANEL);
     draw_line(0.0, top, win_w, top, 1.0, DIM);
 
     let size = 13.0;
-    let notice_w = state.notice.as_ref().map_or(0.0, |notice| {
+    let notice_w = notice.as_ref().map_or(0.0, |notice| {
         text_width(notice, size) + status_bar::WORD_GAP
     });
     let words = status_bar::status_words(state);
@@ -357,7 +364,7 @@ pub fn paint_bar(state: &BarState, win_w: f32, win_h: f32) {
     if dropped > 0 {
         draw_text(format!("+{dropped}"), x, baseline, size, DIM);
     }
-    if let Some(notice) = &state.notice {
+    if let Some(notice) = &notice {
         let width = text_width(notice, size);
         let x = (win_w - width - status_bar::PAD).max(0.0);
         draw_text(
@@ -427,6 +434,7 @@ pub fn paint_notice(state: &BarState, win_w: f32, win_h: f32) {
     let Some((notice, error)) = notice_overlay(state) else {
         return;
     };
+    let notice = &crate::app::plain_words(notice);
     let text_w = text_width(notice, NOTICE_SIZE);
     let (x, y, w, h) = notice_chip(text_w, win_w, win_h);
     draw_rectangle(x, y, w, h, PANEL);
@@ -721,7 +729,7 @@ pub fn scroll_thumb(layout: &Layout, entries: usize, first: usize) -> Option<(f3
 /// The refusal screen: the whole message, wrapped, the hint line and the "Open ROM..." button.
 pub fn paint_error(message: &str, win_w: f32, win_h: f32) {
     draw_rectangle(0.0, 0.0, win_w, win_h, BG);
-    let lines = menu::wrap_desc(message, ERROR_LINE_CHARS);
+    let lines = error_lines(message);
     let size = 16.0;
     let line_h = ERROR_LINE_H;
     let top = (win_h - lines.len() as f32 * line_h) / 2.0;

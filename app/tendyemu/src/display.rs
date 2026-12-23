@@ -984,10 +984,10 @@ pub fn rows(app: &App) -> Vec<Row> {
                     "Fill the screen; the picture keeps its shape.",
                 ),
                 DisplayRow::IntegerScale => (
-                    "Integer scale",
+                    "Sharp pixels (whole sizes only)",
                     on_off(options.integer_scale).to_string(),
                     RowKind::Toggle,
-                    "Whole-multiple pixels, letterboxed, instead of stretching.",
+                    "Integer scale: whole sizes only, so every pixel stays sharp.",
                 ),
                 DisplayRow::Aspect => (
                     "Aspect",
@@ -1000,22 +1000,22 @@ pub fn rows(app: &App) -> Vec<Row> {
                     "Square pixels, or the 4:3 shape of the set the NES was made for.",
                 ),
                 DisplayRow::CropTop => (
-                    "Crop top",
+                    "Hide top edge",
                     format!("{} px", options.crop_top),
                     RowKind::Choice,
-                    "Rows of overscan hidden at the top; the hidden rows still run.",
+                    "Crop: hides overscan rows at the top; the game still draws them.",
                 ),
                 DisplayRow::CropBottom => (
-                    "Crop bottom",
+                    "Hide bottom edge",
                     format!("{} px", options.crop_bottom),
                     RowKind::Choice,
-                    "Rows of overscan hidden at the bottom; the hidden rows still run.",
+                    "Crop: hides overscan rows at the bottom; the game still draws them.",
                 ),
                 DisplayRow::CropSide => (
-                    "Crop sides",
+                    "Hide side edges",
                     format!("{} px", options.crop_side),
                     RowKind::Choice,
-                    "Columns hidden at each side; the hidden columns still run.",
+                    "Crop: hides columns at each side; the game still draws them.",
                 ),
                 DisplayRow::Palette => {
                     if app.system() == Some(SystemKind::Gb) {
@@ -1053,10 +1053,10 @@ pub fn rows(app: &App) -> Vec<Row> {
                     "The LCD cell grid, its ghosting, or each pixel doubled.",
                 ),
                 DisplayRow::Vsync => (
-                    "Vsync",
+                    "Smooth motion (prevents tearing)",
                     on_off(options.vsync).to_string(),
                     RowKind::Toggle,
-                    "Wait for the display's retrace each frame (next start)",
+                    "Vsync: waits for the screen each frame to stop tearing (next start)",
                 ),
                 DisplayRow::Stereo => (
                     "Stereo",

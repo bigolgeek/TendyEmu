@@ -104,10 +104,10 @@ fn top_level_is_the_gb_apps_rows() {
     assert_eq!(
         labels,
         [
-            "Open ROM...",
+            "Open game...",
             "Keyboard",
             "Gamepad",
-            "Recent ROMs",
+            "Recent games",
             "This game",
             "Video",
             "Audio",

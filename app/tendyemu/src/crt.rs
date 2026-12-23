@@ -272,26 +272,26 @@ pub fn rows(app: &App) -> Vec<Row> {
             "How much brightness a covered mask column loses.",
         ));
         rows.push(label(
-            "Curvature",
+            "Curved screen",
             format!("{} %", params.curvature),
             RowKind::Choice,
-            "The glass's barrel warp, drawn by the shader.",
+            "Curvature: bends the picture like an old TV screen.",
         ));
         rows.push(label(
-            "Bloom",
+            "Glow",
             format!("{} %", params.bloom),
             RowKind::Choice,
-            "The phosphor's glow, drawn by the shader.",
+            "Bloom: bright parts glow, as on an old TV.",
         ));
     }
     if app.system() == Some(SystemKind::Nes) {
         // The composite NTSC simulation is the NES core's own: the other cores take the CRT
         // pass alone (docs/specs/snes/16-video-options.md §4).
         let mut row = label(
-            "NTSC",
+            "Old TV colour bleed",
             on_off(ntsc_filter(&config)).to_string(),
             RowKind::Toggle,
-            "Simulate composite video: colour bleed on moving edges",
+            "NTSC filter: colours bleed on moving edges, like composite video",
         );
         row = row.only_on(SystemKind::Nes);
         row = row.requiring(tendy_core::Capability::CrtNtsc);
@@ -309,7 +309,7 @@ pub fn ntsc_filter(config: &config::Config) -> bool {
 }
 
 fn on_off(on: bool) -> &'static str {
-    if on { "on" } else { "off" }
+    if on { "On" } else { "Off" }
 }
 
 /// A `Kind::Bool` key's file spelling: `config::parse` reads only `true`/`false` back.
@@ -319,9 +319,9 @@ fn bool_word(on: bool) -> &'static str {
 
 fn mask_label(mask: Mask) -> String {
     match mask {
-        Mask::None => "none".to_string(),
-        Mask::Aperture => "aperture".to_string(),
-        Mask::Slot => "slot".to_string(),
+        Mask::None => "None".to_string(),
+        Mask::Aperture => "Aperture".to_string(),
+        Mask::Slot => "Slot".to_string(),
     }
 }
 

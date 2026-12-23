@@ -657,7 +657,10 @@ impl Recorder {
             return Err("recording is off: set Record first".to_string());
         }
         if mode.wants_mp4() && !ffmpeg {
-            return Err("MP4 needs ffmpeg on PATH".to_string());
+            return Err(
+                "MP4 recording needs the free ffmpeg program. Choose another format, or install it"
+                    .to_string(),
+            );
         }
         std::fs::create_dir_all(dir)
             .map_err(|why| format!("cannot create {}: {why}", dir.display()))?;

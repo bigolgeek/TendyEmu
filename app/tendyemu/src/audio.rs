@@ -132,8 +132,8 @@ impl Sync {
     /// The drawer row's value text.
     pub fn label(self) -> &'static str {
         match self {
-            Sync::Audio => "Audio",
-            Sync::Video => "Video",
+            Sync::Audio => "Sound",
+            Sync::Video => "Screen",
         }
     }
 
@@ -159,7 +159,7 @@ pub fn remember_sync(app: &mut App, sync: Sync) -> bool {
     match config::write_value(app.paths(), SystemKind::Nes.key(), SYNC_KEY, sync.name()) {
         Ok(()) => true,
         Err(why) => {
-            app.show_notice(format!("sync setting not written: {why}"), true);
+            app.show_notice(format!("keep-time setting not written: {why}"), true);
             false
         }
     }

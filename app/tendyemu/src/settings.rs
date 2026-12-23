@@ -186,13 +186,13 @@ pub fn label(row: Row) -> &'static str {
         Row::Rewind => "Rewind",
         Row::Console => "Console",
         Row::GnwModel => "Model",
-        Row::BootRom => "Boot ROM",
-        Row::BootRomFile => "Boot ROM file",
+        Row::BootRom => "Console start-up file",
+        Row::BootRomFile => "Your start-up file",
         Row::SgbSoundRom => "SGB sound ROM",
-        Row::GbaBios => "GBA BIOS",
-        Row::PmBios => "BIOS",
-        Row::DdIpl => "Firmware",
-        Row::NesFdsBios => "FDS BIOS",
+        Row::GbaBios => "Console start-up file",
+        Row::PmBios => "Console start-up file",
+        Row::DdIpl => "Console start-up file",
+        Row::NesFdsBios => "Console start-up file",
         Row::NesRamInit => "Start-up RAM",
         Row::NesAlign => "Power-on alignment",
         Row::NesResetAlign => "Reset alignment",
@@ -201,7 +201,7 @@ pub fn label(row: Row) -> &'static str {
         Row::NesOverclock => "Overclock lines",
         Row::NesPc10Board => "Arcade board",
         Row::NesPc10Mirroring => "Arcade nametables",
-        Row::Firmware => "Firmware",
+        Row::Firmware => "Console start-up file",
         Row::GcBootMenu => "Boot menu",
         Row::GcCpu => "CPU",
         Row::DsFirmware => "DS firmware",
@@ -216,7 +216,7 @@ pub fn label(row: Row) -> &'static str {
         Row::NesPort(1) => "Port 1",
         Row::NesPort(_) => "Port 2",
         Row::NesExpansion => "Expansion",
-        Row::NesHistory => "Session history",
+        Row::NesHistory => "Replay history",
         Row::NesDip(_) => "DIP switch",
     }
 }
@@ -236,16 +236,16 @@ fn desc(row: Row) -> &'static str {
         Row::Rewind => "How much play can be stepped back",
         // #275 F14: rows that only reach the console on the next open say so on the row.
         Row::Console => {
-            "Which Game Boy the cartridge runs as: auto, DMG, CGB or SGB (on next open)"
+            "Which console to play as: Auto, Game Boy, Game Boy Color or Super Game Boy (on next open)"
         }
         Row::GnwModel => "The model an unlisted Game & Watch dump runs as (on next open)",
-        Row::BootRom => "Off, the boot page we ship, or a file you supply (on next open)",
+        Row::BootRom => "Boot ROM: off, the one we ship, or your own file (on next open)",
         Row::BootRomFile => "The boot ROM file the row above runs (on next open)",
         Row::SgbSoundRom => "The SGB cartridge image that carries the sound (on next open)",
-        Row::GbaBios => "A 16384-byte GBA BIOS file you supply (on next open)",
-        Row::PmBios => "The FreeBIOS we ship, or a 4096-byte dump you supply (on next open)",
-        Row::DdIpl => "The 4 MiB 64DD IPL ROM a disk boots from (on next open)",
-        Row::NesFdsBios => "An 8192-byte FDS BIOS file you supply (on next open)",
+        Row::GbaBios => "GBA BIOS: a 16384-byte file you supply (on next open)",
+        Row::PmBios => "BIOS: the FreeBIOS we ship, or your 4096-byte dump (on next open)",
+        Row::DdIpl => "IPL: the 4 MiB 64DD file a disk starts from (on next open)",
+        Row::NesFdsBios => "FDS BIOS: an 8192-byte file you supply, for disk games (on next open)",
         Row::NesRamInit => {
             "The 2 KiB work RAM at power-on: zero, all ones or the seed's fill (on next open)"
         }
@@ -258,9 +258,9 @@ fn desc(row: Row) -> &'static str {
         Row::NesPc10Mirroring => {
             "The nametable mirroring of a header-less PlayChoice-10 set (on next open)"
         }
-        Row::Firmware => "The coprocessor dump a chip cartridge runs (on next open)",
+        Row::Firmware => "Firmware: the extra chip file some cartridges need (on next open)",
         Row::GcBootMenu => {
-            "The IPL boot menu, from the ipl.bin in your GameCube folder (on next open)"
+            "The console's start-up menu (IPL), from ipl.bin in your GameCube folder (on next open)"
         }
         Row::GcCpu => "Interpreter is slower, and avoids recompiler crashes (on next open)",
         Row::DsFirmware => {
@@ -279,7 +279,7 @@ fn desc(row: Row) -> &'static str {
         Row::NesPort(1) => "The device in the first port",
         Row::NesPort(_) => "The device in the second port",
         Row::NesExpansion => "The device in the Famicom expansion port",
-        Row::NesHistory => "Record the session so H can scrub it",
+        Row::NesHistory => "Session history: go back through this session with H",
         Row::NesDip(_) => "One Vs. System cabinet DIP switch",
     }
 }
@@ -615,10 +615,10 @@ pub fn text(config: &Config, running: Option<SystemKind>, row: Row) -> String {
         },
         Row::Rewind => {
             if running.is_some_and(|system| !crate::rewind::policy(system).offered) {
-                "off".to_string()
+                "Off".to_string()
             } else {
                 match value.as_str() {
-                    "0" | "" => "off".to_string(),
+                    "0" | "" => "Off".to_string(),
                     seconds => format!("{seconds} s"),
                 }
             }
@@ -660,7 +660,7 @@ pub fn text(config: &Config, running: Option<SystemKind>, row: Row) -> String {
         },
         Row::Firmware => {
             if value.is_empty() {
-                "none".to_string()
+                "None".to_string()
             } else {
                 value
             }
@@ -812,8 +812,12 @@ fn announced(row: Row) -> Option<&'static str> {
             Some("arcade settings apply when the set is opened again")
         }
         Row::GnwModel => Some("the model applies when the dump is opened again"),
-        Row::PmBios => Some("the BIOS applies when a game is opened again"),
-        Row::DdIpl => Some("the IPL applies when a disk is opened again"),
+        Row::PmBios => Some("the start-up file applies when a game is opened again"),
+        Row::DdIpl => Some("the start-up file applies when a disk is opened again"),
+        Row::Console => Some("the console choice applies when a game is opened again"),
+        Row::BootRom | Row::BootRomFile | Row::GbaBios | Row::NesFdsBios | Row::Firmware => {
+            Some("the start-up file applies when a game is opened again")
+        }
         Row::GcBootMenu => Some("the boot menu applies when a disc is opened again"),
         Row::GcCpu => Some("the CPU choice applies when a disc is opened again"),
         _ if is_ds_file(row) => Some("the DS files apply when the game is opened again"),
@@ -963,7 +967,7 @@ fn on_row_in(app: &mut App, index: usize, act: RowAct, advanced: Option<bool>) -
         && app.logs.running(crate::nes_log::Log::Profile)
     {
         app.show_notice(
-            "the cycle profiler is on; stop it to turn session history on",
+            "the cycle profiler is on; stop it to turn replay history on",
             true,
         );
         return false;

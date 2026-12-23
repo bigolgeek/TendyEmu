@@ -71,7 +71,7 @@ impl Level {
     pub fn title(self) -> &'static str {
         match self {
             Level::Top => "Main menu",
-            Level::RecentRoms => "Recent ROMs",
+            Level::RecentRoms => "Recent games",
             Level::ThisGame => "This game",
             Level::Video => "Video",
             Level::Audio => "Audio",
@@ -521,8 +521,8 @@ fn own_rows(app: &App, level: Level) -> Vec<Row> {
     match level {
         Level::Top => {
             let mut rows = vec![Row::action(
-                "Open ROM...",
-                "Open a ROM or an archive",
+                "Open game...",
+                "Open a game file or an archive",
                 "Enter",
                 Request::OpenRom,
             )];
@@ -552,8 +552,8 @@ fn own_rows(app: &App, level: Level) -> Vec<Row> {
             );
             let recent = app.recents().len();
             rows.push(Row::action(
-                "Recent ROMs",
-                "The last ten ROMs opened",
+                "Recent games",
+                "The last ten games opened",
                 "Enter",
                 Request::Enter(Level::RecentRoms),
             ));
@@ -561,9 +561,17 @@ fn own_rows(app: &App, level: Level) -> Vec<Row> {
             // #98: the Link rows live on the This game page, offered only while a Game Boy session
             // runs — the one core whose `link` module has a cable.
             let section_row = |section: Section| {
+                let help = match section {
+                    Section::ThisGame => "Settings and tools for the game that is open",
+                    Section::Video => "Picture size, sharpness and old-TV effects",
+                    Section::Audio => "Volume, mute and sound options",
+                    Section::Input => "Keys and gamepad buttons",
+                    Section::System => "Console options, speed and rewind",
+                    Section::Setup => "Folders, the settings file and logs",
+                };
                 let mut row = Row::action(
                     section.name(),
-                    "Settings for this game and the app",
+                    help,
                     "Enter",
                     Request::Enter(section.level()),
                 );
@@ -598,12 +606,7 @@ fn own_rows(app: &App, level: Level) -> Vec<Row> {
             );
             hardcore.value = if app.hardcore() { "On" } else { "Off" }.to_string();
             rows.push(hardcore);
-            rows.push(Row::action(
-                "Quit",
-                "Write the battery and close",
-                "",
-                Request::Quit,
-            ));
+            rows.push(Row::action("Quit", "Save and quit", "", Request::Quit));
             rows
         }
         Level::RecentRoms => {
@@ -1199,9 +1202,9 @@ impl Menu {
         if !out.iter().any(|entry| matches!(entry, Entry::Item(_))) {
             out.push(Entry::Item(Item {
                 row: Row::info(
-                    "No settings here yet",
+                    "Nothing to change for this system",
                     "",
-                    "This section is filled in by a later update",
+                    "This page has no options for this console",
                 ),
                 act: ItemAct::Own(Request::Enter(Level::Top)),
                 enabled: false,
@@ -1821,7 +1824,7 @@ mod tests {
         menu.open();
         assert!(menu.is_open());
         let item = menu.item().expect("the cursor starts on a row");
-        assert_eq!(item.row.label, "Open ROM...");
+        assert_eq!(item.row.label, "Open game...");
         assert!(!esc(&mut menu));
         assert!(!menu.is_open());
     }
