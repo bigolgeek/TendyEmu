@@ -31,8 +31,8 @@ use crate::paths::Paths;
 /// axis and uses `>=`, so the threshold itself already counts: the D-pad is a digital switch.
 pub const DEADZONE: f32 = 0.35;
 
-/// The buttons the pad reports: the XInput set. `Guide` is here so a name round-trip can refuse
-/// it; nothing binds it.
+/// The buttons the pad reports: the XInput set. `Guide` opens the menu and no shipped binding
+/// uses it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum GamepadButton {
@@ -141,7 +141,7 @@ pub struct GamepadState {
 
 /// XInput `wButtons` bit -> the button it means. The stick clicks (`0x0040`, `0x0080`) are left
 /// out: no core has such a button and nothing binds them.
-const XINPUT_BUTTONS: [(u16, GamepadButton); 12] = [
+const XINPUT_BUTTONS: [(u16, GamepadButton); 13] = [
     (0x0001, GamepadButton::DpadUp),
     (0x0002, GamepadButton::DpadDown),
     (0x0004, GamepadButton::DpadLeft),
@@ -150,6 +150,8 @@ const XINPUT_BUTTONS: [(u16, GamepadButton); 12] = [
     (0x0020, GamepadButton::Back),
     (0x0100, GamepadButton::LeftShoulder),
     (0x0200, GamepadButton::RightShoulder),
+    // Windows' `XInputGetState` never reports it; the Linux joystick path does.
+    (0x0400, GamepadButton::Guide),
     (0x1000, GamepadButton::A),
     (0x2000, GamepadButton::B),
     (0x4000, GamepadButton::X),
@@ -379,7 +381,7 @@ fn save_bindings(paths: &Paths, system: SystemKind, table: &[Binding]) -> Result
 static SEEN: AtomicBool = AtomicBool::new(false);
 
 /// Notes whether any of `pads` answered, so the Input page can say a pad was seen (#276).
-pub(crate) fn note_seen(pads: &[Option<GamepadState>; 4]) {
+pub(crate) fn note_seen(pads: &[Option<GamepadState>]) {
     if pads.iter().any(Option::is_some) {
         SEEN.store(true, Ordering::Relaxed);
     }
@@ -395,9 +397,17 @@ pub fn status_word() -> &'static str {
     if seen() { "detected" } else { "none seen" }
 }
 
-/// Player one's last sampled state while the drawer has the window (#276), so a pad button
-/// already held when a rebind row armed is not the press the row waits for.
-static LAST_PAD: Mutex<Option<GamepadState>> = Mutex::new(None);
+/// What the pad path remembers from frame to frame; the app holds one.
+#[derive(Debug, Default)]
+pub(crate) struct PadMemory {
+    /// Player one's buttons on the last frame: a button already down is not a fresh press.
+    last: GamepadState,
+    /// When a held menu direction next repeats, on the app's clock.
+    repeat_at: f64,
+    /// Buttons pressed at the menu or a screen with no game: the game sees each only after it
+    /// has been let go.
+    swallow: u16,
+}
 
 /// The pad bits a gamepad contributes without left-stick-to-D-pad synthesis (used when the core
 /// consumes the stick as an analog axis via [`Capability::AnalogStick`]).
@@ -678,84 +688,130 @@ fn drive_rumble(app: &App, running: bool) {
     }
 }
 
-/// Runs every frame: while a game is running and the window loop is up, polls the pad(s) and
-/// hands the machine the keyboard's pad merged with the gamepad buttons (and analog stick when the
-/// core declares [`Capability::AnalogStick`]).
+/// What a pad press asks of the window, outside the game.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PadAct {
+    /// Start and Back together, or Guide: open or close the menu.
+    Menu,
+    /// A menu key, by the name [`crate::menu::key`] takes from the keyboard.
+    Key(&'static str),
+}
+
+/// What the pad asks for this frame, from player one's buttons now and on the last frame. `time`
+/// is the app's clock and `repeat_at` the moment a held direction next repeats.
+pub fn menu_acts(
+    now: &GamepadState,
+    before: &GamepadState,
+    _time: f64,
+    _repeat_at: &mut f64,
+) -> Vec<PadAct> {
+    let fresh = |button| now.is_down(button) && !before.is_down(button);
+    let chord =
+        |pad: &GamepadState| pad.is_down(GamepadButton::Start) && pad.is_down(GamepadButton::Back);
+    if (chord(now) && !chord(before)) || fresh(GamepadButton::Guide) {
+        return vec![PadAct::Menu];
+    }
+    Vec::new()
+}
+
+/// Runs every frame: while the window loop is up, polls the pad(s) and hands them to [`frame`].
 pub fn on_frame(app: &mut App) {
     // Headless runs and unit tests never touch a device; the same flag says the window loop —
     // which is also what opens the file dialogs — is running.
     if !crate::file_pick::is_interactive() {
         return;
     }
-    // Paused, or the drawer open: nothing should reach a paused machine, a pad button held while
-    // the drawer closes must not press the game, and the motors stop with the input.
+    // #96: the row is the switch. Off, the keyboard still plays; the pad is not read at all.
+    if !enabled(app) {
+        frame(app, &[]);
+    } else if !app.held() && app.capabilities().has(Capability::FourPlayers) {
+        frame(app, &poll_all());
+    } else {
+        frame(app, &[poll_slot(0)]);
+    }
+}
+
+/// Everything [`on_frame`] does with this frame's reads, so it runs without a device. `pads` holds
+/// the slots that were polled, player one's first, and is empty while the switch is off. The
+/// machine gets the keyboard's pad merged with the gamepad buttons (and analog stick when the core
+/// declares [`Capability::AnalogStick`]).
+pub fn frame(app: &mut App, pads: &[Option<GamepadState>]) {
+    note_seen(pads);
+    drawer_input(app, pads.first().copied().flatten().unwrap_or_default());
+    // Paused, or the drawer open: nothing reaches a paused machine, and the motors stop with the
+    // input.
     if app.held() {
-        sample_pad(app);
         drive_rumble(app, false);
         return;
     }
-    let caps = app.capabilities();
     let bindings = bindings(app);
     // The motors follow the game whether or not the pad's buttons are read: the `gamepad` switch
     // is an input one.
     drive_rumble(app, true);
-    // #96: the row is the switch. Off, the keyboard still plays; the pad is not read at all.
-    if !enabled(app) {
-        let keyboard = crate::keys::current_pad(app).unwrap_or(Buttons::NONE);
-        let keyboard2 = crate::keys::current_pad2(app).unwrap_or(Buttons::NONE);
-        let mut pad = Buttons::NONE;
-        if let Some(machine) = app.machine_mut() {
-            pad = apply_input_with(machine, keyboard, keyboard2, &bindings, &[None; 4]);
-        }
-        app.set_live_pad(pad);
-        return;
+    let mut game = [None; 4];
+    for (slot, pad) in game.iter_mut().zip(pads) {
+        *slot = *pad;
     }
-    let pads = if caps.has(Capability::FourPlayers) {
-        poll_all()
-    } else {
-        [poll_slot(0), None, None, None]
-    };
-    note_seen(&pads);
+    if let Some(one) = &mut game[0] {
+        one.buttons &= !app.pad.swallow;
+    }
     let keyboard = crate::keys::current_pad(app).unwrap_or(Buttons::NONE);
     let keyboard2 = crate::keys::current_pad2(app).unwrap_or(Buttons::NONE);
     let mut pad = Buttons::NONE;
     if let Some(machine) = app.machine_mut() {
-        pad = apply_input_with(machine, keyboard, keyboard2, &bindings, &pads);
+        pad = apply_input_with(machine, keyboard, keyboard2, &bindings, &game);
     }
     app.set_live_pad(pad);
 }
 
-/// While the drawer has the window (#276): reads player one's pad once a frame on the drawer's
-/// own ticks, so the Input page can say a pad has been seen and a pad rebind row can take a
-/// press. Nothing reaches the paused machine. Off, the switch says no pad is read at all.
-fn sample_pad(app: &mut App) {
-    if !enabled(app) {
-        return;
+/// Player one's buttons as the window reads them, game or no game: Start and Back or Guide work
+/// the menu, and a pad rebind row that is waiting takes its press.
+fn drawer_input(app: &mut App, now: GamepadState) {
+    let before = std::mem::replace(&mut app.pad.last, now);
+    let outside = |app: &App| app.menu().is_open() || app.machine().is_none();
+    let was_outside = outside(app);
+    // The debugger panel owns the window while it is up.
+    if !app.debugger().is_open() {
+        let waiting = app.menu().capture();
+        match waiting.filter(|at| at.module == crate::menu::Module::Gamepad) {
+            Some(at) => take_button(app, at, &now, &before),
+            None => drive_menu(app, &now, &before),
+        }
     }
-    let state = poll_slot(0);
-    note_seen(&[state, None, None, None]);
-    let mut last = LAST_PAD.lock().unwrap_or_else(|poison| poison.into_inner());
-    let before = *last;
-    *last = state;
-    let Some(state) = state else {
-        return;
-    };
-    // A button that was already down on the previous sample is not a fresh press.
-    let Some(at) = app
-        .menu()
-        .capture()
-        .filter(|at| at.module == crate::menu::Module::Gamepad)
-    else {
-        return;
-    };
+    if was_outside || outside(app) {
+        app.pad.swallow = now.buttons;
+    } else {
+        app.pad.swallow &= now.buttons;
+    }
+}
+
+/// A pad rebind row is waiting (#276): the first fresh press is its button.
+fn take_button(app: &mut App, at: crate::menu::Ref, now: &GamepadState, before: &GamepadState) {
     let pressed = DEFAULT_BINDINGS
         .iter()
         .map(|(pad, _)| *pad)
-        .find(|pad| state.is_down(*pad) && !before.is_some_and(|before| before.is_down(*pad)));
-    drop(last);
+        .find(|pad| now.is_down(*pad) && !before.is_down(*pad));
     if let Some(pad) = pressed {
         crate::menu::disarm_capture(app.menu_mut());
-        on_row(app, at.index, RowAct::Key(pad.name().to_string()));
+        app.request(crate::menu::Request::Row(
+            at,
+            RowAct::Key(pad.name().to_string()),
+        ));
+    }
+}
+
+/// Puts what [`menu_acts`] asked for through the same menu the keyboard drives.
+fn drive_menu(app: &mut App, now: &GamepadState, before: &GamepadState) {
+    let time = app.clock();
+    for act in menu_acts(now, before, time, &mut app.pad.repeat_at) {
+        match act {
+            PadAct::Menu => app.menu_mut().toggle(),
+            PadAct::Key(name) if app.menu().is_open() => {
+                crate::menu::key(app.menu_mut(), name);
+            }
+            PadAct::Key(_) => continue,
+        }
+        app.refresh();
     }
 }
 
