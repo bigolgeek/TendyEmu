@@ -4130,3 +4130,23 @@ fn random_high_pressure_blocks_match_the_model() {
         check(&fixture.run(emit_random_pressure, state), "fastmem");
     }
 }
+
+/// Lane 0 of an integer scalar, held in a general register or a constant.
+fn emit_extract_scalar_lane(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    let x = b.get_state(s.r[0]);
+    let lane = b.extract_lane(x, 0);
+    b.set_state(s.f[0], lane);
+    let constant = b.iconst(Type::I32, 0x4000_0000);
+    let lane = b.extract_lane(constant, 0);
+    b.set_state(s.f[1], lane);
+    b.exit();
+}
+
+#[test]
+fn extract_lane_zero_of_an_integer_scalar_returns_its_bits() {
+    let mut h = Harness::new(&[(0x100, emit_extract_scalar_lane, true)]);
+    h.state.r[0] = 0x3F80_0000;
+    h.run(0x100);
+    assert_eq!(h.state.f[0].to_bits(), 0x3F80_0000, "register");
+    assert_eq!(h.state.f[1].to_bits(), 0x4000_0000, "constant");
+}

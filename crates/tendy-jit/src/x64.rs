@@ -1629,9 +1629,14 @@ impl<'a> Lower<'a> {
                         self.asm.sse_imm(Some(PFX_66), SSE_PSHUFD, XMM0, from, lane);
                         self.asm.movd_gpr_xmm(RAX, XMM0);
                     }
-                    _ => {
+                    Loc::Slot => {
                         let disp = self.slot_disp(*value) + 4 * *lane as i32;
                         self.asm.mov_r_mem(RAX, RBP, disp, 32);
+                    }
+                    // An integer scalar in a register or a constant: lane 0.
+                    _ => {
+                        self.load(RAX, *value);
+                        self.mask(RAX, Type::I32);
                     }
                 }
                 self.store(*dst, RAX);
