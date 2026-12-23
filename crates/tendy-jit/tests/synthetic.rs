@@ -5058,9 +5058,7 @@ fn run_spied(access: MemoryAccess, effects: Effects) -> State {
     };
     let memory = match access {
         MemoryAccess::Fastmem => DataMemory::Fastmem(Fastmem {
-            direct: unsafe {
-                Direct::from_raw_parts(fixture.window.base(), fixture.window.len())
-            },
+            direct: unsafe { Direct::from_raw_parts(fixture.window.base(), fixture.window.len()) },
             callbacks,
             page_table: Some(PageTable {
                 base: fixture.lut.as_ptr(),
@@ -5087,7 +5085,6 @@ fn guest_accesses_that_reach_a_callback_write_back_and_reload() {
         let state = run_spied(access, Effects::ALL);
         assert_eq!((state.notes, state.flag), (11, 21), "{access:?}");
         assert_eq!(state.r, [11, 21, 2036, 1035], "{access:?}");
-
     }
     // `Effects::NONE` on a call that always happens: the callbacks' view is
     // stale, and their writes are overwritten by the block's own. (A fast

@@ -188,7 +188,9 @@ fn sync(
         // The callee's effects, and whether the call is certain to happen.
         let call = match op {
             Op::GetState { slot, .. } | Op::SetState { slot, .. } => {
-                let found = live.iter().position(|(c, _)| c.slot.index() == slot.index());
+                let found = live
+                    .iter()
+                    .position(|(c, _)| c.slot.index() == slot.index());
                 if let Some(k) = found {
                     resident[index] = found;
                     if matches!(op, Op::SetState { .. }) {
