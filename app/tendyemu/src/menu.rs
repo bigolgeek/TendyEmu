@@ -30,8 +30,10 @@ pub const ROW_INSET: f32 = 26.0;
 pub const ROW_FILL_X: f32 = 4.0;
 /// The row fill stops this far short of the drawer's width.
 pub const ROW_FILL_INSET: f32 = 16.0;
-/// The left chevron's zone: a click in the first `CHEVRON_W` px of a choice row steps it back.
-pub const CHEVRON_W: f32 = 24.0;
+/// The "<" column: a click in it on a choice row steps the row back.
+pub const CHEVRON_W: f32 = 18.0;
+/// Where a row's label starts: past the column the "<" has to itself.
+pub const ITEM_X: f32 = ROW_FILL_X + CHEVRON_W;
 
 /// One page of the drawer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

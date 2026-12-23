@@ -186,16 +186,20 @@ fn a_click_on_a_choice_row_steps_it_forward_and_the_chevron_steps_it_back() {
     assert_eq!(menu.cursor(), row);
     assert_eq!(
         menu.take_request(),
-        Some(by_enter),
+        Some(by_enter.clone()),
         "a click does what Enter does"
     );
 
-    // The first 24 px of the row are the chevron: the same click steps it back.
+    // The "<" has its own column left of the label: the same click there steps it back.
     assert!(menu::click(&mut menu, row, menu::ROW_FILL_X + 1.0));
     assert_eq!(
         menu.take_request(),
         Some(menu::Request::Row(at, RowAct::Step(Direction::Left)))
     );
+
+    // The label itself is not the arrow.
+    assert!(menu::click(&mut menu, row, menu::ITEM_X + 1.0));
+    assert_eq!(menu.take_request(), Some(by_enter));
 }
 
 #[test]

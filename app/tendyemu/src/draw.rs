@@ -466,9 +466,9 @@ pub fn paint_drawer(title: &str, menu: &Menu, entries: &[Entry], layout: &Layout
                 } else {
                     text_width(&item.row.value, layout.size) + menu::ROW_INSET
                 };
-                let label_w = layout.dw - menu::ROW_X - menu::ROW_INSET - value_w - hotkey_w;
+                let label_w = layout.dw - menu::ITEM_X - menu::ROW_INSET - value_w - hotkey_w;
                 let label = fit_with_ellipsis(&item.row.label, label_w.max(10.0), layout.size);
-                draw_text(&label, menu::ROW_X, baseline, layout.size, colour);
+                draw_text(&label, menu::ITEM_X, baseline, layout.size, colour);
                 let value_limit = layout.dw - menu::ROW_INSET - hotkey_w;
                 let value_colour = if selected && item.enabled {
                     value_color(true)
@@ -478,7 +478,7 @@ pub fn paint_drawer(title: &str, menu: &Menu, entries: &[Entry], layout: &Layout
                 if !item.row.value.is_empty() {
                     let value = fit_with_ellipsis(
                         &item.row.value,
-                        ((layout.dw - menu::ROW_X - hotkey_w) / 2.0).max(10.0),
+                        ((layout.dw - menu::ITEM_X - hotkey_w) / 2.0).max(10.0),
                         layout.size,
                     );
                     let x = value_limit - text_width(&value, layout.size);
@@ -489,14 +489,14 @@ pub fn paint_drawer(title: &str, menu: &Menu, entries: &[Entry], layout: &Layout
                     draw_text(key, x, baseline, layout.size, value_colour);
                 }
                 if slot.arrows && selected {
-                    draw_text("<", menu::ROW_X + slot.h, baseline, layout.size, ACCENT);
+                    draw_text("<", menu::ROW_FILL_X + 5.0, baseline, layout.size, ACCENT);
                     let right = value_limit + 6.0;
                     draw_text(">", right, baseline, layout.size, ACCENT);
                 }
                 if let RowKind::Pick = item.row.kind {
                     draw_text(
                         "...",
-                        menu::ROW_X + label_w.max(10.0),
+                        menu::ITEM_X + label_w.max(10.0),
                         baseline,
                         layout.size,
                         DIM,
