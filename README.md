@@ -38,7 +38,7 @@ have. It runs on glibc 2.35 or newer (Ubuntu 22.04 and later).
 
 Start TendyEmu with no game and an empty window appears with an **Open ROM...** button:
 click it, or drop a file on the window, and the game opens. Press `Esc` for the menu at any
-time — `F11` opens the drawer too — and choose **Open ROM...** there. You can also name a
+time — `F11` opens the drawer too — and choose **Open game...** there. You can also name a
 game on the command line:
 
     tendyemu path/to/game.sfc
@@ -47,7 +47,7 @@ If a file is refused, the window says why: `Enter` or the **Open ROM...** button
 another file, and `Esc` goes back to the empty window. The drawer's **Quit** row is the one
 way to quit the app.
 
-The last ten games stay under **Recent ROMs**. If the settings or saves of the earlier
+The last ten games stay under **Recent games**. If the settings or saves of the earlier
 `gb-rust` or `snes-rust` apps are found, the Setup page offers to copy them once.
 
 The drawer has six settings pages: **This game** (pause, reset, save states, rewind, cheats,
@@ -89,11 +89,11 @@ A GameCube disc is opened directly, never from inside an archive. The older disc
 Add-ons ride on the console they plug into:
 
 - **Sufami Turbo** mini cartridges and **Satellaview** data packs are Super NES files; the base
-  cartridge and the BS-X BIOS are chosen with the **Firmware** setting, per game or for the
+  cartridge and the BS-X BIOS are chosen with the **Console start-up file** setting, per game or for the
   section.
 - **e-Reader** cards open as Game Boy Advance cartridges; with one running, **Insert card
   scan...** on the **Main menu** feeds it a card scan.
-- **64DD** disks open on the Nintendo 64 once the IPL ROM is set as the **Firmware** row
+- **64DD** disks open on the Nintendo 64 once the IPL ROM is set as the **Console start-up file** row
   under **System** (**Main menu > Insert disk...** puts a disk in the drive).
 
 ## Controls
@@ -172,7 +172,7 @@ Settings, saves, states and screenshots go in one folder per user:
 Inside it:
 
 - `config.toml` — the settings, written by the app.
-- `recents.txt` — the Recent ROMs list.
+- `recents.txt` — the Recent games list.
 - `ds/key1.bin` — your own NDS ARM7 BIOS KEY1 key table (`0x1048` bytes, from BIOS offset
   `0x30`). Encrypted DS cartridges boot in DS mode when this file is present: the loader reads
   the table and boots through the core path (`Nds::new_with_key1`), which decrypts the 2 KiB
@@ -214,7 +214,7 @@ The **Setup** page's **Folders** rows show these paths.
 
 - Super NES add-on chips: SA-1, Super FX, DSP-1/DSP-1B, CX4, S-DD1, SPC7110, ST010, OBC1 and
   MSU-1 run. DSP-n, CX4 and ST010 need your own firmware files in the `snes/firmware` folder
-  of the settings folder, chosen with the **Firmware** setting; without them the cartridge is
+  of the settings folder, chosen with the **Console start-up file** setting; without them the cartridge is
   refused in one line that says so. DSP-2, DSP-3 and DSP-4 run only with their own firmware,
   which has not been tested; ST011 is not built yet ([#174](../../issues/174)); one Super FX
   cartridge still shows a black screen.
