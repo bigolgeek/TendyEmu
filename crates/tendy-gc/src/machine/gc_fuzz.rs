@@ -2182,8 +2182,7 @@ fn calls_program(seed: u64) -> (Program, Vec<u32>) {
     load_const(&mut text, 9, 0x8800); // ICE | ICFI
     text.extend([mtspr(HID0, 9), ISYNC]);
 
-    for i in 0..FUNCTIONS {
-        let k = first_k[i];
+    for (i, k) in first_k.into_iter().enumerate() {
         let address = |text: &mut Vec<u32>, rd: u32, j: usize| load_const(text, rd, function(j));
         let code = match i {
             0 => vec![add(k), BLR],
@@ -2209,7 +2208,7 @@ fn calls_program(seed: u64) -> (Program, Vec<u32>) {
             }
             _ => vec![
                 mfspr(9, 8),
-                x_form(31, 0, 0, 9, 54, false), // dcbst
+                x_form(31, 0, 0, 9, 54, false),  // dcbst
                 x_form(31, 0, 0, 0, 598, false), // sync
                 icbi(0, 9),
                 ISYNC,

@@ -4409,7 +4409,11 @@ fn indirect_jump_is_unlinked_by_invalidation_and_clear() {
     h.run(0x2000);
     let calls = h.jit.frontend().write_calls.get();
     assert_eq!(h.jit.run_cached(0x1000, &mut h.state).expect("run"), None);
-    assert_eq!(h.jit.frontend().write_calls.get(), calls + 1, "filled again");
+    assert_eq!(
+        h.jit.frontend().write_calls.get(),
+        calls + 1,
+        "filled again"
+    );
     assert_eq!(h.state.r[2], 3);
 
     h.jit.clear().expect("clear");
