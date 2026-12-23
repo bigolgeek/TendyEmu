@@ -482,6 +482,8 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
     #[cfg(feature = "jit")]
     pub(crate) fn icbi_line(&mut self, ea: u32) {
         let phys = crate::mmio::virt_to_phys(ea);
+        // TendyEmu spike edit: `queue_icbi_for_range` no longer drops the cached line (#278).
+        self.mmio.instruction_cache.invalidate_line(phys);
         self.mmio.queue_icbi_for_range(
             phys & crate::mmio::CODE_LINE_MASK,
             crate::mmio::CODE_LINE_BYTES,
@@ -496,11 +498,14 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
             return;
         }
 
-        if self.mmio.is_code_chunk(phys) {
-            return;
-        }
-
         self.mmio.phys_slice_mut(phys, 32).fill(0);
+
+        // TendyEmu spike edit: `dcbz` over a compiled line is a write like any other; it used
+        // to be skipped, losing the data (#279).
+        #[cfg(feature = "jit")]
+        if self.mmio.is_code_chunk(phys) {
+            self.mmio.queue_icbi_for_range(phys, 32);
+        }
     }
 
     // Slow path for MMIO

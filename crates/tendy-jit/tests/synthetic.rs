@@ -3138,7 +3138,6 @@ fn fastmem_config_validation() {
                 pages: pages.as_mut_ptr(),
                 mem1_bytes: 0x1000,
                 mem2: None,
-                watch: None,
             }),
         }),
     )
@@ -3162,7 +3161,6 @@ fn fastmem_config_validation() {
                 pages: pages.as_mut_ptr(),
                 mem1_bytes: 0x1000,
                 mem2: None,
-                watch: None,
             }),
         }),
     )
@@ -3611,7 +3609,6 @@ fn fastmem_stores_track_dirty_generations_or_take_the_slow_path() {
                 pages: pages.as_mut_ptr(),
                 mem1_bytes: 0x4000,
                 mem2: Some((0x8000, 0x1000)),
-                watch: None,
             }),
         }),
     )
@@ -3629,51 +3626,6 @@ fn fastmem_stores_track_dirty_generations_or_take_the_slow_path() {
     let host = unsafe { std::slice::from_raw_parts(fixture.window.base(), 0xC004) };
     assert_eq!(&host[0x200..0x204], &0x1122_3344u32.to_le_bytes());
     assert_eq!(&host[0x8000..0x8004], &0x1122_3344u32.to_le_bytes());
-}
-
-#[test]
-fn fastmem_stores_to_a_watched_page_take_the_slow_path() {
-    let fixture = FastFixture::new(4, 0x10000);
-    let mut generation = 0u64;
-    let mut pages = [0u64; 4];
-    // Page 1 (0x1000..0x2000) is watched.
-    let watch = [0u8, 1, 0, 0];
-    let emit: EmitFn = |b: &mut FunctionBuilder, _s: &Slots, _h: &Hosts| {
-        let value = b.iconst(Type::I32, 0x1122_3344);
-        for address in [0x200u32, 0x1200, 0x2200] {
-            let at = b.iconst(Type::I32, address as u64);
-            b.store(4, at, value);
-        }
-        b.exit();
-    };
-    let mut jit = Jit::new(
-        make_frontend(&[(0x100, emit, true)]),
-        Config {
-            access: MemoryAccess::Fastmem,
-            ..Config::default()
-        },
-        DataMemory::Fastmem(Fastmem {
-            direct: unsafe { Direct::from_raw_parts(fixture.window.base(), fixture.window.len()) },
-            callbacks: fixture.callbacks,
-            page_table: Some(PageTable {
-                base: fixture.lut.as_ptr(),
-                shift: 14,
-            }),
-            dirty: Some(DirtyTracking {
-                generation: &mut generation,
-                pages: pages.as_mut_ptr(),
-                mem1_bytes: 0x4000,
-                mem2: None,
-                watch: Some(watch.as_ptr()),
-            }),
-        }),
-    )
-    .expect("fastmem jit");
-    let mut state = State::default();
-    jit.run(&CodeMem, 0x100, &mut state).expect("run");
-
-    assert_eq!((generation, pages), (2, [1, 0, 2, 0]));
-    assert_eq!((fixture.data.writes, fixture.data.last_write), (1, 0x1200));
 }
 
 // ---------------------------------------------------------------------------

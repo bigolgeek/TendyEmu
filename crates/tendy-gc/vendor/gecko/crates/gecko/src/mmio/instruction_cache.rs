@@ -11,11 +11,19 @@ pub(crate) struct InstructionCache {
     /// `Mmio::model_instruction_cache`; the data cache being present still turns it on too.
     modelled: bool,
     lines: RefCell<FxHashMap<u32, [u8; CODE_LINE_BYTES as usize]>>,
-    /// TendyEmu spike edit: how many of `lines` lie in each 4 KiB page, indexed as
-    /// `Mmio::memory_page_generations`. The recompiler's fast stores read it and take the
-    /// callback, which drops the line, for a page that holds one (#277). `Cell<u8>` has the
-    /// layout of `u8`, and a page has 128 lines.
-    page_lines: Box<[Cell<u8>]>,
+    /// TendyEmu spike edit: one byte per RAM line, nonzero while `lines` holds it, indexed by
+    /// `line_index`. Recompiled code reads it where it reaches a new line and fills only a
+    /// missing one (#278). `Cell<u8>` has the layout of `u8`.
+    present: Box<[Cell<u8>]>,
+}
+
+const LINES_PER_PAGE: usize = 4096 / CODE_LINE_BYTES as usize;
+
+/// The index of `phys`'s line in `InstructionCache::present`. The `WII` indexing covers both
+/// banks.
+pub(crate) fn line_index(phys: u32) -> Option<usize> {
+    let page = Mmio::<WII>::memory_dirty_page_index(phys)?;
+    Some(page * LINES_PER_PAGE + (phys as usize / CODE_LINE_BYTES as usize) % LINES_PER_PAGE)
 }
 
 impl InstructionCache {
@@ -24,44 +32,51 @@ impl InstructionCache {
             enabled: false,
             modelled: false,
             lines: Default::default(),
-            page_lines: vec![Cell::new(0); pages].into_boxed_slice(),
+            present: vec![Cell::new(0); pages * LINES_PER_PAGE].into_boxed_slice(),
         }
     }
 
-    /// The per-page line counts, at one address for the cache's lifetime.
+    /// The per-line flags, at one address for the cache's lifetime.
     #[cfg(feature = "jit")]
-    pub(crate) fn page_lines_ptr(&self) -> *const u8 {
-        self.page_lines.as_ptr().cast()
+    pub(crate) fn present_ptr(&self) -> *const u8 {
+        self.present.as_ptr().cast()
     }
 
-    /// The count for the page of `phys`. The `WII` indexing covers both banks; a GameCube's
-    /// shorter array answers `None` for MEM2.
-    fn page_count(&self, phys: u32) -> Option<&Cell<u8>> {
-        self.page_lines
-            .get(Mmio::<WII>::memory_dirty_page_index(phys)?)
+    /// The flag of `phys`'s line. A GameCube's shorter array answers `None` for MEM2.
+    fn flag(&self, phys: u32) -> Option<&Cell<u8>> {
+        self.present.get(line_index(phys)?)
     }
 
-    fn count_new_line(&self, base: u32) {
-        if let Some(count) = self.page_count(base) {
-            count.set(count.get() + 1);
+    fn set_flag(&self, base: u32, present: bool) {
+        if let Some(flag) = self.flag(base) {
+            flag.set(present.into());
         }
+    }
+
+    /// The cached word at `phys`, without filling its line: translation reads ahead of
+    /// execution, and must not cache what the CPU has not reached.
+    pub(crate) fn peek(&self, phys: u32) -> Option<u32> {
+        let base = phys & CODE_LINE_MASK;
+        let offset = (phys - base) as usize;
+        let lines = self.lines.borrow();
+        let word = lines.get(&base)?.get(offset..offset + 4)?;
+        Some(u32::from_be_bytes(word.try_into().unwrap()))
     }
 
     pub(crate) fn invalidate_all(&mut self) {
-        self.lines.get_mut().clear();
-        self.page_lines.iter().for_each(|count| count.set(0));
+        let lines = std::mem::take(self.lines.get_mut());
+        lines.keys().for_each(|&base| self.set_flag(base, false));
     }
 
     pub(crate) fn invalidate_line(&mut self, phys: u32) {
         let base = phys & CODE_LINE_MASK;
         if self.lines.get_mut().remove(&base).is_some() {
-            if let Some(count) = self.page_count(base) {
-                count.set(count.get() - 1);
-            }
+            self.set_flag(base, false);
         }
     }
 
-    /// TendyEmu spike edit: the cache is machine state. A store does not reach it, so a guest that
+    /// TendyEmu spike edit: the cache is machine state. A store or `dcbz` does not reach it, in
+    /// any build or CPU backend (only `icbi`, HID0 and a state load drop lines), so a guest that
     /// rewrites code it has run keeps running the old copy; a state without the lines lets a
     /// loaded machine fetch the new word instead and run different code (#262). Lines go in
     /// address order, so two machines holding the same lines write the same bytes.
@@ -88,9 +103,8 @@ impl InstructionCache {
             let addr = r.u32()? & CODE_LINE_MASK;
             let mut line = [0u8; CODE_LINE_BYTES as usize];
             r.bytes_into(&mut line)?;
-            if self.lines.get_mut().insert(addr, line).is_none() {
-                self.count_new_line(addr);
-            }
+            self.lines.get_mut().insert(addr, line);
+            self.set_flag(addr, true);
         }
         Ok(())
     }
@@ -109,17 +123,17 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
             let bytes = self.phys_slice(base, line.len());
             let n = bytes.len().min(line.len());
             line[..n].copy_from_slice(&bytes[..n]);
-            self.instruction_cache.count_new_line(base);
+            self.instruction_cache.set_flag(base, true);
             line
         });
 
         u32::from_be_bytes(line[offset..offset + 4].try_into().unwrap())
     }
 
-    /// The count the recompiler's fast stores read for the page of `phys`.
+    /// The flag recompiled code reads for the line of `phys`.
     #[cfg(test)]
-    fn cached_lines_on_page(&self, phys: u32) -> Option<u8> {
-        self.instruction_cache.page_count(phys).map(Cell::get)
+    fn line_is_cached(&self, phys: u32) -> bool {
+        self.instruction_cache.flag(phys).is_some_and(|f| f.get() != 0)
     }
 
     /// TendyEmu spike edit: the instruction cache, without the data cache model it was tied to
@@ -155,18 +169,20 @@ mod tests {
     use crate::GameCube;
     use crate::savestate::{StateReader, StateWriter};
 
-    /// #277: a count of zero lets a recompiled store skip the line's invalidation, so the counts
-    /// must follow the lines through fill, state load and invalidation.
+    /// #278: a set flag lets recompiled code skip the fill, so the flags must follow the lines
+    /// through fill, state load and invalidation.
     #[test]
-    fn page_counts_follow_the_cached_lines() {
+    fn line_flags_follow_the_cached_lines() {
         let mut emu = GameCube::new(0x8000_0000);
         emu.mmio.model_instruction_cache();
         emu.mmio.configure_instruction_cache(true, true);
         for phys in [0x1000, 0x1004, 0x1FE0, 0x2000] {
             emu.mmio.cached_instruction(phys);
         }
-        assert_eq!(emu.mmio.cached_lines_on_page(0x1000), Some(2));
-        assert_eq!(emu.mmio.cached_lines_on_page(0x2000), Some(1));
+        let flags = |emu: &GameCube| {
+            [0x1000, 0x1020, 0x1FE0, 0x2000, 0x3000].map(|phys| emu.mmio.line_is_cached(phys))
+        };
+        assert_eq!(flags(&emu), [true, false, true, true, false]);
 
         let mut w = StateWriter::new();
         emu.mmio.instruction_cache.save_state(&mut w);
@@ -178,15 +194,12 @@ mod tests {
             .instruction_cache
             .load_state(&mut StateReader::new(&state))
             .expect("load");
-        assert_eq!(loaded.mmio.cached_lines_on_page(0x1000), Some(2));
-        assert_eq!(loaded.mmio.cached_lines_on_page(0x3000), Some(0));
+        assert_eq!(flags(&loaded), [true, false, true, true, false]);
 
-        let cache = &mut loaded.mmio.instruction_cache;
-        cache.invalidate_line(0x1004);
-        cache.invalidate_line(0x1008); // the same line, already gone
-        assert_eq!(loaded.mmio.cached_lines_on_page(0x1000), Some(1));
+        loaded.mmio.instruction_cache.invalidate_line(0x1004);
+        loaded.mmio.instruction_cache.invalidate_line(0x1008); // the same line, already gone
+        assert_eq!(flags(&loaded), [false, false, true, true, false]);
         loaded.mmio.instruction_cache.invalidate_all();
-        assert_eq!(loaded.mmio.cached_lines_on_page(0x1000), Some(0));
-        assert_eq!(loaded.mmio.cached_lines_on_page(0x2000), Some(0));
+        assert_eq!(flags(&loaded), [false; 5]);
     }
 }

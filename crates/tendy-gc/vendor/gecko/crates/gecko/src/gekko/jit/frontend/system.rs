@@ -18,6 +18,9 @@ use crate::system::{System, SystemId, WII};
 
 use super::{CodeLocation, GekkoFrontend, Registers, abi};
 
+/// Not an opcode: asks the `cache` callback to fill the line at `address` (`reach_line`).
+const FETCH_LINE: usize = u32::MAX as usize;
+
 const MSR_POWER_MANAGEMENT: u32 = Msr::zeroed().with_pow(true).raw();
 
 const DIRECT_TRANSLATION_MASK: u32 = 0xB000_0000;
@@ -261,6 +264,9 @@ extern "C" fn cache<const SYSTEM: SystemId>(
     operation: u32,
 ) {
     match operation as usize {
+        FETCH_LINE => {
+            system.mmio.fetch_instruction(address);
+        }
         opcode::DCBZ | opcode::DCBZ_L => system.dcbz_line(address),
         opcode::ICBI => system.icbi_line(address),
         opcode::DCBF | opcode::DCBI | opcode::DCBST => {
@@ -280,6 +286,35 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
         builder.set_state(self.registers.exception, pending);
 
         builder.exit_if(taken);
+    }
+
+    /// TendyEmu spike edit: the interpreter fills an instruction cache line when it executes
+    /// from it. A compiled block does the same on entry and at each line it runs into, so that a
+    /// store to a line not yet reached is fetched, as there (#278).
+    pub(super) fn reach_line(&self, builder: &mut FunctionBuilder, pc: u32) {
+        let first = self.block.instrs.is_empty();
+
+        if !self.icache_enabled.get() || !(first || pc.is_multiple_of(CODE_LINE_BYTES)) {
+            return;
+        }
+
+        let phys = crate::mmio::virt_to_phys(pc);
+
+        if !crate::mmio::data_cache::is_cached_ram::<SYSTEM>(phys) {
+            return;
+        }
+
+        let Some(index) = crate::mmio::instruction_cache::line_index(phys) else {
+            return;
+        };
+
+        let flag = builder.iconst(Type::I64, (self.host_memory.line_present + index) as u64);
+        let present = builder.load_host(Type::I32, 1, flag);
+        let zero = builder.iconst(Type::I32, 0);
+        let missing = builder.icmp(Condition::Eq, present, zero);
+        let address = builder.iconst(Type::I32, pc as u64);
+        let code = builder.iconst(Type::I32, FETCH_LINE as u64);
+        builder.call_if(missing, self.runtime.cache, &[address, code]);
     }
 
     pub(super) fn cache_instruction(
@@ -361,9 +396,6 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
         }
 
         let handled = builder.band(direct, in_memory);
-        let unhandled = builder.bconst(false);
-        let fallback = builder.icmp(Condition::Eq, handled, unhandled);
-        builder.call_if(fallback, self.runtime.cache, &[address, code]);
 
         let line_shift = builder.iconst(Type::I32, CODE_LINE_SHIFT as u64);
         let ram_line = builder.lshr(physical, line_shift);
@@ -378,6 +410,12 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
         let refcount = builder.load_host(Type::I32, 1, refcount_address);
         let free = builder.icmp(Condition::Eq, refcount, zero);
         let cleared = builder.band(handled, free);
+
+        // TendyEmu spike edit: a compiled line takes the callback too, which zeroes it and
+        // drops the block; the inline stores then go to the discard buffer (#279).
+        let unhandled = builder.bconst(false);
+        let fallback = builder.icmp(Condition::Eq, cleared, unhandled);
+        builder.call_if(fallback, self.runtime.cache, &[address, code]);
 
         let ram = builder.iconst(Type::I64, self.host_memory.ram as u64);
         let ram_offset = builder.zext(Type::I64, physical);

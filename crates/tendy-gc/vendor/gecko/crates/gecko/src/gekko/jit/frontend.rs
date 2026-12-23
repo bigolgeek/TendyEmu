@@ -160,6 +160,7 @@ pub(super) struct HostMemory {
     mem2: usize,
     code_refcount: usize,
     page_generations: usize,
+    line_present: usize,
 }
 
 impl HostMemory {
@@ -169,6 +170,7 @@ impl HostMemory {
             mem2: mmio.mem2.as_ptr() as usize,
             code_refcount: mmio.code_refcount_ptr,
             page_generations: mmio.memory_page_generations.as_ptr() as usize,
+            line_present: mmio.instruction_cache.present_ptr() as usize,
         }
     }
 }
@@ -180,6 +182,8 @@ pub struct GekkoFrontend<const SYSTEM: SystemId> {
     pub(super) cache_ready: Option<usize>,
     pub(super) host_memory: HostMemory,
     discarded_line: Box<[u64; 4]>,
+    /// TendyEmu spike edit: whether blocks compiled now must fill instruction cache lines.
+    pub(super) icache_enabled: Cell<bool>,
     block: block::BlockSpec,
     floating_guard: bool,
     observable: SlotSet,
@@ -340,6 +344,7 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
             cache_ready,
             host_memory,
             discarded_line: Box::default(),
+            icache_enabled: Cell::new(false),
             floating_guard: false,
             observable,
             gqr_tables: Box::default(),
@@ -839,6 +844,7 @@ impl<const SYSTEM: SystemId> Frontend for GekkoFrontend<SYSTEM> {
         instruction: &Instruction,
         at: CodeLocation,
     ) {
+        self.reach_line(builder, at.pc);
         self.block.instrs.push(instruction.0);
         self.block.addresses.push(at.pc);
         self.block.terminator =

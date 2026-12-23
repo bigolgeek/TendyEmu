@@ -21,6 +21,7 @@ const Y: u32 = X + 0x40;
 const LI_R3_1: u32 = 0x3860_0001;
 const LI_R3_2: u32 = 0x3860_0002;
 const BLR: u32 = 0x4E80_0020;
+const NOP: u32 = 0x6000_0000;
 const HID0: u32 = 1008;
 const HID0_ICE: u32 = 0x8000;
 const HID0_ICFI: u32 = 0x0800;
@@ -61,9 +62,18 @@ impl Asm {
 
     fn hid0(&mut self, value: u32) {
         self.load(9, value);
-        let spr = (HID0 & 0x1F) << 5 | HID0 >> 5;
-        self.0.push(31 << 26 | 9 << 21 | spr << 11 | 467 << 1); // mtspr
+        self.mtspr(HID0, 9);
         self.isync();
+    }
+
+    fn mtspr(&mut self, spr: u32, rs: u32) {
+        let field = (spr & 0x1F) << 5 | spr >> 5;
+        self.0.push(31 << 26 | rs << 21 | field << 11 | 467 << 1);
+    }
+
+    /// The address of the next word.
+    fn pc(&self) -> u32 {
+        synth::ENTRY + 4 * self.0.len() as u32
     }
 
     fn isync(&mut self) {
@@ -72,7 +82,7 @@ impl Asm {
 
     /// `bl X`, then `mr rd, r3`.
     fn call(&mut self, rd: u32) {
-        let pc = synth::ENTRY + 4 * self.0.len() as u32;
+        let pc = self.pc();
         self.0
             .push(18 << 26 | (X.wrapping_sub(pc) & 0x03FF_FFFC) | 1);
         self.0.push(24 << 26 | 3 << 21 | rd << 16); // ori rd, r3, 0
@@ -88,7 +98,7 @@ impl Asm {
 
     /// Runs to a `b .` on a fresh machine and returns it.
     fn run(mut self, cpu: Cpu) -> GcMachine {
-        let sentinel = synth::ENTRY + 4 * self.0.len() as u32;
+        let sentinel = self.pc();
         self.0.push(18 << 26); // b .
         let disc = synth::build_disc(&synth::build_dol(&self.0, &[]));
         let mut machine = GcMachine::with_cpu(disc, cpu).expect("a synthetic disc boots");
@@ -131,6 +141,34 @@ fn a_plain_store_leaves_the_cached_line_until_icbi() {
                 "{cpu:?}, block live at the store: {compiled}: (before, data, stale fetch, after icbi)"
             );
         }
+    }
+}
+
+/// #278: a line the CPU has not reached is not cached, even when the recompiler has already
+/// translated it, so a store to it shows when execution gets there.
+///
+/// Only the second pass is compared: a compiled block notices a write to its own code at its end,
+/// so on the first pass the recompiler still runs the old word.
+#[test]
+fn a_store_to_a_line_not_yet_reached_is_fetched() {
+    for &cpu in CPUS {
+        let mut asm = Asm::new();
+        asm.0.push(14 << 26 | 9 << 21 | 2); // li r9, 2
+        asm.mtspr(9, 9); // CTR
+        let slot = (asm.pc() + 4 * 16).next_multiple_of(32);
+        asm.load(15, slot);
+        let top = asm.pc();
+        // The store and its target in one straight run of code, a line apart.
+        asm.store(LI_R3_2, 15, 0);
+        while asm.pc() < slot {
+            asm.0.push(NOP);
+        }
+        assert_eq!(asm.pc(), slot);
+        asm.0.push(LI_R3_1);
+        asm.0.push(24 << 26 | 3 << 21 | 5 << 16); // ori r5, r3, 0
+        let back = top.wrapping_sub(asm.pc()) & 0xFFFC;
+        asm.0.push(16 << 26 | 16 << 21 | back); // bdnz top
+        assert_eq!(asm.run(cpu).core.emu.gekko.gprs[5], 2, "{cpu:?}");
     }
 }
 
