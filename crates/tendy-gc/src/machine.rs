@@ -1001,9 +1001,12 @@ mod tests {
     /// Opens a machine on a synthetic disc. The GPU is a real one: the readback path must be the
     /// one a retail disc uses, not a stub.
     fn synthetic(text: &[u32], data: &[u32]) -> GcMachine {
+        synthetic_on(Cpu::Interpreter, text, data)
+    }
+
+    fn synthetic_on(cpu: Cpu, text: &[u32], data: &[u32]) -> GcMachine {
         let disc = synth::build_disc(&synth::build_dol(text, data));
-        let mut machine =
-            GcMachine::with_cpu(disc, Cpu::Interpreter).expect("a synthetic disc boots");
+        let mut machine = GcMachine::with_cpu(disc, cpu).expect("a synthetic disc boots");
         // The console clock is state: machines built in different seconds save different bytes.
         // Pin it so tests can compare saves from two machines (#262).
         machine
@@ -1016,13 +1019,71 @@ mod tests {
         machine
     }
 
+    /// The registers as the SDK's `GXInit` leaves them, written from the host: a FIFO ring at
+    /// `base` that is linked to the gather pipe and that the command processor reads.
+    fn link_gx_fifo(emu: &mut gecko::gamecube::GameCube, base: u32) {
+        const CP: u32 = 0xCC00_0000;
+        const PI_FIFO_BASE: u32 = 0xCC00_300C;
+        const PI_FIFO_END: u32 = 0xCC00_3010;
+        const PI_FIFO_WRITE_PTR: u32 = 0xCC00_3014;
+        let end = base + 0x1_0000 - 32;
+        let pair = |emu: &mut gecko::gamecube::GameCube, low: u32, value: u32| {
+            emu.write_u16(CP + low, value as u16);
+            emu.write_u16(CP + low + 2, (value >> 16) as u16);
+        };
+        emu.write_u32(PI_FIFO_BASE, base);
+        emu.write_u32(PI_FIFO_END, end);
+        emu.write_u32(PI_FIFO_WRITE_PTR, base);
+        pair(emu, 0x20, base);
+        pair(emu, 0x24, end);
+        pair(emu, 0x30, 0); // read/write distance
+        pair(emu, 0x34, base); // write pointer
+        pair(emu, 0x38, base); // read pointer
+        emu.write_u16(CP + 2, 0b01_0001); // CP_CTRL: FIFO read enable, GP link enable
+    }
+
     /// `[gc] cpu = "interpreter"` is the escape hatch (#259): a machine on it generates no host
-    /// code, the vertex decoder's included.
-    #[cfg(feature = "gc-jit")]
+    /// code, the DSP's and the vertex decoder's included. The same frames on the recompiler build
+    /// all three, which shows the guest work here does reach them.
+    #[cfg(all(feature = "gc-jit", target_arch = "x86_64"))]
     #[test]
-    fn an_interpreter_machine_builds_no_vertex_recompiler() {
-        let machine = synthetic(&synth::boot_program(), &[]);
-        assert!(machine.core.emu.gx.jit_vtx.is_none());
+    fn an_interpreter_machine_builds_no_recompiler() {
+        // CP VCD_LO = position direct, then one triangle of three 2-byte positions (format 0),
+        // then no-ops up to the 32-byte burst.
+        let mut burst = [0u8; 32];
+        burst[..15].copy_from_slice(&[0x08, 0x50, 0, 0, 2, 0, 0x90, 0, 3, 0, 0, 4, 0, 0, 4]);
+
+        let recompilers_built = |cpu| {
+            let mut machine = synthetic_on(cpu, &synth::boot_program(), &[]);
+            let emu = &mut machine.core.emu;
+            link_gx_fifo(emu, 0x0100_0000);
+            emu.write_u16(0xCC00_500A, 0); // DSP CSR: out of reset and halt
+            // One DSP instruction, HALT, in place of the boot ROM.
+            emu.dsp.iram[..2].copy_from_slice(&[0x00, 0x21]);
+            emu.dsp.registers.pc = 0;
+            for byte in burst {
+                emu.write_u8(0xCC00_8000, byte); // the gather pipe
+            }
+            for _ in 0..3 {
+                machine.run_frame();
+            }
+            let emu = &machine.core.emu;
+            [
+                ("vertex", emu.gx.jit_vtx.is_some()),
+                ("cpu", emu.jit.is_some()),
+                ("dsp", emu.dsp_jit.is_some()),
+            ]
+        };
+
+        assert_eq!(
+            recompilers_built(Cpu::Jit),
+            [("vertex", true), ("cpu", true), ("dsp", true)],
+            "the control run"
+        );
+        assert_eq!(
+            recompilers_built(Cpu::Interpreter),
+            [("vertex", false), ("cpu", false), ("dsp", false)]
+        );
     }
 
     /// `06-gamecube.md` §8: the first 64 instructions of hand-assembled PowerPC run and leave a
@@ -1267,28 +1328,11 @@ mod tests {
     fn the_command_processor_has_caught_up_when_the_cpu_asks_how_much_is_left() {
         const CP: u32 = 0xCC00_0000;
         const GATHER_PIPE: u32 = 0xCC00_8000;
-        const PI_FIFO_BASE: u32 = 0xCC00_300C;
-        const PI_FIFO_END: u32 = 0xCC00_3010;
-        const PI_FIFO_WRITE_PTR: u32 = 0xCC00_3014;
         const BASE: u32 = 0x0100_0000;
-        const END: u32 = BASE + 0x1_0000 - 32;
 
         let mut machine = synthetic(&synth::boot_program(), &[]);
         let emu = &mut machine.core.emu;
-        // Registers as the SDK's `GXInit` leaves them: a linked FIFO that the processor reads.
-        let pair = |emu: &mut gecko::gamecube::GameCube, low: u32, value: u32| {
-            emu.write_u16(CP + low, value as u16);
-            emu.write_u16(CP + low + 2, (value >> 16) as u16);
-        };
-        emu.write_u32(PI_FIFO_BASE, BASE);
-        emu.write_u32(PI_FIFO_END, END);
-        emu.write_u32(PI_FIFO_WRITE_PTR, BASE);
-        pair(emu, 0x20, BASE); // base
-        pair(emu, 0x24, END); // end
-        pair(emu, 0x30, 0); // read/write distance
-        pair(emu, 0x34, BASE); // write pointer
-        pair(emu, 0x38, BASE); // read pointer
-        emu.write_u16(CP + 2, 0b01_0001); // CP_CTRL: FIFO read enable, GP link enable
+        link_gx_fifo(emu, BASE);
 
         // Six "set the indirect mask" commands (BP register 0x0F, value 0) and two no-ops: one
         // 32-byte burst, every word a complete command.
