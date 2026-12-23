@@ -29,11 +29,6 @@ use crate::{
 /// 29 or 30, which reads 58 or 60. The bar averages the last complete bucket with the one filling.
 const FPS_BUCKET_SECS: f64 = 0.5;
 
-/// How long the second press of `R` or `F5` counts for after its prompt (#276). It matches the
-/// notice window, and a confirm is tied to its prompt's notice: it acts only while that prompt is
-/// still the notice on the bar.
-const CONFIRM_SECS: f64 = status_bar::NOTICE_SECS;
-
 /// The one line a Super Game Boy with no sound image shows: the row that fixes it, and where.
 const SGB_SOUND_SETTING: &str =
     "no SGB sound - set \"SGB sound ROM\" in Main menu > System > Game Boy";
@@ -234,7 +229,7 @@ pub const HOTKEYS: &[Hotkey] = &[
 #[derive(Clone, Debug, PartialEq)]
 pub struct Notice {
     pub text: String,
-    /// An error notice does not time out: it stays until the next one replaces it.
+    /// An error notice stays up longer and gets the error chip.
     pub error: bool,
     /// When it went up, in the app's own clock.
     pub at: f64,
@@ -1152,25 +1147,25 @@ impl App {
     }
 
     /// Arms the two-step confirm (#276) for the prompt just put in the bar: a second press of
-    /// `what` on `slot` inside [`CONFIRM_SECS`] acts only while that prompt is the notice on screen.
+    /// `what` on `slot` while that prompt is the notice on screen acts (#276).
     pub(crate) fn arm_confirm(&mut self, what: &'static str, slot: u8) {
         self.confirm = Some((what, slot, self.clock));
     }
 
     /// The two-step confirm (#276), the same shape as the Reset keys row and hardcore mode: the
     /// first press answers `false`, and the caller posts the prompt and calls [`Self::arm_confirm`].
-    /// A later press answers `true` only when the same thing is armed inside [`CONFIRM_SECS`] and
-    /// its prompt is still the notice on the bar; any other notice, or no notice, ends it.
+    /// A later press answers `true` only when the same thing is armed, its prompt is still the
+    /// notice on the bar and that notice's time is not up; any other notice, or none, ends it.
     pub(crate) fn second_press(&mut self, what: &'static str, slot: u8) -> bool {
         let armed = self.confirm.take();
         armed.is_some_and(|(armed, armed_slot, at)| {
             armed == what
                 && armed_slot == slot
-                && self.clock - at <= CONFIRM_SECS
-                && self
-                    .notice
-                    .as_ref()
-                    .is_some_and(|notice| !notice.error && notice.at == at)
+                && self.notice.as_ref().is_some_and(|notice| {
+                    !notice.error
+                        && notice.at == at
+                        && self.clock - at <= status_bar::notice_secs(&notice.text, false)
+                })
         })
     }
 
@@ -1810,7 +1805,7 @@ impl App {
         }
     }
 
-    /// Puts a notice in the bar. A plain one goes after [`status_bar::NOTICE_SECS`]; an error stays.
+    /// Puts a notice in the bar. It goes after [`status_bar::notice_secs`].
     pub fn show_notice(&mut self, text: impl Into<String>, error: bool) {
         // #276: an armed R/F5 confirm belongs to its own prompt; any notice posted after it ends it.
         self.confirm = None;
@@ -2619,11 +2614,9 @@ impl App {
     /// Returns how many frames ran.
     pub fn tick(&mut self, dt: f64) -> u32 {
         self.clock += dt;
-        if self
-            .notice
-            .as_ref()
-            .is_some_and(|notice| !notice.error && self.clock - notice.at > status_bar::NOTICE_SECS)
-        {
+        if self.notice.as_ref().is_some_and(|notice| {
+            self.clock - notice.at > status_bar::notice_secs(&notice.text, notice.error)
+        }) {
             self.notice = None;
         }
         if self.menu.is_open() {
@@ -3183,18 +3176,31 @@ mod tests {
     }
 
     #[test]
-    fn a_refusal_is_the_bar_s_notice_and_stays() {
+    fn a_refusal_is_the_bar_s_notice_and_goes_after_a_while() {
         let mut app = App::new(scratch("notice"));
         let why = app
             .open_bytes("junk.xyz", vec![0u8; 16], None)
             .expect_err("not a ROM");
         app.show_notice(why, true);
         assert!(app.bar().notice_error);
-        app.tick(10.0);
-        assert!(app.notice().is_some(), "an error notice does not time out");
+        app.tick(9.9);
+        assert!(app.notice().is_some(), "an error is up for ten seconds");
+        app.tick(0.2);
+        assert!(app.notice().is_none(), "then it goes too");
         app.show_notice("opened", false);
-        app.tick(status_bar::NOTICE_SECS + 0.1);
+        app.tick(2.2);
+        assert!(app.notice().is_some(), "a little over two seconds");
+        app.tick(0.2);
         assert!(app.notice().is_none(), "a plain notice does time out");
+    }
+
+    #[test]
+    fn a_long_prompt_can_still_be_confirmed_after_three_seconds() {
+        let mut app = App::new(scratch("confirm"));
+        app.show_notice("x".repeat(80), false);
+        app.arm_confirm("F5", 1);
+        app.tick(3.0);
+        assert!(app.second_press("F5", 1), "the prompt is still on the bar");
     }
 
     #[test]
