@@ -18,14 +18,14 @@
 //! A terminator with a known destination writes its location key into the
 //! runtime context and returns `status 1` to the dispatcher in the host, which
 //! resolves the next block. When the destination block is already compiled its
-//! entry address sits in a link slot; the terminator jumps straight to it
-//! instead (see [`Lower::chain_tail`]), unwinding its own frame and restoring
-//! the entry ABI, so the chain crosses blocks without a host round trip. A
-//! block's own entry code still runs on a chained entry: that is where a front
-//! end's deadline guard is evaluated, so a chained loop yields like any other.
-//! Links are unlinked by the backend (`Jit::refresh_links`) whenever a target
-//! is invalidated, before its code is freed; `JumpIf` and `JumpIndirect` still
-//! return to the dispatcher.
+//! entry address sits in a link slot (direct transfers) or in the
+//! [`IndirectTable`] entry of its key (`JumpIndirect`); the transfer jumps
+//! straight to it instead (see [`Lower::chain_tail`]), unwinding its own frame
+//! and restoring the entry ABI, so the chain crosses blocks without a host
+//! round trip. A block's own entry code still runs on a chained entry: that is
+//! where a front end's deadline guard is evaluated, so a chained loop yields
+//! like any other. The backend unlinks both (`Jit::drop_dependency`,
+//! `Jit::clear`) before a target's code is freed.
 //!
 //! Register convention inside generated code:
 //! - `rbx`: pointer to the front end's state struct (`Frontend::State`)
@@ -47,6 +47,7 @@ use crate::gir::{
     BinOp, CastKind, Condition, FloatCondition, Function, HostFunctions, Op, Opcode, RoundMode,
     Slot, Type, Value,
 };
+use std::sync::atomic::{AtomicU64, Ordering};
 
 const RAX: u8 = 0;
 const RCX: u8 = 1;
@@ -598,7 +599,64 @@ impl Asm {
     }
 }
 
-/// One chaining slot supplied by the backend: IR op `op` ends with a direct
+/// Entries in the indirect-jump table; a power of two.
+///
+/// ponytail: direct-mapped on guest address bits 2..15, so targets 32 KiB
+/// apart evict each other and pay a dispatcher round trip; make it larger or
+/// two-way if a game profile shows that.
+const INDIRECT_ENTRIES: usize = 8192;
+
+/// One indirect-jump table entry, read by generated code. `entry` comes first
+/// so its address serves [`Lower::linked_exit_regs`] as a link slot.
+#[repr(C)]
+#[derive(Default)]
+struct IndirectEntry {
+    /// The block's entry address, zero when the entry is empty.
+    entry: AtomicU64,
+    /// The location key `entry` belongs to.
+    key: AtomicU64,
+}
+
+/// The table `JumpIndirect` looks its target up in. The backend owns and
+/// writes it; an entry must only ever name compiled code.
+pub(crate) struct IndirectTable(Box<[IndirectEntry]>);
+
+impl IndirectTable {
+    pub(crate) fn new() -> Self {
+        Self((0..INDIRECT_ENTRIES).map(|_| Default::default()).collect())
+    }
+
+    /// The address baked into generated code.
+    pub(crate) fn address(&self) -> u64 {
+        self.0.as_ptr() as usize as u64
+    }
+
+    /// The entry `key` maps to; [`Lower::indirect_exit`] emits the same sum.
+    fn entry(&self, key: u64) -> &IndirectEntry {
+        &self.0[(key >> 2) as usize % INDIRECT_ENTRIES]
+    }
+
+    /// Name `entry` as the code for `key`, replacing whatever shared its place.
+    pub(crate) fn publish(&self, key: u64, entry: u64) {
+        let slot = self.entry(key);
+        slot.key.store(key, Ordering::Relaxed);
+        slot.entry.store(entry, Ordering::Relaxed);
+    }
+
+    /// Empty the place `key` maps to. A colliding key loses its entry too,
+    /// which only costs it a dispatcher round trip.
+    pub(crate) fn evict(&self, key: u64) {
+        self.entry(key).entry.store(0, Ordering::Relaxed);
+    }
+
+    pub(crate) fn clear(&self) {
+        for slot in &self.0 {
+            slot.entry.store(0, Ordering::Relaxed);
+        }
+    }
+}
+
+/// One chaining slot supplied by the backend: IR op `op` makes a direct
 /// transfer to location `key`, and `slot` is the address of an 8-byte aligned
 /// word that holds that block's entry address once compiled and is zero while
 /// it is not. The backend writes the slot; generated code only reads it.
@@ -699,6 +757,8 @@ struct Lower<'a> {
     has_callbacks: bool,
     fastmem: Option<FastmemSpec>,
     links: &'a [Link],
+    /// The indirect-jump table's address; `None` returns to the dispatcher.
+    indirect: Option<u64>,
     asm: Asm,
     epilogue: usize,
     slow_sites: Vec<SlowSite>,
@@ -1196,6 +1256,38 @@ impl<'a> Lower<'a> {
         self.asm.jmp_r(R11);
     }
 
+    /// A direct transfer at op `op` to `key`: linked when the backend
+    /// supplied a slot, otherwise back to the dispatcher.
+    fn direct_exit(&mut self, op: usize, key: u64) {
+        match self.link(op, key) {
+            Some(slot) => self.linked_exit(key, slot),
+            None => {
+                self.asm.mov_r_imm(RDX, key);
+                self.exit_with_pending_key_in(RDX);
+            }
+        }
+    }
+
+    /// Indirect-transfer terminator with the destination key in `rax`: chain
+    /// when the key's [`IndirectTable`] entry names it, otherwise return to
+    /// the dispatcher.
+    fn indirect_exit(&mut self, table: u64) {
+        let miss = self.asm.label();
+        self.asm.mov_rr(RDX, RAX, true);
+        self.asm.shift_imm(SHIFT_SHR, RAX, 2, true);
+        self.asm
+            .alu_r_imm32(EXT_AND, RAX, INDIRECT_ENTRIES as u32 - 1, false);
+        self.asm.shift_imm(SHIFT_SHL, RAX, 4, false);
+        self.asm.mov_r_imm(R10, table);
+        self.asm.alu_rr(ALU_ADD, R10, RAX, true);
+        self.asm.mov_r_mem(R11, R10, 8, 64);
+        self.asm.alu_rr(ALU_CMP, R11, RDX, true);
+        self.asm.jcc(CC_NE, miss);
+        self.linked_exit_regs();
+        self.asm.bind(miss);
+        self.exit_with_pending_key_in(RDX);
+    }
+
     /// Direct-transfer terminator with the destination key in `rdx` and its
     /// link slot address in `r10`: chain to the target when the slot is
     /// filled, otherwise return `status 1` with the key in `pending_key` so
@@ -1664,23 +1756,16 @@ impl<'a> Lower<'a> {
                 self.asm.bind(skip);
             }
             Op::Exit => self.status_return(0),
-            Op::Jump { key } => match self.link(index, *key) {
-                Some(slot) => self.linked_exit(*key, slot),
-                None => {
-                    self.asm.mov_r_imm(RAX, *key);
-                    self.exit_with_pending_key_in(RAX);
-                }
-            },
+            Op::Jump { key } => self.direct_exit(index, *key),
             Op::JumpIf { cond, key } => {
                 // Not a terminator: when the condition is false the rest of
-                // the block continues after this point. Left to the
-                // dispatcher: the IR can place it anywhere in a block.
+                // the block continues after this point. The taken path
+                // leaves the function, so it may use any register.
                 let skip = self.asm.label();
                 self.load(RAX, *cond);
                 self.asm.alu_rr(ALU_TEST, RAX, RAX, false);
                 self.asm.jcc(CC_E, skip);
-                self.asm.mov_r_imm(RDX, *key);
-                self.exit_with_pending_key_in(RDX);
+                self.direct_exit(index, *key);
                 self.asm.bind(skip);
             }
             Op::Branch { cond, a, b } => {
@@ -1708,7 +1793,10 @@ impl<'a> Lower<'a> {
             }
             Op::JumpIndirect { key } => {
                 self.load(RAX, *key);
-                self.exit_with_pending_key_in(RAX);
+                match self.indirect {
+                    Some(table) => self.indirect_exit(table),
+                    None => self.exit_with_pending_key_in(RAX),
+                }
             }
         }
         Ok(())
@@ -2322,6 +2410,7 @@ pub(crate) fn lower(
     has_callbacks: bool,
     fastmem: Option<FastmemSpec>,
     links: &[Link],
+    indirect: Option<u64>,
 ) -> Result<Lowered, JitError> {
     let alloc = alloc::allocate(function, fastmem.is_some());
     // Stack slots, the callee-saved registers in use, and 32 bytes of ABI
@@ -2345,6 +2434,7 @@ pub(crate) fn lower(
         has_callbacks,
         fastmem,
         links,
+        indirect,
         asm,
         epilogue,
         slow_sites: Vec::new(),
