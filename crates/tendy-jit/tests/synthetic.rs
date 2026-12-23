@@ -8,6 +8,7 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::ptr;
+use std::sync::atomic::{AtomicU32, Ordering};
 use tendy_jit::backend::{Config, FaultResult, FaultStatistics, Jit, JitError, disassemble_at};
 use tendy_jit::gir::{
     CodeDependency, Condition, Effects, Endian, Flags, FloatCondition, Frontend, FunctionBuilder,
@@ -4155,6 +4156,45 @@ fn lane_zero_of_an_integer_scalar_is_its_bits() {
     assert_eq!(h.state.f[0].to_bits(), 0x3F80_0000, "register");
     assert_eq!(h.state.f[1].to_bits(), 0x4000_0000, "constant");
     assert_eq!(h.state.v[0..4], [1.0, 1.0, 2.0, 2.0], "shuffle");
+}
+
+/// Memory a stored constant points at, so a store through the value is seen.
+static CONSTANT_DECOY: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
+
+/// 16-byte host stores of integer scalars that are themselves valid addresses:
+/// one in a register, one a constant.
+fn emit_store_wide_scalar(b: &mut FunctionBuilder, _s: &Slots, _h: &Hosts) {
+    let base = b.state_address();
+    let v_off = core::mem::offset_of!(State, v) as u64;
+    let register = vec_addr(b, base, v_off + 32);
+    let at = vec_addr(b, base, v_off);
+    b.store_host(16, at, register);
+    let constant = b.iconst(Type::I64, CONSTANT_DECOY.as_ptr() as u64);
+    let at = vec_addr(b, base, v_off + 16);
+    b.store_host(16, at, constant);
+    b.exit();
+}
+
+#[test]
+fn wide_host_store_of_an_integer_scalar_writes_only_the_target() {
+    let mut h = Harness::new(&[(0x100, emit_store_wide_scalar, true)]);
+    h.state.v = [7.0; 32];
+    let register = ptr::addr_of!(h.state.v[8]) as u64;
+    h.run(0x100);
+    let constant_decoy = CONSTANT_DECOY.each_ref().map(|x| x.load(Ordering::Relaxed));
+    assert_eq!(
+        (&h.state.v[8..12], constant_decoy),
+        (&[7.0f32; 4][..], [0; 4]),
+        "wrote through the value"
+    );
+    assert_eq!(h.state.v[12..], [7.0; 20], "wrote past the target");
+    // Only lane 0 of a scalar is defined.
+    assert_eq!(h.state.v[0].to_bits(), register as u32, "register");
+    assert_eq!(
+        h.state.v[4].to_bits(),
+        CONSTANT_DECOY.as_ptr() as u64 as u32,
+        "constant"
+    );
 }
 
 /// Twelve ints live across `fround` in all four modes, then a two-way branch
