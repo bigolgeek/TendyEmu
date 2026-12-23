@@ -2145,11 +2145,7 @@ fn a_block_that_patches_and_flushes_itself_runs_the_new_word() {
             failures.push(format!("variant {variant}: {first_line}"));
         }
     }
-    assert!(
-        failures.is_empty(),
-        "seed {seed}:\n{}",
-        failures.join("\n")
-    );
+    assert!(failures.is_empty(), "seed {seed}:\n{}", failures.join("\n"));
 }
 
 /// Phase 2: reservation success, plain-store cases (same word and another line) and persistence
