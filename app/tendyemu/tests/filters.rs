@@ -250,14 +250,14 @@ fn crt_rows_are_the_drawers() {
 
         let rows = Rows::collect(&app).of(Module::Crt).to_vec();
         assert_eq!(rows[0].label, "CRT filter");
-        assert_eq!(rows[0].value, "off");
+        assert_eq!(rows[0].value, "Off");
         assert_eq!(rows[0].kind, RowKind::Toggle);
         assert!(
             rows.iter().all(|row| row.label != "Scanlines"),
             "{name}: the value rows wait for the switch"
         );
         assert_eq!(
-            rows.iter().any(|row| row.label == "NTSC"),
+            rows.iter().any(|row| row.label == "Old TV colour bleed"),
             name.ends_with(".nes"),
             "{name}: the composite switch is the NES's own"
         );
@@ -267,10 +267,16 @@ fn crt_rows_are_the_drawers() {
         let rows = Rows::collect(&app).of(Module::Crt).to_vec();
         let labels: Vec<&str> = rows.iter().map(|row| row.label.as_str()).collect();
         assert_eq!(labels[0], "CRT filter");
-        assert_eq!(rows[0].value, "on");
+        assert_eq!(rows[0].value, "On");
         assert_eq!(
             &labels[1..6],
-            &["Scanlines", "Mask", "Mask strength", "Curvature", "Bloom"]
+            &[
+                "Scanlines",
+                "Mask",
+                "Mask strength",
+                "Curved screen",
+                "Glow"
+            ]
         );
         assert_eq!(rows[1].value, "50 %", "the documented default");
 
@@ -278,21 +284,21 @@ fn crt_rows_are_the_drawers() {
         assert!(crt::on_row(&mut app, 2, menu::RowAct::Step(right())));
         assert_eq!(
             Rows::collect(&app).of(Module::Crt)[2].value,
-            "slot",
-            "aperture steps to slot"
+            "Slot",
+            "Aperture steps to Slot"
         );
 
         // Turning it off again leaves only the switch (and the NES's NTSC row).
         assert!(crt::on_row(&mut app, 0, menu::RowAct::Activate));
         let rows = Rows::collect(&app).of(Module::Crt).to_vec();
-        assert_eq!(rows[0].value, "off");
+        assert_eq!(rows[0].value, "Off");
         assert!(rows.iter().all(|row| row.label != "Scanlines"));
 
         // The composite switch is the NES core's own: the row reaches the running machine.
         if name.ends_with(".nes") {
             let index = rows
                 .iter()
-                .position(|row| row.label == "NTSC")
+                .position(|row| row.label == "Old TV colour bleed")
                 .expect("the NES has the composite switch");
             assert!(crt::on_row(&mut app, index, menu::RowAct::Activate));
             let machine = app.machine_mut().expect("a game runs");

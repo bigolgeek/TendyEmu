@@ -233,12 +233,16 @@ pub const HOTKEYS: &[Hotkey] = &[
 
 /// What the player reads for a message the code builds: without the internal `refused: ` tag and
 /// starting with a capital. A first word that is a file name keeps its spelling. Applied where a
-/// message is painted, so logs and callers keep the tag.
+/// message is painted, so logs and callers keep the tag. The SNES core's chip refusals name the
+/// row by its old name and are pinned in `baselines/pins.toml`, so the new name is put in here.
 pub fn plain_words(text: &str) -> String {
-    let text = text.replace("refused: ", "").replace(
-        "not a recognised ROM (",
-        "TendyEmu does not recognise this file as a game (",
-    );
+    let text = text
+        .replace("refused: ", "")
+        .replace(
+            "not a recognised ROM (",
+            "TendyEmu does not recognise this file as a game (",
+        )
+        .replace("— set \"Firmware\"", "- set \"Console start-up file\"");
     let first = text.split_whitespace().next().unwrap_or_default();
     if first.contains(['.', '/', '\\']) {
         return text;

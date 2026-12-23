@@ -664,7 +664,7 @@ fn binding_a_none_row_to_a_used_pad_button_leaves_one_button_per_pad() {
         .iter()
         .position(|row| row.label == "C-Up")
         .expect("the N64 Input page has a C-Up row");
-    assert_eq!(rows[c_up].value, "none", "C-Up starts with no pad button");
+    assert_eq!(rows[c_up].value, "None", "C-Up starts with no pad button");
 
     assert!(
         gamepad::on_row(&mut app, c_up, RowAct::Key("A".into())),

@@ -101,7 +101,7 @@ fn ipl() -> Vec<u8> {
     ipl
 }
 
-/// Writes the `[n64] dd_ipl` the "Firmware" row stores.
+/// Writes the `[n64] dd_ipl` the "Console start-up file" row stores.
 fn set_ipl(app: &App, path: &Path) {
     let mut config = config::load(app.paths()).config;
     config.set("n64", "dd_ipl", path.to_string_lossy());
@@ -234,7 +234,7 @@ fn a_disk_without_its_ipl_gives_the_one_line() {
     assert!(
         app.menu().entries().iter().any(|entry| matches!(
             entry,
-            Entry::Item(item) if item.row.label == "Firmware"
+            Entry::Item(item) if item.row.label == "Console start-up file"
         )),
         "the System page offers the Firmware row with no game open"
     );

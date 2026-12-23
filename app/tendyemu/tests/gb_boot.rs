@@ -216,7 +216,10 @@ fn a_bad_boot_rom_file_refuses_by_name() {
     let why = app.open(&rom).expect_err("a 100-byte boot ROM refuses");
     assert!(why.starts_with("refused: "), "one refusal line: {why}");
     assert!(why.contains("short_boot.bin"), "the file is named: {why}");
-    assert!(why.contains("Boot ROM"), "the row is named: {why}");
+    assert!(
+        why.contains("Console start-up file"),
+        "the row is named: {why}"
+    );
     assert!(!why.contains('\n'), "one line: {why}");
     assert!(app.machine().is_none(), "nothing runs after a refusal");
 }
@@ -298,7 +301,7 @@ fn the_console_and_boot_rows_reach_the_next_open() {
         "the saved console choice is the one the next open builds"
     );
 
-    step(&mut app, "Boot ROM");
+    step(&mut app, "Console start-up file");
     assert_eq!(
         config::load(&scratch.paths())
             .config
@@ -318,11 +321,11 @@ fn the_console_and_boot_rows_reach_the_next_open() {
         .flat_map(|group| group.rows.iter().map(|row| row.label.clone()))
         .collect();
     assert!(
-        !labels.iter().any(|label| label == "Boot ROM file"),
+        !labels.iter().any(|label| label == "Your start-up file"),
         "the file row is hidden while the choice is built-in: {labels:?}"
     );
 
-    step(&mut app, "Boot ROM");
+    step(&mut app, "Console start-up file");
     let labels: Vec<String> = Rows::collect(&app)
         .groups()
         .iter()
@@ -330,7 +333,7 @@ fn the_console_and_boot_rows_reach_the_next_open() {
         .flat_map(|group| group.rows.iter().map(|row| row.label.clone()))
         .collect();
     assert!(
-        labels.iter().any(|label| label == "Boot ROM file"),
+        labels.iter().any(|label| label == "Your start-up file"),
         "the file row appears when the choice names a file: {labels:?}"
     );
 }

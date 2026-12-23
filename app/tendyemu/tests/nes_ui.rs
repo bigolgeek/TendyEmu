@@ -629,7 +629,7 @@ fn the_session_history_restarts_at_a_rewind() {
         assert!(app.step_frame());
     }
     // Turn the session history on from the drawer's row, then record two frames on top.
-    let at = settings_row(&app, "Session history");
+    let at = settings_row(&app, "Replay history");
     assert!(settings::on_row(&mut app, at, RowAct::Activate));
     for _ in 0..2 {
         assert!(app.step_frame());
@@ -755,11 +755,11 @@ fn the_profiler_and_the_session_history_refuse_each_other() {
     app.open(&rom).expect("a cartridge opens");
     assert!(tendyemu::nes_log::on_row(&mut app, 2, RowAct::Activate));
     assert_eq!(tendyemu::nes_log::rows(&app)[2].value, "On");
-    let at = settings_row(&app, "Session history");
+    let at = settings_row(&app, "Replay history");
     assert!(!settings::on_row(&mut app, at, RowAct::Activate));
     let row = settings::rows(&app)
         .into_iter()
-        .find(|row| row.label == "Session history")
+        .find(|row| row.label == "Replay history")
         .expect("the row is on the Emulation page");
     assert_eq!(row.value, "Off", "the history did not start");
     let notice = app.notice().expect("the refusal is said").text.clone();

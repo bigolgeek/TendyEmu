@@ -36,14 +36,14 @@ have. It runs on glibc 2.35 or newer (Ubuntu 22.04 and later).
 
 ## First run
 
-Start TendyEmu with no game and an empty window appears with an **Open ROM...** button:
+Start TendyEmu with no game and an empty window appears with an **Open game...** button:
 click it, or drop a file on the window, and the game opens. Press `Esc` for the menu at any
 time — `F11` opens the drawer too — and choose **Open game...** there. You can also name a
 game on the command line:
 
     tendyemu path/to/game.sfc
 
-If a file is refused, the window says why: `Enter` or the **Open ROM...** button opens
+If a file is refused, the window says why: `Enter` or the **Open game...** button opens
 another file, and `Esc` goes back to the empty window. The drawer's **Quit** row is the one
 way to quit the app.
 

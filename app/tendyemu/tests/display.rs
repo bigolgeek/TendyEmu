@@ -602,7 +602,7 @@ fn the_crop_rows_shrink_the_nes_picture_and_its_window() {
             .position(|row| row.label == label)
             .unwrap_or_else(|| panic!("the Video page holds `{label}`"))
     };
-    for label in ["Crop top", "Crop bottom", "Crop sides"] {
+    for label in ["Hide top edge", "Hide bottom edge", "Hide side edges"] {
         let at = index(&app, label);
         for _ in 0..8 {
             assert!(
@@ -706,7 +706,7 @@ fn the_vsync_row_picks_the_swap_interval_the_window_starts_with() {
     app.refresh();
     let at = display::rows(&app)
         .iter()
-        .position(|row| row.label == "Vsync")
+        .position(|row| row.label == "Smooth motion (prevents tearing)")
         .expect("the Video page offers the Vsync row");
     assert_eq!(display::rows(&app)[at].kind, RowKind::Toggle);
     assert_eq!(display::rows(&app)[at].value, "On");

@@ -162,7 +162,7 @@ pub fn rows(app: &App) -> Vec<Row> {
             label: "Skip pictures when too slow".to_string(),
             value: frameskip(app).label().to_string(),
             kind: RowKind::Toggle,
-            desc: "Frameskip: Auto skips pictures to keep up; the game still runs",
+            desc: "Frameskip: skip pictures when the PC is too slow (Auto)",
             hotkey: "",
             systems: Systems::ALL,
             requires: None,

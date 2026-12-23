@@ -40,9 +40,9 @@ pub const MENU_KEY_HINT: &str = "Press Esc for the menu";
 /// The idle window's second hint: a file dropped on the window opens (#273).
 pub const DROP_HINT: &str = "or drop a file on this window";
 /// The refusal screen's hint line: how to get back, open another file or reach the drawer (#273).
-pub const REFUSAL_HINT: &str = "Esc goes back  Enter opens a ROM  F11 opens the menu";
-/// The "Open ROM..." button's label (#273).
-pub const OPEN_ROM_LABEL: &str = "Open ROM...";
+pub const REFUSAL_HINT: &str = "Esc goes back  Enter opens a game  F11 opens the menu";
+/// The "Open game..." button's label (#273).
+pub const OPEN_ROM_LABEL: &str = "Open game...";
 /// The button's width and height in pixels (#273).
 pub const OPEN_BUTTON_W: f32 = 176.0;
 pub const OPEN_BUTTON_H: f32 = 40.0;

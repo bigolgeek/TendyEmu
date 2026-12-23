@@ -235,9 +235,7 @@ fn desc(row: Row) -> &'static str {
         Row::StatusBar => "The line under the picture",
         Row::Rewind => "How much play can be stepped back",
         // #275 F14: rows that only reach the console on the next open say so on the row.
-        Row::Console => {
-            "Which console to play as: Auto, Game Boy, Game Boy Color or Super Game Boy (on next open)"
-        }
+        Row::Console => "Console: Auto, Game Boy, Game Boy Color or Super Game Boy (on next open)",
         Row::GnwModel => "The model an unlisted Game & Watch dump runs as (on next open)",
         Row::BootRom => "Boot ROM: off, the one we ship, or your own file (on next open)",
         Row::BootRomFile => "The boot ROM file the row above runs (on next open)",
@@ -260,7 +258,7 @@ fn desc(row: Row) -> &'static str {
         }
         Row::Firmware => "Firmware: the extra chip file some cartridges need (on next open)",
         Row::GcBootMenu => {
-            "The console's start-up menu (IPL), from ipl.bin in your GameCube folder (on next open)"
+            "IPL: start-up menu, from ipl.bin in your GameCube folder (on next open)"
         }
         Row::GcCpu => "Interpreter is slower, and avoids recompiler crashes (on next open)",
         Row::DsFirmware => {

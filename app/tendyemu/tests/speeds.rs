@@ -68,7 +68,7 @@ fn row_value(app: &App) -> String {
     assert_eq!(rows.len(), 2, "Speed and Frameskip, not {}", rows.len());
     assert_eq!(rows[0].label, "Speed");
     assert_eq!(rows[0].kind, RowKind::Choice);
-    assert_eq!(rows[1].label, "Frameskip");
+    assert_eq!(rows[1].label, "Skip pictures when too slow");
     assert_eq!(rows[1].kind, RowKind::Toggle);
     rows[0].value.clone()
 }
@@ -259,7 +259,7 @@ fn the_frameskip_row_flips_off_and_auto_and_survives_a_restart() {
     assert_eq!(app.frameskip(), Frameskip::Off);
 
     // The drawer's Enter on the row flips it, through the real key path.
-    cursor_on(&mut app, "Frameskip");
+    cursor_on(&mut app, "Skip pictures when too slow");
     assert!(menu::key(app.menu_mut(), "Enter"));
     let request = app
         .take_request()

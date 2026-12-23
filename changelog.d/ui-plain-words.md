@@ -2,7 +2,7 @@ The menu uses plainer words. Settings keys and saved values are unchanged, so an
 
 | Before | Now |
 |---|---|
-| Open ROM... (menu row) | Open game... |
+| Open ROM... (menu row and start-screen button) | Open game... |
 | Recent ROMs | Recent games |
 | Write the battery and close | Save and quit |
 | Integer scale | Sharp pixels (whole sizes only) |

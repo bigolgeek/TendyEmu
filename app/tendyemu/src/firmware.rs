@@ -56,8 +56,8 @@ const DSP_PROGRAM: usize = 6_144;
 const DSP_DATA: usize = 2_048;
 
 /// The one line every firmware refusal ends with: the setting to fix and where it lives. Worded
-/// like `loader::FDS_BIOS_SETTING`, and the same sentence the core's missing-firmware line ends
-/// with (`tendy_snes::cart::refusal::FIRMWARE_HINT`).
+/// like `loader::FDS_BIOS_SETTING`, and what `app::plain_words` shows for the core's pinned
+/// missing-firmware line (`tendy_snes::cart::refusal::FIRMWARE_HINT`).
 const FIRMWARE_SETTING: &str =
     " - set \"Console start-up file\" for this game in Main menu > System > Super NES";
 
