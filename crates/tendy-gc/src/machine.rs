@@ -1018,6 +1018,7 @@ mod tests {
 
     /// `[gc] cpu = "interpreter"` is the escape hatch (#259): a machine on it generates no host
     /// code, the vertex decoder's included.
+    #[cfg(feature = "gc-jit")]
     #[test]
     fn an_interpreter_machine_builds_no_vertex_recompiler() {
         let machine = synthetic(&synth::boot_program(), &[]);
