@@ -700,9 +700,9 @@ fn synthetic_mix_bench() {
             for run in 1..=runs {
                 let (one_thread, all_threads) = calibrate();
                 let mut machine = boot(&disc, cpu, u32::MAX);
-                // One frame shortly after boot is presented early and runs almost nothing;
-                // warm up past it.
-                for _ in 0..10 {
+                // One frame shortly after boot (about the twelfth) is presented early and runs
+                // almost nothing; warm up past it.
+                for _ in 0..20 {
                     machine.run_frame();
                 }
                 let (_, entries, instructions) = jit_totals(&machine);
