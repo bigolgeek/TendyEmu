@@ -290,12 +290,22 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
     }
 
     /// TendyEmu spike edit: the interpreter fills an instruction cache line when it executes
-    /// from it. A compiled block does the same on entry and at each line it runs into, so that a
-    /// store to a line not yet reached is fetched, as there (#278).
+    /// from it. A compiled block does the same on entry, at each line it moves to (in a straight
+    /// run or by an inlined branch) and after an `icbi`, so that a store to a line not yet
+    /// reached is fetched, as there (#278).
     pub(super) fn reach_line(&self, builder: &mut FunctionBuilder, pc: u32) {
-        let first = self.block.instrs.is_empty();
+        let new_line = self
+            .block
+            .addresses
+            .last()
+            .is_none_or(|&last| last / CODE_LINE_BYTES != pc / CODE_LINE_BYTES)
+            || self
+                .block
+                .instrs
+                .last()
+                .is_some_and(|&word| Instruction(word).opcode() == opcode::ICBI);
 
-        if !self.icache_enabled.get() || !(first || pc.is_multiple_of(CODE_LINE_BYTES)) {
+        if !self.icache_enabled.get() || !new_line {
             return;
         }
 
