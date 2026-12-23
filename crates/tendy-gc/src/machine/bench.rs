@@ -355,7 +355,7 @@ fn fp(asm: &mut Asm) -> u32 {
     }
     // f31, f12 and r7: what the values that are overwritten every trip, and CR, drain into.
     asm.put(&[d(50, 31, 4, 88), psq(56, 12, 4, 0, 96), d(32, 7, 4, 104)]);
-    asm.put(&[d(14, 5, 0, 57), mtspr(CTR, 5)]);
+    asm.put(&[d(14, 5, 0, 55), mtspr(CTR, 5)]);
     let top = asm.here();
     // f16 and f24 count up by f8. The other accumulators are x = k - x with a running k, and so
     // are the sinks: |c| = 1 and small dyadic values, so a wrong value is never forgotten.
@@ -393,6 +393,7 @@ fn fp(asm: &mut Asm) -> u32 {
         a(63, 31, 20, 31, 0, 20),  // fsub f31 = f20 - f31
         a(4, 12, 30, 12, 0, 20),   // ps_sub f12 = f30 - f12
         x(31, 6, 0, 0, 19),        // mfcr r6: cr1 and cr6 from the compares above
+        rlwinm(7, 7, 5, 0, 31),    // rotate r7, so the order of the CR values counts
         x(31, 7, 7, 6, 266),       // add r7
     ]);
     asm.bdnz(top);
