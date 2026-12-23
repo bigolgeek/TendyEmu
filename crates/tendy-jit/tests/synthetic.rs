@@ -139,6 +139,8 @@ struct Hosts {
     look_r0: HostFunctionId,
     /// `h_look`, `Effects::NONE`.
     look_none: HostFunctionId,
+    /// `h_spy`, declared to write `r2` and read nothing.
+    spy_writes: HostFunctionId,
 }
 
 #[derive(Clone, Copy)]
@@ -288,6 +290,14 @@ fn make_frontend(steps: &[(u64, EmitFn, bool)]) -> TestFrontend {
             ..Effects::NONE
         },
     );
+    let spy_writes = host_functions.register(
+        "h_spy_writes",
+        h_spy as extern "C" fn(&mut State),
+        Effects {
+            writes: [r[2]].into_iter().collect(),
+            ..Effects::NONE
+        },
+    );
     let look_none = host_functions.register(
         "h_look_none",
         h_look as extern "C" fn(&mut State),
@@ -327,6 +337,7 @@ fn make_frontend(steps: &[(u64, EmitFn, bool)]) -> TestFrontend {
             spy,
             look_r0,
             look_none,
+            spy_writes,
         },
         steps: map,
         write_calls: Cell::new(0),
@@ -4126,6 +4137,173 @@ fn random_high_pressure_blocks_match_the_model() {
         let fixture = FastFixture::new(1, 0x8000);
         check(&fixture.run(emit_random_pressure, state), "fastmem");
     }
+}
+
+// Random slot traffic: the cached translation against the uncached one.
+
+/// Slot reads and writes between everything that moves a cached slot, with
+/// enough values held across them to push slots out of their registers.
+fn emit_random_slots(b: &mut FunctionBuilder, s: &Slots, h: &Hosts) {
+    let mut x = RANDOM_SEED.get().wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    let mut next = move || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        (x >> 16) as u32
+    };
+    let mut held = Vec::new();
+    for _ in 0..40 {
+        let (i, j) = (next() as usize % 4, next() as usize % 4);
+        let k = u64::from(next() % 97);
+        match next() % 12 {
+            0 | 1 => {
+                bump(b, s.r[i], k);
+            }
+            2 => {
+                bump(b, s.r64[i % 2], k);
+            }
+            3 => {
+                let (x, y) = (b.get_state(s.r[i]), b.get_state(s.r[j]));
+                let sum = b.iadd(x, y);
+                b.set_state(s.r[i], sum);
+            }
+            4 => {
+                b.call(h.spy, &[]);
+            }
+            5 => {
+                let x = b.get_state(s.r[i]);
+                let odd = b.test_bits(x, 1);
+                b.call_if(odd, h.void, &[]);
+            }
+            6 => b.flush([s.r[i], s.r64[j % 2]].into_iter().collect()),
+            7 => {
+                let at = b.iconst(Type::I32, 0x4200 + 4 * k);
+                let x = b.get_state(s.r[i]);
+                b.store(4, at, x);
+                let at = b.iconst(Type::I32, 0x4200 + 4 * k);
+                let y = b.load(Type::I32, 4, at);
+                b.set_state(s.r[j], y);
+            }
+            8 => {
+                let x = b.get_state(s.r[i]);
+                let c = b.iconst(Type::I32, k as u64);
+                let (sum, flags) = b.binary_flags(Opcode::Iadd, x, c);
+                let carry = b.test_flags(flags, tendy_jit::gir::FlagCondition::Carry);
+                let picked = b.select(carry, x, sum);
+                b.set_state(s.r[j], picked);
+            }
+            9 => {
+                let (p, q) = (b.get_state(s.d[i]), b.get_state(s.d[j]));
+                let fused = b.multiply_add(Opcode::Fma, p, q, p);
+                b.set_state(s.d[i], fused);
+            }
+            10 => {
+                let x = b.get_state(s.r[i]);
+                let c = b.iconst(Type::I32, k);
+                held.push(b.bxor(x, c));
+            }
+            _ => {
+                let x = b.get_state(s.r[i]);
+                let rare = b.iconst(Type::I32, 7);
+                let low = b.band(x, rare);
+                let cond = b.icmp(Condition::Eq, low, rare);
+                b.exit_if(cond);
+            }
+        }
+    }
+    let mut total = b.iconst(Type::I32, 0);
+    for value in held {
+        total = b.iadd(total, value);
+    }
+    b.set_state(s.r[3], total);
+    b.exit();
+}
+
+#[test]
+fn random_slot_traffic_matches_the_uncached_translation() {
+    let state = State {
+        r: [1, 2, 3, 4],
+        r64: [5, 6],
+        d: std::array::from_fn(|k| (k as f64 - 3.0) / 8.0),
+        ..State::default()
+    };
+    let seen = |s: &State| {
+        let doubles = s.d.map(f64::to_bits);
+        (s.r, s.r64, s.calls, s.notes, s.flag, doubles)
+    };
+    for seed in 0..500 {
+        RANDOM_SEED.set(seed);
+        let mut plain = Harness::new(&[(0x100, emit_random_slots, true)]);
+        let mut cached = pinned_harness(&[(0x100, emit_random_slots, true)]);
+        for h in [&mut plain, &mut cached] {
+            h.data.bytes.resize(0x8000, 0);
+            h.state = state;
+            h.run(0x100);
+        }
+        assert_eq!(
+            seen(&cached.state),
+            seen(&plain.state),
+            "seed {seed}, callbacks"
+        );
+
+        let fixture = FastFixture::new(1, 0x8000);
+        let frontend = make_frontend(&[(0x100, emit_random_slots, true)]);
+        let config = Config {
+            access: MemoryAccess::Fastmem,
+            ..pinning(&frontend)
+        };
+        let mut jit = Jit::new(frontend, config, fixture.memory()).expect("jit");
+        let mut fast = state;
+        jit.run(&CodeMem, 0x100, &mut fast).expect("run");
+        assert_eq!(seen(&fast), seen(&plain.state), "seed {seed}, fastmem");
+    }
+}
+
+/// Six slots across a helper call on every host: the last one first read lands
+/// in a register the call destroys.
+fn emit_slots_across_fma(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    let slots = [s.r[0], s.r[1], s.r[2], s.r[3], s.r64[0], s.r64[1]];
+    for slot in slots {
+        bump(b, slot, 1);
+    }
+    let x = b.get_state(s.d[1]);
+    let fused = b.multiply_add(Opcode::Fma, x, x, x);
+    b.set_state(s.d[0], fused);
+    for slot in slots {
+        bump(b, slot, 1);
+    }
+    b.exit();
+}
+
+#[test]
+fn a_helper_call_saves_the_slots_in_registers_it_destroys() {
+    let mut h = pinned_harness(&[(0x100, emit_slots_across_fma, true)]);
+    let listing = h.jit.listing(&h.mem, 0x100).expect("listing");
+    let last = (core::mem::offset_of!(State, r64) + 8) as u8;
+    assert_eq!(
+        state_qword_accesses(&listing.code, last),
+        (2, 2),
+        "stored before the call, reloaded after it:\n{}",
+        disassemble_at(&listing.code, 0)
+    );
+    h.state.r64 = [10, 20];
+    h.state.d[1] = 3.0;
+    h.run(0x100);
+    assert_eq!((h.state.r, h.state.r64), ([2; 4], [12, 22]));
+    assert_eq!(h.state.d[0], 12.0);
+}
+
+/// A callee that writes a slot it does not read.
+fn emit_write_only_call(b: &mut FunctionBuilder, s: &Slots, h: &Hosts) {
+    around_call(b, s, |b| {
+        b.call(h.spy_writes, &[]);
+    });
+}
+
+#[test]
+fn a_callee_that_writes_state_finds_every_dirty_slot_written_back() {
+    let state = run_pinned(emit_write_only_call);
+    assert_eq!(state.r, [12, 21, 1035, 1035]);
 }
 
 /// Lane 0 of an integer scalar, held in a general register or a constant.

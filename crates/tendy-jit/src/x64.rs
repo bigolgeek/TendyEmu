@@ -2473,6 +2473,11 @@ pub(crate) fn lower(
     pinned: &SlotSet,
     memory_effects: &Effects,
 ) -> Result<Lowered, JitError> {
+    // Cached slots are written back by the op that leaves the block, so there
+    // has to be one. `Jit::translate` ends every block.
+    if !function.ops.last().is_some_and(Op::is_terminator) {
+        return Err(JitError::Unsupported("block without a terminator"));
+    }
     let alloc = alloc::allocate(function, fastmem.is_some(), host, pinned, memory_effects);
     // Stack slots, the callee-saved registers in use, and 32 bytes of ABI
     // shadow space.
@@ -2529,10 +2534,7 @@ pub(crate) fn lower(
     for (index, op) in function.ops.iter().enumerate() {
         lower.op(index, op)?;
     }
-    if !function.ops.last().is_some_and(Op::is_terminator) {
-        lower.sync_store(function.ops.len());
-        lower.status_return(0);
-    }
+
     lower.asm.bind(epilogue);
     lower.restore_callee();
     lower.asm.lea_rsp_rbp(-16);

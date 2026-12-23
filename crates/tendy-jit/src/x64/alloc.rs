@@ -81,7 +81,7 @@ pub(super) struct Allocation {
     pub(super) cached: Vec<(Slot, u8)>,
     /// Per op: the entry of `cached` whose slot a `GetState`/`SetState` names.
     pub(super) resident: Vec<Option<usize>>,
-    /// Per op, plus one for falling off the end of the block.
+    /// Per op.
     pub(super) sync: Vec<Sync>,
 }
 
@@ -181,7 +181,7 @@ fn sync(
 ) -> (Vec<Option<usize>>, Vec<Sync>) {
     let ops = &function.ops;
     let mut resident = vec![None; ops.len()];
-    let mut sync: Vec<Sync> = (0..=ops.len()).map(|_| Sync::default()).collect();
+    let mut sync: Vec<Sync> = ops.iter().map(|_| Sync::default()).collect();
     let mut dirty = vec![false; live.len()];
     for (index, op) in ops.iter().enumerate() {
         let at = &mut sync[index];
@@ -244,11 +244,6 @@ fn sync(
                 at.load.push(k);
             }
         }
-    }
-    if !ops.last().is_some_and(Op::is_terminator) {
-        sync[ops.len()]
-            .store
-            .extend((0..live.len()).filter(|&k| dirty[k]));
     }
     (resident, sync)
 }
