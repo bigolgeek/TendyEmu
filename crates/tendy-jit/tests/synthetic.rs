@@ -5176,3 +5176,84 @@ fn slots_that_memory_can_alias_stay_in_memory() {
     let state = run_pinned(emit_state_pointer);
     assert_eq!(state.r[1], 12);
 }
+
+// One test per way of leaving a block without returning to the host. The
+// successor at 0x2000 copies `r1` from state memory into `r0`, and the host
+// writes the location once, so it was reached from generated code.
+
+/// `from` at 0x1000 with pinned slots, its successors compiled first.
+fn run_chained(from: EmitFn, gate: i32) -> State {
+    let mut h = pinned_harness(&[
+        (0x1000, from, true),
+        (0x2000, emit_read_r1, true),
+        (0x2004, emit_read_r1, true),
+    ]);
+    compile_all(&mut h, &[0x2000, 0x2004, 0x1000]);
+    h.state.r = [0, 100, 0, 0];
+    h.state.i[0] = gate;
+    assert_eq!(
+        h.jit.run_cached(0x1000, &mut h.state).expect("run"),
+        None,
+        "the successor exited"
+    );
+    assert_eq!(h.jit.frontend().write_calls.get(), 1, "chained");
+    h.state
+}
+
+fn emit_bump_r1_jump(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    bump(b, s.r[1], 1);
+    b.jump(0x2000u64);
+}
+
+#[test]
+fn a_linked_jump_writes_cached_slots_back_first() {
+    let state = run_chained(emit_bump_r1_jump, 0);
+    assert_eq!((state.r[0], state.r[1]), (101, 101));
+}
+
+fn emit_bump_r1_branch(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    bump(b, s.r[1], 1);
+    let gate = b.get_state(s.i[0]);
+    let zero = b.iconst(Type::I32, 0);
+    let cond = b.icmp(Condition::Ne, gate, zero);
+    b.branch(cond, 0x2000u64, 0x2004u64);
+}
+
+#[test]
+fn a_linked_branch_writes_cached_slots_back_first() {
+    for gate in [0, 1] {
+        let state = run_chained(emit_bump_r1_branch, gate);
+        assert_eq!((state.r[0], state.r[1]), (101, 101), "gate {gate}");
+    }
+}
+
+/// Taken: the linked successor. Not taken: more work on the same register.
+fn emit_bump_r1_jump_if(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    bump(b, s.r[1], 1);
+    let gate = b.get_state(s.i[0]);
+    let zero = b.iconst(Type::I32, 0);
+    let cond = b.icmp(Condition::Ne, gate, zero);
+    b.jump_if(cond, 0x2000u64);
+    bump(b, s.r[1], 10);
+    b.exit();
+}
+
+#[test]
+fn a_linked_jump_if_writes_cached_slots_back_first() {
+    let state = run_chained(emit_bump_r1_jump_if, 1);
+    assert_eq!((state.r[0], state.r[1]), (101, 101), "taken");
+    let state = run_chained(emit_bump_r1_jump_if, 0);
+    assert_eq!((state.r[0], state.r[1]), (0, 111), "not taken");
+}
+
+fn emit_bump_r1_jump_indirect(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    bump(b, s.r[1], 1);
+    let key = b.iconst(Type::I64, 0x2000);
+    b.jump_indirect(key);
+}
+
+#[test]
+fn an_indirect_jump_hit_writes_cached_slots_back_first() {
+    let state = run_chained(emit_bump_r1_jump_indirect, 0);
+    assert_eq!((state.r[0], state.r[1]), (101, 101));
+}
