@@ -8,6 +8,7 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::ptr;
+use std::sync::atomic::{AtomicU32, Ordering};
 use tendy_jit::backend::{Config, FaultResult, FaultStatistics, Jit, JitError, disassemble_at};
 use tendy_jit::gir::{
     CodeDependency, Condition, Effects, Endian, Flags, FloatCondition, Frontend, FunctionBuilder,
@@ -3672,4 +3673,715 @@ fn fastmem_stores_to_a_watched_page_take_the_slow_path() {
 
     assert_eq!((generation, pages), (2, [1, 0, 2, 0]));
     assert_eq!((fixture.data.writes, fixture.data.last_write), (1, 0x1200));
+}
+
+// ---------------------------------------------------------------------------
+// Value register allocation.
+// ---------------------------------------------------------------------------
+
+/// Eight integer ops with at most three values live at once.
+fn emit_straight_line(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    let x = b.get_state(s.r[0]);
+    let y = b.get_state(s.r[1]);
+    let sum = b.iadd(x, y);
+    let z = b.get_state(s.r[2]);
+    let mix = b.bxor(sum, z);
+    let seven = b.iconst(Type::I32, 7);
+    let out = b.iadd(mix, seven);
+    b.set_state(s.r[3], out);
+}
+
+/// `mov [rbp + disp], reg` (32- or 64-bit, any register) in `code`: a value
+/// written to a stack slot.
+fn stack_slot_stores(code: &[u8]) -> usize {
+    code.windows(3)
+        .filter(|w| {
+            matches!(w[0], 0x48 | 0x4C) && w[1] == 0x89 && matches!(w[2] & 0xC7, 0x45 | 0x85)
+        })
+        .count()
+}
+
+/// Size of `emit_straight_line`'s block when every value lived in a stack slot.
+const STACK_SLOT_STRAIGHT_LINE_BYTES: usize = 160;
+
+#[test]
+fn straight_line_block_keeps_short_lived_values_out_of_the_stack() {
+    let mut h = Harness::new(&[(0x100, emit_straight_line, true)]);
+    h.state.r = [5, 9, 0x30, 0];
+    let listing = h.jit.listing(&h.mem, 0x100).expect("listing");
+    h.run(0x100);
+    assert_eq!(h.state.r[3], ((5 + 9) ^ 0x30) + 7);
+    assert_eq!(
+        stack_slot_stores(&listing.code),
+        0,
+        "values dying within the next op went through the stack:\n{}",
+        disassemble_at(&listing.code, 0)
+    );
+    assert!(
+        listing.code.len() < STACK_SLOT_STRAIGHT_LINE_BYTES,
+        "block is {} bytes, the stack-slot lowering needed {STACK_SLOT_STRAIGHT_LINE_BYTES}",
+        listing.code.len()
+    );
+}
+
+/// 24 i32, 20 F32x4 and 20 F64 values live at once, across a host call and a
+/// guest store/load; each fold is order-sensitive.
+fn emit_pressure(b: &mut FunctionBuilder, s: &Slots, h: &Hosts) {
+    let ints: Vec<Value> = (0..24)
+        .map(|k| {
+            let x = b.get_state(s.r[k % 4]);
+            let c = b.iconst(Type::I32, k as u64 * 0x101 + 1);
+            b.iadd(x, c)
+        })
+        .collect();
+    // Vector state slots are not lowered; read `State::v` through the host.
+    let base = b.state_address();
+    let load_v = |b: &mut FunctionBuilder, k: usize| {
+        let at = vec_addr(b, base, (core::mem::offset_of!(State, v) + 16 * k) as u64);
+        b.load_host(Type::F32X4, 16, at)
+    };
+    let vectors: Vec<Value> = (0..20)
+        .map(|k| {
+            let x = load_v(b, k % 8);
+            let y = load_v(b, (k / 8 + k + 1) % 8);
+            b.float_binary(Opcode::Fadd, x, y)
+        })
+        .collect();
+    let doubles: Vec<Value> = (0..20)
+        .map(|k| {
+            let x = b.get_state(s.d[k % 8]);
+            let y = b.get_state(s.d[(k / 8 + k + 3) % 8]);
+            b.float_binary(Opcode::Fmul, x, y)
+        })
+        .collect();
+
+    let called = b
+        .call(h.add, &[ints[0], ints[23]])
+        .expect("h_add returns a value");
+    let at = b.iconst(Type::I32, 0x100);
+    b.store(4, at, ints[5]);
+    let loaded = b.load(Type::I32, 4, at);
+
+    let factor = b.iconst(Type::I32, 31);
+    let mut int = called;
+    for &value in ints.iter().chain([&loaded]) {
+        let scaled = b.imul(int, factor);
+        int = b.iadd(scaled, value);
+    }
+    let mut vector = vectors[0];
+    let mut double = doubles[0];
+    for k in 1..20 {
+        let twice = b.float_binary(Opcode::Fadd, vector, vector);
+        vector = b.float_binary(Opcode::Fadd, twice, vectors[k]);
+        let twice = b.float_binary(Opcode::Fadd, double, double);
+        double = b.float_binary(Opcode::Fadd, twice, doubles[k]);
+    }
+    let reversed = b.shuffle(vector, vectors[19], 0b00_01_10_11);
+    let lane = b.extract_lane(vectors[18], 2);
+    b.set_state(s.r[3], int);
+    for (k, value) in [(0, vector), (1, reversed)] {
+        let at = vec_addr(b, base, (core::mem::offset_of!(State, v) + 16 * k) as u64);
+        b.store_host(16, at, value);
+    }
+    b.set_state(s.d[0], double);
+    b.set_state(s.f[0], lane);
+    b.exit();
+}
+
+#[test]
+fn more_live_values_than_registers_still_compute_the_right_result() {
+    let mut h = Harness::new(&[(0x100, emit_pressure, true)]);
+    let r: [u32; 4] = [0x1111, 0x2222_0000, 0x3333, 0x8000_0001];
+    let v: [f32; 32] = std::array::from_fn(|k| (k * 7 % 5) as f32);
+    let d: [f64; 8] = std::array::from_fn(|k| k as f64 - 2.0);
+    h.state.r = r;
+    h.state.v = v;
+    h.state.d = d;
+    let listing = h.jit.listing(&h.mem, 0x100).expect("listing");
+    assert!(
+        stack_slot_stores(&listing.code) > 0,
+        "the block no longer exceeds the registers"
+    );
+    h.run(0x100);
+
+    let ints: Vec<u32> = (0..24)
+        .map(|k| r[k % 4].wrapping_add(k as u32 * 0x101 + 1))
+        .collect();
+    let called = ints[0].wrapping_add(ints[23]);
+    let int = ints
+        .iter()
+        .chain([&ints[5]])
+        .fold(called, |acc, &x| acc.wrapping_mul(31).wrapping_add(x));
+    let vector_of = |k: usize| -> [f32; 4] {
+        std::array::from_fn(|lane| v[(k % 8) * 4 + lane] + v[((k / 8 + k + 1) % 8) * 4 + lane])
+    };
+    let vector: [f32; 4] = (1..20).fold(vector_of(0), |acc, k| {
+        std::array::from_fn(|lane| acc[lane] * 2.0 + vector_of(k)[lane])
+    });
+    let double_of = |k: usize| d[k % 8] * d[(k / 8 + k + 3) % 8];
+    let double = (1..20).fold(double_of(0), |acc, k| acc * 2.0 + double_of(k));
+    let last = vector_of(19);
+
+    assert_eq!(h.state.r[3], int);
+    assert_eq!(h.state.calls, 1);
+    assert_eq!(h.state.v[0..4], vector);
+    assert_eq!(h.state.v[4..8], [vector[3], vector[2], last[1], last[0]]);
+    assert_eq!(h.state.d[0], double);
+    assert_eq!(h.state.f[0], vector_of(18)[2]);
+}
+
+// Randomized pressure: one random program, run as IR and as a Rust model.
+
+#[derive(Clone, Copy)]
+struct RandomOp {
+    kind: u32,
+    d: usize,
+    a: usize,
+    b: usize,
+    c: usize,
+    imm: u32,
+}
+
+struct RandomBody {
+    seeds: Vec<u32>,
+    ops: Vec<RandomOp>,
+}
+
+const RANDOM_KINDS: u32 = 25;
+const RANDOM_DOUBLES: usize = 18;
+
+fn random_body(seed: u64) -> RandomBody {
+    let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    let mut next = move || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        (x >> 16) as u32
+    };
+    let live = 16 + next() as usize % 9;
+    let seeds = (0..live).map(|_| next()).collect();
+    let ops = (0..60)
+        .map(|_| RandomOp {
+            kind: next() % RANDOM_KINDS,
+            d: next() as usize % live,
+            a: next() as usize % live,
+            b: next() as usize % live,
+            c: next() as usize % live,
+            imm: next(),
+        })
+        .collect();
+    RandomBody { seeds, ops }
+}
+
+thread_local! {
+    static RANDOM_SEED: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Direct RAM in [`FastFixture`], or a page only the callbacks serve.
+fn random_base(imm: u32) -> u32 {
+    if imm & 1 == 0 { 0x200 } else { 0x4200 }
+}
+
+fn emit_random_pressure(b: &mut FunctionBuilder, s: &Slots, h: &Hosts) {
+    let body = random_body(RANDOM_SEED.get());
+    let mut ints: Vec<Value> = body
+        .seeds
+        .iter()
+        .enumerate()
+        .map(|(k, &seed)| {
+            let x = b.get_state(s.r[k % 4]);
+            let c = b.iconst(Type::I32, u64::from(seed));
+            b.bxor(x, c)
+        })
+        .collect();
+    let mut doubles: Vec<Value> = (0..RANDOM_DOUBLES)
+        .map(|k| {
+            let x = b.get_state(s.d[k % 8]);
+            let y = b.get_state(s.d[(k / 8 + k + 3) % 8]);
+            b.float_binary(Opcode::Fadd, x, y)
+        })
+        .collect();
+
+    for op in &body.ops {
+        let (x, y, z) = (ints[op.a], ints[op.b], ints[op.c]);
+        let k = b.iconst(Type::I32, u64::from(op.imm));
+        let zero = b.iconst(Type::I32, 0);
+        let word = b.iconst(Type::I32, 0x3C);
+        ints[op.d] = match op.kind {
+            0 => b.iadd(x, y),
+            1 => b.isub(x, y),
+            2 => b.imul(x, y),
+            3 => b.band(x, y),
+            4 => b.bor(x, k),
+            5 => b.isub(k, x),
+            6 => {
+                let count = b.iconst(Type::I32, u64::from(op.imm & 31));
+                b.shl(x, count)
+            }
+            7 => {
+                let thirty_one = b.iconst(Type::I32, 31);
+                let count = b.band(y, thirty_one);
+                b.lshr(x, count)
+            }
+            8 => b.rotr(x, y),
+            9 => b.ashr(x, y),
+            10 => b.bnot(x),
+            11 => {
+                let less = b.icmp(Condition::Slt, x, y);
+                b.select(less, z, x)
+            }
+            12 => {
+                let below = b.icmp(Condition::Ult, x, k);
+                b.select(below, k, y)
+            }
+            13 => {
+                let (sum, flags) = b.binary_flags(Opcode::Iadd, x, y);
+                let carry = b.test_flags(flags, tendy_jit::gir::FlagCondition::Carry);
+                b.select(carry, z, sum)
+            }
+            14 => {
+                let (difference, flags) = b.binary_flags(Opcode::Isub, x, k);
+                let overflow = b.test_flags(flags, tendy_jit::gir::FlagCondition::Overflow);
+                b.select(overflow, z, difference)
+            }
+            15 => {
+                let carry = b.icmp(Condition::Slt, z, zero);
+                let (sum, flags) = b.ternary_flags(Opcode::Iadc, x, y, carry);
+                let negative = b.test_flags(flags, tendy_jit::gir::FlagCondition::Negative);
+                b.select(negative, sum, z)
+            }
+            16 => {
+                let carry = b.icmp(Condition::Slt, z, zero);
+                b.ternary(Opcode::Isbc, x, y, carry)
+            }
+            17 => b.bswap(x, 4),
+            18 => b.clz(x),
+            19 => b.insert_bits(x, y, u64::from(op.imm)),
+            20 => b.call(h.add, &[x, y]).expect("h_add returns a value"),
+            21 => {
+                let less = b.icmp(Condition::Slt, x, y);
+                b.call_if(less, h.void, &[]);
+                z
+            }
+            22 => {
+                let base = b.iconst(Type::I32, u64::from(random_base(op.imm)));
+                let offset = b.band(x, word);
+                let at = b.iadd(base, offset);
+                b.store(4, at, y);
+                let other = b.band(z, word);
+                let from = b.iadd(base, other);
+                b.load(Type::I32, 4, from)
+            }
+            23 => {
+                let (p, q, r) = (
+                    doubles[op.a % RANDOM_DOUBLES],
+                    doubles[op.b % RANDOM_DOUBLES],
+                    doubles[op.c % RANDOM_DOUBLES],
+                );
+                doubles[op.d % RANDOM_DOUBLES] = b.multiply_add(Opcode::Fma, p, q, r);
+                y
+            }
+            _ => {
+                let converted = b.float_unary(Opcode::FfromSint, Type::F64, x);
+                let q = doubles[op.b % RANDOM_DOUBLES];
+                doubles[op.d % RANDOM_DOUBLES] = b.float_binary(Opcode::Fsub, q, converted);
+                z
+            }
+        };
+    }
+
+    let factor = b.iconst(Type::I32, 31);
+    let mut acc = ints[0];
+    for &value in &ints[1..] {
+        let scaled = b.imul(acc, factor);
+        acc = b.iadd(scaled, value);
+    }
+    let mut double = doubles[0];
+    for &value in &doubles[1..] {
+        let half = b.float_binary(Opcode::Fadd, double, value);
+        double = b.float_binary(Opcode::Fsub, half, doubles[1]);
+    }
+    b.set_state(s.r[0], acc);
+    b.set_state(s.d[0], double);
+    b.exit();
+}
+
+/// What [`emit_random_pressure`] computes: `(r[0], d[0], host calls)`.
+fn model_random_pressure(seed: u64, r: [u32; 4], d: [f64; 8]) -> (u32, f64, u32) {
+    let body = random_body(seed);
+    let mut ints: Vec<u32> = body
+        .seeds
+        .iter()
+        .enumerate()
+        .map(|(k, &seed)| r[k % 4] ^ seed)
+        .collect();
+    let mut doubles: Vec<f64> = (0..RANDOM_DOUBLES)
+        .map(|k| d[k % 8] + d[(k / 8 + k + 3) % 8])
+        .collect();
+    let mut memory = HashMap::new();
+    let mut calls = 0u32;
+    for op in &body.ops {
+        let (x, y, z, k) = (ints[op.a], ints[op.b], ints[op.c], op.imm);
+        ints[op.d] = match op.kind {
+            0 => x.wrapping_add(y),
+            1 => x.wrapping_sub(y),
+            2 => x.wrapping_mul(y),
+            3 => x & y,
+            4 => x | k,
+            5 => k.wrapping_sub(x),
+            6 => x << (k & 31),
+            7 => x >> (y & 31),
+            8 => x.rotate_right(y & 31),
+            9 => (x as i32).wrapping_shr(y) as u32,
+            10 => !x,
+            11 => {
+                if (x as i32) < (y as i32) {
+                    z
+                } else {
+                    x
+                }
+            }
+            12 => {
+                if x < k {
+                    k
+                } else {
+                    y
+                }
+            }
+            13 => {
+                let (sum, carry) = x.overflowing_add(y);
+                if carry { z } else { sum }
+            }
+            14 => {
+                let (difference, overflow) = (x as i32).overflowing_sub(k as i32);
+                if overflow { z } else { difference as u32 }
+            }
+            15 => {
+                let sum = x.wrapping_add(y).wrapping_add(z >> 31);
+                if sum >> 31 == 1 { sum } else { z }
+            }
+            16 => x.wrapping_add(!y).wrapping_add(z >> 31),
+            17 => x.swap_bytes(),
+            18 => x.leading_zeros(),
+            19 => (x & !k) | (y & k),
+            20 => {
+                calls = calls.wrapping_add(1);
+                x.wrapping_add(y)
+            }
+            21 => {
+                if (x as i32) < (y as i32) {
+                    calls = calls.wrapping_add(100);
+                }
+                z
+            }
+            22 => {
+                let base = random_base(k);
+                memory.insert(base + (x & 0x3C), y);
+                memory.get(&(base + (z & 0x3C))).copied().unwrap_or(0)
+            }
+            23 => {
+                doubles[op.d % RANDOM_DOUBLES] = doubles[op.a % RANDOM_DOUBLES].mul_add(
+                    doubles[op.b % RANDOM_DOUBLES],
+                    doubles[op.c % RANDOM_DOUBLES],
+                );
+                y
+            }
+            _ => {
+                doubles[op.d % RANDOM_DOUBLES] =
+                    doubles[op.b % RANDOM_DOUBLES] - f64::from(x as i32);
+                z
+            }
+        };
+    }
+    let acc = ints[1..]
+        .iter()
+        .fold(ints[0], |acc, &x| acc.wrapping_mul(31).wrapping_add(x));
+    let second = doubles[1];
+    let double = doubles[1..]
+        .iter()
+        .fold(doubles[0], |acc, &x| acc + x - second);
+    (acc, double, calls)
+}
+
+#[test]
+fn random_high_pressure_blocks_match_the_model() {
+    let r = [0x0123_4567, 0x89AB_CDEF, 7, 0xFFFF_FFF0];
+    let d: [f64; 8] = std::array::from_fn(|k| (k as f64 - 3.0) / 8.0);
+    let state = State {
+        r,
+        d,
+        ..State::default()
+    };
+    for seed in 0..300 {
+        RANDOM_SEED.set(seed);
+        let (want_r, want_d, want_calls) = model_random_pressure(seed, r, d);
+        let check = |got: &State, path: &str| {
+            assert_eq!(got.r[0], want_r, "seed {seed}, {path}");
+            assert_f64(&format!("seed {seed}, {path}"), got.d[0], want_d);
+            assert_eq!(got.calls, want_calls, "seed {seed}, {path}");
+        };
+
+        let mut h = Harness::new(&[(0x100, emit_random_pressure, true)]);
+        h.data.bytes.resize(0x8000, 0);
+        h.state = state;
+        h.run(0x100);
+        check(&h.state, "callbacks");
+
+        let fixture = FastFixture::new(1, 0x8000);
+        check(&fixture.run(emit_random_pressure, state), "fastmem");
+    }
+}
+
+/// Lane 0 of an integer scalar, held in a general register or a constant.
+fn emit_scalar_lane_zero(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    let x = b.get_state(s.r[0]);
+    let lane = b.extract_lane(x, 0);
+    b.set_state(s.f[0], lane);
+    let constant = b.iconst(Type::I32, 0x4000_0000);
+    let lane = b.extract_lane(constant, 0);
+    b.set_state(s.f[1], lane);
+    // The same two scalars through `shuffle`, which reads lane 0 of each.
+    let both = b.shuffle(x, constant, 0);
+    let base = b.state_address();
+    let at = vec_addr(b, base, core::mem::offset_of!(State, v) as u64);
+    b.store_host(16, at, both);
+    b.exit();
+}
+
+#[test]
+fn lane_zero_of_an_integer_scalar_is_its_bits() {
+    let mut h = Harness::new(&[(0x100, emit_scalar_lane_zero, true)]);
+    h.state.r[0] = 0x3F80_0000;
+    h.run(0x100);
+    assert_eq!(h.state.f[0].to_bits(), 0x3F80_0000, "register");
+    assert_eq!(h.state.f[1].to_bits(), 0x4000_0000, "constant");
+    assert_eq!(h.state.v[0..4], [1.0, 1.0, 2.0, 2.0], "shuffle");
+}
+
+/// Memory a stored constant points at, so a store through the value is seen.
+static CONSTANT_DECOY: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
+
+/// 16-byte host stores of integer scalars that are themselves valid addresses:
+/// one in a register, one a constant.
+fn emit_store_wide_scalar(b: &mut FunctionBuilder, _s: &Slots, _h: &Hosts) {
+    let base = b.state_address();
+    let v_off = core::mem::offset_of!(State, v) as u64;
+    let register = vec_addr(b, base, v_off + 32);
+    let at = vec_addr(b, base, v_off);
+    b.store_host(16, at, register);
+    let constant = b.iconst(Type::I64, CONSTANT_DECOY.as_ptr() as u64);
+    let at = vec_addr(b, base, v_off + 16);
+    b.store_host(16, at, constant);
+    b.exit();
+}
+
+#[test]
+fn wide_host_store_of_an_integer_scalar_writes_only_the_target() {
+    let mut h = Harness::new(&[(0x100, emit_store_wide_scalar, true)]);
+    h.state.v = [7.0; 32];
+    let register = ptr::addr_of!(h.state.v[8]) as u64;
+    h.run(0x100);
+    let constant_decoy = CONSTANT_DECOY.each_ref().map(|x| x.load(Ordering::Relaxed));
+    assert_eq!(
+        (&h.state.v[8..12], constant_decoy),
+        (&[7.0f32; 4][..], [0; 4]),
+        "wrote through the value"
+    );
+    assert_eq!(h.state.v[12..], [7.0; 20], "wrote past the target");
+    // Only lane 0 of a scalar is defined.
+    assert_eq!(h.state.v[0].to_bits(), register as u32, "register");
+    assert_eq!(
+        h.state.v[4].to_bits(),
+        CONSTANT_DECOY.as_ptr() as u64 as u32,
+        "constant"
+    );
+}
+
+/// Twelve ints live across `fround` in all four modes, then a two-way branch
+/// on a condition defined while the registers are full. The compare is the
+/// last read of `ints[0]`, so without the branch's clobbers the condition
+/// takes over its register, which the branch template writes first.
+fn emit_pressure_round_branch(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    let ints: Vec<Value> = (0..12)
+        .map(|k| {
+            let x = b.get_state(s.r[k % 3]);
+            let c = b.iconst(Type::I32, k as u64 * 0x101 + 1);
+            b.iadd(x, c)
+        })
+        .collect();
+    let modes = [
+        RoundMode::NearestEven,
+        RoundMode::Zero,
+        RoundMode::Up,
+        RoundMode::Down,
+    ];
+    let rounded: Vec<Value> = (0..4)
+        .map(|k| {
+            let x = b.get_state(s.d[k]);
+            b.fround(x, modes[k])
+        })
+        .collect();
+    for (k, value) in rounded.into_iter().enumerate() {
+        b.set_state(s.d[4 + k], value);
+    }
+    // These two take the registers `fround` writes, which the condition must
+    // not get for the branch to be what is under test.
+    let x = b.get_state(s.r[0]);
+    let y = b.get_state(s.r[1]);
+    let one = b.iconst(Type::I32, 1);
+    let cond = b.icmp(Condition::Ne, ints[0], one);
+    let factor = b.iconst(Type::I32, 31);
+    let mut total = x;
+    for &value in [y].iter().chain(&ints[1..]) {
+        let scaled = b.imul(total, factor);
+        total = b.iadd(scaled, value);
+    }
+    b.set_state(s.r[3], total);
+    b.branch(cond, 0x1110u64, 0x1120u64);
+}
+
+#[test]
+fn pressure_survives_rounding_and_a_linked_branch() {
+    let steps = [
+        (0x1100, emit_pressure_round_branch as EmitFn, true),
+        (0x1110, emit_set_r1_hit_a, true),
+        (0x1120, emit_set_r1_hit_b, true),
+    ];
+    let mut h = Harness::new(&steps);
+    for at in [0x1100u64, 0x1110, 0x1120] {
+        h.jit.precompile(&h.mem, at).expect("compile");
+    }
+    // `r0 == 0` makes `ints[0] == 1`, the false arm.
+    for (r0, hit) in [(7u32, 11u32), (0, 22)] {
+        let r = [r0, 0x2222_0000, 0x8000_0001];
+        h.state = State::default();
+        h.state.r[..3].copy_from_slice(&r);
+        h.state.d[..4].copy_from_slice(&[2.5, -1.5, 2.25, -2.25]);
+        let calls = h.jit.frontend().write_calls.get();
+        let missing = h.jit.run_cached(0x1100, &mut h.state).expect("run");
+
+        let total = (1..12u32).fold(r[0].wrapping_mul(31).wrapping_add(r[1]), |total, k| {
+            let value = r[k as usize % 3].wrapping_add(k * 0x101 + 1);
+            total.wrapping_mul(31).wrapping_add(value)
+        });
+        assert_eq!(missing, None);
+        assert_eq!(h.state.d[4..8], [2.0, -1.0, 3.0, -3.0], "rounding");
+        assert_eq!(h.state.r[3], total, "ints across fround");
+        assert_eq!(h.state.r[1], hit, "branch arm for r0 = {r0}");
+        assert_eq!(h.jit.frontend().write_calls.get(), calls + 1, "linked");
+    }
+}
+
+/// Twelve ints and twelve doubles live at once, so the block takes every
+/// callee-saved pool register, then leaves through a chainable jump.
+fn emit_callee_saved_then_jump(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    let ints: Vec<Value> = (0..12)
+        .map(|k| {
+            let x = b.get_state(s.r[k % 4]);
+            let c = b.iconst(Type::I32, k as u64 + 1);
+            b.iadd(x, c)
+        })
+        .collect();
+    let doubles: Vec<Value> = (0..12)
+        .map(|k| {
+            let x = b.get_state(s.d[k % 8]);
+            b.float_binary(Opcode::Fadd, x, x)
+        })
+        .collect();
+    let mut total = ints[0];
+    for &value in &ints[1..] {
+        total = b.iadd(total, value);
+    }
+    let mut sum = doubles[0];
+    for &value in &doubles[1..] {
+        sum = b.float_binary(Opcode::Fadd, sum, value);
+    }
+    b.set_state(s.r[3], total);
+    b.set_state(s.d[0], sum);
+    b.jump(0x1210u64);
+}
+
+/// Enter a block as the host does, with a marker in every callee-saved
+/// register that inline assembly may name (not `rbx` or `rbp`), check the
+/// markers afterwards and return the block's status. No Rust frame sits
+/// between the block and the check, so a lost register fails an assertion.
+#[cfg(windows)]
+unsafe fn enter_with_markers(entry: *const u8, context: *mut u64, state: *mut State) -> u32 {
+    let status: u64;
+    let mut g: [u64; 6] = std::array::from_fn(|k| 0x5EED_0000 + k as u64);
+    let mut x: [f64; 10] = std::array::from_fn(|k| 1000.5 + k as f64);
+    let markers = (g, x.map(f64::to_bits));
+    unsafe {
+        std::arch::asm!(
+            "sub rsp, 32",
+            "call rax",
+            "add rsp, 32",
+            inout("rax") entry => status,
+            in("rcx") context,
+            in("rdx") state,
+            inout("rsi") g[0],
+            inout("rdi") g[1],
+            inout("r12") g[2],
+            inout("r13") g[3],
+            inout("r14") g[4],
+            inout("r15") g[5],
+            inout("xmm6") x[0],
+            inout("xmm7") x[1],
+            inout("xmm8") x[2],
+            inout("xmm9") x[3],
+            inout("xmm10") x[4],
+            inout("xmm11") x[5],
+            inout("xmm12") x[6],
+            inout("xmm13") x[7],
+            inout("xmm14") x[8],
+            inout("xmm15") x[9],
+            clobber_abi("C"),
+        );
+    }
+    assert_eq!(g, markers.0, "callee-saved general registers");
+    assert_eq!(x.map(f64::to_bits), markers.1, "callee-saved xmm registers");
+    status as u32
+}
+
+#[cfg(not(windows))]
+unsafe fn enter_with_markers(entry: *const u8, context: *mut u64, state: *mut State) -> u32 {
+    let status: u64;
+    let mut g: [u64; 4] = std::array::from_fn(|k| 0x5EED_0000 + k as u64);
+    let markers = g;
+    unsafe {
+        std::arch::asm!(
+            "call rax",
+            inout("rax") entry => status,
+            inout("rdi") context => _,
+            inout("rsi") state => _,
+            inout("r12") g[0],
+            inout("r13") g[1],
+            inout("r14") g[2],
+            inout("r15") g[3],
+            clobber_abi("C"),
+        );
+    }
+    assert_eq!(g, markers, "callee-saved general registers");
+    status as u32
+}
+
+#[test]
+fn chained_block_returns_the_hosts_callee_saved_registers() {
+    let steps = [
+        (0x1200, emit_callee_saved_then_jump as EmitFn, true),
+        (0x1210, emit_set_r1_hit_a, true),
+    ];
+    let mut h = Harness::new(&steps);
+    for at in [0x1200u64, 0x1210] {
+        h.jit.precompile(&h.mem, at).expect("compile");
+    }
+    let entry = h.jit.code(0x1200).expect("compiled").as_ptr();
+    // Neither block reads the context: no callbacks, and the jump is linked.
+    let mut context = [0u64; 16];
+    h.state.d[..8].copy_from_slice(&[1.0; 8]);
+    let status = unsafe { enter_with_markers(entry, context.as_mut_ptr(), &mut h.state) };
+    assert_eq!(status, 0, "the second block exited");
+    assert_eq!(h.state.r[1], 11, "the jump chained");
+    assert_eq!(h.state.r[3], 78);
+    assert_eq!(h.state.d[0], 24.0);
 }
