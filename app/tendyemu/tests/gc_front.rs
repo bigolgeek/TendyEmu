@@ -377,13 +377,16 @@ fn asking_for_a_recompiler_that_is_not_built_says_so_and_boots() {
         app.open(&disc_path).expect("the disc opens"),
         SystemKind::Gc
     );
-    let expected = if has_recompiler() {
-        "GameCube opened"
+    let notice = app.notice().expect("the open line").text.clone();
+    if has_recompiler() {
+        assert_eq!(notice, "GameCube opened");
+    } else if cfg!(target_arch = "x86_64") {
+        assert_eq!(
+            notice,
+            "GameCube: this build has no recompiler; using the interpreter"
+        );
     } else {
-        "GameCube: this build has no recompiler; using the interpreter"
-    };
-    assert_eq!(
-        app.notice().map(|notice| notice.text.as_str()),
-        Some(expected)
-    );
+        // Which reason is given depends on the build; either way the disc boots interpreted.
+        assert!(notice.ends_with("using the interpreter"), "{notice}");
+    }
 }

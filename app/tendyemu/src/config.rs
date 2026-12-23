@@ -596,8 +596,14 @@ pub fn parse_named(text: &str, default_section: &str, file: &str) -> Result<Load
             }
             continue;
         };
-        let value = parse_value(spec, &section, key, value, file, line_number)?;
-        config.set(&section, key, value);
+        let word = parse_value(spec, &section, key, value, file, line_number)?;
+        // `[gc] cpu` says so when it ignores a word (#259); the other choice keys are silent.
+        if (section.as_str(), key) == ("gc", "cpu") && word != unquote(value) {
+            notices.push(format!(
+                "{file}: line {line_number}: gc.cpu must be auto, jit or interpreter; using auto"
+            ));
+        }
+        config.set(&section, key, word);
     }
     Ok(Loaded { config, notices })
 }

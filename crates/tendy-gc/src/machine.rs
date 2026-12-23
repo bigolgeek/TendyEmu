@@ -990,7 +990,7 @@ fn axis(value: i16) -> u8 {
 }
 
 /// SPEC §13.3: the deterministic differential opcode fuzzer (test-only, needs the recompiler).
-#[cfg(all(test, feature = "gc-jit"))]
+#[cfg(all(test, feature = "gc-jit", target_arch = "x86_64"))]
 mod gc_fuzz;
 
 #[cfg(test)]
@@ -2911,7 +2911,7 @@ mod tests {
         }
         match cpu {
             Cpu::Interpreter => (0..program.len()).for_each(|_| machine.core.emu.step()),
-            #[cfg(feature = "gc-jit")]
+            #[cfg(all(feature = "gc-jit", target_arch = "x86_64"))]
             Cpu::Jit => {
                 machine.run_frame();
             }
@@ -2938,7 +2938,7 @@ mod tests {
         fprf_results(Cpu::Interpreter);
     }
 
-    #[cfg(feature = "gc-jit")]
+    #[cfg(all(feature = "gc-jit", target_arch = "x86_64"))]
     #[test]
     fn floating_point_results_set_fprf_on_the_jit() {
         fprf_results(Cpu::Jit);
@@ -2995,7 +2995,7 @@ mod tests {
         assert_eq!(run.cr >> 24, 0b0000_0100);
     }
 
-    #[cfg(feature = "gc-jit")]
+    #[cfg(all(feature = "gc-jit", target_arch = "x86_64"))]
     #[test]
     fn mcrfs_reads_back_the_class_of_the_last_result_on_the_jit() {
         let program = [0xFC00_0818, 0xFC90_0080, 0xFC0C_0080];
@@ -3011,7 +3011,7 @@ mod tests {
         nan_results(Cpu::Interpreter);
     }
 
-    #[cfg(feature = "gc-jit")]
+    #[cfg(all(feature = "gc-jit", target_arch = "x86_64"))]
     #[test]
     fn invalid_operations_make_the_powerpc_nan_on_the_jit() {
         nan_results(Cpu::Jit);
@@ -3202,7 +3202,7 @@ mod tests {
         fctiw_rn_results(Cpu::Interpreter);
     }
 
-    #[cfg(feature = "gc-jit")]
+    #[cfg(all(feature = "gc-jit", target_arch = "x86_64"))]
     #[test]
     fn fctiw_rounds_by_fpscr_rn_on_the_jit() {
         fctiw_rn_results(Cpu::Jit);
@@ -3275,7 +3275,7 @@ mod tests {
         paired_nan_results(Cpu::Interpreter);
     }
 
-    #[cfg(feature = "gc-jit")]
+    #[cfg(all(feature = "gc-jit", target_arch = "x86_64"))]
     #[test]
     fn paired_single_invalid_operations_make_the_powerpc_nan_on_the_jit() {
         paired_nan_results(Cpu::Jit);
@@ -3448,7 +3448,7 @@ mod tests {
         gekko.gprs[8] = 0xFEED_F00D;
         match cpu {
             Cpu::Interpreter => (0..text.len() - 1).for_each(|_| machine.core.emu.step()),
-            #[cfg(feature = "gc-jit")]
+            #[cfg(all(feature = "gc-jit", target_arch = "x86_64"))]
             Cpu::Jit => {
                 machine.run_frame();
             }
@@ -3483,7 +3483,7 @@ mod tests {
         page_table_checks(Cpu::Interpreter);
     }
 
-    #[cfg(feature = "gc-jit")]
+    #[cfg(all(feature = "gc-jit", target_arch = "x86_64"))]
     #[test]
     fn data_accesses_walk_the_hashed_page_table_on_the_jit() {
         page_table_checks(Cpu::Jit);
@@ -3493,7 +3493,7 @@ mod tests {
     /// across block boundaries. When the batch budget runs out between blocks, the
     /// entry budget guard fires in a chained block: the guest PC must be that block's
     /// address, as a dispatcher entry would have left it.
-    #[cfg(feature = "gc-jit")]
+    #[cfg(all(feature = "gc-jit", target_arch = "x86_64"))]
     #[test]
     fn dsp_chained_blocks_hit_the_budget_guard_at_the_chained_pc() {
         use gecko::flipper::dsp::jit::DspJit;
@@ -3993,9 +3993,9 @@ mod streamed {
             .ok()
             .and_then(|count| count.parse().ok())
             .unwrap_or(3);
-        #[cfg(feature = "gc-jit")]
+        #[cfg(all(feature = "gc-jit", target_arch = "x86_64"))]
         let variants = [("interp", Cpu::Interpreter), ("jit", Cpu::Jit)];
-        #[cfg(not(feature = "gc-jit"))]
+        #[cfg(not(all(feature = "gc-jit", target_arch = "x86_64")))]
         let variants = [("interp", Cpu::Interpreter)];
 
         let mut reference = None;
@@ -4052,7 +4052,7 @@ mod streamed {
     /// Guest instructions and block entries the recompiler has retired so far; zeros without
     /// `gc-jit` or before the first compiled block.
     fn jit_counts(machine: &GcMachine) -> (u64, u64) {
-        #[cfg(feature = "gc-jit")]
+        #[cfg(all(feature = "gc-jit", target_arch = "x86_64"))]
         if let Some(jit) = machine.core.emu.jit.as_deref() {
             return (jit.executed_instructions(), jit.blocks_executed());
         }

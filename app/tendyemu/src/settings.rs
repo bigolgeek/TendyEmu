@@ -53,6 +53,9 @@ pub enum Row {
     /// dropped in `gc/ipl.bin`; off, the disc boots from its own executable. Asking for it without
     /// that file is `§2`'s refusal, word for word.
     GcBootMenu,
+    /// Which GameCube CPU backend the next open runs (#259). `interpreter` is the way past a
+    /// recompiler bug.
+    GcCpu,
     /// The optional DS-mode images (`05-ds.md` §4.2, §9.3): a 256 KiB firmware, a 16 KiB ARM7
     /// BIOS and a 4 or 32 KiB ARM9 BIOS. Empty leaves the generated firmware or HLE BIOS in place;
     /// a named file wins over the `ds/` drop-in, and a bad one is refused by path.
@@ -88,7 +91,7 @@ pub enum Row {
 }
 
 /// The rows in drawer order.
-pub const ALL: [Row; 42] = [
+pub const ALL: [Row; 43] = [
     Row::StatusBar,
     Row::Rewind,
     Row::Console,
@@ -110,6 +113,7 @@ pub const ALL: [Row; 42] = [
     Row::NesPc10Mirroring,
     Row::Firmware,
     Row::GcBootMenu,
+    Row::GcCpu,
     Row::DsFirmware,
     Row::DsBios7,
     Row::DsBios9,
@@ -157,6 +161,7 @@ pub fn key(row: Row) -> &'static str {
         Row::NesPc10Mirroring => "pc10_mirroring",
         Row::Firmware => "firmware",
         Row::GcBootMenu => "boot_menu",
+        Row::GcCpu => "cpu",
         Row::DsFirmware => "firmware",
         Row::DsBios7 => "bios7",
         Row::DsBios9 => "bios9",
@@ -198,6 +203,7 @@ pub fn label(row: Row) -> &'static str {
         Row::NesPc10Mirroring => "Arcade nametables",
         Row::Firmware => "Firmware",
         Row::GcBootMenu => "Boot menu",
+        Row::GcCpu => "CPU",
         Row::DsFirmware => "DS firmware",
         Row::DsBios7 => "DS ARM7 BIOS",
         Row::DsBios9 => "DS ARM9 BIOS",
@@ -256,6 +262,7 @@ fn desc(row: Row) -> &'static str {
         Row::GcBootMenu => {
             "The IPL boot menu, from the ipl.bin in your GameCube folder (on next open)"
         }
+        Row::GcCpu => "Interpreter is slower, and avoids recompiler crashes (on next open)",
         Row::DsFirmware => {
             "A 256 KiB DS firmware file to use instead of the built-in one (on next open)"
         }
@@ -291,6 +298,7 @@ pub fn is_advanced(row: Row) -> bool {
             | Row::NesPc10Board
             | Row::NesPc10Mirroring
             | Row::NesDip(_)
+            | Row::GcCpu
     )
 }
 
@@ -317,7 +325,8 @@ fn kind(row: Row) -> RowKind {
         | Row::NesPc10Board
         | Row::NesPc10Mirroring
         | Row::NesPort(_)
-        | Row::NesExpansion => RowKind::Choice,
+        | Row::NesExpansion
+        | Row::GcCpu => RowKind::Choice,
         _ => RowKind::Pick,
     }
 }
@@ -346,7 +355,7 @@ fn section(row: Row) -> &'static str {
         | Row::NesExpansion
         | Row::NesHistory => "nes",
         Row::Firmware => "snes",
-        Row::GcBootMenu => "gc",
+        Row::GcBootMenu | Row::GcCpu => "gc",
         Row::DsFirmware
         | Row::DsBios7
         | Row::DsBios9
@@ -380,7 +389,7 @@ fn system(row: Row) -> Option<SystemKind> {
         | Row::NesExpansion
         | Row::NesHistory => Some(SystemKind::Nes),
         Row::Firmware => Some(SystemKind::Snes),
-        Row::GcBootMenu => Some(SystemKind::Gc),
+        Row::GcBootMenu | Row::GcCpu => Some(SystemKind::Gc),
         Row::DsFirmware
         | Row::DsBios7
         | Row::DsBios9
@@ -388,6 +397,12 @@ fn system(row: Row) -> Option<SystemKind> {
         | Row::DsiBios9i
         | Row::DsiNand => Some(SystemKind::Nds),
     }
+}
+
+/// The GameCube's two rows: both are read before a disc boots, so both are offered with nothing
+/// running.
+fn is_gc(row: Row) -> bool {
+    matches!(row, Row::GcBootMenu | Row::GcCpu)
 }
 
 /// Whether the row is one of the DS/DSi image files (`05-ds.md` §4.2, §9.3).
@@ -410,7 +425,7 @@ fn systems(row: Row) -> crate::menu::Systems {
     // views, leaving it only on the 64DD/N64 selector view. The GameCube's boot-menu row and the
     // DS/DSi file rows are here for the same reason: a refusal leaves nothing running, and these
     // rows are the only way back out of it without editing config.toml.
-    if row == Row::DdIpl || row == Row::GcBootMenu || is_ds_file(row) {
+    if row == Row::DdIpl || is_gc(row) || is_ds_file(row) {
         return crate::menu::Systems::ALL;
     }
     match system(row) {
@@ -475,7 +490,7 @@ fn visible_with(row: Row, running: Option<SystemKind>, config: &Config, cabinet:
     // file rows fix a wrong-sized DS file or DSi mode's one-line refusal without hand-editing
     // `config.toml`. The System selector's view keeps each one on its own system's view; a
     // running DS game shows them like any DS row.
-    if running.is_none() && (row == Row::DdIpl || row == Row::GcBootMenu || is_ds_file(row)) {
+    if running.is_none() && (row == Row::DdIpl || is_gc(row) || is_ds_file(row)) {
         return true;
     }
     if !system(row).is_none_or(|system| running == Some(system)) {
@@ -491,6 +506,7 @@ fn visible_with(row: Row, running: Option<SystemKind>, config: &Config, cabinet:
     }
 }
 
+const CPU_CHOICES: [&str; 3] = ["auto", "jit", "interpreter"];
 const REWIND_CHOICES: [&str; 6] = ["0", "5", "10", "30", "60", "120"];
 const CONSOLE_CHOICES: [&str; 4] = ["auto", "dmg", "cgb", "sgb"];
 /// The models the `gnw.model` row offers: `auto` (the CRC names the dump) and every model this
@@ -570,6 +586,11 @@ pub fn text(config: &Config, running: Option<SystemKind>, row: Row) -> String {
         Row::GcBootMenu => match value.as_str() {
             "true" => "On".to_string(),
             _ => "Off".to_string(),
+        },
+        Row::GcCpu => match value.as_str() {
+            "jit" => "Recompiler".to_string(),
+            "interpreter" => "Interpreter".to_string(),
+            _ => "Auto".to_string(),
         },
         Row::NesPort(_) => match value.as_str() {
             "zapper" => "Zapper".to_string(),
@@ -753,6 +774,7 @@ pub fn apply(config: &mut Config, running: Option<SystemKind>, row: Row, act: Ro
         Row::NesExpansion => next(&crate::nes::EXPANSION_CHOICES, &current, "none", direction),
         Row::NesHistory => flipped(&current).to_string(),
         Row::GcBootMenu => flipped(&current).to_string(),
+        Row::GcCpu => next(&CPU_CHOICES, &current, "auto", direction),
         _ => return false,
     };
     let section = match row {
@@ -783,6 +805,7 @@ fn announced(row: Row) -> Option<&'static str> {
         Row::PmBios => Some("the BIOS applies when a game is opened again"),
         Row::DdIpl => Some("the IPL applies when a disk is opened again"),
         Row::GcBootMenu => Some("the boot menu applies when a disc is opened again"),
+        Row::GcCpu => Some("the CPU choice applies when a disc is opened again"),
         _ if is_ds_file(row) => Some("the DS files apply when the game is opened again"),
         _ => None,
     }
@@ -1291,6 +1314,29 @@ mod tests {
         assert!(apply(&mut config, gc, Row::GcBootMenu, RowAct::Activate));
         assert_eq!(config.get("gc", "boot_menu"), Some("false"));
         assert_eq!(text(&config, gc, Row::GcBootMenu), "Off");
+    }
+
+    /// `06-gamecube.md` §11 (#259): the CPU row steps through the three backends, writes `[gc] cpu`,
+    /// and is reachable with nothing running, so a disc that brings the recompiler down can be
+    /// opened on the interpreter.
+    #[test]
+    fn the_cpu_row_is_the_gamecubes_and_writes_its_section() {
+        let mut config = Config::new();
+        let gc = Some(SystemKind::Gc);
+        assert!(visible(Row::GcCpu, gc, &config));
+        assert!(visible(Row::GcCpu, None, &config));
+        assert!(!visible(Row::GcCpu, Some(SystemKind::Gb), &config));
+        assert_eq!(text(&config, gc, Row::GcCpu), "Auto");
+
+        for (word, label) in [
+            ("jit", "Recompiler"),
+            ("interpreter", "Interpreter"),
+            ("auto", "Auto"),
+        ] {
+            assert!(apply(&mut config, gc, Row::GcCpu, RowAct::Activate));
+            assert_eq!(config.get("gc", "cpu"), Some(word));
+            assert_eq!(text(&config, gc, Row::GcCpu), label);
+        }
     }
 
     /// `05-ds.md` §4.2, §9.2, §9.3: the DS and DSi image files are rows of the NDS drawer that
