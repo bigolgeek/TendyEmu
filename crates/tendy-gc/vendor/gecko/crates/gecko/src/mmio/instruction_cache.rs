@@ -19,8 +19,8 @@ pub(crate) struct InstructionCache {
 
 const LINES_PER_PAGE: usize = 4096 / CODE_LINE_BYTES as usize;
 
-/// The index of `phys`'s line in `InstructionCache::present`. The `WII` indexing covers both
-/// banks.
+/// TendyEmu spike edit: the index of `phys`'s line in `InstructionCache::present` (#278). The
+/// `WII` indexing covers both banks.
 pub(crate) fn line_index(phys: u32) -> Option<usize> {
     let page = Mmio::<WII>::memory_dirty_page_index(phys)?;
     Some(page * LINES_PER_PAGE + (phys as usize / CODE_LINE_BYTES as usize) % LINES_PER_PAGE)
@@ -53,8 +53,8 @@ impl InstructionCache {
         }
     }
 
-    /// The cached word at `phys`, without filling its line: translation reads ahead of
-    /// execution, and must not cache what the CPU has not reached.
+    /// TendyEmu spike edit: the cached word at `phys`, without filling its line. Translation reads
+    /// ahead of execution, and must not cache what the CPU has not reached (#278).
     pub(crate) fn peek(&self, phys: u32) -> Option<u32> {
         let base = phys & CODE_LINE_MASK;
         let offset = (phys - base) as usize;

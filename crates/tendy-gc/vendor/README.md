@@ -223,13 +223,19 @@ Each change carries a `TendyEmu spike edit:` comment at the site.
     generation and per-4 KiB page generations (MEM1, plus MEM2 on Wii), so fast stores bump the
     same counters as the slow write callback; ARM passes `dirty: None`. Each production edit
     carries a `TendyEmu spike edit:` marker; behind the off-by-default `gc-jit` feature (#259).
-27. `crates/gecko/src/mmio/instruction_cache.rs` (`InstructionCache`, `cached_instruction`,
-    `#[cfg(test)] mod tests`), `crates/gecko/src/mmio.rs` (`Mmio::new`) and
-    `crates/gecko/src/gekko/jit/engine.rs` (`Instance::fastmem`) — the instruction cache counts
-    its lines per 4 KiB dirty page, and Gekko's `DirtyTracking::watch` points at those counts, so
-    a recompiled fast store to a page holding a cached line takes the slow write callback, which
-    drops the line as the interpreter's stores do. Without it a line that was cached but not
-    compiled survived the store. Production edits carry a `TendyEmu spike edit:` marker (#277).
+27. `crates/gecko/src/mmio/instruction_cache.rs` (`InstructionCache`, `line_index`, `peek`,
+    `#[cfg(test)] mod tests`), `crates/gecko/src/mmio.rs` (`Mmio::new`, `queue_icbi_for_range`,
+    `try_fetch_instruction`), `crates/gecko/src/mmio/bus.rs` (`dcbz_line`, `icbi_line`),
+    `crates/gecko/src/gekko/jit/engine.rs` (`Instance::compile`, `Instance::fastmem`),
+    `crates/gecko/src/gekko/jit/frontend.rs` (`HostMemory`, `GekkoFrontend`, `ends_block`) and
+    `crates/gecko/src/gekko/jit/frontend/system.rs` (`cache`, `reach_line`, the `dcbz` lowering)
+    — a build with the recompiler now treats the instruction cache as one without it does. No
+    write drops a line, only `icbi`, HID0 and a state load (#278). Translation reads ahead
+    without filling lines; a compiled block fills each line as execution reaches it, from one
+    flag per line; `isync` ends a block. `dcbz` over a compiled line zeroes it and drops the
+    block (#279). This replaces the per-page line counts of #277, and Gekko sets no
+    `DirtyTracking::watch`, which `tendy-jit` no longer has. Production edits carry a
+    `TendyEmu spike edit:` marker.
 28. `crates/gecko/src/flipper/gx.rs` (`GraphicsProcessor::jit_vtx`),
     `crates/gecko/src/flipper/gx/vertex.rs` and `crates/gecko/src/system.rs` (`load_jit_cache`,
     `save_jit_cache`) — the vertex recompiler was built with the graphics processor whatever the

@@ -160,6 +160,7 @@ pub(super) struct HostMemory {
     mem2: usize,
     code_refcount: usize,
     page_generations: usize,
+    // TendyEmu spike edit: where recompiled code reads which cache lines are filled (#278).
     line_present: usize,
 }
 
@@ -847,6 +848,7 @@ impl<const SYSTEM: SystemId> Frontend for GekkoFrontend<SYSTEM> {
         instruction: &Instruction,
         at: CodeLocation,
     ) {
+        // TendyEmu spike edit: fill cache lines as execution reaches them (#278).
         self.reach_line(builder, at.pc);
         self.block.instrs.push(instruction.0);
         self.block.addresses.push(at.pc);

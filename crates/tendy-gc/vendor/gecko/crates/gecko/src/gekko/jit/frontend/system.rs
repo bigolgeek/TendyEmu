@@ -18,7 +18,8 @@ use crate::system::{System, SystemId, WII};
 
 use super::{CodeLocation, GekkoFrontend, Registers, abi};
 
-/// Not an opcode: asks the `cache` callback to fill the line at `address` (`reach_line`).
+/// TendyEmu spike edit: not an opcode; asks the `cache` callback to fill the line at `address`
+/// (`reach_line`, #278).
 const FETCH_LINE: usize = u32::MAX as usize;
 
 const MSR_POWER_MANAGEMENT: u32 = Msr::zeroed().with_pow(true).raw();
