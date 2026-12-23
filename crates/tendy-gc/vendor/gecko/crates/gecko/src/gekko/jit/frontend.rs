@@ -160,6 +160,8 @@ pub(super) struct HostMemory {
     mem2: usize,
     code_refcount: usize,
     page_generations: usize,
+    // TendyEmu spike edit: where recompiled code reads which cache lines are filled (#278).
+    line_present: usize,
 }
 
 impl HostMemory {
@@ -169,6 +171,7 @@ impl HostMemory {
             mem2: mmio.mem2.as_ptr() as usize,
             code_refcount: mmio.code_refcount_ptr,
             page_generations: mmio.memory_page_generations.as_ptr() as usize,
+            line_present: mmio.instruction_cache.present_ptr() as usize,
         }
     }
 }
@@ -180,6 +183,8 @@ pub struct GekkoFrontend<const SYSTEM: SystemId> {
     pub(super) cache_ready: Option<usize>,
     pub(super) host_memory: HostMemory,
     discarded_line: Box<[u64; 4]>,
+    /// TendyEmu spike edit: whether blocks compiled now must fill instruction cache lines.
+    pub(super) icache_enabled: Cell<bool>,
     block: block::BlockSpec,
     floating_guard: bool,
     observable: SlotSet,
@@ -340,6 +345,7 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
             cache_ready,
             host_memory,
             discarded_line: Box::default(),
+            icache_enabled: Cell::new(false),
             floating_guard: false,
             observable,
             gqr_tables: Box::default(),
@@ -792,7 +798,10 @@ impl<const SYSTEM: SystemId> Frontend for GekkoFrontend<SYSTEM> {
             return false;
         }
 
+        // TendyEmu spike edit: `isync` refetches what follows, so it ends the block: an `icbi`
+        // before it takes effect on the instructions after it (#278).
         block::classify_terminator(*instruction).is_some()
+            || instruction.opcode() == opcode::ISYNC
             || self.dispatches(*instruction)
             || quantized::writes_gqr(*instruction)
     }
@@ -839,6 +848,8 @@ impl<const SYSTEM: SystemId> Frontend for GekkoFrontend<SYSTEM> {
         instruction: &Instruction,
         at: CodeLocation,
     ) {
+        // TendyEmu spike edit: fill cache lines as execution reaches them (#278).
+        self.reach_line(builder, at.pc);
         self.block.instrs.push(instruction.0);
         self.block.addresses.push(at.pc);
         self.block.terminator =

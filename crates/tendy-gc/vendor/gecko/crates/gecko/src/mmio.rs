@@ -848,12 +848,17 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
         lines
     }
 
+    /// RAM under `phys..phys + len` changed: bump the dirty generations and queue any compiled
+    /// block over it for dropping.
+    ///
+    /// TendyEmu spike edit: the emulated instruction cache keeps its lines, as in a build without
+    /// the recompiler; only `icbi` drops one (#278). The block is then recompiled from whatever
+    /// fetch sees: the cached line, or memory if there is none.
     #[cfg(feature = "jit")]
     #[inline(always)]
     pub fn queue_icbi_for_range(&mut self, phys: u32, len: u32) {
         self.mark_memory_dirty_range(phys, len);
         Self::for_each_code_line(phys, len, |line| {
-            self.instruction_cache.invalidate_line(line);
             if self.is_code_chunk(line) {
                 self.pending_icbi.insert(line);
                 self.jit_dirty = 1;
@@ -1002,10 +1007,14 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
     // TendyEmu spike edit: resolve and bounds-check the fetch through `resolve`
     // + `get`, so a straddling or unmapped physical address returns `None`
     // instead of reading past RAM_END or aliasing RAM start.
+    // This is translation's read: it sees a cached line but never fills one (#278).
     pub(crate) fn try_fetch_instruction(&self, addr: u32) -> Option<u32> {
         let phys = virt_to_phys(addr);
-        if self.instruction_cache.enabled && data_cache::is_cached_ram::<SYSTEM>(phys) {
-            return Some(self.cached_instruction(phys));
+        if self.instruction_cache.enabled
+            && data_cache::is_cached_ram::<SYSTEM>(phys)
+            && let Some(word) = self.instruction_cache.peek(phys)
+        {
+            return Some(word);
         }
 
         let (slice, offset) = self.resolve(phys)?;

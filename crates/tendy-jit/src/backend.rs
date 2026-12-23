@@ -627,7 +627,6 @@ impl<'a, F: Frontend> Jit<'a, F> {
                                 pages: dirty.pages as usize as u64,
                                 mem1_bytes: dirty.mem1_bytes,
                                 mem2: dirty.mem2,
-                                watch: dirty.watch.map(|watch| watch as usize as u64),
                             })
                         }
                         None => None,

@@ -197,9 +197,6 @@ impl<const SYSTEM: SystemId> Instance<SYSTEM> {
                     } else {
                         None
                     },
-                    // TendyEmu spike edit: and leave a page with a cached instruction line
-                    // to the callback, which drops the line (#277).
-                    watch: Some(mmio.instruction_cache.page_lines_ptr()),
                 }),
             };
 
@@ -230,6 +227,10 @@ impl<const SYSTEM: SystemId> Instance<SYSTEM> {
     }
 
     fn compile(&mut self, mmio: &mut Mmio<SYSTEM>, location: CodeLocation) {
+        // TendyEmu spike edit: every toggle drops all blocks, so this holds for the block's
+        // lifetime (#278).
+        let enabled = mmio.instruction_cache.enabled;
+        self.jit.frontend().icache_enabled.set(enabled);
         let compilation = self
             .jit
             .precompile(mmio, location)
