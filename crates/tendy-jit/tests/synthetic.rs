@@ -4156,3 +4156,78 @@ fn lane_zero_of_an_integer_scalar_is_its_bits() {
     assert_eq!(h.state.f[1].to_bits(), 0x4000_0000, "constant");
     assert_eq!(h.state.v[0..4], [1.0, 1.0, 2.0, 2.0], "shuffle");
 }
+
+/// Twelve ints live across `fround` in all four modes, then a two-way branch
+/// on a condition defined while the registers are full. The compare is the
+/// last read of `ints[0]`, so without the branch's clobbers the condition
+/// takes over its register, which the branch template writes first.
+fn emit_pressure_round_branch(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    let ints: Vec<Value> = (0..12)
+        .map(|k| {
+            let x = b.get_state(s.r[k % 3]);
+            let c = b.iconst(Type::I32, k as u64 * 0x101 + 1);
+            b.iadd(x, c)
+        })
+        .collect();
+    let modes = [
+        RoundMode::NearestEven,
+        RoundMode::Zero,
+        RoundMode::Up,
+        RoundMode::Down,
+    ];
+    let rounded: Vec<Value> = (0..4)
+        .map(|k| {
+            let x = b.get_state(s.d[k]);
+            b.fround(x, modes[k])
+        })
+        .collect();
+    for (k, value) in rounded.into_iter().enumerate() {
+        b.set_state(s.d[4 + k], value);
+    }
+    // These two take the registers `fround` writes, which the condition must
+    // not get for the branch to be what is under test.
+    let x = b.get_state(s.r[0]);
+    let y = b.get_state(s.r[1]);
+    let one = b.iconst(Type::I32, 1);
+    let cond = b.icmp(Condition::Ne, ints[0], one);
+    let factor = b.iconst(Type::I32, 31);
+    let mut total = x;
+    for &value in [y].iter().chain(&ints[1..]) {
+        let scaled = b.imul(total, factor);
+        total = b.iadd(scaled, value);
+    }
+    b.set_state(s.r[3], total);
+    b.branch(cond, 0x1110u64, 0x1120u64);
+}
+
+#[test]
+fn pressure_survives_rounding_and_a_linked_branch() {
+    let steps = [
+        (0x1100, emit_pressure_round_branch as EmitFn, true),
+        (0x1110, emit_set_r1_hit_a, true),
+        (0x1120, emit_set_r1_hit_b, true),
+    ];
+    let mut h = Harness::new(&steps);
+    for at in [0x1100u64, 0x1110, 0x1120] {
+        h.jit.precompile(&h.mem, at).expect("compile");
+    }
+    // `r0 == 0` makes `ints[0] == 1`, the false arm.
+    for (r0, hit) in [(7u32, 11u32), (0, 22)] {
+        let r = [r0, 0x2222_0000, 0x8000_0001];
+        h.state = State::default();
+        h.state.r[..3].copy_from_slice(&r);
+        h.state.d[..4].copy_from_slice(&[2.5, -1.5, 2.25, -2.25]);
+        let calls = h.jit.frontend().write_calls.get();
+        let missing = h.jit.run_cached(0x1100, &mut h.state).expect("run");
+
+        let total = (1..12u32).fold(r[0].wrapping_mul(31).wrapping_add(r[1]), |total, k| {
+            let value = r[k as usize % 3].wrapping_add(k * 0x101 + 1);
+            total.wrapping_mul(31).wrapping_add(value)
+        });
+        assert_eq!(missing, None);
+        assert_eq!(h.state.d[4..8], [2.0, -1.0, 3.0, -3.0], "rounding");
+        assert_eq!(h.state.r[3], total, "ints across fround");
+        assert_eq!(h.state.r[1], hit, "branch arm for r0 = {r0}");
+        assert_eq!(h.jit.frontend().write_calls.get(), calls + 1, "linked");
+    }
+}
