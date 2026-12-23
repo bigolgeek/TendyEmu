@@ -1,11 +1,14 @@
 //! x86-64 instruction encoding and lowering of the IR to machine code.
 //!
 //! Each IR operation is expanded to a short straight-line sequence that works
-//! in `rax`, `rcx`, `rdx` and `xmm0`-`xmm3`; [`alloc`] gives every value a
-//! register for its lifetime (`r8`-`r11`, `rsi`, `rdi`, `r13`-`r15` for
-//! integers, `xmm4`-`xmm15` for floats and vectors), and only when those run
-//! out a 16-byte stack slot. Constants become immediates. The front end's
-//! state pointer is kept in `rbx` and the runtime context pointer in `r12`.
+//! in `rax`, `rcx`, `rdx` and `xmm0`-`xmm3`. Some also take `r8`-`r11` as
+//! scratch: flagged arithmetic (all four), `fround` (`r8`, `r9`), inline
+//! fastmem accesses and linked exits (`r10`, `r11`). [`alloc`] gives every
+//! value a register for its lifetime (`r8`-`r11`, `rsi`, `rdi`, `r13`-`r15`
+//! for integers, `xmm4`-`xmm15` for floats and vectors), never one that an
+//! op it lives through writes, and only when those run out a 16-byte stack
+//! slot. Constants become immediates. The front end's state pointer is kept
+//! in `rbx` and the runtime context pointer in `r12`.
 //! Floating-point and vector ops use SSE2 only (no SSE3+ instructions);
 //! fused multiply-add calls a small host helper so it rounds once, exactly as
 //! the interpreter's `f64::mul_add` does. The back end assumes the host MXCSR
