@@ -2821,7 +2821,8 @@ impl App {
     pub fn request(&mut self, request: Request) -> bool {
         match request {
             Request::OpenRom => {
-                let dir = crate::file_pick::start_dir(self.rom.as_deref());
+                let last = self.recents.first().map(|recent| recent.path.as_path());
+                let dir = crate::file_pick::open_dir(self.rom.as_deref(), last);
                 match crate::file_pick::rom(&dir) {
                     Some(path) => {
                         let _ = self.open(&path);
