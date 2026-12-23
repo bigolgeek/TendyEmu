@@ -172,6 +172,27 @@ fn a_store_to_a_line_not_yet_reached_is_fetched() {
     }
 }
 
+/// #278: after `dcbst; sync; icbi; isync` the new word is fetched, also by code that runs straight
+/// on into it with no branch in between.
+#[test]
+fn flushed_code_is_fetched_by_the_instructions_that_follow() {
+    for &cpu in CPUS {
+        let mut asm = Asm::new();
+        // Far enough on to leave room for the store and the flush.
+        let slot = (asm.pc() + 4 * 24).next_multiple_of(32);
+        asm.load(15, slot);
+        asm.store(LI_R3_2, 15, 0);
+        asm.make_fetchable(15);
+        while asm.pc() < slot {
+            asm.0.push(NOP);
+        }
+        assert_eq!(asm.pc(), slot);
+        asm.0.push(LI_R3_1);
+        asm.0.push(24 << 26 | 3 << 21 | 5 << 16); // ori r5, r3, 0
+        assert_eq!(asm.run(cpu).core.emu.gekko.gprs[5], 2, "{cpu:?}");
+    }
+}
+
 /// #279: `dcbz` over a compiled line zeroes the data; fetch keeps the old words until `icbi`.
 #[test]
 fn dcbz_over_a_compiled_line_zeroes_the_data() {

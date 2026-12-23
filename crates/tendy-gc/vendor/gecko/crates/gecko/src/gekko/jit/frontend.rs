@@ -797,7 +797,10 @@ impl<const SYSTEM: SystemId> Frontend for GekkoFrontend<SYSTEM> {
             return false;
         }
 
+        // TendyEmu spike edit: `isync` refetches what follows, so it ends the block: an `icbi`
+        // before it takes effect on the instructions after it (#278).
         block::classify_terminator(*instruction).is_some()
+            || instruction.opcode() == opcode::ISYNC
             || self.dispatches(*instruction)
             || quantized::writes_gqr(*instruction)
     }
