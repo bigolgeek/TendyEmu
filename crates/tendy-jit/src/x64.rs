@@ -1580,9 +1580,12 @@ impl<'a> Lower<'a> {
                 address,
                 value,
             } => {
-                self.load(RAX, *address);
+                // `load_vector` uses rax, so it runs before the address is there.
                 if *size == 16 {
                     self.load_vector(XMM0, *value);
+                }
+                self.load(RAX, *address);
+                if *size == 16 {
                     self.asm.movdqu_store(RAX, 0, XMM0);
                 } else {
                     let bits = match size {
