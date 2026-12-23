@@ -244,6 +244,8 @@ Each change carries a `TendyEmu spike edit:` comment at the site.
     execution mode; it is now an `Option` built on the first recompiled draw, so a machine in
     interpreter mode generates no host code, and a host with no back end boots. Production edits
     carry a `TendyEmu spike edit:` marker (#259).
+29. `crates/gecko/src/gekko/jit/engine.rs` (`GekkoJit::compiled_blocks`) — a read-only count of
+    cached blocks, printed by the CPU bench. No behaviour change. Marked at the site (#259).
 
 ## Licence obligations
 
