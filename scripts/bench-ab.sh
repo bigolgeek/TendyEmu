@@ -17,6 +17,10 @@ if [ $# -lt 2 ]; then
     exit 2
 fi
 base=$1 new=$2 rounds=${3:-5} bench=${4:-synthetic_mix_bench}
+if ! [[ $rounds =~ ^[1-9][0-9]*$ ]]; then
+    echo "ROUNDS must be a positive whole number, got '$rounds'" >&2
+    exit 2
+fi
 export TENDY_GC_BENCH_RUNS=${TENDY_GC_BENCH_RUNS:-1}
 results=$(mktemp)
 output=$(mktemp)
@@ -79,6 +83,10 @@ awk -F'\t' '
     }
     END {
         for (i = 1; i <= count; i++) {
+            if (!((keys[i], "base") in n) || !((keys[i], "new") in n)) {
+                printf "%-32s only in %s, not compared\n", keys[i], ((keys[i], "base") in n) ? "base" : "new"
+                continue
+            }
             a = median(keys[i] SUBSEP "base")
             al = lo
             ah = hi

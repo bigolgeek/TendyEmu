@@ -857,16 +857,16 @@ fn synthetic_mix_bench() {
                 times.sort_by(f64::total_cmp);
                 let at = |part: usize| times[(times.len() - 1) * part / 100];
                 println!(
-                    "mix bench {kernel:9} {name:6} run {run}: p50 {:.2} ms/frame, min {:.2}, p99 {:.2}, \
-                     spread {:.0}%, max {:.2}, us/pass {:.2}, passes/frame {passes:.1}, instructions/frame {instructions:.0}, \
+                    "mix bench {kernel:9} {name:6} run {run}: p50 {:.2} ms/frame, min {:.2}, p99 {:.2}, max {:.2}, \
+                     spread {:.0}%, us/pass {:.2}, passes/frame {passes:.1}, instructions/frame {instructions:.0}, \
                      compiled blocks {compiled}, block entries/frame {entries:.0}, \
                      dec/frame {exceptions:.2}, calibration {one_thread:.1}/{all_threads:.1} ms, ram {:#010x}, \
                      checksum {:#018x}",
                     at(50),
                     times[0],
                     at(99),
-                    100.0 * (at(99) - times[0]) / at(50),
                     at(100),
+                    100.0 * (at(99) - times[0]) / at(50),
                     1e3 * at(50) / passes,
                     want.ram,
                     want.picture,
