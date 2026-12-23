@@ -4234,7 +4234,18 @@ fn random_slot_traffic_matches_the_uncached_translation() {
     for seed in 0..500 {
         RANDOM_SEED.set(seed);
         let mut plain = Harness::new(&[(0x100, emit_random_slots, true)]);
-        let mut cached = pinned_harness(&[(0x100, emit_random_slots, true)]);
+        // Even seeds pin every integer slot; odd seeds pin one the block does
+        // not touch, so every slot has to earn its register.
+        let pins = |frontend: &TestFrontend| {
+            let mut config = pinning(frontend);
+            if seed % 2 == 1 {
+                config.pinned = [frontend.slots.pc].into_iter().collect();
+            }
+            config
+        };
+        let frontend = make_frontend(&[(0x100, emit_random_slots, true)]);
+        let config = pins(&frontend);
+        let mut cached = Harness::from_frontend(frontend, config, None);
         for h in [&mut plain, &mut cached] {
             h.data.bytes.resize(0x8000, 0);
             h.state = state;
@@ -4250,7 +4261,7 @@ fn random_slot_traffic_matches_the_uncached_translation() {
         let frontend = make_frontend(&[(0x100, emit_random_slots, true)]);
         let config = Config {
             access: MemoryAccess::Fastmem,
-            ..pinning(&frontend)
+            ..pins(&frontend)
         };
         let mut jit = Jit::new(frontend, config, fixture.memory()).expect("jit");
         let mut fast = state;
@@ -4291,6 +4302,47 @@ fn a_helper_call_saves_the_slots_in_registers_it_destroys() {
     h.run(0x100);
     assert_eq!((h.state.r, h.state.r64), ([2; 4], [12, 22]));
     assert_eq!(h.state.d[0], 12.0);
+}
+
+fn emit_cold_slots(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    emit_six_slots(b, s, 1);
+}
+
+fn emit_hot_slots(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    emit_six_slots(b, s, 3);
+}
+
+/// Six slots spanning a helper call, which makes a preserved register the
+/// first choice.
+fn emit_six_slots(b: &mut FunctionBuilder, s: &Slots, bumps: u32) {
+    for _ in 0..bumps {
+        for slot in [s.r[0], s.r[1], s.r[2], s.r[3], s.r64[0], s.r64[1]] {
+            bump(b, slot, 1);
+        }
+    }
+    let x = b.get_state(s.d[1]);
+    let fused = b.multiply_add(Opcode::Fma, x, x, x);
+    b.set_state(s.d[0], fused);
+    b.exit();
+}
+
+#[test]
+fn a_rarely_used_unpinned_slot_does_not_cost_a_prologue_save() {
+    let saves_r13 = |emit: EmitFn, pin_all: bool| {
+        let frontend = make_frontend(&[(0x100, emit, true)]);
+        let mut config = pinning(&frontend);
+        if !pin_all {
+            // Caching on, with none of the block's slots pinned.
+            config.pinned = [frontend.slots.pc].into_iter().collect();
+        }
+        let mut h = Harness::from_frontend(frontend, config, None);
+        let code = h.jit.listing(&h.mem, 0x100).expect("listing").code;
+        // `mov [rbp + disp8], r13`: the prologue's save.
+        code.windows(3).any(|w| w == [0x4C, 0x89, 0x6D])
+    };
+    assert!(!saves_r13(emit_cold_slots, false), "2 accesses a slot");
+    assert!(saves_r13(emit_hot_slots, false), "6 accesses a slot");
+    assert!(saves_r13(emit_cold_slots, true), "pinned");
 }
 
 /// A callee that writes a slot it does not read.

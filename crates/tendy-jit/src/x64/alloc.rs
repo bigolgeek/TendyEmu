@@ -57,6 +57,11 @@ const VOLATILE_XMMS: &[u8] = if cfg!(windows) {
 /// to values.
 const MAX_CACHED: usize = 6;
 
+/// Accesses at which an unpinned slot is worth a register the prologue has to
+/// save: it costs a load, a store, a save and a restore per entry, chained
+/// entries included.
+const SAVED_WORTH: usize = 5;
+
 /// What the slot cache does at one op, as indices into [`Allocation::cached`].
 #[derive(Default)]
 pub(super) struct Sync {
@@ -445,11 +450,15 @@ pub(super) fn allocate(
             if calls[last] > calls[index + 1] {
                 std::mem::swap(&mut saved, &mut volatile);
             }
+            let cold = id.checked_sub(count).is_some_and(|k| {
+                slots[k].accesses < SAVED_WORTH && !pinned.contains(slots[k].slot)
+            });
             let allowed = volatile
                 .iter()
                 .chain(saved)
                 .copied()
-                .filter(|&reg| forbidden & (1 << reg) == 0);
+                .filter(|&reg| forbidden & (1 << reg) == 0)
+                .filter(|&reg| !(cold && SAVED_GPRS.contains(&reg)));
             let free = allowed
                 .clone()
                 .find(|&reg| owner[base + usize::from(reg)].is_none_or(|v| end[v] <= Some(index)));
