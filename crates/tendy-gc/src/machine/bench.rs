@@ -673,6 +673,10 @@ fn env_count(name: &str, default: usize) -> usize {
 }
 
 fn backends() -> Vec<(&'static str, Cpu)> {
+    #[cfg_attr(
+        not(all(feature = "gc-jit", target_arch = "x86_64")),
+        allow(unused_mut)
+    )]
     let mut all = vec![("interp", Cpu::Interpreter)];
     #[cfg(all(feature = "gc-jit", target_arch = "x86_64"))]
     all.push(("jit", Cpu::Jit));
