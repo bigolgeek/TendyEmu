@@ -111,27 +111,28 @@ fn gb(app: &mut App) -> &mut GbMachine {
         .expect("a Game Boy")
 }
 
-/// The index of `label` among the settings rows, as the drawer builds them.
-fn row_index(app: &App, label: &str) -> usize {
+/// Where `label` sits among the System page's settings rows, plain or Advanced, as the drawer
+/// builds them.
+fn row_ref(app: &App, label: &str) -> menu::Ref {
     Rows::collect(app)
         .groups()
         .iter()
-        .filter(|group| group.module == Module::Settings)
-        .find_map(|group| group.rows.iter().position(|row| row.label == label))
-        .unwrap_or_else(|| panic!("the Emulation page has a {label:?} row"))
+        .filter(|group| matches!(group.module, Module::Settings | Module::Advanced))
+        .find_map(|group| {
+            let index = group.rows.iter().position(|row| row.label == label)?;
+            Some(menu::Ref {
+                module: group.module,
+                index,
+            })
+        })
+        .unwrap_or_else(|| panic!("the System page has a {label:?} row"))
 }
 
 /// Steps a settings row right once.
 fn step(app: &mut App, label: &str) {
-    let at = row_index(app, label);
+    let at = row_ref(app, label);
     assert!(
-        app.request(Request::Row(
-            menu::Ref {
-                module: Module::Settings,
-                index: at,
-            },
-            RowAct::Step(Direction::Right),
-        )),
+        app.request(Request::Row(at, RowAct::Step(Direction::Right))),
         "the {label:?} row takes the step"
     );
 }
@@ -313,7 +314,7 @@ fn the_console_and_boot_rows_reach_the_next_open() {
     let labels: Vec<String> = Rows::collect(&app)
         .groups()
         .iter()
-        .filter(|group| group.module == Module::Settings)
+        .filter(|group| group.module == Module::Advanced)
         .flat_map(|group| group.rows.iter().map(|row| row.label.clone()))
         .collect();
     assert!(
@@ -325,7 +326,7 @@ fn the_console_and_boot_rows_reach_the_next_open() {
     let labels: Vec<String> = Rows::collect(&app)
         .groups()
         .iter()
-        .filter(|group| group.module == Module::Settings)
+        .filter(|group| group.module == Module::Advanced)
         .flat_map(|group| group.rows.iter().map(|row| row.label.clone()))
         .collect();
     assert!(

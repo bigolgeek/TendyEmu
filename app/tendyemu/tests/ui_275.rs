@@ -537,6 +537,35 @@ fn drawer_pages_and_headings_are_plain_words() {
     );
 }
 
+#[test]
+fn expert_rows_sit_under_advanced_at_the_end_of_their_page() {
+    let scratch = Scratch::new("advanced-end");
+    let rom = scratch.write("tune.nes", &nes_rom());
+    let mut app = App::new(scratch.paths());
+    app.open(&rom).expect("the synthetic NES cart opens");
+
+    for level in [find_page("Audio").expect("Audio page"), system_page()] {
+        open_page(&mut app, level);
+        let mut headings = Vec::new();
+        let mut rows: Vec<(&str, String)> = Vec::new();
+        for entry in app.menu().entries() {
+            match entry {
+                Entry::Heading(heading) => headings.push(heading),
+                Entry::Item(item) => {
+                    rows.push((headings.last().copied().unwrap_or(""), item.row.label))
+                }
+                Entry::Gap => {}
+            }
+        }
+        assert_eq!(headings.last(), Some(&"Advanced"), "{headings:?}");
+        if level != system_page() {
+            let rate = rows.iter().position(|(_, label)| label == "Sample rate");
+            let first = rows.iter().position(|(heading, _)| *heading == "Advanced");
+            assert_eq!(first, rate.map(|at| at + 1), "{rows:?}");
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // Acceptance 4: rows that wait for a restart or reopen say so.
 // ---------------------------------------------------------------------------------------------

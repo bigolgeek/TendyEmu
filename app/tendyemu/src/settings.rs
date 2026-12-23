@@ -284,22 +284,32 @@ fn desc(row: Row) -> &'static str {
     }
 }
 
-/// Whether the row is hardware tuning, drawn on the System page under its own `Advanced`
-/// heading (#275 F9) rather than in the plain `Settings` list.
+/// Whether the row is for experts, drawn at the end of the System page under its own `Advanced`
+/// heading (#275 F9) rather than in the plain `Settings` list: hardware tuning, and the files and
+/// switches nobody needs to play.
 pub fn is_advanced(row: Row) -> bool {
-    matches!(
-        row,
-        Row::NesRamInit
-            | Row::NesAlign
-            | Row::NesResetAlign
-            | Row::NesRandomMapper
-            | Row::NesSeed
-            | Row::NesOverclock
-            | Row::NesPc10Board
-            | Row::NesPc10Mirroring
-            | Row::NesDip(_)
-            | Row::GcCpu
-    )
+    is_ds_file(row)
+        || matches!(
+            row,
+            Row::NesRamInit
+                | Row::NesAlign
+                | Row::NesResetAlign
+                | Row::NesRandomMapper
+                | Row::NesSeed
+                | Row::NesOverclock
+                | Row::NesPc10Board
+                | Row::NesPc10Mirroring
+                | Row::NesDip(_)
+                | Row::GcBootMenu
+                | Row::GcCpu
+                | Row::GnwModel
+                | Row::BootRom
+                | Row::BootRomFile
+                | Row::SgbSoundRom
+                | Row::GbaBios
+                | Row::PmBios
+                | Row::FrameTime
+        )
 }
 
 fn kind(row: Row) -> RowKind {

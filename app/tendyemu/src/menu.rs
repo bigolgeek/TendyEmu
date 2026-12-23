@@ -358,10 +358,11 @@ impl Module {
         Module::Keys,
         Module::Gamepad,
         Module::Settings,
-        Module::Advanced,
         Module::Timing,
         Module::RunAhead,
         Module::NesTools,
+        // Last on the System page: ordinary choices come first.
+        Module::Advanced,
         Module::Paths,
         Module::Config,
         Module::FirstRun,
@@ -1176,6 +1177,14 @@ impl Menu {
             }
             out.push(Entry::Heading(group.module.heading()));
             for (index, row) in group.rows.iter().enumerate() {
+                // Everything the Audio page lists after Sample rate is for experts.
+                if group.module == Module::Audio
+                    && index > 0
+                    && group.rows[index - 1].label == "Sample rate"
+                {
+                    out.push(Entry::Gap);
+                    out.push(Entry::Heading(Module::Advanced.heading()));
+                }
                 out.push(Entry::Item(Item {
                     row: row.clone(),
                     act: ItemAct::Module(Ref {
