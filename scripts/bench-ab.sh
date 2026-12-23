@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # A/B two prebuilt tendy-gc test binaries on equal terms (#259): they alternate for N rounds,
 # the host is calibrated before every run, and the script prints each round's p50 and then the
-# median and range over rounds.
+# median and range over rounds. Calibration is "one thread/all CPUs" in ms: distrust a round
+# whose second number is well above the others (something else was using the host).
 #
 # Build one binary per side and copy it out of target/ before building the other:
 #   cargo test -p tendy-gc --lib --release --offline --features gc-jit --no-run
@@ -12,7 +13,7 @@
 set -euo pipefail
 
 if [ $# -lt 2 ]; then
-    sed -n '2,12p' "$0"
+    sed -n '2,14p' "$0"
     exit 2
 fi
 base=$1 new=$2 rounds=${3:-5} bench=${4:-synthetic_mix_bench}
@@ -23,7 +24,7 @@ trap 'rm -f "$results" "$output"' EXIT
 
 run() { # side binary round
     "$2" host_calibration --ignored --nocapture >"$output" 2>&1 || true
-    cal=$(awk 'match($0, /calibration: [0-9.]+/) { print substr($0, RSTART + 13, RLENGTH - 13) }' "$output")
+    cal=$(awk 'match($0, /calibration: [0-9.\/]+/) { print substr($0, RSTART + 13, RLENGTH - 13) }' "$output")
     "$2" "$bench" --ignored --nocapture >"$output" 2>&1 || {
         cat "$output" >&2
         exit 1

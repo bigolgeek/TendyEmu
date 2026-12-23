@@ -576,15 +576,31 @@ fn outcome(disc: &[u8], cpu: Cpu, passes: u32) -> Outcome {
     }
 }
 
-/// A fixed host workload, so two runs can be told apart from two hosts (or one busy host).
-fn calibrate() -> f64 {
-    let started = Instant::now();
-    let mut rng = Rng(std::hint::black_box(1));
-    for _ in 0..50_000_000 {
-        rng.next();
+/// Milliseconds for a fixed host workload: on one thread, and on every logical CPU at once.
+/// Only the second one rises when something else is using the host (measured for #259: the
+/// one-thread time stayed flat while bench runs beside a compiling job were 1.5x slow).
+fn calibrate() -> (f64, f64) {
+    fn work() {
+        let mut rng = Rng(std::hint::black_box(1));
+        for _ in 0..50_000_000 {
+            rng.next();
+        }
+        std::hint::black_box(rng.0);
     }
-    std::hint::black_box(rng.0);
-    started.elapsed().as_secs_f64() * 1e3
+    let timed = |threads: usize| {
+        let started = Instant::now();
+        std::thread::scope(|scope| {
+            for _ in 0..threads {
+                scope.spawn(work);
+            }
+        });
+        started.elapsed().as_secs_f64() * 1e3
+    };
+    (timed(1), timed(logical_cpus()))
+}
+
+fn logical_cpus() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get())
 }
 
 fn env_count(name: &str, default: usize) -> usize {
@@ -641,8 +657,11 @@ fn the_mix_program_runs_and_the_backends_agree() {
 #[test]
 #[ignore = "host speed probe for bench comparisons; run in release with --nocapture"]
 fn host_calibration() {
-    let threads = std::thread::available_parallelism().map_or(0, |n| n.get());
-    println!("calibration: {:.1} ms, {threads} threads", calibrate());
+    let (one, all) = calibrate();
+    println!(
+        "calibration: {one:.1}/{all:.1} ms (1 thread/all {})",
+        logical_cpus()
+    );
 }
 
 /// Frames timed per run: `TENDY_GC_BENCH_FRAMES` (30). Runs: `TENDY_GC_BENCH_RUNS` (3).
@@ -679,7 +698,7 @@ fn synthetic_mix_bench() {
                 got.picture
             );
             for run in 1..=runs {
-                let calibration = calibrate();
+                let (one_thread, all_threads) = calibrate();
                 let mut machine = boot(&disc, cpu, u32::MAX);
                 // One frame shortly after boot is presented early and runs almost nothing;
                 // warm up past it.
@@ -712,7 +731,7 @@ fn synthetic_mix_bench() {
                     "mix bench {kernel:9} {name:6} run {run}: p50 {:.2} ms/frame, min {:.2}, p99 {:.2}, \
                      spread {:.0}%, us/pass {:.2}, passes/frame {passes:.1}, instructions/frame {instructions:.0}, \
                      compiled blocks {compiled}, block entries/frame {entries:.0}, \
-                     dec/frame {exceptions:.2}, calibration {calibration:.1} ms, ram {:#010x}, \
+                     dec/frame {exceptions:.2}, calibration {one_thread:.1}/{all_threads:.1} ms, ram {:#010x}, \
                      checksum {:#018x}",
                     at(50),
                     times[0],
