@@ -1971,13 +1971,16 @@ const ROUTINES: usize = 4;
 const TRACE: u32 = SCRATCH + 0x800;
 
 /// Random stores, `dcbz`, `dcbst/icbi/isync`, HID0 ICE/ICFI writes and calls over routines
-/// `li r3, n; blr`, one per cache line (#278, #279). Returns the program and the trace a PowerPC
-/// with that instruction cache writes: both backends share the memory code, so agreeing with each
-/// other is not enough.
+/// that end in `li r3, n; blr` (#278, #279). Every second routine first runs four `nop` in one
+/// cache line and branches into the middle of the next, which the recompiler inlines. Returns the
+/// program and the trace a PowerPC with that instruction cache writes: both backends share the
+/// memory code, so agreeing with each other is not enough.
 fn coherence_program(seed: u64) -> (Program, Vec<u32>) {
     const HID0: u32 = 1008;
     const BLR: u32 = 0x4E80_0020;
     let line = |i: usize| SCRATCH + 0x40 * (i as u32 + 1);
+    // Where routine `i` keeps its `li`: the only line the random operations touch.
+    let body = |i: usize| line(i) + 0x30 * (i as u32 % 2);
     let li = |n: u32| addi(3, 0, n as i16);
     let mut rng = Rng::new(seed);
     let mut text = Vec::new();
@@ -1995,7 +1998,7 @@ fn coherence_program(seed: u64) -> (Program, Vec<u32>) {
         text.extend([mtspr(HID0, 9), ISYNC]);
     };
     let write = |text: &mut Vec<u32>, i: usize, n: u32| {
-        load_const(text, 4, line(i));
+        load_const(text, 4, body(i));
         load_const(text, 7, li(n));
         text.push(stw(7, 4, 0));
         load_const(text, 7, BLR);
@@ -2004,13 +2007,20 @@ fn coherence_program(seed: u64) -> (Program, Vec<u32>) {
     for (i, word) in memory.iter_mut().enumerate() {
         *word = i as u32 + 1;
         write(&mut text, i, *word);
+        if body(i) != line(i) {
+            load_const(&mut text, 4, line(i));
+            load_const(&mut text, 7, NOP);
+            text.extend([0, 4, 8, 12].map(|offset| stw(7, 4, offset)));
+            load_const(&mut text, 7, b_forward(8)); // at 0x10, to 0x30
+            text.push(stw(7, 4, 0x10));
+        }
     }
     hid0(&mut text, 0x8800); // ICE | ICFI
 
     for _ in 0..48 {
         let i = rng.below(ROUTINES as u32) as usize;
         let n = 0x100 + rng.below(0x100);
-        load_const(&mut text, 4, line(i));
+        load_const(&mut text, 4, body(i));
         let call = match rng.below(9) {
             // A new `n` as a word, a halfword or a byte (the low byte only).
             0 => {
@@ -2038,7 +2048,7 @@ fn coherence_program(seed: u64) -> (Program, Vec<u32>) {
                     call_routine(&mut text, line(i), expected.len());
                     expected.push(old);
                 }
-                load_const(&mut text, 4, line(i));
+                load_const(&mut text, 4, body(i));
                 text.push(lwz(7, 4, 0));
                 trace_store(&mut text, 7, expected.len());
                 expected.push(0);

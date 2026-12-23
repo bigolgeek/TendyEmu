@@ -173,6 +173,51 @@ fn a_store_to_a_line_not_yet_reached_is_fetched() {
     }
 }
 
+/// #278: a line entered by a short forward branch, past its first word, is cached like any other.
+#[test]
+fn a_line_entered_mid_way_keeps_its_old_word_until_icbi() {
+    for &cpu in CPUS {
+        let mut asm = Asm::new();
+        // Four `nop`, `b X+0x30`; at X+0x30, `li r3, 1; blr`.
+        for offset in [0, 4, 8, 12] {
+            asm.store(NOP, 4, offset);
+        }
+        asm.store(18 << 26 | 0x20, 4, 0x10);
+        asm.store(LI_R3_1, 4, 0x30);
+        asm.store(BLR, 4, 0x34);
+        asm.call(5);
+        asm.store(LI_R3_2, 4, 0x30);
+        asm.call(6);
+        asm.load(15, X + 0x30);
+        asm.make_fetchable(15);
+        asm.call(8);
+        let gprs = asm.run(cpu).core.emu.gekko.gprs;
+        assert_eq!((gprs[5], gprs[6], gprs[8]), (1, 1, 2), "{cpu:?}");
+    }
+}
+
+/// #278: a routine that runs `icbi` on the line it is in fetches that line again as it carries on.
+#[test]
+fn a_line_flushed_by_its_own_code_is_cached_again() {
+    for &cpu in CPUS {
+        let mut asm = Asm::new();
+        // `li r3, 1`, `nop`s, `icbi 0, r4; isync` ending the line, `blr` in the next.
+        asm.store(LI_R3_1, 4, 0);
+        for offset in [4, 8, 12, 16, 20] {
+            asm.store(NOP, 4, offset);
+        }
+        asm.store(x_form(31, 0, 0, 4, 982), 4, 0x18);
+        asm.store(19 << 26 | 150 << 1, 4, 0x1C);
+        asm.store(BLR, 4, 0x20);
+        asm.call(5);
+        asm.store(LI_R3_2, 4, 0);
+        asm.call(6); // the old word, then its own `icbi`
+        asm.call(8);
+        let gprs = asm.run(cpu).core.emu.gekko.gprs;
+        assert_eq!((gprs[5], gprs[6], gprs[8]), (1, 1, 2), "{cpu:?}");
+    }
+}
+
 /// #278: after `dcbst; sync; icbi; isync` the new word is fetched, also by code that runs straight
 /// on into it with no branch in between.
 #[test]
