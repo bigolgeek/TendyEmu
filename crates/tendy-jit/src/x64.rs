@@ -658,6 +658,9 @@ pub(crate) struct Lowered {
     pub(crate) sites: Vec<FaultSite>,
 }
 
+/// Each saved register with its displacement from `rbp`.
+type RegHomes = Vec<(u8, i32)>;
+
 /// A guest access whose slow callback path is emitted out of line after the
 /// epilogue, once the frame layout and the continuation label are final.
 struct SlowSite {
@@ -801,7 +804,7 @@ impl<'a> Lower<'a> {
     }
 
     /// Displacements of the callee-saved registers' home below the slots.
-    fn callee_saves(&self) -> (Vec<(u8, i32)>, Vec<(u8, i32)>) {
+    fn callee_saves(&self) -> (RegHomes, RegHomes) {
         let top = -16 - 16 * self.alloc.slots as i32;
         let gprs: Vec<_> = (self.alloc.saved_gprs.iter().zip(1..))
             .map(|(&reg, k)| (reg, top - 8 * k))
