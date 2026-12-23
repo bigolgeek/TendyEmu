@@ -1316,7 +1316,10 @@ fn expected_smc(seed: u64, variant: u32) -> (u32, u32) {
             apply_patch(patch_a, &mut r5, &mut r6);
         }
         2 => {
-            // The stfd installs both patch words before either slot runs.
+            // The program loads addresses into r5 and r6 on the way to the `stfd`, which installs
+            // both patch words before either slot runs.
+            r5 = synth::DATA_VADDR;
+            r6 = synth::ENTRY + 0x7C;
             apply_patch(patch_a, &mut r5, &mut r6);
             apply_patch(patch_b, &mut r5, &mut r6);
         }
@@ -1344,8 +1347,7 @@ fn run_smc(seed: u64, variant: u32, label: &str) {
 }
 
 /// Runs the matching SMC shape: variant 3, a block the recompiler had already compiled and run,
-/// patched and re-entered through icbi/isync. Variants 0, 1 and 2 are the recorded divergence
-/// (see the ignored finding test) and are not run here.
+/// patched and re-entered through icbi/isync. Variants 0 to 2 have their own test.
 fn check_smc(seed: u64, label: &str) {
     run_smc(seed, 3, label);
 }
@@ -1763,8 +1765,7 @@ fn ram_word(machine: &GcMachine, address: u32) -> u32 {
 /// Phase 2: self-modifying code with the icbi/isync sequence when the patched block was compiled
 /// and executed before the patch (variant 3): block P at 0x60 runs on pass 1, patch block Q at
 /// 0x80 overwrites its first word and flushes line 0x60, and the backward branch re-enters P.
-/// The same-block stale-slot cases (variants 0 and 1) and the line-crossing case (variant 2)
-/// diverge and stay in the ignored finding test.
+/// Variants 0 to 2, which patch the running block, have their own test below.
 #[test]
 fn interpreter_and_recompiler_agree_on_self_modifying_code() {
     let seed = env_seed();
@@ -2126,21 +2127,15 @@ fn interpreter_and_recompiler_keep_the_instruction_cache_alike() {
     }
 }
 
-/// Known divergence: the recompiler keeps executing stale words after the
-/// icbi/isync when the patched slot is in the block that is already running: the running block
-/// itself (variants 0 and 1, where variant 1's forward branch is inlined within
-/// MAX_INLINE_BRANCH_DISTANCE so it does not start a new block), or a line-crossing stfd whose
-/// two slots are inline in the running block (variant 2). Variant 3, a block that was compiled
-/// and executed before the patch and then re-entered through a branch, matches the interpreter.
-/// Kept ignored so the default suite stays green; run with `--ignored` and FUZZ_SEED to
-/// reproduce. Every variant is run and its first differing field is listed.
+/// A block that patches a later slot of its own and flushes it with `icbi; isync` runs the new
+/// word, on both backends (#278). Variants 0 to 2 of `smc_program`; every one is run and its first
+/// differing field is listed.
 #[test]
-#[ignore = "known JIT divergence: icbi/isync does not reach the running block's later slots"]
-fn self_modifying_code_in_compiled_blocks_diverges_known_finding() {
+fn a_block_that_patches_and_flushes_itself_runs_the_new_word() {
     let seed = env_seed();
     let mut failures = Vec::new();
     for variant in [0u32, 1, 2] {
-        let outcome = std::panic::catch_unwind(|| run_smc(seed, variant, "known divergence"));
+        let outcome = std::panic::catch_unwind(|| run_smc(seed, variant, "running block"));
         if let Err(panic) = outcome {
             let message = panic
                 .downcast_ref::<String>()
@@ -2152,7 +2147,7 @@ fn self_modifying_code_in_compiled_blocks_diverges_known_finding() {
     }
     assert!(
         failures.is_empty(),
-        "known divergence, seed {seed}:\n{}",
+        "seed {seed}:\n{}",
         failures.join("\n")
     );
 }
