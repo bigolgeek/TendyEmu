@@ -4186,7 +4186,7 @@ fn emit_random_slots(b: &mut FunctionBuilder, s: &Slots, h: &Hosts) {
             }
             8 => {
                 let x = b.get_state(s.r[i]);
-                let c = b.iconst(Type::I32, k as u64);
+                let c = b.iconst(Type::I32, k);
                 let (sum, flags) = b.binary_flags(Opcode::Iadd, x, c);
                 let carry = b.test_flags(flags, tendy_jit::gir::FlagCondition::Carry);
                 let picked = b.select(carry, x, sum);

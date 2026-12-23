@@ -45,10 +45,10 @@
 mod alloc;
 
 use self::alloc::{Allocation, Loc};
-use crate::backend::{JitError, RunContext};
+use crate::backend::{Config, JitError, RunContext};
 use crate::gir::{
-    BinOp, CastKind, Condition, Effects, FloatCondition, Function, HostFunctions, Op, Opcode,
-    RoundMode, Slot, SlotSet, Type, Value,
+    BinOp, CastKind, Condition, FloatCondition, Function, HostFunctions, Op, Opcode, RoundMode,
+    Slot, Type, Value,
 };
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -2473,15 +2473,20 @@ pub(crate) fn lower(
     fastmem: Option<FastmemSpec>,
     links: &[Link],
     indirect: Option<u64>,
-    pinned: &SlotSet,
-    memory_effects: &Effects,
+    config: &Config,
 ) -> Result<Lowered, JitError> {
     // Cached slots are written back by the op that leaves the block, so there
     // has to be one. `Jit::translate` ends every block.
     if !function.ops.last().is_some_and(Op::is_terminator) {
         return Err(JitError::Unsupported("block without a terminator"));
     }
-    let alloc = alloc::allocate(function, fastmem.is_some(), host, pinned, memory_effects);
+    let alloc = alloc::allocate(
+        function,
+        fastmem.is_some(),
+        host,
+        &config.pinned,
+        &config.memory_effects,
+    );
     // Stack slots, the callee-saved registers in use, and 32 bytes of ABI
     // shadow space.
     let frame = align16(
