@@ -897,6 +897,10 @@ pub(crate) enum Op {
     ExitIf {
         cond: Value,
     },
+    /// Commit these state slots to state memory here.
+    Flush {
+        slots: Box<SlotSet>,
+    },
     Exit,
     Jump {
         key: u64,
@@ -1128,6 +1132,7 @@ impl Function {
                     format!("call_if v{}, {name}({joined})", cond.0)
                 }
                 Op::ExitIf { cond } => format!("exit_if v{}", cond.0),
+                Op::Flush { slots } => format!("flush {slots:?}"),
                 Op::Exit => "exit".to_owned(),
                 Op::Jump { key } => format!("jump {key:#x}"),
                 Op::JumpIf { cond, key } => format!("jump_if v{}, {key:#x}", cond.0),
@@ -1857,16 +1862,19 @@ impl FunctionBuilder {
         self.jump_indirect(key);
     }
 
-    /// Hint: slots whose values the back end may keep transient. No-op here:
-    /// every state access already goes through state memory.
+    /// Hint: slots whose writes the back end may defer. No-op here: a slot it
+    /// caches in a register is deferred the same way whether named or not.
     pub fn set_transient(&mut self, slots: SlotSet) {
         let _ = slots;
     }
 
-    /// Hint: commit transient slots to memory. No-op here (writes are never
-    /// deferred).
+    /// Commit these slots to state memory: a deferred write of one of them is
+    /// stored here.
     pub fn flush(&mut self, slots: SlotSet) {
-        let _ = slots;
+        self.open();
+        self.emit(Op::Flush {
+            slots: Box::new(slots),
+        });
     }
 
     /// Hint: `slot` holds the constant `value` at this point. No-op here.

@@ -44,8 +44,8 @@ mod alloc;
 use self::alloc::{Allocation, Loc};
 use crate::backend::{JitError, RunContext};
 use crate::gir::{
-    BinOp, CastKind, Condition, FloatCondition, Function, HostFunctions, Op, Opcode, RoundMode,
-    Slot, Type, Value,
+    BinOp, CastKind, Condition, Effects, FloatCondition, Function, HostFunctions, Op, Opcode,
+    RoundMode, Slot, SlotSet, Type, Value,
 };
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -1089,6 +1089,7 @@ impl<'a> Lower<'a> {
             self.asm.pop(R11);
             self.asm.bind(site.slow);
             self.current = site.op;
+            self.sync_store(site.op);
             self.save_live();
             match site.kind {
                 SlowSiteKind::Load {
@@ -1111,6 +1112,7 @@ impl<'a> Lower<'a> {
                     self.restore_live();
                 }
             }
+            self.sync_load(site.op);
             self.asm.jmp(site.done);
             let ret = self.asm.labels[site.done].expect("continuation label is bound") as u32;
             self.sites.push(FaultSite {
@@ -1309,6 +1311,23 @@ impl<'a> Lower<'a> {
         self.linked_exit_regs();
     }
 
+    /// Write the cached slots `alloc.sync[at]` names back to state memory.
+    /// Only `mov`s: flags and the scratch registers are left alone.
+    fn sync_store(&mut self, at: usize) {
+        for i in 0..self.alloc.sync[at].store.len() {
+            let (slot, reg) = self.alloc.cached[self.alloc.sync[at].store[i]];
+            self.store_state(slot, reg);
+        }
+    }
+
+    /// Read the cached slots `alloc.sync[at]` names into their registers.
+    fn sync_load(&mut self, at: usize) {
+        for i in 0..self.alloc.sync[at].load.len() {
+            let (slot, reg) = self.alloc.cached[self.alloc.sync[at].load[i]];
+            self.load_state(slot, reg);
+        }
+    }
+
     fn load_state(&mut self, slot: Slot, reg: u8) {
         let bits = slot.size * 8;
         self.asm.mov_r_mem(reg, RBX, slot.offset as i32, bits);
@@ -1321,10 +1340,36 @@ impl<'a> Lower<'a> {
 
     fn op(&mut self, index: usize, op: &Op) -> Result<(), JitError> {
         self.current = index;
+        // Cached slots move around the whole op, except where only one arm
+        // calls out or leaves: that arm does it, below or in the slow path.
+        let in_arm = match op {
+            Op::CallIf { .. } | Op::ExitIf { .. } | Op::JumpIf { .. } => true,
+            Op::GuestLoad { .. } | Op::GuestStore { .. } => self.fastmem.is_some(),
+            _ => false,
+        };
+        // A first read loads before the op, a reload comes after it.
+        let first_read = matches!(op, Op::GetState { .. });
+        if !in_arm {
+            self.sync_store(index);
+        }
+        if first_read {
+            self.sync_load(index);
+        }
         match op {
             // The allocation carries the constant to its uses.
             Op::Const { .. } => {}
             Op::GetState { dst, slot } => {
+                if let Some(k) = self.alloc.resident[index] {
+                    let (from, w64) = (self.alloc.cached[k].1, self.ty(*dst) == Type::I64);
+                    match self.loc(*dst) {
+                        Loc::Gpr(reg) => self.asm.mov_rr(reg, from, w64),
+                        _ => {
+                            self.asm.mov_rr(RAX, from, w64);
+                            self.store(*dst, RAX);
+                        }
+                    }
+                    return Ok(());
+                }
                 if slot.size > 8 {
                     return Err(JitError::Unsupported("vector state slot load"));
                 }
@@ -1343,6 +1388,11 @@ impl<'a> Lower<'a> {
                 }
             }
             Op::SetState { slot, value } => {
+                if let Some(k) = self.alloc.resident[index] {
+                    let reg = self.alloc.cached[k].1;
+                    self.load(reg, *value);
+                    return Ok(());
+                }
                 if slot.size > 8 {
                     return Err(JitError::Unsupported("vector state slot store"));
                 }
@@ -1743,8 +1793,10 @@ impl<'a> Lower<'a> {
                 self.load(RAX, *cond);
                 self.asm.alu_rr(ALU_TEST, RAX, RAX, false);
                 self.asm.jcc(CC_E, skip);
+                self.sync_store(index);
                 self.emit_call(*func, args)?;
                 self.restore_live();
+                self.sync_load(index);
                 self.asm.bind(skip);
             }
             Op::ExitIf { cond } => {
@@ -1752,6 +1804,7 @@ impl<'a> Lower<'a> {
                 self.load(RAX, *cond);
                 self.asm.alu_rr(ALU_TEST, RAX, RAX, false);
                 self.asm.jcc(CC_E, skip);
+                self.sync_store(index);
                 self.status_return(0);
                 self.asm.bind(skip);
             }
@@ -1765,6 +1818,7 @@ impl<'a> Lower<'a> {
                 self.load(RAX, *cond);
                 self.asm.alu_rr(ALU_TEST, RAX, RAX, false);
                 self.asm.jcc(CC_E, skip);
+                self.sync_store(index);
                 self.direct_exit(index, *key);
                 self.asm.bind(skip);
             }
@@ -1798,6 +1852,11 @@ impl<'a> Lower<'a> {
                     None => self.exit_with_pending_key_in(RAX),
                 }
             }
+            // The stores above are all of it.
+            Op::Flush { .. } => {}
+        }
+        if !in_arm && !first_read {
+            self.sync_load(index);
         }
         Ok(())
     }
@@ -2411,8 +2470,10 @@ pub(crate) fn lower(
     fastmem: Option<FastmemSpec>,
     links: &[Link],
     indirect: Option<u64>,
+    pinned: &SlotSet,
+    memory_effects: &Effects,
 ) -> Result<Lowered, JitError> {
-    let alloc = alloc::allocate(function, fastmem.is_some());
+    let alloc = alloc::allocate(function, fastmem.is_some(), host, pinned, memory_effects);
     // Stack slots, the callee-saved registers in use, and 32 bytes of ABI
     // shadow space.
     let frame = align16(
@@ -2469,6 +2530,7 @@ pub(crate) fn lower(
         lower.op(index, op)?;
     }
     if !function.ops.last().is_some_and(Op::is_terminator) {
+        lower.sync_store(function.ops.len());
         lower.status_return(0);
     }
     lower.asm.bind(epilogue);

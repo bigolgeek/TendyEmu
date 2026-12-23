@@ -807,6 +807,8 @@ impl<'a, F: Frontend> Jit<'a, F> {
             self.memory.fastmem(),
             &chain,
             chains.then(|| self.indirect.address()),
+            &self.config.pinned,
+            &self.config.memory_effects,
         )
         .and_then(|lowered| Ok((ExecMem::new(&lowered.code)?, lowered)));
         let (code, lowered) = match emitted {
@@ -938,6 +940,8 @@ impl<'a, F: Frontend> Jit<'a, F> {
             self.memory.fastmem(),
             &[],
             None,
+            &self.config.pinned,
+            &self.config.memory_effects,
         )?;
         let gir = translated.function.display(host_functions);
         let mut mir = format!(
