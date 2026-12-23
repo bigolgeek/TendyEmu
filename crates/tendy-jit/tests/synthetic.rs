@@ -4338,3 +4338,189 @@ fn chained_block_returns_the_hosts_callee_saved_registers() {
     assert_eq!(h.state.r[3], 78);
     assert_eq!(h.state.d[0], 24.0);
 }
+
+// ---------------------------------------------------------------------------
+// Indirect jumps, `jump_if` links and link-slot reuse (#259).
+// ---------------------------------------------------------------------------
+
+/// Spends one budget unit, then jumps to the address in r0.
+fn emit_spend_jump_indirect_r0(b: &mut FunctionBuilder, s: &Slots, h: &Hosts) {
+    let budget = b.get_state(s.r[3]);
+    let one = b.iconst(Type::I32, 1);
+    let less = b.isub(budget, one);
+    b.set_state(s.r[3], less);
+    emit_jump_indirect_r0(b, s, h);
+}
+
+fn emit_jump_if_far(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    let x = b.get_state(s.r[0]);
+    let cond = b.test_bits(x, 1);
+    b.jump_if(cond, 0x2000u64);
+    b.exit();
+}
+
+fn emit_jump_4000(b: &mut FunctionBuilder, _s: &Slots, _h: &Hosts) {
+    b.jump(0x4000u64);
+}
+
+fn invalidate_line(h: &mut Harness, line: u64) {
+    h.jit
+        .invalidate_dependency(CodeDependency(line))
+        .expect("invalidate");
+}
+
+fn compile_all(h: &mut Harness, at: &[u64]) {
+    for &at in at {
+        h.jit.precompile(&h.mem, at).expect("compile");
+    }
+}
+
+#[test]
+fn indirect_jump_to_a_compiled_target_stays_in_generated_code() {
+    let mut h = Harness::new(&[
+        (0x1000, emit_jump_indirect_r0 as EmitFn, true),
+        (0x2000, emit_inc_exit, true),
+    ]);
+    compile_all(&mut h, &[0x1000, 0x2000]);
+    h.state.r[0] = 0x2000;
+    assert_eq!(h.jit.run_cached(0x1000, &mut h.state).expect("run"), None);
+    assert_eq!(h.state.r[2], 1, "the target ran");
+    assert_eq!(h.jit.frontend().write_calls.get(), 1, "no host round trip");
+}
+
+#[test]
+fn indirect_jump_is_unlinked_by_invalidation_and_clear() {
+    let mut h = Harness::new(&[
+        (0x1000, emit_jump_indirect_r0 as EmitFn, true),
+        (0x2000, emit_inc_exit, true),
+    ]);
+    compile_all(&mut h, &[0x1000, 0x2000]);
+    h.state.r[0] = 0x2000;
+    assert_eq!(h.jit.run_cached(0x1000, &mut h.state).expect("run"), None);
+    assert_eq!(h.state.r[2], 1);
+
+    invalidate_line(&mut h, 0x2000);
+    assert_eq!(
+        h.jit.run_cached(0x1000, &mut h.state).expect("run"),
+        Some(0x2000),
+        "the dropped target must not be entered"
+    );
+    assert_eq!(h.state.r[2], 1);
+    h.run(0x2000);
+    let calls = h.jit.frontend().write_calls.get();
+    assert_eq!(h.jit.run_cached(0x1000, &mut h.state).expect("run"), None);
+    assert_eq!(h.jit.frontend().write_calls.get(), calls + 1, "filled again");
+    assert_eq!(h.state.r[2], 3);
+
+    h.jit.clear().expect("clear");
+    compile_all(&mut h, &[0x1000]);
+    assert_eq!(
+        h.jit.run_cached(0x1000, &mut h.state).expect("run"),
+        Some(0x2000),
+        "clear drops every indirect entry"
+    );
+    assert_eq!(h.state.r[2], 3);
+}
+
+/// Two targets whose addresses share one table entry.
+#[test]
+fn indirect_jump_compares_the_whole_key() {
+    let mut h = Harness::new(&[
+        (0x1000, emit_jump_indirect_r0 as EmitFn, true),
+        (0x2000, emit_set_r1_hit_a, true),
+        (0x12000, emit_set_r1_hit_b, true),
+    ]);
+    compile_all(&mut h, &[0x1000, 0x2000, 0x12000]);
+    for (target, seen) in [(0x2000, 11), (0x12000, 22), (0x2000, 11), (0x12000, 22)] {
+        h.state.r[0] = target;
+        h.run(0x1000);
+        assert_eq!(h.state.r[1], seen, "target {target:#x}");
+    }
+}
+
+#[test]
+fn indirect_self_loop_rechecks_every_entry_without_growing_the_stack() {
+    let mut frontend = make_frontend(&[(0x1000, emit_spend_jump_indirect_r0 as EmitFn, true)]);
+    frontend.budget = Some(frontend.slots.r[3]);
+    let mut h = Harness::from_frontend(frontend, Config::default(), None);
+    compile_all(&mut h, &[0x1000]);
+    h.state.r[0] = 0x1000;
+    h.state.r[3] = 3_000_000;
+    assert_eq!(h.jit.run_cached(0x1000, &mut h.state).expect("run"), None);
+    assert_eq!(h.state.r[3], 0, "the guard stopped it");
+    assert_eq!(h.jit.frontend().write_calls.get(), 1);
+}
+
+#[test]
+fn write_location_only_frontend_keeps_indirect_jumps_in_the_dispatcher() {
+    let mut frontend = make_frontend(&[
+        (0x1000, emit_jump_indirect_r0 as EmitFn, true),
+        (0x2000, emit_inc_exit, true),
+    ]);
+    frontend.writes_location = false;
+    let mut h = Harness::from_frontend(frontend, Config::default(), None);
+    compile_all(&mut h, &[0x1000, 0x2000]);
+    h.state.r[0] = 0x2000;
+    assert_eq!(h.jit.run_cached(0x1000, &mut h.state).expect("run"), None);
+    assert_eq!(h.jit.frontend().write_calls.get(), 2);
+    assert_eq!(h.state.pc, 0x2000);
+}
+
+#[test]
+fn jump_if_to_a_compiled_target_chains_and_unlinks() {
+    let mut h = Harness::new(&[
+        (0x1000, emit_jump_if_far as EmitFn, true),
+        (0x2000, emit_inc_exit, true),
+    ]);
+    compile_all(&mut h, &[0x1000, 0x2000]);
+    h.state.r[0] = 1;
+    assert_eq!(h.jit.run_cached(0x1000, &mut h.state).expect("run"), None);
+    assert_eq!(h.state.r[2], 1);
+    assert_eq!(h.jit.frontend().write_calls.get(), 1, "chained");
+
+    invalidate_line(&mut h, 0x2000);
+    assert_eq!(
+        h.jit.run_cached(0x1000, &mut h.state).expect("run"),
+        Some(0x2000)
+    );
+    assert_eq!(h.state.r[2], 1);
+}
+
+#[test]
+fn link_slots_stay_bounded_across_recompiles() {
+    let mut h = Harness::new(&[
+        (0x1000, emit_inc_jump_2000 as EmitFn, true),
+        (0x2000, emit_inc_jump_3000, true),
+        (0x3000, emit_inc_exit_r0, true),
+    ]);
+    compile_all(&mut h, &[0x1000, 0x2000, 0x3000]);
+    let slots = h.jit.link_slot_count();
+    for _ in 0..100 {
+        invalidate_line(&mut h, 0x1000);
+        invalidate_line(&mut h, 0x2000);
+        compile_all(&mut h, &[0x2000, 0x1000]);
+    }
+    assert_eq!(h.jit.link_slot_count(), slots);
+    h.state = State::default();
+    assert_eq!(h.jit.run_cached(0x1000, &mut h.state).expect("run"), None);
+    assert_eq!(h.state.r[0], 3, "the reused slots link the right targets");
+}
+
+#[test]
+fn a_reused_link_slot_starts_unlinked() {
+    let mut h = Harness::new(&[
+        (0x1000, emit_inc_jump_2000 as EmitFn, true),
+        (0x2000, emit_inc_exit_r0, true),
+        (0x3000, emit_jump_4000, true),
+    ]);
+    compile_all(&mut h, &[0x1000, 0x2000]);
+    invalidate_line(&mut h, 0x1000);
+    compile_all(&mut h, &[0x3000]);
+    assert_eq!(h.jit.link_slot_count(), 1);
+    assert_eq!(
+        h.jit.run_cached(0x3000, &mut h.state).expect("run"),
+        Some(0x4000),
+        "the freed slot still pointed at the old target"
+    );
+    assert_eq!(h.state.r[0], 0);
+}

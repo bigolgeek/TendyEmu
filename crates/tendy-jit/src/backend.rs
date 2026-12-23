@@ -964,6 +964,11 @@ impl<'a, F: Frontend> Jit<'a, F> {
         Ok(removed)
     }
 
+    /// Link slots allocated, in use or on the free list.
+    pub fn link_slot_count(&self) -> usize {
+        self.link_slots.len()
+    }
+
     /// Fastmem fault counters.
     pub fn fault_statistics(&self) -> FaultStatistics {
         self.faults.get()
