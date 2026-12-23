@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 
 use tendy_core::SystemKind;
 use tendyemu::app::App;
+use tendyemu::draw;
+use tendyemu::keys::Keymap;
 use tendyemu::menu::{self, Entry, ItemAct, Level, Request};
 use tendyemu::paths::Paths;
 use tendyemu::recents;
@@ -150,6 +152,48 @@ fn open_from_recent_row(app: &mut App, path: &Path) {
     assert!(menu::enter(app.menu_mut()), "Enter records a request");
     let request = app.take_request().expect("a request is waiting");
     assert!(app.request(request), "the request is performed");
+}
+
+#[test]
+fn enter_opens_a_game_on_the_start_screen_and_a_recent_row_reopens_it() {
+    let scratch = Scratch::new("start-screen");
+    let mut app = App::new(scratch.paths());
+    assert!(
+        app.refusal_key("Enter"),
+        "Enter asks for a game on the start screen"
+    );
+    assert!(
+        !app.refusal_key("Escape"),
+        "Escape stays the menu key there"
+    );
+    let rom = scratch.rom("synthetic.gb", &gb_rom(false));
+    app.open(&rom).expect("the synthetic cartridge opens");
+
+    // The next run's start screen lists it, above the bar even in a small window.
+    let mut app = App::new(scratch.paths());
+    let recents = draw::idle_recents(&app);
+    assert_eq!(recents.len(), 1);
+    assert!(recents[0].1.ends_with("synthetic.gb"), "{}", recents[0].1);
+    let (x, y, w, h) = draw::recent_rect(2, 480.0, 400.0);
+    assert!(y + h <= 378.0, "the third row ends at {}", y + h);
+    assert!(x >= 0.0 && x + w <= 480.0);
+    let (x, y, w, h) = draw::recent_rect(0, 480.0, 400.0);
+    assert!(draw::screen_click(
+        &mut app,
+        x + w / 2.0,
+        y + h / 2.0,
+        480.0,
+        400.0
+    ));
+    assert!(app.machine().is_some(), "the click opened it");
+
+    // The keys the start screen names are the default layouts' own.
+    for system in [SystemKind::Gb, SystemKind::Nes, SystemKind::Snes] {
+        let keys = Keymap::builtin(system).keys;
+        assert_eq!(keys[..4], ["Up", "Down", "Left", "Right"]);
+        assert!(keys[4..6].contains(&"Z") && keys[4..6].contains(&"X"));
+        assert_eq!(keys[10], "Enter");
+    }
 }
 
 #[test]

@@ -102,6 +102,32 @@ pub fn idle_hints() -> [&'static str; 2] {
     [DROP_HINT, MENU_KEY_HINT]
 }
 
+/// The idle window's playing keys, as the built-in layouts have them (NES Select is right Shift).
+pub const PLAY_HINTS: [&str; 2] = [
+    "Arrows move, Z and X are the A and B buttons",
+    "Enter is Start, Backspace is Select (NES: right Shift), P pauses",
+];
+
+/// The idle window's recent games: up to three whose files are still there, newest first, each
+/// with its place in the recents list.
+pub fn idle_recents(app: &App) -> Vec<(usize, String)> {
+    app.recents()
+        .iter()
+        .enumerate()
+        .filter(|(_, recent)| !recent.gone)
+        .take(3)
+        .map(|(index, recent)| (index, menu::recent_label(recent)))
+        .collect()
+}
+
+/// Where the idle window paints its `n`th recent game, under the button and the hints.
+pub fn recent_rect(n: usize, win_w: f32, win_h: f32) -> (f32, f32, f32, f32) {
+    let button = idle_button(win_w, win_h);
+    let w = 360.0f32.min((win_w - 16.0).max(0.0));
+    let y = button.1 + button.3 + 106.0 + n as f32 * 18.0;
+    ((win_w - w) / 2.0, y, w, 18.0)
+}
+
 /// The button's rect `(x, y, w, h)` at `top`, centred on the window and narrowed to fit a tiny
 /// window (#273).
 fn open_button_at(win_w: f32, win_h: f32, top: f32) -> (f32, f32, f32, f32) {
@@ -145,8 +171,9 @@ fn paint_open_button(rect: (f32, f32, f32, f32)) {
 }
 
 /// A click at `(mx, my)` on the idle window or the refusal screen: the "Open ROM..." button asks
-/// for the ROM dialog and any other point does nothing (#273). Returns whether the button took the
-/// click. The drawer owns its own clicks, so an open drawer or a running game answers `false`.
+/// for the ROM dialog (#273), an idle window's recent game reopens it, and any other point does
+/// nothing. Returns whether the click was taken. The drawer owns its own clicks, so an open drawer
+/// or a running game answers `false`.
 pub fn screen_click(app: &mut App, mx: f32, my: f32, win_w: f32, win_h: f32) -> bool {
     if app.machine().is_some() || app.menu().is_open() {
         return false;
@@ -155,16 +182,27 @@ pub fn screen_click(app: &mut App, mx: f32, my: f32, win_w: f32, win_h: f32) -> 
         Some(why) => refusal_button(win_w, win_h, why),
         None => idle_button(win_w, win_h),
     };
-    if !on_button(rect, mx, my) {
+    if on_button(rect, mx, my) {
+        let _ = app.request(menu::Request::OpenRom);
+        return true;
+    }
+    if app.refusal().is_some() {
         return false;
     }
-    let _ = app.request(menu::Request::OpenRom);
+    let hit = idle_recents(app)
+        .into_iter()
+        .enumerate()
+        .find(|(row, _)| on_button(recent_rect(*row, win_w, win_h), mx, my));
+    let Some((_, (index, _))) = hit else {
+        return false;
+    };
+    let _ = app.request(menu::Request::OpenRecent(index));
     true
 }
 
-/// What the window shows before a game opens: the message, the "Open ROM..." button and the two
-/// hints under it (#273).
-pub fn paint_idle(win_w: f32, win_h: f32, message: &str) {
+/// What the window shows before a game opens: the message, the "Open ROM..." button, the hints
+/// under it (#273), the playing keys and the recent games.
+pub fn paint_idle(win_w: f32, win_h: f32, message: &str, recents: &[(usize, String)]) {
     let size = 20.0;
     let width = text_width(message, size);
     draw_text(
@@ -181,6 +219,22 @@ pub fn paint_idle(win_w: f32, win_h: f32, message: &str) {
         let width = text_width(hint, 14.0);
         draw_text(hint, ((win_w - width) / 2.0).max(8.0), baseline, 14.0, DIM);
         baseline += 20.0;
+    }
+    // Centred lines, cut to the window.
+    let line = |text: &str, baseline: f32, colour: Color| {
+        let text = fit_with_ellipsis(text, win_w - 16.0, 14.0);
+        let x = ((win_w - text_width(&text, 14.0)) / 2.0).max(8.0);
+        draw_text(&text, x, baseline, 14.0, colour);
+    };
+    let bottom = rect.1 + rect.3;
+    line(PLAY_HINTS[0], bottom + 68.0, DIM);
+    line(PLAY_HINTS[1], bottom + 84.0, DIM);
+    if !recents.is_empty() {
+        line("Recent games (click to open)", bottom + 102.0, TEXT);
+    }
+    for (row, (_, label)) in recents.iter().enumerate() {
+        let (_, y, w, _) = recent_rect(row, win_w, win_h);
+        line(&fit_with_ellipsis(label, w, 14.0), y + 13.0, ACCENT);
     }
 }
 

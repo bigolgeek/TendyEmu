@@ -234,7 +234,12 @@ async fn run(command: Command) {
             follower.follow(None, options);
             match app.refusal() {
                 Some(why) => draw::paint_error(why, win_w, win_h),
-                None => draw::paint_idle(win_w, win_h, "Open a ROM to start"),
+                None => draw::paint_idle(
+                    win_w,
+                    win_h,
+                    "Open a ROM to start",
+                    &draw::idle_recents(&app),
+                ),
             }
         }
 
@@ -440,11 +445,16 @@ fn handle_keys(app: &mut App) {
     }
 
     // #273: the idle window and the refusal screen draw an "Open ROM..." button; a left click on
-    // it asks for the ROM dialog, as Enter does on the refusal screen. Every other click there
-    // does nothing.
+    // it asks for the ROM dialog, as Enter does on both. The idle window's recent games are
+    // clickable too; every other click does nothing.
     if is_mouse_button_pressed(MouseButton::Left) {
         let (mx, my) = mouse_position();
         draw::screen_click(app, mx, my, screen_width(), screen_height());
+    }
+
+    // The start screen: Enter opens a game, as on the refusal screen.
+    if app.refusal().is_none() && app.machine().is_none() && is_key_pressed(KeyCode::Enter) {
+        app.refusal_key("Enter");
     }
 
     // The refusal screen: Enter opens a ROM and Esc goes back to the idle window (#273, which

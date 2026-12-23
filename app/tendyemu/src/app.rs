@@ -1843,12 +1843,12 @@ impl App {
         }
     }
 
-    /// The refusal screen's keys, when that is the screen on show: `Enter` opens a ROM and
-    /// `Escape` goes back to the idle window (#118, changed by #273: the drawer's Quit row is the
-    /// one quit control). `false` on every other screen, where both keys keep their ordinary
-    /// meanings.
+    /// The keys of the screen with no game: `Enter` opens a ROM on the start and refusal screens,
+    /// and `Escape` takes the refusal screen back to the start screen (#118, changed by #273: the
+    /// drawer's Quit row is the one quit control). `false` otherwise, where the keys keep their
+    /// ordinary meanings.
     pub fn refusal_key(&mut self, key: &str) -> bool {
-        if self.refusal.is_none() || self.machine.is_some() {
+        if self.machine.is_some() {
             return false;
         }
         match key {
@@ -1856,7 +1856,7 @@ impl App {
                 let _ = self.request(Request::OpenRom);
                 true
             }
-            "Escape" => {
+            "Escape" if self.refusal.is_some() => {
                 self.dismiss_refusal();
                 true
             }

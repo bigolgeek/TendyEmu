@@ -608,18 +608,13 @@ fn own_rows(app: &App, level: Level) -> Vec<Row> {
         Level::RecentRoms => {
             let mut rows = Vec::new();
             for (index, recent) in app.recents().iter().enumerate() {
-                let name = recent
-                    .path
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| recent.path.to_string_lossy().into_owned());
                 let mut row = Row::action(
                     "Recent ROM",
                     "Reopen this ROM",
                     "Enter",
                     Request::OpenRecent(index),
                 );
-                row.value = format!("{} - {name}", recent.system.display_name());
+                row.value = recent_label(recent);
                 if recent.gone {
                     row.desc = "The file is gone";
                 }
@@ -1510,6 +1505,16 @@ pub fn enter(menu: &mut Menu) -> bool {
             true
         }
     }
+}
+
+/// How a recent game reads on its row: the system, then the file's name.
+pub fn recent_label(recent: &Recent) -> String {
+    let name = recent
+        .path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| recent.path.to_string_lossy().into_owned());
+    format!("{} - {name}", recent.system.display_name())
 }
 
 /// The mouse's activation of entry `index`, clicked at `x`: the cursor goes there first, then the
