@@ -22,17 +22,18 @@ use super::*;
 use crate::synth;
 
 const KERNELS: [&str; 5] = ["dispatch", "intcr", "loadstore", "fp", "mmio"];
-/// Calls per pass, chosen so dispatch, integer, memory and FP each take a sizeable share of the
-/// guest instructions and MMIO a small one. Changing them breaks comparison with old baselines.
-const WEIGHTS: [u32; 5] = [6, 3, 8, 3, 1];
+/// Calls per pass, chosen so dispatch, integer, memory and FP are each about a quarter of the
+/// guest instructions and MMIO about 4%. Changing them breaks comparison with old baselines.
+const WEIGHTS: [u32; 5] = [3, 3, 20, 4, 2];
 
 /// The harness words: pass limit at +0, passes done at +4, decrementer exceptions at +8. The page
 /// is left out of the RAM hash, because how many exceptions fit is a matter of cycle counting.
 const CTRL: u32 = 0x8030_0000;
 /// One NTSC frame of decrementer ticks: 8,100,000 CPU cycles / 12.
 const DEC_PERIOD: u32 = 675_000;
-/// Passes the backend comparison runs: a few frames, so exceptions land inside the kernels.
-const CHECK_PASSES: u32 = 500;
+/// Passes the backend comparison runs: several frames of the whole program, so exceptions land
+/// inside the kernels.
+const CHECK_PASSES: u32 = 2000;
 
 // Offsets in the DOL's data section (at `synth::DATA_VADDR`).
 const FN_TABLE: u32 = 0x0000; // 128 function pointers
@@ -652,6 +653,11 @@ fn the_mix_program_runs_and_the_backends_agree() {
         let want = reference.get_or_insert_with(|| outcome(&disc, Cpu::Interpreter, 40));
         assert!(*want == got, "{name} disagrees with the interpreter");
     }
+    let mut machine = boot(&disc, Cpu::Interpreter, u32::MAX);
+    for _ in 0..3 {
+        machine.run_frame();
+    }
+    assert!(ctrl(&machine, 8) >= 1, "no decrementer exception fired");
 }
 
 #[test]
