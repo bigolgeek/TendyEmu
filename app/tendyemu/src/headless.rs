@@ -366,7 +366,13 @@ fn run_file_picture_in(
         let dsi_bios9i = ds_setting("bios9i");
         let dsi_nand = ds_setting("nand");
         let mut machine = match streamed {
-            Some(system) => crate::loader::build_streamed(system, path, Some(paths))?.machine,
+            Some(system) => {
+                let built = crate::loader::build_streamed(system, path, Some(paths))?;
+                if let Some(notice) = &built.notice {
+                    eprintln!("tendyemu: {notice}");
+                }
+                built.machine
+            }
             None => {
                 crate::loader::build_with(
                     entry.as_ref().expect("a read file has an entry"),
