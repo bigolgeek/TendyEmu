@@ -4426,24 +4426,32 @@ fn indirect_jump_is_unlinked_by_invalidation_and_clear() {
     assert_eq!(h.state.r[2], 3);
 }
 
-/// Two targets whose addresses share one table entry.
+fn emit_jump_indirect_r64(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    let key = b.get_state(s.r64[0]);
+    b.jump_indirect(key);
+}
+
+/// Two targets whose addresses share one table entry: first differing in the
+/// low half of the key, then only in the upper 32 bits.
 #[test]
 fn indirect_jump_compares_the_whole_key() {
-    let mut h = Harness::new(&[
-        (0x1000, emit_jump_indirect_r0 as EmitFn, true),
-        (0x2000, emit_set_r1_hit_a, true),
-        (0x12000, emit_set_r1_hit_b, true),
-    ]);
-    compile_all(&mut h, &[0x1000, 0x2000, 0x12000]);
-    for (target, seen) in [(0x12000, 22), (0x2000, 11), (0x12000, 22), (0x2000, 11)] {
-        h.state.r[0] = target;
+    for other in [0x1_2000, 0x1_0000_2000] {
+        let mut h = Harness::new(&[
+            (0x1000, emit_jump_indirect_r64 as EmitFn, true),
+            (0x2000, emit_set_r1_hit_a, true),
+            (other, emit_set_r1_hit_b, true),
+        ]);
+        compile_all(&mut h, &[0x1000, 0x2000, other]);
+        for (target, seen) in [(other, 22), (0x2000, 11), (other, 22), (0x2000, 11)] {
+            h.state.r64[0] = target;
+            h.run(0x1000);
+            assert_eq!(h.state.r[1], seen, "target {target:#x}");
+        }
+        // The dispatcher refills the entry the miss fell back from.
+        let calls = h.jit.frontend().write_calls.get();
         h.run(0x1000);
-        assert_eq!(h.state.r[1], seen, "target {target:#x}");
+        assert_eq!(h.jit.frontend().write_calls.get(), calls + 1, "hit");
     }
-    // The dispatcher refills the entry the miss fell back from.
-    let calls = h.jit.frontend().write_calls.get();
-    h.run(0x1000);
-    assert_eq!(h.jit.frontend().write_calls.get(), calls + 1, "hit");
 }
 
 #[test]
