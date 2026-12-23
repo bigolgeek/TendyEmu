@@ -23,24 +23,26 @@ synthetic program with five kernels, and each kernel also runs alone.
 
 Build each side, copy the test binary out of `target/`, then:
 
-    scripts/bench-ab.sh BASE_BINARY NEW_BINARY 7
+    scripts/bench-ab.sh BASE_BINARY NEW_BINARY 10
 
-The second binary needs the bench in it. On an older branch, take `bench.rs`, the `mod bench` line
-in `machine.rs` and `GekkoJit::compiled_blocks` from here.
+Both binaries must hold the same `bench.rs`. On an older branch, take `bench.rs`, the `mod bench`
+line in `machine.rs` and `GekkoJit::compiled_blocks` from here.
 
 ## Baseline
 
-Code of `d08018b` plus the bench, AMD Ryzen 7 5800X3D (8 cores, 16 threads), Windows 11, release.
-Median of 6 passes, ms per NTSC frame (full speed is 16.7).
+Code of `c800ed0`, AMD Ryzen 7 5800X3D (8 cores, 16 threads), Windows 11, release. 3 runs, ms per
+NTSC frame (full speed is 16.7): p50 and p99 are the median of the runs, max is the worst frame of
+any run. No compiler was running, but the host was not fully idle (a desktop widget held about one
+core). Numbers taken with the first version of the kernels are not comparable.
 
-| kernel    | JIT p50 | JIT p99 | interp p50 | interp p99 | instr/frame | blocks | entries/frame |
-|-----------|--------:|--------:|-----------:|-----------:|------------:|-------:|--------------:|
-| dispatch  |   53.05 |   54.62 |      54.07 |      57.36 |       6.97M |    348 |         1.80M |
-| intcr     |   19.37 |   19.98 |      54.67 |      58.67 |       7.53M |     18 |         0.48M |
-| loadstore |   32.55 |   33.90 |      95.28 |     101.39 |       8.44M |     37 |         0.56M |
-| fp        |   28.32 |   30.46 |      50.88 |      54.41 |       4.17M |     20 |         0.14M |
-| mmio      |   41.03 |   42.74 |      77.58 |      81.45 |       8.10M |     15 |         0.82M |
-| total     |   34.74 |   36.01 |      61.88 |      65.96 |       6.33M |    399 |         0.68M |
+| kernel    | JIT p50 | JIT p99 | JIT max | interp p50 | interp p99 | interp max | instr/frame | blocks | entries/frame |
+|-----------|--------:|--------:|--------:|-----------:|-----------:|-----------:|------------:|-------:|--------------:|
+| dispatch  |   52.38 |   53.28 |   54.29 |      54.03 |      55.70 |      56.58 |       6.97M |    348 |         1.80M |
+| intcr     |   19.42 |   20.69 |   21.71 |      53.72 |      56.70 |      63.05 |       7.53M |     18 |         0.48M |
+| loadstore |   30.84 |   31.67 |   35.24 |      90.87 |      97.55 |      99.25 |       8.42M |     36 |         0.53M |
+| fp        |   33.47 |   34.31 |   37.44 |      51.66 |      54.97 |      60.10 |       4.48M |     20 |         0.13M |
+| mmio      |   41.96 |   43.45 |   45.97 |      78.19 |      83.43 |      91.27 |       8.10M |     15 |         0.82M |
+| total     |   35.93 |   38.84 |   40.31 |      61.00 |      65.56 |      66.86 |       6.50M |    398 |         0.68M |
 
 - A frame is a fixed number of guest cycles, so kernels hold different instruction counts. Compare
   a kernel with itself across builds, not with another kernel. `instr/frame` is the JIT's.
@@ -60,12 +62,16 @@ physical core (SMT). Old bench, pinned to one logical CPU, 4 rounds each:
 
 \* one further sample read 16.8.
 
-So a binary that "sometimes" runs 1.5x slower is sharing its core. This reproduces the 11 against
-17-20 ms swing seen while measuring the register cache. Nothing in the harness can reserve a core.
+So a binary that "sometimes" runs 1.5x slower is most likely sharing its core. That is also the most
+likely cause of the 11 against 17-20 ms swing seen while measuring the register cache (the host load
+was not recorded then). Nothing in the harness can reserve a core.
 
 Same binary on both sides of `bench-ab.sh`, 5 rounds, idle host: intcr, loadstore, fp and mmio
-within 0.3%, total 1.0%, dispatch 5.7% (it has slow outliers; give it more rounds). Two different
-binaries can also differ by a few percent from code layout alone, which this does not measure.
+within 0.3%, total 1.0%, dispatch 5.7%. Two different binaries can also differ by a few percent from
+code layout alone, which this does not measure.
+
+**Judge `dispatch` on at least 10 rounds, and do not take a gain below 6% on it as evidence.** It has
+slow outliers, and its level moves from one machine instance to the next, so more frames do not help.
 
 The calibration line is "one thread / all threads" in ms. The first number barely moves under load.
 The second reads about 85-145 on an idle host and 150-200 with 8 busy loops, so it only catches
@@ -84,5 +90,7 @@ JIT, change in median ms/frame, three separate A/B runs. Negative is faster.
 | mmio      |    +4.8% |    +5.8% |    +4.9% |
 | total     |    -3.8% |    -2.7% |    -3.7% |
 
-The first two runs used the earlier kernel weights (6, 3, 8, 3, 1), which moves `total` only. The
-old one-loop bench reads the same two binaries as 1.4% slower (5 rounds).
+The first two runs used the earlier kernel weights (6, 3, 8, 3, 1), which moves `total` only. All
+three ran the first version of the kernels (before `intcr`, `loadstore` and `fp` kept their data
+live), so do not set these next to the baseline above. The old one-loop bench reads the same two
+binaries as 1.4% slower (5 rounds).
