@@ -8,7 +8,9 @@ miniquad 0.4.11 as published on crates.io, licence `LICENSE-MIT` (`LICENSE-APACH
 in by `[patch.crates-io]` in the workspace `Cargo.toml`. Why: on Windows a file dropped on the
 window never reached the app, and the handler read every dropped file whole (a folder crashed it).
 What changed: only the `WM_DROPFILES` arm of `src/native/windows.rs` (paths only, the handler is
-called, the drop handle is freed, long paths are not cut). Delete this copy once upstream does the same.
+called, the drop handle is freed, long paths are not cut); and, so the repo's scrub test passes, two
+upstream strings that read as home-folder paths (the source folder in the Docker command below, and the
+GPU-capture output file in `src/graphics/metal.rs`). Delete this copy once upstream handles the drop.
 
 [![Github Actions](https://github.com/not-fl3/miniquad/workflows/Cross-compile/badge.svg)](https://github.com/not-fl3/miniquad/actions?query=workflow%3A)
 [![Docs](https://docs.rs/miniquad/badge.svg?version=0.3.13)](https://docs.rs/miniquad/0.3.13/miniquad/index.html)
@@ -117,7 +119,7 @@ Recommended way to build for android is using Docker.<br/>
 miniquad uses slightly modifed version of `cargo-apk`
 
 ```no-run
-docker run --rm -v $(pwd)":/root/src" -w /root/src notfl3/cargo-apk cargo quad-apk build --example quad
+docker run --rm -v "$(pwd):/src" -w /src notfl3/cargo-apk cargo quad-apk build --example quad
 ```
 
 APK file will be in `target/android-artifacts/(debug|release)/apk`

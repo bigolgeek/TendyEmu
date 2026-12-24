@@ -326,7 +326,7 @@ impl MetalContext {
                     capture_descriptor,
                     setDestination: MTLCaptureDestinationGPUTraceDocument
                 ];
-                let path = apple_util::str_to_nsstring("/Users/fedor/wtf1.gputrace");
+                let path = apple_util::str_to_nsstring("/tmp/miniquad.gputrace");
                 let url = msg_send_![class!(NSURL), fileURLWithPath: path];
                 msg_send_![capture_descriptor, setOutputURL: url];
 
