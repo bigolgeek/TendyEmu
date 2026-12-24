@@ -1824,7 +1824,8 @@ fn a_fault_redirected_jit_store_bumps_the_dirty_generation() {
     let mut jit = program.machine(Cpu::Jit, &|_| {});
     // Block P, the store's target.
     let page = ((synth::ENTRY + 0x60) & 0x3FFF_FFFF) as usize >> 12;
-    let generation = |machine: &GcMachine| machine.core.emu.mmio.ram_view().memory_page_generations[page];
+    let generation =
+        |machine: &GcMachine| machine.core.emu.mmio.ram_view().memory_page_generations[page];
     let before = generation(&jit);
     jit.run_frame();
     assert_eq!(jit.core.emu.gekko.pc, program.sentinel);

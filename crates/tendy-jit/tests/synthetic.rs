@@ -3776,7 +3776,10 @@ fn fastmem_stores_of_every_width_bump_dirty_generations() {
     let host = unsafe { std::slice::from_raw_parts(fixture.window.base(), 0x5001) };
     assert_eq!(host[0x1001], 0x88);
     assert_eq!(&host[0x2002..0x2004], &0x7788u16.to_le_bytes());
-    assert_eq!(&host[0x3008..0x3010], &0x1122_3344_5566_7788u64.to_le_bytes());
+    assert_eq!(
+        &host[0x3008..0x3010],
+        &0x1122_3344_5566_7788u64.to_le_bytes()
+    );
     assert_eq!(&host[0x4FFF..0x5001], &[0x88, 0]);
 }
 
