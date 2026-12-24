@@ -2011,7 +2011,9 @@ impl App {
             .unwrap_or_else(|| path.to_string_lossy().into_owned());
         // A folder can be dropped or named on the command line: say so before anything reads it.
         if path.is_dir() {
-            return Err(format!("refused: {name} is a folder; open a file inside it"));
+            return Err(format!(
+                "refused: {name} is a folder; open a file inside it"
+            ));
         }
         // The guard is on the length before the read: a file past 1.5 GiB is refused without being
         // allocated (`06-gamecube.md` §2). A file whose length cannot be read goes on to the read,
@@ -3233,7 +3235,10 @@ mod tests {
         std::fs::create_dir_all(&folder).expect("the scratch folder");
         let mut app = App::new(paths);
         let why = app.open(&folder).expect_err("a folder is not a game");
-        assert_eq!(why, "refused: a folder.iso is a folder; open a file inside it");
+        assert_eq!(
+            why,
+            "refused: a folder.iso is a folder; open a file inside it"
+        );
         assert!(app.machine().is_none());
         app.open_bytes("test.gb", gb_rom(), None).expect("opens");
         app.open(&folder).expect_err("still not a game");
