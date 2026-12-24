@@ -43,12 +43,14 @@
 //!   `RunContext::pending_key`)
 
 mod alloc;
+mod peep;
 
 use self::alloc::{Allocation, Loc};
+use self::peep::{Fused, Plan, Test};
 use crate::backend::{Config, JitError, RunContext};
 use crate::gir::{
-    BinOp, CastKind, Condition, FloatCondition, Function, HostFunctions, Op, Opcode, RoundMode,
-    Slot, Type, Value,
+    BinOp, CastKind, Condition, FlagCondition, FloatCondition, Function, HostFunctions, Op, Opcode,
+    RoundMode, Slot, Type, Value,
 };
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -405,6 +407,21 @@ impl Asm {
         self.byte(0x0F);
         self.byte(0x90 + cc);
         self.byte(Self::modrm_reg(0, reg));
+    }
+
+    /// `cmovcc dst, src`; the 32-bit form clears the upper half either way.
+    fn cmov(&mut self, cc: u8, dst: u8, src: u8, w64: bool) {
+        self.rex(w64, dst, 0, src);
+        self.byte(0x0F);
+        self.byte(0x40 + cc);
+        self.byte(Self::modrm_reg(dst, src));
+    }
+
+    fn test_r_imm32(&mut self, reg: u8, imm: u32) {
+        self.rex(false, 0, 0, reg);
+        self.byte(0xF7);
+        self.byte(Self::modrm_reg(0, reg));
+        self.bytes(&imm.to_le_bytes());
     }
 
     fn movzx_b(&mut self, dst: u8, src: u8) {
@@ -767,6 +784,7 @@ struct Lower<'a> {
     slow_sites: Vec<SlowSite>,
     sites: Vec<FaultSite>,
     alloc: Allocation,
+    plan: Plan,
     /// The IR op being lowered.
     current: usize,
 }
@@ -815,6 +833,74 @@ impl<'a> Lower<'a> {
             Loc::Imm(imm) if !w64 || i32::try_from(imm as i64).is_ok() => Some(imm as u32),
             _ => None,
         }
+    }
+
+    /// Set the host flags from `a <cond> b`; the answer is the condition code
+    /// that holds when it does. Writes only `rax` and `rcx`.
+    fn compare(&mut self, cond: Condition, a: Value, b: Value) -> u8 {
+        let ty = self.ty(a);
+        let w64 = ty == Type::I64;
+        if matches!(ty, Type::I8 | Type::I16) && is_signed(cond) {
+            self.load(RAX, a);
+            self.load(RCX, b);
+            self.sign_extend_reg(RAX, ty);
+            self.sign_extend_reg(RCX, ty);
+            self.asm.alu_rr(ALU_CMP, RAX, RCX, w64);
+        } else {
+            let lhs = self.operand(a, RAX);
+            if let Some(imm) = self.imm32(b, w64) {
+                self.asm.alu_r_imm32(EXT_CMP, lhs, imm, w64);
+            } else {
+                let rhs = self.operand(b, RCX);
+                self.asm.alu_rr(ALU_CMP, lhs, rhs, w64);
+            }
+        }
+        condition_code(cond)
+    }
+
+    /// As [`Lower::compare`], for `value & mask != 0`.
+    fn test_mask(&mut self, value: Value, mask: u64) -> u8 {
+        let reg = self.operand(value, RAX);
+        match u32::try_from(mask) {
+            Ok(mask) => self.asm.test_r_imm32(reg, mask),
+            Err(_) => {
+                self.asm.mov_r_imm(RCX, mask);
+                self.asm.alu_rr(ALU_TEST, reg, RCX, true);
+            }
+        }
+        CC_NE
+    }
+
+    /// As [`Lower::compare`], for the Bool `cond`, which may be a fused one.
+    /// x86 pairs each condition code with its inverse in the low bit.
+    fn condition(&mut self, cond: Value) -> u8 {
+        match self.plan.fused[cond.0 as usize] {
+            Some(Fused { test, negate }) => {
+                let cc = match test {
+                    Test::Compare { cond, a, b } => self.compare(cond, a, b),
+                    Test::Bits { value, mask } => self.test_mask(value, mask),
+                };
+                cc ^ u8::from(negate)
+            }
+            None => {
+                let reg = self.operand(cond, RAX);
+                self.asm.alu_rr(ALU_TEST, reg, reg, false);
+                CC_NE
+            }
+        }
+    }
+
+    /// Jump to `label` unless `cond` holds.
+    fn jump_unless(&mut self, cond: Value, label: usize) {
+        let cc = self.condition(cond);
+        self.asm.jcc(cc ^ 1, label);
+    }
+
+    /// Define the Bool `dst` from the host flags.
+    fn store_cc(&mut self, dst: Value, cc: u8) {
+        self.asm.setcc(cc, RAX);
+        self.asm.movzx_b(RAX, RAX);
+        self.store(dst, RAX);
     }
 
     /// Define `value` from the general register `reg`.
@@ -1435,58 +1521,42 @@ impl<'a> Lower<'a> {
                 self.store(*dst, RAX);
             }
             Op::Icmp { dst, cond, a, b } => {
-                let ty = self.ty(*a);
-                let w64 = ty == Type::I64;
-                self.load(RAX, *a);
-                if matches!(ty, Type::I8 | Type::I16) && is_signed(*cond) {
-                    self.load(RCX, *b);
-                    self.sign_extend_reg(RAX, ty);
-                    self.sign_extend_reg(RCX, ty);
-                    self.asm.alu_rr(ALU_CMP, RAX, RCX, w64);
-                } else if let Some(imm) = self.imm32(*b, w64) {
-                    self.asm.alu_r_imm32(EXT_CMP, RAX, imm, w64);
-                } else {
-                    let rhs = self.operand(*b, RCX);
-                    self.asm.alu_rr(ALU_CMP, RAX, rhs, w64);
-                }
-                self.asm.setcc(condition_code(*cond), RAX);
-                self.asm.movzx_b(RAX, RAX);
-                self.store(*dst, RAX);
+                let cc = self.compare(*cond, *a, *b);
+                self.store_cc(*dst, cc);
             }
             Op::Select { dst, cond, a, b } => {
                 let ty = self.ty(*dst);
-                let else_label = self.asm.label();
-                let end_label = self.asm.label();
-                self.load(RAX, *cond);
-                self.asm.alu_rr(ALU_TEST, RAX, RAX, false);
-                self.asm.jcc(CC_E, else_label);
                 if ty.is_vector() {
+                    let else_label = self.asm.label();
+                    let end_label = self.asm.label();
+                    self.jump_unless(*cond, else_label);
                     self.load_vector(XMM0, *a);
-                } else {
-                    self.load(RAX, *a);
-                }
-                self.asm.jmp(end_label);
-                self.asm.bind(else_label);
-                if ty.is_vector() {
+                    self.asm.jmp(end_label);
+                    self.asm.bind(else_label);
                     self.load_vector(XMM0, *b);
-                } else {
-                    self.load(RAX, *b);
-                }
-                self.asm.bind(end_label);
-                if ty.is_vector() {
+                    self.asm.bind(end_label);
                     self.store_vector(*dst, XMM0);
                 } else {
+                    // The loads are plain moves: the flags survive them.
+                    let cc = self.condition(*cond);
+                    let w64 = matches!(ty, Type::I64 | Type::F64);
+                    match self.plan.chain[b.0 as usize] {
+                        Some(chain) => {
+                            self.load(RAX, chain.otherwise);
+                            let then = self.operand(chain.then, RCX);
+                            self.asm.cmov(chain.cc, RAX, then, w64);
+                        }
+                        None => self.load(RAX, *b),
+                    }
+                    let then = self.operand(*a, RCX);
+                    self.asm.cmov(cc, RAX, then, w64);
                     self.mask(RAX, ty);
                     self.store(*dst, RAX);
                 }
             }
             Op::TestBits { dst, value, mask } => {
-                self.load(RAX, *value);
-                self.asm.mov_r_imm(RDX, *mask);
-                self.asm.alu_rr(ALU_TEST, RAX, RDX, true);
-                self.asm.setcc(CC_NE, RAX);
-                self.asm.movzx_b(RAX, RAX);
-                self.store(*dst, RAX);
+                let cc = self.test_mask(*value, *mask);
+                self.store_cc(*dst, cc);
             }
             Op::Cast { dst, kind, ty, src } => {
                 let src_ty = self.ty(*src);
@@ -1608,7 +1678,8 @@ impl<'a> Lower<'a> {
                 b,
             } => {
                 let ty = self.ty(*a);
-                self.flags2(*op, *a, *b, ty)?;
+                let tested = self.plan.flags[flags.0 as usize];
+                self.flags2(*op, *a, *b, ty, tested)?;
                 self.store(*dst, RAX);
                 self.store(*flags, R8);
             }
@@ -1621,7 +1692,8 @@ impl<'a> Lower<'a> {
                 c,
             } => {
                 let ty = self.ty(*a);
-                self.flags3(*op, *a, *b, *c, ty)?;
+                let tested = self.plan.flags[flags.0 as usize];
+                self.flags3(*op, *a, *b, *c, ty, tested)?;
                 self.store(*dst, RAX);
                 self.store(*flags, R9);
             }
@@ -1793,9 +1865,7 @@ impl<'a> Lower<'a> {
             }
             Op::CallIf { cond, func, args } => {
                 let skip = self.asm.label();
-                self.load(RAX, *cond);
-                self.asm.alu_rr(ALU_TEST, RAX, RAX, false);
-                self.asm.jcc(CC_E, skip);
+                self.jump_unless(*cond, skip);
                 self.sync_store(index);
                 self.emit_call(*func, args)?;
                 self.restore_live();
@@ -1804,9 +1874,7 @@ impl<'a> Lower<'a> {
             }
             Op::ExitIf { cond } => {
                 let skip = self.asm.label();
-                self.load(RAX, *cond);
-                self.asm.alu_rr(ALU_TEST, RAX, RAX, false);
-                self.asm.jcc(CC_E, skip);
+                self.jump_unless(*cond, skip);
                 self.sync_store(index);
                 self.status_return(0);
                 self.asm.bind(skip);
@@ -1818,9 +1886,7 @@ impl<'a> Lower<'a> {
                 // the block continues after this point. The taken path
                 // leaves the function, so it may use any register.
                 let skip = self.asm.label();
-                self.load(RAX, *cond);
-                self.asm.alu_rr(ALU_TEST, RAX, RAX, false);
-                self.asm.jcc(CC_E, skip);
+                self.jump_unless(*cond, skip);
                 self.sync_store(index);
                 self.direct_exit(index, *key);
                 self.asm.bind(skip);
@@ -1832,9 +1898,7 @@ impl<'a> Lower<'a> {
                 if let Some(slot) = b_link {
                     self.asm.mov_r_imm(R10, slot);
                 }
-                self.load(RAX, *cond);
-                self.asm.alu_rr(ALU_TEST, RAX, RAX, false);
-                self.asm.jcc(CC_E, pick_b);
+                self.jump_unless(*cond, pick_b);
                 self.asm.mov_r_imm(RDX, *a);
                 if let Some(slot) = a_link {
                     self.asm.mov_r_imm(R10, slot);
@@ -1945,7 +2009,14 @@ impl<'a> Lower<'a> {
     }
 
     /// `a op b` into `rax`, packed flags into `r8`. Only I32/I64.
-    fn flags2(&mut self, op: Opcode, a: Value, b: Value, ty: Type) -> Result<(), JitError> {
+    fn flags2(
+        &mut self,
+        op: Opcode,
+        a: Value,
+        b: Value,
+        ty: Type,
+        tested: u8,
+    ) -> Result<(), JitError> {
         let w64 = match ty {
             Type::I32 => false,
             Type::I64 => true,
@@ -1960,23 +2031,38 @@ impl<'a> Lower<'a> {
         self.load(RCX, b);
         self.asm.alu_rr(alu, RAX, RCX, w64);
         // Packed layout matches `FlagCondition::bit`: carry 0, overflow 1,
-        // zero 2, negative 3.
+        // zero 2, negative 3. Carry is always packed; the rest only if tested.
+        let rest = [(1, CC_O, R9), (2, CC_E, R10), (3, CC_S, R11)];
+        let rest = rest
+            .into_iter()
+            .filter(|&(bit, ..)| tested & (1 << bit) != 0);
         self.asm.setcc(carry_cc, R8);
-        self.asm.setcc(CC_O, R9);
-        self.asm.setcc(CC_E, R10);
-        self.asm.setcc(CC_S, R11);
+        for (_, cc, reg) in rest.clone() {
+            self.asm.setcc(cc, reg);
+        }
         self.asm.movzx_b(R8, R8);
-        self.asm.movzx_b(R9, R9);
-        self.asm.movzx_b(R10, R10);
-        self.asm.movzx_b(R11, R11);
-        self.asm.shift_imm(SHIFT_SHL, R9, 1, false);
-        self.asm.shift_imm(SHIFT_SHL, R10, 2, false);
-        self.asm.shift_imm(SHIFT_SHL, R11, 3, false);
-        self.asm.alu_rr(ALU_OR, R8, R9, false);
-        self.asm.alu_rr(ALU_OR, R8, R10, false);
-        self.asm.alu_rr(ALU_OR, R8, R11, false);
+        for (bit, _, reg) in rest {
+            self.asm.movzx_b(reg, reg);
+            self.asm.shift_imm(SHIFT_SHL, reg, bit, false);
+            self.asm.alu_rr(ALU_OR, R8, reg, false);
+        }
         self.mask(RAX, ty);
         Ok(())
+    }
+
+    /// OR the tested ones of zero and negative into `r9`, from the host flags
+    /// of a `test` of the result.
+    fn pack_zero_sign(&mut self, zero: bool, negative: bool) {
+        let wanted = [(zero, 2, CC_E, R10), (negative, 3, CC_S, R11)];
+        let wanted = wanted.into_iter().filter(|&(wanted, ..)| wanted);
+        for (_, _, cc, reg) in wanted.clone() {
+            self.asm.setcc(cc, reg);
+        }
+        for (_, bit, _, reg) in wanted {
+            self.asm.movzx_b(reg, reg);
+            self.asm.shift_imm(SHIFT_SHL, reg, bit, false);
+            self.asm.alu_rr(ALU_OR, R9, reg, false);
+        }
     }
 
     /// `a + b + c` (or `a + ~b + c`) into `rax`, packed flags into `r9`.
@@ -1988,7 +2074,12 @@ impl<'a> Lower<'a> {
         b: Value,
         c: Value,
         ty: Type,
+        tested: u8,
     ) -> Result<(), JitError> {
+        let wants = |which: FlagCondition| tested & (1 << which.bit()) != 0;
+        let overflow = wants(FlagCondition::Overflow);
+        let zero = wants(FlagCondition::Zero);
+        let negative = wants(FlagCondition::Negative);
         let isbc = match op {
             Opcode::Iadc => false,
             Opcode::Isbc => true,
@@ -2012,37 +2103,33 @@ impl<'a> Lower<'a> {
                 self.asm.mov_rr(R11, RCX, false);
                 self.asm.alu_rr(ALU_ADD, R10, R11, true);
                 self.asm.alu_rr(ALU_ADD, R10, RDX, true);
-                self.asm.movsxd(R8, RAX);
-                self.asm.movsxd(R11, RCX);
-                self.asm.alu_rr(ALU_ADD, R8, R11, true);
-                self.asm.alu_rr(ALU_ADD, R8, RDX, true);
+                if overflow {
+                    self.asm.movsxd(R8, RAX);
+                    self.asm.movsxd(R11, RCX);
+                    self.asm.alu_rr(ALU_ADD, R8, R11, true);
+                    self.asm.alu_rr(ALU_ADD, R8, RDX, true);
+                }
                 // Result.
                 self.asm.mov_rr(RAX, R10, false);
-                // Carry = unsigned sum >> 32 (0 or 1).
-                self.asm.mov_rr(R11, R10, true);
-                self.asm.shift_imm(SHIFT_SHR, R11, 32, true);
-                // Overflow = signed sum outside i32 range (r10 = copy of r8).
-                self.asm.mov_rr(R10, R8, true);
-                self.asm.alu_r_imm32(EXT_CMP, R10, 0x7FFF_FFFF, true);
-                self.asm.setcc(CC_G, R8);
-                self.asm.alu_r_imm32(EXT_CMP, R10, 0x8000_0000, true);
-                self.asm.setcc(CC_L, R9);
-                self.asm.movzx_b(R8, R8);
-                self.asm.movzx_b(R9, R9);
-                self.asm.alu_rr(ALU_OR, R8, R9, false);
-                self.asm.shift_imm(SHIFT_SHL, R8, 1, false);
-                // Zero and negative from the result.
-                self.asm.alu_rr(ALU_TEST, RAX, RAX, false);
-                self.asm.setcc(CC_E, R9);
-                self.asm.setcc(CC_S, R10);
-                self.asm.movzx_b(R9, R9);
-                self.asm.movzx_b(R10, R10);
-                self.asm.shift_imm(SHIFT_SHL, R9, 2, false);
-                self.asm.shift_imm(SHIFT_SHL, R10, 3, false);
-                self.asm.alu_rr(ALU_OR, R11, R8, false);
-                self.asm.alu_rr(ALU_OR, R11, R9, false);
-                self.asm.alu_rr(ALU_OR, R11, R10, false);
-                self.asm.mov_rr(R9, R11, false);
+                // Carry = unsigned sum >> 32 (0 or 1), where the packing starts.
+                self.asm.mov_rr(R9, R10, true);
+                self.asm.shift_imm(SHIFT_SHR, R9, 32, true);
+                if overflow {
+                    // The signed sum is outside the i32 range.
+                    self.asm.alu_r_imm32(EXT_CMP, R8, 0x7FFF_FFFF, true);
+                    self.asm.setcc(CC_G, R10);
+                    self.asm.alu_r_imm32(EXT_CMP, R8, 0x8000_0000, true);
+                    self.asm.setcc(CC_L, R11);
+                    self.asm.movzx_b(R10, R10);
+                    self.asm.movzx_b(R11, R11);
+                    self.asm.alu_rr(ALU_OR, R10, R11, false);
+                    self.asm.shift_imm(SHIFT_SHL, R10, 1, false);
+                    self.asm.alu_rr(ALU_OR, R9, R10, false);
+                }
+                if zero || negative {
+                    self.asm.alu_rr(ALU_TEST, RAX, RAX, false);
+                    self.pack_zero_sign(zero, negative);
+                }
             }
             Type::I64 => {
                 self.load(RAX, a);
@@ -2061,30 +2148,27 @@ impl<'a> Lower<'a> {
                 self.asm.movzx_b(R9, R9);
                 self.asm.movzx_b(R11, R11);
                 self.asm.alu_rr(ALU_OR, R9, R11, false);
-                // Exact signed overflow: the mathematical sum has high part
-                // (a>>63) + (b'>>63) + carry; it fits in i64 iff that equals
-                // the sign extension of the 64-bit result.
-                self.load(R8, a);
-                self.asm.shift_imm(SHIFT_SAR, R8, 63, true);
-                self.asm.shift_imm(SHIFT_SAR, R10, 63, true);
-                self.asm.alu_rr(ALU_ADD, R8, R10, true);
-                self.asm.alu_rr(ALU_ADD, R8, R9, true);
-                self.asm.mov_rr(R11, RAX, true);
-                self.asm.shift_imm(SHIFT_SAR, R11, 63, true);
-                self.asm.alu_rr(ALU_CMP, R8, R11, true);
-                self.asm.setcc(CC_NE, R8);
-                self.asm.movzx_b(R8, R8);
-                self.asm.shift_imm(SHIFT_SHL, R8, 1, false);
-                self.asm.alu_rr(ALU_TEST, RAX, RAX, true);
-                self.asm.setcc(CC_E, R10);
-                self.asm.setcc(CC_S, R11);
-                self.asm.movzx_b(R10, R10);
-                self.asm.movzx_b(R11, R11);
-                self.asm.shift_imm(SHIFT_SHL, R10, 2, false);
-                self.asm.shift_imm(SHIFT_SHL, R11, 3, false);
-                self.asm.alu_rr(ALU_OR, R9, R8, false);
-                self.asm.alu_rr(ALU_OR, R9, R10, false);
-                self.asm.alu_rr(ALU_OR, R9, R11, false);
+                if overflow {
+                    // Exact signed overflow: the mathematical sum has high part
+                    // (a>>63) + (b'>>63) + carry; it fits in i64 iff that
+                    // equals the sign extension of the 64-bit result.
+                    self.load(R8, a);
+                    self.asm.shift_imm(SHIFT_SAR, R8, 63, true);
+                    self.asm.shift_imm(SHIFT_SAR, R10, 63, true);
+                    self.asm.alu_rr(ALU_ADD, R8, R10, true);
+                    self.asm.alu_rr(ALU_ADD, R8, R9, true);
+                    self.asm.mov_rr(R11, RAX, true);
+                    self.asm.shift_imm(SHIFT_SAR, R11, 63, true);
+                    self.asm.alu_rr(ALU_CMP, R8, R11, true);
+                    self.asm.setcc(CC_NE, R8);
+                    self.asm.movzx_b(R8, R8);
+                    self.asm.shift_imm(SHIFT_SHL, R8, 1, false);
+                    self.asm.alu_rr(ALU_OR, R9, R8, false);
+                }
+                if zero || negative {
+                    self.asm.alu_rr(ALU_TEST, RAX, RAX, true);
+                    self.pack_zero_sign(zero, negative);
+                }
             }
             _ => return Err(JitError::Unsupported("flagged add/sub on narrow types")),
         }
@@ -2480,8 +2564,10 @@ pub(crate) fn lower(
     if !function.ops.last().is_some_and(Op::is_terminator) {
         return Err(JitError::Unsupported("block without a terminator"));
     }
+    let plan = peep::plan(function);
     let alloc = alloc::allocate(
         function,
+        &plan,
         fastmem.is_some(),
         host,
         &config.pinned,
@@ -2514,6 +2600,7 @@ pub(crate) fn lower(
         slow_sites: Vec::new(),
         sites: Vec::new(),
         alloc,
+        plan,
         current: 0,
     };
     // Spill slots are written in no particular order, so a frame over a page
@@ -2540,7 +2627,12 @@ pub(crate) fn lower(
         lower.asm.mov_rr(R12, RDI, true);
     }
     for (index, op) in function.ops.iter().enumerate() {
-        lower.op(index, op)?;
+        if lower.plan.dead[index] {
+            // A cached slot's first read may be one of them.
+            lower.sync_load(index);
+        } else {
+            lower.op(index, op)?;
+        }
     }
 
     lower.asm.bind(epilogue);

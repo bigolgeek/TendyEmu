@@ -15,6 +15,7 @@
 //! value, is simply not cached: its ops go to state memory as they always did.
 //! [`sync`] then says where each cached slot is written back and reloaded.
 
+use super::peep::Plan;
 use super::{R8, R9, R10, R11, R13, R14, R15, RDI, RSI};
 use crate::gir::{Effects, Function, HostFunctions, Op, Slot, SlotSet, Type, Value};
 
@@ -270,7 +271,7 @@ fn clobbers(op: &Op, fastmem: bool) -> u16 {
     }
 }
 
-fn defs(op: &Op) -> [Option<Value>; 2] {
+pub(super) fn defs(op: &Op) -> [Option<Value>; 2] {
     match *op {
         Op::Const { dst, .. }
         | Op::GetState { dst, .. }
@@ -314,7 +315,7 @@ fn defs(op: &Op) -> [Option<Value>; 2] {
     }
 }
 
-fn for_each_use(op: &Op, mut f: impl FnMut(Value)) {
+pub(super) fn for_each_use(op: &Op, mut f: impl FnMut(Value)) {
     let mut all = |values: &[Value]| values.iter().for_each(|&value| f(value));
     match op {
         Op::Const { .. }
@@ -366,6 +367,7 @@ fn for_each_use(op: &Op, mut f: impl FnMut(Value)) {
 /// path); `memory_effects` is what a guest memory callback may touch.
 pub(super) fn allocate(
     function: &Function,
+    plan: &Plan,
     fastmem: bool,
     host: &HostFunctions,
     pinned: &SlotSet,
@@ -382,7 +384,7 @@ pub(super) fn allocate(
     // Calls made before each op, to tell which values outlive one.
     let mut calls = vec![0u32; ops.len() + 1];
     for (index, op) in ops.iter().enumerate() {
-        for_each_use(op, |value| end[value.0 as usize] = Some(index));
+        plan.for_each_use(index, op, |value| end[value.0 as usize] = Some(index));
         for value in defs(op).into_iter().flatten() {
             def[value.0 as usize] = index;
         }
