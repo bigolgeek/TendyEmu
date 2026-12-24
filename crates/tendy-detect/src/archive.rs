@@ -1,7 +1,7 @@
 //! Archive extraction (SPEC §3, DESIGN §2.9).
 
 use std::fmt;
-use std::io::{Cursor, Read};
+use std::io::{Cursor, Read, Seek};
 
 use crate::Refusal;
 use crate::extension;
@@ -90,6 +90,35 @@ fn extract_with(
     };
     let detected = crate::detect(&entry.name, &entry.bytes)?;
     Ok((entry, detected))
+}
+
+/// A disc image inside an archive (`06-gamecube.md` §2). It is unpacked to a file, never read into
+/// memory, so it is named and sized from the archive's directory alone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiscMember {
+    pub name: String,
+    pub size: u64,
+}
+
+/// The disc image to unpack from an archive: the first `.iso`, `.gcm` or `.rvz`, unless a ROM named
+/// for another system is there, which wins as it does in [`extract`]. Nothing is decompressed.
+pub fn disc_member<R: Read + Seek>(
+    _kind: ArchiveKind,
+    _archive_name: &str,
+    _reader: R,
+) -> Result<Option<DiscMember>, Refusal> {
+    Ok(None)
+}
+
+/// Hands `each` the bytes of the member `name` as a stream.
+pub fn with_member<R: Read + Seek>(
+    _kind: ArchiveKind,
+    _archive_name: &str,
+    _reader: R,
+    _name: &str,
+    _each: impl FnOnce(&mut dyn Read),
+) -> Result<(), Refusal> {
+    Ok(())
 }
 
 /// The loader's one entry point: archives go to `extract`, anything else straight to `crate::detect`.

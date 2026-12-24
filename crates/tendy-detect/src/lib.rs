@@ -129,6 +129,16 @@ pub fn streamed_disc(head: &[u8]) -> Option<SystemKind> {
     None
 }
 
+/// The bytes [`disc_head_refusal`] reads: an RVZ container's copy of the disc header ends at `$78`.
+pub const DISC_CHECK_BYTES: usize = 0x80;
+
+/// Why the disc image starting with `head` is not unpacked from an archive, or `None` when it is a
+/// GameCube disc (`06-gamecube.md` §2). An RVZ container keeps a copy of the disc's header at `$58`
+/// and the disc type at `$48`.
+pub fn disc_head_refusal(_file: &str, _head: &[u8]) -> Option<Refusal> {
+    None
+}
+
 /// The largest single file the loader reads into memory: 1.5 GiB.
 ///
 /// A GameCube disc is 1.36 GiB and no other image the app opens is over a few hundred MiB, so

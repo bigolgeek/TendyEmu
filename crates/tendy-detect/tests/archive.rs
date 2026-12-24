@@ -3,11 +3,11 @@
 //! Every zip and 7z archive is built in code, so the suite needs no archive files. The entry-over-
 //! cap case is a unit test in `src/archive.rs`: it needs a test-only cap, not a 64 MiB allocation.
 
-use std::io::Write;
+use std::io::{Cursor, Read, Write};
 
 use tendy_core::SystemKind;
-use tendy_detect::archive::{ArchiveKind, extract};
-use tendy_detect::{Basis, Format, Refusal, open};
+use tendy_detect::archive::{ArchiveKind, disc_member, extract, with_member};
+use tendy_detect::{Basis, Format, Refusal, disc_head_refusal, open};
 
 /// A zip holding `entries` in the given order; a name ending in `/` is a folder.
 fn zip_of(entries: &[(&str, &[u8])]) -> Vec<u8> {
@@ -234,9 +234,12 @@ fn zip_and_sevenz_surface_refused_media() {
     short_n64[0..4].copy_from_slice(&[0x80, 0x37, 0x12, 0x40]);
 
     // Each row's refusal: the disc line names the archive, the media lines name the entry.
-    let rows: [RefusedRow; 4] = [
+    let rows: [RefusedRow; 5] = [
         ("disc.iso", vec![0x00; 0x20], |_, archive| {
             Refusal::disc_in_archive(archive)
+        }),
+        ("old.wia", vec![0x00; 0x20], |entry, _| {
+            Refusal::gc_legacy_image(entry, "wia")
         }),
         ("wii.bin", wii, |entry, _| Refusal::wii_disc(entry)),
         ("disk.ndd", vec![0x00; 0x1000], |entry, _| {
@@ -256,6 +259,82 @@ fn zip_and_sevenz_surface_refused_media() {
         assert_eq!(
             extract(ArchiveKind::SevenZ, "bad.7z", &sevenz).unwrap_err(),
             refusal(entry_name, "bad.7z")
+        );
+    }
+}
+
+/// `06-gamecube.md` §2: a disc in a zip or 7z is unpacked, not refused. The directory names the
+/// member, and its bytes stream out of the archive.
+#[test]
+fn a_disc_in_an_archive_yields_an_unpack_plan() {
+    let disc: Vec<u8> = (0..0x3000).map(|i| (i % 251) as u8).collect();
+    let entries: [(&str, &[u8]); 3] = [
+        ("readme.txt", b"notes"),
+        ("two/first.ISO", &disc),
+        ("second.gcm", &disc),
+    ];
+    for (kind, archive) in [
+        (ArchiveKind::Zip, zip_of(&entries)),
+        (ArchiveKind::SevenZ, sevenz_of(&entries)),
+    ] {
+        let member = disc_member(kind, "discs", Cursor::new(&archive))
+            .unwrap()
+            .expect("a plan");
+        assert_eq!((member.name.as_str(), member.size), ("two/first.ISO", 0x3000));
+        let mut got = Vec::new();
+        with_member(kind, "discs", Cursor::new(&archive), &member.name, |data| {
+            data.read_to_end(&mut got).expect("the member reads");
+        })
+        .unwrap();
+        assert_eq!(got, disc, "{kind:?}");
+    }
+}
+
+/// A cartridge archive is left to `extract`, and a ROM named for another system beats a disc.
+#[test]
+fn a_cartridge_archive_has_no_unpack_plan() {
+    let small = [0u8; 0x200];
+    let cases: [&[(&str, &[u8])]; 3] = [
+        &[("disc.iso", &small), ("game.gb", &small)],
+        &[("game.nes", &small)],
+        &[("readme.txt", b"notes"), ("old.wia", &small)],
+    ];
+    for entries in cases {
+        for (kind, archive) in [
+            (ArchiveKind::Zip, zip_of(entries)),
+            (ArchiveKind::SevenZ, sevenz_of(entries)),
+        ] {
+            assert_eq!(disc_member(kind, "a", Cursor::new(&archive)), Ok(None));
+        }
+    }
+}
+
+/// What the first bytes of a disc member must say before 1.4 GB is written.
+#[test]
+fn a_disc_s_first_bytes_are_checked_before_it_is_unpacked() {
+    let mut raw = vec![0u8; 0x80];
+    raw[0x1C..0x20].copy_from_slice(&[0xC2, 0x33, 0x9F, 0x3D]);
+    let mut wii = vec![0u8; 0x80];
+    wii[0x18..0x1C].copy_from_slice(&[0x5D, 0x1C, 0x9E, 0xA3]);
+    let mut rvz = vec![0u8; 0x80];
+    rvz[..4].copy_from_slice(b"RVZ\x01");
+    rvz[0x48..0x4C].copy_from_slice(&1u32.to_be_bytes());
+    rvz[0x74..0x78].copy_from_slice(&[0xC2, 0x33, 0x9F, 0x3D]);
+    let mut wii_rvz = rvz.clone();
+    wii_rvz[0x48..0x4C].copy_from_slice(&2u32.to_be_bytes());
+
+    assert_eq!(disc_head_refusal("a.iso", &raw), None);
+    assert_eq!(disc_head_refusal("a.rvz", &rvz), None);
+    for (name, head) in [("w.iso", &wii), ("w.rvz", &wii_rvz)] {
+        assert_eq!(
+            disc_head_refusal(name, head),
+            Some(Refusal::wii_disc(name))
+        );
+    }
+    for head in [&[0u8; 0x80][..], &raw[..0x10], &rvz[..0x60]] {
+        assert_eq!(
+            disc_head_refusal("x.iso", head).map(|refusal| refusal.to_string()),
+            Some("refused: x.iso is not a GameCube disc image".to_string())
         );
     }
 }
