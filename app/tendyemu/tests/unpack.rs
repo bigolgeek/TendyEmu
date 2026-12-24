@@ -187,8 +187,22 @@ fn a_changed_archive_is_unpacked_again() {
     let mut app = App::new(scratch.paths());
     unpack_and_play(&mut app, &archive);
 
-    // Another size.
+    // A cache file cut short is not trusted.
+    app.close();
+    let cached = scratch.cache_file();
+    fs::write(&cached, b"cut").unwrap();
+    unpack_and_play(&mut app, &archive);
+    assert_eq!(fs::metadata(&cached).unwrap().len(), SMALL as u64);
+
+    // Another size under the same time stamp.
+    let stamp = fs::metadata(&archive).unwrap().modified().unwrap();
     scratch.file("tendy.zip", &zip_of("tendy.iso", &disc(SMALL + 0x8000)));
+    fs::File::options()
+        .write(true)
+        .open(&archive)
+        .unwrap()
+        .set_modified(stamp)
+        .unwrap();
     unpack_and_play(&mut app, &archive);
     assert_eq!(scratch.cached().len(), 2);
 
@@ -262,10 +276,10 @@ fn a_disc_over_the_single_file_limit_is_refused_from_the_directory() {
 fn a_failed_unpack_leaves_no_file_behind() {
     let scratch = Scratch::new("failed");
     let image = disc(SMALL);
-    for (name, field, value) in [
-        ("crc.zip", CRC, 0x1234_5678),
-        ("short.zip", SIZE, SMALL as u32 + 1),
-        ("long.zip", SIZE, SMALL as u32 - 1),
+    for (name, field, value, says) in [
+        ("crc.zip", CRC, 0x1234_5678, "checksum"),
+        ("short.zip", SIZE, SMALL as u32 + 1, "cut short"),
+        ("long.zip", SIZE, SMALL as u32 - 1, "longer than"),
     ] {
         let mut bytes = zip_of("tendy.iso", &image);
         edit_directory(&mut bytes, field, value);
@@ -275,7 +289,7 @@ fn a_failed_unpack_leaves_no_file_behind() {
         wait(&mut app);
         let why = app.refusal().expect("a refusal");
         assert!(
-            why.starts_with(&format!("refused: cannot unpack {name}: ")),
+            why.starts_with(&format!("refused: cannot unpack {name}: ")) && why.contains(says),
             "{why}"
         );
         assert_eq!(scratch.cached(), Vec::<String>::new(), "{name}");
@@ -333,6 +347,36 @@ fn escape_cancels_the_unpack_and_removes_the_half_file() {
     );
 }
 
+/// The member's name is data from elsewhere: it never says where the cache file goes.
+#[test]
+fn a_member_name_cannot_leave_the_cache_folder() {
+    let scratch = Scratch::new("climb");
+    let archive = scratch.file("tendy.zip", &zip_of("../../../climbed.iso", &disc(SMALL)));
+    let mut app = App::new(scratch.paths());
+    unpack_and_play(&mut app, &archive);
+    let cached = scratch.cache_file();
+    assert_eq!(app.disc_file(), Some(cached.as_path()));
+    assert!(!scratch.root.join("climbed.iso").exists());
+    assert!(!scratch.root.parent().unwrap().join("climbed.iso").exists());
+}
+
+/// A file opened while a disc unpacks is what appears, and the unpack is dropped.
+#[test]
+fn a_plain_file_opened_during_an_unpack_wins() {
+    let scratch = Scratch::new("plain");
+    let slow = scratch.file("slow.zip", &zip_of("a.iso", &disc(SLOW)));
+    let plain = scratch.file("plain.iso", &disc(SMALL));
+    let mut app = App::new(scratch.paths());
+    app.open(&plain).expect("opens");
+    app.open(&slow).expect("accepted");
+    assert!(app.held(), "the game behind the unpack screen waits");
+
+    app.open(&plain).expect("opens again");
+    assert_eq!(app.unpack_line(), None);
+    assert!(!app.held());
+    assert_eq!(scratch.cached(), Vec::<String>::new());
+}
+
 /// The latest open wins; asking for the same archive again keeps its unpack running.
 #[test]
 fn a_second_open_replaces_the_running_unpack() {
@@ -384,6 +428,10 @@ fn clearing_unpacked_discs_keeps_the_playing_one_and_everything_else() {
     assert_eq!(unpack::size(&scratch.paths()), 2 * SMALL as u64, "asked first");
     press(&mut app);
     assert_eq!(unpack::size(&scratch.paths()), SMALL as u64);
+    assert_eq!(
+        app.notice().map(|notice| notice.text.as_str()),
+        Some("unpacked discs deleted")
+    );
     assert!(playing.is_file(), "the disc being played stays");
     assert!(discs.join("folder").join("mine.txt").is_file());
     assert!(beside.is_file());

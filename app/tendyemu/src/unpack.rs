@@ -30,9 +30,6 @@ pub enum Plan {
 /// What to do with `path`, or `None` when it is not an archive holding a disc and the ordinary
 /// open handles it (an unreadable archive included: that open says why).
 pub fn plan(paths: &Paths, path: &Path) -> Option<Result<Plan, String>> {
-    if path.exists() {
-        return None; // RED stub
-    }
     let name = path.file_name()?.to_string_lossy().into_owned();
     let kind = ArchiveKind::from_name(&name)?;
     let file = BufReader::new(File::open(path).ok()?);
@@ -282,4 +279,77 @@ pub fn clear(paths: &Paths, playing: Option<&Path>) -> usize {
         .filter(|entry| Some(entry.file_name().as_os_str()) != playing)
         .filter(|entry| fs::remove_file(entry.path()).is_err())
         .count()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Full;
+
+    impl Write for Full {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::StorageFull.into())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// A reader that asks for the cancel while it is being read, as Esc does mid-copy.
+    struct PressesEsc<'a>(&'a AtomicBool);
+
+    impl Read for PressesEsc<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.0.store(true, Ordering::Relaxed);
+            Ok(buf.len())
+        }
+    }
+
+    /// A solid `.7z` decompresses everything before the member inside the library: failing the
+    /// archive's reads is what stops that.
+    #[test]
+    fn a_cancelled_unpack_stops_reading_the_archive() {
+        let cancel = AtomicBool::new(true);
+        let file = File::open(std::env::current_exe().unwrap()).unwrap();
+        let mut source = Stoppable {
+            file,
+            cancel: &cancel,
+        };
+        assert!(source.read(&mut [0; 16]).is_err());
+    }
+
+    #[test]
+    fn a_full_disk_is_said_plainly() {
+        let why = copy(
+            "a.7z",
+            &mut &b"disc"[..],
+            &mut Full,
+            4,
+            &AtomicU64::new(0),
+            &AtomicBool::new(false),
+        );
+        assert_eq!(
+            why,
+            Err("refused: not enough free disk space to unpack a.7z".to_string())
+        );
+    }
+
+    #[test]
+    fn cancel_stops_a_copy_under_way() {
+        let cancel = AtomicBool::new(false);
+        let done = AtomicU64::new(0);
+        let mut written = Vec::new();
+        let why = copy(
+            "a.7z",
+            &mut PressesEsc(&cancel),
+            &mut written,
+            8 << 20,
+            &done,
+            &cancel,
+        );
+        assert_eq!(why, Err("refused: cannot unpack a.7z: cancelled".to_string()));
+        assert_eq!(written.len(), 1 << 20, "one block, then it stops");
+    }
 }
