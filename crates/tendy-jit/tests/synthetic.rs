@@ -3851,6 +3851,35 @@ fn fastmem_narrow_typed_load_keeps_only_the_types_bits() {
     assert_eq!(&host[0x204..0x208], &0x44u32.to_le_bytes());
 }
 
+#[test]
+fn fastmem_i32_load_of_eight_bytes_agrees_with_the_callback_path() {
+    let mut fixture = FastFixture::new(1, 0x8000);
+    fixture.data.bytes[0x4000..0x4008].copy_from_slice(&0x1122_3344_5566_7788u64.to_le_bytes());
+    let emit: EmitFn = |b: &mut FunctionBuilder, _s: &Slots, _h: &Hosts| {
+        let value = b.iconst(Type::I64, 0x1122_3344_5566_7788);
+        let ram = b.iconst(Type::I32, 0x200);
+        b.store(8, ram, value);
+        // RAM takes the fast path, the page-table miss at 0x4000 the callback.
+        // Storing all 8 bytes back shows what the upper half held.
+        for (from, to) in [(0x200, 0x208), (0x4000, 0x210)] {
+            let from = b.iconst(Type::I32, from);
+            let low = b.load(Type::I32, 8, from);
+            let to = b.iconst(Type::I32, to);
+            b.store(8, to, low);
+        }
+        b.exit();
+    };
+    fixture.run(emit, State::default());
+    assert_eq!(fixture.data.reads, 1);
+    let host = unsafe { std::slice::from_raw_parts(fixture.window.base(), 0x218) };
+    let word = |at: usize| u64::from_le_bytes(host[at..at + 8].try_into().unwrap());
+    assert_eq!(
+        (word(0x208), word(0x210)),
+        (0x5566_7788, 0x5566_7788),
+        "(fast, slow)"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Value register allocation.
 // ---------------------------------------------------------------------------

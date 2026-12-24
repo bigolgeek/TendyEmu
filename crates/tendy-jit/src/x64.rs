@@ -1039,11 +1039,11 @@ impl<'a> Lower<'a> {
         let slow = self.asm.label();
         let straddle = self.may_straddle(address, size);
         let direct = self.fastmem_pointer(address, size, slow, straddle)?;
-        // A load goes straight into the destination register when no type
-        // narrower than the access needs masking: it zero-extends, and a
-        // faulting load leaves the register alone.
+        // A load goes straight into the destination register when the type
+        // holds the whole access, so nothing needs masking: it zero-extends,
+        // and a faulting load leaves the register alone.
         let reg = match self.loc(dst) {
-            Loc::Gpr(reg) if !matches!(ty, Type::Bool | Type::I8 | Type::I16) => reg,
+            Loc::Gpr(reg) if ty.width() >= size * 8 => reg,
             _ => RAX,
         };
         let fault = self.asm.code.len() as u32;
