@@ -3852,6 +3852,20 @@ fn fastmem_narrow_typed_load_keeps_only_the_types_bits() {
 }
 
 #[test]
+fn fastmem_two_byte_load_across_a_table_page_takes_the_slow_path() {
+    // Both pages are RAM, so only the read callback shows the path taken.
+    let fixture = FastFixture::new(2, 0x8000);
+    let emit: EmitFn = |b: &mut FunctionBuilder, s: &Slots, _h: &Hosts| {
+        let at = b.iconst(Type::I32, 0x3FFF);
+        let half = b.load(Type::I32, 2, at);
+        b.set_state(s.r[2], half);
+        b.exit();
+    };
+    fixture.run(emit, State::default());
+    assert_eq!((fixture.data.reads, fixture.data.last_read), (1, 0x3FFF));
+}
+
+#[test]
 fn fastmem_i32_load_of_eight_bytes_agrees_with_the_callback_path() {
     let mut fixture = FastFixture::new(1, 0x8000);
     fixture.data.bytes[0x4000..0x4008].copy_from_slice(&0x1122_3344_5566_7788u64.to_le_bytes());

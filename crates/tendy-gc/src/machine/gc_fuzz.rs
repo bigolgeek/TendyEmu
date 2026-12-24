@@ -1769,6 +1769,44 @@ fn jit_stores_bump_dirty_generations_like_the_interpreter() {
     );
 }
 
+/// A two-byte store at offset 0xFFF crosses the 4 KiB dirty page: it takes the
+/// slow callback, which marks both pages. Neither page may hold code, or the
+/// write protection would send the store to the callback anyway.
+#[test]
+fn a_two_byte_jit_store_across_a_dirty_page_marks_both_pages() {
+    let mut text = Vec::new();
+    mem_prologue(&mut text, &mut Rng::new(1));
+    let body_start = text.len();
+    load_const(&mut text, 4, 0x8000_6FFF);
+    load_const(&mut text, 5, 0xBEEF);
+    text.push(sth(5, 4, 0));
+    let body = text[body_start..].to_vec();
+    let sentinel = synth::ENTRY + 4 * text.len() as u32;
+    text.push(0x4800_0000);
+    let program = Program {
+        text,
+        body,
+        data: vec![0; 64],
+        sentinel,
+    };
+    let mut jit = program.machine(Cpu::Jit, &|_| {});
+    let pages = |machine: &GcMachine| {
+        let ram = machine.core.emu.mmio.ram_view();
+        (
+            ram.memory_page_generations[6],
+            ram.memory_page_generations[7],
+        )
+    };
+    let before = pages(&jit);
+    jit.run_frame();
+    assert_eq!(jit.core.emu.gekko.pc, program.sentinel);
+    let after = pages(&jit);
+    assert!(
+        after.0 > before.0 && after.1 == after.0,
+        "one store, both pages: before {before:?}, after {after:?}"
+    );
+}
+
 fn ram_word(machine: &GcMachine, address: u32) -> u32 {
     machine.core.emu.mmio.phys_read_u32(address & 0x3FFF_FFFF)
 }
