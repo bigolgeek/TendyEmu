@@ -1487,6 +1487,96 @@ fn interpreter_and_recompiler_agree_on_random_bodies() {
     assert_eq!(run_cases(cases, env_seed(), "gc-fuzz"), cases);
 }
 
+/// Record forms and compares over sign, zero and overflow edges with XER[SO]
+/// set and clear, then every compare followed by a `bc` on each CR0 bit (#259).
+#[test]
+fn interpreter_and_recompiler_agree_on_record_forms_and_compare_branches() {
+    const EDGES: [u32; 6] = [0, 1, 5, 0x7FFF_FFFF, 0x8000_0000, 0xFFFF_FFFF];
+    // Operands r3/r4, result r6, scratch values r5/r7..r10, output base r28.
+    for a in EDGES {
+        for b in EDGES {
+            let mut text = Vec::new();
+            prologue(&mut text, &mut Rng::new(1));
+            let body_start = text.len();
+            load_const(&mut text, 3, a);
+            load_const(&mut text, 4, b);
+            let compares = [
+                x_form(31, 0, 3, 4, 0, false),  // cmpw
+                x_form(31, 0, 3, 4, 32, false), // cmplw
+                cmp_d(11, 0, 3, b as u16),      // cmpwi
+            ];
+            let forms = [
+                x_form(31, 6, 3, 4, 266, true),       // add.
+                x_form(31, 6, 3, 4, 40, true),        // subf.
+                x_form(31, 3, 6, 4, 28, true),        // and.
+                x_form(31, 6, 3, 4, 266 | 512, true), // addo.
+                compares[0],
+                compares[1],
+                compares[2],
+            ];
+            let mut offset = 0;
+            let mut store = |text: &mut Vec<u32>, rs: u32| {
+                text.push(stw(rs, 28, offset));
+                offset += 4;
+            };
+            for so in [0u32, 1] {
+                load_const(&mut text, 5, so << 31);
+                load_const(&mut text, 10, 0u32.wrapping_sub(so)); // CR before each form
+                for &word in &forms {
+                    text.push(mtspr(1, 5));
+                    text.push(mtcrf(0xFF, 10));
+                    text.push(addi(6, 0, 0));
+                    text.push(word);
+                    text.push(mfcr(7));
+                    text.push(mfspr(8, 1));
+                    store(&mut text, 7);
+                    store(&mut text, 8);
+                    store(&mut text, 6);
+                }
+                for &compare in &compares {
+                    text.push(mtspr(1, 5));
+                    for bi in 0..4 {
+                        // BO 12 branches when the bit is set, BO 4 when clear.
+                        for bo in [12, 4] {
+                            text.push(addi(9, 0, 0));
+                            text.push(compare);
+                            text.push(bc_forward(bo, bi, 1));
+                            text.push(addi(9, 0, 1));
+                            store(&mut text, 9);
+                        }
+                    }
+                }
+            }
+            let body = text[body_start..].to_vec();
+            let sentinel = synth::ENTRY + 4 * (text.len() + EPILOGUE_WORDS) as u32;
+            epilogue(&mut text, sentinel);
+            assert!(sentinel + 4 <= DUMP, "the program overlaps the dump buffer");
+            let program = Program {
+                text,
+                body,
+                data: vec![0; 64],
+                sentinel,
+            };
+            let dump = run_program(
+                &program,
+                &|_| {},
+                &format!("record forms a={a:#x} b={b:#x}"),
+                &program.body,
+            );
+            // The stores ran, and SO reached CR0 as XER held it.
+            let cr_at = |so: u32, form: usize| {
+                let per_pass = 7 * 3 + 3 * 8;
+                dump.scratch[0x40 + so as usize * per_pass + 3 * form]
+            };
+            for so in [0, 1] {
+                for form in [0, 1, 2, 4, 5, 6] {
+                    assert_eq!(cr_at(so, form) >> 28 & 1, so, "a={a:#x} b={b:#x} {form}");
+                }
+            }
+        }
+    }
+}
+
 /// Floating-point and paired-single bodies only: the JIT's FP/vector lowering
 /// against the interpreter on the same random seeds.
 #[test]
