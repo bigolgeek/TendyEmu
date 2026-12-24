@@ -3738,7 +3738,13 @@ fn fastmem_stores_of_every_width_bump_dirty_generations() {
     // byte on the last offset of a page, which cannot straddle it. The last
     // store is mapped but past the tracked span, so it goes to the callback.
     let emit: EmitFn = |b: &mut FunctionBuilder, _s: &Slots, _h: &Hosts| {
-        for (size, address) in [(1, 0x1001u32), (2, 0x2002), (8, 0x3008), (1, 0x4FFF), (4, 0x6000)] {
+        for (size, address) in [
+            (1, 0x1001u32),
+            (2, 0x2002),
+            (8, 0x3008),
+            (1, 0x4FFF),
+            (4, 0x6000),
+        ] {
             let ty = if size == 8 { Type::I64 } else { Type::I32 };
             let value = b.iconst(ty, 0x1122_3344_5566_7788);
             let at = b.iconst(Type::I32, address as u64);
