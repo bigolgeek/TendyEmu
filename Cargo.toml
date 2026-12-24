@@ -41,7 +41,7 @@ codegen-units = 1
 
 # gecko patches crates.io wgpu to its own fork on a branch; a branch is not a version, so the
 # commit upstream's `Cargo.lock` records is pinned here (06-gamecube.md §4, "the forked wgpu git
-# dependency"). The registry keeps serving every other consumer, macroquad's miniquad included.
+# dependency"). The registry keeps serving every other consumer.
 [patch.crates-io]
 wgpu = { git = "https://github.com/ioncodes/wgpu", rev = "e995382966810ef0e62b96631e28aed38076a245" }
 wgpu-core = { git = "https://github.com/ioncodes/wgpu", rev = "e995382966810ef0e62b96631e28aed38076a245" }
@@ -49,12 +49,12 @@ wgpu-hal = { git = "https://github.com/ioncodes/wgpu", rev = "e995382966810ef0e6
 wgpu-types = { git = "https://github.com/ioncodes/wgpu", rev = "e995382966810ef0e62b96631e28aed38076a245" }
 wgpu-naga-bridge = { git = "https://github.com/ioncodes/wgpu", rev = "e995382966810ef0e62b96631e28aed38076a245" }
 naga = { git = "https://github.com/ioncodes/wgpu", rev = "e995382966810ef0e62b96631e28aed38076a245" }
-# Windows file drops never reached macroquad (vendor/miniquad/README.md).
-miniquad = { path = "vendor/miniquad" }
 wgpu-core-deps-apple = { git = "https://github.com/ioncodes/wgpu", rev = "e995382966810ef0e62b96631e28aed38076a245" }
 wgpu-core-deps-emscripten = { git = "https://github.com/ioncodes/wgpu", rev = "e995382966810ef0e62b96631e28aed38076a245" }
 wgpu-core-deps-wasm = { git = "https://github.com/ioncodes/wgpu", rev = "e995382966810ef0e62b96631e28aed38076a245" }
 wgpu-core-deps-windows-linux-android = { git = "https://github.com/ioncodes/wgpu", rev = "e995382966810ef0e62b96631e28aed38076a245" }
+# Windows file drops never reached macroquad (vendor/miniquad/README.md).
+miniquad = { path = "vendor/miniquad" }
 
 
 # The vendored gecko core imports the recompiler crates from the third-party jitastic repo;

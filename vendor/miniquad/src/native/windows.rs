@@ -761,6 +761,8 @@ unsafe extern "system" fn win32_wndproc(
             drop(d);
             winapi::um::shellapi::DragFinish(hdrop);
             event_handler.files_dropped_event();
+            // Handled: DefWindowProcW must not see the freed handle.
+            return 0;
         }
         WM_ACTIVATE => {
             if LOWORD(wparam as _) == WA_ACTIVE || LOWORD(wparam as _) == WA_CLICKACTIVE {
