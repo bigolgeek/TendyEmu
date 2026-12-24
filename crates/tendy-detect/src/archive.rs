@@ -3,6 +3,8 @@
 use std::fmt;
 use std::io::{Cursor, Read, Seek};
 
+use tendy_core::SystemKind;
+
 use crate::Refusal;
 use crate::extension;
 use crate::signature;
@@ -103,22 +105,93 @@ pub struct DiscMember {
 /// The disc image to unpack from an archive: the first `.iso`, `.gcm` or `.rvz`, unless a ROM named
 /// for another system is there, which wins as it does in [`extract`]. Nothing is decompressed.
 pub fn disc_member<R: Read + Seek>(
-    _kind: ArchiveKind,
-    _archive_name: &str,
-    _reader: R,
+    kind: ArchiveKind,
+    archive_name: &str,
+    reader: R,
 ) -> Result<Option<DiscMember>, Refusal> {
-    Ok(None)
+    let mut disc = None;
+    for (name, size) in directory(kind, archive_name, reader)? {
+        match extension::extension_of(&name).and_then(extension::system_of) {
+            Some(SystemKind::Gc) if disc.is_none() => disc = Some(DiscMember { name, size }),
+            Some(SystemKind::Gc) | None => {}
+            Some(_) => return Ok(None),
+        }
+    }
+    Ok(disc)
 }
 
-/// Hands `each` the bytes of the member `name` as a stream.
-pub fn with_member<R: Read + Seek>(
-    _kind: ArchiveKind,
-    _archive_name: &str,
-    _reader: R,
-    _name: &str,
-    _each: impl FnOnce(&mut dyn Read),
-) -> Result<(), Refusal> {
-    Ok(())
+/// Name and uncompressed size of every file in the archive, in stored order.
+fn directory<R: Read + Seek>(
+    kind: ArchiveKind,
+    archive_name: &str,
+    reader: R,
+) -> Result<Vec<(String, u64)>, Refusal> {
+    let mut files = Vec::new();
+    match kind {
+        ArchiveKind::Zip => {
+            let mut archive =
+                zip::ZipArchive::new(reader).map_err(|e| cannot_read(archive_name, e))?;
+            for index in 0..archive.len() {
+                let member = archive
+                    .by_index_raw(index)
+                    .map_err(|e| cannot_read(archive_name, e))?;
+                if !member.is_dir() {
+                    files.push((member.name().to_owned(), member.size()));
+                }
+            }
+        }
+        ArchiveKind::SevenZ => {
+            let archive = sevenz_rust2::ArchiveReader::new(reader, sevenz_rust2::Password::empty())
+                .map_err(|e| cannot_read(archive_name, e))?;
+            for entry in &archive.archive().files {
+                if !entry.is_directory() {
+                    files.push((entry.name().to_owned(), entry.size()));
+                }
+            }
+        }
+    }
+    Ok(files)
+}
+
+/// Hands `each` the bytes of the member `name` as a stream, and returns what it returns. Reading
+/// the stream to its end checks the member's checksum.
+pub fn with_member<R: Read + Seek, T>(
+    kind: ArchiveKind,
+    archive_name: &str,
+    reader: R,
+    name: &str,
+    each: impl FnOnce(&mut dyn Read) -> T,
+) -> Result<T, Refusal> {
+    match kind {
+        ArchiveKind::Zip => {
+            let mut archive =
+                zip::ZipArchive::new(reader).map_err(|e| cannot_read(archive_name, e))?;
+            let mut member = archive
+                .by_name(name)
+                .map_err(|e| cannot_read(archive_name, e))?;
+            Ok(each(&mut member))
+        }
+        ArchiveKind::SevenZ => {
+            let mut archive =
+                sevenz_rust2::ArchiveReader::new(reader, sevenz_rust2::Password::empty())
+                    .map_err(|e| cannot_read(archive_name, e))?;
+            let mut each = Some(each);
+            let mut out = None;
+            archive
+                .for_each_entries_with_decision(|entry, data| {
+                    if entry.name() == name
+                        && !entry.is_directory()
+                        && let Some(each) = each.take()
+                    {
+                        out = Some(each(data));
+                        return Ok(sevenz_rust2::EntryDecision::Stop);
+                    }
+                    Ok(sevenz_rust2::EntryDecision::Continue)
+                })
+                .map_err(|e| cannot_read(archive_name, e))?;
+            out.ok_or_else(|| cannot_read(archive_name, format!("{name} is not inside it")))
+        }
+    }
 }
 
 /// The loader's one entry point: archives go to `extract`, anything else straight to `crate::detect`.
@@ -237,7 +310,7 @@ fn pick_zip(archive_name: &str, bytes: &[u8], cap: u64) -> Result<Option<Entry>,
     let mut by_name = None;
     let mut by_signature = None;
     let mut by_refusal = None;
-    let mut saw_disc = false;
+    let mut disc = None;
     for index in 0..archive.len() {
         let mut member = archive
             .by_index(index)
@@ -249,7 +322,7 @@ fn pick_zip(archive_name: &str, bytes: &[u8], cap: u64) -> Result<Option<Entry>,
         // A disc is refused by name whether or not it fits: a 1.36 GB `.iso` is never read
         // (`06-gamecube.md` §2).
         if extension::is_disc_extension(&name) {
-            saw_disc = true;
+            disc.get_or_insert_with(|| disc_refusal(archive_name, &name));
             continue;
         }
         let Some(bytes) = bounded(&mut member, entry_cap(&name, cap))
@@ -267,8 +340,7 @@ fn pick_zip(archive_name: &str, bytes: &[u8], cap: u64) -> Result<Option<Entry>,
     }
     match by_name.or(by_signature).or(by_refusal) {
         Some(entry) => Ok(Some(entry)),
-        None if saw_disc => Err(Refusal::disc_in_archive(archive_name)),
-        None => Ok(None),
+        None => disc.map_or(Ok(None), Err),
     }
 }
 
@@ -283,7 +355,7 @@ fn pick_sevenz(archive_name: &str, bytes: &[u8], cap: u64) -> Result<Option<Entr
     let mut by_name = None;
     let mut by_signature = None;
     let mut by_refusal = None;
-    let mut saw_disc = false;
+    let mut disc = None;
     archive
         .for_each_entries_with_decision(|entry, data| {
             if entry.is_directory() {
@@ -291,7 +363,7 @@ fn pick_sevenz(archive_name: &str, bytes: &[u8], cap: u64) -> Result<Option<Entr
             }
             let name = entry.name().to_owned();
             if extension::is_disc_extension(&name) {
-                saw_disc = true;
+                disc.get_or_insert_with(|| disc_refusal(archive_name, &name));
                 return Ok(EntryDecision::Continue);
             }
             let Some(bytes) = bounded(data, entry_cap(&name, cap))? else {
@@ -308,9 +380,15 @@ fn pick_sevenz(archive_name: &str, bytes: &[u8], cap: u64) -> Result<Option<Entr
         .map_err(|e| cannot_read(archive_name, e))?;
     match by_name.or(by_signature).or(by_refusal) {
         Some(entry) => Ok(Some(entry)),
-        None if saw_disc => Err(Refusal::disc_in_archive(archive_name)),
-        None => Ok(None),
+        None => disc.map_or(Ok(None), Err),
     }
+}
+
+/// What [`extract`] says of a disc member it will not read into memory: a container the core cannot
+/// open is named as one, the rest are [`disc_member`]'s to unpack.
+fn disc_refusal(archive_name: &str, name: &str) -> Refusal {
+    extension::refused_extension(name, extension::extension_of(name))
+        .unwrap_or_else(|| Refusal::disc_in_archive(archive_name))
 }
 
 /// Records the first signature-matched ROM or, failing that, the first refused media entry.

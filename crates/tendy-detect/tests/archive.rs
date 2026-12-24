@@ -3,7 +3,7 @@
 //! Every zip and 7z archive is built in code, so the suite needs no archive files. The entry-over-
 //! cap case is a unit test in `src/archive.rs`: it needs a test-only cap, not a 64 MiB allocation.
 
-use std::io::{Cursor, Read, Write};
+use std::io::{Cursor, Write};
 
 use tendy_core::SystemKind;
 use tendy_detect::archive::{ArchiveKind, disc_member, extract, with_member};

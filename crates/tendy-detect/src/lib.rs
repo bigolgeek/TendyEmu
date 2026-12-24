@@ -135,8 +135,16 @@ pub const DISC_CHECK_BYTES: usize = 0x80;
 /// Why the disc image starting with `head` is not unpacked from an archive, or `None` when it is a
 /// GameCube disc (`06-gamecube.md` §2). An RVZ container keeps a copy of the disc's header at `$58`
 /// and the disc type at `$48`.
-pub fn disc_head_refusal(_file: &str, _head: &[u8]) -> Option<Refusal> {
-    None
+pub fn disc_head_refusal(file: &str, head: &[u8]) -> Option<Refusal> {
+    let word = |at: usize| head.get(at..at + 4);
+    let rvz = head.starts_with(&RVZ_MAGIC);
+    let wii = Some(&signature::WII_MAGIC[..]);
+    // An RVZ says Wii twice: disc type 2, and the Wii magic in its copy of the header.
+    if word(0x18) == wii || rvz && (word(0x70) == wii || word(0x48) == Some(&[0, 0, 0, 2])) {
+        return Some(Refusal::wii_disc(file));
+    }
+    let magic = if rvz { 0x74 } else { 0x1C };
+    (word(magic) != Some(&signature::GC_MAGIC)).then(|| Refusal::gc_not_a_disc(file))
 }
 
 /// The largest single file the loader reads into memory: 1.5 GiB.
@@ -293,6 +301,14 @@ impl Refusal {
             reason: format!(
                 "{file} is a GameCube disc cut short (header or file table past the end)"
             ),
+        }
+    }
+
+    /// `refused: <file> is not a GameCube disc image`: the check made before an archived disc is
+    /// unpacked (spec `06-gamecube.md` §2).
+    pub fn gc_not_a_disc(file: &str) -> Refusal {
+        Refusal {
+            reason: format!("{file} is not a GameCube disc image"),
         }
     }
 
