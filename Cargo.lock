@@ -2755,6 +2755,7 @@ dependencies = [
  "macroquad",
  "png 0.17.16",
  "rfd",
+ "sevenz-rust2",
  "tendy-core",
  "tendy-detect",
  "tendy-gb",
