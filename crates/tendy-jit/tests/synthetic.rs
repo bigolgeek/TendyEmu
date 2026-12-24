@@ -5754,3 +5754,149 @@ fn every_subset_of_flags_reads_what_the_full_set_would() {
         }
     }
 }
+
+/// `cmpwi cr0, r0, 0x12345`: the immediate marks every host compare.
+fn emit_cmpwi_marked(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    let a = b.get_state(s.r[0]);
+    let imm = b.iconst(Type::I32, 0x12345);
+    compare_cr0(b, s, a, imm, true);
+    b.exit();
+}
+
+#[test]
+fn a_compare_into_cr_is_one_host_compare() {
+    let code = listing_of(emit_cmpwi_marked);
+    let marks = code
+        .windows(4)
+        .filter(|w| *w == 0x12345u32.to_le_bytes())
+        .count();
+    assert_eq!(marks, 1, "in:\n{}", disassemble_at(&code, 0));
+}
+
+/// Two selects shaped like the compare chain, with computed arms that have to
+/// outlive the inner one. `SAME` gives both conditions the same operands, so
+/// they may share a compare; `TWICE` reads the inner select a second time.
+fn emit_select_pair<const SAME: bool, const TWICE: bool>(
+    b: &mut FunctionBuilder,
+    s: &Slots,
+    _h: &Hosts,
+) {
+    let x = b.get_state(s.r[0]);
+    let y = b.get_state(s.r[1]);
+    let less = b.icmp(Condition::Slt, x, y);
+    let other = if SAME { y } else { b.get_state(s.r[2]) };
+    let greater = b.icmp(Condition::Sgt, x, other);
+    let k = b.iconst(Type::I32, 100);
+    let low = b.iadd(x, k);
+    let mid = b.iadd(y, k);
+    let high = b.bxor(x, k);
+    let inner = b.select(greater, mid, high);
+    let mut pile = Vec::new();
+    for k in 0..20 {
+        let k = b.iconst(Type::I32, 1000 + k);
+        pile.push(b.iadd(x, k));
+    }
+    let sum = pile.into_iter().reduce(|a, c| b.iadd(a, c)).expect("pile");
+    b.set_state(s.flag, sum);
+    let outer = b.select(less, low, inner);
+    b.set_state(s.r[3], outer);
+    if TWICE {
+        b.set_state(s.notes, inner);
+    }
+    b.exit();
+}
+
+/// An unsigned and a signed condition on the same bytes: the signed one needs
+/// its operands sign extended, so the two cannot share a compare.
+fn emit_narrow_pair(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    let x = b.get_state(s.r[0]);
+    let y = b.get_state(s.r[1]);
+    let x = b.trunc(Type::I8, x);
+    let y = b.trunc(Type::I8, y);
+    let below = b.icmp(Condition::Ult, x, y);
+    let greater = b.icmp(Condition::Sgt, x, y);
+    let one = b.iconst(Type::I32, 1);
+    let two = b.iconst(Type::I32, 2);
+    let three = b.iconst(Type::I32, 3);
+    let inner = b.select(greater, two, three);
+    let outer = b.select(below, one, inner);
+    b.set_state(s.r[3], outer);
+    b.exit();
+}
+
+/// Three selects on the same operands: only two of them share a compare.
+fn emit_select_triple(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    let x = b.get_state(s.r[0]);
+    let y = b.get_state(s.r[1]);
+    let equal = b.icmp(Condition::Eq, x, y);
+    let greater = b.icmp(Condition::Sgt, x, y);
+    let less = b.icmp(Condition::Slt, x, y);
+    let [one, two, three, four] = [1, 2, 3, 4].map(|k| b.iconst(Type::I32, k));
+    let inner = b.select(less, three, four);
+    let middle = b.select(greater, two, inner);
+    let outer = b.select(equal, one, middle);
+    b.set_state(s.r[3], outer);
+    b.exit();
+}
+
+#[test]
+fn chained_selects_pick_the_right_arm() {
+    let mut h = Harness::new(&[(0x100, emit_select_triple, true)]);
+    for (x, y, want) in [(5, 5, 1), (6, 5, 2), (4, 5, 3), (0x8000_0000, 1, 3)] {
+        h.state.r = [x, y, 0, 0];
+        h.run(0x100);
+        assert_eq!(h.state.r[3], want, "triple x={x:#x} y={y:#x}");
+    }
+    const EDGES: [u32; 6] = [0, 1, 0x7F, 0x80, 0x8000_0000, 0xFFFF_FFFF];
+    let blocks: [(EmitFn, bool, bool); 4] = [
+        (emit_select_pair::<true, false>, true, false),
+        (emit_select_pair::<true, true>, true, true),
+        (emit_select_pair::<false, false>, false, false),
+        (emit_select_pair::<false, true>, false, true),
+    ];
+    for (block, (emit, same, twice)) in blocks.into_iter().enumerate() {
+        let steps = [(0x100, emit, true)];
+        for mut h in [Harness::new(&steps), pinned_harness(&steps)] {
+            for (x, y, z) in EDGES
+                .iter()
+                .flat_map(|&x| EDGES.iter().map(move |&y| (x, y)))
+                .flat_map(|(x, y)| [0, 0x7FFF_FFFF].map(|z| (x, y, z)))
+            {
+                h.state.r = [x, y, z, 0];
+                h.state.notes = 7;
+                h.run(0x100);
+                let other = if same { y } else { z };
+                let inner = if (x as i32) > (other as i32) {
+                    y.wrapping_add(100)
+                } else {
+                    x ^ 100
+                };
+                let outer = if (x as i32) < (y as i32) {
+                    x.wrapping_add(100)
+                } else {
+                    inner
+                };
+                assert_eq!(
+                    (h.state.r[3], h.state.notes),
+                    (outer, if twice { inner } else { 7 }),
+                    "block {block} x={x:#x} y={y:#x} z={z:#x}"
+                );
+            }
+        }
+    }
+    let mut h = Harness::new(&[(0x100, emit_narrow_pair, true)]);
+    for x in EDGES {
+        for y in EDGES {
+            h.state.r = [x, y, 0, 0];
+            h.run(0x100);
+            let want = if (x as u8) < (y as u8) {
+                1
+            } else if (x as u8 as i8) > (y as u8 as i8) {
+                2
+            } else {
+                3
+            };
+            assert_eq!(h.state.r[3], want, "x={x:#x} y={y:#x}");
+        }
+    }
+}

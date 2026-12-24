@@ -1539,9 +1539,16 @@ impl<'a> Lower<'a> {
                 } else {
                     // The loads are plain moves: the flags survive them.
                     let cc = self.condition(*cond);
-                    self.load(RAX, *b);
-                    let then = self.operand(*a, RCX);
                     let w64 = matches!(ty, Type::I64 | Type::F64);
+                    match self.plan.chain[b.0 as usize] {
+                        Some(chain) => {
+                            self.load(RAX, chain.otherwise);
+                            let then = self.operand(chain.then, RCX);
+                            self.asm.cmov(chain.cc, RAX, then, w64);
+                        }
+                        None => self.load(RAX, *b),
+                    }
+                    let then = self.operand(*a, RCX);
                     self.asm.cmov(cc, RAX, then, w64);
                     self.mask(RAX, ty);
                     self.store(*dst, RAX);
