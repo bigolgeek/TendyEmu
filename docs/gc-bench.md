@@ -94,3 +94,20 @@ The first two runs used the earlier kernel weights (6, 3, 8, 3, 1), which moves 
 three ran the first version of the kernels (before `intcr`, `loadstore` and `fp` kept their data
 live), so do not set these next to the baseline above. The old one-loop bench reads the same two
 binaries as 1.4% slower (5 rounds).
+
+## Register cache kept: re-based on `e5f412f` (indirect jumps and `jump_if` links)
+
+JIT, 10 rounds, median ms/frame and fastest round. Negative is faster.
+
+| kernel    | base median | new median | median change | fastest-round change |
+|-----------|------------:|-----------:|--------------:|---------------------:|
+| dispatch  |       43.37 |      38.18 |        -12.0% |                -7.5% |
+| intcr     |       23.48 |      18.99 |        -19.1% |                -1.6% |
+| loadstore |       41.72 |      26.81 |        -35.7% |                -2.9% |
+| fp        |       47.43 |      32.47 |        -31.5% |                -5.8% |
+| mmio      |       67.97 |      44.64 |        -34.3% |                -8.3% |
+| total     |       37.73 |      32.57 |        -13.7% |                -4.8% |
+
+Take the fastest-round column as the gain. The base binary's rounds split into two speeds (mmio
+about 48 or 92 ms) and it landed in the slow one far more often than the new binary, which inflates
+the medians. The host was shared during the session; why base is hit more often is not known.

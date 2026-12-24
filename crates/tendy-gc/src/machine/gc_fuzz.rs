@@ -2484,6 +2484,82 @@ fn toggle_case(seed: u64) -> Program {
     }
 }
 
+// ---- Guest registers across callbacks, exceptions and state loads (#259) -------------------
+
+/// Integer work interleaved with MMIO accesses (callbacks), MSR[FP] switched off so a later FP
+/// instruction takes its exception in the middle of a block, and FP instructions. r30 points at
+/// a hardware-register hole; the FP-unavailable handler writes r20..r23.
+fn build_mixed_case(seed: u64) -> Program {
+    let mut rng = Rng::new(seed);
+    let data: Vec<u32> = (0..64).map(|_| rng.next() as u32).collect();
+    let body_len = 64 + rng.below(129) as usize; // 64..=192
+    let mut text = Vec::new();
+    prologue(&mut text, &mut rng);
+    load_const(&mut text, BASES[2], 0xCC00_1800);
+    let mut body = Vec::with_capacity(body_len);
+    while body.len() < body_len {
+        match rng.below(100) {
+            0..=49 => body.push(integer_instruction(&mut rng)),
+            50..=74 => body.push(memory_instruction(&mut rng)),
+            75..=81 => {
+                let rt = reg(&mut rng);
+                body.push(mfmsr(rt));
+                body.push(d_form(26, rt, rt, 0x2000)); // xori rt, rt, 0x2000
+                body.push(mtmsr(rt));
+            }
+            _ => body.push(fp_instruction(&mut rng)),
+        }
+    }
+    text.extend_from_slice(&body);
+    let sentinel = synth::ENTRY + 4 * (text.len() + EPILOGUE_WORDS) as u32;
+    epilogue(&mut text, sentinel);
+    assert!(sentinel + 4 <= DUMP);
+    Program {
+        text,
+        body,
+        data,
+        sentinel,
+    }
+}
+
+#[test]
+fn interpreter_and_recompiler_agree_on_mixed_bodies_and_resumed_states() {
+    let cases = env_cases("FUZZ_N", 8, 256);
+    let handler = fp_handler_words();
+    let setup = install_handler(0x800, &handler);
+    let mut exceptions = 0;
+    for case in 0..cases {
+        let seed = env_seed().wrapping_add(case as u64);
+        let program = build_mixed_case(seed);
+        let label = format!("mixed seed {seed} (reproduce: FUZZ_SEED={seed} FUZZ_N=1)");
+        let expected = run_program(&program, &setup, &label, &program.body);
+
+        // The same program from a state saved part-way through, loaded into the recompiler.
+        let mut saver = program.machine(Cpu::Interpreter, &setup);
+        let mut steps = 0;
+        while saver.core.emu.gekko.pc != program.sentinel {
+            exceptions += usize::from(saver.core.emu.gekko.pc == 0x800);
+            saver.core.emu.step();
+            steps += 1;
+            assert!(steps < 4 * program.text.len(), "{label}: no sentinel");
+        }
+        let mut saver = program.machine(Cpu::Interpreter, &setup);
+        for _ in 0..1 + seed as usize % (steps - 1) {
+            saver.core.emu.step();
+        }
+        let blob = saver.save_state();
+        let mut resumed = program.machine(Cpu::Jit, &|_| {});
+        resumed.load_state(&blob).expect("its own state loads");
+        resumed.run_frame();
+        assert_eq!(resumed.core.emu.gekko.pc, program.sentinel, "{label}");
+        if let Some(first) = diff(&expected, &capture(&resumed)) {
+            panic!("{label}, resumed: {first}");
+        }
+        println!("gc-fuzz mixed: case {}/{cases} seed {seed}: ok", case + 1);
+    }
+    assert!(exceptions > 0, "no case took an FP-unavailable exception");
+}
+
 #[test]
 fn interpreter_and_recompiler_agree_on_fp_unavailable_toggles() {
     let seed = env_seed();

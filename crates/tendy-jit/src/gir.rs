@@ -7,11 +7,15 @@
 //! ([`crate::backend::Jit`]) calls the [`Frontend`] trait to fetch and
 //! translate instructions and lowers the resulting [`Function`] to x86-64 code.
 //!
-//! Values live in the guest state memory, not in host registers: `get_state`
-//! reads a slot, `set_state` writes it, and helper calls observe every write
-//! in program order. The optimisation hints (`pinned`, `set_transient`,
-//! `flush`, `assume`, `define_bit_predicate`, `push_return`) are accepted and
-//! ignored by the current back end; ignoring them cannot change behaviour.
+//! `get_state` reads a slot and `set_state` writes it. Unless the front end
+//! pins slots ([`crate::backend::Config::pinned`]) every access goes to the
+//! state struct. When it does, the back end may keep hot slots in host
+//! registers for the length of a block: writes reach state memory before any
+//! way out of the block, at a `flush`, and before a host call or guest memory
+//! callback that its [`Effects`] say may read them, and are read again after
+//! one that may write any. The effects must then be true. The other hints
+//! (`set_transient`, `assume`, `define_bit_predicate`, `push_return`) are
+//! accepted and ignored; ignoring them cannot change behaviour.
 
 use std::fmt;
 use std::hash::Hash;
@@ -897,6 +901,10 @@ pub(crate) enum Op {
     ExitIf {
         cond: Value,
     },
+    /// Commit these state slots to state memory here.
+    Flush {
+        slots: Box<SlotSet>,
+    },
     Exit,
     Jump {
         key: u64,
@@ -1128,6 +1136,7 @@ impl Function {
                     format!("call_if v{}, {name}({joined})", cond.0)
                 }
                 Op::ExitIf { cond } => format!("exit_if v{}", cond.0),
+                Op::Flush { slots } => format!("flush {slots:?}"),
                 Op::Exit => "exit".to_owned(),
                 Op::Jump { key } => format!("jump {key:#x}"),
                 Op::JumpIf { cond, key } => format!("jump_if v{}, {key:#x}", cond.0),
@@ -1857,16 +1866,19 @@ impl FunctionBuilder {
         self.jump_indirect(key);
     }
 
-    /// Hint: slots whose values the back end may keep transient. No-op here:
-    /// every state access already goes through state memory.
+    /// Hint: slots whose writes the back end may defer. No-op here: a slot it
+    /// caches in a register is deferred the same way whether named or not.
     pub fn set_transient(&mut self, slots: SlotSet) {
         let _ = slots;
     }
 
-    /// Hint: commit transient slots to memory. No-op here (writes are never
-    /// deferred).
+    /// Commit these slots to state memory: a deferred write of one of them is
+    /// stored here.
     pub fn flush(&mut self, slots: SlotSet) {
-        let _ = slots;
+        self.open();
+        self.emit(Op::Flush {
+            slots: Box::new(slots),
+        });
     }
 
     /// Hint: `slot` holds the constant `value` at this point. No-op here.
