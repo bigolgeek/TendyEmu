@@ -11,14 +11,15 @@ dependencies:
     cargo tree -e normal --target all --prefix none -p tendyemu
 
 joined to `cargo metadata --format-version 1` on (name, version). The tree has 803 entries,
-341 unique packages; 21 are path crates — 15 first-party workspace crates, covered by the two
-repository licences above, and the six vendored gecko crates, covered by `docs/ports.txt` and the
-*Vendored and ported source* section below — leaving **320 third-party crates**. Every tree entry
+341 unique packages; 22 are path crates — 15 first-party workspace crates, covered by the two
+repository licences above, and the six vendored gecko crates and vendored miniquad, covered by
+`docs/ports.txt` and the *Vendored and ported source* section below — leaving **319 third-party
+crates**. Every tree entry
 joined to its metadata package.
 
 | Licence (as declared) | Crates |
 |---|---:|
-| MIT OR Apache-2.0 | 185 |
+| MIT OR Apache-2.0 | 184 |
 | MIT | 48 |
 | MIT/Apache-2.0 | 16 |
 | Zlib OR Apache-2.0 OR MIT | 11 |
@@ -47,7 +48,7 @@ joined to its metadata package.
 | MIT OR Apache-2.0 OR LGPL-2.1-or-later | 1 |
 | Zlib OR MIT OR Apache-2.0 | 1 |
 
-Verdict: every dependency is compatible with GPL-3.0-or-later. All 320 crates declare a permissive
+Verdict: every dependency is compatible with GPL-3.0-or-later. All 319 crates declare a permissive
 licence (MIT, Apache-2.0, ISC, BSD, Zlib, 0BSD, Unlicense, CC0 or Unicode-3.0), or an `OR` choice
 that includes one — `r-efi` is the only expression naming a copyleft licence (LGPL-2.1-or-later),
 and MIT or Apache-2.0 is available in the same choice. None declares GPL-2.0-only, AGPL, SSPL,
