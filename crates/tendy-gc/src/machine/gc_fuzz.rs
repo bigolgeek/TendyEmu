@@ -1540,7 +1540,7 @@ fn interpreter_and_recompiler_agree_on_record_forms_and_compare_branches() {
                         for bo in [12, 4] {
                             text.push(addi(9, 0, 0));
                             text.push(compare);
-                            text.push(bc_forward(bo, bi, 1));
+                            text.push(bc_forward(bo, bi, 2));
                             text.push(addi(9, 0, 1));
                             store(&mut text, 9);
                         }
@@ -1563,15 +1563,19 @@ fn interpreter_and_recompiler_agree_on_record_forms_and_compare_branches() {
                 &format!("record forms a={a:#x} b={b:#x}"),
                 &program.body,
             );
-            // The stores ran, and SO reached CR0 as XER held it.
-            let cr_at = |so: u32, form: usize| {
-                let per_pass = 7 * 3 + 3 * 8;
-                dump.scratch[0x40 + so as usize * per_pass + 3 * form]
-            };
+            // The stores ran, SO reached CR0 as XER held it, and the branches
+            // went both ways: `cmpw` then `beq`, `bne` store 1 when not taken.
+            let per_pass = 7 * 3 + 3 * 8;
             for so in [0, 1] {
+                let pass = &dump.scratch[0x40 + so as usize * per_pass..][..per_pass];
                 for form in [0, 1, 2, 4, 5, 6] {
-                    assert_eq!(cr_at(so, form) >> 28 & 1, so, "a={a:#x} b={b:#x} {form}");
+                    assert_eq!(pass[3 * form] >> 28 & 1, so, "a={a:#x} b={b:#x} {form}");
                 }
+                assert_eq!(
+                    (pass[21 + 4], pass[21 + 5]),
+                    (u32::from(a != b), u32::from(a == b)),
+                    "a={a:#x} b={b:#x} so={so}"
+                );
             }
         }
     }
