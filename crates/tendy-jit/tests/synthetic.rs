@@ -5645,6 +5645,39 @@ fn a_fused_condition_reaches_every_consumer_with_its_operands_alive() {
     }
 }
 
+/// The compared registers are overwritten before the condition is consumed: it
+/// still sees the values it was built from.
+fn emit_compare_then_overwrite(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    let x = b.get_state(s.r[0]);
+    let y = b.get_state(s.r[1]);
+    let less = b.icmp(Condition::Slt, x, y);
+    let big = b.iconst(Type::I32, 900);
+    let small = b.iconst(Type::I32, 100);
+    b.set_state(s.r[0], big);
+    b.set_state(s.r[1], small);
+    let one = b.iconst(Type::I32, 1);
+    let two = b.iconst(Type::I32, 2);
+    let way = b.select(less, one, two);
+    b.set_state(s.r[3], way);
+    b.exit();
+}
+
+#[test]
+fn a_fused_condition_keeps_the_values_of_an_overwritten_slot() {
+    let steps = [(0x100, emit_compare_then_overwrite as EmitFn, true)];
+    for mut h in [Harness::new(&steps), pinned_harness(&steps)] {
+        for (x, y, want) in [(1, 2, 1), (2, 1, 2), (950, 50, 2), (50, 950, 1)] {
+            h.state.r = [x, y, 0, 0];
+            h.run(0x100);
+            assert_eq!(
+                (h.state.r[0], h.state.r[1], h.state.r[3]),
+                (900, 100, want),
+                "x={x} y={y}"
+            );
+        }
+    }
+}
+
 /// `add`, `sub`, `adc` and `sbc` of one width, each reading only the flags in
 /// `MASK` (bit = `FlagCondition::bit`), packed four bits an op into `out`.
 fn pack_some_flags<const MASK: u8>(
