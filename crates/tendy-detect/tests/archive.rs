@@ -3,7 +3,8 @@
 //! Every zip and 7z archive is built in code, so the suite needs no archive files. The entry-over-
 //! cap case is a unit test in `src/archive.rs`: it needs a test-only cap, not a 64 MiB allocation.
 
-use std::io::{Cursor, Write};
+use std::cell::Cell;
+use std::io::{Cursor, Read, Seek, SeekFrom, Write};
 
 use tendy_core::SystemKind;
 use tendy_detect::archive::{ArchiveKind, disc_member, extract, with_member};
@@ -291,6 +292,59 @@ fn a_disc_in_an_archive_yields_an_unpack_plan() {
         .unwrap();
         assert_eq!(got, disc, "{kind:?}");
     }
+}
+
+/// An archive that counts the bytes taken from it.
+struct Counted<'a> {
+    archive: Cursor<&'a [u8]>,
+    taken: &'a Cell<usize>,
+}
+
+impl Read for Counted<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let got = self.archive.read(buf)?;
+        self.taken.set(self.taken.get() + got);
+        Ok(got)
+    }
+}
+
+impl Seek for Counted<'_> {
+    fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+        self.archive.seek(to)
+    }
+}
+
+/// A `.7z` member comes out as it is decoded. `sevenz-rust2`'s default, a thread per processor,
+/// reads and decodes a whole LZMA2 run before the first byte: a disc held in memory. (On one
+/// processor the default is one thread, and this cannot fail.)
+#[test]
+fn a_sevenz_member_streams_before_the_archive_is_read() {
+    // Noise does not compress, so the archive is as long as the member.
+    let mut seed = 1u32;
+    let noise: Vec<u8> = (0..4 << 20)
+        .map(|_| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as u8
+        })
+        .collect();
+    let archive = sevenz_of(&[("disc.iso", &noise)]);
+    let taken = Cell::new(0);
+    let source = Counted {
+        archive: Cursor::new(&archive),
+        taken: &taken,
+    };
+    let at_first_byte = with_member(ArchiveKind::SevenZ, "a.7z", source, "disc.iso", |data| {
+        data.read_exact(&mut [0]).expect("the member reads");
+        taken.get()
+    })
+    .unwrap();
+    assert!(
+        at_first_byte < archive.len() / 4,
+        "{at_first_byte} of {} bytes read before the first byte out",
+        archive.len()
+    );
 }
 
 /// A cartridge archive is left to `extract`, and a ROM named for another system beats a disc.

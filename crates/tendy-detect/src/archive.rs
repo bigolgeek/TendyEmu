@@ -175,6 +175,9 @@ pub fn with_member<R: Read + Seek, T>(
             let mut archive =
                 sevenz_rust2::ArchiveReader::new(reader, sevenz_rust2::Password::empty())
                     .map_err(|e| cannot_read(archive_name, e))?;
+            // One thread. With more, `sevenz-rust2` buffers whole LZMA2 runs: gigabytes held for a
+            // disc, and cancel waits seconds for one while the window's thread joins the worker.
+            archive.set_thread_count(1);
             let mut each = Some(each);
             let mut out = None;
             archive
