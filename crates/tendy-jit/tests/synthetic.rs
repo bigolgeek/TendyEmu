@@ -5933,3 +5933,30 @@ fn chained_selects_pick_the_right_arm() {
         }
     }
 }
+
+/// Counts the reads into the `AtomicU32` behind `ctx`.
+unsafe extern "C" fn counting_read(ctx: *mut u8, _address: u64, _size: u32) -> u64 {
+    unsafe { &*(ctx as *const AtomicU32) }.fetch_add(1, Ordering::Relaxed);
+    0
+}
+
+fn emit_unread_load(b: &mut FunctionBuilder, _s: &Slots, _h: &Hosts) {
+    let at = b.iconst(Type::I32, 0x200);
+    b.load(Type::I32, 4, at);
+    b.exit();
+}
+
+/// An MMIO read has effects: it happens even when its result is dropped.
+#[test]
+fn a_load_nothing_reads_still_reaches_the_read_callback() {
+    let reads = AtomicU32::new(0);
+    let memory = DataMemory::Callbacks(MemoryAccessCallbacks {
+        user_context: reads.as_ptr().cast(),
+        read: counting_read,
+        write: data_write, // never called: the block stores nothing
+    });
+    let steps = [(0x100, emit_unread_load as EmitFn, true)];
+    let mut h = Harness::with(&steps, Config::default(), Some(memory));
+    h.run(0x100);
+    assert_eq!(reads.load(Ordering::Relaxed), 1);
+}
