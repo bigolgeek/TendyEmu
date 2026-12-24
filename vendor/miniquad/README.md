@@ -1,5 +1,15 @@
 # Miniquad
 
+## Vendored copy (TendyEmu)
+
+Ported from miniquad (MIT), commit 4f13d4a70caf6a8cbf0187a95461658e7812b566; upstream path whole repository.
+
+miniquad 0.4.11 as published on crates.io, licence `LICENSE-MIT` (`LICENSE-APACHE` kept too), wired
+in by `[patch.crates-io]` in the workspace `Cargo.toml`. Why: on Windows a file dropped on the
+window never reached the app, and the handler read every dropped file whole (a folder crashed it).
+What changed: only the `WM_DROPFILES` arm of `src/native/windows.rs` (paths only, the handler is
+called, the drop handle is freed, long paths are not cut). Delete this copy once upstream does the same.
+
 [![Github Actions](https://github.com/not-fl3/miniquad/workflows/Cross-compile/badge.svg)](https://github.com/not-fl3/miniquad/actions?query=workflow%3A)
 [![Docs](https://docs.rs/miniquad/badge.svg?version=0.3.13)](https://docs.rs/miniquad/0.3.13/miniquad/index.html)
 [![Crates.io version](https://img.shields.io/crates/v/miniquad.svg)](https://crates.io/crates/miniquad)

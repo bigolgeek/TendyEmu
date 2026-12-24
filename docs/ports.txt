@@ -124,3 +124,6 @@ crates/tendy-nds/data | vendored | SkyEmu | MIT | e339dc73ef72f2a941c2d75b288ef9
 # out of the workspace by `exclude`, with its own crates, Dolphin's free DSP ROM and its edits
 # recorded in the tree's README. One directory, one census row.
 crates/tendy-gc/vendor | vendored | gecko | GPL-3.0-only | 7064036155fae1f067a2ead55b57820e4cbfed7f | crates/ submodules/
+# The window library under macroquad, as published, with one edit so a file dropped on a Windows
+# window reaches the app. Dual MIT/Apache-2.0 upstream; taken under MIT.
+vendor/miniquad | vendored | miniquad | MIT | 4f13d4a70caf6a8cbf0187a95461658e7812b566 | whole repository
