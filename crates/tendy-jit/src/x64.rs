@@ -105,6 +105,7 @@ const ALU_TEST: u8 = 0x85;
 // /ext values for group-1 immediate ops (`81 /ext`) and shift ops (`C1 /ext`).
 const EXT_ADD: u8 = 0;
 const EXT_OR: u8 = 1;
+const EXT_ADC: u8 = 2;
 const EXT_AND: u8 = 4;
 const EXT_SUB: u8 = 5;
 const EXT_XOR: u8 = 6;
@@ -331,6 +332,51 @@ impl Asm {
             other => unreachable!("bad store size {other}"),
         }
         self.modrm_mem(src, base, disp);
+    }
+
+    /// ModRM + SIB for `[base + (index << scale)]`; `index` is never `rsp`.
+    fn modrm_sib(&mut self, reg: u8, base: u8, index: u8, scale: u8) {
+        // `rbp`/`r13` as a base have no form without a displacement.
+        let disp8 = base & 7 == 5;
+        self.byte((u8::from(disp8) << 6) | ((reg & 7) << 3) | 4);
+        self.byte((scale << 6) | ((index & 7) << 3) | (base & 7));
+        if disp8 {
+            self.byte(0);
+        }
+    }
+
+    /// Load `bits` bits from `[base + index]`. 8- and 16-bit loads zero-extend.
+    fn load_indexed(&mut self, dst: u8, base: u8, index: u8, bits: u32) {
+        self.rex(bits == 64, dst, index, base);
+        match bits {
+            8 => self.bytes(&[0x0F, 0xB6]),
+            16 => self.bytes(&[0x0F, 0xB7]),
+            32 | 64 => self.byte(0x8B),
+            other => unreachable!("bad load size {other}"),
+        }
+        self.modrm_sib(dst, base, index, 0);
+    }
+
+    /// Store the low `bits` bits of `src` to `[base + (index << scale)]`.
+    fn store_indexed(&mut self, base: u8, index: u8, scale: u8, src: u8, bits: u32) {
+        if bits == 16 {
+            self.byte(0x66);
+        }
+        assert!(
+            bits != 8 || src <= 3,
+            "byte store source must be rax/rcx/rdx"
+        );
+        self.rex(bits == 64, src, index, base);
+        self.byte(if bits == 8 { 0x88 } else { 0x89 });
+        self.modrm_sib(src, base, index, scale);
+    }
+
+    /// `cmp qword [base + index * 8], 0`.
+    fn cmp_entry_zero(&mut self, base: u8, index: u8) {
+        self.rex(true, 0, index, base);
+        self.byte(0x83);
+        self.modrm_sib(EXT_CMP, base, index, 3);
+        self.byte(0);
     }
 
     /// Store a 32-bit immediate to `[base + disp]`.
@@ -785,6 +831,10 @@ struct Lower<'a> {
     sites: Vec<FaultSite>,
     alloc: Allocation,
     plan: Plan,
+    /// Registers holding the direct window and page-table bases for the whole
+    /// block, when the allocator left some free.
+    direct_pin: Option<u8>,
+    table_pin: Option<u8>,
     /// The IR op being lowered.
     current: usize,
 }
@@ -979,10 +1029,33 @@ impl<'a> Lower<'a> {
         }
     }
 
-    /// Compute the host address of a fast guest access into `r11`, or jump to
-    /// `slow` when the page is not plain RAM, the access straddles its page,
-    /// or (without a page table) the host access faults.
-    fn fastmem_pointer(&mut self, address: Value, size: u32, slow: usize) -> Result<(), JitError> {
+    /// Whether an access can cross a boundary of a power-of-two page of at
+    /// least `size` bytes: never for one byte, nor for a constant address
+    /// that is `size`-aligned.
+    fn may_straddle(&self, address: Value, size: u32) -> bool {
+        size != 1 && !matches!(self.loc(address), Loc::Imm(imm) if imm.is_multiple_of(size.into()))
+    }
+
+    /// The register holding `base` for this block, else `scratch` loaded with it.
+    fn base_register(&mut self, pin: Option<u8>, base: u64, scratch: u8) -> u8 {
+        pin.unwrap_or_else(|| {
+            self.asm.mov_r_imm(scratch, base);
+            scratch
+        })
+    }
+
+    /// Leave the zero-extended guest effective address in `rax` and return the
+    /// register holding the direct window base, so `[base + rax]` is the host
+    /// address; jump to `slow` when the page is not plain RAM or, with
+    /// `straddle`, the access crosses its page. Without a page table the host
+    /// access faults instead. May use `rcx`, `rdx`, `r10` and `r11`.
+    fn fastmem_pointer(
+        &mut self,
+        address: Value,
+        size: u32,
+        slow: usize,
+        straddle: bool,
+    ) -> Result<u8, JitError> {
         let Some(fastmem) = self.fastmem else {
             return Err(JitError::Unsupported(
                 "fastmem access without a fastmem window",
@@ -995,29 +1068,28 @@ impl<'a> Lower<'a> {
             _ => self.asm.mov_r_mem(RAX, RBP, self.slot_disp(address), 32),
         }
         if let Some((table, shift)) = fastmem.page_table {
-            let page_bytes = 1u64 << shift;
-            let mask = (page_bytes - 1) as u32;
-            let last_fit = (page_bytes - u64::from(size)) as u32;
-            // entry = table[ea >> shift]; a zero entry is MMIO or unmapped.
-            self.asm.mov_rr(RCX, RAX, true);
-            self.asm.shift_imm(SHIFT_SHR, RCX, shift as u8, true);
-            self.asm.shift_imm(SHIFT_SHL, RCX, 3, true);
-            self.asm.mov_r_imm(R10, table);
-            self.asm.alu_rr(ALU_ADD, R10, RCX, true);
-            self.asm.mov_r_mem(R11, R10, 0, 64);
-            self.asm.alu_rr(ALU_TEST, R11, R11, true);
+            // A zero table[ea >> shift] is MMIO or unmapped.
+            self.asm.mov_rr(RCX, RAX, false);
+            self.asm.shift_imm(SHIFT_SHR, RCX, shift as u8, false);
+            let table = self.base_register(self.table_pin, table, R10);
+            self.asm.cmp_entry_zero(table, RCX);
             self.asm.jcc(CC_E, slow);
-            // The whole access must lie in its page: offset <= page_bytes - size.
-            self.asm.mov_rr(RDX, RAX, false);
-            self.asm.alu_r_imm32(EXT_AND, RDX, mask, false);
-            self.asm.alu_r_imm32(EXT_CMP, RDX, last_fit, false);
-            self.asm.jcc(CC_A, slow);
+            if straddle {
+                self.check_fits(1u32 << shift, size, slow);
+            }
         }
-        // Host address = direct window base + zero-extended effective address.
-        self.asm.mov_rr(R11, RAX, true);
-        self.asm.mov_r_imm(R10, fastmem.direct);
-        self.asm.alu_rr(ALU_ADD, R11, R10, true);
-        Ok(())
+        Ok(self.base_register(self.direct_pin, fastmem.direct, R11))
+    }
+
+    /// Jump to `slow` unless the `size` bytes at `rax` lie in one
+    /// `page_bytes` page: offset <= page_bytes - size. Uses `rdx`.
+    fn check_fits(&mut self, page_bytes: u32, size: u32, slow: usize) {
+        self.asm.mov_rr(RDX, RAX, false);
+        self.asm
+            .alu_r_imm32(EXT_AND, RDX, page_bytes.wrapping_sub(1), false);
+        self.asm
+            .alu_r_imm32(EXT_CMP, RDX, page_bytes.wrapping_sub(size), false);
+        self.asm.jcc(CC_A, slow);
     }
 
     /// Byte-swap the low `size` bytes of `reg` when the guest is big-endian
@@ -1051,12 +1123,22 @@ impl<'a> Lower<'a> {
         address: Value,
     ) -> Result<(), JitError> {
         let slow = self.asm.label();
-        self.fastmem_pointer(address, size, slow)?;
+        let straddle = self.may_straddle(address, size);
+        let direct = self.fastmem_pointer(address, size, slow, straddle)?;
+        // A load goes straight into the destination register when the type
+        // holds the whole access, so nothing needs masking: it zero-extends,
+        // and a faulting load leaves the register alone.
+        let reg = match self.loc(dst) {
+            Loc::Gpr(reg) if ty.width() >= size * 8 => reg,
+            _ => RAX,
+        };
         let fault = self.asm.code.len() as u32;
-        self.asm.mov_r_mem(RAX, R11, 0, size * 8);
-        self.swap_guest(RAX, size);
-        self.mask(RAX, ty);
-        self.store(dst, RAX);
+        self.asm.load_indexed(reg, direct, RAX, size * 8);
+        self.swap_guest(reg, size);
+        if reg == RAX {
+            self.mask(RAX, ty);
+            self.store(dst, RAX);
+        }
         let done = self.asm.label();
         self.asm.bind(done);
         let redirect = self.asm.label();
@@ -1079,15 +1161,26 @@ impl<'a> Lower<'a> {
     /// Fastmem guest store; see [`Lower::fastmem_load`].
     fn fastmem_store(&mut self, size: u32, address: Value, value: Value) -> Result<(), JitError> {
         let slow = self.asm.label();
-        self.fastmem_pointer(address, size, slow)?;
+        let straddle = self.may_straddle(address, size);
         let dirty = self.fastmem.and_then(|fastmem| fastmem.dirty);
+        // A page-table page at least as large as a dirty page needs no fit
+        // check of its own: the dirty page's covers it.
+        let covered = dirty.is_some()
+            && self
+                .fastmem
+                .and_then(|fastmem| fastmem.page_table)
+                .is_some_and(|(_, shift)| shift >= DIRTY_PAGE_SHIFT.into());
+        let direct = self.fastmem_pointer(address, size, slow, straddle && !covered)?;
         if let Some(dirty) = dirty {
-            self.fastmem_dirty_index(size, slow, dirty);
+            if straddle {
+                self.check_fits(DIRTY_PAGE_BYTES, size, slow);
+            }
+            self.fastmem_dirty_index(slow, dirty);
         }
-        self.load(RAX, value);
-        self.swap_guest(RAX, size);
+        self.load(RCX, value);
+        self.swap_guest(RCX, size);
         let fault = self.asm.code.len() as u32;
-        self.asm.mov_mem_r(R11, 0, RAX, size * 8);
+        self.asm.store_indexed(direct, RAX, 0, RCX, size * 8);
         if let Some(dirty) = dirty {
             self.fastmem_dirty_bump(dirty);
         }
@@ -1109,25 +1202,19 @@ impl<'a> Lower<'a> {
         Ok(())
     }
 
-    /// Check a fast store's 4 KiB dirty page fit and work out its dirty page
-    /// index in `rdx`. A store crossing a 4 KiB page, or a physical address
-    /// outside the tracked MEM1/MEM2 spans, branches to `slow`: the callback
-    /// then applies exact dirty tracking (both pages, lcache, etc.).
-    fn fastmem_dirty_index(&mut self, size: u32, slow: usize, dirty: DirtySpec) {
+    /// Work out a fast store's dirty page index in `rdx`. A physical address
+    /// outside the tracked MEM1/MEM2 spans branches to `slow`, as the caller
+    /// does for a store crossing a 4 KiB page: the callback then applies exact
+    /// dirty tracking (both pages, lcache, etc.).
+    fn fastmem_dirty_index(&mut self, slow: usize, dirty: DirtySpec) {
         let in_mem1 = self.asm.label();
         let indexed = self.asm.label();
         self.asm.mov_rr(RDX, RAX, false);
-        self.asm
-            .alu_r_imm32(EXT_AND, RDX, DIRTY_PAGE_BYTES - 1, false);
-        self.asm
-            .alu_r_imm32(EXT_CMP, RDX, DIRTY_PAGE_BYTES - size, false);
-        self.asm.jcc(CC_A, slow);
-        self.asm.mov_rr(RDX, RAX, false);
         self.asm.alu_r_imm32(EXT_AND, RDX, DIRTY_PHYS_MASK, false);
         self.asm.alu_r_imm32(EXT_CMP, RDX, dirty.mem1_bytes, false);
-        self.asm.jcc(CC_B, in_mem1);
         match dirty.mem2 {
             Some((base, len)) => {
+                self.asm.jcc(CC_B, in_mem1);
                 self.asm.alu_r_imm32(EXT_CMP, RDX, base, false);
                 self.asm.jcc(CC_B, slow);
                 self.asm.alu_r_imm32(EXT_CMP, RDX, base + len, false);
@@ -1140,7 +1227,7 @@ impl<'a> Lower<'a> {
                 }
                 self.asm.jmp(indexed);
             }
-            None => self.asm.jmp(slow),
+            None => self.asm.jcc(CC_AE, slow),
         }
         self.asm.bind(in_mem1);
         self.asm.shift_imm(SHIFT_SHR, RDX, DIRTY_PAGE_SHIFT, false);
@@ -1150,19 +1237,14 @@ impl<'a> Lower<'a> {
     /// Bump the global write generation and the dirty page entry whose index
     /// is in `rdx`, matching `Mmio::mark_memory_dirty_range`.
     fn fastmem_dirty_bump(&mut self, dirty: DirtySpec) {
-        let nonzero = self.asm.label();
         self.asm.mov_r_imm(R10, dirty.generation);
         self.asm.mov_r_mem(RCX, R10, 0, 64);
+        // 0 stays unused: the add that wraps to 0 carries, and adc makes it 1.
         self.asm.alu_r_imm32(EXT_ADD, RCX, 1, true);
-        self.asm.alu_rr(ALU_TEST, RCX, RCX, true);
-        self.asm.jcc(CC_NE, nonzero);
-        self.asm.mov_r_imm(RCX, 1);
-        self.asm.bind(nonzero);
+        self.asm.alu_r_imm32(EXT_ADC, RCX, 0, true);
         self.asm.mov_mem_r(R10, 0, RCX, 64);
-        self.asm.shift_imm(SHIFT_SHL, RDX, 3, true);
         self.asm.mov_r_imm(R11, dirty.pages);
-        self.asm.alu_rr(ALU_ADD, RDX, R11, true);
-        self.asm.mov_mem_r(RDX, 0, RCX, 64);
+        self.asm.store_indexed(R11, RDX, 3, RCX, 64);
     }
 
     /// Emit the out-of-line slow callback paths for every fastmem access.
@@ -2565,7 +2647,7 @@ pub(crate) fn lower(
         return Err(JitError::Unsupported("block without a terminator"));
     }
     let plan = peep::plan(function);
-    let alloc = alloc::allocate(
+    let mut alloc = alloc::allocate(
         function,
         &plan,
         fastmem.is_some(),
@@ -2573,6 +2655,28 @@ pub(crate) fn lower(
         &config.pinned,
         &config.memory_effects,
     );
+    // The fastmem bases go in callee-saved registers (they outlive the slow
+    // callbacks) that no value or cached slot took: those are allocated first,
+    // so a pin never costs them one. A pin costs a save, a restore and a load
+    // per block and saves one immediate move per access: under 4 it loses.
+    let mut pins = [None; 2];
+    let accesses = (function.ops.iter())
+        .filter(|op| matches!(op, Op::GuestLoad { .. } | Op::GuestStore { .. }))
+        .count();
+    let bases = fastmem.filter(|_| accesses >= 4).map(|fastmem| {
+        [
+            fastmem.page_table.map(|(table, _)| table),
+            Some(fastmem.direct),
+        ]
+    });
+    for (pin, base) in pins.iter_mut().zip(bases.unwrap_or_default()) {
+        let Some(base) = base else { continue };
+        let free = (alloc::SAVED_GPRS.iter()).find(|reg| !alloc.saved_gprs.contains(reg));
+        if let Some(&reg) = free {
+            alloc.saved_gprs.push(reg);
+            *pin = Some((reg, base));
+        }
+    }
     // Stack slots, the callee-saved registers in use, and 32 bytes of ABI
     // shadow space.
     let frame = align16(
@@ -2601,6 +2705,8 @@ pub(crate) fn lower(
         sites: Vec::new(),
         alloc,
         plan,
+        direct_pin: pins[1].map(|(reg, _)| reg),
+        table_pin: pins[0].map(|(reg, _)| reg),
         current: 0,
     };
     // Spill slots are written in no particular order, so a frame over a page
@@ -2625,6 +2731,9 @@ pub(crate) fn lower(
         // System V: rdi = ctx, rsi = state.
         lower.asm.mov_rr(RBX, RSI, true);
         lower.asm.mov_rr(R12, RDI, true);
+    }
+    for &(reg, base) in pins.iter().flatten() {
+        lower.asm.mov_r_imm(reg, base);
     }
     for (index, op) in function.ops.iter().enumerate() {
         if lower.plan.dead[index] {
