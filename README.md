@@ -84,9 +84,9 @@ is; the status bar says so.
 
 A GameCube disc inside an archive is unpacked once, to `cache/discs/` in TendyEmu's data folder
 (`%APPDATA%\tendyemu` on Windows), and opens at once after that. A disc takes up to 1.5 GB
-there; **Clear unpacked discs** on the Setup menu's **Folders** page frees it. The older disc containers
-`.wia`, `.ciso`, `.gcz` and `.tgc` are refused with a line saying to convert the image; `.minc`
-(colour Pokemon Mini) and `.app` (DSiWare) are refused too.
+there; **Clear unpacked discs** on the Setup menu's **Folders** page frees it. The older disc
+containers `.wia`, `.ciso`, `.gcz` and `.tgc` are refused with a line saying to convert the image;
+`.minc` (colour Pokemon Mini) and `.app` (DSiWare) are refused too.
 
 Add-ons ride on the console they plug into:
 
