@@ -123,7 +123,7 @@ impl Job {
         match self.worker.take().map(JoinHandle::join) {
             Some(Ok(result)) => result.map(|()| std::mem::take(&mut self.cached)),
             _ => {
-                let _ = fs::remove_file(self.cached.with_extension("part"));
+                let _ = fs::remove_file(part_file(&self.cached));
                 Err(format!(
                     "refused: cannot unpack {}: the unpacker stopped",
                     self.name
@@ -164,6 +164,11 @@ impl Seek for Stoppable<'_> {
     }
 }
 
+/// The half-written file of `dest`. The process id keeps two windows unpacking one archive apart.
+fn part_file(dest: &Path) -> PathBuf {
+    dest.with_extension(format!("{}.part", std::process::id()))
+}
+
 /// Writes the member to `dest`, by way of a `.part` file renamed only once the whole disc is there.
 fn unpack(
     kind: ArchiveKind,
@@ -174,7 +179,7 @@ fn unpack(
     done: &AtomicU64,
     cancel: &AtomicBool,
 ) -> Result<(), String> {
-    let part = dest.with_extension("part");
+    let part = part_file(dest);
     let file = File::open(archive).map_err(|why| cannot_unpack(name, why))?;
     let source = BufReader::new(Stoppable { file, cancel });
     let result = archive::with_member(kind, name, source, &member.name, |data| {
@@ -318,6 +323,15 @@ mod tests {
             cancel: &cancel,
         };
         assert!(source.read(&mut [0; 16]).is_err());
+    }
+
+    #[test]
+    fn two_windows_do_not_share_a_half_file() {
+        let name = format!("0a-1-2.{}.part", std::process::id());
+        assert_eq!(
+            part_file(Path::new("discs/0a-1-2.iso")),
+            Path::new("discs").join(name)
+        );
     }
 
     #[test]
