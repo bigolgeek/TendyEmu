@@ -351,13 +351,13 @@ fn escape_cancels_the_unpack_and_removes_the_half_file() {
 #[test]
 fn a_member_name_cannot_leave_the_cache_folder() {
     let scratch = Scratch::new("climb");
-    let archive = scratch.file("tendy.zip", &zip_of("../../../climbed.iso", &disc(SMALL)));
+    // Two levels up from the cache folder is the scratch root, so a broken guard stays inside it.
+    let archive = scratch.file("tendy.zip", &zip_of("../../climbed.iso", &disc(SMALL)));
     let mut app = App::new(scratch.paths());
     unpack_and_play(&mut app, &archive);
     let cached = scratch.cache_file();
     assert_eq!(app.disc_file(), Some(cached.as_path()));
     assert!(!scratch.root.join("climbed.iso").exists());
-    assert!(!scratch.root.parent().unwrap().join("climbed.iso").exists());
 }
 
 /// A file opened while a disc unpacks is what appears, and the unpack is dropped.
