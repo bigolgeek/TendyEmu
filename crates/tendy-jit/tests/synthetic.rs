@@ -5960,3 +5960,46 @@ fn a_load_nothing_reads_still_reaches_the_read_callback() {
     h.run(0x100);
     assert_eq!(reads.load(Ordering::Relaxed), 1);
 }
+
+/// The first read of `r0` is dead; the second needs what it would have loaded.
+fn emit_dead_first_read(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    b.get_state(s.r[0]);
+    let x = b.get_state(s.r[0]);
+    b.set_state(s.r[3], x);
+    b.exit();
+}
+
+#[test]
+fn a_dead_first_read_still_loads_the_cached_slot() {
+    let mut h = pinned_harness(&[(0x100, emit_dead_first_read, true)]);
+    for x in [0x1234_5678, 0x9ABC_DEF0] {
+        h.state.r[0] = x;
+        h.run(0x100);
+        assert_eq!(h.state.r[3], x);
+    }
+}
+
+/// `less` picks a select arm and is also read as a number, so it needs a value
+/// of its own.
+fn emit_condition_read_twice(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    let x = b.get_state(s.r[0]);
+    let y = b.get_state(s.r[1]);
+    let less = b.icmp(Condition::Slt, x, y);
+    let one = b.iconst(Type::I32, 1);
+    let two = b.iconst(Type::I32, 2);
+    let way = b.select(less, one, two);
+    b.set_state(s.r[3], way);
+    let bit = b.zext(Type::I32, less);
+    b.set_state(s.r[2], bit);
+    b.exit();
+}
+
+#[test]
+fn a_condition_with_a_second_reader_is_not_fused() {
+    let mut h = Harness::new(&[(0x100, emit_condition_read_twice, true)]);
+    for (x, y, want) in [(1, 2, (1, 1)), (2, 1, (2, 0))] {
+        h.state.r = [x, y, 9, 9];
+        h.run(0x100);
+        assert_eq!((h.state.r[3], h.state.r[2]), want, "x={x} y={y}");
+    }
+}
