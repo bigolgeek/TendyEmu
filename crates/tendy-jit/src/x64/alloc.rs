@@ -172,8 +172,11 @@ fn candidates(function: &Function, pinned: &SlotSet) -> Vec<Candidate> {
 /// Before an op calls out, a dirty slot is written back if the callee may read
 /// it, if the callee may write any state, or if the call would destroy its
 /// register. After it, every cached slot is read again in the last two cases,
-/// so a write set that names too few slots cannot lose one. Every way out of
-/// the block writes back all dirty slots.
+/// so a write set that names too few slots is harmless only when it is not
+/// empty. An empty write set is trusted: a hidden write would be lost, and a
+/// read missing from the read set sees stale state. A callee that declares no
+/// writes must truly write none. Every way out of the block writes back all
+/// dirty slots.
 ///
 /// An arm that does not always run (`call_if`, a fast access's slow path) does
 /// both inside the arm, and the slots stay dirty on the other path.
