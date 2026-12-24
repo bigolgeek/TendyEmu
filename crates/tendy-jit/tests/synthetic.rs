@@ -3682,6 +3682,104 @@ fn fastmem_stores_track_dirty_generations_or_take_the_slow_path() {
     assert_eq!(&host[0x8000..0x8004], &0x1122_3344u32.to_le_bytes());
 }
 
+#[test]
+fn fastmem_block_materialises_the_window_and_table_bases_once() {
+    let fixture = FastFixture::new(1, 0x4000);
+    // stw + lwz pairs at state-held addresses, as a guest loop body has them.
+    let emit: EmitFn = |b: &mut FunctionBuilder, s: &Slots, _h: &Hosts| {
+        let base = b.get_state(s.r[0]);
+        for offset in [0u64, 4, 8, 12] {
+            let offset = b.iconst(Type::I32, offset);
+            let at = b.iadd(base, offset);
+            let value = b.get_state(s.r[1]);
+            b.store(4, at, value);
+            let back = b.load(Type::I32, 4, at);
+            b.set_state(s.r[2], back);
+        }
+        b.exit();
+    };
+    let mut jit = Jit::new(
+        make_frontend(&[(0x100, emit, true)]),
+        Config {
+            access: MemoryAccess::Fastmem,
+            ..Config::default()
+        },
+        fixture.memory(),
+    )
+    .expect("fastmem jit");
+    let listing = jit.listing(&CodeMem, 0x100).expect("listing");
+    let count = |pointer: u64| {
+        let wanted = pointer.to_le_bytes();
+        listing.code.windows(8).filter(|w| *w == wanted).count()
+    };
+    assert_eq!(
+        (
+            count(fixture.window.base_as_u64()),
+            count(fixture.lut.as_ptr() as u64)
+        ),
+        (1, 1),
+        "window and page-table immediates per block:\n{}",
+        disassemble_at(&listing.code, 0)
+    );
+    let mut state = State::default();
+    state.r[0] = 0x200;
+    state.r[1] = 0x1122_3344;
+    jit.run(&CodeMem, 0x100, &mut state).expect("run");
+    assert_eq!(state.r[2], 0x1122_3344);
+    assert_eq!((fixture.data.reads, fixture.data.writes), (0, 0));
+}
+
+#[test]
+fn fastmem_stores_of_every_width_bump_dirty_generations() {
+    let fixture = FastFixture::new(2, 0x8000);
+    let mut generation = 0u64;
+    let mut pages = [0u64; 8];
+    // Aligned 1, 2 and 8 byte fast stores on separate 4 KiB pages, then a
+    // byte on the last offset of a page, which cannot straddle it.
+    let emit: EmitFn = |b: &mut FunctionBuilder, _s: &Slots, _h: &Hosts| {
+        for (size, address) in [(1, 0x1001u32), (2, 0x2002), (8, 0x3008), (1, 0x4FFF)] {
+            let ty = if size == 8 { Type::I64 } else { Type::I32 };
+            let value = b.iconst(ty, 0x1122_3344_5566_7788);
+            let at = b.iconst(Type::I32, address as u64);
+            b.store(size, at, value);
+        }
+        b.exit();
+    };
+    let mut jit = Jit::new(
+        make_frontend(&[(0x100, emit, true)]),
+        Config {
+            access: MemoryAccess::Fastmem,
+            ..Config::default()
+        },
+        DataMemory::Fastmem(Fastmem {
+            direct: unsafe { Direct::from_raw_parts(fixture.window.base(), fixture.window.len()) },
+            callbacks: fixture.callbacks,
+            page_table: Some(PageTable {
+                base: fixture.lut.as_ptr(),
+                shift: 14,
+            }),
+            dirty: Some(DirtyTracking {
+                generation: &mut generation,
+                pages: pages.as_mut_ptr(),
+                mem1_bytes: 0x8000,
+                mem2: None,
+            }),
+        }),
+    )
+    .expect("fastmem jit");
+    let mut state = State::default();
+    jit.run(&CodeMem, 0x100, &mut state).expect("run");
+
+    assert_eq!(generation, 4, "one global bump per fast store");
+    assert_eq!(pages, [0, 1, 2, 3, 4, 0, 0, 0]);
+    assert_eq!((fixture.data.reads, fixture.data.writes), (0, 0));
+    let host = unsafe { std::slice::from_raw_parts(fixture.window.base(), 0x5001) };
+    assert_eq!(host[0x1001], 0x88);
+    assert_eq!(&host[0x2002..0x2004], &0x7788u16.to_le_bytes());
+    assert_eq!(&host[0x3008..0x3010], &0x1122_3344_5566_7788u64.to_le_bytes());
+    assert_eq!(&host[0x4FFF..0x5001], &[0x88, 0]);
+}
+
 // ---------------------------------------------------------------------------
 // Value register allocation.
 // ---------------------------------------------------------------------------

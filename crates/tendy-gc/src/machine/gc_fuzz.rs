@@ -1816,6 +1816,24 @@ fn a_jit_store_into_a_compiled_block_invalidates_it() {
     println!("gc-fuzz smc: store invalidates compiled block, seed {seed}: ok");
 }
 
+/// A store into a compiled block's page faults and is redirected to the slow
+/// callback, which must mark the page dirty: the inline bump never ran.
+#[test]
+fn a_fault_redirected_jit_store_bumps_the_dirty_generation() {
+    let program = smc_program(env_seed(), 3);
+    let mut jit = program.machine(Cpu::Jit, &|_| {});
+    // Block P, the store's target.
+    let page = ((synth::ENTRY + 0x60) & 0x3FFF_FFFF) as usize >> 12;
+    let generation = |machine: &GcMachine| machine.core.emu.mmio.ram_view().memory_page_generations[page];
+    let before = generation(&jit);
+    jit.run_frame();
+    assert_eq!(jit.core.emu.gekko.pc, program.sentinel);
+    assert!(
+        generation(&jit) > before,
+        "the redirected store left page {page} clean"
+    );
+}
+
 /// The store widths that patch the routine at `PATCH_X` (#277). Each leaves `li r3, 2` there.
 const PATCH_STORES: [&str; 9] = [
     "stb",
