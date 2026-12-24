@@ -5257,3 +5257,500 @@ fn an_indirect_jump_hit_writes_cached_slots_back_first() {
     let state = run_chained(emit_bump_r1_jump_indirect, 0);
     assert_eq!((state.r[0], state.r[1]), (101, 101));
 }
+
+// ---------------------------------------------------------------------------
+// Compare, CR, XER and branch-condition shapes (#259 L3). The IR below is what
+// the Gekko front end builds. r0 = rA, r1 = XER, r2 = CR, r3 = which way out.
+// ---------------------------------------------------------------------------
+
+/// The front end's `compare` into CR0: LT 8, GT 4, EQ 2, then XER[SO] as bit 0.
+fn compare_cr0(b: &mut FunctionBuilder, s: &Slots, a: Value, other: Value, signed: bool) {
+    let (lt, gt) = if signed {
+        (Condition::Slt, Condition::Sgt)
+    } else {
+        (Condition::Ult, Condition::Ugt)
+    };
+    let less = b.icmp(lt, a, other);
+    let greater = b.icmp(gt, a, other);
+    let equal = b.icmp(Condition::Eq, a, other);
+    let xer = b.get_state(s.r[1]);
+    let summary = b.test_bits(xer, 0x8000_0000);
+    let less_mask = b.iconst(Type::I32, 8);
+    let greater_mask = b.iconst(Type::I32, 4);
+    let equal_mask = b.iconst(Type::I32, 2);
+    let not_less = b.select(greater, greater_mask, equal_mask);
+    let ordered = b.select(less, less_mask, not_less);
+    let xer = b.get_state(s.r[1]);
+    let shift = b.iconst(Type::I32, 31);
+    let overflow = b.lshr(xer, shift);
+    let result = b.bor(ordered, overflow);
+    for (bit, predicate) in [(3, less), (2, greater), (1, equal), (0, summary)] {
+        b.define_bit_predicate(result, bit, predicate);
+    }
+    let old = b.get_state(s.r[2]);
+    let amount = b.iconst(Type::I32, 28);
+    let field = b.shl(result, amount);
+    let cr = b.insert_bits(old, field, 0xF000_0000);
+    b.set_state(s.r[2], cr);
+}
+
+/// The front end's `bc` on CR bit `bi`: jump to 0x200 when the bit is `set`.
+fn branch_on_cr(b: &mut FunctionBuilder, s: &Slots, bi: u32, set: bool) {
+    let take = b.bconst(true);
+    let packed = b.get_state(s.r[2]);
+    let bit = b.test_bits(packed, 1 << (31 - bi));
+    let satisfied = if set { bit } else { b.not(bit) };
+    let take = b.band(take, satisfied);
+    b.jump_if(take, 0x200u64);
+}
+
+/// `cmpwi cr0, r0, 5; bne 0x200`.
+fn emit_cmpwi_bne(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    let a = b.get_state(s.r[0]);
+    let imm = b.iconst(Type::I32, 5);
+    compare_cr0(b, s, a, imm, true);
+    branch_on_cr(b, s, 2, false);
+}
+
+/// `cmplw cr0, r0, r3; beq 0x200`.
+fn emit_cmplw_beq(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    let a = b.get_state(s.r[0]);
+    let other = b.get_state(s.r[3]);
+    compare_cr0(b, s, a, other, false);
+    branch_on_cr(b, s, 2, true);
+}
+
+fn emit_way_out_1(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    let way = b.iconst(Type::I32, 1);
+    b.set_state(s.r[3], way);
+    b.exit();
+}
+
+fn emit_way_out_2(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    let way = b.iconst(Type::I32, 2);
+    b.set_state(s.r[3], way);
+    b.exit();
+}
+
+/// Two-byte opcodes `0F 9x` (setcc), `0F 4x` (cmov) or `0F 8x` (jcc). The blocks
+/// counted here hold no constant or displacement that contains `0F`.
+fn opcodes(code: &[u8], row: u8) -> usize {
+    code.windows(2)
+        .filter(|w| w[0] == 0x0F && w[1] & 0xF0 == row)
+        .count()
+}
+
+const SETCC: u8 = 0x90;
+const CMOV: u8 = 0x40;
+const JCC: u8 = 0x80;
+
+fn listing_of(emit: EmitFn) -> Vec<u8> {
+    let mut h = Harness::new(&[(0x100, emit, true)]);
+    h.jit.listing(&h.mem, 0x100).expect("listing").code
+}
+
+#[test]
+fn a_cmpwi_bne_pair_lowers_without_a_select_chain() {
+    let code = listing_of(emit_cmpwi_bne);
+    assert_eq!(
+        (
+            opcodes(&code, SETCC),
+            opcodes(&code, CMOV),
+            opcodes(&code, JCC)
+        ),
+        (0, 2, 1),
+        "(setcc, cmov, jcc) in {} bytes:\n{}",
+        code.len(),
+        disassemble_at(&code, 0)
+    );
+}
+
+#[test]
+fn compare_and_branch_pairs_set_cr_and_leave_by_the_right_way() {
+    const EDGES: [u32; 8] = [0, 1, 4, 5, 6, 0x7FFF_FFFF, 0x8000_0000, 0xFFFF_FFFF];
+    for (emit, signed, taken_on_eq) in [
+        (emit_cmpwi_bne as EmitFn, true, false),
+        (emit_cmplw_beq as EmitFn, false, true),
+    ] {
+        let mut h = Harness::new(&[
+            (0x100, emit, true),
+            (0x104, emit_way_out_2, true),
+            (0x200, emit_way_out_1, true),
+        ]);
+        for a in EDGES {
+            for other in EDGES {
+                // `cmpwi` compares with its immediate.
+                let other = if signed { 5 } else { other };
+                for xer in [0, 0x2000_0000, 0x8000_0000, 0xE000_0000] {
+                    for cr in [0, 0xFFFF_FFFF] {
+                        h.state.r = [a, xer, cr, other];
+                        h.run(0x100);
+                        let order = if signed {
+                            (a as i32).cmp(&(other as i32))
+                        } else {
+                            a.cmp(&other)
+                        };
+                        let field = match order {
+                            std::cmp::Ordering::Less => 8,
+                            std::cmp::Ordering::Greater => 4,
+                            std::cmp::Ordering::Equal => 2,
+                        } | (xer >> 31);
+                        let way = if order.is_eq() == taken_on_eq { 1 } else { 2 };
+                        assert_eq!(
+                            (h.state.r[2], h.state.r[3]),
+                            (cr & 0x0FFF_FFFF | field << 28, way),
+                            "a={a:#x} b={other:#x} xer={xer:#x} cr={cr:#x} signed={signed}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// What the front end leaves behind: predicates nobody reads and a select of
+/// the next location.
+fn emit_dead_ops(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    let x = b.get_state(s.r[0]);
+    let always = b.bconst(true);
+    let five = b.iconst(Type::I32, 5);
+    let near = b.iconst(Type::I32, 0x104);
+    let far = b.iconst(Type::I32, 0x200);
+    let equal = b.icmp(Condition::Eq, x, five);
+    let _bit = b.test_bits(x, 0x8000_0000);
+    let _next = b.select(always, far, near);
+    let chosen = b.select(equal, far, near);
+    let _sum = b.iadd(chosen, x);
+    b.set_state(s.r[2], x);
+    b.exit();
+}
+
+fn emit_no_dead_ops(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    let x = b.get_state(s.r[0]);
+    b.set_state(s.r[2], x);
+    b.exit();
+}
+
+#[test]
+fn dead_pure_ops_emit_no_code() {
+    assert_eq!(listing_of(emit_dead_ops), listing_of(emit_no_dead_ops));
+}
+
+/// Selects with register and constant arms, and a condition used by both.
+fn emit_selects(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    let x = b.get_state(s.r[0]);
+    let y = b.get_state(s.r[1]);
+    let nine = b.iconst(Type::I32, 9);
+    let zero = b.iconst(Type::I32, 0);
+    let below = b.icmp(Condition::Ult, x, y);
+    let min = b.select(below, x, y);
+    b.set_state(s.r[2], min);
+    let flag = b.select(below, nine, zero);
+    b.set_state(s.r[3], flag);
+    let wide = b.get_state(s.r64[0]);
+    let other = b.iconst(Type::I64, 0x1_2345_6789);
+    let picked = b.select(below, other, wide);
+    b.set_state(s.r64[1], picked);
+    b.exit();
+}
+
+#[test]
+fn a_scalar_select_picks_its_arm_without_a_branch() {
+    let code = listing_of(emit_selects);
+    assert_eq!(
+        opcodes(&code, JCC),
+        0,
+        "jcc in:\n{}",
+        disassemble_at(&code, 0)
+    );
+    let mut h = Harness::new(&[(0x100, emit_selects, true)]);
+    for (x, y) in [(1, 2), (2, 1), (3, 3), (0, 0xFFFF_FFFF)] {
+        h.state.r = [x, y, 0, 0];
+        h.state.r64 = [77, 0];
+        h.run(0x100);
+        let below = x < y;
+        assert_eq!(
+            (h.state.r[2], h.state.r[3], h.state.r64[1]),
+            (
+                if below { x } else { y },
+                if below { 9 } else { 0 },
+                if below { 0x1_2345_6789 } else { 77 }
+            ),
+            "x={x} y={y}"
+        );
+    }
+}
+
+/// `addc` then `adde`, and the same with `subfc`/`subfe`: only CA is read.
+fn emit_carry_chain(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    use tendy_jit::gir::FlagCondition;
+    let x = b.get_state(s.r[0]);
+    let y = b.get_state(s.r[1]);
+    let (low, flags) = b.binary_flags(Opcode::Iadd, x, y);
+    let carry = b.test_flags(flags, FlagCondition::Carry);
+    let (high, flags) = b.ternary_flags(Opcode::Iadc, x, y, carry);
+    let carry = b.test_flags(flags, FlagCondition::Carry);
+    b.set_state(s.r[2], low);
+    b.set_state(s.r[3], high);
+    let carry = b.zext(Type::I32, carry);
+    b.set_state(s.flag, carry);
+    let (low, flags) = b.binary_flags(Opcode::Isub, x, y);
+    let carry = b.test_flags(flags, FlagCondition::Carry);
+    let (high, flags) = b.ternary_flags(Opcode::Isbc, x, y, carry);
+    let carry = b.test_flags(flags, FlagCondition::Carry);
+    b.set_state(s.notes, low);
+    b.set_state(s.calls, high);
+    let carry = b.zext(Type::I32, carry);
+    b.set_state(s.pc, carry);
+    b.exit();
+}
+
+#[test]
+fn a_flagged_add_computes_only_the_flags_that_are_read() {
+    let code = listing_of(emit_carry_chain);
+    // `addc` and `subfc` set CA with one `setcc`, `adde` and `subfe` take it
+    // from bit 32 of the sum, and each `test_flags` is one more.
+    assert_eq!(
+        opcodes(&code, SETCC),
+        6,
+        "setcc in {} bytes:\n{}",
+        code.len(),
+        disassemble_at(&code, 0)
+    );
+    const EDGES: [u32; 6] = [0, 1, 2, 0x7FFF_FFFF, 0x8000_0000, 0xFFFF_FFFF];
+    let mut h = Harness::new(&[(0x100, emit_carry_chain, true)]);
+    for x in EDGES {
+        for y in EDGES {
+            h.state.r = [x, y, 0, 0];
+            h.run(0x100);
+            let add = |c: u32| u64::from(x) + u64::from(y) + u64::from(c);
+            let sub = |c: u32| u64::from(x) + u64::from(!y) + u64::from(c);
+            let high = add((add(0) >> 32) as u32);
+            let borrow = u32::from(x >= y);
+            let high_sub = sub(borrow);
+            assert_eq!(
+                (h.state.r[2], h.state.r[3], h.state.flag),
+                (add(0) as u32, high as u32, (high >> 32) as u32),
+                "add x={x:#x} y={y:#x}"
+            );
+            assert_eq!(
+                (h.state.notes, h.state.calls, h.state.pc),
+                (x.wrapping_sub(y), high_sub as u32, (high_sub >> 32) as u32),
+                "sub x={x:#x} y={y:#x}"
+            );
+        }
+    }
+}
+
+/// Which consumer of a fused condition a block ends in.
+const EXIT_IF: u8 = 0;
+const JUMP_IF: u8 = 1;
+const BRANCH: u8 = 2;
+const SELECT: u8 = 3;
+
+/// Conditions built from values that die early, then enough live values to take
+/// every register, then the one consumer: the operands must still be there.
+fn emit_fused_far<const KIND: u8, const BITS: bool>(
+    b: &mut FunctionBuilder,
+    s: &Slots,
+    _h: &Hosts,
+) {
+    let x = b.get_state(s.r[0]);
+    let y = b.get_state(s.r[1]);
+    let cond = if BITS {
+        // `!(wide & mask != 0)`, with a mask no 32-bit immediate holds.
+        let wide = b.get_state(s.r64[0]);
+        let one = b.iconst(Type::I64, 1);
+        let moved = b.iadd(wide, one);
+        let bit = b.test_bits(moved, 0x1_0000_0002);
+        b.not(bit)
+    } else {
+        let one = b.iconst(Type::I32, 1);
+        let left = b.iadd(x, one);
+        let right = b.iadd(y, one);
+        b.icmp(Condition::Slt, left, right)
+    };
+    let mut pile = Vec::new();
+    for k in 0..20 {
+        let k = b.iconst(Type::I32, 1000 + k);
+        pile.push(b.iadd(x, k));
+    }
+    let sum = pile.into_iter().reduce(|a, c| b.iadd(a, c)).expect("pile");
+    b.set_state(s.notes, sum);
+    let yes = b.iconst(Type::I32, 1);
+    let no = b.iconst(Type::I32, 2);
+    match KIND {
+        EXIT_IF => {
+            b.set_state(s.r[3], yes);
+            b.exit_if(cond);
+            b.set_state(s.r[3], no);
+            b.exit();
+        }
+        JUMP_IF => {
+            b.set_state(s.r[3], no);
+            b.jump_if(cond, 0x200u64);
+            b.exit();
+        }
+        BRANCH => b.branch(cond, 0x200u64, 0x104u64),
+        _ => {
+            let way = b.select(cond, yes, no);
+            b.set_state(s.r[3], way);
+            b.exit();
+        }
+    }
+}
+
+#[test]
+fn a_fused_condition_reaches_every_consumer_with_its_operands_alive() {
+    let blocks: [(EmitFn, bool); 8] = [
+        (emit_fused_far::<EXIT_IF, false>, false),
+        (emit_fused_far::<JUMP_IF, false>, false),
+        (emit_fused_far::<BRANCH, false>, false),
+        (emit_fused_far::<SELECT, false>, false),
+        (emit_fused_far::<EXIT_IF, true>, true),
+        (emit_fused_far::<JUMP_IF, true>, true),
+        (emit_fused_far::<BRANCH, true>, true),
+        (emit_fused_far::<SELECT, true>, true),
+    ];
+    for (block, (emit, bits)) in blocks.into_iter().enumerate() {
+        let steps = [
+            (0x100, emit, true),
+            (0x104, emit_way_out_2 as EmitFn, true),
+            (0x200, emit_way_out_1 as EmitFn, true),
+        ];
+        for mut h in [Harness::new(&steps), pinned_harness(&steps)] {
+            for (x, y, wide) in [
+                (1, 2, 0),
+                (2, 1, 1),
+                (5, 5, 0xFFFF_FFFF),
+                (0x7FFF_FFFF, 0, 3),
+                (0xFFFF_FFFF, 0, 0x1_0000_0000),
+            ] {
+                h.state.r = [x, y, 0, 0];
+                h.state.r64 = [wide, 0];
+                h.run(0x100);
+                let holds = if bits {
+                    (wide + 1) & 0x1_0000_0002 == 0
+                } else {
+                    (x.wrapping_add(1) as i32) < (y.wrapping_add(1) as i32)
+                };
+                let sum = (0..20).fold(0u32, |sum, k| sum.wrapping_add(x.wrapping_add(1000 + k)));
+                assert_eq!(
+                    (h.state.r[3], h.state.notes),
+                    (if holds { 1 } else { 2 }, sum),
+                    "block {block} x={x:#x} y={y:#x} wide={wide:#x}"
+                );
+            }
+        }
+    }
+}
+
+/// `add`, `sub`, `adc` and `sbc` of one width, each reading only the flags in
+/// `MASK` (bit = `FlagCondition::bit`), packed four bits an op into `out`.
+fn pack_some_flags<const MASK: u8>(
+    b: &mut FunctionBuilder,
+    x: Value,
+    y: Value,
+    carry: Value,
+    out: Slot,
+) {
+    use tendy_jit::gir::FlagCondition;
+    let flags = [
+        b.binary_flags(Opcode::Iadd, x, y).1,
+        b.binary_flags(Opcode::Isub, x, y).1,
+        b.ternary_flags(Opcode::Iadc, x, y, carry).1,
+        b.ternary_flags(Opcode::Isbc, x, y, carry).1,
+    ];
+    let mut packed = b.iconst(Type::I32, 0);
+    for (op, flags) in flags.into_iter().enumerate() {
+        for (bit, which) in [
+            FlagCondition::Carry,
+            FlagCondition::Overflow,
+            FlagCondition::Zero,
+            FlagCondition::Negative,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if MASK & (1 << bit) == 0 {
+                continue;
+            }
+            let set = b.test_flags(flags, which);
+            let set = b.zext(Type::I32, set);
+            let at = b.iconst(Type::I32, (4 * op + bit) as u64);
+            let set = b.shl(set, at);
+            packed = b.bor(packed, set);
+        }
+    }
+    b.set_state(out, packed);
+}
+
+fn emit_some_flags<const MASK: u8>(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    let x = b.get_state(s.r[0]);
+    let y = b.get_state(s.r[1]);
+    let flag = b.get_state(s.flag);
+    let zero = b.iconst(Type::I32, 0);
+    let carry = b.icmp(Condition::Ne, flag, zero);
+    pack_some_flags::<MASK>(b, x, y, carry, s.r[2]);
+    let x = b.get_state(s.r64[0]);
+    let y = b.get_state(s.r64[1]);
+    pack_some_flags::<MASK>(b, x, y, carry, s.r[3]);
+    b.exit();
+}
+
+/// All four flags of `x + y + carry` in `width` bits.
+fn expected_flags(x: u64, y: u64, carry: u64, width: u32) -> u32 {
+    let mask = u64::MAX >> (64 - width);
+    let (x, y) = (x & mask, y & mask);
+    let sum = u128::from(x) + u128::from(y) + u128::from(carry);
+    let signed = |v: u64| i128::from((v << (64 - width)) as i64 >> (64 - width));
+    let result = sum as u64 & mask;
+    let exact = signed(x) + signed(y) + i128::from(carry);
+    u32::from(sum >> width != 0)
+        | u32::from(exact != signed(result)) << 1
+        | u32::from(result == 0) << 2
+        | u32::from(signed(result) < 0) << 3
+}
+
+#[test]
+fn every_subset_of_flags_reads_what_the_full_set_would() {
+    macro_rules! blocks {
+        ($($mask:literal)*) => { [$(($mask, emit_some_flags::<$mask> as EmitFn)),*] };
+    }
+    const EDGES: [u64; 7] = [
+        0,
+        1,
+        0x7FFF_FFFF,
+        0x8000_0000,
+        0xFFFF_FFFF,
+        0x7FFF_FFFF_FFFF_FFFF,
+        0x8000_0000_0000_0000,
+    ];
+    for (mask, emit) in blocks!(0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15) {
+        let mut h = Harness::new(&[(0x100, emit, true)]);
+        for x in EDGES.into_iter().chain([u64::MAX]) {
+            for y in EDGES.into_iter().chain([u64::MAX]) {
+                for carry in [0, 1] {
+                    h.state.r = [x as u32, y as u32, 0, 0];
+                    h.state.r64 = [x, y];
+                    h.state.flag = carry as u32;
+                    h.run(0x100);
+                    let want = |width| {
+                        let all = [
+                            expected_flags(x, y, 0, width),
+                            expected_flags(x, !y, 1, width),
+                            expected_flags(x, y, carry, width),
+                            expected_flags(x, !y, carry, width),
+                        ];
+                        (0..4).fold(0, |packed, op| packed | (all[op] & mask) << (4 * op))
+                    };
+                    assert_eq!(
+                        (h.state.r[2], h.state.r[3]),
+                        (want(32), want(64)),
+                        "mask={mask:#x} x={x:#x} y={y:#x} carry={carry}"
+                    );
+                }
+            }
+        }
+    }
+}

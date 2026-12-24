@@ -1,0 +1,179 @@
+//! What the lowering may leave out of a block (#259): pure integer ops nothing
+//! reads, a condition that feeds one branch or select (its consumer sets the
+//! host flags itself), and arithmetic flags nobody tests.
+//!
+//! The IR is not rewritten. The allocator and the lowering both ask the
+//! [`Plan`], so a fused condition's operands live until its consumer.
+
+use super::alloc::{defs, for_each_use};
+use crate::gir::{BinOp, Condition, Function, Op, Type, Value};
+
+#[derive(Clone, Copy)]
+pub(super) enum Test {
+    Compare { cond: Condition, a: Value, b: Value },
+    Bits { value: Value, mask: u64 },
+}
+
+/// A condition its consumer evaluates, inverted when `negate`.
+#[derive(Clone, Copy)]
+pub(super) struct Fused {
+    pub test: Test,
+    pub negate: bool,
+}
+
+impl Fused {
+    fn plain(test: Test) -> Self {
+        Fused {
+            test,
+            negate: false,
+        }
+    }
+
+    /// The Bool `value` itself.
+    fn boolean(value: Value) -> Self {
+        Self::plain(Test::Bits { value, mask: 1 })
+    }
+}
+
+pub(super) struct Plan {
+    /// Per op: emits nothing.
+    pub dead: Vec<bool>,
+    /// Per value: the condition its only reader evaluates in its place.
+    pub fused: Vec<Option<Fused>>,
+    /// Per flags value: the `FlagCondition` bits something tests.
+    pub flags: Vec<u8>,
+}
+
+impl Plan {
+    /// The values the lowering of `op`, at `index`, reads.
+    pub fn for_each_use(&self, index: usize, op: &Op, mut f: impl FnMut(Value)) {
+        if self.dead[index] {
+            return;
+        }
+        for_each_use(op, |value| match self.fused[value.0 as usize] {
+            Some(Fused {
+                test: Test::Compare { a, b, .. },
+                ..
+            }) => {
+                f(a);
+                f(b);
+            }
+            Some(Fused {
+                test: Test::Bits { value, .. },
+                ..
+            }) => f(value),
+            None => f(value),
+        });
+    }
+
+    /// The condition `value` stands for, if its one reader can evaluate it.
+    /// The ops folded into the answer are marked dead.
+    fn fold(
+        &mut self,
+        function: &Function,
+        reads: &[u32],
+        def: &[usize],
+        value: Value,
+    ) -> Option<Fused> {
+        if reads[value.0 as usize] != 1 {
+            return None;
+        }
+        let index = def[value.0 as usize];
+        let fused = match function.ops[index] {
+            Op::Icmp { cond, a, b, .. } => Fused::plain(Test::Compare { cond, a, b }),
+            Op::TestBits { value, mask, .. } => Fused::plain(Test::Bits { value, mask }),
+            Op::BoolNot { src, .. } => {
+                let inner = self.fold(function, reads, def, src);
+                let mut fused = inner.unwrap_or(Fused::boolean(src));
+                fused.negate = !fused.negate;
+                fused
+            }
+            // `true & x`: how a `bc` that ignores CTR reaches its condition.
+            Op::Bin {
+                op: BinOp::And,
+                a,
+                b,
+                ..
+            } if function.value_type(value) == Type::Bool => {
+                let true_at = |v: Value| function.consts[v.0 as usize] == Some(1);
+                let other = match (true_at(a), true_at(b)) {
+                    (true, _) => b,
+                    (_, true) => a,
+                    _ => return None,
+                };
+                let inner = self.fold(function, reads, def, other);
+                inner.unwrap_or(Fused::boolean(other))
+            }
+            _ => return None,
+        };
+        self.dead[index] = true;
+        Some(fused)
+    }
+}
+
+/// No effect beyond its result. Division is left out: it can fault.
+fn is_pure(op: &Op) -> bool {
+    match op {
+        Op::Bin { op, .. } => !matches!(op, BinOp::DivSigned | BinOp::DivUnsigned),
+        Op::GetState { .. }
+        | Op::Bnot { .. }
+        | Op::BoolNot { .. }
+        | Op::Icmp { .. }
+        | Op::Select { .. }
+        | Op::TestBits { .. }
+        | Op::Cast { .. }
+        | Op::SignExtendInReg { .. }
+        | Op::InsertBits { .. }
+        | Op::Bswap { .. }
+        | Op::Clz { .. }
+        | Op::AlignDown { .. }
+        | Op::Ternary { .. }
+        | Op::TestFlag { .. } => true,
+        _ => false,
+    }
+}
+
+pub(super) fn plan(function: &Function) -> Plan {
+    let ops = &function.ops;
+    let count = function.value_count();
+    let mut plan = Plan {
+        dead: vec![false; ops.len()],
+        fused: vec![None; count],
+        flags: vec![0; count],
+    };
+    let mut reads = vec![0u32; count];
+    let mut def = vec![0usize; count];
+    // Readers come after their value, so one backward pass sees them all first.
+    for (index, op) in ops.iter().enumerate().rev() {
+        let unread = |value: Value| reads[value.0 as usize] == 0;
+        if is_pure(op) && defs(op).into_iter().flatten().all(unread) {
+            plan.dead[index] = true;
+            continue;
+        }
+        // Any reader but `TestFlag` gets all four flags.
+        let tested = match *op {
+            Op::TestFlag { which, .. } => 1 << which.bit(),
+            _ => 0xF,
+        };
+        for_each_use(op, |value| {
+            reads[value.0 as usize] += 1;
+            plan.flags[value.0 as usize] |= tested;
+        });
+        for value in defs(op).into_iter().flatten() {
+            def[value.0 as usize] = index;
+        }
+    }
+    for (index, op) in ops.iter().enumerate() {
+        let (Op::Select { cond, .. }
+        | Op::ExitIf { cond }
+        | Op::JumpIf { cond, .. }
+        | Op::Branch { cond, .. }) = *op
+        else {
+            continue;
+        };
+        if !plan.dead[index] {
+            plan.fused[cond.0 as usize] = plan.fold(function, &reads, &def, cond);
+        }
+    }
+    plan
+}
