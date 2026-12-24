@@ -3735,9 +3735,10 @@ fn fastmem_stores_of_every_width_bump_dirty_generations() {
     let mut generation = 0u64;
     let mut pages = [0u64; 8];
     // Aligned 1, 2 and 8 byte fast stores on separate 4 KiB pages, then a
-    // byte on the last offset of a page, which cannot straddle it.
+    // byte on the last offset of a page, which cannot straddle it. The last
+    // store is mapped but past the tracked span, so it goes to the callback.
     let emit: EmitFn = |b: &mut FunctionBuilder, _s: &Slots, _h: &Hosts| {
-        for (size, address) in [(1, 0x1001u32), (2, 0x2002), (8, 0x3008), (1, 0x4FFF)] {
+        for (size, address) in [(1, 0x1001u32), (2, 0x2002), (8, 0x3008), (1, 0x4FFF), (4, 0x6000)] {
             let ty = if size == 8 { Type::I64 } else { Type::I32 };
             let value = b.iconst(ty, 0x1122_3344_5566_7788);
             let at = b.iconst(Type::I32, address as u64);
@@ -3761,7 +3762,7 @@ fn fastmem_stores_of_every_width_bump_dirty_generations() {
             dirty: Some(DirtyTracking {
                 generation: &mut generation,
                 pages: pages.as_mut_ptr(),
-                mem1_bytes: 0x8000,
+                mem1_bytes: 0x6000,
                 mem2: None,
             }),
         }),
@@ -3772,7 +3773,7 @@ fn fastmem_stores_of_every_width_bump_dirty_generations() {
 
     assert_eq!(generation, 4, "one global bump per fast store");
     assert_eq!(pages, [0, 1, 2, 3, 4, 0, 0, 0]);
-    assert_eq!((fixture.data.reads, fixture.data.writes), (0, 0));
+    assert_eq!((fixture.data.reads, fixture.data.writes), (0, 1));
     let host = unsafe { std::slice::from_raw_parts(fixture.window.base(), 0x5001) };
     assert_eq!(host[0x1001], 0x88);
     assert_eq!(&host[0x2002..0x2004], &0x7788u16.to_le_bytes());
