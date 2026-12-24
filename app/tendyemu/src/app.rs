@@ -20,7 +20,8 @@ use crate::status_bar::{self, BarState};
 use crate::timing::{self, FramePacer};
 use crate::{
     audio, avi, caps, cheats, config, disk, display, first_run, gamepad, games, keys, loader, nsf,
-    ram_search, record, rewind, runahead, screenshot, settings, states, switch, thumb, trace, unpack,
+    ram_search, record, rewind, runahead, screenshot, settings, states, switch, thumb, trace,
+    unpack,
 };
 
 /// How long a bucket of frames counts for before the bar's rate moves on.
@@ -2119,7 +2120,8 @@ impl App {
         };
         let rate = machine.frame_rate();
         machine.set_sample_rate(self.sample_rate);
-        let (saved_take, device_notice) = self.install_machine(machine, system, Some(path), Some(disc), rate);
+        let (saved_take, device_notice) =
+            self.install_machine(machine, system, Some(path), Some(disc), rate);
         if let Ok(list) = recents::record(&self.paths, system, path) {
             self.recents = list;
         }

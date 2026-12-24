@@ -5,8 +5,8 @@ use std::fmt::Display;
 use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread::JoinHandle;
 use std::time::UNIX_EPOCH;
 
@@ -349,7 +349,10 @@ mod tests {
             &done,
             &cancel,
         );
-        assert_eq!(why, Err("refused: cannot unpack a.7z: cancelled".to_string()));
+        assert_eq!(
+            why,
+            Err("refused: cannot unpack a.7z: cancelled".to_string())
+        );
         assert_eq!(written.len(), 1 << 20, "one block, then it stops");
     }
 }

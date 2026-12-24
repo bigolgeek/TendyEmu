@@ -280,7 +280,10 @@ fn a_disc_in_an_archive_yields_an_unpack_plan() {
         let member = disc_member(kind, "discs", Cursor::new(&archive))
             .unwrap()
             .expect("a plan");
-        assert_eq!((member.name.as_str(), member.size), ("two/first.ISO", 0x3000));
+        assert_eq!(
+            (member.name.as_str(), member.size),
+            ("two/first.ISO", 0x3000)
+        );
         let mut got = Vec::new();
         with_member(kind, "discs", Cursor::new(&archive), &member.name, |data| {
             data.read_to_end(&mut got).expect("the member reads");
@@ -326,10 +329,7 @@ fn a_disc_s_first_bytes_are_checked_before_it_is_unpacked() {
     assert_eq!(disc_head_refusal("a.iso", &raw), None);
     assert_eq!(disc_head_refusal("a.rvz", &rvz), None);
     for (name, head) in [("w.iso", &wii), ("w.rvz", &wii_rvz)] {
-        assert_eq!(
-            disc_head_refusal(name, head),
-            Some(Refusal::wii_disc(name))
-        );
+        assert_eq!(disc_head_refusal(name, head), Some(Refusal::wii_disc(name)));
     }
     for head in [&[0u8; 0x80][..], &raw[..0x10], &rvz[..0x60]] {
         assert_eq!(

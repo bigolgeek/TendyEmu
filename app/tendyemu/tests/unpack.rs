@@ -238,7 +238,8 @@ fn what_is_not_a_gamecube_disc_is_refused_before_a_byte_is_written() {
     for (name, bytes, why) in cases {
         let archive = scratch.file(name, &bytes);
         let mut app = App::new(scratch.paths());
-        app.open(&archive).expect("the worker reads the first bytes");
+        app.open(&archive)
+            .expect("the worker reads the first bytes");
         wait(&mut app);
         assert_eq!(app.refusal(), Some(why.as_str()));
         assert!(app.machine().is_none());
@@ -393,7 +394,10 @@ fn a_second_open_replaces_the_running_unpack() {
     wait(&mut app);
     assert!(is_gamecube(&app));
     assert_eq!(app.recents()[0].path, second);
-    assert_eq!(fs::metadata(scratch.cache_file()).unwrap().len(), SMALL as u64);
+    assert_eq!(
+        fs::metadata(scratch.cache_file()).unwrap().len(),
+        SMALL as u64
+    );
 }
 
 /// The Setup menu's row: asked twice, only the cache folder's own files, never the disc playing.
@@ -419,13 +423,19 @@ fn clearing_unpacked_discs_keeps_the_playing_one_and_everything_else() {
             .expect("the row");
         assert!(paths::on_row(app, row, RowAct::Activate));
     };
-    assert!(paths::rows(&app)
-        .iter()
-        .any(|row| row.label == "Unpacked discs" && row.value.ends_with(" GB")));
+    assert!(
+        paths::rows(&app)
+            .iter()
+            .any(|row| row.label == "Unpacked discs" && row.value.ends_with(" GB"))
+    );
     assert_eq!(unpack::size(&scratch.paths()), 2 * SMALL as u64);
 
     press(&mut app);
-    assert_eq!(unpack::size(&scratch.paths()), 2 * SMALL as u64, "asked first");
+    assert_eq!(
+        unpack::size(&scratch.paths()),
+        2 * SMALL as u64,
+        "asked first"
+    );
     press(&mut app);
     assert_eq!(unpack::size(&scratch.paths()), SMALL as u64);
     assert_eq!(

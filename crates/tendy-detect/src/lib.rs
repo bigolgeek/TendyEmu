@@ -322,7 +322,9 @@ impl Refusal {
     /// What a caller that does not unpack says of an archived disc (spec `06-gamecube.md` §2).
     pub fn disc_in_archive(archive: &str) -> Refusal {
         Refusal {
-            reason: format!("{archive} holds a disc image, which only the window unpacks; open it there"),
+            reason: format!(
+                "{archive} holds a disc image, which only the window unpacks; open it there"
+            ),
         }
     }
 
