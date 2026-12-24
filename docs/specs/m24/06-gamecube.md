@@ -100,8 +100,26 @@ Validation, all before a core is built:
   section, all inside the file;
 - the file table at `$0424`, of `$0428` bytes, must be inside the file; one that does not fit is a
   **truncated image**, refused;
-- a disc inside an archive is refused: the 64 MiB entry cap (D5, unchanged) cannot hold a 1.36 GB
-  disc, and the message says so.
+- a disc inside a `.zip` or `.7z` is unpacked once, then opened like any disc (below). The 64 MiB
+  entry cap (D5, unchanged) is for cartridges, which are still read into memory.
+
+### A disc inside an archive (#276)
+
+- **Which member.** The archive's directory names it; nothing is decompressed to find it. The first
+  `.iso`, `.gcm` or `.rvz` in stored order, unless the archive also holds a file named for another
+  system, which wins as before. A two-disc archive opens its first disc.
+- **Before writing.** The single-file guard applies to the member's size. Its first 128 bytes must
+  carry the GameCube magic (raw or RVZ); a Wii disc gets the Wii line.
+- **Unpacking.** Streamed to `<data root>/cache/discs/`, on a worker thread, into a `.part` file
+  renamed only when the length and the archive's checksum are right. Any error or cancel removes it.
+  The window shows `Unpacking <archive>... NN%`; Esc cancels. A second open replaces the running
+  unpack (the last thing asked for appears); the same archive again keeps it running.
+- **Cache file.** Named from the CRC-32 of the archive's path, its size and its modified time, never
+  from the member's name. A later open with all three unchanged opens it at once.
+- **Saves, states, the recent list** follow the archive's path, not the cache file.
+- **Clearing.** Setup ▸ Folders shows `Unpacked discs: N GB` with `Clear unpacked discs` (asked twice). It
+  removes files in `cache/discs/` only, and keeps the one being played.
+- Only the window unpacks. `--headless` refuses an archived disc.
 
 Refusal wording, exact:
 
@@ -110,11 +128,15 @@ Refusal wording, exact:
 | Wii disc | `refused: <file> is a Wii disc; TendyEmu does not play Wii` |
 | truncated disc | `refused: <file> is a GameCube disc cut short (header or file table past the end)` |
 | legacy container | `refused: <file> is a .<ext> image; convert it to .rvz or .iso first` |
-| disc inside an archive | `refused: <archive> holds a disc image; open it from disk, not from an archive` |
+| archived disc without the GameCube magic | `refused: <member> is not a GameCube disc image` |
+| archived disc, `--headless` | `refused: <archive> holds a disc image, which only the window unpacks; open it there` |
+| no room to unpack | `refused: not enough free disk space to unpack <archive>` |
+| the cache cannot be written | `refused: cannot write the disc unpacked from <archive>: <reason>` |
+| damaged member | `refused: cannot unpack <archive>: <reason>` |
 | over the single-file guard (S3 adds it) | `refused: <file> is <n> GB, over the 1.5 GB single-file limit` |
 | IPL asked for, absent | `refused: the boot menu needs an IPL file that Nintendo owns; add your own in Settings ▸ GameCube` |
 
-The 1.5 GB guard is new in S3: a disc is 1.36 GB and the archive cap refuses first.
+The 1.5 GB guard is new in S3: a disc is 1.36 GB.
 
 Only the last row can hit a working disc, and only when the boot menu was asked for.
 
@@ -331,7 +353,7 @@ so there is nothing to name.
 | `detects_the_gamecube_magic` | a 0x440-byte header with `C2339F3D` at `$001C` detects as `Gc` | nothing |
 | `refuses_the_wii_magic` | the Wii word at `$0018` is refused by name, not opened | nothing |
 | `refuses_a_truncated_disc` | a DOL or file table past the file end is refused with the §2 line | a synthetic header |
-| `refuses_a_disc_in_an_archive` | a GC disc inside a `.zip` is refused with the archive line | a synthetic zip |
+| `a_disc_in_an_archive_unpacks_once_and_then_opens_at_once` | a GC disc inside a `.zip` and a `.7z` is unpacked, plays, and is reused (`app/tendyemu/tests/unpack.rs` holds the failure cases) | synthetic archives |
 | `boots_a_synthetic_dol` | header, file table, DOL load and the first 64 instructions of hand-assembled PowerPC run and leave a known value in `r3` | a synthetic image |
 | `tev_draws_a_known_pixel` | a hand-built GX display list clears to a known colour and draws one quad; the 4×4 patch checksum matches | a synthetic image |
 | `ai_produces_48k` | a synthetic audio DMA drains 48,000 stereo frames per second of emulated time | a synthetic image |

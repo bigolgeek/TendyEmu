@@ -82,7 +82,9 @@ scrollbar shows how much is left below.
 comes from the file's header, not its name, so a misnamed file still opens as what it really
 is; the status bar says so.
 
-A GameCube disc is opened directly, never from inside an archive. The older disc containers
+A GameCube disc inside an archive is unpacked once, to `cache/discs/` in TendyEmu's data folder
+(`%APPDATA%\tendyemu` on Windows), and opens at once after that. A disc takes up to 1.5 GB
+there; **Clear unpacked discs** on the Setup menu's **Folders** page frees it. The older disc containers
 `.wia`, `.ciso`, `.gcz` and `.tgc` are refused with a line saying to convert the image; `.minc`
 (colour Pokemon Mini) and `.app` (DSiWare) are refused too.
 
