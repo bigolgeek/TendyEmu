@@ -2571,12 +2571,13 @@ pub(crate) fn lower(
     );
     // The fastmem bases go in callee-saved registers (they outlive the slow
     // callbacks) that no value or cached slot took: those are allocated first,
-    // so a pin never costs them one. One access would not repay the save.
+    // so a pin never costs them one. A pin costs a save, a restore and a load
+    // per block and saves one immediate move per access: under 4 it loses.
     let mut pins = [None; 2];
     let accesses = (function.ops.iter())
         .filter(|op| matches!(op, Op::GuestLoad { .. } | Op::GuestStore { .. }))
         .count();
-    let bases = fastmem.filter(|_| accesses >= 2).map(|fastmem| {
+    let bases = fastmem.filter(|_| accesses >= 4).map(|fastmem| {
         [
             fastmem.page_table.map(|(table, _)| table),
             Some(fastmem.direct),
