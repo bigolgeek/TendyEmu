@@ -944,20 +944,10 @@ impl<'a> Lower<'a> {
     }
 
     /// Whether an access can cross a boundary of a power-of-two page of at
-    /// least `size` bytes: never for one byte, nor for an address known to be
-    /// `size`-aligned.
+    /// least `size` bytes: never for one byte, nor for a constant address
+    /// that is `size`-aligned.
     fn may_straddle(&self, address: Value, size: u32) -> bool {
-        let size = u64::from(size);
-        if size == 1 {
-            return false;
-        }
-        match self.loc(address) {
-            Loc::Imm(imm) => imm % size != 0,
-            _ => !self.function.ops[..self.current].iter().any(|op| {
-                matches!(op, Op::AlignDown { dst, alignment, .. }
-                    if *dst == address && alignment % size == 0)
-            }),
-        }
+        size != 1 && !matches!(self.loc(address), Loc::Imm(imm) if imm.is_multiple_of(size.into()))
     }
 
     /// The register holding `base` for this block, else `scratch` loaded with it.
@@ -1049,17 +1039,11 @@ impl<'a> Lower<'a> {
         let slow = self.asm.label();
         let straddle = self.may_straddle(address, size);
         let direct = self.fastmem_pointer(address, size, slow, straddle)?;
-        // A load at least as wide as the type's holds goes straight into the
-        // destination register: it zero-extends, so there is nothing to mask,
-        // and a faulting load leaves the register alone.
-        let holds = match ty {
-            Type::Bool => false,
-            Type::I8 => size == 1,
-            Type::I16 => size <= 2,
-            _ => true,
-        };
+        // A load goes straight into the destination register when no type
+        // narrower than the access needs masking: it zero-extends, and a
+        // faulting load leaves the register alone.
         let reg = match self.loc(dst) {
-            Loc::Gpr(reg) if holds => reg,
+            Loc::Gpr(reg) if !matches!(ty, Type::Bool | Type::I8 | Type::I16) => reg,
             _ => RAX,
         };
         let fault = self.asm.code.len() as u32;

@@ -3783,6 +3783,67 @@ fn fastmem_stores_of_every_width_bump_dirty_generations() {
     assert_eq!(&host[0x4FFF..0x5001], &[0x88, 0]);
 }
 
+#[test]
+fn fastmem_store_straddling_a_small_table_page_takes_the_slow_path() {
+    // Page-table pages smaller than a 4 KiB dirty page: the dirty page's fit
+    // check does not stand in for the table page's.
+    let fixture = FastFixture::new(0, 0x1000);
+    let mut lut = vec![0usize; 1 << 21];
+    lut[0] = fixture.window.base() as usize;
+    lut[1] = fixture.window.base() as usize + 0x800;
+    let mut generation = 0u64;
+    let mut pages = [0u64; 1];
+    let emit: EmitFn = |b: &mut FunctionBuilder, _s: &Slots, _h: &Hosts| {
+        let value = b.iconst(Type::I32, 0x1122_3344);
+        let at = b.iconst(Type::I32, 0x7FE);
+        b.store(4, at, value);
+        b.exit();
+    };
+    let mut jit = Jit::new(
+        make_frontend(&[(0x100, emit, true)]),
+        Config {
+            access: MemoryAccess::Fastmem,
+            ..Config::default()
+        },
+        DataMemory::Fastmem(Fastmem {
+            direct: unsafe { Direct::from_raw_parts(fixture.window.base(), fixture.window.len()) },
+            callbacks: fixture.callbacks,
+            page_table: Some(PageTable {
+                base: lut.as_ptr(),
+                shift: 11,
+            }),
+            dirty: Some(DirtyTracking {
+                generation: &mut generation,
+                pages: pages.as_mut_ptr(),
+                mem1_bytes: 0x1000,
+                mem2: None,
+            }),
+        }),
+    )
+    .expect("fastmem jit");
+    jit.run(&CodeMem, 0x100, &mut State::default())
+        .expect("run");
+    assert_eq!((fixture.data.reads, fixture.data.writes), (0, 1));
+    assert_eq!(generation, 0, "the callback, not the fast path, took it");
+}
+
+#[test]
+fn fastmem_narrow_typed_load_keeps_only_the_types_bits() {
+    let fixture = FastFixture::new(1, 0x4000);
+    let emit: EmitFn = |b: &mut FunctionBuilder, _s: &Slots, _h: &Hosts| {
+        let from = b.iconst(Type::I32, 0x200);
+        let value = b.iconst(Type::I32, 0x1122_3344);
+        b.store(4, from, value);
+        let low = b.load(Type::I8, 4, from);
+        let to = b.iconst(Type::I32, 0x204);
+        b.store(4, to, low);
+        b.exit();
+    };
+    fixture.run(emit, State::default());
+    let host = unsafe { std::slice::from_raw_parts(fixture.window.base(), 0x208) };
+    assert_eq!(&host[0x204..0x208], &0x44u32.to_le_bytes());
+}
+
 // ---------------------------------------------------------------------------
 // Value register allocation.
 // ---------------------------------------------------------------------------
