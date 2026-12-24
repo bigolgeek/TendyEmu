@@ -90,8 +90,8 @@ async fn run(command: Command) {
     // The window is created windowed; the first pass asks the display for its mode, so a
     // remembered `fullscreen = true` (or `--fullscreen`) really starts fullscreen.
     let mut window_mode = display::WindowMode::default();
-    // Closing the window must reach the code after the loop: the battery is written there, and an
-    // unpack still running removes its half-written file.
+    // Closing the window must reach the code after the loop, where the battery is written.
+    // Without this the process ends first and the save is lost.
     prevent_quit();
 
     loop {
