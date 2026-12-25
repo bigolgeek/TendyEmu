@@ -1,0 +1,1 @@
+gamecube: with the recompiler on, opening a disc no longer closes the app when the audio processor reads or writes its memory; the audio processor is now interpreted by default, because no real disc has run its recompiler yet (`[gc] dsp = "jit"`, or the **Audio CPU** row, turns it on)

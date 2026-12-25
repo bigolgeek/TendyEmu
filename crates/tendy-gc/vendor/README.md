@@ -250,6 +250,17 @@ Each change carries a `TendyEmu spike edit:` comment at the site.
 30. `crates/gecko/src/gekko/jit/frontend.rs` and `frontend/floating_point.rs` — the two "not
     implemented" panic messages say "not implemented in the recompiler". Wording only. Marked at
     the sites (#259).
+31. `crates/gecko/src/flipper/dsp/interpreter.rs` (`invalid`), `dsp/jit/frontend.rs` (`decode`)
+    and `dsp/jit/frontend/arithmetic.rs` — an unknown DSP word logs a warning and does nothing.
+    It panicked in the interpreter, and the recompiler never moved past one. What real hardware
+    does with such a word was not checked. Marked at the sites.
+32. `crates/gecko/src/flipper/dsp.rs` (`process_dsp_dma`) — a transfer that runs past the end of
+    DSP instruction or data memory is skipped; it panicked. Real hardware may wrap instead.
+    Marked at the site.
+33. `crates/gecko/src/system.rs` (`System::dsp_recompiler`, default off) and
+    `crates/gecko/src/flipper/dsp.rs` (`execute_dsp_batch`, `drain_dsp_synchronous`) — the DSP
+    recompiler runs only when the flag is set and the execution mode is the recompiler; otherwise
+    the DSP interpreter runs. No real disc has run the DSP recompiler yet. Marked at the sites.
 
 ## Licence obligations
 

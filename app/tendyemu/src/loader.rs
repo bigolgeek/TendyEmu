@@ -285,16 +285,20 @@ fn gamecube_boot_ipl(paths: Option<&crate::paths::Paths>) -> Result<Option<Vec<u
     Ok(Some(bytes))
 }
 
-/// The backend `[gc] cpu` asks for (#259), and the line owed when it cannot be had. Without a
-/// settings file it is `auto`.
-fn gamecube_cpu(paths: Option<&crate::paths::Paths>) -> (tendy_gc::Cpu, Option<String>) {
+/// The backend `[gc] cpu` asks for (#259), whether `[gc] dsp` asks for the DSP recompiler, and
+/// the line owed when a recompiler cannot be had. Without a settings file it is `auto` and the
+/// DSP interpreter.
+fn gamecube_cpu(paths: Option<&crate::paths::Paths>) -> (tendy_gc::Cpu, bool, Option<String>) {
     let config = paths.map(|paths| crate::config::load(paths).config);
-    let word = config
-        .as_ref()
-        .and_then(|config| config.value(SystemKind::Gc, "cpu"))
-        .unwrap_or("auto");
-    let (cpu, notice) = tendy_gc::Cpu::from_setting(word);
-    (cpu, notice.map(str::to_string))
+    let word = |key, default| {
+        config
+            .as_ref()
+            .and_then(|config| config.value(SystemKind::Gc, key))
+            .unwrap_or(default)
+    };
+    let (cpu, notice) = tendy_gc::Cpu::from_setting(word("cpu", "auto"));
+    let (dsp, dsp_notice) = tendy_gc::Cpu::dsp_from_setting(word("dsp", "interpreter"));
+    (cpu, dsp, notice.or(dsp_notice).map(str::to_string))
 }
 
 /// Builds the machine for a system whose core reads its own file. Today that is the GameCube core
@@ -309,13 +313,15 @@ pub fn build_streamed(
 ) -> Result<Built, String> {
     match system {
         SystemKind::Gc => {
-            let (cpu, notice) = gamecube_cpu(paths);
+            let (cpu, dsp, notice) = gamecube_cpu(paths);
             let machine = match gamecube_boot_ipl(paths)? {
                 Some(ipl) => tendy_gc::GcMachine::open_with_ipl(path, &ipl, cpu),
                 None => tendy_gc::GcMachine::open_with_cpu(path, cpu),
             };
+            let mut machine = machine.map_err(refused)?;
+            machine.set_dsp_recompiler(dsp);
             Ok(Built {
-                machine: Box::new(machine.map_err(refused)?),
+                machine: Box::new(machine),
                 notice,
             })
         }
@@ -660,13 +666,15 @@ pub fn build_with(
             // adds the memory cards; neither changes this arm. The `[gc] boot_menu` row boots the
             // user's IPL instead of the disc's executable (`§11 S9`), and the ask without a file is
             // §2's refusal.
-            let (cpu, cpu_notice) = gamecube_cpu(sources.paths);
+            let (cpu, dsp, cpu_notice) = gamecube_cpu(sources.paths);
             notice = cpu_notice;
             let machine = match gamecube_boot_ipl(sources.paths)? {
                 Some(ipl) => tendy_gc::GcMachine::with_ipl(rom, &ipl, cpu),
                 None => tendy_gc::GcMachine::with_cpu(rom, cpu),
             };
-            Box::new(machine.map_err(refused)?)
+            let mut machine = machine.map_err(refused)?;
+            machine.set_dsp_recompiler(dsp);
+            Box::new(machine)
         }
     };
     Ok(Built { machine, notice })

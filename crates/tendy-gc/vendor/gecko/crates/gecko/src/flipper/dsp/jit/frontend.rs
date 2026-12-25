@@ -914,10 +914,9 @@ impl<const SYSTEM: SystemId> Frontend for DspFrontend<SYSTEM> {
         let pc = at as u16;
         let instruction = Instruction::from_words(read(pc)?, read(pc.wrapping_add(1))?);
 
-        if instruction.opcode() == opcode::INVALID {
-            return None;
-        }
-
+        // TendyEmu spike edit: an unknown word ended the block here, and a
+        // block that began with one never advanced the PC. It is translated
+        // like any other word, and does nothing.
         let skipped = if instruction.opcode() == opcode::IFCC {
             Instruction::from_words(read(pc.wrapping_add(1))?, 0).size()
         } else {

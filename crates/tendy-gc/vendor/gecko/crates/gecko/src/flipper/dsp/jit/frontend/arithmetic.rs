@@ -571,7 +571,9 @@ impl<const SYSTEM: SystemId> DspFrontend<SYSTEM> {
                 let set = builder.bconst(operation == opcode::SET40);
                 self.write_status(builder, &[(SIGN_EXTEND_40, set)]);
             }
-            _ => unimplemented!("DSP JIT operation {operation} ({:#010X})", instruction.0),
+            // TendyEmu spike edit: this panicked on an unknown word. It does
+            // nothing, as in `interpreter::invalid`.
+            _ => tracing::warn!("unimplemented DSP opcode {:#06x}", instruction.0),
         }
     }
 

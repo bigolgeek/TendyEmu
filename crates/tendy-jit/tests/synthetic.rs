@@ -5201,6 +5201,31 @@ fn call_if_writes_back_and_reloads_only_when_taken() {
     }
 }
 
+/// The result of a `call_if` that returns: `h_add(r0, r1)` when called, zero
+/// when not, with both arguments dying at the call.
+fn emit_call_if_result(b: &mut FunctionBuilder, s: &Slots, h: &Hosts) {
+    let gate = b.get_state(s.i[0]);
+    let zero = b.iconst(Type::I32, 0);
+    let cond = b.icmp(Condition::Ne, gate, zero);
+    let left = b.get_state(s.r[0]);
+    let right = b.get_state(s.r[1]);
+    let sum = b.call_if(cond, h.add, &[left, right]);
+    b.set_state(s.r[3], sum.expect("h_add returns a value"));
+    b.exit();
+}
+
+#[test]
+fn call_if_defines_its_result_on_both_arms() {
+    for (gate, want, calls) in [(1, 30, 1), (0, 0, 0)] {
+        let mut h = pinned_harness(&[(0x100, emit_call_if_result, true)]);
+        h.state.r = [10, 20, 30, 7];
+        h.state.i[0] = gate;
+        h.run(0x100);
+        assert_eq!(h.state.r, [10, 20, 30, want], "gate {gate}");
+        assert_eq!(h.state.calls, calls, "gate {gate}");
+    }
+}
+
 /// `r1 += 1`, then leave through one kind of exit. The block at 0x900 reads
 /// `r1` from state memory, as a chained successor does.
 fn emit_leave_exit_if(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {

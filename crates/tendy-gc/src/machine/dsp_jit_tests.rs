@@ -1,0 +1,386 @@
+//! The DSP recompiler against the DSP interpreter on synthetic programs. No disc, no microcode.
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+use gecko::flipper::dsp::accelerator::{Accelerator, SampleFormat};
+use gecko::flipper::dsp::core::Registers;
+use gecko::flipper::dsp::core::regs::StatusRegister;
+use gecko::flipper::dsp::jit::DspJit;
+use gecko::flipper::dsp::regs::{ControlStatus, MailboxToCpuHi, MailboxToCpuLo, MailboxToDspHi};
+use gecko::{GC, GameCube};
+
+const HALT: u16 = 0x0021;
+
+/// `program` then `HALT`, at the start of instruction RAM, with the DSP running.
+fn load(program: &[u16]) -> Box<GameCube> {
+    let mut system = Box::new(GameCube::new(0));
+    for (at, word) in program.iter().chain(&[HALT]).enumerate() {
+        system.dsp.iram[at * 2..at * 2 + 2].copy_from_slice(&word.to_be_bytes());
+    }
+    system.dsp.csr = ControlStatus::from_raw(0);
+    system
+}
+
+/// `SI` to the CPU mailbox registers, the store a real disc's microcode aborted the app on.
+#[test]
+fn a_store_to_the_dsp_interface_runs_on_the_recompiler() {
+    // SI @0xFFFC, #0x1234 (mailbox high); SI @0xFFFD, #0x5678 (mailbox low, sets busy).
+    let program = [0x16FC, 0x1234, 0x16FD, 0x5678];
+
+    let mut interpreted = load(&program);
+    while interpreted.step_dsp_instruction() {}
+
+    let mut compiled = load(&program);
+    let mut jit = DspJit::<GC>::new();
+    for _ in 0..8 {
+        if !compiled.dsp.csr.halt() {
+            jit.run(&mut compiled, 100);
+        }
+    }
+
+    for system in [&interpreted, &compiled] {
+        assert_eq!(system.dsp.mailbox_to_cpu_hi.raw(), 0x9234);
+        assert_eq!(system.dsp.mailbox_to_cpu_lo.raw(), 0x5678);
+        assert!(system.dsp.csr.halt());
+    }
+    assert_eq!(compiled.dsp.registers.pc, interpreted.dsp.registers.pc);
+}
+
+/// Run `program` to its `HALT` on the interpreter and on the recompiler.
+fn both_halt(program: &[u16]) -> [Box<GameCube>; 2] {
+    let mut interpreted = load(program);
+    for _ in 0..100 {
+        interpreted.step_dsp_instruction();
+    }
+    let mut compiled = load(program);
+    let mut jit = DspJit::<GC>::new();
+    for _ in 0..100 {
+        if !compiled.dsp.csr.halt() {
+            jit.run(&mut compiled, 100);
+        }
+    }
+    [interpreted, compiled]
+}
+
+/// Words with no instruction: the interpreter panicked, the recompiler never moved past one.
+#[test]
+fn an_unknown_dsp_word_does_nothing() {
+    for system in both_halt(&[0x0001, 0x0001]) {
+        assert!(system.dsp.csr.halt());
+        assert_eq!(system.dsp.registers.pc, 3);
+    }
+}
+
+/// A DSP DMA whose DSP-memory end is outside the memory panicked.
+#[test]
+fn a_dsp_dma_past_the_end_of_dsp_memory_is_skipped() {
+    // SI @DSPA, #0x0FFF (the last word of data RAM); SI @DSBL, #0x0020 (32 bytes, starts it).
+    for system in both_halt(&[0x16CD, 0x0FFF, 0x16CB, 0x0020]) {
+        assert!(system.dsp.csr.halt());
+        assert_eq!(system.dsp.dma_dsp_addr, 0x0FFF);
+        assert!(system.dsp.dram.iter().all(|&byte| byte == 0));
+    }
+}
+
+/// Two CPUs in the same state, run on the same program.
+struct Pair {
+    interpreted: Box<GameCube>,
+    compiled: Box<GameCube>,
+    jit: DspJit<GC>,
+    failures: Vec<String>,
+    /// Programs still running after 200 instructions. These are only run, not compared: the two
+    /// CPUs stop a budget at different places.
+    looping: u32,
+}
+
+impl Pair {
+    fn new() -> Self {
+        Self {
+            interpreted: load(&[]),
+            compiled: load(&[]),
+            jit: DspJit::new(),
+            failures: Vec::new(),
+            looping: 0,
+        }
+    }
+
+    fn run(&mut self, program: &[u16], state: u64) {
+        for system in [&mut self.interpreted, &mut self.compiled] {
+            arrange(system, program, Rng(state));
+        }
+
+        let mut halted = false;
+        let ran = catch_unwind(AssertUnwindSafe(|| {
+            for _ in 0..200 {
+                if !self.interpreted.step_dsp_instruction() {
+                    break;
+                }
+            }
+            halted = self.interpreted.dsp.csr.halt();
+        }));
+        let recompiled = catch_unwind(AssertUnwindSafe(|| {
+            for _ in 0..200 {
+                if !self.compiled.dsp.csr.halt() {
+                    self.jit.run(&mut self.compiled, 16);
+                }
+            }
+        }));
+
+        let what = match (ran, recompiled) {
+            (Ok(()), Ok(())) if !halted => {
+                // Where each CPU stopped differs, and so may RAM and ARAM, which `arrange`
+                // does not reset.
+                self.looping += 1;
+                self.interpreted = load(&[]);
+                self.compiled = load(&[]);
+                return;
+            }
+            (Ok(()), Ok(())) => differences(&self.interpreted, &self.compiled),
+            (ran, recompiled) => {
+                self.jit = DspJit::new();
+                self.interpreted = load(&[]);
+                self.compiled = load(&[]);
+                format!(
+                    "panic, interpreter {} recompiler {}",
+                    ran.is_err(),
+                    recompiled.is_err()
+                )
+            }
+        };
+        if !what.is_empty() {
+            self.failures
+                .push(format!("{program:04x?} state {state:#x}: {what}"));
+        }
+    }
+
+    fn check(&self) {
+        let shown = &self.failures[..self.failures.len().min(30)];
+        assert!(
+            self.failures.is_empty(),
+            "{} programs differ:\n{}",
+            self.failures.len(),
+            shown.join("\n")
+        );
+    }
+}
+
+/// Every one of the 65536 first words, run by both CPUs. Instruction RAM is `HALT` around it, so
+/// every jump, call and loop ends. The second word is an operand (an address or immediate from
+/// each region of data memory), or the next instruction.
+fn every_word(seed: u64) -> Pair {
+    let mut pair = Pair::new();
+    for word in 0..=u16::MAX {
+        let mut rng = Rng(seed ^ u64::from(word));
+        let second = rng.address();
+        pair.run(&[word, second], rng.next());
+    }
+    pair
+}
+
+/// A write to `$st2`, the loop-end stack, by MRR, LRI, LR or LRR*. A known gap, not compared in
+/// longer programs: the recompiler takes loop ends from LOOP and BLOOP instructions, so an end
+/// address pushed by hand does not loop back. The interpreter does. Neither panics.
+fn writes_the_loop_end_stack(word: u16) -> bool {
+    matches!(word, 0x008E | 0x00CE)
+        || (word & 0xFC00 == 0x1C00 && (word >> 5) & 0x1F == 14)
+        || (word & 0xFE00 == 0x1800 && word & 0x1F == 14)
+}
+
+/// Programs of 32 random words, a third of them operands: branches, loops, block boundaries.
+fn random_programs(seed: u64, count: u32) -> Pair {
+    let mut pair = Pair::new();
+    let mut rng = Rng(seed);
+    for _ in 0..count {
+        let program: [u16; 32] = std::array::from_fn(|_| match rng.next() % 3 {
+            0 => rng.address(),
+            1 => (rng.next() % 0x30) as u16 + 0x10,
+            _ => rng.next() as u16,
+        })
+        .map(|word| {
+            if writes_the_loop_end_stack(word) {
+                0
+            } else {
+                word
+            }
+        });
+        pair.run(&program, rng.next());
+    }
+    pair
+}
+
+#[test]
+fn every_dsp_instruction_word_matches_the_interpreter() {
+    let pair = every_word(0x9E37_79B9_7F4A_7C15);
+    pair.check();
+    // Nearly every program must reach its HALT, or the sweep compares nothing.
+    assert!(
+        pair.looping < 2000,
+        "{} programs never halted",
+        pair.looping
+    );
+}
+
+#[test]
+fn random_dsp_programs_match_the_interpreter() {
+    random_programs(0xD1B5_4A32_D192_ED03, 3000).check();
+}
+
+/// `cargo test -p tendy-gc --release --features gc-jit dsp_soak -- --ignored`
+#[test]
+#[ignore = "soak: minutes, not seconds"]
+fn dsp_soak() {
+    // Blocks at the recompiler's size limit.
+    let mut long = Pair::new();
+    for word in (0..=u16::MAX).filter(|&word| !writes_the_loop_end_stack(word)) {
+        long.run(&[word; 70], u64::from(word));
+    }
+    long.check();
+    for seed in 1..=3u64 {
+        let seed = seed.wrapping_mul(0x2545_F491_4F6C_DD1D);
+        every_word(seed).check();
+        let pair = random_programs(!seed, 20_000);
+        eprintln!(
+            "seed {seed:#x}: {} random programs never halted",
+            pair.looping
+        );
+        pair.check();
+    }
+}
+
+/// xorshift64.
+#[derive(Clone, Copy)]
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    /// An address in data RAM, coefficient ROM, the hole, the interface, or anywhere.
+    fn address(&mut self) -> u16 {
+        let low = self.next() as u16;
+        match self.next() % 6 {
+            0 => low & 0x0FFF,
+            1 => 0x1000 | (low & 0x0FFF),
+            2 => 0x2000 | (low & 0x3FFF),
+            3 | 4 => 0xFF00 | (low & 0x00FF),
+            _ => low,
+        }
+    }
+}
+
+/// Put `words` at 0x10 of a `HALT`-filled instruction RAM and give every register a value.
+fn arrange(system: &mut GameCube, words: &[u16], mut rng: Rng) {
+    let dsp = &mut system.dsp;
+    for word in dsp.iram.as_chunks_mut::<2>().0 {
+        *word = HALT.to_be_bytes();
+    }
+    for (at, word) in words.iter().enumerate() {
+        dsp.iram[0x20 + at * 2..0x22 + at * 2].copy_from_slice(&word.to_be_bytes());
+    }
+    for byte in dsp.dram.iter_mut().chain(dsp.ifx.iter_mut()) {
+        *byte = rng.next() as u8;
+    }
+
+    let mut registers = Registers {
+        pc: 0x10,
+        ..Default::default()
+    };
+    for i in 0..4 {
+        registers.ar[i] = rng.address();
+        registers.ix[i] = rng.next() as u16;
+        registers.wr[i] = if rng.next() & 1 == 0 {
+            0xFFFF
+        } else {
+            rng.next() as u16
+        };
+    }
+    registers.ac0_high = rng.next() as i8 as u16;
+    registers.ac1_high = rng.next() as i8 as u16;
+    registers.ac0_mid = rng.next() as u16;
+    registers.ac1_mid = rng.next() as u16;
+    registers.ac0_low = rng.next() as u16;
+    registers.ac1_low = rng.next() as u16;
+    registers.ax = [rng.next() as u16, rng.next() as u16];
+    registers.axh = [rng.next() as u16, rng.next() as u16];
+    registers.config = if rng.next() & 1 == 0 {
+        0xFF
+    } else {
+        rng.next() as u16 & 0xFF
+    };
+    // No interrupts, so neither CPU takes one in the middle.
+    let status = rng.next() as u16 & !((1 << 9) | (1 << 11));
+    registers.status = StatusRegister::from_raw(status);
+    registers.product_low = rng.next() as u16;
+    registers.product_mid1 = rng.next() as u16;
+    registers.product_high = rng.next() as i8 as u16;
+    registers.product_mid2 = rng.next() as u16;
+    dsp.registers = registers;
+
+    dsp.csr = ControlStatus::from_raw(0);
+    dsp.pending_exceptions = 0;
+    dsp.mailbox_to_dsp_hi = MailboxToDspHi::from_raw(rng.next() as u16);
+    dsp.mailbox_to_cpu_hi = MailboxToCpuHi::from_raw(rng.next() as u16);
+    dsp.mailbox_to_cpu_lo = MailboxToCpuLo::from_raw(rng.next() as u16);
+    dsp.dma_length = 0;
+    dsp.dma_dsp_addr = rng.next() as u16;
+    dsp.dma_ram_addr_hi = rng.next() as u16;
+    dsp.dma_ram_addr_lo = rng.next() as u16;
+    dsp.accelerator = Accelerator::new();
+    dsp.accelerator.format = SampleFormat::from_raw(rng.next() as u16);
+    dsp.accelerator.set_start_addr(rng.next() as u32);
+    dsp.accelerator.set_end_addr(rng.next() as u32);
+    dsp.accelerator.set_current_addr(rng.next() as u32);
+    dsp.jit_stale = true;
+}
+
+/// The parts of the DSP that differ, by name.
+fn differences(a: &GameCube, b: &GameCube) -> String {
+    let (a, b) = (&a.dsp, &b.dsp);
+    let (x, y) = (&a.registers, &b.registers);
+    let mut names = Vec::new();
+    macro_rules! same {
+        ($($name:literal: $left:expr, $right:expr;)*) => {
+            $(if $left != $right {
+                names.push(format!("{} {:x?}/{:x?}", $name, $left, $right));
+            })*
+        };
+    }
+    let stacks = |r: &Registers| {
+        [r.call_stack, r.data_stack, r.loop_addr, r.loop_counter]
+            .map(|s| (!s.is_empty()).then(|| s.top()))
+    };
+    same! {
+        "pc": x.pc, y.pc;
+        "ar": x.ar, y.ar;
+        "ix": x.ix, y.ix;
+        "wr": x.wr, y.wr;
+        "stacks": stacks(x), stacks(y);
+        "ach": [x.ac0_high, x.ac1_high], [y.ac0_high, y.ac1_high];
+        "acm": [x.ac0_mid, x.ac1_mid], [y.ac0_mid, y.ac1_mid];
+        "acl": [x.ac0_low, x.ac1_low], [y.ac0_low, y.ac1_low];
+        "ax": (x.ax, x.axh), (y.ax, y.axh);
+        "cr": x.config, y.config;
+        "sr": x.status.raw(), y.status.raw();
+        "prod": [x.product_low, x.product_mid1, x.product_high, x.product_mid2],
+                [y.product_low, y.product_mid1, y.product_high, y.product_mid2];
+        "csr": a.csr.raw(), b.csr.raw();
+        "exceptions": a.pending_exceptions, b.pending_exceptions;
+        "cpu mail": (a.mailbox_to_cpu_hi.raw(), a.mailbox_to_cpu_lo.raw()),
+                    (b.mailbox_to_cpu_hi.raw(), b.mailbox_to_cpu_lo.raw());
+        "dsp mail": a.mailbox_to_dsp_hi.raw(), b.mailbox_to_dsp_hi.raw();
+        "dma": (a.dma_length, a.dma_dsp_addr), (b.dma_length, b.dma_dsp_addr);
+        "accel": (a.accelerator.current_addr, a.accelerator.yn1, a.accelerator.pred_scale),
+                 (b.accelerator.current_addr, b.accelerator.yn1, b.accelerator.pred_scale);
+    }
+    if a.dram != b.dram {
+        names.push("dram".into());
+    }
+    if a.ifx != b.ifx {
+        names.push("ifx".into());
+    }
+    names.join(", ")
+}
