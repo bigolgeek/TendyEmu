@@ -1041,6 +1041,51 @@ mod tests {
         synthetic_on(Cpu::Interpreter, text, data)
     }
 
+    /// The console's XFB has no alpha, but the core's texture carries the EFB's: 0 for the usual
+    /// RGB pixel format. The window blends on alpha, so such a picture was invisible there. It
+    /// leaves the core opaque ([`Frame`]'s contract), and the checksum stays the core's bytes.
+    #[test]
+    fn a_presented_picture_is_opaque() {
+        let mut machine = synthetic(&[0x4800_0000], &[]);
+        let size = wgpu::Extent3d {
+            width: 640,
+            height: 480,
+            depth_or_array_layers: 1,
+        };
+        let texture = machine.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("test_xfb_alpha"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        machine.queue.write_texture(
+            texture.as_image_copy(),
+            &[255, 160, 0, 0].repeat(640 * 480),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(640 * 4),
+                rows_per_image: Some(480),
+            },
+            size,
+        );
+        let mut scratch = vec![0; machine.picture.len()];
+        let fold = crate::present::Presenter::new()
+            .present(&machine.device, &machine.queue, &texture, &mut scratch)
+            .expect("a readback");
+        machine.core.gx.lock().unwrap().xfb_texture = texture;
+
+        machine.present();
+
+        assert_eq!(machine.frame_checksum(), fold, "the pins do not move");
+        let pixels = machine.frame().rgba.as_chunks::<4>().0;
+        assert!(pixels.iter().all(|pixel| pixel[3] == 0xFF), "opaque, bars too");
+        assert_eq!(pixels[264 * 640 + 320], [255, 160, 0, 0xFF]);
+    }
+
     fn synthetic_on(cpu: Cpu, text: &[u32], data: &[u32]) -> GcMachine {
         let disc = synth::build_disc(&synth::build_dol(text, data));
         let mut machine = GcMachine::with_cpu(disc, cpu).expect("a synthetic disc boots");
