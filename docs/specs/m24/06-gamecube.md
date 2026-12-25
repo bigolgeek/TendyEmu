@@ -534,6 +534,12 @@ same key. It is console-wide and read before a disc boots.
 
 Any other word is `auto`, with a one-line settings notice. `gc-jit` stays off by default.
 
+`[gc] dsp = "interpreter" | "jit"`, default `interpreter`; the drawer's **Audio CPU** row writes
+it. The DSP is interpreted unless it says `jit` *and* the machine's CPU backend is the recompiler:
+no real disc has run the DSP recompiler yet, so it is opt-in until one has. `jit` where the
+recompiler cannot be had gives the same notice line as `cpu`; any other word is `interpreter`,
+with a one-line settings notice.
+
 - The backend is chosen before the machine boots. `Cpu::Jit` exists only in x86-64 builds with
   `gc-jit`; elsewhere `tendy-jit` compiles and `Jit::new` answers `Unsupported`.
 - An interpreter-mode machine generates no host code (the vertex recompiler is built on first use).

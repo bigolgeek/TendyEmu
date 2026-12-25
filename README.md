@@ -203,7 +203,7 @@ lands there. The settings the 0.4.0 machines add, plus the 64DD's key in `[n64]`
 | `[gnw]` | `model` (a model name or `auto`), `integer_scale`, `keys_file`, `gamepad`, `state_slot` |
 | `[pm]` | `bios` (a user BIOS image; empty runs the bundled FreeBIOS), `integer_scale`, `keys_file`, `gamepad`, `state_slot` |
 | `[ds]` | `layout` (`stacked`, `horizontal`, `top`, `bottom`), `mode` (`ds` or `dsi`), `save`, `firmware`, `bios7`, `bios9`, `bios7i`, `bios9i`, `nand`, `key_microphone`, `key_lid`, `channel_ch1`..`channel_ch16`, `integer_scale`, `keys_file`, `gamepad`, `state_slot` |
-| `[gc]` | `boot_menu`, `cpu` (`auto`, `jit`, `interpreter`), `integer_scale`, `state_slot` |
+| `[gc]` | `boot_menu`, `cpu` (`auto`, `jit`, `interpreter`), `dsp` (`interpreter`, `jit`), `integer_scale`, `state_slot` |
 
 A section's own keys win over `[app]` for that machine; a per-game override in `games/` wins
 over both for that file.
@@ -230,6 +230,10 @@ The **Setup** page's **Folders** rows show these paths.
   yet, so they run the interpreter, below full speed; asking for `jit` there says so and boots on
   the interpreter. A recompiler bug can still crash the whole app: set `cpu = "interpreter"` to get
   past one. The choice applies to every disc, from the next time one is opened.
+- GameCube audio processor (the DSP): interpreted by default, also in a build with the
+  recompiler, because no real disc has run the audio recompiler yet. `[gc] dsp = "jit"`, or the
+  **Audio CPU** row next to **CPU**, turns it on. It needs the CPU recompiler too:
+  `cpu = "interpreter"`, or a build without the recompiler, keeps audio interpreted.
 - 64DD: writes go to a copy of the disk in the saves folder (your image is never touched), and
   rewind is not offered while a disk is in the drive.
 - Nintendo DS: no wireless link. The lid is emulated as the hinge switch the ARM7 reads plus the
