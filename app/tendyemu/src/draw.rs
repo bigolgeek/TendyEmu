@@ -238,13 +238,7 @@ pub fn paint_pause(text: &str, win_w: f32, win_h: f32) {
 
 /// What the window shows before a game opens: the message, the "Open ROM..." button, the hints
 /// under it (#273), the playing keys and the recent games.
-pub fn paint_idle(
-    win_w: f32,
-    win_h: f32,
-    message: &str,
-    recents: &[(usize, String)],
-    pad: bool,
-) {
+pub fn paint_idle(win_w: f32, win_h: f32, message: &str, recents: &[(usize, String)], pad: bool) {
     let size = 20.0;
     let width = text_width(message, size);
     draw_text(

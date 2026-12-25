@@ -174,7 +174,10 @@ fn the_pad_moves_opens_and_leaves_pages_as_the_keys_do() {
     tap(&mut app, B);
     assert!(!app.menu().is_open(), "B at the top closes the menu");
     hold(&mut app, B);
-    assert!(!app.live_pad().contains(Buttons::B), "that B is not the game's");
+    assert!(
+        !app.live_pad().contains(Buttons::B),
+        "that B is not the game's"
+    );
 }
 
 #[test]
@@ -202,7 +205,10 @@ fn a_button_waited_for_is_captured_not_a_menu_move() {
     tap(&mut app, A);
     assert!(app.menu().capture().is_some(), "A arms the rebind");
     hold(&mut app, A);
-    assert!(app.menu().capture().is_some(), "the arming A is not its answer");
+    assert!(
+        app.menu().capture().is_some(),
+        "the arming A is not its answer"
+    );
     let footer = draw::footer_lines(app.menu(), 320.0);
     assert!(
         footer
@@ -214,7 +220,11 @@ fn a_button_waited_for_is_captured_not_a_menu_move() {
     tap(&mut app, DOWN);
     assert!(app.menu().capture().is_none());
     let item = app.menu().item().expect("the cursor stayed");
-    assert!(module_row(&item, Module::Gamepad, "B"), "{}", item.row.label);
+    assert!(
+        module_row(&item, Module::Gamepad, "B"),
+        "{}",
+        item.row.label
+    );
     assert_eq!(item.row.value, "Down");
 }
 
@@ -246,7 +256,10 @@ fn a_opens_the_first_recent_game_from_the_start_and_refusal_screens() {
     press(&mut app, A);
     assert!(app.machine().is_some(), "A opened the recent game");
     hold(&mut app, A);
-    assert!(!app.live_pad().contains(Buttons::A), "that A is not the game's");
+    assert!(
+        !app.live_pad().contains(Buttons::A),
+        "that A is not the game's"
+    );
 
     let junk = scratch.root.join("junk.bin");
     fs::write(&junk, [0u8; 64]).expect("the scratch file is writable");
@@ -317,7 +330,10 @@ fn reset_gamepad_buttons_asks_once_then_restores_the_built_in_table() {
     tap(&mut app, A);
     assert!(file.exists(), "the first press only asks");
     tap(&mut app, A);
-    assert!(!file.exists(), "the second press puts the built-in table back");
+    assert!(
+        !file.exists(),
+        "the second press puts the built-in table back"
+    );
 }
 
 #[test]
