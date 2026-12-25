@@ -1,1 +1,1 @@
-with `gc-jit` on, the recompiler's fast guest loads and stores on x86-64 take fewer host instructions (a byte load 8 instead of 19, a word store 26 instead of 40 in the benchmark's memory loop); behaviour is unchanged and the feature stays off by default (#259)
+with `gc-jit` on, the recompiler's fast guest loads and stores on x86-64 take fewer host instructions (a byte load 8 instead of 19, a word store 26 instead of 40 in the benchmark's memory loop); behaviour is unchanged (#259)
