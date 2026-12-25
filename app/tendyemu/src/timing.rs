@@ -159,10 +159,10 @@ pub fn rows(app: &App) -> Vec<Row> {
     let mut rows = vec![
         row("Speed", label(speed(app))),
         Row {
-            label: "Frameskip".to_string(),
+            label: "Skip pictures when too slow".to_string(),
             value: frameskip(app).label().to_string(),
             kind: RowKind::Toggle,
-            desc: "Auto redraws only a tick that kept time; the emulated frames still run",
+            desc: "Frameskip: skip pictures when the PC is too slow (Auto)",
             hotkey: "",
             systems: Systems::ALL,
             requires: None,
@@ -171,10 +171,10 @@ pub fn rows(app: &App) -> Vec<Row> {
     ];
     if app.system() == Some(SystemKind::Nes) {
         rows.push(Row {
-            label: "Sync".to_string(),
+            label: "Keep time with".to_string(),
             value: crate::audio::sync(app).label().to_string(),
             kind: RowKind::Choice,
-            desc: "What paces 1x: the audio clock, or the display's refresh",
+            desc: "Sync: the sound card or the screen's refresh sets the 1x speed",
             hotkey: "",
             systems: Systems::only(SystemKind::Nes),
             requires: None,
@@ -219,7 +219,7 @@ pub fn remember_frameskip(app: &mut App, skip: Frameskip) -> bool {
     match config::write_value(app.paths(), section, FRAMESKIP_KEY, skip.name()) {
         Ok(()) => true,
         Err(why) => {
-            app.show_notice(format!("frameskip setting not written: {why}"), true);
+            app.show_notice(format!("skip-pictures setting not written: {why}"), true);
             false
         }
     }

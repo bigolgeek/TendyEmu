@@ -27,10 +27,10 @@ Sizes: S is a few hours in one module, M a day across two, L more than that.
 
 | Feature | TendyEmu | Where, or what a gap needs |
 | --- | --- | --- |
-| Open a cartridge from the file dialog (`.gb`, `.gbc`, `.gba`, `.zip`, `.7z`) | yes | Main menu > Open ROM... |
+| Open a cartridge from the file dialog (`.gb`, `.gbc`, `.gba`, `.zip`, `.7z`) | yes | Main menu > Open game... |
 | Open the cartridge named on the command line | yes | argument <file> |
-| Reopen one of the last ten cartridges | yes | Main menu > Recent ROMs |
-| Forget the remembered cartridges | yes | Recent ROMs > Clear list |
+| Reopen one of the last ten cartridges | yes | Main menu > Recent games |
+| Forget the remembered cartridges | yes | Recent games > Clear list |
 | The model comes from the cartridge header, not the file name | yes | console CGB |
 | An Advance cartridge opens in the same window at 240x160 | yes | frame 240x160 |
 | A Game Boy picture is 160x144 | yes | frame 160x144 |
@@ -61,7 +61,7 @@ Sizes: S is a few hours in one module, M a day across two, L more than that.
 | --- | --- | --- |
 | Scale the picture (the old app offered 2x-6x) | yes | Video > Scale |
 | Fullscreen | yes | Video > Fullscreen |
-| Integer scaling | yes | Video > Integer scale |
+| Integer scaling | yes | Video > Sharp pixels (whole sizes) |
 | Per-game picture settings | yes | This game > Scale (this game) |
 | A screenshot of the picture at the machine's own size | yes | Video > Take screenshot |
 | Record GIF, WAV, GIF + WAV or MP4 | yes | This game > Record |
@@ -98,7 +98,7 @@ Sizes: S is a few hours in one module, M a day across two, L more than that.
 | Feature | TendyEmu | Where, or what a gap needs |
 | --- | --- | --- |
 | Choose the console (auto, DMG, colour, SGB) | yes | System > Console |
-| Boot ROM: off, built-in, or a file | yes | System > Boot ROM |
+| Boot ROM: off, built-in, or a file | yes | System > Console start-up file |
 | Keep 30, 60 or 120 seconds of play to rewind | gap | S: `System > Rewind` offers 0/5/10/30/60 s; 120 s is gone. #97 |
 | Hold `F8` to walk the picture back | yes | This game > Rewind (hold F8) |
 | Step back one snapshot | yes | This game > Step back |
@@ -131,7 +131,7 @@ Sizes: S is a few hours in one module, M a day across two, L more than that.
 | A headless run: `--frames` | yes | cli --frames |
 | A headless screenshot of the last frame: `--screenshot` | gap | S: a headless run prints its report; no PNG is written. #101 |
 | Write the settings file at the end of a headless run: `--write-config` | gap | S: not read. #101 |
-| Boot and console overrides: `--boot-rom`, `--cgb`, `--sgb` | gap | S: the Console and Boot ROM rows work now; the flags themselves are not parsed yet. #101 |
+| Boot and console overrides: `--boot-rom`, `--cgb`, `--sgb` | gap | S: the Console and Console start-up file rows work now; the flags themselves are not parsed yet. #101 |
 | `--link`, `--link-port` | gap | M: they wait on the link UI (#98); the flags are #101. |
 | `--trace-pc`, `--trace-swi` | gap | M: they wait on the trace panel (#48); the flags are #101. |
 

@@ -85,6 +85,27 @@ fn row_labels(app: &App) -> Vec<String> {
         .collect()
 }
 
+/// The row labels of one view. Every console's start-up row carries the same label, so it is
+/// listed a second time with its technical name (the help line's prefix):
+/// "Console start-up file (FDS BIOS)".
+fn view_names(app: &App) -> BTreeSet<String> {
+    app.menu()
+        .entries()
+        .into_iter()
+        .filter_map(|entry| match entry {
+            Entry::Item(item) => Some(item.row),
+            _ => None,
+        })
+        .flat_map(|row| {
+            let named = (row.label == "Console start-up file").then(|| {
+                let name = row.desc.split(':').next().unwrap_or_default();
+                format!("{} ({name})", row.label)
+            });
+            [Some(row.label), named].into_iter().flatten()
+        })
+        .collect()
+}
+
 fn selector_value(app: &App) -> Option<String> {
     app.menu()
         .entries()
@@ -137,7 +158,7 @@ fn every_system_view(app: &mut App, level: Level) -> BTreeMap<String, BTreeSet<S
     let mut views = BTreeMap::new();
     let mut current = first.clone();
     for _ in 0..SystemKind::ALL.len() + 1 {
-        views.insert(current.clone(), row_labels(app).into_iter().collect());
+        views.insert(current.clone(), view_names(app));
         assert!(
             step_system(app),
             "the System selector on the {} page takes a step",
@@ -383,11 +404,11 @@ fn firmware_rows_are_reachable_with_no_game() {
 
     // Every firmware/BIOS path row the issue lists, keyed by the selector value that shows it.
     let required: [(&str, &str); 11] = [
-        ("Game Boy >", "Boot ROM"),
-        ("Game Boy Advance >", "GBA BIOS"),
-        ("NES >", "FDS BIOS"),
-        ("Pokemon Mini >", "BIOS"),
-        ("Super NES >", "Firmware"),
+        ("Game Boy >", "Console start-up file (Boot ROM)"),
+        ("Game Boy Advance >", "Console start-up file (GBA BIOS)"),
+        ("NES >", "Console start-up file (FDS BIOS)"),
+        ("Pokemon Mini >", "Console start-up file (BIOS)"),
+        ("Super NES >", "Console start-up file (Firmware)"),
         ("Nintendo DS >", "DS firmware"),
         ("Nintendo DS >", "DS ARM7 BIOS"),
         ("Nintendo DS >", "DS ARM9 BIOS"),
@@ -413,17 +434,17 @@ fn firmware_rows_are_reachable_with_no_game() {
 
     // Rows not applicable to the chosen system are hidden, not lumped on every system's view.
     assert!(
-        !views["Game Boy >"].contains("FDS BIOS"),
+        !views["Game Boy >"].contains("Console start-up file (FDS BIOS)"),
         "the Game Boy view must hide the FDS BIOS row: {:?}",
         views["Game Boy >"]
     );
     assert!(
-        !views["NES >"].contains("Boot ROM"),
+        !views["NES >"].contains("Console start-up file (Boot ROM)"),
         "the NES view must hide the GB boot ROM row: {:?}",
         views["NES >"]
     );
     assert!(
-        views["NES >"].contains("FDS BIOS"),
+        views["NES >"].contains("Console start-up file (FDS BIOS)"),
         "the NES view must show its own FDS BIOS row: {:?}",
         views["NES >"]
     );
@@ -537,6 +558,35 @@ fn drawer_pages_and_headings_are_plain_words() {
     );
 }
 
+#[test]
+fn expert_rows_sit_under_advanced_at_the_end_of_their_page() {
+    let scratch = Scratch::new("advanced-end");
+    let rom = scratch.write("tune.nes", &nes_rom());
+    let mut app = App::new(scratch.paths());
+    app.open(&rom).expect("the synthetic NES cart opens");
+
+    for level in [find_page("Audio").expect("Audio page"), system_page()] {
+        open_page(&mut app, level);
+        let mut headings = Vec::new();
+        let mut rows: Vec<(&str, String)> = Vec::new();
+        for entry in app.menu().entries() {
+            match entry {
+                Entry::Heading(heading) => headings.push(heading),
+                Entry::Item(item) => {
+                    rows.push((headings.last().copied().unwrap_or(""), item.row.label))
+                }
+                Entry::Gap => {}
+            }
+        }
+        assert_eq!(headings.last(), Some(&"Advanced"), "{headings:?}");
+        if level != system_page() {
+            let rate = rows.iter().position(|(_, label)| label == "Sample rate");
+            let first = rows.iter().position(|(heading, _)| *heading == "Advanced");
+            assert_eq!(first, rate.map(|at| at + 1), "{rows:?}");
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // Acceptance 4: rows that wait for a restart or reopen say so.
 // ---------------------------------------------------------------------------------------------
@@ -565,9 +615,9 @@ fn rows_that_wait_for_a_start_say_so() {
         find_page("Video").expect("the drawer has a Video page"),
     );
     assert!(
-        video["Vsync"].contains("(next start)"),
+        video["Smooth motion (no tearing)"].contains("(next start)"),
         "Vsync waits for the next start and must say so: {:?}",
-        video["Vsync"]
+        video["Smooth motion (no tearing)"]
     );
     assert!(
         video["Region"].contains("(on next open)"),

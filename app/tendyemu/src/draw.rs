@@ -40,9 +40,9 @@ pub const MENU_KEY_HINT: &str = "Press Esc for the menu";
 /// The idle window's second hint: a file dropped on the window opens (#273).
 pub const DROP_HINT: &str = "or drop a file on this window";
 /// The refusal screen's hint line: how to get back, open another file or reach the drawer (#273).
-pub const REFUSAL_HINT: &str = "Esc goes back  Enter opens a ROM  F11 opens the menu";
-/// The "Open ROM..." button's label (#273).
-pub const OPEN_ROM_LABEL: &str = "Open ROM...";
+pub const REFUSAL_HINT: &str = "Esc goes back  Enter opens a game  F11 opens the menu";
+/// The "Open game..." button's label (#273).
+pub const OPEN_ROM_LABEL: &str = "Open game...";
 /// The button's width and height in pixels (#273).
 pub const OPEN_BUTTON_W: f32 = 176.0;
 pub const OPEN_BUTTON_H: f32 = 40.0;
@@ -63,6 +63,17 @@ const HOTKEY_GAP: f32 = 22.0;
 /// How wide `text` is at `size`, in pixels.
 pub fn text_width(text: &str, size: f32) -> f32 {
     measure_text(text, None, size as u16, 1.0).width
+}
+
+/// The widest a row's value may be: half the row. `keep` is the label width of a file row, whose
+/// value is a file name: there the name is cut further so the label stays whole.
+fn value_room(dw: f32, hotkey_w: f32, keep: Option<f32>) -> f32 {
+    let half = (dw - menu::ITEM_X - hotkey_w) / 2.0;
+    let room = keep.map_or(half, |label_w| {
+        half.min(dw - menu::ITEM_X - 2.0 * menu::ROW_INSET - hotkey_w - label_w)
+    });
+    // Never below a few letters of the value.
+    room.max(40.0)
 }
 
 /// `text` cut to `max_w` with an ellipsis: the drawer never runs a value into the window edge.
@@ -141,9 +152,15 @@ pub fn idle_button(win_w: f32, win_h: f32) -> (f32, f32, f32, f32) {
     open_button_at(win_w, win_h, win_h / 2.0 - 24.0)
 }
 
+/// The refusal screen's text, in the player's words and wrapped. The painter and the button under
+/// it both measure this, so they agree.
+fn error_lines(message: &str) -> Vec<String> {
+    menu::wrap_desc(&crate::app::plain_words(message), ERROR_LINE_CHARS)
+}
+
 /// Where the refusal screen paints its "Open ROM..." button: under the message and the hint (#273).
 pub fn refusal_button(win_w: f32, win_h: f32, message: &str) -> (f32, f32, f32, f32) {
-    let lines = menu::wrap_desc(message, ERROR_LINE_CHARS).len() as f32;
+    let lines = error_lines(message).len() as f32;
     let top = ((win_h - lines * ERROR_LINE_H) / 2.0).max(8.0);
     open_button_at(win_w, win_h, top + lines * ERROR_LINE_H + 44.0)
 }
@@ -338,11 +355,12 @@ pub fn paint_unlock(text: &str, win_w: f32, win_h: f32) {
 /// The status bar: the left-hand words, then the notice in the right-hand slot.
 pub fn paint_bar(state: &BarState, win_w: f32, win_h: f32) {
     let top = win_h - status_bar::BAR_H;
+    let notice = state.notice.as_deref().map(crate::app::plain_words);
     draw_rectangle(0.0, top, win_w, status_bar::BAR_H, PANEL);
     draw_line(0.0, top, win_w, top, 1.0, DIM);
 
     let size = 13.0;
-    let notice_w = state.notice.as_ref().map_or(0.0, |notice| {
+    let notice_w = notice.as_ref().map_or(0.0, |notice| {
         text_width(notice, size) + status_bar::WORD_GAP
     });
     let words = status_bar::status_words(state);
@@ -357,7 +375,7 @@ pub fn paint_bar(state: &BarState, win_w: f32, win_h: f32) {
     if dropped > 0 {
         draw_text(format!("+{dropped}"), x, baseline, size, DIM);
     }
-    if let Some(notice) = &state.notice {
+    if let Some(notice) = &notice {
         let width = text_width(notice, size);
         let x = (win_w - width - status_bar::PAD).max(0.0);
         draw_text(
@@ -427,6 +445,7 @@ pub fn paint_notice(state: &BarState, win_w: f32, win_h: f32) {
     let Some((notice, error)) = notice_overlay(state) else {
         return;
     };
+    let notice = &crate::app::plain_words(notice);
     let text_w = text_width(notice, NOTICE_SIZE);
     let (x, y, w, h) = notice_chip(text_w, win_w, win_h);
     draw_rectangle(x, y, w, h, PANEL);
@@ -529,10 +548,17 @@ pub fn paint_drawer(title: &str, menu: &Menu, entries: &[Entry], layout: &Layout
                 let colour = if item.enabled { TEXT } else { DIM };
                 let hotkey = row_hotkey(&item.row);
                 let hotkey_w = hotkey.map_or(0.0, |key| text_width(key, layout.size) + HOTKEY_GAP);
+                // The value gets at most half the row, so a long one cannot push the label out.
+                let value_room = value_room(
+                    layout.dw,
+                    hotkey_w,
+                    matches!(item.row.kind, RowKind::Pick)
+                        .then(|| text_width(&item.row.label, layout.size)),
+                );
                 let value_w = if item.row.value.is_empty() {
                     0.0
                 } else {
-                    text_width(&item.row.value, layout.size) + menu::ROW_INSET
+                    text_width(&item.row.value, layout.size).min(value_room) + menu::ROW_INSET
                 };
                 let label_w = layout.dw - menu::ITEM_X - menu::ROW_INSET - value_w - hotkey_w;
                 let label = fit_with_ellipsis(&item.row.label, label_w.max(10.0), layout.size);
@@ -544,11 +570,7 @@ pub fn paint_drawer(title: &str, menu: &Menu, entries: &[Entry], layout: &Layout
                     DIM
                 };
                 if !item.row.value.is_empty() {
-                    let value = fit_with_ellipsis(
-                        &item.row.value,
-                        ((layout.dw - menu::ITEM_X - hotkey_w) / 2.0).max(10.0),
-                        layout.size,
-                    );
+                    let value = fit_with_ellipsis(&item.row.value, value_room, layout.size);
                     let x = value_limit - text_width(&value, layout.size);
                     draw_text(&value, x, baseline, layout.size, value_colour);
                 }
@@ -721,7 +743,7 @@ pub fn scroll_thumb(layout: &Layout, entries: usize, first: usize) -> Option<(f3
 /// The refusal screen: the whole message, wrapped, the hint line and the "Open ROM..." button.
 pub fn paint_error(message: &str, win_w: f32, win_h: f32) {
     draw_rectangle(0.0, 0.0, win_w, win_h, BG);
-    let lines = menu::wrap_desc(message, ERROR_LINE_CHARS);
+    let lines = error_lines(message);
     let size = 16.0;
     let line_h = ERROR_LINE_H;
     let top = (win_h - lines.len() as f32 * line_h) / 2.0;
@@ -1099,6 +1121,17 @@ mod tests {
         let (x, y, w, h) = thumb_rect(&layout, &layout.slots[0], (160, 144), 960.0, 720.0, true)
             .expect("the picture fits");
         assert_eq!((x, y, w, h), (308.0, 76.0, 80.0, 72.0));
+    }
+
+    /// UI1: a file row keeps its label whole, whatever the file is called; other rows halve.
+    #[test]
+    fn a_file_name_gives_way_to_its_label() {
+        let (dw, label_w) = (320.0, 147.0);
+        let room = value_room(dw, 0.0, Some(label_w));
+        let left = dw - menu::ITEM_X - menu::ROW_INSET - (room + menu::ROW_INSET);
+        assert!(left >= label_w, "{left} < {label_w}");
+        assert_eq!(value_room(dw, 0.0, None), (dw - menu::ITEM_X) / 2.0);
+        assert_eq!(value_room(dw, 0.0, Some(dw)), 40.0);
     }
 
     #[test]

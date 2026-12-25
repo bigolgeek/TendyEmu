@@ -531,7 +531,7 @@ pub fn rows(app: &App) -> Vec<Row> {
             if recording {
                 "Stop recording"
             } else {
-                "Record movie"
+                "Record button presses"
             },
             if recording {
                 format!("{} frames", recorded_frames())

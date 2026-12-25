@@ -154,10 +154,24 @@ fn a_sufami_mini_cartridge_asks_for_the_base_cartridge() {
     let why = app.open(&rom).expect_err("no base cartridge is selected");
     assert_eq!(
         why,
-        "refused: Sufami Turbo mini cartridge needs the base cartridge - set \"Firmware\" for this game in Main menu > System > Super NES"
+        "refused: Sufami Turbo mini cartridge needs the base cartridge - set \"Console start-up file\" for this game in Main menu > System > Super NES"
     );
     assert!(app.machine().is_none(), "nothing half-built runs");
     assert_eq!(app.bar().notice, Some(why), "the bar repeats the line");
+}
+
+#[test]
+fn a_mini_cartridge_with_another_start_up_file_names_the_row() {
+    let scratch = Scratch::new("sufami-wrong-word");
+    config::write_value(&scratch.paths(), "snes", "firmware", "cx4")
+        .expect("the config is writable");
+    let mut app = App::new(scratch.paths());
+    let rom = scratch.rom("mini.sfc", &sufami_mini("GAME A"));
+    let why = app.open(&rom).expect_err("cx4 is not the base cartridge");
+    assert_eq!(
+        why,
+        "refused: \"Console start-up file\" is set to \"cx4\"; a Sufami Turbo mini cartridge needs \"sufami_turbo_base\""
+    );
 }
 
 #[test]

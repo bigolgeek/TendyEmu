@@ -19,11 +19,11 @@ status word only.
 | feature | status | where / why not |
 |---|---|---|
 | Open a ROM named on the command line | yes | `cli: file` |
-| Open a ROM or an archive from the drawer's file dialog | yes | `drawer: Main menu > Open ROM...` |
+| Open a ROM or an archive from the drawer's file dialog | yes | `drawer: Main menu > Open game...` |
 | A 512-byte copier header is stripped, not run as code | yes | `tests: crates/tendy-snes/tests/cart.rs::copier_header_is_detected_by_size` |
 | LoROM, HiROM and ExHiROM images load | yes | `tests: crates/tendy-snes/tests/cart.rs::header_found_for_each_board` |
 | A PAL cartridge runs at NTSC timing with a one-line notice | yes | `tests: crates/tendy-snes/tests/cart.rs::pal_cartridge_loads_with_a_notice` |
-| Recent ROMs page: the last ten, a gone file is marked, clear the list | yes | `drawer: Main menu > Recent ROMs` |
+| Recent ROMs page: the last ten, a gone file is marked, clear the list | yes | `drawer: Main menu > Recent games` |
 | Quit from the drawer | yes | `drawer: Main menu > Quit` |
 | A refused coprocessor game shows the ERROR screen, naming the chip | yes | `screen: coprocessor` |
 | An OBC1 cartridge carries its chip and its 8 KiB of battery RAM | yes | `tests: crates/tendy-snes/tests/obc1.rs::obc1_loads_with_8k_ram` |
@@ -42,7 +42,7 @@ status word only.
 |---|---|---|
 | F11 opens the drawer | yes | `key: F11` |
 | Esc opens and closes the drawer | yes | `key: Escape` |
-| Main menu order: Open ROM, Recent ROMs, This game, Video, Audio, Input, System, Setup, Achievements, Keyboard shortcuts, Hardcore mode, Quit (a first run adds Keyboard and Gamepad Controls rows after Open ROM) | yes | `drawer: Main menu > * Open ROM..., Keyboard, Gamepad, Recent ROMs, This game, Video, Audio, Input, System, Setup, Achievements, Keyboard shortcuts, Hardcore mode, Quit` |
+| Main menu order: Open game, Recent games, This game, Video, Audio, Input, System, Setup, Achievements, Keyboard shortcuts, Hardcore mode, Quit (a first run adds Keyboard and Gamepad Controls rows after Open game) | yes | `drawer: Main menu > * Open game..., Keyboard, Gamepad, Recent games, This game, Video, Audio, Input, System, Setup, Achievements, Keyboard shortcuts, Hardcore mode, Quit` |
 | Every row explains itself in the footer | yes | `all-rows: desc` |
 | The footer's counter (`n of N`, selectable rows only) | gap | S: `menu.rs`/`draw.rs` draw no counter; old rule counted rows the cursor can land on — #90 |
 
@@ -66,7 +66,7 @@ status word only.
 |---|---|---|
 | Scale row, 1x to 6x | yes | `drawer: Video > Scale` |
 | Fullscreen row | yes | `drawer: Video > Fullscreen` |
-| Integer-scale row | yes | `drawer: Video > Integer scale` |
+| Integer-scale row | yes | `drawer: Video > Sharp pixels (whole sizes)` |
 | The picture is 256x224 at native size | yes | `tests: tests/display.rs::native_size_snes` |
 | The window follows the scale and the bar | yes | `tests: src/display.rs::the_window_is_the_picture_at_the_scale_plus_the_bar` |
 | Status bar on/off row | yes | `drawer: System > Status bar` |

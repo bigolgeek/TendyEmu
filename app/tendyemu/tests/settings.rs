@@ -232,7 +232,7 @@ fn every_page_has_one_owner_for_each_picture_row() {
         .iter()
         .flat_map(|group| group.rows.iter().map(|row| row.label.as_str()))
         .collect();
-    for label in ["Scale", "Fullscreen", "Integer scale"] {
+    for label in ["Scale", "Fullscreen", "Sharp pixels (whole sizes)"] {
         assert_eq!(
             labels.iter().filter(|row| **row == label).count(),
             1,
@@ -242,13 +242,85 @@ fn every_page_has_one_owner_for_each_picture_row() {
     for label in [
         "Scale (this game)",
         "Fullscreen (this game)",
-        "Integer scale (this game)",
+        "Sharp pixels (this game)",
     ] {
         assert_eq!(
             labels.iter().filter(|row| **row == label).count(),
             1,
             "{label} is labelled as the game's own"
         );
+    }
+}
+
+/// The rows were renamed into plain words; their keys and saved words were not. A file written
+/// before that loads to the same values.
+#[test]
+fn a_config_from_before_the_plain_words_loads_the_same_values() {
+    let scratch = Scratch::new("old-words");
+    let paths = scratch.paths();
+    let old = "\
+[app]
+frameskip = \"auto\"
+vsync = false
+crt_curvature = 25
+crt_bloom = 35
+
+[gb]
+integer_scale = false
+boot_choice = \"file\"
+boot_rom = \"my-boot.bin\"
+
+[gba]
+bios = \"my-gba.bin\"
+
+[nes]
+integer_scale = true
+crop_top = 4
+crop_bottom = 6
+crop_side = 2
+sync = \"video\"
+ntsc_filter = true
+history = true
+fds_bios = \"my-fds.bin\"
+
+[snes]
+firmware = \"dsp1\"
+
+[n64]
+dd_ipl = \"my-ipl.bin\"
+
+[pm]
+bios = \"my-pm.bin\"
+";
+    fs::write(paths.config_file(), old).expect("the scratch config is writable");
+    let loaded = config::load(&paths);
+    assert!(
+        loaded.notices.is_empty(),
+        "nothing in it is unknown or refused: {:?}",
+        loaded.notices
+    );
+    for (system, key, value) in [
+        (SystemKind::Gb, "frameskip", "auto"),
+        (SystemKind::Gb, "vsync", "false"),
+        (SystemKind::Gb, "crt_curvature", "25"),
+        (SystemKind::Gb, "crt_bloom", "35"),
+        (SystemKind::Gb, "integer_scale", "false"),
+        (SystemKind::Gb, "boot_choice", "file"),
+        (SystemKind::Gb, "boot_rom", "my-boot.bin"),
+        (SystemKind::Gba, "bios", "my-gba.bin"),
+        (SystemKind::Nes, "integer_scale", "true"),
+        (SystemKind::Nes, "crop_top", "4"),
+        (SystemKind::Nes, "crop_bottom", "6"),
+        (SystemKind::Nes, "crop_side", "2"),
+        (SystemKind::Nes, "sync", "video"),
+        (SystemKind::Nes, "ntsc_filter", "true"),
+        (SystemKind::Nes, "history", "true"),
+        (SystemKind::Nes, "fds_bios", "my-fds.bin"),
+        (SystemKind::Snes, "firmware", "dsp1"),
+        (SystemKind::N64, "dd_ipl", "my-ipl.bin"),
+        (SystemKind::PokemonMini, "bios", "my-pm.bin"),
+    ] {
+        assert_eq!(loaded.config.value(system, key), Some(value), "{key}");
     }
 }
 

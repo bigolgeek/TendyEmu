@@ -231,6 +231,25 @@ pub const HOTKEYS: &[Hotkey] = &[
     },
 ];
 
+/// What the player reads for a message the code builds: without the internal `refused: ` tag and
+/// starting with a capital. A first word that is a file name keeps its spelling. Applied where a
+/// message is painted, so logs and callers keep the tag.
+pub fn plain_words(text: &str) -> String {
+    let text = text.replace("refused: ", "").replace(
+        "not a recognised ROM (",
+        "TendyEmu does not recognise this file as a game (",
+    );
+    let first = text.split_whitespace().next().unwrap_or_default();
+    if first.contains(['.', '/', '\\']) {
+        return text;
+    }
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(initial) => initial.to_uppercase().chain(chars).collect(),
+        None => text,
+    }
+}
+
 /// A line in the status bar's right-hand slot.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Notice {
@@ -1343,7 +1362,14 @@ impl App {
             return false;
         }
         if self.history.is_none() {
-            self.show_notice("Session history is off; turn it on in the settings", true);
+            let why = match self.system {
+                Some(SystemKind::Nes) => {
+                    "Replay history is off; turn it on in Main menu > System > NES"
+                }
+                Some(_) => "Not available for this console",
+                None => "Open a game first",
+            };
+            self.show_notice(why, true);
             return false;
         }
         if self.scrub.is_some() {
@@ -1352,7 +1378,7 @@ impl App {
         self.set_paused(true);
         self.scrub = self.history_position();
         self.show_notice(
-            "scrub: PageUp/PageDown a frame, Home/End a second, Enter to resume",
+            "Replay: PageUp/PageDown a frame, Home/End a second, Enter to resume",
             false,
         );
         true
@@ -1374,7 +1400,7 @@ impl App {
         match history.seek(&mut nes.nes, frame) {
             Ok(()) => {
                 self.scrub = Some(frame);
-                self.show_notice(format!("scrub: frame {frame} of {end}"), false);
+                self.show_notice(format!("Replay: frame {frame} of {end}"), false);
                 true
             }
             Err(why) => {
@@ -1419,7 +1445,7 @@ impl App {
         let sought = self.history_seek(end);
         self.scrub = None;
         self.set_paused(false);
-        self.show_notice("scrub closed", false);
+        self.show_notice("Replay closed", false);
         sought
     }
 
@@ -2776,7 +2802,7 @@ impl App {
         if !self.logs.running(log) && log == crate::nes_log::Log::Profile && self.history.is_some()
         {
             self.show_notice(
-                "session history is on; turn it off to run the cycle profiler",
+                "replay history is on; turn it off to run the cycle profiler",
                 true,
             );
             return;

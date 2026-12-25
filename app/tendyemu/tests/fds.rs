@@ -325,7 +325,7 @@ fn the_fds_bios_row_is_on_the_nes_menu_only() {
         .map(|row| row.label.clone())
         .collect();
     assert!(
-        labels.iter().any(|label| label == "FDS BIOS"),
+        labels.iter().any(|label| label == "Console start-up file"),
         "the NES menu holds the row: {labels:?}"
     );
 
@@ -334,10 +334,10 @@ fn the_fds_bios_row_is_on_the_nes_menu_only() {
     let labels: Vec<String> = Rows::collect(&app)
         .of(Module::Settings)
         .iter()
-        .map(|row| row.label.clone())
+        .map(|row| row.desc.to_string())
         .collect();
     assert!(
-        !labels.iter().any(|label| label == "FDS BIOS"),
+        !labels.iter().any(|desc| desc.starts_with("FDS BIOS")),
         "another system's menu does not: {labels:?}"
     );
 }

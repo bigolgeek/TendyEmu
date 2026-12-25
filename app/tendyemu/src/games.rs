@@ -279,9 +279,9 @@ pub fn rows(app: &App) -> Vec<Row> {
         let label = match *key {
             "scale" => "Scale (this game)",
             "fullscreen" => "Fullscreen (this game)",
-            "firmware" => "Firmware (this game)",
+            "firmware" => "Start-up file (this game)",
             "board" => "Board (this game)",
-            _ => "Integer scale (this game)",
+            _ => "Sharp pixels (this game)",
         };
         let (kind, value) = match *key {
             "scale" | "firmware" | "board" => (RowKind::Choice, stored.map(str::to_string)),
@@ -291,7 +291,7 @@ pub fn rows(app: &App) -> Vec<Row> {
             label: label.to_string(),
             value: value.unwrap_or_else(|| "(inherit)".to_string()),
             kind,
-            desc: "An override of the Display page's value; (inherit) follows it",
+            desc: "An override of the Video page's value; (inherit) follows it",
             hotkey: "",
             systems: crate::menu::Systems::ALL,
             requires: None,

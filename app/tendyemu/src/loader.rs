@@ -120,25 +120,26 @@ pub struct Built {
 }
 
 /// The one line every FDS BIOS refusal ends with: the setting to fix and where it lives.
-const FDS_BIOS_SETTING: &str = "set \"FDS BIOS\" in Main menu > System > NES";
+const FDS_BIOS_SETTING: &str = "set \"Console start-up file\" in Main menu > System > NES";
 
 /// The one line every boot ROM refusal ends with.
-const BOOT_ROM_SETTING: &str = "set \"Boot ROM\" in Main menu > System > Game Boy";
+const BOOT_ROM_SETTING: &str = "set \"Console start-up file\" in Main menu > System > Game Boy";
 /// The one line every GBA BIOS refusal ends with: the row that names the file.
-const GBA_BIOS_SETTING: &str = "set \"GBA BIOS\" in Main menu > System > Game Boy Advance";
+const GBA_BIOS_SETTING: &str =
+    "set \"Console start-up file\" in Main menu > System > Game Boy Advance";
 /// The one line every PlayChoice-10 board refusal ends with: the row that states the board (#59).
 const PC10_BOARD_SETTING: &str = "set \"Arcade board\" in Main menu > System > NES";
 
 /// Opening the Sufami Turbo base cartridge as a game: it is the firmware its mini cartridges run
 /// under (`01-addons.md` §1.2, §1.7), so the line names the setting that takes it (#197).
 const SUFAMI_BASE_IS_FIRMWARE: &str = "refused: the Sufami Turbo base cartridge is firmware, not a game - \
-     set it as \"Firmware\" for a mini cartridge in Main menu > System > Super NES";
+     set it as \"Console start-up file\" for a mini cartridge in Main menu > System > Super NES";
 
 /// The one line every unknown-CRC Game & Watch refusal ends with: the row that names the model.
 const GNW_MODEL_SETTING: &str = "set \"Model\" in Main menu > System > Game & Watch";
 
 /// The one line every Pokémon Mini BIOS refusal ends with: the row that names the file.
-const PM_BIOS_SETTING: &str = "set \"BIOS\" in Main menu > System > Pokemon Mini";
+const PM_BIOS_SETTING: &str = "set \"Console start-up file\" in Main menu > System > Pokemon Mini";
 /// Where the DSi's own files are named (`05-ds.md` §4.2, §9.3): the `[ds] bios7i`, `bios9i` and
 /// `nand` settings, or the drop-in names under `<root>/ds/`.
 const DSI_FILES_SETTING: &str =
@@ -158,7 +159,7 @@ const DS_KEY1_SETTING: &str =
 
 /// The whole line a 64DD disk open without its IPL ROM ends with (`01-addons.md` §4.2), which is
 /// why it carries its own `refused:` rather than a setting suffix.
-const DD_IPL_SETTING: &str = "refused: 64DD disk needs the IPL ROM - set \"Firmware\" for this game in Main menu > System > Nintendo 64";
+const DD_IPL_SETTING: &str = "refused: 64DD disk needs the IPL ROM - set \"Console start-up file\" for this game in Main menu > System > Nintendo 64";
 
 /// The model a Game & Watch dump runs as (`03-game-and-watch.md` §3.1, §3.2, §7).
 ///
@@ -787,7 +788,7 @@ fn firmware_word(rom: &[u8], paths: Option<&crate::paths::Paths>) -> String {
 }
 
 /// The base cartridge a Sufami Turbo mini cartridge runs under (`01-addons.md` §1.2, §1.5): the
-/// `sufami_turbo_base` word in the Firmware setting, read from `<root>/snes/firmware/`.
+/// `sufami_turbo_base` word in the `firmware` setting, read from `<root>/snes/firmware/`.
 ///
 /// Without the word the game gets §1.2's line; with another variant's word, or a file that is not
 /// the base cartridge, it gets a line naming both — never a headerless run.
@@ -798,7 +799,7 @@ fn sufami_base(rom: &[u8], paths: Option<&crate::paths::Paths>) -> Result<Vec<u8
     }
     if word != crate::firmware::SUFAMI_BASE {
         return Err(refused(format!(
-            "the Firmware setting is \"{word}\"; a Sufami Turbo mini cartridge needs \"{}\"",
+            "\"Console start-up file\" is set to \"{word}\"; a Sufami Turbo mini cartridge needs \"{}\"",
             crate::firmware::SUFAMI_BASE
         )));
     }

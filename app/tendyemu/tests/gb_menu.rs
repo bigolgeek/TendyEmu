@@ -104,10 +104,10 @@ fn top_level_is_the_gb_apps_rows() {
     assert_eq!(
         labels,
         [
-            "Open ROM...",
+            "Open game...",
             "Keyboard",
             "Gamepad",
-            "Recent ROMs",
+            "Recent games",
             "This game",
             "Video",
             "Audio",
@@ -231,7 +231,7 @@ fn an_advance_run_offers_the_gba_bios_row_and_an_old_key_still_loads() {
         .collect();
     let row = rows
         .iter()
-        .find(|(label, _)| label == "GBA BIOS")
+        .find(|(label, _)| label == "Console start-up file")
         .unwrap_or_else(|| panic!("the GBA BIOS row is back, got {rows:?}"));
     assert_eq!(row.1, "gba.bin", "the row shows the file the key names");
     assert!(

@@ -106,13 +106,14 @@ ffd6_00 = ok
 ffd6_01 = ok
 ffd6_02 = ok
 # moved on purpose: ffd6_03..09, long dash to "-" (the built-in font has no long dash)
-ffd6_03 = refused: DSP-n, firmware file not set ($FFD6 = $03) - set "Firmware" for this game in Main menu > System > Super NES
-ffd6_04 = refused: DSP-n, firmware file not set ($FFD6 = $04) - set "Firmware" for this game in Main menu > System > Super NES
-ffd6_05 = refused: DSP-n, firmware file not set ($FFD6 = $05) - set "Firmware" for this game in Main menu > System > Super NES
-ffd6_06 = refused: DSP-n, firmware file not set ($FFD6 = $06) - set "Firmware" for this game in Main menu > System > Super NES
-ffd6_07 = refused: DSP-n, firmware file not set ($FFD6 = $07) - set "Firmware" for this game in Main menu > System > Super NES
-ffd6_08 = refused: DSP-n, firmware file not set ($FFD6 = $08) - set "Firmware" for this game in Main menu > System > Super NES
-ffd6_09 = refused: DSP-n, firmware file not set ($FFD6 = $09) - set "Firmware" for this game in Main menu > System > Super NES
+# moved on purpose: ffd6_03..09, the row "Firmware" is now named "Console start-up file" (UI1 words)
+ffd6_03 = refused: DSP-n, firmware file not set ($FFD6 = $03) - set "Console start-up file" for this game in Main menu > System > Super NES
+ffd6_04 = refused: DSP-n, firmware file not set ($FFD6 = $04) - set "Console start-up file" for this game in Main menu > System > Super NES
+ffd6_05 = refused: DSP-n, firmware file not set ($FFD6 = $05) - set "Console start-up file" for this game in Main menu > System > Super NES
+ffd6_06 = refused: DSP-n, firmware file not set ($FFD6 = $06) - set "Console start-up file" for this game in Main menu > System > Super NES
+ffd6_07 = refused: DSP-n, firmware file not set ($FFD6 = $07) - set "Console start-up file" for this game in Main menu > System > Super NES
+ffd6_08 = refused: DSP-n, firmware file not set ($FFD6 = $08) - set "Console start-up file" for this game in Main menu > System > Super NES
+ffd6_09 = refused: DSP-n, firmware file not set ($FFD6 = $09) - set "Console start-up file" for this game in Main menu > System > Super NES
 ffd6_0a = refused: unknown, not in v1 ($FFD6 = $0A)
 ffd6_0b = refused: unknown, not in v1 ($FFD6 = $0B)
 ffd6_0c = refused: unknown, not in v1 ($FFD6 = $0C)

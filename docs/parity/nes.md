@@ -17,13 +17,13 @@ full, including the settings that only appeared in its config file.
 
 | Feature | TendyEmu | Note |
 |---|---|---|
-| Open a ROM from the file dialog | yes | `Main menu > Open ROM...` |
-| Recent ROMs, newest first | yes | `Main menu > Recent ROMs`; the old digit keys are not bound |
+| Open a ROM from the file dialog | yes | `Main menu > Open game...` |
+| Recent ROMs, newest first | yes | `Main menu > Recent games`; the old digit keys are not bound |
 | Drawer menu, mouse and keyboard | yes | `Esc`, `F11`; the old F11 binding is back |
 | Quit | yes | `Main menu > Quit`; the old Esc quit key opens the drawer now |
-| Archives: a .zip or .7z runs its first ROM | yes | `Main menu > Open ROM...`; the detector extracts the entry and the archive stays in recents |
-| UNIF board images | yes | `Main menu > Open ROM...`; the loader asks the UNIF reader first, so the MAPR board that names a mapper this core builds runs (`test:crates/tendy-nes/tests/it/machine.rs::a_unif_image_opens_and_runs_its_named_board`) — #102 |
-| A ROM path on the command line | yes | `Main menu > Open ROM...`; the first argument takes the same open path |
+| Archives: a .zip or .7z runs its first ROM | yes | `Main menu > Open game...`; the detector extracts the entry and the archive stays in recents |
+| UNIF board images | yes | `Main menu > Open game...`; the loader asks the UNIF reader first, so the MAPR board that names a mapper this core builds runs (`test:crates/tendy-nes/tests/it/machine.rs::a_unif_image_opens_and_runs_its_named_board`) — #102 |
+| A ROM path on the command line | yes | `Main menu > Open game...`; the first argument takes the same open path |
 | A refused ROM keeps the running game and shows the core's reason | yes | `Esc` dismisses the refusal screen |
 
 ## This game page
@@ -46,8 +46,8 @@ full, including the settings that only appeared in its config file.
 | Scale | yes | `Video > Scale` |
 | Fullscreen | yes | `Video > Fullscreen` |
 | Aspect: square pixels or 4:3 | yes | `Video > Aspect` |
-| Integer scale | yes | `Video > Integer scale` |
-| Crop top, bottom and side | yes | `Video > Crop top`, `Video > Crop bottom`, `Video > Crop sides`; the window follows the smaller picture and a hidden row still runs (`test:crates/tendy-nes/tests/it/machine.rs::cropping_the_overscan_hides_pixels_and_changes_no_emulated_state`) — #104 |
+| Integer scale | yes | `Video > Sharp pixels (whole sizes)` |
+| Crop top, bottom and side | yes | `Video > Hide top edge`, `Video > Hide bottom edge`, `Video > Hide side edges`; the window follows the smaller picture and a hidden row still runs (`test:crates/tendy-nes/tests/it/machine.rs::cropping_the_overscan_hides_pixels_and_changes_no_emulated_state`) — #104 |
 | Palette: built-in, generated NTSC, or a .pal file | yes | `Video > Palette`; a step swaps the built-in and generated tables and Activate opens a .pal file — #105 |
 | NTSC composite filter | gap | no filter row — #50 |
 | Sprite limit switch, display only | yes | `Video > Sprite limit`; the row draws the sprites past the eighth and moves no emulated state (`test:crates/tendy-nes/tests/it/ppu_sprites.rs::switching_the_sprite_limit_off_drops_the_kept_sprites_and_their_draw`) — #105 |
@@ -136,9 +136,9 @@ full, including the settings that only appeared in its config file.
 
 | Feature | TendyEmu | Note |
 |---|---|---|
-| Battery save in the game's folder | yes | `Main menu > Open ROM...`; written while playing and on quit, adopted from beside the ROM |
+| Battery save in the game's folder | yes | `Main menu > Open game...`; written while playing and on quit, adopted from beside the ROM |
 | AVI recording with sound | yes | `This game > Start AVI recording` |
-| FDS games: BIOS choice and loading | yes | `System > FDS BIOS`; a .fds, a .qd, or a zip holding one opens on side A, and a disk with no BIOS refuses in one line that names the row. A disksys.rom beside the image is used when the row is empty |
+| FDS games: BIOS choice and loading | yes | `System > Console start-up file`; a .fds, a .qd, or a zip holding one opens on side A, and a disk with no BIOS refuses in one line that names the row. A disksys.rom beside the image is used when the row is empty |
 | FDS side swap | yes | `test:tests/fds.rs::the_side_row_names_the_side_in_the_drive_and_swaps_it`; the Disk row on the This game page names the side in the drive and the F9 key swaps it |
 | IPS and BPS soft patches | yes | `patch:ips`, `test:crates/tendy-detect/tests/patch.rs::bps_applies` |
 | NSF playback | yes | `file:nsf`; bare or inside an archive |

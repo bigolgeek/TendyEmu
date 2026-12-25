@@ -126,6 +126,7 @@ answer or a refusal out. It is the most-tested piece of the app.
 4. **Conflict.** If the signature says one system and the extension another, the **signature wins**
    and the status bar says so once ("file named .smc is a Game Boy ROM — opened as Game Boy").
 5. **Nothing matched** → refusal screen: `refused: not a recognised ROM (<file>)`. Never guessed.
+   The screen drops the `refused: ` tag and shows "TendyEmu does not recognise this file as a game (<file>)".
 
 The Game Boy model (DMG / CGB / SGB) inside the GB core is chosen as today: header flags plus the
 user's console setting. GB-on-GBA (running a GB cartridge on the GBA's GB hardware) is not a mode.
@@ -161,7 +162,7 @@ tendyemu/
   Key and pad bindings are stored **per system**.
 - **Save states** carry a system tag so a state from one core is refused by another with a plain
   message, not a crash.
-- **Switching systems** in one session: "Open ROM" for a different system saves the running game's
+- **Switching systems** in one session: "Open game" for a different system saves the running game's
   battery RAM, drops that core and builds the new one.
 
 `docs/DESIGN.md` turns this into exact type and function declarations, the per-issue file split,

@@ -195,9 +195,9 @@ fn gamecube_opens_from_the_menu() {
     );
     assert_eq!(rows[4].value, "4 ports · analog L/R · rumble");
 
-    // The Boot menu row S9 added is on the Emulation page while a disc runs, and off by default.
+    // The Boot menu row S9 added is on the System page while a disc runs, and off by default.
     let boot = menu::Rows::collect(&app)
-        .of(Module::Settings)
+        .of(Module::Advanced)
         .iter()
         .find(|row| row.label == "Boot menu")
         .expect("the drawer offers the GameCube's Boot menu row")

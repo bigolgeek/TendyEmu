@@ -71,7 +71,7 @@ impl Level {
     pub fn title(self) -> &'static str {
         match self {
             Level::Top => "Main menu",
-            Level::RecentRoms => "Recent ROMs",
+            Level::RecentRoms => "Recent games",
             Level::ThisGame => "This game",
             Level::Video => "Video",
             Level::Audio => "Audio",
@@ -358,10 +358,11 @@ impl Module {
         Module::Keys,
         Module::Gamepad,
         Module::Settings,
-        Module::Advanced,
         Module::Timing,
         Module::RunAhead,
         Module::NesTools,
+        // Last on the System page: ordinary choices come first.
+        Module::Advanced,
         Module::Paths,
         Module::Config,
         Module::FirstRun,
@@ -520,8 +521,8 @@ fn own_rows(app: &App, level: Level) -> Vec<Row> {
     match level {
         Level::Top => {
             let mut rows = vec![Row::action(
-                "Open ROM...",
-                "Open a ROM or an archive",
+                "Open game...",
+                "Open a game file or an archive",
                 "Enter",
                 Request::OpenRom,
             )];
@@ -551,8 +552,8 @@ fn own_rows(app: &App, level: Level) -> Vec<Row> {
             );
             let recent = app.recents().len();
             rows.push(Row::action(
-                "Recent ROMs",
-                "The last ten ROMs opened",
+                "Recent games",
+                "The last ten games opened",
                 "Enter",
                 Request::Enter(Level::RecentRoms),
             ));
@@ -560,9 +561,17 @@ fn own_rows(app: &App, level: Level) -> Vec<Row> {
             // #98: the Link rows live on the This game page, offered only while a Game Boy session
             // runs — the one core whose `link` module has a cable.
             let section_row = |section: Section| {
+                let help = match section {
+                    Section::ThisGame => "Settings and tools for the game that is open",
+                    Section::Video => "Picture size, sharpness and old-TV effects",
+                    Section::Audio => "Volume, mute and sound options",
+                    Section::Input => "Keys and gamepad buttons",
+                    Section::System => "Console options, speed and rewind",
+                    Section::Setup => "Folders, the settings file and logs",
+                };
                 let mut row = Row::action(
                     section.name(),
-                    "Settings for this game and the app",
+                    help,
                     "Enter",
                     Request::Enter(section.level()),
                 );
@@ -591,26 +600,21 @@ fn own_rows(app: &App, level: Level) -> Vec<Row> {
             rows.last_mut().expect("just pushed").value = ">".to_string();
             let mut hardcore = Row::action(
                 "Hardcore mode",
-                "Block cheats, rewind, slow motion, frame advance, state loading and the debugger",
+                "For achievements: no cheats, rewind, slow motion or loading saves",
                 "",
                 Request::Hardcore,
             );
             hardcore.value = if app.hardcore() { "On" } else { "Off" }.to_string();
             rows.push(hardcore);
-            rows.push(Row::action(
-                "Quit",
-                "Write the battery and close",
-                "",
-                Request::Quit,
-            ));
+            rows.push(Row::action("Quit", "Save and quit", "", Request::Quit));
             rows
         }
         Level::RecentRoms => {
             let mut rows = Vec::new();
             for (index, recent) in app.recents().iter().enumerate() {
                 let mut row = Row::action(
-                    "Recent ROM",
-                    "Reopen this ROM",
+                    "Recent game",
+                    "Reopen this game",
                     "Enter",
                     Request::OpenRecent(index),
                 );
@@ -623,7 +627,7 @@ fn own_rows(app: &App, level: Level) -> Vec<Row> {
             if !rows.is_empty() {
                 rows.push(Row::action(
                     "Clear list",
-                    "Forget every remembered ROM",
+                    "Forget every remembered game",
                     "",
                     Request::ClearRecents,
                 ));
@@ -1176,6 +1180,14 @@ impl Menu {
             }
             out.push(Entry::Heading(group.module.heading()));
             for (index, row) in group.rows.iter().enumerate() {
+                // Everything the Audio page lists after Sample rate is for experts.
+                if group.module == Module::Audio
+                    && index > 0
+                    && group.rows[index - 1].label == "Sample rate"
+                {
+                    out.push(Entry::Gap);
+                    out.push(Entry::Heading(Module::Advanced.heading()));
+                }
                 out.push(Entry::Item(Item {
                     row: row.clone(),
                     act: ItemAct::Module(Ref {
@@ -1190,9 +1202,9 @@ impl Menu {
         if !out.iter().any(|entry| matches!(entry, Entry::Item(_))) {
             out.push(Entry::Item(Item {
                 row: Row::info(
-                    "No settings here yet",
+                    "Nothing to change for this system",
                     "",
-                    "This section is filled in by a later update",
+                    "This page has no options for this console",
                 ),
                 act: ItemAct::Own(Request::Enter(Level::Top)),
                 enabled: false,
@@ -1272,7 +1284,7 @@ fn recent_entries(menu: &Menu) -> Vec<Entry> {
         row.desc = if recent.gone {
             "The file is gone"
         } else {
-            "Reopen this ROM"
+            "Reopen this game"
         };
         out.push(Entry::Item(Item {
             row,
@@ -1286,7 +1298,7 @@ fn recent_entries(menu: &Menu) -> Vec<Entry> {
         out.push(Entry::Item(Item {
             row: Row::action(
                 "Clear list",
-                "Forget every remembered ROM",
+                "Forget every remembered game",
                 "",
                 Request::ClearRecents,
             ),
@@ -1296,9 +1308,9 @@ fn recent_entries(menu: &Menu) -> Vec<Entry> {
     } else {
         out.push(Entry::Item(Item {
             row: Row::info(
-                "No recent ROMs yet",
+                "No recent games yet",
                 "",
-                "Open a ROM and it is remembered here",
+                "Open a game and it is remembered here",
             ),
             act: ItemAct::Own(Request::Enter(Level::Top)),
             enabled: false,
@@ -1812,7 +1824,7 @@ mod tests {
         menu.open();
         assert!(menu.is_open());
         let item = menu.item().expect("the cursor starts on a row");
-        assert_eq!(item.row.label, "Open ROM...");
+        assert_eq!(item.row.label, "Open game...");
         assert!(!esc(&mut menu));
         assert!(!menu.is_open());
     }
