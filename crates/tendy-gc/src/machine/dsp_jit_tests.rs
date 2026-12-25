@@ -275,8 +275,8 @@ impl Rng {
 /// Put `words` at 0x10 of a `HALT`-filled instruction RAM and give every register a value.
 fn arrange(system: &mut GameCube, words: &[u16], mut rng: Rng) {
     let dsp = &mut system.dsp;
-    for word in dsp.iram.chunks_exact_mut(2) {
-        word.copy_from_slice(&HALT.to_be_bytes());
+    for word in dsp.iram.as_chunks_mut::<2>().0 {
+        *word = HALT.to_be_bytes();
     }
     for (at, word) in words.iter().enumerate() {
         dsp.iram[0x20 + at * 2..0x22 + at * 2].copy_from_slice(&word.to_be_bytes());
@@ -285,8 +285,10 @@ fn arrange(system: &mut GameCube, words: &[u16], mut rng: Rng) {
         *byte = rng.next() as u8;
     }
 
-    let mut registers = Registers::default();
-    registers.pc = 0x10;
+    let mut registers = Registers {
+        pc: 0x10,
+        ..Default::default()
+    };
     for i in 0..4 {
         registers.ar[i] = rng.address();
         registers.ix[i] = rng.next() as u16;
