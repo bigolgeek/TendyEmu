@@ -202,8 +202,8 @@ Each change carries a `TendyEmu spike edit:` comment at the site.
     FPSCR[RN] (PowerPC Programming Environments Manual, FPSCR[RN] bits 30-31: 00 nearest even,
     01 toward zero, 10 toward +infinity, 11 toward -infinity) instead of the host's ties-away
     `f64::round`; fctiwz stays toward zero and the NaN/saturation results are unchanged
-    (`to_word`). The interpreter change is on the default path, the recompiler lowering behind
-    the off-by-default `gc-jit` feature (#271).
+    (`to_word`). The interpreter change is in every build, the recompiler lowering behind the
+    `gc-jit` feature, off in the crate alone and on in the app's x86-64 builds (#271).
 25. `crates/gecko/src/hollywood/starlet/arm/jit.rs` and `flipper/dsp/jit/frontend.rs`
     (`begin_block`, `entry_writes_location`), `gekko/jit/frontend.rs` and
     `flipper/gx/jit/frontend.rs` (`entry_writes_location`) — a JIT block entered by a chain
@@ -212,7 +212,7 @@ Each change carries a `TendyEmu spike edit:` comment at the site.
     bits including T), and each front end reports whether its entry IR writes the location:
     Gekko and GX do, so they always did; ARM and DSP do after the store. A front end that
     does not report it is not chained. Each change carries a `TendyEmu spike edit:` comment;
-    behind the off-by-default `gc-jit` feature (#259).
+    behind the `gc-jit` feature, off in the crate alone and on in the app's x86-64 builds (#259).
 26. `crates/gecko/src/hollywood/starlet/arm/jit/arm.rs` (`load`), `crates/gecko/src/hollywood/starlet/arm/jit.rs`
     (`StarletJit::new`, `#[cfg(test)] mod tests`) and `crates/gecko/src/gekko/jit/engine.rs`
     (`Instance::fastmem`) — the ARM front end now emits the unsigned `LDR`/`LDRH` aligned load
@@ -222,7 +222,8 @@ Each change carries a `TendyEmu spike edit:` comment at the site.
     Gekko's fastmem description carries `DirtyTracking` pointing at `Mmio`'s global write
     generation and per-4 KiB page generations (MEM1, plus MEM2 on Wii), so fast stores bump the
     same counters as the slow write callback; ARM passes `dirty: None`. Each production edit
-    carries a `TendyEmu spike edit:` marker; behind the off-by-default `gc-jit` feature (#259).
+    carries a `TendyEmu spike edit:` marker; behind the `gc-jit` feature, off in the crate alone
+    and on in the app's x86-64 builds (#259).
 27. `crates/gecko/src/mmio/instruction_cache.rs` (`InstructionCache`, `line_index`, `peek`,
     `#[cfg(test)] mod tests`), `crates/gecko/src/mmio.rs` (`Mmio::new`, `queue_icbi_for_range`,
     `try_fetch_instruction`), `crates/gecko/src/mmio/bus.rs` (`dcbz_line`, `icbi_line`),

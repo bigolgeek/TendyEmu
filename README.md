@@ -225,11 +225,11 @@ The **Setup** page's **Folders** rows show these paths.
   images; multi-disc titles swap discs from the **Swap disc** row under **GameCube** on the **This game** page.
   In the window it needs a graphics card with Vulkan, DirectX 12 or Metal.
 - GameCube CPU: `[gc] cpu`, or the **CPU** row under **Advanced** on the **System** page, picks how
-  the processor is emulated. `auto` (the default) uses the recompiler when the build has it and the
-  computer is x86-64, and the interpreter otherwise. Release builds do not include the recompiler
-  yet, so they run the interpreter, below full speed; asking for `jit` there says so and boots on
-  the interpreter. A recompiler bug can still crash the whole app: set `cpu = "interpreter"` to get
-  past one. The choice applies to every disc, from the next time one is opened.
+  the processor is emulated. `auto` (the default) uses the recompiler, which x86-64 builds include
+  (the Windows and Linux releases are both x86-64), and the interpreter everywhere else; asking for
+  `jit` where there is none says so and boots on the interpreter. The interpreter runs below full
+  speed. A recompiler bug can close the whole app: set `cpu = "interpreter"` to get past one. The
+  choice applies to every disc, from the next time one is opened.
 - 64DD: writes go to a copy of the disk in the saves folder (your image is never touched), and
   rewind is not offered while a disk is in the drive.
 - Nintendo DS: no wireless link. The lid is emulated as the hinge switch the ARM7 reads plus the
