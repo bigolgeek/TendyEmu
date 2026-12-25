@@ -12,4 +12,4 @@ pub mod memcard;
 #[cfg(test)]
 mod synth;
 
-pub use machine::{Cpu, GcMachine, PICTURE_HEIGHT, PICTURE_WIDTH};
+pub use machine::{Cpu, GcMachine, PICTURE_HEIGHT, PICTURE_WIDTH, leave_gl_to_the_window};

@@ -68,6 +68,9 @@ fn main() {
 }
 
 async fn run(command: Command) {
+    // The window is drawn with OpenGL: a GameCube disc must not start OpenGL on this thread too,
+    // or nothing is drawn from then on. Before anything that can open a disc.
+    tendy_gc::leave_gl_to_the_window();
     let mut app = App::with_default_paths();
     file_pick::set_interactive(true);
     if let Err(why) = command.apply(&mut app) {
@@ -603,6 +606,17 @@ mod tests {
     use super::{aim_pixel, dropped_paths};
     use macroquad::prelude::DroppedFile;
     use std::path::PathBuf;
+
+    /// The window cannot be driven in a test, so this checks that the call is made: without it a
+    /// GameCube disc takes the window's GL context away and the window stops drawing.
+    #[test]
+    fn the_window_keeps_gl_to_itself() {
+        assert!(
+            include_str!("main.rs")
+                .lines()
+                .any(|line| line.trim() == "tendy_gc::leave_gl_to_the_window();")
+        );
+    }
 
     /// A drop hands over the files' paths in order, and skips an entry with no path (#273).
     #[test]

@@ -669,8 +669,11 @@ pub fn leave_gl_to_the_window() {
 
 /// The wgpu backends a machine may start.
 fn backends(window_owns_gl: bool) -> wgpu::Backends {
-    let _ = window_owns_gl;
-    wgpu::Backends::all()
+    if window_owns_gl {
+        wgpu::Backends::all() - wgpu::Backends::GL
+    } else {
+        wgpu::Backends::all()
+    }
 }
 
 /// Creates a headless wgpu device: an adapter with no surface, as the core's own screenshotter
