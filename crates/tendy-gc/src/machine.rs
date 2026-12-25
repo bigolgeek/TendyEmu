@@ -1032,6 +1032,10 @@ mod gl_context_tests;
 #[cfg(all(test, feature = "gc-jit", target_arch = "x86_64"))]
 mod gc_fuzz;
 
+/// The DSP recompiler against the DSP interpreter.
+#[cfg(all(test, feature = "gc-jit", target_arch = "x86_64"))]
+mod dsp_jit_tests;
+
 /// `synthetic_mix_bench` (#259), the multi-kernel CPU bench.
 #[cfg(test)]
 mod bench;
