@@ -205,7 +205,10 @@ The boundary is `crates/tendy-gc`: a `GcMachine` that owns the vendored core and
 
 - Gekko, interpreted and JIT, from the vendored core.
 - Flipper GX and TEV through the core's wgpu backend, rendered **offscreen at 1×** and read back as
-  RGBA into `Machine::frame` (the bridge that keeps the app on macroquad for now).
+  RGBA into `Machine::frame` (the bridge that keeps the app on macroquad for now). The window is
+  drawn with OpenGL, so there the core uses Vulkan, DirectX 12 or Metal only: starting wgpu's GL
+  backend takes the window's context away (`leave_gl_to_the_window`). Headless runs keep every
+  backend.
 - MEM1, ARAM, EFB, texture memory; MEM2 only if S1 shows titles need the bank (§3).
 - DSP HLE (the game's microcode) at 48 kHz; no DSP ROM required.
 - Disc boot **without an IPL**: header, DOL, file table, then the game's own entry point.

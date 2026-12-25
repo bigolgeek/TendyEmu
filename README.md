@@ -223,6 +223,7 @@ The **Setup** page's **Folders** rows show these paths.
 - Super Game Boy sound is not confirmed by ear ([#29](../../issues/29)).
 - GameCube: rewind is not offered, the boot menu needs your own IPL, memory cards are raw
   images; multi-disc titles swap discs from the **Swap disc** row under **GameCube** on the **This game** page.
+  In the window it needs a graphics card with Vulkan, DirectX 12 or Metal.
 - GameCube CPU: `[gc] cpu`, or the **CPU** row under **Advanced** on the **System** page, picks how
   the processor is emulated. `auto` (the default) uses the recompiler when the build has it and the
   computer is x86-64, and the interpreter otherwise. Release builds do not include the recompiler

@@ -7,6 +7,7 @@
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use backend_wgpu::GxRenderer;
@@ -339,6 +340,12 @@ impl GcMachine {
             &mut self.picture,
         ) {
             self.checksum = fold;
+            // The console's XFB has no alpha, but the core's texture carries the EFB's (0 for
+            // the usual RGB pixel format), which the window would blend away. After the fold, so
+            // the checksum stays the core's bytes.
+            for pixel in self.picture.as_chunks_mut::<4>().0 {
+                pixel[3] = 0xFF;
+            }
         }
     }
 }
@@ -654,12 +661,37 @@ impl Machine for GcMachine {
     }
 }
 
+/// Set by a front end that draws its own window with OpenGL ([`leave_gl_to_the_window`]).
+static WINDOW_OWNS_GL: AtomicBool = AtomicBool::new(false);
+
+/// For a front end that draws its window with OpenGL on the thread that opens discs: call it before
+/// opening one. wgpu's GL backend makes its own context current just by starting and then sets
+/// none, even when another backend is picked: the window's draws go nowhere and its next shader
+/// compile panics. After this call a disc opens on Vulkan, DirectX 12 or Metal only, and a computer
+/// with none of them gets a refusal. Headless runs keep every backend.
+pub fn leave_gl_to_the_window() {
+    WINDOW_OWNS_GL.store(true, Ordering::Relaxed);
+}
+
+/// The wgpu backends a machine may start.
+fn backends(window_owns_gl: bool) -> wgpu::Backends {
+    if window_owns_gl {
+        wgpu::Backends::all() - wgpu::Backends::GL
+    } else {
+        wgpu::Backends::all()
+    }
+}
+
 /// Creates a headless wgpu device: an adapter with no surface, as the core's own screenshotter
 /// does. Fails on a machine with no usable adapter, which is a real refusal: without a GPU device
 /// there is no readback, so a GameCube picture can never be shown.
 pub(crate) fn acquire() -> Result<(Device, Queue), String> {
+    acquire_on(backends(WINDOW_OWNS_GL.load(Ordering::Relaxed)))
+}
+
+fn acquire_on(backends: wgpu::Backends) -> Result<(Device, Queue), String> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::all(),
+        backends,
         ..wgpu::InstanceDescriptor::new_without_display_handle()
     });
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -992,6 +1024,10 @@ fn axis(value: i16) -> u8 {
 #[cfg(test)]
 mod coherence_tests;
 
+/// The window's GL context survives a disc opening (needs a real context, so Windows only).
+#[cfg(all(test, windows))]
+mod gl_context_tests;
+
 /// SPEC §13.3: the deterministic differential opcode fuzzer (test-only, needs the recompiler).
 #[cfg(all(test, feature = "gc-jit", target_arch = "x86_64"))]
 mod gc_fuzz;
@@ -1009,6 +1045,54 @@ mod tests {
     /// one a retail disc uses, not a stub.
     fn synthetic(text: &[u32], data: &[u32]) -> GcMachine {
         synthetic_on(Cpu::Interpreter, text, data)
+    }
+
+    /// The console's XFB has no alpha, but the core's texture carries the EFB's: 0 for the usual
+    /// RGB pixel format. The window blends on alpha, so such a picture was invisible there. It
+    /// leaves the core opaque ([`Frame`]'s contract), and the checksum stays the core's bytes.
+    #[test]
+    fn a_presented_picture_is_opaque() {
+        let mut machine = synthetic(&[0x4800_0000], &[]);
+        let size = wgpu::Extent3d {
+            width: 640,
+            height: 480,
+            depth_or_array_layers: 1,
+        };
+        let texture = machine.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("test_xfb_alpha"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        machine.queue.write_texture(
+            texture.as_image_copy(),
+            &[255, 160, 0, 0].repeat(640 * 480),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(640 * 4),
+                rows_per_image: Some(480),
+            },
+            size,
+        );
+        let mut scratch = vec![0; machine.picture.len()];
+        let fold = crate::present::Presenter::new()
+            .present(&machine.device, &machine.queue, &texture, &mut scratch)
+            .expect("a readback");
+        machine.core.gx.lock().unwrap().xfb_texture = texture;
+
+        machine.present();
+
+        assert_eq!(machine.frame_checksum(), fold, "the pins do not move");
+        let pixels = machine.frame().rgba.as_chunks::<4>().0;
+        assert!(
+            pixels.iter().all(|pixel| pixel[3] == 0xFF),
+            "opaque, bars too"
+        );
+        assert_eq!(pixels[264 * 640 + 320], [255, 160, 0, 0xFF]);
     }
 
     fn synthetic_on(cpu: Cpu, text: &[u32], data: &[u32]) -> GcMachine {
@@ -1767,7 +1851,7 @@ mod tests {
         let frame = machine.frame();
         assert_eq!((frame.width, frame.height), (PICTURE_WIDTH, PICTURE_HEIGHT));
         assert!(frame.is_complete());
-        assert!(frame.rgba.iter().all(|&byte| byte == 0));
+        assert!(frame.rgba.chunks(4).all(|pixel| pixel == [0, 0, 0, 0xFF]));
         assert!(machine.frame_checksum() != 0, "a present was read back");
     }
 
@@ -2304,7 +2388,7 @@ mod tests {
         let first = machine.frame_checksum();
         assert!(first != 0, "the guest's XFB copy did not reach the picture");
         assert!(
-            machine.frame().rgba.iter().any(|&b| b != 0),
+            machine.frame().rgba.chunks(4).any(|p| p[..3] != [0, 0, 0]),
             "the guest's XFB copy did not reach the canvas"
         );
         assert!(
@@ -2335,7 +2419,7 @@ mod tests {
         machine.run_frame();
         let same_load = machine.frame_checksum();
         assert!(
-            machine.frame().rgba.iter().all(|&b| b == 0),
+            machine.frame().rgba.chunks(4).all(|p| p == [0, 0, 0, 0xFF]),
             "a loaded machine showed a picture before the guest made a new copy"
         );
         assert!(
@@ -2349,7 +2433,7 @@ mod tests {
             .expect("a fresh machine takes the state");
         fresh.run_frame();
         assert!(
-            fresh.frame().rgba.iter().all(|&b| b == 0),
+            fresh.frame().rgba.chunks(4).all(|p| p == [0, 0, 0, 0xFF]),
             "a fresh machine's loaded frame showed a picture"
         );
         assert_eq!(
