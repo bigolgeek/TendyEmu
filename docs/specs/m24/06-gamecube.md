@@ -406,12 +406,11 @@ frames each, release build, JIT, readback on, on the reference machine:
 - **The JIT is required for full speed, and it clears the frame gates.** The interpreter alone takes
   34-82 ms a frame; the JIT's 0.28-2.13 ms is 6.5-50× inside the budget, and the instruction counter
   itself made those numbers up to 34% pessimistic.
-- **Default builds are interpreter-only until jitastic has a licence.** The JIT's git crates
-  (jitastic and seven others, rev `54aeba4`) declare no licence, so `gc-jit` is off by default in
-  `crates/tendy-gc/Cargo.toml`; a release without that feature does not link them and runs at
-  34-82 ms a frame, 12-29 fps. The numbers above were measured with `--features gc-jit`.
-  (The unlicensed crates are since replaced by the in-tree `tendy-jit`; `gc-jit` is still off by
-  default. See §11, CPU backend.)
+- **x86-64 builds ship the recompiler.** The app enables `gc-jit` for x86-64 targets
+  (`app/tendyemu/Cargo.toml`); the back end is the in-tree `tendy-jit`, so nothing from the
+  unlicensed jitastic repository is linked. Other hosts run the interpreter, at 34-82 ms a frame,
+  12-29 fps. The JIT numbers above were measured with `--features gc-jit`, on the back end used
+  before `tendy-jit`. See §11, CPU backend.
 - **Only pre-gameplay screens were measured.** A logo is the only verified picture; no disc reached
   gameplay, streamed audio or completed a disc read, so GPU, vertex-JIT and DSP load in gameplay is
   an open risk. S10 re-measured it (below) and still could not reach gameplay.
@@ -532,13 +531,15 @@ same key. It is console-wide and read before a disc boots.
 | `jit` | recompiler | interpreter, and one notice line saying why |
 | `interpreter` | interpreter | interpreter |
 
-Any other word is `auto`, with a one-line settings notice. `gc-jit` stays off by default.
+Any other word is `auto`, with a one-line settings notice. The app enables `gc-jit` on x86-64
+targets, so every normal build and release there has the recompiler; `tendy-gc` on its own leaves
+it off, which keeps a build without it (the gate and CI lint that one).
 
 - The backend is chosen before the machine boots. `Cpu::Jit` exists only in x86-64 builds with
   `gc-jit`; elsewhere `tendy-jit` compiles and `Jit::new` answers `Unsupported`.
 - An interpreter-mode machine generates no host code (the vertex recompiler is built on first use).
 - **There is no fallback after boot.** A recompiler bug, or a failure to allocate executable memory,
-  can still crash the app. `interpreter` is the escape hatch.
+  can still close the app. `interpreter` is the escape hatch.
 
 ## 12. Open questions
 
