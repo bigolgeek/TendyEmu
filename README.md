@@ -114,7 +114,7 @@ A gamepad works the menu too:
 | Gamepad | What it does |
 |---|---|
 | Start + Back (Select) together | open and close the drawer; the game gets no pad input while it is open |
-| D-pad or left stick | move, and change a value left or right; hold to repeat |
+| D-pad or left stick | move, and change a value left or right; hold up or down to repeat |
 | A | select or change; with no game loaded, open the first recent game |
 | B | back one page, or close the drawer from the top page |
 

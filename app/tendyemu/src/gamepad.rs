@@ -423,6 +423,12 @@ pub(crate) struct PadMemory {
     swallow: u16,
 }
 
+/// Told by the window loop: a window that has lost the focus takes no pad at the menu or a screen
+/// with no game, since XInput reports to it all the same.
+pub fn set_focused(app: &mut App, focused: bool) {
+    let _ = (app, focused);
+}
+
 /// Whether a pad answered the last poll.
 pub fn connected(app: &App) -> bool {
     app.pad.here != 0
@@ -716,7 +722,7 @@ pub enum PadAct {
     Key(&'static str),
 }
 
-/// A held menu direction repeats after this long, then this often: Windows' default keyboard
+/// A held Up or Down repeats after this long, then this often: Windows' default keyboard
 /// repeat, in seconds.
 const REPEAT_DELAY: f64 = 0.5;
 const REPEAT_EVERY: f64 = 1.0 / 30.0;
@@ -767,7 +773,8 @@ pub fn menu_acts(
         if direction(before) != Some(key) {
             *repeat_at = time + REPEAT_DELAY;
             acts.push(PadAct::Key(key));
-        } else if time >= *repeat_at {
+        } else if time >= *repeat_at && matches!(key, "Up" | "Down") {
+            // Left and Right change a value, so they act once per press.
             *repeat_at = time + REPEAT_EVERY;
             acts.push(PadAct::Key(key));
         }
