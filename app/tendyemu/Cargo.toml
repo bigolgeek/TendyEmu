@@ -23,6 +23,12 @@ macroquad.workspace = true
 rfd.workspace = true
 png.workspace = true
 
+# The GameCube recompiler ships in every x86-64 build (`[gc] cpu = "interpreter"` turns it off at
+# run time). Target-gated because the vendored core would also turn its DSP and vertex
+# recompilers on for AArch64, where `tendy-jit` cannot emit code.
+[target.'cfg(target_arch = "x86_64")'.dependencies]
+tendy-gc = { workspace = true, features = ["gc-jit"] }
+
 # #59: the PlayChoice-10 tests build a set's zip in memory, the way a dump arrives.
 [dev-dependencies]
 zip.workspace = true
