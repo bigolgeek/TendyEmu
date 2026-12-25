@@ -162,7 +162,7 @@ tendyemu/
   Key and pad bindings are stored **per system**.
 - **Save states** carry a system tag so a state from one core is refused by another with a plain
   message, not a crash.
-- **Switching systems** in one session: "Open ROM" for a different system saves the running game's
+- **Switching systems** in one session: "Open game" for a different system saves the running game's
   battery RAM, drops that core and builds the new one.
 
 `docs/DESIGN.md` turns this into exact type and function declarations, the per-issue file split,

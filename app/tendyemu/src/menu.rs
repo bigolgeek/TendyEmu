@@ -613,8 +613,8 @@ fn own_rows(app: &App, level: Level) -> Vec<Row> {
             let mut rows = Vec::new();
             for (index, recent) in app.recents().iter().enumerate() {
                 let mut row = Row::action(
-                    "Recent ROM",
-                    "Reopen this ROM",
+                    "Recent game",
+                    "Reopen this game",
                     "Enter",
                     Request::OpenRecent(index),
                 );
@@ -627,7 +627,7 @@ fn own_rows(app: &App, level: Level) -> Vec<Row> {
             if !rows.is_empty() {
                 rows.push(Row::action(
                     "Clear list",
-                    "Forget every remembered ROM",
+                    "Forget every remembered game",
                     "",
                     Request::ClearRecents,
                 ));
@@ -1284,7 +1284,7 @@ fn recent_entries(menu: &Menu) -> Vec<Entry> {
         row.desc = if recent.gone {
             "The file is gone"
         } else {
-            "Reopen this ROM"
+            "Reopen this game"
         };
         out.push(Entry::Item(Item {
             row,
@@ -1298,7 +1298,7 @@ fn recent_entries(menu: &Menu) -> Vec<Entry> {
         out.push(Entry::Item(Item {
             row: Row::action(
                 "Clear list",
-                "Forget every remembered ROM",
+                "Forget every remembered game",
                 "",
                 Request::ClearRecents,
             ),
@@ -1308,9 +1308,9 @@ fn recent_entries(menu: &Menu) -> Vec<Entry> {
     } else {
         out.push(Entry::Item(Item {
             row: Row::info(
-                "No recent ROMs yet",
+                "No recent games yet",
                 "",
-                "Open a ROM and it is remembered here",
+                "Open a game and it is remembered here",
             ),
             act: ItemAct::Own(Request::Enter(Level::Top)),
             enabled: false,

@@ -236,7 +236,7 @@ async fn run(command: Command) {
                 None => draw::paint_idle(
                     win_w,
                     win_h,
-                    "Open a ROM to start",
+                    "Open a game to start",
                     &draw::idle_recents(&app),
                 ),
             }

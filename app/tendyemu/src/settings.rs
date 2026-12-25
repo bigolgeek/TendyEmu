@@ -295,12 +295,9 @@ pub fn is_advanced(row: Row) -> bool {
                 | Row::NesRandomMapper
                 | Row::NesSeed
                 | Row::NesOverclock
-                | Row::NesPc10Board
-                | Row::NesPc10Mirroring
                 | Row::NesDip(_)
                 | Row::GcBootMenu
                 | Row::GcCpu
-                | Row::GnwModel
                 | Row::BootRom
                 | Row::BootRomFile
                 | Row::SgbSoundRom
@@ -686,7 +683,7 @@ pub fn text(config: &Config, running: Option<SystemKind>, row: Row) -> String {
             lines => format!("{lines} lines"),
         },
         Row::NesPc10Board | Row::NesPc10Mirroring => arcade_words(row, &value),
-        _ if value.is_empty() => "(none)".to_string(),
+        _ if value.is_empty() => "None".to_string(),
         _ => Path::new(&value)
             .file_name()
             .map_or_else(|| value.clone(), |name| name.to_string_lossy().into_owned()),
@@ -1249,7 +1246,7 @@ mod tests {
         let mut config = Config::new();
         assert_eq!(
             text(&config, Some(SystemKind::Gb), Row::BootRomFile),
-            "(none)"
+            "None"
         );
         config.set("gb", "boot_rom", "bios/dmg_boot.bin");
         assert_eq!(
@@ -1379,7 +1376,7 @@ mod tests {
                 !visible(row, Some(SystemKind::Gb), &config),
                 "{row:?} stays out of another system's drawer"
             );
-            assert_eq!(text(&config, nds, row), "(none)");
+            assert_eq!(text(&config, nds, row), "None");
             config.set("ds", word, "files/picked.img");
             assert_eq!(text(&config, nds, row), "picked.img");
             assert_eq!(
