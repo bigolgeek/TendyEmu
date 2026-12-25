@@ -340,6 +340,12 @@ impl GcMachine {
             &mut self.picture,
         ) {
             self.checksum = fold;
+            // The console's XFB has no alpha, but the core's texture carries the EFB's (0 for
+            // the usual RGB pixel format), which the window would blend away. After the fold, so
+            // the checksum stays the core's bytes.
+            for pixel in self.picture.as_chunks_mut::<4>().0 {
+                pixel[3] = 0xFF;
+            }
         }
     }
 }
@@ -1082,7 +1088,10 @@ mod tests {
 
         assert_eq!(machine.frame_checksum(), fold, "the pins do not move");
         let pixels = machine.frame().rgba.as_chunks::<4>().0;
-        assert!(pixels.iter().all(|pixel| pixel[3] == 0xFF), "opaque, bars too");
+        assert!(
+            pixels.iter().all(|pixel| pixel[3] == 0xFF),
+            "opaque, bars too"
+        );
         assert_eq!(pixels[264 * 640 + 320], [255, 160, 0, 0xFF]);
     }
 
@@ -1842,7 +1851,7 @@ mod tests {
         let frame = machine.frame();
         assert_eq!((frame.width, frame.height), (PICTURE_WIDTH, PICTURE_HEIGHT));
         assert!(frame.is_complete());
-        assert!(frame.rgba.iter().all(|&byte| byte == 0));
+        assert!(frame.rgba.chunks(4).all(|pixel| pixel == [0, 0, 0, 0xFF]));
         assert!(machine.frame_checksum() != 0, "a present was read back");
     }
 
@@ -2379,7 +2388,7 @@ mod tests {
         let first = machine.frame_checksum();
         assert!(first != 0, "the guest's XFB copy did not reach the picture");
         assert!(
-            machine.frame().rgba.iter().any(|&b| b != 0),
+            machine.frame().rgba.chunks(4).any(|p| p[..3] != [0, 0, 0]),
             "the guest's XFB copy did not reach the canvas"
         );
         assert!(
@@ -2410,7 +2419,7 @@ mod tests {
         machine.run_frame();
         let same_load = machine.frame_checksum();
         assert!(
-            machine.frame().rgba.iter().all(|&b| b == 0),
+            machine.frame().rgba.chunks(4).all(|p| p == [0, 0, 0, 0xFF]),
             "a loaded machine showed a picture before the guest made a new copy"
         );
         assert!(
@@ -2424,7 +2433,7 @@ mod tests {
             .expect("a fresh machine takes the state");
         fresh.run_frame();
         assert!(
-            fresh.frame().rgba.iter().all(|&b| b == 0),
+            fresh.frame().rgba.chunks(4).all(|p| p == [0, 0, 0, 0xFF]),
             "a fresh machine's loaded frame showed a picture"
         );
         assert_eq!(
