@@ -222,11 +222,7 @@ fn hint_targets() -> Vec<HintTarget> {
     let mut found = Vec::new();
     for (source, text) in HINT_SOURCES {
         // Rust string continuations drop the newline and the next line's indent.
-        // The SNES core's line is pinned, so `plain_words` renames its row on screen.
-        let joined = text
-            .replace("\\\r\n", "")
-            .replace("\\\n", "")
-            .replace(r#"set \"Firmware\""#, r#"set \"Console start-up file\""#);
+        let joined = text.replace("\\\r\n", "").replace("\\\n", "");
         for line in joined.lines() {
             for needle in ["Main menu > ", "Settings > "] {
                 let mut rest = line;

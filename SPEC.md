@@ -126,6 +126,7 @@ answer or a refusal out. It is the most-tested piece of the app.
 4. **Conflict.** If the signature says one system and the extension another, the **signature wins**
    and the status bar says so once ("file named .smc is a Game Boy ROM — opened as Game Boy").
 5. **Nothing matched** → refusal screen: `refused: not a recognised ROM (<file>)`. Never guessed.
+   The screen drops the `refused: ` tag and shows "TendyEmu does not recognise this file as a game (<file>)".
 
 The Game Boy model (DMG / CGB / SGB) inside the GB core is chosen as today: header flags plus the
 user's console setting. GB-on-GBA (running a GB cartridge on the GBA's GB hardware) is not a mode.
