@@ -100,13 +100,25 @@ Add-ons ride on the console they plug into:
 
 Each system keeps the layout its own app used. The drawer's **Input** page rebinds a
 button; the change is written to that system's `keys.txt`, and **Load keys file...** reads
-one back. The same page shows the **Gamepad** switch, whether a gamepad has been seen, and a
+one back. The same page shows the **Gamepad** switch, whether a gamepad is connected, and a
 rebind row for every button of the system in view: press Enter on one, then press the pad
-button to give it. Gamepad changes are written to `<system>/gamepad.txt`. A fresh install
-opens the drawer with a **Keyboard** and **Gamepad** Controls step while no keys or gamepad
-file exists for the system in view.
+button to give it. Gamepad changes are written to `<system>/gamepad.txt`, and **Reset gamepad
+buttons** (pressed twice) puts them back. A fresh install opens the drawer with a **Keyboard**
+and **Set up gamepad** Controls step while no keys or gamepad file exists for the system in
+view.
 A key bound to a game button is kept by the game, so pressing it never also fires a window
 hotkey; the notice says which key and where to change it.
+
+A gamepad works the menu too:
+
+| Gamepad | What it does |
+|---|---|
+| Start + Back (Select) together | open and close the drawer; the game gets no pad input while it is open |
+| D-pad or left stick | move, and change a value left or right; hold to repeat |
+| A | select or change; with no game loaded, open the first recent game |
+| B | back one page, or close the drawer from the top page |
+
+On Windows the Guide (Home) button is not seen; use Start + Back.
 
 | Button | Game Boy / Advance | NES | Super NES |
 |---|---|---|---|

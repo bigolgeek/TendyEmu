@@ -697,6 +697,13 @@ fn shortcut_rows() -> Vec<Row> {
     crate::app::HOTKEYS
         .iter()
         .map(|shortcut| Row::action(shortcut.what, shortcut.what, shortcut.label, Request::Stay))
+        // The one pad chord; it is not a window key, so it is not in `HOTKEYS`.
+        .chain([Row::action(
+            "Gamepad: open or close the menu",
+            "On a gamepad, press Start and Back together",
+            "Start+Back",
+            Request::Stay,
+        )])
         .collect()
 }
 
