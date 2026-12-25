@@ -449,7 +449,13 @@ impl Dsp {
 
         let mem_type = self.dma_control.memory_type();
         let direction = self.dma_control.direction();
+        // TendyEmu spike edit: the DSP side of this range is guest-set too, and
+        // slicing past the end of the memory panicked. Skip such a transfer.
+        if dsp_addr + len > memory.len() {
+            tracing::warn!("Ignoring out-of-bounds DSP DMA transfer");
+        }
         match direction {
+            _ if dsp_addr + len > memory.len() => {}
             core::regs::DspDmaDirection::MainToDsp => {
                 let src = mmio.virt_slice(ram_addr, len);
                 // TendyEmu spike edit: skip a transfer whose RAM slice is unmapped/straddling.

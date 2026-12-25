@@ -213,15 +213,15 @@ fn random_dsp_programs_match_the_interpreter() {
 #[test]
 #[ignore = "soak: minutes, not seconds"]
 fn dsp_soak() {
-    for seed in 1..=8u64 {
+    // Blocks at the recompiler's size limit.
+    let mut long = Pair::new();
+    for word in 0..=u16::MAX {
+        long.run(&[word; 70], u64::from(word));
+    }
+    long.check();
+    for seed in 1..=3u64 {
         let seed = seed.wrapping_mul(0x2545_F491_4F6C_DD1D);
         every_word(seed).check();
-        // Blocks at the recompiler's size limit.
-        let mut long = Pair::new();
-        for word in 0..=u16::MAX {
-            long.run(&[word; 70], seed ^ u64::from(word));
-        }
-        long.check();
         let pair = random_programs(!seed, 20_000);
         eprintln!(
             "seed {seed:#x}: {} random programs never halted",

@@ -8,7 +8,9 @@ use crate::system::{System, SystemId};
 #[cold]
 #[inline(never)]
 pub fn invalid<const SYSTEM: SystemId>(_ctx: &mut System<SYSTEM>, instr: Instruction) {
-    panic!("unimplemented DSP opcode {:#06x}", instr.0);
+    // TendyEmu spike edit: this panicked, so a guest word could abort the app.
+    // An unknown word now does nothing.
+    tracing::warn!("unimplemented DSP opcode {:#06x}", instr.0);
 }
 
 #[inline(always)]
