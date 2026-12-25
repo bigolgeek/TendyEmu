@@ -67,8 +67,25 @@ fn main() {
     );
 }
 
+/// N2: macroquad passes a lost or regained focus only to an input subscriber, as the window being
+/// minimised or restored (miniquad raises those on focus changes on Windows and X11).
+struct Focus(bool);
+
+impl macroquad::miniquad::EventHandler for Focus {
+    fn update(&mut self) {}
+    fn draw(&mut self) {}
+    fn window_minimized_event(&mut self) {
+        self.0 = false;
+    }
+    fn window_restored_event(&mut self) {
+        self.0 = true;
+    }
+}
+
 async fn run(command: Command) {
     let mut app = App::with_default_paths();
+    let events = macroquad::input::utils::register_input_subscriber();
+    let mut focus = Focus(true);
     file_pick::set_interactive(true);
     if let Err(why) = command.apply(&mut app) {
         app.show_notice(why, true);
@@ -95,6 +112,8 @@ async fn run(command: Command) {
         if is_quit_requested() || app.quit_requested() {
             break;
         }
+        macroquad::input::utils::repeat_all_miniquad_input(&mut focus, events);
+        tendyemu::gamepad::set_focused(&mut app, focus.0);
         handle_keys(&mut app);
         // #273: a file dropped on the window opens like one picked from the Open ROM... button.
         for path in dropped_paths(get_dropped_files()) {

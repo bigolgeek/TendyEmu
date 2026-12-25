@@ -421,12 +421,14 @@ pub(crate) struct PadMemory {
     /// Buttons pressed at the menu or a screen with no game: the game sees each only after it
     /// has been let go.
     swallow: u16,
+    /// The window does not have the focus.
+    unfocused: bool,
 }
 
 /// Told by the window loop: a window that has lost the focus takes no pad at the menu or a screen
 /// with no game, since XInput reports to it all the same.
 pub fn set_focused(app: &mut App, focused: bool) {
-    let _ = (app, focused);
+    app.pad.unfocused = !focused;
 }
 
 /// Whether a pad answered the last poll.
@@ -839,7 +841,10 @@ fn drawer_input(app: &mut App, now: GamepadState) {
     let outside = |app: &App| app.menu().is_open() || app.machine().is_none();
     let was_outside = outside(app);
     // The debugger panel owns the window while it is up.
-    if !app.debugger().is_open() {
+    if app.pad.unfocused {
+        // A direction still held when the focus comes back does not start repeating.
+        app.pad.repeat_at = f64::INFINITY;
+    } else if !app.debugger().is_open() {
         let waiting = app.menu().capture();
         match waiting.filter(|at| at.module == crate::menu::Module::Gamepad) {
             Some(at) => take_button(app, at, &now, &before),
