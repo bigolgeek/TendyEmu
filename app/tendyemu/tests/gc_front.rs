@@ -333,7 +333,7 @@ fn the_gamecube_page_is_empty_for_another_system() {
     assert_eq!(app.disc_number(), 1);
 }
 
-/// Whether this build of `tendy-gc` has the recompiler (`--features tendy-gc/gc-jit`).
+/// Whether this build of `tendy-gc` has the recompiler (the app enables `gc-jit` on x86-64).
 fn has_recompiler() -> bool {
     tendy_gc::Cpu::default() != tendy_gc::Cpu::Interpreter
 }
