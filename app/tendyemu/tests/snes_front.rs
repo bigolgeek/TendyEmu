@@ -161,6 +161,20 @@ fn a_sufami_mini_cartridge_asks_for_the_base_cartridge() {
 }
 
 #[test]
+fn a_mini_cartridge_with_another_start_up_file_names_the_row() {
+    let scratch = Scratch::new("sufami-wrong-word");
+    config::write_value(&scratch.paths(), "snes", "firmware", "cx4")
+        .expect("the config is writable");
+    let mut app = App::new(scratch.paths());
+    let rom = scratch.rom("mini.sfc", &sufami_mini("GAME A"));
+    let why = app.open(&rom).expect_err("cx4 is not the base cartridge");
+    assert_eq!(
+        why,
+        "refused: \"Console start-up file\" is set to \"cx4\"; a Sufami Turbo mini cartridge needs \"sufami_turbo_base\""
+    );
+}
+
+#[test]
 fn a_file_opened_as_a_mini_cartridge_without_its_header_is_refused() {
     // Only the 14-byte id: detection's row 11 sees a Sufami file, the socket's parser needs the
     // 40-byte header, and §1.2's second line is what the player sees.

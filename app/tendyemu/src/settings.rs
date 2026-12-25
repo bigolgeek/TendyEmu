@@ -654,7 +654,7 @@ pub fn text(config: &Config, running: Option<SystemKind>, row: Row) -> String {
             _ => "Off".to_string(),
         },
         Row::Firmware => {
-            if value.is_empty() {
+            if value.is_empty() || value == crate::firmware::NONE {
                 "None".to_string()
             } else {
                 value
@@ -1386,5 +1386,15 @@ mod tests {
             );
             config.set("ds", word, "");
         }
+    }
+
+    #[test]
+    fn a_stored_none_reads_as_a_word_on_the_start_up_file_row() {
+        let mut config = Config::default();
+        let snes = Some(SystemKind::Snes);
+        assert_eq!(text(&config, snes, Row::Firmware), "None");
+        config.set("snes", "firmware", "none");
+        assert_eq!(text(&config, snes, Row::Firmware), "None");
+        assert_eq!(config.get("snes", "firmware"), Some("none"));
     }
 }

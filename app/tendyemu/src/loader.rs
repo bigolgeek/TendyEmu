@@ -788,7 +788,7 @@ fn firmware_word(rom: &[u8], paths: Option<&crate::paths::Paths>) -> String {
 }
 
 /// The base cartridge a Sufami Turbo mini cartridge runs under (`01-addons.md` §1.2, §1.5): the
-/// `sufami_turbo_base` word in the Firmware setting, read from `<root>/snes/firmware/`.
+/// `sufami_turbo_base` word in the `firmware` setting, read from `<root>/snes/firmware/`.
 ///
 /// Without the word the game gets §1.2's line; with another variant's word, or a file that is not
 /// the base cartridge, it gets a line naming both — never a headerless run.
@@ -799,7 +799,7 @@ fn sufami_base(rom: &[u8], paths: Option<&crate::paths::Paths>) -> Result<Vec<u8
     }
     if word != crate::firmware::SUFAMI_BASE {
         return Err(refused(format!(
-            "the Firmware setting is \"{word}\"; a Sufami Turbo mini cartridge needs \"{}\"",
+            "\"Console start-up file\" is set to \"{word}\"; a Sufami Turbo mini cartridge needs \"{}\"",
             crate::firmware::SUFAMI_BASE
         )));
     }
