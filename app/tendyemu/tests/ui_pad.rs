@@ -6,10 +6,15 @@ use std::path::PathBuf;
 
 use tendy_core::{Buttons, SystemKind};
 use tendyemu::app::App;
-use tendyemu::gamepad::{self, GamepadState};
+use tendyemu::gamepad::{self, GamepadState, PadAct};
+use tendyemu::menu::{Item, ItemAct, Level, Module};
 use tendyemu::paths::Paths;
 
 /// XInput's `wButtons` bits.
+const UP: u16 = 0x0001;
+const DOWN: u16 = 0x0002;
+const LEFT: u16 = 0x0004;
+const RIGHT: u16 = 0x0008;
 const START: u16 = 0x0010;
 const BACK: u16 = 0x0020;
 const GUIDE: u16 = 0x0400;
@@ -67,6 +72,161 @@ fn hold(app: &mut App, buttons: u16) {
 fn press(app: &mut App, buttons: u16) {
     hold(app, 0);
     hold(app, buttons);
+}
+
+/// One press at the menu, then what the window loop does next: drain the menu's requests.
+fn tap(app: &mut App, buttons: u16) {
+    press(app, buttons);
+    while let Some(request) = app.take_request() {
+        app.request(request);
+    }
+}
+
+fn label(app: &App) -> String {
+    app.menu().item().expect("the cursor is on a row").row.label
+}
+
+/// Walks down with the pad until the cursor is on a row `wanted` accepts.
+fn walk_to(app: &mut App, wanted: impl Fn(&Item) -> bool) {
+    for _ in 0..200 {
+        if app.menu().item().is_some_and(|item| wanted(&item)) {
+            return;
+        }
+        tap(app, DOWN);
+    }
+    panic!("no such row on this page");
+}
+
+fn module_row(item: &Item, module: Module, label: &str) -> bool {
+    matches!(item.act, ItemAct::Module(at) if at.module == module) && item.row.label == label
+}
+
+#[test]
+fn a_b_and_the_directions_are_the_menu_keys() {
+    let mut at = 0.0;
+    for (buttons, key) in [
+        (A, "Enter"),
+        (B, "Escape"),
+        (UP, "Up"),
+        (DOWN, "Down"),
+        (LEFT, "Left"),
+        (RIGHT, "Right"),
+    ] {
+        assert_eq!(
+            gamepad::menu_acts(&pad(buttons), &pad(0), 0.0, &mut at),
+            [PadAct::Key(key)]
+        );
+    }
+    assert_eq!(gamepad::menu_acts(&pad(A), &pad(A), 0.0, &mut at), []);
+}
+
+#[test]
+fn a_held_direction_repeats_after_the_delay() {
+    let mut repeat_at = 0.0;
+    let mut at = |time, before| gamepad::menu_acts(&pad(DOWN), &pad(before), time, &mut repeat_at);
+    let down = [PadAct::Key("Down")];
+    assert_eq!(at(0.0, 0), down);
+    assert_eq!(at(0.49, DOWN), []);
+    assert_eq!(at(0.5, DOWN), down);
+    assert_eq!(at(0.52, DOWN), []);
+    assert_eq!(at(0.54, DOWN), down);
+}
+
+#[test]
+fn the_left_stick_moves_past_the_dead_zone_only() {
+    let mut at = 0.0;
+    let stick = |x, y| GamepadState::from_xinput(0, x, y);
+    let mut acts = |x, y| gamepad::menu_acts(&stick(x, y), &pad(0), 0.0, &mut at);
+    assert_eq!(acts(8_000, -8_000), []);
+    assert_eq!(acts(0, 30_000), [PadAct::Key("Up")]);
+    assert_eq!(acts(0, -30_000), [PadAct::Key("Down")]);
+    assert_eq!(acts(-30_000, 0), [PadAct::Key("Left")]);
+    // A slanted push is one direction, the stronger one.
+    assert_eq!(acts(30_000, -14_000), [PadAct::Key("Right")]);
+    assert_eq!(acts(14_000, -30_000), [PadAct::Key("Down")]);
+}
+
+#[test]
+fn the_pad_moves_opens_and_leaves_pages_as_the_keys_do() {
+    let scratch = Scratch::new("pages");
+    let mut app = scratch.running();
+    press(&mut app, START | BACK);
+    let first = label(&app);
+    tap(&mut app, DOWN);
+    assert_ne!(label(&app), first);
+    tap(&mut app, UP);
+    assert_eq!(label(&app), first);
+
+    walk_to(&mut app, |item| item.row.label == "Video");
+    tap(&mut app, A);
+    assert_eq!(app.menu().level(), Level::Video);
+    walk_to(&mut app, |item| item.row.label == "Scale");
+    let value = |app: &App| app.menu().item().expect("on Scale").row.value;
+    let was = value(&app);
+    tap(&mut app, RIGHT);
+    assert_ne!(value(&app), was, "right steps the value");
+    tap(&mut app, LEFT);
+    assert_eq!(value(&app), was, "left steps it back");
+
+    tap(&mut app, B);
+    assert_eq!(app.menu().level(), Level::Top);
+    tap(&mut app, B);
+    assert!(!app.menu().is_open(), "B at the top closes the menu");
+    hold(&mut app, B);
+    assert!(!app.live_pad().contains(Buttons::B), "that B is not the game's");
+}
+
+#[test]
+fn a_direction_held_while_the_menu_opens_does_not_repeat() {
+    let scratch = Scratch::new("held-open");
+    let mut app = scratch.running();
+    hold(&mut app, DOWN);
+    hold(&mut app, DOWN | START | BACK);
+    let first = label(&app);
+    app.tick(0.25);
+    app.tick(0.25);
+    app.tick(0.25);
+    hold(&mut app, DOWN);
+    assert_eq!(label(&app), first);
+}
+
+#[test]
+fn a_button_waited_for_is_captured_not_a_menu_move() {
+    let scratch = Scratch::new("capture");
+    let mut app = scratch.running();
+    press(&mut app, START | BACK);
+    walk_to(&mut app, |item| item.row.label == "Input");
+    tap(&mut app, A);
+    walk_to(&mut app, |item| module_row(item, Module::Gamepad, "B"));
+    tap(&mut app, A);
+    assert!(app.menu().capture().is_some(), "A arms the rebind");
+    hold(&mut app, A);
+    assert!(app.menu().capture().is_some(), "the arming A is not its answer");
+
+    tap(&mut app, DOWN);
+    assert!(app.menu().capture().is_none());
+    let item = app.menu().item().expect("the cursor stayed");
+    assert!(module_row(&item, Module::Gamepad, "B"), "{}", item.row.label);
+    assert_eq!(item.row.value, "Down");
+}
+
+#[test]
+fn a_keyboard_rebind_row_takes_no_pad_button_and_b_cancels_it() {
+    let scratch = Scratch::new("key-capture");
+    let mut app = scratch.running();
+    press(&mut app, START | BACK);
+    walk_to(&mut app, |item| item.row.label == "Input");
+    tap(&mut app, A);
+    walk_to(&mut app, |item| module_row(item, Module::Keys, "B"));
+    let was = app.menu().item().expect("on B").row.value;
+    tap(&mut app, A);
+    tap(&mut app, A);
+    tap(&mut app, DOWN);
+    assert!(app.menu().capture().is_some(), "still waiting for a key");
+    assert_eq!(app.menu().item().expect("on B").row.value, was);
+    tap(&mut app, B);
+    assert!(app.menu().capture().is_none());
+    assert_eq!(app.menu().level(), Level::Input);
 }
 
 #[test]

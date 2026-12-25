@@ -697,13 +697,39 @@ pub enum PadAct {
     Key(&'static str),
 }
 
+/// A held menu direction repeats after this long, then this often: Windows' default keyboard
+/// repeat, in seconds.
+const REPEAT_DELAY: f64 = 0.5;
+const REPEAT_EVERY: f64 = 1.0 / 30.0;
+
+/// The one way a pad points: the D-pad, or else the left stick's stronger axis past [`DEADZONE`].
+fn direction(pad: &GamepadState) -> Option<&'static str> {
+    let cross = [
+        (GamepadButton::DpadUp, "Up"),
+        (GamepadButton::DpadDown, "Down"),
+        (GamepadButton::DpadLeft, "Left"),
+        (GamepadButton::DpadRight, "Right"),
+    ];
+    if let Some((_, key)) = cross.iter().find(|(button, _)| pad.is_down(*button)) {
+        return Some(key);
+    }
+    let (x, y) = (pad.left_x, pad.left_y);
+    if x.abs().max(y.abs()) < DEADZONE {
+        None
+    } else if x.abs() > y.abs() {
+        Some(if x > 0.0 { "Right" } else { "Left" })
+    } else {
+        Some(if y > 0.0 { "Up" } else { "Down" })
+    }
+}
+
 /// What the pad asks for this frame, from player one's buttons now and on the last frame. `time`
 /// is the app's clock and `repeat_at` the moment a held direction next repeats.
 pub fn menu_acts(
     now: &GamepadState,
     before: &GamepadState,
-    _time: f64,
-    _repeat_at: &mut f64,
+    time: f64,
+    repeat_at: &mut f64,
 ) -> Vec<PadAct> {
     let fresh = |button| now.is_down(button) && !before.is_down(button);
     let chord =
@@ -711,7 +737,23 @@ pub fn menu_acts(
     if (chord(now) && !chord(before)) || fresh(GamepadButton::Guide) {
         return vec![PadAct::Menu];
     }
-    Vec::new()
+    let mut acts = Vec::new();
+    if fresh(GamepadButton::A) {
+        acts.push(PadAct::Key("Enter"));
+    }
+    if fresh(GamepadButton::B) {
+        acts.push(PadAct::Key("Escape"));
+    }
+    if let Some(key) = direction(now) {
+        if direction(before) != Some(key) {
+            *repeat_at = time + REPEAT_DELAY;
+            acts.push(PadAct::Key(key));
+        } else if time >= *repeat_at {
+            *repeat_at = time + REPEAT_EVERY;
+            acts.push(PadAct::Key(key));
+        }
+    }
+    acts
 }
 
 /// Runs every frame: while the window loop is up, polls the pad(s) and hands them to [`frame`].
@@ -793,6 +835,8 @@ fn take_button(app: &mut App, at: crate::menu::Ref, now: &GamepadState, before: 
         .find(|pad| now.is_down(*pad) && !before.is_down(*pad));
     if let Some(pad) = pressed {
         crate::menu::disarm_capture(app.menu_mut());
+        // The pad button just assigned may be a direction, still held: no repeat from it.
+        app.pad.repeat_at = f64::INFINITY;
         app.request(crate::menu::Request::Row(
             at,
             RowAct::Key(pad.name().to_string()),
@@ -800,18 +844,25 @@ fn take_button(app: &mut App, at: crate::menu::Ref, now: &GamepadState, before: 
     }
 }
 
-/// Puts what [`menu_acts`] asked for through the same menu the keyboard drives.
+/// Puts what [`menu_acts`] asked for through the same menu the keyboard drives; the window loop
+/// drains the requests, as it does after a key.
 fn drive_menu(app: &mut App, now: &GamepadState, before: &GamepadState) {
     let time = app.clock();
     for act in menu_acts(now, before, time, &mut app.pad.repeat_at) {
+        // A row waiting for a keyboard key takes nothing from the pad but B, which cancels.
+        let waiting = app.menu().capture().is_some();
         match act {
             PadAct::Menu => app.menu_mut().toggle(),
-            PadAct::Key(name) if app.menu().is_open() => {
+            PadAct::Key(name) if app.menu().is_open() && (!waiting || name == "Escape") => {
                 crate::menu::key(app.menu_mut(), name);
             }
             PadAct::Key(_) => continue,
         }
         app.refresh();
+    }
+    // A direction already held when the menu opens does not start repeating.
+    if !app.menu().is_open() {
+        app.pad.repeat_at = f64::INFINITY;
     }
 }
 
