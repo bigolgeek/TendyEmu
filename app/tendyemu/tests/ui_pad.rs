@@ -203,6 +203,13 @@ fn a_button_waited_for_is_captured_not_a_menu_move() {
     assert!(app.menu().capture().is_some(), "A arms the rebind");
     hold(&mut app, A);
     assert!(app.menu().capture().is_some(), "the arming A is not its answer");
+    let footer = draw::footer_lines(app.menu(), 320.0);
+    assert!(
+        footer
+            .iter()
+            .any(|line| line.text == "Rebind: press a key or button"),
+        "the waiting hint names the pad button"
+    );
 
     tap(&mut app, DOWN);
     assert!(app.menu().capture().is_none());
@@ -269,6 +276,48 @@ fn a_with_no_recent_game_does_nothing() {
     press(&mut app, A);
     assert!(app.machine().is_none() && !app.menu().is_open());
     assert!(app.take_request().is_none());
+}
+
+fn status(app: &App) -> String {
+    gamepad::rows(app)
+        .into_iter()
+        .find(|row| row.label == "Gamepad status")
+        .expect("the status row")
+        .value
+}
+
+#[test]
+fn the_status_row_is_current_and_a_lost_pad_is_announced() {
+    let scratch = Scratch::new("status");
+    let mut app = App::new(scratch.paths());
+    assert_eq!(status(&app), "none seen");
+    gamepad::frame(&mut app, &[None]);
+    assert!(app.notice().is_none(), "no pad was there to lose");
+    hold(&mut app, 0);
+    assert_eq!(status(&app), "connected");
+    gamepad::frame(&mut app, &[None]);
+    assert_eq!(status(&app), "disconnected");
+    let notice = format!("{:?}", app.notice());
+    assert!(notice.contains("Gamepad disconnected"), "{notice}");
+}
+
+#[test]
+fn reset_gamepad_buttons_asks_once_then_restores_the_built_in_table() {
+    let scratch = Scratch::new("reset");
+    let mut app = scratch.running();
+    let file = scratch.paths().gamepad_file(SystemKind::Gb);
+    fs::create_dir_all(file.parent().expect("in a folder")).expect("writable");
+    fs::write(&file, "B = Y\n").expect("writable");
+    press(&mut app, START | BACK);
+    walk_to(&mut app, |item| item.row.label == "Input");
+    tap(&mut app, A);
+    walk_to(&mut app, |item| {
+        module_row(item, Module::Gamepad, "Reset gamepad buttons")
+    });
+    tap(&mut app, A);
+    assert!(file.exists(), "the first press only asks");
+    tap(&mut app, A);
+    assert!(!file.exists(), "the second press puts the built-in table back");
 }
 
 #[test]

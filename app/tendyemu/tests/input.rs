@@ -1043,9 +1043,10 @@ fn the_gamepad_row_flips_pad_input_and_remembers_it() {
     let rows = gamepad::rows(&app);
     assert_eq!(
         rows.len(),
-        3 + keys::visible(SystemKind::Gb).len(),
-        "the switch is followed by the status line, the hint and one row per button (#276)"
+        4 + keys::visible(SystemKind::Gb).len(),
+        "the switch is followed by the status line, the hint, one row per button (#276) and reset"
     );
+    assert_eq!(rows[rows.len() - 1].label, "Reset gamepad buttons");
     assert_eq!(rows[0].label, "Gamepad");
     assert_eq!(rows[1].label, "Gamepad status");
     assert_eq!(rows[0].value, "On", "a fresh install reads the pad");

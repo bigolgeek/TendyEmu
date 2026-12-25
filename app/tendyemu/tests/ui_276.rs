@@ -494,7 +494,7 @@ fn the_first_run_opens_with_the_controls_step_and_drops_it_once_a_file_exists() 
     );
     let pad = rows
         .iter()
-        .find(|row| row.label == "Gamepad")
+        .find(|row| row.label == "Set up gamepad")
         .expect("a first run opens with the gamepad readout");
     assert_eq!(pad.value, "none seen");
     assert_eq!(

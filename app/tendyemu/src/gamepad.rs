@@ -15,7 +15,6 @@
 //! until the window loop is running, and never presses anything while the drawer is open.
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use tendy_core::{Buttons, Capability, Machine, Stick, SystemKind};
 
@@ -377,24 +376,35 @@ fn save_bindings(paths: &Paths, system: SystemKind, table: &[Binding]) -> Result
     Ok(())
 }
 
-/// Whether the window has seen a pad since it started (#276).
-static SEEN: AtomicBool = AtomicBool::new(false);
-
-/// Notes whether any of `pads` answered, so the Input page can say a pad was seen (#276).
-pub(crate) fn note_seen(pads: &[Option<GamepadState>]) {
-    if pads.iter().any(Option::is_some) {
-        SEEN.store(true, Ordering::Relaxed);
+/// Notes which of the polled slots answered, and says so when one that had a pad has none. A slot
+/// not polled this frame is neither.
+fn note_pads(app: &mut App, pads: &[Option<GamepadState>]) {
+    let (mut here, mut polled) = (0u8, 0u8);
+    for (slot, pad) in pads.iter().enumerate().take(4) {
+        polled |= 1 << slot;
+        here |= u8::from(pad.is_some()) << slot;
+    }
+    let before = std::mem::replace(&mut app.pad.here, here);
+    app.pad.seen |= here != 0;
+    if before & polled & !here != 0 {
+        app.show_notice("Gamepad disconnected", false);
+    }
+    if before != here {
+        app.refresh();
     }
 }
 
-/// Whether a pad has answered a poll since the window started (#276).
-pub fn seen() -> bool {
-    SEEN.load(Ordering::Relaxed)
-}
-
-/// The Input page's detection line (#276): a pad has answered a poll, or none has.
-pub fn status_word() -> &'static str {
-    if seen() { "detected" } else { "none seen" }
+/// The Input page's and the first run's line on the pad now (#276).
+pub fn status_word(app: &App) -> &'static str {
+    if !enabled(app) {
+        "off"
+    } else if connected(app) {
+        "connected"
+    } else if app.pad.seen {
+        "disconnected"
+    } else {
+        "none seen"
+    }
 }
 
 /// What the pad path remembers from frame to frame; the app holds one.
@@ -406,6 +416,8 @@ pub(crate) struct PadMemory {
     repeat_at: f64,
     /// The slots that had a pad at the last poll, one bit each.
     here: u8,
+    /// Whether any poll has found a pad.
+    seen: bool,
     /// Buttons pressed at the menu or a screen with no game: the game sees each only after it
     /// has been let go.
     swallow: u16,
@@ -785,11 +797,7 @@ pub fn on_frame(app: &mut App) {
 /// machine gets the keyboard's pad merged with the gamepad buttons (and analog stick when the core
 /// declares [`Capability::AnalogStick`]).
 pub fn frame(app: &mut App, pads: &[Option<GamepadState>]) {
-    note_seen(pads);
-    app.pad.here = pads
-        .iter()
-        .enumerate()
-        .fold(0, |here, (slot, pad)| here | u8::from(pad.is_some()) << slot);
+    note_pads(app, pads);
     drawer_input(app, pads.first().copied().flatten().unwrap_or_default());
     // Paused, or the drawer open: nothing reaches a paused machine, and the motors stop with the
     // input.
@@ -914,8 +922,8 @@ pub fn rows(app: &App) -> Vec<Row> {
         },
         Row::info(
             "Gamepad status",
-            status_word(),
-            "A pad that answered a poll since start; plug one in and press a button",
+            status_word(app),
+            "Whether a pad is connected now; plug one in and press a button",
         ),
         Row::info(
             "Pad buttons",
@@ -941,6 +949,16 @@ pub fn rows(app: &App) -> Vec<Row> {
             act: None,
         });
     }
+    rows.push(Row {
+        label: "Reset gamepad buttons".to_string(),
+        value: String::new(),
+        kind: RowKind::Action,
+        desc: "Put every pad button back to the built-in table; asks once first",
+        hotkey: "Enter",
+        systems: crate::menu::Systems::ALL,
+        requires: None,
+        act: None,
+    });
     rows
 }
 
@@ -954,9 +972,37 @@ pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
         1 | 2 => false,
         _ => match act {
             RowAct::Key(name) => bind_pad(app, index - 3, &name),
+            // Every button row takes a press by name; the one row that activates is the last.
+            RowAct::Activate if index == 3 + crate::keys::visible(app.view_system()).len() => {
+                reset_buttons(app)
+            }
             _ => false,
         },
     }
+}
+
+/// The "Reset gamepad buttons" row: the first Enter asks, the second removes the system's
+/// `gamepad.txt`, since a missing file is the built-in table.
+fn reset_buttons(app: &mut App) -> bool {
+    if !app.second_press("pad reset", 0) {
+        app.show_notice(
+            "Reset gamepad buttons? Press Enter or pad A again to confirm",
+            false,
+        );
+        app.arm_confirm("pad reset", 0);
+        return true;
+    }
+    let file = app.paths().gamepad_file(app.view_system());
+    match std::fs::remove_file(&file) {
+        Err(why) if why.kind() != std::io::ErrorKind::NotFound => {
+            app.show_notice(format!("cannot remove {}: {why}", file.display()), true);
+        }
+        _ => {
+            forget_bindings(&file);
+            app.show_notice("gamepad buttons reset to the built-in table", false);
+        }
+    }
+    true
 }
 
 /// Flips the gamepad row, writing the switch where the value is read from (#96).

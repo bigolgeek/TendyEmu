@@ -664,7 +664,10 @@ pub fn footer_lines(menu: &Menu, dw: f32) -> Vec<FooterLine> {
             size: 12.0,
         });
     }
-    let hints = menu::hints(menu.level(), menu.capture().is_some());
+    let hints = match menu.capture() {
+        Some(at) if at.module == menu::Module::Gamepad => menu::PAD_CAPTURE_HINTS,
+        capture => menu::hints(menu.level(), capture.is_some()),
+    };
     for (hint, offset) in [(hints[0], FOOTER_HINT_Y), (hints[1], FOOTER_HINT2_Y)] {
         lines.push(FooterLine {
             text: hint.to_string(),

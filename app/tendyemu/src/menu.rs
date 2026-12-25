@@ -1594,6 +1594,9 @@ pub fn parent_line(level: Level, rom_name: &str) -> String {
     }
 }
 
+/// The footer hint lines while a gamepad row waits for its button.
+pub const PAD_CAPTURE_HINTS: [&str; 2] = ["Rebind: press a key or button", "Esc cancels"];
+
 /// The two footer hint lines.
 pub fn hints(level: Level, capturing: bool) -> [&'static str; 2] {
     if capturing {
