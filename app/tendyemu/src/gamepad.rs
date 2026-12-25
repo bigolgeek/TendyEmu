@@ -422,6 +422,8 @@ pub(crate) struct PadMemory {
     /// Buttons pressed at the menu or a screen with no game: the game sees each only after it
     /// has been let go.
     swallow: u16,
+    /// The stick was off centre then: the game sees it only after it has been back.
+    hold_stick: bool,
     /// The window does not have the focus.
     unfocused: bool,
 }
@@ -825,6 +827,9 @@ pub fn frame(app: &mut App, pads: &[Option<GamepadState>]) {
     }
     if let Some(one) = &mut game[0] {
         one.buttons &= !app.pad.swallow;
+        if app.pad.hold_stick {
+            (one.left_x, one.left_y) = (0.0, 0.0);
+        }
     }
     let keyboard = crate::keys::current_pad(app).unwrap_or(Buttons::NONE);
     let keyboard2 = crate::keys::current_pad2(app).unwrap_or(Buttons::NONE);
@@ -857,10 +862,14 @@ fn drawer_input(app: &mut App, pad: Option<GamepadState>) {
             None => drive_menu(app, &now, &before),
         }
     }
+    // The stick is held back the same way, until it has been back at the centre.
+    let off = now.left_x.abs().max(now.left_y.abs()) >= DEADZONE;
     if was_outside || outside(app) {
         app.pad.swallow = now.buttons;
+        app.pad.hold_stick = off;
     } else {
         app.pad.swallow &= now.buttons;
+        app.pad.hold_stick &= off;
     }
 }
 
