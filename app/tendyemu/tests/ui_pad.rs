@@ -8,8 +8,9 @@ use tendy_core::{Buttons, SystemKind};
 use tendyemu::app::App;
 use tendyemu::draw;
 use tendyemu::gamepad::{self, GamepadState, PadAct};
-use tendyemu::menu::{Item, ItemAct, Level, Module};
+use tendyemu::menu::{Item, ItemAct, Level, Module, RowAct};
 use tendyemu::paths::Paths;
+use tendyemu::settings::Direction;
 
 /// XInput's `wButtons` bits.
 const UP: u16 = 0x0001;
@@ -38,8 +39,8 @@ impl Scratch {
         Paths::new(self.root.clone())
     }
 
-    /// An app with a built, empty 32 KiB Game Boy cartridge running.
-    fn running(&self) -> App {
+    /// A built, empty 32 KiB Game Boy cartridge.
+    fn cart(&self) -> PathBuf {
         let mut rom = vec![0u8; 0x8000];
         rom[0x100..0x104].copy_from_slice(&[0x00, 0xC3, 0x50, 0x01]);
         rom[0x14D] = rom[0x134..=0x14C]
@@ -47,8 +48,13 @@ impl Scratch {
             .fold(0u8, |sum, byte| sum.wrapping_sub(*byte).wrapping_sub(1));
         let path = self.root.join("pad.gb");
         fs::write(&path, rom).expect("the scratch ROM is writable");
+        path
+    }
+
+    /// An app with that cartridge running.
+    fn running(&self) -> App {
         let mut app = App::new(self.paths());
-        app.open(&path).expect("the built cartridge opens");
+        app.open(&self.cart()).expect("the built cartridge opens");
         assert_eq!(app.system(), Some(SystemKind::Gb));
         app
     }
@@ -131,6 +137,147 @@ fn a_held_direction_repeats_after_the_delay() {
     assert_eq!(at(0.5, DOWN), down);
     assert_eq!(at(0.52, DOWN), []);
     assert_eq!(at(0.54, DOWN), down);
+}
+
+#[test]
+fn a_held_left_or_right_acts_once_per_press() {
+    for (buttons, key) in [(LEFT, "Left"), (RIGHT, "Right")] {
+        let mut repeat_at = 0.0;
+        let mut at =
+            |time, before| gamepad::menu_acts(&pad(buttons), &pad(before), time, &mut repeat_at);
+        assert_eq!(at(0.0, 0), [PadAct::Key(key)]);
+        assert_eq!(at(0.5, buttons), []);
+        assert_eq!(at(1.5, buttons), []);
+    }
+}
+
+#[test]
+fn an_unfocused_window_ignores_the_pad_at_the_menu_and_the_start_screen() {
+    let scratch = Scratch::new("focus");
+    drop(scratch.running());
+    let mut app = App::new(scratch.paths());
+    hold(&mut app, 0);
+    gamepad::set_focused(&mut app, false);
+    press(&mut app, A);
+    assert!(app.machine().is_none(), "A was for another program");
+    press(&mut app, START | BACK);
+    assert!(!app.menu().is_open(), "and so was the chord");
+    press(&mut app, A);
+    gamepad::set_focused(&mut app, true);
+    hold(&mut app, A);
+    assert!(app.machine().is_none(), "held from before is not a press");
+    press(&mut app, A);
+    assert!(app.machine().is_some());
+
+    press(&mut app, START | BACK);
+    let first = label(&app);
+    gamepad::set_focused(&mut app, false);
+    tap(&mut app, DOWN);
+    assert_eq!(label(&app), first);
+    gamepad::set_focused(&mut app, true);
+    for _ in 0..3 {
+        app.tick(0.25);
+    }
+    hold(&mut app, DOWN);
+    assert_eq!(label(&app), first, "no repeat from a press made elsewhere");
+}
+
+#[test]
+fn a_button_held_when_the_pad_appears_is_not_a_press() {
+    let scratch = Scratch::new("appears");
+    drop(scratch.running());
+    let mut app = App::new(scratch.paths());
+    hold(&mut app, A);
+    hold(&mut app, A);
+    assert!(app.machine().is_none(), "held at the first poll");
+    gamepad::frame(&mut app, &[None]);
+    hold(&mut app, A);
+    assert!(app.machine().is_none(), "held as the pad reconnects");
+    press(&mut app, A);
+    assert!(app.machine().is_some(), "a new press counts");
+
+    gamepad::frame(&mut app, &[None]);
+    hold(&mut app, START | BACK);
+    assert!(!app.menu().is_open(), "the chord too");
+    press(&mut app, START | BACK);
+    let first = label(&app);
+    gamepad::frame(&mut app, &[None]);
+    hold(&mut app, DOWN);
+    for _ in 0..3 {
+        app.tick(0.25);
+    }
+    hold(&mut app, DOWN);
+    assert_eq!(
+        label(&app),
+        first,
+        "a direction too, and it does not repeat"
+    );
+}
+
+#[test]
+fn the_stick_held_as_the_menu_closes_waits_for_the_centre() {
+    let scratch = Scratch::new("stick-close");
+    let mut app = scratch.running();
+    let push = |app: &mut App, buttons| {
+        gamepad::frame(app, &[Some(GamepadState::from_xinput(buttons, 0, -30_000))]);
+    };
+    hold(&mut app, 0);
+    push(&mut app, 0);
+    assert!(
+        app.live_pad().contains(Buttons::DOWN),
+        "the game reads the stick"
+    );
+
+    press(&mut app, START | BACK);
+    hold(&mut app, 0);
+    push(&mut app, START | BACK);
+    assert!(!app.menu().is_open());
+    assert!(!app.live_pad().contains(Buttons::DOWN), "the closing frame");
+    push(&mut app, 0);
+    assert!(!app.live_pad().contains(Buttons::DOWN), "not centred yet");
+    hold(&mut app, 0);
+    push(&mut app, 0);
+    assert!(app.live_pad().contains(Buttons::DOWN), "a new push");
+
+    // Closed from the keyboard or mouse, between two pad frames.
+    press(&mut app, START | BACK);
+    push(&mut app, 0);
+    app.menu_mut().close();
+    push(&mut app, 0);
+    assert!(!app.live_pad().contains(Buttons::DOWN));
+}
+
+#[test]
+fn changing_system_disarms_the_gamepad_reset() {
+    let scratch = Scratch::new("reset-system");
+    let mut app = App::new(scratch.paths());
+    let files =
+        [SystemKind::Gb, SystemKind::Gba].map(|system| scratch.paths().gamepad_file(system));
+    for file in &files {
+        fs::create_dir_all(file.parent().expect("in a folder")).expect("writable");
+        fs::write(file, "B = Y\n").expect("writable");
+    }
+    let reset = |app: &mut App| {
+        let last = gamepad::rows(app).len() - 1;
+        assert!(gamepad::on_row(app, last, RowAct::Activate));
+    };
+    reset(&mut app);
+    assert!(app.cycle_system(Direction::Right));
+    reset(&mut app);
+    assert!(files[1].exists(), "armed for another system: ask again");
+    assert!(app.cycle_system(Direction::Left));
+    reset(&mut app);
+    assert!(files[0].exists(), "there and back still disarms");
+
+    // A game changes the system without the selector.
+    assert!(app.cycle_system(Direction::Right));
+    reset(&mut app);
+    app.open(&scratch.cart())
+        .expect("the built cartridge opens");
+    reset(&mut app);
+    assert!(files[0].exists(), "armed for the other system");
+    reset(&mut app);
+    assert!(!files[0].exists(), "asked and answered for this one");
 }
 
 #[test]
