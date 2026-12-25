@@ -410,8 +410,9 @@ pub fn status_word(app: &App) -> &'static str {
 /// What the pad path remembers from frame to frame; the app holds one.
 #[derive(Debug, Default)]
 pub(crate) struct PadMemory {
-    /// Player one's buttons on the last frame: a button already down is not a fresh press.
-    last: GamepadState,
+    /// Player one's pad on the last frame, `None` if it had none: a button already down is not a
+    /// fresh press.
+    last: Option<GamepadState>,
     /// When a held menu direction next repeats, on the app's clock.
     repeat_at: f64,
     /// The slots that had a pad at the last poll, one bit each.
@@ -807,7 +808,7 @@ pub fn on_frame(app: &mut App) {
 /// declares [`Capability::AnalogStick`]).
 pub fn frame(app: &mut App, pads: &[Option<GamepadState>]) {
     note_pads(app, pads);
-    drawer_input(app, pads.first().copied().flatten().unwrap_or_default());
+    drawer_input(app, pads.first().copied().flatten());
     // Paused, or the drawer open: nothing reaches a paused machine, and the motors stop with the
     // input.
     if app.held() {
@@ -836,15 +837,20 @@ pub fn frame(app: &mut App, pads: &[Option<GamepadState>]) {
 
 /// Player one's buttons as the window reads them, game or no game: Start and Back or Guide work
 /// the menu, and a pad rebind row that is waiting takes its press.
-fn drawer_input(app: &mut App, now: GamepadState) {
-    let before = std::mem::replace(&mut app.pad.last, now);
+fn drawer_input(app: &mut App, pad: Option<GamepadState>) {
+    let last = std::mem::replace(&mut app.pad.last, pad);
+    let now = pad.unwrap_or_default();
+    // A pad's first frame, at the start or back from a disconnect, presses nothing: what it
+    // holds was not pressed at this screen.
+    let before = last.unwrap_or(now);
     let outside = |app: &App| app.menu().is_open() || app.machine().is_none();
     let was_outside = outside(app);
-    // The debugger panel owns the window while it is up.
-    if app.pad.unfocused {
-        // A direction still held when the focus comes back does not start repeating.
+    if last.is_none() || app.pad.unfocused {
+        // Nor does a direction held then, or when the focus comes back, start repeating.
         app.pad.repeat_at = f64::INFINITY;
-    } else if !app.debugger().is_open() {
+    }
+    // The debugger panel owns the window while it is up.
+    if !app.pad.unfocused && !app.debugger().is_open() {
         let waiting = app.menu().capture();
         match waiting.filter(|at| at.module == crate::menu::Module::Gamepad) {
             Some(at) => take_button(app, at, &now, &before),
