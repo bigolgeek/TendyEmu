@@ -404,9 +404,16 @@ pub(crate) struct PadMemory {
     last: GamepadState,
     /// When a held menu direction next repeats, on the app's clock.
     repeat_at: f64,
+    /// The slots that had a pad at the last poll, one bit each.
+    here: u8,
     /// Buttons pressed at the menu or a screen with no game: the game sees each only after it
     /// has been let go.
     swallow: u16,
+}
+
+/// Whether a pad answered the last poll.
+pub fn connected(app: &App) -> bool {
+    app.pad.here != 0
 }
 
 /// The pad bits a gamepad contributes without left-stick-to-D-pad synthesis (used when the core
@@ -779,6 +786,10 @@ pub fn on_frame(app: &mut App) {
 /// declares [`Capability::AnalogStick`]).
 pub fn frame(app: &mut App, pads: &[Option<GamepadState>]) {
     note_seen(pads);
+    app.pad.here = pads
+        .iter()
+        .enumerate()
+        .fold(0, |here, (slot, pad)| here | u8::from(pad.is_some()) << slot);
     drawer_input(app, pads.first().copied().flatten().unwrap_or_default());
     // Paused, or the drawer open: nothing reaches a paused machine, and the motors stop with the
     // input.
@@ -853,6 +864,12 @@ fn drive_menu(app: &mut App, now: &GamepadState, before: &GamepadState) {
         let waiting = app.menu().capture().is_some();
         match act {
             PadAct::Menu => app.menu_mut().toggle(),
+            // With no game and no menu, A (the only Enter) opens the first game listed.
+            PadAct::Key("Enter") if !app.menu().is_open() && app.machine().is_none() => {
+                if let Some((index, _)) = crate::draw::idle_recents(app).first() {
+                    app.request(crate::menu::Request::OpenRecent(*index));
+                }
+            }
             PadAct::Key(name) if app.menu().is_open() && (!waiting || name == "Escape") => {
                 crate::menu::key(app.menu_mut(), name);
             }

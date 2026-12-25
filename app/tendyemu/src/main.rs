@@ -238,6 +238,7 @@ async fn run(command: Command) {
                     win_h,
                     "Open a game to start",
                     &draw::idle_recents(&app),
+                    tendyemu::gamepad::connected(&app),
                 ),
             }
         }

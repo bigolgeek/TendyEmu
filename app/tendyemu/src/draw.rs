@@ -108,9 +108,14 @@ pub fn blit(texture: &Texture2D, rect: (f32, f32, f32, f32)) {
     );
 }
 
-/// The idle window's two hint lines under its button: how to drop a file, then the menu key.
-pub fn idle_hints() -> [&'static str; 2] {
-    [DROP_HINT, MENU_KEY_HINT]
+/// The menu line of the start screen while a pad is connected.
+pub const PAD_MENU_HINT: &str = "Press Esc, or Start+Back on the pad, for the menu";
+
+/// The idle window's two hint lines under its button: how to drop a file, then how to reach the
+/// menu, with the pad's buttons when a `pad` is connected.
+pub fn idle_hints(pad: bool) -> [&'static str; 2] {
+    let menu = if pad { PAD_MENU_HINT } else { MENU_KEY_HINT };
+    [DROP_HINT, menu]
 }
 
 /// The idle window's playing keys, as the built-in layouts have them (NES Select is right Shift).
@@ -233,7 +238,13 @@ pub fn paint_pause(text: &str, win_w: f32, win_h: f32) {
 
 /// What the window shows before a game opens: the message, the "Open ROM..." button, the hints
 /// under it (#273), the playing keys and the recent games.
-pub fn paint_idle(win_w: f32, win_h: f32, message: &str, recents: &[(usize, String)]) {
+pub fn paint_idle(
+    win_w: f32,
+    win_h: f32,
+    message: &str,
+    recents: &[(usize, String)],
+    pad: bool,
+) {
     let size = 20.0;
     let width = text_width(message, size);
     draw_text(
@@ -246,7 +257,7 @@ pub fn paint_idle(win_w: f32, win_h: f32, message: &str, recents: &[(usize, Stri
     let rect = idle_button(win_w, win_h);
     paint_open_button(rect);
     let mut baseline = rect.1 + rect.3 + 24.0;
-    for hint in idle_hints() {
+    for hint in idle_hints(pad) {
         let width = text_width(hint, 14.0);
         draw_text(hint, ((win_w - width) / 2.0).max(8.0), baseline, 14.0, DIM);
         baseline += 20.0;
@@ -261,7 +272,12 @@ pub fn paint_idle(win_w: f32, win_h: f32, message: &str, recents: &[(usize, Stri
     line(PLAY_HINTS[0], bottom + 68.0, DIM);
     line(PLAY_HINTS[1], bottom + 84.0, DIM);
     if !recents.is_empty() {
-        line("Recent games (click to open)", bottom + 102.0, TEXT);
+        let heading = if pad {
+            "Recent games (click, or pad A for the first)"
+        } else {
+            "Recent games (click to open)"
+        };
+        line(heading, bottom + 102.0, TEXT);
     }
     for (row, (_, label)) in recents.iter().enumerate() {
         let (_, y, w, _) = recent_rect(row, win_w, win_h);
@@ -1403,7 +1419,7 @@ mod tests {
     fn the_menu_key_is_named_once_everywhere() {
         assert_eq!(MENU_KEY_HINT, "Press Esc for the menu");
         assert!(
-            idle_hints().contains(&MENU_KEY_HINT),
+            idle_hints(false).contains(&MENU_KEY_HINT),
             "the idle window uses the shared sentence"
         );
         let readme = include_str!("../../../README.md");

@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 use tendy_core::{Buttons, SystemKind};
 use tendyemu::app::App;
+use tendyemu::draw;
 use tendyemu::gamepad::{self, GamepadState, PadAct};
 use tendyemu::menu::{Item, ItemAct, Level, Module};
 use tendyemu::paths::Paths;
@@ -227,6 +228,47 @@ fn a_keyboard_rebind_row_takes_no_pad_button_and_b_cancels_it() {
     tap(&mut app, B);
     assert!(app.menu().capture().is_none());
     assert_eq!(app.menu().level(), Level::Input);
+}
+
+#[test]
+fn a_opens_the_first_recent_game_from_the_start_and_refusal_screens() {
+    let scratch = Scratch::new("start");
+    drop(scratch.running());
+    let mut app = App::new(scratch.paths());
+    assert!(app.machine().is_none());
+    press(&mut app, A);
+    assert!(app.machine().is_some(), "A opened the recent game");
+    hold(&mut app, A);
+    assert!(!app.live_pad().contains(Buttons::A), "that A is not the game's");
+
+    let junk = scratch.root.join("junk.bin");
+    fs::write(&junk, [0u8; 64]).expect("the scratch file is writable");
+    let mut app = App::new(scratch.paths());
+    assert!(app.open(&junk).is_err());
+    assert!(app.refusal().is_some(), "the refusal screen is up");
+    press(&mut app, A);
+    assert!(app.machine().is_some(), "A opened the recent game");
+}
+
+#[test]
+fn the_start_screen_names_the_pad_buttons_when_a_pad_is_connected() {
+    let scratch = Scratch::new("hint");
+    let mut app = App::new(scratch.paths());
+    assert!(!gamepad::connected(&app));
+    hold(&mut app, 0);
+    assert!(gamepad::connected(&app));
+    assert_eq!(draw::idle_hints(true)[1], draw::PAD_MENU_HINT);
+    gamepad::frame(&mut app, &[None]);
+    assert!(!gamepad::connected(&app));
+}
+
+#[test]
+fn a_with_no_recent_game_does_nothing() {
+    let scratch = Scratch::new("start-empty");
+    let mut app = App::new(scratch.paths());
+    press(&mut app, A);
+    assert!(app.machine().is_none() && !app.menu().is_open());
+    assert!(app.take_request().is_none());
 }
 
 #[test]
