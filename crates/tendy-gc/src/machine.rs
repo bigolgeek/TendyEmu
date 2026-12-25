@@ -1139,7 +1139,8 @@ mod tests {
 
     /// `[gc] cpu = "interpreter"` is the escape hatch (#259): a machine on it generates no host
     /// code, the DSP's and the vertex decoder's included. The same frames on the recompiler build
-    /// all three, which shows the guest work here does reach them.
+    /// the CPU's and the vertex decoder's, which shows the guest work here does reach them; the
+    /// DSP's needs its own `[gc] dsp = "jit"`.
     #[cfg(all(feature = "gc-jit", target_arch = "x86_64"))]
     #[test]
     fn an_interpreter_machine_builds_no_recompiler() {
@@ -1172,7 +1173,7 @@ mod tests {
 
         assert_eq!(
             recompilers_built(Cpu::Jit),
-            [("vertex", true), ("cpu", true), ("dsp", true)],
+            [("vertex", true), ("cpu", true), ("dsp", false)],
             "the control run"
         );
         assert_eq!(
