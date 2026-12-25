@@ -1009,14 +1009,16 @@ pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
 }
 
 /// The "Reset gamepad buttons" row: the first Enter asks, the second removes the system's
-/// `gamepad.txt`, since a missing file is the built-in table.
+/// `gamepad.txt`, since a missing file is the built-in table. The question is for the system in
+/// view when it was asked.
 fn reset_buttons(app: &mut App) -> bool {
-    if !app.second_press("pad reset", 0) {
+    let system = app.view_system() as u8;
+    if !app.second_press("pad reset", system) {
         app.show_notice(
             "Reset gamepad buttons? Press Enter or pad A again to confirm",
             false,
         );
-        app.arm_confirm("pad reset", 0);
+        app.arm_confirm("pad reset", system);
         return true;
     }
     let file = app.paths().gamepad_file(app.view_system());

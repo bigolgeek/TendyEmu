@@ -490,6 +490,8 @@ impl App {
             settings::Direction::Right => (at + 1) % count,
         };
         self.view_system = Some(SystemKind::ALL[next]);
+        // A question asked about the system that was in view is dropped.
+        self.confirm = None;
         true
     }
 
