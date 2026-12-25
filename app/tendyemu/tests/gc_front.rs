@@ -364,6 +364,35 @@ fn the_cpu_setting_selects_the_backend() {
     }
 }
 
+/// `[gc] dsp` picks the audio processor's: the interpreter unless `jit` is written.
+#[test]
+fn the_dsp_setting_is_off_until_asked_for() {
+    let scratch = Scratch::new("dsp-select");
+    let disc_path = scratch.file("dsp.iso", &disc(b"GSPE01"));
+    for (text, expected) in [
+        ("", false),
+        ("[gc]\ndsp = \"interpreter\"\n", false),
+        ("[gc]\ndsp = \"jit\"\n", has_recompiler()),
+    ] {
+        fs::write(scratch.paths().config_file(), text).expect("the settings file");
+        let mut app = App::new(scratch.paths());
+        app.open(&disc_path).expect("the disc opens");
+        let dsp = app
+            .machine()
+            .and_then(|machine| machine.as_any().downcast_ref::<tendy_gc::GcMachine>())
+            .map(tendy_gc::GcMachine::dsp_recompiler);
+        assert_eq!(dsp, Some(expected), "{text:?}");
+        // Asking where it cannot be had is said, as for the CPU.
+        let notice = app.notice().expect("the open line").text.clone();
+        let refused = text.contains("jit") && !has_recompiler();
+        assert_eq!(
+            notice.ends_with("using the interpreter"),
+            refused,
+            "{notice}"
+        );
+    }
+}
+
 /// `[gc] cpu = "jit"` (#259) on a build without the recompiler boots the disc on the interpreter
 /// and says so; with it, the open is the ordinary one.
 #[test]

@@ -56,6 +56,9 @@ pub enum Row {
     /// Which GameCube CPU backend the next open runs (#259). `interpreter` is the way past a
     /// recompiler bug.
     GcCpu,
+    /// Whether the GameCube's audio processor uses its recompiler too. Off until chosen: no real
+    /// disc has run it.
+    GcDsp,
     /// The optional DS-mode images (`05-ds.md` §4.2, §9.3): a 256 KiB firmware, a 16 KiB ARM7
     /// BIOS and a 4 or 32 KiB ARM9 BIOS. Empty leaves the generated firmware or HLE BIOS in place;
     /// a named file wins over the `ds/` drop-in, and a bad one is refused by path.
@@ -91,7 +94,7 @@ pub enum Row {
 }
 
 /// The rows in drawer order.
-pub const ALL: [Row; 43] = [
+pub const ALL: [Row; 44] = [
     Row::StatusBar,
     Row::Rewind,
     Row::Console,
@@ -114,6 +117,7 @@ pub const ALL: [Row; 43] = [
     Row::Firmware,
     Row::GcBootMenu,
     Row::GcCpu,
+    Row::GcDsp,
     Row::DsFirmware,
     Row::DsBios7,
     Row::DsBios9,
@@ -162,6 +166,7 @@ pub fn key(row: Row) -> &'static str {
         Row::Firmware => "firmware",
         Row::GcBootMenu => "boot_menu",
         Row::GcCpu => "cpu",
+        Row::GcDsp => "dsp",
         Row::DsFirmware => "firmware",
         Row::DsBios7 => "bios7",
         Row::DsBios9 => "bios9",
@@ -204,6 +209,7 @@ pub fn label(row: Row) -> &'static str {
         Row::Firmware => "Console start-up file",
         Row::GcBootMenu => "Boot menu",
         Row::GcCpu => "CPU",
+        Row::GcDsp => "Audio CPU",
         Row::DsFirmware => "DS firmware",
         Row::DsBios7 => "DS ARM7 BIOS",
         Row::DsBios9 => "DS ARM9 BIOS",
@@ -261,6 +267,7 @@ fn desc(row: Row) -> &'static str {
             "IPL: start-up menu, from ipl.bin in your GameCube folder (on next open)"
         }
         Row::GcCpu => "Interpreter is slower, and avoids recompiler crashes (on next open)",
+        Row::GcDsp => "The recompiler for audio is untried on real discs (on next open)",
         Row::DsFirmware => {
             "A 256 KiB DS firmware file to use instead of the built-in one (on next open)"
         }
@@ -298,6 +305,7 @@ pub fn is_advanced(row: Row) -> bool {
                 | Row::NesDip(_)
                 | Row::GcBootMenu
                 | Row::GcCpu
+                | Row::GcDsp
                 | Row::BootRom
                 | Row::BootRomFile
                 | Row::SgbSoundRom
@@ -331,7 +339,8 @@ fn kind(row: Row) -> RowKind {
         | Row::NesPc10Mirroring
         | Row::NesPort(_)
         | Row::NesExpansion
-        | Row::GcCpu => RowKind::Choice,
+        | Row::GcCpu
+        | Row::GcDsp => RowKind::Choice,
         _ => RowKind::Pick,
     }
 }
@@ -360,7 +369,7 @@ fn section(row: Row) -> &'static str {
         | Row::NesExpansion
         | Row::NesHistory => "nes",
         Row::Firmware => "snes",
-        Row::GcBootMenu | Row::GcCpu => "gc",
+        Row::GcBootMenu | Row::GcCpu | Row::GcDsp => "gc",
         Row::DsFirmware
         | Row::DsBios7
         | Row::DsBios9
@@ -394,7 +403,7 @@ fn system(row: Row) -> Option<SystemKind> {
         | Row::NesExpansion
         | Row::NesHistory => Some(SystemKind::Nes),
         Row::Firmware => Some(SystemKind::Snes),
-        Row::GcBootMenu | Row::GcCpu => Some(SystemKind::Gc),
+        Row::GcBootMenu | Row::GcCpu | Row::GcDsp => Some(SystemKind::Gc),
         Row::DsFirmware
         | Row::DsBios7
         | Row::DsBios9
@@ -404,10 +413,10 @@ fn system(row: Row) -> Option<SystemKind> {
     }
 }
 
-/// The GameCube's two rows: both are read before a disc boots, so both are offered with nothing
+/// The GameCube's three rows: all are read before a disc boots, so all are offered with nothing
 /// running.
 fn is_gc(row: Row) -> bool {
-    matches!(row, Row::GcBootMenu | Row::GcCpu)
+    matches!(row, Row::GcBootMenu | Row::GcCpu | Row::GcDsp)
 }
 
 /// Whether the row is one of the DS/DSi image files (`05-ds.md` §4.2, §9.3).
@@ -512,6 +521,7 @@ fn visible_with(row: Row, running: Option<SystemKind>, config: &Config, cabinet:
 }
 
 const CPU_CHOICES: [&str; 3] = ["auto", "jit", "interpreter"];
+const DSP_CHOICES: [&str; 2] = ["interpreter", "jit"];
 const REWIND_CHOICES: [&str; 6] = ["0", "5", "10", "30", "60", "120"];
 const CONSOLE_CHOICES: [&str; 4] = ["auto", "dmg", "cgb", "sgb"];
 /// The models the `gnw.model` row offers: `auto` (the CRC names the dump) and every model this
@@ -596,6 +606,10 @@ pub fn text(config: &Config, running: Option<SystemKind>, row: Row) -> String {
             "jit" => "Recompiler".to_string(),
             "interpreter" => "Interpreter".to_string(),
             _ => "Auto".to_string(),
+        },
+        Row::GcDsp => match value.as_str() {
+            "jit" => "Recompiler".to_string(),
+            _ => "Interpreter".to_string(),
         },
         Row::NesPort(_) => match value.as_str() {
             "zapper" => "Zapper".to_string(),
@@ -780,6 +794,7 @@ pub fn apply(config: &mut Config, running: Option<SystemKind>, row: Row, act: Ro
         Row::NesHistory => flipped(&current).to_string(),
         Row::GcBootMenu => flipped(&current).to_string(),
         Row::GcCpu => next(&CPU_CHOICES, &current, "auto", direction),
+        Row::GcDsp => next(&DSP_CHOICES, &current, "interpreter", direction),
         _ => return false,
     };
     let section = match row {
@@ -815,6 +830,7 @@ fn announced(row: Row) -> Option<&'static str> {
         }
         Row::GcBootMenu => Some("the boot menu applies when a disc is opened again"),
         Row::GcCpu => Some("the CPU choice applies when a disc is opened again"),
+        Row::GcDsp => Some("the audio CPU choice applies when a disc is opened again"),
         _ if is_ds_file(row) => Some("the DS files apply when the game is opened again"),
         _ => None,
     }
@@ -1345,6 +1361,23 @@ mod tests {
             assert!(apply(&mut config, gc, Row::GcCpu, RowAct::Activate));
             assert_eq!(config.get("gc", "cpu"), Some(word));
             assert_eq!(text(&config, gc, Row::GcCpu), label);
+        }
+    }
+
+    /// The audio CPU row: interpreter until chosen, writes `[gc] dsp`.
+    #[test]
+    fn the_audio_cpu_row_starts_on_the_interpreter_and_writes_its_section() {
+        let mut config = Config::new();
+        let gc = Some(SystemKind::Gc);
+        assert!(visible(Row::GcDsp, gc, &config));
+        assert!(visible(Row::GcDsp, None, &config));
+        assert!(!visible(Row::GcDsp, Some(SystemKind::Gb), &config));
+        assert_eq!(text(&config, gc, Row::GcDsp), "Interpreter");
+
+        for (word, label) in [("jit", "Recompiler"), ("interpreter", "Interpreter")] {
+            assert!(apply(&mut config, gc, Row::GcDsp, RowAct::Activate));
+            assert_eq!(config.get("gc", "dsp"), Some(word));
+            assert_eq!(text(&config, gc, Row::GcDsp), label);
         }
     }
 
