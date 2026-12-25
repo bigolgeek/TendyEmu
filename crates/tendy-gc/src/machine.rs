@@ -7,6 +7,7 @@
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use backend_wgpu::GxRenderer;
@@ -654,12 +655,34 @@ impl Machine for GcMachine {
     }
 }
 
+/// Set by a front end that draws its own window with OpenGL ([`leave_gl_to_the_window`]).
+static WINDOW_OWNS_GL: AtomicBool = AtomicBool::new(false);
+
+/// For a front end that draws its window with OpenGL on the thread that opens discs: call it before
+/// opening one. wgpu's GL backend makes its own context current just by starting and then sets
+/// none, even when another backend is picked: the window's draws go nowhere and its next shader
+/// compile panics. After this call a disc opens on Vulkan, DirectX 12 or Metal only, and a computer
+/// with none of them gets a refusal. Headless runs keep every backend.
+pub fn leave_gl_to_the_window() {
+    WINDOW_OWNS_GL.store(true, Ordering::Relaxed);
+}
+
+/// The wgpu backends a machine may start.
+fn backends(window_owns_gl: bool) -> wgpu::Backends {
+    let _ = window_owns_gl;
+    wgpu::Backends::all()
+}
+
 /// Creates a headless wgpu device: an adapter with no surface, as the core's own screenshotter
 /// does. Fails on a machine with no usable adapter, which is a real refusal: without a GPU device
 /// there is no readback, so a GameCube picture can never be shown.
 pub(crate) fn acquire() -> Result<(Device, Queue), String> {
+    acquire_on(backends(WINDOW_OWNS_GL.load(Ordering::Relaxed)))
+}
+
+fn acquire_on(backends: wgpu::Backends) -> Result<(Device, Queue), String> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::all(),
+        backends,
         ..wgpu::InstanceDescriptor::new_without_display_handle()
     });
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -991,6 +1014,10 @@ fn axis(value: i16) -> u8 {
 
 #[cfg(test)]
 mod coherence_tests;
+
+/// The window's GL context survives a disc opening (needs a real context, so Windows only).
+#[cfg(all(test, windows))]
+mod gl_context_tests;
 
 /// SPEC §13.3: the deterministic differential opcode fuzzer (test-only, needs the recompiler).
 #[cfg(all(test, feature = "gc-jit", target_arch = "x86_64"))]
