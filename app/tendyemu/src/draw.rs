@@ -65,6 +65,17 @@ pub fn text_width(text: &str, size: f32) -> f32 {
     measure_text(text, None, size as u16, 1.0).width
 }
 
+/// The widest a row's value may be: half the row. `keep` is the label width of a file row, whose
+/// value is a file name: there the name is cut further so the label stays whole.
+fn value_room(dw: f32, hotkey_w: f32, keep: Option<f32>) -> f32 {
+    let half = (dw - menu::ITEM_X - hotkey_w) / 2.0;
+    let room = keep.map_or(half, |label_w| {
+        half.min(dw - menu::ITEM_X - 2.0 * menu::ROW_INSET - hotkey_w - label_w)
+    });
+    // Never below a few letters of the value.
+    room.max(40.0)
+}
+
 /// `text` cut to `max_w` with an ellipsis: the drawer never runs a value into the window edge.
 pub fn fit_with_ellipsis(text: &str, max_w: f32, size: f32) -> String {
     if text_width(text, size) <= max_w {
@@ -537,8 +548,13 @@ pub fn paint_drawer(title: &str, menu: &Menu, entries: &[Entry], layout: &Layout
                 let colour = if item.enabled { TEXT } else { DIM };
                 let hotkey = row_hotkey(&item.row);
                 let hotkey_w = hotkey.map_or(0.0, |key| text_width(key, layout.size) + HOTKEY_GAP);
-                // The value gets at most half the row, so a long file name cannot cut the label.
-                let value_room = ((layout.dw - menu::ITEM_X - hotkey_w) / 2.0).max(10.0);
+                // The value gets at most half the row, so a long one cannot push the label out.
+                let value_room = value_room(
+                    layout.dw,
+                    hotkey_w,
+                    matches!(item.row.kind, RowKind::Pick)
+                        .then(|| text_width(&item.row.label, layout.size)),
+                );
                 let value_w = if item.row.value.is_empty() {
                     0.0
                 } else {
@@ -1105,6 +1121,17 @@ mod tests {
         let (x, y, w, h) = thumb_rect(&layout, &layout.slots[0], (160, 144), 960.0, 720.0, true)
             .expect("the picture fits");
         assert_eq!((x, y, w, h), (308.0, 76.0, 80.0, 72.0));
+    }
+
+    /// UI1: a file row keeps its label whole, whatever the file is called; other rows halve.
+    #[test]
+    fn a_file_name_gives_way_to_its_label() {
+        let (dw, label_w) = (320.0, 147.0);
+        let room = value_room(dw, 0.0, Some(label_w));
+        let left = dw - menu::ITEM_X - menu::ROW_INSET - (room + menu::ROW_INSET);
+        assert!(left >= label_w, "{left} < {label_w}");
+        assert_eq!(value_room(dw, 0.0, None), (dw - menu::ITEM_X) / 2.0);
+        assert_eq!(value_room(dw, 0.0, Some(dw)), 40.0);
     }
 
     #[test]

@@ -20,7 +20,7 @@ are in [docs/images/CREDITS.md](docs/images/CREDITS.md).
 ![NES: Nova the Squirrel](docs/images/nes.png)
 ![Super NES: Gothicvania](docs/images/super-nes.png)
 
-![The drawer menu, open over a running game](docs/images/drawer.png)
+![The Video page of the drawer menu, on the start screen](docs/images/drawer.png)
 
 ## Install
 
