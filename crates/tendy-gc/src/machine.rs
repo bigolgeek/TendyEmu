@@ -94,6 +94,13 @@ impl Cpu {
         };
         (cpu, notice)
     }
+
+    /// The same for `[gc] dsp`: whether the DSP recompiler was asked for and can be had. Only
+    /// `jit` asks; the interpreter is the default.
+    pub fn dsp_from_setting(word: &str) -> (bool, Option<&'static str>) {
+        let word = if word == "jit" { word } else { "interpreter" };
+        wants_jit(word, cfg!(feature = "gc-jit"), cfg!(target_arch = "x86_64"))
+    }
 }
 
 /// Whether `[gc] cpu = word` runs the recompiler, given what was built and what the host is.
@@ -219,6 +226,17 @@ impl GcMachine {
     /// The CPU backend this machine runs.
     pub fn cpu(&self) -> Cpu {
         self.cpu
+    }
+
+    /// Whether the DSP (audio processor) may use the recompiler too: it does when this is on and
+    /// [`Self::cpu`] is the recompiler. Off until asked for (`[gc] dsp`).
+    pub fn set_dsp_recompiler(&mut self, on: bool) {
+        self.core.emu.dsp_recompiler = on;
+    }
+
+    /// What [`Self::set_dsp_recompiler`] last set.
+    pub fn dsp_recompiler(&self) -> bool {
+        self.core.emu.dsp_recompiler
     }
 
     fn open_with_boot(path: &Path, ipl: Option<&[u8]>, cpu: Cpu) -> Result<Self, String> {
@@ -443,7 +461,9 @@ impl Machine for GcMachine {
             }),
         };
         if let Some((core, disc)) = fresh {
+            let dsp_recompiler = self.dsp_recompiler();
             self.core = core;
+            self.set_dsp_recompiler(dsp_recompiler);
             for (index, image) in cards.into_iter().enumerate() {
                 if let Some(image) = image {
                     self.attach_card(u8::try_from(index).unwrap(), &image).ok();
@@ -1180,6 +1200,54 @@ mod tests {
             recompilers_built(Cpu::Interpreter),
             [("vertex", false), ("cpu", false), ("dsp", false)]
         );
+    }
+
+    /// The audio processor is interpreted unless `[gc] dsp = "jit"` asks for its recompiler.
+    /// Either way the interface store that aborted the app on a real disc reaches the mailbox,
+    /// from the CPU's mailbox write (which runs the DSP at once) and from the scheduled batch.
+    #[cfg(all(feature = "gc-jit", target_arch = "x86_64"))]
+    #[test]
+    fn the_dsp_is_interpreted_unless_its_recompiler_is_asked_for() {
+        // SI @0xFFFC, #0x1234 (mailbox high); SI @0xFFFD, #0x5678 (mailbox low); HALT.
+        let program = [0x16FCu16, 0x1234, 0x16FD, 0x5678, 0x0021];
+
+        for (word, mailbox_write) in [
+            ("interpreter", false),
+            ("interpreter", true),
+            ("jit", false),
+            ("jit", true),
+        ] {
+            let mut machine = synthetic_on(Cpu::Jit, &synth::boot_program(), &[]);
+            let (asked, notice) = Cpu::dsp_from_setting(word);
+            assert_eq!((asked, notice), (word == "jit", None));
+            // The default is not set here: a new machine must already be on the interpreter.
+            if asked {
+                machine.set_dsp_recompiler(true);
+            }
+            let emu = &mut machine.core.emu;
+            for (at, instruction) in program.iter().enumerate() {
+                emu.dsp.iram[at * 2..at * 2 + 2].copy_from_slice(&instruction.to_be_bytes());
+            }
+            emu.dsp.registers.pc = 0;
+            emu.write_u16(0xCC00_500A, 0); // DSP CSR: out of reset and halt
+            if mailbox_write {
+                emu.write_u16(0xCC00_5000, 0); // CPU->DSP mailbox; the low half runs the DSP
+                emu.write_u16(0xCC00_5002, 0);
+            } else {
+                machine.run_frame();
+            }
+
+            let emu = &machine.core.emu;
+            let case = (word, mailbox_write);
+            assert_eq!(emu.dsp_jit.is_some(), asked, "{case:?}");
+            assert_eq!(emu.dsp.mailbox_to_cpu_hi.raw(), 0x9234, "{case:?}");
+            assert_eq!(emu.dsp.mailbox_to_cpu_lo.raw(), 0x5678, "{case:?}");
+            // The mailbox path returns as soon as the DSP has answered, before its HALT.
+            assert!(mailbox_write || emu.dsp.csr.halt(), "{case:?}");
+            // A power cycle rebuilds the core and keeps the choice.
+            machine.reset();
+            assert_eq!(machine.dsp_recompiler(), asked, "{case:?}");
+        }
     }
 
     /// Changing `[gc] cpu` between a save and its load is allowed (#259): a state from either
