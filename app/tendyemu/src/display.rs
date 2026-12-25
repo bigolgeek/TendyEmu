@@ -972,19 +972,19 @@ pub fn rows(app: &App) -> Vec<Row> {
                     format!("{}x", options.scale),
                     RowKind::Choice,
                     if running == Some(SystemKind::Nds) {
-                        "Window size: whole multiples of the picture, 1x to 3x."
+                        "How big the window is, 1x to 3x"
                     } else {
-                        "Window size: whole multiples of the picture, 1x to 6x."
+                        "How big the window is, 1x to 6x"
                     },
                 ),
                 DisplayRow::Fullscreen => (
                     "Fullscreen",
                     on_off(options.fullscreen).to_string(),
                     RowKind::Toggle,
-                    "Fill the screen; the picture keeps its shape.",
+                    "Fill the whole screen",
                 ),
                 DisplayRow::IntegerScale => (
-                    "Sharp pixels (whole sizes only)",
+                    "Sharp pixels (whole sizes)",
                     on_off(options.integer_scale).to_string(),
                     RowKind::Toggle,
                     "Integer scale: whole sizes only, so every pixel stays sharp.",
@@ -1053,7 +1053,7 @@ pub fn rows(app: &App) -> Vec<Row> {
                     "The LCD cell grid, its ghosting, or each pixel doubled.",
                 ),
                 DisplayRow::Vsync => (
-                    "Smooth motion (prevents tearing)",
+                    "Smooth motion (no tearing)",
                     on_off(options.vsync).to_string(),
                     RowKind::Toggle,
                     "Vsync: waits for the screen each frame to stop tearing (next start)",

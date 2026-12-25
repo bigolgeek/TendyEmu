@@ -600,7 +600,7 @@ fn own_rows(app: &App, level: Level) -> Vec<Row> {
             rows.last_mut().expect("just pushed").value = ">".to_string();
             let mut hardcore = Row::action(
                 "Hardcore mode",
-                "Block cheats, rewind, slow motion, frame advance, state loading and the debugger",
+                "For achievements: no cheats, rewind, slow motion or loading saves",
                 "",
                 Request::Hardcore,
             );

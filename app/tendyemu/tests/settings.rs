@@ -232,7 +232,7 @@ fn every_page_has_one_owner_for_each_picture_row() {
         .iter()
         .flat_map(|group| group.rows.iter().map(|row| row.label.as_str()))
         .collect();
-    for label in ["Scale", "Fullscreen", "Sharp pixels (whole sizes only)"] {
+    for label in ["Scale", "Fullscreen", "Sharp pixels (whole sizes)"] {
         assert_eq!(
             labels.iter().filter(|row| **row == label).count(),
             1,

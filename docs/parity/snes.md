@@ -66,7 +66,7 @@ status word only.
 |---|---|---|
 | Scale row, 1x to 6x | yes | `drawer: Video > Scale` |
 | Fullscreen row | yes | `drawer: Video > Fullscreen` |
-| Integer-scale row | yes | `drawer: Video > Sharp pixels (whole sizes only)` |
+| Integer-scale row | yes | `drawer: Video > Sharp pixels (whole sizes)` |
 | The picture is 256x224 at native size | yes | `tests: tests/display.rs::native_size_snes` |
 | The window follows the scale and the bar | yes | `tests: src/display.rs::the_window_is_the_picture_at_the_scale_plus_the_bar` |
 | Status bar on/off row | yes | `drawer: System > Status bar` |

@@ -706,7 +706,7 @@ fn the_vsync_row_picks_the_swap_interval_the_window_starts_with() {
     app.refresh();
     let at = display::rows(&app)
         .iter()
-        .position(|row| row.label == "Smooth motion (prevents tearing)")
+        .position(|row| row.label == "Smooth motion (no tearing)")
         .expect("the Video page offers the Vsync row");
     assert_eq!(display::rows(&app)[at].kind, RowKind::Toggle);
     assert_eq!(display::rows(&app)[at].value, "On");

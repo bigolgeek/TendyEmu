@@ -4,9 +4,11 @@ The menu uses plainer words. Settings keys and saved values are unchanged, so an
 |---|---|
 | Open ROM... (menu row and start-screen button) | Open game... |
 | Recent ROMs | Recent games |
+| "ROM" in the recent games list and on the start screen | "game" |
+| (none) on an empty file row | None |
 | Write the battery and close | Save and quit |
-| Integer scale | Sharp pixels (whole sizes only) |
-| Vsync | Smooth motion (prevents tearing) |
+| Integer scale | Sharp pixels (whole sizes) |
+| Vsync | Smooth motion (no tearing) |
 | Crop top / Crop bottom / Crop sides | Hide top edge / Hide bottom edge / Hide side edges |
 | Curvature | Curved screen |
 | Bloom | Glow |

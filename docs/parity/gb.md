@@ -61,7 +61,7 @@ Sizes: S is a few hours in one module, M a day across two, L more than that.
 | --- | --- | --- |
 | Scale the picture (the old app offered 2x-6x) | yes | Video > Scale |
 | Fullscreen | yes | Video > Fullscreen |
-| Integer scaling | yes | Video > Sharp pixels (whole sizes only) |
+| Integer scaling | yes | Video > Sharp pixels (whole sizes) |
 | Per-game picture settings | yes | This game > Scale (this game) |
 | A screenshot of the picture at the machine's own size | yes | Video > Take screenshot |
 | Record GIF, WAV, GIF + WAV or MP4 | yes | This game > Record |

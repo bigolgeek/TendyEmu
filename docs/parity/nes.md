@@ -46,7 +46,7 @@ full, including the settings that only appeared in its config file.
 | Scale | yes | `Video > Scale` |
 | Fullscreen | yes | `Video > Fullscreen` |
 | Aspect: square pixels or 4:3 | yes | `Video > Aspect` |
-| Integer scale | yes | `Video > Sharp pixels (whole sizes only)` |
+| Integer scale | yes | `Video > Sharp pixels (whole sizes)` |
 | Crop top, bottom and side | yes | `Video > Hide top edge`, `Video > Hide bottom edge`, `Video > Hide side edges`; the window follows the smaller picture and a hidden row still runs (`test:crates/tendy-nes/tests/it/machine.rs::cropping_the_overscan_hides_pixels_and_changes_no_emulated_state`) — #104 |
 | Palette: built-in, generated NTSC, or a .pal file | yes | `Video > Palette`; a step swaps the built-in and generated tables and Activate opens a .pal file — #105 |
 | NTSC composite filter | gap | no filter row — #50 |

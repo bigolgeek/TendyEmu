@@ -615,9 +615,9 @@ fn rows_that_wait_for_a_start_say_so() {
         find_page("Video").expect("the drawer has a Video page"),
     );
     assert!(
-        video["Smooth motion (prevents tearing)"].contains("(next start)"),
+        video["Smooth motion (no tearing)"].contains("(next start)"),
         "Vsync waits for the next start and must say so: {:?}",
-        video["Smooth motion (prevents tearing)"]
+        video["Smooth motion (no tearing)"]
     );
     assert!(
         video["Region"].contains("(on next open)"),

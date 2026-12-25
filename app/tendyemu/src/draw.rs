@@ -537,10 +537,12 @@ pub fn paint_drawer(title: &str, menu: &Menu, entries: &[Entry], layout: &Layout
                 let colour = if item.enabled { TEXT } else { DIM };
                 let hotkey = row_hotkey(&item.row);
                 let hotkey_w = hotkey.map_or(0.0, |key| text_width(key, layout.size) + HOTKEY_GAP);
+                // The value gets at most half the row, so a long file name cannot cut the label.
+                let value_room = ((layout.dw - menu::ITEM_X - hotkey_w) / 2.0).max(10.0);
                 let value_w = if item.row.value.is_empty() {
                     0.0
                 } else {
-                    text_width(&item.row.value, layout.size) + menu::ROW_INSET
+                    text_width(&item.row.value, layout.size).min(value_room) + menu::ROW_INSET
                 };
                 let label_w = layout.dw - menu::ITEM_X - menu::ROW_INSET - value_w - hotkey_w;
                 let label = fit_with_ellipsis(&item.row.label, label_w.max(10.0), layout.size);
@@ -552,11 +554,7 @@ pub fn paint_drawer(title: &str, menu: &Menu, entries: &[Entry], layout: &Layout
                     DIM
                 };
                 if !item.row.value.is_empty() {
-                    let value = fit_with_ellipsis(
-                        &item.row.value,
-                        ((layout.dw - menu::ITEM_X - hotkey_w) / 2.0).max(10.0),
-                        layout.size,
-                    );
+                    let value = fit_with_ellipsis(&item.row.value, value_room, layout.size);
                     let x = value_limit - text_width(&value, layout.size);
                     draw_text(&value, x, baseline, layout.size, value_colour);
                 }
