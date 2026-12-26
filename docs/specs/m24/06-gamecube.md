@@ -559,11 +559,13 @@ Any other word is `auto`, with a one-line settings notice. The app enables `gc-j
 targets, so every normal build and release there has the recompiler; `tendy-gc` on its own leaves
 it off, which keeps a build without it (the gate and CI lint that one).
 
-`[gc] dsp = "interpreter" | "jit"`, default `interpreter`; the drawer's **Audio CPU** row writes
-it. The DSP is interpreted unless it says `jit` *and* the machine's CPU backend is the recompiler:
-no real disc has run the DSP recompiler yet, so it is opt-in until one has. `jit` where the
-recompiler cannot be had gives the same notice line as `cpu`; any other word is `interpreter`,
-with a one-line settings notice.
+`[gc] dsp = "auto" | "jit" | "interpreter"`, default `auto`; the drawer's **Audio CPU** row writes
+it. The words mean what they mean for `cpu`, with one addition: the DSP recompiler also needs the
+machine's CPU backend to be the recompiler, so `cpu = "interpreter"` interprets both. `jit` where
+the recompiler cannot be had gives the same notice line as `cpu`; any other word is `auto`, with a
+one-line settings notice. No real disc has run the DSP recompiler yet (synthetic programs only,
+compared with the interpreter): a bug in it can close the app or make sound wrong, and
+`dsp = "interpreter"` is the way out.
 
 - The backend is chosen before the machine boots. `Cpu::Jit` exists only in x86-64 builds with
   `gc-jit`; elsewhere `tendy-jit` compiles and `Jit::new` answers `Unsupported`.

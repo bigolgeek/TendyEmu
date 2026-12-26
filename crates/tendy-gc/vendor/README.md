@@ -261,6 +261,13 @@ Each change carries a `TendyEmu spike edit:` comment at the site.
     `crates/gecko/src/flipper/dsp.rs` (`execute_dsp_batch`, `drain_dsp_synchronous`) — the DSP
     recompiler runs only when the flag is set and the execution mode is the recompiler; otherwise
     the DSP interpreter runs. No real disc has run the DSP recompiler yet. Marked at the sites.
+34. `crates/gecko/src/flipper/dsp/jit/frontend.rs`, `.../dsp/jit.rs`, `.../dsp/core/stack.rs` —
+    a loop end pushed on `$st2` by LRI, LR, LRR* or MRR loops back in the recompiler, as it does
+    in the interpreter. The table of loop ends is indexed by the value on the stack; an
+    instruction that writes `$st2` ends its block and leaves compiled code; `DspJit::run` adds
+    any stack value it did not know and then drops the compiled blocks. Marked at the sites.
+35. `crates/gecko/src/flipper/dsp.rs`, `.../dsp/interpreter.rs` — the warnings for an unknown
+    DSP word and for a DMA past the end of DSP memory are each logged once. Marked at the sites.
 
 ## Licence obligations
 

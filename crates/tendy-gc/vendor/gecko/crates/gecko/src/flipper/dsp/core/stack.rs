@@ -56,6 +56,12 @@ impl<const N: usize> DspStack<N> {
         value
     }
 
+    /// TendyEmu spike edit: every slot, live or not, for the recompiler's loop ends. A pop
+    /// past the bottom wraps and makes any of them the top again.
+    pub fn slots(&self) -> &[u16; N] {
+        &self.data
+    }
+
     #[inline(always)]
     pub fn is_empty(&self) -> bool {
         self.ptr == 0

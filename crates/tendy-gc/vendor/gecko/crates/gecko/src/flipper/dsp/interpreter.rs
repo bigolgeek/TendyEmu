@@ -9,8 +9,9 @@ use crate::system::{System, SystemId};
 #[inline(never)]
 pub fn invalid<const SYSTEM: SystemId>(_ctx: &mut System<SYSTEM>, instr: Instruction) {
     // TendyEmu spike edit: this panicked, so a guest word could abort the app.
-    // An unknown word now does nothing.
-    tracing::warn!("unimplemented DSP opcode {:#06x}", instr.0);
+    // An unknown word now does nothing, and only the first one is reported.
+    static WARNED: std::sync::Once = std::sync::Once::new();
+    WARNED.call_once(|| tracing::warn!("unimplemented DSP opcode {:#06x}", instr.0));
 }
 
 #[inline(always)]

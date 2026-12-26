@@ -177,13 +177,50 @@ fn every_word(seed: u64) -> Pair {
     pair
 }
 
-/// A write to `$st2`, the loop-end stack, by MRR, LRI, LR or LRR*. A known gap, not compared in
-/// longer programs: the recompiler takes loop ends from LOOP and BLOOP instructions, so an end
-/// address pushed by hand does not loop back. The interpreter does. Neither panics.
-fn writes_the_loop_end_stack(word: u16) -> bool {
-    matches!(word, 0x008E | 0x00CE)
-        || (word & 0xFC00 == 0x1C00 && (word >> 5) & 0x1F == 14)
-        || (word & 0xFE00 == 0x1800 && word & 0x1F == 14)
+/// A loop end pushed on `$st2` by hand (LRI, MRR, LR, LRR*) loops back, as one that LOOP or
+/// BLOOP pushed does. Each program counts its passes in `$ar0`.
+#[test]
+fn a_hand_pushed_loop_end_loops_back() {
+    const IAR_AR0: u16 = 0x0008;
+    // LRI $st0, #start (where the loop goes back to); LRI $st3, #3 (passes).
+    let looped = |start: u16, rest: &[u16]| [&[0x008C, start, 0x008F, 3], rest].concat();
+    // LRI $ar1, #end; SR @0x0000, $ar1: the end address, for the forms that load it.
+    let stored = |end: u16, push: &[u16]| [&[0x0081, end, 0x00E1, 0][..], push].concat();
+    let from_memory = |push: u16| looped(9, &stored(10, &[push, IAR_AR0]));
+
+    // A body that was already compiled, by a CALL, before its end is pushed.
+    let mut cached = vec![0x02BF, 0x20]; // CALL 0x20
+    cached.extend([0x008C, 0x0C, 0x008C, 0x20, 0x008F, 3]); // returns to a HALT at last
+    cached.extend([0x008E, 0x21, 0x029F, 0x20]); // LRI $st2; JMP 0x20
+    cached.resize(0x20, HALT);
+    cached.extend([IAR_AR0, IAR_AR0, 0x02DF]); // RET
+
+    for (name, program, passes) in [
+        ("LRI", looped(6, &[0x008E, 7, IAR_AR0]), 3),
+        ("MRR", looped(7, &[0x0081, 8, 0x1DC1, IAR_AR0]), 3),
+        ("LR", looped(10, &stored(11, &[0x00CE, 0, IAR_AR0])), 3),
+        ("LRR", from_memory(0x184E), 3),
+        ("LRRD", from_memory(0x18CE), 3),
+        ("LRRI", from_memory(0x194E), 3),
+        ("LRRN", from_memory(0x19CE), 3),
+        // The last instruction of the body is two words (LRI $ix3).
+        (
+            "two words",
+            looped(6, &[0x008E, 9, IAR_AR0, 0x0087, 0x1234]),
+            3,
+        ),
+        // The push is itself the last instruction of the body.
+        ("push last", looped(4, &[IAR_AR0, 0x008E, 7]), 3),
+        // Two by the CALL, three times round 0x20, one at 0x21 after the loop.
+        ("cached", cached, 6),
+    ] {
+        let [interpreted, compiled] = both_halt(&program);
+        for system in [&interpreted, &compiled] {
+            assert!(system.dsp.csr.halt(), "{name}");
+            assert_eq!(system.dsp.registers.ar[0], passes, "{name}");
+        }
+        assert_eq!(differences(&interpreted, &compiled), "", "{name}");
+    }
 }
 
 /// Programs of 32 random words, a third of them operands: branches, loops, block boundaries.
@@ -195,17 +232,36 @@ fn random_programs(seed: u64, count: u32) -> Pair {
             0 => rng.address(),
             1 => (rng.next() % 0x30) as u16 + 0x10,
             _ => rng.next() as u16,
-        })
-        .map(|word| {
-            if writes_the_loop_end_stack(word) {
-                0
-            } else {
-                word
-            }
         });
         pair.run(&program, rng.next());
     }
     pair
+}
+
+/// Programs thick with `LRI $st2`, mostly counting instructions between, so that the loops they
+/// make are reached.
+#[test]
+fn random_hand_pushed_loop_ends_match_the_interpreter() {
+    let mut pair = Pair::new();
+    let mut rng = Rng(0x8CB9_2BA7_2F3D_8DD7);
+    for _ in 0..3000 {
+        let mut program: [u16; 32] = std::array::from_fn(|_| match rng.next() % 8 {
+            0 => rng.next() as u16,
+            1 => 0x1DC0 | (rng.next() % 4) as u16, // MRR $st2, $arN
+            _ => 0x0008,                           // IAR $ar0
+        });
+        for at in [0, 9, 18] {
+            program[at] = 0x008E;
+            program[at + 1] = (rng.next() % 0x21) as u16;
+        }
+        pair.run(&program, rng.next());
+    }
+    pair.check();
+    assert!(
+        pair.looping < 2000,
+        "{} programs never halted",
+        pair.looping
+    );
 }
 
 #[test]
@@ -231,7 +287,7 @@ fn random_dsp_programs_match_the_interpreter() {
 fn dsp_soak() {
     // Blocks at the recompiler's size limit.
     let mut long = Pair::new();
-    for word in (0..=u16::MAX).filter(|&word| !writes_the_loop_end_stack(word)) {
+    for word in 0..=u16::MAX {
         long.run(&[word; 70], u64::from(word));
     }
     long.check();

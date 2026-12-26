@@ -85,6 +85,16 @@ impl<const SYSTEM: SystemId> DspJit<SYSTEM> {
 
     pub fn run(&mut self, system: &mut System<SYSTEM>, budget: i32) -> u64 {
         self.refresh(&mut system.dsp);
+        // TendyEmu spike edit: a loop end pushed by hand (or left from microcode since
+        // replaced) is not in the blocks compiled so far.
+        if self
+            .jit
+            .frontend()
+            .learn_loop_ends(&system.dsp.registers.loop_addr)
+        {
+            self.jit.clear().expect("DSP JIT cache reset");
+            self.blocks.clear();
+        }
         system.dsp.check_exceptions();
         system.dsp.jit_remaining = budget;
 

@@ -325,9 +325,14 @@ impl<const SYSTEM: SystemId> DspFrontend<SYSTEM> {
         }
     }
 
+    // TendyEmu spike edit: `loop_ends` is indexed by the value LOOP and BLOOP push on `$st2`
+    // (the address after the last instruction), so that a value pushed by hand fits it too.
     pub(super) fn scan_loops(&self, dsp: &Dsp) {
         let mut loop_ends = self.loop_ends.borrow_mut();
         loop_ends.fill(false);
+        // TendyEmu spike edit: what an unused stack slot holds, known from the start so that
+        // `learn_loop_ends` does not count it as new.
+        loop_ends[0] = true;
 
         for base in [0, IROM_BASE] {
             for address in base..base + IMEM_WORDS {
@@ -335,15 +340,35 @@ impl<const SYSTEM: SystemId> DspFrontend<SYSTEM> {
                     Instruction::from_words(dsp.read_imem(address), dsp.read_imem(address + 1));
 
                 match instruction.opcode() {
-                    opcode::LOOP_REG | opcode::LOOPI => loop_ends[address as usize + 1] = true,
+                    opcode::LOOP_REG | opcode::LOOPI => loop_ends[address as usize + 2] = true,
                     opcode::BLOOP | opcode::BLOOPI => {
-                        let end = instruction.imm16();
-                        loop_ends[end as usize] = true;
-                        loop_ends[end.wrapping_sub(1) as usize] = true;
+                        loop_ends[instruction.imm16().wrapping_add(1) as usize] = true;
                     }
                     _ => {}
                 }
             }
+        }
+    }
+
+    /// TendyEmu spike edit: adds the ends on the loop stack that no LOOP or BLOOP in
+    /// instruction memory accounts for. True if there were any: compiled blocks then miss them.
+    pub(super) fn learn_loop_ends(&self, stack: &DspStack<32>) -> bool {
+        let mut loop_ends = self.loop_ends.borrow_mut();
+        let mut learned = false;
+        for &end in stack.slots() {
+            learned |= !std::mem::replace(&mut loop_ends[end as usize], true);
+        }
+        learned
+    }
+
+    /// TendyEmu spike edit: LRI, LR, LRR* or MRR into `$st2`.
+    fn writes_loop_end_stack(instruction: Instruction) -> bool {
+        match instruction.opcode() {
+            opcode::LRI | opcode::LR | opcode::LRR | opcode::LRRD | opcode::LRRI | opcode::LRRN => {
+                instruction.r5() == reg::ST2
+            }
+            opcode::MRR => instruction.rdst() == reg::ST2,
+            _ => false,
         }
     }
 
@@ -927,7 +952,8 @@ impl<const SYSTEM: SystemId> Frontend for DspFrontend<SYSTEM> {
             instruction,
             size: instruction.size(),
             skipped,
-            loop_end: self.loop_ends.borrow()[pc as usize],
+            // TendyEmu spike edit: keyed by the address after this instruction (`scan_loops`).
+            loop_end: self.loop_ends.borrow()[pc.wrapping_add(instruction.size()) as usize],
         })
     }
 
@@ -939,6 +965,8 @@ impl<const SYSTEM: SystemId> Frontend for DspFrontend<SYSTEM> {
         decoded.loop_end
             || Self::is_control(decoded.instruction.opcode())
             || Self::writes_interrupt_enable(decoded.instruction)
+            // TendyEmu spike edit: the new top is checked at once (`translate`).
+            || Self::writes_loop_end_stack(decoded.instruction)
     }
 
     fn begin_block(&mut self, builder: &mut FunctionBuilder, at: u64) {
@@ -1048,6 +1076,13 @@ impl<const SYSTEM: SystemId> Frontend for DspFrontend<SYSTEM> {
 
         if let Some(extension) = extension {
             self.extension(builder, extension, source);
+        }
+
+        // TendyEmu spike edit: leave after a hand push, so `DspJit::run` sees the new end
+        // before any more blocks run.
+        if Self::writes_loop_end_stack(instruction) {
+            let always = builder.bconst(true);
+            self.request_exit(builder, always);
         }
 
         if self.ends_block(decoded) {

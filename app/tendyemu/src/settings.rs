@@ -267,7 +267,7 @@ fn desc(row: Row) -> &'static str {
             "IPL: start-up menu, from ipl.bin in your GameCube folder (on next open)"
         }
         Row::GcCpu => "Interpreter is slower, and avoids recompiler crashes (on next open)",
-        Row::GcDsp => "The recompiler for audio is untried on real discs (on next open)",
+        Row::GcDsp => "Interpreter if sound is wrong or it crashes (on next open)",
         Row::DsFirmware => {
             "A 256 KiB DS firmware file to use instead of the built-in one (on next open)"
         }
@@ -521,7 +521,6 @@ fn visible_with(row: Row, running: Option<SystemKind>, config: &Config, cabinet:
 }
 
 const CPU_CHOICES: [&str; 3] = ["auto", "jit", "interpreter"];
-const DSP_CHOICES: [&str; 2] = ["interpreter", "jit"];
 const REWIND_CHOICES: [&str; 6] = ["0", "5", "10", "30", "60", "120"];
 const CONSOLE_CHOICES: [&str; 4] = ["auto", "dmg", "cgb", "sgb"];
 /// The models the `gnw.model` row offers: `auto` (the CRC names the dump) and every model this
@@ -602,14 +601,10 @@ pub fn text(config: &Config, running: Option<SystemKind>, row: Row) -> String {
             "true" => "On".to_string(),
             _ => "Off".to_string(),
         },
-        Row::GcCpu => match value.as_str() {
+        Row::GcCpu | Row::GcDsp => match value.as_str() {
             "jit" => "Recompiler".to_string(),
             "interpreter" => "Interpreter".to_string(),
             _ => "Auto".to_string(),
-        },
-        Row::GcDsp => match value.as_str() {
-            "jit" => "Recompiler".to_string(),
-            _ => "Interpreter".to_string(),
         },
         Row::NesPort(_) => match value.as_str() {
             "zapper" => "Zapper".to_string(),
@@ -793,8 +788,7 @@ pub fn apply(config: &mut Config, running: Option<SystemKind>, row: Row, act: Ro
         Row::NesExpansion => next(&crate::nes::EXPANSION_CHOICES, &current, "none", direction),
         Row::NesHistory => flipped(&current).to_string(),
         Row::GcBootMenu => flipped(&current).to_string(),
-        Row::GcCpu => next(&CPU_CHOICES, &current, "auto", direction),
-        Row::GcDsp => next(&DSP_CHOICES, &current, "interpreter", direction),
+        Row::GcCpu | Row::GcDsp => next(&CPU_CHOICES, &current, "auto", direction),
         _ => return false,
     };
     let section = match row {
@@ -1364,17 +1358,21 @@ mod tests {
         }
     }
 
-    /// The audio CPU row: interpreter until chosen, writes `[gc] dsp`.
+    /// The audio CPU row: Auto until chosen, writes `[gc] dsp`.
     #[test]
-    fn the_audio_cpu_row_starts_on_the_interpreter_and_writes_its_section() {
+    fn the_audio_cpu_row_starts_on_auto_and_writes_its_section() {
         let mut config = Config::new();
         let gc = Some(SystemKind::Gc);
         assert!(visible(Row::GcDsp, gc, &config));
         assert!(visible(Row::GcDsp, None, &config));
         assert!(!visible(Row::GcDsp, Some(SystemKind::Gb), &config));
-        assert_eq!(text(&config, gc, Row::GcDsp), "Interpreter");
+        assert_eq!(text(&config, gc, Row::GcDsp), "Auto");
 
-        for (word, label) in [("jit", "Recompiler"), ("interpreter", "Interpreter")] {
+        for (word, label) in [
+            ("jit", "Recompiler"),
+            ("interpreter", "Interpreter"),
+            ("auto", "Auto"),
+        ] {
             assert!(apply(&mut config, gc, Row::GcDsp, RowAct::Activate));
             assert_eq!(config.get("gc", "dsp"), Some(word));
             assert_eq!(text(&config, gc, Row::GcDsp), label);

@@ -364,14 +364,16 @@ fn the_cpu_setting_selects_the_backend() {
     }
 }
 
-/// `[gc] dsp` picks the audio processor's: the interpreter unless `jit` is written.
+/// `[gc] dsp` picks the audio processor's: the recompiler where there is one, unless
+/// `interpreter` is written.
 #[test]
-fn the_dsp_setting_is_off_until_asked_for() {
+fn the_dsp_setting_is_on_until_the_interpreter_is_asked_for() {
     let scratch = Scratch::new("dsp-select");
     let disc_path = scratch.file("dsp.iso", &disc(b"GSPE01"));
     for (text, expected) in [
-        ("", false),
+        ("", has_recompiler()),
         ("[gc]\ndsp = \"interpreter\"\n", false),
+        ("[gc]\ndsp = \"auto\"\n", has_recompiler()),
         ("[gc]\ndsp = \"jit\"\n", has_recompiler()),
     ] {
         fs::write(scratch.paths().config_file(), text).expect("the settings file");
