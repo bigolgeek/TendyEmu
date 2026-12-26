@@ -152,8 +152,8 @@ pub fn controls_rows(app: &App) -> Vec<Row> {
             "Z and X act, Enter starts, arrows move",
         ),
         Row {
-            label: "Gamepad".to_string(),
-            value: crate::gamepad::status_word().to_string(),
+            label: "Set up gamepad".to_string(),
+            value: crate::gamepad::status_word(app).to_string(),
             kind: RowKind::Action,
             desc: "Press Enter to open the Input page; plug in a pad and press a button",
             hotkey: "",

@@ -697,6 +697,13 @@ fn shortcut_rows() -> Vec<Row> {
     crate::app::HOTKEYS
         .iter()
         .map(|shortcut| Row::action(shortcut.what, shortcut.what, shortcut.label, Request::Stay))
+        // The one pad chord; it is not a window key, so it is not in `HOTKEYS`.
+        .chain([Row::action(
+            "Gamepad: open or close the menu",
+            "On a gamepad, press Start and Back together",
+            "Start+Back",
+            Request::Stay,
+        )])
         .collect()
 }
 
@@ -1593,6 +1600,9 @@ pub fn parent_line(level: Level, rom_name: &str) -> String {
         rom_name.to_string()
     }
 }
+
+/// The footer hint lines while a gamepad row waits for its button.
+pub const PAD_CAPTURE_HINTS: [&str; 2] = ["Rebind: press a key or button", "Esc cancels"];
 
 /// The two footer hint lines.
 pub fn hints(level: Level, capturing: bool) -> [&'static str; 2] {

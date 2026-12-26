@@ -272,6 +272,8 @@ pub struct App {
     /// The "Reset keys" row asked once and waits for the second Enter (#87); an app field, so it
     /// exists with no game running too (#275).
     pub(crate) keys_reset_asked: bool,
+    /// What the gamepad path remembers between frames.
+    pub(crate) pad: gamepad::PadMemory,
     /// The key or action waiting for its second press (#276): the name, a slot for `F5` (0 for
     /// the rest), and the clock its prompt notice went up at. Same two-step shape as
     /// `keys_reset_asked`.
@@ -374,6 +376,7 @@ impl App {
             system: None,
             view_system: None,
             keys_reset_asked: false,
+            pad: gamepad::PadMemory::default(),
             confirm: None,
             chord_enter: false,
             menu: Menu::new(),
@@ -494,6 +497,8 @@ impl App {
             settings::Direction::Right => (at + 1) % count,
         };
         self.view_system = Some(SystemKind::ALL[next]);
+        // A question asked about the system that was in view is dropped.
+        self.confirm = None;
         true
     }
 
@@ -1192,6 +1197,11 @@ impl App {
     /// Steps to the next faster speed; at 4x the ladder holds, as it does at 0.25x.
     pub fn cycle_speed(&mut self) {
         timing::step(self, settings::Direction::Right);
+    }
+
+    /// The app's own clock, in seconds: what notices and the pad's key repeat are timed on.
+    pub(crate) fn clock(&self) -> f64 {
+        self.clock
     }
 
     /// Arms the two-step confirm (#276) for the prompt just put in the bar: a second press of

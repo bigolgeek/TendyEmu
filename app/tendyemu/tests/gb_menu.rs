@@ -106,7 +106,7 @@ fn top_level_is_the_gb_apps_rows() {
         [
             "Open game...",
             "Keyboard",
-            "Gamepad",
+            "Set up gamepad",
             "Recent games",
             "This game",
             "Video",
