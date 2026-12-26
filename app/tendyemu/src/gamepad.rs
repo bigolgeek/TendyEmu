@@ -848,7 +848,8 @@ fn drawer_input(app: &mut App, pad: Option<GamepadState>) {
     // A pad's first frame, at the start or back from a disconnect, presses nothing: what it
     // holds was not pressed at this screen.
     let before = last.unwrap_or(now);
-    let outside = |app: &App| app.menu().is_open() || app.machine().is_none();
+    let outside =
+        |app: &App| app.menu().is_open() || app.machine().is_none() || app.unpack_line().is_some();
     let was_outside = outside(app);
     if last.is_none() || app.pad.unfocused {
         // Nor does a direction held then, or when the focus comes back, start repeating.
@@ -858,6 +859,12 @@ fn drawer_input(app: &mut App, pad: Option<GamepadState>) {
     if !app.pad.unfocused && !app.debugger().is_open() {
         let waiting = app.menu().capture();
         match waiting.filter(|at| at.module == crate::menu::Module::Gamepad) {
+            // The unpack screen has the window: B is its Esc, everything else waits.
+            _ if app.unpack_line().is_some() => {
+                if now.is_down(GamepadButton::B) && !before.is_down(GamepadButton::B) {
+                    app.cancel_unpack();
+                }
+            }
             Some(at) => take_button(app, at, &now, &before),
             None => drive_menu(app, &now, &before),
         }

@@ -348,6 +348,52 @@ fn escape_cancels_the_unpack_and_removes_the_half_file() {
     );
 }
 
+/// I1: the pad waits while a disc unpacks, as the keyboard does: B cancels, nothing else acts.
+#[test]
+fn the_pad_waits_while_a_disc_unpacks_and_b_cancels() {
+    use tendy_core::Buttons;
+    use tendyemu::gamepad::{self, GamepadState};
+    // XInput's `wButtons` bits.
+    const START_BACK: u16 = 0x0030;
+    const A: u16 = 0x1000;
+    const B: u16 = 0x2000;
+    let frame = |app: &mut App, buttons| {
+        gamepad::frame(app, &[Some(GamepadState::from_xinput(buttons, 0, 0))]);
+    };
+
+    let scratch = Scratch::new("pad");
+    let archive = scratch.file("tendy.zip", &zip_of("tendy.iso", &disc(SMALL)));
+    let plain = scratch.file("plain.iso", &disc(SMALL));
+    let mut app = App::new(scratch.paths());
+    app.open(&plain).expect("opens");
+    app.close();
+
+    // No game behind the unpack screen: A must not open the recent one.
+    frame(&mut app, 0);
+    app.open(&archive).expect("accepted");
+    frame(&mut app, A);
+    assert!(app.machine().is_none(), "A opened the recent game");
+    assert!(app.unpack_line().is_some(), "A threw the unpack away");
+    frame(&mut app, 0);
+    frame(&mut app, START_BACK);
+    assert!(!app.menu().is_open(), "the menu is not drawn here");
+    frame(&mut app, 0);
+    frame(&mut app, B);
+    assert_eq!(app.unpack_line(), None, "B is Esc");
+
+    // Over a running game: what was pressed at the unpack screen is not the game's.
+    app.open(&plain).expect("opens");
+    frame(&mut app, 0);
+    app.open(&archive).expect("accepted");
+    frame(&mut app, B);
+    assert_eq!(app.unpack_line(), None);
+    frame(&mut app, B);
+    assert!(!app.live_pad().contains(Buttons::B), "B was the cancel's");
+    frame(&mut app, 0);
+    frame(&mut app, B);
+    assert!(app.live_pad().contains(Buttons::B), "a new press is");
+}
+
 /// The member's name is data from elsewhere: it never says where the cache file goes.
 #[test]
 fn a_member_name_cannot_leave_the_cache_folder() {
