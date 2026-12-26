@@ -285,9 +285,9 @@ fn gamecube_boot_ipl(paths: Option<&crate::paths::Paths>) -> Result<Option<Vec<u
     Ok(Some(bytes))
 }
 
-/// The backend `[gc] cpu` asks for (#259), whether `[gc] dsp` asks for the DSP recompiler, and
-/// the line owed when a recompiler cannot be had. Without a settings file it is `auto` and the
-/// DSP interpreter.
+/// The backend `[gc] cpu` asks for (#259), whether `[gc] dsp` lets the DSP use the recompiler
+/// too, and the line owed when a recompiler was asked for and cannot be had. Without a settings
+/// file both are `auto`.
 fn gamecube_cpu(paths: Option<&crate::paths::Paths>) -> (tendy_gc::Cpu, bool, Option<String>) {
     let config = paths.map(|paths| crate::config::load(paths).config);
     let word = |key, default| {
@@ -297,7 +297,7 @@ fn gamecube_cpu(paths: Option<&crate::paths::Paths>) -> (tendy_gc::Cpu, bool, Op
             .unwrap_or(default)
     };
     let (cpu, notice) = tendy_gc::Cpu::from_setting(word("cpu", "auto"));
-    let (dsp, dsp_notice) = tendy_gc::Cpu::dsp_from_setting(word("dsp", "interpreter"));
+    let (dsp, dsp_notice) = tendy_gc::Cpu::dsp_from_setting(word("dsp", "auto"));
     (cpu, dsp, notice.or(dsp_notice).map(str::to_string))
 }
 

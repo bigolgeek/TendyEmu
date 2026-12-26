@@ -95,10 +95,9 @@ impl Cpu {
         (cpu, notice)
     }
 
-    /// The same for `[gc] dsp`: whether the DSP recompiler was asked for and can be had. Only
-    /// `jit` asks; the interpreter is the default.
+    /// The same for `[gc] dsp`: whether the DSP recompiler is wanted and can be had, from the
+    /// same words as `[gc] cpu`.
     pub fn dsp_from_setting(word: &str) -> (bool, Option<&'static str>) {
-        let word = if word == "jit" { word } else { "interpreter" };
         wants_jit(word, cfg!(feature = "gc-jit"), cfg!(target_arch = "x86_64"))
     }
 }
@@ -229,7 +228,7 @@ impl GcMachine {
     }
 
     /// Whether the DSP (audio processor) may use the recompiler too: it does when this is on and
-    /// [`Self::cpu`] is the recompiler. Off until asked for (`[gc] dsp`).
+    /// [`Self::cpu`] is the recompiler. On until turned off (`[gc] dsp`).
     pub fn set_dsp_recompiler(&mut self, on: bool) {
         self.core.emu.dsp_recompiler = on;
     }
@@ -987,6 +986,9 @@ fn build_core(
         }
     };
     emu.mmio.model_instruction_cache();
+    // The DSP follows the CPU's backend unless `[gc] dsp` says otherwise; the core ignores the
+    // flag on the interpreter.
+    emu.dsp_recompiler = true;
     emu.set_execution_mode(match cpu {
         #[cfg(all(feature = "gc-jit", target_arch = "x86_64"))]
         Cpu::Jit => ExecutionMode::Jit,

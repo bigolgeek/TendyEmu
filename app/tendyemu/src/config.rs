@@ -384,7 +384,7 @@ const DS_KEYS: &[Spec] = &[
 const GC_KEYS: &[Spec] = &[
     spec("boot_menu", Kind::Bool, "false"),
     spec("cpu", Kind::Choice(&["auto", "jit", "interpreter"]), "auto"),
-    spec("dsp", Kind::Choice(&["interpreter", "jit"]), "interpreter"),
+    spec("dsp", Kind::Choice(&["auto", "jit", "interpreter"]), "auto"),
     spec("integer_scale", Kind::Bool, "true"),
     spec("state_slot", Kind::Int, "1"),
 ];
@@ -600,14 +600,10 @@ pub fn parse_named(text: &str, default_section: &str, file: &str) -> Result<Load
         let word = parse_value(spec, &section, key, value, file, line_number)?;
         // `[gc] cpu` (#259) and `dsp` say so when they ignore a word; the other choice keys are
         // silent.
-        let words = match (section.as_str(), key) {
-            ("gc", "cpu") => Some("auto, jit or interpreter; using auto"),
-            ("gc", "dsp") => Some("interpreter or jit; using interpreter"),
-            _ => None,
-        };
-        if let Some(words) = words.filter(|_| word != unquote(value)) {
+        let checked = matches!((section.as_str(), key), ("gc", "cpu" | "dsp"));
+        if checked && word != unquote(value) {
             notices.push(format!(
-                "{file}: line {line_number}: gc.{key} must be {words}"
+                "{file}: line {line_number}: gc.{key} must be auto, jit or interpreter; using auto"
             ));
         }
         config.set(&section, key, word);
