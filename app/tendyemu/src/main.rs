@@ -93,6 +93,9 @@ async fn run(command: Command) {
     // The window is created windowed; the first pass asks the display for its mode, so a
     // remembered `fullscreen = true` (or `--fullscreen`) really starts fullscreen.
     let mut window_mode = display::WindowMode::default();
+    // Closing the window must reach the code after the loop, where the battery is written.
+    // Without this the process ends first and the save is lost.
+    prevent_quit();
 
     loop {
         if is_quit_requested() || app.quit_requested() {
@@ -133,6 +136,13 @@ async fn run(command: Command) {
             }
         }
         clear_background(draw::BG);
+
+        // A disc coming out of an archive has the window to itself until it is done or cancelled.
+        if let Some(line) = app.unpack_line() {
+            draw::paint_unpack(&line, win_w, win_h);
+            next_frame().await;
+            continue;
+        }
 
         // #109: where the drawn picture landed, so the pointer can aim at its pixels.
         let mut aim_rect = None;
@@ -352,6 +362,13 @@ fn handle_keys(app: &mut App) {
     let alt = is_key_down(KeyCode::LeftAlt) || is_key_down(KeyCode::RightAlt);
     let (pressed, down) = (is_key_pressed(KeyCode::Enter), is_key_down(KeyCode::Enter));
     if app.fullscreen_chord(alt, pressed, down) {
+        return;
+    }
+    // While a disc unpacks, Esc cancels it and every other key waits.
+    if app.unpack_line().is_some() {
+        if is_key_pressed(KeyCode::Escape) {
+            app.cancel_unpack();
+        }
         return;
     }
     if app.menu().is_open() {

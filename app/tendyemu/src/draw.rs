@@ -231,6 +231,24 @@ pub fn paint_pause(text: &str, win_w: f32, win_h: f32) {
     draw_text(text, x + 12.0, y + h / 2.0 + size * 0.3, size, TEXT);
 }
 
+/// The start screen while a disc comes out of an archive: what is being unpacked, how far it is,
+/// and the way out. The percentage has its own line, so a long archive name cannot cut it off.
+pub fn paint_unpack(line: &str, win_w: f32, win_h: f32) {
+    let (what, percent) = line.rsplit_once(' ').unwrap_or((line, ""));
+    let rows = [
+        (what, 20.0, TEXT),
+        (percent, 20.0, ACCENT),
+        ("Esc cancels", 14.0, DIM),
+    ];
+    let mut baseline = win_h / 2.0 - 20.0;
+    for (text, size, colour) in rows {
+        let text = fit_with_ellipsis(text, win_w - 16.0, size);
+        let x = ((win_w - text_width(&text, size)) / 2.0).max(8.0);
+        draw_text(&text, x, baseline, size, colour);
+        baseline += 28.0;
+    }
+}
+
 /// What the window shows before a game opens: the message, the "Open ROM..." button, the hints
 /// under it (#273), the playing keys and the recent games.
 pub fn paint_idle(win_w: f32, win_h: f32, message: &str, recents: &[(usize, String)]) {

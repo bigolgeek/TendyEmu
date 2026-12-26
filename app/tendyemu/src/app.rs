@@ -21,6 +21,7 @@ use crate::timing::{self, FramePacer};
 use crate::{
     audio, avi, caps, cheats, config, disk, display, first_run, gamepad, games, keys, loader, nsf,
     ram_search, record, rewind, runahead, screenshot, settings, states, switch, thumb, trace,
+    unpack,
 };
 
 /// How long a bucket of frames counts for before the bar's rate moves on.
@@ -310,6 +311,10 @@ pub struct App {
     /// The PlayChoice-10 set the last open refused for its board (#59): its name and cart key, so
     /// the drawer's arcade rows can write that set's own file while nothing runs.
     pc10_refused: Option<(String, u32)>,
+    /// The disc being unpacked from an archive; the game waits behind its screen.
+    unpack: Option<unpack::Job>,
+    /// The file the running disc streams from: for one out of an archive, the cache file.
+    disc_file: Option<PathBuf>,
     /// The open game's cheat list and the switch on each code (#99).
     cheat_list: cheats::List,
     sample_rate: u32,
@@ -392,6 +397,8 @@ impl App {
             refusal: None,
             card: false,
             pc10_refused: None,
+            unpack: None,
+            disc_file: None,
             cheat_list: cheats::List::default(),
             sample_rate: audio::SAMPLE_RATE,
             nes_resets: 0,
@@ -675,7 +682,8 @@ impl App {
         self.ra = None;
         self.achievements_open = false;
         self.ra_popup = None;
-        let Some(path) = self.rom.clone() else {
+        // A disc is hashed from the file it streams from: out of an archive, the unpacked one.
+        let Some(path) = self.disc_file.clone().or_else(|| self.rom.clone()) else {
             return;
         };
         let Ok(bytes) = std::fs::read(&path) else {
@@ -1537,7 +1545,43 @@ impl App {
 
     /// Whether the loop is held: a pause, the drawer, or no game.
     pub fn held(&self) -> bool {
-        self.paused || self.menu.is_open() || self.machine.is_none() || self.debugger.is_open()
+        self.paused
+            || self.menu.is_open()
+            || self.machine.is_none()
+            || self.debugger.is_open()
+            || self.unpack.is_some()
+    }
+
+    /// The unpack screen's line, while a disc is coming out of an archive.
+    pub fn unpack_line(&self) -> Option<String> {
+        self.unpack.as_ref().map(unpack::Job::line)
+    }
+
+    /// Esc on the unpack screen: the worker stops and its half-written file goes.
+    pub fn cancel_unpack(&mut self) {
+        if self.unpack.take().is_some() {
+            self.show_notice("unpacking cancelled".to_string(), false);
+        }
+    }
+
+    /// Opens the unpacked disc, or says why there is none, once the worker is done.
+    fn poll_unpack(&mut self) {
+        if !self.unpack.as_ref().is_some_and(unpack::Job::finished) {
+            return;
+        }
+        let Some(job) = self.unpack.take() else {
+            return;
+        };
+        let archive = job.archive.clone();
+        let _ = match job.finish() {
+            Ok(disc) => self.open_streamed(SystemKind::Gc, &disc, &archive),
+            Err(why) => self.refuse_before_read(why),
+        };
+    }
+
+    /// The file the running disc streams from: "Clear unpacked discs" keeps it.
+    pub fn disc_file(&self) -> Option<&Path> {
+        self.disc_file.as_deref()
     }
 
     /// The names of the buttons currently down, as `main.rs` reports them.
@@ -2045,10 +2089,29 @@ impl App {
         // allocated (`06-gamecube.md` §2). A file whose length cannot be read goes on to the read,
         // which reports its own reason.
         let size = std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
+        // The same archive asked again keeps its unpack; any other open replaces it, so the last
+        // thing asked for is what appears.
+        if self.unpack.as_ref().is_some_and(|job| job.archive == path) {
+            return Ok(SystemKind::Gc);
+        }
+        self.unpack = None;
         // A disc image streams from its own file: the core reads it block by block, so the guard
         // below does not apply and the image is never read whole (`06-gamecube.md` §2, §9).
         if let Some(system) = loader::streamed(path) {
-            return self.open_streamed(system, path);
+            return self.open_streamed(system, path, path);
+        }
+        match unpack::plan(&self.paths, path) {
+            None => {}
+            Some(Ok(unpack::Plan::Cached(disc))) => {
+                return self.open_streamed(SystemKind::Gc, &disc, path);
+            }
+            Some(Ok(unpack::Plan::Unpack(job))) => {
+                self.menu.close();
+                self.refusal = None;
+                self.unpack = Some(job);
+                return Ok(SystemKind::Gc);
+            }
+            Some(Err(why)) => return self.refuse_before_read(why),
         }
         if let Some(refusal) = tendy_detect::single_file_refusal(&name, size) {
             return self.refuse_before_read(refusal.to_string());
@@ -2061,18 +2124,36 @@ impl App {
     /// Opens a file whose core streams it, the way [`Self::try_open`] finishes an open: the machine,
     /// the sample rate, the recents row and the bar. There is no battery to load — a disc has none —
     /// and no refusal to keep, because the core has already made its own.
-    fn open_streamed(&mut self, system: SystemKind, path: &Path) -> Result<SystemKind, String> {
+    ///
+    /// `disc` is what the core reads and `path` what the player opened: they differ for a disc
+    /// unpacked from an archive, whose saves, states and recents row stay with the archive.
+    fn open_streamed(
+        &mut self,
+        system: SystemKind,
+        disc: &Path,
+        path: &Path,
+    ) -> Result<SystemKind, String> {
         self.pc10_refused = None;
         let loader::Built {
             mut machine,
             notice: built_notice,
-        } = match loader::build_streamed(system, path, Some(self.paths())) {
+        } = match loader::build_streamed(system, disc, Some(self.paths())) {
             Ok(built) => built,
-            Err(why) => return self.refuse_before_read(why),
+            Err(why) => {
+                // The core names the file it read; the player only knows the archive.
+                let why = match (disc.file_name(), path.file_name()) {
+                    (Some(read), Some(opened)) => {
+                        why.replace(&*read.to_string_lossy(), &opened.to_string_lossy())
+                    }
+                    _ => why,
+                };
+                return self.refuse_before_read(why);
+            }
         };
         let rate = machine.frame_rate();
         machine.set_sample_rate(self.sample_rate);
-        let (saved_take, device_notice) = self.install_machine(machine, system, Some(path), rate);
+        let (saved_take, device_notice) =
+            self.install_machine(machine, system, Some(path), Some(disc), rate);
         if let Ok(list) = recents::record(&self.paths, system, path) {
             self.recents = list;
         }
@@ -2221,7 +2302,7 @@ impl App {
         let sgb_notice = self.attach_sgb(machine.as_mut());
 
         let (saved_take, device_notice) =
-            self.install_machine(machine, detected.system, path, rate);
+            self.install_machine(machine, detected.system, path, None, rate);
 
         let body = path.and_then(|path| {
             let ext = self
@@ -2288,7 +2369,7 @@ impl App {
         let system = machine.kind();
         let rate = machine.frame_rate();
         machine.set_sample_rate(self.sample_rate);
-        let (saved_take, device_notice) = self.install_machine(machine, system, path, rate);
+        let (saved_take, device_notice) = self.install_machine(machine, system, path, None, rate);
         if let Some(line) = device_notice.or(saved_take) {
             self.show_notice(line, true);
         }
@@ -2302,6 +2383,7 @@ impl App {
         mut machine: Box<dyn Machine>,
         system: SystemKind,
         path: Option<&Path>,
+        disc: Option<&Path>,
         rate: f64,
     ) -> (Option<String>, Option<String>) {
         // #51: a movie belongs to the cartridge it started on, so another game ends the take and
@@ -2321,6 +2403,7 @@ impl App {
         self.write_battery();
         // #94: the saved channel mask belongs to the new machine before its first frame.
         audio::open(self, machine.as_mut());
+        self.disc_file = disc.map(Path::to_path_buf);
         self.machine = Some(machine);
         self.system = Some(system);
         // 02 §5: the stored presentation reaches the machine before its first frame, so the
@@ -2487,6 +2570,7 @@ impl App {
         self.write_battery();
         self.machine = None;
         self.rom = None;
+        self.disc_file = None;
         self.system = None;
         self.cheat_list = cheats::List::default();
         self.paused = false;
@@ -2692,6 +2776,7 @@ impl App {
         if self.menu.is_open() {
             self.refresh();
         }
+        self.poll_unpack();
         // A rewind key held — F8, or Backspace where no game button has it (#78): restore the
         // newest snapshot instead of running a frame (#77). The pacer waits, so releasing the
         // key does not repay the frames spent held. With rewind off the key says so once a hold
