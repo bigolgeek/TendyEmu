@@ -18,6 +18,10 @@ const DOWN: u16 = 0x0002;
 const LEFT: u16 = 0x0004;
 const RIGHT: u16 = 0x0008;
 const START: u16 = 0x0010;
+const LB: u16 = 0x0100;
+const RB: u16 = 0x0200;
+const X: u16 = 0x4000;
+const Y: u16 = 0x8000;
 const BACK: u16 = 0x0020;
 const GUIDE: u16 = 0x0400;
 const A: u16 = 0x1000;
@@ -541,6 +545,47 @@ fn start_and_back_together_open_and_close_the_menu() {
 
     press(&mut app, GUIDE);
     assert!(app.menu().is_open(), "Guide opens it too");
+}
+
+#[test]
+fn the_chord_needs_both_together_and_no_face_or_shoulder_button() {
+    let scratch = Scratch::new("chord-window");
+    let mut app = scratch.running();
+    let wait = |app: &mut App| {
+        app.tick(0.25);
+        app.tick(0.25);
+    };
+    for (first, second) in [(START, BACK), (BACK, START)] {
+        press(&mut app, first);
+        wait(&mut app);
+        hold(&mut app, first | second);
+        assert!(!app.menu().is_open(), "the second came too late");
+        assert_eq!(app.live_pad(), Buttons::START.with(Buttons::SELECT));
+    }
+
+    for extra in [A, B, X, Y, LB, RB] {
+        press(&mut app, START | BACK | extra);
+        assert!(!app.menu().is_open(), "{extra:#06x}");
+        hold(&mut app, START | BACK);
+        assert!(!app.menu().is_open(), "{extra:#06x} let go first");
+    }
+    press(&mut app, A | B | START | BACK);
+    assert_eq!(
+        app.live_pad(),
+        Buttons::A
+            .with(Buttons::B)
+            .with(Buttons::START)
+            .with(Buttons::SELECT),
+        "a soft reset is the game's"
+    );
+
+    press(&mut app, START);
+    app.tick(0.25);
+    hold(&mut app, START | BACK);
+    assert!(app.menu().is_open(), "a quarter of a second apart");
+    wait(&mut app);
+    press(&mut app, GUIDE);
+    assert!(!app.menu().is_open(), "Guide needs no partner");
 }
 
 #[test]

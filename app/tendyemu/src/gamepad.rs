@@ -415,6 +415,8 @@ pub(crate) struct PadMemory {
     last: Option<GamepadState>,
     /// When a held menu direction next repeats, on the app's clock.
     repeat_at: f64,
+    /// Until when Start or Back, whichever is still up, completes the chord.
+    chord_by: f64,
     /// The slots that had a pad at the last poll, one bit each.
     here: u8,
     /// Whether any poll has found a pad.
@@ -732,6 +734,19 @@ pub enum PadAct {
 const REPEAT_DELAY: f64 = 0.5;
 const REPEAT_EVERY: f64 = 1.0 / 30.0;
 
+/// Start and Back make the menu chord only when the second follows the first within this long.
+const CHORD_WINDOW: f64 = 0.3;
+
+/// With any of these held, Start and Back are the game's (a soft reset is often all four).
+const NOT_WITH_THE_CHORD: [GamepadButton; 6] = [
+    GamepadButton::A,
+    GamepadButton::B,
+    GamepadButton::X,
+    GamepadButton::Y,
+    GamepadButton::LeftShoulder,
+    GamepadButton::RightShoulder,
+];
+
 /// The one way a pad points: the D-pad, or else the left stick's stronger axis past [`DEADZONE`].
 fn direction(pad: &GamepadState) -> Option<&'static str> {
     let cross = [
@@ -764,7 +779,8 @@ pub fn menu_acts(
     let fresh = |button| now.is_down(button) && !before.is_down(button);
     let chord =
         |pad: &GamepadState| pad.is_down(GamepadButton::Start) && pad.is_down(GamepadButton::Back);
-    if (chord(now) && !chord(before)) || fresh(GamepadButton::Guide) {
+    let alone = !NOT_WITH_THE_CHORD.iter().any(|button| now.is_down(*button));
+    if (chord(now) && !chord(before) && alone) || fresh(GamepadButton::Guide) {
         return vec![PadAct::Menu];
     }
     let mut acts = Vec::new();
@@ -870,6 +886,14 @@ fn drawer_input(app: &mut App, pad: Option<GamepadState>) {
         // Nor does a direction held then, or when the focus comes back, start repeating.
         app.pad.repeat_at = f64::INFINITY;
     }
+    // The chord's clock runs from the first of its two buttons; one already held as the pad or the
+    // focus comes starts none.
+    if last.is_none() || app.pad.unfocused {
+        app.pad.chord_by = f64::NEG_INFINITY;
+    }
+    if !before.is_down(GamepadButton::Start) && !before.is_down(GamepadButton::Back) {
+        app.pad.chord_by = app.clock() + CHORD_WINDOW;
+    }
     // The debugger panel owns the window while it is up.
     if !app.pad.unfocused && !app.debugger().is_open() {
         let waiting = app.menu().capture();
@@ -919,7 +943,10 @@ fn drive_menu(app: &mut App, now: &GamepadState, before: &GamepadState) {
     for act in menu_acts(now, before, time, &mut app.pad.repeat_at) {
         // A row waiting for a keyboard key takes nothing from the pad but B, which cancels.
         let waiting = app.menu().capture().is_some();
+        let guide = now.is_down(GamepadButton::Guide) && !before.is_down(GamepadButton::Guide);
         match act {
+            // A second button that comes late makes no chord.
+            PadAct::Menu if !guide && time > app.pad.chord_by => continue,
             PadAct::Menu => app.menu_mut().toggle(),
             // With no game and no menu, A (the only Enter) opens the first game listed.
             PadAct::Key("Enter") if !app.menu().is_open() && app.machine().is_none() => {
