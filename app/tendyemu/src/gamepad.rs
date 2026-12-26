@@ -856,7 +856,7 @@ fn drawer_input(app: &mut App, pad: Option<GamepadState>) {
     let last = std::mem::replace(&mut app.pad.last, pad);
     let now = pad.unwrap_or_default();
     // A pad's first frame, at the start or back from a disconnect, presses nothing: what it
-    // holds was not pressed at this screen.
+    // holds was not pressed here, so neither the menu nor the game sees it until it is let go.
     let before = last.unwrap_or(now);
     // A window out of focus is outside too: what is held there is not the game's afterwards.
     let outside = |app: &App| {
@@ -886,7 +886,7 @@ fn drawer_input(app: &mut App, pad: Option<GamepadState>) {
     }
     // The stick is held back the same way, until it has been back at the centre.
     let off = now.left_x.abs().max(now.left_y.abs()) >= DEADZONE;
-    if was_outside || outside(app) {
+    if last.is_none() || was_outside || outside(app) {
         app.pad.swallow = now.buttons;
         app.pad.hold_stick = off;
     } else {

@@ -202,6 +202,25 @@ fn an_unfocused_window_gives_the_game_nothing_from_the_pad() {
 }
 
 #[test]
+fn a_button_held_as_the_pad_appears_is_not_the_games_until_let_go() {
+    let scratch = Scratch::new("appears-game");
+    let mut app = scratch.running();
+    let held = |app: &mut App| {
+        let pad = GamepadState::from_xinput(A, 0, -30_000);
+        gamepad::frame(app, &[Some(pad)]);
+    };
+    for when in ["the first poll", "a reconnect"] {
+        held(&mut app);
+        assert_eq!(app.live_pad(), Buttons::NONE, "{when}");
+        held(&mut app);
+        assert_eq!(app.live_pad(), Buttons::NONE, "still held, {when}");
+        press(&mut app, A);
+        assert!(app.live_pad().contains(Buttons::A), "a new press, {when}");
+        gamepad::frame(&mut app, &[None]);
+    }
+}
+
+#[test]
 fn a_button_held_when_the_pad_appears_is_not_a_press() {
     let scratch = Scratch::new("appears");
     drop(scratch.running());
@@ -528,6 +547,7 @@ fn start_and_back_together_open_and_close_the_menu() {
 fn pad_input_does_not_reach_the_game_from_the_menu() {
     let scratch = Scratch::new("blocked");
     let mut app = scratch.running();
+    hold(&mut app, 0);
     hold(&mut app, A);
     assert!(
         app.live_pad().contains(Buttons::A),
