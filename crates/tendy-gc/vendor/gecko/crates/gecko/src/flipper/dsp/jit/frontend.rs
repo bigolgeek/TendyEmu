@@ -952,6 +952,7 @@ impl<const SYSTEM: SystemId> Frontend for DspFrontend<SYSTEM> {
             instruction,
             size: instruction.size(),
             skipped,
+            // TendyEmu spike edit: keyed by the address after this instruction (`scan_loops`).
             loop_end: self.loop_ends.borrow()[pc.wrapping_add(instruction.size()) as usize],
         })
     }
