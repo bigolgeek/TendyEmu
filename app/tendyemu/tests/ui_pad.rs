@@ -183,6 +183,25 @@ fn an_unfocused_window_ignores_the_pad_at_the_menu_and_the_start_screen() {
 }
 
 #[test]
+fn an_unfocused_window_gives_the_game_nothing_from_the_pad() {
+    let scratch = Scratch::new("focus-game");
+    let mut app = scratch.running();
+    let held = |app: &mut App| {
+        let pad = GamepadState::from_xinput(A, 0, -30_000).with_triggers(255, 255);
+        gamepad::frame(app, &[Some(pad)]);
+    };
+    hold(&mut app, 0);
+    gamepad::set_focused(&mut app, false);
+    held(&mut app);
+    assert_eq!(app.live_pad(), Buttons::NONE, "for another program");
+    gamepad::set_focused(&mut app, true);
+    held(&mut app);
+    assert_eq!(app.live_pad(), Buttons::NONE, "still held from there");
+    press(&mut app, A);
+    assert!(app.live_pad().contains(Buttons::A), "a new press");
+}
+
+#[test]
 fn a_button_held_when_the_pad_appears_is_not_a_press() {
     let scratch = Scratch::new("appears");
     drop(scratch.running());

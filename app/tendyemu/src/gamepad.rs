@@ -428,8 +428,8 @@ pub(crate) struct PadMemory {
     unfocused: bool,
 }
 
-/// Told by the window loop: a window that has lost the focus takes no pad at the menu or a screen
-/// with no game, since XInput reports to it all the same.
+/// Told by the window loop: a window that has lost the focus takes nothing from the pad, at the
+/// menu, a screen with no game or in the game, since XInput reports to it all the same.
 pub fn set_focused(app: &mut App, focused: bool) {
     app.pad.unfocused = !focused;
 }
@@ -821,16 +821,7 @@ pub fn frame(app: &mut App, pads: &[Option<GamepadState>]) {
     // The motors follow the game whether or not the pad's buttons are read: the `gamepad` switch
     // is an input one.
     drive_rumble(app, true);
-    let mut game = [None; 4];
-    for (slot, pad) in game.iter_mut().zip(pads) {
-        *slot = *pad;
-    }
-    if let Some(one) = &mut game[0] {
-        one.buttons &= !app.pad.swallow;
-        if app.pad.hold_stick {
-            (one.left_x, one.left_y) = (0.0, 0.0);
-        }
-    }
+    let game = game_pads(&app.pad, pads);
     let keyboard = crate::keys::current_pad(app).unwrap_or(Buttons::NONE);
     let keyboard2 = crate::keys::current_pad2(app).unwrap_or(Buttons::NONE);
     let mut pad = Buttons::NONE;
@@ -838,6 +829,25 @@ pub fn frame(app: &mut App, pads: &[Option<GamepadState>]) {
         pad = apply_input_with(machine, keyboard, keyboard2, &bindings, &game);
     }
     app.set_live_pad(pad);
+}
+
+/// What the game reads of this frame's pads: nothing from any of them while the window is out of
+/// focus, and nothing that was held at a screen that is not the game's until it has been let go.
+fn game_pads(memory: &PadMemory, pads: &[Option<GamepadState>]) -> [Option<GamepadState>; 4] {
+    let mut game = [None; 4];
+    if memory.unfocused {
+        return game;
+    }
+    for (slot, pad) in game.iter_mut().zip(pads) {
+        *slot = *pad;
+    }
+    if let Some(one) = &mut game[0] {
+        one.buttons &= !memory.swallow;
+        if memory.hold_stick {
+            (one.left_x, one.left_y) = (0.0, 0.0);
+        }
+    }
+    game
 }
 
 /// Player one's buttons as the window reads them, game or no game: Start and Back or Guide work
@@ -848,8 +858,13 @@ fn drawer_input(app: &mut App, pad: Option<GamepadState>) {
     // A pad's first frame, at the start or back from a disconnect, presses nothing: what it
     // holds was not pressed at this screen.
     let before = last.unwrap_or(now);
-    let outside =
-        |app: &App| app.menu().is_open() || app.machine().is_none() || app.unpack_line().is_some();
+    // A window out of focus is outside too: what is held there is not the game's afterwards.
+    let outside = |app: &App| {
+        app.menu().is_open()
+            || app.machine().is_none()
+            || app.unpack_line().is_some()
+            || app.pad.unfocused
+    };
     let was_outside = outside(app);
     if last.is_none() || app.pad.unfocused {
         // Nor does a direction held then, or when the focus comes back, start repeating.
@@ -1388,6 +1403,15 @@ mod tests {
         Buttons::ALL[..12]
             .iter()
             .fold(Buttons::NONE, |pad, (button, _)| pad.with(*button))
+    }
+
+    #[test]
+    fn a_window_out_of_focus_hands_the_game_no_pad_at_all() {
+        let pads = [Some(state(&[GamepadButton::A]).with_triggers(255, 255)); 4];
+        let mut memory = PadMemory::default();
+        assert_eq!(game_pads(&memory, &pads), pads);
+        memory.unfocused = true;
+        assert_eq!(game_pads(&memory, &pads), [None; 4]);
     }
 
     #[test]
