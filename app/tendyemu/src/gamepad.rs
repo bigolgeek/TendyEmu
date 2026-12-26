@@ -30,6 +30,10 @@ use crate::paths::Paths;
 /// axis and uses `>=`, so the threshold itself already counts: the D-pad is a digital switch.
 pub const DEADZONE: f32 = 0.35;
 
+/// A stick the menu has taken as pushed is let go only below this, so one resting on the edge of
+/// [`DEADZONE`] does not tap the cursor along.
+const STICK_RELEASE: f32 = 0.25;
+
 /// The buttons the pad reports: the XInput set. `Guide` opens the menu and no shipped binding
 /// uses it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -866,9 +870,23 @@ fn game_pads(memory: &PadMemory, pads: &[Option<GamepadState>]) -> [Option<Gamep
     game
 }
 
+/// The stick as the menu reads it: in at [`DEADZONE`], and held where it was until it drops below
+/// [`STICK_RELEASE`].
+fn settled(mut pad: GamepadState, last: Option<GamepadState>) -> GamepadState {
+    let reach = |pad: &GamepadState| pad.left_x.abs().max(pad.left_y.abs());
+    if let Some(last) = last
+        && (STICK_RELEASE..DEADZONE).contains(&reach(&pad))
+        && reach(&last) >= DEADZONE
+    {
+        (pad.left_x, pad.left_y) = (last.left_x, last.left_y);
+    }
+    pad
+}
+
 /// Player one's buttons as the window reads them, game or no game: Start and Back or Guide work
 /// the menu, and a pad rebind row that is waiting takes its press.
 fn drawer_input(app: &mut App, pad: Option<GamepadState>) {
+    let pad = pad.map(|pad| settled(pad, app.pad.last));
     let last = std::mem::replace(&mut app.pad.last, pad);
     let now = pad.unwrap_or_default();
     // A pad's first frame, at the start or back from a disconnect, presses nothing: what it

@@ -337,6 +337,28 @@ fn the_left_stick_moves_past_the_dead_zone_only() {
 }
 
 #[test]
+fn a_stick_resting_on_the_dead_zones_edge_moves_the_cursor_once() {
+    let scratch = Scratch::new("edge");
+    let mut app = scratch.running();
+    press(&mut app, START | BACK);
+    let tilt = |app: &mut App, down: i16| {
+        gamepad::frame(app, &[Some(GamepadState::from_xinput(0, 0, -down))]);
+    };
+    let first = label(&app);
+    tilt(&mut app, 11_800);
+    let second = label(&app);
+    assert_ne!(second, first);
+    for _ in 0..10 {
+        tilt(&mut app, 11_100);
+        tilt(&mut app, 11_800);
+    }
+    assert_eq!(label(&app), second, "it never left");
+    tilt(&mut app, 5_000);
+    tilt(&mut app, 11_800);
+    assert_ne!(label(&app), second, "let go and pushed again");
+}
+
+#[test]
 fn the_pad_moves_opens_and_leaves_pages_as_the_keys_do() {
     let scratch = Scratch::new("pages");
     let mut app = scratch.running();
