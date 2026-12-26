@@ -129,6 +129,24 @@ pub fn streamed_disc(head: &[u8]) -> Option<SystemKind> {
     None
 }
 
+/// The bytes [`disc_head_refusal`] reads: an RVZ container's copy of the disc header ends at `$78`.
+pub const DISC_CHECK_BYTES: usize = 0x80;
+
+/// Why the disc image starting with `head` is not unpacked from an archive, or `None` when it is a
+/// GameCube disc (`06-gamecube.md` §2). An RVZ container keeps a copy of the disc's header at `$58`
+/// and the disc type at `$48`.
+pub fn disc_head_refusal(file: &str, head: &[u8]) -> Option<Refusal> {
+    let word = |at: usize| head.get(at..at + 4);
+    let rvz = head.starts_with(&RVZ_MAGIC);
+    let wii = Some(&signature::WII_MAGIC[..]);
+    // An RVZ says Wii twice: disc type 2, and the Wii magic in its copy of the header.
+    if word(0x18) == wii || rvz && (word(0x70) == wii || word(0x48) == Some(&[0, 0, 0, 2])) {
+        return Some(Refusal::wii_disc(file));
+    }
+    let magic = if rvz { 0x74 } else { 0x1C };
+    (word(magic) != Some(&signature::GC_MAGIC)).then(|| Refusal::gc_not_a_disc(file))
+}
+
 /// The largest single file the loader reads into memory: 1.5 GiB.
 ///
 /// A GameCube disc is 1.36 GiB and no other image the app opens is over a few hundred MiB, so
@@ -286,6 +304,14 @@ impl Refusal {
         }
     }
 
+    /// `refused: <file> is not a GameCube disc image`: the check made before an archived disc is
+    /// unpacked (spec `06-gamecube.md` §2).
+    pub fn gc_not_a_disc(file: &str) -> Refusal {
+        Refusal {
+            reason: format!("{file} is not a GameCube disc image"),
+        }
+    }
+
     /// `refused: <file> is a .<ext> image; convert it to .rvz or .iso first` (spec `06-gamecube.md` §2).
     pub fn gc_legacy_image(file: &str, ext: &str) -> Refusal {
         Refusal {
@@ -293,10 +319,12 @@ impl Refusal {
         }
     }
 
-    /// `refused: <archive> holds a disc image; open it from disk, not from an archive` (spec `06-gamecube.md` §2).
+    /// What a caller that does not unpack says of an archived disc (spec `06-gamecube.md` §2).
     pub fn disc_in_archive(archive: &str) -> Refusal {
         Refusal {
-            reason: format!("{archive} holds a disc image; open it from disk, not from an archive"),
+            reason: format!(
+                "{archive} holds a disc image, which only the window unpacks; open it there"
+            ),
         }
     }
 

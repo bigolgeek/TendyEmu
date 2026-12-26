@@ -11,7 +11,7 @@ use std::sync::Mutex;
 use tendy_core::SystemKind;
 
 use crate::app::App;
-use crate::menu::{Row, RowAct};
+use crate::menu::{Row, RowAct, RowKind, Systems};
 
 /// The default root: `%APPDATA%\tendyemu` on Windows, `$XDG_CONFIG_HOME/tendyemu` else
 /// `~/.config/tendyemu` on Linux (§6.3).
@@ -176,12 +176,47 @@ pub fn rows(app: &App) -> Vec<Row> {
             ));
         }
     }
+    let unpacked = crate::unpack::size(paths) as f64 / f64::from(1u32 << 30);
+    rows.push(Row::info(
+        "Unpacked discs",
+        format!("{unpacked:.1} GB"),
+        "Discs taken out of a .zip or .7z, kept so they open at once",
+    ));
+    rows.push(Row {
+        label: CLEAR_DISCS.to_string(),
+        value: String::new(),
+        kind: RowKind::Action,
+        desc: "Press twice to delete them; the disc being played is kept",
+        hotkey: "Enter",
+        systems: Systems::ALL,
+        requires: None,
+        act: None,
+    });
     rows
 }
 
-/// No folder row does anything.
-pub fn on_row(_app: &mut App, _index: usize, _act: RowAct) -> bool {
-    false
+const CLEAR_DISCS: &str = "Clear unpacked discs";
+
+/// The one folder row that does anything: clearing the unpacked discs, asked twice (#276).
+pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
+    let clears = rows(app)
+        .get(index)
+        .is_some_and(|row| row.label == CLEAR_DISCS);
+    if !clears || act != RowAct::Activate {
+        return false;
+    }
+    if !app.second_press(CLEAR_DISCS, 0) {
+        app.show_notice("press again to delete the unpacked discs", false);
+        app.arm_confirm(CLEAR_DISCS, 0);
+        return true;
+    }
+    let left = crate::unpack::clear(app.paths(), app.disc_file());
+    if left == 0 {
+        app.show_notice("unpacked discs deleted", false);
+    } else {
+        app.show_notice(format!("{left} unpacked discs could not be deleted"), true);
+    }
+    true
 }
 
 static READY: Mutex<Option<PathBuf>> = Mutex::new(None);

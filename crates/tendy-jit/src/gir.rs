@@ -894,6 +894,7 @@ pub(crate) enum Op {
         args: Vec<Value>,
     },
     CallIf {
+        dst: Option<Value>,
         cond: Value,
         func: HostFunctionId,
         args: Vec<Value>,
@@ -1126,14 +1127,22 @@ impl Function {
                         None => format!("call {name}({joined})"),
                     }
                 }
-                Op::CallIf { cond, func, args } => {
+                Op::CallIf {
+                    dst,
+                    cond,
+                    func,
+                    args,
+                } => {
                     let name = host_functions.get(*func).map_or("?", |f| f.name.as_str());
                     let joined = args
                         .iter()
                         .map(|a| format!("v{}", a.0))
                         .collect::<Vec<_>>()
                         .join(", ");
-                    format!("call_if v{}, {name}({joined})", cond.0)
+                    match dst {
+                        Some(dst) => format!("v{} = call_if v{}, {name}({joined})", dst.0, cond.0),
+                        None => format!("call_if v{}, {name}({joined})", cond.0),
+                    }
                 }
                 Op::ExitIf { cond } => format!("exit_if v{}", cond.0),
                 Op::Flush { slots } => format!("flush {slots:?}"),
@@ -1797,19 +1806,23 @@ impl FunctionBuilder {
         dst
     }
 
+    /// Call `func` only when `cond` holds. A function with a return value
+    /// defines one either way: what it returned, or zero when it was not called.
     pub fn call_if(&mut self, cond: Value, func: HostFunctionId, args: &[Value]) -> Option<Value> {
         self.open();
         self.bool_value(cond);
-        let _ = self.check_call(func, args);
+        let has_return = self.check_call(func, args);
+        let dst = has_return.then(|| {
+            let ret = self.host_returns[func.0 as usize];
+            self.new_value(ret.expect("checked above"), None)
+        });
         self.func.ops.push(Op::CallIf {
+            dst,
             cond,
             func,
             args: args.to_vec(),
         });
-        // A conditional call's result is not usable as an SSA value by this
-        // back end (it is only defined when the condition holds); callers that
-        // need the value branch explicitly.
-        None
+        dst
     }
 
     pub fn exit_if(&mut self, cond: Value) {

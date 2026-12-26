@@ -333,7 +333,7 @@ fn the_gamecube_page_is_empty_for_another_system() {
     assert_eq!(app.disc_number(), 1);
 }
 
-/// Whether this build of `tendy-gc` has the recompiler (`--features tendy-gc/gc-jit`).
+/// Whether this build of `tendy-gc` has the recompiler (the app enables `gc-jit` on x86-64).
 fn has_recompiler() -> bool {
     tendy_gc::Cpu::default() != tendy_gc::Cpu::Interpreter
 }
@@ -361,6 +361,37 @@ fn the_cpu_setting_selects_the_backend() {
             .and_then(|machine| machine.as_any().downcast_ref::<tendy_gc::GcMachine>())
             .map(tendy_gc::GcMachine::cpu);
         assert_eq!(cpu, Some(expected), "cpu = {word}");
+    }
+}
+
+/// `[gc] dsp` picks the audio processor's: the recompiler where there is one, unless
+/// `interpreter` is written.
+#[test]
+fn the_dsp_setting_is_on_until_the_interpreter_is_asked_for() {
+    let scratch = Scratch::new("dsp-select");
+    let disc_path = scratch.file("dsp.iso", &disc(b"GSPE01"));
+    for (text, expected) in [
+        ("", has_recompiler()),
+        ("[gc]\ndsp = \"interpreter\"\n", false),
+        ("[gc]\ndsp = \"auto\"\n", has_recompiler()),
+        ("[gc]\ndsp = \"jit\"\n", has_recompiler()),
+    ] {
+        fs::write(scratch.paths().config_file(), text).expect("the settings file");
+        let mut app = App::new(scratch.paths());
+        app.open(&disc_path).expect("the disc opens");
+        let dsp = app
+            .machine()
+            .and_then(|machine| machine.as_any().downcast_ref::<tendy_gc::GcMachine>())
+            .map(tendy_gc::GcMachine::dsp_recompiler);
+        assert_eq!(dsp, Some(expected), "{text:?}");
+        // Asking where it cannot be had is said, as for the CPU.
+        let notice = app.notice().expect("the open line").text.clone();
+        let refused = text.contains("jit") && !has_recompiler();
+        assert_eq!(
+            notice.ends_with("using the interpreter"),
+            refused,
+            "{notice}"
+        );
     }
 }
 

@@ -300,11 +300,10 @@ pub(super) fn defs(op: &Op) -> [Option<Value>; 2] {
         | Op::GuestLoad { dst, .. }
         | Op::HostLoad { dst, .. } => [Some(dst), None],
         Op::Flags2 { dst, flags, .. } | Op::Flags3 { dst, flags, .. } => [Some(dst), Some(flags)],
-        Op::Call { dst, .. } => [dst, None],
+        Op::Call { dst, .. } | Op::CallIf { dst, .. } => [dst, None],
         Op::SetState { .. }
         | Op::GuestStore { .. }
         | Op::HostStore { .. }
-        | Op::CallIf { .. }
         | Op::ExitIf { .. }
         | Op::Exit
         | Op::Jump { .. }

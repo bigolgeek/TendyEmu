@@ -1,0 +1,1 @@
+a GameCube disc inside a `.zip` or `.7z` now opens: it is unpacked once (with a percentage on screen, Esc cancels) and opens at once after that; the Setup menu's Folders page shows the space the unpacked discs take and can clear them

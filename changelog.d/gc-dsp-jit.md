@@ -1,0 +1,1 @@
+gamecube: the audio processor is now recompiled by default wherever the CPU is (x86-64 builds), and opening a disc no longer closes the app when it reads or writes its memory; no real disc has run the audio recompiler yet, so a bug in it can close the app or make sound wrong, and `[gc] dsp = "interpreter"` (or the **Audio CPU** row) is the way out

@@ -202,8 +202,8 @@ Each change carries a `TendyEmu spike edit:` comment at the site.
     FPSCR[RN] (PowerPC Programming Environments Manual, FPSCR[RN] bits 30-31: 00 nearest even,
     01 toward zero, 10 toward +infinity, 11 toward -infinity) instead of the host's ties-away
     `f64::round`; fctiwz stays toward zero and the NaN/saturation results are unchanged
-    (`to_word`). The interpreter change is on the default path, the recompiler lowering behind
-    the off-by-default `gc-jit` feature (#271).
+    (`to_word`). The interpreter change is in every build, the recompiler lowering behind the
+    `gc-jit` feature, off in the crate alone and on in the app's x86-64 builds (#271).
 25. `crates/gecko/src/hollywood/starlet/arm/jit.rs` and `flipper/dsp/jit/frontend.rs`
     (`begin_block`, `entry_writes_location`), `gekko/jit/frontend.rs` and
     `flipper/gx/jit/frontend.rs` (`entry_writes_location`) — a JIT block entered by a chain
@@ -212,7 +212,7 @@ Each change carries a `TendyEmu spike edit:` comment at the site.
     bits including T), and each front end reports whether its entry IR writes the location:
     Gekko and GX do, so they always did; ARM and DSP do after the store. A front end that
     does not report it is not chained. Each change carries a `TendyEmu spike edit:` comment;
-    behind the off-by-default `gc-jit` feature (#259).
+    behind the `gc-jit` feature, off in the crate alone and on in the app's x86-64 builds (#259).
 26. `crates/gecko/src/hollywood/starlet/arm/jit/arm.rs` (`load`), `crates/gecko/src/hollywood/starlet/arm/jit.rs`
     (`StarletJit::new`, `#[cfg(test)] mod tests`) and `crates/gecko/src/gekko/jit/engine.rs`
     (`Instance::fastmem`) — the ARM front end now emits the unsigned `LDR`/`LDRH` aligned load
@@ -222,7 +222,8 @@ Each change carries a `TendyEmu spike edit:` comment at the site.
     Gekko's fastmem description carries `DirtyTracking` pointing at `Mmio`'s global write
     generation and per-4 KiB page generations (MEM1, plus MEM2 on Wii), so fast stores bump the
     same counters as the slow write callback; ARM passes `dirty: None`. Each production edit
-    carries a `TendyEmu spike edit:` marker; behind the off-by-default `gc-jit` feature (#259).
+    carries a `TendyEmu spike edit:` marker; behind the `gc-jit` feature, off in the crate alone
+    and on in the app's x86-64 builds (#259).
 27. `crates/gecko/src/mmio/instruction_cache.rs` (`InstructionCache`, `line_index`, `peek`,
     `#[cfg(test)] mod tests`), `crates/gecko/src/mmio.rs` (`Mmio::new`, `queue_icbi_for_range`,
     `try_fetch_instruction`), `crates/gecko/src/mmio/bus.rs` (`dcbz_line`, `icbi_line`),
@@ -249,6 +250,24 @@ Each change carries a `TendyEmu spike edit:` comment at the site.
 30. `crates/gecko/src/gekko/jit/frontend.rs` and `frontend/floating_point.rs` — the two "not
     implemented" panic messages say "not implemented in the recompiler". Wording only. Marked at
     the sites (#259).
+31. `crates/gecko/src/flipper/dsp/interpreter.rs` (`invalid`), `dsp/jit/frontend.rs` (`decode`)
+    and `dsp/jit/frontend/arithmetic.rs` — an unknown DSP word logs a warning and does nothing.
+    It panicked in the interpreter, and the recompiler never moved past one. What real hardware
+    does with such a word was not checked. Marked at the sites.
+32. `crates/gecko/src/flipper/dsp.rs` (`process_dsp_dma`) — a transfer that runs past the end of
+    DSP instruction or data memory is skipped; it panicked. Real hardware may wrap instead.
+    Marked at the site.
+33. `crates/gecko/src/system.rs` (`System::dsp_recompiler`, default off) and
+    `crates/gecko/src/flipper/dsp.rs` (`execute_dsp_batch`, `drain_dsp_synchronous`) — the DSP
+    recompiler runs only when the flag is set and the execution mode is the recompiler; otherwise
+    the DSP interpreter runs. No real disc has run the DSP recompiler yet. Marked at the sites.
+34. `crates/gecko/src/flipper/dsp/jit/frontend.rs`, `.../dsp/jit.rs`, `.../dsp/core/stack.rs` —
+    a loop end pushed on `$st2` by LRI, LR, LRR* or MRR loops back in the recompiler, as it does
+    in the interpreter. The table of loop ends is indexed by the value on the stack; an
+    instruction that writes `$st2` ends its block and leaves compiled code; `DspJit::run` adds
+    any stack value it did not know and then drops the compiled blocks. Marked at the sites.
+35. `crates/gecko/src/flipper/dsp.rs`, `.../dsp/interpreter.rs` — the warnings for an unknown
+    DSP word and for a DMA past the end of DSP memory are each logged once. Marked at the sites.
 
 ## Licence obligations
 

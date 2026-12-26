@@ -1945,14 +1945,35 @@ impl<'a> Lower<'a> {
             Op::MultiplyAdd { dst, op, a, b, c } => {
                 self.multiply_add(*dst, *op, *a, *b, *c)?;
             }
-            Op::CallIf { cond, func, args } => {
+            Op::CallIf {
+                dst,
+                cond,
+                func,
+                args,
+            } => {
                 let skip = self.asm.label();
                 self.jump_unless(*cond, skip);
                 self.sync_store(index);
                 self.emit_call(*func, args)?;
                 self.restore_live();
+                if let Some(dst) = dst {
+                    self.mask(RAX, self.ty(*dst));
+                    self.store(*dst, RAX);
+                }
                 self.sync_load(index);
-                self.asm.bind(skip);
+                if let Some(dst) = dst {
+                    // Not called: the result is zero. Written on this path
+                    // only, after `cond` and the arguments are done with, as
+                    // the result may share a register with one of them.
+                    let done = self.asm.label();
+                    self.asm.jmp(done);
+                    self.asm.bind(skip);
+                    self.asm.mov_r_imm(RAX, 0);
+                    self.store(*dst, RAX);
+                    self.asm.bind(done);
+                } else {
+                    self.asm.bind(skip);
+                }
             }
             Op::ExitIf { cond } => {
                 let skip = self.asm.label();

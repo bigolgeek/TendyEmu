@@ -7,16 +7,18 @@ description = "GameCube: the vendored gecko core behind `Machine`"
 
 [features]
 default = []
-# The recompiler, off by default. The `jit-gir`, `jit-rt` and `jitastic` names gecko depends on
-# (and `wasm` on wasm targets) resolve through the root `[patch]` to `crates/jit-shims`, one-line
-# re-exports of the in-tree `tendy-jit` crate (#259). Nothing from the jitastic repository those
-# names are declared against is linked: its crates declare no licence (#258).
+# The recompiler. Off here and on in the app, which enables it for x86-64 targets, so a plain
+# `cargo build -p tendy-gc` is the build without it. A recompiler bug can close the whole app;
+# `[gc] cpu = "interpreter"` is the way out. The `jit-gir`, `jit-rt` and `jitastic` names gecko
+# depends on (and `wasm` on wasm targets) resolve through the root `[patch]` to `crates/jit-shims`,
+# one-line re-exports of the in-tree `tendy-jit` crate (#259). Nothing from the jitastic repository
+# those names are declared against is linked: its crates declare no licence (#258).
 gc-jit = ["gecko/jit"]
 
 [dependencies]
 tendy-core.workspace = true
 # The vendored core (`vendor/README.md`). `wiimmfi` is off: Wii is refused before a core exists,
-# so its DNS redirection has no caller (06-gamecube.md §4). `jit` is off: see `gc-jit`.
+# so its DNS redirection has no caller (06-gamecube.md §4). `jit` is off here: see `gc-jit`.
 gecko = { path = "vendor/gecko/crates/gecko", default-features = false }
 gck-image = { package = "image", path = "vendor/gecko/crates/image", default-features = false, features = ["rvz"] }
 backend-wgpu = { path = "vendor/gecko/crates/backend-wgpu" }

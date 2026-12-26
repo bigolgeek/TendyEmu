@@ -1,1 +1,1 @@
-GameCube (developers): the recompiler emits much less host code for compares, condition-register updates, carry and overflow flags and conditional branches, so builds with `gc-jit` run faster; guest results are unchanged, and release builds still ship without the recompiler (#259)
+GameCube (developers): the recompiler emits much less host code for compares, condition-register updates, carry and overflow flags and conditional branches, so builds with `gc-jit` run faster; guest results are unchanged (#259)

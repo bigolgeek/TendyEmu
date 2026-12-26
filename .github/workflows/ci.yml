@@ -65,6 +65,9 @@ jobs:
       - name: Third-party licence gate self-test
         run: python scripts/third-party-licenses.py --self-test
       - run: cargo clippy --workspace --all-targets -- -D warnings
+      # The app turns tendy-gc/gc-jit on for x86-64 and the workspace build inherits it; this
+      # lints the build without the recompiler, which is what other hosts compile.
+      - run: cargo clippy -p tendy-gc --all-targets -- -D warnings
       # ROM-backed suites run here too: the fetch above writes the whole public set into `roms/`,
       # and both variables name it, so nothing depends on a suite skipping itself. Anything still
       # absent (the owner's local-only files) prints its skip sentence.

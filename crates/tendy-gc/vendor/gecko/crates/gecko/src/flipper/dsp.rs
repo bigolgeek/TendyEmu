@@ -449,7 +449,14 @@ impl Dsp {
 
         let mem_type = self.dma_control.memory_type();
         let direction = self.dma_control.direction();
+        // TendyEmu spike edit: the DSP side of this range is guest-set too, and
+        // slicing past the end of the memory panicked. Skip such a transfer, and
+        // report only the first.
         match direction {
+            _ if dsp_addr + len > memory.len() => {
+                static WARNED: std::sync::Once = std::sync::Once::new();
+                WARNED.call_once(|| tracing::warn!("Ignoring out-of-bounds DSP DMA transfer"));
+            }
             core::regs::DspDmaDirection::MainToDsp => {
                 let src = mmio.virt_slice(ram_addr, len);
                 // TendyEmu spike edit: skip a transfer whose RAM slice is unmapped/straddling.
@@ -541,7 +548,8 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
                 target_arch = "wasm32"
             )
         ))]
-        if self.execution_mode == ExecutionMode::Jit {
+        // TendyEmu spike edit: the DSP recompiler is opt-in (`dsp_recompiler`).
+        if self.execution_mode == ExecutionMode::Jit && self.dsp_recompiler {
             self.execute_dsp_batch_jit();
             return;
         }
@@ -560,7 +568,8 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
                 target_arch = "wasm32"
             )
         ))]
-        if self.execution_mode == ExecutionMode::Jit {
+        // TendyEmu spike edit: the DSP recompiler is opt-in (`dsp_recompiler`).
+        if self.execution_mode == ExecutionMode::Jit && self.dsp_recompiler {
             self.drain_dsp_synchronous_jit(max_steps);
             return;
         }

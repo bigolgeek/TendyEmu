@@ -7,6 +7,7 @@
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use backend_wgpu::GxRenderer;
@@ -92,6 +93,12 @@ impl Cpu {
             Self::Interpreter
         };
         (cpu, notice)
+    }
+
+    /// The same for `[gc] dsp`: whether the DSP recompiler is wanted and can be had, from the
+    /// same words as `[gc] cpu`.
+    pub fn dsp_from_setting(word: &str) -> (bool, Option<&'static str>) {
+        wants_jit(word, cfg!(feature = "gc-jit"), cfg!(target_arch = "x86_64"))
     }
 }
 
@@ -220,6 +227,17 @@ impl GcMachine {
         self.cpu
     }
 
+    /// Whether the DSP (audio processor) may use the recompiler too: it does when this is on and
+    /// [`Self::cpu`] is the recompiler. On until turned off (`[gc] dsp`).
+    pub fn set_dsp_recompiler(&mut self, on: bool) {
+        self.core.emu.dsp_recompiler = on;
+    }
+
+    /// What [`Self::set_dsp_recompiler`] last set.
+    pub fn dsp_recompiler(&self) -> bool {
+        self.core.emu.dsp_recompiler
+    }
+
     fn open_with_boot(path: &Path, ipl: Option<&[u8]>, cpu: Cpu) -> Result<Self, String> {
         let (device, queue) = acquire()?;
         let (core, disc) = boot_file(path, cpu, ipl, &device, &queue)?;
@@ -339,6 +357,12 @@ impl GcMachine {
             &mut self.picture,
         ) {
             self.checksum = fold;
+            // The console's XFB has no alpha, but the core's texture carries the EFB's (0 for
+            // the usual RGB pixel format), which the window would blend away. After the fold, so
+            // the checksum stays the core's bytes.
+            for pixel in self.picture.as_chunks_mut::<4>().0 {
+                pixel[3] = 0xFF;
+            }
         }
     }
 }
@@ -436,7 +460,9 @@ impl Machine for GcMachine {
             }),
         };
         if let Some((core, disc)) = fresh {
+            let dsp_recompiler = self.dsp_recompiler();
             self.core = core;
+            self.set_dsp_recompiler(dsp_recompiler);
             for (index, image) in cards.into_iter().enumerate() {
                 if let Some(image) = image {
                     self.attach_card(u8::try_from(index).unwrap(), &image).ok();
@@ -654,12 +680,37 @@ impl Machine for GcMachine {
     }
 }
 
+/// Set by a front end that draws its own window with OpenGL ([`leave_gl_to_the_window`]).
+static WINDOW_OWNS_GL: AtomicBool = AtomicBool::new(false);
+
+/// For a front end that draws its window with OpenGL on the thread that opens discs: call it before
+/// opening one. wgpu's GL backend makes its own context current just by starting and then sets
+/// none, even when another backend is picked: the window's draws go nowhere and its next shader
+/// compile panics. After this call a disc opens on Vulkan, DirectX 12 or Metal only, and a computer
+/// with none of them gets a refusal. Headless runs keep every backend.
+pub fn leave_gl_to_the_window() {
+    WINDOW_OWNS_GL.store(true, Ordering::Relaxed);
+}
+
+/// The wgpu backends a machine may start.
+fn backends(window_owns_gl: bool) -> wgpu::Backends {
+    if window_owns_gl {
+        wgpu::Backends::all() - wgpu::Backends::GL
+    } else {
+        wgpu::Backends::all()
+    }
+}
+
 /// Creates a headless wgpu device: an adapter with no surface, as the core's own screenshotter
 /// does. Fails on a machine with no usable adapter, which is a real refusal: without a GPU device
 /// there is no readback, so a GameCube picture can never be shown.
 pub(crate) fn acquire() -> Result<(Device, Queue), String> {
+    acquire_on(backends(WINDOW_OWNS_GL.load(Ordering::Relaxed)))
+}
+
+fn acquire_on(backends: wgpu::Backends) -> Result<(Device, Queue), String> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::all(),
+        backends,
         ..wgpu::InstanceDescriptor::new_without_display_handle()
     });
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -935,6 +986,9 @@ fn build_core(
         }
     };
     emu.mmio.model_instruction_cache();
+    // The DSP follows the CPU's backend unless `[gc] dsp` says otherwise; the core ignores the
+    // flag on the interpreter.
+    emu.dsp_recompiler = true;
     emu.set_execution_mode(match cpu {
         #[cfg(all(feature = "gc-jit", target_arch = "x86_64"))]
         Cpu::Jit => ExecutionMode::Jit,
@@ -992,9 +1046,17 @@ fn axis(value: i16) -> u8 {
 #[cfg(test)]
 mod coherence_tests;
 
+/// The window's GL context survives a disc opening (needs a real context, so Windows only).
+#[cfg(all(test, windows))]
+mod gl_context_tests;
+
 /// SPEC §13.3: the deterministic differential opcode fuzzer (test-only, needs the recompiler).
 #[cfg(all(test, feature = "gc-jit", target_arch = "x86_64"))]
 mod gc_fuzz;
+
+/// The DSP recompiler against the DSP interpreter.
+#[cfg(all(test, feature = "gc-jit", target_arch = "x86_64"))]
+mod dsp_jit_tests;
 
 /// `synthetic_mix_bench` (#259), the multi-kernel CPU bench.
 #[cfg(test)]
@@ -1009,6 +1071,54 @@ mod tests {
     /// one a retail disc uses, not a stub.
     fn synthetic(text: &[u32], data: &[u32]) -> GcMachine {
         synthetic_on(Cpu::Interpreter, text, data)
+    }
+
+    /// The console's XFB has no alpha, but the core's texture carries the EFB's: 0 for the usual
+    /// RGB pixel format. The window blends on alpha, so such a picture was invisible there. It
+    /// leaves the core opaque ([`Frame`]'s contract), and the checksum stays the core's bytes.
+    #[test]
+    fn a_presented_picture_is_opaque() {
+        let mut machine = synthetic(&[0x4800_0000], &[]);
+        let size = wgpu::Extent3d {
+            width: 640,
+            height: 480,
+            depth_or_array_layers: 1,
+        };
+        let texture = machine.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("test_xfb_alpha"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        machine.queue.write_texture(
+            texture.as_image_copy(),
+            &[255, 160, 0, 0].repeat(640 * 480),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(640 * 4),
+                rows_per_image: Some(480),
+            },
+            size,
+        );
+        let mut scratch = vec![0; machine.picture.len()];
+        let fold = crate::present::Presenter::new()
+            .present(&machine.device, &machine.queue, &texture, &mut scratch)
+            .expect("a readback");
+        machine.core.gx.lock().unwrap().xfb_texture = texture;
+
+        machine.present();
+
+        assert_eq!(machine.frame_checksum(), fold, "the pins do not move");
+        let pixels = machine.frame().rgba.as_chunks::<4>().0;
+        assert!(
+            pixels.iter().all(|pixel| pixel[3] == 0xFF),
+            "opaque, bars too"
+        );
+        assert_eq!(pixels[264 * 640 + 320], [255, 160, 0, 0xFF]);
     }
 
     fn synthetic_on(cpu: Cpu, text: &[u32], data: &[u32]) -> GcMachine {
@@ -1051,7 +1161,8 @@ mod tests {
 
     /// `[gc] cpu = "interpreter"` is the escape hatch (#259): a machine on it generates no host
     /// code, the DSP's and the vertex decoder's included. The same frames on the recompiler build
-    /// all three, which shows the guest work here does reach them.
+    /// the CPU's, the DSP's and the vertex decoder's, which shows the guest work here does reach
+    /// them.
     #[cfg(all(feature = "gc-jit", target_arch = "x86_64"))]
     #[test]
     fn an_interpreter_machine_builds_no_recompiler() {
@@ -1091,6 +1202,57 @@ mod tests {
             recompilers_built(Cpu::Interpreter),
             [("vertex", false), ("cpu", false), ("dsp", false)]
         );
+    }
+
+    /// A machine on the recompiler runs the audio processor's too, unless `[gc] dsp =
+    /// "interpreter"` asks otherwise.
+    /// Either way the interface store that aborted the app on a real disc reaches the mailbox,
+    /// from the CPU's mailbox write (which runs the DSP at once) and from the scheduled batch.
+    #[cfg(all(feature = "gc-jit", target_arch = "x86_64"))]
+    #[test]
+    fn the_dsp_runs_on_the_recompiler_unless_the_interpreter_is_asked_for() {
+        // SI @0xFFFC, #0x1234 (mailbox high); SI @0xFFFD, #0x5678 (mailbox low); HALT.
+        let program = [0x16FCu16, 0x1234, 0x16FD, 0x5678, 0x0021];
+
+        for (word, mailbox_write) in [
+            ("interpreter", false),
+            ("interpreter", true),
+            // No word: the machine as built.
+            ("", false),
+            ("", true),
+            ("auto", false),
+            ("jit", true),
+        ] {
+            let mut machine = synthetic_on(Cpu::Jit, &synth::boot_program(), &[]);
+            let asked = word != "interpreter";
+            if !word.is_empty() {
+                assert_eq!(Cpu::dsp_from_setting(word), (asked, None), "{word}");
+                machine.set_dsp_recompiler(asked);
+            }
+            let emu = &mut machine.core.emu;
+            for (at, instruction) in program.iter().enumerate() {
+                emu.dsp.iram[at * 2..at * 2 + 2].copy_from_slice(&instruction.to_be_bytes());
+            }
+            emu.dsp.registers.pc = 0;
+            emu.write_u16(0xCC00_500A, 0); // DSP CSR: out of reset and halt
+            if mailbox_write {
+                emu.write_u16(0xCC00_5000, 0); // CPU->DSP mailbox; the low half runs the DSP
+                emu.write_u16(0xCC00_5002, 0);
+            } else {
+                machine.run_frame();
+            }
+
+            let emu = &machine.core.emu;
+            let case = (word, mailbox_write);
+            assert_eq!(emu.dsp_jit.is_some(), asked, "{case:?}");
+            assert_eq!(emu.dsp.mailbox_to_cpu_hi.raw(), 0x9234, "{case:?}");
+            assert_eq!(emu.dsp.mailbox_to_cpu_lo.raw(), 0x5678, "{case:?}");
+            // The mailbox path returns as soon as the DSP has answered, before its HALT.
+            assert!(mailbox_write || emu.dsp.csr.halt(), "{case:?}");
+            // A power cycle rebuilds the core and keeps the choice.
+            machine.reset();
+            assert_eq!(machine.dsp_recompiler(), asked, "{case:?}");
+        }
     }
 
     /// Changing `[gc] cpu` between a save and its load is allowed (#259): a state from either
@@ -1767,7 +1929,7 @@ mod tests {
         let frame = machine.frame();
         assert_eq!((frame.width, frame.height), (PICTURE_WIDTH, PICTURE_HEIGHT));
         assert!(frame.is_complete());
-        assert!(frame.rgba.iter().all(|&byte| byte == 0));
+        assert!(frame.rgba.chunks(4).all(|pixel| pixel == [0, 0, 0, 0xFF]));
         assert!(machine.frame_checksum() != 0, "a present was read back");
     }
 
@@ -2304,7 +2466,7 @@ mod tests {
         let first = machine.frame_checksum();
         assert!(first != 0, "the guest's XFB copy did not reach the picture");
         assert!(
-            machine.frame().rgba.iter().any(|&b| b != 0),
+            machine.frame().rgba.chunks(4).any(|p| p[..3] != [0, 0, 0]),
             "the guest's XFB copy did not reach the canvas"
         );
         assert!(
@@ -2335,7 +2497,7 @@ mod tests {
         machine.run_frame();
         let same_load = machine.frame_checksum();
         assert!(
-            machine.frame().rgba.iter().all(|&b| b == 0),
+            machine.frame().rgba.chunks(4).all(|p| p == [0, 0, 0, 0xFF]),
             "a loaded machine showed a picture before the guest made a new copy"
         );
         assert!(
@@ -2349,7 +2511,7 @@ mod tests {
             .expect("a fresh machine takes the state");
         fresh.run_frame();
         assert!(
-            fresh.frame().rgba.iter().all(|&b| b == 0),
+            fresh.frame().rgba.chunks(4).all(|p| p == [0, 0, 0, 0xFF]),
             "a fresh machine's loaded frame showed a picture"
         );
         assert_eq!(

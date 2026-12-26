@@ -83,6 +83,9 @@ impl macroquad::miniquad::EventHandler for Focus {
 }
 
 async fn run(command: Command) {
+    // The window is drawn with OpenGL: a GameCube disc must not start OpenGL on this thread too,
+    // or nothing is drawn from then on. Before anything that can open a disc.
+    tendy_gc::leave_gl_to_the_window();
     let mut app = App::with_default_paths();
     let events = macroquad::input::utils::register_input_subscriber();
     let mut focus = Focus(true);
@@ -107,6 +110,9 @@ async fn run(command: Command) {
     // The window is created windowed; the first pass asks the display for its mode, so a
     // remembered `fullscreen = true` (or `--fullscreen`) really starts fullscreen.
     let mut window_mode = display::WindowMode::default();
+    // Closing the window must reach the code after the loop, where the battery is written.
+    // Without this the process ends first and the save is lost.
+    prevent_quit();
 
     loop {
         if is_quit_requested() || app.quit_requested() {
@@ -149,6 +155,13 @@ async fn run(command: Command) {
             }
         }
         clear_background(draw::BG);
+
+        // A disc coming out of an archive has the window to itself until it is done or cancelled.
+        if let Some(line) = app.unpack_line() {
+            draw::paint_unpack(&line, win_w, win_h);
+            next_frame().await;
+            continue;
+        }
 
         // #109: where the drawn picture landed, so the pointer can aim at its pixels.
         let mut aim_rect = None;
@@ -369,6 +382,13 @@ fn handle_keys(app: &mut App) {
     let alt = is_key_down(KeyCode::LeftAlt) || is_key_down(KeyCode::RightAlt);
     let (pressed, down) = (is_key_pressed(KeyCode::Enter), is_key_down(KeyCode::Enter));
     if app.fullscreen_chord(alt, pressed, down) {
+        return;
+    }
+    // While a disc unpacks, Esc cancels it and every other key waits.
+    if app.unpack_line().is_some() {
+        if is_key_pressed(KeyCode::Escape) {
+            app.cancel_unpack();
+        }
         return;
     }
     if app.menu().is_open() {
@@ -623,6 +643,17 @@ mod tests {
     use super::{aim_pixel, dropped_paths};
     use macroquad::prelude::DroppedFile;
     use std::path::PathBuf;
+
+    /// The window cannot be driven in a test, so this checks that the call is made: without it a
+    /// GameCube disc takes the window's GL context away and the window stops drawing.
+    #[test]
+    fn the_window_keeps_gl_to_itself() {
+        assert!(
+            include_str!("main.rs")
+                .lines()
+                .any(|line| line.trim() == "tendy_gc::leave_gl_to_the_window();")
+        );
+    }
 
     /// A drop hands over the files' paths in order, and skips an entry with no path (#273).
     #[test]

@@ -384,6 +384,7 @@ const DS_KEYS: &[Spec] = &[
 const GC_KEYS: &[Spec] = &[
     spec("boot_menu", Kind::Bool, "false"),
     spec("cpu", Kind::Choice(&["auto", "jit", "interpreter"]), "auto"),
+    spec("dsp", Kind::Choice(&["auto", "jit", "interpreter"]), "auto"),
     spec("integer_scale", Kind::Bool, "true"),
     spec("state_slot", Kind::Int, "1"),
 ];
@@ -597,10 +598,12 @@ pub fn parse_named(text: &str, default_section: &str, file: &str) -> Result<Load
             continue;
         };
         let word = parse_value(spec, &section, key, value, file, line_number)?;
-        // `[gc] cpu` says so when it ignores a word (#259); the other choice keys are silent.
-        if (section.as_str(), key) == ("gc", "cpu") && word != unquote(value) {
+        // `[gc] cpu` (#259) and `dsp` say so when they ignore a word; the other choice keys are
+        // silent.
+        let checked = matches!((section.as_str(), key), ("gc", "cpu" | "dsp"));
+        if checked && word != unquote(value) {
             notices.push(format!(
-                "{file}: line {line_number}: gc.cpu must be auto, jit or interpreter; using auto"
+                "{file}: line {line_number}: gc.{key} must be auto, jit or interpreter; using auto"
             ));
         }
         config.set(&section, key, word);
@@ -1301,6 +1304,20 @@ mod tests {
         assert_eq!(loaded.config.value(SystemKind::Gc, "cpu"), Some("auto"));
         assert_eq!(loaded.notices.len(), 1, "{:?}", loaded.notices);
         assert!(loaded.notices[0].contains("cpu"), "{:?}", loaded.notices);
+    }
+
+    #[test]
+    fn the_gc_dsp_defaults_to_auto_and_an_unknown_word_says_so() {
+        assert_eq!(Config::new().value(SystemKind::Gc, "dsp"), Some("auto"));
+        for word in ["auto", "jit", "interpreter"] {
+            let loaded = parse(&format!("[gc]\ndsp = \"{word}\"\n")).unwrap();
+            assert_eq!(loaded.config.value(SystemKind::Gc, "dsp"), Some(word));
+            assert!(loaded.notices.is_empty(), "{:?}", loaded.notices);
+        }
+        let loaded = parse("[gc]\ndsp = \"fast\"\n").unwrap();
+        assert_eq!(loaded.config.value(SystemKind::Gc, "dsp"), Some("auto"));
+        assert_eq!(loaded.notices.len(), 1, "{:?}", loaded.notices);
+        assert!(loaded.notices[0].contains("gc.dsp"), "{:?}", loaded.notices);
     }
 
     #[test]

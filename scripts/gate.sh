@@ -2,7 +2,8 @@
 # The whole TendyEmu gate in one command, non-zero on any failure:
 #
 #   1. cargo fmt --all --check
-#   2. cargo clippy --workspace --all-targets --release -q -- -D warnings
+#   2. cargo clippy --workspace --all-targets --release -q -- -D warnings, then the same for
+#      tendy-gc alone, which is the build without the GameCube recompiler
 #   3. build every test binary, then run them -j at a time (default 4) instead of cargo's one at
 #      a time; each binary runs where and how cargo would run it (its package's root, with
 #      CARGO_MANIFEST_DIR and CARGO_PKG_NAME set, TENDY_* variables passed through);
@@ -48,6 +49,11 @@ cargo fmt --all --check || die "fmt"
 
 step "cargo clippy --workspace --all-targets --release -q -- -D warnings"
 cargo clippy --workspace --all-targets --release -q -- -D warnings || die "clippy"
+
+# The app turns tendy-gc/gc-jit on for x86-64, and the workspace build inherits it; lint the build
+# without the recompiler too, which is what other hosts compile.
+step "cargo clippy -p tendy-gc --all-targets --release -q -- -D warnings (no recompiler)"
+cargo clippy -p tendy-gc --all-targets --release -q -- -D warnings || die "clippy without the recompiler"
 
 step "building test binaries (CARGO_PROFILE_RELEASE_LTO=false)"
 BUILD_JSON=$LOGS/build.json
