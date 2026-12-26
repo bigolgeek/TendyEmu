@@ -190,7 +190,7 @@ fn a_hand_pushed_loop_end_loops_back() {
 
     // A body that was already compiled, by a CALL, before its end is pushed.
     let mut cached = vec![0x02BF, 0x20]; // CALL 0x20
-    cached.extend([0x008C, 0x30, 0x008C, 0x20, 0x008F, 3]); // returns to 0x30 at last
+    cached.extend([0x008C, 0x0C, 0x008C, 0x20, 0x008F, 3]); // returns to a HALT at last
     cached.extend([0x008E, 0x21, 0x029F, 0x20]); // LRI $st2; JMP 0x20
     cached.resize(0x20, HALT);
     cached.extend([IAR_AR0, IAR_AR0, 0x02DF]); // RET
@@ -211,8 +211,8 @@ fn a_hand_pushed_loop_end_loops_back() {
         ),
         // The push is itself the last instruction of the body.
         ("push last", looped(4, &[IAR_AR0, 0x008E, 7]), 3),
-        // Once by the CALL, three times in the loop, once after it.
-        ("cached", cached, 5),
+        // Two by the CALL, three times round 0x20, one at 0x21 after the loop.
+        ("cached", cached, 6),
     ] {
         let [interpreted, compiled] = both_halt(&program);
         for system in [&interpreted, &compiled] {
@@ -236,6 +236,32 @@ fn random_programs(seed: u64, count: u32) -> Pair {
         pair.run(&program, rng.next());
     }
     pair
+}
+
+/// Programs thick with `LRI $st2`, mostly counting instructions between, so that the loops they
+/// make are reached.
+#[test]
+fn random_hand_pushed_loop_ends_match_the_interpreter() {
+    let mut pair = Pair::new();
+    let mut rng = Rng(0x8CB9_2BA7_2F3D_8DD7);
+    for _ in 0..3000 {
+        let mut program: [u16; 32] = std::array::from_fn(|_| match rng.next() % 8 {
+            0 => rng.next() as u16,
+            1 => 0x1DC0 | (rng.next() % 4) as u16, // MRR $st2, $arN
+            _ => 0x0008,                           // IAR $ar0
+        });
+        for at in [0, 9, 18] {
+            program[at] = 0x008E;
+            program[at + 1] = (rng.next() % 0x21) as u16;
+        }
+        pair.run(&program, rng.next());
+    }
+    pair.check();
+    assert!(
+        pair.looping < 2000,
+        "{} programs never halted",
+        pair.looping
+    );
 }
 
 #[test]
