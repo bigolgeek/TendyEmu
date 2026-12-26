@@ -1311,17 +1311,15 @@ mod tests {
     }
 
     #[test]
-    fn the_gc_dsp_defaults_to_the_interpreter_and_an_unknown_word_says_so() {
-        for word in ["interpreter", "jit"] {
+    fn the_gc_dsp_defaults_to_auto_and_an_unknown_word_says_so() {
+        assert_eq!(Config::new().value(SystemKind::Gc, "dsp"), Some("auto"));
+        for word in ["auto", "jit", "interpreter"] {
             let loaded = parse(&format!("[gc]\ndsp = \"{word}\"\n")).unwrap();
             assert_eq!(loaded.config.value(SystemKind::Gc, "dsp"), Some(word));
             assert!(loaded.notices.is_empty(), "{:?}", loaded.notices);
         }
-        let loaded = parse("[gc]\ndsp = \"auto\"\n").unwrap();
-        assert_eq!(
-            loaded.config.value(SystemKind::Gc, "dsp"),
-            Some("interpreter")
-        );
+        let loaded = parse("[gc]\ndsp = \"fast\"\n").unwrap();
+        assert_eq!(loaded.config.value(SystemKind::Gc, "dsp"), Some("auto"));
         assert_eq!(loaded.notices.len(), 1, "{:?}", loaded.notices);
         assert!(loaded.notices[0].contains("gc.dsp"), "{:?}", loaded.notices);
     }

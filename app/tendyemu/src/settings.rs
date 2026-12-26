@@ -1364,17 +1364,21 @@ mod tests {
         }
     }
 
-    /// The audio CPU row: interpreter until chosen, writes `[gc] dsp`.
+    /// The audio CPU row: Auto until chosen, writes `[gc] dsp`.
     #[test]
-    fn the_audio_cpu_row_starts_on_the_interpreter_and_writes_its_section() {
+    fn the_audio_cpu_row_starts_on_auto_and_writes_its_section() {
         let mut config = Config::new();
         let gc = Some(SystemKind::Gc);
         assert!(visible(Row::GcDsp, gc, &config));
         assert!(visible(Row::GcDsp, None, &config));
         assert!(!visible(Row::GcDsp, Some(SystemKind::Gb), &config));
-        assert_eq!(text(&config, gc, Row::GcDsp), "Interpreter");
+        assert_eq!(text(&config, gc, Row::GcDsp), "Auto");
 
-        for (word, label) in [("jit", "Recompiler"), ("interpreter", "Interpreter")] {
+        for (word, label) in [
+            ("jit", "Recompiler"),
+            ("interpreter", "Interpreter"),
+            ("auto", "Auto"),
+        ] {
             assert!(apply(&mut config, gc, Row::GcDsp, RowAct::Activate));
             assert_eq!(config.get("gc", "dsp"), Some(word));
             assert_eq!(text(&config, gc, Row::GcDsp), label);

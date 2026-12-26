@@ -1159,8 +1159,8 @@ mod tests {
 
     /// `[gc] cpu = "interpreter"` is the escape hatch (#259): a machine on it generates no host
     /// code, the DSP's and the vertex decoder's included. The same frames on the recompiler build
-    /// the CPU's and the vertex decoder's, which shows the guest work here does reach them; the
-    /// DSP's needs its own `[gc] dsp = "jit"`.
+    /// the CPU's, the DSP's and the vertex decoder's, which shows the guest work here does reach
+    /// them.
     #[cfg(all(feature = "gc-jit", target_arch = "x86_64"))]
     #[test]
     fn an_interpreter_machine_builds_no_recompiler() {
@@ -1193,7 +1193,7 @@ mod tests {
 
         assert_eq!(
             recompilers_built(Cpu::Jit),
-            [("vertex", true), ("cpu", true), ("dsp", false)],
+            [("vertex", true), ("cpu", true), ("dsp", true)],
             "the control run"
         );
         assert_eq!(
@@ -1202,27 +1202,30 @@ mod tests {
         );
     }
 
-    /// The audio processor is interpreted unless `[gc] dsp = "jit"` asks for its recompiler.
+    /// A machine on the recompiler runs the audio processor's too, unless `[gc] dsp =
+    /// "interpreter"` asks otherwise.
     /// Either way the interface store that aborted the app on a real disc reaches the mailbox,
     /// from the CPU's mailbox write (which runs the DSP at once) and from the scheduled batch.
     #[cfg(all(feature = "gc-jit", target_arch = "x86_64"))]
     #[test]
-    fn the_dsp_is_interpreted_unless_its_recompiler_is_asked_for() {
+    fn the_dsp_runs_on_the_recompiler_unless_the_interpreter_is_asked_for() {
         // SI @0xFFFC, #0x1234 (mailbox high); SI @0xFFFD, #0x5678 (mailbox low); HALT.
         let program = [0x16FCu16, 0x1234, 0x16FD, 0x5678, 0x0021];
 
         for (word, mailbox_write) in [
             ("interpreter", false),
             ("interpreter", true),
-            ("jit", false),
+            // No word: the machine as built.
+            ("", false),
+            ("", true),
+            ("auto", false),
             ("jit", true),
         ] {
             let mut machine = synthetic_on(Cpu::Jit, &synth::boot_program(), &[]);
-            let (asked, notice) = Cpu::dsp_from_setting(word);
-            assert_eq!((asked, notice), (word == "jit", None));
-            // The default is not set here: a new machine must already be on the interpreter.
-            if asked {
-                machine.set_dsp_recompiler(true);
+            let asked = word != "interpreter";
+            if !word.is_empty() {
+                assert_eq!(Cpu::dsp_from_setting(word), (asked, None), "{word}");
+                machine.set_dsp_recompiler(asked);
             }
             let emu = &mut machine.core.emu;
             for (at, instruction) in program.iter().enumerate() {
