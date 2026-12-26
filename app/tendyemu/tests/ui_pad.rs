@@ -359,6 +359,41 @@ fn a_stick_resting_on_the_dead_zones_edge_moves_the_cursor_once() {
 }
 
 #[test]
+fn any_pad_drives_the_menu_and_the_start_screen() {
+    let scratch = Scratch::new("slots");
+    let mut app = scratch.running();
+    let both = |app: &mut App, one, two| {
+        gamepad::frame(app, &[Some(pad(one)), Some(pad(two))]);
+    };
+    both(&mut app, 0, 0);
+    both(&mut app, 0, START | BACK);
+    assert!(
+        !app.menu().is_open(),
+        "over a game the chord is player one's"
+    );
+
+    both(&mut app, 0, 0);
+    both(&mut app, START | BACK, 0);
+    assert!(app.menu().is_open());
+    let first = label(&app);
+    both(&mut app, 0, 0);
+    both(&mut app, 0, DOWN);
+    assert_ne!(label(&app), first, "pad two moves the cursor");
+    both(&mut app, 0, 0);
+    both(&mut app, 0, B);
+    assert!(!app.menu().is_open(), "and closes the menu");
+
+    drop(app);
+    let mut app = App::new(scratch.paths());
+    gamepad::frame(&mut app, &[Some(pad(0))]);
+    gamepad::frame(&mut app, &[Some(pad(0)), None, Some(pad(A))]);
+    assert!(app.machine().is_none(), "held as that pad appeared");
+    gamepad::frame(&mut app, &[Some(pad(0)), None, Some(pad(0))]);
+    gamepad::frame(&mut app, &[Some(pad(0)), None, Some(pad(A))]);
+    assert!(app.machine().is_some(), "pad three opens the recent game");
+}
+
+#[test]
 fn the_pad_moves_opens_and_leaves_pages_as_the_keys_do() {
     let scratch = Scratch::new("pages");
     let mut app = scratch.running();

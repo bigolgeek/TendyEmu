@@ -121,6 +121,8 @@ A gamepad works the menu too:
 | B | back one page, or close the drawer from the top page |
 
 While the window is in the background the pad does nothing, in the game too.
+Any connected pad works the menu and the start screen; over a running game only player one's opens the menu.
+While a disc unpacks only B does anything: it cancels, as Esc does.
 On Windows the Guide (Home) button is not seen; use Start + Back.
 
 | Button | Game Boy / Advance | NES | Super NES |
