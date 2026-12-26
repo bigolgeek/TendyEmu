@@ -266,6 +266,8 @@ Each change carries a `TendyEmu spike edit:` comment at the site.
     in the interpreter. The table of loop ends is indexed by the value on the stack; an
     instruction that writes `$st2` ends its block and leaves compiled code; `DspJit::run` adds
     any stack value it did not know and then drops the compiled blocks. Marked at the sites.
+35. `crates/gecko/src/flipper/dsp.rs`, `.../dsp/interpreter.rs` — the warnings for an unknown
+    DSP word and for a DMA past the end of DSP memory are each logged once. Marked at the sites.
 
 ## Licence obligations
 

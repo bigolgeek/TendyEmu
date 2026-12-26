@@ -5214,6 +5214,34 @@ fn emit_call_if_result(b: &mut FunctionBuilder, s: &Slots, h: &Hosts) {
     b.exit();
 }
 
+/// The same, with the condition, both arguments and six more values live past the call, so that
+/// the result's register is not one that already holds zero when the call is skipped.
+fn emit_call_if_result_among_live_values(b: &mut FunctionBuilder, s: &Slots, h: &Hosts) {
+    let gate = b.get_state(s.i[0]);
+    let zero = b.iconst(Type::I32, 0);
+    let cond = b.icmp(Condition::Ne, gate, zero);
+    let left = b.get_state(s.r[0]);
+    let right = b.get_state(s.r[1]);
+    let held: [_; 6] = std::array::from_fn(|i| {
+        let k = b.iconst(Type::I32, 100 + i as u64);
+        b.iadd(left, k)
+    });
+    // True, and computed last: the scratch register must not reach the call holding zero.
+    let other = b.icmp(Condition::Ne, left, zero);
+    let sum = b.call_if(cond, h.add, &[left, right]);
+    b.set_state(s.r[3], sum.expect("h_add returns a value"));
+    let mut total = b.iadd(left, right);
+    for value in held {
+        total = b.iadd(total, value);
+    }
+    let extra = b.select(cond, gate, right);
+    total = b.iadd(total, extra);
+    let extra = b.select(other, left, zero);
+    total = b.iadd(total, extra);
+    b.set_state(s.r[2], total);
+    b.exit();
+}
+
 #[test]
 fn call_if_defines_its_result_on_both_arms() {
     for (gate, want, calls) in [(1, 30, 1), (0, 0, 0)] {
@@ -5223,6 +5251,15 @@ fn call_if_defines_its_result_on_both_arms() {
         h.run(0x100);
         assert_eq!(h.state.r, [10, 20, 30, want], "gate {gate}");
         assert_eq!(h.state.calls, calls, "gate {gate}");
+
+        let mut h = pinned_harness(&[(0x100, emit_call_if_result_among_live_values, true)]);
+        h.state.r = [10, 20, 30, 7];
+        h.state.i[0] = gate;
+        h.run(0x100);
+        // 10 + 20, the six (10 + 100..=105), the gate or the right argument, and the left one.
+        let total = 30 + 675 + if gate == 0 { 20 } else { 1 } + 10;
+        assert_eq!(h.state.r, [10, 20, total, want], "gate {gate}, live values");
+        assert_eq!(h.state.calls, calls, "gate {gate}, live values");
     }
 }
 
