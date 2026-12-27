@@ -331,6 +331,41 @@ fn a_disc_the_core_refuses_is_named_by_its_archive() {
 }
 
 #[test]
+fn an_unpack_removes_day_old_half_files_and_nothing_else() {
+    let scratch = Scratch::new("stale");
+    let archive = scratch.file("tendy.zip", &zip_of("tendy.iso", &disc(SMALL)));
+    let discs = unpack::dir(&scratch.paths());
+    fs::create_dir_all(discs.join("folder.part")).unwrap();
+    // A file last written `hours` ago.
+    let aged = |path: PathBuf, hours: u64| {
+        fs::write(&path, b"half").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(hours * 3600))
+            .unwrap();
+        path
+    };
+    let stale = aged(discs.join("0a-1-2.111.part"), 25);
+    let kept = [
+        // Another window may be writing it.
+        aged(discs.join("0a-1-2.222.part"), 23),
+        aged(discs.join("0a-1-2.iso"), 25),
+        aged(discs.join("folder.part").join("mine.part"), 25),
+        aged(scratch.root.join("cache").join("mine.part"), 25),
+    ];
+
+    let mut app = App::new(scratch.paths());
+    unpack_and_play(&mut app, &archive);
+
+    assert!(!stale.exists(), "a day-old half file is left");
+    for path in kept {
+        assert!(path.is_file(), "{} was deleted", path.display());
+    }
+}
+
+#[test]
 fn escape_cancels_the_unpack_and_removes_the_half_file() {
     let scratch = Scratch::new("cancel");
     let archive = scratch.file("tendy.zip", &zip_of("tendy.iso", &disc(SLOW)));
