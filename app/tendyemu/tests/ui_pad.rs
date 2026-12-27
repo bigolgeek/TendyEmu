@@ -645,6 +645,26 @@ fn the_chord_needs_both_together_and_no_face_or_shoulder_button() {
     assert!(!app.menu().is_open(), "Guide needs no partner");
 }
 
+/// R1: after a slow try, one is kept down and the other tapped again.
+#[test]
+fn after_a_slow_try_a_second_tap_makes_the_chord() {
+    let scratch = Scratch::new("chord-retap");
+    let mut app = scratch.running();
+    for (kept, tapped) in [(START, BACK), (BACK, START)] {
+        press(&mut app, kept);
+        app.tick(0.25);
+        app.tick(0.25);
+        hold(&mut app, kept | tapped);
+        assert!(!app.menu().is_open(), "too late");
+        hold(&mut app, kept);
+        app.tick(0.25);
+        app.tick(0.25);
+        hold(&mut app, kept | tapped);
+        assert!(app.menu().is_open(), "{tapped:#06x} tapped again");
+        app.menu_mut().close();
+    }
+}
+
 #[test]
 fn pad_input_does_not_reach_the_game_from_the_menu() {
     let scratch = Scratch::new("blocked");
