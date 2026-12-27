@@ -269,11 +269,12 @@ Each change carries a `TendyEmu spike edit:` comment at the site.
     any stack value it did not know and then drops the compiled blocks. Marked at the sites.
 35. `crates/gecko/src/flipper/dsp.rs`, `.../dsp/interpreter.rs` — the warnings for an unknown
     DSP word and for a DMA past the end of DSP memory are each logged once. Marked at the sites.
-36. `crates/gecko/src/system.rs`, `.../flipper/dsp.rs` — comments only: they called the DSP
-    recompiler opt-in, and TendyEmu now runs it by default. Known difference from the interpreter,
-    not fixed: with the CPU's interrupt and one of the DSP's own exceptions both waiting, the
-    recompiler takes the second before the first handler's first instruction
-    (`two_interrupts_at_once_match_the_interpreter`, ignored, in `src/machine/dsp_jit_tests.rs`).
+36. `crates/gecko/src/system.rs`, `.../flipper/dsp.rs` — comments that called the DSP
+    recompiler opt-in: TendyEmu now runs it by default. `.../flipper/dsp.rs`, `.../dsp/jit.rs` —
+    with the CPU's interrupt and one of the DSP's own exceptions both waiting, the recompiler took
+    the second before the first handler had run; `DspJit::run` now interprets that handler's first
+    instruction, as the interpreter orders it (`two_interrupts_at_once_match_the_interpreter` in
+    `src/machine/dsp_jit_tests.rs`). Marked at the sites.
 
 ## Licence obligations
 

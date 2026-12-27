@@ -97,6 +97,12 @@ impl<const SYSTEM: SystemId> DspJit<SYSTEM> {
         }
         system.dsp.check_exceptions();
         system.dsp.jit_remaining = budget;
+        // TendyEmu spike edit: a second interrupt is waiting. A block would stop at its entry
+        // and the next call take it before the first handler had run anything; the interpreter
+        // runs one instruction of the handler first.
+        if system.dsp.interrupt_waiting() {
+            return Self::interpret_one(system);
+        }
 
         let mut location = system.dsp.registers.pc as u64;
 
@@ -110,6 +116,14 @@ impl<const SYSTEM: SystemId> DspJit<SYSTEM> {
         }
 
         (budget - system.dsp.jit_remaining).max(1) as u64
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn interpret_one(system: &mut System<SYSTEM>) -> u64 {
+        system.interpret_dsp_instruction();
+        system.dsp.jit_remaining -= 1;
+        1
     }
 
     pub fn cached_blocks(&self, dsp: &Dsp) -> Vec<CachedBlockDsp> {

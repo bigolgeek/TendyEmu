@@ -468,8 +468,8 @@ struct Reach {
     instructions: u64,
     /// Interrupts from the CPU that were taken.
     interrupted: u32,
-    /// Requests from the CPU withdrawn because of the known mismatch.
-    withdrawn: u32,
+    /// Runs that started with both the CPU's interrupt and one of the DSP's own waiting.
+    together: u32,
     /// Programs whose accelerator ran to its end, which raises the DSP's own exception.
     overflowed: u32,
     /// Programs that changed instruction memory by DMA.
@@ -517,26 +517,23 @@ impl Pair {
         let outcome = catch_unwind(AssertUnwindSafe(|| {
             let (mut ran, mut idle, mut limit) = (0, 0, CYCLES);
             while ran < limit && !self.compiled.dsp.csr.halt() {
-                // The CPU asks for an interrupt between two runs.
-                if interrupts && rng.next().is_multiple_of(8) {
+                // The CPU asks for an interrupt between two runs, and always while one of the
+                // DSP's own is waiting, so that the two meet.
+                if interrupts
+                    && (rng.next().is_multiple_of(8) || self.compiled.dsp.pending_exceptions != 0)
+                {
                     for system in [&mut self.interpreted, &mut self.compiled] {
                         system.dsp.csr.set_pi_interrupt(true);
                     }
                 }
-                // The known mismatch (`two_interrupts_at_once_match_the_interpreter`): with both
-                // kinds waiting the recompiler gets ahead, so the CPU's request is withdrawn.
                 let dsp = &self.compiled.dsp;
                 let status = dsp.registers.status;
-                if dsp.csr.pi_interrupt()
-                    && status.external_interrupt_enable()
-                    && dsp.pending_exceptions != 0
-                    && status.interrupt_enable()
-                {
-                    for system in [&mut self.interpreted, &mut self.compiled] {
-                        system.dsp.csr.set_pi_interrupt(false);
-                    }
-                    reach.withdrawn += 1;
-                }
+                reach.together += u32::from(
+                    dsp.csr.pi_interrupt()
+                        && status.external_interrupt_enable()
+                        && dsp.pending_exceptions != 0
+                        && status.interrupt_enable(),
+                );
                 let budget = 1 + (rng.next() % 64) as i32;
                 let asked = self.compiled.dsp.csr.pi_interrupt();
                 self.jit.run(&mut self.compiled, budget);
@@ -612,12 +609,10 @@ impl Pair {
 /// DSCR, DSBL, DSPA, DSMAL, FORMAT, ACDRAW, YN2, ACDSAMP, DIRQ and DMBL.
 const PORTS: [u16; 10] = [0xC9, 0xCB, 0xCD, 0xCF, 0xD1, 0xD3, 0xDB, 0xDD, 0xFB, 0xFD];
 
-/// Not fixed. With the CPU's interrupt and one of the DSP's own exceptions both waiting, the
-/// interpreter runs the first instruction of the CPU's handler before it takes the second; the
-/// recompiler takes the second before any. Here that instruction holds the second off, so the two
-/// halt in different handlers.
+/// With the CPU's interrupt and one of the DSP's own exceptions both waiting, the first
+/// instruction of the CPU's handler runs before the second is taken. Here that instruction holds
+/// the second off, so a CPU that takes it early halts in the other handler.
 #[test]
-#[ignore = "known mismatch: the recompiler takes a second interrupt one instruction early"]
 fn two_interrupts_at_once_match_the_interpreter() {
     // Vector 5 (0x0A), the accelerator's: HALT. Vector 7 (0x0E), the CPU's: SBCLR of the DSP's
     // own enable, then the HALT that `load` adds.
@@ -691,6 +686,7 @@ fn dsp_programs_that_never_halt_match_in_lockstep() {
         reach.never_halted > 300
             && reach.instructions > 1_000_000
             && reach.interrupted > 1000
+            && reach.together > 0
             && reach.overflowed > 0
             && reach.uploaded > 0,
         "{reach:?}"
