@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread::JoinHandle;
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, UNIX_EPOCH};
 
 use tendy_detect::archive::{self, ArchiveKind, DiscMember};
 
@@ -44,9 +44,26 @@ pub fn plan(paths: &Paths, path: &Path) -> Option<Result<Plan, String>> {
     if let Some(refusal) = tendy_detect::single_file_refusal(&member.name, member.size) {
         return Some(Err(refusal.to_string()));
     }
+    sweep_parts(paths);
     Some(Ok(Plan::Unpack(Job::start(
         kind, name, path, member, cached,
     ))))
+}
+
+/// A killed TendyEmu leaves its `.part` behind. One not written for a day is nobody's: a copy
+/// still running keeps its own fresh. The age is asked of the file itself: Windows leaves the
+/// folder listing's write time stale while a file is open.
+fn sweep_parts(paths: &Paths) {
+    let day = Duration::from_secs(24 * 60 * 60);
+    files(paths)
+        .filter(|entry| Path::new(&entry.file_name()).extension() == Some("part".as_ref()))
+        .filter(|entry| {
+            let modified = fs::metadata(entry.path()).and_then(|meta| meta.modified());
+            modified.is_ok_and(|at| at.elapsed().is_ok_and(|age| age > day))
+        })
+        .for_each(|entry| {
+            let _ = fs::remove_file(entry.path());
+        });
 }
 
 /// The cache file of this archive: its path, size and modified time name it. The member's own name
@@ -106,6 +123,39 @@ impl Job {
             cancel,
             worker: Some(worker),
         }
+    }
+
+    /// A worker with `done` of its 1 byte copied (1: only the flush is left), held until
+    /// `release` is dropped. It sets `over` as it ends.
+    #[cfg(test)]
+    pub(crate) fn held(
+        done: u64,
+        release: std::sync::mpsc::Receiver<()>,
+        over: Arc<AtomicBool>,
+    ) -> Job {
+        let worker = std::thread::spawn(move || {
+            let _ = release.recv_timeout(Duration::from_secs(5));
+            over.store(true, Ordering::Relaxed);
+            Ok(())
+        });
+        Job {
+            archive: PathBuf::new(),
+            name: String::new(),
+            cached: PathBuf::new(),
+            size: 1,
+            done: Arc::new(AtomicU64::new(done)),
+            cancel: Arc::default(),
+            worker: Some(worker),
+        }
+    }
+
+    /// Esc. A worker that has copied the whole disc has only the checksum read and the flush left,
+    /// and nothing can cut the flush short: it is handed back to end on its own, so Esc does not
+    /// wait for it. It keeps the whole disc, or nothing if Esc came before that read. A job still
+    /// copying is dropped here, which stops and waits for it.
+    pub fn cancel(self) -> Option<Job> {
+        self.cancel.store(true, Ordering::Relaxed);
+        (self.done.load(Ordering::Relaxed) >= self.size).then_some(self)
     }
 
     /// The line the window shows while the worker runs.

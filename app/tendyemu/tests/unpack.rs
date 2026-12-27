@@ -331,6 +331,66 @@ fn a_disc_the_core_refuses_is_named_by_its_archive() {
 }
 
 #[test]
+fn an_unpack_removes_day_old_half_files_and_nothing_else() {
+    let scratch = Scratch::new("stale");
+    let archive = scratch.file("tendy.zip", &zip_of("tendy.iso", &disc(SMALL)));
+    let discs = unpack::dir(&scratch.paths());
+    fs::create_dir_all(discs.join("folder.part")).unwrap();
+    // A file last written `hours` ago.
+    let aged = |path: PathBuf, hours: u64| {
+        fs::write(&path, b"half").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(hours * 3600))
+            .unwrap();
+        path
+    };
+    let stale = aged(discs.join("0a-1-2.111.part"), 25);
+    let kept = [
+        // Another window may be writing it.
+        aged(discs.join("0a-1-2.222.part"), 23),
+        aged(discs.join("0a-1-2.iso"), 25),
+        aged(discs.join("folder.part").join("mine.part"), 25),
+        aged(scratch.root.join("cache").join("mine.part"), 25),
+    ];
+
+    let mut app = App::new(scratch.paths());
+    unpack_and_play(&mut app, &archive);
+
+    assert!(!stale.exists(), "a day-old half file is left");
+    for path in kept {
+        assert!(path.is_file(), "{} was deleted", path.display());
+    }
+}
+
+/// The age is the file's own: Windows leaves the folder listing's write time stale while the file
+/// is open.
+#[test]
+fn an_unpack_keeps_a_half_file_still_being_written() {
+    let scratch = Scratch::new("open");
+    let archive = scratch.file("tendy.zip", &zip_of("tendy.iso", &disc(SMALL)));
+    let discs = unpack::dir(&scratch.paths());
+    fs::create_dir_all(&discs).unwrap();
+    let part = discs.join("0a-1-2.333.part");
+    fs::write(&part, b"half").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&part)
+        .unwrap()
+        .set_modified(SystemTime::now() - Duration::from_secs(25 * 3600))
+        .unwrap();
+    let mut open = fs::File::options().append(true).open(&part).unwrap();
+    open.write_all(b"more").unwrap();
+
+    let mut app = App::new(scratch.paths());
+    unpack_and_play(&mut app, &archive);
+
+    assert!(part.is_file(), "a half file being written was deleted");
+}
+
+#[test]
 fn escape_cancels_the_unpack_and_removes_the_half_file() {
     let scratch = Scratch::new("cancel");
     let archive = scratch.file("tendy.zip", &zip_of("tendy.iso", &disc(SLOW)));

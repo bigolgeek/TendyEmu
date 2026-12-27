@@ -113,8 +113,13 @@ Validation, all before a core is built:
 - **Unpacking.** Streamed to `<data root>/cache/discs/`, on a worker thread, into a `.part` file
   renamed only when the length and the archive's checksum are right. Any error or cancel removes it.
   A `.7z` is decoded on one thread: more would hold the disc in memory and slow the cancel.
-  The `.part` name carries the process id, so two windows never write to one file.
-  The window shows `Unpacking <archive>... NN%`; Esc cancels. A second open replaces the running
+  The `.part` name carries the process id, so two windows never write to one file. One left by a
+  killed or crashed run is removed by a later unpack, once it has not been written for a day (by
+  the file's own time: Windows' folder listing is stale while a file is open).
+  The window shows `Unpacking <archive>... NN%`; Esc cancels. At 100% the disc is being checked and
+  flushed to the drive, and the flush cannot be cut short: Esc leaves the screen at once, and the next
+  open waits for the worker to end. The whole disc is then kept, unless Esc came before the checksum
+  read, which discards it. A second open replaces the running
   unpack (the last thing asked for appears); the same archive again keeps it running.
 - **Cache file.** Named from the CRC-32 of the archive's path, its size and its modified time, never
   from the member's name. A later open with all three unchanged opens it at once.
