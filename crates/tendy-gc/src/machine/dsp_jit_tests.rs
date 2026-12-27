@@ -4,7 +4,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use gecko::flipper::dsp::accelerator::{Accelerator, SampleFormat};
 use gecko::flipper::dsp::core::Registers;
-use gecko::flipper::dsp::core::regs::StatusRegister;
+use gecko::flipper::dsp::core::regs::{DspDmaControl, StatusRegister};
+use gecko::flipper::dsp::core::stack::DspStack;
 use gecko::flipper::dsp::jit::DspJit;
 use gecko::flipper::dsp::regs::{ControlStatus, MailboxToCpuHi, MailboxToCpuLo, MailboxToDspHi};
 use gecko::{GC, GameCube};
@@ -88,8 +89,8 @@ struct Pair {
     compiled: Box<GameCube>,
     jit: DspJit<GC>,
     failures: Vec<String>,
-    /// Programs still running after 200 instructions. These are only run, not compared: the two
-    /// CPUs stop a budget at different places.
+    /// Programs still running after 200 instructions. `run` does not compare these; `lockstep`
+    /// is what does.
     looping: u32,
 }
 
@@ -405,16 +406,15 @@ fn differences(a: &GameCube, b: &GameCube) -> String {
             })*
         };
     }
-    let stacks = |r: &Registers| {
-        [r.call_stack, r.data_stack, r.loop_addr, r.loop_counter]
-            .map(|s| (!s.is_empty()).then(|| s.top()))
-    };
     same! {
         "pc": x.pc, y.pc;
         "ar": x.ar, y.ar;
         "ix": x.ix, y.ix;
         "wr": x.wr, y.wr;
-        "stacks": stacks(x), stacks(y);
+        "call stack": whole(x.call_stack), whole(y.call_stack);
+        "data stack": whole(x.data_stack), whole(y.data_stack);
+        "loop ends": whole(x.loop_addr), whole(y.loop_addr);
+        "loop counters": whole(x.loop_counter), whole(y.loop_counter);
         "ach": [x.ac0_high, x.ac1_high], [y.ac0_high, y.ac1_high];
         "acm": [x.ac0_mid, x.ac1_mid], [y.ac0_mid, y.ac1_mid];
         "acl": [x.ac0_low, x.ac1_low], [y.ac0_low, y.ac1_low];
@@ -428,15 +428,277 @@ fn differences(a: &GameCube, b: &GameCube) -> String {
         "cpu mail": (a.mailbox_to_cpu_hi.raw(), a.mailbox_to_cpu_lo.raw()),
                     (b.mailbox_to_cpu_hi.raw(), b.mailbox_to_cpu_lo.raw());
         "dsp mail": a.mailbox_to_dsp_hi.raw(), b.mailbox_to_dsp_hi.raw();
-        "dma": (a.dma_length, a.dma_dsp_addr), (b.dma_length, b.dma_dsp_addr);
-        "accel": (a.accelerator.current_addr, a.accelerator.yn1, a.accelerator.pred_scale),
-                 (b.accelerator.current_addr, b.accelerator.yn1, b.accelerator.pred_scale);
+        "dma": (a.dma_control.raw(), a.dma_length, a.dma_dsp_addr),
+               (b.dma_control.raw(), b.dma_length, b.dma_dsp_addr);
+        "dma ram": (a.dma_ram_addr_hi, a.dma_ram_addr_lo), (b.dma_ram_addr_hi, b.dma_ram_addr_lo);
+        "accel": format!("{:x?}", a.accelerator), format!("{:x?}", b.accelerator);
     }
-    if a.dram != b.dram {
-        names.push("dram".into());
-    }
-    if a.ifx != b.ifx {
-        names.push("ifx".into());
+    for (name, left, right) in [
+        ("iram", &a.iram[..], &b.iram[..]),
+        ("dram", &a.dram[..], &b.dram[..]),
+        ("ifx", &a.ifx[..], &b.ifx[..]),
+    ] {
+        if left != right {
+            names.push(name.into());
+        }
     }
     names.join(", ")
+}
+
+/// Every slot of a stack and, by what two different pushes leave, where its pointer is.
+fn whole(stack: DspStack<32>) -> [[u16; 32]; 3] {
+    [None, Some(0xA5A5), Some(0x5A5A)].map(|push| {
+        let mut stack = stack;
+        if let Some(value) = push {
+            stack.push(value);
+        }
+        *stack.slots()
+    })
+}
+
+/// Instructions a lockstep program runs unless it halts first.
+const CYCLES: i32 = 4000;
+
+/// What the lockstep programs got to, so that a run that compares nothing cannot pass.
+#[derive(Debug, Default)]
+struct Reach {
+    /// Programs still running after `CYCLES` instructions.
+    never_halted: u32,
+    /// Instructions compared.
+    instructions: u64,
+    /// Interrupts from the CPU that were taken.
+    interrupted: u32,
+    /// Runs that started with both the CPU's interrupt and one of the DSP's own waiting.
+    together: u32,
+    /// Programs whose accelerator ran to its end, which raises the DSP's own exception.
+    overflowed: u32,
+    /// Programs that changed instruction memory by DMA.
+    uploaded: u32,
+}
+
+/// `arrange`, then what only a comparison at every block boundary can use: DMAs that reach main
+/// RAM, an accelerator near its end address, and (half the time) interrupts with handlers.
+fn arrange_lockstep(system: &mut GameCube, words: &[u16], state: u64) -> bool {
+    arrange(system, words, Rng(state));
+    let mut rng = Rng(state.rotate_left(32) | 1);
+    let interrupts = rng.next() & 1 == 0;
+    let dsp = &mut system.dsp;
+    let into_iram = u16::from(rng.next().is_multiple_of(4)) << 1;
+    dsp.dma_control = DspDmaControl::from_raw(rng.next() as u16 & 1 | into_iram);
+    dsp.dma_ram_addr_hi &= 0x00FF;
+    dsp.dma_dsp_addr &= 0x0FFF;
+    let near = rng.next() as u32 & 0x00FF_FFFF;
+    dsp.accelerator
+        .set_current_addr(near | (rng.next() as u32 & 0x8000_0000));
+    dsp.accelerator.set_end_addr(near + (rng.next() % 4) as u32);
+    if interrupts {
+        // Each vector: IAR $ar0; RTI.
+        for vector in dsp.iram[..32].as_chunks_mut::<4>().0 {
+            *vector = [0x00, 0x08, 0x02, 0xFF];
+        }
+        let enable = rng.next() as u16 & ((1 << 9) | (1 << 11));
+        let status = dsp.registers.status.raw() | enable;
+        dsp.registers.status = StatusRegister::from_raw(status);
+    }
+    interrupts
+}
+
+impl Pair {
+    /// Run the recompiler for a small budget, step the interpreter as many instructions as it
+    /// really ran, compare; until a `HALT` or `CYCLES`. This is how programs that never halt are
+    /// compared: the two CPUs stop a budget at different places.
+    fn lockstep(&mut self, program: &[u16], state: u64, reach: &mut Reach) {
+        arrange_lockstep(&mut self.interpreted, program, state);
+        let interrupts = arrange_lockstep(&mut self.compiled, program, state);
+        // Set by a DMA into instruction memory, which rebuilds the idle waits.
+        let mut rebuilt = false;
+        let mut rng = Rng(state.rotate_left(16) | 1);
+
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            let (mut ran, mut idle, mut limit) = (0, 0, CYCLES);
+            while ran < limit && !self.compiled.dsp.csr.halt() {
+                // The CPU asks for an interrupt between two runs, and always while one of the
+                // DSP's own is waiting, so that the two meet.
+                if interrupts
+                    && (rng.next().is_multiple_of(8) || self.compiled.dsp.pending_exceptions != 0)
+                {
+                    for system in [&mut self.interpreted, &mut self.compiled] {
+                        system.dsp.csr.set_pi_interrupt(true);
+                    }
+                }
+                let dsp = &self.compiled.dsp;
+                let status = dsp.registers.status;
+                reach.together += u32::from(
+                    dsp.csr.pi_interrupt()
+                        && status.external_interrupt_enable()
+                        && dsp.pending_exceptions != 0
+                        && status.interrupt_enable(),
+                );
+                let budget = 1 + (rng.next() % 64) as i32;
+                let asked = self.compiled.dsp.csr.pi_interrupt();
+                self.jit.run(&mut self.compiled, budget);
+                reach.interrupted += u32::from(asked && !self.compiled.dsp.csr.pi_interrupt());
+                let step = budget - self.compiled.dsp.jit_remaining;
+                for _ in 0..step {
+                    if !self.interpreted.step_dsp_instruction() {
+                        return Err(format!("recompiler ran past a HALT, {ran} instructions in"));
+                    }
+                }
+                let what = differences(&self.interpreted, &self.compiled);
+                if !what.is_empty() {
+                    return Err(format!(
+                        "after {ran} instructions, a run of {step} (budget {budget}): {what}"
+                    ));
+                }
+                ran += step;
+                reach.instructions += step as u64;
+                // Such a rebuild takes milliseconds: a program looping on one stops soon after
+                // its first.
+                if !rebuilt && self.compiled.dsp.jit_stale {
+                    rebuilt = true;
+                    limit = CYCLES.min(ran + 64);
+                }
+                // Parked in an idle wait that a DMA into instruction memory made.
+                idle = if step == 0 { idle + 1 } else { 0 };
+                if idle == 3 {
+                    break;
+                }
+            }
+            reach.never_halted += u32::from(ran >= CYCLES);
+            reach.overflowed += u32::from(self.compiled.dsp.accelerator.reads_stopped);
+            reach.uploaded += u32::from(rebuilt);
+            Ok(())
+        }));
+
+        let what = match outcome {
+            Ok(Ok(())) => {
+                // `arrange` does not rebuild the idle waits, so the next program would inherit
+                // these.
+                if rebuilt {
+                    for system in [&mut self.interpreted, &mut self.compiled] {
+                        arrange(system, &[], Rng(state));
+                        system.dsp.rebuild_wait_table();
+                    }
+                }
+                return;
+            }
+            Ok(Err(what)) => what,
+            Err(_) => "panic".into(),
+        };
+        self.failures.push(format!(
+            "{program:04x?} state {state:#x} interrupts {interrupts}: {what}"
+        ));
+        self.jit = DspJit::new();
+        self.interpreted = load(&[]);
+        self.compiled = load(&[]);
+    }
+
+    /// Main RAM and ARAM, which a program writes by DMA and by the accelerator. Too large to
+    /// compare at every boundary.
+    fn compare_memory(&mut self, after: u32) {
+        let (a, b) = (&self.interpreted, &self.compiled);
+        if a.dsp.aram != b.dsp.aram || a.mmio.ram_view().mem1 != b.mmio.ram_view().mem1 {
+            self.failures
+                .push(format!("main RAM or ARAM differs by program {after}"));
+            self.interpreted = load(&[]);
+            self.compiled = load(&[]);
+        }
+    }
+}
+
+/// DSCR, DSBL, DSPA, DSMAL, FORMAT, ACDRAW, YN2, ACDSAMP, DIRQ and DMBL.
+const PORTS: [u16; 10] = [0xC9, 0xCB, 0xCD, 0xCF, 0xD1, 0xD3, 0xDB, 0xDD, 0xFB, 0xFD];
+
+/// With the CPU's interrupt and one of the DSP's own exceptions both waiting, the first
+/// instruction of the CPU's handler runs before the second is taken. Here that instruction holds
+/// the second off, so a CPU that takes it early halts in the other handler.
+#[test]
+fn two_interrupts_at_once_match_the_interpreter() {
+    // Vector 5 (0x0A), the accelerator's: HALT. Vector 7 (0x0E), the CPU's: SBCLR of the DSP's
+    // own enable, then the HALT that `load` adds.
+    let mut program = [0; 15];
+    program[0x0A] = HALT;
+    program[0x0E] = 0x1203;
+    let both_waiting = || {
+        let mut system = load(&program);
+        system.dsp.csr.set_pi_interrupt(true);
+        system.dsp.pending_exceptions = 1 << 5;
+        system.dsp.registers.status = StatusRegister::from_raw((1 << 9) | (1 << 11));
+        system
+    };
+    let mut interpreted = both_waiting();
+    while interpreted.step_dsp_instruction() {}
+    let mut compiled = both_waiting();
+    let mut jit = DspJit::<GC>::new();
+    for _ in 0..8 {
+        if !compiled.dsp.csr.halt() {
+            jit.run(&mut compiled, 100);
+        }
+    }
+    assert_eq!(differences(&interpreted, &compiled), "");
+}
+
+/// `count` programs of 32 words thick with branches, loops and operands, half of them ending in a
+/// jump back to the start.
+fn lockstep(seed: u64, count: u32) -> Reach {
+    let mut pair = Pair::new();
+    let mut reach = Reach::default();
+    let mut rng = Rng(seed);
+    for index in 0..count {
+        let mut program: [u16; 32] = std::array::from_fn(|_| match rng.next() % 8 {
+            0 => rng.address(),
+            // The accelerator, DMA and mailbox registers.
+            1 => 0xFFC0 | (rng.next() % 0x40) as u16,
+            2 => (rng.next() % 0x30) as u16 + 0x10,
+            3 => 0x008E, // LRI $st2
+            4 => 0x0008, // IAR $ar0
+            _ => rng.next() as u16,
+        });
+        // Loads, stores and SI at the accelerator, DMA, interrupt and mailbox registers, which
+        // random words reach too rarely.
+        for _ in 0..rng.next() % 4 {
+            let at = (rng.next() % 29) as usize;
+            let port = PORTS[rng.next() as usize % PORTS.len()];
+            let register = (rng.next() % 32) as u16;
+            let pair = match rng.next() % 3 {
+                0 => [0x00C0 | register, 0xFF00 | port],        // LR
+                1 => [0x00E0 | register, 0xFF00 | port],        // SR
+                _ => [0x1600 | port, (rng.next() % 64) as u16], // SI
+            };
+            program[at..at + 2].copy_from_slice(&pair);
+        }
+        if rng.next() & 1 == 0 {
+            program[30..].copy_from_slice(&[0x029F, 0x0010]); // JMP 0x10
+        }
+        pair.lockstep(&program, rng.next(), &mut reach);
+        if index % 64 == 63 || index + 1 == count {
+            pair.compare_memory(index);
+        }
+    }
+    pair.check();
+    reach
+}
+
+#[test]
+fn dsp_programs_that_never_halt_match_in_lockstep() {
+    let reach = lockstep(0x6C62_272E_07BB_0142, 1000);
+    assert!(
+        reach.never_halted > 300
+            && reach.instructions > 1_000_000
+            && reach.interrupted > 1000
+            && reach.together > 0
+            && reach.overflowed > 0
+            && reach.uploaded > 0,
+        "{reach:?}"
+    );
+}
+
+/// `cargo test -p tendy-gc --release --features gc-jit dsp_lockstep_soak -- --ignored`
+#[test]
+#[ignore = "soak: minutes, not seconds"]
+fn dsp_lockstep_soak() {
+    for seed in 1..=3u64 {
+        let reach = lockstep(seed.wrapping_mul(0x2545_F491_4F6C_DD1D), 40_000);
+        eprintln!("seed {seed}: {reach:?}");
+    }
 }

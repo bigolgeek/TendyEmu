@@ -568,8 +568,8 @@ it off, which keeps a build without it (the gate and CI lint that one).
 it. The words mean what they mean for `cpu`, with one addition: the DSP recompiler also needs the
 machine's CPU backend to be the recompiler, so `cpu = "interpreter"` interprets both. `jit` where
 the recompiler cannot be had gives the same notice line as `cpu`; any other word is `auto`, with a
-one-line settings notice. No real disc has run the DSP recompiler yet (synthetic programs only,
-compared with the interpreter): a bug in it can close the app or make sound wrong, and
+one-line settings notice. The owner has run it on a real disc; the automated comparison with the
+interpreter uses synthetic programs only. A bug in it can close the app or make sound wrong, and
 `dsp = "interpreter"` is the way out.
 
 - The backend is chosen before the machine boots. `Cpu::Jit` exists only in x86-64 builds with

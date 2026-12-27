@@ -59,7 +59,9 @@ pub struct System<const SYSTEM: SystemId> {
     pub vsync_pending: bool,
     pub vi_present_seen_this_frame: bool,
     pub execution_mode: ExecutionMode,
-    /// TendyEmu spike edit: the DSP recompiler runs only when this is set too. Off by default.
+    /// TendyEmu spike edit: the DSP recompiler runs when this is set and `execution_mode` is the
+    /// recompiler. TendyEmu sets it by default; the DSP interpreter is the way out
+    /// (`[gc] dsp = "interpreter"`). The core on its own starts with it off.
     pub dsp_recompiler: bool,
     pub vi: VideoInterface,
     pub pe: PixelEngine,
@@ -132,7 +134,8 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
             vsync_pending: false,
             vi_present_seen_this_frame: false,
             execution_mode: ExecutionMode::default(),
-            // TendyEmu spike edit: the DSP recompiler is opt-in.
+            // TendyEmu spike edit: off until the owner of the machine sets it, which TendyEmu
+            // does by default.
             dsp_recompiler: false,
             gekko: Gekko::new(entrypoint),
             scheduler,

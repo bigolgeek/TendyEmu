@@ -137,6 +137,13 @@ pub struct Dsp {
 }
 
 impl Dsp {
+    // TendyEmu spike edit: split out of `parked_in_idle_wait`, for `DspJit::run` too.
+    #[inline(always)]
+    fn interrupt_waiting(&self) -> bool {
+        (self.pending_exceptions != 0 && self.registers.status.interrupt_enable())
+            || (self.csr.pi_interrupt() && self.registers.status.external_interrupt_enable())
+    }
+
     fn check_exceptions(&mut self) {
         let external = self.csr.pi_interrupt() && self.registers.status.external_interrupt_enable();
         let exception = if external {
@@ -243,11 +250,7 @@ impl Dsp {
 
     #[inline(always)]
     pub fn parked_in_idle_wait(&self) -> bool {
-        if self.pending_exceptions != 0 && self.registers.status.interrupt_enable() {
-            return false;
-        }
-
-        if self.csr.pi_interrupt() && self.registers.status.external_interrupt_enable() {
+        if self.interrupt_waiting() {
             return false;
         }
 
@@ -498,7 +501,14 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         }
 
         self.dsp.check_exceptions();
+        self.interpret_dsp_instruction();
+        true
+    }
 
+    // TendyEmu spike edit: split out of `step_dsp_instruction`, so `DspJit::run` can run one
+    // instruction without taking an interrupt first.
+    #[inline(always)]
+    fn interpret_dsp_instruction(&mut self) {
         let pc = self.dsp.registers.pc as usize;
         let w0 = self.dsp.read_imem(pc as u16);
         let w1 = self.dsp.read_imem((pc as u16).wrapping_add(1));
@@ -533,7 +543,6 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         }
 
         self.dsp.registers.pc = self.dsp.registers.nia;
-        true
     }
 
     pub fn execute_dsp_batch(&mut self) {
@@ -548,7 +557,8 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
                 target_arch = "wasm32"
             )
         ))]
-        // TendyEmu spike edit: the DSP recompiler is opt-in (`dsp_recompiler`).
+        // TendyEmu spike edit: the DSP recompiler is TendyEmu's default; with `dsp_recompiler`
+        // off the interpreter runs, which is the way out.
         if self.execution_mode == ExecutionMode::Jit && self.dsp_recompiler {
             self.execute_dsp_batch_jit();
             return;
@@ -568,7 +578,8 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
                 target_arch = "wasm32"
             )
         ))]
-        // TendyEmu spike edit: the DSP recompiler is opt-in (`dsp_recompiler`).
+        // TendyEmu spike edit: the DSP recompiler is TendyEmu's default; with `dsp_recompiler`
+        // off the interpreter runs, which is the way out.
         if self.execution_mode == ExecutionMode::Jit && self.dsp_recompiler {
             self.drain_dsp_synchronous_jit(max_steps);
             return;
