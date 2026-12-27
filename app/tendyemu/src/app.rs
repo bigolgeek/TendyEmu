@@ -3261,6 +3261,34 @@ mod tests {
         }
     }
 
+    /// R2: the flush at 100% cannot be cut short, so Esc does not wait for it. The next open does:
+    /// the same archive would write the same `.part`.
+    #[test]
+    fn esc_does_not_wait_for_the_flush_and_the_next_open_does() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let mut app = App::new(scratch("flush"));
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let over = std::sync::Arc::new(AtomicBool::new(false));
+        app.unpack = Some(unpack::Job::flushing(held, over.clone()));
+
+        app.cancel_unpack();
+        assert!(!over.load(Ordering::Relaxed), "Esc waited for the flush");
+        assert_eq!(app.unpack_line(), None);
+
+        let later = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            drop(release);
+        });
+        let missing = app.paths.root().join("missing.zip");
+        assert!(app.open(&missing).is_err());
+        assert!(
+            over.load(Ordering::Relaxed),
+            "the next open did not wait for the flush"
+        );
+        later.join().unwrap();
+    }
+
     #[test]
     fn a_fresh_app_has_no_game_and_takes_the_default_settings() {
         let app = App::new(scratch("fresh"));

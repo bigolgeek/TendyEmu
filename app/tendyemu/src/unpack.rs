@@ -124,6 +124,26 @@ impl Job {
         }
     }
 
+    /// A worker that has copied the whole disc and sits in its flush until `release` is dropped.
+    /// It sets `over` as it ends.
+    #[cfg(test)]
+    pub(crate) fn flushing(release: std::sync::mpsc::Receiver<()>, over: Arc<AtomicBool>) -> Job {
+        let worker = std::thread::spawn(move || {
+            let _ = release.recv_timeout(Duration::from_secs(5));
+            over.store(true, Ordering::Relaxed);
+            Ok(())
+        });
+        Job {
+            archive: PathBuf::new(),
+            name: String::new(),
+            cached: PathBuf::new(),
+            size: 1,
+            done: Arc::new(AtomicU64::new(1)),
+            cancel: Arc::default(),
+            worker: Some(worker),
+        }
+    }
+
     /// The line the window shows while the worker runs.
     pub fn line(&self) -> String {
         let percent = self.done.load(Ordering::Relaxed) * 100 / self.size.max(1);
