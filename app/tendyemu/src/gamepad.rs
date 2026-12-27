@@ -936,8 +936,14 @@ fn drawer_input(app: &mut App, pads: &[Option<GamepadState>]) {
         app.pad.chord_by = f64::NEG_INFINITY;
     }
     // The chord's clock runs from the first of its two buttons.
-    if !before.is_down(GamepadButton::Start) && !before.is_down(GamepadButton::Back) {
+    let held = |pad: &GamepadState| {
+        [GamepadButton::Start, GamepadButton::Back].map(|button| pad.is_down(button))
+    };
+    if held(&before) == [false; 2] {
         app.pad.chord_by = app.clock() + CHORD_WINDOW;
+    } else if held(&before) == [true; 2] && held(&now)[0] != held(&now)[1] {
+        // One let go, the other kept: tapping it again is meant, however late.
+        app.pad.chord_by = f64::INFINITY;
     }
     // The debugger panel owns the window while it is up.
     if !app.pad.unfocused && !app.debugger().is_open() {
