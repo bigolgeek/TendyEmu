@@ -441,6 +441,30 @@ fn a_direction_held_while_the_menu_opens_does_not_repeat() {
 }
 
 #[test]
+fn a_pad_that_arrives_holding_something_starts_no_repeat_and_no_chord() {
+    let scratch = Scratch::new("arrives");
+    let mut app = scratch.running();
+    gamepad::frame(&mut app, &[]);
+    app.menu_mut().toggle();
+    let first = label(&app);
+    hold(&mut app, DOWN);
+    for _ in 0..3 {
+        app.tick(0.25);
+        hold(&mut app, DOWN);
+    }
+    assert_eq!(label(&app), first, "no repeat");
+    app.menu_mut().close();
+
+    // It comes back holding Start: Back straight after is no chord.
+    gamepad::frame(&mut app, &[]);
+    hold(&mut app, START);
+    hold(&mut app, START | BACK);
+    assert!(!app.menu().is_open(), "no chord");
+    press(&mut app, START | BACK);
+    assert!(app.menu().is_open(), "pressed anew, it is one");
+}
+
+#[test]
 fn a_button_waited_for_is_captured_not_a_menu_move() {
     let scratch = Scratch::new("capture");
     let mut app = scratch.running();
