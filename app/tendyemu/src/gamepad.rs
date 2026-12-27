@@ -949,7 +949,11 @@ fn drawer_input(app: &mut App, pads: &[Option<GamepadState>]) {
     let was_outside = outside(app);
     let one = player_one(app, &polled);
     let plays = |slot: usize| was_outside || slot == one;
-    let now = merged((0..4).filter(|slot| plays(*slot)).filter_map(|slot| polled[slot]));
+    let now = merged(
+        (0..4)
+            .filter(|slot| plays(*slot))
+            .filter_map(|slot| polled[slot]),
+    );
     // A pad's first frame, at the start or back from a disconnect, presses nothing: what it
     // holds was not pressed here, so neither the menu nor the game sees it until it is let go.
     let seen = polled
@@ -988,8 +992,7 @@ fn drawer_input(app: &mut App, pads: &[Option<GamepadState>]) {
             // One let go, the other kept: tapping it again is meant, however late.
             app.pad.chord_by[slot] = f64::INFINITY;
         }
-        chord |=
-            plays(slot) && forms_chord(&now, &before) && app.clock() <= app.pad.chord_by[slot];
+        chord |= plays(slot) && forms_chord(&now, &before) && app.clock() <= app.pad.chord_by[slot];
     }
     if !app.pad.unfocused {
         // The unpack screen has the window, over the debugger panel too: B is its Esc,
