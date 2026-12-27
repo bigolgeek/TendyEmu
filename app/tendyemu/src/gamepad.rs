@@ -393,6 +393,7 @@ fn note_pads(app: &mut App, pads: &[Option<GamepadState>]) {
     }
     let before = std::mem::replace(&mut app.pad.here, here);
     app.pad.seen |= here != 0;
+    app.pad.had_first |= here & 1 != 0;
     if before & polled & !here != 0 {
         app.show_notice("Gamepad disconnected", false);
     }
@@ -428,6 +429,8 @@ pub(crate) struct PadMemory {
     here: u8,
     /// Whether any poll has found a pad.
     seen: bool,
+    /// Whether any poll has found one in the first slot.
+    had_first: bool,
     /// Buttons pressed at the menu or a screen with no game: the game sees each only after it
     /// has been let go. One per slot.
     swallow: [u16; 4],
@@ -687,11 +690,6 @@ impl PadPoll {
 /// Polls XInput slots once per frame, keeping the retry cache beside the window.
 static PADS: Mutex<Option<PadPoll>> = Mutex::new(None);
 
-fn poll_slot(slot: u8) -> Option<GamepadState> {
-    let mut pads = PADS.lock().unwrap_or_else(|poison| poison.into_inner());
-    pads.get_or_insert_with(PadPoll::default).poll(slot)
-}
-
 fn poll_all() -> [Option<GamepadState>; 4] {
     let mut pads = PADS.lock().unwrap_or_else(|poison| poison.into_inner());
     let poll = pads.get_or_insert_with(PadPoll::default);
@@ -714,12 +712,13 @@ fn rumble_requests(machine: &dyn Machine) -> [bool; 4] {
 static RUMBLING: Mutex<[bool; 4]> = Mutex::new([false; 4]);
 
 /// Drives the pads' motors from the machine's request. `running` false — a paused game, or the
-/// drawer open — stops them, so no pad buzzes at a still picture.
-fn drive_rumble(app: &App, running: bool) {
-    let requests = match app.machine() {
+/// drawer open — stops them, so no pad buzzes at a still picture. `one` is player one's slot.
+fn drive_rumble(app: &App, running: bool, one: usize) {
+    let mut requests = match app.machine() {
         Some(machine) if running => rumble_requests(machine),
         _ => [false; 4],
     };
+    requests.swap(0, one);
     let mut last = RUMBLING.lock().unwrap_or_else(|poison| poison.into_inner());
     for (slot, on) in requests.into_iter().enumerate() {
         if last[slot] != on {
@@ -827,11 +826,24 @@ pub fn on_frame(app: &mut App) {
     // #96: the row is the switch. Off, the keyboard still plays; the pad is not read at all.
     if !enabled(app) {
         frame(app, &[]);
-    } else if app.held() || app.capabilities().has(Capability::FourPlayers) {
-        // Held: the menu or a screen with no game, where any pad will do.
-        frame(app, &poll_all());
     } else {
-        frame(app, &[poll_slot(0)]);
+        // All four, always: a lone pad may sit in any slot.
+        frame(app, &poll_all());
+    }
+}
+
+/// The slot that plays as player one: the first, or the only pad there is while the first is
+/// empty. With four players a pad keeps its number once the first slot has had one, so a flat
+/// battery does not hand player one's character to player two.
+fn player_one(app: &App, pads: &[Option<GamepadState>]) -> usize {
+    let mut others = (1..pads.len()).filter(|slot| pads[*slot].is_some());
+    match (pads.first(), others.next(), others.next()) {
+        (Some(None), Some(only), None)
+            if !(app.pad.had_first && app.capabilities().has(Capability::FourPlayers)) =>
+        {
+            only
+        }
+        _ => 0,
     }
 }
 
@@ -845,14 +857,16 @@ pub fn frame(app: &mut App, pads: &[Option<GamepadState>]) {
     // Paused, or the drawer open: nothing reaches a paused machine, and the motors stop with the
     // input.
     if app.held() {
-        drive_rumble(app, false);
+        drive_rumble(app, false, 0);
         return;
     }
     let bindings = bindings(app);
     // The motors follow the game whether or not the pad's buttons are read: the `gamepad` switch
     // is an input one.
-    drive_rumble(app, true);
-    let game = game_pads(&app.pad, pads);
+    let one = player_one(app, pads);
+    drive_rumble(app, true, one);
+    let mut game = game_pads(&app.pad, pads);
+    game.swap(0, one);
     let keyboard = crate::keys::current_pad(app).unwrap_or(Buttons::NONE);
     let keyboard2 = crate::keys::current_pad2(app).unwrap_or(Buttons::NONE);
     let mut pad = Buttons::NONE;
@@ -933,11 +947,17 @@ fn drawer_input(app: &mut App, pads: &[Option<GamepadState>]) {
             || app.pad.unfocused
     };
     let was_outside = outside(app);
-    let slots = if was_outside { 4 } else { 1 };
-    let now = merged(polled.into_iter().take(slots).flatten());
+    let one = player_one(app, &polled);
+    let plays = |slot: usize| was_outside || slot == one;
+    let now = merged((0..4).filter(|slot| plays(*slot)).filter_map(|slot| polled[slot]));
     // A pad's first frame, at the start or back from a disconnect, presses nothing: what it
     // holds was not pressed here, so neither the menu nor the game sees it until it is let go.
-    let seen = polled.iter().zip(last).take(slots);
+    let seen = polled
+        .iter()
+        .zip(last)
+        .enumerate()
+        .filter(|(slot, _)| plays(*slot))
+        .map(|(_, pads)| pads);
     let before = merged(
         seen.clone()
             .filter_map(|(pad, last)| pad.map(|pad| last.unwrap_or(pad))),
@@ -969,7 +989,7 @@ fn drawer_input(app: &mut App, pads: &[Option<GamepadState>]) {
             app.pad.chord_by[slot] = f64::INFINITY;
         }
         chord |=
-            slot < slots && forms_chord(&now, &before) && app.clock() <= app.pad.chord_by[slot];
+            plays(slot) && forms_chord(&now, &before) && app.clock() <= app.pad.chord_by[slot];
     }
     // The debugger panel owns the window while it is up.
     if !app.pad.unfocused && !app.debugger().is_open() {

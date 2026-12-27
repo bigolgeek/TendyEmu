@@ -122,6 +122,9 @@ A gamepad works the menu too:
 
 While the window is in the background the pad does nothing, in the game too.
 Any connected pad works the menu and the start screen; over a running game only player one's opens the menu.
+A single pad plays as player one even if Windows numbers it 2 to 4. In a four-player game (GameCube,
+Nintendo 64, NES with the Four Score) it keeps its number once a player one pad has been seen, so a
+flat battery does not move player two into player one's place.
 While a disc unpacks only B does anything: it cancels, as Esc does.
 On Windows the Guide (Home) button is not seen; use Start + Back.
 
