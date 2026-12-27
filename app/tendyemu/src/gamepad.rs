@@ -844,23 +844,23 @@ pub fn on_frame(app: &mut App) {
     }
 }
 
-/// The slot that plays as player one: the first, or the only pad there is while the first is
-/// empty. With four players a pad keeps its number once the first slot has had one, so a flat
-/// battery does not hand player one's character to player two.
+/// The slot that plays as player one: the first, or the lowest with a pad while the first is
+/// empty. With four players pads keep their numbers: only a lone pad is promoted, and not once
+/// the first slot has had one, so a flat battery does not hand player one's character to player
+/// two.
 fn player_one(app: &App, pads: &[Option<GamepadState>]) -> usize {
-    let mut others = (1..pads.len()).filter(|slot| pads[*slot].is_some());
-    match (pads.first(), others.next(), others.next()) {
-        (Some(None), Some(only), None)
-            if !(app.pad.had_first && app.capabilities().has(Capability::FourPlayers)) =>
-        {
-            only
-        }
-        _ => 0,
+    let lowest = pads.iter().position(Option::is_some).unwrap_or(0);
+    if app.capabilities().has(Capability::FourPlayers)
+        && (app.pad.had_first || pads.iter().flatten().count() > 1)
+    {
+        0
+    } else {
+        lowest
     }
 }
 
 /// Everything [`on_frame`] does with this frame's reads, so it runs without a device. `pads` holds
-/// the slots that were polled, player one's first, and is empty while the switch is off. The
+/// the polled slots in slot order and is empty while the switch is off. The
 /// machine gets the keyboard's pad merged with the gamepad buttons (and analog stick when the core
 /// declares [`Capability::AnalogStick`]).
 pub fn frame(app: &mut App, pads: &[Option<GamepadState>]) {

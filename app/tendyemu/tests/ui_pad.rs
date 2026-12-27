@@ -751,7 +751,8 @@ fn a_button_held_on_a_second_pad_does_not_block_the_chord() {
     assert!(!app.menu().is_open(), "pad two, both at once");
 }
 
-/// R4: the only pad there is plays as player one, whichever slot it has.
+/// R4: the only pad there is plays as player one, whichever slot it has; with several and none in
+/// the first slot, one player is the lowest of them.
 #[test]
 fn a_lone_pad_in_another_slot_is_player_one() {
     let scratch = Scratch::new("lone");
@@ -765,16 +766,21 @@ fn a_lone_pad_in_another_slot_is_player_one() {
     assert!(app.menu().is_open(), "and the menu");
     app.menu_mut().close();
 
-    // Two pads and none in the first slot: neither is picked.
-    let two = |app: &mut App, buttons| {
-        gamepad::frame(app, &[None, Some(pad(buttons)), Some(pad(0))]);
+    // Two pads and none in the first slot: the lower plays, the other does not.
+    let two = |app: &mut App, low, high| {
+        gamepad::frame(app, &[None, None, Some(pad(low)), Some(pad(high))]);
     };
-    two(&mut app, 0);
-    two(&mut app, A);
-    assert!(!app.live_pad().contains(Buttons::A));
-    two(&mut app, 0);
-    two(&mut app, START | BACK);
-    assert!(!app.menu().is_open());
+    two(&mut app, 0, 0);
+    two(&mut app, 0, A);
+    assert!(!app.live_pad().contains(Buttons::A), "the higher one");
+    two(&mut app, 0, START | BACK);
+    assert!(!app.menu().is_open(), "nor its chord");
+    two(&mut app, 0, 0);
+    two(&mut app, A, 0);
+    assert!(app.live_pad().contains(Buttons::A), "the lower one");
+    two(&mut app, 0, 0);
+    two(&mut app, START | BACK, 0);
+    assert!(app.menu().is_open(), "and its chord");
 }
 
 /// With four players a pad's number matters: once there has been a player one, a dropout must not
@@ -805,6 +811,18 @@ fn a_four_player_game_keeps_the_numbers_after_player_ones_pad_is_lost() {
         app.live_pad().contains(Buttons::A),
         "the only pad from the start"
     );
+
+    // Two pads and none in the first slot, four players: neither is picked.
+    let mut app = running();
+    let two = |app: &mut App, buttons| {
+        gamepad::frame(app, &[None, Some(pad(buttons)), Some(pad(0))]);
+    };
+    two(&mut app, 0);
+    two(&mut app, A);
+    assert!(!app.live_pad().contains(Buttons::A), "not player one");
+    two(&mut app, 0);
+    two(&mut app, START | BACK);
+    assert!(!app.menu().is_open());
 
     let mut app = running();
     gamepad::frame(&mut app, &[Some(pad(0)), Some(pad(0))]);
