@@ -315,6 +315,9 @@ pub struct App {
     pc10_refused: Option<(String, u32)>,
     /// The disc being unpacked from an archive; the game waits behind its screen.
     unpack: Option<unpack::Job>,
+    /// A cancelled unpack still flushing its disc. The next open waits for it: the same archive
+    /// would write the same `.part`.
+    flushing: Option<unpack::Job>,
     /// The file the running disc streams from: for one out of an archive, the cache file.
     disc_file: Option<PathBuf>,
     /// The open game's cheat list and the switch on each code (#99).
@@ -401,6 +404,7 @@ impl App {
             card: false,
             pc10_refused: None,
             unpack: None,
+            flushing: None,
             disc_file: None,
             cheat_list: cheats::List::default(),
             sample_rate: audio::SAMPLE_RATE,
@@ -1569,7 +1573,8 @@ impl App {
 
     /// Esc on the unpack screen: the worker stops and its half-written file goes.
     pub fn cancel_unpack(&mut self) {
-        if self.unpack.take().is_some() {
+        if let Some(job) = self.unpack.take() {
+            self.flushing = job.cancel();
             self.show_notice("unpacking cancelled".to_string(), false);
         }
     }
@@ -2105,6 +2110,7 @@ impl App {
             return Ok(SystemKind::Gc);
         }
         self.unpack = None;
+        self.flushing = None;
         // A disc image streams from its own file: the core reads it block by block, so the guard
         // below does not apply and the image is never read whole (`06-gamecube.md` §2, §9).
         if let Some(system) = loader::streamed(path) {

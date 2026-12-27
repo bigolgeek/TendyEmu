@@ -144,6 +144,14 @@ impl Job {
         }
     }
 
+    /// Esc. A worker that has copied the whole disc is flushing it to the drive, which nothing can
+    /// cut short: it is handed back to end on its own, so Esc does not wait for it. What it then
+    /// keeps is the whole disc. A job still copying is dropped here, which stops and waits for it.
+    pub fn cancel(self) -> Option<Job> {
+        self.cancel.store(true, Ordering::Relaxed);
+        (self.done.load(Ordering::Relaxed) >= self.size).then_some(self)
+    }
+
     /// The line the window shows while the worker runs.
     pub fn line(&self) -> String {
         let percent = self.done.load(Ordering::Relaxed) * 100 / self.size.max(1);
