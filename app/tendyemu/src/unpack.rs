@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread::JoinHandle;
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, UNIX_EPOCH};
 
 use tendy_detect::archive::{self, ArchiveKind, DiscMember};
 
@@ -44,9 +44,25 @@ pub fn plan(paths: &Paths, path: &Path) -> Option<Result<Plan, String>> {
     if let Some(refusal) = tendy_detect::single_file_refusal(&member.name, member.size) {
         return Some(Err(refusal.to_string()));
     }
+    sweep_parts(paths);
     Some(Ok(Plan::Unpack(Job::start(
         kind, name, path, member, cached,
     ))))
+}
+
+/// A killed TendyEmu leaves its `.part` behind. One not written for a day is nobody's: a copy
+/// still running keeps its own fresh.
+fn sweep_parts(paths: &Paths) {
+    let day = Duration::from_secs(24 * 60 * 60);
+    files(paths)
+        .filter(|entry| Path::new(&entry.file_name()).extension() == Some("part".as_ref()))
+        .filter(|entry| {
+            let modified = entry.metadata().and_then(|meta| meta.modified());
+            modified.is_ok_and(|at| at.elapsed().is_ok_and(|age| age > day))
+        })
+        .for_each(|entry| {
+            let _ = fs::remove_file(entry.path());
+        });
 }
 
 /// The cache file of this archive: its path, size and modified time name it. The member's own name
