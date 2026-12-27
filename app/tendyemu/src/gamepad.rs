@@ -34,6 +34,9 @@ pub const DEADZONE: f32 = 0.35;
 /// [`DEADZONE`] does not tap the cursor along.
 const STICK_RELEASE: f32 = 0.25;
 
+/// A trigger held back is let go at or below this: XInput's own `TRIGGER_THRESHOLD`.
+const TRIGGER_RELEASE: u8 = 30;
+
 /// The buttons the pad reports: the XInput set. `Guide` opens the menu and no shipped binding
 /// uses it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1525,6 +1528,41 @@ mod tests {
         // No game: a screen that is not the game's.
         frame(&mut app, &held);
         assert_eq!(game_pads(&app.pad, &held)[1], Some(state(&[])));
+    }
+
+    #[test]
+    fn a_trigger_pulled_as_the_menu_closes_waits_to_be_let_go() {
+        let dir = std::env::temp_dir().join(format!("tendy-pad-trigger-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("the scratch folder is writable");
+        // A built, empty 32 KiB Game Boy cartridge: the game has to be running.
+        let mut rom = vec![0u8; 0x8000];
+        rom[0x100..0x104].copy_from_slice(&[0x00, 0xC3, 0x50, 0x01]);
+        rom[0x14D] = rom[0x134..=0x14C]
+            .iter()
+            .fold(0u8, |sum, byte| sum.wrapping_sub(*byte).wrapping_sub(1));
+        std::fs::write(dir.join("trigger.gb"), rom).expect("writable");
+        let mut app = App::new(Paths::new(dir.clone()));
+        app.open(&dir.join("trigger.gb"))
+            .expect("the built cartridge opens");
+
+        // What the game reads of the two triggers after a frame with them at `left`, `right`.
+        let pull = |app: &mut App, left, right| {
+            let pads = [Some(state(&[]).with_triggers(left, right))];
+            frame(app, &pads);
+            let pad = game_pads(&app.pad, &pads)[0].expect("the pad");
+            (pad.left_trigger, pad.right_trigger)
+        };
+        assert_eq!(pull(&mut app, 0, 0), (0, 0));
+        assert_eq!(pull(&mut app, 200, 0), (200, 0), "the game reads it");
+        app.menu_mut().toggle();
+        pull(&mut app, 200, 0);
+        app.menu_mut().close();
+        assert_eq!(pull(&mut app, 200, 0), (0, 0), "the closing frame");
+        assert_eq!(pull(&mut app, 90, 255), (0, 255), "each side on its own");
+        // A worn trigger rests a little off zero.
+        assert_eq!(pull(&mut app, TRIGGER_RELEASE, 255), (TRIGGER_RELEASE, 255));
+        assert_eq!(pull(&mut app, 200, 255), (200, 255), "a new pull");
+        std::fs::remove_dir_all(dir).expect("removable");
     }
 
     #[test]
