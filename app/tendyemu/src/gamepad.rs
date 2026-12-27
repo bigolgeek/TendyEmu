@@ -991,18 +991,20 @@ fn drawer_input(app: &mut App, pads: &[Option<GamepadState>]) {
         chord |=
             plays(slot) && forms_chord(&now, &before) && app.clock() <= app.pad.chord_by[slot];
     }
-    // The debugger panel owns the window while it is up.
-    if !app.pad.unfocused && !app.debugger().is_open() {
-        let waiting = app.menu().capture();
-        match waiting.filter(|at| at.module == crate::menu::Module::Gamepad) {
-            // The unpack screen has the window: B is its Esc, everything else waits.
-            _ if app.unpack_line().is_some() => {
-                if now.is_down(GamepadButton::B) && !before.is_down(GamepadButton::B) {
-                    app.cancel_unpack();
-                }
+    if !app.pad.unfocused {
+        // The unpack screen has the window, over the debugger panel too: B is its Esc,
+        // everything else waits.
+        if app.unpack_line().is_some() {
+            if now.is_down(GamepadButton::B) && !before.is_down(GamepadButton::B) {
+                app.cancel_unpack();
             }
-            Some(at) => take_button(app, at, &now, &before),
-            None => drive_menu(app, &now, &before, chord),
+        // The debugger panel owns the window while it is up.
+        } else if !app.debugger().is_open() {
+            let waiting = app.menu().capture();
+            match waiting.filter(|at| at.module == crate::menu::Module::Gamepad) {
+                Some(at) => take_button(app, at, &now, &before),
+                None => drive_menu(app, &now, &before, chord),
+            }
         }
     }
     // The stick and the triggers are held back the same way, until each has been back at rest.
