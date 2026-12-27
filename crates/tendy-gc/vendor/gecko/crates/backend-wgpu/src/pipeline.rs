@@ -69,7 +69,7 @@ pub(crate) struct PipelineKey {
 }
 
 impl PipelineKey {
-    const BYTES: usize = 15;
+    pub(crate) const BYTES: usize = 15; // TendyEmu spike edit: `check.rs` reads it
 
     fn color_blend(&self) -> Option<wgpu::BlendState> {
         if self.blend_enable {
@@ -134,7 +134,8 @@ impl PipelineKey {
         ]
     }
 
-    fn from_bytes(b: &[u8; Self::BYTES]) -> Self {
+    // TendyEmu spike edit: `check.rs` calls it
+    pub(crate) fn from_bytes(b: &[u8; Self::BYTES]) -> Self {
         Self {
             blend_enable: b[0] != 0,
             src_factor: BlendFactor::from_raw(b[1]),

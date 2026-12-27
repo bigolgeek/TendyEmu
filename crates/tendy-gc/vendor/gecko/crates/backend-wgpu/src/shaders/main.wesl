@@ -178,6 +178,17 @@ fn specialized_tev_ksel(idx: u32) -> u32 {
     return shader_state(specialized, frame.tev_ksel[idx / 4u][idx % 4u]);
 }
 
+// TendyEmu spike edit: FXC (the DirectX 12 compiler) refuses a write at a computed index (X3500),
+// so the destination register is picked by a switch.
+fn write_tev_reg(state: ptr<function, TevState>, dest: u32, value: vec4<f32>) {
+    switch dest {
+        case 0u: { (*state).regs[0] = value; }
+        case 1u: { (*state).regs[1] = value; }
+        case 2u: { (*state).regs[2] = value; }
+        default: { (*state).regs[3] = value; }
+    }
+}
+
 fn run_stage(
     stage: u32,
     order: u32,
@@ -252,7 +263,7 @@ fn run_stage(
     let in_d = tev_color_in(c_d, tex_color, ras_color, (*state).regs, konst_color);
 
     let color_result = tev_combine_color(in_a, in_b, in_c, in_d, c_bias, c_sub, c_scale, c_clamp);
-    (*state).regs[c_dest] = vec4(color_result, (*state).regs[c_dest].a);
+    write_tev_reg(state, c_dest, vec4(color_result, (*state).regs[c_dest].a)); // TendyEmu spike edit: X3500
 
     let a_d = extract_bits(aenv, 4u, 3u);
     let a_c = extract_bits(aenv, 7u, 3u);
@@ -270,7 +281,7 @@ fn run_stage(
     let ain_d = tev_alpha_in(a_d, tex_color, ras_color, (*state).regs, konst_color);
 
     let alpha_result = tev_combine_alpha(ain_a, ain_b, ain_c, ain_d, in_a, in_b, a_bias, a_sub, a_scale, a_clamp);
-    (*state).regs[a_dest] = vec4((*state).regs[a_dest].rgb, alpha_result);
+    write_tev_reg(state, a_dest, vec4((*state).regs[a_dest].rgb, alpha_result)); // TendyEmu spike edit: X3500
 
     (*state).last_color_dest = c_dest;
     (*state).last_alpha_dest = a_dest;
