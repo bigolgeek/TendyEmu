@@ -454,6 +454,34 @@ fn the_pad_waits_while_a_disc_unpacks_and_b_cancels() {
     assert!(app.live_pad().contains(Buttons::B), "a new press is");
 }
 
+/// The debugger panel does not take B from the unpack screen: Esc cancels there too.
+#[test]
+fn b_cancels_an_unpack_with_the_debugger_open() {
+    use tendyemu::gamepad::{self, GamepadState};
+    const B: u16 = 0x2000;
+    let frame = |app: &mut App, buttons| {
+        gamepad::frame(app, &[Some(GamepadState::from_xinput(buttons, 0, 0))]);
+    };
+
+    let scratch = Scratch::new("pad-debugger");
+    let archive = scratch.file("tendy.zip", &zip_of("tendy.iso", &disc(SMALL)));
+    // A built, empty 32 KiB Game Boy cartridge: GameCube has no debugger panel.
+    let mut rom = vec![0u8; 0x8000];
+    rom[0x100..0x104].copy_from_slice(&[0x00, 0xC3, 0x50, 0x01]);
+    rom[0x14D] = rom[0x134..=0x14C]
+        .iter()
+        .fold(0u8, |sum, byte| sum.wrapping_sub(*byte).wrapping_sub(1));
+    let cart = scratch.file("plain.gb", &rom);
+    let mut app = App::new(scratch.paths());
+    app.open(&cart).expect("opens");
+    assert!(app.debug_toggle(), "the panel opens");
+    frame(&mut app, 0);
+    app.open(&archive).expect("accepted");
+    assert!(app.debugger().is_open(), "still up over the unpack");
+    frame(&mut app, B);
+    assert_eq!(app.unpack_line(), None, "B is Esc");
+}
+
 /// The member's name is data from elsewhere: it never says where the cache file goes.
 #[test]
 fn a_member_name_cannot_leave_the_cache_folder() {

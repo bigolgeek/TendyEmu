@@ -116,13 +116,17 @@ A gamepad works the menu too:
 
 | Gamepad | What it does |
 |---|---|
-| Start + Back (Select) together | open and close the drawer (press both within a third of a second, with no face button or bumper held); the game gets no pad input while it is open |
+| Start + Back (Select) together | open and close the drawer (press both within a third of a second, with no face button or bumper held; if you were too slow, keep one down and tap the other again); the game gets no pad input while it is open |
 | D-pad or left stick | move, and change a value left or right; hold up or down to repeat |
 | A | select or change; with no game loaded, open the first recent game |
 | B | back one page, or close the drawer from the top page |
 
 While the window is in the background the pad does nothing, in the game too.
 Any connected pad works the menu and the start screen; over a running game only player one's opens the menu.
+Player one is the first pad; while that is missing, the lowest-numbered pad there is (Windows numbers
+them 1 to 4). A pad that takes over brings nothing already held into the game. In a four-player game
+(GameCube, Nintendo 64, NES with the Four Score) only a single pad is moved up, and not once a player
+one pad has been seen, so a flat battery does not move player two into player one's place.
 While a disc unpacks only B does anything: it cancels, as Esc does.
 On Windows the Guide (Home) button is not seen; use Start + Back.
 

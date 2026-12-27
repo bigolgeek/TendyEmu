@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use tendy_core::{Buttons, SystemKind};
+use tendy_core::{Buttons, Capability, SystemKind};
 use tendyemu::app::App;
 use tendyemu::draw;
 use tendyemu::gamepad::{self, GamepadState, PadAct};
@@ -184,6 +184,29 @@ fn an_unfocused_window_ignores_the_pad_at_the_menu_and_the_start_screen() {
     }
     hold(&mut app, DOWN);
     assert_eq!(label(&app), first, "no repeat from a press made elsewhere");
+
+    // Nor from one made here and still held as the focus goes and comes back.
+    tap(&mut app, DOWN);
+    let second = label(&app);
+    gamepad::set_focused(&mut app, false);
+    hold(&mut app, DOWN);
+    gamepad::set_focused(&mut app, true);
+    for _ in 0..3 {
+        app.tick(0.25);
+    }
+    hold(&mut app, DOWN);
+    assert_eq!(label(&app), second, "no repeat across a focus loss");
+
+    // A Start held through a focus loss is not half a chord afterwards.
+    press(&mut app, START);
+    gamepad::set_focused(&mut app, false);
+    hold(&mut app, START);
+    gamepad::set_focused(&mut app, true);
+    hold(&mut app, START | BACK);
+    assert!(
+        app.menu().is_open(),
+        "Back after it does not close the menu"
+    );
 }
 
 #[test]
@@ -441,6 +464,35 @@ fn a_direction_held_while_the_menu_opens_does_not_repeat() {
 }
 
 #[test]
+fn a_pad_that_arrives_holding_something_starts_no_repeat_and_no_chord() {
+    let scratch = Scratch::new("arrives");
+    let mut app = scratch.running();
+    gamepad::frame(&mut app, &[]);
+    app.menu_mut().toggle();
+    // A tap leaves a repeat due half a second on; the pad is then gone past that.
+    hold(&mut app, 0);
+    tap(&mut app, DOWN);
+    hold(&mut app, 0);
+    gamepad::frame(&mut app, &[None]);
+    for _ in 0..8 {
+        app.tick(0.25);
+    }
+    let first = label(&app);
+    hold(&mut app, DOWN);
+    hold(&mut app, DOWN);
+    assert_eq!(label(&app), first, "no repeat");
+    app.menu_mut().close();
+
+    // It comes back holding Start: Back straight after is no chord.
+    gamepad::frame(&mut app, &[]);
+    hold(&mut app, START);
+    hold(&mut app, START | BACK);
+    assert!(!app.menu().is_open(), "no chord");
+    press(&mut app, START | BACK);
+    assert!(app.menu().is_open(), "pressed anew, it is one");
+}
+
+#[test]
 fn a_button_waited_for_is_captured_not_a_menu_move() {
     let scratch = Scratch::new("capture");
     let mut app = scratch.running();
@@ -643,6 +695,182 @@ fn the_chord_needs_both_together_and_no_face_or_shoulder_button() {
     wait(&mut app);
     press(&mut app, GUIDE);
     assert!(!app.menu().is_open(), "Guide needs no partner");
+}
+
+/// R1: after a slow try, one is kept down and the other tapped again.
+#[test]
+fn after_a_slow_try_a_second_tap_makes_the_chord() {
+    let scratch = Scratch::new("chord-retap");
+    let mut app = scratch.running();
+    for (kept, tapped) in [(START, BACK), (BACK, START)] {
+        press(&mut app, kept);
+        app.tick(0.25);
+        app.tick(0.25);
+        hold(&mut app, kept | tapped);
+        assert!(!app.menu().is_open(), "too late");
+        hold(&mut app, kept);
+        app.tick(0.25);
+        app.tick(0.25);
+        hold(&mut app, kept | tapped);
+        assert!(app.menu().is_open(), "{tapped:#06x} tapped again");
+        app.menu_mut().close();
+    }
+}
+
+/// R2: the chord is judged pad by pad, so another pad's buttons neither make it nor block it.
+#[test]
+fn a_button_held_on_a_second_pad_does_not_block_the_chord() {
+    let scratch = Scratch::new("chord-pads");
+    let mut app = scratch.running();
+    let both = |app: &mut App, one, two| {
+        gamepad::frame(app, &[Some(pad(one)), Some(pad(two))]);
+    };
+    press(&mut app, START | BACK);
+    both(&mut app, 0, 0);
+    both(&mut app, 0, A);
+    both(&mut app, START | BACK, A);
+    assert!(!app.menu().is_open(), "pad two holds A");
+
+    both(&mut app, 0, 0);
+    both(&mut app, START | BACK, 0);
+    assert!(app.menu().is_open());
+    both(&mut app, START, 0);
+    both(&mut app, 0, 0);
+    app.tick(0.25);
+    app.tick(0.25);
+    both(&mut app, 0, BACK);
+    both(&mut app, START, BACK);
+    assert!(app.menu().is_open(), "one half on each pad is no chord");
+
+    // Each pad has its own clock: pad one's late half does not spoil pad two's chord.
+    both(&mut app, 0, 0);
+    both(&mut app, START, 0);
+    app.tick(0.25);
+    app.tick(0.25);
+    both(&mut app, START, START | BACK);
+    assert!(!app.menu().is_open(), "pad two, both at once");
+}
+
+/// R4: the only pad there is plays as player one, whichever slot it has; with several and none in
+/// the first slot, one player is the lowest of them.
+#[test]
+fn a_lone_pad_in_another_slot_is_player_one() {
+    let scratch = Scratch::new("lone");
+    let mut app = scratch.running();
+    let second = |app: &mut App, buttons| gamepad::frame(app, &[None, Some(pad(buttons))]);
+    second(&mut app, 0);
+    second(&mut app, A);
+    assert!(app.live_pad().contains(Buttons::A), "the game");
+    second(&mut app, 0);
+    second(&mut app, START | BACK);
+    assert!(app.menu().is_open(), "and the menu");
+    app.menu_mut().close();
+
+    // Two pads and none in the first slot: the lower plays, the other does not.
+    let two = |app: &mut App, low, high| {
+        gamepad::frame(app, &[None, None, Some(pad(low)), Some(pad(high))]);
+    };
+    two(&mut app, 0, 0);
+    two(&mut app, 0, A);
+    assert!(!app.live_pad().contains(Buttons::A), "the higher one");
+    two(&mut app, 0, START | BACK);
+    assert!(!app.menu().is_open(), "nor its chord");
+    two(&mut app, 0, 0);
+    two(&mut app, A, 0);
+    assert!(app.live_pad().contains(Buttons::A), "the lower one");
+    two(&mut app, 0, 0);
+    two(&mut app, START | BACK, 0);
+    assert!(app.menu().is_open(), "and its chord");
+}
+
+/// With four players a pad's number matters: once there has been a player one, a dropout must not
+/// hand that character to player two.
+#[test]
+fn a_four_player_game_keeps_the_numbers_after_player_ones_pad_is_lost() {
+    let scratch = Scratch::new("lone-four");
+    tendyemu::config::write_value(&scratch.paths(), "nes", "four_score", "true").expect("writable");
+    // A built NES cartridge: one bank that only jumps to itself.
+    let mut rom = b"NES\x1a\x01\x01".to_vec();
+    rom.resize(16 + 0x4000 + 0x2000, 0);
+    rom[16..19].copy_from_slice(&[0x4C, 0x00, 0xC0]);
+    rom[16 + 0x3FFC..16 + 0x3FFE].copy_from_slice(&[0x00, 0xC0]);
+    let cart = scratch.root.join("pad.nes");
+    fs::write(&cart, rom).expect("the scratch ROM is writable");
+    let running = || {
+        let mut app = App::new(scratch.paths());
+        app.open(&cart).expect("the built cartridge opens");
+        assert!(app.capabilities().has(Capability::FourPlayers));
+        app
+    };
+    let second = |app: &mut App, buttons| gamepad::frame(app, &[None, Some(pad(buttons))]);
+
+    let mut app = running();
+    second(&mut app, 0);
+    second(&mut app, A);
+    assert!(
+        app.live_pad().contains(Buttons::A),
+        "the only pad from the start"
+    );
+
+    // Two pads and none in the first slot, four players: neither is picked.
+    let mut app = running();
+    let two = |app: &mut App, buttons| {
+        gamepad::frame(app, &[None, Some(pad(buttons)), Some(pad(0))]);
+    };
+    two(&mut app, 0);
+    two(&mut app, A);
+    assert!(!app.live_pad().contains(Buttons::A), "not player one");
+    two(&mut app, 0);
+    two(&mut app, START | BACK);
+    assert!(!app.menu().is_open());
+
+    let mut app = running();
+    gamepad::frame(&mut app, &[Some(pad(0)), Some(pad(0))]);
+    second(&mut app, 0);
+    second(&mut app, A);
+    assert!(!app.live_pad().contains(Buttons::A), "still player two");
+    second(&mut app, 0);
+    second(&mut app, START | BACK);
+    assert!(!app.menu().is_open(), "and not player one's menu");
+}
+
+/// N1: a pad that takes over as player one was not picked up for this game, so what it holds
+/// waits to be let go.
+#[test]
+fn a_pad_that_takes_over_brings_nothing_held_into_the_game() {
+    let scratch = Scratch::new("takes-over");
+    let mut app = scratch.running();
+    let spare = |buttons, down| Some(GamepadState::from_xinput(buttons, 0, down));
+    // Both are there already; the spare starts lying on a button afterwards.
+    gamepad::frame(&mut app, &[Some(pad(0)), spare(0, 0)]);
+    gamepad::frame(&mut app, &[Some(pad(0)), spare(A, -30_000)]);
+    assert_eq!(app.live_pad(), Buttons::NONE, "not playing");
+    for when in ["as pad one drops", "still held"] {
+        gamepad::frame(&mut app, &[None, spare(A, -30_000)]);
+        assert_eq!(app.live_pad(), Buttons::NONE, "{when}");
+    }
+    gamepad::frame(&mut app, &[None, spare(0, 0)]);
+    gamepad::frame(&mut app, &[None, spare(A, -30_000)]);
+    assert_eq!(
+        app.live_pad(),
+        Buttons::A.with(Buttons::DOWN),
+        "pressed anew"
+    );
+}
+
+/// R4: with one player, the spare takes over when pad one is lost, in the game and at the menu.
+#[test]
+fn the_spare_pad_takes_over_from_pad_one_in_a_one_player_game() {
+    let scratch = Scratch::new("spare");
+    let mut app = scratch.running();
+    gamepad::frame(&mut app, &[Some(pad(0)), Some(pad(0))]);
+    let second = |app: &mut App, buttons| gamepad::frame(app, &[None, Some(pad(buttons))]);
+    second(&mut app, 0);
+    second(&mut app, A);
+    assert!(app.live_pad().contains(Buttons::A), "the game");
+    second(&mut app, 0);
+    second(&mut app, START | BACK);
+    assert!(app.menu().is_open(), "and the menu");
 }
 
 #[test]
