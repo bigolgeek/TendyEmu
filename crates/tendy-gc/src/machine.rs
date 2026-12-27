@@ -723,6 +723,42 @@ fn acquire_on(backends: wgpu::Backends) -> Result<(Device, Queue), String> {
         .map_err(|err| format!("failed to acquire a wgpu device: {err}"))
 }
 
+/// Runs `build`, and refuses the disc if the driver rejects a shader or pipeline it asked for.
+/// Outside such a scope wgpu closes the program over it.
+fn guarded<T>(device: &Device, build: impl FnOnce() -> T) -> Result<T, String> {
+    let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let built = build();
+    // Popped in the reverse order of the pushes, both of them.
+    let invalid = pollster::block_on(validation.pop());
+    match invalid.or(pollster::block_on(internal.pop())) {
+        None => Ok(built),
+        Some(err) => {
+            eprintln!("GameCube shader check failed: {err}");
+            Err("refused: this computer's graphics driver cannot run GameCube games".to_owned())
+        }
+    }
+}
+
+/// [`build_core`] plus one build of the draw shader, so a driver that cannot compile it is found
+/// now and not at the first thing the disc draws.
+fn checked_core(
+    dvd: Box<dyn Dvd>,
+    dol: &gck_image::Dol,
+    cpu: Cpu,
+    ipl: Option<&[u8]>,
+    device: &Device,
+    queue: &Queue,
+) -> Result<Core, String> {
+    guarded(device, || {
+        let core = build_core(dvd, dol, cpu, ipl, device, queue);
+        let gx = core.gx.lock().expect("a renderer nothing else holds yet");
+        gx.build_check_pipelines(device, false);
+        drop(gx);
+        core
+    })
+}
+
 /// Reads the disc's identity, extracts its main executable and boots the core on it — or on the
 /// user's IPL, when the boot menu was asked for and `ipl` carries it.
 fn boot_core(
@@ -734,7 +770,7 @@ fn boot_core(
 ) -> Result<(Core, DiscInfo), String> {
     let (dvd, disc) = mount(image)?;
     let dol = gck_image::Dol::parse(boot::dol_from_dvd(dvd.as_ref())?);
-    Ok((build_core(dvd, &dol, cpu, ipl, device, queue), disc))
+    Ok((checked_core(dvd, &dol, cpu, ipl, device, queue)?, disc))
 }
 
 /// Puts one disc image in the core's drive: the reader over those bytes and the identity the front
@@ -815,7 +851,7 @@ fn boot_file(
     }
 
     let (dvd, dol, disc) = parse_disc(data, &name)?;
-    Ok((build_core(dvd, &dol, cpu, ipl, device, queue), disc))
+    Ok((checked_core(dvd, &dol, cpu, ipl, device, queue)?, disc))
 }
 
 /// Reads what a core needs out of a disc: its identity and the DOL it boots.
@@ -1042,6 +1078,9 @@ fn axis(value: i16) -> u8 {
     let scaled = (f32::from(value) / 32768.0) * 127.0;
     (scaled.round() as i32 + 128).clamp(0, 255) as u8
 }
+
+#[cfg(all(test, windows))]
+mod dx12_tests;
 
 #[cfg(test)]
 mod coherence_tests;

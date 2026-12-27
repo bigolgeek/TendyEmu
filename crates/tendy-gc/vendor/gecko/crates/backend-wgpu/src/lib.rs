@@ -1,5 +1,6 @@
 mod action;
 pub mod capture;
+mod check; // TendyEmu spike edit
 mod clear;
 #[cfg(not(target_arch = "wasm32"))]
 mod dump;

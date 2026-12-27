@@ -275,6 +275,12 @@ Each change carries a `TendyEmu spike edit:` comment at the site.
     the second before the first handler had run; `DspJit::run` now interprets that handler's first
     instruction, as the interpreter orders it (`two_interrupts_at_once_match_the_interpreter` in
     `src/machine/dsp_jit_tests.rs`). Marked at the sites.
+37. `crates/backend-wgpu/src/shaders/main.wesl` (`write_tev_reg`) — the TEV stage picks its
+    destination register with a `switch`: FXC, DirectX 12's compiler, refuses a write at a
+    computed index (X3500) and the program closed at the first draw. Marked at the sites.
+38. `crates/backend-wgpu/src/check.rs` (new), `src/lib.rs`, `src/pipeline.rs` —
+    `GxRenderer::build_check_pipelines` builds the draw shader before any draw, so
+    `src/machine.rs` can refuse a disc on a driver that rejects it. Marked at the sites.
 
 ## Licence obligations
 
