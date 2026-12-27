@@ -788,6 +788,30 @@ fn a_four_player_game_keeps_the_numbers_after_player_ones_pad_is_lost() {
     assert!(!app.menu().is_open(), "and not player one's menu");
 }
 
+/// N1: a pad that takes over as player one was not picked up for this game, so what it holds
+/// waits to be let go.
+#[test]
+fn a_pad_that_takes_over_brings_nothing_held_into_the_game() {
+    let scratch = Scratch::new("takes-over");
+    let mut app = scratch.running();
+    let spare = |buttons, down| Some(GamepadState::from_xinput(buttons, 0, down));
+    // Both are there already; the spare starts lying on a button afterwards.
+    gamepad::frame(&mut app, &[Some(pad(0)), spare(0, 0)]);
+    gamepad::frame(&mut app, &[Some(pad(0)), spare(A, -30_000)]);
+    assert_eq!(app.live_pad(), Buttons::NONE, "not playing");
+    for when in ["as pad one drops", "still held"] {
+        gamepad::frame(&mut app, &[None, spare(A, -30_000)]);
+        assert_eq!(app.live_pad(), Buttons::NONE, "{when}");
+    }
+    gamepad::frame(&mut app, &[None, spare(0, 0)]);
+    gamepad::frame(&mut app, &[None, spare(A, -30_000)]);
+    assert_eq!(
+        app.live_pad(),
+        Buttons::A.with(Buttons::DOWN),
+        "pressed anew"
+    );
+}
+
 #[test]
 fn pad_input_does_not_reach_the_game_from_the_menu() {
     let scratch = Scratch::new("blocked");
