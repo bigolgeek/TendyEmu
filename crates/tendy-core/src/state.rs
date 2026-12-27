@@ -180,6 +180,15 @@ pub const STATE_LAYOUT_RELEASES: &[(SystemKind, u16, &str)] = &[
     (SystemKind::Nes, 12, "0.3.0"),
     (SystemKind::Snes, 3, "0.2.0"),
     (SystemKind::Snes, 14, "0.3.0"),
+    (SystemKind::Gba, 14, "0.5.0"),
+    (SystemKind::Gba, 15, "0.5.0"),
+    (SystemKind::Nes, 13, "0.5.0"),
+    (SystemKind::Snes, 15, "0.5.0"),
+    (SystemKind::N64, 6, "0.5.0"),
+    (SystemKind::Nds, 12, "0.5.0"),
+    (SystemKind::Gc, 8, "0.5.0"),
+    (SystemKind::VirtualBoy, 1, "0.5.0"),
+    (SystemKind::PokemonMini, 1, "0.5.0"),
 ];
 
 /// The last TendyEmu release that read `version` of `system`'s state layout, when one is

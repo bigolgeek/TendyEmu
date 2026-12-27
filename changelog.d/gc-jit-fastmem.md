@@ -1,1 +1,0 @@
-the GameCube JIT's fast memory path reads and writes plain RAM directly through an inline page-table check, keeping the slow callback path for MMIO, unmapped and page-straddling accesses, and bumps the interpreter's write generations so compiled blocks are invalidated the same way (#259)

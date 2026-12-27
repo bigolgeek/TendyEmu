@@ -1,1 +1,0 @@
-GameCube games now draw on Windows machines that use DirectX 12 (no Vulkan driver); if a graphics driver still cannot build the shader, the game is refused with a message instead of the program closing.

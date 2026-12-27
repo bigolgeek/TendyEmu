@@ -1,1 +1,0 @@
-GameCube: the recompiler now keeps up to 6 integer guest registers, the ones a block uses most, in the host computer's registers for the length of the block and writes them back when it leaves, so hot code loads and stores far less (about 4% less time per frame on the synthetic mix bench). Float, vector and narrow (under 32-bit) slots stay in memory. (#259)

@@ -48,7 +48,7 @@ another file, and `Esc` goes back to the empty window. The drawer's **Quit** row
 way to quit the app.
 
 The last ten games stay under **Recent games**. If the settings or saves of the earlier
-`gb-rust` or `snes-rust` apps are found, the Setup page offers to copy them once.
+`gb-rust`, `snes-rust` or NES apps are found, the Setup page offers to copy them once.
 
 The drawer has six settings pages: **This game** (pause, reset, save states, rewind, cheats,
 link cable and the other rows for the game in play), **Video**, **Audio**, **Input**, **System**
@@ -68,9 +68,9 @@ scrollbar shows how much is left below.
 |---|---|
 | Game Boy, Game Boy Color, Super Game Boy | `.gb`, `.gbc`, `.sgb` |
 | Game Boy Advance | `.gba`, `.agb` |
-| NES | `.nes`; `.fds` and `.qd` with an FDS BIOS; `.nsf` for music |
+| NES | `.nes`, `.unf`, `.unif`; `.fds` and `.qd` with an FDS BIOS; `.nsf` for music |
 | Super NES | `.sfc`, `.smc`, `.swc`, `.fig` |
-| Nintendo 64 | `.z64`, `.v64`, `.n64` |
+| Nintendo 64 | `.z64`, `.v64`, `.n64`, `.rom` (recognised by the file's header) |
 | Virtual Boy | `.vb`, `.vboy` |
 | Game & Watch | `.gnw` |
 | Pokemon Mini | `.min` |
@@ -95,7 +95,8 @@ Add-ons ride on the console they plug into:
   cartridge and the BS-X BIOS are chosen with the **Console start-up file** setting, per game or for the
   section.
 - **e-Reader** cards open as Game Boy Advance cartridges; with one running, **Insert card
-  scan...** on the **Main menu** feeds it a card scan.
+  scan...** on the **Main menu** feeds it a card picture. It only takes an already-decoded picture:
+  ordinary `.raw`/`.bin` card dumps cannot be scanned yet.
 - **64DD** disks open on the Nintendo 64 once the IPL ROM is set as the **Console start-up file** row
   under **System** (**Main menu > Insert disk...** puts a disk in the drive).
 
@@ -157,7 +158,8 @@ On the DS the mouse or a click on the lower panel is the touchscreen, the microp
 you pick on the Input page (it has none by default), and the **Close lid / Open lid** row under
 **Nintendo DS** on the **This game** page closes and opens the lid. A **Lid** key on the Input
 page can toggle it too; it has no default and is stored in `[ds] key_lid`. Gamepads work through
-XInput: the pad, four players and the analog stick where the machine has them.
+XInput on Windows: the pad, four players and the analog stick where the machine has them. On
+Linux they are read from `/dev/input/js0` to `js3`; that has not been tried with a real pad yet.
 
 The window keys work everywhere:
 
@@ -180,6 +182,10 @@ The window keys work everywhere:
 | `F5`, `F7` | save and load the selected state; `F5` over a filled slot asks for a second `F5` and keeps the old state as `.bak` |
 | `F8` | hold to rewind |
 | `F6` | take a screenshot |
+| `F9` | start and stop a recording |
+| `F10` | swap the FDS disk side |
+| `D` | open and close the achievements list |
+| backtick (`` ` ``) | step one frame while paused |
 | `F12` | open and close the debugger (machines that answer it) |
 
 ## Where your files live
@@ -216,7 +222,7 @@ Inside it:
 
 `config.toml` holds one section per machine — `[gb]`, `[gba]`, `[nes]`, `[snes]`, `[n64]`,
 `[vb]`, `[gnw]`, `[pm]`, `[ds]` and `[gc]` — plus `[app]`, and every row the drawer writes
-lands there. The settings the 0.4.0 machines add, plus the 64DD's key in `[n64]`:
+lands there. The settings the 0.5.0 machines add, plus the 64DD's key in `[n64]`:
 
 | Section | Keys |
 |---|---|
@@ -266,8 +272,12 @@ The **Setup** page's **Folders** rows show these paths.
   encrypted cartridges need `ds/key1.bin`.
 - Pokemon Mini: the bundled FreeBIOS boots cartridges; point `[pm] bios` at your own BIOS dump
   to use that instead.
-- No netplay ([#62](../../issues/62), [#63](../../issues/63)) and no cheats
-  ([#47](../../issues/47), [#99](../../issues/99)). The debugger (`F12`) answers on the Game
+- GameCube and Nintendo DS support is early: expect some games not to work or to show no
+  picture.
+- No netplay ([#62](../../issues/62), [#63](../../issues/63)). Cheats work on the Game Boy, Game
+  Boy Advance, NES and Super NES only. Run-ahead works on those four and the Nintendo 64.
+- RetroAchievements is offline only: no login, nothing downloaded or uploaded.
+- The debugger (`F12`) answers on the Game
   Boy, Game Boy Advance, NES, Super NES, Nintendo 64 and DS; Virtual Boy, Game & Watch,
   Pokemon Mini and GameCube do not offer it.
 
@@ -282,8 +292,8 @@ There is no update check in the app. To hear about new versions, watch the repos
 
 ## Building from source
 
-Install a recent stable Rust toolchain (the crates use edition 2024; 1.85 is the oldest that
-accepts it), then:
+Install the current stable Rust toolchain. On Debian or Ubuntu also install the build
+packages (`libasound2-dev`, `libwayland-dev`, `pkg-config`). Then:
 
     git clone https://github.com/bigolgeek/TendyEmu
     cd TendyEmu

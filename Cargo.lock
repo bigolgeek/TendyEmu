@@ -2629,15 +2629,15 @@ checksum = "c1bbb9f3c5c463a01705937a24fdabc5047929ac764b2d5b9cf681c1f5041ed5"
 
 [[package]]
 name = "tendy-arm"
-version = "0.3.0"
+version = "0.5.0"
 
 [[package]]
 name = "tendy-core"
-version = "0.3.0"
+version = "0.5.0"
 
 [[package]]
 name = "tendy-detect"
-version = "0.3.0"
+version = "0.5.0"
 dependencies = [
  "sevenz-rust2",
  "tendy-core",
@@ -2650,7 +2650,7 @@ dependencies = [
 
 [[package]]
 name = "tendy-gb"
-version = "0.3.0"
+version = "0.5.0"
 dependencies = [
  "tendy-core",
  "tendy-spc",
@@ -2658,7 +2658,7 @@ dependencies = [
 
 [[package]]
 name = "tendy-gba"
-version = "0.3.0"
+version = "0.5.0"
 dependencies = [
  "tendy-arm",
  "tendy-core",
@@ -2667,7 +2667,7 @@ dependencies = [
 
 [[package]]
 name = "tendy-gc"
-version = "0.3.0"
+version = "0.5.0"
 dependencies = [
  "backend-wgpu",
  "gecko",
@@ -2679,25 +2679,25 @@ dependencies = [
 
 [[package]]
 name = "tendy-gnw"
-version = "0.3.0"
+version = "0.5.0"
 dependencies = [
  "tendy-core",
 ]
 
 [[package]]
 name = "tendy-jit"
-version = "0.3.0"
+version = "0.5.0"
 
 [[package]]
 name = "tendy-n64"
-version = "0.3.0"
+version = "0.5.0"
 dependencies = [
  "tendy-core",
 ]
 
 [[package]]
 name = "tendy-nds"
-version = "0.3.0"
+version = "0.5.0"
 dependencies = [
  "chrono",
  "tendy-arm",
@@ -2706,7 +2706,7 @@ dependencies = [
 
 [[package]]
 name = "tendy-nes"
-version = "0.3.0"
+version = "0.5.0"
 dependencies = [
  "libm",
  "png 0.17.16",
@@ -2716,7 +2716,7 @@ dependencies = [
 
 [[package]]
 name = "tendy-pm"
-version = "0.3.0"
+version = "0.5.0"
 dependencies = [
  "tendy-core",
  "tendy-detect",
@@ -2724,7 +2724,7 @@ dependencies = [
 
 [[package]]
 name = "tendy-snes"
-version = "0.3.0"
+version = "0.5.0"
 dependencies = [
  "tendy-core",
  "tendy-spc",
@@ -2732,7 +2732,7 @@ dependencies = [
 
 [[package]]
 name = "tendy-spc"
-version = "0.3.0"
+version = "0.5.0"
 dependencies = [
  "tendy-gb",
  "tendy-snes",
@@ -2740,14 +2740,14 @@ dependencies = [
 
 [[package]]
 name = "tendy-vb"
-version = "0.3.0"
+version = "0.5.0"
 dependencies = [
  "tendy-core",
 ]
 
 [[package]]
 name = "tendyemu"
-version = "0.3.0"
+version = "0.5.0"
 dependencies = [
  "cpal",
  "macroquad",

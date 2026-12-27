@@ -1,1 +1,0 @@
-GameCube: the recompiler now keeps intermediate values in CPU registers instead of writing each one to the stack, and folds constants into instructions, so the code it generates is smaller and faster; guest registers are still loaded and stored for every instruction. (#259)
