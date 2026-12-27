@@ -1,1 +1,0 @@
-GameCube: the clean-room recompiler now lowers floating-point and GX four-lane vector code (single/double arithmetic, comparisons, square root, conversions and saturating integer conversion, fused multiply-add, paired-single lanes, shuffles, lane extraction and vector select), and the seeded differential fuzzer runs floating-point and paired-single bodies against the interpreter.

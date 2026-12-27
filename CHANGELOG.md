@@ -3,11 +3,60 @@
 TendyEmu's user-visible changes, newest first. `scripts/changelog.py` assembles
 each release from `changelog.d/`.
 
-## Unreleased
+## 0.5.0
+
+**Highlights:** six more systems (Nintendo 64, Nintendo DS, GameCube, Virtual Boy, Game & Watch and Pokemon Mini), add-on support (64DD, Sufami Turbo, Satellaview, e-Reader), a gamepad now works the menu, GameCube discs open straight from `.zip` and `.7z` archives, and many new options. GameCube and Nintendo DS support is early. There is no 0.4.0 release. Save states made with 0.3.0 for the NES, Super NES and Game Boy Advance do not load in this version.
 
 ### Added
 
-- Nintendo 64: cartridges (`.z64`, `.v64`, `.n64`, and `.rom`) now open in the app with Fast3D, F3DEX, F3DEX2, and S2DEX/S2DEX2 graphics, ABI1/ABI2 audio, EEPROM/SRAM/FlashRAM cartridge saves, Controller Pak and Rumble Pak support, and save states. Rewind is not offered yet for N64, and other later graphics microcodes (such as L3DEX and L3DEX2) are not yet supported (#170, #175).
+- Nintendo 64: cartridges (`.z64`, `.v64`, `.n64`) with Fast3D, F3DEX, F3DEX2, L3DEX, L3DEX2 and S2DEX graphics, sound, cartridge saves (EEPROM, SRAM, FlashRAM), Controller Pak, Rumble Pak, save states and rewind (#170, #175, #176).
+- 64DD: disks open on the Nintendo 64 once you supply the IPL ROM. Writes go to a copy in the saves folder; your disk image is not changed. Rewind is off while a disk is in the drive.
+- Nintendo DS (early; some games do not show a picture): cartridges (`.nds`, `.srl`) start without any BIOS files, with 2D and 3D graphics, sound, touch by mouse, a microphone key, a lid, four screen layouts, cartridge saves, save states and rewind. You can optionally use your own firmware and BIOS files. No wireless.
+- Nintendo DS: encrypted cartridges need your own key table in `ds/key1.bin`, and DSi mode needs your own DSi BIOS and NAND files. Both have only been tested with made-up data, not real files.
+- GameCube (early; expect some discs not to work): `.iso`, `.gcm` and `.rvz` discs, four controllers, rumble on Windows, memory cards with GCI export, disc swapping, save states, and an optional boot menu if you supply the IPL ROM. The window needs Vulkan, DirectX 12 or Metal. No rewind. Wii discs are not supported.
+- GameCube discs inside a `.zip` or `.7z` are unpacked once, with progress on screen (Esc cancels), and open at once after that. The Folders page shows the space they use and can clear them.
+- GameCube: x86-64 builds (both release downloads) recompile the main processor and the audio processor for speed. If the app closes or sound is wrong, set the **CPU** or **Audio CPU** row to the interpreter.
+- Virtual Boy (`.vb`, `.vboy`): anaglyph, side-by-side or single-eye view, sound, battery saves, save states and rewind.
+- Game & Watch (`.gnw`): sixteen models, with sound, save states and rewind.
+- Pokemon Mini (`.min`): a free BIOS is built in (you can use your own), with sound, shake button, saves, save states and rewind.
+- Super NES: Sufami Turbo mini cartridges (needs the base cartridge) and Satellaview (needs the BS-X BIOS; nothing is received over the air).
+- Game Boy Advance: the e-Reader cartridge runs and saves. Ordinary card dumps cannot be scanned yet (#204, #205).
+- A gamepad works the menu: Start + Back opens and closes it, the D-pad or left stick moves, A selects, B goes back. You can set up pad buttons on the Input page and turn pad input off.
+- Gamepads on Linux: new, and not yet tried with a real pad (#153).
+- Start screen: an **Open game...** button, recent games, and the playing keys.
+- The mouse works the menu; `/` filters a menu page as you type; a **Keyboard shortcuts** page lists every window key.
+- Debugger (`F12`) with registers, code, memory and breakpoints, for Game Boy, Game Boy Advance, NES, Super NES, Nintendo 64 and Nintendo DS.
+- Run-ahead (0 to 4 frames) to cut input delay, for Game Boy, Game Boy Advance, NES, Super NES and Nintendo 64.
+- Record your button presses from power-on and play them back (#51).
+- Achievements, offline only: there is no login and nothing is downloaded or uploaded; achievement files you put in the `achievements` folder are read. Includes a list (`D`) and hardcore mode (#52).
+- Cheats: Game Boy, Game Boy Advance, NES and Super NES code lists, switched on and off while you play.
+- A CRT screen filter for every system, and an old-TV colour bleed effect for the NES.
+- Picture and sound options: smooth motion (no tearing), skip pictures when too slow, sample rate, per-channel mute (Game Boy and Super NES), Game Boy palette and LCD filter.
+- Recording with `F9`, frame stepping while paused (backtick key), fullscreen with `Alt+Enter`, a frame-time readout, `--version` and more command-line options.
+- Game Boy: link cable between two windows on the same computer.
+- Game Boy Advance: you can use your own BIOS image.
+- Super NES: mouse, Super Scope and multitap; a per-game board override for wrongly labelled files; 512-wide and 239-line pictures.
+- NES: more cartridge boards, `.unf` files, NSF and NSFe music with all the expansion sound chips, PlayChoice-10 and Vs. System support, four players, Zapper, paddle, Power Pad and Family BASIC keyboard.
+- NES: region choice (PAL), picture cropping and palettes, a sound mixer with equalizer, replay history, high-resolution packs, FDS disk side swapping (`F10`), and debugging viewers and loggers.
+
+### Changed
+
+- TendyEmu is now licensed under the GNU General Public License, version 3 or later. Releases 0.1.0 to 0.3.0 stay under MIT OR Apache-2.0.
+- Save states: NES, Super NES and Game Boy Advance states from 0.3.0 and earlier are not loaded. The message says which version could read them. Game Boy states still load. In-game saves are separate files.
+- The menu is reorganised into This game, Video, Audio, Input, System and Setup pages, with plainer words and less-used rows under **Advanced**. Your old `config.toml` still loads.
+- Resetting a running game, and saving over a filled state slot, now ask for a second press.
+- `Esc` on a "file refused" screen goes back to the start screen instead of quitting.
+- The NES now has nine state slots, and every system keeps one backup of a state you save over.
+
+### Fixed
+
+- Closing the window now writes the game's battery save. Before, a save made since opening the game could be lost.
+- Dropping a file on the window now works on Windows.
+- Super NES: some Super FX games no longer stall on a blank screen or flicker to black while loading.
+- NES: a button pressed at just the wrong moment is no longer read a frame late; Namco 163 music is at the right volume.
+- Pausing, resetting or loading a state no longer plays leftover sound first.
+- Saving settings keeps your comments and unknown keys in `config.toml`.
+- Recent files with unusual characters in their path reopen; oversized or damaged save states are refused with a plain message.
 
 ## 0.3.0
 
