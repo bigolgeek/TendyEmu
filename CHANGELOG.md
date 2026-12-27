@@ -9,7 +9,7 @@ each release from `changelog.d/`.
 
 ### Added
 
-- Nintendo 64: cartridges (`.z64`, `.v64`, `.n64`) with Fast3D, F3DEX, F3DEX2, L3DEX, L3DEX2 and S2DEX graphics, sound, cartridge saves (EEPROM, SRAM, FlashRAM), Controller Pak, Rumble Pak, save states and rewind (#170, #175, #176).
+- Nintendo 64: cartridges (`.z64`, `.v64`, `.n64`, `.rom`) with Fast3D, F3DEX, F3DEX2, L3DEX, L3DEX2 and S2DEX graphics, sound, cartridge saves (EEPROM, SRAM, FlashRAM), Controller Pak, Rumble Pak, save states and rewind (#170, #175, #176).
 - 64DD: disks open on the Nintendo 64 once you supply the IPL ROM. Writes go to a copy in the saves folder; your disk image is not changed. Rewind is off while a disk is in the drive.
 - Nintendo DS (early; some games do not show a picture): cartridges (`.nds`, `.srl`) start without any BIOS files, with 2D and 3D graphics, sound, touch by mouse, a microphone key, a lid, four screen layouts, cartridge saves, save states and rewind. You can optionally use your own firmware and BIOS files. No wireless.
 - Nintendo DS: encrypted cartridges need your own key table in `ds/key1.bin`, and DSi mode needs your own DSi BIOS and NAND files. Both have only been tested with made-up data, not real files.
