@@ -446,12 +446,17 @@ fn a_pad_that_arrives_holding_something_starts_no_repeat_and_no_chord() {
     let mut app = scratch.running();
     gamepad::frame(&mut app, &[]);
     app.menu_mut().toggle();
+    // A tap leaves a repeat due half a second on; the pad is then gone past that.
+    hold(&mut app, 0);
+    tap(&mut app, DOWN);
+    hold(&mut app, 0);
+    gamepad::frame(&mut app, &[None]);
+    for _ in 0..8 {
+        app.tick(0.25);
+    }
     let first = label(&app);
     hold(&mut app, DOWN);
-    for _ in 0..3 {
-        app.tick(0.25);
-        hold(&mut app, DOWN);
-    }
+    hold(&mut app, DOWN);
     assert_eq!(label(&app), first, "no repeat");
     app.menu_mut().close();
 
