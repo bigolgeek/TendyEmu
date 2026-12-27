@@ -365,6 +365,31 @@ fn an_unpack_removes_day_old_half_files_and_nothing_else() {
     }
 }
 
+/// The age is the file's own: Windows leaves the folder listing's write time stale while the file
+/// is open.
+#[test]
+fn an_unpack_keeps_a_half_file_still_being_written() {
+    let scratch = Scratch::new("open");
+    let archive = scratch.file("tendy.zip", &zip_of("tendy.iso", &disc(SMALL)));
+    let discs = unpack::dir(&scratch.paths());
+    fs::create_dir_all(&discs).unwrap();
+    let part = discs.join("0a-1-2.333.part");
+    fs::write(&part, b"half").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&part)
+        .unwrap()
+        .set_modified(SystemTime::now() - Duration::from_secs(25 * 3600))
+        .unwrap();
+    let mut open = fs::File::options().append(true).open(&part).unwrap();
+    open.write_all(b"more").unwrap();
+
+    let mut app = App::new(scratch.paths());
+    unpack_and_play(&mut app, &archive);
+
+    assert!(part.is_file(), "a half file being written was deleted");
+}
+
 #[test]
 fn escape_cancels_the_unpack_and_removes_the_half_file() {
     let scratch = Scratch::new("cancel");

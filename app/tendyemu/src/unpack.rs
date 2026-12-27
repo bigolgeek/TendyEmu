@@ -51,13 +51,14 @@ pub fn plan(paths: &Paths, path: &Path) -> Option<Result<Plan, String>> {
 }
 
 /// A killed TendyEmu leaves its `.part` behind. One not written for a day is nobody's: a copy
-/// still running keeps its own fresh.
+/// still running keeps its own fresh. The age is asked of the file itself: Windows leaves the
+/// folder listing's write time stale while a file is open.
 fn sweep_parts(paths: &Paths) {
     let day = Duration::from_secs(24 * 60 * 60);
     files(paths)
         .filter(|entry| Path::new(&entry.file_name()).extension() == Some("part".as_ref()))
         .filter(|entry| {
-            let modified = entry.metadata().and_then(|meta| meta.modified());
+            let modified = fs::metadata(entry.path()).and_then(|meta| meta.modified());
             modified.is_ok_and(|at| at.elapsed().is_ok_and(|age| age > day))
         })
         .for_each(|entry| {

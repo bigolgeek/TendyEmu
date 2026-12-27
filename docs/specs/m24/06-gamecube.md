@@ -114,7 +114,8 @@ Validation, all before a core is built:
   renamed only when the length and the archive's checksum are right. Any error or cancel removes it.
   A `.7z` is decoded on one thread: more would hold the disc in memory and slow the cancel.
   The `.part` name carries the process id, so two windows never write to one file. One left by a
-  killed or crashed run is removed by a later unpack, once it has not been written for a day.
+  killed or crashed run is removed by a later unpack, once it has not been written for a day (by
+  the file's own time: Windows' folder listing is stale while a file is open).
   The window shows `Unpacking <archive>... NN%`; Esc cancels. At 100% the disc is being flushed to
   the drive, which cannot be cut short: Esc leaves the screen at once, the whole disc is still kept,
   and the next open waits for the flush to end. A second open replaces the running
