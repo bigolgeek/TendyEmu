@@ -665,6 +665,40 @@ fn after_a_slow_try_a_second_tap_makes_the_chord() {
     }
 }
 
+/// R2: the chord is judged pad by pad, so another pad's buttons neither make it nor block it.
+#[test]
+fn a_button_held_on_a_second_pad_does_not_block_the_chord() {
+    let scratch = Scratch::new("chord-pads");
+    let mut app = scratch.running();
+    let both = |app: &mut App, one, two| {
+        gamepad::frame(app, &[Some(pad(one)), Some(pad(two))]);
+    };
+    press(&mut app, START | BACK);
+    both(&mut app, 0, 0);
+    both(&mut app, 0, A);
+    both(&mut app, START | BACK, A);
+    assert!(!app.menu().is_open(), "pad two holds A");
+
+    both(&mut app, 0, 0);
+    both(&mut app, START | BACK, 0);
+    assert!(app.menu().is_open());
+    both(&mut app, START, 0);
+    both(&mut app, 0, 0);
+    app.tick(0.25);
+    app.tick(0.25);
+    both(&mut app, 0, BACK);
+    both(&mut app, START, BACK);
+    assert!(app.menu().is_open(), "one half on each pad is no chord");
+
+    // Each pad has its own clock: pad one's late half does not spoil pad two's chord.
+    both(&mut app, 0, 0);
+    both(&mut app, START, 0);
+    app.tick(0.25);
+    app.tick(0.25);
+    both(&mut app, START, START | BACK);
+    assert!(!app.menu().is_open(), "pad two, both at once");
+}
+
 #[test]
 fn pad_input_does_not_reach_the_game_from_the_menu() {
     let scratch = Scratch::new("blocked");
