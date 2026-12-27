@@ -124,10 +124,14 @@ impl Job {
         }
     }
 
-    /// A worker that has copied the whole disc and sits in its flush until `release` is dropped.
-    /// It sets `over` as it ends.
+    /// A worker with `done` of its 1 byte copied (1: only the flush is left), held until
+    /// `release` is dropped. It sets `over` as it ends.
     #[cfg(test)]
-    pub(crate) fn flushing(release: std::sync::mpsc::Receiver<()>, over: Arc<AtomicBool>) -> Job {
+    pub(crate) fn held(
+        done: u64,
+        release: std::sync::mpsc::Receiver<()>,
+        over: Arc<AtomicBool>,
+    ) -> Job {
         let worker = std::thread::spawn(move || {
             let _ = release.recv_timeout(Duration::from_secs(5));
             over.store(true, Ordering::Relaxed);
@@ -138,7 +142,7 @@ impl Job {
             name: String::new(),
             cached: PathBuf::new(),
             size: 1,
-            done: Arc::new(AtomicU64::new(1)),
+            done: Arc::new(AtomicU64::new(done)),
             cancel: Arc::default(),
             worker: Some(worker),
         }

@@ -3212,6 +3212,9 @@ fn debug_mask(system: SystemKind) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc::Sender;
 
     fn scratch(name: &str) -> Paths {
         Paths::new(std::env::temp_dir().join(format!("tendyemu-app-{name}-{}", std::process::id())))
@@ -3271,21 +3274,13 @@ mod tests {
     /// the same archive would write the same `.part`.
     #[test]
     fn esc_does_not_wait_for_the_flush_and_the_next_open_does() {
-        use std::sync::atomic::{AtomicBool, Ordering};
-
-        let mut app = App::new(scratch("flush"));
-        let (release, held) = std::sync::mpsc::channel::<()>();
-        let over = std::sync::Arc::new(AtomicBool::new(false));
-        app.unpack = Some(unpack::Job::flushing(held, over.clone()));
+        let (mut app, release, over) = app_unpacking("flush", 1);
 
         app.cancel_unpack();
         assert!(!over.load(Ordering::Relaxed), "Esc waited for the flush");
         assert_eq!(app.unpack_line(), None);
 
-        let later = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(200));
-            drop(release);
-        });
+        let later = drop_later(release);
         let missing = app.paths.root().join("missing.zip");
         assert!(app.open(&missing).is_err());
         assert!(
@@ -3293,6 +3288,33 @@ mod tests {
             "the next open did not wait for the flush"
         );
         later.join().unwrap();
+    }
+
+    /// A copy still under way is waited for: its half file is gone when Esc returns.
+    #[test]
+    fn esc_waits_for_a_copy_still_under_way() {
+        let (mut app, release, over) = app_unpacking("copying", 0);
+        let later = drop_later(release);
+
+        app.cancel_unpack();
+        assert!(over.load(Ordering::Relaxed), "Esc left the copy running");
+        later.join().unwrap();
+    }
+
+    /// An app on the unpack screen whose worker ends once the sender is dropped.
+    fn app_unpacking(name: &str, done: u64) -> (App, Sender<()>, Arc<AtomicBool>) {
+        let mut app = App::new(scratch(name));
+        let (release, held) = std::sync::mpsc::channel();
+        let over = Arc::new(AtomicBool::new(false));
+        app.unpack = Some(unpack::Job::held(done, held, over.clone()));
+        (app, release, over)
+    }
+
+    fn drop_later(release: Sender<()>) -> std::thread::JoinHandle<()> {
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            drop(release);
+        })
     }
 
     #[test]
