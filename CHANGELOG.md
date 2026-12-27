@@ -20,9 +20,9 @@ each release from `changelog.d/`.
 - Game & Watch (`.gnw`): sixteen models, with sound, save states and rewind.
 - Pokemon Mini (`.min`): a free BIOS is built in (you can use your own), with sound, shake button, saves, save states and rewind.
 - Super NES: Sufami Turbo mini cartridges (needs the base cartridge) and Satellaview (needs the BS-X BIOS; nothing is received over the air).
-- Game Boy Advance: the e-Reader cartridge runs and saves. Ordinary card dumps cannot be scanned yet (#204, #205).
+- Game Boy Advance: the e-Reader cartridge runs and saves. Ordinary card dumps cannot be scanned yet.
 - A gamepad works the menu: Start + Back opens and closes it, the D-pad or left stick moves, A selects, B goes back. You can set up pad buttons on the Input page and turn pad input off.
-- Gamepads on Linux: new, and not yet tried with a real pad (#153).
+- Gamepads on Linux: new, and not yet tried with a real pad.
 - Start screen: an **Open game...** button, recent games, and the playing keys.
 - The mouse works the menu; `/` filters a menu page as you type; a **Keyboard shortcuts** page lists every window key.
 - Debugger (`F12`) with registers, code, memory and breakpoints, for Game Boy, Game Boy Advance, NES, Super NES, Nintendo 64 and Nintendo DS.
@@ -36,7 +36,7 @@ each release from `changelog.d/`.
 - Game Boy: link cable between two windows on the same computer.
 - Game Boy Advance: you can use your own BIOS image.
 - Super NES: mouse, Super Scope and multitap; a per-game board override for wrongly labelled files; 512-wide and 239-line pictures.
-- NES: more cartridge boards, `.unf` files, NSF and NSFe music with all the expansion sound chips, PlayChoice-10 and Vs. System support, four players, Zapper, paddle, Power Pad and Family BASIC keyboard.
+- NES: more cartridge boards, `.unf` files, NSF music with all the expansion sound chips, PlayChoice-10 and Vs. System support, four players, Zapper, paddle, Power Pad and Family BASIC keyboard.
 - NES: region choice (PAL), picture cropping and palettes, a sound mixer with equalizer, replay history, high-resolution packs, FDS disk side swapping (`F10`), and debugging viewers and loggers.
 
 ### Changed

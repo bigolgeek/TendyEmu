@@ -70,7 +70,7 @@ scrollbar shows how much is left below.
 | Game Boy Advance | `.gba`, `.agb` |
 | NES | `.nes`, `.unf`, `.unif`; `.fds` and `.qd` with an FDS BIOS; `.nsf` for music |
 | Super NES | `.sfc`, `.smc`, `.swc`, `.fig` |
-| Nintendo 64 | `.z64`, `.v64`, `.n64` |
+| Nintendo 64 | `.z64`, `.v64`, `.n64`, `.rom` (recognised by the file's header) |
 | Virtual Boy | `.vb`, `.vboy` |
 | Game & Watch | `.gnw` |
 | Pokemon Mini | `.min` |
@@ -96,7 +96,7 @@ Add-ons ride on the console they plug into:
   section.
 - **e-Reader** cards open as Game Boy Advance cartridges; with one running, **Insert card
   scan...** on the **Main menu** feeds it a card picture. It only takes an already-decoded picture:
-  ordinary `.raw`/`.bin` card dumps cannot be scanned yet ([#205](../../issues/205)).
+  ordinary `.raw`/`.bin` card dumps cannot be scanned yet.
 - **64DD** disks open on the Nintendo 64 once the IPL ROM is set as the **Console start-up file** row
   under **System** (**Main menu > Insert disk...** puts a disk in the drive).
 
