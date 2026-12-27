@@ -184,6 +184,29 @@ fn an_unfocused_window_ignores_the_pad_at_the_menu_and_the_start_screen() {
     }
     hold(&mut app, DOWN);
     assert_eq!(label(&app), first, "no repeat from a press made elsewhere");
+
+    // Nor from one made here and still held as the focus goes and comes back.
+    tap(&mut app, DOWN);
+    let second = label(&app);
+    gamepad::set_focused(&mut app, false);
+    hold(&mut app, DOWN);
+    gamepad::set_focused(&mut app, true);
+    for _ in 0..3 {
+        app.tick(0.25);
+    }
+    hold(&mut app, DOWN);
+    assert_eq!(label(&app), second, "no repeat across a focus loss");
+
+    // A Start held through a focus loss is not half a chord afterwards.
+    press(&mut app, START);
+    gamepad::set_focused(&mut app, false);
+    hold(&mut app, START);
+    gamepad::set_focused(&mut app, true);
+    hold(&mut app, START | BACK);
+    assert!(
+        app.menu().is_open(),
+        "Back after it does not close the menu"
+    );
 }
 
 #[test]
@@ -815,6 +838,21 @@ fn a_pad_that_takes_over_brings_nothing_held_into_the_game() {
         Buttons::A.with(Buttons::DOWN),
         "pressed anew"
     );
+}
+
+/// R4: with one player, the spare takes over when pad one is lost, in the game and at the menu.
+#[test]
+fn the_spare_pad_takes_over_from_pad_one_in_a_one_player_game() {
+    let scratch = Scratch::new("spare");
+    let mut app = scratch.running();
+    gamepad::frame(&mut app, &[Some(pad(0)), Some(pad(0))]);
+    let second = |app: &mut App, buttons| gamepad::frame(app, &[None, Some(pad(buttons))]);
+    second(&mut app, 0);
+    second(&mut app, A);
+    assert!(app.live_pad().contains(Buttons::A), "the game");
+    second(&mut app, 0);
+    second(&mut app, START | BACK);
+    assert!(app.menu().is_open(), "and the menu");
 }
 
 #[test]

@@ -716,16 +716,26 @@ static RUMBLING: Mutex<[bool; 4]> = Mutex::new([false; 4]);
 /// Drives the pads' motors from the machine's request. `running` false — a paused game, or the
 /// drawer open — stops them, so no pad buzzes at a still picture. `one` is player one's slot.
 fn drive_rumble(app: &App, running: bool, one: usize) {
-    let mut requests = match app.machine() {
+    let requests = match app.machine() {
         Some(machine) if running => rumble_requests(machine),
         _ => [false; 4],
     };
-    requests.swap(0, one);
     let mut last = RUMBLING.lock().unwrap_or_else(|poison| poison.into_inner());
+    route_rumble(requests, one, &mut last, set_rumble);
+}
+
+/// Sends the game's first motor to player one's pad, and `write` only what changed.
+fn route_rumble(
+    mut requests: [bool; 4],
+    one: usize,
+    last: &mut [bool; 4],
+    mut write: impl FnMut(u8, bool),
+) {
+    requests.swap(0, one);
     for (slot, on) in requests.into_iter().enumerate() {
         if last[slot] != on {
             last[slot] = on;
-            set_rumble(slot as u8, on);
+            write(slot as u8, on);
         }
     }
 }
@@ -1569,6 +1579,16 @@ mod tests {
         // No game: a screen that is not the game's.
         frame(&mut app, &held);
         assert_eq!(game_pads(&app.pad, &held)[1], Some(state(&[])));
+    }
+
+    #[test]
+    fn rumble_follows_the_pad_that_plays_as_player_one() {
+        let mut last = [false; 4];
+        let mut sent = Vec::new();
+        let mut write = |slot, on| sent.push((slot, on));
+        route_rumble([true, false, false, false], 2, &mut last, &mut write);
+        route_rumble([false; 4], 2, &mut last, &mut write);
+        assert_eq!(sent, [(2, true), (2, false)]);
     }
 
     #[test]
