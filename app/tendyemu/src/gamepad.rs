@@ -440,6 +440,8 @@ pub(crate) struct PadMemory {
     hold_trigger: [[bool; 2]; 4],
     /// The window does not have the focus.
     unfocused: bool,
+    /// The slot that played as player one on the last frame.
+    one: usize,
 }
 
 /// Told by the window loop: a window that has lost the focus takes nothing from the pad, at the
@@ -1012,11 +1014,13 @@ fn drawer_input(app: &mut App, pads: &[Option<GamepadState>]) {
     }
     // The stick and the triggers are held back the same way, until each has been back at rest.
     let still_outside = was_outside || outside(app);
+    // A pad taking over as player one was not picked up for this: it counts as just appeared.
+    let took_over = std::mem::replace(&mut app.pad.one, one) != one;
     for (slot, pad) in polled.iter().enumerate() {
         let held = pad.unwrap_or_default();
         let off = reach(&held) >= DEADZONE;
         let pulled = [held.left_trigger, held.right_trigger].map(|at| at > TRIGGER_RELEASE);
-        if last[slot].is_none() || still_outside {
+        if last[slot].is_none() || still_outside || (took_over && slot == one) {
             app.pad.swallow[slot] = held.buttons;
             app.pad.hold_stick[slot] = off;
             app.pad.hold_trigger[slot] = pulled;
