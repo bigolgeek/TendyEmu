@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use tendy_core::{Buttons, SystemKind};
+use tendy_core::{Buttons, Capability, SystemKind};
 use tendyemu::app::App;
 use tendyemu::draw;
 use tendyemu::gamepad::{self, GamepadState, PadAct};
@@ -697,6 +697,71 @@ fn a_button_held_on_a_second_pad_does_not_block_the_chord() {
     app.tick(0.25);
     both(&mut app, START, START | BACK);
     assert!(!app.menu().is_open(), "pad two, both at once");
+}
+
+/// R4: the only pad there is plays as player one, whichever slot it has.
+#[test]
+fn a_lone_pad_in_another_slot_is_player_one() {
+    let scratch = Scratch::new("lone");
+    let mut app = scratch.running();
+    let second = |app: &mut App, buttons| gamepad::frame(app, &[None, Some(pad(buttons))]);
+    second(&mut app, 0);
+    second(&mut app, A);
+    assert!(app.live_pad().contains(Buttons::A), "the game");
+    second(&mut app, 0);
+    second(&mut app, START | BACK);
+    assert!(app.menu().is_open(), "and the menu");
+    app.menu_mut().close();
+
+    // Two pads and none in the first slot: neither is picked.
+    let two = |app: &mut App, buttons| {
+        gamepad::frame(app, &[None, Some(pad(buttons)), Some(pad(0))]);
+    };
+    two(&mut app, 0);
+    two(&mut app, A);
+    assert!(!app.live_pad().contains(Buttons::A));
+    two(&mut app, 0);
+    two(&mut app, START | BACK);
+    assert!(!app.menu().is_open());
+}
+
+/// With four players a pad's number matters: once there has been a player one, a dropout must not
+/// hand that character to player two.
+#[test]
+fn a_four_player_game_keeps_the_numbers_after_player_ones_pad_is_lost() {
+    let scratch = Scratch::new("lone-four");
+    tendyemu::config::write_value(&scratch.paths(), "nes", "four_score", "true").expect("writable");
+    // A built NES cartridge: one bank that only jumps to itself.
+    let mut rom = b"NES\x1a\x01\x01".to_vec();
+    rom.resize(16 + 0x4000 + 0x2000, 0);
+    rom[16..19].copy_from_slice(&[0x4C, 0x00, 0xC0]);
+    rom[16 + 0x3FFC..16 + 0x3FFE].copy_from_slice(&[0x00, 0xC0]);
+    let cart = scratch.root.join("pad.nes");
+    fs::write(&cart, rom).expect("the scratch ROM is writable");
+    let running = || {
+        let mut app = App::new(scratch.paths());
+        app.open(&cart).expect("the built cartridge opens");
+        assert!(app.capabilities().has(Capability::FourPlayers));
+        app
+    };
+    let second = |app: &mut App, buttons| gamepad::frame(app, &[None, Some(pad(buttons))]);
+
+    let mut app = running();
+    second(&mut app, 0);
+    second(&mut app, A);
+    assert!(
+        app.live_pad().contains(Buttons::A),
+        "the only pad from the start"
+    );
+
+    let mut app = running();
+    gamepad::frame(&mut app, &[Some(pad(0)), Some(pad(0))]);
+    second(&mut app, 0);
+    second(&mut app, A);
+    assert!(!app.live_pad().contains(Buttons::A), "still player two");
+    second(&mut app, 0);
+    second(&mut app, START | BACK);
+    assert!(!app.menu().is_open(), "and not player one's menu");
 }
 
 #[test]
