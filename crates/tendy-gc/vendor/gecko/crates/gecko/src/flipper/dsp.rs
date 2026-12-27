@@ -548,7 +548,8 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
                 target_arch = "wasm32"
             )
         ))]
-        // TendyEmu spike edit: the DSP recompiler is opt-in (`dsp_recompiler`).
+        // TendyEmu spike edit: the DSP recompiler is TendyEmu's default; with `dsp_recompiler`
+        // off the interpreter runs, which is the way out.
         if self.execution_mode == ExecutionMode::Jit && self.dsp_recompiler {
             self.execute_dsp_batch_jit();
             return;
@@ -568,7 +569,8 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
                 target_arch = "wasm32"
             )
         ))]
-        // TendyEmu spike edit: the DSP recompiler is opt-in (`dsp_recompiler`).
+        // TendyEmu spike edit: the DSP recompiler is TendyEmu's default; with `dsp_recompiler`
+        // off the interpreter runs, which is the way out.
         if self.execution_mode == ExecutionMode::Jit && self.dsp_recompiler {
             self.drain_dsp_synchronous_jit(max_steps);
             return;

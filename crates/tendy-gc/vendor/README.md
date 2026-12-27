@@ -257,10 +257,11 @@ Each change carries a `TendyEmu spike edit:` comment at the site.
 32. `crates/gecko/src/flipper/dsp.rs` (`process_dsp_dma`) — a transfer that runs past the end of
     DSP instruction or data memory is skipped; it panicked. Real hardware may wrap instead.
     Marked at the site.
-33. `crates/gecko/src/system.rs` (`System::dsp_recompiler`, default off) and
+33. `crates/gecko/src/system.rs` (`System::dsp_recompiler`) and
     `crates/gecko/src/flipper/dsp.rs` (`execute_dsp_batch`, `drain_dsp_synchronous`) — the DSP
     recompiler runs only when the flag is set and the execution mode is the recompiler; otherwise
-    the DSP interpreter runs. No real disc has run the DSP recompiler yet. Marked at the sites.
+    the DSP interpreter runs. The core starts with the flag off; TendyEmu sets it by default, and
+    `[gc] dsp = "interpreter"` is the way out. Marked at the sites.
 34. `crates/gecko/src/flipper/dsp/jit/frontend.rs`, `.../dsp/jit.rs`, `.../dsp/core/stack.rs` —
     a loop end pushed on `$st2` by LRI, LR, LRR* or MRR loops back in the recompiler, as it does
     in the interpreter. The table of loop ends is indexed by the value on the stack; an
@@ -268,6 +269,11 @@ Each change carries a `TendyEmu spike edit:` comment at the site.
     any stack value it did not know and then drops the compiled blocks. Marked at the sites.
 35. `crates/gecko/src/flipper/dsp.rs`, `.../dsp/interpreter.rs` — the warnings for an unknown
     DSP word and for a DMA past the end of DSP memory are each logged once. Marked at the sites.
+36. `crates/gecko/src/system.rs`, `.../flipper/dsp.rs` — comments only: they called the DSP
+    recompiler opt-in, and TendyEmu now runs it by default. Known difference from the interpreter,
+    not fixed: with the CPU's interrupt and one of the DSP's own exceptions both waiting, the
+    recompiler takes the second before the first handler's first instruction
+    (`two_interrupts_at_once_match_the_interpreter`, ignored, in `src/machine/dsp_jit_tests.rs`).
 
 ## Licence obligations
 

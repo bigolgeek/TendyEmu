@@ -248,8 +248,8 @@ The **Setup** page's **Folders** rows show these paths.
   speed. A recompiler bug can close the whole app: set `cpu = "interpreter"` to get past one. The
   choice applies to every disc, from the next time one is opened.
 - GameCube audio processor (the DSP): recompiled by default wherever the CPU is. A bug in the
-  audio recompiler can close the whole app or make sound wrong, and no real disc has run it yet:
-  set `[gc] dsp = "interpreter"`, or the **Audio CPU** row next to **CPU**, to get past one.
+  audio recompiler can close the whole app or make sound wrong: set `[gc] dsp = "interpreter"`,
+  or the **Audio CPU** row next to **CPU**, to get past one.
   `cpu = "interpreter"`, or a build without the recompiler, keeps audio interpreted too.
 - 64DD: writes go to a copy of the disk in the saves folder (your image is never touched), and
   rewind is not offered while a disk is in the drive.
