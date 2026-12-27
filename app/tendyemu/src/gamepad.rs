@@ -433,6 +433,8 @@ pub(crate) struct PadMemory {
     swallow: [u16; 4],
     /// The stick was off centre then: the game sees it only after it has been back.
     hold_stick: [bool; 4],
+    /// The same for the two triggers, left then right.
+    hold_trigger: [[bool; 2]; 4],
     /// The window does not have the focus.
     unfocused: bool,
 }
@@ -873,6 +875,12 @@ fn game_pads(memory: &PadMemory, pads: &[Option<GamepadState>]) -> [Option<Gamep
             if memory.hold_stick[slot] {
                 (pad.left_x, pad.left_y) = (0.0, 0.0);
             }
+            if memory.hold_trigger[slot][0] {
+                pad.left_trigger = 0;
+            }
+            if memory.hold_trigger[slot][1] {
+                pad.right_trigger = 0;
+            }
             pad
         });
     }
@@ -977,17 +985,21 @@ fn drawer_input(app: &mut App, pads: &[Option<GamepadState>]) {
             None => drive_menu(app, &now, &before, chord),
         }
     }
-    // The stick is held back the same way, until it has been back at the centre.
+    // The stick and the triggers are held back the same way, until each has been back at rest.
     let still_outside = was_outside || outside(app);
     for (slot, pad) in polled.iter().enumerate() {
         let held = pad.unwrap_or_default();
         let off = reach(&held) >= DEADZONE;
+        let pulled = [held.left_trigger, held.right_trigger].map(|at| at > TRIGGER_RELEASE);
         if last[slot].is_none() || still_outside {
             app.pad.swallow[slot] = held.buttons;
             app.pad.hold_stick[slot] = off;
+            app.pad.hold_trigger[slot] = pulled;
         } else {
             app.pad.swallow[slot] &= held.buttons;
             app.pad.hold_stick[slot] &= off;
+            app.pad.hold_trigger[slot][0] &= pulled[0];
+            app.pad.hold_trigger[slot][1] &= pulled[1];
         }
     }
 }
