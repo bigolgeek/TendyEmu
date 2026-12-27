@@ -2816,19 +2816,29 @@ mod window_os {
         fn munmap(addr: *mut c_void, len: usize) -> i32;
     }
 
+    /// `VirtualAlloc` returns 64 KiB-aligned reservations, `mmap` only page-aligned ones.
+    const ALIGN: usize = 0x10000;
+
     pub fn reserve(len: usize, commit: usize) -> Option<*mut u8> {
         unsafe {
-            let base = mmap(
+            let raw = mmap(
                 core::ptr::null_mut(),
-                len,
+                len + ALIGN,
                 PROT_NONE,
                 MAP_PRIVATE | MAP_ANON,
                 -1,
                 0,
             );
-            if base.is_null() || base as isize == -1 {
+            if raw.is_null() || raw as isize == -1 {
                 return None;
             }
+            // Trim the spare 64 KiB from both ends of the aligned window.
+            let head = (raw as usize).wrapping_neg() & (ALIGN - 1);
+            let base = raw.byte_add(head);
+            if head != 0 {
+                munmap(raw, head);
+            }
+            munmap(base.byte_add(len), ALIGN - head);
             if mprotect(base, commit, PROT_READ | PROT_WRITE) != 0 {
                 munmap(base, len);
                 return None;
@@ -4540,7 +4550,9 @@ fn emit_six_slots(b: &mut FunctionBuilder, s: &Slots, bumps: u32) {
 
 #[test]
 fn a_rarely_used_unpinned_slot_does_not_cost_a_prologue_save() {
-    let saves_r13 = |emit: EmitFn, pin_all: bool| {
+    // r14, not r13: System V has six caller-saved pool registers, the cached slots fill
+    // them all, and a plain temporary then takes r13 whatever the slots cost.
+    let saves_r14 = |emit: EmitFn, pin_all: bool| {
         let frontend = make_frontend(&[(0x100, emit, true)]);
         let mut config = pinning(&frontend);
         if !pin_all {
@@ -4549,12 +4561,12 @@ fn a_rarely_used_unpinned_slot_does_not_cost_a_prologue_save() {
         }
         let mut h = Harness::from_frontend(frontend, config, None);
         let code = h.jit.listing(&h.mem, 0x100).expect("listing").code;
-        // `mov [rbp + disp8], r13`: the prologue's save.
-        code.windows(3).any(|w| w == [0x4C, 0x89, 0x6D])
+        // `mov [rbp + disp8], r14`: the prologue's save.
+        code.windows(3).any(|w| w == [0x4C, 0x89, 0x75])
     };
-    assert!(!saves_r13(emit_cold_slots, false), "2 accesses a slot");
-    assert!(saves_r13(emit_hot_slots, false), "6 accesses a slot");
-    assert!(saves_r13(emit_cold_slots, true), "pinned");
+    assert!(!saves_r14(emit_cold_slots, false), "2 accesses a slot");
+    assert!(saves_r14(emit_hot_slots, false), "6 accesses a slot");
+    assert!(saves_r14(emit_cold_slots, true), "pinned");
 }
 
 /// A callee that writes a slot it does not read.

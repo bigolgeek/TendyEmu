@@ -39,11 +39,13 @@ jobs:
       # macroquad/miniquad and cpal link at build time only through pkg-config: ALSA
       # (alsa-sys probes "alsa") and the wayland client that rfd's default backend uses
       # (wayland-sys probes "wayland-client"). miniquad loads X11 and GL at run time.
+      # The runner has no GPU, and the GameCube tests draw on a real wgpu device:
+      # mesa-vulkan-drivers provides lavapipe, Mesa's Vulkan driver that runs on the CPU.
       - name: System packages (Linux)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libasound2-dev libwayland-dev pkg-config
+          sudo apt-get install -y --no-install-recommends libasound2-dev libwayland-dev pkg-config mesa-vulkan-drivers
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
