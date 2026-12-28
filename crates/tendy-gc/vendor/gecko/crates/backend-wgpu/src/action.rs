@@ -1,4 +1,4 @@
-use crate::pipeline::{FullPipelineKey, PipelineKey, UberPipelineKey};
+use crate::pipeline::{FullPipelineKey, PipelineKey};
 use crate::shader_specialization::{self, ShaderKey, ShaderSpecializationKey};
 use crate::{
     BindGroupCacheKey, CachedTexture, DRAW_UNIFORMS_SIZE, DrawUniforms, FRAME_UNIFORMS_SIZE,
@@ -136,36 +136,33 @@ impl GxRenderer {
         }
     }
 
+    // TendyEmu spike edit: #282 build the specialised pipeline directly. The general ("uber")
+    // shader is not a cheap fallback: it has no constants for the driver to fold, so DirectX 12
+    // spent 0.3-34.8 s compiling it against 0.02-0.41 s for this one (measured; see vendor README
+    // item 39). Building it first was the freeze.
     fn ensure_pipeline(&mut self, device: &wgpu::Device, key: FullPipelineKey) {
         if self.pipeline_cache.contains_key(&key) {
             return;
         }
 
-        let uber_key = UberPipelineKey::from(key);
-
-        if !self.uber_pipeline_cache.contains_key(&uber_key) {
-            #[cfg(feature = "gx-stats")]
-            let pipeline_started = std::time::Instant::now();
-            let module = &self.shader_cache[&key.shader];
-            let pipeline = crate::pipeline::create_uber_pipeline(
-                device,
-                &self.pipeline_layout,
-                self.surface_format,
-                module,
-                &uber_key,
+        #[cfg(feature = "gx-stats")]
+        let pipeline_started = std::time::Instant::now();
+        let pipeline = crate::pipeline::create_specialized_pipeline(
+            device,
+            &self.pipeline_layout,
+            self.surface_format,
+            &self.shader_cache[&key.shader],
+            &key,
+        );
+        self.pipeline_cache.insert(key, pipeline);
+        #[cfg(feature = "gx-stats")]
+        {
+            self.stats.pipelines_created.fetch_add(1, Ordering::Relaxed);
+            self.stats.pipeline_create_cpu_ns.fetch_add(
+                pipeline_started.elapsed().as_nanos() as u64,
+                Ordering::Relaxed,
             );
-            self.uber_pipeline_cache.insert(uber_key, pipeline);
-            #[cfg(feature = "gx-stats")]
-            {
-                self.stats.pipelines_created.fetch_add(1, Ordering::Relaxed);
-                self.stats.pipeline_create_cpu_ns.fetch_add(
-                    pipeline_started.elapsed().as_nanos() as u64,
-                    Ordering::Relaxed,
-                );
-            }
         }
-
-        self.request_specialized_pipeline(key);
     }
 
     /// Build a bind-group cache key from the current tracked textures.
@@ -903,7 +900,6 @@ impl GxRenderer {
     }
 
     fn flush_draws_keep_vertices(&mut self, device: &wgpu::Device) -> bool {
-        self.poll_compiled_pipelines();
         if self.scratch_draws.is_empty() {
             return false;
         }

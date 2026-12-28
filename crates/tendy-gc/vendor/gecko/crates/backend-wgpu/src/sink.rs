@@ -164,7 +164,7 @@ impl RenderWorker {
         }
 
         let _ = self.gx.submit_pending(&self.queue);
-        self.gx.poll_compiled_pipelines();
+        // TendyEmu spike edit: #282 nothing to poll; pipelines are built on first use.
         #[cfg(feature = "renderdoc-capture")]
         if let Ok(mut rd) = self.renderdoc.lock() {
             rd.end_emulated_frame();
