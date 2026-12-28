@@ -221,13 +221,11 @@ pub fn on_frame(_app: &mut App) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tendy_core::scratch::TempDir;
 
-    /// A scratch folder under the system temp dir, removed at the end.
-    fn scratch(name: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("tendyemu-screenshot-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        dir
+    /// A guarded scratch folder, removed when the test ends.
+    fn scratch(name: &str) -> TempDir {
+        TempDir::new(&format!("tendyemu-screenshot-{name}"))
     }
 
     #[test]
@@ -292,7 +290,6 @@ mod tests {
             u32::from_be_bytes([written[20], written[21], written[22], written[23]]),
             239
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -317,6 +314,5 @@ mod tests {
             u32::from_be_bytes([written[20], written[21], written[22], written[23]]),
             4
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

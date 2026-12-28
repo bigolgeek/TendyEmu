@@ -797,6 +797,7 @@ pub fn rgb_emphasis_table(dac: &DacPalette) -> PalTable {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tendy_core::scratch::TempDir;
 
     #[test]
     fn emphasis_red_bit_attenuates_green_and_blue() {
@@ -1023,8 +1024,7 @@ mod tests {
 
     #[test]
     fn load_pal_file_reads_a_192_byte_file() {
-        let dir = std::env::temp_dir().join("nes_pal_64");
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TempDir::new("nes_pal_64");
         let file = dir.join("custom.pal");
         let bytes: Vec<u8> = (0..PAL_BYTES_64).map(|i| (i % 256) as u8).collect();
         std::fs::write(&file, bytes.as_slice()).unwrap();
@@ -1035,8 +1035,7 @@ mod tests {
 
     #[test]
     fn load_pal_file_rejects_a_wrong_size_file() {
-        let dir = std::env::temp_dir().join("nes_pal_bad_size");
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TempDir::new("nes_pal_bad_size");
         let file = dir.join("bad.pal");
         std::fs::write(&file, vec![0u8; 100]).unwrap();
         match load_pal_file(&file) {
@@ -1050,8 +1049,7 @@ mod tests {
 
     #[test]
     fn load_pal_table_expands_a_192_byte_file() {
-        let dir = std::env::temp_dir().join("nes_pal_table_64");
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TempDir::new("nes_pal_table_64");
         let file = dir.join("custom.pal");
         let bytes: Vec<u8> = (0..PAL_BYTES_64).map(|i| (i % 256) as u8).collect();
         std::fs::write(&file, bytes.as_slice()).unwrap();
@@ -1065,8 +1063,7 @@ mod tests {
 
     #[test]
     fn load_pal_table_keeps_a_1536_byte_file_verbatim() {
-        let dir = std::env::temp_dir().join("nes_pal_table_512");
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TempDir::new("nes_pal_table_512");
         let file = dir.join("emphasis.pal");
         let bytes: Vec<u8> = (0..PAL_BYTES_512).map(|i| (i % 256) as u8).collect();
         std::fs::write(&file, bytes.as_slice()).unwrap();
@@ -1081,8 +1078,7 @@ mod tests {
     /// the chain must keep them word for word.
     #[test]
     fn pal_loader_messages_are_unchanged() {
-        let dir = std::env::temp_dir().join("nes_pal_wording");
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TempDir::new("nes_pal_wording");
         let short = dir.join("short.pal");
         std::fs::write(&short, vec![0u8; 191]).unwrap();
         assert_eq!(

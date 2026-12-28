@@ -235,9 +235,7 @@ mod tests {
 
     #[test]
     fn the_file_receives_every_line_the_ring_also_holds() {
-        let dir = std::env::temp_dir().join(format!("tendyemu-trace-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("a scratch folder");
+        let dir = tendy_core::scratch::TempDir::new("tendyemu-trace");
         let path = dir.join("trace.log");
         let mut trace = Trace::new();
         trace.start(Some(path.clone())).expect("the file opens");
@@ -250,14 +248,11 @@ mod tests {
         let written = std::fs::read_to_string(&path).expect("the trace file reads back");
         assert_eq!(written.lines().count(), 2);
         assert!(written.starts_with("$8000"), "{written}");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn the_file_stops_at_its_cap_and_the_ring_keeps_recording() {
-        let dir = std::env::temp_dir().join(format!("tendyemu-trace-cap-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("a scratch folder");
+        let dir = tendy_core::scratch::TempDir::new("tendyemu-trace-cap");
         let path = dir.join("trace.log");
         let mut trace = Trace::new();
         trace.start(Some(path.clone())).expect("the file opens");
@@ -299,6 +294,5 @@ mod tests {
             written.lines().count() < wanted,
             "the file holds fewer lines than the ring took"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

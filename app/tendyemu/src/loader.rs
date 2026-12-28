@@ -1290,10 +1290,11 @@ mod tests {
     }
 
     /// A settings root holding one hand-edited `config.toml`.
-    fn nes_paths(name: &str, text: &str) -> crate::paths::Paths {
+    fn nes_paths(name: &str, text: &str) -> (tendy_core::scratch::TempDir, crate::paths::Paths) {
         let dir = scratch(name);
         std::fs::write(dir.join("config.toml"), text).expect("the settings file is written");
-        crate::paths::Paths::new(dir)
+        let paths = crate::paths::Paths::new(dir.path());
+        (dir, paths)
     }
 
     /// #111: `overclock` and `align` used to fall back to 0 for a value out of its range, while
@@ -1307,7 +1308,7 @@ mod tests {
         .iter()
         .enumerate()
         {
-            let paths = nes_paths(&format!("power-on-range-{index}"), text);
+            let (_dir, paths) = nes_paths(&format!("power-on-range-{index}"), text);
             let why = match nes_console(Some(&paths)) {
                 Ok(_) => panic!("{key} = {text:?} must be refused"),
                 Err(why) => why,
@@ -1316,14 +1317,13 @@ mod tests {
             assert!(why.contains(key), "the line names {key}: {why}");
             assert!(why.contains(range), "the line names its range: {why}");
             assert!(!why.contains('\n'), "one line: {why}");
-            let _ = std::fs::remove_dir_all(paths.root());
         }
     }
 
     /// The refusal the `quirks` key already had, pinned so the power-on validation keeps it.
     #[test]
     fn an_unknown_quirk_name_is_refused_by_name() {
-        let paths = nes_paths(
+        let (_dir, paths) = nes_paths(
             "power-on-quirk-bad",
             "[nes]\nquirks = \"ppu-warmup, warp\"\n",
         );
@@ -1335,19 +1335,17 @@ mod tests {
         assert!(why.contains("quirks"), "{why}");
         assert!(why.contains("warp"), "the line names the word: {why}");
         assert!(!why.contains('\n'), "one line: {why}");
-        let _ = std::fs::remove_dir_all(paths.root());
     }
 
     /// A name that is a quirk reaches the console instead of being refused with the rest.
     #[test]
     fn a_named_quirk_reaches_the_console() {
-        let paths = nes_paths("power-on-quirk", "[nes]\nquirks = \"ppu-reset\"\n");
+        let (_dir, paths) = nes_paths("power-on-quirk", "[nes]\nquirks = \"ppu-reset\"\n");
         let console = match nes_console(Some(&paths)) {
             Ok(console) => console,
             Err(why) => panic!("a known quirk name must be accepted: {why}"),
         };
         assert!(console.quirks.ppu_reset_on_reset, "the name set its field");
-        let _ = std::fs::remove_dir_all(paths.root());
     }
 
     /// One IPS record at `offset`, ready to go between the magic and the EOF marker.
@@ -1372,12 +1370,8 @@ mod tests {
         patch
     }
 
-    fn scratch(name: &str) -> std::path::PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("tendyemu-loader-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("the scratch folder is writable");
-        dir
+    fn scratch(name: &str) -> tendy_core::scratch::TempDir {
+        tendy_core::scratch::TempDir::new(&format!("tendyemu-loader-{name}"))
     }
 
     /// An 8 KB FDS BIOS: `LDA #$00` at $E000 and a reset vector to it, so the disk boots.
@@ -1434,7 +1428,6 @@ mod tests {
             machine.capabilities().has(tendy_core::Capability::DiskSwap),
             "a disk reports disk swap"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1463,7 +1456,6 @@ mod tests {
         };
         assert!(why.contains("is 100 bytes"), "{why}");
         assert!(why.contains("FDS BIOS"), "{why}");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1490,7 +1482,6 @@ mod tests {
         })
         .expect("the BIOS beside the image is found");
         assert_eq!(machine.disk_side(), Some((0, 1)));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1569,7 +1560,8 @@ mod tests {
     fn a_disc_image_streams_from_its_file() {
         let mut disc = synthetic_disc();
         disc.resize(16 << 20, 0);
-        let path = std::env::temp_dir().join(format!("tendyemu-disc-{}.iso", std::process::id()));
+        let dir = tendy_core::scratch::TempDir::new("tendyemu-disc");
+        let path = dir.join("disc.iso");
         std::fs::write(&path, &disc).expect("the disc file");
 
         assert_eq!(streamed(&path), Some(SystemKind::Gc));
@@ -1582,7 +1574,6 @@ mod tests {
         assert_eq!(machine.frame().width, 640);
 
         drop(machine);
-        let _ = std::fs::remove_file(&path);
     }
 
     /// `06-gamecube.md` §11 S9, §2: the boot menu asked for without the IPL file is one refusal
@@ -1590,26 +1581,22 @@ mod tests {
     /// still names the removed Settings GameCube page).
     #[test]
     fn refuses_ipl_boot_without_ipl() {
-        let paths = nes_paths("gc-boot-menu-refused", "[gc]\nboot_menu = true\n");
-        let path = std::env::temp_dir().join(format!(
-            "tendyemu-gc-ipl-refused-{}.iso",
-            std::process::id()
-        ));
+        let (_dir, paths) = nes_paths("gc-boot-menu-refused", "[gc]\nboot_menu = true\n");
+        let dir = tendy_core::scratch::TempDir::new("tendyemu-gc-ipl-refused");
+        let path = dir.join("disc.iso");
         std::fs::write(&path, synthetic_disc()).expect("the disc file");
 
         let why = build_streamed(SystemKind::Gc, &path, Some(&paths))
             .err()
             .expect("the boot menu without an IPL is refused");
         assert_eq!(why, crate::firmware::IPL_REFUSAL);
-
-        let _ = std::fs::remove_file(&path);
     }
 
     /// `06-gamecube.md` §11 S9: with the user's own IPL in `gc/ipl.bin` and the row on, the disc
     /// opens into the boot menu rather than its own executable. The IPL here is hand-built bytes.
     #[test]
     fn the_boot_menu_opens_with_the_supplied_ipl() {
-        let paths = nes_paths("gc-boot-menu-open", "[gc]\nboot_menu = true\n");
+        let (_dir, paths) = nes_paths("gc-boot-menu-open", "[gc]\nboot_menu = true\n");
         let ipl = paths
             .system_dir(SystemKind::Gc)
             .join(crate::firmware::IPL_FILE);
@@ -1619,8 +1606,8 @@ mod tests {
         bytes.extend_from_slice(&0x4800_0000u32.to_be_bytes());
         std::fs::write(&ipl, bytes).expect("the IPL file");
 
-        let path =
-            std::env::temp_dir().join(format!("tendyemu-gc-ipl-open-{}.iso", std::process::id()));
+        let disc_dir = tendy_core::scratch::TempDir::new("tendyemu-gc-ipl-open");
+        let path = disc_dir.join("disc.iso");
         std::fs::write(&path, synthetic_disc()).expect("the disc file");
 
         let machine = build_streamed(SystemKind::Gc, &path, Some(&paths))
@@ -1630,16 +1617,15 @@ mod tests {
         assert_eq!(machine.cart_identity().title, "GSPE01");
 
         drop(machine);
-        let _ = std::fs::remove_file(&path);
     }
 
     /// A cartridge is read and detected, not streamed: the file's first bytes are not a disc's.
     #[test]
     fn a_cartridge_is_not_streamed() {
-        let path = std::env::temp_dir().join(format!("tendyemu-cart-{}.gb", std::process::id()));
+        let dir = tendy_core::scratch::TempDir::new("tendyemu-cart");
+        let path = dir.join("cart.gb");
         std::fs::write(&path, gb_rom()).expect("the cart file");
         assert_eq!(streamed(&path), None);
-        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
@@ -1703,7 +1689,6 @@ mod tests {
         };
         assert!(why.starts_with("refused: "), "{why}");
         assert!(why.contains("unsupported cartridge type $04"), "{why}");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1726,7 +1711,6 @@ mod tests {
             Err(why) => why,
         };
         assert!(why.starts_with("refused: cannot apply "), "{why}");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The BS-X BIOS, as the user supplies it: 1 MiB, a `$E5` header byte at `$7FD6`, and our own
@@ -1769,7 +1753,7 @@ mod tests {
     #[test]
     fn a_data_pack_needs_the_bsx_bios_and_then_runs_on_it() {
         let dir = scratch("bsx-pack");
-        let paths = crate::paths::Paths::new(dir.clone());
+        let paths = crate::paths::Paths::new(dir.path());
         let firmware = paths.firmware_dir(SystemKind::Snes);
         std::fs::create_dir_all(&firmware).expect("the firmware folder is writable");
         std::fs::write(firmware.join("bsx_bios.bin"), bsx_bios()).expect("the BIOS is written");
@@ -1826,7 +1810,6 @@ mod tests {
                 .peek(tendy_snes::addr::Addr::new(0x70, 0x0000)),
             0xAA
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A DS cartridge whose unit code says DSi-capable (`$02`): two four-byte segments, each a
@@ -1952,7 +1935,7 @@ mod tests {
     #[test]
     fn an_encrypted_ds_cart_without_its_key_is_refused_with_the_folder_hint() {
         let dir = scratch("ds-encrypted-no-key");
-        let paths = crate::paths::Paths::new(dir.clone());
+        let paths = crate::paths::Paths::new(dir.path());
         let (entry, detected) =
             tendy_detect::open("game.nds", encrypted_nds_image()).expect("a DS cart");
         let why = build_with(
@@ -1981,7 +1964,6 @@ mod tests {
             .err()
             .expect("the core must not silently boot an encrypted image");
         assert_eq!(core, tendy_nds::key1::ENCRYPTED_NEEDS_KEY);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1990,7 +1972,7 @@ mod tests {
         let ds = dir.join("ds");
         std::fs::create_dir_all(&ds).expect("the ds folder is writable");
         std::fs::write(ds.join("key1.bin"), synthetic_ds_key()).expect("the key table");
-        let paths = crate::paths::Paths::new(dir.clone());
+        let paths = crate::paths::Paths::new(dir.path());
         let (entry, detected) =
             tendy_detect::open("game.nds", encrypted_nds_image()).expect("a DS cart");
         let mut machine = build_with(
@@ -2017,13 +1999,12 @@ mod tests {
             0xEAFF_FFFE,
             "the decrypted ARM9 segment reaches main RAM"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_plain_homebrew_ndstool_layout_boots_without_a_key() {
         let dir = scratch("ds-homebrew-dummy");
-        let paths = crate::paths::Paths::new(dir.clone());
+        let paths = crate::paths::Paths::new(dir.path());
         let image = nds_homebrew_dummy_secure_area_image();
         assert!(
             !tendy_nds::key1::secure_area_encrypted(&image),
@@ -2051,7 +2032,6 @@ mod tests {
             0xE7FF_DEFF,
             "the ARM9 segment is the dummy area copied through unchanged"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2059,7 +2039,7 @@ mod tests {
         let dir = scratch("ds-encrypted-bad-key");
         let ds = dir.join("ds");
         std::fs::create_dir_all(&ds).expect("the ds folder is writable");
-        let paths = crate::paths::Paths::new(dir.clone());
+        let paths = crate::paths::Paths::new(dir.path());
         let (entry, detected) =
             tendy_detect::open("game.nds", encrypted_nds_image()).expect("a DS cart");
         std::fs::write(ds.join("key1.bin"), vec![0u8; 10]).expect("a short key file");
@@ -2096,7 +2076,6 @@ mod tests {
             why.contains("did not decrypt") && why.contains("ds folder"),
             "{why}"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2105,7 +2084,7 @@ mod tests {
         let ds = dir.join("ds");
         std::fs::create_dir_all(&ds).expect("the ds folder is writable");
         std::fs::write(ds.join("key1.bin"), b"not a key table").expect("a bogus key file");
-        let paths = crate::paths::Paths::new(dir.clone());
+        let paths = crate::paths::Paths::new(dir.path());
         let plain = nds_image();
         let (entry, detected) = tendy_detect::open("game.nds", plain.clone()).expect("a DS cart");
         let mut machine = build_with(
@@ -2123,14 +2102,13 @@ mod tests {
             .downcast_mut::<tendy_nds::Nds>()
             .expect("a DS machine");
         assert_eq!(nds.bus().cart().image(), &plain[..]);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn dsi_mode_boots_the_cartridge_on_the_dsi_when_the_files_are_there() {
         let dir = scratch("dsi-mode");
         dsi_files(&dir);
-        let paths = crate::paths::Paths::new(dir.clone());
+        let paths = crate::paths::Paths::new(dir.path());
         let (entry, detected) = tendy_detect::open("game.nds", nds_image()).expect("a DS cart");
         let machine = build_with(
             &entry,
@@ -2151,7 +2129,6 @@ mod tests {
             nds.is_dsi(),
             "the `[ds] mode = dsi` setting reached the core"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 05-ds §4.2/§9.3: `[ds] bios7i`, `bios9i` and `nand` name the DSi files directly and win
@@ -2161,7 +2138,7 @@ mod tests {
     fn dsi_mode_reads_the_named_file_settings_before_the_drop_ins() {
         let dir = scratch("dsi-named-settings");
         dsi_files(&dir);
-        let paths = crate::paths::Paths::new(dir.clone());
+        let paths = crate::paths::Paths::new(dir.path());
         let (entry, detected) = tendy_detect::open("game.nds", nds_image()).expect("a DS cart");
 
         let missing = dir.join("nowhere.bin");
@@ -2197,7 +2174,6 @@ mod tests {
         assert!(why.contains("short7i.bin"), "{why}");
         assert!(why.contains("65536"), "{why}");
         assert!(why.contains("DSi BIOS7i"), "{why}");
-        let _ = std::fs::remove_dir_all(&dir);
 
         // All three named, no drop-ins: the DSi boots from the settings alone.
         let dir = scratch("dsi-named-only");
@@ -2207,7 +2183,7 @@ mod tests {
         std::fs::write(&bios7i, vec![0x22u8; 0x1_0000]).expect("BIOS7i");
         std::fs::write(&bios9i, vec![0x95u8; 0x1_0000]).expect("BIOS9i");
         std::fs::write(&nand, [0u8; 16]).expect("NAND");
-        let paths = crate::paths::Paths::new(dir.clone());
+        let paths = crate::paths::Paths::new(dir.path());
         let (entry, detected) = tendy_detect::open("game.nds", nds_image()).expect("a DS cart");
         let machine = build_with(
             &entry,
@@ -2228,7 +2204,6 @@ mod tests {
             .downcast_ref::<tendy_nds::Nds>()
             .expect("a DS machine");
         assert!(nds.is_dsi(), "the named DSi files booted DSi mode");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A synthetic 256 KiB DS firmware: header[020h] points the user settings at `settings_at`,
@@ -2250,7 +2225,7 @@ mod tests {
     #[test]
     fn ds_mode_drop_ins_feed_the_shared_area_and_missing_ones_keep_the_fallback() {
         let dir = scratch("ds-drop-ins");
-        let paths = crate::paths::Paths::new(dir.clone());
+        let paths = crate::paths::Paths::new(dir.path());
         let (entry, detected) = tendy_detect::open("game.nds", nds_image()).expect("a DS cart");
 
         // No files: the generated firmware still feeds the shared area.
@@ -2322,13 +2297,12 @@ mod tests {
             shared(nds, 0x480, 0x70).iter().all(|byte| *byte == 0xCD),
             "neither synthetic copy has a valid CRC, so the second copy is selected"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_named_ds_setting_wins_over_the_drop_in_and_a_missing_one_is_refused() {
         let dir = scratch("ds-settings");
-        let paths = crate::paths::Paths::new(dir.clone());
+        let paths = crate::paths::Paths::new(dir.path());
         let (entry, detected) = tendy_detect::open("game.nds", nds_image()).expect("a DS cart");
         let ds = paths.system_dir(SystemKind::Nds);
         std::fs::create_dir_all(&ds).unwrap();
@@ -2379,13 +2353,12 @@ mod tests {
         assert!(why.contains("cannot read the DS firmware"), "{why}");
         assert!(why.contains("no-such-fw.bin"), "{why}");
         assert!(why.contains("[ds] firmware"), "{why}");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn ds_file_size_errors_name_the_file_and_how_to_fix_it() {
         let dir = scratch("ds-sizes");
-        let paths = crate::paths::Paths::new(dir.clone());
+        let paths = crate::paths::Paths::new(dir.path());
         let (entry, detected) = tendy_detect::open("game.nds", nds_image()).expect("a DS cart");
         let ds = paths.system_dir(SystemKind::Nds);
         std::fs::create_dir_all(&ds).unwrap();
@@ -2424,13 +2397,12 @@ mod tests {
         assert!(why.contains("100 bytes"), "{why}");
         assert!(why.contains("4096 or 32768"), "{why}");
         assert!(why.contains("[ds] bios9"), "{why}");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn dsi_mode_without_its_files_is_refused_in_the_specs_one_line() {
         let dir = scratch("dsi-no-files");
-        let paths = crate::paths::Paths::new(dir.clone());
+        let paths = crate::paths::Paths::new(dir.path());
         let (entry, detected) = tendy_detect::open("game.nds", nds_image()).expect("a DS cart");
         let why = build_with(
             &entry,
@@ -2461,6 +2433,5 @@ mod tests {
             .is_ok(),
             "DS mode needs no DSi files"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

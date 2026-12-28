@@ -4,6 +4,7 @@ use std::any::Any;
 use std::fmt;
 
 pub mod pin;
+pub mod scratch;
 pub mod state;
 pub mod watch;
 

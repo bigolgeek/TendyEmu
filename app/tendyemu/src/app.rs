@@ -3215,9 +3215,13 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::Sender;
+    use tendy_core::scratch::TempDir;
 
-    fn scratch(name: &str) -> Paths {
-        Paths::new(std::env::temp_dir().join(format!("tendyemu-app-{name}-{}", std::process::id())))
+    /// A guarded settings root of this test's own, removed when the guard drops.
+    fn scratch(name: &str) -> (TempDir, Paths) {
+        let dir = TempDir::new(&format!("tendyemu-app-{name}"));
+        let paths = Paths::new(dir.path());
+        (dir, paths)
     }
 
     fn gb_rom() -> Vec<u8> {
@@ -3274,7 +3278,7 @@ mod tests {
     /// the same archive would write the same `.part`.
     #[test]
     fn esc_does_not_wait_for_the_flush_and_the_next_open_does() {
-        let (mut app, release, over) = app_unpacking("flush", 1);
+        let (_dir, mut app, release, over) = app_unpacking("flush", 1);
 
         app.cancel_unpack();
         assert!(!over.load(Ordering::Relaxed), "Esc waited for the flush");
@@ -3293,7 +3297,7 @@ mod tests {
     /// A copy still under way is waited for: its half file is gone when Esc returns.
     #[test]
     fn esc_waits_for_a_copy_still_under_way() {
-        let (mut app, release, over) = app_unpacking("copying", 0);
+        let (_dir, mut app, release, over) = app_unpacking("copying", 0);
         let later = drop_later(release);
 
         app.cancel_unpack();
@@ -3302,12 +3306,13 @@ mod tests {
     }
 
     /// An app on the unpack screen whose worker ends once the sender is dropped.
-    fn app_unpacking(name: &str, done: u64) -> (App, Sender<()>, Arc<AtomicBool>) {
-        let mut app = App::new(scratch(name));
+    fn app_unpacking(name: &str, done: u64) -> (TempDir, App, Sender<()>, Arc<AtomicBool>) {
+        let (_dir, paths) = scratch(name);
+        let mut app = App::new(paths);
         let (release, held) = std::sync::mpsc::channel();
         let over = Arc::new(AtomicBool::new(false));
         app.unpack = Some(unpack::Job::held(done, held, over.clone()));
-        (app, release, over)
+        (_dir, app, release, over)
     }
 
     fn drop_later(release: Sender<()>) -> std::thread::JoinHandle<()> {
@@ -3319,7 +3324,8 @@ mod tests {
 
     #[test]
     fn a_fresh_app_has_no_game_and_takes_the_default_settings() {
-        let app = App::new(scratch("fresh"));
+        let (_dir, paths) = scratch("fresh");
+        let app = App::new(paths);
         assert!(app.machine().is_none());
         assert!(app.system().is_none());
         assert!(app.held());
@@ -3329,7 +3335,7 @@ mod tests {
 
     #[test]
     fn a_good_file_opens_and_names_its_system() {
-        let paths = scratch("open");
+        let (_dir, paths) = scratch("open");
         let mut app = App::new(paths);
         let system = app
             .open_bytes("test.gb", gb_rom(), None)
@@ -3342,7 +3348,8 @@ mod tests {
 
     #[test]
     fn a_bad_file_is_refused_and_leaves_the_running_game_alone() {
-        let mut app = App::new(scratch("refuse"));
+        let (_dir, paths) = scratch("refuse");
+        let mut app = App::new(paths);
         app.open_bytes("test.gb", gb_rom(), None).expect("opens");
         let before = app.system();
         let why = app
@@ -3358,7 +3365,7 @@ mod tests {
     /// proves the length is taken without the image being allocated.
     #[test]
     fn a_file_past_the_single_file_limit_is_refused_before_it_is_read() {
-        let paths = scratch("huge");
+        let (_dir, paths) = scratch("huge");
         std::fs::create_dir_all(paths.root()).expect("the scratch folder");
         let path = paths.root().join("huge.iso");
         let file = std::fs::File::create(&path).expect("the sparse file");
@@ -3374,7 +3381,6 @@ mod tests {
         assert_eq!(app.refusal(), Some(why.as_str()));
         assert!(app.bar().notice_error);
         assert!(app.machine().is_none());
-        let _ = std::fs::remove_dir_all(scratch("huge").root());
     }
 
     /// #249: a disc image is opened through its file, not through the 1.5 GiB read guard. A sparse
@@ -3382,7 +3388,7 @@ mod tests {
     /// (`06-gamecube.md` §2, §9: the image streams).
     #[test]
     fn a_disc_past_the_single_file_limit_is_opened_from_its_file() {
-        let paths = scratch("huge-disc");
+        let (_dir, paths) = scratch("huge-disc");
         std::fs::create_dir_all(paths.root()).expect("the scratch folder");
         let path = paths.root().join("huge-disc.iso");
         let mut head = vec![0u8; 0x100];
@@ -3401,13 +3407,12 @@ mod tests {
             "the core saw the file, not the size guard: {why}"
         );
         assert!(!why.contains("single-file limit"), "{why}");
-        let _ = std::fs::remove_dir_all(scratch("huge-disc").root());
     }
 
     /// A dropped folder is a plain notice, on the start screen and over a running game.
     #[test]
     fn a_folder_is_refused_in_plain_words() {
-        let paths = scratch("folder");
+        let (_dir, paths) = scratch("folder");
         let folder = paths.root().join("a folder.iso");
         std::fs::create_dir_all(&folder).expect("the scratch folder");
         let mut app = App::new(paths);
@@ -3420,7 +3425,6 @@ mod tests {
         app.open_bytes("test.gb", gb_rom(), None).expect("opens");
         app.open(&folder).expect_err("still not a game");
         assert_eq!(app.system(), Some(SystemKind::Gb));
-        let _ = std::fs::remove_dir_all(scratch("folder").root());
     }
 
     /// Passes `seconds` as the window does, a frame at a time.
@@ -3432,7 +3436,8 @@ mod tests {
 
     #[test]
     fn a_refusal_is_the_bar_s_notice_and_goes_after_a_while() {
-        let mut app = App::new(scratch("notice"));
+        let (_dir, paths) = scratch("notice");
+        let mut app = App::new(paths);
         let why = app
             .open_bytes("junk.xyz", vec![0u8; 16], None)
             .expect_err("not a ROM");
@@ -3453,7 +3458,8 @@ mod tests {
     /// still be read.
     #[test]
     fn time_in_the_file_picker_does_not_eat_a_message() {
-        let mut app = App::new(scratch("picker-time"));
+        let (_dir, paths) = scratch("picker-time");
+        let mut app = App::new(paths);
         app.show_notice("refused", true);
         app.tick(12.0);
         assert!(app.notice().is_some(), "one long frame is not ten seconds");
@@ -3465,7 +3471,8 @@ mod tests {
 
     #[test]
     fn a_long_prompt_can_still_be_confirmed_after_three_seconds() {
-        let mut app = App::new(scratch("confirm"));
+        let (_dir, paths) = scratch("confirm");
+        let mut app = App::new(paths);
         app.show_notice("x".repeat(80), false);
         app.arm_confirm("F5", 1);
         pass(&mut app, 3.0);
@@ -3474,7 +3481,8 @@ mod tests {
 
     #[test]
     fn the_menu_request_queue_is_drained_once() {
-        let mut app = App::new(scratch("queue"));
+        let (_dir, paths) = scratch("queue");
+        let mut app = App::new(paths);
         app.open_bytes("test.gb", gb_rom(), None).expect("opens");
         app.refresh();
         app.menu_mut().open();
@@ -3488,7 +3496,8 @@ mod tests {
 
     #[test]
     fn a_tick_runs_the_frames_the_rate_owes() {
-        let mut app = App::new(scratch("tick"));
+        let (_dir, paths) = scratch("tick");
+        let mut app = App::new(paths);
         app.open_bytes("test.gb", gb_rom(), None).expect("opens");
         let mut ran = 0;
         for _ in 0..60 {
@@ -3502,7 +3511,8 @@ mod tests {
 
     /// The bar's rate after `ticks` ticks of `dt` seconds at `speed`.
     fn fps_after(name: &str, ticks: u32, dt: f64, speed: f64) -> f64 {
-        let mut app = App::new(scratch(name));
+        let (_dir, paths) = scratch(name);
+        let mut app = App::new(paths);
         app.open_bytes("test.gb", gb_rom(), None).expect("opens");
         app.set_speed(speed);
         for _ in 0..ticks {
@@ -3547,7 +3557,8 @@ mod tests {
         // Spec 01 §1.5: the title comes from the mini cartridge's header, and slot B shows in the
         // status bar only. A4 fits the adaptor when it boots the base cartridge; here it is
         // fitted by hand so the bar's two names can be read without the firmware path.
-        let mut app = App::new(scratch("sufami-bar"));
+        let (_dir, paths) = scratch("sufami-bar");
+        let mut app = App::new(paths);
         let mut machine = tendy_snes::SnesMachine::new(snes_rom()).expect("a LoROM image");
         let mut sufami = tendy_snes::cart::Sufami::new();
         sufami
@@ -3593,7 +3604,8 @@ mod tests {
 
     #[test]
     fn a_paused_app_runs_nothing() {
-        let mut app = App::new(scratch("paused"));
+        let (_dir, paths) = scratch("paused");
+        let mut app = App::new(paths);
         app.open_bytes("test.gb", gb_rom(), None).expect("opens");
         app.set_paused(true);
         assert_eq!(app.tick(0.5), 0);
@@ -3610,7 +3622,7 @@ mod tests {
 
     #[test]
     fn hardcore_refuses_every_blocked_action_and_keeps_saving() {
-        let paths = scratch("hardcore");
+        let (_dir, paths) = scratch("hardcore");
         let mut app = App::new(paths.clone());
         let file = gb_file(&paths);
         app.open(&file).expect("opens");
@@ -3706,7 +3718,7 @@ mod tests {
     /// #52: a state carries the hit counts it was saved with, not the ones the run has now.
     #[test]
     fn a_state_restores_the_hit_counts_it_was_saved_with() {
-        let paths = scratch("ra-hits-state");
+        let (_dir, paths) = scratch("ra-hits-state");
         let mut app = App::new(paths.clone());
         let file = hit_game(&paths, "Frames");
         app.open(&file).expect("opens");
@@ -3730,7 +3742,7 @@ mod tests {
     /// #52: a count the state did not carry was zero when it was saved, and comes back zero.
     #[test]
     fn a_state_zeroes_a_hit_count_it_did_not_carry() {
-        let paths = scratch("ra-hits-zero");
+        let (_dir, paths) = scratch("ra-hits-zero");
         let mut app = App::new(paths.clone());
         let file = hit_game(&paths, "Frames");
         app.open(&file).expect("opens");
@@ -3747,7 +3759,7 @@ mod tests {
     /// #52 section E: a game opened while hardcore is already on says so.
     #[test]
     fn hardcore_is_announced_when_a_game_starts_with_it_on() {
-        let paths = scratch("hardcore-announce");
+        let (_dir, paths) = scratch("hardcore-announce");
         let mut app = App::new(paths.clone());
         let file = gb_file(&paths);
         app.open(&file).expect("opens");
@@ -3765,7 +3777,8 @@ mod tests {
     /// #52: the list's hotkey is a key no built-in layout binds, so it works during play.
     #[test]
     fn the_achievements_key_works_during_play() {
-        let mut app = App::new(scratch("ra-key"));
+        let (_dir, paths) = scratch("ra-key");
+        let mut app = App::new(paths);
         app.open_bytes("test.gb", gb_rom(), None).expect("opens");
         assert!(
             !keys::claimed(&app, "D"),
@@ -3800,7 +3813,7 @@ mod tests {
     /// log or view left on from casual is stopped by the switch itself.
     #[test]
     fn hardcore_stops_the_scrub_the_trace_and_the_debug_views() {
-        let paths = scratch("hardcore-nes");
+        let (_dir, paths) = scratch("hardcore-nes");
         std::fs::create_dir_all(paths.root()).expect("scratch folder");
         let file = paths.root().join("test.nes");
         std::fs::write(&file, nes_rom()).expect("write the ROM");
@@ -3856,7 +3869,7 @@ mod tests {
     /// stops the trace itself rather than only closing the panel.
     #[test]
     fn hardcore_stops_a_trace_running_with_the_panel_shut() {
-        let paths = scratch("hardcore-trace-shut");
+        let (_dir, paths) = scratch("hardcore-trace-shut");
         std::fs::create_dir_all(paths.root()).expect("scratch folder");
         let file = paths.root().join("test.nes");
         std::fs::write(&file, nes_rom()).expect("write the ROM");
@@ -3887,8 +3900,8 @@ mod tests {
 
     /// A debugger panel open on a NES game whose `trace.log` has reached [`trace::FILE_CAP`] and
     /// whose ring is still recording.
-    fn capped_trace(name: &str) -> App {
-        let paths = scratch(name);
+    fn capped_trace(name: &str) -> (TempDir, App) {
+        let (_dir, paths) = scratch(name);
         std::fs::create_dir_all(paths.root()).expect("scratch folder");
         let file = paths.root().join("test.nes");
         std::fs::write(&file, nes_rom()).expect("write the ROM");
@@ -3903,13 +3916,13 @@ mod tests {
             assert!(app.debugger_key("Space"), "Space steps and records");
         }
         assert!(app.trace().file_capped(), "the file reached its cap");
-        app
+        (_dir, app)
     }
 
     /// #48: `TRACE` alone would hide that `trace.log` stopped and the ring is all that is left.
     #[test]
     fn a_capped_trace_file_says_trace_full_on_the_bar() {
-        let app = capped_trace("trace-cap-bar");
+        let (_dir, app) = capped_trace("trace-cap-bar");
         let bar = app.bar();
         assert!(bar.trace, "the ring is still recording");
         assert!(bar.trace_full, "the cap is on the bar's state");
@@ -3924,7 +3937,7 @@ mod tests {
     /// story when half of it never reached the disk.
     #[test]
     fn stopping_a_capped_trace_says_the_file_stopped_at_the_cap() {
-        let mut app = capped_trace("trace-cap-stop");
+        let (_dir, mut app) = capped_trace("trace-cap-stop");
         let said = app.trace_toggle();
         assert!(said.starts_with("trace off, "), "{said}");
         assert!(
@@ -3937,7 +3950,7 @@ mod tests {
     /// #52 section B: a trace started while hardcore is on is refused before it records anything.
     #[test]
     fn hardcore_refuses_a_started_trace() {
-        let paths = scratch("hardcore-trace-start");
+        let (_dir, paths) = scratch("hardcore-trace-start");
         std::fs::create_dir_all(paths.root()).expect("scratch folder");
         let file = paths.root().join("test.nes");
         std::fs::write(&file, nes_rom()).expect("write the ROM");
@@ -3958,7 +3971,7 @@ mod tests {
     /// the read; writing `[nes]` off in `toggle_hardcore` never reached this case.
     #[test]
     fn hardcore_refuses_a_debug_view_a_games_own_file_turns_on() {
-        let paths = scratch("hardcore-per-game");
+        let (_dir, paths) = scratch("hardcore-per-game");
         std::fs::create_dir_all(paths.root()).expect("scratch folder");
         let file = paths.root().join("test.nes");
         std::fs::write(&file, nes_rom()).expect("write the ROM");
@@ -3983,7 +3996,7 @@ mod tests {
 
     #[test]
     fn a_game_with_a_set_unlocks_an_achievement_and_writes_it() {
-        let paths = scratch("ra-unlock");
+        let (_dir, paths) = scratch("ra-unlock");
         let mut app = App::new(paths.clone());
         let file = gb_file(&paths);
         let hash = ra::hash::game_hash(SystemKind::Gb, &gb_rom());

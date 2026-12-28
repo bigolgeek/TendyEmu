@@ -1125,13 +1125,11 @@ pub fn on_frame(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tendy_core::scratch::TempDir;
 
-    /// A scratch folder under the system temp dir, removed at the end.
-    fn scratch(name: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("tendyemu-record-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        dir
+    /// A fresh settings root per test, removed when its guard drops.
+    fn scratch(name: &str) -> TempDir {
+        TempDir::new(&format!("tendyemu-recorder-{name}"))
     }
 
     #[test]
@@ -1244,6 +1242,5 @@ mod tests {
         };
         assert!(why.contains("ffmpeg"), "{why}");
         assert!(!dir.join("Tetris-1.mp4").exists(), "no half-made file");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

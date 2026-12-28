@@ -41,8 +41,8 @@ fn machine_with_save(save_id: &[u8]) -> Gba {
 /// for the test so two round-trip tests that share one process never share a file (the old code
 /// shared one `gb-save-<pid>` directory and each test's `remove_dir_all` could delete a sibling's
 /// file mid-flight).
-fn scratch_sav(gba: &Gba, name: &str) -> (PathBuf, PathBuf) {
-    let dir = std::env::temp_dir().join(format!("gb-save-{name}-{}", std::process::id()));
+fn scratch_sav(gba: &Gba, name: &str) -> (tendy_core::scratch::TempDir, PathBuf) {
+    let dir = tendy_core::scratch::TempDir::new(&format!("gb-save-{name}"));
     let id = gba.cart_identity();
     let path = tendy_gb::save::save_path(&dir, &id.title, id.crc32);
     (dir, path)
@@ -73,7 +73,7 @@ fn sram_round_trips_through_the_sav_file() {
     let body = gba.battery_body().expect("an SRAM cartridge has a body");
     assert_eq!(body.len(), 0x8000, "32 KiB");
 
-    let (dir, path) = scratch_sav(&gba, "sram");
+    let (_dir, path) = scratch_sav(&gba, "sram");
     tendy_gb::save::write_atomic(&path, &body).expect("write the .sav");
 
     // Drop the machine, load the file again, and get the same bytes back.
@@ -87,7 +87,6 @@ fn sram_round_trips_through_the_sav_file() {
         body,
         "the whole chip is byte-for-byte identical"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A cartridge whose ROM names no chip gets one from the first **store** into the window, and only
@@ -134,7 +133,7 @@ fn flash_round_trips_through_the_sav_file() {
     let body = gba.battery_body().expect("a flash cartridge has a body");
     assert_eq!(body.len(), 0x1_0000, "64 KiB");
 
-    let (dir, path) = scratch_sav(&gba, "flash");
+    let (_dir, path) = scratch_sav(&gba, "flash");
     tendy_gb::save::write_atomic(&path, &body).expect("write the .sav");
 
     let mut again = machine_with_save(b"FLASH512_V001");
@@ -147,7 +146,6 @@ fn flash_round_trips_through_the_sav_file() {
         0xFF,
         "never-written stays 0xFF"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -165,7 +163,7 @@ fn eeprom_round_trips_through_the_sav_file() {
     let body = gba.battery_body().expect("a determined EEPROM has a body");
     assert_eq!(body.len(), 0x2000, "8 KiB");
 
-    let (dir, path) = scratch_sav(&gba, "eeprom");
+    let (_dir, path) = scratch_sav(&gba, "eeprom");
     tendy_gb::save::write_atomic(&path, &body).expect("write the .sav");
 
     let mut again = machine_with_save(b"EEPROM_V122");
@@ -186,7 +184,6 @@ fn eeprom_round_trips_through_the_sav_file() {
         }
     }
     assert_eq!(got, *b"ABCDEFGH");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 // ---------------------------------------------------------------- the EEPROM's window

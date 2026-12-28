@@ -1698,15 +1698,17 @@ pub fn hit(layout: &Layout, x: f32, y: f32) -> Option<usize> {
 mod tests {
     use super::*;
     use crate::paths::Paths;
+    use tendy_core::scratch::TempDir;
 
-    fn scratch(name: &str) -> Paths {
-        Paths::new(
-            std::env::temp_dir().join(format!("tendyemu-menu-{name}-{}", std::process::id())),
-        )
+    fn scratch(name: &str) -> (TempDir, Paths) {
+        let dir = TempDir::new(&format!("tendyemu-menu-{name}"));
+        let paths = Paths::new(dir.path());
+        (dir, paths)
     }
 
-    fn app() -> App {
-        App::new(scratch("rows"))
+    fn app() -> (TempDir, App) {
+        let (dir, paths) = scratch("rows");
+        (dir, App::new(paths))
     }
 
     fn refreshed(app: &App) -> Menu {
@@ -1755,7 +1757,8 @@ mod tests {
     /// Game Boy session and no other.
     #[test]
     fn only_a_game_boy_session_offers_the_link_page() {
-        let mut app = App::new(scratch("link-section"));
+        let (_dir, paths) = scratch("link-section");
+        let mut app = App::new(paths);
         app.open_bytes("link.gba", gba_rom(), None)
             .expect("the GBA core accepts a header-only cart");
         assert_eq!(app.system(), Some(SystemKind::Gba));
@@ -1787,7 +1790,8 @@ mod tests {
     #[test]
     fn the_card_scan_row_is_offered_by_an_e_reader_and_nobody_else() {
         // #204: the one cartridge with a sensor gets the row; a plain GBA keeps the menu it had.
-        let mut app = App::new(scratch("card-scan-row"));
+        let (_dir, paths) = scratch("card-scan-row");
+        let mut app = App::new(paths);
         app.open_bytes("plain.gba", gba_rom(), None)
             .expect("the GBA core accepts a header-only cart");
         assert!(
@@ -1829,7 +1833,7 @@ mod tests {
 
     #[test]
     fn opening_lands_on_open_rom_and_escape_closes() {
-        let app = app();
+        let (_dir, app) = app();
         let mut menu = refreshed(&app);
         menu.open();
         assert!(menu.is_open());
@@ -1841,7 +1845,7 @@ mod tests {
 
     #[test]
     fn a_section_row_opens_and_escape_goes_back_up() {
-        let app = app();
+        let (_dir, app) = app();
         let mut menu = refreshed(&app);
         menu.open();
         // The Top page's section rows; the first-run Controls step shifts the ones above them.
@@ -1862,7 +1866,7 @@ mod tests {
 
     #[test]
     fn moving_wraps_at_both_ends() {
-        let app = app();
+        let (_dir, app) = app();
         let mut menu = refreshed(&app);
         menu.open();
         let count = menu
@@ -1883,7 +1887,7 @@ mod tests {
 
     #[test]
     fn the_cursor_never_lands_on_a_heading_or_a_gap() {
-        let app = app();
+        let (_dir, app) = app();
         let mut menu = refreshed(&app);
         menu.open();
         let entries = menu.entries();
@@ -1898,7 +1902,7 @@ mod tests {
 
     #[test]
     fn the_cursor_stays_inside_the_viewport() {
-        let app = app();
+        let (_dir, app) = app();
         let mut menu = refreshed(&app);
         menu.open();
         menu.set_viewport(3);
@@ -1913,7 +1917,7 @@ mod tests {
     /// selection on screen both ways.
     #[test]
     fn the_scroll_counts_headings_and_gaps() {
-        let app = app();
+        let (_dir, app) = app();
         let mut menu = refreshed(&app);
         menu.open();
         menu.set_level(Level::Video);
@@ -1966,7 +1970,7 @@ mod tests {
 
     #[test]
     fn a_capture_takes_the_next_key_and_escape_cancels() {
-        let app = app();
+        let (_dir, app) = app();
         let mut menu = refreshed(&app);
         menu.open();
         let at = Ref {
@@ -1987,7 +1991,7 @@ mod tests {
 
     #[test]
     fn a_click_outside_a_row_does_nothing() {
-        let app = app();
+        let (_dir, app) = app();
         let mut menu = refreshed(&app);
         menu.open();
         let entries = menu.entries();
@@ -2079,7 +2083,7 @@ mod tests {
     fn a_hover_marks_the_row_without_taking_the_cursor() {
         // #90: the pointer highlights the row it is over; the arrow keys keep their own row until
         // a click moves the cursor there.
-        let app = app();
+        let (_dir, app) = app();
         let mut menu = refreshed(&app);
         menu.open();
         let start = menu.cursor();
@@ -2104,7 +2108,7 @@ mod tests {
 
     #[test]
     fn a_wheel_notch_walks_one_row() {
-        let app = app();
+        let (_dir, app) = app();
         let mut menu = refreshed(&app);
         menu.open();
         let first = menu.cursor();
@@ -2124,7 +2128,7 @@ mod tests {
     #[test]
     fn a_right_click_backs_out_a_level_and_then_closes() {
         // #90: right click (or a click beside the panel) is Esc's meaning.
-        let app = app();
+        let (_dir, app) = app();
         let mut menu = refreshed(&app);
         menu.open();
         menu.set_level(Level::Audio);
@@ -2137,7 +2141,7 @@ mod tests {
 
     #[test]
     fn the_footer_counts_the_rows_the_cursor_can_land_on() {
-        let app = app();
+        let (_dir, app) = app();
         let mut menu = refreshed(&app);
         menu.open();
         let (at, total) = menu.counter();

@@ -450,17 +450,16 @@ pub fn on_row(app: &mut App, index: usize, act: RowAct) -> bool {
 mod tests {
     use super::*;
     use crate::paths::Paths;
+    use tendy_core::scratch::TempDir;
 
-    /// A scratch config root, removed when the test ends.
-    fn scratch(name: &str) -> Paths {
-        let root =
-            std::env::temp_dir().join(format!("tendyemu-cheats-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let paths = Paths::new(root);
+    /// A guarded scratch config root, removed when the test ends.
+    fn scratch(name: &str) -> (TempDir, Paths) {
+        let dir = TempDir::new(&format!("tendyemu-cheats-{name}"));
+        let paths = Paths::new(dir.path());
         for system in SYSTEMS_UNDER_TEST {
             std::fs::create_dir_all(paths.cheats_dir(system)).unwrap();
         }
-        paths
+        (dir, paths)
     }
 
     const SYSTEMS_UNDER_TEST: [SystemKind; 4] = [
@@ -573,7 +572,7 @@ mod tests {
 
     #[test]
     fn a_game_boy_list_is_read_from_the_cheats_folder() {
-        let paths = scratch("gb-read");
+        let (_dir, paths) = scratch("gb-read");
         let list = paths.cheats_dir(SystemKind::Gb).join("PATTERN.txt");
         std::fs::write(&list, "# two codes\n0A1-B9F\n010238CD\n").unwrap();
 
@@ -583,12 +582,11 @@ mod tests {
         assert_eq!(list_of(&app)[1].label, "010238CD");
         // No switch file: every code loads off, so opening a game cannot change it by itself.
         assert!(list_of(&app).iter().all(|code| !code.on));
-        let _ = std::fs::remove_dir_all(paths.root());
     }
 
     #[test]
     fn a_rom_name_with_a_dot_keeps_its_whole_stem() {
-        let paths = scratch("gb-dot");
+        let (_dir, paths) = scratch("gb-dot");
         let dir = paths.cheats_dir(SystemKind::Gb);
         std::fs::write(dir.join("TWIN.PACK.txt"), "0A1-B9F\n010238CD\n").unwrap();
         std::fs::write(dir.join("TWIN.PACK.enabled"), "0 off\n1 on\n").unwrap();
@@ -603,7 +601,6 @@ mod tests {
             "0 on\n1 on\n",
             "the switch is written beside the whole stem"
         );
-        let _ = std::fs::remove_dir_all(paths.root());
     }
 
     /// The rows of the list in the app, for the tests that only care about the text.
@@ -613,7 +610,7 @@ mod tests {
 
     #[test]
     fn a_bad_code_is_refused_by_name_and_cannot_be_switched_on() {
-        let paths = scratch("gb-bad");
+        let (_dir, paths) = scratch("gb-bad");
         let list = paths.cheats_dir(SystemKind::Gb).join("PATTERN.txt");
         std::fs::write(&list, "ZZZ-000-000\n0A1-B9F\n").unwrap();
 
@@ -629,12 +626,11 @@ mod tests {
             "a refused code stays off"
         );
         assert!(!list_of(&app)[0].on);
-        let _ = std::fs::remove_dir_all(paths.root());
     }
 
     #[test]
     fn an_nes_cht_list_imports_through_the_cheat_database() {
-        let paths = scratch("nes-read");
+        let (_dir, paths) = scratch("nes-read");
         let list = paths.cheats_dir(SystemKind::Nes).join("PATTERN.cht");
         std::fs::write(
             &list,
@@ -652,12 +648,11 @@ mod tests {
         assert_eq!(codes[0].label, "Infinite lives");
         assert_eq!(codes[1].label, "Infinite time");
         assert_eq!(codes[0].note, None);
-        let _ = std::fs::remove_dir_all(paths.root());
     }
 
     #[test]
     fn a_switched_on_genie_code_patches_the_read() {
-        let paths = scratch("gb-apply");
+        let (_dir, paths) = scratch("gb-apply");
         let list = paths.cheats_dir(SystemKind::Gb).join("PATTERN.txt");
         std::fs::write(&list, "0A1-B9F\n").unwrap();
 
@@ -672,7 +667,6 @@ mod tests {
         assert!(on_row(&mut app, 0, RowAct::Activate));
         assert!(!list_of(&app)[0].on);
         assert_eq!(patched(&mut app), 0x03);
-        let _ = std::fs::remove_dir_all(paths.root());
     }
 
     /// Runs one frame of the Game Boy program and returns the byte it copied out of the ROM.
@@ -689,7 +683,7 @@ mod tests {
 
     #[test]
     fn an_nes_freeze_and_a_genie_code_land_in_the_core_and_come_off_again() {
-        let paths = scratch("nes-apply");
+        let (_dir, paths) = scratch("nes-apply");
         let list = paths.cheats_dir(SystemKind::Nes).join("PATTERN.cht");
         std::fs::write(
             &list,
@@ -711,7 +705,6 @@ mod tests {
         assert!(on_row(&mut app, 0, RowAct::Activate));
         assert!(on_row(&mut app, 1, RowAct::Activate));
         assert_eq!(nes_counts(&mut app), (0, 0), "both gone");
-        let _ = std::fs::remove_dir_all(paths.root());
     }
 
     /// `(Game Genie codes, RAM freezes)` the running NES holds.
@@ -726,7 +719,7 @@ mod tests {
 
     #[test]
     fn a_switch_is_written_beside_the_list_and_read_back() {
-        let paths = scratch("persist");
+        let (_dir, paths) = scratch("persist");
         let list = paths.cheats_dir(SystemKind::Gb).join("PATTERN.txt");
         std::fs::write(&list, "0A1-B9F\n010238CD\n").unwrap();
 
@@ -745,12 +738,11 @@ mod tests {
         let app = open_gb(&paths);
         assert!(!list_of(&app)[0].on);
         assert!(list_of(&app)[1].on);
-        let _ = std::fs::remove_dir_all(paths.root());
     }
 
     #[test]
     fn a_game_with_no_list_shows_where_its_list_would_go() {
-        let paths = scratch("empty");
+        let (_dir, paths) = scratch("empty");
         let app = open_gb(&paths);
         let rows = rows(&app);
         assert_eq!(rows.len(), 1, "just Reload: {rows:?}");
@@ -760,12 +752,11 @@ mod tests {
             "the row names the file: {}",
             rows[0].value
         );
-        let _ = std::fs::remove_dir_all(paths.root());
     }
 
     #[test]
     fn reload_rereads_a_list_edited_outside_the_app() {
-        let paths = scratch("reload");
+        let (_dir, paths) = scratch("reload");
         let dir = paths.cheats_dir(SystemKind::Gb);
         let list = dir.join("PATTERN.txt");
         std::fs::write(&list, "0A1-B9F\n").unwrap();
@@ -788,7 +779,6 @@ mod tests {
             "0 on\n",
             "Reload leaves the switch file alone"
         );
-        let _ = std::fs::remove_dir_all(paths.root());
     }
 
     /// The number of codes the running SNES machine holds.
@@ -813,7 +803,7 @@ mod tests {
 
     #[test]
     fn a_snes_list_is_read_switched_on_and_refused_by_name() {
-        let paths = scratch("snes");
+        let (_dir, paths) = scratch("snes");
         std::fs::write(
             paths.cheats_dir(SystemKind::Snes).join("PATTERN.txt"),
             "# a ROM patch and a register address\n0081235A\n00210001\n",
@@ -844,12 +834,11 @@ mod tests {
         // Switching row 0 off replaces the book, so the patch is gone.
         assert!(on_row(&mut app, 0, RowAct::Activate));
         assert_eq!(snes_book(&mut app), 0);
-        let _ = std::fs::remove_dir_all(paths.root());
     }
 
     #[test]
     fn a_gba_list_is_read_switched_on_and_refused_by_name() {
-        let paths = scratch("gba");
+        let (_dir, paths) = scratch("gba");
         std::fs::write(
             paths.cheats_dir(SystemKind::Gba).join("PATTERN.txt"),
             "# a raw write and an encrypted line\n02000100:63\nF8A3CE39 45161C10\n",
@@ -876,20 +865,18 @@ mod tests {
 
         assert!(on_row(&mut app, 0, RowAct::Activate));
         assert_eq!(gba_book(&mut app), 0);
-        let _ = std::fs::remove_dir_all(paths.root());
     }
 
     #[test]
     fn a_console_without_a_list_still_gets_the_page() {
         // The SNES and the Advance are in the row's system set, so the drawer offers the page and
         // the empty list names where its file would go.
-        let paths = scratch("snes-empty");
+        let (_dir, paths) = scratch("snes-empty");
         let app = open_snes(&paths);
         let rows = rows(&app);
         assert_eq!(rows.len(), 1);
         assert!(rows[0].value.ends_with("PATTERN.txt"), "{}", rows[0].value);
         assert!(rows[0].systems.has(SystemKind::Snes));
         assert!(rows[0].systems.has(SystemKind::Gba));
-        let _ = std::fs::remove_dir_all(paths.root());
     }
 }

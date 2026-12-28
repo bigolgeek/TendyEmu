@@ -3,7 +3,6 @@
 //! Every image is built from literals in code; no external ROM files are read.
 
 use std::fs;
-use std::path::PathBuf;
 
 use tendy_core::crc32;
 use tendy_n64::cart::{MIN_CART_BYTES, REFUSED_TAG};
@@ -242,16 +241,7 @@ fn refuses_unsupported_media() {
 
 #[test]
 fn normalisation_does_not_rewrite_source_file_on_disk() {
-    let unique = format!(
-        "tendy-n64-cart-test-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos()
-    );
-    let dir: PathBuf = std::env::temp_dir().join(unique);
-    fs::create_dir_all(&dir).expect("create temp dir");
+    let dir = tendy_core::scratch::TempDir::new("tendy-n64-cart-test");
     let path = dir.join("sample.v64");
 
     let z64 = synthetic_z64();
@@ -266,6 +256,4 @@ fn normalisation_does_not_rewrite_source_file_on_disk() {
     // The file on disk remains byte-for-byte identical to the original .v64 image.
     let on_disk_after = fs::read(&path).expect("re-read v64 temp file");
     assert_eq!(on_disk_after, v64);
-
-    fs::remove_dir_all(&dir).expect("cleanup temp dir");
 }

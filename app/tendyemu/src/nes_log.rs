@@ -245,12 +245,10 @@ mod tests {
 
     #[test]
     fn a_lag_write_failure_stops_the_log_and_reaches_the_bar() {
-        let root = std::env::temp_dir().join(format!("tendyemu-nes-log-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).expect("the scratch folder is writable");
+        let root = tendy_core::scratch::TempDir::new("tendyemu-nes-log");
         let csv = root.join("game-lag.csv");
         std::fs::write(&csv, b"frame,polled\n").expect("the header is writable");
-        let mut app = App::new(Paths::new(root.clone()));
+        let mut app = App::new(Paths::new(root.path()));
         app.open_bytes("game.nes", rom(), Some(&root.join("game.nes")))
             .expect("the cartridge opens");
         app.set_paused(true);
@@ -266,6 +264,5 @@ mod tests {
             .clone();
         assert!(notice.contains("lag log"), "{notice}");
         assert!(!app.logs.running(Log::Lag), "a failed log is off");
-        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -495,10 +495,8 @@ mod tests {
 
     #[test]
     fn the_base_cartridge_is_checked_by_its_header_not_a_digest() {
-        let root =
-            std::env::temp_dir().join(format!("tendyemu-firmware-base-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let paths = Paths::new(&root);
+        let root = tendy_core::scratch::TempDir::new("tendyemu-firmware-base");
+        let paths = Paths::new(root.path());
         let folder = paths.firmware_dir(SystemKind::Snes);
         std::fs::create_dir_all(&folder).expect("the firmware folder");
 
@@ -528,15 +526,12 @@ mod tests {
             load(&paths, "sufami_turbo_base").expect("a base cartridge"),
             base
         );
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
     fn the_dsi_files_are_the_user_s_three_or_the_spec_s_line() {
-        let root =
-            std::env::temp_dir().join(format!("tendyemu-firmware-dsi-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let paths = Paths::new(&root);
+        let root = tendy_core::scratch::TempDir::new("tendyemu-firmware-dsi");
+        let paths = Paths::new(root.path());
 
         // Nothing supplied: the spec's line, and no folder path in it.
         let why = dsi(&paths, [None; 3]).expect_err("no files");
@@ -580,15 +575,12 @@ mod tests {
         assert_eq!(files[0], named7);
         assert_eq!(files[1], root.join("ds").join("bios9i.bin"));
         assert_eq!(files[2], named_nand);
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
     fn the_ipl_is_the_user_s_own_or_the_boot_menu_s_line() {
-        let root =
-            std::env::temp_dir().join(format!("tendyemu-firmware-ipl-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let paths = Paths::new(&root);
+        let root = tendy_core::scratch::TempDir::new("tendyemu-firmware-ipl");
+        let paths = Paths::new(root.path());
         assert_eq!(gamecube_ipl(&paths).expect_err("no IPL"), IPL_REFUSAL);
         std::fs::create_dir_all(root.join("gc")).expect("the gc folder");
         std::fs::write(root.join("gc").join(IPL_FILE), [0u8; 8]).expect("the IPL");
@@ -596,17 +588,14 @@ mod tests {
             gamecube_ipl(&paths).expect("the user's IPL"),
             root.join("gc").join("ipl.bin")
         );
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// Spec `01-addons.md` §2.2/§2.5: the BS-X BIOS is the user's own 1 MiB `$E5` image, refused by
     /// name and by byte when it is not — never guessed at, and never shipped.
     #[test]
     fn the_bsx_bios_is_one_mib_with_the_boards_byte() {
-        let root =
-            std::env::temp_dir().join(format!("tendyemu-firmware-bsx-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let paths = Paths::new(&root);
+        let root = tendy_core::scratch::TempDir::new("tendyemu-firmware-bsx");
+        let paths = Paths::new(root.path());
 
         // Nothing supplied: the file and the setting are named, not the folder.
         let why = load(&paths, BSX_BIOS).expect_err("no BIOS");
@@ -645,6 +634,5 @@ mod tests {
         bios[BSX_BIOS_BYTE_AT] = BSX_BIOS_BYTE;
         std::fs::write(&path, &bios).expect("the BIOS");
         assert_eq!(load(&paths, BSX_BIOS).expect("the user's BIOS"), bios);
-        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -1116,12 +1116,9 @@ mod tests {
         one(cheat_lines).remove(0).entries.remove(0).codes
     }
 
-    /// A fresh directory for a load test, unique to the tag and process.
-    fn scratch(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("nes-cheatdb-{}-{tag}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+    /// A fresh directory for a load test, removed when its guard drops.
+    fn scratch(tag: &str) -> tendy_core::scratch::TempDir {
+        tendy_core::scratch::TempDir::new(&format!("nes-cheatdb-{tag}"))
     }
 
     #[test]
@@ -1619,8 +1616,6 @@ cheat0_code = \"6000:01\"
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].name, "8 Eyes (USA)");
         assert_eq!(records[0].entries.len(), 1);
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1633,7 +1628,6 @@ cheat0_code = \"6000:01\"
             err.to_string().contains("absent.cht"),
             "the report names the file: {err}"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1664,8 +1658,6 @@ cheat0_code = \"6000:01\"
 
         // A directory that is not there means no cheats yet, not an error.
         assert!(load_dir(&dir.join("absent")).unwrap().records.is_empty());
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1694,8 +1686,6 @@ cheat0_code = \"6000:01\"
             report.contains("bad.cht") && report.contains("line 1"),
             "the report names the file and the line: {report}"
         );
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1920,8 +1910,6 @@ cheat0_code = \"6000:01\"
             report.contains("bad.cht") && report.contains("line 2"),
             "the report names the file and the line: {report}"
         );
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

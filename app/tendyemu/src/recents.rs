@@ -303,13 +303,11 @@ pub fn clear(paths: &Paths) -> io::Result<Vec<Recent>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tendy_core::scratch::TempDir;
 
-    fn scratch(name: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("tendyemu-recents-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+    /// A guarded scratch folder, removed when the test ends.
+    fn scratch(name: &str) -> TempDir {
+        TempDir::new(&format!("tendyemu-recents-{name}"))
     }
 
     #[test]
@@ -320,14 +318,13 @@ mod tests {
     #[test]
     fn a_missing_file_is_an_empty_list() {
         let root = scratch("missing");
-        assert!(load(&Paths::new(&root)).is_empty());
-        let _ = std::fs::remove_dir_all(&root);
+        assert!(load(&Paths::new(root.path())).is_empty());
     }
 
     #[test]
     fn a_line_carries_the_system_key_and_mixes_systems() {
         let root = scratch("mix");
-        let paths = Paths::new(&root);
+        let paths = Paths::new(root.path());
         let gb = root.join("a.gb");
         let snes = root.join("b.sfc");
         std::fs::write(&gb, b"x").unwrap();
@@ -343,13 +340,12 @@ mod tests {
         // A file that has since disappeared is flagged, not dropped.
         std::fs::remove_file(&snes).unwrap();
         assert!(load(&paths)[0].gone);
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
     fn reopening_moves_a_rom_to_the_front_without_duplicating_it() {
         let root = scratch("move");
-        let paths = Paths::new(&root);
+        let paths = Paths::new(root.path());
         let first = root.join("a.gb");
         let second = root.join("b.nes");
         record(&paths, SystemKind::Gb, &first).unwrap();
@@ -363,25 +359,23 @@ mod tests {
         assert_eq!(load(&paths).len(), 1);
         clear(&paths).unwrap();
         assert!(load(&paths).is_empty());
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
     fn a_line_with_an_unknown_key_is_skipped() {
         let root = scratch("unknown");
-        let paths = Paths::new(&root);
+        let paths = Paths::new(root.path());
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(paths.recents_file(), "gb\tone.gb\nwat\ttwo.gb\n").unwrap();
         let recents = load(&paths);
         assert_eq!(recents.len(), 1);
         assert_eq!(recents[0].path, PathBuf::from("one.gb"));
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
     fn an_old_plain_text_recents_file_loads_unchanged() {
         let root = scratch("legacy");
-        let paths = Paths::new(&root);
+        let paths = Paths::new(root.path());
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(
             paths.recents_file(),
@@ -393,13 +387,12 @@ mod tests {
         assert_eq!(recents[0].path, PathBuf::from("one.gb"));
         assert_eq!(recents[1].path, PathBuf::from("dir/100% Pure (USA).sfc"));
         assert_eq!(recents[2].path, PathBuf::from("foo%20bar.nes"));
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
     fn tricky_utf8_paths_and_corrupt_escapes_are_handled() {
         let root = scratch("tricky");
-        let paths = Paths::new(&root);
+        let paths = Paths::new(root.path());
         let tricky = [
             PathBuf::from("esc:game.gb"),
             PathBuf::from(" spaced .nes"),
@@ -422,7 +415,6 @@ mod tests {
         let recents = load(&paths);
         assert_eq!(recents.len(), 1);
         assert_eq!(recents[0].path, PathBuf::from("ok.gb"));
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[cfg(unix)]
@@ -432,7 +424,7 @@ mod tests {
         use std::os::unix::ffi::OsStrExt;
 
         let root = scratch("non-utf8-unix");
-        let paths = Paths::new(&root);
+        let paths = Paths::new(root.path());
         let raw = OsStr::from_bytes(b"100%-\xff\xfe-\x80.gb");
         let path = root.join(raw);
         record(&paths, SystemKind::Gb, &path).unwrap();
@@ -444,7 +436,6 @@ mod tests {
             path.as_os_str().as_bytes()
         );
         assert!(forget(&paths, &path).unwrap().is_empty());
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[cfg(windows)]
@@ -454,7 +445,7 @@ mod tests {
         use std::os::windows::ffi::{OsStrExt, OsStringExt};
 
         let root = scratch("non-utf8-win");
-        let paths = Paths::new(&root);
+        let paths = Paths::new(root.path());
         // Include isolated high/low surrogates in reversed order so decode_utf16 sees both as
         // unpaired, alongside valid UTF-16, '%' and a supplementary-plane emoji.
         let units: Vec<u16> = [
@@ -471,6 +462,5 @@ mod tests {
         let expected_units: Vec<u16> = path.as_os_str().encode_wide().collect();
         assert_eq!(loaded_units, expected_units);
         assert!(forget(&paths, &path).unwrap().is_empty());
-        let _ = std::fs::remove_dir_all(&root);
     }
 }

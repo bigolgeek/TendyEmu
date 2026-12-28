@@ -347,9 +347,8 @@ mod tests {
 
     #[test]
     fn a_file_holds_only_what_the_game_names() {
-        let root = std::env::temp_dir().join(format!("tendyemu-games-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let paths = Paths::new(&root);
+        let root = tendy_core::scratch::TempDir::new("tendyemu-games");
+        let paths = Paths::new(root.path());
         set(&paths, SystemKind::Gb, 7, "scale", "6").unwrap();
         set(&paths, SystemKind::Gb, 7, "fullscreen", "true").unwrap();
         assert_eq!(
@@ -365,7 +364,6 @@ mod tests {
         let text = std::fs::read_to_string(path(&paths, SystemKind::Gb, 7)).unwrap();
         assert!(text.contains("scale = 6"), "{text}");
         assert!(!text.contains('['), "{text}");
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

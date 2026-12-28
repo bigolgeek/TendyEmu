@@ -1186,20 +1186,17 @@ mod tests {
     }
 
     /// A settings root of this test's own, empty.
-    fn scratch_paths(name: &str) -> crate::paths::Paths {
-        let paths = crate::paths::Paths::new(
-            std::env::temp_dir().join(format!("tendyemu-headless-{name}-{}", std::process::id())),
-        );
-        let _ = std::fs::remove_dir_all(paths.root());
-        std::fs::create_dir_all(paths.root()).expect("the scratch folder is writable");
-        paths
+    fn scratch_paths(name: &str) -> (tendy_core::scratch::TempDir, crate::paths::Paths) {
+        let dir = tendy_core::scratch::TempDir::new(&format!("tendyemu-headless-{name}"));
+        let paths = crate::paths::Paths::new(dir.path());
+        (dir, paths)
     }
 
     /// #111: the sweep used to exit before the start options were applied, so `--ram-init ones
     /// --seed 7 --write-config` wrote a settings file without them and the console read zeros.
     #[test]
     fn a_sweep_writes_the_start_options_before_it_reads_the_settings() {
-        let paths = scratch_paths("power-on");
+        let (_dir, paths) = scratch_paths("power-on");
         let rom = paths.root().join("power-on.nes");
         std::fs::write(&rom, nes_rom()).expect("the ROM is written");
         let code = cli_with(
@@ -1221,7 +1218,6 @@ mod tests {
             std::fs::read_to_string(paths.config_file()).expect("the settings file is written");
         assert!(written.contains("ram_init = \"ones\""), "{written}");
         assert!(written.contains("seed = 7"), "{written}");
-        let _ = std::fs::remove_dir_all(paths.root());
     }
 
     #[test]
@@ -1296,7 +1292,7 @@ mod tests {
             );
         }
 
-        let paths = scratch_paths("ds-flags");
+        let (_dir, paths) = scratch_paths("ds-flags");
         let firmware = paths.root().join("firmware.bin");
         let bios7 = paths.root().join("bios7.bin");
         let bios9 = paths.root().join("bios9.bin");
@@ -1326,7 +1322,6 @@ mod tests {
             loaded.config.value(tendy_core::SystemKind::Nds, "bios9"),
             Some(bios9.to_string_lossy().as_ref())
         );
-        let _ = std::fs::remove_dir_all(paths.root());
     }
 
     #[test]
@@ -1352,7 +1347,7 @@ mod tests {
     fn a_pokemon_mini_bios_set_in_config_reaches_the_headless_machine() {
         // F6 sweep: the sweep read `[gba] bios` and all of `[ds]`, but never `[pm] bios`, so it
         // ran the bundled FreeBIOS while the window ran the BIOS the user named.
-        let paths = scratch_paths("pm-bios");
+        let (_dir, paths) = scratch_paths("pm-bios");
         let bios = paths.root().join("my-pm-bios.bin");
         std::fs::write(&bios, [0u8; 16]).expect("the BIOS file is written");
         let rom = paths.root().join("game.min");
@@ -1377,6 +1372,5 @@ mod tests {
             ),
             other => panic!("the named BIOS was not read: {other:?}"),
         }
-        let _ = std::fs::remove_dir_all(paths.root());
     }
 }

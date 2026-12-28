@@ -3870,12 +3870,14 @@ mod streamed {
     use super::*;
     use crate::synth;
 
-    /// Writes `bytes` to a fresh file in the system temp directory. The caller removes it: Windows will
-    /// not delete a file the machine still has open.
-    fn temp_disc(tag: &str, bytes: &[u8]) -> std::path::PathBuf {
-        let path = std::env::temp_dir().join(format!("tendy-gc-{tag}-{}.bin", std::process::id()));
+    /// Writes `bytes` to a fresh file in a guarded temp folder. The machine holds the file open, so
+    /// dropping the guard while a machine still uses it fails harmlessly and the next run cleans up:
+    /// the guard is declared before the machine, so the machine drops first.
+    fn temp_disc(tag: &str, bytes: &[u8]) -> (tendy_core::scratch::TempDir, std::path::PathBuf) {
+        let dir = tendy_core::scratch::TempDir::new(&format!("tendy-gc-{tag}"));
+        let path = dir.join("disc.bin");
         std::fs::write(&path, bytes).expect("write the synthetic image");
-        path
+        (dir, path)
     }
 
     /// Bytes the machine's disc reader has taken from its file.
@@ -3897,7 +3899,7 @@ mod streamed {
     fn a_raw_image_streams_from_its_file() {
         let mut disc = synth::build_disc(&synth::build_dol(&synth::boot_program(), &[]));
         disc.resize(16 << 20, 0);
-        let path = temp_disc("stream", &disc);
+        let (_dir, path) = temp_disc("stream", &disc);
 
         let mut machine = GcMachine::open_with_cpu(&path, Cpu::Interpreter)
             .expect("the disc opens from its file");
@@ -3933,7 +3935,6 @@ mod streamed {
         assert_eq!(machine.core.emu.gekko.gprs[3], synth::EXPECTED_R3);
 
         drop(machine);
-        let _ = std::fs::remove_file(&path);
     }
 
     /// `06-gamecube.md` §8, S4: a disc at retail size opens from its file. The file is sparse — only
@@ -3943,7 +3944,7 @@ mod streamed {
     fn a_retail_size_image_opens_without_being_read() {
         const RETAIL: u64 = 1_459_978_240; // a 1.4 GB GameCube disc
         let disc = synth::build_disc(&synth::build_dol(&synth::boot_program(), &[]));
-        let path = temp_disc("retail", &disc);
+        let (_dir, path) = temp_disc("retail", &disc);
         let file = std::fs::OpenOptions::new()
             .write(true)
             .open(&path)
@@ -3966,7 +3967,6 @@ mod streamed {
         assert_eq!(machine.core.emu.gekko.gprs[3], synth::EXPECTED_R3);
 
         drop(machine);
-        let _ = std::fs::remove_file(&path);
     }
 
     /// `06-gamecube.md` §8, S4: the file table of a streamed image is read, and a boot whose
@@ -3976,7 +3976,7 @@ mod streamed {
     fn reads_the_file_table() {
         let dol = synth::build_dol(&synth::boot_program(), &[]);
         let disc = synth::build_disc_behind_the_table(&dol);
-        let path = temp_disc("table", &disc);
+        let (_dir, path) = temp_disc("table", &disc);
 
         let mut machine = GcMachine::open_with_cpu(&path, Cpu::Interpreter)
             .expect("the disc opens from its file");
@@ -3990,7 +3990,6 @@ mod streamed {
         );
 
         drop(machine);
-        let _ = std::fs::remove_file(&path);
     }
 
     /// `06-gamecube.md` §8, S4: a synthetic `.rvz` boots through the container's reader. The container
@@ -3999,7 +3998,7 @@ mod streamed {
     fn reads_a_synthetic_rvz() {
         let disc = synth::build_disc(&synth::build_dol(&synth::boot_program(), &[]));
         let rvz = synth::build_rvz(&disc);
-        let path = temp_disc("rvz", &rvz);
+        let (_dir, path) = temp_disc("rvz", &rvz);
 
         let mut machine =
             GcMachine::open_with_cpu(&path, Cpu::Interpreter).expect("the RVZ opens from its file");
@@ -4019,13 +4018,12 @@ mod streamed {
         assert_eq!(machine.core.emu.gekko.gprs[3], synth::EXPECTED_R3);
 
         drop(machine);
-        let _ = std::fs::remove_file(&path);
     }
 
     /// `06-gamecube.md` §2: a file that is not a disc image is refused by name, before any core exists.
     #[test]
     fn a_file_that_is_not_a_disc_is_refused() {
-        let path = temp_disc("not-a-disc", &[0u8; 0x1000]);
+        let (_dir, path) = temp_disc("not-a-disc", &[0u8; 0x1000]);
         let why = GcMachine::open(&path)
             .err()
             .expect("a blank file is refused");
@@ -4033,14 +4031,13 @@ mod streamed {
             why.contains("is not a GameCube disc image"),
             "refusal: {why}"
         );
-        let _ = std::fs::remove_file(&path);
     }
 
     /// `06-gamecube.md` §2: a disc cut short is refused with the spec's line, carrying the file name.
     #[test]
     fn a_disc_cut_short_is_refused_from_its_file() {
         let disc = synth::build_disc(&synth::build_dol(&synth::boot_program(), &[]));
-        let path = temp_disc("short", &disc[..0x800]);
+        let (_dir, path) = temp_disc("short", &disc[..0x800]);
         let why = GcMachine::open(&path)
             .err()
             .expect("a short disc is refused");
@@ -4051,7 +4048,6 @@ mod streamed {
                 "refused: {name} is a GameCube disc cut short (header or file table past the end)"
             )
         );
-        let _ = std::fs::remove_file(&path);
     }
 
     /// `06-gamecube.md` §2: a Wii disc is refused by name before any core exists.
@@ -4059,14 +4055,13 @@ mod streamed {
     fn a_wii_disc_is_refused_from_its_file() {
         let mut wii = vec![0u8; 0x1000];
         wii[0x18..0x1C].copy_from_slice(&gck_image::WII_MAGIC);
-        let path = temp_disc("wii", &wii);
+        let (_dir, path) = temp_disc("wii", &wii);
         let why = GcMachine::open(&path).err().expect("a Wii disc is refused");
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
         assert_eq!(
             why,
             format!("refused: {name} is a Wii disc; TendyEmu does not play Wii")
         );
-        let _ = std::fs::remove_file(&path);
     }
 
     /// #262 residual check on a real disc: save a state after boot, then compare the next frames
