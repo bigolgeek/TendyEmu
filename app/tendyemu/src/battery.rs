@@ -294,12 +294,11 @@ pub fn now_ms() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tendy_core::scratch::TempDir;
 
-    fn scratch(name: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("tendyemu-battery-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        dir
+    /// A guarded scratch folder, removed when the test ends.
+    fn scratch(name: &str) -> TempDir {
+        TempDir::new(&format!("tendyemu-battery-{name}"))
     }
 
     #[test]
@@ -322,7 +321,7 @@ mod tests {
     #[test]
     fn a_gamecube_card_lands_beside_the_saves_one_per_slot() {
         let root = scratch("gc-card");
-        let paths = Paths::new(&root);
+        let paths = Paths::new(root.path());
         let rom = Path::new("games/Melee.iso");
         assert_eq!(
             memory_card_path(&paths, rom, 0),
@@ -349,13 +348,12 @@ mod tests {
             read_memory_card(&paths, rom, 1).is_none(),
             "slot B is empty"
         );
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
     fn the_two_sufami_sockets_never_share_a_save_file() {
         let root = scratch("sufami");
-        let paths = Paths::new(&root);
+        let paths = Paths::new(root.path());
         let rom = Path::new("games/SD Gundam.sfc");
         assert_eq!(
             sufami_save_path(&paths, rom, 0),
@@ -370,16 +368,14 @@ mod tests {
             None,
             "no dump, nothing to adopt"
         );
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
     fn a_save_lands_in_the_system_folder_under_the_rom_s_stem() {
         let root = scratch("path");
-        let paths = Paths::new(&root);
+        let paths = Paths::new(root.path());
         let file = save_path(&paths, SystemKind::Snes, Path::new("games/Zelda.sfc"));
         assert_eq!(file, root.join("snes").join("saves").join("Zelda.srm"));
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -409,7 +405,7 @@ mod tests {
     #[test]
     fn a_write_leaves_no_temporary_file_behind() {
         let root = scratch("write");
-        let paths = Paths::new(&root);
+        let paths = Paths::new(root.path());
         let rom = Path::new("Zelda.gb");
         let file = write(&paths, SystemKind::Gb, rom, &[1, 2, 3]).expect("the write must succeed");
         assert_eq!(std::fs::read(&file).unwrap(), vec![1, 2, 3]);
@@ -417,6 +413,5 @@ mod tests {
         // The per-system file wins on read, and a body beside the ROM is still found.
         assert_eq!(read(&paths, SystemKind::Gb, rom).unwrap(), vec![1, 2, 3]);
         assert_eq!(read(&paths, SystemKind::Gb, Path::new("missing.gb")), None);
-        let _ = std::fs::remove_dir_all(&root);
     }
 }

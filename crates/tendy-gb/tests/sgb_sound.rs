@@ -339,8 +339,7 @@ fn a_machine_without_a_chip_saves_and_loads() {
 fn the_sgb_cartridge_image_is_checked() {
     use std::io::Write;
 
-    let dir = std::env::temp_dir().join(format!("gb-sgb-rom-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("a scratch dir");
+    let dir = tendy_core::scratch::TempDir::new("gb-sgb-rom");
     let write = |name: &str, bytes: &[u8]| {
         let path = dir.join(name);
         let mut file = std::fs::File::create(&path).expect("a scratch file");
@@ -376,8 +375,6 @@ fn the_sgb_cartridge_image_is_checked() {
     let why = tendy_gb::sgb::sound::load_rom(&dir.join("missing.sfc"))
         .expect_err("a file that is not there is refused");
     assert!(!why.is_empty(), "and says why");
-
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// `SOU_TRN`: header `$49` (`$09 << 3 | 1`), "Byte 1-F Not used (zero)" — the payload is in VRAM.

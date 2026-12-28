@@ -5,7 +5,6 @@
 //! test pins it to its known vector.
 
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::path::PathBuf;
 use std::ptr;
 use std::time::{Duration, Instant};
 
@@ -48,12 +47,9 @@ unsafe impl GlobalAlloc for RefusingAllocator {
 #[global_allocator]
 static ALLOCATOR: RefusingAllocator = RefusingAllocator;
 
-/// A fresh empty folder per test, named with the process id so parallel tests cannot collide.
-fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("tendy_patch_{name}_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("the scratch folder is writable");
-    dir
+/// A fresh empty folder per test, removed when its guard drops.
+fn scratch(name: &str) -> tendy_core::scratch::TempDir {
+    tendy_core::scratch::TempDir::new(&format!("tendy_patch_{name}"))
 }
 
 /// One IPS record: 3-byte offset, 16-bit length, then the data.
@@ -363,5 +359,4 @@ fn patch_beside_rom_found_each_system() {
     let bare = dir.join("bare.nes");
     std::fs::write(&bare, b"0123456789").expect("the ROM is written");
     assert_eq!(beside(&bare), None);
-    let _ = std::fs::remove_dir_all(&dir);
 }

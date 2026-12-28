@@ -162,7 +162,8 @@ fn the_drawer_sets_each_vs_dip_switch_and_a_plain_nes_has_none() {
     );
 
     // A plain NES has no cabinet: the row is not offered at all.
-    let mut plain = App::new(Scratch::new("plain-nes").paths());
+    let scratch = Scratch::new("plain-nes");
+    let mut plain = App::new(scratch.paths());
     plain
         .open_bytes("plain.nes", nes2_rom(0), None)
         .expect("a plain cartridge opens");
@@ -1042,8 +1043,8 @@ fn picture(app: &mut App, frames: u32) -> Vec<u8> {
 fn both_layers_shown_keeps_the_picture_and_each_key_hides_only_its_own() {
     // The picture with both layers shown is the picture before the two keys existed: the keys
     // default to showing both, so no setting at all is the same run.
-    let plain = scene(&Scratch::new("layers-plain"));
-    let mut plain = plain;
+    let scratch = Scratch::new("layers-plain");
+    let mut plain = scene(&scratch);
     let shown = picture(&mut plain, 3);
     assert_eq!(
         &shown[0..4],

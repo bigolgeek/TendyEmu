@@ -1719,15 +1719,16 @@ mod tests {
 
     struct Scratch {
         root: std::path::PathBuf,
+        _dir: tendy_core::scratch::TempDir,
     }
 
     impl Scratch {
         fn new(name: &str) -> Scratch {
-            let root =
-                std::env::temp_dir().join(format!("tendyemu-audio-{name}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&root);
-            std::fs::create_dir_all(&root).expect("the scratch folder is writable");
-            Scratch { root }
+            let dir = tendy_core::scratch::TempDir::new(&format!("tendyemu-audio-{name}"));
+            Scratch {
+                root: dir.path().to_path_buf(),
+                _dir: dir,
+            }
         }
 
         fn paths(&self) -> crate::paths::Paths {
@@ -1738,12 +1739,6 @@ mod tests {
             let path = self.root.join(name);
             std::fs::write(&path, bytes).expect("the scratch ROM is writable");
             path
-        }
-    }
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.root);
         }
     }
 

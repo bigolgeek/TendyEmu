@@ -194,7 +194,8 @@ fn trace_log_does_not_perturb_emulation() {
 /// every completed frame's lines on disk and never a partial line (the killed-run rule).
 #[test]
 fn buffer_flushes_per_frame() {
-    let path = std::env::temp_dir().join(format!("nes-trace-log-flush-{}.log", std::process::id()));
+    let dir = tendy_core::scratch::TempDir::new("nes-trace-log-flush");
+    let path = dir.join("trace.log");
     let file = std::fs::File::create(&path).expect("temp trace log");
     let mut tracer = Tracer::new(BufWriter::new(file));
     let mut nes = Nes::new(&loop_rom()).expect("synthetic NROM");
@@ -235,7 +236,6 @@ fn buffer_flushes_per_frame() {
     tracer.out.flush().expect("flush at exit");
     let all = std::fs::read_to_string(&path).expect("read the temp trace log");
     assert_eq!(all.lines().count() as u64, tracer.lines);
-    std::fs::remove_file(&path).ok();
 }
 
 // --------------------------------------------------------------------------------------------

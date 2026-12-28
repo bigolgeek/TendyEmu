@@ -1573,8 +1573,8 @@ mod tests {
 
     #[test]
     fn what_any_pad_held_at_the_menu_waits_to_be_let_go() {
-        let dir = std::env::temp_dir().join(format!("tendy-pad-slots-{}", std::process::id()));
-        let mut app = App::new(Paths::new(dir));
+        let dir = tendy_core::scratch::TempDir::new("tendy-pad-slots");
+        let mut app = App::new(Paths::new(dir.path()));
         let held = [None, Some(state(&[GamepadButton::A]))];
         // No game: a screen that is not the game's.
         frame(&mut app, &held);
@@ -1593,8 +1593,7 @@ mod tests {
 
     #[test]
     fn a_trigger_pulled_as_the_menu_closes_waits_to_be_let_go() {
-        let dir = std::env::temp_dir().join(format!("tendy-pad-trigger-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("the scratch folder is writable");
+        let dir = tendy_core::scratch::TempDir::new("tendy-pad-trigger");
         // A built, empty 32 KiB Game Boy cartridge: the game has to be running.
         let mut rom = vec![0u8; 0x8000];
         rom[0x100..0x104].copy_from_slice(&[0x00, 0xC3, 0x50, 0x01]);
@@ -1602,7 +1601,7 @@ mod tests {
             .iter()
             .fold(0u8, |sum, byte| sum.wrapping_sub(*byte).wrapping_sub(1));
         std::fs::write(dir.join("trigger.gb"), rom).expect("writable");
-        let mut app = App::new(Paths::new(dir.clone()));
+        let mut app = App::new(Paths::new(dir.path()));
         app.open(&dir.join("trigger.gb"))
             .expect("the built cartridge opens");
 
@@ -1623,7 +1622,6 @@ mod tests {
         // A worn trigger rests a little off zero.
         assert_eq!(pull(&mut app, TRIGGER_RELEASE, 255), (TRIGGER_RELEASE, 255));
         assert_eq!(pull(&mut app, 200, 255), (200, 255), "a new pull");
-        std::fs::remove_dir_all(dir).expect("removable");
     }
 
     #[test]

@@ -683,13 +683,11 @@ mod tests {
 
     #[test]
     fn the_unlock_file_round_trips() {
-        let dir = std::env::temp_dir().join(format!("tendy-ra-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = tendy_core::scratch::TempDir::new("tendy-ra-test");
         save_unlocked(&dir, "abc", &["1".to_string(), "2".to_string()]).unwrap();
         assert_eq!(
             load_unlocked(&dir, "abc"),
             vec!["1".to_string(), "2".to_string()]
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -191,11 +191,8 @@ fn paint(out: &mut [u8], scale: usize, art: &[u8], x: usize, y: usize) {
 // Packs written for the test (the design: no vendored art).
 // ---------------------------------------------------------------------------------------------
 
-fn pack_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("nes_hdpack_{}_{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn pack_dir(name: &str) -> tendy_core::scratch::TempDir {
+    tendy_core::scratch::TempDir::new(&format!("nes_hdpack_{name}"))
 }
 
 fn write_png(path: &Path, rgba: &[u8; 16 * 16 * 4]) {
@@ -241,7 +238,11 @@ fn anchored() -> [u8; 16 * 16 * 4] {
 }
 
 /// Write `hires.txt` plus `a.png` (red) and `b.png` (blue), and load it.
-fn load_pack(name: &str, ver: u16, lines: &[&str]) -> (PathBuf, Option<Pack>, Vec<String>) {
+fn load_pack(
+    name: &str,
+    ver: u16,
+    lines: &[&str],
+) -> (tendy_core::scratch::TempDir, Option<Pack>, Vec<String>) {
     let dir = pack_dir(name);
     write_png(&dir.join("a.png"), &solid(RED));
     write_png(&dir.join("b.png"), &solid(BLUE));
@@ -256,7 +257,7 @@ fn load_pack(name: &str, ver: u16, lines: &[&str]) -> (PathBuf, Option<Pack>, Ve
 }
 
 /// The A/B rule pair for the background key: `terms` draws red `a.png`, the fallback blue `b.png`.
-fn ab_bg(name: &str, extra: &[&str], terms: &str) -> (PathBuf, Pack) {
+fn ab_bg(name: &str, extra: &[&str], terms: &str) -> (tendy_core::scratch::TempDir, Pack) {
     let mut body: Vec<String> = extra.iter().map(|s| (*s).to_string()).collect();
     body.push(format!("[{terms}]<tile>{BG_RULE}"));
     body.push(format!("<tile>{BG_FALLBACK}"));
@@ -269,7 +270,7 @@ fn ab_bg(name: &str, extra: &[&str], terms: &str) -> (PathBuf, Pack) {
 }
 
 /// The A/B rule pair for the sprite key (red/blue), which is where the three flags are read.
-fn ab_sprite(name: &str, terms: &str) -> (PathBuf, Pack) {
+fn ab_sprite(name: &str, terms: &str) -> (tendy_core::scratch::TempDir, Pack) {
     let body = [
         format!("[{terms}]<tile>{SPR_RULE}"),
         format!("<tile>{SPR_FALLBACK}"),
@@ -1231,7 +1232,7 @@ fn a_background_name_with_a_slash_rejects_the_pack() {
 // ---------------------------------------------------------------------------------------------
 
 /// A pack with `a.png` (red), `b.png` (blue) and `lines`, loaded; panics with the notices.
-fn bg_pack(name: &str, lines: &[&str]) -> (PathBuf, Pack) {
+fn bg_pack(name: &str, lines: &[&str]) -> (tendy_core::scratch::TempDir, Pack) {
     let (dir, pack, notices) = load_pack(name, 105, lines);
     (
         dir,

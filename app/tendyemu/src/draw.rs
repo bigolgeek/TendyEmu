@@ -1230,10 +1230,8 @@ mod tests {
     /// ROM picker; a click elsewhere, or with the drawer open, does nothing.
     #[test]
     fn a_click_on_the_open_rom_button_asks_for_a_rom() {
-        let root = std::env::temp_dir().join(format!("tendyemu-draw-click-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).expect("the scratch folder is writable");
-        let mut app = App::new(crate::paths::Paths::new(&root));
+        let root = tendy_core::scratch::TempDir::new("tendyemu-draw-click");
+        let mut app = App::new(crate::paths::Paths::new(root.path()));
         let (w, h) = (960.0, 720.0);
 
         let idle = idle_button(w, h);
@@ -1270,7 +1268,6 @@ mod tests {
             app.refusal().is_some(),
             "a click on the button does not dismiss the refusal"
         );
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// #273 (F2): the drawer painted only the first hint line; both are painted now for every
@@ -1310,9 +1307,8 @@ mod tests {
         }
 
         // The row count shares the first hint line and still fits beside the longest hint.
-        let root =
-            std::env::temp_dir().join(format!("tendyemu-draw-footer-{}", std::process::id()));
-        let app = App::new(crate::paths::Paths::new(root));
+        let root = tendy_core::scratch::TempDir::new("tendyemu-draw-footer");
+        let app = App::new(crate::paths::Paths::new(root.path()));
         let mut menu = Menu::new();
         menu.open();
         menu.set_rows(menu::Rows::collect(&app));

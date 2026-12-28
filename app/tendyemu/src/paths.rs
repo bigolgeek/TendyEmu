@@ -272,9 +272,8 @@ mod tests {
 
     #[test]
     fn a_fresh_install_gets_every_folder_and_no_config_file() {
-        let root = std::env::temp_dir().join(format!("tendyemu-paths-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let paths = Paths::new(&root);
+        let root = tendy_core::scratch::TempDir::new("tendyemu-paths");
+        let paths = Paths::new(root.path());
         paths.ensure_layout().unwrap();
         for system in SystemKind::ALL {
             for dir in [
@@ -293,6 +292,5 @@ mod tests {
         assert!(paths.movies_dir(SystemKind::Nes).is_dir());
         assert!(paths.firmware_dir(SystemKind::Snes).is_dir());
         assert!(!paths.config_file().exists());
-        let _ = std::fs::remove_dir_all(&root);
     }
 }

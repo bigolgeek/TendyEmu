@@ -1398,25 +1398,20 @@ mod tests {
 
     #[test]
     fn a_write_replaces_the_file_atomically_and_leaves_no_temporary() {
-        let root = std::env::temp_dir().join(format!("tendyemu-config-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let paths = Paths::new(&root);
+        let root = tendy_core::scratch::TempDir::new("tendyemu-config");
+        let paths = Paths::new(root.path());
         write_value(&paths, "gb", "scale", "5").unwrap();
         assert_eq!(
             load(&paths).config.value(SystemKind::Gb, "scale"),
             Some("5")
         );
         assert!(!paths.config_file().with_extension("tmp").exists());
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
     fn save_keeps_comments_blank_lines_and_unknown_keys_byte_for_byte() {
-        let root =
-            std::env::temp_dir().join(format!("tendyemu-config-keep-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let paths = Paths::new(&root);
-        std::fs::create_dir_all(&root).unwrap();
+        let root = tendy_core::scratch::TempDir::new("tendyemu-config-keep");
+        let paths = Paths::new(root.path());
 
         let original = "\
 # Hand-written settings file
@@ -1450,7 +1445,6 @@ extra = 42
             loaded.config.value(SystemKind::Gb, "palette"),
             Some("pocket")
         );
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -1490,10 +1484,8 @@ fds_bios = \"disksys.rom\"
 
     #[test]
     fn missing_or_empty_file_gets_full_default_text() {
-        let root =
-            std::env::temp_dir().join(format!("tendyemu-config-empty-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let paths = Paths::new(&root);
+        let root = tendy_core::scratch::TempDir::new("tendyemu-config-empty");
+        let paths = Paths::new(root.path());
 
         let mut config = Config::new();
         config.set("app", "scale", "4");
@@ -1508,8 +1500,6 @@ fds_bios = \"disksys.rom\"
         std::fs::write(paths.config_file(), "").unwrap();
         save(&paths, &config).unwrap();
         assert_eq!(std::fs::read_to_string(paths.config_file()).unwrap(), full);
-
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
