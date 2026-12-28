@@ -195,6 +195,43 @@ fn a_store_into_the_blocks_own_later_instruction_runs_the_new_word() {
     }
 }
 
+/// #281 through a paired-single store: the same rule as `a_store_into_the_blocks_own_later_...`,
+/// with `psq_st` writing the later word (`li r3, 1` becomes `li r3, 2`).
+#[test]
+fn a_paired_single_store_into_the_blocks_own_later_instruction_runs_the_new_word() {
+    for cache_on in [false, true] {
+        for &cpu in CPUS {
+            let mut asm = if cache_on { Asm::new() } else { Asm::bare() };
+            asm.load(8, 0x2000); // MSR[FP]
+            asm.0.push(31 << 26 | 8 << 21 | 146 << 1); // mtmsr r8
+            // f3's lanes as f64: f32::from_bits(LI_R3_2) and f32::from_bits(NOP).
+            asm.store(0x3F0C_0000, 14, 0);
+            asm.store(0x4000_0000, 14, 4);
+            asm.store(0x4400_0000, 14, 8);
+            asm.store(0, 14, 12);
+            asm.0.push(50 << 26 | 1 << 21 | 14 << 16); // lfd f1, 0(r14)
+            asm.0.push(50 << 26 | 2 << 21 | 14 << 16 | 8); // lfd f2, 8(r14)
+            asm.0.push(4 << 26 | 3 << 21 | 1 << 16 | 2 << 11 | 528 << 1); // ps_merge00 f3, f1, f2
+            let line = (asm.pc() + 4 * 10).next_multiple_of(32);
+            let slot = line + 0x18;
+            asm.load(15, slot);
+            while asm.pc() < line + 0x10 {
+                asm.0.push(NOP);
+            }
+            assert_eq!(asm.pc(), line + 0x10);
+            asm.0.push(60 << 26 | 3 << 21 | 15 << 16); // psq_st f3, 0(r15), 0, 0
+            asm.0.push(NOP);
+            assert_eq!(asm.pc(), slot);
+            asm.0.push(LI_R3_1);
+            asm.0.push(NOP);
+            asm.0.push(24 << 26 | 3 << 21 | 5 << 16); // ori r5, r3, 0
+            let want = if cache_on { 1 } else { 2 };
+            let got = asm.run(cpu).core.emu.gekko.gprs[5];
+            assert_eq!(got, want, "{cpu:?}, cache on: {cache_on}");
+        }
+    }
+}
+
 /// #278: a line the CPU has not reached is not cached, even when the recompiler has already
 /// translated it, so a store to it shows when execution gets there.
 ///
