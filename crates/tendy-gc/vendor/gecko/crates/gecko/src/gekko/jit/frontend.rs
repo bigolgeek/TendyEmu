@@ -426,6 +426,17 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
         builder.set_state(self.registers.nia, value);
     }
 
+    /// TendyEmu spike edit: after an instruction whose callback can dirty compiled code (a store,
+    /// `dcbz`, a cache op), leave the block at the next instruction when the runtime flagged it,
+    /// so the dispatcher drops the stale blocks and the next instruction is fetched anew. The
+    /// interpreter fetches each word as it goes and so runs the new word at once (#281).
+    pub(super) fn exit_if_code_dirty(&self, builder: &mut FunctionBuilder, pc: u32) {
+        let next = builder.iconst(Type::I32, pc.wrapping_add(4) as u64);
+        self.set_next_pc(builder, next);
+        let dirty = builder.get_state(self.registers.dirty);
+        builder.exit_if(dirty);
+    }
+
     fn general_or_zero(&self, builder: &mut FunctionBuilder, register: u8) -> Value {
         if register == 0 {
             builder.iconst(Type::I32, 0)

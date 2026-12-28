@@ -281,6 +281,15 @@ Each change carries a `TendyEmu spike edit:` comment at the site.
 38. `crates/backend-wgpu/src/check.rs` (new), `src/lib.rs`, `src/pipeline.rs` —
     `GxRenderer::build_check_pipelines` builds the draw shader before any draw, so
     `src/machine.rs` can refuse a disc on a driver that rejects it. Marked at the sites.
+39. `crates/gecko/src/gekko/jit/frontend.rs` (`GekkoFrontend::exit_if_code_dirty`),
+    `frontend/memory.rs` (`string_memory`, the store path of `memory`, `dcbz`/`dcbz_l`),
+    `frontend/system.rs` (`dcbf`/`dcbi`/`dcbst`/`icbi`) and `frontend/quantized.rs` (paired-single
+    stores) — after a store or cache instruction whose callback can flag compiled code dirty
+    (`Mmio::jit_dirty`), the block ends at the next instruction when it was flagged. Before, the
+    block kept running its already-compiled later instructions, so a block that stored over its own
+    later instruction ran the old word once on the recompiler; the interpreter fetches each word
+    and ran the new one, so the two disagreed (#281). The check is one byte load and a branch per
+    store in a block. This closes the exception noted in 27. Marked at the sites.
 
 ## Licence obligations
 

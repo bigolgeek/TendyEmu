@@ -476,7 +476,9 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
             | opcode::TLBLD
             | opcode::TLBLI => {}
             opcode::DCBF | opcode::DCBI | opcode::DCBST | opcode::ICBI => {
-                self.cache_instruction(builder, instruction)
+                self.cache_instruction(builder, instruction);
+                // TendyEmu spike edit: #281 (see `exit_if_code_dirty`).
+                self.exit_if_code_dirty(builder, pc);
             }
             opcode::MFMSR => {
                 let value = builder.get_state(self.registers.msr);
