@@ -230,9 +230,8 @@ Each change carries a `TendyEmu spike edit:` comment at the site.
     `crates/gecko/src/gekko/jit/engine.rs` (`Instance::compile`, `Instance::fastmem`),
     `crates/gecko/src/gekko/jit/frontend.rs` (`HostMemory`, `GekkoFrontend`, `ends_block`) and
     `crates/gecko/src/gekko/jit/frontend/system.rs` (`cache`, `reach_line`, the `dcbz` lowering)
-    — a build with the recompiler now treats the instruction cache as one without it does, with one
-    exception: a compiled block that stores over its own later instruction with no `isync` may
-    still run the old word once (the architecture requires `icbi; isync`). No
+    — a build with the recompiler now treats the instruction cache as one without it does (a
+    block that stores over its own later instruction: see 40). No
     write drops a line, only `icbi`, HID0 and a state load (#278). Translation reads ahead
     without filling lines; a compiled block fills each line as execution reaches it, from one
     flag per line; `isync` ends a block. `dcbz` over a compiled line zeroes it and drops the
@@ -287,6 +286,15 @@ Each change carries a `TendyEmu spike edit:` comment at the site.
     the DirectX 12 first-use freeze (#282): it has no constants to fold, so it took 0.3-34.8 s
     against 0.02-0.41 s for the specialised pipeline. The load-time shader check now builds the
     specialised pipeline it will actually use. Marked at the sites.
+40. `crates/gecko/src/gekko/jit/frontend.rs` (`GekkoFrontend::exit_if_code_dirty`),
+    `frontend/memory.rs` (`string_memory`, the store path of `memory`, `dcbz`/`dcbz_l`),
+    `frontend/system.rs` (`dcbf`/`dcbi`/`dcbst`/`icbi`) and `frontend/quantized.rs` (paired-single
+    stores) — after a store or cache instruction whose callback can flag compiled code dirty
+    (`Mmio::jit_dirty`), the block ends at the next instruction when it was flagged. Before, the
+    block kept running its already-compiled later instructions, so a block that stored over its own
+    later instruction ran the old word once on the recompiler; the interpreter fetches each word
+    and ran the new one, so the two disagreed (#281). The check is one byte load and a branch per
+    store in a block. This closes the exception that 27 used to note. Marked at the sites.
 
 ## Licence obligations
 

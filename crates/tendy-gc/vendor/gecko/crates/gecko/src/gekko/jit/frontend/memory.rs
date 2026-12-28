@@ -145,6 +145,11 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
             let one = builder.iconst(Type::I32, 1);
             address = builder.iadd(address, one);
         }
+
+        if !load {
+            // TendyEmu spike edit: #281 (see `exit_if_code_dirty`).
+            self.exit_if_code_dirty(builder, pc);
+        }
     }
 
     pub(super) fn memory(
@@ -227,6 +232,8 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
 
         if matches!(operation, opcode::DCBZ | opcode::DCBZ_L) {
             self.cache_instruction(builder, instruction);
+            // TendyEmu spike edit: #281 (see `exit_if_code_dirty`).
+            self.exit_if_code_dirty(builder, pc);
             return true;
         }
 
@@ -338,6 +345,11 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
         } else if operation == opcode::STWCX_DOT {
             let empty = builder.iconst(Type::I32, crate::gekko::Gekko::NO_RESERVATION as u64);
             builder.set_state(self.registers.reservation, empty);
+        }
+
+        if !load {
+            // TendyEmu spike edit: #281 (see `exit_if_code_dirty`).
+            self.exit_if_code_dirty(builder, pc);
         }
 
         true

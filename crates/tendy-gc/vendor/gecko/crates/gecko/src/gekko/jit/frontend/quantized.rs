@@ -334,5 +334,10 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
         ) {
             builder.set_state(self.registers.general[instruction.ra() as usize], address);
         }
+
+        if !load {
+            // TendyEmu spike edit: #281 (see `exit_if_code_dirty`).
+            self.exit_if_code_dirty(builder, at.pc);
+        }
     }
 }

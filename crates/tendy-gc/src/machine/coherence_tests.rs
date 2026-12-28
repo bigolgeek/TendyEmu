@@ -34,13 +34,19 @@ fn x_form(op: u32, rt: u32, ra: u32, rb: u32, xo: u32) -> u32 {
 struct Asm(Vec<u32>);
 
 impl Asm {
-    /// Writes `li r3, 1; blr` at `X`, turns the instruction cache on, empty.
-    fn new() -> Self {
+    /// Writes `li r3, 1; blr` at `X`, with the instruction cache left off.
+    fn bare() -> Self {
         let mut asm = Asm(Vec::new());
         asm.load(4, X);
         asm.load(14, Y);
         asm.store(LI_R3_1, 4, 0);
         asm.store(BLR, 4, 4);
+        asm
+    }
+
+    /// [`Asm::bare`], then turns the instruction cache on, empty.
+    fn new() -> Self {
+        let mut asm = Asm::bare();
         asm.hid0(HID0_ICE | HID0_ICFI);
         asm
     }
@@ -141,6 +147,87 @@ fn a_plain_store_leaves_the_cached_line_until_icbi() {
                 (1, LI_R3_2, 1, 2),
                 "{cpu:?}, block live at the store: {compiled}: (before, data, stale fetch, after icbi)"
             );
+        }
+    }
+}
+
+/// #281: a block that stores over its own later instruction runs the new word when fetch can see
+/// it: always with the cache off, and with the cache on for a line not reached yet; a line already
+/// fetched keeps its old word, as on the interpreter.
+#[test]
+fn a_store_into_the_blocks_own_later_instruction_runs_the_new_word() {
+    for (cache_on, same_line) in [(false, true), (false, false), (true, true), (true, false)] {
+        for &cpu in CPUS {
+            let mut asm = if cache_on { Asm::new() } else { Asm::bare() };
+            let slot;
+            if same_line {
+                // The store and the patched word share one 32-byte line; NOPs run into the line
+                // first, so its words are fetched before the store.
+                asm.load(7, LI_R3_2);
+                let line = (asm.pc() + 4 * 12).next_multiple_of(32);
+                slot = line + 0x18;
+                asm.load(15, slot);
+                while asm.pc() < line + 0x10 {
+                    asm.0.push(NOP);
+                }
+                assert_eq!(asm.pc(), line + 0x10);
+                asm.0.push(36 << 26 | 7 << 21 | 15 << 16); // stw r7, 0(r15)
+                asm.0.push(NOP);
+            } else {
+                // The patched word is on a later line the CPU has not reached yet.
+                slot = (asm.pc() + 4 * 12).next_multiple_of(32);
+                asm.load(15, slot);
+                asm.store(LI_R3_2, 15, 0);
+                while asm.pc() < slot {
+                    asm.0.push(NOP);
+                }
+            }
+            assert_eq!(asm.pc(), slot);
+            asm.0.push(LI_R3_1); // the old word
+            asm.0.push(24 << 26 | 3 << 21 | 5 << 16); // ori r5, r3, 0
+            let want = if cache_on && same_line { 1 } else { 2 };
+            let got = asm.run(cpu).core.emu.gekko.gprs[5];
+            assert_eq!(
+                got, want,
+                "{cpu:?}, cache on: {cache_on}, same line: {same_line}"
+            );
+        }
+    }
+}
+
+/// #281 through a paired-single store: the same rule as `a_store_into_the_blocks_own_later_...`,
+/// with `psq_st` writing the later word (`li r3, 1` becomes `li r3, 2`).
+#[test]
+fn a_paired_single_store_into_the_blocks_own_later_instruction_runs_the_new_word() {
+    for cache_on in [false, true] {
+        for &cpu in CPUS {
+            let mut asm = if cache_on { Asm::new() } else { Asm::bare() };
+            asm.load(8, 0x2000); // MSR[FP]
+            asm.0.push(31 << 26 | 8 << 21 | 146 << 1); // mtmsr r8
+            // f3's lanes as f64: f32::from_bits(LI_R3_2) and f32::from_bits(NOP).
+            asm.store(0x3F0C_0000, 14, 0);
+            asm.store(0x4000_0000, 14, 4);
+            asm.store(0x4400_0000, 14, 8);
+            asm.store(0, 14, 12);
+            asm.0.push(50 << 26 | 1 << 21 | 14 << 16); // lfd f1, 0(r14)
+            asm.0.push(50 << 26 | 2 << 21 | 14 << 16 | 8); // lfd f2, 8(r14)
+            asm.0.push(4 << 26 | 3 << 21 | 1 << 16 | 2 << 11 | 528 << 1); // ps_merge00 f3, f1, f2
+            let line = (asm.pc() + 4 * 10).next_multiple_of(32);
+            let slot = line + 0x18;
+            asm.load(15, slot);
+            while asm.pc() < line + 0x10 {
+                asm.0.push(NOP);
+            }
+            assert_eq!(asm.pc(), line + 0x10);
+            asm.0.push(60 << 26 | 3 << 21 | 15 << 16); // psq_st f3, 0(r15), 0, 0
+            asm.0.push(NOP);
+            assert_eq!(asm.pc(), slot);
+            asm.0.push(LI_R3_1);
+            asm.0.push(NOP);
+            asm.0.push(24 << 26 | 3 << 21 | 5 << 16); // ori r5, r3, 0
+            let want = if cache_on { 1 } else { 2 };
+            let got = asm.run(cpu).core.emu.gekko.gprs[5];
+            assert_eq!(got, want, "{cpu:?}, cache on: {cache_on}");
         }
     }
 }
