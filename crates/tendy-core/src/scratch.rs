@@ -12,7 +12,13 @@ pub struct TempDir {
 
 impl TempDir {
     /// Removes any leftover folder of that name, recreates it empty and guards its removal.
+    /// `name` must be one plain path component: not empty, with no `/`, `\` or `..`.
+    #[must_use]
     pub fn new(name: &str) -> TempDir {
+        debug_assert!(
+            !name.is_empty() && !name.contains(['/', '\\']) && !name.contains(".."),
+            "scratch name must be one plain path component: {name:?}"
+        );
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let serial = NEXT.fetch_add(1, Ordering::Relaxed);
         let root = std::env::temp_dir().join(format!("{name}-{}-{serial}", std::process::id()));

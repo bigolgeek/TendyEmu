@@ -299,7 +299,8 @@ fn every_refusal_hint_names_a_page_and_row_that_exist() {
 
     // Every quoted row label in a hint must be offered on that page for some system, with no
     // game running.
-    let mut app = App::new(Scratch::new("hints").paths());
+    let scratch = Scratch::new("hints");
+    let mut app = App::new(scratch.paths());
     let available: BTreeMap<&str, BTreeSet<String>> = hints
         .iter()
         .map(|hint| hint.page.as_str())
@@ -336,7 +337,8 @@ fn every_refusal_hint_names_a_page_and_row_that_exist() {
 
 #[test]
 fn system_page_hints_name_the_system_whose_view_shows_the_row() {
-    let mut app = App::new(Scratch::new("hint-system").paths());
+    let scratch = Scratch::new("hint-system");
+    let mut app = App::new(scratch.paths());
     let views = every_system_view(&mut app, system_page());
     let hints = hint_targets();
     let mut checked = 0;
@@ -399,7 +401,8 @@ fn system_page_hints_name_the_system_whose_view_shows_the_row() {
 
 #[test]
 fn firmware_rows_are_reachable_with_no_game() {
-    let mut app = App::new(Scratch::new("firmware").paths());
+    let scratch = Scratch::new("firmware");
+    let mut app = App::new(scratch.paths());
     let views = every_system_view(&mut app, system_page());
 
     // Every firmware/BIOS path row the issue lists, keyed by the selector value that shows it.
@@ -659,7 +662,8 @@ fn rows_that_wait_for_a_start_say_so() {
 
 #[test]
 fn pause_and_reset_with_no_game_are_off_or_explained() {
-    let mut app = App::new(Scratch::new("pausereset").paths());
+    let scratch = Scratch::new("pausereset");
+    let mut app = App::new(scratch.paths());
     let level = find_page("This game")
         .or_else(|| find_page("Game"))
         .unwrap_or_else(|| {

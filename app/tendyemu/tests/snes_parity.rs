@@ -11,6 +11,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use tendy_core::scratch::TempDir;
 use tendy_core::{Buttons, SystemKind};
 use tendyemu::app::App;
 use tendyemu::headless;
@@ -293,17 +294,12 @@ fn snes_parity_rows_reachable() {
                 "{}: first run is the snes-rust folder",
                 row.feature
             );
-            let parent = std::env::temp_dir().join(format!(
-                "tendyemu-snes-parity-firstrun-{}",
-                std::process::id()
-            ));
-            let _ = fs::remove_dir_all(&parent);
-            let root = parent.join("tendyemu");
+            let parent = TempDir::new("tendyemu-snes-parity-firstrun");
+            let root = parent.path().join("tendyemu");
             fs::create_dir_all(&root).expect("the scratch root is writable");
-            fs::create_dir_all(parent.join("snes-rust")).expect("an old folder is writable");
+            fs::create_dir_all(parent.path().join("snes-rust")).expect("an old folder is writable");
             let fresh = App::new(Paths::new(root));
             let offered = labels(&fresh, Level::Setup);
-            let _ = fs::remove_dir_all(&parent);
             assert!(
                 offered.iter().any(|label| label == "Copy old files"),
                 "{}: an old snes-rust folder opens the copy offer; Setup has {offered:?}",
