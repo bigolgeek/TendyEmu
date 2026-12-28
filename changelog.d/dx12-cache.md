@@ -1,0 +1,1 @@
+- GameCube on DirectX 12: the picture no longer pauses for a few seconds the first time a game uses a new effect; the longest first-use hitch is now under half a second (#282).

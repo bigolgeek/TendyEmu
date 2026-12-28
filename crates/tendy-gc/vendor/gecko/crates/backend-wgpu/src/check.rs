@@ -1,14 +1,14 @@
-//! TendyEmu spike edit (whole file): builds GameCube draw pipelines ahead of any draw, so a
+//! TendyEmu spike edit: whole file — builds GameCube draw pipelines ahead of any draw, so a
 //! driver that refuses the shader is found while a disc can still be refused (the caller holds an
 //! error scope; without one wgpu closes the program).
 
-use crate::pipeline::{self, PipelineKey, UberPipelineKey};
+use crate::pipeline::{self, PipelineKey};
 use crate::shader_specialization::{self, ShaderKey, ShaderSpecializationKey};
 use crate::{FullPipelineKey, GxRenderer};
 
 impl GxRenderer {
     /// Builds and drops the draw pipeline of the smallest shader shape. With `full`, every
-    /// optional part is on, both as the general shader and as a specialised one.
+    /// optional part is on. These are the specialised pipelines draws actually use (#282).
     pub fn build_check_pipelines(&self, device: &wgpu::Device, full: bool) {
         let shader = ShaderKey {
             num_tev_stages: if full { 2 } else { 1 },
@@ -26,25 +26,16 @@ impl GxRenderer {
             label: Some("gx_shader_check"),
             source: wgpu::ShaderSource::Wgsl(shader_specialization::compile_variant(shader).into()),
         });
-        pipeline::create_uber_pipeline(
+        pipeline::create_specialized_pipeline(
             device,
             &self.pipeline_layout,
             self.surface_format,
             &module,
-            &UberPipelineKey { shader, fixed },
+            &FullPipelineKey {
+                shader,
+                specialization: ShaderSpecializationKey::default(),
+                fixed,
+            },
         );
-        if full {
-            pipeline::create_specialized_pipeline(
-                device,
-                &self.pipeline_layout,
-                self.surface_format,
-                &module,
-                &FullPipelineKey {
-                    shader,
-                    specialization: ShaderSpecializationKey::default(),
-                    fixed,
-                },
-            );
-        }
     }
 }

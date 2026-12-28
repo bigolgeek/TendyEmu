@@ -163,50 +163,15 @@ pub(crate) struct FullPipelineKey {
     pub fixed: PipelineKey,
 }
 
-#[derive(Clone, Copy, Hash, PartialEq, Eq)]
-pub(crate) struct UberPipelineKey {
-    pub shader: ShaderKey,
-    pub fixed: PipelineKey,
-}
-
-impl From<FullPipelineKey> for UberPipelineKey {
-    fn from(key: FullPipelineKey) -> Self {
-        Self {
-            shader: key.shader,
-            fixed: key.fixed,
-        }
-    }
-}
-
-impl UberPipelineKey {
-    fn to_bytes(self) -> [u8; UBER_PIPELINE_KEY_BYTES] {
-        let mut out = [0u8; UBER_PIPELINE_KEY_BYTES];
-        out[..SHADER_KEY_BYTES].copy_from_slice(&self.shader.to_bytes());
-        out[SHADER_KEY_BYTES..].copy_from_slice(&self.fixed.to_bytes());
-        out
-    }
-
-    fn from_bytes(b: &[u8; UBER_PIPELINE_KEY_BYTES]) -> Self {
-        Self {
-            shader: ShaderKey::from_bytes(b[..SHADER_KEY_BYTES].try_into().unwrap()),
-            fixed: PipelineKey::from_bytes(b[SHADER_KEY_BYTES..].try_into().unwrap()),
-        }
-    }
-}
-
+// TendyEmu spike edit: #282 the uber pipeline, its key cache and the async compiler thread were
+// removed; the specialised pipeline is cheaper to compile for every shape measured.
 pub(crate) const FULL_PIPELINE_KEY_BYTES: usize =
     SHADER_KEY_BYTES + SPECIALIZATION_KEY_BYTES + PipelineKey::BYTES;
-const UBER_PIPELINE_KEY_BYTES: usize = SHADER_KEY_BYTES + PipelineKey::BYTES;
 const PIPELINE_CACHE_MAGIC: [u8; 4] = *b"GPKC";
-const UBER_PIPELINE_CACHE_MAGIC: [u8; 4] = *b"GUKC";
 const PIPELINE_CACHE_VERSION: u32 = 11;
 
 pub(crate) fn pipeline_cache_path() -> std::path::PathBuf {
     gecko::paths::cache("pipeline_keys.bin")
-}
-
-pub(crate) fn uber_pipeline_cache_path() -> std::path::PathBuf {
-    gecko::paths::cache("uber_pipeline_keys.bin")
 }
 
 impl FullPipelineKey {
@@ -252,10 +217,6 @@ pub(crate) fn load_cached_pipeline_keys(path: &Path) -> Vec<FullPipelineKey> {
     load_keys(path, PIPELINE_CACHE_MAGIC, FullPipelineKey::from_bytes)
 }
 
-pub(crate) fn load_cached_uber_pipeline_keys(path: &Path) -> Vec<UberPipelineKey> {
-    load_keys(path, UBER_PIPELINE_CACHE_MAGIC, UberPipelineKey::from_bytes)
-}
-
 fn load_keys<const N: usize, K>(path: &Path, magic: [u8; 4], decode: fn(&[u8; N]) -> K) -> Vec<K> {
     let mut f = match File::open(path) {
         Ok(f) => f,
@@ -287,18 +248,6 @@ fn load_keys<const N: usize, K>(path: &Path, magic: [u8; 4], decode: fn(&[u8; N]
 
 pub(crate) fn save_pipeline_keys(path: &Path, keys: &[FullPipelineKey]) -> std::io::Result<()> {
     save_keys(path, PIPELINE_CACHE_MAGIC, keys, FullPipelineKey::to_bytes)
-}
-
-pub(crate) fn save_uber_pipeline_keys(
-    path: &Path,
-    keys: &[UberPipelineKey],
-) -> std::io::Result<()> {
-    save_keys(
-        path,
-        UBER_PIPELINE_CACHE_MAGIC,
-        keys,
-        UberPipelineKey::to_bytes,
-    )
 }
 
 fn save_keys<const N: usize, K: Copy>(
@@ -343,25 +292,6 @@ pub(crate) fn create_specialized_pipeline(
         &full_key.fixed,
         &constants,
         "gx_pipeline_specialized",
-    )
-}
-
-pub(crate) fn create_uber_pipeline(
-    device: &wgpu::Device,
-    pipeline_layout: &wgpu::PipelineLayout,
-    surface_format: wgpu::TextureFormat,
-    shader: &wgpu::ShaderModule,
-    key: &UberPipelineKey,
-) -> wgpu::RenderPipeline {
-    create_pipeline(
-        device,
-        pipeline_layout,
-        surface_format,
-        shader,
-        key.shader,
-        &key.fixed,
-        &[("gx_ubershader", 1.0)],
-        "gx_pipeline_uber",
     )
 }
 
@@ -511,106 +441,4 @@ fn create_pipeline(
         multiview_mask: None,
         cache: None,
     })
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) struct PipelineCompiler {
-    request_tx: crossbeam_channel::Sender<PipelineCompileRequest>,
-    result_rx: crossbeam_channel::Receiver<PipelineCompileResult>,
-    shutdown_tx: crossbeam_channel::Sender<()>,
-    thread: Option<std::thread::JoinHandle<()>>,
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-struct PipelineCompileRequest {
-    generation: u64,
-    key: FullPipelineKey,
-    shader: wgpu::ShaderModule,
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) struct PipelineCompileResult {
-    pub generation: u64,
-    pub key: FullPipelineKey,
-    pub pipeline: wgpu::RenderPipeline,
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl PipelineCompiler {
-    const QUEUE_LIMIT: usize = 64;
-
-    pub(crate) fn new(
-        device: wgpu::Device,
-        pipeline_layout: wgpu::PipelineLayout,
-        surface_format: wgpu::TextureFormat,
-    ) -> Self {
-        let (request_tx, request_rx) =
-            crossbeam_channel::bounded::<PipelineCompileRequest>(Self::QUEUE_LIMIT);
-        let (result_tx, result_rx) = crossbeam_channel::unbounded::<PipelineCompileResult>();
-        let (shutdown_tx, shutdown_rx) = crossbeam_channel::bounded::<()>(1);
-        let thread = std::thread::Builder::new()
-            .name("gx pipeline compiler".into())
-            .spawn(move || {
-                loop {
-                    crossbeam_channel::select_biased! {
-                        recv(shutdown_rx) -> _ => break,
-                        recv(request_rx) -> request => {
-                            let Ok(request) = request else { break };
-                            let pipeline = create_specialized_pipeline(
-                                &device,
-                                &pipeline_layout,
-                                surface_format,
-                                &request.shader,
-                                &request.key,
-                            );
-                            let result = PipelineCompileResult {
-                                generation: request.generation,
-                                key: request.key,
-                                pipeline,
-                            };
-                            if result_tx.send(result).is_err() {
-                                break;
-                            }
-                        }
-                    }
-                }
-            })
-            .expect("failed to start GX pipeline compiler");
-
-        Self {
-            request_tx,
-            result_rx,
-            shutdown_tx,
-            thread: Some(thread),
-        }
-    }
-
-    pub(crate) fn request(
-        &self,
-        generation: u64,
-        key: FullPipelineKey,
-        shader: wgpu::ShaderModule,
-    ) -> bool {
-        self.request_tx
-            .try_send(PipelineCompileRequest {
-                generation,
-                key,
-                shader,
-            })
-            .is_ok()
-    }
-
-    pub(crate) fn try_recv(&self) -> Option<PipelineCompileResult> {
-        self.result_rx.try_recv().ok()
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl Drop for PipelineCompiler {
-    fn drop(&mut self) {
-        let _ = self.shutdown_tx.try_send(());
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
-    }
 }

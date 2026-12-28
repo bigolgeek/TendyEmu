@@ -281,6 +281,12 @@ Each change carries a `TendyEmu spike edit:` comment at the site.
 38. `crates/backend-wgpu/src/check.rs` (new), `src/lib.rs`, `src/pipeline.rs` —
     `GxRenderer::build_check_pipelines` builds the draw shader before any draw, so
     `src/machine.rs` can refuse a disc on a driver that rejects it. Marked at the sites.
+39. `crates/backend-wgpu/src/{action,lib,pipeline,sink,check}.rs` — new draw pipelines are built
+    directly as the specialised shader on first use; the general ("uber") pipeline, its async
+    compiler thread and its key cache are gone. Building the uber pipeline on the game thread was
+    the DirectX 12 first-use freeze (#282): it has no constants to fold, so it took 0.3-34.8 s
+    against 0.02-0.41 s for the specialised pipeline. The load-time shader check now builds the
+    specialised pipeline it will actually use. Marked at the sites.
 
 ## Licence obligations
 

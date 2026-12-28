@@ -26,7 +26,7 @@ use gecko::flipper::gx::regs::{
 
 use gecko::host::{DrawState, TextureKey};
 use glam::Mat4;
-use pipeline::{FullPipelineKey, UberPipelineKey};
+use pipeline::FullPipelineKey;
 use rustc_hash::{FxHashMap, FxHashSet};
 use shader_specialization::{ShaderKey, ShaderSpecializationKey};
 use std::num::NonZeroU64;
@@ -299,14 +299,7 @@ pub struct GxRenderer {
     #[cfg(feature = "gx-stats")]
     pub(crate) stats: Arc<RendererStats>,
     pub(crate) pipeline_cache: FxHashMap<FullPipelineKey, wgpu::RenderPipeline>,
-    pub(crate) uber_pipeline_cache: FxHashMap<UberPipelineKey, wgpu::RenderPipeline>,
     pub(crate) shader_cache: FxHashMap<ShaderKey, wgpu::ShaderModule>,
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) pipeline_compiler: pipeline::PipelineCompiler,
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) pending_pipeline_keys: FxHashSet<FullPipelineKey>,
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) pipeline_generation: u64,
     pub(crate) pipeline_layout: wgpu::PipelineLayout,
     pub(crate) surface_format: wgpu::TextureFormat,
     pub(crate) bind_group_layout: wgpu::BindGroupLayout,
@@ -989,27 +982,12 @@ impl GxRenderer {
 
         let pipeline_cache: FxHashMap<pipeline::FullPipelineKey, wgpu::RenderPipeline> =
             FxHashMap::with_capacity_and_hasher(64, Default::default());
-        let uber_pipeline_cache: FxHashMap<pipeline::UberPipelineKey, wgpu::RenderPipeline> =
-            FxHashMap::with_capacity_and_hasher(64, Default::default());
-        #[cfg(not(target_arch = "wasm32"))]
-        let pipeline_compiler = pipeline::PipelineCompiler::new(
-            device.clone(),
-            pipeline_layout.clone(),
-            surface_format,
-        );
 
         GxRenderer {
             #[cfg(feature = "gx-stats")]
             stats: Arc::new(RendererStats::default()),
             pipeline_cache,
-            uber_pipeline_cache,
             shader_cache,
-            #[cfg(not(target_arch = "wasm32"))]
-            pipeline_compiler,
-            #[cfg(not(target_arch = "wasm32"))]
-            pending_pipeline_keys: FxHashSet::default(),
-            #[cfg(not(target_arch = "wasm32"))]
-            pipeline_generation: 0,
             pipeline_layout,
             surface_format,
             bind_group_layout,
@@ -1275,71 +1253,27 @@ impl GxRenderer {
     }
 
     pub fn save_pipeline_cache(&self) -> std::io::Result<usize> {
-        let uber_keys: Vec<UberPipelineKey> = self.uber_pipeline_cache.keys().copied().collect();
-        pipeline::save_uber_pipeline_keys(&pipeline::uber_pipeline_cache_path(), &uber_keys)?;
         let path = pipeline::pipeline_cache_path();
         let keys: Vec<pipeline::FullPipelineKey> = self.pipeline_cache.keys().copied().collect();
         pipeline::save_pipeline_keys(&path, &keys)?;
         Ok(keys.len())
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn poll_compiled_pipelines(&mut self) {
-        while let Some(result) = self.pipeline_compiler.try_recv() {
-            if result.generation != self.pipeline_generation {
-                continue;
-            }
-            self.pending_pipeline_keys.remove(&result.key);
-            self.pipeline_cache.insert(result.key, result.pipeline);
-        }
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    pub(crate) fn poll_compiled_pipelines(&mut self) {}
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn request_specialized_pipeline(&mut self, key: FullPipelineKey) {
-        if self.pipeline_cache.contains_key(&key) || self.pending_pipeline_keys.contains(&key) {
-            return;
-        }
-        let shader = self.shader_cache[&key.shader].clone();
-        if self
-            .pipeline_compiler
-            .request(self.pipeline_generation, key, shader)
-        {
-            self.pending_pipeline_keys.insert(key);
-        }
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    pub(crate) fn request_specialized_pipeline(&mut self, _key: FullPipelineKey) {}
-
+    // TendyEmu spike edit: #282 pipelines are built directly on first use, so there is no
+    // pending compile to poll or fall back from.
     pub(crate) fn resolve_pipeline(&self, key: &FullPipelineKey) -> &wgpu::RenderPipeline {
-        self.pipeline_cache
-            .get(key)
-            .unwrap_or_else(|| &self.uber_pipeline_cache[&UberPipelineKey::from(*key)])
+        &self.pipeline_cache[key]
     }
 
     pub(crate) fn invalidate_pipeline_caches(&mut self) {
         self.pipeline_cache.clear();
-        self.uber_pipeline_cache.clear();
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.pipeline_generation = self.pipeline_generation.wrapping_add(1);
-            self.pending_pipeline_keys.clear();
-        }
     }
 
     pub fn prewarm_pipeline_cache(&mut self, device: &wgpu::Device) {
         let path = pipeline::pipeline_cache_path();
         let keys = pipeline::load_cached_pipeline_keys(&path);
 
-        let uber_keys: FxHashSet<UberPipelineKey> =
-            pipeline::load_cached_uber_pipeline_keys(&pipeline::uber_pipeline_cache_path())
-                .into_iter()
-                .chain(keys.iter().copied().map(UberPipelineKey::from))
-                .collect();
-        let missing_shaders: FxHashSet<ShaderKey> = uber_keys
+        let missing_shaders: FxHashSet<ShaderKey> = keys
             .iter()
             .map(|k| k.shader)
             .filter(|k| !self.shader_cache.contains_key(k))
@@ -1349,47 +1283,24 @@ impl GxRenderer {
             &missing_shaders.into_iter().collect::<Vec<_>>(),
         ));
 
-        #[derive(Clone, Copy)]
-        enum WarmupKey {
-            Specialized(FullPipelineKey),
-            Uber(UberPipelineKey),
-        }
-
-        let mut jobs: Vec<WarmupKey> = uber_keys
+        let jobs: Vec<FullPipelineKey> = keys
             .into_iter()
-            .filter(|k| !self.uber_pipeline_cache.contains_key(k))
-            .map(WarmupKey::Uber)
+            .filter(|k| !self.pipeline_cache.contains_key(k))
             .collect();
-        let num_uber_pipelines = jobs.len();
-        jobs.extend(
-            keys.into_iter()
-                .filter(|k| !self.pipeline_cache.contains_key(k))
-                .map(WarmupKey::Specialized),
-        );
-
         if jobs.is_empty() {
             return;
         }
 
         let t0 = std::time::Instant::now();
-        let compile = |&key: &WarmupKey| {
-            let pipeline = match key {
-                WarmupKey::Specialized(k) => pipeline::create_specialized_pipeline(
-                    device,
-                    &self.pipeline_layout,
-                    self.surface_format,
-                    &self.shader_cache[&k.shader],
-                    &k,
-                ),
-                WarmupKey::Uber(k) => pipeline::create_uber_pipeline(
-                    device,
-                    &self.pipeline_layout,
-                    self.surface_format,
-                    &self.shader_cache[&k.shader],
-                    &k,
-                ),
-            };
-            (key, pipeline)
+        let compile = |key: &FullPipelineKey| {
+            let pipeline = pipeline::create_specialized_pipeline(
+                device,
+                &self.pipeline_layout,
+                self.surface_format,
+                &self.shader_cache[&key.shader],
+                key,
+            );
+            (*key, pipeline)
         };
 
         // wgpu 29's WebGPU backend wraps JS handles in Rc<Cell<_>>, making
@@ -1422,19 +1333,11 @@ impl GxRenderer {
         let compiled: Vec<_> = jobs.iter().map(compile).collect();
 
         for (k, p) in compiled {
-            match k {
-                WarmupKey::Specialized(k) => {
-                    self.pipeline_cache.insert(k, p);
-                }
-                WarmupKey::Uber(k) => {
-                    self.uber_pipeline_cache.insert(k, p);
-                }
-            }
+            self.pipeline_cache.insert(k, p);
         }
 
         tracing::info!(
-            num_pipelines = jobs.len() - num_uber_pipelines,
-            num_uber_pipelines,
+            num_pipelines = jobs.len(),
             elapsed_ms = t0.elapsed().as_millis() as u64,
             "prewarmed pipeline cache",
         );
