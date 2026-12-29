@@ -83,7 +83,16 @@ unsafe extern "C" fn read<const SYSTEM: SystemId>(
     };
 
     system.request_jit_exit_if_needed();
+    system.debug_assert_jit_exit();
     value
+}
+
+/// TendyEmu spike edit: #284. A compiled block notices a callback's exit request through the
+/// deadline slot alone, so a store that dirtied compiled code must have forced it to 0.
+#[inline(always)]
+fn finish_write<const SYSTEM: SystemId>(system: &mut System<SYSTEM>) {
+    system.request_jit_exit_if_needed();
+    system.debug_assert_jit_exit();
 }
 
 unsafe extern "C" fn write<const SYSTEM: SystemId>(
@@ -109,7 +118,7 @@ unsafe extern "C" fn write<const SYSTEM: SystemId>(
             _ => crate::flipper::cp::gather_pipe_write_u32(system, value as u32),
         }
 
-        system.request_jit_exit_if_needed();
+        finish_write(system);
         return;
     }
 
@@ -121,7 +130,7 @@ unsafe extern "C" fn write<const SYSTEM: SystemId>(
         _ => unreachable!("memory write width {size}"),
     }
 
-    system.request_jit_exit_if_needed();
+    finish_write(system);
 }
 
 impl<const SYSTEM: SystemId> GuestMem for Mmio<SYSTEM> {

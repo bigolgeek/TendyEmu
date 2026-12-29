@@ -1060,6 +1060,25 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         }
     }
 
+    /// TendyEmu spike edit: #284. A compiled block notices a callback's exit request through the
+    /// deadline slot alone, so a callback that dirtied compiled code must have forced it to 0
+    /// before it returns; call this where each callback returns.
+    #[inline(always)]
+    #[cfg(all(
+        feature = "jit",
+        any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "wasm32"
+        )
+    ))]
+    pub(crate) fn debug_assert_jit_exit(&self) {
+        debug_assert!(
+            self.mmio.jit_dirty == 0 || self.scheduler.next_deadline() == 0,
+            "compiled code dirtied without forcing the block exit deadline to 0"
+        );
+    }
+
     /// JIT inner loop: runs compiled blocks back-to-back until
     /// `scheduler.cycles >= next_deadline`. Interrupts are checked at block
     /// boundaries.

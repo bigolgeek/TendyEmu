@@ -1,1 +1,2 @@
 - GameCube recompiler: an interrupt that falls due in the middle of a compiled block is now taken at the same instruction as the interpreter, and a store or cache instruction that raises one ends its block before the next instruction. Saved resume addresses and interrupted work now match what the interpreter leaves behind (#259).
+- GameCube recompiler: a store or cache instruction that rewrites compiled code still ends its block before the next instruction, now through the same single deadline check as an interrupt instead of a second byte load of the dirty flag (#284).

@@ -336,9 +336,7 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
         }
 
         if !load {
-            // TendyEmu spike edit: #281 (see `exit_if_code_dirty`).
-            self.exit_if_code_dirty(builder, at.pc);
-            // TendyEmu spike edit: #259 L6 (see `exit_if_callback_exit_requested`).
+            // TendyEmu spike edit: #259 L6, #284 (see `exit_if_callback_exit_requested`).
             self.exit_if_callback_exit_requested(builder, at.pc);
         }
     }

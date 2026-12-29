@@ -286,15 +286,18 @@ Each change carries a `TendyEmu spike edit:` comment at the site.
     the DirectX 12 first-use freeze (#282): it has no constants to fold, so it took 0.3-34.8 s
     against 0.02-0.41 s for the specialised pipeline. The load-time shader check now builds the
     specialised pipeline it will actually use. Marked at the sites.
-40. `crates/gecko/src/gekko/jit/frontend.rs` (`GekkoFrontend::exit_if_code_dirty`),
-    `frontend/memory.rs` (`string_memory`, the store path of `memory`, `dcbz`/`dcbz_l`),
+40. `crates/gecko/src/gekko/jit/frontend.rs` (`exit_if_callback_exit_requested`, shared with item
+    41), `frontend/memory.rs` (`string_memory`, the store path of `memory`, `dcbz`/`dcbz_l`),
     `frontend/system.rs` (`dcbf`/`dcbi`/`dcbst`/`icbi`) and `frontend/quantized.rs` (paired-single
     stores) — after a store or cache instruction whose callback can flag compiled code dirty
-    (`Mmio::jit_dirty`), the block ends at the next instruction when it was flagged. Before, the
-    block kept running its already-compiled later instructions, so a block that stored over its own
-    later instruction ran the old word once on the recompiler; the interpreter fetches each word
-    and ran the new one, so the two disagreed (#281). The check is one byte load and a branch per
-    store in a block. This closes the exception that 27 used to note. Marked at the sites.
+    (`Mmio::jit_dirty`), the block ends at the next instruction. Before, the block kept running its
+    already-compiled later instructions, so a block that stored over its own later instruction ran
+    the old word once on the recompiler; the interpreter fetches each word and ran the new one, so
+    the two disagreed (#281). The check is now the same `deadline == 0` test as item 41, not a
+    separate byte load of `dirty`: `request_jit_exit_if_needed` sets the deadline to 0 both for a
+    pending interrupt and for a dirty flag, and `System::debug_assert_jit_exit` checks at every
+    callback return that a dirty flag has a zero deadline (#284). This closes the exception that 27
+    used to note. Marked at the sites.
 41. `crates/gecko/src/gekko/jit/frontend.rs` (`block_cycles`, `set_block_cycles`, the `begin_block`
     guard, `exit_if_callback_exit_requested`), `.../frontend/memory.rs`, `.../frontend/system.rs`
     (cache ops, `write_special`, cache-range skip), `.../frontend/quantized.rs`, `.../jit/block.rs`

@@ -139,7 +139,6 @@ struct Registers {
     nia: Slot,
     cycles: Slot,
     deadline: Slot,
-    dirty: Slot,
     reservation: Slot,
     exception: Slot,
     gqr_load_ids: Slot,
@@ -306,7 +305,6 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
                 Type::I64,
                 abi::gqr_store_ids_offset::<SYSTEM>(),
             ),
-            dirty: layout.add_slot("dirty", Type::Bool, abi::jit_dirty_offset::<SYSTEM>()),
         };
 
         let mut observable = SlotSet::empty();
@@ -432,23 +430,13 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
         builder.set_state(self.registers.nia, value);
     }
 
-    /// TendyEmu spike edit: after an instruction whose callback can dirty compiled code (a store,
-    /// `dcbz`, a cache op), leave the block at the next instruction when the runtime flagged it,
-    /// so the dispatcher drops the stale blocks and the next instruction is fetched anew. The
-    /// interpreter fetches each word as it goes and so runs the new word at once (#281).
-    pub(super) fn exit_if_code_dirty(&self, builder: &mut FunctionBuilder, pc: u32) {
-        let next = builder.iconst(Type::I32, pc.wrapping_add(4) as u64);
-        self.set_next_pc(builder, next);
-        let dirty = builder.get_state(self.registers.dirty);
-        builder.exit_if(dirty);
-    }
-
-    /// TendyEmu spike edit: #259 L6. A store, `dcbz`, cache op or `write_special` callback can
-    /// raise an interrupt or dirty compiled code, and `request_jit_exit_if_needed` then calls
-    /// `Scheduler::request_exit`, which sets the deadline this block reads to 0. Leave the block
-    /// at the next instruction with cycles exact, so the dispatcher takes the interrupt before
-    /// it. The deadline slot is reloaded after the call: it is a cached, pinned slot and the
-    /// callback's effects include it.
+    /// TendyEmu spike edit: #259 L6, #284. A store, `dcbz`, cache op or `write_special` callback
+    /// can raise an interrupt or dirty compiled code (#281), and `request_jit_exit_if_needed`
+    /// then calls `Scheduler::request_exit`, which sets the deadline this block reads to 0. One
+    /// `deadline == 0` test covers both, so leave the block at the next instruction with cycles
+    /// exact, and the dispatcher takes an interrupt or drops the stale blocks before it. The
+    /// deadline slot is reloaded after the call: it is a cached, pinned slot and the callback's
+    /// effects include it.
     pub(super) fn exit_if_callback_exit_requested(&self, builder: &mut FunctionBuilder, pc: u32) {
         let next = builder.iconst(Type::I32, pc.wrapping_add(4) as u64);
         self.set_next_pc(builder, next);
