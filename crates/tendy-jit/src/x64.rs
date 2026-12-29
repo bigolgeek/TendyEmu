@@ -1514,7 +1514,10 @@ impl<'a> Lower<'a> {
         // Cached slots move around the whole op, except where only one arm
         // calls out or leaves: that arm does it, below or in the slow path.
         let in_arm = match op {
-            Op::CallIf { .. } | Op::ExitIf { .. } | Op::JumpIf { .. } => true,
+            Op::CallIf { .. }
+            | Op::ExitIf { .. }
+            | Op::ExitIfOverrun { .. }
+            | Op::JumpIf { .. } => true,
             Op::GuestLoad { .. } | Op::GuestStore { .. } => self.fastmem.is_some(),
             _ => false,
         };
@@ -1978,6 +1981,30 @@ impl<'a> Lower<'a> {
             Op::ExitIf { cond } => {
                 let skip = self.asm.label();
                 self.jump_unless(*cond, skip);
+                self.sync_store(index);
+                self.status_return(0);
+                self.asm.bind(skip);
+            }
+            Op::ExitIfOverrun {
+                cycles,
+                deadline,
+                bound,
+            } => {
+                // Entry guard: both slots still agree with state memory, so
+                // no register is pinned for them. `cycles + bound < deadline`
+                // falls through; the refused stub follows inline.
+                self.asm.mov_r_mem(RAX, RBX, cycles.offset() as i32, 64);
+                match u32::try_from(*bound) {
+                    Ok(bound) => self.asm.alu_r_imm32(EXT_ADD, RAX, bound, true),
+                    Err(_) => {
+                        self.asm.mov_r_imm(RCX, *bound);
+                        self.asm.alu_rr(ALU_ADD, RAX, RCX, true);
+                    }
+                }
+                self.asm.mov_r_mem(RCX, RBX, deadline.offset() as i32, 64);
+                self.asm.alu_rr(ALU_CMP, RAX, RCX, true);
+                let skip = self.asm.label();
+                self.asm.jcc(CC_B, skip);
                 self.sync_store(index);
                 self.status_return(0);
                 self.asm.bind(skip);

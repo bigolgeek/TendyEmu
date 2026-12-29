@@ -1124,6 +1124,20 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
                 }
             }
 
+            // TendyEmu spike edit: #259 L6. The handoff below stops the interpreter at
+            // the exact deadline, which can land inside a block already compiled. The
+            // JIT would then compile a fresh block at every pc the deadline can land on,
+            // multiplying the cache, so keep stepping the interpreter while pc is inside
+            // a compiled block and not one of its entry points.
+            if jit.is_block_interior(self.gekko.pc) {
+                while self.scheduler.cycles < self.scheduler.next_deadline()
+                    && jit.is_block_interior(self.gekko.pc)
+                {
+                    self.step_cpu();
+                }
+                continue;
+            }
+
             // TendyEmu spike edit: #259 L6. A block refused by its entry guard (no
             // progress at all) runs on the interpreter up to the deadline instead: the
             // loop only stops at block boundaries and would otherwise re-enter it for ever.

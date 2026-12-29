@@ -860,15 +860,17 @@ impl<const SYSTEM: SystemId> Frontend for GekkoFrontend<SYSTEM> {
         let pc = builder.iconst(Type::I32, at.pc as u64);
         self.set_next_pc(builder, pc);
 
-        let cycles = builder.get_state(self.registers.cycles);
-        let deadline = builder.get_state(self.registers.deadline);
         // TendyEmu spike edit: #259 L6. Leave before the block can cross the deadline,
         // so the dispatcher runs the refused block on the interpreter and stops at the
         // exact instruction. `static_cycles` is the block's cycle upper bound from the
         // first translation pass. A pointer-loop skip adds one block cost per remaining
-        // count, so its bound is computed from the live count register.
-        let guard_cycles = match self.static_cycles {
+        // count, so its bound is computed from the live count register. The plain case
+        // is one op on state memory: no values, so neither slot is held in a register
+        // for the whole block (the store checks alone would cache `deadline`).
+        match self.static_cycles {
             Some(static_cycles) if self.pointer_iter_guard => {
+                let cycles = builder.get_state(self.registers.cycles);
+                let deadline = builder.get_state(self.registers.deadline);
                 let count = builder.get_state(self.registers.count);
                 let one32 = builder.iconst(Type::I32, 1);
                 let remaining = builder.isub(count, one32);
@@ -881,16 +883,24 @@ impl<const SYSTEM: SystemId> Frontend for GekkoFrontend<SYSTEM> {
                 let skipped = builder.imul(iterations, cost);
                 let current = builder.iconst(Type::I64, static_cycles);
                 let added = builder.select(take, skipped, current);
-                builder.iadd(cycles, added)
+                let guard_cycles = builder.iadd(cycles, added);
+                let exhausted = builder.icmp(Condition::Uge, guard_cycles, deadline);
+                builder.exit_if(exhausted);
             }
             Some(static_cycles) => {
-                let bound = builder.iconst(Type::I64, static_cycles);
-                builder.iadd(cycles, bound)
+                builder.exit_if_overrun(
+                    self.registers.cycles,
+                    self.registers.deadline,
+                    static_cycles,
+                );
             }
-            None => cycles,
-        };
-        let exhausted = builder.icmp(Condition::Uge, guard_cycles, deadline);
-        builder.exit_if(exhausted);
+            None => {
+                let cycles = builder.get_state(self.registers.cycles);
+                let deadline = builder.get_state(self.registers.deadline);
+                let exhausted = builder.icmp(Condition::Uge, cycles, deadline);
+                builder.exit_if(exhausted);
+            }
+        }
 
         // TendyEmu spike edit: one increment per block entry;
         // `executed_instructions` multiplies it by the block's own length
