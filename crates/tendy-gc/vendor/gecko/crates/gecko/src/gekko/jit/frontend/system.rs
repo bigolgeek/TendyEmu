@@ -244,7 +244,9 @@ extern "C" fn cache_range<const SYSTEM: SystemId, const FLUSH: bool>(
         .scheduler
         .next_deadline()
         .saturating_sub(system.scheduler.cycles);
-    let iterations = (remaining as u64).min(budget.div_ceil(cost as u64)) as u32;
+    // TendyEmu spike edit: #259 L6. The block-entry guard bounds a cache-range block by one
+    // iteration, so the skipped iterations must never pass the deadline: floor, not ceil.
+    let iterations = (remaining as u64).min(budget / cost as u64) as u32;
 
     if !FLUSH || iterations == 0 {
         return iterations;
@@ -479,6 +481,8 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
                 self.cache_instruction(builder, instruction);
                 // TendyEmu spike edit: #281 (see `exit_if_code_dirty`).
                 self.exit_if_code_dirty(builder, pc);
+                // TendyEmu spike edit: #259 L6 (see `exit_if_callback_exit_requested`).
+                self.exit_if_callback_exit_requested(builder, pc);
             }
             opcode::MFMSR => {
                 let value = builder.get_state(self.registers.msr);
@@ -629,6 +633,8 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
                 if needs_system_write(number) {
                     let number = builder.iconst(Type::I32, number as u64);
                     builder.call(self.runtime.write_special, &[number, value]);
+                    // TendyEmu spike edit: #259 L6 (see `exit_if_callback_exit_requested`).
+                    self.exit_if_callback_exit_requested(builder, pc);
                 } else if matches!(number, 284 | 285) {
                     let (retained_mask, shift) = if number == 284 {
                         (0xFFFF_FFFF_0000_0000, 0)

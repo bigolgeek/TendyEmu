@@ -1123,6 +1123,21 @@ impl<'a, F: Frontend> Jit<'a, F> {
         memory: &M,
         location: F::Location,
     ) -> Result<Translated<F::Location>, JitError> {
+        // TendyEmu spike edit: a front end that can bound its block's cycles is
+        // translated twice, so the entry guard knows the bound (#259).
+        let first = self.translate_once(memory, location)?;
+        let Some(cycles) = self.frontend.block_cycles() else {
+            return Ok(first);
+        };
+        self.frontend.set_block_cycles(cycles);
+        self.translate_once(memory, location)
+    }
+
+    fn translate_once<M: GuestMem>(
+        &mut self,
+        memory: &M,
+        location: F::Location,
+    ) -> Result<Translated<F::Location>, JitError> {
         let host_functions: &HostFunctions = &self.frontend.guest().host_functions;
         let mut builder = FunctionBuilder::new(host_functions);
         let mut at = location;

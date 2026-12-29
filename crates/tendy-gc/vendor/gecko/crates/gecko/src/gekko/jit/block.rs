@@ -52,7 +52,8 @@ fn mtspr_is_block_safe(spr: u16) -> bool {
         1
         | 8
         | 9
-        | 22
+        // TendyEmu spike edit: #259 L6. A DEC write re-arms the decrementer and can move
+        // the scheduler deadline; end the block at it so the next block is guarded.
         | 26 | 27
         | 272..=275
         | 912..=919

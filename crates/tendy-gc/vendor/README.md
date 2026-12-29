@@ -295,6 +295,22 @@ Each change carries a `TendyEmu spike edit:` comment at the site.
     later instruction ran the old word once on the recompiler; the interpreter fetches each word
     and ran the new one, so the two disagreed (#281). The check is one byte load and a branch per
     store in a block. This closes the exception that 27 used to note. Marked at the sites.
+41. `crates/gecko/src/gekko/jit/frontend.rs` (`block_cycles`, `set_block_cycles`, the `begin_block`
+    guard, `exit_if_callback_exit_requested`), `.../frontend/memory.rs`, `.../frontend/system.rs`
+    (cache ops, `write_special`, cache-range skip), `.../frontend/quantized.rs`, `.../jit/block.rs`
+    (`mtspr_is_block_safe` no longer treats SPR 22, the decrementer, as block-safe),
+    `.../frontend/system.rs` (`flush_range`/`invalidate_range` skip count floors), and
+    `crates/gecko/src/system.rs` (`run_until_deadline_jit` interpreter hand-off), with the two-pass
+    translate in `crates/tendy-jit/src/backend.rs` and the `Frontend::block_cycles`/
+    `set_block_cycles` hooks in `crates/tendy-jit/src/gir.rs` — a compiled block now stops at the
+    exact instruction where the scheduler deadline is crossed: its entry guard refuses to start a
+    block whose static cycle bound would reach the deadline, and the dispatcher runs the refused
+    block on the interpreter, which checks interrupts after every instruction. A store, `dcbz`,
+    cache op or `write_special` callback that forces the deadline to 0 (an interrupt became due or
+    compiled code was dirtied) leaves the block at the next instruction with cycles exact. The
+    decrementer write ends its block so the new deadline is seen by the next guard; the idle
+    pointer-loop guard bounds its skipped iterations by the live count, and the cache-range skip
+    floors its iterations so it cannot pass the deadline (#259 L6). Marked at the sites.
 
 ## Licence obligations
 

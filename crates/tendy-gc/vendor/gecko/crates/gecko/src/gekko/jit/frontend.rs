@@ -186,6 +186,10 @@ pub struct GekkoFrontend<const SYSTEM: SystemId> {
     /// TendyEmu spike edit: whether blocks compiled now must fill instruction cache lines.
     pub(super) icache_enabled: Cell<bool>,
     block: block::BlockSpec,
+    /// TendyEmu spike edit: static cycle bound and pointer-loop shape from the
+    /// preceding translation pass, used by the block-entry deadline guard (#259).
+    static_cycles: Option<u64>,
+    pointer_iter_guard: bool,
     floating_guard: bool,
     observable: SlotSet,
     gqr_tables: Box<RefCell<quantized::GqrTables>>,
@@ -358,6 +362,8 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
                 addresses: Vec::new(),
                 terminator: block::TermKind::LengthCap,
             },
+            static_cycles: None,
+            pointer_iter_guard: false,
             #[cfg(feature = "jit-stats")]
             idle_statistics: Box::new([0; 2]),
             executions: rustc_hash::FxHashMap::default(),
@@ -435,6 +441,21 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
         self.set_next_pc(builder, next);
         let dirty = builder.get_state(self.registers.dirty);
         builder.exit_if(dirty);
+    }
+
+    /// TendyEmu spike edit: #259 L6. A store, `dcbz`, cache op or `write_special` callback can
+    /// raise an interrupt or dirty compiled code, and `request_jit_exit_if_needed` then calls
+    /// `Scheduler::request_exit`, which sets the deadline this block reads to 0. Leave the block
+    /// at the next instruction with cycles exact, so the dispatcher takes the interrupt before
+    /// it. The deadline slot is reloaded after the call: it is a cached, pinned slot and the
+    /// callback's effects include it.
+    pub(super) fn exit_if_callback_exit_requested(&self, builder: &mut FunctionBuilder, pc: u32) {
+        let next = builder.iconst(Type::I32, pc.wrapping_add(4) as u64);
+        self.set_next_pc(builder, next);
+        let deadline = builder.get_state(self.registers.deadline);
+        let zero = builder.iconst(Type::I64, 0);
+        let requested = builder.icmp(Condition::Eq, deadline, zero);
+        builder.exit_if(requested);
     }
 
     fn general_or_zero(&self, builder: &mut FunctionBuilder, register: u8) -> Value {
@@ -817,6 +838,21 @@ impl<const SYSTEM: SystemId> Frontend for GekkoFrontend<SYSTEM> {
             || quantized::writes_gqr(*instruction)
     }
 
+    fn block_cycles(&self) -> Option<u64> {
+        // TendyEmu spike edit: #259 L6 (see `begin_block`). Every instruction
+        // charges `cycles_for_op` once, so the sum is an upper bound; the
+        // variable-cost idle skips are bounded by `begin_block`'s guard.
+        Some(self.block.cycles())
+    }
+
+    fn set_block_cycles(&mut self, cycles: u64) {
+        self.static_cycles = Some(cycles);
+        self.pointer_iter_guard = matches!(
+            idle::classify(&self.block),
+            idle::IdleClass::PointerIterLoop { .. }
+        );
+    }
+
     fn begin_block(&mut self, builder: &mut FunctionBuilder, at: CodeLocation) {
         self.floating_guard = false;
         self.specialized = at.quantization.is_some();
@@ -838,7 +874,34 @@ impl<const SYSTEM: SystemId> Frontend for GekkoFrontend<SYSTEM> {
 
         let cycles = builder.get_state(self.registers.cycles);
         let deadline = builder.get_state(self.registers.deadline);
-        let exhausted = builder.icmp(Condition::Uge, cycles, deadline);
+        // TendyEmu spike edit: #259 L6. Leave before the block can cross the deadline,
+        // so the dispatcher runs the refused block on the interpreter and stops at the
+        // exact instruction. `static_cycles` is the block's cycle upper bound from the
+        // first translation pass. A pointer-loop skip adds one block cost per remaining
+        // count, so its bound is computed from the live count register.
+        let guard_cycles = match self.static_cycles {
+            Some(static_cycles) if self.pointer_iter_guard => {
+                let count = builder.get_state(self.registers.count);
+                let one32 = builder.iconst(Type::I32, 1);
+                let remaining = builder.isub(count, one32);
+                let zero32 = builder.iconst(Type::I32, 0);
+                let take = builder.icmp(Condition::Ne, remaining, zero32);
+                let remaining = builder.zext(Type::I64, remaining);
+                let one = builder.iconst(Type::I64, 1);
+                let iterations = builder.iadd(remaining, one);
+                let cost = builder.iconst(Type::I64, static_cycles);
+                let skipped = builder.imul(iterations, cost);
+                let current = builder.iconst(Type::I64, static_cycles);
+                let added = builder.select(take, skipped, current);
+                builder.iadd(cycles, added)
+            }
+            Some(static_cycles) => {
+                let bound = builder.iconst(Type::I64, static_cycles);
+                builder.iadd(cycles, bound)
+            }
+            None => cycles,
+        };
+        let exhausted = builder.icmp(Condition::Uge, guard_cycles, deadline);
         builder.exit_if(exhausted);
 
         // TendyEmu spike edit: one increment per block entry;

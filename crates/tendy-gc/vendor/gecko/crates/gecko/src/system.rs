@@ -1105,11 +1105,18 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
                 }
             }
 
+            // TendyEmu spike edit: #259 L6. A block refused by its entry guard (no
+            // progress at all) runs on the interpreter up to the deadline instead: the
+            // loop only stops at block boundaries and would otherwise re-enter it for ever.
+            let before_pc = self.gekko.pc;
+            let before_cycles = self.scheduler.cycles;
             jit.run_block(self);
             self.scheduler.resume_after_exit();
 
             if self.gekko.jit_exception != 0 {
                 self.cause_pending_jit_exception();
+            } else if self.gekko.pc == before_pc && self.scheduler.cycles == before_cycles {
+                self.run_until_deadline_interp();
             }
         }
 

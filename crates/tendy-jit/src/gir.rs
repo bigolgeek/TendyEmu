@@ -655,6 +655,22 @@ pub trait Frontend {
     /// Called once at the start of every block, before any instruction.
     fn begin_block(&mut self, builder: &mut FunctionBuilder, at: Self::Location);
 
+    /// TendyEmu spike edit: static upper bound on the cycles the block the
+    /// front end just began translates adds, when the front end can bound
+    /// them. The back end then re-translates the block with
+    /// [`Frontend::set_block_cycles`] so its entry guard can leave before the
+    /// block crosses the scheduler deadline; `None` leaves the front end's
+    /// own entry guard unchanged (#259).
+    fn block_cycles(&self) -> Option<u64> {
+        None
+    }
+
+    /// Hand the block's static cycle bound from [`Frontend::block_cycles`]
+    /// to the next [`Frontend::begin_block`] call.
+    fn set_block_cycles(&mut self, cycles: u64) {
+        let _ = cycles;
+    }
+
     /// Translate one instruction into the builder.
     fn translate(
         &mut self,
