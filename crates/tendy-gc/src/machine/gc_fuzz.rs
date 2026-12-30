@@ -3312,3 +3312,69 @@ fn callback_raised_interrupt_stops_the_block_before_the_next_instruction() {
         "both addis ran after the handler returned"
     );
 }
+
+/// TendyEmu spike edit: #259 L6. The interior-span map: the pcs of a compiled block that are
+/// neither a block start nor the static target of a compiled branch coalesce into runs, and a
+/// block's removal decrements its pcs out of the map.
+#[test]
+fn interior_spans_coalesce_exclude_starts_and_targets_and_clear_on_invalidation() {
+    use gecko::mmio::{CODE_LINE_MASK, virt_to_phys};
+    let mut text = Vec::new();
+    // Block A: eight addis then a branch-always terminator to w10, the start of block B.
+    for _ in 0..8 {
+        text.push(addi(3, 3, 1));
+    }
+    assert_eq!(text.len(), 8);
+    text.push(bc_forward(20, 0, 2)); // w8: branch always to w10
+    text.push(NOP); // w9: skipped, never compiled
+    // Block B: an addi, a cmpwi and a conditional branch back to w3 (inside block A) that is not
+    // taken: r3 is 9, so CR0 LT is clear.
+    text.push(addi(3, 3, 1)); // w10
+    text.push(cmp_d(11, 0, 3, 0)); // w11: cmpwi cr0, r3, 0
+    text.push(bc_forward(8, 0, 0x3FF7)); // w12: bd = -36 bytes = w3, terminator
+    let sentinel_word = text.len();
+    text.push(b_forward(0)); // w13: sentinel
+    let program = Program {
+        text,
+        body: Vec::new(),
+        data: vec![0; 64],
+        sentinel: synth::ENTRY + 4 * sentinel_word as u32,
+    };
+    let mut machine = program.machine(Cpu::Jit, &|_| {});
+    machine.run_frame();
+    assert_eq!(
+        machine.core.emu.gekko.pc, program.sentinel,
+        "the recompiler did not stop on the sentinel"
+    );
+    let e = synth::ENTRY;
+    let jit = machine.core.emu.jit.as_deref_mut().expect("gekko jit");
+
+    // Block A starts at e: a start is never interior.
+    assert_eq!(jit.interior_span(e), None, "a block start is not interior");
+    // w1..w2 are consecutive interior pcs: one run ending at the excluded target w3.
+    assert_eq!(jit.interior_span(e + 4), Some((e + 4, e + 12)));
+    assert_eq!(jit.interior_span(e + 8), Some((e + 4, e + 12)));
+    // w3 is the static branch target of block B: excluded, so it splits the run.
+    assert_eq!(
+        jit.interior_span(e + 12),
+        None,
+        "a static branch target is not interior"
+    );
+    assert_eq!(jit.interior_span(e + 16), Some((e + 16, e + 36)));
+    assert_eq!(jit.interior_span(e + 32), Some((e + 16, e + 36)));
+
+    // Invalidate block A's code line: its pcs are decremented to zero and leave the map, while
+    // block B (other line) keeps its own interior.
+    let line = virt_to_phys(e & CODE_LINE_MASK);
+    assert!(
+        jit.invalidate_line(&mut machine.core.emu.mmio, line),
+        "block A's line must hold a compiled block"
+    );
+    assert_eq!(jit.interior_span(e + 4), None, "block A's span is gone");
+    assert_eq!(jit.interior_span(e + 16), None, "block A's span is gone");
+    assert_eq!(
+        jit.interior_span(e + 44),
+        Some((e + 44, e + 52)),
+        "block B's interior stays"
+    );
+}

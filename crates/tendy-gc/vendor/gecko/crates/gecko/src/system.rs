@@ -1048,7 +1048,7 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
     #[inline(always)]
     fn run_until_deadline_interp_in(&mut self, lo: u32, hi: u32) {
         while self.scheduler.cycles < self.scheduler.next_deadline()
-            && self.gekko.pc.wrapping_sub(lo) < hi - lo
+            && self.gekko.pc.wrapping_sub(lo) < hi.wrapping_sub(lo)
         {
             self.step_cpu();
         }

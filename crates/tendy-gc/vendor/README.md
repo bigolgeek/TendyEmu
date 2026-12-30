@@ -295,9 +295,9 @@ Each change carries a `TendyEmu spike edit:` comment at the site.
     the old word once on the recompiler; the interpreter fetches each word and ran the new one, so
     the two disagreed (#281). The check is now the same `deadline == 0` test as item 41, not a
     separate byte load of `dirty`: `request_jit_exit_if_needed` sets the deadline to 0 both for a
-    pending interrupt and for a dirty flag, and `System::debug_assert_jit_exit` checks at every
-    callback return that a dirty flag has a zero deadline (#284). This closes the exception that 27
-    used to note. Marked at the sites.
+    pending interrupt and for a dirty flag, and `System::debug_assert_jit_exit` checks, at every
+    callback that can dirty compiled code, that a dirty flag has a zero deadline (#284). This
+    closes the exception that 27 used to note. Marked at the sites.
 41. `crates/gecko/src/gekko/jit/frontend.rs` (`block_cycles`, `set_block_cycles`, the `begin_block`
     guard, `exit_if_callback_exit_requested`), `.../frontend/memory.rs`, `.../frontend/system.rs`
     (cache ops, `write_special`, cache-range skip), `.../frontend/quantized.rs`, `.../jit/block.rs`
@@ -319,7 +319,10 @@ Each change carries a `TendyEmu spike edit:` comment at the site.
     code was dirtied) leaves the block at the next instruction with cycles exact. The decrementer
     write ends its block so the new deadline is seen by the next guard; the idle pointer-loop
     guard bounds its skipped iterations by the live count, and the cache-range skip floors its
-    iterations so it cannot pass the deadline (#259 L6). Marked at the sites.
+    iterations so it cannot pass the deadline (#259 L6). A dynamic branch (`bctr`, `blr`) whose
+    target lands inside another block's interior does not compile a block at that pc: the
+    dispatcher steps the interior span on the interpreter until it leaves the span or reaches the
+    deadline. Marked at the sites.
 
 ## Licence obligations
 

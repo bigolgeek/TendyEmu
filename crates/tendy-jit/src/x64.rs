@@ -2001,8 +2001,8 @@ impl<'a> Lower<'a> {
                 // no register is pinned for them. `cycles + bound < deadline`
                 // falls through; the refused stub follows inline.
                 self.asm.mov_r_mem(RAX, RBX, cycles.offset() as i32, 64);
-                match u32::try_from(*bound) {
-                    Ok(bound) => self.asm.alu_r_imm32(EXT_ADD, RAX, bound, true),
+                match i32::try_from(*bound) {
+                    Ok(bound) => self.asm.alu_r_imm32(EXT_ADD, RAX, bound as u32, true),
                     Err(_) => {
                         self.asm.mov_r_imm(RCX, *bound);
                         self.asm.alu_rr(ALU_ADD, RAX, RCX, true);
