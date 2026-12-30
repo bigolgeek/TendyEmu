@@ -1043,6 +1043,17 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         }
     }
 
+    /// TendyEmu spike edit: #259 L6. `run_until_deadline_interp` bounded to one
+    /// run `[lo, hi)` of interior pcs: the per-step test is integer compares only.
+    #[inline(always)]
+    fn run_until_deadline_interp_in(&mut self, lo: u32, hi: u32) {
+        while self.scheduler.cycles < self.scheduler.next_deadline()
+            && self.gekko.pc.wrapping_sub(lo) < hi.wrapping_sub(lo)
+        {
+            self.step_cpu();
+        }
+    }
+
     #[cfg(all(
         feature = "jit",
         any(
@@ -1058,6 +1069,25 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         if interrupt || self.mmio.jit_dirty != 0 {
             self.scheduler.request_exit();
         }
+    }
+
+    /// TendyEmu spike edit: #284. A compiled block notices a callback's exit request through the
+    /// deadline slot alone, so a callback that dirtied compiled code must have forced it to 0
+    /// before it returns; call this where each callback returns.
+    #[inline(always)]
+    #[cfg(all(
+        feature = "jit",
+        any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "wasm32"
+        )
+    ))]
+    pub(crate) fn debug_assert_jit_exit(&self) {
+        debug_assert!(
+            self.mmio.jit_dirty == 0 || self.scheduler.next_deadline() == 0,
+            "compiled code dirtied without forcing the block exit deadline to 0"
+        );
     }
 
     /// JIT inner loop: runs compiled blocks back-to-back until
@@ -1105,11 +1135,30 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
                 }
             }
 
+            // TendyEmu spike edit: #259 L6. The handoff below stops the interpreter at
+            // the exact deadline, which can land inside a block already compiled. The
+            // JIT would then compile a fresh block at every pc the deadline can land on,
+            // multiplying the cache, so keep stepping the interpreter while pc is inside
+            // a compiled block and not one of its entry points. One span lookup gives the
+            // run `[lo, hi)`; the step loop then compares two integers per instruction.
+            let span = jit.interior_span(self.gekko.pc);
+            if let Some((lo, hi)) = span {
+                self.run_until_deadline_interp_in(lo, hi);
+                continue;
+            }
+
+            // TendyEmu spike edit: #259 L6. A block refused by its entry guard (no
+            // progress at all) runs on the interpreter up to the deadline instead: the
+            // loop only stops at block boundaries and would otherwise re-enter it for ever.
+            let before_pc = self.gekko.pc;
+            let before_cycles = self.scheduler.cycles;
             jit.run_block(self);
             self.scheduler.resume_after_exit();
 
             if self.gekko.jit_exception != 0 {
                 self.cause_pending_jit_exception();
+            } else if self.gekko.pc == before_pc && self.scheduler.cycles == before_cycles {
+                self.run_until_deadline_interp();
             }
         }
 

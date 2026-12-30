@@ -6289,3 +6289,68 @@ fn a_condition_with_a_second_reader_is_not_fused() {
         assert_eq!((h.state.r[3], h.state.r[2]), want, "x={x} y={y}");
     }
 }
+
+/// `cycles + bound >= deadline` refuses; the bound fits a sign-extended imm32.
+fn emit_exit_if_overrun_imm32(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    b.exit_if_overrun(s.scratch[0], s.scratch[1], 10);
+    let five = b.iconst(Type::I32, 5);
+    b.set_state(s.r[1], five);
+    b.jump(0x1110u64);
+}
+
+/// Same, with a bound above `i32::MAX`: the immediate is loaded into a register.
+fn emit_exit_if_overrun_imm64(b: &mut FunctionBuilder, s: &Slots, _h: &Hosts) {
+    b.exit_if_overrun(s.scratch[0], s.scratch[1], 0x1_0000_0000);
+    let five = b.iconst(Type::I32, 5);
+    b.set_state(s.r[1], five);
+    b.jump(0x1110u64);
+}
+
+#[test]
+fn exit_if_overrun_taken_and_not_taken_with_imm32_and_imm64_bounds() {
+    let steps = [
+        (0x1400, emit_exit_if_overrun_imm32 as EmitFn, true),
+        (0x1500, emit_exit_if_overrun_imm64, true),
+        (0x1110, emit_set_r1_hit_a, true),
+    ];
+    let mut h = Harness::new(&steps);
+
+    // 100 + 10 == 110: the guard refuses and nothing after it runs.
+    h.state = State::default();
+    h.state.scratch = [100, 110];
+    h.state.r[1] = 77;
+    h.run(0x1400);
+    assert_eq!(
+        h.state.r[1], 77,
+        "imm32 taken: the fallthrough must not run"
+    );
+    assert_eq!(
+        h.state.pc, 0x1400,
+        "imm32 taken: the block exits at its entry"
+    );
+
+    // 100 + 10 < 111: fall through.
+    h.state = State::default();
+    h.state.scratch = [100, 111];
+    h.run(0x1400);
+    assert_eq!(h.state.r[1], 11, "imm32 not taken: falls through to 0x1110");
+
+    // imm64 bound: 0x1_0000_0000 + 0x1_0000_0000 == deadline.
+    h.state = State::default();
+    h.state.scratch = [0x1_0000_0000, 0x2_0000_0000];
+    h.state.r[1] = 77;
+    h.run(0x1500);
+    assert_eq!(
+        h.state.r[1], 77,
+        "imm64 taken: the fallthrough must not run"
+    );
+    assert_eq!(
+        h.state.pc, 0x1500,
+        "imm64 taken: the block exits at its entry"
+    );
+
+    h.state = State::default();
+    h.state.scratch = [0x1_0000_0000, 0x2_0000_0001];
+    h.run(0x1500);
+    assert_eq!(h.state.r[1], 11, "imm64 not taken: falls through to 0x1110");
+}

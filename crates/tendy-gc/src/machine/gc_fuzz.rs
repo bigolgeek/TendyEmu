@@ -862,15 +862,13 @@ fn run_program(
     run_program_within(budget, program, setup, label, show)
 }
 
-/// [`run_program`] with its own interpreter step budget, for programs that loop.
-fn run_program_within(
+/// Runs `program` on the interpreter alone, to the sentinel, in at most `budget` steps.
+fn run_interpreter(
     budget: usize,
     program: &Program,
     setup: &dyn Fn(&mut GcMachine),
     label: &str,
-    show: &[u32],
 ) -> Dump {
-    // Interpreter: step until the sentinel pc.
     let mut interpreter = program.machine(Cpu::Interpreter, setup);
     let mut steps = 0;
     while interpreter.core.emu.gekko.pc != program.sentinel {
@@ -884,6 +882,19 @@ fn run_program_within(
         steps += 1;
     }
     interpreter.present();
+    capture(&interpreter)
+}
+
+/// [`run_program`] with its own interpreter step budget, for programs that loop.
+fn run_program_within(
+    budget: usize,
+    program: &Program,
+    setup: &dyn Fn(&mut GcMachine),
+    label: &str,
+    show: &[u32],
+) -> Dump {
+    // Interpreter: step until the sentinel pc.
+    let left = run_interpreter(budget, program, setup, label);
 
     // Recompiler: one frame; the sentinel's BranchToSelf idle skip sets cycles = deadline and the
     // block exits with pc == sentinel (§13.3 stop rule b).
@@ -895,7 +906,6 @@ fn run_program_within(
         program.sentinel
     );
 
-    let left = capture(&interpreter);
     let right = capture(&jit);
     if let Some(first) = diff(&left, &right) {
         panic!(
@@ -3118,4 +3128,253 @@ fn mapped_setup_resolves_the_bat_and_both_hashes() {
     assert_eq!(dump.scratch[0], 0xCAFE_F00D, "DBAT store -> SCRATCH[0]");
     assert_eq!(dump.scratch[1], 0xCAFE_F00D, "primary hash -> SCRATCH[1]");
     assert_eq!(dump.tail[2], 0xCAFE_F00D, "secondary hash -> TAIL[2]");
+}
+
+// ---- #259 L6: a block that must stop for the scheduler or for a callback interrupt ---------
+
+/// PI interrupt registers: cause (write 1 to clear) and mask, 0xCC00_3000/0xCC00_3004.
+const PI_INTSR: u32 = 0xCC00_3000;
+const PI_INTMR: u32 = 0xCC00_3004;
+/// PI cause bit 4: EXI.
+const PI_EXI: u32 = 0x10;
+/// EXI channel 0 status (tcintmask 0x4) and control (tstart 0x1), 0xCC00_6800/0xCC00_680C.
+const EXI_CHANNEL_STATUS: u32 = 0xCC00_6800;
+const EXI_CHANNEL_CONTROL: u32 = 0xCC00_680C;
+
+/// Handler body shared by the two tests: copies SRR0 into SCRATCH[0] and the flag word at
+/// SCRATCH[4] into SCRATCH[1], counts the interrupt in r23. r4 points at SCRATCH. No RFI:
+/// the caller appends the tail.
+fn record_srr0_handler() -> Vec<u32> {
+    vec![
+        mfspr(20, 26),
+        stw(20, 4, 0),
+        lwz(21, 4, 0x10),
+        stw(21, 4, 4),
+        addi(23, 23, 1),
+    ]
+}
+
+/// A straight-line block whose 200 addis cross the decrementer deadline that the preceding
+/// `mtspr DEC` set 96 cycles out. The handler must fire at the instruction that reaches the
+/// deadline (SRR0 = the 97th addi, flag still 0), not at the end of the compiled block.
+#[test]
+fn deadline_crossing_inside_one_block_stops_at_the_deadline() {
+    let mut rng = Rng::new(1);
+    let mut text = Vec::new();
+    prologue(&mut text, &mut rng);
+    load_const(&mut text, 4, SCRATCH);
+    text.push(addi(5, 0, 0)); // r5 = addi counter (r0 cannot be a base register)
+    text.push(addi(23, 0, 0)); // r23 = interrupts taken
+    load_const(&mut text, 1, 0xA000); // MSR[EE] | MSR[FP]
+    text.push(mtmsr(1)); // ends a block
+    text.push(addi(6, 0, 8)); // DEC = 8 ticks = 96 cycles
+    text.push(mtspr(22, 6)); // mtspr DEC: ends the block, and sets the deadline
+    let block_start = text.len();
+    for _ in 0..200 {
+        text.push(addi(5, 5, 1));
+    }
+    text.push(stw(5, 4, 0x10)); // SCRATCH[4] = 200 once the block has run to its end
+    text.push(bc_forward(20, 0, 3)); // leave the block, past two filler words
+    text.push(NOP);
+    text.push(NOP);
+    load_const(&mut text, 1, 0x2000); // MSR[EE] off
+    text.push(mtmsr(1));
+    let body = text[block_start..].to_vec();
+    let sentinel = synth::ENTRY + 4 * (text.len() + EPILOGUE_WORDS) as u32;
+    epilogue(&mut text, sentinel);
+    let program = Program {
+        text,
+        body,
+        data: vec![0; 64],
+        sentinel,
+    };
+    let mut handler = record_srr0_handler();
+    handler.push(RFI);
+    let setup = install_handler(0x900, &handler);
+    let expected_srr0 = synth::ENTRY + 4 * (block_start + 96) as u32;
+    let interpreter = run_interpreter(
+        2 * program.text.len() + 16,
+        &program,
+        &setup,
+        "dec deadline crossing",
+    );
+    assert_eq!(
+        interpreter.gpr[23], 1,
+        "interpreter: one decrementer interrupt"
+    );
+    assert_eq!(
+        interpreter.scratch[0], expected_srr0,
+        "interpreter: SRR0 must be the 97th addi of the block, where cycles reach the deadline"
+    );
+    assert_eq!(
+        interpreter.scratch[1], 0,
+        "interpreter: the trailing store had not run when the interrupt fired"
+    );
+    assert_eq!(
+        interpreter.scratch[4], 200,
+        "interpreter: the whole block ran after the handler returned"
+    );
+    let dump = run_program(&program, &setup, "dec deadline crossing", &program.text);
+    assert_eq!(dump.gpr[23], 1, "one decrementer interrupt");
+    assert_eq!(
+        dump.scratch[0], expected_srr0,
+        "SRR0 must be the 97th addi of the block, where cycles reach the deadline"
+    );
+    assert_eq!(
+        dump.scratch[1], 0,
+        "the trailing store had not run when the interrupt fired"
+    );
+    assert_eq!(
+        dump.scratch[4], 200,
+        "the whole block ran after the handler returned"
+    );
+}
+
+/// A block with MSR[EE]=1 and the PI EXI cause unmasked: an EXI channel-0 control store with
+/// tstart asserts the cause from inside the block. The interrupt must be taken before the
+/// next instruction (SRR0 = the addi after the store), as the interpreter takes it.
+#[test]
+fn callback_raised_interrupt_stops_the_block_before_the_next_instruction() {
+    let mut rng = Rng::new(1);
+    let mut text = Vec::new();
+    prologue(&mut text, &mut rng);
+    load_const(&mut text, 4, SCRATCH);
+    text.push(addi(5, 0, 0)); // r5 = addi counter (r0 cannot be a base register)
+    text.push(addi(23, 0, 0)); // r23 = interrupts taken
+    load_const(&mut text, 1, 0xA000); // MSR[EE] | MSR[FP]
+    text.push(mtmsr(1));
+    let block_start = text.len();
+    load_const(&mut text, 2, PI_INTMR);
+    load_const(&mut text, 3, PI_EXI);
+    text.push(stw(3, 2, 0)); // unmask the EXI cause
+    load_const(&mut text, 2, EXI_CHANNEL_STATUS);
+    load_const(&mut text, 3, 4); // tcintmask
+    text.push(stw(3, 2, 0)); // enable the transfer-complete interrupt
+    load_const(&mut text, 2, EXI_CHANNEL_CONTROL);
+    load_const(&mut text, 3, 1); // tstart, chip select 0: nothing attached, so it finishes at once
+    text.push(stw(3, 2, 0)); // the callback that asserts the cause
+    let after_store = text.len();
+    text.push(addi(5, 5, 1));
+    text.push(addi(5, 5, 1));
+    text.push(stw(5, 4, 0x10)); // SCRATCH[4] = 2 at the end
+    load_const(&mut text, 1, 0x2000); // MSR[EE] off
+    text.push(mtmsr(1));
+    let body = text[block_start..].to_vec();
+    let sentinel = synth::ENTRY + 4 * (text.len() + EPILOGUE_WORDS) as u32;
+    epilogue(&mut text, sentinel);
+    let program = Program {
+        text,
+        body,
+        data: vec![0; 64],
+        sentinel,
+    };
+    let mut handler = record_srr0_handler();
+    load_const(&mut handler, 22, PI_INTSR);
+    load_const(&mut handler, 24, PI_EXI);
+    handler.push(stw(24, 22, 0)); // acknowledge the EXI cause (write 1 to clear)
+    handler.push(RFI);
+    let setup = install_handler(0x500, &handler);
+    let expected_srr0 = synth::ENTRY + 4 * after_store as u32;
+    let interpreter = run_interpreter(
+        2 * program.text.len() + 16,
+        &program,
+        &setup,
+        "callback interrupt",
+    );
+    assert_eq!(
+        interpreter.gpr[23], 1,
+        "interpreter: one external interrupt"
+    );
+    assert_eq!(
+        interpreter.scratch[0], expected_srr0,
+        "interpreter: SRR0 must be the instruction right after the asserting store"
+    );
+    assert_eq!(
+        interpreter.scratch[1], 0,
+        "interpreter: the two trailing addis had not run when it fired"
+    );
+    assert_eq!(
+        interpreter.scratch[4], 2,
+        "interpreter: both addis ran after the handler returned"
+    );
+    let dump = run_program(&program, &setup, "callback interrupt", &program.text);
+    assert_eq!(dump.gpr[23], 1, "one external interrupt");
+    assert_eq!(
+        dump.scratch[0], expected_srr0,
+        "SRR0 must be the instruction right after the asserting store"
+    );
+    assert_eq!(
+        dump.scratch[1], 0,
+        "the two trailing addis had not run when it fired"
+    );
+    assert_eq!(
+        dump.scratch[4], 2,
+        "both addis ran after the handler returned"
+    );
+}
+
+/// TendyEmu spike edit: #259 L6. The interior-span map: the pcs of a compiled block that are
+/// neither a block start nor the static target of a compiled branch coalesce into runs, and a
+/// block's removal decrements its pcs out of the map.
+#[test]
+fn interior_spans_coalesce_exclude_starts_and_targets_and_clear_on_invalidation() {
+    use gecko::mmio::{CODE_LINE_MASK, virt_to_phys};
+    let mut text = Vec::new();
+    // Block A: eight addis then a branch-always terminator to w10, the start of block B.
+    for _ in 0..8 {
+        text.push(addi(3, 3, 1));
+    }
+    assert_eq!(text.len(), 8);
+    text.push(bc_forward(20, 0, 2)); // w8: branch always to w10
+    text.push(NOP); // w9: skipped, never compiled
+    // Block B: an addi, a cmpwi and a conditional branch back to w3 (inside block A) that is not
+    // taken: r3 is 9, so CR0 LT is clear.
+    text.push(addi(3, 3, 1)); // w10
+    text.push(cmp_d(11, 0, 3, 0)); // w11: cmpwi cr0, r3, 0
+    text.push(bc_forward(8, 0, 0x3FF7)); // w12: bd = -36 bytes = w3, terminator
+    let sentinel_word = text.len();
+    text.push(b_forward(0)); // w13: sentinel
+    let program = Program {
+        text,
+        body: Vec::new(),
+        data: vec![0; 64],
+        sentinel: synth::ENTRY + 4 * sentinel_word as u32,
+    };
+    let mut machine = program.machine(Cpu::Jit, &|_| {});
+    machine.run_frame();
+    assert_eq!(
+        machine.core.emu.gekko.pc, program.sentinel,
+        "the recompiler did not stop on the sentinel"
+    );
+    let e = synth::ENTRY;
+    let jit = machine.core.emu.jit.as_deref_mut().expect("gekko jit");
+
+    // Block A starts at e: a start is never interior.
+    assert_eq!(jit.interior_span(e), None, "a block start is not interior");
+    // w1..w2 are consecutive interior pcs: one run ending at the excluded target w3.
+    assert_eq!(jit.interior_span(e + 4), Some((e + 4, e + 12)));
+    assert_eq!(jit.interior_span(e + 8), Some((e + 4, e + 12)));
+    // w3 is the static branch target of block B: excluded, so it splits the run.
+    assert_eq!(
+        jit.interior_span(e + 12),
+        None,
+        "a static branch target is not interior"
+    );
+    assert_eq!(jit.interior_span(e + 16), Some((e + 16, e + 36)));
+    assert_eq!(jit.interior_span(e + 32), Some((e + 16, e + 36)));
+
+    // Invalidate block A's code line: its pcs are decremented to zero and leave the map, while
+    // block B (other line) keeps its own interior.
+    let line = virt_to_phys(e & CODE_LINE_MASK);
+    assert!(
+        jit.invalidate_line(&mut machine.core.emu.mmio, line),
+        "block A's line must hold a compiled block"
+    );
+    assert_eq!(jit.interior_span(e + 4), None, "block A's span is gone");
+    assert_eq!(jit.interior_span(e + 16), None, "block A's span is gone");
+    assert_eq!(
+        jit.interior_span(e + 44),
+        Some((e + 44, e + 52)),
+        "block B's interior stays"
+    );
 }

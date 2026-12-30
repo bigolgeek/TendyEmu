@@ -655,6 +655,22 @@ pub trait Frontend {
     /// Called once at the start of every block, before any instruction.
     fn begin_block(&mut self, builder: &mut FunctionBuilder, at: Self::Location);
 
+    /// TendyEmu spike edit: static upper bound on the cycles the block the
+    /// front end just began translates adds, when the front end can bound
+    /// them. The back end then re-translates the block with
+    /// [`Frontend::set_block_cycles`] so its entry guard can leave before the
+    /// block crosses the scheduler deadline; `None` leaves the front end's
+    /// own entry guard unchanged (#259).
+    fn block_cycles(&self) -> Option<u64> {
+        None
+    }
+
+    /// Hand the block's static cycle bound from [`Frontend::block_cycles`]
+    /// to the next [`Frontend::begin_block`] call.
+    fn set_block_cycles(&mut self, cycles: u64) {
+        let _ = cycles;
+    }
+
     /// Translate one instruction into the builder.
     fn translate(
         &mut self,
@@ -902,6 +918,15 @@ pub(crate) enum Op {
     ExitIf {
         cond: Value,
     },
+    /// Leave the block when `cycles + bound >= deadline`, both read straight
+    /// from state memory. Only for a block-entry guard, before any slot is
+    /// written and while the cached copies still match state memory: it needs
+    /// no values, so neither slot is held in a register for the block.
+    ExitIfOverrun {
+        cycles: Slot,
+        deadline: Slot,
+        bound: u64,
+    },
     /// Commit these state slots to state memory here.
     Flush {
         slots: Box<SlotSet>,
@@ -1145,6 +1170,15 @@ impl Function {
                     }
                 }
                 Op::ExitIf { cond } => format!("exit_if v{}", cond.0),
+                Op::ExitIfOverrun {
+                    cycles,
+                    deadline,
+                    bound,
+                } => format!(
+                    "exit_if_overrun slot{} + {bound}, slot{}",
+                    cycles.index(),
+                    deadline.index()
+                ),
                 Op::Flush { slots } => format!("flush {slots:?}"),
                 Op::Exit => "exit".to_owned(),
                 Op::Jump { key } => format!("jump {key:#x}"),
@@ -1829,6 +1863,20 @@ impl FunctionBuilder {
         self.open();
         self.bool_value(cond);
         self.func.ops.push(Op::ExitIf { cond });
+    }
+
+    /// Leave the block when `cycles + bound >= deadline`, for a block-entry
+    /// guard: the first op of a block, before any slot in `cycles` or
+    /// `deadline` is written, so reading both from state memory is exact.
+    pub fn exit_if_overrun(&mut self, cycles: Slot, deadline: Slot, bound: u64) {
+        self.open();
+        assert_eq!(cycles.ty(), Type::I64, "cycles slot must be 64-bit");
+        assert_eq!(deadline.ty(), Type::I64, "deadline slot must be 64-bit");
+        self.func.ops.push(Op::ExitIfOverrun {
+            cycles,
+            deadline,
+            bound,
+        });
     }
 
     pub fn exit(&mut self) {

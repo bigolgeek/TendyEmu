@@ -13,6 +13,7 @@ pub(super) extern "C" fn store_byte<const SYSTEM: SystemId>(
 ) {
     system.store_byte(address, value);
     system.request_jit_exit_if_needed();
+    system.debug_assert_jit_exit();
 }
 
 pub(super) extern "C" fn refill<const SYSTEM: SystemId>(
@@ -27,6 +28,7 @@ pub(super) extern "C" fn refill<const SYSTEM: SystemId>(
     }
 
     system.request_jit_exit_if_needed();
+    system.debug_assert_jit_exit();
 }
 
 impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
@@ -147,8 +149,8 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
         }
 
         if !load {
-            // TendyEmu spike edit: #281 (see `exit_if_code_dirty`).
-            self.exit_if_code_dirty(builder, pc);
+            // TendyEmu spike edit: #259 L6, #284 (see `exit_if_callback_exit_requested`).
+            self.exit_if_callback_exit_requested(builder, pc);
         }
     }
 
@@ -232,8 +234,8 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
 
         if matches!(operation, opcode::DCBZ | opcode::DCBZ_L) {
             self.cache_instruction(builder, instruction);
-            // TendyEmu spike edit: #281 (see `exit_if_code_dirty`).
-            self.exit_if_code_dirty(builder, pc);
+            // TendyEmu spike edit: #259 L6, #284 (see `exit_if_callback_exit_requested`).
+            self.exit_if_callback_exit_requested(builder, pc);
             return true;
         }
 
@@ -348,8 +350,8 @@ impl<const SYSTEM: SystemId> GekkoFrontend<SYSTEM> {
         }
 
         if !load {
-            // TendyEmu spike edit: #281 (see `exit_if_code_dirty`).
-            self.exit_if_code_dirty(builder, pc);
+            // TendyEmu spike edit: #259 L6, #284 (see `exit_if_callback_exit_requested`).
+            self.exit_if_callback_exit_requested(builder, pc);
         }
 
         true

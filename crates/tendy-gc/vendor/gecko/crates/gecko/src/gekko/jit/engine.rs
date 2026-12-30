@@ -9,6 +9,7 @@ use jit_rt::{
 };
 use rustc_hash::FxHashMap;
 
+use crate::gekko::instruction::Instruction;
 #[cfg(not(feature = "hooks"))]
 use crate::mmio::constants::{GX_FIFO_BASE, GX_FIFO_END, UNCACHED_ALIAS};
 use crate::mmio::constants::{MEM2_BASE, MEM2_SIZE, RAM_SIZE};
@@ -83,7 +84,16 @@ unsafe extern "C" fn read<const SYSTEM: SystemId>(
     };
 
     system.request_jit_exit_if_needed();
+    system.debug_assert_jit_exit();
     value
+}
+
+/// TendyEmu spike edit: #284. A compiled block notices a callback's exit request through the
+/// deadline slot alone, so a store that dirtied compiled code must have forced it to 0.
+#[inline(always)]
+fn finish_write<const SYSTEM: SystemId>(system: &mut System<SYSTEM>) {
+    system.request_jit_exit_if_needed();
+    system.debug_assert_jit_exit();
 }
 
 unsafe extern "C" fn write<const SYSTEM: SystemId>(
@@ -109,7 +119,7 @@ unsafe extern "C" fn write<const SYSTEM: SystemId>(
             _ => crate::flipper::cp::gather_pipe_write_u32(system, value as u32),
         }
 
-        system.request_jit_exit_if_needed();
+        finish_write(system);
         return;
     }
 
@@ -121,7 +131,7 @@ unsafe extern "C" fn write<const SYSTEM: SystemId>(
         _ => unreachable!("memory write width {size}"),
     }
 
-    system.request_jit_exit_if_needed();
+    finish_write(system);
 }
 
 impl<const SYSTEM: SystemId> GuestMem for Mmio<SYSTEM> {
@@ -152,10 +162,122 @@ impl<const SYSTEM: SystemId> GuestMem for Mmio<SYSTEM> {
 struct Instance<const SYSTEM: SystemId> {
     jit: Jit<'static, GekkoFrontend<SYSTEM>>,
     blocks: FxHashMap<CodeLocation, BlockSpec>,
+    /// TendyEmu spike edit: #259 L6. Pcs some compiled block starts at, pcs
+    /// that are inside a compiled block's instructions but not its entry, and
+    /// pcs a compiled block's static branch jumps to, each with the number of
+    /// compiled blocks covering or targeting them.
+    starts: FxHashMap<u32, u32>,
+    interior: FxHashMap<u32, u32>,
+    targets: FxHashMap<u32, u32>,
+    /// TendyEmu spike edit: #259 L6. Every interior pc mapped to its containing
+    /// maximal run `(lo, hi)` of 4-byte-consecutive interior pcs, so the dispatcher
+    /// steps the interpreter on integer compares instead of hashing per step.
+    /// Rebuilt lazily when the three maps above change.
+    spans: FxHashMap<u32, (u32, u32)>,
+    spans_dirty: bool,
     base: usize,
 }
 
 impl<const SYSTEM: SystemId> Instance<SYSTEM> {
+    /// TendyEmu spike edit: #259 L6. Pcs a compiled block's static branches jump
+    /// to, including its inline forward branches. Such a pc is a real entry point
+    /// of the program even when it lies inside another compiled block's
+    /// instructions, such as a join on the block's own terminator.
+    fn static_branch_targets(spec: &BlockSpec) -> Vec<u32> {
+        spec.addresses
+            .iter()
+            .zip(&spec.instrs)
+            .filter_map(|(&pc, &word)| {
+                let instr = Instruction(word);
+                let displacement = match instr.primary_opcode() {
+                    18 => instr.li() as i32,
+                    16 => instr.bd() as i32,
+                    _ => return None,
+                };
+                let target = if instr.aa() {
+                    displacement as u32
+                } else {
+                    pc.wrapping_add_signed(displacement)
+                } & !3;
+                (displacement != 0).then_some(target)
+            })
+            .collect()
+    }
+
+    fn add_covered_pcs(&mut self, location: CodeLocation, spec: &BlockSpec) {
+        self.spans_dirty = true;
+        *self.starts.entry(location.pc).or_default() += 1;
+        for &pc in &spec.addresses {
+            if pc != location.pc {
+                *self.interior.entry(pc).or_default() += 1;
+            }
+        }
+        for target in Self::static_branch_targets(spec) {
+            *self.targets.entry(target).or_default() += 1;
+        }
+    }
+
+    fn remove_covered_pcs(&mut self, location: CodeLocation, spec: &BlockSpec) {
+        fn decrement(map: &mut FxHashMap<u32, u32>, pc: u32) {
+            if let Some(count) = map.get_mut(&pc) {
+                *count -= 1;
+                if *count == 0 {
+                    map.remove(&pc);
+                }
+            }
+        }
+
+        self.spans_dirty = true;
+        decrement(&mut self.starts, location.pc);
+        for &pc in &spec.addresses {
+            if pc != location.pc {
+                decrement(&mut self.interior, pc);
+            }
+        }
+        for target in Self::static_branch_targets(spec) {
+            decrement(&mut self.targets, target);
+        }
+    }
+
+    /// True when `pc` is inside a compiled block but is not an entry point of any:
+    /// not a block start and not a loop head one of its blocks branches to.
+    fn is_interior(&self, pc: u32) -> bool {
+        self.interior.contains_key(&pc)
+            && !self.starts.contains_key(&pc)
+            && !self.targets.contains_key(&pc)
+    }
+
+    fn rebuild_spans(&mut self) {
+        self.spans.clear();
+        let mut pcs: Vec<u32> = self
+            .interior
+            .keys()
+            .copied()
+            .filter(|&pc| self.is_interior(pc))
+            .collect();
+        pcs.sort_unstable();
+        let mut i = 0;
+        while i < pcs.len() {
+            let lo = pcs[i];
+            let mut j = i;
+            while j + 1 < pcs.len() && pcs[j + 1] == pcs[j].wrapping_add(4) {
+                j += 1;
+            }
+            let hi = pcs[j].wrapping_add(4);
+            for &pc in &pcs[i..=j] {
+                self.spans.insert(pc, (lo, hi));
+            }
+            i = j + 1;
+        }
+        self.spans_dirty = false;
+    }
+
+    fn interior_span(&mut self, pc: u32) -> Option<(u32, u32)> {
+        if self.spans_dirty {
+            self.rebuild_spans();
+        }
+        self.spans.get(&pc).copied()
+    }
     fn new(
         memory: &mut MemoryContext<SYSTEM>,
         mmio: &Mmio<SYSTEM>,
@@ -222,6 +344,11 @@ impl<const SYSTEM: SystemId> Instance<SYSTEM> {
         Self {
             jit: Jit::new(frontend, config, memory).expect("PowerPC JIT initialization"),
             blocks: FxHashMap::default(),
+            starts: FxHashMap::default(),
+            interior: FxHashMap::default(),
+            targets: FxHashMap::default(),
+            spans: FxHashMap::default(),
+            spans_dirty: false,
             base,
         }
     }
@@ -245,7 +372,7 @@ impl<const SYSTEM: SystemId> Instance<SYSTEM> {
             crate::jit::register_jit_code("ppc", location.pc, code.as_ptr() as usize, code.len());
         }
 
-        let spec = self.jit.frontend().block();
+        let spec = self.jit.frontend().block().clone();
 
         if spec.instrs.is_empty() {
             return;
@@ -255,7 +382,8 @@ impl<const SYSTEM: SystemId> Instance<SYSTEM> {
             mmio.mark_code(dependency.0 as u32, CODE_LINE_BYTES);
         }
 
-        self.blocks.insert(location, spec.clone());
+        self.add_covered_pcs(location, &spec);
+        self.blocks.insert(location, spec);
     }
 }
 
@@ -337,6 +465,16 @@ impl<const SYSTEM: SystemId> GekkoJit<SYSTEM> {
             .run_cached(location, system)
             .expect("PowerPC JIT execution")
         {
+            // TendyEmu spike edit: #259 L6. A precise stop (the deadline handoff, or
+            // an exception return) can point inside a compiled block. Compiling a
+            // block at every pc such a stop can land on would multiply the cache;
+            // hand the pc back to the dispatcher, which steps the interpreter until
+            // it leaves the block's interior or reaches the deadline. Quantized
+            // specializations are not phase-dependent and stay allowed.
+            if missing.quantization.is_none() && instance.is_interior(missing.pc) {
+                break;
+            }
+
             instance.compile(&mut system.mmio, missing);
             location = missing;
         }
@@ -379,6 +517,15 @@ impl<const SYSTEM: SystemId> GekkoJit<SYSTEM> {
             .map_or(0, |instance| instance.blocks.len())
     }
 
+    /// TendyEmu spike edit: #259 L6. When `pc` is inside a compiled block's
+    /// instructions without being an entry point of any compiled block, the
+    /// maximal run `(lo, hi)` of such pcs containing it. One lookup per run.
+    pub fn interior_span(&mut self, pc: u32) -> Option<(u32, u32)> {
+        self.instance
+            .as_mut()
+            .and_then(|instance| instance.interior_span(pc))
+    }
+
     pub fn invalidate_line(&mut self, mmio: &mut Mmio<SYSTEM>, line: u32) -> bool {
         let Some(instance) = &mut self.instance else {
             return false;
@@ -390,7 +537,9 @@ impl<const SYSTEM: SystemId> GekkoJit<SYSTEM> {
             .expect("PowerPC JIT invalidation");
 
         for location in &removed.locations {
-            instance.blocks.remove(location);
+            if let Some(spec) = instance.blocks.remove(location) {
+                instance.remove_covered_pcs(*location, &spec);
+            }
         }
 
         for dependency in removed.released_dependencies {
@@ -405,6 +554,11 @@ impl<const SYSTEM: SystemId> GekkoJit<SYSTEM> {
             instance.jit.clear().expect("PowerPC JIT cache reset");
             instance.jit.frontend().forget_gqr_ids();
             instance.blocks.clear();
+            instance.starts.clear();
+            instance.interior.clear();
+            instance.targets.clear();
+            instance.spans.clear();
+            instance.spans_dirty = false;
         }
 
         self.drain_scratch.clear();

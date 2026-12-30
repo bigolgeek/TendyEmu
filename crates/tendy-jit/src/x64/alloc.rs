@@ -232,6 +232,7 @@ fn sync(
             | Op::Branch { .. }
             | Op::JumpIndirect { .. }
             | Op::ExitIf { .. }
+            | Op::ExitIfOverrun { .. }
             | Op::JumpIf { .. } => {
                 at.store.extend((0..live.len()).filter(|&k| dirty[k]));
                 None
@@ -305,6 +306,7 @@ pub(super) fn defs(op: &Op) -> [Option<Value>; 2] {
         | Op::GuestStore { .. }
         | Op::HostStore { .. }
         | Op::ExitIf { .. }
+        | Op::ExitIfOverrun { .. }
         | Op::Exit
         | Op::Jump { .. }
         | Op::JumpIf { .. }
@@ -358,6 +360,7 @@ pub(super) fn for_each_use(op: &Op, mut f: impl FnMut(Value)) {
         }
         Op::ExitIf { cond } | Op::JumpIf { cond, .. } | Op::Branch { cond, .. } => all(&[*cond]),
         Op::JumpIndirect { key } => all(&[*key]),
+        Op::ExitIfOverrun { .. } => {}
     }
 }
 
