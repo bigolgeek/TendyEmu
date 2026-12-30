@@ -1043,6 +1043,17 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
         }
     }
 
+    /// TendyEmu spike edit: #259 L6. `run_until_deadline_interp` bounded to one
+    /// run `[lo, hi)` of interior pcs: the per-step test is integer compares only.
+    #[inline(always)]
+    fn run_until_deadline_interp_in(&mut self, lo: u32, hi: u32) {
+        while self.scheduler.cycles < self.scheduler.next_deadline()
+            && self.gekko.pc.wrapping_sub(lo) < hi - lo
+        {
+            self.step_cpu();
+        }
+    }
+
     #[cfg(all(
         feature = "jit",
         any(
@@ -1128,13 +1139,11 @@ impl<const SYSTEM: SystemId> System<SYSTEM> {
             // the exact deadline, which can land inside a block already compiled. The
             // JIT would then compile a fresh block at every pc the deadline can land on,
             // multiplying the cache, so keep stepping the interpreter while pc is inside
-            // a compiled block and not one of its entry points.
-            if jit.is_block_interior(self.gekko.pc) {
-                while self.scheduler.cycles < self.scheduler.next_deadline()
-                    && jit.is_block_interior(self.gekko.pc)
-                {
-                    self.step_cpu();
-                }
+            // a compiled block and not one of its entry points. One span lookup gives the
+            // run `[lo, hi)`; the step loop then compares two integers per instruction.
+            let span = jit.interior_span(self.gekko.pc);
+            if let Some((lo, hi)) = span {
+                self.run_until_deadline_interp_in(lo, hi);
                 continue;
             }
 

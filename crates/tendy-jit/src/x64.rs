@@ -408,6 +408,13 @@ impl Asm {
         self.bytes(&imm.to_le_bytes());
     }
 
+    /// `cmp dst, qword [base + disp]`.
+    fn cmp_r_mem(&mut self, dst: u8, base: u8, disp: i32) {
+        self.rex(true, dst, 0, base);
+        self.byte(0x3B);
+        self.modrm_mem(dst, base, disp);
+    }
+
     fn imul_rr(&mut self, dst: u8, src: u8, w64: bool) {
         self.rex(w64, dst, 0, src);
         self.byte(0x0F);
@@ -2001,8 +2008,7 @@ impl<'a> Lower<'a> {
                         self.asm.alu_rr(ALU_ADD, RAX, RCX, true);
                     }
                 }
-                self.asm.mov_r_mem(RCX, RBX, deadline.offset() as i32, 64);
-                self.asm.alu_rr(ALU_CMP, RAX, RCX, true);
+                self.asm.cmp_r_mem(RAX, RBX, deadline.offset() as i32);
                 let skip = self.asm.label();
                 self.asm.jcc(CC_B, skip);
                 self.sync_store(index);

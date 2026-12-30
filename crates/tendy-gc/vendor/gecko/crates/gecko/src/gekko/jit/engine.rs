@@ -169,6 +169,12 @@ struct Instance<const SYSTEM: SystemId> {
     starts: FxHashMap<u32, u32>,
     interior: FxHashMap<u32, u32>,
     targets: FxHashMap<u32, u32>,
+    /// TendyEmu spike edit: #259 L6. Every interior pc mapped to its containing
+    /// maximal run `(lo, hi)` of 4-byte-consecutive interior pcs, so the dispatcher
+    /// steps the interpreter on integer compares instead of hashing per step.
+    /// Rebuilt lazily when the three maps above change.
+    spans: FxHashMap<u32, (u32, u32)>,
+    spans_dirty: bool,
     base: usize,
 }
 
@@ -199,6 +205,7 @@ impl<const SYSTEM: SystemId> Instance<SYSTEM> {
     }
 
     fn add_covered_pcs(&mut self, location: CodeLocation, spec: &BlockSpec) {
+        self.spans_dirty = true;
         *self.starts.entry(location.pc).or_default() += 1;
         for &pc in &spec.addresses {
             if pc != location.pc {
@@ -220,6 +227,7 @@ impl<const SYSTEM: SystemId> Instance<SYSTEM> {
             }
         }
 
+        self.spans_dirty = true;
         decrement(&mut self.starts, location.pc);
         for &pc in &spec.addresses {
             if pc != location.pc {
@@ -237,6 +245,38 @@ impl<const SYSTEM: SystemId> Instance<SYSTEM> {
         self.interior.contains_key(&pc)
             && !self.starts.contains_key(&pc)
             && !self.targets.contains_key(&pc)
+    }
+
+    fn rebuild_spans(&mut self) {
+        self.spans.clear();
+        let mut pcs: Vec<u32> = self
+            .interior
+            .keys()
+            .copied()
+            .filter(|&pc| self.is_interior(pc))
+            .collect();
+        pcs.sort_unstable();
+        let mut i = 0;
+        while i < pcs.len() {
+            let lo = pcs[i];
+            let mut j = i;
+            while j + 1 < pcs.len() && pcs[j + 1] == pcs[j].wrapping_add(4) {
+                j += 1;
+            }
+            let hi = pcs[j].wrapping_add(4);
+            for &pc in &pcs[i..=j] {
+                self.spans.insert(pc, (lo, hi));
+            }
+            i = j + 1;
+        }
+        self.spans_dirty = false;
+    }
+
+    fn interior_span(&mut self, pc: u32) -> Option<(u32, u32)> {
+        if self.spans_dirty {
+            self.rebuild_spans();
+        }
+        self.spans.get(&pc).copied()
     }
     fn new(
         memory: &mut MemoryContext<SYSTEM>,
@@ -307,6 +347,8 @@ impl<const SYSTEM: SystemId> Instance<SYSTEM> {
             starts: FxHashMap::default(),
             interior: FxHashMap::default(),
             targets: FxHashMap::default(),
+            spans: FxHashMap::default(),
+            spans_dirty: false,
             base,
         }
     }
@@ -475,12 +517,13 @@ impl<const SYSTEM: SystemId> GekkoJit<SYSTEM> {
             .map_or(0, |instance| instance.blocks.len())
     }
 
-    /// TendyEmu spike edit: #259 L6. Whether `pc` is inside a compiled block's
-    /// instructions without being an entry point of any compiled block.
-    pub fn is_block_interior(&self, pc: u32) -> bool {
+    /// TendyEmu spike edit: #259 L6. When `pc` is inside a compiled block's
+    /// instructions without being an entry point of any compiled block, the
+    /// maximal run `(lo, hi)` of such pcs containing it. One lookup per run.
+    pub fn interior_span(&mut self, pc: u32) -> Option<(u32, u32)> {
         self.instance
-            .as_ref()
-            .is_some_and(|instance| instance.is_interior(pc))
+            .as_mut()
+            .and_then(|instance| instance.interior_span(pc))
     }
 
     pub fn invalidate_line(&mut self, mmio: &mut Mmio<SYSTEM>, line: u32) -> bool {
@@ -514,6 +557,8 @@ impl<const SYSTEM: SystemId> GekkoJit<SYSTEM> {
             instance.starts.clear();
             instance.interior.clear();
             instance.targets.clear();
+            instance.spans.clear();
+            instance.spans_dirty = false;
         }
 
         self.drain_scratch.clear();
